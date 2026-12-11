@@ -43,24 +43,49 @@ func cronQuotaExhausted(e *Engine, job *CronJob) bool {
 	return true
 }
 
+// ProactiveSessionTargets lists configured chats that can receive proactive
+// messages before their first inbound message. It is a catalog of targets, not
+// a list of agent sessions: selecting one does not create or switch a session.
+func (e *Engine) ProactiveSessionTargets() []ProactiveSessionTarget {
+	var targets []ProactiveSessionTarget
+	for _, p := range e.Platforms() {
+		provider, ok := p.(ProactiveSessionKeyProvider)
+		if !ok {
+			continue
+		}
+		for _, key := range provider.ProactiveSessionKeys() {
+			targets = append(targets, ProactiveSessionTarget{SessionKey: key, Platform: p.Name()})
+		}
+	}
+	return targets
+}
+
+func (e *Engine) cronSessionKeyGuidance() string {
+	if targets := e.ProactiveSessionTargets(); len(targets) > 0 {
+		return e.i18n.Tf(MsgCronSessionTargetExample, targets[0].SessionKey)
+	}
+	return e.i18n.T(MsgCronSessionTargetPickExisting)
+}
+
 func validateCronTarget(e *Engine, job *CronJob) error {
+	guidance := e.cronSessionKeyGuidance()
 	if strings.TrimSpace(job.SessionKey) == "" {
-		return fmt.Errorf("session_key is required")
+		return errors.New(e.i18n.Tf(MsgCronSessionKeyRequired, guidance))
 	}
 	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
 	if targetPlatform == nil {
-		return fmt.Errorf("invalid session_key %q: platform %q is not configured for project %q", job.SessionKey, platformName, e.name)
+		return errors.New(e.i18n.Tf(MsgCronSessionPlatformInvalid, job.SessionKey, platformName, e.name, guidance))
 	}
 	rc, ok := targetPlatform.(ReplyContextReconstructor)
 	if !ok {
-		return fmt.Errorf("invalid session_key %q: platform %q does not support proactive messaging", job.SessionKey, platformName)
+		return errors.New(e.i18n.Tf(MsgCronSessionPlatformPassive, job.SessionKey, platformName, guidance))
 	}
 	if job.Mute && job.IsShellJob() {
 		// Muted shell jobs never send; their key only anchors the project/workspace.
 		return nil
 	}
 	if _, err := rc.ReconstructReplyCtx(sessionKey); err != nil {
-		return fmt.Errorf("invalid session_key %q: %w", job.SessionKey, err)
+		return errors.New(e.i18n.Tf(MsgCronSessionContextInvalid, job.SessionKey, guidance))
 	}
 	return nil
 }

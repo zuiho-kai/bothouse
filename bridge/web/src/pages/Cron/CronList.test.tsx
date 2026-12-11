@@ -3,15 +3,16 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CronList from './CronList';
 import type { CronJob } from '@/api/cron';
-import type { Session } from '@/api/sessions';
+import type { ProactiveSessionTarget, Session } from '@/api/sessions';
 
 const state: {
   jobs: CronJob[];
   sessions: Session[];
+  proactiveTargets: ProactiveSessionTarget[];
   created: any[];
   updated: any[];
   updateError?: string;
-} = { jobs: [], sessions: [], created: [], updated: [] };
+} = { jobs: [], sessions: [], proactiveTargets: [], created: [], updated: [] };
 
 const dict: Record<string, string> = {
   'cron.add': '添加任务',
@@ -110,7 +111,7 @@ vi.mock('@/api/projects', async () => {
 
 vi.mock('@/api/sessions', async () => {
   const actual = await vi.importActual<typeof import('@/api/sessions')>('@/api/sessions');
-  return { ...actual, listSessions: async () => ({ sessions: state.sessions, active_keys: {} }) };
+  return { ...actual, listSessions: async () => ({ sessions: state.sessions, active_keys: {}, proactive_targets: state.proactiveTargets }) };
 });
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -128,6 +129,7 @@ const session = (over: Partial<Session> = {}): Session => ({
 beforeEach(() => {
   state.jobs = [];
   state.sessions = [];
+  state.proactiveTargets = [];
   state.created = [];
   state.updated = [];
   state.updateError = undefined;
@@ -222,6 +224,18 @@ describe('CronList — session target picker keeps manual entry for new chats', 
 
     expect(state.created).toHaveLength(1);
     expect(state.created[0]).toMatchObject({ project: 'deep', session_key: 'qq:10002', cron_expr: '* * * * *' });
+  });
+
+  it('prefills a configured proactive target when no chat has been saved yet', async () => {
+    state.proactiveTargets = [{ session_key: 'cloud_web:room-1', platform: 'cloud_web' }];
+    await render();
+    await openForm();
+
+    const picker = sessionPicker();
+    expect(picker).toBeTruthy();
+    expect(picker!.value).toBe('cloud_web:room-1');
+    expect(picker!.selectedOptions[0]?.textContent).toContain('cloud_web:room-1');
+    expect(sessionInput()).toBeNull();
   });
 
   it('refuses an empty key in the modal and keeps what was typed', async () => {

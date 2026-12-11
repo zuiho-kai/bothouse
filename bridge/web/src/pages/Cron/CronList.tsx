@@ -7,11 +7,13 @@ import {
 import { Button, Badge, Modal, Input, Textarea, EmptyState, PageHeader, LoadingState } from '@/components/ui';
 import { listCronJobs, createCronJob, updateCronJob, deleteCronJob, triggerCronJob, type CronJob } from '@/api/cron';
 import { listProjects, shownName, shownNames, type ProjectSummary } from '@/api/projects';
-import { listSessions, type Session } from '@/api/sessions';
+import { listSessions, type ProactiveSessionTarget, type Session } from '@/api/sessions';
 import { platformMeta } from '@/lib/platformMeta';
 import { formatTime, cn } from '@/lib/utils';
 
 type Translate = ReturnType<typeof useTranslation>['t'];
+
+type SessionChoice = Partial<Session> & Pick<ProactiveSessionTarget, 'session_key' | 'platform'>;
 
 const MODE_OPTIONS = ['bypassPermissions', 'acceptEdits', 'auto', 'plan', 'dontAsk'] as const;
 const MODE_LABEL_KEYS: Record<string, string> = {
@@ -120,14 +122,14 @@ function platformLabel(platform: string | undefined, t: Translate): string {
   return t(`platformName.${platform}`, platformMeta[platform]?.label ?? platform) as string;
 }
 
-function sessionDisplayName(session: Session): string {
+function sessionDisplayName(session: SessionChoice): string {
   if (session.chat_name) return session.chat_name;
   if (session.user_name) return session.user_name;
   if (session.name && session.name !== session.session_key) return session.name;
   return '';
 }
 
-function sessionOptionLabel(session: Session, t: Translate): string {
+function sessionOptionLabel(session: SessionChoice, t: Translate): string {
   const name = sessionDisplayName(session);
   const platform = platformLabel(session.platform, t);
   const detail = [platform, session.session_key].filter(Boolean).join(' · ');
@@ -143,7 +145,7 @@ function targetLabel(sessionKey: string, catalog: Record<string, Session>, t: Tr
   return name || sessionKey;
 }
 
-function preferredSession(sessions: Session[]): Session | undefined {
+function preferredSession(sessions: SessionChoice[]): SessionChoice | undefined {
   const sorted = [...sessions].sort((a, b) => Date.parse(b.updated_at || '') - Date.parse(a.updated_at || ''));
   return sorted.find(s => s.live || s.active) ?? sorted[0];
 }
@@ -292,7 +294,7 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
   const [form, setForm] = useState<JobForm>({ ...emptyForm });
   const [saving, setSaving] = useState(false);
   const [triggeringId, setTriggeringId] = useState<string | null>(null);
-  const [formSessions, setFormSessions] = useState<Session[]>([]);
+  const [formSessions, setFormSessions] = useState<SessionChoice[]>([]);
   const [sessionManual, setSessionManual] = useState(false);
   const [sessionCatalog, setSessionCatalog] = useState<Record<string, Session>>({});
   const [formError, setFormError] = useState('');
@@ -310,11 +312,18 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
     listSessions(form.project).then(data => {
       if (cancelled) return;
       const sessions = (data.sessions || []).filter(s => s.session_key);
-      setFormSessions(sessions);
+      const choices: SessionChoice[] = [...sessions];
+      const known = new Set(choices.map(s => s.session_key));
+      for (const target of data.proactive_targets || []) {
+        if (!target.session_key || known.has(target.session_key)) continue;
+        known.add(target.session_key);
+        choices.push(target);
+      }
+      setFormSessions(choices);
       if (!isEdit) {
         setForm(current => {
           if (current.project !== form.project || current.session_key || sessionManual) return current;
-          const preferred = preferredSession(sessions);
+          const preferred = preferredSession(choices);
           return preferred ? { ...current, session_key: preferred.session_key } : current;
         });
       }

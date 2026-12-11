@@ -391,7 +391,7 @@
     "selectProject": "选择项目",
     "descPlaceholder": "任务描述",
     "promptPlaceholder": "发送给 Agent 的提示词...",
-    "sessionKeyRequired": "先填会话键：任务需要知道发到哪个会话（例如 qq:10001）。",
+    "sessionKeyRequired": "先填会话键：任务需要知道发到哪个会话。",
     "scheduleRequired": "先选执行时间。",
     "taskRequired": "请填提示词或命令其中一项。",
     "projectRequired": "先选项目。",

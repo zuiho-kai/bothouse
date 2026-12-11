@@ -884,11 +884,44 @@ func (p *managementCronTargetPlatform) ReconstructReplyCtx(sessionKey string) (a
 	if !strings.HasPrefix(sessionKey, prefix) || strings.TrimSpace(strings.TrimPrefix(sessionKey, prefix)) == "" {
 		return nil, fmt.Errorf("session key %q is malformed for platform %q", sessionKey, p.Name())
 	}
+	if strings.HasSuffix(sessionKey, ":no-context") {
+		return nil, fmt.Errorf("no such chat")
+	}
 	return sessionKey, nil
+}
+
+func (p *managementCronTargetPlatform) ProactiveSessionKeys() []string {
+	return []string{p.Name() + ":brand-new-chat"}
 }
 
 func useManagementCronTargetPlatform(e *Engine) {
 	e.platforms = []Platform{&managementCronTargetPlatform{stubPlatformEngine{n: "test"}}}
+}
+
+func TestMgmt_ProjectSessionsIncludesProactiveTargets(t *testing.T) {
+	_, ts, e := testManagementServer(t, "tok")
+	useManagementCronTargetPlatform(e)
+
+	r := mgmtGet(t, ts.URL+"/api/v1/projects/test-project/sessions", "tok")
+	if !r.OK {
+		t.Fatalf("sessions list failed: %s", r.Error)
+	}
+	var data struct {
+		Sessions         []map[string]any `json:"sessions"`
+		ProactiveTargets []struct {
+			SessionKey string `json:"session_key"`
+			Platform   string `json:"platform"`
+		} `json:"proactive_targets"`
+	}
+	if err := json.Unmarshal(r.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Sessions) != 0 {
+		t.Fatalf("test fixture should start without stored sessions, got %+v", data.Sessions)
+	}
+	if len(data.ProactiveTargets) != 1 || data.ProactiveTargets[0].SessionKey != "test:brand-new-chat" || data.ProactiveTargets[0].Platform != "test" {
+		t.Fatalf("proactive_targets = %+v, want the platform's usable key", data.ProactiveTargets)
+	}
 }
 
 func TestMgmt_CronWithScheduler(t *testing.T) {
@@ -1011,6 +1044,7 @@ func TestMgmt_CronRejectsSessionKeyForUnknownPlatform(t *testing.T) {
 	useManagementCronTargetPlatform(e)
 	cs.RegisterEngine("test-project", e)
 	mgmt.SetCronScheduler(cs)
+	e.i18n.SetLang(LangChinese)
 
 	bad := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
 		"project":     "test-project",
@@ -1021,8 +1055,21 @@ func TestMgmt_CronRejectsSessionKeyForUnknownPlatform(t *testing.T) {
 	if bad.OK {
 		t.Fatal("expected a session key with an unconfigured platform prefix to be rejected")
 	}
-	if !strings.Contains(bad.Error, "invalid session_key") || !strings.Contains(bad.Error, "dsh") {
-		t.Fatalf("error = %q, want invalid session_key naming the bad platform", bad.Error)
+	if strings.Contains(bad.Error, "invalid session_key") || !strings.Contains(bad.Error, "会话键") || !strings.Contains(bad.Error, "dsh") || !strings.Contains(bad.Error, "test:brand-new-chat") {
+		t.Fatalf("error = %q, want localized guidance naming the bad platform and a usable example", bad.Error)
+	}
+
+	noContext := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
+		"project":     "test-project",
+		"session_key": "test:no-context",
+		"cron_expr":   "0 9 * * *",
+		"prompt":      "hello",
+	})
+	if noContext.OK {
+		t.Fatal("expected a session key without a postable chat context to be rejected")
+	}
+	if strings.Contains(noContext.Error, "no such chat") || !strings.Contains(noContext.Error, "聊天上下文") || !strings.Contains(noContext.Error, "test:brand-new-chat") {
+		t.Fatalf("error = %q, want localized context guidance with a usable example, not the platform's raw error", noContext.Error)
 	}
 
 	good := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
