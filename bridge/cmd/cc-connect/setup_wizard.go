@@ -96,7 +96,7 @@ func (configWizardStore) ApplyProjects(plan func(core.WizardSnapshot) ([]core.Wi
 		list := make([]config.WizardProjectOptions, 0, len(ws))
 		for _, w := range ws {
 			o := config.WizardProjectOptions{Name: w.Name, AgentType: w.AgentType, WorkDir: w.WorkDir, AgentCmd: w.AgentCmd,
-				AgentArgs: w.AgentArgs, AgentEnv: w.AgentEnv, AgentOptions: w.AgentOptions,
+				AgentArgs: w.AgentArgs, AgentEnv: w.AgentEnv, AgentOptions: w.AgentOptions, Language: w.Language,
 				PlatformType: w.PlatformType, Options: w.Options, GateURL: w.GateURL, GateFallback: w.GateFallback,
 				OwnerOpenID: w.FeishuOwnerOpenID, DisplayName: w.DisplayName, NameCustomized: w.NameCustomized, AdminFrom: w.AdminFrom, MemberWorkspaces: w.MemberWorkspaces,
 				AllPlatformsOfType: w.AllPlatformsOfType}

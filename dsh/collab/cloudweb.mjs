@@ -790,10 +790,14 @@ export class CloudWebGateway {
         this.approvals.open({
           room, author: member, text,
           actions: [...decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
-            ...(decisions.some(([decision]) => decision === 'allow_all') ? [{ decision: CHANNEL_DECISION, label: '本频道不再询问' }] : [])],
+            ...(this.hub.store.boundPath(room) && decisions.some(([decision]) => decision === 'allow_all') ? [{ decision: CHANNEL_DECISION, label: '本频道不再询问' }] : [])],
           meta: { gateway: this, bot: member.id, sessionKey },
           check: () => {
             if (!this.bots.has(member.id)) throw new CollabError('offline', `${member.name} 已断线，权限请求还在等待，重连后会失效`);
+          },
+          mapDecision: decision => {
+            if (decision === CHANNEL_DECISION && !this.hub.store.boundPath(room)) throw new CollabError('invalid', '请先选择频道文件夹，再开启完全访问');
+            return decision;
           },
           onDecide: (decision) => {
             // #2841: "not again in this channel" = the channel's level becomes full access, then the bridge gets allow_all.

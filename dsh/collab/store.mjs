@@ -654,11 +654,15 @@ export class Store {
   accessChoices(roomId) {
     const rows = this.db.prepare('SELECT member_id, level FROM room_access WHERE room_id = ?').all(this.settingsRoom(roomId));
     const members = new Map();
-    let channel;
-    for (const r of rows) { if (r.member_id === '') channel = r.level; else members.set(r.member_id, r.level); }
+    let channel = 'readonly';
+    const bound = this.boundPath(roomId) !== undefined;
+    for (const r of rows) {
+      const level = !bound && r.level === 'full' ? 'readonly' : r.level;
+      if (r.member_id === '') channel = level; else members.set(r.member_id, level);
+    }
     return { channel, members };
   }
-  /** #2841: the level chosen for one member in a room: its own pick, else the channel-wide one, else undefined. */
+  /** #2841: the level chosen for one member in a room: its own pick, else the channel-wide one, defaulting to read-only. */
   accessChoice(roomId, memberId) {
     const { channel, members } = this.accessChoices(roomId);
     return members.get(memberId) ?? channel;

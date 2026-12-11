@@ -110,3 +110,13 @@ describe('project detail settings naming', () => {
     expect(updateProject).toHaveBeenCalledWith('coder', expect.objectContaining({ display_name: '小码', name_customized: true, agent_type: 'claudecode' }));
   });
 });
+
+it('explains permission consequences without backend jargon', async () => {
+  await render();
+  await clickText('projects.tabs.settings');
+  const mode = [...container.querySelectorAll('select')].find(s => [...s.options].some(o => o.value === 'yolo'))!;
+  expect(mode).toBeTruthy();
+  expect(mode.textContent).not.toContain('yolo (bypass)');
+  expect(mode.querySelector('option[value="yolo"]')!.textContent).toContain('完全访问');
+  expect(container.textContent).toContain('修改文件和执行命令前均需批准');
+});
