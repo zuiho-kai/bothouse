@@ -31,6 +31,14 @@ export const MAX_ATTEMPTS = 5;
 // 到时自动断；不设固定上限。
 // 沿用：DSH web 常用端口 3081（docs/INSTANCE_SETUP.md）的下一个；两端同一常量，发现才对得上。
 export const PAIR_PORT = 3082;
+/**
+ * #2902: macOS 15+ asks once whether an app may reach devices on the local network; every outgoing
+ * TCP connection and UDP send to a Wi-Fi address (the scan, the claim, the WebRTC candidates) is
+ * refused while the answer is "no" or still pending (Apple TN3179, "Local network operations"),
+ * and the refusal looks exactly like a computer that is off. Only a Mac gets this hint.
+ */
+export const MAC_LAN_HINT = '。这台是 Mac：第一次连同一个 Wi-Fi 的电脑时，系统会问「允许 Bothouse 查找本地网络上的设备」，要点允许；点过不允许的，到 系统设置 › 隐私与安全性 › 本地网络 打开 Bothouse，再重试';
+export const macLanHint = (platform = process.platform) => platform === 'darwin' ? MAC_LAN_HINT : '';
 export const MODES = ['temp', 'remember'];
 // 「直到我断开」的临时连接靠指挥端页面心跳保活：刷新页面不断，心跳停了才断。
 // 来源：用户 11-04 17:34「给几秒心跳宽限自动接回，只有关窗/点断开/踢掉才断」；每 3 秒一跳，
@@ -547,7 +555,7 @@ export class PairClient {
     try {
       r = await this.request({ host, port, path: '/collab/pair/claim', method: 'POST', body: { code: String(code ?? ''), mode, name: this.name, duration_ms: duration } });
     } catch {
-      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、配对码还没过期，并且两台电脑连着同一个 Wi-Fi，或都连着 Tailscale');
+      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、配对码还没过期，并且两台电脑连着同一个 Wi-Fi，或都连着 Tailscale' + macLanHint());
     }
     if (r.status !== 200 || typeof r.body?.token !== 'string') {
       throw new PairError(r.body?.code ?? 'refused', r.body?.error ?? '那台电脑拒绝了配对');
@@ -564,7 +572,7 @@ export class PairClient {
     let chan;
     try { chan = await this.dial({ host, port }); } catch (err) {
       if (err instanceof PairError && err.code !== 'unreachable') throw err;
-      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、配对码还没过期，并且两台电脑连着同一个 Wi-Fi，或都连着 Tailscale');
+      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、配对码还没过期，并且两台电脑连着同一个 Wi-Fi，或都连着 Tailscale' + macLanHint());
     }
     const m = await chan.ask({ t: 'claim', code: String(code ?? ''), mode, name: this.name, duration_ms: duration, kind: 'dsh' });
     if (m.t !== 'claimed' || typeof m.token !== 'string') {
@@ -1558,7 +1566,7 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
           probed.push({ name: hello.name || ip, ip, online: true, os: '', via: 'lan', dsh: true, waiting: hello.waiting === true, dsh_name: hello.name ?? null });
         }
         probed.sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(b.dsh) - Number(a.dsh) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
-        return sendJSON(res, 200, { peers: probed });
+        return sendJSON(res, 200, { peers: probed, lan_hint: macLanHint() });
       }
       if (p === '/collab/api/remote/alive' && req.method === 'POST') { client.alive(); return sendJSON(res, 200, { ok: true }); }
       if (p === '/collab/api/remote/links' && req.method === 'GET') {

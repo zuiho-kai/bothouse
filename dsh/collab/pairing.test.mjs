@@ -774,3 +774,10 @@ test('connecting takes the same Wi-Fi and the tailnet; another subnet and public
   assert.equal(await claim('192.168.32.5'), 403);
   assert.equal(await claim('8.8.8.8'), 403);
 });
+
+test('#2902: only a Mac gets the 「本地网络」 permission hint', async () => {
+  const { macLanHint } = await import('./pairing.mjs');
+  assert.match(macLanHint('darwin'), /系统设置 › 隐私与安全性 › 本地网络/);
+  assert.equal(macLanHint('linux'), '');
+  assert.equal(macLanHint('win32'), '');
+});

@@ -1440,11 +1440,14 @@ function peerTag(p) {
   if (p.dsh) return el('span', { class: 'pill-tag pill-ok' }, '在线');
   return el('span', { class: 'pill-tag pill-muted' }, '已发现');
 }
+const GUIDE_TEXT = $('tailscaleGuideText').textContent;
 async function loadPeers() {
   $('peersNote').textContent = '扫描中…';
   $('ctlErr').textContent = '';
   try {
-    const { peers } = await api('api/remote/peers');
+    const { peers, lan_hint } = await api('api/remote/peers');
+    // #2902: on a Mac an unanswered or refused 「本地网络」 permission hides every computer on the Wi-Fi.
+    $('tailscaleGuideText').textContent = GUIDE_TEXT + (lan_hint ? lan_hint.replace(/^。/, '') + '。' : '');
     discoveredPeers = peers || [];
     const ul = $('peers');
     ul.replaceChildren();
