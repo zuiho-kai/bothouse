@@ -20,10 +20,11 @@ class ThTest(unittest.TestCase):
                         f"bad=pathlib.Path({str(root)!r})/('fail-'+'-'.join(a[:2]))\n"
                         "who,_,err=bad.read_text().partition('|') if bad.exists() else ('','','')\n"
                         "if who in ('*',os.environ.get('CC_PROJECT')): sys.exit(err)\n"
+                        f"tiers=pathlib.Path({str(root)!r})/'tiers.json'\n"
                         f"pool=pathlib.Path({str(root)!r})/'pool.json'\n"
                         "if a[:2]==['workspace','list'] and pool.exists(): print(pool.read_text()); sys.exit()\n"
                         "if a[:2]==['workspace','list']: print(json.dumps({'parent':'test:100','pool':[{'id':'900','name':'工作区1','open':0}]}))\n"
-                        "elif a[:2]==['model','list']: print(json.dumps({'models':[{'Name':'opus-x'},{'Name':'haiku-y'}]}))\n"
+                        "elif a[:2]==['model','list']: print(json.dumps({'models':[{'Name':'opus-x'},{'Name':'haiku-y'}],**(json.loads(tiers.read_text()) if tiers.exists() else {})}))\n"
                         "elif a[:2]==['model','set']: print(json.dumps({'ok':True}))\n"
                         "else: print('ok')\n")
         fake.chmod(0o755)
@@ -284,6 +285,86 @@ class ThTest(unittest.TestCase):
         self.assertIn("opus-x", sets[0])
         self.assertIn("--handoff", sets[0])
         self.assertNotIn("--effort", sets[0])
+
+    def tiered(self):
+        """接活角色配了多档：管事和难活 opus-x，干活 haiku-y。"""
+        (self.root / "tiers.json").write_text(json.dumps({"tier_lead": "opus-x", "tier_work": "haiku-y", "tier_hard": "opus-x"}), encoding="utf-8")
+
+    def model_sets(self):
+        return [c["argv"][2] for c in self.bridge_calls() if c["argv"][:2] == ["model", "set"]]
+
+    def test_give_to_a_tiered_role_without_tier_is_refused_and_lists_the_tiers(self):
+        self.tiered()
+        p, r = self.give_one()
+        self.assertNotEqual(r.returncode, 0)
+        for part in ("--tier 普通", "haiku-y", "--tier 难", "opus-x"):
+            self.assertIn(part, r.stderr)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.model_sets(), [])
+
+    def test_give_with_tier_runs_the_task_on_that_tiers_model(self):
+        self.tiered()
+        for word, tier, model in (("普通", "work", "haiku-y"), ("难", "hard", "opus-x")):
+            p, r = self.give_one("--tier", word)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            row = self.board()[-1]
+            self.assertEqual((row["work_tier"], row["model"]), (tier, model))
+            self.assertEqual(self.model_sets()[-1], model)
+        self.assertNotEqual(self.give_one("--tier", "中")[1].returncode, 0)
+
+    def test_give_with_model_to_a_tiered_role_keeps_the_hand_picked_model(self):
+        self.tiered()
+        p, r = self.give_one("--model", "haiku-y")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.board()[0]["model"], "haiku-y")
+        self.assertNotIn("work_tier", self.board()[0])
+
+    def test_tier_is_ignored_for_a_role_without_tiers(self):
+        p, r = self.give_one("--tier", "难")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.model_sets(), [])
+        self.assertNotIn("work_tier", self.board()[0])
+
+    def redo_after(self, mark, *give):
+        self.tiered()
+        p, nid = self.asked(*give)
+        mark(nid)
+        r = self.th("again", nid, "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return p, r
+
+    def rejected(self, nid):
+        f = self.root / "board" / "board.jsonl"
+        rows = self.board()
+        rows[0]["reject_reasons"] = ["第 1 条没过"]
+        f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+
+    def watch_parked(self, nid):
+        (self.root / "data" / "team_workspaces.json").write_text(json.dumps(
+            {"tasks": {nid: {"id": int(nid), "state": "paused", "by": "park", "why": "watch: no progress"}}}), encoding="utf-8")
+
+    def test_a_rejected_task_is_redispatched_on_the_hard_tier_with_a_record(self):
+        p, r = self.redo_after(self.rejected, "--tier", "普通")
+        self.assertEqual(self.model_sets(), ["haiku-y", "opus-x"])
+        self.assertEqual((self.board()[0]["work_tier"], self.board()[0]["model"]), ("hard", "opus-x"))
+        for text in (r.stdout, p.read_text(encoding="utf-8")):
+            self.assertIn("升档", text)
+            self.assertIn("验收打回 1 次", text)
+
+    def test_a_task_the_watch_parked_is_redispatched_on_the_hard_tier(self):
+        p, r = self.redo_after(self.watch_parked, "--tier", "普通")
+        self.assertEqual(self.model_sets(), ["haiku-y", "opus-x"])
+        self.assertIn("看门判没进展", p.read_text(encoding="utf-8"))
+
+    def test_a_plain_redo_or_a_hand_picked_model_is_not_upgraded(self):
+        p, r = self.redo_after(lambda nid: None, "--tier", "普通")
+        self.assertEqual(self.model_sets(), ["haiku-y", "haiku-y"])
+        self.assertNotIn("升档", p.read_text(encoding="utf-8"))
+
+    def test_a_rejected_task_with_a_hand_picked_model_keeps_it(self):
+        p, r = self.redo_after(self.rejected, "--model", "haiku-y")
+        self.assertEqual(self.model_sets(), ["haiku-y", "haiku-y"])
+        self.assertNotIn("work_tier", self.board()[0])
 
     def test_give_with_a_model_not_in_the_list_gives_nothing(self):
         p, r = self.give_one("--model", "nope")

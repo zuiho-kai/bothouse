@@ -244,6 +244,7 @@ type Engine struct {
 	heardRT                      *gateRuntime              // what this role only listened to, gate or not (call_context.go)
 	gateLocal                    bool                      // built-in busy rules when gate is nil (gate_local.go)
 	tiers                        *modelTiers               // maomao fork: gate-driven chat/task model switching (nil = off)
+	dispatch                     dispatchTiers             // models th give picks from for this role's workspace tasks (model_tier.go)
 	modelSwitchMu                sync.Mutex
 	pendingSwitch                map[string]pendingModelSwitch // maomao fork: switches agents asked for, applied before their next turn
 	pendingResetMu               sync.Mutex

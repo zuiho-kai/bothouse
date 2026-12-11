@@ -30,11 +30,17 @@ ENDING_WAIT = 60  # 秒：这件活自己的上一轮还在收尾，等它结束
 # 桥的到点重试收到 3 就停（core/team_wait_external.go thExitConfig）。没办成时输出最后一行是「th: <原因>」，桥照它报。
 EXIT_FAIL, EXIT_CONFIG = 1, 3
 
+# 派活档位（#2840）：--tier 的写法 → 任务板 work_tier 的值；角色配了难活档（桥配置 hard_model）才生效
+TIERS = {"普通": "work", "normal": "work", "难": "hard", "hard": "hard"}
+TIER_NAME = {"work": "干活档", "hard": "难活档"}
+WATCH_PARK_WHY = "watch: no progress"  # 桥 core/team_watch.go watchParkWhy：看门判没进展停下的
+
 # 子命令 → （一行用法，说明）。说明只进总用法；说明里的第二行起是总用法里缩进的补充行。
 USAGE = {
-    "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--short <活名>] [--model <id>] "<一句话任务>"',
+    "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--short <活名>] [--tier 普通|难] [--model <id>] "<一句话任务>"',
              "主角色派活\n聊天频道里的原话和讨论自动附在任务文件末尾；不写 --goal：本频道只有一个开着的长程目标就自动挂上，"
-             "无关的活写 --goal none，有几个目标要写编号；--model 指定工作区做这件活用的模型"),
+             "无关的活写 --goal none，有几个目标要写编号；--tier：接活角色配了多档模型时必写，普通走干活档、难走难活档（被打回或看门判没进展后重派自动升到难活档）；"
+             "--model 手动指定工作区做这件活用的模型，以它为准"),
     "goal": ('th goal [--short <名>] "<用户原话>"', "上一条长程目标，回编号"),
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
@@ -273,6 +279,10 @@ def give(argv):
     model, argv = opt(argv, "--model")
     goal, argv = opt(argv, "--goal")
     short, argv = opt(argv, "--short")
+    tier, argv = opt(argv, "--tier")
+    if tier is not None and tier not in TIERS:
+        die(f"--tier 后面写 普通 或 难，收到的是「{tier}」")
+    tier = TIERS.get(tier)
     if not path or len(argv) != 1 or not argv[0].strip():
         bad_args("give")
     task, path = argv[0].strip(), str(Path(path).expanduser().resolve())
@@ -300,7 +310,7 @@ def give(argv):
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task), assigner=asked_by_bot())
     it = {"id": nid, "what": task, "where": path}
     try:
-        to = take(it, chat, model)
+        to = take(it, chat, model, tier, must=True)
     except SystemExit:
         board.unadd(nid)
         raise
@@ -313,7 +323,7 @@ def give(argv):
         raise
     if gid:
         board.goal_step(gid, nid)
-    print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else "")
+    print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else f"，{TIER_NAME[to[6]]} {to[4]}" if to[6] else "")
           + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
           + "。本轮到此结束，交回后系统叫你验收。")
 
@@ -447,33 +457,63 @@ def workers(it, chat):
     return names, fixed
 
 
-def model_for(it, project, model):
-    """这件活用的（模型，强度）：这次指定的，没有就照这件活记着的。用不了按配置错退出；
+def model_for(it, project, model, tier=None, must=False):
+    """这件活用的（模型，强度，档）：这次 --model 指定的；没有而接活角色配了难活档，就照档（这次给的 tier，没有就照这件活记着的
+    work_tier）在它的配置里取，must（新派的活）没写档就报错列出可选档；都没有照这件活记着的模型。用不了按配置错退出；
     只是换了人接、新的人没有记着的那个模型，就用他自己的。"""
-    want, effort = (model, None) if model else (it.get("model"), it.get("effort"))
+    hand = model or (it.get("model") and not it.get("work_tier"))  # 手带 --model 的活以它为准，不走档
+    ts = None if hand else _model.tiers(project)
+    if ts:
+        tier = tier or it.get("work_tier")
+        if not tier and must:
+            die(f"{_team.name_of(project)}配了多档模型，派活要写这件活是普通还是难，没交。可选：\n"
+                f"  --tier 普通　干活档 {ts['work']}\n  --tier 难　难活档 {ts['hard']}\n"
+                "拿不准写普通：被打回或看门判没进展后重派会自动升到难活档。要手动指定模型用 --model <id>。")
+        if tier:
+            bad = _model.check(ts[tier], None, project)
+            if bad:
+                die(f"#{it['id']} 的{TIER_NAME[tier]}模型 {ts[tier]} 不能用：{bad}；用 --model <id> 换一个", EXIT_CONFIG)
+            return ts[tier], None, tier
+        return None, None, None  # 配档之前派出去的活：照它原来的（角色自己的模型）
+    if tier and must:
+        print(f"th: {project} 没配难活档，--tier 不起作用，按它自己的模型做", file=sys.stderr)
+    want, effort = (model, None) if model else (None, None) if it.get("work_tier") else (it.get("model"), it.get("effort"))
     bad = _model.check(want, effort, project) if want else None
     if not bad:
-        return want, effort
+        return want, effort, None
     if model or project == (it.get("executor") or it.get("dispatcher")):
         die(f"#{it['id']} 的模型 {want} 不能用：{bad}；用 --model <id> 换一个", EXIT_CONFIG)
     print(f"th: {project} 用不了记着的模型 {want}，按它自己的模型做", file=sys.stderr)
-    return None, None
+    return None, None, None
 
 
-def take(it, chat, model):
-    """给活认领一个工作区。返回（工作区 key，工作区名，接活的项目，它是不是固定执行者，模型，强度）。"""
+def tier_up_why(it):
+    """这件活重派时该不该升到难活档，该升返回原因：被验收打回过，或上一次是看门判没进展停下的。已在难活档返回 ""。"""
+    if it.get("work_tier") == "hard":
+        return ""
+    rounds = len(it.get("reject_reasons") or [])
+    if rounds:
+        return f"验收打回 {rounds} 次"
+    state = (board.workspace_state().get("tasks") or {}).get(str(it["id"])) or {}
+    if state.get("by") == "park" and state.get("why") == WATCH_PARK_WHY:
+        return "看门判没进展"
+    return ""
+
+
+def take(it, chat, model, tier=None, must=False):
+    """给活认领一个工作区。返回（工作区 key，工作区名，接活的项目，它是不是固定执行者，模型，强度，档）。"""
     names, fixed = workers(it, chat)
     if not names:
         die(f"#{it['id']} 的来源频道对接活的人都隔离了，没交", EXIT_CONFIG)
     state = (board.workspace_state().get("tasks") or {}).get(str(it["id"])) or {}
     own, task = str(state.get("session_ws") or it.get("ws_was") or ""), str(it.get("what") or "")
     for k, project in enumerate(names):
-        want, effort = model_for(it, project, model)
+        want, effort, used = model_for(it, project, model, tier, must)
         same = project == (it.get("executor") or it.get("dispatcher"))  # 换了人接：原工作区没有他的会话，不优先
         try:
             key, name = pick(chat, task, it["id"], project, own if same else "",
                              leave=str(it.get("pause_why") or "").startswith(board.REROUTE_WHY))
-            return key, name, project, project == fixed, want, effort
+            return key, name, project, project == fixed, want, effort, used
         except Cooling as e:
             if k + 1 == len(names):
                 raise
@@ -482,12 +522,16 @@ def take(it, chat, model):
 
 def hand_over(it, chat, to, model, path, text, again=""):
     """活交给认领到的工作区（to 是 take 的结果）：记上板、切模型、叫醒。哪步没成就退出，放回工作区和板由调用方做。"""
-    nid, (key, name, project, fixed, want, effort) = it["id"], to
+    nid, (key, name, project, fixed, want, effort, tier) = it["id"], to
     caller = _team.project()
     # 固定执行者只跑活，验收、提问找派活的人：跑这条命令的，或（就是执行者自己在跑时）原来派的
     boss = project if not fixed else it.get("dispatcher") or caller if caller == project else caller
     if model:
         board.set_model(nid, model)
+        board.set_work_tier(nid, None)
+    elif tier:
+        board.set_model(nid, want)
+        board.set_work_tier(nid, tier)
     board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}", dispatcher=boss, executor=project if fixed else "")
     board.rebind(nid, key, chat=chat)
     bad = _model.apply(key, want, effort, project, behind_turn=True)
@@ -512,8 +556,10 @@ def redo(nid, head, why, user=False, model=None):
         die(f"#{nid} 还在工作区里做着，不重新交；要补话用 th say {nid} \"<话>\"")
     path = str(it.get("where") or "")
     chat, has_file = board.owner_chat(it) or here_chat(), os.path.isfile(path)
-    to = take(it, chat, model)
+    up = "" if model else tier_up_why(it)
+    to = take(it, chat, model, "hard" if up else None)
     key, name = to[:2]
+    up = up if to[6] == "hard" else ""  # 接活角色没配难活档、或这件活手带了模型：不升
     asked = board.wait_kind_of(it) in ("user", "lead")
     line = ("主频道带来的话（不是用户说的）：" if not user else _source.USER_ANSWER if asked else "用户原话：") + why
     try:
@@ -533,6 +579,12 @@ def redo(nid, head, why, user=False, model=None):
         if has_file:
             board.append_forward(path, f"{board._now()} ⚠️ 上面最后一句没送到工作区，#{nid} 已退回接回前的状态。")
         raise
+    if up:
+        note = f"{board._now()} 升档：#{nid} 改用难活档 {to[4]}（原来 {it.get('model') or '角色自己的模型'}），原因：{up}。"
+        if has_file:
+            board.append_forward(path, note)
+        board.event(nid, "tier_up", it, note)
+        print("th: " + note)
     return name
 
 
