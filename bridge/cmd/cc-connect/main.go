@@ -257,6 +257,8 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"isolation":    runIsolation,
 	"rules":        runRules,
 	scope.ServeArg: runMCPTap, // bridge tools over MCP stdio (mcp_tap.go)
+
+	scope.FenceCheckArg: runFenceCheck, // folder fence path check for the fence-guard hook (fence_check.go)
 }
 
 func main() {

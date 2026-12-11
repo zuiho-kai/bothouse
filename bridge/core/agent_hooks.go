@@ -41,6 +41,9 @@ type agentHook struct {
 var agentHooks = []agentHook{
 	{"bash-guard", "PreToolUse", "Bash|bash|job_output", 10},
 	{"param-source-guard", "PreToolUse", "Edit|Write|MultiEdit|edit|write|str_replace_editor", 10},
+	// Folder fence (half block): refuses a file write outside the channel's folders or on a protected file. It asks
+	// `bothouse fence-check` (the only place the path rule lives) and passes when the session has no fence env.
+	{"fence-guard", "PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|edit|write|str_replace_editor", 10},
 	{"dispatch-review-guard", "PreToolUse",
 		"Agent|Task|Edit|Write|MultiEdit|NotebookEdit|subagent|subagent_fork|workflow|edit|write|str_replace_editor", 10},
 	// Blocks a reply that puts a choice/decision question to the user without the agent's own answer first.
@@ -498,6 +501,7 @@ var AgentHookCLIs = []string{"claudecode", "dsh", "gemini", "antigravity", "pi",
 var iflowMatchers = map[string]string{
 	"bash-guard":            "run_shell_command|Bash|bash",
 	"param-source-guard":    "replace|multi_edit|write_file|Edit|Write|MultiEdit",
+	"fence-guard":           "replace|multi_edit|write_file|Edit|Write|MultiEdit",
 	"dispatch-review-guard": "replace|multi_edit|write_file|Edit|Write|MultiEdit|Agent|Task|subagent",
 }
 
@@ -509,6 +513,7 @@ var iflowMatchers = map[string]string{
 var geminiMatchers = map[string]string{
 	"bash-guard":            "run_shell_command",
 	"param-source-guard":    "write_file|replace",
+	"fence-guard":           "write_file|replace",
 	"dispatch-review-guard": "invoke_agent|write_file|replace",
 	"codemap-inject":        "invoke_agent",
 	"codemap-fill":          "invoke_agent",
@@ -601,7 +606,19 @@ var codexMatchers = map[string]string{"bash-guard": "Bash", "dispatch-review-gua
 // .claude/settings.json hooks and matches the Claude Code names in a matcher against its own tools.
 var grokHooks = []string{"bash-guard", "dispatch-review-guard", "choice-ask-guard", "codemap-inject", "codemap-fill"}
 
+// fenceGuardCLIs get fence-guard by default: CLIs with a pre-tool hook that run in a channel folder and load it
+// there. Claude Code blocks natively and Codex has its own list; the rest stay at "remind".
+var fenceGuardCLIs = []string{"dsh", "pi", "opencode", "gemini"}
+
 func (o AgentHookOptions) names() ([]string, error) {
+	names, err := o.baseNames()
+	if err == nil && len(o.Only) == 0 && !slices.Contains(fenceGuardCLIs, o.CLI) {
+		names = slices.DeleteFunc(names, func(n string) bool { return n == "fence-guard" })
+	}
+	return names, err
+}
+
+func (o AgentHookOptions) baseNames() ([]string, error) {
 	if len(o.Only) == 0 {
 		if o.CLI == "codex" {
 			return slices.Clone(codexHooks), nil
