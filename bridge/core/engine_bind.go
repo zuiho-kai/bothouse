@@ -404,7 +404,13 @@ func (e *Engine) commandContext(p Platform, msg *Message) (Agent, *SessionManage
 // the resolved workspace path for callers that need to forward it to
 // processInteractiveMessageWith (idle reaper bookkeeping, reply footer, etc).
 func (e *Engine) commandContextWithWorkspace(p Platform, msg *Message) (Agent, *SessionManager, string, string, error) {
-	if !e.multiWorkspace || usesProjectChat(p) {
+	if usesProjectChat(p) {
+		return e.agent, e.sessions, msg.SessionKey, "", nil
+	}
+	if r, ok := e.channelFolderContext(msg.SessionKey); ok {
+		return r.agent, r.sessions, r.interactiveKey, r.workspace, nil
+	}
+	if !e.multiWorkspace {
 		return e.agent, e.sessions, msg.SessionKey, "", nil
 	}
 	channelID := effectiveChannelID(msg)
