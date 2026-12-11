@@ -1,19 +1,19 @@
 <!-- bothouse-readme-status:v1 -->
 # bothouse repository status / 仓库状态
 
-Last successful update / 最后成功更新: **2026-12-10T22:45:07Z**
+Last successful update / 最后成功更新: **2026-12-11T15:06:37Z**
 
 | Metric / 指标 | Value / 数值 |
 | --- | ---: |
 | Stars | 396 |
-| Forks | 67 |
-| Open issues / 未关闭 Issues | 52 |
-| Open PRs / 未关闭 PR | 42 |
-| Closed PRs in 30 days / 30 天内关闭 PR | 1183 |
-| Commits in 30 days / 30 天内提交 | 2399 |
+| Forks | 68 |
+| Open issues / 未关闭 Issues | 67 |
+| Open PRs / 未关闭 PR | 40 |
+| Closed PRs in 30 days / 30 天内关闭 PR | 1223 |
+| Commits in 30 days / 30 天内提交 | 2328 |
 | Latest release / 最新版本 | v0.1.108 |
 
-Window / 统计窗口（UTC）: 2026-11-10T22:45:07Z → 2026-12-10T22:45:07Z.
+Window / 统计窗口（UTC）: 2026-11-11T15:06:37Z → 2026-12-11T15:06:37Z.
 
 Closed PRs include merged PRs. Commits count all history reachable from the default branch, including merge and bot commits. GitHub search can lag behind recent events.
 
