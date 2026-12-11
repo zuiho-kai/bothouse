@@ -108,8 +108,17 @@ func TestAgentHooksOnOffKeepsUserContent(t *testing.T) {
 	}
 	p, _ := os.ReadFile(filepath.Join(wd, "CLAUDE.md"))
 	if !strings.HasPrefix(string(p), "# 角色\n你是橘。\n\n"+hookRulesBegin) || strings.Count(string(p), hookRulesBegin) != 1 ||
-		!strings.Contains(string(p), "【免审:小改动】") || !strings.Contains(string(p), filepath.Join(data, "hooks", "run.py")+" --role "+hookQuote(wd)+" off") {
+		!strings.Contains(string(p), "dispatch-review-guard") || !strings.Contains(string(p), filepath.Join(data, "hooks", "run.py")+" --role "+hookQuote(wd)+" off") {
 		t.Fatalf("persona = %q", p)
+	}
+	// #2898 on-demand: the persona keeps one line per hook and points to the full text, which holds the details
+	full := filepath.Join(data, "hooks", "hook-rules.zh.md")
+	if !strings.Contains(string(p), full) || strings.Contains(string(p), "【免审:小改动】") || strings.Contains(string(p), "SERIAL_MAX") {
+		t.Fatalf("persona should hold only the brief lines and the full-text path %s: %q", full, p)
+	}
+	if f, err := os.ReadFile(full); err != nil || !strings.Contains(string(f), "【免审:小改动】") || !strings.Contains(string(f), "SERIAL_MAX") ||
+		strings.Contains(string(f), "{{") {
+		t.Fatalf("full rules %s = %q, %v", full, f, err)
 	}
 
 	// one hook off: its entry and its rule line go, the rest stay
