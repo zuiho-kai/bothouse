@@ -131,6 +131,39 @@ def keenable(q, n, px):  # Keenable's own API, so the CN proxy is not used
     return [{"title": r.get("title"), "url": r.get("url"), "snippet": " ".join((r.get("snippet") or "").split())[:200]}
             for r in _keenable("search", {"query": q, "max_results": min(max(n, 1), 50)})]
 
+MONID_API = "https://api.monid.ai"
+
+def monid(q, n, px):
+    import time
+    import requests
+    headers = {"Authorization": "Bearer " + os.environ["MONID_API_KEY"]}
+    body = {"provider": "everyinfra", "endpoint": "/web/search",
+            "input": {"body": {"keyword": q, "limit": min(max(n, 1), 10)}}}
+    deadline = time.monotonic() + 20
+    r = requests.post(f"{MONID_API}/v1/run", json=body, headers=headers, timeout=20)
+    if r.status_code == 202:
+        run_id = urllib.parse.quote(r.json()["runId"], safe="")
+        while True:
+            if deadline - time.monotonic() <= 2:
+                raise RuntimeError("monid run timed out")
+            time.sleep(2)
+            r = requests.get(f"{MONID_API}/v1/runs/{run_id}", headers=headers,
+                             timeout=max(deadline - time.monotonic(), 0.001))
+            if r.status_code != 200 or r.json().get("status") in (
+                    "COMPLETED", "FAILED", "TIMED_OUT", "STOPPED", "BLOCKED"):
+                break
+    if r.status_code != 200: raise RuntimeError(f"monid HTTP {r.status_code}: {r.text[:200]}")
+    run = r.json()
+    vendor = run.get("providerResponse") or {}
+    status = vendor.get("httpStatus") or 0
+    if status >= 400: raise RuntimeError(f"EveryInfra HTTP {status}: {str(vendor.get('error'))[:200]}")
+    if run.get("status", "COMPLETED") != "COMPLETED":
+        raise RuntimeError(f"monid run {run['status']}")
+    output = run["output"]
+    rows = output if isinstance(output, list) else output.get("results") or []
+    return [{"title": r.get("title"), "url": r.get("url"),
+             "snippet": " ".join((r.get("text") or "").split())[:200]} for r in rows]
+
 def zhihu(q, n, px):
     return _first([sogou, baidu, so360], q + " site:zhihu.com", n, px)
 
@@ -158,6 +191,8 @@ def search(q, n=6, engine="auto"):
         engine = "cn+global" if re.search(r"[一-鿿]", q) else "global"
     groups = {"global": lambda: _first([ddgs], q, n, px), "cn": None, "zhihu": lambda: zhihu(q, n, px)}
     single = {"baidu": baidu, "sogou": sogou, "so360": so360, "bili": bili, "keenable": keenable}
+    if os.environ.get("MONID_API_KEY"):
+        single["monid"] = monid
     if engine in single:
         return _first([single[engine]], q, n, px)[:n]
     parts = []

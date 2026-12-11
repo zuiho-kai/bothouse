@@ -70,3 +70,7 @@ scraping until you fill in its `play_url()` with one of them.
 `keenable` is the [Keenable](https://keenable.ai) search and fetch API. It is used only when you name it (`keenable`,
 or combined like `keenable+cn`) and needs no key (1000 requests per hour per IP); `KEENABLE_API_KEY` raises the
 limits. The query or URL is sent to api.keenable.ai.
+
+For EveryInfra web search through [Monid](https://docs.monid.ai), set `MONID_API_KEY` in the
+tool's environment and select `monid` with `search "query" 5 monid` (or combine it as
+`monid+global`). The query is sent to Monid. Monid returns up to 10 results per search.
