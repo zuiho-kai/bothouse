@@ -59,8 +59,8 @@ async function openCrop() {
   }
 }
 
-function drag(element: HTMLElement, from: [number, number], to: [number, number]) {
-  const at = ([clientX, clientY]: [number, number]) => ({ button: 0, isPrimary: true, pointerId: 1, clientX, clientY })
+function drag(element: HTMLElement, from: [number, number], to: [number, number], button = 0) {
+  const at = ([clientX, clientY]: [number, number]) => ({ button, isPrimary: true, pointerId: 1, clientX, clientY })
   fireEvent.pointerDown(element, at(from))
   fireEvent.pointerMove(element, at(to))
   fireEvent.pointerUp(element, at(to))
@@ -73,6 +73,34 @@ it('#3226 drags the dialog by its title bar without moving the picture', async (
   drag(title, [300, 200], [400, 250])
   expect(dialog.style.transform).toBe('translate(100px, 50px)')
   expect({ left: picture().left, top: picture().top }).toEqual(before)
+})
+
+it('#3226 a right-button press on the title bar does not drag the dialog', async () => {
+  const { dialog, title } = await openCrop()
+  drag(title, [300, 200], [400, 250], 2)
+  expect(dialog.style.transform).toBe('translate(0px, 0px)')
+  // The same drag with the left button does move it, so the check above is not true for some other reason.
+  drag(title, [300, 200], [400, 250])
+  expect(dialog.style.transform).toBe('translate(100px, 50px)')
+})
+
+it('#3226 pressing and releasing on the title bar does not close the dialog', async () => {
+  const { dialog, title } = await openCrop()
+  const backdrop = dialog.parentElement!
+  const open = () => screen.queryByRole('dialog', { name: zh.memberAvatarCrop })
+  fireEvent.mouseDown(title)
+  fireEvent.mouseUp(title)
+  fireEvent.click(title)
+  expect(open()).not.toBeNull()
+  // Pressed on the title bar, released over the backdrop (the pointer left the dialog while dragging).
+  fireEvent.pointerDown(title, { button: 0, isPrimary: true, pointerId: 1, clientX: 300, clientY: 200 })
+  fireEvent.mouseDown(title)
+  fireEvent.mouseUp(backdrop)
+  fireEvent.click(backdrop)
+  expect(open()).not.toBeNull()
+  // Control: a press on the backdrop itself does close it, so the checks above can fail.
+  fireEvent.mouseDown(backdrop)
+  expect(open()).toBeNull()
 })
 
 it('#3226 keeps the dragged dialog inside the window, 16px from each edge', async () => {
