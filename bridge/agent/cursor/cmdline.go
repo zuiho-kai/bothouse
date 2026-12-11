@@ -3,6 +3,7 @@ package cursor
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"unicode/utf16"
 )
@@ -10,6 +11,15 @@ import (
 // Windows CreateProcessW rejects a command line longer than this many UTF-16
 // code units (including the trailing NUL the API expects room for).
 const windowsCreateProcessLimit = 32767
+
+// windowsCmdExeLimit is cmd.exe's own limit. A start error is only blamed on the
+// command line above it, so an over-long executable path keeps its real error.
+const windowsCmdExeLimit = 8191
+
+// enforceWindowsCmdLineLimit gates every check here: macOS and Linux accept much
+// longer command lines, so a long prompt must still go through there.
+// A variable so tests can cover the Windows behaviour on any platform.
+var enforceWindowsCmdLineLimit = runtime.GOOS == "windows"
 
 // errCmdLineTooLong is returned when the first process start would exceed the
 // Windows CreateProcess command-line limit. The text is intentionally Chinese
@@ -37,6 +47,18 @@ func cmdLineTooLongMessage(units int) string {
 		windowsCreateProcessLimit, units)
 }
 
+// exceedsWindowsCmdLineLimit reports whether units plus the trailing NUL is too
+// long to start a process on this platform.
+func exceedsWindowsCmdLineLimit(units int) bool {
+	return enforceWindowsCmdLineLimit && units >= windowsCreateProcessLimit
+}
+
+// startFailedFromCmdLineLength reports whether a process start error was caused by
+// the command-line length.
+func startFailedFromCmdLineLength(err error, units int) bool {
+	return enforceWindowsCmdLineLimit && units > windowsCmdExeLimit && isWindowsCmdLineTooLong(err)
+}
+
 func isWindowsCmdLineTooLong(err error) bool {
 	if err == nil {
 		return false
@@ -47,6 +69,5 @@ func isWindowsCmdLineTooLong(err error) bool {
 	s := err.Error()
 	lower := strings.ToLower(s)
 	return strings.Contains(lower, "filename or extension is too long") ||
-		strings.Contains(lower, "the command line is too long") ||
-		strings.Contains(lower, "parameter is incorrect") && strings.Contains(lower, "createprocess")
+		strings.Contains(lower, "the command line is too long")
 }

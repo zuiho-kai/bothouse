@@ -62,7 +62,33 @@ func TestIsWindowsCmdLineTooLong(t *testing.T) {
 	}
 }
 
+func setEnforceWindowsCmdLineLimit(t *testing.T, on bool) {
+	t.Helper()
+	old := enforceWindowsCmdLineLimit
+	enforceWindowsCmdLineLimit = on
+	t.Cleanup(func() { enforceWindowsCmdLineLimit = old })
+}
+
+func TestCmdLineLimit_BoundaryAndPlatform(t *testing.T) {
+	tooLong := errors.New("The filename or extension is too long.")
+	setEnforceWindowsCmdLineLimit(t, true)
+	if exceedsWindowsCmdLineLimit(windowsCreateProcessLimit-1) || !exceedsWindowsCmdLineLimit(windowsCreateProcessLimit) {
+		t.Fatal("limit must count the trailing NUL")
+	}
+	if startFailedFromCmdLineLength(tooLong, 200) {
+		t.Fatal("a short command line must keep the original start error")
+	}
+	if !startFailedFromCmdLineLength(tooLong, 30000) {
+		t.Fatal("a long command line must be reported as too long")
+	}
+	setEnforceWindowsCmdLineLimit(t, false)
+	if exceedsWindowsCmdLineLimit(40000) || startFailedFromCmdLineLength(tooLong, 40000) {
+		t.Fatal("the Windows limit must not apply on other platforms")
+	}
+}
+
 func TestSend_RejectsOversizeBeforeStart(t *testing.T) {
+	setEnforceWindowsCmdLineLimit(t, true)
 	cs, err := newCursorSession(context.Background(), `C:\fake\cursor-agent-direct.exe`, []string{strings.Repeat("验", 33000)}, t.TempDir(), "", "force", "", nil)
 	if err != nil {
 		t.Fatal(err)
