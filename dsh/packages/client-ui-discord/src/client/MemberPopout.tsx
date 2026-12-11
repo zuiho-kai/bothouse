@@ -6,7 +6,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AccessChoice, ChannelMember, MemberModel, MemberPatch, MemberPersona, ModelRoute, RoomFolders } from './channel-source.ts'
+import type { AccessChoice, MemberAccess, ChannelMember, MemberModel, MemberPatch, MemberPersona, ModelRoute } from './channel-source.ts'
 import { errorText } from './channel-source.ts'
 import type { NS } from './locales.ts'
 import { AccessSegments, fenceText } from './FolderControls.tsx'
@@ -387,9 +387,6 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
     </div>
   )
 }
-
-/** #2841: a member's access in the current channel, as the settings view lists it. */
-export type MemberAccess = NonNullable<RoomFolders['access']>['members'][number]
 
 const LEVEL_LABEL = { full: 'accessFull', edit: 'accessEdit', ask: 'accessAsk', readonly: 'accessReadonly', unknown: 'accessUnknown' } as const
 const LEVEL_HINT = { full: 'accessFullHint', edit: 'accessEditHint', ask: 'accessAskHint', readonly: 'accessReadonlyHint', unknown: 'accessUnknownHint' } as const
