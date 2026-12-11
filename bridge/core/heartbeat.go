@@ -512,7 +512,7 @@ func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry) {
 	hs.mu.Unlock()
 
 	if cfg.OnlyWhenIdle {
-		session := entry.engine.folderOrOwnRoute(cfg.SessionKey).sessions.GetOrCreateActive(cfg.SessionKey)
+		session := folderOrOwnRoute(entry.engine, cfg.SessionKey).sessions.GetOrCreateActive(cfg.SessionKey)
 		if !session.TryLock() {
 			slog.Debug("heartbeat: session busy, skipping", "project", entry.project, "session_key", cfg.SessionKey)
 			hs.mu.Lock()

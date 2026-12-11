@@ -135,7 +135,7 @@ func restoreChannelFolders(e *Engine) {
 
 // channelFolderContext is where a session bound to a channel folder runs: the folder's agent,
 // session store and interactive key. ok false: the session has no channel folder.
-func (e *Engine) channelFolderContext(sessionKey string) (messageRoute, bool) {
+func channelFolderContext(e *Engine, sessionKey string) (messageRoute, bool) {
 	key := e.sendWorkDirForSession(sessionKey)
 	if !isChannelFolderKey(key) {
 		return messageRoute{}, false
@@ -150,8 +150,8 @@ func (e *Engine) channelFolderContext(sessionKey string) (messageRoute, bool) {
 
 // folderOrOwnRoute is where a heartbeat or webhook turn runs: the session's channel folder,
 // else the role's own agent.
-func (e *Engine) folderOrOwnRoute(sessionKey string) messageRoute {
-	if route, ok := e.channelFolderContext(sessionKey); ok {
+func folderOrOwnRoute(e *Engine, sessionKey string) messageRoute {
+	if route, ok := channelFolderContext(e, sessionKey); ok {
 		return route
 	}
 	return messageRoute{agent: e.agent, sessions: e.sessions, interactiveKey: sessionKey}
@@ -159,8 +159,8 @@ func (e *Engine) folderOrOwnRoute(sessionKey string) messageRoute {
 
 // sessionRoute is where a scheduled job's turn runs: the session's channel folder, else its
 // channel's workspace, else the role's own agent.
-func (e *Engine) sessionRoute(p Platform, sessionKey string) messageRoute {
-	route := e.folderOrOwnRoute(sessionKey)
+func sessionRoute(e *Engine, p Platform, sessionKey string) messageRoute {
+	route := folderOrOwnRoute(e, sessionKey)
 	if route.workspace != "" || !e.multiWorkspace {
 		return route
 	}
