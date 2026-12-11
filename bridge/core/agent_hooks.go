@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // AgentHookFS holds bridge/contrib/hooks and the gate's wiki lookup (contrib/gate/ctxsvc.py, wiki_search.py),
@@ -1703,11 +1704,25 @@ func RefreshAgentHookRules(dataDir, cli, workDir string) (string, error) {
 	if python == "" {
 		python = "python3"
 	}
-	if err := writeHookRules(persona, "", o.personaEnabled(persona, on), python, dir, workDir); err != nil {
+	if err := writeHookRules(persona, hookBlockLang(string(before)), o.personaEnabled(persona, on), python, dir, workDir); err != nil {
 		return "", err
 	}
 	if after, err := os.ReadFile(persona); err == nil && string(after) != string(before) {
 		return persona, nil
 	}
 	return "", nil
+}
+
+// hookBlockLang: the language ("zh" or "en") of the hook block already in persona, read from its heading line.
+// The language picked at setup is saved nowhere else, and the bridge's own locale can differ from it (a service
+// has no LANG), so a refresh that asked the system turned Chinese blocks English (#2911).
+func hookBlockLang(persona string) string {
+	_, block, _ := strings.Cut(persona, hookRulesBegin)
+	head, _, _ := strings.Cut(strings.TrimSpace(block), "\n")
+	for _, r := range head {
+		if unicode.Is(unicode.Han, r) {
+			return "zh"
+		}
+	}
+	return "en"
 }
