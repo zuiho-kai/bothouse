@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -422,5 +423,33 @@ func TestStreamSession_QuotaRefusalFromResultAfterExit(t *testing.T) {
 	terminal, _ = quotaResultFeed(t, "", "RESOURCE_EXHAUSTED (code 429): Too many requests.")
 	if reset, ok := core.QuotaExhaustedReset(terminal); ok {
 		t.Fatalf("refusal without a countdown marked as quota reset %q", reset)
+	}
+}
+
+// agy can exit between two probes: the first reads a record whose error step is
+// not written yet, the next finds no listener. The result line then decides.
+func TestStreamSession_QuotaRefusalWhenAgyExitsMidProbe(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			_, _ = io.WriteString(w, `{"status":"CASCADE_RUN_STATUS_RUNNING","numTotalSteps":1,"trajectory":{"cascadeId":"fixture-conversation","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"}]}}`)
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	base, err := newAntigravitySession(context.Background(), "echo", nil, t.TempDir(), "", "plan", "fixture-conversation", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = base.Close() })
+	s := &streamSession{antigravitySession: base, busy: true, quota: &nativeQuota{pid: 123, address: server.URL, csrf: "fixture-csrf"}}
+	s.turn = streamTurnEvidence{conversationID: "fixture-conversation", start: 0, last: 1, seen: true, failed: true}
+	var ev agyStreamEvent
+	ev.Result.ConversationID, ev.Result.Status = "fixture-conversation", "ERROR"
+	ev.Result.Error = "Individual quota reached. Resets in 44h35m21s."
+	_, failure := s.verifyFailedTurn(ev)
+	if reset, ok := quotaFailureOf(failure); !ok || reset != "44h35m21s" {
+		t.Fatalf("quota mark = %q, %v (calls=%d)", reset, ok, atomic.LoadInt32(&calls))
 	}
 }

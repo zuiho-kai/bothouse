@@ -149,7 +149,8 @@ const (
 // answer. This diagnoses a failure that is already certain, so it gets a short
 // budget of its own rather than the verification budget: without a typed
 // refusal the caller keeps the generic failure it had before. read reports
-// whether the record was reached at all.
+// whether the record could still be read at the end: agy may exit between two
+// probes, and a half-written record read before that decides nothing.
 func (s *streamSession) quotaRefusal(t streamTurnEvidence, resultConversationID string) (reset string, refused, read bool) {
 	// Only the turn this result belongs to may be read: same conversation on
 	// three sides, and a stream that saw its own user-input boundary.
@@ -175,7 +176,7 @@ func (s *streamSession) quotaRefusal(t streamTurnEvidence, resultConversationID 
 		}
 		trajectory, err := s.quota.trajectory(ctx, t.conversationID)
 		if err != nil || trajectory == nil {
-			return "", false, read
+			return "", false, false
 		}
 		read = true
 		if reset, ok := trajectory.quotaReset(t); ok {
