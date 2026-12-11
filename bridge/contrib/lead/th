@@ -3,7 +3,8 @@
 
 各子命令的用法只写在下面的 USAGE 表里：不带参数跑 th 打印的总用法、各子命令参数不对时报的那一行，都从它取。
 
-任务文件要有两节标题：用户原话、验收标准（几级标题都行）。别的不查：交回的成品在不在盘上、PR 检查绿没绿由桥在交回时核
+任务文件要有两节标题：用户原话、验收标准（几级标题都行）。里面写的参照路径要是盘上存在的完整路径（_refs.py），
+不然不派；一件活换了工作区，上一棒留下的文件和最后几步由程序附进任务文件（_prev_leg.py）。别的不查：交回的成品在不在盘上、PR 检查绿没绿由桥在交回时核
 （core/team_report_precheck.go），其余交给主角色验收那一次（core/team_thin.go）。
 """
 import json, os, re, subprocess, sys, time, unicodedata
@@ -20,6 +21,8 @@ import _team  # noqa: E402
 import _source  # noqa: E402  聊天原文导出、续派补导、转话文本（_source.py）
 import _model  # noqa: E402  指定工作区模型
 import _tier  # noqa: E402  换人接手长程目标时的档位对照
+import _refs  # noqa: E402  派活前查任务文件里的参照路径（#2845）
+import _prev_leg  # noqa: E402  换工作区时附上一棒留下的文件和最后几步（#2845）
 
 QUOTE = _source.QUOTE_SEC  # 任务文件里用户原话那一节的节名
 NEED = (QUOTE, "验收标准")
@@ -113,6 +116,35 @@ def read_task(path):
     if missing:
         die(f"任务文件 {path} 缺标题为「" + "」「".join(missing) + "」的节（各要有内容）")
     return text
+
+
+def refs_or_die(path, text):
+    """任务文件里的参照路径有找不到的就不派（_refs.py）。再试也一样，按配置错退出，桥的到点重试不反复撞。"""
+    bad = _refs.bad_refs(text)
+    if bad:
+        die(_refs.complaint(path, bad), EXIT_CONFIG)
+
+
+def ws_name(key):
+    """工作区会话 key → 它的名字（桥记的 team_workspaces.json）；没记返回 ""。"""
+    wid = key.split(":", 1)[-1]
+    for rows in (board.workspace_state().get("parents") or {}).values():
+        for w in rows or []:
+            if isinstance(w, dict) and str(w.get("id")) == wid:
+                return str(w.get("name") or "")
+    return ""
+
+
+def attach_prev_leg(path, nid, key):
+    """这件活换到了另一个工作区：上一棒留下的文件和最后几步附进任务文件（_prev_leg.py）。整理出错只提一句，不拦派活。"""
+    try:
+        sec = _prev_leg.section(board.datadir.data_dir(), nid, key, ws_name, skip=(path,))
+        if sec:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(f"\n\n{sec}\n")
+            print(f"th: #{nid} 换了工作区，已把上一棒留下的文件和最后几步附进任务文件（{_prev_leg.SECTION}）", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"th: 上一棒留下的东西没附上（{type(e).__name__}: {e}），照常派活", file=sys.stderr)
 
 
 def opt(argv, name):
@@ -289,6 +321,7 @@ def give(argv):
         bad_args("give")
     task, path = argv[0].strip(), str(Path(path).expanduser().resolve())
     raw_task = read_task(path)
+    refs_or_die(path, raw_task)
     # 2026-12-11 #2764（12-10 反思 a 类 #7）：含数字阈值验收线且设了禁区时，打印非阻断可行性核对提醒（不拦派活，守 [R-raw]）
     acc_m = re.search(r"(?ms)^##\s*验收标准\s*\n(.*?)(?=^##\s|\Z)", raw_task)
     acc_body = acc_m.group(1) if acc_m else ""
@@ -585,6 +618,8 @@ def redo(nid, head, why, user=False, model=None):
         die(f"#{nid} 还在工作区里做着，不重新交；要补话用 th say {nid} \"<话>\"")
     path = str(it.get("where") or "")
     chat, has_file = board.owner_chat(it) or here_chat(), os.path.isfile(path)
+    if has_file:
+        refs_or_die(path, Path(path).read_text(encoding="utf-8") + "\n\n## 这次带的话\n" + why)
     up = "" if model else tier_up_why(it)
     to = take(it, chat, model, "hard" if up else None)
     key, name = to[:2]
@@ -597,6 +632,7 @@ def redo(nid, head, why, user=False, model=None):
             attach_source(path, chat)
             if user:
                 keep_user_words(path, why)
+            attach_prev_leg(path, nid, key)
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(f"\n\n## {head} {time.strftime('%m-%d %H:%M')}\n{line if user else why}\n")
             text = Path(path).read_text(encoding="utf-8")
@@ -623,6 +659,9 @@ def no(argv):
     nid, why = int(argv[0]), argv[1].strip()
     if not board.pause_conclusion_ok(why):
         die(board.PAUSE_HINT)
+    it = on_board(nid) or board.item_by_id(nid) or {}
+    if os.path.isfile(str(it.get("where") or "")):  # 返工也要过参照路径这一关：先查，免得撤了汇报却派不出去
+        refs_or_die(it["where"], Path(it["where"]).read_text(encoding="utf-8") + "\n\n## 这次带的话\n" + why)
     r = _bridge.run("report", "reject", "--id", str(nid), "--reason", why, timeout=120)
     if r.returncode != 0:  # 没有挂着的汇报（超时已照原文贴出）：返工照做
         print(f"th: #{nid} 没有待验收的汇报可撤（{_bridge.why(r)[:120]}），照常返工", file=sys.stderr)
