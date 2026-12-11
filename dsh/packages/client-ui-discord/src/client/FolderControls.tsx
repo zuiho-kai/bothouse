@@ -103,6 +103,19 @@ export function FolderTag({ folders, t, onOpen }: { folders: RoomFolders; t: T; 
   </button>
 }
 
+/**
+ * #2855: the same folder in a workspace, as plain text. A workspace works in its chat channel's folder and cannot
+ * change it, so there is nothing to click; the path and the channel it follows are in the hover text. A channel
+ * with no folder shows nothing here.
+ */
+export function FolderLine({ folders, channel, t }: { folders: RoomFolders; channel: string; t: T }) {
+  if (!folders.folder_set) return null
+  return <span className={css.line} title={t('folderLineTitle', { path: [folders.workspace_path, ...folders.extra_paths].join('\n'), channel })}>
+    <FolderIcon />
+    <span className={css.lineName}>{folderName(folders.workspace_path)}</span>
+  </span>
+}
+
 /** One folder: its name over its path, and what can be done with it on the right. */
 function FolderRow({ path, children }: { path: string; children: React.ReactNode }) {
   return <div className={css.item}>

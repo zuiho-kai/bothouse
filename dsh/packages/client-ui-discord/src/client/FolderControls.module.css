@@ -41,6 +41,30 @@
   color: var(--dsw-alias-label-secondary, inherit);
 }
 
+/* #2855: in a workspace the folder is plain secondary text, not a control. */
+.line {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 200px;
+  color: var(--dsw-alias-label-secondary, rgb(127 127 127));
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.line .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lineName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* The access level: after a hairline inside the tag, and beside each member in the dialog. */
 .tagAccess {
   flex: none;
