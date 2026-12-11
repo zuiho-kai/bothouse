@@ -192,3 +192,66 @@ func TestPetShowcaseDownloadHTTPFailureLeavesDefaultsAndHidesStage(t *testing.T)
 		t.Fatalf("default bindings changed: %s %v", got, err)
 	}
 }
+
+func TestPetShowcaseFetchReportsBytesAndCancels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("partial"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer srv.Close()
+	old, oldJSON := petRawBase, petShowcaseJSON
+	defer func() { petRawBase, petShowcaseJSON = old, oldJSON }()
+	petRawBase = srv.URL
+	petShowcaseJSON = []byte(`{"upstream":"o/r","commit":"c","packs":[{"id":"slow","dir":"pets/slow","bytes":1000,"files":{"a.webp":"x"}}]}`)
+	data := t.TempDir()
+	handler := petTestHandler(t, data)
+	dest := filepath.Join(data, "pets", "slow")
+	if out := petPost(handler, "/api/v1/plugins/pets/fetch", "application/json", []byte(`{"pack":"slow"}`)); out.Code != http.StatusAccepted {
+		t.Fatalf("fetch: %d %s", out.Code, out.Body.String())
+	}
+	// 走公开列表 JSON 读进度，不直接碰内部状态类型；这条测试在缺少字节进度字段的旧实现上也能编译并红色失败。
+	waitFor := func(ok func(map[string]any) bool) map[string]any {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			list := petRequest(handler, "/api/v1/plugins/pets", "pet-test-token")
+			var body struct {
+				Data struct {
+					Showcase []struct {
+						ID    string         `json:"id"`
+						Fetch map[string]any `json:"fetch"`
+					} `json:"showcase"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(list.Body.Bytes(), &body); err != nil {
+				t.Fatalf("list json: %v", err)
+			}
+			for _, pack := range body.Data.Showcase {
+				if pack.ID == "slow" && pack.Fetch != nil && ok(pack.Fetch) {
+					return pack.Fetch
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("status not reached")
+		return nil
+	}
+	num := func(v any) float64 {
+		f, _ := v.(float64)
+		return f
+	}
+	st := waitFor(func(st map[string]any) bool { return num(st["bytes"]) == float64(len("partial")) })
+	if st["state"] != "downloading" || num(st["totalBytes"]) != 1000 || num(st["done"]) != 0 {
+		t.Fatalf("progress mid-file: %+v", st)
+	}
+	if out := petPost(handler, "/api/v1/plugins/pets/fetch", "application/json", []byte(`{"pack":"slow","cancel":true}`)); out.Code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", out.Code, out.Body.String())
+	}
+	waitFor(func(st map[string]any) bool { return st["state"] == "canceled" && st["error"] == nil })
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("canceled download installed: %v", err)
+	}
+}

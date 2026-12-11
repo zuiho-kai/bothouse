@@ -8,7 +8,8 @@ import type { RoleBindings } from '@/api/roleBindings';
 import type { InstalledPetPack, PetControlStatus, PetShowcasePack } from '@/api/pets';
 import { BUILTIN_PET_SKINS, DEFAULT_PET_SKIN, isBuiltinPetSkin } from './petSkins';
 import { PET_ADAPTER_ID } from './dshPetPlugin';
-import { useShowcasePackDownload } from './useShowcasePackDownload';
+import { downloadProgressText, useShowcasePackDownload } from './useShowcasePackDownload';
+import { PetPackDownloadDialog } from './PetPackDownloadDialog';
 
 /** 显示大小滑杆范围（px 画框宽）：新桌宠默认 260（pet_packs.go petDefaultSize），右键「大小」写的也是这个值。 */
 const SIZE_MIN = 160;
@@ -128,10 +129,10 @@ export function PetControlPanel({
   // ── 自定义形象：已装的点了就用，没下载的点了先下载、装好自动用 ──
   const [customOpen, setCustomOpen] = useState(false);
   const [pendingUse, setPendingUse] = useState('');
-  const { errors: packErrors, download } = useShowcasePackDownload(petShowcase, onPacksChanged);
+  const { errors: packErrors, download, cancel, asking, ask, closeAsk } = useShowcasePackDownload(petShowcase, onPacksChanged);
   useEffect(() => {
     if (!pendingUse) return;
-    const failed = petShowcase.some(p => p.id === pendingUse && p.fetch?.state === 'failed');
+    const failed = petShowcase.some(p => p.id === pendingUse && (p.fetch?.state === 'failed' || p.fetch?.state === 'canceled'));
     if (failed) {
       setPendingUse('');
       return;
@@ -332,16 +333,28 @@ export function PetControlPanel({
                         <span className="text-xs font-medium text-ink">{pack.name}</span>
                         <span className="ml-2 text-[10px] text-ink-mute">约 {Math.round(pack.bytes / 1e6)} MB · {pack.license}</span>
                       </div>
-                      <button
-                        type="button"
-                        data-testid={`pet-custom-download-${pack.id}`}
-                        disabled={disabled || down}
-                        onClick={() => void downloadAndUse(pack.id)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-ink hover:text-accent transition-colors disabled:opacity-60"
-                      >
-                        {down ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
-                        <span>{down ? `下载中 ${f?.done ?? 0}/${f?.total ?? 0}` : '先下载'}</span>
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`pet-custom-download-${pack.id}`}
+                          disabled={disabled || down}
+                          onClick={() => ask(pack.id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-ink hover:text-accent transition-colors disabled:opacity-60"
+                        >
+                          {down ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
+                          <span>{down ? downloadProgressText(f, pack.bytes) : '先下载'}</span>
+                        </button>
+                        {down && (
+                          <button
+                            type="button"
+                            data-testid={`pet-custom-cancel-${pack.id}`}
+                            onClick={() => void cancel(pack.id)}
+                            className="rounded-md px-1.5 py-1 text-[11px] font-medium text-ink-soft hover:text-red-600 transition-colors"
+                          >
+                            取消
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {err && (
                       <p className="mt-1 text-[11px] text-red-600" data-testid={`pet-custom-error-${pack.id}`}>
@@ -356,6 +369,11 @@ export function PetControlPanel({
         </div>
       </div>
       </div>
+      <PetPackDownloadDialog
+        pack={asking}
+        onClose={closeAsk}
+        onConfirm={id => { closeAsk(); void downloadAndUse(id); }}
+      />
     </Card>
   );
 }
