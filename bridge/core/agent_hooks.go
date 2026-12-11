@@ -1671,3 +1671,43 @@ func ensureAgentHooks(dataDir, cli, workDir string, want []string) ([]string, er
 	}
 	return missing, nil
 }
+
+// RefreshAgentHookRules rewrites one role's persona hook block (and the full-rules file it points to) from the
+// hooks the role has on now, so a build that changes the rule text reaches the persona at the next start. The
+// block was only written by setup hooks on/off: RefreshAgentHookScripts updates the scripts after an upgrade but
+// left the old block in every persona (#2910: #3278 shortened it, after the restart all roles still had the long
+// one). Only a persona that already has the block is touched, with the hooks it has on; settings are not changed.
+// Returns the persona file when it was rewritten.
+func RefreshAgentHookRules(dataDir, cli, workDir string) (string, error) {
+	if workDir == "" || dataDir == "" || AgentHookFS == nil || !slices.Contains(AgentHookCLIs, cli) {
+		return "", nil
+	}
+	dir := AgentHooksDir(dataDir)
+	if _, err := os.Stat(filepath.Join(dir, "run.py")); err != nil {
+		return "", nil // scripts never installed
+	}
+	o := AgentHookOptions{DataDir: dataDir, WorkDir: workDir, CLI: cli}
+	persona, err := o.personaPath()
+	if err != nil {
+		return "", nil // a CLI whose block lives elsewhere (kimi): left to setup hooks
+	}
+	before, err := os.ReadFile(persona)
+	if err != nil || !strings.Contains(string(before), hookRulesBegin) {
+		return "", nil
+	}
+	on, err := AgentHooksEnabled(cli, workDir)
+	if err != nil {
+		return "", err
+	}
+	python, _ := FindPython()
+	if python == "" {
+		python = "python3"
+	}
+	if err := writeHookRules(persona, "", o.personaEnabled(persona, on), python, dir, workDir); err != nil {
+		return "", err
+	}
+	if after, err := os.ReadFile(persona); err == nil && string(after) != string(before) {
+		return persona, nil
+	}
+	return "", nil
+}
