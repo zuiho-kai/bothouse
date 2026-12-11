@@ -139,7 +139,7 @@ func TestChatStopSaidOnceOnlyForNewStops(t *testing.T) {
 	if len(f.sent) != 1 {
 		t.Fatalf("want one ② for the new stop only, got %q", f.sent)
 	}
-	if want := "post ②停了【记忆推送劣化】14:30 起停着，结论：缺显卡，做不下去\n接下来：已交 派活方 接着处理。"; f.sent[0] != want {
+	if f.sent[0] != want0 {
 		t.Fatalf("② = %q", f.sent[0])
 	}
 	// #1976: the secretary channel reads the same line from the state, for every chat, said once
@@ -161,7 +161,8 @@ func TestChatStopSaidOnceOnlyForNewStops(t *testing.T) {
 	}
 }
 
-const want0 = "post ②停了【记忆推送劣化】14:30 起停着，结论：缺显卡，做不下去\n接下来：已交 派活方 接着处理。"
+// #2758: a reason without the three parts (能定 / 还缺 / 下一棒) is wrapped into them by pauseConclusionLine
+const want0 = "post ②停了【记忆推送劣化】14:30 起停着，结论：能定：工作区停在这里（缺显卡，做不下去）；还缺：未记录阶段结论；下一棒：派活方\n接下来：已交 派活方 接着处理。"
 
 func TestChatClock(t *testing.T) {
 	now := time.Date(2026, 11, 24, 23, 0, 0, 0, time.Local)
