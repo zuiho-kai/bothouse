@@ -397,20 +397,11 @@
     "modeDefault": "По умолчанию для проекта"
   },
   "heartbeat": {
-    "title": "Пульс",
-    "status": "Статус",
-    "interval": "Интервал",
-    "paused": "На паузе",
-    "running": "Работает",
-    "pause": "Пауза",
-    "resume": "Возобновить",
     "trigger": "Запустить сейчас",
-    "setInterval": "Задать интервал",
     "runCount": "Число запусков",
     "errorCount": "Число ошибок",
     "skippedBusy": "Пропущено (занят)",
-    "lastRun": "Последний запуск",
-    "notEnabled": "Пульс не настроен для этого проекта. Добавьте секцию [heartbeat] в config.toml, чтобы включить."
+    "lastRun": "Последний запуск"
   },
   "bridge": {
     "title": "Мост",

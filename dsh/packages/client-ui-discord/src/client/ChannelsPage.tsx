@@ -1068,7 +1068,7 @@ function canEdit(member: ChannelMember): boolean {
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, roomFolders, setRoomFolders, pickFolder, listFolders, recentFolders, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, roomFolders, setRoomFolders, pickFolder, listFolders, recentFolders, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, memberHeartbeat, setMemberHeartbeat, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #3062: the owner's earlier uploads for the member dialog's avatar picker (a friend's page has none).
@@ -1617,7 +1617,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     // #3150: the onboarding card lives in the first chat channel only; a channel the
     // user creates starts as a blank conversation instead of a full-screen card.
     primary: state.rooms.find(r => r.kind !== 'workspace' && r.dm_member == null)?.id === state.roomId,
-    members: state.members, messages: state.messages, t,
+    members: state.members, messages: state.messages, setHeartbeat: setMemberHeartbeat, t,
     fill: (text) => { guideFill.current(text) },
     openMember: (member) => { setDrawer(undefined); if (member === null) setAdding(true); else togglePopout(member.id, undefined, 'side', `guide-${member.id}`, member) },
   })
@@ -2726,6 +2726,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           listModels={listModels}
           listUploadedAvatars={state.guest === true ? undefined : listUploads}
           listPersonas={listPersonas}
+          memberHeartbeat={memberHeartbeat}
+          setMemberHeartbeat={setMemberHeartbeat}
           onMention={pickFromList}
           onDm={dmWith === undefined ? startDm : undefined}
           onRemove={state.guest !== true && popoutMember.kind === 'dsh' && popoutMember.editable === true ? (m) => { closePopout(false); confirmRemove(m) } : undefined}

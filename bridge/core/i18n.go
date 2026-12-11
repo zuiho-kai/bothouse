@@ -274,14 +274,16 @@ const (
 	MsgTTSSwitched   MsgKey = "tts_switched"
 	MsgTTSUsage      MsgKey = "tts_usage"
 
-	MsgHeartbeatNotAvailable MsgKey = "heartbeat_not_available"
-	MsgHeartbeatStatus       MsgKey = "heartbeat_status"
-	MsgHeartbeatPaused       MsgKey = "heartbeat_paused"
-	MsgHeartbeatResumed      MsgKey = "heartbeat_resumed"
-	MsgHeartbeatInterval     MsgKey = "heartbeat_interval"
-	MsgHeartbeatTriggered    MsgKey = "heartbeat_triggered"
-	MsgHeartbeatUsage        MsgKey = "heartbeat_usage"
-	MsgHeartbeatInvalidMins  MsgKey = "heartbeat_invalid_mins"
+	// MsgHeartbeatDefaultPrompt is the heartbeat turn of a member with no HEARTBEAT.md.
+	MsgHeartbeatDefaultPrompt MsgKey = "heartbeat_default_prompt"
+	MsgHeartbeatNotAvailable  MsgKey = "heartbeat_not_available"
+	MsgHeartbeatStatus        MsgKey = "heartbeat_status"
+	MsgHeartbeatPaused        MsgKey = "heartbeat_paused"
+	MsgHeartbeatResumed       MsgKey = "heartbeat_resumed"
+	MsgHeartbeatInterval      MsgKey = "heartbeat_interval"
+	MsgHeartbeatTriggered     MsgKey = "heartbeat_triggered"
+	MsgHeartbeatUsage         MsgKey = "heartbeat_usage"
+	MsgHeartbeatInvalidMins   MsgKey = "heartbeat_invalid_mins"
 
 	MsgCronNotAvailable       MsgKey = "cron_not_available"
 	MsgCronUsage              MsgKey = "cron_usage"
@@ -2566,6 +2568,11 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "用法：/tts [always|voice_only]",
 		LangJapanese:           "使い方: /tts [always|voice_only]",
 		LangSpanish:            "Uso: /tts [always|voice_only]",
+	},
+	MsgHeartbeatDefaultPrompt: {
+		LangEnglish:            "This is your regular check-in; nobody sent a message. Look at this chat and your work: anything unfinished, unanswered or due? If so, handle it or say it in a sentence or two. If not, reply with only NO_REPLY.",
+		LangChinese:            "这是定时醒来，没有人发消息。看一眼这个频道和你手上的活：有没有没做完的、没回的、到时间该提醒的。有就处理，或用一两句话说出来；没有就只回 NO_REPLY。",
+		LangTraditionalChinese: "這是定時醒來，沒有人發訊息。看一眼這個頻道和你手上的工作：有沒有沒做完的、沒回的、到時間該提醒的。有就處理，或用一兩句話說出來；沒有就只回 NO_REPLY。",
 	},
 	MsgHeartbeatNotAvailable: {
 		LangEnglish:            "Heartbeat is not configured for this project.",

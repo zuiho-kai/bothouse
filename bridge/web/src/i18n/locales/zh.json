@@ -403,20 +403,11 @@
     "modeDefault": "跟随项目默认"
   },
   "heartbeat": {
-    "title": "心跳",
-    "status": "状态",
-    "interval": "间隔",
-    "paused": "已暂停",
-    "running": "运行中",
-    "pause": "暂停",
-    "resume": "恢复",
     "trigger": "立即执行",
-    "setInterval": "设置间隔",
     "runCount": "执行次数",
     "errorCount": "错误次数",
     "skippedBusy": "跳过（忙碌）",
-    "lastRun": "上次运行",
-    "notEnabled": "该项目未配置心跳功能。请在 config.toml 中添加 [heartbeat] 配置段以启用。"
+    "lastRun": "上次运行"
   },
   "bridge": {
     "title": "桥接",

@@ -5,6 +5,7 @@
  * - InstallDialog: 添加 AI 队友, the install list on its own (old openInstallList), with 自定义添加 → MemberDialog.
  * - GuideFoot: the bottom-left CLI readiness line of the channel column (reopening the guide lives in the gear menu and /guide).
  */
+import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
 import type { GuideData } from './cli-source.ts'
@@ -137,13 +138,15 @@ export function GuideCard({ progress, firstText, talked, invite, folded = false,
 }
 
 interface DialogProps extends RowsProps {
+  /** #2800: the heartbeat of the members added here. */
+  readonly heartbeat?: ReactNode
   readonly onCheck: () => void
   readonly onCustom: () => void
   readonly onClose: () => void
 }
 
 /** 添加 AI 队友: the install list in a dialog. */
-export function InstallDialog({ onCheck, onCustom, onClose, ...rows }: DialogProps) {
+export function InstallDialog({ heartbeat, onCheck, onCustom, onClose, ...rows }: DialogProps) {
   const { data, t } = rows
   return (
     <div className={pageCss.dialogBackdrop} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
@@ -154,6 +157,7 @@ export function InstallDialog({ onCheck, onCustom, onClose, ...rows }: DialogPro
         </header>
         <p className={css.intro}>{t('guideInstallSub')}</p>
         <Rows {...rows} />
+        {heartbeat}
         <div className={css.dialogFoot}>
           <button type="button" className={css.linkButton} onClick={onCustom}>{t('guideInstallCustom')}</button>
           <Rescan data={data} onCheck={onCheck} t={t} />

@@ -9,6 +9,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ChannelMember, LocalCli, MemberInput } from './channel-source.ts'
 import { errorText } from './channel-source.ts'
 import type { NS } from './locales.ts'
+import { HeartbeatRow } from '../shared/HeartbeatControl.tsx'
 import css from './ChannelsPage.module.css'
 
 /**
@@ -32,6 +33,7 @@ export function MemberDialog({ members = [], listClis, onSubmit, onClose, t }: {
 }) {
   const [cli, setCli] = useState('')
   const [clis, setClis] = useState<readonly LocalCli[]>()
+  const [wake, setWake] = useState(0)
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
 
@@ -57,7 +59,7 @@ export function MemberDialog({ members = [], listClis, onSubmit, onClose, t }: {
     const input: MemberInput = cli === ''
       ? { ...base, model: null }
       : { ...base, cli, permissionPreset: 'workspace-write', ...(cli === 'claude' ? { model: null } : {}) }
-    onSubmit(input).then(onClose).catch((reason: unknown) => { setError(errorText(reason, t, 'member', name)) }).finally(() => { setBusy(false) })
+    onSubmit(wake === 0 ? input : { ...input, heartbeat: { interval_mins: wake } }).then(onClose).catch((reason: unknown) => { setError(errorText(reason, t, 'member', name)) }).finally(() => { setBusy(false) })
   }
 
   return (
@@ -79,6 +81,7 @@ export function MemberDialog({ members = [], listClis, onSubmit, onClose, t }: {
             })}
           </span>
         </div>
+        <HeartbeatRow id="new-member-heartbeat" mins={wake} onChange={setWake} t={t} />
         {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
         <div className={css.dialogActions}>
           <button type="button" className={css.secondaryButton} onClick={onClose}>{t('cancel')}</button>

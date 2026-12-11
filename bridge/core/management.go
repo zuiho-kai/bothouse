@@ -1955,8 +1955,33 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 
 	switch rest {
 	case "", "status":
-		if r.Method != http.MethodGet {
-			mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+		// PUT {enabled, interval_mins?, session_key?}: switch it on or off; answers the state it is in then.
+		if r.Method == http.MethodPut && rest == "" {
+			var body struct {
+				Enabled      bool   `json:"enabled"`
+				IntervalMins int    `json:"interval_mins"`
+				SessionKey   string `json:"session_key"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+				return
+			}
+			if body.IntervalMins < 0 {
+				mgmtError(w, http.StatusBadRequest, "interval_mins must be >= 1")
+				return
+			}
+			m.mu.RLock()
+			engine := m.engines[projName]
+			m.mu.RUnlock()
+			if body.Enabled && body.SessionKey == "" && engine != nil && m.heartbeatScheduler.Status(projName) == nil {
+				body.SessionKey = lastUserChat(engine)
+			}
+			if err := m.heartbeatScheduler.Set(projName, body.Enabled, body.IntervalMins, body.SessionKey); err != nil {
+				mgmtError(w, http.StatusConflict, err.Error())
+				return
+			}
+		} else if r.Method != http.MethodGet {
+			mgmtError(w, http.StatusMethodNotAllowed, "GET or PUT only")
 			return
 		}
 		st := m.heartbeatScheduler.Status(projName)
@@ -1975,6 +2000,7 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 			"error_count":    st.ErrorCount,
 			"skipped_busy":   st.SkippedBusy,
 			"last_error":     st.LastError,
+			"problem":        st.Problem,
 		}
 		if !st.LastRun.IsZero() {
 			data["last_run"] = st.LastRun.Format(time.RFC3339)

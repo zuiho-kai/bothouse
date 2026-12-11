@@ -15,6 +15,7 @@ import { loadAvatar, uploadAvatar } from './avatar-upload.ts'
 import { useCollabUrl } from './collab-url.ts'
 import { AvatarCropDialog } from './AvatarCropDialog.tsx'
 import type { Mate } from './HeadTeam.tsx'
+import { HeartbeatControl, type Heartbeat } from '../shared/HeartbeatControl.tsx'
 import { renamePersonaIdentity } from './persona.ts'
 import css from './ChannelsPage.module.css'
 
@@ -55,7 +56,7 @@ function statusText(member: ChannelMember, mate: Mate | undefined, t: T): { read
   return { state: 'idle', text: mate?.isLead === true ? `${t('leadPinned')} · ${t('online')}` : t('online') }
 }
 
-export function MemberPopout({ member, anchor, placement, mate, guest, editable, updateMember, listModels, listUploadedAvatars, listPersonas, onMention, onDm, onRemove, onClose, t }: {
+export function MemberPopout({ member, anchor, placement, mate, guest, editable, updateMember, listModels, listUploadedAvatars, listPersonas, memberHeartbeat, setMemberHeartbeat, onMention, onDm, onRemove, onClose, t }: {
   member: ChannelMember
   /** The avatar it opened from; undefined (opened from the guide) puts the card in the middle. */
   anchor: HTMLElement | undefined
@@ -68,6 +69,8 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
   listModels: () => Promise<readonly ModelRoute[]>
   listUploadedAvatars?: () => Promise<readonly string[]>
   listPersonas?: () => Promise<readonly MemberPersona[]>
+  memberHeartbeat?: (id: string) => Promise<Heartbeat | null>
+  setMemberHeartbeat?: (id: string, mins: number) => Promise<Heartbeat | null>
   onMention: (member: ChannelMember) => void
   onDm?: (member: ChannelMember) => void
   onRemove?: (member: ChannelMember) => void
@@ -173,6 +176,11 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
           <button type="button" onClick={() => { onMention(member); onClose(false) }}>{t('memberActionMention')}</button>
           {onDm !== undefined && !human && <button type="button" onClick={() => { onClose(false); onDm(member) }}>{t('dmOpen')}</button>}
         </div>
+        {!human && !guest && memberHeartbeat !== undefined && setMemberHeartbeat !== undefined && (
+          <div className={css.popoutSection}>
+            <HeartbeatControl key={`heartbeat-${member.id}`} id={member.id} load={memberHeartbeat} save={setMemberHeartbeat} t={t} />
+          </div>
+        )}
         {!human && !guest && <PersonaField key={`persona-${member.id}`} member={member} editable={editable} listPersonas={listPersonas} updateMember={updateMember} t={t} />}
         {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && (member.cli === undefined || member.cli === 'claude')} listModels={listModels} updateMember={updateMember} t={t} />}
         {editable && member.cli !== undefined && <PermissionField member={member} updateMember={updateMember} t={t} />}

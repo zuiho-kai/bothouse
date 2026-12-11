@@ -55,6 +55,8 @@ export function injectedFor(channels: ReturnType<typeof createChannelSource>, op
     selectAccount: channels.actions.selectAccount,
     addAccount: channels.actions.addAccount,
     memberQuota: channels.actions.memberQuota,
+    memberHeartbeat: channels.actions.memberHeartbeat,
+    setMemberHeartbeat: channels.actions.setMemberHeartbeat,
     decideJoin: channels.actions.decideJoin,
     inboxCount: channels.actions.inboxCount,
   }

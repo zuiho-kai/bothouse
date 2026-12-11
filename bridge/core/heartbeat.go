@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -35,18 +36,33 @@ type HeartbeatStatus struct {
 	SkippedBusy  int
 	LastRun      time.Time
 	LastError    string
+	// Problem says why a heartbeat that is on does not run: "member_paused", "channel_gone" or "".
+	Problem string
 }
 
 // heartbeatPersisted is the JSON-serialisable per-project state.
 type heartbeatPersisted struct {
 	Paused       bool `json:"paused"`
 	IntervalMins int  `json:"interval_mins,omitempty"`
+	// SessionKey: switched on in the UI, for this chat (config.toml has no heartbeat, or another chat).
+	SessionKey string `json:"session_key,omitempty"`
+	// Since: the last beat (or the last change), so a restart does not start the interval over.
+	Since time.Time `json:"since,omitzero"`
+}
+
+// heartbeatHost is a registered project, heartbeat or not: what Set needs to start one.
+type heartbeatHost struct {
+	config  HeartbeatConfig // as in config.toml, defaults filled in
+	engine  *Engine
+	workDir string
 }
 
 // HeartbeatScheduler manages periodic heartbeat execution across projects.
 type HeartbeatScheduler struct {
 	mu        sync.Mutex
 	entries   map[string]*heartbeatEntry // project name → entry
+	hosts     map[string]heartbeatHost   // every registered project
+	started   bool
 	stopCh    chan struct{}
 	stopped   bool
 	stateFile string // path to heartbeat_state.json; empty = no persistence
@@ -61,7 +77,9 @@ type heartbeatEntry struct {
 	stopCh  chan struct{}
 	paused  bool
 
-	origIntervalMins int // interval from config, for detecting overrides
+	origIntervalMins int    // interval from config, for detecting overrides
+	origSessionKey   string // session key from config ("" = not on in config)
+	since            time.Time
 
 	// Runtime stats
 	runCount    int
@@ -74,6 +92,7 @@ type heartbeatEntry struct {
 func NewHeartbeatScheduler(dataDir string) *HeartbeatScheduler {
 	hs := &HeartbeatScheduler{
 		entries: make(map[string]*heartbeatEntry),
+		hosts:   make(map[string]heartbeatHost),
 		stopCh:  make(chan struct{}),
 	}
 	if dataDir != "" {
@@ -94,9 +113,6 @@ func (hs *HeartbeatScheduler) RegisterAndStart(project string, cfg HeartbeatConf
 }
 
 func (hs *HeartbeatScheduler) register(project string, cfg HeartbeatConfig, engine *Engine, workDir string, start bool) {
-	if !cfg.Enabled || cfg.SessionKey == "" {
-		return
-	}
 	if cfg.IntervalMins <= 0 {
 		cfg.IntervalMins = 30
 	}
@@ -105,34 +121,145 @@ func (hs *HeartbeatScheduler) register(project string, cfg HeartbeatConfig, engi
 	}
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
+	hs.hosts[project] = heartbeatHost{config: cfg, engine: engine, workDir: workDir}
 
-	entry := &heartbeatEntry{
-		project:          project,
-		config:           cfg,
-		engine:           engine,
-		workDir:          workDir,
-		stopCh:           make(chan struct{}),
-		origIntervalMins: cfg.IntervalMins,
+	saved := hs.loadStates()[project]
+	if saved == nil {
+		saved = &heartbeatPersisted{}
 	}
-
-	// Restore persisted overrides
-	if saved := hs.loadProjectState(project); saved != nil {
-		entry.paused = saved.Paused
-		if saved.IntervalMins > 0 {
-			entry.config.IntervalMins = saved.IntervalMins
-		}
+	if !cfg.Enabled {
+		cfg.SessionKey = ""
 	}
-
-	hs.entries[project] = entry
+	orig := cfg.SessionKey
+	if saved.SessionKey != "" {
+		cfg.SessionKey = saved.SessionKey
+	}
+	if cfg.SessionKey == "" {
+		return
+	}
+	entry := hs.newEntryLocked(project, cfg.SessionKey)
+	entry.origSessionKey = orig
+	entry.paused = saved.Paused
+	entry.since = saved.Since
+	if saved.IntervalMins > 0 {
+		entry.config.IntervalMins = saved.IntervalMins
+	}
 	if start && !hs.stopped {
 		hs.startEntry(entry)
 	}
+}
+
+// newEntryLocked adds the entry of a registered project. Caller holds hs.mu.
+func (hs *HeartbeatScheduler) newEntryLocked(project, sessionKey string) *heartbeatEntry {
+	host := hs.hosts[project]
+	entry := &heartbeatEntry{
+		project:          project,
+		config:           host.config,
+		engine:           host.engine,
+		workDir:          host.workDir,
+		stopCh:           make(chan struct{}),
+		origIntervalMins: host.config.IntervalMins,
+	}
+	entry.config.Enabled = true
+	entry.config.SessionKey = sessionKey
+	hs.entries[project] = entry
+	return entry
+}
+
+// Errors of Set.
+var (
+	ErrHeartbeatNoProject = errors.New("project is not running")
+	ErrHeartbeatNoChannel = errors.New("no channel to wake up in")
+)
+
+// Set switches a project's heartbeat on (every mins minutes, in sessionKey) or off, from the UI. It takes effect at
+// once and survives a restart. mins 0 and sessionKey "" keep what is set. An error means it is not on.
+func (hs *HeartbeatScheduler) Set(project string, on bool, mins int, sessionKey string) error {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	host, ok := hs.hosts[project]
+	if !ok {
+		return ErrHeartbeatNoProject
+	}
+	entry := hs.entries[project]
+	if !on {
+		if entry == nil {
+			return nil
+		}
+		entry.paused = true
+		if entry.ticker != nil {
+			entry.ticker.Stop()
+		}
+		return hs.persistLocked()
+	}
+	if sessionKey == "" && entry != nil {
+		sessionKey = entry.config.SessionKey
+	}
+	if sessionKey == "" {
+		return ErrHeartbeatNoChannel
+	}
+	if host.engine != nil {
+		if err := heartbeatTarget(host.engine, sessionKey); err != nil {
+			return err
+		}
+	}
+	if entry == nil {
+		entry = hs.newEntryLocked(project, sessionKey)
+	}
+	entry.config.SessionKey = sessionKey
+	if mins > 0 {
+		entry.config.IntervalMins = mins
+	}
+	entry.paused = false
+	entry.since = time.Now()
+	switch {
+	case entry.ticker != nil:
+		entry.ticker.Reset(time.Duration(entry.config.IntervalMins) * time.Minute)
+	case hs.started && !hs.stopped:
+		hs.startEntry(entry)
+	}
+	slog.Info("heartbeat: set", "project", project, "interval_mins", entry.config.IntervalMins, "session_key", sessionKey)
+	return hs.persistLocked()
+}
+
+// heartbeatTarget reports whether a heartbeat could post to sessionKey.
+func heartbeatTarget(e *Engine, sessionKey string) error {
+	p, name, key := e.sessionKeyPlatform(sessionKey)
+	if p == nil {
+		return fmt.Errorf("platform %q not found for session %q", name, sessionKey)
+	}
+	rc, ok := p.(ReplyContextReconstructor)
+	if !ok {
+		return fmt.Errorf("platform %q does not support proactive messaging (heartbeat)", name)
+	}
+	_, err := rc.ReconstructReplyCtx(key)
+	return err
+}
+
+// lastUserChat is the chat a person last spoke in, "" when nobody has: where a heartbeat set outside a chat goes.
+func lastUserChat(e *Engine) string {
+	best, at := "", time.Time{}
+	for _, key := range e.sessions.UserKeys() {
+		if heartbeatTarget(e, key) != nil {
+			continue
+		}
+		for _, s := range e.sessions.ListSessions(key) {
+			s.mu.Lock()
+			t := s.LastUserActivity
+			s.mu.Unlock()
+			if t.After(at) {
+				best, at = key, t
+			}
+		}
+	}
+	return best
 }
 
 // Start begins all registered heartbeat tickers.
 func (hs *HeartbeatScheduler) Start() {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
+	hs.started = true
 	for _, entry := range hs.entries {
 		hs.startEntry(entry)
 	}
@@ -143,7 +270,18 @@ func (hs *HeartbeatScheduler) Start() {
 
 func (hs *HeartbeatScheduler) startEntry(entry *heartbeatEntry) {
 	interval := time.Duration(entry.config.IntervalMins) * time.Minute
-	entry.ticker = time.NewTicker(interval)
+	first := interval
+	if !entry.since.IsZero() {
+		// A beat that came due while the bridge was down comes a minute after the start.
+		left := interval - time.Since(entry.since)
+		if left < time.Minute {
+			left = time.Minute
+		}
+		if left < first {
+			first = left
+		}
+	}
+	entry.ticker = time.NewTicker(first)
 	go hs.run(entry)
 	state := "running"
 	if entry.paused {
@@ -187,7 +325,16 @@ func (hs *HeartbeatScheduler) Status(project string) *HeartbeatStatus {
 	if !ok {
 		return nil
 	}
+	problem := ""
+	if entry.engine != nil && !entry.paused {
+		if entry.engine.IsPaused() {
+			problem = "member_paused"
+		} else if heartbeatTarget(entry.engine, entry.config.SessionKey) != nil {
+			problem = "channel_gone"
+		}
+	}
 	return &HeartbeatStatus{
+		Problem:      problem,
 		Enabled:      entry.config.Enabled,
 		Paused:       entry.paused,
 		IntervalMins: entry.config.IntervalMins,
@@ -218,7 +365,7 @@ func (hs *HeartbeatScheduler) Pause(project string) bool {
 		entry.ticker.Stop()
 	}
 	slog.Info("heartbeat: paused", "project", project)
-	hs.persistLocked()
+	_ = hs.persistLocked()
 	return true
 }
 
@@ -239,7 +386,7 @@ func (hs *HeartbeatScheduler) Resume(project string) bool {
 		entry.ticker.Reset(interval)
 	}
 	slog.Info("heartbeat: resumed", "project", project, "interval", interval)
-	hs.persistLocked()
+	_ = hs.persistLocked()
 	return true
 }
 
@@ -260,7 +407,7 @@ func (hs *HeartbeatScheduler) SetInterval(project string, mins int) bool {
 		entry.ticker.Reset(interval)
 	}
 	slog.Info("heartbeat: interval changed", "project", project, "interval", interval)
-	hs.persistLocked()
+	_ = hs.persistLocked()
 	return true
 }
 
@@ -278,53 +425,56 @@ func (hs *HeartbeatScheduler) TriggerNow(project string) bool {
 
 // ── persistence ──────────────────────────────────────────────
 
-// loadProjectState reads persisted state for a single project.
-// Must NOT hold hs.mu when reading the file (called during Register which already holds it,
-// but file I/O here is acceptable because Register is called sequentially at startup).
-func (hs *HeartbeatScheduler) loadProjectState(project string) *heartbeatPersisted {
+// loadStates reads the saved overrides of every project.
+func (hs *HeartbeatScheduler) loadStates() map[string]*heartbeatPersisted {
+	states := map[string]*heartbeatPersisted{}
 	if hs.stateFile == "" {
-		return nil
+		return states
 	}
 	data, err := os.ReadFile(hs.stateFile)
 	if err != nil {
-		return nil
+		return states
 	}
-	var states map[string]*heartbeatPersisted
-	if err := json.Unmarshal(data, &states); err != nil {
-		return nil
+	if err := json.Unmarshal(data, &states); err != nil || states == nil {
+		return map[string]*heartbeatPersisted{}
 	}
-	return states[project]
+	return states
 }
 
 // persistLocked saves all project overrides to disk. Caller must hold hs.mu.
-func (hs *HeartbeatScheduler) persistLocked() {
+func (hs *HeartbeatScheduler) persistLocked() error {
 	if hs.stateFile == "" {
-		return
+		return nil
 	}
-	states := make(map[string]*heartbeatPersisted, len(hs.entries))
-	needSave := false
+	states := hs.loadStates() // a project that is not running now keeps its saved state
 	for name, entry := range hs.entries {
 		p := &heartbeatPersisted{Paused: entry.paused}
 		if entry.config.IntervalMins != entry.origIntervalMins {
 			p.IntervalMins = entry.config.IntervalMins
 		}
-		if p.Paused || p.IntervalMins > 0 {
+		if entry.config.SessionKey != entry.origSessionKey {
+			p.SessionKey = entry.config.SessionKey
+			p.Since = entry.since
+		}
+		delete(states, name)
+		if p.Paused || p.IntervalMins > 0 || p.SessionKey != "" {
 			states[name] = p
-			needSave = true
 		}
 	}
-	if !needSave {
+	if len(states) == 0 {
 		os.Remove(hs.stateFile)
-		return
+		return nil
 	}
 	data, err := json.MarshalIndent(states, "", "  ")
 	if err != nil {
 		slog.Error("heartbeat: persist state failed", "error", err)
-		return
+		return err
 	}
 	if err := AtomicWriteFile(hs.stateFile, data, 0o644); err != nil {
 		slog.Error("heartbeat: write state file failed", "error", err)
+		return err
 	}
+	return nil
 }
 
 // ── ticker loop ──────────────────────────────────────────────
@@ -338,9 +488,18 @@ func (hs *HeartbeatScheduler) run(entry *heartbeatEntry) {
 			return
 		case <-entry.ticker.C:
 			hs.mu.Lock()
-			paused := entry.paused
+			run := !entry.paused && (entry.engine == nil || !entry.engine.IsPaused())
+			if !entry.paused {
+				entry.ticker.Reset(time.Duration(entry.config.IntervalMins) * time.Minute)
+			}
+			if run {
+				entry.since = time.Now()
+				if entry.config.SessionKey != entry.origSessionKey {
+					_ = hs.persistLocked()
+				}
+			}
 			hs.mu.Unlock()
-			if !paused {
+			if run {
 				hs.execute(entry)
 			}
 		}
@@ -348,7 +507,9 @@ func (hs *HeartbeatScheduler) run(entry *heartbeatEntry) {
 }
 
 func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry) {
+	hs.mu.Lock()
 	cfg := entry.config
+	hs.mu.Unlock()
 
 	if cfg.OnlyWhenIdle {
 		session := entry.engine.sessions.GetOrCreateActive(cfg.SessionKey)
@@ -367,7 +528,7 @@ func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry) {
 		prompt = readHeartbeatMD(entry.workDir)
 	}
 	if prompt == "" {
-		prompt = defaultHeartbeatPrompt
+		prompt = entry.engine.i18n.T(MsgHeartbeatDefaultPrompt)
 	}
 
 	slog.Info("heartbeat: executing", "project", entry.project, "session_key", cfg.SessionKey, "prompt_len", len(prompt))
@@ -400,11 +561,6 @@ func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry) {
 	}
 	hs.mu.Unlock()
 }
-
-const defaultHeartbeatPrompt = `This is a periodic heartbeat check. Please briefly review:
-- Any pending tasks or unfinished work
-- Current project status
-If nothing needs attention, respond briefly that all is well.`
 
 func readHeartbeatMD(workDir string) string {
 	if workDir == "" {

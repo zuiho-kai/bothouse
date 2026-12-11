@@ -954,6 +954,12 @@ export async function apply(ctx, rawConfig) {
       // #321: { type: 'external', name, rooms: [channel id], mentionId? } adds an external chat bot and answers { member, credential }.
       return withBody(req, res, async body => (body?.type === 'external' ? roster.createExternal(body) : { member: await roster.create(body) }));
     }
+    const heartbeatOf = /^\/collab\/api\/members\/([^/]+)\/heartbeat$/.exec(path);
+    if (heartbeatOf !== null && (req.method === 'GET' || req.method === 'PATCH')) {
+      const id = decodeURIComponent(heartbeatOf[1]);
+      const answer = async body => ({ heartbeat: await memberHeartbeat({ bridge: r.bridge, store, voter: hub.members.get(id)?.voter }, id, body) });
+      return req.method === 'GET' ? answer().then(a => json(res, 200, a)) : withBody(req, res, answer);
+    }
     const credentialOf = /^\/collab\/api\/members\/([^/]+)\/credential$/.exec(path);
     if (credentialOf !== null && req.method === 'POST') {
       return withBody(req, res, () => roster.rotateExternal(decodeURIComponent(credentialOf[1])), false);
@@ -992,6 +998,32 @@ export async function apply(ctx, rawConfig) {
     streams.add(end);
     req.on('close', end);
   }
+}
+
+/**
+ * #2800: a member's heartbeat for its card, or (body: { interval_mins, room }, 0 = off) the changed one:
+ * { enabled, interval_mins, problem? }; null = it has none (an external bot). A heartbeat that is on stays in
+ * its channel; switched on, or with that channel gone, it goes to `room`.
+ */
+export async function memberHeartbeat({ bridge, store, voter }, id, body) {
+  const view = (hb) => {
+    if (hb === null) return null;
+    const room = /^cloud_web:room-(\d+)/.exec(hb.session_key ?? '');
+    const problem = hb.problem || (hb.enabled && room !== null && store.room(Number(room[1])) === undefined ? 'channel_gone' : '');
+    return { enabled: hb.enabled, interval_mins: hb.interval_mins ?? 0, ...(problem ? { problem } : {}) };
+  };
+  const now = view(await bridge.heartbeat(id, undefined, voter));
+  if (body === undefined || now === null) return now;
+  const mins = Number(body?.interval_mins);
+  if (!Number.isSafeInteger(mins) || mins < 0) throw new CollabError('invalid', 'interval_mins must be a whole number');
+  if (mins === 0) return view(await bridge.heartbeat(id, { enabled: false }, voter));
+  const change = { enabled: true, interval_mins: mins };
+  if (!now.enabled || now.problem === 'channel_gone') {
+    const room = Number(body?.room);
+    if (store.room(room) === undefined) throw new CollabError('invalid', 'room must be an existing channel');
+    change.session_key = `cloud_web:${roomKey(store.settingsRoom(room))}`;
+  }
+  return view(await bridge.heartbeat(id, change, voter));
 }
 
 /**
