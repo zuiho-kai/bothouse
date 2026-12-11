@@ -146,6 +146,13 @@ func (cs *cursorSession) Send(prompt string, messageID string, images []core.Ima
 
 	slog.Debug("cursorSession: launching", "resume", isResume, "args", core.RedactArgs(args))
 
+	// Windows only: guard the first CreateProcess boundary: oversized argv never reaches the
+	// launcher, and Win32 otherwise surfaces a misleading English error.
+	units := windowsCmdLineUTF16Len(cs.cmd, args)
+	if exceedsWindowsCmdLineLimit(units) {
+		return fmt.Errorf("%s", cmdLineTooLongMessage(units))
+	}
+
 	cmd := exec.CommandContext(cs.ctx, cs.cmd, args...)
 	cmd.Dir = cs.workDir
 	env := os.Environ()
@@ -171,6 +178,9 @@ func (cs *cursorSession) Send(prompt string, messageID string, images []core.Ima
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		if startFailedFromCmdLineLength(err, units) {
+			return errCmdLineTooLong
+		}
 		return fmt.Errorf("cursorSession: start: %w", err)
 	}
 

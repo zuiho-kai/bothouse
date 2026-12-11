@@ -25,10 +25,14 @@ func TestModelSwitchPromptShellQuotesExecutable(t *testing.T) {
 func TestModelSwitchPromptPreservesUserContentAndNativeInstructions(t *testing.T) {
 	const user = "请把模型换成列表里的另一个。"
 	got := PrependModelSwitchInstructions(user)
-	if !strings.HasSuffix(got, user) || strings.Count(got, "# Switching your own model") != 1 {
+	if !strings.HasSuffix(got, user) || strings.Count(got, ModelGuidePath()) != 1 {
 		t.Fatalf("bad prompt: %s", got)
 	}
-	if !strings.Contains(AgentSystemPrompt(), modelSwitchPromptForExe()) {
-		t.Fatal("native system prompt lost the shared skill")
+	if !strings.Contains(AgentSystemPrompt(), ModelGuidePath()) {
+		t.Fatal("native system prompt lost the pointer to the shared skill")
+	}
+	// #2907: the skill itself is on demand, one file for every CLI.
+	if modelGuideFull() != modelSwitchPromptForExe() || !strings.Contains(modelGuideFull(), "# Switching your own model") {
+		t.Fatal("model guide is not the shared skill")
 	}
 }

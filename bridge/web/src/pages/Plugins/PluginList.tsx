@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Package, RotateCw, Sparkles } from 'lucide-react';
-import { Badge, Button, EmptyState, Input, LoadingState, Modal, PageHeader } from '@/components/ui';
+import { AlertTriangle, RotateCw } from 'lucide-react';
+import { Badge, Button, EmptyState, Input, LoadingState, Modal } from '@/components/ui';
 import {
   getPluginConfig,
   inspectPlugin,
@@ -19,8 +18,6 @@ import {
 } from '@/api/plugins';
 import { failureText, pluginTexts, rowErrorText, uninstallFailureText } from './texts';
 import api from '@/api/client';
-import { dshHomeUrl } from '@/lib/collabPages';
-import { goToDsh } from '@/lib/openDsh';
 import { copyText } from '@/lib/clipboard';
 
 /**
@@ -37,7 +34,19 @@ import { copyText } from '@/lib/clipboard';
  * sends anything. The three refusals live in the backend; this page only turns their kind into a
  * sentence, so pnpm's English never reaches the reader.
  */
-export default function PluginList() {
+export interface PluginListProps {
+  /** Called with every list the section holds, so the hub's per-role table reads the same list. */
+  onState?: (state: DSHPluginsState | null) => void;
+  /** Bumped by the hub's own refresh button: the section reads the list again. */
+  reloadKey?: number;
+}
+
+/**
+ * Since #2739 this is a section of /plugins (「已接入插件列表」), not a page of its own: the hub
+ * listed and switched the same profile, so the list, the switches, install, uninstall and per-row
+ * config now live here once, and /plugins/dsh redirects to /plugins.
+ */
+export default function PluginList({ onState, reloadKey = 0 }: PluginListProps = {}) {
   const { t, i18n } = useTranslation();
   const T = pluginTexts(i18n.language || 'en');
   const [state, setState] = useState<DSHPluginsState | null>(null);
@@ -59,7 +68,6 @@ export default function PluginList() {
   // copied marks the allow-version command as copied; a clipboard refusal leaves the text visible.
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState('');
-  const [openingConfig, setOpeningConfig] = useState(false);
   // 插件配置 (#150 ②a): one row's config open for editing. The text is YAML on purpose — the
   // fields belong to the plugin, and a `!!js` expression must go back verbatim.
   const [configRow, setConfigRow] = useState('');
@@ -122,7 +130,11 @@ export default function PluginList() {
     const handler = () => fetchData();
     window.addEventListener('cc:refresh', handler);
     return () => window.removeEventListener('cc:refresh', handler);
-  }, [fetchData]);
+  }, [fetchData, reloadKey]);
+
+  useEffect(() => {
+    onState?.(state);
+  }, [onState, state]);
 
   const check = async () => {
     const want = spec.trim();
@@ -312,27 +324,8 @@ export default function PluginList() {
   };
 
   return (
-    <div className="space-y-5 animate-fade-in" data-testid="plugins-page">
-      <PageHeader
-        icon={Package}
-        title={T.title}
-        description={T.subtitle}
-        actions={
-          <div className="flex items-center gap-2">
-            <Link
-              to="/plugins?plugin=dsh-pet"
-              className="inline-flex items-center gap-1.5 rounded-control border border-accent/30 bg-accent-wash px-3 py-1.5 text-xs font-semibold text-accent hover:opacity-90 transition-opacity"
-            >
-              <Sparkles size={14} />
-              插件总页 (桌宠)
-            </Link>
-            <Button variant="secondary" size="sm" onClick={fetchData} disabled={loading}>
-              <RotateCw size={14} className={loading ? 'animate-spin' : ''} />
-              {T.refresh}
-            </Button>
-          </div>
-        }
-      />
+    <div className="space-y-5" data-testid="plugins-page">
+      <p className="max-w-3xl text-sm text-ink-soft">{T.subtitle}</p>
 
       {error && (
         <div className="rounded-card bg-surface p-4 text-sm text-ink-soft ring-1 ring-hairline">
@@ -351,27 +344,6 @@ export default function PluginList() {
         <p className="rounded-card bg-surface-sunken p-4 text-sm text-ink-soft ring-1 ring-hairline" data-testid="plugins-read-only">
           {T.writesOff}
         </p>
-      )}
-
-      {state?.can_install && state.writes_allowed && (
-        <section className="rounded-card bg-surface p-5 ring-1 ring-hairline" data-testid="plugins-configure">
-          <h2 className="font-medium text-ink">{T.configureTitle}</h2>
-          <p className="mt-1 text-sm text-ink-soft">{T.configureHint}</p>
-          <Button
-            className="mt-3"
-            variant="secondary"
-            loading={openingConfig}
-            disabled={installing || busy !== ''}
-            onClick={() => {
-              setOpeningConfig(true);
-              void goToDsh(dshHomeUrl(undefined, api.getToken()))
-                .finally(() => setOpeningConfig(false));
-            }}
-            data-testid="plugins-configure-open"
-          >
-            {T.configureOpen}
-          </Button>
-        </section>
       )}
 
       {/* Install: one package spec, then a confirm step that names the source, the fit and the
@@ -544,6 +516,7 @@ export default function PluginList() {
                     {stateBadge(p)}
                   </div>
                   {p.description && <p className="mt-1 text-xs text-ink-soft">{p.description}</p>}
+                  {p.source && <p className="mt-1 text-[11px] text-ink-mute" data-testid={`plugin-${p.name}-source`}>{T.sourceLabel}: {p.source}</p>}
                   {p.error && <p className="mt-1 text-xs text-ink-mute">{rowErrorText(T, p.error)}</p>}
                 </div>
                 {/* 插件卸载 (#1377): a package this profile installed can be removed, whether it

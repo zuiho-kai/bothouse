@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ALIVE_EVERY_MS, CODE_TTL_MS, MAX_ATTEMPTS, UNTIL_GRACE_MS, tempDuration, PairClient, PairError, PairHost, PairListener, REMOTE_OWNER, hostHandler, isTailnetAddress,
-  pairApiRoute, remoteProxyRoute, rewriteRemoteHTML, tailnetPeers, PAIR_COOKIE, isLANAddress, isOnLink, computerName, lanAddress, lanName, phoneName,
+  pairApiRoute, remoteProxyRoute, rewriteRemoteHTML, tailnetPeers, PAIR_COOKIE, isLANAddress, isOnLink, computerName, lanAddress, lanCandidates, lanName, phoneName,
 } from './pairing.mjs';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'collab-pair-'));
@@ -682,4 +682,72 @@ test('LAN phone: QR opens the page, the page pairs by itself and remembers the p
   assert.equal(host.list()[0].mode, 'remember');
   assert.match((await at('/collab', { headers: { cookie, accept: 'text/html' } })).text, /channel/);
   assert.match((await at('/collab/api/events', { headers: { cookie }, first: true })).text, /data: hi/);
+});
+
+// ---- #2899: another computer on the same Wi-Fi, no Tailscale ----
+
+const HOME_NET = { en0: [{ family: 'IPv4', address: '192.168.31.111', cidr: '192.168.31.111/24', internal: false }],
+  utun4: [{ family: 'IPv4', address: '100.92.234.51', cidr: '100.92.234.51/32', internal: false }],
+  docker0: [{ family: 'IPv4', address: '172.17.0.1', cidr: '172.17.0.1/16', internal: false }],
+  lo0: [{ family: 'IPv4', address: '127.0.0.1', cidr: '127.0.0.1/8', internal: true }] };
+
+test('same Wi-Fi candidates: own /24 only, without this machine, tunnels or containers', () => {
+  const ips = lanCandidates(HOME_NET);
+  assert.equal(ips.length, 253);
+  assert.ok(ips.includes('192.168.31.177') && !ips.includes('192.168.31.111'));
+  assert.ok(ips.every(a => a.startsWith('192.168.31.')));
+  assert.equal(lanCandidates({ en0: [{ family: 'IPv4', address: '10.1.2.3', cidr: '10.1.2.3/8', internal: false }] }).length, 253, 'a wide subnet is not scanned whole');
+  assert.deepEqual(lanCandidates({ en0: [{ family: 'IPv4', address: '8.8.8.9', cidr: '8.8.8.9/24', internal: false }] }), []);
+});
+
+function fakeRes() {
+  const out = {};
+  return { out, writeHead(status) { out.status = status; }, end(body) { out.json = JSON.parse(body); }, setHeader() {}, on() {} };
+}
+
+test('no Tailscale: the computer on the same Wi-Fi is listed; one reachable both ways shows once', async () => {
+  const hellos = { '192.168.31.177': { app: 'dsh-collab', id: 'nas', name: 'NAS', waiting: true }, '192.168.31.5': { app: 'dsh-collab', id: 'self', name: '我' },
+    '192.168.31.6': { app: 'dsh-collab', id: 'mini', name: 'mini' }, '100.64.0.6': { app: 'dsh-collab', id: 'mini', name: 'mini' } };
+  const client = new PairClient({ file: '/nonexistent/pair-links.json', request: async ({ host }) => { if (!hellos[host]) throw new Error('off'); return { status: 200, body: hellos[host] }; } });
+  const ask = async peers => {
+    const res = fakeRes();
+    await pairApiRoute({ method: 'GET', headers: {} }, res, new URL('http://x/collab/api/remote/peers'), { client, peers, lan: () => ({ id: 'self' }), near: () => lanCandidates(HOME_NET) });
+    return res.out;
+  };
+  const without = await ask(async () => { throw new PairError('tailnet', '找不到 Tailscale'); });
+  assert.equal(without.status, 200);
+  assert.deepEqual(without.json.peers.map(p => [p.ip, p.via, p.waiting]), [['192.168.31.177', 'lan', true], ['192.168.31.6', 'lan', false]]);
+  const both = await ask(async () => [{ name: 'mini', ip: '100.64.0.6', online: true, os: 'macOS' }]);
+  assert.deepEqual(both.json.peers.map(p => [p.ip, p.via]), [['192.168.31.177', 'lan'], ['100.64.0.6', 'tailnet']]);
+});
+
+test('connecting takes the same Wi-Fi and the tailnet; another subnet and public addresses are refused on both ends', async () => {
+  const tried = [];
+  const client = { connect: async ({ host }) => { tried.push(host); return {}; } };
+  const onLink = a => isOnLink(a, HOME_NET);
+  const connect = async host => {
+    const res = fakeRes();
+    await pairApiRoute({ method: 'POST', headers: {} }, res, new URL('http://x/collab/api/remote/links'), { client, onLink, readJSON: async () => ({ host, code: '123456', mode: 'temp' }) });
+    return res.out;
+  };
+  for (const ok of ['192.168.31.177', '100.64.0.6', '127.0.0.1']) assert.equal((await connect(ok)).status, 200, ok);
+  for (const bad of ['192.168.32.5', '10.0.0.5', '8.8.8.8', 'example.com', '']) {
+    const r = await connect(bad);
+    assert.equal(r.status, 400, bad);
+    assert.match(r.json.error, /Wi-Fi.*Tailscale/);
+  }
+  assert.deepEqual(tried, ['192.168.31.177', '100.64.0.6', '127.0.0.1']);
+  const host = { claim: () => ({ token: 't', device: {} }) };
+  const handler = hostHandler({ host, name: 'nas', route: () => {}, whois: async () => undefined, onLink });
+  const claim = async remoteAddress => {
+    const res = fakeRes();
+    const body = Buffer.from('{"code":"123456","mode":"temp"}');
+    await handler({ method: 'POST', url: '/collab/pair/claim', headers: {}, socket: { remoteAddress },
+      on(ev, fn) { if (ev === 'data') fn(body); if (ev === 'end') fn(); return this; } }, res);
+    return res.out.status;
+  };
+  assert.equal(await claim('::ffff:192.168.31.111'), 200);
+  assert.equal(await claim('100.64.0.6'), 200);
+  assert.equal(await claim('192.168.32.5'), 403);
+  assert.equal(await claim('8.8.8.8'), 403);
 });

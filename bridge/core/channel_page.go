@@ -35,6 +35,7 @@ const (
 	channelPageLog    = "standalone.log"
 	// the last port: a page that closed cleanly (a reboot) removed standalone.json, and a page back on another
 	// port changes every role's address, which restarts the bridge and closes the desktop window (#2590)
+	// It also says this machine chatted on the page (restoreChannelPage).
 	channelPagePort = "standalone.port"
 	// 来源：管理接口默认 9820（main.go），频道页取其后的 9830；被占就换空闲端口并记下（实现者定）。
 	channelPageDefaultPort = 9830
@@ -61,6 +62,64 @@ type ChannelPage struct {
 	PID  int    `json:"pid"`
 	Port int    `json:"port"`
 	URL  string `json:"url"`
+	// Plugin: the installed plugin's .version the page process loaded (standalone.mjs pluginStamp).
+	Plugin string `json:"plugin,omitempty"`
+}
+
+// installedPluginStamp: the installed plugin's .version as the refresh last wrote it ("" = none).
+func installedPluginStamp() string {
+	b, err := os.ReadFile(installedPluginStampPath())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func installedPluginStampPath() string {
+	dir, err := embeddedDSHDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, dshVersionFile)
+}
+
+// channelPageStale: the page process runs plugin code that a refresh has replaced on disk since it started.
+// The page is detached and outlives the bridge, and node keeps the modules it loaded, so a refresh alone
+// changed only the files: the page went on with the old member and avatar code (after a refresh to the
+// #3061/#3062 fixes, uploads were still named after the member and the dialog behaved as before).
+// A page that records the stamp it loaded is compared by stamp. One that records none (its standalone.mjs
+// predates the stamp) is stale when the stamp was written after the page wrote its state file at start; a
+// restarted page writes that file again, so an installed standalone.mjs that still records no stamp is
+// restarted once, not over and over.
+func channelPageStale(p ChannelPage) bool {
+	if strings.TrimSpace(p.Plugin) != "" {
+		return strings.TrimSpace(p.Plugin) != installedPluginStamp()
+	}
+	stamp, err := os.Stat(installedPluginStampPath())
+	if err != nil {
+		return false
+	}
+	started, err := os.Stat(channelPagePath(channelPageState))
+	return err == nil && stamp.ModTime().After(started.ModTime())
+}
+
+// stopStaleChannelPage stops a page that runs replaced plugin code, so it can be started on the new code.
+// Like StopChannelPageForDSH, only the recorded owner of the channel data is stopped (a recorded PID alone may
+// be another process by now). Reports whether it is gone.
+func stopStaleChannelPage(p ChannelPage) bool {
+	if owner, ok := channelPageHoldsChannels(); !ok || owner.PID != p.PID {
+		return false
+	}
+	slog.Info("channel page: the plugin was updated since it started, restarting it on the new code",
+		"pid", p.PID, "running", p.Plugin, "installed", installedPluginStamp())
+	stopProcess(p.PID)
+	for deadline := time.Now().Add(dshWebStopWait); processAlive(p.PID); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			slog.Warn("channel page: the old page did not exit, keeping it", "pid", p.PID)
+			return false
+		}
+	}
+	return true
 }
 
 func channelPagePath(name string) string { return filepath.Join(collabDataDir(), name) }
@@ -158,7 +217,7 @@ func channelPageNode() (string, error) {
 func StartChannelPage(ctx context.Context, configPath string) (ChannelPage, error) {
 	channelPageMu.Lock()
 	defer channelPageMu.Unlock()
-	if p, ok := runningChannelPage(); ok {
+	if p, ok := runningChannelPage(); ok && (!channelPageStale(p) || !stopStaleChannelPage(p)) {
 		markChannelPage()
 		return p, nil
 	}
@@ -272,6 +331,49 @@ func ChannelPageYieldsToDSH() bool {
 	return !ok || owner.PID != p.PID
 }
 
+// channelPageHoldsChannels: the standalone page is alive and is the recorded owner of the channel data, so it
+// serves the channels even while a `dsh web` runs beside it (#2811).
+func channelPageHoldsChannels() (ChannelPage, bool) {
+	p, ok := recordedChannelPage()
+	if !ok || !processAlive(p.PID) {
+		return ChannelPage{}, false
+	}
+	var owner struct {
+		PID int `json:"pid"`
+	}
+	b, err := os.ReadFile(filepath.Join(collabDataDir(), "collab.owner.json"))
+	if err != nil || json.Unmarshal(b, &owner) != nil || owner.PID != p.PID {
+		return ChannelPage{}, false
+	}
+	return p, true
+}
+
+// restoreChannelPage puts the marker back on a machine that lost its page to a DSH that does not serve the
+// channels (#2811: before, opening DSH for anything stopped the page, and the chat stayed blank for good).
+// The recorded port says the page was used here. A DSH with the channel plugin is left alone: it serves them.
+func restoreChannelPage() {
+	if ChannelPageWanted() || ChannelPageYieldsToDSH() || dshDesktopPluginInstalled() {
+		return
+	}
+	if _, err := os.Stat(channelPagePath(channelPagePort)); err != nil {
+		return
+	}
+	if m, _, err := readPluginManifest(dshProfileDir()); err != nil || hasDSHChannelPlugin(m.Dependencies) {
+		return
+	}
+	slog.Info("channel page: kept up again, DSH does not serve the channels")
+	markChannelPage()
+}
+
+func hasDSHChannelPlugin(dependencies map[string]string) bool {
+	for name := range dependencies {
+		if dshPluginName(name) {
+			return true
+		}
+	}
+	return false
+}
+
 // DropChannelPage removes the marker: this machine no longer uses the standalone page, so
 // KeepChannelPage stops starting it. Before, nothing ever removed it, and a machine that once had the
 // page kept it over a DSH set up later (#2190 审查 10). A running page is left alone here; it is
@@ -290,17 +392,18 @@ func DropChannelPage(why string) {
 // and never imported the wizard's roles: openDSHWeb then saw them still waiting and started dsh web
 // over and over (windows-e2e run 46436925904). DSH serves the same channel data, so no conversation is
 // lost. Only a page that answers on its recorded port and is the recorded owner of the data is stopped:
-// a recorded PID alone may belong to another process by now (#2190 审查 11).
+// a recorded PID alone may belong to another process by now (#2190 审查 11). And only where the wizard set up
+// DSH members: any other DSH (opened for its plugins or models) does not serve the channels, and stopping the
+// page left the chat blank (#2811).
 func StopChannelPageForDSH() error {
+	if !DSHRouteConfigured() {
+		return nil
+	}
 	p, ok := runningChannelPage()
 	if !ok {
 		return nil
 	}
-	var owner struct {
-		PID int `json:"pid"`
-	}
-	b, err := os.ReadFile(filepath.Join(collabDataDir(), "collab.owner.json"))
-	if err != nil || json.Unmarshal(b, &owner) != nil || owner.PID != p.PID {
+	if _, ok := channelPageHoldsChannels(); !ok {
 		return nil
 	}
 	DropChannelPage("DSH starts on this machine")
@@ -413,6 +516,7 @@ func KeepChannelPage(configPath string) func() {
 
 // keepChannelPageOnce is one KeepChannelPage check: nil when there is nothing to do or the page runs.
 func keepChannelPageOnce(ctx context.Context, configPath string, missSince *time.Time) error {
+	restoreChannelPage()
 	if !ChannelPageWanted() {
 		return nil
 	}
@@ -421,7 +525,10 @@ func keepChannelPageOnce(ctx context.Context, configPath string, missSince *time
 		return nil
 	}
 	if !channelPageDown(missSince, time.Now()) {
-		return nil
+		// Up, but maybe on plugin code the startup refresh has replaced: StartChannelPage restarts it then.
+		if p, ok := recordedChannelPage(); !ok || !channelPageStale(p) {
+			return nil
+		}
 	}
 	_, err := StartChannelPage(ctx, configPath)
 	return err

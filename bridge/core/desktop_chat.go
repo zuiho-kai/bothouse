@@ -19,9 +19,19 @@ const desktopChatKey = desktopChatPlatformName + ":local"
 // project's workspace without starting a channel workspace setup flow.
 type projectChatPlatform interface{ projectChat() }
 
+func usesProjectChat(p Platform) bool {
+	_, local := p.(projectChatPlatform)
+	_, room := p.(QueuedRoomPlatform)
+	return local || room
+}
+
 type desktopChatPlatform struct {
 	project string
 	output  *roleEventBroker
+}
+
+type desktopReplyContext struct {
+	question string
 }
 
 func (p desktopChatPlatform) Name() string             { return desktopChatPlatformName }
@@ -33,13 +43,14 @@ func (p desktopChatPlatform) Send(ctx context.Context, replyCtx any, text string
 	return p.SendWithStatusFooter(ctx, replyCtx, text, "")
 }
 
-func (p desktopChatPlatform) SendWithStatusFooter(_ context.Context, _ any, text, footer string) error {
+func (p desktopChatPlatform) SendWithStatusFooter(_ context.Context, replyCtx any, text, footer string) error {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
+	input, _ := replyCtx.(desktopReplyContext)
 	p.output.publish(RoleEvent{
 		Type: "desktop-reply", RoleKey: "bridge:" + p.project, SessionKey: desktopChatKey,
-		Text: text, ReplyDetails: footer,
+		Text: text, ReplyDetails: footer, ReplyTo: input.question,
 	})
 	return nil
 }
@@ -106,7 +117,7 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 	msg := &Message{
 		SessionKey: desktopChatKey, Platform: p.Name(), MessageID: hex.EncodeToString(id[:]),
 		UserID: desktopChatPlatformName, UserName: "Desktop user",
-		Content: text, Direct: true, Mentioned: true,
+		Content: text, ReplyCtx: desktopReplyContext{question: text}, Direct: true, Mentioned: true,
 	}
 	if e.IsPaused() || e.ctx.Err() != nil {
 		reject(http.StatusServiceUnavailable, fmt.Sprintf("engine %q is paused or stopped", req.Project),

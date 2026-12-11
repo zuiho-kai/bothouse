@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -90,6 +91,14 @@ def load(name, path):
 
 
 reload_web = load('reload_web', SCRIPT)
+
+
+def stop_pid(pid):
+    """SIGTERM one exact pid through the kill guard (#2740); gone or refused is fine for cleanup."""
+    try:
+        reload_web.guarded_kill(int(pid), signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
 
 
 def wait_listening(port, timeout=20):
@@ -237,7 +246,7 @@ class Restart(unittest.TestCase):
         # only what the new process printed after this start, never the stale line before it
         self.assertEqual(disk['url'], 'http://127.0.0.1:%d/?token=%s#channels' % (self.port, new_token))
         self.assertEqual(disk['log'], self.log)
-        self.addCleanup(lambda: subprocess.run(['kill', str(disk['pid'])], check=False))
+        self.addCleanup(lambda: stop_pid(disk['pid']))
         self.assertFalse(reload_web.alive(old.pid), 'the old host must be gone')
 
     def test_restart_keeps_the_flags_of_the_old_host(self):
@@ -250,7 +259,7 @@ class Restart(unittest.TestCase):
         self.assertIn('--public-url', argv)
         self.assertIn('https://host.ts.net/', argv)
         self.assertIn('--trusted-host', argv)
-        self.addCleanup(lambda: subprocess.run(['kill', str(state['pid'])], check=False))
+        self.addCleanup(lambda: stop_pid(state['pid']))
 
     def test_public_url_announcement_still_writes_loopback(self):
         # the case that used to turn the panel's 503 into a 502: the host announces its tailnet url
@@ -347,7 +356,7 @@ class Supervised(unittest.TestCase):
         except OSError:
             successor = ''
         if successor:
-            subprocess.run(['kill', successor], check=False)
+            stop_pid(successor)
         shutil.rmtree(self.home, ignore_errors=True)
 
     def restart(self, **kwargs):

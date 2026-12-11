@@ -63,7 +63,25 @@
   cursor: pointer;
 }
 
-.close:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.close:hover { color: var(--dsw-alias-label-primary); }
+
+.fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fold:hover { color: var(--dsw-alias-label-primary); }
 
 .welcome {
   margin: 14px 0 4px;
@@ -171,33 +189,6 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
   font-weight: 700;
 }
 
-.primary, .secondary {
-  padding: 5px 12px;
-  border-radius: var(--dsw-radius-sm);
-  font: inherit;
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.primary {
-  border: 0;
-  color: #fff;
-  background: var(--dsw-alias-state-business-primary);
-}
-
-.secondary {
-  border: 1px solid var(--dsw-alias-border-l2);
-  color: var(--dsw-alias-label-primary);
-  background: transparent;
-}
-
-.primary:disabled, .secondary:disabled { cursor: default; opacity: 0.6; }
-.primary:focus-visible, .secondary:focus-visible, .close:focus-visible, .linkButton:focus-visible, .rowMain:focus-visible, .footLine:focus-visible {
-  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color);
-  outline-offset: 1px;
-}
-
 .linkButton {
   padding: 0;
   border: 0;
@@ -210,13 +201,6 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
 }
 
 .linkButton:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
-
-.fail {
-  margin-top: 8px;
-  color: var(--dsw-alias-state-error-primary, #ed4245);
-  font-size: 12px;
-  line-height: 1.5;
-}
 
 .command {
   display: flex;
@@ -353,8 +337,6 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
   cursor: pointer;
 }
 
-.footLine:hover { background: var(--dsw-alias-interactive-bg-hover); }
-
 .dot, .dotOk {
   flex: 0 0 auto;
   width: 7px;
@@ -364,3 +346,163 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
 }
 
 .dotOk { background: var(--dsw-alias-state-business-primary); }
+
+/* #2731 选主 bot: one button per connected AI member, under the row text. */
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* #2733 one step at a time: the current step is open and outlined, done steps fold to ✓, later ones are dim titles. */
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+}
+
+.step[data-state='current'] {
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, transparent);
+}
+
+.step[data-state='todo'] { opacity: 0.55; }
+.step[data-state='done'] { background: transparent; }
+
+.stepHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+
+button.stepHead { cursor: pointer; }
+button.stepHead:hover .stepTitle { color: var(--dsw-alias-state-business-primary); }
+button.stepHead:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: -2px; }
+
+.badge, .badgeNow, .badgeDone {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.badge { border: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-tertiary); }
+.badgeNow { color: #fff; background: var(--dsw-alias-state-business-primary); }
+.badgeDone { color: var(--dsw-alias-state-business-primary); background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent); }
+
+.stepTitle {
+  flex: 0 0 auto;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.step[data-state='done'] .stepTitle { color: var(--dsw-alias-label-secondary); font-weight: 500; }
+
+.stepSummary {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stepBody { padding: 0 10px 10px 42px; }
+
+.stepDesc {
+  margin: 0 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.stepActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+
+.choice {
+  padding: 5px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.choice[aria-checked='true'] {
+  border-color: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.choice:disabled { cursor: default; opacity: 0.6; }
+.choice:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: 1px; }
+
+/* #2734 谁来接话: three stacked choices, each with its one-line hint; the picked one looks like .choice[aria-checked]. */
+.gateChoices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.gateChoice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gateChoice[aria-checked='true'] {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.gateChoice[aria-checked='true'] .gateLabel { color: var(--dsw-alias-state-business-primary); }
+.gateChoice:disabled { cursor: default; opacity: 0.6; }
+.gateChoice:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: 1px; }
+.gateLabel { font-size: 13px; font-weight: 600; }
+.gateHint { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+
+.gateNote {
+  margin: 6px 12px 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-state-warning-primary, #b7791f);
+}

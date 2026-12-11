@@ -432,7 +432,7 @@ type Engine struct {
 
 	// Team mode (#139 C): workspace -> chat channel exit and the asks waiting for an answer.
 	teamExit     teamExitState
-	dispatchMode dispatchModeSetting // team mode C: solo / team / mixed (team_mode.go)
+	dispatchMode dispatchModeSetting // team mode C: solo / team / mixed; and the dispatch tiers (team_mode.go)
 }
 
 // workspaceInitFlow tracks a channel that is being onboarded to a workspace.
@@ -506,14 +506,22 @@ type interactiveState struct {
 	accountHome   string          // immutable: the login directory the process was started with (#2230)
 	handoffID     string          // immutable: the workspace task the process was started for (CC_HANDOFF), "" when none
 	quotaScope    quotaScope      // immutable attribution captured at session creation
+	// #2868: user ID of the bot whose @ started the turn now running, nil when a person, a timer
+	// or a queued message did. Read when the turn dies on a quota refusal (quotaDiedOnCall).
+	botCaller     atomic.Pointer[string]
 	authorization *AuthorizationTurn
 	// #618 K4 S1: resumeArmed is set while a resumed turn has not yet shown it
 	// works (no tool step, no first result); resumeFailed holds the error its
 	// first result was, and resumeFailedQueued the queued message that turn ran
-	// (nil = the turn the loop started with). Guarded by mu.
+	// (nil = the turn the loop started with). resumeStartFailed: the saved agent
+	// session could not be resumed when the process started (an ACP server's
+	// session/resume errors in StartSession, before any turn), so a fresh one runs
+	// and a resumed turn's first prompt carries its original message in full
+	// (msg.resumeFallback); taken by the first turn. Guarded by mu.
 	resumeArmed              bool
 	resumeFailed             string
 	resumeFailedQueued       *queuedMessage
+	resumeStartFailed        bool
 	publicProgressRun        string
 	externalTaskInput        *externalInputDelivery
 	resetHandoff             bool            // session new --after-turn: queued messages move to the fresh session instead of being dropped; guarded by mu
@@ -552,6 +560,7 @@ type interactiveState struct {
 	stopCh                   chan struct{}
 	stopped                  bool
 	pending                  *pendingPermission
+	tapAsks                  *tapAskLine     // bridge tool approvals of the running turn (api_tap.go); nil between turns; guarded by mu
 	pendingMessages          []queuedMessage // messages queued while session was busy
 	approveAll               bool            // when true, auto-approve all permission requests for this session
 	fromVoice                bool            // true if current turn originated from voice transcription
@@ -603,6 +612,19 @@ type interactiveState struct {
 	// not complete successfully") is then only logged, not sent to the channel. Cleared when
 	// the next turn starts. Guarded by mu.
 	turnCancelled bool
+	// stoppedByPerson: the turn was stopped by a person (/stop, an abort), not by a limit; its
+	// sub-agents' results then wake nobody. Cleared when the next turn starts. Guarded by mu.
+	stoppedByPerson bool
+	// turnOutcome: how the running turn ended, recorded by whatever ended it (first cause wins,
+	// turn_outcome.go); read when its journal entry ends. Cleared when the next turn starts.
+	// Guarded by mu.
+	turnOutcome turnOutcome
+	// failedCard: the progress card the running turn closed as failed; a break the supervisor
+	// resumes flips it once the work is done (turn_break_cards.go). Cleared when the next turn
+	// starts. Guarded by mu.
+	failedCard *compactProgressWriter
+	// subTaskWakeFor: the agent session armSubTaskWake is waiting on. Guarded by mu.
+	subTaskWakeFor AgentSession
 
 	// currentJobID: the timer job this turn is running (a workspace-handback wake settles
 	// against it, team_report_delivery.go); empty for a user turn. Guarded by mu.
@@ -618,11 +640,6 @@ type interactiveState struct {
 	// spendWatch: the token of the spend cap armed for this turn (armTurnSpendCap); 0 none.
 	// Guarded by mu.
 	spendWatch uint64
-	// queuedBehindCompact: messages queued here while a native /compact held the
-	// session (enqueueForBusySession). Only then may a placeholder state with no
-	// agent session start a turn from its queue (drainOrphanedQueue). Guarded by mu.
-	queuedBehindCompact bool
-
 	// maomao fork: why the agent session failed to start (shown to the user),
 	// and when the running turn last received an agent event (dead-turn check).
 	startErr    string
@@ -656,6 +673,9 @@ func (s *interactiveState) markTurnStartLocked() {
 	s.toolsOpen.Store(0)
 	s.turnCancelled = false
 	s.turnStartedAt = time.Now()
+	s.stoppedByPerson = false
+	s.turnOutcome = turnOutcome{}
+	s.failedCard = nil
 }
 
 // latestUserMessageWatermarkLocked returns the highest UserMessageTimeMs among
@@ -897,6 +917,15 @@ func (e *Engine) Start() error {
 		if mg, ok := p.(HumanMentionGateAware); ok {
 			mg.SetHumanMentionGate(e.mentionHumanGateEnabled)
 		}
+		if room, ok := p.(QueuedRoomPlatform); ok {
+			room.SetRoomSessionBusy(func(key string) bool {
+				if e.IsPaused() {
+					return true
+				}
+				session := e.sessions.FindByID(e.sessions.ActiveSessionID(key))
+				return session != nil && session.Busy()
+			})
+		}
 		if err := p.Start(e.handlePlatformMessage); err != nil {
 			slog.Warn("platform start failed", "project", e.name, "platform", p.Name(), "error", err)
 			startErrs = append(startErrs, fmt.Errorf("[%s] start platform %s: %w", e.name, p.Name(), err))
@@ -1003,6 +1032,7 @@ func (e *Engine) Stop() error {
 	// event reader can persist state after Stop returns.
 	e.messageWorkers.Wait()
 	e.productPyWG.Wait() // the role-PATH python3 link is not written into the data dir after Stop
+	stopTurnSupervisor(e) // no broken-turn supervisor writes the journal after Stop
 	if len(errs) > 0 {
 		return fmt.Errorf("engine stop errors: %v", errs)
 	}
@@ -1159,6 +1189,7 @@ func (e *Engine) handleMessageRecall(p Platform, msg *Message) {
 
 	if sessionKey, ok := e.findCurrentMessageSession(messageID); ok {
 		e.revokeInteractiveAuthorization(sessionKey)
+		noteTurnOutcome(e, sessionKey, outcomeStopped(outcomeReasonRecalled))
 		if e.stopInteractiveSessionSilently(sessionKey) {
 			slog.Info("active message recalled; session stopped",
 				"platform", p.Name(),
@@ -1394,6 +1425,7 @@ func (e *Engine) stopCurrentMessageIfRecalled(sessionKey string) bool {
 		return false
 	}
 	e.revokeInteractiveAuthorization(sessionKey)
+	noteTurnOutcome(e, sessionKey, outcomeStopped(outcomeReasonRecalled))
 	if e.stopInteractiveSessionSilently(sessionKey) {
 		slog.Info("active message recalled by fallback probe; session stopped",
 			"platform", platform.Name(),
@@ -1731,7 +1763,7 @@ func (e *Engine) releaseHeldMessage(p Platform, msg *Message) {
 // false: the message ends here (no workspace bound and the init flow took it, or an error was
 // replied).
 func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (messageRoute, bool) {
-	if _, ok := p.(projectChatPlatform); ok {
+	if usesProjectChat(p) {
 		return messageRoute{agent: e.agent, sessions: e.sessions, interactiveKey: msg.SessionKey}, true
 	}
 	// Multi-workspace resolution
@@ -1741,6 +1773,7 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 	if e.multiWorkspace {
 		e.migrateLegacyWorkspaceBindings(msg)
 	}
+	routeChannelFolder(e, msg) // #2751
 	if forcedWorkDir := e.sendWorkDirForSession(msg.SessionKey); forcedWorkDir != "" {
 		e.bindSendWorkDir(msg.SessionKey, forcedWorkDir)
 		var err error
@@ -1988,11 +2021,6 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		scheduledFrom = msg.scheduledFrom // a re-delivered cron/timer turn (deferForCapacity)
 	}
 	e.interactiveMu.Lock()
-	// A running native /compact holds the session lock; what queues here runs
-	// when it ends (drainQueuedAfterNativeCompact). New user messages are
-	// turned away before this during a user /compact (nativeCompactRejectsUser
-	// in handleMessage), and queue here during an auto compaction.
-	behindCompact := e.nativeCompactions[interactiveKey] != nil
 	state, hasState := e.interactiveStates[interactiveKey]
 	if !hasState || state == nil {
 		e.interactiveMu.Unlock()
@@ -2029,9 +2057,6 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		depth := len(state.pendingMessages)
 		e.replyToAuthorizedMessage(p, msg, fmt.Sprintf(e.i18n.T(MsgQueueFull), depth))
 		return queueRejected // handled: queue-full reply sent
-	}
-	if behindCompact {
-		state.queuedBehindCompact = true
 	}
 	q := queuedMessage{
 		human:               msg.steersWork() && turnTriggerOf(msg) == TurnTriggerUser,
@@ -2207,14 +2232,19 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 	state, hasState := e.interactiveStates[interactiveKey]
 
 	if hasState && state != nil {
-		// A compact placeholder or a process being closed has no live process to
-		// drain into. Re-enter the foreground acquisition path: it waits for
-		// actual Close, resumes the saved ID and adopts the remaining queue.
+		// A placeholder that never started a process, or a process being closed,
+		// has no live process to drain into. Re-enter the foreground acquisition
+		// path: it waits for actual Close, resumes the saved ID and adopts the
+		// remaining queue. A failed start is terminal for its queue (below).
 		state.mu.Lock()
-		placeholder := state.agentSession == nil && len(state.pendingMessages) > 0 &&
-			(state.agentCloseDone != nil || (state.queuedBehindCompact && !state.stopped))
+		placeholder := queueAwaitsStartLocked(state)
+		if placeholder && !queueOwnedBy(sessions, session, interactiveKey, state.pendingMessages[0]) {
+			// A drain still holding the pre-/new session: the queue's own owner runs it.
+			state.mu.Unlock()
+			e.interactiveMu.Unlock()
+			return
+		}
 		alive := state.agentSession != nil && state.agentSession.Alive()
-		state.queuedBehindCompact = false
 		var first queuedMessage
 		if placeholder {
 			first = state.pendingMessages[0]

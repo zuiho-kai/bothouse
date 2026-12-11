@@ -115,7 +115,7 @@ func runningDSHWeb() (target, launchToken string, err error) {
 
 var errDSHWebNotRunning = errors.New("the channels page (dsh web) is not running")
 
-const dshWebNotRunningMsg = "频道页（DSH）没有在运行：在电脑上打开 bothouse 面板（终端运行 bothouse web），到「概览」页点「打开 DSH」。 / The channels page (DSH) is not running: open the bothouse panel (run bothouse web), then Open DSH on the Overview page."
+const dshWebNotRunningMsg = "频道页（DSH）没有在运行：在电脑上打开 bothouse 面板（终端运行 bothouse web），到「团队与角色」页点「打开 DSH」。 / The channels page (DSH) is not running: open the bothouse panel (run bothouse web), then Open DSH on the Team & roles page."
 
 func dshProxyPage(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -164,6 +164,12 @@ func dshOriginPortDropped(r *http.Request, o *url.URL) bool {
 	return strings.EqualFold(o.Scheme, ref.Scheme) && strings.EqualFold(o.Hostname(), ref.Hostname())
 }
 
+// dshCollabPath: the request is for the channels (the Channels plugin mounts everything under /collab).
+func dshCollabPath(path string) bool {
+	const collab = dshProxyPrefix + "/collab"
+	return path == collab || strings.HasPrefix(path, collab+"/")
+}
+
 func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == dshProxyPrefix {
 		u := *r.URL
@@ -173,6 +179,21 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !m.dshAuthorized(r) {
+		// #3149: a page opened directly (bookmark, phone) has no panel to show the notice in. The
+		// browser has no /dsh/ cookie here (it is only set by the ?token= hop), so send it to the
+		// panel's sign-in with next=<this page>; the panel then makes that hop with its own token
+		// and lands back on the page. Frames keep the notice, since the panel must not load inside them.
+		if r.Header.Get("Sec-Fetch-Dest") == "document" {
+			// A token that just failed must not travel on in next=.
+			next := *r.URL
+			if q := next.Query(); q.Has("token") {
+				q.Del("token")
+				next.RawQuery = q.Encode()
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "/login?next="+url.QueryEscape(next.RequestURI()), http.StatusSeeOther)
+			return
+		}
 		dshProxyPage(w, http.StatusUnauthorized, "未登录：请先登录 bothouse 面板，再从面板打开频道页。 / Sign in to the bothouse panel first, then open the channels page from it.")
 		return
 	}
@@ -211,7 +232,10 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 	// which shows every page under the panel's origin, reaches it through this same mount. It has no
 	// launch token or cookie: the proxy only has to present a loopback Host without Origin/Sec-Fetch-*.
 	standalone := false
-	if errors.Is(err, errDSHWebNotRunning) {
+	if page, ok := channelPageHoldsChannels(); ok && dshCollabPath(r.URL.Path) {
+		// #2811: a dsh web opened for something else runs beside the page, and the chat is the page's.
+		target, launchToken, err, standalone = fmt.Sprintf("127.0.0.1:%d", page.Port), "", nil, true
+	} else if errors.Is(err, errDSHWebNotRunning) {
 		if page, ok := recordedChannelPage(); ok && processAlive(page.PID) {
 			target, launchToken, err, standalone = fmt.Sprintf("127.0.0.1:%d", page.Port), "", nil, true
 		}

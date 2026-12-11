@@ -15,6 +15,7 @@ const standalonePrefix = '// dsh-standalone-source-sha256: '
 // Everything that changes the generated bundle. dsh/scripts/bundle.mjs rebuilds lib/ when
 // --check says the stamp no longer matches this list.
 const fixedInputs = ['package.json', 'tsdown.config.ts', 'scripts/wrap-client.mjs', 'pnpm-lock.yaml']
+const sharedInputs = ['../../../shared/interaction-feedback.css']
 
 function walk(dir, prefix, files) {
   const entries = readdirSync(dir, { withFileTypes: true })
@@ -29,7 +30,7 @@ function walk(dir, prefix, files) {
 function buildInputs() {
   const files = []
   walk(join(root, 'src'), 'src', files)
-  files.push(...fixedInputs)
+  files.push(...fixedInputs, ...sharedInputs)
   return files.sort()
 }
 

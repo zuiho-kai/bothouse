@@ -2,12 +2,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cropRect } from '../src/client/avatar-upload.ts'
-import { MemberDialog } from '../src/client/MemberDialog.tsx'
+import { openPicker, renderCard } from './helpers/member-card.tsx'
 import { zh } from '../src/client/locales.ts'
 import { resetAvatarStyleForTest } from '../src/client/avatar-style.ts'
 
 const t = (key: keyof typeof zh, args?: Record<string, string>) => String(zh[key]).replace('{kb}', args?.kb ?? '')
-const list = async () => []
 const member = { id: 'coder', name: 'Coder', kind: 'dsh' as const, online: true, avatar: 'upload:coder.png' }
 afterEach(() => { cleanup(); resetAvatarStyleForTest(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -18,6 +17,7 @@ it('covers wide and tall sources without distortion and clamps zoom and translat
   expect(cropRect(32, 16, 4, 0, 0)).toEqual({ x: 0, y: 0, size: 16, scale: 16 })
 })
 
+let fileInput: HTMLInputElement
 function setup(output = 'AQID') {
   const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ member }) })
   vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
@@ -35,13 +35,12 @@ function setup(output = 'AQID') {
     set src(value: string) { this.url = value; queueMicrotask(() => this.onload?.()) }
   })
   vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:crop'), revokeObjectURL: vi.fn() })
-  const close = vi.fn()
-  render(<MemberDialog member={member} listModels={list} listClis={list} onSubmit={async () => {}} onClose={close} t={t} />)
-  fireEvent.click(screen.getByText(zh.memberOptional))
-  return { fetcher, drawImage, encode, close }
+  const { container, props } = renderCard(member)
+  fileInput = openPicker(container)
+  return { fetcher, drawImage, encode, close: props.onClose }
 }
 async function select(type = 'image/jpeg') {
-  fireEvent.change(screen.getByLabelText(zh.memberAvatarUpload), { target: { files: [new File([new Uint8Array(300 * 1024)], 'source', { type })] } })
+  fireEvent.change(fileInput, { target: { files: [new File([new Uint8Array(300 * 1024)], 'source', { type })] } })
   return screen.findByRole('dialog', { name: zh.memberAvatarCrop })
 }
 
@@ -57,7 +56,7 @@ it.each(['image/jpeg', 'image/webp', 'image/png'])('accepts %s over 256KB and ex
   expect(encode.mock.instances[0]).toMatchObject({ width: 256, height: 256 })
 })
 
-it.each(['button', 'Escape'])('cancels with %s without export, upload or closing member editor', async method => {
+it.each(['button', 'Escape'])('cancels with %s without export, upload or closing the member card', async method => {
   const { fetcher, encode, close } = setup()
   const crop = await select()
   if (method === 'button') fireEvent.click(crop.querySelector('button')!)
@@ -66,7 +65,6 @@ it.each(['button', 'Escape'])('cancels with %s without export, upload or closing
   expect(fetcher).not.toHaveBeenCalled()
   expect(encode).not.toHaveBeenCalled()
   expect(close).not.toHaveBeenCalled()
-  expect(screen.getByRole('button', { name: zh.memberAvatarReset })).toBeTruthy()
 })
 
 it('shows actual output KB and keeps crop open when export exceeds 256KB', async () => {

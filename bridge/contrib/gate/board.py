@@ -33,7 +33,8 @@
   board backlog                          # 列出待办：排在 bug 后面的小问题、非阻塞的验收发现。默认列表和置顶团队板都不显示它们
   board backlog <编号...> [--why 原因]     # 把条目挪进待办：留在板上（不删、不进 board-done.jsonl），默认列表和置顶团队板
                                          #   只留一行「待办 N 件」；条目在工作区里时同 pause 放回工作区。恢复用 board resume <编号>
-  board pause <编号> [原因]               # 暂停：留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
+  board pause <编号> <结论>               # 暂停：结论一行写全三件（现在能定什么、还缺什么、下一棒是谁），缺了就拒绝。
+                                         #   留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
                                          #   条目在工作区里时同时 <桥> workspace park：那里没别的活就放回池子、清会话
                                          #   （恢复用 th again <编号> "<话>"，能回原工作区就回，不保证）
   board resume <编号>                     # 恢复：回到「在做」
@@ -41,6 +42,9 @@
                                          #   在工作区里、没交回、没暂停的条目。看门不把这期间的报错算失败；桥重启（发布切换）
                                          #   后自动去掉标记、叫原工作区从停点续（core/team_release_hold.go）
   board unhold [编号...] [--landed <提交>] # 发布没切（取消/改期）时手动去掉「为发布暂停」；不给编号 = 全部
+  board occupy <编号> <机器> <几点必关> [谁] # 登记这件活占着一台计费机器到几点（HH:MM 或 MM-DD HH:MM）：同一台机器别的活占着就拒，
+                                         #   th give / th again 碰到别人占着的机器也拒；打印开机命令自带到点必关的写法（#2880）
+  board occupy <编号> --off               # 机器关了，撤掉占用（活 done 或过了必关时刻也自动不算）
   board pr <编号> <GitHub PR URL> no-deploy|deploy  # 派活人绑定本代次 PR 和交接部署范围
   board stage <编号> 样|全量 [--product 成品] [--ref 原件 ...]   # 成品活先交一小段样、用户认了才铺开全量（#1904）：
                                          #   登记这件活做到哪一段、成品和原件在哪（路径或链接；--ref 给了就整份换）。
@@ -82,7 +86,7 @@
 暂停条目自动收起（已经没用的暂停条目不再要人手动清）：暂停条目满足任一条就移进 board-done.jsonl（带 auto_pruned=原因，不删数据，board resume 能找回）：
   ① 「分支/PR/路径」（where）里的 PR 全部已合或已关，且合/关超过 2 小时（要设 BOARD_PR_REPO；gh 查不到就不按这条收）；
   ② 状态或暂停原因写了「并入 #N」/「并入主线 #N」，且 #N 还在板上；
-  ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的不按③收。
+  ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的、没收口的长程目标（goal）不按③收。
   提问暂停（th ask，原因以「等待用户答复」开头）一律不收。等用户的条目团队板暂停行标「等你 N 小时」（core/team_task_board.go）。
   触发：每个 board 命令顺带跑（不查 gh）、board refresh / board prune（查 gh）、暂停时挂两个定时（2 小时、闲置门槛）跑 refresh。
   开关和门槛是整块板子的设定（多个角色共用一块板）：只存在 <BOARD_DIR>/board-prune.json，只有 board prune --off / --on /
@@ -252,6 +256,7 @@ def fmt(i):
     dep = "｜前置 " + "、".join(f"#{d}" for d in i["depends_on"]) if i.get("depends_on") else ""  # #2619
     if i.get("goal"):  # #2475：目标条目的前置就是当前一步
         dep = "｜当前一步 " + "、".join(f"#{d}" for d in i.get("depends_on") or []) + "｜做过 " + "、".join(f"#{d}" for d in i.get("goal_steps") or [])
+        dep += f"｜{i['tier_line']}" if i.get("tier_line") else ""  # 换人接手时的前任现任档位对照（#2839）
     return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{shown_status(i)}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
 
 
@@ -265,10 +270,20 @@ def lines(all_chats=False, bot=None):
     iso = datadir.isolator()
     its = [i for i in items() if not i.get("backlog") and _visible_viewer(i, bot, iso=iso)]
     if all_chats:
-        return [fmt(i) + f"｜来自 {_channel_name(channel_of(i)) if channel_of(i) else '-'}" for i in its]
+        return [fmt(i) + _occ_tag(i) + f"｜来自 {_channel_name(channel_of(i)) if channel_of(i) else '-'}" for i in its]
     shown = [i for i in its if visible_here(i, bot=bot, iso=iso)]
     rest = len(its) - len(shown)
-    return [fmt(i) for i in shown] + ([f"别的频道还有 {rest} 件，到派活的频道处理（board list --all 看全表）"] if rest else [])
+    return [fmt(i) + _occ_tag(i) for i in shown] + ([f"别的频道还有 {rest} 件，到派活的频道处理（board list --all 看全表）"] if rest else [])
+
+
+def _occ_tag(i):
+    """board list 那行末尾的「占用」（只在命令行列表里，不进 fmt / 上下文，#2880）；过了必关时刻标「已过」。"""
+    o = i.get("occupy") or {}
+    if not o.get("machine"):
+        return ""
+    late = "，已过" if float(o.get("until") or 0) <= time.time() else ""
+    return (f"｜占用 {o['machine']}（{o.get('who') or '?'}，"
+            f"{time.strftime('%m-%d %H:%M', time.localtime(float(o.get('until') or 0)))} 必关{late}）")
 
 
 def backlog_lines(bot=None):
@@ -738,8 +753,33 @@ def goal_step(gid, sid):
         if sid not in (g.get("goal_steps") or []):
             g.setdefault("goal_steps", []).append(sid)
         g["depends_on"] = _check_depends(gid, [sid], cur + _read_locked("board-done.jsonl"))
+        # 派出新一步就是在推进，不再算暂停：暂停留着，这一步收口后桥不叫人派下一步（goalWakeSuperseded），
+        # 条目也会被当成闲置（12-10 #2496 标着暂停推进了一天，12-11 被自动收走，#2809）
+        for k in ("paused", "pause_why", "halted", "ask", "unpruned"):
+            g.pop(k, None)
+        g["at"] = _now()
         _write(cur)
         event(gid, "depends", g, f"目标下一步 #{sid}")
+    return True
+
+
+GOAL_TIERS_KEEP = 40
+
+
+def goal_tier(gid, rec, line=""):
+    """目标 #gid 的一步用的模型、思考档、执行人记进目标条目（contrib/lead/_tier.py，#2839）；line 是换人接手时的
+    前任现任对照行，有就换掉条目上显示的那一行（fmt）。返回 False = 板上没有这个目标。"""
+    with _locked():
+        cur = _read_locked()
+        g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
+        if g is None:
+            return False
+        g["goal_tiers"] = ([r for r in g.get("goal_tiers") or [] if r.get("sid") != rec.get("sid")] + [rec])[-GOAL_TIERS_KEEP:]
+        if line:
+            g["tier_line"] = line
+        _write(cur)
+        if line:
+            event(gid, "tier", g, line)
     return True
 
 
@@ -1014,6 +1054,16 @@ def handoff_of(it):
         if v and "://" not in v and os.path.isfile(v):
             return os.path.abspath(v)
     return ""
+
+
+# 暂停结论：现在能定什么、还缺什么、下一棒是谁。board pause / th no 缺这三件就拒绝。
+PAUSE_HINT = ("暂停要写一行结论，三件都要有：现在能定什么、还缺什么、下一棒是谁。"
+              "例如：能定：只读分析已经够用；还缺：没有；下一棒：鲸鱼娘")
+
+
+def pause_conclusion_ok(why):
+    text = why or ""
+    return "能定" in text and "还缺" in text and "下一棒" in text
 
 
 # 暂停：条目留在 board.jsonl（不写 board-done.jsonl，不算完成），带 paused（暂停时刻）和 pause_why；团队板上单列「暂停」块。
@@ -1847,6 +1897,22 @@ def set_model(nid, model, effort=None):
     return True
 
 
+def set_work_tier(nid, tier):
+    """这件活按哪一档派的（th give --tier，记在 work_tier：work 普通、hard 难；角色配了难活档才有）。续做、返工时照这一档在接活角色的配置里取模型；
+    手带 --model 的活没有档（tier 给空就清掉）。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False
+        if tier:
+            hit["work_tier"] = tier
+        else:
+            hit.pop("work_tier", None)
+        _write(cur)
+        return True
+
+
 def set_tier(nid, tier):
     """验收档位记在条目 review_tier 上，桥的复盘扫描（core/team_task_review.go）按它选审核人。"""
     with _locked():
@@ -1857,6 +1923,137 @@ def set_tier(nid, tier):
         hit["review_tier"] = REVIEW_TIERS[tier]
         _write(cur)
     return True
+
+
+# 计费机器一物一主（#2880）：一件活登记「占用：哪台机器、谁、几点必关」，同一台机器在必关时刻之前只认这一件。
+# 12-11 那台 A3：工作区开机、鲸鱼娘挂定时防偷扣、龙娘转话，三只手碰一台机器，放行靠频道里一句「守护撤了没」，66 分钟一题没跑。
+# 现成的 /tmp/a3_bench.lock 是远端机器上按单次跑分排队的 flock，只管同一时刻一条跑分，不管哪件活、谁、几点关；_deadline.py
+# 只管 bgrun/later 什么时候回来看，不杀不关。所以占用记在任务板上（唯一的账），到点必关落在开机命令自带的超时上（OCCUPY_RUN）。
+# 只在 board list 里显示，不进 fmt：fmt 是 ctxsvc 附进每个会话上下文的那份，这里不往上下文加字。
+OCCUPY_RUN = ("开机那条命令自带到点必关，不另挂定时盯：bgrun <名字> {secs} sh -c "
+              "'perl -e \"alarm shift; exec @ARGV\" {run_secs} <开机并跑>; <关机>'"
+              "（跑的那段到点被 perl 的 alarm 杀掉，后面的关机照样跑；bgrun 的 {secs} 秒是整条的硬上限）")
+OCCUPY_STOP_GRACE = 300  # 秒：留给关机那一步的时间（A3 release --stop-stage 实测一两分钟，放宽到 5 分钟）
+
+
+def parse_until(text, ref=None):
+    """「几点必关」→ epoch：HH:MM（之后第一个，跨午夜算明天）、MM-DD HH:MM、YYYY-MM-DD HH:MM。认不出返回 None。"""
+    ref = time.time() if ref is None else ref
+    s = str(text or "").strip()
+    if re.fullmatch(r"\d{1,2}:\d{2}", s):
+        return _deadline(s, ref)
+    for f in ("%Y-%m-%d %H:%M", "%m-%d %H:%M"):
+        try:
+            d = datetime.strptime(s, f)
+        except ValueError:
+            continue
+        if f == "%m-%d %H:%M":
+            d = d.replace(year=time.localtime(ref).tm_year)
+        return int(time.mktime(d.timetuple()))
+    return None
+
+
+def _occ_active(i, now):
+    o = i.get("occupy") or {}
+    return o if o.get("machine") and float(o.get("until") or 0) > now else None
+
+
+def occupied(now=None):
+    """板上还在占用期的：[(条目, 占用)]。条目离开任务板（done）或过了必关时刻就不算。"""
+    now = time.time() if now is None else now
+    return [(i, o) for i in items() for o in [_occ_active(i, now)] if o]
+
+
+def _machine_re(machine):
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(machine)}(?![A-Za-z0-9])", re.I)
+
+
+def occupy_clash(machine=None, text="", skip=None, now=None):
+    """要派的活碰到别人占着的机器：返回 [(条目, 占用)]。machine：这次登记要占的；text：任务文件，里面点了名的占用机器也算，
+    除非任务文件写了一行「不占 <机器>」（只读、只分析时用）。skip：这件活自己。"""
+    hits = []
+    for i, o in occupied(now):
+        if skip is not None and i.get("id") == skip:
+            continue
+        m = str(o["machine"])
+        named = bool(text) and _machine_re(m).search(text) and not re.search(rf"不占\s*{re.escape(m)}", text, re.I)
+        if (machine and machine.lower() == m.lower()) or named:
+            hits.append((i, o))
+    return hits
+
+
+def known_machines():
+    """计费机器名单（#2880 补洞）：不另造名单，只认任务板自己登记过的——板上条目的占用栏，加 board-events.jsonl 里
+    每一次 occupy / release 的机器名。登记过一次的机器，以后派活点到它就得写明占不占。"""
+    names = {}
+    for i in items():
+        m = str((i.get("occupy") or {}).get("machine") or "").strip()
+        if m:
+            names.setdefault(m.lower(), m)
+    try:
+        with open(_path(EVENTS), encoding="utf-8") as fh:
+            for line in fh:
+                if '"occupy"' not in line and '"release"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("kind") not in ("occupy", "release"):
+                    continue
+                m = str(rec.get("note") or "").rpartition(" 到 ")[0 if rec["kind"] == "occupy" else 2].strip()
+                if m:
+                    names.setdefault(m.lower(), m)
+    except OSError:
+        pass
+    return sorted(names.values())
+
+
+def unclaimed_machines(text, hold=""):
+    """任务文本里点了名、又没登记占用（--hold）也没写「不占 <机器>」的计费机器。"""
+    return [m for m in known_machines()
+            if m.lower() != str(hold or "").lower() and _machine_re(m).search(text or "")
+            and not re.search(rf"不占\s*{re.escape(m)}", text or "", re.I)]
+
+
+def occupy_line(i, o):
+    return (f"#{i['id']} 占着 {o['machine']}（{o.get('who') or i.get('who') or '?'}，"
+            f"{time.strftime('%m-%d %H:%M', time.localtime(float(o['until'])))} 必关）：{short(i)}")
+
+
+def occupy(nid, machine, until, who="", now=None):
+    """登记 #nid 占用 machine 到 until（epoch）。别的活占着同一台就不登，返回（False, 占着的那条说明）；成了返回（True, 开机命令写法）。"""
+    now = time.time() if now is None else now
+    if until <= now:
+        return False, "必关时刻已经过了"
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False, f"#{nid} 不在任务板上"
+        for i in cur:
+            o = _occ_active(i, now)
+            if i is not hit and o and str(o["machine"]).lower() == machine.lower():
+                return False, occupy_line(i, o)
+        hit["occupy"] = {"machine": machine, "who": who or _member(hit.get("who")) or os.environ.get("CC_PROJECT", ""),
+                         "until": int(until), "at": _bound_now()}
+        _write(cur)
+    secs = int(until - now)
+    event(nid, "occupy", hit, f"{machine} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}")
+    return True, OCCUPY_RUN.format(secs=secs, run_secs=max(60, secs - OCCUPY_STOP_GRACE))
+
+
+def release(nid):
+    """撤掉 #nid 的占用（机器已关）。返回撤掉的占用，没有返回 None。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        o = hit.pop("occupy", None) if hit else None
+        if o:
+            _write(cur)
+    if o:
+        event(nid, "release", hit, o.get("machine"))
+    return o
 
 
 def _iso_ts(value):
@@ -2587,6 +2784,8 @@ def prune_why(i, its, now, prs, idle_after=None):
         return None  # 只等事件（#2052）：没排到点，等的那件交回/收口或合并请求有动静才叫醒；空闲也别自动收起
     if (i.get("wait_until") or 0) > now:
         return None  # 等外部、约好的时间还没到：不是闲着（#1993：等到 11-27 的被 24 小时截短重派）
+    if i.get("goal"):
+        return None  # 长程目标只由 board done 收口：闲多久都不按③收（#2809：#2496 被收走后每一步收口都没人接）
     if _waiting_user(i) or "主线" in (i.get("what") or ""):
         return None  # 等用户：只免③（PR 已合/已并入时等的事已过，照①②收）；主线条目闲着也不收
     idle_after = prune_idle_after() if idle_after is None else idle_after
@@ -2801,7 +3000,7 @@ def _split_cross_channel(argv):
     return out, why
 
 
-WRITE_CMDS = ("update", "depends", "done", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare")  # 只能在派活频道改的命令
+WRITE_CMDS = ("update", "depends", "done", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare", "occupy")  # 只能在派活频道改的命令
 
 
 def main(argv):
@@ -3025,7 +3224,12 @@ def main(argv):
                 sys.exit(1)
         elif cmd == "pause" and 2 <= len(argv) <= 3:
             nid = int(argv[1].lstrip("#"))
-            req = self_pause(nid, argv[2] if len(argv) > 2 else None)
+            why = argv[2] if len(argv) > 2 else None
+            if next((i for i in _read() if i["id"] == nid), None) is None:
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            if not pause_conclusion_ok(why):
+                sys.exit(PAUSE_HINT)
+            req = self_pause(nid, why)
             if req:
                 # 工作区在自己那一轮里 pause 自己：当场放回会清会话、把这一轮连同要写的 [report] 一起掐掉，
                 # 暂停的条目又会让桥把交回扣在工作区（agentm #26，11-09）。改成记一笔「要停手」，不放回：
@@ -3044,8 +3248,8 @@ def main(argv):
                     freed = park_workspace(before, stop=True, raise_on_err=True)
                 except RuntimeError as e:
                     sys.exit(f"工作区放回失败（{e}），未暂停；请重试 board pause")
-            task_state(nid, "paused", argv[2] if len(argv) > 2 else "board pause", in_workspace_ok=True)
-            hit = pause(nid, argv[2] if len(argv) > 2 else None, ordered=True)
+            task_state(nid, "paused", why, in_workspace_ok=True)
+            hit = pause(nid, why, ordered=True)
             if not hit:
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print("已暂停")
@@ -3177,6 +3381,17 @@ def main(argv):
             got = hold(nids, opt) if cmd == "hold" else unhold(nids, opt, landed)
             word = "为发布暂停" if cmd == "hold" else "去掉为发布暂停"
             print(f"{word}：" + ("、".join(f"#{n}" for n in got) if got else "没有符合的条目"))
+        elif cmd == "occupy" and len(argv) == 3 and argv[2] == "--off":
+            o = release(int(argv[1].lstrip("#")))
+            print(f"#{argv[1].lstrip('#')} 的占用已撤（{o['machine']}）" if o else f"#{argv[1].lstrip('#')} 没有登记占用")
+        elif cmd == "occupy" and len(argv) in (4, 5):
+            nid, until = int(argv[1].lstrip("#")), parse_until(argv[3])
+            if until is None:
+                sys.exit(f"几点必关写 HH:MM 或 MM-DD HH:MM，收到的是「{argv[3]}」")
+            ok, msg = occupy(nid, argv[2].strip(), until, argv[4] if len(argv) == 5 else "")
+            if not ok:
+                sys.exit(f"不登：{msg}" + ("；同一台机器一件活一个主，等它关了或让它的主 board occupy <编号> --off" if "占着" in msg else ""))
+            print(f"#{nid} 占用 {argv[2].strip()} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}。{msg}")
         elif cmd == "keep-running" and argv[1:] in ([], ["on"], ["off"], ["default"]):
             chat, c = keep_running({"on": True, "off": False, "default": "default"}.get(argv[1]) if len(argv) == 2 else None)
             state = "跟主角色项目的 keep_running（默认开）" if c is None else ("开（" + c.get("since", "") + " 起）" if c.get("on", True) else "关")

@@ -68,7 +68,17 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		Assigner   string   `json:"assigner,omitempty"`
 		NextTS     int64    `json:"next_ts,omitempty"`
 		WaitUntil  int64    `json:"wait_until,omitempty"`
+		// Chat: the channel the item belongs to ("<platform>:<id>", the first of Chats); with
+		// ?names=1 also its shown name and a link that opens it (the global tasks page, #2739).
+		Chat     string `json:"chat,omitempty"`
+		ChatName string `json:"chat_name,omitempty"`
+		ChatURL  string `json:"chat_url,omitempty"`
+		// Post / Card: the item's task-forum post and task card links (board post / board link).
+		Post string `json:"post,omitempty"`
+		Card string `json:"card,omitempty"`
 	}
+	withNames := r.URL.Query().Get("names") == "1"
+	chatNames := map[string][2]string{}
 	row := func(it teamTaskBoardItem, state, note string) item {
 		name := strings.TrimSpace(it.Short)
 		if name == "" {
@@ -85,6 +95,18 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		}
 		if out.Chats == nil {
 			out.Chats = []string{}
+		}
+		out.Post, out.Card = strings.TrimSpace(it.Post), strings.TrimSpace(it.Card)
+		if len(out.Chats) > 0 {
+			out.Chat = out.Chats[0]
+			if withNames && eng != nil {
+				got, ok := chatNames[out.Chat]
+				if !ok {
+					got = [2]string{inboxChannelName(eng, out.Chat), teamBoardChatURL(eng, out.Chat)}
+					chatNames[out.Chat] = got
+				}
+				out.ChatName, out.ChatURL = got[0], got[1]
+			}
 		}
 		if !it.ReturnedAt.IsZero() {
 			out.ReturnedAt = it.ReturnedAt.Unix()
@@ -131,6 +153,19 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	mgmtJSON(w, http.StatusOK, map[string]any{"team": eng != nil, "items": items})
+}
+
+// teamBoardChatURL: the link that opens chat ("<platform>:<id>") in its platform's client, "" when
+// the platform cannot say (DSH channels open from the desktop window's channels page instead).
+func teamBoardChatURL(e *Engine, chat string) string {
+	plat, id, ok := strings.Cut(chatOf(chat), ":")
+	if !ok || id == "" {
+		return ""
+	}
+	if r, isResolver := e.platformForName(plat).(ChannelURLResolver); isResolver {
+		return r.ChannelURL(id)
+	}
+	return ""
 }
 
 func sameDay(a, b time.Time) bool {

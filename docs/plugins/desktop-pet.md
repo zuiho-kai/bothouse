@@ -2,6 +2,8 @@
 
 桌宠不只在插件页里播，也能单独待在桌面上。桌宠是 bothouse 自带的一份（`plugins/desktop-pet`），fork 自 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（MIT）：透明、置顶、点穿空白处、可拖动的小窗和托盘照上游，右键菜单接 bothouse。fork 的改动、上游基线提交和同步方法见 `plugins/desktop-pet/BOTHOUSE.md`。
 
+平常不用进命令行：设置 → 插件里的「桌宠」卡点「开启桌宠」，没选形象时挑一个缩略图就会启动。命令行同样可用：
+
 ```sh
 bothouse pet start    # 起桌宠（第一次用 npm 装本版本发布页上的 bothouse-pet.tgz 到数据目录 pet/app，再自动下载 Electron）
 bothouse pet status   # 是否在跑、端口、日志位置
@@ -19,3 +21,7 @@ bothouse pet stop     # 关掉
 在对话框输入 `/new` 可开启新的桌面会话，包括后端支持的上下文交接。消息走普通聊天入口，支持排队、聊天命令和文字审批。桌宠在收到回复或审批提示时弹出气泡。桌宠对话的桥接错误会跟随菜单语言显示。设置页读取当前桌面会话的历史，删除显示记录不会改变模型上下文。旧版桌宠记录保留在原来的记忆文件里。
 
 每只桌宠可在右键菜单或设置页通过「显示回复详情」控制实时回复气泡中的模型、用量和额度详情。关闭后仍会显示完整回复。
+
+Live desktop replies show a short quote of the original message above the answer. The preview is limited to 80 characters, including the trailing `...` on longer messages. To hide it for a pet, open its settings, turn off **Show question preview**, and save.
+
+[Connect livestream chat to a desktop pet](../platforms/livestream.md).

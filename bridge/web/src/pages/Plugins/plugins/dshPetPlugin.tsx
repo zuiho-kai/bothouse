@@ -17,6 +17,7 @@ import {
   getBusySessionCount,
   getDeduplicatedSpeech,
   getRoleKey,
+  STATE_LABELS,
 } from '../roleAggregation';
 import { PetPlayer, type PetAction } from '../pets/PetPlayer';
 import { withBase } from '@/lib/basePath';
@@ -61,10 +62,6 @@ export interface PetAssetPack {
 
 export const PET_ADAPTER_ID = 'dsh-pet';
 
-const STATE_LABELS: Record<RoleEventType, string> = {
-  idle: '待机中', working: '干活中', thinking: '思考中',
-  celebrate: '交活庆祝', error: '出错', speech: '说话',
-};
 
 // 来源：本机 hunmer/aboutme-pets 的 dsh1、claude 两个完整包 actions.json 里的真实动作名和 category（2026-11-09 核对）。
 // 规则按顺序试，先命中的规则优先；同一规则内按包里的动作顺序取第一个。
@@ -147,16 +144,12 @@ function RolePetCard({
   pack,
   isHero = false,
   availablePacks,
-  onBindingChange,
-  bindingsDisabled,
 }: {
   role: ExtendedRoleInfo;
   event?: RoleEvent;
   pack: PetAssetPack | null;
   isHero?: boolean;
   availablePacks: Record<string, PetAssetPack>;
-  onBindingChange: (roleKey: string, newPackId: string | null) => void;
-  bindingsDisabled?: boolean;
 }) {
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const roleKey = getRoleKey(role);
@@ -236,8 +229,6 @@ function RolePetCard({
     ? '出错/冷却'
     : '待机中';
 
-  const installedList = Object.values(availablePacks).filter((p) => p.installed);
-  const uninstalledList = Object.values(availablePacks).filter((p) => !p.installed);
 
   return (
     <div key={roleKey} data-testid={`pet-card-${roleKey}`} className={isHero ? 'max-w-2xl mx-auto w-full' : ''}>
@@ -257,9 +248,6 @@ function RolePetCard({
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className={cn('font-bold text-ink', isHero ? 'text-lg' : 'text-base')}>
                   {role.display_name || role.name}
-                </span>
-                <span className="text-xs text-ink-mute font-mono" data-testid={`role-key-tag-${roleKey}`}>
-                  ({roleKey})
                 </span>
                 {pack ? (
                   <Badge variant={pack.installed ? 'success' : 'warning'} className="text-[10px]">
@@ -320,7 +308,7 @@ function RolePetCard({
                     variant={sess.type === 'error' ? 'danger' : sess.type === 'working' ? 'info' : 'default'}
                     className="text-[9px] shrink-0"
                   >
-                    {sess.type}
+                    {STATE_LABELS[sess.type] || sess.type}
                   </Badge>
                 </div>
               ))}
@@ -374,7 +362,7 @@ function RolePetCard({
                     ? `已选定 ${pack.name}，属于来源仓库素材，请先下载安装到本机。`
                     : unmatched && pack
                     ? `${pack.name} 里没有「${STATE_LABELS[eventType]}」对应的动作，不拿别的动作顶替。`
-                    : '当前角色暂未绑定本地形象包，可在下方下拉列表绑定已安装的形象包。'}
+                    : '当前角色暂未绑定本地形象包，可在上面的按角色配置表里绑定已安装的形象包。'}
                 </p>
               </div>
             )}
@@ -396,43 +384,12 @@ function RolePetCard({
           </div>
         </div>
 
-        {/* Card Footer: Role Pack Binding Selector */}
+        {/* Card Footer */}
         <div className="border-t border-hairline pt-3 mt-2 flex flex-col gap-2">
-          <div className="flex items-center justify-between text-xs">
-            <label htmlFor={`pack-select-${roleKey}`} className="text-ink-mute font-medium text-[11px]">
-              绑定形象包：
-            </label>
-            <select
-              id={`pack-select-${roleKey}`}
-              data-testid={`pack-select-${roleKey}`}
-              value={pack?.id || ''}
-              disabled={bindingsDisabled}
-              onChange={(e) => onBindingChange(roleKey, e.target.value || null)}
-              className="h-7 rounded border border-hairline bg-surface px-2 text-[11px] font-medium text-ink shadow-xs focus:border-accent focus:outline-none"
-            >
-              <option value="">[未绑定] 形象待接入</option>
-              <optgroup label="本地已装形象包">
-                {installedList.map((p) => (
-                  <option key={p.id} value={p.id} disabled={!!p.error}>
-                    {p.name} [{p.error ? '包异常' : '本地已装'}]
-                  </option>
-                ))}
-              </optgroup>
-              {uninstalledList.length > 0 && (
-                <optgroup label="来源仓库包 (未安装)">
-                  {uninstalledList.map((p) => (
-                    <option key={p.id} value={p.id} disabled>
-                      {p.name} [未安装 - 去作者仓库下载]
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-          </div>
           <div className="flex items-center justify-between text-[11px] text-ink-mute">
-            <span>接收事件：{eventType}</span>
+            <span>当前状态：{STATE_LABELS[eventType] || eventType}</span>
             <span className="text-[10px] text-ink-soft font-mono">
-              {pack ? `包标识：${pack.id} (${pack.format})` : '包标识：待接入 (null)'}
+              {pack ? `形象包：${pack.id}` : '未绑定形象包'}
             </span>
           </div>
         </div>
@@ -448,9 +405,8 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
     formatSpecs: inst.format === 'webm' ? '透明 WebM' : 'WebP 精灵图（规格读自形象包）',
     actionsList: inst.actions, assets: {},
   } as PetAssetPack])), [petPacks]);
-  // 用户指定展台默认显示肥鱼；这里只选择角色，不生成任何形象包绑定。
-  const defaultRole = roles.find(r => getRoleKey(r) === 'bridge:deep')
-    || roles.find(r => r.name === 'deep')
+  // 展台默认显示主角色（团队 lead）；这里只选择角色，不生成任何形象包绑定。
+  const defaultRole = roles.find(r => r.lead)
     || roles.find(r => roleBindings[getRoleKey(r)]?.some(b => b.plugin_id === PET_ADAPTER_ID && b.enabled && b.avatar_pack)) || roles[0];
   const [selectedRoleKey, setSelectedRoleKey] = useState('');
   const currentRole = roles.find(r => getRoleKey(r) === selectedRoleKey) || defaultRole;
@@ -458,9 +414,6 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
   const getPackForRole = (role: ExtendedRoleInfo): PetAssetPack | null => {
     const binding = roleBindings[getRoleKey(role)]?.find(b => b.plugin_id === PET_ADAPTER_ID);
     return binding?.enabled && binding.avatar_pack ? availablePacks[binding.avatar_pack] || null : null;
-  };
-  const handleBindingChange = (roleKey: string, newPackId: string | null) => {
-    onRoleBindingChange?.(roleKey, PET_ADAPTER_ID, newPackId ? { enabled: true, avatar_pack: newPackId } : null);
   };
   const currentPack = currentRole ? getPackForRole(currentRole) : null;
   const installedPacks = Object.values(availablePacks);
@@ -536,7 +489,7 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
                   const pack = getPackForRole(r);
                   return (
                     <option key={k} value={k}>
-                      {r.display_name || r.name} ({k}) — {pack ? `[${pack.name}]` : '[形象待接入]'}
+                      {r.display_name || r.name} — {pack ? pack.name : '未绑定形象'}
                     </option>
                   );
                 })}
@@ -569,8 +522,6 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
               pack={currentPack}
               isHero={true}
               availablePacks={availablePacks}
-              onBindingChange={handleBindingChange}
-              bindingsDisabled={bindingsDisabled}
             />
           </div>
         ) : (
@@ -588,8 +539,6 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
                 pack={getPackForRole(role)}
                 isHero={false}
                 availablePacks={availablePacks}
-                onBindingChange={handleBindingChange}
-                bindingsDisabled={bindingsDisabled}
               />
             );
           })}

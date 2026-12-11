@@ -1493,8 +1493,8 @@ def _context(req):
     dec = part["dec"] = _timed("decision", decision_items, text, key, notices)
     decided.set()
     found, mine = _search_wait(sfut, part) if sfut else ([], [])
-    out = {"wiki": head + found + mine + dec
-           + (_timed("forum", forum_items, tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）
+    posts = _timed("forum", forum_items, tq, ffut) if ffut else []
+    out = {"wiki": head + found + mine + dec + posts}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
     task = None
@@ -1512,7 +1512,38 @@ def _context(req):
                 blocks=getattr(_deadline, "blocks", None), wait=wait)
     except Exception:
         pass
+    if hits and not wait and not sched and not (found or mine or posts):
+        gap_log(key, bot, tq, kickoff=kq is not None)
     return out
+
+
+GAPS = Path(os.environ.get("WIKI_GAPS") or Path(os.environ.get("GATE_SETUP_DIR") or os.environ.get("CC_DATA_DIR")
+                                                   or "~/.bothouse").expanduser() / "wiki" / "gaps.jsonl")
+
+
+def gap_log(key, bot, tq, kickoff=False):
+    """这轮搜了、wiki 和论坛一行都没推出来、而这个频道在干活（开工轮，或频道/工作区有在做的活）：记进缺口清单，
+    夜里整理先读（格式同 wiki/llmwiki/gaps.py，#2467）。闲聊轮、定时任务、测试 key、隔离频道不记；永不抛错。"""
+    try:
+        if key.startswith("test:") or (datadir and datadir.isolated_chat_of(key)):
+            return
+        it = exp_task(key) or ws_task(key)
+        if not (kickoff or it):
+            return
+        q = re.sub(r"\s+", " ", tq or "").strip()[:300]
+        if not q:
+            return
+        t = time.strftime("%Y-%m-%d %H:%M:%S")
+        rec = {"id": hashlib.sha1(f"{t}|gate|{q}".encode()).hexdigest()[:10], "type": "gap", "t": t, "src": "gate",
+               "kind": "missing", "q": q, "role": bot, "session": key}
+        task = it.get("id") if isinstance(it, dict) else it
+        if task:
+            rec["task"] = task
+        GAPS.parent.mkdir(parents=True, exist_ok=True)
+        with open(GAPS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 # ---- 记忆能力说明（这套系统开着哪些记忆功能）----

@@ -196,6 +196,7 @@ PetSprite.prototype.showWhisper = function showWhisper(
   anim,
   chatReply,
   replyDetails,
+  replyTo,
 ) {
   let name = null;
   if (anim !== false) {
@@ -229,6 +230,7 @@ PetSprite.prototype.showWhisper = function showWhisper(
   this.whisperText = text;
   this.whisperIsChatReply = chatReply === true;
   this.whisperReplyDetails = replyDetails;
+  this.whisperReplyTo = replyTo;
   this.whisperImage = typeof image === 'string' ? image : '';
   this.whisperUrl = typeof url === 'string' ? url : '';
   // 收起时机交给收起计划：这句要念时，随后的语音开始事件会把它挂起（见 applyWhisperHold）。
@@ -351,6 +353,7 @@ function applySayLeaf(petId, leaf) {
       said.anim,
       said.chatReply,
       said.replyDetails,
+      said.replyTo,
     );
     // 两端各判各的：叶子点名 desktop 才念，没点名或点了网页端就只弹气泡。
     // 必须留在按 petId 过滤的循环里：每个窗口都收到全部叶子（全局计数器唤醒所有窗口），

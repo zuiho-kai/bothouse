@@ -181,7 +181,10 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 
 		// 3. Busy status & current task from Session.Busy()
 		busy := false
-		currentTask := "空闲"
+		currentTask := ""
+		if online {
+			currentTask = "空闲"
+		}
 
 		if e.team != nil {
 			e.team.mu.Lock()
@@ -399,15 +402,6 @@ func (m *ManagementServer) handleRoleRoutes(w http.ResponseWriter, r *http.Reque
 		}
 
 		e.SetPaused(req.Paused)
-
-		// Also update heartbeat scheduler if configured
-		if m.heartbeatScheduler != nil {
-			if req.Paused {
-				_ = m.heartbeatScheduler.Pause(roleName)
-			} else {
-				_ = m.heartbeatScheduler.Resume(roleName)
-			}
-		}
 
 		mgmtJSON(w, http.StatusOK, map[string]any{
 			"role":    roleName,

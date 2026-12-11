@@ -178,20 +178,6 @@
   cursor: pointer;
   flex-shrink: 0;
 }
-.qsRight {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.qsHint {
-  font-size: 11px;
-  color: var(--bh-ink-4, #9e9b95);
-  white-space: nowrap;
-}
-@media (max-width: 860px) {
-  .qsHint { display: none; }
-}
 @media (max-width: 600px) {
   .statusBar { height: auto; min-height: 28px; padding: 3px 6px; }
   .qsLeft { flex-wrap: wrap; overflow: visible; }

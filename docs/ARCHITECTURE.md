@@ -40,7 +40,7 @@
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
-The shared `bridge/platform/livestream` queue is a room-scoped input stage for future livestream adapters. Adapters can push normalized viewer events and pop one entry when ready to submit it to the chat engine. Viewer cooldown and duplicate counts stay with the room queue. Paid chat and gifts share a priority tier, while overflow evicts the oldest ordinary chat if one is pending.
+Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects. Core exposes idle session status and routes queued guest messages to the project agent. The role event stream delivers the reply to the bound pet. See [livestream chat](platforms/livestream.md).
 
 单文件最大（不含测试）：`platform/feishu/feishu.go` 6704 行、`contrib/wiki/llmwiki/ingest.py` 6274、`core/i18n.go` 5164、`config/config.go` 4400、`core/setup_wizard.go` 3068、`contrib/gate/board.py` 2830、`core/team_workspace.go` 2586、`cmd/cc-connect/main.go` 2504。
 
@@ -57,6 +57,8 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 管理 API 的角色 SSE 聚合桥接实际会话忙闲/智能体事件与 DSH 原生状态/事件流，角色键按来源隔离；连接先发快照，重连恢复当前状态。角色插件绑定独立存入数据目录 plugins/role-bindings.json，不改变 DSH 的全局插件加载和开关，不内置形象素材。字段、多会话规则及实测边界见 [角色事件接口](plugins/role-events.md)。
 
 桌宠对话按绑定的 bridge 角色在项目会话存储里使用独立键。桌宠宿主通过带令牌的本机接口转接到 bridge socket，桌面适配器把消息交给普通聊天入口，沿用命令、审批、排队、空闲重置和上下文续接。适配器将普通文本输出通过本机事件流送回桌宠，角色事件流保留工作状态。历史由 bridge 会话提供，桌宠设置中的删除只隐藏显示记录。
+
+Each desktop chat turn carries the original message in its reply context. The private desktop reply stream and the pet's `/broadcast` route carry it separately from the answer. The host bounds the preview before publishing pet state, and the desktop renderer uses the per-pet preview setting.
 
 管理 API [`GET /api/v1/activity`](../bridge/docs/management-api.md#get-apiv1activity) 为任务追踪插件提供当前运行状态的快照。桥接项目汇总主会话、工作区会话和正在执行的转交任务；DSH 按频道列出正在工作的成员。接口返回活动元数据，DSH 读取失败时仍返回桥接项目的状态。
 管理面板的任务追踪页轮询该接口，按不透明频道标识汇总会话，并用桥接转交的来源与执行频道绘制方向。
@@ -143,7 +145,7 @@ QQ 独立手写记忆可经 [qq-memory-quote](../integrations/qq-memory-quote/RE
 
 成员身份与模型后端分开：多个成员可以指向同一模型或同一种 CLI。DSH 频道的绑定键是「成员 ID × 频道 ID」；原生成员创建独立的内部 DSH Session，本机 CLI 按成员创建实例并按频道维护 ACP session。不会以模型名或 CLI 类型作为成员唯一键。
 
-独立会话并不隔离工作文件、操作系统权限或长期记忆。频道历史是显式提供给成员的共同输入，wiki 检索和共享文件也是信息传递路径；DSH 成员新会话使用频道的 `workspacePath`，工作区继承父频道；未设置时使用实例默认目录。界面保存目录在 `room_settings.workspace_path` 保留覆盖值（启动配置继续写入 `rooms.workspace_path`，不会覆盖界面选择）。主角色同样按 `room_settings.lead_id` 保存，频道默认接话、有效接话者展示及额度接管通过 `Hub.defaultReplyIn(roomId)` 读取；未设置时只有单成员频道自动接话，多成员须显式选择频道主角色或 @ 成员。私聊仍交给该私聊成员；派活票据、团队创建和派活交回仍通过 `Hub.primaryIn(roomId)` 保留旧全局回退兼容逻辑；未选择频道默认接话者不撤销已有派活权限，单成员自动接话也不会新增派活权限。派活模式 `solo` / `team` / `mixed` 分别选择自己的子任务、频道成员或两者，和成员是否使用同一模型无关。用户操作见[同模型多成员指南](single-cli-team.md)。
+独立会话并不隔离工作文件、操作系统权限或长期记忆。频道历史是显式提供给成员的共同输入，wiki 检索和共享文件也是信息传递路径；频道文件夹（#2751）：频道可绑一个主文件夹和若干附加文件夹，存于 `room_settings.workspace_path` / `extra_paths`（启动配置写 `rooms.workspace_path`，不覆盖界面选择），工作区继承父频道。插件发给成员的消息帧带 `work_dir` / `add_dirs`，没选文件夹时不带；桥（`core/channel_folder.go`）按文件夹为每个成员开独立的 agent 与会话库，工作目录就是频道文件夹，换文件夹开新会话、换回接回原会话。成员的人设和 hooks 仍取自它自己的角色目录：Claude Code 用 `--add-dir` 加 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 与 `--settings`，Codex 把 `AGENTS.md` 放进提示前言、角色 hooks 放进自己的 `CODEX_HOME/hooks.json`，DSH 用角色自己的 `DSH_AGENTS_HOME`。频道文件夹不能是任何成员的角色目录。没选文件夹的频道，成员在自己的角色目录工作。频道头部显示的权限是成员实际运行的模式，第一期只显示、不改。主角色同样按 `room_settings.lead_id` 保存，频道默认接话、有效接话者展示及额度接管通过 `Hub.defaultReplyIn(roomId)` 读取；未设置时只有单成员频道自动接话，多成员须显式选择频道主角色或 @ 成员。私聊仍交给该私聊成员；派活票据、团队创建和派活交回仍通过 `Hub.primaryIn(roomId)` 保留旧全局回退兼容逻辑；未选择频道默认接话者不撤销已有派活权限，单成员自动接话也不会新增派活权限。派活模式 `solo` / `team` / `mixed` 分别选择自己的子任务、频道成员或两者，和成员是否使用同一模型无关。用户操作见[同模型多成员指南](single-cli-team.md)。
 
 - 平台把作者、点名和是否来自机器人带进 Engine。未触发回复的队友消息可作为上下文，作者身份保留。
 - 主角色与队员的路由通过 gate 与 fallback 配置决定。`team_lead_bot` 把被主角色派发任务的最终回复交回主角色；这不自动迁移另一个角色已经运行的任务。

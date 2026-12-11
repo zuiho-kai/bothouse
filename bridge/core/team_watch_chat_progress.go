@@ -37,6 +37,12 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		return
 	}
 	text, at, stuck := w.workspaceNews(key, h, since, now)
+	if held, ok := w.heldBehindPeer(key); ok && now.Sub(held) >= peerHeldAfter {
+		// #2732: not 「后台任务还在跑」: the new work has not reached the model at all.
+		text, at = "排在旧进程后面没开工", time.Time{}
+		stuck = fmt.Sprintf("上一轮还挂在装新桥前的旧进程里没放手，新活排了 %s 没交给模型", watchSpan(now.Sub(held)))
+		slog.Warn("team watch: work held behind a retiring process", "workspace", key, "board", h.Board, "held_for", now.Sub(held).Round(time.Second))
+	}
 	if text == "" {
 		// No words, branch push or bgrun in this window, yet the check renewed it: it is at work. Saying
 		// nothing here left the chat without a message for up to 50 minutes (12-08 #2582, 12-09 #2594).
@@ -295,7 +301,7 @@ func taskPostLatest(key string, hid int) (string, time.Time) {
 // taskPostBridgeLine: line is a notice the bridge itself posted (the restart notice), not words of
 // the workspace. Same source as the post: turnResumeNotice (turn_resume.go).
 func taskPostBridgeLine(line string) bool {
-	return strings.HasPrefix(line, turnResumeNotice)
+	return turnResumeNoticeLine(line)
 }
 
 // taskPostWords: the words of a task post line for the progress line: "" for a bridge notice.

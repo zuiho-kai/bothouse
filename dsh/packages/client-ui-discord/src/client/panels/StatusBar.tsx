@@ -15,7 +15,8 @@ function modelName(m: ChannelMember | undefined): string | undefined {
     if (typeof o.model === 'string') return o.model
     if (typeof o.name === 'string') return o.name
   }
-  return m?.cli
+  // #3116: no model configured is not the internal CLI type name; show nothing.
+  return undefined
 }
 
 export function StatusBar({ state, members, memberQuota, onLowQuotaChange, t }: {
@@ -57,7 +58,7 @@ export function StatusBar({ state, members, memberQuota, onLowQuotaChange, t }: 
   return <QuotaBar t={t} entries={agents.map(m => {
     const quota = quotas[m.id]
     const tightest = tightestWindow(quota)
-    return { id: m.id, name: m.name, model: modelName(m), quota, tightest,
+    return { id: m.id, name: m.name, model: modelName(m), quota, tightest, needsLogin: m.login !== undefined,
       left: tightest ? quotaLeft(tightest) : undefined,
       avatar: <Avatar id={m.id} name={m.name} avatar={m.avatar} avatarVersion={m.avatarVersion} {...memberLook(m)} small /> }
   })} />

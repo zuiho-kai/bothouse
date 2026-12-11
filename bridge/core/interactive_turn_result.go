@@ -86,12 +86,14 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// 400 for a tool_use the cut-off turn left dangling) is re-run once
 	// on a fresh session by the caller (retryFreshOnResumeError).
 	if e.takeResumeFirstResultError(turn.state, turn.input, event, turn.chainedQueued) {
+		turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, classifyEventError(event), time.Time{}, ""))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
 	}
 	// #1414: the upstream classifier refused the turn; re-run once on a fresh session.
 	if e.takeRefusalResult(turn.state, turn.input, event, turn.chainedQueued) {
+		turn.state.noteOutcome(outcomeBroken(outcomeReasonRefused))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
@@ -100,10 +102,13 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// turn that ended with an API error is re-run on the lead model by the caller.
 	e.noteWorkspaceTurnOutcome(turn.sessionKey, event)
 	if e.takeCheapLaneFailure(turn.state, turn.input, event, turn.chainedQueued, turn.sessionKey) {
+		turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonCheapLaneFailed, classifyEventError(event), time.Time{}, ""))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
 	}
+	// A terminal result that no retry claimed: the agent finished this turn.
+	turn.state.noteOutcome(outcomeDone())
 
 	// Count the turn for the bot-loop pause before its reply goes out, so the teammate's answer
 	// to it is judged on the new count (bot_loop_pause.go).
@@ -155,7 +160,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// The adapter marked an exhausted quota; say which bot/model ran out so
 	// other bots in the channel are not blamed.
 	if reset, ok := QuotaExhaustedReset(event); ok {
-		fullResponse = e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent)
+		fullResponse = quotaDiedOnCall(e, p, turn, e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent))
 		terminalReply = true
 	}
 	if replace != "" {
@@ -824,14 +829,16 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.outputCtx, turn.contextErr = e.turnOutputContext(queued.authorization)
 		if turn.contextErr != nil {
 			e.failAuthorizedTurn(queued.authorization)
-			e.journalTurnEnd(queued.resumedFrom)
+			turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
+			e.journalTurnEnd(queued.resumedFrom, outcomeStopped(outcomeReasonAuthorization))
 			e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 			return turnFlowReturn
 		}
 
 		if turn.watchErr != nil {
 			e.failAuthorizedTurn(queued.authorization)
-			e.journalTurnEnd(queued.resumedFrom)
+			turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
+			e.journalTurnEnd(queued.resumedFrom, outcomeStopped(outcomeReasonAuthorization))
 			e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 			return turnFlowReturn
 		}
@@ -884,7 +891,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		// #618 K1: the running turn's entry now describes this queued message.
 		if id, owned := e.journalQueuedTurn(turn.chainedQueued, turn.sessionKey, turn.workspaceDir, as); owned { // raw text, before the turn blocks
 			if turn.chainedJournalID != "" && turn.chainedJournalID != id {
-				e.journalTurnEnd(turn.chainedJournalID)
+				e.journalTurnEnd(turn.chainedJournalID, outcomeDone()) // the turn before this queued one ended with its result
 			}
 			turn.chainedJournalID = id
 		}
@@ -913,6 +920,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 
 		// Reset per-turn state for the next turn
 		turn.msgID = queued.messageID
+		turn.state.botCaller.Store(nil) // the chained message is not the bot call that started the loop
 		turn.textParts = nil
 		turn.sentReplySegments = nil
 		turn.blockedDraft = ""

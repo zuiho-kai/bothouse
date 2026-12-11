@@ -13,6 +13,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { defaultBridgeConfig, managementSettings } from './bridge-files.mjs';
 import { dialHost } from './panel.mjs';
+import { CollabError } from './store.mjs';
 
 // 来源：仓库根 README / docs/GETTING_STARTED.md 第 1 步的一行安装命令。
 export const INSTALL_SH = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh';
@@ -62,6 +63,36 @@ const GATE_REASONS = {
   python_downloading: '正在下载它要用的 Python，下好后会自动启动',
   not_managed: '后台服务没接管它，重启一次 bothouse 再试',
 };
+
+/** #2734 新手引导「谁来接话」: the three choices, = the setup wizard's step 4 (gate-mode) and the panel's 闸门 page. */
+/** A failed management call as the page shows it (the 接 API route's words). */
+const bridgeError = r => r === undefined ? new CollabError('bridge-unreachable', '没连上本机的 Bothouse，请确认它在运行')
+  : new CollabError('bad-request', r.error ?? `保存失败（${r.status}）`);
+
+/**
+ * #2734 走查: 谁来接话 shows up right as the second AI connects, while the bridge still applies that member (setup apply,
+ * a config reload); a gate call then waited past api()'s 10 s and the page said 没连上. Wait like an apply instead.
+ */
+const GATE_CALL = { timeout: 60_000 };
+
+export const GATE_MODES = ['addressed', 'smart', 'off'];
+
+/**
+ * #2734: what to tell the user after picking 判断模型自动判谁回 while the gate is not ready, in the self-check's words
+ * (记忆服务还在准备 / 没起来 + GATE_REASONS) with 判断模型 as the subject; plus the bridge's own line when no judge
+ * model (jev) is filled in yet. '' when it runs and has a model.
+ * @param gate - GET /setup/gate's `gate` ({ running, status }); reason - POST /setup/gate/start's reason.
+ */
+export function gateNote(gate, reason = '', jev = undefined, jevHint = '') {
+  const parts = [];
+  if (gate?.running !== true) {
+    const why = reason || gate?.status;
+    const pending = GATE_PENDING.has(why);
+    parts.push(`${pending ? '判断模型还在准备' : '判断模型没起来'}：${GATE_REASONS[why] ?? (why || '原因不明')}`);
+  }
+  if (jev === undefined || jev === null) parts.push(`还没填判断模型。${jevHint}`.trim());
+  return { note: parts.join(' '), pending: gate?.running !== true && GATE_PENDING.has(reason || gate?.status) };
+}
 
 /**
  * The bothouse binary: BOTHOUSE_BIN, the bridge that started this page (core channelBridgeBinEnv); else on PATH,
@@ -245,6 +276,12 @@ function run(cmd, args, { input, timeout, log, env, stdoutOnly = false }) {
   });
 }
 
+/** The bridge's GET /api/v1/access answer → Map(project name → entry); undefined when it has no usable list. */
+export function parseAccessTable(data) {
+  if (!Array.isArray(data?.projects)) return undefined;
+  return new Map(data.projects.filter(p => p && typeof p.project === 'string').map(p => [p.project, p]));
+}
+
 export class Bridge {
   /**
    * @param opts.dataDir - channel data directory (logs, the bot token).
@@ -270,6 +307,12 @@ export class Bridge {
     this.prepStarted = 0;
     this.checkRun = 0;
     this.removed = new Set();
+    /** #2841: the bridge's per-project permission levels (GET /api/v1/access) as a Map by project; undefined = none known. */
+    this.accessTable = undefined;
+    this.accessAt = 0;
+    this.accessLoading = undefined;
+    /** #2800: member id → the heartbeat switched on before its role runs. */
+    this.wantedHeartbeats = new Map();
     this.changed = false;
     this.first = true;
     this.timer = undefined;
@@ -301,6 +344,48 @@ export class Bridge {
     return r?.ok === true;
   }
 
+  /**
+   * #2800: a member's heartbeat as the bridge has it (GET/PUT /api/v1/projects/<id>/heartbeat; change undefined = read).
+   * null = no such role (an external bot); a problem 'unreachable' = the bridge does not answer; 'starting' = switched
+   * on for a member whose role is not running yet (just added). Throws the bridge's reason when a change is refused.
+   */
+  async heartbeat(memberId, change, voter) {
+    if (change?.enabled === false) this.wantedHeartbeats.delete(memberId);
+    const wanted = this.wantedHeartbeats.get(memberId);
+    if (wanted !== undefined && change === undefined) return { ...wanted, problem: 'starting' };
+    const ask = id => this.api(change === undefined ? 'GET' : 'PUT', `projects/${encodeURIComponent(id)}/heartbeat`, change);
+    let r = await ask(memberId);
+    if (r?.status === 404 && voter && voter !== memberId) r = await ask(voter);
+    if (r?.ok) {
+      this.wantedHeartbeats.delete(memberId);
+      return { ...r.data, enabled: r.data.enabled === true && r.data.paused !== true };
+    }
+    const ours = this.members().some(m => m.id === memberId);
+    if (change?.enabled && ours && (r === undefined || r.status === 404)) {
+      this.wantedHeartbeats.set(memberId, { ...wanted, ...change });
+      this.startHeartbeats().catch(() => {});
+      return { ...wanted, ...change, problem: 'starting' };
+    }
+    if (r?.status === 404) return ours ? { enabled: false } : null;
+    if (r === undefined || change === undefined) return { enabled: false, problem: 'unreachable' };
+    throw new Error(r.error ?? `HTTP ${r.status}`);
+  }
+
+  /** #2800: switch on the heartbeats of members just added once their roles run (tried again after each apply). */
+  async startHeartbeats() {
+    const deadline = Date.now() + this.checkWait;
+    while (this.wantedHeartbeats.size > 0 && !this.closed) {
+      for (const [id, want] of this.wantedHeartbeats) {
+        if (!this.members().some(m => m.id === id)) { this.wantedHeartbeats.delete(id); continue; }
+        const r = await this.api('PUT', `projects/${encodeURIComponent(id)}/heartbeat`, want);
+        if (r?.ok && this.wantedHeartbeats.get(id) === want) this.wantedHeartbeats.delete(id);
+        else if (r?.ok !== true && Date.now() >= deadline) this.logger?.warn?.('conest-collab: heartbeat of %s not on yet: %s', id, r?.error ?? 'no answer');
+      }
+      if (Date.now() >= deadline) return;
+      if (this.wantedHeartbeats.size > 0) await new Promise(resolve => setTimeout(resolve, this.checkPoll).unref?.());
+    }
+  }
+
   /** Subscription windows or the current API account balance; undefined when unavailable. */
   async roleQuota(memberId, voter) {
     const r = await this.api('GET', 'roles');
@@ -319,6 +404,29 @@ export class Bridge {
   async teamBoard() {
     const r = await this.api('GET', 'team/board?done=1');
     return r?.ok && Array.isArray(r.data?.items) ? r.data.items : undefined;
+  }
+
+  /**
+   * #2841: read the bridge's permission levels per member (GET /access) into this.accessTable. A bridge that is not
+   * reachable or has no such endpoint leaves no table, so callers fall back to the config's modes and show no fence.
+   * Runs one request at a time; returns the table.
+   */
+  refreshAccess() {
+    this.accessLoading ??= (async () => {
+      try {
+        const r = await this.api('GET', 'access');
+        this.accessTable = r?.ok ? parseAccessTable(r.data) : undefined;
+      } catch { this.accessTable = undefined; }
+      this.accessAt = Date.now();
+      return this.accessTable;
+    })().finally(() => { this.accessLoading = undefined; });
+    return this.accessLoading;
+  }
+
+  /** #2841: start a background refresh when the table is older than `maxAge` ms (default 30 s). */
+  touchAccess(maxAge = 30_000) {
+    if (this.closed || Date.now() - this.accessAt < maxAge) return;
+    this.refreshAccess().catch(() => {});
   }
 
   /** `bothouse setup clis`: the agent CLIs installed on this machine, as the bridge detects them (undefined = no answer). */
@@ -385,7 +493,7 @@ export class Bridge {
     if (removedId) this.removed.add(removedId);
     if (changed) this.changed = true;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.running = this.running.then(() => this.apply()).catch(() => {}); }, SYNC_DEBOUNCE_MS);
+    this.timer = setTimeout(() => { this.running = this.running.then(() => this.apply()).catch(() => {}).then(() => this.touchAccess(0)); }, SYNC_DEBOUNCE_MS);
     this.timer.unref?.();
   }
 
@@ -550,6 +658,7 @@ export class Bridge {
       this.logger?.info?.('conest-collab: bothouse %s not taken (%s); starting it', restart ? 'restart' : 'reload', asked === undefined ? 'no management API' : `HTTP ${asked.status}`);
       this.start(bin);
     }
+    this.startHeartbeats().catch(error => this.logger?.warn?.('conest-collab: heartbeats failed: %s', error?.message ?? error));
     // In the background: the next apply must not wait for the bridge to come up.
     if (this.onCheck !== undefined) {
       const run = ++this.checkRun;
@@ -654,17 +763,55 @@ export class Bridge {
   }
 
   /**
+   * #2734 新手引导「谁来接话」: the mode the roles use now (GET /setup/gate: smart | addressed | off, '' = they differ),
+   * and for 判断模型 what it still waits for (gateNote), so the line stays after a reload. Throws when the bridge does not answer.
+   */
+  async gateMode() {
+    const r = await this.api('GET', 'setup/gate?lang=zh', undefined, GATE_CALL);
+    if (r?.ok !== true) throw bridgeError(r);
+    const mode = r.data?.mode ?? '';
+    return { mode, note: '', pending: false, ...(mode === 'smart' ? gateNote(r.data?.gate, '', r.data?.jev, r.data?.jev_hint ?? '') : {}) };
+  }
+
+  /**
+   * #2734: write the mode the user picked for every role, the same write as the wizard's step 4 and the 闸门 page
+   * (POST /setup/gate/save: config.toml gate_url / group_reply_all + conest-setup.json gate_modes). For 判断模型
+   * it starts the gate when it is not running and says what is still missing (gateNote).
+   */
+  async setGateMode(mode) {
+    if (!GATE_MODES.includes(mode)) throw new CollabError('bad-request', `mode must be one of ${GATE_MODES.join(', ')}`);
+    const now = await this.api('GET', 'setup/gate?lang=zh', undefined, GATE_CALL);
+    if (now?.ok !== true) throw bridgeError(now);
+    const bots = Object.fromEntries((now.data?.bots ?? []).map(b => [b.project, true]));
+    if (Object.keys(bots).length === 0) throw new CollabError('bad-request', '还没有接上聊天的角色');
+    const saved = await this.api('POST', 'setup/gate/save', { mode, bots, lang: 'zh' }, GATE_CALL);
+    if (saved?.ok !== true) throw bridgeError(saved);
+    const out = { mode: saved.data?.mode_current ?? mode, note: '', pending: false };
+    if (mode !== 'smart') return out;
+    let gate = saved.data?.gate;
+    let reason = '';
+    if (gate?.running !== true) {
+      const started = await this.api('POST', 'setup/gate/start', undefined, GATE_CALL);
+      reason = started?.data?.reason ?? '';
+      if (started?.data?.running === true || started?.data?.started === true) gate = { running: true };
+    }
+    const after = await this.api('GET', 'setup/gate?lang=zh', undefined, GATE_CALL);
+    if (gate?.running !== true && after?.data?.gate !== undefined) gate = after.data.gate;
+    return { ...out, ...gateNote(gate, reason, after?.data?.jev, after?.data?.jev_hint ?? '') };
+  }
+
+  /**
    * <method> /api/v1/<what> on the running bridge's management server: { ok, status, data } (data: the
    * answer's "data", mgmtJSON), or undefined when it is not configured or not reachable.
    */
-  async api(method, what, body) {
+  async api(method, what, body, { timeout = 10_000 } = {}) {
     let s;
     try { s = managementSettings(readFileSync(this.configFile, 'utf8')); } catch { return undefined; }
     if (!s.enabled) return undefined;
     const headers = s.token ? { authorization: `Bearer ${s.token}` } : {};
     if (body !== undefined) headers['content-type'] = 'application/json';
     try {
-      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
       let answer;
       try { answer = await res.json(); } catch { answer = undefined; }
       return { ok: res.ok, status: res.status, data: answer?.data, error: answer?.error };

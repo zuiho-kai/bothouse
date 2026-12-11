@@ -89,7 +89,7 @@ var ConfigPath string
 
 type Config struct {
 	UsagePrices map[string]core.TokenPrice `toml:"usage_prices"`
-	// TurnSpendCap: USD one cron / timer / workspace turn may cost before it is stopped; unset = built-in (1 / 5 / 20).
+	// TurnSpendCap: USD one cron / timer / workspace turn may cost before it is stopped; unset = no cap.
 	TurnSpendCap   core.TurnSpendCaps `toml:"turn_spend_cap"`
 	DataDir        string             `toml:"data_dir"` // session store directory, default ~/.cc-connect
 	AttachmentSend string             `toml:"attachment_send"`
@@ -228,7 +228,7 @@ type GitHubRuleConfig struct {
 // BridgeConfig controls the WebSocket bridge for external platform adapters.
 type BridgeConfig struct {
 	Enabled     *bool    `toml:"enabled"`                // default false
-	Host        string   `toml:"host,omitempty"`         // listen address; empty means all interfaces
+	Host        string   `toml:"host,omitempty"`         // listen address; empty = this machine only (127.0.0.1), "0.0.0.0" = all interfaces
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9810
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required unless insecure=true
 	Path        string   `toml:"path,omitempty"`         // URL path; default "/bridge/ws"
@@ -250,7 +250,7 @@ type HookConfig struct {
 type ManagementConfig struct {
 	Enabled     *bool    `toml:"enabled"`                // default false
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9820
-	Host        string   `toml:"host,omitempty"`         // listen address; "" = all interfaces (upstream default), "127.0.0.1" = this machine only
+	Host        string   `toml:"host,omitempty"`         // listen address; "" = this machine only (127.0.0.1), "0.0.0.0" = all interfaces, or one address (Tailscale IP)
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required
 	CORSOrigins []string `toml:"cors_origins,omitempty"` // allowed CORS origins; empty = no CORS
 }
@@ -375,7 +375,7 @@ type DisplayConfig struct {
 	ToolMessages         *bool   `toml:"tool_messages"`          // whether tool progress messages are shown; default true
 	HistoryMaxLen        *int    `toml:"history_max_len"`        // max chars per /history entry; 0 = no truncation; default 1000
 	ShowContextIndicator *bool   `toml:"show_context_indicator"` // whether [ctx: ~N%] suffix is shown; default true
-	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default true
+	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default false (#3155)
 	HideAgentFooter      *bool   `toml:"hide_agent_footer"`      // strip agent-emitted model/token footer lines; default false
 	// AvatarStyle: which built-in role avatar set the web panel and DSH plugin show.
 	// "brand" (default, each vendor's own icon) or "chibi" (the built-in Q-style set);
@@ -789,6 +789,13 @@ type ProjectConfig struct {
 	ChatEffort          string `toml:"chat_effort,omitempty"`
 	TaskEffort          string `toml:"task_effort,omitempty"`
 	ModelTierStickyMins int    `toml:"model_tier_sticky_mins,omitempty"`
+	// WorkModel / HardModel: the models a workspace runs this role's dispatched tasks on. `th give`
+	// must then say whether the task is ordinary (WorkModel; empty falls back to TaskModel, then
+	// the role's own model) or hard (HardModel); a rejected or stalled task is re-dispatched on
+	// HardModel. The role's own model (chat_model, else the agent's model) stays for chatting,
+	// dispatching and accepting. Without HardModel dispatch is unchanged.
+	WorkModel string `toml:"work_model,omitempty"`
+	HardModel string `toml:"hard_model,omitempty"`
 	// FallbackModels (#134): models this bot switches between when a turn keeps failing with a
 	// temporary error (429, at capacity, 5xx, cut-off stream …) capacityAttempts times in a row.
 	// The next entry after the current model is tried (the list wraps, so two entries back each
@@ -844,10 +851,11 @@ type ProjectConfig struct {
 	MentionHumanGate *bool `toml:"mention_human_gate,omitempty"`
 	// Source: #797. Nonpositive values follow the existing one-hour stuck threshold.
 	TeamReviewAfterSeconds int `toml:"team_review_after_seconds,omitempty"`
-	// TeamWorkspaces (lead only, Discord): give each of the lead's channels a 「工作区1」 channel in
-	// the same category (existing channels are backfilled at start) and allow `bothouse workspace new`
-	// to add 「工作区n+1」 (core/team_workspace.go). Default on for the lead (user 2026-10-24 00:50
-	// 「默认给我们频道建立工作区1」); set team_workspaces = false to opt out. Ignored on non-lead projects.
+	// TeamWorkspaces (lead only, on supported platforms) enables `bothouse workspace new` to create
+	// or adopt 「工作区1」 and add 「工作区n+1」 (core/team_workspace.go). Existing channels were
+	// previously backfilled at startup. Workspaces are now created on request, per the user follow-up
+	// 「先不用，干活了再建」. Default on for the lead (user 2026-10-24 00:50
+	// 「默认给我们频道建立工作区1」). Set team_workspaces = false to opt out. Ignored on non-lead projects.
 	TeamWorkspaces *bool `toml:"team_workspaces,omitempty"`
 	// MemberWorkspaces (#1355): every real person who joins gets a personal directory and may authorize
 	// GitHub with their own device code; gh / git run through `bothouse member` with the credentials of
@@ -1453,7 +1461,9 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 		showContextIndicator = true
 	}
 
-	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default true
+	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default false
+	// #3155: the technical footer ([ctx: ~N%] · model · effort · quota) is opt-in: a fresh
+	// setup shows plain replies, and the per-member settings switch brings the footer back.
 	if proj != nil && proj.ReplyFooter != nil {
 		replyFooter = *proj.ReplyFooter
 	} else if projDisp != nil && projDisp.ReplyFooter != nil {
@@ -1461,7 +1471,7 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 	} else if cfg.Display.ReplyFooter != nil {
 		replyFooter = *cfg.Display.ReplyFooter
 	} else {
-		replyFooter = true
+		replyFooter = false
 	}
 
 	hideAgentFooter = pickBool(
@@ -3867,10 +3877,6 @@ type ProjectSettingsUpdate struct {
 	WorkDir              *string
 	Mode                 *string
 	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
 	PlatformAllowFrom    map[string]string
 	MemberWorkspaces     *bool
 	Users                *UsersConfig
@@ -4016,22 +4022,6 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 		if update.DisabledCommands != nil {
 			proj.DisabledCommands = update.DisabledCommands
 		}
-		if update.ShowContextIndicator != nil {
-			v := *update.ShowContextIndicator
-			proj.ShowContextIndicator = &v
-		}
-		if update.ShowWorkdirIndicator != nil {
-			v := *update.ShowWorkdirIndicator
-			proj.ShowWorkdirIndicator = &v
-		}
-		if update.ReplyFooter != nil {
-			v := *update.ReplyFooter
-			proj.ReplyFooter = &v
-		}
-		if update.InjectSender != nil {
-			v := *update.InjectSender
-			proj.InjectSender = &v
-		}
 		if update.WorkDir != nil || update.Mode != nil {
 			if proj.Agent.Options == nil {
 				proj.Agent.Options = map[string]any{}
@@ -4131,18 +4121,6 @@ func GetProjectConfigDetails(projectName string) map[string]any {
 			if mode, ok := p.Agent.Options["mode"].(string); ok && strings.TrimSpace(mode) != "" {
 				result["mode"] = mode
 			}
-		}
-		if p.ShowContextIndicator != nil {
-			result["show_context_indicator"] = *p.ShowContextIndicator
-		}
-		if p.ShowWorkdirIndicator != nil {
-			result["show_workdir_indicator"] = *p.ShowWorkdirIndicator
-		}
-		if p.ReplyFooter != nil {
-			result["reply_footer"] = *p.ReplyFooter
-		}
-		if p.InjectSender != nil {
-			result["inject_sender"] = *p.InjectSender
 		}
 		platConfigs := make([]map[string]any, len(p.Platforms))
 		for j, plat := range p.Platforms {

@@ -10,7 +10,7 @@ import (
 func TestTurnPreambleCarriesModelSkillAndLifecycle(t *testing.T) {
 	a := &Agent{activeIdx: -1}
 	got := a.TurnPreamble()
-	for _, want := range []string{"model list --json", "manage_task", "DONE", "Do not kill", "latest task status"} {
+	for _, want := range []string{"model-switch.md", "manage_task", "DONE", "Do not kill", "latest task status"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("preamble missing %q", want)
 		}

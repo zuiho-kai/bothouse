@@ -37,6 +37,8 @@ type FeatureSwitch struct {
 	def func(p *ProjectConfig) bool
 	get func(cfg *Config, p *ProjectConfig) bool
 	set func(cfg *Config, p *ProjectConfig, on bool)
+	// configured, when set, says whether what the switch turns on has been set up.
+	configured func(cfg *Config) bool
 }
 
 // FeatureState is a switch with its value in one config (and one project).
@@ -48,6 +50,8 @@ type FeatureState struct {
 	// Running is what the running bridge uses: the value at start for a Restart switch, On otherwise.
 	Running        bool `json:"running"`
 	PendingRestart bool `json:"pending_restart"`
+	// Unconfigured: the service behind it has no key, so the panel leaves the switch out.
+	Unconfigured bool `json:"unconfigured,omitempty"`
 }
 
 // ID names a state in the start-time snapshot: "<key>" or "<project>/<key>".
@@ -83,6 +87,11 @@ func p(key string, dflt, restart bool, name, desc, nameEN, descEN string, field 
 }
 
 // gPlain / pPlain: the same on a plain bool (unset = false).
+func (f FeatureSwitch) needs(configured func(*Config) bool) FeatureSwitch {
+	f.configured = configured
+	return f
+}
+
 func gPlain(key string, restart bool, name, desc, nameEN, descEN string, field func(*Config) *bool) FeatureSwitch {
 	return FeatureSwitch{Key: key, Scope: FeatureScopeGlobal, Name: name, Desc: desc, NameEN: nameEN, DescEN: descEN, Restart: restart,
 		def: always(false),
@@ -101,6 +110,43 @@ func pPlain(key string, restart bool, name, desc, nameEN, descEN string, field f
 func globalDisplay(cfg *Config) (thinking, tool, showCtx, footer, hideAgentFooter bool) {
 	_, thinking, tool, _, _, showCtx, footer, hideAgentFooter = EffectiveDisplay(cfg, &ProjectConfig{})
 	return
+}
+
+// speechConfigured: the provider in use has a key (the same choice as cmd/cc-connect buildProject).
+func speechConfigured(c *Config) bool {
+	switch c.Speech.Provider {
+	case "groq":
+		return c.Speech.Groq.APIKey != ""
+	case "qwen":
+		return c.Speech.Qwen.APIKey != ""
+	case "gemini":
+		return c.Speech.Gemini.APIKey != ""
+	}
+	return c.Speech.OpenAI.APIKey != ""
+}
+
+// ttsConfigured: the same for speech out; a role may use a provider of its own.
+func ttsConfigured(c *Config) bool {
+	ready := func(provider string) bool {
+		switch strings.TrimSpace(provider) {
+		case "espeak", "pico", "local", "edge":
+			return true
+		case "qwen":
+			return c.TTS.Qwen.APIKey != ""
+		case "mimo":
+			return c.TTS.Mimo.APIKey != ""
+		case "minimax":
+			local, _ := LoadMiniMaxLocalConfig(c.DataDir, c.TTS.MiniMax.ConfigFile)
+			return c.TTS.MiniMax.APIKey != "" || local.APIKey != ""
+		}
+		return c.TTS.OpenAI.APIKey != ""
+	}
+	for _, a := range c.TTS.Agents {
+		if a.Provider != "" && ready(a.Provider) {
+			return true
+		}
+	}
+	return ready(c.TTS.Provider)
 }
 
 var featureSwitches = []FeatureSwitch{
@@ -128,8 +174,8 @@ var featureSwitches = []FeatureSwitch{
 		NameEN: "Tool messages", DescEN: "Post tool progress (commands, file reads) to the chat.", def: always(true),
 		get: func(c *Config, _ *ProjectConfig) bool { _, v, _, _, _ := globalDisplay(c); return v },
 		set: func(c *Config, _ *ProjectConfig, on bool) { c.Display.ToolMessages = &on }},
-	g("display.reply_footer", true, false, "回复页脚", "回复末尾那几行：模型、用量、工作目录。角色自己设了的以角色为准。",
-		"Reply footer", "The lines under a reply: model, usage, work dir. A role's own setting wins.",
+	g("display.reply_footer", false, false, "回复页脚", "回复末尾那几行：模型、用量、工作目录。默认不开；角色自己设了的以角色为准。",
+		"Reply footer", "The lines under a reply: model, usage, work dir. Off unless enabled; a role's own setting wins.",
 		func(c *Config) **bool { return &c.Display.ReplyFooter }),
 	g("display.show_context_indicator", true, false, "页脚里的上下文用量", "页脚第一行（模型、用量、上下文占比）。角色自己设了的以角色为准。",
 		"Context line in the footer", "The footer's first line (model, usage, context %). A role's own setting wins.",
@@ -139,13 +185,13 @@ var featureSwitches = []FeatureSwitch{
 		func(c *Config) **bool { return &c.Display.HideAgentFooter }),
 	gPlain("speech.enabled", true, "语音转文字", "收到语音消息先转成文字再给角色。要先配好语音服务。",
 		"Speech to text", "Transcribe voice messages before the role sees them. Needs a speech provider.",
-		func(c *Config) *bool { return &c.Speech.Enabled }),
+		func(c *Config) *bool { return &c.Speech.Enabled }).needs(speechConfigured),
 	gPlain("tts.enabled", true, "语音回复", "把回复合成语音发出去。要先配好语音合成服务。",
 		"Text to speech", "Send replies as synthesized voice. Needs a TTS provider.",
-		func(c *Config) *bool { return &c.TTS.Enabled }),
+		func(c *Config) *bool { return &c.TTS.Enabled }).needs(ttsConfigured),
 	gPlain("image_gen.enabled", true, "生图", "角色可以生成图片。花的是主人的钱，要先填好生图的密钥。",
 		"Image generation", "Roles may generate pictures. It costs the owner money and needs an API key.",
-		func(c *Config) *bool { return &c.ImageGen.Enabled }),
+		func(c *Config) *bool { return &c.ImageGen.Enabled }).needs(func(c *Config) bool { return c.ImageGen.OpenAI.APIKey != "" }),
 	{Key: "team_review.disabled", Scope: FeatureScopeGlobal, Inverted: true, Name: "交回自动验收", Desc: "工作区交回后自动派一位队友验收；关掉就直接算完成。",
 		NameEN: "Review of handbacks", DescEN: "A teammate verifies each workspace handback; off closes it as done.", def: always(true),
 		get: func(c *Config, _ *ProjectConfig) bool { return !c.TeamReview.Disabled },
@@ -186,9 +232,6 @@ var featureSwitches = []FeatureSwitch{
 		func(c *Config) *bool { return &c.ChannelIsolation.Enabled }),
 
 	// ── per project ──
-	p("heartbeat.enabled", false, true, "心跳", "隔一段时间自动叫醒角色看一眼。要先填好发到哪个会话。",
-		"Heartbeat", "Wake the role at an interval. Needs a target session.",
-		func(p *ProjectConfig) **bool { return &p.Heartbeat.Enabled }),
 	p("auto_compress.enabled", false, false, "自动压缩上下文", "上下文太长时自动压缩一次。",
 		"Auto compress", "Compress the context when it grows too long.",
 		func(p *ProjectConfig) **bool { return &p.AutoCompress.Enabled }),
@@ -198,15 +241,6 @@ var featureSwitches = []FeatureSwitch{
 	p("image_fresh.enabled", false, false, "图片太多换新会话", "上下文里图片攒多了，下一条消息开新会话，只带文字。",
 		"Fresh session on many images", "Once images pile up in the context, the next message starts a fresh session with text only.",
 		func(p *ProjectConfig) **bool { return &p.ImageFresh.Enabled }),
-	{Key: "observe.enabled", Scope: FeatureScopeProject, Restart: true, Name: "转发终端会话", Desc: "把本机终端里直接开的会话转发到聊天频道。要先填好频道。",
-		NameEN: "Observe terminal sessions", DescEN: "Forward sessions started in a local terminal to a chat channel. Needs a channel.", def: always(false),
-		get: func(_ *Config, p *ProjectConfig) bool { return p.Observe != nil && p.Observe.Enabled },
-		set: func(_ *Config, p *ProjectConfig, on bool) {
-			if p.Observe == nil {
-				p.Observe = &ObserveConfig{}
-			}
-			p.Observe.Enabled = on
-		}},
 	p("public_progress", true, true, "公开任务卡", "派活时在频道里自动建一张公开的任务进度卡。",
 		"Public task cards", "A delegation creates a public progress card in the channel.",
 		func(p *ProjectConfig) **bool { return &p.PublicProgress }),
@@ -236,14 +270,14 @@ var featureSwitches = []FeatureSwitch{
 	p("mention_human_gate", false, false, "收口 @ 真人", "普通回复里的 @ 真人只留文字不提醒，只在放行交回和要拍板两个出口响铃并防重复 @；关掉时桥不拦，按角色规矩走。开着时规矩里写的 @ 也只在这两个出口生效。单角色配在自己项目上，团队里主角色打开后全队生效。",
 		"Gate human mentions", "Ordinary replies keep @human as text without pinging; only release posts and decision asks notify (with dedup). Off leaves mentions to role rules. While on, @ in rules only notifies on those two exits. Per project; enabling on the team lead applies to the whole team.",
 		func(p *ProjectConfig) **bool { return &p.MentionHumanGate }),
-	p("team_workspaces", true, false, "工作区", "每个频道配一个工作区频道，大活交到那里做。只对主角色起作用。",
-		"Team workspaces", "Each channel gets a workspace channel big jobs are handed to. Lead only.",
+	p("team_workspaces", true, false, "工作区", "每个频道配一个工作区频道，大活交到那里做。工作区由主 bot 开，请先设置主 bot（新手引导里选，或在频道设置里改）。",
+		"Team workspaces", "Each channel gets a workspace channel big jobs are handed to. The main bot opens workspaces: set a main bot first (pick it in the getting-started guide, or in the channel settings).",
 		func(p *ProjectConfig) **bool { return &p.TeamWorkspaces }),
 	p("member_workspaces", false, false, "成员个人目录", "每个加入的真人有自己的目录，可以用自己的 GitHub 授权。",
 		"Member workspaces", "Every person who joins gets a personal directory and may authorize their own GitHub.",
 		func(p *ProjectConfig) **bool { return &p.MemberWorkspaces }),
 	{Key: "reply_footer", Scope: FeatureScopeProject, Name: "回复页脚", Desc: "这个角色回复末尾的那几行。没设时跟全局的回复页脚。",
-		NameEN: "Reply footer", DescEN: "The lines under this role's replies. Unset follows the global switch.", def: always(true),
+		NameEN: "Reply footer", DescEN: "The lines under this role's replies. Unset follows the global switch.", def: always(false),
 		get: func(c *Config, p *ProjectConfig) bool { _, _, _, _, _, _, v, _ := EffectiveDisplay(c, p); return v },
 		set: func(_ *Config, p *ProjectConfig, on bool) { p.ReplyFooter = &on }},
 	{Key: "show_context_indicator", Scope: FeatureScopeProject, Name: "页脚里的上下文用量", Desc: "页脚第一行（模型、用量、上下文占比）。没设时跟全局。",
@@ -293,6 +327,8 @@ var featureNotSwitch = map[string]string{
 	"projects.workspace_init_allow_local_paths": "permission: which paths workspace init may bind",
 	"projects.name_customized":                  "state the wizard records, not a feature",
 	"projects.team_status_inject":               "marks the primary role; changing it changes who leads",
+	"projects.heartbeat.enabled":                "the heartbeat interval on the member card is the switch",
+	"projects.observe.enabled":                  "needs a channel in config.toml and only works on Slack",
 	"projects.heartbeat.only_when_idle":         "option of the heartbeat, not a feature of its own",
 	"projects.heartbeat.silent":                 "option of the heartbeat, not a feature of its own",
 	"projects.display.thinking_messages":        "per-project display override; the global switch is listed",
@@ -307,7 +343,7 @@ var featureNotSwitch = map[string]string{
 func FeatureStates(cfg *Config, boot map[string]bool) []FeatureState {
 	var out []FeatureState
 	add := func(f FeatureSwitch, proj *ProjectConfig) {
-		s := FeatureState{FeatureSwitch: f, On: f.get(cfg, proj), Default: f.def(proj)}
+		s := FeatureState{FeatureSwitch: f, On: f.get(cfg, proj), Default: f.def(proj), Unconfigured: f.configured != nil && !f.configured(cfg)}
 		if proj != nil {
 			s.Project = proj.Name
 		}

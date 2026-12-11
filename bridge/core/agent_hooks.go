@@ -41,6 +41,9 @@ type agentHook struct {
 var agentHooks = []agentHook{
 	{"bash-guard", "PreToolUse", "Bash|bash|job_output", 10},
 	{"param-source-guard", "PreToolUse", "Edit|Write|MultiEdit|edit|write|str_replace_editor", 10},
+	// Folder fence (half block): refuses a file write outside the channel's folders or on a protected file. It asks
+	// `bothouse fence-check` (the only place the path rule lives) and passes when the session has no fence env.
+	{"fence-guard", "PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|edit|write|str_replace_editor", 10},
 	{"dispatch-review-guard", "PreToolUse",
 		"Agent|Task|Edit|Write|MultiEdit|NotebookEdit|subagent|subagent_fork|workflow|edit|write|str_replace_editor", 10},
 	// Blocks a reply that puts a choice/decision question to the user without the agent's own answer first.
@@ -69,7 +72,7 @@ var retiredAgentHooks = []string{"ask-only-guard", "fix-claim-guard", "promise-g
 var codeMapHooks = []string{"codemap-inject", "codemap-fill"}
 
 func codeMapCLI(cli string) bool {
-	return slices.Contains([]string{"claudecode", "codex", "gemini", "grok", "dsh"}, cli)
+	return cliTraitTable[cli].CodeMaps // cli_traits.go
 }
 
 // AgentCodeMapsDir is the code map directory codemap-inject/codemap-fill read by default (CODEMAP_DIR overrides it
@@ -498,6 +501,7 @@ var AgentHookCLIs = []string{"claudecode", "dsh", "gemini", "antigravity", "pi",
 var iflowMatchers = map[string]string{
 	"bash-guard":            "run_shell_command|Bash|bash",
 	"param-source-guard":    "replace|multi_edit|write_file|Edit|Write|MultiEdit",
+	"fence-guard":           "replace|multi_edit|write_file|Edit|Write|MultiEdit",
 	"dispatch-review-guard": "replace|multi_edit|write_file|Edit|Write|MultiEdit|Agent|Task|subagent",
 }
 
@@ -509,6 +513,7 @@ var iflowMatchers = map[string]string{
 var geminiMatchers = map[string]string{
 	"bash-guard":            "run_shell_command",
 	"param-source-guard":    "write_file|replace",
+	"fence-guard":           "write_file|replace",
 	"dispatch-review-guard": "invoke_agent|write_file|replace",
 	"codemap-inject":        "invoke_agent",
 	"codemap-fill":          "invoke_agent",
@@ -601,7 +606,19 @@ var codexMatchers = map[string]string{"bash-guard": "Bash", "dispatch-review-gua
 // .claude/settings.json hooks and matches the Claude Code names in a matcher against its own tools.
 var grokHooks = []string{"bash-guard", "dispatch-review-guard", "choice-ask-guard", "codemap-inject", "codemap-fill"}
 
+// fenceGuardCLIs get fence-guard by default: CLIs with a pre-tool hook that run in a channel folder and load it
+// there. Claude Code blocks natively and Codex has its own list; the rest stay at "remind".
+var fenceGuardCLIs = []string{"dsh", "pi", "opencode"}
+
 func (o AgentHookOptions) names() ([]string, error) {
+	names, err := o.baseNames()
+	if err == nil && len(o.Only) == 0 && !slices.Contains(fenceGuardCLIs, o.CLI) {
+		names = slices.DeleteFunc(names, func(n string) bool { return n == "fence-guard" })
+	}
+	return names, err
+}
+
+func (o AgentHookOptions) baseNames() ([]string, error) {
 	if len(o.Only) == 0 {
 		if o.CLI == "codex" {
 			return slices.Clone(codexHooks), nil
@@ -929,35 +946,100 @@ func setDSHRole(hooksDir, workDir, dshHome string, enabled []string) error {
 
 const hookRulesBegin, hookRulesEnd = "<!-- conest:hooks -->", "<!-- /conest:hooks -->"
 
-// HookRules is the persona block for the enabled hooks ("" for none), from rules/<name>.<zh|en>.md.
+// HookRules is the persona block for the enabled hooks ("" for none): the short head from rules/_head.<zh|en>.md
+// and one line per enabled hook from rules/_brief.<zh|en>.md. The full rule text is not in the persona (#2898,
+// user 12-12「能不能按需披露」): it is written to HookRulesFullPath by writeHookRulesFull and the head points there.
 func HookRules(lang string, enabled []string, python, hooksDir, workDir string) string {
 	if len(enabled) == 0 || AgentHookFS == nil {
 		return ""
 	}
-	l := "en"
-	if isZH(lang) {
-		l = "zh"
-	}
-	read := func(name string) string {
-		b, err := fs.ReadFile(AgentHookFS, "contrib/hooks/rules/"+name+"."+l+".md")
-		if err != nil {
-			return ""
-		}
-		return strings.TrimRight(string(b), "\n")
-	}
-	parts := []string{read("_head")}
+	l := hookRulesLang(lang)
+	brief := hookRulesBrief(l)
+	parts := []string{readHookRule("_head", l)}
 	for _, n := range enabled {
-		if s := read(n); s != "" {
+		if readHookRule(n, l) == "" {
+			continue
+		}
+		if b := brief[n]; b != "" {
+			parts = append(parts, b)
+		} else {
+			parts = append(parts, "- "+n)
+		}
+	}
+	return hookRulesReplacer(python, hooksDir, workDir, l).Replace(strings.Join(parts, "\n"))
+}
+
+// HookRulesFull is the on-demand file with every hook's full rule text (rules/_full + rules/<name> for each hook
+// that has one, in agentHooks order). It holds all installed hooks, so one file per language serves every role.
+func HookRulesFull(lang, python, hooksDir string) string {
+	if AgentHookFS == nil {
+		return ""
+	}
+	l := hookRulesLang(lang)
+	parts := []string{readHookRule("_full", l)}
+	for _, h := range agentHooks {
+		if s := readHookRule(h.Name, l); s != "" {
 			parts = append(parts, s)
 		}
 	}
+	return hookRulesReplacer(python, hooksDir, "", l).Replace(strings.Join(parts, "\n"))
+}
+
+// HookRulesFullPath is where writeHookRulesFull puts HookRulesFull for lang.
+func HookRulesFullPath(hooksDir, lang string) string {
+	return filepath.Join(hooksDir, "hook-rules."+hookRulesLang(lang)+".md")
+}
+
+// writeHookRulesFull writes HookRulesFull next to the hook scripts (only when it changed).
+func writeHookRulesFull(lang, python, hooksDir string) error {
+	full := HookRulesFull(lang, python, hooksDir)
+	if full == "" {
+		return nil
+	}
+	p := HookRulesFullPath(hooksDir, lang)
+	if b, err := os.ReadFile(p); err == nil && string(b) == full+"\n" {
+		return nil
+	}
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		return err
+	}
+	return AtomicWriteFile(p, []byte(full+"\n"), 0o644)
+}
+
+func hookRulesLang(lang string) string {
+	if isZH(lang) {
+		return "zh"
+	}
+	return "en"
+}
+
+func readHookRule(name, l string) string {
+	b, err := fs.ReadFile(AgentHookFS, "contrib/hooks/rules/"+name+"."+l+".md")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimRight(string(b), "\n")
+}
+
+// hookRulesBrief reads rules/_brief.<l>.md: one "name｜line" per hook.
+func hookRulesBrief(l string) map[string]string {
+	out := map[string]string{}
+	for _, ln := range strings.Split(readHookRule("_brief", l), "\n") {
+		if name, line, ok := strings.Cut(ln, "｜"); ok {
+			out[strings.TrimSpace(name)] = line
+		}
+	}
+	return out
+}
+
+func hookRulesReplacer(python, hooksDir, workDir, l string) *strings.Replacer {
 	reviews := os.Getenv("HOOK_REVIEWS_DIR")
 	if reviews == "" {
 		reviews = "~/.claude/reviews"
 	}
-	r := strings.NewReplacer("{{HOOKS}}", hooksDir, "{{PYTHON}}", python, "{{REVIEWS}}", reviews,
-		"{{ROLE}}", hookQuote(workDir), "{{CODEMAPS}}", AgentCodeMapsDir(filepath.Dir(hooksDir)))
-	return r.Replace(strings.Join(parts, "\n"))
+	return strings.NewReplacer("{{HOOKS}}", hooksDir, "{{PYTHON}}", python, "{{REVIEWS}}", reviews,
+		"{{ROLE}}", hookQuote(workDir), "{{CODEMAPS}}", AgentCodeMapsDir(filepath.Dir(hooksDir)),
+		"{{FULL}}", HookRulesFullPath(hooksDir, l))
 }
 
 // WithHookRules puts block between the hook markers (replacing an older block), or removes the block when it
@@ -1047,7 +1129,13 @@ func writeHookRules(persona, lang string, enabled []string, python, dir, workDir
 		return err
 	}
 	lang = hookLang(lang, string(b))
-	out := WithHookRules(string(b), HookRules(lang, enabled, python, dir, workDir))
+	block := HookRules(lang, enabled, python, dir, workDir)
+	if block != "" {
+		if err := writeHookRulesFull(lang, python, dir); err != nil {
+			return err
+		}
+	}
+	out := WithHookRules(string(b), block)
 	if out == string(b) {
 		return nil
 	}
@@ -1547,6 +1635,20 @@ var teamHooks = []string{"choice-ask-guard"}
 // EnsureTeamAgentHooks switches teamHooks on in a team member's settings when one is missing (the role's other
 // hooks are left as they are). Returns the hooks it added; nil when all were already on or the CLI has no hooks.
 func EnsureTeamAgentHooks(dataDir, cli, workDir string) ([]string, error) {
+	return ensureAgentHooks(dataDir, cli, workDir, teamHooks)
+}
+
+// EnsureFenceAgentHook switches fence-guard on for a CLI that takes it (fenceGuardCLIs) when it is missing, so a
+// role's folder fence does not depend on its own hook setup. A role that switched it off (or "all") stays off;
+// scope.Level then shows "remind" for it. Returns the hooks it added.
+func EnsureFenceAgentHook(dataDir, cli, workDir string) ([]string, error) {
+	if !slices.Contains(fenceGuardCLIs, cli) {
+		return nil, nil
+	}
+	return ensureAgentHooks(dataDir, cli, workDir, []string{"fence-guard"})
+}
+
+func ensureAgentHooks(dataDir, cli, workDir string, want []string) ([]string, error) {
 	if workDir == "" || !slices.Contains(AgentHookCLIs, cli) || AgentHookFS == nil {
 		return nil, nil
 	}
@@ -1556,7 +1658,7 @@ func EnsureTeamAgentHooks(dataDir, cli, workDir string) ([]string, error) {
 	}
 	off := AgentHooksSwitchedOff(workDir)
 	var missing []string
-	for _, n := range teamHooks {
+	for _, n := range want {
 		if !slices.Contains(on, n) && !slices.Contains(off, n) && !slices.Contains(off, "all") {
 			missing = append(missing, n)
 		}
@@ -1568,4 +1670,65 @@ func EnsureTeamAgentHooks(dataDir, cli, workDir string) ([]string, error) {
 		return nil, err
 	}
 	return missing, nil
+}
+
+// RefreshAgentHookRules rewrites one role's persona hook block (and the full-rules file it points to) from the
+// hooks the role has on now, so a build that changes the rule text reaches the persona at the next start. The
+// block was only written by setup hooks on/off: RefreshAgentHookScripts updates the scripts after an upgrade but
+// left the old block in every persona (#2910: #3278 shortened it, after the restart all roles still had the long
+// one). Only a persona that already has the block is touched, with the hooks it has on; settings are not changed.
+// Returns the persona file when it was rewritten.
+func RefreshAgentHookRules(dataDir, cli, workDir string) (string, error) {
+	if workDir == "" || dataDir == "" || AgentHookFS == nil || !slices.Contains(AgentHookCLIs, cli) {
+		return "", nil
+	}
+	dir := AgentHooksDir(dataDir)
+	if _, err := os.Stat(filepath.Join(dir, "run.py")); err != nil {
+		return "", nil // scripts never installed
+	}
+	o := AgentHookOptions{DataDir: dataDir, WorkDir: workDir, CLI: cli}
+	persona, err := o.personaPath()
+	if err != nil {
+		return "", nil // a CLI whose block lives elsewhere (kimi): left to setup hooks
+	}
+	before, err := os.ReadFile(persona)
+	if err != nil || !strings.Contains(string(before), hookRulesBegin) {
+		return "", nil
+	}
+	on, err := AgentHooksEnabled(cli, workDir)
+	if err != nil {
+		return "", err
+	}
+	python, _ := FindPython()
+	if python == "" {
+		python = "python3"
+	}
+	if err := writeHookRules(persona, hookBlockLang(string(before)), o.personaEnabled(persona, on), python, dir, workDir); err != nil {
+		return "", err
+	}
+	if after, err := os.ReadFile(persona); err == nil && string(after) != string(before) {
+		return persona, nil
+	}
+	return "", nil
+}
+
+// hookBlockLang is the language the persona's current hook block was written in (its head line), so a refresh
+// keeps it: setup hooks on may have been given --lang, which the persona's own text need not show (#2910: CI's
+// English system language turned a zh block into an en one). "" when neither head is found.
+func hookBlockLang(persona string) string {
+	i := strings.Index(persona, hookRulesBegin)
+	if i < 0 {
+		return ""
+	}
+	block := persona[i:]
+	if j := strings.Index(block, hookRulesEnd); j >= 0 {
+		block = block[:j]
+	}
+	for _, l := range []string{"zh", "en"} {
+		head, _, _ := strings.Cut(readHookRule("_head", l), "\n")
+		if head = strings.TrimSpace(head); head != "" && strings.Contains(block, head) {
+			return l
+		}
+	}
+	return ""
 }

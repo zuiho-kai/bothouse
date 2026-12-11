@@ -156,13 +156,14 @@ func petPlan(roles []string) []petAssign {
 // petDefaultSize is a new extra pet's size; the user turns it per pet with right-click 大小.
 const petDefaultSize = 260 // 用户 22:59「默认尺寸调小（参照线上旧桌宠 260）」
 
-// petKept is what the user changed on an extra pet (size, position) and a rewrite must keep.
+// petKept contains the extra pet's settings that survive layout regeneration.
 type petKept struct {
-	Size     int            `json:"size"`
-	Position map[string]any `json:"position"`
+	Size                   int            `json:"size"`
+	Position               map[string]any `json:"position"`
+	QuestionPreviewEnabled *bool          `json:"questionPreviewEnabled"`
 }
 
-// readPetKept reads size/position of bothouse's existing kind files (pet id → values).
+// readPetKept reads settings from bothouse's existing kind files (pet id → values).
 func readPetKept(p petLayoutPaths) map[string]petKept {
 	out := map[string]petKept{}
 	entries, _ := os.ReadDir(p.petDir)
@@ -199,25 +200,24 @@ func petKindFiles(plan []petAssign, look petMainLook, kept map[string]petKept, a
 		slot++
 		size := petDefaultSize // 用户 22:59「默认尺寸调小（参照线上旧桌宠 260）」
 		position := map[string]any{"corner": look.Corner, "marginX": look.MarginX + slot*size/2, "marginY": look.MarginY}
-		// The user may have resized or moved this pet (right-click 大小 → /pet-size writes this same file):
-		// keep that, only the rest of the file is bothouse's.
-		if keep, ok := kept[a.Pet]; ok {
-			if keep.Size > 0 {
-				size = keep.Size
-			}
-			if keep.Position != nil {
-				position = keep.Position
-			}
+		keep := kept[a.Pet]
+		if keep.Size > 0 {
+			size = keep.Size
+		}
+		if keep.Position != nil {
+			position = keep.Position
+		}
+		pet := map[string]any{
+			"id": a.Pet, "name": strings.TrimPrefix(a.Role, "bridge:"), "size": size,
+			"balanceEnabled": false, "whisperEnabled": true, "workStatusEnabled": true, "fixedEnabled": false,
+			"display": "desktop", "position": position,
+		}
+		if keep.QuestionPreviewEnabled != nil {
+			pet["questionPreviewEnabled"] = *keep.QuestionPreviewEnabled
 		}
 		conf := map[string]any{
-			"_comment": "bothouse 生成（bothouse pet run，一个角色一只桌宠）；这只穿角色自己的形象，手改会被覆盖。",
-			"pets": []any{map[string]any{
-				// name is the role key without "bridge:": stable, so display names never rewrite the file.
-				"id": a.Pet, "name": strings.TrimPrefix(a.Role, "bridge:"), "size": size,
-				"balanceEnabled": false, "whisperEnabled": true, "workStatusEnabled": true, "fixedEnabled": false,
-				"display":  "desktop",
-				"position": position,
-			}},
+			"_comment":         "bothouse 生成（bothouse pet run，一个角色一只桌宠）；这只穿角色自己的形象，手改会被覆盖。",
+			"pets":             []any{pet},
 			"animations":       anims,
 			"animationWeights": weights,
 		}

@@ -11,6 +11,15 @@ const state: ChannelSnapshot = { phase: 'ready', error: undefined, roomId: 1, ro
 function props(get: () => ChannelSnapshot): ChannelsPageProps {
   return { useChannels: (select: (s: ChannelSnapshot) => unknown) => select(get()), selectRoom: vi.fn(), send: vi.fn(), loadOlder: vi.fn(async () => 0), openModelSettings: () => false, t: (key: keyof typeof zh, values?: Record<string, unknown>) => Object.entries(values ?? {}).reduce((text, [name, value]) => text.replaceAll('{' + name + '}', String(value)), String(zh[key])) } as unknown as ChannelsPageProps
 }
+it('#2797 详细 shows a completed one-step card with its switch, call and output; 简略 hides it again', () => {
+  localStorage.setItem('dsh-channels-card-view:1', 'detail')
+  const view = show({ state: 'completed', steps: 1, brief: '第 1 步 · 11秒\n✅ Bash · 成功', chips: [{ tool: 'Bash', state: 'ok', input: 'git status', output: 'all clean' }] })
+  const row = view.container.querySelector('[data-message-id="2"]')!
+  for (const part of ['简略', '详细', 'git status', 'all clean']) expect(row.textContent).toContain(part)
+  fireEvent.click(screen.getByRole('button', { name: '简略' }))
+  expect(view.container.querySelector('[data-message-id="2"]')).toBeNull()
+})
+
 function show(card: Record<string, unknown>) {
   const progress = { ...message, id: 2, text: '第 0 步 · 8秒', card: JSON.stringify(card) }
   return render(<ChannelsPage {...props(() => ({ ...state, messages: [progress, { ...message, id: 3 }] }))} />)
@@ -20,7 +29,8 @@ it.each([0, 1])('hides a completed %i-step progress row and keeps the reply with
   const view = show({ state: 'completed', steps, brief: '第 0 步 · 8秒' })
   expect(view.container.querySelector('[data-message-id="2"]')).toBeNull()
   expect(screen.getByText('有用的回复')).toBeTruthy()
-  expect(view.container.querySelector('[data-message-id="3"] [aria-haspopup="menu"]')).toBeTruthy()
+  // 12-11: an agent's avatar is a button that opens its member panel.
+  expect(view.container.querySelector('[data-message-id="3"] button[aria-label^="查看"]')).toBeTruthy()
 })
 
 it.each([
@@ -97,6 +107,19 @@ it('names a failed step whose call is JSON by its kind alone', () => {
   const messages = [failedRun(2, 100, { chips: [{ tool: 'read_image', state: 'failed', input: '{\n  "file_path": "/x.png"\n}', output: 'Error: cannot read' }] }), { ...message, id: 3, created_at: 200 }]
   const view = render(<ChannelsPage {...props(() => ({ ...state, messages }))} />)
   expect(view.container.querySelector('[data-message-id="3"] button[title="' + zh.runFailedOpen + '"]')?.textContent).toBe('这一轮有 1 步出错：read_image — Error: cannot read')
+})
+
+it.each([
+  ['"C://Users/me/AppData/Local/Programs/Python/python.exe" build.py', '"python.exe" build.py'],
+  ['C:\\Program Files\\Git\\bin\\git.exe status', 'git.exe status'],
+  ['"C:\\Program Files\\Git\\bin\\bash.exe" -lc ls', '"bash.exe" -lc ls'],
+  ['/usr/local/bin/node /home/me/app/index.js', 'node index.js'],
+  ['~/bin/run.sh --x=/tmp/a/b.txt', 'run.sh --x=b.txt'],
+  ['curl https://example.com/a/b', 'curl https://example.com/a/b'],
+])('names a failed command without its absolute paths: %s', (cmd, short) => {
+  const messages = [failedRun(2, 100, { chips: [{ tool: 'bash', state: 'failed', input: cmd, output: 'Error: C:\\Users\\me\\x\\out.log missing' }] }), { ...message, id: 3, created_at: 200 }]
+  const view = render(<ChannelsPage {...props(() => ({ ...state, messages }))} />)
+  expect(view.container.querySelector('[data-message-id="3"] button[title="' + zh.runFailedOpen + '"]')?.textContent).toBe(`这一轮有 1 步出错：${zh.toolRun} ${short} — Error: out.log missing`)
 })
 
 it('leaves later turns, running runs and clean runs without the note', () => {

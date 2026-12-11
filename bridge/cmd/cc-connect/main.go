@@ -25,6 +25,7 @@ import (
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/daemon"
+	"github.com/chenhg5/cc-connect/scope"
 	// Agent and platform imports are in separate plugin_*.go files
 	// controlled by build tags. See Makefile for selective compilation.
 )
@@ -255,6 +256,9 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"features":     runFeatures,
 	"isolation":    runIsolation,
 	"rules":        runRules,
+	scope.ServeArg: runMCPTap, // bridge tools over MCP stdio (mcp_tap.go)
+
+	scope.FenceCheckArg: runFenceCheck, // folder fence path check for the fence-guard hook (fence_check.go)
 }
 
 func main() {
@@ -450,6 +454,7 @@ func runMain() {
 	config.ConfigPath = configPath
 	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
 	core.SetBridgeDataDir(cfg.DataDir)
+	core.WriteBridgeGuides()
 	core.ClearRestartDrain(cfg.DataDir) // #2481: the drain was for the process this one replaces
 	// Roles inherit this env: `bothouse about` reads the same config the bridge runs with,
 	// wherever --config put it (doctor already reads CC_CONFIG_PATH).
@@ -527,6 +532,18 @@ func runMain() {
 	for _, proj := range cfg.Projects {
 		if wd, _ := proj.Agent.Options["work_dir"].(string); wd != "" {
 			pruneRetiredHooks(proj.Agent.Type, wd)
+			// #3204: the folder fence's hook goes on every role whose CLI takes it
+			if added, err := core.EnsureFenceAgentHook(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
+				slog.Warn("fence hook not switched on", "project", proj.Name, "error", err)
+			} else if len(added) > 0 {
+				slog.Info("fence hook switched on", "project", proj.Name, "hooks", added)
+			}
+			// #2910: the persona's hook block follows this build's rule text too, not only the scripts
+			if p, err := core.RefreshAgentHookRules(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
+				slog.Warn("hook rules block not refreshed", "project", proj.Name, "error", err)
+			} else if p != "" {
+				slog.Info("hook rules block refreshed", "project", proj.Name, "file", p)
+			}
 			if proj.TeamName != "" { // #2482: the team-wide guards go on every member, not role by role
 				if added, err := core.EnsureTeamAgentHooks(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
 					slog.Warn("team hooks not switched on", "project", proj.Name, "error", err)
@@ -547,6 +564,7 @@ func runMain() {
 	core.SetTeamReviewPrices(core.UsagePricesWithDefaults(cfg.UsagePrices)) // stand-in reviewers ranked by the same rates
 	usageSources := usageLogSources(cfg.Projects)
 	core.SetTurnSpendCap(usageSources, core.UsagePricesWithDefaults(cfg.UsagePrices), cfg.TurnSpendCap) // #1701
+	go core.ReportUnpricedModels(usageLedger, configuredModels(cfg.Projects), time.Now())               // #2838
 	engines := make([]*core.Engine, 0, len(cfg.Projects))
 	effectiveWorkDirs := make([]string, 0, len(cfg.Projects))
 
@@ -932,6 +950,7 @@ func runMain() {
 		wireGlobalSettings(mgmtSrv)
 		wireFeatures(mgmtSrv)
 		wireAutostart(mgmtSrv)
+		wirePetControl(mgmtSrv, cfg, configPath)
 		mgmtSrv.SetListGlobalProviders(func() ([]core.GlobalProviderInfo, error) {
 			providers, err := config.ListGlobalProviders()
 			if err != nil {
@@ -1094,12 +1113,15 @@ func runMain() {
 	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
 	if trayMode {
-		if restartReq != nil && restartReplacesImage {
-			// #2463: exec(2) below swaps this image in place; the tray and the window go with it and the
-			// new image puts them back. Quitting the tray here is [NSApp terminate:] on macOS, which
-			// exited the whole app before the exec ran.
+		if restartReq != nil {
+			// #2463: tell the restarted image whether the window was open. Without this the Windows
+			// restart child looked like a start by hand and reopened the window; with no
+			// BothouseWindow.exe that fell back to a new browser tab on every restart.
 			rememberDesktopWindowForRestart()
-		} else {
+		}
+		if restartReq == nil || !restartReplacesImage {
+			// exec(2) on macOS swaps this image in place and the tray goes with it; quitting it here is
+			// [NSApp terminate:], which exited the whole app before the exec ran.
 			quitDesktopTray()
 		}
 	}
@@ -1322,12 +1344,12 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 			obsChan = proj.Observe.Channel
 		}
 	}
+	if observeEnabled && obsChan == "" {
+		// #2811: said and skipped; an error here took the whole bridge down at every start
+		slog.Error("observe: no channel set, terminal sessions are not forwarded (use --observe-channel or set channel in [projects.observe])", "project", proj.Name)
+		observeEnabled = false
+	}
 	if observeEnabled {
-		if obsChan == "" {
-			slog.Error("observe: channel is required (use --observe-channel or set channel in [projects.observe])")
-			b.engine = bareEngine()
-			return b, errors.New("observe: channel is required (use --observe-channel or set channel in [projects.observe])")
-		}
 		hasSlack := false
 		for _, p := range platforms {
 			if p.Name() == "slack" {
@@ -2037,18 +2059,14 @@ func toPlatformReloadEntries(ps []config.PlatformConfig) []core.PlatformReloadEn
 func saveProjectSettingsFunc(name string, u core.ProjectSettingsUpdate) error {
 	return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
 		DisplayName: u.DisplayName, NameCustomized: u.NameCustomized,
-		Language:             u.Language,
-		AdminFrom:            u.AdminFrom,
-		DisabledCommands:     u.DisabledCommands,
-		WorkDir:              u.WorkDir,
-		Mode:                 u.Mode,
-		AgentType:            u.AgentType,
-		ShowContextIndicator: u.ShowContextIndicator,
-		ShowWorkdirIndicator: u.ShowWorkdirIndicator,
-		ReplyFooter:          u.ReplyFooter,
-		InjectSender:         u.InjectSender,
-		PlatformAllowFrom:    u.PlatformAllowFrom,
-		Users:                usersUpdateToConfig(u.Users),
+		Language:          u.Language,
+		AdminFrom:         u.AdminFrom,
+		DisabledCommands:  u.DisabledCommands,
+		WorkDir:           u.WorkDir,
+		Mode:              u.Mode,
+		AgentType:         u.AgentType,
+		PlatformAllowFrom: u.PlatformAllowFrom,
+		Users:             usersUpdateToConfig(u.Users),
 	})
 }
 
@@ -2234,7 +2252,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetMaxQueuedMessages(derefInt(cfg.Queue.MaxDepth))              // <= 0 = the default depth
 	core.SetTeamReviewTiers(cfg.TeamReview.Simple, cfg.TeamReview.Complex) // bridge-wide; each load re-applies
 	core.SetTeamReviewDisabled(cfg.TeamReview.Disabled)
-	core.SetTeamWatchCheckAfter(time.Duration(derefInt(cfg.TeamWatchCheckMins)) * time.Minute) // bridge-wide; <= 0 = the default
+	core.SetTeamWatchCheckAfter(time.Duration(derefInt(cfg.TeamWatchCheckMins)) * time.Minute)                                                                   // bridge-wide; <= 0 = the default
 	core.SetTeamWatchCheckBounds(time.Duration(derefInt(cfg.TeamWatchCheckMinMins))*time.Minute, time.Duration(derefInt(cfg.TeamWatchCheckMaxMins))*time.Minute) // bounds of a workspace's own estimate; <= 0 = 3 / 30
 	// #1860: off unless [proactive] enabled = true. #1866: min_gap (default on) keeps the 11-20
 	// two-hour rhythm while nobody answers, in one place instead of each role's script.
@@ -2284,6 +2302,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetGateBurstWindow(proj.GateBurstWindowMs)
 	engine.SetGateSenderSilence(proj.GateSenderSilenceEnabled(), proj.GateSenderSilenceMs, proj.GateSenderSilenceMax)
 	engine.SetModelTiers(proj.ChatModel, proj.TaskModel, proj.ChatEffort, proj.TaskEffort, proj.ModelTierStickyMins)
+	core.SetDispatchTiers(engine, proj.ChatModel, proj.WorkModel, proj.TaskModel, proj.HardModel)
 	engine.SetFallbackModels(proj.FallbackModels)
 
 	// Team.
@@ -2662,6 +2681,21 @@ func warnColdCacheFreshUnsupported(agent core.Agent, proj config.ProjectConfig) 
 var pluginUsageLogSources []core.UsageLogSource
 
 // usageLogSources lists the CLI session logs the usage page reads.
+// configuredModels lists every model the config names for a role: its own, the per-chat
+// ones, the workspace ones, the chat/task tier and the fallbacks.
+func configuredModels(projects []config.ProjectConfig) []string {
+	var out []string
+	for _, p := range projects {
+		m, _ := p.Agent.Options["model"].(string)
+		out = append(out, m, p.WorkspaceModel, p.WorkspaceDSModel, p.ChatModel, p.TaskModel)
+		out = append(out, p.FallbackModels...)
+		for _, m := range p.SessionModels {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func usageLogSources(projects []config.ProjectConfig) []core.UsageLogSource {
 	home, err := os.UserHomeDir()
 	if err != nil {
