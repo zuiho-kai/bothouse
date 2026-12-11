@@ -91,13 +91,13 @@ func (s *source) viewerMessage(frame eventFrame) (livestream.Message, bool) {
 }
 
 type source struct {
-	clientID, token, broadcasterID, userID          string
-	socketURL, subscriptionURL, validationURL       string
-	httpClient                                      *http.Client
-	tokenURL                                        string
-	refreshToken, pendingRefreshToken, clientSecret string
-	saveRefreshToken                                func(string, string) error
-	dedup                                           core.MessageDedup
+	clientID, token, broadcasterID, userID              string
+	socketURL, subscriptionURL, validationURL, usersURL string
+	httpClient                                          *http.Client
+	tokenURL                                            string
+	refreshToken, pendingRefreshToken, clientSecret     string
+	saveRefreshToken                                    func(string, string) error
+	dedup                                               core.MessageDedup
 }
 
 var dialSocket = websocket.Dialer{HandshakeTimeout: 10 * time.Second}
@@ -310,36 +310,50 @@ func rejectedRequest(operation string, res *http.Response) error {
 	return failure
 }
 
-func (s *source) validateAccessToken(ctx context.Context, token string) (time.Duration, error) {
+type twitchIdentity struct {
+	ClientID  string   `json:"client_id"`
+	UserID    string   `json:"user_id"`
+	Login     string   `json:"login"`
+	Scopes    []string `json:"scopes"`
+	ExpiresIn *int     `json:"expires_in"`
+}
+
+func (s *source) fetchIdentity(ctx context.Context, token string) (twitchIdentity, error) {
+	var identity twitchIdentity
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.validationURL, nil)
 	if err != nil {
-		return 0, fmt.Errorf("build Twitch token validation: %w", err)
+		return identity, fmt.Errorf("build Twitch token validation: %w", err)
 	}
 	req.Header.Set("Authorization", "OAuth "+token)
 	res, err := s.httpClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("validate Twitch token: %w", err)
+		return identity, fmt.Errorf("validate Twitch token: %w", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return 0, rejectedRequest("validate Twitch token", res)
-	}
-	var identity struct {
-		ClientID  string   `json:"client_id"`
-		UserID    string   `json:"user_id"`
-		Scopes    []string `json:"scopes"`
-		ExpiresIn *int     `json:"expires_in"`
+		return identity, rejectedRequest("validate Twitch token", res)
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<10)).Decode(&identity); err != nil {
-		return 0, fmt.Errorf("decode Twitch token validation: %w", err)
+		return identity, fmt.Errorf("decode Twitch token validation: %w", err)
 	}
 	switch {
 	case identity.ClientID != s.clientID:
-		return 0, fmt.Errorf("%w: client_id must match the access token's app", errTwitchConfiguration)
-	case identity.UserID != s.userID:
-		return 0, fmt.Errorf("%w: user_id must be the Twitch user ID associated with the access token", errTwitchConfiguration)
+		return identity, fmt.Errorf("%w: client_id must match the access token's app", errTwitchConfiguration)
+	case !twitchID(identity.UserID):
+		return identity, fmt.Errorf("%w: Twitch did not return a user identity", errTwitchConfiguration)
 	case !slices.Contains(identity.Scopes, chatScope):
-		return 0, fmt.Errorf("%w: the user access token needs user:read:chat", errTwitchConfiguration)
+		return identity, fmt.Errorf("%w: the user access token needs user:read:chat", errTwitchConfiguration)
+	}
+	return identity, nil
+}
+
+func (s *source) validateAccessToken(ctx context.Context, token string) (time.Duration, error) {
+	identity, err := s.fetchIdentity(ctx, token)
+	if err != nil {
+		return 0, err
+	}
+	if identity.UserID != s.userID {
+		return 0, fmt.Errorf("%w: user_id must be the Twitch user ID associated with the access token", errTwitchConfiguration)
 	}
 	// Check hourly, or just after expiry when Twitch reports less time remaining.
 	if identity.ExpiresIn != nil && *identity.ExpiresIn < int(time.Hour/time.Second) {

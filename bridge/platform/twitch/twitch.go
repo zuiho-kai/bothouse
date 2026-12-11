@@ -20,6 +20,7 @@ const (
 
 func init() {
 	core.RegisterPlatform("twitch", New)
+	core.RegisterTwitchSetup(&setupService{client: newTwitchSource})
 }
 
 func New(opts map[string]any) (core.Platform, error) {
@@ -70,15 +71,21 @@ func newSource(opts map[string]any) (*source, error) {
 	if clientSecret == "" {
 		clientSecret = strings.TrimSpace(os.Getenv("TWITCH_CLIENT_SECRET"))
 	}
+	src := newTwitchSource(clientID, clientSecret)
+	src.broadcasterID, src.userID = broadcaster, user
+	return src, nil
+}
+
+func newTwitchSource(clientID, clientSecret string) *source {
 	return &source{
-		clientID: clientID, broadcasterID: broadcaster, userID: user,
-		clientSecret: clientSecret,
-		socketURL:    eventSubURL, subscriptionURL: subscriptionURL, validationURL: validationURL, tokenURL: tokenURL,
+		clientID: clientID, clientSecret: clientSecret,
+		socketURL: eventSubURL, subscriptionURL: subscriptionURL, validationURL: validationURL,
+		tokenURL: tokenURL, usersURL: twitchUsersURL,
 		httpClient: &http.Client{
 			Timeout:       5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-	}, nil
+	}
 }
 
 func twitchID(id string) bool {

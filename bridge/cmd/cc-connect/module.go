@@ -24,32 +24,37 @@ import (
 
 // moduleOrder is the order `module list` shows; "dsh" is not a config.toml platform but a plugin
 // installed into DSH (core/setup_dsh_platform.go).
-var moduleOrder = []string{"qq", "discord", "feishu", "dsh", "cloud_web"}
+var moduleOrder = []string{"qq", "discord", "feishu", "dsh", "cloud_web", "twitch"}
 
 var moduleLabels = map[string]string{
-	"qq": "QQ", "discord": "Discord", "feishu": "飞书 / Lark", "dsh": "DSH", "cloud_web": "自建平台",
+	"qq": "QQ", "discord": "Discord", "feishu": "飞书 / Lark", "dsh": "DSH", "cloud_web": "自建平台", "twitch": "Twitch",
 }
 
 // moduleFlags are what `module add` takes; each platform reads its own.
 type moduleFlags struct {
-	wsURL     string
-	token     string
-	allowFrom string
-	guild     string
-	channel   string
-	appID     string
-	appSecret string
-	url       string
-	name      string
-	lang      string
-	dryRun    bool
+	wsURL            string
+	token            string
+	allowFrom        string
+	guild            string
+	channel          string
+	appID            string
+	appSecret        string
+	url              string
+	name             string
+	project          string
+	clientID         string
+	clientSecretName string
+	accessTokenName  string
+	lang             string
+	dryRun           bool
 }
 
 // given: at least one platform parameter (or --dry-run) was typed, so `module add` is a request
 // to configure the platform, not to turn a disabled one back on.
 func (f moduleFlags) given() bool {
 	return f.wsURL != "" || f.token != "" || f.allowFrom != "" || f.guild != "" || f.channel != "" ||
-		f.appID != "" || f.appSecret != "" || f.url != "" || f.name != "" || f.dryRun
+		f.appID != "" || f.appSecret != "" || f.url != "" || f.name != "" || f.project != "" || f.clientID != "" ||
+		f.clientSecretName != "" || f.accessTokenName != "" || f.dryRun
 }
 
 func printModuleUsage() {
@@ -63,13 +68,16 @@ Platforms are optional modules: only the ones in config.toml start.
   disable <platform>    Stop a platform; its settings stay in config.toml (add turns it back on).
                         Takes no parameters and no --dry-run: it only marks the section disabled
 
-Platforms: qq, discord, feishu, dsh, cloud_web (自建平台).
+Platforms: qq, discord, feishu, dsh, cloud_web (自建平台), twitch.
 
 Parameters of add (non-interactive: missing ones are printed as JSON, nothing is written, exit code 1):
   qq        --ws-url <ws://…> --token <token> --allow-from <QQ numbers|*>
   discord   --token <bot token> --guild <server ID> [--channel <channel ID>] [--allow-from <user IDs>]
   feishu    --app-id <app ID> --app-secret <app secret>
   cloud_web --url <address> --token <bot token> [--name <display name>]
+  twitch    --project <existing role> [--client-id <app ID>] [--channel <Twitch login or URL>]
+            [--allow-from <viewer logins, IDs, broadcaster, or all>] [--client-secret-name <name>]
+            [--access-token-name <name>]. Names refer to values stored with bothouse secret ask.
   dsh       install or enable the DSH plugin in profile web; --lang and --dry-run are supported
   All of them: [--lang <zh|en|ja|…>] [--dry-run] (writes nothing). The result is the same JSON
   as ` + "`bothouse setup apply`" + `.
@@ -90,13 +98,17 @@ func runModule(args []string) {
 	var f moduleFlags
 	fs.StringVar(&f.wsURL, "ws-url", "", "qq: NapCat / OneBot forward WebSocket (default "+core.QQDefaultWSURL+")")
 	fs.StringVar(&f.token, "token", "", "qq, discord, cloud_web: access / bot token")
-	fs.StringVar(&f.allowFrom, "allow-from", "", "qq: QQ numbers that may give orders (* = anyone); discord: Discord user IDs")
+	fs.StringVar(&f.allowFrom, "allow-from", "", "qq: QQ numbers (* = anyone); discord: user IDs; twitch: audience")
 	fs.StringVar(&f.guild, "guild", "", "discord: server ID")
-	fs.StringVar(&f.channel, "channel", "", "discord: default chat channel ID")
+	fs.StringVar(&f.channel, "channel", "", "discord: default chat channel ID; twitch: channel login or URL")
 	fs.StringVar(&f.appID, "app-id", "", "feishu: app ID (from `bothouse feishu setup`)")
 	fs.StringVar(&f.appSecret, "app-secret", "", "feishu: app secret (from `bothouse feishu setup`)")
 	fs.StringVar(&f.url, "url", "", "cloud_web: platform address (default: the hub this wizard started)")
 	fs.StringVar(&f.name, "name", "", "cloud_web: the bot's display name on the platform")
+	fs.StringVar(&f.project, "project", "", "existing role project name")
+	fs.StringVar(&f.clientID, "client-id", "", "twitch: app Client ID (or TWITCH_CLIENT_ID)")
+	fs.StringVar(&f.clientSecretName, "client-secret-name", "", "twitch: client secret name from bothouse secret ask")
+	fs.StringVar(&f.accessTokenName, "access-token-name", "", "twitch: user access token name from bothouse secret ask")
 	fs.StringVar(&f.lang, "lang", "", "reply language of the bots (zh|en|ja|…; default: system locale)")
 	fs.BoolVar(&f.dryRun, "dry-run", false, "validate and print the plan without writing")
 	_ = fs.Parse(args[1:])
@@ -173,6 +185,10 @@ func runModule(args []string) {
 	}
 	if disable {
 		fmt.Printf("%s is not configured; nothing to disable.\n", moduleLabels[mod])
+		return
+	}
+	if mod == "twitch" {
+		fmt.Println("Twitch is not configured. Open Connected apps → Twitch → Add to sign in and select an existing role.")
 		return
 	}
 	fmt.Printf("%s is not configured yet. Add it with the setup wizard: run `bothouse web` and open\n"+
@@ -267,6 +283,14 @@ func moduleAddRequest(mod string, f moduleFlags, dataDir string) (core.WizardReq
 		}
 	}
 	switch mod {
+	case "twitch":
+		req.AppendOnly = false // Twitch setup attaches to the selected existing role.
+		need(f.project, "roles[0].reuse_project", "--project", "existing role that will receive Twitch chat")
+		req.Twitch = &core.WizardTwitch{
+			ClientID: f.clientID, ClientSecretName: f.clientSecretName, AccessTokenName: f.accessTokenName,
+			Channel: f.channel, AllowFrom: f.allowFrom,
+		}
+		req.Roles = []core.WizardRole{{ReuseProject: f.project}}
 	case "qq":
 		// ws_url has a default and the NapCat token may be unset; allow_from has none: an empty
 		// one would let anyone in a group command this computer (core/setup_qq.go).

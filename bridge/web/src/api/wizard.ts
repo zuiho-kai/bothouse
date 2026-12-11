@@ -48,7 +48,7 @@ export interface WizardRole {
   persona_preset?: string; avatar?: string;
 }
 export interface WizardRequest {
-  platform: 'discord' | 'feishu' | 'lark' | 'cloud_web' | 'qq'; language?: string;
+  platform: 'discord' | 'feishu' | 'lark' | 'cloud_web' | 'qq' | 'twitch'; language?: string;
   discord?: { guild_id: string; channel_id: string };
   feishu?: { app_id: string; app_secret: string; platform_type?: string; owner_open_id?: string; chat_id?: string };
   /** 自建平台: empty url/token = the hub this wizard started on this machine (filled in server-side) */
@@ -56,6 +56,10 @@ export interface WizardRequest {
   /** QQ: NapCat / OneBot forward WebSocket; allow_from = QQ numbers that may give orders (or *).
    * http_url = file sending, optional; share_session_in_channel is only sent when ticked, so a
    * rerun leaves an existing value as it is (#710 件 5). */
+  twitch?: {
+    client_id?: string; client_secret_name?: string; access_token_name?: string;
+    oauth_id?: string; channel?: string; allow_from?: string;
+  };
   qq?: { ws_url: string; token?: string; clear_token?: boolean; allow_from: string; http_url?: string; share_session_in_channel?: boolean };
   roles: WizardRole[]; fallback_role?: string; fallback_bot_id?: string;
   jev?: { base_url: string; api_key?: string; model: string; remove?: boolean };
@@ -80,12 +84,22 @@ export interface WizardResult {
     invite_url?: string; in_guild?: boolean; provider?: string; provider_via?: string; fallback: boolean; reused: boolean; persona_written: boolean;
     reply_language?: string; reply_language_name?: string; reply_language_from?: string }[];
   cloud_web?: CloudWebTest;
+  twitch?: TwitchSetupStatus;
   qq?: { code: string; message: string; fix?: string; user_id?: string; nickname?: string };
   fallback_role?: string; jev_test?: JevTest; jev_ok: boolean; jev_reason?: string; jev_in_use?: string; jev_hint: string; restart_required: boolean; config_backup?: string;
   // the running service started the roles this save added: projects_added are online, projects_failed says why one is not
   // projects_removed: failed roles taken back out of config.toml; restart_keys / reload_error: why the running roles still need a restart
   hot_load?: { projects_added: string[]; projects_failed?: Record<string, string>; hot_load_error?: string; projects_removed?: string[]; rollback_error?: string; restart_keys?: string[]; reload_error?: string };
 }
+
+export interface TwitchSetupStatus {
+  code: string; message: string; fix?: string; account?: string; channel?: string;
+  oauth_id?: string; authorize_url?: string;
+}
+export const beginTwitchSignIn = (clientID: string, role: string, secretName?: string) =>
+  api.post<TwitchSetupStatus>('/setup/twitch/begin', { client_id: clientID, role, client_secret_name: secretName });
+export const getTwitchSignIn = (oauthID: string) =>
+  api.post<TwitchSetupStatus>('/setup/twitch/status', { oauth_id: oauthID });
 
 /** The self-hosted platform on this machine (core/setup_cloudweb.go LocalHubStatus). */
 export interface LocalHubStatus {

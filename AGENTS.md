@@ -163,6 +163,9 @@ bothouse module add feishu --app-id <app_id> --app-secret <app_secret>
 # 自建平台：url/token 省掉时用本机向导启动的那个 hub；名字是它在平台里显示的名字
 bothouse module add cloud_web --url <地址> --token '<机器人 token>' --name <名字>
 
+# Twitch：为已有角色接入直播聊天；浏览器授权或使用由 secret ask 保存的用户 token 名称
+bothouse module add twitch --project <角色项目名> --client-id <应用ID> --channel <频道名> --access-token-name <密钥名称> --dry-run
+
 # DSH：安装或恢复 web profile 插件，JSON 输出；可先加 --dry-run 只检查
 bothouse module add dsh
 ```
