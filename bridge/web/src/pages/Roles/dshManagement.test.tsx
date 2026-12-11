@@ -1,8 +1,9 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import RoleList from './RoleList';
+import RoleSettings from './RoleSettings';
 import DSHAdd from '@/pages/Setup/DSHAdd';
 import type { DSHCliOptions, DSHManagedMember, DSHModelRoute } from '@/api/dsh';
 // @ts-expect-error The project intentionally does not depend on Node type declarations.
@@ -11,7 +12,7 @@ declare const process: { env: Record<string, string | undefined> };
 
 const mocks = vi.hoisted(() => ({ roles: vi.fn(), members: vi.fn(), routes: vi.fn(), options: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), status: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }) }));
-vi.mock('@/api/roles', () => ({ listRoles: mocks.roles, restartRole: vi.fn(), setRolePaused: vi.fn() }));
+vi.mock('@/api/roles', () => ({ listRoles: mocks.roles, getRoleQuotas: async () => ({ roles: {}, members: {} }), restartRole: vi.fn(), setRolePaused: vi.fn() }));
 vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, getDSHModelRoutes: mocks.routes, getDSHCliOptions: mocks.options, createDSHMember: mocks.create, updateDSHMember: mocks.update, deleteDSHMember: mocks.remove, getDSHSummary: vi.fn(async () => { throw new Error('x'); }), dshStatus: () => 'running', connectedSources: () => [] }));
 vi.mock('@/api/wizard', async original => ({ ...await original<object>(), getDSHStatus: mocks.status }));
 vi.mock('@/pages/Setup/DSHSetup', () => ({ default: () => <div>INSTALL WIZARD</div> }));
@@ -21,8 +22,25 @@ const role = (id: string) => ({ name: `dsh:${id}`, display_name: id, agent_type:
 const member = (id: string, source: 'ui' | 'external' = 'ui') => ({ id, name: id, source, can_edit: source === 'ui', can_delete: source === 'ui', persona: '', cli: null, model: null, cliConfig: null, apply: { timing: 'next_turn', status: 'not_configured' } });
 const options = (effort = 'high') => ({ supported: true, model: { current: 'm1', options: [{ value: 'm1', name: 'Model 1' }, { value: 'm2', name: 'Model 2' }] }, reasoningEffort: { current: effort, options: [{ value: effort, name: effort }] } });
 const flush = async () => { await act(async () => {}); };
-async function render(node: React.ReactNode) { container = document.createElement('div'); document.body.append(container); root = createRoot(container); await act(async () => root.render(<MemoryRouter>{node}</MemoryRouter>)); await flush(); }
+async function render(node: React.ReactNode) {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root.render(<MemoryRouter initialEntries={['/roles?embed=desktop']}>
+    <Routes>
+      <Route path="/roles" element={node} />
+      <Route path="/roles/:source/:name" element={<RoleSettings />} />
+    </Routes>
+  </MemoryRouter>));
+  await flush();
+}
 async function clickText(text: string, within: ParentNode = document) { const el = [...within.querySelectorAll('button')].find(e => e.textContent === text); expect(el, text).toBeTruthy(); await act(async () => el!.click()); }
+async function openSettings(card = container.querySelector('article')!) {
+  const link = card.querySelector<HTMLAnchorElement>('a[href^="/roles/dsh/"]')!;
+  expect(link.getAttribute('href')).toMatch(/\?embed=desktop$/);
+  await act(async () => link.click());
+  await clickText('projects.tabs.settings');
+}
 async function change(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) { await act(async () => { const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value); el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })); }); }
 function select(label: string) { return [...document.querySelectorAll('label')].find(x => x.textContent?.startsWith(label))!.querySelector('select')!; }
 beforeEach(() => {
@@ -52,12 +70,13 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
   mocks.options.mockResolvedValue(fixture.cliOptions);
   await render(<RoleList />);
   const card = [...container.querySelectorAll('article')].find(c => c.textContent?.includes(editable!.id));
-  expect(card).toBeTruthy(); await clickText('dshManage.edit', card!);
+  expect(card).toBeTruthy(); await openSettings(card!); await clickText('dshManage.edit');
   expect(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!.value).toBe(editable!.name);
   await change(select('dshManage.type'), '');
   await change(select('dshManage.provider'), route!.provider); await change(select('dshManage.model'), route!.models[0].id);
   await clickText('common.save');
   expect(mocks.update).toHaveBeenCalledWith(editable!.id, expect.objectContaining({ model: { provider: route!.provider, model: route!.models[0].id } }));
+  await act(async () => document.querySelector<HTMLAnchorElement>('a[aria-label="common.back"]')!.click());
   await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="roles-add"]')!.click());
   await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="roles-add-dsh"]')!.click());
   await change(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!, 'contract-codex');
@@ -92,12 +111,17 @@ describe('DSH member management', () => {
   it('limits edit and delete to roster members, patches the stable id and deletes only after confirmation', async () => {
     await render(<RoleList />);
     const cards = [...container.querySelectorAll('article')];
-    expect(cards[0].textContent).toContain('dshManage.edit'); expect(cards[1].textContent).not.toContain('dshManage.edit');
-    await clickText('dshManage.edit', cards[0]);
+    expect(cards[0].textContent).not.toContain('dshManage.edit');
+    await openSettings(cards[1]);
+    expect(container.textContent).toContain('dshManage.readOnly');
+    expect(container.textContent).not.toContain('dshManage.edit');
+    await act(async () => document.querySelector<HTMLAnchorElement>('a[aria-label="common.back"]')!.click());
+    await openSettings();
+    await clickText('dshManage.edit');
     await change(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!, 'renamed');
     await clickText('common.save');
     expect(mocks.update).toHaveBeenCalledWith('managed', expect.objectContaining({ name: 'renamed', cli: null, model: null }));
-    await clickText('dshManage.delete', cards[0]); expect(mocks.remove).not.toHaveBeenCalled();
+    await clickText('dshManage.delete'); expect(mocks.remove).not.toHaveBeenCalled();
     await clickText('dshManage.delete', document.querySelector('[role=dialog]')!); expect(mocks.remove).toHaveBeenCalledWith('managed');
   });
   it('adds through the installed path with a selected native route without invoking setup', async () => {
@@ -107,6 +131,28 @@ describe('DSH member management', () => {
     await change(select('dshManage.provider'), 'relay'); await change(select('dshManage.model'), 'native');
     await clickText('common.save');
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'new', cli: null, model: { provider: 'relay', model: 'native' } }));
+  });
+  it('edits the chat persona from the role details and links to chat for read-only members', async () => {
+    const managed = { ...member('managed'), persona: 'Chat persona' };
+    mocks.members.mockResolvedValue({ members: [managed, member('external', 'external')] });
+    mocks.update.mockResolvedValue({ member: { ...managed, persona: 'Updated persona' } });
+    await render(<RoleList />);
+    await openSettings();
+    await clickText('projects.tabs.persona');
+    const editor = container.querySelector<HTMLTextAreaElement>('[data-testid="persona-editor"]')!;
+    expect(editor.value).toBe('Chat persona');
+    await change(editor, 'Updated persona');
+    await clickText('common.save');
+    expect(mocks.update).toHaveBeenCalledWith('managed', { persona: 'Updated persona' });
+    await clickText('projects.tabs.settings');
+    await clickText('dshManage.edit');
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="dshManage.persona"]')?.value).toBe('Updated persona');
+    await clickText('common.cancel', document.querySelector('[role="dialog"]')!);
+    await act(async () => container.querySelector<HTMLAnchorElement>('a[aria-label="common.back"]')!.click());
+    await openSettings(container.querySelectorAll('article')[1]);
+    await clickText('projects.tabs.persona');
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelector('a[href="/desktop?page=channels"]')).not.toBeNull();
   });
   it('probes Codex after model changes and persists model and effort separately from native routes', async () => {
     mocks.options.mockImplementation(async (input: { model?: string }) => options(input.model === 'm2' ? 'low' : 'high'));
@@ -136,16 +182,21 @@ describe('DSH member management', () => {
     expect(select('dshManage.model').disabled).toBe(true);
     expect(select('dshManage.model').options).toHaveLength(1);
   });
-  it('keeps the draft through background refresh and ignores an older role response', async () => {
-    await render(<RoleList />); await clickText('dshManage.edit');
+  it('keeps the settings draft through background refresh', async () => {
+    await render(<RoleList />); await openSettings(); await clickText('dshManage.edit');
     const input = document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!;
     await change(input, 'draft');
+    await act(async () => window.dispatchEvent(new Event('cc:refresh')));
+    expect(input.value).toBe('draft');
+  });
+  it('ignores an older role list response', async () => {
+    await render(<RoleList />);
     let resolve!: (x: unknown) => void;
     mocks.roles.mockImplementationOnce(() => new Promise(r => { resolve = r; })).mockResolvedValueOnce({ roles: [role('latest')], dsh: { status: 'running' } });
     await act(async () => window.dispatchEvent(new Event('cc:refresh')));
     await act(async () => window.dispatchEvent(new Event('cc:refresh')));
     await act(async () => resolve({ roles: [role('stale')], dsh: { status: 'running' } }));
-    expect(container.textContent).toContain('latest'); expect(container.textContent).not.toContain('stale'); expect(input.value).toBe('draft');
+    expect(container.textContent).toContain('latest'); expect(container.textContent).not.toContain('stale');
   });
   it('pauses periodic refresh while hidden and refreshes when visible', async () => {
     vi.useFakeTimers(); await render(<RoleList />); const n = mocks.roles.mock.calls.length;

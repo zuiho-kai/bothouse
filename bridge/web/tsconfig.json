@@ -19,6 +19,7 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"],
+      "@dsh-shared/*": ["../../dsh/packages/client-ui-discord/src/shared/*"],
       "react": ["node_modules/@types/react"],
       "react/*": ["node_modules/@types/react/*"]
     }

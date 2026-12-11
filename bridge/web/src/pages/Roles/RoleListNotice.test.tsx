@@ -19,6 +19,7 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/api/roles', () => ({
   listRoles: mocks.roles,
+  getRoleQuotas: async () => ({ roles: {}, members: {} }),
   restartRole: vi.fn(),
   setRolePaused: vi.fn(),
 }));

@@ -31,6 +31,13 @@ func (m *ManagementServer) handleDSHAPI(w http.ResponseWriter, r *http.Request) 
 		return
 	case path == "members" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		target = "/collab/api/panel/members"
+	case strings.HasPrefix(path, "members/") && strings.HasSuffix(path, "/quota") && r.Method == http.MethodGet:
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "members/"), "/quota")
+		if id == "" || strings.Contains(id, "/") {
+			mgmtError(w, http.StatusBadRequest, "invalid member id")
+			return
+		}
+		target = "/collab/api/members/" + url.PathEscape(id) + "/quota"
 	case strings.HasPrefix(path, "members/") && (r.Method == http.MethodPatch || r.Method == http.MethodDelete):
 		id := strings.TrimPrefix(path, "members/")
 		if id == "" || strings.Contains(id, "/") {

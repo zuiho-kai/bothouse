@@ -3,16 +3,20 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RoleList from './RoleList';
-import { listRoles, type RoleInfo } from '@/api/roles';
+import { getRoleQuotas, listRoles, type RoleInfo } from '@/api/roles';
 
 vi.mock('@/api/roles', () => ({
   listRoles: vi.fn(),
+  getRoleQuotas: vi.fn(),
   restartRole: vi.fn(),
   setRolePaused: vi.fn(),
 }));
+vi.mock('@/api/dsh', () => ({
+  listDSHMembers: vi.fn(async () => ({ members: [] })),
+}));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (_key: string, def?: string | { defaultValue?: string; count?: number }) => typeof def === 'string' ? def : def?.defaultValue ? def.defaultValue.replace('{{count}}', String(def.count ?? '')) : _key, i18n: { language: 'zh' } }),
+  useTranslation: () => ({ t: (key: string, fallback?: string | { defaultValue?: string; count?: number }, values?: { remaining?: number }) => (typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key).replace('{{count}}', String(typeof fallback === 'object' ? fallback.count ?? '' : '')).replace('{{remaining}}', String(values?.remaining ?? '')), i18n: { language: 'zh' } }),
 }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -153,7 +157,7 @@ describe('RoleList quota display', () => {
     expect(quotaSection?.textContent).toContain('剩 0%');
   });
 
-  it('hides quota row completely when quota is absent or windows array is empty', async () => {
+  it('explains when either no quota or an empty quota is returned', async () => {
     const roles: RoleInfo[] = [
       {
         name: 'role-no-quota',
@@ -182,7 +186,30 @@ describe('RoleList quota display', () => {
     vi.mocked(listRoles).mockResolvedValue({ roles });
 
     const container = await renderRoleList();
-    expect(container.querySelector('[data-testid="role-quota-role-no-quota"]')).toBeNull();
-    expect(container.querySelector('[data-testid="role-quota-role-empty-quota"]')).toBeNull();
+    expect(container.querySelector('[data-testid="role-quota-role-no-quota"]')?.textContent).toContain('当前接入没有可用的额度数据');
+    expect(container.querySelector('[data-testid="role-quota-role-empty-quota"]')?.textContent).toContain('当前接入没有可用的额度数据');
+  });
+
+  it('makes one quota request per refresh and uses its results across the cards', async () => {
+    const base: RoleInfo = {
+      name: 'relay', agent_type: 'dsh', model: 'm', online: true, busy: false,
+      current_task: '', paused: false, platforms: [], sessions_count: 0,
+    };
+    vi.mocked(listRoles).mockResolvedValue({ roles: [
+      { ...base, quota: { kind: 'api' } },
+      { ...base, name: 'dsh:helper', source: 'dsh' },
+      { ...base, name: 'dsh:offline', source: 'dsh' },
+    ] });
+    vi.mocked(getRoleQuotas).mockResolvedValue({
+      roles: { relay: { quota: { kind: 'api', balance: { currency: 'USD', amount: 0 } } } },
+      members: { helper: { quota: { kind: 'api' } }, offline: { quota: null, failed: true } },
+    });
+    const container = await renderRoleList();
+    expect(getRoleQuotas).toHaveBeenCalledExactlyOnceWith(['relay'], ['helper', 'offline']);
+    expect(container.querySelector('[data-testid="role-quota-relay"]')?.textContent).toContain('USD 0.00');
+    expect(container.querySelector('[data-testid="role-quota-dsh:helper"]')?.textContent).toContain('服务商没有返回账户余额');
+    expect(container.querySelector('[data-testid="role-quota-dsh:offline"]')?.textContent).toContain('暂时无法读取额度');
+    await act(async () => window.dispatchEvent(new Event('cc:refresh')));
+    expect(getRoleQuotas).toHaveBeenCalledTimes(2);
   });
 });

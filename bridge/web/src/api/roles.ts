@@ -22,6 +22,23 @@ export interface RoleQuota {
   windows?: RoleQuotaWindow[];
 }
 
+export interface RoleQuotaResult {
+  quota: RoleQuota | null;
+  failed?: boolean;
+}
+
+export interface RoleQuotas {
+  roles: Record<string, RoleQuotaResult>;
+  members: Record<string, RoleQuotaResult>;
+}
+
+export function getRoleQuotas(roles: string[], members: string[]): Promise<RoleQuotas> {
+  const query = new URLSearchParams();
+  roles.forEach(name => query.append('role', name));
+  members.forEach(id => query.append('member', id));
+  return api.get(`/roles/quotas?${query}`);
+}
+
 export interface RoleInfo {
   name: string;
   /** the name people see: team_name (e.g. 橘), else the project name */

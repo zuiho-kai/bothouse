@@ -5,6 +5,7 @@ import Layout from '@/components/Layout/Layout';
 import Login from '@/pages/Login';
 import Usage from '@/pages/Usage';
 import ProjectDetail from '@/pages/Projects/ProjectDetail';
+import RoleSettings from '@/pages/Roles/RoleSettings';
 import SessionList from '@/pages/Sessions/SessionList';
 import SessionChat from '@/pages/Sessions/SessionChat';
 import { ChatListRedirect, ChatRoleRedirect } from '@/pages/Sessions/chatRedirects';
@@ -84,6 +85,7 @@ export default function App() {
         <Route path="task-tracker" element={<KeepQueryRedirect to="/tasks" />} />
         <Route path="setup" element={<SetupRoute />} />
         <Route path="roles" element={<RoleList />} />
+        <Route path="roles/:source/:name" element={<RoleSettings />} />
         <Route path="devices" element={<DevicesRedirect />} />
         <Route path="wiki-galaxy" element={<WikiGalaxyPage />} />
         <Route path="apps" element={<AppList />} />
