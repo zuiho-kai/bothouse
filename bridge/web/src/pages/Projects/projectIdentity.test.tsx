@@ -11,7 +11,7 @@ const project = {
   active_session_keys: [], platform_configs: [],
   settings: { admin_from: '', language: 'zh', disabled_commands: [] },
 };
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: string | { defaultValue?: string }) => typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
 vi.mock('@/api/projects', () => ({
   getProject: async () => project,
   updateProject: (name: string, body: unknown) => updateProject(name, body),
@@ -21,6 +21,7 @@ vi.mock('@/api/projects', () => ({
 }));
 vi.mock('@/api/providers', () => ({
   listProviders: async () => ({ providers: [], active_provider: '' }),
+  listModels: async () => ({ models: ['gpt'], current: 'gpt' }),
   addProvider: vi.fn(), removeProvider: vi.fn(), activateProvider: vi.fn(),
   listGlobalProviders: async () => ({ providers: [] }), saveProviderRefs: vi.fn(),
 }));
@@ -29,6 +30,7 @@ vi.mock('@/api/heartbeat', () => ({
   triggerHeartbeat: vi.fn(), setHeartbeatInterval: vi.fn(),
 }));
 vi.mock('@/api/status', () => ({ restartSystem: vi.fn() }));
+vi.mock('@/api/roles', () => ({ listRoles: async () => ({ roles: [] }) }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: ReturnType<typeof createRoot> | undefined;
@@ -64,6 +66,15 @@ const setSelect = async (el: HTMLSelectElement, value: string) => {
     el.dispatchEvent(new Event('change', { bubbles: true }));
   });
 };
+const saveSettings = async () => {
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="save-project-settings"]')!.click());
+};
+const confirmEngine = async () => {
+  const dialog = document.querySelector('[aria-label="Change member engine?"]');
+  const action = [...(dialog?.querySelectorAll('button') ?? [])].find(button => button.textContent === 'projects.confirmEngineAction');
+  expect(action).toBeDefined();
+  await act(async () => action!.click());
+};
 
 describe('project detail settings naming', () => {
   it('keeps unsaved settings and shows the server error when saving fails', async () => {
@@ -71,11 +82,11 @@ describe('project detail settings naming', () => {
     await render();
     await clickText('projects.tabs.settings');
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reply footer"]')!.click());
-    await clickText('common.save');
+    await saveSettings();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('config is read-only');
     expect(container.querySelector('[role="status"]')).toBeNull();
     expect(container.querySelector('[aria-label="Reply footer"]')?.getAttribute('aria-checked')).toBe('false');
-    await clickText('common.save');
+    await saveSettings();
     expect(updateProject).toHaveBeenLastCalledWith('coder', expect.objectContaining({ reply_footer: false }));
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved');
@@ -90,7 +101,9 @@ describe('project detail settings naming', () => {
     await setSelect(agent, 'claudecode');
     expect([...container.querySelectorAll('input')].some((i) => i.value === 'Claude Code')).toBe(true);
     expect(container.querySelector('h2')?.textContent).toBe('Claude Code');
-    await clickText('common.save');
+    await saveSettings();
+    expect(updateProject).not.toHaveBeenCalled();
+    await confirmEngine();
     expect(updateProject).toHaveBeenCalledWith('coder', expect.objectContaining({ agent_type: 'claudecode' }));
     const body = updateProject.mock.calls[0]![1] as Record<string, unknown>;
     expect(body.display_name).toBeUndefined();
@@ -106,7 +119,9 @@ describe('project detail settings naming', () => {
     await setSelect(agent, 'claudecode');
     expect(name.value).toBe('小码');
     expect(container.querySelector('h2')?.textContent).toBe('小码·Claude Code');
-    await clickText('common.save');
+    await saveSettings();
+    expect(updateProject).not.toHaveBeenCalled();
+    await confirmEngine();
     expect(updateProject).toHaveBeenCalledWith('coder', expect.objectContaining({ display_name: '小码', name_customized: true, agent_type: 'claudecode' }));
   });
 });

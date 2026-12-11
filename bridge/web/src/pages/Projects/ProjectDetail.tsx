@@ -826,7 +826,7 @@ export default function ProjectDetail() {
         <div className="max-w-lg">
           {settingsError && <p role="alert" className="text-sm text-red-600 dark:text-red-400 mb-3">{settingsError}</p>}
           {settingsSaved && <p role="status" className="text-sm text-green-600 dark:text-green-400 mb-3">{t('common.saved', 'Saved')}</p>}
-          <Button loading={saving} onClick={() => { void handleSaveSettings(); }}>{t('common.save')}</Button>
+          <Button data-testid="save-project-settings" loading={saving} onClick={() => { void handleSaveSettings(); }}>{t('common.save')}</Button>
         </div>
         <Card>
           <h3 className="text-sm font-semibold text-red-600 dark:text-red-400 mb-3">{t('projects.dangerZone', 'Danger Zone')}</h3>
