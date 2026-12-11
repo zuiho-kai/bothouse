@@ -16,7 +16,7 @@ vi.mock('@/api/projects', () => ({
   listAgentTypes: async () => ({ agents: ['codex'], platforms: ['discord'] }),
   shownName: (project: { name: string }) => project.name,
 }));
-vi.mock('@/api/providers', () => ({ listProviders: async () => ({ providers: [] }), listGlobalProviders: async () => ({ providers: [] }) }));
+vi.mock('@/api/providers', () => ({ listProviders: async () => ({ providers: [] }), listGlobalProviders: async () => ({ providers: [] }), listModels: async () => ({ models: [], current: '' }), setModel: vi.fn() }));
 vi.mock('@/api/heartbeat', () => ({ getHeartbeat: async () => null }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

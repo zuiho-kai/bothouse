@@ -16,6 +16,8 @@ import { DSHLocalPlatformForm } from '@/components/dsh/DSHLocalPlatformForm';
 import { Card, Badge, Button, Input, Modal } from '@/components/ui';
 import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type ProjectDetail as ProjectDetailType } from '@/api/projects';
 import { listProviders, addProvider, removeProvider, activateProvider, type Provider, listGlobalProviders, type GlobalProvider, saveProviderRefs } from '@/api/providers';
+import { useProjectModels } from '@/lib/useProjectModels';
+import { ProjectModelControl } from '@/components/ProjectModelControl';
 import { getHeartbeat, setHeartbeat, triggerHeartbeat, type HeartbeatStatus } from '@/api/heartbeat';
 import { HeartbeatControl } from '../../../../../dsh/packages/client-ui-discord/src/shared/HeartbeatControl.tsx';
 import { en as channelsEn, zh as channelsZh, type ChannelsKey } from '../../../../../dsh/packages/client-ui-discord/src/client/locales.ts';
@@ -128,6 +130,9 @@ export default function ProjectDetail() {
   const [saving, setSaving] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   const [settingsSaved, setSettingsSaved] = useState(false);
+
+  // Runtime model exposed by the agent itself, separate from provider configuration.
+  const projectModels = useProjectModels(name);
 
   // Agent type
   const [agentTypes, setAgentTypes] = useState<string[]>([]);
@@ -252,6 +257,12 @@ export default function ProjectDetail() {
     return () => window.removeEventListener('cc:refresh', handler);
   }, [fetchAll]);
 
+  const modelSummary = projectModels.info.status === 'loading'
+    ? t('common.loading', 'Loading...')
+    : projectModels.info.status === 'error'
+      ? t('projects.modelUnavailable', '这个引擎没有向面板提供模型列表，继续用它自己的默认模型。')
+      : projectModels.info.current || t('projects.modelDefault', '引擎默认模型');
+
   const handleSaveSettings = async () => {
     if (!name) return;
     setSaving(true);
@@ -367,6 +378,14 @@ export default function ProjectDetail() {
                 </Badge>
               ))}
             </div>
+          </Card>
+          <Card>
+            <div className="flex items-center justify-between gap-3 mb-2">
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.model', '模型')}</h3>
+              <Button size="sm" variant="secondary" onClick={() => setTab('settings')}>{t('projects.changeModel', '换模型')}</Button>
+            </div>
+            <p className="text-sm text-gray-700 dark:text-gray-300 break-all" data-testid="project-current-model">{modelSummary}</p>
+            {activeProvider && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('providers.title', '服务商')}: {activeProvider}</p>}
           </Card>
           <Card>
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">{t('sessions.title')}</h3>
@@ -591,6 +610,17 @@ export default function ProjectDetail() {
             its own panel; sharing one block with the OneBot bridge would offer keys the
             other adapter ignores (#710 件 5). */}
         {project.platform_configs?.some(p => p.type === 'qqbot') && <QQBotSettingsPanel project={project.name} />}
+        {/* Runtime model: the common case. Engine replacement stays below in settings. */}
+        <Card>
+          <div className="mb-4">
+            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.model', '模型')}</h3>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('projects.modelHint', '只换这个成员之后新会话使用的模型，不换引擎或服务商。')}</p>
+          </div>
+          <div className="max-w-lg">
+            <ProjectModelControl controller={projectModels} />
+          </div>
+        </Card>
+
         {/* Agent settings */}
         <Card>
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">{t('projects.agentSettings', 'Agent')}</h3>
