@@ -6,7 +6,7 @@
 任务文件要有两节标题：用户原话、验收标准（几级标题都行）。别的不查：交回的成品在不在盘上、PR 检查绿没绿由桥在交回时核
 （core/team_report_precheck.go），其余交给主角色验收那一次（core/team_thin.go）。
 """
-import json, os, re, sys, time, unicodedata
+import json, os, re, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -234,6 +234,19 @@ def clash(chat, task, text):
     return hits
 
 
+def asked_by_bot():
+    """这一轮是别的 bot 叫起来的（主角色让队友替它派活）：记下是谁，放行后桥叫它定下一步（core/team_pass_wake.go）。
+    别的情况返回 None：下一步归派活的人。"""
+    try:
+        r = _bridge.run("identity", "show", timeout=30)
+        c = (json.loads(r.stdout).get("claims") or {}) if r.returncode == 0 else {}
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+    if not isinstance(c, dict) or c.get("kind") != "bot":
+        return None
+    return {"id": str(c.get("user_id") or ""), "name": str(c.get("user_name") or ""), "kind": "bot"}
+
+
 def give(argv):
     path, argv = opt(argv, "--notes")
     model, argv = opt(argv, "--model")
@@ -265,7 +278,7 @@ def give(argv):
     gid = int(goal) if goal else 0
     if gid and not any(g["id"] == gid for g in board.open_goals()):
         die(f"板上没有没收口的长程目标 #{gid}")
-    nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task))
+    nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task), assigner=asked_by_bot())
     it = {"id": nid, "what": task, "where": path}
     try:
         to = take(it, chat, model)
@@ -366,7 +379,10 @@ def ok(argv):
         s = _bridge.run("send", "-p", _team.project(), "-s", chat, "--board-id", str(nid), *tag, *put, "--message", msg, timeout=300)
         if s.returncode != 0:
             die(f"#{nid} 文字已放行，成品没发出去（原样再跑一遍补发）：{_bridge.why(s)}")
-    print(f"th: #{nid} 已放行，交回{'和成品' if files else ''}贴给用户了。")
+    it = board.item_by_id(nid) or {}
+    mine = it.get("returned_at") and it.get("dispatcher") == _team.project() and (it.get("assigner") or {}).get("kind") != "bot"
+    print(f"th: #{nid} 已放行，交回{'和成品' if files else ''}贴给用户了。"
+          + ("这件是你派的，接着定下一步：还有没做到的现在派下一件，没有就跟用户说一句结论。" if mine else ""))
 
 
 def working(it):

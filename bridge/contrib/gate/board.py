@@ -83,7 +83,7 @@
 暂停条目自动收起（已经没用的暂停条目不再要人手动清）：暂停条目满足任一条就移进 board-done.jsonl（带 auto_pruned=原因，不删数据，board resume 能找回）：
   ① 「分支/PR/路径」（where）里的 PR 全部已合或已关，且合/关超过 2 小时（要设 BOARD_PR_REPO；gh 查不到就不按这条收）；
   ② 状态或暂停原因写了「并入 #N」/「并入主线 #N」，且 #N 还在板上；
-  ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的不按③收。
+  ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的、没收口的长程目标（goal）不按③收。
   提问暂停（th ask，原因以「等待用户答复」开头）一律不收。等用户的条目团队板暂停行标「等你 N 小时」（core/team_task_board.go）。
   触发：每个 board 命令顺带跑（不查 gh）、board refresh / board prune（查 gh）、暂停时挂两个定时（2 小时、闲置门槛）跑 refresh。
   开关和门槛是整块板子的设定（多个角色共用一块板）：只存在 <BOARD_DIR>/board-prune.json，只有 board prune --off / --on /
@@ -739,6 +739,11 @@ def goal_step(gid, sid):
         if sid not in (g.get("goal_steps") or []):
             g.setdefault("goal_steps", []).append(sid)
         g["depends_on"] = _check_depends(gid, [sid], cur + _read_locked("board-done.jsonl"))
+        # 派出新一步就是在推进，不再算暂停：暂停留着，这一步收口后桥不叫人派下一步（goalWakeSuperseded），
+        # 条目也会被当成闲置（12-10 #2496 标着暂停推进了一天，12-11 被自动收走，#2809）
+        for k in ("paused", "pause_why", "halted", "ask", "unpruned"):
+            g.pop(k, None)
+        g["at"] = _now()
         _write(cur)
         event(gid, "depends", g, f"目标下一步 #{sid}")
     return True
@@ -2598,6 +2603,8 @@ def prune_why(i, its, now, prs, idle_after=None):
         return None  # 只等事件（#2052）：没排到点，等的那件交回/收口或合并请求有动静才叫醒；空闲也别自动收起
     if (i.get("wait_until") or 0) > now:
         return None  # 等外部、约好的时间还没到：不是闲着（#1993：等到 11-27 的被 24 小时截短重派）
+    if i.get("goal"):
+        return None  # 长程目标只由 board done 收口：闲多久都不按③收（#2809：#2496 被收走后每一步收口都没人接）
     if _waiting_user(i) or "主线" in (i.get("what") or ""):
         return None  # 等用户：只免③（PR 已合/已并入时等的事已过，照①②收）；主线条目闲着也不收
     idle_after = prune_idle_after() if idle_after is None else idle_after

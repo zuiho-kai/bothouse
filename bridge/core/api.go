@@ -570,7 +570,7 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 			engine.crossChannelWake(req.FromSession, req.SessionKey, req.Message)
 		}
 		if req.MentionAssigner > 0 && !req.DM && req.TaskText == nil {
-			wakeAssignerOnPass(engine, teamChatKey(req.SessionKey), req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", rawMessage, false, false)
+			wakeAssignerOnPass(engine, engine.name, teamChatKey(req.SessionKey), req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", rawMessage, false, false)
 		}
 	}
 
