@@ -175,6 +175,8 @@ DEFAULTS = {
     "api_concurrency": 6,  # source: measured 2026-11-20, six concurrent calls all succeeded
     # 来源：沿用 2026-11-30 频道定案的近 24 小时保护窗口口径。
     "archive_retention_hours": 24,
+    # 2026-12-11 #2764（12-10 反思 a 类 #1）：默认不允许从 DeepSeek/Codex 自动升档到更高价模型，须频道确认后再放行
+    "allow_cost_upgrade": False,
 }
 
 
@@ -348,6 +350,99 @@ MODELS = {"claude": os.environ.get("WIKI_CLAUDE_MODEL", "sonnet"), "gemini": "ge
 CLAUDE_MODELS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"}
 CODEX_CHAIN = os.environ.get("WIKI_CODEX_CHAIN", ",".join(CFG["codex_models"])).split(",")  # models in turn
 AFTER_CODEX = os.environ.get("WIKI_AFTER_CODEX", ",".join(CFG["after_codex"])).split(",")  # fresh engines once the chain fails
+# 2026-12-11 #2764（12-10 反思 a 类 #1）：模型单价估算表（USD / 1M tokens: input, cache_read, output）与价格档位
+# 档位：0=DeepSeek/免费(dsh/deepseek/devin)，1=Codex 基础(gpt-6-luna)，2=高价模型(gpt-6.1-sol/Claude/AGY/Gemini)
+MODEL_PRICING = (
+    ("deepseek", (0.28, 0.028, 0.42), 0),
+    ("dsh", (0.28, 0.028, 0.42), 0),
+    ("devin", (0.0, 0.0, 0.0), 0),
+    ("swe-2", (0.0, 0.0, 0.0), 0),
+    ("gpt-6-luna", (1.25, 0.125, 10.0), 1),
+    ("gpt-6.1-sol", (5.0, 0.5, 15.0), 2),
+    ("gpt-6-astra", (5.0, 0.5, 15.0), 2),
+    ("claude-haiku", (1.0, 0.1, 5.0), 2),
+    ("haiku", (1.0, 0.1, 5.0), 2),
+    ("claude-sonnet", (3.0, 0.3, 15.0), 2),
+    ("sonnet", (3.0, 0.3, 15.0), 2),
+    ("claude-opus", (15.0, 1.5, 75.0), 2),
+    ("opus", (15.0, 1.5, 75.0), 2),
+    ("gemini-4-hydrogen", (0.5, 0.05, 3.0), 2),
+    ("gemini-4-neon", (2.5, 0.25, 15.0), 2),
+    ("gemini-3", (2.5, 0.25, 15.0), 2),
+    ("agy", (0.5, 0.05, 3.0), 2),
+)
+
+
+def model_for_engine(engine):
+    """Resolve an engine spec (e.g. 'openai', 'dsh', 'codex:gpt-6.1-sol', 'haiku') to its concrete model name."""
+    spec = (engine or ENGINE or "").strip()
+    prov, _, sub = spec.partition(":")
+    base = prov[4:] if prov.startswith("api-") else prov
+    if base == "openai":
+        return CFG.get("api_model") or "openai"
+    if base == "dsh":
+        return "dsh"
+    if base == "codex":
+        if sub and sub not in ("low", "medium", "high", "max", "xhigh"):
+            return sub
+        return (CODEX_CHAIN[0] if CODEX_CHAIN and CODEX_CHAIN[0] else MODELS["codex"])
+    if base in CLAUDE_MODELS:
+        return CLAUDE_MODELS[base]
+    if base in MODELS:
+        return CLAUDE_MODELS.get(MODELS[base], MODELS[base])
+    return spec or "unknown"
+
+
+def model_rate_and_tier(model):
+    """Return ((in_per_1m, cache_per_1m, out_per_1m), tier_or_None) for a model name."""
+    low = (model or "").lower()
+    if low.startswith("openai:"):
+        low = low[len("openai:"):]
+    if low.startswith("api:"):
+        low = low[len("api:"):]
+    for pat, rate, tier in MODEL_PRICING:
+        if pat in low:
+            return rate, tier
+    return (0.0, 0.0, 0.0), None
+
+
+def estimate_usd(model, inp=0, cache_read=0, out=0, thinking=0):
+    """List-price USD estimate from token counts and MODEL_PRICING."""
+    (r_in, r_cache, r_out), _ = model_rate_and_tier(model)
+    return (max(0, inp) * r_in + max(0, cache_read) * r_cache + max(0, out + thinking) * r_out) / 1_000_000.0
+
+
+def format_model_rate(engine):
+    m = model_for_engine(engine)
+    (r_in, _, r_out), _ = model_rate_and_tier(m)
+    return f"model={m} rate=${r_in:.2f}/${r_out:.2f}/1M"
+
+
+def cost_upgrade_blocked(base_engine, target_engine):
+    """Block silent upgrade from DeepSeek/Codex (tier <= 1) to a higher-cost tier unless explicitly allowed."""
+    if os.environ.get("WIKI_ALLOW_COST_UPGRADE") == "1" or CFG.get("allow_cost_upgrade"):
+        return ""
+    base_m = model_for_engine(base_engine)
+    target_m = model_for_engine(target_engine)
+    base_r, base_t = model_rate_and_tier(base_m)
+    target_r, target_t = model_rate_and_tier(target_m)
+    if base_t is None or target_t is None:
+        return ""
+    if base_t <= 1 and target_t > base_t:
+        return (f"本批将改用 {target_m}（估算单价 ${target_r[0]:.2f}/${target_r[2]:.2f}/1M，"
+                f"高于原模型 {base_m} ${base_r[0]:.2f}/${base_r[2]:.2f}/1M），已停下等频道确认")
+    return ""
+
+
+def _notify_cost_gate(label, target_engine, reason):
+    target_m = model_for_engine(target_engine)
+    log(f"{label}: cost gate blocked → {reason}")
+    try:
+        db = state()
+        alert(db, [f"cost-gate:{target_m}"],
+              f"【wiki 成本闸门】{label}：{reason}。如确认允许升档，请回复确认后再设 WIKI_ALLOW_COST_UPGRADE=1 或改 config.json。")
+    except Exception as e:
+        log(f"{label}: cost gate alert failed: {type(e).__name__}: {e}")
 RESUME_PROMPT = "上一轮调用已结束但任务未完成。核对会话记录和文件，保留完成的修改，只继续未完成的部分（含 log.md 与 lint），不要重复已完成的操作；最后按原任务交付格式输出。"
 EFFORT = os.environ.get("WIKI_INGEST_EFFORT", "high")  # codex only; luna runs at high or medium, not max
 TIER = os.environ.get("WIKI_CODEX_TIER", "")  # codex only: "fast" = Fast mode (service_tier)
@@ -2093,9 +2188,11 @@ def gemini(instruction, stdin="", label="?", context=None):
         with open(USAGE, "a") as f:
             for model, m in models.items():
                 t = m.get("tokens", {})
+                inp_t, cache_t = t.get("prompt", 0) - t.get("cached", 0), t.get("cached", 0)
+                out_t, th_t = t.get("candidates", 0), t.get("thoughts", 0)
+                usd = round(estimate_usd(model, inp_t, cache_t, out_t, th_t), 4)
                 f.write("\t".join(map(str, [time.strftime("%F %T"), label, model, m.get("api", {}).get("totalRequests", 0),
-                        t.get("prompt", 0) - t.get("cached", 0), t.get("cached", 0), 0, t.get("candidates", 0),
-                        t.get("thoughts", 0), 0])) + "\n")
+                        inp_t, cache_t, 0, out_t, th_t, usd])) + "\n")
         log(f"{label} tokens: " + "; ".join(f"{k} {v.get('tokens')}" for k, v in models.items()))
         out = res.get("response") or json.dumps(res.get("error"))
         return r.returncode == 0 and not res.get("error"), out.strip(), 0
@@ -2125,10 +2222,12 @@ def agy(instruction, stdin="", label="?", context=None):
     except ValueError:
         return False, (r.stdout + r.stderr)[-500:], 0
     u = res.get("usage") or {}
+    inp_t, cache_t = u.get("input_tokens", 0) - u.get("cache_read_tokens", 0), u.get("cache_read_tokens", 0)
+    out_t, th_t = u.get("output_tokens", 0), u.get("thinking_tokens", 0)
+    usd = round(estimate_usd(MODELS["agy"], inp_t, cache_t, out_t, th_t), 4)
     with open(USAGE, "a") as f:
         f.write("\t".join(map(str, [time.strftime("%F %T"), label, f"agy/{MODELS['agy']}", res.get("num_turns", 0),
-                u.get("input_tokens", 0) - u.get("cache_read_tokens", 0), u.get("cache_read_tokens", 0), 0,
-                u.get("output_tokens", 0), u.get("thinking_tokens", 0), 0])) + "\n")
+                inp_t, cache_t, 0, out_t, th_t, usd])) + "\n")
     log(f"{label} tokens: {u}")
     out = (res.get("response") or "").strip()
     ok = r.returncode == 0 and res.get("status") == "SUCCESS" and bool(out)
@@ -2161,10 +2260,12 @@ def codex(instruction, stdin="", label="?", context=None, effort=None, model=Non
                            env={**os.environ, "WIKI_INGEST": "1"})
         result = out.read().strip()
     u, turns, errors, tid, terminal, active, progress = codex_retry.events(r.stdout, resume)
+    inp_t, cache_t = u.get("input_tokens", 0) - u.get("cached_input_tokens", 0), u.get("cached_input_tokens", 0)
+    out_t, th_t = u.get("output_tokens", 0), u.get("reasoning_output_tokens", 0)
+    usd = round(estimate_usd(model, inp_t, cache_t, out_t, th_t), 4)
     with open(USAGE, "a") as f:
         f.write("\t".join(map(str, [time.strftime("%F %T"), label, f"{model}/{effort or EFFORT}{'/' + TIER if TIER else ''}", turns,
-                u.get("input_tokens", 0) - u.get("cached_input_tokens", 0), u.get("cached_input_tokens", 0), 0,
-                u.get("output_tokens", 0), u.get("reasoning_output_tokens", 0), 0])) + "\n")
+                inp_t, cache_t, 0, out_t, th_t, usd])) + "\n")
     log(f"{label} tokens: {u}")
     if r.returncode == 0 and result and terminal != "turn.failed":
         return True, result, 0, tid
@@ -2269,9 +2370,10 @@ def dsh(instruction, stdin="", label="?", context=None):
     cmd = [*CFG["dsh_cmd"], "--profile", "headless", *(["--patch", os.path.expanduser(CFG["dsh_patch"])] if CFG["dsh_patch"] else []),
            "--json", "-"]
     r = _dsh_stream(cmd, task)
+    usd = round(estimate_usd("dsh", r["input"], r["cache"], r["output"], 0), 4)
     with open(USAGE, "a") as f:  # real per-step counts (this row was all zeros before #619)
         f.write("\t".join(map(str, [time.strftime("%F %T"), label, "dsh", r["steps"], r["input"], r["cache"], 0,
-                                    r["output"], 0, 0])) + "\n")
+                                    r["output"], 0, usd])) + "\n")
     out = r["final"].strip()
     log(f"{label} dsh rc={r['rc']} steps={r['steps']} in={r['input']} cache={r['cache']} out_tokens={r['output']} "
         f"out={len(out)} chars")
@@ -2660,9 +2762,18 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                 if first in AFTER_CODEX else [first])
 
     def call_chain(prompt, stdin="", label=label, context=None, reset=restart, last=True):
+        cands = choices()
+        base_cand = cands[0] if cands else (engine or ENGINE)
+        log(f"{label}: pass start → {base_cand} ({format_model_rate(base_cand)})")
+
         def invoke(candidate, _tid):
             global LAST_ENGINE
             nonlocal execution
+            if candidate != base_cand:
+                why = cost_upgrade_blocked(base_cand, candidate)
+                if why:
+                    _notify_cost_gate(label, candidate, why)
+                    return False, codex_retry.Failure(why, "cancelled", started=False), 0, None
             provider, _, model = candidate.partition(":")
             execution = dict(engine=provider, model=model if provider == "codex" else MODELS.get(provider),
                              effort=(effort or EFFORT) if provider == "codex" else None)
@@ -2675,7 +2786,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                 tid = None
             return finished(ok, out, last), out, spent, tid
         # Source: #848/#791 measured admission time; every engine now shares the user's retry policy.
-        return codex_retry.run(invoke, choices(), round_remaining, ROUND_SECONDS,
+        return codex_retry.run(invoke, cands, round_remaining, ROUND_SECONDS,
                                lambda msg: log(f"{label}: {msg}"), reset=reset, skip_db=STATE)[:3]
 
     if pending:
@@ -3674,10 +3785,12 @@ def codex_json(prompt, schema, label, model, effort):
                        env={**os.environ, "WIKI_INGEST": "1"})
         result = out.read().strip()
     u, turns, errors, tid, terminal, active, progress = codex_retry.events(r.stdout)
+    inp_t, cache_t = u.get("input_tokens", 0) - u.get("cached_input_tokens", 0), u.get("cached_input_tokens", 0)
+    out_t, th_t = u.get("output_tokens", 0), u.get("reasoning_output_tokens", 0)
+    usd = round(estimate_usd(model, inp_t, cache_t, out_t, th_t), 4)
     with open(USAGE, "a") as f:
         f.write("\t".join(map(str, [time.strftime("%F %T"), label, f"{model}/{effort}{'/' + TIER if TIER else ''}", turns,
-                u.get("input_tokens", 0) - u.get("cached_input_tokens", 0), u.get("cached_input_tokens", 0), 0,
-                u.get("output_tokens", 0), u.get("reasoning_output_tokens", 0), 0])) + "\n")
+                inp_t, cache_t, 0, out_t, th_t, usd])) + "\n")
     log(f"{label} tokens: {u}")
     if r.returncode == 0 and result and terminal != "turn.failed":
         return True, result, 0, tid
@@ -3710,9 +3823,12 @@ def api_json(prompt, schema, label):
     if status is None:  # not sent for lack of time: the codex route's admission outcome, not the route's failure
         return False, codex_retry.Failure(out, "budget_exhausted", started=False), False
     cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+    inp_t = u.get("prompt_tokens", 0) - cached
+    out_t = u.get("completion_tokens", 0)
+    th_t = (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0
+    usd = round(estimate_usd(CFG["api_model"], inp_t, cached, out_t, th_t), 4)
     row = [time.strftime("%F %T"), label, f"openai:{CFG['api_model']}/{effort}",
-           1 if u else 0, u.get("prompt_tokens", 0) - cached, cached, 0, u.get("completion_tokens", 0),
-           (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0, 0]
+           1 if u else 0, inp_t, cached, 0, out_t, th_t, usd]
     with USAGE_LOCK:
         with open(USAGE, "a") as f:
             f.write("\t".join(map(str, row)) + "\n")
@@ -4176,9 +4292,17 @@ def _ingest_batches(db, batches, engines, pending):
                 progress.update(chunk=session_chunk(it), part=it.get("_part", 0) + 1)
             checkpoint.append(progress)
         toolless = False
-        for engine in dict.fromkeys(filter(None, engines)):
+        ordered_engines = list(dict.fromkeys(filter(None, engines)))
+        base_engine = ordered_engines[0] if ordered_engines else ENGINE
+        for engine in ordered_engines:
             if quota_hit and is_claude(engine):
                 continue  # every Claude model shares the quota that just refused
+            if engine != base_engine:
+                why = cost_upgrade_blocked(base_engine, engine)
+                if why:
+                    _notify_cost_gate(label, engine, why)
+                    REJECT_REASONS.append(why)
+                    break
             if toolless and family(engine) not in ("codex", "openai", "devin"):
                 # #2747: a tool-less batch that failed (schema, rejected ops) is counted and retried smaller on a later
                 # run; handing it to an agentic engine re-sent the whole context every step (12-10 19:24: a 20911-char
@@ -4186,7 +4310,7 @@ def _ingest_batches(db, batches, engines, pending):
                 log(f"{label}: tool-less pass failed; not handed to agentic {engine}, retried on a later run")
                 break
             toolless = toolless or family(engine) in ("codex", "openai", "devin")
-            log(f"{label}: {len(text)} chars → {engine}")
+            log(f"{label}: {len(text)} chars → {engine} ({format_model_rate(engine)})")
             if family(engine) in ("codex", "openai", "devin"):
                 item = {**batch[0][0], "_sessions": list(dict.fromkeys(
                     (it["id"][:8], it["date"]) for it, _ in batch))}
@@ -5781,6 +5905,53 @@ def show_usage(days):
     for (day, model), t in sorted(totals.items()):
         print(f"{day:10} {model:18} {t[6]:>4.0f} {t[0]:>8.0f} {t[1]:>11.0f} {t[2]:>11.0f} {t[3]:>8.0f} {t[4]:>7.0f} {t[5]:>8.3f}")
     print("api_est$ = list-price estimate only; on a subscription this counts against usage limits, not billed.")
+
+
+def discover_wikis():
+    """Return [(name, wiki_dir)] for main wiki plus ~/.bothouse/roles/*/wiki directories."""
+    out = [("main", REPO)]
+    roles_dir = Path.home() / ".bothouse" / "roles"
+    if roles_dir.is_dir():
+        for p in sorted(roles_dir.glob("*/wiki")):
+            if p.is_dir() and p.resolve() != REPO.resolve():
+                out.append((p.parent.name, p))
+    return out
+
+
+def daily_cost_report(day=None, wikis=None):
+    """Aggregate daily calls and estimated USD across all wikis into a single report line (2026-12-11 #2764)."""
+    import csv
+    day = day or time.strftime("%F")
+    targets = wikis if wikis is not None else discover_wikis()
+    total_calls, total_usd = 0, 0.0
+    parts = []
+    for name, wdir in targets:
+        usage_file = Path(wdir) / ".ingest-usage.tsv"
+        if not usage_file.exists():
+            continue
+        calls, usd = 0, 0.0
+        try:
+            with open(usage_file, encoding="utf-8", errors="replace") as f:
+                for r in csv.DictReader(f, delimiter="\t"):
+                    if not (r.get("time") or "").startswith(day):
+                        continue
+                    calls += 1
+                    est = float(r.get("est_usd") or 0)
+                    if est == 0:
+                        est = estimate_usd(r.get("model") or "",
+                                           int(float(r.get("input") or 0)),
+                                           int(float(r.get("cache_read") or 0)),
+                                           int(float(r.get("output") or 0)),
+                                           int(float(r.get("thinking") or 0)))
+                    usd += est
+        except (OSError, ValueError):
+            continue
+        if calls:
+            total_calls += calls
+            total_usd += usd
+            parts.append(f"{name}:{calls}/${usd:.3f}")
+    detail = "，".join(parts) if parts else "无调用"
+    return f"{day} wiki 费用日报：共 {total_calls} 次 ${total_usd:.3f}（{detail}）"
 
 
 def _cut_handoff(text):
@@ -7645,6 +7816,8 @@ def main():
                     help="redo a past day's reflection now (with the other missed days); repeatable")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--usage", nargs="?", const=7, type=int, metavar="DAYS", help="token totals per day (default 7 days)")
+    ap.add_argument("--daily-cost-report", nargs="?", const="", metavar="YYYY-MM-DD",
+                    help="one-line daily call count and estimated USD across main + role wikis")
     ap.add_argument("--hook", action="store_true")
     ap.add_argument("--selffix-done", action="store_true", help="self-fix done: unpause its sessions (next run re-ingests)")
     ap.add_argument("--make-room", metavar="DOMAIN", help="split this full domain/subdomain into subdomains now (e.g. refs)")
@@ -7667,6 +7840,9 @@ def main():
         return
     if a.usage is not None:
         show_usage(a.usage)
+        return
+    if a.daily_cost_report is not None:
+        print(daily_cost_report(a.daily_cost_report or None))
         return
     if os.environ.get("WIKI_INGEST"):
         return  # inside an ingest run: never recurse

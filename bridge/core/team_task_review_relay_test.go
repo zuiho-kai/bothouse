@@ -120,7 +120,7 @@ func TestTaskReviewRelayWatchKeepsDispatchBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "paused":
-				if out, err := source.runLeadScript("discord:main", "board", "pause", "72", "user paused this work"); err != nil {
+				if out, err := source.runLeadScript("discord:main", "board", "pause", "72", "能定：先停；还缺：证据；下一棒：source"); err != nil {
 					t.Fatalf("pause: %s %v", out, err)
 				}
 			case "rejected":

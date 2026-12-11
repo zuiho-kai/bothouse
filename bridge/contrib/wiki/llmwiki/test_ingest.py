@@ -2923,6 +2923,90 @@ class SelfFix(Fake):
         self.assertIn("self-fix skipped (trial copy", I.LOG.read_text())
 
 
+class CostGateAndDailyReportTests(unittest.TestCase):
+    """2026-12-11 #2764 (12-10 反思 a 类 #1): model pricing, upgrade cost gate, multi-wiki daily cost report."""
+
+    def test_cost_upgrade_blocked_from_deepseek_or_luna_to_pricier(self):
+        from unittest import mock
+        with mock.patch.dict(I.CFG, {"api_model": "deepseek-v4.1-flash", "allow_cost_upgrade": False}), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WIKI_ALLOW_COST_UPGRADE", None)
+            self.assertEqual(I.cost_upgrade_blocked("openai", "dsh"), "")
+            self.assertEqual(I.cost_upgrade_blocked("dsh", "openai"), "")
+            msg = I.cost_upgrade_blocked("openai", "codex:gpt-6.1-sol")
+            self.assertIn("本批将改用 gpt-6.1-sol", msg)
+            msg2 = I.cost_upgrade_blocked("codex:gpt-6-luna", "codex:gpt-6.1-sol")
+            self.assertIn("本批将改用 gpt-6.1-sol", msg2)
+            msg3 = I.cost_upgrade_blocked("codex:gpt-6-luna", "haiku")
+            self.assertIn("本批将改用 claude-haiku-5-5", msg3)
+            # Explicit override allows upgrade
+            with mock.patch.dict(os.environ, {"WIKI_ALLOW_COST_UPGRADE": "1"}):
+                self.assertEqual(I.cost_upgrade_blocked("codex:gpt-6-luna", "codex:gpt-6.1-sol"), "")
+
+    def test_call_chain_stops_and_alerts_on_price_upgrade(self):
+        import shutil
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp(prefix="wiki-costgate-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        w = tmp / "wiki"
+        w.mkdir()
+        (w / "bin").mkdir()
+        put_lint(w / "bin")
+        (w / ".gitignore").write_text(".ingest-work/\n__pycache__/\n")
+        (w / "tooling").mkdir()
+        (w / "tooling" / "README.md").write_text("# tooling\n\n- [a](a.md) — a\n")
+        (w / "tooling" / "a.md").write_text("---\nname: a\ndescription: a\n---\n# a\n\n## 现状\n- x\n")
+        for args in (["init", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"],
+                     ["add", "."], ["commit", "-q", "-m", "init"]):
+            subprocess.run(["git", "-C", str(w), *args], check=True, capture_output=True)
+        called_models, alerts = [], []
+
+        def fake_codex(prompt, stdin="", label="?", context=None, effort=None, model=None, resume=None):
+            called_models.append(model)
+            return False, I.codex_retry.Failure("Selected model is at capacity", "capacity", retryable=True), 0, None
+
+        def fake_alert(db, kinds, text):
+            alerts.append((kinds, text))
+
+        with mock.patch.multiple(I, REPO=w, HOME=w, WIKI=w, WORK=w / ".ingest-work", STATE=w / ".ingest.sqlite",
+                                 LOG=w / ".ingest.log", USAGE=w / ".ingest-usage.tsv",
+                                 CODEX_CHAIN=["gpt-6-luna", "gpt-6.1-sol"], AFTER_CODEX=[],
+                                 codex=fake_codex, alert=fake_alert), \
+                mock.patch.dict(I.CFG, {"allow_cost_upgrade": False}):
+            os.environ.pop("WIKI_ALLOW_COST_UPGRADE", None)
+            ok = I.model_pass("cost-test", "DO", context="ctx", engine="codex:high", kind="ingest")
+        self.assertFalse(ok)
+        self.assertTrue(all(m == "gpt-6-luna" for m in called_models), called_models)
+        self.assertNotIn("gpt-6.1-sol", called_models)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("本批将改用 gpt-6.1-sol", alerts[0][1])
+        self.assertIn("model=gpt-6-luna rate=", (w / ".ingest.log").read_text())
+
+    def test_daily_cost_report_aggregates_multiple_wikis(self):
+        import shutil
+        tmp = Path(tempfile.mkdtemp(prefix="wiki-daily-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        w1, w2 = tmp / "main", tmp / "role1"
+        w1.mkdir()
+        w2.mkdir()
+        hdr = "\t".join(I.USAGE_COLS) + "\n"
+        (w1 / ".ingest-usage.tsv").write_text(
+            hdr
+            + "2026-12-11 03:10:00\tingest a\topenai:deepseek-v4.1-flash/high\t1\t100000\t0\t0\t10000\t0\t0\n"
+            + "2026-12-10 23:00:00\tingest old\topenai:deepseek-v4.1-flash/high\t1\t500000\t0\t0\t50000\t0\t0.2\n",
+            encoding="utf-8",
+        )
+        (w2 / ".ingest-usage.tsv").write_text(
+            hdr
+            + "2026-12-11 04:00:00\tdream\tdsh\t3\t200000\t100000\t0\t20000\t0\t0.0672\n",
+            encoding="utf-8",
+        )
+        line = I.daily_cost_report(day="2026-12-11", wikis=[("main", w1), ("role1", w2)])
+        self.assertIn("2026-12-11 wiki 费用日报：共 2 次", line)
+        self.assertIn("main:1/$0.032", line)
+        self.assertIn("role1:1/$0.067", line)
+
+
 class HomeGuard(unittest.TestCase):
     """The guard itself: a write under the real home and a real model CLI fail before they happen."""
 

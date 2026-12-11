@@ -204,6 +204,10 @@ export interface ChannelRoom {
   readonly lead_id?: string | null
   readonly effective_lead_id?: string | null
   readonly workspace_path?: string
+  /** #2751: extra folders beside the main one; a workspace shows its channel's. */
+  readonly extra_paths?: readonly string[]
+  /** #2751: false while the owner chose no folder (workspace_path is then the instance default). */
+  readonly folder_set?: boolean
   readonly dispatch_mode?: DispatchMode
   readonly dispatch_explicit?: boolean
   /** Relay cap for this channel (#445); workspaces show their chat channel's value. */
@@ -221,6 +225,43 @@ export interface ChannelRoom {
   /** #1904: on a workspace — no chat channel owns it now, so it may be deleted. Absent from older services. */
   readonly free?: boolean
 }
+
+/** #2751: how freely a channel's members change files — the freest member decides. */
+export type AccessLevel = 'full' | 'edit' | 'ask' | 'readonly' | 'unknown'
+
+/** #2751: a channel's folders as the settings endpoint answers them. */
+export interface RoomFolders {
+  readonly workspace_path: string
+  readonly extra_paths: readonly string[]
+  readonly folder_set: boolean
+  /** Other channels that use the main folder too. */
+  readonly shared_with: readonly string[]
+  /** Absent from services that cannot read the bridge config. */
+  readonly access?: { readonly level: AccessLevel; readonly members: readonly { readonly id: string; readonly name: string; readonly mode: string; readonly level: AccessLevel; readonly source: 'config' | 'default' }[] }
+}
+
+/** #2751: an older service answers no folder fields; read those as "no folder chosen". */
+function foldersOf(raw: Partial<RoomFolders>): RoomFolders {
+  return {
+    workspace_path: raw.workspace_path ?? '',
+    extra_paths: Array.isArray(raw.extra_paths) ? raw.extra_paths : [],
+    folder_set: raw.folder_set === true,
+    shared_with: Array.isArray(raw.shared_with) ? raw.shared_with : [],
+    ...(raw.access !== undefined ? { access: raw.access } : {}),
+  }
+}
+
+/** #2751: one level of folders on the computer, for picking a folder from a phone. */
+export interface FolderListing {
+  readonly path: string
+  readonly parent: string | null
+  readonly home: string
+  readonly dirs: readonly { readonly name: string; readonly path: string }[]
+  readonly roots?: readonly { readonly name: string; readonly path: string }[]
+}
+
+/** #2751: a folder some channel already uses. */
+export interface RecentFolder { readonly path: string; readonly name: string; readonly rooms: readonly string[] }
 
 /** One row of the channel list: a chat channel at depth 0, its workspaces at depth 1. */
 export interface RoomRow {
@@ -492,6 +533,16 @@ export interface ChannelActions {
   setMaxRelay(roomId: number, maxRelay: number): Promise<void>
   setLead(id: string, roomId?: number): Promise<void>
   setWorkspacePath(roomId: number, path: string): Promise<void>
+  /** #2751: the channel's folders, shared users and permission level. */
+  roomFolders?(roomId: number): Promise<RoomFolders>
+  /** #2751: change the main folder (null = none, which drops the extras too) and/or the extra folders. */
+  setRoomFolders?(roomId: number, change: { readonly workspace_path?: string | null; readonly extra_paths?: readonly string[] }): Promise<RoomFolders>
+  /** #2751: this computer's own folder dialog; rejects with code `not-local` from a phone. */
+  pickFolder?(): Promise<{ readonly path?: string; readonly cancelled?: boolean }>
+  /** #2751: folders inside `path` (default: the home folder). */
+  listFolders?(path?: string): Promise<FolderListing>
+  /** #2751: folders channels already use. */
+  recentFolders?(): Promise<readonly RecentFolder[]>
   renewRoom(roomId: number): Promise<void>
   /** Answer a bot's permission prompt (#120); rejects with the service's reason (already decided, expired, offline). */
   decidePermission(messageId: number, decision: PermissionDecision): Promise<void>
@@ -552,7 +603,7 @@ type ServiceEvent =
   | { readonly type: 'thinking'; readonly room_id: number; readonly members: readonly string[] }
   | { readonly type: 'queue'; readonly room_id: number; readonly queued: Readonly<Record<string, readonly number[]>> }
   | { readonly type: 'rooms'; readonly rooms: readonly ChannelRoom[] }
-  | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number }
+  | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number; readonly extra_paths?: readonly string[]; readonly folder_set?: boolean }
   | { readonly type: 'task'; readonly task: ChannelTask; readonly chat_id: number }
   /** #2404: the bridge's task board changed in chat channel room_id (dsh/collab/cloudweb.mjs boardChanged). */
   | { readonly type: 'board'; readonly room_id: number }
@@ -946,7 +997,7 @@ export function createChannelSource(transport: ChannelTransport): {
       case 'thinking': return { ...current, thinking: { ...current.thinking, [String(event.room_id)]: event.members } }
       case 'queue': return { ...current, queued: { ...current.queued, [String(event.room_id)]: event.queued } }
       case 'rooms': return { ...current, rooms: event.rooms.map(r => ({ ...current.rooms.find(old => old.id === r.id), ...r })) }
-      case 'room-settings': return { ...current, rooms: current.rooms.map(r => r.id === event.room_id || r.parent_id === event.room_id ? { ...r, lead_id: event.lead_id, effective_lead_id: event.effective_lead_id, workspace_path: event.workspace_path, max_relay: event.max_relay ?? r.max_relay } : r) }
+      case 'room-settings': return { ...current, rooms: current.rooms.map(r => r.id === event.room_id || r.parent_id === event.room_id ? { ...r, lead_id: event.lead_id, effective_lead_id: event.effective_lead_id, workspace_path: event.workspace_path, max_relay: event.max_relay ?? r.max_relay, extra_paths: event.extra_paths ?? r.extra_paths, folder_set: event.folder_set ?? r.folder_set } : r) }
       case 'lead': return { ...current, leadId: event.lead_id, effectiveLeadId: event.effective_lead_id ?? event.lead_id }
       case 'accounts': return { ...current, accountsTick: (current.accountsTick ?? 0) + 1 }
       case 'joins': return { ...current, joins: event.joins ?? [] }
@@ -1413,6 +1464,24 @@ export function createChannelSource(transport: ChannelTransport): {
       const result = await request<{ lead_id: string | null; effective_lead_id: string | null; workspace_path: string }>(`collab/api/rooms/${roomId}/settings`, json('PATCH', { workspace_path: path }))
       const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
       if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
+    },
+    async roomFolders(roomId) {
+      return foldersOf(await request<Partial<RoomFolders>>(`collab/api/rooms/${roomId}/settings`))
+    },
+    async setRoomFolders(roomId, change) {
+      const result = await request<RoomFolders & { lead_id: string | null; effective_lead_id: string | null; max_relay?: number }>(`collab/api/rooms/${roomId}/settings`, json('PATCH', change))
+      const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
+      if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
+      return foldersOf(result)
+    },
+    async pickFolder() {
+      return await request<{ path?: string; cancelled?: boolean }>('collab/api/pick-folder', json('POST', {}))
+    },
+    async listFolders(path) {
+      return await request<FolderListing>(`collab/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`)
+    },
+    async recentFolders() {
+      return (await request<{ folders?: RecentFolder[] }>('collab/api/folders/recent')).folders ?? []
     },
     async renewRoom(roomId) {
       await request(`collab/api/rooms/${roomId}/renew`, json('POST', {}))

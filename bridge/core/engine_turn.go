@@ -554,6 +554,19 @@ func (e *Engine) getOrCreateWorkspaceAgent(workspace string) (Agent, *SessionMan
 
 	// workspace-specific overrides always win
 	opts["work_dir"] = workspace
+	// #2751: a channel folder runs in its folder and keeps the role's own directory
+	// (persona, hooks) and the channel's extra folders (channel_folder.go).
+	if folder, ok := channelFolderSpec(workspace); ok {
+		opts["work_dir"] = folder.primary
+		if role := roleWorkDir(e.agent); role != "" {
+			opts[OptChannelRoleDir] = role
+		}
+		if len(folder.adds) > 0 {
+			opts[OptChannelAddDirs] = append([]string(nil), folder.adds...)
+		}
+	} else if isChannelFolderKey(workspace) {
+		return nil, nil, fmt.Errorf("channel folder %q is not known (not a directory any more?)", strings.TrimPrefix(workspace, channelFolderKeyPrefix))
+	}
 
 	if e.projectState != nil {
 		if m := e.projectState.WorkspaceModelOverride(workspace); m != "" {
@@ -733,6 +746,10 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		state, ok = e.interactiveStates[sessionKey]
 	}
 	var recycledState *interactiveState
+	newTask := input == nil && freshForNewTask(e, session, ccKey)
+	if newTask {
+		sessions.Save()
+	}
 	if ok && state.agentSession != nil && state.agentSession.Alive() {
 		// Claim under the same map lock the closer uses. Cancelling later in the
 		// foreground worker leaves a window in which cleanup can close this process.
@@ -777,7 +794,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				wantID, needRecycle = "", true
 			}
 		}
-		restartForTask := false
+		restartForTask := newTask
 		if input == nil && !needRecycle && e.staleHandoffEnv(ccKey, state.handoffID) {
 			// The process was started outside the task now in work in this workspace; its
 			// CC_HANDOFF is fixed. Start it again (same agent session) for that task.

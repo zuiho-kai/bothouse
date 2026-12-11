@@ -280,6 +280,32 @@ class BgrunTest(unittest.TestCase):
         end = [c for c in calls if "--desc" in c][0]
         self.assertIn("失败行 10/10，过半", end[end.index("--prompt") + 1])
 
+    def test_until_waits_without_waking_then_runs(self):
+        gate = self.home / "gate"
+        result = subprocess.run([str(HERE / "bgrun"), "probe", "10", "--until", f"test -e {gate}", "echo", "ran"],
+                                env={**self.env, "BGRUN_WAIT_POLL": "0.1"}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        time.sleep(0.6)
+        self.assertFalse((run / "exit").exists())
+        self.assertFalse(self.calls.exists())
+        gate.write_text("")
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        self.wait_file(self.calls)
+        self.assertIn("ran", (run / "log").read_text())
+
+    def test_script_that_gave_up_waiting_is_started_again(self):
+        script = ("if [ -e \"$HOME/turn\" ]; then echo ran; else touch \"$HOME/turn\"; "
+                  "sleep 0.3; echo 'ERROR: waited 9s; aborting without stealing NPU'; exit 124; fi")
+        result = subprocess.run([str(HERE / "bgrun"), "probe", "10", "/bin/sh", "-c", script],
+                                env={**self.env, "BGRUN_WAIT_POLL": "0.1"}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        self.wait_file(self.calls)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        self.assertIn("接着等", (run / "log").read_text())
+
     def test_timeout_writes_exit_and_wakes(self):
         result = subprocess.run([str(HERE / "bgrun"), "timeout", "1", "/bin/sh", "-c", "sleep 10"],
                                 env=self.env, capture_output=True, text=True, timeout=5)

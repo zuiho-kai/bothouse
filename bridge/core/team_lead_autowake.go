@@ -86,8 +86,76 @@ func readKeepRunning(dir string) map[string]keepRunningOverride {
 // stopWakesLead: a ② stop the lead has to act on. A pause with a scheduled re-dispatch
 // (WaitUntil) carries on by itself; a pause someone ordered with board pause (Halted, e.g.
 // 「先别做，等某人看一下」, #1990) waits for that person, not for the lead to carry it on.
+// A pause that does not need the user does not use this: wakeForStop wakes the dispatcher.
 func stopWakesLead(it teamTaskBoardItem) bool {
 	return it.WaitUntil == 0 && !(it.Halted && it.Paused != "")
+}
+
+// wakeForStop wakes whoever should pick up a ②. A pause that waits on the user is already on
+// the ① list, so it is not woken again. A pause whose reason only the user can decide (外发、删除、
+// 换方向、花钱) still wakes the lead, unless someone ordered the stop. Every other pause wakes the
+// dispatcher on that role's own timer (wakeNamed). leadAutowake would retarget the team lead.
+// A halted pause still wakes: the dispatcher closes it, the user is not asked.
+func wakeForStop(e *Engine, it teamTaskBoardItem, chat, text string) bool {
+	if pauseNeedsUser(it) {
+		if it.waitsUser() || !stopWakesLead(it) {
+			return true
+		}
+		return leadAutowake(e, chat, "停摆唤醒 #"+strconv.Itoa(it.ID), stopLeadPrompt(it, text), it.ID)
+	}
+	who := e
+	note := ""
+	if plat, _, ok := strings.Cut(chat, ":"); ok {
+		if acc := e.reportAcceptor(plat, &it); acc != nil {
+			who = acc
+			if disp := strings.TrimSpace(it.Dispatcher); disp != "" && acc.name != disp {
+				note = "派活方 " + chatStopWho(it) + " 这轮没在，改由你收口。"
+			}
+		}
+	}
+	return wakeNamed(who, chat, "停摆唤醒 #"+strconv.Itoa(it.ID), stopDispatcherPrompt(it, text, note), it.ID)
+}
+
+// wakeNamed queues one silent turn on e itself. leadAutowake always retargets the team lead
+// (queueChatLeadTurn → currentLead), so a dispatcher who is not the lead never ran. Same timer
+// job as that door, no new scheduler. Falls back to the lead when e cannot speak here.
+func wakeNamed(e *Engine, chat, desc, prompt string, board int) bool {
+	if leadAutowakeHook != nil {
+		return leadAutowakeHook(e, chat, desc, prompt, board)
+	}
+	plat, id, ok := strings.Cut(chat, ":")
+	if !ok || e == nil || e.timerScheduler == nil {
+		return leadAutowake(e, chat, desc, prompt, board)
+	}
+	p := e.platformForName(plat)
+	if p == nil {
+		return leadAutowake(e, chat, desc, prompt, board)
+	}
+	silent := true
+	job := &TimerJob{
+		ID:            GenerateTimerID(),
+		Project:       e.name,
+		SessionKey:    p.Name() + ":" + id,
+		ScheduledAt:   time.Now(),
+		Prompt:        prompt,
+		Description:   desc,
+		Silent:        &silent,
+		WaitUserQuiet: true,
+		ReplyBoard:    board,
+		CreatedAt:     time.Now(),
+	}
+	if err := e.timerScheduler.AddJob(job); err != nil {
+		slog.Error("team stop wake: queue dispatcher turn failed", "project", e.name, "error", err)
+		return false
+	}
+	return true
+}
+
+func stopDispatcherPrompt(it teamTaskBoardItem, text, note string) string {
+	return fmt.Sprintf("[停摆唤醒] 本频道任务板 #%d 停了，桥已把下面这条贴进本频道，不用再贴：\n%s\n\n"+
+		"这件不用用户定。你是派活方（%s），这一轮你收口：写出阶段结论（现在能定什么、还缺什么、下一棒是谁），自己决定接着派还是收口。"+
+		"%s还在跑同一目标的角色，在频道里 @ 对方，把这条阶段结论同步过去，不要等用户转述。"+
+		"处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。", it.ID, text, chatStopWho(it), note)
 }
 
 func stopLeadPrompt(it teamTaskBoardItem, text string) string {
@@ -480,7 +548,7 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 	return fmt.Sprintf("[长程目标下一步] 本频道任务板 #%d【%s】这一步 %s 已收口。目标原话：\n%s\n\n"+
 		"你是主角色，这一轮就派下一步：看这一步的交回，按目标原话挑下一项，写任务文件（用户原话、验收标准），th give 交活时带 --goal %d，不问用户、不等用户说做；"+
 		"能撤回的自己定；不按步数设上限，不做完几步就回头问。按结果停：连着两步量不出进展、要花钱、撤不回、换方向才停下找用户；"+
-		"用户叫停或改方向就 board pause %d 冻结。目标原话说到的都做到了，就 board done %d 0 并在频道说一句目标收了。"+
+		"用户叫停或改方向就 board pause %d \"用户要求暂停。能定：…；还缺：…；下一棒：…\" 冻结。目标原话说到的都做到了，就 board done %d 0 并在频道说一句目标收了。"+
 		"手上在救别的火也先把下一步派出去再回去救火。"+
 		// 放行那一轮已经派了下一棒（#2483 passNextLine），这条排在它后面到：板上当前一步已不是它就不再派。
 		"放行时已经派过下一步（任务板上 #%d 的当前一步已不是 %s）就回 NO_REPLY。",
