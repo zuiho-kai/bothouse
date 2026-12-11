@@ -211,6 +211,8 @@
     "agentType": "Agent type",
     "agentTypeChangeHint": "Changing agent type requires restart. Incompatible providers will be removed.",
     "agentMode": "Permission mode",
+    "permissionAutomatic": "Automatic",
+    "permissionAsk": "Ask me to approve",
     "agentSettings": "Agent",
     "currentModel": "Current model",
     "currentModelCliDefault": "Uses {{cli}}'s own login and default model",

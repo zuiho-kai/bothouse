@@ -12,7 +12,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/api/projects', () => ({
-  getProject: async () => ({ name: 'relay bot', agent_type: 'codex', platforms: [{ type: 'discord', connected: true }], sessions_count: 0 }),
+  getProject: async (name: string) => ({ name, agent_type: name === 'DSH' ? 'dsh' : 'codex', agent_mode: name === 'DSH' ? 'yolo' : 'suggest', platforms: [{ type: 'discord', connected: true }], sessions_count: 0 }),
   listAgentTypes: async () => ({ agents: ['codex'], platforms: ['discord'] }),
   shownName: (project: { name: string }) => project.name,
   updateProject: mocks.updateProject,
@@ -83,6 +83,20 @@ it('sets the permission mode from the embedded member overview and keeps the ret
   expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith('relay bot', { mode: 'yolo' });
   expect(mode.value).toBe('yolo');
   expect(container.querySelector('a[href="/roles?embed=desktop"]')).not.toBeNull();
+});
+
+it('offers DSH approval choices and saves the bridge mode rather than a Claude option', async () => {
+  await act(async () => root.render(<MemoryRouter initialEntries={['/projects/DSH']}><Routes>
+    <Route path="/projects/:name" element={<ProjectDetail />} />
+  </Routes></MemoryRouter>));
+  const mode = container.querySelector<HTMLSelectElement>('select')!;
+  expect([...mode.options].map(option => [option.value, option.text])).toEqual([['yolo', 'Automatic'], ['default', 'Ask me to approve']]);
+  expect(mode.value).toBe('yolo');
+  await act(async () => {
+    mode.value = 'default';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith('DSH', { mode: 'default' });
 });
 
 it('defaults to general, attaches the chosen room to this project, and prompts for restart', async () => {

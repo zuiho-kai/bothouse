@@ -100,6 +100,21 @@ const MODE_OPTIONS_BY_AGENT: Record<string, { value: string; label: string }[]> 
   ],
 };
 
+const DSH_MODE_OPTIONS = [
+  { value: 'yolo', label: 'projects.permissionAutomatic' },
+  { value: 'default', label: 'projects.permissionAsk' },
+];
+
+function permissionOptions(agentType: string) {
+  return agentType === 'dsh' ? DSH_MODE_OPTIONS : (MODE_OPTIONS_BY_AGENT[agentType] || CLAUDECODE_MODE_OPTIONS);
+}
+
+function shownPermissionMode(agentType: string, mode: string) {
+  if (agentType !== 'dsh') return mode || 'default';
+  // Same bridge auto-approval aliases as isYoloModeStr in core/engine_permission.go.
+  return ['yolo', 'bypasspermissions', 'bypass-permissions', 'bypass_permissions', 'force'].includes(mode.trim().toLowerCase()) ? 'yolo' : 'default';
+}
+
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
 
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
@@ -188,7 +203,11 @@ export default function ProjectDetail() {
   // Unknown agent types fall back to ClaudeCode (matches the previous hardcoded
   // behavior) so this change is non-breaking for other agents.
   const effectiveAgentType = selectedAgentType || project?.agent_type || '';
-  const modeOptions = MODE_OPTIONS_BY_AGENT[effectiveAgentType] || CLAUDECODE_MODE_OPTIONS;
+  const modeOptions = permissionOptions(effectiveAgentType);
+  const selectedMode = shownPermissionMode(effectiveAgentType, agentMode);
+  const currentType = project?.agent_type ?? '';
+  const currentMode = shownPermissionMode(currentType, project?.agent_mode ?? '');
+  const currentModeOptions = permissionOptions(currentType);
 
   const savePermission = async (mode: string) => {
     if (!name) return;
@@ -407,12 +426,11 @@ export default function ProjectDetail() {
           <Card>
             <label className="grid max-w-sm gap-1 text-sm font-medium text-ink">
               {t('projects.agentMode')}
-              <select className="rounded-control border border-hairline bg-surface px-3 py-2 text-ink" value={project.agent_mode || 'default'}
+              <select className="rounded-control border border-hairline bg-surface px-3 py-2 text-ink" value={currentMode}
                 disabled={savingPermission} onChange={event => { void savePermission(event.target.value); }}>
-                {(MODE_OPTIONS_BY_AGENT[project.agent_type] || CLAUDECODE_MODE_OPTIONS).map(option =>
-                  <option key={option.value} value={option.value}>{option.label}</option>)}
-                {!(MODE_OPTIONS_BY_AGENT[project.agent_type] || CLAUDECODE_MODE_OPTIONS).some(option => option.value === (project.agent_mode || 'default')) &&
-                  <option value={project.agent_mode || 'default'}>{project.agent_mode || 'default'}</option>}
+                {currentModeOptions.map(option =>
+                  <option key={option.value} value={option.value}>{currentType === 'dsh' ? t(option.label) : option.label}</option>)}
+                {!currentModeOptions.some(option => option.value === currentMode) && <option value={currentMode}>{currentMode}</option>}
               </select>
             </label>
             {permissionError && <p role="alert" className="mt-2 text-sm text-red-600">{permissionError}</p>}
@@ -705,15 +723,15 @@ export default function ProjectDetail() {
                 {t('projects.agentMode', 'Permission mode')}
               </label>
               <select
-                value={agentMode}
+                value={selectedMode}
                 onChange={(e) => setAgentMode(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
                 {modeOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  <option key={opt.value} value={opt.value}>{effectiveAgentType === 'dsh' ? t(opt.label) : opt.label}</option>
                 ))}
-                {agentMode && !modeOptions.some((o) => o.value === agentMode) && (
-                  <option value={agentMode}>{agentMode}</option>
+                {!modeOptions.some((o) => o.value === selectedMode) && (
+                  <option value={selectedMode}>{selectedMode}</option>
                 )}
               </select>
             </div>
