@@ -76,6 +76,22 @@ export interface GuideActions {
   saveDshApi(input: DshApiInput): Promise<void>
   /** #2731 选主 bot: the product-wide primary role (lead.json, the bridge's fallback_role); the SSE `lead` event follows. */
   setPrimary?(memberId: string): Promise<void>
+  /** #2734 谁来接话: the gate mode the roles use now (bridge GET /setup/gate). */
+  gateMode?(): Promise<GateInfo>
+  /** #2734 谁来接话: write the mode for every role, the same write as the setup wizard's step 4. */
+  setGateMode?(mode: GateMode): Promise<GateInfo>
+}
+
+/** #2734 谁来接话: 点名才回 / 判断模型自动判谁回 / 都回 (= setup wizard step 4: addressed / smart / off). */
+export type GateMode = 'addressed' | 'smart' | 'off'
+export const GATE_MODES: readonly GateMode[] = ['addressed', 'smart', 'off']
+
+/** POST/GET /collab/api/gate. `note`: what 判断模型 still waits for (还在准备 …), '' when it runs. */
+export interface GateInfo {
+  /** '' when the roles use different modes. */
+  readonly mode: GateMode | ''
+  readonly note?: string
+  readonly pending?: boolean
 }
 
 /** What the guide needs from the channel source. */
@@ -159,6 +175,12 @@ export function createCliGuide(host: GuideHost): GuideActions & { onClisEvent(cl
     },
     async setPrimary(memberId) {
       await host.request('collab/api/lead', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lead_id: memberId }) })
+    },
+    async gateMode() {
+      return await host.request<GateInfo>('collab/api/gate')
+    },
+    async setGateMode(mode) {
+      return await host.request<GateInfo>('collab/api/gate', post({ mode }))
     },
     async saveDshApi({ mode, apiKey, baseUrl }) {
       await host.request('collab/api/clis/dsh-api', post({ mode, api_key: apiKey, ...(mode === 'relay' ? { base_url: baseUrl ?? '' } : {}) }))

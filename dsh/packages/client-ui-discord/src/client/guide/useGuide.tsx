@@ -8,7 +8,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
 import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import { copyText } from '../clipboard.ts'
-import { NO_GUIDE, type GuideActions, type GuideData } from './cli-source.ts'
+import { NO_GUIDE, type GateInfo, type GateMode, type GuideActions, type GuideData } from './cli-source.ts'
 import { aiConnected, cliCards, connectedChoices, connectedNames, firstMessage, guideSteps, moreCards, nextCli, primaryDone, readiness, splitUsable, talked as hasTalked } from './guide-model.ts'
 import { HeartbeatRow } from '../../shared/HeartbeatControl.tsx'
 import type { RowHandlers, RowUi } from './CliRow.tsx'
@@ -23,6 +23,10 @@ const readCollapsed = (): boolean => { try { return globalThis.localStorage?.get
 const writeCollapsed = (value: boolean): void => {
   try { if (value) globalThis.localStorage?.setItem(COLLAPSED_KEY, '1'); else globalThis.localStorage?.removeItem(COLLAPSED_KEY) } catch { /* private mode */ }
 }
+/** #2734 谁来接话 was answered in the guide (the mode itself lives in the bridge config), so it stays done across reloads. */
+export const GATE_KEY = 'bothouse.guide.gate'
+const readGate = (): boolean => { try { return globalThis.localStorage?.getItem(GATE_KEY) === '1' } catch { return false } }
+const writeGate = (): void => { try { globalThis.localStorage?.setItem(GATE_KEY, '1') } catch { /* private mode */ } }
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 export interface GuideInput {
@@ -68,6 +72,10 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
   // /guide typed in a later channel opens the card there.
   const [openedIn, setOpenedIn] = useState<number | undefined>(undefined)
   const [installOpen, setInstallOpen] = useState(false)
+  const [gatePicked, setGatePicked] = useState(readGate)
+  const [gateInfo, setGateInfo] = useState<GateInfo | undefined>(undefined)
+  const [gateBusy, setGateBusy] = useState(false)
+  const [gateError, setGateError] = useState('')
   const [ui, setUi] = useState<Readonly<Record<string, RowUi>>>({})
   // #2800: the heartbeat picked in 添加 AI 队友, for the CLIs installed, connected or logged in from it.
   const [wake, setWake] = useState<number>()
@@ -122,10 +130,26 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
     autoTried.current = only
     actions.setPrimary(only).catch((error: unknown) => { setPrimaryError(t('guidePrimaryFailed', { message: messageOf(error) })) })
   }, [only, leadId, actions, t])
+  // #2734 谁来接话 shows up once a second AI is connected; it reads the bridge's current mode to show it after a reload.
+  const gateListed = choices.length >= 2 && actions?.setGateMode !== undefined
+  useEffect(() => {
+    if (!gateListed || actions?.gateMode === undefined) return
+    let live = true
+    actions.gateMode().then((info) => { if (live) setGateInfo(info) }, () => { /* the step still works; the pick says why if it fails */ })
+    return () => { live = false }
+  }, [gateListed, actions])
+  const pickGate = (mode: GateMode): void => {
+    if (actions?.setGateMode === undefined) return
+    setGateBusy(true); setGateError('')
+    actions.setGateMode(mode).then(
+      (info) => { setGateBusy(false); setGateInfo(info); writeGate(); setGatePicked(true) },
+      (error: unknown) => { setGateBusy(false); setGateError(t('guideGateFailed', { message: messageOf(error) })) },
+    )
+  }
   const { usable, later } = splitUsable(cards, more)
   const aiOk = aiConnected([...cards, ...more], choices)
   const talked = hasTalked(messages)
-  const { steps, current } = guideSteps({ aiDone: aiOk, primaryDone: primaryOk, talked })
+  const { steps, current } = guideSteps({ aiDone: aiOk, primaryDone: primaryOk, gate: gateListed, gateDone: gatePicked, talked })
   // One main button in step 1: the first usable row to log in or connect, else (nothing usable yet) the first to install.
   const next = nextCli(usable) ?? (usable.some(c => c.kind === 'ready' || c.kind === 'scan') ? undefined : later[0]?.cli)
 
@@ -210,6 +234,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
           current={current}
           ai={{ usable, later, next, scanning: data.check === null, connected: connectedNames([...cards, ...more], choices) }}
           primary={{ choices, leadId: only ?? leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
+          gate={{ mode: gateInfo?.mode ?? '', picked: gatePicked, note: gatePicked && gateInfo?.mode === 'smart' ? gateInfo.note ?? '' : '', busy: gateBusy, error: gateError, onPick: pickGate }}
           firstText={firstText}
           folded={folded}
           onToggleFold={() => { setFolded(previous => !previous) }}

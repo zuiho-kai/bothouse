@@ -691,6 +691,9 @@ export async function apply(ctx, rawConfig) {
         return { lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null, lead_picked: true };
       });
     }
+    // #2734 新手引导「谁来接话」: read and write the gate mode the setup wizard's step 4 writes (bridge /setup/gate).
+    if (path === '/collab/api/gate' && req.method === 'GET') return withBody(req, res, () => bridge.gateMode(), false);
+    if (path === '/collab/api/gate' && req.method === 'POST') return withBody(req, res, body => bridge.setGateMode(String(body?.mode ?? '')));
     // #197: one attachment streams straight to disk instead of riding base64 in the
     // message JSON, so its cap no longer comes from MAX_MESSAGE_BODY. The bytes are
     // the raw request body; the name and type travel in the query string because a

@@ -100,10 +100,10 @@ export const talked = (messages: readonly ChannelMessage[]): boolean => messages
 
 /**
  * #2733 the guide walks one step at a time (user 12-10「应该改成一步步的，现在用户根本不知道那些是下一步」):
- * 接上一个 AI → 选主 bot (done by itself with one AI) → 发第一条消息.
+ * 接上一个 AI → 选主 bot (done by itself with one AI) → 谁来接话 (#2734, only with two or more AIs) → 发第一条消息.
  * The current step is the first one not done; finished steps fold to ✓, later ones only show their title.
  */
-export type GuideStepId = 'ai' | 'primary' | 'first'
+export type GuideStepId = 'ai' | 'primary' | 'gate' | 'first'
 
 export interface GuideStep {
   readonly id: GuideStepId
@@ -113,16 +113,23 @@ export interface GuideStep {
 export interface GuideStepsInput {
   readonly aiDone: boolean
   readonly primaryDone: boolean
+  /**
+   * #2734 谁来接话 is listed: two or more AIs are connected (user 12-10「等用户接上第二个 AI 时，引导里再冒出「谁来接话」这一步」
+   * →「加上」). With one AI there is nobody to choose between.
+   */
+  readonly gate?: boolean
+  readonly gateDone?: boolean
   readonly talked: boolean
 }
 
-export function guideSteps({ aiDone, primaryDone, talked }: GuideStepsInput): { steps: GuideStep[]; current: number } {
+export function guideSteps({ aiDone, primaryDone, gate = false, gateDone = false, talked }: GuideStepsInput): { steps: GuideStep[]; current: number } {
   const steps: GuideStep[] = [
     { id: 'ai', done: aiDone },
     // Nobody to pick before an AI is connected: the step waits its turn instead of passing.
     { id: 'primary', done: aiDone && primaryDone },
-    { id: 'first', done: talked },
   ]
+  if (gate) steps.push({ id: 'gate', done: gateDone })
+  steps.push({ id: 'first', done: talked })
   return { steps, current: steps.findIndex(s => !s.done) }
 }
 

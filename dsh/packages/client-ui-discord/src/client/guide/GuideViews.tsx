@@ -8,7 +8,7 @@
 import { useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
-import type { GuideData } from './cli-source.ts'
+import { GATE_MODES, type GateMode, type GuideData } from './cli-source.ts'
 import type { CliCard, GuideStep, GuideStepId } from './guide-model.ts'
 import type { ChannelMember } from '../channel-source.ts'
 import { CliRow, type RowHandlers, type RowUi } from './CliRow.tsx'
@@ -67,6 +67,53 @@ export interface PrimaryStep {
   readonly error: string
   /** undefined when the host can not set it (the step then only says who it is). */
   readonly onPick: ((id: string) => void) | undefined
+}
+
+/** #2734 谁来接话: the three choices of the setup wizard's step 4, written to the bridge config. */
+export interface GateStep {
+  /** The mode in the bridge config now; '' unknown or mixed. */
+  readonly mode: GateMode | ''
+  /** Answered in the guide (the bridge's mode is then shown as the pick). */
+  readonly picked: boolean
+  /** 判断模型 not ready yet (还在准备 …); '' when nothing to say. */
+  readonly note: string
+  readonly busy: boolean
+  readonly error: string
+  readonly onPick: (mode: GateMode) => void
+}
+
+const GATE_LABEL: Readonly<Record<GateMode, 'guideGateAddressed' | 'guideGateSmart' | 'guideGateOff'>> = {
+  addressed: 'guideGateAddressed', smart: 'guideGateSmart', off: 'guideGateOff',
+}
+const GATE_HINT: Readonly<Record<GateMode, 'guideGateAddressedHint' | 'guideGateSmartHint' | 'guideGateOffHint'>> = {
+  addressed: 'guideGateAddressedHint', smart: 'guideGateSmartHint', off: 'guideGateOffHint',
+}
+
+/** One radio per mode with its one-line hint, then 就这样 as the step's one main button. Default 点名才回 (user 12-10). */
+function GateBody({ gate, t }: { readonly gate: GateStep; readonly t: T }) {
+  const [chosen, setChosen] = useState<GateMode | null>(null)
+  const selected: GateMode = chosen ?? (gate.picked && gate.mode !== '' ? gate.mode : 'addressed')
+  return (
+    <>
+      <p className={css.stepDesc}>{t('guideGateDesc')}</p>
+      <div className={css.gateChoices} role="radiogroup" aria-label={t('guideGateTitle')} data-gate-choices="">
+        {GATE_MODES.map(mode => (
+          <button key={mode} type="button" role="radio" aria-checked={mode === selected} data-mode={mode}
+            className={css.gateChoice} disabled={gate.busy} onClick={() => { setChosen(mode) }}>
+            <span className={css.gateLabel}>{t(GATE_LABEL[mode])}</span>
+            <span className={css.gateHint}>{t(GATE_HINT[mode])}</span>
+          </button>
+        ))}
+      </div>
+      {gate.error !== '' && <p className={css.stepDesc} role="alert">{gate.error}</p>}
+      {gate.note !== '' && <p className={css.gateNote} role="status">{gate.note}</p>}
+      <div className={css.stepActions}>
+        <button type="button" className={pageCss.primaryButton} disabled={gate.busy} onClick={() => { gate.onPick(selected) }}>
+          {gate.busy ? t('guideGateSaving') : t('guideGateConfirm')}
+        </button>
+      </div>
+    </>
+  )
 }
 
 /** #2733 step 1: the CLIs usable here (one main button), the rest folded under 更多, and 重新检测本机. */
@@ -135,6 +182,8 @@ interface CardProps extends RowsProps {
   readonly ai: AiStep
   /** #2731 选主 bot. */
   readonly primary: PrimaryStep
+  /** #2734 谁来接话 (listed only with two or more AIs). */
+  readonly gate: GateStep
   /** The 发第一条消息 line, when a member is connected. */
   readonly firstText: string | undefined
   /** #3119: the card folds to its head row so it stops filling the chat area. */
@@ -145,12 +194,12 @@ interface CardProps extends RowsProps {
   readonly onClose: () => void
 }
 
-const STEP_TITLE: Readonly<Record<GuideStepId, 'guideAiTitle' | 'guidePrimaryTitle' | 'guideFirstTitle'>> = {
-  ai: 'guideAiTitle', primary: 'guidePrimaryTitle', first: 'guideFirstTitle',
+const STEP_TITLE: Readonly<Record<GuideStepId, 'guideAiTitle' | 'guidePrimaryTitle' | 'guideGateTitle' | 'guideFirstTitle'>> = {
+  ai: 'guideAiTitle', primary: 'guidePrimaryTitle', gate: 'guideGateTitle', first: 'guideFirstTitle',
 }
 
 /** The 新手引导 card at the top of the log: one step at a time (#2733). */
-export function GuideCard({ steps, current, ai, primary, firstText, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
+export function GuideCard({ steps, current, ai, primary, gate, firstText, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
   const { data, ui, on, t } = rows
   const [opened, setOpened] = useState<GuideStepId | null>(null)
   const total = steps.length
@@ -165,12 +214,14 @@ export function GuideCard({ steps, current, ai, primary, firstText, folded = fal
       if (lead === undefined) return t('guideStepDone')
       return t(primary.choices.length === 1 ? 'guidePrimaryAuto' : 'guidePrimaryPicked', { name: lead.name })
     }
+    if (id === 'gate') return gate.mode === '' ? t('guideStepDone') : t(GATE_LABEL[gate.mode])
     return t('guideFirstDone')
   }
 
   const body = (id: GuideStepId) => {
     if (id === 'ai') return <AiBody ai={ai} data={data} ui={ui} on={on} t={t} onCheck={onCheck} />
     if (id === 'primary') return <PrimaryBody primary={primary} t={t} />
+    if (id === 'gate') return <GateBody gate={gate} t={t} />
     return (
       <>
         <p className={css.stepDesc}>{firstText !== undefined ? t('guideFirstHint', { text: firstText }) : t('guideFirstNone')}</p>
@@ -219,6 +270,8 @@ export function GuideCard({ steps, current, ai, primary, firstText, folded = fal
                     <span className={css.stepTitle}>{title}</span>
                   </div>}
               {open && <div className={css.stepBody}>{body(step.id)}</div>}
+              {/* #2734 判断模型 still preparing: said under the folded ✓ too, not only inside the opened step. */}
+              {step.id === 'gate' && state === 'done' && !open && gate.note !== '' && <p className={css.gateNote} role="status">{gate.note}</p>}
             </li>
           )
         })}

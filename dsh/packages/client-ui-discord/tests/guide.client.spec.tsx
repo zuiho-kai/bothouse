@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
 import type { ChannelMember, ChannelMessage, ChannelSnapshot } from '../src/client/channel-source.ts'
 import { createCliGuide, NO_GUIDE, type CliCheck, type GuideActions, type GuideData } from '../src/client/guide/cli-source.ts'
-import { COLLAPSED_KEY } from '../src/client/guide/useGuide.tsx'
+import { COLLAPSED_KEY, GATE_KEY } from '../src/client/guide/useGuide.tsx'
 import gcss from '../src/client/guide/Guide.module.css'
 import pcss from '../src/client/ChannelsPage.module.css'
 import { zh } from '../src/client/locales.ts'
@@ -397,6 +397,43 @@ it('#2733 a CLI member added on first start but not logged in yet does not pass 
   render(<ChannelsPage {...props({ ...base, members: [me, codex], leadId: 'codex-cli' })} />)
   expect(card()!.dataset.current).toBe('ai')
   expect(mainButtons().map(b => [b.textContent, b.closest('li')!.dataset.cli])).toEqual([[zh.guideLogin, 'codex']])
+})
+
+it('#2734 谁来接话 shows up only once a second AI is connected: three choices with a line each, 点名才回 by default, one main button', async () => {
+  const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
+  const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
+  const a = { ...actions(), setPrimary: vi.fn(async () => {}), gateMode: vi.fn(async () => ({ mode: 'smart' as const })),
+    setGateMode: vi.fn(async (mode: 'addressed' | 'smart' | 'off') => ({ mode, note: mode === 'smart' ? '判断模型还在准备：正在下载它要用的 Python，下好后会自动启动' : '', pending: true })) }
+  // One AI (Codex not logged in): no 谁来接话.
+  const { rerender } = render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: false }, a)} />)
+  expect(states().map(s => s[0])).toEqual(['ai', 'primary', 'first'])
+  expect(a.gateMode).not.toHaveBeenCalled()
+  // The second one connects and the main bot is picked: 谁来接话 is the step to do now.
+  rerender(<ChannelsPage {...props({ ...base, guide: codexIn, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true }, a)} />)
+  expect(states()).toEqual([['ai', 'done'], ['primary', 'done'], ['gate', 'current'], ['first', 'todo']])
+  await waitFor(() => { expect(a.gateMode).toHaveBeenCalled() })
+  const row = step('gate')
+  expect(within(row).getByText(zh.guideGateDesc)).toBeTruthy()
+  const radios = within(row).getAllByRole('radio')
+  expect(radios.map(r => r.dataset.mode)).toEqual(['addressed', 'smart', 'off'])
+  for (const hint of [zh.guideGateAddressedHint, zh.guideGateSmartHint, zh.guideGateOffHint]) expect(within(row).getByText(hint)).toBeTruthy()
+  // Not picked in the guide yet: 点名才回 is the default, whatever the config says now.
+  expect(radios.find(r => r.getAttribute('aria-checked') === 'true')!.dataset.mode).toBe('addressed')
+  expect(mainButtons().map(b => b.textContent)).toEqual([zh.guideGateConfirm])
+  fireEvent.click(radios[1]!)
+  expect(a.setGateMode).not.toHaveBeenCalled()
+  fireEvent.click(within(row).getByRole('button', { name: zh.guideGateConfirm }))
+  await waitFor(() => { expect(a.setGateMode).toHaveBeenCalledWith('smart') })
+  // Saved: the step folds to ✓ with the pick, says the judge model is still preparing, and stays done on reload.
+  await waitFor(() => { expect(step('gate').dataset.state).toBe('done') })
+  expect(within(step('gate')).getByText(zh.guideGateSmart)).toBeTruthy()
+  expect(within(step('gate')).getByRole('status').textContent).toContain('判断模型还在准备')
+  expect(localStorage.getItem(GATE_KEY)).toBe('1')
+  expect(card()!.dataset.current).toBe('first')
+  cleanup()
+  render(<ChannelsPage {...props({ ...base, guide: codexIn, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true }, a)} />)
+  expect(step('gate').dataset.state).toBe('done')
+  await waitFor(() => { expect(within(step('gate')).getByText(zh.guideGateSmart)).toBeTruthy() })
 })
 it('#3150 the onboarding card shows only in the first channel; a later channel starts blank', () => {
   const twoRooms: ChannelSnapshot = {
