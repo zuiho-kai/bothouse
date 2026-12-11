@@ -189,8 +189,7 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 		}
 	} else if ev.Error != nil {
 		raw := ev.Error.Error()
-		lower := strings.ToLower(raw)
-		if strings.Contains(lower, "quota") || strings.Contains(lower, "resource_exhausted") {
+		if quotaErrorText(raw) {
 			if until, ok := quotaResetTime(raw, now); ok {
 				e.recordQuotaWindowFor(scope, until, session, "error_text")
 			}

@@ -114,10 +114,14 @@ func TestQuotaErrorText(t *testing.T) {
 	for msg, want := range map[string]bool{
 		"resource_exhausted: quota exceeded": true,
 		"insufficient_quota":                 true,
-		"Error: 用户额度不足, 剩余额度: $-0.116014 (request id: abc)": true,
-		"json-rpc -32603: Internal error: turn failed: 余额不足":        true,
-		"permission denied":                                           false,
-		"stream turn failed":                                          false,
+		"Error: 用户额度不足, 剩余额度: $-0.116014 (request id: abc)":  true,
+		"json-rpc -32603: Internal error: turn failed: 余额不足": true,
+		"insufficient balance":                  true,
+		"permission denied":                     false,
+		"insufficient permissions to read file": false,
+		"write /tmp/a: insufficient disk space": false,
+		"write /tmp/a: disk quota exceeded":     false,
+		"stream turn failed":                    false,
 	} {
 		if got := quotaErrorText(msg); got != want {
 			t.Errorf("quotaErrorText(%q) = %v, want %v", msg, got, want)

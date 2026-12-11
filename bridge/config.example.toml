@@ -123,8 +123,8 @@ level = "info" # debug, info, warn, error
 # tool_messages = true      # Show/hide tool progress messages (default: true) / 是否显示工具进度消息（默认 true）
 # show_context_indicator = true  # Show "[ctx: ~N%]" suffix on assistant replies (default: true)
 #                                # 在助手回复末尾显示「[ctx: ~N%]」上下文占用提示（默认 true 显示）
-# reply_footer = true            # Show Codex-like footer on assistant replies (default: true)
-#                                # 在助手回复底部显示类似 Codex 的状态行（默认 true 显示）
+# reply_footer = true            # Show Codex-like footer on assistant replies (default: false)
+#                                # 在助手回复底部显示类似 Codex 的状态行（默认 false 不显示）
 # hide_agent_footer = false      # Strip standalone model/token footer lines emitted by agents (default: false)
 #                                # 过滤 agent 自己混入正文的模型/token 统计 footer 行（默认 false 不过滤）
 
@@ -924,8 +924,8 @@ name = "my-backend"
 #                                  # 用户 2026-11-09「同一个人连发几条合并成一次回」。
 # gate_sender_silence_ms = 1500     # 停手多久才算说完，默认 1500ms（同上，石英默认 1.5s）。
 # gate_sender_silence_max_ms = 6000 # 从这批第一条算起最多等多久，默认 6000ms，到点必起轮（石英上限 6s）。
-# reply_footer = false             # Master toggle for the per-turn reply footer (default: true / show)
-#                                   # 每条助手回复底部状态 footer 总开关（默认 true 显示）
+# reply_footer = true              # Master toggle for the per-turn reply footer (default: false / hidden)
+#                                   # 每条助手回复底部状态 footer 总开关（默认 false 不显示）
 # show_context_indicator = false   # Hide the footer's first line: model · [effort ·] out/in/cw/cr · ctx % (default: true)
 #                                   # 隐藏 footer 第一行：model · [effort ·] out/in/cw/cr · ctx %（默认 true 显示）
 # show_workdir_indicator = false   # Hide the footer's second line: workspace directory (default: true)

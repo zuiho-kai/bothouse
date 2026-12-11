@@ -7,12 +7,15 @@ import (
 )
 
 // quotaErrorText reports whether an upstream error message says the account is
-// out of quota. Besides the English "quota"/"resource_exhausted" it catches the
-// relays' Chinese refusals (#3145: 「用户额度不足, 剩余额度: $-0.11…」 arrived as a
-// raw json-rpc internal error) and the API-style "insufficient" forms.
+// out of quota. It is the one list of such wordings (cooling, retry and the
+// chat notice all ask here). Besides the English "quota"/"resource_exhausted"
+// it catches the relays' Chinese refusals (#3145: 「用户额度不足, 剩余额度:
+// $-0.11…」 arrived as a raw json-rpc internal error) and a spent balance.
+// A bare "insufficient" is not enough: "insufficient permissions" or
+// "insufficient disk space" must keep their own text. So must a full disk.
 func quotaErrorText(msg string) bool {
-	raw := strings.ToLower(msg)
-	for _, mark := range []string{"quota", "resource_exhausted", "insufficient", "额度不足", "余额不足", "剩余额度"} {
+	raw := strings.ReplaceAll(strings.ToLower(msg), "disk quota", "")
+	for _, mark := range []string{"quota", "resource_exhausted", "insufficient balance", "insufficient credit", "insufficient fund", "额度不足", "余额不足", "剩余额度"} {
 		if strings.Contains(raw, mark) {
 			return true
 		}
