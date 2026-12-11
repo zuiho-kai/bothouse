@@ -176,6 +176,7 @@ const (
 	MsgPreviousProcessing        MsgKey = "previous_processing"
 	MsgQueueFull                 MsgKey = "queue_full"
 	MsgMessageQueued             MsgKey = "message_queued"
+	MsgInsertedIntoFreshSession  MsgKey = "inserted_into_fresh_session"
 	MsgMessageQueuedWaiting      MsgKey = "message_queued_waiting"
 	MsgMessageQueuedAgeUnknown   MsgKey = "message_queued_age_unknown"
 	MsgNoToolsAllowed            MsgKey = "no_tools_allowed"
@@ -1473,6 +1474,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏹ 已打斷目前這一輪",
 		LangJapanese:           "⏹ 現在のターンを中断しました。",
 		LangSpanish:            "⏹ Turno actual interrumpido.",
+	},
+	MsgInsertedIntoFreshSession: {
+		LangEnglish:            "↪ Starting a new session; your message goes into this turn.",
+		LangChinese:            "↪ 她正在开新会话，你的话会并进这一轮",
+		LangTraditionalChinese: "↪ 她正在開新會話，你的話會併進這一輪",
+		LangJapanese:           "↪ 新しいセッションを開始中です。メッセージはこのターンに含めます。",
+		LangSpanish:            "↪ Abriendo una sesión nueva; tu mensaje entra en este turno.",
 	},
 	MsgLocalGateInserted: {
 		LangEnglish:            "↪ Added to the current turn.",

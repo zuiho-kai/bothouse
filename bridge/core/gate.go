@@ -701,17 +701,21 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	content = e.withCallContext(p, msg, session, content, buffered)
 
 	inject := content
+	injected := injectFailed
 	if strings.TrimSpace(inject) == "" {
 		inject = "（补充附件，和刚才的消息是一起发的）"
 	}
-	if busy && g.canInject() && !msg.abortFront && e.injectIntoRunningTurn(interactiveKey, e.buildSenderPrompt(inject, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.ReplyCtx, msg.Images, msg.Files) {
+	if busy && g.canInject() && !msg.abortFront {
+		injected = injectOrHold(e, p, session, msg, interactiveKey, e.buildSenderPrompt(inject, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.Images, msg.Files)
+	}
+	if injected != injectFailed {
 		g.mu.Lock()
 		g.dropBuffered(interactiveKey, len(buffered))
 		g.mu.Unlock()
 		e.noteInjectedMessage(interactiveKey, msg.MessageID)
 		noteCarried(e, interactiveKey, msg.MessageID)
 		e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
-		e.insertNotice(p, msg.ReplyCtx, "↪ 已插入")
+		e.insertNotice(p, msg.ReplyCtx, insertReceipt(e, injected, "↪ 已插入"))
 		return true
 	}
 
@@ -819,14 +823,21 @@ func bufferedText(msg *Message) string {
 	text = strings.ReplaceAll(text, nativeQuotedReplyInstructions+"\n", "")
 	text = strings.ReplaceAll(text, nativeQuotedReplyInstructions, "")
 	text = strings.TrimSpace(text)
-	if ambient := strings.TrimSpace(msg.AmbientChat); ambient != "" {
-		if strings.HasPrefix(text, ambient) {
-			text = strings.TrimSpace(strings.TrimPrefix(text, ambient))
-		} else if i := strings.Index(text, ambient); i >= 0 {
-			// An older path could put another block (e.g. a quote) before the ambient chat;
-			// strip it there too so the buffer never keeps a stale copy of the group.
-			text = strings.TrimSpace(text[:i] + text[i+len(ambient):])
-		}
+	return stripAmbientChat(text, msg.AmbientChat)
+}
+
+func stripAmbientChat(text, ambient string) string {
+	ambient = strings.TrimSpace(ambient)
+	if ambient == "" {
+		return text
+	}
+	if strings.HasPrefix(text, ambient) {
+		return strings.TrimSpace(strings.TrimPrefix(text, ambient))
+	}
+	if i := strings.Index(text, ambient); i >= 0 {
+		// An older path could put another block (e.g. a quote) before the ambient chat;
+		// strip it there too so callers never keep a duplicate or stale copy.
+		return strings.TrimSpace(text[:i] + text[i+len(ambient):])
 	}
 	return text
 }
@@ -924,11 +935,28 @@ func (g *gateRuntime) bufferContext(interactiveKey string, msg *Message) {
 // turn is in flight; covers "text first, image 300ms later" splits too.
 // Claude Code folds it into the current turn (one result), exactly like typing mid-turn.
 func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx any, images []ImageAttachment, files []FileAttachment) bool {
+	return injectInto(e, nil, interactiveKey, preTurnInput{content: content, replyCtx: replyCtx, images: images, files: files}) != injectFailed
+}
+
+// injectInto is injectIntoRunningTurn. For a person's message (in.msg), a turn that has taken the session but
+// not sent its first prompt yet (opening a new session, sealing the old one, starting the CLI) holds it for that
+// prompt (#2711, preturn.go): the backend has no turn to take it. A bridge note is not held: if that turn ended
+// unsent there would be no message to queue, and its caller already handles a refusal.
+func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) injectResult {
+	if in.msg == nil || s == nil {
+		// fall through to the running turn
+	} else if held, fresh := holdForStartingTurn(s, interactiveKey, in); held {
+		if fresh {
+			return injectHeldFresh
+		}
+		return injectHeld
+	}
+	content, replyCtx, images, files := in.content, in.replyCtx, in.images, in.files
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[interactiveKey]
 	e.interactiveMu.Unlock()
 	if state == nil {
-		return false
+		return injectFailed
 	}
 	state.mu.Lock()
 	as := state.agentSession
@@ -940,7 +968,7 @@ func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx 
 	// in vain) must not take the message either: it would be lost or answered by another turn.
 	// Queued, it is answered by the next turn once the cancelled one ends.
 	if as == nil || !as.Alive() || localInput || cancelled {
-		return false
+		return injectFailed
 	}
 	// The injected message becomes part of this turn's input, so the turn's final answer must also
 	// carry what its reply context says about the trigger (InjectedReplyMerger, e.g. the lead
@@ -964,11 +992,11 @@ func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx 
 			}
 		}
 		state.mu.Unlock()
-		return false
+		return injectFailed
 	}
 	slog.Info("gate: injected into running turn", "interactive_key", interactiveKey, "len", len(content))
 	go e.releaseForegroundSubTask(interactiveKey, state, as, replyCtx)
-	return true
+	return injectSent
 }
 
 // releaseForegroundSubTask keeps a message injected into a running turn from waiting behind a

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +9,16 @@ import { zh } from '../src/client/locales.ts'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from '../src/client/ChannelsPage.module.css'
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); localStorage.clear() })
+// #3083: row hover actions are gone; edit/remove live on the member card opened by picking the row.
+// User 12-11: a member-list row opens the member card beside it; a right click @-mentions (as in Discord).
+const memberRow = (name: string): HTMLElement => within(screen.getByRole('complementary', { name: zh.activityPanel })).getByRole('button', { name: zh.memberPanelOpen.replace('{name}', name) })
+const pickMember = (name: string): void => { fireEvent.click(memberRow(name)) }
+const openMemberDialog = (name: string): void => {
+  pickMember(name)
+  fireEvent.click(screen.getByRole('button', { name: zh.memberMore }))
+  fireEvent.click(screen.getByRole('menuitem', { name: zh.memberMoreSettings }))
+}
 
 const ready: ChannelSnapshot = {
   phase: 'ready', error: undefined,
@@ -126,9 +135,10 @@ describe('channels page', () => {
       ...ready, thinking: {}, messages: [],
       members: [{ id: 'ju', name: '橘', kind: 'bot', online: false }],
     })} />)
-    const member = screen.getByTitle(zh.mentionPick.replace('{name}', '橘'))
+    const member = memberRow('橘')
     expect(member.parentElement?.classList.contains(css.offline)).toBe(true)
-    expect(member.textContent).toContain(zh.offline)
+    expect(member.getAttribute('title')).toContain(zh.offline)
+    expect(member.querySelector('[data-status]')?.getAttribute('data-status')).toBe('offline')
     fireEvent.click(screen.getByRole('button', { name: zh.channelSettings }))
     fireEvent.click(screen.getByRole('tab', { name: zh.settingsDispatch }))
     const lead = screen.getByLabelText(zh.channelLead) as HTMLSelectElement
@@ -167,7 +177,7 @@ describe('channels page', () => {
     expect(sidebar.queryByRole('button', { name: zh.channelSettings })).toBeNull()
     expect(screen.getByRole('button', { name: zh.channelSettings })).toBeTruthy()
     expect(screen.getByRole('button', { name: `+ ${zh.addMember}` })).toBeTruthy()
-    expect(sidebar.getByTitle(zh.mentionPick.replace('{name}', '橘'))).toBeTruthy()
+    expect(sidebar.getByRole('button', { name: zh.memberPanelOpen.replace('{name}', '橘') })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: zh.channelSettings }))
     const dialog = within(screen.getByRole('dialog', { name: zh.channelSettings }))
     fireEvent.click(dialog.getByRole('tab', { name: zh.settingsDispatch }))
@@ -387,13 +397,15 @@ describe('channels page', () => {
       parent_task: null, next_check_at: null, assign_msg_id: null, result_msg_id: null, note: null, returned_at: null,
     }] }
     const view = render(<ChannelsPage {...props(state)} />)
+    const dot = (): string | null | undefined => memberRow('橘').querySelector('[data-status]')?.getAttribute('data-status')
     expect(screen.queryByText('橘 正在输入…')).toBeNull()
-    expect(screen.getAllByText(zh.working).length).toBeGreaterThan(0)
+    expect(dot()).toBe('busy')
     view.rerender(<ChannelsPage {...props({ ...state, thinking: { 1: ['ju'] } })} />)
     expect(screen.getByText('橘 正在输入…')).toBeTruthy()
     view.rerender(<ChannelsPage {...props({ ...state, thinking: { 2: ['ju'] } })} />)
     expect(screen.queryByText('橘 正在输入…')).toBeNull()
-    expect(screen.getAllByText(zh.working).length).toBeGreaterThan(0)
+    expect(dot()).toBe('busy')
+    expect(memberRow('橘').getAttribute('title')).toContain(zh.working)
   })
 
   it('hangs a dispatched task card under its dispatch message and keeps the record card once', () => {
@@ -525,31 +537,39 @@ describe('channels page', () => {
     expect(notice).not.toContain('collab.yml')
   })
 
-  it('opens a member menu from a message avatar and inserts @ at the caret, keeping the draft (#123)', () => {
+  // User 12-11 (「还不如做成小弹唱窗 类似discord」): an author's avatar opens the member card beside it.
+  it('opens the member card from a message avatar; outside press and Esc close it; @ inserts at the caret, keeping the draft (#123)', () => {
     const send = vi.fn(async () => {})
-    render(<ChannelsPage {...props({ ...ready, thinking: {} }, send)} />)
+    const people = { ...ready, thinking: {}, members: [{ id: 'ju', name: '橘', kind: 'human' as const, online: true }] }
+    render(<ChannelsPage {...props(people, send)} />)
     const input = screen.getByRole('combobox') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '你好世界', selectionStart: 2, selectionEnd: 2 } })
-    const avatar = screen.getByRole('button', { name: '橘 的成员操作' })
+    const avatar = within(screen.getByRole('log')).getByRole('button', { name: zh.memberPanelOpen.replace('{name}', '橘') })
+    const card = (): HTMLElement | null => screen.queryByRole('dialog', { name: zh.memberCard.replace('{name}', '橘') })
 
-    // Outside press closes the menu; draft untouched, nothing sent.
+    // Outside press closes the card; draft untouched, nothing sent.
     fireEvent.click(avatar)
-    expect(screen.getByRole('menu')).toBeTruthy()
-    fireEvent.mouseDown(screen.getByRole('log'))
+    expect(card()).toBeTruthy()
+    expect(avatar.getAttribute('aria-expanded')).toBe('true')
     expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.pointerDown(screen.getByRole('log'))
+    expect(card()).toBeNull()
     expect(input.value).toBe('你好世界')
 
-    // Esc closes it too.
+    // Esc closes it too; the same avatar toggles it.
     fireEvent.click(avatar)
-    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.keyDown(card()!, { key: 'Escape' })
+    expect(card()).toBeNull()
+    fireEvent.click(avatar)
+    fireEvent.click(avatar)
+    expect(card()).toBeNull()
 
-    // Pressing inside keeps it open; "@" inserts at the caret and closes the menu.
+    // Pressing inside keeps it open; the @ icon inserts at the caret and closes the card.
     fireEvent.click(avatar)
-    const item = screen.getByRole('menuitem', { name: zh.avatarMention })
-    fireEvent.mouseDown(item)
-    fireEvent.click(item)
-    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.pointerDown(card()!)
+    expect(card()).toBeTruthy()
+    fireEvent.click(within(card()!).getByRole('button', { name: zh.memberMentionIcon.replace('{name}', '橘') }))
+    expect(card()).toBeNull()
     expect(input.value).toBe('你好 @橘 世界')
     expect(send).not.toHaveBeenCalled()
   })
@@ -560,13 +580,10 @@ describe('channels page', () => {
     const input = screen.getByRole('combobox') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '你好 世界', selectionStart: 3, selectionEnd: 3 } })
     fireEvent.select(input, { target: { selectionStart: 3, selectionEnd: 3 } })
-    fireEvent.click(screen.getByRole('button', { name: '橘 的成员操作' }))
-    expect(screen.getByRole('menu')).toBeTruthy()
-    const target = screen.getByRole('button', { name: '小白 的成员操作' })
+    const target = within(screen.getByRole('log')).getByRole('button', { name: zh.memberPanelOpen.replace('{name}', '小白') })
     expect(fireEvent.contextMenu(target)).toBe(false)
     expect(input.value).toBe('你好 @小白 世界')
     expect(document.activeElement).toBe(input)
-    expect(screen.queryByRole('menu')).toBeNull()
     expect(send).not.toHaveBeenCalled()
   })
 
@@ -576,7 +593,7 @@ describe('channels page', () => {
       { ...ready.messages[0], id: 3, author: 'gone', name: '走了' },
     ]
     render(<ChannelsPage {...props({ ...ready, messages, thinking: {} })} />)
-    expect(screen.queryByRole('button', { name: /的成员操作/ })).toBeNull()
+    expect(within(screen.getByRole('log')).queryByRole('button', { name: /的成员操作|的资料/ })).toBeNull()
   })
 
   it('keeps the draft until acknowledgement, blocks duplicate sends and respects IME and Shift+Enter', async () => {
@@ -803,7 +820,8 @@ describe('channels page', () => {
     expect(screen.getByRole('listbox')).toBeTruthy()
     fireEvent.click(screen.getByRole('option'))
     expect(input.value).toBe('看看 @橘 ')
-    fireEvent.click(screen.getByTitle('在输入框里 @橘'))
+    // A right click on a member-list row mentions it (a left click opens the member card).
+    fireEvent.contextMenu(memberRow('橘'))
     expect(input.value).toBe('看看 @橘 @橘 ')
   })
 
@@ -929,7 +947,7 @@ describe('channels page', () => {
       { provider: 'broken', name: 'Broken', models: [], error: 'no key' },
     ])
     render(<ChannelsPage {...p} />)
-    fireEvent.click(screen.getAllByRole('button', { name: zh.editMember })[0])
+    openMemberDialog('鲸鱼娘')
     const dialog = await screen.findByRole('dialog')
     await act(async () => {})
     fireEvent.change(screen.getByLabelText(zh.memberName), { target: { value: 'Coder' } })
@@ -943,6 +961,65 @@ describe('channels page', () => {
     expect(p.updateMember).toHaveBeenCalledWith('ds', { name: 'Coder', nameCustomized: true, persona: '写代码', avatar: 'whale', model: { provider: 'relay', model: 'deepseek-v4.1-flash' } })
   })
 
+  // User 12-11: 「重构一下 这块设计 还不如做成小弹唱窗 类似discord」 — an avatar opens a small card beside it;
+  // everything is edited where it shows: avatar, name, persona, model. No row of text buttons.
+  it('opens the member card from a message or member-row avatar and edits avatar, name, persona and model in place', async () => {
+    const ds = { id: 'ds', name: '鲸鱼娘', kind: 'dsh' as const, online: true, editable: true, persona: '写代码的鲸鱼', avatar: 'whale' }
+    const state: ChannelSnapshot = {
+      ...ready, members: [...ready.members, ds], thinking: {},
+      messages: [...ready.messages, { id: 2, room_id: 1, author_kind: 'role', author: 'ds', name: '鲸鱼娘', text: '好', created_at: 2, card: null, from_turn: null }],
+    }
+    const p = props(state)
+    ;(p.listModels as ReturnType<typeof vi.fn>).mockResolvedValue([{ provider: 'relay', name: '中转站', models: [{ id: 'deepseek-v4.1-flash', name: 'deepseek-v4.1-flash' }] }])
+    render(<ChannelsPage {...p} />)
+    const input = screen.getByRole('combobox') as HTMLTextAreaElement
+    fireEvent.click(within(screen.getByRole('log')).getByRole('button', { name: zh.memberPanelOpen.replace('{name}', '鲸鱼娘') }))
+    const card = screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '鲸鱼娘') })
+    expect(card.closest('[aria-modal]')).toBeNull()
+    await act(async () => {})
+    // No row of text buttons; 移除 sits in the 「…」 menu.
+    for (const text of [zh.memberActionMention, zh.memberActionPersona, zh.dmOpen, zh.removeMember]) expect(within(card).queryByRole('button', { name: text })).toBeNull()
+    fireEvent.click(within(card).getByRole('button', { name: zh.memberMore }))
+    expect(within(card).getByRole('menuitem', { name: zh.removeMember })).toBeTruthy()
+    fireEvent.click(within(card).getByRole('button', { name: zh.memberMore }))
+    // Avatar: one click opens the picker, a portrait saves at once.
+    fireEvent.click(within(card).getByRole('button', { name: zh.memberAvatarChangeFor.replace('{name}', '鲸鱼娘') }))
+    const picker = within(card).getByRole('radiogroup', { name: zh.memberAvatar })
+    expect(picker.querySelector('[role="radio"][title="whale"]')?.getAttribute('aria-checked')).toBe('true')
+    await act(async () => { fireEvent.click(picker.querySelector('[role="radio"][title="orange"]') as Element) })
+    expect(p.updateMember).toHaveBeenCalledWith('ds', { avatar: 'orange' })
+    await waitFor(() => { expect(within(card).queryByRole('radiogroup', { name: zh.memberAvatar })).toBeNull() })
+    // Name: a click turns it into an input; Enter saves.
+    fireEvent.click(within(card).getByRole('button', { name: `鲸鱼娘 · ${zh.memberRenameHint}` }))
+    const name = within(card).getByLabelText(zh.memberRenameLabel.replace('{name}', '鲸鱼娘')) as HTMLInputElement
+    fireEvent.change(name, { target: { value: '大鲸鱼' } })
+    await act(async () => { fireEvent.keyDown(name, { key: 'Enter' }) })
+    expect(p.updateMember).toHaveBeenCalledWith('ds', { name: '大鲸鱼', nameCustomized: true })
+    // Persona: edited in place, saved on blur.
+    const persona = within(card).getByLabelText(zh.memberPersonaShort) as HTMLTextAreaElement
+    expect(persona.value).toBe('写代码的鲸鱼')
+    fireEvent.change(persona, { target: { value: '写前端的鲸鱼' } })
+    await act(async () => { fireEvent.blur(persona) })
+    expect(p.updateMember).toHaveBeenCalledWith('ds', { persona: '写前端的鲸鱼' })
+    expect(within(card).getByRole('status').textContent).toBe(zh.memberSaved)
+    // Model: a dropdown that saves on change.
+    const model = within(card).getByLabelText(zh.memberModelLabel) as HTMLSelectElement
+    await act(async () => { fireEvent.change(model, { target: { value: 'relay\u0000deepseek-v4.1-flash' } }) })
+    expect(p.updateMember).toHaveBeenCalledWith('ds', { model: { provider: 'relay', model: 'deepseek-v4.1-flash' } })
+    expect(screen.queryAllByRole('dialog')).toHaveLength(1)
+    // A bot from the config file: the same card read-only, no avatar button, no persona box, no error.
+    fireEvent.click(memberRow('橘'))
+    const bot = screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '橘') })
+    expect(within(bot).queryByRole('button', { name: zh.memberAvatarChangeFor.replace('{name}', '橘') })).toBeNull()
+    expect(within(bot).queryByLabelText(zh.memberPersonaShort)).toBeNull()
+    expect(within(bot).getByText(zh.memberReadOnlyHint)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    // The member list: the row opens the card, the draft stays.
+    fireEvent.click(memberRow('鲸鱼娘'))
+    expect(screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '鲸鱼娘') })).toBeTruthy()
+    expect(input.value).toBe('')
+  })
+
   it('offers edit and remove only for members created in the UI', async () => {
     const state: ChannelSnapshot = {
       ...ready, thinking: {},
@@ -953,14 +1030,24 @@ describe('channels page', () => {
     }
     const p = props(state)
     render(<ChannelsPage {...p} />)
-    expect(screen.getAllByRole('button', { name: zh.editMember })).toHaveLength(1)
-    expect(screen.getByText('relay/m1')).toBeTruthy()
-    expect(screen.getByText(zh.defaultModel)).toBeTruthy()
+    // #3083: no hover toolbar on the rows any more.
+    expect(screen.queryByRole('button', { name: zh.editMember })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.quotaOpen })).toBeNull()
+    // The config-file member's card: its model as text, no 「…」 menu (nothing to edit or remove).
+    pickMember('DeepSeek')
+    const ds = screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', 'DeepSeek') })
+    expect(within(ds).getByText(zh.defaultModel)).toBeTruthy()
+    expect(within(ds).queryByRole('button', { name: zh.memberMore })).toBeNull()
+    pickMember('Coder')
+    const coder = screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', 'Coder') })
+    await act(async () => {})
+    expect((within(coder).getByLabelText(zh.memberModelLabel) as HTMLSelectElement).value).toBe('relay\u0000m1')
+    fireEvent.click(within(coder).getByRole('button', { name: zh.memberMore }))
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.removeMember })) })
+    await act(async () => { fireEvent.click(within(coder).getByRole('menuitem', { name: zh.removeMember })) })
     expect(p.removeMember).toHaveBeenCalledExactlyOnceWith('coder')
     confirm.mockRestore()
-    fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+    openMemberDialog('Coder')
     expect((screen.getByLabelText(zh.memberPersona) as HTMLTextAreaElement).value).toBe('写代码')
   })
 
@@ -989,7 +1076,7 @@ describe('channels page', () => {
     const p = props(state)
     ;(p as unknown as { listClis: unknown }).listClis = vi.fn(async () => [{ cli: 'claude', path: '/bin/claude' }])
     render(<ChannelsPage {...p} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+    openMemberDialog('CC')
     const dialog = await screen.findByRole('dialog')
     await act(async () => {})
     expect(dialog.querySelector('[role="radio"][title="dragon"]')?.getAttribute('aria-checked')).toBe('true')
@@ -1006,7 +1093,7 @@ describe('channels page', () => {
     const p = props(state)
     ;(p as unknown as { listClis: unknown }).listClis = vi.fn(async () => [{ cli: 'claude', path: '/bin/claude' }])
     render(<ChannelsPage {...p} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+    openMemberDialog('CC')
     const dialog = await screen.findByRole('dialog')
     await act(async () => {})
     const select = screen.getByRole('combobox', { name: zh.memberPermission }) as HTMLSelectElement
@@ -1035,25 +1122,19 @@ describe('channels page', () => {
     const page = view.container.firstElementChild as HTMLElement
     const input = screen.getByRole('combobox') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '草稿' } })
-    // #2461: right drawer starts collapsed and opens via topbar avatar pill, closes via ×.
-    const openRight = () => {
-      const avatars = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')
-      fireEvent.click(avatars[0]!)
-    }
-    openRight()
+    // 12-11: the members sit in the right column by default; × takes them out, the head button brings them back.
     const baseline = page.className
     fireEvent.click(screen.getByRole('button', { name: zh.collapseRooms }))
     const roomsOnly = page.className
     expect(screen.getByRole('button', { name: zh.expandRooms }).getAttribute('aria-expanded')).toBe('false')
-    expect(screen.getByRole('button', { name: zh.collapseMembers }).getAttribute('aria-expanded')).toBe('true')
-    fireEvent.click(screen.getByRole('button', { name: zh.collapseMembers }))
+    fireEvent.click(screen.getByRole('button', { name: zh.membersClose }))
     const both = page.className
     expect(new Set([baseline, roomsOnly, both]).size).toBe(3)
     expect(screen.getByRole('button', { name: zh.expandRooms })).toBeTruthy()
     expect((screen.getByRole('combobox') as HTMLTextAreaElement).value).toBe('草稿')
     expect(screen.getByText('<script>alert(1)</script>')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: zh.expandRooms }))
-    openRight()
+    fireEvent.click(screen.getByRole('button', { name: zh.membersShow }))
     expect(page.className).toBe(baseline)
     expect(screen.getByRole('button', { name: 'general' }).getAttribute('aria-current')).toBe('true')
     expect((screen.getByRole('combobox') as HTMLTextAreaElement).value).toBe('草稿')

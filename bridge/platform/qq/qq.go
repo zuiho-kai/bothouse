@@ -125,6 +125,11 @@ type Platform struct {
 	// now reads the current time; tests overwrite it to make the catch-up
 	// windows deterministic. nil means time.Now.
 	now func() time.Time
+
+	turnSent     turnSentLog
+	msgOrder     msgOrderCache
+	knownGroups  sync.Map // groupID string -> struct{}
+	knownPrivate sync.Map // userID string -> struct{}
 }
 
 // teamPlatforms: QQ number → *Platform for every QQ bot in this process, so a
@@ -200,20 +205,22 @@ func New(opts map[string]any) (core.Platform, error) {
 	// （main.go: opts["cc_data_dir"] = cfg.DataDir），且 config 在 data_dir
 	// 为空时会填默认值，所以生产上这里不会是空串 —— 水位确实落盘。opts 里缺
 	// 键只会出现在直接构造 Platform 的测试中，那时退化为内存水位。
-	var watermarkPath string
+	var watermarkPath, turnSentPath string
 	if dataDir, _ := opts["cc_data_dir"].(string); dataDir != "" {
 		project, _ := opts["cc_project"].(string)
 		if project == "" {
 			project = "default"
 		}
-		watermarkPath = filepath.Join(dataDir, "qq", watermarkPathSegment(project), "recv-watermark.json")
+		dir := filepath.Join(dataDir, "qq", watermarkPathSegment(project))
+		watermarkPath = filepath.Join(dir, "recv-watermark.json")
+		turnSentPath = filepath.Join(dir, "turn-sent.json")
 	}
 
 	watch, err := newGroupWatch(opts)
 	if err != nil {
 		return nil, fmt.Errorf("qq: group watch: %w", err)
 	}
-	return &Platform{
+	p := &Platform{
 		groupWatch:            watch,
 		watermark:             newRecvWatermark(watermarkPath),
 		wsURL:                 wsURL,
@@ -229,7 +236,11 @@ func New(opts map[string]any) (core.Platform, error) {
 		shareSessionInChannel: shareSessionInChannel,
 		project:               project,
 		httpURL:               httpURL,
-	}, nil
+	}
+	if turnSentPath != "" {
+		p.turnSent.load(turnSentPath)
+	}
+	return p, nil
 }
 
 func (p *Platform) Name() string { return "qq" }
@@ -751,6 +762,7 @@ func (p *Platform) handleMessage(payload map[string]any) {
 		UserID:          strconv.FormatInt(userID, 10),
 		UserName:        userName,
 		ChatName:        chatName,
+		ChannelID:       channelKey,
 		ChannelKey:      channelKey,
 		Content:         content,
 		Reference:       reference,
@@ -787,6 +799,12 @@ func (p *Platform) handleMessage(payload map[string]any) {
 	}
 
 	slog.Debug("qq: message received", "type", msgType, "user", userID, "text_len", len(content), "mentioned", mentioned)
+	if msgType == "group" {
+		p.knownGroups.Store(channelKey, struct{}{})
+	} else {
+		p.knownPrivate.Store(channelKey, struct{}{})
+	}
+	p.observeMessageOrder(msgIDStr, payload)
 	// Record before dispatch, not after: the handler only queues the turn, and
 	// a crash mid-turn must not make the same message look unhandled next time.
 	if p.watermark != nil {
@@ -1320,9 +1338,31 @@ var _ core.AtMentionSender = (*Platform)(nil)
 // the bot just like an @ (core/gate_local.go), and the text is what the quote
 // shows to the model.
 func (p *Platform) recordSent(result map[string]any, text string, rctx *replyContext) {
+	if rctx != nil {
+		if rctx.messageType == "group" && rctx.groupID != 0 {
+			p.knownGroups.Store(strconv.FormatInt(rctx.groupID, 10), struct{}{})
+		} else if rctx.messageType == "private" && rctx.userID != 0 {
+			p.knownPrivate.Store(strconv.FormatInt(rctx.userID, 10), struct{}{})
+		}
+	}
 	if id := jsonInt64(result, "message_id"); id != 0 {
+		idStr := strconv.FormatInt(id, 10)
+		quoteChat := ""
+		if rctx != nil {
+			quoteChat = rctx.quoteChat()
+		}
 		// "你" matches how groupContext labels this bot's own lines.
-		p.storeQuote(strconv.FormatInt(id, 10), text, "你", true, p.selfID, rctx.quoteChat())
+		p.storeQuote(idStr, text, "你", true, p.selfID, quoteChat)
+		p.recordOutboundOrder(idStr)
+		if rctx != nil && rctx.recordSent != nil {
+			rctx.recordSent(idStr)
+		}
+		if rctx != nil && rctx.agent {
+			p.turnSent.add(quoteChat, idStr)
+			if rctx.recordAgentReply != nil {
+				rctx.recordAgentReply(idStr)
+			}
+		}
 	}
 }
 
@@ -1392,6 +1432,7 @@ func (p *Platform) SendImage(ctx context.Context, replyCtx any, img core.ImageAt
 		if err != nil {
 			return fmt.Errorf("qq: send image: %w", err)
 		}
+		p.recordSent(result, "[图片]", rctx)
 		return nil
 	}
 
@@ -1401,6 +1442,7 @@ func (p *Platform) SendImage(ctx context.Context, replyCtx any, img core.ImageAt
 	if err != nil {
 		return fmt.Errorf("qq: send image: %w", err)
 	}
+	p.recordSent(result, "[图片]", rctx)
 	return nil
 }
 
@@ -1811,11 +1853,14 @@ func (p *Platform) callHTTPAPIContext(ctx context.Context, action string, params
 // ── Helpers ─────────────────────────────────────────────────────
 
 type replyContext struct {
-	messageType string // "private" or "group"
-	userID      int64
-	groupID     int64
-	sessionKey  string // conversation key, named in outbound receipts
-	inMessageID string // inbound message that triggered the send; empty for proactive sends
+	messageType      string // "private" or "group"
+	userID           int64
+	groupID          int64
+	sessionKey       string // conversation key, named in outbound receipts
+	inMessageID      string // inbound message that triggered the send; empty for proactive sends
+	agent            bool
+	recordSent       func(string)
+	recordAgentReply func(string)
 }
 
 func (p *Platform) ReconstructReplyCtx(sessionKey string) (any, error) {
@@ -2195,6 +2240,7 @@ func (p *Platform) SendFile(ctx context.Context, replyCtx any, file core.FileAtt
 	if err != nil {
 		return fmt.Errorf("qq: SendFile private: %w", err)
 	}
+	p.recordSent(result, "[文件 "+name+"]", rctx)
 	return nil
 }
 

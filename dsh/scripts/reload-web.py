@@ -60,6 +60,29 @@ ANNOUNCE = re.compile(r'dsh web: (https?://\S+)')
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+# Kill guard copied verbatim from bridge/contrib/lead/_killguard.py (#2740); test_killguard.py keeps it identical.
+class KillRefused(PermissionError):
+    pass
+
+
+def guarded_kill(pid, sig=signal.SIGTERM, group=False):
+    """Send sig to the exact pid (group=True: to the process group whose id is pid) after the guard."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        raise KillRefused(f"kill refused: not an exact pid: {pid!r}")
+    if pid <= 1:
+        raise KillRefused(f"kill refused: pid {pid} (0/1/negative would hit a whole group, launchd or every process)")
+    if pid == os.getpid():
+        raise KillRefused(f"kill refused: pid {pid} is this process")
+    if pid == os.getppid():
+        raise KillRefused(f"kill refused: pid {pid} is the parent of this process")
+    if hasattr(os, "getpgrp") and pid == os.getpgrp():
+        raise KillRefused(f"kill refused: pid {pid} leads this process's own process group")
+    if group:
+        os.killpg(pid, sig)
+    else:
+        os.kill(pid, sig)
+
+
 def command(args):
     """Run a read-only probe command; a missing/failing tool becomes one readable line, not a traceback."""
     try:
@@ -322,7 +345,7 @@ def restart(port, old_pid, state_path, log_path, node, dsh, dry_run=False,
         new_pid = kickstart(supervised, launchctl)
         process = None
     else:
-        os.kill(old_pid, signal.SIGTERM)
+        guarded_kill(old_pid, signal.SIGTERM)
         if not wait_gone(old_pid):
             raise SystemExit('reload-web: pid %d did not stop' % old_pid)
         # long-running-ok: detached host, same argv/environment/port as the one just stopped.

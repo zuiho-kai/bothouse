@@ -288,6 +288,7 @@ type Engine struct {
 	coldFreshMinTokens int
 	coldFreshMaxTokens int
 	sealAhead          sealAheadState // minutes written before the context swap (seal_ahead.go)
+	// The hold for a turn being prepared (#2711) lives on the Session whose turn it is, see preturn.go.
 	// ctxWindows: agent session ID -> context window its CLI reported (int), so the
 	// context-size check can stay under the CLI's own compaction point (see handoff.go).
 	ctxWindows sync.Map
@@ -1749,6 +1750,14 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 	if e.multiWorkspace {
 		e.migrateLegacyWorkspaceBindings(msg)
 	}
+	// #2751: the channel's folder (channel_folder.go) routes like send --cwd, so the session's
+	// later lookups (stop, replies, cron) find the same per-folder agent; a cleared folder
+	// drops that routing again.
+	if folderKey := channelFolderRoute(e, msg); folderKey != "" {
+		e.bindSendWorkDir(msg.SessionKey, folderKey)
+	} else if isChannelFolderKey(e.sendWorkDirForSession(msg.SessionKey)) {
+		unbindChannelFolder(e, msg.SessionKey)
+	}
 	if forcedWorkDir := e.sendWorkDirForSession(msg.SessionKey); forcedWorkDir != "" {
 		e.bindSendWorkDir(msg.SessionKey, forcedWorkDir)
 		var err error
@@ -1839,10 +1848,10 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 		}
 		content = e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked),
 			msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-		if e.injectIntoRunningTurn(interactiveKey, content, msg.ReplyCtx, msg.Images, msg.Files) {
+		if r := injectOrHold(e, p, session, msg, interactiveKey, content, msg.Images, msg.Files); r != injectFailed {
 			noteCarried(e, interactiveKey, msg.MessageID)
 			e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
-			e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
+			e.insertNotice(p, msg.ReplyCtx, insertReceipt(e, r, e.i18n.T(MsgLocalGateInserted)))
 			return
 		}
 	}

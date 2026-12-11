@@ -508,6 +508,9 @@ paths:
                 replyDetails:
                   type: string
                   description: Optional bridge footer for a live chat reply.
+                replyTo:
+                  type: string
+                  description: Original message for a desktop question preview when `chatReply` is true. The host collapses whitespace and limits the preview to 80 characters including any trailing `...`.
                 speak:
                   type: boolean
                   default: false
@@ -4353,6 +4356,9 @@ components:
         replyDetails:
           type: string
           description: Optional bridge footer for a live chat reply.
+        replyTo:
+          type: string
+          description: Bounded original-message preview for a desktop reply.
         voiceTo:
           type: string
           enum: [web, desktop]

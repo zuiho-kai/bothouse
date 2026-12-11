@@ -141,6 +141,9 @@ jobs:
       - run: npm ci --no-audit --no-fund && node --test test/*.test.mjs
         if: ${{ !cancelled() }}
         working-directory: tunnel-relay
+      # #2740: kill guard + repo lint (no kill-everything forms; scripts signal only exact pids through the guard)
+      - run: python3 -I contrib/lead/test_killguard.py
+        if: ${{ !cancelled() }}
       - run: python3 -I contrib/lead/test_bgrun.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/hooks/test_hooks.py
@@ -523,6 +526,24 @@ jobs:
           name: windows-e2e-${{ matrix.leg }}
           path: ${{ runner.temp }}/e2e
           if-no-files-found: ignore
+
+  # One-command uninstall on real Windows (#2705): install.ps1 (latest release), leave the usual footprints
+  # (first run, scheduled task, global hooks, DSH profile link, pet/window data), uninstall.ps1 with no
+  # question, check nothing is left, reinstall and check it starts as a new user.
+  windows-uninstall:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install, uninstall, check, reinstall
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/release-check/windows_uninstall.ps1
 
   # dsh/collab's node tests on Windows (bridge-checks runs them on Linux only), same autocrlf checkout.
   dsh-collab-windows:

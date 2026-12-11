@@ -378,3 +378,41 @@ func TestCalledChannelBackfillWithoutGate(t *testing.T) {
 			userTextOf(msg), session.GetLastSeenMsgID())
 	}
 }
+
+func TestWithCallContext_StripsAmbientChatWhenBackfillSucceeds(t *testing.T) {
+	p := &historyPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "qq"},
+		history: []ChannelHistoryMessage{
+			{ID: "100", Author: "a", Content: "seen", Time: time.Now()},
+			{ID: "101", Author: "b", Content: "unseen", Time: time.Now()},
+		},
+	}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	session := e.sessions.GetOrCreateActive("qq:g:1")
+	session.SetLastSeenMsgID("100")
+	ambient := "[recent]\nb: unseen"
+	msg := &Message{
+		Platform: "qq", SessionKey: "qq:g:1", ChannelID: "1", MessageID: "102",
+		Content: ambient + "\ncaller: ping", AmbientChat: ambient, Mentioned: true,
+	}
+	got := e.withCallContext(p, msg, session, msg.Content, nil)
+	if strings.Contains(got, ambient) {
+		t.Fatalf("duplicate ambient chat kept after successful backfill:\n%s", got)
+	}
+	if !strings.Contains(got, "unseen") || !strings.Contains(got, "caller: ping") {
+		t.Fatalf("backfill or caller content missing:\n%s", got)
+	}
+	if msg.AmbientChat != "" {
+		t.Fatalf("AmbientChat = %q, want cleared after backfill", msg.AmbientChat)
+	}
+
+	failMsg := &Message{
+		Platform: "qq", SessionKey: "qq:g:1", ChannelID: "1", MessageID: "",
+		Content: ambient + "\ncaller: ping", AmbientChat: ambient, Mentioned: true,
+	}
+	fallbackGot := e.withCallContext(p, failMsg, session, failMsg.Content, nil)
+	if !strings.Contains(fallbackGot, ambient) {
+		t.Fatalf("ambient chat should stay as fallback when backfill did not run:\n%s", fallbackGot)
+	}
+}

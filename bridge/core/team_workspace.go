@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -716,6 +717,39 @@ func (e *Engine) staleHandoffEnv(sessionKey, id string) bool {
 			return false
 		}
 	}
+	return true
+}
+
+// freshForNewTask gives a workspace session an empty context when the task it was on has ended and a
+// later one is in work there: one task, one conversation. A workspace that is released between tasks is
+// reset anyway (ResetTeamWorkspaceSessions); this covers a workspace handed its next task before that,
+// where the new task would re-read the whole previous one on every step. Reports whether it did; the
+// caller saves the session.
+func freshForNewTask(e *Engine, session *Session, sessionKey string) bool {
+	ids := e.workspaceOpenHandoffIDs(sessionKey)
+	if len(ids) == 0 {
+		return false
+	}
+	newest := ids[len(ids)-1]
+	session.mu.Lock()
+	had := session.TaskHandoff
+	session.TaskHandoff = newest
+	session.mu.Unlock()
+	if had == "" || slices.Contains(ids, had) {
+		return false
+	}
+	hadAt, err1 := strconv.ParseInt(had, 10, 64)
+	newAt, err2 := strconv.ParseInt(newest, 10, 64)
+	if err1 != nil || err2 != nil || newAt <= hadAt {
+		return false // the later task ended first; this one goes on in the same conversation
+	}
+	id := session.GetAgentSessionID()
+	if id == "" || id == ContinueSession {
+		return false
+	}
+	session.SetAgentSessionID("", "")
+	session.TakeHandoffFrom()
+	slog.Info("team workspace: new task, starting a fresh conversation", "session_key", sessionKey, "old_agent_session", id)
 	return true
 }
 

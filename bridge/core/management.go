@@ -132,6 +132,7 @@ type ManagementServer struct {
 	keyRequestOpener   func(path string)
 	saveProviderAPIKey func(project, provider, apiKey string) error
 	saveAgentEnv       func(project, key, value string) error // DSH roles: config.SaveAgentEnv
+	secretDataDir      string                                 // where "bothouse secret ask" stores values (secret_store.go)
 }
 
 // NewManagementServer creates a new management API server.

@@ -3,6 +3,31 @@
 #   bash ~/cc-connect/contrib/gate/sync_gate.sh
 # 顺序很重要：先停切换器（它退出时会按 PID 停掉 Windows 上旧目录的闸门），
 # 再部署到 Windows 的一个新目录（不覆盖旧目录），改脚本默认目录，最后启动切换器。
+# Kill guard copied verbatim from bridge/contrib/lead/killguard.sh (#2740); test_killguard.py keeps it identical.
+kg_kill() {
+  local sig=-TERM grp= p me=$$ sub=${BASHPID:-$$} pp=$PPID pg rc=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -g) grp=-; shift ;;
+      -[A-Z]*) sig=$1; shift ;;
+      --) shift; break ;;
+      -*) echo "kg_kill: refused option '$1' (signals by name only); nothing sent" >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || { echo "kg_kill: no pid given; nothing sent" >&2; return 2; }
+  pg=$(ps -o pgid= -p "$me" | tr -d ' ')
+  for p in "$@"; do
+    case "$p" in ''|*[!0-9]*) echo "kg_kill: refused '$p': not an exact pid; nothing sent" >&2; return 2 ;; esac
+    if [ "$p" -le 1 ] || [ "$p" -eq "$me" ] || [ "$p" -eq "$sub" ] || [ "$p" -eq "$pp" ] || [ "$p" -eq "${pg:-0}" ]; then
+      echo "kg_kill: refused pid $p (0/1, this shell, its parent or its own group leader); nothing sent" >&2
+      return 2
+    fi
+  done
+  for p in "$@"; do kill "$sig" -- "$grp$p" 2>/dev/null || rc=1; done
+  return $rc
+}
+
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # 必须给：GPU 机器的 SSH 目标、它的 Windows 用户目录在 WSL 里的路径（scp 传到 Windows 用户目录）
@@ -21,7 +46,7 @@ python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$TEAM" || { echo "�
 PID="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null || true)"
 if [ -n "$PID" ]; then
   echo "停切换器 PID $PID"
-  kill "$PID"
+  kg_kill -TERM $PID
   for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
   kill -0 "$PID" 2>/dev/null && { echo "切换器 30 秒没退出，停止同步"; exit 1; }
 fi

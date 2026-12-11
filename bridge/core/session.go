@@ -68,6 +68,8 @@ type Session struct {
 	// bridge restart does not fall back to the 200k guess and swap a 1M context at 140k (#2521).
 	ContextWindow   int    `json:"context_window,omitempty"`
 	ContextWindowOf string `json:"context_window_of,omitempty"`
+	// TaskHandoff is the workspace handoff (teamHandoffID) this conversation works on; see freshForNewTask.
+	TaskHandoff string `json:"task_handoff,omitempty"`
 	// Interrupted is the request of a turn that ended in an error (interrupted_turn.go, #1514).
 	Interrupted *InterruptedTurn `json:"interrupted,omitempty"`
 
@@ -90,6 +92,9 @@ type Session struct {
 	// maomao fork: posts up to freshDoneUpTo already went to an earlier fresh context
 	// (freshContextImages); freshDonePending replaces it once the turn is sent.
 	freshDoneUpTo, freshDonePending string
+	// preTurn holds what people said while this conversation's turn was being prepared, before its
+	// first prompt went out (#2711, preturn.go); open is false between turns. Guarded by mu.
+	preTurn preTurnHold
 	// backfillMu makes reading the channel since last seen and marking it seen one step, so
 	// two messages arriving together do not both deliver the same posts and images (maomao fork).
 	backfillMu       sync.Mutex
@@ -879,6 +884,7 @@ func (sm *SessionManager) saveLocked() {
 			HandoffReason:       s.HandoffReason,
 			ContextWindow:       s.ContextWindow,
 			ContextWindowOf:     s.ContextWindowOf,
+			TaskHandoff:         s.TaskHandoff,
 		}
 		s.mu.Unlock()
 	}
@@ -971,6 +977,7 @@ func (sm *SessionManager) mergeUserFrom(path, userKey string) int {
 		dst.PendingOutbound = append([]ChannelHistoryMessage(nil), src.PendingOutbound...)
 		dst.HandoffFrom, dst.HandoffReason = src.HandoffFrom, src.HandoffReason
 		dst.ContextWindow, dst.ContextWindowOf = src.ContextWindow, src.ContextWindowOf
+		dst.TaskHandoff = src.TaskHandoff
 		if src.UpdatedAt.After(dst.UpdatedAt) {
 			dst.UpdatedAt = src.UpdatedAt
 		}

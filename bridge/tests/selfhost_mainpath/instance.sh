@@ -10,6 +10,31 @@
 # 端口不给就让系统挑一个空闲的；agent 是 fake_agent.py，不调用任何模型、不读任何密钥。
 # 依赖：go、node、pnpm、dsh（DeepSeek Harness）、python3 在 PATH 上。
 # pnpm 的包缓存放在 $BH_E2E_CACHE（默认 ${TMPDIR:-/tmp}/bothouse-e2e-cache），重复跑不必重新下载。
+# Kill guard copied verbatim from bridge/contrib/lead/killguard.sh (#2740); test_killguard.py keeps it identical.
+kg_kill() {
+  local sig=-TERM grp= p me=$$ sub=${BASHPID:-$$} pp=$PPID pg rc=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -g) grp=-; shift ;;
+      -[A-Z]*) sig=$1; shift ;;
+      --) shift; break ;;
+      -*) echo "kg_kill: refused option '$1' (signals by name only); nothing sent" >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || { echo "kg_kill: no pid given; nothing sent" >&2; return 2; }
+  pg=$(ps -o pgid= -p "$me" | tr -d ' ')
+  for p in "$@"; do
+    case "$p" in ''|*[!0-9]*) echo "kg_kill: refused '$p': not an exact pid; nothing sent" >&2; return 2 ;; esac
+    if [ "$p" -le 1 ] || [ "$p" -eq "$me" ] || [ "$p" -eq "$sub" ] || [ "$p" -eq "$pp" ] || [ "$p" -eq "${pg:-0}" ]; then
+      echo "kg_kill: refused pid $p (0/1, this shell, its parent or its own group leader); nothing sent" >&2
+      return 2
+    fi
+  done
+  for p in "$@"; do kill "$sig" -- "$grp$p" 2>/dev/null || rc=1; done
+  return $rc
+}
+
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -26,9 +51,9 @@ stop_instance() {
       rm -f "$f"; continue
     fi
     # 进程是用 setsid 起的，pid 即进程组号，整组杀掉（含 dsh 的 node 子进程和假 agent）。
-    kill -TERM -- "-$pg" 2>/dev/null || true
+    kg_kill -TERM -g "$pg" 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$pg" 2>/dev/null || break; sleep 0.5; done
-    kill -KILL -- "-$pg" 2>/dev/null || true
+    kg_kill -KILL -g "$pg" 2>/dev/null || true
     rm -f "$f"
   done
 }

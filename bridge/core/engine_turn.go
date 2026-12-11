@@ -127,6 +127,30 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	turnStart := time.Now()
 	origMsg := *msg // maomao fork: re-delivered as-is after a capacity cooldown
 
+	// #2711: the chat is busy from here, the backend gets nothing until the prompt below is sent. A message the
+	// gate puts into this turn meanwhile is held and goes out with that prompt (preturn.go). A local input turn
+	// answers only its own input, and a native command is the whole prompt as typed: neither takes others.
+	if msg.inputTurn == nil && !msg.nativeCommand {
+		openPreTurn(session)
+		defer func() {
+			// Still held: the turn ended before sending (early return). Queue them and drain unless done.
+			left := takePreTurn(session)
+			if len(left) == 0 {
+				return
+			}
+			requeuePreTurn(e, interactiveKey, left)
+			if unlocked {
+				return
+			}
+			e.interactiveMu.Lock()
+			st := e.interactiveStates[interactiveKey]
+			e.interactiveMu.Unlock()
+			if st != nil && e.drainPendingMessages(st, session, sessions, interactiveKey) {
+				unlocked = true
+			}
+		}()
+	}
+
 	e.i18n.DetectAndSet(msg.Content)
 	if !msg.freshRetried { // maomao fork: a prompt-too-long re-run is already in the history
 		session.AddHistory("user", msg.Content)
@@ -349,6 +373,8 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
 		var attemptPrompt string
+		files := msg.Files
+		preTurnMerged, heldText := false, ""
 
 		sendStart := time.Now()
 		state.mu.Lock()
@@ -382,6 +408,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				if !msg.nativeCommand {
 					attemptPrompt = e.withPublicProgress(promptContent, state, msg.SessionKey, msg.FromBot, msg.FromVoice || msg.inputTurn != nil)
 				}
+				attemptPrompt += heldText
 			},
 			func(as AgentSession) error {
 				if as == nil {
@@ -397,6 +424,13 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 					}
 				}
 				var err error
+				if !preTurnMerged {
+					// #2711: what was said while this turn was being prepared goes out with its first prompt.
+					preTurnMerged = true
+					before := len(attemptPrompt)
+					attemptPrompt, images, files = mergePreTurn(session, state, interactiveKey, attemptPrompt, images, files)
+					heldText = attemptPrompt[before:] // a capacity retry re-sends it
+				}
 				promptContent := attemptPrompt
 				if msg.inputTurn != nil {
 					if strict, ok := as.(StrictResumeSession); ok {
@@ -405,7 +439,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 						err = fmt.Errorf("live session does not support strict resume")
 					}
 				} else {
-					err = as.Send(promptContent, msg.MessageID, sniffImageMimes(images), msg.Files)
+					err = as.Send(promptContent, msg.MessageID, sniffImageMimes(images), files)
 				}
 				session.SettleHandoff(err == nil) // maomao fork: put an undelivered handoff back
 				if msg.externalInput != nil {
@@ -479,6 +513,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		}
 	}
 
+	// #2711: held for a prompt that was never sent (quota cooling, capacity wait): queued for the drain below.
+	requeuePreTurn(e, interactiveKey, takePreTurn(session))
+
 	// Guard against a narrow race: a message may have been queued between
 	// processInteractiveEvents observing an empty queue and returning here
 	// (session is still locked, so handleMessage's TryLock fails and routes
@@ -517,6 +554,19 @@ func (e *Engine) getOrCreateWorkspaceAgent(workspace string) (Agent, *SessionMan
 
 	// workspace-specific overrides always win
 	opts["work_dir"] = workspace
+	// #2751: a channel folder runs in its folder and keeps the role's own directory
+	// (persona, hooks) and the channel's extra folders (channel_folder.go).
+	if folder, ok := channelFolderSpec(workspace); ok {
+		opts["work_dir"] = folder.primary
+		if role := roleWorkDir(e.agent); role != "" {
+			opts[OptChannelRoleDir] = role
+		}
+		if len(folder.adds) > 0 {
+			opts[OptChannelAddDirs] = append([]string(nil), folder.adds...)
+		}
+	} else if isChannelFolderKey(workspace) {
+		return nil, nil, fmt.Errorf("channel folder %q is not known (not a directory any more?)", strings.TrimPrefix(workspace, channelFolderKeyPrefix))
+	}
 
 	if e.projectState != nil {
 		if m := e.projectState.WorkspaceModelOverride(workspace); m != "" {
@@ -696,6 +746,10 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		state, ok = e.interactiveStates[sessionKey]
 	}
 	var recycledState *interactiveState
+	newTask := input == nil && freshForNewTask(e, session, ccKey)
+	if newTask {
+		sessions.Save()
+	}
 	if ok && state.agentSession != nil && state.agentSession.Alive() {
 		// Claim under the same map lock the closer uses. Cancelling later in the
 		// foreground worker leaves a window in which cleanup can close this process.
@@ -740,7 +794,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				wantID, needRecycle = "", true
 			}
 		}
-		restartForTask := false
+		restartForTask := newTask
 		if input == nil && !needRecycle && e.staleHandoffEnv(ccKey, state.handoffID) {
 			// The process was started outside the task now in work in this workspace; its
 			// CC_HANDOFF is fixed. Start it again (same agent session) for that task.
