@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Inbox, RotateCw } from 'lucide-react';
 import { Badge, Button, EmptyState, LoadingState, Modal, PageHeader, Textarea } from '@/components/ui';
@@ -18,8 +18,10 @@ const kindLabel = (T: InboxTexts, k: InboxItem['kind']) => (k === 'ask' ? T.kind
 function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (gone: boolean) => void }) {
   const [answer, setAnswer] = useState('');
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [err, setErr] = useState('');
   const send = async (body: { answer?: string; decision?: 'allow' | 'deny' }) => {
+    if (busy || conflict) return;
     setBusy(true);
     setErr('');
     try {
@@ -27,6 +29,7 @@ function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (
       onDone(true);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
+        setConflict(true);
         setErr(T.gone);
         onDone(false);
       } else setErr(T.failed(e instanceof Error ? e.message : String(e)));
@@ -45,19 +48,19 @@ function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (
       <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface-sunken p-3 text-[13px] leading-6 text-ink">{item.question && !item.question.multiSelect ? item.title : item.text || item.title}</pre>
       {item.kind === 'permission' ? (
         <div className="flex gap-2">
-          <Button disabled={busy} onClick={() => send({ decision: 'allow' })} data-testid="inbox-allow">{T.allow}</Button>
-          <Button variant="secondary" disabled={busy} onClick={() => send({ decision: 'deny' })} data-testid="inbox-deny">{T.deny}</Button>
+          <Button disabled={busy || conflict} onClick={() => send({ decision: 'allow' })} data-testid="inbox-allow">{T.allow}</Button>
+          <Button variant="secondary" disabled={busy || conflict} onClick={() => send({ decision: 'deny' })} data-testid="inbox-deny">{T.deny}</Button>
         </div>
       ) : (
         <div className="space-y-2">
           {item.question && !item.question.multiSelect && <div className="flex flex-wrap gap-2">
             {item.question.options?.map((option, i) => (
-              <Button key={i} variant="secondary" disabled={busy} title={option.description}
+              <Button key={i} variant="secondary" disabled={busy || conflict} title={option.description}
                 onClick={() => send({ answer: `askq:${item.question_index ?? 0}:${i + 1}` })}>{option.label}</Button>
             ))}
           </div>}
-          <Textarea label={T.answerLabel} value={answer} placeholder={T.answerPlaceholder} rows={4} onChange={(e) => setAnswer(e.target.value)} data-testid="inbox-answer" />
-          <Button disabled={busy || !answer.trim()} onClick={() => send({ answer: answer.trim() })} data-testid="inbox-send">{T.send}</Button>
+          <Textarea label={T.answerLabel} value={answer} placeholder={T.answerPlaceholder} rows={4} disabled={conflict} onChange={(e) => setAnswer(e.target.value)} data-testid="inbox-answer" />
+          <Button disabled={busy || conflict || !answer.trim()} onClick={() => send({ answer: answer.trim() })} data-testid="inbox-send">{T.send}</Button>
         </div>
       )}
       {err && <p className="text-sm text-red-700 dark:text-red-400">{err}</p>}
@@ -72,13 +75,20 @@ export default function InboxPage() {
   const [error, setError] = useState('');
   const [open, setOpen] = useState<InboxItem | null>(null);
   const [answered, setAnswered] = useState('');
+  const request = useRef(0);
+  const pending = open && items?.find(item => item.id === open.id);
 
   const load = useCallback(async () => {
+    const sequence = ++request.current;
     try {
       const r = await listInbox();
-      setItems(r.items ?? []);
+      if (sequence !== request.current) return;
+      const next = r.items ?? [];
+      setItems(next);
+      setOpen(previous => previous && (next.find(item => item.id === previous.id) ?? previous));
       setError('');
     } catch (e) {
+      if (sequence !== request.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setItems((prev) => prev ?? []);
     }
@@ -87,15 +97,16 @@ export default function InboxPage() {
   useEffect(() => {
     load();
     const t = setInterval(load, 10_000);
-    return () => clearInterval(t);
+    return () => { clearInterval(t); request.current += 1; };
   }, [load]);
 
-  const done = (gone: boolean) => {
-    if (open && gone) {
-      setItems((prev) => (prev ?? []).filter((x) => x.id !== open.id));
-      if (open.kind !== 'permission') setAnswered(open.title);
+  const done = (item: InboxItem, gone: boolean) => {
+    if (gone) {
+      const matches = (current: InboxItem) => current.id === item.id && current.question_index === item.question_index;
+      setItems(previous => previous?.filter(current => !matches(current)) ?? []);
+      if (item.kind !== 'permission') setAnswered(item.title);
+      setOpen(previous => previous && matches(previous) ? null : previous);
     }
-    if (gone) setOpen(null);
     load();
   };
 
@@ -141,7 +152,9 @@ export default function InboxPage() {
         </ul>
       )}
       <Modal open={!!open} onClose={() => setOpen(null)} title={open?.title ?? ''}>
-        {open && <Detail key={open.id} item={open} T={T} onDone={done} />}
+        {pending ? <Detail key={JSON.stringify([pending.id, pending.question_index])} item={pending} T={T} onDone={gone => done(pending, gone)} /> : open && (
+          <p className="text-sm text-ink-soft" role="status">{open.kind === 'permission' ? T.gone : T.answered}</p>
+        )}
       </Modal>
     </div>
   );
