@@ -2,17 +2,28 @@ package acp
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 // #1903: the model skill is the Agent's TurnPreamble (sent by the engine once per agent context);
-// the session sends each prompt as given.
+// the session sends each prompt as given. #2907: the preamble carries a one-line pointer to the
+// shared skill file, and that file holds the full skill.
 func TestTurnPreambleIsModelSkill(t *testing.T) {
 	got := (&Agent{}).TurnPreamble()
-	if !strings.Contains(got, "model list --json") || !strings.Contains(got, "CC_SESSION_KEY") {
-		t.Fatalf("preamble lacks the model skill: %s", got)
+	if !strings.Contains(got, core.ModelGuidePath()) {
+		t.Fatalf("preamble lacks the pointer to the model skill: %s", got)
+	}
+	full, err := os.ReadFile(core.ModelGuidePath())
+	if err != nil {
+		t.Fatalf("model skill file the preamble points at: %v", err)
+	}
+	if !strings.Contains(string(full), "model list --json") || !strings.Contains(string(full), "CC_SESSION_KEY") {
+		t.Fatalf("model skill file lacks the skill: %s", full)
 	}
 }
 
