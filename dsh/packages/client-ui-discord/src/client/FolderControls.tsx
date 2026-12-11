@@ -25,7 +25,9 @@ export const ACCESS_CHOICES = ['readonly', 'ask', 'edit', 'full'] as const satis
 /** What a bound folder does to writes outside it at this level; full access has no fence. */
 export function fenceText(level: AccessLevel, fence: AccessFence | undefined, t: T): string | undefined {
   if (level === 'unknown') return undefined
-  return t(level === 'full' || fence === undefined ? 'fenceOff' : FENCE_TEXT[fence])
+  if (level === 'full') return t('fenceOff')
+  // The bridge did not say how far the fence reaches (no access table): claim nothing.
+  return fence === undefined ? undefined : t(FENCE_TEXT[fence])
 }
 
 /**
@@ -222,7 +224,8 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
                   <span>{member.name}</span>
                   <span className={css.tagAccess} data-level={member.level}>{t(ACCESS_LABEL[member.level])}</span>
                   {member.source === 'default' && <span className={css.hint}>{t('accessDefault')}</span>}
-                  {folders.folder_set && <span className={css.hint}>{fenceText(member.level, member.fence, t)}</span>}
+                  {member.switchable === false && <span className={css.hint}>{t('accessFixed')}</span>}
+                  {folders.folder_set && fenceText(member.level, member.fence, t) !== undefined && <span className={css.hint}>{fenceText(member.level, member.fence, t)}</span>}
                 </li>)}
               </ul>}
             </div>

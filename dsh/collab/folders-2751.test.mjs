@@ -13,6 +13,7 @@ import { CloudWebGateway, folderFields } from './cloudweb.mjs';
 import { folderRoute, guestRoom, roomSettingsRoute, sharedWith } from './plugin.mjs';
 import { accessOf, checkFolder, defaultMode, listFolder, modeLevel, pickFolder, recentFolders } from './folders.mjs';
 import { bridgeProjects } from './bridge-files.mjs';
+import { parseAccessTable } from './bridge.mjs';
 import { REMOTE_OWNER } from './pairing.mjs';
 
 process.env.BOTHOUSE_CONFIG = join(tmpdir(), 'collab-no-bridge-config.toml');
@@ -418,4 +419,14 @@ test('permission card: allow_channel switches the channel to full access and ans
   assert.deepEqual(changed, [1]);
   assert.deepEqual(bot.of('card_action').map(a => a.action), ['perm:allow_all']);
   hub.store.close();
+});
+
+test('#2841: parseAccessTable reads the projects list the bridge api unwraps from {ok,data:{projects}}', () => {
+  const answer = { ok: true, data: { projects: [{ project: 'cc', own: { mode: 'default', level: 'ask', fence: 'full' }, levels: { full: { mode: 'bypassPermissions', level: 'full', fence: 'off' } } }, { project: 'ds', own: { mode: 'yolo', level: 'full', fence: 'off' } }] } };
+  const table = parseAccessTable(answer.data);
+  assert.deepEqual([...table.keys()], ['cc', 'ds']);
+  assert.ok(table.get('cc').levels);
+  assert.equal(table.get('ds').levels, undefined);
+  assert.equal(parseAccessTable(answer), undefined);
+  assert.equal(parseAccessTable(undefined), undefined);
 });

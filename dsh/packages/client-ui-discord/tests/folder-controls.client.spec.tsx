@@ -65,6 +65,19 @@ describe('access levels (#2841)', () => {
     expect(screen.getByRole('button').textContent).not.toContain(zh.fenceTagHalf)
   })
 
+  it('a member the bridge cannot switch is marked, keeps its own level, and a missing fence claims nothing', async () => {
+    const mixed = { ...switchable, access: { ...switchable.access!, members: [
+      switchable.access!.members[0]!,
+      { id: 'ds', name: 'Deep', mode: 'yolo', level: 'full' as const, source: 'config' as const, fence: 'off' as const, switchable: false },
+      { id: 'zz', name: 'Zed', mode: 'default', level: 'ask' as const, source: 'config' as const, switchable: true },
+    ] } }
+    await act(async () => { render(<FolderDialog roomId={3} folders={mixed} actions={{ ...actions(), setRoomAccess: vi.fn() }} t={t} onClose={() => {}} onSaved={() => {}} />) })
+    expect(screen.getByRole('radio', { name: '需批准' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getAllByText(zh.accessFixed).length).toBe(1)
+    expect(screen.getAllByText(zh.fenceOff).length).toBe(1)
+    expect(screen.getAllByText(zh.fenceHalf).length).toBeGreaterThan(0)
+  })
+
   it('the dialog switches the channel with a four-segment control and shows the fence', async () => {
     const a = { ...actions(), setRoomAccess: vi.fn(async () => ({ ...switchable, access: { ...switchable.access!, level: 'edit' as const, choice: 'edit' as const } })) }
     const onSaved = vi.fn()
