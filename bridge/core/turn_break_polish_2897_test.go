@@ -157,7 +157,7 @@ func TestTurnBreakPolish2897MissingKeyHandsOffAtOnce(t *testing.T) {
 func TestTurnBreakPolish2897WatchHopelessGivesUpAtOnce(t *testing.T) {
 	e, p, _, _ := watchFixture(t, "", "#170 额度用量快捷按钮")
 	writeReleaseBoard(t, e, map[string]any{"id": 170, "what": "额度用量快捷按钮", "status": "进行中", "who": "橘", "ws": "discord:ws1", "chat": "discord:chatA"})
-	e.watchTurnEndedHow(p, "discord:ws1", "", false, true, true, false, false, time.Time{})
+	watchTurnEndedHow(e, p, "discord:ws1", "", false, true, true, false, false, time.Time{})
 	got := handoffsOf(e, "discord:ws1")[0]
 	if got.Idle.Fails != 1 || !got.Idle.Reported || !got.Idle.Hopeless {
 		t.Fatalf("one hopeless failure must stop the watch: %+v", got.Idle)
@@ -171,13 +171,13 @@ func TestTurnBreakPolish2897WatchHopelessGivesUpAtOnce(t *testing.T) {
 func TestTurnBreakPolish2897WatchOrdinaryFailureStillNeedsTwo(t *testing.T) {
 	e, p, _, _ := watchFixture(t, "", "#170 额度用量快捷按钮")
 	writeReleaseBoard(t, e, map[string]any{"id": 170, "what": "额度用量快捷按钮", "status": "进行中", "who": "橘", "ws": "discord:ws1", "chat": "discord:chatA"})
-	e.watchTurnEndedHow(p, "discord:ws1", "", false, true, false, false, false, time.Time{})
+	watchTurnEndedHow(e, p, "discord:ws1", "", false, true, false, false, false, time.Time{})
 	got := handoffsOf(e, "discord:ws1")[0]
 	if got.Idle.Fails != 1 || got.Idle.Reported {
 		t.Fatalf("one ordinary failure must not stop the watch yet: %+v", got.Idle)
 	}
 	for range watchFailLimit - 1 {
-		e.watchTurnEndedHow(p, "discord:ws1", "", false, true, false, false, false, time.Time{})
+		watchTurnEndedHow(e, p, "discord:ws1", "", false, true, false, false, false, time.Time{})
 	}
 	if got := handoffsOf(e, "discord:ws1")[0]; !got.Idle.Reported || got.Idle.Hopeless {
 		t.Fatalf("%d ordinary failures stop it, not as hopeless: %+v", watchFailLimit, got.Idle)

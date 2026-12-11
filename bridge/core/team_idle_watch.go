@@ -347,13 +347,14 @@ func watchStale(h TeamHandoff, key string, items []teamTaskBoardItem, now time.T
 // failure count stays untouched for those turns; handback, registration and wake-ups are not
 // affected.
 func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, scheduled, cardResult bool, since time.Time) {
-	e.watchTurnEndedHow(p, key, text, worked, failed, false, scheduled, cardResult, since)
+	watchTurnEndedHow(e, p, key, text, worked, failed, false, scheduled, cardResult, since)
 }
 
 // watchTurnEndedHow is watchTurnEnded with hopeless: the failure is one that waiting does not
 // cure (a missing key, a lost login: brokenHopeless). The watch hands it on at once instead of
-// waking the role into the same error watchFailLimit times (#2897).
-func (e *Engine) watchTurnEndedHow(p Platform, key, text string, worked, failed, hopeless, scheduled, cardResult bool, since time.Time) {
+// waking the role into the same error watchFailLimit times (#2897). A package function: the
+// Engine method count is capped (engine_shape_test.go).
+func watchTurnEndedHow(e *Engine, p Platform, key, text string, worked, failed, hopeless, scheduled, cardResult bool, since time.Time) {
 	if e.finishWorkspaceReportTurn(key, text) {
 		return // missing delivery owns this wake; do not also arm the idle watch
 	}
