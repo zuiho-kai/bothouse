@@ -423,7 +423,7 @@ export function cardRole(card: CardMeta | undefined): CardRole {
   return 'other'
 }
 
-/** A pending permission request: its buttons live in the tray above the composer. */
+/** A pending permission request: it lives in the tray above the composer, not in the log. */
 export function pendingPermission(message: ChannelMessage): boolean {
   const card = parseCard(message)
   return card?.kind === 'permission' && card.state === 'pending'
@@ -922,18 +922,15 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
                 {retryButtons}
               </div>
             )
-          : role === 'permission' && card.state === 'pending'
+          : role === 'permission'
           ? (
-              // #113: the buttons are pinned above the composer so scrolling never loses them.
-              <div className={css.permInline}>
-                <span className={css.permLock} aria-hidden>●</span>
-                <HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />
-                <span className={css.permWaiting}>{t('permPending')}</span>
-              </div>
+              // Pending requests are not rows (visibleMessages): this is the decided one, with its outcome.
+              <PermissionCard messageId={message.id} name={message.name} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
+                fallback={<HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />} />
             )
           : (
               <div className={css.card} data-state={card.state} data-role={role}>
-                {card.title !== undefined && card.kind !== 'permission' && (
+                {card.title !== undefined && (
                   <div className={css.cardHead}>
                     <div className={css.cardTitle}>{card.title}</div>
                   </div>
@@ -941,7 +938,6 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
                 <HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />
                 {rawError}
                 {retryButtons}
-                {card.kind === 'permission' && <PermissionCard messageId={message.id} card={card as PermissionCardData} t={t} onDecide={onDecide} />}
                 {card.kind === 'task' && typeof card.task_id === 'number' && <TaskCard taskId={card.task_id} tasks={tasks} t={t} />}
               </div>
             )}
@@ -968,12 +964,9 @@ function PermTrayItem({ message, author, members, onMention, t, onDecide }: { me
   const card = useMemo(() => parseCard(message), [message])
   return (
     <div className={css.permTrayItem} data-message-id={message.id}>
-      <Avatar id={message.author} name={message.name} avatar={author?.avatar} avatarVersion={author?.avatarVersion} {...memberLook(author)} small />
-      <div className={css.permTrayText}>
-        <span className={css.permTrayWho}>{t('permAsks', { name: message.name })}</span>
-        <HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />
-      </div>
-      <PermissionCard messageId={message.id} card={card as PermissionCardData} t={t} onDecide={onDecide} />
+      <PermissionCard messageId={message.id} name={message.name} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
+        avatar={<Avatar id={message.author} name={message.name} avatar={author?.avatar} avatarVersion={author?.avatarVersion} {...memberLook(author)} small />}
+        fallback={<HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />} />
     </div>
   )
 }
@@ -1433,7 +1426,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
 
   // Filter before grouping and reading-position tracking; keep raw history for paging.
   // Task cards anchored to a progress message must remain reachable.
-  const visibleMessages = useMemo(() => state.messages.filter(m => !trivialProgress(m, cardView) || state.tasks?.some(task => task.assign_msg_id === m.id)), [state.messages, state.tasks, cardView])
+  // A pending permission request is shown once, in the tray above the composer; its row appears here when decided.
+  const visibleMessages = useMemo(() => state.messages.filter(m => !pendingPermission(m) && (!trivialProgress(m, cardView) || state.tasks?.some(task => task.assign_msg_id === m.id))), [state.messages, state.tasks, cardView])
   const failures = useMemo(() => runFailures(visibleMessages), [visibleMessages])
 
   // Rows that arrived live animate in once; the first fill, a room switch and older pages do not.
