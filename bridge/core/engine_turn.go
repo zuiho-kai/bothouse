@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -259,13 +261,15 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	state.mu.Lock()
 	agentSession := state.agentSession
 	startErr := state.startErr
+	startErrNotice := state.startErrNotice
 	state.mu.Unlock()
 	if agentSession == nil {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("start session: %s", startErr))
 		text := e.i18n.T(MsgFailedToStartAgentSession)
-		if startErr != "" {
-			// maomao fork: say why, so whoever reads it can act.
+		if startErrNotice != "" {
+			text += "：" + startErrNotice + "\n" + e.i18n.T(MsgAgentStartupLogHint)
+		} else if startErr != "" {
 			text += "：" + truncateRunes(startErr, 200)
 		}
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
@@ -1023,7 +1027,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		if startSessionID != "" && input == nil && e.ctx.Err() == nil {
 			slog.Error("session resume failed, falling back to fresh session",
 				"session_key", sessionKey, "failed_session_id", startSessionID,
-				"error", err, "elapsed", startElapsed)
+				"error", redactURLSecrets(err.Error()), "elapsed", startElapsed)
 			// Clear the stale session ID so CompareAndSetAgentSessionID can
 			// write the new ID, matching the relay fallback at line 12640.
 			session.SetAgentSessionID("", agent.Name())
@@ -1067,14 +1071,19 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	if err != nil {
-		slog.Error("failed to start interactive session", "error", err, "elapsed", startElapsed)
+		diagnostic := redactURLSecrets(err.Error())
+		slog.Error("failed to start interactive session", "project", e.name, "session_key", ccKey,
+			"agent", agent.Name(), "error", diagnostic, "elapsed", startElapsed)
 		e.emitEvent(HookEvent{
 			Event:      HookEventError,
 			SessionKey: sessionKey,
 			Platform:   p.Name(),
-			Error:      fmt.Sprintf("failed to start session: %v", err),
+			Error:      "failed to start session: " + diagnostic,
 		})
-		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true, startErr: err.Error()}
+		newState := &interactiveState{
+			platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true,
+			startErr: diagnostic, startErrNotice: agentStartupNotice(e.i18n, err, diagnostic),
+		}
 		adoptPendingMessages(placeholder, newState, true)
 		e.interactiveStates[sessionKey] = newState
 		return newState
@@ -1162,7 +1171,23 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 // skipped if the map entry has been replaced by a different state — this prevents
 // a stale goroutine (still running after /new created a fresh Session object and
 // a new turn started on it) from accidentally destroying the replacement state.
-//
+func agentStartupNotice(i18n *I18n, err error, diagnostic string) string {
+	if runtime.GOOS == "windows" {
+		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+		var linkErr *os.LinkError
+		if errors.As(err, &linkErr) && linkErr.Op == "symlink" && errors.Is(linkErr, privilegeNotHeld) {
+			return i18n.T(MsgAgentStartupSymlinkPrivilege)
+		}
+	}
+	line := strings.Join(strings.Fields(diagnostic), " ")
+	runes := []rune(line)
+	if len(runes) <= 200 {
+		return line
+	}
+	// Keep the operation at the beginning and the underlying cause at the end.
+	return string(runes[:60]) + " … " + string(runes[len(runes)-137:])
+}
+
 // IMPORTANT: The state is deleted from the map AFTER the agent session is closed
 // to avoid race conditions where concurrent requests see an empty map while the
 // agent session is still being shut down (which can take up to 130s for Stop hooks).

@@ -626,11 +626,10 @@ type interactiveState struct {
 	scheduledCancel chan struct{}
 	// spendWatch: the token of the spend cap armed for this turn (armTurnSpendCap); 0 none.
 	// Guarded by mu.
-	spendWatch uint64
-	// maomao fork: why the agent session failed to start (shown to the user),
-	// and when the running turn last received an agent event (dead-turn check).
-	startErr    string
-	lastEventAt atomic.Int64
+	spendWatch     uint64
+	startErr       string       // redacted startup diagnostic
+	startErrNotice string       // channel summary of an error recorded in the bridge log
+	lastEventAt    atomic.Int64 // when the running turn last received an agent event (dead-turn check)
 	// toolsOpen: tool calls of the running turn that have started and not yet returned;
 	// toolSeq counts every tool call the turn started. The spend cap lets an open call
 	// finish before it stops the turn (#2271).
