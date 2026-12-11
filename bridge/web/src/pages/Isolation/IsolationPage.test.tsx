@@ -63,17 +63,24 @@ const click = async (el: Element | null) => {
 const q = (c: HTMLElement, id: string) => c.querySelector(`[data-testid="${id}"]`);
 
 describe('频道隔离页', () => {
-  // #2739: the master switch lives on the 功能开关 page only; this page shows its state and links there.
-  it('shows the switch state with a link to the features page, rules, and boundary notice', async () => {
+  it('shows the switch, rules, and boundary notice', async () => {
     vi.mocked(getIsolationSettings).mockResolvedValue(baseState);
     const c = await render('/isolation?embed=desktop');
-    expect(q(c, 'isolation-enabled-switch')).toBeNull();
-    expect(c.querySelector('[role="switch"]')).toBeNull();
     expect(q(c, 'isolation-status-badge')!.getAttribute('data-on')).toBe('false');
     expect(q(c, 'isolation-status-badge')!.textContent).toBe('已关');
-    expect(q(c, 'isolation-open-features')!.getAttribute('href')).toBe('/features?embed=desktop');
     expect(q(c, 'isolation-rule-discord:9001')!.textContent).toContain('Private (discord:9001)');
     expect(q(c, 'isolation-boundary')!.textContent).toContain('应用层隔离');
+  });
+
+  it('turns the switch on without saving rules still being edited', async () => {
+    vi.mocked(getIsolationSettings).mockResolvedValue(baseState);
+    vi.mocked(saveIsolationSettings).mockResolvedValue({ ...baseState, enabled: true });
+    const c = await render();
+    await click(q(c, 'isolation-remove-discord:9001'));
+    await click(c.querySelector('[role="switch"]'));
+    expect(saveIsolationSettings).toHaveBeenCalledWith({ enabled: true, rules: baseState.rules });
+    expect(q(c, 'isolation-status-badge')!.getAttribute('data-on')).toBe('true');
+    expect(q(c, 'isolation-rule-discord:9001')).toBeNull();
   });
 
   it('shows on when the feature switch is on', async () => {

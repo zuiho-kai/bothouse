@@ -137,14 +137,11 @@ describe('plugin page backend integration', () => {
     expect((find('select-pack-bridge:deep') as HTMLSelectElement).value).toBe('');
     expect(find('pet-slot-pending-bridge:deep')).not.toBeNull();
   });
-  it('shares saved config between table and card, with per-plugin source isolation', async () => {
-    await render(); await select('pack-select-bridge:deep', '');
-    expect((find('select-pack-bridge:deep') as HTMLSelectElement).value).toBe('');
+  it('shares saved config between table and card', async () => {
+    await render(); await select('select-pack-bridge:deep', '');
+    expect(find('pet-player-sprite')).toBeNull();
     await select('select-pack-bridge:deep', 'local-pack');
-    expect((find('pack-select-bridge:deep') as HTMLSelectElement).value).toBe('local-pack');
-    await click('checkbox-plugin-dsh:deep-installed-plugin');
-    const calls = vi.mocked(saveRoleBindings).mock.calls;
-    expect(calls[calls.length - 1][0]['dsh:deep']).toEqual([{ plugin_id: 'installed-plugin', enabled: true }]);
+    expect(find('pet-player-sprite')).not.toBeNull();
   });
   it('disables only this role adapter while preserving its selected pack', async () => {
     await render(); await click('checkbox-plugin-bridge:deep-dsh-pet');

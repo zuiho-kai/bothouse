@@ -217,15 +217,6 @@
     "agentMode": "权限模式",
     "agentSettings": "Agent 配置",
     "generalSettings": "通用设置",
-    "showCtxIndicator": "上下文指示",
-    "showCtxIndicatorHint": "在回复末尾显示 [ctx: ~N%]",
-    "showContextIndicator": "上下文指示",
-    "showWorkdirIndicator": "回复尾部第 2 行：工作目录",
-    "showWorkdirIndicatorHint": "在回复尾部显示工作目录",
-    "replyFooter": "回复尾部信息",
-    "replyFooterHint": "在回复末尾附加模型/用量元信息",
-    "injectSender": "注入发送者",
-    "injectSenderHint": "在发送给 Agent 的消息前附加发送者身份信息",
     "platformAccess": "平台访问控制",
     "deleteTitle": "删除项目",
     "deleteConfirm": "确定要删除项目「{{name}}」吗？这将从配置文件中移除该项目。",
@@ -624,8 +615,7 @@
     "alias": "别名",
     "config": "配置",
     "skills": "技能",
-    "upgrade": "升级",
-    "deleteMode": "删除模式"
+    "upgrade": "升级"
   },
   "settings": {
     "language": "机器人系统提示语言",
@@ -641,7 +631,6 @@
     "quietHint": "全局关闭开始/结束通知",
     "attachmentSend": "附件回传",
     "attachmentSendHint": "将文件/图片附件回传到平台",
-    "default": "默认",
     "idleTimeout": "空闲超时（分钟）",
     "idleTimeoutHint": "Agent 空闲 N 分钟后自动停止；0 = 不启用",
     "display": "显示",
@@ -658,8 +647,6 @@
     "streamPreviewEnabledHint": "在 IM 中显示实时流式更新",
     "streamPreviewInterval": "间隔（毫秒）",
     "streamPreviewIntervalHint": "预览更新之间的最小毫秒数",
-    "switchesOnFeatures": "思考过程、工具调用、流式预览这三个开关在功能开关页。",
-    "openFeatures": "去功能开关页",
     "rateLimit": "频率限制",
     "rlMaxMessages": "最大消息数",
     "rlMaxMessagesHint": "每个窗口内的最大消息数；0 = 不限制",
@@ -685,9 +672,7 @@
     "avatarStyle": "角色头像",
     "avatarStyleHint": "网页面板和 DSH 插件一起换，点了就保存。",
     "avatarStyleBrand": "各家原图标",
-    "avatarStyleChibi": "娘化头像",
-    "tokenUnit": "Token 用量单位",
-    "tokenUnitHint": "设置 Token 用量的显示单位（支持原数、百万 M、十亿 B），悬停可查看完整原数。只保存在这个浏览器里，不用点保存。"
+    "avatarStyleChibi": "娘化头像"
   },
   "globalProviders": {
     "title": "服务商管理",
@@ -807,16 +792,12 @@
     "title": "用量",
     "subtitle": "每一天的消耗，每一小时的节奏。",
     "tokenUnit": "显示单位",
-    "unitRaw": "完整原数",
-    "unitM": "M (百万)",
-    "unitB": "B (十亿)",
     "unitRawShort": "原数",
     "unitMShort": "M",
     "unitBShort": "B",
     "dateRange": "时间段",
     "startDate": "开始日期",
     "endDate": "结束日期",
-    "resetRange": "重置时间段",
     "customTokens": "所选时段 token",
     "customRoles": "按角色 · 所选时段",
     "customModels": "按模型 · 所选时段",
@@ -875,8 +856,7 @@
   },
   "wikiGalaxy": {
     "title": "知识星河",
-    "subtitle": "把 wiki 画成星系：每页一颗星，点星看内容。只读，不改文件。",
-    "open": "单独打开"
+    "subtitle": "把 wiki 画成星系：每页一颗星，点星看内容。只读，不改文件。"
   },
   "notFound": {
     "title": "页面不存在",
@@ -897,7 +877,6 @@
     "unknownModel": "未知",
     "connected": "DSH 已接入",
     "installed": "DSH 已安装",
-    "manageChannels": "管理 DSH 频道和成员",
     "noBridgeProjects": "暂无桥接项目",
     "addBridgeProjectHint": "可使用右上角按钮添加桥接项目。"
   },

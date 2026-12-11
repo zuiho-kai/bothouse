@@ -92,7 +92,6 @@ it('puts the guide card at the top of the log with progress and × only (no 稍�
   const kinds = [...c.querySelectorAll<HTMLElement>(':scope > ul:first-of-type > li')].map(li => [li.dataset.cli, li.dataset.kind])
   expect(kinds).toEqual([['claude', 'scan'], ['codex', 'login'], ['antigravity', 'missing'], ['dsh', 'login']])
   expect(within(c).getByText(tr('guideMore', { count: 2 }))).toBeTruthy()
-  expect(within(c).getByText(zh.guideInviteTitle).closest('a')?.getAttribute('href')).toBe('collab/devices')
   // The old 「还没有成员」 block gives way to the card.
   expect(screen.queryByText(zh.guideNoMembers)).toBeNull()
   // While the card is open the foot has no readiness line and no reopen entry.

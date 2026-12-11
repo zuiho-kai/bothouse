@@ -213,12 +213,6 @@
     "agentMode": "権限モード",
     "agentSettings": "エージェント",
     "generalSettings": "一般",
-    "showCtxIndicator": "コンテキスト表示",
-    "showCtxIndicatorHint": "返信の末尾に [ctx: ~N%] を表示",
-    "replyFooter": "返信フッター",
-    "replyFooterHint": "返信の末尾にモデル/使用量のメタ情報を付加",
-    "injectSender": "送信者の注入",
-    "injectSenderHint": "エージェントに送信するメッセージの前に送信者の身元情報を付加",
     "platformAccess": "プラットフォームのアクセス制御",
     "deleteTitle": "プロジェクトを削除",
     "deleteConfirm": "プロジェクト「{{name}}」を削除してもよろしいですか？設定ファイルから削除されます。",
@@ -252,10 +246,7 @@
     "clearSelection": "選択を解除",
     "deleteFailed": "削除できなかったプロジェクト（{{count}}件）：{{names}}",
     "deleteNeedsRestart": "プロジェクトを削除しました。変更を適用するにはサービスを再起動してください。",
-    "deleteBody": "選択した{{count}}件のプロジェクトと設定を削除します。この操作は取り消せません。",
-    "showContextIndicator": "コンテキスト表示",
-    "showWorkdirIndicator": "フッターの2行目：作業ディレクトリ",
-    "showWorkdirIndicatorHint": "返信フッターに作業ディレクトリを表示"
+    "deleteBody": "選択した{{count}}件のプロジェクトと設定を削除します。この操作は取り消せません。"
 
   },
   "sessions": {
@@ -617,8 +608,7 @@
     "alias": "エイリアス",
     "config": "設定",
     "skills": "スキル",
-    "upgrade": "アップグレード",
-    "deleteMode": "削除モード"
+    "upgrade": "アップグレード"
   },
   "settings": {
     "language": "ボットのシステム案内言語",
@@ -634,7 +624,6 @@
     "quietHint": "開始/終了通知をグローバルで抑制",
     "attachmentSend": "添付ファイル送信",
     "attachmentSendHint": "ファイル/画像の添付ファイルをプラットフォームに返送",
-    "default": "デフォルト",
     "idleTimeout": "アイドルタイムアウト（分）",
     "idleTimeoutHint": "N分間アイドル後にエージェントを自動停止；0 = 無効",
     "display": "表示",
@@ -651,8 +640,6 @@
     "streamPreviewEnabledHint": "IMでリアルタイムのストリーミング更新を表示",
     "streamPreviewInterval": "間隔（ミリ秒）",
     "streamPreviewIntervalHint": "プレビュー更新間の最小ミリ秒数",
-    "switchesOnFeatures": "思考過程・ツール呼び出し・ストリーミングプレビューのオン/オフは機能スイッチのページにあります。",
-    "openFeatures": "機能スイッチを開く",
     "rateLimit": "レート制限",
     "rlMaxMessages": "最大メッセージ数",
     "rlMaxMessagesHint": "ウィンドウあたりの最大メッセージ数；0 = 無効",
@@ -784,8 +771,7 @@
   },
   "wikiGalaxy": {
     "title": "Wiki ギャラクシー",
-    "subtitle": "wiki を銀河として表示：1 ページ 1 星、星をクリックで内容。読み取り専用。",
-    "open": "単独で開く"
+    "subtitle": "wiki を銀河として表示：1 ページ 1 星、星をクリックで内容。読み取り専用。"
   },
   "notFound": {
     "title": "ページが見つかりません",
@@ -803,7 +789,6 @@
     "unknownModel": "不明",
     "connected": "DSH 接続済み",
     "installed": "DSH インストール済み",
-    "manageChannels": "DSH のチャンネルとメンバーを管理",
     "noBridgeProjects": "ブリッジプロジェクトはありません",
     "addBridgeProjectHint": "右上のボタンからブリッジプロジェクトを追加できます。"
   },

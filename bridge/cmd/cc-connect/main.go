@@ -2042,18 +2042,14 @@ func toPlatformReloadEntries(ps []config.PlatformConfig) []core.PlatformReloadEn
 func saveProjectSettingsFunc(name string, u core.ProjectSettingsUpdate) error {
 	return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
 		DisplayName: u.DisplayName, NameCustomized: u.NameCustomized,
-		Language:             u.Language,
-		AdminFrom:            u.AdminFrom,
-		DisabledCommands:     u.DisabledCommands,
-		WorkDir:              u.WorkDir,
-		Mode:                 u.Mode,
-		AgentType:            u.AgentType,
-		ShowContextIndicator: u.ShowContextIndicator,
-		ShowWorkdirIndicator: u.ShowWorkdirIndicator,
-		ReplyFooter:          u.ReplyFooter,
-		InjectSender:         u.InjectSender,
-		PlatformAllowFrom:    u.PlatformAllowFrom,
-		Users:                usersUpdateToConfig(u.Users),
+		Language:          u.Language,
+		AdminFrom:         u.AdminFrom,
+		DisabledCommands:  u.DisabledCommands,
+		WorkDir:           u.WorkDir,
+		Mode:              u.Mode,
+		AgentType:         u.AgentType,
+		PlatformAllowFrom: u.PlatformAllowFrom,
+		Users:             usersUpdateToConfig(u.Users),
 	})
 }
 

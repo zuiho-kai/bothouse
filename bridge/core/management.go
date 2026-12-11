@@ -28,20 +28,16 @@ type ProjectUsersUpdate struct {
 // ProjectSettingsUpdate is passed to SetSaveProjectSettings to persist management API PATCH fields.
 // The implementation (typically in cmd/cc-connect) maps this to config.ProjectSettingsUpdate.
 type ProjectSettingsUpdate struct {
-	DisplayName          *string
-	NameCustomized       *bool
-	Language             *string
-	AdminFrom            *string
-	DisabledCommands     []string
-	WorkDir              *string
-	Mode                 *string
-	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
-	PlatformAllowFrom    map[string]string
-	Users                *ProjectUsersUpdate
+	DisplayName       *string
+	NameCustomized    *bool
+	Language          *string
+	AdminFrom         *string
+	DisabledCommands  []string
+	WorkDir           *string
+	Mode              *string
+	AgentType         *string
+	PlatformAllowFrom map[string]string
+	Users             *ProjectUsersUpdate
 }
 
 // ManagementServer provides an HTTP REST API for external management tools
@@ -1140,19 +1136,15 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 
 	if r.Method == http.MethodPatch {
 		var body struct {
-			Language             *string           `json:"language"`
-			AdminFrom            *string           `json:"admin_from"`
-			DisabledCommands     []string          `json:"disabled_commands"`
-			WorkDir              *string           `json:"work_dir"`
-			Mode                 *string           `json:"mode"`
-			AgentType            *string           `json:"agent_type"`
-			DisplayName          *string           `json:"display_name"`
-			NameCustomized       *bool             `json:"name_customized"`
-			ShowContextIndicator *bool             `json:"show_context_indicator"`
-			ShowWorkdirIndicator *bool             `json:"show_workdir_indicator"`
-			ReplyFooter          *bool             `json:"reply_footer"`
-			InjectSender         *bool             `json:"inject_sender"`
-			PlatformAllowFrom    map[string]string `json:"platform_allow_from"`
+			Language          *string           `json:"language"`
+			AdminFrom         *string           `json:"admin_from"`
+			DisabledCommands  []string          `json:"disabled_commands"`
+			WorkDir           *string           `json:"work_dir"`
+			Mode              *string           `json:"mode"`
+			AgentType         *string           `json:"agent_type"`
+			DisplayName       *string           `json:"display_name"`
+			NameCustomized    *bool             `json:"name_customized"`
+			PlatformAllowFrom map[string]string `json:"platform_allow_from"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
@@ -1225,35 +1217,19 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				switcher.SetMode(*body.Mode)
 			}
 		}
-		if body.ShowContextIndicator != nil {
-			e.SetShowContextIndicator(*body.ShowContextIndicator)
-		}
-		if body.ShowWorkdirIndicator != nil {
-			e.SetShowWorkdirIndicator(*body.ShowWorkdirIndicator)
-		}
-		if body.ReplyFooter != nil {
-			e.SetReplyFooterEnabled(*body.ReplyFooter)
-		}
-		if body.InjectSender != nil {
-			e.SetInjectSender(*body.InjectSender)
-		}
 
 		var saveErr error
 		WithAccessReloadLock(func() {
 			if m.saveProjectSettings != nil {
 				patch := ProjectSettingsUpdate{
 					DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
-					Language:             body.Language,
-					AdminFrom:            body.AdminFrom,
-					DisabledCommands:     body.DisabledCommands,
-					WorkDir:              body.WorkDir,
-					Mode:                 body.Mode,
-					AgentType:            body.AgentType,
-					ShowContextIndicator: body.ShowContextIndicator,
-					ShowWorkdirIndicator: body.ShowWorkdirIndicator,
-					ReplyFooter:          body.ReplyFooter,
-					InjectSender:         body.InjectSender,
-					PlatformAllowFrom:    normalizedAllowFrom,
+					Language:          body.Language,
+					AdminFrom:         body.AdminFrom,
+					DisabledCommands:  body.DisabledCommands,
+					WorkDir:           body.WorkDir,
+					Mode:              body.Mode,
+					AgentType:         body.AgentType,
+					PlatformAllowFrom: normalizedAllowFrom,
 				}
 				if err := m.saveProjectSettings(name, patch); err != nil {
 					saveErr = err

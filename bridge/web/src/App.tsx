@@ -95,8 +95,8 @@ export default function App() {
         <Route path="inbox" element={<InboxPage />} />
         <Route path="plugins" element={<PluginHubPage />} />
         <Route path="plugins/dsh" element={<KeepQueryRedirect to="/plugins" />} />
-        <Route path="plugins/pet" element={<Navigate to="/plugins?plugin=dsh-pet" replace />} />
-        <Route path="pet" element={<Navigate to="/plugins?plugin=dsh-pet" replace />} />
+        <Route path="plugins/pet" element={<Navigate to="/plugins" replace />} />
+        <Route path="pet" element={<Navigate to="/plugins" replace />} />
         <Route path="projects" element={<KeepQueryRedirect to="/roles" />} />
         <Route path="projects/:name" element={<ProjectDetail />} />
         <Route path="sessions" element={<SessionList />} />

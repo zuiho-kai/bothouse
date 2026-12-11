@@ -217,15 +217,6 @@
     "agentMode": "Permission mode",
     "agentSettings": "Agent",
     "generalSettings": "General",
-    "showCtxIndicator": "Context indicator",
-    "showCtxIndicatorHint": "Show [ctx: ~N%] suffix on replies",
-    "showContextIndicator": "Context indicator",
-    "showWorkdirIndicator": "Footer line 2: workdir",
-    "showWorkdirIndicatorHint": "Show workspace directory line in the reply footer",
-    "replyFooter": "Reply footer",
-    "replyFooterHint": "Append model/usage metadata to replies",
-    "injectSender": "Inject sender",
-    "injectSenderHint": "Prepend sender identity to messages sent to agent",
     "platformAccess": "Platform access control",
     "deleteTitle": "Delete Project",
     "deleteConfirm": "Are you sure you want to delete project \"{{name}}\"? This will remove it from the config file.",
@@ -624,8 +615,7 @@
     "alias": "Aliases",
     "config": "Configuration",
     "skills": "Skills",
-    "upgrade": "Upgrade",
-    "deleteMode": "Delete mode"
+    "upgrade": "Upgrade"
   },
   "settings": {
     "language": "Bot system-message language",
@@ -641,7 +631,6 @@
     "quietHint": "Suppress start / end notifications globally",
     "attachmentSend": "Attachment send",
     "attachmentSendHint": "Send file/image attachments back to platform",
-    "default": "default",
     "idleTimeout": "Idle timeout (min)",
     "idleTimeoutHint": "Auto-stop agent after N minutes of inactivity; 0 = disabled",
     "display": "Display",
@@ -658,8 +647,6 @@
     "streamPreviewEnabledHint": "Show real-time streaming updates in IM",
     "streamPreviewInterval": "Interval (ms)",
     "streamPreviewIntervalHint": "Minimum milliseconds between preview updates",
-    "switchesOnFeatures": "The on/off switches for thinking messages, tool messages and streaming preview are on the Features page.",
-    "openFeatures": "Open Features",
     "rateLimit": "Rate limit",
     "rlMaxMessages": "Max messages",
     "rlMaxMessagesHint": "Max messages per window; 0 = disabled",
@@ -685,9 +672,7 @@
     "avatarStyle": "Role avatars",
     "avatarStyleHint": "Applies to the web panel and the DSH plugin; saved right away.",
     "avatarStyleBrand": "Vendor icons",
-    "avatarStyleChibi": "Chibi set",
-    "tokenUnit": "Token usage unit",
-    "tokenUnitHint": "Set the token usage display unit (Raw, Million M, Billion B). Hover to view exact raw count. Saved in this browser only; no need to press Save."
+    "avatarStyleChibi": "Chibi set"
   },
   "globalProviders": {
     "title": "Providers",
@@ -807,16 +792,12 @@
     "title": "Usage",
     "subtitle": "Daily consumption and hourly activity.",
     "tokenUnit": "Display unit",
-    "unitRaw": "Raw count",
-    "unitM": "M (Million)",
-    "unitB": "B (Billion)",
     "unitRawShort": "Raw",
     "unitMShort": "M",
     "unitBShort": "B",
     "dateRange": "Time range",
     "startDate": "Start date",
     "endDate": "End date",
-    "resetRange": "Reset range",
     "customTokens": "Selected period tokens",
     "customRoles": "By role · selected period",
     "customModels": "By model · selected period",
@@ -875,8 +856,7 @@
   },
   "wikiGalaxy": {
     "title": "Knowledge galaxy",
-    "subtitle": "The wiki as a galaxy: one star per page, click a star to read it. Read-only.",
-    "open": "Open separately"
+    "subtitle": "The wiki as a galaxy: one star per page, click a star to read it. Read-only."
   },
   "notFound": {
     "title": "Page not found",
@@ -897,7 +877,6 @@
     "unknownModel": "Unknown",
     "connected": "DSH connected",
     "installed": "DSH installed",
-    "manageChannels": "Manage DSH channels and members",
     "noBridgeProjects": "No bridge projects",
     "addBridgeProjectHint": "Use the button above to add a bridge project."
   },

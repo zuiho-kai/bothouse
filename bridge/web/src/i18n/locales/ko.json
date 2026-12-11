@@ -213,12 +213,6 @@
     "agentMode": "권한 모드",
     "agentSettings": "에이전트",
     "generalSettings": "일반",
-    "showCtxIndicator": "컨텍스트 표시기",
-    "showCtxIndicatorHint": "답변에 [ctx: ~N%] 접미사를 표시합니다",
-    "replyFooter": "답변 푸터",
-    "replyFooterHint": "답변에 모델/사용량 메타데이터를 추가합니다",
-    "injectSender": "발신자 삽입",
-    "injectSenderHint": "에이전트에게 전송되는 메시지에 발신자 정보를 앞에 추가합니다",
     "platformAccess": "플랫폼 접근 제어",
     "deleteTitle": "프로젝트 삭제",
     "deleteConfirm": "프로젝트 \"{{name}}\"을(를) 정말 삭제하시겠습니까? 설정 파일에서 제거됩니다.",
@@ -252,10 +246,7 @@
     "clearSelection": "선택 지우기",
     "deleteFailed": "삭제하지 못한 프로젝트 ({{count}}개): {{names}}",
     "deleteNeedsRestart": "프로젝트를 삭제했습니다. 변경 사항을 적용하려면 서비스를 다시 시작하세요.",
-    "deleteBody": "선택한 프로젝트 {{count}}개와 구성이 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
-    "showContextIndicator": "컨텍스트 표시기",
-    "showWorkdirIndicator": "푸터 2번째 줄: 작업 디렉터리",
-    "showWorkdirIndicatorHint": "답변 푸터에 작업 디렉터리 표시"
+    "deleteBody": "선택한 프로젝트 {{count}}개와 구성이 삭제됩니다. 이 작업은 되돌릴 수 없습니다."
 
   },
   "sessions": {
@@ -617,8 +608,7 @@
     "alias": "별칭",
     "config": "설정",
     "skills": "스킬",
-    "upgrade": "업그레이드",
-    "deleteMode": "삭제 모드"
+    "upgrade": "업그레이드"
   },
   "settings": {
     "language": "봇 시스템 안내 언어",
@@ -634,7 +624,6 @@
     "quietHint": "시작/종료 알림을 전역으로 억제합니다",
     "attachmentSend": "첨부 파일 전송",
     "attachmentSendHint": "파일/이미지 첨부 파일을 플랫폼으로 다시 전송합니다",
-    "default": "기본값",
     "idleTimeout": "유휴 시간 초과 (분)",
     "idleTimeoutHint": "N분 비활성 후 에이전트를 자동 중지합니다; 0 = 사용 안 함",
     "display": "표시",
@@ -651,8 +640,6 @@
     "streamPreviewEnabledHint": "IM에서 실시간 스트리밍 업데이트를 표시합니다",
     "streamPreviewInterval": "간격 (ms)",
     "streamPreviewIntervalHint": "미리보기 업데이트 사이의 최소 밀리초",
-    "switchesOnFeatures": "생각 과정, 도구 호출, 스트리밍 미리보기 켜기/끄기는 기능 스위치 페이지에 있습니다.",
-    "openFeatures": "기능 스위치 열기",
     "rateLimit": "요청 속도 제한",
     "rlMaxMessages": "최대 메시지 수",
     "rlMaxMessagesHint": "기간당 최대 메시지 수; 0 = 사용 안 함",
@@ -761,8 +748,7 @@
   },
   "wikiGalaxy": {
     "title": "Wiki 갤럭시",
-    "subtitle": "wiki를 은하로 표시: 페이지마다 별 하나, 별을 눌러 내용 확인. 읽기 전용.",
-    "open": "따로 열기"
+    "subtitle": "wiki를 은하로 표시: 페이지마다 별 하나, 별을 눌러 내용 확인. 읽기 전용."
   },
   "notFound": {
     "title": "페이지를 찾을 수 없습니다",
@@ -780,7 +766,6 @@
     "unknownModel": "알 수 없음",
     "connected": "DSH 연결됨",
     "installed": "DSH 설치됨",
-    "manageChannels": "DSH 채널 및 구성원 관리",
     "noBridgeProjects": "브리지 프로젝트가 없습니다",
     "addBridgeProjectHint": "위 버튼으로 브리지 프로젝트를 추가할 수 있습니다."
   },

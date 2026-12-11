@@ -9,8 +9,6 @@ import { listProjects, shownName, type ProjectSummary } from '@/api/projects';
 import { deleteSession, listSessions, type Session } from '@/api/sessions';
 import { dshStatus, getDSHSummary, type DSHChannel, type DSHSummary } from '@/api/dsh';
 import { DSHNotice, errorMessage } from '@/components/DSHNotice';
-import { dshChannelsUrl } from '@/lib/collabPages';
-import api from '@/api/client';
 import { SessionCard, SessionRow, sessionKey } from './SessionCard';
 import { SessionDrawer } from './SessionDrawer';
 import { SessionFiltersBar } from './SessionFilters';
@@ -313,10 +311,9 @@ export default function SessionList() {
           <h3 className="text-sm font-semibold text-ink">DSH 频道</h3>
           <div className="flex flex-col gap-1.5">
             {dshChannels.map((ch) => (
-              <a
+              <div
                 key={ch.id}
-                href={dshChannelsUrl(undefined, api.getToken())}
-                className="flex min-w-0 items-center gap-3 rounded-control bg-surface px-3 py-2 ring-1 ring-hairline hover:ring-hairline-strong"
+                className="flex min-w-0 items-center gap-3 rounded-control bg-surface px-3 py-2 ring-1 ring-hairline"
               >
                 <span className="shrink-0 text-[13px] font-medium text-ink">#{ch.name}</span>
                 <span className="min-w-0 flex-1 truncate text-xs text-ink-mute">
@@ -327,7 +324,7 @@ export default function SessionList() {
                     {new Date(ch.updated_at).toLocaleString()}
                   </span>
                 )}
-              </a>
+              </div>
             ))}
           </div>
         </section>

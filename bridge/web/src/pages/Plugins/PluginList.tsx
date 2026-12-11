@@ -18,8 +18,6 @@ import {
 } from '@/api/plugins';
 import { failureText, pluginTexts, rowErrorText, uninstallFailureText } from './texts';
 import api from '@/api/client';
-import { dshHomeUrl } from '@/lib/collabPages';
-import { goToDsh } from '@/lib/openDsh';
 import { copyText } from '@/lib/clipboard';
 
 /**
@@ -70,7 +68,6 @@ export default function PluginList({ onState, reloadKey = 0 }: PluginListProps =
   // copied marks the allow-version command as copied; a clipboard refusal leaves the text visible.
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState('');
-  const [openingConfig, setOpeningConfig] = useState(false);
   // 插件配置 (#150 ②a): one row's config open for editing. The text is YAML on purpose — the
   // fields belong to the plugin, and a `!!js` expression must go back verbatim.
   const [configRow, setConfigRow] = useState('');
@@ -328,20 +325,7 @@ export default function PluginList({ onState, reloadKey = 0 }: PluginListProps =
 
   return (
     <div className="space-y-5" data-testid="plugins-page">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-3xl text-sm text-ink-soft">{T.subtitle}</p>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={fetchData}
-          disabled={loading}
-          className="active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-accent/40"
-          data-testid="plugins-refresh"
-        >
-          <RotateCw size={14} className={loading ? 'animate-spin' : ''} />
-          {T.refresh}
-        </Button>
-      </div>
+      <p className="max-w-3xl text-sm text-ink-soft">{T.subtitle}</p>
 
       {error && (
         <div className="rounded-card bg-surface p-4 text-sm text-ink-soft ring-1 ring-hairline">
@@ -360,27 +344,6 @@ export default function PluginList({ onState, reloadKey = 0 }: PluginListProps =
         <p className="rounded-card bg-surface-sunken p-4 text-sm text-ink-soft ring-1 ring-hairline" data-testid="plugins-read-only">
           {T.writesOff}
         </p>
-      )}
-
-      {state?.can_install && state.writes_allowed && (
-        <section className="rounded-card bg-surface p-5 ring-1 ring-hairline" data-testid="plugins-configure">
-          <h2 className="font-medium text-ink">{T.configureTitle}</h2>
-          <p className="mt-1 text-sm text-ink-soft">{T.configureHint}</p>
-          <Button
-            className="mt-3"
-            variant="secondary"
-            loading={openingConfig}
-            disabled={installing || busy !== ''}
-            onClick={() => {
-              setOpeningConfig(true);
-              void goToDsh(dshHomeUrl(undefined, api.getToken()))
-                .finally(() => setOpeningConfig(false));
-            }}
-            data-testid="plugins-configure-open"
-          >
-            {T.configureOpen}
-          </Button>
-        </section>
       )}
 
       {/* Install: one package spec, then a confirm step that names the source, the fit and the

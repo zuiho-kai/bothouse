@@ -8,7 +8,6 @@ export interface IsolationTexts {
   switchLabel: string;
   statusOn: string;
   statusOff: string;
-  openFeatures: string;
   rulesTitle: string;
   rulesHint: string;
   emptyRules: string;
@@ -42,11 +41,10 @@ const zh: IsolationTexts = {
   refresh: '重新读取',
   loading: '正在读取隔离配置…',
   loadFailed: '读取隔离配置失败',
-  switchHint: '总开关在功能开关页（channel_isolation.enabled），默认关。关着时下面的规则不生效。',
+  switchHint: '默认关。关着时下面的规则不生效。',
   switchLabel: '频道记忆与上下文隔离',
   statusOn: '已开',
   statusOff: '已关',
-  openFeatures: '去功能开关页开关',
   rulesTitle: '隔离规则',
   rulesHint: '为需要保密的频道选择不允许访问的角色（选「*」表示屏蔽所有角色；复用绑定到该频道的共享工作区在对应时间窗内也会一并隔离）。',
   emptyRules: '还没有配置任何频道隔离规则。',
@@ -80,11 +78,10 @@ const en: IsolationTexts = {
   refresh: 'Reload',
   loading: 'Loading isolation settings…',
   loadFailed: 'Could not load isolation settings',
-  switchHint: 'The master switch is on the Feature switches page (channel_isolation.enabled), off by default. While it is off, the rules below do nothing.',
+  switchHint: 'Off by default. While it is off, the rules below do nothing.',
   switchLabel: 'Channel memory & context isolation',
   statusOn: 'On',
   statusOff: 'Off',
-  openFeatures: 'Turn on/off in Feature switches',
   rulesTitle: 'Channel rules',
   rulesHint: 'Pick which roles are denied access per channel ("*" denies all roles; pooled workspaces serving an isolated channel are also isolated during their active window).',
   emptyRules: 'No channel isolation rules configured yet.',
@@ -118,11 +115,10 @@ const ja: IsolationTexts = {
   refresh: '再読み込み',
   loading: '隔離設定を読み込み中…',
   loadFailed: '隔離設定を読み込めません',
-  switchHint: '全体スイッチは「機能スイッチ」ページにあります（channel_isolation.enabled、既定オフ）。オフの間は下のルールは効きません。',
+  switchHint: '既定オフ。オフの間は下のルールは効きません。',
   switchLabel: 'チャンネル記憶・コンテキスト隔離',
   statusOn: 'オン',
   statusOff: 'オフ',
-  openFeatures: '機能スイッチで切り替える',
   rulesTitle: 'チャンネル別ルール',
   rulesHint: 'チャンネルごとにアクセスを禁止するロールを選択します（"*" は全ロール禁止。共有ワークスペースも稼働ウィンドウ内は連動して隔離されます）。',
   emptyRules: 'チャンネル隔離ルールはまだありません。',

@@ -2063,17 +2063,8 @@
 .askText { display: flex; flex: 1 1 200px; flex-direction: column; min-width: 0; font-size: 13px; }
 .askQuestion { overflow-wrap: anywhere; }
 .askFrom { overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.askForm { display: flex; flex: 0 1 260px; gap: 6px; align-items: center; min-width: 160px; }
-.askInput { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; color: inherit; background: var(--dsw-alias-bg-base); font: inherit; font-size: 12px; }
-.askInput:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); }
-.askSend { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; color: var(--dsw-alias-bg-base); background: var(--dsw-alias-label-primary); cursor: pointer; }
-.askSend:disabled { opacity: .3; cursor: default; }
-.askSend:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: 2px; }
-.askDone { display: inline-flex; gap: 8px; align-items: center; color: var(--dsw-alias-label-secondary); font-size: 12px; }
-.askNotice { flex-basis: 100%; color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #e9a23b) 75%, var(--dsw-alias-label-primary)); font-size: 12px; }
 @media (max-width: 900px) {
   .decideTray { margin: 0 8px 8px; }
-  .askForm { flex-basis: 100%; }
 }
 
 /* #125 teammates in the title bar with a busy/idle dot (owner's 11:53 sample v1). */
@@ -2236,7 +2227,6 @@
 .dmHead { margin-top: 14px; }
 .dmPicker { display: flex; flex-direction: column; margin: 0 4px 4px; padding: 4px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); }
 .dmPickNone { padding: 6px 8px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
-.dmNewRow { color: var(--dsw-alias-label-tertiary); font-size: 13px; }
 /* #1 the member count opens the member list. */
 button.headMeta { flex: 0 1 auto; min-width: 0; padding: 2px 6px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
 button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
@@ -2611,31 +2601,6 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1.4;
-}
-.wsCollapsedRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: calc(100% - 8px);
-  margin: 2px 4px 4px;
-  padding: 5px 8px;
-  border: 1px dashed var(--bh-line-strong);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--bh-ink-3);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-.wsCollapsedRow:hover {
-  color: var(--bh-ink-1);
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-.wsCollapsedAction {
-  font-weight: 600;
-  color: var(--bh-ink-2);
-  white-space: nowrap;
 }
 .pulseAmber {
   width: 6px;

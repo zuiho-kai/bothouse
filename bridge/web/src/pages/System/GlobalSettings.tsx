@@ -1,8 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Link, useLocation } from 'react-router-dom';
 import AutostartSettingCard from '@/components/Autostart/AutostartSettingCard';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, Save } from 'lucide-react';
+import { Save } from 'lucide-react';
 import { Card, Button, LoadingState, PageHeader } from '@/components/ui';
 import { getGlobalSettings, updateGlobalSettings, type GlobalSettings as GS, type ReviewModelNotice } from '@/api/settings';
 import { listRoles, type RoleInfo } from '@/api/roles';
@@ -10,34 +9,11 @@ import { listModels } from '@/api/providers';
 import { cn } from '@/lib/utils';
 import ThemeSettingCard from '@/components/Theme/ThemeSettingCard';
 import AvatarStyleSettingCard from '@/components/Avatar/AvatarStyleSettingCard';
-import TokenUnitSettingCard from '@/components/Usage/TokenUnitSettingCard';
 import { langLabel } from '@/pages/Setup/texts';
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error'];
-const ATTACHMENT_OPTS = ['', 'on', 'off'];
+const ATTACHMENT_OPTS = ['on', 'off'];
 const LANGUAGES = ['en', 'zh', 'zh-TW', 'ja', 'es'];
-
-/**
- * #2739: the thinking / tool / streaming switches write the same config keys as the 功能开关 page
- * (display.thinking_messages, display.tool_messages, stream_preview.enabled), so they live there
- * only; this card keeps the numbers and points at the switches.
- */
-function SwitchesOnFeaturesPage() {
-  const { t } = useTranslation();
-  const { search } = useLocation();
-  return (
-    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-mute" data-testid="settings-switches-on-features">
-      {t('settings.switchesOnFeatures', 'The on/off switches for thinking messages, tool messages and streaming preview are on the Features page.')}
-      <Link
-        to={{ pathname: '/features', search }}
-        className="inline-flex items-center gap-0.5 rounded-sm font-medium text-accent-text transition-transform duration-base hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text active:scale-[0.97]"
-      >
-        {t('settings.openFeatures', 'Open Features')}
-        <ArrowUpRight size={12} />
-      </Link>
-    </p>
-  );
-}
 
 function Select({ value, onChange, label, options, hint }: { value: string; onChange: (v: string) => void; label: string; options: { value: string; label: string }[]; hint?: string }) {
   return (
@@ -90,7 +66,7 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
   const [msg, setMsg] = useState('');
 
   const [language, setLanguage] = useState('');
-  const [attachmentSend, setAttachmentSend] = useState('');
+  const [attachmentSend, setAttachmentSend] = useState('on');
   const [logLevel, setLogLevel] = useState('info');
   const [idleTimeout, setIdleTimeout] = useState(120);
   const [thinkingMaxLen, setThinkingMaxLen] = useState(300);
@@ -113,7 +89,7 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
     try {
       const s = await getGlobalSettings();
       setLanguage(s.language ?? '');
-      setAttachmentSend(s.attachment_send || '');
+      setAttachmentSend(s.attachment_send || 'on');
       setLogLevel(s.log_level || 'info');
       setIdleTimeout(s.idle_timeout_mins ?? 120);
       setThinkingMaxLen(s.thinking_max_len ?? 300);
@@ -225,7 +201,6 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
       />
       <ThemeSettingCard />
       <AvatarStyleSettingCard />
-      <TokenUnitSettingCard />
       <AutostartSettingCard />
 
       <SettingsGroupHeading
@@ -249,7 +224,7 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
             value={attachmentSend}
             onChange={setAttachmentSend}
             hint={t('settings.attachmentSendHint', 'Send file/image attachments back to platform')}
-            options={ATTACHMENT_OPTS.map((v) => ({ value: v, label: v || t('settings.default', 'default') }))}
+            options={ATTACHMENT_OPTS.map((v) => ({ value: v, label: t(`projects.${v}`) }))}
           />
           <NumberInput
             label={t('settings.idleTimeout', 'Idle timeout (min)')}
@@ -265,7 +240,6 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.display', 'Display')}</h3>
         <div className="space-y-4 max-w-lg">
-          <SwitchesOnFeaturesPage />
           <NumberInput
             label={t('settings.thinkingMaxLen', 'Thinking max length')}
             value={thinkingMaxLen}
@@ -287,7 +261,6 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.streamPreview', 'Stream preview')}</h3>
         <div className="space-y-4 max-w-lg">
-          <SwitchesOnFeaturesPage />
           <NumberInput
             label={t('settings.streamPreviewInterval', 'Interval (ms)')}
             value={spInterval}

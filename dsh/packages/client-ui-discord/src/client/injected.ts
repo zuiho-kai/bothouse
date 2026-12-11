@@ -7,9 +7,9 @@ import type { ChannelsInjected } from './ChannelsPage.tsx'
 
 /**
  * @param channels - the channel source to read and act on.
- * @param openModelSettings - opens the shell's model settings, or returns false for the web hint.
+ * @param openModelSettings - opens the shell's model settings, where there is a shell.
  */
-export function injectedFor(channels: ReturnType<typeof createChannelSource>, openModelSettings: () => boolean): ChannelsInjected {
+export function injectedFor(channels: ReturnType<typeof createChannelSource>, openModelSettings?: () => void): ChannelsInjected {
   return {
     openModelSettings,
     hooks: { channels: channels.source },

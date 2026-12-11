@@ -48,8 +48,8 @@ import { isDesktopEmbed, useScheme } from './scheme.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
 export interface ChannelsInjected extends ChannelActions {
-  /** Open shell models, or return false for the standalone web hint. */
-  readonly openModelSettings: () => boolean
+  /** Open the shell's model settings; absent where there is no shell. */
+  readonly openModelSettings?: () => void
   readonly hooks: { readonly channels: HostObservable<ChannelSnapshot> }
 }
 
@@ -58,8 +58,6 @@ const DROP_NOTICE_MS = 5000
 
 /** Full props of the channels main panel. */
 export type ChannelsPageProps = PropsRuntime<'main'> & InjectFace<ChannelsInjected> & PropsLocale<typeof NS> & {
-  /** Direct reply to a member's question from the 等你定 tray; absent until the reply endpoint is live (#107/#118). */
-  readonly answerTask?: (taskId: number, text: string) => Promise<void>
   /** #1016 转任务 on a message; absent hides the button. */
   readonly dispatchTask?: ChannelActions['dispatchTask']
   readonly openDm?: ChannelActions['openDm']
@@ -585,7 +583,7 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
   member: ChannelMember | undefined
   members?: readonly ChannelMember[]
   t: T
-  onConfigure: () => void
+  onConfigure?: () => void
   /** User 12-11: this row's avatar has the member card open. */
   avatarOpen?: boolean
   /** User 12-11 (「类似discord」): the avatar opens the member card next to it. */
@@ -716,7 +714,7 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
           {retrying ? t('retrying') : t('retry')}
         </button>
       )}
-      {card.action === 'configure-model' && (
+      {card.action === 'configure-model' && onConfigure !== undefined && (
         <button type="button" className={css.secondaryButton} onClick={onConfigure}>
           {t('configureModel')}
         </button>
@@ -1068,7 +1066,7 @@ function canEdit(member: ChannelMember): boolean {
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, roomFolders, setRoomFolders, pickFolder, listFolders, recentFolders, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, memberHeartbeat, setMemberHeartbeat, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, roomFolders, setRoomFolders, pickFolder, listFolders, recentFolders, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, listAccounts, selectAccount, addAccount, memberQuota, memberHeartbeat, setMemberHeartbeat, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #3062: the owner's earlier uploads for the member dialog's avatar picker (a friend's page has none).
@@ -1223,7 +1221,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // Caret to restore after a programmatic edit, applied once the draft rendered.
   const pendingCaret = useRef<number | undefined>(undefined)
   const [adding, setAdding] = useState(false)
-  const [modelsOpen, setModelsOpen] = useState(false)
   const [drawer, setDrawer] = useState<'rooms' | 'members' | undefined>(undefined)
   const roomsRef = useRef<HTMLElement>(null)
   const membersRef = useRef<HTMLElement>(null)
@@ -1612,7 +1609,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const guideFill = useRef<(text: string) => void>(() => {})
   const [scrollGuideTick, setScrollGuideTick] = useState(0)
   const guideUi = useGuide({
-    actions: guide, data: state.guide, guest: state.guest, local: state.local, standalone: state.standalone, roomId: state.roomId,
+    actions: guide, data: state.guide, guest: state.guest, standalone: state.standalone, roomId: state.roomId,
     dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
     // #3150: the onboarding card lives in the first chat channel only; a channel the
     // user creates starts as a blank conversation instead of a full-screen card.
@@ -1745,9 +1742,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const visibleWorkspaces = filterQuery !== '' || workspacesExpanded
     ? matchingWorkspaces
     : matchingWorkspaces.filter(w => w.urgent)
-  const collapsedIdleCount = filterQuery !== '' || workspacesExpanded
-    ? 0
-    : matchingWorkspaces.length - visibleWorkspaces.length
   const desktopEmbed = isDesktopEmbed()
   const pendingPerms = state.messages.filter(pendingPermission)
   const questions = openQuestions(state.tasks ?? [], channelRooms)
@@ -2272,16 +2266,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                   </div>
                 )
               })}
-              {collapsedIdleCount > 0 && (
-                <button
-                  type="button"
-                  className={css.wsCollapsedRow}
-                  onClick={() => { setWorkspacesExpanded(true) }}
-                >
-                  <span>{t('workspacesCollapsed', { count: String(collapsedIdleCount) })}</span>
-                  <span className={css.wsCollapsedAction}>{t('workspacesExpand')} ▾</span>
-                </button>
-              )}
             </div>
           )}
           <div className={`${css.groupHead} ${css.dmHead}`}>
@@ -2299,9 +2283,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                     </button>
                   ))}
             </div>
-          )}
-          {startDm !== undefined && dmRooms(state.rooms).length === 0 && !dmPicker && (
-            <button type="button" className={`${css.room} ${css.dmNewRow}`} onClick={() => { setDmPicker(true) }}>+ {t('dmNew')}</button>
           )}
           {dmRooms(state.rooms)
             .filter(r => {
@@ -2455,7 +2436,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                   member={byId.get(m.author)}
                   members={visibleMembers}
                   t={t}
-                  onConfigure={() => { if (!openModelSettings()) setModelsOpen(true) }}
+                  onConfigure={openModelSettings}
                   avatarOpen={popout?.source === `msg-${m.id}`}
                   cardView={cardView}
                   onCardView={chooseCardView}
@@ -2512,8 +2493,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           joins={!state.guest ? (state.joins ?? []) : []}
           decideJoin={!state.guest ? decideJoin : undefined}
           t={t}
-          onAnswer={answerTask}
-          isImeEnter={isImeEnter}
         />
         <div className={css.composer} ref={composerRef}>
           {helpOpen && <CapabilityList key={state.roomId} t={t} onClose={() => { setHelpOpen(false) }} />}
@@ -2761,15 +2740,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         t={t}
         onClose={() => { setSettingsOpen(false) }}
       />}
-      {modelsOpen && <div className={css.dialogBackdrop} onClick={() => { setModelsOpen(false) }}>
-        <section className={css.dialog} role="dialog" aria-modal="true" aria-label={t('configureModel')} onClick={event => { event.stopPropagation() }}>
-          <button type="button" className={css.secondaryButton} onClick={() => { setModelsOpen(false) }}>{t('close')}</button>
-          {/* Slot names are global: `settings.section` belongs to the settings shell, and a second
-              declaration throws at boot and unmounts the whole shell. Point to Settings → Models instead. */}
-          <p>{t('configureModelHint')}</p>
-        </section>
-      </div>}
-      {adding && <MemberDialog listClis={listClis} members={state.members} onSubmit={addMember} onClose={() => { setAdding(false) }} t={t} />}
+      {adding && <MemberDialog standalone={state.standalone} listClis={listClis} members={state.members} onSubmit={addMember} onClose={() => { setAdding(false) }} t={t} />}
       {guideUi.dialog}
     </div>
   )

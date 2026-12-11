@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, RotateCw, ToggleRight } from 'lucide-react';
 import { Badge, Button, LoadingState, PageHeader, Section, Switch } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { withBase } from '@/lib/basePath';
 import { getFeatures, setFeature, type FeatureState, type ServiceStatus } from '@/api/features';
 import { featureTexts, type FeatureTexts } from './texts';
 
@@ -68,7 +67,7 @@ export default function FeaturesPage() {
     }
   };
 
-  const globals = useMemo(() => (features ?? []).filter((f) => f.scope === 'global'), [features]);
+  const globals = useMemo(() => (features ?? []).filter((f) => f.scope === 'global' && !f.unconfigured), [features]);
   const perRole = useMemo(() => (features ?? []).filter((f) => f.scope === 'project'), [features]);
   const roles = useMemo(() => [...new Set(perRole.map((f) => f.project || ''))], [perRole]);
   const roleKeys = useMemo(() => [...new Set(perRole.map((f) => f.key))], [perRole]);
@@ -193,14 +192,6 @@ function FeatureLabel({ f, T, name, desc, showDefault, service }: { f: FeatureSt
             {f.key}{f.inverted ? ` · ${T.inverted}` : ''}
           </code>
         </details>
-        {f.key === 'channel_isolation.enabled' && (
-          <a
-            href={withBase('/isolation') + window.location.search}
-            className="text-[11px] font-medium text-accent-text hover:underline"
-          >
-            {T.configureIsolation}
-          </a>
-        )}
       </div>
     </div>
   );

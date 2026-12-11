@@ -213,12 +213,6 @@
     "agentMode": "Modo de permisos",
     "agentSettings": "Agente",
     "generalSettings": "General",
-    "showCtxIndicator": "Indicador de contexto",
-    "showCtxIndicatorHint": "Mostrar el sufijo [ctx: ~N%] al final de las respuestas",
-    "replyFooter": "Pie de respuesta",
-    "replyFooterHint": "Añadir metadatos de modelo/uso al final de las respuestas",
-    "injectSender": "Inyectar remitente",
-    "injectSenderHint": "Anteponer la identidad del remitente a los mensajes enviados al agente",
     "platformAccess": "Control de acceso a plataformas",
     "deleteTitle": "Eliminar proyecto",
     "deleteConfirm": "¿Está seguro de que desea eliminar el proyecto \"{{name}}\"? Se eliminará del archivo de configuración.",
@@ -252,10 +246,7 @@
     "clearSelection": "Borrar selección",
     "deleteFailed": "No se pudieron eliminar los proyectos ({{count}}): {{names}}",
     "deleteNeedsRestart": "Proyectos eliminados. Reinicia el servicio para aplicar los cambios.",
-    "deleteBody": "Se eliminarán los {{count}} proyectos seleccionados y su configuración. Esta acción no se puede deshacer.",
-    "showContextIndicator": "Indicador de contexto",
-    "showWorkdirIndicator": "Línea 2 del pie: directorio de trabajo",
-    "showWorkdirIndicatorHint": "Mostrar el directorio de trabajo en el pie de la respuesta"
+    "deleteBody": "Se eliminarán los {{count}} proyectos seleccionados y su configuración. Esta acción no se puede deshacer."
 
   },
   "sessions": {
@@ -617,8 +608,7 @@
     "alias": "Alias",
     "config": "Configuración",
     "skills": "Habilidades",
-    "upgrade": "Actualizar",
-    "deleteMode": "Modo eliminación"
+    "upgrade": "Actualizar"
   },
   "settings": {
     "language": "Idioma de los avisos del bot",
@@ -634,7 +624,6 @@
     "quietHint": "Suprimir notificaciones de inicio/fin globalmente",
     "attachmentSend": "Envío de adjuntos",
     "attachmentSendHint": "Enviar archivos/imágenes adjuntos de vuelta a la plataforma",
-    "default": "predeterminado",
     "idleTimeout": "Tiempo de inactividad (min)",
     "idleTimeoutHint": "Detener agente automáticamente tras N minutos de inactividad; 0 = desactivado",
     "display": "Visualización",
@@ -651,8 +640,6 @@
     "streamPreviewEnabledHint": "Mostrar actualizaciones en tiempo real en IM",
     "streamPreviewInterval": "Intervalo (ms)",
     "streamPreviewIntervalHint": "Milisegundos mínimos entre actualizaciones de vista previa",
-    "switchesOnFeatures": "Los interruptores de mensajes de razonamiento, de herramientas y de vista previa en streaming están en la página Funciones.",
-    "openFeatures": "Abrir Funciones",
     "rateLimit": "Límite de frecuencia",
     "rlMaxMessages": "Máx. mensajes",
     "rlMaxMessagesHint": "Máx. mensajes por ventana; 0 = desactivado",
@@ -761,8 +748,7 @@
   },
   "wikiGalaxy": {
     "title": "Galaxia del wiki",
-    "subtitle": "El wiki como galaxia: una estrella por página, pulsa para leer. Solo lectura.",
-    "open": "Abrir aparte"
+    "subtitle": "El wiki como galaxia: una estrella por página, pulsa para leer. Solo lectura."
   },
   "notFound": {
     "title": "Página no encontrada",
@@ -780,7 +766,6 @@
     "unknownModel": "Desconocido",
     "connected": "DSH conectado",
     "installed": "DSH instalado",
-    "manageChannels": "Administrar canales y miembros de DSH",
     "noBridgeProjects": "No hay proyectos de puente",
     "addBridgeProjectHint": "Usa el botón superior para añadir un proyecto de puente."
   },

@@ -29,7 +29,6 @@ export interface GuideInput {
   readonly actions: GuideActions | undefined
   readonly data: GuideData | undefined
   readonly guest: boolean | undefined
-  readonly local: boolean | undefined
   /** Run by standalone.mjs, whose host always has the CLI routes: the card shows 正在检查本机… while the first check runs. */
   readonly standalone?: boolean | undefined
   readonly roomId: number | undefined
@@ -60,7 +59,7 @@ export interface GuideOutput {
   readonly reopen: (() => void) | undefined
 }
 
-export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, primary = true, members, messages, fill, openMember, setHeartbeat, t }: GuideInput): GuideOutput {
+export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, dm, primary = true, members, messages, fill, openMember, setHeartbeat, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [folded, setFolded] = useState(false)
   // /guide typed in a later channel opens the card there.
@@ -180,7 +179,6 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
           progress={progress}
           firstText={firstText}
           talked={hasTalked(messages)}
-          invite={local === true}
           folded={folded}
           onToggleFold={() => { setFolded(previous => !previous) }}
           onFill={fill}
