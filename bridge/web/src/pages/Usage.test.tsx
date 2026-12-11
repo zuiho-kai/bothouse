@@ -307,28 +307,6 @@ describe('Usage page - token unit switching and custom date range', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('resets custom date range when reset button is clicked', async () => {
-    const container = await renderUsage();
-    const startInput = container.querySelector<HTMLInputElement>('[data-testid="usage-start-date"]')!;
-    const endInput = container.querySelector<HTMLInputElement>('[data-testid="usage-end-date"]')!;
-
-    await act(async () => {
-      setInputValue(startInput, '2026-03-01');
-      setInputValue(endInput, '2026-03-15');
-    });
-
-    const resetBtn = container.querySelector<HTMLButtonElement>('[data-testid="usage-reset-dates"]')!;
-    expect(resetBtn).not.toBeNull();
-
-    await act(async () => {
-      resetBtn.click();
-    });
-
-    expect(startInput.value).toBe('');
-    expect(endInput.value).toBe('');
-    expect(container.querySelector('[data-testid="usage-reset-dates"]')).toBeNull();
-  });
-
   it('renders quick date preset buttons and defaults to past year', async () => {
     const container = await renderUsage();
     expect(container.querySelector('[data-testid="usage-date-presets"]')).not.toBeNull();

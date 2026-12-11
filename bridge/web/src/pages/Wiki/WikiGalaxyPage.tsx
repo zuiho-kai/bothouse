@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
-import { Sparkles, RotateCw, ExternalLink, ArrowLeft } from 'lucide-react';
+import { Sparkles, RotateCw } from 'lucide-react';
 import { Button, PageHeader } from '@/components/ui';
 import { api } from '@/api/client';
 import { collabPageUrl } from '@/lib/collabPages';
@@ -45,33 +44,15 @@ export default function WikiGalaxyPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="wiki-galaxy-page">
-      <Link
-        to="/"
-        className="inline-flex w-fit items-center gap-1.5 rounded-control px-2.5 py-1.5 text-sm text-ink-soft transition-colors duration-base hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text"
-      >
-        <ArrowLeft size={14} />
-        {t('nav.dashboard')}
-      </Link>
       <PageHeader
         icon={Sparkles}
         title={t('wikiGalaxy.title', '知识星河')}
         description={t('wikiGalaxy.subtitle', '把 wiki 画成星系：每页一颗星，点星看内容。只读，不改任何文件。')}
         actions={
-          <>
             <Button variant="secondary" size="sm" onClick={() => { setAvailability('checking'); setReload((n) => n + 1); }}>
               <RotateCw size={14} />
               {t('common.refresh', '刷新')}
             </Button>
-            <a
-              className="inline-flex items-center gap-1.5 rounded-control px-2.5 py-1.5 text-sm text-ink-soft transition-colors duration-base hover:bg-surface-sunken hover:text-ink"
-              href={src}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <ExternalLink size={14} />
-              {t('wikiGalaxy.open', '单独打开')}
-            </a>
-          </>
         }
       />
       <div className="min-h-[70vh] flex-1 overflow-hidden rounded-card border border-hairline bg-surface">

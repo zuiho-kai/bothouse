@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import {
   Boxes,
   RotateCw,
@@ -18,7 +17,7 @@ import { cn } from '@/lib/utils';
 import { listRoles } from '@/api/roles';
 import type { DSHPluginsState } from '@/api/plugins';
 import PluginList from './PluginList';
-import type { BothousePlugin, ExtendedRoleInfo, RoleEvent, RoleEventType } from './pluginInterface';
+import type { ExtendedRoleInfo, RoleEvent, RoleEventType } from './pluginInterface';
 import { aggregateRoleStatus, getRoleKey } from './roleAggregation';
 import { dshPetPlugin, PET_ADAPTER_ID } from './plugins/dshPetPlugin';
 import { getRoleBindings, saveRoleBindings, type RoleBindings, type RolePluginBinding } from '@/api/roleBindings';
@@ -46,7 +45,6 @@ function streamRole(state: RoleState, previous?: ExtendedRoleInfo): ExtendedRole
 }
 
 export default function PluginHubPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
   const [roles, setRoles] = useState<ExtendedRoleInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -70,11 +68,6 @@ export default function PluginHubPage() {
   const hasSnapshot = useRef(false);
   const bindingsDisabled = !bindingsReady || saving || !api.getToken();
 
-  // Built-in Plugins Registry
-  const [plugins] = useState<BothousePlugin[]>([dshPetPlugin]);
-  const [selectedPluginId, setSelectedPluginId] = useState<string>(
-    searchParams.get('plugin') || 'dsh-pet'
-  );
 
   // Unified Role Events Store keyed by roleKey (source:name)
   const [liveEvents, setLiveEvents] = useState<Record<string, RoleEvent>>({});
@@ -282,8 +275,6 @@ export default function PluginHubPage() {
       ? Object.keys(simulatedRoles).length > 0
       : Boolean(simulatedRoles[simTargetRoleKey]);
 
-  const activePlugin = plugins.find((p) => p.id === selectedPluginId) || plugins[0];
-
   return (
     <div className="space-y-6 animate-fade-in" data-testid="plugin-hub-page">
       {/* Page Header */}
@@ -338,25 +329,10 @@ export default function PluginHubPage() {
           </span>
         </div>
 
-        {/* The pet adapter is a panel feature, not a DSH package: its card selects the zone below. */}
+        {/* The pet adapter is a panel feature, not a DSH package. */}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {/* Always display dsh-pet as the leading integrated plugin card */}
-          <div
-            className="cursor-pointer"
-            onClick={() => {
-              setSelectedPluginId('dsh-pet');
-              setSearchParams({ plugin: 'dsh-pet' });
-            }}
-            data-testid="plugin-card-dsh-pet"
-          >
-            <Card
-              className={cn(
-                'flex flex-col justify-between border p-4 transition-all duration-200 h-full',
-                selectedPluginId === 'dsh-pet'
-                  ? 'ring-2 ring-accent border-accent/60 bg-accent-wash/10'
-                  : 'bg-surface hover:border-hairline-strong'
-              )}
-            >
+            <Card className="h-full border bg-surface p-4" data-testid="plugin-card-dsh-pet">
               <div>
                 <div className="flex items-start justify-between gap-2 border-b border-hairline pb-2.5">
                   <div>
@@ -377,17 +353,7 @@ export default function PluginHubPage() {
                   ))}
                 </div>
               </div>
-              <div className="mt-3 flex items-center justify-end border-t border-hairline pt-2.5">
-                <Button
-                  variant={selectedPluginId === 'dsh-pet' ? 'primary' : 'secondary'}
-                  size="sm"
-                  className="text-xs h-7"
-                >
-                  {selectedPluginId === 'dsh-pet' ? '✓ 当前专区' : '进入专区'}
-                </Button>
-              </div>
             </Card>
-          </div>
 
         </div>
 
@@ -436,15 +402,12 @@ export default function PluginHubPage() {
                       </td>
 
                       <td className="py-3 px-3">
-                        {[{ name: PET_ADAPTER_ID, label: '桌宠适配器' }, ...(dshPluginsState?.plugins || []).map(plugin => ({ name: plugin.name, label: plugin.name }))].map(plugin => {
-                          const binding = bindings.find(item => item.plugin_id === plugin.name);
-                          return <label key={plugin.name} className="mr-3 inline-flex items-center gap-1.5">
-                            <input type="checkbox" checked={binding?.enabled || false} disabled={bindingsDisabled}
-                              data-testid={`checkbox-plugin-${k}-${plugin.name}`}
-                              onChange={event => handleRoleBindingChange(k, plugin.name, { enabled: event.target.checked })} />
-                            <span>{plugin.label}</span>
-                          </label>;
-                        })}
+                        <label className="inline-flex items-center gap-1.5">
+                          <input type="checkbox" checked={cfg?.enabled || false} disabled={bindingsDisabled}
+                            data-testid={`checkbox-plugin-${k}-${PET_ADAPTER_ID}`}
+                            onChange={event => handleRoleBindingChange(k, PET_ADAPTER_ID, { enabled: event.target.checked })} />
+                          <span>桌宠适配器</span>
+                        </label>
                       </td>
                       <td className="py-3 px-4">
                         <select value={cfg?.avatar_pack || ''} disabled={bindingsDisabled}
@@ -595,13 +558,13 @@ export default function PluginHubPage() {
             <span className="text-sm font-semibold uppercase tracking-wider text-accent">
               插件专区视图：
             </span>
-            <h2 className="text-lg font-bold text-ink">{activePlugin.name}</h2>
+            <h2 className="text-lg font-bold text-ink">{dshPetPlugin.name}</h2>
           </div>
         </div>
 
         {/* Plugin Render execution */}
         {(() => {
-          const ActivePluginView = activePlugin.render;
+          const ActivePluginView = dshPetPlugin.render;
           return (
             <ActivePluginView
               events={events}

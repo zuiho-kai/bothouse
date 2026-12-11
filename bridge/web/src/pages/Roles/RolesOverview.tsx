@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowUpRight, CheckCircle2, FolderKanban, Radio, Sparkles, WifiOff } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FolderKanban, Radio, WifiOff } from 'lucide-react';
 import { Bars, RoleAvatar, StatePill, roleState } from '@/components/ui';
 import type { RoleInfo } from '@/api/roles';
 import type { SystemStatus } from '@/api/status';
@@ -39,7 +38,7 @@ export interface RolesOverviewProps {
 /**
  * What the old 概览 page (#579/#610) showed above the role list, now at the top of /roles (#2739):
  * health, version, the numbers, things that need a look, DSH channels, sessions per project, the
- * DSH members the role list does not have, and the Wiki 星河 entry. The role list below already says
+ * DSH members the role list does not have. The role list below already says
  * who is busy on what, so the overview no longer repeats it.
  */
 export function RolesOverview({ roles, projects, projectsKnown, status, statusError, summary, summaryError, pluginInstalled, adminError }: RolesOverviewProps) {
@@ -106,13 +105,11 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
   const warnCount = issues.filter((i) => i.tone === 'warn').length;
 
   const dshLine = summary && !adminError && (dshStatus(summary) === 'running' || pluginInstalled);
-  const metric = (label: string, value: number, to?: string, title?: string) => {
-    const body = <><span className="text-ink-mute">{label}</span><span className="font-semibold tabular-nums text-ink">{value}</span></>;
-    const cls = 'inline-flex items-center gap-1.5 rounded-pill bg-surface px-3 py-1 text-xs shadow-ui-1';
-    return to
-      ? <Link key={label} to={to} title={title} className={cn(cls, 'transition-[box-shadow,transform] duration-base hover:shadow-ui-2 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50')}>{body}</Link>
-      : <span key={label} title={title} className={cls}>{body}</span>;
-  };
+  const metric = (label: string, value: number, title?: string) => (
+    <span key={label} title={title} className="inline-flex items-center gap-1.5 rounded-pill bg-surface px-3 py-1 text-xs shadow-ui-1">
+      <span className="text-ink-mute">{label}</span><span className="font-semibold tabular-nums text-ink">{value}</span>
+    </span>
+  );
   const cardHead = (title: string, extra?: React.ReactNode) => (
     <div className="mb-2 flex items-center justify-between gap-2 px-1">
       <h2 className="text-[12px] font-semibold uppercase tracking-wider text-ink-mute">{title}</h2>
@@ -133,10 +130,10 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
           {warnCount > 0 ? <AlertTriangle size={13} /> : <CheckCircle2 size={13} />}
           {warnCount > 0 ? t('dashboard.needsLook', { count: warnCount, defaultValue: '{{count}} 件事需要看一下' }) : t('dashboard.allGood', '一切正常')}
         </span>
-        {metric(t('dashboard.platforms'), platformNames.length, '/apps',
+        {metric(t('dashboard.platforms'), platformNames.length,
           platformNames.map((n) => t(`platformName.${n.toLowerCase()}`, platformMeta[n.toLowerCase()]?.label ?? n)).join(' · ') || undefined)}
         {metric(t('dashboard.projects'), status?.projects_count ?? projects.length)}
-        {metric(t('nav.sessions'), sessionsTotal, '/sessions')}
+        {metric(t('nav.sessions'), sessionsTotal)}
         {heartbeatCount > 0 && metric(t('projects.heartbeat', '心跳'), heartbeatCount)}
         <span className="ml-auto flex flex-wrap items-center gap-x-2 text-[11px] text-ink-mute">
           <span className="tabular-nums">{t('dashboard.version')} {status?.version || '-'}</span><span aria-hidden>·</span>
@@ -147,10 +144,7 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
       {adminError && <p role="alert" className="rounded-control bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400">{adminError}</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-ink-soft">
         <span className="text-ink-mute">{t('dshManage.projectScope')}</span>
-        {dshLine && <>
-          <span>{dshStatus(summary!) === 'running' ? t('dsh.connected', 'DSH 已接入') : t('dsh.installed', 'DSH 已安装')}</span>
-          <a className="text-accent-text hover:underline" href={dshUrl} data-testid="roles-manage-dsh">{t('dsh.manageChannels', '管理 DSH 频道和成员')}</a>
-        </>}
+        {dshLine && <span>{dshStatus(summary!) === 'running' ? t('dsh.connected', 'DSH 已接入') : t('dsh.installed', 'DSH 已安装')}</span>}
         {projectsKnown && !adminError && projects.length === 0 && (
           <span className="inline-flex items-center gap-1 text-ink-mute" data-testid="roles-no-bridge-projects">
             <FolderKanban size={12} /><span>{t('dsh.noBridgeProjects', '暂无桥接项目')}</span><span aria-hidden>·</span><span>{t('dsh.addBridgeProjectHint', '可使用右上角按钮添加桥接项目。')}</span>
@@ -208,17 +202,15 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
                 {recentChannels.map((ch) => {
                   const preview = ch.last_message ? `${ch.last_message.name}：${ch.last_message.content.slice(0, 80)}` : ch.error ? '' : t('dsh.noMessages', '还没有消息');
                   return (
-                    <li key={`dsh-${ch.id}`}>
-                      <a href={dshUrl} onClick={openDsh} className="flex items-center gap-2.5 px-3 py-2 transition-colors duration-base hover:bg-surface-sunken/60">
-                        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] bg-sky-500/10 text-sky-700 dark:text-sky-300"><Radio size={13} /></span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-ink">#{ch.name}</span>
-                            <span className="ml-auto shrink-0 text-[11px] tabular-nums text-ink-mute" title={formatTime(ch.updated_at)}>{ago(ch.updated_at)}</span>
-                          </div>
-                          {preview && <p className="truncate text-[11px] text-ink-mute">{preview}</p>}
+                    <li key={`dsh-${ch.id}`} className="flex items-center gap-2.5 px-3 py-2">
+                      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] bg-sky-500/10 text-sky-700 dark:text-sky-300"><Radio size={13} /></span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-sm font-medium text-ink">#{ch.name}</span>
+                          <span className="ml-auto shrink-0 text-[11px] tabular-nums text-ink-mute" title={formatTime(ch.updated_at)}>{ago(ch.updated_at)}</span>
                         </div>
-                      </a>
+                        {preview && <p className="truncate text-[11px] text-ink-mute">{preview}</p>}
+                      </div>
                     </li>
                   );
                 })}
@@ -242,19 +234,6 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
         </div>
       )}
 
-      <Link
-        to="/wiki-galaxy"
-        // base colour under the gradient: the light end of the gradient is only the fill accent at
-        // 90%, so the card keeps a solid accent backdrop and the gradient rides on top of it (#591)
-        className="group relative flex items-center gap-3 overflow-hidden rounded-card bg-accent bg-gradient-to-br from-accent/90 to-accent-dim px-3 py-2 text-white shadow-ui-1 transition-transform duration-base hover:-translate-y-0.5 active:scale-[0.97] dark:text-black yellow:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text"
-      >
-        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[9px] bg-white/20"><Sparkles size={14} /></span>
-        <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <p className="shrink-0 text-sm font-semibold">{t('wikiGalaxy.title')}</p>
-          <p className="truncate text-xs">{t('wikiGalaxy.subtitle')}</p>
-        </div>
-        <ArrowUpRight size={14} className="shrink-0 opacity-80 transition-transform duration-base group-hover:translate-x-0.5" />
-      </Link>
     </section>
   );
 }

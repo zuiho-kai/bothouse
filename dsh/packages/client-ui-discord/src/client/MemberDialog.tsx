@@ -24,15 +24,19 @@ const ROLE_CHOICES: readonly { readonly cli: string; readonly label: string }[] 
 ]
 
 /** @returns a modal form. */
-export function MemberDialog({ members = [], listClis, onSubmit, onClose, t }: {
+export function MemberDialog({ members = [], standalone, listClis, onSubmit, onClose, t }: {
   readonly members?: readonly ChannelMember[]
+  /** #2404: run without DSH, where there is no DSH member to add. */
+  readonly standalone?: boolean
   readonly listClis: () => Promise<readonly LocalCli[]>
   readonly onSubmit: (input: MemberInput) => Promise<void>
   readonly onClose: () => void
   readonly t: TranslateNS<typeof NS>
 }) {
-  const [cli, setCli] = useState('')
+  const [picked, setCli] = useState<string>()
   const [clis, setClis] = useState<readonly LocalCli[]>()
+  const choices = ROLE_CHOICES.filter(c => c.cli !== '' || standalone !== true)
+  const cli = picked ?? choices.find(c => c.cli === '' || clis?.some(l => l.cli === c.cli))?.cli
   const [wake, setWake] = useState(0)
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -48,7 +52,7 @@ export function MemberDialog({ members = [], listClis, onSubmit, onClose, t }: {
 
   const submit = (event: FormEvent): void => {
     event.preventDefault()
-    if (busy) return
+    if (busy || cli === undefined) return
     setBusy(true)
     setError(undefined)
     const backend = ROLE_CHOICES.find(c => c.cli === cli)!.label
@@ -69,7 +73,7 @@ export function MemberDialog({ members = [], listClis, onSubmit, onClose, t }: {
         <div className={css.field} role="radiogroup" aria-label={t('memberRole')}>
           <span>{clis === undefined ? t('memberCliLoading') : t('memberRole')}</span>
           <span className={css.choiceRow}>
-            {ROLE_CHOICES.map(({ cli: id, label }) => {
+            {choices.map(({ cli: id, label }) => {
               const found = clis?.find(l => l.cli === id)
               const missing = id !== '' && found === undefined
               return (
@@ -85,7 +89,7 @@ export function MemberDialog({ members = [], listClis, onSubmit, onClose, t }: {
         {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
         <div className={css.dialogActions}>
           <button type="button" className={css.secondaryButton} onClick={onClose}>{t('cancel')}</button>
-          <button type="submit" className={css.primaryButton} disabled={busy}>{t('memberAddConfirm')}</button>
+          <button type="submit" className={css.primaryButton} disabled={busy || cli === undefined}>{t('memberAddConfirm')}</button>
         </div>
       </form>
     </div>

@@ -1,7 +1,9 @@
+import { useEffect, useState } from 'react';
 import { Outlet, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import Header from './Header';
 import Footer from './Footer';
 import MobileNav from './MobileNav';
+import { getImageGen } from '@/api/imagegen';
 import { cn } from '@/lib/utils';
 import { KeyRequestPrompt } from '@/pages/KeyRequest/KeyRequestPrompt';
 
@@ -14,7 +16,7 @@ interface SubTab {
 
 // #2739: the desktop rail's pages and their tabs. One name per page, the same name the page
 // shows and the management nav uses; each page under exactly one rail entry.
-function subHeaderFor(pathname: string): { title: string; tabs: SubTab[] } | null {
+function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string; tabs: SubTab[] } | null {
   const under = (...paths: string[]) => paths.some((p) => pathname === p || pathname.startsWith(`${p}/`));
   if (under('/roles', '/library', '/sessions', '/usage')) {
     return {
@@ -46,7 +48,7 @@ function subHeaderFor(pathname: string): { title: string; tabs: SubTab[] } | nul
         { label: '服务商', to: '/providers' },
         { label: '插件', to: '/plugins' },
         { label: '技能', to: '/skills' },
-        { label: '生图', to: '/image-gen' },
+        ...(imageGenReady ? [{ label: '生图', to: '/image-gen' }] : []),
         { label: '接话（闸门）', to: '/gate' },
         { label: '频道隔离', to: '/isolation' },
       ],
@@ -78,7 +80,13 @@ export default function Layout() {
       }
     })();
 
-  const subHeader = isDesktopEmbed ? subHeaderFor(pathname) : null;
+  // 生图 without a service set up is only an explanation, so its tab stays away
+  const [imageGenReady, setImageGenReady] = useState(false);
+  useEffect(() => {
+    if (isDesktopEmbed) getImageGen().then((s) => setImageGenReady(s.status === 'ready' && s.api_key_set)).catch(() => {});
+  }, [isDesktopEmbed]);
+
+  const subHeader = isDesktopEmbed ? subHeaderFor(pathname, imageGenReady) : null;
 
   return (
     <div

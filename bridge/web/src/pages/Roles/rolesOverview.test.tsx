@@ -1,5 +1,5 @@
 // #2739: the old 概览 page (/) is now the overview at the top of /roles. These are the overview's
-// tests (#591 Wiki 星河 contrast, #610 channel failures, stale refresh) run against the role list.
+// tests (#610 channel failures, stale refresh) run against the role list.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -106,26 +106,5 @@ describe('overview at the top of /roles', () => {
     await act(async () => resolve(status('stale')));
     await act(async () => {});
     expect(overview().textContent).toContain('latest'); expect(overview().textContent).not.toContain('stale');
-  });
-});
-
-// #591: the 「Wiki 星河」 card had 1.1-ish contrast against the canvas; it keeps a solid accent base
-// under the gradient and the subtitle at full opacity.
-describe('Wiki 星河 card contrast', () => {
-  it('puts a solid accent under the gradient instead of letting the canvas show through', async () => {
-    const el = await renderRoles();
-    const card = el.querySelector<HTMLAnchorElement>('a[href="/wiki-galaxy"]');
-    expect(card).not.toBeNull();
-    const cls = card!.className.split(/\s+/);
-    expect(cls).toContain('bg-accent');
-    expect(cls).toContain('bg-gradient-to-br');
-    expect(cls.some((c) => /^from-accent\/\d+$/.test(c))).toBe(true);
-  });
-
-  it('keeps the subtitle at full opacity so its own contrast is not docked again', async () => {
-    const el = await renderRoles();
-    const card = el.querySelector<HTMLAnchorElement>('a[href="/wiki-galaxy"]');
-    const subtitle = card!.querySelectorAll('p')[1];
-    expect(subtitle.className.split(/\s+/)).not.toContain('opacity-85');
   });
 });

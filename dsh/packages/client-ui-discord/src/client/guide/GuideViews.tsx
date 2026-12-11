@@ -11,7 +11,6 @@ import type { NS } from '../locales.ts'
 import type { GuideData } from './cli-source.ts'
 import type { CliCard } from './guide-model.ts'
 import { CliRow, type RowHandlers, type RowUi } from './CliRow.tsx'
-import { useCollabUrl } from '../collab-url.ts'
 import pageCss from '../ChannelsPage.module.css'
 import css from './Guide.module.css'
 
@@ -61,8 +60,6 @@ interface CardProps extends RowsProps {
   /** The 发第一条消息 line, when a member is connected. */
   readonly firstText: string | undefined
   readonly talked: boolean
-  /** Show 邀请朋友，或使用手机访问 (only on this machine's own page). */
-  readonly invite: boolean
   /** #3119: the card folds to its head row so it stops filling the chat area. */
   readonly folded?: boolean
   readonly onToggleFold?: () => void
@@ -72,9 +69,8 @@ interface CardProps extends RowsProps {
 }
 
 /** The 新手引导 card at the top of the log. */
-export function GuideCard({ progress, firstText, talked, invite, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
+export function GuideCard({ progress, firstText, talked, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
   const { data, t } = rows
-  const collabUrl = useCollabUrl()
   const percent = progress.total === 0 ? 0 : Math.round(progress.done / progress.total * 100)
   return (
     <section className={css.card} aria-label={t('guideProgress', { done: String(progress.done), total: String(progress.total) })} data-guide-card="">
@@ -117,19 +113,6 @@ export function GuideCard({ progress, firstText, talked, invite, folded = false,
             {talked && <span className={css.done}>✓</span>}
           </div>
         </li>
-        {invite && (
-          <li className={css.row} data-step="invite">
-            <div className={css.rowHead}>
-              <a className={css.rowMain} href={collabUrl('collab/devices')} target="_blank" rel="noreferrer">
-                <span className={css.stepIcon} aria-hidden="true">⇪</span>
-                <span className={css.rowText}>
-                  <span className={css.rowTitle}>{t('guideInviteTitle')}</span>
-                  <span className={css.rowDesc}>{t('guideInviteDesc')}</span>
-                </span>
-              </a>
-            </div>
-          </li>
-        )}
       </ul>
       <div className={css.cardFoot}><Rescan data={data} onCheck={onCheck} t={t} /></div>
       </>}

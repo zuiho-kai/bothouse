@@ -734,12 +734,6 @@ export default function RoleList() {
       </section>}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-hairline bg-surface/80 px-4 py-2.5 text-xs text-ink-soft">
         <span>原「项目页」已并入角色卡详情，点击任意卡片右下角「角色设置」即可修改人设、目录与平台开关</span>
-        <Link
-          to={`/usage${embedSuffix}`}
-          className="shrink-0 font-semibold text-[#9A4D16] hover:underline dark:text-amber-300"
-        >
-          用量明细表 →
-        </Link>
       </div>
       <ProjectDrawer project={preview} onClose={() => setPreview(null)} />
       <ProjectWizard open={wizardOpen} onClose={() => setWizardOpen(false)} onCreated={() => { setWizardOpen(false); void fetchRoles(); }} />

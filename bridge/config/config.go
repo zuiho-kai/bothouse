@@ -3869,10 +3869,6 @@ type ProjectSettingsUpdate struct {
 	WorkDir              *string
 	Mode                 *string
 	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
 	PlatformAllowFrom    map[string]string
 	MemberWorkspaces     *bool
 	Users                *UsersConfig
@@ -4018,22 +4014,6 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 		if update.DisabledCommands != nil {
 			proj.DisabledCommands = update.DisabledCommands
 		}
-		if update.ShowContextIndicator != nil {
-			v := *update.ShowContextIndicator
-			proj.ShowContextIndicator = &v
-		}
-		if update.ShowWorkdirIndicator != nil {
-			v := *update.ShowWorkdirIndicator
-			proj.ShowWorkdirIndicator = &v
-		}
-		if update.ReplyFooter != nil {
-			v := *update.ReplyFooter
-			proj.ReplyFooter = &v
-		}
-		if update.InjectSender != nil {
-			v := *update.InjectSender
-			proj.InjectSender = &v
-		}
 		if update.WorkDir != nil || update.Mode != nil {
 			if proj.Agent.Options == nil {
 				proj.Agent.Options = map[string]any{}
@@ -4133,18 +4113,6 @@ func GetProjectConfigDetails(projectName string) map[string]any {
 			if mode, ok := p.Agent.Options["mode"].(string); ok && strings.TrimSpace(mode) != "" {
 				result["mode"] = mode
 			}
-		}
-		if p.ShowContextIndicator != nil {
-			result["show_context_indicator"] = *p.ShowContextIndicator
-		}
-		if p.ShowWorkdirIndicator != nil {
-			result["show_workdir_indicator"] = *p.ShowWorkdirIndicator
-		}
-		if p.ReplyFooter != nil {
-			result["reply_footer"] = *p.ReplyFooter
-		}
-		if p.InjectSender != nil {
-			result["inject_sender"] = *p.InjectSender
 		}
 		platConfigs := make([]map[string]any, len(p.Platforms))
 		for j, plat := range p.Platforms {

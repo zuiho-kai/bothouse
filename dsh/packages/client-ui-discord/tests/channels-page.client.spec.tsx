@@ -463,19 +463,15 @@ describe('channels page', () => {
     expect(screen.getByRole('button', { name: zh.configureModel })).toBeTruthy()
   })
 
-  it.each([true, false])('routes model configuration with shell available=%s', (available) => {
+  it('offers model configuration only where a shell can open it', () => {
     const card = JSON.stringify({ title: 'model', state: 'error', action: 'configure-model' })
     const state = { ...ready, messages: [{ ...ready.messages[0], card }] }
-    const openModelSettings = vi.fn(() => available)
-    render(<ChannelsPage {...props(state)} openModelSettings={openModelSettings} />)
+    const openModelSettings = vi.fn()
+    const view = render(<ChannelsPage {...props(state)} openModelSettings={openModelSettings} />)
     fireEvent.click(screen.getByRole('button', { name: zh.configureModel }))
     expect(openModelSettings).toHaveBeenCalledOnce()
-    if (available) expect(screen.queryByText(zh.configureModelHint)).toBeNull()
-    else {
-      expect(screen.getByText(zh.configureModelHint)).toBeTruthy()
-      fireEvent.click(screen.getByRole('button', { name: zh.close }))
-      expect(screen.queryByText(zh.configureModelHint)).toBeNull()
-    }
+    view.rerender(<ChannelsPage {...props(state)} openModelSettings={undefined} />)
+    expect(screen.queryByRole('button', { name: zh.configureModel })).toBeNull()
   })
 
   it('renders configured rooms, members, working state and message text without interpreting HTML', () => {
@@ -1106,7 +1102,7 @@ describe('channels page', () => {
     expect(screen.queryByRole('button', { name: '工作区1' })).toBeNull()
     expect(within(nav).getByText(zh.workspacesRunning.replace('{count}', '1'))).toBeTruthy()
     // Expand collapsed idle workspaces and verify delete button on idle workspace.
-    fireEvent.click(within(nav).getByRole('button', { name: new RegExp(zh.workspacesCollapsed.replace('{count}', '1')) }))
+    fireEvent.click(within(nav).getByRole('button', { name: new RegExp(zh.workspacesGroup) }))
     const wsIdle = screen.getByRole('button', { name: '工作区1' })
     expect(wsIdle.querySelector('[class*="pulseAmber"]')).toBeNull()
     expect(wsIdle.textContent).toContain('general')
