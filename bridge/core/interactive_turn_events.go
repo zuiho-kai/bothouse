@@ -1280,7 +1280,16 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 		} else {
 			// #1514: the request of this turn stays unfinished in the agent context;
 			// the next user turn is told it is not its work (interrupted_turn.go).
-			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonAgentError, errClass, retryAt, retryHint))
+			out := outcomeBrokenBy(outcomeReasonAgentError, errClass, retryAt, retryHint)
+			if quotaExhausted {
+				// #2885: the break supervisor hands a spent quota on instead of waiting on it;
+				// quotaDiedOnCall below already tells a calling role (CallerTold).
+				out.Reason = outcomeReasonQuotaExhausted
+				if id := turn.state.botCaller.Load(); turn.input == nil && id != nil && *id != "" {
+					out.CallerTold = true
+				}
+			}
+			turn.state.noteOutcome(out)
 			turn.session.markInterrupted()
 			detail := errMsg
 			if errors.Is(event.Error, ErrTaskAlreadyCompleted) {

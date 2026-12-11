@@ -133,6 +133,14 @@ type TurnJournalEntry struct {
 	// is resumed like an interrupted turn and the session is told to pick the work up
 	// (#1894: 11-23 13:12 a restart stopped a Fable sub-agent and nobody was told).
 	BackgroundWork string `json:"background_work,omitempty"`
+	// Outcome: set when the turn broke off on its own (turnOutcomeSupervised); the entry
+	// stays for the break supervisor (turn_supervise.go), which resumes it or hands it to
+	// whoever started it.
+	Outcome *turnOutcome `json:"outcome,omitempty"`
+	// BreakCount: breaks along the resume chain (carried to the resume), picks the backoff.
+	BreakCount int `json:"break_count,omitempty"`
+	// HandedOffAt: the supervisor told the initiator; it is not told again.
+	HandedOffAt time.Time `json:"handed_off_at,omitempty"`
 }
 
 // source: K4 scope review item 10 (notes/restart-k4-resume.md): tool-step writes throttled to >= 5 s.
@@ -287,6 +295,7 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 			if old.InitiatorKind != "" { // a resume carries on the work of whoever started it
 				en.InitiatorKind, en.InitiatorID = old.InitiatorKind, old.InitiatorID
 			}
+			en.BreakCount = old.BreakCount
 		}
 		delete(j.entries, en.ResumedFrom)
 	}
@@ -653,6 +662,7 @@ func (e *Engine) journalTurnBegin(msg *Message, interactiveKey, workspaceDir str
 		slog.Warn("turn journal: begin failed", "key", interactiveKey, "error", err)
 		return ""
 	}
+	noteTurnBegun(e, interactiveKey, en.InitiatorKind, en.ResumedFrom)
 	return out.TurnID
 }
 
@@ -704,12 +714,15 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 	now := time.Now()
 	var carried []string
 	initKind, initID := queuedInitiator(q)
+	breaks := 0
 	if old, ok := j.Get(q.resumedFrom); ok {
 		carried = old.messageIDs()
 		if old.InitiatorKind != "" { // a resume carries on the work of whoever started it
 			initKind, initID = old.InitiatorKind, old.InitiatorID
 		}
+		breaks = old.BreakCount
 	}
+	noteTurnBegun(e, interactiveKey, initKind, q.resumedFrom)
 	if id := j.Active(interactiveKey); id != "" {
 		ok, err := j.Update(id, func(en *TurnJournalEntry) {
 			en.LastUserMessage = withVoiceNote(q.content, q.fromVoice && !q.voiceMarked)
@@ -724,6 +737,8 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 			en.MessageID, en.CarriedIDs = q.messageID, carried
 			en.TimerJobID = q.timerJobID
 			en.NoProgressCount = q.resumeNoProgress
+			en.BreakCount = breaks
+			en.Outcome, en.HandedOffAt = nil, time.Time{}
 			en.LastStep, en.LastText, en.ProgressAt = "", "", time.Time{}
 			en.Interrupted, en.InterruptedAt = false, time.Time{}
 			journalAgentFields(en, as)
@@ -771,8 +786,10 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 // journalTurnEnd ends the entry of a turn with how it ended (turn_outcome.go) and logs one
 // "turn outcome" line. The outcome is required: every end says done, stopped, superseded or
 // broken. While the engine stops every end counts as broken by bridge_stopping and the entry
-// is kept, marked interrupted, for the next start to resume; every other outcome deletes it
-// for now (turnOutcomeKeepsEntry — step 1 changes no behaviour).
+// is kept, marked interrupted, for the next start to resume. A break the supervisor owns
+// (turnOutcomeSupervised) keeps the entry with its outcome and goes to superviseBroken, which
+// decides at once: resume it in its session, or hand it to whoever started it. Every other
+// outcome deletes it.
 func (e *Engine) journalTurnEnd(turnID string, out turnOutcome) {
 	if turnID == "" {
 		return
@@ -784,6 +801,21 @@ func (e *Engine) journalTurnEnd(turnID string, out turnOutcome) {
 	final, prior := finalTurnOutcome(out, e.isStoppingForJournal())
 	en, had := j.Get(turnID)
 	keep := turnOutcomeKeepsEntry(final)
+	supervise := had && brokenForSupervisor(en, final)
+	if supervise {
+		kept := final
+		_, err := j.Update(turnID, func(x *TurnJournalEntry) {
+			x.Outcome = &kept
+			x.BreakCount++
+			x.ResumedAt, x.HandedOffAt = time.Time{}, time.Time{}
+		})
+		if err != nil {
+			slog.Warn("turn journal: keep broken turn failed", "turn", turnID, "error", err)
+			supervise = false
+		}
+	} else if keep && final.Reason != outcomeReasonBridgeStopping {
+		keep = false // a supervised kind on an entry the supervisor does not take
+	}
 	var err error
 	if keep {
 		_, err = j.Mark(turnID)
@@ -794,6 +826,9 @@ func (e *Engine) journalTurnEnd(turnID string, out turnOutcome) {
 		slog.Warn("turn journal: end failed", "turn", turnID, "error", err)
 	}
 	logTurnOutcome(e.name, turnID, en, had, final, prior, keep && had)
+	if supervise && err == nil {
+		superviseBroken(e, turnID)
+	}
 }
 
 func (e *Engine) isStoppingForJournal() bool {

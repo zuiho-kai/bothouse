@@ -301,7 +301,7 @@ func taskPostLatest(key string, hid int) (string, time.Time) {
 // taskPostBridgeLine: line is a notice the bridge itself posted (the restart notice), not words of
 // the workspace. Same source as the post: turnResumeNotice (turn_resume.go).
 func taskPostBridgeLine(line string) bool {
-	return strings.HasPrefix(line, turnResumeNotice)
+	return turnResumeNoticeLine(line)
 }
 
 // taskPostWords: the words of a task post line for the progress line: "" for a bridge notice.
