@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import _tier  # noqa: E402
 
-TASK = "## 用户原话\n把出图再提速\n\n## 验收标准\n1. 整批耗时下降\n"
+TASK = "## 用户原话\n把出图再提速\n\n## 验收标准\n1. 整批耗时下降\n\n## 停止条件\n交回即可\n"
 STATUS = {  # 假桥按 --project 回的 model list：三种 CLI 各一种报法
     "codex-proj": {"agent": "codex", "model": "gpt-sol", "effort": "medium", "efforts": ["low", "medium", "high"]},
     "agy-proj": {"agent": "antigravity", "model": "gemini-hydrogen-xhigh", "effort_in_model": True},
