@@ -725,7 +725,7 @@ func (e *Engine) staleHandoffEnv(sessionKey, id string) bool {
 // reset anyway (ResetTeamWorkspaceSessions); this covers a workspace handed its next task before that,
 // where the new task would re-read the whole previous one on every step. Reports whether it did; the
 // caller saves the session.
-func (e *Engine) freshForNewTask(session *Session, sessionKey string) bool {
+func freshForNewTask(e *Engine, session *Session, sessionKey string) bool {
 	ids := e.workspaceOpenHandoffIDs(sessionKey)
 	if len(ids) == 0 {
 		return false
