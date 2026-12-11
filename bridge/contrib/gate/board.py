@@ -1982,6 +1982,40 @@ def occupy_clash(machine=None, text="", skip=None, now=None):
     return hits
 
 
+def known_machines():
+    """计费机器名单（#2880 补洞）：不另造名单，只认任务板自己登记过的——板上条目的占用栏，加 board-events.jsonl 里
+    每一次 occupy / release 的机器名。登记过一次的机器，以后派活点到它就得写明占不占。"""
+    names = {}
+    for i in items():
+        m = str((i.get("occupy") or {}).get("machine") or "").strip()
+        if m:
+            names.setdefault(m.lower(), m)
+    try:
+        with open(_path(EVENTS), encoding="utf-8") as fh:
+            for line in fh:
+                if '"occupy"' not in line and '"release"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("kind") not in ("occupy", "release"):
+                    continue
+                m = str(rec.get("note") or "").rpartition(" 到 ")[0 if rec["kind"] == "occupy" else 2].strip()
+                if m:
+                    names.setdefault(m.lower(), m)
+    except OSError:
+        pass
+    return sorted(names.values())
+
+
+def unclaimed_machines(text, hold=""):
+    """任务文本里点了名、又没登记占用（--hold）也没写「不占 <机器>」的计费机器。"""
+    return [m for m in known_machines()
+            if m.lower() != str(hold or "").lower() and _machine_re(m).search(text or "")
+            and not re.search(rf"不占\s*{re.escape(m)}", text or "", re.I)]
+
+
 def occupy_line(i, o):
     return (f"#{i['id']} 占着 {o['machine']}（{o.get('who') or i.get('who') or '?'}，"
             f"{time.strftime('%m-%d %H:%M', time.localtime(float(o['until'])))} 必关）：{short(i)}")
