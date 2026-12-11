@@ -228,7 +228,7 @@ type GitHubRuleConfig struct {
 // BridgeConfig controls the WebSocket bridge for external platform adapters.
 type BridgeConfig struct {
 	Enabled     *bool    `toml:"enabled"`                // default false
-	Host        string   `toml:"host,omitempty"`         // listen address; empty means all interfaces
+	Host        string   `toml:"host,omitempty"`         // listen address; empty = this machine only (127.0.0.1), "0.0.0.0" = all interfaces
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9810
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required unless insecure=true
 	Path        string   `toml:"path,omitempty"`         // URL path; default "/bridge/ws"
@@ -250,7 +250,7 @@ type HookConfig struct {
 type ManagementConfig struct {
 	Enabled     *bool    `toml:"enabled"`                // default false
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9820
-	Host        string   `toml:"host,omitempty"`         // listen address; "" = all interfaces (upstream default), "127.0.0.1" = this machine only
+	Host        string   `toml:"host,omitempty"`         // listen address; "" = this machine only (127.0.0.1), "0.0.0.0" = all interfaces, or one address (Tailscale IP)
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required
 	CORSOrigins []string `toml:"cors_origins,omitempty"` // allowed CORS origins; empty = no CORS
 }

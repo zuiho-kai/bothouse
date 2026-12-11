@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"runtime"
 	"time"
 )
 
@@ -212,8 +213,20 @@ If the turn warrants no user-visible response (a scheduled trigger found nothing
 // AgentSystemPrompt is the system prompt fragment for agents that take one natively:
 // bridgeInstructions plus the model-control skill.
 func AgentSystemPrompt() string {
-	return bridgeInstructions + "\n\n" + modelSwitchPromptForExe() + "\n"
+	return bridgeInstructions + localListenHint + "\n\n" + modelSwitchPromptForExe() + "\n"
 }
+
+// localListenHint asks roles on Windows to keep the servers and tests they start on 127.0.0.1:
+// Windows Firewall pops a system "allow access" window the first time a program it has not seen
+// (a dev server, a freshly built test binary) listens on all interfaces, and that window waits
+// for the user in the middle of a long task. Empty elsewhere; delete it to undo.
+var localListenHint = func() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	return "\n\n### Local servers on Windows\n" +
+		"When you start a dev server, a test server or anything else that listens on a port, bind it to 127.0.0.1 (or localhost), not 0.0.0.0, :: or an empty host, unless the user asked for access from other devices. On Windows a program listening on all interfaces pops a firewall window that interrupts the user."
+}()
 
 // Markers around bridgeInstructions in a turn; handoffs strip the block from old user turns.
 const (
@@ -223,7 +236,7 @@ const (
 
 // bridgeInstructionsBlock is bridgeInstructions as sent in a turn to agents without a native
 // system prompt.
-const bridgeInstructionsBlock = bridgeInstructionsHead + "\n" + bridgeInstructions + "\n" + bridgeInstructionsEnd
+var bridgeInstructionsBlock = bridgeInstructionsHead + "\n" + bridgeInstructions + localListenHint + "\n" + bridgeInstructionsEnd
 
 // SystemPromptSupporter is an optional marker interface for agents that
 // natively inject AgentSystemPrompt() (e.g., via --append-system-prompt).
