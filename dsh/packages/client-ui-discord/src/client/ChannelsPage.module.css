@@ -781,6 +781,8 @@
    cannot add padding or bolder glyphs that would make this layer wider than the textarea text. */
 .inputSurface .inputHighlights .inputMention {
   display: inline;
+  color: var(--bh-amber-deep, #b85614);
+  -webkit-text-fill-color: currentColor;
   padding: 0;
   border-radius: 0;
   font-weight: inherit;

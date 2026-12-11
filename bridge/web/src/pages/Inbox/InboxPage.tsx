@@ -4,6 +4,7 @@ import { Inbox, RotateCw } from 'lucide-react';
 import { Badge, Button, EmptyState, LoadingState, Modal, PageHeader, Textarea } from '@/components/ui';
 import { answerInbox, listInbox, type InboxItem } from '@/api/inbox';
 import { ApiError } from '@/api/client';
+import { OpenChannels } from '@/components/OpenChannels';
 import { inboxTexts, type InboxTexts } from './texts';
 
 /**
@@ -100,7 +101,10 @@ export default function InboxPage() {
       {items === null ? (
         <LoadingState />
       ) : items.length === 0 ? (
-        <EmptyState icon={Inbox} message={T.empty} />
+        !error && <div className="flex flex-col items-center pb-16">
+          <EmptyState icon={Inbox} message={T.empty} hint={T.subtitle} className="pb-0" />
+          <OpenChannels />
+        </div>
       ) : (
         <ul className="space-y-2" data-testid="inbox-list">
           {items.map((it) => (
