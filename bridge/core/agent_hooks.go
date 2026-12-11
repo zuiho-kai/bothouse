@@ -1703,11 +1703,32 @@ func RefreshAgentHookRules(dataDir, cli, workDir string) (string, error) {
 	if python == "" {
 		python = "python3"
 	}
-	if err := writeHookRules(persona, "", o.personaEnabled(persona, on), python, dir, workDir); err != nil {
+	if err := writeHookRules(persona, hookBlockLang(string(before)), o.personaEnabled(persona, on), python, dir, workDir); err != nil {
 		return "", err
 	}
 	if after, err := os.ReadFile(persona); err == nil && string(after) != string(before) {
 		return persona, nil
 	}
 	return "", nil
+}
+
+// hookBlockLang is the language the persona's current hook block was written in (its head line), so a refresh
+// keeps it: setup hooks on may have been given --lang, which the persona's own text need not show (#2910: CI's
+// English system language turned a zh block into an en one). "" when neither head is found.
+func hookBlockLang(persona string) string {
+	i := strings.Index(persona, hookRulesBegin)
+	if i < 0 {
+		return ""
+	}
+	block := persona[i:]
+	if j := strings.Index(block, hookRulesEnd); j >= 0 {
+		block = block[:j]
+	}
+	for _, l := range []string{"zh", "en"} {
+		head, _, _ := strings.Cut(readHookRule("_head", l), "\n")
+		if head = strings.TrimSpace(head); head != "" && strings.Contains(block, head) {
+			return l
+		}
+	}
+	return ""
 }

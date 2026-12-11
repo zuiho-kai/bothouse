@@ -841,7 +841,7 @@ func TestRefreshAgentHookRulesRewritesStaleBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale := WithHookRules(string(fresh), "## 旧的长版拦截规则\n"+strings.Repeat("旧说明。\n", 200))
+	stale := WithHookRules(string(fresh), "## 工具拦截规则（hook）\n旧的长版开头。\n"+strings.Repeat("旧说明。\n", 200))
 	if err := os.WriteFile(persona, []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}
