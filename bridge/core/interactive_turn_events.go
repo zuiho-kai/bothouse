@@ -1146,6 +1146,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 	}
 	turn.state.mu.Lock()
 	turn.state.turnErrored = true // a turn that ends in error never means "the model is back"
+	turn.state.capacityClass = errClass
 	abortedTurn := turn.state.turnCancelled
 	turn.state.mu.Unlock()
 	turn.cp.Finalize(errorTurnCardState(abortedTurn))
@@ -1240,7 +1241,6 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			} else {
 				turn.state.capacityFailed = true
 				turn.state.capacityErr = errMsg
-				turn.state.capacityClass = errClass
 				turn.keepLeadHandoffForRetry = true
 			}
 			turn.state.mu.Unlock()
@@ -1265,8 +1265,11 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			if errors.Is(event.Error, ErrTaskAlreadyCompleted) {
 				detail = e.i18n.T(MsgTaskAlreadyCompleted)
 			}
+			if errClass == errClassIncompleteStream {
+				detail = e.i18n.T(MsgIncompleteStream)
+			}
 			userMsg := e.agentErrorMessage(detail)
-			if backendMsg, ok := BackendUnavailableText(event.Error, e.i18n.CurrentLang()); ok {
+			if backendMsg, ok := BackendUnavailableText(event.Error, e.i18n.CurrentLang()); ok && errClass != errClassIncompleteStream {
 				userMsg = backendMsg
 			}
 			if errors.Is(event.Error, ErrEmptyAgentResponse) {
