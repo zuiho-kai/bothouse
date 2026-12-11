@@ -29,6 +29,7 @@ func TestDSHPermissionModeProcess(t *testing.T) {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
 		}
 		if dec.Decode(&req) != nil {
 			os.Exit(0)
@@ -40,9 +41,20 @@ func TestDSHPermissionModeProcess(t *testing.T) {
 		var result any = map[string]any{}
 		switch req.Method {
 		case "initialize":
-			result = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}
+			result = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}
 		case "session/new":
 			result = map[string]any{"sessionId": "perm-test"}
+		case "session/load":
+			if os.Getenv("DSH_PERM_TEST_FAIL_LOAD") != "" {
+				enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "saved session unavailable"}})
+				continue
+			}
+		case "session/prompt":
+			f.WriteString(string(req.Params) + "\n")
+			enc.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+				"sessionId": "perm-test", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "permission-session-answer"}},
+			}})
+			result = map[string]any{"stopReason": "end_turn"}
 		}
 		enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	}

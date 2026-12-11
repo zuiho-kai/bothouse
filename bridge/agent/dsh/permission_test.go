@@ -2,11 +2,13 @@ package dsh
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 const pinnedFullAccessLog = `{"type":"session/start","seq":1,"time":1,"data":{}}
@@ -49,13 +51,13 @@ func TestDSHResumeRefusedWhenPermissionPresetChanged(t *testing.T) {
 	writeDSHLog(t, a.home, id, pinnedFullAccessLog)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if s, err := a.StartSession(ctx, id); err == nil || !strings.Contains(err.Error(), "权限档已改") {
+	if s, err := a.StartSession(ctx, id); !errors.Is(err, core.ErrSessionPermissionChanged) {
 		if s != nil {
 			s.Close()
 		}
 		t.Fatalf("StartSession(old id) err = %v, want the preset-changed refusal", err)
 	}
-	if s, err := a.StartSessionStrict(ctx, id); err == nil || !strings.Contains(err.Error(), "权限档已改") {
+	if s, err := a.StartSessionStrict(ctx, id); !errors.Is(err, core.ErrSessionPermissionChanged) {
 		if s != nil {
 			s.Close()
 		}

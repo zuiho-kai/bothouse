@@ -87,7 +87,7 @@ func (a *Agent) checkResumePermission(sessionID string) error {
 	target := dshPermissionMode(a.GetMode())
 	want := dshPresetPermission[target]
 	if (sandbox != "" && sandbox != want.sandbox) || (policy != "" && policy != want.policy) {
-		return fmt.Errorf("dsh: 权限档已改（旧会话 %s 记着 sandbox=%s policy=%s，现在要 %s），改开新会话", sessionID, sandbox, policy, target)
+		return fmt.Errorf("dsh: %w: session %s has sandbox=%s policy=%s, requested %s", core.ErrSessionPermissionChanged, sessionID, sandbox, policy, target)
 	}
 	return nil
 }
