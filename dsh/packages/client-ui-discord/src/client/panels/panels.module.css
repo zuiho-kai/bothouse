@@ -25,12 +25,11 @@
 /* Compact topbar entries shown when !desktopEmbed (DSH / standalone web) */
 .gearWrap { position: relative; flex: none; }
 .gearButton { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 27px; height: 27px; border: 0; border-radius: 7px; color: var(--bh-ink-3, var(--dsw-alias-label-tertiary)); background: transparent; cursor: pointer; }
-.gearButton:hover { color: var(--bh-ink-1, var(--dsw-alias-label-primary)); background: var(--dsw-alias-interactive-bg-hover); }
+.gearButton:hover { color: var(--bh-ink-1, var(--dsw-alias-label-primary)); }
 .gearButton svg { width: 16px; height: 16px; }
 .gearBadge { position: absolute; top: -2px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: #e07a2f; color: #fff; font: 600 10px/16px system-ui, sans-serif; text-align: center; }
 .gearMenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 280px; max-width: calc(100vw - 24px); box-sizing: border-box; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; box-shadow: var(--dsw-elevation-panel, 0 12px 32px rgb(0 0 0 / 0.24)); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .gearItem { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--dsw-alias-label-primary); font: 500 13px/1.3 inherit; text-align: left; text-decoration: none; cursor: pointer; }
-.gearItem:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .gearItem small { color: var(--dsw-alias-label-tertiary); font-weight: 400; font-size: 11.5px; }
 .devices { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 27px; padding: 0 9px; border: 1px solid var(--bh-line-hair, var(--dsw-alias-border-l2)); border-radius: 999px; color: var(--bh-ink-2, var(--dsw-alias-label-secondary)); background: var(--bh-stage-bg, transparent); font-size: 12px; text-decoration: none; white-space: nowrap; }
 .devices:hover { background: var(--bh-surface-subtle, var(--dsw-alias-interactive-bg-hover)); border-color: var(--bh-line-strong, var(--dsw-alias-border-l1)); color: var(--bh-ink-1, var(--dsw-alias-label-primary)); }

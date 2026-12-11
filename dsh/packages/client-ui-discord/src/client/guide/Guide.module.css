@@ -63,7 +63,7 @@
   cursor: pointer;
 }
 
-.close:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.close:hover { color: var(--dsw-alias-label-primary); }
 
 .welcome {
   margin: 14px 0 4px;
@@ -318,8 +318,6 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
   text-align: left;
   cursor: pointer;
 }
-
-.footLine:hover { background: var(--dsw-alias-interactive-bg-hover); }
 
 .dot, .dotOk {
   flex: 0 0 auto;

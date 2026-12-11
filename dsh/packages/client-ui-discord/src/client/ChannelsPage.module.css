@@ -518,7 +518,7 @@
   cursor: pointer;
 }
 
-.msgTool:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.msgTool:hover { color: var(--dsw-alias-label-primary); }
 .msgTool:disabled { cursor: default; opacity: 0.6; }
 
 .msgToolNote {
@@ -1231,7 +1231,7 @@
 .mobileButton, .drawerBackdrop { display: none; }
 /* #124: wide windows can hide either side column; the chat column takes the freed width. */
 .panelToggle { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-tertiary); background: transparent; font: inherit; font-size: 16px; line-height: 1; cursor: pointer; }
-.panelToggle:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.panelToggle:hover { color: var(--dsw-alias-label-primary); }
 .panelToggle:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); }
 .panelToggleEnd { margin-left: auto; }
 .capabilityMenu {
@@ -1250,7 +1250,6 @@
   background: var(--dsw-alias-bg-base);
   box-shadow: var(--dsw-elevation-panel, 0 8px 24px #0000003d);
 }
-.capabilityItem:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .capabilityHelp { margin: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: normal; }
 .capabilityItem:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); }
 .capabilityItem {
@@ -2032,7 +2031,6 @@
   animation: channelsEnter 180ms cubic-bezier(.2, 0, 0, 1) both;
 }
 
-.jumpLatest:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .jumpLatest:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); }
 .jumpCount { color: var(--dsw-alias-state-business-primary); font-weight: 600; }
 
@@ -2102,7 +2100,6 @@
    尺寸沿用上方头像、圆角与标题栏规范。 */
 .leadCard { display: flex; gap: 10px; align-items: center; margin: 8px 8px 4px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px; background: var(--dsw-alias-bg-layer-2); }
 .leadCardButton { display: flex; flex: 1 1 auto; gap: 10px; align-items: center; min-width: 0; padding: 10px 12px; border: 0; border-radius: inherit; color: inherit; font: inherit; text-align: left; background: none; cursor: pointer; }
-.leadCardButton:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .leadCardButton:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-border-focus, currentColor); outline-offset: -2px; }
 .leadCardButton:disabled { cursor: default; background: none; }
 .leadCardText { display: flex; flex-direction: column; min-width: 0; }
@@ -2135,7 +2132,7 @@
 /* 白色默认（来源：用户 11-03「学一下这种设计？ 白色」、11-04 10:48「白色整体风格…这些你来做」）：标题栏切深色/白色按钮。
    外观沿用 panelToggle，但不共用那个类——panelToggle 在 ≤900px 隐藏（窄屏用抽屉），主题切换在所有宽度都要在。 */
 .schemeToggle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; margin-left: 4px; border: 0; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-tertiary); background: transparent; font: inherit; font-size: 16px; line-height: 1; cursor: pointer; }
-.schemeToggle:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.schemeToggle:hover { color: var(--dsw-alias-label-primary); }
 .schemeToggle:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); }
 .schemeToggle + .panelToggleEnd { margin-left: 4px; }
 
@@ -2147,7 +2144,6 @@
 .progressSummary { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dsw-alias-label-tertiary); }
 .progressToggle { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 22px; height: 24px; margin-left: auto; padding: 0 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; font-weight: 500; line-height: 1; cursor: pointer; }
 .progressChevron { font-size: 12px; }
-.progressToggle:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .progressToggle:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); }
 .progressCard[data-folded='true'] { padding: 6px 12px; }
 .progressRows { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 14px; margin: 4px 0 0; }
@@ -2183,7 +2179,6 @@
 /* #1616: one call per line, cut to one line like a Claude Code / Codex step list; a click opens it. */
 .stepRow { min-width: 0; }
 .stepLine { display: flex; gap: 7px; align-items: center; width: 100%; min-width: 0; padding: 3px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; text-align: left; cursor: pointer; }
-.stepLine:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
 .stepLine:disabled { cursor: default; }
 .stepLine code { flex: 1 1 auto; min-width: 0; overflow: hidden; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .stepLine em { flex: none; color: var(--dsw-alias-state-error-primary); font-size: 11px; font-style: normal; }
@@ -2254,7 +2249,7 @@
 .sidePanel { position: relative; box-sizing: border-box; width: 100%; height: 100%; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
 .sidePanel:focus { outline: none; }
 .sidePanelClose { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 18px; line-height: 1; cursor: pointer; }
-.sidePanelClose:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.sidePanelClose:hover { color: var(--dsw-alias-label-primary); }
 .sidePanel .boardCardGrid { grid-template-columns: minmax(0, 1fr); }
 
 /* #1017 / menu: a fixed-width popover at the `/`, description right after the command, no motion
@@ -2378,7 +2373,7 @@
 .dmRow .room { padding-right: 26px; }
 .dmClose { position: absolute; right: 4px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--dsw-radius-sm, 4px); color: var(--dsw-alias-label-tertiary, #888); background: transparent; font: inherit; font-size: 15px; line-height: 20px; cursor: pointer; opacity: 0; }
 .dmRow:hover .dmClose, .dmClose:focus-visible { opacity: 1; }
-.dmClose:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.dmClose:hover { color: var(--dsw-alias-label-primary); }
 .dmClose[aria-disabled='true'], .dmClose[aria-disabled='true']:hover { color: var(--dsw-alias-label-tertiary, #888); background: transparent; cursor: not-allowed; }
 @media (hover: none) { .dmClose { opacity: 1; } }
 /* #1904: a workspace with work keeps its delete button, dimmed; the click says why it cannot go. */
@@ -2393,7 +2388,7 @@
 .dmNewRow { color: var(--dsw-alias-label-tertiary); font-size: 13px; }
 /* #1 the member count opens the member list. */
 button.headMeta { flex: 0 1 auto; min-width: 0; padding: 2px 6px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
-button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+button.headMeta:hover { color: var(--dsw-alias-label-primary); }
 .headSpacer { flex: 1 1 auto; }
 /* #2 unread rooms: bold name and a count. */
 .roomUnread { color: var(--dsw-alias-label-primary); font-weight: 650; }
@@ -3410,7 +3405,6 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
   font-size: 12px;
   cursor: pointer;
 }
-.memberEditActions > button:hover { background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / .12)); }
 .memberEditActions > button[data-danger] { color: var(--dsw-alias-status-error, #d33); }
 
 /* User 12-11 (「成员栏能不能跟任务版放在一起」): one right column — the board on top, the members compressed
@@ -3436,7 +3430,6 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
   border: 0; border-radius: 6px; background: transparent; color: var(--bh-ink-2, inherit);
   font: inherit; font-size: 12px; font-weight: 650; letter-spacing: .02em; text-align: left; cursor: pointer;
 }
-.membersFold:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
 .membersFold:disabled { cursor: default; }
 .membersFold:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); }
 .membersFoldText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3465,7 +3458,7 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
 .membersShowButton { display: none; }
 @media (min-width: 901px) {
   .membersShowButton { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 0; border-radius: 6px; background: transparent; color: var(--bh-ink-3, inherit); cursor: pointer; flex: none; }
-  .membersShowButton:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--bh-ink-1, inherit); }
+  .membersShowButton:hover { color: var(--bh-ink-1, inherit); }
 }
 
 /* User 12-11 (「还不如做成小弹唱窗 类似discord」): the member card beside an avatar. */
