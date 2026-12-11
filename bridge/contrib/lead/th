@@ -32,8 +32,9 @@ EXIT_FAIL, EXIT_CONFIG = 1, 3
 
 # 子命令 → （一行用法，说明）。说明只进总用法；说明里的第二行起是总用法里缩进的补充行。
 USAGE = {
-    "give": ('th give --notes <任务文件> [--goal <目标编号>] [--short <活名>] [--model <id>] "<一句话任务>"',
-             "主角色派活\n聊天频道里的原话和讨论自动附在任务文件末尾；--model 指定工作区做这件活用的模型"),
+    "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--short <活名>] [--model <id>] "<一句话任务>"',
+             "主角色派活\n聊天频道里的原话和讨论自动附在任务文件末尾；不写 --goal：本频道只有一个开着的长程目标就自动挂上，"
+             "无关的活写 --goal none，有几个目标要写编号；--model 指定工作区做这件活用的模型"),
     "goal": ('th goal [--short <名>] "<用户原话>"', "上一条长程目标，回编号"),
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
@@ -247,6 +248,26 @@ def asked_by_bot():
     return {"id": str(c.get("user_id") or ""), "name": str(c.get("user_name") or ""), "kind": "bot"}
 
 
+def pick_goal(goal, chat):
+    """这件活挂哪个长程目标：返回（目标编号，是不是程序自己挂的）；0 = 不挂。
+    写了编号照编号，写 none 不挂。没写：本频道正好一个在推进的目标（没暂停）就挂它，这样不靠派活的人记得带 --goal，
+    哪个 CLI、哪个模型派都一样（#2837）；有几个不猜，报错让派活的人选；一个都没有照旧不挂。"""
+    if goal:
+        if goal.lower() == "none":
+            return 0, False
+        if not goal.isdigit():
+            die(f"--goal 后面写目标编号或 none，收到的是「{goal}」")
+        if not any(g["id"] == int(goal) for g in board.open_goals()):
+            die(f"板上没有没收口的长程目标 #{goal}")
+        return int(goal), False
+    live = [g for g in board.open_goals(chat) if not (g.get("paused") or g.get("halted"))]
+    if len(live) > 1:
+        die("本频道有几个开着的长程目标，这件活挂哪个要写明：\n"
+            + "\n".join(f"  --goal {g['id']}　{str(g.get('what') or '')[:80]}" for g in live)
+            + "\n和哪个都无关写 --goal none。")
+    return (live[0]["id"], True) if live else (0, False)
+
+
 def give(argv):
     path, argv = opt(argv, "--notes")
     model, argv = opt(argv, "--model")
@@ -267,6 +288,7 @@ def give(argv):
     # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
+    gid, auto_goal = pick_goal(goal, chat)
     same = clash(chat, task, Path(path).read_text(encoding="utf-8"))
     if same:
         die("本频道有相近的活还在做，先别重复派：\n"
@@ -275,9 +297,6 @@ def give(argv):
             + "\n确实不同：在任务文件里写一行「和 #<编号> 不重：<理由>」再交。")
     attach_source(path, chat)
     text = Path(path).read_text(encoding="utf-8")
-    gid = int(goal) if goal else 0
-    if gid and not any(g["id"] == gid for g in board.open_goals()):
-        die(f"板上没有没收口的长程目标 #{gid}")
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task), assigner=asked_by_bot())
     it = {"id": nid, "what": task, "where": path}
     try:
@@ -294,7 +313,9 @@ def give(argv):
         raise
     if gid:
         board.goal_step(gid, nid)
-    print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else "") + "。本轮到此结束，交回后系统叫你验收。")
+    print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else "")
+          + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
+          + "。本轮到此结束，交回后系统叫你验收。")
 
 
 def goal(argv):
