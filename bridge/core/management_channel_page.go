@@ -25,9 +25,19 @@ const channelPageNoticeOff = "standalone.notice-off"
 func (m *ManagementServer) handleSetupChannelPage(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		// #2811: the page this machine chats on is down: the window that asks gets it back, not a blank chat.
+		restoreChannelPage()
 		offered := !ChannelPageYieldsToDSH()
 		fresh := m.noRolesYet()
 		wanted := ChannelPageWanted()
+		if offered && wanted && !channelsServed() {
+			// the window waits for this answer: a page that does not come up soon leaves it its start button
+			ctx, cancel := context.WithTimeout(context.Background(), cloudWebTestTimeout)
+			if _, err := StartChannelPage(ctx, m.configFilePath); err != nil {
+				slog.Warn("channel page: not started for the window", "error", err)
+			}
+			cancel()
+		}
 		mgmtJSON(w, http.StatusOK, map[string]any{
 			"offered": offered, "fresh": fresh,
 			"first_run": offered && fresh && !wanted,
@@ -69,7 +79,8 @@ func (m *ManagementServer) handleSetupChannelPage(w http.ResponseWriter, r *http
 
 // channelsServed: the /dsh mount has something to show, a dsh web or the standalone page (handleDSHProxy).
 func channelsServed() bool {
-	if _, _, err := runningDSHWeb(); err == nil {
+	// A dsh web counts only when it has the channels: without them it answers the chat with a 404 (#2811).
+	if _, _, err := runningDSHWeb(); err == nil && ChannelPageYieldsToDSH() {
 		return true
 	}
 	p, ok := recordedChannelPage()

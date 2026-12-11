@@ -164,6 +164,12 @@ func dshOriginPortDropped(r *http.Request, o *url.URL) bool {
 	return strings.EqualFold(o.Scheme, ref.Scheme) && strings.EqualFold(o.Hostname(), ref.Hostname())
 }
 
+// dshCollabPath: the request is for the channels (the Channels plugin mounts everything under /collab).
+func dshCollabPath(path string) bool {
+	const collab = dshProxyPrefix + "/collab"
+	return path == collab || strings.HasPrefix(path, collab+"/")
+}
+
 func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == dshProxyPrefix {
 		u := *r.URL
@@ -211,7 +217,10 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 	// which shows every page under the panel's origin, reaches it through this same mount. It has no
 	// launch token or cookie: the proxy only has to present a loopback Host without Origin/Sec-Fetch-*.
 	standalone := false
-	if errors.Is(err, errDSHWebNotRunning) {
+	if page, ok := channelPageHoldsChannels(); ok && dshCollabPath(r.URL.Path) {
+		// #2811: a dsh web opened for something else runs beside the page, and the chat is the page's.
+		target, launchToken, err, standalone = fmt.Sprintf("127.0.0.1:%d", page.Port), "", nil, true
+	} else if errors.Is(err, errDSHWebNotRunning) {
 		if page, ok := recordedChannelPage(); ok && processAlive(page.PID) {
 			target, launchToken, err, standalone = fmt.Sprintf("127.0.0.1:%d", page.Port), "", nil, true
 		}
