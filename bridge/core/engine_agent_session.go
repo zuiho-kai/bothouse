@@ -317,6 +317,7 @@ func (e *Engine) cleanupInteractiveStateForIdleToken(sessionKey string, expected
 			e.interactiveMu.Unlock()
 			slog.Info("turn ended: agent still runs background work, process kept until it reports back", "session_key", sessionKey)
 			e.journalBackgroundKeep(sessionKey, state)
+			armSubTaskWake(e, sessionKey, state, turnSpendCheckEvery)
 			return
 		}
 	} else if wait, running := agentSessionIdleDeferral(state.agentSession, timeout); wait > 0 {
