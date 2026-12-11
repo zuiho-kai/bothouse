@@ -18,7 +18,7 @@ import { useCollabUrl } from './collab-url.ts'
 import { boardGroupOf, boardTasks, isActiveTask, isLiveTask } from './task-board.ts'
 import { TaskBoard, TaskCard } from './TaskBoard.tsx'
 import { ProgressCard, channelProgress, loadProgressFolded, saveProgressFolded } from './ProgressCard.tsx'
-import { CHAT_RUN_STEPS, StepChips, chipsOf, compactBrief, progressNarrationsOf, stepKind, stepLine, type StepChip } from './StepChips.tsx'
+import { CHAT_RUN_STEPS, StepChips, StepList, chipsOf, compactBrief, progressNarrationsOf, stepKind, stepLine, type StepChip } from './StepChips.tsx'
 import { hasExitMark, tidyNotice, withoutExitMark } from './notice-tidy.ts'
 import { CapabilityList } from './CapabilityList.tsx'
 import { SlashMenu } from './SlashMenu.tsx'
@@ -122,7 +122,7 @@ function Quote({ quote, t, members, onMention }: { quote: ChannelQuote; t: T; me
 }
 
 /**
- * 「细节」/「简略」 view of progress cards, remembered per room in the
+ * 「简略」/「详细」 view of progress cards, remembered per room in the
  * browser so a reload or a new bundle starts in the last choice. Mirrors the
  * Discord card switch (bridge/platform/discord/card_view.go,
  * card_view_pref.go), default 简略 as there (cardViewDefault).
@@ -578,7 +578,7 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
   /** Stagger slot when this row arrived live (#115); undefined for history. */
   enter: number | undefined
   cardView: CardView
-  onCardView: (view: CardView) => void
+  onCardView: (view: CardView, from: HTMLElement) => void
   own: OwnActions | undefined
   tasks: readonly ChannelTask[]
   focused: boolean
@@ -635,8 +635,8 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
   }, [markdown])
   // #1588 (user 11-13「界面也是一团乱的」): work belongs in a workspace, so a run in a chat channel shows
   // its latest CHAT_RUN_STEPS steps and a count; the whole run stays visible in a workspace.
-  // #1598: only while it runs, in the brief view; a finished card and the 「细节」 view list every step.
-  const foldSteps = chatRoom && card?.state === 'running' && (cardView === 'brief' || chipsOf(card) !== undefined)
+  // #1598: only while it runs, in the brief view; a finished card and the 「详细」 view list every step.
+  const foldSteps = chatRoom && card?.state === 'running' && cardView === 'brief'
   const stepLines = role === 'progress' ? shown.slice(shown.indexOf('\n') + 1).split('\n') : []
   const steps = foldSteps && stepLines.length > CHAT_RUN_STEPS
     ? [t('stepsFolded', { total: String(stepLines.length) }), ...stepLines.slice(-CHAT_RUN_STEPS)].join('\n')
@@ -889,7 +889,7 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
           : role === 'progress'
           ? (
               // #113: the run is a slim strip under the reply — spinner, step and time — that folds
-              // to a summary once done; 简略/细节 stays as the strip's own switch.
+              // to a summary once done; 简略/详细 stays as the strip's own switch.
               <div className={css.runStrip} data-state={card.state ?? 'running'}>
                 <div className={css.runHead}>
                   <span className={css.runIcon} aria-hidden />
@@ -897,11 +897,11 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
                   <span className={css.runTitle}>{runTitle(card.title, message.name)}</span>
                   <span className={css.runSummary}>{progressLines[0]}</span>
                   {failedSteps > 0 && card.state !== 'running' && <span className={css.runFailed}>{t('runFailedSteps', { count: String(failedSteps) })}</span>}
-                  {/* #1616: with step chips, a click on a chip is the detail; the 细节/简略 switch stays for older cards. */}
-                  {typeof card.brief === 'string' && chips === undefined && (
+                  {/* #2797: every progress card has the switch; 详细 opens every step of a card with chips. */}
+                  {(typeof card.brief === 'string' || chips !== undefined) && (
                     <div className={css.cardViews} role="group" aria-label={t('cardView')}>
-                      {(['detail', 'brief'] as const).map(view => (
-                        <button key={view} type="button" className={css.cardViewButton} aria-pressed={cardView === view} onClick={() => { onCardView(view) }}>
+                      {(['brief', 'detail'] as const).map(view => (
+                        <button key={view} type="button" className={css.cardViewButton} aria-pressed={cardView === view} onClick={(event) => { onCardView(view, event.currentTarget) }}>
                           {t(view === 'detail' ? 'cardViewDetail' : 'cardViewBrief')}
                         </button>
                       ))}
@@ -917,7 +917,7 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
                 )}
                 {/* #125: the brief view shows step chips when the card carries them; older cards keep the lines. */}
                 {chips !== undefined
-                  ? <StepChips chips={chips} runState={card.state} t={t} latest={foldSteps ? CHAT_RUN_STEPS : undefined} />
+                  ? cardView === 'detail' ? <StepList chips={chips} runState={card.state} t={t} /> : <StepChips chips={chips} runState={card.state} t={t} latest={foldSteps ? CHAT_RUN_STEPS : undefined} />
                   : !progressFolded && progressLines.length > 1 && (
                       <HighlightedMarkdown text={stepsMarkdown} labels={labels} members={members} className={`${css.text} ${css.runSteps}`} dataCardText onMention={onMention} />
                     )}
@@ -1405,6 +1405,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // 体检 #1: the 发私信 picker under the 私聊 heading.
   const [dmPicker, setDmPicker] = useState(false)
   const [cardViews, setCardViews] = useState<Record<number, CardView>>({})
+  const viewAnchor = useRef<{ el: HTMLElement; top: number } | undefined>(undefined)
   // #156: the 本频道进展 card folds away and stays folded across reloads, per room.
   const [progressFolded, setProgressFolded] = useState<Record<number, boolean>>({})
   const cardView = state.roomId === undefined ? CARD_VIEW_DEFAULT : cardViews[state.roomId] ?? loadCardView(state.roomId)
@@ -1415,8 +1416,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     saveProgressFolded(roomId, !folded)
     setProgressFolded(folds => ({ ...folds, [roomId]: !folded }))
   }
-  const chooseCardView = (view: CardView): void => {
+  const chooseCardView = (view: CardView, from: HTMLElement): void => {
     if (state.roomId === undefined) return
+    viewAnchor.current = { el: from, top: from.getBoundingClientRect().top }
     const roomId = state.roomId
     saveCardView(roomId, view)
     setCardViews(views => ({ ...views, [roomId]: view }))
@@ -1436,6 +1438,14 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
 
   // Rows that arrived live animate in once; the first fill, a room switch and older pages do not.
   const fresh = useMemo(() => trackLive(live.current, state.roomId, state.messages), [state.messages, state.roomId])
+
+  // #2797: the switch resizes every card in the room; the button that was clicked stays under the pointer.
+  useLayoutEffect(() => {
+    const log = logRef.current
+    const anchor = viewAnchor.current
+    viewAnchor.current = undefined
+    if (log !== null && anchor?.el.isConnected === true) log.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top
+  }, [cardView])
 
   // An older page keeps the row the reader was looking at in place (#115).
   useLayoutEffect(() => {

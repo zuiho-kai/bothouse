@@ -371,7 +371,7 @@ export const zh = {
   defaultModel: '默认模型',
   reply: '回复',
   cardView: '卡片视图',
-  cardViewDetail: '细节',
+  cardViewDetail: '详细',
   cardViewBrief: '简略',
   stepChips: '步骤',
   stepsFolded: '共 {total} 步，只显示最近几步',
