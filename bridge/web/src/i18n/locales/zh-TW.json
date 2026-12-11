@@ -829,7 +829,7 @@
     "apply_applied": "已应用到已观察的会话",
     "apply_failed": "应用失败",
     "apply_not_configured": "未设置期望配置",
-    "readOnly": "只读：由 roster 以外的来源管理",
+    "readOnly": "這位成員不在這裡管理，這裡只能查看",
     "unavailable": "成员管理不可用",
     "rosterError": "无法读取成员管理",
     "otherMembers": "其他 DSH 成员",

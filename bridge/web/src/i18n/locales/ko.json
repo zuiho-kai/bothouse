@@ -810,7 +810,7 @@
     "apply_applied": "확인된 세션에 적용됨",
     "apply_failed": "적용 실패",
     "apply_not_configured": "설정 없음",
-    "readOnly": "읽기 전용: roster 외부에서 관리",
+    "readOnly": "다른 곳에서 관리됩니다. 여기서는 보기만 가능합니다",
     "unavailable": "멤버 관리를 사용할 수 없습니다",
     "rosterError": "멤버 관리를 불러올 수 없습니다",
     "otherMembers": "기타 DSH 멤버",

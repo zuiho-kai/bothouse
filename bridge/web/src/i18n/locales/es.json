@@ -810,7 +810,7 @@
     "apply_applied": "Aplicado a las sesiones observadas",
     "apply_failed": "No se pudo aplicar",
     "apply_not_configured": "Sin configuración deseada",
-    "readOnly": "Solo lectura: administrado fuera del roster",
+    "readOnly": "Se administra en otro lugar; aquí solo se puede ver",
     "unavailable": "Administración de miembros no disponible",
     "rosterError": "No se pudo cargar la administración de miembros",
     "otherMembers": "Otros miembros DSH",

@@ -157,7 +157,7 @@
   },
   "roles": {
     "title": "角色管理",
-    "subtitle": "全局忙闲唯一页 · 查看角色状态、当前工作、模型配置与用量明细",
+    "subtitle": "看每位成员在忙什么、用哪个模型、还剩多少额度",
     "noRoles": "暂无角色配置",
     "membersIntentOff": "未开成员事件",
     "openDeveloperPortal": "打开 Discord 开发者后台",
@@ -935,7 +935,7 @@
     "apply_applied": "已应用到已观察的会话",
     "apply_failed": "应用失败",
     "apply_not_configured": "未设置期望配置",
-    "readOnly": "只读：由 roster 以外的来源管理",
+    "readOnly": "这位成员不在这里管理，这里只能查看",
     "unavailable": "成员管理不可用",
     "rosterError": "无法读取成员管理",
     "otherMembers": "其他 DSH 成员",

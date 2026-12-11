@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils';
 import { listRoles, restartRole, setRolePaused, type RoleInfo } from '@/api/roles';
 import { DSHNotice } from '@/components/DSHNotice';
 import { backendLabel } from '@/lib/roleIdentity';
+import { platformMeta } from '@/lib/platformMeta';
 import { dshMemberId, dshOnlyRows } from '@/lib/dshMerge';
 import { shownName } from '@/api/projects';
 import { withBase } from '@/lib/basePath';
@@ -98,7 +99,7 @@ export default function RoleList() {
     finally { setDeleting(false); }
   };
   const memberActions = (member?: DSHManagedMember) => member ? <div className="mt-auto space-y-2">
-    <p className="text-xs text-ink-mute">{t('dshManage.source')}: {member.source} · {t(`dshManage.apply_${member.apply.status}`)}{member.apply.error ? `: ${member.apply.error}` : ''}</p>
+    {member.apply.status !== 'not_configured' && <p className="text-xs text-ink-mute">{t(`dshManage.apply_${member.apply.status}`)}{member.apply.error ? `: ${member.apply.error}` : ''}</p>}
     {member.source === 'ui' && (member.can_edit || member.can_delete) && member.cli === 'codex' && (member.cliConfig?.model || member.cliConfig?.reasoningEffort) && <div className="space-y-1 text-xs text-ink-soft">
       <p className="text-ink-mute">{t('dshManage.savedConfigNextTurn')}</p>
       {member.cliConfig.model && <p className="break-all">{t('dshManage.model')}: {member.cliConfig.model}</p>}
@@ -171,7 +172,7 @@ export default function RoleList() {
         <div className="min-w-0">
           <h1 className="text-[24px] font-semibold leading-tight tracking-tight text-ink">{t('roles.title', '团队与角色')}</h1>
           <p className="mt-1 text-sm text-ink-soft">
-            {t('roles.subtitle', '全局忙闲唯一页 · 查看角色状态、当前工作、模型配置与用量明细')}
+            {t('roles.subtitle', '看每位成员在忙什么、用哪个模型、还剩多少额度')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -450,7 +451,7 @@ export default function RoleList() {
                       return (
                         <span key={p.name} className="inline-flex items-center gap-1.5" title={p.ready ? '已连接' : '未连接'}>
                           <span className={cn('h-1.5 w-1.5 rounded-full', p.ready ? 'bg-emerald-500' : 'bg-ink-mute/60')} />
-                          <span>{p.name}</span>
+                          <span>{platformMeta[p.name]?.label ?? p.name}</span>
                           {isIntentNotice && (
                             <span className="group relative inline-flex items-center">
                               <button
@@ -482,9 +483,6 @@ export default function RoleList() {
                   ) : (
                     <span className="text-ink-mute">未连接平台</span>
                   )}
-                  {shown !== role.name && role.source !== 'dsh' && (
-                    <span className="hidden truncate font-mono text-[10px] text-ink-mute sm:inline">{role.name}</span>
-                  )}
                   {role.source !== 'dsh' && (
                     <Link
                       to={`/projects/${encodeURIComponent(role.name)}${embedSuffix}`}
@@ -503,8 +501,7 @@ export default function RoleList() {
         <h2 className="px-1 text-[13px] font-semibold uppercase tracking-wider text-ink-mute">{t('dshManage.otherMembers')}</h2>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">{extraMembers.map(m => <article key={m.id} className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-ui-1"><div className="flex items-center gap-3"><LibraryAvatar url={resolveRoleAvatar({ name: m.name, agentType: m.cli ?? undefined, model: m.model?.model }, avatarStyle)} name={m.name} size={40} /><p className="font-semibold text-ink">{m.name}</p></div>{memberActions(m)}</article>)}</div>
       </section>}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-hairline bg-surface/80 px-4 py-2.5 text-xs text-ink-soft">
-        <span>原「项目页」已并入角色卡详情，点击任意卡片右下角「角色设置」即可修改人设、目录与平台开关</span>
+      <div className="flex flex-wrap items-center justify-end gap-3 rounded-card border border-hairline bg-surface/80 px-4 py-2.5 text-xs text-ink-soft">
         <Link
           to={`/usage${embedSuffix}`}
           className="shrink-0 font-semibold text-[#9A4D16] hover:underline dark:text-amber-300"

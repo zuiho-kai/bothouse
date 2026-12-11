@@ -833,7 +833,7 @@
     "apply_applied": "確認済みセッションに適用済み",
     "apply_failed": "適用できませんでした",
     "apply_not_configured": "設定なし",
-    "readOnly": "読み取り専用：roster 外で管理",
+    "readOnly": "別の場所で管理されています。ここでは表示のみ",
     "unavailable": "メンバー管理を利用できません",
     "rosterError": "メンバー管理を読み込めませんでした",
     "otherMembers": "その他の DSH メンバー",

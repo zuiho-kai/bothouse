@@ -935,7 +935,7 @@
     "apply_applied": "Applied to the observed sessions",
     "apply_failed": "Could not apply",
     "apply_not_configured": "No desired configuration",
-    "readOnly": "Read only: managed outside the roster",
+    "readOnly": "Managed elsewhere; view only here",
     "unavailable": "Member management is unavailable",
     "rosterError": "Could not load member management",
     "otherMembers": "Other DSH members",
