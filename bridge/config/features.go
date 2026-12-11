@@ -17,6 +17,9 @@ import (
 const (
 	FeatureScopeGlobal  = "global"
 	FeatureScopeProject = "project"
+
+	// FeatureHeartbeat is switched in the running scheduler, not in config.toml (#2811, cmd/cc-connect/features.go).
+	FeatureHeartbeat = "heartbeat.enabled"
 )
 
 // FeatureSwitch is one row of the registry.
@@ -37,6 +40,8 @@ type FeatureSwitch struct {
 	def func(p *ProjectConfig) bool
 	get func(cfg *Config, p *ProjectConfig) bool
 	set func(cfg *Config, p *ProjectConfig, on bool)
+	// ready, when set, says why the switch cannot be turned on yet.
+	ready func(p *ProjectConfig) error
 }
 
 // FeatureState is a switch with its value in one config (and one project).
@@ -186,8 +191,8 @@ var featureSwitches = []FeatureSwitch{
 		func(c *Config) *bool { return &c.ChannelIsolation.Enabled }),
 
 	// ── per project ──
-	p("heartbeat.enabled", false, true, "心跳", "隔一段时间自动叫醒角色看一眼。要先填好发到哪个会话。",
-		"Heartbeat", "Wake the role at an interval. Needs a target session.",
+	p(FeatureHeartbeat, false, false, "心跳", "隔一段时间自动叫醒角色看一眼，和成员卡片里的心跳间隔是同一个。发到你最后和它说话的频道。",
+		"Heartbeat", "Wake the role at an interval; the same setting as the heartbeat interval on the member card. It goes to the channel you last spoke to it in.",
 		func(p *ProjectConfig) **bool { return &p.Heartbeat.Enabled }),
 	p("auto_compress.enabled", false, false, "自动压缩上下文", "上下文太长时自动压缩一次。",
 		"Auto compress", "Compress the context when it grows too long.",
@@ -206,6 +211,12 @@ var featureSwitches = []FeatureSwitch{
 				p.Observe = &ObserveConfig{}
 			}
 			p.Observe.Enabled = on
+		},
+		ready: func(p *ProjectConfig) error {
+			if p.Observe == nil || strings.TrimSpace(p.Observe.Channel) == "" {
+				return fmt.Errorf("先在 config.toml 这个角色的 [projects.observe] 里填 channel（转发到哪个频道），再打开 / set channel in this role's [projects.observe] first")
+			}
+			return nil
 		}},
 	p("public_progress", true, true, "公开任务卡", "派活时在频道里自动建一张公开的任务进度卡。",
 		"Public task cards", "A delegation creates a public progress card in the channel.",
@@ -398,6 +409,11 @@ func SetFeatureSwitch(project, key string, on bool) (restart bool, err error) {
 		}
 		if proj == nil {
 			return false, fmt.Errorf("project %q not found", project)
+		}
+	}
+	if on && sw.ready != nil {
+		if err := sw.ready(proj); err != nil {
+			return false, err
 		}
 	}
 	sw.set(cfg, proj, on)

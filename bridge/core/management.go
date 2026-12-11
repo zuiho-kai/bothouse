@@ -1972,13 +1972,7 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 				mgmtError(w, http.StatusBadRequest, "interval_mins must be >= 1")
 				return
 			}
-			m.mu.RLock()
-			engine := m.engines[projName]
-			m.mu.RUnlock()
-			if body.Enabled && body.SessionKey == "" && engine != nil && m.heartbeatScheduler.Status(projName) == nil {
-				body.SessionKey = lastUserChat(engine)
-			}
-			if err := m.heartbeatScheduler.Set(projName, body.Enabled, body.IntervalMins, body.SessionKey); err != nil {
+			if err := m.heartbeatScheduler.SetFromPage(projName, body.Enabled, body.IntervalMins, body.SessionKey); err != nil {
 				mgmtError(w, http.StatusConflict, err.Error())
 				return
 			}

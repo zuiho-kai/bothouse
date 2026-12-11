@@ -162,3 +162,23 @@ func TestSetFeatureSwitchWritesItsKey(t *testing.T) {
 		t.Error("an unknown project was accepted")
 	}
 }
+
+// #2811: 转发终端会话 without a channel is refused and leaves config.toml alone.
+func TestObserveSwitchNeedsChannel(t *testing.T) {
+	old := ConfigPath
+	t.Cleanup(func() { ConfigPath = old })
+	ConfigPath = filepath.Join(t.TempDir(), "config.toml")
+	const body = "[[projects]]\nname = \"a\"\n"
+	if err := os.WriteFile(ConfigPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetFeatureSwitch("a", "observe.enabled", true); err == nil {
+		t.Fatal("switched on without a channel")
+	}
+	if b, _ := os.ReadFile(ConfigPath); string(b) != body {
+		t.Fatalf("config.toml changed: %s", b)
+	}
+	if _, err := SetFeatureSwitch("a", "observe.enabled", false); err != nil {
+		t.Fatal(err)
+	}
+}

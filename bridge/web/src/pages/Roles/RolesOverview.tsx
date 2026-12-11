@@ -9,7 +9,7 @@ import { shownName, type ProjectSummary } from '@/api/projects';
 import { connectedSources, dshStatus, type DSHSummary } from '@/api/dsh';
 import { platformMeta } from '@/lib/platformMeta';
 import { dshChannelsUrl } from '@/lib/collabPages';
-import { goToDsh } from '@/lib/openDsh';
+import { goToDshChannels } from '@/lib/openDsh';
 import { getDSHStatus, openDSHDesktop } from '@/api/wizard';
 import { dshIsSetUp } from '@/api/modules';
 import { dshOnlyRows } from '@/lib/dshMerge';
@@ -52,7 +52,7 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
   // the channels are in DeepSeek Harness Desktop too (setup wizard's default route): open it there first
   const [dshDesktop, setDshDesktop] = useState(false);
   useEffect(() => { if (dshSetUp) getDSHStatus().then((s) => setDshDesktop(!!s.desktop_app && !!s.desktop_plugin_installed)).catch(() => {}); }, [dshSetUp]);
-  const openDsh = (e?: { preventDefault: () => void }) => { e?.preventDefault(); setDshWait(0); void goToDsh(dshUrl, setDshWait).finally(() => setDshWait(null)); };
+  const openDsh = (e?: { preventDefault: () => void }) => { e?.preventDefault(); setDshWait(0); void goToDshChannels(dshUrl, setDshWait).finally(() => setDshWait(null)); };
   const openDesktop = () => { setDshWait(0); void openDSHDesktop(i18n?.language ?? 'zh').catch(() => openDsh()).finally(() => setDshWait(null)); };
   const btn = 'shrink-0 rounded-control bg-surface px-3 py-1.5 text-xs font-medium text-ink ring-1 ring-hairline transition-[background-color,transform] duration-base hover:bg-surface-sunken active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60';
   const openDshButton = dshDesktop ? (

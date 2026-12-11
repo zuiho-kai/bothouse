@@ -105,12 +105,7 @@ func dshDesktopPluginInstalled() bool {
 	if json.Unmarshal(raw, &manifest) != nil {
 		return false
 	}
-	for name := range manifest.Dependencies {
-		if dshPluginName(name) {
-			return true
-		}
-	}
-	return false
+	return hasDSHChannelPlugin(manifest.Dependencies)
 }
 
 // dshDesktopRuntimeBins returns the node and pnpm the app ships with (runtime/primary-runtime, see its

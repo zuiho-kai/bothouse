@@ -222,6 +222,18 @@ func (hs *HeartbeatScheduler) Set(project string, on bool, mins int, sessionKey 
 	return hs.persistLocked()
 }
 
+// SetFromPage is Set for the panel: a heartbeat first switched on outside a chat goes to the chat a person last
+// spoke in.
+func (hs *HeartbeatScheduler) SetFromPage(project string, on bool, mins int, sessionKey string) error {
+	hs.mu.Lock()
+	engine, isSet := hs.hosts[project].engine, hs.entries[project] != nil
+	hs.mu.Unlock()
+	if on && sessionKey == "" && engine != nil && !isSet {
+		sessionKey = lastUserChat(engine)
+	}
+	return hs.Set(project, on, mins, sessionKey)
+}
+
 // heartbeatTarget reports whether a heartbeat could post to sessionKey.
 func heartbeatTarget(e *Engine, sessionKey string) error {
 	p, name, key := e.sessionKeyPlatform(sessionKey)
