@@ -89,7 +89,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
-		e.journalTurnEnd(msg.resumedFrom) // #2532: a refused resume is over; left in the journal it came back at every restart
+		e.journalTurnEnd(msg.resumedFrom, outcomeStopped(outcomeReasonWorkspaceRefused)) // #2532: a refused resume is over; left in the journal it came back at every restart
 		return
 	}
 
@@ -166,7 +166,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if msg.inputTurn == nil {
 		emitMessageEvent(e, msg)
 	}
-	defer e.journalTurnEnd(journalTurnID)
+	// The entry ends with the outcome of the last turn run on it (this one, or a queued one
+	// drained into it below), as recorded on state by whatever ended that turn.
+	var state *interactiveState
+	defer func() { e.journalTurnEnd(journalTurnID, state.endedOutcome()) }()
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
@@ -185,7 +188,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if tierModel != "" {
 		e.setTurnModel(interactiveKey, tierModel)
 	}
-	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
+	state = e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
 	if tierModel != "" {
 		e.setTurnModel(interactiveKey, "")
 	}
@@ -261,6 +264,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	startErr := state.startErr
 	state.mu.Unlock()
 	if agentSession == nil {
+		state.noteOutcome(outcomeBroken(outcomeReasonStartFailed))
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("start session: %s", startErr))
 		text := e.i18n.T(MsgFailedToStartAgentSession)

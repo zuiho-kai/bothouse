@@ -610,6 +610,10 @@ type interactiveState struct {
 	// stoppedByPerson: the turn was stopped by a person (/stop, an abort), not by a limit; its
 	// sub-agents' results then wake nobody. Cleared when the next turn starts. Guarded by mu.
 	stoppedByPerson bool
+	// turnOutcome: how the running turn ended, recorded by whatever ended it (first cause wins,
+	// turn_outcome.go); read when its journal entry ends. Cleared when the next turn starts.
+	// Guarded by mu.
+	turnOutcome turnOutcome
 	// subTaskWakeFor: the agent session armSubTaskWake is waiting on. Guarded by mu.
 	subTaskWakeFor AgentSession
 
@@ -661,6 +665,7 @@ func (s *interactiveState) markTurnStartLocked() {
 	s.turnCancelled = false
 	s.turnStartedAt = time.Now()
 	s.stoppedByPerson = false
+	s.turnOutcome = turnOutcome{}
 }
 
 // latestUserMessageWatermarkLocked returns the highest UserMessageTimeMs among
@@ -1173,6 +1178,7 @@ func (e *Engine) handleMessageRecall(p Platform, msg *Message) {
 
 	if sessionKey, ok := e.findCurrentMessageSession(messageID); ok {
 		e.revokeInteractiveAuthorization(sessionKey)
+		noteTurnOutcome(e, sessionKey, outcomeStopped(outcomeReasonRecalled))
 		if e.stopInteractiveSessionSilently(sessionKey) {
 			slog.Info("active message recalled; session stopped",
 				"platform", p.Name(),
@@ -1408,6 +1414,7 @@ func (e *Engine) stopCurrentMessageIfRecalled(sessionKey string) bool {
 		return false
 	}
 	e.revokeInteractiveAuthorization(sessionKey)
+	noteTurnOutcome(e, sessionKey, outcomeStopped(outcomeReasonRecalled))
 	if e.stopInteractiveSessionSilently(sessionKey) {
 		slog.Info("active message recalled by fallback probe; session stopped",
 			"platform", platform.Name(),

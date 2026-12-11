@@ -368,6 +368,12 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		attempts = 1 // one question, not the usual three-in-a-row
 	}
 	lastErr, lastClass := "", errClassOther
+	// Turn outcome: a capacity failure is recorded as capacity_retry; a re-send
+	// clears it so the next attempt records its own end, and giving up turns it
+	// into capacity_deferred with the time of the re-delivery.
+	deferOutcome := func(wait time.Duration) {
+		state.replaceOutcome(outcomeReasonCapacityRetry, outcomeBrokenBy(outcomeReasonCapacityDeferred, lastClass, time.Now().Add(wait), ""))
+	}
 	for attempt := 1; ; attempt++ {
 		// #134: an "at capacity" re-send waits too (主区 17:54: 立即重发改成等待退避), as do the
 		// retry-once errors.
@@ -384,6 +390,9 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		state.turnErrored = false
 		state.capacityAttempt = attempt
 		state.mu.Unlock()
+		if attempt > 1 {
+			state.replaceOutcome(outcomeReasonCapacityRetry, turnOutcome{})
+		}
 		if attempt > 1 && as != nil {
 			drainEvents(as.Events())
 		}
@@ -431,6 +440,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		// Still at capacity: keep the running cooldown as it is, so a probe
 		// can never push the next retry further away.
 		slog.Warn("model still at capacity after a probe, cooldown unchanged", "session_key", key)
+		deferOutcome(e.capacityWait())
 		giveUp(e.capacityWait())
 		return
 	}
@@ -446,6 +456,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		e.capMu.Lock()
 		e.capWhy = why
 		e.capMu.Unlock()
+		deferOutcome(rateLimitBackoffBase)
 		giveUp(rateLimitBackoffBase)
 		return
 	}
@@ -460,6 +471,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	e.capWhy = why
 	e.capMu.Unlock()
 	slog.Warn("model at capacity after retries, cooling down", "session_key", key, "cooldown", d, "why", why)
+	deferOutcome(d)
 	giveUp(d)
 }
 

@@ -74,6 +74,8 @@ type TurnJournalEntry struct {
 	WorkspaceDir    string             `json:"workspace_dir,omitempty"`
 	Platform        string             `json:"platform,omitempty"`
 	Trigger         string             `json:"trigger"`
+	InitiatorKind   string             `json:"initiator_kind,omitempty"` // who started the turn: TurnInitiator*; "" in older entries
+	InitiatorID     string             `json:"initiator_id,omitempty"`   // which one: user id, role name, timer job
 	AgentSessionID  string             `json:"agent_session_id,omitempty"`
 	AgentPID        int                `json:"agent_pid,omitempty"`
 	AgentPGID       int                `json:"agent_pgid,omitempty"`
@@ -282,6 +284,9 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 	if en.ResumedFrom != "" {
 		if old, ok := j.entries[en.ResumedFrom]; ok {
 			en.CarriedIDs = append(en.CarriedIDs, old.messageIDs()...)
+			if old.InitiatorKind != "" { // a resume carries on the work of whoever started it
+				en.InitiatorKind, en.InitiatorID = old.InitiatorKind, old.InitiatorID
+			}
 		}
 		delete(j.entries, en.ResumedFrom)
 	}
@@ -417,6 +422,8 @@ func (j *TurnJournal) KeepBackground(key, work string, now time.Time) (bool, err
 		WorkspaceDir:    src.WorkspaceDir,
 		Platform:        src.Platform,
 		Trigger:         src.Trigger,
+		InitiatorKind:   src.InitiatorKind,
+		InitiatorID:     src.InitiatorID,
 		AgentSessionID:  src.AgentSessionID,
 		AgentPID:        src.AgentPID,
 		AgentPGID:       src.AgentPGID,
@@ -637,6 +644,7 @@ func (e *Engine) journalTurnBegin(msg *Message, interactiveKey, workspaceDir str
 		TimerJobID:      msg.timerJobID,
 		NoProgressCount: msg.resumeNoProgress,
 	}
+	en.InitiatorKind, en.InitiatorID = messageInitiator(msg)
 	if session != nil {
 		en.AgentSessionID = session.GetAgentSessionID()
 	}
@@ -695,8 +703,12 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 	}
 	now := time.Now()
 	var carried []string
+	initKind, initID := queuedInitiator(q)
 	if old, ok := j.Get(q.resumedFrom); ok {
 		carried = old.messageIDs()
+		if old.InitiatorKind != "" { // a resume carries on the work of whoever started it
+			initKind, initID = old.InitiatorKind, old.InitiatorID
+		}
 	}
 	if id := j.Active(interactiveKey); id != "" {
 		ok, err := j.Update(id, func(en *TurnJournalEntry) {
@@ -704,6 +716,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 			en.Authorization = q.authorization
 			en.StartedAt = now
 			en.Trigger = queuedTurnTrigger(q)
+			en.InitiatorKind, en.InitiatorID = initKind, initID
 			en.SessionKey = q.msgSessionKey
 			en.Platform = q.msgPlatform
 			// #618 K4: the chained message is a new turn on this entry.
@@ -745,6 +758,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 		TimerJobID:      q.timerJobID,
 		NoProgressCount: q.resumeNoProgress,
 	}
+	en.InitiatorKind, en.InitiatorID = initKind, initID
 	journalAgentFields(&en, as)
 	out, err := j.Begin(en)
 	if err != nil {
@@ -754,9 +768,12 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 	return out.TurnID, true
 }
 
-// journalTurnEnd removes the entry of a turn that ended, or marks it
-// interrupted when the engine is stopping (the shutdown ended it).
-func (e *Engine) journalTurnEnd(turnID string) {
+// journalTurnEnd ends the entry of a turn with how it ended (turn_outcome.go) and logs one
+// "turn outcome" line. The outcome is required: every end says done, stopped, superseded or
+// broken. While the engine stops every end counts as broken by bridge_stopping and the entry
+// is kept, marked interrupted, for the next start to resume; every other outcome deletes it
+// for now (turnOutcomeKeepsEntry — step 1 changes no behaviour).
+func (e *Engine) journalTurnEnd(turnID string, out turnOutcome) {
 	if turnID == "" {
 		return
 	}
@@ -764,8 +781,11 @@ func (e *Engine) journalTurnEnd(turnID string) {
 	if j == nil {
 		return
 	}
+	final, prior := finalTurnOutcome(out, e.isStoppingForJournal())
+	en, had := j.Get(turnID)
+	keep := turnOutcomeKeepsEntry(final)
 	var err error
-	if e.isStoppingForJournal() {
+	if keep {
 		_, err = j.Mark(turnID)
 	} else {
 		err = j.Delete(turnID)
@@ -773,6 +793,7 @@ func (e *Engine) journalTurnEnd(turnID string) {
 	if err != nil {
 		slog.Warn("turn journal: end failed", "turn", turnID, "error", err)
 	}
+	logTurnOutcome(e.name, turnID, en, had, final, prior, keep && had)
 }
 
 func (e *Engine) isStoppingForJournal() bool {
