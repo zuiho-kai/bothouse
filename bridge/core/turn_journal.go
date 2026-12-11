@@ -77,6 +77,7 @@ type TurnJournalEntry struct {
 	InitiatorKind   string             `json:"initiator_kind,omitempty"` // who started the turn: TurnInitiator*; "" in older entries
 	InitiatorID     string             `json:"initiator_id,omitempty"`   // which one: user id, role name, timer job
 	AgentSessionID  string             `json:"agent_session_id,omitempty"`
+	AgentCanResume  bool               `json:"agent_can_resume,omitempty"` // the session said a later process can resume it by id (ResumableSession; #2897)
 	AgentPID        int                `json:"agent_pid,omitempty"`
 	AgentPGID       int                `json:"agent_pgid,omitempty"`
 	LastUserMessage string             `json:"last_user_message,omitempty"`
@@ -445,6 +446,7 @@ func (j *TurnJournal) KeepBackground(key, work string, now time.Time) (bool, err
 		InitiatorKind:   src.InitiatorKind,
 		InitiatorID:     src.InitiatorID,
 		AgentSessionID:  src.AgentSessionID,
+		AgentCanResume:  src.AgentCanResume,
 		AgentPID:        src.AgentPID,
 		AgentPGID:       src.AgentPGID,
 		AgentType:       src.AgentType,
@@ -684,6 +686,9 @@ func journalAgentFields(en *TurnJournalEntry, as AgentSession) {
 	}
 	if id := as.CurrentSessionID(); id != "" {
 		en.AgentSessionID = id
+	}
+	if r, ok := as.(ResumableSession); ok {
+		en.AgentCanResume = r.CanResume()
 	}
 	if pi, ok := as.(AgentProcessInfo); ok {
 		pid, pgid := pi.ProcessID(), pi.ProcessGroupID()
