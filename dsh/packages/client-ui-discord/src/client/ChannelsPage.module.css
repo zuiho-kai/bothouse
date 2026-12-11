@@ -953,6 +953,22 @@
   margin: 2px 0 6px;
 }
 
+.roomCreate .roomInput {
+  margin-bottom: 4px;
+}
+
+.roomCreateActions {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+
+.roomCreateActions button {
+  flex: 1;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
 .roomInput:focus-visible,
 .fieldInput:focus-visible,
 .iconButton:focus-visible,
@@ -1093,7 +1109,6 @@
 
 .settingsDialog {
   box-sizing: border-box;
-  height: min(70vh, calc(100dvh - 32px));
   max-height: calc(100dvh - 32px);
   overflow: hidden;
 }
@@ -1128,7 +1143,6 @@
 
 @media (max-width: 599px) {
   .settingsDialog {
-    height: calc(100dvh - 32px);
     padding: 16px;
   }
 }
@@ -1366,8 +1380,8 @@
 
 .boardTabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
-  overflow-x: auto;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
@@ -1764,6 +1778,28 @@
 .gutterTime { align-self: start; padding-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 10px; font-variant-numeric: tabular-nums; text-align: right; opacity: 0; transition: opacity .15s ease; }
 .message:hover .gutterTime { opacity: 1; }
 .text { line-height: 1.6; }
+
+/* #3118: long messages fold to a few lines; 展开全文 opens the rest. */
+.textFolded {
+  max-height: 280px;
+  overflow: hidden;
+}
+
+.foldToggle {
+  display: inline-block;
+  margin: 2px 0 0;
+  padding: 2px 0;
+  border: 0;
+  color: var(--dsw-alias-state-business-primary);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.foldToggle:hover {
+  text-decoration: underline;
+}
 
 /* Your own messages read as a soft bubble on the right. */
 .own { grid-template-columns: minmax(0, 1fr) 36px; }

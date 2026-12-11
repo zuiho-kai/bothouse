@@ -155,17 +155,28 @@ function toolSteps(items) {
   for (const it of items) {
     if (it === null || typeof it !== 'object') continue;
     const tool = String(it.tool ?? '').trim();
+    // #3140: a built-in guard's denial ([hook-deny], bash-guard.py) stopped the call before
+    // it ran — a rule working as intended, not a failure. State 3 keeps it out of the
+    // user-visible error lines; the output drops the machine tag.
+    // Only a failed call whose first line carries the tag: a command that prints or greps the
+    // tag (this source, a log) keeps its own result.
+    const outcome = (it, st) => {
+      const output = clip(it.text);
+      if (st !== 2 || !output.split('\n', 1)[0].includes('[hook-deny]')) return { state: st, output };
+      return { state: 3, output: output.replace(/\[hook-deny\] ?/, '') };
+    };
     if (it.kind === 'tool_use') steps.push({ tool, state: 0, input: clip(it.text), output: '' });
     else if (it.kind === 'tool_result') {
       const st = failed(it) ? 2 : 1;
       // A repeated result updates its closed step, not another execution.
       let i = open(tool);
       if (i < 0) i = steps.findLastIndex(s => tool === '' || s.tool === tool);
-      if (i >= 0) Object.assign(steps[i], { state: st, output: clip(it.text) });
-      else steps.push({ tool, state: st, input: '', output: clip(it.text) });
+      const next = outcome(it, st);
+      if (i >= 0) Object.assign(steps[i], next);
+      else steps.push({ tool, input: '', ...next });
     } else if (it.kind === 'error') {
       const i = open('');
-      if (i >= 0) Object.assign(steps[i], { state: 2, output: clip(it.text) });
+      if (i >= 0) Object.assign(steps[i], outcome(it, 2));
     }
   }
   return steps;
@@ -180,6 +191,7 @@ function briefSteps(steps, state) {
     const name = (s.tool || '工具').slice(0, 120);
     if (s.state === 1) return `✅ ${name} · 成功`;
     if (s.state === 2) return `❌ ${name} · 失败`;
+    if (s.state === 3) return `⛔ ${name} · 被规则拦下`;
     return state === 'running' ? `🔧 ${name} · 进行中` : `🔧 ${name}`;
   });
 }
@@ -201,7 +213,7 @@ function stepChips(steps, state) {
   for (let i = steps.length - 1; i >= 0; i--) sized[i] = { input: fit(steps[i].input), output: fit(steps[i].output) };
   return steps.map((s, i) => ({
     tool: (s.tool || '工具').replace(/\s+/g, ' ').slice(0, 120),
-    state: s.state === 1 ? 'ok' : s.state === 2 ? 'failed' : state === 'running' ? 'running' : 'unknown',
+    state: s.state === 1 ? 'ok' : s.state === 2 ? 'failed' : state === 'running' && s.state !== 3 ? 'running' : 'unknown',
     ...(sized[i].input ? { input: sized[i].input } : {}),
     ...(sized[i].output ? { output: sized[i].output } : {}),
   }));

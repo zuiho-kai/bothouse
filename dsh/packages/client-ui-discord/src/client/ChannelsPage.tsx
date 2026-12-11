@@ -81,7 +81,8 @@ function KindTag({ kind, cli, name, t }: { name?: string; kind: ChannelMember['k
     const key = Object.hasOwn(CLI_TAG, cli) ? CLI_TAG[cli] : undefined
     if (key === undefined) return null
     const label = t(key)
-    return name === label ? null : <span className={css.tag}>{label}</span>
+    // #3117: a name that already says the CLI ("Codex CLI") needs no second "Codex" tag.
+    return name !== undefined && name.toLowerCase().includes(label.toLowerCase()) ? null : <span className={css.tag}>{label}</span>
   }
   if (kind === 'dsh') return <span className={css.tag}>{t('kindDsh')}</span>
   if (kind === 'bot') return <span className={css.tag}>{t('kindBot')}</span>
@@ -554,6 +555,9 @@ interface OwnActions {
 // 体检 #9: a touch press this long opens the message tools (common long-press length on phones).
 const LONG_PRESS_MS = 450
 
+/** #3118: a message taller than this folds to MESSAGE_FOLD_CLAMP px with a 展开全文 button. */
+const MESSAGE_FOLD_AFTER = 400
+
 function MessageRow({ message, member, members, t, onConfigure, avatarOpen = false, onAvatar, onMention, onReview, onDecide, onReply, onTask, onRetry, retrying, tasks, focused, cardView, onCardView, own, grouped, enter, queuedFor, taskCardShown = true, toolsOpen = false, onLongPress, chatRoom = false, runFailure, onShowRun }: {
   message: ChannelMessage
   /** #1884: this row is the newest reply of a run that had failed steps. */
@@ -607,6 +611,24 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
     : typeof card?.brief === 'string' && cardView === 'brief' ? (role === 'progress' ? compactBrief(card.brief) : card.brief) : message.text
   const detailMarkdown = useMemo(() => (tidy?.detail === undefined ? '' : softBreaksToHard(tidy.detail.body)), [tidy?.detail?.body])
   const markdown = useMemo(() => softBreaksToHard(shown), [shown])
+  // #3118: a tall bubble no longer pushes every earlier message off screen; it clamps
+  // to a few lines with a 展开全文 button. scrollHeight keeps the full height even
+  // while clamped, so re-measuring after a text edit still works.
+  const textEl = useRef<HTMLElement | null>(null)
+  const measureText = useCallback((el: HTMLElement | null): void => { textEl.current = el }, [])
+  const [foldable, setFoldable] = useState(false)
+  const [textExpanded, setTextExpanded] = useState(false)
+  // A reply that streams in (its text grows while the row is on the page) stays open: the newest
+  // lines are at its bottom, and folding it under the reader would hide them.
+  const firstText = useRef<string | undefined>(message.text)
+  useLayoutEffect(() => {
+    const el = textEl.current
+    setFoldable(el !== null && el.scrollHeight > MESSAGE_FOLD_AFTER)
+    if (firstText.current !== undefined && firstText.current !== message.text) {
+      firstText.current = undefined
+      setTextExpanded(true)
+    }
+  }, [markdown])
   // #1588 (user 11-13「界面也是一团乱的」): work belongs in a workspace, so a run in a chat channel shows
   // its latest CHAT_RUN_STEPS steps and a count; the whole run stays visible in a workspace.
   // #1598: only while it runs, in the brief view; a finished card and the 「细节」 view list every step.
@@ -846,8 +868,13 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
             )
           : card === undefined
           ? <>{message.text !== ''
-                ? <div className={css.bubbleLine}><HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />{toolsBesideBubble && tools}</div>
+                ? <div className={css.bubbleLine}><HighlightedMarkdown text={markdown} labels={labels} members={members} className={foldable && !textExpanded ? `${css.text} ${css.textFolded}` : css.text} measureRef={measureText} onMention={onMention} />{toolsBesideBubble && tools}</div>
                 : toolsBesideBubble && <div className={css.bubbleLine}><AttachmentList attachments={message.attachments} t={t} />{tools}</div>}
+              {foldable && message.text !== '' && (
+                <button type="button" className={css.foldToggle} aria-expanded={textExpanded} onClick={() => { setTextExpanded(previous => !previous) }}>
+                  {t(textExpanded ? 'messageFoldLess' : 'messageFoldMore')}
+                </button>
+              )}
               {(message.text !== '' || !toolsBesideBubble) && <AttachmentList attachments={message.attachments} t={t} />}
               {delivered !== undefined && <DeliveryPreview page={delivered.page} task={delivered.task} t={t} onReview={onReview} onRevise={() => { onReply(message) }} />}
               {runFailure !== undefined && (
@@ -1564,6 +1591,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const guideUi = useGuide({
     actions: guide, data: state.guide, guest: state.guest, local: state.local, standalone: state.standalone, roomId: state.roomId,
     dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
+    // #3150: the onboarding card lives in the first chat channel only; a channel the
+    // user creates starts as a blank conversation instead of a full-screen card.
+    primary: state.rooms.find(r => r.kind !== 'workspace' && r.dm_member == null)?.id === state.roomId,
     members: state.members, messages: state.messages, t,
     fill: (text) => { guideFill.current(text) },
     openMember: (member) => { setDrawer(undefined); setDialog(member) },
@@ -1577,6 +1607,16 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     else log.scrollTop = 0
     setAtBottom(log.scrollHeight <= log.clientHeight + 40)
   }, [scrollGuideTick])
+  // #3125: content that shrinks back inside the viewport (the guide card closing,
+  // a message withdrawn) fires no scroll event when scrollTop stays 0, so the last
+  // measured bottom state goes stale and the jump pill never hides. Re-measure
+  // after the scroll adjustments above whenever the contents can have changed.
+  useEffect(() => {
+    const log = logRef.current
+    if (log === null) return
+    const bottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 40 && state.hasMoreNewer !== true
+    setAtBottom(prev => prev === bottom ? prev : bottom)
+  }, [state.messages, state.hasMoreNewer, guideUi.card])
   // #2590: a bridge that starts its roles drops the connection for under a second. The page that was already up
   // stays (the notice would take the composer away under whoever is typing); a longer outage shows the notice.
   const wasReady = useRef(false)
@@ -2124,20 +2164,28 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             <button type="button" className={css.iconButton} title={t('newRoom')} aria-label={t('newRoom')} onClick={() => { setNewRoom(''); setRoomError(undefined) }}>+</button>
           </div>
           {newRoom !== undefined && (
-            <input
-              className={css.roomInput}
-              autoFocus
-              value={newRoom}
-              maxLength={32}
-              placeholder={t('newRoomPlaceholder')}
-              aria-label={t('newRoom')}
-              onChange={(event) => { setNewRoom(event.target.value) }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !isImeEnter(event)) { event.preventDefault(); submitRoom() }
-                if (event.key === 'Escape') { setNewRoom(undefined); setRoomError(undefined) }
-              }}
-              onBlur={() => { if ((newRoom ?? '').trim() === '') setNewRoom(undefined) }}
-            />
+            <div className={css.roomCreate}>
+              <input
+                className={css.roomInput}
+                autoFocus
+                value={newRoom}
+                maxLength={32}
+                placeholder={t('newRoomPlaceholder')}
+                aria-label={t('newRoom')}
+                onChange={(event) => { setNewRoom(event.target.value) }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !isImeEnter(event)) { event.preventDefault(); submitRoom() }
+                  if (event.key === 'Escape') { setNewRoom(undefined); setRoomError(undefined) }
+                }}
+                onBlur={() => { if ((newRoom ?? '').trim() === '') setNewRoom(undefined) }}
+              />
+              {/* #3121: explicit confirm/cancel; mousedown prevention keeps the input
+                  focused so the row does not vanish before the click lands. */}
+              <div className={css.roomCreateActions}>
+                <button type="button" className={css.primaryButton} disabled={(newRoom ?? '').trim() === ''} onMouseDown={(event) => { event.preventDefault() }} onClick={submitRoom}>{t('newRoomCreate')}</button>
+                <button type="button" className={css.secondaryButton} onMouseDown={(event) => { event.preventDefault() }} onClick={() => { setNewRoom(undefined); setRoomError(undefined) }}>{t('cancel')}</button>
+              </div>
+            </div>
           )}
           {roomError !== undefined && <div className={css.sendError} role="alert">{roomError}</div>}
           {filteredChats.map((r) => {
@@ -2484,7 +2532,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                     <span className={css.mentionName}>{m.name}</span>
                     <KindTag name={m.name} kind={m.kind} cli={m.cli} t={t} />
                     <span className={css.mentionMeta} title={m.login}>
-                      {m.error ? t('memberFailed') : m.login ? t('needsLogin') : busy.has(m.id) ? t('working') : m.online ? `@${m.id}` : t('offline')}
+                      {m.error ? t('memberFailed') : m.login ? t('needsLogin') : busy.has(m.id) ? t('working') : m.online ? (m.kind === 'human' ? '' : `@${m.id}`) : t('offline')}
                     </span>
                   </div>
                 ))}

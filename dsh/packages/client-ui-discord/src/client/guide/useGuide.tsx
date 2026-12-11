@@ -34,6 +34,8 @@ export interface GuideInput {
   readonly roomId: number | undefined
   /** A private chat shows no card (the foot stays). */
   readonly dm: boolean
+  /** #3150: onboarding belongs to the first channel only; later channels start blank. */
+  readonly primary?: boolean
   readonly members: readonly ChannelMember[]
   readonly messages: readonly ChannelMessage[]
   /** Put text in the composer (发第一条消息). */
@@ -55,8 +57,11 @@ export interface GuideOutput {
   readonly reopen: (() => void) | undefined
 }
 
-export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, members, messages, fill, openMember, t }: GuideInput): GuideOutput {
+export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, primary = true, members, messages, fill, openMember, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
+  const [folded, setFolded] = useState(false)
+  // /guide typed in a later channel opens the card there.
+  const [openedIn, setOpenedIn] = useState<number | undefined>(undefined)
   const [installOpen, setInstallOpen] = useState(false)
   const [ui, setUi] = useState<Readonly<Record<string, RowUi>>>({})
   const [, setTick] = useState(0)
@@ -139,8 +144,8 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
 
   const check = (): void => { void actions?.checkClis() }
   const canShow = (available || scanning) && roomId !== undefined && !dm
-  const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false) } : undefined
-  const cardShown = canShow && !collapsed
+  const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false); setFolded(false); setOpenedIn(roomId) } : undefined
+  const cardShown = canShow && !collapsed && (primary || openedIn === roomId)
   const first = firstMessage(members)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
@@ -156,6 +161,8 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
           firstText={firstText}
           talked={hasTalked(messages)}
           invite={local === true}
+          folded={folded}
+          onToggleFold={() => { setFolded(previous => !previous) }}
           onFill={fill}
           onCheck={check}
           onClose={() => { writeCollapsed(true); setCollapsed(true) }}
