@@ -212,6 +212,7 @@ type appServerRequestUserInputAnswer struct {
 
 type appServerSession struct {
 	subTaskTracker
+	configArgs    []string     // extra `-c` overrides for app-server, e.g. bridge tools (scope.go)
 	emitSeq       atomic.Int64 // bumped on every emitted event; the model-retry notice checks it went quiet
 	billingMu     sync.Mutex
 	billingTotal  *codexTokenUsage
@@ -288,7 +289,7 @@ const (
 )
 
 // newAppServerSessionAs is newAppServerSession with run_as_user isolation (#1367).
-func newAppServerSessionAs(ctx context.Context, spawnOpts core.SpawnOptions, bin, url, workDir, model, effort, mode, resumeID, baseURL, modelProvider string, extraEnv []string, codexHome string, permissionProfile string, systemPrompt string, appendPrompt string, baseInstructions string) (*appServerSession, error) {
+func newAppServerSessionAs(ctx context.Context, spawnOpts core.SpawnOptions, bin, url, workDir, model, effort, mode, resumeID, baseURL, modelProvider string, extraEnv []string, codexHome string, permissionProfile string, systemPrompt string, appendPrompt string, baseInstructions string, configArgs ...string) (*appServerSession, error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	s := &appServerSession{
 		spawnOpts:         spawnOpts,
@@ -305,6 +306,7 @@ func newAppServerSessionAs(ctx context.Context, spawnOpts core.SpawnOptions, bin
 		permissionProfile: strings.TrimSpace(permissionProfile),
 		promptPreamble:    buildCodexPromptPreamble(systemPrompt, appendPrompt),
 		baseInstructions:  baseInstructions,
+		configArgs:        append([]string(nil), configArgs...),
 		events:            make(chan core.Event, 128),
 		ctx:               sessionCtx,
 		cancel:            cancel,
@@ -359,6 +361,7 @@ func (s *appServerSession) connect() error {
 	if baseURL := strings.TrimSpace(s.baseURL); baseURL != "" {
 		args = append(args, "-c", fmt.Sprintf("openai_base_url=%q", baseURL))
 	}
+	args = append(args, s.configArgs...)
 	bin := s.bin
 	if bin == "" {
 		bin = "codex"

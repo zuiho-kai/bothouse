@@ -19,6 +19,8 @@ import type { PetRouteDeps, RouteInput } from './types.ts';
 import type { RouteResult } from '../http.ts';
 import { failResult, invalidJson, methodNotAllowed, okResult } from './result.ts';
 
+const QUESTION_PREVIEW_LIMIT = 80;
+
 /** 会话交互领域：未命中返回 undefined，命中返回应答。 */
 export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteInput): Promise<RouteResult | undefined> {
   const { configPaths, lock, lockBlocked, memeDirsFor, publishWhisper, requirePet, sleep, state, surfaceBlocked } =
@@ -150,6 +152,16 @@ export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteIn
       // speak 是第二道门：投喂默认只弹气泡，调用方显式要了才出声（见 normalizeBroadcastVoice）。
       const want = normalizeSurface(url.searchParams.get('surface'));
       const voiceTo = want === null ? undefined : voiceTargetOfSurface(want);
+      const replyTo =
+        o.chatReply === true && typeof o.replyTo === 'string' ? o.replyTo.trim().replace(/\s+/g, ' ') : '';
+      const characters = Array.from(replyTo);
+      const preview =
+        characters.length > QUESTION_PREVIEW_LIMIT
+          ? characters
+              .slice(0, QUESTION_PREVIEW_LIMIT - 3)
+              .join('')
+              .trimEnd() + '...'
+          : replyTo;
       state.writePet(d.petId, 'say', {
         text: d.text,
         ...pic,
@@ -159,6 +171,7 @@ export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteIn
         ...(o.chatReply === true && typeof o.replyDetails === 'string' && o.replyDetails.trim()
           ? { replyDetails: o.replyDetails.trim() }
           : {}),
+        ...(preview ? { replyTo: preview } : {}),
         ...(speak && voiceTo ? { voiceTo } : {}),
       });
       return okResult({ ok: true });

@@ -13,6 +13,11 @@ import (
 
 var _ core.SubTaskReporter = (*codexSession)(nil)
 var _ core.SubTaskReporter = (*appServerSession)(nil)
+var _ core.SubTaskResultsNeedWake = (*appServerSession)(nil)
+
+// SubTaskResultsNeedWake: codex writes a finished child's result into the parent thread as a
+// <subagent_notification> message and starts no turn for it.
+func (s *appServerSession) SubTaskResultsNeedWake() bool { return true }
 
 type subTaskTracker struct {
 	core.SubTaskTracker

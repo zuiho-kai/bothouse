@@ -13,16 +13,19 @@ test('the desktop pet shows its chat reply ahead of the completion bubble', () =
     window: { __dshPetDebug: {} },
     document: { createElement: () => ({}) },
   });
-  let displayed;
+  const displayed = [];
   const pet = Object.assign(new PetSprite(), {
     pet: {},
     bubble: {
       classList: { toggle() {}, add() {} },
+      set innerHTML(_) {
+        displayed.length = 0;
+      },
       get textContent() {
-        return displayed?.textContent ?? '';
+        return displayed.map((line) => line.textContent).join('');
       },
       appendChild(line) {
-        displayed = line;
+        displayed.push(line);
       },
     },
     syncBubbleWindow() {},
@@ -37,19 +40,32 @@ test('the desktop pet shows its chat reply ahead of the completion bubble', () =
   });
 
   pet.renderBubble();
-  assert.equal(displayed.textContent, '2');
-  assert.equal(displayed.className, 'pet-bub-text');
+  assert.deepEqual(displayed, [{ className: 'pet-bub-text', textContent: '2' }]);
 
+  pet.whisperReplyTo = 'What is one plus one?';
   pet.whisperReplyDetails = 'model · out 12';
   pet.renderBubble();
-  assert.equal(displayed.className, 'pet-bub-reply-details');
-  assert.equal(displayed.textContent, 'model · out 12');
+  assert.deepEqual(displayed, [
+    { className: 'pet-bub-question-preview', textContent: 'What is one plus one?' },
+    { className: 'pet-bub-text', textContent: '2' },
+    { className: 'pet-bub-reply-details', textContent: 'model · out 12' },
+  ]);
+  pet.pet.questionPreviewEnabled = false;
+  pet.renderBubble();
+  assert.deepEqual(
+    displayed.map((line) => line.className),
+    ['pet-bub-text', 'pet-bub-reply-details'],
+  );
+
+  pet.pet.questionPreviewEnabled = true;
   pet.pet.replyDetailsEnabled = false;
   pet.renderBubble();
-  assert.equal(displayed.className, 'pet-bub-text');
-  assert.equal(displayed.textContent, '2');
+  assert.deepEqual(
+    displayed.map((line) => line.className),
+    ['pet-bub-question-preview', 'pet-bub-text'],
+  );
 
   pet.whisperIsChatReply = false;
   pet.renderBubble();
-  assert.equal(displayed.textContent, 'Task complete');
+  assert.deepEqual(displayed, [{ className: 'pet-bub-text', textContent: 'Task complete' }]);
 });

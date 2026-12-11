@@ -828,6 +828,27 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .press { transition: background-color .14s ease, color .14s ease, opacity .14s ease, transform .1s ease; }
+  .press:active:not(:disabled) { transform: scale(0.97); }
+  @media (prefers-reduced-motion: reduce) { .press:active:not(:disabled) { transform: none; } }
+  .pc-actions { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .hw-detail { display: flex; flex-direction: column; gap: 8px; font-size: 11.5px; color: var(--ink-2); }
+  .hw-detail[hidden] { display: none; }
+  .hw-note { margin: 0; color: var(--ink-3); line-height: 1.55; }
+  .hw-warn { margin: 0; padding: 6px 9px; border-radius: 8px; background: var(--surface-subtle); color: var(--ink-2); }
+  .hw-state { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 9px; background: var(--surface-subtle); border: 1px solid var(--line-hair); }
+  .hw-state.warn { background: var(--amber-soft); border-color: var(--amber-ring); }
+  .hw-state[hidden] { display: none; }
+  .hw-state-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; line-height: 1.5; }
+  .hw-state-text b { color: var(--ink-1); font-weight: 600; }
+  .hw-state-text span { color: var(--ink-3); word-break: break-word; }
+  .hw-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .hw-item { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 9px; background: var(--surface-subtle); border: 1px solid var(--line-hair); }
+  .hw-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .hw-item-name { font-weight: 650; color: var(--ink-1); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hw-item-meta { color: var(--ink-3); }
+  .hw-caps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .hw-cap { padding: 1px 6px; border-radius: 5px; background: var(--card-bg); border: 1px solid var(--line-hair); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--ink-2); }
   .pc-foot {
     display: flex;
     justify-content: space-between;
@@ -1074,7 +1095,23 @@
           </div>
           <div class="pc-foot">
             <span>支持圆屏桌搭、语音唤醒与触摸打断</span>
-            <button type="button" class="link-btn" id="refreshHwBtn">刷新外接端 →</button>
+            <span class="pc-actions">
+              <button type="button" class="link-btn press" id="hwToggle" aria-expanded="false" aria-controls="hwDetail">查看详情 ▾</button>
+              <button type="button" class="link-btn press" id="refreshHwBtn">刷新外接端 →</button>
+            </span>
+          </div>
+          <!-- 原管理面板 /devices（外接端）与 /bridge（外接适配器）的详情并到这里，点「查看详情」展开 -->
+          <div class="hw-detail" id="hwDetail" hidden>
+            <p class="hw-note">通过本机 Bridge Server 连接的外部适配器（如桌面宠物、状态托盘、圆屏小板等客户端）在这里集中显示。</p>
+            <p class="hw-warn" id="hwProjErr" hidden></p>
+            <div class="hw-state" id="hwState" hidden>
+              <div class="hw-state-text">
+                <b id="hwStateTitle"></b>
+                <span id="hwStateHint"></span>
+              </div>
+              <button type="button" class="btn-xs press" id="hwRetry" hidden>重试</button>
+            </div>
+            <ul class="hw-list" id="hwList"></ul>
           </div>
         </div>
 
@@ -1555,40 +1592,121 @@ function panelToken() {
   } catch { /* ignore */ }
   try { return localStorage.getItem('cc_token') || ''; } catch { return ''; }
 }
-async function panelGet(path) {
+// 管理接口两条路：桥的 /dsh/ 代理下（桌面窗口、独立网页）同源 /api/v1 带面板令牌；DSH 自己的
+// 侧栏下同源没有 /api/v1，走 collab/panel/（dsh/collab/panel.mjs，服务端签名转发到主桥）。
+function panelPaths(path) {
+  const viaPanel = `panel/api/v1${path}`;
+  let viaBridge = `/api/v1${path}`;
+  try {
+    const at = (globalThis.location?.pathname || '').indexOf('/dsh/collab/');
+    if (at >= 0) viaBridge = `${location.pathname.slice(0, at)}/api/v1${path}`;
+    if (at >= 0) return [viaBridge, viaPanel];
+  } catch { /* ignore */ }
+  return [viaPanel, viaBridge];
+}
+async function panelRead(path) {
   const tok = panelToken();
-  const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
-  const res = await fetch(path, { credentials: 'same-origin', headers });
-  if (!res.ok) return null;
-  return res.json().catch(() => null);
+  let lastErr;
+  for (const url of panelPaths(path)) {
+    try {
+      const headers = !url.startsWith('panel/') && tok ? { Authorization: `Bearer ${tok}` } : {};
+      const res = await fetch(url, { credentials: 'same-origin', headers });
+      let body = null;
+      try { body = await res.json(); } catch { /* not JSON */ }
+      if (!res.ok) throw new Error((body && body.error) || (res.status === 401 ? '登录令牌无效或已过期' : `请求失败（${res.status}）`));
+      if (!body || typeof body !== 'object') throw new Error('返回的不是管理接口数据');
+      // 桥的回包外层是 { ok, data }（bridge/core/management.go mgmtJSON）
+      return body.data && typeof body.data === 'object' ? body.data : body;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('读取失败');
+}
+async function panelGet(path) {
+  try { return await panelRead(path); } catch { return null; }
+}
+function fmtTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
+}
+function setHwState(kind, title, hint) {
+  const box = $('hwState');
+  if (!kind) { box.hidden = true; return; }
+  box.hidden = false;
+  box.className = kind === 'error' ? 'hw-state warn' : 'hw-state';
+  box.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  $('hwStateTitle').textContent = title;
+  $('hwStateHint').textContent = hint || '';
+  $('hwRetry').hidden = kind !== 'error';
+}
+function renderHwList(list, showName) {
+  const ul = $('hwList');
+  ul.replaceChildren();
+  for (const d of list) {
+    const caps = Array.isArray(d.capabilities) ? [...d.capabilities].sort() : [];
+    const top = el('div', { class: 'hw-item-top' },
+      el('span', { class: 'hw-item-name', title: d.platform || '' }, d.platform || '未命名外接端'),
+      el('span', { class: 'pill-tag pill-ok' }, '已连接'));
+    const meta = el('div', { class: 'hw-item-meta' },
+      d.project ? `绑定角色：${showName(d.project)}` : '全局适配器',
+      d.connected_at ? ` · 连接时间 ${fmtTime(d.connected_at)}` : null);
+    const capRow = el('div', { class: 'hw-caps' }, el('span', { class: 'hw-item-meta' }, '支持能力：'));
+    if (caps.length) for (const c of caps) capRow.append(el('span', { class: 'hw-cap' }, c));
+    else capRow.append(el('span', { class: 'hw-item-meta' }, '标准通信'));
+    ul.append(el('li', { class: 'hw-item' }, top, meta, capRow));
+  }
 }
 async function loadPeripherals() {
   if (typeof window === 'undefined') return;
   try {
-    const [devRes, cliRes] = await Promise.all([
-      panelGet('/api/v1/devices').catch(() => null),
+    const [devRes, statusRes, projRes, cliRes] = await Promise.allSettled([
+      panelRead('/devices'),
+      panelRead('/status'),
+      panelRead('/projects'),
       fetch('api/clis', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).catch(() => null),
     ]);
-    if (devRes && Array.isArray(devRes.devices)) {
-      const list = devRes.devices;
+    const projects = projRes.status === 'fulfilled' && Array.isArray(projRes.value?.projects) ? projRes.value.projects : [];
+    const showName = name => { const p = projects.find(x => x.name === name); return (p && (p.display_name || p.name)) || name; };
+    $('hwProjErr').hidden = projRes.status !== 'rejected';
+    $('hwProjErr').textContent = projRes.status === 'rejected' ? `角色名读取失败，下面显示原始代号：${projRes.reason?.message || ''}` : '';
+    // 桥没开 bridge 服务时没有外接端能接进来；读不到 status 时不下这个结论
+    const bridgeOff = statusRes.status === 'fulfilled' && statusRes.value && !(statusRes.value.bridge && statusRes.value.bridge.enabled === true);
+    if (devRes.status === 'rejected') {
+      // 读失败不是「没有」：说清楚并给重试（#1026）
+      $('hwBadge').textContent = '读取失败';
+      $('hwBadge').className = 'pill-tag pill-amber';
+      $('hwCardSub').textContent = '外接端列表没读到';
+      $('hwList').replaceChildren();
+      setHwState('error', '外接端读取失败', `${devRes.reason?.message || ''} 请求没成功，不代表这里没有外接端。先确认 BotHouse 在跑、登录没过期，再重试。`);
+    } else {
+      const list = Array.isArray(devRes.value?.devices) ? devRes.value.devices : [];
       const pet = list.find(d => /pet|桌宠/i.test(d.platform || ''));
       if (pet) {
         $('petBadge').textContent = '已运行';
         $('petBadge').className = 'pill-tag pill-ok';
-        $('petCardSub').textContent = pet.project ? `已绑定角色 · ${pet.project}` : '桌面宠物悬浮窗已连接';
+        $('petCardSub').textContent = pet.project ? `已绑定角色 · ${showName(pet.project)}` : '桌面宠物悬浮窗已连接';
       }
+      renderHwList(list, showName);
       if (list.length > 0) {
         $('hwBadge').textContent = `已连 ${list.length}`;
         $('hwBadge').className = 'pill-tag pill-ok';
         $('hwCardSub').textContent = list.map(d => d.platform).join(' · ');
+        setHwState(null);
+      } else if (bridgeOff) {
+        $('hwBadge').textContent = '未启用';
+        $('hwBadge').className = 'pill-tag pill-muted';
+        $('hwCardSub').textContent = '桥接服务未启用，外接端接不进来';
+        setHwState('info', '桥接服务未启用', '角色连的聊天平台不受影响；桌宠、托盘、圆屏小板等外接客户端要接入，需要在配置里打开桥接服务（[bridge] enabled = true）。');
       } else {
         $('hwBadge').textContent = '待接入';
         $('hwBadge').className = 'pill-tag pill-muted';
         $('hwCardSub').textContent = '暂无已连外接端，支持桌宠与圆屏小板自动接入';
+        setHwState('info', '暂无已连接的外接适配器', '桌宠、托盘客户端、圆屏小板等通过本机接口自动接入，连上后出现在这里。');
       }
     }
-    if (cliRes && Array.isArray(cliRes.clis)) {
-      const installed = cliRes.clis.filter(c => c.installed);
+    const clis = cliRes.status === 'fulfilled' ? cliRes.value : null;
+    if (clis && Array.isArray(clis.clis)) {
+      const installed = clis.clis.filter(c => c.installed);
       if (installed.length > 0) {
         $('cliCardSub').textContent = installed.map(c => c.label || c.cli).join(' · ');
         $('cliBadge').textContent = `已就绪 ${installed.length}`;
@@ -1597,6 +1715,13 @@ async function loadPeripherals() {
     }
   } catch { /* best effort */ }
 }
+$('hwToggle').onclick = () => {
+  const open = $('hwDetail').hidden;
+  $('hwDetail').hidden = !open;
+  $('hwToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+  $('hwToggle').textContent = open ? '收起详情 ▴' : '查看详情 ▾';
+};
+$('hwRetry').onclick = () => { loadPeripherals(); };
 $('openPetLink').onclick = () => {
   try {
     if (typeof window !== 'undefined') {

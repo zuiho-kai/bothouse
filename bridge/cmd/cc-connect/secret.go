@@ -8,6 +8,10 @@ package main
 // User 2026-11-21 「你都搞一下」 on 橘's point that we had no credential isolation compared with
 // Anthropic's always-on agents. Board #1858. First two kinds only: ssh passwords and the
 // management token; `secret list` prints names, never values.
+//
+// `bothouse secret ask` (#secure-input) adds the third kind: any value the user types into a popup
+// the AI asked for (secret_ask.go). It is kept in the bridge's secret store, <data dir>/secrets.json,
+// and `secret run` / `secret list` / ${secret:NAME} in config.toml use it by name.
 
 import (
 	"bufio"
@@ -24,6 +28,7 @@ import (
 	"sync"
 
 	"github.com/BurntSushi/toml"
+	"github.com/chenhg5/cc-connect/core"
 )
 
 const (
@@ -35,7 +40,7 @@ const (
 
 type secretItem struct {
 	Name  string
-	Kind  string // "ssh" or "token"
+	Kind  string // "ssh", "token" or "value" (typed into secret ask)
 	User  string
 	Host  string
 	Value string
@@ -45,10 +50,12 @@ type secretItem struct {
 type secretSources struct {
 	ConfigPath string // bridge config.toml ([management].token)
 	NotesPath  string // server notes markdown table (地址 | … | 用户 | 密码)
+	StorePath  string // values typed into "bothouse secret ask" (core/secret_store.go)
 }
 
 func defaultSecretSources(dataDir string) secretSources {
-	src := secretSources{ConfigPath: filepath.Join(resolveSecretDataDir(dataDir), "config.toml")}
+	dir := resolveSecretDataDir(dataDir)
+	src := secretSources{ConfigPath: filepath.Join(dir, "config.toml"), StorePath: core.SecretStorePath(dir)}
 	if home, err := os.UserHomeDir(); err == nil {
 		src.NotesPath = filepath.Join(home, "notes", "服务器记录.md")
 	}
@@ -68,9 +75,23 @@ func resolveSecretDataDir(flagValue string) string {
 	return resolveDataDir("")
 }
 
-// loadSecrets reads every secret the two sources hold. Missing sources are skipped.
+// loadSecrets reads every secret the sources hold. Missing sources are skipped.
 func loadSecrets(src secretSources) []secretItem {
 	var out []secretItem
+	if src.StorePath != "" {
+		if store, err := core.LoadSecretStore(src.StorePath); err == nil {
+			for _, name := range core.SecretNames(store) {
+				e := store[name]
+				from := src.StorePath
+				if e.Desc != "" {
+					from += "（" + e.Desc + "）"
+				}
+				out = append(out, secretItem{Name: name, Kind: "value", Value: e.Value, From: from})
+			}
+		} else {
+			fmt.Fprintln(os.Stderr, "secret: 读不了", src.StorePath+"：", err)
+		}
+	}
 	if tok := readManagementToken(src.ConfigPath); tok != "" {
 		out = append(out, secretItem{Name: "admin-token", Kind: "token", Value: tok, From: src.ConfigPath + " [management].token"})
 	}
@@ -274,6 +295,8 @@ func runWithSecret(it secretItem, argv []string, stdin io.Reader, stdout, stderr
 
 func printSecretUsage() {
 	fmt.Fprint(os.Stderr, `用法：
+  bothouse secret ask --name <名字> --desc "<是什么、给谁用>" [--env <变量名>]
+                                             请用户在弹出的小窗里填一个敏感值，存进密钥库；只回「已保存」和名字
   bothouse secret list                       列出能代用的密钥名（只列名字和出处，不显示值）
   bothouse secret run <名字> -- <命令…>       带着密钥跑命令；输出里的密钥原文换成 ***
 
@@ -282,6 +305,19 @@ func printSecretUsage() {
     bothouse secret run ssh-vps-arm -- ssh vps-arm uptime
   管理页令牌：名字 admin-token
     bothouse secret run admin-token -- sh -c 'curl -s -H "Authorization: Bearer $BH_SECRET" http://127.0.0.1:9820/api/...'
+
+要用户给密码、token、app secret、cookie 这类敏感值时，用 secret ask，别让用户贴进聊天：
+  桌面窗口弹出只有说明和密码框的小窗（网页面板、配对的手机也会弹）；用户填完，值存进桥的密钥库
+  <数据目录>/secrets.json（0600），命令只打印「已保存」和名字，看不到值。取消或超时则什么都不改，退出码 1。
+  之后按名字用：
+    config.toml 里任何字符串写 ${secret:<名字>}，桥读配置时换成真值（例：飞书 app_secret = "${secret:feishu_app_secret}"）
+    --env <变量名>：顺手把本角色的环境变量指向它（配置里写 变量名 = "${secret:<名字>}"，新会话就有这个变量）
+    bothouse secret run <名字> -- <命令>：值在子进程的 $BH_SECRET 里
+  bothouse secret ask --name feishu_app_secret --desc "飞书机器人的 App Secret（开放平台→凭证与基础信息）"
+  bothouse secret ask --name notion_token --desc "Notion 集成 token，给整理笔记的脚本用" --env NOTION_TOKEN
+  ask 的选项：--name 名字（字母数字 _ . -）；--desc 给用户看的说明（必填）；--env 本角色的环境变量名；
+    --project 角色（默认当前角色 $CC_PROJECT）；--timeout 等多久（默认 10m）；--config 桥的 config.toml
+  名字已存在时，用户填的新值替换旧值。
 
 选项：
   --data-dir <目录>   桥数据目录（默认 $CC_DATA_DIR 或 ~/.bothouse），令牌从这里的 config.toml 读
@@ -298,6 +334,8 @@ func runSecret(args []string) {
 		return
 	}
 	switch args[0] {
+	case "ask":
+		runSecretAsk(args[1:])
 	case "list":
 		fs := flag.NewFlagSet("secret list", flag.ExitOnError)
 		dataDir := fs.String("data-dir", "", "")

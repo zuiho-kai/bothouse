@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// Per-turn spend cap (#1701). A cron turn, a timer turn and any turn in a workspace channel
+// Per-turn spend cap (#1701), off unless [turn_spend_cap] sets it (#2786, user 12-11
+// 「不要搞费用上限」). When set, a cron turn, a timer turn and any turn in a workspace channel
 // may cost at most a fixed amount; a turn that goes over is stopped mid-way, the way /stop
 // stops it, and its chat is told which task, how much it spent and what the cap is.
 //
@@ -19,23 +20,17 @@ import (
 // usage price table. A backend without such a log cannot be measured mid-turn and keeps
 // only its time limit.
 
-// TurnSpendCaps is the most one turn may cost, in USD, by kind of turn. Zero means the
-// built-in value.
+// TurnSpendCaps is the most one turn may cost, in USD, by kind of turn. Zero means no cap.
 type TurnSpendCaps struct {
 	Cron      float64 `toml:"cron"`
 	Timer     float64 `toml:"timer"`
 	Workspace float64 `toml:"workspace"` // any turn in a workspace channel, whoever started it
 }
 
-// defaultTurnSpendCaps is 5x what a normal (p75) turn of each kind costs, rounded. At these
-// values about 1% of cron turns, 4% of timer turns and 2-3% of workspace turns are stopped.
-// 数据：11-16 线上日志统计，一轮花费 p75 为 cron 0.23、timer 1.04、工作区 4.16 美元，取 5 倍取整。
-var defaultTurnSpendCaps = TurnSpendCaps{Cron: 1, Timer: 5, Workspace: 20} // 数据：同上一行，5 倍 p75 取整
-
 // turnWarnAt is the share of a turn's spend cap, and of a scheduled turn's time limit, at which
 // the turn is told to hand in what it has (#1744). Before, a turn over its limit was only
 // stopped: 11-16 23:02 a cron turn at 1.016 USD of 1 was cut and left nothing.
-// 数据：上限是一轮正常花费（p75）的 5 倍（见 defaultTurnSpendCaps），八成处提醒，留下的两成正好是一轮正常花费，够写完答复。
+// 数据：上限原是一轮正常花费（p75）的 5 倍，八成处提醒，留下的两成正好是一轮正常花费，够写完答复。
 const turnWarnAt = 0.8
 
 // turnSpendCheckEvery is how often a capped turn's spend is read from the logs.
@@ -68,18 +63,9 @@ type turnSpendSetup struct {
 
 var turnSpendCfg atomic.Pointer[turnSpendSetup]
 
-// SetTurnSpendCap turns the per-turn spend cap on: sources are the CLI logs spend is read
+// SetTurnSpendCap sets the per-turn spend cap: sources are the CLI logs spend is read
 // from, prices the usage price table (UsagePricesWithDefaults), caps the configured limits.
 func SetTurnSpendCap(sources []UsageLogSource, prices map[string]TokenPrice, caps TurnSpendCaps) {
-	if caps.Cron <= 0 {
-		caps.Cron = defaultTurnSpendCaps.Cron
-	}
-	if caps.Timer <= 0 {
-		caps.Timer = defaultTurnSpendCaps.Timer
-	}
-	if caps.Workspace <= 0 {
-		caps.Workspace = defaultTurnSpendCaps.Workspace
-	}
 	turnSpendCfg.Store(&turnSpendSetup{sources: sources, prices: prices, caps: caps})
 }
 
@@ -272,6 +258,9 @@ func (e *Engine) newTurnSpendWatch(state *interactiveState, session *Session, iK
 		w.limit, w.id = cfg.caps.Workspace, chatKey
 	default:
 		return nil
+	}
+	if w.limit <= 0 {
+		return nil // no cap for this kind of turn
 	}
 	w.stopAt = w.limit
 	w.tok = scheduledWatchSeq.Add(1)

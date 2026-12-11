@@ -1,5 +1,6 @@
 """#2326: the night's wiki writes survive a bad model answer, someone's staged edit, old lint errors and a missed
 night; failures say their real reason, and the same failure is reported once."""
+import json
 import sqlite3
 import sys
 import time
@@ -59,6 +60,100 @@ class NightRobust(T.BlockContract):
         def send(text):
             raise I.RouteFailed(("HTTP 503", True))
         self.assertEqual(I.schema_ask("x facts", "PROMPT", FACTS, send), (None, ("HTTP 503", True)))
+
+    def test_rejected_filename_is_capped_for_large_batches(self):
+        sids = ", ".join(f"{i:08x}" for i in range(30))
+        sub = f"ingest {sids} ops"
+        bad = '{"ops": [{"facts": [0], "action": "append", "page": "a/b.md", "lines": ["- x"]}]}'
+        got, err = I.schema_ask(sub, "PROMPT", I.propose.OPS_SCHEMA, lambda text: bad)
+        self.assertIsNone(err)
+        self.assertEqual(got["ops"][0]["at"], "")
+        self.assertEqual(got["unplaced"], [])
+        saved = list((I.PROPOSE_DIR / "rejected").glob("*_ops.txt"))
+        self.assertEqual(len(saved), 1)
+        self.assertLessEqual(len(saved[0].name.encode("utf-8")), 180)
+
+    def test_prune_recovers_missing_nothing_reason_and_wrapped_sessions(self):
+        fact = {"session": "f6fa02fb", "fact": "f", "quote": "q", "section": "现状", "domain": "infra", "terms": ["t"]}
+        missing_nr = json.dumps({"title": "摘要", "facts": [fact]}, ensure_ascii=False)
+        got, err = I.schema_ask("s1 facts", "PROMPT", I.propose.FACTS_SCHEMA, lambda text: missing_nr)
+        self.assertIsNone(err)
+        self.assertEqual(got["nothing_reason"], "")
+        self.assertEqual(got["facts"][0]["relay"], "")
+
+        wrapped = json.dumps({"proposals": [
+            {"session": "2098ff00", "title": "空", "facts": [], "nothing_reason": "无可记"},
+            {"session": "58656c95", "title": "有事实", "facts": [{k: v for k, v in fact.items() if k != "session"}]},
+        ]}, ensure_ascii=False)
+        got2, err2 = I.schema_ask("s2 facts", "PROMPT", I.propose.FACTS_SCHEMA, lambda text: wrapped)
+        self.assertIsNone(err2)
+        self.assertEqual(got2["nothing_reason"], "")
+        self.assertEqual(len(got2["facts"]), 1)
+        self.assertEqual(got2["facts"][0]["session"], "58656c95")
+
+    def test_openai_api_includes_schema_in_system_message(self):
+        key = self.root / "api.key"
+        key.write_text("secret", encoding="utf-8")
+        api = I.propose.Api("http://127.0.0.1:9/v1", "deepseek-v4.1-flash", key, 1, log=lambda m: None)
+        bodies = []
+
+        class FakeResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def __iter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"{\\"title\\":\\"t\\",\\"nothing_reason\\":\\"\\",\\"facts\\":[]}"}}]}\n'
+                yield b'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n'
+                yield b"data: [DONE]\n"
+
+        def urlopen(req, timeout=None):
+            bodies.append(json.loads(req.data.decode("utf-8")))
+            return FakeResp()
+
+        with patch.object(I.propose.urllib.request, "urlopen", urlopen):
+            ok, out, usage, status = api.json("PROMPT", I.propose.FACTS_SCHEMA, "facts", lambda: 300)
+        self.assertTrue(ok)
+        self.assertEqual(status, 200)
+        self.assertEqual(bodies[0]["messages"][0]["role"], "system")
+        self.assertIn('"nothing_reason"', bodies[0]["messages"][0]["content"])
+        self.assertEqual(bodies[0]["messages"][1], {"role": "user", "content": "PROMPT"})
+
+    def test_ingest_batches_excludes_paused_sessions_before_prefetch(self):
+        db = sqlite3.connect(":memory:")
+        db.executescript("CREATE TABLE selffix(kind TEXT PRIMARY KEY, ids TEXT, at REAL);"
+                         "INSERT INTO selffix VALUES ('k', '[\"paused01-full\"]', 1.0);")
+        items = [
+            dict(id="paused01-full", end=10, path=self.root / "p.jsonl", title="p", cwd="/t", date="2026-12-10", text="USER: p"),
+            dict(id="active02-full", end=10, path=self.root / "a.jsonl", title="a", cwd="/t", date="2026-12-10", text="USER: a"),
+        ]
+        prefetched = []
+
+        class FakePrefetch:
+            def __init__(self, jobs):
+                prefetched.extend(list(jobs))
+
+            def close(self):
+                pass
+
+        with patch.object(I, "Prefetch", FakePrefetch), patch.object(I, "_ingest_batches"), patch.object(I, "log"):
+            I.ingest_batches(db, items, ["openai"], pending=True)
+        self.assertEqual([lbl for lbl, _, _ in prefetched], ["ingest active02"])
+
+    def test_free_ask_bounds_timeout_and_trips_per_run_breaker(self):
+        with patch.object(I, "FREE_ASK_DOWN", False), \
+                patch.object(I.forum_rules, "free_ask", side_effect=TimeoutError("hung")) as ask:
+            with self.assertRaises(TimeoutError):
+                I.free_ask("p1")
+            with self.assertRaises(TimeoutError):
+                I.free_ask("p2")
+            self.assertEqual(ask.call_count, 1)
+            self.assertEqual(ask.call_args.kwargs["timeout"], I.FREE_ASK_TIMEOUT)
+            self.assertEqual(ask.call_args.kwargs["tries"], I.FREE_ASK_TRIES)
 
     def test_consolidate_judges_only_this_runs_lint_errors(self):
         (self.repo / "misc/source.md").write_text(T.PAGE + T.FACT + "- " + "x" * 400 + "\n", encoding="utf-8")

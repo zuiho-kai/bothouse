@@ -257,7 +257,7 @@ class Timers(unittest.TestCase):
             board.add("修登录", "-", "在做", "龙娘")
         finally:
             os.environ.pop("CC_SESSION_KEY")
-        board.main(["pause", "1", "等显卡"])
+        board.main(["pause", "1", "等显卡。能定：先停；还缺：显卡；下一棒：龙娘"])
         timers = [c for c in self.calls() if c[:2] == ["timer", "add"]]
         self.assertEqual([c[c.index("--delay") + 1] for c in timers], ["121m", "1441m"])
         for c in timers:
@@ -269,7 +269,7 @@ class Timers(unittest.TestCase):
             self.assertIn("BOARD_PR_REPO=zuiho-kai/bothouse", cmd)
         board.set_prune_conf(idle_hours=2)
         self.log.write_text("")
-        board.main(["resume", "1"]); board.main(["pause", "1"])
+        board.main(["resume", "1"]); board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
         self.assertEqual([c[c.index("--delay") + 1] for c in self.calls() if c[:2] == ["timer", "add"]], ["121m"])
 
     def test_refresh_runs_prune(self):
@@ -318,7 +318,7 @@ class Timers(unittest.TestCase):
     def test_no_sk_no_timer(self):
         # 建活现在必带归属（#2010）；这里造一条没记频道的旧条目
         board._write([{"id": 1, "what": "顺手", "where": "-", "status": "s", "who": "橘", "at": "11-25 10:00"}])
-        board.main(["pause", "1"])
+        board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
         self.assertEqual(self.calls(), [])
 
 if __name__ == "__main__":

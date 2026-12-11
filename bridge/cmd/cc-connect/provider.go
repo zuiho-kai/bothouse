@@ -79,7 +79,9 @@ ask-key options:
   in the desktop window, the web panel and a paired phone; whoever fills it in first
   saves it. Prints "已保存" and the role on success; on cancel or timeout it exits 1
   with the reason and the config is not changed. Add the provider first, without a
-  key, if the role has none: bothouse provider add --project X --name N --base-url URL --model M`)
+  key, if the role has none: bothouse provider add --project X --name N --base-url URL --model M
+  ask-key is the provider case of "bothouse secret ask" (same popup); for any other
+  password, token or app secret use: bothouse secret ask --help`)
 }
 
 // initConfigPath resolves the config path and sets config.ConfigPath.

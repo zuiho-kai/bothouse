@@ -1131,6 +1131,10 @@ max_tokens = 8192           # token 计数不是密钥
 
 ---
 
+#### PUT /api/v1/projects/{name}/heartbeat
+
+开启或关闭心跳，不用改 `config.toml`；立即生效，重启后保留。返回内容同 GET。请求体：`{"enabled": true, "interval_mins": 60, "session_key": "cloud_web:room-1"}`。不带 `session_key` 时保持原频道，没有则用最近有人说过话的会话。`409` 表示没有开成，原因在 `error`。
+
 #### POST /api/v1/projects/{name}/heartbeat/pause
 
 暂停心跳。

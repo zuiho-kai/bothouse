@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { Store, CollabError, MAX_TEXT, publicMessage } from './store.mjs';
+import { accessOf, checkFolder, listFolder, pickFolder, recentFolders } from './folders.mjs';
 import { LOCK_FILE, acquireLockWithOwner, clearLockOwner } from './instance-lock.mjs';
 import { localConnection, isLocalOwner, mountSharedHost, refuse } from './local-host.mjs';
 import { startBotPort } from './bot-port.mjs';
@@ -615,6 +616,8 @@ export async function apply(ctx, rawConfig) {
       const remote = remoteProxyRoute(req, res, url, { client: pairClient });
       if (remote !== undefined) return remote;
     }
+    const folderHandled = folderRoute(req, res, url, { store });
+    if (folderHandled !== undefined) return folderHandled;
     if (path === '/collab' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', PAGE);
     if (Object.hasOwn(NEXT_FILES, path) && req.method === 'GET') return nextFile(res, path);
     // #2404: the channel's task board, the bridge's own board (GET /team/board) placed and stated by the bridge.
@@ -639,7 +642,7 @@ export async function apply(ctx, rawConfig) {
       return json(res, 200, { me: speaker(req).author, lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null,
         rooms: store.roomsView().map(r => ({ ...r, lead_id: store.leadId(r.id), effective_lead_id: hub.defaultReplyIn(r.id)?.id ?? null,
-          workspace_path: store.workspacePath(r.id, config.workspacePath) })), members: hub.memberView(),
+          ...store.folderView(r.id, config.workspacePath) })), members: hub.memberView(),
         thinking: Object.fromEntries([...hub.thinking].map(([k, v]) => [k, [...v]])),
         queued: Object.fromEntries([...hub.queued.keys()].map(r => [r, hub.queueView(r)])),
         max_upload_bytes: config.maxUploadBytes,
@@ -708,7 +711,7 @@ export async function apply(ctx, rawConfig) {
         : store.page(roomId, before === null ? undefined : Number(before), url.searchParams.get('limit'));
       return json(res, 200, { messages: rows.map(r => publicMessage(r, store)) });
     }
-    const settings = roomSettingsRoute(req, res, path, { store, hub, gateway, workspacePath: config.workspacePath });
+    const settings = roomSettingsRoute(req, res, path, { store, hub, gateway, workspacePath: config.workspacePath, bridgeConfig: config.bridgeConfig });
     if (settings !== undefined) return settings;
     const renamed = renameRoomRoute(req, res, path, { store, hub });
     if (renamed !== undefined) return renamed;
@@ -951,6 +954,12 @@ export async function apply(ctx, rawConfig) {
       // #321: { type: 'external', name, rooms: [channel id], mentionId? } adds an external chat bot and answers { member, credential }.
       return withBody(req, res, async body => (body?.type === 'external' ? roster.createExternal(body) : { member: await roster.create(body) }));
     }
+    const heartbeatOf = /^\/collab\/api\/members\/([^/]+)\/heartbeat$/.exec(path);
+    if (heartbeatOf !== null && (req.method === 'GET' || req.method === 'PATCH')) {
+      const id = decodeURIComponent(heartbeatOf[1]);
+      const answer = async body => ({ heartbeat: await memberHeartbeat({ bridge: r.bridge, store, voter: hub.members.get(id)?.voter }, id, body) });
+      return req.method === 'GET' ? answer().then(a => json(res, 200, a)) : withBody(req, res, answer);
+    }
     const credentialOf = /^\/collab\/api\/members\/([^/]+)\/credential$/.exec(path);
     if (credentialOf !== null && req.method === 'POST') {
       return withBody(req, res, () => roster.rotateExternal(decodeURIComponent(credentialOf[1])), false);
@@ -992,6 +1001,32 @@ export async function apply(ctx, rawConfig) {
 }
 
 /**
+ * #2800: a member's heartbeat for its card, or (body: { interval_mins, room }, 0 = off) the changed one:
+ * { enabled, interval_mins, problem? }; null = it has none (an external bot). A heartbeat that is on stays in
+ * its channel; switched on, or with that channel gone, it goes to `room`.
+ */
+export async function memberHeartbeat({ bridge, store, voter }, id, body) {
+  const view = (hb) => {
+    if (hb === null) return null;
+    const room = /^cloud_web:room-(\d+)/.exec(hb.session_key ?? '');
+    const problem = hb.problem || (hb.enabled && room !== null && store.room(Number(room[1])) === undefined ? 'channel_gone' : '');
+    return { enabled: hb.enabled, interval_mins: hb.interval_mins ?? 0, ...(problem ? { problem } : {}) };
+  };
+  const now = view(await bridge.heartbeat(id, undefined, voter));
+  if (body === undefined || now === null) return now;
+  const mins = Number(body?.interval_mins);
+  if (!Number.isSafeInteger(mins) || mins < 0) throw new CollabError('invalid', 'interval_mins must be a whole number');
+  if (mins === 0) return view(await bridge.heartbeat(id, { enabled: false }, voter));
+  const change = { enabled: true, interval_mins: mins };
+  if (!now.enabled || now.problem === 'channel_gone') {
+    const room = Number(body?.room);
+    if (store.room(room) === undefined) throw new CollabError('invalid', 'room must be an existing channel');
+    change.session_key = `cloud_web:${roomKey(store.settingsRoom(room))}`;
+  }
+  return view(await bridge.heartbeat(id, change, voter));
+}
+
+/**
  * #2186 审稿 P0-1: what a friend's device may do — a whitelist, so a route added later stays the
  * owner's until it is listed here. Read the chat page, its state and events, a channel's messages
  * (not a private chat with a role), post there, edit or withdraw their own message (ownMessageRoute
@@ -1012,7 +1047,7 @@ export function guestMay(method, path, hidden) {
 
 /** #2186 二审 P1-3: a room as a friend sees it — no path on this machine, no lead settings. */
 export function guestRoom(room) {
-  const { workspace_path: _path, lead_id: _lead, effective_lead_id: _effective, ...rest } = room;
+  const { workspace_path: _path, extra_paths: _extra, folder_set: _set, shared_with: _shared, access: _access, lead_id: _lead, effective_lead_id: _effective, ...rest } = room;
   return { ...rest, lead_id: null, effective_lead_id: null };
 }
 
@@ -1040,14 +1075,53 @@ export function guestEvent(hidden) {
   };
 }
 
+/**
+ * #2751: picking a channel's folder. POST /collab/api/pick-folder opens this computer's own folder dialog,
+ * so only a browser on this computer may ask (not a phone, not a request relayed from one);
+ * GET /collab/api/folders?path= lists one level of folders for a phone; GET /collab/api/folders/recent
+ * lists folders channels already use. Owner-only like the rest of the panel.
+ */
+export function folderRoute(req, res, url, { store, pick = pickFolder }) {
+  const path = url.pathname.replace(/\/+$/, '');
+  if (path === '/collab/api/pick-folder' && req.method === 'POST') {
+    const local = !req[REMOTE_OWNER] && isLoopback(req.socket?.remoteAddress) && req.headers?.['x-forwarded-for'] === undefined;
+    if (!local) return Promise.resolve(json(res, 403, { error: '只能在这台电脑上弹出选文件夹的窗口，请用「浏览」一层层点进去', code: 'not-local' }));
+    return withBody(req, res, () => pick(), false);
+  }
+  if (path === '/collab/api/folders/recent' && req.method === 'GET') {
+    return Promise.resolve(json(res, 200, { folders: recentFolders(store.boundFolders()) }));
+  }
+  if (path === '/collab/api/folders' && req.method === 'GET') {
+    try { return Promise.resolve(json(res, 200, listFolder(url.searchParams.get('path') ?? ''))); }
+    catch (error) { return Promise.resolve(json(res, error instanceof CollabError ? 400 : 500, { error: error?.message ?? String(error) })); }
+  }
+  return undefined;
+}
+
+/** #2751: other chat channels that use `path` as their main or an extra folder (names). */
+export function sharedWith(store, roomId, path) {
+  if (!path) return [];
+  const self = store.settingsRoom(roomId);
+  const same = p => p === path;
+  return store.rooms().filter(r => r.kind !== 'workspace' && r.id !== self)
+    .filter(r => { const main = store.boundPath(r.id); return main !== undefined && (same(main) || store.extraPaths(r.id).some(same)); })
+    .map(r => r.name);
+}
+
 /** Owner-only channel settings; workspaces inherit their parent channel. */
-export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspacePath }) {
+export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspacePath, bridgeConfig }) {
   const match = /^\/collab\/api\/rooms\/(\d+)\/(settings|renew)$/.exec(path);
   if (match === null) return undefined;
   const roomId = Number(match[1]);
   if (store.room(roomId) === undefined) return Promise.resolve(json(res, 404, { error: '频道不存在' }));
-  const view = () => ({ lead_id: store.leadId(roomId), effective_lead_id: hub.defaultReplyIn(roomId)?.id ?? null,
-    workspace_path: store.workspacePath(roomId, workspacePath), max_relay: store.relaySetting(roomId).max_relay });
+  // #2751: main + extra folders, which other channels share the main one, and how freely the members change files.
+  const view = () => {
+    const folders = store.folderView(roomId, workspacePath);
+    return { lead_id: store.leadId(roomId), effective_lead_id: hub.defaultReplyIn(roomId)?.id ?? null,
+      ...folders, max_relay: store.relaySetting(roomId).max_relay,
+      shared_with: folders.folder_set ? sharedWith(store, roomId, folders.workspace_path) : [],
+      ...(bridgeConfig ? { access: accessOf(hub.routableIn(roomId).filter(m => !m.external), bridgeConfig) } : {}) };
+  };
   if (match[2] === 'renew' && req.method === 'POST') {
     // Each role starts a fresh conversation: the bridge's own /new, sent to every bot in the room.
     return withBody(req, res, () => ({ members: gateway.renew(roomId) }), false);
@@ -1062,16 +1136,27 @@ export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspa
     if (leadId !== undefined && leadId !== null && !hub.routableIn(roomId).some(m => m.id === leadId && !m.external)) {
       throw new CollabError('invalid', '请选择本频道的主角色');
     }
-    if (body?.workspace_path !== undefined) {
-      const path = body.workspace_path;
-      if (typeof path !== 'string' || !isAbsolute(path)) throw new CollabError('invalid', '工作目录必须是绝对路径');
-      let stat;
-      try { stat = statSync(path); } catch { throw new CollabError('invalid', '工作目录不存在或无法访问'); }
-      if (!stat.isDirectory()) throw new CollabError('invalid', '工作目录必须是目录，不能是文件');
+    // #2751: every folder is checked before anything is written; a member's own folder is refused.
+    const agents = hub.routable().filter(m => !m.external);
+    const check = p => bridgeConfig ? checkFolder(p, { members: agents, bridgeConfig }) : checkFolder(p, { members: [], bridgeConfig: '' });
+    let main;
+    if (body?.workspace_path === null || body?.workspace_path === '') main = null;
+    else if (body?.workspace_path !== undefined) main = check(body.workspace_path);
+    let extras;
+    if (body?.extra_paths !== undefined) {
+      if (body.extra_paths !== null && !Array.isArray(body.extra_paths)) throw new CollabError('invalid', '附加文件夹要是一个列表');
+      extras = (body.extra_paths ?? []).map(check);
+    }
+    const finalMain = main === undefined ? store.boundPath(roomId) ?? null : main;
+    if (extras === undefined && main !== undefined) extras = main === null ? [] : store.extraPaths(roomId);
+    if (extras !== undefined) {
+      extras = [...new Set(extras)].filter(p => p !== finalMain);
+      if (extras.length && finalMain === null) throw new CollabError('invalid', '先选主文件夹，再加附加文件夹');
     }
     store.transaction(() => {
       if (leadId !== undefined) store.setLead(roomId, leadId);
-      if (body?.workspace_path !== undefined) store.setWorkspacePath(roomId, body.workspace_path, workspacePath);
+      if (main !== undefined) store.setWorkspacePath(roomId, main, workspacePath);
+      if (extras !== undefined) store.setExtraPaths(roomId, extras);
       // #445: 6–20 only; an invalid value rolls the whole PATCH back.
       if (body?.max_relay !== undefined) store.setMaxRelay(roomId, body.max_relay);
     });
@@ -1082,6 +1167,12 @@ export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspa
 
 /** Owner-only upload endpoint, also callable in isolated HTTP regressions. */
 export function memberAvatarRoute(req, res, path, { roster, owner }) {
+  // #3062: the portraits uploaded before, offered again in the member dialog's picker.
+  if (path === '/collab/api/avatars/uploads' && req.method === 'GET') {
+    if (!owner(req)) { json(res, 401, { error: 'unauthorized' }); return Promise.resolve(); }
+    json(res, 200, { avatars: roster.uploadedAvatars() });
+    return Promise.resolve();
+  }
   const match = /^\/collab\/api\/members\/([^/]+)\/avatar$/.exec(path);
   if (match === null || !['POST', 'DELETE'].includes(req.method)) return undefined;
   if (!owner(req)) { json(res, 401, { error: 'unauthorized' }); return Promise.resolve(); }
@@ -1185,7 +1276,7 @@ export function ownMessageRoute(req, res, path, { store, hub, gateway, author = 
   return undefined;
 }
 
-const ERROR_STATUS = { 'room-missing': 404, 'member-missing': 404, 'task-missing': 404, conflict: 409, 'read-only': 403, forbidden: 403, offline: 503, 'member-busy': 409,
+const ERROR_STATUS = { unsupported: 501, 'room-missing': 404, 'member-missing': 404, 'task-missing': 404, conflict: 409, 'read-only': 403, forbidden: 403, offline: 503, 'member-busy': 409,
   'workspace-busy': 409, 'workspace-paused': 409, 'bridge-unreachable': 503 };
 
 /** Parse a JSON body (unless `parse` is false), run fn, and map CollabError codes to HTTP statuses. */

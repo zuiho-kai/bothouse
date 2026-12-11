@@ -8,7 +8,7 @@ import type { ChannelMessage, ChannelSnapshot, ChannelTask } from '../src/client
 import { zh } from '../src/client/locales.ts'
 import css from '../src/client/ChannelsPage.module.css'
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); localStorage.clear() }) // #3085: the side-panel choice persists in localStorage
 
 const msg = (id: number, over: Partial<ChannelMessage> = {}): ChannelMessage => ({
   id, room_id: 1, author_kind: 'role', author: 'ju', name: '橘', text: `m${id}`, created_at: id * 10, card: null, from_turn: null, ...over,
@@ -122,7 +122,8 @@ it('leaves a task parked by the hourly wrap-up out of the busy marks, like the b
   } as ChannelTask)
   const view = render(<ChannelsPage {...props({ ...base, tasks: [task(7, { paused_at: 100 })] })} />)
   expect(screen.queryByRole('region', { name: zh.activityNow })).toBeNull()
-  const row = (name: string) => [...view.container.querySelectorAll(`.${css.memberStatus}`)].find(el => el.closest('li,button,div')?.textContent?.includes(name))
+  // 12-11: a compact member row is avatar + name + a presence dot carrying the state.
+  const row = (name: string) => within(screen.getByRole('complementary', { name: zh.activityPanel })).getByRole('button', { name: zh.memberPanelOpen.replace('{name}', name) }).querySelector('[data-status]')
   expect(row('鲸')?.getAttribute('data-status')).toBe('online')
   // Resumed (paused_at cleared): single-source busy updates both topbar avatar and member drawer card.
   view.rerender(<ChannelsPage {...props({ ...base, tasks: [task(7)] })} />)
@@ -130,7 +131,7 @@ it('leaves a task parked by the hourly wrap-up out of the busy marks, like the b
   const dsAvatar = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button').find(b => b.getAttribute('aria-label')?.startsWith('鲸'))!
   expect(dsAvatar.getAttribute('data-state')).toBe('busy')
   fireEvent.click(dsAvatar)
-  expect(screen.getByText('任务7')).toBeTruthy()
+  expect(within(screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '鲸') })).getByText('#7 任务7')).toBeTruthy()
 })
 
 describe('live header integration (#113, #2461)', () => {
@@ -178,16 +179,16 @@ describe('live header integration (#113, #2461)', () => {
     expect(leadBtn.getAttribute('data-state')).toBe(state)
   })
 
-  it('keeps the shortened task pill available in the header while the right drawer starts collapsed without a redundant right-sidebar toggle button', () => {
+  // 12-11: the members now sit compactly in the right column by default (under the board when it is open).
+  it('keeps the shortened task pill available in the header while the right column shows the members, without a redundant right-sidebar toggle button', () => {
     const view = render(<ChannelsPage {...props(base)} />)
-    expect(view.container.firstElementChild?.classList.contains(css.membersHidden)).toBe(true)
+    expect(view.container.firstElementChild?.classList.contains(css.membersHidden)).toBe(false)
     expect(screen.queryByRole('button', { name: zh.expandMembers })).toBeNull()
     const board = screen.getByRole('button', { name: zh.taskBoardOpen })
     expect(view.container.querySelector('header')?.contains(board)).toBe(true)
     fireEvent.click(board)
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: zh.close }))
-    expect(view.container.firstElementChild?.classList.contains(css.membersHidden)).toBe(true)
+    fireEvent.click(board)
+    expect(view.container.firstElementChild?.classList.contains(css.membersHidden)).toBe(false)
   })
 })
 

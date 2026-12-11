@@ -1,7 +1,7 @@
 {
   "version": 1,
   "fixtureVersion": 1,
-  "generatedAt": "2026-12-09T10:43:44.827Z",
+  "generatedAt": "2026-12-10T16:44:39.376Z",
   "platform": "darwin",
   "arch": "arm64",
   "browser": "Chrome/158.0.8127.108",
@@ -22,5 +22,5 @@
   ],
   "pixelDelta": 16,
   "maxDiffRatio": 0.001,
-  "reason": "Align non-desktop DSH/collab view with DesktopShell 44px icon rail and remove topbar gear/devices/scheme clutter"
+  "reason": "#3129 聊天页修复批（页签换行/额度栏文案/长消息折叠/设置弹窗随内容）叠在 #3166 右栏改版之上重渲"
 }

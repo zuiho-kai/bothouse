@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, ExternalLink, AlertCircle, Clock, Undo2 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, versionTag } from '@/lib/utils';
 import { getUpdate, getUpdateLocal, applyUpdate, ackUpdate, type UpdateInfo, type UpdateFailReason } from '@/api/update';
 import { getStatus } from '@/api/status';
 
@@ -14,8 +14,6 @@ const RECONNECT_POLL_MS = 2000;
 const RESTART_WAIT_MS = 150_000;
 
 type Phase = 'idle' | 'updating' | 'restarting' | 'failed' | 'timeout' | 'rolledBack' | 'rollbackFailed';
-
-const v = (s: string) => (s && !s.startsWith('v') && s !== 'dev' ? `v${s}` : s);
 
 export default function VersionBadge({ collapsed }: { collapsed: boolean }) {
   const { t } = useTranslation();
@@ -30,7 +28,7 @@ export default function VersionBadge({ collapsed }: { collapsed: boolean }) {
   const showLastResult = (i: UpdateInfo) => {
     const lr = i.last_result;
     if (!lr) return false;
-    setRb({ from: v(lr.from), to: v(lr.to) });
+    setRb({ from: versionTag(lr.from), to: versionTag(lr.to) });
     setError(lr.detail || '');
     setDownloadUrl(i.download_url);
     setPhase(lr.status === 'rolled_back' ? 'rolledBack' : 'rollbackFailed');
@@ -106,15 +104,15 @@ export default function VersionBadge({ collapsed }: { collapsed: boolean }) {
     setPhase('idle');
   };
 
-  const current = v(info.current);
+  const current = versionTag(info.current);
   const busy = phase === 'updating' || phase === 'restarting';
   const notice = phase === 'failed' || phase === 'timeout' || phase === 'rolledBack' || phase === 'rollbackFailed';
   const showUpdate = info.has_update && !notice;
   const label = phase === 'updating'
-    ? t('update.updating', { version: v(info.latest) })
+    ? t('update.updating', { version: versionTag(info.latest) })
     : phase === 'restarting'
       ? t('update.restarting')
-      : t('update.button', { version: v(info.latest) });
+      : t('update.button', { version: versionTag(info.latest) });
   const title = info.dev ? t('update.dev') : info.self_built ? `${t('update.selfBuilt')}：${info.error}` : info.error ? `${t('update.checkFailed')}: ${info.error}` : undefined;
 
   const noticeText = phase === 'failed'

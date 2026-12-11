@@ -1127,8 +1127,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 	// provider supplied no usable reset deadline.
 	_, quotaExhausted := QuotaExhaustedReset(event)
 	if event.Error != nil {
-		raw := strings.ToLower(event.Error.Error())
-		quotaExhausted = quotaExhausted || strings.Contains(raw, "quota") || strings.Contains(raw, "resource_exhausted")
+		quotaExhausted = quotaExhausted || quotaErrorText(event.Error.Error())
 	}
 	if quotaExhausted {
 		turn.watchTurnFinished = true
@@ -1287,8 +1286,12 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 				userMsg = e.i18n.Tf(MsgAnswerWithFailure, detail)
 			}
 			// The answer does not replace the provider's typed quota notice.
+			// #3145: a quota refusal without the structured mark (a relay's json-rpc
+			// internal error) still gets the friendly notice, never the raw text.
 			if reset, ok := QuotaExhaustedReset(event); ok {
 				userMsg = e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent)
+			} else if quotaExhausted {
+				userMsg = e.quotaExhaustedMessage("", turn.agentSession, turn.replyAgent)
 			}
 			// Quota describes the account/model, not whether this turn succeeded.
 			// Keep failures on the error path while showing the same measured

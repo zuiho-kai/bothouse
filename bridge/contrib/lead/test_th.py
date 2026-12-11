@@ -42,6 +42,12 @@ class ThTest(unittest.TestCase):
         f = self.root / "board" / "board.jsonl"
         return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
 
+    def test_no_without_conclusion_refused(self):
+        r = self.th("no", "1", "第 2 条没过")
+        self.assertNotEqual(r.returncode, 0)
+        for part in ("现在能定什么", "还缺什么", "下一棒是谁"):
+            self.assertIn(part, r.stderr)
+
     def test_give_refuses_a_task_file_without_acceptance(self):
         p = self.root / "t.md"
         p.write_text("## 用户原话\n改分页\n", encoding="utf-8")
@@ -496,6 +502,23 @@ class ThTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("有原件没登记", r.stderr)
         self.assertEqual(self.bridge_calls()[before:], [])
+
+    def test_give_warns_numeric_threshold_with_forbidden_zone_and_back_blocks_unnumbered_self_hold(self):
+        p = self.root / "t2662.md"
+        p.write_text("## 用户原话\n压低延迟\n\n## 验收标准\n1. 白等 <= 0.3s\n\n禁区：不碰 9931 排序服务\n", encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "压低延迟")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("数字验收线", r.stderr)
+        nid = str(self.board()[-1]["id"])
+        bad = self.root / "bad_back.md"
+        bad.write_text("完成了，剩两件小的我自己收。\n", encoding="utf-8")
+        rb = self.th("back", "--id", nid, "--file", str(bad))
+        self.assertNotEqual(rb.returncode, 0)
+        self.assertIn("剩余项表", rb.stderr)
+        good = self.root / "good_back.md"
+        good.write_text("完成了。\n\n剩余项：项｜待开卡｜橘｜明天；剩下两件小的我自己收。\n", encoding="utf-8")
+        rg = self.th("back", "--id", nid, "--file", str(good))
+        self.assertEqual(rg.returncode, 0, rg.stderr)
 
 
 if __name__ == "__main__":

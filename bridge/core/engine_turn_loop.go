@@ -372,7 +372,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		if len(state.pendingMessages) == 0 {
 			alive := state.agentSession != nil && state.agentSession.Alive() && !state.stopped && !state.eventsNeedResync
 			closeAfterFailure := !state.stopped && agentSessionResumable(state.agent, state.agentSession)
-			workspaceDir := state.workspaceDir
+			agent, workspaceDir := state.agent, state.workspaceDir
 			state.mu.Unlock()
 			if alive {
 				e.startUnsolicitedReader(state, session, sessions, sessionKey, workspaceDir)
@@ -394,6 +394,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			if alive || closeAfterFailure {
 				e.scheduleAgentSessionIdleClose(sessionKey, state)
 			}
+			startRetiredQueue(e, session, sessions, sessionKey, agent, workspaceDir)
 			return true
 		}
 		if as := state.agentSession; as != nil && as != recycleChecked && as.Alive() && !state.stopped {

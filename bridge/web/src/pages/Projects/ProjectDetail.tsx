@@ -5,18 +5,20 @@ import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Plug, Heart, Settings, Layers, Zap, Pause, Play,
-  Trash2, Plus, Check, X, Clock, ExternalLink, Link2, UserRound, MessageSquare,
+  ArrowLeft, Plug, Heart, Settings, Layers, Zap,
+  Trash2, Plus, Check, X, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
 import { DSHLocalPlatformForm } from '@/components/dsh/DSHLocalPlatformForm';
-import { Card, Badge, Button, Input, Modal, EmptyState } from '@/components/ui';
+import { Card, Badge, Button, Input, Modal } from '@/components/ui';
 import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type ProjectDetail as ProjectDetailType } from '@/api/projects';
 import { listProviders, addProvider, removeProvider, activateProvider, type Provider, listGlobalProviders, type GlobalProvider, saveProviderRefs } from '@/api/providers';
-import { getHeartbeat, pauseHeartbeat, resumeHeartbeat, triggerHeartbeat, setHeartbeatInterval, type HeartbeatStatus } from '@/api/heartbeat';
+import { getHeartbeat, setHeartbeat, triggerHeartbeat, type HeartbeatStatus } from '@/api/heartbeat';
+import { HeartbeatControl } from '../../../../../dsh/packages/client-ui-discord/src/shared/HeartbeatControl.tsx';
+import { en as channelsEn, zh as channelsZh, type ChannelsKey } from '../../../../../dsh/packages/client-ui-discord/src/client/locales.ts';
 import { restartSystem } from '@/api/status';
 import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
@@ -100,10 +102,12 @@ const MODE_OPTIONS_BY_AGENT: Record<string, { value: string; label: string }[]> 
 
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
 
+const heartbeatView = (h: HeartbeatStatus) => ({ enabled: h.enabled && !h.paused, interval_mins: h.interval_mins ?? 0, problem: h.problem || undefined });
+
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
 export default function ProjectDetail() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { name } = useParams<{ name: string }>();
   const [tab, setTab] = useState<Tab>('overview');
   const [project, setProject] = useState<ProjectDetailType | null>(null);
@@ -144,8 +148,6 @@ export default function ProjectDetail() {
   const [newProvider, setNewProvider] = useState({ name: '', api_key: '', base_url: '', model: '' });
 
   // Interval modal
-  const [showInterval, setShowInterval] = useState(false);
-  const [newInterval, setNewInterval] = useState('30');
 
   // Add platform
   const [showAddPlatform, setShowAddPlatform] = useState(false);
@@ -179,7 +181,7 @@ export default function ProjectDetail() {
         // Wait for service to come back up before navigating
         await waitForService(8000);
       }
-      navigate('/projects');
+      navigate('/roles');
     } catch (e: any) {
       alert(e?.message || String(e));
     } finally {
@@ -300,11 +302,13 @@ export default function ProjectDetail() {
     fetchAll();
   };
 
-  const handleSetInterval = async () => {
-    if (!name) return;
-    await setHeartbeatInterval(name, parseInt(newInterval));
-    setShowInterval(false);
-    fetchAll();
+  const heartbeatText = (key: ChannelsKey, values?: Record<string, unknown>) =>
+    Object.entries(values ?? {}).reduce((text, [k, v]) => text.split(`{${k}}`).join(String(v)), String((i18n.language?.startsWith('zh') ? channelsZh : channelsEn)[key]));
+  const loadHeartbeat = useCallback(async (project: string) => heartbeatView(await getHeartbeat(project)), []);
+  const saveHeartbeat = async (project: string, mins: number) => {
+    const status = await setHeartbeat(project, { enabled: mins > 0, interval_mins: mins });
+    setHeartbeatState(status.enabled ? status : null);
+    return heartbeatView(status);
   };
 
   const tabs: { key: Tab; icon: React.ElementType }[] = [
@@ -330,7 +334,7 @@ export default function ProjectDetail() {
     <div className="space-y-6 animate-fade-in ">
       {/* Back + title */}
       <div className="flex items-center gap-3">
-        <Link to="/projects" className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
+        <Link to="/roles" className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
           <ArrowLeft size={18} className="text-gray-400" />
         </Link>
         <h2 className="text-xl font-bold text-gray-900 dark:text-white">{roleLabel(headerName, selectedAgentType || project?.agent_type || '')}</h2>
@@ -570,45 +574,25 @@ export default function ProjectDetail() {
       })()}
 
       {tab === 'heartbeat' && (
-        <div className="space-y-4">
-          {!heartbeat ? (
-            <EmptyState message={t('heartbeat.notEnabled', 'Heartbeat is not configured for this project. Add [heartbeat] section in config.toml to enable.')} />
-          ) : (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <Card><p className="text-xs text-gray-500">{t('heartbeat.status')}</p><p className="text-lg font-bold text-gray-900 dark:text-white mt-1">{heartbeat.paused ? t('heartbeat.paused') : t('heartbeat.running')}</p></Card>
-                <Card><p className="text-xs text-gray-500">{t('heartbeat.interval')}</p><p className="text-lg font-bold text-gray-900 dark:text-white mt-1">{heartbeat.interval_mins}m</p></Card>
-                <Card><p className="text-xs text-gray-500">{t('heartbeat.runCount')}</p><p className="text-lg font-bold text-gray-900 dark:text-white mt-1">{heartbeat.run_count}</p></Card>
-                <Card><p className="text-xs text-gray-500">{t('heartbeat.errorCount')}</p><p className="text-lg font-bold text-gray-900 dark:text-white mt-1">{heartbeat.error_count}</p></Card>
-              </div>
-              <Card>
-                <div className="space-y-2 text-sm">
-                  <p className="text-gray-500">{t('heartbeat.lastRun')}: <span className="text-gray-900 dark:text-white">{formatTime(heartbeat.last_run)}</span></p>
-                  <p className="text-gray-500">{t('heartbeat.skippedBusy')}: <span className="text-gray-900 dark:text-white">{heartbeat.skipped_busy}</span></p>
-                  {heartbeat.last_error && <p className="text-red-500">{heartbeat.last_error}</p>}
-                </div>
-              </Card>
-              <div className="flex gap-2">
-                {heartbeat.paused ? (
-                  <Button onClick={() => { resumeHeartbeat(name!).then(fetchAll); }}><Play size={14} /> {t('heartbeat.resume')}</Button>
-                ) : (
-                  <Button variant="secondary" onClick={() => { pauseHeartbeat(name!).then(fetchAll); }}><Pause size={14} /> {t('heartbeat.pause')}</Button>
-                )}
+        <Card>
+          <div className="max-w-md space-y-3">
+            <HeartbeatControl id={name!} load={loadHeartbeat} save={saveHeartbeat} t={heartbeatText} />
+            {heartbeat && (
+              <>
+                <p className="text-xs text-gray-500">
+                  {[
+                    ...(heartbeat.last_run ? [`${t('heartbeat.lastRun')} ${formatTime(heartbeat.last_run)}`] : []),
+                    `${t('heartbeat.runCount')} ${heartbeat.run_count}`,
+                    `${t('heartbeat.errorCount')} ${heartbeat.error_count}`,
+                    `${t('heartbeat.skippedBusy')} ${heartbeat.skipped_busy}`,
+                  ].join(' · ')}
+                </p>
+                {heartbeat.last_error && <p className="text-sm text-red-500">{heartbeat.last_error}</p>}
                 <Button variant="secondary" onClick={() => { triggerHeartbeat(name!).then(fetchAll); }}><Heart size={14} /> {t('heartbeat.trigger')}</Button>
-                <Button variant="secondary" onClick={() => setShowInterval(true)}><Clock size={14} /> {t('heartbeat.setInterval')}</Button>
-              </div>
-            </>
-          )}
-          <Modal open={showInterval} onClose={() => setShowInterval(false)} title={t('heartbeat.setInterval')}>
-            <div className="space-y-3">
-              <Input label={`${t('heartbeat.interval')} (min)`} type="number" value={newInterval} onChange={(e) => setNewInterval(e.target.value)} />
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="secondary" onClick={() => setShowInterval(false)}>{t('common.cancel')}</Button>
-                <Button onClick={handleSetInterval}>{t('common.save')}</Button>
-              </div>
-            </div>
-          </Modal>
-        </div>
+              </>
+            )}
+          </div>
+        </Card>
       )}
 
       {tab === 'settings' && project && (

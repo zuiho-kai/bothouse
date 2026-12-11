@@ -57,7 +57,10 @@ describe('功能开关页', () => {
     expect(stream.textContent).toContain('回复流式预览');
     expect(stream.textContent).toContain('默认开');
     expect(stream.textContent).toContain('改后要重启');
-    expect(stream.textContent).toContain('stream_preview.enabled');
+    const keyDetails = stream.querySelector('[data-testid="feature-key-details-stream_preview.enabled"]') as HTMLDetailsElement | null;
+    expect(keyDetails).toBeTruthy();
+    expect(keyDetails!.open).toBe(false);
+    expect(keyDetails!.querySelector('code')!.textContent).toContain('stream_preview.enabled');
     expect(stream.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('true');
     const instant = q(c, 'feature-instant_reply.enabled')!;
     expect(instant.textContent).toContain('默认关');

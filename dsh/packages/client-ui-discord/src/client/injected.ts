@@ -38,6 +38,12 @@ export function injectedFor(channels: ReturnType<typeof createChannelSource>, op
     setLead: channels.actions.setLead,
     setWorkspacePath: channels.actions.setWorkspacePath,
     renewRoom: channels.actions.renewRoom,
+    // #2751: the channel's folders and how to pick one.
+    roomFolders: channels.actions.roomFolders,
+    setRoomFolders: channels.actions.setRoomFolders,
+    pickFolder: channels.actions.pickFolder,
+    listFolders: channels.actions.listFolders,
+    recentFolders: channels.actions.recentFolders,
     decidePermission: channels.actions.decidePermission,
     retryMessage: channels.actions.retryMessage,
     editMessage: channels.actions.editMessage,
@@ -49,6 +55,8 @@ export function injectedFor(channels: ReturnType<typeof createChannelSource>, op
     selectAccount: channels.actions.selectAccount,
     addAccount: channels.actions.addAccount,
     memberQuota: channels.actions.memberQuota,
+    memberHeartbeat: channels.actions.memberHeartbeat,
+    setMemberHeartbeat: channels.actions.setMemberHeartbeat,
     decideJoin: channels.actions.decideJoin,
     inboxCount: channels.actions.inboxCount,
   }

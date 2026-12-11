@@ -20,4 +20,6 @@ bothouse pet stop     # 关掉
 
 每只桌宠可在右键菜单或设置页通过「显示回复详情」控制实时回复气泡中的模型、用量和额度详情。关闭后仍会显示完整回复。
 
+Live desktop replies show a short quote of the original message above the answer. The preview is limited to 80 characters, including the trailing `...` on longer messages. To hide it for a pet, open its settings, turn off **Show question preview**, and save.
+
 [Connect livestream chat to a desktop pet](../platforms/livestream.md).

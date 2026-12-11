@@ -44,6 +44,8 @@
   "petBalance": "余额功能",
   "replyDetails": "显示回复详情",
   "replyDetailsHint": "在 bothouse 实时回复下显示模型、令牌用量和额度详情。",
+  "questionPreview": "显示原消息预览",
+  "questionPreviewHint": "在桌宠回复上方显示一小段原消息。",
   "rateLimited": "保存过于频繁，请稍等一分钟再试。",
   "corner": "停靠角落",
   "globalFlags": "全局开关",

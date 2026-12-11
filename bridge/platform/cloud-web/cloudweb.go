@@ -494,6 +494,8 @@ func (p *Platform) handleMessage(raw []byte) {
 		MessageID:  msgID,
 		ChannelID:  m.ChatID,
 		ChatName:   m.ChatName, // maomao fork: team status shows the channel name (core/team.go)
+		WorkDir:    m.WorkDir,  // #2751 channel folder (core/channel_folder.go)
+		AddDirs:    m.AddDirs,
 		UserID:     m.UserID,
 		UserName:   firstNonEmpty(m.UserName, m.UserID),
 		Content:    m.Content,

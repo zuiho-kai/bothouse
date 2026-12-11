@@ -820,7 +820,12 @@ func SyncRoleWikiPrograms(dataDir string) (bool, error) {
 			return false, err
 		}
 		if have, _ := os.ReadFile(filepath.Join(dir, "llmwiki", path.Base(f))); !bytes.Equal(have, want) {
-			_, err := InstallRoleWikiPrograms(dataDir)
+			unlock, err := lockWikiSetup(dataDir)
+			if err != nil {
+				return false, err
+			}
+			defer unlock()
+			_, err = InstallRoleWikiPrograms(dataDir)
 			return true, err
 		}
 	}
@@ -856,6 +861,11 @@ func refreshWikiPrograms(dataDir, wiki, msg string) error {
 	if RoleWikiFS == nil {
 		return errors.New("the wiki programs are not built into this binary")
 	}
+	unlock, err := lockWikiSetup(dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	src, err := InstallRoleWikiPrograms(dataDir)
 	if err != nil {
 		return err

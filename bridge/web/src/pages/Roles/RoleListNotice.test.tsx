@@ -24,6 +24,9 @@ vi.mock('@/api/roles', () => ({
 }));
 
 vi.mock('@/api/dsh', () => ({
+  getDSHSummary: vi.fn(async () => { throw new Error('x'); }),
+  dshStatus: () => 'running',
+  connectedSources: () => [],
   listDSHMembers: mocks.members,
   getDSHModelRoutes: vi.fn().mockResolvedValue({ routes: [] }),
   getDSHCliOptions: vi.fn().mockResolvedValue({ supported: false }),

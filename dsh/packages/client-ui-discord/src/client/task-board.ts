@@ -16,47 +16,36 @@ export const STATUS_KEY = {
 } as const satisfies Record<TaskStatus, string>
 
 /**
- * Board groups, in the order the owner asked for (11-04 review of the white scheme:
- * 「等你定（asked/退回待你定）→在做→暂停/待发布」, finished tasks are not a main group).
- * - decide: the task waits on the lead/user — a question (asked), a hand-back to accept
- *   (returned), or a 退/升 stance (declined, escalated).
- * - working: the owner's turn and live (assigned, accepted, rework, not parked).
- * - parked: the owner's turn but parked by the hourly wrap-up (paused_at set). The task
- *   API carries no "awaiting release" state, so only paused tasks land here.
- * - done: accepted; listed only under 「全部」.
+ * Board groups, top to bottom. The words are the bridge board's own (team_task_board.go teamTaskBoardNames).
+ * - stuck: no progress for long, or the turn failed.
+ * - decide: waits on the lead/user — a question (asked), a hand-back to accept (returned), a 退/升 stance.
+ * - working: the owner's turn and live.
+ * - parked: paused, waiting for a release or on hold (paused_at set).
+ * - done: finished today; folded.
  */
-export type BoardGroup = 'decide' | 'working' | 'parked' | 'done'
-// #1540: a failed turn (出错) waits on the lead to send it again, like a 退/升.
-const DECIDE: readonly TaskStatus[] = ['asked', 'returned', 'declined', 'escalated', 'failed']
+export type BoardGroup = 'stuck' | 'decide' | 'working' | 'parked' | 'done'
+export const BOARD_GROUPS: readonly { readonly id: BoardGroup; readonly label: keyof typeof zh }[] = [
+  { id: 'stuck', label: 'taskGroupStuck' },
+  { id: 'decide', label: 'taskGroupDecide' },
+  { id: 'working', label: 'taskGroupWorking' },
+  { id: 'parked', label: 'taskGroupParked' },
+  { id: 'done', label: 'taskGroupDone' },
+]
+const DECIDE: readonly TaskStatus[] = ['asked', 'returned', 'declined', 'escalated']
 export const isTerminalTask = (task: ChannelTask): boolean => ['done', 'cancelled', 'superseded'].includes(task.status)
 export function boardGroupOf(task: ChannelTask): BoardGroup {
+  if (task.status === 'failed') return 'stuck'
   if (DECIDE.includes(task.status)) return 'decide'
   if (isTerminalTask(task)) return 'done'
   return task.paused_at != null ? 'parked' : 'working'
 }
+/** Counted on the 任务 button: stuck, waiting on you, or in progress. */
+export const isActiveTask = (task: ChannelTask): boolean => ['stuck', 'decide', 'working'].includes(boardGroupOf(task))
 
 /** Live work on the owner's side, for Activity and the busy marks: open and not parked
  * (paused_at), the same rule the board uses to move a task out of 在做. */
 const LIVE: readonly TaskStatus[] = ['assigned', 'accepted', 'asked', 'rework']
 export const isLiveTask = (task: ChannelTask): boolean => task.paused_at == null && LIVE.includes(task.status)
-
-/** Single source for tab membership and board ordering; `groups` empty means all tasks.
- * The board opens on the first group that has tasks, 等你定 when all are empty. */
-export const BOARD_TABS: readonly { id: string; label: keyof typeof zh; groups: readonly BoardGroup[]; initial?: boolean }[] = [
-  { id: 'decide', label: 'taskTabDecide', groups: ['decide'], initial: true },
-  { id: 'working', label: 'taskTabWorking', groups: ['working'] },
-  { id: 'parked', label: 'taskTabParked', groups: ['parked'] },
-  { id: 'all', label: 'taskTabAll', groups: [] },
-]
-const ORDER: readonly BoardGroup[] = ['decide', 'working', 'parked', 'done']
-const groupOf = (task: ChannelTask): number => ORDER.indexOf(boardGroupOf(task))
-/** Whether a task shows under a tab. */
-export const inTab = (tab: (typeof BOARD_TABS)[number], task: ChannelTask): boolean => tab.groups.length === 0 || tab.groups.includes(boardGroupOf(task))
-
-/** Board rows, grouped as above and newest first inside a group. */
-export function boardOrder(tasks: readonly ChannelTask[]): ChannelTask[] {
-  return [...tasks].sort((a, b) => groupOf(a) - groupOf(b) || b.id - a.id)
-}
 
 /** Seconds a task has taken: until hand-back, until it closed, or until now. */
 export function elapsed(task: ChannelTask, now: number): number {
@@ -72,12 +61,6 @@ export function formatDuration(seconds: number, t: T): string {
   return t('durHours', { h: String(Math.floor(s / 3600)), m: String(Math.round((s % 3600) / 60)) })
 }
 
-/** Board sections: open tasks (owner's turn, then waiting for the lead) and finished ones. */
-export function boardGroups(tasks: readonly ChannelTask[]): { open: ChannelTask[]; done: ChannelTask[] } {
-  const rows = boardOrder(tasks)
-  return { open: rows.filter(task => !isTerminalTask(task)), done: rows.filter(isTerminalTask) }
-}
-
 /** Task-card rows: the task's owner first, then each sub-task in dispatch order. */
 export function cardMembers(taskId: number, tasks: readonly ChannelTask[]): ChannelTask[] {
   const task = tasks.find(x => x.id === taskId)
@@ -85,75 +68,26 @@ export function cardMembers(taskId: number, tasks: readonly ChannelTask[]): Chan
   return [task, ...tasks.filter(x => x.parent_task === task.id).sort((a, b) => a.id - b.id)]
 }
 
-/** Tasks of one owner inside one room block. */
-export interface BoardOwnerGroup {
-  readonly owner: string
-  readonly ownerName: string
-  readonly open: readonly ChannelTask[]
-  readonly done: readonly ChannelTask[]
-}
-
-/** One room block of the board: the chat channel itself, or one of its workspaces. */
-export interface BoardSection {
-  readonly roomId: number
-  readonly name: string
-  readonly chat: boolean
-  readonly owners: readonly BoardOwnerGroup[]
-  readonly open: number
-  readonly done: number
+/** What a row says under its title: why it is stuck or what it waits for, and the last reported step. */
+export function taskDetail(task: ChannelTask): string {
+  const progress = task.progress ?? ''
+  // A running task's note is only how long ago it last moved; the row shows that beside the owner.
+  const note = boardGroupOf(task) === 'working' ? '' : task.note ?? ''
+  if (progress === '' || note.includes(progress)) return note
+  return note === '' || progress.includes(note) ? progress : `${note} · ${progress}`
 }
 
 /**
- * Heading of a board block: the room's own name, for the chat channel as for a workspace.
- * A fixed "chat channel" label hid which channel a board belongs to once several chat
- * channels are in use.
+ * The tasks of one room's board, newest first: a workspace shows its own, a chat channel its own and its
+ * workspaces' (parked tasks stay on their original chat's board after the workspace is reused).
  */
-export function sectionTitle(section: BoardSection, t: T): string {
-  return t(section.chat ? 'taskBoardChat' : 'taskBoardWorkspace', { room: section.name })
-}
-
-/**
- * The board grouped as chat channel -> workspace -> owner, the shape the owner asked for:
- * a chat channel's board covers all of its workspaces, and inside each block the tasks are
- * listed per member. A task belongs to the room it was dispatched in (its room_id); the
- * board only reads that, it never infers a room from a name.
- * `chatId` is the chat channel the board belongs to, `roomId` the room being viewed: a
- * workspace shows only its own block, the chat channel shows itself and its workspaces.
- * Rooms without tasks are left out; the viewed room itself always stays, so an empty
- * board still says which room it is.
- */
-export function boardSections(tasks: readonly ChannelTask[], rooms: readonly ChannelRoom[], chatId: number | undefined, roomId?: number): BoardSection[] {
+export function boardTasks(tasks: readonly ChannelTask[], rooms: readonly ChannelRoom[], chatId: number | undefined, roomId?: number): ChannelTask[] {
   if (chatId === undefined) return []
-  const chat = rooms.find(r => r.id === chatId);
-  const viewed = roomId === undefined ? undefined : rooms.find(r => r.id === roomId);
-  const blocks: { id: number; name: string; chat: boolean }[] = viewed?.kind === 'workspace'
-    ? [{ id: viewed.id, name: viewed.name, chat: false }]
-    : [
-      { id: chatId, name: chat?.name ?? String(chatId), chat: true },
-      // The API keeps parked tasks on their original chat's board after the workspace is reused.
-      ...rooms.filter(r => r.kind === 'workspace' && (r.parent_id === chatId || tasks.some(task => task.room_id === r.id && task.paused_at != null))).map(r => ({ id: r.id, name: r.name, chat: false })),
-    ];
-  const sections: BoardSection[] = [];
-  for (const block of blocks) {
-    const mine = boardOrder(tasks.filter(task => task.room_id === block.id));
-    if (block.id !== roomId && !block.chat && mine.length === 0) continue;
-    const byOwner = new Map<string, { open: ChannelTask[]; done: ChannelTask[] }>();
-    for (const task of mine) {
-      let group = byOwner.get(task.owner);
-      if (group === undefined) {
-        group = { open: [], done: [] };
-        byOwner.set(task.owner, group);
-      }
-      (isTerminalTask(task) ? group.done : group.open).push(task);
-    }
-    const owners: BoardOwnerGroup[] = [...byOwner].map(([owner, group]) => ({
-      owner, ownerName: (group.open[0] ?? group.done[0]).owner_name, open: group.open, done: group.done,
-    }));
-    sections.push({
-      roomId: block.id, name: block.name, chat: block.chat, owners,
-      open: owners.reduce((n, g) => n + g.open.length, 0),
-      done: owners.reduce((n, g) => n + g.done.length, 0),
-    });
+  const workspace = rooms.find(r => r.id === roomId)?.kind === 'workspace'
+  const shown = (task: ChannelTask): boolean => {
+    if (workspace) return task.room_id === roomId
+    const room = rooms.find(r => r.id === task.room_id)
+    return task.room_id === chatId || (room?.kind === 'workspace' && (room.parent_id === chatId || task.paused_at != null))
   }
-  return sections;
+  return tasks.filter(shown).sort((a, b) => b.id - a.id)
 }

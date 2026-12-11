@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import AutostartSettingCard from '@/components/Autostart/AutostartSettingCard';
 import { useTranslation } from 'react-i18next';
-import { Save } from 'lucide-react';
+import { ArrowUpRight, Save } from 'lucide-react';
 import { Card, Button, LoadingState, PageHeader } from '@/components/ui';
 import { getGlobalSettings, updateGlobalSettings, type GlobalSettings as GS, type ReviewModelNotice } from '@/api/settings';
 import { listRoles, type RoleInfo } from '@/api/roles';
@@ -10,32 +11,31 @@ import { cn } from '@/lib/utils';
 import ThemeSettingCard from '@/components/Theme/ThemeSettingCard';
 import AvatarStyleSettingCard from '@/components/Avatar/AvatarStyleSettingCard';
 import TokenUnitSettingCard from '@/components/Usage/TokenUnitSettingCard';
+import { langLabel } from '@/pages/Setup/texts';
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error'];
 const ATTACHMENT_OPTS = ['', 'on', 'off'];
-const LANGUAGES = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'];
+const LANGUAGES = ['en', 'zh', 'zh-TW', 'ja', 'es'];
 
-function Toggle({ value, onChange, label, hint }: { value: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+/**
+ * #2739: the thinking / tool / streaming switches write the same config keys as the 功能开关 page
+ * (display.thinking_messages, display.tool_messages, stream_preview.enabled), so they live there
+ * only; this card keeps the numbers and points at the switches.
+ */
+function SwitchesOnFeaturesPage() {
+  const { t } = useTranslation();
+  const { search } = useLocation();
   return (
-    <div className="flex items-center justify-between gap-4">
-      <div>
-        <label className="text-sm font-medium text-ink-soft">{label}</label>
-        {hint && <p className="mt-0.5 text-[11px] text-ink-mute">{hint}</p>}
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={value}
-        aria-label={label}
-        onClick={() => onChange(!value)}
-        className={cn(
-          'h-6 w-10 shrink-0 rounded-pill transition-colors duration-base ease-ui-standard',
-          value ? 'bg-accent' : 'bg-hairline-strong',
-        )}
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-mute" data-testid="settings-switches-on-features">
+      {t('settings.switchesOnFeatures', 'The on/off switches for thinking messages, tool messages and streaming preview are on the Features page.')}
+      <Link
+        to={{ pathname: '/features', search }}
+        className="inline-flex items-center gap-0.5 rounded-sm font-medium text-accent-text transition-transform duration-base hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text active:scale-[0.97]"
       >
-        <span className={cn('mx-1 block h-4 w-4 rounded-full bg-surface shadow-sm transition-transform duration-base ease-ui-out', value ? 'translate-x-4' : 'translate-x-0')} />
-      </button>
-    </div>
+        {t('settings.openFeatures', 'Open Features')}
+        <ArrowUpRight size={12} />
+      </Link>
+    </p>
   );
 }
 
@@ -74,21 +74,27 @@ function NumberInput({ value, onChange, label, hint, min, max }: { value: number
   );
 }
 
+function SettingsGroupHeading({ title, hint, testid }: { title: string; hint: string; testid: string }) {
+  return (
+    <div className="px-1 pt-1" data-testid={testid}>
+      <h2 className="text-sm font-semibold text-ink">{title}</h2>
+      <p className="mt-0.5 text-xs text-ink-mute">{hint}</p>
+    </div>
+  );
+}
+
 export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } = {}) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
 
-  const [language, setLanguage] = useState('en');
+  const [language, setLanguage] = useState('');
   const [attachmentSend, setAttachmentSend] = useState('');
   const [logLevel, setLogLevel] = useState('info');
   const [idleTimeout, setIdleTimeout] = useState(120);
-  const [thinkingMessages, setThinkingMessages] = useState(false);
   const [thinkingMaxLen, setThinkingMaxLen] = useState(300);
-  const [toolMessages, setToolMessages] = useState(true);
   const [toolMaxLen, setToolMaxLen] = useState(500);
-  const [spEnabled, setSpEnabled] = useState(true);
   const [spInterval, setSpInterval] = useState(1500);
   const [rlMax, setRlMax] = useState(20);
   const [rlWindow, setRlWindow] = useState(60);
@@ -106,15 +112,12 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
     setLoading(true);
     try {
       const s = await getGlobalSettings();
-      setLanguage(s.language || 'en');
+      setLanguage(s.language ?? '');
       setAttachmentSend(s.attachment_send || '');
       setLogLevel(s.log_level || 'info');
       setIdleTimeout(s.idle_timeout_mins ?? 120);
-      setThinkingMessages(s.thinking_messages ?? false);
       setThinkingMaxLen(s.thinking_max_len ?? 300);
-      setToolMessages(s.tool_messages ?? true);
       setToolMaxLen(s.tool_max_len ?? 500);
-      setSpEnabled(s.stream_preview_enabled ?? true);
       setSpInterval(s.stream_preview_interval_ms ?? 1500);
       setRlMax(s.rate_limit_max_messages ?? 20);
       setRlWindow(s.rate_limit_window_secs ?? 60);
@@ -179,11 +182,8 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
         attachment_send: attachmentSend,
         log_level: logLevel,
         idle_timeout_mins: idleTimeout,
-        thinking_messages: thinkingMessages,
         thinking_max_len: thinkingMaxLen,
-        tool_messages: toolMessages,
         tool_max_len: toolMaxLen,
-        stream_preview_enabled: spEnabled,
         stream_preview_interval_ms: spInterval,
         rate_limit_max_messages: rlMax,
         rate_limit_window_secs: rlWindow,
@@ -201,6 +201,12 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
     }
   };
 
+  const languageOptions = [
+    { value: '', label: t('settings.languageAuto', 'Auto-detect') },
+    ...LANGUAGES.map((l) => ({ value: l, label: langLabel(l) })),
+  ];
+  if (language && !LANGUAGES.includes(language)) languageOptions.push({ value: language, label: langLabel(language) });
+
   if (loading) {
     return (
       <div className="space-y-5">
@@ -212,9 +218,21 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
   return (
     <div className="space-y-5">
       {!hideHeader && <PageHeader icon={Save} title={t('settings.title', '全局设置')} />}
+      <SettingsGroupHeading
+        testid="settings-instant-group"
+        title={t('settings.instantGroupTitle', 'Applies immediately')}
+        hint={t('settings.instantGroupHint', 'Changes in this group are saved as soon as you click them; the save button below is not needed.')}
+      />
       <ThemeSettingCard />
       <AvatarStyleSettingCard />
       <TokenUnitSettingCard />
+      <AutostartSettingCard />
+
+      <SettingsGroupHeading
+        testid="settings-batch-group"
+        title={t('settings.batchGroupTitle', 'Save together')}
+        hint={t('settings.batchGroupHint', 'Changes below do not apply until you use the save button at the bottom.')}
+      />
       {/* General */}
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.general', 'General')}</h3>
@@ -223,7 +241,8 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
             label={t('settings.language', 'Language')}
             value={language}
             onChange={setLanguage}
-            options={LANGUAGES.map((l) => ({ value: l, label: l }))}
+            options={languageOptions}
+            hint={t('settings.languageHint', 'Only the bot\'s start/progress/error notices in chat; the web panel language is in the top-right corner. Empty means auto-detect.')}
           />
           <Select
             label={t('settings.attachmentSend', 'Attachment send')}
@@ -246,24 +265,13 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.display', 'Display')}</h3>
         <div className="space-y-4 max-w-lg">
-          <Toggle
-            label={t('settings.thinkingMessages', 'Thinking messages')}
-            value={thinkingMessages}
-            onChange={setThinkingMessages}
-            hint={t('settings.thinkingMessagesHint', 'Show or hide intermediate thinking messages')}
-          />
+          <SwitchesOnFeaturesPage />
           <NumberInput
             label={t('settings.thinkingMaxLen', 'Thinking max length')}
             value={thinkingMaxLen}
             onChange={setThinkingMaxLen}
             min={0}
             hint={t('settings.thinkingMaxLenHint', 'Max characters for thinking messages; 0 = no truncation')}
-          />
-          <Toggle
-            label={t('settings.toolMessages', 'Tool progress')}
-            value={toolMessages}
-            onChange={setToolMessages}
-            hint={t('settings.toolMessagesHint', 'Show or hide tool progress messages')}
           />
           <NumberInput
             label={t('settings.toolMaxLen', 'Tool max length')}
@@ -279,7 +287,7 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.streamPreview', 'Stream preview')}</h3>
         <div className="space-y-4 max-w-lg">
-          <Toggle label={t('settings.streamPreviewEnabled', 'Enable')} value={spEnabled} onChange={setSpEnabled} hint={t('settings.streamPreviewEnabledHint', 'Show real-time streaming updates in IM')} />
+          <SwitchesOnFeaturesPage />
           <NumberInput
             label={t('settings.streamPreviewInterval', 'Interval (ms)')}
             value={spInterval}
@@ -374,12 +382,9 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
         </div>
       </Card>
 
-      <AutostartSettingCard />
-
       {/* Save */}
-      {/* Save bar stays inside the scroll area as a sticky footer so a long settings list never
-          hides the only action on the page (mobile especially). */}
-      <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 rounded-card bg-surface/92 px-4 py-3 shadow-ui-2 backdrop-blur-md">
+      {/* The save bar stays in normal flow after the batch-save group; a sticky bar covers settings while scrolling. */}
+      <div data-testid="settings-save-bar" className="flex flex-wrap items-center gap-3 rounded-card bg-surface px-4 py-3 ring-1 ring-hairline">
         <Button loading={saving} onClick={handleSave}>
           <Save size={16} /> {t('common.save')}
         </Button>

@@ -84,14 +84,21 @@ def save(t):
     # #1263（11-09）：06:00 这里给 108 页加了标注，提交被 pre-commit 无损检查拒（拒的是别人留在同页的未提交改动），
     # check=False 没吭声，108 页改动一直留在主 wiki，wiki 整理的结果合不回去、卡了 101 个会话。
     # 现在：主 wiki 里有别人未提交改动的页这次不标（下次再标）；提交被拒就把本次写的页原样换回，主 wiki 不留半成品。
-    dirty = set()
-    if (fs.WIKI / ".git").exists():
-        d = subprocess.run(["git", "-C", str(fs.WIKI), "-c", "core.quotepath=off", "diff", "--name-only", "HEAD"],
-                           capture_output=True, text=True)
-        dirty = set(d.stdout.splitlines())
+    # #2747：角色 wiki 也是 git 仓库，同样只标干净页、标完提交。以前只提交主 wiki，角色 wiki 的标注一直留成未提交改动，
+    # ingest 送达时合不回去（NOT DELIVERED → PENDING），同一批每半小时整批重跑（12-09/10 jingyu 一批 17 次）。
+    dirty = {}
+
+    def dirty_of(r):
+        if r not in dirty:
+            dirty[r] = set()
+            if (r / ".git").exists():
+                d = subprocess.run(["git", "-C", str(r), "-c", "core.quotepath=off", "diff", "--name-only", "HEAD"],
+                                   capture_output=True, text=True)
+                dirty[r] = set(d.stdout.splitlines())
+        return dirty[r]
     changed, held = [], []
     for r, p, page, lines in pages:
-        if r == fs.WIKI and p.relative_to(r).as_posix() in dirty:
+        if p.relative_to(r).as_posix() in dirty_of(r):
             held.append(p.relative_to(r).as_posix())
             continue
         out = []
@@ -114,22 +121,27 @@ def save(t):
     if held:
         print(f"skip {len(held)} page(s) with someone's uncommitted edits in the main wiki (tagged next run): "
               + ", ".join(held[:10]), file=sys.stderr)
-    main = [(p, old, new) for r, p, old, new in changed if r == fs.WIKI]
-    if main and (fs.WIKI / ".git").exists():
-        names = [p.relative_to(fs.WIKI).as_posix() for p, _, _ in main]
-        subprocess.run(["git", "-C", str(fs.WIKI), "add", "--", *names], check=False)
-        c = subprocess.run(["git", "-C", str(fs.WIKI), "commit", "-q", "-m", f"forum: 楼层帖标注 {len(main)} 页（#1177 forum_threads）",
+    main = []
+    for root in dict.fromkeys(r for r, *_ in changed):
+        mine = [(p, old, new) for r, p, old, new in changed if r == root]
+        if not (root / ".git").exists():
+            continue
+        names = [p.relative_to(root).as_posix() for p, _, _ in mine]
+        subprocess.run(["git", "-C", str(root), "add", "--", *names], check=False)
+        c = subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", f"forum: 楼层帖标注 {len(mine)} 页（#1177 forum_threads）",
                             "--", *names], capture_output=True, text=True)
         if c.returncode:
             undone = 0
-            for p, old, new in main:
+            for p, old, new in mine:
                 if p.read_text(encoding="utf-8") == new:  # 只换回本次写的，写后又被人改过的不动
                     p.write_text(old, encoding="utf-8")
                     undone += 1
-            subprocess.run(["git", "-C", str(fs.WIKI), "reset", "-q", "--", *names], check=False)
-            print(f"COMMIT REFUSED, {undone}/{len(main)} main-wiki page(s) put back as they were: "
+            subprocess.run(["git", "-C", str(root), "reset", "-q", "--", *names], check=False)
+            print(f"COMMIT REFUSED, {undone}/{len(mine)} page(s) of {root} put back as they were: "
                   + (c.stderr or c.stdout).strip()[-600:], file=sys.stderr)
-            main = []
+            continue
+        if root == fs.WIKI:
+            main = mine
     fs._tcache.clear()
     print(json.dumps({"pages_changed": len(changed), "main_wiki": len(main), "held": len(held)}, ensure_ascii=False), file=sys.stderr)
 
@@ -228,7 +240,7 @@ def dirty_pages(root):
 
 
 def commit(root, names, msg):
-    """主 wiki 的改动提交；提交被拒（pre-commit 无损检查等）就把本次写的页换回（同 save）。返回 True = 提交了。"""
+    """wiki（主 wiki 和角色 wiki）的改动提交；提交被拒（pre-commit 无损检查等）就把本次写的页换回（同 save）。返回 True = 提交了。"""
     root = Path(root)
     if not names or not (root / ".git").exists():
         return False
@@ -289,7 +301,7 @@ def assign(dry=False, limit=None, ask_fn=None):
                 os.replace(tmp, root / r)  # 整页换，推送和网页不读到半页
                 written.append(r)
         stat["pages_changed"] += len(written)
-        if root == fs.WIKI and written:
+        if written:  # #2747：角色 wiki 也提交，不留未提交改动挡 ingest 送达
             commit(root, written, f"forum: 06:00 扫尾落帖 {len(written)} 页（forum_threads assign）")
     fs._tcache.clear()
     print(json.dumps(stat, ensure_ascii=False))

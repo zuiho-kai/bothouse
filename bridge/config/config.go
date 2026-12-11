@@ -89,7 +89,7 @@ var ConfigPath string
 
 type Config struct {
 	UsagePrices map[string]core.TokenPrice `toml:"usage_prices"`
-	// TurnSpendCap: USD one cron / timer / workspace turn may cost before it is stopped; unset = built-in (1 / 5 / 20).
+	// TurnSpendCap: USD one cron / timer / workspace turn may cost before it is stopped; unset = no cap.
 	TurnSpendCap   core.TurnSpendCaps `toml:"turn_spend_cap"`
 	DataDir        string             `toml:"data_dir"` // session store directory, default ~/.cc-connect
 	AttachmentSend string             `toml:"attachment_send"`
@@ -375,7 +375,7 @@ type DisplayConfig struct {
 	ToolMessages         *bool   `toml:"tool_messages"`          // whether tool progress messages are shown; default true
 	HistoryMaxLen        *int    `toml:"history_max_len"`        // max chars per /history entry; 0 = no truncation; default 1000
 	ShowContextIndicator *bool   `toml:"show_context_indicator"` // whether [ctx: ~N%] suffix is shown; default true
-	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default true
+	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default false (#3155)
 	HideAgentFooter      *bool   `toml:"hide_agent_footer"`      // strip agent-emitted model/token footer lines; default false
 	// AvatarStyle: which built-in role avatar set the web panel and DSH plugin show.
 	// "brand" (default, each vendor's own icon) or "chibi" (the built-in Q-style set);
@@ -1123,6 +1123,7 @@ func load(path string) (*Config, error) {
 			cfg.DataDir = ".bothouse"
 		}
 	}
+	resolveSecretsInConfig(cfg)
 	cfg.AttachmentSend = strings.ToLower(strings.TrimSpace(cfg.AttachmentSend))
 	if cfg.AttachmentSend == "" {
 		cfg.AttachmentSend = "on"
@@ -1190,10 +1191,36 @@ func warnMisplacedAdminFrom(cfg *Config) {
 var envPlaceholderPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 func resolveEnvInConfig(cfg *Config) {
-	resolveEnvValue(reflect.ValueOf(cfg))
+	resolveStrings(reflect.ValueOf(cfg), resolveEnvPlaceholders)
 }
 
-func resolveEnvValue(v reflect.Value) {
+// resolveSecretsInConfig swaps each ${secret:NAME} for the value the user typed into a
+// "bothouse secret ask" popup (core/secret_store.go). It runs after the env pass, once data_dir is
+// known, and logs only the names it cannot find.
+func resolveSecretsInConfig(cfg *Config) {
+	path := core.SecretStorePath(cfg.DataDir)
+	var store map[string]core.SecretEntry
+	resolveStrings(reflect.ValueOf(cfg), func(s string) string {
+		if !strings.Contains(s, "${secret:") {
+			return s
+		}
+		if store == nil {
+			var err error
+			if store, err = core.LoadSecretStore(path); err != nil {
+				slog.Warn("config: secret store unreadable; ${secret:...} references stay empty", "path", path, "error", err)
+				store = map[string]core.SecretEntry{}
+			}
+		}
+		out, missing := core.ResolveSecretRefs(s, store)
+		for _, name := range missing {
+			slog.Warn("config: ${secret:...} names a secret that is not stored; ask the user with bothouse secret ask", "name", name)
+		}
+		return out
+	})
+}
+
+// resolveStrings applies fn to every string reachable from v.
+func resolveStrings(v reflect.Value, fn func(string) string) {
 	if !v.IsValid() {
 		return
 	}
@@ -1201,24 +1228,24 @@ func resolveEnvValue(v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Pointer:
 		if !v.IsNil() {
-			resolveEnvValue(v.Elem())
+			resolveStrings(v.Elem(), fn)
 		}
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
-			resolveEnvValue(v.Field(i))
+			resolveStrings(v.Field(i), fn)
 		}
 	case reflect.String:
 		if v.CanSet() {
-			v.SetString(resolveEnvPlaceholders(v.String()))
+			v.SetString(fn(v.String()))
 		}
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < v.Len(); i++ {
 			elem := v.Index(i)
 			if elem.CanSet() {
-				elem.Set(resolveEnvClone(elem))
+				elem.Set(resolveClone(elem, fn))
 				continue
 			}
-			resolveEnvValue(elem)
+			resolveStrings(elem, fn)
 		}
 	case reflect.Map:
 		if v.IsNil() {
@@ -1226,17 +1253,17 @@ func resolveEnvValue(v reflect.Value) {
 		}
 		iter := v.MapRange()
 		for iter.Next() {
-			v.SetMapIndex(iter.Key(), resolveEnvClone(iter.Value()))
+			v.SetMapIndex(iter.Key(), resolveClone(iter.Value(), fn))
 		}
 	case reflect.Interface:
 		if v.IsNil() || !v.CanSet() {
 			return
 		}
-		v.Set(resolveEnvClone(v.Elem()))
+		v.Set(resolveClone(v.Elem(), fn))
 	}
 }
 
-func resolveEnvClone(v reflect.Value) reflect.Value {
+func resolveClone(v reflect.Value, fn func(string) string) reflect.Value {
 	if !v.IsValid() {
 		return v
 	}
@@ -1244,7 +1271,7 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 	switch v.Kind() {
 	case reflect.String:
 		out := reflect.New(v.Type()).Elem()
-		out.SetString(resolveEnvPlaceholders(v.String()))
+		out.SetString(fn(v.String()))
 		return out
 	case reflect.Pointer:
 		if v.IsNil() {
@@ -1252,12 +1279,12 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 		}
 		out := reflect.New(v.Type().Elem())
 		out.Elem().Set(v.Elem())
-		resolveEnvValue(out.Elem())
+		resolveStrings(out.Elem(), fn)
 		return out
 	case reflect.Struct:
 		out := reflect.New(v.Type()).Elem()
 		out.Set(v)
-		resolveEnvValue(out)
+		resolveStrings(out, fn)
 		return out
 	case reflect.Slice:
 		if v.IsNil() {
@@ -1265,13 +1292,13 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 		}
 		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
 		for i := 0; i < v.Len(); i++ {
-			out.Index(i).Set(resolveEnvClone(v.Index(i)))
+			out.Index(i).Set(resolveClone(v.Index(i), fn))
 		}
 		return out
 	case reflect.Array:
 		out := reflect.New(v.Type()).Elem()
 		for i := 0; i < v.Len(); i++ {
-			out.Index(i).Set(resolveEnvClone(v.Index(i)))
+			out.Index(i).Set(resolveClone(v.Index(i), fn))
 		}
 		return out
 	case reflect.Map:
@@ -1281,7 +1308,7 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 		out := reflect.MakeMapWithSize(v.Type(), v.Len())
 		iter := v.MapRange()
 		for iter.Next() {
-			out.SetMapIndex(iter.Key(), resolveEnvClone(iter.Value()))
+			out.SetMapIndex(iter.Key(), resolveClone(iter.Value(), fn))
 		}
 		return out
 	case reflect.Interface:
@@ -1289,7 +1316,7 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 			return reflect.Zero(v.Type())
 		}
 		out := reflect.New(v.Type()).Elem()
-		out.Set(resolveEnvClone(v.Elem()))
+		out.Set(resolveClone(v.Elem(), fn))
 		return out
 	default:
 		return v
@@ -1426,7 +1453,9 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 		showContextIndicator = true
 	}
 
-	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default true
+	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default false
+	// #3155: the technical footer ([ctx: ~N%] · model · effort · quota) is opt-in: a fresh
+	// setup shows plain replies, and the per-member settings switch brings the footer back.
 	if proj != nil && proj.ReplyFooter != nil {
 		replyFooter = *proj.ReplyFooter
 	} else if projDisp != nil && projDisp.ReplyFooter != nil {
@@ -1434,7 +1463,7 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 	} else if cfg.Display.ReplyFooter != nil {
 		replyFooter = *cfg.Display.ReplyFooter
 	} else {
-		replyFooter = true
+		replyFooter = false
 	}
 
 	hideAgentFooter = pickBool(
