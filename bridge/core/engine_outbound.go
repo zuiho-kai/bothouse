@@ -730,7 +730,13 @@ func (e *Engine) sendPermissionPrompt(p Platform, replyCtx any, prompt, toolName
 			slog.Warn("sendPermissionPrompt: outgoing wait cancelled", "platform", p.Name(), "error", err)
 			return
 		}
-		if err := bs.SendWithButtons(e.ctx, replyCtx, prompt, buttons); err == nil {
+		// The buttons are the answer: the "reply allow / deny" sentence is
+		// only for platforms (and fallbacks below) that show no buttons.
+		buttonPrompt := prompt
+		if avail, ok := p.(InlineButtonAvailability); !ok || avail.InlineButtonsAvailable(replyCtx) {
+			buttonPrompt = strings.Replace(prompt, "\n\n"+e.i18n.T(MsgPermissionReplyLine), "", 1)
+		}
+		if err := bs.SendWithButtons(e.ctx, replyCtx, buttonPrompt, buttons); err == nil {
 			return
 		} else {
 			slog.Warn("sendPermissionPrompt: inline buttons failed, falling back", "error", err)
