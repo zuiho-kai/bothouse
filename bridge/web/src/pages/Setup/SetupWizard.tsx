@@ -112,7 +112,7 @@ export default function SetupWizard() {
   const [searchParams] = useSearchParams();
   const platformParam = searchParams.get('platform');
   const [picked, setPlatform] = useState<'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh' | 'youtube'>(
-    readDSHDraft() ? 'dsh' : platformParam === 'qq' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' || platformParam === 'youtube' ? platformParam : 'discord');
+    platformParam === 'youtube' ? 'youtube' : readDSHDraft() ? 'dsh' : platformParam === 'qq' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' ? platformParam : 'discord');
   // QQ: NapCat's forward WebSocket; the test is a dry run of the request (nothing written)
   // http_url / share_session_in_channel are the two fields the step did not send before (#710 件 5)
   const [qq, setQQ] = useState({ ws_url: 'ws://127.0.0.1:3001', token: '', clear_token: false, allow_from: '', http_url: '', share_session_in_channel: false });

@@ -116,7 +116,7 @@ export default function AppList() {
                       </p>
                     </div>
                   </div>
-                  {m.state === 'disabled' ? null : (
+                  {m.state === 'disabled' && m.name !== 'youtube' ? null : (
                     <Link
                       to={m.add_path}
                       data-testid={`app-${m.name}-add`}

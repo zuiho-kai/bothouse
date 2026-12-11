@@ -118,7 +118,7 @@ func applyYouTubeSetup(ctx context.Context, env WizardEnv, req WizardRequest, re
 		if ref != "" {
 			options["api_key"] = ref
 		}
-		return []WizardProjectWrite{{Name: role, PlatformType: "youtube", Options: options}}, nil
+		return []WizardProjectWrite{{Name: role, PlatformType: "youtube", Options: options, EnablePlatform: true}}, nil
 	})
 	if err != nil {
 		if undo != nil {
