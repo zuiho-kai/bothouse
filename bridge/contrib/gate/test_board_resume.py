@@ -139,7 +139,7 @@ class CompletedTaskResume(unittest.TestCase):
             "reviewer": "lead",
         }
         self.active.write_text(json.dumps(rec) + "\n")
-        p = self.cli("pause", "781", "hold")
+        p = self.cli("pause", "781", "hold。能定：先停；还缺：无；下一棒：测")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         paused_row = json.loads(self.active.read_text())
         self.assertNotIn("returned_at", paused_row)

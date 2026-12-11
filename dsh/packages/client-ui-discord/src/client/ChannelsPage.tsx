@@ -3,22 +3,22 @@
  * activity panel, in a conversation-first layout. All data arrives through the
  * injected `useChannels` hook; posting goes through the injected actions.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { softBreaksToHard } from './softBreaks.ts'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { ChannelActions, ChannelMember, ChannelMemory, ChannelRoom, ChannelMessage, ChannelQuote, ChannelSnapshot, ChannelTask, ErrorPlace, LockHolder, OutgoingAttachment } from './channel-source.ts'
+import type { ChannelActions, ChannelMember, ChannelMemory, ChannelRoom, RoomFolders, ChannelMessage, ChannelQuote, ChannelSnapshot, ChannelTask, ErrorPlace, LockHolder, OutgoingAttachment } from './channel-source.ts'
 import { DEFAULT_MAX_TEXT_CHARS, DEFAULT_MAX_UPLOAD_BYTES, MAX_MESSAGE_BODY, MAX_ROWS, UploadTooLarge, errorText, formatBytes, messageTooLarge, textTooLarge } from './channel-source.ts'
 import { AttachmentList, PendingAttachments, useComposerAttachments, type PendingFile } from './Attachments.tsx'
 import { dmRooms, splitRooms, workspaceDeleteText } from './channel-source.ts'
 import { DeliveryPreview, deliverableOf, deliveredTasks } from './DeliveryPreview.tsx'
 import { useCollabUrl } from './collab-url.ts'
-import { boardGroupOf, isLiveTask } from './task-board.ts'
+import { boardGroupOf, boardTasks, isActiveTask, isLiveTask } from './task-board.ts'
 import { TaskBoard, TaskCard } from './TaskBoard.tsx'
 import { ProgressCard, channelProgress, loadProgressFolded, saveProgressFolded } from './ProgressCard.tsx'
-import { CHAT_RUN_STEPS, StepChips, chipsOf, compactBrief, progressNarrationsOf, stepKind, stepLine, type StepChip } from './StepChips.tsx'
+import { CHAT_RUN_STEPS, StepChips, StepList, chipsOf, compactBrief, progressNarrationsOf, stepKind, stepLine, type StepChip } from './StepChips.tsx'
 import { hasExitMark, tidyNotice, withoutExitMark } from './notice-tidy.ts'
 import { CapabilityList } from './CapabilityList.tsx'
 import { SlashMenu } from './SlashMenu.tsx'
@@ -28,13 +28,14 @@ import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './menti
 import { MemberDialog } from './MemberDialog.tsx'
 import { listUploadedAvatars } from './avatar-upload.ts'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
+import { FolderDialog, FolderTag } from './FolderControls.tsx'
 import { AccountsCard } from './panels/AccountsCard.tsx'
-import { MemberQuota, QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
 import { DesktopMobileNav } from './DesktopRailShell.tsx'
 import type { DesktopPage } from '../shared/desktopRail.ts'
 import { peopleOf } from './panels/people.ts'
 import { Avatar, memberLook } from './Avatar.tsx'
+import { MemberPopout, type PopoutPlacement } from './MemberPopout.tsx'
 import { HeadTeam, headTeam } from './HeadTeam.tsx'
 import { PermissionCard, type PermissionCardData } from './PermissionCard.tsx'
 import { DecideTray, openQuestions } from './DecideTray.tsx'
@@ -47,8 +48,8 @@ import { isDesktopEmbed, useScheme } from './scheme.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
 export interface ChannelsInjected extends ChannelActions {
-  /** Open shell models, or return false for the standalone web hint. */
-  readonly openModelSettings: () => boolean
+  /** Open the shell's model settings; absent where there is no shell. */
+  readonly openModelSettings?: () => void
   readonly hooks: { readonly channels: HostObservable<ChannelSnapshot> }
 }
 
@@ -57,8 +58,6 @@ const DROP_NOTICE_MS = 5000
 
 /** Full props of the channels main panel. */
 export type ChannelsPageProps = PropsRuntime<'main'> & InjectFace<ChannelsInjected> & PropsLocale<typeof NS> & {
-  /** Direct reply to a member's question from the 等你定 tray; absent until the reply endpoint is live (#107/#118). */
-  readonly answerTask?: (taskId: number, text: string) => Promise<void>
   /** #1016 转任务 on a message; absent hides the button. */
   readonly dispatchTask?: ChannelActions['dispatchTask']
   readonly openDm?: ChannelActions['openDm']
@@ -79,7 +78,8 @@ function KindTag({ kind, cli, name, t }: { name?: string; kind: ChannelMember['k
     const key = Object.hasOwn(CLI_TAG, cli) ? CLI_TAG[cli] : undefined
     if (key === undefined) return null
     const label = t(key)
-    return name === label ? null : <span className={css.tag}>{label}</span>
+    // #3117: a name that already says the CLI ("Codex CLI") needs no second "Codex" tag.
+    return name !== undefined && name.toLowerCase().includes(label.toLowerCase()) ? null : <span className={css.tag}>{label}</span>
   }
   if (kind === 'dsh') return <span className={css.tag}>{t('kindDsh')}</span>
   if (kind === 'bot') return <span className={css.tag}>{t('kindBot')}</span>
@@ -120,7 +120,7 @@ function Quote({ quote, t, members, onMention }: { quote: ChannelQuote; t: T; me
 }
 
 /**
- * 「细节」/「简略」 view of progress cards, remembered per room in the
+ * 「简略」/「详细」 view of progress cards, remembered per room in the
  * browser so a reload or a new bundle starts in the last choice. Mirrors the
  * Discord card switch (bridge/platform/discord/card_view.go,
  * card_view_pref.go), default 简略 as there (cardViewDefault).
@@ -139,6 +139,236 @@ export function loadCardView(roomId: number): CardView {
 
 function saveCardView(roomId: number, view: CardView): void {
   try { globalThis.localStorage?.setItem(CARD_VIEW_KEY + roomId, view) } catch (error) { void error /* storage unavailable: keep the choice in memory */ }
+}
+
+/**
+ * #3085 + user 12-11 (「让那个任务板可以变成类似现在的成员的常驻，可以手动关」): on a wide screen the task
+ * board and the activity (members) column are two separate columns, each opened or closed by hand,
+ * each remembered across reloads. Default: board open, members closed (#3085). The single
+ * 'dsh-channels-side-panel' key of #3085 (board | members | none) is read once as the starting point.
+ */
+export interface SidePanels { readonly board: boolean; readonly members: boolean }
+const SIDE_PANEL_KEY = 'dsh-channels-side-panel'
+const BOARD_OPEN_KEY = 'dsh-channels-board-open'
+const MEMBERS_OPEN_KEY = 'dsh-channels-members-open'
+
+export function loadSidePanels(): SidePanels {
+  let board = true
+  // 12-11: the members now sit compactly under the board in the same column, so they show by default.
+  let members = true
+  try {
+    const old = globalThis.localStorage?.getItem(SIDE_PANEL_KEY)
+    if (old === 'members') { board = false; members = true } else if (old === 'none') { board = false; members = false } else if (old === 'board') members = false
+    const b = globalThis.localStorage?.getItem(BOARD_OPEN_KEY)
+    const m = globalThis.localStorage?.getItem(MEMBERS_OPEN_KEY)
+    if (b === '1' || b === '0') board = b === '1'
+    if (m === '1' || m === '0') members = m === '1'
+  } catch (error) { void error /* storage unavailable: use the default */ }
+  return { board, members }
+}
+
+function savePanel(which: keyof SidePanels, open: boolean): void {
+  try { globalThis.localStorage?.setItem(which === 'board' ? BOARD_OPEN_KEY : MEMBERS_OPEN_KEY, open ? '1' : '0') } catch (error) { void error /* storage unavailable: keep the choice in memory */ }
+}
+
+/**
+ * User 12-11 (「把成员栏压缩一下放在右下角」): in the right column the members sit under the board. The share of
+ * the column's height they take (dragged on the bar between the two) and whether they are folded to one line
+ * (「成员 · N」) are remembered.
+ */
+export const MEMBERS_SPLIT = { min: 0.15, max: 0.8, initial: 0.35 } as const
+const MEMBERS_SPLIT_KEY = 'dsh-channels-members-split'
+const MEMBERS_FOLDED_KEY = 'dsh-channels-members-folded'
+
+export function clampSplit(share: number): number {
+  return Math.round(Math.min(MEMBERS_SPLIT.max, Math.max(MEMBERS_SPLIT.min, share)) * 1000) / 1000
+}
+
+function loadSplit(): number {
+  try {
+    const v = Number(globalThis.localStorage?.getItem(MEMBERS_SPLIT_KEY) ?? '')
+    if (Number.isFinite(v) && v > 0) return clampSplit(v)
+  } catch (error) { void error /* storage unavailable: use the default */ }
+  return MEMBERS_SPLIT.initial
+}
+
+function loadFolded(): boolean {
+  try { return globalThis.localStorage?.getItem(MEMBERS_FOLDED_KEY) === '1' } catch { return false }
+}
+
+function saveStored(key: string, value: string): void {
+  try { globalThis.localStorage?.setItem(key, value) } catch (error) { void error /* storage unavailable: keep it in memory */ }
+}
+
+/** The bar between the board and the members: drag up or down, arrow keys step 5%, double-click resets. */
+function SplitResizer({ share, label, onShare }: { share: number; label: string; onShare: (share: number, done: boolean) => void }) {
+  const drag = useRef<{ y: number; height: number; share: number; last: number } | undefined>(undefined)
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={label}
+      aria-valuemin={Math.round(MEMBERS_SPLIT.min * 100)}
+      aria-valuemax={Math.round(MEMBERS_SPLIT.max * 100)}
+      aria-valuenow={Math.round(share * 100)}
+      tabIndex={0}
+      title={label}
+      data-resize="split"
+      className={css.splitResizer}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return
+        event.preventDefault()
+        const height = event.currentTarget.parentElement?.getBoundingClientRect().height ?? 0
+        drag.current = { y: event.clientY, height: height > 0 ? height : 600, share, last: share }
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+        document.body.dataset.bhResizing = 'row'
+      }}
+      onPointerMove={(event) => {
+        const d = drag.current
+        if (d === undefined) return
+        // The members are below the bar: dragging up gives them more of the column.
+        d.last = clampSplit(d.share - (event.clientY - d.y) / d.height)
+        onShare(d.last, false)
+      }}
+      onPointerUp={(event) => {
+        const d = drag.current
+        if (d === undefined) return
+        drag.current = undefined
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+        delete document.body.dataset.bhResizing
+        onShare(d.last, true)
+      }}
+      onPointerCancel={() => {
+        const d = drag.current
+        drag.current = undefined
+        delete document.body.dataset.bhResizing
+        if (d !== undefined) onShare(d.last, true)
+      }}
+      onDoubleClick={() => { onShare(MEMBERS_SPLIT.initial, true) }}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          event.preventDefault()
+          onShare(clampSplit(share + (event.key === 'ArrowUp' ? 0.05 : -0.05)), true)
+        }
+      }}
+    />
+  )
+}
+
+/** The side columns are drawers at this width (ChannelsPage.module.css). */
+function narrowPage(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches
+}
+
+/**
+ * User 12-11: 「这个左右两个栏 要可以左右拖动调大小」. Widths (px) of the wide-screen side columns, dragged
+ * at their inner edge, clamped, and remembered. Defaults are the widths the columns had before (166/310/264).
+ */
+export type ColumnId = 'rooms' | 'side'
+export const COLUMN_WIDTH: Readonly<Record<ColumnId, { readonly min: number; readonly max: number; readonly initial: number }>> = {
+  rooms: { min: 140, max: 360, initial: 166 },
+  // User 12-11 (「成员栏能不能跟任务版放在一起」): one right column, the board on top and the members under it.
+  // With the board closed it can narrow to an avatar rail; with the board in it, it keeps SIDE_MIN_WITH_BOARD.
+  side: { min: 64, max: 640, initial: 300 },
+}
+export const SIDE_MIN_WITH_BOARD = 280
+const COLUMN_WIDTH_KEY = 'dsh-channels-column-width:'
+
+export function clampWidth(column: ColumnId, width: number, floor?: number): number {
+  const { min, max } = COLUMN_WIDTH[column]
+  return Math.round(Math.min(max, Math.max(floor ?? min, width)))
+}
+
+export function loadColumnWidths(): Record<ColumnId, number> {
+  const out = { rooms: COLUMN_WIDTH.rooms.initial, side: COLUMN_WIDTH.side.initial }
+  for (const column of Object.keys(out) as ColumnId[]) {
+    try {
+      const v = Number(globalThis.localStorage?.getItem(COLUMN_WIDTH_KEY + column) ?? '')
+      if (Number.isFinite(v) && v > 0) out[column] = clampWidth(column, v)
+    } catch (error) { void error /* storage unavailable: use the default */ }
+  }
+  return out
+}
+
+function saveColumnWidth(column: ColumnId, width: number): void {
+  try { globalThis.localStorage?.setItem(COLUMN_WIDTH_KEY + column, String(width)) } catch (error) { void error /* storage unavailable: keep the width in memory */ }
+}
+
+/**
+ * Drag handle on a side column's inner edge. It is an absolutely positioned child of the page grid
+ * placed in that column's grid area, so it takes no grid cell. `edge` is the side it sits on;
+ * dragging away from the column's own side widens it. Arrow keys step 16px, double-click resets.
+ */
+function ColumnResizer({ column, gridColumn, edge, width, label, floor, onWidth }: {
+  column: ColumnId
+  gridColumn: number
+  edge: 'start' | 'end'
+  width: number
+  label: string
+  /** A higher minimum than the column's own (the right column while the board is in it). */
+  floor?: number
+  onWidth: (width: number, done: boolean) => void
+}) {
+  const drag = useRef<{ x: number; width: number; last: number } | undefined>(undefined)
+  const sign = edge === 'end' ? 1 : -1
+  const { max, initial } = COLUMN_WIDTH[column]
+  const min = floor ?? COLUMN_WIDTH[column].min
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={width}
+      tabIndex={0}
+      title={label}
+      data-resize={column}
+      className={css.columnResizer}
+      data-edge={edge}
+      // Absolutely placed grid items read an `auto` end line as the padding edge, so name both lines.
+      style={{ gridColumn: `${gridColumn} / ${gridColumn + 1}` }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return
+        event.preventDefault()
+        drag.current = { x: event.clientX, width, last: width }
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+        document.body.dataset.bhResizing = '1'
+      }}
+      onPointerMove={(event) => {
+        const d = drag.current
+        if (d === undefined) return
+        d.last = clampWidth(column, d.width + sign * (event.clientX - d.x), min)
+        onWidth(d.last, false)
+      }}
+      onPointerUp={(event) => {
+        const d = drag.current
+        if (d === undefined) return
+        drag.current = undefined
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+        delete document.body.dataset.bhResizing
+        onWidth(d.last, true)
+      }}
+      onPointerCancel={() => {
+        const d = drag.current
+        drag.current = undefined
+        delete document.body.dataset.bhResizing
+        if (d !== undefined) onWidth(d.last, true)
+      }}
+      onDoubleClick={() => { onWidth(initial, true) }}
+      onKeyDown={(event) => {
+        const step = event.shiftKey ? 48 : 16
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          event.preventDefault()
+          const toward = event.key === 'ArrowRight' ? 1 : -1
+          onWidth(clampWidth(column, width + toward * sign * step, min), true)
+        } else if (event.key === 'Home' || event.key === 'End') {
+          event.preventDefault()
+          onWidth(event.key === 'Home' ? min : max, true)
+        }
+      }}
+    />
+  )
 }
 
 /** Card metadata stored in `ChannelMessage.card` (progress, permission, task, failure, …). */
@@ -193,17 +423,17 @@ export function cardRole(card: CardMeta | undefined): CardRole {
   return 'other'
 }
 
-/** A pending permission request: its buttons live in the tray above the composer. */
+/** A pending permission request: it lives in the tray above the composer, not in the log. */
 export function pendingPermission(message: ChannelMessage): boolean {
   const card = parseCard(message)
   return card?.kind === 'permission' && card.state === 'pending'
 }
 
-/** 用户 2026-11-04：完成的零/一步进度不占聊天行；失败步骤仍须可见。 */
-function trivialProgress(message: ChannelMessage): boolean {
+/** 用户 2026-11-04：完成的零/一步进度不占聊天行；失败步骤仍须可见。#2797：「详细」里一步的也显示。 */
+function trivialProgress(message: ChannelMessage, view: CardView): boolean {
   const card = parseCard(message)
   return cardRole(card) === 'progress' && card?.state === 'completed'
-    && typeof card.steps === 'number' && Number.isInteger(card.steps) && card.steps >= 0 && card.steps <= 1
+    && typeof card.steps === 'number' && Number.isInteger(card.steps) && card.steps >= 0 && card.steps <= (view === 'detail' ? 0 : 1)
     && !chipsOf(card)?.some(chip => chip.state === 'failed')
     && !(card.brief ?? message.text).split('\n').some(line => line.startsWith('❌ '))
 }
@@ -327,7 +557,10 @@ interface OwnActions {
 // 体检 #9: a touch press this long opens the message tools (common long-press length on phones).
 const LONG_PRESS_MS = 450
 
-function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvatar, onCloseMenu, onMention, onDm, onReview, onDecide, onReply, onTask, onRetry, retrying, tasks, focused, cardView, onCardView, own, grouped, enter, queuedFor, taskCardShown = true, toolsOpen = false, onLongPress, chatRoom = false, runFailure, onShowRun }: {
+/** #3118: a message taller than this folds to MESSAGE_FOLD_CLAMP px with a 展开全文 button. */
+const MESSAGE_FOLD_AFTER = 400
+
+function MessageRow({ message, member, members, t, onConfigure, avatarOpen = false, onAvatar, onMention, onReview, onDecide, onReply, onTask, onRetry, retrying, tasks, focused, cardView, onCardView, own, grouped, enter, queuedFor, taskCardShown = true, toolsOpen = false, onLongPress, chatRoom = false, runFailure, onShowRun }: {
   message: ChannelMessage
   /** #1884: this row is the newest reply of a run that had failed steps. */
   runFailure?: RunFailure
@@ -343,20 +576,19 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   /** Stagger slot when this row arrived live (#115); undefined for history. */
   enter: number | undefined
   cardView: CardView
-  onCardView: (view: CardView) => void
+  onCardView: (view: CardView, from: HTMLElement) => void
   own: OwnActions | undefined
   tasks: readonly ChannelTask[]
   focused: boolean
   member: ChannelMember | undefined
   members?: readonly ChannelMember[]
   t: T
-  onConfigure: () => void
-  menuOpen: boolean
-  onAvatar: () => void
-  onCloseMenu: () => void
+  onConfigure?: () => void
+  /** User 12-11: this row's avatar has the member card open. */
+  avatarOpen?: boolean
+  /** User 12-11 (「类似discord」): the avatar opens the member card next to it. */
+  onAvatar: (anchor: HTMLElement) => void
   onMention: (member: ChannelMember) => void
-  /** #1023 发私信 in the avatar menu; undefined hides it. */
-  onDm: ((member: ChannelMember) => void) | undefined
   /** #1023 收下 on a delivered web page. */
   onReview?: (id: number, verdict: 'done' | 'rework', note?: string) => Promise<void>
   onDecide: ChannelActions['decidePermission']
@@ -381,10 +613,28 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
     : typeof card?.brief === 'string' && cardView === 'brief' ? (role === 'progress' ? compactBrief(card.brief) : card.brief) : message.text
   const detailMarkdown = useMemo(() => (tidy?.detail === undefined ? '' : softBreaksToHard(tidy.detail.body)), [tidy?.detail?.body])
   const markdown = useMemo(() => softBreaksToHard(shown), [shown])
+  // #3118: a tall bubble no longer pushes every earlier message off screen; it clamps
+  // to a few lines with a 展开全文 button. scrollHeight keeps the full height even
+  // while clamped, so re-measuring after a text edit still works.
+  const textEl = useRef<HTMLElement | null>(null)
+  const measureText = useCallback((el: HTMLElement | null): void => { textEl.current = el }, [])
+  const [foldable, setFoldable] = useState(false)
+  const [textExpanded, setTextExpanded] = useState(false)
+  // A reply that streams in (its text grows while the row is on the page) stays open: the newest
+  // lines are at its bottom, and folding it under the reader would hide them.
+  const firstText = useRef<string | undefined>(message.text)
+  useLayoutEffect(() => {
+    const el = textEl.current
+    setFoldable(el !== null && el.scrollHeight > MESSAGE_FOLD_AFTER)
+    if (firstText.current !== undefined && firstText.current !== message.text) {
+      firstText.current = undefined
+      setTextExpanded(true)
+    }
+  }, [markdown])
   // #1588 (user 11-13「界面也是一团乱的」): work belongs in a workspace, so a run in a chat channel shows
   // its latest CHAT_RUN_STEPS steps and a count; the whole run stays visible in a workspace.
-  // #1598: only while it runs, in the brief view; a finished card and the 「细节」 view list every step.
-  const foldSteps = chatRoom && card?.state === 'running' && (cardView === 'brief' || chipsOf(card) !== undefined)
+  // #1598: only while it runs, in the brief view; a finished card and the 「详细」 view list every step.
+  const foldSteps = chatRoom && card?.state === 'running' && cardView === 'brief'
   const stepLines = role === 'progress' ? shown.slice(shown.indexOf('\n') + 1).split('\n') : []
   const steps = foldSteps && stepLines.length > CHAT_RUN_STEPS
     ? [t('stepsFolded', { total: String(stepLines.length) }), ...stepLines.slice(-CHAT_RUN_STEPS)].join('\n')
@@ -464,7 +714,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
           {retrying ? t('retrying') : t('retry')}
         </button>
       )}
-      {card.action === 'configure-model' && (
+      {card.action === 'configure-model' && onConfigure !== undefined && (
         <button type="button" className={css.secondaryButton} onClick={onConfigure}>
           {t('configureModel')}
         </button>
@@ -575,20 +825,12 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
         : member === undefined || message.author_kind === 'system'
         ? <Avatar id={message.author} name={message.name} avatar={member?.avatar} avatarVersion={member?.avatarVersion} {...memberLook(member)} />
         : (
-            // Avatar opens this author's member menu; `data-avatar-menu` marks the
-            // area an outside press must not land in to keep the menu open.
-            <span className={css.avatarAnchor} data-avatar-menu onKeyDown={(event) => { if (event.key === 'Escape') onCloseMenu() }}>
-              <button type="button" className={css.avatarButton} aria-label={t('memberMenu', { name: member.name })} aria-haspopup="menu" aria-expanded={menuOpen} onClick={onAvatar}
+            // User 12-11 (「类似discord」): the avatar opens the member card beside it; a right click mentions.
+            <span className={css.avatarAnchor}>
+              <button type="button" className={css.avatarButton} aria-label={t('memberPanelOpen', { name: member.name })} title={t('memberPanelOpen', { name: member.name })} aria-haspopup="dialog" aria-expanded={avatarOpen} onClick={(event) => { onAvatar(event.currentTarget) }}
                 onContextMenu={(event) => { event.preventDefault(); onMention(member) }}>
                 <Avatar id={member.id} name={message.name} avatar={member.avatar} avatarVersion={member.avatarVersion} {...memberLook(member)} />
               </button>
-              {menuOpen && (
-                <div className={css.avatarMenu} role="menu" aria-label={t('memberMenu', { name: member.name })}>
-                  <div className={css.avatarMenuTitle}>{member.name}</div>
-                  <button type="button" role="menuitem" className={css.avatarMenuItem} onClick={() => { onMention(member) }}>{t('avatarMention')}</button>
-                  {onDm !== undefined && member.kind !== 'human' && <button type="button" role="menuitem" className={css.avatarMenuItem} onClick={() => { onCloseMenu(); onDm(member) }}>{t('dmOpen')}</button>}
-                </div>
-              )}
             </span>
           )}
       <div className={css.messageBody}>
@@ -628,8 +870,13 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
             )
           : card === undefined
           ? <>{message.text !== ''
-                ? <div className={css.bubbleLine}><HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />{toolsBesideBubble && tools}</div>
+                ? <div className={css.bubbleLine}><HighlightedMarkdown text={markdown} labels={labels} members={members} className={foldable && !textExpanded ? `${css.text} ${css.textFolded}` : css.text} measureRef={measureText} onMention={onMention} />{toolsBesideBubble && tools}</div>
                 : toolsBesideBubble && <div className={css.bubbleLine}><AttachmentList attachments={message.attachments} t={t} />{tools}</div>}
+              {foldable && message.text !== '' && (
+                <button type="button" className={css.foldToggle} aria-expanded={textExpanded} onClick={() => { setTextExpanded(previous => !previous) }}>
+                  {t(textExpanded ? 'messageFoldLess' : 'messageFoldMore')}
+                </button>
+              )}
               {(message.text !== '' || !toolsBesideBubble) && <AttachmentList attachments={message.attachments} t={t} />}
               {delivered !== undefined && <DeliveryPreview page={delivered.page} task={delivered.task} t={t} onReview={onReview} onRevise={() => { onReply(message) }} />}
               {runFailure !== undefined && (
@@ -640,7 +887,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
           : role === 'progress'
           ? (
               // #113: the run is a slim strip under the reply — spinner, step and time — that folds
-              // to a summary once done; 简略/细节 stays as the strip's own switch.
+              // to a summary once done; 简略/详细 stays as the strip's own switch.
               <div className={css.runStrip} data-state={card.state ?? 'running'}>
                 <div className={css.runHead}>
                   <span className={css.runIcon} aria-hidden />
@@ -648,11 +895,11 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
                   <span className={css.runTitle}>{runTitle(card.title, message.name)}</span>
                   <span className={css.runSummary}>{progressLines[0]}</span>
                   {failedSteps > 0 && card.state !== 'running' && <span className={css.runFailed}>{t('runFailedSteps', { count: String(failedSteps) })}</span>}
-                  {/* #1616: with step chips, a click on a chip is the detail; the 细节/简略 switch stays for older cards. */}
-                  {typeof card.brief === 'string' && chips === undefined && (
+                  {/* #2797: every progress card has the switch; 详细 opens every step of a card with chips. */}
+                  {(typeof card.brief === 'string' || chips !== undefined) && (
                     <div className={css.cardViews} role="group" aria-label={t('cardView')}>
-                      {(['detail', 'brief'] as const).map(view => (
-                        <button key={view} type="button" className={css.cardViewButton} aria-pressed={cardView === view} onClick={() => { onCardView(view) }}>
+                      {(['brief', 'detail'] as const).map(view => (
+                        <button key={view} type="button" className={css.cardViewButton} aria-pressed={cardView === view} onClick={(event) => { onCardView(view, event.currentTarget) }}>
                           {t(view === 'detail' ? 'cardViewDetail' : 'cardViewBrief')}
                         </button>
                       ))}
@@ -668,25 +915,22 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
                 )}
                 {/* #125: the brief view shows step chips when the card carries them; older cards keep the lines. */}
                 {chips !== undefined
-                  ? <StepChips chips={chips} runState={card.state} t={t} latest={foldSteps ? CHAT_RUN_STEPS : undefined} />
+                  ? cardView === 'detail' ? <StepList chips={chips} runState={card.state} t={t} /> : <StepChips chips={chips} runState={card.state} t={t} latest={foldSteps ? CHAT_RUN_STEPS : undefined} />
                   : !progressFolded && progressLines.length > 1 && (
                       <HighlightedMarkdown text={stepsMarkdown} labels={labels} members={members} className={`${css.text} ${css.runSteps}`} dataCardText onMention={onMention} />
                     )}
                 {retryButtons}
               </div>
             )
-          : role === 'permission' && card.state === 'pending'
+          : role === 'permission'
           ? (
-              // #113: the buttons are pinned above the composer so scrolling never loses them.
-              <div className={css.permInline}>
-                <span className={css.permLock} aria-hidden>●</span>
-                <HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />
-                <span className={css.permWaiting}>{t('permPending')}</span>
-              </div>
+              // Pending requests are not rows (visibleMessages): this is the decided one, with its outcome.
+              <PermissionCard messageId={message.id} name={message.name} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
+                fallback={<HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />} />
             )
           : (
               <div className={css.card} data-state={card.state} data-role={role}>
-                {card.title !== undefined && card.kind !== 'permission' && (
+                {card.title !== undefined && (
                   <div className={css.cardHead}>
                     <div className={css.cardTitle}>{card.title}</div>
                   </div>
@@ -694,7 +938,6 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
                 <HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />
                 {rawError}
                 {retryButtons}
-                {card.kind === 'permission' && <PermissionCard messageId={message.id} card={card as PermissionCardData} t={t} onDecide={onDecide} />}
                 {card.kind === 'task' && typeof card.task_id === 'number' && <TaskCard taskId={card.task_id} tasks={tasks} t={t} />}
               </div>
             )}
@@ -721,12 +964,9 @@ function PermTrayItem({ message, author, members, onMention, t, onDecide }: { me
   const card = useMemo(() => parseCard(message), [message])
   return (
     <div className={css.permTrayItem} data-message-id={message.id}>
-      <Avatar id={message.author} name={message.name} avatar={author?.avatar} avatarVersion={author?.avatarVersion} {...memberLook(author)} small />
-      <div className={css.permTrayText}>
-        <span className={css.permTrayWho}>{t('permAsks', { name: message.name })}</span>
-        <HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />
-      </div>
-      <PermissionCard messageId={message.id} card={card as PermissionCardData} t={t} onDecide={onDecide} />
+      <PermissionCard messageId={message.id} name={message.name} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
+        avatar={<Avatar id={message.author} name={message.name} avatar={author?.avatar} avatarVersion={author?.avatarVersion} {...memberLook(author)} small />}
+        fallback={<HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />} />
     </div>
   )
 }
@@ -760,59 +1000,58 @@ function CommandRow({ message, target, command, answer, t }: {
   )
 }
 
-function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQuota, t }: {
+// User 12-11 (「成员栏…压缩一下」): a row is an avatar, the name and a presence dot. A click opens the
+// member card beside the row; a right click mentions the member (as in Discord).
+function MemberGroup({ title, members, busy, leadId, openId, onPick, onOpen, t }: {
   title: string
-  /** #2404: 额度 beside each agent (old page: the profile's quota part); undefined hides it. */
-  onQuota?: (member: ChannelMember) => void
-  /** #1023 发私信 beside each agent; undefined hides it. */
-  onDm?: (member: ChannelMember) => void
   members: readonly ChannelMember[]
   busy: ReadonlySet<string>
+  leadId?: string | null
+  /** The member whose card was opened from this list. */
+  openId?: string
   onPick: (member: ChannelMember) => void
-  onEdit: (member: ChannelMember) => void
-  onRemove: (member: ChannelMember) => void
+  onOpen: (member: ChannelMember, anchor: HTMLElement) => void
   t: T
 }) {
   if (members.length === 0) return null
   return (
     <>
       <h3 className={css.groupTitle}>{title}</h3>
-      {members.map(m => (
-        <div key={m.id} className={`${css.memberRow} ${m.error ? css.memberFailed : m.online ? '' : css.offline}`}>
-          <button
-            type="button"
-            className={css.member}
-            title={t('mentionPick', { name: m.name })}
-            onClick={() => { onPick(m) }}
-          >
-            <span className={css.memberAvatar}>
-              <Avatar id={m.id} name={m.name} avatar={m.avatar} avatarVersion={m.avatarVersion} {...memberLook(m)} small />
-              <span className={m.error ? `${css.presence} ${css.errorPresence}` : css.presence} />
-            </span>
-            <span className={css.memberText}>
-              <span className={css.memberName}>{m.name}</span>
-              {m.kind === 'dsh' && m.cli === undefined && (
-                <span className={css.memberModel}>{typeof m.model === 'string' ? m.model : m.model ? `${m.model.provider}/${m.model.model}` : t('defaultModel')}</span>
-              )}
-            </span>
-            <span className={css.memberStatus} data-status={m.error ? 'error' : m.login ? 'login' : busy.has(m.id) ? 'busy' : m.online ? 'online' : 'offline'} title={m.login}>{m.error ? t('memberFailed') : m.login ? t('needsLogin') : busy.has(m.id) ? t('working') : m.online ? t('online') : t('offline')}</span>
-          </button>
-          {(m.kind === 'dsh' || ((onDm !== undefined || onQuota !== undefined) && m.kind !== 'human')) && (
-            <span className={css.memberActions} title={m.kind === 'dsh' && m.editable !== true ? t('configMember') : undefined}>
-              {onDm !== undefined && <button type="button" className={css.linkButton} onClick={() => { onDm(m) }}>{t('dmOpen')}</button>}
-              {onQuota !== undefined && <button type="button" className={css.linkButton} onClick={() => { onQuota(m) }}>{t('quotaOpen')}</button>}
-              {m.kind === 'dsh' && (m.editable === true
-                ? <>
-                    <button type="button" className={css.linkButton} onClick={() => { onEdit(m) }}>{t('editMember')}</button>
-                    <button type="button" className={css.linkButton} onClick={() => { onRemove(m) }}>{t('removeMember')}</button>
-                  </>
-                : '⚙')}
-            </span>
-          )}
-        </div>
-      ))}
+      {members.map(m => {
+        const status = m.error ? 'error' : m.login ? 'login' : busy.has(m.id) ? 'busy' : m.online ? 'online' : 'offline'
+        const statusText = m.error ? t('memberFailed') : m.login ? t('needsLogin') : busy.has(m.id) ? t('working') : m.online ? t('online') : t('offline')
+        return (
+          <div key={m.id} className={`${css.memberRow} ${m.error ? css.memberFailed : m.online ? '' : css.offline}`}>
+            <button
+              type="button"
+              className={css.member}
+              aria-label={t('memberPanelOpen', { name: m.name })}
+              aria-haspopup="dialog"
+              aria-expanded={openId === m.id}
+              title={`${m.name} · ${statusText}`}
+              onClick={(event) => { onOpen(m, event.currentTarget) }}
+              onContextMenu={(event) => { event.preventDefault(); onPick(m) }}
+            >
+              <span className={css.memberAvatar}>
+                <Avatar id={m.id} name={m.name} avatar={m.avatar} avatarVersion={m.avatarVersion} {...memberLook(m)} small />
+                <span className={css.presence} data-status={status} />
+              </span>
+              <span className={css.memberText}>
+                <span className={css.memberName}>{m.name}</span>
+              </span>
+              {m.id === leadId && <span className={css.memberLead} title={t('leadPinned')} aria-hidden>★</span>}
+              {status !== 'online' && <span className={css.memberState} data-status={status} aria-hidden>{statusText}</span>}
+            </button>
+          </div>
+        )
+      })}
     </>
   )
+}
+
+/** A member whose avatar and persona the owner can change here (UI-created DSH members). */
+function canEdit(member: ChannelMember): boolean {
+  return member.kind === 'dsh' && member.editable === true
 }
 
 /**
@@ -820,7 +1059,7 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQ
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, roomFolders, setRoomFolders, setRoomAccess, pickFolder, listFolders, recentFolders, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, listAccounts, selectAccount, addAccount, memberQuota, memberHeartbeat, setMemberHeartbeat, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #3062: the owner's earlier uploads for the member dialog's avatar picker (a friend's page has none).
@@ -974,9 +1213,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const [highlight, setHighlight] = useState(0)
   // Caret to restore after a programmatic edit, applied once the draft rendered.
   const pendingCaret = useRef<number | undefined>(undefined)
-  // Member dialog: undefined closed, null adding, a member editing.
-  const [dialog, setDialog] = useState<ChannelMember | null | undefined>(undefined)
-  const [modelsOpen, setModelsOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
   const [drawer, setDrawer] = useState<'rooms' | 'members' | undefined>(undefined)
   const roomsRef = useRef<HTMLElement>(null)
   const membersRef = useRef<HTMLElement>(null)
@@ -1032,14 +1269,48 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     setRoomsHiddenState(next)
     try { globalThis.localStorage?.setItem(ROOMS_COLLAPSED_KEY, next ? '1' : '0') } catch { /* ignore */ }
   }
-  const [membersHidden, setMembersHidden] = useState(true)
-  const [selectedMemberId, setSelectedMemberId] = useState<string | undefined>(undefined)
+  // #3085 + 12-11: board and activity columns open and close independently; both are remembered.
+  const [initialPanels] = useState(loadSidePanels)
+  const [membersHidden, setMembersHiddenState] = useState(!initialPanels.members)
+  const setMembersHidden = (hidden: boolean): void => {
+    setMembersHiddenState(hidden)
+    savePanel('members', !hidden)
+  }
+  // 12-11: dragged widths of the wide-screen side columns (px), applied as CSS vars on the page grid.
+  const [columnWidths, setColumnWidths] = useState(loadColumnWidths)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const resizeColumn = (column: ColumnId, width: number, done: boolean, floor?: number): void => {
+    setColumnWidths(prev => {
+      // Keep the chat at least 360px wide: a side column only grows into what the chat can spare.
+      const page = pageRef.current?.getBoundingClientRect().width ?? 0
+      const chat = pageRef.current?.querySelector<HTMLElement>(':scope > section')?.getBoundingClientRect().width ?? 0
+      const spare = page > 0 && chat > 0 ? Math.max(0, chat - 360) : Infinity
+      const next = width > prev[column] ? Math.min(width, prev[column] + spare) : width
+      const clamped = clampWidth(column, next, floor)
+      if (done) saveColumnWidth(column, clamped)
+      return clamped === prev[column] ? prev : { ...prev, [column]: clamped }
+    })
+  }
+  // User 12-11 (「还不如做成小弹唱窗 类似discord」): the member card open next to the avatar that was clicked.
+  // `source` names the avatar that opened it (`msg-<id>`, `list-<id>`, `head-<id>`), so that avatar shows it open.
+  // `member` is the one clicked, used when it is not in the member list (a departed author, a guest).
+  const [popout, setPopout] = useState<{ readonly id: string; readonly anchor: HTMLElement | undefined; readonly placement: PopoutPlacement; readonly source: string; readonly member?: ChannelMember } | undefined>(undefined)
+  // 12-11: the members' share of the right column under the board, and whether they are folded to one line.
+  const [membersSplit, setMembersSplit] = useState(loadSplit)
+  const [membersFolded, setMembersFoldedState] = useState(loadFolded)
+  const setMembersFolded = (folded: boolean): void => {
+    setMembersFoldedState(folded)
+    saveStored(MEMBERS_FOLDED_KEY, folded ? '1' : '0')
+  }
   const [lowQuotaIds, setLowQuotaIds] = useState<ReadonlySet<string>>(new Set())
   const [roomFilterOpen, setRoomFilterOpen] = useState(false)
   const [roomFilter, setRoomFilter] = useState('')
   const [workspacesExpanded, setWorkspacesExpanded] = useState(false)
-  const [boardDock, setBoardDock] = useState<HTMLDivElement | null>(null)
-  const [boardDocked, setBoardDocked] = useState(false)
+  const [boardWanted, setBoardWantedState] = useState(initialPanels.board)
+  const setBoardWanted = (open: boolean): void => {
+    setBoardWantedState(open)
+    savePanel('board', open)
+  }
   useEffect(() => {
     const onShortcut = (e: globalThis.KeyboardEvent): void => {
       if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
@@ -1059,7 +1330,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const [memberError, setMemberError] = useState<string | undefined>(undefined)
   const [retryingId, setRetryingId] = useState<number | undefined>(undefined)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [quotaFor, setQuotaFor] = useState<ChannelMember | undefined>(undefined)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('basic')
   const settingsButtonRef = useRef<HTMLButtonElement>(null)
   const settingsReturnRef = useRef<HTMLButtonElement | null>(null)
@@ -1110,8 +1380,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     input.setSelectionRange(next, next)
   })
 
-  // Message whose avatar menu is open (#123); keyed by message so only one row shows it.
-  const [avatarMenu, setAvatarMenu] = useState<number | undefined>(undefined)
   // 体检 #9: the message whose tools a long press opened on a touch screen; a press elsewhere closes them.
   const [toolsFor, setToolsFor] = useState<number | undefined>(undefined)
   useEffect(() => {
@@ -1127,6 +1395,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // 体检 #1: the 发私信 picker under the 私聊 heading.
   const [dmPicker, setDmPicker] = useState(false)
   const [cardViews, setCardViews] = useState<Record<number, CardView>>({})
+  const viewAnchor = useRef<Array<{ el: HTMLElement; top: number }> | undefined>(undefined)
   // #156: the 本频道进展 card folds away and stays folded across reloads, per room.
   const [progressFolded, setProgressFolded] = useState<Record<number, boolean>>({})
   const cardView = state.roomId === undefined ? CARD_VIEW_DEFAULT : cardViews[state.roomId] ?? loadCardView(state.roomId)
@@ -1137,8 +1406,12 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     saveProgressFolded(roomId, !folded)
     setProgressFolded(folds => ({ ...folds, [roomId]: !folded }))
   }
-  const chooseCardView = (view: CardView): void => {
+  const chooseCardView = (view: CardView, from: HTMLElement): void => {
     if (state.roomId === undefined) return
+    // 简略 takes one-step cards off the page, so the clicked card may go: the rows below it, then above, stand in.
+    const rows = [...logRef.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []]
+    const at = rows.findIndex(row => row.contains(from))
+    viewAnchor.current = [from, ...rows.slice(at + 1), ...rows.slice(0, Math.max(at, 0)).reverse()].map(el => ({ el, top: el.getBoundingClientRect().top }))
     const roomId = state.roomId
     saveCardView(roomId, view)
     setCardViews(views => ({ ...views, [roomId]: view }))
@@ -1151,24 +1424,22 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     })
   }
 
-  // Close the avatar menu on a press outside it (same document-press approach
-  // as the @ popup); the draft is untouched and nothing is sent.
-  useEffect(() => {
-    if (avatarMenu === undefined) return
-    const onPress = (event: MouseEvent): void => {
-      if ((event.target as Element | null)?.closest?.('[data-avatar-menu]') == null) setAvatarMenu(undefined)
-    }
-    document.addEventListener('mousedown', onPress)
-    return () => { document.removeEventListener('mousedown', onPress) }
-  }, [avatarMenu])
-
   // Filter before grouping and reading-position tracking; keep raw history for paging.
   // Task cards anchored to a progress message must remain reachable.
-  const visibleMessages = useMemo(() => state.messages.filter(m => !trivialProgress(m) || state.tasks?.some(task => task.assign_msg_id === m.id)), [state.messages, state.tasks])
+  // A pending permission request is shown once, in the tray above the composer; its row appears here when decided.
+  const visibleMessages = useMemo(() => state.messages.filter(m => !pendingPermission(m) && (!trivialProgress(m, cardView) || state.tasks?.some(task => task.assign_msg_id === m.id))), [state.messages, state.tasks, cardView])
   const failures = useMemo(() => runFailures(visibleMessages), [visibleMessages])
 
   // Rows that arrived live animate in once; the first fill, a room switch and older pages do not.
   const fresh = useMemo(() => trackLive(live.current, state.roomId, state.messages), [state.messages, state.roomId])
+
+  // #2797: the switch resizes every card in the room; the button that was clicked stays under the pointer.
+  useLayoutEffect(() => {
+    const log = logRef.current
+    const anchor = viewAnchor.current?.find(({ el }) => el.isConnected)
+    viewAnchor.current = undefined
+    if (log !== null && anchor !== undefined) log.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top
+  }, [cardView])
 
   // An older page keeps the row the reader was looking at in place (#115).
   useLayoutEffect(() => {
@@ -1208,7 +1479,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     if (roomId === undefined) return
     const first = visibleMessages.find(m => m.id > since && fresh.has(m.id) && !fromOwner(m))
     if (first !== undefined && (unread === undefined || unread.roomId !== roomId || unread.seen)) setUnread({ roomId, fromId: first.id, seen: false })
-  }, [state.messages, state.roomId, visibleMessages])
+    // #2797: state.tasks, not visibleMessages: switching 简略/详细 is no new message and must not jump to the bottom.
+  }, [state.messages, state.roomId, state.tasks])
 
   // #113: the permission tray takes room from the log, never covers it; stay at the latest message.
   const pendingKey = state.messages.filter(pendingPermission).map(m => m.id).join(',')
@@ -1290,17 +1562,25 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const showRun = (cardId: number): void => {
     if (state.roomId !== undefined) setJump({ roomId: state.roomId, messageId: cardId })
   }
-  // #125 & #2461: the title-bar avatars open the member drawer and focus that member's card.
-  const openActivity = (memberId?: string): void => {
-    if (memberId !== undefined) setSelectedMemberId(memberId)
-    const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches
-    if (narrow) {
+  // User 12-11: a click on an avatar (message, member list, top bar) opens that member's card next to it;
+  // the same avatar again closes it.
+  const togglePopout = (memberId: string, anchor: HTMLElement | undefined, placement: PopoutPlacement, source: string, member?: ChannelMember): void => {
+    setPopout(current => (current?.source === source ? undefined : { id: memberId, anchor, placement, source, member }))
+  }
+  const closePopout = useCallback((refocus: boolean): void => {
+    setPopout((current) => {
+      const anchor = current?.anchor
+      if (refocus && anchor?.isConnected === true) setTimeout(() => { anchor.focus() }, 0)
+      return undefined
+    })
+  }, [])
+  // The top bar's 「+N」 and the 显示成员 button bring the member list back (a drawer on a phone).
+  const showMembers = (): void => {
+    if (narrowPage()) {
       setDrawer('members')
     } else {
-      if (boardDocked) {
-        chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click()
-      }
       setMembersHidden(false)
+      setMembersFolded(false)
     }
   }
   const openMessage = (roomId: number, messageId: number): void => {
@@ -1323,11 +1603,14 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const guideFill = useRef<(text: string) => void>(() => {})
   const [scrollGuideTick, setScrollGuideTick] = useState(0)
   const guideUi = useGuide({
-    actions: guide, data: state.guide, guest: state.guest, local: state.local, standalone: state.standalone, roomId: state.roomId,
+    actions: guide, data: state.guide, guest: state.guest, standalone: state.standalone, roomId: state.roomId,
     dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
-    members: state.members, messages: state.messages, t,
+    // #3150: the onboarding card lives in the first chat channel only; a channel the
+    // user creates starts as a blank conversation instead of a full-screen card.
+    primary: state.rooms.find(r => r.kind !== 'workspace' && r.dm_member == null)?.id === state.roomId,
+    members: state.members, messages: state.messages, setHeartbeat: setMemberHeartbeat, t,
     fill: (text) => { guideFill.current(text) },
-    openMember: (member) => { setDrawer(undefined); setDialog(member) },
+    openMember: (member) => { setDrawer(undefined); if (member === null) setAdding(true); else togglePopout(member.id, undefined, 'side', `guide-${member.id}`, member) },
   })
   useEffect(() => {
     if (scrollGuideTick === 0) return
@@ -1338,10 +1621,40 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     else log.scrollTop = 0
     setAtBottom(log.scrollHeight <= log.clientHeight + 40)
   }, [scrollGuideTick])
+  // #3125: content that shrinks back inside the viewport (the guide card closing,
+  // a message withdrawn) fires no scroll event when scrollTop stays 0, so the last
+  // measured bottom state goes stale and the jump pill never hides. Re-measure
+  // after the scroll adjustments above whenever the contents can have changed.
+  useEffect(() => {
+    const log = logRef.current
+    if (log === null) return
+    const bottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 40 && state.hasMoreNewer !== true
+    setAtBottom(prev => prev === bottom ? prev : bottom)
+  }, [state.messages, state.hasMoreNewer, guideUi.card])
   // #2590: a bridge that starts its roles drops the connection for under a second. The page that was already up
   // stays (the notice would take the composer away under whoever is typing); a longer outage shows the notice.
   const wasReady = useRef(false)
   if (state.phase === 'ready') wasReady.current = true
+  // #2751: the open channel's folders and access, read again whenever its folder changes.
+  const folderRoom = state.rooms.find(r => r.id === state.roomId)
+  const folderChat = folderRoom?.dm_member != null ? undefined : folderRoom?.parent_id ?? folderRoom?.id
+  const folderChatRoom = state.rooms.find(r => r.id === folderChat)
+  const folderKey = `${folderChat ?? ''}|${folderChatRoom?.workspace_path ?? ''}|${(folderChatRoom?.extra_paths ?? []).join('\n')}|${String(folderChatRoom?.folder_set)}|${folderChatRoom?.access_rev ?? 0}`
+  const [folders, setFolders] = useState<{ readonly id: number; readonly data: RoomFolders }>()
+  const [folderDialog, setFolderDialog] = useState<{ readonly id: number; readonly asking: boolean }>()
+  const askFolderNext = useRef(false)
+  useEffect(() => {
+    if (folderChat === undefined || state.guest || roomFolders === undefined) return
+    let live = true
+    roomFolders(folderChat).then(data => { if (live) setFolders({ id: folderChat, data }) }).catch(() => { /* the tags wait for the next change */ })
+    return () => { live = false }
+  }, [folderKey, state.guest]) // eslint-disable-line react-hooks/exhaustive-deps
+  // #2751: a channel the owner just made asks which folder it works in, once.
+  useEffect(() => {
+    if (!askFolderNext.current || folderChat === undefined || folderRoom?.kind === 'workspace') return
+    askFolderNext.current = false
+    setFolderDialog({ id: folderChat, asking: true })
+  }, [folderChat]) // eslint-disable-line react-hooks/exhaustive-deps
   const dropped = state.phase === 'reconnecting' || state.phase === 'error'
   const [dropLong, setDropLong] = useState(false)
   useEffect(() => {
@@ -1399,8 +1712,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // #2461: single-source busy calculation shared by topbar avatars and right member drawer.
   const mates = headTeam(visibleMembers, leadId, state.tasks ?? [], state.thinking, channelRooms)
   const busy = new Set(mates.filter(m => m.state === 'busy').map(m => m.member.id))
-  const activeTaskCount = (state.tasks ?? []).filter(task => channelRooms.has(task.room_id) && (boardGroupOf(task) === 'decide' || boardGroupOf(task) === 'working')).length
-  const selectedMate = mates.find(m => m.member.id === selectedMemberId) ?? mates[0]
+  const roomTasks = boardTasks(state.tasks ?? [], state.rooms, state.taskChat ?? (room?.kind === 'workspace' ? room.parent_id : room?.id) ?? undefined, state.roomId)
+  const activeTaskCount = roomTasks.filter(isActiveTask).length
   const { chats, workspaces } = splitRooms(state.rooms)
   const filterQuery = roomFilter.trim().toLowerCase()
   const filteredChats = chats.filter(r => filterQuery === '' || r.name.toLowerCase().includes(filterQuery))
@@ -1423,9 +1736,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const visibleWorkspaces = filterQuery !== '' || workspacesExpanded
     ? matchingWorkspaces
     : matchingWorkspaces.filter(w => w.urgent)
-  const collapsedIdleCount = filterQuery !== '' || workspacesExpanded
-    ? 0
-    : matchingWorkspaces.length - visibleWorkspaces.length
   const desktopEmbed = isDesktopEmbed()
   const pendingPerms = state.messages.filter(pendingPermission)
   const questions = openQuestions(state.tasks ?? [], channelRooms)
@@ -1478,15 +1788,24 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const answerIds = new Set([...answers.values()].map(m => m.id))
 
   // A private chat renders no board, so a board left open in a channel takes no room there.
-  const boardOpen = boardDocked && dmWith === undefined
+  const boardOpen = dmWith === undefined && (boardWanted || drawer === 'members')
+  // 12-11: the right column holds the board (top) and the members (bottom); it shows while either is in it.
+  const membersAreaShown = !membersHidden || drawer === 'members'
+  const sideShown = boardOpen || !membersHidden
+  const sideWidth = boardOpen ? Math.max(columnWidths.side, SIDE_MIN_WITH_BOARD) : columnWidths.side
+  // Narrow enough that a member row is just the avatar (the board is out, so the column can shrink to a rail).
+  const sideNarrow = !boardOpen && sideWidth < 150
+  const membersFoldedNow = membersFolded && drawer !== 'members'
+  const agentMembers = visibleMembers.filter(m => m.kind !== 'human')
+  const people = peopleOf(visibleMembers.filter(m => m.kind === 'human'), state.guests, state.me, t)
+  const popoutMember = popout === undefined ? undefined : visibleMembers.find(m => m.id === popout.id) ?? people.find(m => m.id === popout.id) ?? popout.member
   const placeholder = dmWith !== undefined
     ? t('dmPlaceholder', { name: dmPeer?.name ?? room?.name ?? '' })
     : t(compactComposer() || boardOpen ? 'placeholderShort' : 'placeholder', { room: room?.name ?? '' })
-  // 体检 #10: on a phone the board and the colour switch live in the activity drawer.
-  const openBoard = (): void => {
-    setDrawer(undefined)
-    setMembersHidden(true)
-    setTimeout(() => { chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click() }, 0)
+  // The right column holds the board; on a phone that column is the drawer.
+  const toggleBoard = (open: boolean): void => {
+    if (narrowPage()) setDrawer(open ? 'members' : undefined)
+    else setBoardWanted(open)
   }
 
   const setDraft = (text: string, nextCaret: number): void => {
@@ -1499,7 +1818,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   }
 
   guideFill.current = (text) => { setDraft(text, text.length); inputRef.current?.focus() }
-  const openAddMember = (): void => { setDrawer(undefined); if (guideUi.openInstall !== undefined) guideUi.openInstall(); else setDialog(null) }
+  const openAddMember = (): void => { setDrawer(undefined); if (guideUi.openInstall !== undefined) guideUi.openInstall(); else setAdding(true) }
 
   const choose = (member: ChannelMember): void => {
     if (mention === undefined) return
@@ -1536,7 +1855,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     deleteWorkspace(r.id).catch((error: unknown) => { setRoomError(workspaceDeleteText(error, t, r.name)) })
   }
   const mentionFromAvatar = (member: ChannelMember): void => {
-    setAvatarMenu(undefined)
     pickFromList(member)
   }
 
@@ -1544,7 +1862,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     const name = (newRoom ?? '').trim()
     if (!name) { setNewRoom(undefined); return }
     setRoomError(undefined)
+    askFolderNext.current = setRoomFolders !== undefined
     createRoom(name).then(() => { setNewRoom(undefined) }).catch((error: unknown) => {
+      askFolderNext.current = false
       setRoomError(errorText(error, t, 'room', name))
     })
   }
@@ -1656,7 +1976,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       setDraft('', 0)
       if (run.panel === 'help') { setCapabilitiesDismissed(false); setHelpOpen(true); return }
       if (run.panel === 'guide') { openGuide?.(); return }
-      chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click()
+      toggleBoard(true)
       return
     }
     if (run.kind === 'send' && run.broadcast === true) { sendCommand(run.text, true); return }
@@ -1809,7 +2129,13 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   }
 
   return (
-    <div className={[css.page, roomsHidden ? css.roomsHidden : '', membersHidden ? css.membersHidden : '', boardOpen ? css.panelOpen : ''].filter(Boolean).join(' ')} data-dc-scheme={scheme}>
+    <div
+      ref={pageRef}
+      // `membersHidden` on the page now means the whole right column (board and members) is out.
+      className={[css.page, roomsHidden ? css.roomsHidden : '', sideShown ? '' : css.membersHidden, boardOpen ? css.panelOpen : '', membersAreaShown && !membersFoldedNow ? css.membersListed : ''].filter(Boolean).join(' ')}
+      data-dc-scheme={scheme}
+      style={{ '--bh-rooms-w': `${columnWidths.rooms}px`, '--bh-side-w': `${sideWidth}px` } as CSSProperties}
+    >
       {drawer !== undefined && <button className={css.drawerBackdrop} aria-label={t('closeDrawer')} onClick={() => setDrawer(undefined)} />}
       <nav ref={roomsRef} className={drawer === 'rooms' ? `${css.rooms} ${css.drawerOpen}` : css.rooms} aria-label={t('rooms')} role={drawer === 'rooms' ? 'dialog' : undefined} aria-modal={drawer === 'rooms' ? true : undefined} tabIndex={drawer === 'rooms' ? -1 : undefined}>
         <div className={css.roomsScroll}>
@@ -1849,20 +2175,28 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             <button type="button" className={css.iconButton} title={t('newRoom')} aria-label={t('newRoom')} onClick={() => { setNewRoom(''); setRoomError(undefined) }}>+</button>
           </div>
           {newRoom !== undefined && (
-            <input
-              className={css.roomInput}
-              autoFocus
-              value={newRoom}
-              maxLength={32}
-              placeholder={t('newRoomPlaceholder')}
-              aria-label={t('newRoom')}
-              onChange={(event) => { setNewRoom(event.target.value) }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !isImeEnter(event)) { event.preventDefault(); submitRoom() }
-                if (event.key === 'Escape') { setNewRoom(undefined); setRoomError(undefined) }
-              }}
-              onBlur={() => { if ((newRoom ?? '').trim() === '') setNewRoom(undefined) }}
-            />
+            <div className={css.roomCreate}>
+              <input
+                className={css.roomInput}
+                autoFocus
+                value={newRoom}
+                maxLength={32}
+                placeholder={t('newRoomPlaceholder')}
+                aria-label={t('newRoom')}
+                onChange={(event) => { setNewRoom(event.target.value) }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !isImeEnter(event)) { event.preventDefault(); submitRoom() }
+                  if (event.key === 'Escape') { setNewRoom(undefined); setRoomError(undefined) }
+                }}
+                onBlur={() => { if ((newRoom ?? '').trim() === '') setNewRoom(undefined) }}
+              />
+              {/* #3121: explicit confirm/cancel; mousedown prevention keeps the input
+                  focused so the row does not vanish before the click lands. */}
+              <div className={css.roomCreateActions}>
+                <button type="button" className={css.primaryButton} disabled={(newRoom ?? '').trim() === ''} onMouseDown={(event) => { event.preventDefault() }} onClick={submitRoom}>{t('newRoomCreate')}</button>
+                <button type="button" className={css.secondaryButton} onMouseDown={(event) => { event.preventDefault() }} onClick={() => { setNewRoom(undefined); setRoomError(undefined) }}>{t('cancel')}</button>
+              </div>
+            </div>
           )}
           {roomError !== undefined && <div className={css.sendError} role="alert">{roomError}</div>}
           {filteredChats.map((r) => {
@@ -1926,16 +2260,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                   </div>
                 )
               })}
-              {collapsedIdleCount > 0 && (
-                <button
-                  type="button"
-                  className={css.wsCollapsedRow}
-                  onClick={() => { setWorkspacesExpanded(true) }}
-                >
-                  <span>{t('workspacesCollapsed', { count: String(collapsedIdleCount) })}</span>
-                  <span className={css.wsCollapsedAction}>{t('workspacesExpand')} ▾</span>
-                </button>
-              )}
             </div>
           )}
           <div className={`${css.groupHead} ${css.dmHead}`}>
@@ -1953,9 +2277,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                     </button>
                   ))}
             </div>
-          )}
-          {startDm !== undefined && dmRooms(state.rooms).length === 0 && !dmPicker && (
-            <button type="button" className={`${css.room} ${css.dmNewRow}`} onClick={() => { setDmPicker(true) }}>+ {t('dmNew')}</button>
           )}
           {dmRooms(state.rooms)
             .filter(r => {
@@ -2032,32 +2353,32 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               <span className={css.roomName}>{dmWith !== undefined ? (state.members.find(m => m.id === dmWith)?.name ?? room?.name) : room?.name}</span>
             </span>
           )}
+          {!state.guest && dmWith === undefined && folders !== undefined && folders.id === folderChat && (
+            <FolderTag folders={folders.data} t={t} onOpen={() => { setFolderDialog({ id: folders.id, asking: false }) }} />
+          )}
           {dmWith === undefined && (
-            <TaskBoard
-              tasks={state.tasks ?? []}
-              rooms={state.rooms}
-              chatId={state.taskChat ?? (room?.kind === 'workspace' ? room.parent_id : room?.id)}
-              roomId={state.roomId}
-              t={t}
-              onOpen={openMessage}
-              onReview={reviewTask}
-              onTerminate={terminateTask}
-              dock={boardDock}
-              onDocked={(d) => { setBoardDocked(d); if (d) setMembersHidden(true) }}
-              onSwitchToMember={() => { setMembersHidden(false) }}
-            />
+            <button type="button" className={css.taskBoardTrigger} data-active={activeTaskCount > 0 || undefined} aria-label={t('taskBoardOpen')} aria-expanded={boardOpen} onClick={() => { toggleBoard(!boardOpen) }}>
+              {activeTaskCount > 0 && <span className={css.pulseAmber} aria-hidden="true" />}
+              <span>{activeTaskCount > 0 ? t('taskPillCount', { count: String(activeTaskCount) }) : t('taskPillIdle')}</span>
+            </button>
           )}
           <span className={css.headSpacer} />
           {dmWith === undefined && (
             <HeadTeam
               mates={mates}
-              selectedId={!membersHidden ? selectedMate?.member.id : undefined}
+              selectedId={popout?.source.startsWith('head-') === true ? popout.id : undefined}
               lowQuotaIds={lowQuotaIds}
               t={t}
-              onOpen={openActivity}
+              onOpen={(id, anchor) => { togglePopout(id, anchor, 'below', `head-${id}`) }}
+              onMore={showMembers}
             />
           )}
           {!state.guest && dmWith === undefined && <button type="button" className={css.inviteButton} aria-label={`+ ${t('addMember')}`} onClick={openAddMember}>{t('inviteAi')}</button>}
+          {membersHidden && dmWith === undefined && (
+            <button type="button" className={css.membersShowButton} title={t('membersShow')} aria-label={t('membersShow')} onClick={showMembers}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></svg>
+            </button>
+          )}
           <button ref={membersToggleRef} type="button" className={css.mobileButton} aria-label={t('showMembers')} aria-expanded={drawer === 'members'} onClick={() => setDrawer(drawer === 'members' ? undefined : 'members')}>{t('membersButton')}</button>
         </header>
         {/* #115: the log and its floating pill/undo toast share one box, so they sit just above the composer and any tray. */}
@@ -2109,14 +2430,12 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                   member={byId.get(m.author)}
                   members={visibleMembers}
                   t={t}
-                  onConfigure={() => { if (!openModelSettings()) setModelsOpen(true) }}
-                  menuOpen={avatarMenu === m.id}
+                  onConfigure={openModelSettings}
+                  avatarOpen={popout?.source === `msg-${m.id}`}
                   cardView={cardView}
                   onCardView={chooseCardView}
-                  onAvatar={() => { setAvatarMenu(avatarMenu === m.id ? undefined : m.id) }}
-                  onCloseMenu={() => { setAvatarMenu(undefined) }}
+                  onAvatar={(anchor) => { togglePopout(m.author, anchor, 'side', `msg-${m.id}`) }}
                   onMention={mentionFromAvatar}
-                  onDm={startDm}
                   onReview={reviewTask}
                   onDecide={decidePermission}
                   onRetry={handleRetry}
@@ -2168,8 +2487,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           joins={!state.guest ? (state.joins ?? []) : []}
           decideJoin={!state.guest ? decideJoin : undefined}
           t={t}
-          onAnswer={answerTask}
-          isImeEnter={isImeEnter}
         />
         <div className={css.composer} ref={composerRef}>
           {helpOpen && <CapabilityList key={state.roomId} t={t} onClose={() => { setHelpOpen(false) }} />}
@@ -2201,7 +2518,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                     <span className={css.mentionName}>{m.name}</span>
                     <KindTag name={m.name} kind={m.kind} cli={m.cli} t={t} />
                     <span className={css.mentionMeta} title={m.login}>
-                      {m.error ? t('memberFailed') : m.login ? t('needsLogin') : busy.has(m.id) ? t('working') : m.online ? `@${m.id}` : t('offline')}
+                      {m.error ? t('memberFailed') : m.login ? t('needsLogin') : busy.has(m.id) ? t('working') : m.online ? (m.kind === 'human' ? '' : `@${m.id}`) : t('offline')}
                     </span>
                   </div>
                 ))}
@@ -2313,123 +2630,98 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           </div>
         </div>
       </section>
-      {/* #125: the task board's column beside the chat on wide screens (TaskBoard renders into it). */}
-      <div ref={setBoardDock} className={css.sideDock} />
-      <aside ref={membersRef} className={drawer === 'members' ? `${css.members} ${css.drawerOpen}` : css.members} role={drawer === 'members' ? 'dialog' : undefined} aria-modal={drawer === 'members' ? true : undefined} aria-label={t('activityPanel')} tabIndex={drawer === 'members' ? -1 : undefined}>
-        <div className={css.drawerTopTabs}>
-          <div className={css.segMini}>
-            <span className={`${css.segMiniBtn} ${css.segMiniOn}`}>
-              {selectedMate !== undefined ? t('drawerMemberTab', { name: selectedMate.member.name }) : t('activityPanel')}
-            </span>
-            {dmWith === undefined && (
-              <button type="button" className={css.segMiniBtn} onClick={openBoard}>
-                {t('drawerBoardTab', { count: String(activeTaskCount) })}
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            className={css.sidePanelClose}
-            aria-label={t('collapseMembers')}
-            title={t('collapseMembers')}
-            aria-expanded={!membersHidden}
-            onClick={() => { if (drawer === 'members') setDrawer(undefined); else setMembersHidden(true) }}
+      {!roomsHidden && <ColumnResizer column="rooms" gridColumn={1} edge="end" width={columnWidths.rooms} label={t('resizeRooms')} onWidth={(w, done) => { resizeColumn('rooms', w, done) }} />}
+      {sideShown && <ColumnResizer column="side" gridColumn={roomsHidden ? 2 : 3} edge="start" width={sideWidth} floor={boardOpen ? SIDE_MIN_WITH_BOARD : undefined} label={t('resizeSide')} onWidth={(w, done) => { resizeColumn('side', w, done, boardOpen ? SIDE_MIN_WITH_BOARD : undefined) }} />}
+      {/* User 12-11 (「成员栏能不能跟任务版放在一起」): one right column, the task board on top (TaskBoard renders
+          into the dock) and the members compressed under it, split by a bar that drags. */}
+      <aside ref={membersRef} className={drawer === 'members' ? `${css.members} ${css.drawerOpen}` : css.members} role={drawer === 'members' ? 'dialog' : undefined} aria-modal={drawer === 'members' ? true : undefined} aria-label={t('activityPanel')} tabIndex={drawer === 'members' ? -1 : undefined} data-side-narrow={sideNarrow && drawer !== 'members' ? '' : undefined}>
+        {boardOpen && <TaskBoard tasks={roomTasks} rooms={state.rooms} members={state.members} roomId={state.roomId} t={t} onClose={() => { if (drawer === 'members') setDrawer(undefined); else setBoardWanted(false) }} />}
+        {boardOpen && membersAreaShown && !membersFoldedNow && <SplitResizer share={membersSplit} label={t('resizeSplit')} onShare={(share, done) => { setMembersSplit(share); if (done) saveStored(MEMBERS_SPLIT_KEY, String(share)) }} />}
+        {membersAreaShown && (
+          <div
+            className={css.membersArea}
+            data-folded={membersFoldedNow ? '' : undefined}
+            style={boardOpen && !membersFoldedNow ? { flex: `0 0 ${(membersSplit * 100).toFixed(1)}%` } : undefined}
           >
-            ×
-          </button>
-        </div>
-        {selectedMate !== undefined && (
-          <div className={css.drawerHeroStack}>
-            <div className={css.memberHero}>
-              <div className={css.memberHeroTop}>
-                <Avatar id={selectedMate.member.id} name={selectedMate.member.name} avatar={selectedMate.member.avatar} avatarVersion={selectedMate.member.avatarVersion} {...memberLook(selectedMate.member)} />
-                <div className={css.memberHeroMeta}>
-                  <div className={css.memberHeroTitleRow}>
-                    <b className={css.memberHeroName}>{selectedMate.member.name}</b>
-                    <span className={css.memberHeroPill} data-state={selectedMate.state}>
-                      {selectedMate.state === 'busy'
-                        ? t('working')
-                        : selectedMate.state === 'login'
-                          ? t('needsLogin')
-                          : selectedMate.state === 'error'
-                            ? t('memberFailed')
-                            : selectedMate.state === 'offline'
-                              ? t('offline')
-                              : selectedMate.isLead ? `${t('leadPinned')} · ${t('online')}` : t('online')}
-                    </span>
-                  </div>
-                  {selectedMate.isLead && <div className={css.memberHeroSub}>{t('leadCardHint')}</div>}
-                </div>
-              </div>
-              {selectedMate.task !== undefined && (
-                <div className={css.memberHeroTask}>
-                  <b>{t('memberCurrentTask', { id: String(selectedMate.task.id) })}</b>
-                  <div>{selectedMate.task.title}</div>
-                </div>
+            <div className={css.membersHead}>
+              <button
+                type="button"
+                className={css.membersFold}
+                aria-expanded={!membersFoldedNow}
+                title={drawer === 'members' ? undefined : t(membersFoldedNow ? 'membersExpand' : 'membersCollapse')}
+                disabled={drawer === 'members'}
+                onClick={() => { setMembersFolded(!membersFolded) }}
+              >
+                <span className={css.membersFoldText}>{t('membersArea', { count: String(visibleMembers.length) })}</span>
+                <span className={css.membersFoldCount} aria-hidden="true">{visibleMembers.length}</span>
+                {drawer !== 'members' && <span className={css.membersChevron} aria-hidden="true">{membersFoldedNow ? '▸' : '▾'}</span>}
+              </button>
+              {!(boardOpen && drawer === 'members') && (
+              <button
+                type="button"
+                className={css.sidePanelClose}
+                aria-label={t('membersClose')}
+                title={t('membersClose')}
+                onClick={() => { if (drawer === 'members') setDrawer(undefined); else setMembersHidden(true) }}
+              >
+                ×
+              </button>
               )}
             </div>
-            {!state.guest && (
-              <div className={css.memberKvCard}>
-                <div className={css.memberKvRow}>
-                  <span className={css.memberKvLabel}>{t('memberRunModel')}</span>
-                  <span className={css.memberKvVal}>
-                    {typeof selectedMate.member.model === 'string'
-                      ? selectedMate.member.model
-                      : selectedMate.member.model
-                        ? `${selectedMate.member.model.provider}/${selectedMate.member.model.model}`
-                        : selectedMate.member.cli ?? 'auto'}
-                  </span>
-                </div>
-                {memberQuota !== undefined && showsQuota(selectedMate.member, state.guest) && (
-                  <MemberQuota member={selectedMate.member} memberQuota={memberQuota} always t={t} />
+            {!membersFoldedNow && (
+              <div className={css.membersScroll}>
+                {!state.guest && drawer === 'members' && (
+                  <button ref={settingsButtonRef} type="button" className={`${css.addMemberButton} ${css.settingsButton}`} disabled={room === undefined} onClick={() => { settingsReturnRef.current = membersToggleRef.current; setDrawer(undefined); setSettingsTab('basic'); setSettingsOpen(true) }}>
+                    {t('channelSettings')}
+                  </button>
+                )}
+                {memberError !== undefined && <div className={css.sendError} role="alert">{memberError}</div>}
+                <MemberGroup title={t('agents', { count: String(agentMembers.length) })} members={agentMembers} busy={busy} leadId={leadId} openId={popout?.source.startsWith('list-') === true ? popout.id : undefined} onPick={pickFromList} onOpen={(m, anchor) => { togglePopout(m.id, anchor, 'side', `list-${m.id}`, m) }} t={t} />
+                <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} leadId={leadId} openId={popout?.source.startsWith('list-') === true ? popout.id : undefined} onPick={pickFromList} onOpen={(m, anchor) => { togglePopout(m.id, anchor, 'side', `list-${m.id}`, m) }} t={t} />
+                {!desktopEmbed && !state.guest && listAccounts !== undefined && selectAccount !== undefined && addAccount !== undefined && (
+                  <AccountsCard listAccounts={listAccounts} selectAccount={selectAccount} addAccount={addAccount} roomId={state.roomId} tick={state.accountsTick ?? 0} memberCount={state.members.length} t={t} />
                 )}
               </div>
             )}
-            <div className={css.drawerBtnGrid}>
-              <button type="button" className={css.drawerActionBtn} onClick={() => { pickFromList(selectedMate.member) }}>
-                {t('memberActionMention')}
-              </button>
-              {!state.guest && (
-                <button
-                  type="button"
-                  className={css.drawerActionBtn}
-                  onClick={() => {
-                    if (selectedMate.member.kind === 'dsh' && selectedMate.member.editable === true) {
-                      setDialog(selectedMate.member)
-                    } else if (!openModelSettings()) {
-                      setModelsOpen(true)
-                    }
-                  }}
-                >
-                  {t('memberActionPersona')}
-                </button>
-              )}
-              {dmWith === undefined && startDm !== undefined && (
-                <button type="button" className={css.drawerActionBtn} onClick={() => { startDm(selectedMate.member) }}>
-                  {t('dmOpen')}
-                </button>
-              )}
-            </div>
           </div>
         )}
-        {!state.guest && drawer === 'members' && (
-          <button ref={settingsButtonRef} type="button" className={`${css.addMemberButton} ${css.settingsButton}`} disabled={room === undefined} onClick={() => { settingsReturnRef.current = membersToggleRef.current; setDrawer(undefined); setSettingsTab('basic'); setSettingsOpen(true) }}>
-            {t('channelSettings')}
-          </button>
-        )}
-        {memberError !== undefined && <div className={css.sendError} role="alert">{memberError}</div>}
-        <hr className={css.memberListDivider} />
-        <MemberGroup title={t('agents', { count: String(visibleMembers.filter(m => m.kind !== 'human').length) })} members={visibleMembers.filter(m => m.kind !== 'human')} busy={busy} onPick={(m) => { setSelectedMemberId(m.id); pickFromList(m) }} onEdit={setDialog} onRemove={confirmRemove} onDm={dmWith === undefined ? startDm : undefined} onQuota={!state.guest && memberQuota !== undefined ? setQuotaFor : undefined} t={t} />
-        {(() => {
-          const people = peopleOf(visibleMembers.filter(m => m.kind === 'human'), state.guests, state.me, t)
-          return <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} t={t} />
-        })()}
-        {!desktopEmbed && !state.guest && listAccounts !== undefined && selectAccount !== undefined && addAccount !== undefined && (
-          <AccountsCard listAccounts={listAccounts} selectAccount={selectAccount} addAccount={addAccount} roomId={state.roomId} tick={state.accountsTick ?? 0} memberCount={state.members.length} t={t} />
-        )}
       </aside>
+      {popoutMember !== undefined && popout !== undefined && (
+        <MemberPopout
+          key={popout.source}
+          member={popoutMember}
+          anchor={popout.anchor}
+          placement={popout.placement}
+          mate={mates.find(m => m.member.id === popoutMember.id)}
+          guest={state.guest === true}
+          editable={state.guest !== true && canEdit(popoutMember)}
+          updateMember={updateMember}
+          listModels={listModels}
+          listUploadedAvatars={state.guest === true ? undefined : listUploads}
+          listPersonas={listPersonas}
+          memberHeartbeat={memberHeartbeat}
+          setMemberHeartbeat={setMemberHeartbeat}
+          access={folders?.id === folderChat ? folders?.data.access?.members.find(m => m.id === popoutMember.id) : undefined}
+          folderSet={folders?.id === folderChat ? folders?.data.folder_set : undefined}
+          onPickAccess={setRoomAccess === undefined || folderChat === undefined ? undefined : async (level) => { setFolders({ id: folderChat, data: await setRoomAccess(folderChat, { level, member: popoutMember.id }) }) }}
+          onMention={pickFromList}
+          onDm={dmWith === undefined ? startDm : undefined}
+          onRemove={state.guest !== true && popoutMember.kind === 'dsh' && popoutMember.editable === true ? (m) => { closePopout(false); confirmRemove(m) } : undefined}
+          onClose={closePopout}
+          t={t}
+        />
+      )}
       <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} onLowQuotaChange={setLowQuotaIds} t={t} />
-      {quotaFor !== undefined && memberQuota !== undefined && <QuotaDialog member={quotaFor} memberQuota={memberQuota} onClose={() => { setQuotaFor(undefined) }} t={t} />}
+      {folderDialog !== undefined && setRoomFolders !== undefined && pickFolder !== undefined && listFolders !== undefined && recentFolders !== undefined && <FolderDialog
+        key={`${folderDialog.id}-${String(folderDialog.asking)}`}
+        roomId={folderDialog.id}
+        folders={folders?.id === folderDialog.id ? folders.data : { workspace_path: '', extra_paths: [], folder_set: false, shared_with: [] }}
+        asking={folderDialog.asking}
+        actions={{ setRoomFolders, setRoomAccess, pickFolder, listFolders, recentFolders }}
+        t={t}
+        onClose={() => { setFolderDialog(undefined) }}
+        onSaved={data => { setFolders({ id: folderDialog.id, data }) }}
+      />}
       {settingsOpen && room !== undefined && <ChannelSettingsDialog
         key={room.id}
         room={room}
@@ -2445,28 +2737,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         t={t}
         onClose={() => { setSettingsOpen(false) }}
       />}
-      {modelsOpen && <div className={css.dialogBackdrop} onClick={() => { setModelsOpen(false) }}>
-        <section className={css.dialog} role="dialog" aria-modal="true" aria-label={t('configureModel')} onClick={event => { event.stopPropagation() }}>
-          <button type="button" className={css.secondaryButton} onClick={() => { setModelsOpen(false) }}>{t('close')}</button>
-          {/* Slot names are global: `settings.section` belongs to the settings shell, and a second
-              declaration throws at boot and unmounts the whole shell. Point to Settings → Models instead. */}
-          <p>{t('configureModelHint')}</p>
-        </section>
-      </div>}
-      {dialog !== undefined && (
-        <MemberDialog
-          member={dialog ?? undefined}
-          listModels={listModels}
-          listClis={listClis}
-          listPersonas={listPersonas}
-          listUploadedAvatars={state.guest ? undefined : listUploads}
-          members={state.members}
-          memberQuota={dialog !== null && !state.guest && showsQuota(dialog, state.guest) ? memberQuota : undefined}
-          onSubmit={input => (dialog === null ? addMember(input) : updateMember(dialog.id, input))}
-          onClose={() => { setDialog(undefined) }}
-          t={t}
-        />
-      )}
+      {adding && <MemberDialog standalone={state.standalone} listClis={listClis} members={state.members} onSubmit={addMember} onClose={() => { setAdding(false) }} t={t} />}
       {guideUi.dialog}
     </div>
   )

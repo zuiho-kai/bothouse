@@ -30,7 +30,9 @@ const capacityCooldownMax = 20 * time.Minute // 用户原话「最多 20 分钟�
 
 var quotaResetDurationRE = regexp.MustCompile(`(?i)Resets in ([0-9hms.]+)`)
 
-func quotaCoolingDuration(msg string) (time.Duration, bool) {
+// QuotaCoolingDuration reads the countdown of a spent-quota refusal ("quota" or
+// RESOURCE_EXHAUSTED plus "Resets in <duration>").
+func QuotaCoolingDuration(msg string) (time.Duration, bool) {
 	lower := strings.ToLower(msg)
 	if !strings.Contains(lower, "quota") && !strings.Contains(lower, "resource_exhausted") {
 		return 0, false
@@ -61,8 +63,7 @@ var rateLimitRE = regexp.MustCompile(`(?i)\b429\b|too many requests|rate[ _-]?li
 // isRateLimitError matches a provider/relay rate-limit failure, e.g. Codex's
 // "exceeded retry limit, last status: 429 Too Many Requests".
 func isRateLimitError(msg string) bool {
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "quota") || strings.Contains(lower, "resource_exhausted") {
+	if quotaErrorText(msg) {
 		return false // a spent quota (also sent as 429) cools down until its reset, see quota_cooling.go
 	}
 	return rateLimitRE.MatchString(msg)
@@ -672,7 +673,7 @@ func (e *Engine) capacityCoolingUntil() time.Time {
 }
 
 func (e *Engine) quotaCoolingUntilFor(scope quotaScope, msg string) (time.Time, bool) {
-	d, ok := quotaCoolingDuration(msg)
+	d, ok := QuotaCoolingDuration(msg)
 	if !ok {
 		return time.Time{}, false
 	}

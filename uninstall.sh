@@ -24,6 +24,31 @@
 #   BOTHOUSE_APP_DIRS  folders searched for Bothouse.app (default: /Applications ~/Applications)
 # On Windows use uninstall.ps1 (PowerShell):
 #   irm https://raw.githubusercontent.com/zuiho-kai/bothouse/main/uninstall.ps1 | iex
+# Kill guard copied verbatim from bridge/contrib/lead/killguard.sh (#2740); test_killguard.py keeps it identical.
+kg_kill() {
+  local sig=-TERM grp= p me=$$ sub=${BASHPID:-$$} pp=$PPID pg rc=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -g) grp=-; shift ;;
+      -[A-Z]*) sig=$1; shift ;;
+      --) shift; break ;;
+      -*) echo "kg_kill: refused option '$1' (signals by name only); nothing sent" >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || { echo "kg_kill: no pid given; nothing sent" >&2; return 2; }
+  pg=$(ps -o pgid= -p "$me" | tr -d ' ')
+  for p in "$@"; do
+    case "$p" in ''|*[!0-9]*) echo "kg_kill: refused '$p': not an exact pid; nothing sent" >&2; return 2 ;; esac
+    if [ "$p" -le 1 ] || [ "$p" -eq "$me" ] || [ "$p" -eq "$sub" ] || [ "$p" -eq "$pp" ] || [ "$p" -eq "${pg:-0}" ]; then
+      echo "kg_kill: refused pid $p (0/1, this shell, its parent or its own group leader); nothing sent" >&2
+      return 2
+    fi
+  done
+  for p in "$@"; do kill "$sig" -- "$grp$p" 2>/dev/null || rc=1; done
+  return $rc
+}
+
 set -u
 
 # Everything runs from main, called on the last line: a `curl | sh` cut short runs nothing.
@@ -278,7 +303,7 @@ main() {
 
   # processes (the list taken above, plus anything started since by the same paths)
   if [ -s "$tmp/pids" ]; then
-    cut -f1 "$tmp/pids" | while read -r pid; do kill "$pid" 2>/dev/null; done
+    cut -f1 "$tmp/pids" | while read -r pid; do kg_kill -TERM "$pid" 2>/dev/null; done
     i=0
     while [ $i -lt 10 ]; do
       alive=0
@@ -286,7 +311,7 @@ main() {
       [ "$alive" = 0 ] && break
       sleep 1; i=$((i + 1))
     done
-    for pid in $(cut -f1 "$tmp/pids"); do kill -9 "$pid" 2>/dev/null; done
+    for pid in $(cut -f1 "$tmp/pids"); do kg_kill -KILL "$pid" 2>/dev/null; done
     say "$(m "stopped bothouse processes" "已结束 bothouse 进程")"
   fi
 

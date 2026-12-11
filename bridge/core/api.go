@@ -210,6 +210,7 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	s.mux.HandleFunc("/relay/send", s.handleRelaySend)
 	s.mux.HandleFunc("/relay/bind", s.handleRelayBind)
 	s.mux.HandleFunc("/relay/binding", s.handleRelayBinding)
+	s.mux.HandleFunc("/tap", s.handleTap) // bridge tool calls from `bothouse mcp-tap` (api_tap.go)
 
 	return s, nil
 }
@@ -569,7 +570,7 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 			engine.crossChannelWake(req.FromSession, req.SessionKey, req.Message)
 		}
 		if req.MentionAssigner > 0 && !req.DM && req.TaskText == nil {
-			wakeAssignerOnPass(engine, teamChatKey(req.SessionKey), req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", rawMessage, false, false)
+			wakeAssignerOnPass(engine, engine.name, teamChatKey(req.SessionKey), req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", rawMessage, false, false)
 		}
 	}
 

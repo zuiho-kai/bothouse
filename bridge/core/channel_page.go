@@ -35,6 +35,7 @@ const (
 	channelPageLog    = "standalone.log"
 	// the last port: a page that closed cleanly (a reboot) removed standalone.json, and a page back on another
 	// port changes every role's address, which restarts the bridge and closes the desktop window (#2590)
+	// It also says this machine chatted on the page (restoreChannelPage).
 	channelPagePort = "standalone.port"
 	// 来源：管理接口默认 9820（main.go），频道页取其后的 9830；被占就换空闲端口并记下（实现者定）。
 	channelPageDefaultPort = 9830
@@ -106,11 +107,7 @@ func channelPageStale(p ChannelPage) bool {
 // Like StopChannelPageForDSH, only the recorded owner of the channel data is stopped (a recorded PID alone may
 // be another process by now). Reports whether it is gone.
 func stopStaleChannelPage(p ChannelPage) bool {
-	var owner struct {
-		PID int `json:"pid"`
-	}
-	b, err := os.ReadFile(filepath.Join(collabDataDir(), "collab.owner.json"))
-	if err != nil || json.Unmarshal(b, &owner) != nil || owner.PID != p.PID {
+	if owner, ok := channelPageHoldsChannels(); !ok || owner.PID != p.PID {
 		return false
 	}
 	slog.Info("channel page: the plugin was updated since it started, restarting it on the new code",
@@ -334,6 +331,49 @@ func ChannelPageYieldsToDSH() bool {
 	return !ok || owner.PID != p.PID
 }
 
+// channelPageHoldsChannels: the standalone page is alive and is the recorded owner of the channel data, so it
+// serves the channels even while a `dsh web` runs beside it (#2811).
+func channelPageHoldsChannels() (ChannelPage, bool) {
+	p, ok := recordedChannelPage()
+	if !ok || !processAlive(p.PID) {
+		return ChannelPage{}, false
+	}
+	var owner struct {
+		PID int `json:"pid"`
+	}
+	b, err := os.ReadFile(filepath.Join(collabDataDir(), "collab.owner.json"))
+	if err != nil || json.Unmarshal(b, &owner) != nil || owner.PID != p.PID {
+		return ChannelPage{}, false
+	}
+	return p, true
+}
+
+// restoreChannelPage puts the marker back on a machine that lost its page to a DSH that does not serve the
+// channels (#2811: before, opening DSH for anything stopped the page, and the chat stayed blank for good).
+// The recorded port says the page was used here. A DSH with the channel plugin is left alone: it serves them.
+func restoreChannelPage() {
+	if ChannelPageWanted() || ChannelPageYieldsToDSH() || dshDesktopPluginInstalled() {
+		return
+	}
+	if _, err := os.Stat(channelPagePath(channelPagePort)); err != nil {
+		return
+	}
+	if m, _, err := readPluginManifest(dshProfileDir()); err != nil || hasDSHChannelPlugin(m.Dependencies) {
+		return
+	}
+	slog.Info("channel page: kept up again, DSH does not serve the channels")
+	markChannelPage()
+}
+
+func hasDSHChannelPlugin(dependencies map[string]string) bool {
+	for name := range dependencies {
+		if dshPluginName(name) {
+			return true
+		}
+	}
+	return false
+}
+
 // DropChannelPage removes the marker: this machine no longer uses the standalone page, so
 // KeepChannelPage stops starting it. Before, nothing ever removed it, and a machine that once had the
 // page kept it over a DSH set up later (#2190 审查 10). A running page is left alone here; it is
@@ -352,17 +392,18 @@ func DropChannelPage(why string) {
 // and never imported the wizard's roles: openDSHWeb then saw them still waiting and started dsh web
 // over and over (windows-e2e run 46436925904). DSH serves the same channel data, so no conversation is
 // lost. Only a page that answers on its recorded port and is the recorded owner of the data is stopped:
-// a recorded PID alone may belong to another process by now (#2190 审查 11).
+// a recorded PID alone may belong to another process by now (#2190 审查 11). And only where the wizard set up
+// DSH members: any other DSH (opened for its plugins or models) does not serve the channels, and stopping the
+// page left the chat blank (#2811).
 func StopChannelPageForDSH() error {
+	if !DSHRouteConfigured() {
+		return nil
+	}
 	p, ok := runningChannelPage()
 	if !ok {
 		return nil
 	}
-	var owner struct {
-		PID int `json:"pid"`
-	}
-	b, err := os.ReadFile(filepath.Join(collabDataDir(), "collab.owner.json"))
-	if err != nil || json.Unmarshal(b, &owner) != nil || owner.PID != p.PID {
+	if _, ok := channelPageHoldsChannels(); !ok {
 		return nil
 	}
 	DropChannelPage("DSH starts on this machine")
@@ -475,6 +516,7 @@ func KeepChannelPage(configPath string) func() {
 
 // keepChannelPageOnce is one KeepChannelPage check: nil when there is nothing to do or the page runs.
 func keepChannelPageOnce(ctx context.Context, configPath string, missSince *time.Time) error {
+	restoreChannelPage()
 	if !ChannelPageWanted() {
 		return nil
 	}

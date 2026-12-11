@@ -26,7 +26,7 @@ const sw = (over: Partial<FeatureState>): FeatureState => ({
 const list: FeatureState[] = [
   sw({}),
   sw({ key: 'instant_reply.enabled', name: '收到先回一句', restart: false, on: false, default: false, running: false }),
-  sw({ key: 'channel_isolation.enabled', name: '频道记忆与上下文隔离', restart: false, on: false, default: false, running: false }),
+  sw({ key: 'tts.enabled', name: '语音回复', on: false, default: false, running: false, unconfigured: true }),
   sw({ key: 'team_board', scope: 'project', project: 'juzi', name: '团队状态板', restart: false }),
   sw({ key: 'team_board', scope: 'project', project: 'whale', name: '团队状态板', restart: false, on: false, running: false }),
 ];
@@ -50,14 +50,17 @@ const click = async (el: Element | null) => {
 const q = (c: HTMLElement, id: string) => c.querySelector(`[data-testid="${id}"]`);
 
 describe('功能开关页', () => {
-  it('lists every global switch with its value, default and restart note, and one column per role', async () => {
+  it('lists every global switch that is set up, with its value, default and restart note, and one column per role', async () => {
     vi.mocked(getFeatures).mockResolvedValue({ features: list, lang: 'zh' });
     const c = await render();
     const stream = q(c, 'feature-stream_preview.enabled')!;
     expect(stream.textContent).toContain('回复流式预览');
     expect(stream.textContent).toContain('默认开');
     expect(stream.textContent).toContain('改后要重启');
-    expect(stream.textContent).toContain('stream_preview.enabled');
+    const keyDetails = stream.querySelector('[data-testid="feature-key-details-stream_preview.enabled"]') as HTMLDetailsElement | null;
+    expect(keyDetails).toBeTruthy();
+    expect(keyDetails!.open).toBe(false);
+    expect(keyDetails!.querySelector('code')!.textContent).toContain('stream_preview.enabled');
     expect(stream.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('true');
     const instant = q(c, 'feature-instant_reply.enabled')!;
     expect(instant.textContent).toContain('默认关');
@@ -65,7 +68,7 @@ describe('功能开关页', () => {
     expect(instant.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('false');
     expect(q(c, 'feature-juzi/team_board')!.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('true');
     expect(q(c, 'feature-whale/team_board')!.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('false');
-    expect(q(c, 'feature-channel_isolation.enabled')!.querySelector('a')!.getAttribute('href')).toContain('/isolation');
+    expect(q(c, 'feature-tts.enabled')).toBeNull();
     expect(q(c, 'features-pending')).toBeNull();
   });
 

@@ -1,7 +1,7 @@
 {
   "name": "bothouse-dsh-devices",
   "version": "0.1.0",
-  "description": "Pair another computer by a one-time number and drive its channels, desk and panel.",
+  "description": "Pair a phone or another computer by a one-time number, and see desktop pets, tray clients and other companions.",
   "type": "module",
   "main": "./index.js",
   "exports": {

@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// Per-turn spend cap (#1701). A cron turn, a timer turn and any turn in a workspace channel
+// Per-turn spend cap (#1701), off unless [turn_spend_cap] sets it (#2786, user 12-11
+// 「不要搞费用上限」). When set, a cron turn, a timer turn and any turn in a workspace channel
 // may cost at most a fixed amount; a turn that goes over is stopped mid-way, the way /stop
 // stops it, and its chat is told which task, how much it spent and what the cap is.
 //
@@ -19,23 +20,17 @@ import (
 // usage price table. A backend without such a log cannot be measured mid-turn and keeps
 // only its time limit.
 
-// TurnSpendCaps is the most one turn may cost, in USD, by kind of turn. Zero means the
-// built-in value.
+// TurnSpendCaps is the most one turn may cost, in USD, by kind of turn. Zero means no cap.
 type TurnSpendCaps struct {
 	Cron      float64 `toml:"cron"`
 	Timer     float64 `toml:"timer"`
 	Workspace float64 `toml:"workspace"` // any turn in a workspace channel, whoever started it
 }
 
-// defaultTurnSpendCaps is 5x what a normal (p75) turn of each kind costs, rounded. At these
-// values about 1% of cron turns, 4% of timer turns and 2-3% of workspace turns are stopped.
-// 数据：11-16 线上日志统计，一轮花费 p75 为 cron 0.23、timer 1.04、工作区 4.16 美元，取 5 倍取整。
-var defaultTurnSpendCaps = TurnSpendCaps{Cron: 1, Timer: 5, Workspace: 20} // 数据：同上一行，5 倍 p75 取整
-
 // turnWarnAt is the share of a turn's spend cap, and of a scheduled turn's time limit, at which
 // the turn is told to hand in what it has (#1744). Before, a turn over its limit was only
 // stopped: 11-16 23:02 a cron turn at 1.016 USD of 1 was cut and left nothing.
-// 数据：上限是一轮正常花费（p75）的 5 倍（见 defaultTurnSpendCaps），八成处提醒，留下的两成正好是一轮正常花费，够写完答复。
+// 数据：上限原是一轮正常花费（p75）的 5 倍，八成处提醒，留下的两成正好是一轮正常花费，够写完答复。
 const turnWarnAt = 0.8
 
 // turnSpendCheckEvery is how often a capped turn's spend is read from the logs.
@@ -68,18 +63,9 @@ type turnSpendSetup struct {
 
 var turnSpendCfg atomic.Pointer[turnSpendSetup]
 
-// SetTurnSpendCap turns the per-turn spend cap on: sources are the CLI logs spend is read
+// SetTurnSpendCap sets the per-turn spend cap: sources are the CLI logs spend is read
 // from, prices the usage price table (UsagePricesWithDefaults), caps the configured limits.
 func SetTurnSpendCap(sources []UsageLogSource, prices map[string]TokenPrice, caps TurnSpendCaps) {
-	if caps.Cron <= 0 {
-		caps.Cron = defaultTurnSpendCaps.Cron
-	}
-	if caps.Timer <= 0 {
-		caps.Timer = defaultTurnSpendCaps.Timer
-	}
-	if caps.Workspace <= 0 {
-		caps.Workspace = defaultTurnSpendCaps.Workspace
-	}
 	turnSpendCfg.Store(&turnSpendSetup{sources: sources, prices: prices, caps: caps})
 }
 
@@ -92,38 +78,18 @@ type turnSpendMeter struct {
 	costs   map[string]float64         // record key -> USD; one response is logged on several lines
 	total   float64
 	warned  map[string]bool // models without a price; each is warned about once
-
-	// fallback is what a model without a price is charged (#1754): the highest rate in the
-	// table. Such a model used to count as zero, so its turns never reached the cap or the
-	// hand-in reminder. hasFallback is false only when the price table is empty.
-	fallback    TokenPrice
-	hasFallback bool
+	// unpriced: models whose usage was left out of total because neither the table nor
+	// their family has a rate (#2838). #1754 charged them at the table's highest rate so
+	// that they could reach the cap; a new model's turns were then stopped on a made-up
+	// price (gpt-6.2: 16 stops on 12-09 and 12-11 at 30/180 USD per Mtok, real 2/10). A
+	// cap only stops a turn on a price that is known; the bridge names models in use
+	// without one when it starts (ReportUnpricedModels).
+	unpriced map[string]bool
 }
 
 func newTurnSpendMeter(cfg *turnSpendSetup, since time.Time) *turnSpendMeter {
-	m := &turnSpendMeter{sources: cfg.sources, prices: cfg.prices, since: since,
-		files: map[string]*UsageFileState{}, costs: map[string]float64{}, warned: map[string]bool{}}
-	m.fallback, m.hasFallback = highestTokenPrice(cfg.prices)
-	return m
-}
-
-// highestTokenPrice returns the most expensive rate in the price table, column by column:
-// the highest input, output, cache read and cache write rate, each taken over the whole
-// table. ok is false when the table is empty.
-//
-// It is not the single most expensive row. Cache reads and writes are often most of a turn's
-// tokens, and many rows price them at zero; a fallback row with a zero cache rate would still
-// count a cache-heavy turn as almost free. The column-wise maximum is never below any row of
-// the table, so a model without a price is stopped early rather than never.
-func highestTokenPrice(prices map[string]TokenPrice) (TokenPrice, bool) {
-	var top TokenPrice
-	for _, p := range prices {
-		top.Input = max(top.Input, p.Input)
-		top.Output = max(top.Output, p.Output)
-		top.CacheRead = max(top.CacheRead, p.CacheRead)
-		top.CacheWrite = max(top.CacheWrite, p.CacheWrite)
-	}
-	return top, len(prices) > 0
+	return &turnSpendMeter{sources: cfg.sources, prices: cfg.prices, since: since,
+		files: map[string]*UsageFileState{}, costs: map[string]float64{}, warned: map[string]bool{}, unpriced: map[string]bool{}}
 }
 
 // read adds the usage logged since the last call by the agent sessions ids and returns the
@@ -181,20 +147,13 @@ func (m *turnSpendMeter) add(r UsageRecord) {
 		}
 	}
 	if !ok {
-		first := !m.warned[r.Model]
-		m.warned[r.Model] = true
-		if !m.hasFallback { // an empty price table: nothing to charge at
-			if first {
-				slog.Warn("turn spend cap: model has no price, its usage is not counted", "model", r.Model)
-			}
-			return
+		// No price and no earlier version to borrow one from: not counted, so the turn is
+		// never stopped on a guess.
+		if !m.unpriced[r.Model] {
+			m.unpriced[r.Model] = true
+			slog.Warn("turn spend cap: model has no price, its usage is not counted towards the cap; add it to [usage_prices]", "model", r.Model)
 		}
-		price = m.fallback
-		if first {
-			slog.Warn("turn spend cap: model has no price, charging it at the highest rate in the table", "model", r.Model,
-				"input_usd_per_mtok", m.fallback.Input, "output_usd_per_mtok", m.fallback.Output,
-				"cache_read_usd_per_mtok", m.fallback.CacheRead, "cache_write_usd_per_mtok", m.fallback.CacheWrite)
-		}
+		return
 	}
 	cost := (float64(r.Input)*price.Input + float64(r.Output)*price.Output + float64(r.CacheRead)*price.CacheRead + float64(r.CacheWrite)*price.CacheWrite) / 1e6 // SPEC: TokenPrice is per million tokens
 	if r.Key == "" {
@@ -272,6 +231,9 @@ func (e *Engine) newTurnSpendWatch(state *interactiveState, session *Session, iK
 		w.limit, w.id = cfg.caps.Workspace, chatKey
 	default:
 		return nil
+	}
+	if w.limit <= 0 {
+		return nil // no cap for this kind of turn
 	}
 	w.stopAt = w.limit
 	w.tok = scheduledWatchSeq.Add(1)

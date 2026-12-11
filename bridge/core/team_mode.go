@@ -102,7 +102,10 @@ func teamModeRulesFor(mode string) string {
 	return common + "\n" + body
 }
 
-type dispatchModeSetting struct{ v atomic.Value }
+type dispatchModeSetting struct {
+	v     atomic.Value
+	tiers dispatchTiers // models th give picks from (model_tier.go)
+}
 
 func (d *dispatchModeSetting) get() string {
 	if s, ok := d.v.Load().(string); ok && s != "" {

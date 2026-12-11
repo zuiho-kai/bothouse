@@ -10,6 +10,7 @@ import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import { copyText } from '../clipboard.ts'
 import { NO_GUIDE, type GuideActions, type GuideData } from './cli-source.ts'
 import { cliCards, firstMessage, guideProgress, moreCards, readiness, talked as hasTalked } from './guide-model.ts'
+import { HeartbeatRow } from '../../shared/HeartbeatControl.tsx'
 import type { RowHandlers, RowUi } from './CliRow.tsx'
 import { GuideCard, GuideFoot, InstallDialog } from './GuideViews.tsx'
 
@@ -28,18 +29,21 @@ export interface GuideInput {
   readonly actions: GuideActions | undefined
   readonly data: GuideData | undefined
   readonly guest: boolean | undefined
-  readonly local: boolean | undefined
   /** Run by standalone.mjs, whose host always has the CLI routes: the card shows 正在检查本机… while the first check runs. */
   readonly standalone?: boolean | undefined
   readonly roomId: number | undefined
   /** A private chat shows no card (the foot stays). */
   readonly dm: boolean
+  /** #3150: onboarding belongs to the first channel only; later channels start blank. */
+  readonly primary?: boolean
   readonly members: readonly ChannelMember[]
   readonly messages: readonly ChannelMessage[]
   /** Put text in the composer (发第一条消息). */
   readonly fill: (text: string) => void
   /** Open MemberDialog to add (null) or edit a member. */
   readonly openMember: (member: ChannelMember | null) => void
+  /** #2800: sets a member's heartbeat; absent = the dialog does not offer it. */
+  readonly setHeartbeat?: (id: string, mins: number) => Promise<unknown>
   readonly t: T
 }
 
@@ -55,10 +59,16 @@ export interface GuideOutput {
   readonly reopen: (() => void) | undefined
 }
 
-export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, members, messages, fill, openMember, t }: GuideInput): GuideOutput {
+export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, dm, primary = true, members, messages, fill, openMember, setHeartbeat, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
+  const [folded, setFolded] = useState(false)
+  // /guide typed in a later channel opens the card there.
+  const [openedIn, setOpenedIn] = useState<number | undefined>(undefined)
   const [installOpen, setInstallOpen] = useState(false)
   const [ui, setUi] = useState<Readonly<Record<string, RowUi>>>({})
+  // #2800: the heartbeat picked in 添加 AI 队友, for the CLIs installed, connected or logged in from it.
+  const [wake, setWake] = useState<number>()
+  const [joining, setJoining] = useState<readonly string[]>([])
   const [, setTick] = useState(0)
   const patchUi = useCallback((cli: string, next: Partial<RowUi>): void => {
     setUi(previous => ({ ...previous, [cli]: { ...previous[cli], ...next } }))
@@ -96,6 +106,17 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
     return () => { window.removeEventListener('focus', onFocus) }
   }, [available, waiting, actions])
 
+  const joined = wake === undefined ? '' : [...cards, ...more].filter(c => c.kind === 'ready' && c.member !== undefined && joining.includes(c.cli)).map(c => `${c.cli} ${c.member!.id}`).join('\n')
+  useEffect(() => {
+    if (joined === '' || wake === undefined || setHeartbeat === undefined) return
+    for (const line of joined.split('\n')) {
+      const [cli, id] = line.split(' ') as [string, string]
+      setHeartbeat(id, wake).catch((error: unknown) => { patchUi(cli, { error: t('heartbeatFailed', { message: messageOf(error) }) }) })
+    }
+  }, [joined, wake, setHeartbeat, patchUi])
+  const join = (cli: string): void => { setJoining(previous => previous.includes(cli) ? previous : [...previous, cli]) }
+  const openInstall = (): void => { setWake(undefined); setJoining([]); setInstallOpen(true) }
+
   const promptFor = useCallback(async (cli: string, label: string): Promise<string> => {
     const typed = actions === undefined ? '' : await actions.installCommand(cli)
     return typed !== '' ? t('guideAiPrompt', { name: label, typed }) : t('guideAiPromptNoCmd', { name: label })
@@ -104,7 +125,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
   const labelOf = (cli: string): string => [...cards, ...more].find(c => c.cli === cli)?.label ?? cli
 
   const on: RowHandlers = {
-    install(cli) { patchUi(cli, { error: undefined, commandCopy: undefined }); void actions?.installCli(cli) },
+    install(cli) { join(cli); patchUi(cli, { error: undefined, commandCopy: undefined }); void actions?.installCli(cli) },
     togglePrompt(cli) {
       if (ui[cli]?.prompt !== undefined) { patchUi(cli, { prompt: undefined, promptCopy: undefined }); return }
       void promptFor(cli, labelOf(cli)).then((prompt) => { patchUi(cli, { prompt, promptCopy: undefined }) })
@@ -115,10 +136,12 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
     },
     copyCommand(cli, command) { void copyText(command).then((ok) => { patchUi(cli, { commandCopy: ok ? 'ok' : 'fail' }) }) },
     login(cli) {
+      join(cli)
       patchUi(cli, { error: undefined })
       actions?.loginCli(cli, roomId).catch((error: unknown) => { patchUi(cli, { error: t('guideLoginFailed', { message: messageOf(error) }) }) })
     },
     connect(cli) {
+      join(cli)
       patchUi(cli, { error: undefined, connecting: true })
       actions?.connectCli(cli).then(
         () => { patchUi(cli, { connecting: false }) },
@@ -128,6 +151,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
     toggleApi(cli) { patchUi(cli, { apiOpen: ui[cli]?.apiOpen !== true }) },
     async saveApi(cli, mode, apiKey, baseUrl) {
       if (actions === undefined) return undefined
+      join(cli)
       try {
         await actions.saveDshApi({ mode, apiKey, baseUrl: mode === 'relay' ? baseUrl : undefined })
         patchUi(cli, { apiOpen: false })
@@ -139,15 +163,15 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
 
   const check = (): void => { void actions?.checkClis() }
   const canShow = (available || scanning) && roomId !== undefined && !dm
-  const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false) } : undefined
-  const cardShown = canShow && !collapsed
+  const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false); setFolded(false); setOpenedIn(roomId) } : undefined
+  const cardShown = canShow && !collapsed && (primary || openedIn === roomId)
   const first = firstMessage(members)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
   const rows = { cards, more, data, ui, on, t }
   return {
     available,
-    openInstall: available ? () => { setInstallOpen(true) } : undefined,
+    openInstall: available ? openInstall : undefined,
     reopen,
     card: cardShown
       ? <GuideCard
@@ -155,7 +179,8 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
           progress={progress}
           firstText={firstText}
           talked={hasTalked(messages)}
-          invite={local === true}
+          folded={folded}
+          onToggleFold={() => { setFolded(previous => !previous) }}
           onFill={fill}
           onCheck={check}
           onClose={() => { writeCollapsed(true); setCollapsed(true) }}
@@ -165,13 +190,14 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
       ? <GuideFoot
           readiness={readiness(cards)}
           showReadiness={!cardShown}
-          onInstall={() => { setInstallOpen(true) }}
+          onInstall={openInstall}
           t={t}
         />
       : null,
     dialog: available && installOpen
       ? <InstallDialog
           {...rows}
+          heartbeat={setHeartbeat === undefined ? null : <HeartbeatRow id="new-members-heartbeat" label={t('heartbeatNewMembers')} mins={wake ?? 0} onChange={setWake} t={t} />}
           onCheck={check}
           onCustom={() => { setInstallOpen(false); openMember(null) }}
           onClose={() => { setInstallOpen(false) }}
