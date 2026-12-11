@@ -51,6 +51,12 @@ func isModelCapacityError(msg string) bool {
 	return strings.Contains(msg, "at capacity")
 }
 
+// A Messages stream can open successfully and end without its terminal event.
+// ACP may forward only this diagnostic, without the upstream HTTP status.
+func isIncompleteUpstreamStream(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "stream ended before message_stop")
+}
+
 // ---- #134: rate limits (HTTP 429) ----
 //
 // 用户 2026-11-04 17:07「可以」：中转 429 按 Retry-After 退避加抖动. A turn that fails with a 429
@@ -120,6 +126,8 @@ const (
 	errClassTransient                   // other temporary failure: back off, then re-send
 	errClassRetryOnce                   // unclear cause: exactly one re-send
 	errClassPermanent                   // never retried
+
+	errClassIncompleteStream // opened successfully but missing its terminal event
 )
 
 // retryable: the class goes through runTurnWithCapacityRetry.
@@ -142,6 +150,9 @@ func classifyEventError(ev Event) errorClass {
 func classifyError(kind ErrorKind, status int, msg string) errorClass {
 	if isModelCapacityError(msg) {
 		return errClassCapacity // only ever a sentence from codex; no status goes with it
+	}
+	if (status == 0 || status == 200) && isIncompleteUpstreamStream(msg) {
+		return errClassIncompleteStream
 	}
 	switch kind {
 	case ErrorKindRateLimit:
@@ -411,7 +422,10 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		alive := state.agentSession != nil && state.agentSession.Alive()
 		state.mu.Unlock()
 		if !failed {
-			e.capacityReset()
+			// Keep any existing cooldown when the upstream stream ends incomplete.
+			if lastClass != errClassIncompleteStream {
+				e.capacityReset()
+			}
 			// A probe only proves the model is back when the turn actually finished
 			// cleanly: a 503 (or any error event) must leave the cooldown alone.
 			if probe && !errored {

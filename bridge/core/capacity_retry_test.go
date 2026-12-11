@@ -46,6 +46,8 @@ func (s *capacityScriptSession) Send(prompt string, _ string, _ []ImageAttachmen
 			s.events <- Event{Type: EventError, Error: errors.New("Selected model is at capacity. Please try a different model.")}
 		} else if next == "503" {
 			s.events <- Event{Type: EventError, Error: errors.New("503 Service Unavailable")}
+		} else if next == "empty-stream" {
+			s.events <- Event{Type: EventError, Error: errors.New("json-rpc -32603: Internal error: turn failed: DeepSeek Messages stream ended before message_stop")}
 		} else if next == "rl" {
 			s.events <- Event{Type: EventError, Error: errors.New("exceeded retry limit, last status: 429 Too Many Requests")}
 		} else if next == "rlra" {
@@ -184,6 +186,35 @@ func TestCapacityRetry_RetriesWithinTurnThenSucceeds(t *testing.T) {
 	}
 }
 
+func TestCUJ_Capacity_EmptyUpstreamStreamIsOrdinaryFailure(t *testing.T) {
+	const notice = "中转站返回了空内容"
+	sess := &capacityScriptSession{events: make(chan Event, 8), script: []string{"empty-stream", "empty-stream", "empty-stream"}}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", &resultAgent{session: sess}, []Platform{p}, filepath.Join(t.TempDir(), "sessions.json"), LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	for sent := 1; sent <= 3; sent++ {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:c1", Platform: "test", UserID: "u", UserName: "u", Content: "hello", ReplyCtx: "ctx"})
+		waitFor(t, "turn failure or cooldown notice", func() bool {
+			out := joined(p)
+			return strings.Count(out, notice) == sent || strings.Contains(out, "冷却")
+		})
+		if got := sess.sends(); got != sent {
+			t.Fatalf("provider sends = %d, want %d (one per user message); channel output: %s", got, sent, joined(p))
+		}
+		e.capMu.Lock()
+		round, until := e.capRound, e.capUntil
+		e.capMu.Unlock()
+		if round != 0 || !until.IsZero() {
+			t.Fatalf("cooldown after message %d: round=%d, until=%s", sent, round, until)
+		}
+	}
+	if out := joined(p); strings.Contains(out, "模型满载") || strings.Contains(out, "冷却") {
+		t.Fatalf("unexpected cooldown notice: %s", out)
+	}
+	t.Logf("3 user messages, 3 provider sends, cooldown round 0\n%s", joined(p))
+}
+
 func TestCapacityRetry_CooldownThenRedeliverAndDouble(t *testing.T) {
 	old := capacityCooldownBase
 	capacityCooldownBase = 150 * time.Millisecond
@@ -215,9 +246,10 @@ func TestCapacityRetry_CooldownThenRedeliverAndDouble(t *testing.T) {
 			t.Fatalf("a retry sent a different message: %q", s)
 		}
 	}
-	if c := strings.Count(joined(p), "冷却"); c != 2 {
-		t.Fatalf("cooldown notices = %d, want 2:\n%s", c, joined(p))
+	if out := joined(p); strings.Count(out, "模型满载（at capacity）") != 2 {
+		t.Fatalf("want two model capacity cooldown notices:\n%s", out)
 	}
+	t.Logf("6 at-capacity failures, two cooldown rounds, then success\n%s", joined(p))
 	e.capMu.Lock()
 	round := e.capRound
 	e.capMu.Unlock()

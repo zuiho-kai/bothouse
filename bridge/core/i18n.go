@@ -322,6 +322,7 @@ const (
 	MsgQuotaPending          MsgKey = "quota_pending"
 	MsgQuotaFetchFailed      MsgKey = "quota_fetch_failed"
 	MsgEmptyAgentResponse    MsgKey = "empty_agent_response"
+	MsgIncompleteStream      MsgKey = "incomplete_upstream_stream"
 	MsgNoPublicAnswer        MsgKey = "no_public_answer"
 	MsgModelCurrent          MsgKey = "model_current"
 	MsgModelChanged          MsgKey = "model_changed"
@@ -3122,6 +3123,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⚠️ 後端結束了本輪，但沒有返回回答。工具操作可能已經執行，請核對結果後再重試。",
 		LangJapanese:           "⚠️ バックエンドは回答なしで終了しました。ツールが実行済みの可能性があるため、結果を確認してから再試行してください。",
 		LangSpanish:            "⚠️ El backend terminó sin respuesta. Las herramientas pueden haberse ejecutado; comprueba los resultados antes de reintentar.",
+	},
+	MsgIncompleteStream: {
+		LangEnglish:            "The relay returned an empty or incomplete response. The API format may be incompatible.",
+		LangChinese:            "中转站返回了空内容或未正常结束，可能是接口格式不兼容。",
+		LangTraditionalChinese: "中轉站回傳了空內容或未正常結束，可能是介面格式不相容。",
+		LangJapanese:           "中継サーバーの応答が空か、正常に終了しませんでした。API の形式が合っていない可能性があります。",
+		LangSpanish:            "El intermediario devolvió una respuesta vacía o incompleta. Es posible que el formato de la API sea incompatible.",
 	},
 	MsgReplyFooterRemaining: {
 		LangEnglish:            "%d%% left",
