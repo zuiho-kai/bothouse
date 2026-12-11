@@ -394,6 +394,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// Cron (global)
 	mux.HandleFunc(prefix+"/cron", m.wrap(m.handleCron))
 	mux.HandleFunc(prefix+"/cron/", m.wrap(m.handleCronByID))
+	mux.HandleFunc(prefix+"/timer", m.wrap(m.handleTimers))     // one-shot timers, global tasks page (management_timer.go)
+	mux.HandleFunc(prefix+"/timer/", m.wrap(m.handleTimerByID)) // DELETE /timer/<id>
 
 	// Setup (QR onboarding for feishu/weixin)
 	mux.HandleFunc(prefix+"/setup/feishu/begin", m.wrap(m.handleSetupFeishuBegin))

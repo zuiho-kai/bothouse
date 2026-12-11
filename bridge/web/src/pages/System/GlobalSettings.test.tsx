@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import GlobalSettings from './GlobalSettings';
 import { getGlobalSettings, updateGlobalSettings } from '@/api/settings';
@@ -52,7 +53,7 @@ describe('GlobalSettings review models', () => {
     document.body.append(container);
     containers.push(container);
     const root = createRoot(container);
-    await act(async () => { root.render(<GlobalSettings hideHeader />); });
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
     await act(async () => {});
     const simple = selectFor(container, 'settings.reviewSimple')!;
     expect(simple.value).toBe('deep');
@@ -78,7 +79,7 @@ describe('GlobalSettings review models', () => {
     document.body.append(container);
     containers.push(container);
     const root = createRoot(container);
-    await act(async () => { root.render(<GlobalSettings hideHeader />); });
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
     await act(async () => {});
     const simpleModel = selectFor(container, 'settings.reviewSimpleModel')!;
     expect(simpleModel.value).toBe('deepseek-v4-flash');
@@ -113,10 +114,45 @@ describe('GlobalSettings review models', () => {
     document.body.append(container);
     containers.push(container);
     const root = createRoot(container);
-    await act(async () => { root.render(<GlobalSettings hideHeader />); });
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
     await act(async () => {});
     expect(container.textContent).toContain('settings.reviewModelNoSwitch');
     expect(container.querySelector('[data-testid="review-model-notice"]')).not.toBeNull();
+    act(() => root.unmount());
+  });
+});
+
+// #2739: display.thinking_messages, display.tool_messages and stream_preview.enabled are the same
+// config keys as the 功能开关 page; the switches live there only, the numbers stay here.
+describe('GlobalSettings display switches', () => {
+  it('has no thinking / tool / streaming switches, links to the features page, and does not save them', async () => {
+    vi.mocked(getGlobalSettings).mockResolvedValue({
+      thinking_messages: true, tool_messages: false, stream_preview_enabled: false,
+      thinking_max_len: 111, tool_max_len: 222, stream_preview_interval_ms: 900,
+    } as never);
+    vi.mocked(listRoles).mockResolvedValue({ roles: [] as never });
+    vi.mocked(updateGlobalSettings).mockResolvedValue({} as never);
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<MemoryRouter initialEntries={['/system?embed=desktop']}><GlobalSettings hideHeader /></MemoryRouter>);
+    });
+    await act(async () => {});
+    expect(container.querySelector('[role="switch"]')).toBeNull();
+    const links = container.querySelectorAll('[data-testid="settings-switches-on-features"] a');
+    expect(links.length).toBe(2);
+    links.forEach((a) => expect(a.getAttribute('href')).toBe('/features?embed=desktop'));
+    const values = Array.from(container.querySelectorAll('input[type="number"]')).map((i) => (i as HTMLInputElement).value);
+    expect(values).toEqual(expect.arrayContaining(['111', '222', '900']));
+    const save = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('common.save'))!;
+    await act(async () => { save.click(); });
+    const body = vi.mocked(updateGlobalSettings).mock.calls[0][0];
+    expect(body).toMatchObject({ thinking_max_len: 111, tool_max_len: 222, stream_preview_interval_ms: 900 });
+    expect(body).not.toHaveProperty('thinking_messages');
+    expect(body).not.toHaveProperty('tool_messages');
+    expect(body).not.toHaveProperty('stream_preview_enabled');
     act(() => root.unmount());
   });
 });
@@ -129,7 +165,7 @@ describe('GlobalSettings save-model and language clarity', () => {
     document.body.append(container);
     containers.push(container);
     const root = createRoot(container);
-    await act(async () => { root.render(<GlobalSettings hideHeader />); });
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
     await act(async () => {});
     return { container, root };
   };

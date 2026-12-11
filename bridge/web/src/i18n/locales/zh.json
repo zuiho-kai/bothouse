@@ -109,29 +109,29 @@
     "dshError": "暂时无法获取 DSH 活动，仍可查看桥接活动。"
   },
   "nav": {
-    "taskTracker": "任务追踪",
+    "taskTracker": "全局任务与定时",
     "addPlatform": "添加平台",
     "addRole": "添加角色/模型",
     "library": "角色库",
     "imageGen": "生图",
     "dashboard": "概览",
     "inbox": "收件箱",
-    "roles": "角色",
+    "roles": "团队与角色",
     "devices": "外接端",
-    "apps": "接入应用",
+    "apps": "聊天平台",
     "plugins": "插件",
     "projects": "项目",
     "providers": "服务商",
-    "sessions": "会话",
+    "sessions": "会话记录",
     "chat": "对话",
     "cron": "定时任务",
     "bridge": "桥接",
     "skills": "技能",
     "system": "系统",
     "usage": "用量",
-    "wikiGalaxy": "Wiki 星河",
+    "wikiGalaxy": "知识星河",
     "forum": "记忆论坛",
-    "gate": "闸门",
+    "gate": "接话（闸门）",
     "features": "功能开关",
     "isolation": "频道隔离",
     "pet": "桌宠插件"
@@ -151,12 +151,16 @@
     "subtitle": "管理桌面宠物、托盘客户端等通过本机接口接入的外接端",
     "noDevices": "暂无已连接的外接适配器，支持桌宠、托盘客户端等通过本机接口自动接入"
   },
+  "devicesMoved": {
+    "text": "外接端已并入「设备与外接端」，正在打开…",
+    "open": "打开设备与外接端"
+  },
   "plugins": {
     "stateClientUi": "客户端 UI 包",
     "clientUiNote": "由 DSH 提供，面板不能开关。"
   },
   "roles": {
-    "title": "角色管理",
+    "title": "团队与角色",
     "subtitle": "全局忙闲唯一页 · 查看角色状态、当前工作、模型配置与用量明细",
     "noRoles": "暂无角色配置",
     "membersIntentOff": "未开成员事件",
@@ -167,6 +171,7 @@
     "addNewRoleHint": "选一个平台，接一个新角色进来"
   },
   "dashboard": {
+    "dshMembers": "DSH 成员",
     "title": "概览",
     "version": "版本",
     "uptime": "运行时间",
@@ -291,6 +296,7 @@
     "view": "视图",
     "viewCards": "卡片视图",
     "viewRows": "紧凑视图",
+    "viewRoles": "按角色",
     "liveOnly": "在线",
     "withMessages": "有消息",
     "emptyHint": "在任意平台的对话里给机器人发一句话，会话就会出现在这里。",
@@ -652,6 +658,8 @@
     "streamPreviewEnabledHint": "在 IM 中显示实时流式更新",
     "streamPreviewInterval": "间隔（毫秒）",
     "streamPreviewIntervalHint": "预览更新之间的最小毫秒数",
+    "switchesOnFeatures": "思考过程、工具调用、流式预览这三个开关在功能开关页。",
+    "openFeatures": "去功能开关页",
     "rateLimit": "频率限制",
     "rlMaxMessages": "最大消息数",
     "rlMaxMessagesHint": "每个窗口内的最大消息数；0 = 不限制",
@@ -866,7 +874,7 @@
     "membersNote": "仅统计本机，账号按平台分开。调用结束后显示归属；旧记录、后台及转派用量归未归属。* 部分请求未配置价格。"
   },
   "wikiGalaxy": {
-    "title": "Wiki 星河",
+    "title": "知识星河",
     "subtitle": "把 wiki 画成星系：每页一颗星，点星看内容。只读，不改文件。",
     "open": "单独打开"
   },
@@ -945,8 +953,9 @@
     "savedRoute": "已保存的 DSH 路由"
   },
   "navGroup": {
+    "team": "团队",
     "main": "常用",
-    "collab": "协作",
+    "collab": "共享记忆",
     "connect": "接入",
     "extend": "扩展",
     "settings": "设置"
@@ -991,5 +1000,42 @@
     "secretLabel": "值",
     "secretPrivacy": "只发给本机的 bothouse，存在本机。AI 和聊天只看到名字，看不到值。",
     "secretSaved": "已保存为 {{name}}。"
+  },
+  "globalTasks": {
+    "title": "全局任务与定时",
+    "subtitle": "所有频道的任务板合在一张表里，下面是定时任务和一次性定时。",
+    "boardTitle": "所有频道的任务板",
+    "boardHint": "和 board list --all 读同一份任务板；点右边跳回原帖或频道。",
+    "channel": "频道",
+    "allChannels": "全部频道",
+    "state": "状态",
+    "allStates": "全部",
+    "colName": "活名",
+    "colState": "状态",
+    "colChannel": "所属频道",
+    "colWho": "负责人",
+    "colLink": "链接",
+    "openPost": "原帖",
+    "openChannel": "频道",
+    "empty": "任务板上没有进行中的活",
+    "noMatch": "没有符合筛选的活",
+    "loadError": "任务板读取失败，稍后自动重试",
+    "cronHint": "bothouse cron 设的，按时间表反复跑。",
+    "scheduleTitle": "定时任务",
+    "timersTitle": "一次性定时",
+    "timersHint": "bothouse timer 设的，到点跑一次就归档。",
+    "noTimers": "没有待触发的一次性定时",
+    "timerDelete": "删除定时 {{name}}",
+    "timerDeleteConfirm": "删除一次性定时「{{name}}」？",
+    "states": {
+      "stuck": "卡住",
+      "review": "待验收",
+      "paused": "等回答",
+      "waiting": "排队",
+      "running": "在做",
+      "release": "待上线",
+      "on_hold": "搁置",
+      "done": "今天做完"
+    }
   }
 }

@@ -947,6 +947,13 @@ type ChannelNameResolver interface {
 	ResolveChannelName(channelID string) (string, error)
 }
 
+// ChannelURLResolver is an optional platform interface: the web link that opens a channel in the
+// platform's own client ("" = unknown). The global tasks page links each board row back to its
+// channel with it (management_team_board.go, #2739).
+type ChannelURLResolver interface {
+	ChannelURL(channelID string) string
+}
+
 // StreamingCard represents an active streaming card that aggregates
 // an entire agent turn (tool calls, thinking, text) into a single
 // updatable message.

@@ -195,7 +195,7 @@ function FeatureLabel({ f, T, name, desc, showDefault, service }: { f: FeatureSt
         </details>
         {f.key === 'channel_isolation.enabled' && (
           <a
-            href={withBase('/isolation')}
+            href={withBase('/isolation') + window.location.search}
             className="text-[11px] font-medium text-accent-text hover:underline"
           >
             {T.configureIsolation}

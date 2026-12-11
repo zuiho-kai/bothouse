@@ -152,6 +152,10 @@
     "subtitle": "Administra mascotas de escritorio, clientes de bandeja y otros asistentes conectados mediante la API local",
     "noDevices": "No hay asistentes conectados. Las mascotas de escritorio y los clientes de bandeja pueden conectarse automáticamente mediante la API local."
   },
+  "devicesMoved": {
+    "text": "Los asistentes se movieron a \"Dispositivos y remotos\". Abriendo…",
+    "open": "Abrir Dispositivos y remotos"
+  },
   "roles": {
     "title": "Gestión de roles",
     "all": "All",    "subtitle": "Consulta el estado, el trabajo actual, la configuración del modelo y el uso de todos los roles en un solo lugar",
@@ -286,6 +290,7 @@
     "view": "Ver",
     "viewCards": "Vista de tarjetas",
     "viewRows": "Vista compacta",
+    "viewRoles": "Por rol",
     "liveOnly": "En línea",
     "withMessages": "Con mensajes",
     "emptyHint": "Envía un mensaje al bot en cualquier plataforma y la sesión aparecerá aquí.",
@@ -646,6 +651,8 @@
     "streamPreviewEnabledHint": "Mostrar actualizaciones en tiempo real en IM",
     "streamPreviewInterval": "Intervalo (ms)",
     "streamPreviewIntervalHint": "Milisegundos mínimos entre actualizaciones de vista previa",
+    "switchesOnFeatures": "Los interruptores de mensajes de razonamiento, de herramientas y de vista previa en streaming están en la página Funciones.",
+    "openFeatures": "Abrir Funciones",
     "rateLimit": "Límite de frecuencia",
     "rlMaxMessages": "Máx. mensajes",
     "rlMaxMessagesHint": "Máx. mensajes por ventana; 0 = desactivado",

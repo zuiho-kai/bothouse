@@ -7,6 +7,7 @@ import { listRoles } from '@/api/roles';
 
 vi.mock('@/api/roles', () => ({ listRoles: vi.fn(), restartRole: vi.fn(), setRolePaused: vi.fn() }));
 vi.mock('@/api/dsh', () => ({
+  getDSHSummary: vi.fn(async () => { throw new Error('x'); }), dshStatus: () => 'running', connectedSources: () => [],
   listDSHMembers: vi.fn(async () => ({ members: [] })),
   createDSHMember: vi.fn(), updateDSHMember: vi.fn(), deleteDSHMember: vi.fn(),
   getDSHModelRoutes: vi.fn(async () => ({ routes: [] })), getDSHCliOptions: vi.fn(),
