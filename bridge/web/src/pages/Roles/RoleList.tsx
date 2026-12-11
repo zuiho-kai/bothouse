@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   RotateCw,
@@ -12,6 +12,8 @@ import {
   CheckCircle2,
   AlertCircle,
   ExternalLink,
+  ChevronDown,
+  UserPlus,
 } from 'lucide-react';
 import { Button, EmptyState, Modal, Badge, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL, type RoleState } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -24,6 +26,7 @@ import { withBase } from '@/lib/basePath';
 import { deleteDSHMember, listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { usePageRefresh } from '@/lib/usePageRefresh';
+import { useDismiss } from '@/lib/useDismiss';
 import { DSHMemberEditor } from '@/components/dsh/DSHMemberEditor';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
@@ -56,6 +59,9 @@ export default function RoleList() {
   // #579 v2: filter by state; 'all' keeps the old full grid
   const [filter, setFilter] = useState<RoleState | 'all'>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'desk'>('cards');
+  const [addOpen, setAddOpen] = useState(false);
+  const addRef = useDismiss(addOpen, () => setAddOpen(false));
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const embedSuffix = searchParams.get('embed') === 'desktop' ? '?embed=desktop' : '';
   const requestId = useRef(0);
@@ -201,7 +207,55 @@ export default function RoleList() {
               像素办公室
             </button>
           </div>
-          <Button size="sm" onClick={() => setEditor('new')} className="gap-1.5"><Plus size={14} />{t('dshManage.add')}</Button>
+          {/* One add entry, two paths: a member DSH already knows, or a new role from a platform.
+              They used to be a "add DSH member" button plus the top bar's separate wizard shortcut. */}
+          <div className="relative" ref={addRef}>
+            <Button
+              size="sm"
+              onClick={() => setAddOpen((v) => !v)}
+              aria-expanded={addOpen}
+              aria-haspopup="menu"
+              data-testid="roles-add"
+              className="gap-1.5"
+            >
+              <Plus size={14} />{t('roles.addMember')}
+              <ChevronDown size={13} className={cn('transition-transform duration-base', addOpen && 'rotate-180')} />
+            </Button>
+            {addOpen && (
+              <div
+                role="menu"
+                aria-label={t('roles.addMember')}
+                className="absolute right-0 top-full z-40 mt-1.5 w-60 overflow-hidden rounded-card border border-hairline bg-surface p-1 shadow-ui-2 animate-[ui-rise_240ms_var(--ui-ease-out)]"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="roles-add-existing"
+                  onClick={() => { setAddOpen(false); setEditor('new'); }}
+                  className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
+                >
+                  <UserPlus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-ink">{t('roles.addExisting')}</span>
+                    <span className="block text-xs text-ink-soft">{t('roles.addExistingHint')}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="roles-add-new"
+                  onClick={() => { setAddOpen(false); navigate('/setup?add=1'); }}
+                  className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
+                >
+                  <Plus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-ink">{t('roles.addNewRole')}</span>
+                    <span className="block text-xs text-ink-soft">{t('roles.addNewRoleHint')}</span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
           <Button variant="secondary" size="sm" onClick={fetchRoles} disabled={loading} className="gap-2 self-start">
             <RotateCw size={14} className={cn(loading && 'animate-spin motion-reduce:animate-none')} />
             {t('common.refresh', '刷新')}

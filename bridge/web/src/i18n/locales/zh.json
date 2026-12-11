@@ -161,7 +161,12 @@
     "noRoles": "暂无角色配置",
     "membersIntentOff": "未开成员事件",
     "openDeveloperPortal": "打开 Discord 开发者后台",
-    "all": "全部"
+    "all": "全部",
+    "addMember": "添加成员",
+    "addExisting": "加已有角色",
+    "addExistingHint": "已经在 DSH 里，改人设或模型",
+    "addNewRole": "新建角色/模型",
+    "addNewRoleHint": "选一个平台，接一个新角色进来"
   },
   "dashboard": {
     "title": "概览",

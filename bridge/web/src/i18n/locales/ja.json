@@ -157,7 +157,12 @@
     "all": "All",    "subtitle": "すべてのロールの状態、現在の作業、モデル設定、使用量をまとめて確認できます",
     "noRoles": "ロールが設定されていません",
     "membersIntentOff": "Server Members Intent がオフです",
-    "openDeveloperPortal": "Discord Developer Portal を開く"
+    "openDeveloperPortal": "Discord Developer Portal を開く",
+    "addMember": "メンバーを追加",
+    "addExisting": "既存のロールを追加",
+    "addExistingHint": "DSH にいるロールの人物像やモデルを編集",
+    "addNewRole": "ロール/モデルを新規作成",
+    "addNewRoleHint": "プラットフォームを選んで新しいロールを接続"
 
   },
   "dashboard": {

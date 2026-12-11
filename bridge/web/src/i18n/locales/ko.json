@@ -157,7 +157,12 @@
     "all": "All",    "subtitle": "모든 역할의 상태, 현재 작업, 모델 설정 및 사용량을 한곳에서 확인합니다",
     "noRoles": "설정된 역할이 없습니다",
     "membersIntentOff": "Server Members Intent가 꺼져 있습니다",
-    "openDeveloperPortal": "Discord Developer Portal 열기"
+    "openDeveloperPortal": "Discord Developer Portal 열기",
+    "addMember": "멤버 추가",
+    "addExisting": "기존 역할 추가",
+    "addExistingHint": "DSH에 있는 역할의 페르소나나 모델 편집",
+    "addNewRole": "역할/모델 새로 만들기",
+    "addNewRoleHint": "플랫폼을 고르고 새 역할 연결"
 
   },
   "dashboard": {

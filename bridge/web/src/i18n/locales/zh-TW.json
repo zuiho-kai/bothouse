@@ -159,7 +159,12 @@
     "all": "全部",    "subtitle": "在同一處查看所有角色的狀態、目前工作、模型設定與用量",
     "noRoles": "尚未設定角色",
     "membersIntentOff": "尚未啟用 Server Members Intent",
-    "openDeveloperPortal": "開啟 Discord Developer Portal"
+    "openDeveloperPortal": "開啟 Discord Developer Portal",
+    "addMember": "新增成員",
+    "addExisting": "加入現有角色",
+    "addExistingHint": "已經在 DSH 裡，改人設或模型",
+    "addNewRole": "新增角色/模型",
+    "addNewRoleHint": "選一個平台，接一個新角色進來"
 
   },
   "dashboard": {
