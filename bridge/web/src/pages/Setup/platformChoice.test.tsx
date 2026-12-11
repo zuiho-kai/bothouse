@@ -44,6 +44,11 @@ const click = async (selector: string) => {
   expect(el).not.toBeNull();
   await act(async () => el!.click());
 };
+const expectPicked = (platform: string) => {
+  expect(container.querySelector(`[data-testid="platform-${platform}"]`)?.getAttribute('aria-pressed')).toBe('true');
+  expect(container.querySelector('[data-testid="platform-required"]')).toBeNull();
+  expect(container.querySelector<HTMLButtonElement>('[data-testid="next"]')?.disabled).toBe(false);
+};
 
 describe('platform choice when adding a role', () => {
   it('offers the local channel page and keeps Next disabled until a platform is picked', async () => {
@@ -56,22 +61,11 @@ describe('platform choice when adding a role', () => {
     expect(container.querySelector('[data-testid="platform-required"]')?.textContent).toBe(T.platformRequired);
 
     await click('[data-testid="platform-discord"]');
-    expect(container.querySelector('[data-testid="platform-discord"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(container.querySelector('[data-testid="platform-required"]')).toBeNull();
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="next"]')?.disabled).toBe(false);
+    expectPicked('discord');
   });
 
-  it('keeps an explicit platform deep link selected', async () => {
-    await mount('/setup?add=1&platform=qq');
-    expect(container.querySelector('[data-testid="platform-qq"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(container.querySelector('[data-testid="platform-required"]')).toBeNull();
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="next"]')?.disabled).toBe(false);
-  });
-
-  it('keeps an explicit Discord deep link selected', async () => {
-    await mount('/setup?add=1&platform=discord');
-    expect(container.querySelector('[data-testid="platform-discord"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(container.querySelector('[data-testid="platform-required"]')).toBeNull();
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="next"]')?.disabled).toBe(false);
+  it.each(['qq', 'discord'])('keeps an explicit %s deep link selected', async (platform) => {
+    await mount(`/setup?add=1&platform=${platform}`);
+    expectPicked(platform);
   });
 });
