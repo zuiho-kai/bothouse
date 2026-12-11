@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isMain, rejection } from './standalone.mjs';
+import { isMain, rejection, startStandalone } from './standalone.mjs';
+import { Bridge } from './bridge.mjs';
 import { pathToFileURL } from 'node:url';
 
 test('standalone: a link from the panel on another port opens the page (#2703)', () => {
@@ -42,6 +43,31 @@ test('#2190 standalone starts from a path with spaces and non-ASCII (the URL is 
   assert.equal(isMain(file, pathToFileURL(file).href), true);
   assert.equal(isMain(join(dir, 'other.mjs'), pathToFileURL(file).href), false);
   assert.equal(isMain(undefined, pathToFileURL(file).href), false);
+});
+
+test('standalone serves the DSH ACP model catalog and persists the selection', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'standalone-models-'));
+  writeFileSync(join(dir, 'default-members.json'), '{}');
+  const routes = [{ provider: 'relay', name: 'Relay', models: [{ id: 'm', name: 'Model M' }] }];
+  t.mock.method(Bridge.prototype, 'dshModelRoutes', async () => routes);
+  t.mock.method(Bridge.prototype, 'localClis', async () => []);
+  t.mock.method(Bridge.prototype, 'supportedClis', async () => []);
+  t.mock.method(Bridge.prototype, 'sync', () => {});
+  const host = await startStandalone({ dataDir: dir, port: 0, workspacePath: dir });
+  t.after(() => host.close());
+  const base = `http://127.0.0.1:${host.port}/collab/api`;
+  const response = await fetch(`${base}/models`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { routes });
+  const model = { provider: 'relay', model: 'm' };
+  const saved = await fetch(`${base}/panel/members`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Writer', model }),
+  });
+  assert.equal(saved.status, 200);
+  const members = await fetch(`${base}/panel/members`).then(res => res.json());
+  assert.deepEqual(members.members.find(member => member.name === 'Writer').model, model);
 });
 
 async function until(f, ms = 20000) {

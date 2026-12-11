@@ -164,12 +164,13 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
 
   // One read of the host's model catalog per dialog opening.
   useEffect(() => {
+    if (type !== 'dsh') return
     let live = true
     listModels().then((list) => { if (live) setRoutes(list) }).catch((reason: unknown) => {
       if (live) { setRoutes([]); setError(errorText(reason, t)) }
     })
     return () => { live = false }
-  }, [listModels])
+  }, [listModels, type])
 
   // Detect local CLIs once: right away when adding (the role list greys out what is missing), else when a CLI member is edited.
   const adding = member === undefined
@@ -324,6 +325,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
             <span>{t(PRESETS.find(p => p.id === preset)?.hint ?? 'permissionWorkspaceWriteHint')}</span>
           </label>
         )}
+        </>}
         {type === 'dsh' && <label className={css.field}>
           <span>{t('memberModel')}</span>
           <select className={css.fieldInput} value={modelKey} disabled={routes === undefined} onChange={(event) => { setModelKey(event.target.value) }}>
@@ -340,7 +342,6 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
             ))}
           </select>
         </label>}
-        </>}
         {member !== undefined && memberQuota !== undefined && <MemberQuota member={member} memberQuota={memberQuota} t={t} />}
         {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
         <div className={css.dialogActions}>

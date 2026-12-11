@@ -74,13 +74,15 @@ export class Roster {
    * @param hub - Hub instance (member registry for uniqueness).
    * @param dsh - DshMembers (runtime routing).
    * @param llm - DSH `ctx.llm` service, or undefined to skip model checks.
+   * @param modelRoutes - Model catalog from DSH ACP when no DSH host is running.
    */
-  constructor(hub, dsh, llm, avatars) {
+  constructor(hub, dsh, llm, avatars, modelRoutes) {
     this.avatars = avatars;
     this.hub = hub;
     this.store = hub.store;
     this.dsh = dsh;
     this.llm = llm;
+    this.modelRoutes = modelRoutes;
   }
 
   /** Write config members as seeds, then publish every active member. */
@@ -250,6 +252,7 @@ export class Roster {
 
   /** Provider routes and their models, for the add-member picker. Slow or failing routes are reported, not fatal. */
   async models() {
+    if (this.modelRoutes !== undefined) return this.modelRoutes();
     if (this.llm === undefined) return [];
     const routes = this.llm.listProviders();
     return Promise.all(routes.map(async (route) => {
@@ -407,7 +410,12 @@ export class Roster {
       const provider = String(input.model.provider ?? '');
       const id = String(input.model.model ?? '');
       if (!provider || !id) throw new CollabError('invalid', 'model needs provider and model');
-      if (this.llm !== undefined) {
+      if (this.modelRoutes !== undefined) {
+        const routes = await this.modelRoutes();
+        if (!routes.some(route => route.provider === provider && route.models.some(model => model.id === id))) {
+          throw new CollabError('invalid', `model ${provider}/${id} is not available`);
+        }
+      } else if (this.llm !== undefined) {
         try {
           await this.llm.resolveModelInfo(provider, id);
         } catch (error) {

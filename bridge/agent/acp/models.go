@@ -355,6 +355,26 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	return append([]core.ModelOption(nil), a.modelOptions...)
 }
 
+// ProbeModelValues reads a fresh catalog, keeping the opaque model values from the ACP server.
+// The channel picker needs DSH's provider/model pairs, which AvailableModels exposes as user-facing IDs.
+func (a *Agent) ProbeModelValues(ctx context.Context) ([]core.ModelOption, error) {
+	session, err := a.StartSession(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+	s := session.(*acpSession)
+	s.modelMu.RLock()
+	defer s.modelMu.RUnlock()
+	models := append([]core.ModelOption(nil), s.modelInfo.models...)
+	for i := range models {
+		if value, ok := s.modelInfo.configValues[models[i].Name]; ok {
+			models[i].Name = value
+		}
+	}
+	return models, nil
+}
+
 func (a *Agent) SetReasoningEffort(effort string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
