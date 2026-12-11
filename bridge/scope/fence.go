@@ -1,0 +1,197 @@
+package scope
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// The folder fence (#3204): a session in a channel folder, in a mode that is not full access,
+// may change files only inside the channel's folders. What is shared by every OS and every CLI
+// is here: the levels, the decision "this CLI + this Scope → the level that really holds", the
+// folders a fenced session may write, and the path check. Each CLI adapter renders the fence in
+// its own agent/<cli>/scope.go. What differs per OS is one function, osShellFence, in
+// fence_<os>.go.
+
+// FenceLevel says how much of the fence really holds for a session.
+type FenceLevel int
+
+const (
+	// FenceOff: nothing is held back. The session is outside a channel folder, or its mode is
+	// full access.
+	FenceOff FenceLevel = iota
+	// FenceRemind: the folders are only named in the prompt; nothing stops a write outside.
+	FenceRemind
+	// FenceHalf: the CLI's file-writing tools are refused outside the folders; shell commands
+	// are not held.
+	FenceHalf
+	// FenceFull: an OS sandbox holds the CLI's shell commands too.
+	FenceFull
+)
+
+// String is the level's stable name ("off", "remind", "half", "full"), for status fields.
+func (l FenceLevel) String() string {
+	switch l {
+	case FenceRemind:
+		return "remind"
+	case FenceHalf:
+		return "half"
+	case FenceFull:
+		return "full"
+	}
+	return "off"
+}
+
+// cliFence is what a CLI's adapter has wired, whatever the OS.
+type cliFence struct {
+	// toolCheck: the CLI's file-writing tools run the path check before they write.
+	toolCheck bool
+	// sandbox: the adapter passes the folders to a sandbox that also holds shell commands.
+	// It counts only where osShellFence says this OS has that sandbox.
+	sandbox bool
+}
+
+// cliFences lists the CLIs (bridge agent types) whose adapter enforces the fence. A CLI that is
+// not listed only gets the folders in its prompt. An adapter adds its line here in the change
+// that wires its fence, so the level shown to the user is never ahead of the code.
+var cliFences = map[string]cliFence{}
+
+// Level is the fence level that really holds for a session of this CLI (bridge agent type, e.g.
+// "claudecode", "codex", "dsh") with this Scope on this OS. The UI shows this value and does not
+// work it out again.
+func Level(cli string, sc Scope) FenceLevel {
+	if !sc.Fenced() {
+		return FenceOff
+	}
+	f := cliFences[strings.ToLower(strings.TrimSpace(cli))]
+	switch {
+	case f.sandbox && osShellFence(cli):
+		return FenceFull
+	case f.toolCheck:
+		return FenceHalf
+	}
+	return FenceRemind
+}
+
+// fullAccessModes are the permission modes in which a CLI asks nothing and holds nothing back
+// (lower case). The same list as dsh/collab/folders.mjs MODE_LEVEL "full".
+var fullAccessModes = map[string]bool{
+	"bypasspermissions": true, "yolo": true, "force": true, "bypass": true,
+	"dangerously-skip-permissions": true, "danger-full-access": true, "full-access": true,
+}
+
+// FullAccess reports whether mode is a full-access permission mode.
+func FullAccess(mode string) bool {
+	return fullAccessModes[strings.ToLower(strings.TrimSpace(mode))]
+}
+
+// Fenced reports whether the fence applies to the session: it runs in a channel folder and its
+// mode is not full access.
+func (s Scope) Fenced() bool {
+	return s.InChannel() && !FullAccess(s.Mode)
+}
+
+// WriteDirs are the folders a fenced session may change: the channel's folder, its extra
+// folders, and the role's own directory (persona, memory, notes). Temp directories are left to
+// each sandbox's own default.
+func (s Scope) WriteDirs() []string {
+	var out []string
+	for _, d := range append([]string{s.WorkDir}, append(append([]string(nil), s.AddDirs...), s.RoleDir)...) {
+		if d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// protectedRoleFiles are the files of the role directory a fenced session must not change: the
+// persona and the hook configuration, which carry the fence itself.
+var protectedRoleFiles = []string{
+	"CLAUDE.md", "AGENTS.md", "GEMINI.md",
+	filepath.Join(".claude", "settings.json"), filepath.Join(".claude", "settings.local.json"),
+	filepath.Join(".claude", "conest-dsh-hooks.json"), filepath.Join(".codex", "hooks.json"),
+	filepath.Join(".bothouse", "conest-hooks.json"),
+}
+
+// ProtectedFiles are the files inside WriteDirs that stay read-only for a fenced session.
+func (s Scope) ProtectedFiles() []string {
+	if s.RoleDir == "" {
+		return nil
+	}
+	out := make([]string, 0, len(protectedRoleFiles))
+	for _, f := range protectedRoleFiles {
+		out = append(out, filepath.Join(s.RoleDir, f))
+	}
+	return out
+}
+
+// AllowsWrite reports whether a fenced session may write path: it is inside WriteDirs and is not
+// one of ProtectedFiles. A path that cannot be resolved is refused.
+func (s Scope) AllowsWrite(path string) bool {
+	if in, err := Inside(path, s.ProtectedFiles()); err != nil || in {
+		return false
+	}
+	in, err := Inside(path, s.WriteDirs())
+	return err == nil && in
+}
+
+// ResolvePath returns the absolute path with every symbolic link resolved. A path that does not
+// exist yet (a file about to be written) is resolved through its nearest existing parent. It
+// fails when the path is relative or a part of it cannot be resolved (a dangling link, a link
+// loop, no permission); the caller must then refuse the path.
+func ResolvePath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", errors.New("path is not absolute: " + path)
+	}
+	path = filepath.Clean(path)
+	rest := ""
+	for cur := path; ; {
+		real, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		// Lstat tells a missing entry from a dangling link: only a truly missing entry may be
+		// skipped, a link that points nowhere could be made to point anywhere later.
+		if _, lerr := os.Lstat(cur); !errors.Is(lerr, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
+}
+
+// Inside reports whether path is one of dirs or below one of them, after resolving symbolic
+// links on both sides (ResolvePath). An unresolvable path is an error, to be treated as outside.
+// A dir that cannot be resolved matches nothing.
+func Inside(path string, dirs []string) (bool, error) {
+	real, err := ResolvePath(path)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range dirs {
+		realDir, err := ResolvePath(d)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(foldPath(realDir), foldPath(real))
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// foldPath lower-cases a path where the file system ignores case (macOS, Windows), as
+// dsh/collab/folders.mjs canonical does.
+func foldPath(p string) string {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
+}
