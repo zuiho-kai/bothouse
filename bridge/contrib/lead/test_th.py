@@ -184,6 +184,53 @@ class ThTest(unittest.TestCase):
         r = self.th("give", "--notes", str(p), *extra, "列表接口改分页")
         return p, r
 
+    def goal_row(self, gid):
+        return next(x for x in self.board() if x["id"] == gid)
+
+    def new_goal(self, said):
+        r = self.th("goal", said)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return max(x["id"] for x in self.board() if x.get("goal"))
+
+    def test_give_hangs_on_the_only_open_goal_of_this_channel(self):
+        gid = self.new_goal("一直压缩全链耗时")
+        _, r = self.give_one()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"已挂到本频道的长程目标 #{gid}", r.stdout)
+        step = max(x["id"] for x in self.board() if not x.get("goal"))
+        self.assertEqual(self.goal_row(gid)["depends_on"], [step])
+        self.assertEqual(self.goal_row(gid)["goal_steps"], [step])
+
+    def test_give_goal_none_stays_off_the_goal(self):
+        gid = self.new_goal("一直压缩全链耗时")
+        _, r = self.give_one("--goal", "none")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("已挂到", r.stdout)
+        self.assertFalse(self.goal_row(gid).get("goal_steps"))
+
+    def test_give_with_several_open_goals_asks_which_one(self):
+        a, b = self.new_goal("一直压缩全链耗时"), self.new_goal("持续提升召回命中")
+        _, r = self.give_one()
+        self.assertNotEqual(r.returncode, 0)
+        for part in (f"--goal {a}", f"--goal {b}", "--goal none"):
+            self.assertIn(part, r.stderr)
+        self.assertEqual([x for x in self.board() if not x.get("goal")], [])
+        _, r = self.give_one("--goal", str(b))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.goal_row(a).get("goal_steps"))
+        self.assertTrue(self.goal_row(b).get("goal_steps"))
+
+    def test_give_ignores_goals_of_other_channels(self):
+        gid = self.new_goal("一直压缩全链耗时")
+        f = self.root / "board" / "board.jsonl"
+        rows = self.board()
+        rows[0]["chat"] = "test:999"
+        f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+        _, r = self.give_one()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("已挂到", r.stdout)
+        self.assertFalse(self.goal_row(gid).get("goal_steps"))
+
     def chat_history(self):
         now = datetime.datetime.now().astimezone()
         hist = [{"timestamp": (now - datetime.timedelta(minutes=5)).isoformat(), "role": "user", "content": "分页要带总数，别忘了"}]
