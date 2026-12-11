@@ -155,7 +155,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// The adapter marked an exhausted quota; say which bot/model ran out so
 	// other bots in the channel are not blamed.
 	if reset, ok := QuotaExhaustedReset(event); ok {
-		fullResponse = e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent)
+		fullResponse = e.quotaDiedOnCall(p, turn, e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent))
 		terminalReply = true
 	}
 	if replace != "" {
@@ -913,6 +913,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 
 		// Reset per-turn state for the next turn
 		turn.msgID = queued.messageID
+		turn.state.botCaller.Store(nil) // the chained message is not the bot call that started the loop
 		turn.textParts = nil
 		turn.sentReplySegments = nil
 		turn.blockedDraft = ""

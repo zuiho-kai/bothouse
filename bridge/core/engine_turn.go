@@ -360,14 +360,27 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// quotaCoolingForAt 只在截止值还在 now 之后时才返回非零值，
 		// 所以这里不需要「未知/已过期」的分支。
 		when, wait := quotaCoolingWhen(until), quotaCoolingWait(until, now)
-		// #1549：被 @ 派活时不只回一句冷却，把这条活转给同频道空着的队友（quota_reassign.go）。
+		// #1549 / #2868：被 @ 派活时不只回一句冷却：@ 回派活的人，说没送到并附人选（quota_reassign.go）。
 		if !e.quotaReassignMention(p, msg, until) {
 			e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgQuotaCooling, when, wait))
 		}
+	} else if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && quotaProbeExhausted(e, state.quotaScope) &&
+		e.quotaReassignMention(p, msg, time.Time{}) {
+		// #2868: exhausted with no reset time (Grok's 402 gives none) has no deadline for the branch
+		// above to see, so a teammate's @ started the role, the turn died on the same 402 and the
+		// work went nowhere. A teammate's call gets the same @ back to the caller; a person's call still
+		// starts the role, and so does the hourly cron trial: those are how recovery is found.
+		slog.Info("quota exhausted: a teammate's call was not started", "project", e.name, "session", msg.SessionKey)
 	} else if capWait > 0 && msg.inputTurn == nil && !probeCapacity {
 		msg.capacityHeld = true
 		e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, capWait, true)
 	} else {
+		if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && msg.UserID != "" {
+			id := msg.UserID
+			state.botCaller.Store(&id)
+		} else {
+			state.botCaller.Store(nil)
+		}
 		// Local copy, not msg.Content: the caller may still read *msg (data race).
 		content := session.renderReference(msg.Content, msg.Reference)
 		images := msg.Images

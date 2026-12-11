@@ -256,7 +256,7 @@ func (e *Engine) quotaTransferWork(st *quotaCoolingState, now time.Time) {
 				break
 			}
 		}
-		if target == nil || !target.quotaCoolingFor(target.admissionQuotaScope(target.agent, tr.Session)).IsZero() {
+		if target == nil || target.quotaDead(tr.Session) {
 			continue
 		}
 		if !tr.Applied {
@@ -287,7 +287,7 @@ func (e *Engine) quotaTransferWork(st *quotaCoolingState, now time.Time) {
 				break
 			}
 		}
-		if target == nil || !target.quotaCoolingFor(target.admissionQuotaScope(target.agent, first.Session)).IsZero() {
+		if target == nil || target.quotaDead(first.Session) {
 			continue
 		}
 		var prompts, titles []string

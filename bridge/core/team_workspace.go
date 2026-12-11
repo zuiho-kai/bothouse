@@ -1567,11 +1567,13 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 			}
 		}
 	}
-	if wait := worker.capacityWait(worker.admissionQuotaScope(worker.agent, chat, platform+":"+wsID)); wait > 0 {
-		slog.Warn("team workspace claim: project model cooling, task not handed off",
-			"chat", chat, "workspace", wsID, "project", worker.name, "cooling_for", wait)
-		return fmt.Errorf("team workspace claim: %s → %s: %w (resets in %s)",
-			chat, wsID, ErrTeamWorkspaceCooling, wait.Truncate(time.Second))
+	// #2868: quotaDeadFor, not the deadline alone: exhausted with no reset time is refused too, and
+	// the error names who is free so the dispatcher (th prints it) can hand the work to one of them.
+	if until, dead := worker.quotaDeadFor(worker.admissionQuotaScope(worker.agent, chat, platform+":"+wsID), time.Now()); dead {
+		slog.Warn("team workspace claim: project has no quota, task not handed off",
+			"chat", chat, "workspace", wsID, "project", worker.name, "cooling_until", until)
+		return fmt.Errorf("team workspace claim: %s → %s: %w: %s",
+			chat, wsID, ErrTeamWorkspaceCooling, worker.quotaDeadNotice(until, chat, e.name))
 	}
 	plat, _, _ := strings.Cut(chat, ":")
 	path := teamWorkspacePath(e.dataDir)
