@@ -63,11 +63,21 @@ test('standalone: page up, one member per local CLI (no DSH member), handed to b
   writeFileSync(join(bin, 'bothouse'), `#!/bin/sh\nif [ "$3" = setup ]; then cat > "${dir}/apply.json"; echo '{"saved":true}'; fi\n`);
   for (const f of ['codex', 'bothouse']) chmodSync(join(bin, f), 0o755);
   const data = join(dir, 'data');
+  const config = join(dir, 'config.toml');
   const child = spawn(process.execPath, [new URL('./standalone.mjs', import.meta.url).pathname, '--data', data, '--port', '0'],
-    { env: { HOME: join(dir, 'home'), PATH: `${bin}:/usr/bin:/bin` }, stdio: 'ignore' });
+    { env: { HOME: join(dir, 'home'), PATH: `${bin}:/usr/bin:/bin`, BOTHOUSE_CONFIG: config }, stdio: 'ignore' });
   try {
     const state = await until(() => existsSync(join(data, 'standalone.json')) && JSON.parse(readFileSync(join(data, 'standalone.json'), 'utf8')));
     assert.equal(state.pid, child.pid);
+    assert.equal((await fetch(state.url, { redirect: 'manual' })).status, 503, 'no panel fails closed');
+    writeFileSync(config, '[management]\nenabled = true\nhost = "127.0.0.1"\nport = 9820\n');
+    const redirect = await fetch(`${state.url}?room=1&token=discard`, { redirect: 'manual' });
+    assert.equal(redirect.status, 303);
+    assert.equal(redirect.headers.get('location'), 'http://127.0.0.1:9820/dsh/collab?room=1');
+    for (const path of ['/collab/api/state', '/collab/api/rooms/1/messages', '/api/rooms/1/messages']) {
+      assert.equal((await fetch(new URL(path, state.url))).status, 401, path);
+    }
+    assert.equal((await fetch(new URL('/collab/api/state', state.url), { headers: { 'x-collab-local': 'forged' } })).status, 401);
     const discovery = JSON.parse(readFileSync(join(data, 'collab.owner.json'), 'utf8'));
     const headers = { 'x-collab-local': discovery.local.token };
     const page = await fetch(state.url, { headers });

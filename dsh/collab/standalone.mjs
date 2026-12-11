@@ -45,14 +45,11 @@ export function parseArgs(argv) {
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 // The page's own addresses (plugin.mjs browserRoute answers them with the page shell).
-const PAGE_PATHS = new Set(['/collab', '/collab/desk', '/collab/wiki-galaxy']);
+const PAGE_PATHS = new Set(['/collab', '/collab/desk', '/collab/wiki-galaxy', '/collab/devices']);
 
 /**
- * #2703: a link from the bothouse panel (127.0.0.1:<panel port>) to this page is another port of the same
- * host, so the browser sends Sec-Fetch-Site: same-site, and the page answered 「请先在同一个浏览器打开 DSH
- * 网页登录」 to every user who opened it from the panel in a browser. A top-level GET of the page itself is let
- * through like a typed address: it only loads the page shell (another site cannot read it), its later calls
- * are same-origin, and a frame (Sec-Fetch-Dest: iframe) or any other request stays refused.
+ * Links from the panel use another port and carry same-site metadata. Let document navigations
+ * reach the sign-in redirect, while cross-origin API requests and frames remain refused.
  */
 function pageNavigation(req) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
