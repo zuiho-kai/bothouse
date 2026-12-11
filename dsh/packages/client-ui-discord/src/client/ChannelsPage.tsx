@@ -1217,6 +1217,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const pendingCaret = useRef<number | undefined>(undefined)
   // Member dialog: undefined closed, null adding, a member editing.
   const [dialog, setDialog] = useState<ChannelMember | null | undefined>(undefined)
+  const [dialogFromMemberCard, setDialogFromMemberCard] = useState(false)
   const [modelsOpen, setModelsOpen] = useState(false)
   const [drawer, setDrawer] = useState<'rooms' | 'members' | undefined>(undefined)
   const roomsRef = useRef<HTMLElement>(null)
@@ -1596,7 +1597,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     primary: state.rooms.find(r => r.kind !== 'workspace' && r.dm_member == null)?.id === state.roomId,
     members: state.members, messages: state.messages, t,
     fill: (text) => { guideFill.current(text) },
-    openMember: (member) => { setDrawer(undefined); setDialog(member) },
+    openMember: (member) => { setDrawer(undefined); setDialogFromMemberCard(false); setDialog(member) },
   })
   useEffect(() => {
     if (scrollGuideTick === 0) return
@@ -2718,7 +2719,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           memberQuota={memberQuota}
           onMention={pickFromList}
           onDm={dmWith === undefined ? startDm : undefined}
-          onMoreSettings={state.guest !== true && canEdit(popoutMember) ? (m) => { closePopout(false); setDialog(m) } : undefined}
+          onMoreSettings={state.guest !== true && canEdit(popoutMember) ? (m) => { closePopout(false); setDialogFromMemberCard(true); setDialog(m) } : undefined}
           onRemove={state.guest !== true && popoutMember.kind === 'dsh' && popoutMember.editable === true ? (m) => { closePopout(false); confirmRemove(m) } : undefined}
           onClose={closePopout}
           t={t}
@@ -2761,6 +2762,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       {dialog !== undefined && (
         <MemberDialog
           member={dialog ?? undefined}
+          fromMemberCard={dialog !== null && dialogFromMemberCard}
           listModels={listModels}
           listClis={listClis}
           listPersonas={listPersonas}

@@ -7,7 +7,7 @@
  * at once (12-11: no 「可选」 fold to open first). Submission goes through the injected action; the host's refusal
  * (name taken, model unavailable) is shown inline and the form keeps its values.
  */
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ChannelMember, LocalCli, MemberInput, MemberPersona, ModelRoute, PermissionPreset } from './channel-source.ts'
 import { errorText } from './channel-source.ts'
@@ -35,8 +35,8 @@ export interface MemberDialogProps {
   readonly onClose: () => void
   /** #2404: the edited member's 额度 (old page profile quota part); absent on a friend's page. */
   readonly memberQuota?: (id: string) => Promise<{ readonly windows?: readonly QuotaWindow[] } | null>
-  /** 12-11: quick actions (@ / 私信 / 移除) shown beside the avatar when editing, so the card needs no second stop. */
-  readonly actions?: ReactNode
+  /** The member card already provides its own avatar and free-form persona controls. */
+  readonly fromMemberCard?: boolean
   readonly t: TranslateNS<typeof NS>
 }
 
@@ -75,7 +75,7 @@ const DEFAULT_PRESET: PermissionPreset = 'workspace-write'
  * @param props - target member, actions, and copy.
  * @returns a modal form.
  */
-export function MemberDialog({ member, members = NO_MEMBERS, listModels, listClis, listPersonas, listUploadedAvatars, onSubmit, onClose, memberQuota, actions, t }: MemberDialogProps) {
+export function MemberDialog({ member, members = NO_MEMBERS, listModels, listClis, listPersonas, listUploadedAvatars, onSubmit, onClose, memberQuota, fromMemberCard = false, t }: MemberDialogProps) {
   const collabUrl = useCollabUrl()
   const [name, setName] = useState(member?.name ?? 'DSH')
   const [nameCustomized, setNameCustomized] = useState<boolean | undefined>(member === undefined ? false : member.nameCustomized)
@@ -144,13 +144,13 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
   }, [listPersonas])
   // #3062: earlier uploads, once per opening; the member's own upload stays first while the list loads.
   useEffect(() => {
-    if (!listUploadedAvatars || member === undefined) return
+    if (fromMemberCard || !listUploadedAvatars || member === undefined) return
     let live = true
     listUploadedAvatars().then((list) => {
       if (live) setUploads(prev => [...new Set([...prev, ...list])])
     }).catch(() => { /* the built-in avatars still work */ })
     return () => { live = false }
-  }, [listUploadedAvatars, member === undefined])
+  }, [fromMemberCard, listUploadedAvatars, member === undefined])
   // #3060: once the library is in, show which entry the member's saved persona came from (as-is or renamed to the member).
   const matchedPersona = useRef(false)
   useEffect(() => {
@@ -195,9 +195,11 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
     setBusy(true)
     setError(undefined)
     const identity = nameCustomized === undefined ? {} : { nameCustomized }
+    const portrait = fromMemberCard ? {} : { avatar, ...(pendingPng ? { avatarPng: pendingPng } : {}) }
+    const personaUpdate = !fromMemberCard || persona !== (member?.persona ?? '') ? { persona } : {}
     const input: MemberInput = type === 'cli'
-      ? { name: name.trim(), ...identity, persona, avatar, ...(pendingPng ? { avatarPng: pendingPng } : {}), cli, permissionPreset: preset, ...(cli === 'claude' && (member?.cli !== 'claude' || claudeModelChanged) ? { model: claudeModel.trim() || null } : {}) }
-      : { name: name.trim(), ...identity, persona, avatar, ...(pendingPng ? { avatarPng: pendingPng } : {}), model: provider !== undefined && model !== undefined ? { provider, model } : null }
+      ? { name: name.trim(), ...identity, ...personaUpdate, ...portrait, cli, permissionPreset: preset, ...(cli === 'claude' && (member?.cli !== 'claude' || claudeModelChanged) ? { model: claudeModel.trim() || null } : {}) }
+      : { name: name.trim(), ...identity, ...personaUpdate, ...portrait, model: provider !== undefined && model !== undefined ? { provider, model } : null }
     onSubmit(input).then(onClose).catch((reason: unknown) => {
       setError(errorText(reason, t, 'member', input.name))
     }).finally(() => { setBusy(false) })
@@ -236,6 +238,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           </div>
         )}
         {!adding && <>
+        {!fromMemberCard && <>
         {/* User 12-11: 「点击头像就能进入更换头像人设啥的界面」— editing opens with the avatar and persona
             in view (no 「可选」 fold to expand first); the big avatar itself picks a new image. */}
         <div className={css.memberEditHero}>
@@ -245,7 +248,6 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           </button>
           <div className={css.memberEditMeta}>
             <b>{name === backend ? name : `${name}·${backend}`}</b>
-            {actions !== undefined && <div className={css.memberEditActions}>{actions}</div>}
           </div>
         </div>
         <div className={css.field}>
@@ -275,6 +277,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           {(preview || avatar.startsWith('upload:')) && <button type="button" disabled={busy} className={css.secondaryButton} onClick={() => { void changeAvatar() }}>{t('memberAvatarReset')}</button>}
           <span>{t('memberAvatarHint')}</span>
         </div>
+        </>}
         <label className={css.field}><span><input type="checkbox" checked={keepName} onChange={e => setKeepName(e.target.checked)} />{t('memberKeepName')}</span></label>
         <select className={css.fieldInput} aria-label={t('memberPersonaLibrary')} value={personaSlug} onChange={e => {
           setPersonaSlug(e.target.value)
@@ -283,7 +286,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           // #3061: the avatar is the member's own choice; picking a persona leaves it alone.
           if (p && !keepName) { setName(p.name); setNameCustomized(true) }
         }}><option value="">{t('memberPersonaNone')}</option>{personas.map(p => <option key={p.slug} value={p.slug}>{p.name}</option>)}</select>
-        <label className={css.field}><span>{t('memberPersona')}</span><textarea className={css.fieldInput} rows={4} value={persona} maxLength={4000} onChange={e => setPersona(e.target.value)} /></label>
+        {!fromMemberCard && <label className={css.field}><span>{t('memberPersona')}</span><textarea className={css.fieldInput} rows={4} value={persona} maxLength={4000} onChange={e => setPersona(e.target.value)} /></label>}
         <label className={css.field}>
           <span>{t('memberName')}</span>
           <input className={css.fieldInput} value={name} maxLength={32} onChange={(event) => {

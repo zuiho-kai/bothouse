@@ -3479,20 +3479,6 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
 .memberEditAvatar:disabled { cursor: default; }
 .memberEditMeta { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .memberEditMeta > b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.memberEditActions { display: flex; flex-wrap: wrap; gap: 6px; }
-.memberEditActions > button {
-  padding: 4px 10px;
-  border: 1px solid var(--bh-line-hair, rgb(127 127 127 / .3));
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.memberEditActions > button:hover { background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / .12)); }
-.memberEditActions > button[data-danger] { color: var(--dsw-alias-status-error, #d33); }
-
 /* User 12-11 (「成员栏能不能跟任务版放在一起」): one right column — the board on top, the members compressed
    under it, a drag bar between. `--bh-side-w` is the column width; the 4-column board layout is gone. */
 @media (min-width: 901px) {

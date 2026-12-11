@@ -940,7 +940,7 @@ describe('channels page', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('edits name, persona, avatar and model under More', async () => {
+  it('edits advanced settings under More without duplicating the avatar or persona editor', async () => {
     const p = props({ ...ready, members: [...ready.members, { id: 'ds', name: '鲸鱼娘', kind: 'dsh', online: true, editable: true }], thinking: {} })
     ;(p.listModels as ReturnType<typeof vi.fn>).mockResolvedValue([
       { provider: 'relay', name: '中转站', models: [{ id: 'deepseek-v4.1-flash', name: 'deepseek-v4.1-flash' }] },
@@ -952,13 +952,12 @@ describe('channels page', () => {
     await act(async () => {})
     fireEvent.change(screen.getByLabelText(zh.memberName), { target: { value: 'Coder' } })
     fireEvent.change(screen.getByLabelText(zh.memberModel), { target: { value: 'relay\u0000deepseek-v4.1-flash' } })
-    fireEvent.change(screen.getByLabelText(zh.memberPersona), { target: { value: '写代码' } })
-    expect(dialog.querySelectorAll('[role="radiogroup"][aria-labelledby="member-avatar-label"] [role="radio"]')).toHaveLength(7)
-    fireEvent.click(dialog.querySelector('[role="radio"][title="whale"]') as Element)
-    expect(dialog.querySelector('[role="radio"][title="whale"] img')?.getAttribute('src')).toBe('collab/avatars/whale.png')
+    expect(within(dialog).queryByLabelText(zh.memberPersona)).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: zh.memberAvatarChange })).toBeNull()
+    expect(within(dialog).getByLabelText(zh.memberPersonaLibrary)).toBeTruthy()
     expect(dialog.querySelector('optgroup[label="Broken（读取失败：no key）"]')).toBeTruthy()
     await act(async () => { fireEvent.submit(dialog) })
-    expect(p.updateMember).toHaveBeenCalledWith('ds', { name: 'Coder', nameCustomized: true, persona: '写代码', avatar: 'whale', model: { provider: 'relay', model: 'deepseek-v4.1-flash' } })
+    expect(p.updateMember).toHaveBeenCalledWith('ds', { name: 'Coder', nameCustomized: true, model: { provider: 'relay', model: 'deepseek-v4.1-flash' } })
   })
 
   // User 12-11: 「重构一下 这块设计 还不如做成小弹唱窗 类似discord」 — an avatar opens a small card beside it;
@@ -1049,7 +1048,7 @@ describe('channels page', () => {
     confirm.mockRestore()
     openMemberDialog('Coder')
     const settings = screen.getByRole('dialog')
-    expect((within(settings).getByLabelText(zh.memberPersona) as HTMLTextAreaElement).value).toBe('写代码')
+    expect(within(settings).queryByLabelText(zh.memberPersona)).toBeNull()
     for (const label of [zh.memberActionMention, zh.dmOpen, zh.removeMember]) {
       expect(within(settings).queryByRole('button', { name: label })).toBeNull()
     }
@@ -1080,13 +1079,13 @@ describe('channels page', () => {
     const p = props(state)
     ;(p as unknown as { listClis: unknown }).listClis = vi.fn(async () => [{ cli: 'claude', path: '/bin/claude' }])
     render(<ChannelsPage {...p} />)
-    openMemberDialog('CC')
-    const dialog = await screen.findByRole('dialog')
+    pickMember('CC')
+    const card = await screen.findByRole('dialog', { name: zh.memberCard.replace('{name}', 'CC') })
     await act(async () => {})
-    expect(dialog.querySelector('[role="radio"][title="dragon"]')?.getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(dialog.querySelector('[role="radio"][title="lanxi"]') as Element)
-    await act(async () => { fireEvent.submit(dialog) })
-    expect(p.updateMember).toHaveBeenCalledWith('cc', { name: 'CC', persona: '本地', avatar: 'lanxi', cli: 'claude', permissionPreset: 'workspace-write' })
+    fireEvent.click(within(card).getByRole('button', { name: zh.memberAvatarChangeFor.replace('{name}', 'CC') }))
+    expect(card.querySelector('[role="radio"][title="dragon"]')?.getAttribute('aria-checked')).toBe('true')
+    await act(async () => { fireEvent.click(card.querySelector('[role="radio"][title="lanxi"]') as Element) })
+    expect(p.updateMember).toHaveBeenCalledWith('cc', { avatar: 'lanxi' })
   })
 
   it('a CLI member shows its DSH permission preset and sends the picked one', async () => {
@@ -1106,7 +1105,7 @@ describe('channels page', () => {
     expect(screen.getByText(zh.permissionFullAccessHint)).toBeTruthy()
     fireEvent.change(select, { target: { value: 'read-only' } })
     await act(async () => { fireEvent.submit(dialog) })
-    expect(p.updateMember).toHaveBeenCalledWith('cc', { name: 'CC', persona: '', avatar: '', cli: 'claude', permissionPreset: 'read-only' })
+    expect(p.updateMember).toHaveBeenCalledWith('cc', { name: 'CC', cli: 'claude', permissionPreset: 'read-only' })
   })
   it('guides to add a member when the channel has no role members', async () => {
     const p = props({ ...ready, members: [{ id: 'owner', name: '我', kind: 'human', online: true }], messages: [], thinking: {} })
@@ -1385,7 +1384,7 @@ it('shows retrying only while the retry request is pending, then hides the butto
 })
 
 describe('multi-line messages and the narrow composer', () => {
-  const cssText = () => readFileSync(join(import.meta.dirname, '../src/client/ChannelsPage.module.css'), 'utf8')
+  const cssText = () => readFileSync(join(import.meta.dirname, '../src/client/ChannelsPage.module.css'), 'utf8').replace(/\r\n/g, '\n')
   const rule = (selector: string) => {
     const at = cssText().indexOf(selector + ' {')
     expect(at).toBeGreaterThanOrEqual(0)
