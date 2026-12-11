@@ -36,6 +36,9 @@ type Agent struct {
 	// built from (withChannelFolderPersona); both empty otherwise.
 	channelRoleDir, sharedAgentsHome string
 	channelAddDirs                   []string // the channel's extra folders, named in the persona copy
+	// userPermissionMode: the config's env sets DSH_PERMISSION_MODE, so the member's mode picks
+	// no preset and a resume is never refused for it (permission.go).
+	userPermissionMode bool
 }
 
 // Name is the agent type in config, session keys and logs.
@@ -78,7 +81,7 @@ func New(opts map[string]any) (core.Agent, error) {
 		return []string{permissionModeEnv + "=" + dshPermissionMode(mode)}
 	})
 	_, channelAddDirs := core.ChannelFolderOptions(opts)
-	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs, sharedAgentsHome: sharedAgentsHome}, nil
+	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs, sharedAgentsHome: sharedAgentsHome, userPermissionMode: userPermissionMode}, nil
 }
 
 // DSH picks its permission preset from DSH_PERMISSION_MODE; the preset names are DSH's own
