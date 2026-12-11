@@ -354,3 +354,115 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
   gap: 8px;
   margin-top: 8px;
 }
+
+/* #2733 one step at a time: the current step is open and outlined, done steps fold to ✓, later ones are dim titles. */
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+}
+
+.step[data-state='current'] {
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, transparent);
+}
+
+.step[data-state='todo'] { opacity: 0.55; }
+.step[data-state='done'] { background: transparent; }
+
+.stepHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+
+button.stepHead { cursor: pointer; }
+button.stepHead:hover .stepTitle { color: var(--dsw-alias-state-business-primary); }
+button.stepHead:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: -2px; }
+
+.badge, .badgeNow, .badgeDone {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.badge { border: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-tertiary); }
+.badgeNow { color: #fff; background: var(--dsw-alias-state-business-primary); }
+.badgeDone { color: var(--dsw-alias-state-business-primary); background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent); }
+
+.stepTitle {
+  flex: 0 0 auto;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.step[data-state='done'] .stepTitle { color: var(--dsw-alias-label-secondary); font-weight: 500; }
+
+.stepSummary {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stepBody { padding: 0 10px 10px 42px; }
+
+.stepDesc {
+  margin: 0 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.stepActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+
+.choice {
+  padding: 5px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.choice[aria-checked='true'] {
+  border-color: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.choice:disabled { cursor: default; opacity: 0.6; }
+.choice:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: 1px; }

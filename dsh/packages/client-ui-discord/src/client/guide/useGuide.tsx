@@ -3,13 +3,13 @@
  * the bottom of the channel column, the 添加 AI 队友 dialog, and `openInstall` for the 添加成员 buttons.
  * Nothing shows when the host has no /collab/api/clis routes (DSH plugin host) or on a friend's page.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
 import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import { copyText } from '../clipboard.ts'
 import { NO_GUIDE, type GuideActions, type GuideData } from './cli-source.ts'
-import { cliCards, firstMessage, guideProgress, moreCards, primaryChoices, primaryDone, readiness, talked as hasTalked } from './guide-model.ts'
+import { aiConnected, cliCards, connectedChoices, connectedNames, firstMessage, guideSteps, moreCards, nextCli, primaryDone, readiness, splitUsable, talked as hasTalked } from './guide-model.ts'
 import { HeartbeatRow } from '../../shared/HeartbeatControl.tsx'
 import type { RowHandlers, RowUi } from './CliRow.tsx'
 import { GuideCard, GuideFoot, InstallDialog } from './GuideViews.tsx'
@@ -98,7 +98,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
 
   const cards = useMemo(() => cliCards(data.check, members), [data.check, members])
   const more = useMemo(() => moreCards(data.check, members), [data.check, members])
-  const choices = useMemo(() => primaryChoices(members), [members])
+  const choices = useMemo(() => connectedChoices([...cards, ...more], members), [cards, more, members])
   const primaryOk = primaryDone(choices, leadId, leadPicked === true)
   const [primaryBusy, setPrimaryBusy] = useState('')
   const [primaryError, setPrimaryError] = useState('')
@@ -110,7 +110,24 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
       (error: unknown) => { setPrimaryBusy(''); setPrimaryError(t('guidePrimaryFailed', { message: messageOf(error) })) },
     )
   }
-  const progress = guideProgress(cards, messages, primaryOk)
+  const canShow = (available || scanning) && roomId !== undefined && !dm
+  const cardShown = canShow && !collapsed && (primary || openedIn === roomId)
+  // Only one AI connected: it is the main bot by itself, written to the main role once (#2733 返工「只接了 X，自动设为主 bot」).
+  // Only while the guide is on screen and its check has answered, and never over the user's own pick: a CLI that is
+  // logged out for a moment must not change the main bot behind their back.
+  const only = cardShown && data.check !== null && leadPicked === false && choices.length === 1 ? choices[0]!.id : undefined
+  const autoTried = useRef('')
+  useEffect(() => {
+    if (only === undefined || only === leadId || autoTried.current === only || actions?.setPrimary === undefined) return
+    autoTried.current = only
+    actions.setPrimary(only).catch((error: unknown) => { setPrimaryError(t('guidePrimaryFailed', { message: messageOf(error) })) })
+  }, [only, leadId, actions, t])
+  const { usable, later } = splitUsable(cards, more)
+  const aiOk = aiConnected([...cards, ...more], choices)
+  const talked = hasTalked(messages)
+  const { steps, current } = guideSteps({ aiDone: aiOk, primaryDone: primaryOk, talked })
+  // One main button in step 1: the first usable row to log in or connect, else (nothing usable yet) the first to install.
+  const next = nextCli(usable) ?? (usable.some(c => c.kind === 'ready' || c.kind === 'scan') ? undefined : later[0]?.cli)
 
   // Back from the browser after 一键登录 (or from a terminal after a hand install): check again (old page 2188).
   const waiting = cards.some(c => c.kind === 'login' || c.kind === 'missing') || Object.keys(data.loggingIn).length > 0
@@ -177,10 +194,8 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
   }
 
   const check = (): void => { void actions?.checkClis() }
-  const canShow = (available || scanning) && roomId !== undefined && !dm
   const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false); setFolded(false); setOpenedIn(roomId) } : undefined
-  const cardShown = canShow && !collapsed && (primary || openedIn === roomId)
-  const first = firstMessage(members, leadId)
+  const first = firstMessage(choices.length > 0 ? choices : members, leadId)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
   const rows = { cards, more, data, ui, on, t }
@@ -191,10 +206,11 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
     card: cardShown
       ? <GuideCard
           {...rows}
-          progress={progress}
-          primary={{ choices, leadId: leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
+          steps={steps}
+          current={current}
+          ai={{ usable, later, next, scanning: data.check === null, connected: connectedNames([...cards, ...more], choices) }}
+          primary={{ choices, leadId: only ?? leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
           firstText={firstText}
-          talked={hasTalked(messages)}
           folded={folded}
           onToggleFold={() => { setFolded(previous => !previous) }}
           onFill={fill}

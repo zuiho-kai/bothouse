@@ -1,15 +1,15 @@
 /**
  * #2404 / #2434: the three places the guide shows up.
- * - GuideCard: the 新手引导 card at the top of the message log, with 「新手引导 · 已完成 x/y」,
- *   a progress bar, and × in its head (stays at the top of the log until the user clicks ×).
+ * - GuideCard: the 新手引导 card at the top of the message log, one step at a time (#2733): 「第 n 步，共 N 步」,
+ *   a progress bar and × in its head; done steps fold to ✓, later ones show only their title.
  * - InstallDialog: 添加 AI 队友, the install list on its own (old openInstallList), with 自定义添加 → MemberDialog.
  * - GuideFoot: the bottom-left CLI readiness line of the channel column (reopening the guide lives in the gear menu and /guide).
  */
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
 import type { GuideData } from './cli-source.ts'
-import type { CliCard } from './guide-model.ts'
+import type { CliCard, GuideStep, GuideStepId } from './guide-model.ts'
 import type { ChannelMember } from '../channel-source.ts'
 import { CliRow, type RowHandlers, type RowUi } from './CliRow.tsx'
 import pageCss from '../ChannelsPage.module.css'
@@ -65,55 +65,78 @@ export interface PrimaryStep {
   /** The member id whose pick is on its way. */
   readonly busy: string
   readonly error: string
-  /** undefined when the host can not set it (the row then only says who it is). */
+  /** undefined when the host can not set it (the step then only says who it is). */
   readonly onPick: ((id: string) => void) | undefined
 }
 
-function PrimaryRow({ primary, t }: { readonly primary: PrimaryStep; readonly t: T }) {
-  const { choices, leadId, done, busy, error, onPick } = primary
-  const current = choices.find(m => m.id === leadId)
-  const desc = choices.length === 0 ? t('guidePrimaryNone')
-    : choices.length === 1 ? t('guidePrimaryOnly', { name: choices[0]!.name })
-    : done && current !== undefined ? t('guidePrimaryDone', { name: current.name })
-    : t('guidePrimaryDesc')
+/** #2733 step 1: the CLIs usable here (one main button), the rest folded under 更多, and 重新检测本机. */
+export interface AiStep {
+  readonly usable: readonly CliCard[]
+  readonly later: readonly CliCard[]
+  /** The row that carries the main button. */
+  readonly next: string | undefined
+  readonly scanning: boolean
+  /** Names for the ✓ line once done. */
+  readonly connected: readonly string[]
+}
+
+function AiBody({ ai, data, ui, on, t, onCheck }: Omit<RowsProps, 'cards' | 'more'> & { readonly ai: AiStep; readonly onCheck: () => void }) {
+  const { usable, later, next, scanning } = ai
+  if (scanning) return <p className={css.stepDesc}>{t('guideDescScan')}</p>
+  const row = (card: CliCard) => <CliRow key={card.cli} card={card} data={data} ui={ui[card.cli] ?? NO_UI} on={on} t={t} emphasis={card.cli === next} />
   return (
-    <li className={css.row} data-step="primary">
-      <div className={css.rowHead}>
-        <div className={css.rowMain}>
-          <span className={css.stepIcon} aria-hidden="true">★</span>
-          <span className={css.rowText}>
-            <span className={css.rowTitle}>{t('guidePrimaryTitle')}</span>
-            <span className={css.rowDesc}>{desc}</span>
-          </span>
-        </div>
-        {done && <span className={css.done}>✓</span>}
-      </div>
-      {choices.length > 1 && (
-        <div className={css.choices} role="radiogroup" aria-label={t('guidePrimaryTitle')} data-primary-choices="">
-          {choices.map(m => {
-            const on = m.id === leadId
-            return (
-              <button key={m.id} type="button" role="radio" aria-checked={on} data-member={m.id}
-                className={on ? css.primary : css.secondary} disabled={onPick === undefined || busy !== ''}
-                onClick={() => { if (!on || !done) onPick?.(m.id) }}>
-                {busy === m.id ? t('guidePrimarySaving') : m.name}
-              </button>
-            )
-          })}
-        </div>
+    <>
+      <p className={css.stepDesc}>{usable.length > 0 ? t('guideAiDesc') : t('guideAiNone')}</p>
+      {usable.length > 0 && <ul className={css.rows}>{usable.map(row)}</ul>}
+      {later.length > 0 && (
+        <details className={css.more} open={usable.length === 0 ? true : undefined} data-guide-more="">
+          <summary>{t('guideMoreLater', { count: String(later.length) })}</summary>
+          <ul className={css.rows}>{later.map(row)}</ul>
+        </details>
       )}
-      {error !== '' && <p className={css.rowDesc} role="alert">{error}</p>}
-    </li>
+      <div className={css.stepActions}><Rescan data={data} onCheck={onCheck} t={t} /></div>
+    </>
+  )
+}
+
+function PrimaryBody({ primary, t }: { readonly primary: PrimaryStep; readonly t: T }) {
+  const { choices, leadId, busy, error, onPick } = primary
+  const [chosen, setChosen] = useState<string | null>(null)
+  const selected = chosen ?? (choices.some(m => m.id === leadId) ? leadId : choices[0]?.id ?? null)
+  if (choices.length < 2) {
+    return <p className={css.stepDesc}>{choices.length === 0 ? t('guidePrimaryNone') : t('guidePrimaryOnly', { name: choices[0]!.name })}</p>
+  }
+  return (
+    <>
+      <p className={css.stepDesc}>{t('guidePrimaryDesc')}</p>
+      <div className={css.choices} role="radiogroup" aria-label={t('guidePrimaryTitle')} data-primary-choices="">
+        {choices.map(m => (
+          <button key={m.id} type="button" role="radio" aria-checked={m.id === selected} data-member={m.id}
+            className={css.choice} disabled={busy !== ''} onClick={() => { setChosen(m.id) }}>
+            {m.name}
+          </button>
+        ))}
+      </div>
+      {error !== '' && <p className={css.stepDesc} role="alert">{error}</p>}
+      <div className={css.stepActions}>
+        <button type="button" className={pageCss.primaryButton} disabled={onPick === undefined || busy !== '' || selected === null}
+          onClick={() => { if (selected !== null) onPick?.(selected) }}>
+          {busy !== '' ? t('guidePrimarySaving') : t('guidePrimaryConfirm')}
+        </button>
+      </div>
+    </>
   )
 }
 
 interface CardProps extends RowsProps {
-  readonly progress: { readonly done: number; readonly total: number }
+  readonly steps: readonly GuideStep[]
+  /** Index of the step to do now; -1 when all are done. */
+  readonly current: number
+  readonly ai: AiStep
   /** #2731 选主 bot. */
   readonly primary: PrimaryStep
   /** The 发第一条消息 line, when a member is connected. */
   readonly firstText: string | undefined
-  readonly talked: boolean
   /** #3119: the card folds to its head row so it stops filling the chat area. */
   readonly folded?: boolean
   readonly onToggleFold?: () => void
@@ -122,16 +145,50 @@ interface CardProps extends RowsProps {
   readonly onClose: () => void
 }
 
-/** The 新手引导 card at the top of the log. */
-export function GuideCard({ progress, primary, firstText, talked, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
-  const { data, t } = rows
-  const percent = progress.total === 0 ? 0 : Math.round(progress.done / progress.total * 100)
+const STEP_TITLE: Readonly<Record<GuideStepId, 'guideAiTitle' | 'guidePrimaryTitle' | 'guideFirstTitle'>> = {
+  ai: 'guideAiTitle', primary: 'guidePrimaryTitle', first: 'guideFirstTitle',
+}
+
+/** The 新手引导 card at the top of the log: one step at a time (#2733). */
+export function GuideCard({ steps, current, ai, primary, firstText, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
+  const { data, ui, on, t } = rows
+  const [opened, setOpened] = useState<GuideStepId | null>(null)
+  const total = steps.length
+  const doneCount = steps.filter(s => s.done).length
+  const percent = total === 0 ? 0 : Math.round(doneCount / total * 100)
+  const label = current < 0 ? t('guideAllDone') : t('guideStepOf', { n: String(current + 1), total: String(total) })
+  const lead = primary.choices.find(m => m.id === primary.leadId)
+
+  const summary = (id: GuideStepId): string => {
+    if (id === 'ai') return t('guideAiDone', { names: ai.connected.join('、') })
+    if (id === 'primary') {
+      if (lead === undefined) return t('guideStepDone')
+      return t(primary.choices.length === 1 ? 'guidePrimaryAuto' : 'guidePrimaryPicked', { name: lead.name })
+    }
+    return t('guideFirstDone')
+  }
+
+  const body = (id: GuideStepId) => {
+    if (id === 'ai') return <AiBody ai={ai} data={data} ui={ui} on={on} t={t} onCheck={onCheck} />
+    if (id === 'primary') return <PrimaryBody primary={primary} t={t} />
+    return (
+      <>
+        <p className={css.stepDesc}>{firstText !== undefined ? t('guideFirstHint', { text: firstText }) : t('guideFirstNone')}</p>
+        {firstText !== undefined && (
+          <div className={css.stepActions}>
+            <button type="button" className={pageCss.primaryButton} onClick={() => { onFill(firstText) }}>{t('guideFirstFill')}</button>
+          </div>
+        )}
+      </>
+    )
+  }
+
   return (
-    <section className={css.card} aria-label={t('guideProgress', { done: String(progress.done), total: String(progress.total) })} data-guide-card="">
+    <section className={css.card} aria-label={label} data-guide-card="" data-current={current < 0 ? 'done' : steps[current]!.id}>
       <header className={css.cardHead}>
         <div className={css.progressBox}>
-          <span className={css.progressLabel}>{t('guideProgress', { done: String(progress.done), total: String(progress.total) })}</span>
-          <span className={css.bar} role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}>
+          <span className={css.progressLabel}>{label}</span>
+          <span className={css.bar} role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={doneCount}>
             <span className={css.barFill} style={{ width: `${percent}%` }} />
           </span>
         </div>
@@ -143,33 +200,30 @@ export function GuideCard({ progress, primary, firstText, talked, folded = false
         <button type="button" className={css.close} title={t('guideClose')} aria-label={t('guideClose')} onClick={onClose}>×</button>
       </header>
       {!folded && <>
-      <h3 className={css.welcome}>{t('guideWelcome')}</h3>
-      <p className={css.intro}>{t('guideIntro')}</p>
-      <Rows {...rows} />
-      <ul className={css.rows}>
-        <PrimaryRow primary={primary} t={t} />
-        <li className={css.row} data-step="first">
-          <div className={css.rowHead}>
-            {firstText !== undefined && !talked
-              ? <button type="button" className={css.rowMain} onClick={() => { onFill(firstText) }}>
-                  <span className={css.stepIcon} aria-hidden="true">✎</span>
-                  <span className={css.rowText}>
-                    <span className={css.rowTitle}>{t('guideFirstTitle')}</span>
-                    <span className={css.rowDesc}>{t('guideFirstDesc', { text: firstText })}</span>
-                  </span>
-                </button>
-              : <div className={css.rowMain}>
-                  <span className={css.stepIcon} aria-hidden="true">✎</span>
-                  <span className={css.rowText}>
-                    <span className={css.rowTitle}>{t('guideFirstTitle')}</span>
-                    <span className={css.rowDesc}>{talked ? t('guideFirstDone') : t('guideFirstNone')}</span>
-                  </span>
-                </div>}
-            {talked && <span className={css.done}>✓</span>}
-          </div>
-        </li>
-      </ul>
-      <div className={css.cardFoot}><Rescan data={data} onCheck={onCheck} t={t} /></div>
+      {current === 0 && <h3 className={css.welcome}>{t('guideWelcome')}</h3>}
+      <ol className={css.steps}>
+        {steps.map((step, i) => {
+          const state = i === current ? 'current' : step.done ? 'done' : 'todo'
+          const open = state === 'current' || (state === 'done' && opened === step.id)
+          const title = t(STEP_TITLE[step.id])
+          return (
+            <li key={step.id} className={css.step} data-step={step.id} data-state={state} aria-current={state === 'current' ? 'step' : undefined}>
+              {state === 'done'
+                ? <button type="button" className={css.stepHead} aria-expanded={open} onClick={() => { setOpened(open ? null : step.id) }}>
+                    <span className={css.badgeDone} aria-hidden="true">✓</span>
+                    <span className={css.stepTitle}>{title}</span>
+                    <span className={css.stepSummary}>{summary(step.id)}</span>
+                  </button>
+                : <div className={css.stepHead}>
+                    <span className={state === 'current' ? css.badgeNow : css.badge} aria-hidden="true">{i + 1}</span>
+                    <span className={css.stepTitle}>{title}</span>
+                  </div>}
+              {open && <div className={css.stepBody}>{body(step.id)}</div>}
+            </li>
+          )
+        })}
+      </ol>
+      {current < 0 && <p className={css.stepDesc}>{t('guideAllDoneDesc')}</p>}
       </>}
     </section>
   )

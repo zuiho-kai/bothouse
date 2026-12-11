@@ -48,6 +48,8 @@ interface CliRowProps {
   readonly ui: RowUi
   readonly on: RowHandlers
   readonly t: T
+  /** #2733 in the step-by-step guide only one row carries the main button; false draws this row's button as secondary. */
+  readonly emphasis?: boolean
 }
 
 function rowTitle(card: CliCard, t: T): string {
@@ -59,7 +61,7 @@ function rowTitle(card: CliCard, t: T): string {
 }
 
 /** One row; the ready row opens the member (avatar, persona). */
-export function CliRow({ card, data, ui, on, t }: CliRowProps) {
+export function CliRow({ card, data, ui, on, t, emphasis }: CliRowProps) {
   const collabUrl = useCollabUrl()
   const icon = cliIcon(card.cli)
   const job = data.installs[card.cli]
@@ -113,7 +115,7 @@ export function CliRow({ card, data, ui, on, t }: CliRowProps) {
                 </button>
               )}
               {button !== undefined && (
-                <button type="button" className={button.primary === true ? pageCss.primaryButton : pageCss.secondaryButton} disabled={button.run === undefined} aria-busy={button.run === undefined || undefined} onClick={button.run}>
+                <button type="button" className={button.primary === true && emphasis !== false ? pageCss.primaryButton : pageCss.secondaryButton} disabled={button.run === undefined} aria-busy={button.run === undefined || undefined} onClick={button.run}>
                   {button.run === undefined && <span className="bh-spinner" aria-hidden="true" />}
                   {button.label}
                 </button>
