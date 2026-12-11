@@ -88,7 +88,7 @@ func writeInheritedJournal(t *testing.T, dataDir, project string, entries ...Tur
 func toldInChat(r *breakRole) bool {
 	for _, p := range r.plats {
 		for _, m := range p.sentAll() {
-			if strings.Contains(m.text, "⚠️ 上一轮因") {
+			if strings.Contains(m.text, "⚠️ "+brokenHandoffHead) {
 				return true
 			}
 		}

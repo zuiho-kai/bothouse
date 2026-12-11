@@ -601,7 +601,7 @@ func brokenHandoffText(en TurnJournalEntry, d brokenDecision) string {
 	if d.why != "" {
 		why += "，" + d.why
 	}
-	return fmt.Sprintf("这件活停了，没有自动接着做。\n原因：%s。\n在做：%s\n做到：%s", why,
+	return fmt.Sprintf(brokenHandoffHead+"，没有自动接着做。\n原因：%s。\n在做：%s\n做到：%s", why,
 		turnResumeMessageSummary(en.LastUserMessage), brokenProgressText(en))
 }
 
@@ -735,6 +735,9 @@ func reassignBrokenWork(e *Engine, key string) bool {
 	}
 	return false
 }
+
+// brokenHandoffHead starts the hand-off of a broken turn (after 「⚠️ 」 in the chat).
+const brokenHandoffHead = "这件活停了"
 
 // brokenResumeNoticePrefix starts the notice of a resumed broken turn.
 const brokenResumeNoticePrefix = "🔁 上一轮因"
