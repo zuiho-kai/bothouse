@@ -62,7 +62,7 @@ func (s *source) refreshAccessToken(ctx context.Context) error {
 	switch res.StatusCode {
 	case http.StatusOK:
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("%w: Twitch refused the token exchange (HTTP %d); check refresh_token and set TWITCH_CLIENT_SECRET if your app is Confidential", errTwitchConfiguration, res.StatusCode)
+		return fmt.Errorf("%w: Twitch refused the token exchange (HTTP %d); check refresh_token and the client_secret or TWITCH_CLIENT_SECRET for your Confidential app", errTwitchConfiguration, res.StatusCode)
 	default:
 		return rejectedRequest("refresh Twitch access token", res)
 	}
