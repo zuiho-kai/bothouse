@@ -1,4 +1,4 @@
-{"type":"members","members":[{"id":"ju","name":"橘","kind":"dsh","online":true,"avatar":"orange"},{"id":"longniang","name":"龙娘","kind":"dsh","online":true,"avatar":"dragon"},{"id":"jingyu","name":"鲸鱼娘","kind":"bot","online":true,"avatar":"whale"},{"id":"caihongmao","name":"彩虹猫","kind":"bot","online":true,"avatar":"rainbow"},{"id":"grok","name":"grok娘","kind":"dsh","online":true,"avatar":""}]}
+{"type":"members","members":[{"id":"ju","name":"橘","kind":"dsh","online":true,"avatar":"orange"},{"id":"longniang","name":"龙娘","kind":"dsh","online":true,"avatar":"dragon"},{"id":"jingyu","name":"鲸鱼娘","kind":"bot","online":true,"avatar":"whale"},{"id":"caihongmao","name":"彩虹猫","kind":"bot","online":true,"avatar":"rainbow"},{"id":"grok","name":"grok娘","kind":"dsh","online":true,"avatar":"grok"}]}
 {"ts":"2026-11-03T09:02:00+08:00","id":"21","kind":"created","from":"ju","to":"jingyu","title":"整理发布说明"}
 {"ts":"2026-11-03T09:03:00+08:00","id":"21","kind":"assigned","from":"ju","to":"jingyu","title":"整理发布说明"}
 {"type":"thinking","ts":"2026-11-03T09:04:00+08:00","room_id":1,"members":["jingyu"]}

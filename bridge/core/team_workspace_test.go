@@ -632,6 +632,37 @@ func TestNewTeamWorkspaceOnlyLeadDiscordChats(t *testing.T) {
 	}
 }
 
+func TestNewTeamWorkspaceRecognizesCloudWebChannelFolder(t *testing.T) {
+	gateway := &fakeWorkspaceGuild{
+		stubPlatformEngine: stubPlatformEngine{n: "cloud_web"},
+		channels: []TeamChannel{
+			{ID: "room-1", Name: "大厅"},
+			{ID: "room-2", Name: "其他频道"},
+		},
+	}
+	e := newWorkspaceLead(t, gateway, t.TempDir())
+	e.teamWS = newTeamWorkspaces()
+	e.workspacePool = newWorkspacePool(0)
+	folder := e.workspacePool.GetOrCreate(channelFolderKey(t.TempDir(), nil))
+	folder.sessions = NewSessionManager("")
+	folder.sessions.GetOrCreateActive("cloud_web:room-1:owner")
+
+	if _, _, err := e.NewTeamWorkspace("cloud_web:room-2"); !errors.Is(err, ErrTeamWorkspaceNotLeadChat) {
+		t.Fatalf("unvisited room: %v, want ErrTeamWorkspaceNotLeadChat", err)
+	}
+	parent, workspace, err := e.NewTeamWorkspace("cloud_web:room-1")
+	if err != nil || parent != "cloud_web:room-1" || workspace.Name != "工作区1" {
+		t.Fatalf("new workspace: parent=%q, workspace=%+v, err=%v", parent, workspace, err)
+	}
+	if got, ok := e.WorkspaceParent("cloud_web:" + workspace.ID); !ok || got != parent {
+		t.Fatalf("workspace parent = %q, %t, want %q, true", got, ok, parent)
+	}
+	folder.sessions.GetOrCreateActive("cloud_web:" + workspace.ID + ":owner")
+	if chats := e.teamLeadChats(); len(chats) != 1 || chats[0] != parent {
+		t.Fatalf("lead chats = %v, want [%s]", chats, parent)
+	}
+}
+
 // Team mode E: the platform of a chat comes from its session key; each platform's chats get
 // their own 「工作区1」 from that platform, and the same channel ID on two platforms is two chats.
 func TestTeamWorkspacesPerPlatform(t *testing.T) {

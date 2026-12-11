@@ -570,6 +570,7 @@ export const zh = {
   // #2751: a channel's folders and how freely its members change files.
   folderExtras: '+{count}',
   folderTagTitle: '本频道的工作文件夹：{path}',
+  folderLineTitle: '工作文件夹：{path}\n跟随 #{channel}，在该频道中更改',
   folderNoneTitle: '尚未选择，成员在各自的默认目录中工作',
   folderShared: '频道 {rooms} 也在使用此文件夹',
   folderDialogTitle: '工作文件夹',
@@ -1202,6 +1203,7 @@ export const en: Record<keyof typeof zh, string> = {
   desktopBackToChannels: 'Back to channels',
   folderExtras: '+{count}',
   folderTagTitle: 'This channel works in {path}. Click to change',
+  folderLineTitle: 'Works in {path}\nFollows #{channel}; change it there',
   folderNoneTitle: 'None yet; members work in their own default place',
   folderShared: 'Channel {rooms} also uses this folder',
   folderDialogTitle: 'Working folders',

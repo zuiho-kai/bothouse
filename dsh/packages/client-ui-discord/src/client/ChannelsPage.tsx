@@ -18,7 +18,7 @@ import { useCollabUrl } from './collab-url.ts'
 import { boardGroupOf, boardTasks, isActiveTask, isLiveTask } from './task-board.ts'
 import { TaskBoard, TaskCard } from './TaskBoard.tsx'
 import { ProgressCard, channelProgress, loadProgressFolded, saveProgressFolded } from './ProgressCard.tsx'
-import { CHAT_RUN_STEPS, StepChips, StepList, chipsOf, compactBrief, progressNarrationsOf, stepKind, stepLine, type StepChip } from './StepChips.tsx'
+import { CHAT_RUN_STEPS, StepChips, StepList, chipsOf, compactBrief, progressNarrationsOf, shortenPaths, stepKind, stepLine, type StepChip } from './StepChips.tsx'
 import { hasExitMark, tidyNotice, withoutExitMark } from './notice-tidy.ts'
 import { CapabilityList } from './CapabilityList.tsx'
 import { SlashMenu } from './SlashMenu.tsx'
@@ -28,7 +28,7 @@ import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './menti
 import { MemberDialog } from './MemberDialog.tsx'
 import { listUploadedAvatars } from './avatar-upload.ts'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
-import { FolderDialog, FolderTag } from './FolderControls.tsx'
+import { FolderDialog, FolderLine, FolderTag } from './FolderControls.tsx'
 import { AccountsCard } from './panels/AccountsCard.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
 import { DesktopMobileNav } from './DesktopRailShell.tsx'
@@ -478,9 +478,9 @@ export function runFailures(messages: readonly ChannelMessage[]): Map<number, Ru
 export function failedStepLine(chip: StepChip, t: T): string {
   const { kind, input } = stepKind(chip, t)
   // a call given as JSON starts with a bare bracket: that line says nothing, so the kind stands alone
-  const first = stepLine(input)
+  const first = shortenPaths(stepLine(input))
   const call = /^[[{(]$/.test(first) ? '' : first
-  const error = (chip.output ?? '').split('\n').map(line => line.trim()).find(line => line !== '') ?? ''
+  const error = shortenPaths((chip.output ?? '').split('\n').map(line => line.trim()).find(line => line !== '') ?? '')
   return [call === '' ? kind : `${kind} ${call}`, error].filter(part => part !== '').join(' — ')
 }
 
@@ -2355,7 +2355,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             </span>
           )}
           {!state.guest && dmWith === undefined && folders !== undefined && folders.id === folderChat && (
-            <FolderTag folders={folders.data} t={t} onOpen={() => { setFolderDialog({ id: folders.id, asking: false }) }} />
+            folderRoom?.kind === 'workspace'
+              ? <FolderLine folders={folders.data} channel={folderChatRoom?.name ?? ''} t={t} />
+              : <FolderTag folders={folders.data} t={t} onOpen={() => { setFolderDialog({ id: folders.id, asking: false }) }} />
           )}
           {dmWith === undefined && (
             <button type="button" className={css.taskBoardTrigger} data-active={activeTaskCount > 0 || undefined} aria-label={t('taskBoardOpen')} aria-expanded={boardOpen} onClick={() => { toggleBoard(!boardOpen) }}>

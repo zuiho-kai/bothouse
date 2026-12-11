@@ -98,6 +98,11 @@ type ManagementServer struct {
 	featureList func() (FeatureList, error)
 	featureSet  func(project, key string, on bool) (bool, error)
 
+	// petControl* / the plugin page's 开启桌宠 (management_pet_control.go)
+	petControlStatus  func() PetControlStatus
+	petControl        func(action string) error
+	petControlSetSize func(role string, size int) error
+
 	// Global provider callbacks (set by cmd/cc-connect)
 	listGlobalProviders  func() ([]GlobalProviderInfo, error)
 	addGlobalProvider    func(GlobalProviderInfo) error
@@ -386,6 +391,9 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/plugins/pets", m.wrap(m.handlePetPacks))
 	mux.HandleFunc(prefix+"/plugins/pets/asset", m.wrap(m.handlePetAsset))
 	mux.HandleFunc(prefix+"/plugins/pets/fetch", m.wrap(m.handlePetFetch))
+	// 桌宠开关 (#3091): the plugin page starts/stops the desktop pet and resizes a member's pet
+	mux.HandleFunc(prefix+"/plugins/pet", m.wrap(m.handlePetControl))
+	mux.HandleFunc(prefix+"/plugins/pet/size", m.wrap(m.handlePetSize))
 
 	// Cron (global)
 	mux.HandleFunc(prefix+"/cron", m.wrap(m.handleCron))
