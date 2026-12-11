@@ -60,12 +60,23 @@ func TestScopeFenceArgsMergesRoleSettings(t *testing.T) {
 	if got.Hooks["PreToolUse"] == nil || !slices.Contains(got.Permissions.Deny, "Read(//secret)") {
 		t.Errorf("the role's own settings were lost: %s", args[at+1])
 	}
-	if !got.Sandbox.Enabled || got.Sandbox.AllowUnsandboxedCommands == nil || *got.Sandbox.AllowUnsandboxedCommands || !got.Permissions.Block {
+	// The write tools are held on every OS.
+	persona := filepath.Join(role, "CLAUDE.md")
+	if !got.Permissions.Block || !slices.Contains(got.Permissions.Deny, "Edit(/"+filepath.ToSlash(persona)+")") {
+		t.Errorf("the write tools are not held or the persona is not write-protected: %s", args[at+1])
+	}
+	// The Bash sandbox is on only where the OS has one.
+	if !scope.ShellFence("claudecode") {
+		if got.Sandbox.Enabled {
+			t.Errorf("the Bash sandbox is on where the OS has none: %s", args[at+1])
+		}
+		return
+	}
+	if !got.Sandbox.Enabled || got.Sandbox.AllowUnsandboxedCommands == nil || *got.Sandbox.AllowUnsandboxedCommands {
 		t.Errorf("the fence is not on: %s", args[at+1])
 	}
-	persona := filepath.Join(role, "CLAUDE.md")
-	if !slices.Contains(got.Sandbox.Filesystem.DenyWrite, persona) || !slices.Contains(got.Permissions.Deny, "Edit(/"+filepath.ToSlash(persona)+")") {
-		t.Errorf("the persona is not write-protected: %s", args[at+1])
+	if !slices.Contains(got.Sandbox.Filesystem.DenyWrite, persona) {
+		t.Errorf("the persona is not write-protected in the sandbox: %s", args[at+1])
 	}
 	if !slices.Contains(got.Sandbox.Filesystem.AllowWrite, "/board") || !slices.Contains(got.Sandbox.Network.AllowUnixSockets, "/data/run/api.sock") {
 		t.Errorf("the task board or the bridge socket is not reachable: %s", args[at+1])
