@@ -666,6 +666,7 @@
     "deleteHint": "¿Eliminar proveedor \"{{name}}\"? Los proyectos que lo referencien perderán acceso.",
     "noPresets": "Sin preajustes",
     "noPresetsHint": "No se pudieron cargar los preajustes. Verifica tu conexión de red.",
+    "presetsUpdateFailed": "No se pudieron actualizar los preajustes. Se muestra la lista integrada.",
     "register": "Registrar",
     "addPreset": "Agregar",
     "added": "Agregado",

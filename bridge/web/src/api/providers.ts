@@ -85,6 +85,8 @@ export const removeGlobalProvider = (name: string) =>
   api.delete<{ message: string }>(`/providers/${name}`);
 export const fetchProviderPresets = () =>
   api.get<PresetsResponse>('/providers/presets');
+export const fetchBuiltinProviderPresets = () =>
+  api.get<PresetsResponse>('/providers/presets/builtin');
 
 // cc-switch migration
 export interface CCSwitchProvider {
