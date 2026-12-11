@@ -178,8 +178,9 @@ export interface MemberPatch {
   /** A rename from the member card; `nameCustomized` keeps a CLI's detected name from replacing it. */
   readonly name?: string
   readonly nameCustomized?: boolean
-  /** A DSH member's model route; null follows the DSH default. */
-  readonly model?: MemberModel | null
+  /** A DSH member's model route or a Claude CLI model ID; null follows the default. */
+  readonly model?: MemberModel | string | null
+  readonly permissionPreset?: PermissionPreset
 }
 
 /** One CLI agent found on this machine, from `GET /collab/api/clis`. */
@@ -345,6 +346,8 @@ export interface ChannelTask {
   /** Delivery message bound at hand-back. */
   readonly result_msg_id: number | null
   readonly note: string | null
+  /** The last step a person or the lead reported (the board's 进度 column); null when there is none. */
+  readonly progress?: string | null
   readonly created_at: number
   readonly updated_at: number
   readonly returned_at: number | null
@@ -490,7 +493,6 @@ export interface ChannelActions {
   readonly guide: GuideActions
   /** Optional task actions supplied by the host. The bridge-backed channel board reads task state. */
   reviewTask?(id: number, verdict: 'done' | 'rework', note?: string): Promise<void>
-  terminateTask?(id: number, action: 'cancel' | 'supersede', reason: string, supersededBy?: number): Promise<void>
   /** #1016 转任务: put a message on the task board for `owner`. The DSH channel host has none since #1662 (the board is the bridge's). */
   dispatchTask?(roomId: number, task: { readonly title: string; readonly owner: string; readonly messageId: number }): Promise<void>
   /** Show another room and load its recent messages. */
