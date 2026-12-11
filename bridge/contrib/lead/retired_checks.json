@@ -1,0 +1,671 @@
+{
+ "ws-handoff": {
+  "last_version": "623e78bef^",
+  "replaced_by": "th",
+  "checks": [
+   {
+    "old": "ws-handoff:149",
+    "does": "#编号的活是别的频道的、正在做：不把新内容并进去",
+    "now": "missing",
+    "note": "th clash() 在 th:265 管撞车，没逐行核是否覆盖「别频道不并」；th 与 _bridge.py、bridge/core/*.go 里 grep 过，没读到对应检查"
+   },
+   {
+    "old": "ws-handoff:156",
+    "does": "并进正在做的活失败：没新开任务，照实报错",
+    "now": "missing",
+    "note": "th:265 clash；没核失败分支"
+   },
+   {
+    "old": "ws-handoff:201",
+    "does": "workspace 子命令失败或回的不是 JSON：带桥的原话退出（用 205 合并）",
+    "now": "kept: th:160 ws_json / th:64 die"
+   },
+   {
+    "old": "ws-handoff:290",
+    "does": "项目额度冷却中：这次不派、不新建工作区",
+    "now": "kept: th:69 Cooling、th:167 claim"
+   },
+   {
+    "old": "ws-handoff:295",
+    "does": "池里有空闲工作区但认领失败：不新建工作区",
+    "now": "missing",
+    "note": "th pick() th:183-205 认领失败后的走向没读清；没搜到「不新建」的分支"
+   },
+   {
+    "old": "ws-handoff:299",
+    "does": "同一件活 30 分钟内只新建一次工作区（NEW_GAP、ws-new-recent.json）",
+    "now": "missing",
+    "note": "th pick() 在 th:199-205 直接 workspace new；th、_bridge.py 搜过 ws-new-recent、NEW_GAP 均无"
+   },
+   {
+    "old": "ws-handoff:302",
+    "does": "workspace new 没回工作区：停",
+    "now": "kept: th:160 ws_json 失败即 die"
+   },
+   {
+    "old": "ws-handoff:308",
+    "does": "workspace claim 失败：停",
+    "now": "kept: th:167-175 claim 失败 die"
+   },
+   {
+    "old": "ws-handoff:713",
+    "does": "来源频道已对该项目隔离：不能派给她",
+    "now": "kept: th:482 isolated"
+   },
+   {
+    "old": "ws-handoff:724",
+    "does": "配置错（EXIT_CONFIG）：退出码 3",
+    "now": "kept: th:64 die（EXIT_CONFIG=3）"
+   },
+   {
+    "old": "ws-handoff:793",
+    "does": "#编号不是 ws-handoff 交的活：没法接回（--resume）",
+    "now": "missing",
+    "note": "th:538 take 没读到等价检查"
+   },
+   {
+    "old": "ws-handoff:804",
+    "does": "交接/接回里登号、花钱不在用户原话里：退回（_extra_action，#2415）",
+    "now": "missing",
+    "note": "cfcd0138d 删了 _extra_action；th、Go 里搜 extra_action 无"
+   },
+   {
+    "old": "ws-handoff:839",
+    "does": "接回时来源频道对接手项目隔离：不能交",
+    "now": "kept: th:482 isolated"
+   },
+   {
+    "old": "ws-handoff:866",
+    "does": "接回失败：任务退回接回前状态，答复没送到",
+    "now": "missing",
+    "note": "th:538 take、th:605 redo 没核回滚"
+   },
+   {
+    "old": "ws-handoff:879",
+    "does": "一句话交活要在桥会话里跑（读 CC_SESSION_KEY）",
+    "now": "kept: th:98 here_chat"
+   },
+   {
+    "old": "ws-handoff:969",
+    "does": "--project/--resume/--guard/--follow/--goal/--quote 缺值、不认的参数、没参数：用法错误（合并）",
+    "now": "kept: th:64 die、th:150 opt",
+    "note": "th 自有用法；--guard、--quote、--resume、--follow 已不存在"
+   },
+   {
+    "old": "ws-handoff:980",
+    "does": "--guard 要写时长",
+    "now": "dropped: th 没有 --guard 参数"
+   },
+   {
+    "old": "ws-handoff:990",
+    "does": "--follow 要跟任务板编号",
+    "now": "dropped: th 没有 --follow；工作区里不交新活见 th:334-335"
+   },
+   {
+    "old": "ws-handoff:1020",
+    "does": "--quote 只用于一句话交活",
+    "now": "dropped: th 没有 --quote 参数"
+   },
+   {
+    "old": "ws-handoff:1029",
+    "does": "--short 活名要写、长度不超 SHORT_RUNES",
+    "now": "missing",
+    "note": "th:315、th:367 读 --short，没搜到长度检查"
+   },
+   {
+    "old": "ws-handoff:1032",
+    "does": "--short 活名要用户认得出是哪件事（可读性检查）",
+    "now": "missing",
+    "note": "th 里没搜到"
+   },
+   {
+    "old": "ws-handoff:1035",
+    "does": "交接文件不存在：停",
+    "now": "kept: th:110 read_task 读不到就 die"
+   },
+   {
+    "old": "ws-handoff:1043",
+    "does": "交接文件缺必要的节：停",
+    "now": "kept: th:110-118 read_task NEED 节检查"
+   },
+   {
+    "old": "ws-handoff:1045",
+    "does": "参照路径不在盘上：停",
+    "now": "kept: th:121 refs_or_die、_refs.py bad_refs"
+   },
+   {
+    "old": "ws-handoff:1048",
+    "does": "交接里引用 /tmp 路径：停（no_tmp）",
+    "now": "missing",
+    "note": "_handoff_rules.py 现只剩 ref_material；team_report_precheck.go:57 的 /tmp 判断只管成品路径"
+   },
+   {
+    "old": "ws-handoff:1051",
+    "does": "模型 id 不在可选列表：不交",
+    "now": "kept: th:495 model_for"
+   },
+   {
+    "old": "ws-handoff:1062",
+    "does": "--follow 的任务号板上没有：停",
+    "now": "dropped: th 没有 --follow"
+   },
+   {
+    "old": "ws-handoff:1066",
+    "does": "在工作区里交活必须写 --follow：工作区不接新活的前身",
+    "now": "kept: th:334-335 工作区里不交新活"
+   },
+   {
+    "old": "ws-handoff:1072",
+    "does": "任务句里点名的 #N 归别的频道：不交，要续就加 --follow",
+    "now": "missing",
+    "note": "th 里搜 owner_chat、点名 # 检查均无"
+   },
+   {
+    "old": "ws-handoff:1081",
+    "does": "同一交接文件已有活在做：并进去而不是重复交（dup_error）",
+    "now": "kept: th:265 clash"
+   },
+   {
+    "old": "ws-handoff:1084",
+    "does": "和别的在做的活范围重叠：停（overlap_error）",
+    "now": "kept: th:265 clash"
+   },
+   {
+    "old": "ws-handoff:1093",
+    "does": "交活前其他检查（err）：停",
+    "now": "missing",
+    "note": "没读到 1093 的 err 来源函数，th 无法对上"
+   },
+   {
+    "old": "ws-handoff:1112",
+    "does": "没配工作区频道也不在桥会话：停",
+    "now": "kept: th:98 here_chat"
+   },
+   {
+    "old": "ws-handoff:1125",
+    "does": "认领新工作区失败：撤掉刚上板的条目，不排队",
+    "now": "missing",
+    "note": "th:167-175 claim 失败是否撤板没核"
+   },
+   {
+    "old": "ws-handoff:1164",
+    "does": "timer add 失败：撤掉任务板条目",
+    "now": "missing",
+    "note": "th:222 / th:748 调 timer，没核失败是否撤板"
+   }
+  ]
+ },
+ "ws-up": {
+  "last_version": "623e78bef^",
+  "replaced_by": "th",
+  "checks": [
+   {
+    "old": "ws-up:91",
+    "does": "#编号的活已交由别的工作区：停手，不上报",
+    "now": "kept: core/team_task_owner_only.go:91 notWorkspaceOwner、core/team_exit_command.go:82"
+   },
+   {
+    "old": "ws-up:96",
+    "does": "#编号在桥上归别的工作区进行中：停手",
+    "now": "kept: core/team_task_owner_only.go:91 notWorkspaceOwner"
+   },
+   {
+    "old": "ws-up:114",
+    "does": "当前频道没有这件活：不知道报给谁，列可选项",
+    "now": "dropped: th back 要 --id（th:376），不再按频道猜活"
+   },
+   {
+    "old": "ws-up:121",
+    "does": "交接文件不是交给本工作区的",
+    "now": "dropped: th back 不按交接文件找活，用 --id"
+   },
+   {
+    "old": "ws-up:142",
+    "does": "同一文件有多件任务：要用具体记录",
+    "now": "dropped: th back 用 --id 指明"
+   },
+   {
+    "old": "ws-up:144",
+    "does": "交接记录里没有任务板编号：没发",
+    "now": "dropped: th back 用 --id 指明"
+   },
+   {
+    "old": "ws-up:147",
+    "does": "任务没记归属频道：没发",
+    "now": "missing",
+    "note": "th、Go 里没搜到「没记归属频道」的检查"
+   },
+   {
+    "old": "ws-up:149",
+    "does": "工作区的活归多个聊天频道：要写明是哪件",
+    "now": "dropped: th back 用 --id 指明"
+   },
+   {
+    "old": "ws-up:392",
+    "does": "交回不合格时草稿存到文件，改好重交",
+    "now": "dropped: th back 的草稿处理已不存在"
+   },
+   {
+    "old": "ws-up:400",
+    "does": "--report - 没读到标准输入",
+    "now": "dropped: th back 用 --file，th:377"
+   },
+   {
+    "old": "ws-up:414",
+    "does": "交回格式门不合格（_read_gate/_added_judge/_ui_gate，#编号多条）",
+    "now": "dropped: core/team_thin.go:11-16 写明不设格式规则、不做对题检查、不判「我加的」，cfcd0138d 删了这些模块"
+   },
+   {
+    "old": "ws-up:414",
+    "does": "交回的成品文件不在盘上：不交",
+    "now": "kept: core/team_report_precheck.go:67 missingReportProducts"
+   },
+   {
+    "old": "ws-up:414",
+    "does": "交回里的 PR 没绿：不交",
+    "now": "kept: core/team_report_precheck.go:166 prCheckProblems"
+   },
+   {
+    "old": "ws-up:434",
+    "does": "成品和原件比出的差别落在用户点名的东西上：接着修",
+    "now": "kept: th:405 against_original"
+   },
+   {
+    "old": "ws-up:443",
+    "does": "成品没发出去：不交回",
+    "now": "kept: th:442-445 send 失败处理"
+   },
+   {
+    "old": "ws-up:453",
+    "does": "交回失败（桥没收下）：报错",
+    "now": "kept: th:395 workspace exit，th:64 die"
+   },
+   {
+    "old": "ws-up:506",
+    "does": "--eta 预估时间没记上",
+    "now": "missing",
+    "note": "th 里没有 --eta"
+   },
+   {
+    "old": "ws-up:516",
+    "does": "开工复述（kickoff）内容有问题：没发",
+    "now": "missing",
+    "note": "th:208 kickoff 只发复述，没搜到复述内容检查"
+   },
+   {
+    "old": "ws-up:521",
+    "does": "开工复述没发出去：报错",
+    "now": "kept: th:208 kickoff"
+   },
+   {
+    "old": "ws-up:537",
+    "does": "--direct 附件直送用户：已取消，要交主角色验收（#2137）",
+    "now": "dropped: th 没有 --direct，附件一律走 back"
+   },
+   {
+    "old": "ws-up:544",
+    "does": "--report/--kickoff/--eta/--notes 等缺值：用法错误（合并）",
+    "now": "kept: th:64 die、th:150 opt"
+   },
+   {
+    "old": "ws-up:574",
+    "does": "--batch/--final/--failed 只能选一个",
+    "now": "dropped: th 没有这三个参数"
+   },
+   {
+    "old": "ws-up:584",
+    "does": "正文为空或以 - 开头：停",
+    "now": "kept: th:64 die"
+   },
+   {
+    "old": "ws-up:588",
+    "does": "提问格式不合格（_ask 的类别、自验放最后）",
+    "now": "dropped: cfcd0138d 删了 _ask；th:722 ask 只收类别和一句话"
+   },
+   {
+    "old": "ws-up:602",
+    "does": "活已挪进待办或被用户暂停：不上报，停手等重新交活",
+    "now": "kept: core/team_exit.go:575 workspaceTaskStopped、core/team_thin.go:26"
+   },
+   {
+    "old": "ws-up:614",
+    "does": "上次提问还没答又提问：停",
+    "now": "missing",
+    "note": "th:722 ask 没搜到未答检查"
+   },
+   {
+    "old": "ws-up:626",
+    "does": "附件交主角色验收失败",
+    "now": "kept: th:437-438 report pass --with-files"
+   },
+   {
+    "old": "ws-up:657",
+    "does": "timer add 失败",
+    "now": "missing",
+    "note": "th:707 调 timer_add，没核失败是否退出"
+   }
+  ]
+ },
+ "ws-forward": {
+  "last_version": "623e78bef^",
+  "replaced_by": "th",
+  "checks": [
+   {
+    "old": "ws-forward:88",
+    "does": "接收项目未知：不能拿调用者 CC_PROJECT 代替工作区执行者",
+    "now": "missing",
+    "note": "th:538 take、th:495 model_for 没读到等价检查"
+   },
+   {
+    "old": "ws-forward:106",
+    "does": "旧交接未记接收项目、板上也无负责人：不转",
+    "now": "missing",
+    "note": "同上"
+   },
+   {
+    "old": "ws-forward:119",
+    "does": "负责人对不上唯一接收项目：不转给调用者",
+    "now": "missing",
+    "note": "同上"
+   },
+   {
+    "old": "ws-forward:225",
+    "does": "board reject 失败：报错",
+    "now": "kept: th:665 report reject，th:64 die"
+   },
+   {
+    "old": "ws-forward:269",
+    "does": "板上和已完成记录都没有 #编号",
+    "now": "missing",
+    "note": "th:376/405/656 按 --id 取板条的 not found 分支没核"
+   },
+   {
+    "old": "ws-forward:333",
+    "does": "--ask-user 类别只能是四类之一",
+    "now": "kept: th:713 ask_user、th:722 ask"
+   },
+   {
+    "old": "ws-forward:339",
+    "does": "这件活现在没有等着定的提问：没转给用户",
+    "now": "missing",
+    "note": "th ask_user 没搜到该检查"
+   },
+   {
+    "old": "ws-forward:342",
+    "does": "提问原文没存下来：没转给用户",
+    "now": "dropped: th ask 直接收文本，不存提问文件"
+   },
+   {
+    "old": "ws-forward:345",
+    "does": "桥内部问题不转给用户，自己处理",
+    "now": "missing",
+    "note": "cfcd0138d 删了；th、Go 搜不到"
+   },
+   {
+    "old": "ws-forward:350",
+    "does": "转给用户的话要大白话",
+    "now": "missing",
+    "note": "th:713 ask_user 没搜到；core/team_report_precheck.go 只查成品和 PR"
+   },
+   {
+    "old": "ws-forward:356",
+    "does": "#编号没记归属频道：没转给用户",
+    "now": "missing",
+    "note": "th:98 here_chat 只取当前频道，不核归属"
+   },
+   {
+    "old": "ws-forward:359",
+    "does": "撤销类用户改动要说明为什么撤不回（revert_gate）",
+    "now": "missing",
+    "note": "th、Go 里搜 revert 均无"
+   },
+   {
+    "old": "ws-forward:365",
+    "does": "提问没发到聊天频道：任务板不改",
+    "now": "kept: th:715 send"
+   },
+   {
+    "old": "ws-forward:383",
+    "does": "来源频道对项目隔离：不能转交",
+    "now": "kept: th:482 isolated"
+   },
+   {
+    "old": "ws-forward:399",
+    "does": "模型没配/不在列表：没转",
+    "now": "kept: th:495 model_for"
+   },
+   {
+    "old": "ws-forward:414",
+    "does": "--id/--ask-user 缺值、用法错误（合并）",
+    "now": "kept: th:64 die、th:150 opt"
+   },
+   {
+    "old": "ws-forward:428",
+    "does": "转前检查有问题（bad）：没转",
+    "now": "missing",
+    "note": "没读到 bad 的来源"
+   },
+   {
+    "old": "ws-forward:430",
+    "does": "还没跑过 ws-handoff：没有 LAST",
+    "now": "dropped: th 不依赖 LAST 记录，按 --id"
+   },
+   {
+    "old": "ws-forward:435",
+    "does": "路径栏是链接的活有好几件：要 --id",
+    "now": "dropped: th 用 --id"
+   },
+   {
+    "old": "ws-forward:452",
+    "does": "交给了几个工作区：用 --notes 写明",
+    "now": "dropped: th 用 --id"
+   },
+   {
+    "old": "ws-forward:456",
+    "does": "该路径没有 ws-handoff 记录",
+    "now": "dropped: th 不依赖 ws-handoff 记录"
+   },
+   {
+    "old": "ws-forward:464",
+    "does": "blocked：转前被拦（来源未读到）",
+    "now": "missing",
+    "note": "没读到 blocked 的来源函数"
+   },
+   {
+    "old": "ws-forward:469",
+    "does": "活已结束、工作区已清空：改用 --resume",
+    "now": "missing",
+    "note": "th:605 redo 没核该分支"
+   },
+   {
+    "old": "ws-forward:478",
+    "does": "转的话里登号、花钱不在用户原话里：退回（_extra_action）",
+    "now": "missing",
+    "note": "同 ws-handoff:804"
+   },
+   {
+    "old": "ws-forward:483",
+    "does": "活已交回、用户这条是改要求还是没做到没人判过",
+    "now": "missing",
+    "note": "th:605 redo 没搜到等价分支"
+   },
+   {
+    "old": "ws-forward:496",
+    "does": "_bounce：打回要引用户原话或验收标准",
+    "now": "missing",
+    "note": "th:660 pause_conclusion_ok 只覆盖暂停结论三件，没覆盖引原话；_bounce 实现没读"
+   },
+   {
+    "old": "ws-forward:508",
+    "does": "活已交回、工作区已清空：不转",
+    "now": "missing",
+    "note": "th:605 redo 没核"
+   },
+   {
+    "old": "ws-forward:533",
+    "does": "已交回的活登记失败：没转、没续做",
+    "now": "missing",
+    "note": "没搜到"
+   },
+   {
+    "old": "ws-forward:555",
+    "does": "工作区正在做别的聊天频道的活：不转",
+    "now": "missing",
+    "note": "th:265 clash 管撞车，没核是否覆盖"
+   },
+   {
+    "old": "ws-forward:566",
+    "does": "任务板上没有交接文件（路径栏只有链接）：转不了",
+    "now": "dropped: th 不依赖交接文件"
+   },
+   {
+    "old": "ws-forward:571",
+    "does": "模型没切成：不转",
+    "now": "missing",
+    "note": "th:495 model_for 只核可选，没核切换结果"
+   },
+   {
+    "old": "ws-forward:586",
+    "does": "timer add 失败",
+    "now": "missing",
+    "note": "th:707 调 timer_add，没核失败分支"
+   }
+  ]
+ },
+ "ws-pass": {
+  "last_version": "623e78bef^",
+  "replaced_by": "th",
+  "checks": [
+   {
+    "old": "ws-pass:51",
+    "does": "板上和已完成记录都没有 #编号",
+    "now": "missing",
+    "note": "th:424 ok 取板条的 not found 没核"
+   },
+   {
+    "old": "ws-pass:70",
+    "does": "路径栏是该链接的活找不到/有好几件：要 --id（合并 72、84）",
+    "now": "dropped: th ok 用 --id，th:424"
+   },
+   {
+    "old": "ws-pass:113",
+    "does": "拼并排图失败（--stitch）",
+    "now": "dropped: th 没有 --stitch"
+   },
+   {
+    "old": "ws-pass:168",
+    "does": "拼缩略图失败",
+    "now": "dropped: th 没有该功能"
+   },
+   {
+    "old": "ws-pass:212",
+    "does": "对照件检查没过：不交给用户，成品不对就打回",
+    "now": "kept: th:405 against_original"
+   },
+   {
+    "old": "ws-pass:246",
+    "does": "放行文字汇报要写 --verdict",
+    "now": "kept: th:438 report pass --verdict"
+   },
+   {
+    "old": "ws-pass:249",
+    "does": "任务板上找不到这份交接的条目",
+    "now": "missing",
+    "note": "th:424 没核该分支"
+   },
+   {
+    "old": "ws-pass:256",
+    "does": "放行文字汇报失败",
+    "now": "kept: th:438，th:64 die"
+   },
+   {
+    "old": "ws-pass:274",
+    "does": "给用户的话没过 report check（大白话）：没发",
+    "now": "missing",
+    "note": "th:445 send 前没搜到该检查；core/team_thin.go:11-16 只留事实检查"
+   },
+   {
+    "old": "ws-pass:309",
+    "does": "文字汇报放行失败：附件也不发",
+    "now": "kept: th:438-445 先 pass 再 send"
+   },
+   {
+    "old": "ws-pass:322",
+    "does": "--id/--notes/--compare/--label/--ref-range/--unverified/--stitch 缺值：用法错误（合并）",
+    "now": "kept: th:64 die、th:150 opt"
+   },
+   {
+    "old": "ws-pass:339",
+    "does": "--override 要有用户原话，才放行",
+    "now": "dropped: th 没有 --override"
+   },
+   {
+    "old": "ws-pass:373",
+    "does": "交接里没有本地参考图/视频：拼不了并排图",
+    "now": "dropped: th 没有 --stitch"
+   },
+   {
+    "old": "ws-pass:393",
+    "does": "附件不存在：停",
+    "now": "missing",
+    "note": "th:437-443 files 是否检查存在没核"
+   },
+   {
+    "old": "ws-pass:401",
+    "does": "附件都是文档且话里已有链接：不发附件",
+    "now": "missing",
+    "note": "th 搜不到"
+   },
+   {
+    "old": "ws-pass:405",
+    "does": "blocked：发前被拦（来源未读到）",
+    "now": "missing",
+    "note": "没读到 blocked 的来源"
+   },
+   {
+    "old": "ws-pass:412",
+    "does": "compare_gate 检查拦下：没发",
+    "now": "missing",
+    "note": "th:405 against_original 对上部分，其余检查无"
+   },
+   {
+    "old": "ws-pass:416",
+    "does": "--override 不放行：有错误",
+    "now": "dropped: th 没有 --override"
+   },
+   {
+    "old": "ws-pass:420",
+    "does": "交接里有参考材料：发前要附并排图",
+    "now": "missing",
+    "note": "th:405 against_original 可能替代，没读到确证"
+   },
+   {
+    "old": "ws-pass:424",
+    "does": "--compare 要是存在的图",
+    "now": "dropped: th 没有 --compare"
+   },
+   {
+    "old": "ws-pass:427",
+    "does": "发前要写 --verdict",
+    "now": "kept: th:438"
+   },
+   {
+    "old": "ws-pass:429",
+    "does": "封面/宣传活：发前要逐条看过 bili-playbook 缩略图（--cover-checked）",
+    "now": "missing",
+    "note": "th、Go 里搜 cover 均无"
+   },
+   {
+    "old": "ws-pass:439",
+    "does": "找不到任务板编号：不知道归哪个频道，没发",
+    "now": "missing",
+    "note": "th:424 没核"
+   },
+   {
+    "old": "ws-pass:456",
+    "does": "发到聊天频道失败：报错",
+    "now": "kept: th:445 send"
+   }
+  ]
+ }
+}

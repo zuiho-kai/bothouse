@@ -1,0 +1,27 @@
+{
+  "commands": {},
+  "exempt": {
+    "_ack.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_added_judge.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_ask.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_bounce.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_extra_action.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_narrow_gate.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_read_gate.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_recall.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_said.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_task_quotes.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_ui_gate.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "handoff-rules.json": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "handoff-rules.strict.json": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "_retired.py": "module or data of the ws-* commands retired 2026-12-09: it refused only through the command that called it, so its refusals are in that command's record; the module itself was not walked line by line",
+    "drift-check": "retired before this ledger existed (2026-12-11) and not walked",
+    "_pinyin.py": "retired before this ledger existed (2026-12-11) and not walked",
+    "_watch.py": "retired before this ledger existed (2026-12-11) and not walked",
+    "d10": "retired before this ledger existed (2026-12-11) and not walked",
+    "d10-fire": "retired before this ledger existed (2026-12-11) and not walked",
+    "t10": "retired before this ledger existed (2026-12-11) and not walked",
+    "fixtures": "retired before this ledger existed (2026-12-11) and not walked",
+    "test-house-rules.toml": "retired before this ledger existed (2026-12-11) and not walked"
+  }
+}
