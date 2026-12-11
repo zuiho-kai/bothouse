@@ -1191,12 +1191,10 @@ func (a *Agent) ProjectMemoryFile() string {
 	return filepath.Join(absDir, "CLAUDE.md")
 }
 
+// GlobalMemoryFile is the user CLAUDE.md this agent's sessions load (UserInstructionsPath), so
+// `/memory global` edits the file of the account the member runs with.
 func (a *Agent) GlobalMemoryFile() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(homeDir, ".claude", "CLAUDE.md")
+	return a.UserInstructionsPath()
 }
 
 func (a *Agent) HasSystemPromptSupport() bool { return true }

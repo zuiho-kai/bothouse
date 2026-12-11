@@ -32,6 +32,9 @@ type Agent struct {
 	home string   // DSH_HOME, where the session logs are
 	cmd  string   // the configured DSH command, for the steer self-heal (steer_heal.go)
 	args []string // its args
+	// In a channel folder: the role's directory and the shared agents home its persona copy is
+	// built from (withChannelFolderPersona); both empty otherwise.
+	channelRoleDir, sharedAgentsHome string
 }
 
 // Name is the agent type in config, session keys and logs.
@@ -45,7 +48,7 @@ func (a *Agent) DSHKeyTarget() core.DSHKeyTarget { return core.ResolveDSHKeyTarg
 func New(opts map[string]any) (core.Agent, error) {
 	opts = applyDSHDefaults(opts)
 	opts = withNoAutoCompact(opts)
-	opts = withChannelFolderPersona(opts)
+	opts, channelRoleDir, sharedAgentsHome := withChannelFolderPersona(opts)
 	cmd, _ := opts["cmd"].(string)
 	if strings.TrimSpace(cmd) == "" {
 		cmd, _ = opts["command"].(string)
@@ -62,7 +65,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	if !ok {
 		return a, nil
 	}
-	return &Agent{Agent: base, home: home, cmd: cmd, args: args}, nil
+	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, sharedAgentsHome: sharedAgentsHome}, nil
 }
 
 // applyDSHDefaults fills cmd "dsh", args ["--profile", "acp"] (dsh --help: the profile under
@@ -186,10 +189,13 @@ func insertPatchArg(args []string, path string) []string {
 // persona (after the shared AGENTS.md, if there is one) and links to everything else of the
 // shared home (skills). Hooks need nothing: "setup hooks" writes them with the role's absolute
 // projectDir into the --patch file.
-func withChannelFolderPersona(opts map[string]any) map[string]any {
+//
+// It returns the role directory and the shared agents home the copy was built from, so
+// StartSession can build the copy again; both are empty when nothing was set up.
+func withChannelFolderPersona(opts map[string]any) (map[string]any, string, string) {
 	roleDir, _ := core.ChannelFolderOptions(opts)
 	if roleDir == "" {
-		return opts
+		return opts, "", ""
 	}
 	env := map[string]any{}
 	switch m := opts["env"].(type) {
@@ -211,11 +217,23 @@ func withChannelFolderPersona(opts map[string]any) map[string]any {
 	home, err := buildChannelAgentsHome(roleDir, shared)
 	if err != nil {
 		slog.Warn("dsh: channel folder: role persona not carried over", "role_dir", roleDir, "err", err)
-		return opts
+		return opts, "", ""
 	}
 	env["DSH_AGENTS_HOME"] = home
 	opts["env"] = env
-	return opts
+	return opts, roleDir, shared
+}
+
+// refreshChannelFolderPersona builds the role's persona copy again before a session, so an edit
+// of <role>/AGENTS.md reaches the next session in a channel folder as it does in the role's own
+// directory.
+func (a *Agent) refreshChannelFolderPersona() {
+	if a.channelRoleDir == "" {
+		return
+	}
+	if _, err := buildChannelAgentsHome(a.channelRoleDir, a.sharedAgentsHome); err != nil {
+		slog.Warn("dsh: channel folder: role persona not refreshed", "role_dir", a.channelRoleDir, "err", err)
+	}
 }
 
 func buildChannelAgentsHome(roleDir, shared string) (string, error) {
