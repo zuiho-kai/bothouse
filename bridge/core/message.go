@@ -426,6 +426,12 @@ type Message struct {
 	// nil = the message says nothing about the folder (cron, heartbeat, button clicks, recalls,
 	// relays, other platforms, ...): the session keeps the folder it has (channel_folder.go).
 	Folder *MessageFolder
+	// Access: the permission level ("full" | "edit" | "ask" | "readonly") the channel picked for the
+	// member that gets this message; "" = none picked, the member keeps its own. Only a chat message
+	// from a gateway that sets levels per channel carries it (cloud_web frame "access"), and every
+	// such message states it, so an absent level clears. nil = the message says nothing (cron,
+	// heartbeat, button clicks, ...): the session keeps the level it has (channel_access.go).
+	Access *string
 	// LegacyChannelKey is the platform-provided channel identifier used by an
 	// older workspace-binding scope. When both keys are set, multi-workspace
 	// routing atomically migrates the legacy binding to ChannelKey.

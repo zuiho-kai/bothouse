@@ -497,6 +497,8 @@ func (p *Platform) handleMessage(raw []byte) {
 		// #2751: a chat frame states the room's folder; no work_dir = the room has none
 		// (core/channel_folder.go). The messages this platform makes itself state nothing.
 		Folder:   &core.MessageFolder{WorkDir: m.WorkDir, AddDirs: m.AddDirs},
+		// Every chat frame states the member's channel level; absent clears it.
+		Access: &m.Access,
 		UserID:   m.UserID,
 		UserName: firstNonEmpty(m.UserName, m.UserID),
 		Content:  m.Content,
