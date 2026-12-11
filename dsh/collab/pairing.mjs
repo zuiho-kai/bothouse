@@ -622,8 +622,10 @@ export class PairClient {
     for (const { ip, hello } of found) {
       if (hello.hostId !== l.hostId) continue;
       try {
-        const chan = await this.dial({ host: ip, port: l.port, hostId: l.hostId });
+        // scan() asked this.port, the pairing port every DSH uses.
+        const chan = await this.dial({ host: ip, port: this.port, hostId: l.hostId });
         l.host = ip;
+        l.port = this.port;
         if (l.mode === 'remember') this.save();
         return chan;
       } catch { /* not it after all: keep looking */ }
