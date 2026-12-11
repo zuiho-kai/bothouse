@@ -41,7 +41,7 @@ func TestChannelFolder_RoutesToFolderAgentAndBack(t *testing.T) {
 		t.Helper()
 		platform.clearSent()
 		engine.handleMessage(platform, &Message{SessionKey: sessionKey, Platform: "test", UserID: "user1",
-			UserName: "U", Content: text, ReplyCtx: "rc", WorkDir: workDir, AddDirs: adds})
+			UserName: "U", Content: text, ReplyCtx: "rc", Folder: &MessageFolder{WorkDir: workDir, AddDirs: adds}})
 		sent := waitForPlatformSend(&platform.stubPlatformEngine, 1, 3*time.Second)
 		return strings.Join(sent, "\n")
 	}
@@ -86,13 +86,13 @@ func TestChannelFolder_RoutesToFolderAgentAndBack(t *testing.T) {
 func TestChannelFolder_IgnoresRoleDirAndMissing(t *testing.T) {
 	roleDir := t.TempDir()
 	e := &Engine{agent: &sendWorkDirAgent{name: "x", workDir: roleDir}}
-	if k := channelFolderRoute(e, &Message{WorkDir: roleDir}); k != "" {
+	if k := channelFolderRoute(e, MessageFolder{WorkDir: roleDir}); k != "" {
 		t.Fatalf("role dir routed to %q", k)
 	}
-	if k := channelFolderRoute(e, &Message{WorkDir: filepath.Join(roleDir, "missing")}); k != "" {
+	if k := channelFolderRoute(e, MessageFolder{WorkDir: filepath.Join(roleDir, "missing")}); k != "" {
 		t.Fatalf("missing dir routed to %q", k)
 	}
-	if k := channelFolderRoute(e, &Message{WorkDir: "relative/dir"}); k != "" {
+	if k := channelFolderRoute(e, MessageFolder{WorkDir: "relative/dir"}); k != "" {
 		t.Fatalf("relative dir routed to %q", k)
 	}
 }
