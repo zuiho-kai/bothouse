@@ -148,10 +148,19 @@ func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time)
 		return false
 	}
 	session := teamChatKey(msg.SessionKey)
-	line := e.quotaDeadNotice(until, session)
-	if e.quotaReassignOptions(session) == "" {
+	// The caller is not its own replacement: leave the role behind the calling bot out of the list.
+	caller := ""
+	if msg.FromBot && p != nil && msg.UserID != "" {
+		for _, peer := range e.watchEngines() {
+			if m, ok := peer.lookupReadyPlatform(p.Name()).(SelfMentioner); ok && peer != e && watchOwnerID(m.SelfMention()) == msg.UserID {
+				caller = peer.name
+			}
+		}
+	}
+	line := e.quotaDeadNotice(until, session, caller)
+	if e.quotaReassignOptions(session, caller) == "" {
 		// Nobody to name: keep the earliest known teammate deadline in the line.
-		if target, earliest := e.quotaReassignPick(session, msg.Content); target == nil {
+		if target, earliest := e.quotaReassignPick(session, msg.Content, caller); target == nil {
 			line = e.quotaReassignNone(e.DisplayName(), until, earliest)
 		}
 	}
