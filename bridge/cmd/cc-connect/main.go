@@ -1327,12 +1327,12 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 			obsChan = proj.Observe.Channel
 		}
 	}
+	if observeEnabled && obsChan == "" {
+		// #2811: said and skipped; an error here took the whole bridge down at every start
+		slog.Error("observe: no channel set, terminal sessions are not forwarded (use --observe-channel or set channel in [projects.observe])", "project", proj.Name)
+		observeEnabled = false
+	}
 	if observeEnabled {
-		if obsChan == "" {
-			slog.Error("observe: channel is required (use --observe-channel or set channel in [projects.observe])")
-			b.engine = bareEngine()
-			return b, errors.New("observe: channel is required (use --observe-channel or set channel in [projects.observe])")
-		}
 		hasSlack := false
 		for _, p := range platforms {
 			if p.Name() == "slack" {
