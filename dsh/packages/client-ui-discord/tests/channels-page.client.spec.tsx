@@ -38,6 +38,50 @@ function props(state: ChannelSnapshot, send: ChannelsPageProps['send'] = async (
 }
 
 describe('channels page', () => {
+  it('#3237 uses the current author name and avatar on loaded and refreshed history', () => {
+    const first = { ...ready.messages[0]!, name: 'Original', text: 'Written by Original' }
+    const messages = [
+      first,
+      { ...first, id: 2, author: 'other', text: 'Different member' },
+      { ...first, id: 3, author: '', text: 'Legacy message' },
+      { ...first, id: 4, author_kind: 'user' as const, text: 'Reply', reply_to: { id: first.id, author_kind: first.author_kind, author: first.author, name: first.name, text: first.text } },
+    ]
+    const original = { ...ready.members[0]!, name: 'Original', avatar: 'orange' }
+    const renamed = { ...original, name: 'Renamed', avatar: 'upload:avatar.png', avatarVersion: 'new' }
+    const other = { ...original, id: 'other', name: 'Original', avatar: 'blue' }
+    const state = { ...ready, thinking: {}, messages }
+    const page = ({ members }: Pick<ChannelSnapshot, 'members'>) => <ChannelsPage {...props({ ...state, members })} />
+    const { container, rerender, unmount } = render(page({ members: [original, other] }))
+    const row = (root: HTMLElement, id: number) => root.querySelector(`[data-message-id="${id}"]`)!
+    const author = (root: HTMLElement, id: number) => row(root, id).querySelector(`.${css.author}`)?.textContent
+    expect(author(container, 1)).toBe('Original')
+    expect(row(container, 1).querySelector(`.${css.avatar}`)?.textContent).toBe('O')
+    expect(row(container, 1).querySelector(`.${css.avatarImage}`)?.getAttribute('src')).toContain('orange')
+
+    const current = { members: [renamed, other] }
+    rerender(page(current))
+    const expectCurrent = (root: HTMLElement) => {
+      expect(author(root, 1)).toBe('Renamed')
+      expect(row(root, 1).querySelector(`.${css.avatar}`)?.textContent).toBe('R')
+      expect(row(root, 1).querySelector(`.${css.avatarImage}`)?.getAttribute('src')).toContain('avatar.png?v=new')
+      expect(row(root, 1).textContent).toContain('Written by Original')
+      expect(author(root, 2)).toBe('Original')
+      expect(author(root, 3)).toBe('Original')
+      expect(author(root, 4)).toBe('Original')
+      expect(row(root, 4).querySelector(`.${css.quoteAuthor}`)?.textContent).toBe('Renamed')
+      expect(row(root, 4).textContent).toContain('Written by Original')
+    }
+    expectCurrent(container)
+    unmount()
+    const refreshed = render(page(current))
+    expectCurrent(refreshed.container)
+
+    refreshed.rerender(page({ members: [other] }))
+    expect(author(refreshed.container, 1)).toBe('Original')
+    expect(row(refreshed.container, 1).querySelector(`.${css.avatarImage}`)).toBeNull()
+    expect(row(refreshed.container, 4).querySelector(`.${css.quoteAuthor}`)?.textContent).toBe('Original')
+  })
+
   it('colors valid mentions while composing, preserves raw tags and sends the original text', async () => {
     const send = vi.fn(async () => {})
     const members = [{ id: 'ju', name: '橘', mentionId: '12345', kind: 'bot' as const, online: true }]

@@ -1053,6 +1053,51 @@ test('hub: a draft is shown but never fanned out; commit writes the full text an
   again.store.close();
 });
 
+test('#3237 cloud-web uses current member names for live senders and reply metadata', async () => {
+  const hub = makeHub();
+  const gateway = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  try {
+    const writer = connect(gateway, 'bot=writer&name=Original');
+    const recipient = connect(gateway, 'bot=recipient&name=Recipient');
+    writer.frame({ type: 'reply', reply_ctx: 'room-1', content: 'Written by Original' });
+    await tick();
+    const [original] = hub.store.page(1);
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+    hub.setMember({ ...hub.members.get('writer'), name: 'Renamed' });
+    connect(gateway, 'bot=other&name=Original');
+
+    // A row deferred before the rename still carries its send-time snapshot.
+    gateway.onNew(original);
+    const delivered = recipient.of('message').at(-1);
+    assert.equal(delivered.user_id, 'writer');
+    assert.equal(delivered.user_name, 'Renamed');
+    assert.equal(delivered.content, 'Written by Original');
+
+    writer.frame({ type: 'reply', reply_ctx: 'room-1', content: 'New reply' });
+    await tick();
+    assert.equal(recipient.of('message').at(-1).user_name, 'Renamed');
+    assert.equal(hub.store.page(1).at(-1).name, 'Renamed');
+    assert.equal(hub.store.message(original.id).name, 'Original');
+
+    hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Reply to Original', replyTo: original.id });
+    await tick();
+    const reply = recipient.of('message').at(-1);
+    assert.equal(reply.reply_to_role_id, 'writer');
+    assert.equal(reply.reply_to_author, 'Renamed');
+    assert.equal(reply.quote, '[回复 Renamed：Written by Original] ');
+    assert.equal(reply.content, 'Reply to Original');
+
+    hub.removeMember('writer');
+    gateway.onNew(original);
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+    gateway.onNew({ ...original, author: '' });
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+  } finally {
+    gateway.closeAll();
+    hub.store.close();
+  }
+});
+
 test('cloud-web reply ids: a reply to a task card carries the card id (reply_to_id); a reply frame with ref_id is acked with its row id', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
