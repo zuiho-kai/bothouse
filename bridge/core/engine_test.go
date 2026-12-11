@@ -16088,9 +16088,10 @@ func TestAgentSystemPrompt_DocumentsAudioVideoFlags(t *testing.T) {
 		}
 	}
 	// Make sure the surrounding guidance is also present so the agent
-	// doesn't silently downgrade --audio/--video to --file.
-	if !strings.Contains(prompt, "Do NOT downgrade") {
-		t.Error("AgentSystemPrompt missing the 'Do NOT downgrade' anti-regression line")
+	// doesn't silently downgrade --audio/--video to --file. Since #2907 it lives in the
+	// on-demand full text the prompt names.
+	if !strings.Contains(bridgeGuideFull(), "Do NOT downgrade") || !strings.Contains(prompt, BridgeGuidePath()) {
+		t.Error("bridge guide missing the 'Do NOT downgrade' anti-regression line, or the prompt does not name the guide")
 	}
 }
 
