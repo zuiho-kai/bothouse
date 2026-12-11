@@ -40,12 +40,6 @@ export function dshChannelsUrl(mountPath: string = BASE_PATH, token: string = ''
   return `${dshHomeUrl(mountPath, token)}#channels`;
 }
 
-/** URL of the chat page itself (no DSH shell around it), on the same two mounts. */
-export function channelPageUrl(mountPath: string = BASE_PATH, token: string = ''): string {
-  const [base, query] = dshHomeUrl(mountPath, token).split('?');
-  return `${base}collab${query ? `?${query}` : ''}`;
-}
-
 /** DSH shell home, without assuming a stable settings deep link. */
 export function dshHomeUrl(mountPath: string = BASE_PATH, token: string = ''): string {
   const base = mountPath.replace(/\/+$/, '');
