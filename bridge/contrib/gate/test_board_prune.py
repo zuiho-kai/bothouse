@@ -331,11 +331,16 @@ class Goal(unittest.TestCase):
         self.assertIsNone(board.prune_why({**row, "goal": True}, [], now, {}, idle_after=-10 ** 9))
 
     def test_next_step_unpauses(self):
-        gid = board.add_goal("目标", "目标")
-        sid = board.add("一步", "-", "在做", "lead", short_name="一步")
-        board.pause(gid, "等出分")
-        self.assertTrue(board.goal_step(gid, sid))
-        self.assertFalse(board.item_by_id(gid).get("paused"))
+        f = Path(TMP) / "board.jsonl"
+        old = f.read_text() if f.exists() else None
+        rows = [{"id": 9001, "what": "目标", "goal": True, "paused": "12-01 09:00", "pause_why": "等出分", "at": "12-01 09:00"},
+                {"id": 9002, "what": "一步", "at": "12-01 09:00"}]
+        f.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        try:
+            self.assertTrue(board.goal_step(9001, 9002))
+            self.assertFalse(board.item_by_id(9001).get("paused"))
+        finally:
+            f.unlink() if old is None else f.write_text(old)
 
 
 if __name__ == "__main__":
