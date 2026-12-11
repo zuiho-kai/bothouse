@@ -8,6 +8,7 @@ import { Button, Badge, Modal, Input, Textarea, EmptyState, PageHeader, LoadingS
 import { listCronJobs, createCronJob, updateCronJob, deleteCronJob, triggerCronJob, type CronJob } from '@/api/cron';
 import { listProjects, shownName, shownNames, type ProjectSummary } from '@/api/projects';
 import { listSessions, type Session } from '@/api/sessions';
+import { platformMeta } from '@/lib/platformMeta';
 import { formatTime, cn } from '@/lib/utils';
 
 type Translate = ReturnType<typeof useTranslation>['t'];
@@ -116,8 +117,7 @@ function isZeroTime(value: string | undefined): boolean {
 
 function platformLabel(platform: string | undefined, t: Translate): string {
   if (!platform) return '';
-  const translated = t(`platformName.${platform}`) as string;
-  return translated === `platformName.${platform}` ? platform : translated;
+  return t(`platformName.${platform}`, platformMeta[platform]?.label ?? platform) as string;
 }
 
 function sessionDisplayName(session: Session): string {

@@ -7,6 +7,7 @@ import { getStatus, restartSystem, reloadConfig } from '@/api/status';
 import { getUpdate, type UpdateInfo } from '@/api/update';
 import { listRoles } from '@/api/roles';
 import { shownName } from '@/api/projects';
+import { versionTag } from '@/lib/utils';
 import api from '@/api/client';
 import GlobalSettings from './GlobalSettings';
 
@@ -100,15 +101,14 @@ export default function SystemConfig() {
   };
 
   const shownVersion = updateInfo?.current || version;
-  const versionText = shownVersion ? (shownVersion.startsWith('v') || shownVersion === 'dev' ? shownVersion : `v${shownVersion}`) : 'bothouse';
+  const versionText = versionTag(shownVersion) || 'bothouse';
   let versionBadgeVariant: 'outline' | 'info' | 'warning' | 'success' = 'outline';
   let versionBadgeText = t('system.versionChecking');
   if (updateInfo?.dev) {
     versionBadgeText = t('system.versionDev');
   } else if (updateInfo?.has_update) {
-    const latest = updateInfo.latest ? (updateInfo.latest.startsWith('v') ? updateInfo.latest : `v${updateInfo.latest}`) : '';
     versionBadgeVariant = 'info';
-    versionBadgeText = t('system.versionUpdate', { version: latest });
+    versionBadgeText = t('system.versionUpdate', { version: versionTag(updateInfo.latest) });
   } else if (updateInfo?.error) {
     versionBadgeVariant = 'warning';
     versionBadgeText = t('system.versionCheckFailed');

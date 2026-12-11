@@ -1074,6 +1074,34 @@ func TestMgmt_CronPatchRejectsInvalidSessionKeyWithoutPartialUpdate(t *testing.T
 	}
 }
 
+// A job saved before target validation, or whose platform was removed since, must stay editable;
+// only a new target has to work.
+func TestMgmt_CronPatchKeepsOldJobWithDeadTargetEditable(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewCronScheduler(store)
+	t.Cleanup(cs.Stop)
+	useManagementCronTargetPlatform(e)
+	cs.RegisterEngine("test-project", e)
+	mgmt.SetCronScheduler(cs)
+	if err := store.Add(&CronJob{ID: "old", Project: "test-project", SessionKey: "gone:chan:user",
+		CronExpr: "0 9 * * *", Prompt: "hello", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if r := mgmtPatch(t, ts.URL+"/api/v1/cron/old", "tok", map[string]any{"prompt": "new"}); !r.OK {
+		t.Fatalf("prompt edit of an old job refused: %s", r.Error)
+	}
+	if r := mgmtPatch(t, ts.URL+"/api/v1/cron/old", "tok", map[string]any{"session_key": "other:x"}); r.OK {
+		t.Fatal("a new invalid target was accepted")
+	}
+	if r := mgmtPatch(t, ts.URL+"/api/v1/cron/old", "tok", map[string]any{"session_key": "test:chan:user"}); !r.OK {
+		t.Fatalf("repairing the target refused: %s", r.Error)
+	}
+}
+
 func TestMgmt_CronExecByID(t *testing.T) {
 	mgmt, ts, e := testManagementServer(t, "tok")
 	store, err := NewCronStore(t.TempDir())

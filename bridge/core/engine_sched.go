@@ -43,34 +43,11 @@ func cronQuotaExhausted(e *Engine, job *CronJob) bool {
 	return true
 }
 
-// In multi-workspace mode the stored session key may be prefixed with the
-// workspace path ("/home/user/project:slack:C123:U456"); the returned key is
-// stripped back to the platform-prefixed form a run uses.
-func cronTargetPlatform(platforms []Platform, sessionKey string) (Platform, string, string) {
-	platformName := ""
-	if idx := strings.Index(sessionKey, ":"); idx > 0 {
-		platformName = sessionKey[:idx]
-	}
-
-	for _, p := range platforms {
-		if p.Name() == platformName {
-			return p, platformName, sessionKey
-		}
-	}
-	for _, p := range platforms {
-		needle := ":" + p.Name() + ":"
-		if idx := strings.Index(sessionKey, needle); idx >= 0 {
-			return p, p.Name(), sessionKey[idx+1:]
-		}
-	}
-	return nil, platformName, sessionKey
-}
-
 func validateCronTarget(e *Engine, job *CronJob) error {
 	if strings.TrimSpace(job.SessionKey) == "" {
 		return fmt.Errorf("session_key is required")
 	}
-	targetPlatform, platformName, sessionKey := cronTargetPlatform(e.platforms, job.SessionKey)
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("invalid session_key %q: platform %q is not configured for project %q", job.SessionKey, platformName, e.name)
 	}
@@ -139,7 +116,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	})
 
 	sessionKey := job.SessionKey
-	targetPlatform, platformName, resolvedKey := cronTargetPlatform(e.platforms, sessionKey)
+	targetPlatform, platformName, resolvedKey := e.sessionKeyPlatform(sessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
@@ -473,10 +450,10 @@ func (e *Engine) WaitPlatformsReady(timeout time.Duration) error {
 // timer job gives an async platform (timerPlatformReadyTimeout).
 func PlatformReadyTimeout() time.Duration { return timerPlatformReadyTimeout }
 
-// timerTargetPlatform resolves the platform a timer job's session key runs on, as
-// ExecuteTimerJob does: nil when this engine has no such platform. The returned
-// session key drops a multi-workspace prefix.
-func (e *Engine) timerTargetPlatform(sessionKey string) (Platform, string, string) {
+// sessionKeyPlatform resolves the platform a stored session key runs on: nil when this
+// engine has no such platform. In multi-workspace mode the key may be prefixed with the
+// workspace path ("/home/user/project:slack:C123:U456"); the returned key drops it.
+func (e *Engine) sessionKeyPlatform(sessionKey string) (Platform, string, string) {
 	platformName := ""
 	if idx := strings.Index(sessionKey, ":"); idx > 0 {
 		platformName = sessionKey[:idx]
@@ -536,7 +513,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		Extra:      map[string]any{"job_id": job.ID, "job_description": job.Description},
 	})
 
-	targetPlatform, platformName, sessionKey := e.timerTargetPlatform(job.SessionKey)
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
@@ -1417,32 +1394,7 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 	if e.IsPaused() {
 		return fmt.Errorf("engine %q is paused", e.name)
 	}
-	platformName := ""
-	if idx := strings.Index(sessionKey, ":"); idx > 0 {
-		platformName = sessionKey[:idx]
-	}
-
-	var targetPlatform Platform
-	for _, p := range e.platforms {
-		if p.Name() == platformName {
-			targetPlatform = p
-			break
-		}
-	}
-	// Fallback: in multi-workspace mode the stored session key may be prefixed
-	// with the workspace path (e.g. "/home/user/project:slack:C123:U456").
-	// Search for a known platform name within the key and strip the prefix.
-	if targetPlatform == nil {
-		for _, p := range e.platforms {
-			needle := ":" + p.Name() + ":"
-			if idx := strings.Index(sessionKey, needle); idx >= 0 {
-				targetPlatform = p
-				platformName = p.Name()
-				sessionKey = sessionKey[idx+1:] // strip workspace prefix
-				break
-			}
-		}
-	}
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(sessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}

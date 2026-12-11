@@ -2212,7 +2212,8 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// Check the whole edit on a copy first: a refused field must not leave the others applied.
-		if job := m.cronScheduler.Store().Get(id); job != nil {
+		if original := m.cronScheduler.Store().Get(id); original != nil {
+			job := original
 			for field, value := range updates {
 				edited, err := EditedCronJob(job, field, value)
 				if err != nil {
@@ -2222,7 +2223,11 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 				job = edited
 			}
 			if cronTargetValidationNeeded(updates) {
-				if err := m.validateCronTarget(job.Project, job); err != nil {
+				// A job whose target already does not resolve (its platform was removed or is offline)
+				// keeps its other fields editable; only moving it is held to a working target.
+				moved := job.Project != original.Project || job.SessionKey != original.SessionKey
+				if err := m.validateCronTarget(job.Project, job); err != nil &&
+					(moved || m.validateCronTarget(original.Project, original) == nil) {
 					mgmtError(w, http.StatusBadRequest, err.Error())
 					return
 				}
