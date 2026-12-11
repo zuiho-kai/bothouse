@@ -302,6 +302,12 @@ export class Bridge {
   }
 
   /** Subscription windows or the current API account balance; undefined when unavailable. */
+  async roleModel(memberId, voter) {
+    const r = await this.api('GET', 'roles');
+    const role = r?.ok ? r.data?.roles?.find(role => role && role.source !== 'dsh' && role.name === (voter || memberId)) : undefined;
+    return role?.conversation_model || role?.model || null;
+  }
+
   async roleQuota(memberId, voter) {
     const r = await this.api('GET', 'roles');
     const role = r?.ok ? r.data?.roles?.find(x => x?.name === memberId || (voter && x?.name === voter)) : undefined;

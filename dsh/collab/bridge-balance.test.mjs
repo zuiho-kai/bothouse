@@ -2,6 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Bridge } from "./bridge.mjs";
 
+test('roleModel uses the same active model as the team page and falls back to the configured model', async () => {
+  const roles = [
+    { name: 'member', model: 'wrong-role' },
+    { name: 'relay-role', source: 'dsh', model: 'stale-roster-value' },
+    { name: 'relay-role', model: 'role-default', conversation_model: 'active-model' },
+    { name: 'idle-role', model: 'configured-model' },
+  ];
+  const bridge = { api: async (method, path) => {
+    assert.deepEqual([method, path], ['GET', 'roles']);
+    return { ok: true, data: { roles } };
+  } };
+  assert.equal(await Bridge.prototype.roleModel.call(bridge, 'member', 'relay-role'), 'active-model');
+  assert.equal(await Bridge.prototype.roleModel.call(bridge, 'idle-role'), 'configured-model');
+  assert.equal(await Bridge.prototype.roleModel.call(bridge, 'unknown'), null);
+});
+
 for (const balance of [{ amount: 12.34, currency: "USD" }, { amount: 0, currency: "CNY" }, undefined]) {
   test("roleQuota preserves balance " + JSON.stringify(balance), async () => {
     const quota = { kind: "api", ...(balance ? { balance } : {}) };
