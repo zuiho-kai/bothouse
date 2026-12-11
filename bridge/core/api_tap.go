@@ -150,7 +150,7 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args}
 	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,
 		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", string(req.Args))
-	text, err := e.runTapTool(r.Context(), tool, call)
+	text, err := runTapTool(r.Context(), e, tool, call)
 	if err != nil {
 		slog.Info("bridge tool call failed", "session", call.Caller.SessionKey, "tool", req.Tool, "error", err)
 		apiJSON(w, http.StatusOK, TapResponse{Text: err.Error(), IsError: true})
@@ -160,10 +160,10 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 }
 
 // runTapTool asks for the user's approval when the tool wants it, then runs the handler.
-func (e *Engine) runTapTool(ctx context.Context, tool TapTool, call TapCall) (string, error) {
+func runTapTool(ctx context.Context, e *Engine, tool TapTool, call TapCall) (string, error) {
 	if tool.Approval != nil {
 		if what, ask := tool.Approval(call.Args); ask {
-			if err := e.askTapApproval(ctx, call, what); err != nil {
+			if err := askTapApproval(ctx, e, call, what); err != nil {
 				return "", err
 			}
 		}
@@ -231,7 +231,7 @@ var errTapDenied = errors.New("the user denied this tool call")
 
 // askTapApproval asks the user about one tool call through the session's running turn and waits
 // for the answer. It returns nil only on "allow".
-func (e *Engine) askTapApproval(ctx context.Context, call TapCall, what string) error {
+func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string) error {
 	sessionKey := call.Caller.SessionKey
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[e.interactiveKeyForSessionKeyLocked(sessionKey)]

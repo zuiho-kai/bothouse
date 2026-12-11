@@ -1626,6 +1626,10 @@ func buildDiscordActionRows(rows [][]core.ButtonOption) []discordgo.MessageCompo
 	return components
 }
 
+// InlineButtonsAvailable implements core.InlineButtonAvailability: Discord renders message
+// components for every client, so the buttons SendWithButtons is given always show.
+func (p *Platform) InlineButtonsAvailable(any) bool { return true }
+
 func (p *Platform) SendWithButtons(ctx context.Context, rctx any, content string, buttons [][]core.ButtonOption) error {
 	if len(buttons) == 0 {
 		return fmt.Errorf("discord: no buttons provided")
