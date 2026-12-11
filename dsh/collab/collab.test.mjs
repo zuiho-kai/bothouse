@@ -1102,6 +1102,57 @@ test('#3237 a new member cannot take a transient historical author ID after rest
   }
 });
 
+for (const reference of ['room_access', 'bindings', 'jobs']) {
+  for (const kind of ['local', 'external']) {
+    test(`new ${kind} members cannot inherit an ID retained only in ${reference} after restart`, async () => {
+      const path = join(mkdtempSync(join(tmpdir(), 'collab-member-id-')), 'collab.sqlite3');
+      const original = new Store(path);
+      try {
+        original.ensureRoom(1, 'general');
+        if (reference === 'room_access') original.setMemberAccess(1, 'writer', 'full');
+        if (reference === 'bindings') original.db.prepare('INSERT INTO bindings (member_id, room_id, session_id, context_cursor) VALUES (?, ?, ?, ?)').run('writer', 1, 'original-session', 0);
+        if (reference === 'jobs') {
+          const { message } = original.append(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Original task' });
+          original.db.prepare("INSERT INTO jobs (member_id, room_id, trigger_id, state, created_at) VALUES (?, ?, ?, 'pending', ?)").run('writer', 1, message.id, 0);
+        }
+      } finally { original.close(); }
+
+      const { store, hub, gw, roster } = externalSetup(new Store(path));
+      try {
+        assert.equal(store.member('writer'), undefined);
+        assert.equal(hub.members.has('writer'), false);
+        const input = { name: 'Writer', rooms: [1] };
+        const member = kind === 'local' ? await roster.create({ ...input, cli: 'codex' }) : roster.createExternal(input).member;
+        const inherited = store.db.prepare(`SELECT * FROM ${reference} WHERE member_id = ?`).all(member.id);
+        assert.deepEqual(inherited, [], 'the new member must not inherit stored permissions, sessions or jobs');
+        assert.notEqual(member.id, 'writer');
+        assert.equal(store.db.prepare(`SELECT COUNT(*) AS n FROM ${reference} WHERE member_id = ?`).get('writer').n, 1, 'the original identity retains its state');
+      } finally {
+        gw.closeAll();
+        store.close();
+      }
+    });
+  }
+}
+
+test('member IDs skip stored references in random fallback candidates too', async (t) => {
+  const { store, gw, roster } = externalSetup();
+  try {
+    const candidates = [0.5, 0.25];
+    const occupied = `m-${candidates[0].toString(36).slice(2, 8)}`;
+    const available = `m-${candidates[1].toString(36).slice(2, 8)}`;
+    store.setMemberAccess(1, occupied, 'full');
+    const random = t.mock.method(Math, 'random', () => candidates.shift());
+    const member = await roster.create({ name: '作者', rooms: [1], cli: 'codex' });
+    assert.equal(store.accessChoice(1, member.id), undefined);
+    assert.equal(member.id, available);
+    assert.equal(random.mock.callCount(), 2);
+  } finally {
+    gw.closeAll();
+    store.close();
+  }
+});
+
 test('#3237 cloud-web uses current member names for live senders and reply metadata', async () => {
   const { hub, gw: gateway, roster, dial } = externalSetup();
   try {
