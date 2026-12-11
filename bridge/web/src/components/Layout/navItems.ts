@@ -5,6 +5,7 @@ import {
   Clock,
   Settings,
   Plug,
+  Cpu,
   Puzzle,
   Library,
   Image as ImageIcon,
@@ -55,6 +56,7 @@ export const navGroups: NavGroup[] = [
     key: 'connect',
     items: [
       { key: 'apps', path: '/apps', icon: Smartphone },
+      { key: 'models', path: '/models', icon: Cpu },
       { key: 'providers', path: '/providers', icon: Plug },
     ],
   },

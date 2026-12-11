@@ -3,7 +3,7 @@ import { ModelInput } from '@/components/ModelInput';
 import { withBase } from '@/lib/basePath';
 import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Plug, Heart, Settings, Layers, Zap, Pause, Play,
   Trash2, Plus, Check, X, Clock, ExternalLink, Link2, UserRound, MessageSquare,
@@ -22,6 +22,8 @@ import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 import { platformMeta } from '@/lib/platformMeta';
+import { listRoles, type RoleInfo } from '@/api/roles';
+import { ProjectModelPicker } from '@/components/ProjectModelPicker';
 
 const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: string; qr?: boolean }[] = [
   { key: 'feishu', label: 'Feishu / Lark', abbr: 'FS', color: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400', qr: true },
@@ -102,10 +104,29 @@ const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || t
 
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
+const tabs: { key: Tab; icon: React.ElementType }[] = [
+  { key: 'overview', icon: Layers },
+  { key: 'persona', icon: UserRound },
+  { key: 'providers', icon: Zap },
+  { key: 'heartbeat', icon: Heart },
+  { key: 'social', icon: MessageSquare },
+  { key: 'settings', icon: Settings },
+];
+
 export default function ProjectDetail() {
   const { t } = useTranslation();
   const { name } = useParams<{ name: string }>();
-  const [tab, setTab] = useState<Tab>('overview');
+  const [searchParams] = useSearchParams();
+  const initialTab = tabs.find(({ key }) => key === searchParams.get('tab'))?.key ?? 'overview';
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [roleInfo, setRoleInfo] = useState<RoleInfo | undefined>(undefined);
+  useEffect(() => { setTab(initialTab); }, [name, initialTab]);
+  const refreshRoleModel = useCallback(async () => {
+    try {
+      const { roles } = await listRoles();
+      setRoleInfo(roles.find(role => role.name === name && role.source !== 'dsh'));
+    } catch { setRoleInfo(undefined); }
+  }, [name]);
   const [project, setProject] = useState<ProjectDetailType | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [activeProvider, setActiveProvider] = useState('');
@@ -211,6 +232,7 @@ export default function ProjectDetail() {
         getHeartbeat(name),
         listGlobalProviders(),
         listAgentTypes(),
+        refreshRoleModel(),
       ]);
       if (proj.status === 'fulfilled') {
         setProject(proj.value);
@@ -249,7 +271,7 @@ export default function ProjectDetail() {
     } finally {
       setLoading(false);
     }
-  }, [name]);
+  }, [name, refreshRoleModel]);
 
   useEffect(() => {
     fetchAll();
@@ -307,15 +329,6 @@ export default function ProjectDetail() {
     fetchAll();
   };
 
-  const tabs: { key: Tab; icon: React.ElementType }[] = [
-    { key: 'overview', icon: Layers },
-    { key: 'persona', icon: UserRound },
-    { key: 'providers', icon: Zap },
-    { key: 'heartbeat', icon: Heart },
-    { key: 'social', icon: MessageSquare },
-    { key: 'settings', icon: Settings },
-  ];
-
   if (loading && !project) {
     return <div className="flex items-center justify-center h-64 text-gray-400">{t('common.loading')}</div>;
   }
@@ -350,7 +363,7 @@ export default function ProjectDetail() {
             )}
           >
             <Icon size={16} />
-            {t(`projects.tabs.${key}`)}
+            {key === 'providers' ? t('providers.model') : t(`projects.tabs.${key}`)}
           </button>
         ))}
       </div>
@@ -360,6 +373,20 @@ export default function ProjectDetail() {
       {tab === 'social' && name && <SocialPanel project={name} />}
       {tab === 'overview' && project && (
         <div className="space-y-4">
+          {/* #3102: 「成员卡和概览直接显示当前模型，点一下可换」 */}
+          <Card>
+            <div className="flex items-center justify-between gap-3" data-testid="overview-model">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.currentModel', 'Current model')}</h3>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 truncate">
+                  {(roleInfo?.name === name && (roleInfo?.conversation_model || roleInfo?.model)) || (providers.length === 0
+                    ? t('projects.currentModelCliDefault', { cli: backendLabel(project.agent_type), defaultValue: 'Uses {{cli}}\'s own login and default model' })
+                    : t('projects.currentModelUnknown', 'Not reported yet'))}
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setTab('providers')}>{t('projects.changeModel', 'Change')}</Button>
+            </div>
+          </Card>
           <Card>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.platforms')}</h3>
@@ -408,6 +435,7 @@ export default function ProjectDetail() {
         const typeBlockedGlobals = globalProviders.filter(g => !providerRefs.includes(g.name) && !fitsAgentType(g));
         return (
         <div className="space-y-4">
+          {name && <Card><ProjectModelPicker key={name} project={name} onSaved={refreshRoleModel} /></Card>}
           {/* Header */}
           <div className="flex justify-between items-center">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('providers.title')}</h3>

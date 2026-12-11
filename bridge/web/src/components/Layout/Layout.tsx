@@ -36,6 +36,7 @@ function subHeaderFor(pathname: string): { title: string; tabs: SubTab[] } | nul
     pathname.startsWith('/system') ||
     pathname.startsWith('/features') ||
     pathname.startsWith('/apps') ||
+    pathname.startsWith('/models') ||
     pathname.startsWith('/providers') ||
     pathname.startsWith('/plugins') ||
     pathname.startsWith('/skills') ||
@@ -50,6 +51,7 @@ function subHeaderFor(pathname: string): { title: string; tabs: SubTab[] } | nul
         { label: '系统与开关', to: '/system' },
         { label: '功能开关', to: '/features' },
         { label: '聊天平台', to: '/apps' },
+        { label: '模型', to: '/models' },
         { label: '服务商', to: '/providers' },
         { label: '插件', to: '/plugins' },
         { label: '技能', to: '/skills' },

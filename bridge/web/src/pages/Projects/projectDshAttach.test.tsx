@@ -18,6 +18,7 @@ vi.mock('@/api/projects', () => ({
 }));
 vi.mock('@/api/providers', () => ({ listProviders: async () => ({ providers: [] }), listGlobalProviders: async () => ({ providers: [] }) }));
 vi.mock('@/api/heartbeat', () => ({ getHeartbeat: async () => null }));
+vi.mock('@/api/roles', () => ({ listRoles: async () => ({ roles: [{ name: 'relay bot', model: 'default', conversation_model: 'in-use' }] }) }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: ReturnType<typeof createRoot>;
@@ -59,6 +60,13 @@ const open = async () => {
   expect(button('Cloud Web (自建 IM)')).toBeDefined();
   await click('DSH (local)');
 };
+
+it('shows the active conversation model in the role overview', async () => {
+  await act(async () => root.render(<MemoryRouter initialEntries={['/projects/relay%20bot']}><Routes>
+    <Route path="/projects/:name" element={<ProjectDetail />} />
+  </Routes></MemoryRouter>));
+  expect(container.querySelector('[data-testid="overview-model"]')?.textContent).toContain('in-use');
+});
 
 it('defaults to general, attaches the chosen room to this project, and prompts for restart', async () => {
   fetchRequest.mockResolvedValueOnce(ok({ rooms: [{ name: 'work', id: 2 }, { name: 'general', id: 1 }] }));
