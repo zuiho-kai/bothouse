@@ -40,7 +40,6 @@ func New(opts map[string]any) (core.Platform, error) {
 		if src.saveRefreshToken == nil {
 			return nil, fmt.Errorf("twitch refresh_token requires a writable bridge TOML configuration")
 		}
-		src.clientSecret = strings.TrimSpace(os.Getenv("TWITCH_CLIENT_SECRET"))
 	} else {
 		token, _ := opts["access_token"].(string)
 		src.token = strings.TrimSpace(token)
@@ -63,9 +62,18 @@ func newSource(opts map[string]any) (*source, error) {
 	if clientID == "" || !twitchID(broadcaster) || !twitchID(user) {
 		return nil, fmt.Errorf("twitch requires a client_id and numeric-string broadcaster_id and user_id")
 	}
+	clientSecret, ok := opts["client_secret"].(string)
+	if !ok && opts["client_secret"] != nil {
+		return nil, fmt.Errorf("twitch client_secret must be a string")
+	}
+	clientSecret = strings.TrimSpace(clientSecret)
+	if clientSecret == "" {
+		clientSecret = strings.TrimSpace(os.Getenv("TWITCH_CLIENT_SECRET"))
+	}
 	return &source{
 		clientID: clientID, broadcasterID: broadcaster, userID: user,
-		socketURL: eventSubURL, subscriptionURL: subscriptionURL, validationURL: validationURL, tokenURL: tokenURL,
+		clientSecret: clientSecret,
+		socketURL:    eventSubURL, subscriptionURL: subscriptionURL, validationURL: validationURL, tokenURL: tokenURL,
 		httpClient: &http.Client{
 			Timeout:       5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

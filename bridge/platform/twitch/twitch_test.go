@@ -21,6 +21,34 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testutil.RunSandboxed(m)) }
 
+func TestNewSourceClientSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured string
+		env        string
+		want       string
+	}{
+		{name: "TOML takes precedence", configured: " fixture-config ", env: "fixture-env", want: "fixture-config"},
+		{name: "environment fallback", env: " fixture-env ", want: "fixture-env"},
+		{name: "public app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TWITCH_CLIENT_SECRET", tc.env)
+			opts := map[string]any{"client_id": "fixture-app", "broadcaster_id": "42", "user_id": "7"}
+			if tc.configured != "" {
+				opts["client_secret"] = tc.configured
+			}
+			src, err := newSource(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if src.clientSecret != tc.want {
+				t.Fatal("client secret did not come from the expected source")
+			}
+		})
+	}
+}
+
 func TestEventSubWarmHandoffKeepsOldSocketAndDeduplicates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
