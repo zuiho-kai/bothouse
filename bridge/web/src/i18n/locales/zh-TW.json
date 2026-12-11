@@ -318,7 +318,10 @@
     "noCompatible": "沒有適用於此專案 agent 類型的全域服務商。",
     "emptyProjectMismatch": "已關聯的全域服務商不適用於此專案的 agent 類型。",
     "emptyProjectMismatchHint": "在「服務商」頁調整它們的適用類型，或新增自訂服務商。",
-    "manageGlobal": "管理全域服務商"
+    "manageGlobal": "管理全域服務商",
+    "incomplete": "未配置完整",
+    "missingFields": "缺少：{{fields}}",
+    "incompleteError": "服務商「{{name}}」未配置完整。請先補 API Key、Base URL、模型或其他有效設定，再儲存或啟用。"
   },
   "cron": {
     "sessionKeyHint": "必填。可以直接選擇已有聊天；新聊天按 平台:聊天:使用者 輸入，保存時平台會檢查。",

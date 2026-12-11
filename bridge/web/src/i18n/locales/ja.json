@@ -314,7 +314,10 @@
     "noCompatible": "このプロジェクトの agent タイプに適合するグローバルプロバイダーはありません。",
     "emptyProjectMismatch": "リンク済みのグローバルプロバイダーは、このプロジェクトの agent タイプに適合しません。",
     "emptyProjectMismatchHint": "「プロバイダー」ページで適用タイプを変更するか、カスタムプロバイダーを追加してください。",
-    "manageGlobal": "グローバルプロバイダーの管理"
+    "manageGlobal": "グローバルプロバイダーの管理",
+    "incomplete": "設定が不完全",
+    "missingFields": "不足: {{fields}}",
+    "incompleteError": "プロバイダー「{{name}}」の設定が不完全です。APIキー、Base URL、モデル、またはその他の有効な設定を追加してから保存または有効化してください。"
   },
   "cron": {
     "sessionKeyHint": "必須。既存のチャットを選ぶか、新しいチャットを プラットフォーム:チャット:ユーザー の形式で入力してください。保存時にプラットフォームが確認します。",

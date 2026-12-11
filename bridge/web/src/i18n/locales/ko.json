@@ -314,7 +314,10 @@
     "noCompatible": "이 프로젝트의 agent 유형에 맞는 전역 제공업체가 없습니다.",
     "emptyProjectMismatch": "연결된 전역 제공업체가 이 프로젝트의 agent 유형과 맞지 않습니다.",
     "emptyProjectMismatchHint": "'제공업체' 페이지에서 적용 유형을 바꾸거나 사용자 지정 제공업체를 추가하세요.",
-    "manageGlobal": "전역 제공업체 관리"
+    "manageGlobal": "전역 제공업체 관리",
+    "incomplete": "구성이 완전하지 않음",
+    "missingFields": "누락: {{fields}}",
+    "incompleteError": "공급자 \"{{name}}\"의 구성이 완전하지 않습니다. API 키, Base URL, 모델 또는 다른 유효한 설정을 추가한 후 저장하거나 활성화하세요."
   },
   "cron": {
     "sessionKeyHint": "필수입니다. 기존 채팅을 고르거나 새 채팅을 플랫폼:채팅:사용자 형식으로 입력하세요. 저장할 때 플랫폼이 확인합니다.",

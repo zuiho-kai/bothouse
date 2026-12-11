@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProjectDetail from './ProjectDetail';
+import { activateProvider } from '@/api/providers';
 
 // #636: the providers tab said "No providers configured for this project" while the add dialog said
 // "All global providers are already linked". Both are explained by agent_types: a global provider only serves
@@ -15,7 +16,7 @@ const state: {
   savedRefs: string[][];
 } = { project: {}, providers: [], globals: [], savedRefs: [] };
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallbackOrOptions?: string | Record<string, unknown>) => typeof fallbackOrOptions === 'string' ? fallbackOrOptions : key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
 vi.mock('@/api/projects', () => ({
   getProject: async () => state.project,
   updateProject: vi.fn(),
@@ -50,6 +51,7 @@ beforeEach(() => {
   state.providers = [];
   state.globals = [];
   state.savedRefs = [];
+  vi.mocked(activateProvider).mockClear();
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -120,5 +122,19 @@ describe('project providers vs "link global" dialog (#636)', () => {
     expect(text()).not.toContain('No global providers yet.');
     await clickText('gpt5');
     expect(state.savedRefs).toEqual([['gpt5']]);
+  });
+
+  it('marks an incomplete provider and does not activate it', async () => {
+    state.providers = [{
+      name: 'empty', active: false, model: '', base_url: '',
+      incomplete: true, missing: ['api_key', 'base_url', 'model'],
+    }];
+    await render();
+    await clickText('projects.tabs.providers');
+    expect(text()).toContain('providers.incomplete');
+    expect(text()).toContain('providers.missingFields');
+    await clickText('providers.activate');
+    expect(activateProvider).not.toHaveBeenCalled();
+    expect(text()).toContain('providers.incompleteError');
   });
 });

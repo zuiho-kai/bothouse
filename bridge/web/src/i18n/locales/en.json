@@ -321,7 +321,10 @@
     "noCompatible": "No global provider matches this project's agent type.",
     "emptyProjectMismatch": "Linked global providers do not match this project's agent type.",
     "emptyProjectMismatchHint": "Change their agent types on the Providers page, or add a custom one.",
-    "manageGlobal": "Manage global providers"
+    "manageGlobal": "Manage global providers",
+    "incomplete": "Not fully configured",
+    "missingFields": "Missing: {{fields}}",
+    "incompleteError": "Provider \"{{name}}\" is not fully configured. Add an API key, base URL, model, or another effective setting before saving or activating it."
   },
   "cron": {
     "sessionKeyHint": "Required. Pick an existing chat, or enter a new key as platform:chat:user; the platform checks it when you save.",
