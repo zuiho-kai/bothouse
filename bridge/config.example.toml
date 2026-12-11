@@ -2323,7 +2323,7 @@ app_secret = "your-feishu-app-secret"
 # cache_read = 0.2
 # cache_write = 2.5
 
-# Optional per-turn spend cap, USD. A cron turn, a timer turn or a turn in a
+# Optional per-turn spend cap, USD, off by default. A cron turn, a timer turn or a turn in a
 # workspace channel that costs more is stopped and its chat is told. Spend is
 # read from the CLI's session log with the rates above. Restart to reload.
 # [turn_spend_cap]
