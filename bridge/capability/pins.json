@@ -54,7 +54,7 @@
       {
         "file": "core/quota_reassign_test.go",
         "func": "TestTeamQuotaBlockEveryRoleAndAgainOnChange",
-        "sha": "2844cdf4045a"
+        "sha": "afe369a175d5"
       },
       {
         "file": "core/dispatch_availability_test.go",

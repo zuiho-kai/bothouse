@@ -1291,9 +1291,9 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// #3145: a quota refusal without the structured mark (a relay's json-rpc
 			// internal error) still gets the friendly notice, never the raw text.
 			if reset, ok := QuotaExhaustedReset(event); ok {
-				userMsg = e.quotaDiedOnCall(p, turn, e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent))
+				userMsg = quotaDiedOnCall(e, p, turn, e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent))
 			} else if quotaExhausted {
-				userMsg = e.quotaDiedOnCall(p, turn, e.quotaExhaustedMessage("", turn.agentSession, turn.replyAgent))
+				userMsg = quotaDiedOnCall(e, p, turn, e.quotaExhaustedMessage("", turn.agentSession, turn.replyAgent))
 			}
 			// Quota describes the account/model, not whether this turn succeeded.
 			// Keep failures on the error path while showing the same measured

@@ -325,18 +325,18 @@ func (rm *RelayManager) Send(ctx context.Context, req RelayRequest) (*RelayRespo
 	if req.Workspace != "" {
 		targetKey = platform + ":" + req.Workspace
 	}
-	if until, dead := targetEngine.quotaDeadFor(targetEngine.admissionQuotaScope(targetEngine.agent, req.SessionKey, targetKey), time.Now()); dead {
+	if until, dead := quotaDeadFor(targetEngine, targetEngine.admissionQuotaScope(targetEngine.agent, req.SessionKey, targetKey), time.Now()); dead {
 		// #1549：派给的队友在冷却，不再只报错让主角色干等：换同频道空着的队友，频道里说一句。
 		// #2868：额度耗尽但拿不到恢复时间（until 为零）同样算，见 quotaDeadFor。
 		who := targetEngine.DisplayName()
 		next, earliest := targetEngine.quotaReassignPick(req.SessionKey, req.Message, req.From)
 		if next == nil || sourceEngine == nil {
 			if sourceEngine != nil {
-				sourceEngine.quotaNotice(req.SessionKey, sourceEngine.quotaReassignNone(who, until, earliest))
+				sourceEngine.quotaNotice(req.SessionKey, quotaReassignNone(sourceEngine, who, until, earliest))
 			}
-			return nil, fmt.Errorf("relay: target engine %q has no quota and no free teammate can take it: %s", req.To, targetEngine.quotaReassignNone(who, until, earliest))
+			return nil, fmt.Errorf("relay: target engine %q has no quota and no free teammate can take it: %s", req.To, quotaReassignNone(targetEngine, who, until, earliest))
 		}
-		sourceEngine.quotaNotice(req.SessionKey, targetEngine.quotaReassignedLine(until, next, req.SessionKey, req.From))
+		sourceEngine.quotaNotice(req.SessionKey, quotaReassignedLine(targetEngine, until, next, req.SessionKey, req.From))
 		slog.Info("quota reassign: task dispatch moved to teammate", "from", req.To, "to", next.name, "task", req.TaskID)
 		req.To, targetEngine = next.name, next
 	}

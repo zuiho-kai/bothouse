@@ -1278,7 +1278,7 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	// once per context, when it nears the size limit (handoff_note.go); every agent, with or without turn context
 	add("handoff_note", handoffNotePrompt(session, e.i18n))
 	// Every role, a workspace too: who has no quota right now (team_quota_block.go, #2868).
-	add(teamQuotaBlockName, e.teamQuotaBlock(session))
+	add(teamQuotaBlockName, teamQuotaBlock(e, session))
 	if !turnCtx {
 		return content
 	}

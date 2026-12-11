@@ -155,7 +155,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// The adapter marked an exhausted quota; say which bot/model ran out so
 	// other bots in the channel are not blamed.
 	if reset, ok := QuotaExhaustedReset(event); ok {
-		fullResponse = e.quotaDiedOnCall(p, turn, e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent))
+		fullResponse = quotaDiedOnCall(e, p, turn, e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent))
 		terminalReply = true
 	}
 	if replace != "" {

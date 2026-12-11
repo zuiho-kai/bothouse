@@ -274,26 +274,26 @@ func TestTeamQuotaBlockEveryRoleAndAgainOnChange(t *testing.T) {
 
 	e := engines["longniang"]                       // not the primary role
 	s := e.sessions.GetOrCreateActive("discord:ws") // any chat, a workspace too
-	first := e.injectBlock(s, teamQuotaBlockName, e.teamQuotaBlock(s))
+	first := e.injectBlock(s, teamQuotaBlockName, teamQuotaBlock(e, s))
 	if !strings.Contains(first, "彩虹猫：额度耗尽，恢复时间拿不到") || strings.Contains(first, "鲸鱼娘") {
 		t.Fatalf("block = %q", first)
 	}
-	if again := e.injectBlock(s, teamQuotaBlockName, e.teamQuotaBlock(s)); again != "" {
+	if again := e.injectBlock(s, teamQuotaBlockName, teamQuotaBlock(e, s)); again != "" {
 		t.Fatalf("unchanged list was resent: %q", again)
 	}
 	until := now.Add(3 * time.Hour)
 	writeTeamFile(t, dir, teamFile{Project: "jingyu", Name: "鲸鱼娘", Updated: now, CoolingUntil: until, QuotaStatus: "exhausted"})
-	changed := e.injectBlock(s, teamQuotaBlockName, e.teamQuotaBlock(s))
+	changed := e.injectBlock(s, teamQuotaBlockName, teamQuotaBlock(e, s))
 	if !strings.Contains(changed, "鲸鱼娘：额度冷却到 "+until.Local().Format("01-02 15:04")) {
 		t.Fatalf("changed list = %q", changed)
 	}
 	writeTeamFile(t, dir, teamFile{Project: "caihongmao", Name: "彩虹猫", Updated: now, QuotaStatus: "available"})
 	writeTeamFile(t, dir, teamFile{Project: "jingyu", Name: "鲸鱼娘", Updated: now, QuotaStatus: "available"})
-	if back := e.injectBlock(s, teamQuotaBlockName, e.teamQuotaBlock(s)); !strings.Contains(back, "可以照常派活") {
+	if back := e.injectBlock(s, teamQuotaBlockName, teamQuotaBlock(e, s)); !strings.Contains(back, "可以照常派活") {
 		t.Fatalf("recovery line = %q", back)
 	}
 	fresh := e.sessions.GetOrCreateActive("discord:other")
-	if got := e.teamQuotaBlock(fresh); got != "" {
+	if got := teamQuotaBlock(e, fresh); got != "" {
 		t.Fatalf("a context that never saw the list got %q", got)
 	}
 }
