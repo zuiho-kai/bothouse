@@ -316,3 +316,10 @@ func foldPath(p string) string {
 func fenceHookOff(sc Scope) bool {
 	return sc.RoleDir != "" && slices.ContainsFunc(core.AgentHooksSwitchedOff(sc.RoleDir), func(n string) bool { return n == "fence-guard" || n == "all" })
 }
+
+func init() {
+	// The management API reports the fence level per permission level (core/channel_access.go).
+	core.AccessFenceLevel = func(cli, roleDir, mode string) string {
+		return Level(cli, Scope{WorkDir: roleDir, RoleDir: roleDir, Mode: mode}).String()
+	}
+}

@@ -960,7 +960,7 @@ func (e *Engine) onTurnPermissionRequest(turn *interactiveTurn, p Platform, rv r
 		event.ToolName == "extension_select") && len(event.Questions) > 0
 
 	turn.state.mu.Lock()
-	autoApprove := turn.state.approveAll || isYoloMode(turn.state.agent)
+	autoApprove := turn.state.approveAll || stateAutoApproves(turn.state)
 	turn.state.mu.Unlock()
 	autoApprove = autoApprove || e.turnAutoApproves(turn.state)
 

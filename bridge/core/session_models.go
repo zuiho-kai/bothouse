@@ -164,6 +164,7 @@ func (e *Engine) sessionSettingsFor(sessionKey string) SessionSettings {
 			settings.Provider, settings.Model = ws.provider, ws.model
 		}
 	}
+	settings.Mode = e.channelAccessMode(e.agent, sessionKey)
 	return settings
 }
 

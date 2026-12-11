@@ -105,6 +105,7 @@ func roleWorkDir(agent Agent) string {
 // (the send --cwd binding, so stop and replies find the same per-folder agent): a usable
 // folder binds, "no folder" unbinds, and a message that says nothing changes nothing.
 func routeChannelFolder(e *Engine, msg *Message) {
+	routeChannelAccess(e, msg) // the member's level states itself on the same frame
 	if msg.Folder == nil {
 		return
 	}

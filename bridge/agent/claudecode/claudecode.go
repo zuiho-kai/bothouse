@@ -565,7 +565,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	model := a.model
 	effort := a.reasoningEffort
 	workDir := a.workDir
-	mode := a.mode
+	mode := core.SessionMode(ctx, a.mode) // the channel's level for this member, when it picked one
 	pluginDirs := make([]string, len(a.pluginDirs))
 	copy(pluginDirs, a.pluginDirs)
 	extraEnv := a.runtimeEnvLocked()
@@ -605,7 +605,9 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	// When router_url is set, --verbose conflicts with --output-format stream-json
 	// (verbose emits non-JSON text to stdout that corrupts the JSON stream).
 	disableVerbose := a.routerURL != ""
-	channelArgs, extraEnv := scopeArgs(a.scopeLocked(), extraEnv) // scope.go
+	sc := a.scopeLocked()
+	sc.Mode = mode
+	channelArgs, extraEnv := scopeArgs(sc, extraEnv) // scope.go
 	a.mu.Unlock()
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)

@@ -784,7 +784,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				// reader iterations fast (stopUnsolicitedReader relies on a
 				// bounded wait for the reader to exit).
 				state.mu.Lock()
-				autoApprove := state.approveAll || isYoloMode(state.agent)
+				autoApprove := state.approveAll || stateAutoApproves(state)
 				state.mu.Unlock()
 				autoApprove = autoApprove || e.turnAutoApproves(state)
 

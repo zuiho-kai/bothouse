@@ -791,6 +791,9 @@ type SessionSettings struct {
 	// starts on instead of the active one (workspace_provider: a team workspace
 	// runs on a cheap local model while the lead keeps the expensive one).
 	Provider string
+	// Mode: the permission mode this session starts with when its channel picked a level for the
+	// member (channel_access.go); "" = the agent's own mode.
+	Mode string
 }
 
 // NativeCommandAgent is an optional interface for agents whose backend runs its own slash
