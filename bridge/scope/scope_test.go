@@ -50,6 +50,17 @@ func TestMCPServersOnlyInChannel(t *testing.T) {
 	}
 }
 
+func TestMCPServersOutsideChannelWithRealTool(t *testing.T) {
+	fixedExecutable(t)
+	old := hasTools
+	hasTools = func() bool { return true }
+	t.Cleanup(func() { hasTools = old })
+	got := MCPServers(Scope{WorkDir: "/w"})
+	if len(got) != 1 || got[0].Name != ServerName {
+		t.Fatalf("no channel folder, a tool that is not a probe: servers = %+v", got)
+	}
+}
+
 func TestRenderersEmpty(t *testing.T) {
 	if ClaudeArgs(nil, nil) != nil || CodexArgs(nil) != nil {
 		t.Fatal("no servers must render no flags")

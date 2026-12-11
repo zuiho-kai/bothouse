@@ -46,7 +46,8 @@ func scopeFenceArgs(sc scope.Scope, env []string) []string {
 }
 
 // scopeToolArgs mounts the session's bridge tools as global `-c mcp_servers.*` overrides, valid
-// for both `codex exec` and `codex app-server`. Nil outside channel folders.
+// for both `codex exec` and `codex app-server`. Nil when the session mounts nothing
+// (scope.MCPServers).
 func scopeToolArgs(sc scope.Scope) []string {
 	return scope.CodexArgs(scope.MCPServers(sc))
 }

@@ -21,6 +21,9 @@ var callerEnv = []string{"CC_PROJECT", "CC_SESSION_KEY", "CC_DATA_DIR"}
 // executable is the bridge binary; a variable so tests can fix it.
 var executable = os.Executable
 
+// hasTools is HasTools; a variable so tests can fix it.
+var hasTools = HasTools
+
 // MCPServer is one stdio MCP server a session mounts.
 type MCPServer struct {
 	Name    string
@@ -30,10 +33,11 @@ type MCPServer struct {
 	EnvVars []string
 }
 
-// MCPServers returns the MCP servers a session mounts: the bridge's own server for a session in a
-// channel folder, nothing otherwise (sessions outside channel folders stay as they were).
+// MCPServers returns the MCP servers a session mounts: the bridge's own server when the session
+// runs in a channel folder or the bridge has a tool that is not a probe (HasTools). With only
+// probe tools a session outside a channel folder mounts nothing and starts as it did before.
 func MCPServers(sc Scope) []MCPServer {
-	if !sc.InChannel() {
+	if !sc.InChannel() && !hasTools() {
 		return nil
 	}
 	bin, err := executable()

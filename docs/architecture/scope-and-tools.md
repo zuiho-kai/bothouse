@@ -6,7 +6,7 @@ All code paths are relative to the repository root.
 - **A. Folder rules → CLI.** The folders and the permission mode that the engine already decides for a session reach each CLI adapter through one entry file.
 - **B. Bridge tools.** The bridge mounts one MCP server into each CLI. The server runs as a bridge subcommand. Every tool call is recorded with its project and channel.
 
-Nothing here adds message fields, config fields or switches. A session outside a channel folder behaves as before. It gets the same flags and mounts no new MCP server.
+Nothing here adds message fields, config fields or switches. A session outside a channel folder gets the same folder flags as before. It mounts the bridge's MCP server only when the bridge has a tool that is not a probe. A release build today has only the probe, so such a session starts as it did before.
 
 ## Package `bridge/scope`
 
@@ -16,8 +16,8 @@ Nothing here adds message fields, config fields or switches. A session outside a
 |---|---|---|
 | `Scope{WorkDir, AddDirs, RoleDir, Mode}` | `bridge/scope/scope.go` | The session's folder rules as the engine decided them. |
 | `FromOptions(opts) Scope` | `bridge/scope/scope.go` | Reads the agent options that the engine sets on a per-channel-folder agent (`core/engine_turn.go`, `core.ChannelFolderOptions`). |
-| `Scope.InChannel() bool` | `bridge/scope/scope.go` | True for a session in a channel folder. Only these sessions mount bridge tools today. |
-| `MCPServers(Scope) []MCPServer` | `bridge/scope/tools.go` | **The** decision "this session → these MCP servers". Today it returns one server: `<bridge binary> mcp-tap`, which needs `CC_PROJECT`, `CC_SESSION_KEY` and `CC_DATA_DIR`. |
+| `Scope.InChannel() bool` | `bridge/scope/scope.go` | True for a session in a channel folder. These sessions always mount the bridge's server; other sessions mount it only when `HasTools()` is true. |
+| `MCPServers(Scope) []MCPServer` | `bridge/scope/tools.go` | **The** decision "this session → these MCP servers". It returns one server, `<bridge binary> mcp-tap` (needs `CC_PROJECT`, `CC_SESSION_KEY` and `CC_DATA_DIR`), when the session is in a channel folder or `HasTools()` is true. It returns nothing for a session outside a channel folder while the bridge has only probe tools. |
 | `ClaudeArgs(servers, env)` | `bridge/scope/tools.go` | Renders the servers as one `--mcp-config <inline JSON>` flag. Writes the env values into the config. |
 | `CodexArgs(servers)` | `bridge/scope/tools.go` | Renders the servers as `-c mcp_servers.<name>.{command,args,env_vars,default_tools_approval_mode}`. Codex forwards the env by name. The approval mode is `"approve"`: the bridge asks for its own tools (see "Approval"), so Codex does not ask a second time. |
 | `ACPServers(servers, env)` | `bridge/scope/tools.go` | Renders the servers as the ACP `mcpServers` list for `session/new` and `session/load`. The env is passed as explicit values. The list is never null. |
@@ -32,9 +32,9 @@ Each CLI adapter has one file, `agent/<cli>/scope.go`, with two separate functio
 | CLI | Fence function | Tool function | Called from |
 |---|---|---|---|
 | Claude Code | `scopeFenceArgs`: the existing channel-folder flags (`--add-dir`, `--settings`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`) | `scopeToolArgs` → `--mcp-config` | `startSessionWithEnv`, through `scopeArgs` |
-| Codex | `scopeFencePrompt`: the existing channel-folder preamble (`channelFolderInstructions`) | `scopeToolArgs` → `-c mcp_servers.*` (on `exec` through the CLI extra args; on `app-server` through `configArgs`) | fence: `New`; tools: `startSessionWith` |
+| Codex | `scopeFencePrompt`: the existing channel-folder preamble (`channelFolderInstructions`) | `scopeToolArgs` → `-c mcp_servers.*` (on `exec` through the CLI extra args; on `app-server` through `configArgs`) | both: `startSessionWith` (the preamble reads the role's `AGENTS.md` at each session start) |
 | ACP | `scopeFenceArgs`: adds nothing (ACP gets only its cwd, as before) | `scopeMCPServers` → `mcpServers` | `startSessionWithEnv` |
-| DSH | not wired | not wired | see "Known gaps" below |
+| DSH | not wired (see "Known gaps" below) | the ACP row: DSH runs on the ACP adapter (`agent/dsh/dsh.go` calls `acp.New`), so its sessions carry the same `mcpServers` | `agent/dsh/steer_heal.go` `StartSession` → ACP `StartSession` |
 
 The fence functions return exactly what the adapters passed before. The fence itself is not implemented yet.
 
@@ -75,11 +75,35 @@ CLI (Claude Code / Codex / ACP agent)
 - **Approval.** No second approval logic exists. `/tap` uses the turn's permission flow:
   - `Approval(args)` returns one line that says what the call will do, and whether to ask. A nil `Approval`, or `ask == false`, runs the handler at once.
   - When it asks, `/tap` hands the turn that is running in the caller's session one more `core.EventPermissionRequest` (`askTapApproval`). `onTurnPermissionRequest` (`core/interactive_turn_events.go`) shows the usual permission card with the tool name and that line. In an approve-all mode the turn answers at once, as for any other request.
-  - The user's answer arrives in `handlePendingPermission` (`core/engine_permission.go`) and resolves through `respondTurnPermission`, which routes an answer for a `/tap` request to the waiting call (`tapPermissionSession`).
+  - The user's answer arrives in `handlePendingPermission` (`core/engine_permission.go`) and resolves through `respondTurnPermission` (`core/proactive_turn.go`), which routes an answer for a `/tap` request to the waiting call (`tapPermissionSession`).
   - "Allow" runs the handler. "Deny" returns a tool error to the CLI and the handler does not run.
   - A session with no running turn cannot ask. The call is refused with a text that says so.
   - The CLI itself must not ask for the same call: Codex is told so in `CodexArgs`. One call shows one card.
 - **A platform's own messages must carry the channel folder.** The engine routes a message to the session's turn by the folder on the message. `platform/cloud-web` remembers the folder of each session's last chat message and puts it on the messages it makes itself (button clicks, recalls). Without it, "allow" on a card in a folder channel did not reach the turn.
+
+### Measured: which CLIs take the bridge's server
+
+Measured on 2026-12-11 in an isolated bridge with the desktop page, in a channel bound to a folder. Each member was asked to call `bothouse_whoami`; the bridge log has one `bridge tool call` line for each.
+
+| Member | How the server reaches it | Result |
+|---|---|---|
+| Claude Code | `--mcp-config` | calls the tool |
+| Codex (app-server) | `-c mcp_servers.bothouse.*` | calls the tool |
+| DSH (`dsh --profile acp`) | ACP `mcpServers` on `session/new` | calls the tool; no DSH-side MCP configuration is needed |
+| ACP agent (`claude-agent-acp` 0.23.1 as an `acp` member) | ACP `mcpServers` on `session/new` | calls the tool |
+
+An ACP agent that ignores `mcpServers` in `session/new` will not list the tools. That depends on the agent and is not checked by the bridge.
+
+In a channel that is not bound to a folder, a bridge with only the probe starts Claude Code and Codex without the server (same arguments as before). A bridge built with a tool that is not a probe (`-tags taptest`) mounts the server there and both CLIs call the tool.
+
+## Persona files and `/memory`
+
+A role's persona file is `<role directory>/CLAUDE.md` (Claude Code) or `<role directory>/AGENTS.md` (Codex, DSH). It is the same file whether or not the channel is bound to a folder.
+
+- `/memory` and `/memory add` run on the role's own agent (`commandContext` in `core/engine_bind.go` returns the project's agent, not the per-channel-folder one), so `ProjectMemoryFile()` returns the role's file in both cases.
+- `/memory global` uses the directory the member's CLI really runs with: Claude Code's `GlobalMemoryFile` is `UserInstructionsPath` (the `account_home` option, else `CLAUDE_CONFIG_DIR`, else `~/.claude`), and Codex's is `usageCodexHome` (the `codex_home` option, else `CODEX_HOME`, else `~/.codex`).
+- A session in a channel folder gets the persona its CLI's way (see `core/channel_folder.go`). Each way reads the role's file again when a session starts, so an edit reaches the next new conversation in a bound channel as it does in an unbound one: Claude Code loads the file itself (`--add-dir`), Codex gets it in the preamble that `startSessionWith` builds and the first message of a new thread carries (a resumed thread keeps what it was started with), and DSH gets a copy that `StartSession` builds again (`refreshChannelFolderPersona`).
+- DSH and plain ACP members do not implement `core.MemoryFileProvider`; `/memory` answers that the agent has no memory file.
 
 ## Where the follow-up lines plug in
 
@@ -107,6 +131,6 @@ The persona files and the hook configuration must be write-protected:
 
 ## Known gaps (left to later work)
 
-- **DSH mount.** DSH gets neither the fence nor the bridge tools through `scope`. `agent/dsh/dsh.go` reads only the role directory (`withChannelFolderPersona`) and drops the channel's extra folders. Mounting `mcp-tap` in DSH needs DSH's own MCP configuration path and is not done here.
+- **DSH fence.** DSH gets no fence through `scope`. `agent/dsh/dsh.go` reads only the role directory (`withChannelFolderPersona`) and drops the channel's extra folders. The bridge tools do reach DSH (see "Measured" below).
 - **ACP channel folders.** An ACP agent gets the channel folder only as its cwd. No other folder rule reaches the agent.
 - **Claude Code MCP env.** `ClaudeArgs` writes the caller variables into the config's `env`, so the server gets them even if Claude Code passes its MCP children a reduced environment.

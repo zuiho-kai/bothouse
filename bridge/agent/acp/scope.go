@@ -16,7 +16,7 @@ func scopeFenceArgs(scope.Scope) []string {
 
 // scopeMCPServers mounts the session's bridge tools as the "mcpServers" list of session/new and
 // session/load. env is the session's env (CC_PROJECT, CC_SESSION_KEY), passed to the server
-// explicitly as ACP requires. An empty list outside channel folders, as before.
+// explicitly as ACP requires. An empty list when the session mounts nothing (scope.MCPServers).
 func scopeMCPServers(sc scope.Scope, env []string) []any {
 	return scope.ACPServers(scope.MCPServers(sc), env)
 }
