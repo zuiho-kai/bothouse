@@ -1048,7 +1048,11 @@ describe('channels page', () => {
     expect(p.removeMember).toHaveBeenCalledExactlyOnceWith('coder')
     confirm.mockRestore()
     openMemberDialog('Coder')
-    expect((screen.getByLabelText(zh.memberPersona) as HTMLTextAreaElement).value).toBe('写代码')
+    const settings = screen.getByRole('dialog')
+    expect((within(settings).getByLabelText(zh.memberPersona) as HTMLTextAreaElement).value).toBe('写代码')
+    for (const label of [zh.memberActionMention, zh.dmOpen, zh.removeMember]) {
+      expect(within(settings).queryByRole('button', { name: label })).toBeNull()
+    }
   })
 
   it('shows member portraits in the list and on messages, and falls back to the initial when the image fails', () => {

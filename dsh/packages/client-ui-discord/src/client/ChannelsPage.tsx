@@ -2769,13 +2769,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           memberQuota={dialog !== null && !state.guest && showsQuota(dialog, state.guest) ? memberQuota : undefined}
           onSubmit={input => (dialog === null ? addMember(input) : updateMember(dialog.id, input))}
           onClose={() => { setDialog(undefined) }}
-          actions={dialog === null ? undefined : (
-            <>
-              <button type="button" onClick={() => { const m = dialog; setDialog(undefined); pickFromList(m) }}>{t('memberActionMention')}</button>
-              {dmWith === undefined && startDm !== undefined && <button type="button" onClick={() => { const m = dialog; setDialog(undefined); startDm(m) }}>{t('dmOpen')}</button>}
-              {canEdit(dialog) && <button type="button" data-danger="" onClick={() => { const m = dialog; setDialog(undefined); confirmRemove(m) }}>{t('removeMember')}</button>}
-            </>
-          )}
           t={t}
         />
       )}
