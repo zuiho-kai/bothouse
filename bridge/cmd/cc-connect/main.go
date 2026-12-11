@@ -25,6 +25,7 @@ import (
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/daemon"
+	"github.com/chenhg5/cc-connect/scope"
 	// Agent and platform imports are in separate plugin_*.go files
 	// controlled by build tags. See Makefile for selective compilation.
 )
@@ -255,6 +256,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"features":     runFeatures,
 	"isolation":    runIsolation,
 	"rules":        runRules,
+	scope.ServeArg: runMCPTap, // bridge tools over MCP stdio (mcp_tap.go)
 }
 
 func main() {
