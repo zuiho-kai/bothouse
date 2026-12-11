@@ -429,27 +429,6 @@
   font-weight: 600;
 }
 
-/* #120 permission prompt buttons and outcome */
-.permActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-}
-
-.permScope {
-  flex-basis: 100%;
-  font-size: 12px;
-  color: var(--dsw-alias-text-secondary);
-}
-
-.permStatus {
-  margin-top: 6px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
 /* Reply (issue #122): the quoted original above a reply, and the composer's reply bar. */
 .message {
   position: relative;
@@ -1669,19 +1648,22 @@
 .card[data-state='failed'] { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, var(--dsw-alias-border-l2)); }
 .taskAnchor { max-width: 560px; box-shadow: inset 3px 0 0 var(--channels-accent-warm, #d08a2e); }
 
-/* Permission: a quiet line in the log; the decision lives in the tray above the composer. */
-.permInline { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; color: var(--dsw-alias-label-secondary); }
-.permInline .text { flex: 0 1 auto; min-width: 0; }
-.permInline .text p { margin: 0; }
-.permLock { flex: none; color: var(--dsw-alias-state-warning-primary, #e9a23b); font-size: 9px; }
-.permWaiting { flex: none; color: var(--dsw-alias-state-warning-primary, #e9a23b); font-size: 11px; font-weight: 600; }
+/* Permission request: one title line, the command, the buttons in a row under it. Pending ones sit
+   in the tray above the composer; a decided one stays in the log with its outcome.
+   参照：Claude Code / Codex / Cursor 的命令批准框（标题一行、命令块、下方一排按钮）。 */
+.permCard { display: flex; flex-direction: column; gap: 8px; max-width: 640px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); }
+.permTitle { display: flex; gap: 8px; align-items: center; min-width: 0; font-size: 13px; }
+.permTitleText { flex: 0 1 auto; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.permStatus { flex: none; margin-left: auto; padding: 1px 8px; border-radius: 999px; color: var(--dsw-alias-label-secondary); background: color-mix(in srgb, var(--dsw-alias-label-secondary) 12%, transparent); font-size: 12px; font-weight: 600; }
+.permCard[data-state='allowed'] .permStatus, .permCard[data-state='allowed_all'] .permStatus { color: var(--channels-perm-ok, #2f9e6b); background: color-mix(in srgb, var(--channels-perm-ok, #2f9e6b) 14%, transparent); }
+.permCard[data-state='denied'] .permStatus { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); }
+.permCommand { max-height: 168px; margin: 0; padding: 8px 10px; overflow: auto; border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.permCard .text p { margin: 0; }
+.permActions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.permActions .primaryButton, .permActions .secondaryButton { padding: 5px 14px; font-size: 13px; }
+.permCard:not([data-state='pending']) .permCommand { color: var(--dsw-alias-label-secondary); }
 .permTray { display: flex; flex-direction: column; gap: 6px; max-height: 40%; margin: 0 16px 8px; overflow-y: auto; }
-.permTrayItem { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warning-primary, #e9a23b) 55%, var(--dsw-alias-border-l2)); border-radius: 14px; background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #e9a23b) 7%, var(--dsw-alias-bg-layer-2)); box-shadow: 0 6px 20px -12px rgb(0 0 0 / .35); }
-.permTrayText { flex: 1 1 240px; min-width: 0; font-size: 13px; }
-.permTrayText .text p { margin: 0; }
-.permTrayWho { color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 600; }
-.permTrayItem .permActions { flex-wrap: nowrap; margin: 0; }
-.permTrayItem .permScope { display: none; }
+.permTrayItem .permCard { max-width: none; margin: 0; background: var(--dsw-alias-bg-base); }
 
 /* Activity column: now → task board → members, one compact row each. */
 .members { flex-direction: column; padding: 0 10px 16px; }
@@ -1714,7 +1696,6 @@
   .message { padding-left: 12px; padding-right: 12px; }
   .errorBar { margin-left: 12px; margin-right: 12px; }
   .permTray { margin: 0 8px 8px; }
-  .permTrayItem .permActions { flex-wrap: wrap; }
   .systemRecord { padding-left: 60px; padding-right: 12px; }
 
 }
@@ -2136,11 +2117,6 @@
   transform: translateX(-50%);
 }
 .msgTool[data-tip]:hover::after, .msgTool[data-tip]:focus-visible::after { opacity: 1; transition: opacity 0s 80ms; }
-
-/* #1017 「本会话自动允许」 is a quiet text button, not a second primary. */
-.permSessionButton { padding: 4px 6px; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.permSessionButton:hover { color: var(--dsw-alias-label-primary); }
-.permSessionButton:disabled { opacity: .5; cursor: default; }
 
 /* #1020 排队: the count sits in the typing line, the tag on each waiting message; a waiting
    message keeps its 撤回 in view (no hover needed), since withdrawing is why the tag is there. */
