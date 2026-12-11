@@ -132,7 +132,8 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
   const backend = type === 'cli' ? CLI_CHOICES.find(c => c.cli === cli)?.label ?? '' : 'DSH'
   useEffect(() => {
     if (nameCustomized !== false || !backend) return
-    const used = new Set(members.filter(m => m.id !== member?.id).map(m => m.name.toLowerCase()))
+    // #3184: the service's clash check also matches ids (roster.mjs validate), so a member renamed from Codex still holds `codex`.
+    const used = new Set(members.filter(m => m.id !== member?.id).flatMap(m => [m.name.toLowerCase(), m.id.toLowerCase()]))
     let next = backend
     for (let n = 2; used.has(next.toLowerCase()); n++) next = `${backend}-${n}`
     if (next === name) return
