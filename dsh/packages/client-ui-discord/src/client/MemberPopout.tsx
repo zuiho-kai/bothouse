@@ -6,9 +6,10 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ChannelMember, MemberModel, MemberPatch, MemberPersona, ModelRoute, PermissionPreset } from './channel-source.ts'
+import type { AccessChoice, ChannelMember, MemberModel, MemberPatch, MemberPersona, ModelRoute, RoomFolders } from './channel-source.ts'
 import { errorText } from './channel-source.ts'
 import type { NS } from './locales.ts'
+import { AccessSegments, fenceText } from './FolderControls.tsx'
 import { Avatar, avatarColor, memberLook } from './Avatar.tsx'
 import { AVATARS } from './avatars.ts'
 import { loadAvatar, uploadAvatar } from './avatar-upload.ts'
@@ -56,7 +57,7 @@ function statusText(member: ChannelMember, mate: Mate | undefined, t: T): { read
   return { state: 'idle', text: mate?.isLead === true ? `${t('leadPinned')} · ${t('online')}` : t('online') }
 }
 
-export function MemberPopout({ member, anchor, placement, mate, guest, editable, updateMember, listModels, listUploadedAvatars, listPersonas, memberHeartbeat, setMemberHeartbeat, onMention, onDm, onRemove, onClose, t }: {
+export function MemberPopout({ member, anchor, placement, mate, guest, editable, updateMember, listModels, listUploadedAvatars, listPersonas, memberHeartbeat, setMemberHeartbeat, access, folderSet, onPickAccess, onMention, onDm, onRemove, onClose, t }: {
   member: ChannelMember
   /** The avatar it opened from; undefined (opened from the guide) puts the card in the middle. */
   anchor: HTMLElement | undefined
@@ -67,6 +68,11 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
   editable: boolean
   updateMember: Update
   listModels: () => Promise<readonly ModelRoute[]>
+  /** #2841: this member's level in the channel being viewed; undefined where there is no channel settings view. */
+  access?: MemberAccess
+  folderSet?: boolean
+  /** Switch this member's level in the channel; undefined when the service cannot. */
+  onPickAccess?: (level: AccessChoice) => Promise<void>
   listUploadedAvatars?: () => Promise<readonly string[]>
   listPersonas?: () => Promise<readonly MemberPersona[]>
   memberHeartbeat?: (id: string) => Promise<Heartbeat | null>
@@ -183,7 +189,7 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
         )}
         {!human && !guest && <PersonaField key={`persona-${member.id}`} member={member} editable={editable} listPersonas={listPersonas} updateMember={updateMember} t={t} />}
         {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && (member.cli === undefined || member.cli === 'claude')} listModels={listModels} updateMember={updateMember} t={t} />}
-        {editable && member.cli !== undefined && <PermissionField member={member} updateMember={updateMember} t={t} />}
+        {!human && !guest && access !== undefined && <PermissionField key={`permission-${member.id}`} member={member} access={access} folderSet={folderSet === true} onPick={onPickAccess} t={t} />}
         {!human && !guest && !editable && <div className={css.popoutNote}>{t('memberReadOnlyHint')}</div>}
         {onRemove !== undefined && <button type="button" className={css.popoutRemove} onClick={() => { onRemove(member) }}>{t('removeMember')}</button>}
       </div>
@@ -382,28 +388,30 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
   )
 }
 
-/** DSH's permission presets, for a member that runs as a local CLI. */
-const PRESETS = [
-  { id: 'read-only', label: 'permissionReadOnly', hint: 'permissionReadOnlyHint' },
-  { id: 'workspace-write', label: 'permissionWorkspaceWrite', hint: 'permissionWorkspaceWriteHint' },
-  { id: 'danger-full-access', label: 'permissionFullAccess', hint: 'permissionFullAccessHint' },
-] as const satisfies readonly { readonly id: PermissionPreset; readonly label: string; readonly hint: string }[]
+/** #2841: a member's access in the current channel, as the settings view lists it. */
+export type MemberAccess = NonNullable<RoomFolders['access']>['members'][number]
 
-function PermissionField({ member, updateMember, t }: { member: ChannelMember; updateMember: Update; t: T }) {
-  const [picked, setPicked] = useState<PermissionPreset>()
+const LEVEL_LABEL = { full: 'accessFull', edit: 'accessEdit', ask: 'accessAsk', readonly: 'accessReadonly', unknown: 'accessUnknown' } as const
+const LEVEL_HINT = { full: 'accessFullHint', edit: 'accessEditHint', ask: 'accessAskHint', readonly: 'accessReadonlyHint', unknown: 'accessUnknownHint' } as const
+
+/** The level this member really runs at in this channel: four segments to change it, plain text where it cannot be changed. */
+function PermissionField({ member, access, folderSet, onPick, t }: { member: ChannelMember; access: MemberAccess; folderSet: boolean; onPick?: (level: AccessChoice) => Promise<void>; t: T }) {
   const [error, setError] = useState<string>()
-  const value = picked ?? member.permissionPreset ?? 'workspace-write'
+  const [busy, setBusy] = useState(false)
+  const fence = folderSet ? fenceText(access.level, access.fence, t) : undefined
   return (
     <div className={css.popoutSection}>
-      <label className={css.popoutLabel} htmlFor={`member-card-permission-${member.id}`}>{t('memberPermission')}</label>
-      <select id={`member-card-permission-${member.id}`} className={css.popoutSelect} value={value} title={t(PRESETS.find(p => p.id === value)!.hint)} onChange={(event) => {
-        const permissionPreset = event.target.value as PermissionPreset
-        setPicked(permissionPreset)
-        setError(undefined)
-        updateMember(member.id, { permissionPreset }).catch((reason: unknown) => { setPicked(undefined); setError(errorText(reason, t)) })
-      }}>
-        {PRESETS.map(p => <option key={p.id} value={p.id}>{t(p.label)}</option>)}
-      </select>
+      <div className={css.popoutLabel} id={`member-card-permission-${member.id}`}>{t('memberPermission')}</div>
+      {onPick !== undefined && access.switchable === true
+        ? <AccessSegments value={access.level} label={t('memberPermission')} disabled={busy} t={t} onPick={(level) => {
+            setBusy(true)
+            setError(undefined)
+            onPick(level).catch((reason: unknown) => { setError(errorText(reason, t)) }).finally(() => { setBusy(false) })
+          }}
+          />
+        : <div>{t(LEVEL_LABEL[access.level])}</div>}
+      <div className={css.popoutNote}>{t(LEVEL_HINT[access.level])}</div>
+      {fence !== undefined && <div className={css.popoutNote}>{fence}</div>}
       {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
     </div>
   )

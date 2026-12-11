@@ -50,6 +50,42 @@ describe('folder tag', () => {
   })
 })
 
+const switchable: RoomFolders = {
+  ...bound, shared_with: [],
+  access: { level: 'ask', choice: 'ask', fence: 'half', members: [{ id: 'cc', name: 'Claude', mode: 'default', level: 'ask', source: 'channel', fence: 'half', switchable: true }] },
+}
+
+describe('access levels (#2841)', () => {
+  it('the tag shows the weakest fence below full access, and none at full access or without a folder', () => {
+    const { rerender } = render(<FolderTag folders={switchable} t={t} onOpen={() => {}} />)
+    expect(screen.getByRole('button').textContent).toBe('proj+2需批准' + zh.fenceTagHalf)
+    rerender(<FolderTag folders={bound} t={t} onOpen={() => {}} />)
+    expect(screen.getByRole('button').textContent).toBe('proj+2完全访问')
+    rerender(<FolderTag folders={{ ...switchable, folder_set: false }} t={t} onOpen={() => {}} />)
+    expect(screen.getByRole('button').textContent).not.toContain(zh.fenceTagHalf)
+  })
+
+  it('the dialog switches the channel with a four-segment control and shows the fence', async () => {
+    const a = { ...actions(), setRoomAccess: vi.fn(async () => ({ ...switchable, access: { ...switchable.access!, level: 'edit' as const, choice: 'edit' as const } })) }
+    const onSaved = vi.fn()
+    await act(async () => { render(<FolderDialog roomId={3} folders={switchable} actions={a} t={t} onClose={() => {}} onSaved={onSaved} />) })
+    const group = screen.getByRole('radiogroup', { name: zh.accessGroupLabel })
+    expect([...group.querySelectorAll('[role="radio"]')].map(b => b.textContent)).toEqual(['只读', '需批准', '自动编辑', '完全访问'])
+    expect(screen.getByRole('radio', { name: '需批准' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getAllByText(zh.fenceHalf).length).toBeGreaterThan(0)
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: '自动编辑' })) })
+    expect(a.setRoomAccess).toHaveBeenCalledWith(3, { level: 'edit' })
+    expect(onSaved).toHaveBeenCalled()
+  })
+
+  it('an older service (no switchable members) shows the level without the control', async () => {
+    const a = { ...actions(), setRoomAccess: vi.fn() }
+    await act(async () => { render(<FolderDialog roomId={3} folders={bound} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+    expect(screen.getByText(zh.accessFullHint)).toBeTruthy()
+  })
+})
+
 describe('folder dialog', () => {
   it('asks a new channel for its folder and saves a recent one at once', async () => {
     const a = actions(); const onClose = vi.fn()
@@ -91,15 +127,15 @@ describe('folder dialog', () => {
     expect(a.setRoomFolders).toHaveBeenCalledWith(7, { workspace_path: '/home/me/proj', extra_paths: [] })
   })
 
-  it('shows name and path of each folder, the access level, and that a folder is no fence', async () => {
+  it('shows name and path of each folder, the access level, and full access has no fence', async () => {
     const a = actions()
     await act(async () => { render(<FolderDialog roomId={3} folders={bound} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
     expect(screen.getByText('/work/proj')).toBeTruthy()
     expect(screen.getByText('docs')).toBeTruthy()
     expect(screen.getByText(zh.accessFullHint)).toBeTruthy()
-    expect(screen.getByText(zh.accessNoFence)).toBeTruthy()
+    expect(screen.getAllByText(zh.fenceOff).length).toBeGreaterThan(0)
     expect(screen.getByText('Claude')).toBeTruthy()
-    expect(screen.getByText('这个文件夹还有 #design 频道在用')).toBeTruthy()
+    expect(screen.getByText(t('folderShared', { rooms: '#design' }))).toBeTruthy()
   })
 
   it('adds an extra folder and removes one, each saved at once', async () => {

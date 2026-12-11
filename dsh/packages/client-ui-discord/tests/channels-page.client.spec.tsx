@@ -1030,20 +1030,21 @@ describe('channels page', () => {
     expect(img.isConnected).toBe(false)
   })
 
-  it('a CLI member shows its DSH permission preset and sends the picked one', async () => {
+  it('a member card shows its level in this channel and switches it (#2841)', async () => {
     const state: ChannelSnapshot = {
       ...ready, thinking: {},
-      members: [{ id: 'cc', name: 'CC', kind: 'dsh', online: true, cli: 'claude', permissionPreset: 'danger-full-access', persona: '', editable: true }],
+      members: [{ id: 'cc', name: 'CC', kind: 'dsh', online: true, cli: 'claude', persona: '', editable: true }],
     }
-    const p = props(state)
-    render(<ChannelsPage {...p} />)
+    const folders = { workspace_path: '/w', extra_paths: [], folder_set: true, shared_with: [], access: { level: 'ask', choice: null, fence: 'full', members: [{ id: 'cc', name: 'CC', mode: 'default', level: 'ask', source: 'channel', fence: 'full', switchable: true }] } }
+    const p = { ...props(state), roomFolders: vi.fn(async () => folders), setRoomAccess: vi.fn(async () => ({ ...folders, access: { ...folders.access, level: 'full', members: [{ ...folders.access.members[0]!, level: 'full', source: 'member' }] } })) } as unknown as ChannelsPageProps
+    await act(async () => { render(<ChannelsPage {...p} />) })
     pickMember('CC')
-    const select = screen.getByLabelText(zh.memberPermission) as HTMLSelectElement
-    expect(select.value).toBe('danger-full-access')
-    expect([...select.options].map(o => o.textContent)).toEqual([zh.permissionReadOnly, zh.permissionWorkspaceWrite, zh.permissionFullAccess])
-    expect(select.title).toBe(zh.permissionFullAccessHint)
-    await act(async () => { fireEvent.change(select, { target: { value: 'read-only' } }) })
-    expect(p.updateMember).toHaveBeenCalledExactlyOnceWith('cc', { permissionPreset: 'read-only' })
+    const group = screen.getByRole('radiogroup', { name: zh.memberPermission })
+    expect(screen.getByRole('radio', { name: zh.accessAsk }).getAttribute('aria-checked')).toBe('true')
+    expect(group.querySelectorAll('[role="radio"]').length).toBe(4)
+    expect(screen.getByText(zh.fenceFull)).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: zh.accessFull })) })
+    expect(p.setRoomAccess).toHaveBeenCalledExactlyOnceWith(ready.roomId, { level: 'full', member: 'cc' })
   })
   it('guides to add a member when the channel has no role members', async () => {
     const p = props({ ...ready, members: [{ id: 'owner', name: '我', kind: 'human', online: true }], messages: [], thinking: {} })

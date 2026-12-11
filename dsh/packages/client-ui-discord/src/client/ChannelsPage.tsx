@@ -1059,7 +1059,7 @@ function canEdit(member: ChannelMember): boolean {
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, roomFolders, setRoomFolders, pickFolder, listFolders, recentFolders, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, listAccounts, selectAccount, addAccount, memberQuota, memberHeartbeat, setMemberHeartbeat, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, roomFolders, setRoomFolders, setRoomAccess, pickFolder, listFolders, recentFolders, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, listAccounts, selectAccount, addAccount, memberQuota, memberHeartbeat, setMemberHeartbeat, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #3062: the owner's earlier uploads for the member dialog's avatar picker (a friend's page has none).
@@ -2701,6 +2701,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           listPersonas={listPersonas}
           memberHeartbeat={memberHeartbeat}
           setMemberHeartbeat={setMemberHeartbeat}
+          access={folders?.id === folderChat ? folders?.data.access?.members.find(m => m.id === popoutMember.id) : undefined}
+          folderSet={folders?.id === folderChat ? folders?.data.folder_set : undefined}
+          onPickAccess={setRoomAccess === undefined || folderChat === undefined ? undefined : async (level) => { setFolders({ id: folderChat, data: await setRoomAccess(folderChat, { level, member: popoutMember.id }) }) }}
           onMention={pickFromList}
           onDm={dmWith === undefined ? startDm : undefined}
           onRemove={state.guest !== true && popoutMember.kind === 'dsh' && popoutMember.editable === true ? (m) => { closePopout(false); confirmRemove(m) } : undefined}
@@ -2714,7 +2717,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         roomId={folderDialog.id}
         folders={folders?.id === folderDialog.id ? folders.data : { workspace_path: '', extra_paths: [], folder_set: false, shared_with: [] }}
         asking={folderDialog.asking}
-        actions={{ setRoomFolders, pickFolder, listFolders, recentFolders }}
+        actions={{ setRoomFolders, setRoomAccess, pickFolder, listFolders, recentFolders }}
         t={t}
         onClose={() => { setFolderDialog(undefined) }}
         onSaved={data => { setFolders({ id: folderDialog.id, data }) }}

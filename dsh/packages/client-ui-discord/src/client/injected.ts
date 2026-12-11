@@ -41,6 +41,7 @@ export function injectedFor(channels: ReturnType<typeof createChannelSource>, op
     // #2751: the channel's folders and how to pick one.
     roomFolders: channels.actions.roomFolders,
     setRoomFolders: channels.actions.setRoomFolders,
+    setRoomAccess: channels.actions.setRoomAccess,
     pickFolder: channels.actions.pickFolder,
     listFolders: channels.actions.listFolders,
     recentFolders: channels.actions.recentFolders,

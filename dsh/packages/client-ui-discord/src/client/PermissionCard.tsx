@@ -16,12 +16,12 @@ type T = TranslateNS<typeof NS>
 /** Permission card metadata as stored in `ChannelMessage.card`. */
 export interface PermissionCardData {
   readonly kind: 'permission'
-  readonly state: 'pending' | 'allowed' | 'denied' | 'allowed_all' | 'expired'
+  readonly state: 'pending' | 'allowed' | 'denied' | 'allowed_all' | 'allowed_channel' | 'expired'
   readonly actions: readonly { readonly decision: PermissionDecision; readonly label: string }[]
   readonly decided_by?: 'button' | 'text'
 }
 
-const STATE_TEXT = { allowed: 'permAllowed', denied: 'permDenied', allowed_all: 'permAllowedAll', expired: 'permExpired' } as const
+const STATE_TEXT = { allowed: 'permAllowed', denied: 'permDenied', allowed_all: 'permAllowedAll', allowed_channel: 'permAllowedChannel', expired: 'permExpired' } as const
 
 /**
  * The bridge's prompt (core/i18n.go MsgPermissionPrompt) is a heading, a line
@@ -38,7 +38,7 @@ export function parsePermissionText(text: string): { tool: string; command: stri
 }
 
 // Allow once is the solid one and comes first; the others share one outlined style, deny last.
-const ALLOWS: readonly PermissionDecision[] = ['allow', 'allow_all']
+const ALLOWS: readonly PermissionDecision[] = ['allow', 'allow_all', 'allow_channel']
 
 export function PermissionCard({ messageId, name, text, card, avatar, fallback, t, onDecide }: {
   messageId: number
@@ -89,11 +89,11 @@ export function PermissionCard({ messageId, name, text, card, avatar, fallback, 
               key={a.decision}
               type="button"
               className={a.decision === 'allow' ? css.primaryButton : css.secondaryButton}
-              title={a.decision === 'allow_all' ? t('permAllowAllScope') : undefined}
+              title={a.decision === 'allow_all' ? t('permAllowAllScope') : a.decision === 'allow_channel' ? t('permAllowChannelScope') : undefined}
               disabled={busy}
               onClick={() => { decide(a.decision) }}
             >
-              {a.decision === 'allow' ? t('permAllowOnce') : a.decision === 'allow_all' ? t('permAllowSession') : a.label}
+              {a.decision === 'allow' ? t('permAllowOnce') : a.decision === 'allow_all' ? t('permAllowSession') : a.decision === 'allow_channel' ? t('permAllowChannel') : a.label}
             </button>
           ))}
           {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
