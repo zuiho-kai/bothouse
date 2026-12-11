@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Input, Modal, Textarea } from '@/components/ui';
-import { createDSHMember, updateDSHMember, getDSHCliOptions, getDSHModelRoutes, type DSHCli, type DSHCliOptions, type DSHManagedMember, type DSHMemberInput, type DSHModelRoute } from '@/api/dsh';
+import { Button, Input, Modal, Textarea } from '@/components/ui';
+import { connectDSHAPI, createDSHMember, updateDSHMember, getDSHCliOptions, getDSHModelRoutes, type DSHCli, type DSHCliOptions, type DSHManagedMember, type DSHMemberInput, type DSHModelRoute } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { DSHSetupForm } from './DSHSetupForm';
 import { cliDisplay, useSupportedCLIs } from '@/lib/supportedCLIs';
@@ -24,13 +24,19 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
   const [optionError, setOptionError] = useState('');
   const [probing, setProbing] = useState(false);
   const [configChanged, setConfigChanged] = useState(false);
+  const [connectingAPI, setConnectingAPI] = useState(false);
+  const [apiMode, setAPIMode] = useState<'official' | 'relay'>('official');
+  const [apiKey, setAPIKey] = useState('');
+  const [apiURL, setAPIURL] = useState('');
+  const [routeRevision, setRouteRevision] = useState(0);
   const probeId = useRef(0);
 
   useEffect(() => {
     let alive = true;
+    setRouteError('');
     getDSHModelRoutes().then(r => { if (alive) setRoutes(r.routes); }).catch(e => { if (alive) setRouteError(errorMessage(e)); });
     return () => { alive = false; };
-  }, []);
+  }, [routeRevision]);
   useEffect(() => {
     const id = ++probeId.current;
     if (cli !== 'codex') { setOptions(null); setProbing(false); return; }
@@ -44,6 +50,10 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
 
   const route = routes?.find(r => r.provider === provider);
   const validConfig = !configChanged || cli !== 'codex' || (!probing && !optionError && !!options?.supported && (!cliModel || !!options.model?.options.some(o => o.value === cliModel)) && (!effort || !!options.reasoningEffort?.options.some(o => o.value === effort)));
+  const saveHint = !name.trim() ? t('dshManage.nameRequired')
+    : !cli && provider && !model ? t('dshManage.chooseModel')
+    : !validConfig ? t(probing ? 'dshManage.probing' : 'dshManage.invalidModelConfig') : '';
+  const noRoutes = routes && !routes.some(r => !r.error && r.models.length > 0);
   const save = async () => {
     const body: DSHMemberInput = { name: name.trim(), persona, cli: cli || null };
     if (!cli) body.model = provider && model ? { provider, model } : null;
@@ -51,8 +61,23 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
     if (member) await updateDSHMember(member.id, body); else await createDSHMember(body);
     onSaved();
   };
-  return <Modal open onClose={onClose} title={member ? t('dshManage.edit') : t('dshManage.add')} className="max-h-[90vh] overflow-y-auto">
-    <DSHSetupForm onCancel={onClose} submit={{ run: save, disabled: !name.trim() || !validConfig || (!!provider && !model) }}>
+  const closeAPI = () => { setAPIKey(''); setConnectingAPI(false); };
+  const saveAPI = async () => {
+    await connectDSHAPI({ mode: apiMode, api_key: apiKey.trim(), ...(apiMode === 'relay' ? { base_url: apiURL.trim() } : {}) });
+    closeAPI();
+    setRouteRevision(revision => revision + 1);
+  };
+
+  return <Modal open onClose={connectingAPI ? closeAPI : onClose} title={connectingAPI ? t('dshManage.connectAPI') : member ? t('dshManage.edit') : t('roles.addMember')} className="max-h-[90vh] overflow-y-auto">
+    {connectingAPI ? <DSHSetupForm key="api" onCancel={closeAPI} submit={{ run: saveAPI, disabled: !apiKey.trim() || (apiMode === 'relay' && !apiURL.trim()) }}>
+      <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.provider')}
+        <select className={field} value={apiMode} onChange={event => setAPIMode(event.target.value as 'official' | 'relay')}>
+          <option value="official">DeepSeek</option><option value="relay">{t('dshManage.relayAPI')}</option>
+        </select>
+      </label>
+      {apiMode === 'relay' && <Input label={t('providers.baseUrl')} type="url" value={apiURL} onChange={event => setAPIURL(event.target.value)} />}
+      <Input label="API Key" type="password" autoComplete="off" required value={apiKey} onChange={event => setAPIKey(event.target.value)} />
+    </DSHSetupForm> : <DSHSetupForm key="member" onCancel={onClose} submit={{ run: save, disabled: !!saveHint }}>
       <label className="block text-sm text-ink-soft">{t('dshManage.name')}<Input aria-label={t('dshManage.name')} required value={name} onChange={e => setName(e.target.value)} /></label>
       <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.type')}
         <select className={field} value={cli} onChange={e => { setCli(e.target.value as DSHCli | ''); setConfigChanged(false); setCliModel(''); setEffort(''); setProvider(''); setModel(''); }}>
@@ -64,7 +89,10 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
         <p className="text-xs text-ink-mute">{t('dshManage.nativeHint')}</p>
         {routeError && <p role="alert" className="text-sm text-red-600">{routeError}</p>}
         {!routes && !routeError && <p role="status">{t('common.loading')}</p>}
-        {routes && routes.length === 0 && <p>{t('dshManage.noRoutes')}</p>}
+        {noRoutes && <div className="space-y-2 text-sm text-ink-soft">
+          <p>{t('dshManage.noRoutes')}</p>
+          <Button type="button" size="sm" variant="secondary" onClick={() => setConnectingAPI(true)}>{t('dshManage.connectAPI')}</Button>
+        </div>}
         {routes?.map(r => r.error && <p key={r.provider} role="alert" className="text-sm text-red-600">{r.name}: {r.error}</p>)}
         <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.provider')}<select className={field} disabled={!routes} value={provider} onChange={e => { setProvider(e.target.value); setModel(''); }}>
           <option value="">{t('dshManage.defaultRoute')}</option>{routes?.map(r => <option key={r.provider} value={r.provider}>{r.name}</option>)}{provider && !route && <option value={provider}>{provider}</option>}
@@ -87,6 +115,7 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
         </select></label>
       </div>}
       {cli && cli !== 'codex' && <p className="text-xs text-ink-mute">{t('dshManage.cliHint')}</p>}
-    </DSHSetupForm>
+      {saveHint && <p role="status" className="text-sm text-ink-soft">{saveHint}</p>}
+    </DSHSetupForm>}
   </Modal>;
 }

@@ -72,6 +72,16 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.useRealTimers(); });
 
 describe('DSH member management', () => {
+  it('explains blocked saves and opens API setup from an empty DSH catalog', async () => {
+    mocks.routes.mockResolvedValue({ routes: [] });
+    await render(<DSHAdd lang="en" onBack={() => {}} />);
+    expect(document.body.textContent).toContain('dshManage.nameRequired');
+    expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    await clickText('dshManage.connectAPI');
+    expect(document.querySelector('[aria-label="dshManage.connectAPI"] input[type="password"]')).not.toBeNull();
+    await clickText('common.cancel');
+    expect(document.body.textContent).toContain('dshManage.nameRequired');
+  });
   it('shows saved Codex settings separately from the current model and labels the native route', async () => {
     mocks.members.mockResolvedValue({ members: [
       { ...member('managed'), cli: 'codex', cliConfig: { model: 'saved-model', reasoningEffort: 'high' }, apply: { timing: 'next_turn', status: 'pending' } },

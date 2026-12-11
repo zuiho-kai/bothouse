@@ -57,6 +57,8 @@ export const createDSHMember = (body: DSHMemberInput) => api.post<{ member: DSHM
 export const updateDSHMember = (id: string, body: DSHMemberInput) => api.patch<{ member: DSHManagedMember }>(`/dsh/members/${encodeURIComponent(id)}`, body);
 export const deleteDSHMember = (id: string) => api.delete<{ id: string }>(`/dsh/members/${encodeURIComponent(id)}`);
 export const getDSHModelRoutes = () => api.get<{ routes: DSHModelRoute[] }>('/dsh/model-routes');
+export const connectDSHAPI = (body: { mode: 'official' | 'relay'; api_key: string; base_url?: string }) =>
+  api.post('/setup/dsh/api', body);
 export const getDSHCliOptions = (body: { cli: 'codex'; memberId?: string; model?: string }) => api.post<DSHCliOptions>('/dsh/cli-options', body);
 
 export function dshStatus(dsh: DSHSummary): 'running' | 'stopped' | 'error' {
