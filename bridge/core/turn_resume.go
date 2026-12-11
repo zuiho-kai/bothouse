@@ -319,6 +319,7 @@ func (e *Engine) ResumeInterruptedTurns() {
 	if j == nil {
 		return
 	}
+	startTurnSupervisor(e) // the scan also checks running turns' liveness (turn_liveness.go)
 	// M1: agent processes an earlier bridge left behind (parent gone) first,
 	// journal or not: a failed write, a deleted entry or a turn that ended
 	// during the downtime still leaves orphans. Once per dataDir.

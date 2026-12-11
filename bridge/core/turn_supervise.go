@@ -246,8 +246,11 @@ type turnSupervisor struct {
 	next    time.Time // earliest start of the next resume (stagger)
 	wg      sync.WaitGroup
 	stopped bool // stopTurnSupervisor ran: start no new work
+	// silent: running turn id -> the last event time it was logged as stalled at (turn_liveness.go)
+	silent map[string]time.Time
 	// hooks for tests
 	onDecide func(en TurnJournalEntry, d brokenDecision)
+	onStall  func(r livenessReport)
 }
 
 // noteTurnBegun records a turn a person started on key (a resume is not one).
@@ -388,12 +391,14 @@ func startTurnSupervisor(e *Engine) {
 	})
 }
 
-// superviseScan re-decides each broken entry nobody is waiting on.
+// superviseScan re-decides each broken entry nobody is waiting on, and checks the running
+// turns' liveness (turn_liveness.go).
 func superviseScan(e *Engine) {
 	j := e.turnJournalStore()
 	if j == nil {
 		return
 	}
+	superviseLiveness(e)
 	for _, en := range j.List() {
 		// inherited entries are routed once at start (resumeEntries) and keep their timers
 		if en.Outcome == nil || !en.Interrupted || !en.ResumedAt.IsZero() || j.Active(en.InteractiveKey) == en.TurnID || j.isInherited(en.TurnID) {
