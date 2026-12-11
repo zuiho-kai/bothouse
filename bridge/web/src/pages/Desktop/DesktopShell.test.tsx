@@ -123,7 +123,8 @@ it.each([undefined, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('mi
   mocks.roles.mockResolvedValue({ roles: [{ name: 'missing', agent_type: 'codex', model: 'gpt-5', platforms: [{ name: 'discord', ready: true }], online: true, quota }] });
   await renderShell('/desktop?panel=/roles');
   const bar = container.querySelector('[data-testid="desktop-quota-bar"]');
-  expect(bar?.textContent).toContain('未知');
+  // #3116 (#3164): a member that has not been measured yet reads 用过后显示, not 未知.
+  expect(bar?.textContent).toContain('用过后显示');
   expect(bar?.textContent).not.toMatch(/充足|OK/);
   expect(bar?.querySelector('[role="meter"]')).toBeNull();
 });

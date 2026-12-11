@@ -270,6 +270,8 @@ export class Bridge {
     this.prepStarted = 0;
     this.checkRun = 0;
     this.removed = new Set();
+    /** #2800: member id → the heartbeat switched on before its role runs. */
+    this.wantedHeartbeats = new Map();
     this.changed = false;
     this.first = true;
     this.timer = undefined;
@@ -299,6 +301,48 @@ export class Bridge {
   async accountHome(memberId, dir) {
     const r = await this.api('POST', `projects/${encodeURIComponent(memberId)}/account-home`, { home: dir });
     return r?.ok === true;
+  }
+
+  /**
+   * #2800: a member's heartbeat as the bridge has it (GET/PUT /api/v1/projects/<id>/heartbeat; change undefined = read).
+   * null = no such role (an external bot); a problem 'unreachable' = the bridge does not answer; 'starting' = switched
+   * on for a member whose role is not running yet (just added). Throws the bridge's reason when a change is refused.
+   */
+  async heartbeat(memberId, change, voter) {
+    if (change?.enabled === false) this.wantedHeartbeats.delete(memberId);
+    const wanted = this.wantedHeartbeats.get(memberId);
+    if (wanted !== undefined && change === undefined) return { ...wanted, problem: 'starting' };
+    const ask = id => this.api(change === undefined ? 'GET' : 'PUT', `projects/${encodeURIComponent(id)}/heartbeat`, change);
+    let r = await ask(memberId);
+    if (r?.status === 404 && voter && voter !== memberId) r = await ask(voter);
+    if (r?.ok) {
+      this.wantedHeartbeats.delete(memberId);
+      return { ...r.data, enabled: r.data.enabled === true && r.data.paused !== true };
+    }
+    const ours = this.members().some(m => m.id === memberId);
+    if (change?.enabled && ours && (r === undefined || r.status === 404)) {
+      this.wantedHeartbeats.set(memberId, { ...wanted, ...change });
+      this.startHeartbeats().catch(() => {});
+      return { ...wanted, ...change, problem: 'starting' };
+    }
+    if (r?.status === 404) return ours ? { enabled: false } : null;
+    if (r === undefined || change === undefined) return { enabled: false, problem: 'unreachable' };
+    throw new Error(r.error ?? `HTTP ${r.status}`);
+  }
+
+  /** #2800: switch on the heartbeats of members just added once their roles run (tried again after each apply). */
+  async startHeartbeats() {
+    const deadline = Date.now() + this.checkWait;
+    while (this.wantedHeartbeats.size > 0 && !this.closed) {
+      for (const [id, want] of this.wantedHeartbeats) {
+        if (!this.members().some(m => m.id === id)) { this.wantedHeartbeats.delete(id); continue; }
+        const r = await this.api('PUT', `projects/${encodeURIComponent(id)}/heartbeat`, want);
+        if (r?.ok && this.wantedHeartbeats.get(id) === want) this.wantedHeartbeats.delete(id);
+        else if (r?.ok !== true && Date.now() >= deadline) this.logger?.warn?.('conest-collab: heartbeat of %s not on yet: %s', id, r?.error ?? 'no answer');
+      }
+      if (Date.now() >= deadline) return;
+      if (this.wantedHeartbeats.size > 0) await new Promise(resolve => setTimeout(resolve, this.checkPoll).unref?.());
+    }
   }
 
   /** Subscription windows or the current API account balance; undefined when unavailable. */
@@ -550,6 +594,7 @@ export class Bridge {
       this.logger?.info?.('conest-collab: bothouse %s not taken (%s); starting it', restart ? 'restart' : 'reload', asked === undefined ? 'no management API' : `HTTP ${asked.status}`);
       this.start(bin);
     }
+    this.startHeartbeats().catch(error => this.logger?.warn?.('conest-collab: heartbeats failed: %s', error?.message ?? error));
     // In the background: the next apply must not wait for the bridge to come up.
     if (this.onCheck !== undefined) {
       const run = ++this.checkRun;

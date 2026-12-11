@@ -2,8 +2,11 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import ProjectList from './ProjectList';
+import RoleList from './RoleList';
 import type { ProjectSummary } from '@/api/projects';
+
+// #2739: /projects now redirects to /roles; what the old 项目 page could do (search, filter, bulk
+// delete, the preview drawer, the list view) is done on the role list, over the same projects.
 
 const state: { projects: ProjectSummary[]; deleted: string[] } = { projects: [], deleted: [] };
 
@@ -42,7 +45,17 @@ vi.mock('@/api/heartbeat', () => ({
   getHeartbeat: async () => null, pauseHeartbeat: vi.fn(), resumeHeartbeat: vi.fn(),
   triggerHeartbeat: vi.fn(), setHeartbeatInterval: vi.fn(),
 }));
-vi.mock('@/api/status', () => ({ restartSystem: vi.fn() }));
+vi.mock('@/api/status', () => ({ restartSystem: vi.fn(), getStatus: async () => { throw new Error('no status'); } }));
+vi.mock('@/api/roles', () => ({
+  listRoles: async () => ({
+    roles: state.projects.map((p) => ({
+      name: p.name, display_name: p.display_name, agent_type: p.agent_type, model: '', online: true, busy: false,
+      current_task: '', paused: false, platforms: p.platforms.map((n) => ({ name: n, ready: true })), sessions_count: p.sessions_count,
+    })),
+    dsh: { status: 'running' },
+  }),
+  restartRole: vi.fn(), setRolePaused: vi.fn(),
+}));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -60,10 +73,13 @@ const seed = () => {
 beforeEach(() => {
   seed();
   localStorage.clear();
+  // everything the tests do not mock (DSH, setup status, modules) is unreachable here
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
 });
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
+  vi.unstubAllGlobals();
 });
 
 const render = async () => {
@@ -72,9 +88,9 @@ const render = async () => {
   root = createRoot(container);
   await act(async () => {
     root!.render(
-      <MemoryRouter initialEntries={['/projects']}>
+      <MemoryRouter initialEntries={['/roles']}>
         <Routes>
-          <Route path="/projects" element={<ProjectList />} />
+          <Route path="/roles" element={<RoleList />} />
           <Route path="/projects/:name" element={<div>detail page</div>} />
           <Route path="/setup" element={<div>setup page</div>} />
         </Routes>
@@ -97,7 +113,7 @@ const search = async (value: string) => {
   });
 };
 
-describe('ProjectList', () => {
+describe('RoleList: the old project list features', () => {
   it('renders every project with its display name and agent type', async () => {
     await render();
     expect(cards()).toHaveLength(2);
@@ -110,8 +126,9 @@ describe('ProjectList', () => {
     await render();
     await search('鲸鱼');
     expect(cards()).toHaveLength(1);
-    expect(container.textContent).toContain('鲸鱼娘');
-    expect(container.textContent).not.toContain('写字机');
+    // the overview's sessions chart above still lists every project; the cards are what narrows
+    expect(cards()[0].textContent).toContain('鲸鱼娘');
+    expect(cards().some((c) => c.textContent?.includes('写字机'))).toBe(false);
   });
 
   it('shows a distinct empty state when filters match nothing', async () => {
@@ -119,7 +136,7 @@ describe('ProjectList', () => {
     await search('不存在的项目');
     expect(cards()).toHaveLength(0);
     expect(container.textContent).toContain('没有符合筛选的项目');
-    expect(container.textContent).not.toContain('尚未配置项目');
+    expect(container.textContent).not.toContain('暂无角色配置');
   });
 
   it('reveals the bulk bar only after a card is selected', async () => {

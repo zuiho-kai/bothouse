@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   RotateCw,
@@ -12,6 +12,13 @@ import {
   CheckCircle2,
   AlertCircle,
   ExternalLink,
+  FolderKanban,
+  HeartPulse,
+  MessageSquareText,
+  Trash2,
+  X,
+  ChevronDown,
+  UserPlus,
 } from 'lucide-react';
 import { Button, EmptyState, Modal, Badge, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL, type RoleState } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -19,14 +26,39 @@ import { listRoles, restartRole, setRolePaused, type RoleInfo } from '@/api/role
 import { DSHNotice } from '@/components/DSHNotice';
 import { backendLabel } from '@/lib/roleIdentity';
 import { dshMemberId, dshOnlyRows } from '@/lib/dshMerge';
-import { shownName } from '@/api/projects';
+import { deleteProject, listProjects, shownName, type ProjectSummary } from '@/api/projects';
+import { getStatus, type SystemStatus } from '@/api/status';
+import { getDSHSummary, dshStatus, type DSHSummary } from '@/api/dsh';
+import { getDSHStatus } from '@/api/wizard';
 import { withBase } from '@/lib/basePath';
 import { deleteDSHMember, listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { usePageRefresh } from '@/lib/usePageRefresh';
+import { useDismiss } from '@/lib/useDismiss';
 import { DSHMemberEditor } from '@/components/dsh/DSHMemberEditor';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
+import TaskTracker from '@/pages/TaskTracker/TaskTracker';
+import { ProjectDrawer } from '@/pages/Projects/ProjectDrawer';
+import { ProjectFilterBar } from '@/pages/Projects/ProjectFilterBar';
+import { ProjectRow, SelectBox } from '@/pages/Projects/ProjectRow';
+import { ProjectWizard } from '@/pages/Projects/ProjectWizard';
+import { agentFacets, emptyProjectFilters, filterProjects, type ProjectFilters, type ProjectView } from '@/pages/Projects/projectListModel';
+import { RolesOverview } from './RolesOverview';
+
+/** grid or list, kept on this machine; the key is the one the old 项目 page used, so the choice carries over */
+const VIEW_KEY = 'cc.projects.view';
+function initialListView(): ProjectView {
+  try { return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid'; } catch { return 'grid'; }
+}
+
+/** a role as the project filter sees it: its bridge project when there is one, else the role's own fields */
+function asProject(r: RoleInfo, projects: ProjectSummary[]): ProjectSummary {
+  return projects.find((p) => p.name === r.name) ?? {
+    name: r.name, display_name: r.display_name, agent_type: r.agent_type,
+    platforms: (r.platforms ?? []).map((p) => p.name), sessions_count: r.sessions_count ?? 0, heartbeat_enabled: false,
+  };
+}
 
 function isServerMembersIntentNotice(notice: string): boolean {
   return (
@@ -56,18 +88,56 @@ export default function RoleList() {
   // #579 v2: filter by state; 'all' keeps the old full grid
   const [filter, setFilter] = useState<RoleState | 'all'>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'desk'>('cards');
+  // #2739: 像素办公室 shows the office as pixels or as the activity map (moved here from 全局任务与定时)
+  const [officeView, setOfficeView] = useState<'pixel' | 'map'>('pixel');
+  const [addOpen, setAddOpen] = useState(false);
+  const addRef = useDismiss(addOpen, () => setAddOpen(false));
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const embedSuffix = searchParams.get('embed') === 'desktop' ? '?embed=desktop' : '';
   const requestId = useRef(0);
   const loaded = useRef(false);
+  // #2739: what the old 概览 (/) and 项目 (/projects) pages read, now read here
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectsKnown, setProjectsKnown] = useState(false);
+  const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [statusError, setStatusError] = useState('');
+  const [summary, setSummary] = useState<DSHSummary | null>(null);
+  const [summaryError, setSummaryError] = useState('');
+  const [pluginInstalled, setPluginInstalled] = useState<boolean | undefined>(undefined);
+  const [adminError, setAdminError] = useState('');
+  const [fresh, setFresh] = useState(false);
+  const [projectFilters, setProjectFilters] = useState<ProjectFilters>(emptyProjectFilters);
+  const [listView, setListView] = useState<ProjectView>(initialListView);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [preview, setPreview] = useState<ProjectSummary | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingProjects, setDeletingProjects] = useState(false);
+  const [deleteNote, setDeleteNote] = useState('');
 
   const fetchRoles = useCallback(async () => {
     const request = ++requestId.current;
     try {
       if (!loaded.current) setLoading(true);
       setError('');
-      const [res, roster] = await Promise.all([listRoles(), listDSHMembers().then(value => ({ value })).catch(error => ({ error }))]);
+      const [res, roster, [p, st, sum, install]] = await Promise.all([
+        listRoles(),
+        listDSHMembers().then(value => ({ value })).catch(error => ({ error })),
+        Promise.allSettled([listProjects(), getStatus(), getDSHSummary(), getDSHStatus()]),
+      ]);
       if (request !== requestId.current) return;
+      const projs = p.status === 'fulfilled' ? p.value.projects || [] : [];
+      if (p.status === 'fulfilled') { setProjects(projs); setProjectsKnown(true); }
+      if (st.status === 'fulfilled') { setStatus(st.value); setStatusError(''); } else setStatusError(errorMessage(st.reason));
+      setSummary(sum.status === 'fulfilled' ? sum.value : null);
+      setSummaryError(sum.status === 'rejected' ? errorMessage(sum.reason) : '');
+      setPluginInstalled(install.status === 'fulfilled' ? install.value.plugin_installed : undefined);
+      // the old 项目 page: a failed project list, or (with no project) a failed install check, is an error
+      setAdminError(p.status === 'rejected' ? errorMessage(p.reason) : projs.length === 0 && install.status === 'rejected' ? errorMessage(install.reason) : '');
+      // first run: no bridge project, DSH neither running nor installed → the setup wizard
+      setFresh(p.status === 'fulfilled' && projs.length === 0 && sum.status === 'fulfilled' && dshStatus(sum.value) === 'stopped'
+        && install.status === 'fulfilled' && !install.value.plugin_installed);
       if ('error' in roster) { setMembers([]); setMemberError(errorMessage(roster.error)); }
       else { setMembers(roster.value.members); setMemberError(''); }
       const all = res.roles || [];
@@ -83,6 +153,11 @@ export default function RoleList() {
 
   usePageRefresh(fetchRoles);
   useEffect(() => () => { requestId.current++; }, []);
+  // old links: ?manual=1 opens the manual project wizard
+  useEffect(() => { if (searchParams.get('manual') === '1') setWizardOpen(true); }, [searchParams]);
+  useEffect(() => {
+    if (fresh && searchParams.get('manual') !== '1') navigate('/setup', { replace: true });
+  }, [fresh, searchParams, navigate]);
   const changed = () => { setEditor(null); setDeleteMember(null); window.dispatchEvent(new CustomEvent('cc:refresh')); };
   const removeMember = async () => {
     if (!deleteMember) return;
@@ -151,7 +226,43 @@ export default function RoleList() {
   );
 
   const extraMembers = members.filter(m => !roles.some(r => r.source === 'dsh' ? dshMemberId(r.name) === m.id : r.name === m.id));
-  const shownRoles = filter === 'all' ? roles : roles.filter((r) => roleState(r) === filter);
+  const roleProjects = useMemo(() => roles.map((r) => asProject(r, projects)), [roles, projects]);
+  const facets = useMemo(() => agentFacets(roleProjects), [roleProjects]);
+  const matched = useMemo(() => new Set(filterProjects(roleProjects, projectFilters).map((p) => p.name)), [roleProjects, projectFilters]);
+  const shownRoles = roles.filter((r) => (filter === 'all' || roleState(r) === filter) && matched.has(r.name));
+  const projectOf = (r: RoleInfo) => (r.source !== 'dsh' ? projects.find((p) => p.name === r.name) : undefined);
+  // only bridge projects can be selected: deleting removes the project from the bridge config
+  const selectable = shownRoles.filter((r) => projectOf(r));
+  const selectedNames = [...selected];
+  const allShownSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.name));
+  const toggleSelect = (name: string) => setSelected((prev) => {
+    const next = new Set(prev);
+    if (next.has(name)) next.delete(name); else next.add(name);
+    return next;
+  });
+  const toggleSelectAll = () => setSelected((prev) => {
+    const next = new Set(prev);
+    if (allShownSelected) selectable.forEach((r) => next.delete(r.name)); else selectable.forEach((r) => next.add(r.name));
+    return next;
+  });
+  const changeListView = (next: ProjectView) => {
+    setListView(next);
+    try { localStorage.setItem(VIEW_KEY, next); } catch { /* private mode: the view still holds for this visit */ }
+  };
+  const runDelete = async () => {
+    setDeletingProjects(true); setDeleteNote('');
+    const failed: string[] = [];
+    let restart = false;
+    for (const name of selectedNames) {
+      try { const res = await deleteProject(name); if (res?.restart_required) restart = true; }
+      catch { failed.push(name); }
+    }
+    setDeletingProjects(false); setConfirmDelete(false); setSelected(new Set());
+    await fetchRoles();
+    setDeleteNote(failed.length
+      ? t('projects.deleteFailed', '{{count}} 个没删掉：{{names}}', { count: failed.length, names: failed.join(', ') })
+      : restart ? t('projects.deleteNeedsRestart', '已删除，重启服务后生效。') : '');
+  };
   const filters: { key: RoleState | 'all'; n: number }[] = [
     { key: 'all', n: roles.length },
     { key: 'busy', n: counts.busy },
@@ -179,7 +290,7 @@ export default function RoleList() {
               onClick={() => setViewMode('cards')}
               aria-pressed={viewMode === 'cards'}
               className={cn(
-                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-colors',
+                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-[background-color,color,transform] duration-base active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:active:scale-100',
                 viewMode === 'cards'
                   ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
                   : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
@@ -192,7 +303,7 @@ export default function RoleList() {
               onClick={() => setViewMode('desk')}
               aria-pressed={viewMode === 'desk'}
               className={cn(
-                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-colors',
+                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-[background-color,color,transform] duration-base active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:active:scale-100',
                 viewMode === 'desk'
                   ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
                   : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
@@ -201,7 +312,55 @@ export default function RoleList() {
               像素办公室
             </button>
           </div>
-          <Button size="sm" onClick={() => setEditor('new')} className="gap-1.5"><Plus size={14} />{t('dshManage.add')}</Button>
+          {/* One add entry, two paths: a new member inside DSH, or a new role from a platform.
+              They used to be a "add DSH member" button plus the top bar's separate wizard shortcut. */}
+          <div className="relative" ref={addRef}>
+            <Button
+              size="sm"
+              onClick={() => setAddOpen((v) => !v)}
+              aria-expanded={addOpen}
+              aria-haspopup="menu"
+              data-testid="roles-add"
+              className="gap-1.5"
+            >
+              <Plus size={14} />{t('roles.addMember')}
+              <ChevronDown size={13} className={cn('transition-transform duration-base', addOpen && 'rotate-180')} />
+            </Button>
+            {addOpen && (
+              <div
+                role="menu"
+                aria-label={t('roles.addMember')}
+                className="absolute right-0 top-full z-40 mt-1.5 w-60 overflow-hidden rounded-card border border-hairline bg-surface p-1 shadow-ui-2 animate-[ui-rise_240ms_var(--ui-ease-out)]"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="roles-add-dsh"
+                  onClick={() => { setAddOpen(false); setEditor('new'); }}
+                  className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
+                >
+                  <UserPlus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-ink">{t('dshManage.add')}</span>
+                    <span className="block text-xs text-ink-soft">{t('roles.addDSHHint')}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="roles-add-new"
+                  onClick={() => { setAddOpen(false); navigate('/setup?add=1'); }}
+                  className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
+                >
+                  <Plus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-ink">{t('nav.addRole')}</span>
+                    <span className="block text-xs text-ink-soft">{t('roles.addNewRoleHint')}</span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
           <Button variant="secondary" size="sm" onClick={fetchRoles} disabled={loading} className="gap-2 self-start">
             <RotateCw size={14} className={cn(loading && 'animate-spin motion-reduce:animate-none')} />
             {t('common.refresh', '刷新')}
@@ -209,9 +368,23 @@ export default function RoleList() {
         </div>
       </header>
 
-      {roles.length > 0 && (
+      {viewMode === 'cards' && (
+        <RolesOverview
+          roles={roles}
+          projects={projects}
+          projectsKnown={projectsKnown}
+          status={status}
+          statusError={statusError}
+          summary={summary}
+          summaryError={summaryError}
+          pluginInstalled={pluginInstalled}
+          adminError={adminError}
+        />
+      )}
+
+      {roles.length > 0 && viewMode === 'cards' && (
         // 这一屏的「一个发现」：谁在忙、谁掉线，做成可点的筛选，而不是埋在标题下的一行小字。
-        <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1" role="tablist" aria-label={t('roles.title', '角色管理')}>
+        <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1" role="tablist" aria-label={t('roles.title', '团队与角色')}>
           {filters.map(({ key, n }) => (
             <button
               key={key}
@@ -231,6 +404,46 @@ export default function RoleList() {
         </div>
       )}
 
+      {roles.length > 0 && viewMode === 'cards' && (
+        <ProjectFilterBar
+          filters={projectFilters}
+          facets={facets}
+          view={listView}
+          onChange={setProjectFilters}
+          onViewChange={changeListView}
+          shown={shownRoles.length}
+          total={roles.length}
+        />
+      )}
+
+      {/* 批量条：只在选中时出现（从原 /projects 搬来）；高度固定，不跳版。 */}
+      {viewMode === 'cards' && (
+        <div
+          data-testid="project-bulk-bar"
+          data-ui="bulk-bar"
+          className={cn(
+            'sticky top-0 z-20 flex min-h-11 flex-wrap items-center gap-2 overflow-hidden rounded-card px-3 py-1',
+            'border border-hairline bg-surface transition-[border-color] duration-state ease-ui-standard',
+            selectedNames.length > 0 ? 'pointer-events-auto translate-y-0 opacity-100' : 'pointer-events-none -translate-y-1 opacity-0 h-0 min-h-0 py-0 border-0',
+          )}
+          aria-hidden={selectedNames.length === 0}
+        >
+          <button type="button" onClick={toggleSelectAll} className="min-h-11 px-1 text-[13px] font-medium text-accent-text hover:underline active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 sm:min-h-0">
+            {allShownSelected ? t('projects.unselectAll', '取消全选') : t('projects.selectAll', '全选当前')}
+          </button>
+          <Badge variant="info" className="tabular-nums">{selectedNames.length}</Badge>
+          <span className="hidden min-w-0 flex-1 truncate text-[13px] text-ink-mute sm:block">{t('projects.selectedHint', '已选中的项目可批量删除')}</span>
+          <Button size="sm" variant="danger" className="ml-auto h-11 active:scale-[0.97] sm:ml-0 sm:h-7" onClick={() => setConfirmDelete(true)}>
+            <Trash2 size={13} /> {t('common.delete')}
+          </Button>
+          <button type="button" onClick={() => setSelected(new Set())} aria-label={t('projects.clearSelection', '清空选择')}
+            className="grid h-11 w-11 place-items-center rounded-control text-ink-mute hover:bg-surface-sunken hover:text-ink active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 sm:h-8 sm:w-8">
+            <X size={15} />
+          </button>
+        </div>
+      )}
+      {deleteNote && <p className="rounded-control bg-surface-sunken px-3 py-2 text-[13px] text-ink-soft" role="status">{deleteNote}</p>}
+
       <DSHNotice status={dsh?.status} error={dsh?.error} />
       {/* DSH 没在跑或读不到时，上面那条已经把原因说清了，成员管理这里不再重复同一句话（#226）。 */}
       {memberError && dsh?.status === 'running' && <p role="alert" className="text-sm text-red-600">{t('dshManage.rosterError')}: {memberError}</p>}
@@ -249,12 +462,37 @@ export default function RoleList() {
       )}
 
       {viewMode === 'desk' ? (
-        <div className="overflow-hidden rounded-card border border-hairline bg-surface shadow-ui-1">
-          <iframe
-            src={withBase('/dsh/collab/desk')}
-            title="像素办公室"
-            className="h-[560px] w-full border-0"
-          />
+        <div className="space-y-3">
+          <div className="inline-flex rounded-[9px] bg-[#EFECE6] p-0.5 dark:bg-[#222530]" role="group" aria-label="像素办公室显示方式">
+            {([['pixel', '像素'], ['map', '地图']] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setOfficeView(key)}
+                aria-pressed={officeView === key}
+                data-testid={`office-view-${key}`}
+                className={cn(
+                  'rounded-[7px] px-3 py-1 text-xs font-semibold transition-[background-color,color,transform] duration-base active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:active:scale-100',
+                  officeView === key
+                    ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
+                    : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {officeView === 'map' ? (
+            <div className="animate-fade-in"><TaskTracker embedded /></div>
+          ) : (
+            <div className="animate-fade-in overflow-hidden rounded-card border border-hairline bg-surface shadow-ui-1">
+              <iframe
+                src={withBase('/dsh/collab/desk')}
+                title="像素办公室"
+                className="h-[560px] w-full border-0"
+              />
+            </div>
+          )}
         </div>
       ) : loading && roles.length === 0 ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-hidden>
@@ -266,6 +504,26 @@ export default function RoleList() {
         <div className="rounded-card bg-surface p-8 shadow-ui-1">
           <EmptyState icon={Bot} message={t('roles.noRoles', '暂无角色配置')} />
         </div>
+      ) : shownRoles.length === 0 ? (
+        <div className="rounded-card bg-surface p-8 shadow-ui-1">
+          <EmptyState icon={FolderKanban} message={t('projects.noMatch', '没有符合筛选的项目')} hint={t('projects.noMatchHint', '换个关键词，或清掉筛选条件。')} />
+        </div>
+      ) : listView === 'list' ? (
+        <div className="flex flex-col gap-1.5">
+          {shownRoles.map((role) => {
+            const proj = projectOf(role);
+            return (
+              <ProjectRow
+                key={role.name}
+                project={asProject(role, projects)}
+                selected={selected.has(role.name)}
+                onToggleSelect={proj ? toggleSelect : undefined}
+                onPreview={setPreview}
+                detailHref={role.source !== 'dsh' ? `/projects/${encodeURIComponent(role.name)}${embedSuffix}` : undefined}
+              />
+            );
+          })}
+        </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {shownRoles.map((role) => {
@@ -275,13 +533,16 @@ export default function RoleList() {
             const state = roleState(role);
             const busy = state === 'busy';
             const model = role.conversation_model || role.model;
+            const proj = projectOf(role);
 
             return (
               <article
                 key={role.name}
+                data-selected={selected.has(role.name) || undefined}
                 className={cn(
                   'group/card relative flex flex-col overflow-hidden rounded-card bg-surface shadow-ui-1',
                   'transition-[box-shadow,transform] duration-state ease-ui-standard hover:-translate-y-px hover:shadow-ui-2 motion-reduce:hover:translate-y-0',
+                  selected.has(role.name) && 'ring-2 ring-accent-text',
                 )}
               >
                 {/* 在忙的卡片顶上一道强调色细条：扫一眼就分得出谁在干活 */}
@@ -292,7 +553,15 @@ export default function RoleList() {
                     <RoleAvatar name={shown} state={state} size={48} model={role.model} agentType={role.agent_type} />
                     <div className="min-w-0 flex-1 pt-0.5">
                       <div className="flex items-center gap-2">
-                        <p className="truncate text-[17px] font-semibold leading-6 tracking-tight text-ink">{shown}</p>
+                        {/* the name opens the quick preview (the old 项目 page's drawer) */}
+                        <button
+                          type="button"
+                          onClick={() => setPreview(asProject(role, projects))}
+                          aria-label={`${t('projects.preview', '预览')} ${shown}`}
+                          className="min-w-0 truncate rounded-control text-left text-[17px] font-semibold leading-6 tracking-tight text-ink transition-[color,transform] duration-base hover:text-accent-text active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                        >
+                          {shown}
+                        </button>
                         <StatePill state={state} />
                       </div>
                       {/* 型号和平台降级：后端 · 型号，一行小字 */}
@@ -303,6 +572,14 @@ export default function RoleList() {
                     </div>
                     {role.source !== 'dsh' && (
                       <div className="-mr-1.5 -mt-1 flex shrink-0 items-center">
+                        {proj && (
+                          <SelectBox
+                            selected={selected.has(role.name)}
+                            label={`${t('projects.select', '选择')} ${shown}`}
+                            onToggle={() => toggleSelect(role.name)}
+                            className="h-9 w-9"
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() => handleTogglePause(role)}
@@ -431,6 +708,12 @@ export default function RoleList() {
                   {shown !== role.name && role.source !== 'dsh' && (
                     <span className="hidden truncate font-mono text-[10px] text-ink-mute sm:inline">{role.name}</span>
                   )}
+                  {proj && (
+                    <span className="inline-flex items-center gap-2 tabular-nums text-ink-mute">
+                      <span className="inline-flex items-center gap-1" title={t('nav.sessions')}><MessageSquareText size={12} />{proj.sessions_count ?? 0}</span>
+                      {proj.heartbeat_enabled && <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400"><HeartPulse size={12} />{t('projects.heartbeat', '心跳')}</span>}
+                    </span>
+                  )}
                   {role.source !== 'dsh' && (
                     <Link
                       to={`/projects/${encodeURIComponent(role.name)}${embedSuffix}`}
@@ -458,6 +741,18 @@ export default function RoleList() {
           用量明细表 →
         </Link>
       </div>
+      <ProjectDrawer project={preview} onClose={() => setPreview(null)} />
+      <ProjectWizard open={wizardOpen} onClose={() => setWizardOpen(false)} onCreated={() => { setWizardOpen(false); void fetchRoles(); }} />
+      <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title={t('projects.deleteTitle', '删除项目')}>
+        <p className="text-sm text-ink-soft">{t('projects.deleteBody', '将删除选中的 {{count}} 个项目及其配置，此操作不可撤销。', { count: selectedNames.length })}</p>
+        <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto text-[13px] text-ink-mute">
+          {selectedNames.map((n) => <li key={n} className="truncate">{n}</li>)}
+        </ul>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={deletingProjects}>{t('common.cancel')}</Button>
+          <Button variant="danger" onClick={runDelete} loading={deletingProjects}>{t('common.delete')}</Button>
+        </div>
+      </Modal>
       {editor && <DSHMemberEditor member={editor === 'new' ? null : editor} onClose={() => setEditor(null)} onSaved={changed} />}
       <Modal open={!!deleteMember} onClose={() => setDeleteMember(null)} title={t('dshManage.delete')}>
         <p className="text-sm text-ink-soft">{t('dshManage.deleteConfirm', { name: deleteMember?.name })}</p>

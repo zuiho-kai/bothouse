@@ -1212,6 +1212,10 @@ Returns heartbeat status.
 
 ---
 
+#### PUT /api/v1/projects/{name}/heartbeat
+
+Switches the heartbeat on or off without editing `config.toml`; takes effect at once and survives a restart. Answers the status (as GET). Body: `{"enabled": true, "interval_mins": 60, "session_key": "cloud_web:room-1"}`. Without `session_key` it keeps its channel, or uses the chat a person last spoke in. `409` = it could not be switched on (the reason is in `error`).
+
 #### POST /api/v1/projects/{name}/heartbeat/pause
 
 Pauses heartbeat.

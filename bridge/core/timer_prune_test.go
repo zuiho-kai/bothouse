@@ -431,7 +431,7 @@ func TestTimerScheduler_PeriodicPruneAndConcurrentRace(t *testing.T) {
 }
 
 func TestTurnSpendWatch_FiredQueuedTimerWithoutDescription(t *testing.T) {
-	SetTurnSpendCap(nil, UsagePricesWithDefaults(nil), TurnSpendCaps{})
+	SetTurnSpendCap(nil, UsagePricesWithDefaults(nil), TurnSpendCaps{Cron: 1, Timer: 5, Workspace: 20})
 	t.Cleanup(func() { turnSpendCfg.Store(nil) })
 
 	store, err := NewTimerStore(t.TempDir())

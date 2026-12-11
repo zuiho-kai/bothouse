@@ -4,15 +4,13 @@ import { readFileSync } from 'node:fs';
 declare const process: { env: Record<string, string | undefined> };
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dshChannelsUrl } from '@/lib/collabPages';
 import api from '@/api/client';
-import Dashboard from './Dashboard';
 import RoleList from './Roles/RoleList';
 import SessionList from './Sessions/SessionList';
-import BridgeAdapters from './Bridge/BridgeAdapters';
-import ProjectList from './Projects/ProjectList';
+import ConnectedPlatforms from './Apps/ConnectedPlatforms';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : k, i18n: { language: 'zh' } }) }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,7 +30,7 @@ async function render(path: string) {
   }));
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   await act(async () => { root.render(<MemoryRouter initialEntries={[path]}><Routes>
-    <Route path="/" element={<Dashboard />} /><Route path="/roles" element={<RoleList />} /><Route path="/sessions" element={<SessionList />} /><Route path="/bridge" element={<BridgeAdapters />} /><Route path="/projects" element={<ProjectList />} /><Route path="/setup" element={<div>SETUP PAGE</div>} />
+    <Route path="/" element={<Navigate to="/roles" replace />} /><Route path="/roles" element={<RoleList />} /><Route path="/sessions" element={<SessionList />} /><Route path="/apps" element={<ConnectedPlatforms />} /><Route path="/projects" element={<Navigate to="/roles" replace />} /><Route path="/setup" element={<div>SETUP PAGE</div>} />
   </Routes></MemoryRouter>); });
   await act(async () => {});
   return container;
@@ -49,9 +47,9 @@ describe('DSH API to pages', () => {
   });
   it('counts running DSH once even when empty and already listed', async () => {
     setup({ running: true, status: 'running', members: [], channels: [] });
-    let el = await render('/bridge'); expect(el.textContent).toContain('1 bridge.platform'); expect(el.textContent?.toLowerCase()).toContain('dsh');
+    let el = await render('/apps'); expect(el.textContent).toContain('1 bridge.platform'); expect(el.textContent?.toLowerCase()).toContain('dsh');
     act(() => root.unmount()); el.remove(); (responses['/status'] as { connected_platforms: string[] }).connected_platforms = ['DSH'];
-    el = await render('/bridge'); expect(el.textContent).toContain('1 bridge.platform');
+    el = await render('/apps'); expect(el.textContent).toContain('1 bridge.platform');
   });
   it('shows DSH errors alongside bridge data and channel read errors', async () => {
     setup({ running: false, status: 'error', error: 'source failed', members: [], channels: [] }); responses['/roles'] = { roles: [role], dsh: { status: 'error', error: 'source failed' } };
@@ -108,19 +106,20 @@ describe('DSH API to pages', () => {
   });
   it('shows request rejection and preserves bridge source', async () => {
     setup(new Error('network failed')); (responses['/status'] as { connected_platforms: string[] }).connected_platforms = ['discord'];
-    const el = await render('/bridge'); expect(el.textContent).toContain('network failed'); expect(el.textContent).toContain('discord');
+    const el = await render('/apps'); expect(el.textContent).toContain('network failed'); expect(el.textContent).toContain('discord');
   });
   it('keeps configured or unreadable DSH on projects, but routes a confirmed fresh install', async () => {
-    setup(); let el = await render('/projects'); expect(el.textContent).not.toContain('SETUP PAGE'); expect(el.querySelector('[data-testid="open-setup-wizard"]')).toBeTruthy(); expect(el.textContent).toContain('暂无桥接项目'); expect(el.textContent).toContain('DSH 已接入'); expect(el.querySelector('a[href]')?.getAttribute('href')).toBe(dshChannelsUrl(undefined, api.getToken()));
+    setup(); let el = await render('/projects'); expect(el.textContent).not.toContain('SETUP PAGE'); expect(el.querySelector('[data-testid="roles-add"]')).toBeTruthy(); expect(el.textContent).toContain('暂无桥接项目'); expect(el.textContent).toContain('DSH 已接入'); expect(el.querySelector('[data-testid="roles-manage-dsh"]')?.getAttribute('href')).toBe(dshChannelsUrl(undefined, api.getToken()));
     await act(async () => window.dispatchEvent(new Event('cc:refresh'))); expect(el.textContent).toContain('暂无桥接项目');
     responses['/setup/dsh/status'] = new Error('refresh failed'); await act(async () => window.dispatchEvent(new Event('cc:refresh'))); expect(el.textContent).toContain('refresh failed'); expect(el.textContent).not.toContain('DSH 已接入');
-    act(() => root.unmount()); el.remove(); setup({ running: false, status: 'stopped', members: [], channels: [] }); el = await render('/projects'); expect(el.textContent).not.toContain('SETUP PAGE'); expect(el.textContent).toContain('DSH 未运行'); expect(el.textContent).toContain('DSH 已安装'); expect(el.textContent).toContain('暂无桥接项目'); expect(el.querySelector('a[href]')?.getAttribute('href')).toBe(dshChannelsUrl(undefined, api.getToken()));
+    act(() => root.unmount()); el.remove(); setup({ running: false, status: 'stopped', members: [], channels: [] }); el = await render('/projects'); expect(el.textContent).not.toContain('SETUP PAGE'); expect(el.textContent).toContain('DSH 未运行'); expect(el.textContent).toContain('DSH 已安装'); expect(el.textContent).toContain('暂无桥接项目'); expect(el.querySelector('[data-testid="roles-manage-dsh"]')?.getAttribute('href')).toBe(dshChannelsUrl(undefined, api.getToken()));
     act(() => root.unmount()); el.remove(); setup(new Error('network failed')); el = await render('/projects'); expect(el.textContent).toContain('network failed'); expect(el.textContent).not.toContain('SETUP PAGE');
     act(() => root.unmount()); el.remove(); setup(); responses['/setup/dsh/status'] = new Error('install detection failed'); el = await render('/projects'); expect(el.textContent).toContain('install detection failed'); expect(el.textContent).not.toContain('SETUP PAGE'); expect(el.textContent).not.toContain('接入第一个');
     act(() => root.unmount()); el.remove(); setup({ running: false, status: 'stopped', members: [], channels: [] }); responses['/setup/dsh/status'] = { found: true, plugin_installed: false }; el = await render('/projects'); expect(el.textContent).toContain('SETUP PAGE');
   });
 });
 
+// #2739: / (概览) and /projects (项目) now land on /roles, which carries what both pages showed.
 // Optional cross-stack contract: data payloads exported by the Go management-route test.
 // Run: BOTHOUSE_PANEL_CONTRACT_IN=<path> npm test -- src/pages/dshIntegration.test.tsx
 const contractPath = process.env.BOTHOUSE_PANEL_CONTRACT_IN;

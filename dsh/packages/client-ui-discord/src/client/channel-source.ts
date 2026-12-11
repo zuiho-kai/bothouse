@@ -168,7 +168,10 @@ export interface CliMemberInput {
 export type PermissionPreset = 'read-only' | 'workspace-write' | 'danger-full-access'
 
 /** Body of `POST /collab/api/members` / `PATCH /collab/api/members/:id`. */
-export type MemberInput = DshMemberInput | CliMemberInput
+export type MemberInput = (DshMemberInput | CliMemberInput) & MemberHeartbeatInput
+
+/** #2800: asked for while adding a member: wake by itself every so many minutes; absent = off. */
+export interface MemberHeartbeatInput { readonly heartbeat?: { readonly interval_mins: number } }
 
 /** A partial edit from the member panel (12-11): the host keeps every field left out (collab/roster.mjs update). */
 export interface MemberPatch {
@@ -178,8 +181,9 @@ export interface MemberPatch {
   /** A rename from the member card; `nameCustomized` keeps a CLI's detected name from replacing it. */
   readonly name?: string
   readonly nameCustomized?: boolean
-  /** A DSH member's model route; null follows the DSH default. */
-  readonly model?: MemberModel | null
+  /** A DSH member's model route or a Claude CLI model ID; null follows the default. */
+  readonly model?: MemberModel | string | null
+  readonly permissionPreset?: PermissionPreset
 }
 
 /** One CLI agent found on this machine, from `GET /collab/api/clis`. */
@@ -345,6 +349,8 @@ export interface ChannelTask {
   /** Delivery message bound at hand-back. */
   readonly result_msg_id: number | null
   readonly note: string | null
+  /** The last step a person or the lead reported (the board's 进度 column); null when there is none. */
+  readonly progress?: string | null
   readonly created_at: number
   readonly updated_at: number
   readonly returned_at: number | null
@@ -490,7 +496,6 @@ export interface ChannelActions {
   readonly guide: GuideActions
   /** Optional task actions supplied by the host. The bridge-backed channel board reads task state. */
   reviewTask?(id: number, verdict: 'done' | 'rework', note?: string): Promise<void>
-  terminateTask?(id: number, action: 'cancel' | 'supersede', reason: string, supersededBy?: number): Promise<void>
   /** #1016 转任务: put a message on the task board for `owner`. The DSH channel host has none since #1662 (the board is the bridge's). */
   dispatchTask?(roomId: number, task: { readonly title: string; readonly owner: string; readonly messageId: number }): Promise<void>
   /** Show another room and load its recent messages. */
@@ -568,6 +573,10 @@ export interface ChannelActions {
   addAccount?(cli: string, roomId: number | undefined): Promise<void>
   /** #2404 (#2279): a member's quota windows; null when the bridge has none yet. */
   memberQuota?(id: string): Promise<import('../shared/quota.ts').Quota | null>
+  /** #2800: a member's heartbeat; null when it cannot have one. */
+  memberHeartbeat?(id: string): Promise<import('../shared/HeartbeatControl.tsx').Heartbeat | null>
+  /** #2800: wake every mins minutes in the open channel; 0 = off. */
+  setMemberHeartbeat?(id: string, mins: number): Promise<import('../shared/HeartbeatControl.tsx').Heartbeat | null>
   /** #2404 (#2186 审稿 7): let a friend in, or not. */
   decideJoin?(id: string, approve: boolean): Promise<void>
   /** #2404: how many items wait for the owner in the management page's inbox; 0 when it does not answer. */
@@ -1427,7 +1436,7 @@ export function createChannelSource(transport: ChannelTransport): {
       if (roomId === undefined) throw new Error('No channel is open')
       const selected = snapshot.rooms.find(r => r.id === roomId)
       const chatId = selected?.parent_id ?? roomId
-      const { avatarPng, ...fields } = input
+      const { avatarPng, heartbeat, ...fields } = input
       const { member } = await request<{ member: ChannelMember }>('collab/api/members', json('POST', { ...fields, rooms: [chatId] }))
       if (avatarPng) {
         try { await request(`collab/api/members/${encodeURIComponent(member.id)}/avatar`, json('POST', { png: avatarPng })) }
@@ -1436,6 +1445,7 @@ export function createChannelSource(transport: ChannelTransport): {
           throw error
         }
       }
+      if (heartbeat !== undefined) await request(`collab/api/members/${encodeURIComponent(member.id)}/heartbeat`, json('PATCH', { interval_mins: heartbeat.interval_mins, room: chatId }))
     },
     async updateMember(id, input) {
       await request(`collab/api/members/${encodeURIComponent(id)}`, json('PATCH', input))
@@ -1497,6 +1507,12 @@ export function createChannelSource(transport: ChannelTransport): {
     },
     async memberQuota(id) {
       return (await request<{ quota?: import('../shared/quota.ts').Quota | null }>(`collab/api/members/${encodeURIComponent(id)}/quota`)).quota ?? null
+    },
+    async memberHeartbeat(id) {
+      return (await request<{ heartbeat: import('../shared/HeartbeatControl.tsx').Heartbeat | null }>(`collab/api/members/${encodeURIComponent(id)}/heartbeat`)).heartbeat
+    },
+    async setMemberHeartbeat(id, mins) {
+      return (await request<{ heartbeat: import('../shared/HeartbeatControl.tsx').Heartbeat | null }>(`collab/api/members/${encodeURIComponent(id)}/heartbeat`, json('PATCH', { interval_mins: mins, room: snapshot.roomId }))).heartbeat
     },
     async decideJoin(id, approve) {
       await request(`collab/api/pair/joins/${encodeURIComponent(id)}`, json('POST', { approve }))

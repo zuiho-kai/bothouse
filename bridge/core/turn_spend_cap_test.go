@@ -22,7 +22,7 @@ func TestTurnSpendCapStopsTurnOverCapAndNotifies(t *testing.T) {
 	// claude-fable-5 output is 50 USD per million tokens: 10M tokens of history = 500 USD.
 	writeLines(t, log, line("old", time.Now().Add(-time.Hour), 10_000_000))
 
-	SetTurnSpendCap([]UsageLogSource{ClaudeCodeUsageSource{Dir: logs}}, UsagePricesWithDefaults(nil), TurnSpendCaps{})
+	SetTurnSpendCap([]UsageLogSource{ClaudeCodeUsageSource{Dir: logs}}, UsagePricesWithDefaults(nil), TurnSpendCaps{Cron: 1, Timer: 5, Workspace: 20})
 	t.Cleanup(func() { turnSpendCfg.Store(nil) })
 
 	store, err := NewCronStore(t.TempDir())
@@ -110,7 +110,7 @@ func newSpendWarnFixtureFor(t *testing.T, model string, prices map[string]TokenP
 	logs := t.TempDir()
 	log := filepath.Join(logs, "proj", "abort-1.jsonl") // abortTurnSession's agent session id
 	writeLines(t, log, fmt.Sprintf(`{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"old","model":%q,"usage":{"output_tokens":1}}}`, model))
-	SetTurnSpendCap([]UsageLogSource{ClaudeCodeUsageSource{Dir: logs}}, prices, TurnSpendCaps{})
+	SetTurnSpendCap([]UsageLogSource{ClaudeCodeUsageSource{Dir: logs}}, prices, TurnSpendCaps{Cron: 1, Timer: 5, Workspace: 20})
 	t.Cleanup(func() { turnSpendCfg.Store(nil) })
 
 	p := &stubPlatformEngine{n: "discord"}

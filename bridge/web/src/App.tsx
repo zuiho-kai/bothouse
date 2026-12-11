@@ -3,26 +3,20 @@ import { sameSitePath } from '@/lib/nextPath';
 import { useAuthStore } from '@/store/auth';
 import Layout from '@/components/Layout/Layout';
 import Login from '@/pages/Login';
-import Dashboard from '@/pages/Dashboard';
 import Usage from '@/pages/Usage';
-import ProjectList from '@/pages/Projects/ProjectList';
 import ProjectDetail from '@/pages/Projects/ProjectDetail';
 import SessionList from '@/pages/Sessions/SessionList';
 import SessionChat from '@/pages/Sessions/SessionChat';
-import ChatList from '@/pages/Chat/ChatList';
-import ChatView from '@/pages/Chat/ChatView';
-import CronList from '@/pages/Cron/CronList';
+import { ChatListRedirect, ChatRoleRedirect } from '@/pages/Sessions/chatRedirects';
 import SystemConfig from '@/pages/System/Config';
 import LibraryPage from './pages/Library/LibraryPage';
 import ProviderList from '@/pages/Providers/ProviderList';
 import SkillList from '@/pages/Skills/SkillList';
 import SetupWizard from '@/pages/Setup/SetupWizard';
 import RoleList from '@/pages/Roles/RoleList';
-import DeviceList from '@/pages/Devices/DeviceList';
+import DevicesRedirect from '@/pages/Devices/DevicesRedirect';
 import AppList from '@/pages/Apps/AppList';
-import BridgeAdapters from '@/pages/Bridge/BridgeAdapters';
 import WikiGalaxyPage from '@/pages/Wiki/WikiGalaxyPage';
-import PluginList from '@/pages/Plugins/PluginList';
 import PluginHubPage from '@/pages/Plugins/PluginHubPage';
 import NotFound from '@/pages/NotFound';
 import ImageGenPage from '@/pages/ImageGen/ImageGenPage';
@@ -30,10 +24,16 @@ import GateSettingsPage from '@/pages/Gate/GateSettings';
 import FeaturesPage from '@/pages/Features/FeaturesPage';
 import IsolationPage from '@/pages/Isolation/IsolationPage';
 import ForumPage from '@/pages/Forum/ForumPage';
-import TaskTracker from '@/pages/TaskTracker/TaskTracker';
+import GlobalTasks from '@/pages/Tasks/GlobalTasks';
 import InboxPage from '@/pages/Inbox/InboxPage';
 import DesktopShell from '@/pages/Desktop/DesktopShell';
 import KeyRequestPage from '@/pages/KeyRequest/KeyRequestPage';
+
+/** An old page path now shown on another page: go there and keep ?embed=desktop and the rest. */
+function KeepQueryRedirect({ to }: { to: string }) {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: to, search }} replace />;
+}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -77,12 +77,14 @@ export default function App() {
       {/* "bothouse provider ask-key": the small key page the desktop window pops up */}
       <Route path="/key-request" element={<ProtectedRoute><KeyRequestPage /></ProtectedRoute>} />
       <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
-        <Route index element={<Dashboard />} />
+        <Route index element={<KeepQueryRedirect to="/roles" />} />
         <Route path="usage" element={<Usage />} />
-        <Route path="task-tracker" element={<TaskTracker />} />
+        {/* 全局任务与定时 (#2739): every channel's board + cron + timers; the old pages point here */}
+        <Route path="tasks" element={<GlobalTasks />} />
+        <Route path="task-tracker" element={<KeepQueryRedirect to="/tasks" />} />
         <Route path="setup" element={<SetupRoute />} />
         <Route path="roles" element={<RoleList />} />
-        <Route path="devices" element={<DeviceList />} />
+        <Route path="devices" element={<DevicesRedirect />} />
         <Route path="wiki-galaxy" element={<WikiGalaxyPage />} />
         <Route path="apps" element={<AppList />} />
         {/* 闸门设置 (#217): 装好以后改谁在什么时候接话，不用重装 */}
@@ -92,19 +94,20 @@ export default function App() {
         <Route path="forum" element={<ForumPage />} />
         <Route path="inbox" element={<InboxPage />} />
         <Route path="plugins" element={<PluginHubPage />} />
-        <Route path="plugins/dsh" element={<PluginList />} />
+        <Route path="plugins/dsh" element={<KeepQueryRedirect to="/plugins" />} />
         <Route path="plugins/pet" element={<Navigate to="/plugins?plugin=dsh-pet" replace />} />
         <Route path="pet" element={<Navigate to="/plugins?plugin=dsh-pet" replace />} />
-        <Route path="projects" element={<ProjectList />} />
+        <Route path="projects" element={<KeepQueryRedirect to="/roles" />} />
         <Route path="projects/:name" element={<ProjectDetail />} />
         <Route path="sessions" element={<SessionList />} />
+        <Route path="sessions/:project" element={<SessionChat />} />
         <Route path="sessions/:project/:id" element={<SessionChat />} />
         <Route path="providers" element={<ProviderList />} />
-        <Route path="bridge" element={<BridgeAdapters />} />
+        <Route path="bridge" element={<DevicesRedirect />} />
         <Route path="skills" element={<SkillList />} />
-        <Route path="chat" element={<ChatList />} />
-        <Route path="chat/:name" element={<ChatView />} />
-        <Route path="cron" element={<CronList />} />
+        <Route path="chat" element={<ChatListRedirect />} />
+        <Route path="chat/:name" element={<ChatRoleRedirect />} />
+        <Route path="cron" element={<KeepQueryRedirect to="/tasks" />} />
         <Route path="library" element={<LibraryPage />} />
         <Route path="image-gen" element={<ImageGenPage />} />
         <Route path="system" element={<SystemConfig />} />

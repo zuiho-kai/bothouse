@@ -43,7 +43,7 @@ interface WizardProps {
 
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
 
-/** 新建项目向导：与列表页逻辑一致，从 ProjectList 抽出来单独一层，列表页只负责开与关。 */
+/** 新建项目向导：与列表页逻辑一致，从原项目列表页抽出来单独一层，/roles 只负责开与关。 */
 export function ProjectWizard({ open, onClose, onCreated }: WizardProps) {
   const { t } = useTranslation();
   const supported = useSupportedCLIs();

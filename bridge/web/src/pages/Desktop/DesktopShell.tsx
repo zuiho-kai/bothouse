@@ -151,6 +151,13 @@ export default function DesktopShell() {
     };
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== window.location.origin) return;
+      // a panel asks to show another page (全局任务与定时 opens a DSH channel's row on 频道, #2739)
+      if (e.data?.type === 'bothouse:open-page' && DESKTOP_RAIL_ENTRIES.some((spec) => spec.key === e.data.page)) {
+        const page = e.data.page as DesktopPage;
+        setActive(page);
+        setOpened((prev) => (prev.has(page) ? prev : new Set(prev).add(page)));
+        return;
+      }
       const t = e.data?.type === 'bothouse:set-theme' ? e.data.theme : null;
       if (t === 'yellow' || t === 'light' || t === 'dark' || t === 'system') {
         useThemeStore.getState().setTheme(t);

@@ -66,7 +66,7 @@ export interface GateTexts {
 }
 
 const zh: GateTexts = {
-  title: '闸门设置',
+  title: '接话设置（闸门）',
   subtitle: '改谁在什么时候接话，不用重装。选一种方式、打开要参与的角色，存下就生效。',
   refresh: '重新读一遍',
   loading: '正在读闸门配置…',
@@ -130,7 +130,7 @@ const zh: GateTexts = {
 }
 
 const en: GateTexts = {
-  title: 'Gate settings',
+  title: 'Who answers (gate)',
   subtitle: 'Change who answers when, without reinstalling. Pick a way, tick the roles that take part, save — it applies at once.',
   refresh: 'Reload',
   loading: 'Reading gate settings…',
