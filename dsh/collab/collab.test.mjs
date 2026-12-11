@@ -295,7 +295,7 @@ test('channel settings API: validates directories before writing and survives co
   };
   for (const path of ['relative', join(dir, 'missing'), file]) {
     const result = await call({ workspace_path: path, lead_id: 'a' });
-    assert.equal(result.status, 400); assert.match(result.result.error, /工作目录/);
+    assert.equal(result.status, 400); assert.match(result.result.error, /文件夹|工作目录|完整路径/);
     assert.equal(hub.store.workspacePath(1, '/old'), '/old'); assert.equal(hub.store.leadId(1), null);
   }
   assert.equal((await call({ lead_id: 'b' })).status, 400);

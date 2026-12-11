@@ -53,6 +53,11 @@ type Agent struct {
 	routerAPIKey     string   // Claude Code Router API key (optional)
 	systemPrompt     string   // Custom system prompt to pass to Claude CLI
 	pluginDirs       []string // Plugin directories to load via --plugin-dir (repeatable)
+	// channelRoleDir / channelAddDirs (#2751, core/channel_folder.go): when this agent runs in a
+	// channel's folder, the role's own directory (CLAUDE.md, .claude/settings.json hooks) and the
+	// channel's extra folders, loaded with --add-dir and --settings.
+	channelRoleDir string
+	channelAddDirs []string
 
 	appendSystemPrompt string // Custom text appended to the system prompt (keeps Claude's default)
 
@@ -152,6 +157,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendSystemPrompt, _ := opts["append_system_prompt"].(string)
 	ccDataDir, _ := opts["cc_data_dir"].(string)
+	channelRoleDir, channelAddDirs := core.ChannelFolderOptions(opts)
 
 	var pluginDirs []string
 	if dir, ok := opts["plugin_dir"].(string); ok && dir != "" {
@@ -244,6 +250,8 @@ func New(opts map[string]any) (core.Agent, error) {
 
 	return &Agent{
 		workDir:          workDir,
+		channelRoleDir:   channelRoleDir,
+		channelAddDirs:   channelAddDirs,
 		cmd:              cmd,
 		cliExtraArgs:     cliExtraArgs,
 		voiceStream:      voiceStream,
@@ -491,8 +499,31 @@ func (a *Agent) ValidateSessionID(_ context.Context, sessionID string) bool {
 	}
 	a.mu.RLock()
 	workDir := a.workDir
+	accountHome := a.accountHome
 	a.mu.RUnlock()
+	// #2751: an account picked for the role (CLAUDE_CONFIG_DIR) keeps its transcripts in
+	// <account>/projects, not ~/.claude/projects; a resumable session there is this project's.
+	if accountHome != "" && validateSessionIDInProjectsBase(filepath.Join(accountHome, "projects"), workDir, sessionID) {
+		return true
+	}
 	return validateSessionIDInProject(homeDir, workDir, sessionID)
+}
+
+// validateSessionIDInProjectsBase: validateSessionIDInProject for a Claude projects directory.
+func validateSessionIDInProjectsBase(projectsBase, workDir, sessionID string) bool {
+	if sessionID == "" || workDir == "" {
+		return false
+	}
+	absWorkDir, err := filepath.Abs(workDir)
+	if err != nil {
+		return false
+	}
+	projectDir := findProjectDirIn(projectsBase, absWorkDir)
+	if projectDir == "" {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(projectDir, sessionID+".jsonl"))
+	return err == nil
 }
 
 // validateSessionIDInProject checks whether sessionID has a .jsonl file
@@ -574,11 +605,13 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	// When router_url is set, --verbose conflicts with --output-format stream-json
 	// (verbose emits non-JSON text to stdout that corrupts the JSON stream).
 	disableVerbose := a.routerURL != ""
+	channelArgs, channelEnv := channelFolderArgs(a.channelRoleDir, a.channelAddDirs)
+	extraEnv = core.MergeEnv(extraEnv, channelEnv)
 	a.mu.Unlock()
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
 
-	return newClaudeSession(ctx, workDir, a.cmd, a.cliExtraArgs, a.cmdArgsFlag, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt, tools, disTools, pluginDirs, extraEnv, platformPrompt, disableVerbose, a.spawnOpts, maxTok, a.ccDataDir, a.voiceStream)
+	return newClaudeSession(ctx, workDir, a.cmd, a.cliExtraArgs, a.cmdArgsFlag, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt, tools, disTools, pluginDirs, extraEnv, platformPrompt, disableVerbose, a.spawnOpts, maxTok, a.ccDataDir, a.voiceStream, channelArgs...)
 }
 
 func (a *Agent) ListSessions(ctx context.Context) ([]core.AgentSessionInfo, error) {
@@ -1626,7 +1659,23 @@ func encodeClaudeProjectKey(absPath string) string {
 // handling, slash direction), so we try multiple key candidates and fall back to
 // scanning the projects directory.
 func findProjectDir(homeDir, absWorkDir string) string {
-	projectsBase := filepath.Join(homeDir, ".claude", "projects")
+	return findProjectDirIn(filepath.Join(homeDir, ".claude", "projects"), absWorkDir)
+}
+
+// findProjectDirIn looks up absWorkDir's project directory under projectsBase. Claude Code keys
+// it by the real path, so a work_dir behind a symlink (macOS /tmp -> /private/tmp, a linked
+// project folder; #2751 channel folders) is also tried resolved.
+func findProjectDirIn(projectsBase, absWorkDir string) string {
+	if dir := findProjectDirExact(projectsBase, absWorkDir); dir != "" {
+		return dir
+	}
+	if real, err := filepath.EvalSymlinks(absWorkDir); err == nil && real != absWorkDir {
+		return findProjectDirExact(projectsBase, real)
+	}
+	return ""
+}
+
+func findProjectDirExact(projectsBase, absWorkDir string) string {
 
 	// Build candidate keys: different ways Claude Code might encode the path.
 	// Primary encoding: Claude Code's actual algorithm (non-ASCII → "-")
@@ -1707,4 +1756,27 @@ func (a *Agent) UserInstructionsPath() string {
 		return ""
 	}
 	return filepath.Join(dir, "CLAUDE.md")
+}
+
+// channelFolderArgs (#2751): the flags that keep a role's persona and hooks when it runs in a
+// channel's folder instead of its own directory. Claude Code reads CLAUDE.md from --add-dir
+// directories only with CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1, and the project hooks
+// in <role>/.claude/settings.json only from the cwd, so they are passed with --settings.
+func channelFolderArgs(roleDir string, addDirs []string) (args, env []string) {
+	if roleDir == "" && len(addDirs) == 0 {
+		return nil, nil
+	}
+	for _, d := range append([]string{roleDir}, addDirs...) {
+		if d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
+	if roleDir != "" {
+		env = append(env, "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1")
+		settings := filepath.Join(roleDir, ".claude", "settings.json")
+		if st, err := os.Stat(settings); err == nil && !st.IsDir() {
+			args = append(args, "--settings", settings)
+		}
+	}
+	return args, env
 }

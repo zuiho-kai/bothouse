@@ -89,7 +89,7 @@ var ConfigPath string
 
 type Config struct {
 	UsagePrices map[string]core.TokenPrice `toml:"usage_prices"`
-	// TurnSpendCap: USD one cron / timer / workspace turn may cost before it is stopped; unset = built-in (1 / 5 / 20).
+	// TurnSpendCap: USD one cron / timer / workspace turn may cost before it is stopped; unset = no cap.
 	TurnSpendCap   core.TurnSpendCaps `toml:"turn_spend_cap"`
 	DataDir        string             `toml:"data_dir"` // session store directory, default ~/.cc-connect
 	AttachmentSend string             `toml:"attachment_send"`

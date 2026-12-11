@@ -45,6 +45,7 @@ func (a *Agent) DSHKeyTarget() core.DSHKeyTarget { return core.ResolveDSHKeyTarg
 func New(opts map[string]any) (core.Agent, error) {
 	opts = applyDSHDefaults(opts)
 	opts = withNoAutoCompact(opts)
+	opts = withChannelFolderPersona(opts)
 	cmd, _ := opts["cmd"].(string)
 	if strings.TrimSpace(cmd) == "" {
 		cmd, _ = opts["command"].(string)
@@ -176,4 +177,83 @@ func insertPatchArg(args []string, path string) []string {
 	out := append([]string(nil), args[:at]...)
 	out = append(out, "--patch", path)
 	return append(out, args[at:]...)
+}
+
+// withChannelFolderPersona (#2751, core/channel_folder.go): in a channel's folder DSH no longer
+// finds the role's AGENTS.md (its persona) on the cwd chain. DSH also reads a user-global
+// <agents home>/AGENTS.md ($DSH_AGENTS_HOME, default ~/.agents; dsh-agent-instructions README),
+// so the role gets its own agents home: <role>/.cc-connect/channel-agents-home, holding the
+// persona (after the shared AGENTS.md, if there is one) and links to everything else of the
+// shared home (skills). Hooks need nothing: "setup hooks" writes them with the role's absolute
+// projectDir into the --patch file.
+func withChannelFolderPersona(opts map[string]any) map[string]any {
+	roleDir, _ := core.ChannelFolderOptions(opts)
+	if roleDir == "" {
+		return opts
+	}
+	env := map[string]any{}
+	switch m := opts["env"].(type) {
+	case map[string]any:
+		for k, v := range m {
+			env[k] = v
+		}
+	case map[string]string:
+		for k, v := range m {
+			env[k] = v
+		}
+	}
+	shared, _ := env["DSH_AGENTS_HOME"].(string)
+	if strings.TrimSpace(shared) == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			shared = filepath.Join(h, ".agents")
+		}
+	}
+	home, err := buildChannelAgentsHome(roleDir, shared)
+	if err != nil {
+		slog.Warn("dsh: channel folder: role persona not carried over", "role_dir", roleDir, "err", err)
+		return opts
+	}
+	env["DSH_AGENTS_HOME"] = home
+	opts["env"] = env
+	return opts
+}
+
+func buildChannelAgentsHome(roleDir, shared string) (string, error) {
+	persona, err := os.ReadFile(filepath.Join(roleDir, "AGENTS.md"))
+	if err != nil {
+		return "", err
+	}
+	home := filepath.Join(roleDir, ".cc-connect", "channel-agents-home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		return "", err
+	}
+	text := string(persona)
+	if shared != "" && !sameFile(shared, home) {
+		if b, err := os.ReadFile(filepath.Join(shared, "AGENTS.md")); err == nil && strings.TrimSpace(string(b)) != "" {
+			text = strings.TrimSpace(string(b)) + "\n\n" + text
+		}
+		entries, _ := os.ReadDir(shared)
+		for _, e := range entries {
+			if e.Name() == "AGENTS.md" {
+				continue
+			}
+			link := filepath.Join(home, e.Name())
+			if _, err := os.Lstat(link); err == nil {
+				continue
+			}
+			if err := os.Symlink(filepath.Join(shared, e.Name()), link); err != nil {
+				slog.Warn("dsh: channel folder: link shared agents entry", "entry", e.Name(), "err", err)
+			}
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "AGENTS.md"), []byte(text), 0o644); err != nil {
+		return "", err
+	}
+	return home, nil
+}
+
+func sameFile(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
 }
