@@ -76,17 +76,21 @@ func fenceSettings(sc scope.Scope, env []string, roleSettings string) string {
 		deny = append(deny, "Edit(/"+filepath.ToSlash(f)+")") // "//path" is an absolute path in a permission rule
 	}
 
-	sandbox := subMap(m, "sandbox")
-	sandbox["enabled"] = true
-	sandbox["failIfUnavailable"] = true
-	sandbox["allowUnsandboxedCommands"] = false
-	sandbox["autoAllowBashIfSandboxed"] = false
-	fs := subMap(sandbox, "filesystem")
-	fs["allowWrite"] = appendStrings(fs["allowWrite"], allowWrite)
-	fs["denyWrite"] = appendStrings(fs["denyWrite"], protected)
-	network := subMap(sandbox, "network")
-	network["allowedDomains"] = []string{"*"}
-	network["allowUnixSockets"] = appendStrings(network["allowUnixSockets"], sockets)
+	// The Bash sandbox only where the OS has it (macOS today); elsewhere the write tools are still
+	// held and scope.Level reports "half".
+	if scope.ShellFence("claudecode") {
+		sandbox := subMap(m, "sandbox")
+		sandbox["enabled"] = true
+		sandbox["failIfUnavailable"] = true
+		sandbox["allowUnsandboxedCommands"] = false
+		sandbox["autoAllowBashIfSandboxed"] = false
+		fs := subMap(sandbox, "filesystem")
+		fs["allowWrite"] = appendStrings(fs["allowWrite"], allowWrite)
+		fs["denyWrite"] = appendStrings(fs["denyWrite"], protected)
+		network := subMap(sandbox, "network")
+		network["allowedDomains"] = []string{"*"}
+		network["allowUnixSockets"] = appendStrings(network["allowUnixSockets"], sockets)
+	}
 	permissions := subMap(m, "permissions")
 	permissions["blockWritesOutsideWorkingDirectories"] = true
 	permissions["deny"] = appendStrings(permissions["deny"], deny)

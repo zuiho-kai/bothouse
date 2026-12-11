@@ -96,6 +96,13 @@ func Level(cli string, sc Scope) FenceLevel {
 	return FenceRemind
 }
 
+// ShellFence reports whether this OS has a sandbox that holds cli's shell commands (osShellFence).
+// An adapter turns its CLI's sandbox on only where this is true: asking for a sandbox the OS does
+// not have would stop every command.
+func ShellFence(cli string) bool {
+	return osShellFence(cli)
+}
+
 // fullAccessModes are the permission modes in which a CLI asks nothing and holds nothing back
 // (lower case). The same list as dsh/collab/folders.mjs MODE_LEVEL "full".
 var fullAccessModes = map[string]bool{
