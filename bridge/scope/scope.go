@@ -5,8 +5,9 @@
 // folder, the channel's extra folders, the role directory kept when the session runs in a
 // channel folder (core/channel_folder.go), and the configured permission mode. Each CLI adapter
 // has one file (agent/<cli>/scope.go) with a fence function that turns a Scope into that CLI's
-// flags. Today the fence functions return exactly the flags the adapters passed before; the
-// folder fence itself is not part of this package yet.
+// flags. The folder fence (#3204) is in fence.go: the levels, which level really holds for a CLI
+// (Level), the folders a fenced session may write and the path check; fence_<os>.go says what
+// the OS sandbox can hold.
 //
 // B. Bridge tools. MCPServers says which MCP servers a session mounts; ClaudeArgs, CodexArgs and
 // ACPServers render that list for each CLI. The one server is the bridge itself, started as
