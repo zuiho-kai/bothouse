@@ -271,3 +271,11 @@ test('#2902 a phone on the Wi-Fi gets the channel page; an old cookie is cleared
   assert.match(tail, /Tailscale 加密/);
   assert.doesNotMatch(tail + here, /端到端加密/);
 });
+
+test('devices page: 「端到端加密」 only on the WebRTC route; no red leftover note; rows say how they connect', () => {
+  const html = readFileSync(new URL('./devices.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /端到端加密直传/);
+  assert.match(html, /x\.via === 'rtc'\) return '同一个 Wi-Fi · 端到端加密'/);
+  assert.match(html, /x\.via === 'tailnet'\) return 'Tailscale 加密'/);
+  assert.doesNotMatch(html, /hostErr'\)\.textContent = '刚才生成的配对码/);
+});

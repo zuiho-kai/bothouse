@@ -728,6 +728,21 @@ test('no Tailscale: the computer on the same Wi-Fi is listed; one reachable both
   assert.deepEqual(both.json.peers.map(p => [p.ip, p.via]), [['192.168.31.177', 'lan'], ['100.64.0.6', 'tailnet']]);
 });
 
+test('#2902 a computer already connected is not listed again under 已发现; another one on its old address is', async () => {
+  const hellos = { '192.168.31.177': { app: 'dsh-collab', id: 'nas', name: 'NAS', hostId: 'K-nas' }, '192.168.31.6': { app: 'dsh-collab', id: 'mini', name: 'mini', hostId: 'K-other' },
+    '192.168.31.7': { app: 'dsh-collab', id: 'pi', name: 'pi' }, '100.64.0.8': { app: 'dsh-collab', id: 'ts', name: 'ts' } };
+  const client = new PairClient({ file: '/nonexistent/pair-links.json', request: async ({ host }) => { if (!hellos[host]) throw new Error('off'); return { status: 200, body: hellos[host] }; } });
+  const link = (id, host, extra) => client.links.set(id, { id, name: id, host, port: 3082, token: 't', mode: 'remember', expires_at: null, created_at: 1, ...extra });
+  link('nas', '192.168.31.50', { hostId: 'K-nas' }); // moved: found by key at .177
+  link('mini', '192.168.31.6', { hostId: 'K-mini' }); // its old address now answers with another key
+  link('pi', '192.168.31.7', { legacy: true }); // old plain-http link: stays listed to pair again
+  link('ts', '100.64.0.8'); // Tailscale link, no key: by address
+  const res = fakeRes();
+  await pairApiRoute({ method: 'GET', headers: {} }, res, new URL('http://x/collab/api/remote/peers'), { client, peers: async () => [{ name: 'ts', ip: '100.64.0.8', online: true, os: 'linux' }], lan: () => ({ id: 'self' }), near: () => lanCandidates(HOME_NET) });
+  assert.deepEqual(res.out.json.peers.map(p => p.ip).sort(), ['192.168.31.6', '192.168.31.7']);
+  assert.equal(client.list().find(l => l.id === 'nas').hostId, 'K-nas');
+});
+
 test('connecting takes the same Wi-Fi and the tailnet; another subnet and public addresses are refused on both ends', async () => {
   const tried = [];
   const client = { connect: async ({ host }) => { tried.push(host); return {}; } };

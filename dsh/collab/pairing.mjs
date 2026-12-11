@@ -722,7 +722,7 @@ export class PairClient {
     p?.then(c => c.close(), () => {});
   }
 
-  view(l) { return { id: l.id, name: l.name, host: l.host, mode: l.mode, via: isTailnetAddress(l.host) ? 'tailnet' : this.overChannel(l.host) ? 'rtc' : 'http', legacy: l.legacy === true, created_at: l.created_at, expires_at: l.expires_at }; }
+  view(l) { return { id: l.id, name: l.name, host: l.host, ...(typeof l.hostId === 'string' ? { hostId: l.hostId } : {}), mode: l.mode, via: isTailnetAddress(l.host) ? 'tailnet' : this.overChannel(l.host) ? 'rtc' : 'http', legacy: l.legacy === true, created_at: l.created_at, expires_at: l.expires_at }; }
 
   save() {
     saveJSON(this.file, { links: [...this.links.values()].filter(l => l.mode === 'remember')
@@ -1544,12 +1544,17 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
           peers().catch(() => []).then(list => Promise.all(list.map(async peer => ({ peer, hello: peer.online ? await client.hello(peer.ip) : undefined })))),
           client.scan?.(near()) ?? [],
         ]);
-        const probed = tail.map(({ peer, hello }) => ({ ...peer, via: 'tailnet', dsh: hello !== undefined, waiting: hello?.waiting === true, dsh_name: hello?.name ?? null }));
+        // #2902: a computer already in 「已连接的电脑」 is not listed again — matched by its key when both
+        // sides know it, else by address. A legacy (plain-http) link stays listed so it can be paired again.
+        const kept = client.list().filter(l => l.legacy !== true);
+        const linked = (ip, hostId) => kept.some(l => hostId && l.hostId ? l.hostId === hostId : l.host === ip);
+        const probed = tail.filter(({ peer, hello }) => !linked(peer.ip, hello?.hostId)).map(({ peer, hello }) => ({ ...peer, via: 'tailnet', dsh: hello !== undefined, waiting: hello?.waiting === true, dsh_name: hello?.name ?? null }));
         // One row per computer: reachable both ways shows its Tailscale address, as before; and not this one.
         const seen = new Set([lan?.()?.id, ...tail.map(t => t.hello?.id)].filter(Boolean));
         for (const { ip, hello } of found) {
           if (hello.id && seen.has(hello.id)) continue;
           if (hello.id) seen.add(hello.id);
+          if (linked(ip, hello.hostId)) continue;
           probed.push({ name: hello.name || ip, ip, online: true, os: '', via: 'lan', dsh: true, waiting: hello.waiting === true, dsh_name: hello.name ?? null });
         }
         probed.sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(b.dsh) - Number(a.dsh) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
