@@ -220,6 +220,24 @@ func TestQuotaExhaustedNoDeadlineMentionAtsCallerBack(t *testing.T) {
 	}
 }
 
+// The call that finds out: the role is not known to be out of quota (the first refusal, or a
+// record a failed usage query turned to "unknown"), so a teammate's @ starts it and the turn dies
+// on the provider's refusal. The role's own notice then carries the same @ back to the caller.
+func TestQuotaDiedOnBotCallAtsCallerBack(t *testing.T) {
+	engines, agents, platforms, _ := quotaReassignFixture(t)
+	go func() {
+		<-agents["caihongmao"].session.prompts
+		agents["caihongmao"].session.events <- Event{Type: EventError, Metadata: WithQuotaExhausted(nil, ""), Error: errors.New("quota exhausted")}
+	}()
+	sent := quotaReassignMention(t, engines["caihongmao"], platforms["caihongmao"], "帮看一下 CowAgent 这个项目")
+	t.Logf("频道里彩虹猫这一条：%s", sent)
+	for _, want := range []string{"额度已用完", "<@lead-bot> 彩虹猫 没额度", "这句没送到她", "额度可用的：", "鲸鱼娘", "请重新派"} {
+		if !strings.Contains(sent, want) {
+			t.Fatalf("channel line lacks %q: %q", want, sent)
+		}
+	}
+}
+
 func TestQuotaExhaustedNoDeadlineNobodyFreeSaysSo(t *testing.T) {
 	engines, agents, platforms, _ := quotaReassignFixture(t)
 	for _, name := range []string{"caihongmao", "longniang", "jingyu"} {

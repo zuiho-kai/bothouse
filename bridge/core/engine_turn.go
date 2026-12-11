@@ -375,6 +375,12 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		msg.capacityHeld = true
 		e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, capWait, true)
 	} else {
+		if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && msg.UserID != "" {
+			id := msg.UserID
+			state.botCaller.Store(&id)
+		} else {
+			state.botCaller.Store(nil)
+		}
 		// Local copy, not msg.Content: the caller may still read *msg (data race).
 		content := session.renderReference(msg.Content, msg.Reference)
 		images := msg.Images

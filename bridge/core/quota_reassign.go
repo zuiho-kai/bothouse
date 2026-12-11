@@ -148,30 +148,60 @@ func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time)
 		return false
 	}
 	session := teamChatKey(msg.SessionKey)
-	// The caller is not its own replacement: leave the role behind the calling bot out of the list.
 	caller := ""
-	if msg.FromBot && p != nil && msg.UserID != "" {
+	if msg.FromBot {
+		caller = msg.UserID
+	}
+	line := e.quotaCallerLine(p, caller, session, until)
+	e.send(p, msg.ReplyCtx, line)
+	slog.Info("quota dead: call not started, caller told", "project", e.name, "caller", msg.UserID, "session", session, "message", msg.MessageID)
+	return true
+}
+
+// quotaCallerLine is the one line a call to a role with no quota gets back: the role has no
+// quota and why, the message did not reach it, who is free with quota (or that nobody is, with
+// the earliest known teammate deadline). When a bot made the call (callerID is its user ID on
+// p), the line @s it and says the work is still its own; the role behind that bot is left out of
+// the list, since the caller is not its own replacement.
+func (e *Engine) quotaCallerLine(p Platform, callerID, session string, until time.Time) string {
+	caller := ""
+	if callerID != "" && p != nil {
 		for _, peer := range e.watchEngines() {
-			if m, ok := peer.lookupReadyPlatform(p.Name()).(SelfMentioner); ok && peer != e && watchOwnerID(m.SelfMention()) == msg.UserID {
+			if m, ok := peer.lookupReadyPlatform(p.Name()).(SelfMentioner); ok && peer != e && watchOwnerID(m.SelfMention()) == callerID {
 				caller = peer.name
 			}
 		}
 	}
 	line := e.quotaDeadNotice(until, session, caller)
 	if e.quotaReassignOptions(session, caller) == "" {
-		// Nobody to name: keep the earliest known teammate deadline in the line.
-		if target, earliest := e.quotaReassignPick(session, msg.Content, caller); target == nil {
+		if target, earliest := e.quotaReassignPick(session, "", caller); target == nil {
 			line = e.quotaReassignNone(e.DisplayName(), until, earliest)
 		}
 	}
-	if msg.FromBot && p != nil {
-		if m := watchMention(p.Name(), msg.UserID); m != "" {
+	if callerID != "" && p != nil {
+		if m := watchMention(p.Name(), callerID); m != "" {
 			line = m + " " + line + e.i18n.T(MsgQuotaDeadYours)
 		}
 	}
-	e.send(p, msg.ReplyCtx, line)
-	slog.Info("quota dead: call not started, caller told", "project", e.name, "caller", msg.UserID, "session", session, "message", msg.MessageID)
-	return true
+	return line
+}
+
+// quotaDiedOnCall adds the caller line to notice, the "quota used up" reply of a turn that a
+// bot's @ started and that died on the provider's quota refusal. This is the call that finds out
+// the role has no quota (the first one, or one made while the record was "unknown" after a failed
+// usage query): quotaReassignMention cannot catch it, and before #2868 the caller got only the
+// role's own notice with no @, so the dispatching role was never woken.
+func (e *Engine) quotaDiedOnCall(p Platform, turn *interactiveTurn, notice string) string {
+	if turn == nil || turn.state == nil || turn.input != nil {
+		return notice
+	}
+	id := turn.state.botCaller.Load()
+	if id == nil || *id == "" {
+		return notice
+	}
+	until := e.quotaCoolingForAt(turn.state.quotaScope, time.Now())
+	slog.Info("quota dead: turn died on a bot's call, caller told", "project", e.name, "caller", *id, "session", turn.sessionKey)
+	return notice + "\n" + e.quotaCallerLine(p, *id, teamChatKey(turn.sessionKey), until)
 }
 
 // quotaReassignedLine tells the dispatcher the work moved: e has no quota, the message did not

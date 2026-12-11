@@ -1,7 +1,7 @@
 [
   {
     "id": "no-quota-dispatch-refused",
-    "what": "队友没额度（冷却，或耗尽且拿不到恢复时间）时，@ 她、任务接口派给她、工作区认领给她都不启动她：机器人 @ 她时程序在原频道 @ 回发 @ 的角色，说她没额度、原因、这句没送到并附空着且额度可用的人选，不自动改给别人；任务接口和工作区认领的报错带同一句",
+    "what": "队友没额度（冷却，或耗尽且拿不到恢复时间）时，@ 她、任务接口派给她、工作区认领给她都不启动她：机器人 @ 她时程序在原频道 @ 回发 @ 的角色，说她没额度、原因、这句没送到并附空着且额度可用的人选，不自动改给别人；任务接口和工作区认领的报错带同一句；她是在被 @ 的这一轮才报没额度的，她那条「额度已用完」里同样 @ 回",
     "source": "#1549 2026-11-13, #2868 用户 2026-12-11 20:24「谁艾特他，脚本艾特回谁」",
     "tests": [
       {
@@ -13,6 +13,11 @@
         "file": "core/quota_reassign_test.go",
         "func": "TestQuotaExhaustedNoDeadlineMentionAtsCallerBack",
         "sha": "cc74a6f9285b"
+      },
+      {
+        "file": "core/quota_reassign_test.go",
+        "func": "TestQuotaDiedOnBotCallAtsCallerBack",
+        "sha": "3788cb44971a"
       },
       {
         "file": "core/quota_reassign_test.go",
