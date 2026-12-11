@@ -604,7 +604,6 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	appendPrompt := a.appendPrompt
 	cliBin := a.cmd
 	cliExtraArgs := a.cliExtraArgs
-	toolArgs := scopeToolArgs(a.sessionScope) // scope.go
 	workDir := a.workDir
 	spawnOpts := a.spawnOpts
 	// Order matters for MergeEnv override semantics (later wins):
@@ -615,6 +614,10 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	extraEnv = append(extraEnv, a.providerEnvLocked()...)
 	extraEnv = append(extraEnv, a.sessionEnv...)
 	extraEnv = core.MergeEnv(extraEnv, voiceEnv)
+	// The mode as it is now (/mode), not as it was when the agent was made.
+	sessionScope := a.sessionScope
+	sessionScope.Mode = mode
+	toolArgs := append(scopeFenceArgs(sessionScope, extraEnv), scopeToolArgs(sessionScope)...) // scope.go
 	var baseURL string
 	if a.activeIdx >= 0 && a.activeIdx < len(a.providers) {
 		if m := a.providers[a.activeIdx].Model; m != "" {
