@@ -15,7 +15,7 @@ import (
 
 // Idle wakeups are armed by terminal events, never by the periodic progress scan.
 // Fifteen seconds lets the completed turn unlock and queued work start first.
-const watchTurnEndDelay = 15 * time.Second
+var watchTurnEndDelay = 15 * time.Second // var: tests shorten it
 
 // Turns of one watched assignment that may end in an agent error in a row before
 // the watch stops resuming it and asks the primary role to reassign (user 2026-11-01:
@@ -545,6 +545,9 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 			}
 		})
 		if ok && giveUp {
+			if failed && !scheduled {
+				noteWatchedBreak(e, key) // the break supervisor leaves this turn to the watch (#2885)
+			}
 			if e.reassignFailedWork(a, h) {
 				continue
 			}
@@ -553,6 +556,9 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 		}
 		if ok && !returned && !delegated && !h.Idle.Reported {
 			a.h = h
+			if failed && !scheduled {
+				noteWatchedBreak(e, key) // the break supervisor leaves this turn to the watch (#2885)
+			}
 			e.armIdleWake(a)
 		}
 	}
