@@ -61,18 +61,78 @@ func (e *Engine) quotaReassignPick(session, title string, exclude ...string) (*E
 	return nil, earliest
 }
 
+// quotaDeadFor is the one answer to "can a teammate hand this role work right now" (#2868): no
+// while a cooldown runs, and no while the verdict is "exhausted" with no reset time. until is
+// zero in the second case. Before this the three dispatch paths (an @ in a channel, the task
+// relay, a workspace claim) each read the deadline only, so a provider that gives no reset time
+// (Grok's 402) was skipped by cron alone: 2026-12-11 grok had been exhausted since 10:10 and a
+// 20:11 @ still started it, failed, and the work went nowhere.
+func (e *Engine) quotaDeadFor(scope quotaScope, now time.Time) (until time.Time, dead bool) {
+	until = e.quotaCoolingForAt(scope, now)
+	e.capMu.Lock()
+	if e.capUntil.After(now) && e.capUntil.After(until) {
+		until = e.capUntil
+	}
+	e.capMu.Unlock()
+	if !until.IsZero() {
+		return until, true
+	}
+	return time.Time{}, quotaProbeExhausted(e, scope)
+}
+
+// quotaDeadState words when the role is back: the cooldown's end, or that no reset time is known.
+func (e *Engine) quotaDeadState(until time.Time) string {
+	if until.IsZero() {
+		return e.i18n.T(MsgQuotaDeadNoReset)
+	}
+	return e.i18n.Tf(MsgQuotaDeadUntil, quotaCoolingWhen(until))
+}
+
+// quotaReassignOptions lists who can take the work instead of e, for the dispatcher to read:
+// free, quota available, bound in session's chat; the primary role and exclude are left out, as
+// in quotaReassignPick. Empty text means nobody.
+func (e *Engine) quotaReassignOptions(session string, exclude ...string) string {
+	reserved := map[string]bool{}
+	for _, name := range exclude {
+		if name != "" {
+			reserved[name] = true
+		}
+	}
+	for _, peer := range e.watchEngines() {
+		if peer != e && peer.isTeamLead() {
+			reserved[peer.name] = true
+		}
+	}
+	var names []string
+	for _, peer := range e.quotaCandidates(session, reserved) {
+		names = append(names, peer.DisplayName())
+	}
+	return strings.Join(names, "、")
+}
+
+// quotaDeadNotice is the line for a dispatch that is not handed on (a call inside a workspace, a
+// workspace claim): the role has no quota, the message did not reach it, and who is free.
+func (e *Engine) quotaDeadNotice(until time.Time, session string, exclude ...string) string {
+	who, state := e.DisplayName(), e.quotaDeadState(until)
+	if options := e.quotaReassignOptions(session, exclude...); options != "" {
+		return e.i18n.Tf(MsgQuotaDeadOptions, who, state, options)
+	}
+	return e.i18n.Tf(MsgQuotaReassignBusy, who, state)
+}
+
 // quotaReassignNone is the channel line when no teammate can take the work.
 func (e *Engine) quotaReassignNone(who string, until, earliest time.Time) string {
 	if !earliest.IsZero() {
-		return e.i18n.Tf(MsgQuotaReassignNone, who, quotaCoolingWhen(until), quotaCoolingWhen(earliest))
+		return e.i18n.Tf(MsgQuotaReassignNone, who, e.quotaDeadState(until), quotaCoolingWhen(earliest))
 	}
-	return e.i18n.Tf(MsgQuotaReassignBusy, who, quotaCoolingWhen(until))
+	return e.i18n.Tf(MsgQuotaReassignBusy, who, e.quotaDeadState(until))
 }
 
-// quotaReassignMention handles a message that calls this cooling role (an @ from the lead or
-// another bot). Instead of only answering 「本角色额度冷却至…」, it hands the message to a
-// free teammate, says so in the channel, and never wakes this role. It reports whether the
-// channel line was sent (the caller then sends nothing else).
+// quotaReassignMention handles a message that calls this role while it has no quota (an @ from the
+// lead or another bot; until is zero when the provider gave no reset time). Instead of only
+// answering 「本角色额度冷却至…」, it hands the message to a free teammate, says in the channel
+// that the message did not reach this role, who took it and who else is free, and never wakes
+// this role. It reports whether the channel line was sent (the caller then sends nothing else).
 func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time) bool {
 	if msg == nil || !msg.Mentioned || strings.TrimSpace(msg.Content) == "" {
 		return false
@@ -82,7 +142,8 @@ func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time)
 		// A workspace's task is its owner's (team_workspace_owner.go): a call there is not work to
 		// hand on (#2094: 橘's cooling handed 彩虹猫's quoted @ to 龙娘 as work).
 		slog.Info("quota reassign: a call in a workspace is not handed on", "from", e.name, "session", session)
-		return false
+		e.send(p, msg.ReplyCtx, e.quotaDeadNotice(until, session))
+		return true
 	}
 	target, earliest := e.quotaReassignPick(session, msg.Content)
 	who := e.DisplayName()
@@ -94,7 +155,7 @@ func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time)
 	if from == "" {
 		from = msg.UserID
 	}
-	prompt := target.i18n.Tf(MsgQuotaReassignPrompt, from, who, quotaCoolingWhen(until), msg.Content)
+	prompt := target.i18n.Tf(MsgQuotaReassignPrompt, from, who, target.quotaDeadState(until), msg.Content)
 	id := msg.MessageID
 	if id == "" {
 		id = fmt.Sprintf("%d", time.Now().UnixNano())
@@ -117,7 +178,17 @@ func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time)
 		slog.Warn("quota reassign: wake failed; falling back to the cooling reply", "from", e.name, "to", target.name, "error", err)
 		return false
 	}
-	e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgQuotaReassigned, who, quotaCoolingWhen(until), target.DisplayName()))
+	e.send(p, msg.ReplyCtx, e.quotaReassignedLine(until, target, session))
 	slog.Info("quota reassign: mention handed to teammate", "from", e.name, "to", target.name, "session", session, "message", msg.MessageID)
 	return true
+}
+
+// quotaReassignedLine tells the dispatcher the work moved: e has no quota, the message did not
+// reach it, target took it, and who else is free (target left out).
+func (e *Engine) quotaReassignedLine(until time.Time, target *Engine, session string, exclude ...string) string {
+	line := e.i18n.Tf(MsgQuotaReassigned, e.DisplayName(), e.quotaDeadState(until), target.DisplayName())
+	if others := e.quotaReassignOptions(session, append(exclude, target.name)...); others != "" {
+		line += e.i18n.Tf(MsgQuotaReassignOthers, others)
+	}
+	return line
 }

@@ -364,6 +364,13 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		if !e.quotaReassignMention(p, msg, until) {
 			e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgQuotaCooling, when, wait))
 		}
+	} else if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && quotaProbeExhausted(e, state.quotaScope) &&
+		e.quotaReassignMention(p, msg, time.Time{}) {
+		// #2868: exhausted with no reset time (Grok's 402 gives none) has no deadline for the branch
+		// above to see, so a teammate's @ started the role, the turn died on the same 402 and the
+		// work went nowhere. A teammate's call is handed on the same way; a person's call still
+		// starts the role, and so does the hourly cron trial: those are how recovery is found.
+		slog.Info("quota exhausted: a teammate's call was not started", "project", e.name, "session", msg.SessionKey)
 	} else if capWait > 0 && msg.inputTurn == nil && !probeCapacity {
 		msg.capacityHeld = true
 		e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, capWait, true)

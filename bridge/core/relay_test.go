@@ -67,7 +67,7 @@ func TestRelayManager_SkipsTargetDuringQuotaCooldown(t *testing.T) {
 	_, err := rm.Send(context.Background(), RelayRequest{
 		From: "source", To: "target", SessionKey: "test:chat-1", Message: "please do work",
 	})
-	if err == nil || !strings.Contains(err.Error(), "cooling down") {
+	if err == nil || !strings.Contains(err.Error(), "has no quota") {
 		t.Fatalf("Send() error = %v, want cooldown rejection", err)
 	}
 	if sent := platform.getSent(); len(sent) != 0 {

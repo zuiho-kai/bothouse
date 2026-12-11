@@ -489,7 +489,7 @@ func (f teamFile) quotaDispatchNote(now time.Time) string {
 	case "available":
 		return ""
 	case "exhausted":
-		return "额度耗尽，恢复尚未确认，先别派活"
+		return "额度耗尽，恢复时间拿不到，先别派活，派给别人"
 	default:
 		return "额度未知，查不到用量，先别派活"
 	}

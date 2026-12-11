@@ -139,7 +139,7 @@ func TestQuotaReassignTaskRelayMovesTarget(t *testing.T) {
 	}
 	notice := strings.Join(platforms["orange"].sentTo("discord:chat"), "\n")
 	t.Logf("频道里改派说明：%s；回复：%+v", notice, resp)
-	if !strings.Contains(notice, "彩虹猫 额度冷却到") || !strings.Contains(notice, "这件改给 鲸鱼娘") {
+	if !strings.Contains(notice, "彩虹猫 没额度（额度冷却到") || !strings.Contains(notice, "这件改给 鲸鱼娘") {
 		t.Fatalf("notice = %q", notice)
 	}
 	select {
@@ -190,5 +190,99 @@ func TestQuotaReassignOthersBusyIsNotAllCooling(t *testing.T) {
 	t.Logf("频道里彩虹猫这一条：%s", sent)
 	if strings.Contains(sent, "都在冷却") || !strings.Contains(sent, "暂无已确认可接手的队友") {
 		t.Fatalf("channel line = %q", sent)
+	}
+}
+
+// #2868 (2026-12-11): Grok's 402 gives no reset time, so the record is "exhausted" with no
+// deadline. The deadline-only checks let a teammate's @ start the role (it died on the same 402)
+// and let the task relay and a workspace claim through.
+func quotaReassignExhaust(e *Engine) {
+	e.recordQuotaProbeFor(e.admissionQuotaScope(e.agent, "discord:chat"), "exhausted")
+	e.quotaUpdates.Wait()
+}
+
+func TestQuotaExhaustedNoDeadlineMentionHandedOnWithOptions(t *testing.T) {
+	engines, agents, platforms, _ := quotaReassignFixture(t)
+	quotaReassignExhaust(engines["caihongmao"])
+	if !engines["caihongmao"].quotaCoolingFor(engines["caihongmao"].admissionQuotaScope(engines["caihongmao"].agent, "discord:chat")).IsZero() {
+		t.Fatal("setup: the record must have no deadline")
+	}
+
+	sent := quotaReassignMention(t, engines["caihongmao"], platforms["caihongmao"], "帮看一下 CowAgent 这个项目")
+	t.Logf("频道里彩虹猫这一条：%s", sent)
+	for _, want := range []string{"彩虹猫 没额度", "恢复时间拿不到", "这句没送到她", "这件改给 鲸鱼娘", "额度可用的：龙娘"} {
+		if !strings.Contains(sent, want) {
+			t.Fatalf("channel line lacks %q: %q", want, sent)
+		}
+	}
+	prompt := inputPrompt(t, agents["jingyu"])
+	if !strings.Contains(prompt, "CowAgent") || !strings.Contains(prompt, "恢复时间拿不到") {
+		t.Fatalf("teammate prompt = %q", prompt)
+	}
+	inputDone(agents["jingyu"], "接了")
+	select {
+	case <-agents["caihongmao"].requested:
+		t.Fatal("exhausted role was started by a teammate's call")
+	default:
+	}
+}
+
+func TestQuotaExhaustedNoDeadlineNobodyFreeSaysSo(t *testing.T) {
+	engines, agents, platforms, _ := quotaReassignFixture(t)
+	for _, name := range []string{"caihongmao", "longniang", "jingyu"} {
+		quotaReassignExhaust(engines[name])
+	}
+	sent := quotaReassignMention(t, engines["caihongmao"], platforms["caihongmao"], "帮看一下")
+	if !strings.Contains(sent, "这句没送到她") || !strings.Contains(sent, "没换成人") {
+		t.Fatalf("channel line = %q", sent)
+	}
+	select {
+	case <-agents["caihongmao"].requested:
+		t.Fatal("exhausted role was started")
+	default:
+	}
+}
+
+func TestQuotaExhaustedNoDeadlineTaskRelayMovesTarget(t *testing.T) {
+	engines, _, _, rm := quotaReassignFixture(t)
+	for _, name := range []string{"caihongmao", "longniang", "jingyu"} {
+		quotaReassignExhaust(engines[name])
+	}
+	_, err := rm.Send(context.Background(), RelayRequest{From: "orange", To: "caihongmao", SessionKey: "discord:chat", Message: "查一下"})
+	if err == nil || !strings.Contains(err.Error(), "has no quota") || !strings.Contains(err.Error(), "恢复时间拿不到") {
+		t.Fatalf("Send() error = %v, want the no-quota refusal", err)
+	}
+}
+
+func TestTeamQuotaBlockEveryRoleAndAgainOnChange(t *testing.T) {
+	engines, _, _, _ := quotaReassignFixture(t)
+	dir := engines["longniang"].team.dir
+	now := time.Now()
+	writeTeamFile(t, dir, teamFile{Project: "caihongmao", Name: "彩虹猫", Updated: now, QuotaStatus: "exhausted"})
+	writeTeamFile(t, dir, teamFile{Project: "jingyu", Name: "鲸鱼娘", Updated: now, QuotaStatus: "available"})
+
+	e := engines["longniang"]                       // not the primary role
+	s := e.sessions.GetOrCreateActive("discord:ws") // any chat, a workspace too
+	first := e.injectBlock(s, teamQuotaBlockName, e.teamQuotaBlock(s))
+	if !strings.Contains(first, "彩虹猫：额度耗尽，恢复时间拿不到") || strings.Contains(first, "鲸鱼娘") {
+		t.Fatalf("block = %q", first)
+	}
+	if again := e.injectBlock(s, teamQuotaBlockName, e.teamQuotaBlock(s)); again != "" {
+		t.Fatalf("unchanged list was resent: %q", again)
+	}
+	until := now.Add(3 * time.Hour)
+	writeTeamFile(t, dir, teamFile{Project: "jingyu", Name: "鲸鱼娘", Updated: now, CoolingUntil: until, QuotaStatus: "exhausted"})
+	changed := e.injectBlock(s, teamQuotaBlockName, e.teamQuotaBlock(s))
+	if !strings.Contains(changed, "鲸鱼娘：额度冷却到 "+until.Local().Format("01-02 15:04")) {
+		t.Fatalf("changed list = %q", changed)
+	}
+	writeTeamFile(t, dir, teamFile{Project: "caihongmao", Name: "彩虹猫", Updated: now, QuotaStatus: "available"})
+	writeTeamFile(t, dir, teamFile{Project: "jingyu", Name: "鲸鱼娘", Updated: now, QuotaStatus: "available"})
+	if back := e.injectBlock(s, teamQuotaBlockName, e.teamQuotaBlock(s)); !strings.Contains(back, "可以照常派活") {
+		t.Fatalf("recovery line = %q", back)
+	}
+	fresh := e.sessions.GetOrCreateActive("discord:other")
+	if got := e.teamQuotaBlock(fresh); got != "" {
+		t.Fatalf("a context that never saw the list got %q", got)
 	}
 }
