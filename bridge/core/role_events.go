@@ -38,6 +38,10 @@ type RoleState struct {
 
 	// WaitingOnTaskBoard survives the workspace turn and does not count as a busy session.
 	WaitingOnTaskBoard bool `json:"waiting_on_task_board,omitempty"`
+
+	// Lead marks the team's primary role (主角色, isTeamLead): the one that answers when nobody
+	// is named. The plugin page defaults the desktop pet's member to it.
+	Lead bool `json:"lead,omitempty"`
 }
 
 type RoleEvent struct {
@@ -268,7 +272,7 @@ func (m *ManagementServer) bridgeRoleStates() []RoleState {
 	defer m.mu.RUnlock()
 	roles := make([]RoleState, 0, len(m.engines))
 	for name, e := range m.engines {
-		role := RoleState{RoleKey: "bridge:" + name, Source: "bridge", Name: name, DisplayName: e.DisplayName(), Sessions: []RoleSessionState{}}
+		role := RoleState{RoleKey: "bridge:" + name, Source: "bridge", Name: name, DisplayName: e.DisplayName(), Sessions: []RoleSessionState{}, Lead: e.isTeamLead()}
 		e.platformLifecycleMu.Lock()
 		for _, ready := range e.platformReady {
 			role.Online = role.Online || ready

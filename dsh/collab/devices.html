@@ -1066,14 +1066,15 @@
                 <svg viewBox="0 0 24 24"><path d="M12 3c2.5 0 4.5 1.8 5 4.2l2.2 1.3c.8.5.8 1.7 0 2.2L17 12c-.5 3.5-2.5 6-5 6s-4.5-2.5-5-6L4.8 10.7c-.8-.5-.8-1.7 0-2.2L7 7.2C7.5 4.8 9.5 3 12 3z"/></svg>
               </span>
               <div style="min-width:0;">
-                <div class="pc-name">桌面宠物悬浮窗</div>
-                <div class="pc-sub" id="petCardSub">高清动态立绘 · 桌宠插件</div>
+                <div class="pc-name">桌宠</div>
+                <div class="pc-sub" id="petCardSub">成员在桌面上陪你干活</div>
               </div>
             </div>
-            <span class="pill-tag pill-muted" id="petBadge">支持接入</span>
+            <span class="pill-tag pill-muted" id="petBadge">未开启</span>
           </div>
           <div class="pc-foot">
             <span>窗口关闭时由桌宠气泡兜底提醒</span>
+            <button type="button" class="link-btn" id="openPetLink">开启桌宠 →</button>
           </div>
         </div>
 
@@ -1651,20 +1652,33 @@ function renderHwList(list, showName) {
     ul.append(el('li', { class: 'hw-item' }, top, meta, capRow));
   }
 }
+// 桌宠卡的三种样子：开着 / 正在启动 / 没开。说法和「桌宠与插件」页一致。
+function renderPetCard(state, who) {
+  const on = state === 'running', starting = state === 'starting';
+  $('petBadge').textContent = on ? '已开启' : starting ? '正在启动…' : '未开启';
+  $('petBadge').className = on ? 'pill-tag pill-ok' : 'pill-tag pill-muted';
+  $('petCardSub').textContent = on ? (who ? `已开启 · ${who}` : '桌宠已开启') : '成员在桌面上陪你干活';
+  $('openPetLink').textContent = on || starting ? '换形象 →' : '开启桌宠 →';
+}
 async function loadPeripherals() {
   if (typeof window === 'undefined') return;
   try {
-    const [devRes, statusRes, projRes, cliRes] = await Promise.allSettled([
+    const [devRes, statusRes, projRes, cliRes, petRes] = await Promise.allSettled([
       panelRead('/devices'),
       panelRead('/status'),
       panelRead('/projects'),
       fetch('api/clis', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).catch(() => null),
+      panelRead('/plugins/pet'),
     ]);
     const projects = projRes.status === 'fulfilled' && Array.isArray(projRes.value?.projects) ? projRes.value.projects : [];
     const showName = name => { const p = projects.find(x => x.name === name); return (p && (p.display_name || p.name)) || name; };
     $('hwProjErr').hidden = projRes.status !== 'rejected';
     $('hwProjErr').textContent = projRes.status === 'rejected' ? `角色名读取失败，下面显示原始代号：${projRes.reason?.message || ''}` : '';
     // 桥没开 bridge 服务时没有外接端能接进来；读不到 status 时不下这个结论
+    // 桌宠卡看桌宠开关自己的状态（GET /plugins/pet，和「桌宠与插件」页同一个来源）；老桥没有这个接口时
+    // 退回看外接端列表里有没有桌宠。
+    const petState = petRes.status === 'fulfilled' && petRes.value && typeof petRes.value.state === 'string' ? petRes.value.state : '';
+    if (petState) renderPetCard(petState, '');
     const bridgeOff = statusRes.status === 'fulfilled' && statusRes.value && !(statusRes.value.bridge && statusRes.value.bridge.enabled === true);
     if (devRes.status === 'rejected') {
       // 读失败不是「没有」：说清楚并给重试（#1026）
@@ -1676,11 +1690,7 @@ async function loadPeripherals() {
     } else {
       const list = Array.isArray(devRes.value?.devices) ? devRes.value.devices : [];
       const pet = list.find(d => /pet|桌宠/i.test(d.platform || ''));
-      if (pet) {
-        $('petBadge').textContent = '已运行';
-        $('petBadge').className = 'pill-tag pill-ok';
-        $('petCardSub').textContent = pet.project ? `已绑定角色 · ${showName(pet.project)}` : '桌面宠物悬浮窗已连接';
-      }
+      renderPetCard(petState || (pet ? 'running' : ''), pet && pet.project ? showName(pet.project) : '');
       renderHwList(list, showName);
       if (list.length > 0) {
         $('hwBadge').textContent = `已连 ${list.length}`;
@@ -1710,6 +1720,25 @@ async function loadPeripherals() {
     }
   } catch { /* best effort */ }
 }
+// 去「桌宠与插件」页。桥的 /dsh/ 代理下（桌面窗口、独立网页）那一页在桥的站点根下；DSH 自己的侧栏下
+// 同源没有它，走 collab/panel/（和 panelPaths 同一个判断）。在桌面窗口里请外壳切到「设置」打开它，
+// 这一格留在设备页，不把自己跳走。
+$('openPetLink').onclick = () => {
+  try {
+    if (typeof window === 'undefined') return;
+    const page = '/plugins?plugin=dsh-pet';
+    const at = (location.pathname || '').indexOf('/dsh/collab/');
+    if (at < 0) {
+      window.location.href = 'panel' + page + (IS_EMBED ? '&embed=desktop' : '');
+      return;
+    }
+    if (IS_EMBED && window.parent !== window) {
+      window.parent.postMessage({ type: 'bothouse:open-page', page: 'settings', panel: page }, window.location.origin);
+      return;
+    }
+    window.location.href = location.pathname.slice(0, at) + page + (IS_EMBED ? '&embed=desktop' : '');
+  } catch { /* ignore */ }
+};
 $('hwToggle').onclick = () => {
   const open = $('hwDetail').hidden;
   $('hwDetail').hidden = !open;

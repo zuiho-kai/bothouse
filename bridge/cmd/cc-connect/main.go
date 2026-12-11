@@ -943,6 +943,7 @@ func runMain() {
 		wireGlobalSettings(mgmtSrv)
 		wireFeatures(mgmtSrv)
 		wireAutostart(mgmtSrv)
+		wirePetControl(mgmtSrv, cfg, configPath)
 		mgmtSrv.SetListGlobalProviders(func() ([]core.GlobalProviderInfo, error) {
 			providers, err := config.ListGlobalProviders()
 			if err != nil {

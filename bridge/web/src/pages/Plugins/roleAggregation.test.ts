@@ -132,3 +132,14 @@ describe('roleAggregation - 角色状态防串与多开会话状态合并规范'
   });
 
 });
+
+// #3091: REST /roles 的 DSH 行名字本身带 dsh: 前缀（management_roles_dsh.go），
+// 事件流里的不带；两种都出同一个键，不然去重和绑定键在 REST 快照下全错。
+describe('getRoleKey prefix handling', () => {
+  it('keeps a name that already carries its source prefix', () => {
+    expect(getRoleKey({ name: 'dsh:deep', source: 'dsh' })).toBe('dsh:deep');
+  });
+  it('prefixes a bare dsh member id from the event stream', () => {
+    expect(getRoleKey({ name: 'deep', source: 'dsh' })).toBe('dsh:deep');
+  });
+});
