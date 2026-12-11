@@ -62,6 +62,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		msg.turnEnd = snapshotTurnEnd(session)
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
+		startRetiredQueue(e, session, sessions, interactiveKey, agent, workspaceDir) // exits that never reach the final queue check
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)
 		if agent == e.agent && !isScheduledSideKey(interactiveKey) {
 			go e.sealAheadAfterTurn(msg.SessionKey, contextFreshChat(p, interactiveKey), session)
