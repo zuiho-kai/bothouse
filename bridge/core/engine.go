@@ -1177,7 +1177,7 @@ func (e *Engine) handleMessageRecall(p Platform, msg *Message) {
 	}
 
 	if sessionKey, ok := e.findCurrentMessageSession(messageID); ok {
-		e.noteStopReason(sessionKey, OutcomeReasonRecalled)
+		noteStopReason(e, sessionKey, OutcomeReasonRecalled)
 		e.revokeInteractiveAuthorization(sessionKey)
 		if e.stopInteractiveSessionSilently(sessionKey) {
 			slog.Info("active message recalled; session stopped",
@@ -1413,7 +1413,7 @@ func (e *Engine) stopCurrentMessageIfRecalled(sessionKey string) bool {
 	if !recalled {
 		return false
 	}
-	e.noteStopReason(sessionKey, OutcomeReasonRecalled)
+	noteStopReason(e, sessionKey, OutcomeReasonRecalled)
 	e.revokeInteractiveAuthorization(sessionKey)
 	if e.stopInteractiveSessionSilently(sessionKey) {
 		slog.Info("active message recalled by fallback probe; session stopped",

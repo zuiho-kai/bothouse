@@ -62,12 +62,12 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	turn.agentSession = turn.state.agentSession
 	turn.state.mu.Unlock()
 	if turn.agentSession == nil {
-		e.noteTurnOutcome(turn.sessionKey, outcomeBroken(OutcomeReasonSessionClosed))
+		e.turnJournalStore().NoteActiveOutcome(turn.sessionKey, outcomeBroken(OutcomeReasonSessionClosed))
 		return
 	}
 	turn.changed, turn.unwatch, turn.watchErr = e.watchTurnAuthorization(ref)
 	if turn.watchErr != nil {
-		e.noteTurnOutcome(turn.sessionKey, outcomeStopped(OutcomeReasonAuthRevoked).withDetail(turn.watchErr.Error()))
+		e.turnJournalStore().NoteActiveOutcome(turn.sessionKey, outcomeStopped(OutcomeReasonAuthRevoked).withDetail(turn.watchErr.Error()))
 		e.failAuthorizedTurn(ref)
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return
@@ -75,7 +75,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	defer func() { turn.unwatch() }()
 	turn.outputCtx, turn.contextErr = e.turnOutputContext(ref)
 	if turn.contextErr != nil {
-		e.noteTurnOutcome(turn.sessionKey, outcomeStopped(OutcomeReasonAuthRevoked).withDetail(turn.contextErr.Error()))
+		e.turnJournalStore().NoteActiveOutcome(turn.sessionKey, outcomeStopped(OutcomeReasonAuthRevoked).withDetail(turn.contextErr.Error()))
 		e.failAuthorizedTurn(ref)
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return
@@ -88,8 +88,8 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	// entry (the caller that ends the foreground entry reads it) and used to end
 	// a chained entry this loop owns.
 	defer func() {
-		o := e.finalTurnOutcome(turn)
-		e.noteTurnOutcome(turn.sessionKey, o)
+		o := turn.finalOutcome(e.isStoppingForJournal())
+		e.turnJournalStore().NoteActiveOutcome(turn.sessionKey, o)
 		e.journalTurnEnd(turn.chainedJournalID, o)
 	}()
 	defer func() {
@@ -540,7 +540,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				e.deferForCapacity(queued.platform, queuedToMessage(rawQueued), state.agent, sessions, sessionKey, state.workspaceDir, wait, false)
 			})
 		if journalOwned {
-			e.journalTurnEnd(journalID, e.turnOutcomeFor(journalID))
+			e.journalTurnEnd(journalID, e.turnJournalStore().EndOutcome(journalID))
 		}
 		// maomao fork: the provider refused the prompt as too long; re-run on a fresh session.
 		if errMsg, q := state.takePromptTooLong(); errMsg != "" {

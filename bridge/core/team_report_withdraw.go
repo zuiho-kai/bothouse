@@ -24,7 +24,7 @@ func (e *Engine) tellAcceptTurnWithdrawn(jobID string, board int, why string) {
 		slog.Info("report accept: withdrawn; told the running acceptance turn", "board_item", board, "session", iKey)
 		return
 	}
-	e.noteStopReason(iKey, OutcomeReasonTaskWithdrawn)
+	noteStopReason(e, iKey, OutcomeReasonTaskWithdrawn)
 	stopped := e.stopInteractiveSession(iKey, nil, nil)
 	slog.Info("report accept: withdrawn; stopped the running acceptance turn", "board_item", board, "session", iKey, "stopped", stopped)
 }

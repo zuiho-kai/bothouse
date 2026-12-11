@@ -891,7 +891,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		// The turn that just ended hands its entry over: note its outcome there first
 		// (journalQueuedTurn logs it when it rewrites the entry).
 		prevOutcome := turn.outcomeOr(outcomeDone(OutcomeReasonChained))
-		e.noteTurnOutcome(turn.sessionKey, prevOutcome)
+		e.turnJournalStore().NoteActiveOutcome(turn.sessionKey, prevOutcome)
 		if id, owned := e.journalQueuedTurn(turn.chainedQueued, turn.sessionKey, turn.workspaceDir, as); owned { // raw text, before the turn blocks
 			if turn.chainedJournalID != "" && turn.chainedJournalID != id {
 				e.journalTurnEnd(turn.chainedJournalID, prevOutcome)

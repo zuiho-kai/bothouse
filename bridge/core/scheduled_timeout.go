@@ -54,7 +54,7 @@ func (e *Engine) StopScheduledTurn(runID string) bool {
 	if !ok || iKey == "" {
 		return false
 	}
-	e.noteStopReason(iKey, OutcomeReasonScheduledLimit)
+	noteStopReason(e, iKey, OutcomeReasonScheduledLimit)
 	stopped := e.stopInteractiveSession(iKey, nil, nil)
 	slog.Warn("scheduled turn timed out; stopping it", "project", e.name, "run", runID, "session", iKey, "stopped", stopped)
 	return stopped

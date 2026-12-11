@@ -168,7 +168,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 	// The outcome is the one noted for the entry's last turn (its event loop, an
 	// early return below, or a drained queued turn on the same entry).
-	defer func() { e.journalTurnEnd(journalTurnID, e.turnOutcomeFor(journalTurnID)) }()
+	defer func() { e.journalTurnEnd(journalTurnID, e.turnJournalStore().EndOutcome(journalTurnID)) }()
 	noteOutcome := func(o TurnOutcome) {
 		if j := e.turnJournalStore(); j != nil {
 			j.NoteOutcome(journalTurnID, o)

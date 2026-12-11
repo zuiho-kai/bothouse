@@ -109,7 +109,7 @@ func (e *Engine) stopChannel(platform, sessionKey, onlyBy string) int {
 				continue
 			}
 		}
-		e.noteStopReason(k, OutcomeReasonStopAll)
+		noteStopReason(e, k, OutcomeReasonStopAll)
 		e.revokeInteractiveAuthorization(k)
 		if e.stopInteractiveSessionWithOptions(k, true) {
 			stopped++

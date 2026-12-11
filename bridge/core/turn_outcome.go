@@ -319,19 +319,18 @@ func (j *TurnJournal) Outcome(turnID string) (TurnOutcome, bool) {
 	return o, ok
 }
 
-// noteTurnOutcome notes o on the entry this process runs on interactiveKey.
-func (e *Engine) noteTurnOutcome(interactiveKey string, o TurnOutcome) {
-	j := e.turnJournalStore()
+// NoteActiveOutcome notes o on the entry this process runs on interactiveKey.
+func (j *TurnJournal) NoteActiveOutcome(interactiveKey string, o TurnOutcome) {
 	if j == nil {
 		return
 	}
 	j.NoteOutcome(j.Active(interactiveKey), o)
 }
 
-// turnOutcomeFor is the outcome noted for turnID, or done/unrecorded when no
+// EndOutcome is the outcome noted for turnID, or done/unrecorded when no
 // path noted one (the turn returned through a path that treats it as finished).
-func (e *Engine) turnOutcomeFor(turnID string) TurnOutcome {
-	if o, ok := e.turnJournalStore().Outcome(turnID); ok {
+func (j *TurnJournal) EndOutcome(turnID string) TurnOutcome {
+	if o, ok := j.Outcome(turnID); ok {
 		return o
 	}
 	return outcomeDone(OutcomeReasonUnrecorded)
@@ -393,18 +392,18 @@ func logTurnOutcome(en TurnJournalEntry, o TurnOutcome, now time.Time) {
 	slog.Info("turn outcome", attrs...)
 }
 
-// finalTurnOutcome is the outcome of the turn running in this loop when the
+// finalOutcome is the outcome of the turn running in this loop when the
 // loop returns.
-func (e *Engine) finalTurnOutcome(turn *interactiveTurn) TurnOutcome {
-	turn.state.mu.Lock()
-	reason, stopped := turn.state.stopReason, turn.state.stopped
-	turn.state.mu.Unlock()
-	return resolveTurnOutcome(turn.outcome, e.isStoppingForJournal(), reason, stopped)
+func (t *interactiveTurn) finalOutcome(stopping bool) TurnOutcome {
+	t.state.mu.Lock()
+	reason, stopped := t.state.stopReason, t.state.stopped
+	t.state.mu.Unlock()
+	return resolveTurnOutcome(t.outcome, stopping, reason, stopped)
 }
 
 // noteStopReason says why the turn on interactiveKey is about to be stopped,
 // before the stop; the turn's outcome reads it (stopped/<reason>).
-func (e *Engine) noteStopReason(interactiveKey, reason string) {
+func noteStopReason(e *Engine, interactiveKey, reason string) {
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[interactiveKey]
 	e.interactiveMu.Unlock()
