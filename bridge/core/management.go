@@ -2046,6 +2046,41 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 
 // ── Cron endpoints ────────────────────────────────────────────
 
+type cronJobPayload struct {
+	CronJob
+	NextRun *time.Time `json:"next_run,omitempty"`
+	System  bool       `json:"system,omitempty"`
+}
+
+func cronJobPayloadFor(cs *CronScheduler, job *CronJob) cronJobPayload {
+	payload := cronJobPayload{CronJob: *job, System: isSystemCronDescription(job.Description)}
+	if job.Enabled {
+		if next := cs.NextRun(job.ID); !next.IsZero() {
+			payload.NextRun = &next
+		}
+	}
+	return payload
+}
+
+func (m *ManagementServer) validateCronTarget(project string, job *CronJob) error {
+	m.mu.RLock()
+	engine := m.engines[project]
+	m.mu.RUnlock()
+	if engine == nil {
+		return fmt.Errorf("project %q not found", project)
+	}
+	return validateCronTarget(engine, job)
+}
+
+func cronTargetValidationNeeded(updates map[string]any) bool {
+	for _, field := range []string{"project", "session_key", "prompt", "exec", "mute"} {
+		if _, ok := updates[field]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 	if m.cronScheduler == nil {
 		mgmtError(w, http.StatusServiceUnavailable, "cron scheduler not available")
@@ -2061,7 +2096,11 @@ func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 		} else {
 			jobs = m.cronScheduler.Store().List()
 		}
-		mgmtJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+		payloads := make([]cronJobPayload, 0, len(jobs))
+		for _, job := range jobs {
+			payloads = append(payloads, cronJobPayloadFor(m.cronScheduler, job))
+		}
+		mgmtJSON(w, http.StatusOK, map[string]any{"jobs": payloads})
 
 	case http.MethodPost:
 		var req CronAddRequest
@@ -2113,11 +2152,15 @@ func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 			TimeoutMins: req.TimeoutMins,
 			CreatedAt:   time.Now(),
 		}
+		if err := m.validateCronTarget(project, job); err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if err := m.cronScheduler.AddJob(job); err != nil {
 			mgmtError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		mgmtJSON(w, http.StatusOK, job)
+		mgmtJSON(w, http.StatusOK, cronJobPayloadFor(m.cronScheduler, job))
 
 	default:
 		mgmtError(w, http.StatusMethodNotAllowed, "GET or POST only")
@@ -2169,7 +2212,8 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// Check the whole edit on a copy first: a refused field must not leave the others applied.
-		if job := m.cronScheduler.Store().Get(id); job != nil {
+		if original := m.cronScheduler.Store().Get(id); original != nil {
+			job := original
 			for field, value := range updates {
 				edited, err := EditedCronJob(job, field, value)
 				if err != nil {
@@ -2177,6 +2221,16 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 					return
 				}
 				job = edited
+			}
+			if cronTargetValidationNeeded(updates) {
+				// A job whose target already does not resolve (its platform was removed or is offline)
+				// keeps its other fields editable; only moving it is held to a working target.
+				moved := job.Project != original.Project || job.SessionKey != original.SessionKey
+				if err := m.validateCronTarget(job.Project, job); err != nil &&
+					(moved || m.validateCronTarget(original.Project, original) == nil) {
+					mgmtError(w, http.StatusBadRequest, err.Error())
+					return
+				}
 			}
 		}
 		for field, value := range updates {
@@ -2190,7 +2244,7 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 			mgmtError(w, http.StatusNotFound, "cron job not found after update")
 			return
 		}
-		mgmtJSON(w, http.StatusOK, job)
+		mgmtJSON(w, http.StatusOK, cronJobPayloadFor(m.cronScheduler, job))
 
 	case http.MethodPost:
 		if action != "exec" && action != "run" {
