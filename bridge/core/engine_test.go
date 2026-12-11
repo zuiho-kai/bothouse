@@ -2415,8 +2415,12 @@ func TestAgentSystemPrompt_MentionsAttachmentSend(t *testing.T) {
 	if !strings.Contains(prompt, "bothouse send --image") {
 		t.Fatalf("prompt missing image send instructions: %q", prompt)
 	}
-	if !strings.Contains(prompt, "bothouse send --file") {
-		t.Fatalf("prompt missing file send instructions: %q", prompt)
+	// #2907: the prompt names each send flag on one line; the full how-to is in the guide file.
+	if !strings.Contains(prompt, "--file") || !strings.Contains(prompt, BridgeGuidePath()) {
+		t.Fatalf("prompt missing file send instructions or the guide pointer: %q", prompt)
+	}
+	if full, err := os.ReadFile(BridgeGuidePath()); err != nil || !strings.Contains(string(full), "--file <absolute path>") {
+		t.Fatalf("bridge guide file lacks the file send instructions (err=%v): %s", err, full)
 	}
 	if !strings.Contains(prompt, "--tts") {
 		t.Fatalf("prompt missing tts send instructions: %q", prompt)
