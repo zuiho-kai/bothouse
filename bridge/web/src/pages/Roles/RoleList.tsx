@@ -6,7 +6,6 @@ import {
   Pause,
   Play,
   Bot,
-  Layers,
   Plus,
   CheckCircle2,
   AlertCircle,
@@ -16,7 +15,7 @@ import {
 } from 'lucide-react';
 import { Button, EmptyState, Badge, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL, type RoleState } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { listRoles, restartRole, setRolePaused, type RoleInfo } from '@/api/roles';
+import { getRoleQuotas, listRoles, restartRole, setRolePaused, type RoleInfo, type RoleQuotas } from '@/api/roles';
 import { DSHNotice } from '@/components/DSHNotice';
 import { backendLabel } from '@/lib/roleIdentity';
 import { platformMeta } from '@/lib/platformMeta';
@@ -43,11 +42,16 @@ function isServerMembersIntentNotice(notice: string): boolean {
 /* 骨架卡的张数 = 下面网格的列数 × 2 行（lg 三列），先占住首屏的高度，加载完不跳。 */
 const SKELETON_SEATS = 6;
 
+function needsBalance(role: RoleInfo): boolean {
+  return role.source !== 'dsh' && role.quota?.kind === 'api' && !role.quota.balance;
+}
+
 export default function RoleList() {
   const { t } = useTranslation();
   const avatarStyle = useAvatarStyle();
   const [dsh, setDsh] = useState<{ status: 'running' | 'stopped' | 'error'; error?: string }>();
   const [roles, setRoles] = useState<RoleInfo[]>([]);
+  const [quotas, setQuotas] = useState<RoleQuotas | null>();
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
@@ -73,12 +77,28 @@ export default function RoleList() {
       setError('');
       const [res, roster] = await Promise.all([listRoles(), listDSHMembers().then(value => ({ value })).catch(error => ({ error }))]);
       if (request !== requestId.current) return;
-      if ('error' in roster) { setMembers([]); setMemberError(errorMessage(roster.error)); }
-      else { setMembers(roster.value.members); setMemberError(''); }
+      const rosterMembers = 'error' in roster ? [] : roster.value.members;
+      setMembers(rosterMembers);
+      setMemberError('error' in roster ? errorMessage(roster.error) : '');
       const all = res.roles || [];
       // Keep bridge controls when DSH reports the same registered bot.
-      setRoles(dshOnlyRows(all, all.filter((r) => r.source !== 'dsh').map((r) => r.name)));
+      const bridgeNames = all.filter(r => r.source !== 'dsh').map(r => r.name);
+      const visibleRoles = dshOnlyRows(all, bridgeNames);
+      setRoles(visibleRoles);
       setDsh(res.dsh);
+      setQuotas(undefined);
+      const balances = visibleRoles.filter(needsBalance).map(role => role.name);
+      const memberIds = new Set(visibleRoles.filter(role => role.source === 'dsh').map(role => dshMemberId(role.name)));
+      for (const member of rosterMembers) {
+        if (!bridgeNames.includes(member.id)) memberIds.add(member.id);
+      }
+      if (balances.length || memberIds.size) {
+        void getRoleQuotas(balances, [...memberIds]).then(result => {
+          if (request === requestId.current) setQuotas(result);
+        }).catch(() => {
+          if (request === requestId.current) setQuotas(null);
+        });
+      }
     } catch (e: any) {
       if (request === requestId.current) setError(e.message || 'Failed to load roles');
     } finally {
@@ -391,7 +411,13 @@ export default function RoleList() {
                     </p>
                   )}
 
-                  <RoleCardQuota name={role.name} memberId={role.source === 'dsh' ? dshMemberId(role.name) : undefined} quota={role.quota} roles={roles} />
+                  <RoleCardQuota
+                    name={role.name}
+                    quota={role.quota}
+                    result={role.source === 'dsh' ? quotas?.members[dshMemberId(role.name)] : quotas?.roles[role.name]}
+                    loading={quotas === undefined && (role.source === 'dsh' || needsBalance(role))}
+                    failed={quotas === null && (role.source === 'dsh' || needsBalance(role))}
+                  />
 
                   {role.platforms
                     ?.filter((p) => p.notice && !isServerMembersIntentNotice(p.notice))
@@ -468,7 +494,7 @@ export default function RoleList() {
               <p className="font-semibold text-ink">{m.name}</p>
             </div>
             {memberSummary(m)}
-            <RoleCardQuota name={`dsh:${m.id}`} memberId={m.id} roles={roles} />
+            <RoleCardQuota name={`dsh:${m.id}`} result={quotas?.members[m.id]} loading={quotas === undefined} failed={quotas === null} />
             {settingsLink('dsh', m.id)}
           </article>)}
         </div>

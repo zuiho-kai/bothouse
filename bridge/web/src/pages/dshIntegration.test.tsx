@@ -25,6 +25,7 @@ async function render(path: string) {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     expect(init?.method).toBe('GET');
     const key = String(input).replace('/api/v1', '').split('?')[0];
+    if (key === '/roles/quotas') return { status: 200, json: async () => ({ ok: true, data: { roles: {}, members: {} } }) };
     if (!(key in responses)) throw new Error(`Unexpected endpoint ${key}`);
     const data = responses[key];
     if (data instanceof Error) throw data;

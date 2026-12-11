@@ -7,7 +7,7 @@ import RoleList from './RoleList';
 // #3100: the team page speaks the user's language and shows no internal ids.
 const mocks = vi.hoisted(() => ({ roles: vi.fn(), members: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, def?: unknown) => typeof def === 'string' ? def : key, i18n: { language: 'zh' } }) }));
-vi.mock('@/api/roles', () => ({ listRoles: mocks.roles, restartRole: vi.fn(), setRolePaused: vi.fn() }));
+vi.mock('@/api/roles', () => ({ listRoles: mocks.roles, getRoleQuotas: async () => ({ roles: {}, members: {} }), restartRole: vi.fn(), setRolePaused: vi.fn() }));
 vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, deleteDSHMember: vi.fn(), getDSHModelRoutes: vi.fn(), getDSHCliOptions: vi.fn(), createDSHMember: vi.fn(), updateDSHMember: vi.fn() }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

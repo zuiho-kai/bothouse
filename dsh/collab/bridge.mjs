@@ -303,13 +303,23 @@ export class Bridge {
 
   /** Subscription windows or the current API account balance; undefined when unavailable. */
   async roleQuota(memberId, voter) {
+    return (await this.roleQuotas([{ id: memberId, voter }]))?.[memberId] ?? undefined;
+  }
+
+  /** Read the role list once and share the balance lookup when members resolve to the same role. */
+  async roleQuotas(members) {
     const r = await this.api('GET', 'roles');
-    const role = r?.ok ? r.data?.roles?.find(x => x?.name === memberId || (voter && x?.name === voter)) : undefined;
-    if (role?.quota?.kind === 'api') {
-      const balance = await this.api('GET', 'roles/' + encodeURIComponent(role.name) + '/balance');
-      return balance?.ok ? balance.data?.quota : { kind: 'api' };
-    }
-    return role?.quota?.windows?.length ? role.quota : undefined;
+    if (!r?.ok) return undefined;
+    const balances = new Map();
+    return Object.fromEntries(await Promise.all(members.map(async ({ id, voter }) => {
+      const role = r.data?.roles?.find(x => x?.name === id || (voter && x?.name === voter));
+      if (role?.quota?.kind !== 'api') return [id, role?.quota?.windows?.length ? role.quota : null];
+      if (!balances.has(role.name)) {
+        const path = 'roles/' + encodeURIComponent(role.name) + '/balance';
+        balances.set(role.name, this.api('GET', path).then(balance => balance?.ok ? balance.data?.quota ?? null : { kind: 'api' }));
+      }
+      return [id, await balances.get(role.name)];
+    })));
   }
 
   /**

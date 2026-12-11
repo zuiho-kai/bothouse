@@ -3,18 +3,16 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RoleList from './RoleList';
-import { getRoleBalance, listRoles, type RoleInfo } from '@/api/roles';
-import { getDSHMemberQuota } from '@/api/dsh';
+import { getRoleQuotas, listRoles, type RoleInfo } from '@/api/roles';
 
 vi.mock('@/api/roles', () => ({
   listRoles: vi.fn(),
-  getRoleBalance: vi.fn(),
+  getRoleQuotas: vi.fn(),
   restartRole: vi.fn(),
   setRolePaused: vi.fn(),
 }));
 vi.mock('@/api/dsh', () => ({
   listDSHMembers: vi.fn(async () => ({ members: [] })),
-  getDSHMemberQuota: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -196,7 +194,7 @@ describe('RoleList quota display', () => {
     expect(container.querySelector('[data-testid="role-quota-role-empty-quota"]')?.textContent).toContain('当前接入没有可用的额度数据');
   });
 
-  it('shows account balances and explains missing DSH balances and failed requests', async () => {
+  it('makes one quota request per refresh and uses its results across the cards', async () => {
     const base: RoleInfo = {
       name: 'relay', agent_type: 'dsh', model: 'm', online: true, busy: false,
       current_task: '', paused: false, platforms: [], sessions_count: 0,
@@ -206,17 +204,16 @@ describe('RoleList quota display', () => {
       { ...base, name: 'dsh:helper', source: 'dsh' },
       { ...base, name: 'dsh:offline', source: 'dsh' },
     ] });
-    vi.mocked(getRoleBalance).mockResolvedValue({ kind: 'api', balance: { currency: 'USD', amount: 0 } });
-    vi.mocked(getDSHMemberQuota)
-      .mockImplementation(async id => {
-        if (id === 'offline') throw new Error('offline');
-        return { kind: 'api', balance: null };
-      });
+    vi.mocked(getRoleQuotas).mockResolvedValue({
+      roles: { relay: { quota: { kind: 'api', balance: { currency: 'USD', amount: 0 } } } },
+      members: { helper: { quota: { kind: 'api' } }, offline: { quota: null, failed: true } },
+    });
     const container = await renderRoleList();
-    expect(getRoleBalance).toHaveBeenCalledWith('relay');
-    expect(getDSHMemberQuota).toHaveBeenCalledWith('helper');
+    expect(getRoleQuotas).toHaveBeenCalledExactlyOnceWith(['relay'], ['helper', 'offline']);
     expect(container.querySelector('[data-testid="role-quota-relay"]')?.textContent).toContain('USD 0.00');
     expect(container.querySelector('[data-testid="role-quota-dsh:helper"]')?.textContent).toContain('服务商没有返回账户余额');
     expect(container.querySelector('[data-testid="role-quota-dsh:offline"]')?.textContent).toContain('暂时无法读取额度');
+    await act(async () => window.dispatchEvent(new Event('cc:refresh')));
+    expect(getRoleQuotas).toHaveBeenCalledTimes(2);
   });
 });

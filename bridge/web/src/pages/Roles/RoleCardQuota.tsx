@@ -1,42 +1,23 @@
-import { useEffect, useState } from 'react';
 import { Gauge } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { getDSHMemberQuota } from '@/api/dsh';
-import { getRoleBalance, type RoleInfo, type RoleQuota } from '@/api/roles';
+import type { RoleQuota, RoleQuotaResult } from '@/api/roles';
 import { cn } from '@/lib/utils';
-import { LOW, measuredWindows, quotaLeft } from '../../../../../dsh/packages/client-ui-discord/src/shared/quota';
+import { LOW, measuredWindows, quotaLeft } from '@dsh-shared/quota';
 
-export function RoleCardQuota({ name, memberId, quota, roles }: {
+export function RoleCardQuota({ name, quota, result, loading, failed }: {
   name: string;
-  memberId?: string;
   quota?: RoleQuota;
-  roles: RoleInfo[];
+  result?: RoleQuotaResult;
+  loading: boolean;
+  failed: boolean;
 }) {
   const { t } = useTranslation();
-  const source = memberId ? 'dsh' : quota?.kind === 'api' && !quota.balance ? 'api' : undefined;
-  const [result, setResult] = useState<{ quota: RoleQuota | null; failed: boolean }>();
-
-  useEffect(() => {
-    if (!source) return;
-    let current = true;
-    async function load() {
-      try {
-        const value = source === 'dsh' ? await getDSHMemberQuota(memberId!) : await getRoleBalance(name);
-        if (current) setResult({ quota: value, failed: false });
-      } catch {
-        if (current) setResult({ quota: null, failed: true });
-      }
-    }
-    void load();
-    return () => { current = false; };
-  }, [memberId, name, roles, source]);
-
-  const value = (source ? result?.quota : undefined) ?? quota;
+  const value = result?.quota ?? quota;
   const windows = measuredWindows(value);
   const balance = value?.balance;
-  const reason = source && result?.failed
+  const reason = failed || result?.failed
     ? t('roles.quotaReadFailed', '暂时无法读取额度')
-    : source && !result
+    : loading
       ? t('common.loading')
       : value?.kind === 'api'
         ? t('roles.balanceUnavailable', '服务商没有返回账户余额')
