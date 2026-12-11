@@ -1022,6 +1022,7 @@ func (e *Engine) Stop() error {
 	// event reader can persist state after Stop returns.
 	e.messageWorkers.Wait()
 	e.productPyWG.Wait() // the role-PATH python3 link is not written into the data dir after Stop
+	stopTurnSupervisor(e) // no broken-turn supervisor writes the journal after Stop
 	if len(errs) > 0 {
 		return fmt.Errorf("engine stop errors: %v", errs)
 	}

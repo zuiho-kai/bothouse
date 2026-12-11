@@ -38,6 +38,9 @@ var (
 	turnSuperviseScan = time.Minute
 	// source: turnResumeStagger (reviewed plan M4 item 3): resumes start 10 seconds apart.
 	turnSuperviseStagger = 10 * time.Second
+	// source: #2885 CI: Engine.Stop waits this long for running supervisor work, which
+	// sees the cancelled context at its next step; past it Stop goes on with a warning.
+	turnSuperviseStopWait = 5 * time.Second
 )
 
 type brokenAction int
@@ -241,6 +244,8 @@ type turnSupervisor struct {
 	loop    sync.Once
 	sem     chan struct{}
 	next    time.Time // earliest start of the next resume (stagger)
+	wg      sync.WaitGroup
+	stopped bool // stopTurnSupervisor ran: start no new work
 	// hooks for tests
 	onDecide func(en TurnJournalEntry, d brokenDecision)
 }
@@ -324,7 +329,50 @@ func brokenEnvNow(e *Engine) brokenEnv {
 // superviseBroken hands the broken entry turnID to the supervisor.
 func superviseBroken(e *Engine, turnID string) {
 	startTurnSupervisor(e)
-	go superviseOne(e, turnID)
+	superviseGo(e, turnID)
+}
+
+// superviseGo runs superviseOne in a goroutine that stopTurnSupervisor waits for.
+func superviseGo(e *Engine, turnID string) {
+	s := turnSupOf(e)
+	s.mu.Lock()
+	if s.stopped || e.ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.wg.Done()
+		superviseOne(e, turnID)
+	}()
+}
+
+// stopTurnSupervisor stops the planned re-decisions and waits (bounded) for running
+// ones, so no supervisor write lands after the engine stopped. Call after e.cancel().
+func stopTurnSupervisor(e *Engine) {
+	v, ok := turnSups.Load(e)
+	if !ok {
+		return
+	}
+	s := v.(*turnSupervisor)
+	s.mu.Lock()
+	s.stopped = true
+	for id, t := range s.timers {
+		if t.Stop() {
+			s.wg.Done() // the callback will not run
+		}
+		delete(s.timers, id)
+	}
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(turnSuperviseStopWait):
+		slog.Warn("turn supervisor: stop wait timed out", "engine", e.name)
+	}
+	turnSups.Delete(e)
 }
 
 func startTurnSupervisor(e *Engine) {
@@ -356,7 +404,7 @@ func superviseScan(e *Engine) {
 		pending := s.timers[en.TurnID] != nil || s.busy[en.TurnID]
 		s.mu.Unlock()
 		if !pending {
-			go superviseOne(e, en.TurnID)
+			superviseGo(e, en.TurnID)
 		}
 	}
 }
@@ -365,20 +413,29 @@ func superviseLater(e *Engine, turnID string, d time.Duration) {
 	s := turnSupOf(e)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopped || e.ctx.Err() != nil {
+		return
+	}
 	if s.timers == nil {
 		s.timers = map[string]*time.Timer{}
 	}
-	if t := s.timers[turnID]; t != nil {
-		t.Stop()
+	if t := s.timers[turnID]; t != nil && t.Stop() {
+		s.wg.Done() // the replaced callback will not run
 	}
-	s.timers[turnID] = time.AfterFunc(d, func() {
+	s.wg.Add(1)
+	var t *time.Timer
+	t = time.AfterFunc(d, func() {
+		defer s.wg.Done()
 		s.mu.Lock()
-		delete(s.timers, turnID)
+		if s.timers[turnID] == t {
+			delete(s.timers, turnID)
+		}
 		s.mu.Unlock()
 		if e.ctx.Err() == nil {
 			superviseOne(e, turnID)
 		}
 	})
+	s.timers[turnID] = t
 }
 
 // superviseOne decides the entry turnID now and acts on it.
@@ -398,7 +455,9 @@ func superviseOne(e *Engine, turnID string) {
 	}
 	s.busy[turnID] = true
 	if t := s.timers[turnID]; t != nil {
-		t.Stop()
+		if t.Stop() {
+			s.wg.Done() // its callback will not run
+		}
 		delete(s.timers, turnID)
 	}
 	s.mu.Unlock()
