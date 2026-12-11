@@ -179,7 +179,15 @@ func channelPageDown(missSince *time.Time, now time.Time) bool {
 
 func channelPageAnswers(port int) bool {
 	c := http.Client{Timeout: cloudWebTestTimeout}
-	resp, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/collab/api/state", port))
+	target := fmt.Sprintf("127.0.0.1:%d", port)
+	req, err := http.NewRequest(http.MethodGet, "http://"+target+"/collab/api/state", nil)
+	if err != nil {
+		return false
+	}
+	if host, ok := FindLocalDSHHost(); ok && host.target == target {
+		req.Header.Set("X-Collab-Local", host.ownerToken)
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		return false
 	}
