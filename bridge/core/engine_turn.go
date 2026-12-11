@@ -958,6 +958,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		}
 	}
 	isResume := startSessionID != ""
+	startedFresh := !isResume // maomao fork: see MarkFreshContext below
 
 	startDone := make(chan struct{})
 	placeholder := &interactiveState{
@@ -1046,7 +1047,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				return agent.StartSession(WithSessionSettings(e.ctx, settings), "")
 			})
 			startElapsed = time.Since(startAt)
-			isResume = false
+			startedFresh = true
 			if err == nil {
 				slog.Info("fresh session started after resume fallback",
 					"session_key", sessionKey, "elapsed", startElapsed)
@@ -1132,7 +1133,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		}
 	}
 
-	if !isResume {
+	if startedFresh {
 		// maomao fork: the new context holds none of the channel's earlier images;
 		// the first turn re-attaches the recent ones (freshContextImages).
 		session.MarkFreshContext()
@@ -1153,7 +1154,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState
 
-	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", isResume, "elapsed", startElapsed)
+	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", !startedFresh, "elapsed", startElapsed)
 
 	e.emitEvent(HookEvent{
 		Event:      HookEventSessionStarted,
@@ -1161,7 +1162,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		Platform:   p.Name(),
 		Extra: map[string]any{
 			"agent_session_id": session.GetAgentSessionID(),
-			"is_resume":        isResume,
+			"is_resume":        !startedFresh,
 		},
 	})
 
