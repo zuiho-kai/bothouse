@@ -646,6 +646,8 @@ export async function apply(ctx, rawConfig) {
       }
       return json(res, 200, { me: speaker(req).author, lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null,
+        // #2731: the guide's 选主 bot step is done once the user picked one (an install's auto pick is not a pick).
+        lead_picked: leadState.picked(),
         rooms: store.roomsView().map(r => ({ ...r, lead_id: store.leadId(r.id), effective_lead_id: hub.defaultReplyIn(r.id)?.id ?? null,
           ...store.folderView(r.id, config.workspacePath) })), members: hub.memberView(),
         thinking: Object.fromEntries([...hub.thinking].map(([k, v]) => [k, [...v]])),
@@ -672,10 +674,21 @@ export async function apply(ctx, rawConfig) {
         const id = String(body?.lead_id ?? '').trim();
         const member = hub.members.get(id);
         if (member === undefined || member.kind === 'human') throw new CollabError('member-missing', `member ${id} is not a routable role`);
+        const before = leadState.selected();
         leadState.set(id, member.name);
+        // #2731: the channels the old primary held as their own (the first start gives each chat channel the
+        // auto-picked one, roster.seedDefaults) follow the new pick, or 选主 bot would change nothing there.
+        if (before !== undefined && before !== id) {
+          for (const room of store.rooms()) {
+            if (room.kind !== 'chat' || store.leadId(room.id) !== before || !hub.routableIn(room.id).some(m => m.id === id)) continue;
+            store.setLead(room.id, id);
+            hub.emit({ type: 'room-settings', room_id: room.id, lead_id: id, effective_lead_id: hub.defaultReplyIn(room.id)?.id ?? null,
+              workspace_path: store.workspacePath(room.id, config.workspacePath), max_relay: store.relaySetting(room.id).max_relay });
+          }
+        }
         bridge.sync();
-        hub.emit({ type: 'lead', lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null });
-        return { lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null };
+        hub.emit({ type: 'lead', lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null, lead_picked: true });
+        return { lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null, lead_picked: true };
       });
     }
     // #197: one attachment streams straight to disk instead of riding base64 in the
@@ -841,6 +854,18 @@ export async function apply(ctx, rawConfig) {
       if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
       if (store.members().some(m => m.cli === cli)) return { member: store.members().find(m => m.cli === cli).name, added: false };
       const m = await roster.create({ name: CLI_NAMES[cli], cli, persona: '', nameCustomized: false });
+      // #2731: the first AI member connected here is the primary role until the user picks one (only one = that one),
+      // so the bridge does not fall back to a role the user never connected.
+      if (hub.selectedPrimaryMember() === undefined) {
+        leadState.set(m.id, m.name, { auto: true });
+        for (const room of store.rooms()) {
+          if (room.kind !== 'chat' || store.leadId(room.id) !== null) continue;
+          store.setLead(room.id, m.id);
+          hub.emit({ type: 'room-settings', room_id: room.id, lead_id: m.id, effective_lead_id: hub.defaultReplyIn(room.id)?.id ?? null,
+            workspace_path: store.workspacePath(room.id, config.workspacePath), max_relay: store.relaySetting(room.id).max_relay });
+        }
+        hub.emit({ type: 'lead', lead_id: m.id, effective_lead_id: hub.primaryMember()?.id ?? null, lead_picked: false });
+      }
       return { member: m.name, added: true };
     });
     // #2279: the page's 一键登录 for a CLI shown 需登录: the same login a message to its member opens (cliLogin,

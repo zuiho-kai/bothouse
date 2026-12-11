@@ -85,7 +85,7 @@ it('puts the guide card at the top of the log with progress and × only (no 稍�
   render(<ChannelsPage {...props(base)} />)
   const c = card()!
   expect(c.closest('[role="log"]')).toBeTruthy()
-  expect(within(c).getByText(tr('guideProgress', { done: 0, total: 2 }))).toBeTruthy()
+  expect(within(c).getByText(tr('guideProgress', { done: 0, total: 3 }))).toBeTruthy()
   expect(within(c).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0')
   expect(within(c).getByRole('button', { name: zh.guideClose })).toBeTruthy()
   expect(within(c).queryByRole('button', { name: '稍后再说' })).toBeNull()
@@ -104,7 +104,7 @@ it('stays at the top of the log even after a member is connected and messages ar
   const afterChat: ChannelSnapshot = { ...base, members: [me, claude], messages: [said] }
   render(<ChannelsPage {...props(afterChat)} />)
   expect(card()).toBeTruthy()
-  expect(within(card()!).getByText(tr('guideProgress', { done: 2, total: 2 }))).toBeTruthy()
+  expect(within(card()!).getByText(tr('guideProgress', { done: 3, total: 3 }))).toBeTruthy()
   expect(within(card()!).getByText(zh.guideFirstDone)).toBeTruthy()
   expect(foot()).toBeNull()
   // Simulated reload: still expanded because × was never clicked.
@@ -242,7 +242,7 @@ it('the DSH CLI\'s 接 API form checks its fields and sends the key once', async
 it('发第一条消息 fills the composer with an @ to the connected member', () => {
   const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
   render(<ChannelsPage {...props({ ...base, members: [me, claude] })} />)
-  expect(within(card()!).getByText(tr('guideProgress', { done: 1, total: 2 }))).toBeTruthy()
+  expect(within(card()!).getByText(tr('guideProgress', { done: 2, total: 3 }))).toBeTruthy()
   fireEvent.click(within(card()!).getByText(zh.guideFirstTitle))
   const input = document.querySelector('textarea') as HTMLTextAreaElement
   expect(input.value).toBe(tr('guideFirstText', { name: 'Claude' }))
@@ -267,6 +267,47 @@ it('cli source: a 404 marks the host unsupported; a finished install that is sti
   await g.installCli('kimi')
   expect(data.supported).toBe(true)
   expect(data.installs.kimi).toMatchObject({ state: 'failed', error: 'not-detected', typed: 'sh x' })
+})
+
+it('#2731 选主 bot lists only the AI members connected here (no Claude Code assumed) and sets the one clicked', async () => {
+  const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
+  const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
+  const a = { ...actions(), setPrimary: vi.fn(async () => {}) }
+  // the install's auto pick is codex; the user has not picked yet
+  render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'codex-cli', effectiveLeadId: 'codex-cli', leadPicked: false }, a)} />)
+  const row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
+  expect(within(row).getByText(zh.guidePrimaryTitle)).toBeTruthy()
+  expect(within(row).getByText(zh.guidePrimaryDesc)).toBeTruthy()
+  const options = within(row).getAllByRole('radio').map(b => b.textContent)
+  expect(options).toEqual(['Codex CLI', 'DSH CLI'])
+  expect(row.textContent).not.toContain('Claude')
+  expect(within(row).queryByText('✓')).toBeNull()
+  fireEvent.click(within(row).getByRole('radio', { name: 'DSH CLI' }))
+  await waitFor(() => { expect(a.setPrimary).toHaveBeenCalledWith('dsh-cli') })
+})
+
+it('#2731 选主 bot is done once picked, and by itself when only one AI is connected', () => {
+  const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
+  const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
+  render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', effectiveLeadId: 'dsh-cli', leadPicked: true })} />)
+  let row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
+  expect(within(row).getByText(tr('guidePrimaryDone', { name: 'DSH CLI' }))).toBeTruthy()
+  expect(within(row).getByRole('radio', { name: 'DSH CLI' }).getAttribute('aria-checked')).toBe('true')
+  expect(within(row).getByText('✓')).toBeTruthy()
+  cleanup()
+  render(<ChannelsPage {...props({ ...base, members: [me, codex], leadId: 'codex-cli', leadPicked: false })} />)
+  row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
+  expect(within(row).getByText(tr('guidePrimaryOnly', { name: 'Codex CLI' }))).toBeTruthy()
+  expect(within(row).queryAllByRole('radio')).toHaveLength(0)
+  expect(within(row).getByText('✓')).toBeTruthy()
+})
+
+it('#2731 发第一条消息 @s the main bot the user picked', () => {
+  const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
+  const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
+  render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', effectiveLeadId: 'dsh-cli', leadPicked: true })} />)
+  fireEvent.click(within(card()!).getByText(zh.guideFirstTitle))
+  expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe(tr('guideFirstText', { name: 'DSH CLI' }))
 })
 
 it('#3150 the onboarding card shows only in the first channel; a later channel starts blank', () => {

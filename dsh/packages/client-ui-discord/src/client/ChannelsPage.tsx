@@ -1609,6 +1609,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     // user creates starts as a blank conversation instead of a full-screen card.
     primary: state.rooms.find(r => r.kind !== 'workspace' && r.dm_member == null)?.id === state.roomId,
     members: state.members, messages: state.messages, setHeartbeat: setMemberHeartbeat, t,
+    leadId: state.effectiveLeadId ?? state.leadId, leadPicked: state.leadPicked,
     fill: (text) => { guideFill.current(text) },
     openMember: (member) => { setDrawer(undefined); if (member === null) setAdding(true); else togglePopout(member.id, undefined, 'side', `guide-${member.id}`, member) },
   })

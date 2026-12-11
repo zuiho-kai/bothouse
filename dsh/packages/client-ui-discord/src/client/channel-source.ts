@@ -123,6 +123,8 @@ export interface ChannelMember {
   readonly model?: MemberModel | string | null
   /** Local CLI members only: which CLI the member runs as. */
   readonly cli?: 'claude' | 'codex' | 'gemini'
+  /** #321: a stored third-party chat bot; it never leads. */
+  readonly external?: boolean
   /** Local CLI members only: DSH permission preset for its tool calls; absent means DSH's default (workspace-write). */
   readonly permissionPreset?: PermissionPreset
   /** DSH members only. */
@@ -454,6 +456,8 @@ export interface ChannelSnapshot {
   readonly leadId: string | null
   /** Effective fallback role shown in the selector before an explicit choice. */
   readonly effectiveLeadId?: string | null
+  /** #2731: the user picked the primary role (an install's auto pick is not a pick): the guide's 选主 bot is done. */
+  readonly leadPicked?: boolean
   /** Task board of the selected room's chat channel (itself and its workspaces), newest first. */
   readonly tasks?: readonly ChannelTask[]
   /** Chat channel the board belongs to. */
@@ -643,7 +647,7 @@ type ServiceEvent =
   | { readonly type: 'task'; readonly task: ChannelTask; readonly chat_id: number }
   /** #2404: the bridge's task board changed in chat channel room_id (dsh/collab/cloudweb.mjs boardChanged). */
   | { readonly type: 'board'; readonly room_id: number }
-  | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null }
+  | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null; readonly lead_picked?: boolean }
   | { readonly type: 'clis'; readonly cli: string }
   /** #2404: dsh/collab/plugin.mjs emits these three: accounts changed, join requests, friends. */
   | { readonly type: 'accounts' }
@@ -1034,7 +1038,7 @@ export function createChannelSource(transport: ChannelTransport): {
       case 'queue': return { ...current, queued: { ...current.queued, [String(event.room_id)]: event.queued } }
       case 'rooms': return { ...current, rooms: event.rooms.map(r => ({ ...current.rooms.find(old => old.id === r.id), ...r })) }
       case 'room-settings': return { ...current, rooms: current.rooms.map(r => r.id === event.room_id || r.parent_id === event.room_id ? { ...r, lead_id: event.lead_id, effective_lead_id: event.effective_lead_id, workspace_path: event.workspace_path, max_relay: event.max_relay ?? r.max_relay, extra_paths: event.extra_paths ?? r.extra_paths, folder_set: event.folder_set ?? r.folder_set, ...(event.access !== undefined ? { access_rev: (r.access_rev ?? 0) + 1 } : {}) } : r) }
-      case 'lead': return { ...current, leadId: event.lead_id, effectiveLeadId: event.effective_lead_id ?? event.lead_id }
+      case 'lead': return { ...current, leadId: event.lead_id, effectiveLeadId: event.effective_lead_id ?? event.lead_id, leadPicked: event.lead_picked ?? current.leadPicked }
       case 'accounts': return { ...current, accountsTick: (current.accountsTick ?? 0) + 1 }
       case 'joins': return { ...current, joins: event.joins ?? [] }
       case 'guests': return { ...current, guests: event.guests ?? [] }
@@ -1099,7 +1103,7 @@ export function createChannelSource(transport: ChannelTransport): {
     const previous = snapshot
     const current = (): boolean => lifetime === owner && pending === read && !read.controller.signal.aborted
     try {
-      const state = await request<{ rooms: ChannelRoom[]; members: ChannelMember[]; thinking: Record<string, string[]>; queued?: Record<string, Record<string, number[]>>; lead_id?: string | null; effective_lead_id?: string | null; max_upload_bytes?: number; max_text_chars?: number;
+      const state = await request<{ rooms: ChannelRoom[]; members: ChannelMember[]; thinking: Record<string, string[]>; queued?: Record<string, Record<string, number[]>>; lead_id?: string | null; effective_lead_id?: string | null; lead_picked?: boolean; max_upload_bytes?: number; max_text_chars?: number;
         guest?: boolean; guests?: ChannelMember[]; joins?: JoinRequest[]; local?: boolean; standalone?: boolean; me?: string }>(
         'collab/api/state', { signal: read.controller.signal },
       )
@@ -1183,7 +1187,7 @@ export function createChannelSource(transport: ChannelTransport): {
       let next: ChannelSnapshot = {
         phase: 'ready', error: undefined, lockHolder: undefined, lockDataDir: undefined, lockPath: undefined, lockFree: undefined, rooms: state.rooms, roomId,
         members: state.members, thinking: state.thinking, queued: state.queued ?? {}, messages: rows, hasMoreOlder, hasMoreNewer,
-        leadId: state.lead_id ?? null, effectiveLeadId: state.effective_lead_id ?? state.lead_id ?? null,
+        leadId: state.lead_id ?? null, effectiveLeadId: state.effective_lead_id ?? state.lead_id ?? null, leadPicked: state.lead_picked === true,
         maxUploadBytes: uploadLimit,
         maxTextChars: textLimit,
         tasks: keepBoard ? previous.tasks : [], taskChat: keepBoard ? previous.taskChat : undefined,

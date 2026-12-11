@@ -9,7 +9,7 @@ import type { NS } from '../locales.ts'
 import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import { copyText } from '../clipboard.ts'
 import { NO_GUIDE, type GuideActions, type GuideData } from './cli-source.ts'
-import { cliCards, firstMessage, guideProgress, moreCards, readiness, talked as hasTalked } from './guide-model.ts'
+import { cliCards, firstMessage, guideProgress, moreCards, primaryChoices, primaryDone, readiness, talked as hasTalked } from './guide-model.ts'
 import { HeartbeatRow } from '../../shared/HeartbeatControl.tsx'
 import type { RowHandlers, RowUi } from './CliRow.tsx'
 import { GuideCard, GuideFoot, InstallDialog } from './GuideViews.tsx'
@@ -38,6 +38,9 @@ export interface GuideInput {
   readonly primary?: boolean
   readonly members: readonly ChannelMember[]
   readonly messages: readonly ChannelMessage[]
+  /** #2731 选主 bot: the product-wide primary role now (selected, else the fallback) and whether the user picked it. */
+  readonly leadId?: string | null | undefined
+  readonly leadPicked?: boolean | undefined
   /** Put text in the composer (发第一条消息). */
   readonly fill: (text: string) => void
   /** Open MemberDialog to add (null) or edit a member. */
@@ -59,7 +62,7 @@ export interface GuideOutput {
   readonly reopen: (() => void) | undefined
 }
 
-export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, dm, primary = true, members, messages, fill, openMember, setHeartbeat, t }: GuideInput): GuideOutput {
+export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, dm, primary = true, members, messages, leadId, leadPicked, fill, openMember, setHeartbeat, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [folded, setFolded] = useState(false)
   // /guide typed in a later channel opens the card there.
@@ -95,7 +98,19 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
 
   const cards = useMemo(() => cliCards(data.check, members), [data.check, members])
   const more = useMemo(() => moreCards(data.check, members), [data.check, members])
-  const progress = guideProgress(cards, messages)
+  const choices = useMemo(() => primaryChoices(members), [members])
+  const primaryOk = primaryDone(choices, leadId, leadPicked === true)
+  const [primaryBusy, setPrimaryBusy] = useState('')
+  const [primaryError, setPrimaryError] = useState('')
+  const pickPrimary = (id: string): void => {
+    if (actions?.setPrimary === undefined) return
+    setPrimaryBusy(id); setPrimaryError('')
+    actions.setPrimary(id).then(
+      () => { setPrimaryBusy('') },
+      (error: unknown) => { setPrimaryBusy(''); setPrimaryError(t('guidePrimaryFailed', { message: messageOf(error) })) },
+    )
+  }
+  const progress = guideProgress(cards, messages, primaryOk)
 
   // Back from the browser after 一键登录 (or from a terminal after a hand install): check again (old page 2188).
   const waiting = cards.some(c => c.kind === 'login' || c.kind === 'missing') || Object.keys(data.loggingIn).length > 0
@@ -165,7 +180,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
   const canShow = (available || scanning) && roomId !== undefined && !dm
   const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false); setFolded(false); setOpenedIn(roomId) } : undefined
   const cardShown = canShow && !collapsed && (primary || openedIn === roomId)
-  const first = firstMessage(members)
+  const first = firstMessage(members, leadId)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
   const rows = { cards, more, data, ui, on, t }
@@ -177,6 +192,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
       ? <GuideCard
           {...rows}
           progress={progress}
+          primary={{ choices, leadId: leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
           firstText={firstText}
           talked={hasTalked(messages)}
           folded={folded}

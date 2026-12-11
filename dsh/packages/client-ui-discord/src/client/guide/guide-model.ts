@@ -68,15 +68,29 @@ export function moreCards(check: CliCheck | null, members: readonly ChannelMembe
   return (check?.all ?? []).filter(a => !top.has(a.cli) && !HIDDEN_CLIS.has(a.cli)).map(a => cliCard(check, members, a.cli))
 }
 
+/**
+ * #2731 选主 bot: the AI members this user actually connected (no CLI is assumed: user 12-10「用户不准备接入claude code也设为主bot」).
+ * External chat bots never lead (hub.mjs selectedPrimaryMember).
+ */
+export function primaryChoices(members: readonly ChannelMember[]): ChannelMember[] {
+  return members.filter(m => m.kind !== 'human' && m.external !== true)
+}
+
+/** 选主 bot is done once the user picked one of them, or by itself when only one is connected. */
+export function primaryDone(choices: readonly ChannelMember[], leadId: string | null | undefined, picked: boolean): boolean {
+  if (choices.length === 1) return true
+  return picked && choices.some(m => m.id === leadId)
+}
+
 /** Someone (the owner or a member) has said something in this channel; system notices do not count. */
 export const talked = (messages: readonly ChannelMessage[]): boolean => messages.some(m => m.author_kind !== 'system')
 
 /**
- * The guide's counted steps: 连接一个 AI 队友 and 发第一条消息 (the old page folded the guide once both were true,
+ * The guide's counted steps: 连接一个 AI 队友, 选主 bot (#2731) and 发第一条消息 (the old page folded the guide once both were true,
  * #2353 走查 19: with one CLI installed the others stay 未安装 for good, so 「all ready」 can not be the bar).
  */
-export function guideProgress(cards: readonly CliCard[], messages: readonly ChannelMessage[]): { done: number; total: number } {
-  const steps = [cards.some(c => c.kind === 'ready'), talked(messages)]
+export function guideProgress(cards: readonly CliCard[], messages: readonly ChannelMessage[], primary = false): { done: number; total: number } {
+  const steps = [cards.some(c => c.kind === 'ready'), primary, talked(messages)]
   return { done: steps.filter(Boolean).length, total: steps.length }
 }
 
@@ -85,10 +99,10 @@ export function readiness(cards: readonly CliCard[]): { ready: number; installed
   return { ready: cards.filter(c => c.kind === 'ready').length, installed: cards.filter(c => c.kind !== 'missing').length, total: cards.length }
 }
 
-/** 发第一条消息: a line that @-mentions a connected member (old page starters()[0]). */
-export function firstMessage(members: readonly ChannelMember[]): string | undefined {
+/** 发第一条消息: a line that @-mentions the main bot (#2731), else a connected member (old page starters()[0]). */
+export function firstMessage(members: readonly ChannelMember[], leadId?: string | null): string | undefined {
   const agents = members.filter(m => m.kind !== 'human')
   if (agents.length === 0) return undefined
-  const a = ['claude', 'codex', 'antigravity', 'gemini'].map(cli => agentOf(members, cli)).find(Boolean) ?? agents[0]!
+  const a = agents.find(m => m.id === leadId) ?? ['claude', 'codex', 'antigravity', 'gemini'].map(cli => agentOf(members, cli)).find(Boolean) ?? agents[0]!
   return a.name
 }
