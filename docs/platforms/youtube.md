@@ -11,4 +11,4 @@ video_id = "your-video-id"
 allow_from = "UCaaaaaaaaaaaaaaaaaaaaaa,UCbbbbbbbbbbbbbbbbbbbbbb"
 ~~~
 
-Use the video ID from the public livestream's watch URL. Use YouTube channel IDs beginning with `UC` in `allow_from`. The adapter follows the active chat for that video and skips the initial backlog. See the shared guide for access options, queue settings, and pet binding. [Livestream chat with the desktop pet](livestream.md)
+Use the video ID from the public livestream's watch URL. Set `allow_from = "all"` to admit any viewer in the live chat. For restricted access, list comma-separated YouTube channel IDs beginning with `UC`. The adapter follows the active chat for that video and skips the initial backlog. See the shared guide for access options, queue settings, and pet binding. [Livestream chat with the desktop pet](livestream.md)
