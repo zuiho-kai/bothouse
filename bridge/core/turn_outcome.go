@@ -29,7 +29,6 @@ const (
 	OutcomeReasonResult          = "result"
 	OutcomeReasonResultError     = "result_error"
 	OutcomeReasonRefusal         = "refusal"
-	OutcomeReasonCompacting      = "auto_compact"
 	OutcomeReasonUnrecorded      = "unrecorded"
 	OutcomeReasonShutdown        = "shutdown"
 	OutcomeReasonError           = "error"
