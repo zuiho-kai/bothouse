@@ -41,9 +41,16 @@ export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
     }
   }
   useLayoutEffect(() => {
-    const resize = () => setOffset(fit(shift.current))
+    const resize = () => {
+      const current = shift.current
+      const next = fit(current)
+      if (next.x !== current.x || next.y !== current.y) setOffset(next)
+    }
+    // Export errors can grow or wrap after a drag without a viewport resize.
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : undefined
+    observer?.observe(modal.current!, { box: 'border-box' })
     window.addEventListener('resize', resize)
-    return () => window.removeEventListener('resize', resize)
+    return () => { observer?.disconnect(); window.removeEventListener('resize', resize) }
   }, [])
   useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -68,7 +75,7 @@ export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
         : t('memberAvatarConvertError'))
     }
   }
-  return createPortal(<div className={`${css.dialogBackdrop} bh-motion-overlay`} data-dc-scheme={getScheme()} onMouseDown={event => {
+  return createPortal(<div className={`${css.dialogBackdrop} ${css.avatarCropBackdrop} bh-motion-overlay`} data-dc-scheme={getScheme()} onMouseDown={event => {
     event.stopPropagation()
     if (event.target === event.currentTarget) onCancel()
   }}>

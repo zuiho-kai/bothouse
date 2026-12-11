@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 // #3226: the avatar crop dialog moves by its title bar, stays inside the window, and never mixes that
 // drag up with dragging the picture inside the crop frame.
-import { cleanup, fireEvent, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { act, cleanup, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openPicker, renderCard } from './helpers/member-card.tsx'
 import { zh } from '../src/client/locales.ts'
 import { resetAvatarStyleForTest } from '../src/client/avatar-style.ts'
+
+// Vitest stubs CSS modules. Keep their local names so the real stylesheet can be applied in the layer test.
+vi.mock('../src/client/ChannelsPage.module.css', () => ({ default: new Proxy({}, { get: (_, name) => name }) }))
 
 const member = { id: 'coder', name: 'Coder', kind: 'dsh' as const, online: true, avatar: 'upload:coder.png' }
 // jsdom has no layout: the dialog is a 460×400 box centered in the window, moved by its translate.
@@ -20,7 +25,9 @@ function resizeTo(width: number, height: number) {
   fireEvent(window, new Event('resize'))
 }
 
+let dialogHeight: number
 beforeEach(() => {
+  dialogHeight = DIALOG_H
   for (const name of ['setPointerCapture', 'releasePointerCapture'] as const) {
     Object.defineProperty(HTMLElement.prototype, name, { value: vi.fn(), configurable: true, writable: true })
   }
@@ -28,7 +35,7 @@ beforeEach(() => {
     let left = 0, top = 0, width = FRAME, height = FRAME
     if (this.getAttribute('role') === 'dialog') {
       const [, x = '0', y = '0'] = /(-?[\d.]+)px (-?[\d.]+)px/.exec(this.style.translate) ?? []
-      width = DIALOG_W; height = DIALOG_H
+      width = DIALOG_W; height = dialogHeight
       left = (window.innerWidth - width) / 2 + Number(x); top = (window.innerHeight - height) / 2 + Number(y)
     }
     return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} } as DOMRect
@@ -131,6 +138,46 @@ it('#3226 pulls the dialog back inside after the window shrinks, and centers it 
   // Narrower than the dialog: no position keeps both edges in, so it centers.
   resizeTo(400, 500)
   expect(dialog.style.translate).toBe('0px -34px')
+})
+
+it('#3226 stacks the crop backdrop above the member card that opened it', async () => {
+  const { dialog } = await openCrop()
+  const backdrop = dialog.parentElement!
+  const card = document.querySelector<HTMLElement>('[data-member-popout]')!
+  const sheet = document.createElement('style')
+  sheet.textContent = readFileSync(join(import.meta.dirname, '../src/client/ChannelsPage.module.css'), 'utf8')
+  document.head.append(sheet)
+  try {
+    // jsdom does not hit-test. Compare the positioned layers themselves, not synthetic clicks on children.
+    expect(backdrop.parentElement).toBe(document.body)
+    expect(getComputedStyle(backdrop).position).toBe('fixed')
+    expect(getComputedStyle(card).position).toBe('fixed')
+    expect(Number(getComputedStyle(backdrop).zIndex)).toBeGreaterThan(Number(getComputedStyle(card).zIndex))
+  } finally { sheet.remove() }
+})
+
+it('#3226 keeps the 16px gap in a 900px viewport when an export error appears and wraps', async () => {
+  resizeTo(1440, 900) // The viewport from the member-card walkthrough, unchanged after opening.
+  const changes = new Map<Element, () => void>()
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private notify: () => void) {}
+    observe(element: Element) { changes.set(element, this.notify) }
+    disconnect() { for (const [el, notify] of changes) if (notify === this.notify) changes.delete(el) }
+  })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  const { dialog, title } = await openCrop()
+  drag(title, [300, 200], [300, 5200])
+  const bottom = window.innerHeight - 16
+  expect(dialog.getBoundingClientRect().bottom).toBe(bottom)
+  fireEvent.click(screen.getByRole('button', { name: zh.memberAvatarConfirm }))
+  expect(screen.getByRole('alert').textContent).toBe(zh.memberAvatarConvertError)
+  // Model the extra line, then a later reflow of the same alert. The viewport and pointer stay still.
+  for (const height of [DIALOG_H + 32, DIALOG_H + 64]) {
+    dialogHeight = height
+    act(() => changes.get(dialog)?.())
+    expect(dialog.getBoundingClientRect().bottom).toBe(bottom)
+    expect(dialog.getBoundingClientRect().top).toBeGreaterThanOrEqual(16)
+  }
 })
 
 it('#3226 the open animation and the title-bar drag both apply', async () => {
