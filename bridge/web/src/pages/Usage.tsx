@@ -1,7 +1,7 @@
 import UsageMembers from './UsageMembers';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, RefreshCw, X, Calendar } from 'lucide-react';
+import { Activity, RefreshCw, Calendar } from 'lucide-react';
 import { getUsage, type UsageResult, type UsageRow } from '@/api/usage';
 import { listProjects, shownNames, type ProjectSummary } from '@/api/projects';
 import { useUsageSettingsStore, formatToken, TOKEN_UNITS, type TokenUnit } from '@/store/usageSettings';
@@ -134,13 +134,6 @@ export default function Usage() {
   useEffect(() => { listProjects().then(p => setProjects(p.projects || [])).catch(() => {}); }, [revision]);
   const nameOf = shownNames(projects);
   useEffect(() => { window.addEventListener('cc:refresh', refresh); return () => window.removeEventListener('cc:refresh', refresh); }, [refresh]);
-
-  const handleResetDates = () => {
-    setStartDate('');
-    setEndDate('');
-    setSelectedPreset('pastYear');
-    setError('');
-  };
 
   const handleSelectPreset = (preset: DatePreset) => {
     const range = getPresetRange(preset, serverToday);
@@ -460,18 +453,6 @@ export default function Usage() {
               className="bg-transparent text-ink text-xs focus:outline-none"
               data-testid="usage-end-date"
             />
-            {isCustomRange && (
-              <button
-                type="button"
-                onClick={handleResetDates}
-                aria-label={t('usage.resetRange')}
-                title={t('usage.resetRange')}
-                className="text-ink-mute hover:text-ink ml-1"
-                data-testid="usage-reset-dates"
-              >
-                <X size={14} />
-              </button>
-            )}
           </div>
 
           {/* Role Filter */}

@@ -768,9 +768,14 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 				notifyCooldownSkip(engine, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
 				return
 			}
-			// #2650: a teammate runs this one; the job stays the owner's.
+			// #2650: a teammate runs this one; the job stays the owner's. Only
+			// this run's copy gets the stand-in's roles/<project> paths (its
+			// diary, say, ...); the stored job keeps the owner's.
 			slog.Info("cron: teammate runs job during provider cooldown", "id", job.ID, "project", job.Project, "stand_in", peer.name, "cooling_for", wait)
 			notifyCooldownStandIn(engine, peer, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+			run := *job
+			run.Prompt = standInPrompt(job.Prompt, job.Project, peer.name)
+			job = &run
 			engine = peer
 		}
 	}

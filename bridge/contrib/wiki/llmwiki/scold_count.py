@@ -3,7 +3,7 @@
 用户 11-23：「复盘不再一件活补一条规矩，改成把挨骂的情况归到固定几类，分类记数，哪类多就收紧对应的那一步。」
 四类和各自的闸（Fable 11-23 复盘定、用户回「可以」，~/.bothouse/roles/maomao/notes/fable-retro-1123.md:223-225）见 CLASSES。
 
-做什么：把当天用户说的话逐句交给一次 `claude -p`（无工具、不读设置、不挂 hook），每句归进
+做什么：把当天用户说的话逐句交给一次 DeepSeek（本机 magpie 网关，llmjson.http_send，无工具），每句归进
 四类之一或「不算」；四类的条目追加到明细表，计数页加一行本周累计和「本周最多的类 → 该收紧的那道闸」。
 原话只认编号：模型只回编号和类，原话、日期、来源由脚本按编号回填，模型编不出一句用户没说过的话。
 
@@ -14,15 +14,15 @@
 
 明细表 rules/scold-counts.tsv 只追加（date、week、class、quote、src、why）。计数页 scold-counts.md 每晚只加一行：
 页有行数预算、旧行不许删（lint.py PAGE_LINES、lossless.py），一天十几到几十句骂逐条写进页一周就爆，所以明细不进页。
-模型出错、超时、没装 claude：这一晚不记，返回 error，由调用方记日志（不记半截数）。
+模型出错、超时、网关不通：这一晚不记，返回 error，由调用方记日志（不记半截数）。
 """
-import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
+import argparse, datetime, json, os, re, sys, time
 from pathlib import Path
 
-MODEL = os.environ.get("SCOLD_MODEL", "haiku")  # 便宜模型够用；一天一次
-# 实测近十天话最多的一天
-# （11-17，161 句 19681 字）haiku 一次 38 秒、$0.010（notes/runs/1904/scold-timing.md）
-TIMEOUT = int(os.environ.get("SCOLD_TIMEOUT", "90"))
+# #2742 用户 12-10「全量deepseek吧」：wiki 整理各环节只用 DeepSeek，这一步也从 claude -p haiku 换到 magpie 的 DS 组
+MODEL = os.environ.get("SCOLD_MODEL", "auto/deepseek-v4.1-flash")  # 同 llmjson.MODEL；一天一次
+# 以前 haiku 实测话最多的一天（11-17，161 句 19681 字）一次 38 秒（notes/runs/1904/scold-timing.md）；DS 留宽到 300 秒
+TIMEOUT = int(os.environ.get("SCOLD_TIMEOUT", "300"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script dir
 from wikiroot import wiki_root  # noqa: E402
 WIKI = wiki_root(__file__, __name__)  # see wikiroot.py: one rule for every tool
@@ -109,19 +109,15 @@ def parse_file(path):
 
 
 def _ask(lines):
-    """一次 claude -p：返回 (items 列表, 花费)。出错抛异常。"""
-    p = subprocess.run(["claude", "-p", "--model", MODEL, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-                        "--no-session-persistence", "--system-prompt", SYSTEM, "--output-format", "json"],
-                       input="## 用户的话（逐句贴标签）\n" + "\n".join(lines), capture_output=True, text=True,
-                       timeout=TIMEOUT, cwd=tempfile.gettempdir(), env={**os.environ, "WIKI_INGEST": "1"})
-    d = json.loads(p.stdout)
-    if p.returncode != 0 or d.get("is_error"):  # 退出码非 0、is_error 都算出错，不当「全不算」
-        raise RuntimeError(f"claude 退出码 {p.returncode}{'，is_error' if d.get('is_error') else ''}")
-    txt = (d.get("result") or "").strip()
-    j = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
+    """一次 DeepSeek 调用（magpie 网关）：返回 (items 列表, 花费)。出错抛异常。网关不报花费，记 0。"""
+    import llmjson
+    txt = llmjson.http_send([{"role": "system", "content": SYSTEM},
+                             {"role": "user", "content": "## 用户的话（逐句贴标签）\n" + "\n".join(lines)}],
+                            model=MODEL, timeout=TIMEOUT)
+    j = llmjson.loads(txt)
     if not isinstance(j, dict) or not isinstance(j.get("items"), list):
         raise ValueError("结果里没有 items 数组")
-    return j["items"], round(d.get("total_cost_usd") or 0, 5)  # 花费留 5 位小数
+    return j["items"], 0
 
 
 def classify(items, ask=_ask):
@@ -136,7 +132,7 @@ def classify(items, ask=_ask):
                 cls = str(g.get("class") or "").strip()
                 res["labels"][g["id"]] = (cls if cls in NAMES else NONE, flat(g.get("why") or ""))
         res["missing"] = [it["id"] for it in items if it["id"] not in res["labels"]]
-    except Exception as e:  # 超时、没装 claude、输出不是 JSON、模型报错
+    except Exception as e:  # 超时、网关不通、输出不是 JSON、模型报错
         res["labels"], res["error"] = {}, flat(f"{type(e).__name__}: {e}")
     res["ms"] = int((time.time() - t0) * 1000)
     return res
@@ -196,7 +192,7 @@ metadata:
 {chr(10).join(f"  - {c} → {g}" for c, g, _ in CLASSES)}
 
 ## {FACTS}
-- 脚本 `~/wiki/bin/scold_count.py`：`bin/ingest.py` nightly 在 dream 之后调（scold_pass），用夜间反思当天拿到的用户原话，一次 `claude -p`（无工具，默认 haiku，`SCOLD_MODEL` 可改）逐句归类；不是骂、或四类都对不上的归「不算」。
+- 脚本 `~/wiki/bin/scold_count.py`：`bin/ingest.py` nightly 在 dream 之后调（scold_pass），用夜间反思当天拿到的用户原话，一次 DeepSeek（magpie 网关，默认 auto/deepseek-v4.1-flash，`SCOLD_MODEL` 可改）逐句归类；不是骂、或四类都对不上的归「不算」。
 - 逐条明细在 `~/wiki/rules/scold-counts.tsv`，只追加：date、week、class、quote（原话短引）、src（会话 sid8 或「HH:MM #频道」）、why。
 - 下面每晚一行，是那一周到当晚为止的累计；一周最后一晚那行就是那一周的合计。周按 ISO 周（周一到周日）。
 - 测试：`scold_count.py --file <原话文件> --out <结果.md>` 只写结果文件，不动明细表和本页。

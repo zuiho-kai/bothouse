@@ -25,15 +25,18 @@ import (
 // First Send() uses `codex exec`, subsequent ones use `codex exec resume <threadID>`.
 type codexSession struct {
 	subTaskTracker
-	workDir          string
-	model            string
-	effort           string
-	mode             string
-	baseURL          string            // provider base URL; passed as -c openai_base_url=<url>
-	modelProvider    string            // Codex model_provider name; passed as -c model_provider=<name>
-	cmd              string            // CLI binary, default "codex"
-	spawnOpts        core.SpawnOptions // run_as_user isolation (#1367); zero = bridge user
-	cliExtraArgs     []string          // extra args from cmd, prepended before exec args
+	workDir       string
+	model         string
+	effort        string
+	mode          string
+	baseURL       string            // provider base URL; passed as -c openai_base_url=<url>
+	modelProvider string            // Codex model_provider name; passed as -c model_provider=<name>
+	cmd           string            // CLI binary, default "codex"
+	spawnOpts     core.SpawnOptions // run_as_user isolation (#1367); zero = bridge user
+	cliExtraArgs  []string          // extra args from cmd, prepended before exec args
+	// fenceArgs: the folder fence's `-c` overrides (scope.go). They go after the exec subcommand:
+	// before it, Codex drops sandbox_workspace_write overrides when exec gets --sandbox.
+	fenceArgs        []string
 	extraEnv         []string
 	promptPreamble   string
 	instructionsFile string // replaces built-in base instructions (-c model_instructions_file); "" = built-in
@@ -287,6 +290,8 @@ func (cs *codexSession) buildExecArgs(prompt string, imagePaths []string) []stri
 			args = append(args, "--sandbox", "read-only", "-c", `approval_policy="never"`)
 		}
 	}
+
+	args = append(args, cs.fenceArgs...)
 
 	if cs.model != "" {
 		args = append(args, "--model", cs.model)

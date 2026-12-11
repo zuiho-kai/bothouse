@@ -43,6 +43,24 @@ def check(model, effort, project=None, session=None):
     return None
 
 
+def tiers(project=None):
+    """接活项目的派活档位 {"lead": 管事档, "work": 干活档, "hard": 难活档}（桥配置 work_model / hard_model，
+    model list 的 tier_*）；没配难活档返回 None，派活照旧。"""
+    if not _bridge.cc_bin():
+        return None
+    cmd = ["model", "list", "--json", "--project", project or _team().project()]
+    sk = _bridge.session_key()
+    if sk:
+        cmd += ["--session-key", sk]
+    try:
+        st = json.loads(_bridge.run(*cmd).stdout)
+    except ValueError:
+        return None
+    if not isinstance(st, dict) or not st.get("tier_hard"):
+        return None
+    return {"lead": st.get("tier_lead") or "", "work": st.get("tier_work") or "", "hard": st["tier_hard"]}
+
+
 def apply(ws_key, model, effort, project=None, behind_turn=False):
     """给工作区会话排上这件活的模型（下一轮生效，工作区放回时桥换回原来的）。成功返回 None，失败返回原因。"""
     if not model:

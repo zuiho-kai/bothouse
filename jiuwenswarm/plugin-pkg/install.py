@@ -14,6 +14,7 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import signal
 import re
 import shutil
 import subprocess
@@ -49,6 +50,29 @@ SEED_WIKI = (
     "要记的事（教训、用户定的事、谁是谁）写进这本 wiki：先读它的 `CLAUDE.md` 看格式，改对应的主题页，同步 `MEMORY.md` 和 `log.md`，用 `git` 提交。不写进 CLI 自带的记忆目录（如 Claude Code 的 `~/.claude/projects/*/memory`），那里队友看不到，这本 wiki 也搜不到。\n"
 )
 WIKI_MARK, WIKI_MARK_END = "<!-- conest:wiki -->", "<!-- /conest:wiki -->"  # rolewiki.go:235
+
+
+# Kill guard copied verbatim from bridge/contrib/lead/_killguard.py (#2740); test_killguard.py keeps it identical.
+class KillRefused(PermissionError):
+    pass
+
+
+def guarded_kill(pid, sig=signal.SIGTERM, group=False):
+    """Send sig to the exact pid (group=True: to the process group whose id is pid) after the guard."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        raise KillRefused(f"kill refused: not an exact pid: {pid!r}")
+    if pid <= 1:
+        raise KillRefused(f"kill refused: pid {pid} (0/1/negative would hit a whole group, launchd or every process)")
+    if pid == os.getpid():
+        raise KillRefused(f"kill refused: pid {pid} is this process")
+    if pid == os.getppid():
+        raise KillRefused(f"kill refused: pid {pid} is the parent of this process")
+    if hasattr(os, "getpgrp") and pid == os.getpgrp():
+        raise KillRefused(f"kill refused: pid {pid} leads this process's own process group")
+    if group:
+        os.killpg(pid, sig)
+    else:
+        os.kill(pid, sig)
 
 
 def sha256(data: bytes) -> str:
@@ -126,7 +150,7 @@ def stop_worker(wait: float = 15.0) -> int | None:
         while time.monotonic() < end:
             os.kill(pid, 0)
             time.sleep(0.3)
-        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        guarded_kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     except ProcessLookupError:
         pass  # gone
     return pid

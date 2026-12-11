@@ -199,12 +199,44 @@ function StepOutput({ text, t }: { text: string; t: T }) {
   )
 }
 
+/**
+ * A step can only still run while its run does: once the card is done, failed or cancelled,
+ * an open step has no reported outcome.
+ */
+function settledChips(chips: readonly StepChip[], runState: string | undefined): readonly StepChip[] {
+  return runState === 'running' ? chips : chips.map(c => c.state === 'running' ? { ...c, state: 'unknown' as const } : c)
+}
+
+/** The 详细 view (#2797): every step in order with its whole call and output open, a long output still folded. */
+export function StepList({ chips, runState, t }: { chips: readonly StepChip[]; runState?: string; t: T }) {
+  return (
+    <div className={`${css.stepOut} ${css.stepAll}`} role="group" aria-label={t('stepChips')}>
+      {settledChips(chips, runState).map((chip, i) => {
+        const { kind, input } = stepKind(chip, t)
+        return (
+          <div key={i} className={css.stepRow} data-state={chip.state}>
+            <div className={css.stepLine}>
+              <span className={css.stepMark} aria-hidden />
+              <b>{kind}</b>
+              {chip.state === 'failed' ? <em>{t('stepFailed')}</em> : <span>{t(LABEL[chip.state])}</span>}
+            </div>
+            {(input !== undefined || chip.output !== undefined) && (
+              <div className={css.stepDetail}>
+                {input !== undefined && <div className={css.stepField}><span>{t('stepInput')}</span><pre className={css.stepPre}>{input}</pre></div>}
+                {chip.output !== undefined && <StepOutput text={chip.output} t={t} />}
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function StepChips({ chips: given, runState, t, latest }: { chips: readonly StepChip[]; runState?: string; t: T; latest?: number }) {
   const [open, setOpen] = useState<number>()
   const [line, setLine] = useState<number>()
-  // A step can only still run while its run does: once the card is done, failed or cancelled,
-  // an open step has no reported outcome.
-  const chips = runState === 'running' ? given : given.map(c => c.state === 'running' ? { ...c, state: 'unknown' as const } : c)
+  const chips = settledChips(given, runState)
   const all = groupTools(chips, t)
   const groups = latest !== undefined && all.length > latest ? all.slice(-latest) : all
   const hidden = all.length - groups.length

@@ -276,7 +276,17 @@ func TestStopChannelPageForDSH(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	owner(pid)
+	owner(pid) // a DSH nobody set up for chatting does not take the page's place (#2811)
+	if err := StopChannelPageForDSH(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+		t.Fatal("the page was stopped for a DSH that does not serve the channels")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	writeTestFile(t, filepath.Join(collab, "wizard-members.json"), "[]\n")
 	if err := StopChannelPageForDSH(); err != nil {
 		t.Fatal(err)
 	}
@@ -287,5 +297,45 @@ func TestStopChannelPageForDSH(t *testing.T) {
 	}
 	if ChannelPageWanted() {
 		t.Fatal("marker kept: KeepChannelPage would start the page again beside DSH")
+	}
+}
+
+// #2811: a machine that lost its page to a DSH without the channels gets it back; one whose DSH serves them does not.
+func TestRestoreChannelPage(t *testing.T) {
+	home, collab := channelPageTestHome(t)
+	t.Setenv("DSH_HOME", filepath.Join(home, ".dsh"))
+	restoreChannelPage()
+	if ChannelPageWanted() {
+		t.Fatal("a machine that never had the page got it")
+	}
+	writeTestFile(t, filepath.Join(collab, channelPagePort), "9830\n")
+	manifest := filepath.Join(dshProfileDir(), "package.json")
+	writeTestFile(t, manifest, `{"dependencies":{"bothouse-dsh":"1.0.0"}}`)
+	restoreChannelPage()
+	if ChannelPageWanted() {
+		t.Fatal("the page came back over a DSH with the channels")
+	}
+	writeTestFile(t, manifest, `{"dependencies":{}}`)
+	restoreChannelPage()
+	if !ChannelPageWanted() {
+		t.Fatal("the page did not come back")
+	}
+}
+
+// #2811: with a dsh web up beside the page, the chat still goes to the page.
+func TestChannelPageHoldsChannelsBesideDSHWeb(t *testing.T) {
+	_, collab := channelPageTestHome(t)
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "page "+r.URL.Path) }))
+	defer page.Close()
+	dsh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	defer dsh.Close()
+	port, _ := strconv.Atoi(page.URL[len("http://127.0.0.1:"):])
+	writeChannelPageState(t, collab, ChannelPage{PID: os.Getpid(), Port: port})
+	writeTestFile(t, filepath.Join(collab, "collab.owner.json"), fmt.Sprintf(`{"pid":%d}`, os.Getpid()))
+	writeTestFile(t, dshWebStatePath(), fmt.Sprintf(`{"url":"%s/?token=t","pid":%d}`, dsh.URL, os.Getpid()))
+	w := httptest.NewRecorder()
+	(&ManagementServer{}).handleDSHProxy(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/dsh/collab", nil))
+	if w.Code != http.StatusOK || w.Body.String() != "page /collab" {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
 	}
 }

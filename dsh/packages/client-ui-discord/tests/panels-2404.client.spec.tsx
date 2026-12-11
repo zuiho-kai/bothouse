@@ -9,7 +9,7 @@ import { resetSchemeCache } from '../src/client/scheme.ts'
 import { ServiceError, type ChannelSnapshot, type CliAccounts } from '../src/client/channel-source.ts'
 import { AccountsCard } from '../src/client/panels/AccountsCard.tsx'
 import { GearMenu, INBOX_POLL_MS } from '../src/client/panels/GearMenu.tsx'
-import { fmtLeft, QuotaSection } from '../src/client/panels/MemberQuota.tsx'
+import { fmtLeft } from '../src/shared/quota.ts'
 import { zh } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
@@ -17,8 +17,9 @@ afterEach(() => { cleanup(); vi.useRealTimers() })
 it.each([null, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('missing quota never reports sufficient in the bottom bar: %j', async quota => {
   render(<ChannelsPage {...props(base, { memberQuota: vi.fn(async () => quota) })} />)
   const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
-  await waitFor(() => expect(footer.textContent).toContain('未知'))
-  expect(footer.textContent).not.toMatch(/充足|OK/)
+  // #3116: the shrug 「未知」 is gone — an unmeasured member says 用过后显示 instead.
+  await waitFor(() => expect(footer.textContent).toContain(zh.quotaAfterUse))
+  expect(footer.textContent).not.toMatch(/充足|OK|未知/)
   expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
 })
 
@@ -54,11 +55,6 @@ it('quota times and bars read as the old page', () => {
   expect(fmtLeft(5400, tr)).toBe(tr('quotaHoursMinutes', { h: 1, m: 30 }))
   expect(fmtLeft(7200, tr)).toBe(tr('quotaHours', { h: 2 }))
   expect(fmtLeft(86400 + 3600 * 3, tr)).toBe(tr('quotaDaysHours', { d: 1, h: 3 }))
-  render(<QuotaSection cli="codex" quota={{ windows: [{ name: 'a', remaining_percent: 10 }, { name: 'b', used_percent: 60 }, { name: 'c', remaining_percent: 80 }] }} t={tr} />)
-  expect(screen.getAllByRole('meter').map(m => [m.getAttribute('aria-valuenow'), m.dataset.level])).toEqual([['10', 'low'], ['40', 'mid'], ['80', 'ok']])
-  cleanup()
-  const { container } = render(<QuotaSection cli="gemini" quota={null} t={tr} />)
-  expect(container.textContent).toBe('')
 })
 
 it('State A bottom quota bar sorts low-quota roles first, excludes connection/busy/model noise, and shows dual-window popover on hover (#2461)', async () => {
@@ -96,18 +92,6 @@ it('AccountsCard standalone component lists CLIs, switches, and asks before addi
   expect(addAccount).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: zh.acctAddOk }))
   await waitFor(() => { expect(addAccount).toHaveBeenCalledWith('codex', 1) })
-})
-
-it('额度 opens a member\'s quota; the member dialog shows it too', async () => {
-  const p = props(base)
-  render(<ChannelsPage {...p} />)
-  fireEvent.click(screen.getAllByRole('button', { name: zh.quotaOpen })[0]!)
-  const dialog = await screen.findByRole('dialog', { name: tr('quotaOf', { name: '橘' }) })
-  expect(await within(dialog).findByText(tr('quotaLeft', { left: 62 }) + tr('quotaReset', { when: tr('quotaHoursMinutes', { h: 1, m: 30 }) }))).toBeTruthy()
-  expect(p.memberQuota).toHaveBeenCalledWith('ju')
-  fireEvent.click(within(dialog).getByRole('button', { name: zh.close }))
-  fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
-  await waitFor(() => { expect(p.memberQuota).toHaveBeenCalledWith('cx') })
 })
 
 it('GearMenu standalone component reads inbox badge now and every minute', async () => {
@@ -151,7 +135,6 @@ it('friends show among the people; a friend\'s page has no settings, quota, acco
   render(<ChannelsPage {...p} />)
   expect(screen.getByText(tr('guestMe', { name: '小明' }))).toBeTruthy()
   expect(screen.getByText(zh.guestOwner)).toBeTruthy()
-  for (const gone of [zh.channelSettings, zh.devicesLink, zh.quotaOpen, zh.joinYes]) expect(screen.queryByText(gone)).toBeNull()
   expect(screen.queryByRole('button', { name: zh.gearLabel })).toBeNull()
   expect(screen.queryByRole('region', { name: zh.acctTitle })).toBeNull()
   expect(p.listAccounts).not.toHaveBeenCalled()
@@ -280,13 +263,10 @@ it('stops alert polling after a 404 response in standalone mode', async () => {
   }
 })
 
-it.each([{ amount: 12.34, currency: 'USD' }, { amount: 0, currency: 'CNY' }, null])('API balance survives the channel bottom bar and member dialog: %j', async balance => {
+it.each([{ amount: 12.34, currency: 'USD' }, { amount: 0, currency: 'CNY' }, null])('API balance survives the channel bottom bar: %j', async balance => {
   render(<ChannelsPage {...props(base, { memberQuota: vi.fn(async () => ({ kind: 'api' as const, balance })) })} />)
   const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
   const money = balance ? balance.currency + ' ' + balance.amount.toFixed(2) : '余额未知'
   await waitFor(() => expect(footer.textContent).toContain(money))
   expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
-  fireEvent.click(screen.getAllByRole('button', { name: zh.quotaOpen })[0]!)
-  const dialog = await screen.findByRole('dialog', { name: tr('quotaOf', { name: '橘' }) })
-  await waitFor(() => expect(dialog.textContent).toContain(money))
 })

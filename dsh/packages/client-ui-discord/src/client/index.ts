@@ -67,7 +67,7 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   const channels = createChannelSource(browserTransport())
   ctx.effect(() => channels.dispose, 'client-ui-discord: channel stream')
-  const injected = (openModelSettings: () => boolean): ChannelsInjected => injectedFor(channels, openModelSettings)
+  const injected = (openModelSettings?: () => void): ChannelsInjected => injectedFor(channels, openModelSettings)
   ctx.slots.inject('main', () => {
     let currentStore: SettingsStore | undefined
     let disposePanel: (() => void) | undefined
@@ -79,11 +79,11 @@ export function apply(ctx: ClientContext): void {
       disposePanel = shellStore
         ? ctx.slots.register({
             name: 'main', key: PANEL_ID, locale: NS, store: shellStore,
-            inject: actions => injected(() => { actions.openSection('models'); return true }),
+            inject: actions => injected(() => { actions.openSection('models') }),
           }, BotHouseMainPage)
         : ctx.slots.register({
             name: 'main', key: PANEL_ID, locale: NS,
-            inject: () => injected(() => false),
+            inject: () => injected(),
           }, BotHouseMainPage)
     }
     bindPanel()
@@ -104,9 +104,9 @@ export function apply(ctx: ClientContext): void {
         const source = createChannelSource(mappedTransport(browserTransport(), url))
         const unregister = ctx.slots.register({
           name: 'main', key: REMOTE_PANEL_ID, locale: NS,
-          // Model settings belong to this computer's shell, not the paired one: show the web hint.
+          // Model settings belong to this computer's shell, not the paired one.
           inject: (): ChannelsInjected & RemoteChannelsInjected => ({
-            ...injectedFor(source, () => false),
+            ...injectedFor(source),
             remoteName: name,
             collabUrl: url,
             back: () => { ctx.layout.selectPanel(DEVICES_PANEL_ID) },

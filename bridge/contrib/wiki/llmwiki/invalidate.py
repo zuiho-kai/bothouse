@@ -6,7 +6,11 @@
 判出「新事实与之不能同时为真」的旧 edge 标作废（t_invalid），不删。提示词抄自 graphiti_core/prompts/dedupe_edges.py
 resolve_edge（github.com/getzep/graphiti 提交 7e0342a4）的 contradiction 部分，原文英文照搬；去掉了 duplicate 部分（我们不合并重复行）。
 调用流程同 graphiti_core/utils/maintenance/edge_operations.py resolve_extracted_edges：候选 = 新事实相关的旧事实
-（Graphiti 取同两端节点的 edge + 检索；这里取同一页的旧行），模型交回 contradicted_facts 编号。
+（Graphiti 取同两端节点的 edge + 检索；这里取同一页的旧行 + search.py 检出的别页相近旧行），模型交回 contradicted_facts 编号。
+
+跨页（#2749，用户 12-10「都做吧，搞快点！」）：别页的旧行被判推翻时不挪、不改，只在两页各追加一行
+「CONFLICT（MM-DD）：本页「…」与 [[别页]]「…」不能同时为真；…」互链，并写明哪边是用户原话（人记的决定优先于模型推断）。
+照 Claude Knowledge Wiki organizer 的做法：冲突两边都留，写 CONFLICT: A 说…; B 说…。
 
 挂在两条现成链路上：
 - ingest.py 每个 model pass 验收前（_one_pass.accept）：这一轮新写的行 vs 同页旧行；ask = 这一轮自己的引擎。
@@ -29,6 +33,10 @@ OVERTURNED = re.compile(r"^\s*[-*+] 曾")  # 「曾以为/曾选 X → 因 Y 改
 # ingest.lesson_outcomes 每晚按证据重算的「效果（截至 MM-DD）」行：它自己把被刷掉的旧行挪进「## 历史」，不是事实，不交模型比。
 # #2326 12-02：一条新效果行被判推翻「截至 12-01 暂算管用」，四条经验下这句一字不差，按文字全挪走，四个块断了、整晚反思被拒。
 SCRIPTED = re.compile(r"^\s*[-*+] 效果（截至 \d\d-\d\d）：")
+# 本程序追加的跨页冲突行：不是事实，不当新行也不当候选
+CONFLICT = re.compile(r"^\s*[-*+] CONFLICT（")
+XPAGE_K = 4  # 每条新行从别页取几条相近旧行（search.py BM25 排名前几）
+QUOTE = 100  # CONFLICT 行里引两边原文各最多几个字（整行 ≤ lint.BODY_LINE 300）
 SKIP = {"README.md"}  # 目录索引不是事实页（lossless.ROOT_FILES 另外排除 MEMORY.md、log.md、CLAUDE.md）
 
 # 原文照搬 graphiti_core/prompts/dedupe_edges.py:48-49、56-59、85-97、104-110（只删了 duplicate 相关的句子），
@@ -195,20 +203,116 @@ def changed(root, head="HEAD"):
                    and (Path(root) / n).is_file()})
 
 
-def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None, links=None):
-    """这次改动里新写的行（整库 head 里都没有的）vs 同页 head 里就有、现在还在正文的旧行；被推翻的挪进同页「## 历史」。
+def _search_index(root):
+    """search.Index(root)；gate 单独装的那份 invalidate 旁边没有 search.py 时返回 None（跨页这步跳过，同页照旧）。"""
+    try:
+        import search
+    except Exception:  # noqa: BLE001 — 缺 search.py 或它的依赖：只是少了跨页候选
+        return None
+    return search.Index(root)
+
+
+def nearby(idx, rel, line, seen, k=XPAGE_K):
+    """别页里和 line 相近的旧行 [(页, 原行)]：search.py 同一套 BM25 排名，只要 head 里就有的、正文（非「## 历史」）条目行。"""
+    out = []
+    for i in idx.rank(lossless.norm(line), k * 5):
+        r, _, t, _ = idx.lines[i]
+        if r == rel or Path(r).name in SKIP or idx.sec[i].startswith(HISTORY) or not BULLET.match(t):
+            continue
+        if OVERTURNED.match(t) or SCRIPTED.match(t) or CONFLICT.match(t) or lossless.norm(t) not in seen:
+            continue
+        out.append((r, t))
+        if len(out) >= k:
+            break
+    return out
+
+
+def said(line):
+    """这行记的是不是用户原话：来源标「｜源：原话」（lint.PROV_TAG）。行里顺带引的「用户原话「…」」只是背景，不算。"""
+    return "｜源：原话" in line
+
+
+def _quote(line, n=QUOTE):
+    """引文：去掉条目符号、论坛标注和来源标（引进来的「｜源：…」会被 lint 当成本行的来源值，截断后还会报错，整批被拒）。"""
+    t = re.sub(r"^\s*[-*+] ", "", lossless.FLOOR_TAG.sub("", line).strip())
+    t = re.sub(r"\s*｜源：.*$", "", t).replace("｜源：", "")
+    return t if len(t) <= n else t[:n - 1] + "…"
+
+
+def conflict_line(here, there, there_page, date, here_said, there_said):
+    """本页那条 here 与 [[there_page]] 那条 there 不能同时为真：追加在本页的一行。"""
+    if here_said and there_said:
+        who = "两边都是用户原话，待用户定"
+    elif here_said:
+        who = "本页这条是用户原话，以它为准"
+    elif there_said:
+        who = f"[[{there_page}]] 那条是用户原话，以它为准"
+    else:
+        who = "两边都不是用户原话，待人定"
+    # 本行自带来源标：lint 见到「｜源：」就不再按 META 词拦引文里的说法；判定出自整理模型，记作转述
+    n = QUOTE
+    while True:  # 整行 ≤ lint.BODY_LINE（300）：页名长时引文再缩
+        line = (f"- CONFLICT（{date}）：本页「{_quote(here, n)}」与 [[{there_page}]]「{_quote(there, n)}」不能同时为真；{who}。"
+                "｜源：转述 · 整理模型跨页比对")
+        if len(line) <= 300 or n <= 20:
+            return line
+        n -= 10
+
+
+def add_conflict(path, anchor, line):
+    """把 line 追加到 anchor 所在节的末尾（anchor 原行不改不挪）；找不到 anchor 就放在「## 历史」前或页末。
+    这一对已经写过（同两段引文）就不再写：accept() 修正轮会重跑。返回是否写了。"""
+    text = path.read_text(encoding="utf-8")
+    key = line.split("：", 1)[1].split("不能同时为真")[0]
+    lines = text.rstrip("\n").split("\n")
+    if any(CONFLICT.match(l) and key in l for l in lines):
+        return False
+    at = next((i for i, l in body(text) if l.strip() == anchor.strip()), None)
+    if at is None:
+        end = next((k for k, l in enumerate(lines) if l.startswith("## " + HISTORY)), len(lines))
+    else:
+        end = next((k for k in range(at + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+    lines.insert(end, line)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return True
+
+
+def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None, links=None, xpage=True, conflicts=None):
+    """这次改动里新写的行（整库 head 里都没有的）vs 同页 head 里就有、现在还在正文的旧行 + 别页相近旧行（xpage）。
+    同页被推翻的挪进同页「## 历史」；别页被推翻的不动，两页各追加一行 CONFLICT 互链（#2749）。
     返回 (挪了几行, 调模型几次, [(页, 旧行, 同组新行)])。
-    links（可选 list）追加 [(页, 旧行原文（带论坛标注）, 推翻它的那条新行原文)]：ingest 落帖用，新行接旧行的帖号和结论。"""
+    links（可选 list）追加 [(页, 旧行原文（带论坛标注）, 推翻它的那条新行原文)]：ingest 落帖用，新行接旧行的帖号和结论。
+    conflicts（可选 list）追加 [(新行页, 新行, 别页, 别页旧行)]。"""
     root = Path(root or WIKI)
     pages = changed(root, head)
     if not pages:
         return 0, 0, []
     seen = {lossless.norm(l) for t in lossless.corpus(head, root).values() for l in t.splitlines()}
-    groups, meta, gat = [], [], []  # gat：每组旧行在页里的行号（挪的时候按位置挪，不按文字）
+    idx = _search_index(root) if xpage else None
+    # groups[g] = (候选旧行, 新行)：前 nold[g] 条是同页旧行（gat 是它们的行号），后面的是别页旧行 xs[g] = [(页, 原行)]
+    groups, meta, gat, nold, xs = [], [], [], [], []
+
+    def add(rel, old, at, new):
+        x, got = [], set()
+        if idx is not None:
+            for line in new:
+                for r, t in nearby(idx, rel, line, seen):
+                    if (r, t) not in got:
+                        got.add((r, t))
+                        x.append((r, t))
+        if new and (old or x):
+            groups.append((list(old) + [t for _, t in x], new))
+            meta.append(rel)
+            gat.append(list(at))
+            nold.append(len(old))
+            xs.append(x)
+
     for rel in pages:
         now = (root / rel).read_text(encoding="utf-8", errors="ignore")
         was = {l.strip() for l in git(root, "show", f"{head}:{rel}").splitlines()}
-        rows = [(i, l) for i, l in body(now) if not SCRIPTED.match(l)]
+        rows = [(i, l) for i, l in body(now) if not SCRIPTED.match(l) and not CONFLICT.match(l)]
         pos = {}  # 新行 → 行号（新行整库没出现过，同页重复时取第一处）
         for i, l in rows:
             pos.setdefault(l, i)
@@ -216,10 +320,7 @@ def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None, link
         old_at = [i for i, l in rows if l.strip() in was and not OVERTURNED.match(l)]
         old = [now.split("\n")[i] for i in old_at]
         if order is None:
-            if new and old:
-                groups.append((old, new))
-                meta.append(rel)
-                gat.append(old_at)
+            add(rel, old, old_at, new)
             continue
         # `order` (the proposal pass: new row → its fact's place in the session): one batch can append an old value
         # and then its explicit correction. Each new row is compared against HEAD plus the new rows before it,
@@ -227,30 +328,35 @@ def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None, link
         new.sort(key=lambda line: order[lossless.norm(line)])
         earlier, earlier_at = list(old), list(old_at)
         for line in new:
-            if earlier:
-                groups.append((list(earlier), [line]))
-                meta.append(rel)
-                gat.append(list(earlier_at))
+            add(rel, earlier, earlier_at, [line])
             if not OVERTURNED.match(line):
                 earlier.append(line)
                 earlier_at.append(pos[line])
+    if idx is not None:
+        log(f"invalidate xpage: {len(groups)} 组，别页候选 {sum(len(x) for x in xs)} 行")
     by = {}
     hit, calls = judge(groups, ask, by)
-    moved, pairs, todo = 0, [], {}
-    for g, (rel, (old, new), h) in enumerate(zip(meta, groups, hit)):
-        if not h:
+    moved, pairs, todo, found = 0, [], {}, []
+    for g, (rel, (cand, new), h) in enumerate(zip(meta, groups, hit)):
+        same = {i for i in h if i < nold[g]}
+        for i in sorted(h - same):
+            ns = sorted(n for n in by.get((g, i), ()) if 0 <= n < len(new)) or [0]
+            r, t = xs[g][i - nold[g]]
+            found += [(rel, new[n], r, t) for n in ns]
+        if not same:
             continue
-        olds = [old[i] for i in sorted(h)]
+        old = cand[:nold[g]]
+        olds = [old[i] for i in sorted(same)]
         pairs += [(rel, o.strip(), " / ".join(n.strip() for n in new)) for o in olds]
         if links is not None:
-            for i in sorted(h):
+            for i in sorted(same):
                 ns = sorted(n for n in by.get((g, i), ()) if 0 <= n < len(new)) or [0]
                 links += [(rel, old[i], new[n]) for n in ns]
         if dry:
             continue
         olds_, at = todo.setdefault(rel, ([], set()))
         olds_ += olds
-        at |= {gat[g][i] for i in h}
+        at |= {gat[g][i] for i in same}
     for rel, (olds, at) in todo.items():  # 一页一次挪：分组之间的行号都按挪之前的页算
         p = root / rel
         text, n = to_history(p.read_text(encoding="utf-8"), olds, at=at)
@@ -258,6 +364,16 @@ def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None, link
         moved += n
     for rel, o, n in pairs:
         log(f"invalidate {rel}: 「{o[:120]}」→ 历史（新：{n[:120]}）")
+    date = __import__("datetime").date.today().strftime("%m-%d")
+    for a, na, b, ob in dict.fromkeys(found):
+        if conflicts is not None:
+            conflicts.append((a, na, b, ob))
+        log(f"invalidate CONFLICT {a} ↔ {b}: 「{_quote(na, 80)}」 vs 「{_quote(ob, 80)}」")
+        if dry:
+            continue
+        sa, sb = said(na), said(ob)
+        add_conflict(root / a, na, conflict_line(na, ob, Path(b).stem, date, sa, sb))
+        add_conflict(root / b, ob, conflict_line(ob, na, Path(a).stem, date, sb, sa))
     return moved, calls, pairs
 
 

@@ -141,6 +141,9 @@ jobs:
       - run: npm ci --no-audit --no-fund && node --test test/*.test.mjs
         if: ${{ !cancelled() }}
         working-directory: tunnel-relay
+      # #2740: kill guard + repo lint (no kill-everything forms; scripts signal only exact pids through the guard)
+      - run: python3 -I contrib/lead/test_killguard.py
+        if: ${{ !cancelled() }}
       - run: python3 -I contrib/lead/test_bgrun.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/hooks/test_hooks.py
