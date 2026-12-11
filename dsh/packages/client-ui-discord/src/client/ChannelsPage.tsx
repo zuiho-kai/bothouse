@@ -28,7 +28,7 @@ import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './menti
 import { MemberDialog } from './MemberDialog.tsx'
 import { listUploadedAvatars } from './avatar-upload.ts'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
-import { FolderDialog, FolderTags } from './FolderControls.tsx'
+import { FolderDialog, FolderTag } from './FolderControls.tsx'
 import { AccountsCard } from './panels/AccountsCard.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
 import { DesktopMobileNav } from './DesktopRailShell.tsx'
@@ -2360,7 +2360,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             </span>
           )}
           {!state.guest && dmWith === undefined && folders !== undefined && folders.id === folderChat && (
-            <FolderTags folders={folders.data} t={t} onOpen={() => { setFolderDialog({ id: folders.id, asking: false }) }} />
+            <FolderTag folders={folders.data} t={t} onOpen={() => { setFolderDialog({ id: folders.id, asking: false }) }} />
           )}
           {dmWith === undefined && (
             <button type="button" className={css.taskBoardTrigger} data-active={activeTaskCount > 0 || undefined} aria-label={t('taskBoardOpen')} aria-expanded={boardOpen} onClick={() => { toggleBoard(!boardOpen) }}>
