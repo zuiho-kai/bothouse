@@ -603,6 +603,11 @@ type interactiveState struct {
 	// not complete successfully") is then only logged, not sent to the channel. Cleared when
 	// the next turn starts. Guarded by mu.
 	turnCancelled bool
+	// stoppedByPerson: the turn was stopped by a person (/stop, an abort), not by a limit; its
+	// sub-agents' results then wake nobody. Cleared when the next turn starts. Guarded by mu.
+	stoppedByPerson bool
+	// subTaskWakeFor: the agent session armSubTaskWake is waiting on. Guarded by mu.
+	subTaskWakeFor AgentSession
 
 	// currentJobID: the timer job this turn is running (a workspace-handback wake settles
 	// against it, team_report_delivery.go); empty for a user turn. Guarded by mu.
@@ -656,6 +661,7 @@ func (s *interactiveState) markTurnStartLocked() {
 	s.toolsOpen.Store(0)
 	s.turnCancelled = false
 	s.turnStartedAt = time.Now()
+	s.stoppedByPerson = false
 }
 
 // latestUserMessageWatermarkLocked returns the highest UserMessageTimeMs among

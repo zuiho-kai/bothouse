@@ -111,6 +111,7 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 	state.mu.Lock()
 	pending := state.pending
 	state.pending = nil
+	state.stoppedByPerson = want == nil // a time or spend limit names the turn it stops
 	agentSession := state.agentSession
 	state.mu.Unlock()
 
