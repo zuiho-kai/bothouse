@@ -43,6 +43,9 @@ export function audioMime(format) {
 }
 
 export const PERM_DECISIONS = { allow: 'perm:allow', deny: 'perm:deny', allow_all: 'perm:allow_all' };
+// #2841: shown beside allow_all on a bridge member's card. The page asks for it; the bridge only ever sees allow_all
+// (the channel's level is set to full here first), so it is not a PERM_DECISIONS key.
+export const CHANNEL_DECISION = 'allow_channel';
 
 function normalizeBotCli(raw) {
   if (typeof raw !== 'string') return '';
@@ -83,6 +86,31 @@ export function roomKey(roomId) { return `room-${roomId}`; }
 export function folderFields(store, roomId) {
   const main = store?.boundPath?.(roomId);
   return main ? { work_dir: main, add_dirs: store.extraPaths(roomId) } : {};
+}
+
+/**
+ * #2841: the permission level the owner chose for `memberId` in this channel, for the bridge to run that member's next
+ * turn with: { access } or {} (none chosen, or the bridge says this member cannot switch per channel). Every chat frame
+ * states it, so a frame without it puts the member back on its own level. `table` = bridge access table (may be undefined).
+ */
+export function accessFields(store, roomId, memberId, table) {
+  const level = store?.accessChoice?.(roomId, memberId);
+  if (!level) return {};
+  const entry = table?.get(memberId);
+  if (table && !(entry?.levels && typeof entry.levels === 'object')) return {};
+  return { access: level };
+}
+
+/**
+ * #2841: the permission level chosen for this member in the channel, as the `access` field of a chat frame.
+ * {} when none was chosen (the bridge then uses the member's own level) or when the bridge said the member's CLI
+ * cannot switch (table = the bridge's access table, Map by member id; unknown table = send it, an old bridge ignores it).
+ */
+export function accessFields(store, roomId, memberId, table) {
+  const level = store?.accessChoice?.(roomId, memberId);
+  if (!level) return {};
+  if (table !== undefined && !table.get(memberId)?.levels) return {};
+  return { access: level };
 }
 
 export function chatType(store, roomId) { return store?.dmMember?.(roomId) !== undefined ? 'direct' : 'group'; }
@@ -528,7 +556,7 @@ export class CloudWebGateway {
         user_id: msg.author, user_name: msg.name, content: text, reply_ctx: roomKey(msg.room_id),
         from_bot: fromAgent, members: wireMembers(members), ...attached, ...replyTo,
         // #2751: an external bot runs elsewhere; it gets no path on this computer.
-        ...(member.external ? {} : folderFields(this.hub.store, msg.room_id)),
+        ...(member.external ? {} : { ...folderFields(this.hub.store, msg.room_id), ...this.accessOf(msg.room_id, member.id) }),
       };
       // #2186 审稿 P0-3: a friend the owner let in. The bridge takes it on this gateway's word (allow_from
       // names the owner only) and never lets it run commands or answer permission prompts.
@@ -545,6 +573,17 @@ export class CloudWebGateway {
     }
   }
 
+  /** #2841: the `access` field of a chat frame to `memberId` in `roomId` (see accessFields). */
+  accessOf(roomId, memberId) {
+    this.access?.touch?.();
+    return accessFields(this.hub.store, roomId, memberId, this.access?.table?.());
+  }
+
+  /** #2841: the access field of a chat frame to this member (see accessFields); the bridge's table comes from the plugin. */
+  accessFor(roomId, memberId) {
+    return accessFields(this.hub.store, roomId, memberId, this.accessTable?.());
+  }
+
   /**
    * Deliver a system message to one connected bot as a mention (#139 B task
    * reminder); onNew never forwards system rows. False when the bot is offline.
@@ -556,7 +595,7 @@ export class CloudWebGateway {
     const frame = {
       type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
       user_id: msg.author, user_name: msg.name, content: msg.text,
-      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false, ...folderFields(this.hub.store, msg.room_id),
+      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false, ...folderFields(this.hub.store, msg.room_id), ...this.accessOf(msg.room_id, memberId),
     };
     if (room !== undefined) frame.chat_name = room.name.replace(/\s+/g, ' ');
     send(bot.ws, frame);
@@ -673,7 +712,7 @@ export class CloudWebGateway {
       if (!this.hub.routableIn(roomId).some(m => m.id === member.id)) continue;
       send(ws, { type: 'message', msg_id: `renew-${roomId}-${Date.now()}-${member.id}`, chat_id: roomKey(roomId), chat_type: chatType(this.hub.store, roomId),
         user_id: 'owner', user_name: 'Owner', content: '/new', reply_ctx: roomKey(roomId), mentioned: true, from_bot: false, ...(room ? { chat_name: room.name } : {}),
-        ...folderFields(this.hub.store, roomId) });
+        ...folderFields(this.hub.store, roomId), ...this.accessOf(roomId, member.id) });
       told.push(member.name);
     }
     return told;
@@ -752,7 +791,7 @@ export class CloudWebGateway {
                 const bot = this.bots.get(member.id);
                 if (bot !== undefined) {
                   if (by === 'text') send(bot.ws, { type: 'message', msg_id: `hub-${answerId}`, chat_id: roomKey(room), chat_type: 'group',
-                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false, ...folderFields(this.hub.store, room) });
+                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false, ...folderFields(this.hub.store, room), ...this.accessOf(room, member.id) });
                   else send(bot.ws, { type: 'card_action', session_key: sessionKey, reply_ctx: replyCtx, action: answer });
                 }
               },
@@ -768,12 +807,19 @@ export class CloudWebGateway {
         const replyCtx = typeof d.reply_ctx === 'string' ? d.reply_ctx : roomKey(room);
         this.approvals.open({
           room, author: member, text,
-          actions: decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
+          actions: [...decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
+            ...(decisions.some(([decision]) => decision === 'allow_all') ? [{ decision: CHANNEL_DECISION, label: '本频道不再询问' }] : [])],
           meta: { gateway: this, bot: member.id, sessionKey },
           check: () => {
             if (!this.bots.has(member.id)) throw new CollabError('offline', `${member.name} 已断线，权限请求还在等待，重连后会失效`);
           },
           onDecide: (decision) => {
+            // #2841: "not again in this channel" = the channel's level becomes full access, then the bridge gets allow_all.
+            if (decision === CHANNEL_DECISION) {
+              this.hub.store.setChannelAccess(room, 'full');
+              this.onAccessChanged?.(room);
+              decision = 'allow_all';
+            }
             const bot = this.bots.get(member.id);
             if (bot !== undefined) send(bot.ws, { type: 'card_action', session_key: sessionKey, reply_ctx: replyCtx, action: PERM_DECISIONS[decision] });
           },

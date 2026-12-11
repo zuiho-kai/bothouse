@@ -462,7 +462,7 @@ export class Bridge {
     if (removedId) this.removed.add(removedId);
     if (changed) this.changed = true;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.running = this.running.then(() => this.apply()).catch(() => {}); }, SYNC_DEBOUNCE_MS);
+    this.timer = setTimeout(() => { this.running = this.running.then(() => this.apply()).catch(() => {}).then(() => this.touchAccess(0)); }, SYNC_DEBOUNCE_MS);
     this.timer.unref?.();
   }
 

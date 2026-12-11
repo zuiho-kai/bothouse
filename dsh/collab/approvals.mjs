@@ -10,14 +10,14 @@
 //     signal,                       // abort = request withdrawn, card expires
 //     meta,                         // caller data, matched by expireWhere()
 //     check() {},                   // throw a CollabError to refuse a decision now (e.g. offline)
-//     onDecide(decision, by) {},    // 'allow' | 'deny' | 'allow_all'; by = 'button' | 'text'
+//     onDecide(decision, by) {},    // 'allow' | 'deny' | 'allow_all' | 'allow_channel'; by = 'button' | 'text'
 //     mapDecision(decision) {},     // optional: the decision actually applied (card state, decision, onDecide),
 //                                   // e.g. a text 'allow_all' becomes 'allow' when the asker has no allow-all
 //   });
 //   await decision;                 // 'allow' | 'deny' | 'allow_all' | 'expired'
 import { CollabError, publicMessage } from './store.mjs';
 
-const STATES = { allow: 'allowed', deny: 'denied', allow_all: 'allowed_all' };
+const STATES = { allow: 'allowed', deny: 'denied', allow_all: 'allowed_all', allow_channel: 'allowed_channel' };
 // Labels and order of cc-connect's permission buttons (bridge core/engine.go), so
 // a DSH member's card reads the same as a cloud-web bot's.
 export const DEFAULT_ACTIONS = [
@@ -25,6 +25,7 @@ export const DEFAULT_ACTIONS = [
   { decision: 'deny', label: '拒绝' },
   { decision: 'allow_all', label: '允许所有 (本次会话)' },
 ];
+// #2841: a card only offers allow_channel when its asker listed it in `actions`; decide() refuses it otherwise.
 export class ChannelApprovals {
   constructor(hub) {
     this.hub = hub;
@@ -86,9 +87,12 @@ export class ChannelApprovals {
     if (requestCard?.request_id && (requested.room_id !== this.hub.store.room(row.room_id)?.parent_id || requestCard.kind !== card.kind)) {
       throw new CollabError('not-permission', '这个频道副本不属于该请求');
     }
-    if (card.kind === 'permission' ? !Object.hasOwn(STATES, decision) : !card.actions.some(a => a.decision === decision)) {
+    // allow_channel only exists on a card whose asker listed it (a bridge member's); other cards refuse it.
+    const offered = decision !== 'allow_channel' || card.actions?.some(a => a.decision === decision);
+    if (card.kind === 'permission' ? !Object.hasOwn(STATES, decision) || !offered : !card.actions.some(a => a.decision === decision)) {
       throw new CollabError('invalid', `unknown decision ${decision}`);
     }
+    if (decision === 'allow_channel' && !card.actions?.some(x => x.decision === decision)) throw new CollabError('invalid', `unknown decision ${decision}`);
     if (card.state !== 'pending') throw new CollabError('conflict', card.state === 'expired' ? '这个权限请求已过期' : '这个权限请求已经处理过了');
     const p = this.pending.get(sourceId);
     if (p === undefined) {
