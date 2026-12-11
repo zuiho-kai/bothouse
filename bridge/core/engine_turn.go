@@ -321,10 +321,12 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if msg.inputTurn != nil {
 		strict, ok := agentSession.(StrictResumeSession)
 		if !ok {
+			noteOutcome(outcomeBroken(OutcomeReasonStartFailed).withDetail("strict resume unsupported"))
 			msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("strict resume unsupported")})
 			return
 		}
 		if err := strict.PrepareResumed(msg.inputTurn.expectedID); err != nil {
+			noteOutcome(outcomeBroken(OutcomeReasonStartFailed).withDetail(err.Error()))
 			msg.inputTurn.finish(inputTurnResult{err: err})
 			return
 		}
