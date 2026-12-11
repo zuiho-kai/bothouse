@@ -34,14 +34,14 @@ describe('folder tag', () => {
     const onOpen = vi.fn()
     render(<FolderTag folders={bound} t={t} onOpen={onOpen} />)
     const tag = screen.getByRole('button')
-    expect(tag.textContent).toBe('proj+2 个附加完全访问')
+    expect(tag.textContent).toBe('proj+2完全访问')
     fireEvent.click(tag)
     expect(onOpen).toHaveBeenCalledOnce()
   })
 
-  it('says 选文件夹 when no folder is chosen', () => {
+  it('says 选择文件夹 when no folder is chosen', () => {
     render(<FolderTag folders={unset} t={t} onOpen={() => {}} />)
-    expect(screen.getByRole('button', { name: /选文件夹/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /选择文件夹/ })).toBeTruthy()
   })
 
   it('takes the last part of a path', () => {
@@ -60,7 +60,7 @@ describe('folder dialog', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
-  it('先不选 closes without saving', async () => {
+  it('暂不选择 closes without saving', async () => {
     const a = actions(); const onClose = vi.fn()
     await act(async () => { render(<FolderDialog roomId={7} folders={unset} asking actions={a} t={t} onClose={onClose} onSaved={() => {}} />) })
     fireEvent.click(screen.getByRole('button', { name: zh.folderSkip }))
