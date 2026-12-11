@@ -64,7 +64,7 @@ export function PermissionCard({ messageId, card, t, onDecide }: {
           {a.decision === 'allow' ? t('permAllowOnce') : a.decision === 'allow_all' ? t('permAllowSession') : a.label}
         </button>
       ))}
-      {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
     </div>
   )
 }

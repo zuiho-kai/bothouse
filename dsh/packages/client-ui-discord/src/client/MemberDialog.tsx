@@ -207,9 +207,9 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
   const listed = routes?.some(r => r.models.some(m => r.provider + SEP + m.id === current)) ?? false
 
   return (
-    <div className={css.dialogBackdrop} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <div className={`${css.dialogBackdrop} bh-motion-overlay`} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <form
-        className={css.dialog}
+        className={`${css.dialog} bh-motion-modal`}
         role="dialog"
         aria-modal="true"
         aria-label={member === undefined ? t('memberDialogAdd') : t('memberDialogEdit', { name: member.name })}
@@ -342,10 +342,13 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
         </label>}
         </>}
         {member !== undefined && memberQuota !== undefined && <MemberQuota member={member} memberQuota={memberQuota} t={t} />}
-        {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+        {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
         <div className={css.dialogActions}>
           <button type="button" className={css.secondaryButton} onClick={onClose}>{t('cancel')}</button>
-          <button type="submit" className={css.primaryButton} disabled={busy || name.trim() === '' || (type === 'cli' && cli === '')}>{adding ? t('memberAddConfirm') : t('save')}</button>
+          <button type="submit" className={css.primaryButton} disabled={busy || name.trim() === '' || (type === 'cli' && cli === '')} aria-busy={busy || undefined}>
+            {busy && <span className="bh-spinner" aria-hidden="true" />}
+            {adding ? t('memberAddConfirm') : t('save')}
+          </button>
         </div>
       </form>
       {cropImage && <AvatarCropDialog image={cropImage} t={t} onCancel={() => setCropImage(undefined)} onConfirm={png => {

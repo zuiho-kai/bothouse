@@ -85,6 +85,9 @@ export default function Layout() {
     })();
 
   const subHeader = isDesktopEmbed ? subHeaderFor(pathname) : null;
+  // Page transitions replay per section, not per param: keying by the full pathname would
+  // remount /chat/:name-style pages on every in-section switch and drop drafts.
+  const section = pathname.split('/')[1];
 
   return (
     <div
@@ -127,7 +130,7 @@ export default function Layout() {
           isDesktopEmbed ? 'pb-6 pt-5' : 'pt-5 md:pt-8',
         )}
       >
-        <div className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col">
+        <div key={section} className="bh-motion-page mx-auto flex w-full max-w-[1240px] flex-1 flex-col">
           <Outlet />
         </div>
         {!isDesktopEmbed && <Footer />}

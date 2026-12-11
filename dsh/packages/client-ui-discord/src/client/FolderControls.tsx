@@ -197,8 +197,8 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
     </div>}
   </section>
 
-  return <div className={base.dialogBackdrop} onClick={() => { if (!busy) onClose() }}>
-    <section ref={dialogRef} tabIndex={-1} className={`${base.dialog} ${css.dialog}`} role="dialog" aria-modal="true" aria-label={t(asking ? 'folderAskTitle' : 'folderDialogTitle')} onClick={event => { event.stopPropagation() }}>
+  return <div className={`${base.dialogBackdrop} bh-motion-overlay`} onClick={() => { if (!busy) onClose() }}>
+    <section ref={dialogRef} tabIndex={-1} className={`${base.dialog} ${css.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={t(asking ? 'folderAskTitle' : 'folderDialogTitle')} onClick={event => { event.stopPropagation() }}>
       <h2 className={base.dialogTitle}>{t(asking ? 'folderAskTitle' : 'folderDialogTitle')}</h2>
       {asking
         ? <p className={css.hint}>{t('folderAskHint')}</p>
@@ -224,10 +224,13 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
         </>}
       {asking && chooser}
       {notice !== undefined && <div className={css.hint} role="status">{notice}</div>}
-      {error !== undefined && <div className={base.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
       {!asking && <div className={base.dialogActions}>
         <button type="button" className={base.secondaryButton} disabled={busy} onClick={onClose}>{t('close')}</button>
-        <button type="button" className={base.primaryButton} disabled={busy || !dirty} onClick={() => { void save(main, extras).then(ok => { if (ok) onClose() }) }}>{t('folderSave')}</button>
+        <button type="button" className={base.primaryButton} disabled={busy || !dirty} aria-busy={busy || undefined} onClick={() => { void save(main, extras).then(ok => { if (ok) onClose() }) }}>
+          {busy && <span className="bh-spinner" aria-hidden="true" />}
+          {t('folderSave')}
+        </button>
       </div>}
     </section>
   </div>

@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { addGlobalProvider, listGlobalProviders, removeGlobalProvider } from '@/api/providers';
+import { INTERACTION_EXIT_MS } from '@/components/ui';
 import ProviderList from './ProviderList';
 
 vi.mock('@/api/providers', () => ({
@@ -29,6 +30,9 @@ afterEach(() => {
 });
 
 const dialog = (title: string) => document.querySelector(`[role="dialog"][aria-label="${title}"]`);
+
+// The modal stays mounted for its exit transition; close assertions wait it out.
+const flushModalExit = async () => { await act(async () => { await new Promise((resolve) => { setTimeout(resolve, INTERACTION_EXIT_MS + 40); }); }); };
 async function clickButton(scope: ParentNode, label: string) {
   const button = [...scope.querySelectorAll('button')].find(b =>
     (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label,
@@ -76,6 +80,8 @@ it('keeps the delete confirmation open and shows the delete error', async () => 
 
   vi.mocked(removeGlobalProvider).mockResolvedValueOnce({ message: 'ok' });
   await clickButton(dialog('common.confirmDelete')!, 'common.delete');
+  expect(dialog('common.confirmDelete')?.getAttribute('data-state')).toBe('closing');
+  await flushModalExit();
   expect(dialog('common.confirmDelete')).toBeNull();
 });
 
@@ -109,5 +115,6 @@ it('closes a confirmation reopened for the provider that was just deleted', asyn
   await clickButton(dialog('common.confirmDelete')!, 'common.cancel');
   await clickButton(host, 'common.delete a');
   await act(async () => finishDelete());
+  await flushModalExit();
   expect(dialog('common.confirmDelete')).toBeNull();
 });

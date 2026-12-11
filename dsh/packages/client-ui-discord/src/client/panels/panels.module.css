@@ -9,7 +9,6 @@
 .acctRow select { min-width: 0; max-width: 60%; font: inherit; color: inherit; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); padding: 2px 4px; }
 .acctAdd { align-self: flex-start; margin-top: 6px; padding: 0; border: 0; background: none; color: var(--dsw-alias-state-business-primary); font: inherit; font-size: 12px; cursor: pointer; }
 .acctAdd:disabled { color: var(--dsw-alias-label-tertiary); cursor: default; }
-.acctStatus { font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
 
 /* .pc-quota / .q-bar (member card & dialog) */
 .quota { display: flex; flex-direction: column; gap: 6px; }
@@ -37,4 +36,3 @@
 .devices:hover { background: var(--bh-surface-subtle, var(--dsw-alias-interactive-bg-hover)); border-color: var(--bh-line-strong, var(--dsw-alias-border-l1)); color: var(--bh-ink-1, var(--dsw-alias-label-primary)); }
 .devices svg { width: 14px; height: 14px; }
 @media (max-width: 760px) { .devicesText { display: none; } .devices { padding: 0 7px; } }
-.joinAsk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); font-size: 13px; }

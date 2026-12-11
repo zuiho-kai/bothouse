@@ -750,12 +750,6 @@
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #5865f2) 28%, transparent);
 }
 
-.sendError {
-  margin-bottom: 6px;
-  color: var(--dsw-alias-state-error-primary);
-  font-size: 12px;
-}
-
 .inputSurface {
   position: relative;
   display: flex;
@@ -1716,7 +1710,7 @@
   .page.roomsHidden.membersHidden { grid-template-columns: minmax(0, 1fr); }
 }
 .rooms { padding-top: 4px; }
-.room { min-height: 34px; padding: 6px 10px; border-radius: var(--dsw-radius-md); transition: background-color .15s ease, color .15s ease; }
+.room { min-height: 34px; padding: 6px 10px; border-radius: var(--dsw-radius-md); }
 .workspace { position: relative; min-height: 30px; padding-left: 28px; font-size: 13px; }
 .workspace::before { content: ''; position: absolute; left: 15px; top: 0; bottom: 50%; width: 7px; border-left: 1px solid var(--dsw-alias-border-l2); border-bottom: 1px solid var(--dsw-alias-border-l2); border-bottom-left-radius: 4px; }
 .workspace .hash { display: none; }
@@ -1932,11 +1926,6 @@
   to { opacity: 0; }
 }
 
-@keyframes channelsPop {
-  from { opacity: 0; transform: translateY(4px) scale(.98); }
-  to { opacity: 1; transform: none; }
-}
-
 @keyframes channelsDot {
   0%, 60%, 100% { opacity: .35; transform: none; }
   30% { opacity: 1; transform: translateY(-2px); }
@@ -1961,28 +1950,7 @@
   animation-delay: inherit;
 }
 
-.message { transition: background-color 160ms cubic-bezier(.2, 0, 0, 1); }
-.room { transition: background-color 160ms cubic-bezier(.2, 0, 0, 1), color 160ms cubic-bezier(.2, 0, 0, 1); }
 .card { transition: border-color 320ms cubic-bezier(.2, 0, 0, 1), background-color 320ms cubic-bezier(.2, 0, 0, 1); }
-
-.sendButton,
-.primaryButton,
-.secondaryButton,
-.mentionButton,
-.cardViewButton {
-  transition: background-color 160ms cubic-bezier(.2, 0, 0, 1), opacity 160ms cubic-bezier(.2, 0, 0, 1), transform 120ms cubic-bezier(.2, 0, 0, 1);
-}
-
-.sendButton:not(:disabled):active,
-.primaryButton:not(:disabled):active,
-.secondaryButton:not(:disabled):active,
-.mentionButton:not(:disabled):active,
-.cardViewButton:active { transform: translateY(1px); }
-
-.mentionPopup {
-  transform-origin: bottom center;
-  animation: channelsPop 160ms cubic-bezier(.22, 1, .36, 1) both;
-}
 
 .typingDots {
   display: inline-flex;
@@ -2088,7 +2056,6 @@
   background: var(--dsw-alias-label-primary);
   box-shadow: var(--dsw-elevation-panel, 0 8px 24px rgb(0 0 0 / 0.24));
   font-size: 13px;
-  animation: channelsPop 220ms cubic-bezier(.22, 1, .36, 1) both;
 }
 
 .undoButton {
@@ -2122,21 +2089,13 @@
   .enter,
   .enterOwn,
   .enterGlow::before,
-  .mentionPopup,
   .jumpLatest,
-  .undoToast,
   .withdrawnRow { animation: none; }
   .typingDots i { animation: none; opacity: .6; }
   .undoBar { animation: none; }
   .message,
-  .room,
   .card,
-  .sendButton,
-  .primaryButton,
-  .secondaryButton,
-  .mentionButton,
-  .mentionBadge,
-  .cardViewButton { transition: none; }
+  .mentionBadge { transition: none; }
 }
 
 /* 白色方案（来源：用户 11-03 23:1x「白色 右上角显示当前的总管bot的头像 以及在干啥」，样张 notes/ui/layout-plan-113/index.html）。
@@ -2171,9 +2130,7 @@
 }
 /* 白色方案：任务板从右侧抽屉滑出（样张 layout-plan-113 的置顶任务板），聊天留在左边可见；宽 440 量自样张 desktop-board.png（1440 宽视口里抽屉占 1000–1440）。 */
 .boardDrawerBackdrop { place-items: stretch end; padding: 0; background: rgb(0 0 0 / 0.25); }
-.boardDrawerBackdrop > .taskBoardDialog { box-sizing: border-box; width: min(440px, 100%); height: 100dvh; max-height: none; border-radius: 0; animation: boardDrawerIn .2s ease-out; }
-@keyframes boardDrawerIn { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .boardDrawerBackdrop > .taskBoardDialog { animation: none; } }
+.boardDrawerBackdrop > .taskBoardDialog { box-sizing: border-box; width: min(440px, 100%); height: 100dvh; max-height: none; border-radius: 0; }
 
 /* 白色默认（来源：用户 11-03「学一下这种设计？ 白色」、11-04 10:48「白色整体风格…这些你来做」）：标题栏切深色/白色按钮。
    外观沿用 panelToggle，但不共用那个类——panelToggle 在 ≤900px 隐藏（窄屏用抽屉），主题切换在所有宽度都要在。 */
@@ -2294,11 +2251,10 @@
   .page.panelOpen.roomsHidden.membersHidden { grid-template-columns: minmax(0, 1fr) min(420px, 36%); }
   .page.panelOpen > .sideDock { display: flex; min-width: 0; min-height: 0; border-left: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
 }
-.sidePanel { position: relative; box-sizing: border-box; width: 100%; height: 100%; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; animation: boardDrawerIn .2s ease-out; }
+.sidePanel { position: relative; box-sizing: border-box; width: 100%; height: 100%; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
 .sidePanel:focus { outline: none; }
 .sidePanelClose { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 18px; line-height: 1; cursor: pointer; }
 .sidePanelClose:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
-@media (prefers-reduced-motion: reduce) { .sidePanel { animation: none; } }
 .sidePanel .boardCardGrid { grid-template-columns: minmax(0, 1fr); }
 
 /* #1017 / menu: a fixed-width popover at the `/`, description right after the command, no motion
@@ -3487,7 +3443,7 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
 .membersFoldCount { display: none; }
 .membersChevron { margin-left: auto; color: var(--bh-ink-3); font-size: 10px; }
 .membersScroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
-.membersScroll > .groupTitle:first-child, .membersScroll > .sendError + .groupTitle { margin-top: 2px; }
+.membersScroll > .groupTitle:first-child, .membersScroll > :global(.bh-feedback) + .groupTitle { margin-top: 2px; }
 .membersArea .member { gap: 8px; padding: 4px 6px; }
 .membersArea .memberName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font-size: 13px; }
 .presence[data-status='busy'] { background: var(--dsw-alias-state-business-primary, #faa61a); }
@@ -3560,7 +3516,6 @@ button.popoutAvatar { cursor: pointer; }
 .popoutSub { color: var(--bh-ink-3, #777); font-size: 12px; margin-bottom: 4px; }
 .popoutSection { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--bh-line-hair, rgb(127 127 127 / .2)); }
 .popoutLabel { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--bh-ink-3, #777); font-size: 11px; font-weight: 700; letter-spacing: .03em; }
-.popoutSaved { color: #1f8b4c; font-weight: 600; letter-spacing: 0; }
 .popoutText { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 .popoutPersona, .popoutSelect {
   display: block; width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--bh-line-hair, rgb(127 127 127 / .3));

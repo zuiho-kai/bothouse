@@ -118,7 +118,7 @@ it('#3085 shows the task board by default with the members under it in one colum
   expect((again.container.firstElementChild as HTMLElement).className).not.toMatch(/membersHidden/)
 })
 
-it('12-11: the bar between board and members drags, the members fold to one line, and both survive a reload', () => {
+it('12-11: the bar between board and members drags, the members fold to one line, and both survive a reload', async () => {
   localStorage.clear()
   const first = render(<ChannelsPage {...props(base)} />)
   const area = () => screen.getByRole('button', { name: tr('membersArea', { count: 1 }) })
@@ -133,7 +133,8 @@ it('12-11: the bar between board and members drags, the members fold to one line
   fireEvent.click(area())
   expect(area().getAttribute('aria-expanded')).toBe('false')
   expect(screen.queryByRole('separator', { name: zh.resizeSplit })).toBeNull()
-  expect(screen.queryByRole('button', { name: tr('memberPanelOpen', { name: '橘' }) })).toBeNull()
+  // #3087: the fold plays the shared exit transition before the rows unmount.
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: tr('memberPanelOpen', { name: '橘' }) })).toBeNull())
   first.unmount()
   render(<ChannelsPage {...props(base)} />)
   expect(area().getAttribute('aria-expanded')).toBe('false')

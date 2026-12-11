@@ -171,33 +171,6 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
   font-weight: 700;
 }
 
-.primary, .secondary {
-  padding: 5px 12px;
-  border-radius: var(--dsw-radius-sm);
-  font: inherit;
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.primary {
-  border: 0;
-  color: #fff;
-  background: var(--dsw-alias-state-business-primary);
-}
-
-.secondary {
-  border: 1px solid var(--dsw-alias-border-l2);
-  color: var(--dsw-alias-label-primary);
-  background: transparent;
-}
-
-.primary:disabled, .secondary:disabled { cursor: default; opacity: 0.6; }
-.primary:focus-visible, .secondary:focus-visible, .close:focus-visible, .linkButton:focus-visible, .rowMain:focus-visible, .footLine:focus-visible {
-  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color);
-  outline-offset: 1px;
-}
-
 .linkButton {
   padding: 0;
   border: 0;
@@ -210,13 +183,6 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
 }
 
 .linkButton:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
-
-.fail {
-  margin-top: 8px;
-  color: var(--dsw-alias-state-error-primary, #ed4245);
-  font-size: 12px;
-  line-height: 1.5;
-}
 
 .command {
   display: flex;

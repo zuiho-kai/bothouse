@@ -49,7 +49,8 @@ function Rows({ cards, more, data, ui, on, t }: RowsProps) {
 function Rescan({ data, onCheck, t }: { readonly data: GuideData; readonly onCheck: () => void; readonly t: T }) {
   const fresh = !data.checking && data.checkedAt > 0 && Date.now() - data.checkedAt < 2000
   return (
-    <button type="button" className={css.secondary} disabled={data.checking} onClick={onCheck}>
+    <button type="button" className={pageCss.secondaryButton} disabled={data.checking} aria-busy={data.checking || undefined} onClick={onCheck}>
+      {data.checking && <span className="bh-spinner" aria-hidden="true" />}
       {data.checking ? t('guideWaitChecking') : fresh ? t('guideChecked') : t('guideRescan')}
     </button>
   )

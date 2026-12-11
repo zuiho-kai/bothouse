@@ -78,7 +78,7 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState('');
+  const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   const [language, setLanguage] = useState('en');
   const [attachmentSend, setAttachmentSend] = useState('');
@@ -172,7 +172,7 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
 
   const handleSave = async () => {
     setSaving(true);
-    setMsg('');
+    setFeedback(null);
     try {
       await updateGlobalSettings({
         language,
@@ -192,10 +192,10 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
         review_simple_model: reviewSimple ? reviewSimpleModel : '',
         review_complex_model: reviewComplex ? reviewComplexModel : '',
       });
-      setMsg(t('common.success'));
-      setTimeout(() => setMsg(''), 3000);
+      setFeedback({ tone: 'success', text: t('common.success') });
+      setTimeout(() => setFeedback(null), 3000);
     } catch (e: any) {
-      setMsg(e.message || 'Error');
+      setFeedback({ tone: 'error', text: e.message || 'Error' });
     } finally {
       setSaving(false);
     }
@@ -383,8 +383,8 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
         <Button loading={saving} onClick={handleSave}>
           <Save size={16} /> {t('common.save')}
         </Button>
-        {msg && (
-          <p className={cn('text-sm', msg === t('common.success') ? 'text-accent-text' : 'text-red-600 dark:text-red-400')}>{msg}</p>
+        {feedback && (
+          <p className="bh-feedback" data-tone={feedback.tone} role={feedback.tone === 'error' ? 'alert' : 'status'}>{feedback.text}</p>
         )}
       </div>
     </div>

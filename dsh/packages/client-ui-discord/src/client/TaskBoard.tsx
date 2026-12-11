@@ -10,6 +10,7 @@ import type { ChannelRoom, ChannelTask, TaskStatus } from './channel-source.ts'
 import { BOARD_TABS, boardGroupOf, boardSections, inTab, cardMembers, sectionTitle, elapsed, formatDuration, STATUS_KEY, isTerminalTask, type T } from './task-board.ts'
 import css from './ChannelsPage.module.css'
 import { getScheme } from './scheme.ts'
+import { INTERACTION_EXIT_MS, usePresence } from './interaction.ts'
 
 function clock(seconds: number): string {
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -60,8 +61,12 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
   onUserToggle?: (open: boolean) => void
 }) {
   const [opened, setOpened] = useState(() => defaultOpen === true && typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(SIDE_QUERY).matches)
+  // Navigation-driven closes (jump, room change) must unmount before the navigation
+  // proceeds; explicit dismissal (Escape, button, backdrop) plays the shared exit transition.
+  const [instantExit, setInstantExit] = useState(false)
   const wide = useSideBySide()
   const docked = opened && wide && dock != null
+  const drawerPresence = usePresence(opened && !docked, instantExit ? 0 : INTERACTION_EXIT_MS)
   useEffect(() => { onDocked?.(docked) }, [docked])
   const [selectedTab, setSelectedTab] = useState(BOARD_TABS.find(tab => tab.initial)!.id)
   const [reviewing, setReviewing] = useState<number>()
@@ -78,7 +83,10 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
   const roomName = rooms.find(room => room.id === roomId)?.name ?? rooms.find(room => room.id === chatId)?.name ?? ''
   const channelTotal = sections.filter(section => section.chat).reduce((n, section) => n + section.open + section.done, 0)
   const workspaceTotal = sections.filter(section => !section.chat).reduce((n, section) => n + section.open + section.done, 0)
-  const close = () => { setOpened(false) }
+  const close = (instant = false) => {
+    if (instant) setInstantExit(true)
+    setOpened(false)
+  }
   // The drawer closes when the room changes; the side panel stays and follows the room, so a jump
   // from the board to a workspace message keeps the board next to it.
   const dockedRef = useRef(docked)
@@ -89,7 +97,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
     // while the dock element is still being attached.
     if (lastRoomRef.current === roomId) return
     lastRoomRef.current = roomId
-    if (!dockedRef.current) setOpened(false)
+    if (!dockedRef.current) close(true)
   }, [roomId])
   useEffect(() => {
     if (!opened) return
@@ -98,7 +106,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
     return () => { previous?.focus() }
   }, [opened])
   const jump = (targetRoomId: number, messageId: number) => {
-    if (!docked) flushSync(close)
+    if (!docked) flushSync(() => { close(true) })
     onOpen(targetRoomId, messageId)
   }
   const all = sections.reduce((n, s) => n + s.open + s.done, 0)
@@ -161,12 +169,18 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
       {task.superseded_by != null && <div className={css.taskMeta}>{t('taskReplacement', { id: String(task.superseded_by) })}</div>}
       {reviewing === task.id && <form className={css.taskForm} onSubmit={event => { event.preventDefault(); void review(task.id, 'rework') }}>
         <label>{t('taskReviewReason')}<input value={reason} required onChange={event => { setReason(event.target.value) }} /></label>
-        <button type="submit" disabled={saving || !reason.trim()}>{t('taskReviewSubmit')}</button>
+        <button type="submit" disabled={saving || !reason.trim()} aria-busy={saving || undefined}>
+          {saving && <span className="bh-spinner" aria-hidden="true" />}
+          {t('taskReviewSubmit')}
+        </button>
       </form>}
       {terminating?.id === task.id && !isTerminalTask(task) && <form className={css.taskForm} onSubmit={event => { event.preventDefault(); void terminate() }}>
         <label>{t('taskTerminationReason')}<input value={reason} required maxLength={128 * 1024} onChange={event => { setReason(event.target.value) }} /></label>
         {terminating.action === 'supersede' && <label>{t('taskReplacementId')}<input type="number" min="1" step="1" value={replacement} onChange={event => { setReplacement(event.target.value) }} /></label>}
-        <button type="submit" disabled={saving || !reason.trim()}>{t(terminating.action === 'cancel' ? 'taskConfirmCancel' : 'taskConfirmSupersede')}</button>
+        <button type="submit" disabled={saving || !reason.trim()} aria-busy={saving || undefined}>
+          {saving && <span className="bh-spinner" aria-hidden="true" />}
+          {t(terminating.action === 'cancel' ? 'taskConfirmCancel' : 'taskConfirmSupersede')}
+        </button>
         <button type="button" disabled={saving} onClick={() => { setTerminating(undefined) }}>{t('taskKeep')}</button>
       </form>}
     </li>
@@ -184,6 +198,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
         onClick={() => {
           if (docked) { close(); onUserToggle?.(false); return }
           setSelectedTab((BOARD_TABS.find(tab => tab.groups.length > 0 && scopedTasks.some(task => inTab(tab, task))) ?? BOARD_TABS.find(tab => tab.initial)!).id)
+          setInstantExit(false)
           setOpened(true)
           if (wide && dock != null) onUserToggle?.(true)
         }}
@@ -193,7 +208,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
       </button>
       {docked && createPortal(
         // Side by side: unified right context drawer with segmented header.
-        <section ref={dialog} className={`${css.dialog} ${css.taskBoardDialog} ${css.sidePanel}`} role="region" aria-labelledby={titleId} tabIndex={-1} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); onUserToggle?.(false) } }}>
+        <section ref={dialog} className={`${css.dialog} ${css.taskBoardDialog} ${css.sidePanel} bh-motion-drawer-right`} role="region" aria-labelledby={titleId} tabIndex={-1} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); onUserToggle?.(false) } }}>
           <div className={css.drawerTopTabs}>
             {onSwitchToMember !== undefined ? (
               <div className={css.segMini}>
@@ -204,7 +219,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
             <button type="button" className={css.sidePanelClose} aria-label={t('taskBoardClose')} title={t('taskBoardClose')} onClick={() => { close(); onUserToggle?.(false) }}>×</button>
           </div>
           <h2 id={titleId} className={css.dialogTitle}>{t('taskBoard')} · {roomName}</h2>
-          {error !== undefined && <div role="alert">{error}</div>}
+          {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
           <div className={css.taskBoardScope}>{t('taskBoardScope', { room: rooms.find(room => room.id === chatId)?.name ?? roomName, channel: String(channelTotal), workspaces: String(workspaceTotal) })}</div>
           <div className={css.boardTabs} role="tablist" aria-label={t('taskTabLabel')}>
             {BOARD_TABS.map((tab, index) => (
@@ -239,8 +254,8 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
           </div>
           {!docked && <div className={css.dialogActions}><button type="button" className={css.secondaryButton} onClick={close}>{t('close')}</button></div>}
         </section>, dock!)}
-      {opened && !docked && createPortal(<div className={`${css.dialogBackdrop} ${css.boardDrawerBackdrop}`} data-dc-scheme={getScheme()} onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
-        <section ref={dialog} className={`${css.dialog} ${css.taskBoardDialog}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onKeyDown={event => {
+      {drawerPresence.mounted && !docked && createPortal(<div className={`${css.dialogBackdrop} ${css.boardDrawerBackdrop} bh-motion-overlay`} data-state={drawerPresence.state} data-dc-scheme={getScheme()} onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
+        <section ref={dialog} className={`${css.dialog} ${css.taskBoardDialog} bh-motion-drawer-right`} data-state={drawerPresence.state} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onKeyDown={event => {
           if (event.key === 'Escape') { event.stopPropagation(); close() }
           if (event.key === 'Tab') {
             const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not(:disabled), [role="tabpanel"]'))
@@ -252,7 +267,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
         }}>
           <h2 id={titleId} className={css.dialogTitle}>{t('taskBoard')} · {roomName}</h2>
           {docked && <button type="button" className={css.sidePanelClose} aria-label={t('taskBoardClose')} title={t('taskBoardClose')} onClick={() => { close(); onUserToggle?.(false) }}>×</button>}
-          {error !== undefined && <div role="alert">{error}</div>}
+          {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
           <div className={css.taskBoardScope}>{t('taskBoardScope', { room: rooms.find(room => room.id === chatId)?.name ?? roomName, channel: String(channelTotal), workspaces: String(workspaceTotal) })}</div>
           <div className={css.boardTabs} role="tablist" aria-label={t('taskTabLabel')}>
             {BOARD_TABS.map((tab, index) => (

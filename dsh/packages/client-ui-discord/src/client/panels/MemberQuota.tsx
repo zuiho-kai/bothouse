@@ -75,8 +75,8 @@ export function QuotaDialog({ member, memberQuota, onClose, t }: { member: Chann
     return () => { document.removeEventListener('keydown', key) }
   }, [onClose])
   return (
-    <div className={shared.dialogBackdrop} onClick={onClose}>
-      <section className={shared.dialog} role="dialog" aria-modal="true" aria-label={t('quotaOf', { name: member.name })} onClick={e => { e.stopPropagation() }}>
+    <div className={`${shared.dialogBackdrop} bh-motion-overlay`} onClick={onClose}>
+      <section className={`${shared.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={t('quotaOf', { name: member.name })} onClick={e => { e.stopPropagation() }}>
         <h3>{t('quotaOf', { name: member.name })}</h3>
         <MemberQuota member={member} memberQuota={memberQuota} always t={t} />
         <div className={shared.dialogActions}><button type="button" className={shared.secondaryButton} onClick={onClose}>{t('close')}</button></div>

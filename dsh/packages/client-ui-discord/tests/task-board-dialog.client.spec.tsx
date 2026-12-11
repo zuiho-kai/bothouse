@@ -158,7 +158,7 @@ for (const [lang, dict] of [['zh', zh], ['en', en]] as const) {
       rerender(<TaskBoard {...p} roomId={10} />)
       expect(screen.queryByRole('dialog')).toBeNull()
     })
-    it('opens empty state and closes with button, Escape and backdrop, restoring focus', () => {
+    it('opens empty state and closes with button, Escape and backdrop, restoring focus', async () => {
       render(<TaskBoard tasks={[]} rooms={rooms} chatId={1} roomId={1} t={t} onOpen={vi.fn()} />)
       const trigger = screen.getByRole('button', { name: t('taskBoardOpen') })
       expect(trigger.textContent).toBe(dict.taskPillIdle)
@@ -166,14 +166,16 @@ for (const [lang, dict] of [['zh', zh], ['en', en]] as const) {
       fireEvent.click(trigger)
       expect(within(screen.getByRole('dialog')).getByText(dict.taskBoardEmptyInModal)).toBeTruthy()
       fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
-      expect(screen.queryByRole('dialog')).toBeNull()
+      // #3087: explicit dismissal plays the shared exit transition; focus returns at once.
+      expect(screen.getByRole('dialog').getAttribute('data-state')).toBe('closing')
       expect(document.activeElement).toBe(trigger)
+      await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
       fireEvent.click(trigger)
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: dict.close }))
-      expect(screen.queryByRole('dialog')).toBeNull()
+      await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
       fireEvent.click(trigger)
       fireEvent.mouseDown(screen.getByRole('dialog').parentElement!)
-      expect(screen.queryByRole('dialog')).toBeNull()
+      await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     })
   })
 }
