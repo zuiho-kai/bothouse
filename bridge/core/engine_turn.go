@@ -719,7 +719,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		settings.Provider = ""
 	}
 	if agentOverride != nil {
-		settings.Mode = e.channelAccessMode(agentOverride, ccKey)
+		settings.Mode = channelAccessMode(e, agentOverride, ccKey)
 	}
 	if settings.Provider != "" {
 		slog.Info("workspace exec: session starts on workspace provider", "session", ccKey, "provider", settings.Provider, "model", settings.Model)

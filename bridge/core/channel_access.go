@@ -109,7 +109,7 @@ func agentOwnMode(agent Agent) string {
 
 // channelAccessMode is the mode the session's channel picked for agent: "" when it picked none, the
 // agent cannot take the level, or the level is what the agent already runs.
-func (e *Engine) channelAccessMode(agent Agent, sessionKey string) string {
+func channelAccessMode(e *Engine, agent Agent, sessionKey string) string {
 	if e.projectState == nil {
 		return ""
 	}
@@ -207,7 +207,7 @@ func accessMode(agent Agent, mode string) AccessMode {
 }
 
 // accessProject describes what a channel's level does to this engine's role.
-func (e *Engine) accessProject() AccessProject {
+func accessProject(e *Engine) AccessProject {
 	p := AccessProject{Project: e.name, Type: e.agent.Name(), Own: accessMode(e.agent, agentOwnMode(e.agent))}
 	for _, l := range []string{AccessFull, AccessEdit, AccessAsk, AccessReadonly} {
 		if mode := AccessModeFor(e.agent, l); mode != "" {
@@ -233,7 +233,7 @@ func (m *ManagementServer) handleAccess(w http.ResponseWriter, r *http.Request) 
 	projects := make([]AccessProject, 0, len(engines))
 	for _, e := range engines {
 		if e.agent != nil {
-			projects = append(projects, e.accessProject())
+			projects = append(projects, accessProject(e))
 		}
 	}
 	sort.Slice(projects, func(i, j int) bool { return projects[i].Project < projects[j].Project })
