@@ -16,6 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/scope"
 
 	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
@@ -35,8 +36,9 @@ func init() {
 //   - "full-auto": --sandbox workspace-write + approval_policy=never
 //   - "yolo":      --dangerously-bypass-approvals-and-sandbox
 type Agent struct {
-	channelRoleDir  string // #2751: the role's own directory when running in a channel folder ("" otherwise)
-	channelHooksErr error  // #2751: the role's hooks could not be carried into the channel folder: no session starts
+	channelRoleDir  string      // #2751: the role's own directory when running in a channel folder ("" otherwise)
+	channelHooksErr error       // #2751: the role's hooks could not be carried into the channel folder: no session starts
+	sessionScope    scope.Scope // folder rules of the sessions this agent starts (scope.go)
 	workDir         string
 	model           string
 	reasoningEffort string
@@ -85,10 +87,10 @@ func New(opts map[string]any) (core.Agent, error) {
 	appendPrompt, _ := opts["append_system_prompt"].(string)
 	// #2751: in a channel's folder the role's AGENTS.md (its persona) is no longer in the cwd
 	// chain Codex reads, so it goes into the prompt preamble (core/channel_folder.go).
-	channelRoleDir, channelAddDirs := core.ChannelFolderOptions(opts)
-	if channelRoleDir != "" || len(channelAddDirs) > 0 {
-		appendPrompt = channelFolderInstructions(channelRoleDir, workDir, channelAddDirs, appendPrompt)
-	}
+	sessionScope := scope.FromOptions(opts)
+	sessionScope.WorkDir = workDir
+	channelRoleDir := sessionScope.RoleDir
+	appendPrompt = scopeFencePrompt(sessionScope, appendPrompt) // scope.go
 	// #2751: Codex reads project hooks only from the cwd's .codex/hooks.json, so in a channel
 	// folder the role's bothouse hooks (its guards) become user-level hooks of a CODEX_HOME of
 	// its own (channel_folder.go). A role whose hooks cannot be carried over does not start.
@@ -128,6 +130,7 @@ func New(opts map[string]any) (core.Agent, error) {
 		workDir:           workDir,
 		channelRoleDir:    channelRoleDir,
 		channelHooksErr:   channelHooksErr,
+		sessionScope:      sessionScope,
 		model:             model,
 		reasoningEffort:   normalizeReasoningEffort(reasoningEffort),
 		mode:              mode,
@@ -601,6 +604,7 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	appendPrompt := a.appendPrompt
 	cliBin := a.cmd
 	cliExtraArgs := a.cliExtraArgs
+	toolArgs := scopeToolArgs(a.sessionScope) // scope.go
 	workDir := a.workDir
 	spawnOpts := a.spawnOpts
 	// Order matters for MergeEnv override semantics (later wins):
@@ -652,12 +656,15 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 		return nil, fmt.Errorf("codex: this member's bothouse hooks could not be carried into the channel folder, so it does not start without them: %w", a.channelHooksErr)
 	}
 	if backend == "app_server" && !forceExec {
-		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText)
+		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText, toolArgs...)
 	}
 	if codexHome != "" {
 		extraEnv = append(extraEnv, "CODEX_HOME="+codexHome)
 	}
 
+	if len(toolArgs) > 0 {
+		cliExtraArgs = append(append([]string(nil), cliExtraArgs...), toolArgs...)
+	}
 	cs, err := newCodexSession(ctx, cliBin, cliExtraArgs, workDir, model, reasoningEffort, mode, sessionID, baseURL, extraEnv, provName, systemPrompt, appendPrompt)
 	if err == nil {
 		cs.spawnOpts = spawnOpts
