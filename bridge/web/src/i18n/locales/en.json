@@ -409,20 +409,11 @@
     "modeDefault": "Use project default"
   },
   "heartbeat": {
-    "title": "Heartbeat",
-    "status": "Status",
-    "interval": "Interval",
-    "paused": "Paused",
-    "running": "Running",
-    "pause": "Pause",
-    "resume": "Resume",
     "trigger": "Run now",
-    "setInterval": "Set interval",
     "runCount": "Run count",
     "errorCount": "Error count",
     "skippedBusy": "Skipped (busy)",
-    "lastRun": "Last run",
-    "notEnabled": "Heartbeat is not configured for this project. Add [heartbeat] section in config.toml to enable."
+    "lastRun": "Last run"
   },
   "bridge": {
     "title": "Bridge",

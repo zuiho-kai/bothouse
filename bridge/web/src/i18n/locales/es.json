@@ -402,20 +402,11 @@
     "modeDefault": "Usar predeterminado del proyecto"
   },
   "heartbeat": {
-    "title": "Latido",
-    "status": "Estado",
-    "interval": "Intervalo",
-    "paused": "En pausa",
-    "running": "En ejecución",
-    "pause": "Pausar",
-    "resume": "Reanudar",
     "trigger": "Ejecutar ahora",
-    "setInterval": "Establecer intervalo",
     "runCount": "Ejecuciones",
     "errorCount": "Errores",
     "skippedBusy": "Omitida (ocupado)",
-    "lastRun": "Última ejecución",
-    "notEnabled": "El heartbeat no está configurado para este proyecto. Agregue la sección [heartbeat] en config.toml para habilitarlo."
+    "lastRun": "Última ejecución"
   },
   "bridge": {
     "title": "Puente",

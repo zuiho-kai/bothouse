@@ -1,16 +1,12 @@
 /**
- * The member card (user 12-11: 「重构一下 这块设计 还不如做成小弹唱窗 类似discord」). A click on an avatar — in a
- * message, in the member list, or in the top bar — opens this small card next to it; a click outside or Esc
- * closes it. Everything is edited where it shows (「点哪改哪」): the avatar opens the picker, the name turns into
- * an input, the persona is edited in place, and the model is a dropdown that saves on change. The old row of
- * text buttons is gone: @ and 私信 are icons, the rest sits in a 「…」 menu.
- *
- * Only members created in the UI are edited here; a member from the config file shows the same card read-only.
+ * The member card (user 12-11: 「重构一下 这块设计 还不如做成小弹唱窗 类似discord」): the one place to see and edit a
+ * member. A click on an avatar — in a message, in the member list, or in the top bar — opens it next to the avatar;
+ * a click outside or Esc closes it. Everything is edited where it shows and saves by itself. Only members created
+ * in the UI are edited here; a member from the config file shows the same card read-only.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ChannelActions, ChannelMember, MemberModel, MemberPatch, ModelRoute } from './channel-source.ts'
+import type { ChannelMember, MemberModel, MemberPatch, MemberPersona, ModelRoute, PermissionPreset } from './channel-source.ts'
 import { errorText } from './channel-source.ts'
 import type { NS } from './locales.ts'
 import { Avatar, avatarColor, memberLook } from './Avatar.tsx'
@@ -19,7 +15,8 @@ import { loadAvatar, uploadAvatar } from './avatar-upload.ts'
 import { useCollabUrl } from './collab-url.ts'
 import { AvatarCropDialog } from './AvatarCropDialog.tsx'
 import type { Mate } from './HeadTeam.tsx'
-import { MemberQuota, showsQuota } from './panels/MemberQuota.tsx'
+import { HeartbeatControl, type Heartbeat } from '../shared/HeartbeatControl.tsx'
+import { renamePersonaIdentity } from './persona.ts'
 import css from './ChannelsPage.module.css'
 
 type T = TranslateNS<typeof NS>
@@ -59,9 +56,10 @@ function statusText(member: ChannelMember, mate: Mate | undefined, t: T): { read
   return { state: 'idle', text: mate?.isLead === true ? `${t('leadPinned')} · ${t('online')}` : t('online') }
 }
 
-export function MemberPopout({ member, anchor, placement, mate, guest, editable, updateMember, listModels, listUploadedAvatars, memberQuota, onMention, onDm, onMoreSettings, onRemove, onClose, t }: {
+export function MemberPopout({ member, anchor, placement, mate, guest, editable, updateMember, listModels, listUploadedAvatars, listPersonas, memberHeartbeat, setMemberHeartbeat, onMention, onDm, onRemove, onClose, t }: {
   member: ChannelMember
-  anchor: HTMLElement
+  /** The avatar it opened from; undefined (opened from the guide) puts the card in the middle. */
+  anchor: HTMLElement | undefined
   placement: PopoutPlacement
   /** The agent's live state from the top-bar team (busy, lead, current task); undefined for people. */
   mate?: Mate
@@ -70,10 +68,11 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
   updateMember: Update
   listModels: () => Promise<readonly ModelRoute[]>
   listUploadedAvatars?: () => Promise<readonly string[]>
-  memberQuota?: ChannelActions['memberQuota']
+  listPersonas?: () => Promise<readonly MemberPersona[]>
+  memberHeartbeat?: (id: string) => Promise<Heartbeat | null>
+  setMemberHeartbeat?: (id: string, mins: number) => Promise<Heartbeat | null>
   onMention: (member: ChannelMember) => void
   onDm?: (member: ChannelMember) => void
-  onMoreSettings?: (member: ChannelMember) => void
   onRemove?: (member: ChannelMember) => void
   onClose: (refocus: boolean) => void
   t: T
@@ -81,7 +80,6 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
   const cardRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | undefined>(undefined)
   const [picker, setPicker] = useState(false)
-  const [menu, setMenu] = useState(false)
   // The avatar just saved here, shown until the member list catches up.
   const [shown, setShown] = useState<{ readonly from: string; readonly avatar: string; readonly version?: string } | undefined>(undefined)
   const shownNow = shown !== undefined && shown.from === (member.avatar ?? '') ? shown : undefined
@@ -91,8 +89,8 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
     const place = (): void => {
       const card = cardRef.current
       if (card === null) return
-      const box = anchor.isConnected ? anchor.getBoundingClientRect() : undefined
-      if (box === undefined) return
+      if (anchor !== undefined && !anchor.isConnected) return
+      const box = anchor?.getBoundingClientRect() ?? new DOMRect((window.innerWidth - card.offsetWidth) / 2 - GAP, (window.innerHeight - card.offsetHeight) / 2, 0, 0)
       const next = placePopout(box, { width: card.offsetWidth, height: card.offsetHeight }, { width: window.innerWidth, height: window.innerHeight }, placement)
       setPos(prev => (prev !== undefined && prev.left === next.left && prev.top === next.top ? prev : next))
     }
@@ -106,14 +104,14 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
       window.removeEventListener('scroll', place, true)
       observer?.disconnect()
     }
-  }, [anchor, placement, picker, menu])
+  }, [anchor, placement, picker])
 
   // Close on a press outside the card and its anchor (a click on the anchor toggles it itself), and on Esc.
   // A dialog opened from the card (the crop dialog, a confirm) is not "outside".
   useEffect(() => {
     const onPress = (event: Event): void => {
       const target = event.target as Element | null
-      if (target === null || cardRef.current?.contains(target) === true || anchor.contains(target)) return
+      if (target === null || cardRef.current?.contains(target) === true || anchor?.contains(target) === true) return
       if (target.closest?.('[role="dialog"]') != null) return
       onClose(false)
     }
@@ -121,7 +119,6 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
       if (event.key !== 'Escape' || event.defaultPrevented) return
       if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return
       event.preventDefault()
-      if (menu) { setMenu(false); return }
       if (picker) { setPicker(false); return }
       onClose(true)
     }
@@ -131,16 +128,12 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
       document.removeEventListener('pointerdown', onPress, true)
       document.removeEventListener('keydown', onKey)
     }
-  }, [anchor, onClose, menu, picker])
+  }, [anchor, onClose, picker])
 
   useEffect(() => { cardRef.current?.focus({ preventScroll: true }) }, [member.id])
 
   const status = statusText(member, mate, t)
   const human = member.kind === 'human'
-  const moreItems: ReactNode[] = []
-  if (onMoreSettings !== undefined) moreItems.push(<button key="more" type="button" role="menuitem" className={css.popoutMenuItem} onClick={() => { setMenu(false); onMoreSettings(member) }}>{t('memberMoreSettings')}</button>)
-  if (onRemove !== undefined) moreItems.push(<button key="remove" type="button" role="menuitem" className={css.popoutMenuItem} data-danger="" onClick={() => { setMenu(false); onRemove(member) }}>{t('removeMember')}</button>)
-
   return (
     <div
       ref={cardRef}
@@ -151,26 +144,7 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
       tabIndex={-1}
       style={pos === undefined ? { visibility: 'hidden', left: 0, top: 0 } : { left: pos.left, top: pos.top }}
     >
-      <div className={css.popoutBanner} style={{ background: avatarColor(member.id) }}>
-        <div className={css.popoutIcons}>
-          <button type="button" className={css.popoutIcon} aria-label={t('memberMentionIcon', { name: member.name })} title={t('memberMentionIcon', { name: member.name })} onClick={() => { onMention(member); onClose(false) }}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" /></svg>
-          </button>
-          {onDm !== undefined && !human && (
-            <button type="button" className={css.popoutIcon} aria-label={t('memberDmIcon', { name: member.name })} title={t('memberDmIcon', { name: member.name })} onClick={() => { onClose(false); onDm(member) }}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-            </button>
-          )}
-          {moreItems.length > 0 && (
-            <span className={css.popoutMenuWrap}>
-              <button type="button" className={css.popoutIcon} aria-label={t('memberMore')} title={t('memberMore')} aria-haspopup="menu" aria-expanded={menu} onClick={() => { setMenu(!menu) }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
-              </button>
-              {menu && <div className={css.popoutMenu} role="menu" aria-label={t('memberMore')}>{moreItems}</div>}
-            </span>
-          )}
-        </div>
-      </div>
+      <div className={css.popoutBanner} style={{ '--popout-tint': avatarColor(member.id) } as CSSProperties} />
       <div className={css.popoutBody}>
         <div className={css.popoutAvatarRow}>
           {editable
@@ -178,7 +152,7 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
                 <button type="button" className={css.popoutAvatar} aria-label={t('memberAvatarChangeFor', { name: member.name })} title={t('memberAvatarChange')} aria-expanded={picker} onClick={() => { setPicker(!picker) }}>
                   <Avatar id={member.id} name={member.name} avatar={shownNow?.avatar ?? member.avatar} avatarVersion={shownNow?.version ?? member.avatarVersion} {...memberLook(member)} />
                   <span className={css.popoutAvatarHint} aria-hidden="true">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
                   </span>
                 </button>
               )
@@ -197,16 +171,21 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
         )}
         <NameField key={`name-${member.id}`} member={member} editable={editable} updateMember={updateMember} t={t} />
         {mate?.isLead === true && <div className={css.popoutSub}>{t('leadCardHint')}</div>}
-        {!human && !guest && <PersonaField key={`persona-${member.id}`} member={member} editable={editable} updateMember={updateMember} t={t} />}
-        {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && member.cli === undefined} listModels={listModels} updateMember={updateMember} t={t} />}
-        {mate?.task !== undefined && (
+        {mate?.task !== undefined && <div className={css.popoutTask}>{t('mateTask', { id: String(mate.task.id), title: mate.task.title })}</div>}
+        <div className={css.popoutActions}>
+          <button type="button" onClick={() => { onMention(member); onClose(false) }}>{t('memberActionMention')}</button>
+          {onDm !== undefined && !human && <button type="button" onClick={() => { onClose(false); onDm(member) }}>{t('dmOpen')}</button>}
+        </div>
+        {!human && !guest && memberHeartbeat !== undefined && setMemberHeartbeat !== undefined && (
           <div className={css.popoutSection}>
-            <span className={css.popoutLabel}>{t('memberCurrentTask', { id: String(mate.task.id) })}</span>
-            <div className={css.popoutText}>{mate.task.title}</div>
+            <HeartbeatControl key={`heartbeat-${member.id}`} id={member.id} load={memberHeartbeat} save={setMemberHeartbeat} t={t} />
           </div>
         )}
-        {memberQuota !== undefined && showsQuota(member, guest) && <div className={css.popoutSection}><MemberQuota member={member} memberQuota={memberQuota} t={t} /></div>}
+        {!human && !guest && <PersonaField key={`persona-${member.id}`} member={member} editable={editable} listPersonas={listPersonas} updateMember={updateMember} t={t} />}
+        {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && (member.cli === undefined || member.cli === 'claude')} listModels={listModels} updateMember={updateMember} t={t} />}
+        {editable && member.cli !== undefined && <PermissionField member={member} updateMember={updateMember} t={t} />}
         {!human && !guest && !editable && <div className={css.popoutNote}>{t('memberReadOnlyHint')}</div>}
+        {onRemove !== undefined && <button type="button" className={css.popoutRemove} onClick={() => { onRemove(member) }}>{t('removeMember')}</button>}
       </div>
     </div>
   )
@@ -258,7 +237,7 @@ function NameField({ member, editable, updateMember, t }: { member: ChannelMembe
 }
 
 /** Persona text, edited in place; saved when it loses focus or on ⌘/Ctrl+Enter, Esc puts the saved text back. */
-function PersonaField({ member, editable, updateMember, t }: { member: ChannelMember; editable: boolean; updateMember: Update; t: T }) {
+function PersonaField({ member, editable, listPersonas, updateMember, t }: { member: ChannelMember; editable: boolean; listPersonas?: () => Promise<readonly MemberPersona[]>; updateMember: Update; t: T }) {
   const listed = member.persona ?? ''
   const [draft, setDraft] = useState(listed)
   const [base, setBase] = useState(listed)
@@ -267,6 +246,13 @@ function PersonaField({ member, editable, updateMember, t }: { member: ChannelMe
   const saved = mine ?? listed
   const [note, setNote] = useState<'saving' | 'saved' | undefined>(undefined)
   const [error, setError] = useState<string>()
+  const [library, setLibrary] = useState<readonly MemberPersona[]>([])
+  useEffect(() => {
+    if (!editable || listPersonas === undefined) return
+    let live = true
+    listPersonas().then((list) => { if (live) setLibrary(list) }).catch(() => { /* the text still edits */ })
+    return () => { live = false }
+  }, [editable, listPersonas])
   const latest = useRef({ draft, saved })
   latest.current = { draft, saved }
   if (listed !== base) {
@@ -291,11 +277,11 @@ function PersonaField({ member, editable, updateMember, t }: { member: ChannelMe
       </div>
     )
   }
-  const save = (): void => {
-    if (draft === saved || note === 'saving') return
+  const save = (text = draft): void => {
+    if (text === saved || note === 'saving') return
+    setDraft(text)
     setNote('saving')
     setError(undefined)
-    const text = draft
     latest.current = { draft: text, saved: text }
     updateMember(member.id, { persona: text }).then(() => { setMine(text); setNote('saved') }).catch((reason: unknown) => { latest.current = { draft, saved }; setNote(undefined); setError(errorText(reason, t)) })
   }
@@ -305,6 +291,15 @@ function PersonaField({ member, editable, updateMember, t }: { member: ChannelMe
         <label htmlFor={`member-card-persona-${member.id}`}>{t('memberPersonaShort')}</label>
         {note === 'saved' && draft === saved && <span className={css.popoutSaved} role="status">{t('memberSaved')}</span>}
       </div>
+      {library.length > 0 && (
+        <select className={css.popoutSelect} aria-label={t('memberPersonaLibrary')} value="" onChange={(event) => {
+          const picked = library.find(p => p.slug === event.target.value)
+          if (picked !== undefined) save(renamePersonaIdentity(picked.text, picked.name, member.name))
+        }}>
+          <option value="">{t('memberPersonaLibrary')}</option>
+          {library.map(p => <option key={p.slug} value={p.slug}>{p.name}</option>)}
+        </select>
+      )}
       <textarea
         id={`member-card-persona-${member.id}`}
         className={css.popoutPersona}
@@ -313,7 +308,7 @@ function PersonaField({ member, editable, updateMember, t }: { member: ChannelMe
         value={draft}
         placeholder={t('memberPersonaPlaceholder')}
         onChange={(event) => { setDraft(event.target.value); setNote(undefined) }}
-        onBlur={save}
+        onBlur={() => { save() }}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); save() }
           if (event.key === 'Escape' && draft !== saved) { event.preventDefault(); event.stopPropagation(); setDraft(saved) }
@@ -324,18 +319,18 @@ function PersonaField({ member, editable, updateMember, t }: { member: ChannelMe
   )
 }
 
-/** A DSH member's model: a dropdown that saves on change; a CLI member or a read-only one shows the text. */
+/** A DSH member's model is a dropdown, a Claude CLI member's a text field; both save by themselves. Others show the text. */
 function ModelField({ member, editable, listModels, updateMember, t }: { member: ChannelMember; editable: boolean; listModels: () => Promise<readonly ModelRoute[]>; updateMember: Update; t: T }) {
   const [routes, setRoutes] = useState<readonly ModelRoute[] | undefined>(undefined)
   const [picked, setPicked] = useState<string | undefined>(undefined)
   const [note, setNote] = useState<'saved' | undefined>(undefined)
   const [error, setError] = useState<string>()
   useEffect(() => {
-    if (!editable) return
+    if (!editable || member.cli !== undefined) return
     let live = true
     listModels().then((list) => { if (live) setRoutes(list) }).catch(() => { if (live) setRoutes([]) })
     return () => { live = false }
-  }, [editable, listModels])
+  }, [editable, member.cli, listModels])
   const native = member.model !== null && typeof member.model === 'object' ? member.model : undefined
   const current = native !== undefined ? native.provider + SEP + native.model : ''
   if (!editable) {
@@ -346,15 +341,17 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
       </div>
     )
   }
+  const put = (model: MemberModel | string | null): void => {
+    setNote(undefined)
+    setError(undefined)
+    updateMember(member.id, { model }).then(() => { setNote('saved') }).catch((reason: unknown) => { setPicked(undefined); setError(errorText(reason, t)) })
+  }
   const value = picked ?? current
   const listed = routes?.some(r => r.models.some(m => r.provider + SEP + m.id === value)) ?? false
   const choose = (key: string): void => {
     setPicked(key)
-    setNote(undefined)
-    setError(undefined)
     const [provider, model] = key.split(SEP)
-    const next: MemberModel | null = key === '' || provider === undefined || model === undefined ? null : { provider, model }
-    updateMember(member.id, { model: next }).then(() => { setNote('saved') }).catch((reason: unknown) => { setPicked(undefined); setError(errorText(reason, t)) })
+    put(key === '' || provider === undefined || model === undefined ? null : { provider, model })
   }
   return (
     <div className={css.popoutSection}>
@@ -362,7 +359,14 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
         <label htmlFor={`member-card-model-${member.id}`}>{t('memberModelLabel')}</label>
         {note === 'saved' && <span className={css.popoutSaved} role="status">{t('memberSaved')}</span>}
       </div>
-      <select id={`member-card-model-${member.id}`} className={css.popoutSelect} value={value} disabled={routes === undefined} onChange={(event) => { choose(event.target.value) }}>
+      {member.cli !== undefined
+        ? <input id={`member-card-model-${member.id}`} className={css.popoutSelect} defaultValue={typeof member.model === 'string' ? member.model : ''} placeholder={t('memberClaudeModelDefault')}
+            onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
+            onBlur={(event) => {
+              const next = event.target.value.trim() || null
+              if (next !== (member.model ?? null)) put(next)
+            }} />
+        : <select id={`member-card-model-${member.id}`} className={css.popoutSelect} value={value} disabled={routes === undefined} onChange={(event) => { choose(event.target.value) }}>
         <option value="">{routes === undefined ? t('memberModelLoading') : t('defaultModel')}</option>
         {value !== '' && !listed && (
           <option value={value}>{value.replace(SEP, '/')}</option>
@@ -372,6 +376,33 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
             {route.models.map(m => <option key={m.id} value={route.provider + SEP + m.id}>{m.name === m.id ? m.id : `${m.name} (${m.id})`}</option>)}
           </optgroup>
         ))}
+      </select>}
+      {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+    </div>
+  )
+}
+
+/** DSH's permission presets, for a member that runs as a local CLI. */
+const PRESETS = [
+  { id: 'read-only', label: 'permissionReadOnly', hint: 'permissionReadOnlyHint' },
+  { id: 'workspace-write', label: 'permissionWorkspaceWrite', hint: 'permissionWorkspaceWriteHint' },
+  { id: 'danger-full-access', label: 'permissionFullAccess', hint: 'permissionFullAccessHint' },
+] as const satisfies readonly { readonly id: PermissionPreset; readonly label: string; readonly hint: string }[]
+
+function PermissionField({ member, updateMember, t }: { member: ChannelMember; updateMember: Update; t: T }) {
+  const [picked, setPicked] = useState<PermissionPreset>()
+  const [error, setError] = useState<string>()
+  const value = picked ?? member.permissionPreset ?? 'workspace-write'
+  return (
+    <div className={css.popoutSection}>
+      <label className={css.popoutLabel} htmlFor={`member-card-permission-${member.id}`}>{t('memberPermission')}</label>
+      <select id={`member-card-permission-${member.id}`} className={css.popoutSelect} value={value} title={t(PRESETS.find(p => p.id === value)!.hint)} onChange={(event) => {
+        const permissionPreset = event.target.value as PermissionPreset
+        setPicked(permissionPreset)
+        setError(undefined)
+        updateMember(member.id, { permissionPreset }).catch((reason: unknown) => { setPicked(undefined); setError(errorText(reason, t)) })
+      }}>
+        {PRESETS.map(p => <option key={p.id} value={p.id}>{t(p.label)}</option>)}
       </select>
       {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
     </div>

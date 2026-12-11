@@ -402,20 +402,11 @@
     "modeDefault": "プロジェクトのデフォルトを使用"
   },
   "heartbeat": {
-    "title": "ハートビート",
-    "status": "状態",
-    "interval": "間隔",
-    "paused": "一時停止",
-    "running": "実行中",
-    "pause": "一時停止",
-    "resume": "再開",
     "trigger": "今すぐ実行",
-    "setInterval": "間隔を設定",
     "runCount": "実行回数",
     "errorCount": "エラー回数",
     "skippedBusy": "スキップ（ビジー）",
-    "lastRun": "最終実行",
-    "notEnabled": "このプロジェクトではハートビートが設定されていません。config.toml に [heartbeat] セクションを追加して有効にしてください。"
+    "lastRun": "最終実行"
   },
   "bridge": {
     "title": "ブリッジ",

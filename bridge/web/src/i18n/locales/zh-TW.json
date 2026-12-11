@@ -406,20 +406,11 @@
     "modeDefault": "跟隨項目預設"
   },
   "heartbeat": {
-    "title": "心跳",
-    "status": "狀態",
-    "interval": "間隔",
-    "paused": "已暫停",
-    "running": "執行中",
-    "pause": "暫停",
-    "resume": "繼續",
     "trigger": "立即執行",
-    "setInterval": "設定間隔",
     "runCount": "執行次數",
     "errorCount": "錯誤次數",
     "skippedBusy": "略過（忙碌）",
-    "lastRun": "上次執行",
-    "notEnabled": "該專案未配置心跳功能。請在 config.toml 中添加 [heartbeat] 配置段以啟用。"
+    "lastRun": "上次執行"
   },
   "bridge": {
     "title": "橋接",

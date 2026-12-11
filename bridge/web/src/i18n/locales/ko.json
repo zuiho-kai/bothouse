@@ -402,20 +402,11 @@
     "modeDefault": "프로젝트 기본값 사용"
   },
   "heartbeat": {
-    "title": "하트비트",
-    "status": "상태",
-    "interval": "간격",
-    "paused": "일시 정지됨",
-    "running": "실행 중",
-    "pause": "일시 정지",
-    "resume": "재개",
     "trigger": "지금 실행",
-    "setInterval": "간격 설정",
     "runCount": "실행 횟수",
     "errorCount": "오류 횟수",
     "skippedBusy": "건너뜀 (사용 중)",
-    "lastRun": "마지막 실행",
-    "notEnabled": "이 프로젝트에는 하트비트가 구성되어 있지 않습니다. 사용하려면 config.toml에 [heartbeat] 섹션을 추가하세요."
+    "lastRun": "마지막 실행"
   },
   "bridge": {
     "title": "브리지",
