@@ -7,17 +7,44 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ChannelActions, FolderListing, RecentFolder, RoomFolders } from './channel-source.ts'
+import type { AccessChoice, AccessFence, AccessLevel, ChannelActions, FolderListing, RecentFolder, RoomFolders } from './channel-source.ts'
 import { ServiceError } from './channel-source.ts'
 import type { NS } from './locales.ts'
 import base from './ChannelsPage.module.css'
 import css from './FolderControls.module.css'
 
 type T = TranslateNS<typeof NS>
-type FolderActions = Required<Pick<ChannelActions, 'setRoomFolders' | 'pickFolder' | 'listFolders' | 'recentFolders'>>
+type FolderActions = Required<Pick<ChannelActions, 'setRoomFolders' | 'pickFolder' | 'listFolders' | 'recentFolders'>> & Pick<ChannelActions, 'setRoomAccess'>
 
 const ACCESS_LABEL = { full: 'accessFull', edit: 'accessEdit', ask: 'accessAsk', readonly: 'accessReadonly', unknown: 'accessUnknown' } as const
 const ACCESS_HINT = { full: 'accessFullHint', edit: 'accessEditHint', ask: 'accessAskHint', readonly: 'accessReadonlyHint', unknown: 'accessUnknownHint' } as const
+const FENCE_TEXT = { full: 'fenceFull', half: 'fenceHalf', remind: 'fenceRemind', off: 'fenceOff' } as const
+const FENCE_SHORT = { full: 'fenceTagFull', half: 'fenceTagHalf', remind: 'fenceTagRemind' } as const
+export const ACCESS_CHOICES = ['readonly', 'ask', 'edit', 'full'] as const satisfies readonly AccessChoice[]
+
+/** What a bound folder does to writes outside it at this level; full access has no fence. */
+export function fenceText(level: AccessLevel, fence: AccessFence | undefined, t: T): string | undefined {
+  if (level === 'unknown') return undefined
+  return t(level === 'full' || fence === undefined ? 'fenceOff' : FENCE_TEXT[fence])
+}
+
+/**
+ * The four levels as one segmented control (radio group). `value` is the selected level, if one applies to everybody.
+ * Used for the whole channel in the folder dialog and for one member on the member card.
+ */
+export function AccessSegments({ value, label, disabled, onPick, t }: { value: AccessLevel | undefined; label: string; disabled?: boolean; onPick: (level: AccessChoice) => void; t: T }) {
+  return <div className={css.segments} role="radiogroup" aria-label={label}>
+    {ACCESS_CHOICES.map(level => <button key={level} type="button" role="radio" aria-checked={value === level} data-level={level} className={css.segment} disabled={disabled} onClick={() => { if (value !== level) onPick(level) }}>{t(ACCESS_LABEL[level])}</button>)}
+  </div>
+}
+
+/** The level the dialog shows as picked: the channel's pick, else the one level every member has. */
+export function shownChoice(access: NonNullable<RoomFolders['access']>): AccessChoice | undefined {
+  if (access.choice) return access.choice
+  const levels = new Set(access.members.map(member => member.level))
+  const only = levels.size === 1 ? [...levels][0] : undefined
+  return ACCESS_CHOICES.find(level => level === only)
+}
 
 /** Last part of a path, for the tag: `/Users/me/proj` → `proj`, `C:\` → `C:\`. */
 export function folderName(path: string): string {
@@ -37,13 +64,15 @@ function FolderIcon() {
 /** The header tag: the channel's folder and its members' access, one button that opens the dialog. */
 export function FolderTag({ folders, t, onOpen }: { folders: RoomFolders; t: T; onOpen: () => void }) {
   const level = folders.access?.level
+  const fence = folders.folder_set && level !== undefined && level !== 'full' ? folders.access?.fence : undefined
   const extras = folders.extra_paths.length
   const title = folders.folder_set ? t('folderTagTitle', { path: [folders.workspace_path, ...folders.extra_paths].join('\n') }) : t('folderNoneTitle')
-  return <button type="button" className={css.tag} data-unset={!folders.folder_set || undefined} title={level === undefined ? title : `${title}\n${t(ACCESS_HINT[level])}`} onClick={onOpen}>
+  return <button type="button" className={css.tag} data-unset={!folders.folder_set || undefined} title={level === undefined ? title : `${title}\n${t(ACCESS_HINT[level])}${folders.folder_set ? `\n${fenceText(level, folders.access?.fence, t) ?? ''}` : ''}`} onClick={onOpen}>
     <FolderIcon />
     <span className={css.tagName}>{folders.folder_set ? folderName(folders.workspace_path) : t('folderChoose')}</span>
     {folders.folder_set && extras > 0 && <span className={css.tagMore}>{t('folderExtras', { count: extras })}</span>}
     {level !== undefined && <span className={css.tagAccess} data-level={level}>{t(ACCESS_LABEL[level])}</span>}
+    {fence !== undefined && fence !== 'off' && <span className={css.tagFence} data-fence={fence}>{t(FENCE_SHORT[fence])}</span>}
   </button>
 }
 
@@ -181,14 +210,19 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
           </div>}
           {access !== undefined && <div className={css.group}>
             <div className={css.groupHead}><strong>{t('accessTitle')}</strong></div>
+            {actions.setRoomAccess !== undefined && access.choice !== undefined && access.members.some(member => member.switchable === true)
+              && <AccessSegments value={shownChoice(access)} disabled={busy} label={t('accessGroupLabel')} t={t} onPick={level => {
+                void run(() => actions.setRoomAccess!(roomId, { level })).then(result => { if (result !== undefined) onSaved(result) })
+              }} />}
             <div className={css.access} data-level={access.level}>
               <span>{t(ACCESS_HINT[access.level])}</span>
-              <span className={css.hint}>{t('accessNoFence')}</span>
+              {folders.folder_set && fenceText(access.level, access.fence, t) !== undefined && <span className={css.hint}>{fenceText(access.level, access.fence, t)}</span>}
               {access.members.length > 0 && <ul className={css.members}>
-                {access.members.map(member => <li key={member.id}>
+                {access.members.map(member => <li key={member.id} title={member.switchable === false ? t('accessFixed') : undefined}>
                   <span>{member.name}</span>
                   <span className={css.tagAccess} data-level={member.level}>{t(ACCESS_LABEL[member.level])}</span>
                   {member.source === 'default' && <span className={css.hint}>{t('accessDefault')}</span>}
+                  {folders.folder_set && <span className={css.hint}>{fenceText(member.level, member.fence, t)}</span>}
                 </li>)}
               </ul>}
             </div>

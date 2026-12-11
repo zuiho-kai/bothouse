@@ -232,6 +232,21 @@ export interface ChannelRoom {
 
 /** #2751: how freely a channel's members change files — the freest member decides. */
 export type AccessLevel = 'full' | 'edit' | 'ask' | 'readonly' | 'unknown'
+/** #2841: the four levels a channel or member can be switched to. */
+export type AccessChoice = 'readonly' | 'ask' | 'edit' | 'full'
+/** #2841: how firmly a bound folder holds a member back from writing outside it, weakest first. */
+export type AccessFence = 'off' | 'remind' | 'half' | 'full'
+
+/** #2841: one member's level in the channel: `source` says where it comes from; `switchable` is false for members the bridge cannot switch per channel. */
+export interface MemberAccess {
+  readonly id: string
+  readonly name: string
+  readonly mode: string
+  readonly level: AccessLevel
+  readonly source: 'member' | 'channel' | 'config' | 'default'
+  readonly fence?: AccessFence
+  readonly switchable?: boolean
+}
 
 /** #2751: a channel's folders as the settings endpoint answers them. */
 export interface RoomFolders {
@@ -241,7 +256,14 @@ export interface RoomFolders {
   /** Other channels that use the main folder too. */
   readonly shared_with: readonly string[]
   /** Absent from services that cannot read the bridge config. */
-  readonly access?: { readonly level: AccessLevel; readonly members: readonly { readonly id: string; readonly name: string; readonly mode: string; readonly level: AccessLevel; readonly source: 'config' | 'default' }[] }
+  readonly access?: {
+    readonly level: AccessLevel
+    /** The channel-wide level; null when none was set or a member was set apart from it. Absent from older services. */
+    readonly choice?: AccessChoice | null
+    /** The weakest fence among members below full access; absent when none is known. */
+    readonly fence?: AccessFence
+    readonly members: readonly MemberAccess[]
+  }
 }
 
 /** #2751: an older service answers no folder fields; read those as "no folder chosen". */
@@ -542,6 +564,8 @@ export interface ChannelActions {
   roomFolders?(roomId: number): Promise<RoomFolders>
   /** #2751: change the main folder (null = none, which drops the extras too) and/or the extra folders. */
   setRoomFolders?(roomId: number, change: { readonly workspace_path?: string | null; readonly extra_paths?: readonly string[] }): Promise<RoomFolders>
+  /** #2841: switch the whole channel to a level, or one member (`level: null` = follow the channel again). */
+  setRoomAccess?(roomId: number, change: { readonly level: AccessChoice | null; readonly member?: string }): Promise<RoomFolders>
   /** #2751: this computer's own folder dialog; rejects with code `not-local` from a phone. */
   pickFolder?(): Promise<{ readonly path?: string; readonly cancelled?: boolean }>
   /** #2751: folders inside `path` (default: the home folder). */
@@ -584,7 +608,8 @@ export interface ChannelActions {
 }
 
 /** Decisions a permission prompt accepts (dsh/collab/cloudweb.mjs PERM_DECISIONS). */
-export type PermissionDecision = 'allow' | 'deny' | 'allow_all'
+/** #2841: `allow_channel` also switches the channel to full access. */
+export type PermissionDecision = 'allow' | 'deny' | 'allow_all' | 'allow_channel'
 
 /** Narrow EventSource surface used here, so tests can pass a fake. */
 export type EventStreamLike = Pick<EventSource, 'close'> & {
@@ -1480,6 +1505,12 @@ export function createChannelSource(transport: ChannelTransport): {
     },
     async setRoomFolders(roomId, change) {
       const result = await request<RoomFolders & { lead_id: string | null; effective_lead_id: string | null; max_relay?: number }>(`collab/api/rooms/${roomId}/settings`, json('PATCH', change))
+      const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
+      if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
+      return foldersOf(result)
+    },
+    async setRoomAccess(roomId, change) {
+      const result = await request<RoomFolders & { lead_id: string | null; effective_lead_id: string | null; max_relay?: number }>(`collab/api/rooms/${roomId}/access`, json('PUT', change))
       const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
       if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
       return foldersOf(result)

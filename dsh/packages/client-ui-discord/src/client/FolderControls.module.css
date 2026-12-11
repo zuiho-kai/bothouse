@@ -245,8 +245,8 @@
 
 .members {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
+  flex-direction: column;
+  gap: 4px;
   margin: 4px 0 0;
   padding: 0;
   font-size: 12px;
@@ -255,7 +255,66 @@
 
 .members li {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+
+/* #2841: the weakest fence, after the level in the header tag. */
+.tagFence {
+  flex: none;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+.tagFence[data-fence='remind'] {
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+/* #2841: four levels as one segmented control; the selected one is raised like the dialog's other quiet buttons. */
+.segments {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-layer-2, rgb(127 127 127 / 0.14));
+}
+
+.segment {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: calc(var(--dsw-radius-sm, 6px) - 2px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segment:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary, inherit);
+}
+
+.segment[aria-checked='true'] {
+  background: var(--dsw-alias-bg-base, Canvas);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+}
+
+.segment[aria-checked='true'][data-level='full'] {
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+.segment:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.segment:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, #5865f2);
+  outline-offset: 1px;
 }
 
 /* A phone header has room for the folder's name and the access level only. */

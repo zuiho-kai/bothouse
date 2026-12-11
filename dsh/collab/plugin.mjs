@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { Store, CollabError, MAX_TEXT, publicMessage } from './store.mjs';
+import { Store, CollabError, ACCESS_LEVELS, MAX_TEXT, publicMessage } from './store.mjs';
 import { accessOf, checkFolder, listFolder, pickFolder, recentFolders } from './folders.mjs';
 import { LOCK_FILE, acquireLockWithOwner, clearLockOwner } from './instance-lock.mjs';
 import { localConnection, isLocalOwner, mountSharedHost, refuse } from './local-host.mjs';
@@ -338,6 +338,11 @@ export async function apply(ctx, rawConfig) {
   // the four staying unknown until a restart.
   const loadSupported = () => (r.supported ??= bridge.supportedClis().then(l => { if (!l.length) r.supported = undefined; applySupported(l); return l; }).catch(() => { r.supported = undefined; return []; }));
   bridge.ensureSupported = loadSupported;
+  // #2841: the gateway states each member's chosen level on every chat frame, and tells pages when a permission card
+  // switches the channel to full access.
+  gateway.access = { table: () => bridge.accessTable, touch: () => bridge.touchAccess() };
+  gateway.onAccessChanged = roomId => hub.emit({ type: 'room-settings', room_id: store.settingsRoom(roomId),
+    ...roomSettingsView({ store, hub, workspacePath: config.workspacePath, bridgeConfig: config.bridgeConfig, bridge }, roomId) });
   const cliChoices = () => [...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ');
   loadSupported();
   // #2348: the page's 安装 for a CLI not on this machine: the CLI's own install runs in the background; once it
@@ -711,7 +716,7 @@ export async function apply(ctx, rawConfig) {
         : store.page(roomId, before === null ? undefined : Number(before), url.searchParams.get('limit'));
       return json(res, 200, { messages: rows.map(r => publicMessage(r, store)) });
     }
-    const settings = roomSettingsRoute(req, res, path, { store, hub, gateway, workspacePath: config.workspacePath, bridgeConfig: config.bridgeConfig });
+    const settings = roomSettingsRoute(req, res, path, { store, hub, gateway, workspacePath: config.workspacePath, bridgeConfig: config.bridgeConfig, bridge: r.bridge });
     if (settings !== undefined) return settings;
     const renamed = renameRoomRoute(req, res, path, { store, hub });
     if (renamed !== undefined) return renamed;
@@ -1108,26 +1113,52 @@ export function sharedWith(store, roomId, path) {
     .map(r => r.name);
 }
 
+/**
+ * #2751: a room's settings as the page reads them: main + extra folders, which other channels share the main one, and how
+ * freely the members change files (#2841: the levels picked for this channel, with what the bridge applies for each).
+ */
+export function roomSettingsView({ store, hub, workspacePath, bridgeConfig, bridge }, roomId) {
+  const folders = store.folderView(roomId, workspacePath);
+  bridge?.touchAccess?.();
+  return { lead_id: store.leadId(roomId), effective_lead_id: hub.defaultReplyIn(roomId)?.id ?? null,
+    ...folders, max_relay: store.relaySetting(roomId).max_relay,
+    shared_with: folders.folder_set ? sharedWith(store, roomId, folders.workspace_path) : [],
+    ...(bridgeConfig ? { access: accessOf(hub.routableIn(roomId).filter(m => !m.external), bridgeConfig,
+      { table: bridge?.accessTable, choices: store.accessChoices(roomId) }) } : {}) };
+}
+
 /** Owner-only channel settings; workspaces inherit their parent channel. */
-export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspacePath, bridgeConfig }) {
-  const match = /^\/collab\/api\/rooms\/(\d+)\/(settings|renew)$/.exec(path);
+export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspacePath, bridgeConfig, bridge }) {
+  const match = /^\/collab\/api\/rooms\/(\d+)\/(settings|renew|access)$/.exec(path);
   if (match === null) return undefined;
   const roomId = Number(match[1]);
   if (store.room(roomId) === undefined) return Promise.resolve(json(res, 404, { error: '频道不存在' }));
-  // #2751: main + extra folders, which other channels share the main one, and how freely the members change files.
-  const view = () => {
-    const folders = store.folderView(roomId, workspacePath);
-    return { lead_id: store.leadId(roomId), effective_lead_id: hub.defaultReplyIn(roomId)?.id ?? null,
-      ...folders, max_relay: store.relaySetting(roomId).max_relay,
-      shared_with: folders.folder_set ? sharedWith(store, roomId, folders.workspace_path) : [],
-      ...(bridgeConfig ? { access: accessOf(hub.routableIn(roomId).filter(m => !m.external), bridgeConfig) } : {}) };
-  };
+  const view = () => roomSettingsView({ store, hub, workspacePath, bridgeConfig, bridge }, roomId);
   if (match[2] === 'renew' && req.method === 'POST') {
     // Each role starts a fresh conversation: the bridge's own /new, sent to every bot in the room.
     return withBody(req, res, () => ({ members: gateway.renew(roomId) }), false);
   }
+  // #2841: the bridge's level table is read once before the first answer, then kept fresh in the background.
+  const withTable = async fn => { if (bridge && !bridge.accessAt) await bridge.refreshAccess(); else bridge?.touchAccess(); return fn(); };
+  if (match[2] === 'access') {
+    // PUT { level } sets the channel-wide level for every member; PUT { member, level } one member's (level null = follow the channel).
+    if (req.method !== 'PUT') return undefined;
+    return withBody(req, res, body => withTable(() => {
+      const level = body?.level ?? null;
+      if (level !== null && !ACCESS_LEVELS.includes(level)) throw new CollabError('invalid', '权限档要是 readonly、ask、edit 或 full');
+      if (body?.member !== undefined) {
+        if (typeof body.member !== 'string' || !hub.routableIn(roomId).some(m => m.id === body.member && !m.external)) throw new CollabError('invalid', '该成员不在本频道');
+        store.setMemberAccess(roomId, body.member, level);
+      } else {
+        if (level === null) throw new CollabError('invalid', '请选择权限档');
+        store.setChannelAccess(roomId, level);
+      }
+      hub.emit({ type: 'room-settings', room_id: store.settingsRoom(roomId), ...view() });
+      return view();
+    }));
+  }
   if (match[2] !== 'settings') return undefined;
-  if (req.method === 'GET') return Promise.resolve(json(res, 200, view()));
+  if (req.method === 'GET') return withTable(view).then(v => json(res, 200, v));
   if (req.method !== 'PATCH') return undefined;
   return withBody(req, res, body => {
     // The settings dialog's「未选择（按原配置）」option sends the select's empty value: clear the
