@@ -851,10 +851,11 @@ type ProjectConfig struct {
 	MentionHumanGate *bool `toml:"mention_human_gate,omitempty"`
 	// Source: #797. Nonpositive values follow the existing one-hour stuck threshold.
 	TeamReviewAfterSeconds int `toml:"team_review_after_seconds,omitempty"`
-	// TeamWorkspaces (lead only, Discord): give each of the lead's channels a 「工作区1」 channel in
-	// the same category (existing channels are backfilled at start) and allow `bothouse workspace new`
-	// to add 「工作区n+1」 (core/team_workspace.go). Default on for the lead (user 2026-10-24 00:50
-	// 「默认给我们频道建立工作区1」); set team_workspaces = false to opt out. Ignored on non-lead projects.
+	// TeamWorkspaces (lead only, on supported platforms) enables `bothouse workspace new` to create
+	// or adopt 「工作区1」 and add 「工作区n+1」 (core/team_workspace.go). Existing channels were
+	// previously backfilled at startup. Workspaces are now created on request, per the user follow-up
+	// 「先不用，干活了再建」. Default on for the lead (user 2026-10-24 00:50
+	// 「默认给我们频道建立工作区1」). Set team_workspaces = false to opt out. Ignored on non-lead projects.
 	TeamWorkspaces *bool `toml:"team_workspaces,omitempty"`
 	// MemberWorkspaces (#1355): every real person who joins gets a personal directory and may authorize
 	// GitHub with their own device code; gh / git run through `bothouse member` with the credentials of
