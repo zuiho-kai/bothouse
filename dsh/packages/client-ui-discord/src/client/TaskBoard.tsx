@@ -13,13 +13,12 @@ function Status({ status, t }: { status: TaskStatus; t: T }) {
 }
 
 /** One board row: the owner's face, the task, and how far it is. A click opens the whole text. */
-function BoardRow({ task, owner, roomName, t, onOpenRoom }: {
+function BoardRow({ task, owner, roomName, t }: {
   task: ChannelTask
   owner: ChannelMember | undefined
   /** The workspace the task runs in, when that is not the room being viewed. */
   roomName: string | undefined
   t: T
-  onOpenRoom: (roomId: number) => void
 }) {
   const [open, setOpen] = useState(false)
   const group = boardGroupOf(task)
@@ -36,24 +35,20 @@ function BoardRow({ task, owner, roomName, t, onOpenRoom }: {
         </span>
       </button>
       {open && (
-        <div className={css.boardRowMore}>
-          <span>#{task.id} · {t('taskElapsed', { d: formatDuration(elapsed(task, Date.now() / 1000), t) })}</span>
-          {roomName !== undefined && <button type="button" className={css.linkButton} onClick={() => { onOpenRoom(task.room_id) }}>{t('taskOpenRoom', { room: roomName })}</button>}
-        </div>
+        <div className={css.boardRowMore}>#{task.id} · {t('taskElapsed', { d: formatDuration(elapsed(task, Date.now() / 1000), t) })}</div>
       )}
     </li>
   )
 }
 
 /** The board: tasks under what they need (stuck, waiting on you, in progress, parked), finished ones folded. */
-export function TaskBoard({ tasks, rooms, members, roomId, t, onOpenRoom, onClose }: {
+export function TaskBoard({ tasks, rooms, members, roomId, t, onClose }: {
   /** The tasks of the room being viewed (task-board.ts boardTasks). */
   tasks: readonly ChannelTask[]
   rooms: readonly ChannelRoom[]
   members: readonly ChannelMember[]
   roomId: number | undefined
   t: T
-  onOpenRoom: (roomId: number) => void
   onClose: () => void
 }) {
   const [doneOpen, setDoneOpen] = useState(false)
@@ -77,7 +72,7 @@ export function TaskBoard({ tasks, rooms, members, roomId, t, onOpenRoom, onClos
                 : <h3 className={css.boardGroupTitle}>{title}</h3>}
               {!folded && (
                 <ul className={css.boardList}>
-                  {rows.map(task => <BoardRow key={task.id} task={task} owner={members.find(m => m.id === task.owner)} roomName={task.room_id === roomId ? undefined : rooms.find(r => r.id === task.room_id)?.name} t={t} onOpenRoom={onOpenRoom} />)}
+                  {rows.map(task => <BoardRow key={task.id} task={task} owner={members.find(m => m.id === task.owner)} roomName={task.room_id === roomId ? undefined : rooms.find(r => r.id === task.room_id)?.name} t={t} />)}
                 </ul>
               )}
             </section>

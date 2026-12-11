@@ -3282,7 +3282,7 @@ button.boardGroupTitle { cursor: pointer; }
 .boardRow[data-group='decide'] .boardRowDetail { color: var(--bh-amber-deep); }
 .boardRow[data-group='done'] { opacity: .65; }
 .boardRowMeta, .boardRowMore { color: var(--bh-ink-3); font-size: 12px; }
-.boardRowMore { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 8px 46px; animation: moreIn .14s ease-out; }
+.boardRowMore { padding: 0 8px 8px 46px; animation: moreIn .14s ease-out; }
 @keyframes moreIn { from { opacity: 0; transform: translateY(-4px); } }
 
 /* One touch feel for the right column and the member card: hover tints, a press sinks, a switch fades. */

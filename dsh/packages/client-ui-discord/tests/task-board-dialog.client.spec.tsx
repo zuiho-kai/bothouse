@@ -26,7 +26,7 @@ const task = (id: number, extra: Partial<ChannelTask> = {}): ChannelTask => ({
 for (const [lang, dict] of [['zh', zh], ['en', en]] as const) {
   const t = ((key: keyof typeof zh, values?: Record<string, unknown>) => Object.entries(values ?? {})
     .reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), String(dict[key]))) as T
-  const base = { rooms, members, roomId: 1, t, onOpenRoom: vi.fn(), onClose: vi.fn() }
+  const base = { rooms, members, roomId: 1, t, onClose: vi.fn() }
   describe(`task board (${lang})`, () => {
     it('shows every open task at once under its group, and the finished ones on a click', () => {
       const { container } = render(<TaskBoard {...base} tasks={[task(1), task(2, { status: 'failed' }), task(3, { status: 'asked' }), task(4, { paused_at: 5 }), task(5, { status: 'done' })]} />)
@@ -35,17 +35,16 @@ for (const [lang, dict] of [['zh', zh], ['en', en]] as const) {
       fireEvent.click(screen.getByRole('button', { name: new RegExp(dict.taskGroupDone) }))
       expect(shown().at(-1)).toEqual([5, 'done'])
     })
-    it('a row says who, how far and where; opened, it jumps to its workspace', () => {
-      const onOpenRoom = vi.fn()
-      const { container } = render(<TaskBoard {...base} onOpenRoom={onOpenRoom} tasks={[task(7, { room_id: 10, progress: 'half way', note: '3 min ago' })]} />)
+    it('a row says who, how far and where, and opens on a click', () => {
+      const { container } = render(<TaskBoard {...base} tasks={[task(7, { room_id: 10, progress: 'half way', note: '3 min ago' })]} />)
       const row = container.querySelector<HTMLElement>('[data-task-id="7"]')!
       expect(row.querySelector('img')?.getAttribute('src')).toContain('orange')
       for (const text of ['Task 7', 'half way', 'Alice · Workspace 1 · 3 min ago']) expect(within(row).getByText(text)).toBeTruthy()
       const main = within(row).getByRole('button')
       expect(main.getAttribute('aria-expanded')).toBe('false')
       fireEvent.click(main)
-      fireEvent.click(within(row).getByRole('button', { name: t('taskOpenRoom', { room: 'Workspace 1' }) }))
-      expect(onOpenRoom).toHaveBeenCalledWith(10)
+      expect(main.getAttribute('aria-expanded')).toBe('true')
+      expect(within(row).getByText(/^#7 · /)).toBeTruthy()
     })
     it('says so when there is no task, and closes with ×', () => {
       const onClose = vi.fn()

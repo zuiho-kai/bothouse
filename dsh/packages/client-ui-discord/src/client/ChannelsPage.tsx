@@ -2658,7 +2658,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       {/* User 12-11 (「成员栏能不能跟任务版放在一起」): one right column, the task board on top (TaskBoard renders
           into the dock) and the members compressed under it, split by a bar that drags. */}
       <aside ref={membersRef} className={drawer === 'members' ? `${css.members} ${css.drawerOpen}` : css.members} role={drawer === 'members' ? 'dialog' : undefined} aria-modal={drawer === 'members' ? true : undefined} aria-label={t('activityPanel')} tabIndex={drawer === 'members' ? -1 : undefined} data-side-narrow={sideNarrow && drawer !== 'members' ? '' : undefined}>
-        {boardOpen && <TaskBoard tasks={roomTasks} rooms={state.rooms} members={state.members} roomId={state.roomId} t={t} onOpenRoom={(id) => { setDrawer(undefined); void selectRoom(id) }} onClose={() => { if (drawer === 'members') setDrawer(undefined); else setBoardWanted(false) }} />}
+        {boardOpen && <TaskBoard tasks={roomTasks} rooms={state.rooms} members={state.members} roomId={state.roomId} t={t} onClose={() => { if (drawer === 'members') setDrawer(undefined); else setBoardWanted(false) }} />}
         {boardOpen && membersAreaShown && !membersFoldedNow && <SplitResizer share={membersSplit} label={t('resizeSplit')} onShare={(share, done) => { setMembersSplit(share); if (done) saveStored(MEMBERS_SPLIT_KEY, String(share)) }} />}
         {membersAreaShown && (
           <div

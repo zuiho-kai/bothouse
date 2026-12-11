@@ -70,17 +70,6 @@ it('closes the side panel with × or the board button again, and frees the colum
   expect(screen.queryByRole('region', { name: title })).toBeNull()
 })
 
-it('keeps the side panel open when jumping to a task's workspace', () => {
-  const selectRoom = vi.fn()
-  render(<ChannelsPage {...props(base, { selectRoom })} />)
-  open()
-  const board = within(screen.getByRole('region', { name: title }))
-  fireEvent.click(board.getByRole('button', { name: /任务7/ }))
-  fireEvent.click(board.getByRole('button', { name: tr('taskOpenRoom', { room: '工作区1' }) }))
-  expect(selectRoom).toHaveBeenCalledWith(2)
-  expect(screen.getByRole('region', { name: title })).toBeTruthy()
-})
-
 it('on narrow screens the board button opens the right column as a drawer, board and members in it', () => {
   wide = false
   render(<ChannelsPage {...props(base)} />)
