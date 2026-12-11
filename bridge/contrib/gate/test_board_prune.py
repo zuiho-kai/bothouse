@@ -321,6 +321,23 @@ class Timers(unittest.TestCase):
         board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
         self.assertEqual(self.calls(), [])
 
+class Goal(unittest.TestCase):
+    """#2809：没收口的长程目标不按「暂停后 24 小时」收；派出新一步就不再算暂停。"""
+
+    def test_paused_goal_is_not_pruned_for_idling(self):
+        row = {"id": 1, "what": "一直做", "paused": "12-01 09:00", "pause_why": "等出分", "at": "12-01 09:00"}
+        now = time.time()
+        self.assertIn("没汇报", board.prune_why(dict(row), [], now, {}, idle_after=-10 ** 9) or "")
+        self.assertIsNone(board.prune_why({**row, "goal": True}, [], now, {}, idle_after=-10 ** 9))
+
+    def test_next_step_unpauses(self):
+        gid = board.add_goal("目标", "目标")
+        sid = board.add("一步", "-", "在做", "lead", short_name="一步")
+        board.pause(gid, "等出分")
+        self.assertTrue(board.goal_step(gid, sid))
+        self.assertFalse(board.item_by_id(gid).get("paused"))
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=1)
