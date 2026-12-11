@@ -875,9 +875,18 @@ const wantsHTML = req => req.method === 'GET' && String(req.headers.accept ?? ''
  * can also reach this machine by its .local name, it moves there first, so the remembered phone
  * keeps working after the router hands out a new IP.
  */
-export function phonePairPage({ name, kicked = false, lan }) {
+export function phonePairPage({ name, kicked = false, lan, via = 'tailnet', rtc = false, upgraded = false }) {
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const note = kicked ? '<div id="note" class="notice" role="status"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5.2v3.3M8 11.2h.01"/></svg><span>这台手机已被那台电脑断开。如需重新连接，请在电脑端重新扫码或生成新的 6 位配对码。</span></div>' : '';
+  const notice = (id, text, shown) => `<div id="${id}" class="notice" role="status"${shown ? '' : ' hidden'}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5.2v3.3M8 11.2h.01"/></svg><span>${text}</span></div>`;
+  const KICKED = '这台手机已被那台电脑断开。如需重新连接，请在电脑端重新扫码或生成新的 6 位配对码。';
+  // #2902: the old cookie went over plain http on the Wi-Fi; it is cleared and the number typed once more.
+  const UPGRADED = '安全升级：同一 WiFi 下改走端到端加密通道，之前的登录已失效。请输入电脑上的 6 位配对码重新连接一次。';
+  const OTHER = '这个地址上现在是另一台电脑，不是这台手机记住的那台，没有把登录凭证发给它。如果确实换了电脑，请输入它的 6 位配对码。';
+  const note = rtc ? notice('note', KICKED, kicked) + notice('upgraded', UPGRADED, upgraded) + notice('other', OTHER, false)
+    : kicked ? notice('note', KICKED, true) : '';
+  // #2902: "end-to-end encrypted" only where the bytes really go through the data channel.
+  const [pill, foot] = rtc ? ['端到端加密', '同一 WiFi 下走 WebRTC 加密通道（DTLS），配对码和聊天都在通道里 · 内容不经服务器']
+    : via === 'tailnet' ? ['Tailscale 加密', '经 Tailscale 内网访问（Tailscale 加密）· 内容不经服务器'] : ['本机', '本机访问 · 内容不经服务器'];
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>连接到 ${esc(name)} · BotHouse</title>
 <style>
   :root {
@@ -983,6 +992,7 @@ export function phonePairPage({ name, kicked = false, lan }) {
     padding: 24px 16px 28px;
   }
   .shell { width: 100%; max-width: 392px; }
+  #app { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
   .card {
     background: var(--card);
     border: 1px solid var(--line);
@@ -1147,7 +1157,7 @@ export function phonePairPage({ name, kicked = false, lan }) {
   <div class="card">
     <div class="brand-row">
       <div class="brand"><span class="mark" aria-hidden="true">B</span>BotHouse</div>
-      <span class="pill"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>内网直连</span>
+      <span class="pill"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>${pill}</span>
     </div>
     <div class="target">
       <div class="eyebrow">连接到电脑</div>
@@ -1181,8 +1191,9 @@ export function phonePairPage({ name, kicked = false, lan }) {
     </form>
     <p id="msg" role="alert"></p>
   </div>
-  <div class="foot"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 1.8 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 1.8Z"/></svg>仅限同一局域网或 Tailscale 内网访问 · 内容不经服务器</div>
+  <div class="foot"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 1.8 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 1.8Z"/></svg>${foot}</div>
 </div>
+${rtc ? '<iframe id="app" hidden title="频道"></iframe>' : ''}
 <script>
 const LAN = ${JSON.stringify(lan ?? null)};
 const $ = id => document.getElementById(id);
@@ -1208,7 +1219,7 @@ codeInput.addEventListener('blur', syncCells);
 codeInput.addEventListener('keyup', syncCells);
 syncCells();
 
-async function pair(code, remember) {
+${rtc ? phoneRtcScript() : `async function pair(code, remember) {
   $('msg').textContent = '';
   const btn = $('submitBtn');
   if (btn) { btn.disabled = true; btn.textContent = '正在连接…'; }
@@ -1230,6 +1241,7 @@ async function pair(code, remember) {
   finally { if (btn) { btn.disabled = false; btn.textContent = '连接电脑'; } }
   $('auto').hidden = true; $('f').hidden = false;
 }
+`}
 // Came in by IP but the .local name answers too: pair under the name, which survives IP changes.
 async function preferName(code) {
   if (!LAN || !LAN.name || location.hostname === LAN.name) return false;
@@ -1247,7 +1259,7 @@ if (scanned) {
   $('f').hidden = true; $('auto').hidden = false;
   history.replaceState(null, '', '/');
   preferName(scanned[1]).then(moved => { if (!moved) pair(scanned[1], true); });
-}
+}${rtc ? '\nelse resume();' : ''}
 $('f').addEventListener('submit', e => { e.preventDefault(); pair(codeInput.value, $('remember').checked); });
 </script></body></html>`;
 }
@@ -1362,7 +1374,7 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
         if (fromCookie !== undefined) headers['set-cookie'] = CLEAR_COOKIE;
         res.writeHead(200, headers);
-        return res.end(phonePairPage({ name, kicked: fromCookie !== undefined, lan: lan?.() }));
+        return res.end(phonePairPage({ name, kicked: fromCookie !== undefined, lan: lan?.(), via: isTailnetAddress(peer) ? 'tailnet' : 'local' }));
       }
       if (url.pathname === '/collab/pair/whoami' && req.method === 'GET') {
         // Answers with the device's own view, so a controller whose link was kicked can tell
@@ -1572,9 +1584,17 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
 }
 
 /**
- * #2902: the page a phone on the same Wi-Fi gets at http://<this machine>:3082/. Placeholder until
- * the data-channel page lands; the number is not sent in plain http.
+ * #2902: the page a phone on the same Wi-Fi gets at http://<this machine>:3082/. Only this page and
+ * the WebRTC signalling go in plain http; the number, the credential and the chat go inside the data
+ * channel (phone-rtc.js over phone-tunnel.js, the same channel client as the relay's m.html).
+ * `upgraded`: this phone still held a cookie from before (#2183, sent in plain), now cleared.
  */
 export function phoneRtcPage({ name, upgraded = false, lan }) {
-  return phonePairPage({ name, kicked: upgraded, lan });
+  return phonePairPage({ name, lan, rtc: true, upgraded });
+}
+let phoneScripts;
+/** phone-tunnel.js + phone-rtc.js, read once (they ship next to this module, see plugin-pkg build.mjs). */
+export function phoneRtcScript() {
+  phoneScripts ??= ['./phone-tunnel.js', './phone-rtc.js'].map(f => readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
+  return phoneScripts;
 }

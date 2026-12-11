@@ -4,14 +4,15 @@
 // again by its key when its IP changed, and an old plain-http link has to pair again.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import nodeDataChannel from 'node-datachannel';
 import { RTCPeerConnection } from 'node-datachannel/polyfill';
-import { PairClient, PairHost, PairListener, hostHandler, lanAddress, remoteProxyRoute, requestJSON } from './pairing.mjs';
+import { PairClient, PairHost, PairListener, hostHandler, lanAddress, phonePairPage, remoteProxyRoute, requestJSON } from './pairing.mjs';
 import { PhoneRemote, hostIdOf, lanAnswerText, sdpFingerprint, verifyLanAnswer } from './remote-p2p.mjs';
 import { dialLan } from './lan-link.mjs';
 
@@ -232,4 +233,41 @@ test('#2902 the phone page steps: offer, signed answer, number inside the channe
   // The same credential, in plain http from the Wi-Fi, is refused.
   const plain = await requestJSON({ host: LAN, port: a.port, path: '/collab/api/state', headers: { authorization: `Bearer ${ok.token}` } });
   assert.equal(plain.status, 403);
+});
+
+test('#2902 the phone page reuses the relay page channel client word for word', () => {
+  const shared = readFileSync(new URL('./phone-tunnel.js', import.meta.url), 'utf8');
+  const block = shared.slice(shared.indexOf('\n// ---- HTTP over the data channel') + 1);
+  assert.ok(block.length > 1000);
+  const relay = readFileSync(new URL('../../tunnel-relay/public/m.html', import.meta.url), 'utf8');
+  assert.ok(relay.includes(block), 'phone-tunnel.js drifted from tunnel-relay/public/m.html');
+  // phone-rtc.js swaps these two URLs of the channel page for blobs fetched through the channel; if the
+  // page stops naming them so, the phone would load them over plain http.
+  const plugin = readFileSync(new URL('./plugin.mjs', import.meta.url), 'utf8');
+  for (const u of ["'collab/assets/app.js'", "'collab/assets/style.css'"]) assert.ok(plugin.includes(u), u);
+});
+
+test('#2902 a phone on the Wi-Fi gets the channel page; an old cookie is cleared and told to type the number once', { skip }, async t => {
+  const a = await computer(t);
+  const get = headers => new Promise((resolve, reject) => {
+    request({ host: LAN, port: a.port, path: '/', headers }, res => {
+      let text = ''; res.on('data', c => { text += c; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
+    }).on('error', reject).end();
+  });
+  const fresh = await get({});
+  assert.equal(fresh.status, 200);
+  assert.match(fresh.text, /端到端加密/);
+  assert.doesNotMatch(fresh.text, /Tailscale 加密|\/collab\/pair\/browser/);
+  assert.match(fresh.text, /\/collab\/pair\/rtc/);
+  assert.match(fresh.text, /<div id="upgraded" class="notice" role="status" hidden>/);
+  assert.equal(fresh.headers['set-cookie'], undefined);
+  // Every inline script parses (the two shared files are pasted into the page).
+  for (const [, s] of fresh.text.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(s);
+  const old = await get({ cookie: 'dsh_pair=whatever' });
+  assert.match(String(old.headers['set-cookie']), /Max-Age=0/);
+  assert.match(old.text, /<div id="upgraded" class="notice" role="status">/);
+  // Tailscale or this machine: the cookie page, labelled for what it is, never "end-to-end".
+  const tail = phonePairPage({ name: 'x', via: 'tailnet' }), here = phonePairPage({ name: 'x', via: 'local' });
+  assert.match(tail, /Tailscale 加密/);
+  assert.doesNotMatch(tail + here, /端到端加密/);
 });
