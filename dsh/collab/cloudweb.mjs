@@ -562,7 +562,8 @@ export class CloudWebGateway {
 
   /** #2841: the `access` field of a chat frame to `memberId` in `roomId` (see accessFields). */
   accessOf(roomId, memberId) {
-    return accessFields(this.hub.store, roomId, memberId, this.accessTable?.());
+    this.access?.touch?.();
+    return accessFields(this.hub.store, roomId, memberId, this.access?.table?.());
   }
 
   /**
