@@ -42,6 +42,28 @@ func (e *Engine) sessionModelFor(sessionKey string) string {
 	return e.sessionModels[sessionKey]
 }
 
+// scheduledTierModel is the model a cron/timer/heartbeat turn in chat key starts on when
+// the chat's saved selection was made by the model tiers: the tier's model in the current
+// config ("" leaves the start alone). The gate never tags these turns, so nothing else
+// refreshes the model stored with the selection; a chat kept starting them on Gemini after
+// the role moved to Claude (#2819). Left alone: user turns, team workspaces and chats pinned
+// in [projects.session_models].
+func scheduledTierModel(e *Engine, msg *Message, key string) string {
+	switch turnTriggerOf(msg) {
+	case TurnTriggerCron, TurnTriggerTimer, TurnTriggerHeartbeat:
+	default:
+		return ""
+	}
+	e.sessionModelsMu.RLock()
+	pinned := e.sessionModels[key] != ""
+	e.sessionModelsMu.RUnlock()
+	if pinned || e.isTeamWorkspaceChat(key) {
+		return ""
+	}
+	model, _, _ := tierSelection(e.tiers, e.sessionSelection(key))
+	return model
+}
+
 // applySessionModel tells the agent which model the next StartSession uses.
 // It always sets a value ("" included) so an override never leaks into the
 // next session the shared agent starts.
@@ -122,11 +144,6 @@ func (e *Engine) applySessionInstructions(agent Agent, sessionKey string) {
 // touching the shared agent (native compaction passes them as arguments).
 func (e *Engine) sessionSettingsFor(sessionKey string) SessionSettings {
 	selection := e.sessionSelection(sessionKey)
-	if tierModel, _, ok := tierSelection(e.tiers, selection); ok {
-		// #2819: start on the tier's current model, as sessionModelFor reports it. Starting on
-		// the stored one kept a channel on Gemini after the role's config moved to Claude.
-		selection.Model = tierModel
-	}
 	e.sessionModelsMu.RLock()
 	si := e.sessionInstructions[sessionKey]
 	model := e.sessionModels[sessionKey]

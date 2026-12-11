@@ -173,7 +173,22 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if agent != e.agent {
 		agentOverride = agent
 	}
+	selectionKey := ccSessionKey
+	if selectionKey == "" {
+		selectionKey = interactiveKey
+	}
+	// #2819: only for this start; a model the job itself picked (TimerJob.Model) stays.
+	tierModel := scheduledTierModel(e, msg, selectionKey)
+	if e.turnModelFor(interactiveKey) != "" {
+		tierModel = ""
+	}
+	if tierModel != "" {
+		e.setTurnModel(interactiveKey, tierModel)
+	}
 	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
+	if tierModel != "" {
+		e.setTurnModel(interactiveKey, "")
+	}
 	// #1421: messages that queued between this turn being accepted and its
 	// journal entry existing had nothing to attach to. enqueueForBusySession
 	// syncs through j.Active(interactiveKey), which is empty until
