@@ -63,8 +63,7 @@ var rateLimitRE = regexp.MustCompile(`(?i)\b429\b|too many requests|rate[ _-]?li
 // isRateLimitError matches a provider/relay rate-limit failure, e.g. Codex's
 // "exceeded retry limit, last status: 429 Too Many Requests".
 func isRateLimitError(msg string) bool {
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "quota") || strings.Contains(lower, "resource_exhausted") {
+	if quotaErrorText(msg) {
 		return false // a spent quota (also sent as 429) cools down until its reset, see quota_cooling.go
 	}
 	return rateLimitRE.MatchString(msg)
