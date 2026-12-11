@@ -27,7 +27,7 @@ export const DEMO_MEMBERS = [
   { id: "longniang", name: "龙娘", kind: "dsh", avatar: "dragon", online: true },
   { id: "jingyu", name: "鲸鱼娘", kind: "bot", avatar: "whale", online: true },
   { id: "caihongmao", name: "彩虹猫", kind: "bot", avatar: "rainbow", online: true },
-  { id: "grok", name: "grok娘", kind: "dsh", avatar: "", online: true },
+  { id: "grok", name: "grok娘", kind: "dsh", avatar: "grok", online: true },
 ];
 
 /** Fixture rows (task-shaped, no `type`), oldest first. Bad lines are skipped. */
