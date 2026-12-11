@@ -1278,7 +1278,7 @@ test('cloud-web #120: permission prompt → button → card_action → card stat
   const card = JSON.parse(first.card);
   assert.equal(card.kind, 'permission');
   assert.equal(card.state, 'pending');
-  assert.deepEqual(card.actions.map(a => a.decision), ['allow', 'deny', 'allow_all']);
+  assert.deepEqual(card.actions.map(a => a.decision), ['allow', 'deny', 'allow_all', 'allow_channel']);
 
   // A newer prompt in the same session supersedes the old one.
   prompt();
