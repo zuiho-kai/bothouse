@@ -614,6 +614,10 @@ type interactiveState struct {
 	// turn_outcome.go); read when its journal entry ends. Cleared when the next turn starts.
 	// Guarded by mu.
 	turnOutcome turnOutcome
+	// failedCard: the progress card the running turn closed as failed; a break the supervisor
+	// resumes flips it once the work is done (turn_break_cards.go). Cleared when the next turn
+	// starts. Guarded by mu.
+	failedCard *compactProgressWriter
 	// subTaskWakeFor: the agent session armSubTaskWake is waiting on. Guarded by mu.
 	subTaskWakeFor AgentSession
 
@@ -666,6 +670,7 @@ func (s *interactiveState) markTurnStartLocked() {
 	s.turnStartedAt = time.Now()
 	s.stoppedByPerson = false
 	s.turnOutcome = turnOutcome{}
+	s.failedCard = nil
 }
 
 // latestUserMessageWatermarkLocked returns the highest UserMessageTimeMs among

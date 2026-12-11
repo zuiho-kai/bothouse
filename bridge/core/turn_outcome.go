@@ -79,6 +79,8 @@ type turnOutcome struct {
 	// CallerTold: the error reply already mentioned the role that called this one, with
 	// whom to give the work to instead (quotaDiedOnCall); the supervisor does not tell it again.
 	CallerTold bool `json:"caller_told,omitempty"`
+	// card: the turn's progress card it closed as failed (not stored; turn_break_cards.go).
+	card *compactProgressWriter
 }
 
 func outcomeDone() turnOutcome { return turnOutcome{Kind: turnOutcomeDone} }
@@ -127,6 +129,18 @@ func turnOutcomeSupervised(out turnOutcome) bool {
 		return false
 	}
 	return true
+}
+
+// brokenHopeless: out is a break waiting does not cure: a missing key, a lost login, a plan
+// (classed permanent). A spent quota is not: it comes back, and has its own rows.
+func brokenHopeless(out turnOutcome) bool {
+	return out.Kind == turnOutcomeBroken && out.ErrClass == errClassPermanent.String() && out.Reason != outcomeReasonQuotaExhausted
+}
+
+// processDiedWith: the turn's agent process is gone after an error of class, and the error
+// is not one that names its own cause (login, quota: classed permanent; those keep it).
+func processDiedWith(as AgentSession, class errorClass) bool {
+	return as != nil && !as.Alive() && class != errClassPermanent
 }
 
 // String names an error class for logs and outcomes.
@@ -243,7 +257,9 @@ func (s *interactiveState) endedOutcome() turnOutcome {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return resolveOutcome(s.turnOutcome, s.stopped)
+	out := resolveOutcome(s.turnOutcome, s.stopped)
+	out.card = s.failedCard
+	return out
 }
 
 func resolveOutcome(recorded turnOutcome, stopped bool) turnOutcome {

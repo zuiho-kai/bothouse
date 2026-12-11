@@ -105,9 +105,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			turn.state.mu.Lock()
 			p := turn.state.platform
 			scheduled := turn.state.turnScheduled
+			hopeless := brokenHopeless(turn.state.turnOutcome)
 			turn.state.mu.Unlock()
 			// A scheduled turn's error is not the watched board item's failure (watchTurnEnded).
-			e.watchTurnEnded(p, turn.sessionKey, "", turn.toolCount > 0, turn.turnFailed, scheduled, e.watchCardResult(turn.state), turn.turnStart)
+			e.watchTurnEndedHow(p, turn.sessionKey, "", turn.toolCount > 0, turn.turnFailed, turn.turnFailed && hopeless, scheduled, e.watchCardResult(turn.state), turn.turnStart)
 		}
 	}()
 	turn.waitStart = time.Now()
