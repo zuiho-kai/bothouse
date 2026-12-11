@@ -73,7 +73,9 @@ export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
     if (event.target === event.currentTarget) onCancel()
   }}>
     <div className={`${css.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={t('memberAvatarCrop')} tabIndex={-1} ref={modal}
-      style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
+      // The translate property, not transform: .bh-motion-modal animates transform with fill-mode both,
+      // which would win over an inline transform and pin the dialog in place.
+      style={{ translate: `${offset.x}px ${offset.y}px` }}
       onKeyDown={event => {
         event.stopPropagation()
         if (event.key === 'Escape') { event.preventDefault(); onCancel() }
