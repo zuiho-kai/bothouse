@@ -79,7 +79,7 @@ CLI (Claude Code / Codex / ACP agent)
   - "Allow" runs the handler. "Deny" returns a tool error to the CLI and the handler does not run.
   - A session with no running turn cannot ask. The call is refused with a text that says so.
   - The CLI itself must not ask for the same call: Codex is told so in `CodexArgs`. One call shows one card.
-- **A platform's own messages must carry the channel folder.** The engine routes a message to the session's turn by the folder on the message. `platform/cloud-web` remembers the folder of each session's last chat message and puts it on the messages it makes itself (button clicks, recalls). Without it, "allow" on a card in a folder channel did not reach the turn.
+- **Only a chat message states the channel folder.** A chat frame from the gateway sets `Message.Folder` (`work_dir` / `add_dirs`; no `work_dir` = the room has no folder), and the engine binds or unbinds the session's folder from it (`core/channel_folder.go`, `routeChannelFolder`). Every other message leaves `Message.Folder` nil and keeps the session's folder: button clicks, recalls, scheduled jobs, heartbeats, relays, messages of other platforms. A platform does not copy the folder onto the messages it makes itself.
 
 ### Measured: which CLIs take the bridge's server
 

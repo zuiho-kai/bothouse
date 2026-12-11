@@ -1752,14 +1752,7 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 	if e.multiWorkspace {
 		e.migrateLegacyWorkspaceBindings(msg)
 	}
-	// #2751: the channel's folder (channel_folder.go) routes like send --cwd, so the session's
-	// later lookups (stop, replies, cron) find the same per-folder agent; a cleared folder
-	// drops that routing again.
-	if folderKey := channelFolderRoute(e, msg); folderKey != "" {
-		e.bindSendWorkDir(msg.SessionKey, folderKey)
-	} else if isChannelFolderKey(e.sendWorkDirForSession(msg.SessionKey)) {
-		unbindChannelFolder(e, msg.SessionKey)
-	}
+	routeChannelFolder(e, msg) // #2751
 	if forcedWorkDir := e.sendWorkDirForSession(msg.SessionKey); forcedWorkDir != "" {
 		e.bindSendWorkDir(msg.SessionKey, forcedWorkDir)
 		var err error

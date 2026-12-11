@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// MessageFolder is a channel's folder as a chat message states it: the folder (absolute) and its
+// extra folders. WorkDir "" = the channel has no folder; the role works in its own directory.
+type MessageFolder struct {
+	WorkDir string
+	AddDirs []string
+}
+
 // UnauthorizedAccessMessage is safe to show to an inbound sender when the
 // platform boundary rejects their identity. Keep it user-facing: do not mention
 // allow_from, user IDs, or chat IDs.
@@ -413,11 +420,12 @@ type Message struct {
 	inputTurn     *inputTurn             // local API only; never inherited by queued/platform messages
 	externalInput *externalInputDelivery // durable existing-task inbox, never set by a platform payload
 	ChannelKey    string                 // platform-provided channel identifier for workspace binding (optional)
-	// WorkDir / AddDirs (#2751): the folder the channel is bound to (absolute) and its extra
-	// folders, from a gateway that binds channels to folders (dsh/collab cloud_web frames
-	// work_dir / add_dirs). Empty = the channel has no folder; the role works in its own directory.
-	WorkDir string
-	AddDirs []string
+	// Folder (#2751): what this message says the channel's folder is right now. Only a chat
+	// message from a gateway that binds channels to folders sets it (dsh/collab cloud_web
+	// frames work_dir / add_dirs), and an empty WorkDir there means the channel has no folder.
+	// nil = the message says nothing about the folder (cron, heartbeat, button clicks, recalls,
+	// relays, other platforms, ...): the session keeps the folder it has (channel_folder.go).
+	Folder *MessageFolder
 	// LegacyChannelKey is the platform-provided channel identifier used by an
 	// older workspace-binding scope. When both keys are set, multi-workspace
 	// routing atomically migrates the legacy binding to ChannelKey.

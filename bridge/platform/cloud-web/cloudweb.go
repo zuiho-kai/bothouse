@@ -54,8 +54,7 @@ type Platform struct {
 	roster      map[string]hubMember // hub members seen (hub_message.go)
 
 	replyCtxMu sync.RWMutex
-	replyCtxs  map[string]string        // sessionKey -> reply_ctx
-	folders    map[string]sessionFolder // sessionKey -> the channel folder its last chat message carried; guarded by replyCtxMu
+	replyCtxs  map[string]string // sessionKey -> reply_ctx
 
 	board boardState // team board creates awaiting an ack (board.go)
 
@@ -233,7 +232,6 @@ func New(opts map[string]any) (core.Platform, error) {
 		cardHideThinking: cardHideThinking,
 		tp:               tp,
 		replyCtxs:        make(map[string]string),
-		folders:          make(map[string]sessionFolder),
 		historyBase:      historyBaseURL(baseURL, wsURL),
 		localDSH:         localDSH,
 		selfID:           selfID,
@@ -397,34 +395,6 @@ func (p *Platform) storeReplyCtx(sessionKey, replyCtx string) {
 	p.replyCtxMu.Unlock()
 }
 
-// sessionFolder is a channel's folder (#2751) as its last chat message carried it. Only chat
-// messages come with the folder; a button click or a recall of the same session is stamped with
-// the remembered one, so the engine routes it to the session's running turn (#3203: "allow" on a
-// permission card in a folder channel was dropped as stale and unbound the folder).
-type sessionFolder struct {
-	workDir string
-	addDirs []string
-}
-
-func (p *Platform) storeFolder(sessionKey, workDir string, addDirs []string) {
-	p.replyCtxMu.Lock()
-	if workDir == "" {
-		delete(p.folders, sessionKey)
-	} else {
-		p.folders[sessionKey] = sessionFolder{workDir: workDir, addDirs: addDirs}
-	}
-	p.replyCtxMu.Unlock()
-}
-
-// withFolder stamps a message the platform makes itself with its session's channel folder.
-func (p *Platform) withFolder(msg *core.Message) *core.Message {
-	p.replyCtxMu.RLock()
-	f := p.folders[msg.SessionKey]
-	p.replyCtxMu.RUnlock()
-	msg.WorkDir, msg.AddDirs = f.workDir, f.addDirs
-	return msg
-}
-
 func (p *Platform) lookupReplyCtx(sessionKey string) (string, bool) {
 	p.replyCtxMu.RLock()
 	defer p.replyCtxMu.RUnlock()
@@ -513,7 +483,6 @@ func (p *Platform) handleMessage(raw []byte) {
 		replyCtx = sessionKey
 	}
 	p.storeReplyCtx(sessionKey, replyCtx)
-	p.storeFolder(sessionKey, m.WorkDir, m.AddDirs)
 
 	rc := replyContext{SessionKey: sessionKey, ReplyCtx: replyCtx, MsgID: msgID}
 	// maomao fork: the lead's turn to hand back (lead_return.go). A teammate bot's name-call counts
@@ -525,15 +494,16 @@ func (p *Platform) handleMessage(raw []byte) {
 		MessageID:  msgID,
 		ChannelID:  m.ChatID,
 		ChatName:   m.ChatName, // maomao fork: team status shows the channel name (core/team.go)
-		WorkDir:    m.WorkDir,  // #2751 channel folder (core/channel_folder.go)
-		AddDirs:    m.AddDirs,
-		UserID:     m.UserID,
-		UserName:   firstNonEmpty(m.UserName, m.UserID),
-		Content:    m.Content,
-		Images:     decodeImages(m.Images),
-		Files:      decodeFiles(m.Files),
-		Audio:      decodeAudio(m.Audio),
-		ReplyCtx:   rc,
+		// #2751: a chat frame states the room's folder; no work_dir = the room has none
+		// (core/channel_folder.go). The messages this platform makes itself state nothing.
+		Folder:   &core.MessageFolder{WorkDir: m.WorkDir, AddDirs: m.AddDirs},
+		UserID:   m.UserID,
+		UserName: firstNonEmpty(m.UserName, m.UserID),
+		Content:  m.Content,
+		Images:   decodeImages(m.Images),
+		Files:    decodeFiles(m.Files),
+		Audio:    decodeAudio(m.Audio),
+		ReplyCtx: rc,
 		// maomao fork: the gate decides who answers from these (core/gate.go).
 		Mentioned:          mentioned,
 		FromBot:            m.FromBot,
@@ -639,7 +609,7 @@ func (p *Platform) handleRecall(raw []byte) {
 	h := p.handler
 	p.mu.RUnlock()
 	if h != nil {
-		h(p, p.withFolder(msg))
+		h(p, msg)
 	}
 }
 
@@ -658,7 +628,7 @@ func (p *Platform) dispatchAsMessage(sessionKey string, rc replyContext, content
 		Content:    content,
 		ReplyCtx:   rc,
 	}
-	go h(p, p.withFolder(msg))
+	go h(p, msg)
 }
 
 // dispatchAsPermissionResponse is the permission-callback sibling of
@@ -682,7 +652,7 @@ func (p *Platform) dispatchAsPermissionResponse(sessionKey string, rc replyConte
 		ReplyCtx:             rc,
 		IsPermissionResponse: true,
 	}
-	go h(p, p.withFolder(msg))
+	go h(p, msg)
 }
 
 func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) error {

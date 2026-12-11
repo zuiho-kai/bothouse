@@ -1,8 +1,9 @@
 package core
 
 // Channel folder (#2751, user 12-10「对话能直接限定某些到文件夹」「先定工作区域」): a channel
-// of a gateway that binds channels to folders (dsh/collab) carries its folder on every message
-// (Message.WorkDir, plus extra folders in Message.AddDirs). Every member then works with that
+// of a gateway that binds channels to folders (dsh/collab) states its folder on every chat message
+// (Message.Folder). Only such a statement binds or unbinds: a message without one (cron, heartbeat,
+// button click, recall, relay, ...) keeps the session's folder. Every member then works with that
 // folder as its cwd, in a per-folder agent and session store (the same pool /workspace and
 // send --cwd use), so changing the folder starts a new conversation and changing back resumes
 // the old one. The member keeps its persona and hooks, which live in its own role directory:
@@ -98,11 +99,25 @@ func roleWorkDir(agent Agent) string {
 	return ""
 }
 
-// channelFolderRoute resolves msg's channel folder to a pool key, registered for
-// getOrCreateWorkspaceAgent. "" when the message has no usable folder: none, not a directory,
+// routeChannelFolder applies what msg says about its channel's folder to the session's routing
+// (the send --cwd binding, so stop and replies find the same per-folder agent): a usable
+// folder binds, "no folder" unbinds, and a message that says nothing changes nothing.
+func routeChannelFolder(e *Engine, msg *Message) {
+	if msg.Folder == nil {
+		return
+	}
+	if folderKey := channelFolderRoute(e, *msg.Folder); folderKey != "" {
+		e.bindSendWorkDir(msg.SessionKey, folderKey)
+	} else {
+		unbindChannelFolder(e, msg.SessionKey)
+	}
+}
+
+// channelFolderRoute resolves a stated channel folder to a pool key, registered for
+// getOrCreateWorkspaceAgent. "" when there is no usable folder: none, not a directory,
 // or the role's own directory (the role already works there).
-func channelFolderRoute(e *Engine, msg *Message) string {
-	primary := strings.TrimSpace(msg.WorkDir)
+func channelFolderRoute(e *Engine, f MessageFolder) string {
+	primary := strings.TrimSpace(f.WorkDir)
 	if primary == "" || !filepath.IsAbs(primary) {
 		return ""
 	}
@@ -115,7 +130,7 @@ func channelFolderRoute(e *Engine, msg *Message) string {
 		return ""
 	}
 	var adds []string
-	for _, d := range cleanDirs(msg.AddDirs) {
+	for _, d := range cleanDirs(f.AddDirs) {
 		if d == primary {
 			continue
 		}
