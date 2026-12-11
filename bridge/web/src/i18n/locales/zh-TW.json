@@ -321,7 +321,7 @@
     "manageGlobal": "管理全域服務商",
     "incomplete": "未配置完整",
     "missingFields": "缺少：{{fields}}",
-    "incompleteError": "服務商「{{name}}」未配置完整。請先補 API Key、Base URL、模型或其他有效設定，再儲存或啟用。"
+    "incompleteError": "服務商「{{name}}」未配置完整。請先補 API Key、Base URL、模型或其他有效設定，再儲存、關聯或啟用。"
   },
   "cron": {
     "sessionKeyHint": "必填。可以直接選擇已有聊天；新聊天按 平台:聊天:使用者 輸入，保存時平台會檢查。",

@@ -14,7 +14,8 @@ const state: {
   providers: unknown[];
   globals: unknown[];
   savedRefs: string[][];
-} = { project: {}, providers: [], globals: [], savedRefs: [] };
+  saveRefsError: string;
+} = { project: {}, providers: [], globals: [], savedRefs: [], saveRefsError: '' };
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallbackOrOptions?: string | Record<string, unknown>) => typeof fallbackOrOptions === 'string' ? fallbackOrOptions : key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
 vi.mock('@/api/projects', () => ({
@@ -28,7 +29,11 @@ vi.mock('@/api/providers', () => ({
   listProviders: async () => ({ providers: state.providers, active_provider: '' }),
   addProvider: vi.fn(), removeProvider: vi.fn(), activateProvider: vi.fn(),
   listGlobalProviders: async () => ({ providers: state.globals }),
-  saveProviderRefs: async (_name: string, refs: string[]) => { state.savedRefs.push(refs); return { message: 'ok' }; },
+  saveProviderRefs: async (_name: string, refs: string[]) => {
+    state.savedRefs.push(refs);
+    if (state.saveRefsError) throw new Error(state.saveRefsError);
+    return { message: 'ok' };
+  },
 }));
 vi.mock('@/api/heartbeat', () => ({
   getHeartbeat: async () => null, pauseHeartbeat: vi.fn(), resumeHeartbeat: vi.fn(),
@@ -51,6 +56,7 @@ beforeEach(() => {
   state.providers = [];
   state.globals = [];
   state.savedRefs = [];
+  state.saveRefsError = '';
   vi.mocked(activateProvider).mockClear();
 });
 afterEach(() => {
@@ -136,5 +142,29 @@ describe('project providers vs "link global" dialog (#636)', () => {
     await clickText('providers.activate');
     expect(activateProvider).not.toHaveBeenCalled();
     expect(text()).toContain('providers.incompleteError');
+  });
+
+  it('shows why an incomplete provider cannot be linked without sending the refs update', async () => {
+    state.globals = [{
+      name: 'empty', model: '', base_url: '', agent_types: ['codex'],
+      incomplete: true, missing: ['api_key', 'base_url', 'model'],
+    }];
+    await render();
+    await clickText('projects.tabs.providers');
+    await clickText('providers.add');
+    await clickText('empty');
+    expect(state.savedRefs).toEqual([]);
+    expect(text()).toContain('providers.incompleteError');
+  });
+
+  it('shows a refs save error and keeps the link dialog open', async () => {
+    state.globals = [{ name: 'gpt5', model: 'gpt-5', agent_types: ['codex'] }];
+    state.saveRefsError = 'disk full';
+    await render();
+    await clickText('projects.tabs.providers');
+    await clickText('providers.add');
+    await clickText('gpt5');
+    expect(state.savedRefs).toEqual([['gpt5']]);
+    expect(text()).toContain('disk full');
   });
 });

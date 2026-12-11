@@ -318,6 +318,39 @@ export default function ProjectDetail() {
     }
   };
 
+  const handleLinkProvider = async (provider: GlobalProvider) => {
+    if (!name) return;
+    setProviderFormError('');
+    if (provider.incomplete) {
+      setProviderFormError(t('providers.incompleteError', { name: provider.name }));
+      return;
+    }
+    setSavingRefs(true);
+    try {
+      await saveProviderRefs(name, [...providerRefs, provider.name]);
+      await fetchAll();
+      setShowAddProvider(false);
+    } catch (e) {
+      setProviderFormError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRefs(false);
+    }
+  };
+
+  const handleUnlinkProvider = async (providerName: string) => {
+    if (!name) return;
+    setProviderError('');
+    setSavingRefs(true);
+    try {
+      await saveProviderRefs(name, providerRefs.filter(r => r !== providerName));
+      await fetchAll();
+    } catch (e) {
+      setProviderError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRefs(false);
+    }
+  };
+
   const heartbeatText = (key: ChannelsKey, values?: Record<string, unknown>) =>
     Object.entries(values ?? {}).reduce((text, [k, v]) => text.split(`{${k}}`).join(String(v)), String((i18n.language?.startsWith('zh') ? channelsZh : channelsEn)[key]));
   const loadHeartbeat = useCallback(async (project: string) => heartbeatView(await getHeartbeat(project)), []);
@@ -499,14 +532,7 @@ export default function ProjectDetail() {
                           size="sm"
                           variant="ghost"
                           className="text-gray-400 hover:text-red-500"
-                          onClick={async () => {
-                            const next = providerRefs.filter(r => r !== p.name);
-                            setSavingRefs(true);
-                            try {
-                              await saveProviderRefs(name!, next);
-                              await fetchAll();
-                            } finally { setSavingRefs(false); }
-                          }}
+                          onClick={() => handleUnlinkProvider(p.name)}
                         >
                           <Trash2 size={14} />
                         </Button>
@@ -537,6 +563,8 @@ export default function ProjectDetail() {
                 >{t('providers.addCustom', 'Add custom')}</button>
               </div>
 
+              {providerFormError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerFormError}</p>}
+
               {addMode === 'pick' ? (
                 unlinkedGlobals.length === 0 ? (
                   <div className="py-4 text-center">
@@ -561,15 +589,7 @@ export default function ProjectDetail() {
                       <button
                         key={gp.name}
                         className="flex items-center justify-between w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-accent/40 hover:bg-accent/5 transition-all text-left"
-                        onClick={async () => {
-                          const next = [...providerRefs, gp.name];
-                          setSavingRefs(true);
-                          try {
-                            await saveProviderRefs(name!, next);
-                            await fetchAll();
-                          } finally { setSavingRefs(false); }
-                          setShowAddProvider(false);
-                        }}
+                        onClick={() => handleLinkProvider(gp)}
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-white">
@@ -589,7 +609,6 @@ export default function ProjectDetail() {
                   <Input label="API Key" type="password" value={newProvider.api_key} onChange={(e) => setNewProvider({...newProvider, api_key: e.target.value})} />
                   <Input label={t('providers.baseUrl')} value={newProvider.base_url} onChange={(e) => setNewProvider({...newProvider, base_url: e.target.value})} placeholder="https://api.example.com" />
                   <ModelInput label={t('providers.model')} value={newProvider.model} onChange={(v) => setNewProvider({...newProvider, model: v})} baseUrl={newProvider.base_url} apiKey={newProvider.api_key} testid="proj-provider-model" />
-                  {providerFormError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerFormError}</p>}
                   <div className="flex justify-end gap-2 pt-1">
                     <Button variant="secondary" onClick={() => setShowAddProvider(false)}>{t('common.cancel')}</Button>
                     <Button onClick={handleAddProvider}>{t('providers.add')}</Button>

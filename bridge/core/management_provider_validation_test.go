@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func newProviderValidationServer(t *testing.T, agent *stubProviderAgent) *httptest.Server {
+func newProviderValidationServer(t *testing.T, agent *stubProviderAgent) (*ManagementServer, *httptest.Server) {
 	t.Helper()
 	e := NewEngine("proj", agent, nil, "", LangEnglish)
 	mgmt := NewManagementServer(0, "tok", nil)
@@ -18,7 +18,7 @@ func newProviderValidationServer(t *testing.T, agent *stubProviderAgent) *httpte
 	mux.HandleFunc("/api/v1/projects/", mgmt.wrap(mgmt.handleProjectRoutes))
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
-	return ts
+	return mgmt, ts
 }
 
 func requireProviderMissingFields(t *testing.T, missing []string) {
@@ -144,7 +144,7 @@ func TestMgmt_GlobalProviders_PartialProvidersRemainValid(t *testing.T) {
 
 func TestMgmt_ProjectProviders_RejectsIncompleteProvider(t *testing.T) {
 	agent := &stubProviderAgent{providers: []ProviderConfig{{Name: "good", APIKey: "sk-test"}}}
-	ts := newProviderValidationServer(t, agent)
+	_, ts := newProviderValidationServer(t, agent)
 
 	r := mgmtPost(t, ts.URL+"/api/v1/projects/proj/providers", "tok", map[string]string{"name": "empty"})
 	if r.OK {
@@ -163,7 +163,7 @@ func TestMgmt_ProjectProviders_RejectsIncompleteActivation(t *testing.T) {
 		providers: []ProviderConfig{{Name: "good", APIKey: "sk-test"}, {Name: "empty"}},
 		active:    "good",
 	}
-	ts := newProviderValidationServer(t, agent)
+	_, ts := newProviderValidationServer(t, agent)
 
 	r := mgmtPost(t, ts.URL+"/api/v1/projects/proj/providers/empty/activate", "tok", nil)
 	if r.OK {
@@ -179,7 +179,7 @@ func TestMgmt_ProjectProviders_RejectsIncompleteActivation(t *testing.T) {
 
 func TestMgmt_ProjectProviders_ListMarksIncompleteProvider(t *testing.T) {
 	agent := &stubProviderAgent{providers: []ProviderConfig{{Name: "empty"}}}
-	ts := newProviderValidationServer(t, agent)
+	_, ts := newProviderValidationServer(t, agent)
 
 	r := mgmtGet(t, ts.URL+"/api/v1/projects/proj/providers", "tok")
 	if !r.OK {
@@ -233,5 +233,108 @@ func TestMgmt_CCSwitchProviders_SkipsIncompleteImport(t *testing.T) {
 	}
 	if !slices.Equal(data.Imported, []string{"valid"}) || !slices.Equal(data.Skipped, []string{"empty"}) {
 		t.Fatalf("imported/skipped = %+v", data)
+	}
+}
+
+func TestMgmt_ProjectProviderRefs_RejectsIncompleteProvider(t *testing.T) {
+	agent := &stubProviderAgent{providers: []ProviderConfig{{Name: "local", APIKey: "sk-test"}}}
+	mgmt, ts := newProviderValidationServer(t, agent)
+	mgmt.SetListGlobalProviders(func() ([]GlobalProviderInfo, error) {
+		return []GlobalProviderInfo{{Name: "empty"}, {Name: "valid", APIKey: "sk-test"}}, nil
+	})
+	saveCalled := false
+	mgmt.SetSaveProviderRefs(func(proj string, refs []string) error {
+		saveCalled = true
+		return nil
+	})
+
+	r := mgmtPut(t, ts.URL+"/api/v1/projects/proj/provider-refs", "tok", map[string]any{
+		"provider_refs": []string{"empty"},
+	})
+	if r.OK {
+		t.Fatal("incomplete global provider ref was accepted")
+	}
+	if saveCalled {
+		t.Fatal("saveProviderRefs was called for an incomplete provider ref")
+	}
+	if !strings.Contains(r.Error, "incomplete") {
+		t.Fatalf("error = %q, want an incomplete-provider explanation", r.Error)
+	}
+}
+
+func TestMgmt_ProjectProviderRefs_ValidAndRemovalStillSave(t *testing.T) {
+	cases := []struct {
+		name  string
+		valid GlobalProviderInfo
+		refs  []string
+	}{
+		{name: "key-only", valid: GlobalProviderInfo{Name: "valid", APIKey: "sk-test"}, refs: []string{"valid"}},
+		{name: "keyless-local", valid: GlobalProviderInfo{Name: "valid", BaseURL: "http://127.0.0.1:4000/v1"}, refs: []string{"valid"}},
+		{name: "env-only", valid: GlobalProviderInfo{Name: "valid", Env: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}}, refs: []string{"valid"}},
+		{name: "remove-all", valid: GlobalProviderInfo{Name: "valid", APIKey: "sk-test"}, refs: []string{}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &stubProviderAgent{providers: []ProviderConfig{{Name: "local", APIKey: "sk-test"}}}
+			mgmt, ts := newProviderValidationServer(t, agent)
+			mgmt.SetListGlobalProviders(func() ([]GlobalProviderInfo, error) {
+				return []GlobalProviderInfo{{Name: "empty"}, tt.valid}, nil
+			})
+			var saved []string
+			saveCalled := false
+			mgmt.SetSaveProviderRefs(func(proj string, refs []string) error {
+				saveCalled = true
+				saved = append([]string(nil), refs...)
+				return nil
+			})
+
+			r := mgmtPut(t, ts.URL+"/api/v1/projects/proj/provider-refs", "tok", map[string]any{
+				"provider_refs": tt.refs,
+			})
+			if !r.OK {
+				t.Fatalf("valid provider refs update failed: %s", r.Error)
+			}
+			if !saveCalled || !slices.Equal(saved, tt.refs) {
+				t.Fatalf("saveCalled=%v saved=%v, want %v", saveCalled, saved, tt.refs)
+			}
+		})
+	}
+}
+
+func TestMgmt_ProjectProviderRefs_LegacyIncompleteRefDoesNotBlockValidUpdates(t *testing.T) {
+	cases := []struct {
+		name    string
+		current []string
+		refs    []string
+	}{
+		{name: "remove-valid", current: []string{"empty", "valid"}, refs: []string{"empty"}},
+		{name: "add-valid", current: []string{"empty"}, refs: []string{"empty", "valid"}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &stubProviderAgent{providers: []ProviderConfig{{Name: "local", APIKey: "sk-test"}}}
+			mgmt, ts := newProviderValidationServer(t, agent)
+			mgmt.SetGetProjectConfig(func(projectName string) map[string]any {
+				return map[string]any{"provider_refs": tt.current}
+			})
+			mgmt.SetListGlobalProviders(func() ([]GlobalProviderInfo, error) {
+				return []GlobalProviderInfo{{Name: "empty"}, {Name: "valid", APIKey: "sk-test"}}, nil
+			})
+			var saved []string
+			mgmt.SetSaveProviderRefs(func(proj string, refs []string) error {
+				saved = append([]string(nil), refs...)
+				return nil
+			})
+
+			r := mgmtPut(t, ts.URL+"/api/v1/projects/proj/provider-refs", "tok", map[string]any{
+				"provider_refs": tt.refs,
+			})
+			if !r.OK {
+				t.Fatalf("provider refs update failed: %s", r.Error)
+			}
+			if !slices.Equal(saved, tt.refs) {
+				t.Fatalf("saved=%v, want %v", saved, tt.refs)
+			}
+		})
 	}
 }

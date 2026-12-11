@@ -359,7 +359,7 @@ func globalProviderMissing(g GlobalProviderInfo) []string {
 }
 
 func incompleteProviderMessage(name string) string {
-	return fmt.Sprintf("incomplete provider %q: configure at least one provider-specific setting (for example api_key, base_url, model, endpoint, or env)", name)
+	return fmt.Sprintf("incomplete provider %q: configure at least one provider-specific setting (for example api_key, base_url, model, endpoint, or env) before saving, linking, or activating it", name)
 }
 
 func (m *ManagementServer) SetListGlobalProviders(fn func() ([]GlobalProviderInfo, error)) {
@@ -1900,6 +1900,35 @@ func (m *ManagementServer) handleProjectProviderRefs(w http.ResponseWriter, r *h
 			mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 			return
 		}
+		currentRefs := make(map[string]bool)
+		if m.getProjectConfig != nil {
+			if cfg := m.getProjectConfig(projName); cfg != nil {
+				refs, _ := cfg["provider_refs"].([]string)
+				for _, ref := range refs {
+					currentRefs[ref] = true
+				}
+			}
+		}
+		globalMap := make(map[string]GlobalProviderInfo)
+		if m.listGlobalProviders != nil {
+			globals, err := m.listGlobalProviders()
+			if err != nil {
+				mgmtError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			for _, g := range globals {
+				globalMap[g.Name] = g
+			}
+			for _, ref := range body.ProviderRefs {
+				if currentRefs[ref] {
+					continue
+				}
+				if g, ok := globalMap[ref]; ok && !globalProviderEffective(g) {
+					mgmtError(w, http.StatusBadRequest, incompleteProviderMessage(ref))
+					return
+				}
+			}
+		}
 		if err := m.saveProviderRefs(projName, body.ProviderRefs); err != nil {
 			mgmtError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -1907,11 +1936,6 @@ func (m *ManagementServer) handleProjectProviderRefs(w http.ResponseWriter, r *h
 		// Reload providers into the running engine, resolving per-agent overrides
 		ps, ok := e.agent.(ProviderSwitcher)
 		if ok && m.listGlobalProviders != nil {
-			globals, _ := m.listGlobalProviders()
-			globalMap := make(map[string]GlobalProviderInfo, len(globals))
-			for _, g := range globals {
-				globalMap[g.Name] = g
-			}
 			existing := ps.ListProviders()
 			existingNames := make(map[string]bool, len(existing))
 			for _, p := range existing {
