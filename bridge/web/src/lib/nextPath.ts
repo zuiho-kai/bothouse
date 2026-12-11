@@ -10,8 +10,11 @@ export function sameSitePath(next: string | null | undefined): string {
 // panel token as `?token=`, which the DSH proxy trades for its /dsh/ cookie and then drops from the URL.
 // Returns that URL, or null when `next` is an ordinary SPA path.
 export function dshHandoffUrl(next: string | null | undefined, token: string): string | null {
-  const target = sameSitePath(next);
-  if (!target.startsWith('/dsh/') || !token) return null;
-  const sep = target.includes('?') ? '&' : '?';
-  return `${target}${sep}token=${encodeURIComponent(token)}`;
+  const path = sameSitePath(next);
+  if (!path.startsWith('/dsh/') || !token) return null;
+  // Parsed, so `/dsh/../x` cannot carry the token elsewhere and the token stays ahead of any `#`.
+  const target = new URL(path, window.location.origin);
+  if (!target.pathname.startsWith('/dsh/')) return null;
+  target.searchParams.set('token', token);
+  return target.pathname + target.search + target.hash;
 }

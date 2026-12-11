@@ -1,5 +1,8 @@
+import { useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { sameSitePath, dshHandoffUrl } from '@/lib/nextPath';
+import { ApiError } from '@/api/client';
+import { getStatus } from '@/api/status';
 import { useAuthStore } from '@/store/auth';
 import Layout from '@/components/Layout/Layout';
 import Login from '@/pages/Login';
@@ -66,10 +69,19 @@ function AfterLogin() {
   const token = useAuthStore((s) => s.token);
   // A /dsh/ page needs the proxy's ?token= hop (#3149); everything else is an SPA route.
   const handoff = dshHandoffUrl(params.get('next'), token);
-  if (handoff) {
-    window.location.replace(handoff);
-    return null;
-  }
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!handoff) return;
+    let cancelled = false;
+    // Check the saved token first: the proxy sends a stale one straight back here, which would loop
+    // forever. A 401 signs out (main.tsx), so the sign-in form shows with `next` still in the URL.
+    getStatus().then(
+      () => { if (!cancelled) window.location.replace(handoff); },
+      (e) => { if (!cancelled && !(e instanceof ApiError && e.status === 401)) setFailed(true); },
+    );
+    return () => { cancelled = true; };
+  }, [handoff]);
+  if (handoff) return failed ? <Navigate to="/" replace /> : null;
   return <Navigate to={sameSitePath(params.get('next'))} replace />;
 }
 

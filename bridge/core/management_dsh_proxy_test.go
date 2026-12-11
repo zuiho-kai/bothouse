@@ -222,6 +222,18 @@ func TestDSHProxyUnauthenticatedNavigationRedirectsToPanel(t *testing.T) {
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != want {
 		t.Fatalf("top-level unauthenticated navigation: status %d Location %q, want 303 to %s", res.StatusCode, res.Header.Get("Location"), want)
 	}
+
+	// A wrong token is dropped from next=, so it cannot pile up across redirects.
+	req, _ = http.NewRequest(http.MethodGet, panel.URL+"/dsh/collab/desk?token=stale", nil)
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	res, err = c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if got := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || got != want {
+		t.Fatalf("stale token: status %d Location %q, want 303 to %s", res.StatusCode, got, want)
+	}
 }
 
 func TestDSHProxyTokenSetsCookieAndRedirects(t *testing.T) {
