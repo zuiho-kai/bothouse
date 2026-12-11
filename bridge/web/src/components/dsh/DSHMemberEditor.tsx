@@ -105,9 +105,13 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
         <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.provider')}<select className={field} disabled={!routes} value={provider} onChange={e => { setProvider(e.target.value); setModel(''); }}>
           <option value="">{defaultLabel}</option>{routes?.map(r => <option key={r.provider} value={r.provider}>{r.name}</option>)}{provider && !route && <option value={provider}>{provider}</option>}
         </select></label>
-        {provider && <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.model')}<select className={field} required value={model} onChange={e => setModel(e.target.value)}>
-          <option value="">{t('dshManage.chooseModel')}</option>{route?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}{model && !route?.models.some(m => m.id === model) && <option value={model}>{model}</option>}
-        </select></label>}
+        <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.model')}
+          <select className={field} required={!!provider} disabled={!provider} value={provider ? model : ''} onChange={e => setModel(e.target.value)}>
+            <option value="">{provider ? t('dshManage.chooseModel') : defaultLabel}</option>
+            {route?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+            {model && !route?.models.some(m => m.id === model) && <option value={model}>{model}</option>}
+          </select>
+        </label>
       </div>}
       {cli === 'codex' && <div className="space-y-3">
         <p className="text-xs text-ink-mute">{t('dshManage.codexHint')}</p>

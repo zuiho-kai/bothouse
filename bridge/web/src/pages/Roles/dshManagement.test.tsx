@@ -124,6 +124,17 @@ describe('DSH member management', () => {
     await clickText('common.save');
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'new', cli: null, model: { provider: 'relay', model: 'native' } }));
   });
+  it('opens the native model field when editing an existing DSH member and saves the selected route', async () => {
+    await render(<RoleList />);
+    await clickText('dshManage.edit');
+    expect(select('dshManage.model').disabled).toBe(true);
+    expect(select('dshManage.model').selectedOptions[0].textContent).toBe('dshManage.defaultRoute');
+    await change(select('dshManage.provider'), 'relay');
+    expect(select('dshManage.model').disabled).toBe(false);
+    await change(select('dshManage.model'), 'native');
+    await clickText('common.save');
+    expect(mocks.update).toHaveBeenCalledWith('managed', expect.objectContaining({ model: { provider: 'relay', model: 'native' } }));
+  });
   it('probes Codex after model changes and persists model and effort separately from native routes', async () => {
     mocks.options.mockImplementation(async (input: { model?: string }) => options(input.model === 'm2' ? 'low' : 'high'));
     await render(<DSHAdd lang="en" onBack={() => {}} />);
