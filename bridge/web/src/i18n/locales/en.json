@@ -165,6 +165,12 @@
     "addMember": "Add member",
     "settings": "Role settings",
     "openChatPersona": "Open chat to view the member persona",
+    "quota": "Model quota:",
+    "quotaRemaining": "Remaining",
+    "quotaPercent": "{{remaining}}% left",
+    "quotaReadFailed": "Could not read quota",
+    "balanceUnavailable": "The provider did not return an account balance",
+    "quotaUnavailable": "This connection has no available quota data",
     "addDSHHint": "Lives only in the DSH chat page",
     "addNewRoleHint": "Pick a platform and connect a new role"
   },

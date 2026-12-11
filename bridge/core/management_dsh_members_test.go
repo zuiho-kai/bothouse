@@ -51,6 +51,7 @@ func TestDSHMembersManagementProxy(t *testing.T) {
 		{"POST", "/api/v1/dsh/members", "/collab/api/panel/members"},
 		{"PATCH", "/api/v1/dsh/members/coder", "/collab/api/panel/members/coder"},
 		{"DELETE", "/api/v1/dsh/members/coder", "/collab/api/panel/members/coder"},
+		{"GET", "/api/v1/dsh/members/coder/quota", "/collab/api/members/coder/quota"},
 		{"GET", "/api/v1/dsh/model-routes", "/collab/api/models"},
 		{"POST", "/api/v1/dsh/cli-options", "/collab/api/panel/cli-options"},
 	} {

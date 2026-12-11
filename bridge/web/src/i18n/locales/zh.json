@@ -165,6 +165,12 @@
     "addMember": "添加成员",
     "settings": "角色设置",
     "openChatPersona": "打开对话查看成员人设",
+    "quota": "模型额度：",
+    "quotaRemaining": "剩余",
+    "quotaPercent": "剩 {{remaining}}%",
+    "quotaReadFailed": "暂时无法读取额度",
+    "balanceUnavailable": "服务商没有返回账户余额",
+    "quotaUnavailable": "当前接入没有可用的额度数据",
     "addDSHHint": "只在 DSH 聊天页里用的成员",
     "addNewRoleHint": "选一个平台，接一个新角色进来"
   },

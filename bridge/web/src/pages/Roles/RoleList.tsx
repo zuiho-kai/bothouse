@@ -7,7 +7,6 @@ import {
   Play,
   Bot,
   Layers,
-  Gauge,
   Plus,
   CheckCircle2,
   AlertCircle,
@@ -31,6 +30,7 @@ import { useDismiss } from '@/lib/useDismiss';
 import { DSHMemberEditor } from '@/components/dsh/DSHMemberEditor';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
+import { RoleCardQuota } from './RoleCardQuota';
 
 function isServerMembersIntentNotice(notice: string): boolean {
   return (
@@ -391,32 +391,7 @@ export default function RoleList() {
                     </p>
                   )}
 
-                  {role.quota?.windows && role.quota.windows.length > 0 && (
-                    <div className="space-y-2" data-testid={`role-quota-${role.name}`}>
-                      <p className="flex items-center gap-1.5 text-[11px] text-ink-mute">
-                        <Gauge size={12} className="shrink-0" />
-                        <span>模型额度：</span>
-                        <span className="ml-auto text-[10px]">剩余</span>
-                      </p>
-                      <div className="grid gap-x-4 gap-y-2" style={{ gridTemplateColumns: `repeat(${Math.min(role.quota.windows.length, 2)}, minmax(0, 1fr))` }}>
-                        {role.quota.windows.map((w, idx) => {
-                          const remaining = Math.max(0, Math.min(100, w.remaining_percent));
-                          const used = Math.max(0, Math.min(100, w.used_percent));
-                          return (
-                            <div key={w.name || idx} className="space-y-1" data-testid={`quota-window-${w.label || idx}`} title={`已用 ${used}%`}>
-                              <div className="flex items-baseline justify-between text-[11px]">
-                                <span className="text-ink-soft">{w.label || w.name}</span>
-                                <span className="font-mono text-[10px] tabular-nums text-ink-soft">剩 {remaining}%</span>
-                              </div>
-                              <div className="h-1 w-full overflow-hidden rounded-full bg-surface-sunken">
-                                <div className={cn('h-full rounded-full', remaining < 20 ? 'bg-amber-500' : 'bg-accent')} style={{ width: `${remaining}%` }} />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                  <RoleCardQuota name={role.name} memberId={role.source === 'dsh' ? dshMemberId(role.name) : undefined} quota={role.quota} roles={roles} />
 
                   {role.platforms
                     ?.filter((p) => p.notice && !isServerMembersIntentNotice(p.notice))
@@ -493,6 +468,7 @@ export default function RoleList() {
               <p className="font-semibold text-ink">{m.name}</p>
             </div>
             {memberSummary(m)}
+            <RoleCardQuota name={`dsh:${m.id}`} memberId={m.id} roles={roles} />
             {settingsLink('dsh', m.id)}
           </article>)}
         </div>

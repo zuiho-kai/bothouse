@@ -3,16 +3,26 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RoleList from './RoleList';
-import { listRoles, type RoleInfo } from '@/api/roles';
+import { getRoleBalance, listRoles, type RoleInfo } from '@/api/roles';
+import { getDSHMemberQuota } from '@/api/dsh';
 
 vi.mock('@/api/roles', () => ({
   listRoles: vi.fn(),
+  getRoleBalance: vi.fn(),
   restartRole: vi.fn(),
   setRolePaused: vi.fn(),
 }));
+vi.mock('@/api/dsh', () => ({
+  listDSHMembers: vi.fn(async () => ({ members: [] })),
+  getDSHMemberQuota: vi.fn(),
+}));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (_key: string, def?: string) => def || _key, i18n: { language: 'zh' } }),
+  useTranslation: () => ({
+    t: (key: string, fallback = key, values?: { remaining?: number }) =>
+      fallback.replace('{{remaining}}', String(values?.remaining)),
+    i18n: { language: 'zh' },
+  }),
 }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -153,7 +163,7 @@ describe('RoleList quota display', () => {
     expect(quotaSection?.textContent).toContain('剩 0%');
   });
 
-  it('hides quota row completely when quota is absent or windows array is empty', async () => {
+  it('explains when either no quota or an empty quota is returned', async () => {
     const roles: RoleInfo[] = [
       {
         name: 'role-no-quota',
@@ -182,7 +192,31 @@ describe('RoleList quota display', () => {
     vi.mocked(listRoles).mockResolvedValue({ roles });
 
     const container = await renderRoleList();
-    expect(container.querySelector('[data-testid="role-quota-role-no-quota"]')).toBeNull();
-    expect(container.querySelector('[data-testid="role-quota-role-empty-quota"]')).toBeNull();
+    expect(container.querySelector('[data-testid="role-quota-role-no-quota"]')?.textContent).toContain('当前接入没有可用的额度数据');
+    expect(container.querySelector('[data-testid="role-quota-role-empty-quota"]')?.textContent).toContain('当前接入没有可用的额度数据');
+  });
+
+  it('shows account balances and explains missing DSH balances and failed requests', async () => {
+    const base: RoleInfo = {
+      name: 'relay', agent_type: 'dsh', model: 'm', online: true, busy: false,
+      current_task: '', paused: false, platforms: [], sessions_count: 0,
+    };
+    vi.mocked(listRoles).mockResolvedValue({ roles: [
+      { ...base, quota: { kind: 'api' } },
+      { ...base, name: 'dsh:helper', source: 'dsh' },
+      { ...base, name: 'dsh:offline', source: 'dsh' },
+    ] });
+    vi.mocked(getRoleBalance).mockResolvedValue({ kind: 'api', balance: { currency: 'USD', amount: 0 } });
+    vi.mocked(getDSHMemberQuota)
+      .mockImplementation(async id => {
+        if (id === 'offline') throw new Error('offline');
+        return { kind: 'api', balance: null };
+      });
+    const container = await renderRoleList();
+    expect(getRoleBalance).toHaveBeenCalledWith('relay');
+    expect(getDSHMemberQuota).toHaveBeenCalledWith('helper');
+    expect(container.querySelector('[data-testid="role-quota-relay"]')?.textContent).toContain('USD 0.00');
+    expect(container.querySelector('[data-testid="role-quota-dsh:helper"]')?.textContent).toContain('服务商没有返回账户余额');
+    expect(container.querySelector('[data-testid="role-quota-dsh:offline"]')?.textContent).toContain('暂时无法读取额度');
   });
 });

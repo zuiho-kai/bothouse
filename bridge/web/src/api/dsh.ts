@@ -1,5 +1,5 @@
 import api from './client';
-import type { RoleInfo } from './roles';
+import type { RoleInfo, RoleQuota } from './roles';
 
 /** One DSH channel (chat, workspace or private chat), shown as a session. */
 export interface DSHChannel {
@@ -53,6 +53,10 @@ export interface DSHCliOptions {
   error?: string;
 }
 export const listDSHMembers = () => api.get<{ members: DSHManagedMember[] }>('/dsh/members');
+export async function getDSHMemberQuota(id: string): Promise<RoleQuota | null> {
+  const { quota } = await api.get<{ quota: RoleQuota | null }>(`/dsh/members/${encodeURIComponent(id)}/quota`);
+  return quota;
+}
 export const createDSHMember = (body: DSHMemberInput) => api.post<{ member: DSHManagedMember }>('/dsh/members', body);
 export const updateDSHMember = (id: string, body: DSHMemberInput) => api.patch<{ member: DSHManagedMember }>(`/dsh/members/${encodeURIComponent(id)}`, body);
 export const deleteDSHMember = (id: string) => api.delete<{ id: string }>(`/dsh/members/${encodeURIComponent(id)}`);
