@@ -21,12 +21,12 @@ it('lists earlier uploads after the built-in avatars and saves a picked one', as
   await waitFor(() => expect(props.updateMember).toHaveBeenCalledWith('coder', { avatar: 'upload:old-member.png' }))
 })
 
-it('shows no upload list without the action (a friend\'s page) and asks for nothing', () => {
-  const fetcher = vi.fn()
+it('shows no upload list or avatar request without the action (a friend\'s page)', () => {
+  const fetcher = vi.fn(async () => ({ ok: false }))
   vi.stubGlobal('fetch', fetcher)
   openPicker(renderCard({ ...member, avatar: 'upload:coder.png' }).container)
   expect(uploadOptions()).toHaveLength(0)
-  expect(fetcher).not.toHaveBeenCalled()
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('collab/api/members/coder/model', expect.anything())
 })
 
 it('reads the owner list from the collab api and drops unsafe values', async () => {

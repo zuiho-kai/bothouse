@@ -23,9 +23,16 @@ function picker() {
   return { input: openPicker(container), props }
 }
 
+function stubAvatarRequests(upload: (path: string, init?: RequestInit) => unknown) {
+  vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
+    if (path === 'collab/api/members/coder/model') return Promise.resolve({ ok: false })
+    return upload(path, init)
+  })
+}
+
 it('opens the file picker, resizes PNG to 256 square, uploads and restores default', async () => {
   const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ member }) })
-  vi.stubGlobal('fetch', fetcher)
+  stubAvatarRequests(fetcher)
   const drawImage = vi.fn()
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D)
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AQID')
@@ -52,7 +59,7 @@ it('opens the file picker, resizes PNG to 256 square, uploads and restores defau
 
 it('shows visible errors for non-PNG and oversized files before sending a request', async () => {
   const fetcher = vi.fn()
-  vi.stubGlobal('fetch', fetcher)
+  stubAvatarRequests(fetcher)
   const { input } = picker()
   fireEvent.change(input, { target: { files: [new File(['gif'], 'image.gif', { type: 'image/gif' })] } })
   await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(zh.memberAvatarPngError))

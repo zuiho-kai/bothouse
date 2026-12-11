@@ -335,11 +335,13 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
   useEffect(() => {
     const request = new AbortController()
     const path = collabUrl(`collab/api/members/${encodeURIComponent(member.id)}/model`)
-    void fetch(path, { signal: request.signal }).then(async response => {
+    async function loadRunningModel() {
+      const response = await fetch(path, { signal: request.signal })
       if (!response.ok) return
       const result: { model?: string | null } = await response.json()
       if (!request.signal.aborted) setRunningModel(result.model || undefined)
-    }).catch(() => {})
+    }
+    void loadRunningModel().catch(() => {})
     return () => request.abort()
   }, [member.id, collabUrl])
   useEffect(() => {
