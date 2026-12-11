@@ -32,7 +32,7 @@ func TestTapToolArgsAndApproval(t *testing.T) {
 		return TapCall{Caller: TapResult{SessionKey: "test:chat"}, Tool: "t", Args: json.RawMessage(args)}
 	}
 
-	if text, err := e.runTapTool(context.Background(), tool, call(`{"n":1}`)); err != nil || text != "ok" || got != `{"n":1}` {
+	if text, err := runTapTool(context.Background(), e, tool, call(`{"n":1}`)); err != nil || text != "ok" || got != `{"n":1}` {
 		t.Fatalf("no approval: text=%q err=%v args=%q", text, err, got)
 	}
 
@@ -40,7 +40,7 @@ func TestTapToolArgsAndApproval(t *testing.T) {
 		got = ""
 		done := make(chan error, 1)
 		go func() {
-			_, err := e.runTapTool(context.Background(), tool, call(`{"ask":true}`))
+			_, err := runTapTool(context.Background(), e, tool, call(`{"ask":true}`))
 			done <- err
 		}()
 		var ev Event
@@ -75,7 +75,7 @@ func TestTapApprovalNeedsRunningTurn(t *testing.T) {
 		Approval: func(json.RawMessage) (string, bool) { return "", true },
 		Handle:   func(context.Context, TapCall) (string, error) { ran = true; return "", nil },
 	}
-	_, err := e.runTapTool(context.Background(), tool, TapCall{Caller: TapResult{SessionKey: "test:chat"}, Tool: "t"})
+	_, err := runTapTool(context.Background(), e, tool, TapCall{Caller: TapResult{SessionKey: "test:chat"}, Tool: "t"})
 	if err == nil || ran {
 		t.Fatalf("err=%v ran=%v", err, ran)
 	}
