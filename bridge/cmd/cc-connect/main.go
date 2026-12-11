@@ -531,6 +531,12 @@ func runMain() {
 	for _, proj := range cfg.Projects {
 		if wd, _ := proj.Agent.Options["work_dir"].(string); wd != "" {
 			pruneRetiredHooks(proj.Agent.Type, wd)
+			// #3204: the folder fence's hook goes on every role whose CLI takes it
+			if added, err := core.EnsureFenceAgentHook(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
+				slog.Warn("fence hook not switched on", "project", proj.Name, "error", err)
+			} else if len(added) > 0 {
+				slog.Info("fence hook switched on", "project", proj.Name, "hooks", added)
+			}
 			if proj.TeamName != "" { // #2482: the team-wide guards go on every member, not role by role
 				if added, err := core.EnsureTeamAgentHooks(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
 					slog.Warn("team hooks not switched on", "project", proj.Name, "error", err)

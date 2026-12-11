@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 // The folder fence (#3204): a session in a channel folder, in a mode that is not full access,
@@ -48,6 +51,9 @@ func (l FenceLevel) String() string {
 type cliFence struct {
 	// toolCheck: the CLI's file-writing tools run the path check before they write.
 	toolCheck bool
+	// hook: toolCheck is the fence-guard hook (core agent_hooks.go), so it holds only while the role has that
+	// hook on. A role that switched it off gets no more than "remind".
+	hook bool
 	// sandbox: the adapter passes the folders to a sandbox that also holds shell commands.
 	// It counts only where osShellFence says this OS has that sandbox.
 	sandbox bool
@@ -62,6 +68,15 @@ var cliFences = map[string]cliFence{
 	// agent/codex/scope.go: sandbox_workspace_write.writable_roots. Codex writes files through
 	// its sandbox only, so without one nothing is checked.
 	"codex": {sandbox: true},
+	// The fence-guard hook (core agent_hooks.go, contrib/hooks/fence-guard.py) refuses writes outside the folders.
+	// Each adapter below loads the role's hook although it runs in the channel folder, and gives the hook the
+	// folders through FenceEnv.
+	// agent/dsh + agent/acp/scope.go: DSH's own hook bridge (the role's --patch file); no flag for extra folders.
+	"dsh": {toolCheck: true, hook: true},
+	// agent/pi/scope.go: the role's extension is passed with --extension.
+	"pi": {toolCheck: true, hook: true},
+	// agent/opencode/scope.go: the role's .opencode is named by OPENCODE_CONFIG_DIR. Not run on a real OpenCode.
+	"opencode": {toolCheck: true, hook: true},
 }
 
 // Level is the fence level that really holds for a session of this CLI (bridge agent type, e.g.
@@ -75,7 +90,7 @@ func Level(cli string, sc Scope) FenceLevel {
 	switch {
 	case f.sandbox && osShellFence(cli):
 		return FenceFull
-	case f.toolCheck:
+	case f.toolCheck && !(f.hook && fenceHookOff(sc)):
 		return FenceHalf
 	}
 	return FenceRemind
@@ -288,4 +303,9 @@ func foldPath(p string) string {
 		return strings.ToLower(p)
 	}
 	return p
+}
+
+// fenceHookOff reports whether the role switched fence-guard off (its own hook switch file, in the role dir).
+func fenceHookOff(sc Scope) bool {
+	return sc.RoleDir != "" && slices.Contains(core.AgentHooksSwitchedOff(sc.RoleDir), "fence-guard")
 }

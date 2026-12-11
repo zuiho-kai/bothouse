@@ -62,6 +62,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	if !ok {
 		return a, nil
 	}
+	base.SetFenceHook(true) // the fence-guard hook is on DSH's hook bridge (core fenceGuardCLIs)
 	return &Agent{Agent: base, home: home, cmd: cmd, args: args}, nil
 }
 
@@ -187,7 +188,7 @@ func insertPatchArg(args []string, path string) []string {
 // shared home (skills). Hooks need nothing: "setup hooks" writes them with the role's absolute
 // projectDir into the --patch file.
 func withChannelFolderPersona(opts map[string]any) map[string]any {
-	roleDir, _ := core.ChannelFolderOptions(opts)
+	roleDir, addDirs := core.ChannelFolderOptions(opts)
 	if roleDir == "" {
 		return opts
 	}
@@ -208,7 +209,7 @@ func withChannelFolderPersona(opts map[string]any) map[string]any {
 			shared = filepath.Join(h, ".agents")
 		}
 	}
-	home, err := buildChannelAgentsHome(roleDir, shared)
+	home, err := buildChannelAgentsHome(roleDir, shared, addDirs)
 	if err != nil {
 		slog.Warn("dsh: channel folder: role persona not carried over", "role_dir", roleDir, "err", err)
 		return opts
@@ -218,7 +219,7 @@ func withChannelFolderPersona(opts map[string]any) map[string]any {
 	return opts
 }
 
-func buildChannelAgentsHome(roleDir, shared string) (string, error) {
+func buildChannelAgentsHome(roleDir, shared string, addDirs []string) (string, error) {
 	persona, err := os.ReadFile(filepath.Join(roleDir, "AGENTS.md"))
 	if err != nil {
 		return "", err
@@ -245,6 +246,12 @@ func buildChannelAgentsHome(roleDir, shared string) (string, error) {
 				slog.Warn("dsh: channel folder: link shared agents entry", "entry", e.Name(), "err", err)
 			}
 		}
+	}
+	// DSH has no flag for extra folders (its ACP server takes one cwd), so the persona names them; the fence hook
+	// (scope.FenceEnv) lets writes there through.
+	if len(addDirs) > 0 {
+		text += "\n\n## Extra folders\n\nBesides the working folder, this channel's folders are: " + strings.Join(addDirs, ", ") +
+			". Use absolute paths to read and change files there.\n"
 	}
 	if err := os.WriteFile(filepath.Join(home, "AGENTS.md"), []byte(text), 0o644); err != nil {
 		return "", err

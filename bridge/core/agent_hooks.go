@@ -608,7 +608,7 @@ var grokHooks = []string{"bash-guard", "dispatch-review-guard", "choice-ask-guar
 
 // fenceGuardCLIs get fence-guard by default: CLIs with a pre-tool hook that run in a channel folder and load it
 // there. Claude Code blocks natively and Codex has its own list; the rest stay at "remind".
-var fenceGuardCLIs = []string{"dsh", "pi", "opencode", "gemini"}
+var fenceGuardCLIs = []string{"dsh", "pi", "opencode"}
 
 func (o AgentHookOptions) names() ([]string, error) {
 	names, err := o.baseNames()
@@ -1564,6 +1564,20 @@ var teamHooks = []string{"choice-ask-guard"}
 // EnsureTeamAgentHooks switches teamHooks on in a team member's settings when one is missing (the role's other
 // hooks are left as they are). Returns the hooks it added; nil when all were already on or the CLI has no hooks.
 func EnsureTeamAgentHooks(dataDir, cli, workDir string) ([]string, error) {
+	return ensureAgentHooks(dataDir, cli, workDir, teamHooks)
+}
+
+// EnsureFenceAgentHook switches fence-guard on for a CLI that takes it (fenceGuardCLIs) when it is missing, so a
+// role's folder fence does not depend on its own hook setup. A role that switched it off (or "all") stays off;
+// scope.Level then shows "remind" for it. Returns the hooks it added.
+func EnsureFenceAgentHook(dataDir, cli, workDir string) ([]string, error) {
+	if !slices.Contains(fenceGuardCLIs, cli) {
+		return nil, nil
+	}
+	return ensureAgentHooks(dataDir, cli, workDir, []string{"fence-guard"})
+}
+
+func ensureAgentHooks(dataDir, cli, workDir string, want []string) ([]string, error) {
 	if workDir == "" || !slices.Contains(AgentHookCLIs, cli) || AgentHookFS == nil {
 		return nil, nil
 	}
@@ -1573,7 +1587,7 @@ func EnsureTeamAgentHooks(dataDir, cli, workDir string) ([]string, error) {
 	}
 	off := AgentHooksSwitchedOff(workDir)
 	var missing []string
-	for _, n := range teamHooks {
+	for _, n := range want {
 		if !slices.Contains(on, n) && !slices.Contains(off, n) && !slices.Contains(off, "all") {
 			missing = append(missing, n)
 		}

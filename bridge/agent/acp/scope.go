@@ -20,3 +20,13 @@ func scopeFenceArgs(scope.Scope) []string {
 func scopeMCPServers(sc scope.Scope, env []string) []any {
 	return scope.ACPServers(scope.MCPServers(sc), env)
 }
+
+// scopeFenceEnv is the folder fence (#3204) for an ACP agent whose own hook bridge runs the fence-guard hook (DSH,
+// via SetFenceHook): scope.FenceEnv in the session env. Nil for other ACP agents, which only get the prompt rules,
+// and when the fence is off. env is the session's env.
+func scopeFenceEnv(sc scope.Scope, env []string, hook bool) []string {
+	if !hook {
+		return nil
+	}
+	return scope.FenceEnv(sc, env)
+}
