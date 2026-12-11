@@ -41,8 +41,9 @@ type watchIdleState struct {
 	// Woke: when the last wake was posted. A wake the workspace has not taken up
 	// yet is work in flight, not a stop (idleWakeUnconsumed).
 	Woke     time.Time `json:"woke,omitzero"`
-	Fails    int       `json:"fails,omitempty"`   // consecutive turns that ended in an agent error
-	CantDo   int       `json:"cant_do,omitempty"` // consecutive turns that answered "can't do it"
+	Fails    int       `json:"fails,omitempty"`    // consecutive turns that ended in an agent error
+	Hopeless bool      `json:"hopeless,omitempty"` // the last failure waiting does not cure (watchTurnEndedHow)
+	CantDo   int       `json:"cant_do,omitempty"`  // consecutive turns that answered "can't do it"
 	Reported bool      `json:"reported,omitempty"`
 	// ToLead: two wakes did not get it going; the chat's next lead round names it (#2510,
 	// wakeLeadRound), instead of one post and one lead turn per assignment.
@@ -346,6 +347,14 @@ func watchStale(h TeamHandoff, key string, items []teamTaskBoardItem, now time.T
 // failure count stays untouched for those turns; handback, registration and wake-ups are not
 // affected.
 func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, scheduled, cardResult bool, since time.Time) {
+	watchTurnEndedHow(e, p, key, text, worked, failed, false, scheduled, cardResult, since)
+}
+
+// watchTurnEndedHow is watchTurnEnded with hopeless: the failure is one that waiting does not
+// cure (a missing key, a lost login: brokenHopeless). The watch hands it on at once instead of
+// waking the role into the same error watchFailLimit times (#2897). A package function: the
+// Engine method count is capped (engine_shape_test.go).
+func watchTurnEndedHow(e *Engine, p Platform, key, text string, worked, failed, hopeless, scheduled, cardResult bool, since time.Time) {
 	if e.finishWorkspaceReportTurn(key, text) {
 		return // missing delivery owns this wake; do not also arm the idle watch
 	}
@@ -525,7 +534,8 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 			if failed {
 				// Tools run before an error are not progress: keep the wake count.
 				h.Idle.Fails++
-				if !returned && h.Idle.Fails >= watchFailLimit && !h.Idle.Reported {
+				h.Idle.Hopeless = hopeless
+				if !returned && (h.Idle.Fails >= watchFailLimit || hopeless) && !h.Idle.Reported {
 					h.Idle.Reported = true
 					giveUp = true
 				}
@@ -551,7 +561,11 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 			if e.reassignFailedWork(a, h) {
 				continue
 			}
-			e.escalateIdle(a.key, h, MsgWatchFailEscalate)
+			msg := MsgWatchFailEscalate
+			if h.Idle.Hopeless {
+				msg = MsgWatchHopelessEscalate
+			}
+			e.escalateIdle(a.key, h, msg)
 			continue
 		}
 		if ok && !returned && !delegated && !h.Idle.Reported {
@@ -841,7 +855,7 @@ func (e *Engine) escalateIdle(key string, h TeamHandoff, msg MsgKey) {
 	who := watchMention(plat, h.Owner)
 	if sender.watchOwns(p, h.Owner) || e.watchOwnerIsPerson(plat, h.Chat, h.Owner) {
 		who = sender.DisplayName() // a lone bot does not mention itself; a person is never mentioned
-	} else if msg == MsgWatchFailEscalate {
+	} else if msg == MsgWatchFailEscalate || msg == MsgWatchHopelessEscalate {
 		// Naming, not mentioning: a mention would start one more failing turn.
 		if t := e.watchTarget(key, h.Owner); t != nil {
 			who = t.DisplayName()

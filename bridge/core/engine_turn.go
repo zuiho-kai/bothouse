@@ -262,7 +262,16 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	state.mu.Lock()
 	agentSession := state.agentSession
 	startErr := state.startErr
+	resumeStartFailed := state.resumeStartFailed
+	state.resumeStartFailed = false
 	state.mu.Unlock()
+	// The resume prompt assumes the old context; when the process could not load it
+	// (resumeStartFailed) this turn runs on a fresh session and sends the full fallback.
+	resumeFallback, freshPrompt := msg.resumeFallback, ""
+	if resumeStartFailed && resumeFallback != "" {
+		freshPrompt, resumeFallback = resumeFallback, ""
+		slog.Info("turn resume: saved session not resumable at start, sending the original message in full", "session", interactiveKey)
+	}
 	if agentSession == nil {
 		state.noteOutcome(outcomeBroken(outcomeReasonStartFailed))
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})
@@ -275,8 +284,8 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
 		return
 	}
-	e.journalTurnAgent(journalTurnID, agentSession)      // #618 K1
-	e.armResumeRetry(state, session, msg.resumeFallback) // #618 K4 S1
+	e.journalTurnAgent(journalTurnID, agentSession)  // #618 K1
+	e.armResumeRetry(state, session, resumeFallback) // #618 K4 S1
 	e.cancelAgentSessionIdleClose(state)
 
 	if workspaceDir != "" && e.workspacePool != nil {
@@ -390,6 +399,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		}
 		// Local copy, not msg.Content: the caller may still read *msg (data race).
 		content := session.renderReference(msg.Content, msg.Reference)
+		if freshPrompt != "" {
+			content = freshPrompt
+		}
 		images := msg.Images
 		promptContent := content // #2041: a native command is the whole prompt, as typed
 		if !msg.nativeCommand {
@@ -1145,6 +1157,8 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		agent:            agent,
 		eventsNeedResync: true,
 		approveAll:       startApproveAll(agent, settings),
+		// a resume asked for (isResume) that fell back to a fresh session
+		resumeStartFailed: isResume && startedFresh,
 	}
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState

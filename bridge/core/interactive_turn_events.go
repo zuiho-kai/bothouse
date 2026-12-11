@@ -203,7 +203,7 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		turn.input.finish(inputTurnResult{err: fmt.Errorf("agent session idle timeout")})
 		slog.Error("agent session idle timeout: no events for too long, killing session",
 			"session_key", turn.sessionKey, "timeout", e.eventIdleTimeout, "elapsed", time.Since(turn.turnStart))
-		turn.cp.Finalize(ProgressCardStateFailed)
+		turn.failCard(ProgressCardStateFailed)
 		turn.board.finish(turn.state, BoardDoneFailed)
 		turn.sp.discard()
 		turn.state.mu.Lock()
@@ -219,7 +219,7 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		elapsed := time.Since(turn.turnStart)
 		slog.Warn("agent turn exceeded max_turn_time: sending stop signal, will force-kill if needed",
 			"session_key", turn.sessionKey, "max_turn_time", e.maxTurnTime, "elapsed", elapsed)
-		turn.cp.Finalize(ProgressCardStateFailed)
+		turn.failCard(ProgressCardStateFailed)
 		turn.board.finish(turn.state, BoardDoneFailed)
 		turn.sp.discard()
 		turn.state.mu.Lock()
@@ -742,7 +742,7 @@ func (e *Engine) onTurnToolResult(turn *interactiveTurn, p Platform, rv richCard
 	if turn.input == nil {
 		if notice := e.freshOnImageBloatMidTurn(turn.replyAgent, turn.session); notice != "" {
 			turn.sessions.Save()
-			turn.cp.Finalize(ProgressCardStateFailed)
+			turn.failCard(ProgressCardStateFailed)
 			turn.sp.discard()
 			if !e.noticeKeptOut(p, turn.replyCtx, notice) {
 				turn.sendOutput(p, markSystemNotice(p, turn.replyCtx), notice)
@@ -1151,7 +1151,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 	turn.state.turnErrored = true // a turn that ends in error never means "the model is back"
 	abortedTurn := turn.state.turnCancelled
 	turn.state.mu.Unlock()
-	turn.cp.Finalize(errorTurnCardState(abortedTurn))
+	turn.failCard(errorTurnCardState(abortedTurn))
 	var coolingUntil time.Time // turn outcome: when the provider quota resets, if known
 	if event.Error != nil {
 		if until, ok := e.quotaCoolingUntilFor(turn.state.quotaScope, event.Error.Error()); ok {
@@ -1281,6 +1281,13 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// #1514: the request of this turn stays unfinished in the agent context;
 			// the next user turn is told it is not its work (interrupted_turn.go).
 			out := outcomeBrokenBy(outcomeReasonAgentError, errClass, retryAt, retryHint)
+			if processDiedWith(turn.agentSession, errClass) {
+				// #2897: the agent process is gone (killed, crashed). Claude reports that by
+				// closing its event channel (finishClosedTurn), Codex and ACP agents (DSH) by an
+				// error event ("codex app-server exited: signal: killed", "acp: read closed:
+				// EOF"): the same break, so the same reason and the same words to the chat.
+				out = outcomeBroken(outcomeReasonProcessExit)
+			}
 			if quotaExhausted {
 				// #2885: the break supervisor hands a spent quota on instead of waiting on it;
 				// quotaDiedOnCall below already tells a calling role (CallerTold).
@@ -1361,6 +1368,11 @@ func (e *Engine) finishClosedTurn(turn *interactiveTurn) {
 	// Channel closed - process exited unexpectedly
 	slog.Warn("agent process exited", "session_key", turn.sessionKey)
 	turn.state.noteOutcome(outcomeBroken(outcomeReasonProcessExit))
+	// #2897: the card closes as an agent error's does; left alone it read 「处理中」 for good.
+	turn.state.mu.Lock()
+	stoppedOnPurpose := turn.state.turnCancelled
+	turn.state.mu.Unlock()
+	turn.failCard(errorTurnCardState(stoppedOnPurpose))
 	// Cleanup marks the state stopped even for a crash. Settle the work
 	// before cleanup so that bookkeeping cannot disguise an unexpected exit
 	// as an intentional stop. Shutdown, user stops and scheduled turns keep

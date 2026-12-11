@@ -1288,6 +1288,9 @@ func (s *appServerSession) waitLoop() {
 	}
 
 	err := cmd.Wait()
+	// Dead before the error goes out: the engine reads Alive() when it handles the error,
+	// to tell a dead process from a failed turn (#2897).
+	s.alive.Store(false)
 	if s.ctx.Err() == nil && err != nil {
 		slog.Warn("codex app-server exited unexpectedly", "error", err)
 		s.emitError(fmt.Errorf("codex app-server exited: %w", err))
@@ -1296,7 +1299,6 @@ func (s *appServerSession) waitLoop() {
 		// event the engine waits forever (2026-10-13, 龙娘 stuck ~1h).
 		s.failRunningTurn("codex app-server exited mid-turn")
 	}
-	s.alive.Store(false)
 	if err == nil {
 		err = io.EOF
 	}
