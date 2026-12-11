@@ -7,7 +7,8 @@ import (
 
 var (
 	diagnosticAuthorization = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization["']?[ \t]*[:=][ \t]*["']?(?:(?:bearer|basic|token)[ \t]+)?|\bbearer[ \t]+)[^\s"'\x60,;&<>}\]]+`)
-	diagnosticCredential    = regexp.MustCompile(`(?i)(\b(?:[a-z0-9_-]*[_-])?(?:api[_-]?key|access[_-]?key|token|password|secret|credential)["']?[ \t]*[:=][ \t]*)("(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|[^\s"'\x60,;&<>}\]]+)`)
+	diagnosticCredential    = regexp.MustCompile(`(?i)(\b(?:[a-z0-9_-]*[_-])?(?:api(?:[_-]|[ \t]+)?key|access[_-]?key|token|password|secret|credential)["']?[ \t]*[:=][ \t]*)("(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|[^\s"'\x60,;&<>}\]]+)`)
+	diagnosticTokenStatus   = regexp.MustCompile(`(?i)^token[ \t]*:[ \t]*(?:expired|invalid|missing)$`)
 )
 
 // RedactDiagnosticSecrets masks credentials in URLs, authorization headers and
@@ -15,7 +16,12 @@ var (
 func RedactDiagnosticSecrets(text string) string {
 	text = redactURLSecrets(text)
 	text = diagnosticAuthorization.ReplaceAllString(text, "${1}***")
-	return diagnosticCredential.ReplaceAllString(text, "${1}***")
+	return diagnosticCredential.ReplaceAllStringFunc(text, func(field string) string {
+		if diagnosticTokenStatus.MatchString(field) {
+			return field
+		}
+		return diagnosticCredential.ReplaceAllString(field, "${1}***")
+	})
 }
 
 // RedactEnv returns a copy of env with values of sensitive keys masked.
