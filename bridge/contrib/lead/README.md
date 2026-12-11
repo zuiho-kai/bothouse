@@ -23,7 +23,7 @@
     交活时在任务板上记一条并绑这个工作区。`th ok <编号> "<逐条>" <成品路径…>` 放行时把成品一起发到交活的聊天频道，照原件做的活先过原件对照。
     测试：`python3 test_th.py`（临时目录、假桥，不走网络）。
 
-## 测试隔离和预演（PLAYBOOK 第 7 节）
+## 测试隔离和预演（PLAYBOOK「隔离用的命令」节）
 
 - `iso-check before | after <目录> [--owner <名>]`：测前拍线上环境快照并新建 `/tmp/iso.*` 隔离目录；
   测完对比快照、删掉目录。按会话登记（会话键 `--owner` > `CC_SESSION_KEY` > `CC_SESSION` > `CLAUDE_CODE_SESSION_ID`），
