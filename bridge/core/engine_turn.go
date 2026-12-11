@@ -746,7 +746,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		state, ok = e.interactiveStates[sessionKey]
 	}
 	var recycledState *interactiveState
-	newTask := input == nil && e.freshForNewTask(session, ccKey)
+	newTask := input == nil && freshForNewTask(e, session, ccKey)
 	if newTask {
 		sessions.Save()
 	}

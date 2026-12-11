@@ -30,27 +30,27 @@ func TestFreshForNewTask(t *testing.T) {
 	s.SetAgentSessionID("old", "x")
 
 	set(a)
-	if e.freshForNewTask(s, key) || s.GetAgentSessionID() != "old" {
+	if freshForNewTask(e, s, key) || s.GetAgentSessionID() != "old" {
 		t.Fatal("first turn of a task must keep the conversation")
 	}
 	set(a, b) // both in work
-	if e.freshForNewTask(s, key) {
+	if freshForNewTask(e, s, key) {
 		t.Fatal("the earlier task is still in work")
 	}
 	set(a, closed(b)) // the later one ended first
-	if e.freshForNewTask(s, key) || s.GetAgentSessionID() != "old" {
+	if freshForNewTask(e, s, key) || s.GetAgentSessionID() != "old" {
 		t.Fatal("the earlier task goes on in the same conversation")
 	}
 	set(closed(a), b)
-	if !e.freshForNewTask(s, key) || s.GetAgentSessionID() != "" {
+	if !freshForNewTask(e, s, key) || s.GetAgentSessionID() != "" {
 		t.Fatal("a new task must start a fresh conversation")
 	}
 	s.SetAgentSessionID("new", "x")
-	if e.freshForNewTask(s, key) || s.GetAgentSessionID() != "new" {
+	if freshForNewTask(e, s, key) || s.GetAgentSessionID() != "new" {
 		t.Fatal("later turns of the same task must keep it")
 	}
 	set(closed(a), closed(b))
-	if e.freshForNewTask(s, key) {
+	if freshForNewTask(e, s, key) {
 		t.Fatal("no task in work")
 	}
 }

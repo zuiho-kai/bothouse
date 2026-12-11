@@ -114,6 +114,41 @@ func TestCooldownStandIn_NoFreeTeammateKeepsSkip(t *testing.T) {
 	}
 }
 
+// 2026-12-11 11:00 60cc2f25 (project=maomao, stood in by jingyu): the prompt kept
+// ~/.bothouse/roles/maomao/diary.md and .../maomao/bin/say, so the teammate was
+// sent to the owner's diary and say. Both spellings must follow the stand-in,
+// while the stored job keeps the owner's.
+func TestCooldownStandIn_CronPromptUsesStandInRoleDir(t *testing.T) {
+	engines, agents, _, _ := quotaReassignFixture(t)
+	quotaReassignCool(engines["caihongmao"], time.Now().Add(40*time.Hour))
+	cs, job := standInCron(t, engines)
+	job.Prompt = "读 ~/.bothouse/roles/caihongmao/diary.md，再用 /Users/zuiho/.bothouse/roles/caihongmao/bin/say 发消息；" +
+		"相对路径 roles/caihongmao/bin/say 也别漏；顺带看 /Users/zuiho/.bothouse/roles/orange/notes.md"
+
+	done := make(chan struct{})
+	go func() { cs.runJob(job, false); close(done) }()
+	prompt := inputPrompt(t, agents["jingyu"])
+	inputDone(agents["jingyu"], "好了")
+	<-done
+
+	for _, want := range []string{
+		"~/.bothouse/roles/jingyu/diary.md",
+		"/Users/zuiho/.bothouse/roles/jingyu/bin/say",
+		"相对路径 roles/jingyu/bin/say",
+		"/Users/zuiho/.bothouse/roles/orange/notes.md",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("stand-in prompt missing %q: %q", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "roles/caihongmao") {
+		t.Fatalf("stand-in prompt still points at the owner's role dir: %q", prompt)
+	}
+	if got := cs.store.Get(job.ID).Prompt; !strings.Contains(got, "roles/caihongmao") || strings.Contains(got, "roles/jingyu") {
+		t.Fatalf("stored job prompt was rewritten: %q", got)
+	}
+}
+
 func TestCooldownStandIn_TimerRunsOnTeammate(t *testing.T) {
 	engines, agents, platforms, _ := quotaReassignFixture(t)
 	quotaReassignCool(engines["caihongmao"], time.Now().Add(40*time.Hour))

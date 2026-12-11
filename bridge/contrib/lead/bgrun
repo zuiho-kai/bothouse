@@ -545,7 +545,7 @@ def supervise(run, seconds, ready_fd, command):
     wake_session(run, rc)
 
 
-USAGE = ("用法：bgrun <名字> <超时秒> [--eta <分钟>] [--after <运行号>] [--until "<检查命令>"] [--then \"<下一条命令>\"]… <命令…>；"
+USAGE = ("用法：bgrun <名字> <超时秒> [--eta <分钟>] [--after <运行号>] [--until \"<检查命令>\"] [--then \"<下一条命令>\"]… <命令…>；"
          "bgrun status [运行号]；bgrun eta <运行号> <分钟>\n"
          "  --eta：你估这条命令要跑几分钟，第一次检查就定在那时（夹在 3 到 30 分钟）；不写按同类历史用时；"
          "跑着发现估错了用 bgrun eta <运行号> <分钟> 改\n"
