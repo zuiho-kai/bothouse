@@ -76,6 +76,15 @@ export function roomKey(roomId) { return `room-${roomId}`; }
  * #1023: chat_type for a frame from this room — "direct" for a private chat (the bridge's
  * documented DM value, bridge/platform/cloud-web/cloudweb.go Direct), else "group".
  */
+/**
+ * #2751: the channel's folders for a bot's message frame: work_dir (the main folder; a workspace uses its
+ * channel's) and add_dirs (extra folders, maybe []). {} when the owner chose no folder, so the bridge keeps the role's own.
+ */
+export function folderFields(store, roomId) {
+  const main = store?.boundPath?.(roomId);
+  return main ? { work_dir: main, add_dirs: store.extraPaths(roomId) } : {};
+}
+
 export function chatType(store, roomId) { return store?.dmMember?.(roomId) !== undefined ? 'direct' : 'group'; }
 
 /** Room id from a frame's reply_ctx or session_key ("<platform>:room-<id>"), or undefined. */
@@ -516,6 +525,8 @@ export class CloudWebGateway {
         type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
         user_id: msg.author, user_name: msg.name, content: text, reply_ctx: roomKey(msg.room_id),
         from_bot: fromAgent, members: wireMembers(members), ...attached, ...replyTo,
+        // #2751: an external bot runs elsewhere; it gets no path on this computer.
+        ...(member.external ? {} : folderFields(this.hub.store, msg.room_id)),
       };
       // #2186 审稿 P0-3: a friend the owner let in. The bridge takes it on this gateway's word (allow_from
       // names the owner only) and never lets it run commands or answer permission prompts.
@@ -543,7 +554,7 @@ export class CloudWebGateway {
     const frame = {
       type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
       user_id: msg.author, user_name: msg.name, content: msg.text,
-      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false,
+      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false, ...folderFields(this.hub.store, msg.room_id),
     };
     if (room !== undefined) frame.chat_name = room.name.replace(/\s+/g, ' ');
     send(bot.ws, frame);
@@ -659,7 +670,8 @@ export class CloudWebGateway {
     for (const { ws, member } of this.bots.values()) {
       if (!this.hub.routableIn(roomId).some(m => m.id === member.id)) continue;
       send(ws, { type: 'message', msg_id: `renew-${roomId}-${Date.now()}-${member.id}`, chat_id: roomKey(roomId), chat_type: chatType(this.hub.store, roomId),
-        user_id: 'owner', user_name: 'Owner', content: '/new', reply_ctx: roomKey(roomId), mentioned: true, from_bot: false, ...(room ? { chat_name: room.name } : {}) });
+        user_id: 'owner', user_name: 'Owner', content: '/new', reply_ctx: roomKey(roomId), mentioned: true, from_bot: false, ...(room ? { chat_name: room.name } : {}),
+        ...folderFields(this.hub.store, roomId) });
       told.push(member.name);
     }
     return told;
@@ -738,7 +750,7 @@ export class CloudWebGateway {
                 const bot = this.bots.get(member.id);
                 if (bot !== undefined) {
                   if (by === 'text') send(bot.ws, { type: 'message', msg_id: `hub-${answerId}`, chat_id: roomKey(room), chat_type: 'group',
-                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false });
+                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false, ...folderFields(this.hub.store, room) });
                   else send(bot.ws, { type: 'card_action', session_key: sessionKey, reply_ctx: replyCtx, action: answer });
                 }
               },

@@ -603,6 +603,11 @@ type interactiveState struct {
 	// not complete successfully") is then only logged, not sent to the channel. Cleared when
 	// the next turn starts. Guarded by mu.
 	turnCancelled bool
+	// stoppedByPerson: the turn was stopped by a person (/stop, an abort), not by a limit; its
+	// sub-agents' results then wake nobody. Cleared when the next turn starts. Guarded by mu.
+	stoppedByPerson bool
+	// subTaskWakeFor: the agent session armSubTaskWake is waiting on. Guarded by mu.
+	subTaskWakeFor AgentSession
 
 	// currentJobID: the timer job this turn is running (a workspace-handback wake settles
 	// against it, team_report_delivery.go); empty for a user turn. Guarded by mu.
@@ -656,6 +661,7 @@ func (s *interactiveState) markTurnStartLocked() {
 	s.toolsOpen.Store(0)
 	s.turnCancelled = false
 	s.turnStartedAt = time.Now()
+	s.stoppedByPerson = false
 }
 
 // latestUserMessageWatermarkLocked returns the highest UserMessageTimeMs among
@@ -1749,6 +1755,14 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 	var resolvedWorkspace string
 	if e.multiWorkspace {
 		e.migrateLegacyWorkspaceBindings(msg)
+	}
+	// #2751: the channel's folder (channel_folder.go) routes like send --cwd, so the session's
+	// later lookups (stop, replies, cron) find the same per-folder agent; a cleared folder
+	// drops that routing again.
+	if folderKey := channelFolderRoute(e, msg); folderKey != "" {
+		e.bindSendWorkDir(msg.SessionKey, folderKey)
+	} else if isChannelFolderKey(e.sendWorkDirForSession(msg.SessionKey)) {
+		unbindChannelFolder(e, msg.SessionKey)
 	}
 	if forcedWorkDir := e.sendWorkDirForSession(msg.SessionKey); forcedWorkDir != "" {
 		e.bindSendWorkDir(msg.SessionKey, forcedWorkDir)

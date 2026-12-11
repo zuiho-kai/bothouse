@@ -343,6 +343,55 @@ def _wait_other(run, other, deadline, output):
     return None
 
 
+# Waiting for a machine or lock must not wake the model: every wake re-reads the whole conversation, and
+# after a wait the prompt cache is usually gone, so it is re-read uncached. --until is the proper way; a
+# script that polls by itself and gives up (exit 124, or 142 from the time limit here) while its last
+# lines still say it is waiting is started again instead.
+WAIT_POLL = float(os.environ.get("BGRUN_WAIT_POLL") or 15)  # the variable is for tests
+WAIT_MAX = 12 * 3600
+WAIT_LINE = re.compile(r"waiting politely|politely waiting|without stealing|waiting for (?:the )?(?:lock|lease|npu|device)"
+                       r"|(?:等|排队)[^\n]{0,6}(?:锁|机器|卡|轮到)", re.I)
+
+
+def _gave_up_waiting(run, rc, offset):
+    """The step that began at log byte `offset` ran out of time while it was still only waiting."""
+    if rc not in (124, 142):
+        return False
+    try:
+        with (run / "log").open("rb") as f:
+            f.seek(offset)
+            lines = [x for x in f.read().decode(errors="replace").splitlines()
+                     if x.strip() and not x.startswith("[bgrun]")]
+    except OSError:
+        return False
+    return bool(lines) and bool(WAIT_LINE.search(lines[-1]))
+
+
+def _wait_until(check, limit, output):
+    """--until: poll `check` until it exits 0. None = go ahead, else the exit code not to run with."""
+    output.write(f"[bgrun] 等条件成立再开跑（不叫醒）：{check}\n")
+    output.flush()
+    while True:
+        try:
+            task = subprocess.Popen(["/bin/sh", "-c", check], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                rc = task.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                guarded_kill(task.pid, signal.SIGKILL, group=True)
+                task.wait()
+                rc = 142
+        except OSError:
+            rc = 127
+        if rc == 0:
+            output.write("[bgrun] 条件成立，开跑\n")
+            return None
+        if time.monotonic() >= limit:
+            output.write("[bgrun] 等到上限条件还没成立，没开跑\n")
+            return 142
+        time.sleep(WAIT_POLL)
+
+
 def _expect_stamp(run):
     try:
         return (run / "expect").stat().st_mtime_ns
@@ -376,7 +425,7 @@ def _first_check(run):
 
 def supervise(run, seconds, ready_fd, command):
     chain = json.loads((run / "chain.json").read_text()) if (run / "chain.json").exists() else {}
-    thens, after = chain.get("then", []), chain.get("after", "")
+    thens, after, until = chain.get("then", []), chain.get("after", ""), chain.get("until", "")
     steps = [command] + [["/bin/sh", "-c", t] for t in thens]
     labelled = bool(thens or after)
     current = {"task": None}
@@ -412,12 +461,24 @@ def supervise(run, seconds, ready_fd, command):
             acked = True
             rc = _wait_other(run, run.parent / after, deadline, output)
             output.flush()
+        wait_limit = started + WAIT_MAX
+        if until and rc is None:
+            if not acked:
+                ready.write(json.dumps({"error": "", "rc": 0}) + "\n")
+                ready.flush()
+                acked = True
+            rc = _wait_until(until, wait_limit, output)
+            output.flush()
+            deadline = time.monotonic() + seconds if seconds else None  # the time limit is the command's own
         stop = threading.Event()
         if rc is None:
             threading.Thread(target=_stall_watch, daemon=True,
                              args=(run, stop, lambda: current["task"].pid if current["task"] else 0,
                                    _first_check(run))).start()
-            for index, step in enumerate(steps):
+            index = 0
+            while index < len(steps):
+                step = steps[index]
+                step_offset = _log_size(run)
                 if labelled:
                     output.write(f"[bgrun] 第 {index + 1}/{len(steps)} 步：{shlex.join(step) if index == 0 else thens[index - 1]}\n")
                     output.flush()
@@ -466,8 +527,15 @@ def supervise(run, seconds, ready_fd, command):
                 if labelled:
                     output.write(f"[bgrun] 第 {index + 1} 步退出码 {rc}\n")
                     output.flush()
+                if _gave_up_waiting(run, rc, step_offset) and time.monotonic() < wait_limit:
+                    output.write(f"[bgrun] 还没轮到（退出码 {rc}），不叫醒，接着等\n")
+                    output.flush()
+                    time.sleep(WAIT_POLL)
+                    deadline = time.monotonic() + seconds if seconds else None
+                    continue
                 if rc != 0:
                     break
+                index += 1
         stop.set()
         if not acked:
             ready.write(json.dumps({"error": "", "rc": 0}) + "\n")
@@ -477,13 +545,14 @@ def supervise(run, seconds, ready_fd, command):
     wake_session(run, rc)
 
 
-USAGE = ("用法：bgrun <名字> <超时秒> [--eta <分钟>] [--after <运行号>] [--then \"<下一条命令>\"]… <命令…>；"
+USAGE = ("用法：bgrun <名字> <超时秒> [--eta <分钟>] [--after <运行号>] [--until \"<检查命令>\"] [--then \"<下一条命令>\"]… <命令…>；"
          "bgrun status [运行号]；bgrun eta <运行号> <分钟>\n"
          "  --eta：你估这条命令要跑几分钟，第一次检查就定在那时（夹在 3 到 30 分钟）；不写按同类历史用时；"
          "跑着发现估错了用 bgrun eta <运行号> <分钟> 改\n"
          "  --then：前一步退出码 0 就由程序直接接着跑（不叫醒模型），可写多次，整条链跑完或某步失败才叫醒一次\n"
          "  --after：等那次运行结束且成功再开跑；它失败、超时或已死没写退出码，就不跑并叫醒说明\n"
-         "  --eta/--then/--after 要写在命令前面；命令自己也要用这些词时，在命令前加 -- 隔开")
+         "  --until：排队等机器、等锁用这个：检查命令退出码 0 才开跑，等的时候不叫醒、不算进超时，最多等 12 小时\n"
+         "  --eta/--then/--after/--until 要写在命令前面；命令自己也要用这些词时，在命令前加 -- 隔开")
 
 
 # #2408：测试日志要记测的是哪份代码。#2406 查出最近 200 份交回里 130 份拿 bgrun 日志当测试证据，
@@ -573,8 +642,8 @@ def main():
         return 2
     name = "".join(c if c.isascii() and (c.isalnum() or c in "._-") else "_" for c in args[0])
     seconds = int(args[1])
-    command, thens, after, eta = args[2:], [], "", 0
-    while len(command) >= 2 and command[0] in ("--then", "--after", "--eta"):
+    command, thens, after, eta, until = args[2:], [], "", 0, ""
+    while len(command) >= 2 and command[0] in ("--then", "--after", "--eta", "--until"):
         if command[0] == "--then":
             thens.append(command[1])
         elif command[0] == "--eta":
@@ -582,6 +651,8 @@ def main():
             if not eta:
                 print(f"bgrun：--eta 后面要跟分钟数（大于 0），收到「{command[1]}」，整条没跑", file=sys.stderr)
                 return 2
+        elif command[0] == "--until":
+            until = command[1]
         else:
             after = command[1]
         command = command[2:]
@@ -591,7 +662,7 @@ def main():
         # #2241：选项只认命令前面。写到命令后面的 --then/--after 会被命令自己当参数吞掉
         # （12-02 PR 2505 的 `sh -c '…' --then 'gh pr merge …'`：sh 把 --then 当 $0，合并整条没跑，
         # 退出码还是 0，被当成合并成功）。这种写法当场报错不跑，别让「没执行」看起来像成功。
-        misplaced = next((token for token in command if token in ("--then", "--after", "--eta")), "")
+        misplaced = next((token for token in command if token in ("--then", "--after", "--eta", "--until")), "")
         if misplaced:
             print(f"bgrun：{misplaced} 写在命令后面，不会执行，整条没跑。"
                   f"要接下一步就写在命令前面：bgrun <名字> <超时秒> {misplaced} \"<下一条命令>\" <命令…>；"
@@ -616,8 +687,8 @@ def main():
     state = _git_state(_command_dir(command))
     if state:
         (run / "git").write_text(json.dumps(state, ensure_ascii=False) + "\n")
-    if thens or after:
-        (run / "chain.json").write_text(json.dumps({"then": thens, "after": after}, ensure_ascii=False))
+    if thens or after or until:
+        (run / "chain.json").write_text(json.dumps({"then": thens, "after": after, "until": until}, ensure_ascii=False))
     session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION")
     wake = bool(os.environ.get("CC_PROJECT") and session and os.environ.get("BGRUN_NO_WAKE") != "1")
     if wake:

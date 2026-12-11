@@ -228,6 +228,10 @@ def fill(rec, wiki, dry=False):
 def night(wiki=None, limit=40, log=print, dry=False):
     """读还没分过的缺口：原始会话里有答案 → recall；没有 → missing，带建议的当场补。返回计数。"""
     wiki = Path(wiki or os.environ.get("WIKI_ROOT") or "~/wiki").expanduser()
+    # 清单只有一份，归主 wiki：单测、试跑副本、子 wiki 的 nightly 不许碰它（12-11 03:02 单测把真清单读走，当晚正式那次读到 0 条）
+    if not os.environ.get("WIKI_GAPS") and wiki.resolve() != Path("~/wiki").expanduser().resolve():
+        log(f"gaps: skip, {wiki} is not the main wiki")
+        return {"read": 0, "recall": 0, "missing": 0, "filled": 0}
     st = status()
     todo = [v["gap"] for v in st.values() if "gap" in v and "triage" not in v][:limit]
     n = {"read": len(todo), "recall": 0, "missing": 0, "filled": 0}

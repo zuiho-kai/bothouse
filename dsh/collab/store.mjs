@@ -211,6 +211,8 @@ export class Store {
       }
       if (!settingColumns.some(c => c.name === 'lead_id')) this.db.exec('ALTER TABLE room_settings ADD COLUMN lead_id TEXT');
       if (!settingColumns.some(c => c.name === 'workspace_path')) this.db.exec('ALTER TABLE room_settings ADD COLUMN workspace_path TEXT');
+      // #2751 (no version bump): JSON list of extra folders the channel's members also work in, beside workspace_path.
+      if (!settingColumns.some(c => c.name === 'extra_paths')) this.db.exec('ALTER TABLE room_settings ADD COLUMN extra_paths TEXT');
       // #445: NULL means the channel never set a cap, so the instance default applies.
       if (!settingColumns.some(c => c.name === 'max_relay')) this.db.exec('ALTER TABLE room_settings ADD COLUMN max_relay INTEGER');
       this.db.exec('DROP TABLE IF EXISTS collab_settings');
@@ -624,6 +626,39 @@ export class Store {
   workspacePath(roomId, fallback) {
     const saved = this.db.prepare('SELECT workspace_path FROM room_settings WHERE room_id = ?').get(this.settingsRoom(roomId))?.workspace_path;
     return saved || this.q.workspacePath.get(roomId)?.path || fallback;
+  }
+  /** #2751: the folder the owner bound to the room (a workspace uses its chat channel's); undefined when none was chosen. */
+  boundPath(roomId) { return this.workspacePath(roomId, undefined) || undefined; }
+  /** #2751: the extra folders bound beside the main one; a workspace uses its chat channel's. */
+  extraPaths(roomId) {
+    const raw = this.db.prepare('SELECT extra_paths FROM room_settings WHERE room_id = ?').get(this.settingsRoom(roomId))?.extra_paths;
+    if (!raw) return [];
+    try {
+      const list = JSON.parse(raw);
+      return Array.isArray(list) ? list.filter(p => typeof p === 'string' && p) : [];
+    } catch { return []; }
+  }
+  setExtraPaths(roomId, paths) {
+    roomId = this.settingsRoom(roomId);
+    this.ensureRoomSettings(roomId);
+    this.db.prepare('UPDATE room_settings SET extra_paths = ? WHERE room_id = ?').run(paths.length ? JSON.stringify(paths) : null, roomId);
+  }
+  /** #2751: what a room's folders look like to the page: the effective main folder, the extras, and whether the owner chose one. */
+  folderView(roomId, fallback) {
+    const bound = this.boundPath(roomId);
+    return { workspace_path: bound ?? fallback, extra_paths: bound ? this.extraPaths(roomId) : [], folder_set: bound !== undefined };
+  }
+  /** #2751: every folder a chat channel is bound to: [{ room_id, name, path, main }]. Workspaces use their channel's, so they are not listed. */
+  boundFolders() {
+    const out = [];
+    for (const r of this.rooms()) {
+      if (r.kind === 'workspace') continue;
+      const main = this.boundPath(r.id);
+      if (!main) continue;
+      out.push({ room_id: r.id, name: r.name, path: main, main: true });
+      for (const path of this.extraPaths(r.id)) out.push({ room_id: r.id, name: r.name, path, main: false });
+    }
+    return out;
   }
   room(id) { return this.q.room.get(id); }
   rooms() {
