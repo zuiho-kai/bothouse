@@ -618,9 +618,16 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
   const measureText = useCallback((el: HTMLElement | null): void => { textEl.current = el }, [])
   const [foldable, setFoldable] = useState(false)
   const [textExpanded, setTextExpanded] = useState(false)
+  // A reply that streams in (its text grows while the row is on the page) stays open: the newest
+  // lines are at its bottom, and folding it under the reader would hide them.
+  const firstText = useRef<string | undefined>(message.text)
   useLayoutEffect(() => {
     const el = textEl.current
     setFoldable(el !== null && el.scrollHeight > MESSAGE_FOLD_AFTER)
+    if (firstText.current !== undefined && firstText.current !== message.text) {
+      firstText.current = undefined
+      setTextExpanded(true)
+    }
   }, [markdown])
   // #1588 (user 11-13「界面也是一团乱的」): work belongs in a workspace, so a run in a chat channel shows
   // its latest CHAT_RUN_STEPS steps and a count; the whole run stays visible in a workspace.

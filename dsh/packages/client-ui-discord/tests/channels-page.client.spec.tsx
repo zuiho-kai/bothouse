@@ -1584,6 +1584,11 @@ describe('multi-line messages and the narrow composer', () => {
       fireEvent.click(toggle)
       expect(text.classList.contains(css.textFolded)).toBe(false)
       expect(screen.getByRole('button', { name: zh.messageFoldLess })).toBeTruthy()
+      cleanup()
+      // A reply still streaming in stays open while its text grows past the fold height.
+      const view = render(<ChannelsPage {...props({ ...ready, messages: [{ ...tall, text: 'line' }] })} />)
+      view.rerender(<ChannelsPage {...props({ ...ready, messages: [tall] })} />)
+      expect(document.querySelector(`.${css.text}`)!.classList.contains(css.textFolded)).toBe(false)
     } finally {
       if (original !== undefined) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', original)
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight

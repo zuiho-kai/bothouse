@@ -275,6 +275,16 @@ it('accepts dropped files anywhere on the channel pane and shows the drop overla
   expect(uploadAttachment).toHaveBeenCalledWith(file, expect.any(Function), expect.any(AbortSignal))
 })
 
+it('#3140 a command that only prints the tag keeps its own result', () => {
+  const made = progressCardOf({ agent: '大豆包', state: 'done', steps: 1, items: [
+    { kind: 'tool_use', tool: 'bash', text: 'cat bash-guard.py' },
+    { kind: 'tool_result', tool: 'bash', text: '[hook-deny] is the tag', success: true },
+    { kind: 'tool_use', tool: 'grep', text: 'go test' },
+    { kind: 'tool_result', tool: 'grep', text: 'FAIL\nDENY_TAG = "[hook-deny] "', success: false },
+  ] })
+  expect(JSON.parse(made.card).chips.map((c: { state: string }) => c.state)).toEqual(['ok', 'failed'])
+})
+
 it('#3140 a built-in rule denial is not a failed step: no red chip, no failure note, no internal rule text', () => {
   const items = [
     { kind: 'tool_use', tool: 'bash', text: 'echo hi' },

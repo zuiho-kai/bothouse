@@ -158,10 +158,12 @@ function toolSteps(items) {
     // #3140: a built-in guard's denial ([hook-deny], bash-guard.py) stopped the call before
     // it ran — a rule working as intended, not a failure. State 3 keeps it out of the
     // user-visible error lines; the output drops the machine tag.
+    // Only a failed call whose first line carries the tag: a command that prints or greps the
+    // tag (this source, a log) keeps its own result.
     const outcome = (it, st) => {
       const output = clip(it.text);
-      if (!output.includes('[hook-deny]')) return { state: st, output };
-      return { state: 3, output: output.replace('[hook-deny] ', '').replace('[hook-deny]', '') };
+      if (st !== 2 || !output.split('\n', 1)[0].includes('[hook-deny]')) return { state: st, output };
+      return { state: 3, output: output.replace(/\[hook-deny\] ?/, '') };
     };
     if (it.kind === 'tool_use') steps.push({ tool, state: 0, input: clip(it.text), output: '' });
     else if (it.kind === 'tool_result') {

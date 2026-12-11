@@ -290,6 +290,19 @@ it('#3150 the first channel of several still shows the onboarding card', () => {
   expect(card()).toBeTruthy()
 })
 
+it('#3150 /guide in a later channel opens the card there', () => {
+  const twoRooms: ChannelSnapshot = {
+    ...base,
+    rooms: [{ id: 1, name: 'general', kind: 'chat' }, { id: 2, name: 'second', kind: 'chat' }],
+    roomId: 2,
+  }
+  render(<ChannelsPage {...props(twoRooms)} />)
+  const input = screen.getByRole('combobox') as HTMLTextAreaElement
+  fireEvent.change(input, { target: { value: '/guide', selectionStart: 6, selectionEnd: 6 } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(card()).toBeTruthy()
+})
+
 it('#3119 the card folds to one row and expands back, without the persistent × collapse', () => {
   render(<ChannelsPage {...props(base)} />)
   const fold = within(card()!).getByRole('button', { name: zh.guideFold })
@@ -309,7 +322,7 @@ it('#3120 a missing CLI row reads as a verb phrase and the prompt button says wh
   const c = card()!
   expect(within(c).getByText(tr('guideRowInstall', { name: 'Antigravity CLI' }))).toBeTruthy()
   // The button is no longer the cryptic 「让我的 AI 装」: it says what clicking gives you.
-  const ask = within(c).getAllByRole('button', { name: '复制安装提示词' })[0]!
+  const ask = within(c).getAllByRole('button', { name: '看安装提示词' })[0]!
   expect(ask.getAttribute('title')).toBe(zh.guideAskAiTitle)
   // The DSH row reads as one verb phrase, not the telegraphic 「接 API · DSH CLI」.
   expect(within(c).getByText('给 DSH CLI 接 API')).toBeTruthy()
