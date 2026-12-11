@@ -496,7 +496,10 @@ export class CloudWebGateway {
         if (m.external) this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text: `${m.name} 暂时离线，未收到这条消息。` });
         // #1797: a member of this host whose bothouse role is not connected (no model key yet, the bridge
         // stopped): the plugin says what is missing and tries again (plugin.mjs onOfflineMember).
-        else if (m.kind === 'dsh') this.onOfflineMember?.(m, msg);
+        else if (m.kind === 'dsh') {
+          if (m.login && msg.author === 'owner') this.onLoginNeeded?.(m, msg);
+          else this.onOfflineMember?.(m, msg);
+        }
       }
     }
     if (this.bots.size === 0) return;
@@ -528,10 +531,8 @@ export class CloudWebGateway {
     // #2226: a member whose CLI is not logged in (需登录, hub.setLogin) would answer with the CLI's raw 401:
     // it is not given the message; when it is the one called, the plugin says how to log in (onLoginNeeded).
     const needLogin = new Set(members.filter(m => m.login && !m.external).map(m => m.id));
-    if (needLogin.size) {
-      const mentioned = members.filter(m => mentionsMember(text, m));
-      const called = mentioned.length ? mentioned : members.filter(m => m.id === defaultReply);
-      for (const m of called) if (needLogin.has(m.id) && this.bots.has(m.id)) this.onLoginNeeded?.(m, msg);
+    if (needLogin.size && msg.author_kind === 'user' && msg.author === 'owner') {
+      for (const m of members) if (mentionsMember(text, m) && needLogin.has(m.id) && this.bots.has(m.id)) this.onLoginNeeded?.(m, msg);
     }
     for (const { ws, member } of this.bots.values()) {
       if (!members.some(m => m.id === member.id)) continue;
