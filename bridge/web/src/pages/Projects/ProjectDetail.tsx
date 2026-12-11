@@ -149,6 +149,7 @@ export default function ProjectDetail() {
   const [loading, setLoading] = useState(true);
   const [savingPermission, setSavingPermission] = useState(false);
   const [permissionError, setPermissionError] = useState('');
+  const [confirmEngineChange, setConfirmEngineChange] = useState(false);
 
   // Settings form
   const [language, setLanguage] = useState('');
@@ -316,13 +317,18 @@ export default function ProjectDetail() {
     return () => window.removeEventListener('cc:refresh', handler);
   }, [fetchAll]);
 
-  const handleSaveSettings = async () => {
+  const handleSaveSettings = async (engineConfirmed = false) => {
     if (!name) return;
+    const agentTypeChanged = project && selectedAgentType !== project.agent_type;
+    if (agentTypeChanged && !engineConfirmed) {
+      setConfirmEngineChange(true);
+      return;
+    }
+    setConfirmEngineChange(false);
     setSaving(true);
     setSettingsError('');
     setSettingsSaved(false);
     try {
-      const agentTypeChanged = project && selectedAgentType !== project.agent_type;
       const res = await updateProject(name, {
         language,
         ...(nameTouched ? { display_name: displayName, name_customized: true } : {}),
@@ -699,24 +705,23 @@ export default function ProjectDetail() {
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">{t('projects.agentSettings', 'Agent')}</h3>
           <Input label={t('common.name', 'Name')} value={!nameTouched && project?.name_customized === false && selectedAgentType !== project.agent_type ? backendLabel(selectedAgentType) : displayName} onChange={e => { setDisplayName(e.target.value); setNameTouched(true); }} />
           <div className="space-y-4 max-w-lg">
-            <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                {t('projects.agentType', 'Agent type')}
-              </label>
+            {name && <ProjectModelPicker key={name} project={name} onSaved={refreshRoleModel} />}
+            <details className="rounded-control border border-hairline p-3">
+              <summary className="cursor-pointer text-sm font-medium text-ink">{t('projects.advancedEngine', 'Advanced engine settings')}</summary>
+              <label htmlFor="member-engine" className="mt-3 block text-xs font-medium text-ink-soft mb-1">{t('projects.agentType')}</label>
               <select
+                id="member-engine"
                 value={selectedAgentType}
                 onChange={(e) => setSelectedAgentType(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
-                {agentTypes.map(a => <option key={a} value={a}>{a}</option>)}
+                {agentTypes.map(a => <option key={a} value={a}>{backendLabel(a)}</option>)}
                 {selectedAgentType && !agentTypes.includes(selectedAgentType) && (
-                  <option value={selectedAgentType}>{selectedAgentType}</option>
+                  <option value={selectedAgentType}>{backendLabel(selectedAgentType)}</option>
                 )}
               </select>
-              {selectedAgentType !== project.agent_type && (
-                <p className="text-[11px] text-amber-500 mt-1">{t('projects.agentTypeChangeHint', 'Changing agent type requires restart. Incompatible providers will be removed.')}</p>
-              )}
-            </div>
+              <p className="mt-1 text-xs text-ink-soft">{t('projects.agentTypeChangeHint')}</p>
+            </details>
             <Input label={t('projects.workDir', 'Working directory')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" />
             <div>
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
@@ -821,7 +826,7 @@ export default function ProjectDetail() {
         <div className="max-w-lg">
           {settingsError && <p role="alert" className="text-sm text-red-600 dark:text-red-400 mb-3">{settingsError}</p>}
           {settingsSaved && <p role="status" className="text-sm text-green-600 dark:text-green-400 mb-3">{t('common.saved', 'Saved')}</p>}
-          <Button loading={saving} onClick={handleSaveSettings}>{t('common.save')}</Button>
+          <Button loading={saving} onClick={() => { void handleSaveSettings(); }}>{t('common.save')}</Button>
         </div>
         <Card>
           <h3 className="text-sm font-semibold text-red-600 dark:text-red-400 mb-3">{t('projects.dangerZone', 'Danger Zone')}</h3>
@@ -919,6 +924,17 @@ export default function ProjectDetail() {
             <Button variant="secondary" onClick={() => setAddPlatType('')}>{t('common.back')}</Button>
           </div>
         )}
+      </Modal>
+
+      <Modal open={confirmEngineChange} onClose={() => setConfirmEngineChange(false)} title={t('projects.confirmEngine', 'Change member engine?')}>
+        <div className="space-y-4">
+          <p className="text-sm text-ink">{backendLabel(project?.agent_type || '')} → {backendLabel(selectedAgentType)}</p>
+          <p className="text-sm text-ink-soft">{t('projects.engineConsequences')}</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setConfirmEngineChange(false)}>{t('common.cancel')}</Button>
+            <Button onClick={() => { void handleSaveSettings(true); }}>{t('projects.confirmEngineAction')}</Button>
+          </div>
+        </div>
       </Modal>
 
       {/* Restart Required Modal */}
