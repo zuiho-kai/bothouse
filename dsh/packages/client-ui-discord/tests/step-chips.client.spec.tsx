@@ -19,7 +19,7 @@ const progressCardOf = (payload: object): { text: string; card: string } => JSON
   JSON.stringify(payload),
 ], { encoding: 'utf8' }))
 
-// The 细节/简略 choice is remembered per room; start each case from the default.
+// The 简略/详细 choice is remembered per room; start each case from the default.
 afterEach(() => { cleanup(); globalThis.localStorage?.clear?.() })
 
 const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
@@ -125,13 +125,35 @@ it('reads chips from a card and ignores malformed or missing ones', () => {
   expect(chipsOf({ chips: [] })).toBeUndefined()
 })
 
-it('shows one chip per kind with its outcome, failed marked as failed, and no 细节/简略 switch', () => {
+it('shows one chip per kind with its outcome, failed marked as failed, and the 简略/详细 switch on 简略', () => {
   render(<ChannelsPage {...props({ ...base, messages: [run()] })} />)
   expect(chip(RUN, 'stepOk').dataset.state).toBe('ok')
   expect(chip(EDIT, 'stepFailed').dataset.state).toBe('failed')
   expect(chip(READ, 'stepRunning').dataset.state).toBe('running')
   expect(screen.queryByText('✅ bash · 成功')).toBeNull()
-  expect(screen.queryByRole('button', { name: zh.cardViewDetail })).toBeNull()
+  expect(screen.getByRole('button', { name: '简略' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('button', { name: '详细' }).getAttribute('aria-pressed')).toBe('false')
+})
+
+it.each(['running', 'completed'])('#2797 详细 opens every step of a %s card at once, 简略 folds them back, and the choice survives a reload', (state) => {
+  const text = '第 3 步 · 9秒\n🔧 bash — go test ./...\n• 先跑测试。'
+  const output = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n')
+  // More kinds than CHAT_RUN_STEPS: 详细 lists all of them in a running chat card too.
+  const many = [{ tool: 'grep', state: 'ok', input: 'needle', output }, ...chips]
+  const message = { ...run({ state, chips: many }), text }
+  const first = render(<ChannelsPage {...props({ ...base, messages: [message] })} />)
+  const row = () => document.querySelector('[data-message-id="5"]')!
+  expect(row().textContent).not.toContain('permission denied')
+  expect(row().textContent).toContain('先跑测试。')
+  fireEvent.click(screen.getByRole('button', { name: '详细' }))
+  for (const part of ['needle', 'go test ./...', 'a.go', 'permission denied', 'b.go', '先跑测试。', `line ${OUTPUT_LINES}`]) expect(row().textContent).toContain(part)
+  expect(row().textContent).not.toContain(`line ${OUTPUT_LINES + 1}`)
+  first.unmount()
+  render(<ChannelsPage {...props({ ...base, messages: [message] })} />)
+  expect(row().textContent).toContain('permission denied')
+  expect(screen.getByRole('button', { name: '详细' }).getAttribute('aria-pressed')).toBe('true')
+  fireEvent.click(screen.getByRole('button', { name: '简略' }))
+  expect(row().textContent).not.toContain('permission denied')
 })
 
 it('opens a one-step chip straight to its call and output, one chip at a time, and closes again', () => {
@@ -159,7 +181,7 @@ it('keeps chips on a finished run and says how many steps failed', () => {
   expect(row.textContent).toContain('已完成')
 })
 
-it('keeps the plain step lines and the 细节/简略 switch for older cards without chips', () => {
+it('keeps the plain step lines and the 简略/详细 switch for older cards without chips', () => {
   const view = render(<ChannelsPage {...props({ ...base, messages: [run({ chips: undefined })] })} />)
   expect(screen.queryByRole('group', { name: zh.stepChips })).toBeNull()
   expect(view.container.querySelector('[data-message-id="5"]')?.textContent).toContain('✅ bash · 成功')
