@@ -130,6 +130,17 @@ The persona files and the hook configuration must be write-protected:
 - `CLAUDE.md`, `AGENTS.md` and the other persona files in the role directory;
 - `.claude/settings.json`, `.codex/hooks.json` and the channel CODEX_HOME hooks.
 
+## Per-channel permission level
+
+A channel can set a permission level for each member: `full`, `edit`, `ask` or `readonly`. The web side resolves the effective level (the member's pick in the channel, else the channel-wide level, else the member's own mode). The bridge only receives it as `access` on each chat frame and keeps it per session key in the project state (`channel_access`). A frame that omits `access` changes nothing; an empty string clears the level.
+
+- **Start.** Every `StartSession` carries `SessionSettings.Mode`. Claude Code, Codex and ACP read it with `core.SessionMode` and use it instead of the agent's own mode. If the level maps to the agent's own mode, `Mode` stays empty.
+- **Fence.** The fence reads the same mode in `Scope.Mode`, so the folder rules follow the level the session really runs at.
+- **Change.** `SessionSettings` is compared at the start of every turn. A different level recycles the session and resumes the same conversation on the next turn. There is no hot switch.
+- **Auto-approve.** Approval follows the session's real mode (`stateAutoApproves`, `startApproveAll`), not the agent's own mode.
+- **Tables.** Claude Code: full=bypassPermissions, edit=acceptEdits, ask=default, readonly=plan. Codex: full=yolo, edit=full-auto, ask=suggest, readonly=suggest (Codex has no stricter mode, so it reports `ask`). Other agents use the modes they advertise; if none matches a level, the level is not offered.
+- **Report.** `GET /api/v1/access` lists, per project, its own mode, level and fence, and the levels it can run at. A project with no `levels` keeps its own level.
+
 ## Known gaps (left to later work)
 
 - **DSH fence.** DSH gets no fence through `scope`. `agent/dsh/dsh.go` reads only the role directory (`withChannelFolderPersona`) and drops the channel's extra folders. The bridge tools do reach DSH (see "Measured" below).
