@@ -99,7 +99,7 @@ describe('folder dialog', () => {
     expect(screen.getByText(zh.accessFullHint)).toBeTruthy()
     expect(screen.getByText(zh.accessNoFence)).toBeTruthy()
     expect(screen.getByText('Claude')).toBeTruthy()
-    expect(screen.getByText('这个文件夹还有 #design 频道在用')).toBeTruthy()
+    expect(screen.getByText(t('folderShared', { rooms: '#design' }))).toBeTruthy()
   })
 
   it('adds an extra folder and removes one, each saved at once', async () => {
