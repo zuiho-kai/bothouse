@@ -233,7 +233,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
           steps={steps}
           current={current}
           ai={{ usable, later, next, scanning: data.check === null, connected: connectedNames([...cards, ...more], choices) }}
-          primary={{ choices, leadId: leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
+          primary={{ choices, leadId: only ?? leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
           gate={{ mode: gateInfo?.mode ?? '', picked: gatePicked, note: gatePicked && gateInfo?.mode === 'smart' ? gateInfo.note ?? '' : '', busy: gateBusy, error: gateError, onPick: pickGate }}
           firstText={firstText}
           folded={folded}
