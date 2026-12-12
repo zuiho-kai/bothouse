@@ -66,14 +66,20 @@ before(async () => {
 
 after(async () => {
   // 释放 effect（停 Helper、清两条自续期轮询定时器）——不释放的话 node:test 跑完不退出
-  await context?.dispose().catch(() => {});
-  await context?.dispose().catch(() => {}); // 幂等：重复释放不得抛错
-  await server?.close().catch(() => {});
-  if (savedHome === undefined) delete process.env.DSH_HOME;
-  else process.env.DSH_HOME = savedHome;
-  if (savedElectron === undefined) delete process.env.DSH_PET_ELECTRON_PATH;
-  else process.env.DSH_PET_ELECTRON_PATH = savedElectron;
-  rmSync(home, { recursive: true, force: true });
+  try {
+    await context?.dispose();
+    await context?.dispose(); // 幂等：重复释放不得抛错
+  } finally {
+    try {
+      await server?.close();
+    } finally {
+      if (savedHome === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = savedHome;
+      if (savedElectron === undefined) delete process.env.DSH_PET_ELECTRON_PATH;
+      else process.env.DSH_PET_ELECTRON_PATH = savedElectron;
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
 });
 
 /** 取一条插件路由的响应 */
