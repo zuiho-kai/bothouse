@@ -65,9 +65,8 @@ export class Hub {
     // #321: an external chat bot never takes a channel's default messages.
     const members = this.routableIn(roomId).filter(m => !m.external);
     const chosen = id === null ? (members.length === 1 ? members[0] : undefined) : members.find(member => member.id === id);
-    // #2226: a member whose CLI is not logged in (需登录) cannot answer; a logged-in member here takes its
-    // default messages. With none, it stays the one called: the gateway then says how to log in (cloudweb onNew).
-    if (chosen?.login) return members.find(m => !m.login) ?? chosen;
+    // Default replies require a signed-in member. An explicit mention can ask for sign-in separately.
+    if (chosen?.login) return members.find(m => !m.login);
     return chosen;
   }
 

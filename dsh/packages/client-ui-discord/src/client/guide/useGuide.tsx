@@ -219,7 +219,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
 
   const check = (): void => { void actions?.checkClis() }
   const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false); setFolded(false); setOpenedIn(roomId) } : undefined
-  const first = firstMessage(choices.length > 0 ? choices : members, leadId)
+  const first = firstMessage(choices, leadId)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
   const rows = { cards, more, data, ui, on, t }

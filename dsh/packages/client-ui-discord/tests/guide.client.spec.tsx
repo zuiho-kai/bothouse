@@ -53,6 +53,16 @@ const states = () => [...card()!.querySelectorAll<HTMLElement>('[data-step]')].m
 const mainButtons = () => [...card()!.querySelectorAll<HTMLElement>(`.${pcss.primaryButton}`)]
 const foot = () => document.querySelector<HTMLElement>('[data-guide-foot]')
 
+it('keeps the first-message example empty until a member is ready', () => {
+  const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: false, login: 'Sign in', cli: 'codex' } as ChannelMember
+  const { rerender } = render(<ChannelsPage {...props({ ...base, members: [me, codex] })} />)
+  expect(card()!.dataset.current).toBe('ai')
+  expect(card()!.textContent).not.toContain(tr('guideFirstText', { name: 'Codex CLI' }))
+  rerender(<ChannelsPage {...props({ ...base, guide: codexIn, members: [me, { ...codex, online: true, login: undefined }] })} />)
+  fireEvent.click(within(card()!).getByRole('button', { name: zh.guideFirstFill }))
+  expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe(tr('guideFirstText', { name: 'Codex CLI' }))
+})
+
 it('shows no guide, no foot and no errors where the host has no CLI routes (DSH plugin host)', () => {
   render(<ChannelsPage {...props({ ...base, guide: { ...NO_GUIDE, supported: false } })} />)
   expect(card()).toBeNull()

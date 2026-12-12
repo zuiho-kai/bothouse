@@ -460,7 +460,11 @@ test('cloud-web #2226: a member marked 需登录 is not given the message; being
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '你好' });
   await tick();
   assert.equal(cx.of('message').length, 0, 'its CLI would only answer with a raw 401');
-  assert.deepEqual(told, [['cx', '你好']], 'the only member, so the one called');
+  assert.deepEqual(told, [], 'an unaddressed message does not request sign-in');
+  assert.equal(hub.defaultReplyIn(1), undefined);
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '@Codex 你好' });
+  await tick();
+  assert.deepEqual(told, [['cx', '@Codex 你好']]);
   hub.setLogin('cx', undefined);
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '再来' });
   await tick();
