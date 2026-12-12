@@ -25,7 +25,7 @@ type PlatformModule struct {
 
 // moduleRowOrder is the order the page lists apps in: the three chat apps the owner named, then
 // DSH itself (the shell the plugins load into).
-var moduleRowOrder = []string{"qq", "discord", "feishu", "dsh"}
+var moduleRowOrder = []string{"qq", "discord", "feishu", "dsh", "youtube"}
 
 // moduleRowLabels are the display names; QQ and 飞书 are not translated (the wizard shows them
 // as-is too, bridge/web/src/pages/Setup/SetupWizard.tsx platform cards).
@@ -34,6 +34,7 @@ var moduleRowLabels = map[string]string{
 	"discord": "Discord",
 	"feishu":  "飞书 / Lark",
 	"dsh":     "DSH",
+	"youtube": "YouTube Live",
 }
 
 // SetPlatformModules wires the read-only module listing to config.ModuleStates (cmd/cc-connect,
@@ -50,6 +51,9 @@ func (m *ManagementServer) platformModuleRows() []PlatformModule {
 	}
 	rows := make([]PlatformModule, 0, len(moduleRowOrder))
 	for _, name := range moduleRowOrder {
+		if name == "youtube" && checkYouTubeSetup == nil {
+			continue
+		}
 		row, ok := fromConfig[name]
 		if !ok {
 			row = PlatformModule{Name: name}
