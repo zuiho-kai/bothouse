@@ -69,9 +69,9 @@ level = "info" # debug, info, warn, error
 # This avoids duplicating API keys across projects.
 # 避免在多个项目中重复配置 API Key。
 #
-# Remote presets URL (fetches recommended providers list from GitHub/Gitee)
-# 远程预设列表 URL（从 GitHub/Gitee 拉取推荐服务商）
-# provider_presets_url = "https://raw.githubusercontent.com/chenhg5/bothouse/main/provider-presets.json"
+# Remote presets URL (fetches the recommended providers list from GitHub)
+# 远程预设列表 URL（从 GitHub 拉取推荐服务商）
+# provider_presets_url = "https://raw.githubusercontent.com/zuiho-kai/bothouse/main/bridge/provider-presets.json"
 
 # [[providers]]
 # name = "anthropic"

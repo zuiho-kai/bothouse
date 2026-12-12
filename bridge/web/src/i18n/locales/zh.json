@@ -685,6 +685,7 @@
     "deleteHint": "移除服务商「{{name}}」？引用该服务商的项目将失去访问权限。",
     "noPresets": "暂无预设",
     "noPresetsHint": "无法加载服务商预设列表，请检查网络连接。",
+    "presetsUpdateFailed": "远程预设更新失败，当前显示内置列表。",
     "register": "注册",
     "addPreset": "添加",
     "added": "已添加",

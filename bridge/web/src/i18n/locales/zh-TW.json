@@ -682,6 +682,7 @@
     "deleteHint": "移除服務商「{{name}}」？引用該服務商的專案將失去存取權限。",
     "noPresets": "暫無預設",
     "noPresetsHint": "無法載入服務商預設清單，請確認網路連線。",
+    "presetsUpdateFailed": "遠端預設更新失敗，目前顯示內建清單。",
     "register": "註冊",
     "addPreset": "新增",
     "added": "已新增",

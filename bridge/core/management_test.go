@@ -2369,6 +2369,24 @@ func TestMgmt_ProviderPresets_Error(t *testing.T) {
 	}
 }
 
+func TestMgmt_ProviderPresets_Builtin(t *testing.T) {
+	_, ts, _ := testManagementServer(t, "tok")
+	r := mgmtGet(t, ts.URL+"/api/v1/providers/presets/builtin", "tok")
+	if !r.OK {
+		t.Fatalf("builtin presets failed: %s", r.Error)
+	}
+	var data ProviderPresetsResponse
+	if err := json.Unmarshal(r.Data, &data); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(data.Providers) == 0 {
+		t.Fatal("builtin presets are empty")
+	}
+	if data.Providers[0].Name == "" || len(data.Providers[0].Agents) == 0 {
+		t.Fatalf("first builtin preset is incomplete: %+v", data.Providers[0])
+	}
+}
+
 // ── Skills ──
 
 func TestMgmt_Skills(t *testing.T) {

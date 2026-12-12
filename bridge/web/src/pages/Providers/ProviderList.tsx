@@ -7,11 +7,12 @@ import {
 import { Card, Button, Badge, Modal, Input, PageHeader, EmptyState, LoadingState } from '@/components/ui';
 import {
   listGlobalProviders, addGlobalProvider, updateGlobalProvider, removeGlobalProvider,
-  fetchProviderPresets, listCCSwitchProviders, importCCSwitchProviders,
+  fetchProviderPresets, fetchBuiltinProviderPresets, listCCSwitchProviders, importCCSwitchProviders,
   type GlobalProvider, type ProviderPreset, type ProviderModel, type CCSwitchProvider,
 } from '@/api/providers';
 import { cn } from '@/lib/utils';
 import { ModelInput } from '@/components/ModelInput';
+import { errorMessage } from '@/components/DSHNotice';
 
 type Tab = 'providers' | 'presets';
 
@@ -26,6 +27,8 @@ export default function ProviderList() {
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [loading, setLoading] = useState(true);
   const [presetsLoading, setPresetsLoading] = useState(false);
+  const [presetsUpdating, setPresetsUpdating] = useState(false);
+  const [presetsError, setPresetsError] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editProvider, setEditProvider] = useState<GlobalProvider | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
@@ -42,18 +45,37 @@ export default function ProviderList() {
     setLoading(false);
   }, []);
 
-  const loadPresets = useCallback(async () => {
-    setPresetsLoading(true);
+  const updatePresets = useCallback(async () => {
+    setPresetsUpdating(true);
     try {
       const data = await fetchProviderPresets();
       setPresets(data.providers || []);
-    } catch { /* empty */ }
-    setPresetsLoading(false);
+      setPresetsError('');
+    } catch (e) {
+      setPresetsError(errorMessage(e));
+    } finally {
+      setPresetsUpdating(false);
+    }
   }, []);
+
+  const loadPresets = useCallback(async () => {
+    setPresetsLoading(true);
+    try {
+      const data = await fetchBuiltinProviderPresets();
+      setPresets(data.providers || []);
+      setPresetsError('');
+    } catch (e) {
+      setPresetsError(errorMessage(e));
+      setPresetsLoading(false);
+      return;
+    }
+    setPresetsLoading(false);
+    void updatePresets();
+  }, [updatePresets]);
 
   useEffect(() => { refresh(); }, [refresh]);
   useEffect(() => {
-    if (tab === 'presets' && presets.length === 0) loadPresets();
+    if (tab === 'presets' && presets.length === 0) void loadPresets();
   }, [tab, presets.length, loadPresets]);
 
   const selectDeleteTarget = (name: string | null) => {
@@ -174,9 +196,11 @@ export default function ProviderList() {
         <PresetGrid
           presets={presets}
           loading={presetsLoading}
+          updating={presetsUpdating}
+          error={presetsError}
           existingNames={new Set(providers.map(p => p.name))}
           onAdd={handleAddFromPreset}
-          onRefresh={loadPresets}
+          onRefresh={presets.length === 0 ? loadPresets : updatePresets}
           t={t}
           lang={i18n.language || 'en'}
         />
@@ -295,23 +319,26 @@ function ProviderGrid({
 /* ── Presets Grid ── */
 
 function PresetGrid({
-  presets, loading, existingNames, onAdd, onRefresh, t, lang,
+  presets, loading, updating, error, existingNames, onAdd, onRefresh, t, lang,
 }: {
   presets: ProviderPreset[];
   loading: boolean;
+  updating: boolean;
+  error: string;
   existingNames: Set<string>;
   onAdd: (p: ProviderPreset) => void;
   onRefresh: () => void;
   t: (k: string, opts?: any) => string;
   lang: string;
 }) {
-  if (loading) return <LoadingState label={t('common.loading')} />;
+  if (loading && presets.length === 0) return <LoadingState label={t('common.loading')} />;
   if (presets.length === 0) {
+    if (error) return <PresetLoadError message={t('globalProviders.noPresetsHint')} error={error} updating={loading || updating} onRetry={onRefresh} t={t} />;
     return (
       <div>
         <EmptyState icon={Sparkles} message={t('globalProviders.noPresets')} hint={t('globalProviders.noPresetsHint')} />
         <div className="flex justify-center">
-          <Button variant="ghost" onClick={onRefresh}>{t('common.refresh')}</Button>
+          <Button variant="ghost" onClick={onRefresh}>{t('bridge.retry')}</Button>
         </div>
       </div>
     );
@@ -319,6 +346,7 @@ function PresetGrid({
   const sorted = [...presets].sort((a, b) => a.tier - b.tier);
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {error && <div className="col-span-full"><PresetLoadError message={t('globalProviders.presetsUpdateFailed')} error={error} updating={updating} onRetry={onRefresh} t={t} /></div>}
       {sorted.map(p => {
         const added = existingNames.has(p.name);
         return (
@@ -381,6 +409,28 @@ function PresetGrid({
           </Card>
         );
       })}
+    </div>
+  );
+}
+
+function PresetLoadError({ message, error, updating, onRetry, t }: {
+  message: string;
+  error: string;
+  updating: boolean;
+  onRetry: () => void;
+  t: (k: string) => string;
+}) {
+  return (
+    <div role="alert" className="rounded-card border border-amber-200 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-900/10 p-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-amber-700 dark:text-amber-400">{message}</p>
+          <p className="mt-1 break-words text-xs text-ink-soft">{error}</p>
+        </div>
+        <Button size="sm" variant="secondary" onClick={onRetry} loading={updating} className="shrink-0">
+          {t('bridge.retry')}
+        </Button>
+      </div>
     </div>
   );
 }

@@ -2431,6 +2431,11 @@ func (m *ManagementServer) handleGlobalProviderRoutes(w http.ResponseWriter, r *
 		return
 	}
 
+	if rest == "presets/builtin" {
+		m.handleBuiltinProviderPresets(w, r)
+		return
+	}
+
 	// /providers/cc-switch — list providers from cc-switch database
 	if rest == "cc-switch" {
 		m.handleCCSwitchProviders(w, r)
@@ -2517,7 +2522,20 @@ func (m *ManagementServer) handleProviderPresets(w http.ResponseWriter, r *http.
 	}
 	data, err := m.fetchPresets()
 	if err != nil {
-		mgmtError(w, http.StatusBadGateway, "fetch presets: "+err.Error())
+		mgmtError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	mgmtJSON(w, http.StatusOK, data)
+}
+
+func (m *ManagementServer) handleBuiltinProviderPresets(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+		return
+	}
+	data, err := loadBuiltinProviderPresets()
+	if err != nil {
+		mgmtError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	mgmtJSON(w, http.StatusOK, data)

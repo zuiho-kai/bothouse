@@ -685,6 +685,7 @@
     "deleteHint": "Remove provider \"{{name}}\"? Projects referencing it will lose access.",
     "noPresets": "No presets available",
     "noPresetsHint": "Provider presets could not be loaded. Check your network connection.",
+    "presetsUpdateFailed": "Could not update provider presets. Showing the built-in list.",
     "register": "Register",
     "addPreset": "Add",
     "added": "Added",

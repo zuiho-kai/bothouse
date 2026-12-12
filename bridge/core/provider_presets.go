@@ -8,17 +8,19 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	ccconnect "github.com/chenhg5/cc-connect"
 )
 
 const (
-	defaultPresetsURL          = "https://raw.githubusercontent.com/chenhg5/bothouse/main/provider-presets.json"
-	fallbackPresetsURL         = "https://gitee.com/chenhg5/bothouse/raw/main/provider-presets.json"
+	defaultPresetsURL          = "https://raw.githubusercontent.com/zuiho-kai/bothouse/main/bridge/provider-presets.json"
+	fallbackPresetsURL         = "https://github.com/zuiho-kai/bothouse/raw/refs/heads/main/bridge/provider-presets.json"
 	presetsCacheTTL            = 6 * time.Hour
 	presetsHTTPTimeout         = 15 * time.Second
 	presetsFallbackHTTPTimeout = 10 * time.Second
 )
 
-// ProviderPreset describes a recommended provider available from the remote presets list.
+// ProviderPreset describes a recommended provider available from the presets list.
 type ProviderPreset struct {
 	Name          string                       `json:"name"`
 	DisplayName   string                       `json:"display_name"`
@@ -64,12 +66,20 @@ func (p *ProviderPreset) AgentConfig(agentType string) *PresetAgentConfig {
 	return &ac
 }
 
-// ProviderPresetsResponse is the top-level JSON schema for remote presets.
+// ProviderPresetsResponse is the top-level JSON schema for provider presets.
 type ProviderPresetsResponse struct {
 	Version   int              `json:"version"`
 	UpdatedAt string           `json:"updated_at,omitempty"`
 	Providers []ProviderPreset `json:"providers"`
 }
+
+var loadBuiltinProviderPresets = sync.OnceValues(func() (*ProviderPresetsResponse, error) {
+	var result ProviderPresetsResponse
+	if err := json.Unmarshal(ccconnect.ProviderPresetsJSON, &result); err != nil {
+		return nil, fmt.Errorf("parse embedded presets: %w", err)
+	}
+	return &result, nil
+})
 
 type presetsCache struct {
 	mu        sync.RWMutex
