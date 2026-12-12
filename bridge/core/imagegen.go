@@ -621,7 +621,7 @@ func redactURLSecrets(s string) string {
 		// The authority ends at the first character that cannot belong to it; in error
 		// text that is the quote around the URL, or the space before the next word.
 		end := len(rest)
-		if j := strings.IndexAny(rest[start:], "/?# \t\"'`<>"); j >= 0 {
+		if j := strings.IndexAny(rest[start:], "/?# \t\r\n\"'`<>"); j >= 0 {
 			end = start + j
 		}
 		auth := rest[start:end]
@@ -649,7 +649,7 @@ func maskCredentialQueryValues(s string) string {
 			return b.String()
 		}
 		end := len(rest)
-		if j := strings.IndexAny(rest[q:], " \t\"'`<>"); j >= 0 {
+		if j := strings.IndexAny(rest[q:], " \t\r\n\"'`<>"); j >= 0 {
 			end = q + j
 		}
 		b.WriteString(rest[:q+1])

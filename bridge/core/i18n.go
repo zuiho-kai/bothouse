@@ -771,6 +771,11 @@ const (
 	MsgDSHModuleDesktopReady MsgKey = "dsh_module_desktop_ready"
 )
 
+const (
+	MsgAgentStartupLogHint          MsgKey = "agent_startup_log_hint"
+	MsgAgentStartupSymlinkPrivilege MsgKey = "agent_startup_symlink_privilege"
+)
+
 var messages = map[MsgKey]map[Language]string{
 	MsgDSHNodeRequired: {
 		LangEnglish:            "Node >= 22.12.0 is required for DSH; install or upgrade Node and detect again.",
@@ -1723,6 +1728,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "❌ 錯誤: 啟動 Agent 會話失敗",
 		LangJapanese:           "❌ エラー: Agentセッションの起動に失敗しました",
 		LangSpanish:            "❌ Error: error al iniciar la sesión del agente",
+	},
+	MsgAgentStartupLogHint: {
+		LangEnglish:            "For the full error, run `bothouse daemon logs` and look for `failed to start interactive session`. If you started the bridge manually, check its console output.",
+		LangChinese:            "查看完整错误请运行 `bothouse daemon logs`，搜索 `failed to start interactive session`。手动启动桥接时，请查看其控制台输出。",
+		LangTraditionalChinese: "查看完整錯誤請執行 `bothouse daemon logs`，搜尋 `failed to start interactive session`。手動啟動橋接時，請查看其主控台輸出。",
+		LangJapanese:           "エラーの詳細は `bothouse daemon logs` を実行し、`failed to start interactive session` を探してください。ブリッジを手動で起動した場合はコンソール出力を確認してください。",
+		LangSpanish:            "Para ver el error completo, ejecuta `bothouse daemon logs` y busca `failed to start interactive session`. Si iniciaste el puente manualmente, consulta la salida de su consola.",
+	},
+	MsgAgentStartupSymlinkPrivilege: {
+		LangEnglish:            "Windows denied permission to create a symbolic link. Enable Developer Mode in Windows Settings or run the bridge as administrator.",
+		LangChinese:            "Windows 不允许创建符号链接。请在 Windows 设置中开启「开发人员模式」，或以管理员身份运行桥接程序。",
+		LangTraditionalChinese: "Windows 不允許建立符號連結。請在 Windows 設定中開啟「開發人員模式」，或以系統管理員身分執行橋接程式。",
+		LangJapanese:           "Windows でシンボリックリンクを作成する権限がありません。Windows の設定で開発者モードを有効にするか、ブリッジを管理者として実行してください。",
+		LangSpanish:            "Windows denegó el permiso para crear un enlace simbólico. Activa el Modo para desarrolladores en la configuración de Windows o ejecuta el puente como administrador.",
 	},
 	MsgFailedToDeleteSession: {
 		LangEnglish:            "❌ %s: %v",
