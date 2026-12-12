@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProjectDetail from './ProjectDetail';
 import zhSource from '../../i18n/locales/zh.json?raw';
@@ -19,7 +19,7 @@ const project = {
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
 vi.mock('@/api/projects', () => ({
-  getProject: async () => project,
+  getProject: async (name: string) => ({ ...project, name }),
   updateProject: vi.fn(),
   deleteProject: vi.fn(),
   listAgentTypes: async () => ({ agents: ['codex', 'claudecode'], platforms: [] }),
@@ -29,7 +29,7 @@ vi.mock('@/api/providers', () => ({
   listProviders: async () => ({ providers: [{ name: 'openai', active: true, model: 'gpt-test', base_url: '' }], active_provider: 'openai' }),
   addProvider: vi.fn(), removeProvider: vi.fn(), activateProvider: vi.fn(),
   listGlobalProviders: async () => ({ providers: [] }), saveProviderRefs: vi.fn(),
-  listModels: () => mocks.listModels(),
+  listModels: mocks.listModels,
   setModel: (name: string, model: string) => mocks.setModel(name, model),
 }));
 vi.mock('@/api/heartbeat', () => ({
@@ -60,6 +60,7 @@ const render = async () => {
   root = createRoot(container);
   await act(async () => root!.render(
     <MemoryRouter initialEntries={['/projects/coder']}>
+      <Link to="/projects/writer">Writer</Link>
       <Routes><Route path="/projects/:name" element={<ProjectDetail />} /></Routes>
     </MemoryRouter>,
   ));
@@ -78,6 +79,24 @@ const setSelect = async (el: HTMLSelectElement, value: string) => {
 };
 
 describe('project detail model display and switching', () => {
+  it('keeps the next project independent of a pending model save', async () => {
+    let finish!: (result: { model: string }) => void;
+    mocks.setModel.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await render();
+    await clickText('换模型');
+    await setSelect(container.querySelector('select[aria-label="模型"]')!, 'gpt-test-pro');
+    await clickText('保存模型');
+    expect(mocks.setModel).toHaveBeenCalledWith('coder', 'gpt-test-pro');
+
+    mocks.listModels.mockResolvedValueOnce({ models: ['writer-model'], current: 'writer-model' });
+    await act(async () => container.querySelector('a')!.click());
+    expect(mocks.listModels).toHaveBeenLastCalledWith('writer');
+    await act(async () => finish({ model: 'gpt-test-pro' }));
+    await clickText('projects.tabs.settings');
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')?.value).toBe('writer-model');
+    expect(container.textContent).not.toContain('模型已保存');
+  });
+
   it('shows the current model on the overview and opens the model control through 换模型', async () => {
     await render();
 

@@ -109,8 +109,12 @@ const heartbeatView = (h: HeartbeatStatus) => ({ enabled: h.enabled && !h.paused
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
 export default function ProjectDetail() {
-  const { t, i18n } = useTranslation();
   const { name } = useParams<{ name: string }>();
+  return name ? <ProjectDetailView key={name} name={name} /> : null;
+}
+
+function ProjectDetailView({ name }: { name: string }) {
+  const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<Tab>('overview');
   const [project, setProject] = useState<ProjectDetailType | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
