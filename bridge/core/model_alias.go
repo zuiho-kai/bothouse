@@ -49,3 +49,7 @@ var modelNotFoundRE = regexp.MustCompile(`(?i)model_not_found|无可用渠道|�
 func isModelNotFoundError(msg string) bool {
 	return modelNotFoundRE.MatchString(msg)
 }
+
+// IsModelNotFoundError is isModelNotFoundError for agents: codex ends the turn on the first
+// "will retry" notice that says the model does not exist, instead of after its own 5 re-sends.
+func IsModelNotFoundError(msg string) bool { return isModelNotFoundError(msg) }

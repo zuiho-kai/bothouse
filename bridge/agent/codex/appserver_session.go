@@ -1438,6 +1438,21 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 		if msg == "" {
 			return
 		}
+		if notif.WillRetry && core.IsModelNotFoundError(msg) {
+			// The upstream has no such model (12-12 /model astra): codex's own 5 re-sends would
+			// only delay the answer. Stop the turn now; core tells the user the name is wrong.
+			s.stateMu.Lock()
+			turn := s.currentTurn
+			s.stateMu.Unlock()
+			s.failRunningTurnAs(msg, nil, "", 0)
+			if turn != "" {
+				go func() {
+					var resp map[string]any
+					_ = s.request("turn/interrupt", map[string]any{"threadId": s.CurrentSessionID(), "turnId": turn}, &resp)
+				}()
+			}
+			return
+		}
 		if notif.WillRetry {
 			slog.Warn("codex app-server: transient error, codex will retry", "error", msg)
 			s.noticeModelRetryIfQuiet(msg)
