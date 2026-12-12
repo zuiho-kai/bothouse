@@ -141,6 +141,7 @@ function Get-Any($obj, [string]$name) {
 function Invoke-Tool([string]$tool, [hashtable]$arguments) {
   $script:lastError = ""
   $json = $arguments | ConvertTo-Json -Depth 12 -Compress
+  Write-Log "actions.log" ("CALL " + $tool + " " + $json)
   $in = Join-Path $Dir "call.in.json"
   $out = Join-Path $Dir "call.out.json"
   $err = Join-Path $Dir "call.err.txt"
@@ -274,13 +275,13 @@ if ($Role -eq "actions") {
 
   # interactive-desktop evidence: desktop screenshot + window geometry
   $shot = Join-Path $Dir "desktop.png"
-  $dresp = Invoke-Tool "get_desktop_state" @{ screenshot_out_file = $shot }
+  $dresp = Invoke-Tool "get_desktop_state" @{ screenshot_out_file = $shot; max_image_dimension = 1280 }
   $dw = Get-Any $dresp "width"
   $dh = Get-Any $dresp "height"
   Write-Log "actions.log" ("desktop screenshot=" + $shot + " width=" + $dw + " height=" + $dh + " bytes=" + $(if (Test-Path $shot) { (Get-Item $shot).Length } else { 0 }))
 
   # snapshot 1: buttons
-  $snap1 = Invoke-Tool "get_window_state" @{ pid = $TargetPid; window_id = $wid; tree_format = "elements"; include_screenshot = $true; screenshot_out_file = (Join-Path $Dir "target-start.png"); max_elements = 500 }
+  $snap1 = Invoke-Tool "get_window_state" @{ pid = $TargetPid; window_id = $wid; tree_format = "elements"; include_screenshot = $true; screenshot_out_file = (Join-Path $Dir "target-start.png"); max_image_dimension = 1000; max_elements = 500 }
   if (-not $snap1) { Stop-Bench ("get_window_state failed: " + $script:lastError) }
   $els = Get-Any $snap1 "elements"
   if (-not $els) {

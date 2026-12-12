@@ -39,12 +39,31 @@ jobs:
         timeout-minutes: 15
         run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File "bridge\contrib\win-cua-bench\bench.ps1" -Dir "%RUNNER_TEMP%\cua-bench"
 
+      - name: Print bench logs
+        if: always()
+        shell: powershell
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "cua-bench"
+          foreach ($name in @("report.txt","bench.log","actions.log","target.log","monitor.log","driver.out","driver.err","target.out","target.err","actions.out","actions.err")) {
+            $p = Join-Path $dir $name
+            if (Test-Path $p) {
+              "===== $name ====="
+              Get-Content $p
+            }
+          }
+
       - name: Upload bench artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: win-cua-bench-${{ github.run_id }}
-          path: ${{ runner.temp }}/cua-bench
+          path: |
+            ${{ runner.temp }}/cua-bench/*.log
+            ${{ runner.temp }}/cua-bench/*.txt
+            ${{ runner.temp }}/cua-bench/*.out
+            ${{ runner.temp }}/cua-bench/*.err
+            ${{ runner.temp }}/cua-bench/*.png
+            ${{ runner.temp }}/cua-bench/actions.json
           if-no-files-found: warn
 
       - name: Job summary
