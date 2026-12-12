@@ -1,0 +1,59 @@
+name: Windows CUA desktop bench
+
+# Manual-only bench for #2788: can cua-driver 0.73.7 drive a window on a
+# hosted windows-latest machine without taking the user's keyboard, foreground
+# or mouse pointer? It downloads the release zip, checks its SHA-256, starts the
+# driver, and replays click / shortcut / field / scroll through the driver CLI.
+# No model calls and no Claude login are involved.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/win-cua-bench-2788]
+    paths:
+      - .github/workflows/win-cua-bench.yml
+      - bridge/contrib/win-cua-bench/**
+
+permissions:
+  contents: read
+
+jobs:
+  win-cua-bench:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Desktop session probe
+        shell: powershell
+        run: |
+          "session=$([System.Diagnostics.Process]::GetCurrentProcess().SessionId) user=$env:USERNAME computer=$env:COMPUTERNAME"
+          qwinsta
+          Add-Type -AssemblyName System.Windows.Forms
+          "screens=$([System.Windows.Forms.Screen]::AllScreens.Count) bounds=$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+
+      - name: Download, verify and run the bench
+        shell: cmd
+        timeout-minutes: 15
+        run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File "bridge\contrib\win-cua-bench\bench.ps1" -Dir "%RUNNER_TEMP%\cua-bench"
+
+      - name: Upload bench artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: win-cua-bench-${{ github.run_id }}
+          path: ${{ runner.temp }}/cua-bench
+          if-no-files-found: warn
+
+      - name: Job summary
+        if: always()
+        shell: powershell
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "cua-bench\report.txt"
+          if (Test-Path $report) {
+            Get-Content $report | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "report.txt missing" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
