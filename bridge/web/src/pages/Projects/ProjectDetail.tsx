@@ -3,12 +3,13 @@ import { ModelInput } from '@/components/ModelInput';
 import { withBase } from '@/lib/basePath';
 import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, Plug, Heart, Settings, Layers, Zap,
+  Plug, Heart, Settings, Layers, Zap,
   Trash2, Plus, Check, X, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
+import { RoleDetailLayout } from './RoleDetailLayout';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
@@ -24,6 +25,9 @@ import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 import { platformMeta } from '@/lib/platformMeta';
+import { listRoles, type RoleInfo } from '@/api/roles';
+import { permissionLabel, permissionOptions, shownPermissionMode } from './permissionModes';
+import { ProjectModelPicker } from '@/components/ProjectModelPicker';
 
 const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: string; qr?: boolean }[] = [
   { key: 'feishu', label: 'Feishu / Lark', abbr: 'FS', color: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400', qr: true },
@@ -38,83 +42,35 @@ const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: strin
   { key: 'cloud_web', label: 'Cloud Web (自建 IM)', abbr: 'CW', color: 'bg-stone-100 dark:bg-stone-800/50 text-stone-600 dark:text-stone-300' },
 ];
 
-// Permission mode options per agent type. The values must match the keys
-// emitted by each agent's `normalizeMode` / `PermissionModes` so that
-// "save" round-trips correctly. See:
-//   claudecode: agent/claudecode/claudecode.go:818  (PermissionModes)
-//   codex:      agent/codex/codex.go:129            (normalizeMode)
-const CLAUDECODE_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'acceptEdits', label: 'acceptEdits (edit)' },
-  { value: 'plan', label: 'plan' },
-  { value: 'bypassPermissions', label: 'bypassPermissions (yolo)' },
-  { value: 'dontAsk', label: 'dontAsk' },
-];
-const CODEX_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'suggest', label: 'suggest (default)' },
-  { value: 'auto-edit', label: 'auto-edit' },
-  { value: 'full-auto', label: 'full-auto' },
-  { value: 'yolo', label: 'yolo (bypass)' },
-];
-const GEMINI_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'auto_edit', label: 'auto_edit' },
-  { value: 'yolo', label: 'yolo' },
-  { value: 'plan', label: 'plan' },
-];
-const CURSOR_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'force', label: 'force (yolo)' },
-  { value: 'plan', label: 'plan' },
-  { value: 'ask', label: 'ask' },
-];
-const GENERIC_YOLO_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'yolo', label: 'yolo' },
-];
-const MODE_OPTIONS_BY_AGENT: Record<string, { value: string; label: string }[]> = {
-  claudecode: CLAUDECODE_MODE_OPTIONS,
-  copilot: CLAUDECODE_MODE_OPTIONS,
-  codex: CODEX_MODE_OPTIONS,
-  gemini: GEMINI_MODE_OPTIONS,
-  cursor: CURSOR_MODE_OPTIONS,
-  antigravity: [
-    { value: 'default', label: 'default' },
-    { value: 'yolo', label: 'yolo' },
-    { value: 'plan', label: 'plan' },
-  ],
-  pi: GENERIC_YOLO_MODE_OPTIONS,
-  qoder: GENERIC_YOLO_MODE_OPTIONS,
-  opencode: GENERIC_YOLO_MODE_OPTIONS,
-  kimi: GENERIC_YOLO_MODE_OPTIONS,
-  iflow: [
-    { value: 'default', label: 'default' },
-    { value: 'auto-edit', label: 'auto-edit' },
-    { value: 'plan', label: 'plan' },
-    { value: 'yolo', label: 'yolo' },
-  ],
-  reasonix: [
-    { value: 'default', label: 'default' },
-    { value: 'yolo', label: 'yolo' },
-    { value: 'plan', label: 'plan' },
-  ],
-};
-
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
 
 const heartbeatView = (h: HeartbeatStatus) => ({ enabled: h.enabled && !h.paused, interval_mins: h.interval_mins ?? 0, problem: h.problem || undefined });
 
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
-export default function ProjectDetail() {
+export default function ProjectDetail({ backTo, preferDSHPersona = false }: { backTo?: string; preferDSHPersona?: boolean } = {}) {
   const { t, i18n } = useTranslation();
   const { name } = useParams<{ name: string }>();
-  const [tab, setTab] = useState<Tab>('overview');
+  const [searchParams] = useSearchParams();
+  const returnPath = backTo ?? (searchParams.get('embed') === 'desktop' ? '/roles?embed=desktop' : '/roles');
+  const initialTab = searchParams.get('tab') === 'providers' ? 'providers' : searchParams.get('tab') === 'settings' ? 'settings' : 'overview';
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [roleInfo, setRoleInfo] = useState<RoleInfo | undefined>(undefined);
+  useEffect(() => { setTab(initialTab); }, [name, initialTab]);
+  const refreshRoleModel = useCallback(async () => {
+    try {
+      const { roles } = await listRoles();
+      setRoleInfo(roles.find(role => role.name === name && role.source !== 'dsh'));
+    } catch { setRoleInfo(undefined); }
+  }, [name]);
   const [project, setProject] = useState<ProjectDetailType | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [activeProvider, setActiveProvider] = useState('');
   const [heartbeat, setHeartbeatState] = useState<HeartbeatStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [savingPermission, setSavingPermission] = useState(false);
+  const [permissionError, setPermissionError] = useState('');
+  const [confirmEngineChange, setConfirmEngineChange] = useState(false);
 
   // Settings form
   const [language, setLanguage] = useState('');
@@ -163,7 +119,26 @@ export default function ProjectDetail() {
   // Unknown agent types fall back to ClaudeCode (matches the previous hardcoded
   // behavior) so this change is non-breaking for other agents.
   const effectiveAgentType = selectedAgentType || project?.agent_type || '';
-  const modeOptions = MODE_OPTIONS_BY_AGENT[effectiveAgentType] || CLAUDECODE_MODE_OPTIONS;
+  const modeOptions = permissionOptions(effectiveAgentType);
+  const selectedMode = shownPermissionMode(effectiveAgentType, agentMode);
+  const currentType = project?.agent_type ?? '';
+  const currentMode = shownPermissionMode(currentType, project?.agent_mode ?? '');
+  const currentModeOptions = permissionOptions(currentType);
+
+  const savePermission = async (mode: string) => {
+    if (!name) return;
+    setSavingPermission(true);
+    setPermissionError('');
+    try {
+      await updateProject(name, { mode });
+      setProject(current => current?.name === name ? { ...current, agent_mode: mode } : current);
+      setAgentMode(mode);
+    } catch (err) {
+      setPermissionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPermission(false);
+    }
+  };
 
   const handleDeleteProject = async () => {
     if (!name) return;
@@ -177,7 +152,7 @@ export default function ProjectDetail() {
         // Wait for service to come back up before navigating
         await waitForService(8000);
       }
-      navigate('/roles');
+      navigate(returnPath);
     } catch (e: any) {
       alert(e?.message || String(e));
     } finally {
@@ -209,6 +184,7 @@ export default function ProjectDetail() {
         getHeartbeat(name),
         listGlobalProviders(),
         listAgentTypes(),
+        refreshRoleModel(),
       ]);
       if (proj.status === 'fulfilled') {
         setProject(proj.value);
@@ -243,7 +219,7 @@ export default function ProjectDetail() {
     } finally {
       setLoading(false);
     }
-  }, [name]);
+  }, [name, refreshRoleModel]);
 
   useEffect(() => {
     fetchAll();
@@ -252,13 +228,18 @@ export default function ProjectDetail() {
     return () => window.removeEventListener('cc:refresh', handler);
   }, [fetchAll]);
 
-  const handleSaveSettings = async () => {
+  const handleSaveSettings = async (engineConfirmed = false) => {
     if (!name) return;
+    const agentTypeChanged = project && selectedAgentType !== project.agent_type;
+    if (agentTypeChanged && !engineConfirmed) {
+      setConfirmEngineChange(true);
+      return;
+    }
+    setConfirmEngineChange(false);
     setSaving(true);
     setSettingsError('');
     setSettingsSaved(false);
     try {
-      const agentTypeChanged = project && selectedAgentType !== project.agent_type;
       const res = await updateProject(name, {
         language,
         ...(nameTouched ? { display_name: displayName, name_customized: true } : {}),
@@ -320,39 +301,38 @@ export default function ProjectDetail() {
       : shownName(project) || name || '';
 
   return (
-    <div className="space-y-6 animate-fade-in ">
-      {/* Back + title */}
-      <div className="flex items-center gap-3">
-        <Link to="/roles" className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
-          <ArrowLeft size={18} className="text-gray-400" />
-        </Link>
-        <h2 className="text-xl font-bold text-gray-900 dark:text-white">{roleLabel(headerName, selectedAgentType || project?.agent_type || '')}</h2>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex gap-2">
-        {tabs.map(({ key, icon: Icon }) => (
-          <button
-            key={key}
-            onClick={() => setTab(key)}
-            className={cn(
-              'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
-              tab === key
-                ? 'bg-gray-900 dark:bg-gray-700 text-white'
-                : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
-            )}
-          >
-            <Icon size={16} />
-            {t(`projects.tabs.${key}`)}
-          </button>
-        ))}
-      </div>
-
+    <RoleDetailLayout backTo={returnPath} title={roleLabel(headerName, selectedAgentType || project?.agent_type || '')} tabs={tabs} tab={tab} onTab={setTab}>
       {/* Tab content */}
-      {tab === 'persona' && name && <PersonaPanel key={name} project={name} />}
+      {tab === 'persona' && name && <PersonaPanel key={name} project={name} preferDSH={preferDSHPersona || project?.agent_type === 'dsh'} />}
       {tab === 'social' && onQQ && name && <SocialPanel project={name} />}
       {tab === 'overview' && project && (
         <div className="space-y-4">
+          {/* #3102: 「成员卡和概览直接显示当前模型，点一下可换」 */}
+          <Card>
+            <div className="flex items-center justify-between gap-3" data-testid="overview-model">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.currentModel', 'Current model')}</h3>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 truncate">
+                  {(roleInfo?.name === name && (roleInfo?.conversation_model || roleInfo?.model)) || (providers.length === 0
+                    ? t('projects.currentModelCliDefault', { cli: backendLabel(project.agent_type), defaultValue: 'Uses {{cli}}\'s own login and default model' })
+                    : t('projects.currentModelUnknown', 'Not reported yet'))}
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setTab('providers')}>{t('projects.changeModel', 'Change')}</Button>
+            </div>
+          </Card>
+          <Card>
+            <label className="grid max-w-sm gap-1 text-sm font-medium text-ink">
+              {t('projects.agentMode')}
+              <select className="rounded-control border border-hairline bg-surface px-3 py-2 text-ink" value={currentMode}
+                disabled={savingPermission} onChange={event => { void savePermission(event.target.value); }}>
+                {currentModeOptions.map(option =>
+                  <option key={option.value} value={option.value}>{permissionLabel(option.label, t)}</option>)}
+                {!currentModeOptions.some(option => option.value === currentMode) && <option value={currentMode}>{currentMode}</option>}
+              </select>
+            </label>
+            {permissionError && <p role="alert" className="mt-2 text-sm text-red-600">{permissionError}</p>}
+          </Card>
           <Card>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.platforms')}</h3>
@@ -401,6 +381,7 @@ export default function ProjectDetail() {
         const typeBlockedGlobals = globalProviders.filter(g => !providerRefs.includes(g.name) && !fitsAgentType(g));
         return (
         <div className="space-y-4">
+          {name && <Card><ProjectModelPicker key={name} project={name} onSaved={refreshRoleModel} /></Card>}
           {/* Header */}
           <div className="flex justify-between items-center">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('providers.title')}</h3>
@@ -596,39 +577,38 @@ export default function ProjectDetail() {
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">{t('projects.agentSettings', 'Agent')}</h3>
           <Input label={t('common.name', 'Name')} value={!nameTouched && project?.name_customized === false && selectedAgentType !== project.agent_type ? backendLabel(selectedAgentType) : displayName} onChange={e => { setDisplayName(e.target.value); setNameTouched(true); }} />
           <div className="space-y-4 max-w-lg">
-            <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                {t('projects.agentType', 'Agent type')}
-              </label>
+            {name && <ProjectModelPicker key={name} project={name} onSaved={refreshRoleModel} />}
+            <details className="rounded-control border border-hairline p-3">
+              <summary className="cursor-pointer text-sm font-medium text-ink">{t('projects.advancedEngine', 'Advanced engine settings')}</summary>
+              <label htmlFor="member-engine" className="mt-3 block text-xs font-medium text-ink-soft mb-1">{t('projects.agentType')}</label>
               <select
+                id="member-engine"
                 value={selectedAgentType}
                 onChange={(e) => setSelectedAgentType(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
-                {agentTypes.map(a => <option key={a} value={a}>{a}</option>)}
+                {agentTypes.map(a => <option key={a} value={a}>{backendLabel(a)}</option>)}
                 {selectedAgentType && !agentTypes.includes(selectedAgentType) && (
-                  <option value={selectedAgentType}>{selectedAgentType}</option>
+                  <option value={selectedAgentType}>{backendLabel(selectedAgentType)}</option>
                 )}
               </select>
-              {selectedAgentType !== project.agent_type && (
-                <p className="text-[11px] text-amber-500 mt-1">{t('projects.agentTypeChangeHint', 'Changing agent type requires restart. Incompatible providers will be removed.')}</p>
-              )}
-            </div>
+              <p className="mt-1 text-xs text-ink-soft">{t('projects.agentTypeChangeHint')}</p>
+            </details>
             <Input label={t('projects.workDir', 'Working directory')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" />
             <div>
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
                 {t('projects.agentMode', 'Permission mode')}
               </label>
               <select
-                value={agentMode}
+                value={selectedMode}
                 onChange={(e) => setAgentMode(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
                 {modeOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  <option key={opt.value} value={opt.value}>{permissionLabel(opt.label, t)}</option>
                 ))}
-                {agentMode && !modeOptions.some((o) => o.value === agentMode) && (
-                  <option value={agentMode}>{agentMode}</option>
+                {!modeOptions.some((o) => o.value === selectedMode) && (
+                  <option value={selectedMode}>{selectedMode}</option>
                 )}
               </select>
             </div>
@@ -666,7 +646,7 @@ export default function ProjectDetail() {
         <div className="max-w-lg">
           {settingsError && <p role="alert" className="text-sm text-red-600 dark:text-red-400 mb-3">{settingsError}</p>}
           {settingsSaved && <p role="status" className="text-sm text-green-600 dark:text-green-400 mb-3">{t('common.saved', 'Saved')}</p>}
-          <Button loading={saving} onClick={handleSaveSettings}>{t('common.save')}</Button>
+          <Button data-testid="save-project-settings" loading={saving} onClick={() => { void handleSaveSettings(); }}>{t('common.save')}</Button>
         </div>
         <Card>
           <h3 className="text-sm font-semibold text-red-600 dark:text-red-400 mb-3">{t('projects.dangerZone', 'Danger Zone')}</h3>
@@ -766,6 +746,17 @@ export default function ProjectDetail() {
         )}
       </Modal>
 
+      <Modal open={confirmEngineChange} onClose={() => setConfirmEngineChange(false)} title={t('projects.confirmEngine', 'Change member engine?')}>
+        <div className="space-y-4">
+          <p className="text-sm text-ink">{backendLabel(project?.agent_type || '')} → {backendLabel(selectedAgentType)}</p>
+          <p className="text-sm text-ink-soft">{t('projects.engineConsequences')}</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setConfirmEngineChange(false)}>{t('common.cancel')}</Button>
+            <Button onClick={() => { void handleSaveSettings(true); }}>{t('projects.confirmEngineAction')}</Button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Restart Required Modal */}
       <Modal open={showRestartModal} onClose={() => setShowRestartModal(false)} title={t('setup.restartRequired', 'Restart required')}>
         <div className="space-y-4 py-2">
@@ -782,6 +773,6 @@ export default function ProjectDetail() {
           </div>
         </div>
       </Modal>
-    </div>
+    </RoleDetailLayout>
   );
 }

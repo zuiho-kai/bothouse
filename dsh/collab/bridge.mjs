@@ -46,6 +46,11 @@ const SYNC_DEBOUNCE_MS = 1_000;
 // 来源：桥向频道主机发 team_workspace 帧等 ack 的上限是 10 秒（bridge/platform/cloud-web/workspaces.go），加命令启动的余量。
 const WORKSPACE_TIMEOUT_MS = 30_000;
 const TOKEN_FILE = 'bot-token';
+
+function findBridgeRole(roles, memberId, voter) {
+  const bridgeRoles = roles?.filter(role => role && role.source !== 'dsh');
+  return (voter && bridgeRoles?.find(role => role.name === voter)) || bridgeRoles?.find(role => role.name === memberId);
+}
 // 来源：装桥后首次起后台、gate 导入 scorer、各成员拨进频道，隔离 HOME 实测一分钟内（install-walk-1119）；给 90 秒。
 const CHECK_WAIT_MS = 90_000;
 export const CHECK_POLL_MS = 3_000;
@@ -386,15 +391,32 @@ export class Bridge {
     }
   }
 
+  /** The model shown on the team page, preferring the active conversation over the configured default. */
+  async roleModel(memberId, voter) {
+    const r = await this.api('GET', 'roles');
+    const role = r?.ok ? findBridgeRole(r.data?.roles, memberId, voter) : undefined;
+    return role?.conversation_model || role?.model || null;
+  }
+
   /** Subscription windows or the current API account balance; undefined when unavailable. */
   async roleQuota(memberId, voter) {
+    return (await this.roleQuotas([{ id: memberId, voter }]))?.[memberId] ?? undefined;
+  }
+
+  /** Read the role list once and share the balance lookup when members resolve to the same role. */
+  async roleQuotas(members) {
     const r = await this.api('GET', 'roles');
-    const role = r?.ok ? r.data?.roles?.find(x => x?.name === memberId || (voter && x?.name === voter)) : undefined;
-    if (role?.quota?.kind === 'api') {
-      const balance = await this.api('GET', 'roles/' + encodeURIComponent(role.name) + '/balance');
-      return balance?.ok ? balance.data?.quota : { kind: 'api' };
-    }
-    return role?.quota?.windows?.length ? role.quota : undefined;
+    if (!r?.ok) return undefined;
+    const balances = new Map();
+    return Object.fromEntries(await Promise.all(members.map(async ({ id, voter }) => {
+      const role = findBridgeRole(r.data?.roles, id, voter);
+      if (role?.quota?.kind !== 'api') return [id, role?.quota?.windows?.length ? role.quota : null];
+      if (!balances.has(role.name)) {
+        const path = 'roles/' + encodeURIComponent(role.name) + '/balance';
+        balances.set(role.name, this.api('GET', path).then(balance => balance?.ok ? balance.data?.quota ?? null : { kind: 'api' }));
+      }
+      return [id, await balances.get(role.name)];
+    })));
   }
 
   /**

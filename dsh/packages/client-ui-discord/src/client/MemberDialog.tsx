@@ -56,7 +56,7 @@ export function MemberDialog({ members = [], standalone, listClis, onSubmit, onC
     setBusy(true)
     setError(undefined)
     const backend = ROLE_CHOICES.find(c => c.cli === cli)!.label
-    const used = new Set(members.map(m => m.name.toLowerCase()))
+    const used = new Set(members.flatMap(m => [m.name.toLowerCase(), m.id.toLowerCase()]))
     let name = backend
     for (let n = 2; used.has(name.toLowerCase()); n++) name = `${backend}-${n}`
     const base = { name, nameCustomized: false, persona: '', avatar: '' }

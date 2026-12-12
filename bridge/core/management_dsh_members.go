@@ -31,6 +31,13 @@ func (m *ManagementServer) handleDSHAPI(w http.ResponseWriter, r *http.Request) 
 		return
 	case path == "members" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		target = "/collab/api/panel/members"
+	case strings.HasPrefix(path, "members/") && strings.HasSuffix(path, "/quota") && r.Method == http.MethodGet:
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "members/"), "/quota")
+		if id == "" || strings.Contains(id, "/") {
+			mgmtError(w, http.StatusBadRequest, "invalid member id")
+			return
+		}
+		target = "/collab/api/members/" + url.PathEscape(id) + "/quota"
 	case strings.HasPrefix(path, "members/") && (r.Method == http.MethodPatch || r.Method == http.MethodDelete):
 		id := strings.TrimPrefix(path, "members/")
 		if id == "" || strings.Contains(id, "/") {
@@ -92,6 +99,21 @@ func (m *ManagementServer) handleDSHAPI(w http.ResponseWriter, r *http.Request) 
 		}
 		mgmtError(w, status, msg)
 		return
+	}
+	if path == "model-routes" {
+		if _, err := dshModelSetup("en", "", "", nil); err == nil {
+			// New DSH members run as bridge roles and inherit these layers through dshRoleLaunch.
+			// Only expose the resolved model and source. The setup check reads credentials locally.
+			var args []string
+			for _, layer := range dshHomeLayers("") {
+				args = append(args, "--patch", layer)
+			}
+			model := ResolveDSHKeyTarget(args, "").Model
+			if result == nil {
+				result = map[string]any{}
+			}
+			result["default_route"] = map[string]string{"source": "dsh_cli", "model": displayModelName(model)}
+		}
 	}
 	mgmtJSON(w, http.StatusOK, result)
 }

@@ -8,12 +8,14 @@ import Layout from '@/components/Layout/Layout';
 import Login from '@/pages/Login';
 import Usage from '@/pages/Usage';
 import ProjectDetail from '@/pages/Projects/ProjectDetail';
+import RoleSettings from '@/pages/Roles/RoleSettings';
 import SessionList from '@/pages/Sessions/SessionList';
 import SessionChat from '@/pages/Sessions/SessionChat';
 import { ChatListRedirect, ChatRoleRedirect } from '@/pages/Sessions/chatRedirects';
 import SystemConfig from '@/pages/System/Config';
 import LibraryPage from './pages/Library/LibraryPage';
 import ProviderList from '@/pages/Providers/ProviderList';
+import MemberModels from '@/pages/Providers/MemberModels';
 import SkillList from '@/pages/Skills/SkillList';
 import SetupWizard from '@/pages/Setup/SetupWizard';
 import RoleList from '@/pages/Roles/RoleList';
@@ -103,6 +105,7 @@ export default function App() {
         <Route path="task-tracker" element={<KeepQueryRedirect to="/tasks" />} />
         <Route path="setup" element={<SetupRoute />} />
         <Route path="roles" element={<RoleList />} />
+        <Route path="roles/:source/:name" element={<RoleSettings />} />
         <Route path="devices" element={<DevicesRedirect />} />
         <Route path="wiki-galaxy" element={<WikiGalaxyPage />} />
         <Route path="apps" element={<AppList />} />
@@ -122,6 +125,7 @@ export default function App() {
         <Route path="sessions/:project" element={<SessionChat />} />
         <Route path="sessions/:project/:id" element={<SessionChat />} />
         <Route path="providers" element={<ProviderList />} />
+        <Route path="models" element={<MemberModels />} />
         <Route path="bridge" element={<DevicesRedirect />} />
         <Route path="skills" element={<SkillList />} />
         <Route path="chat" element={<ChatListRedirect />} />

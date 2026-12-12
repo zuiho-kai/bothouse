@@ -24,6 +24,7 @@ function setup(output = 'AQID') {
     if (path === 'collab/panel/api/v1/settings' && !init?.method) {
       return Promise.resolve({ ok: true, json: async () => ({ data: { avatar_style: 'brand' } }) })
     }
+    if (path === 'collab/api/members/coder/model') return Promise.resolve({ ok: false })
     return fetcher(path, init)
   })
   const drawImage = vi.fn()

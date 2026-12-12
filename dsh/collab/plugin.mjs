@@ -956,6 +956,11 @@ export async function apply(ctx, rawConfig) {
       return { cli, active: body?.id || null, members: members.length, applied: took.filter(Boolean).length };
     });
     if (path === '/collab/api/panel/members' && req.method === 'GET') return json(res, 200, { members: managementMembers(roster, hub) });
+    if (path === '/collab/api/panel/member-quotas' && req.method === 'GET') {
+      const members = [...new Set(url.searchParams.getAll('member'))].map(id => ({ id, voter: hub.members.get(id)?.voter }));
+      const quotas = await r.bridge.roleQuotas(members);
+      return quotas === undefined ? json(res, 503, { error: 'quota source unavailable' }) : json(res, 200, { quotas });
+    }
     if (path === '/collab/api/panel/members' && req.method === 'POST') return withBody(req, res, async body => ({ member: await managementCreate(roster, body, b => managementOptions(roster, b, config.workspacePath)) }));
     const panelMember = /^\/collab\/api\/panel\/members\/([^/]+)$/.exec(path);
     if (panelMember && req.method === 'PATCH') return withBody(req, res, async body => ({ member: await managementUpdate(roster, decodeURIComponent(panelMember[1]), body, b => managementOptions(roster, b, config.workspacePath)) }));
@@ -1004,6 +1009,12 @@ export async function apply(ctx, rawConfig) {
     const credentialOf = /^\/collab\/api\/members\/([^/]+)\/credential$/.exec(path);
     if (credentialOf !== null && req.method === 'POST') {
       return withBody(req, res, () => roster.rotateExternal(decodeURIComponent(credentialOf[1])), false);
+    }
+    const modelOf = /^\/collab\/api\/members\/([^/]+)\/model$/.exec(path);
+    if (modelOf !== null && req.method === 'GET') {
+      const member = hub.members.get(decodeURIComponent(modelOf[1]));
+      if (!member || member.kind === 'human') return json(res, 404, { error: 'Member not found' });
+      return r.bridge.roleModel(member.id, member.voter).then(model => json(res, 200, { model }));
     }
     // #2279: a member's quota for its profile card: the bridge's cached snapshot (GET /api/v1/roles quota, no provider call).
     const quotaOf = /^\/collab\/api\/members\/([^/]+)\/quota$/.exec(path);

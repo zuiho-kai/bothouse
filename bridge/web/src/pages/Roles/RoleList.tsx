@@ -6,8 +6,6 @@ import {
   Pause,
   Play,
   Bot,
-  Layers,
-  Gauge,
   Plus,
   CheckCircle2,
   AlertCircle,
@@ -20,18 +18,19 @@ import {
   ChevronDown,
   UserPlus,
 } from 'lucide-react';
-import { Button, EmptyState, Modal, Badge, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL, type RoleState } from '@/components/ui';
+import { Button, EmptyState, Badge, Modal, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL, type RoleState } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { listRoles, restartRole, setRolePaused, type RoleInfo } from '@/api/roles';
+import { getRoleQuotas, listRoles, restartRole, setRolePaused, type RoleInfo, type RoleQuotas } from '@/api/roles';
 import { DSHNotice } from '@/components/DSHNotice';
 import { backendLabel } from '@/lib/roleIdentity';
+import { platformMeta } from '@/lib/platformMeta';
 import { dshMemberId, dshOnlyRows } from '@/lib/dshMerge';
 import { deleteProject, listProjects, shownName, type ProjectSummary } from '@/api/projects';
 import { getStatus, type SystemStatus } from '@/api/status';
 import { getDSHSummary, dshStatus, type DSHSummary } from '@/api/dsh';
 import { getDSHStatus } from '@/api/wizard';
 import { withBase } from '@/lib/basePath';
-import { deleteDSHMember, listDSHMembers, type DSHManagedMember } from '@/api/dsh';
+import { listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { usePageRefresh } from '@/lib/usePageRefresh';
 import { useDismiss } from '@/lib/useDismiss';
@@ -59,6 +58,8 @@ function asProject(r: RoleInfo, projects: ProjectSummary[]): ProjectSummary {
     platforms: (r.platforms ?? []).map((p) => p.name), sessions_count: r.sessions_count ?? 0, heartbeat_enabled: false,
   };
 }
+import { RoleCardQuota } from './RoleCardQuota';
+import { RoleCardPermission } from './RoleCardPermission';
 
 function isServerMembersIntentNotice(notice: string): boolean {
   return (
@@ -71,20 +72,23 @@ function isServerMembersIntentNotice(notice: string): boolean {
 /* 骨架卡的张数 = 下面网格的列数 × 2 行（lg 三列），先占住首屏的高度，加载完不跳。 */
 const SKELETON_SEATS = 6;
 
+function needsBalance(role: RoleInfo): boolean {
+  return role.source !== 'dsh' && role.quota?.kind === 'api' && !role.quota.balance;
+}
+
 export default function RoleList() {
   const { t } = useTranslation();
   const avatarStyle = useAvatarStyle();
   const [dsh, setDsh] = useState<{ status: 'running' | 'stopped' | 'error'; error?: string }>();
   const [roles, setRoles] = useState<RoleInfo[]>([]);
+  const [quotas, setQuotas] = useState<RoleQuotas | null>();
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [members, setMembers] = useState<DSHManagedMember[]>([]);
   const [memberError, setMemberError] = useState('');
-  const [editor, setEditor] = useState<DSHManagedMember | 'new' | null>(null);
-  const [deleteMember, setDeleteMember] = useState<DSHManagedMember | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
   // #579 v2: filter by state; 'all' keeps the old full grid
   const [filter, setFilter] = useState<RoleState | 'all'>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'desk'>('cards');
@@ -138,12 +142,28 @@ export default function RoleList() {
       // first run: no bridge project, DSH neither running nor installed → the setup wizard
       setFresh(p.status === 'fulfilled' && projs.length === 0 && sum.status === 'fulfilled' && dshStatus(sum.value) === 'stopped'
         && install.status === 'fulfilled' && !install.value.plugin_installed);
-      if ('error' in roster) { setMembers([]); setMemberError(errorMessage(roster.error)); }
-      else { setMembers(roster.value.members); setMemberError(''); }
+      const rosterMembers = 'error' in roster ? [] : roster.value.members;
+      setMembers(rosterMembers);
+      setMemberError('error' in roster ? errorMessage(roster.error) : '');
       const all = res.roles || [];
       // Keep bridge controls when DSH reports the same registered bot.
-      setRoles(dshOnlyRows(all, all.filter((r) => r.source !== 'dsh').map((r) => r.name)));
+      const bridgeNames = all.filter(r => r.source !== 'dsh').map(r => r.name);
+      const visibleRoles = dshOnlyRows(all, bridgeNames);
+      setRoles(visibleRoles);
       setDsh(res.dsh);
+      setQuotas(undefined);
+      const balances = visibleRoles.filter(needsBalance).map(role => role.name);
+      const memberIds = new Set(visibleRoles.filter(role => role.source === 'dsh').map(role => dshMemberId(role.name)));
+      for (const member of rosterMembers) {
+        if (!bridgeNames.includes(member.id)) memberIds.add(member.id);
+      }
+      if (balances.length || memberIds.size) {
+        void getRoleQuotas(balances, [...memberIds]).then(result => {
+          if (request === requestId.current) setQuotas(result);
+        }).catch(() => {
+          if (request === requestId.current) setQuotas(null);
+        });
+      }
     } catch (e: any) {
       if (request === requestId.current) setError(e.message || 'Failed to load roles');
     } finally {
@@ -158,16 +178,15 @@ export default function RoleList() {
   useEffect(() => {
     if (fresh && searchParams.get('manual') !== '1') navigate('/setup', { replace: true });
   }, [fresh, searchParams, navigate]);
-  const changed = () => { setEditor(null); setDeleteMember(null); window.dispatchEvent(new CustomEvent('cc:refresh')); };
-  const removeMember = async () => {
-    if (!deleteMember) return;
-    setDeleting(true); setError('');
-    try { await deleteDSHMember(deleteMember.id); changed(); }
-    catch (e) { setError(errorMessage(e)); }
-    finally { setDeleting(false); }
-  };
-  const memberActions = (member?: DSHManagedMember) => member ? <div className="mt-auto space-y-2">
-    <p className="text-xs text-ink-mute">{t('dshManage.source')}: {member.source} · {t(`dshManage.apply_${member.apply.status}`)}{member.apply.error ? `: ${member.apply.error}` : ''}</p>
+  const changed = () => { setEditorOpen(false); window.dispatchEvent(new CustomEvent('cc:refresh')); };
+  const settingsLink = (source: 'bridge' | 'dsh', name: string) => (
+    <Link to={`/roles/${source}/${encodeURIComponent(name)}${embedSuffix}`}
+      className="ml-auto shrink-0 font-medium text-ink-soft transition-colors hover:text-ink">
+      {t('roles.settings', '角色设置')} →
+    </Link>
+  );
+  const memberSummary = (member?: DSHManagedMember) => member ? <div className="mt-auto space-y-2">
+    {member.apply.status !== 'not_configured' && <p className="text-xs text-ink-mute">{t(`dshManage.apply_${member.apply.status}`)}{member.apply.error ? `: ${member.apply.error}` : ''}</p>}
     {member.source === 'ui' && (member.can_edit || member.can_delete) && member.cli === 'codex' && (member.cliConfig?.model || member.cliConfig?.reasoningEffort) && <div className="space-y-1 text-xs text-ink-soft">
       <p className="text-ink-mute">{t('dshManage.savedConfigNextTurn')}</p>
       {member.cliConfig.model && <p className="break-all">{t('dshManage.model')}: {member.cliConfig.model}</p>}
@@ -178,10 +197,7 @@ export default function RoleList() {
       <p className="break-all">{t('dshManage.provider')}: {member.model.provider}</p>
       <p className="break-all">{t('dshManage.model')}: {member.model.model}</p>
     </div>}
-    {member.source === 'ui' && (member.can_edit || member.can_delete) ? <div className="flex flex-wrap gap-2">
-      {member.can_edit && <Button variant="secondary" size="sm" onClick={() => setEditor(member)}>{t('dshManage.edit')}</Button>}
-      {member.can_delete && <Button variant="secondary" size="sm" onClick={() => setDeleteMember(member)}>{t('dshManage.delete')}</Button>}
-    </div> : <p className="text-xs text-ink-mute">{t('dshManage.readOnly')}</p>}
+    {!member.can_edit && !member.can_delete && <p className="text-xs text-ink-mute">{t('dshManage.readOnly')}</p>}
   </div> : <p className="mt-auto text-xs text-ink-mute">{t('dshManage.unavailable')}</p>;
 
   const handleRestart = async (name: string) => {
@@ -276,7 +292,7 @@ export default function RoleList() {
         <div className="min-w-0">
           <h1 className="text-[24px] font-semibold leading-tight tracking-tight text-ink">{t('roles.title', '团队与角色')}</h1>
           <p className="mt-1 text-sm text-ink-soft">
-            {t('roles.subtitle', '全局忙闲唯一页 · 查看角色状态、当前工作、模型配置与用量明细')}
+            {t('roles.subtitle', '看每位成员在忙什么、用哪个模型、还剩多少额度')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -336,7 +352,7 @@ export default function RoleList() {
                   type="button"
                   role="menuitem"
                   data-testid="roles-add-dsh"
-                  onClick={() => { setAddOpen(false); setEditor('new'); }}
+                  onClick={() => { setAddOpen(false); setEditorOpen(true); }}
                   className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
                 >
                   <UserPlus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
@@ -519,7 +535,7 @@ export default function RoleList() {
                 selected={selected.has(role.name)}
                 onToggleSelect={proj ? toggleSelect : undefined}
                 onPreview={setPreview}
-                detailHref={role.source !== 'dsh' ? `/projects/${encodeURIComponent(role.name)}${embedSuffix}` : undefined}
+                detailHref={`/roles/${role.source === 'dsh' ? 'dsh' : 'bridge'}/${encodeURIComponent(role.source === 'dsh' ? dshMemberId(role.name) : role.name)}${embedSuffix}`}
               />
             );
           })}
@@ -533,6 +549,8 @@ export default function RoleList() {
             const state = roleState(role);
             const busy = state === 'busy';
             const model = role.conversation_model || role.model;
+            const isDSHMember = role.source === 'dsh';
+            const modelPath = `/roles/${isDSHMember ? 'dsh' : 'bridge'}/${encodeURIComponent(isDSHMember ? dshMemberId(role.name) : role.name)}?tab=${isDSHMember ? 'settings' : 'providers'}${embedSuffix ? '&embed=desktop' : ''}`;
             const proj = projectOf(role);
 
             return (
@@ -567,7 +585,7 @@ export default function RoleList() {
                       {/* 型号和平台降级：后端 · 型号，一行小字 */}
                       <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-mute" title={model || undefined}>
                         <span className="shrink-0">{backendLabel(role.agent_type)}</span>
-                        {model && <><span aria-hidden>·</span><span className="truncate font-mono text-[11px]">{model}</span></>}
+                        {model && <><span aria-hidden>·</span><Link to={modelPath} className="truncate font-mono text-[11px] hover:underline">{model}</Link></>}
                       </p>
                     </div>
                     {role.source !== 'dsh' && (
@@ -619,32 +637,13 @@ export default function RoleList() {
                     </p>
                   )}
 
-                  {role.quota?.windows && role.quota.windows.length > 0 && (
-                    <div className="space-y-2" data-testid={`role-quota-${role.name}`}>
-                      <p className="flex items-center gap-1.5 text-[11px] text-ink-mute">
-                        <Gauge size={12} className="shrink-0" />
-                        <span>模型额度：</span>
-                        <span className="ml-auto text-[10px]">剩余</span>
-                      </p>
-                      <div className="grid gap-x-4 gap-y-2" style={{ gridTemplateColumns: `repeat(${Math.min(role.quota.windows.length, 2)}, minmax(0, 1fr))` }}>
-                        {role.quota.windows.map((w, idx) => {
-                          const remaining = Math.max(0, Math.min(100, w.remaining_percent));
-                          const used = Math.max(0, Math.min(100, w.used_percent));
-                          return (
-                            <div key={w.name || idx} className="space-y-1" data-testid={`quota-window-${w.label || idx}`} title={`已用 ${used}%`}>
-                              <div className="flex items-baseline justify-between text-[11px]">
-                                <span className="text-ink-soft">{w.label || w.name}</span>
-                                <span className="font-mono text-[10px] tabular-nums text-ink-soft">剩 {remaining}%</span>
-                              </div>
-                              <div className="h-1 w-full overflow-hidden rounded-full bg-surface-sunken">
-                                <div className={cn('h-full rounded-full', remaining < 20 ? 'bg-amber-500' : 'bg-accent')} style={{ width: `${remaining}%` }} />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                  <RoleCardQuota
+                    name={role.name}
+                    quota={role.quota}
+                    result={role.source === 'dsh' ? quotas?.members[dshMemberId(role.name)] : quotas?.roles[role.name]}
+                    loading={quotas === undefined && (role.source === 'dsh' || needsBalance(role))}
+                    failed={quotas === null && (role.source === 'dsh' || needsBalance(role))}
+                  />
 
                   {role.platforms
                     ?.filter((p) => p.notice && !isServerMembersIntentNotice(p.notice))
@@ -654,7 +653,11 @@ export default function RoleList() {
                       </p>
                     ))}
 
-                  {role.source === 'dsh' && memberActions(members.find(m => m.id === dshMemberId(role.name)))}
+                  {role.source === 'dsh' && memberSummary(members.find(m => m.id === dshMemberId(role.name)))}
+                  {role.permission_mode !== undefined && <RoleCardPermission role={role} onSaved={mode => {
+                    setRoles(current => current.map(entry => entry.name === role.name ? { ...entry, permission_mode: mode } : entry));
+                    void fetchRoles();
+                  }} />}
                 </div>
 
                 {/* 底栏：连接平台，小圆点 + 名字 */}
@@ -673,7 +676,7 @@ export default function RoleList() {
                       return (
                         <span key={p.name} className="inline-flex items-center gap-1.5" title={p.ready ? '已连接' : '未连接'}>
                           <span className={cn('h-1.5 w-1.5 rounded-full', p.ready ? 'bg-emerald-500' : 'bg-ink-mute/60')} />
-                          <span>{p.name}</span>
+                          <span>{platformMeta[p.name]?.label ?? p.name}</span>
                           {isIntentNotice && (
                             <span className="group relative inline-flex items-center">
                               <button
@@ -705,23 +708,13 @@ export default function RoleList() {
                   ) : (
                     <span className="text-ink-mute">未连接平台</span>
                   )}
-                  {shown !== role.name && role.source !== 'dsh' && (
-                    <span className="hidden truncate font-mono text-[10px] text-ink-mute sm:inline">{role.name}</span>
-                  )}
                   {proj && (
                     <span className="inline-flex items-center gap-2 tabular-nums text-ink-mute">
                       <span className="inline-flex items-center gap-1" title={t('nav.sessions')}><MessageSquareText size={12} />{proj.sessions_count ?? 0}</span>
                       {proj.heartbeat_enabled && <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400"><HeartPulse size={12} />{t('projects.heartbeat', '心跳')}</span>}
                     </span>
                   )}
-                  {role.source !== 'dsh' && (
-                    <Link
-                      to={`/projects/${encodeURIComponent(role.name)}${embedSuffix}`}
-                      className="ml-auto shrink-0 font-medium text-ink-soft transition-colors hover:text-ink"
-                    >
-                      角色设置 →
-                    </Link>
-                  )}
+                  {role.source === 'dsh' ? settingsLink('dsh', dshMemberId(role.name)) : settingsLink('bridge', role.name)}
                 </div>
               </article>
             );
@@ -730,11 +723,18 @@ export default function RoleList() {
       )}
       {viewMode === 'cards' && extraMembers.length > 0 && <section className="space-y-3">
         <h2 className="px-1 text-[13px] font-semibold uppercase tracking-wider text-ink-mute">{t('dshManage.otherMembers')}</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">{extraMembers.map(m => <article key={m.id} className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-ui-1"><div className="flex items-center gap-3"><LibraryAvatar url={resolveRoleAvatar({ name: m.name, agentType: m.cli ?? undefined, model: m.model?.model }, avatarStyle)} name={m.name} size={40} /><p className="font-semibold text-ink">{m.name}</p></div>{memberActions(m)}</article>)}</div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {extraMembers.map(m => <article key={m.id} className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-ui-1">
+            <div className="flex items-center gap-3">
+              <LibraryAvatar url={resolveRoleAvatar({ name: m.name, agentType: m.cli ?? undefined, model: m.model?.model }, avatarStyle)} name={m.name} size={40} />
+              <p className="font-semibold text-ink">{m.name}</p>
+            </div>
+            {memberSummary(m)}
+            <RoleCardQuota name={`dsh:${m.id}`} result={quotas?.members[m.id]} loading={quotas === undefined} failed={quotas === null} />
+            {settingsLink('dsh', m.id)}
+          </article>)}
+        </div>
       </section>}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-hairline bg-surface/80 px-4 py-2.5 text-xs text-ink-soft">
-        <span>原「项目页」已并入角色卡详情，点击任意卡片右下角「角色设置」即可修改人设、目录与平台开关</span>
-      </div>
       <ProjectDrawer project={preview} onClose={() => setPreview(null)} />
       <ProjectWizard open={wizardOpen} onClose={() => setWizardOpen(false)} onCreated={() => { setWizardOpen(false); void fetchRoles(); }} />
       <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title={t('projects.deleteTitle', '删除项目')}>
@@ -747,12 +747,15 @@ export default function RoleList() {
           <Button variant="danger" onClick={runDelete} loading={deletingProjects}>{t('common.delete')}</Button>
         </div>
       </Modal>
-      {editor && <DSHMemberEditor member={editor === 'new' ? null : editor} onClose={() => setEditor(null)} onSaved={changed} />}
-      <Modal open={!!deleteMember} onClose={() => setDeleteMember(null)} title={t('dshManage.delete')}>
-        <p className="text-sm text-ink-soft">{t('dshManage.deleteConfirm', { name: deleteMember?.name })}</p>
-        {error && <p role="alert" className="mt-2 text-sm text-red-600">{error}</p>}
-        <div className="mt-4 flex justify-end gap-2"><Button variant="secondary" onClick={() => setDeleteMember(null)}>{t('common.cancel')}</Button><Button disabled={deleting} onClick={removeMember}>{t('dshManage.delete')}</Button></div>
-      </Modal>
+      <div className="flex flex-wrap items-center justify-end gap-3 rounded-card border border-hairline bg-surface/80 px-4 py-2.5 text-xs text-ink-soft">
+        <Link
+          to={`/usage${embedSuffix}`}
+          className="shrink-0 font-semibold text-[#9A4D16] hover:underline dark:text-amber-300"
+        >
+          用量明细表 →
+        </Link>
+      </div>
+      {editorOpen && <DSHMemberEditor member={null} onClose={() => setEditorOpen(false)} onSaved={changed} />}
     </div>
   );
 }

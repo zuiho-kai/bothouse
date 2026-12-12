@@ -65,8 +65,8 @@ export const listProviders = (project: string) =>
 export const addProvider = (project: string, body: any) => api.post(`/projects/${project}/providers`, body);
 export const removeProvider = (project: string, provider: string) => api.delete(`/projects/${project}/providers/${provider}`);
 export const activateProvider = (project: string, provider: string) => api.post(`/projects/${project}/providers/${provider}/activate`);
-export const listModels = (project: string) => api.get<{ models: string[]; current: string }>(`/projects/${project}/models`);
-export const setModel = (project: string, model: string) => api.post(`/projects/${project}/model`, { model });
+export const listModels = (project: string) => api.get<{ models: string[]; current: string }>(`/projects/${encodeURIComponent(project)}/models`);
+export const setModel = (project: string, model: string) => api.post<{ model: string }>(`/projects/${encodeURIComponent(project)}/model`, { model });
 
 // Project provider_refs APIs
 export const getProviderRefs = (project: string) =>

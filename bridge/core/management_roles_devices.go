@@ -52,7 +52,8 @@ type RoleInfo struct {
 	Source string     `json:"source,omitempty"`
 	Quota  *RoleQuota `json:"quota,omitempty"`
 
-	ConversationModel string `json:"conversation_model,omitempty"`
+	ConversationModel string  `json:"conversation_model,omitempty"`
+	PermissionMode    *string `json:"permission_mode,omitempty"`
 }
 
 // roleQuotaFromReport formats the cached UsageReport into RoleQuota without doing I/O.
@@ -264,6 +265,11 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 			quota = &RoleQuota{Kind: "api"}
 		}
 
+		var permissionMode *string
+		if switcher, ok := e.agent.(ModeSwitcher); ok {
+			mode := switcher.GetMode()
+			permissionMode = &mode
+		}
 		roles = append(roles, RoleInfo{
 			Name:          name,
 			DisplayName:   e.DisplayName(),
@@ -278,6 +284,7 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 			Quota:         quota,
 
 			ConversationModel: conversationModel,
+			PermissionMode:    permissionMode,
 		})
 	}
 	return roles
