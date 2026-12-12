@@ -1,0 +1,51 @@
+package core
+
+import (
+	"regexp"
+	"strings"
+	"sync/atomic"
+)
+
+// ---- bridge-wide model aliases ([model_aliases] in config.toml) ----
+//
+// A short name the user types in /model (and `model set`, th give --model) that stands for a full
+// model ID, e.g. astra = "gpt-6.3-astra". It works for every role, including agents with no
+// bridge-side provider (codex on its own login / a local proxy), whose /model otherwise passes
+// unknown names to the upstream as typed. When a model generation changes, only this table
+// changes. An alias wins over a provider's own per-model alias and over a listed model of the
+// same name.
+
+var modelAliases atomic.Pointer[map[string]string]
+
+// SetModelAliases replaces the alias table (keys matched case-insensitively). Each config load
+// and reload calls it.
+func SetModelAliases(aliases map[string]string) {
+	m := make(map[string]string, len(aliases))
+	for k, v := range aliases {
+		k, v = strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
+		if k != "" && v != "" {
+			m[k] = v
+		}
+	}
+	modelAliases.Store(&m)
+}
+
+// configuredModelAlias: the model ID input stands for in [model_aliases], if any.
+func configuredModelAlias(input string) (string, bool) {
+	m := modelAliases.Load()
+	if m == nil {
+		return "", false
+	}
+	target, ok := (*m)[strings.ToLower(strings.TrimSpace(input))]
+	return target, ok
+}
+
+// modelNotFoundRE: the upstream has no such model. new-api relays answer a name no channel serves
+// with code model_not_found and 「分组 X 下模型 Y 无可用渠道」, sent as HTTP 503, so the status
+// alone made it look like a temporary failure: three re-sends and a cooldown, again and again,
+// for a name that will never work (12-12: /model astra, ~20 minutes of 503s).
+var modelNotFoundRE = regexp.MustCompile(`(?i)model_not_found|无可用渠道|模型不存在|unknown model|no such model|model\W{1,3}\S{1,80}\W{0,3} does not exist`)
+
+func isModelNotFoundError(msg string) bool {
+	return modelNotFoundRE.MatchString(msg)
+}

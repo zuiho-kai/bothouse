@@ -256,6 +256,9 @@ func (e *Engine) resolveModelSwitch(ctx context.Context, sessionKey string, agen
 	target := ""
 	unlisted := false
 	if model = strings.TrimSpace(model); model != "" {
+		if aliased, ok := configuredModelAlias(model); ok {
+			model = aliased
+		}
 		if !canModel {
 			return pendingModelSwitch{}, ModelSwitchResult{Message: "this agent cannot switch models"}
 		}
