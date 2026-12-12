@@ -21,7 +21,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgentWithModes("opencode", New, (&Agent{}).PermissionModes())
+	core.RegisterAgent("opencode", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives the OpenCode CLI in headless mode using `opencode run --format json`.

@@ -1456,6 +1456,7 @@ test('store shutdown: live drafts remain queryable and late disconnect cleanup i
 
 test('cloud-web #120: permission prompt → button → card_action → card state; duplicates, expiry, offline', async () => {
   const hub = makeHub();
+  hub.store.setWorkspacePath(1, '/project');
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
   const bot = connect(gw, 'bot=dou&name=大豆包');
   assert.ok(CAPABILITIES.includes('buttons'));

@@ -20,7 +20,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgentWithModes("kimi", New, (&Agent{}).PermissionModes())
+	core.RegisterAgent("kimi", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives Kimi Code CLI in non-interactive mode via `--prompt` (and,

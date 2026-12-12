@@ -18,7 +18,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgentWithModes("pi", New, (&Agent{}).PermissionModes())
+	core.RegisterAgent("pi", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives the pi coding agent CLI.

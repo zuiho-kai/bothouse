@@ -18,7 +18,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgentWithModes("gemini", New, (&Agent{}).PermissionModes())
+	core.RegisterAgent("gemini", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives the Gemini CLI in headless mode using -p --output-format stream-json.

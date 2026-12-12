@@ -22,7 +22,7 @@ import (
 const agentName = "claudecode"
 
 func init() {
-	core.RegisterAgentWithModes(agentName, New, (&Agent{}).PermissionModes())
+	core.RegisterAgent(agentName, New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives Claude Code CLI using --input-format stream-json

@@ -449,7 +449,9 @@ test('unbound channels use least access in settings and outgoing tool requests',
     const allowed = await call(route, 'PUT', '/collab/api/rooms/1/access', { level: 'full' });
     assert.equal(allowed.status, 200);
     assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'full' });
-    hub.store.setWorkspacePath(1, undefined);
+    const cleared = await call(route, 'PATCH', '/collab/api/rooms/1/settings', { workspace_path: null });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.result.folder_set, false);
     assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
   } finally { hub.store.close(); }
 });

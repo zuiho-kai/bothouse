@@ -1938,7 +1938,7 @@ func TestMgmt_Restart_MethodNotAllowed(t *testing.T) {
 
 func TestMgmt_Agents(t *testing.T) {
 	const target = "static-test-agent"
-	RegisterAgentWithModes(target, nil, (&stubModelModeAgent{}).PermissionModes())
+	RegisterAgent(target, nil, (&stubModelModeAgent{}).PermissionModes()...)
 	t.Cleanup(func() { delete(agentFactories, target) })
 	_, ts, _ := testManagementServer(t, "tok")
 
@@ -2949,7 +2949,7 @@ func TestMgmt_ProjectPatch_ModeBelongsToNewAgent(t *testing.T) {
 	agent := &stubModelModeAgent{mode: "default"}
 	e.agent = agent
 	const target = "test-replacement"
-	RegisterAgentWithModes(target, nil, []PermissionModeInfo{{Key: "default"}, {Key: "bypassPermissions"}})
+	RegisterAgent(target, nil, []PermissionModeInfo{{Key: "default"}, {Key: "bypassPermissions"}}...)
 	t.Cleanup(func() { delete(agentFactories, target) })
 	var saved ProjectSettingsUpdate
 	mgmt.SetSaveProjectSettings(func(_ string, update ProjectSettingsUpdate) error {

@@ -22,13 +22,9 @@ func RegisterPlatform(name string, factory PlatformFactory) {
 	platformFactories[name] = factory
 }
 
-func RegisterAgent(name string, factory AgentFactory) {
-	RegisterAgentWithModes(name, factory, nil)
-}
-
-// RegisterAgentWithModes advertises static modes without starting a CLI. Agents
+// RegisterAgent records static permission modes without starting a CLI. Agents
 // that discover modes during a handshake expose them on the running project.
-func RegisterAgentWithModes(name string, factory AgentFactory, modes []PermissionModeInfo) {
+func RegisterAgent(name string, factory AgentFactory, modes ...PermissionModeInfo) {
 	agentFactories[name] = agentRegistration{factory: factory, modes: modes}
 }
 

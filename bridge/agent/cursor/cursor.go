@@ -20,7 +20,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgentWithModes("cursor", New, (&Agent{}).PermissionModes())
+	core.RegisterAgent("cursor", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives the Cursor Agent CLI (`agent`) using --print --output-format stream-json.
