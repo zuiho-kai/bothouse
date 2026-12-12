@@ -285,34 +285,40 @@ const (
 	MsgHeartbeatUsage         MsgKey = "heartbeat_usage"
 	MsgHeartbeatInvalidMins   MsgKey = "heartbeat_invalid_mins"
 
-	MsgCronNotAvailable       MsgKey = "cron_not_available"
-	MsgCronUsage              MsgKey = "cron_usage"
-	MsgCronAddUsage           MsgKey = "cron_add_usage"
-	MsgCronAdded              MsgKey = "cron_added"
-	MsgCronAddedExec          MsgKey = "cron_added_exec"
-	MsgCronAddExecUsage       MsgKey = "cron_addexec_usage"
-	MsgCronEmpty              MsgKey = "cron_empty"
-	MsgCronListTitle          MsgKey = "cron_list_title"
-	MsgCronListFooter         MsgKey = "cron_list_footer"
-	MsgCronExecUsage          MsgKey = "cron_exec_usage"
-	MsgCronTriggered          MsgKey = "cron_triggered"
-	MsgCronProjectUnavailable MsgKey = "cron_project_unavailable"
-	MsgCronDelUsage           MsgKey = "cron_del_usage"
-	MsgCronIDUsage            MsgKey = "cron_id_usage"
-	MsgCronDeleted            MsgKey = "cron_deleted"
-	MsgCronNotFound           MsgKey = "cron_not_found"
-	MsgCronEnabled            MsgKey = "cron_enabled"
-	MsgCronDisabled           MsgKey = "cron_disabled"
-	MsgCronMuted              MsgKey = "cron_muted"
-	MsgCronUnmuted            MsgKey = "cron_unmuted"
-	MsgCronCardHint           MsgKey = "cron_card_hint"
-	MsgCronNextShort          MsgKey = "cron_next_short"
-	MsgCronLastShort          MsgKey = "cron_last_short"
-	MsgCronBtnEnable          MsgKey = "cron_btn_enable"
-	MsgCronBtnDisable         MsgKey = "cron_btn_disable"
-	MsgCronBtnMute            MsgKey = "cron_btn_mute"
-	MsgCronBtnUnmute          MsgKey = "cron_btn_unmute"
-	MsgCronBtnDelete          MsgKey = "cron_btn_delete"
+	MsgCronNotAvailable              MsgKey = "cron_not_available"
+	MsgCronSessionKeyRequired        MsgKey = "cron_session_key_required"
+	MsgCronSessionPlatformInvalid    MsgKey = "cron_session_platform_invalid"
+	MsgCronSessionPlatformPassive    MsgKey = "cron_session_platform_passive"
+	MsgCronSessionContextInvalid     MsgKey = "cron_session_context_invalid"
+	MsgCronSessionTargetExample      MsgKey = "cron_session_target_example"
+	MsgCronSessionTargetPickExisting MsgKey = "cron_session_target_pick_existing"
+	MsgCronUsage                     MsgKey = "cron_usage"
+	MsgCronAddUsage                  MsgKey = "cron_add_usage"
+	MsgCronAdded                     MsgKey = "cron_added"
+	MsgCronAddedExec                 MsgKey = "cron_added_exec"
+	MsgCronAddExecUsage              MsgKey = "cron_addexec_usage"
+	MsgCronEmpty                     MsgKey = "cron_empty"
+	MsgCronListTitle                 MsgKey = "cron_list_title"
+	MsgCronListFooter                MsgKey = "cron_list_footer"
+	MsgCronExecUsage                 MsgKey = "cron_exec_usage"
+	MsgCronTriggered                 MsgKey = "cron_triggered"
+	MsgCronProjectUnavailable        MsgKey = "cron_project_unavailable"
+	MsgCronDelUsage                  MsgKey = "cron_del_usage"
+	MsgCronIDUsage                   MsgKey = "cron_id_usage"
+	MsgCronDeleted                   MsgKey = "cron_deleted"
+	MsgCronNotFound                  MsgKey = "cron_not_found"
+	MsgCronEnabled                   MsgKey = "cron_enabled"
+	MsgCronDisabled                  MsgKey = "cron_disabled"
+	MsgCronMuted                     MsgKey = "cron_muted"
+	MsgCronUnmuted                   MsgKey = "cron_unmuted"
+	MsgCronCardHint                  MsgKey = "cron_card_hint"
+	MsgCronNextShort                 MsgKey = "cron_next_short"
+	MsgCronLastShort                 MsgKey = "cron_last_short"
+	MsgCronBtnEnable                 MsgKey = "cron_btn_enable"
+	MsgCronBtnDisable                MsgKey = "cron_btn_disable"
+	MsgCronBtnMute                   MsgKey = "cron_btn_mute"
+	MsgCronBtnUnmute                 MsgKey = "cron_btn_unmute"
+	MsgCronBtnDelete                 MsgKey = "cron_btn_delete"
 
 	MsgStatusTitle           MsgKey = "status_title"
 	MsgReplyFooterRemaining  MsgKey = "reply_footer_remaining"
@@ -2734,6 +2740,48 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "定時任務調度器未啟用。",
 		LangJapanese:           "スケジューラは利用できません。",
 		LangSpanish:            "El programador de tareas no está disponible.",
+	},
+	MsgCronSessionKeyRequired: {
+		LangEnglish:            "Enter a session key. %s",
+		LangChinese:            "请填写会话键。%s",
+		LangTraditionalChinese: "請填寫會話鍵。%s",
+		LangJapanese:           "セッションキーを入力してください。%s",
+		LangSpanish:            "Escribe una clave de sesión. %s",
+	},
+	MsgCronSessionPlatformInvalid: {
+		LangEnglish:            "Cannot use session key %q: platform %q is not configured for project %q. %s",
+		LangChinese:            "无法使用会话键 %q：平台 %q 未在项目 %q 中配置。%s",
+		LangTraditionalChinese: "無法使用會話鍵 %q：平台 %q 未在專案 %q 中設定。%s",
+		LangJapanese:           "セッションキー %q は使えません：プラットフォーム %q はプロジェクト %q に設定されていません。%s",
+		LangSpanish:            "No se puede usar la clave de sesión %q: la plataforma %q no está configurada en el proyecto %q. %s",
+	},
+	MsgCronSessionPlatformPassive: {
+		LangEnglish:            "Cannot use session key %q: platform %q cannot post proactively. %s",
+		LangChinese:            "无法使用会话键 %q：平台 %q 不支持主动发消息。%s",
+		LangTraditionalChinese: "無法使用會話鍵 %q：平台 %q 不支援主動發訊息。%s",
+		LangJapanese:           "セッションキー %q は使えません：プラットフォーム %q はボット側からのメッセージ送信に対応していません。%s",
+		LangSpanish:            "No se puede usar la clave de sesión %q: la plataforma %q no puede publicar proactivamente. %s",
+	},
+	MsgCronSessionContextInvalid: {
+		LangEnglish:            "Cannot use session key %q: it does not resolve to a chat the bot can post to yet. %s",
+		LangChinese:            "无法使用会话键 %q：它还没有可投递的聊天上下文。%s",
+		LangTraditionalChinese: "無法使用會話鍵 %q：它還沒有可投遞的聊天上下文。%s",
+		LangJapanese:           "セッションキー %q は使えません：まだ投稿できるチャットコンテキストがありません。%s",
+		LangSpanish:            "No se puede usar la clave de sesión %q: todavía no corresponde a un chat donde el bot pueda publicar. %s",
+	},
+	MsgCronSessionTargetExample: {
+		LangEnglish:            "Example of a usable session key: %s.",
+		LangChinese:            "可用的会话键示例：%s。",
+		LangTraditionalChinese: "可用的會話鍵範例：%s。",
+		LangJapanese:           "使えるセッションキーの例: %s。",
+		LangSpanish:            "Ejemplo de clave de sesión usable: %s.",
+	},
+	MsgCronSessionTargetPickExisting: {
+		LangEnglish:            "Use the session key of an existing chat; for a new chat, send the bot a message in that chat first.",
+		LangChinese:            "请使用已有聊天的会话键；如果是新聊天，先在那个聊天里给机器人发一条消息。",
+		LangTraditionalChinese: "請使用既有聊天的會話鍵；如果是新聊天，先在那個聊天裡給機器人發一則訊息。",
+		LangJapanese:           "既存のチャットのセッションキーを使うか、新しいチャットでは先にボットへメッセージを送ってください。",
+		LangSpanish:            "Usa la clave de sesión de un chat existente; si es un chat nuevo, envía primero un mensaje al bot en ese chat.",
 	},
 	MsgCronUsage: {
 		LangEnglish:            "Usage:\n/cron add <min> <hour> <day> <month> <weekday> <prompt>\n/cron list\n/cron exec <id>\n/cron del <id>\n/cron enable <id> · /cron disable <id>\n/cron mute <id> · /cron unmute <id>\n/cron setup — write bothouse instructions to agent memory file",
