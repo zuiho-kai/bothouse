@@ -1232,6 +1232,11 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		}
 		opts["cc_data_dir"] = cfg.DataDir
 		opts["cc_project"] = proj.Name
+		if pc.Type == "twitch" {
+			opts["cc_save_twitch_refresh_token"] = func(previous, next string) error {
+				return config.SaveTwitchRefreshToken(proj.Name, previous, next)
+			}
+		}
 		if pc.Type == "cloud_web" {
 			opts["cc_agent_type"] = proj.Agent.Type
 			model, _ := proj.Agent.Options["model"].(string)
