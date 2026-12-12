@@ -712,6 +712,12 @@ export class CloudWebGateway {
           String(d.decision ?? ''));
         return;
       }
+      case 'question_resolved': {
+        if (typeof d.session_key !== 'string' || !d.session_key || !Number.isInteger(d.question_index)) return;
+        this.approvals.settleWhere(p => p.meta?.gateway === this && p.meta.bot === member.id && p.meta.sessionKey === d.session_key &&
+          p.meta.question && (p.meta.questionIndex === undefined || p.meta.questionIndex === d.question_index), 'answered');
+        return;
+      }
       case 'reply': {
         const room = roomOf(d, this.hub.store);
         // #2618: a reply with ref_id waits in the bridge's outbox for this ack; answer "stored nothing"
@@ -768,7 +774,8 @@ export class CloudWebGateway {
             const replyCtx = typeof d.reply_ctx === 'string' ? d.reply_ctx : roomKey(room);
             this.approvals.open({ room, author: member, text, kind: 'question',
               actions: options.map(b => ({ decision: b.data, label: b.label })),
-              meta: { gateway: this, bot: member.id, sessionKey, question: true },
+              meta: { gateway: this, bot: member.id, sessionKey, question: true,
+                questionIndex: options.length ? Number(options[0].data.split(':')[1]) : undefined },
               onDecide: (answer, by, answerId) => {
                 const bot = this.bots.get(member.id);
                 if (bot !== undefined) {

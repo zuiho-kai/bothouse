@@ -613,9 +613,8 @@ export interface ChannelActions {
   inboxCount?(): Promise<number>
 }
 
-/** Decisions a permission prompt accepts (dsh/collab/cloudweb.mjs PERM_DECISIONS). */
-/** #2841: `allow_channel` also switches the channel to full access. */
-export type PermissionDecision = 'allow' | 'deny' | 'allow_all' | 'allow_channel'
+/** Decisions sent to the shared permission and question endpoint. */
+export type PermissionDecision = 'allow' | 'deny' | 'allow_all' | 'allow_channel' | `askq:${number}:${number}`
 
 /** Narrow EventSource surface used here, so tests can pass a fake. */
 export type EventStreamLike = Pick<EventSource, 'close'> & {

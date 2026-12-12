@@ -99,6 +99,7 @@ found:
 	state.mu.Lock()
 	current := state.pending == pending
 	as := state.agentSession
+	curIdx := pending.CurrentQuestion
 	state.mu.Unlock()
 	if !current || as == nil {
 		return true
@@ -106,9 +107,18 @@ found:
 
 	// AskUserQuestion: interpret user response as an answer, not a permission decision
 	if len(pending.Questions) > 0 {
-		curIdx := pending.CurrentQuestion
+		if parts := strings.SplitN(strings.TrimSpace(content), ":", 3); len(parts) == 3 && parts[0] == "askq" {
+			if index, err := strconv.Atoi(parts[1]); err != nil || index != curIdx {
+				return true
+			}
+		}
 		q := pending.Questions[curIdx]
 		answer := e.resolveAskQuestionAnswer(q, content)
+		notify := func() {
+			if notifier, ok := p.(QuestionAnswerNotifier); ok {
+				notifier.QuestionAnswered(context.Background(), msg.ReplyCtx, curIdx)
+			}
+		}
 
 		if pending.Answers == nil {
 			pending.Answers = make(map[int]string)
@@ -117,7 +127,10 @@ found:
 
 		// More questions remaining — advance to next and send new card
 		if curIdx+1 < len(pending.Questions) {
+			state.mu.Lock()
 			pending.CurrentQuestion = curIdx + 1
+			state.mu.Unlock()
+			notify()
 			e.reply(p, msg.ReplyCtx, fmt.Sprintf("✅ %s: **%s**", q.Question, answer))
 			e.sendAskQuestionPrompt(p, msg.ReplyCtx, pending.Questions, curIdx+1)
 			return true
@@ -133,6 +146,7 @@ found:
 			slog.Error("failed to send AskUserQuestion response", "error", err)
 			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
 		} else {
+			notify()
 			e.reply(p, msg.ReplyCtx, fmt.Sprintf("✅ %s: **%s**", q.Question, answer))
 		}
 

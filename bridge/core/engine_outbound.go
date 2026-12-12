@@ -789,7 +789,11 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 	}
 
 	// Try card (Feishu/Lark)
-	if supportsCards(p) {
+	rich := supportsCards(p)
+	if negotiated, ok := p.(interface{ RichCardsAvailable() bool }); ok {
+		rich = negotiated.RichCardsAvailable()
+	}
+	if rich {
 		cb := NewCard().Title(e.i18n.T(MsgAskQuestionTitle)+titleSuffix, "blue")
 		body := "**" + q.Question + "**"
 		if q.MultiSelect {
@@ -842,7 +846,7 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 				break
 			}
 		}
-		if hasDesc {
+		if hasDesc || q.MultiSelect {
 			textBuf.WriteString("\n")
 			for i, opt := range q.Options {
 				textBuf.WriteString(fmt.Sprintf("\n*%d. %s*", i+1, opt.Label))
@@ -854,8 +858,10 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 			textBuf.WriteString("\n")
 		}
 		var rows [][]ButtonOption
-		for i, opt := range q.Options {
-			rows = append(rows, []ButtonOption{{Text: opt.Label, Data: fmt.Sprintf("askq:%d:%d", qIdx, i+1)}})
+		if !q.MultiSelect {
+			for i, opt := range q.Options {
+				rows = append(rows, []ButtonOption{{Text: opt.Label, Data: fmt.Sprintf("askq:%d:%d", qIdx, i+1)}})
+			}
 		}
 		if err := e.waitOutgoing(p); err != nil {
 			slog.Warn("sendAskQuestionPrompt: outgoing wait cancelled", "platform", p.Name(), "error", err)

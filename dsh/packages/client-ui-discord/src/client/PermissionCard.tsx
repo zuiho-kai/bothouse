@@ -15,13 +15,13 @@ type T = TranslateNS<typeof NS>
 
 /** Permission card metadata as stored in `ChannelMessage.card`. */
 export interface PermissionCardData {
-  readonly kind: 'permission'
-  readonly state: 'pending' | 'allowed' | 'denied' | 'allowed_all' | 'allowed_channel' | 'expired'
+  readonly kind: 'permission' | 'question'
+  readonly state: 'pending' | 'allowed' | 'denied' | 'allowed_all' | 'allowed_channel' | 'expired' | 'answered'
   readonly actions: readonly { readonly decision: PermissionDecision; readonly label: string }[]
   readonly decided_by?: 'button' | 'text'
 }
 
-const STATE_TEXT = { allowed: 'permAllowed', denied: 'permDenied', allowed_all: 'permAllowedAll', allowed_channel: 'permAllowedChannel', expired: 'permExpired' } as const
+const STATE_TEXT = { allowed: 'permAllowed', denied: 'permDenied', allowed_all: 'permAllowedAll', allowed_channel: 'permAllowedChannel', expired: 'permExpired', answered: 'questionAnswered' } as const
 
 /**
  * The bridge's prompt (core/i18n.go MsgPermissionPrompt) is a heading, a line
@@ -55,7 +55,8 @@ export function PermissionCard({ messageId, name, text, card, avatar, fallback, 
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  const parsed = parsePermissionText(text)
+  const question = card.kind === 'question'
+  const parsed = question ? undefined : parsePermissionText(text)
   const decide = (decision: PermissionDecision): void => {
     if (busy) return
     setBusy(true)
@@ -64,7 +65,7 @@ export function PermissionCard({ messageId, name, text, card, avatar, fallback, 
       .catch((e: unknown) => { setError(e instanceof Error ? e.message : String(e)) })
       .finally(() => { setBusy(false) })
   }
-  const actions = [
+  const actions = question ? card.actions : [
     ...ALLOWS.flatMap(d => card.actions.filter(a => a.decision === d)),
     ...card.actions.filter(a => !ALLOWS.includes(a.decision) && a.decision !== 'deny'),
     ...card.actions.filter(a => a.decision === 'deny'),
@@ -73,7 +74,7 @@ export function PermissionCard({ messageId, name, text, card, avatar, fallback, 
     <div className={css.permCard} data-state={card.state}>
       <div className={css.permTitle}>
         {avatar}
-        <span className={css.permTitleText}>{parsed === undefined ? t('permAsks', { name }) : t('permTitle', { name, tool: parsed.tool })}</span>
+        <span className={css.permTitleText}>{question ? t('questionAsks', { name }) : parsed === undefined ? t('permAsks', { name }) : t('permTitle', { name, tool: parsed.tool })}</span>
         {card.state !== 'pending' && (
           <span className={css.permStatus} role="status">
             {t(STATE_TEXT[card.state])}

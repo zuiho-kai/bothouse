@@ -93,12 +93,15 @@ function sprite(color) {
 }
 
 let nodes = [], links = [], byId = new Map(), groups = [], sprites = {}, nebula = [], dust = [];
+const titleCounts = new Map();
 let focusGroup = null, selected = null, hovered = null;
 const cam = { yaw: 0.6, pitch: 1.02, dist: 1750, targetDist: 1750, spin: true, vyaw: 0.012 };
 const born = performance.now();
 
 function layout(data) {
   nodes = data.nodes.map(n => ({ ...n, deg: 0, nbr: [] }));
+  titleCounts.clear();
+  for (const n of nodes) titleCounts.set(n.title, (titleCounts.get(n.title) ?? 0) + 1);
   byId = new Map(nodes.map(n => [n.id, n]));
   links = data.links.map(l => ({ s: byId.get(l.source), t: byId.get(l.target) })).filter(l => l.s && l.t);
   for (const l of links) { l.s.deg++; l.t.deg++; l.s.nbr.push(l.t); l.t.nbr.push(l.s); }
@@ -229,20 +232,37 @@ function frame(now) {
   ctx.globalCompositeOperation = 'source-over';
   // 星团名和最亮的几颗星的名字
   ctx.textAlign = 'center';
+  const labels = [];
+  const placeLabel = (text, x, y) => {
+    const width = Math.min(ctx.measureText(text).width, W * .4);
+    const half = width / 2 + 4;
+    const center = Math.max(half, Math.min(W - half, x));
+    for (const offset of [0, -17, 17, -34, 34, -51, 51]) {
+      const base = y + offset;
+      const box = { left: center - half, right: center + half, top: base - 13, bottom: base + 3 };
+      if (box.top < 0 || box.bottom > H || labels.some(b => box.left < b.right && box.right > b.left && box.top < b.bottom && box.bottom > b.top)) continue;
+      labels.push(box);
+      ctx.fillText(text, center, base, width);
+      break;
+    }
+  };
+  const labelStar = n => {
+    const p = n.p; if (!p) return;
+    ctx.font = '12px system-ui,"PingFang SC",sans-serif';
+    ctx.fillStyle = n === selected ? '#ffffff' : 'rgba(220,230,250,0.75)';
+    const name = titleCounts.get(n.title) > 1 ? `${short(n.title)} · ${n.id}` : short(n.title);
+    placeLabel(name, p.x, p.y - n.size * p.k * 6.5 - 6);
+  };
+  if (selected) labelStar(selected);
   for (const g of groups) {
     if (!g.tip) continue;
     const p = project(g.tip); if (!p) continue;
     ctx.font = '600 13px system-ui,"PingFang SC",sans-serif';
     ctx.fillStyle = rgba(g.color.startsWith('#') ? g.color : '#ffffff', focusGroup === null || focusGroup === g.id ? 0.9 : 0.25);
-    ctx.fillText((GROUP_NAME[g.id] ?? g.id).toUpperCase(), p.x, p.y);
+    placeLabel((GROUP_NAME[g.id] ?? g.id).toUpperCase(), p.x, p.y);
   }
-  const labelled = selected ? [selected, ...[...new Set(selected.nbr)].sort((a, b) => b.deg - a.deg).slice(0, 14)] : hubs;
-  ctx.font = '12px system-ui,"PingFang SC",sans-serif';
-  for (const n of labelled) {
-    const p = n.p; if (!p) continue;
-    ctx.fillStyle = n === selected ? '#ffffff' : 'rgba(220,230,250,0.75)';
-    ctx.fillText(short(n.title), p.x, p.y - n.size * p.k * 6.5 - 6);
-  }
+  const labelled = selected ? [...new Set(selected.nbr)].filter(n => n !== selected).sort((a, b) => b.deg - a.deg).slice(0, 14) : hubs;
+  for (const n of labelled) labelStar(n);
   requestAnimationFrame(frame);
 }
 let hubs = [];

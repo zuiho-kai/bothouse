@@ -560,7 +560,7 @@ func (p *Platform) handleCardAction(raw []byte) {
 		return
 	}
 	if strings.HasPrefix(ca.Action, "askq:") {
-		p.dispatchAsMessage(ca.SessionKey, rc, ca.Action)
+		p.dispatchAsPermissionResponse(ca.SessionKey, rc, ca.Action)
 		return
 	}
 	if strings.HasPrefix(ca.Action, "cmd:") {
