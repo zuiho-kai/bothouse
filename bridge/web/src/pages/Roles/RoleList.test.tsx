@@ -4,6 +4,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RoleList from './RoleList';
 import { listRoles, type RoleInfo } from '@/api/roles';
+import { listModels, setModel } from '@/api/providers';
+
+vi.mock('@/api/providers', () => ({ listModels: vi.fn(), setModel: vi.fn() }));
 
 vi.mock('@/api/roles', () => ({
   listRoles: vi.fn(),
@@ -42,7 +45,7 @@ async function renderRoleList() {
   return container;
 }
 
-it('shows the conversation model on the role card', async () => {
+it('shows the conversation model while editing the role default on demand', async () => {
   vi.mocked(listRoles).mockResolvedValue({ roles: [{
     name: 'codex',
     agent_type: 'codex',
@@ -58,6 +61,23 @@ it('shows the conversation model on the role card', async () => {
   const container = await renderRoleList();
   expect(container.textContent).toContain('conversation-model');
   expect(container.textContent).not.toContain('role-default');
+  expect(listModels).not.toHaveBeenCalled();
+  vi.mocked(listModels).mockResolvedValue({ models: ['role-default', 'new-model'], current: 'role-default' });
+  vi.mocked(setModel).mockResolvedValue({ model: 'new-model', message: 'saved' });
+  const trigger = [...container.querySelectorAll('button')].find(b => b.textContent === 'conversation-model');
+  expect(trigger).toBeDefined();
+  await act(async () => trigger!.click());
+  expect(listModels).toHaveBeenCalledWith('codex');
+  const select = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
+  expect(select.value).toBe('role-default');
+  await act(async () => {
+    select.value = 'new-model';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const save = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === '保存模型');
+  await act(async () => save!.click());
+  expect(setModel).toHaveBeenCalledWith('codex', 'new-model');
+  expect(container.textContent).toContain('conversation-model');
 });
 
 describe('RoleList quota display', () => {
