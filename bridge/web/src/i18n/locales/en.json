@@ -876,6 +876,7 @@
     "recentConversations": "Recent sessions and channels",
     "unknownModel": "Unknown",
     "connected": "DSH connected",
+    "channelsConnected": "Local channels connected",
     "installed": "DSH installed",
     "noBridgeProjects": "No bridge projects",
     "addBridgeProjectHint": "Use the button above to add a bridge project."

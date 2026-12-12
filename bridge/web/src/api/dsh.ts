@@ -17,6 +17,7 @@ export interface DSHSummary {
   status?: 'running' | 'stopped' | 'error';
   error?: string;
   running: boolean;
+  standalone?: boolean;
   members: RoleInfo[];
   channels: DSHChannel[];
 }
@@ -65,6 +66,6 @@ export function dshStatus(dsh: DSHSummary): 'running' | 'stopped' | 'error' {
 
 export function connectedSources(platforms: string[], dsh: DSHSummary | null): string[] {
   const names = [...platforms];
-  if (dsh && dshStatus(dsh) === 'running') names.push('dsh');
+  if (dsh && dshStatus(dsh) === 'running') names.push(dsh.standalone ? 'cloud_web' : 'dsh');
   return names.filter((name, index) => names.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === index);
 }

@@ -290,7 +290,9 @@ func TestMgmt_StatusExcludesBridgePseudoPlatform(t *testing.T) {
 	mgmt, ts, e := testManagementServer(t, "tok")
 	bs := NewBridgeServer(9810, "bridge-secret", "/bridge/ws", nil)
 	mgmt.SetBridgeServer(bs)
-	e.platforms = append(e.platforms, bs.NewPlatform("test-project"), &stubPlatform{n: "feishu"})
+	ready := &stubPlatform{n: "feishu"}
+	e.platforms = append(e.platforms, bs.NewPlatform("test-project"), ready, &stubPlatform{n: "discord"})
+	e.platformReady = map[Platform]bool{ready: true}
 	bs.mu.Lock()
 	bs.adapters["feishu"] = &bridgeAdapter{platform: "feishu", capabilities: map[string]bool{"text": true}}
 	bs.mu.Unlock()

@@ -56,6 +56,26 @@ it('shows the conversation model with the role default as a fallback', async () 
 });
 
 describe('overview at the top of /roles', () => {
+  it('shows a login warning and amber role state instead of idle', async () => {
+    const role = { name: 'coder', agent_type: 'codex', model: '', online: false, busy: false, current_task: '', paused: false, platforms: [], sessions_count: 0, login: 'codex login' };
+    const el = await renderRoles([], [role]);
+    expect(overview().textContent).toContain('coder 需登录');
+    expect(overview().textContent).not.toContain('一切正常');
+    expect(el.querySelector('article')?.textContent).toContain('需登录');
+    expect(el.querySelector('article')?.querySelector('.bg-amber-500')).toBeTruthy();
+  });
+
+  it('counts the standalone channel once and does not call it DSH', async () => {
+    await renderRoles();
+    responses['/status'] = { version: 'test', uptime_seconds: 0, projects_count: 1, connected_platforms: ['cloud_web'] };
+    responses['/dsh/summary'] = { running: true, status: 'running', standalone: true, members: [], channels: [] };
+    responses['/setup/dsh/status'] = { found: false, plugin_installed: false };
+    await act(async () => window.dispatchEvent(new Event('cc:refresh')));
+    expect(overview().textContent).toContain('dashboard.platforms1');
+    expect(overview().textContent).not.toContain('DSH 已接入');
+    expect(overview().textContent).toContain('本机频道已接入');
+  });
+
   it('sits above the role cards and carries version, numbers and sessions per project', async () => {
     const el = await renderRoles([], [{ name: 'cjiang', agent_type: 'codex', model: 'm', online: true, busy: false, current_task: '', paused: false, platforms: [], sessions_count: 3 }]);
     const ov = overview();

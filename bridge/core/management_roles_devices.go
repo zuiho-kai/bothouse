@@ -43,6 +43,7 @@ type RoleInfo struct {
 	AgentType     string           `json:"agent_type"`
 	Model         string           `json:"model"`
 	Online        bool             `json:"online"`
+	Login         string           `json:"login,omitempty"`
 	Busy          bool             `json:"busy"`
 	CurrentTask   string           `json:"current_task"`
 	Paused        bool             `json:"paused"`
@@ -139,6 +140,18 @@ func (m *ManagementServer) handleRoles(w http.ResponseWriter, r *http.Request) {
 	roles := m.bridgeRoles(r.Context())
 	// DSH members are fetched outside m.mu: it is an HTTP call to the running `dsh web`.
 	dshRoles, status := m.dshRoles(r.Context())
+	// A connected platform is a transport, not proof that the member's CLI is signed in.
+	for i := range roles {
+		for _, member := range dshRoles {
+			if member.Name == "dsh:"+roles[i].Name && member.Login != "" {
+				roles[i].Login = member.Login
+				roles[i].Online = false
+				roles[i].Busy = false
+				roles[i].CurrentTask = ""
+				break
+			}
+		}
+	}
 	roles = append(roles, dshRoles...)
 	mgmtJSON(w, http.StatusOK, map[string]any{"roles": roles, "dsh": status})
 }
