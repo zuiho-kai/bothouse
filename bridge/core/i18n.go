@@ -327,6 +327,7 @@ const (
 	MsgModelChanged          MsgKey = "model_changed"
 	MsgModelChangeFailed     MsgKey = "model_change_failed"
 	MsgModelNotFound         MsgKey = "model_not_found"
+	MsgModelSwitchNotFound   MsgKey = "model_switch_not_found"
 	MsgModelCardSwitching    MsgKey = "model_card_switching"
 	MsgModelCardSwitched     MsgKey = "model_card_switched"
 	MsgModelCardSwitchFailed MsgKey = "model_card_switch_failed"
@@ -3200,6 +3201,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "本頻道模型已切換為 `%s`，保留原對話。",
 		LangJapanese:           "このチャンネルのモデルを `%s` に切り替えました。会話は保持されます。",
 		LangSpanish:            "Modelo cambiado a `%s` para este canal. Se conserva la conversación.",
+	},
+	MsgModelSwitchNotFound: {
+		LangEnglish:            "❌ The upstream has no model `%s`; the model was not changed.\nAvailable: %s\nUpstream said: %s",
+		LangChinese:            "❌ 上游没有模型 `%s`，没有切换。\n可用：%s\n上游原话：%s",
+		LangTraditionalChinese: "❌ 上游沒有模型 `%s`，沒有切換。\n可用：%s\n上游原話：%s",
+		LangJapanese:           "❌ 上流にモデル `%s` がないため、切り替えていません。\n利用可能: %s\n上流の応答: %s",
+		LangSpanish:            "❌ El servicio no tiene el modelo `%s`; no se cambió.\nDisponibles: %s\nRespuesta: %s",
 	},
 	MsgModelNotFound: {
 		LangEnglish:            "❌ The upstream has no model `%s`, so this message was not retried. Pick another with /model.\nUpstream said: %s",

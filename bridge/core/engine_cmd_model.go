@@ -96,6 +96,12 @@ func (e *Engine) cmdModel(p Platform, msg *Message, args []string) {
 		defer cancel()
 		models := switcher.AvailableModels(fetchCtx)
 		target = resolveModelSwitchTarget(target, models)
+		if !modelListed(target, models) {
+			if detail, missing := upstreamLacksModel(e.ctx, switcher, target); missing {
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgModelSwitchNotFound, target, modelOptionNames(models), detail))
+				return
+			}
+		}
 	}
 
 	target, err = e.selectSessionModel(msg.SessionKey, target)

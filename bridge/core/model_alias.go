@@ -1,9 +1,11 @@
 package core
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // ---- bridge-wide model aliases ([model_aliases] in config.toml) ----
@@ -55,3 +57,34 @@ func isModelNotFoundError(msg string) bool {
 // IsModelNotFoundError is isModelNotFoundError for agents: codex ends the turn on the first
 // "will retry" notice that says the model does not exist, instead of after its own 5 re-sends.
 func IsModelNotFoundError(msg string) bool { return isModelNotFoundError(msg) }
+
+// ModelProber is optional for agents that can ask their upstream whether a model ID exists.
+// /model and `model set` use it only for a name that is neither an alias nor in the agent's list,
+// so listed names never pay for a probe (12-12: a codex behind CC Switch has no upstream model
+// list, and a wrong name was only found after codex's silent re-sends had tripped CC Switch's
+// circuit breaker for every channel).
+type ModelProber interface {
+	// ProbeModel sends the smallest request for model. notFound is true only when the upstream
+	// says the model does not exist; any other answer or error leaves the switch to go ahead.
+	ProbeModel(ctx context.Context, model string) (notFound bool, detail string)
+}
+
+// upstreamLacksModel: the agent's upstream says it has no model by this name.
+func upstreamLacksModel(ctx context.Context, agent any, model string) (string, bool) {
+	p, ok := agent.(ModelProber)
+	if !ok || strings.TrimSpace(model) == "" {
+		return "", false
+	}
+	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	notFound, detail := p.ProbeModel(pctx, model)
+	return detail, notFound
+}
+
+func modelOptionNames(options []ModelOption) string {
+	names := make([]string, 0, len(options))
+	for _, o := range options {
+		names = append(names, o.Name)
+	}
+	return strings.Join(names, ", ")
+}
