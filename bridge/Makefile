@@ -44,7 +44,7 @@ PLATFORMS := \
 # ---------------------------------------------------------------------------
 
 ALL_AGENTS    := acp antigravity claudecode codex copilot cursor devin gemini iflow kimi opencode pi qoder reasonix tmux
-ALL_PLATFORMS := feishu telegram discord slack wecom weixin qq qqbot cloud_web
+ALL_PLATFORMS := feishu telegram discord slack wecom weixin qq qqbot cloud_web twitch
 ALL_EXTRAS    := web
 
 COMMA := ,
