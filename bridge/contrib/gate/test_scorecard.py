@@ -210,6 +210,21 @@ class T(unittest.TestCase):
         self.assertEqual((new, failed, len(self.asked)), ([], [], 1))
         self.assertEqual(len(cards()), 1)
 
+    def test_incomplete_group_is_retried_without_partial_cards(self):
+        tasks = [task(1), task(2, reject_reasons=["少了测试"])]
+        tags = [tag(E), self.COVER]
+        self.reply = reply(corr=[(0, "漏项")])
+        for missing in ("task", "rework"):
+            with self.subTest(missing=missing):
+                self.assertEqual(self.run_(tasks, tags), ([], [1, 2]))
+                self.assertEqual(cards(), [])
+            if missing == "task":
+                self.reply["tasks"].append({"i": 1, "kind": "改代码", "reworks": []})
+        self.reply["tasks"][1]["reworks"] = [{"i": 0, "step": "漏项"}]
+        new, failed = self.run_(tasks, tags)
+        self.assertEqual(([c["id"] for c in new], failed), ([1, 2], []))
+        self.assertEqual(cards()[1]["steps"], {"漏项": 1})
+
     def test_ask_error_goes_failed(self):
         self.reply = RuntimeError("号池不通")
         new, failed = self.run_([task(7)], [self.COVER])

@@ -149,11 +149,17 @@ def judge(group, sents, log=print):
     cj = {x.get("i"): x for x in o.get("corrections") or [] if isinstance(x, dict)}
     per = []
     for i, (r, _, _) in enumerate(group):
-        t = tj.get(i) or {}
+        t = tj.get(i)
+        if t is None or t.get("kind") not in KINDS:
+            raise ValueError(f"第 {i} 件活没判类型")
         rj = {x.get("i"): x for x in t.get("reworks") or [] if isinstance(x, dict)}
-        per.append((t.get("kind") if t.get("kind") in KINDS else "其他",
-                    [(rj.get(j) or {}).get("step") if (rj.get(j) or {}).get("step") in STEPS else "成品质量"
-                     for j in range(len(_reasons(r)))]))
+        steps = []
+        for j, _ in enumerate(_reasons(r)):
+            step = rj.get(j, {}).get("step")
+            if step not in STEPS:
+                raise ValueError(f"第 {i} 件活第 {j} 次退回没判步骤")
+            steps.append(step)
+        per.append((t["kind"], steps))
     own = {}
     for i, (_, _, ks) in enumerate(sents):
         v = cj.get(i)
