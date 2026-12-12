@@ -34,6 +34,7 @@ vi.mock('@/api/providers', () => ({
     if (state.saveRefsError) throw new Error(state.saveRefsError);
     return { message: 'ok' };
   },
+  listModels: async () => ({ models: [], current: '' }), setModel: vi.fn(),
 }));
 vi.mock('@/api/heartbeat', () => ({
   getHeartbeat: async () => null, pauseHeartbeat: vi.fn(), resumeHeartbeat: vi.fn(),

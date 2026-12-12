@@ -648,6 +648,15 @@ type ReasoningEffortSwitcher interface {
 	AvailableReasoningEfforts() []string
 }
 
+// EffectiveReasoningEffortReporter is an optional interface for an agent or a
+// session that can report the reasoning effort actually in effect, including a
+// value the user never configured (for example the CLI's built-in default or a
+// tier encoded in the model id). The reply footer asks for it only after
+// GetReasoningEffort returns empty, so an explicit setting always wins.
+type EffectiveReasoningEffortReporter interface {
+	GetEffectiveReasoningEffort() string
+}
+
 // ModelOption describes a selectable model.
 type ModelOption struct {
 	Name  string // model identifier passed to CLI

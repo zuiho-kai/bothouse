@@ -41,6 +41,15 @@ func (a *deadlineAwareModelAgent) sawDeadline() bool {
 	return a.hasDeadline
 }
 
+type inheritedDefaultModelAgent struct {
+	stubModelModeAgent
+	defaultModel string
+}
+
+func (a *inheritedDefaultModelAgent) DefaultModel(context.Context) string {
+	return a.defaultModel
+}
+
 // testManagementServer creates a ManagementServer with a test engine and returns an httptest.Server.
 func testManagementServer(t *testing.T, token string) (*ManagementServer, *httptest.Server, *Engine) {
 	t.Helper()
@@ -1542,6 +1551,33 @@ func TestMgmt_ProjectModel_ReturnsErrorWhenModelSaveFails(t *testing.T) {
 	}
 	if got := agent.GetModel(); got != "gpt-4.1-mini" {
 		t.Fatalf("GetModel() = %q, want unchanged gpt-4.1-mini", got)
+	}
+}
+
+func TestMgmt_ProjectModels_IncludesInheritedDefaultModel(t *testing.T) {
+	agent := &inheritedDefaultModelAgent{defaultModel: "gpt-inherited"}
+	e := NewEngine("test-project", agent, nil, "", LangEnglish)
+	t.Cleanup(func() { e.Stop() })
+
+	mgmt := NewManagementServer(0, "tok", nil)
+	mgmt.RegisterEngine("test-project", e)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/", mgmt.wrap(mgmt.handleProjectRoutes))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	r := mgmtGet(t, ts.URL+"/api/v1/projects/test-project/models", "tok")
+	if !r.OK {
+		t.Fatalf("project models failed: %s", r.Error)
+	}
+	var data struct {
+		Current string `json:"current"`
+	}
+	if err := json.Unmarshal(r.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Current != "gpt-inherited" {
+		t.Fatalf("current = %q, want inherited default gpt-inherited", data.Current)
 	}
 }
 

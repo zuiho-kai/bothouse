@@ -1245,9 +1245,12 @@ func (e *Engine) cleanupInteractiveState(sessionKey string, expected ...*interac
 
 	// Now delete the state from the map after the session is closed.
 	e.interactiveMu.Lock()
-	// Re-check that the state hasn't been replaced during the close
+	// Re-check that the state hasn't been replaced during the close: delete only the state this
+	// cleanup found. #2851: a reset with no expected state closed a process for two minutes, a new
+	// turn started its own state in that window, and the delete dropped it without closing it; the
+	// next message then started a second process for the same session.
 	currentState, currentOk := e.interactiveStates[sessionKey]
-	if currentOk && len(expected) > 0 && expected[0] != nil && currentState != expected[0] {
+	if currentOk && currentState != state {
 		// Another turn has replaced the state during our close — don't delete it.
 		e.interactiveMu.Unlock()
 		return
