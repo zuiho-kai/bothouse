@@ -47,6 +47,7 @@ function locks(taken) {
 function page(state, options = {}) {
   const els = new Map();
   const alive = [];
+  const requests = [];
   const timers = [];
   const store = options.store ?? new Map();
   const navigator = { locks: options.locks ?? locks(false) };
@@ -63,19 +64,25 @@ function page(state, options = {}) {
   };
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   const fetch = async (path, init) => {
+    requests.push({ path, method: init?.method ?? 'GET' });
+    const reply = options.reply?.(path, init);
+    if (reply) return json(reply.status ?? 200, reply.body);
     if (path === 'api/remote/alive') { alive.push(init); return json(200, { ok: true }); }
     if (path === 'api/remote/links') return json(200, { links: state.links });
     if (path === 'api/remote/peers') return json(200, { peers: [] });
     if (path === 'api/pair/devices') return json(200, { devices: [] });
     if (path === 'api/pair/code') return json(200, { waiting: false });
+    if (path === 'api/pair/invite') return json(200, { available: true });
     return json(404, { error: `unexpected ${path}` });
   };
   const setInterval = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
   const clearInterval = () => {};
   // eslint-disable-next-line no-new-func
-  new Function('document', 'fetch', 'setInterval', 'clearInterval', 'confirm', 'localStorage', 'navigator', SCRIPT)(
-    document, fetch, setInterval, clearInterval, () => true, localStorage, navigator);
+  new Function('document', 'fetch', 'setInterval', 'clearInterval', 'confirm', 'localStorage', 'navigator', 'globalThis', 'window', SCRIPT)(
+    document, fetch, setInterval, clearInterval, () => true, localStorage, navigator,
+    { location: { search: options.search ?? '' } }, {});
   return {
+    requests,
     alive,
     timers,
     els,
@@ -96,6 +103,39 @@ test('#238: no paired computer means zero alive requests', async () => {
   await p.tick(); await p.tick(); await p.tick();
   assert.deepEqual(p.alive, [], 'the 3 s beat must stay silent while nothing is connected');
   assert.equal(p.published(), '0', 'the window is told there is nothing to keep alive');
+});
+
+test('embedded devices opens without generating a pairing code', async () => {
+  const p = page({ links: [] }, { search: '?embed=desktop' });
+  await p.settle();
+  assert.equal(p.requests.filter(r => r.path === 'api/pair/code' && r.method === 'POST').length, 0);
+  assert.doesNotMatch(HTML, /qr-placeholder/);
+});
+
+test('scan failures retain their cause and show an empty host list', async () => {
+  const p = page({ links: [] }, { reply: path => path === 'api/remote/peers'
+    ? { status: 503, body: { error: 'Tailscale is not running' } } : undefined });
+  await p.settle();
+  assert.match(p.els.get('ctlErr').textContent, /Tailscale is not running/);
+  assert.match(p.els.get('peers').innerHTML, /主机/);
+  assert.match(HTML, /先.*选择.*主机.*6 位/);
+});
+
+test('unavailable invitations disable the button with a nearby explanation', async () => {
+  const p = page({ links: [] }, { reply: path => path === 'api/pair/invite'
+    ? { body: { available: false, error: '缺少直连组件，请安装完整版。' } } : undefined });
+  await p.settle();
+  assert.equal(p.els.get('newInvite').disabled, true);
+  assert.match(p.els.get('inviteErr').textContent, /缺少直连组件/);
+});
+
+test('invitation generation errors stay next to the invitation button', async () => {
+  const p = page({ links: [] }, { reply: (path, init) => path === 'api/pair/invite' && init?.method === 'POST'
+    ? { status: 503, body: { error: 'relay unavailable' } } : undefined });
+  await p.settle();
+  await p.els.get('newInvite').onclick();
+  assert.equal(p.els.get('inviteErr').textContent, 'relay unavailable');
+  assert.notEqual(p.els.get('hostErr')?.textContent, 'relay unavailable');
 });
 
 test('#238: a 「记住」 link needs no beat either', async () => {
