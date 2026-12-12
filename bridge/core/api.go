@@ -656,8 +656,9 @@ type CronAddRequest struct {
 	WorkDir     string            `json:"work_dir"`
 	Description string            `json:"description"`
 	Silent      *bool             `json:"silent,omitempty"`
-	Mute        bool              `json:"mute,omitempty"` // post nothing (start notice and output)
-	Poll        bool              `json:"poll,omitempty"` // exec is a check script; prompt (optional) is what the agent gets on a change
+	Mute        bool              `json:"mute,omitempty"`       // post nothing (start notice and output)
+	OwnerOnly   bool              `json:"owner_only,omitempty"` // no teammate stands in during a cooldown (CronJob.OwnerOnly)
+	Poll        bool              `json:"poll,omitempty"`       // exec is a check script; prompt (optional) is what the agent gets on a change
 	SessionMode string            `json:"session_mode,omitempty"`
 	Mode        string            `json:"mode,omitempty"`
 	Model       string            `json:"model,omitempty"` // new_per_run only (CronJob.Model)
@@ -750,6 +751,7 @@ func (s *APIServer) handleCronAdd(w http.ResponseWriter, r *http.Request) {
 		Silent:      req.Silent,
 		Mute:        req.Mute,
 		Poll:        req.Poll,
+		OwnerOnly:   req.OwnerOnly,
 		SessionMode: NormalizeCronSessionMode(req.SessionMode),
 		Mode:        req.Mode,
 		Model:       strings.TrimSpace(req.Model),

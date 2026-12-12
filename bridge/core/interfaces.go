@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"runtime"
 	"time"
 )
 
@@ -159,7 +160,7 @@ type PlatformPromptInjector interface {
 }
 
 // nativeQuotedReplyInstructions goes in the header of each incoming message on platforms that
-// implement MessageReplySender (see ReceiveMessage); it is not part of bridgeInstructions, so roles on
+// implement MessageReplySender (see ReceiveMessage); it is not part of bridgeInstructionsFull, so roles on
 // platforms without quoted replies never read it.
 const nativeQuotedReplyInstructions = `### Native quoted replies
 This conversation supports native quoted text replies. To deliberately quote a particular message, use:
@@ -169,14 +170,15 @@ This conversation supports native quoted text replies. To deliberately quote a p
 Use an ID supplied by this conversation, never invent one or reuse one from another chat. In [Message IDs: current=... reply_to=...], current is the incoming message and reply_to is its quoted original, when present. The bridge verifies the target belongs to this conversation. Do not imitate a quote with plain text. The command inherits your project and session; an explicit --session is also supported. After success, do not repeat the sent text; use NO_REPLY if there is nothing else to say. Ordinary replies still use normal text. When answering an earlier buffered/backlogged question, quote that original message rather than the unrelated message that woke you; if native quoting is unavailable, mention the original asker with 'bothouse send --at-users <sender-id>'.`
 
 // aboutHint points every role at the built-in product notes (`bothouse about`); part of
-// bridgeInstructions.
+// bridgeInstructionsFull.
 const aboutHint = "When asked what you or bothouse are, what bothouse can do, or how it compares with another project (LobeHub, OpenClaw…), run `bothouse about` first and answer from its product notes and this machine's actual roles and platforms: lead with a clear conclusion, then the reasons and what was not tested. When asked whether a bothouse feature is on or off, run `bothouse features list` first and answer from its output."
 
-// bridgeInstructions is the one copy of what every CLI must know about the bridge (replies, sending
-// files back, DMs, cron/timer, relay, NO_REPLY). Agents with a native system prompt (Claude) get it
-// there through AgentSystemPrompt; every other CLI gets the same text once per agent context with
-// the turn rules (contextRules). Edit it here only: no per-CLI copies (#1994).
-const bridgeInstructions = `You are running inside bothouse, a bridge that connects you to messaging platforms.
+// bridgeInstructionsFull is the one copy of what every CLI must know about the bridge (replies,
+// sending files back, DMs, cron/timer, relay, NO_REPLY). Edit it here only: no per-CLI copies (#1994).
+// It no longer rides in every context (#2907, user 12-12「能不能按需披露」「我们搞个通用的」): every CLI
+// gets bridgeInstructionsBrief (one line per topic) and the full text sits in a file the brief names
+// (bridge_guide.go), read when a topic comes up.
+const bridgeInstructionsFull = `You are running inside bothouse, a bridge that connects you to messaging platforms.
 Your normal text responses are automatically delivered to the user — just reply normally, do NOT use bothouse send for ordinary text replies.
 ` + aboutHint + `
 
@@ -209,21 +211,35 @@ When the user says how often you should reach out on your own (「少发点」�
 ### Silent reply (suppress delivery)
 If the turn warrants no user-visible response (a scheduled trigger found nothing worth reporting, the message was an acknowledgement, or it was clearly for another participant), end your reply with ` + "`NO_REPLY`" + ` on its own line. A reply that is only NO_REPLY delivers nothing (prefer this for group-chat gate decisions where silence is the whole point); text written before the marker is still delivered. Use this sparingly; when in doubt, send a brief reply instead.`
 
-// AgentSystemPrompt is the system prompt fragment for agents that take one natively:
-// bridgeInstructions plus the model-control skill.
+// AgentSystemPrompt is the system prompt fragment for agents that take one natively: the brief
+// bridge directory plus the one-line model-control pointer (full texts on demand, bridge_guide.go).
 func AgentSystemPrompt() string {
-	return bridgeInstructions + "\n\n" + modelSwitchPromptForExe() + "\n"
+	return bridgeInstructionsBrief() + "\n" + modelControlBrief() + localListenHint + "\n"
 }
 
-// Markers around bridgeInstructions in a turn; handoffs strip the block from old user turns.
+// localListenHint asks roles on Windows to keep the servers and tests they start on 127.0.0.1:
+// Windows Firewall pops a system "allow access" window the first time a program it has not seen
+// (a dev server, a freshly built test binary) listens on all interfaces, and that window waits
+// for the user in the middle of a long task. Empty elsewhere; delete it to undo.
+var localListenHint = func() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	return "\n\n### Local servers on Windows\n" +
+		"When you start a dev server, a test server or anything else that listens on a port, bind it to 127.0.0.1 (or localhost), not 0.0.0.0, :: or an empty host, unless the user asked for access from other devices. On Windows a program listening on all interfaces pops a firewall window that interrupts the user."
+}()
+
+// Markers around the bridge directory in a turn; handoffs strip the block from old user turns.
 const (
 	bridgeInstructionsHead = "[bothouse bridge instructions]"
 	bridgeInstructionsEnd  = "[/bothouse bridge instructions]"
 )
 
-// bridgeInstructionsBlock is bridgeInstructions as sent in a turn to agents without a native
-// system prompt.
-const bridgeInstructionsBlock = bridgeInstructionsHead + "\n" + bridgeInstructions + "\n" + bridgeInstructionsEnd
+// bridgeInstructionsBlock is the brief bridge directory as sent in a turn to agents without a
+// native system prompt.
+func bridgeInstructionsBlock() string {
+	return bridgeInstructionsHead + "\n" + bridgeInstructionsBrief() + localListenHint + "\n" + bridgeInstructionsEnd
+}
 
 // SystemPromptSupporter is an optional marker interface for agents that
 // natively inject AgentSystemPrompt() (e.g., via --append-system-prompt).

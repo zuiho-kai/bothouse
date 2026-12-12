@@ -228,7 +228,7 @@ type GitHubRuleConfig struct {
 // BridgeConfig controls the WebSocket bridge for external platform adapters.
 type BridgeConfig struct {
 	Enabled     *bool    `toml:"enabled"`                // default false
-	Host        string   `toml:"host,omitempty"`         // listen address; empty means all interfaces
+	Host        string   `toml:"host,omitempty"`         // listen address; empty = this machine only (127.0.0.1), "0.0.0.0" = all interfaces
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9810
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required unless insecure=true
 	Path        string   `toml:"path,omitempty"`         // URL path; default "/bridge/ws"
@@ -250,7 +250,7 @@ type HookConfig struct {
 type ManagementConfig struct {
 	Enabled     *bool    `toml:"enabled"`                // default false
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9820
-	Host        string   `toml:"host,omitempty"`         // listen address; "" = all interfaces (upstream default), "127.0.0.1" = this machine only
+	Host        string   `toml:"host,omitempty"`         // listen address; "" = this machine only (127.0.0.1), "0.0.0.0" = all interfaces, or one address (Tailscale IP)
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required
 	CORSOrigins []string `toml:"cors_origins,omitempty"` // allowed CORS origins; empty = no CORS
 }
@@ -375,7 +375,7 @@ type DisplayConfig struct {
 	ToolMessages         *bool   `toml:"tool_messages"`          // whether tool progress messages are shown; default true
 	HistoryMaxLen        *int    `toml:"history_max_len"`        // max chars per /history entry; 0 = no truncation; default 1000
 	ShowContextIndicator *bool   `toml:"show_context_indicator"` // whether [ctx: ~N%] suffix is shown; default true
-	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default false (#3155)
+	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default true
 	HideAgentFooter      *bool   `toml:"hide_agent_footer"`      // strip agent-emitted model/token footer lines; default false
 	// AvatarStyle: which built-in role avatar set the web panel and DSH plugin show.
 	// "brand" (default, each vendor's own icon) or "chibi" (the built-in Q-style set);
@@ -1461,9 +1461,7 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 		showContextIndicator = true
 	}
 
-	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default false
-	// #3155: the technical footer ([ctx: ~N%] · model · effort · quota) is opt-in: a fresh
-	// setup shows plain replies, and the per-member settings switch brings the footer back.
+	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default true
 	if proj != nil && proj.ReplyFooter != nil {
 		replyFooter = *proj.ReplyFooter
 	} else if projDisp != nil && projDisp.ReplyFooter != nil {
@@ -1471,7 +1469,7 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 	} else if cfg.Display.ReplyFooter != nil {
 		replyFooter = *cfg.Display.ReplyFooter
 	} else {
-		replyFooter = false
+		replyFooter = true
 	}
 
 	hideAgentFooter = pickBool(

@@ -172,3 +172,36 @@ func TestCooldownStandIn_TimerRunsOnTeammate(t *testing.T) {
 		t.Fatalf("timer after stand-in = %+v, want fired", got)
 	}
 }
+
+// An owner-only job is nobody else's to run: during the owner's cooldown no teammate
+// stands in and the chat gets neither the stand-in nor the skip notice. The same job
+// without the flag still goes to a teammate (TestCooldownStandIn_CronRunsOnTeammateThenBack).
+func TestCooldownStandIn_OwnerOnlyCronIsSkipped(t *testing.T) {
+	engines, agents, platforms, _ := quotaReassignFixture(t)
+	quotaReassignCool(engines["caihongmao"], time.Now().Add(40*time.Hour))
+	cs, job := standInCron(t, engines)
+	if !cs.store.Update(job.ID, "owner_only", true) {
+		t.Fatal("cron edit owner_only refused")
+	}
+	for _, manual := range []bool{false, true} { // true: "cron exec", how an outing is triggered
+		cs.runJob(cs.store.Get(job.ID), manual)
+	}
+	time.Sleep(100 * time.Millisecond) // a notice would be posted from a goroutine
+	platforms["caihongmao"].mu.Lock()
+	for _, s := range platforms["caihongmao"].out {
+		if strings.Contains(s.text, "代跑") || strings.Contains(s.text, "没跑") {
+			t.Errorf("owner-only job posted %q", s.text)
+		}
+	}
+	platforms["caihongmao"].mu.Unlock()
+	if !cs.store.Get(job.ID).LastRun.IsZero() {
+		t.Error("owner-only job must stay skipped")
+	}
+	for n, a := range agents {
+		select {
+		case p := <-a.session.prompts:
+			t.Errorf("%s ran the owner-only job: %q", n, p)
+		default:
+		}
+	}
+}

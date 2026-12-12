@@ -740,6 +740,7 @@
   }
   .err:empty { display: none; }
   .ok { color: var(--ok); font-weight: 600; }
+  .err .hint { color: var(--ink-3); font-weight: 400; }
 
   /* Peripherals Section (Merged from Panel /devices) */
   .periph-sec-bar {
@@ -919,9 +920,9 @@
           <div class="bc-head">
             <div>
               <h2 class="bc-title">让手机或别的电脑连我</h2>
-              <p class="bc-sub">开启后，同 Wi-Fi 的手机可扫码；其他电脑需先选择这台主机，再输入 6 位码</p>
+              <p class="bc-sub">开启后生成一次性二维码与 6 位码；手机扫码，其他电脑先选择这台主机再输入配对码</p>
             </div>
-            <span class="pill-tag pill-amber">端到端加密直传</span>
+            <span class="pill-tag pill-amber" title="同一个 Wi-Fi：WebRTC 数据通道端到端加密（DTLS）；走 Tailscale：Tailscale 加密">加密连接</span>
           </div>
 
           <div class="qr-split" id="hostIdle">
@@ -978,7 +979,7 @@
           <div class="bc-head">
             <div>
               <h2 class="bc-title">连到另一台电脑</h2>
-              <p class="bc-sub">先在下方选择同一 Tailscale 网络中的主机，再输入对方 6 位配对码</p>
+              <p class="bc-sub">两台电脑连同一个 Wi-Fi，或都连着 Tailscale；先在下方选择主机，再输入对方 6 位配对码</p>
             </div>
             <button type="button" class="tb-btn" id="refresh">重新扫描</button>
           </div>
@@ -1023,10 +1024,10 @@
 
           <div class="guide-banner" id="tailscaleGuide" hidden>
             <div>
-              <b>跨异地网络暂未启用：</b><span id="tailscaleGuideText">检测到本机 Tailscale 尚未运行（同 Wi-Fi 手机扫码互连不受影响）。</span>
+              <b>没找到别的电脑：</b><span id="tailscaleGuideText">两台电脑连同一个 Wi-Fi，在对方电脑的这一页点「开启手机扫码与配对码」，再点「重新扫描」。不在同一个 Wi-Fi，就两台都装上 Tailscale、登录同一个账号。</span>
             </div>
             <div class="guide-actions">
-              <a class="guide-link" href="https://tailscale.com/download" target="_blank" rel="noreferrer">安装说明</a>
+              <a class="guide-link" href="https://tailscale.com/download" target="_blank" rel="noreferrer">安装 Tailscale</a>
             </div>
           </div>
         </section>
@@ -1223,6 +1224,14 @@ function lasts(x) {
   if (x.mode !== 'temp') return '已记住';
   return x.expires_at ? `临时 · ${clock(x.expires_at)} 自动断开` : '临时 · 手动断开前有效';
 }
+// #2902: say how this device talks to us, truthfully — only the WebRTC channel is end-to-end here.
+function route(x) {
+  if (x.legacy) return '旧版明文配对，需重新输码';
+  if (x.via === 'rtc') return '同一个 Wi-Fi · 端到端加密';
+  if (x.via === 'tailnet') return 'Tailscale 加密';
+  return '';
+}
+function metaOf(x, ...rest) { return [route(x), ...rest].filter(Boolean).join(' · '); }
 function ago(ms) {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   if (s < 60) return '刚刚';
@@ -1348,7 +1357,7 @@ function renderDevices(devices) {
       el('span', { class: 'dot-live', 'aria-hidden': 'true' }),
       el('div', { class: 'grow' },
         el('span', { class: 'name' }, d.guest ? `${d.name}（朋友）` : d.name),
-        el('span', { class: 'meta' }, `${lasts(d)} · 最近活动 ${ago(d.last_seen)}`),
+        el('span', { class: 'meta' }, metaOf(d, lasts(d), `最近活动 ${ago(d.last_seen)}`)),
       ),
       el('button', { class: 'danger', onclick: async () => {
         if (!confirm(d.guest ? `确定移除朋友「${d.name}」？再次加入需要重新发送邀请链接。` : `确定移除「${d.name}」？该设备需要重新配对才能再次连接。`)) return;
@@ -1420,26 +1429,27 @@ function peerTag(p) {
   if (p.dsh) return el('span', { class: 'pill-tag pill-ok' }, '在线');
   return el('span', { class: 'pill-tag pill-muted' }, '已发现');
 }
+const GUIDE_TEXT = $('tailscaleGuideText').textContent;
 async function loadPeers() {
   $('peersNote').textContent = '扫描中…';
   $('ctlErr').textContent = '';
   try {
-    const { peers } = await api('api/remote/peers');
+    const { peers, lan_hint } = await api('api/remote/peers');
+    // #2902: on a Mac an unanswered or refused 「本地网络」 permission hides every computer on the Wi-Fi.
+    $('tailscaleGuideText').textContent = GUIDE_TEXT + (lan_hint ? lan_hint.replace(/^。/, '') + '。' : '');
     selected = peers.find(p => p.online && p.ip === selected?.ip);
     $('connect').hidden = !selected;
     const ul = $('peers');
     ul.replaceChildren();
     $('tailscaleGuide').hidden = peers.length > 0;
     if (!peers.length) {
-      ul.innerHTML = '<li class="empty">暂无可选主机。请在两台电脑启动 Tailscale 并加入同一网络，然后重新扫描。</li>';
-      $('tailscaleGuideText').textContent = '当前组网暂未发现其他主机（同 Wi-Fi 手机扫码互连不受影响）。';
+      ul.innerHTML = '<li class="empty">暂无可选主机。两台电脑连同一个 Wi-Fi，或都连着 Tailscale；在对方电脑开启配对码后重新扫描。</li>';
     }
     for (const p of peers) {
       const li = el('li', { class: 'peer' + (p.online ? '' : ' off') + (selected && selected.ip === p.ip ? ' sel' : '') },
-        el('span', { class: 'pill-tag pill-muted' }, '已发现'),
         el('div', { class: 'grow' },
           el('span', { class: 'name' }, p.dsh_name || p.name),
-          el('span', { class: 'meta' }, `${p.ip}${p.os ? ' · ' + p.os : ''}`),
+          el('span', { class: 'meta' }, `${p.ip}${p.os ? ' · ' + p.os : ''}${p.via === 'lan' ? ' · 同一个 Wi-Fi' : ''}`),
         ),
         peerTag(p));
       if (p.online) li.onclick = () => select(p, li);
@@ -1451,9 +1461,8 @@ async function loadPeers() {
     $('connect').hidden = true;
     $('ctlErr').textContent = e.message;
     $('peersNote').textContent = '';
-    $('peers').innerHTML = '<li class="empty">无法发现主机。请检查两台电脑的 Tailscale 状态后重新扫描。</li>';
+    $('peers').innerHTML = '<li class="empty">无法发现主机。请确认两台电脑连同一个 Wi-Fi，或都连着 Tailscale，然后重新扫描。</li>';
     $('tailscaleGuide').hidden = false;
-    $('tailscaleGuideText').textContent = '电脑间连接需在两台电脑启动 Tailscale 并加入同一网络；同 Wi-Fi 的手机扫码不受影响。';
   }
 }
 function select(p, li) {
@@ -1527,7 +1536,7 @@ if (navigator.locks?.request) {
 $('digits').addEventListener('keydown', e => { if (e.key === 'Enter') $('doConnect').click(); });
 $('doConnect').onclick = async () => {
   if (!selected) {
-    $('ctlErr').textContent = '请先在下方 Tailscale 列表中选择目标主机；只有 6 位码无法确定连接地址。';
+    $('ctlErr').textContent = '请先在下方主机列表中选择目标主机；只有 6 位码无法确定连接地址。';
     return;
   }
   const code = $('digits').value.replace(/\D/g, '');
@@ -1563,7 +1572,7 @@ async function loadLinks() {
     for (const l of links) {
       ul.append(el('li', null,
         deviceIcon({}),
-        el('div', { class: 'grow' }, el('span', { class: 'name' }, l.name), el('span', { class: 'meta' }, lasts(l))),
+        el('div', { class: 'grow' }, el('span', { class: 'name' }, l.name), el('span', { class: 'meta' }, metaOf(l, l.via === 'rtc' ? l.host : '', lasts(l)))),
         el('button', { class: 'btn-xs primary', onclick: () => open(l, '') }, '打开'),
         el('button', { class: 'btn-xs', onclick: async () => {
           if (!confirm(`确定断开「${l.name}」？再次连接需要重新输入配对码。`)) return;
@@ -1796,7 +1805,12 @@ $('back').onclick = () => { $('viewer').classList.remove('on'); $('frame').src =
   try {
     const s = await api('api/pair/code');
     if (s.waiting) {
-      $('hostErr').textContent = '刚才生成的配对码仍在等待连接；如需查看新数字，请点击「开启手机扫码与配对码」。';
+      // #2902: a plain hint, not red, and gone as soon as that code is used, expires or is cancelled.
+      $('hostErr').replaceChildren(el('span', { class: 'hint' }, '刚才生成的配对码还在等待连接；要看数字，点「开启手机扫码与配对码」。'));
+      const left = setInterval(async () => {
+        if (currentCode) return clearInterval(left);
+        try { if (!(await api('api/pair/code')).waiting) { clearInterval(left); $('hostErr').textContent = ''; loadDevices(); } } catch { /* keep */ }
+      }, 2000); // 来源：沿用 showCode 里 codePoll 的 2 秒
     }
   } catch { /* ignore */ }
   if (typeof window !== 'undefined') loadPeripherals();

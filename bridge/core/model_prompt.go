@@ -27,9 +27,10 @@ func modelSwitchPromptForPath(exe string) string {
 
 // ModelSwitchInstructions is the model-control block for adapters without native
 // system-prompt injection; they hand it to the engine as their TurnPreamble, which
-// sends it once per agent context (inject.go, #1903).
+// sends it once per agent context (inject.go, #1903). Since #2907 it is one line pointing
+// at the full skill (ModelGuidePath), not the skill itself.
 func ModelSwitchInstructions() string {
-	return modelControlHead + "\n" + modelSwitchPromptForExe() + "\n" + modelControlEnd
+	return modelControlHead + "\n" + modelControlBrief() + "\n" + modelControlEnd
 }
 
 // PrependModelSwitchInstructions puts ModelSwitchInstructions before prompt (codex: its

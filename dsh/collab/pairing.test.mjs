@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ALIVE_EVERY_MS, CODE_TTL_MS, MAX_ATTEMPTS, UNTIL_GRACE_MS, tempDuration, PairClient, PairError, PairHost, PairListener, REMOTE_OWNER, hostHandler, isTailnetAddress,
-  pairApiRoute, remoteProxyRoute, rewriteRemoteHTML, tailnetPeers, PAIR_COOKIE, isLANAddress, isOnLink, computerName, lanAddress, lanName, phoneName,
+  pairApiRoute, remoteProxyRoute, rewriteRemoteHTML, tailnetPeers, PAIR_COOKIE, isLANAddress, isOnLink, computerName, lanAddress, lanCandidates, lanName, phoneName,
 } from './pairing.mjs';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'collab-pair-'));
@@ -637,7 +637,7 @@ test('a phone on a home network with global IPv6 is on-link; the same prefix fro
   assert.equal(isOnLink('not an ip', ifaces), false);
 });
 
-test('LAN phone: QR opens the page, the page pairs by itself and remembers the phone, events reach it', async t => {
+test('LAN phone: QR opens the page; #2902 the number, cookie and credential are refused in plain http on the Wi-Fi', async t => {
   const ip = lanAddress();
   if (ip === undefined) return t.skip('no private IPv4 on this machine');
   const host = new PairHost({ file: join(dir(), 'd.json') });
@@ -673,13 +673,111 @@ test('LAN phone: QR opens the page, the page pairs by itself and remembers the p
   const page = await at('/', { headers: { accept: 'text/html' } });
   assert.equal(page.status, 200);
   assert.match(page.text, /"name":"box.local"/);
-  const ua = 'Mozilla/5.0 (Linux; Android 15; SM-S938B Build/AP3A) Chrome/131';
-  const paired = await at('/collab/pair/browser', { method: 'POST', body: { code: made.body.code, remember: true }, headers: { 'user-agent': ua } });
-  assert.equal(paired.status, 200, paired.text);
-  const cookie = String(paired.headers['set-cookie']).split(';')[0];
-  assert.match(String(paired.headers['set-cookie']), /Max-Age=/, 'remembered across browser restarts');
-  assert.equal(host.list()[0].name, '安卓手机 SM-S938B');
-  assert.equal(host.list()[0].mode, 'remember');
-  assert.match((await at('/collab', { headers: { cookie, accept: 'text/html' } })).text, /channel/);
-  assert.match((await at('/collab/api/events', { headers: { cookie }, first: true })).text, /data: hi/);
+  // #2902: pairing and everything behind it go inside the encrypted channel (lan-pair-2902.test.mjs); in plain http only refusals.
+  const paired = await at('/collab/pair/browser', { method: 'POST', body: { code: made.body.code, remember: true } });
+  assert.equal(paired.status, 403, paired.text);
+  assert.equal(JSON.parse(paired.text).code, 'insecure');
+  assert.equal(paired.headers['set-cookie'], undefined);
+  assert.equal(host.list().length, 0);
+  assert.equal(host.codeLive(), true, 'a refused plain request does not use up the number');
+  const { token } = host.claim({ code: made.body.code, mode: 'remember', name: 'p', kind: 'browser' });
+  for (const headers of [{ cookie: `dsh_pair=${token}`, accept: 'text/html' }, { authorization: `Bearer ${token}` }]) {
+    const r = await at('/collab', { headers });
+    assert.equal(r.status, 403, JSON.stringify(headers));
+    assert.doesNotMatch(r.text, /channel/);
+  }
+  // An old cookie at the page: cleared, and the page says why (pair once more).
+  const stale = await at('/', { headers: { cookie: `dsh_pair=${token}`, accept: 'text/html' } });
+  assert.match(String(stale.headers['set-cookie']), /dsh_pair=;.*Max-Age=0/);
+});
+
+// ---- #2899: another computer on the same Wi-Fi, no Tailscale ----
+
+const HOME_NET = { en0: [{ family: 'IPv4', address: '192.168.31.111', cidr: '192.168.31.111/24', internal: false }],
+  utun4: [{ family: 'IPv4', address: '100.92.234.51', cidr: '100.92.234.51/32', internal: false }],
+  docker0: [{ family: 'IPv4', address: '172.17.0.1', cidr: '172.17.0.1/16', internal: false }],
+  lo0: [{ family: 'IPv4', address: '127.0.0.1', cidr: '127.0.0.1/8', internal: true }] };
+
+test('same Wi-Fi candidates: own /24 only, without this machine, tunnels or containers', () => {
+  const ips = lanCandidates(HOME_NET);
+  assert.equal(ips.length, 253);
+  assert.ok(ips.includes('192.168.31.177') && !ips.includes('192.168.31.111'));
+  assert.ok(ips.every(a => a.startsWith('192.168.31.')));
+  assert.equal(lanCandidates({ en0: [{ family: 'IPv4', address: '10.1.2.3', cidr: '10.1.2.3/8', internal: false }] }).length, 253, 'a wide subnet is not scanned whole');
+  assert.deepEqual(lanCandidates({ en0: [{ family: 'IPv4', address: '8.8.8.9', cidr: '8.8.8.9/24', internal: false }] }), []);
+});
+
+function fakeRes() {
+  const out = {};
+  return { out, writeHead(status) { out.status = status; }, end(body) { out.json = JSON.parse(body); }, setHeader() {}, on() {} };
+}
+
+test('no Tailscale: the computer on the same Wi-Fi is listed; one reachable both ways shows once', async () => {
+  const hellos = { '192.168.31.177': { app: 'dsh-collab', id: 'nas', name: 'NAS', waiting: true }, '192.168.31.5': { app: 'dsh-collab', id: 'self', name: '我' },
+    '192.168.31.6': { app: 'dsh-collab', id: 'mini', name: 'mini' }, '100.64.0.6': { app: 'dsh-collab', id: 'mini', name: 'mini' } };
+  const client = new PairClient({ file: '/nonexistent/pair-links.json', request: async ({ host }) => { if (!hellos[host]) throw new Error('off'); return { status: 200, body: hellos[host] }; } });
+  const ask = async peers => {
+    const res = fakeRes();
+    await pairApiRoute({ method: 'GET', headers: {} }, res, new URL('http://x/collab/api/remote/peers'), { client, peers, lan: () => ({ id: 'self' }), near: () => lanCandidates(HOME_NET) });
+    return res.out;
+  };
+  const without = await ask(async () => { throw new PairError('tailnet', '找不到 Tailscale'); });
+  assert.equal(without.status, 200);
+  assert.deepEqual(without.json.peers.map(p => [p.ip, p.via, p.waiting]), [['192.168.31.177', 'lan', true], ['192.168.31.6', 'lan', false]]);
+  const both = await ask(async () => [{ name: 'mini', ip: '100.64.0.6', online: true, os: 'macOS' }]);
+  assert.deepEqual(both.json.peers.map(p => [p.ip, p.via]), [['192.168.31.177', 'lan'], ['100.64.0.6', 'tailnet']]);
+});
+
+test('#2902 a computer already connected is not listed again under 已发现; another one on its old address is', async () => {
+  const hellos = { '192.168.31.177': { app: 'dsh-collab', id: 'nas', name: 'NAS', hostId: 'K-nas' }, '192.168.31.6': { app: 'dsh-collab', id: 'mini', name: 'mini', hostId: 'K-other' },
+    '192.168.31.7': { app: 'dsh-collab', id: 'pi', name: 'pi' }, '100.64.0.8': { app: 'dsh-collab', id: 'ts', name: 'ts' } };
+  const client = new PairClient({ file: '/nonexistent/pair-links.json', request: async ({ host }) => { if (!hellos[host]) throw new Error('off'); return { status: 200, body: hellos[host] }; } });
+  const link = (id, host, extra) => client.links.set(id, { id, name: id, host, port: 3082, token: 't', mode: 'remember', expires_at: null, created_at: 1, ...extra });
+  link('nas', '192.168.31.50', { hostId: 'K-nas' }); // moved: found by key at .177
+  link('mini', '192.168.31.6', { hostId: 'K-mini' }); // its old address now answers with another key
+  link('pi', '192.168.31.7', { legacy: true }); // old plain-http link: stays listed to pair again
+  link('ts', '100.64.0.8'); // Tailscale link, no key: by address
+  const res = fakeRes();
+  await pairApiRoute({ method: 'GET', headers: {} }, res, new URL('http://x/collab/api/remote/peers'), { client, peers: async () => [{ name: 'ts', ip: '100.64.0.8', online: true, os: 'linux' }], lan: () => ({ id: 'self' }), near: () => lanCandidates(HOME_NET) });
+  assert.deepEqual(res.out.json.peers.map(p => p.ip).sort(), ['192.168.31.6', '192.168.31.7']);
+  assert.equal(client.list().find(l => l.id === 'nas').hostId, 'K-nas');
+});
+
+test('connecting takes the same Wi-Fi and the tailnet; another subnet and public addresses are refused on both ends', async () => {
+  const tried = [];
+  const client = { connect: async ({ host }) => { tried.push(host); return {}; } };
+  const onLink = a => isOnLink(a, HOME_NET);
+  const connect = async host => {
+    const res = fakeRes();
+    await pairApiRoute({ method: 'POST', headers: {} }, res, new URL('http://x/collab/api/remote/links'), { client, onLink, readJSON: async () => ({ host, code: '123456', mode: 'temp' }) });
+    return res.out;
+  };
+  for (const ok of ['192.168.31.177', '100.64.0.6', '127.0.0.1']) assert.equal((await connect(ok)).status, 200, ok);
+  for (const bad of ['192.168.32.5', '10.0.0.5', '8.8.8.8', 'example.com', '']) {
+    const r = await connect(bad);
+    assert.equal(r.status, 400, bad);
+    assert.match(r.json.error, /Wi-Fi.*Tailscale/);
+  }
+  assert.deepEqual(tried, ['192.168.31.177', '100.64.0.6', '127.0.0.1']);
+  const host = { claim: () => ({ token: 't', device: {} }) };
+  const handler = hostHandler({ host, name: 'nas', route: () => {}, whois: async () => undefined, onLink });
+  const claim = async remoteAddress => {
+    const res = fakeRes();
+    const body = Buffer.from('{"code":"123456","mode":"temp"}');
+    await handler({ method: 'POST', url: '/collab/pair/claim', headers: {}, socket: { remoteAddress },
+      on(ev, fn) { if (ev === 'data') fn(body); if (ev === 'end') fn(); return this; } }, res);
+    return res.out.status;
+  };
+  // #2902: on the Wi-Fi the number no longer goes in plain http (it goes inside the encrypted channel).
+  assert.equal(await claim('::ffff:192.168.31.111'), 403);
+  assert.equal(await claim('100.64.0.6'), 200);
+  assert.equal(await claim('192.168.32.5'), 403);
+  assert.equal(await claim('8.8.8.8'), 403);
+});
+
+test('#2902: only a Mac gets the 「本地网络」 permission hint', async () => {
+  const { macLanHint } = await import('./pairing.mjs');
+  assert.match(macLanHint('darwin'), /系统设置 › 隐私与安全性 › 本地网络/);
+  assert.equal(macLanHint('linux'), '');
+  assert.equal(macLanHint('win32'), '');
 });

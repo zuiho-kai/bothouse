@@ -12,7 +12,7 @@
 // gets nowhere: finishing the DTLS handshake needs the phone's own key, which never leaves it.
 // WebRTC on the computer side: node-datachannel (libdatachannel bindings, MPL-2.0, prebuilt for
 // macOS, Windows and Linux).
-import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify as verifySig } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import WebSocket from 'ws';
-import { inviteId, loadJSON, saveJSON } from './pairing.mjs';
+import { PairError, inviteId, loadJSON, phoneName, saveJSON } from './pairing.mjs';
 
 // 部署在 RackNerd 的中继，固定 IP + Let's Encrypt IP 证书（~/wiki/infra/access/hosts/racknerd.md，#2186 审稿 1）；自建或测试用环境变量换（plugin.mjs）。
 export const DEFAULT_RELAY = 'https://23.94.57.60';
@@ -46,7 +46,40 @@ const PEERS_PER_DEVICE = 3;
 const GATHER_MAX_MS = 5000;
 const BAD_GATEWAY = 502;
 // 本机响应里透传给手机的头（#2186 审稿 10），同 pairing.mjs PASS_RESPONSE 的思路，加上跳转。
-const PASS_HEADERS = ['content-type', 'content-disposition', 'cache-control', 'etag', 'last-modified', 'location', 'content-range', 'accept-ranges']; // 来源：RFC 9110 15.6.3 Bad Gateway，连不上本机转接口时回它
+// #2902: x-collab-pair lets a computer driving this one over the channel tell "kicked" from other 401s.
+const PASS_HEADERS = ['content-type', 'content-disposition', 'cache-control', 'etag', 'last-modified', 'location', 'content-range', 'accept-ranges', 'x-collab-pair'];
+// #2902: request headers a channel request may carry (pairing.mjs PASS_REQUEST; Authorization is set here from the channel's credential).
+const PASS_REQUEST = ['accept', 'accept-language', 'content-type', 'if-none-match', 'if-modified-since', 'range', 'last-event-id', 'cache-control']; // 来源：RFC 9110 15.6.3 Bad Gateway，连不上本机转接口时回它
+
+// #2902 同 Wi-Fi 直连：还没认证的通道最多这么多条（多了关最旧的），通道开了这么久还没认证/配上就关。
+// 30 秒：配对码是在通道建好之后才发，人已经在输入框前；电脑端连上即发。
+const LAN_PENDING_MAX = 8;
+const LAN_AUTH_MS = 30_000;
+// 签名串的前缀，换算法时换版本号。
+export const LAN_SIG_PREFIX = 'bh-lan-answer-v1';
+const LAN_SDP_MAX = 32 * 1024;
+
+/** The DTLS fingerprint an SDP announces (first a=fingerprint line), lower-cased; undefined when none. */
+export const sdpFingerprint = sdp => (/^a=fingerprint:[ \t]*(\S+[ \t]+\S+)/mi.exec(String(sdp ?? '')) ?? [])[1]?.toLowerCase().replace(/[ \t]+/, ' ');
+/** What this computer signs when answering on the same Wi-Fi: binds its answer (and DTLS key) to the asker's nonce and DTLS key. */
+export const lanAnswerText = ({ hostId, nonce, offerFp, sdp }) => `${LAN_SIG_PREFIX}|${hostId}|${nonce}|${offerFp}|${sdp}`;
+/** hostId of a base64 SPKI Ed25519 public key (same as loadIdentity). */
+export const hostIdOf = publicKey => createHash('sha256').update(Buffer.from(String(publicKey ?? ''), 'base64')).digest('hex');
+
+/**
+ * #2902: the asking side's check of a signed same-Wi-Fi answer. True only when the key hashes to
+ * `hostId`, the signature covers our nonce and our own offer's DTLS fingerprint, and the answer
+ * carries a fingerprint (so the DTLS handshake that follows can only finish with that computer).
+ */
+export function verifyLanAnswer({ hostId, publicKey, nonce, offer, sdp, sig }) {
+  try {
+    if (typeof hostId !== 'string' || hostIdOf(publicKey) !== hostId) return false;
+    const offerFp = sdpFingerprint(offer);
+    if (offerFp === undefined || sdpFingerprint(sdp) === undefined) return false;
+    const key = createPublicKey({ key: Buffer.from(publicKey, 'base64'), format: 'der', type: 'spki' });
+    return verifySig(null, Buffer.from(lanAnswerText({ hostId, nonce, offerFp, sdp })), key, Buffer.from(String(sig ?? ''), 'base64'));
+  } catch { return false; }
+}
 
 const hmacHex = (key, text) => createHmac('sha256', key).update(text).digest('hex');
 /** One JSON message as data-channel strings, split into pieces when it would exceed FRAME_MAX (the phone page reassembles). */
@@ -210,7 +243,7 @@ export class PhoneRemote {
 
   get hostId() { return this.identity.hostId; }
 
-  wanted() { return this.host.invitesLive() || this.host.list().some(d => d.mode === 'remember' && d.kind === 'browser'); }
+  wanted() { return this.host.invitesLive() || this.host.list().some(d => d.mode === 'remember' && d.kind === 'browser' && d.legacy !== true); }
 
   async inviteStatus({ install = false } = {}) {
     try {
@@ -467,7 +500,8 @@ export class PhoneRemote {
     const o = JSON.parse(text);
     if (o?.join !== undefined) return this.join(o, signal);
     const d = this.host.devices.get(String(o?.d ?? ''));
-    if (d === undefined || d.mode !== 'remember') return { error: '这台手机没有和电脑配对，或已被电脑断开。请回家连上同一个 WiFi，在电脑上点「让手机连我」重新扫码。', code: 'revoked' };
+    // #2902: a phone whose credential went over plain http on the Wi-Fi is retired until it pairs again.
+    if (d === undefined || d.mode !== 'remember' || d.legacy === true) return { error: '这台手机没有和电脑配对，或已被电脑断开。请回家连上同一个 WiFi，在电脑上点「让手机连我」重新扫码。', code: 'revoked' };
     const key = Buffer.from(d.token_hash, 'hex');
     if (typeof o.sdp !== 'string' || !sameHex(o.mac, hmacHex(key, offerText({ h: this.hostId, d: d.id, ts: o.ts, sdp: o.sdp })))) return { error: '连接信息校验没通过', code: 'bad-sign' };
     if (!this.fresh(o.ts, o.mac)) return { error: '连接信息过期了（手机时间和电脑差太多，或是旧的请求），请再试一次。', code: 'stale' };
@@ -475,27 +509,59 @@ export class PhoneRemote {
     return { sdp, mac: hmacHex(key, answerText({ h: this.hostId, d: d.id, ts: o.ts, sdp })) };
   }
 
-  /** Answer one offer; the data channel that opens is bound to device `d`. */
-  async accept(offer, d) {
-    const ndc = await this.rtc();
-    const PeerConnection = ndc.PeerConnection ?? ndc.default?.PeerConnection;
-    const pc = new PeerConnection(`phone-${d.id.slice(0, 8)}`, { iceServers: STUN });
-    this.peers.add(pc);
-    let mine = this.byDevice.get(d.id);
-    if (mine === undefined) this.byDevice.set(d.id, mine = []);
+  /**
+   * #2902: a computer or phone on the same Wi-Fi asks over the pairing port (plain http). No
+   * credential travels there: we answer its offer, sign the answer with this computer's Ed25519
+   * key (bound to the asker's nonce and its DTLS fingerprint) and only inside the encrypted data
+   * channel does it prove a remembered credential or send the pairing number.
+   */
+  async lanAnswer(body, { address } = {}) {
+    const sdp = body?.sdp, nonce = body?.nonce;
+    if (typeof sdp !== 'string' || sdp.length > LAN_SDP_MAX || typeof nonce !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) throw new PairError('mode', 'bad offer');
+    const offerFp = sdpFingerprint(sdp);
+    if (offerFp === undefined) throw new PairError('mode', 'bad offer');
+    // Same Wi-Fi: host addresses are enough, no STUN.
+    const answer = await this.accept(sdp, undefined, { iceServers: [], address });
+    const { hostId, publicKey, privateKey } = this.identity;
+    const sig = sign(null, Buffer.from(lanAnswerText({ hostId, nonce, offerFp, sdp: answer })), privateKey).toString('base64');
+    return { sdp: answer, hostId, publicKey, sig };
+  }
+
+  /** Register an open peer connection under a device (kick closes them; cap per device). */
+  bind(deviceId, pc) {
+    let mine = this.byDevice.get(deviceId);
+    if (mine === undefined) this.byDevice.set(deviceId, mine = []);
+    if (mine.includes(pc)) return;
     mine.push(pc);
     while (mine.length > PEERS_PER_DEVICE) { const old = mine.shift(); this.peers.delete(old); try { old.close(); } catch { /* gone */ } }
+  }
+
+  /**
+   * Answer one offer. With a device `d` (from outside, offer signed with its credential) the data
+   * channel is bound to it; without (#2902 same Wi-Fi) the channel must authenticate or pair inside.
+   */
+  async accept(offer, d, { iceServers = STUN, address } = {}) {
+    const ndc = await this.rtc();
+    const PeerConnection = ndc.PeerConnection ?? ndc.default?.PeerConnection;
+    const pc = new PeerConnection(d === undefined ? 'lan' : `phone-${d.id.slice(0, 8)}`, { iceServers });
+    this.peers.add(pc);
+    if (d !== undefined) this.bind(d.id, pc);
+    else {
+      this.lanPending ??= [];
+      this.lanPending.push(pc);
+      while (this.lanPending.length > LAN_PENDING_MAX) { const old = this.lanPending.shift(); this.peers.delete(old); try { old.close(); } catch { /* gone */ } }
+    }
     const drop = () => {
       this.peers.delete(pc);
-      const list = this.byDevice.get(d.id);
-      if (list !== undefined) { const i = list.indexOf(pc); if (i >= 0) list.splice(i, 1); if (list.length === 0) this.byDevice.delete(d.id); }
+      if (this.lanPending !== undefined) { const i = this.lanPending.indexOf(pc); if (i >= 0) this.lanPending.splice(i, 1); }
+      for (const [id, list] of this.byDevice) { const i = list.indexOf(pc); if (i >= 0) list.splice(i, 1); if (list.length === 0) this.byDevice.delete(id); }
       try { pc.close(); } catch { /* gone */ }
     };
     const port = await this.loopback();
     let dead;
     const died = new Promise(r => { dead = r; });
     pc.onStateChange(state => { if (state === 'failed' || state === 'closed') { drop(); dead(); } });
-    pc.onDataChannel(dc => this.serve(dc, d.id, port, drop));
+    pc.onDataChannel(dc => this.serve(dc, d?.id, port, drop, d === undefined ? { pc, address } : undefined));
     // Answer once this computer knows its public address (first STUN answer) or gathering ends;
     // a blocked STUN server can hold the end back for a long time. Home addresses come first.
     // A connection that dies meanwhile ends the wait at once (#2186 审稿 5).
@@ -512,8 +578,12 @@ export class PhoneRemote {
     return local.sdp;
   }
 
-  /** One phone's data channel: auth with its credential, then HTTP requests replayed on loopback. */
-  serve(dc, deviceId, port, drop) {
+  /**
+   * One data channel: auth with a credential (or, #2902 on the same Wi-Fi, pair with the number),
+   * then HTTP requests replayed on loopback. `lan` = { pc, address } for a same-Wi-Fi channel, which
+   * may authenticate as any device and may pair; otherwise only device `deviceId` may authenticate.
+   */
+  serve(dc, deviceId, port, drop, lan) {
     let token, fid = 0;
     const open = new Map();
     const paused = new Set();
@@ -530,7 +600,19 @@ export class PhoneRemote {
     try { dc.setBufferedAmountLowThreshold(HIGH_WATER >> 2); } catch { /* old binding */ }
     dc.onBufferedAmountLow?.(() => { for (const r of paused) r.resume(); paused.clear(); });
     const full = () => { try { return dc.bufferedAmount() > HIGH_WATER; } catch { return false; } };
-    dc.onClosed(() => { for (const r of open.values()) r.destroy(); open.clear(); for (const r of paused) r.destroy(); paused.clear(); drop(); });
+    // #2902: a same-Wi-Fi channel that neither authenticates nor pairs in time is closed.
+    const deadline = lan === undefined ? undefined : setTimeout(() => { if (token === undefined) { try { dc.close(); } catch { /* gone */ } drop(); } }, LAN_AUTH_MS);
+    deadline?.unref?.();
+    dc.onClosed(() => { clearTimeout(deadline); for (const r of open.values()) r.destroy(); open.clear(); for (const r of paused) r.destroy(); paused.clear(); drop(); });
+    const authed = (dev, credential) => {
+      token = credential;
+      clearTimeout(deadline);
+      if (lan !== undefined) {
+        const i = this.lanPending?.indexOf(lan.pc) ?? -1;
+        if (i >= 0) this.lanPending.splice(i, 1);
+        this.bind(dev.id, lan.pc);
+      }
+    };
     dc.onMessage(raw => {
       let m;
       try { m = JSON.parse(String(raw)); } catch { return; }
@@ -538,10 +620,11 @@ export class PhoneRemote {
       if (m.t === 'frag' && token === undefined) { out({ t: 'auth-fail' }); dc.close(); return; }
       if (m.t === 'frag') { const whole = join(m); if (whole === undefined) return; try { m = JSON.parse(whole); } catch { return; } }
       if (token === undefined) {
+        if (m.t === 'claim' && lan !== undefined) { this.lanClaim(m, lan, out, authed); return; }
         const dev = m.t === 'auth' ? this.host.verify(m.token) : undefined;
-        if (dev === undefined || dev.id !== deviceId) { out({ t: 'auth-fail' }); dc.close(); return; }
-        token = m.token;
-        out({ t: 'auth-ok' });
+        if (dev === undefined || (deviceId !== undefined && dev.id !== deviceId)) { out({ t: 'auth-fail' }); dc.close(); return; }
+        authed(dev, m.token);
+        out({ t: 'auth-ok', device: this.host.view(dev), host_name: this.name });
         return;
       }
       if (m.t === 'cancel') {
@@ -551,8 +634,9 @@ export class PhoneRemote {
         return;
       }
       if (m.t !== 'req' || typeof m.path !== 'string' || !m.path.startsWith('/')) return;
-      const headers = { authorization: `Bearer ${token}`, accept: String(m.headers?.accept ?? '*/*') };
-      if (m.headers?.['content-type'] !== undefined) headers['content-type'] = String(m.headers['content-type']);
+      const headers = { authorization: `Bearer ${token}` };
+      for (const h of PASS_REQUEST) if (m.headers?.[h] !== undefined) headers[h] = String(m.headers[h]);
+      headers.accept ??= '*/*';
       const body = m.body === undefined ? undefined : Buffer.from(String(m.body), 'base64');
       if (body !== undefined) headers['content-length'] = body.length;
       const up = httpRequest({ host: '127.0.0.1', port, method: String(m.method ?? 'GET'), path: m.path, headers }, res => {
@@ -573,5 +657,30 @@ export class PhoneRemote {
       open.set(m.id, up);
       up.end(body);
     });
+  }
+
+  /**
+   * #2902: the pairing number, sent inside the encrypted channel. Right number: the credential goes
+   * back on the same channel, which is from then on that device's. Wrong: say why, the channel stays
+   * (PairHost counts the attempts).
+   */
+  async lanClaim(m, lan, out, authed) {
+    if (this.claiming === lan.pc) return;
+    this.claiming = lan.pc;
+    try {
+      const browser = m.kind === 'browser';
+      const address = lan.address ?? (() => { try { return lan.pc.getSelectedCandidatePair()?.remote?.address; } catch { return undefined; } })() ?? '';
+      const { token, device } = this.host.claim({
+        code: m.code, mode: browser ? (m.remember === true ? 'remember' : 'temp') : m.mode,
+        name: browser ? phoneName(m.ua) : m.name, address, duration_ms: browser ? undefined : m.duration_ms, kind: browser ? 'browser' : 'dsh', via: 'rtc',
+      });
+      authed(this.host.devices.get(device.id), token);
+      const away = browser && device.mode === 'remember' ? await this.outside?.(token, device).catch(() => undefined) : undefined;
+      out({ t: 'claimed', token, device, host_name: this.name, outside: away ?? null });
+    } catch (err) {
+      out({ t: 'claim-fail', code: err instanceof PairError ? err.code : 'internal', error: err instanceof PairError ? err.message : 'internal error' });
+    } finally {
+      if (this.claiming === lan.pc) this.claiming = undefined;
+    }
   }
 }

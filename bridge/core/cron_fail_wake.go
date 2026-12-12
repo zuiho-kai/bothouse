@@ -32,6 +32,7 @@ func wakeOnCronFailure(e *Engine, job *CronJob, runErr error, streak int) {
 		Prompt:       cronFailureWakePrompt(job, runErr),
 		InjectIfBusy: true,
 		Forward:      true,
+		OwnerOnly:    job.OwnerOnly,
 		CreatedAt:    now,
 	}
 	if err := e.timerScheduler.addJob(wake, true); err != nil {
