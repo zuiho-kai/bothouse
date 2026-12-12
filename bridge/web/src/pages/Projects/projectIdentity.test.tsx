@@ -23,6 +23,7 @@ vi.mock('@/api/providers', () => ({
   listProviders: async () => ({ providers: [], active_provider: '' }),
   addProvider: vi.fn(), removeProvider: vi.fn(), activateProvider: vi.fn(),
   listGlobalProviders: async () => ({ providers: [] }), saveProviderRefs: vi.fn(),
+  listModels: async () => ({ models: [], current: '' }), setModel: vi.fn(),
 }));
 vi.mock('@/api/heartbeat', () => ({
   getHeartbeat: async () => null, pauseHeartbeat: vi.fn(), resumeHeartbeat: vi.fn(),
