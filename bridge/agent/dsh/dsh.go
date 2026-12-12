@@ -36,6 +36,9 @@ type Agent struct {
 	// built from (withChannelFolderPersona); both empty otherwise.
 	channelRoleDir, sharedAgentsHome string
 	channelAddDirs                   []string // the channel's extra folders, named in the persona copy
+	// userPermissionMode: the config's env sets DSH_PERMISSION_MODE, so the member's mode picks
+	// no preset and a resume is never refused for it (permission.go).
+	userPermissionMode bool
 }
 
 // Name is the agent type in config, session keys and logs.
@@ -48,6 +51,7 @@ func (a *Agent) DSHKeyTarget() core.DSHKeyTarget { return core.ResolveDSHKeyTarg
 // New builds a DSH agent from project options.
 func New(opts map[string]any) (core.Agent, error) {
 	opts = applyDSHDefaults(opts)
+	userPermissionMode := envHasKey(opts["env"], permissionModeEnv)
 	opts = withNoAutoCompact(opts)
 	opts, channelRoleDir, sharedAgentsHome := withChannelFolderPersona(opts)
 	cmd, _ := opts["cmd"].(string)
@@ -67,8 +71,48 @@ func New(opts map[string]any) (core.Agent, error) {
 		return a, nil
 	}
 	base.SetFenceHook(true) // the fence-guard hook is on DSH's hook bridge (core fenceGuardCLIs)
+	// DSH's ACP has no availableModes / session/set_mode: the member's mode picks DSH's own
+	// permission preset at boot, so a mode change applies from the next session.
+	base.SetNoSessionSetMode(true)
+	base.SetStartEnv(func(mode string) []string {
+		if userPermissionMode {
+			return nil // the config's env names a preset: the user's choice stands
+		}
+		return []string{permissionModeEnv + "=" + dshPermissionMode(mode)}
+	})
 	_, channelAddDirs := core.ChannelFolderOptions(opts)
-	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs, sharedAgentsHome: sharedAgentsHome}, nil
+	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs, sharedAgentsHome: sharedAgentsHome, userPermissionMode: userPermissionMode}, nil
+}
+
+// DSH picks its permission preset from DSH_PERMISSION_MODE; the preset names are DSH's own
+// (dsh-base/cordis.patch.yml:243-276: read-only = read-only tools + ask, danger-full-access =
+// everything + never ask).
+const (
+	permissionModeEnv = "DSH_PERMISSION_MODE"
+	dshFullAccess     = "danger-full-access"
+	dshReadOnly       = "read-only"
+)
+
+// dshPermissionMode maps the member's mode to DSH's preset: yolo and its aliases run with full
+// access, anything else asks.
+func dshPermissionMode(mode string) string {
+	if core.IsYoloModeStr(mode) {
+		return dshFullAccess
+	}
+	return dshReadOnly
+}
+
+// envHasKey reports whether the config's env option sets key.
+func envHasKey(env any, key string) bool {
+	switch m := env.(type) {
+	case map[string]any:
+		_, ok := m[key]
+		return ok
+	case map[string]string:
+		_, ok := m[key]
+		return ok
+	}
+	return false
 }
 
 // applyDSHDefaults fills cmd "dsh", args ["--profile", "acp"] (dsh --help: the profile under

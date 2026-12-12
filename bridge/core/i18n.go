@@ -177,6 +177,10 @@ const (
 	MsgQueueFull                 MsgKey = "queue_full"
 	MsgMessageQueued             MsgKey = "message_queued"
 	MsgInsertedIntoFreshSession  MsgKey = "inserted_into_fresh_session"
+	MsgSessionPermissionChanged  MsgKey = "session_permission_changed"
+	MsgSessionResumeFailed       MsgKey = "session_resume_failed"
+	MsgSessionFallbackHandoff    MsgKey = "session_fallback_handoff"
+	MsgSessionFallbackHistory    MsgKey = "session_fallback_history"
 	MsgMessageQueuedWaiting      MsgKey = "message_queued_waiting"
 	MsgMessageQueuedAgeUnknown   MsgKey = "message_queued_age_unknown"
 	MsgNoToolsAllowed            MsgKey = "no_tools_allowed"
@@ -1534,6 +1538,34 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "↪ 她正在開新會話，你的話會併進這一輪",
 		LangJapanese:           "↪ 新しいセッションを開始中です。メッセージはこのターンに含めます。",
 		LangSpanish:            "↪ Abriendo una sesión nueva; tu mensaje entra en este turno.",
+	},
+	MsgSessionPermissionChanged: {
+		LangEnglish:            "ℹ️ Permission settings changed; started a new session.",
+		LangChinese:            "ℹ️ 权限设置已更改，已新建会话。",
+		LangTraditionalChinese: "ℹ️ 權限設定已變更，已建立新會話。",
+		LangJapanese:           "ℹ️ 権限設定が変更されたため、新しいセッションを開始しました。",
+		LangSpanish:            "ℹ️ Cambió la configuración de permisos; se inició una sesión nueva.",
+	},
+	MsgSessionResumeFailed: {
+		LangEnglish:            "⚠️ Could not resume the previous session; started a new session.",
+		LangChinese:            "⚠️ 旧会话恢复失败，已改开新会话。",
+		LangTraditionalChinese: "⚠️ 舊會話恢復失敗，已改開新會話。",
+		LangJapanese:           "⚠️ 前のセッションを再開できなかったため、新しいセッションを開始しました。",
+		LangSpanish:            "⚠️ No se pudo reanudar la sesión anterior; se inició una sesión nueva.",
+	},
+	MsgSessionFallbackHandoff: {
+		LangEnglish:            " Recent messages and task state are carried over, with channel history for context.",
+		LangChinese:            "带上最近的对话原文和任务状态，再加频道记录补回上下文。",
+		LangTraditionalChinese: "帶上最近的對話原文和任務狀態，再加頻道記錄補回上下文。",
+		LangJapanese:           "直近の会話とタスク状態を引き継ぎ、チャンネル履歴で文脈を補います。",
+		LangSpanish:            " Se conservan los mensajes recientes y el estado de la tarea, con el historial del canal como contexto.",
+	},
+	MsgSessionFallbackHistory: {
+		LangEnglish:            " Previous context is restored from channel history.",
+		LangChinese:            "之前的上下文靠频道记录补回。",
+		LangTraditionalChinese: "之前的上下文靠頻道記錄補回。",
+		LangJapanese:           "チャンネル履歴から前の文脈を補います。",
+		LangSpanish:            " El contexto anterior se recupera del historial del canal.",
 	},
 	MsgLocalGateInserted: {
 		LangEnglish:            "↪ Added to the current turn.",

@@ -405,6 +405,10 @@ func isYoloModeStr(mode string) bool {
 	}
 }
 
+// IsYoloModeStr is isYoloModeStr for agent packages that map the member's mode to a CLI's own
+// permission preset (agent/dsh).
+func IsYoloModeStr(mode string) bool { return isYoloModeStr(mode) }
+
 // isYoloMode reports whether an Agent's currently configured mode represents YOLO / full-auto permission mode.
 func isYoloMode(a Agent) bool {
 	if a == nil {

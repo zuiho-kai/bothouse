@@ -1040,7 +1040,17 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if err != nil {
 		// If resume/continue failed, try a fresh session as fallback.
 		if startSessionID != "" && input == nil && e.ctx.Err() == nil {
-			slog.Error("session resume failed, falling back to fresh session",
+			level := slog.LevelError
+			reason := "旧会话恢复失败"
+			noticeKey := MsgSessionResumeFailed
+			logMessage := "session resume failed, falling back to fresh session"
+			if errors.Is(err, ErrSessionPermissionChanged) {
+				level = slog.LevelInfo
+				reason = "session permission settings changed"
+				noticeKey = MsgSessionPermissionChanged
+				logMessage = "session permissions changed, starting fresh session"
+			}
+			slog.Log(e.ctx, level, logMessage,
 				"session_key", sessionKey, "failed_session_id", startSessionID,
 				"error", err, "elapsed", startElapsed)
 			// Clear the stale session ID so CompareAndSetAgentSessionID can
@@ -1048,7 +1058,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			session.SetAgentSessionID("", agent.Name())
 			_, canHandoff := agent.(SessionHandoffReader)
 			if canHandoff {
-				session.SetHandoffFrom(startSessionID, "旧会话恢复失败")
+				session.SetHandoffFrom(startSessionID, reason)
 			}
 			sessions.Save()
 			startAt = time.Now()
@@ -1058,12 +1068,14 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			startElapsed = time.Since(startAt)
 			startedFresh = true
 			if err == nil {
-				slog.Info("fresh session started after resume failure",
+				slog.Info("fresh session started after resume fallback",
 					"session_key", sessionKey, "elapsed", startElapsed)
 				// maomao fork: never lose context silently.
-				notice := "⚠️ 旧会话恢复失败，已改开新会话；之前的上下文靠频道记录补回"
+				notice := e.i18n.T(noticeKey)
 				if canHandoff {
-					notice = "⚠️ 旧会话恢复失败，已改开新会话；带上最近的对话原文和任务状态，再加频道记录补回"
+					notice += e.i18n.T(MsgSessionFallbackHandoff)
+				} else {
+					notice += e.i18n.T(MsgSessionFallbackHistory)
 				}
 				go e.send(p, replyCtx, notice)
 			}
@@ -1163,7 +1175,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState
 
-	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", isResume, "elapsed", startElapsed)
+	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", !startedFresh, "elapsed", startElapsed)
 
 	e.emitEvent(HookEvent{
 		Event:      HookEventSessionStarted,
@@ -1171,7 +1183,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		Platform:   p.Name(),
 		Extra: map[string]any{
 			"agent_session_id": session.GetAgentSessionID(),
-			"is_resume":        isResume,
+			"is_resume":        !startedFresh,
 		},
 	})
 
