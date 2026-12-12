@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mentionsMember } from '../../../collab/cloudweb.mjs'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
 import { ServiceError, createChannelSource, type ChannelSnapshot, type ChannelTransport } from '../src/client/channel-source.ts'
 import { zh } from '../src/client/locales.ts'
@@ -38,6 +39,52 @@ function props(state: ChannelSnapshot, send: ChannelsPageProps['send'] = async (
 }
 
 describe('channels page', () => {
+  it('#3237 uses the current author name and avatar on loaded and refreshed history', () => {
+    const first = { ...ready.messages[0]!, name: 'Original', text: 'Written by Original' }
+    const messages = [
+      first,
+      { ...first, id: 2, author: 'other', text: 'Different member' },
+      { ...first, id: 3, author: '', text: 'Legacy message' },
+      { ...first, id: 4, author_kind: 'user' as const, text: 'Reply', reply_to: { id: first.id, author_kind: first.author_kind, author: first.author, name: first.name, text: first.text } },
+    ]
+    const original = { ...ready.members[0]!, name: 'Original', avatar: 'orange' }
+    const renamed = { ...original, name: 'Renamed', avatar: 'upload:avatar.png', avatarVersion: 'new' }
+    const other = { ...original, id: 'other', name: 'Original', avatar: 'blue' }
+    const state = { ...ready, thinking: {}, messages }
+    const page = ({ members }: Pick<ChannelSnapshot, 'members'>) => <ChannelsPage {...props({ ...state, members })} />
+    const { container, rerender, unmount } = render(page({ members: [original, other] }))
+    const row = (root: HTMLElement, id: number) => root.querySelector(`[data-message-id="${id}"]`)!
+    const author = (root: HTMLElement, id: number) => row(root, id).querySelector(`.${css.author}`)?.textContent
+    expect(author(container, 1)).toBe('Original')
+    expect(row(container, 1).querySelector(`.${css.avatar}`)?.textContent).toBe('O')
+    expect(row(container, 1).querySelector(`.${css.avatarImage}`)?.getAttribute('src')).toContain('orange')
+
+    const current = { members: [renamed, other] }
+    rerender(page(current))
+    const expectCurrent = (root: HTMLElement) => {
+      expect(author(root, 1)).toBe('Renamed')
+      expect(row(root, 1).querySelector(`.${css.avatar}`)?.textContent).toBe('R')
+      expect(row(root, 1).querySelector(`.${css.avatarImage}`)?.getAttribute('src')).toContain('avatar.png?v=new')
+      expect(row(root, 1).textContent).toContain('Written by Original')
+      expect(author(root, 2)).toBe('Original')
+      expect(author(root, 3)).toBe('Original')
+      expect(author(root, 4)).toBe('Original')
+      expect(row(root, 4).querySelector(`.${css.quoteAuthor}`)?.textContent).toBe('Renamed')
+      expect(row(root, 4).textContent).toContain('Written by Original')
+    }
+    expectCurrent(container)
+    unmount()
+    const refreshed = render(page(current))
+    expectCurrent(refreshed.container)
+
+    const human = { ...original, kind: 'human' as const, name: 'Same ID human' }
+    refreshed.rerender(page({ members: [other, human] }))
+    expect(author(refreshed.container, 1)).toBe('Original')
+    expect(row(refreshed.container, 1).querySelector(`.${css.avatarImage}`)).toBeNull()
+    expect(row(refreshed.container, 1).querySelector(`.${css.avatarButton}`)).toBeNull()
+    expect(row(refreshed.container, 4).querySelector(`.${css.quoteAuthor}`)?.textContent).toBe('Original')
+  })
+
   it('colors valid mentions while composing, preserves raw tags and sends the original text', async () => {
     const send = vi.fn(async () => {})
     const members = [{ id: 'ju', name: '橘', mentionId: '12345', kind: 'bot' as const, online: true }]
@@ -531,7 +578,7 @@ describe('channels page', () => {
   // User 12-11 (「还不如做成小弹唱窗 类似discord」): an author's avatar opens the member card beside it.
   it('opens the member card from a message avatar; outside press and Esc close it; @ inserts at the caret, keeping the draft (#123)', () => {
     const send = vi.fn(async () => {})
-    const people = { ...ready, thinking: {}, members: [{ id: 'ju', name: '橘', kind: 'human' as const, online: true }] }
+    const people = { ...ready, thinking: {}, members: [{ id: 'ju', name: '橘', kind: 'human' as const, online: true }], messages: ready.messages.map(message => ({ ...message, author_kind: 'user' as const })) }
     render(<ChannelsPage {...props(people, send)} />)
     const input = screen.getByRole('combobox') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '你好世界', selectionStart: 2, selectionEnd: 2 } })
@@ -576,6 +623,46 @@ describe('channels page', () => {
     expect(input.value).toBe('你好 @小白 世界')
     expect(document.activeElement).toBe(input)
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it.each(['context menu', 'profile card'])('#3237 sends mentions to the selected channel member from the %s', async (entry) => {
+    const send = vi.fn(async (_text: string) => {})
+    const current = [
+      { id: 'here', name: 'Same Name', kind: 'dsh' as const, online: true, rooms: [1] },
+      { id: 'also-here', name: 'Different Name', kind: 'dsh' as const, online: true, rooms: [1] },
+    ]
+    const departed = { ...current[0]!, id: 'departed', rooms: [2] }
+    const messages = [departed, current[0]!].map((member, index) => ({
+      ...ready.messages[0]!, id: index + 1, author: member.id, name: 'Previous name',
+    }))
+    const { container } = render(<ChannelsPage {...props({ ...ready, members: [departed, ...current], messages, thinking: {} }, send)} />)
+    const input = screen.getByRole('combobox')
+    const mentionFrom = (id: number) => {
+      const row = container.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
+      const avatar = within(row).getByRole('button', { name: zh.memberPanelOpen.replace('{name}', 'Same Name') })
+      if (entry === 'context menu') {
+        fireEvent.contextMenu(avatar)
+      } else {
+        fireEvent.click(avatar)
+        const card = within(screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', 'Same Name') }))
+        const mention = card.queryByRole('button', { name: zh.memberActionMention })
+        if (mention !== null) fireEvent.click(mention)
+      }
+    }
+    const submit = async () => {
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+      expect(send).toHaveBeenCalledOnce()
+      const text = send.mock.calls[0]![0]
+      send.mockClear()
+      return current.filter(member => mentionsMember(text, member)).map(member => member.id)
+    }
+
+    fireEvent.change(input, { target: { value: 'Draft' } })
+    mentionFrom(1)
+    expect(await submit()).toEqual([])
+
+    mentionFrom(2)
+    expect(await submit()).toEqual(['here'])
   })
 
   it('keeps system messages and departed authors as plain avatars', () => {

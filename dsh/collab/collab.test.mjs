@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { Store, publicMessage, MAX_TEXT } from './store.mjs';
 import { Hub } from './hub.mjs';
-import { CloudWebGateway, CAPABILITIES, progressCard, PROGRESS_PREFIX, roomKey } from './cloudweb.mjs';
+import { CloudWebGateway, CAPABILITIES, mentionsMember, progressCard, PROGRESS_PREFIX, roomKey } from './cloudweb.mjs';
 import { resolveConfig } from './plugin.mjs';
 import { LeadState } from './lead-state.mjs';
 import { Roster } from './roster.mjs';
@@ -763,6 +763,7 @@ test('external member: wrong credential, the shared token and a removed member a
   assert.equal(second.closed.code, 4002);
   assert.equal(hub.members.has(member.id), false);
   assert.equal(dial(rotated.credential), undefined);
+  assert.equal(connect(gw, `bot=${member.id}&name=Replacement`).of('register_ack')[0].ok, false);
 
   assert.throws(() => roster.createExternal({ name: 'NoRoom', rooms: [] }), /exactly one/);
   assert.throws(() => roster.createExternal({ name: 'TwoRooms', rooms: [1, 2] }), /exactly one/);
@@ -1051,6 +1052,166 @@ test('hub: a draft is shown but never fanned out; commit writes the full text an
   assert.deepEqual(seen2, [], 'a repeat after restart fans out nothing');
   assert.equal(again.store.page(1, undefined, 10).length, 1);
   again.store.close();
+});
+
+test('#3237 a new member cannot take a transient historical author ID after restart', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'collab-history-author-')), 'collab.sqlite3');
+  const store = new Store(path);
+  const { hub, gw } = externalSetup(store);
+  store.ensureRoom(1, 'general');
+  const bot = connect(gw, 'bot=writer&name=Original');
+  assert.equal(bot.of('register_ack')[0].ok, true);
+  bot.frame({ type: 'reply', reply_ctx: 'room-1', content: 'Written by Original' });
+  const [original] = store.page(1);
+  assert.equal(original.author, 'writer');
+  assert.equal(store.member(original.author), undefined, 'the socket-only member has no roster row');
+  await tick();
+  gw.closeAll();
+  hub.store.close();
+
+  const restarted = externalSetup(new Store(path));
+  try {
+    assert.equal(restarted.hub.members.has(original.author), false);
+    const newRole = await restarted.roster.create({ name: 'Writer', rooms: [1], cli: 'codex' });
+    const recipient = connect(restarted.gw, 'bot=recipient&name=Recipient');
+    restarted.hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Reply to Original', replyTo: original.id });
+    await tick();
+    const reply = recipient.of('message').at(-1);
+    assert.equal(reply.reply_to_author, 'Original', 'the persisted reply belongs to the old bot');
+    assert.equal(reply.reply_to_role_id, original.author);
+    assert.equal(reply.reply_to_text, 'Written by Original');
+    assert.notEqual(newRole.id, original.author);
+    assert.equal(restarted.hub.messageAuthorName(restarted.store.message(original.id)), 'Original');
+
+    recipient.frame({ type: 'team_workspace', ref_id: 'history', op: 'messages', reply_ctx: 'room-1' });
+    const history = recipient.of('team_workspace_ack').at(-1).messages;
+    assert.deepEqual(history.map(({ author, name, text }) => [author, name, text]), [
+      ['writer', 'Original', 'Written by Original'],
+      ['owner', 'Owner', 'Reply to Original'],
+    ]);
+
+    const reconnected = connect(restarted.gw, 'bot=writer&name=OriginalRenamed');
+    assert.equal(reconnected.of('register_ack')[0].ok, true, 'the same socket identity can reconnect');
+    assert.equal(restarted.hub.messageAuthorName(restarted.store.message(original.id)), 'OriginalRenamed');
+
+    restarted.roster.remove(newRole.id);
+    assert.equal(connect(restarted.gw, `bot=${newRole.id}&name=Replacement`).of('register_ack')[0].ok, false);
+  } finally {
+    restarted.gw.closeAll();
+    restarted.store.close();
+  }
+});
+
+for (const reference of ['room_access', 'bindings', 'jobs']) {
+  for (const kind of ['local', 'external']) {
+    test(`new ${kind} members cannot inherit an ID retained only in ${reference} after restart`, async () => {
+      const path = join(mkdtempSync(join(tmpdir(), 'collab-member-id-')), 'collab.sqlite3');
+      const original = new Store(path);
+      try {
+        original.ensureRoom(1, 'general');
+        if (reference === 'room_access') original.setMemberAccess(1, 'writer', 'full');
+        if (reference === 'bindings') original.db.prepare('INSERT INTO bindings (member_id, room_id, session_id, context_cursor) VALUES (?, ?, ?, ?)').run('writer', 1, 'original-session', 0);
+        if (reference === 'jobs') {
+          const { message } = original.append(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Original task' });
+          original.db.prepare("INSERT INTO jobs (member_id, room_id, trigger_id, state, created_at) VALUES (?, ?, ?, 'pending', ?)").run('writer', 1, message.id, 0);
+        }
+      } finally { original.close(); }
+
+      const { store, hub, gw, roster } = externalSetup(new Store(path));
+      try {
+        assert.equal(store.member('writer'), undefined);
+        assert.equal(hub.members.has('writer'), false);
+        const input = { name: 'Writer', rooms: [1] };
+        const member = kind === 'local' ? await roster.create({ ...input, cli: 'codex' }) : roster.createExternal(input).member;
+        const inherited = store.db.prepare(`SELECT * FROM ${reference} WHERE member_id = ?`).all(member.id);
+        assert.deepEqual(inherited, [], 'the new member must not inherit stored permissions, sessions or jobs');
+        assert.notEqual(member.id, 'writer');
+        assert.equal(store.db.prepare(`SELECT COUNT(*) AS n FROM ${reference} WHERE member_id = ?`).get('writer').n, 1, 'the original identity retains its state');
+      } finally {
+        gw.closeAll();
+        store.close();
+      }
+    });
+  }
+}
+
+test('member IDs skip stored references in random fallback candidates too', async (t) => {
+  const { store, gw, roster } = externalSetup();
+  try {
+    const candidates = [0.5, 0.25];
+    const occupied = `m-${candidates[0].toString(36).slice(2, 8)}`;
+    const available = `m-${candidates[1].toString(36).slice(2, 8)}`;
+    store.setMemberAccess(1, occupied, 'full');
+    const random = t.mock.method(Math, 'random', () => candidates.shift());
+    const member = await roster.create({ name: '作者', rooms: [1], cli: 'codex' });
+    assert.equal(store.accessChoice(1, member.id), undefined);
+    assert.equal(member.id, available);
+    assert.equal(random.mock.callCount(), 2);
+  } finally {
+    gw.closeAll();
+    store.close();
+  }
+});
+
+test('#3237 cloud-web uses current member names for live senders and reply metadata', async () => {
+  const { hub, gw: gateway, roster, dial } = externalSetup();
+  try {
+    const managed = await roster.create({ name: 'Writer', rooms: [1], cli: 'codex' });
+    await roster.update(managed.id, { name: 'Original' });
+    const writer = connect(gateway, 'bot=writer&name=Original');
+    const recipient = connect(gateway, 'bot=recipient&name=Recipient');
+    writer.frame({ type: 'reply', reply_ctx: 'room-1', content: 'Written by Original' });
+    await tick();
+    const [original] = hub.store.page(1);
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+    await roster.update(managed.id, { name: 'Renamed' });
+    const other = roster.createExternal({ name: 'Original', rooms: [1] });
+    const otherSocket = dial(other.credential);
+
+    // A row deferred before the rename still carries its send-time snapshot.
+    gateway.onNew(original);
+    const delivered = recipient.of('message').at(-1);
+    assert.equal(delivered.user_id, 'writer');
+    assert.equal(delivered.user_name, 'Renamed');
+    assert.equal(delivered.content, 'Written by Original');
+
+    writer.frame({ type: 'reply', reply_ctx: 'room-1', content: 'New reply' });
+    await tick();
+    assert.equal(recipient.of('message').at(-1).user_name, 'Renamed');
+    assert.equal(hub.store.page(1).at(-1).name, 'Renamed');
+    assert.equal(hub.store.message(original.id).name, 'Original');
+
+    hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Reply to Original', replyTo: original.id });
+    await tick();
+    const reply = recipient.of('message').at(-1);
+    assert.equal(reply.reply_to_role_id, 'writer');
+    assert.equal(reply.reply_to_author, 'Renamed');
+    assert.equal(reply.quote, '[回复 Renamed：Written by Original] ');
+    assert.equal(reply.content, 'Reply to Original');
+
+    recipient.frame({ type: 'reply', reply_ctx: 'room-1', content: `@${reply.reply_to_author} follow-up` });
+    await tick();
+    const followUp = writer.of('message').at(-1);
+    assert.equal(followUp.user_id, 'recipient');
+    assert.equal(followUp.content, '@Renamed follow-up');
+    assert.deepEqual(followUp.members.filter(member => mentionsMember(followUp.content, member)).map(member => member.id), ['writer']);
+    assert.equal(otherSocket.of('message').at(-1).mentioned, false);
+
+    recipient.frame({ type: 'reply', reply_ctx: 'room-1', content: '@Original separate follow-up' });
+    await tick();
+    const otherFollowUp = otherSocket.of('message').at(-1);
+    assert.equal(otherFollowUp.mentioned, true);
+    assert.deepEqual(otherFollowUp.members.filter(member => mentionsMember(otherFollowUp.content, member)).map(member => member.id), [other.member.id]);
+
+    hub.removeMember('writer');
+    gateway.onNew(original);
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+    gateway.onNew({ ...original, author: '' });
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+  } finally {
+    gateway.closeAll();
+    hub.store.close();
+  }
 });
 
 test('cloud-web reply ids: a reply to a task card carries the card id (reply_to_id); a reply frame with ref_id is acked with its row id', async () => {

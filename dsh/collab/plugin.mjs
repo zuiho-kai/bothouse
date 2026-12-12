@@ -602,7 +602,14 @@ export async function apply(ctx, rawConfig) {
     if (auth?.member !== undefined && !JSON.parse(auth.member.rooms).includes(store.settingsRoom(Number(m[1])))) return json(res, 404, { error: 'room not found' });
     const before = url.searchParams.get('before');
     const rows = store.page(Number(m[1]), before === null ? undefined : Number(before), url.searchParams.get('limit'));
-    return json(res, 200, { messages: rows.map(r => publicMessage(r, store)) });
+    const messages = rows.map(row => {
+      const message = publicMessage(row, store);
+      message.name = hub.messageAuthorName(row);
+      const quote = message.reply_to;
+      if (quote && !quote.deleted) quote.name = hub.messageAuthorName(quote);
+      return message;
+    });
+    return json(res, 200, { messages });
   }
 
   async function browserRoute(req, res) {

@@ -4,7 +4,7 @@
 //   ws(s)://<host>/cloud-web/ws?bot=<member id>&name=<display>&mention_id=<digits>&avatar=<slug|http(s) URL>
 // Rooms are addressed as "room-<id>", messages as "hub-<id>".
 import { checkAvatar } from './avatars.mjs';
-import { CollabError, MAX_NAME, MAX_TEXT, messageAttachments, publicMessage, quotePrefix } from './store.mjs';
+import { CollabError, MAX_NAME, MAX_TEXT, messageAttachments, quotePrefix } from './store.mjs';
 import { oversizedNote } from './attachments.mjs';
 import { ChannelApprovals, parseCard } from './approvals.mjs';
 import { credentialHash, rowToExternal } from './roster.mjs';
@@ -235,12 +235,12 @@ function stepChips(steps, state) {
 }
 
 /** reply_to_* frame fields for a reply (store.quote result); {} for a plain message. */
-function replyToFields(quoted, store, msg) {
+function replyToFields(quoted, hub, msg) {
   if (msg.reply_to == null) return {};
-  const ref = store.message(msg.reply_to);
+  const ref = hub.store.message(msg.reply_to);
   // A deleted original, or one from another room, names nobody (bridge hub_message.go reply rule).
   if (ref === undefined || ref.deleted || ref.room_id !== msg.room_id) return { reply_to_id: String(msg.reply_to), reply_to_gone: true };
-  const fields = { reply_to_id: String(ref.id), reply_to_author: ref.name, reply_to_text: ref.text ?? quoted?.text ?? '' };
+  const fields = { reply_to_id: String(ref.id), reply_to_author: hub.messageAuthorName(ref), reply_to_text: ref.text ?? quoted?.text ?? '' };
   if (ref.author_kind === 'role') fields.reply_to_role_id = ref.author;
   return fields;
 }
@@ -342,8 +342,9 @@ export class CloudWebGateway {
     const project = typeof frame.project === 'string' ? frame.project : '';
     const id = clean(url.searchParams.get('bot') || project).slice(0, MAX_NAME);
     const existing = this.hub.members.get(id);
-    // #321: the shared token cannot take the place of a stored external member.
-    if (frame.type !== 'register' || !id || RESERVED_IDS.has(id) || existing?.external || (existing !== undefined && existing.kind !== 'bot' && existing.kind !== 'dsh')) {
+    // The shared token cannot take the place of a stored external or removed member.
+    if (frame.type !== 'register' || !id || RESERVED_IDS.has(id) || existing?.external
+      || (existing ? existing.kind !== 'bot' && existing.kind !== 'dsh' : this.hub.store.member(id)?.removed)) {
       send(ws, { type: 'register_ack', ok: false, error: 'bad register' });
       ws.close(WS_BAD_REGISTER, 'bad register');
       return undefined;
@@ -519,7 +520,9 @@ export class CloudWebGateway {
     const quoted = this.hub.store.quote(msg);
     // The replied-to row's id (same id space as a task card's preview_handle and a reply_ack),
     // so the bridge can find the work it belongs to (core.Message.Reference, reply_task.go).
-    const replyTo = replyToFields(quoted, this.hub.store, msg);
+    const replyTo = replyToFields(quoted, this.hub, msg);
+    const quote = quotePrefix(quoted && { ...quoted, name: replyTo.reply_to_author ?? quoted.name });
+    const authorName = this.hub.messageAuthorName(msg);
     // #1798: who answers a message calling no one here (the room's primary role, or its only agent);
     // the bridge gives it that member alone (hub_message.go readHubMessage).
     const defaultReply = fromAgent ? undefined : this.hub.defaultReplyIn(msg.room_id)?.id;
@@ -540,7 +543,7 @@ export class CloudWebGateway {
       if (answered.has(member.id)) continue;
       const frame = {
         type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
-        user_id: msg.author, user_name: msg.name, content: text, reply_ctx: roomKey(msg.room_id),
+        user_id: msg.author, user_name: authorName, content: text, reply_ctx: roomKey(msg.room_id),
         from_bot: fromAgent, members: wireMembers(members), ...attached, ...replyTo,
         // #2751: an external bot runs elsewhere; it gets no path on this computer.
         ...(member.external ? {} : { ...folderFields(this.hub.store, msg.room_id), ...this.accessOf(msg.room_id, member.id) }),
@@ -550,7 +553,6 @@ export class CloudWebGateway {
       if (!fromAgent && msg.author_kind === 'user' && msg.author !== 'owner') frame.guest = true;
       // #321: a bothouse role's bridge works out who is called; an external bot is told (docs/external-member.md).
       if (member.external) frame.mentioned = mentionsMember(text, member);
-      const quote = quotePrefix(quoted);
       if (quote) frame.quote = quote;
       if (tooBig) frame.note = tooBig;
       if (room !== undefined) frame.chat_name = room.name.replace(/\s+/g, ' ');
@@ -643,7 +645,7 @@ export class CloudWebGateway {
         const raw = d.before == null ? '' : String(d.before).replace(/^hub-/, '');
         const before = /^\d+$/.test(raw) ? Number(raw) : undefined;
         const messages = store.page(id, before, Number(d.limit) || 200).map(r => ({
-          id: `hub-${r.id}`, author_kind: r.author_kind, author: r.author, name: r.name,
+          id: `hub-${r.id}`, author_kind: r.author_kind, author: r.author, name: this.hub.messageAuthorName(r),
           text: r.text, created_at: r.created_at,
           ...(messageAttachments(r).length ? { attachments: messageAttachments(r).map(a => ({ name: a.name })) } : {}),
         }));
@@ -701,7 +703,7 @@ export class CloudWebGateway {
   }
 
   async fromBot(bot, d) {
-    const { member } = bot;
+    const member = this.hub.members.get(bot.member.id) ?? bot.member;
     switch (d.type) {
       case 'ping': send(bot.ws, { type: 'pong' }); return;
       case 'permission_resolved': {

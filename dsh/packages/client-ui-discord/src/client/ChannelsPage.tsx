@@ -110,11 +110,11 @@ function compactComposer(): boolean {
 }
 
 /** The quoted original above a reply; a deleted original shows only a placeholder. */
-function Quote({ quote, t, members, onMention }: { quote: ChannelQuote; t: T; members?: readonly ChannelMember[]; onMention?: (member: ChannelMember) => void }) {
+function Quote({ quote, authorName, t, members, onMention }: { quote: ChannelQuote; authorName?: string; t: T; members?: readonly ChannelMember[]; onMention?: (member: ChannelMember) => void }) {
   if (quote.deleted === true) return <div className={`${css.quote} ${css.quoteDeleted}`}>{t('replyDeleted')}</div>
   return (
     <div className={css.quote}>
-      <span className={css.quoteAuthor}>{quote.name}</span>
+      <span className={css.quoteAuthor}>{authorName ?? quote.name}</span>
       <span>{members ? renderQuoteMentions(quote.text, members, onMention) : quote.text}</span>
     </div>
   )
@@ -561,8 +561,9 @@ const LONG_PRESS_MS = 450
 /** #3118: a message taller than this folds to MESSAGE_FOLD_CLAMP px with a 展开全文 button. */
 const MESSAGE_FOLD_AFTER = 400
 
-function MessageRow({ message, member, members, t, onConfigure, avatarOpen = false, onAvatar, onMention, onReview, onDecide, onReply, onTask, onRetry, retrying, tasks, focused, cardView, onCardView, own, grouped, enter, queuedFor, taskCardShown = true, toolsOpen = false, onLongPress, chatRoom = false, runFailure, onShowRun }: {
+function MessageRow({ message, member, members, quoteAuthor, t, onConfigure, avatarOpen = false, onAvatar, onMention, onReview, onDecide, onReply, onTask, onRetry, retrying, tasks, focused, cardView, onCardView, own, grouped, enter, queuedFor, taskCardShown = true, toolsOpen = false, onLongPress, chatRoom = false, runFailure, onShowRun }: {
   message: ChannelMessage
+  quoteAuthor?: string
   /** #1884: this row is the newest reply of a run that had failed steps. */
   runFailure?: RunFailure
   onShowRun?: (cardId: number) => void
@@ -589,7 +590,7 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
   avatarOpen?: boolean
   /** User 12-11 (「类似discord」): the avatar opens the member card next to it. */
   onAvatar: (anchor: HTMLElement) => void
-  onMention: (member: ChannelMember) => void
+  onMention: (member: ChannelMember) => boolean
   /** #1023 收下 on a delivered web page. */
   onReview?: (id: number, verdict: 'done' | 'rework', note?: string) => Promise<void>
   onDecide: ChannelActions['decidePermission']
@@ -726,6 +727,7 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
   // #115: a row that arrived live rises in once (yours from the composer); history never animates.
   // #2186 审稿 10: a friend the owner invited is also author_kind 'user'; only the owner's own rows are "mine".
   const mine = fromOwner(message)
+  const authorName = message.author_kind === 'role' && member?.kind !== 'human' ? member?.name ?? message.name : message.name
   const enterClass = enter === undefined ? '' : mine ? css.enterOwn : css.enter
   const enterStyle = enter ? { animationDelay: `${enter * ENTER_STAGGER_MS}ms` } : undefined
 
@@ -824,20 +826,20 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
       {grouped
         ? <time className={css.gutterTime} title={fullTime} dateTime={new Date(message.created_at * 1000).toISOString()}>{clockOf(message.created_at)}</time>
         : member === undefined || message.author_kind === 'system'
-        ? <Avatar id={message.author} name={message.name} avatar={member?.avatar} avatarVersion={member?.avatarVersion} {...memberLook(member)} />
+        ? <Avatar id={message.author} name={authorName} avatar={member?.avatar} avatarVersion={member?.avatarVersion} {...memberLook(member)} />
         : (
             // User 12-11 (「类似discord」): the avatar opens the member card beside it; a right click mentions.
             <span className={css.avatarAnchor}>
               <button type="button" className={css.avatarButton} aria-label={t('memberPanelOpen', { name: member.name })} title={t('memberPanelOpen', { name: member.name })} aria-haspopup="dialog" aria-expanded={avatarOpen} onClick={(event) => { onAvatar(event.currentTarget) }}
-                onContextMenu={(event) => { event.preventDefault(); onMention(member) }}>
-                <Avatar id={member.id} name={message.name} avatar={member.avatar} avatarVersion={member.avatarVersion} {...memberLook(member)} />
+                onContextMenu={(event) => { if (onMention(member)) event.preventDefault() }}>
+                <Avatar id={member.id} name={authorName} avatar={member.avatar} avatarVersion={member.avatarVersion} {...memberLook(member)} />
               </button>
             </span>
           )}
       <div className={css.messageBody}>
-        {message.reply_to !== undefined && <Quote quote={message.reply_to} t={t} members={members} onMention={onMention} />}
+        {message.reply_to !== undefined && <Quote quote={message.reply_to} authorName={quoteAuthor} t={t} members={members} onMention={onMention} />}
         <div className={grouped ? `${css.messageHead} ${css.messageHeadGrouped}` : css.messageHead}>
-          {!grouped && <span className={css.author}>{message.name}</span>}
+          {!grouped && <span className={css.author}>{authorName}</span>}
           {!grouped && <time className={css.time} title={fullTime} dateTime={new Date(message.created_at * 1000).toISOString()}>{clockOf(message.created_at)}</time>}
           {message.edited_at !== undefined && <span className={css.edited} title={new Date(message.edited_at * 1000).toLocaleString()}>{t('messageEdited')}</span>}
           {queuedFor !== undefined && <span className={css.queuedTag} title={t('queuedFor', { names: queuedFor.join('、') })}>{t('queuedTag')}</span>}
@@ -926,7 +928,7 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
           : role === 'permission'
           ? (
               // Pending requests are not rows (visibleMessages): this is the decided one, with its outcome.
-              <PermissionCard messageId={message.id} name={message.name} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
+              <PermissionCard messageId={message.id} name={authorName} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
                 fallback={<HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />} />
             )
           : (
@@ -960,13 +962,14 @@ export function runTitle(title: unknown, author: string): string {
 
 /** One pending permission request in the tray above the composer (#113). */
 function PermTrayItem({ message, author, members, onMention, t, onDecide }: { message: ChannelMessage; author: ChannelMember | undefined; members?: readonly ChannelMember[]; onMention?: (member: ChannelMember) => void; t: T; onDecide: ChannelActions['decidePermission'] }) {
+  const name = message.author_kind === 'role' && author?.kind !== 'human' ? author?.name ?? message.name : message.name
   const labels = useMemo(() => ({ code: { copyLabel: t('copyCode'), copiedLabel: t('copiedCode') }, footnotes: t('footnotes') }), [t])
   const markdown = useMemo(() => softBreaksToHard(message.text), [message.text])
   const card = useMemo(() => parseCard(message), [message])
   return (
     <div className={css.permTrayItem} data-message-id={message.id}>
-      <PermissionCard messageId={message.id} name={message.name} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
-        avatar={<Avatar id={message.author} name={message.name} avatar={author?.avatar} avatarVersion={author?.avatarVersion} {...memberLook(author)} small />}
+      <PermissionCard messageId={message.id} name={name} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
+        avatar={<Avatar id={message.author} name={name} avatar={author?.avatar} avatarVersion={author?.avatarVersion} {...memberLook(author)} small />}
         fallback={<HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />} />
     </div>
   )
@@ -1689,6 +1692,10 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     ? state.members.filter(m => m.kind === 'human' || m.id === dmWith)
     : state.members.filter(m => !m.rooms?.length || (channelId !== undefined && m.rooms.includes(channelId)))
   const byId = new Map(visibleMembers.map(m => [m.id, m]))
+  const rolesById = new Map(state.members.filter(m => m.kind !== 'human').map(m => [m.id, m]))
+  const roleAuthor = (message: Pick<ChannelMessage, 'author_kind' | 'author'>) =>
+    message.author_kind === 'role' ? rolesById.get(message.author) : undefined
+  const messageMember = (message: ChannelMessage) => message.author_kind === 'role' ? roleAuthor(message) : byId.get(message.author)
   // A progress update may hide the original unread row; place the divider at
   // the next visible unread message without losing the original reading boundary.
   const firstUnread = unread !== undefined && unread.roomId === state.roomId
@@ -1804,7 +1811,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const sideNarrow = !boardOpen && sideWidth < 150
   const agentMembers = visibleMembers.filter(m => m.kind !== 'human')
   const people = peopleOf(visibleMembers.filter(m => m.kind === 'human'), state.guests, state.me, t)
-  const popoutMember = popout === undefined ? undefined : visibleMembers.find(m => m.id === popout.id) ?? people.find(m => m.id === popout.id) ?? popout.member
+  const popoutMember = popout === undefined ? undefined : byId.get(popout.id) ?? rolesById.get(popout.id) ?? people.find(m => m.id === popout.id) ?? popout.member
   const placeholder = dmWith !== undefined
     ? t('dmPlaceholder', { name: dmPeer?.name ?? room?.name ?? '' })
     : t(compactComposer() || boardOpen ? 'placeholderShort' : 'placeholder', { room: room?.name ?? '' })
@@ -1838,7 +1845,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     setDraft(next.text, next.caret)
   }
 
-  // Avatar menu "@": the same caret insertion as the member list, keeping the draft.
   // #1023: open (or reopen) the private chat with one agent and switch to it.
   const startDm = openDm === undefined ? undefined : (member: ChannelMember): void => {
     setDrawer(undefined)
@@ -1860,8 +1866,14 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     setRoomError(undefined)
     deleteWorkspace(r.id).catch((error: unknown) => { setRoomError(workspaceDeleteText(error, t, r.name)) })
   }
-  const mentionFromAvatar = (member: ChannelMember): void => {
+  // Historical profiles can come from another channel. Mention only a member of this one.
+  const canMention = (member: ChannelMember): boolean => member.kind === 'human'
+    ? people.some(person => person.id === member.id)
+    : byId.get(member.id)?.kind === member.kind
+  const mentionFromAvatar = (member: ChannelMember): boolean => {
+    if (!canMention(member)) return false
     pickFromList(member)
+    return true
   }
 
   const submitRoom = (): void => {
@@ -2435,7 +2447,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                   message={m}
                   // #1017: a command line or its folded answer above is no bubble to group under.
                   grouped={continues(visibleMessages[index - 1], m) && !answerIds.has(visibleMessages[index - 1]?.id ?? -1) && !(fromOwner(visibleMessages[index - 1]) && commandLine(visibleMessages[index - 1]?.text ?? '') !== undefined)}
-                  member={byId.get(m.author)}
+                  member={messageMember(m)}
+                  quoteAuthor={m.reply_to && !m.reply_to.deleted ? roleAuthor(m.reply_to)?.name : undefined}
                   members={visibleMembers}
                   t={t}
                   onConfigure={openModelSettings}
@@ -2489,7 +2502,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           permissionCount={pendingPerms.length}
           permissions={pendingPerms.length > 0 && (
             <div className={css.permTray} role="region" aria-label={t('permTray', { count: pendingPerms.length })}>
-              {pendingPerms.map(m => <PermTrayItem key={m.id} message={m} author={byId.get(m.author)} members={visibleMembers} onMention={mentionFromAvatar} t={t} onDecide={decidePermission} />)}
+              {pendingPerms.map(m => <PermTrayItem key={m.id} message={m} author={messageMember(m)} members={visibleMembers} onMention={mentionFromAvatar} t={t} onDecide={decidePermission} />)}
             </div>
           )}
           joins={!state.guest ? (state.joins ?? []) : []}
@@ -2538,7 +2551,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             {replying !== undefined && (
               <div className={css.replyBar}>
                 <span className={css.replyBarText}>
-                  {t('replyingTo', { name: replying.name })}
+                  {t('replyingTo', { name: roleAuthor(replying)?.name ?? replying.name })}
                   {replyDeleted && ` · ${t('replyDeleted')}`}
                 </span>
                 <button type="button" className={css.replyCancel} title={t('cancelReply')} aria-label={t('cancelReply')} onClick={cancelReply}>×</button>
@@ -2712,7 +2725,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           access={folders?.id === folderChat ? folders?.data.access?.members.find(m => m.id === popoutMember.id) : undefined}
           folderSet={folders?.id === folderChat ? folders?.data.folder_set : undefined}
           onPickAccess={setRoomAccess === undefined || folderChat === undefined ? undefined : async (level) => { setFolders({ id: folderChat, data: await setRoomAccess(folderChat, { level, member: popoutMember.id }) }) }}
-          onMention={pickFromList}
+          onMention={canMention(popoutMember) ? mentionFromAvatar : undefined}
           onDm={dmWith === undefined ? startDm : undefined}
           onRemove={state.guest !== true && popoutMember.kind === 'dsh' && popoutMember.editable === true ? (m) => { closePopout(false); confirmRemove(m) } : undefined}
           onClose={closePopout}
