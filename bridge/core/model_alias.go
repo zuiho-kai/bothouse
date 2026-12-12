@@ -43,8 +43,10 @@ func configuredModelAlias(input string) (string, bool) {
 // modelNotFoundRE: the upstream has no such model. new-api relays answer a name no channel serves
 // with code model_not_found and 「分组 X 下模型 Y 无可用渠道」, sent as HTTP 503, so the status
 // alone made it look like a temporary failure: three re-sends and a cooldown, again and again,
-// for a name that will never work (12-12: /model astra, ~20 minutes of 503s).
-var modelNotFoundRE = regexp.MustCompile(`(?i)model_not_found|无可用渠道|模型不存在|unknown model|no such model|model\W{1,3}\S{1,80}\W{0,3} does not exist`)
+// for a name that will never work (12-12: /model astra, ~20 minutes of 503s). Bare 「无可用渠道」
+// is not enough: CC Switch says 「所有供应商已熔断，无可用渠道」 while its breaker is open, which
+// clears in a minute and must stay retryable.
+var modelNotFoundRE = regexp.MustCompile(`(?i)model_not_found|下模型\s*\S{1,80}\s*无可用渠道|模型不存在|unknown model|no such model|model\W{1,3}\S{1,80}\W{0,3} does not exist`)
 
 func isModelNotFoundError(msg string) bool {
 	return modelNotFoundRE.MatchString(msg)

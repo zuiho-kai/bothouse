@@ -24,6 +24,10 @@ func TestModelNotFoundIsPermanent(t *testing.T) {
 	if got := classifyError("", 0, "The model `gpt-9` does not exist or you do not have access to it."); got != errClassPermanent {
 		t.Fatalf("openai does-not-exist: got %v", got)
 	}
+	breaker := `unexpected status 503 Service Unavailable: 所有供应商已熔断，无可用渠道, url: http://127.0.0.1:15721/v1/responses`
+	if got := classifyError("", 503, breaker); got != errClassTransient {
+		t.Fatalf("CC Switch breaker open must stay transient, got %v", got)
+	}
 	if got := classifyError("", 503, "503 Service Unavailable"); got != errClassTransient {
 		t.Fatalf("plain 503 must stay transient, got %v", got)
 	}
