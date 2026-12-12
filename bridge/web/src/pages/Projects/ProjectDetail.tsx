@@ -24,6 +24,7 @@ import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 import { platformMeta } from '@/lib/platformMeta';
+import { formatProviderMissingFields, hasEffectiveProviderConfig } from '@/lib/providerValidation';
 
 const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: string; qr?: boolean }[] = [
   { key: 'feishu', label: 'Feishu / Lark', abbr: 'FS', color: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400', qr: true },
@@ -142,6 +143,8 @@ export default function ProjectDetail() {
   const [showAddProvider, setShowAddProvider] = useState(false);
   const [addMode, setAddMode] = useState<'pick' | 'custom'>('pick');
   const [newProvider, setNewProvider] = useState({ name: '', api_key: '', base_url: '', model: '' });
+  const [providerError, setProviderError] = useState('');
+  const [providerFormError, setProviderFormError] = useState('');
 
   // Interval modal
 
@@ -284,10 +287,68 @@ export default function ProjectDetail() {
 
   const handleAddProvider = async () => {
     if (!name || !newProvider.name) return;
-    await addProvider(name, newProvider);
-    setShowAddProvider(false);
-    setNewProvider({ name: '', api_key: '', base_url: '', model: '' });
-    fetchAll();
+    setProviderFormError('');
+    if (!hasEffectiveProviderConfig(newProvider)) {
+      setProviderFormError(t('providers.incompleteError', { name: newProvider.name }));
+      return;
+    }
+    try {
+      await addProvider(name, newProvider);
+      setShowAddProvider(false);
+      setNewProvider({ name: '', api_key: '', base_url: '', model: '' });
+      fetchAll();
+    } catch (e) {
+      setProviderFormError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleActivateProvider = async (providerName: string) => {
+    if (!name) return;
+    setProviderError('');
+    const provider = providers.find(p => p.name === providerName);
+    if (provider?.incomplete) {
+      setProviderError(t('providers.incompleteError', { name: providerName }));
+      return;
+    }
+    try {
+      await activateProvider(name, providerName);
+      await fetchAll();
+    } catch (e) {
+      setProviderError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleLinkProvider = async (provider: GlobalProvider) => {
+    if (!name) return;
+    setProviderFormError('');
+    if (provider.incomplete) {
+      setProviderFormError(t('providers.incompleteError', { name: provider.name }));
+      return;
+    }
+    setSavingRefs(true);
+    try {
+      await saveProviderRefs(name, [...providerRefs, provider.name]);
+      await fetchAll();
+      setShowAddProvider(false);
+    } catch (e) {
+      setProviderFormError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRefs(false);
+    }
+  };
+
+  const handleUnlinkProvider = async (providerName: string) => {
+    if (!name) return;
+    setProviderError('');
+    setSavingRefs(true);
+    try {
+      await saveProviderRefs(name, providerRefs.filter(r => r !== providerName));
+      await fetchAll();
+    } catch (e) {
+      setProviderError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRefs(false);
+    }
   };
 
   const heartbeatText = (key: ChannelsKey, values?: Record<string, unknown>) =>
@@ -404,8 +465,10 @@ export default function ProjectDetail() {
           {/* Header */}
           <div className="flex justify-between items-center">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('providers.title')}</h3>
-            <Button size="sm" onClick={() => { setAddMode('pick'); setShowAddProvider(true); }}><Plus size={14} /> {t('providers.add')}</Button>
+            <Button size="sm" onClick={() => { setProviderError(''); setProviderFormError(''); setAddMode('pick'); setShowAddProvider(true); }}><Plus size={14} /> {t('providers.add')}</Button>
           </div>
+
+          {providerError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerError}</p>}
 
           {/* Unified provider list */}
           {providers.length === 0 ? (
@@ -441,6 +504,7 @@ export default function ProjectDetail() {
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium text-gray-900 dark:text-white">{p.name}</span>
                       {p.active && <Badge variant="success">{t('providers.active')}</Badge>}
+                      {p.incomplete && <Badge variant="warning">{t('providers.incomplete')}</Badge>}
                       {isGlobal(p.name) && (
                         <Link to="/providers" className="inline-flex items-center gap-0.5 text-[10px] text-gray-400 hover:text-accent transition-colors">
                           <Link2 size={10} /> {t('providers.global', 'global')}
@@ -450,10 +514,15 @@ export default function ProjectDetail() {
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
                       {p.model}{p.base_url ? ` · ${p.base_url}` : ''}
                     </p>
+                    {p.incomplete && p.missing && p.missing.length > 0 && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
+                        {t('providers.missingFields', { fields: formatProviderMissingFields(p.missing, t) })}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0 ml-3">
                     {!p.active && (
-                      <Button size="sm" variant="ghost" onClick={() => { activateProvider(name!, p.name).then(fetchAll); }}>
+                      <Button size="sm" variant="ghost" onClick={() => handleActivateProvider(p.name)}>
                         <Zap size={14} /> {t('providers.activate')}
                       </Button>
                     )}
@@ -463,14 +532,7 @@ export default function ProjectDetail() {
                           size="sm"
                           variant="ghost"
                           className="text-gray-400 hover:text-red-500"
-                          onClick={async () => {
-                            const next = providerRefs.filter(r => r !== p.name);
-                            setSavingRefs(true);
-                            try {
-                              await saveProviderRefs(name!, next);
-                              await fetchAll();
-                            } finally { setSavingRefs(false); }
-                          }}
+                          onClick={() => handleUnlinkProvider(p.name)}
                         >
                           <Trash2 size={14} />
                         </Button>
@@ -501,6 +563,8 @@ export default function ProjectDetail() {
                 >{t('providers.addCustom', 'Add custom')}</button>
               </div>
 
+              {providerFormError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerFormError}</p>}
+
               {addMode === 'pick' ? (
                 unlinkedGlobals.length === 0 ? (
                   <div className="py-4 text-center">
@@ -525,18 +589,13 @@ export default function ProjectDetail() {
                       <button
                         key={gp.name}
                         className="flex items-center justify-between w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-accent/40 hover:bg-accent/5 transition-all text-left"
-                        onClick={async () => {
-                          const next = [...providerRefs, gp.name];
-                          setSavingRefs(true);
-                          try {
-                            await saveProviderRefs(name!, next);
-                            await fetchAll();
-                          } finally { setSavingRefs(false); }
-                          setShowAddProvider(false);
-                        }}
+                        onClick={() => handleLinkProvider(gp)}
                       >
                         <div className="min-w-0">
-                          <div className="text-sm font-medium text-gray-900 dark:text-white">{gp.name}</div>
+                          <div className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-white">
+                            <span className="truncate">{gp.name}</span>
+                            {gp.incomplete && <Badge variant="warning">{t('providers.incomplete')}</Badge>}
+                          </div>
                           <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{gp.model}{gp.base_url ? ` · ${gp.base_url}` : ''}</div>
                         </div>
                         <Plus size={16} className="shrink-0 text-gray-400" />

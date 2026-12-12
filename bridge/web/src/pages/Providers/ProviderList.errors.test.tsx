@@ -41,6 +41,13 @@ async function clickButton(scope: ParentNode, label: string) {
   await act(async () => button!.click());
 }
 
+async function setInput(input: Element, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 it('shows the save error and clears it when retrying', async () => {
   const message = 'global provider "a" already exists';
   vi.mocked(listGlobalProviders).mockResolvedValue({ providers: [] });
@@ -48,13 +55,10 @@ it('shows the save error and clears it when retrying', async () => {
   await act(async () => root.render(<ProviderList />));
   await clickButton(host, 'globalProviders.add');
   const form = dialog('globalProviders.add')!;
-  const name = form.querySelector('input[placeholder="e.g. minimaxi"]')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'a');
-    name.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await setInput(form.querySelector('input[placeholder="e.g. minimaxi"]')!, 'a');
+  await setInput(form.querySelector('input[type="password"]')!, 'sk-test');
   await clickButton(form, 'common.save');
-  expect(addGlobalProvider).toHaveBeenCalledWith({ name: 'a' });
+  expect(addGlobalProvider).toHaveBeenCalledWith({ name: 'a', api_key: 'sk-test' });
   expect(dialog('globalProviders.add')?.textContent).toContain(message);
 
   let finishSave!: () => void;
@@ -65,6 +69,22 @@ it('shows the save error and clears it when retrying', async () => {
   expect(form.textContent).not.toContain(message);
   await act(async () => finishSave());
   expect(dialog('globalProviders.add')).toBeNull();
+});
+
+it('rejects a name-only provider before saving and marks incomplete providers', async () => {
+  vi.mocked(listGlobalProviders).mockResolvedValue({
+    providers: [{ name: 'legacy-empty', incomplete: true, missing: ['api_key', 'base_url', 'model'] }],
+  });
+  await act(async () => root.render(<ProviderList />));
+  expect(host.textContent).toContain('providers.incomplete');
+  expect(host.textContent).toContain('providers.missingFields');
+
+  await clickButton(host, 'globalProviders.add');
+  const form = dialog('globalProviders.add')!;
+  await setInput(form.querySelector('input[placeholder="e.g. minimaxi"]')!, 'empty');
+  await clickButton(form, 'common.save');
+  expect(addGlobalProvider).not.toHaveBeenCalled();
+  expect(form.textContent).toContain('providers.incompleteError');
 });
 
 it('keeps the delete confirmation open and shows the delete error', async () => {

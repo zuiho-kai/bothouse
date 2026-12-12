@@ -2277,7 +2277,7 @@ func TestMgmt_GlobalProviders_PostSuccess(t *testing.T) {
 		return nil
 	})
 
-	r := mgmtPost(t, ts.URL+"/api/v1/providers", "tok", map[string]string{"name": "new-relay"})
+	r := mgmtPost(t, ts.URL+"/api/v1/providers", "tok", map[string]string{"name": "new-relay", "api_key": "sk-test"})
 	if !r.OK {
 		t.Fatalf("add global provider failed: %s", r.Error)
 	}
@@ -2292,7 +2292,7 @@ func TestMgmt_GlobalProviders_PostDuplicate(t *testing.T) {
 		return errors.New("already exists: " + info.Name)
 	})
 
-	r := mgmtPost(t, ts.URL+"/api/v1/providers", "tok", map[string]string{"name": "dup"})
+	r := mgmtPost(t, ts.URL+"/api/v1/providers", "tok", map[string]string{"name": "dup", "api_key": "sk-test"})
 	if r.OK {
 		t.Fatal("expected conflict error")
 	}
