@@ -1937,6 +1937,9 @@ func TestMgmt_Restart_MethodNotAllowed(t *testing.T) {
 // ── Agents ──
 
 func TestMgmt_Agents(t *testing.T) {
+	const target = "static-test-agent"
+	RegisterAgentWithModes(target, nil, (&stubModelModeAgent{}).PermissionModes())
+	t.Cleanup(func() { delete(agentFactories, target) })
 	_, ts, _ := testManagementServer(t, "tok")
 
 	r := mgmtGet(t, ts.URL+"/api/v1/agents", "tok")
@@ -1944,11 +1947,16 @@ func TestMgmt_Agents(t *testing.T) {
 		t.Fatalf("agents failed: %s", r.Error)
 	}
 	var data struct {
-		Agents    []string `json:"agents"`
-		Platforms []string `json:"platforms"`
+		Agents      []string                      `json:"agents"`
+		Platforms   []string                      `json:"platforms"`
+		Permissions map[string]projectPermissions `json:"permissions"`
 	}
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		t.Fatalf("unmarshal agents: %v", err)
+	}
+	p := data.Permissions[target]
+	if p.Default != "default" || len(p.Modes) != 2 || p.Modes[0].Access != AccessAsk || p.Modes[1].Key != "yolo" || p.Modes[1].Access != AccessFull {
+		t.Fatalf("permissions = %+v", p)
 	}
 }
 
@@ -2941,7 +2949,7 @@ func TestMgmt_ProjectPatch_ModeBelongsToNewAgent(t *testing.T) {
 	agent := &stubModelModeAgent{mode: "default"}
 	e.agent = agent
 	const target = "test-replacement"
-	RegisterAgent(target, nil)
+	RegisterAgentWithModes(target, nil, []PermissionModeInfo{{Key: "default"}, {Key: "bypassPermissions"}})
 	t.Cleanup(func() { delete(agentFactories, target) })
 	var saved ProjectSettingsUpdate
 	mgmt.SetSaveProjectSettings(func(_ string, update ProjectSettingsUpdate) error {
@@ -2951,7 +2959,13 @@ func TestMgmt_ProjectPatch_ModeBelongsToNewAgent(t *testing.T) {
 	r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{
 		"agent_type": target, "mode": "yolo",
 	})
-	if !r.OK || saved.Mode == nil || *saved.Mode != "yolo" || agent.GetMode() != "default" {
+	if r.OK || saved.Mode != nil || agent.GetMode() != "default" {
+		t.Fatalf("unsupported mode: patch=%+v saved=%+v running mode=%s", r, saved, agent.GetMode())
+	}
+	r = mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{
+		"agent_type": target, "mode": "bypassPermissions",
+	})
+	if !r.OK || saved.Mode == nil || *saved.Mode != "bypassPermissions" || agent.GetMode() != "default" {
 		t.Fatalf("patch=%+v saved=%+v running mode=%s", r, saved, agent.GetMode())
 	}
 }

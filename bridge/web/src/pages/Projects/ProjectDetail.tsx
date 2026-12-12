@@ -9,13 +9,13 @@ import {
   Trash2, Plus, Check, X, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
-import { permissionAccess, permissionMode, permissionModes } from './permissionModes';
+import { permissionModes } from './permissionModes';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
 import { DSHLocalPlatformForm } from '@/components/dsh/DSHLocalPlatformForm';
 import { Card, Badge, Button, Input, Modal } from '@/components/ui';
-import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type ProjectDetail as ProjectDetailType } from '@/api/projects';
+import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type AgentPermissions, type ProjectDetail as ProjectDetailType } from '@/api/projects';
 import { listProviders, addProvider, removeProvider, activateProvider, type Provider, listGlobalProviders, type GlobalProvider, saveProviderRefs } from '@/api/providers';
 import { useProjectModels } from '@/lib/useProjectModels';
 import { ProjectModelControl } from '@/components/ProjectModelControl';
@@ -80,6 +80,7 @@ function ProjectDetailView({ name }: { name: string }) {
 
   // Agent type
   const [agentTypes, setAgentTypes] = useState<string[]>([]);
+  const [agentPermissions, setAgentPermissions] = useState<Record<string, AgentPermissions>>({});
   const [selectedAgentType, setSelectedAgentType] = useState('');
 
   // Global providers & refs
@@ -111,8 +112,11 @@ function ProjectDetailView({ name }: { name: string }) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const modeOptions = permissionModes(selectedAgentType);
-  const modeAccess = (mode: string) => permissionAccess(selectedAgentType, mode);
+  const permissions = (project?.agent_type === selectedAgentType ? project.permissions : undefined)
+    ?? agentPermissions[selectedAgentType];
+  const modeOptions = permissionModes(permissions, i18n.language);
+  const selectedMode = modeOptions.find(mode => mode.key === agentMode)
+    ?? modeOptions.find(mode => mode.key === permissions?.default_mode);
 
   const handleDeleteProject = async () => {
     if (!name) return;
@@ -165,7 +169,7 @@ function ProjectDetailView({ name }: { name: string }) {
         setAdminFrom(proj.value.settings?.admin_from || '');
         setDisabledCmds(proj.value.settings?.disabled_commands?.join(', ') || '');
         setWorkDir(proj.value.work_dir || '');
-        setAgentMode(permissionMode(proj.value.agent_type, proj.value.agent_mode));
+        setAgentMode(proj.value.agent_mode || '');
         setSelectedAgentType(proj.value.agent_type || '');
         setDisplayName(shownName(proj.value)); setNameTouched(false);
         setProviderRefs(proj.value.provider_refs || []);
@@ -188,6 +192,7 @@ function ProjectDetailView({ name }: { name: string }) {
       }
       if (at.status === 'fulfilled') {
         setAgentTypes((at.value.agents || []).sort());
+        setAgentPermissions(at.value.permissions ?? {});
       }
     } finally {
       setLoading(false);
@@ -220,7 +225,7 @@ function ProjectDetailView({ name }: { name: string }) {
         admin_from: adminFrom,
         disabled_commands: disabledCmds.split(',').map(s => s.trim()).filter(Boolean),
         work_dir: workDir,
-        mode: agentMode,
+        ...(selectedMode ? { mode: selectedMode.key } : {}),
         ...(agentTypeChanged ? { agent_type: selectedAgentType } : {}),
         platform_allow_from: platformAllowFrom,
       });
@@ -635,7 +640,7 @@ function ProjectDetailView({ name }: { name: string }) {
                 value={selectedAgentType}
                 onChange={(e) => {
                   setSelectedAgentType(e.target.value);
-                  setAgentMode(permissionMode(e.target.value));
+                  setAgentMode('');
                 }}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
@@ -649,24 +654,20 @@ function ProjectDetailView({ name }: { name: string }) {
               )}
             </div>
             <Input label={t('projects.workDir', 'Working directory')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" />
-            <div>
+            {modeOptions.length > 0 && <div>
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
                 {t('projects.agentMode', 'Permission mode')}
               </label>
               <select
-                value={agentMode}
+                value={selectedMode?.key ?? ''}
                 onChange={(e) => setAgentMode(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
-                {modeOptions.map((mode) => (
-                  <option key={mode} value={mode}>{heartbeatText(('access' + modeAccess(mode)) as ChannelsKey)}</option>
-                ))}
-                {agentMode && !modeOptions.includes(agentMode) && (
-                  <option value={agentMode}>{agentMode}</option>
-                )}
+                {!selectedMode && <option value="" disabled>{heartbeatText('accessUnknown')}</option>}
+                {modeOptions.map(mode => <option key={mode.key} value={mode.key}>{mode.name}</option>)}
               </select>
-              <p className="text-xs text-gray-500 mt-2">{heartbeatText(('access' + modeAccess(agentMode) + 'Hint') as ChannelsKey)}</p>
-            </div>
+              <p className="text-xs text-gray-500 mt-2">{selectedMode?.hint}</p>
+            </div>}
           </div>
         </Card>
 

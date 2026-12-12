@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -750,14 +751,57 @@ func mgmtOK(w http.ResponseWriter, msg string) {
 
 // ── System endpoints ──────────────────────────────────────────
 
+type projectPermissionMode struct {
+	Key    string `json:"key"`
+	Access string `json:"access"`
+	Name   string `json:"name"`
+	NameZh string `json:"name_zh"`
+	Desc   string `json:"desc"`
+	DescZh string `json:"desc_zh"`
+}
+
+type projectPermissions struct {
+	Default string                  `json:"default_mode"`
+	Modes   []projectPermissionMode `json:"modes"`
+}
+
+func describePermissions(agent string, modes []PermissionModeInfo) projectPermissions {
+	var result projectPermissions
+	for _, mode := range modes {
+		if mode.Key == DefaultAgentMode(agent) {
+			result.Default = mode.Key
+		}
+		level := mode.Access
+		if level == "" {
+			level = AccessLevelOfMode(mode.Key)
+		}
+		result.Modes = append(result.Modes, projectPermissionMode{mode.Key, level, mode.Name, mode.NameZh, mode.Desc, mode.DescZh})
+	}
+	return result
+}
+
+func projectModes(agent Agent, target string) []PermissionModeInfo {
+	if ms, ok := agent.(ModeSwitcher); ok && target == agent.Name() {
+		return ms.PermissionModes()
+	}
+	return agentFactories[target].modes
+}
+
 func (m *ManagementServer) handleAgents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
 		return
 	}
+	permissions := make(map[string]projectPermissions)
+	for name, registration := range agentFactories {
+		if len(registration.modes) > 0 {
+			permissions[name] = describePermissions(name, registration.modes)
+		}
+	}
 	mgmtJSON(w, http.StatusOK, map[string]any{
-		"agents":    ListRegisteredAgents(),
-		"platforms": ListRegisteredPlatforms(),
+		"permissions": permissions,
+		"agents":      ListRegisteredAgents(),
+		"platforms":   ListRegisteredPlatforms(),
 	})
 }
 
@@ -1224,6 +1268,11 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 		}
 		data["work_dir"] = workDir
 		data["agent_mode"] = agentMode
+		if len(agentFactories[e.agent.Name()].modes) == 0 {
+			if modes := projectModes(e.agent, e.agent.Name()); len(modes) > 0 {
+				data["permissions"] = describePermissions(e.agent.Name(), modes)
+			}
+		}
 
 		if m.getProjectConfig != nil {
 			if extra := m.getProjectConfig(name); extra != nil {
@@ -1270,21 +1319,21 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			*body.WorkDir = workDir
 		}
 
-		restartRequired := false
-		if body.AgentType != nil && *body.AgentType != e.agent.Name() {
-			registered := ListRegisteredAgents()
-			found := false
-			for _, a := range registered {
-				if a == *body.AgentType {
-					found = true
-					break
-				}
-			}
-			if !found {
+		target := e.agent.Name()
+		if body.AgentType != nil && *body.AgentType != target {
+			target = *body.AgentType
+			if _, ok := agentFactories[target]; !ok {
 				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
 				return
 			}
-			restartRequired = true
+		}
+		restartRequired := target != e.agent.Name()
+		if body.Mode != nil {
+			modes := projectModes(e.agent, target)
+			if len(modes) > 0 && !slices.ContainsFunc(modes, func(mode PermissionModeInfo) bool { return mode.Key == *body.Mode }) {
+				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unsupported permission mode for %s", target))
+				return
+			}
 		}
 
 		normalizedAllowFrom, err := normalizePlatformAllowFrom(body.PlatformAllowFrom)

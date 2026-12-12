@@ -981,6 +981,7 @@ type StartupWarner interface {
 
 // PermissionModeInfo describes a permission mode for display.
 type PermissionModeInfo struct {
+	Access string // Optional display level when the mode key has CLI-specific semantics.
 	Key    string
 	Name   string
 	NameZh string

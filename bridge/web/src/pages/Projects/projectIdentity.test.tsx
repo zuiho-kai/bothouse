@@ -13,10 +13,17 @@ const project = {
 };
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
 vi.mock('@/api/projects', () => ({
-  getProject: async () => project,
+  getProject: async () => currentProject,
   updateProject: (name: string, body: unknown) => updateProject(name, body),
   deleteProject: vi.fn(),
-  listAgentTypes: async () => ({ agents: ['codex', 'claudecode'], platforms: [] }),
+  listAgentTypes: async () => ({
+    agents: ['codex', 'claudecode', 'copilot', 'tmux'], platforms: [],
+    permissions: {
+      codex: { default_mode: 'suggest', modes: [{ key: 'suggest', access: 'ask' }, { key: 'yolo', access: 'full' }] },
+      claudecode: { default_mode: 'default', modes: [{ key: 'default', access: 'ask' }, { key: 'plan', access: 'readonly' }] },
+      copilot: { default_mode: 'default', modes: [{ key: 'bypassPermissions', access: 'full' }, { key: 'default', access: 'ask' }] },
+    },
+  }),
   shownName: (p?: { display_name?: string; name?: string } | null) => p?.display_name || p?.name || '',
 }));
 vi.mock('@/api/providers', () => ({
@@ -34,7 +41,8 @@ vi.mock('@/api/status', () => ({ restartSystem: vi.fn() }));
 
 let root: ReturnType<typeof createRoot> | undefined;
 let container: HTMLDivElement;
-beforeEach(() => { updateProject.mockClear(); });
+let currentProject: typeof project;
+beforeEach(() => { updateProject.mockClear(); currentProject = { ...project }; });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); });
 
 const render = async () => {
@@ -110,6 +118,39 @@ describe('project detail settings naming', () => {
     expect(mode.value).toBe('suggest');
     await clickText('common.save');
     expect(updateProject).toHaveBeenCalledWith('coder', expect.objectContaining({ mode: 'suggest' }));
+  });
+
+  it('saves and reopens only the permissions advertised by Copilot', async () => {
+    await render();
+    await clickText('projects.tabs.settings');
+    const mode = () => container.querySelector<HTMLSelectElement>('select:has(option[value="bypassPermissions"])')!;
+    await setSelect(container.querySelector<HTMLSelectElement>('select:has(option[value="copilot"])')!, 'copilot');
+    expect([...mode().options].map(o => o.value)).toEqual(['bypassPermissions', 'default']);
+    expect(mode().value).toBe('default');
+    await setSelect(mode(), 'bypassPermissions');
+    await clickText('common.save');
+    const saved = updateProject.mock.calls[0]![1] as { agent_type: string; mode: string };
+    expect(saved).toMatchObject({ agent_type: 'copilot', mode: 'bypassPermissions' });
+    currentProject = { ...project, agent_type: saved.agent_type, agent_mode: saved.mode };
+    act(() => root!.unmount());
+    container.remove();
+    await render();
+    await clickText('projects.tabs.settings');
+    expect(mode().value).toBe('bypassPermissions');
+    await setSelect(mode(), 'default');
+    await clickText('common.save');
+    expect(updateProject).toHaveBeenLastCalledWith('coder', expect.objectContaining({ mode: 'default' }));
+  });
+
+  it('drops obsolete modes and omits mode for a CLI without capabilities', async () => {
+    currentProject = { ...project, agent_type: 'copilot', agent_mode: 'plan' };
+    await render();
+    await clickText('projects.tabs.settings');
+    expect(container.querySelector('option[value="plan"]')).toBeNull();
+    await setSelect(container.querySelector<HTMLSelectElement>('select:has(option[value="tmux"])')!, 'tmux');
+    expect(container.querySelector('option[value="bypassPermissions"]')).toBeNull();
+    await clickText('common.save');
+    expect(updateProject.mock.calls[0]![1]).not.toHaveProperty('mode');
   });
 
   it('keeps an edited name across the CLI switch and saves it as customized', async () => {

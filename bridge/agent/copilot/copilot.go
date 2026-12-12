@@ -16,7 +16,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgent("copilot", New)
+	core.RegisterAgentWithModes("copilot", New, (&Agent{}).PermissionModes())
 }
 
 // Agent drives GitHub Copilot CLI using --headless --stdio --no-auto-update

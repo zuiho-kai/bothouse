@@ -14,7 +14,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgent("qoder", New)
+	core.RegisterAgentWithModes("qoder", New, (&Agent{}).PermissionModes())
 }
 
 // Agent drives Qoder CLI using `qodercli -p <prompt> -f stream-json`.
