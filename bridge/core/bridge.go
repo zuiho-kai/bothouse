@@ -218,7 +218,8 @@ func (bs *BridgeServer) RegisterEngine(projectName string, engine *Engine, bp *B
 	bs.engines[projectName] = &bridgeEngineRef{engine: engine, platform: bp}
 }
 
-// SetHost sets the listen address before Start. An empty host binds all interfaces.
+// SetHost sets the listen address before Start. An empty host listens on this machine only
+// (127.0.0.1); "0.0.0.0" or a real address opens it to other devices (see LocalListenHost).
 func (bs *BridgeServer) SetHost(host string) { bs.host = host }
 
 // Start launches the HTTP/WebSocket server.
@@ -230,7 +231,7 @@ func (bs *BridgeServer) Start() {
 	mux.HandleFunc("/bridge/sessions", bs.corsHTTP(bs.authHTTP(bs.handleSessions)))
 	mux.HandleFunc("/bridge/sessions/", bs.corsHTTP(bs.authHTTP(bs.handleSessionRoutes)))
 
-	addr := net.JoinHostPort(bs.host, strconv.Itoa(bs.port))
+	addr := net.JoinHostPort(LocalListenHost(bs.host), strconv.Itoa(bs.port))
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		slog.Error("bridge: listen failed", "addr", addr, "path", bs.path, "error", err,

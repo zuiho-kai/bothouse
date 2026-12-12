@@ -33,8 +33,9 @@ import { wikiGalaxyRoute } from './wiki-galaxy.mjs';
 import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.mjs';
 import { panelRoute } from './panel.mjs';
 import { TeamStatus } from './team-status.mjs';
-import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_GUEST, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
-import { DEFAULT_RELAY, PhoneRemote, outsideURL } from './remote-p2p.mjs';
+import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_GUEST, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanCandidates, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
+import { DEFAULT_RELAY, PhoneRemote, loadDatachannel, outsideURL } from './remote-p2p.mjs';
+import { dialLan } from './lan-link.mjs';
 import { homedir, hostname } from 'node:os';
 import { migratePageRows } from './pages-migrate.mjs';
 
@@ -504,7 +505,10 @@ export async function apply(ctx, rawConfig) {
   const pairHost = new PairHost({ file: join(config.dataDir, 'pair-devices.json') });
   // #2186 二审 P2-2: a friend let in, kicked, coming online or leaving shows in every open member list at once.
   pairHost.onChange = () => hub.emit({ type: 'guests', guests: guestsView() });
-  const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort });
+  // #2902: same-Wi-Fi links run inside an encrypted WebRTC data channel; a remembered computer is
+  // known by its key and found again on the Wi-Fi when its IP changed.
+  const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort, near: lanCandidates,
+    dial: o => dialLan({ ...o, rtc: () => loadDatachannel({ logger: ctx.logger }) }) });
   // #2183: how a phone on the same Wi-Fi finds this machine — today's IP for the QR, the .local
   // name it can keep using after the IP changes, and a per-run id the phone page checks so it only
   // moves to a .local name that answers as this very DSH.
@@ -515,7 +519,9 @@ export async function apply(ctx, rawConfig) {
     host: pairHost, port: pairPort, logger: ctx.logger,
     // Default: every interface (Wi-Fi and Tailscale); hostHandler refuses public addresses.
     address: pairAddr === '' ? () => '::' : async () => pairAddr,
-    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan, outside: (token, device) => phoneOutside(token, device) }),
+    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan, outside: (token, device) => phoneOutside(token, device),
+      // #2902: same-Wi-Fi signalling for the encrypted channel, answered and signed by phoneRemote's key.
+      rtc: (body, peer) => phoneRemote.lanAnswer(body, { address: peer }), hostKey: () => ({ hostId: phoneRemote.hostId }) }),
   });
   // #2186: remembered phones reach this machine from outside the home Wi-Fi: our server only
   // introduces them, the chat runs phone <-> computer directly (remote-p2p.mjs).
@@ -532,6 +538,8 @@ export async function apply(ctx, rawConfig) {
     return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
   };
   pairHost.onDrop = id => phoneRemote.dropDevice(id);
+  // #2902: a phone that paired inside the channel gets its outside link there too.
+  phoneRemote.outside = phoneOutside;
   // #2186 审稿 7: a friend asking to join shows on the channel page too, not only on 「其他电脑」.
   phoneRemote.onJoins = joins => hub.emit({ type: 'joins', joins });
   phoneRemote.check();
@@ -616,7 +624,7 @@ export async function apply(ctx, rawConfig) {
     // #131: pairing (this machine lets others in) and remote links (this machine drives others).
     if (!req[REMOTE_OWNER]) {
       if (path === '/collab/devices' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', DEVICES_PAGE);
-      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan, remote: phoneRemote });
+      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan, remote: phoneRemote, near: lanCandidates });
       if (paired !== undefined) return paired;
       const remote = remoteProxyRoute(req, res, url, { client: pairClient });
       if (remote !== undefined) return remote;

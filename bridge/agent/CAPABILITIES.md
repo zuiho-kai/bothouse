@@ -11,9 +11,9 @@ CLI = agent/ 下调用 core.RegisterAgent 的目录。dsh 和 devin 内嵌 acp �
 
 ## 重启后接着原会话
 
-桥重启打断了一轮后，用 CLI 保存的会话 id 把旧上下文接回来继续做。名单现在是 core/cli_traits.go 的 cliTraitTable[...].ResumesSession（agentResumesSessions 读它）；当前为 true 的只有 claudecode、codex。
+桥重启打断了一轮后，用 CLI 保存的会话 id 把旧上下文接回来继续做。名单现在是 core/cli_traits.go 的 cliTraitTable[...].ResumesSession（agentResumesSessions 读它）；当前为 true 的只有 claudecode、codex。另外，运行中的会话自己说能按 id 恢复（core.ResumableSession.CanResume：ACP 服务端在 initialize 里宣告 loadSession 或 session/resume，比如 DSH）时，这一轮记下 TurnJournalEntry.AgentCanResume，续做同样接原会话（turnResumesSession，#2897）。
 
-退路：名单外的 CLI 不恢复会话，续做时 resumable=false，buildTurnResumePrompt(en, true) 把原始用户消息完整重发给一个新会话；名单内的 CLI 若恢复后立刻出错，则用同一份完整提示作 fallback（core/turn_resume.go:523-528，注释「Others get the original message in full」在 core/turn_resume.go:307-308）。
+退路：名单外的 CLI 不恢复会话，续做时 resumable=false，buildTurnResumePrompt(en, true) 把原始用户消息完整重发给一个新会话；名单内的 CLI 若恢复后立刻出错，则用同一份完整提示作 fallback；ACP 的 session/resume 在启动时就失败、桥改开新会话时，第一轮也改发这份完整提示（interactiveState.resumeStartFailed）（core/turn_resume.go:523-528，注释「Others get the original message in full」在 core/turn_resume.go:307-308）。
 
 出处：core/turn_resume.go:307-311、core/turn_resume.go:523、core/cli_traits.go:13-16 与 :26-44
 

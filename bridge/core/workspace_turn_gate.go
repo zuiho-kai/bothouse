@@ -83,7 +83,7 @@ func dropWorkspaceRefusedLocked(e *Engine, state *interactiveState, sessionKey s
 		if trigger := queuedTurnTrigger(&q); trigger != TurnTriggerUser {
 			slog.Info("workspace turn: queued message dropped, the workspace holds no task in work", "workspace", sessionKey, "trigger", trigger)
 			settleWakeReturn(q.wakeID, "", errWorkspaceHoldsNoTask)
-			e.journalTurnEnd(q.resumedFrom)
+			e.journalTurnEnd(q.resumedFrom, outcomeStopped(outcomeReasonWorkspaceNoTask))
 			continue
 		}
 		kept = append(kept, q)

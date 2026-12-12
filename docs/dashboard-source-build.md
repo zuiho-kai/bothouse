@@ -51,10 +51,9 @@ controls still apply.
 
 The static sign-in page is public. API requests accept a Bearer token (or the
 existing token query parameter). An empty management token disables API
-authentication; it must not be used for remote access. Normal bridge operation
-with an empty `host` listens on all interfaces, while setup-only mode defaults
-to loopback. Use the explicit host and a nonempty token rather than relying on
-those differing defaults. Do not publish this HTTP port through a public
+authentication; it must not be used for remote access. With an empty `host`,
+both normal operation and setup-only mode listen on loopback (127.0.0.1); set
+an explicit host and a nonempty token for remote access. Do not publish this HTTP port through a public
 reverse proxy, port forward, or Tailscale Funnel.
 
 Before deployment, check the root document and its JavaScript assets, open an

@@ -715,6 +715,8 @@ const (
 	MsgWatchFailEscalate            MsgKey = "watch_fail_escalate"
 	MsgWatchCantDoEscalate          MsgKey = "watch_cantdo_escalate"
 	MsgWatchFailReassigned          MsgKey = "watch_fail_reassigned"
+	MsgWatchHopelessEscalate        MsgKey = "watch_hopeless_escalate"
+	MsgWatchHopelessReassigned      MsgKey = "watch_hopeless_reassigned"
 	MsgWatchFailPrompt              MsgKey = "watch_fail_prompt"
 	MsgTaskReviewReturned           MsgKey = "task_review_returned"
 	MsgTaskReviewOverdue            MsgKey = "task_review_overdue"
@@ -1368,6 +1370,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "看門：%s「%s」連續兩次報錯，已停止自動接著做，請主角色換人或接手。",
 		LangJapanese:           "見守り：%s の %s が2回連続でエラーになったため、自動再開を止めました。主担当は担当替えか引き継ぎをしてください。",
 		LangSpanish:            "Aviso: %s falló dos veces seguidas en %s; se detuvo la reanudación automática. El rol principal debe reasignar o hacerse cargo.",
+	},
+	MsgWatchHopelessEscalate: {
+		LangEnglish:            "Watch: %s stopped on %s with an error waiting will not fix (a missing key, a lost login or a setup problem); automatic resume stopped. Primary role, fix it or reassign.",
+		LangChinese:            "看门：%s「%s」报了等也不会好的错（缺密钥、登录失效或配置问题），已停止自动接着做，请主角色处理好或换人。",
+		LangTraditionalChinese: "看門：%s「%s」報了等也不會好的錯（缺金鑰、登入失效或設定問題），已停止自動接著做，請主角色處理好或換人。",
+		LangJapanese:           "見守り：%s の %s が待っても直らないエラー（キー未設定、ログイン切れ、設定の問題）で止まったため、自動再開を止めました。主担当は対処するか担当替えをしてください。",
+		LangSpanish:            "Aviso: %s se detuvo en %s por un error que esperar no arregla (falta una clave, sesión caducada o configuración); se detuvo la reanudación automática. El rol principal debe arreglarlo o reasignar.",
+	},
+	MsgWatchHopelessReassigned: {
+		LangEnglish:            "Watch: %s stopped on %s with an error waiting will not fix (a missing key, a lost login or a setup problem); handed it to %s, who continues from the saved stop point.",
+		LangChinese:            "看门：%s「%s」报了等也不会好的错（缺密钥、登录失效或配置问题），已自动改派给 %s，从停点接着做。",
+		LangTraditionalChinese: "看門：%s「%s」報了等也不會好的錯（缺金鑰、登入失效或設定問題），已自動改派給 %s，從停點接著做。",
+		LangJapanese:           "見守り：%s の %s が待っても直らないエラー（キー未設定、ログイン切れ、設定の問題）で止まったため、%s に自動で引き継ぎ、停止点から続けます。",
+		LangSpanish:            "Aviso: %s se detuvo en %s por un error que esperar no arregla (falta una clave, sesión caducada o configuración); se reasignó a %s, que continúa desde el punto guardado.",
 	},
 	MsgWatchFailReassigned: {
 		LangEnglish:            "Watch: %s failed %s twice in a row with errors; handed it to %s, who continues from the saved stop point.",

@@ -96,7 +96,12 @@ func isRateLimitError(msg string) bool {
 // error seen 11-04), and content-safety blocks.
 var transientErrorRE = regexp.MustCompile(`(?i)stream disconnected|transport (?:failed|error)|could not reach|request failed \((?:stream error|5\d\d)\)|request to \S+ failed|connection error|fetch failed|socket hang up|premature close|\bE(?:CONNRESET|CONNREFUSED|TIMEDOUT|PIPE|AI_AGAIN)\b|stream (?:closed|ended|terminated|interrupted)|adapter_eof|\bEOF\b|connection (?:reset|refused|closed)|broken pipe|socks5 (?:upstream|socket)|idle timeout|\btime(?:d)? ?out\b|timeout|\b50[234]\b|\b529\b|bad gateway|service unavailable|gateway timeout|temporarily unavailable|overloaded|稍后重试|上游请求超时|上游连接中断|上游服务异常|首字超时|请求超时`)
 
-var permanentErrorRE = regexp.MustCompile(`(?i)\b40[0-3]\b|unauthori[sz]ed|forbidden|invalid api key|authentication|认证失败|鉴权|insufficient balance|余额不足|quota|resource_exhausted|content[ _-]?(?:filter|policy)|safety|内容安全|违规`)
+var permanentErrorRE = regexp.MustCompile(`(?i)\b40[0-3]\b|unauthori[sz]ed|forbidden|invalid api key|authentication|认证失败|鉴权|insufficient balance|余额不足|quota|resource_exhausted|content[ _-]?(?:filter|policy)|safety|内容安全|违规|` + missingSetupErrorPattern)
+
+// missingSetupErrorPattern: a missing key or a lost login; resending the same turn never gets
+// past it, someone has to set it up (#2897: DSH's 「no API key for provider route」 was classed
+// "other", resumed twice in vain and handed on a minute late).
+const missingSetupErrorPattern = `no api[ _-]?key|missing (?:an? )?api[ _-]?key|api[ _-]?key (?:is )?(?:missing|required|not (?:set|found|configured))|not logged in|(?:login|log in|sign in) (?:is )?required|please (?:log ?in|sign ?in|re-?authenticate|run \S+ login)|(?:token|credentials?) (?:has |have )?(?:expired|been revoked)|invalid_grant|未登录|请先登录|登录(?:已)?(?:失效|过期)|(?:密钥|令牌)(?:无效|缺失|已过期)`
 
 // isTransientError: a failure that resending the same turn may get past (429s included). A
 // "temporarily unavailable" sent with a 403 (seen 11-04 from the relay) still counts as temporary.
@@ -368,6 +373,12 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		attempts = 1 // one question, not the usual three-in-a-row
 	}
 	lastErr, lastClass := "", errClassOther
+	// Turn outcome: a capacity failure is recorded as capacity_retry; a re-send
+	// clears it so the next attempt records its own end, and giving up turns it
+	// into capacity_deferred with the time of the re-delivery.
+	deferOutcome := func(wait time.Duration) {
+		state.replaceOutcome(outcomeReasonCapacityRetry, outcomeBrokenBy(outcomeReasonCapacityDeferred, lastClass, time.Now().Add(wait), ""))
+	}
 	for attempt := 1; ; attempt++ {
 		// #134: an "at capacity" re-send waits too (主区 17:54: 立即重发改成等待退避), as do the
 		// retry-once errors.
@@ -384,6 +395,9 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		state.turnErrored = false
 		state.capacityAttempt = attempt
 		state.mu.Unlock()
+		if attempt > 1 {
+			state.replaceOutcome(outcomeReasonCapacityRetry, turnOutcome{})
+		}
 		if attempt > 1 && as != nil {
 			drainEvents(as.Events())
 		}
@@ -431,6 +445,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		// Still at capacity: keep the running cooldown as it is, so a probe
 		// can never push the next retry further away.
 		slog.Warn("model still at capacity after a probe, cooldown unchanged", "session_key", key)
+		deferOutcome(e.capacityWait())
 		giveUp(e.capacityWait())
 		return
 	}
@@ -446,6 +461,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		e.capMu.Lock()
 		e.capWhy = why
 		e.capMu.Unlock()
+		deferOutcome(rateLimitBackoffBase)
 		giveUp(rateLimitBackoffBase)
 		return
 	}
@@ -460,6 +476,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	e.capWhy = why
 	e.capMu.Unlock()
 	slog.Warn("model at capacity after retries, cooling down", "session_key", key, "cooldown", d, "why", why)
+	deferOutcome(d)
 	giveUp(d)
 }
 

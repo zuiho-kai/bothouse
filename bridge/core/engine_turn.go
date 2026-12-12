@@ -91,7 +91,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
-		e.journalTurnEnd(msg.resumedFrom) // #2532: a refused resume is over; left in the journal it came back at every restart
+		e.journalTurnEnd(msg.resumedFrom, outcomeStopped(outcomeReasonWorkspaceRefused)) // #2532: a refused resume is over; left in the journal it came back at every restart
 		return
 	}
 
@@ -168,7 +168,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if msg.inputTurn == nil {
 		emitMessageEvent(e, msg)
 	}
-	defer e.journalTurnEnd(journalTurnID)
+	// The entry ends with the outcome of the last turn run on it (this one, or a queued one
+	// drained into it below), as recorded on state by whatever ended that turn.
+	var state *interactiveState
+	defer func() { e.journalTurnEnd(journalTurnID, state.endedOutcome()) }()
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
@@ -187,7 +190,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if tierModel != "" {
 		e.setTurnModel(interactiveKey, tierModel)
 	}
-	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
+	state = e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
 	if tierModel != "" {
 		e.setTurnModel(interactiveKey, "")
 	}
@@ -262,8 +265,18 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	agentSession := state.agentSession
 	startErr := state.startErr
 	startErrNotice := state.startErrNotice
+	resumeStartFailed := state.resumeStartFailed
+	state.resumeStartFailed = false
 	state.mu.Unlock()
+	// The resume prompt assumes the old context; when the process could not load it
+	// (resumeStartFailed) this turn runs on a fresh session and sends the full fallback.
+	resumeFallback, freshPrompt := msg.resumeFallback, ""
+	if resumeStartFailed && resumeFallback != "" {
+		freshPrompt, resumeFallback = resumeFallback, ""
+		slog.Info("turn resume: saved session not resumable at start, sending the original message in full", "session", interactiveKey)
+	}
 	if agentSession == nil {
+		state.noteOutcome(outcomeBroken(outcomeReasonStartFailed))
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("start session: %s", startErr))
 		text := e.i18n.T(MsgFailedToStartAgentSession)
@@ -275,8 +288,8 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
 		return
 	}
-	e.journalTurnAgent(journalTurnID, agentSession)      // #618 K1
-	e.armResumeRetry(state, session, msg.resumeFallback) // #618 K4 S1
+	e.journalTurnAgent(journalTurnID, agentSession)  // #618 K1
+	e.armResumeRetry(state, session, resumeFallback) // #618 K4 S1
 	e.cancelAgentSessionIdleClose(state)
 
 	if workspaceDir != "" && e.workspacePool != nil {
@@ -364,6 +377,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// quotaCoolingForAt 只在截止值还在 now 之后时才返回非零值，
 		// 所以这里不需要「未知/已过期」的分支。
 		when, wait := quotaCoolingWhen(until), quotaCoolingWait(until, now)
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonQuotaCooling, errClassOther, until, "")) // #2885: told; no supervision
 		// #1549 / #2868：被 @ 派活时不只回一句冷却：@ 回派活的人，说没送到并附人选（quota_reassign.go）。
 		if !e.quotaReassignMention(p, msg, until) {
 			e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgQuotaCooling, when, wait))
@@ -374,8 +388,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// above to see, so a teammate's @ started the role, the turn died on the same 402 and the
 		// work went nowhere. A teammate's call gets the same @ back to the caller; a person's call still
 		// starts the role, and so does the hourly cron trial: those are how recovery is found.
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonQuotaCooling, errClassOther, time.Time{}, "")) // #2885: told; no supervision
 		slog.Info("quota exhausted: a teammate's call was not started", "project", e.name, "session", msg.SessionKey)
 	} else if capWait > 0 && msg.inputTurn == nil && !probeCapacity {
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonCapacityDeferred, errClassCapacity, time.Time{}, "")) // re-delivered after the cooldown
 		msg.capacityHeld = true
 		e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, capWait, true)
 	} else {
@@ -387,6 +403,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		}
 		// Local copy, not msg.Content: the caller may still read *msg (data race).
 		content := session.renderReference(msg.Content, msg.Reference)
+		if freshPrompt != "" {
+			content = freshPrompt
+		}
 		images := msg.Images
 		promptContent := content // #2041: a native command is the whole prompt, as typed
 		if !msg.nativeCommand {
@@ -1147,6 +1166,8 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		agent:            agent,
 		eventsNeedResync: true,
 		approveAll:       startApproveAll(agent, settings),
+		// a resume asked for (isResume) that fell back to a fresh session
+		resumeStartFailed: isResume && startedFresh,
 	}
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState
@@ -1166,11 +1187,6 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	return newState
 }
 
-// cleanupInteractiveState removes the interactive state for the given session key
-// and closes its agent session. When an expected state is provided, cleanup is
-// skipped if the map entry has been replaced by a different state — this prevents
-// a stale goroutine (still running after /new created a fresh Session object and
-// a new turn started on it) from accidentally destroying the replacement state.
 func agentStartupNotice(i18n *I18n, err error, diagnostic string) string {
 	if runtime.GOOS == "windows" {
 		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
@@ -1188,6 +1204,12 @@ func agentStartupNotice(i18n *I18n, err error, diagnostic string) string {
 	return string(runes[:60]) + " … " + string(runes[len(runes)-137:])
 }
 
+// cleanupInteractiveState removes the interactive state for the given session key
+// and closes its agent session. When an expected state is provided, cleanup is
+// skipped if the map entry has been replaced by a different state — this prevents
+// a stale goroutine (still running after /new created a fresh Session object and
+// a new turn started on it) from accidentally destroying the replacement state.
+//
 // IMPORTANT: The state is deleted from the map AFTER the agent session is closed
 // to avoid race conditions where concurrent requests see an empty map while the
 // agent session is still being shut down (which can take up to 130s for Stop hooks).

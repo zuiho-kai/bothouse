@@ -108,8 +108,17 @@ func TestAgentHooksOnOffKeepsUserContent(t *testing.T) {
 	}
 	p, _ := os.ReadFile(filepath.Join(wd, "CLAUDE.md"))
 	if !strings.HasPrefix(string(p), "# 角色\n你是橘。\n\n"+hookRulesBegin) || strings.Count(string(p), hookRulesBegin) != 1 ||
-		!strings.Contains(string(p), "【免审:小改动】") || !strings.Contains(string(p), filepath.Join(data, "hooks", "run.py")+" --role "+hookQuote(wd)+" off") {
+		!strings.Contains(string(p), "dispatch-review-guard") || !strings.Contains(string(p), filepath.Join(data, "hooks", "run.py")+" --role "+hookQuote(wd)+" off") {
 		t.Fatalf("persona = %q", p)
+	}
+	// #2898 on-demand: the persona keeps one line per hook and points to the full text, which holds the details
+	full := filepath.Join(data, "hooks", "hook-rules.zh.md")
+	if !strings.Contains(string(p), full) || strings.Contains(string(p), "【免审:小改动】") || strings.Contains(string(p), "SERIAL_MAX") {
+		t.Fatalf("persona should hold only the brief lines and the full-text path %s: %q", full, p)
+	}
+	if f, err := os.ReadFile(full); err != nil || !strings.Contains(string(f), "【免审:小改动】") || !strings.Contains(string(f), "SERIAL_MAX") ||
+		strings.Contains(string(f), "{{") {
+		t.Fatalf("full rules %s = %q, %v", full, f, err)
 	}
 
 	// one hook off: its entry and its rule line go, the rest stay
@@ -813,5 +822,44 @@ func TestFenceGuardDefaultsAndEnsure(t *testing.T) {
 	}
 	if added, err := EnsureFenceAgentHook(data, "pi", off); err != nil || added != nil {
 		t.Fatalf("switched off: %v %v", added, err)
+	}
+}
+
+// #2910: a persona holding an old (long) hook block gets this build's block at the next start, with the hooks
+// it has on; a persona without the block is left alone.
+func TestRefreshAgentHookRulesRewritesStaleBlock(t *testing.T) {
+	useRepoHooks(t)
+	data, wd := t.TempDir(), t.TempDir()
+	persona := filepath.Join(wd, "CLAUDE.md")
+	if err := os.WriteFile(persona, []byte("# 角色\n你是橘。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnableAgentHooks(AgentHookOptions{DataDir: data, WorkDir: wd, CLI: "claudecode", Lang: "zh", Only: []string{"bash-guard"}}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := os.ReadFile(persona)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := WithHookRules(string(fresh), "## 工具拦截规则（hook）\n旧的长版开头。\n"+strings.Repeat("旧说明。\n", 200))
+	if err := os.WriteFile(persona, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := RefreshAgentHookRules(data, "claudecode", wd)
+	if err != nil || p != persona {
+		t.Fatalf("refresh = %q, %v", p, err)
+	}
+	if got, _ := os.ReadFile(persona); string(got) != string(fresh) {
+		t.Fatalf("persona after refresh:\n%s\nwant:\n%s", got, fresh)
+	}
+	if p, err := RefreshAgentHookRules(data, "claudecode", wd); err != nil || p != "" {
+		t.Fatalf("second refresh = %q, %v (want no change)", p, err)
+	}
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "CLAUDE.md"), []byte("# 别的角色\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := RefreshAgentHookRules(data, "claudecode", other); err != nil || p != "" {
+		t.Fatalf("persona without a block: %q, %v", p, err)
 	}
 }

@@ -841,7 +841,7 @@ class ThTest(unittest.TestCase):
         self.assertIn("perl", r.stdout)  # 开机命令自带到点必关的写法
         self.assertIn("## 占用（程序附）", p.read_text(encoding="utf-8"))
         lst = self.board_cmd("list")
-        self.assertIn("占用 A3", lst.stdout, lst.stderr)
+        self.assertIn("占用 A3", lst.stdout)
         before = len(self.bridge_calls())
         q = self.root / "b.md"
         q.write_text(TASK.replace("把列表接口改成分页", "a3 开机测速度"), encoding="utf-8")

@@ -51,7 +51,7 @@ WATCH_PARK_WHY = "watch: no progress"  # 桥 core/team_watch.go watchParkWhy：�
 # 子命令 → （一行用法，说明）。说明只进总用法；说明里的第二行起是总用法里缩进的补充行。
 USAGE = {
     "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--short <活名>] [--tier 普通|难] [--model <id>] [--hold <机器>@<几点必关>] "<一句话任务>"',
-             "主角色派活\n任务文件要有「停止条件」一节，没有不收；--hold：这件活要开计费机器，登记占用到几点必关，别的活占着同一台就拒（board occupy）；"
+             "主角色派活\n任务文件要有「停止条件」一节，没有不收；--hold：这件活要开计费机器，登记占用到几点必关，别的活占着同一台就拒（board occupy）；任务里点了板上登记过的机器、又没 --hold 也没写「不占 <机器>」也拒；"
              "聊天频道里的原话和讨论自动附在任务文件末尾；不写 --goal：本频道只有一个开着的长程目标就自动挂上，"
              "无关的活写 --goal none，有几个目标要写编号；--tier：接活角色配了多档模型时必写，普通走干活档、难走难活档（被打回或看门判没进展后重派自动升到难活档）；"
              "--model 手动指定工作区做这件活用的模型，以它为准"),
@@ -339,6 +339,17 @@ def occupied_or_die(text, machine="", skip=None):
             + f"\n只读、不开不关这台机器：在任务文件里写一行「不占 {names}」再派。")
 
 
+def unclaimed_or_die(text, machine=""):
+    """一物一主补洞（#2880）：任务文件或一句话任务点了计费机器（任务板登记过的机器名），又没 --hold 也没写「不占 <机器>」，不收。"""
+    miss = board.unclaimed_machines(text, machine)
+    if miss:
+        names = "、".join(miss)
+        die(f"任务里点到了计费机器 {names}，但没写占不占，不收。二选一再派：\n"
+            f"  要开机、跑活：加 --hold {miss[0]}@<几点必关>，比如 th give --notes <任务文件> --hold {miss[0]}@23:30 \"<一句话任务>\"\n"
+            f"  只读、不开不关这台机器：在任务文件里写一行「不占 {miss[0]}」"
+            + ("（每台各写一行）" if len(miss) > 1 else ""))
+
+
 def fuse(nid, cmd, words, user):
     """补话熔断（#2880）：记一行，这件活 th again + th say 合计满 FUSE_AT 次起回一段提醒（第一周只提醒不拦）。出错只提一句，不拦补话。"""
     try:
@@ -388,6 +399,7 @@ def give(argv):
         die(f"任务文件 {path} 缺「{STOP}」一节，不收。{STOP_HINT}")
     machine, until = parse_hold(hold) if hold else ("", None)
     occupied_or_die(raw_task, machine)
+    unclaimed_or_die(raw_task + "\n" + task, machine)
     refs_or_die(path, raw_task)
     # 2026-12-11 #2764（12-10 反思 a 类 #7）：含数字阈值验收线且设了禁区时，打印非阻断可行性核对提醒（不拦派活，守 [R-raw]）
     acc_m = re.search(r"(?ms)^##\s*验收标准\s*\n(.*?)(?=^##\s|\Z)", raw_task)
@@ -434,8 +446,10 @@ def give(argv):
         board.goal_step(gid, nid)
     if machine:
         got, msg = board.occupy(nid, machine, until, f"{name}{_team.name_of(to[2])}")
-        print(f"th: #{nid} 占用 {machine} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}。{msg}" if got
-              else f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
+        if got:
+            print(f"th: #{nid} 占用 {machine} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}。{msg}")
+        else:
+            print(f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
     print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else f"，{TIER_NAME[to[6]]} {to[4]}" if to[6] else "")
           + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
           + "。本轮到此结束，交回后系统叫你验收。")

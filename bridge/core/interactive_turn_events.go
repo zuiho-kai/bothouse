@@ -178,6 +178,7 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 	case err := <-turn.pendingSend:
 		turn.pendingSend = nil
 		if err != nil {
+			turn.state.noteOutcome(outcomeBroken(outcomeReasonSendFailed))
 			turn.input.finish(inputTurnResult{err: err})
 			slog.Error("failed to send prompt", "error", err, "session_key", turn.sessionKey)
 			turn.promptSendFailed = true
@@ -198,10 +199,11 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		}
 		return event, turnFlowContinue
 	case <-turn.idleCh:
+		turn.state.noteOutcome(outcomeBroken(outcomeReasonIdleTimeout))
 		turn.input.finish(inputTurnResult{err: fmt.Errorf("agent session idle timeout")})
 		slog.Error("agent session idle timeout: no events for too long, killing session",
 			"session_key", turn.sessionKey, "timeout", e.eventIdleTimeout, "elapsed", time.Since(turn.turnStart))
-		turn.cp.Finalize(ProgressCardStateFailed)
+		turn.failCard(ProgressCardStateFailed)
 		turn.board.finish(turn.state, BoardDoneFailed)
 		turn.sp.discard()
 		turn.state.mu.Lock()
@@ -212,11 +214,12 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		e.cleanupInteractiveState(turn.sessionKey, turn.state)
 		return event, turnFlowReturn
 	case <-turn.turnDeadlineCh:
+		turn.state.noteOutcome(outcomeBroken(outcomeReasonMaxTurnTime))
 		turn.input.finish(inputTurnResult{err: fmt.Errorf("agent turn exceeded maximum time")})
 		elapsed := time.Since(turn.turnStart)
 		slog.Warn("agent turn exceeded max_turn_time: sending stop signal, will force-kill if needed",
 			"session_key", turn.sessionKey, "max_turn_time", e.maxTurnTime, "elapsed", elapsed)
-		turn.cp.Finalize(ProgressCardStateFailed)
+		turn.failCard(ProgressCardStateFailed)
 		turn.board.finish(turn.state, BoardDoneFailed)
 		turn.sp.discard()
 		turn.state.mu.Lock()
@@ -739,7 +742,7 @@ func (e *Engine) onTurnToolResult(turn *interactiveTurn, p Platform, rv richCard
 	if turn.input == nil {
 		if notice := e.freshOnImageBloatMidTurn(turn.replyAgent, turn.session); notice != "" {
 			turn.sessions.Save()
-			turn.cp.Finalize(ProgressCardStateFailed)
+			turn.failCard(ProgressCardStateFailed)
 			turn.sp.discard()
 			if !e.noticeKeptOut(p, turn.replyCtx, notice) {
 				turn.sendOutput(p, markSystemNotice(p, turn.replyCtx), notice)
@@ -1148,11 +1151,18 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 	turn.state.turnErrored = true // a turn that ends in error never means "the model is back"
 	abortedTurn := turn.state.turnCancelled
 	turn.state.mu.Unlock()
-	turn.cp.Finalize(errorTurnCardState(abortedTurn))
+	turn.failCard(errorTurnCardState(abortedTurn))
+	var coolingUntil time.Time // turn outcome: when the provider quota resets, if known
 	if event.Error != nil {
 		if until, ok := e.quotaCoolingUntilFor(turn.state.quotaScope, event.Error.Error()); ok {
+			coolingUntil = until
 			slog.Warn("provider quota exhausted, cooling down until reset", "session_key", turn.sessionKey, "cooling_until", until.Format(time.RFC3339))
 		}
+	}
+	retryHint, _ := QuotaExhaustedReset(event)
+	retryAt := parseRetryHint(retryHint)
+	if retryAt.IsZero() {
+		retryAt = coolingUntil
 	}
 	if retryCapacity {
 		turn.board.hold() // maomao fork: re-sent by the capacity retry; one board row, no failure
@@ -1197,6 +1207,9 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			}
 		}
 	}
+	if event.Error == nil {
+		turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonAgentError, errClass, retryAt, retryHint))
+	}
 	if event.Error != nil {
 		errMsg := event.Error.Error()
 		slog.Error("agent error", "error", event.Error)
@@ -1215,10 +1228,13 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// #170 counted a gate abort ("要她停") as its third failure and was stopped.
 			// A turn nobody interrupted never takes this branch and still counts.
 			turn.turnFailed = false
+			// The stop that set turnCancelled already recorded why (first cause wins).
+			turn.state.noteOutcome(outcomeStopped(outcomeReasonStop))
 		} else if e.isStoppingForJournal() {
 			// #618 K4 M2: the bridge is stopping and ended this turn; it is kept in
 			// the journal and resumed after the restart, so it is no failure.
 			slog.Info("agent error during shutdown suppressed", "session", turn.sessionKey, "error", errMsg)
+			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonBridgeStopping, errClass, retryAt, retryHint))
 		} else if retryCapacity {
 			// maomao fork: retried / cooled down by runTurnWithCapacityRetry, which tells the user.
 			// A queued message chained into this loop goes back to the queue head,
@@ -1234,6 +1250,8 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// times, the watch took all three (fails=3, reported=true) and asked the
 			// primary role to reassign work nobody had failed at.
 			turn.turnFailed = false
+			// Replaced by runTurnWithCapacityRetry when it re-sends or gives up.
+			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonCapacityRetry, errClass, retryAt, retryHint))
 			turn.state.mu.Lock()
 			if turn.chainedQueued != nil {
 				turn.state.pendingMessages = append([]queuedMessage{*turn.chainedQueued}, turn.state.pendingMessages...)
@@ -1247,6 +1265,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 		} else if turn.input == nil && isPromptTooLongError(errMsg) {
 			// maomao fork: the caller of runTurnWithCapacityRetry re-runs it on a fresh
 			// session (retryFreshOnPromptTooLong), or reports the error if it cannot.
+			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonPromptTooLong, errClass, time.Time{}, ""))
 			turn.state.mu.Lock()
 			turn.state.promptTooLong, turn.state.promptTooLongQueued = errMsg, nil
 			if turn.chainedQueued != nil {
@@ -1257,9 +1276,27 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 		} else if turn.input == nil && e.takeResumeFirstError(turn.state, errMsg, turn.chainedQueued) {
 			// #618 K4 S1 (after capacity / prompt-too-long): re-run on a fresh session by the caller.
 			slog.Warn("resumed turn failed at once; re-running on a fresh session", "session", turn.sessionKey, "error", errMsg)
+			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, errClass, retryAt, retryHint))
 		} else {
 			// #1514: the request of this turn stays unfinished in the agent context;
 			// the next user turn is told it is not its work (interrupted_turn.go).
+			out := outcomeBrokenBy(outcomeReasonAgentError, errClass, retryAt, retryHint)
+			if processDiedWith(turn.agentSession, errClass) {
+				// #2897: the agent process is gone (killed, crashed). Claude reports that by
+				// closing its event channel (finishClosedTurn), Codex and ACP agents (DSH) by an
+				// error event ("codex app-server exited: signal: killed", "acp: read closed:
+				// EOF"): the same break, so the same reason and the same words to the chat.
+				out = outcomeBroken(outcomeReasonProcessExit)
+			}
+			if quotaExhausted {
+				// #2885: the break supervisor hands a spent quota on instead of waiting on it;
+				// quotaDiedOnCall below already tells a calling role (CallerTold).
+				out.Reason = outcomeReasonQuotaExhausted
+				if id := turn.state.botCaller.Load(); turn.input == nil && id != nil && *id != "" {
+					out.CallerTold = true
+				}
+			}
+			turn.state.noteOutcome(out)
 			turn.session.markInterrupted()
 			detail := errMsg
 			if errors.Is(event.Error, ErrTaskAlreadyCompleted) {
@@ -1330,6 +1367,12 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 func (e *Engine) finishClosedTurn(turn *interactiveTurn) {
 	// Channel closed - process exited unexpectedly
 	slog.Warn("agent process exited", "session_key", turn.sessionKey)
+	turn.state.noteOutcome(outcomeBroken(outcomeReasonProcessExit))
+	// #2897: the card closes as an agent error's does; left alone it read 「处理中」 for good.
+	turn.state.mu.Lock()
+	stoppedOnPurpose := turn.state.turnCancelled
+	turn.state.mu.Unlock()
+	turn.failCard(errorTurnCardState(stoppedOnPurpose))
 	// Cleanup marks the state stopped even for a crash. Settle the work
 	// before cleanup so that bookkeeping cannot disguise an unexpected exit
 	// as an intentional stop. Shutdown, user stops and scheduled turns keep
