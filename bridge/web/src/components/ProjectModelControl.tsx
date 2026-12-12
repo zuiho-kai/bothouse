@@ -27,7 +27,7 @@ export function ProjectModelControl({ controller, onSaved }: {
     return <p className="text-sm text-gray-500 dark:text-gray-400">{t('projects.modelListEmpty', '这个引擎没有报告可选模型。')}</p>;
   }
 
-  const unchanged = choice === info.current || (!info.current && choice === info.models[0]);
+  const unchanged = choice === info.current;
   return (
     <div className="space-y-3">
       <div>

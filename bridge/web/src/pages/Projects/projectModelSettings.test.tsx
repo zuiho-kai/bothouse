@@ -46,7 +46,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.listModels.mockResolvedValue({ models: ['gpt-test-mini', 'gpt-test-pro'], current: 'gpt-test-mini' });
-  mocks.setModel.mockResolvedValue({ model: 'gpt-test-pro' });
+  mocks.setModel.mockImplementation((_name: string, model: string) => Promise.resolve({ model }));
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -89,6 +89,39 @@ describe('project detail model display and switching', () => {
     expect(container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')?.value).toBe('gpt-test-mini');
   });
 
+  it('allows saving the initial first model when the engine has no current model', async () => {
+    mocks.listModels.mockResolvedValue({ models: ['gpt-test-mini', 'gpt-test-pro'], current: '' });
+    await render();
+    await clickText('projects.tabs.settings');
+
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')!;
+    const save = [...container.querySelectorAll('button')].find((b) => b.textContent === '保存模型')!;
+    expect(select.value).toBe('gpt-test-mini');
+    expect(save.disabled).toBe(false);
+    await act(async () => save.click());
+
+    expect(mocks.setModel).toHaveBeenCalledWith('coder', 'gpt-test-mini');
+    expect(save.disabled).toBe(true);
+    expect(container.textContent).toContain('模型已保存');
+  });
+
+  it('allows choosing another model then returning to the first model when current is empty', async () => {
+    mocks.listModels.mockResolvedValue({ models: ['gpt-test-mini', 'gpt-test-pro'], current: '' });
+    await render();
+    await clickText('projects.tabs.settings');
+
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')!;
+    const save = [...container.querySelectorAll('button')].find((b) => b.textContent === '保存模型')!;
+    await setSelect(select, 'gpt-test-pro');
+    expect(save.disabled).toBe(false);
+    await setSelect(select, 'gpt-test-mini');
+    expect(save.disabled).toBe(false);
+    await act(async () => save.click());
+
+    expect(mocks.setModel).toHaveBeenCalledWith('coder', 'gpt-test-mini');
+    expect(save.disabled).toBe(true);
+  });
+
   it('saves a selected model through the model endpoint', async () => {
     await render();
     await clickText('projects.tabs.settings');
@@ -98,9 +131,17 @@ describe('project detail model display and switching', () => {
     expect(save.disabled).toBe(true);
     await setSelect(select, 'gpt-test-pro');
     expect(save.disabled).toBe(false);
+    await setSelect(select, 'gpt-test-mini');
+    expect(save.disabled).toBe(true);
+    await act(async () => save.click());
+    expect(mocks.setModel).not.toHaveBeenCalled();
+
+    await setSelect(select, 'gpt-test-pro');
+    expect(save.disabled).toBe(false);
     await act(async () => save.click());
 
     expect(mocks.setModel).toHaveBeenCalledWith('coder', 'gpt-test-pro');
+    expect(save.disabled).toBe(true);
     expect(container.textContent).toContain('模型已保存');
   });
 
