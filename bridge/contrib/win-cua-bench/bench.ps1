@@ -25,6 +25,20 @@ function Write-Log([string]$file, [string]$message) {
 
 # ---------------------------------------------------------------- target window
 if ($Role -eq "target") {
+  Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class Win32Target {
+  [DllImport("user32.dll")] public static extern IntPtr GetConsoleWindow();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+}
+"@
+  # Hide the console that powershell.exe opened, but let the form itself use the
+  # normal show state: starting powershell with -WindowStyle Hidden also hides
+  # the first ShowWindow of the WinForms form, and the driver then sees no window.
+  $console = [Win32Target]::GetConsoleWindow()
+  if ($console -ne [IntPtr]::Zero) { [void][Win32Target]::ShowWindow($console, 0) }
+
   $f = New-Object Windows.Forms.Form
   $f.Text = "CUA Target"
   $f.StartPosition = "Manual"
@@ -85,7 +99,10 @@ if ($Role -eq "target") {
   })
   $q.Start()
 
-  $f.Add_Shown({ Write-Log "target.log" "ready" })
+  $f.Add_Shown({
+    [void][Win32Target]::ShowWindow($f.Handle, 5)
+    Write-Log "target.log" "ready"
+  })
   [Windows.Forms.Application]::Run($f)
   exit
 }
@@ -121,6 +138,7 @@ function Get-Any($obj, [string]$name) {
 }
 
 function Invoke-Tool([string]$tool, [hashtable]$arguments) {
+  $script:lastError = ""
   $json = $arguments | ConvertTo-Json -Depth 12 -Compress
   $in = Join-Path $Dir "call.in.json"
   $out = Join-Path $Dir "call.out.json"
@@ -498,7 +516,7 @@ try {
 
   # target window
   $targetArgs = '-NoProfile -STA -ExecutionPolicy Bypass -File "{0}" -Role target -Dir "{1}"' -f $PSCommandPath, $Dir
-  $script:tp = Start-Process -FilePath "powershell.exe" -ArgumentList $targetArgs -WindowStyle Hidden -PassThru
+  $script:tp = Start-Process -FilePath "powershell.exe" -ArgumentList $targetArgs -PassThru
   $readyTarget = $false
   for ($i = 0; $i -lt 80; $i++) {
     Start-Sleep -Milliseconds 250
