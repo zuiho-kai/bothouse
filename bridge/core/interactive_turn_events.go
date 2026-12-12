@@ -1312,6 +1312,9 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			if errors.Is(event.Error, ErrNoPublicAnswer) {
 				userMsg = e.i18n.T(MsgNoPublicAnswer)
 			}
+			if isModelNotFoundError(errMsg) {
+				userMsg = e.i18n.Tf(MsgModelNotFound, e.currentSessionModel(turn.sessionKey, turn.replyAgent), errMsg)
+			}
 			for _, h := range agentErrorHandlers {
 				if strings.Contains(errMsg, h.contains) {
 					userMsg = e.i18n.T(h.msgKey)

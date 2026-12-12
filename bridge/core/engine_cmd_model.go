@@ -89,7 +89,9 @@ func (e *Engine) cmdModel(p Platform, msg *Message, args []string) {
 	}
 
 	target := strings.TrimSpace(targetInput)
-	if modelSwitchNeedsLookup(target) {
+	if aliased, ok := configuredModelAlias(target); ok {
+		target = aliased
+	} else if modelSwitchNeedsLookup(target) {
 		fetchCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 		defer cancel()
 		models := switcher.AvailableModels(fetchCtx)
