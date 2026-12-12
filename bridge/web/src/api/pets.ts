@@ -13,9 +13,11 @@ export interface InstalledPetPack {
 }
 
 export interface PetFetchStatus {
-  state: 'downloading' | 'done' | 'failed' | string;
+  state: 'downloading' | 'done' | 'failed' | 'canceled' | string;
   done: number;
   total: number;
+  bytes?: number;
+  totalBytes?: number;
   error?: string;
 }
 
@@ -45,6 +47,10 @@ export async function listInstalledPetPacks(): Promise<PetPacksApiResponse> {
 
 export async function fetchShowcasePack(pack: string): Promise<PetFetchStatus> {
   return api.post<PetFetchStatus>('/plugins/pets/fetch', { pack });
+}
+
+export async function cancelShowcasePack(pack: string): Promise<PetFetchStatus> {
+  return api.post<PetFetchStatus>('/plugins/pets/fetch', { pack, cancel: true });
 }
 
 
