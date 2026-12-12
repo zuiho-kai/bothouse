@@ -46,6 +46,14 @@ var accessModes = map[string]map[string]string{
 	"codex":      {AccessFull: "yolo", AccessEdit: "full-auto", AccessAsk: "suggest", AccessReadonly: "suggest"},
 }
 
+// DefaultAgentMode starts a new role with the CLI's approval mode.
+func DefaultAgentMode(agentType string) string {
+	if mode := accessModes[agentType][AccessAsk]; mode != "" {
+		return mode
+	}
+	return "default"
+}
+
 // accessModeLevels is the level of a permission mode string (lower case). The same list as
 // dsh/collab/folders.mjs MODE_LEVEL.
 var accessModeLevels = map[string]string{

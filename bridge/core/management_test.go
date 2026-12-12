@@ -2936,6 +2936,26 @@ func TestMgmt_ProjectPatch_UnknownAgentType(t *testing.T) {
 	}
 }
 
+func TestMgmt_ProjectPatch_ModeBelongsToNewAgent(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	agent := &stubModelModeAgent{mode: "default"}
+	e.agent = agent
+	const target = "test-replacement"
+	RegisterAgent(target, nil)
+	t.Cleanup(func() { delete(agentFactories, target) })
+	var saved ProjectSettingsUpdate
+	mgmt.SetSaveProjectSettings(func(_ string, update ProjectSettingsUpdate) error {
+		saved = update
+		return nil
+	})
+	r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{
+		"agent_type": target, "mode": "yolo",
+	})
+	if !r.OK || saved.Mode == nil || *saved.Mode != "yolo" || agent.GetMode() != "default" {
+		t.Fatalf("patch=%+v saved=%+v running mode=%s", r, saved, agent.GetMode())
+	}
+}
+
 func TestMgmt_ProjectPatch_RejectsMissingWorkDirBeforeMutation(t *testing.T) {
 	mgmt, ts, e := testManagementServer(t, "tok")
 	agent := &stubWorkDirAgent{workDir: "/existing"}

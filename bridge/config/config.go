@@ -3964,6 +3964,10 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 				}
 			}
 			proj.Agent.Type = newType
+			if update.Mode == nil {
+				mode := core.DefaultAgentMode(newType)
+				update.Mode = &mode
+			}
 			// Filter out provider_refs incompatible with the new agent type.
 			globalByName := make(map[string]ProviderConfig, len(cfg.Providers))
 			for _, p := range cfg.Providers {

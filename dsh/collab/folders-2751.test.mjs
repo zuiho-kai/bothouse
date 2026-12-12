@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -125,10 +125,8 @@ test('bridge config: projects give each role\'s own folder and permission mode',
 
 test('permission level: a role without a mode gets the bridge default, which requires approval', () => {
   const f = fixture();
-  assert.equal(defaultMode('claudecode'), 'default');
-  assert.equal(defaultMode('cursor'), 'default');
-  assert.equal(defaultMode('codex'), 'suggest');
-  assert.equal(defaultMode('dsh'), 'default');
+  const defaults = JSON.parse(readFileSync(new URL('../../bridge/core/testdata/permission-defaults.json', import.meta.url), 'utf8'));
+  for (const [agent, mode] of Object.entries(defaults)) assert.equal(defaultMode(agent), mode, agent);
   assert.equal(modeLevel('bypassPermissions'), 'full');
   assert.equal(modeLevel('acceptEdits'), 'edit');
   assert.equal(modeLevel('plan'), 'readonly');

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -16,6 +17,22 @@ type accessAgent struct {
 
 func (a *accessAgent) Name() string    { return a.name }
 func (a *accessAgent) GetMode() string { return a.mode }
+
+func TestDefaultAgentMode(t *testing.T) {
+	data, err := os.ReadFile("testdata/permission-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defaults map[string]string
+	if err := json.Unmarshal(data, &defaults); err != nil {
+		t.Fatal(err)
+	}
+	for agent, want := range defaults {
+		if got := DefaultAgentMode(agent); got != want {
+			t.Errorf("%s default = %q, want %q", agent, got, want)
+		}
+	}
+}
 
 func TestAccessModeTables(t *testing.T) {
 	cc := &accessAgent{name: "claudecode", mode: "bypassPermissions"}

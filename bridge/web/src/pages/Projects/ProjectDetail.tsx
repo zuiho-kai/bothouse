@@ -9,6 +9,7 @@ import {
   Trash2, Plus, Check, X, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
+import { permissionAccess, permissionMode, permissionModes } from './permissionModes';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
@@ -40,33 +41,6 @@ const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: strin
   { key: 'qqbot', label: 'QQ Bot (Official)', abbr: 'QB', color: 'bg-cyan-50 dark:bg-cyan-900/30 text-cyan-600 dark:text-cyan-400' },
   { key: 'cloud_web', label: 'Cloud Web (自建 IM)', abbr: 'CW', color: 'bg-stone-100 dark:bg-stone-800/50 text-stone-600 dark:text-stone-300' },
 ];
-
-// Permission mode options per agent type. The values must match the keys
-// emitted by each agent's `normalizeMode` / `PermissionModes` so that
-// "save" round-trips correctly. See:
-//   claudecode: agent/claudecode/claudecode.go:818  (PermissionModes)
-//   codex:      agent/codex/codex.go:129            (normalizeMode)
-const CLAUDECODE_MODE_OPTIONS = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'dontAsk'];
-const GENERIC_MODE_OPTIONS = ['default', 'yolo'];
-const MODE_OPTIONS_BY_AGENT: Record<string, string[]> = {
-  claudecode: CLAUDECODE_MODE_OPTIONS,
-  copilot: CLAUDECODE_MODE_OPTIONS,
-  codex: ['suggest', 'auto-edit', 'full-auto', 'yolo'],
-  gemini: ['default', 'auto_edit', 'yolo', 'plan'],
-  cursor: ['default', 'force', 'plan', 'ask'],
-  antigravity: ['default', 'yolo', 'plan'],
-  pi: GENERIC_MODE_OPTIONS,
-  qoder: GENERIC_MODE_OPTIONS,
-  opencode: GENERIC_MODE_OPTIONS,
-  kimi: GENERIC_MODE_OPTIONS,
-  iflow: ['default', 'auto-edit', 'plan', 'yolo'],
-  reasonix: ['default', 'yolo', 'plan'],
-};
-const MODE_ACCESS: Record<string, string> = {
-  default: 'Ask', suggest: 'Ask', ask: 'Readonly', plan: 'Readonly', dontAsk: 'Deny',
-  acceptEdits: 'Edit', 'auto-edit': 'Edit', 'full-auto': 'Edit', auto_edit: 'Edit',
-  bypassPermissions: 'Full', yolo: 'Full', force: 'Full',
-};
 
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
 
@@ -137,13 +111,8 @@ function ProjectDetailView({ name }: { name: string }) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  // Permission mode options track the *effective* agent type: a freshly-picked
-  // type overrides the saved one so the dropdown matches what would be saved.
-  // Unknown agent types fall back to ClaudeCode (matches the previous hardcoded
-  // behavior) so this change is non-breaking for other agents.
-  const effectiveAgentType = selectedAgentType || project?.agent_type || '';
-  const modeOptions = MODE_OPTIONS_BY_AGENT[effectiveAgentType] || CLAUDECODE_MODE_OPTIONS;
-  const modeAccess = (mode: string) => mode === 'default' && ['kimi', 'opencode'].includes(selectedAgentType) ? 'CliDefault' : MODE_ACCESS[mode] || 'Unknown';
+  const modeOptions = permissionModes(selectedAgentType);
+  const modeAccess = (mode: string) => permissionAccess(selectedAgentType, mode);
 
   const handleDeleteProject = async () => {
     if (!name) return;
@@ -196,7 +165,7 @@ function ProjectDetailView({ name }: { name: string }) {
         setAdminFrom(proj.value.settings?.admin_from || '');
         setDisabledCmds(proj.value.settings?.disabled_commands?.join(', ') || '');
         setWorkDir(proj.value.work_dir || '');
-        setAgentMode(proj.value.agent_mode || (proj.value.agent_type === 'codex' ? 'suggest' : 'default'));
+        setAgentMode(permissionMode(proj.value.agent_type, proj.value.agent_mode));
         setSelectedAgentType(proj.value.agent_type || '');
         setDisplayName(shownName(proj.value)); setNameTouched(false);
         setProviderRefs(proj.value.provider_refs || []);
@@ -664,7 +633,10 @@ function ProjectDetailView({ name }: { name: string }) {
               </label>
               <select
                 value={selectedAgentType}
-                onChange={(e) => setSelectedAgentType(e.target.value)}
+                onChange={(e) => {
+                  setSelectedAgentType(e.target.value);
+                  setAgentMode(permissionMode(e.target.value));
+                }}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
                 {agentTypes.map(a => <option key={a} value={a}>{a}</option>)}

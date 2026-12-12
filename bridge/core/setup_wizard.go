@@ -1936,10 +1936,8 @@ func planWizard(s WizardSnapshot, ids []wizardIdentity, req WizardRequest, selec
 		if !exists {
 			pw.Language = selectedLanguage
 			pw.AgentArgs, pw.AgentEnv = r.agentArgs, r.agentEnv
-			pw.AgentOptions = map[string]any{}
-			pw.AgentOptions["mode"] = "default"
+			pw.AgentOptions = map[string]any{"mode": DefaultAgentMode(r.AgentType)}
 			if r.AgentType == "codex" {
-				pw.AgentOptions["mode"] = "suggest"
 				// The exec backend has no approval path: a command outside its read-only sandbox
 				// is refused with no card to click. app_server asks through a permission card.
 				pw.AgentOptions["backend"] = "app_server"

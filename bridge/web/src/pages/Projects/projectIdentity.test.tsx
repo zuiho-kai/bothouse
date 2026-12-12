@@ -98,6 +98,20 @@ describe('project detail settings naming', () => {
     expect(body.name_customized).toBeUndefined();
   });
 
+  it('uses the new CLI default instead of carrying full access across a switch', async () => {
+    await render();
+    await clickText('projects.tabs.settings');
+    const agent = container.querySelector<HTMLSelectElement>('select:has(option[value="claudecode"])')!;
+    const mode = container.querySelector<HTMLSelectElement>('select:has(option[value="suggest"])')!;
+    await setSelect(mode, 'yolo');
+    await setSelect(agent, 'claudecode');
+    expect(mode.value).toBe('default');
+    await setSelect(agent, 'codex');
+    expect(mode.value).toBe('suggest');
+    await clickText('common.save');
+    expect(updateProject).toHaveBeenCalledWith('coder', expect.objectContaining({ mode: 'suggest' }));
+  });
+
   it('keeps an edited name across the CLI switch and saves it as customized', async () => {
     await render();
     await clickText('projects.tabs.settings');

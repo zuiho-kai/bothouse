@@ -1315,11 +1315,6 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				switcher.SetWorkDir(*body.WorkDir)
 			}
 		}
-		if body.Mode != nil {
-			if switcher, ok := e.agent.(ModeSwitcher); ok {
-				switcher.SetMode(*body.Mode)
-			}
-		}
 
 		var saveErr error
 		WithAccessReloadLock(func() {
@@ -1337,6 +1332,11 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				if err := m.saveProjectSettings(name, patch); err != nil {
 					saveErr = err
 					return
+				}
+			}
+			if body.Mode != nil && !restartRequired {
+				if switcher, ok := e.agent.(ModeSwitcher); ok {
+					switcher.SetMode(*body.Mode)
 				}
 			}
 			if body.AdminFrom != nil {
