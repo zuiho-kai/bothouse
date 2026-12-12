@@ -31,6 +31,7 @@ using System.Runtime.InteropServices;
 public class Win32Target {
   [DllImport("user32.dll")] public static extern IntPtr GetConsoleWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 }
 "@
   # Hide the console that powershell.exe opened, but let the form itself use the
@@ -101,7 +102,7 @@ public class Win32Target {
 
   $f.Add_Shown({
     [void][Win32Target]::ShowWindow($f.Handle, 5)
-    Write-Log "target.log" "ready"
+    Write-Log "target.log" ("ready hwnd=" + $f.Handle + " visible=" + [Win32Target]::IsWindowVisible($f.Handle))
   })
   [Windows.Forms.Application]::Run($f)
   exit
@@ -516,14 +517,20 @@ try {
 
   # target window
   $targetArgs = '-NoProfile -STA -ExecutionPolicy Bypass -File "{0}" -Role target -Dir "{1}"' -f $PSCommandPath, $Dir
-  $script:tp = Start-Process -FilePath "powershell.exe" -ArgumentList $targetArgs -PassThru
+  $script:tp = Start-Process -FilePath "powershell.exe" -ArgumentList $targetArgs -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Dir "target.out") -RedirectStandardError (Join-Path $Dir "target.err") -PassThru
   $readyTarget = $false
   for ($i = 0; $i -lt 80; $i++) {
     Start-Sleep -Milliseconds 250
     $p = Join-Path $Dir "target.log"
     if ((Test-Path $p) -and ((Get-Content $p -Raw) -match "ready")) { $readyTarget = $true; break }
+    if ($script:tp.HasExited) { break }
   }
-  if (-not $readyTarget) { Stop-Main ("target window did not become ready; target.log=" + $(if (Test-Path (Join-Path $Dir "target.log")) { (Get-Content (Join-Path $Dir "target.log") -Raw) } else { "missing" })) }
+  if (-not $readyTarget) {
+    $tlog = if (Test-Path (Join-Path $Dir "target.log")) { (Get-Content (Join-Path $Dir "target.log") -Raw) } else { "missing" }
+    $terr = if (Test-Path (Join-Path $Dir "target.err")) { (Get-Content (Join-Path $Dir "target.err") -Raw) } else { "missing" }
+    $tcode = if ($script:tp.HasExited) { $script:tp.ExitCode } else { "running" }
+    Stop-Main ("target window did not become ready (exited=" + $script:tp.HasExited + " code=" + $tcode + "); target.log=" + $tlog + "; target.err=" + $terr)
+  }
   Write-Log "bench.log" ("target pid=" + $script:tp.Id)
 
   # fake user window + counters
@@ -609,7 +616,7 @@ try {
     $script:p = $c
     $script:t0 = Get-Date
     $actionArgs = '-NoProfile -STA -ExecutionPolicy Bypass -File "{0}" -Role actions -Dir "{1}" -TargetPid {2} -Driver "{3}"' -f $PSCommandPath, $Dir, $script:tp.Id, $script:exe
-    $script:ap = Start-Process -FilePath "powershell.exe" -ArgumentList $actionArgs -WindowStyle Hidden -PassThru
+    $script:ap = Start-Process -FilePath "powershell.exe" -ArgumentList $actionArgs -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Dir "actions.out") -RedirectStandardError (Join-Path $Dir "actions.err") -PassThru
     Write-Log "monitor.log" ("actions pid=" + $script:ap.Id)
     $mon.Start()
     $ty.Start()
