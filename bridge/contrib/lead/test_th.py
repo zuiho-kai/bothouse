@@ -648,6 +648,24 @@ class ThTest(unittest.TestCase):
         rg = self.th("back", "--id", nid, "--file", str(good))
         self.assertEqual(rg.returncode, 0, rg.stderr)
 
+    def test_back_blocks_pushing_owner_choice_back(self):
+        """12-12 反思 a 类 #5：交回写「这两件都还没开卡，要主角色定谁做」被拦；写清负责人或引号引用可过。"""
+        p = self.root / "t2969.md"
+        p.write_text("## 用户原话\n清旧桥\n\n## 验收标准\n旧桥退出\n\n## 停止条件\n交回即可\n", encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "清旧桥").returncode, 0)
+        nid = str(self.board()[-1]["id"])
+        for i, bad_text in enumerate(("完成了。\n\n这两件都还没开卡，要主角色定谁做。\n",
+                                      "完成了。\n\n剩下的谁来做请主角色定。\n")):
+            bad = self.root / f"bad{i}.md"
+            bad.write_text(bad_text, encoding="utf-8")
+            rb = self.th("back", "--id", nid, "--file", str(bad))
+            self.assertNotEqual(rb.returncode, 0, bad_text)
+            self.assertIn("负责人和检查时间", rb.stderr)
+        good = self.root / "good.md"
+        good.write_text("完成了。\n\n反思原句「要主角色定谁做」已拦。剩余项：装线上后看日志｜#3001｜龙娘｜12-14 10:00\n", encoding="utf-8")
+        rg = self.th("back", "--id", nid, "--file", str(good))
+        self.assertEqual(rg.returncode, 0, rg.stderr)
+
 
     # —— #2845：参照路径、上一棒留下的 ——
     REFS = ("## 用户原话\n先抢救一下\n\n## 验收标准\n参照 scripts/chrome_user_driver.py:434、:570、:1160 和 "

@@ -122,8 +122,12 @@ def wake_session(run, rc):
     # 来源：原 bgrun 叫醒接口保留末尾 15 行。
     tail = _log_tail(run, 15)
     earlier = "".join(f"先结束的：运行号 {o.name}，退出码 {(o / 'exit').read_text().strip()}，日志 {o}/log\n" for o in held)
+    # 2026-12-13 #2969（12-12 反思 a 类 #1）：超时不是「再等一轮」，是转去查为什么没结束
+    timed_out = ("没等到（超时），转查原因：别再起一样的等待脚本，把「为什么没结束/退不掉」当主任务查，"
+                 "交回写清原因或「没核」。\n" if str(rc) == "142" else "")
     message = (f"后台命令结束：运行号 {run.name}，退出码 {rc}（142 是超时）。日志 {run}/log 末尾：\n"
-               f"{tail}\n{blocked}{earlier}接着做依赖它的下一步；没有要做的就不用回复。")
+               f"{tail}\n{timed_out}{blocked}{earlier}"
+               + ("" if timed_out else "接着做依赖它的下一步；没有要做的就不用回复。"))
     if _post_wake(run, session, f"bgrun 结束：{run.name} exit={rc}", message,
                   stop_if_done=lambda: (run / "wake-sent").exists()):
         (run / "wake-sent").write_text(f"{rc}\n")
