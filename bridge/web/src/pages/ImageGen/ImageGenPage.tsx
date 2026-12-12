@@ -2,10 +2,34 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, ImageOff, Sparkles } from 'lucide-react';
 import { Button, Card, EmptyState, LoadingState, PageHeader, Textarea } from '@/components/ui';
-import { drawImage, getImageGen, type ImageGenResult, type ImageGenState } from '@/api/imagegen';
+import { drawImage, getImageGen, getSavedImage, type ImageGenResult, type ImageGenState } from '@/api/imagegen';
 import { withBase } from '@/lib/basePath';
 import { imageGenTexts } from './texts';
 import { copyText } from '@/lib/clipboard';
+
+function GalleryImage({ picture, authenticated, alt, className }: {
+  picture: ImageGenResult;
+  authenticated: boolean;
+  alt: string;
+  className: string;
+}) {
+  const [src, setSrc] = useState<string>();
+  useEffect(() => {
+    if (!authenticated) return;
+    const request = new AbortController();
+    let objectURL: string | undefined;
+    getSavedImage(picture.url, request.signal).then(blob => {
+      if (request.signal.aborted) return;
+      objectURL = URL.createObjectURL(blob);
+      setSrc(objectURL);
+    }).catch(() => { /* the file may have been removed since listing */ });
+    return () => {
+      request.abort();
+      if (objectURL) URL.revokeObjectURL(objectURL);
+    };
+  }, [authenticated, picture.url]);
+  return <img src={authenticated ? src : withBase(picture.url)} alt={alt} className={className} />;
+}
 
 /**
  * 生图 (#150 第 c 项): draws one picture from the configured [image_gen] service and
@@ -69,6 +93,7 @@ export default function ImageGenPage() {
   };
 
   if (loading) return <LoadingState label={T.drawing} />;
+  const readOnlyGallery = state?.status === 'not_configured';
 
   return (
     <div className="space-y-4" data-testid="image-gen-page">
@@ -87,7 +112,7 @@ export default function ImageGenPage() {
           <p className="mt-1 text-sm text-ink-soft">
             {state.status === 'error' ? T.misconfiguredHint : T.notConfiguredHint}
           </p>
-          {state.message && <p className="mt-2 font-mono text-xs text-ink-mute">{state.message}</p>}
+          {state.status === 'error' && state.message && <p className="mt-2 font-mono text-xs text-ink-mute">{state.message}</p>}
           <p className="mt-3 text-[13px] text-ink-mute">{T.providersHint}</p>
           <p className="mt-1 text-[13px] text-ink-mute">{T.restartNote}</p>
         </Card>
@@ -132,9 +157,11 @@ export default function ImageGenPage() {
       {latest && (
         <Card>
           <div data-testid="image-gen-latest" className="grid gap-4 sm:grid-cols-[minmax(0,240px)_minmax(0,1fr)]">
-            <img
-              src={withBase(latest.url)}
-              alt=""
+            <GalleryImage
+              key={latest.url}
+              picture={latest}
+              authenticated={readOnlyGallery}
+              alt={latest.name}
               className="w-full rounded-control border border-hairline bg-surface-sunken object-contain"
             />
             <div className="min-w-0 space-y-2">
@@ -160,7 +187,7 @@ export default function ImageGenPage() {
         </Card>
       )}
 
-      {state?.status === 'ready' && (
+      {state && (state.status === 'ready' || state.pictures.length > 0) && (
         <Card>
           <h2 className="text-sm font-semibold text-ink">{T.recent}</h2>
           {state.pictures.length === 0 ? (
@@ -175,8 +202,9 @@ export default function ImageGenPage() {
                     className="block w-full rounded-control p-1 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text"
                     data-testid={`image-gen-picture-${p.name}`}
                   >
-                    <img
-                      src={withBase(p.url)}
+                    <GalleryImage
+                      picture={p}
+                      authenticated={readOnlyGallery}
                       alt=""
                       className="aspect-square w-full rounded-control border border-hairline bg-surface-sunken object-cover"
                     />

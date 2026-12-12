@@ -11,18 +11,17 @@ import (
 //
 //	GET  /image-gen                  → status + recent pictures (behind the token)
 //	POST /image-gen {prompt}         → draw one picture, answer where it was written
-//	GET  /image-gen/file/<name>      → picture bytes (no token: <img> tags load it)
+//	GET  /image-gen/file/<name>      → picture bytes (requires a token when generation is off)
 //
-// Same bargain as the avatar library: the bytes route is the only public one, and it
-// only serves plain file names this server itself wrote.
+// With generation on, the existing public bytes route supports plain <img> tags.
+// In read-only mode, the panel fetches bytes with the management token.
 
 func (m *ManagementServer) registerImageGenRoutes(mux *http.ServeMux, prefix string) {
 	mux.HandleFunc(prefix+"/image-gen", m.wrap(m.handleImageGen))
 	mux.HandleFunc(prefix+"/image-gen/file/", m.handleImageGenFile)
 }
 
-// SetImageGenerator wires the opt-in generator. Left unset when [image_gen] is off, so
-// the panel says "not configured" instead of offering a button that cannot work.
+// SetImageGenerator wires storage and the opt-in generation settings.
 func (m *ManagementServer) SetImageGenerator(g *ImageGenerator) { m.imageGen = g }
 
 func (m *ManagementServer) handleImageGen(w http.ResponseWriter, r *http.Request) {
@@ -39,11 +38,15 @@ func (m *ManagementServer) handleImageGen(w http.ResponseWriter, r *http.Request
 // imageGenStatus tells the panel whether a picture can be drawn right now, and what has
 // been drawn already. Never echoes the api_key: only whether one is set.
 func (m *ManagementServer) imageGenStatus(w http.ResponseWriter) {
-	if m.imageGen == nil {
+	if m.imageGen == nil || !m.imageGen.Config().Enabled {
+		pictures := []ImageGenResult{}
+		if m.imageGen != nil && m.token != "" {
+			pictures = m.imageGen.List(imageGenRecentDefault)
+		}
 		mgmtJSON(w, http.StatusOK, map[string]any{
 			"status":      "not_configured",
 			"message":     "[image_gen] is not configured; add it to config.toml and restart",
-			"pictures":    []ImageGenResult{},
+			"pictures":    pictures,
 			"can_draw":    false,
 			"provider":    "",
 			"model":       "",
@@ -87,7 +90,7 @@ func (m *ManagementServer) imageGenGenerate(w http.ResponseWriter, r *http.Reque
 	if !m.requireImageGenSpend(w) {
 		return
 	}
-	if m.imageGen == nil {
+	if m.imageGen == nil || !m.imageGen.Config().Enabled {
 		mgmtError(w, http.StatusServiceUnavailable, "image generation is not configured")
 		return
 	}
@@ -128,6 +131,15 @@ func (m *ManagementServer) handleImageGenFile(w http.ResponseWriter, r *http.Req
 		http.NotFound(w, r)
 		return
 	}
+	if !m.imageGen.Config().Enabled {
+		if m.token == "" || !m.authenticate(r) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	name := strings.TrimPrefix(r.URL.Path, "/api/v1/image-gen/file/")
 	b, mime, err := m.imageGen.Open(name)
 	if err != nil {
@@ -143,7 +155,6 @@ func (m *ManagementServer) handleImageGenFile(w http.ResponseWriter, r *http.Req
 	}
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
-	w.Header().Set("Cache-Control", "no-cache") // a name is written once; no-cache keeps a re-pick honest
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(b)
 }

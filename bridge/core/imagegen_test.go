@@ -579,6 +579,55 @@ func TestMgmt_ImageGenReportsRefusedOutDir(t *testing.T) {
 	}
 }
 
+func TestMgmt_ImageGenDisabledGalleryRequiresToken(t *testing.T) {
+	dir := t.TempDir()
+	g := NewImageGenerator(ImageGenConfig{DataDir: dir})
+	if err := os.MkdirAll(g.OutDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const name = "old.png"
+	if err := os.WriteFile(filepath.Join(g.OutDir(), name), []byte("\x89PNG\r\n\x1a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		token, auth                        string
+		listStatus, fileStatus, postStatus int
+		listed                             bool
+	}{
+		{"owner", "owner", http.StatusOK, http.StatusOK, http.StatusServiceUnavailable, true},
+		{"owner", "", http.StatusUnauthorized, http.StatusNotFound, http.StatusUnauthorized, false},
+		{"", "", http.StatusOK, http.StatusNotFound, http.StatusForbidden, false},
+	} {
+		m := NewManagementServer(0, tc.token, nil)
+		m.SetImageGenerator(g)
+		mux := http.NewServeMux()
+		m.registerImageGenRoutes(mux, "/api/v1")
+		for _, check := range []struct {
+			method, path string
+			status       int
+		}{
+			{http.MethodGet, "/api/v1/image-gen", tc.listStatus},
+			{http.MethodGet, "/api/v1/image-gen/file/" + name, tc.fileStatus},
+			{http.MethodPost, "/api/v1/image-gen", tc.postStatus},
+		} {
+			req := httptest.NewRequest(check.method, check.path, strings.NewReader(`{"prompt":"fixture"}`))
+			if tc.auth != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.auth)
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != check.status {
+				t.Errorf("%s %s: got %d, want %d", check.method, check.path, w.Code, check.status)
+			}
+			if check.method == http.MethodGet && check.path == "/api/v1/image-gen" {
+				if strings.Contains(w.Body.String(), name) != tc.listed || strings.Contains(w.Body.String(), `"can_draw":true`) {
+					t.Errorf("unexpected gallery state: %s", w.Body.String())
+				}
+			}
+		}
+	}
+}
+
 func TestMgmt_ImageGenNotConfigured(t *testing.T) {
 	_, ts, _ := testManagementServer(t, "tok")
 
