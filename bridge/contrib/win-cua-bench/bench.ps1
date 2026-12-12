@@ -29,7 +29,7 @@ if ($Role -eq "target") {
 using System;
 using System.Runtime.InteropServices;
 public class Win32Target {
-  [DllImport("user32.dll")] public static extern IntPtr GetConsoleWindow();
+  [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 }
