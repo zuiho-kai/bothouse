@@ -51,6 +51,24 @@ func closedPort(t *testing.T) int {
 	return port
 }
 
+func TestChannelPageHealthUsesPrivateOwnerCredential(t *testing.T) {
+	channelPageTestHome(t)
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/collab/api/state" || r.Header.Get("X-Collab-Local") != "local-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(page.Close)
+	port := page.Listener.Addr().(*net.TCPAddr).Port
+	if channelPageAnswers(port) {
+		t.Fatal("health request without an owner credential was accepted")
+	}
+	writeDSHLocalOwner(t, page.URL, "local-secret", os.Getpid())
+	if !channelPageAnswers(port) {
+		t.Fatal("health request with the recorded owner credential was rejected")
+	}
+}
+
 // #2190 审查 10: a page that never answered leaves no marker (KeepChannelPage would retry it for good).
 func TestChannelPageMarkerOnlyAfterAnswer(t *testing.T) {
 	if runtime.GOOS == "windows" {
