@@ -326,9 +326,8 @@ def run(llm=None, dry=False, index=None, limit=None, only=None, max_pairs=None, 
     plans, judged, claimed = [], 0, set()
     outf = open(out, "w", encoding="utf-8") if out else None
     for (page, ln, text, rel, k, old, od), v in zip(cands, verdicts):
-        judged += 1
-        if v.get("error"):
-            st["_failed"] = True
+        if not (v.get("stop") or v.get("error")):
+            judged += 1
         ok = v["ok"] and (rel, k) not in claimed
         if ok:
             claimed.add((rel, k))
@@ -353,7 +352,7 @@ def run(llm=None, dry=False, index=None, limit=None, only=None, max_pairs=None, 
             git("add", "--", *pages)
             subprocess.run(["git", "-C", WIKI, "commit", "-q", "-m", f"wiki: forum-correct {len(plans)} cross-page corrections ({today})", "--", *pages], capture_output=True)
         done = len(plans)
-    if not dry and not only and not st.get("_failed") and len(rows) <= cap and pairs < PAIRS:
+    if not dry and not only and len(rows) <= cap and judged == pairs < npairs:
         st["commit"] = head  # 本晚取完才推基线，没取完明晚接着做
         save_state(st)
     forum_llm.log_line(LOG, "知识论坛更正", f"新行{len(rows)} 本晚看{len(rows_run)} 判断{judged} 补更正{done}{'（试跑未写）' if dry else ''}", f"耗时{int(time.time() - t0)}s",

@@ -107,6 +107,19 @@ class T1(unittest.TestCase):
         r2 = fc.run(llm=FakeLlm(good()), index=idx2)
         self.assertEqual((T / "wiki" / "a.md").read_text().count("更正（"), 1)  # 不重复补
 
+    def test_incomplete_judgment_keeps_baseline(self):
+        base = fc.load_state()
+        over = FakeLlm(good())
+        over.cost = lambda: fc.MAX_COST + 1
+        for llm in (over, FakeLlm({})):
+            with self.subTest(llm=llm):
+                result = fc.run(llm=llm, index=self.idx)
+                self.assertEqual((result["judged"], fc.load_state()), (0, base))
+        self.assertEqual(over.calls, [])
+        result = fc.run(llm=FakeLlm(good(overrides=False)), index=self.idx)
+        self.assertEqual(result["judged"], 1)
+        self.assertNotEqual(fc.load_state(), base)
+
     def test_dirty_page_untouched(self):
         (T / "wiki" / "a.md").write_text((T / "wiki" / "a.md").read_text() + "- 别人正改着\n")
         r = fc.run(llm=FakeLlm(good()), index=self.idx)
