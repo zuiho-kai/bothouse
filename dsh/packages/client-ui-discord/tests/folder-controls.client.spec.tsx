@@ -208,3 +208,19 @@ describe('folder dialog', () => {
     expect(screen.getByRole('alert').textContent).toContain('自己的目录')
   })
 })
+
+it('requires a folder before selecting full access', async () => {
+  const folders: RoomFolders = { ...unset, access: { level: 'readonly', choice: 'readonly', members: [{ id: 'cc', name: 'Claude', mode: 'plan', level: 'readonly', source: 'channel', switchable: true }] } };
+  const setRoomAccess = vi.fn(async () => folders);
+  const props = { roomId: 1, folders, actions: { ...actions(), setRoomAccess }, t, onClose: vi.fn(), onSaved: vi.fn() };
+  const view = render(<FolderDialog {...props} />);
+  await act(async () => {});
+  expect((screen.getByRole('radio', { name: '完全访问' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('radio', { name: '完全访问' }));
+  expect(setRoomAccess).not.toHaveBeenCalled();
+  expect(screen.getByText(zh.accessChooseFolder)).toBeTruthy();
+  view.rerender(<FolderDialog {...props} folders={{ ...folders, folder_set: true, workspace_path: '/project' }} />);
+  expect((screen.getByRole('radio', { name: '完全访问' }) as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => { fireEvent.click(screen.getByRole('radio', { name: '完全访问' })); });
+  expect(setRoomAccess).toHaveBeenCalledWith(1, { level: 'full' });
+});

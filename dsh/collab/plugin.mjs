@@ -1182,6 +1182,7 @@ export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspa
     return withBody(req, res, body => withTable(() => {
       const level = body?.level ?? null;
       if (level !== null && !ACCESS_LEVELS.includes(level)) throw new CollabError('invalid', '权限档要是 readonly、ask、edit 或 full');
+      if (level === 'full' && !store.boundPath(roomId)) throw new CollabError('invalid', '请先选择频道文件夹，再开启完全访问');
       if (body?.member !== undefined) {
         if (typeof body.member !== 'string' || !hub.routableIn(roomId).some(m => m.id === body.member && !m.external)) throw new CollabError('invalid', '该成员不在本频道');
         store.setMemberAccess(roomId, body.member, level);

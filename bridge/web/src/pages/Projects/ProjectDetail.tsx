@@ -43,61 +43,26 @@ const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: strin
 // "save" round-trips correctly. See:
 //   claudecode: agent/claudecode/claudecode.go:818  (PermissionModes)
 //   codex:      agent/codex/codex.go:129            (normalizeMode)
-const CLAUDECODE_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'acceptEdits', label: 'acceptEdits (edit)' },
-  { value: 'plan', label: 'plan' },
-  { value: 'bypassPermissions', label: 'bypassPermissions (yolo)' },
-  { value: 'dontAsk', label: 'dontAsk' },
-];
-const CODEX_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'suggest', label: 'suggest (default)' },
-  { value: 'auto-edit', label: 'auto-edit' },
-  { value: 'full-auto', label: 'full-auto' },
-  { value: 'yolo', label: 'yolo (bypass)' },
-];
-const GEMINI_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'auto_edit', label: 'auto_edit' },
-  { value: 'yolo', label: 'yolo' },
-  { value: 'plan', label: 'plan' },
-];
-const CURSOR_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'force', label: 'force (yolo)' },
-  { value: 'plan', label: 'plan' },
-  { value: 'ask', label: 'ask' },
-];
-const GENERIC_YOLO_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'yolo', label: 'yolo' },
-];
-const MODE_OPTIONS_BY_AGENT: Record<string, { value: string; label: string }[]> = {
+const CLAUDECODE_MODE_OPTIONS = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'dontAsk'];
+const GENERIC_MODE_OPTIONS = ['default', 'yolo'];
+const MODE_OPTIONS_BY_AGENT: Record<string, string[]> = {
   claudecode: CLAUDECODE_MODE_OPTIONS,
   copilot: CLAUDECODE_MODE_OPTIONS,
-  codex: CODEX_MODE_OPTIONS,
-  gemini: GEMINI_MODE_OPTIONS,
-  cursor: CURSOR_MODE_OPTIONS,
-  antigravity: [
-    { value: 'default', label: 'default' },
-    { value: 'yolo', label: 'yolo' },
-    { value: 'plan', label: 'plan' },
-  ],
-  pi: GENERIC_YOLO_MODE_OPTIONS,
-  qoder: GENERIC_YOLO_MODE_OPTIONS,
-  opencode: GENERIC_YOLO_MODE_OPTIONS,
-  kimi: GENERIC_YOLO_MODE_OPTIONS,
-  iflow: [
-    { value: 'default', label: 'default' },
-    { value: 'auto-edit', label: 'auto-edit' },
-    { value: 'plan', label: 'plan' },
-    { value: 'yolo', label: 'yolo' },
-  ],
-  reasonix: [
-    { value: 'default', label: 'default' },
-    { value: 'yolo', label: 'yolo' },
-    { value: 'plan', label: 'plan' },
-  ],
+  codex: ['suggest', 'auto-edit', 'full-auto', 'yolo'],
+  gemini: ['default', 'auto_edit', 'yolo', 'plan'],
+  cursor: ['default', 'force', 'plan', 'ask'],
+  antigravity: ['default', 'yolo', 'plan'],
+  pi: GENERIC_MODE_OPTIONS,
+  qoder: GENERIC_MODE_OPTIONS,
+  opencode: GENERIC_MODE_OPTIONS,
+  kimi: GENERIC_MODE_OPTIONS,
+  iflow: ['default', 'auto-edit', 'plan', 'yolo'],
+  reasonix: ['default', 'yolo', 'plan'],
+};
+const MODE_ACCESS: Record<string, string> = {
+  default: 'Ask', suggest: 'Ask', ask: 'Readonly', plan: 'Readonly', dontAsk: 'Deny',
+  acceptEdits: 'Edit', 'auto-edit': 'Edit', 'full-auto': 'Edit', auto_edit: 'Edit',
+  bypassPermissions: 'Full', yolo: 'Full', force: 'Full',
 };
 
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
@@ -164,6 +129,7 @@ export default function ProjectDetail() {
   // behavior) so this change is non-breaking for other agents.
   const effectiveAgentType = selectedAgentType || project?.agent_type || '';
   const modeOptions = MODE_OPTIONS_BY_AGENT[effectiveAgentType] || CLAUDECODE_MODE_OPTIONS;
+  const modeAccess = (mode: string) => mode === 'default' && ['kimi', 'opencode'].includes(selectedAgentType) ? 'CliDefault' : MODE_ACCESS[mode] || 'Unknown';
 
   const handleDeleteProject = async () => {
     if (!name) return;
@@ -216,7 +182,7 @@ export default function ProjectDetail() {
         setAdminFrom(proj.value.settings?.admin_from || '');
         setDisabledCmds(proj.value.settings?.disabled_commands?.join(', ') || '');
         setWorkDir(proj.value.work_dir || '');
-        setAgentMode(proj.value.agent_mode || 'default');
+        setAgentMode(proj.value.agent_mode || (proj.value.agent_type === 'codex' ? 'suggest' : 'default'));
         setSelectedAgentType(proj.value.agent_type || '');
         setDisplayName(shownName(proj.value)); setNameTouched(false);
         setProviderRefs(proj.value.provider_refs || []);
@@ -624,13 +590,14 @@ export default function ProjectDetail() {
                 onChange={(e) => setAgentMode(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
-                {modeOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                {modeOptions.map((mode) => (
+                  <option key={mode} value={mode}>{heartbeatText(('access' + modeAccess(mode)) as ChannelsKey)}</option>
                 ))}
-                {agentMode && !modeOptions.some((o) => o.value === agentMode) && (
+                {agentMode && !modeOptions.includes(agentMode) && (
                   <option value={agentMode}>{agentMode}</option>
                 )}
               </select>
+              <p className="text-xs text-gray-500 mt-2">{heartbeatText(('access' + modeAccess(agentMode) + 'Hint') as ChannelsKey)}</p>
             </div>
           </div>
         </Card>

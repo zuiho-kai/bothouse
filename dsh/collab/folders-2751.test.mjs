@@ -123,23 +123,23 @@ test('bridge config: projects give each role\'s own folder and permission mode',
   assert.deepEqual(projects, [{ name: 'ju', type: 'codex', mode: 'plan', workDir: f.juDir }]);
 });
 
-test('permission level: a role without a mode gets the bridge default, which is full access', () => {
+test('permission level: a role without a mode gets the bridge default, which requires approval', () => {
   const f = fixture();
-  assert.equal(defaultMode('claudecode'), 'bypassPermissions');
-  assert.equal(defaultMode('cursor'), 'force');
-  assert.equal(defaultMode('codex'), 'yolo');
-  assert.equal(defaultMode('dsh'), 'yolo');
+  assert.equal(defaultMode('claudecode'), 'default');
+  assert.equal(defaultMode('cursor'), 'default');
+  assert.equal(defaultMode('codex'), 'suggest');
+  assert.equal(defaultMode('dsh'), 'default');
   assert.equal(modeLevel('bypassPermissions'), 'full');
   assert.equal(modeLevel('acceptEdits'), 'edit');
   assert.equal(modeLevel('plan'), 'readonly');
   assert.equal(modeLevel('default'), 'ask');
   const access = accessOf([{ id: 'ju', name: '橘', cli: 'codex' }, { id: 'cc', name: '小克', cli: 'claude' }, { id: 'ext', name: 'Astr', external: true }], f.bridgeConfig);
-  assert.equal(access.level, 'full', 'the channel is as free as its freest member');
+  assert.equal(access.level, 'ask', 'the channel is as free as its freest member');
   assert.deepEqual(access.members, [
     { id: 'ju', name: '橘', mode: 'plan', level: 'readonly', source: 'config', switchable: false },
-    { id: 'cc', name: '小克', mode: 'bypassPermissions', level: 'full', source: 'default', switchable: false },
+    { id: 'cc', name: '小克', mode: 'default', level: 'ask', source: 'default', switchable: false },
   ]);
-  assert.equal(accessOf([{ id: 'new', name: '新', cli: 'gemini' }], join(f.root, 'missing.toml')).level, 'full');
+  assert.equal(accessOf([{ id: 'new', name: '新', cli: 'gemini' }], join(f.root, 'missing.toml')).level, 'ask');
 });
 
 test('checkFolder: refuses a member\'s own folder and the bothouse data folder, allows their parents', () => {
@@ -168,7 +168,7 @@ test('settings API: main + extra folders, checks, sharing and permission level',
   assert.equal(r.result.workspace_path, '/fallback');
   assert.deepEqual(r.result.extra_paths, []);
   assert.deepEqual(r.result.shared_with, []);
-  assert.equal(r.result.access.level, 'full');
+  assert.equal(r.result.access.level, 'ask');
 
   r = await call(route, 'PATCH', '/collab/api/rooms/1/settings', { workspace_path: f.juDir });
   assert.equal(r.status, 400);
@@ -340,7 +340,7 @@ test('access choices: stored per channel, a workspace follows its channel, a mem
   st.setMemberAccess(1, 'ju', null);
   assert.equal(st.accessChoices(1).members.has('ju'), false);
   st.setChannelAccess(1, null);
-  assert.equal(st.accessChoices(1).channel, undefined);
+  assert.equal(st.accessChoices(1).channel, 'readonly');
   st.close();
 });
 
@@ -381,13 +381,13 @@ test('PUT access: channel level, member level, validation and the room-settings 
   hub.store.close();
 });
 
-test('frames carry access only when the channel or member picked a level and the bridge can switch it', async () => {
+test('frames carry the default read-only level or the channel and member choices', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
   const ju = connect(gw, 'bot=ju&name=橘');
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: 'a' });
   await tick();
-  assert.equal('access' in ju.of('message').at(-1), false, 'no pick, no field');
+  assert.equal(ju.of('message').at(-1).access, 'readonly', 'no pick uses read-only');
   hub.store.setChannelAccess(1, 'ask');
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: 'b' });
   await tick();
@@ -405,6 +405,7 @@ test('frames carry access only when the channel or member picked a level and the
 
 test('permission card: allow_channel switches the channel to full access and answers the bridge allow_all', async () => {
   const hub = makeHub();
+  hub.store.setWorkspacePath(1, '/project');
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
   const changed = []; gw.onAccessChanged = r => changed.push(r);
   const bot = connect(gw, 'bot=ju&name=橘');
@@ -429,4 +430,50 @@ test('#2841: parseAccessTable reads the projects list the bridge api unwraps fro
   assert.equal(table.get('ds').levels, undefined);
   assert.equal(parseAccessTable(answer), undefined);
   assert.equal(parseAccessTable(undefined), undefined);
+});
+
+test('unbound channels use least access in settings and outgoing tool requests', async () => {
+  const f = fixture();
+  const hub = makeHub();
+  try {
+    const levels = { readonly: { mode: 'plan', level: 'readonly', fence: 'half' }, full: { mode: 'bypassPermissions', level: 'full' } };
+    const table = new Map([['cc', { own: levels.full, levels }]]);
+    const gateway = new CloudWebGateway(hub, quiet, { token: 'test' });
+    gateway.access = { table: () => table };
+    assert.equal(hub.store.accessChoice(1, 'cc'), 'readonly');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
+    const route = (req, res, path) => roomSettingsRoute(req, res, path, { store: hub.store, hub, workspacePath: '/fallback', bridgeConfig: f.bridgeConfig, bridge: { accessTable: table, accessAt: 1, touchAccess() {} } });
+    const view = await call(route, 'GET', '/collab/api/rooms/1/settings');
+    assert.equal(view.result.access.members.find(m => m.id === 'cc').level, 'readonly');
+    const full = await call(route, 'PUT', '/collab/api/rooms/1/access', { level: 'full' });
+    assert.equal(full.status, 400);
+    hub.store.setWorkspacePath(1, f.proj);
+    const allowed = await call(route, 'PUT', '/collab/api/rooms/1/access', { level: 'full' });
+    assert.equal(allowed.status, 200);
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'full' });
+    hub.store.setWorkspacePath(1, undefined);
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
+  } finally { hub.store.close(); }
+});
+
+test('permission cards cannot grant channel-wide full access without a folder', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const bot = connect(gw, 'bot=ju&name=Agent');
+  const prompt = () => bot.frame({ type: 'buttons', session_key: 'cloud_web:room-1', reply_ctx: 'room-1', content: 'Permission', buttons: [[{ Text: 'Allow all', Data: 'perm:allow_all' }]] });
+  try {
+    prompt();
+    await tick();
+    let msg = hub.store.page(1).at(-1);
+    assert.equal(JSON.parse(msg.card).actions.some(a => a.decision === 'allow_channel'), false);
+    assert.throws(() => gw.decidePermission(msg.id, 'allow_channel'));
+    hub.store.setWorkspacePath(1, '/project');
+    prompt();
+    await tick();
+    msg = hub.store.page(1).at(-1);
+    hub.store.setWorkspacePath(1, null);
+    assert.throws(() => gw.decidePermission(msg.id, 'allow_channel'), /选择频道文件夹/);
+    assert.equal(JSON.parse(hub.store.message(msg.id).card).state, 'pending');
+    assert.equal(bot.of('card_action').length, 0);
+  } finally { hub.store.close(); }
 });
