@@ -105,7 +105,7 @@ class BlockContract(unittest.TestCase):
     def test_split_batches_keep_accepted_commits_after_a_later_batch_fails(self):
         pages = [f"misc/p{n}.md" for n in range(7)]
         for page in pages:
-            (self.repo / page).write_text(PAGE + FACT)
+            (self.repo / page).write_text(PAGE + FACT + '- another fact\n')
         with (self.repo / "misc/README.md").open("a") as stream:
             for page in pages:
                 stream.write(f"- [{Path(page).stem}]({Path(page).name}) — synthetic page\n")
@@ -124,9 +124,9 @@ class BlockContract(unittest.TestCase):
             # the retry policy gives a failed batch three more calls from the round baseline before the pass fails
             if any(page + ": 100/100" in instruction for page in pages[3:6]):
                 return False, "synthetic upstream failure", 0
-            with (I.WORK / "log.md").open("a") as stream:
-                stream.write(f"\naccepted split batch {len(seen)}\n")
-            return True, I.block_contract.PLAN_PREFIX + json.dumps(dict(moves=[], updates=[])), 0
+            (I.WORK / 'log.md').write_text('model edits must be discarded')
+            return True, json.dumps({'pages': [dict(page=page, parts=[dict(name='part' + Path(page).stem,
+                                desc='another topic', groups=[2])]) for page in seen[-1]]}), 0
 
         with patch.object(I, "family_pass"), patch.object(I.lint, "tree", return_value=[]), \
                 patch.object(I.consolidate, "pinned", return_value=[]), \
@@ -138,9 +138,27 @@ class BlockContract(unittest.TestCase):
             db.close()
         self.assertEqual(seen, [pages[:3]] + [pages[3:6]] * 4 + [pages[6:]])
         text = (self.repo / "log.md").read_text()
-        self.assertIn("accepted split batch 1", text)
-        self.assertIn("accepted split batch 6", text)
-        self.assertNotIn("accepted split batch 2", text)
+        self.assertIn('restructure | split misc/p0', text)
+        self.assertIn('restructure | split misc/p6', text)
+        self.assertNotIn('restructure | split misc/p3', text)
+        self.assertNotIn('model edits', text)
+
+    def test_split_group_is_indivisible_and_invalid_plans_write_nothing(self):
+        page = 'misc/source.md'
+        text = PAGE + '- one <!-- 帖 t0123456789·1楼 -->\n' + FACT + '## 历史\n- two <!-- 帖 t0123456789·2楼 -->\n'
+        (self.repo / page).write_text(text)
+        self.commit('thread across sections')
+        units = I.block_contract.split_units(I.block_contract.blocks(page, text))
+        self.assertEqual([len(unit) for unit in units], [2, 1])
+        sources = {page: (text, units)}
+        part = dict(name='detail', desc='split', groups=[1])
+        for answer in ['bad JSON', json.dumps(dict(pages=[dict(page=page, parts=[part, dict(part, name='other')])]))]:
+            self.assertTrue(I.apply_split_plan(answer, sources, False))
+            self.assertEqual(self.git('status', '--porcelain'), '')
+        answer = json.dumps(dict(pages=[dict(page=page, parts=[part])]))
+        self.assertEqual(I.apply_split_plan(answer, sources, False), '')
+        self.assertEqual((self.repo / 'misc/source/detail.md').read_text().count('帖 t0123456789'), 2)
+        self.assertIn(FACT, (self.repo / 'misc/source/source.md').read_text())
 
     def test_program_moves_one_occurrence_and_delivery_has_contract(self):
         with patch.object(I, "runner", return_value=self.move_model):
