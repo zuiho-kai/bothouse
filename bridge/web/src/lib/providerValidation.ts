@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { GlobalProvider, ProviderModel } from '@/api/providers';
 
 const filled = (value?: string) => !!value?.trim();
@@ -13,6 +15,27 @@ export function hasEffectiveProviderConfig(p: Partial<GlobalProvider>): boolean 
   if (Object.values(p.agent_models || {}).some(filled)) return true;
   if (Object.values(p.agent_model_lists || {}).some(hasModelEntries)) return true;
   return filled(p.codex?.wire_api) || Object.keys(p.codex?.http_headers || {}).length > 0;
+}
+
+export function useProviderFormValidation(provider: GlobalProvider) {
+  const { t } = useTranslation();
+  const [submitted, setSubmitted] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const valid = hasEffectiveProviderConfig(provider);
+  const error = submitted && !valid ? t('providers.incompleteError', { name: provider.name }) : saveError;
+
+  function validate() {
+    setSubmitted(true);
+    setSaveError('');
+    return valid;
+  }
+
+  function reset() {
+    setSubmitted(false);
+    setSaveError('');
+  }
+
+  return { error, validate, setSaveError, reset };
 }
 
 export function formatProviderMissingFields(missing: string[] | undefined, t: (key: string) => string): string {

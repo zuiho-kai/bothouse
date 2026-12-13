@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProjectDetail from './ProjectDetail';
-import { activateProvider } from '@/api/providers';
+import { activateProvider, addProvider } from '@/api/providers';
 
 // #636: the providers tab said "No providers configured for this project" while the add dialog said
 // "All global providers are already linked". Both are explained by agent_types: a global provider only serves
@@ -156,6 +156,29 @@ describe('project providers vs "link global" dialog (#636)', () => {
     await clickText('empty');
     expect(state.savedRefs).toEqual([]);
     expect(text()).toContain('providers.incompleteError');
+    await clickText('Add custom');
+    expect(text()).not.toContain('providers.incompleteError');
+  });
+
+  it('revalidates custom settings while keeping failed saves visible', async () => {
+    await render();
+    await clickText('projects.tabs.providers');
+    await clickText('providers.add');
+    await clickText('Add custom');
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const fill = async (input: Element, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const submit = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'providers.add')!;
+    await fill(dialog.querySelector('input')!, 'custom');
+    await act(async () => submit.click());
+    expect(dialog.textContent).toContain('providers.incompleteError');
+    await fill(dialog.querySelector('input[placeholder="https://api.example.com"]')!, 'https://example.test');
+    expect(dialog.textContent).not.toContain('providers.incompleteError');
+    vi.mocked(addProvider).mockRejectedValueOnce(new Error('disk full'));
+    await act(async () => submit.click());
+    expect(dialog.textContent).toContain('disk full');
   });
 
   it('shows a refs save error and keeps the link dialog open', async () => {

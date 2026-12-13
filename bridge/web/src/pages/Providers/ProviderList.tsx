@@ -12,7 +12,7 @@ import {
 } from '@/api/providers';
 import { cn } from '@/lib/utils';
 import { ModelInput } from '@/components/ModelInput';
-import { formatProviderMissingFields, hasEffectiveProviderConfig } from '@/lib/providerValidation';
+import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/providerValidation';
 
 type Tab = 'providers' | 'presets';
 
@@ -647,7 +647,6 @@ function ProviderFormModal({
   const isEdit = !!provider?.name;
   const [form, setForm] = useState<GlobalProvider>(provider || { name: '' });
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [perAgent, setPerAgent] = useState<Record<string, AgentConfigEntry>>(() =>
     provider ? buildPerAgentConfigs(provider) : {},
@@ -687,19 +686,16 @@ function ProviderFormModal({
     });
   };
 
+  const final = multiAgent ? mergePerAgentToForm(form, perAgent) : form;
+  const { error, validate, setSaveError } = useProviderFormValidation(final);
+
   const handleSubmit = async () => {
-    if (!form.name) return;
-    setError('');
-    const final = multiAgent ? mergePerAgentToForm(form, perAgent) : form;
-    if (!hasEffectiveProviderConfig(final)) {
-      setError(t('providers.incompleteError', { name: final.name }));
-      return;
-    }
+    if (!form.name || !validate()) return;
     setSaving(true);
     try {
       await onSave(final);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSaveError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }

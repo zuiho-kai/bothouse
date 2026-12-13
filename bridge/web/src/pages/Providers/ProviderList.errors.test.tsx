@@ -85,6 +85,11 @@ it('rejects a name-only provider before saving and marks incomplete providers', 
   await clickButton(form, 'common.save');
   expect(addGlobalProvider).not.toHaveBeenCalled();
   expect(form.textContent).toContain('providers.incompleteError');
+  const address = form.querySelector<HTMLInputElement>('input[placeholder="https://api.example.com/v1"]')!;
+  await setInput(address, 'https://example.test');
+  expect(form.textContent).not.toContain('providers.incompleteError');
+  await setInput(address, '');
+  expect(form.textContent).toContain('providers.incompleteError');
 });
 
 it('keeps the delete confirmation open and shows the delete error', async () => {

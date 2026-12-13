@@ -26,7 +26,7 @@ import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 import { platformMeta } from '@/lib/platformMeta';
-import { formatProviderMissingFields, hasEffectiveProviderConfig } from '@/lib/providerValidation';
+import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/providerValidation';
 
 const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: string; qr?: boolean }[] = [
   { key: 'feishu', label: 'Feishu / Lark', abbr: 'FS', color: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400', qr: true },
@@ -153,7 +153,9 @@ function ProjectDetailView({ name }: { name: string }) {
   const [addMode, setAddMode] = useState<'pick' | 'custom'>('pick');
   const [newProvider, setNewProvider] = useState({ name: '', api_key: '', base_url: '', model: '' });
   const [providerError, setProviderError] = useState('');
-  const [providerFormError, setProviderFormError] = useState('');
+  const [linkError, setLinkError] = useState('');
+  const customProvider = useProviderFormValidation(newProvider);
+  const providerFormError = addMode === 'pick' ? linkError : customProvider.error;
 
   // Interval modal
 
@@ -301,19 +303,14 @@ function ProjectDetailView({ name }: { name: string }) {
   };
 
   const handleAddProvider = async () => {
-    if (!name || !newProvider.name) return;
-    setProviderFormError('');
-    if (!hasEffectiveProviderConfig(newProvider)) {
-      setProviderFormError(t('providers.incompleteError', { name: newProvider.name }));
-      return;
-    }
+    if (!name || !newProvider.name || !customProvider.validate()) return;
     try {
       await addProvider(name, newProvider);
       setShowAddProvider(false);
       setNewProvider({ name: '', api_key: '', base_url: '', model: '' });
       fetchAll();
     } catch (e) {
-      setProviderFormError(e instanceof Error ? e.message : String(e));
+      customProvider.setSaveError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -335,9 +332,9 @@ function ProjectDetailView({ name }: { name: string }) {
 
   const handleLinkProvider = async (provider: GlobalProvider) => {
     if (!name) return;
-    setProviderFormError('');
+    setLinkError('');
     if (provider.incomplete) {
-      setProviderFormError(t('providers.incompleteError', { name: provider.name }));
+      setLinkError(t('providers.incompleteError', { name: provider.name }));
       return;
     }
     setSavingRefs(true);
@@ -346,7 +343,7 @@ function ProjectDetailView({ name }: { name: string }) {
       await fetchAll();
       setShowAddProvider(false);
     } catch (e) {
-      setProviderFormError(e instanceof Error ? e.message : String(e));
+      setLinkError(e instanceof Error ? e.message : String(e));
     } finally {
       setSavingRefs(false);
     }
@@ -488,7 +485,13 @@ function ProjectDetailView({ name }: { name: string }) {
           {/* Header */}
           <div className="flex justify-between items-center">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('providers.title')}</h3>
-            <Button size="sm" onClick={() => { setProviderError(''); setProviderFormError(''); setAddMode('pick'); setShowAddProvider(true); }}><Plus size={14} /> {t('providers.add')}</Button>
+            <Button size="sm" onClick={() => {
+              setProviderError('');
+              setLinkError('');
+              customProvider.reset();
+              setAddMode('pick');
+              setShowAddProvider(true);
+            }}><Plus size={14} /> {t('providers.add')}</Button>
           </div>
 
           {providerError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerError}</p>}
