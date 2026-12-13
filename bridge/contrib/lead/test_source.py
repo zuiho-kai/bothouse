@@ -68,12 +68,15 @@ class SourceTest(unittest.TestCase):
         (self.tmp / "events.jsonl").write_text("\n".join(events))
         with patch.dict(os.environ, {"CC_DATA_DIR": str(self.tmp)}), patch.object(_source, "_history", return_value=([], [])):
             keys = {(stamp, text) for text in ("带书来", "相同", "催办")}
-            self.assertEqual(_source._verified_senders("discord:42", "proj", keys), {(stamp, "带书来"): "alice"})
+            self.assertEqual(_source._verified_senders("discord:42", "proj", keys), {(stamp, "带书来"): "用户（昵称：alice）"})
             self.assertEqual(_source._verified_senders("discord:42", "other", keys), {})
+            with open(_source.dump_path(path), "a", encoding="utf-8") as dump:
+                dump.write(f"# 追加：发言人更正\n### {stamp} alice\n带书来\n")
             _source.append_new(path, "discord:42", "proj")
             _source.append_new(path, "discord:42", "proj")
         self.assertEqual(_source.read_dump(_source.dump_path(path)),
-                         [(stamp, _source.UNKNOWN_WHO, "带书来"), (stamp, "alice", "带书来")])
+                         [(stamp, _source.UNKNOWN_WHO, "带书来"), (stamp, "alice", "带书来"),
+                          (stamp, "用户（昵称：alice）", "带书来")])
         self.assertNotIn("带书来", self.notes.read_text())
 
     def test_relay_text(self):
