@@ -11,8 +11,8 @@ import {
   type GlobalProvider, type ProviderPreset, type ProviderModel, type CCSwitchProvider,
 } from '@/api/providers';
 import { cn } from '@/lib/utils';
-import { ModelInput } from '@/components/ModelInput';
 import { errorMessage } from '@/components/DSHNotice';
+import { ModelInput } from '@/components/ModelInput';
 
 type Tab = 'providers' | 'presets';
 
