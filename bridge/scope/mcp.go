@@ -37,8 +37,11 @@ func Tools() []Tool {
 }
 
 // HasTools reports whether the bridge has an enabled tool that is not a probe.
-func HasTools() bool {
-	for _, t := range core.TapToolsEnabled() {
+func HasTools() bool { return HasToolsFor("") }
+
+// HasToolsFor is HasTools for a session of the given agent: tools it has built in do not count.
+func HasToolsFor(agent string) bool {
+	for _, t := range core.TapToolsFor(agent) {
 		if !t.Probe {
 			return true
 		}

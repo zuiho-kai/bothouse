@@ -306,6 +306,7 @@ func (s *APIServer) Start() {
 }
 
 func (s *APIServer) Stop() {
+	StopComputerDriver()
 	if s.followStop != nil {
 		s.followOnce.Do(func() { close(s.followStop) })
 	}

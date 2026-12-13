@@ -66,9 +66,9 @@ func TestMCPServersOutsideChannelWithVideoReadEnabled(t *testing.T) {
 
 func TestMCPServersOutsideChannelWithRealTool(t *testing.T) {
 	fixedExecutable(t)
-	old := hasTools
-	hasTools = func() bool { return true }
-	t.Cleanup(func() { hasTools = old })
+	old := hasToolsFor
+	hasToolsFor = func(string) bool { return true }
+	t.Cleanup(func() { hasToolsFor = old })
 	got := MCPServers(Scope{WorkDir: "/w"})
 	if len(got) != 1 || got[0].Name != ServerName {
 		t.Fatalf("no channel folder, a tool that is not a probe: servers = %+v", got)

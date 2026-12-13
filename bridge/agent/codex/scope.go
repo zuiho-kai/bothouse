@@ -47,7 +47,8 @@ func scopeFenceArgs(sc scope.Scope, env []string) []string {
 
 // scopeToolArgs mounts the session's bridge tools as global `-c mcp_servers.*` overrides, valid
 // for both `codex exec` and `codex app-server`. Nil when the session mounts nothing
-// (scope.MCPServers).
+// (scope.MCPServers). Codex has computer use built in (#3205), so the bridge's computer tool
+// does not count for it (scope.MCPServersFor) and is not listed to it (core.TapTool.NativeIn).
 func scopeToolArgs(sc scope.Scope) []string {
-	return scope.CodexArgs(scope.MCPServers(sc))
+	return scope.CodexArgs(scope.MCPServersFor(sc, "codex"))
 }

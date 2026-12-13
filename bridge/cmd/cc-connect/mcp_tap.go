@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -41,7 +42,7 @@ func runMCPTap(args []string) {
 		return mcpTapCall(ctx, sock, core.TapRequest{Project: project, SessionKey: sessionKey, Tool: tool, Args: args})
 	}
 	list := func(ctx context.Context) ([]scope.Tool, error) {
-		return mcpTapList(ctx, sock)
+		return mcpTapList(ctx, sock, project)
 	}
 	if err := scope.ServeWithList(ctx, os.Stdin, os.Stdout, call, list); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "mcp-tap:", err)
@@ -49,8 +50,10 @@ func runMCPTap(args []string) {
 	}
 }
 
-func mcpTapList(ctx context.Context, sock string) ([]scope.Tool, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/tap/tools", nil)
+// mcpTapList asks the bridge for the tools; the project lets it leave out a tool the project's
+// agent has built in (core.TapTool.NativeIn).
+func mcpTapList(ctx context.Context, sock, project string) ([]scope.Tool, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/tap/tools?project="+url.QueryEscape(project), nil)
 	if err != nil {
 		return nil, err
 	}

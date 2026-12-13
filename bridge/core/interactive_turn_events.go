@@ -963,9 +963,11 @@ func (e *Engine) onTurnPermissionRequest(turn *interactiveTurn, p Platform, rv r
 		event.ToolName == "extension_select") && len(event.Questions) > 0
 
 	turn.state.mu.Lock()
-	autoApprove := turn.state.approveAll || stateAutoApproves(turn.state)
+	sessionAllowed := turn.state.approveAll
+	modeApproves := stateAutoApproves(turn.state)
 	turn.state.mu.Unlock()
-	autoApprove = autoApprove || e.turnAutoApproves(turn.state)
+	modeApproves = modeApproves || e.turnAutoApproves(turn.state)
+	autoApprove := permissionAutoApproves(sessionAllowed, modeApproves, event.PermissionInsist)
 
 	if autoApprove && !isAskQuestion {
 		slog.Debug("auto-approving (approve-all)", "request_id", event.RequestID, "tool", event.ToolName)

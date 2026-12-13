@@ -613,6 +613,9 @@ type Event struct {
 	ToolSuccess          *bool          // optional success flag for EventToolResult
 	SessionID            string         // agent-managed session ID for conversation continuity
 	RequestID            string         // unique request ID for EventPermissionRequest
+	// PermissionInsist (EventPermissionRequest from a bridge tool): ask even where the session would
+	// approve at once. See TapInsist.
+	PermissionInsist     TapInsist
 	Questions            []UserQuestion // populated when ToolName == "AskUserQuestion"
 	Done                 bool
 	Error                error

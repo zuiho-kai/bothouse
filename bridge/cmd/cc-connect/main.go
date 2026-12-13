@@ -257,6 +257,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"isolation":    runIsolation,
 	"rules":        runRules,
 	"video-read":   runVideoRead,
+	"computer":     runComputer,
 	scope.ServeArg: runMCPTap, // bridge tools over MCP stdio (mcp_tap.go)
 
 	scope.FenceCheckArg: runFenceCheck, // folder fence path check for the fence-guard hook (fence_check.go)
@@ -987,6 +988,7 @@ func runMain() {
 		slog.Warn("api server unavailable", "error", err)
 	} else {
 		globalAPIServer = apiSrv
+		core.StartComputerDriver(cfg.DataDir) // computer use (#3205): only on the desktop app with the driver installed
 		apiSrv.SetMaxAttachmentSize(resolveMaxAttachmentSize(cfg))
 		apiSrv.SetFeatureList(featureList)
 		vr := buildVideoReader(cfg)

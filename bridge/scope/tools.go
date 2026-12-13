@@ -21,8 +21,8 @@ var callerEnv = []string{"CC_PROJECT", "CC_SESSION_KEY", "CC_DATA_DIR"}
 // executable is the bridge binary; a variable so tests can fix it.
 var executable = os.Executable
 
-// hasTools is HasTools; a variable so tests can fix it.
-var hasTools = HasTools
+// hasToolsFor is HasToolsFor; a variable so tests can fix it.
+var hasToolsFor = HasToolsFor
 
 // MCPServer is one stdio MCP server a session mounts.
 type MCPServer struct {
@@ -37,7 +37,14 @@ type MCPServer struct {
 // runs in a channel folder or the bridge has a tool that is not a probe (HasTools). With only
 // probe tools a session outside a channel folder mounts nothing and starts as it did before.
 func MCPServers(sc Scope) []MCPServer {
-	if !sc.InChannel() && !hasTools() {
+	return MCPServersFor(sc, "")
+}
+
+// MCPServersFor is MCPServers for a session of the given agent (core Agent.Name): a tool the
+// agent has built in (core.TapTool.NativeIn, e.g. Codex's own computer use) does not count, so it
+// alone does not mount the bridge's server for that agent.
+func MCPServersFor(sc Scope, agent string) []MCPServer {
+	if !sc.InChannel() && !hasToolsFor(agent) {
 		return nil
 	}
 	bin, err := executable()

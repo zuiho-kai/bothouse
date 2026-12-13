@@ -70,8 +70,61 @@ type TapTool struct {
 	// Approval says whether this call needs the user's approval, and what it is about to do
 	// (one line, shown on the permission prompt). Nil means the tool never asks.
 	Approval func(args json.RawMessage) (what string, ask bool)
+	// Ask, when set, is used instead of Approval. It also sees the caller, and can insist on a
+	// card in a session that would otherwise approve at once (TapInsist).
+	Ask func(call TapCall) (what string, ask bool, insist TapInsist)
+	// NativeIn lists the agents (core Agent.Name) that have this feature built in. The tool is
+	// not listed for their sessions and a call from them is refused: they use their own.
+	NativeIn []string
 	// Handle runs the call and returns its text result.
 	Handle func(ctx context.Context, call TapCall) (string, error)
+}
+
+// TapInsist says how hard a bridge tool asks for approval.
+type TapInsist int
+
+const (
+	// TapInsistNone: the usual flow; an approve-all mode or "allow all" answers at once.
+	TapInsistNone TapInsist = iota
+	// TapInsistOverMode: show the card even in an approve-all permission mode; the user's own
+	// "allow all for this session" still answers at once.
+	TapInsistOverMode
+	// TapInsistAlways: show the card even after "allow all for this session".
+	TapInsistAlways
+)
+
+// permissionAutoApproves decides whether a permission request is answered without a card: the
+// user's "allow all for this session" or an approve-all mode answers it, unless a bridge tool
+// insists (TapInsist).
+func permissionAutoApproves(sessionAllowed, modeApproves bool, insist TapInsist) bool {
+	switch insist {
+	case TapInsistOverMode:
+		return sessionAllowed
+	case TapInsistAlways:
+		return false
+	}
+	return sessionAllowed || modeApproves
+}
+
+// tapToolFor reports whether t is offered to a session of the given agent.
+func tapToolFor(t TapTool, agent string) bool {
+	for _, a := range t.NativeIn {
+		if a == agent {
+			return false
+		}
+	}
+	return true
+}
+
+// TapToolsFor returns the enabled tools offered to a session of the given agent ("" = any).
+func TapToolsFor(agent string) []TapTool {
+	var out []TapTool
+	for _, t := range TapToolsEnabled() {
+		if agent == "" || tapToolFor(t, agent) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 var (
@@ -165,6 +218,10 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 		apiJSON(w, http.StatusOK, TapResponse{Text: tool.Name + " is not enabled", IsError: true})
 		return
 	}
+	if e.agent != nil && !tapToolFor(tool, e.agent.Name()) {
+		apiJSON(w, http.StatusOK, TapResponse{Text: tool.Name + " is not offered to " + e.agent.Name() + ": it has this feature built in", IsError: true})
+		return
+	}
 	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args, Server: s}
 	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,
 		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", string(req.Args))
@@ -179,11 +236,16 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 
 // runTapTool asks for the user's approval when the tool wants it, then runs the handler.
 func runTapTool(ctx context.Context, e *Engine, tool TapTool, call TapCall) (string, error) {
-	if tool.Approval != nil {
-		if what, ask := tool.Approval(call.Args); ask {
-			if err := askTapApproval(ctx, e, call, what); err != nil {
-				return "", err
-			}
+	what, ask, insist := "", false, TapInsistNone
+	switch {
+	case tool.Ask != nil:
+		what, ask, insist = tool.Ask(call)
+	case tool.Approval != nil:
+		what, ask = tool.Approval(call.Args)
+	}
+	if ask {
+		if err := askTapApproval(ctx, e, call, what, insist); err != nil {
+			return "", err
 		}
 	}
 	return tool.Handle(ctx, call)
@@ -199,7 +261,15 @@ func (s *APIServer) handleTapTools(w http.ResponseWriter, r *http.Request) {
 		Description string         `json:"description"`
 		InputSchema map[string]any `json:"inputSchema"`
 	}
-	tools := TapToolsEnabled()
+	// The caller's project (mcp-tap sends it) decides the agent: a tool the agent has built in
+	// is not listed (TapTool.NativeIn).
+	agent := ""
+	if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" {
+		if e, err := s.engineFor(project); err == nil && e.agent != nil {
+			agent = e.agent.Name()
+		}
+	}
+	tools := TapToolsFor(agent)
 	out := make([]mcpTool, 0, len(tools))
 	for _, t := range tools {
 		schema := t.InputSchema
@@ -273,7 +343,7 @@ var errTapDenied = errors.New("the user denied this tool call")
 
 // askTapApproval asks the user about one tool call through the session's running turn and waits
 // for the answer. It returns nil only on "allow".
-func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string) error {
+func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string, insist TapInsist) error {
 	sessionKey := call.Caller.SessionKey
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[e.interactiveKeyForSessionKeyLocked(sessionKey)]
@@ -300,7 +370,7 @@ func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string) e
 
 	closed := errors.New("the turn ended before the user answered")
 	select {
-	case line.ch <- Event{Type: EventPermissionRequest, RequestID: id, ToolName: call.Tool, ToolInput: what, ToolInputRaw: raw}:
+	case line.ch <- Event{Type: EventPermissionRequest, RequestID: id, ToolName: call.Tool, ToolInput: what, ToolInputRaw: raw, PermissionInsist: insist}:
 	case <-line.done:
 		return closed
 	case <-ctx.Done():
