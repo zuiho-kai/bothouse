@@ -1124,18 +1124,11 @@ func runMain() {
 	slog.Info("shutting down...")
 	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
-	if core.DesktopTray() {
-		if restartReq != nil {
-			// #2463: tell the restarted image whether the window was open. Without this the Windows
-			// restart child looked like a start by hand and reopened the window; with no
-			// BothouseWindow.exe that fell back to a new browser tab on every restart.
-			rememberDesktopWindowForRestart()
-		}
-		if restartReq == nil || !restartReplacesImage {
-			// exec(2) on macOS swaps this image in place and the tray goes with it; quitting it here is
-			// [NSApp terminate:], which exited the whole app before the exec ran.
-			quitDesktopTray()
-		}
+	if core.DesktopTray() && restartReq != nil {
+		// #2463: tell the restarted image whether the window was open. Without this the Windows
+		// restart child looked like a start by hand and reopened the window; with no
+		// BothouseWindow.exe that fell back to a new browser tab on every restart.
+		rememberDesktopWindowForRestart()
 	}
 	if mgmtSrv != nil {
 		mgmtSrv.Stop()
@@ -1183,6 +1176,11 @@ func runMain() {
 		// Restart from the updated binary instead.
 		execPath = core.BinaryFromBackupPath(execPath)
 		slog.Info("restarting...", "path", execPath, "args", os.Args)
+		if core.DesktopTray() && !restartReplacesImage {
+			// exec(2) on macOS swaps this image in place and the tray goes with it; quitting it here is
+			// [NSApp terminate:], which exited the whole app before the exec ran.
+			quitDesktopTray()
+		}
 		if err := restartProcess(execPath); err != nil {
 			slog.Error("restart: failed", "error", err)
 			os.Exit(1)
