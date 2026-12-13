@@ -9,7 +9,6 @@ import { THEME_ICONS } from '@/components/Theme/themeIcons';
 import { api } from '@/api/client';
 import { Button, Input } from '@/components/ui';
 import { getStatus, getVersion } from '@/api/status';
-import { initialServerUrl } from '@/lib/serverUrl';
 import { sameSitePath, dshHandoffUrl } from '@/lib/nextPath';
 
 const languages = [
@@ -29,7 +28,6 @@ export default function Login() {
   const loginStore = useAuthStore((s) => s.login);
   const { theme, setTheme } = useThemeStore();
   const [token, setToken] = useState('');
-  const [serverUrl, setServerUrl] = useState(initialServerUrl);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [version, setVersion] = useState('');
@@ -74,7 +72,7 @@ export default function Login() {
     try {
       api.setToken(token.trim());
       await getStatus();
-      loginStore(token.trim(), serverUrl.trim());
+      loginStore(token.trim());
       // Same target the /login route picks for a token link: `next` when it is a same-site path.
       const handoff = dshHandoffUrl(searchParams.get('next'), token.trim());
       if (handoff) window.location.assign(handoff);
@@ -145,12 +143,10 @@ export default function Login() {
               autoFocus
             />
             <Input
-              label={<>{t('login.serverUrl')} <span className="font-normal text-ink-mute">({t('common.optional')})</span></>}
+              label={t('login.serverUrl')}
               type="text"
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              placeholder={window.location.origin}
-              disabled={loading}
+              value={window.location.origin}
+              readOnly
             />
             <Button type="submit" size="lg" loading={loading} disabled={!token.trim()} className="w-full">
               {!loading && <Zap size={16} />}
