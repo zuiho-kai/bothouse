@@ -85,6 +85,7 @@ type Session struct {
 	leadHandoffTakenSnap *LeadHandoffSnapshot
 	freshCtx             bool              // maomao fork: agent started without resume; see freshContextImages
 	freshTaken           bool              // freshCtx taken by a turn not yet sent
+	skipFreshImages      bool              // suppress freshContextImages once after an image-limit rotation
 	memCtx               bool              // maomao fork: give the next turn the bot's MEMORY.md (memoryBlock)
 	memTaken             bool              // memCtx taken by a turn not yet sent
 	onceTaken            map[string]string // TurnCtxSent.Once marks a turn not yet sent replaced (injectBlock)
