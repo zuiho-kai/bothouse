@@ -433,6 +433,29 @@ def workspace_state():
         return {}
 
 
+def check_task(nid, action):
+    command = _cc_bin()
+    if not command:
+        sys.exit(f"board: 无法核对 #{nid} 的当前状态，未执行")
+    try:
+        result = subprocess.run([command, "workspace", "check", "--board", str(nid),
+                                 "--action", action, "--json"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"board: 无法核对 #{nid} 的当前状态（{error}），未执行")
+    if result.returncode:
+        sys.exit(f"board: #{nid} 状态核对未通过：{(result.stderr or result.stdout).strip()}")
+    try:
+        snapshot = json.loads(result.stdout)
+    except ValueError:
+        sys.exit(f"board: #{nid} 状态核对没有返回有效记录，未执行")
+    if not isinstance(snapshot, dict) or snapshot.get("allowed") is not True:
+        message = snapshot.get("message", "未提供当前状态") if isinstance(snapshot, dict) else "未提供当前状态"
+        sys.exit(f"board: #{nid} 状态核对未通过：{message}")
+    print(snapshot.get("message") or f"board: #{nid} 状态核对通过", file=sys.stderr)
+    return snapshot
+
+
 def _workspace_keys():
     """桥记过的工作区频道（team_workspaces.json 的 handoffs 键和各聊天频道 parents 里的工作区）。"""
     st = workspace_state()
@@ -2434,8 +2457,10 @@ def unhold(nids, at=None, landed=None):
     return cleared
 
 
-def resume(nid):
+def resume(nid, checked=False):
     """None：没有这条；False：它没在暂停也没在待办；True：已恢复。"""
+    if not checked:
+        check_task(nid, "resume")
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -2872,9 +2897,11 @@ def unprune(nid):
     return rec
 
 
-def take_back(nid):
+def take_back(nid, checked=False):
     """已完成或自动收起的条目拿回板上暂停着，board resume 和 th again 共用。完成后返工先让桥把这件从「已关」
     拿回暂停，桥拒绝就退出、板不动。返回放回的条目；本来就在板上、或没有它的记录返回 None。"""
+    if not checked:
+        check_task(nid, "resume")
     if _done_completed(nid):
         task_state(nid, "paused", "rework", reopen=True)
     return unprune(nid)
@@ -3309,7 +3336,8 @@ def main(argv):
             print("已停到点重试，等人说接着做")
         elif cmd == "resume" and len(argv) == 2:
             nid = int(argv[1].lstrip("#"))
-            restored = take_back(nid)  # 自动收起或已完成的：先拿回暂停态，再照常恢复
+            check_task(nid, "resume")
+            restored = take_back(nid, checked=True)  # 自动收起或已完成的：先拿回暂停态，再照常恢复
             if restored:
                 print(f"#{nid} 已从{'完成记录' if restored.get('status') == '待接续' else '自动收起'}里找回")
             cur = next((i for i in items() if i["id"] == nid), None)
@@ -3318,7 +3346,7 @@ def main(argv):
             why = reoccupy(cur, back) if back else None
             if why:
                 _refuse(nid, why)
-            r = resume(nid)
+            r = resume(nid, checked=True)
             if r and back and cur.get("chat") and _cc_bin():
                 rebind(nid, back)
             if r is None:

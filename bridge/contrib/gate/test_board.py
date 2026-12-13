@@ -14,6 +14,7 @@ NOBRIDGE = os.path.join(tempfile.mkdtemp(), "nobridge")
 with open(NOBRIDGE, "w") as _f:
     # 建活都带归属频道（#2010），暂停时会挂定时：没有桥时 timer add 也只回一个假编号
     _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\n'
+             '[ "$2" = check ] && { echo \'{"allowed":true,"message":"current task verified"}\'; exit 0; }\n'
              '[ "$1 $2" = "timer add" ] && { echo "Timer created: t-test"; exit 0; }\nexit 1\n')
 os.chmod(NOBRIDGE, 0o755)
 os.environ["CC_BIN"] = NOBRIDGE  # 不问真桥
