@@ -256,6 +256,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"features":     runFeatures,
 	"isolation":    runIsolation,
 	"rules":        runRules,
+	"video-read":   runVideoRead,
 	scope.ServeArg: runMCPTap, // bridge tools over MCP stdio (mcp_tap.go)
 
 	scope.FenceCheckArg: runFenceCheck, // folder fence path check for the fence-guard hook (fence_check.go)
@@ -988,6 +989,9 @@ func runMain() {
 		globalAPIServer = apiSrv
 		apiSrv.SetMaxAttachmentSize(resolveMaxAttachmentSize(cfg))
 		apiSrv.SetFeatureList(featureList)
+		vr := buildVideoReader(cfg)
+		apiSrv.SetVideoReader(vr)
+		core.SetVideoReadEnabled(vr != nil)
 
 		relayMgr := core.NewRelayManager(cfg.DataDir)
 		if cfg.Relay.TimeoutSecs != nil {
@@ -2601,6 +2605,17 @@ func buildImageGenerator(cfg *config.Config) *core.ImageGenerator {
 		OutDir:   ic.OutDir,
 		DataDir:  cfg.DataDir,
 	})
+}
+
+func buildVideoReader(cfg *config.Config) *core.VideoReader {
+	if !cfg.VideoRead.Enabled {
+		return nil
+	}
+	if p := strings.TrimSpace(cfg.VideoRead.Provider); p != "" && !strings.EqualFold(p, "openai") {
+		slog.Warn("video_read: unsupported provider, disabled", "provider", p)
+		return nil
+	}
+	return core.NewVideoReader(videoReadConfigFromTOML(cfg))
 }
 
 func derefInt(v *int) int {

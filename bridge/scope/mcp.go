@@ -23,11 +23,10 @@ type Tool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-// Tools are the tools the bridge's MCP server lists: every tool registered with
-// core.RegisterTapTool. The server and the bridge are the same binary, so both see the same list.
+// Tools are the enabled tools the bridge's MCP server lists.
 func Tools() []Tool {
 	var out []Tool
-	for _, t := range core.TapTools() {
+	for _, t := range core.TapToolsEnabled() {
 		schema := t.InputSchema
 		if schema == nil {
 			schema = map[string]any{"type": "object", "properties": map[string]any{}}
@@ -37,9 +36,9 @@ func Tools() []Tool {
 	return out
 }
 
-// HasTools reports whether the bridge has a tool that is not a probe.
+// HasTools reports whether the bridge has an enabled tool that is not a probe.
 func HasTools() bool {
-	for _, t := range core.TapTools() {
+	for _, t := range core.TapToolsEnabled() {
 		if !t.Probe {
 			return true
 		}
@@ -51,6 +50,9 @@ func HasTools() bool {
 // sends the tool name and its arguments to the bridge, which records the call, asks for the user's
 // approval when the tool needs it, and runs the tool (core/api_tap.go).
 type CallFunc func(ctx context.Context, tool string, args json.RawMessage) (string, error)
+
+// ListFunc returns the MCP tools available in the running bridge (nil defaults to Tools()).
+type ListFunc func(ctx context.Context) ([]Tool, error)
 
 // mcpProtocolVersion is answered when the client names none (MCP spec revision 2025-06-18);
 // otherwise the client's version is echoed.
@@ -86,6 +88,11 @@ type rpcResponse struct {
 // Each tools/call runs on its own goroutine, so a call that waits for the user's approval does not
 // hold up the next request; Serve returns after the calls in flight have answered.
 func Serve(ctx context.Context, in io.Reader, out io.Writer, call CallFunc) error {
+	return ServeWithList(ctx, in, out, call, nil)
+}
+
+// ServeWithList runs the MCP server with a dynamic tool listing callback (nil falls back to Tools()).
+func ServeWithList(ctx context.Context, in io.Reader, out io.Writer, call CallFunc, list ListFunc) error {
 	var mu sync.Mutex
 	enc := json.NewEncoder(out)
 	write := func(r rpcResponse) error {
@@ -108,7 +115,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, call CallFunc) erro
 			return fmt.Errorf("scope: read mcp request: %w", readErr)
 		}
 		if line = bytes.TrimSpace(line); len(line) > 0 {
-			if err := serveLine(ctx, line, call, write, &calls); err != nil {
+			if err := serveLine(ctx, line, call, list, write, &calls); err != nil {
 				return err
 			}
 		}
@@ -118,7 +125,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, call CallFunc) erro
 	}
 }
 
-func serveLine(ctx context.Context, line []byte, call CallFunc, write func(rpcResponse) error, calls *sync.WaitGroup) error {
+func serveLine(ctx context.Context, line []byte, call CallFunc, list ListFunc, write func(rpcResponse) error, calls *sync.WaitGroup) error {
 	var req rpcRequest
 	if err := json.Unmarshal(line, &req); err != nil {
 		return write(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: rpcParseError, Message: "parse error"}})
@@ -130,16 +137,16 @@ func serveLine(ctx context.Context, line []byte, call CallFunc, write func(rpcRe
 		calls.Add(1)
 		go func() {
 			defer calls.Done()
-			result, rerr := handle(ctx, req, call)
+			result, rerr := handle(ctx, req, call, list)
 			_ = write(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rerr})
 		}()
 		return nil
 	}
-	result, rerr := handle(ctx, req, call)
+	result, rerr := handle(ctx, req, call, list)
 	return write(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rerr})
 }
 
-func handle(ctx context.Context, req rpcRequest, call CallFunc) (any, *rpcError) {
+func handle(ctx context.Context, req rpcRequest, call CallFunc, list ListFunc) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		version := mcpProtocolVersion
@@ -157,7 +164,7 @@ func handle(ctx context.Context, req rpcRequest, call CallFunc) (any, *rpcError)
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": Tools()}, nil
+		return map[string]any{"tools": resolveTools(ctx, list)}, nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -166,7 +173,7 @@ func handle(ctx context.Context, req rpcRequest, call CallFunc) (any, *rpcError)
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return nil, &rpcError{Code: rpcInvalidParams, Message: "invalid params: " + err.Error()}
 		}
-		if !knownTool(p.Name) {
+		if !knownTool(resolveTools(ctx, list), p.Name) {
 			return nil, &rpcError{Code: rpcInvalidParams, Message: "unknown tool: " + p.Name}
 		}
 		text, err := call(ctx, p.Name, p.Arguments)
@@ -179,8 +186,17 @@ func handle(ctx context.Context, req rpcRequest, call CallFunc) (any, *rpcError)
 	}
 }
 
-func knownTool(name string) bool {
-	for _, t := range Tools() {
+func resolveTools(ctx context.Context, list ListFunc) []Tool {
+	if list != nil {
+		if tools, err := list(ctx); err == nil {
+			return tools
+		}
+	}
+	return Tools()
+}
+
+func knownTool(tools []Tool, name string) bool {
+	for _, t := range tools {
 		if t.Name == name {
 			return true
 		}
