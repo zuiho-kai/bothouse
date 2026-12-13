@@ -21,15 +21,17 @@ import (
 //	POST /api/v1/team/inbox/answer   {"id": "perm:<approval id>", "decision": "allow"|"deny"} or {"answer": "…"} for a question card
 
 type inboxItem struct {
-	ID          string `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
-	Kind        string `json:"kind"` // "ask", "permission", "question"
-	Project     string `json:"project"`
-	Title       string `json:"title"`
-	Text        string `json:"text"`
-	Channel     string `json:"channel"` // "<platform>:<id>"
-	ChannelName string `json:"channel_name"`
-	Who         string `json:"who,omitempty"`
-	At          string `json:"at,omitempty"`
+	ID            string        `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
+	Kind          string        `json:"kind"` // "ask", "permission", "question"
+	Project       string        `json:"project"`
+	Title         string        `json:"title"`
+	Text          string        `json:"text"`
+	Channel       string        `json:"channel"` // "<platform>:<id>"
+	ChannelName   string        `json:"channel_name"`
+	Who           string        `json:"who,omitempty"`
+	At            string        `json:"at,omitempty"`
+	Question      *UserQuestion `json:"question,omitempty"`
+	QuestionIndex int           `json:"question_index"`
 }
 
 func (m *ManagementServer) inboxEngines() []*Engine {
@@ -157,6 +159,10 @@ func inboxPending(e *Engine) []inboxItem {
 		s := states[k]
 		s.mu.Lock()
 		p := s.pending
+		var qi int
+		if p != nil {
+			qi = p.CurrentQuestion
+		}
 		s.mu.Unlock()
 		if p == nil || p.ApprovalID == "" {
 			continue
@@ -164,11 +170,11 @@ func inboxPending(e *Engine) []inboxItem {
 		it := inboxItem{ID: "perm:" + p.ApprovalID, Project: e.name, Channel: chatOf(k), ChannelName: inboxChannelName(e, k)}
 		if len(p.Questions) > 0 {
 			it.Kind = "question"
-			qi := p.CurrentQuestion
 			if qi < 0 || qi >= len(p.Questions) {
 				qi = 0
 			}
 			q := p.Questions[qi]
+			it.Question, it.QuestionIndex = &q, qi
 			it.Title = q.Question
 			var b strings.Builder
 			b.WriteString(q.Question)

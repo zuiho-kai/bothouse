@@ -14,6 +14,8 @@ export interface InboxItem {
   channel_name: string;
   who?: string;
   at?: string;
+  question?: { options: { label: string; description: string }[]; multiSelect: boolean };
+  question_index?: number;
 }
 
 export const listInbox = () => api.get<{ items: InboxItem[] }>('/team/inbox');

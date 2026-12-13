@@ -925,7 +925,7 @@ function MessageRow({ message, member, members, quoteAuthor, t, onConfigure, ava
                 {retryButtons}
               </div>
             )
-          : role === 'permission'
+          : role === 'permission' || card.kind === 'question'
           ? (
               // Pending requests are not rows (visibleMessages): this is the decided one, with its outcome.
               <PermissionCard messageId={message.id} name={authorName} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}

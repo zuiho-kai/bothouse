@@ -126,11 +126,12 @@ export class ChannelApprovals {
    * pending card matching pred as decided by text, without calling onDecide back.
    */
   settleWhere(pred, decision) {
-    if (!Object.hasOwn(STATES, decision)) return;
+    if (decision !== 'answered' && !Object.hasOwn(STATES, decision)) return;
     for (const [msgId, p] of [...this.pending]) {
       if (!pred(p)) continue;
-      this.close(msgId, STATES[decision], undefined, 'text');
+      this.close(msgId, STATES[decision] ?? 'answered', undefined, 'text');
       p.resolve(decision);
+      if (p.meta?.question) this.hub.tasks?.rewatch?.(p.room, p.author);
     }
   }
 

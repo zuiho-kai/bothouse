@@ -39,6 +39,18 @@ function props(state: ChannelSnapshot, send: ChannelsPageProps['send'] = async (
 }
 
 describe('channels page', () => {
+  it('renders a structured question as a choice and reflects the server answer', async () => {
+    const decidePermission = vi.fn(async () => {})
+    const question = { ...ready.messages[0], text: 'Which style?', card: JSON.stringify({ kind: 'question', state: 'pending', actions: [{ decision: 'askq:0:1', label: 'Casual' }] }) }
+    const view = render(<ChannelsPage {...props({ ...ready, messages: [question] })} decidePermission={decidePermission} />)
+    expect(screen.getByText('橘 提问')).toBeTruthy()
+    expect(screen.getAllByText('Which style?')).toHaveLength(1)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Casual' })) })
+    expect(decidePermission).toHaveBeenCalledWith(question.id, 'askq:0:1')
+    view.rerender(<ChannelsPage {...props({ ...ready, messages: [{ ...question, card: JSON.stringify({ kind: 'question', state: 'answered', actions: [] }) }] })} decidePermission={decidePermission} />)
+    expect(screen.queryByRole('button', { name: 'Casual' })).toBeNull()
+    expect(screen.getByText(zh.questionAnswered)).toBeTruthy()
+  })
   it('#3237 uses the current author name and avatar on loaded and refreshed history', () => {
     const first = { ...ready.messages[0]!, name: 'Original', text: 'Written by Original' }
     const messages = [
@@ -1410,7 +1422,7 @@ it('shows retrying only while the retry request is pending, then hides the butto
 })
 
 describe('multi-line messages and the narrow composer', () => {
-  const cssText = () => readFileSync(join(import.meta.dirname, '../src/client/ChannelsPage.module.css'), 'utf8')
+  const cssText = () => readFileSync(join(import.meta.dirname, '../src/client/ChannelsPage.module.css'), 'utf8').replace(/\r\n/g, '\n')
   const rule = (selector: string) => {
     const at = cssText().indexOf(selector + ' {')
     expect(at).toBeGreaterThanOrEqual(0)

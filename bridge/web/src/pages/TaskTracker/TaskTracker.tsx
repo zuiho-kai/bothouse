@@ -3,6 +3,7 @@ import { Activity, ArrowRight, CircleAlert, Crown, GitFork, Hash, Layers, Loader
 import { useTranslation } from 'react-i18next';
 import { getActivity, type ActivitySnapshot } from '@/api/activity';
 import { usePageRefresh } from '@/lib/usePageRefresh';
+import { OpenChannels } from '@/components/OpenChannels';
 import { activityMap } from './activityMap';
 import { RelayTracks } from './RelayTracks';
 import { channelTitle, TrackerDetails } from './TrackerDetails';
@@ -146,7 +147,7 @@ export default function TaskTracker({ embedded = false }: { embedded?: boolean }
               <div className="tracker-empty" role="status">
                 {snapshot ? <TrackerMascot resting /> : failed ? <CircleAlert size={32} /> : <LoaderCircle size={30} className="tracker-spinning" />}
                 <strong>{t(snapshot ? 'tracker.emptyTitle' : failed ? 'tracker.loadError' : 'tracker.loading')}</strong>
-                {snapshot && <p>{t('tracker.emptyHint')}</p>}
+                {snapshot && <><p>{t('tracker.emptyHint')}</p><OpenChannels /></>}
               </div>
             )}
           </div>
