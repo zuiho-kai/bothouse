@@ -54,6 +54,7 @@ type TapCall struct {
 	Caller TapResult       // the calling session, resolved by the bridge
 	Tool   string          // the tool's name
 	Args   json.RawMessage // the arguments as the CLI sent them; nil when it sent none
+	Server *APIServer      // hosting bridge API server (nil in unit tests without a server)
 }
 
 // TapTool is one bridge tool: what the CLIs list, and what the bridge does when it is called.
@@ -147,7 +148,7 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown tool: "+req.Tool, http.StatusBadRequest)
 		return
 	}
-	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args}
+	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args, Server: s}
 	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,
 		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", string(req.Args))
 	text, err := runTapTool(r.Context(), e, tool, call)

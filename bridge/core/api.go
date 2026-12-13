@@ -24,15 +24,16 @@ const DefaultMaxAttachmentSize int64 = 50 << 20
 // APIServer exposes a local Unix socket API for external tools (e.g. cron jobs)
 // to send messages to active sessions.
 type APIServer struct {
-	socketPath string
-	dataDir    string
-	listener   net.Listener
-	server     *http.Server
-	mux        *http.ServeMux
-	engines    map[string]*Engine // project name → engine
-	cron       *CronScheduler
-	timer      *TimerScheduler
-	relay      *RelayManager
+	socketPath  string
+	dataDir     string
+	listener    net.Listener
+	server      *http.Server
+	mux         *http.ServeMux
+	engines     map[string]*Engine // project name → engine
+	cron        *CronScheduler
+	timer       *TimerScheduler
+	relay       *RelayManager
+	videoReader *VideoReader
 	// maxAttachmentBytes caps the raw size of a single attachment accepted by
 	// /send; the request body limit in handleSend is derived from it (base64
 	// expansion + envelope). Defaults to DefaultMaxAttachmentSize.
@@ -235,6 +236,20 @@ func (s *APIServer) SetCronScheduler(cs *CronScheduler) {
 
 func (s *APIServer) SetTimerScheduler(ts *TimerScheduler) {
 	s.timer = ts
+}
+
+// SetVideoReader configures the native Responses API video_read runner for /tap.
+func (s *APIServer) SetVideoReader(vr *VideoReader) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.videoReader = vr
+}
+
+// VideoReader returns the configured native video_read runner, or nil when off.
+func (s *APIServer) VideoReader() *VideoReader {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.videoReader
 }
 
 // SetMaxAttachmentSize overrides the per-attachment size limit (bytes) used by

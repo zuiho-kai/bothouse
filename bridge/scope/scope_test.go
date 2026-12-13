@@ -41,6 +41,9 @@ func TestFromOptions(t *testing.T) {
 
 func TestMCPServersOnlyInChannel(t *testing.T) {
 	fixedExecutable(t)
+	old := hasTools
+	hasTools = func() bool { return false }
+	t.Cleanup(func() { hasTools = old })
 	if got := MCPServers(Scope{WorkDir: "/w"}); got != nil {
 		t.Fatalf("no channel folder: got %v, want nil", got)
 	}
