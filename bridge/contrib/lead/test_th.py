@@ -24,6 +24,7 @@ class ThTest(unittest.TestCase):
                         f"pool=pathlib.Path({str(root)!r})/'pool.json'\n"
                         "if a[:2]==['workspace','list'] and pool.exists(): print(pool.read_text()); sys.exit()\n"
                         "if a[:2]==['workspace','list']: print(json.dumps({'parent':'test:100','pool':[{'id':'900','name':'工作区1','open':0}]}))\n"
+                        "elif a[:2]==['workspace','check']: print(json.dumps({'allowed':True,'message':'current task verified'}))\n"
                         "elif a[:2]==['model','list']: print(json.dumps({'models':[{'Name':'opus-x'},{'Name':'haiku-y'}],**(json.loads(tiers.read_text()) if tiers.exists() else {})}))\n"
                         "elif a[:2]==['model','set']: print(json.dumps({'ok':True}))\n"
                         "else: print('ok')\n")
@@ -42,6 +43,21 @@ class ThTest(unittest.TestCase):
     def board(self):
         f = self.root / "board" / "board.jsonl"
         return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
+
+    def test_late_back_checks_state_before_reading_or_exiting(self):
+        (self.root / "fail-workspace-check").write_text("*|task is closed; no remaining work")
+        result = self.th("back", "--id", "2935", "--file", str(self.root / "missing.md"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("task is closed", result.stderr)
+        self.assertFalse(any(call["argv"][:2] == ["workspace", "exit"] for call in self.bridge_calls()))
+
+    def test_stale_again_checks_state_before_reopening(self):
+        (self.root / "fail-workspace-check").write_text("*|old workspace cannot reopen this task")
+        result = self.th("again", "2935", "continue old handoff")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("old workspace", result.stderr)
+        self.assertEqual(self.board(), [])
+        self.assertEqual([call["argv"][:2] for call in self.bridge_calls()], [["workspace", "check"]])
 
     def test_no_without_conclusion_refused(self):
         r = self.th("no", "1", "第 2 条没过")

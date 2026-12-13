@@ -189,6 +189,7 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	s.mux.HandleFunc("/team/workspace/park", s.handleTeamWorkspacePark)
 	s.mux.HandleFunc("/team/workspace/delete", s.handleTeamWorkspaceDelete)
 	s.mux.HandleFunc("/team/workspace/exit", s.handleTeamWorkspaceExit)
+	s.mux.HandleFunc("/team/workspace/check", s.handleTeamWorkspaceCheck)
 	s.mux.HandleFunc("/team/task/transition", s.handleTeamTaskTransition)
 	s.mux.HandleFunc("/team/watch", s.handleTeamIdleWatch)
 	s.mux.HandleFunc("/team/report/verdict", s.handleTeamReportVerdict) // th ok / th no on a held [report] (team_report_accept.go)

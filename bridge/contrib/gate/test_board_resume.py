@@ -23,6 +23,7 @@ class CompletedTaskResume(unittest.TestCase):
         # that is accepted. Claiming the old workspace back (board.reoccupy) is refused, as if another chat took it.
         self.bridge = self.root / "no-bridge"
         self.bridge.write_text("#!/bin/sh\n"
+                               "if [ \"$2\" = check ]; then printf '%s\\n' '{\"allowed\":true,\"message\":\"current task verified\"}'; exit 0; fi\n"
                                "if [ \"$2\" = claim ]; then\n"
                                "  printf '%s\\n' 'workspace belongs to another chat channel' >&2\n  exit 1\nfi\n"
                                "printf '{}\\n'\n")
@@ -108,6 +109,7 @@ class CompletedTaskResume(unittest.TestCase):
         bridge = self.root / "ok-bridge"
         bridge.write_text(
             "#!/bin/sh\n"
+            "if [ \"$2\" = check ]; then printf '%s\\n' '{\"allowed\":true,\"message\":\"current task verified\"}'; exit 0; fi\n"
             f"if [ \"$2\" = claim ]; then printf '%s %s\\n' \"$CC_PROJECT\" \"$*\" >> '{claim_log}'; fi\n"
             "printf '{}\\n'\n"
         )
@@ -202,7 +204,7 @@ class CompletedTaskResume(unittest.TestCase):
 
         # Once rebind replaces bound atomically, review_rejected is cleared.
         bridge = self.root / "rebind-bridge"
-        bridge.write_text("#!/bin/sh\nprintf '{}\\n'\n")
+        bridge.write_text("#!/bin/sh\nif [ \"$2\" = check ]; then printf '%s\\n' '{\"allowed\":true,\"message\":\"current task verified\"}'; exit 0; fi\nprintf '{}\\n'\n")
         bridge.chmod(0o755)
         resumed.update(paused="12-01 05:00", who="工作区3worker", ws_was="discord:ws-rebind")
         self.active.write_text(json.dumps(resumed) + "\n")

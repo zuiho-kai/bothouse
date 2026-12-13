@@ -10,8 +10,10 @@ import unittest
 # #699 D：board done/pause/wait 先问桥改状态；「没有桥」只回 transition（known=false）
 NOBRIDGE = os.path.join(tempfile.mkdtemp(), "nobridge")
 with open(NOBRIDGE, "w") as _f:
-    _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\nexit 1\n')
+    _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\n'
+             '[ "$2" = check ] && { echo \'{"allowed":true,"message":"current task verified"}\'; exit 0; }\nexit 1\n')
 os.chmod(NOBRIDGE, 0o755)
+os.environ["CC_BIN"] = NOBRIDGE
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I drops the script dir (like test_board.py / test_board_prune.py)
@@ -234,7 +236,19 @@ class AwaitDeploy(unittest.TestCase):
         import board
         from unittest.mock import patch
         tmp=Path(tempfile.mkdtemp())
-        with patch.object(board,"DIR",tmp),patch.dict(os.environ,{"CC_PROJECT":"lead"}):
+        log=tmp/"bridge.log"
+        fake=tmp/"bridge"
+        fake.write_text(f'''#!/bin/sh
+echo "$@" >> {log}
+case "$1 $2" in
+  "workspace check") echo '{{"allowed":true,"message":"current task verified"}}' ;;
+  "workspace transition") echo '{{"known":false}}' ;;
+  "workspace claim") echo ok ;;
+  *) exit 1 ;;
+esac
+''')
+        fake.chmod(0o700)
+        with patch.object(board,"DIR",tmp),patch.dict(os.environ,{"CC_PROJECT":"lead","CC_BIN":str(fake)}):
             board._write([{"id":80,"chat":"room:main","dispatcher":"lead","bound":"g1","ws":"room:ws1",
                            "await_deploy":{"commit":"aaa1111","url":"u","merged_at":"m"},
                            "pr_binding":{"url":"u","repo":"example/project","number":990,"no_deploy":False,"bound":"g1"}}])
@@ -253,6 +267,10 @@ class AwaitDeploy(unittest.TestCase):
             board._write([it])
             board.resume(80)
             self.assertNotIn("await_deploy",board.items()[0])
+            self.assertFalse(board.items()[0].get("paused"))
+            self.assertEqual(board.items()[0]["ws"],"room:ws2")
+            self.assertIn("workspace check --board 80 --action resume --json",log.read_text().splitlines())
+            self.assertEqual(log.read_text().splitlines(),["workspace check --board 80 --action resume --json"])
 
     def test_bind_pr_to_another_pr_clears_deploy_state(self):
         import board

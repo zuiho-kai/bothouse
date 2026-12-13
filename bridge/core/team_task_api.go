@@ -28,10 +28,13 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
-		ID  int    `json:"id"`
-		To  string `json:"to"`
-		By  string `json:"by"`
-		Why string `json:"why"`
+		ID         int    `json:"id"`
+		To         string `json:"to"`
+		By         string `json:"by"`
+		Why        string `json:"why"`
+		Project    string `json:"project"`
+		SessionKey string `json:"session_key"`
+		Handoff    string `json:"handoff"`
 		// Reopen: rework of a completed task (board resume of a done row), closed → paused.
 		Reopen bool `json:"reopen"`
 	}
@@ -52,12 +55,38 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	res := TeamTaskTransitionResult{ID: req.ID}
+	s.mu.RLock()
+	caller := s.engines[req.Project]
+	s.mu.RUnlock()
+	guarded := req.Reopen || to == TeamTaskReturned || to == TeamTaskFailed
+	if guarded && caller == nil {
+		http.Error(w, "current project is required", http.StatusForbidden)
+		return
+	}
+	request := TeamWorkspaceCheckRequest{Board: req.ID, Action: "resume", Project: req.Project, SessionKey: req.SessionKey, Handoff: req.Handoff}
+	if to == TeamTaskReturned || to == TeamTaskFailed {
+		request.Action = "return"
+	}
+	if guarded {
+		check := (workspaceStateChecker{caller}).CheckTeamWorkspace(request)
+		if !check.Allowed {
+			apiJSON(w, http.StatusConflict, check)
+			return
+		}
+	}
 	teamWorkspaceStore.mu.Lock()
 	defer teamWorkspaceStore.mu.Unlock()
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if guarded {
+		check := (workspaceStateChecker{caller}).checkTeamWorkspaceClaimLocked(request, st)
+		if !check.Allowed {
+			apiJSON(w, http.StatusConflict, check)
+			return
+		}
 	}
 	cur, ok := st.Tasks[req.ID]
 	if !ok {
