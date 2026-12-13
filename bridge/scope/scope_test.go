@@ -41,6 +41,9 @@ func TestFromOptions(t *testing.T) {
 
 func TestMCPServersOnlyInChannel(t *testing.T) {
 	fixedExecutable(t)
+	old := hasToolsFor
+	hasToolsFor = func(string, bool) bool { return false }
+	t.Cleanup(func() { hasToolsFor = old })
 	if got := MCPServers(Scope{WorkDir: "/w"}); got != nil {
 		t.Fatalf("no channel folder: got %v, want nil", got)
 	}
@@ -184,8 +187,13 @@ func TestMCPServersForCLIComputerGating(t *testing.T) {
 	t.Cleanup(func() { isDesktop = oldDesktop })
 
 	isDesktop = func() bool { return true }
-	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "codex"); got != nil {
-		t.Fatalf("codex outside channel must not mount computer-only bridge tools: %+v", got)
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "codex"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli codex") {
+		t.Fatalf("codex outside channel should mount browser tools with --cli codex: %+v", got)
+	}
+	for _, tl := range ToolsFor("codex", true) {
+		if strings.HasPrefix(tl.Name, "bothouse_computer_") {
+			t.Fatalf("codex ToolsFor must omit computer tool %s", tl.Name)
+		}
 	}
 	if got := MCPServersForCLI(Scope{WorkDir: "/w", RoleDir: "/roles/a"}, "codex"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli codex") {
 		t.Fatalf("codex in channel args = %+v", got)

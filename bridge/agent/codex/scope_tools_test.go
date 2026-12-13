@@ -18,6 +18,6 @@ func TestScopeToolArgsExcludeComputerForCodex(t *testing.T) {
 		}
 	}
 	if got := scopeToolArgs(scope.Scope{WorkDir: "/w"}); got != nil {
-		t.Fatalf("codex outside channel should have nil tool args, got %v", got)
+		t.Fatalf("codex non-desktop outside channel should have nil tool args, got %v", got)
 	}
 }

@@ -300,6 +300,7 @@ func (s *APIServer) Stop() {
 	}
 	s.stopIdentitySocket()
 	s.stopMemberSocket()
+	stopTapBrowsersForDataDir(s.dataDir)
 	if err := os.Remove(s.socketPath); err != nil && !os.IsNotExist(err) {
 		slog.Debug("api server remove socket failed", "error", err)
 	}

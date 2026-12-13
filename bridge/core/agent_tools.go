@@ -25,7 +25,9 @@ import (
 // users) = the tools cannot be installed.
 var AgentToolFS fs.FS
 
-// agentTools are the tools, in the order their lines are written.
+// agentTools are the script tools, in the order their lines are written.
+// Tool preference order across the bridge (see contrib/tools/rules/websearch.*.md):
+// 1) search/fetch (`websearch.py`) first, 2) built-in browser (`bothouse_browser_*`), 3) computer control last.
 var agentTools = []string{"peek", "watchvid", "websearch"}
 
 // AgentToolNames lists every tool.
