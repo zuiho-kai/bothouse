@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlarmClock, ExternalLink, Hash, ListChecks, LoaderCircle, MessagesSquare, RefreshCw, Trash2 } from 'lucide-react';
 import { EmptyState, PageHeader } from '@/components/ui';
+import { OpenChannels } from '@/components/OpenChannels';
 import { listAllBoards, type BoardRow } from '@/api/teamBoard';
 import { deleteTimer, listTimers, type TimerJob } from '@/api/cron';
 import { usePageRefresh } from '@/lib/usePageRefresh';
@@ -166,7 +167,10 @@ export default function GlobalTasks() {
         ) : failed && rows.length === 0 ? (
           <p role="alert" className="py-6 text-sm text-red-600">{t('globalTasks.loadError')}</p>
         ) : shown.length === 0 ? (
-          <EmptyState icon={ListChecks} message={t(rows.length ? 'globalTasks.noMatch' : 'globalTasks.empty')} />
+          <div className="text-center">
+            <EmptyState icon={ListChecks} message={t(rows.length ? 'globalTasks.noMatch' : 'globalTasks.empty')} />
+            {rows.length === 0 && <><p className="text-sm text-ink-soft">{t('tracker.emptyHint')}</p><OpenChannels /></>}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-left text-sm" data-testid="global-board">

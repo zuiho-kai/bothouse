@@ -16,6 +16,8 @@ import { DSHLocalPlatformForm } from '@/components/dsh/DSHLocalPlatformForm';
 import { Card, Badge, Button, Input, Modal } from '@/components/ui';
 import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type ProjectDetail as ProjectDetailType } from '@/api/projects';
 import { listProviders, addProvider, removeProvider, activateProvider, type Provider, listGlobalProviders, type GlobalProvider, saveProviderRefs } from '@/api/providers';
+import { useProjectModels } from '@/lib/useProjectModels';
+import { ProjectModelControl } from '@/components/ProjectModelControl';
 import { getHeartbeat, setHeartbeat, triggerHeartbeat, type HeartbeatStatus } from '@/api/heartbeat';
 import { HeartbeatControl } from '../../../../../dsh/packages/client-ui-discord/src/shared/HeartbeatControl.tsx';
 import { en as channelsEn, zh as channelsZh, type ChannelsKey } from '../../../../../dsh/packages/client-ui-discord/src/client/locales.ts';
@@ -24,6 +26,7 @@ import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 import { platformMeta } from '@/lib/platformMeta';
+import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/providerValidation';
 
 const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: string; qr?: boolean }[] = [
   { key: 'feishu', label: 'Feishu / Lark', abbr: 'FS', color: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400', qr: true },
@@ -107,8 +110,12 @@ const heartbeatView = (h: HeartbeatStatus) => ({ enabled: h.enabled && !h.paused
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
 export default function ProjectDetail() {
-  const { t, i18n } = useTranslation();
   const { name } = useParams<{ name: string }>();
+  return name ? <ProjectDetailView key={name} name={name} /> : null;
+}
+
+function ProjectDetailView({ name }: { name: string }) {
+  const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<Tab>('overview');
   const [project, setProject] = useState<ProjectDetailType | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -129,6 +136,9 @@ export default function ProjectDetail() {
   const [settingsError, setSettingsError] = useState('');
   const [settingsSaved, setSettingsSaved] = useState(false);
 
+  // Runtime model exposed by the agent itself, separate from provider configuration.
+  const projectModels = useProjectModels(name);
+
   // Agent type
   const [agentTypes, setAgentTypes] = useState<string[]>([]);
   const [selectedAgentType, setSelectedAgentType] = useState('');
@@ -142,6 +152,10 @@ export default function ProjectDetail() {
   const [showAddProvider, setShowAddProvider] = useState(false);
   const [addMode, setAddMode] = useState<'pick' | 'custom'>('pick');
   const [newProvider, setNewProvider] = useState({ name: '', api_key: '', base_url: '', model: '' });
+  const [providerError, setProviderError] = useState('');
+  const [linkError, setLinkError] = useState('');
+  const customProvider = useProviderFormValidation(newProvider);
+  const providerFormError = addMode === 'pick' ? linkError : customProvider.error;
 
   // Interval modal
 
@@ -252,6 +266,12 @@ export default function ProjectDetail() {
     return () => window.removeEventListener('cc:refresh', handler);
   }, [fetchAll]);
 
+  const modelSummary = projectModels.info.status === 'loading'
+    ? t('common.loading', 'Loading...')
+    : projectModels.info.status === 'error'
+      ? t('projects.modelUnavailable', '这个引擎没有向面板提供模型列表，继续用它自己的默认模型。')
+      : projectModels.info.current || t('projects.modelDefault', '引擎默认模型');
+
   const handleSaveSettings = async () => {
     if (!name) return;
     setSaving(true);
@@ -283,11 +303,64 @@ export default function ProjectDetail() {
   };
 
   const handleAddProvider = async () => {
-    if (!name || !newProvider.name) return;
-    await addProvider(name, newProvider);
-    setShowAddProvider(false);
-    setNewProvider({ name: '', api_key: '', base_url: '', model: '' });
-    fetchAll();
+    if (!name || !newProvider.name || !customProvider.validate()) return;
+    try {
+      await addProvider(name, newProvider);
+      setShowAddProvider(false);
+      setNewProvider({ name: '', api_key: '', base_url: '', model: '' });
+      fetchAll();
+    } catch (e) {
+      customProvider.setSaveError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleActivateProvider = async (providerName: string) => {
+    if (!name) return;
+    setProviderError('');
+    const provider = providers.find(p => p.name === providerName);
+    if (provider?.incomplete) {
+      setProviderError(t('providers.incompleteError', { name: providerName }));
+      return;
+    }
+    try {
+      await activateProvider(name, providerName);
+      await fetchAll();
+    } catch (e) {
+      setProviderError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleLinkProvider = async (provider: GlobalProvider) => {
+    if (!name) return;
+    setLinkError('');
+    if (provider.incomplete) {
+      setLinkError(t('providers.incompleteError', { name: provider.name }));
+      return;
+    }
+    setSavingRefs(true);
+    try {
+      await saveProviderRefs(name, [...providerRefs, provider.name]);
+      await fetchAll();
+      setShowAddProvider(false);
+    } catch (e) {
+      setLinkError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRefs(false);
+    }
+  };
+
+  const handleUnlinkProvider = async (providerName: string) => {
+    if (!name) return;
+    setProviderError('');
+    setSavingRefs(true);
+    try {
+      await saveProviderRefs(name, providerRefs.filter(r => r !== providerName));
+      await fetchAll();
+    } catch (e) {
+      setProviderError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRefs(false);
+    }
   };
 
   const heartbeatText = (key: ChannelsKey, values?: Record<string, unknown>) =>
@@ -369,6 +442,14 @@ export default function ProjectDetail() {
             </div>
           </Card>
           <Card>
+            <div className="flex items-center justify-between gap-3 mb-2">
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.model', '模型')}</h3>
+              <Button size="sm" variant="secondary" onClick={() => setTab('settings')}>{t('projects.changeModel', '换模型')}</Button>
+            </div>
+            <p className="text-sm text-gray-700 dark:text-gray-300 break-all" data-testid="project-current-model">{modelSummary}</p>
+            {activeProvider && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('providers.title', '服务商')}: {activeProvider}</p>}
+          </Card>
+          <Card>
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">{t('sessions.title')}</h3>
             <p className="text-sm text-gray-500 dark:text-gray-400">
               {project.sessions_count} {t('nav.sessions').toLowerCase()}
@@ -404,8 +485,16 @@ export default function ProjectDetail() {
           {/* Header */}
           <div className="flex justify-between items-center">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('providers.title')}</h3>
-            <Button size="sm" onClick={() => { setAddMode('pick'); setShowAddProvider(true); }}><Plus size={14} /> {t('providers.add')}</Button>
+            <Button size="sm" onClick={() => {
+              setProviderError('');
+              setLinkError('');
+              customProvider.reset();
+              setAddMode('pick');
+              setShowAddProvider(true);
+            }}><Plus size={14} /> {t('providers.add')}</Button>
           </div>
+
+          {providerError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerError}</p>}
 
           {/* Unified provider list */}
           {providers.length === 0 ? (
@@ -441,6 +530,7 @@ export default function ProjectDetail() {
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium text-gray-900 dark:text-white">{p.name}</span>
                       {p.active && <Badge variant="success">{t('providers.active')}</Badge>}
+                      {p.incomplete && <Badge variant="warning">{t('providers.incomplete')}</Badge>}
                       {isGlobal(p.name) && (
                         <Link to="/providers" className="inline-flex items-center gap-0.5 text-[10px] text-gray-400 hover:text-accent transition-colors">
                           <Link2 size={10} /> {t('providers.global', 'global')}
@@ -450,10 +540,15 @@ export default function ProjectDetail() {
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
                       {p.model}{p.base_url ? ` · ${p.base_url}` : ''}
                     </p>
+                    {p.incomplete && p.missing && p.missing.length > 0 && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
+                        {t('providers.missingFields', { fields: formatProviderMissingFields(p.missing, t) })}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0 ml-3">
                     {!p.active && (
-                      <Button size="sm" variant="ghost" onClick={() => { activateProvider(name!, p.name).then(fetchAll); }}>
+                      <Button size="sm" variant="ghost" onClick={() => handleActivateProvider(p.name)}>
                         <Zap size={14} /> {t('providers.activate')}
                       </Button>
                     )}
@@ -463,14 +558,7 @@ export default function ProjectDetail() {
                           size="sm"
                           variant="ghost"
                           className="text-gray-400 hover:text-red-500"
-                          onClick={async () => {
-                            const next = providerRefs.filter(r => r !== p.name);
-                            setSavingRefs(true);
-                            try {
-                              await saveProviderRefs(name!, next);
-                              await fetchAll();
-                            } finally { setSavingRefs(false); }
-                          }}
+                          onClick={() => handleUnlinkProvider(p.name)}
                         >
                           <Trash2 size={14} />
                         </Button>
@@ -501,6 +589,8 @@ export default function ProjectDetail() {
                 >{t('providers.addCustom', 'Add custom')}</button>
               </div>
 
+              {providerFormError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerFormError}</p>}
+
               {addMode === 'pick' ? (
                 unlinkedGlobals.length === 0 ? (
                   <div className="py-4 text-center">
@@ -525,18 +615,13 @@ export default function ProjectDetail() {
                       <button
                         key={gp.name}
                         className="flex items-center justify-between w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-accent/40 hover:bg-accent/5 transition-all text-left"
-                        onClick={async () => {
-                          const next = [...providerRefs, gp.name];
-                          setSavingRefs(true);
-                          try {
-                            await saveProviderRefs(name!, next);
-                            await fetchAll();
-                          } finally { setSavingRefs(false); }
-                          setShowAddProvider(false);
-                        }}
+                        onClick={() => handleLinkProvider(gp)}
                       >
                         <div className="min-w-0">
-                          <div className="text-sm font-medium text-gray-900 dark:text-white">{gp.name}</div>
+                          <div className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-white">
+                            <span className="truncate">{gp.name}</span>
+                            {gp.incomplete && <Badge variant="warning">{t('providers.incomplete')}</Badge>}
+                          </div>
                           <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{gp.model}{gp.base_url ? ` · ${gp.base_url}` : ''}</div>
                         </div>
                         <Plus size={16} className="shrink-0 text-gray-400" />
@@ -591,6 +676,17 @@ export default function ProjectDetail() {
             its own panel; sharing one block with the OneBot bridge would offer keys the
             other adapter ignores (#710 件 5). */}
         {project.platform_configs?.some(p => p.type === 'qqbot') && <QQBotSettingsPanel project={project.name} />}
+        {/* Runtime model: the common case. Engine replacement stays below in settings. */}
+        <Card>
+          <div className="mb-4">
+            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.model', '模型')}</h3>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('projects.modelHint', '只换这个成员之后新会话使用的模型，不换引擎或服务商。')}</p>
+          </div>
+          <div className="max-w-lg">
+            <ProjectModelControl controller={projectModels} />
+          </div>
+        </Card>
+
         {/* Agent settings */}
         <Card>
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">{t('projects.agentSettings', 'Agent')}</h3>

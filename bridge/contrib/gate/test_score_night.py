@@ -107,7 +107,7 @@ class T(unittest.TestCase):
         board = Path(os.environ["SCORE_BOARD_DONE"])
         board.write_text(json.dumps({"id": 9, "short": "活", "what": "活", "status": "已完成", "ws_was": "ws1", "chat": "discord:1",
                                      "bound": utc(b), "review_accepted_at": utc(e)}) + "\n", encoding="utf-8")
-        reply = {"kind": "改代码", "corrections": [], "reworks": []}
+        reply = {"tasks": [{"i": 0, "kind": "改代码", "reworks": []}], "corrections": []}
         try:
             with patch.object(score_night, "judge", self.judge), patch.object(scorecard, "ask", lambda p, label: reply), \
                     patch.object(score_night.invalidate, "codex_ask", lambda p: '{"results": []}'), \

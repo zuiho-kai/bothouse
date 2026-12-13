@@ -54,6 +54,8 @@ BANNED_OK = {
     "bridge/contrib/hooks/README.md": "documents the pkill -f denial",
     "bridge/contrib/hooks/rules/bash-guard.zh.md": "rule text telling agents not to use pkill -f",
     "bridge/contrib/hooks/rules/bash-guard.en.md": "rule text telling agents not to use pkill -f",
+    "bridge/contrib/hooks/rules/_brief.zh.md": "one-line rule summary telling agents pkill -f is blocked (#2898)",
+    "bridge/contrib/hooks/rules/_brief.en.md": "one-line rule summary telling agents pkill -f is blocked (#2898)",
     "bridge/core/agent_hooks_test.go": "feeds `pkill -f x` to the hook to see it denied",
 }
 SKIP_DIRS = ("node_modules/", "vendor/", "testdata/")

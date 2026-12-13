@@ -62,10 +62,16 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
 
 .room:hover {
   color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.room:active {
+  transform: translateY(1px) scale(0.99);
 }
 
 .room:focus-visible {
@@ -483,7 +489,11 @@
 }
 
 .msgTool {
-  padding: 2px 8px;
+  --bh-active-transform: scale(0.92);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 8px;
   border: 0;
   border-radius: var(--dsw-radius-sm, 6px);
   background: transparent;
@@ -491,9 +501,15 @@
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 160ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
-.msgTool:hover { color: var(--dsw-alias-label-primary); }
+.msgTool:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.msgTool:active:not(:disabled) { transform: scale(0.92); }
+.msgTool[data-bh-copied='true'] { color: var(--bh-feedback-success, #177245); }
 .msgTool:disabled { cursor: default; opacity: 0.6; }
 
 .msgToolNote {
@@ -619,6 +635,7 @@
 }
 
 .sendButton {
+  --bh-active-transform: scale(0.92) translateY(1px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -633,11 +650,21 @@
   background: var(--dsw-alias-label-primary);
   font: inherit;
   cursor: pointer;
+  transition: opacity 150ms ease, filter 150ms ease, transform 180ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.sendButton:hover:not(:disabled) {
+  filter: brightness(1.14);
+}
+
+.sendButton:active:not(:disabled) {
+  transform: scale(0.92) translateY(1px);
+  transition-duration: 90ms;
 }
 
 .sendButton:disabled {
   opacity: .45;
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .sendButton:focus-visible,
@@ -754,6 +781,7 @@
   field-sizing: content;
   flex: 1;
   color: transparent;
+  -webkit-text-fill-color: transparent;
   caret-color: var(--dsw-alias-label-primary);
 }
 
@@ -770,6 +798,8 @@
    cannot add padding or bolder glyphs that would make this layer wider than the textarea text. */
 .inputSurface .inputHighlights .inputMention {
   display: inline;
+  color: var(--bh-amber-deep, #b85614);
+  -webkit-text-fill-color: currentColor;
   padding: 0;
   border-radius: 0;
   font-weight: inherit;
@@ -778,17 +808,18 @@
 }
 
 /* Leave IME preedit text and underlines to the native control. */
-.inputComposing .input { color: var(--dsw-alias-label-primary); }
+.inputComposing .input { color: var(--dsw-alias-label-primary); -webkit-text-fill-color: currentColor; }
 .inputComposing .inputHighlights { visibility: hidden; }
 
 @media (forced-colors: active) {
-  .input { color: CanvasText; caret-color: CanvasText; }
+  .input { color: CanvasText; -webkit-text-fill-color: currentColor; caret-color: CanvasText; }
   .inputHighlights { display: none; }
 }
 
 /* field-sizing sizes an empty box to its placeholder: keep that to one line and cut it with an ellipsis. */
 .input::placeholder {
   color: var(--dsw-alias-label-tertiary);
+  -webkit-text-fill-color: currentColor;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1079,6 +1110,9 @@
   }
 }
 
+/* The crop portal must receive hits above the member card (.popout, z-index: 60). */
+.avatarCropBackdrop { z-index: 61; }
+
 .avatarCropStage {
   padding: 20px;
   background: rgb(0 0 0 / 0.65);
@@ -1096,6 +1130,12 @@
 }
 
 .avatarCropFrame:active { cursor: grabbing; }
+/* #3226: the crop dialog's title bar drags the whole dialog. */
+.avatarCropHandle {
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+}
 .avatarCropFrame img {
   position: absolute;
   max-width: none;
@@ -1155,16 +1195,31 @@
 
 .primaryButton,
 .secondaryButton {
+  --bh-active-transform: translateY(1px) scale(0.985);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 7px 14px;
   border-radius: var(--dsw-radius-sm);
   font: inherit;
   cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, filter 150ms ease, transform 160ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .primaryButton {
   border: 0;
   color: #fff;
   background: var(--dsw-alias-state-business-primary);
+}
+
+.primaryButton:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.primaryButton:active:not(:disabled),
+.secondaryButton:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
 }
 
 .primaryButton:disabled {
@@ -1176,6 +1231,11 @@
   border: 1px solid var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-primary);
   background: transparent;
+}
+
+.secondaryButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-label-tertiary);
 }
 
 .memberFailed .memberStatus { color: var(--dsw-alias-state-error-primary, #ed4245); }
@@ -1291,9 +1351,11 @@
   font: inherit;
   font-size: 13px;
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .boardTabs button:hover { color: var(--dsw-alias-state-business-primary); }
+.boardTabs button:active { transform: scale(0.96); }
 .boardTabs button[aria-selected='true'] {
   color: var(--dsw-alias-state-business-primary);
   background: var(--dsw-alias-interactive-bg-hover);
@@ -1637,6 +1699,7 @@
 .permStatus { flex: none; margin-left: auto; padding: 1px 8px; border-radius: 999px; color: var(--dsw-alias-label-secondary); background: color-mix(in srgb, var(--dsw-alias-label-secondary) 12%, transparent); font-size: 12px; font-weight: 600; }
 .permCard[data-state='allowed'] .permStatus, .permCard[data-state='allowed_all'] .permStatus { color: var(--channels-perm-ok, #2f9e6b); background: color-mix(in srgb, var(--channels-perm-ok, #2f9e6b) 14%, transparent); }
 .permCard[data-state='denied'] .permStatus { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); }
+.permPurpose { font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .permCommand { max-height: 168px; margin: 0; padding: 8px 10px; overflow: auto; border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .permCard .text p { margin: 0; }
 .permActions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -3184,4 +3247,8 @@ button.boardGroupTitle { cursor: pointer; }
 .popoutSelect + .popoutPersona { margin-top: 6px; }
 .popout .avatarOption[aria-checked='true'] { border-color: var(--bh-amber); }
 :is(.popoutPersona, .popoutSelect):focus, .popoutNameInput { border-color: var(--bh-amber); }
-@media (prefers-reduced-motion: reduce) { .board, .boardRowMore, .popout { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .board, .boardRowMore, .popout { animation: none; }
+  .runStrip[data-state='running'] .runIcon { animation: none; }
+  :is(.boardRowMain, button.boardGroupTitle, .member, .membersFold, .sidePanelClose, .mate, .taskBoardTrigger, .popoutActions > button, .popoutRemove, .avatarOption, .room, .msgTool, .sendButton, .primaryButton, .secondaryButton, .boardTabs button):active { transform: none; }
+}

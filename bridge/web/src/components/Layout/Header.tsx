@@ -114,7 +114,7 @@ export default function Header() {
                 to={path}
                 end={path === '/'}
                 className={({ isActive }) => cn(
-                  'flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 text-[13px] transition-[background-color,color,box-shadow] duration-base ease-ui-out',
+                  'flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 text-[13px] transition-[background-color,color,box-shadow,transform] duration-base ease-ui-out active:scale-[0.97] active:translate-y-px motion-reduce:active:scale-100 motion-reduce:active:translate-y-0',
                   isActive ? 'bg-surface font-semibold text-ink shadow-ui-1' : 'font-medium text-ink-soft hover:text-ink',
                   ring,
                 )}
@@ -170,7 +170,7 @@ export default function Header() {
       )}
 
       {!hasPageTools && <button type="button" onClick={handleRefresh} className={iconBtn} aria-label={t('common.refresh')} title={t('common.refresh')}>
-        <RefreshCw size={16} className={spinning ? 'animate-spin' : ''} />
+        <RefreshCw size={16} className={spinning ? 'animate-spin motion-reduce:animate-none' : ''} />
       </button>}
 
       <div className="relative" ref={langRef}>

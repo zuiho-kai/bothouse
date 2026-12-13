@@ -53,6 +53,9 @@ type TimerJob struct {
 	WaitUserQuiet bool `json:"wait_user_quiet,omitempty"`
 	// ReportID ties a workspace-handback wake to its pending-record entry (team_report_delivery.go).
 	ReportID    string `json:"report_id,omitempty"`
+	// OwnerOnly: set on the failure wake of an owner-only cron job; it waits out its own
+	// project's cooldown quietly instead of running on a teammate.
+	OwnerOnly   bool   `json:"owner_only,omitempty"`
 	SessionMode string `json:"session_mode,omitempty"` // "" or "reuse" = share active session; "new_per_run" = fresh session each run
 	// Model: the agent model a new_per_run turn starts on instead of the session's ("" = as
 	// usual). Set for a task review on a tier model ([team_review] simple_model/complex_model),
@@ -819,7 +822,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey))
 		// #2650: a plain reminder runs on a free teammate instead of waiting. Handoffs
 		// and task reviews belong to the quota work takeover and keep waiting here.
-		if wait > 0 && !job.Handoff && job.TaskReview == nil {
+		if wait > 0 && !job.Handoff && job.TaskReview == nil && !job.OwnerOnly {
 			if peer := cooldownStandIn(engine, job.SessionKey); peer != nil {
 				slog.Info("timer: teammate runs job during provider cooldown", "id", jobID, "project", job.Project, "stand_in", peer.name, "cooling_for", wait)
 				notifyCooldownStandIn(engine, peer, false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
@@ -831,7 +834,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 			slog.Info("timer: delaying job until provider cooldown ends", "id", jobID, "project", job.Project, "delay", wait)
 			if job.Handoff {
 				noteHandoffQuotaHeld(engine, job.SessionKey, time.Now(), wait)
-			} else {
+			} else if !job.OwnerOnly {
 				notifyCooldownSkip(engine, false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
 			}
 			ts.scheduleAt(job, wait)

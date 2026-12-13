@@ -1417,7 +1417,7 @@ class Split(Fake):
             I.split_pass(I.state())
         finally:
             I.model_pass, I.sync_work = keep
-        self.assertEqual([l for l, _ in seen], ["split"])
+        self.assertEqual([l for l, _ in seen], ["split-plan tooling/big.md"])
         self.assertIn("tooling/big.md", seen[0][1])
 
     def test_split_pass_fingerprints_full_path(self):
