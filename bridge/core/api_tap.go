@@ -56,9 +56,11 @@ type TapResult struct {
 
 // TapCall is one tool call as its handler gets it.
 type TapCall struct {
-	Caller TapResult       // the calling session, resolved by the bridge
-	Tool   string          // the tool's name
-	Args   json.RawMessage // the arguments as the CLI sent them; nil when it sent none
+	Caller  TapResult       // the calling session, resolved by the bridge
+	Tool    string          // the tool's name
+	Args    json.RawMessage // the arguments as the CLI sent them; nil when it sent none
+	Engine  *Engine         // engine handling this call (nil in standalone unit tests)
+	DataDir string          // bridge data directory for per-instance state
 }
 
 // TapTool is one bridge tool: what the CLIs list, and what the bridge does when it is called.
@@ -201,7 +203,7 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown tool: "+req.Tool, http.StatusBadRequest)
 		return
 	}
-	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args}
+	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args, Engine: e, DataDir: s.dataDir}
 	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,
 		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", string(req.Args))
 	resp, err := runTapToolContent(r.Context(), e, tool, call)
@@ -223,6 +225,9 @@ func runTapTool(ctx context.Context, e *Engine, tool TapTool, call TapCall) (str
 }
 
 func runTapToolContent(ctx context.Context, e *Engine, tool TapTool, call TapCall) (TapResponse, error) {
+	if call.Engine == nil && e != nil {
+		call.Engine = e
+	}
 	cli := ""
 	if e != nil && e.agent != nil {
 		cli = e.agent.Name()
@@ -384,6 +389,35 @@ func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string, a
 		return errors.New(msg)
 	}
 	return errTapDenied
+}
+
+// askTapQuestion asks the user one interactive question card (SendWithButtons / AskUserQuestion)
+// through the running turn, forcing AlwaysAsk so approve-all modes still pause for user input.
+func askTapQuestion(ctx context.Context, e *Engine, sessionKey string, q UserQuestion) (string, error) {
+	line := tapAskLineForSession(e, sessionKey)
+	if line == nil {
+		return "", errors.New("this session has no running turn to ask in")
+	}
+	id := fmt.Sprintf("%s%d", tapRequestPrefix, tapRequestSeq.Add(1))
+	result, err := sendTapPermissionEvent(ctx, line, Event{
+		Type:      EventPermissionRequest,
+		RequestID: id,
+		ToolName:  "AskUserQuestion",
+		Questions: []UserQuestion{q},
+		Metadata:  map[string]any{MetaAlwaysAskPermission: true},
+	})
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(strings.TrimSpace(result.Behavior), "allow") {
+		if msg := strings.TrimSpace(result.Message); msg != "" {
+			return "", errors.New(msg)
+		}
+		return "", errTapDenied
+	}
+	answers, _ := result.UpdatedInput["answers"].(map[string]any)
+	ans, _ := answers[q.Question].(string)
+	return ans, nil
 }
 
 // tapPermissionSession returns the session a permission answer goes to: for a bridge tool's

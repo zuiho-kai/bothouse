@@ -10,7 +10,7 @@ import (
 
 func TestComputerToolsGatingAndExclusions(t *testing.T) {
 	if HasTapToolsFor("claudecode", false) {
-		t.Fatal("non-desktop runtime must not expose desktop-only computer tools")
+		t.Fatal("non-desktop runtime must not expose desktop-only bridge tools")
 	}
 	if !HasTapToolsFor("claudecode", true) {
 		t.Fatal("claudecode on desktop should expose computer tools")
@@ -18,14 +18,11 @@ func TestComputerToolsGatingAndExclusions(t *testing.T) {
 	if !HasTapToolsFor("acp", true) {
 		t.Fatal("acp/dsh on desktop should expose computer tools")
 	}
-	if HasTapToolsFor("codex", true) {
-		t.Fatal("codex has native computer_use and must not see bridge computer tools")
-	}
 
 	codexTools := TapToolsFor("codex", true)
 	for _, tool := range codexTools {
 		if strings.HasPrefix(tool.Name, "bothouse_computer_") {
-			t.Fatalf("unexpected computer tool exposed to codex: %s", tool.Name)
+			t.Fatalf("codex has native computer_use and must not see bridge computer tool %s", tool.Name)
 		}
 	}
 	hasWhoami := false

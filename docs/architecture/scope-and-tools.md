@@ -6,7 +6,7 @@ All code paths are relative to the repository root.
 - **A. Folder rules → CLI.** The folders and the permission mode that the engine already decides for a session reach each CLI adapter through one entry file.
 - **B. Bridge tools.** The bridge mounts one MCP server into each CLI. The server runs as a bridge subcommand. Every tool call is recorded with its project and channel.
 
-Nothing here adds message fields, config fields or switches. A session outside a channel folder gets the same folder flags as before. It mounts the bridge's MCP server only when the bridge has a tool that is not a probe. A release build today has only the probe, so such a session starts as it did before.
+Nothing here adds message fields, config fields or switches. A session outside a channel folder gets the same folder flags as before. It mounts the bridge's MCP server only when the bridge has an available tool that is not a probe (`HasTapToolsFor`). With `bothouse_browser_*` (`DesktopOnly: true`) and `bothouse_computer_*` registered, bare CLI sessions (`IsDesktop() == false`) outside a channel folder still mount nothing, while desktop sessions mount the tools supported for their CLI.
 
 ## Package `bridge/scope`
 
@@ -111,7 +111,7 @@ A role's persona file is `<role directory>/CLAUDE.md` (Claude Code) or `<role di
 | Line | Plugs in at | Owns these files |
 |---|---|---|
 | Folder fence | The fence functions in each `agent/<cli>/scope.go`. Reads `Scope.WorkDir`, `AddDirs`, `RoleDir` and `Mode`. | `agent/claudecode/scope.go` (`scopeFenceArgs`), `agent/codex/scope.go` (`scopeFencePrompt`), `agent/acp/scope.go` (`scopeFenceArgs`), `bridge/scope/scope.go` (fields of `Scope`, if it needs more), DSH entry (`agent/dsh/dsh.go`) |
-| Browser | `core.RegisterTapTool` in its own file. If a CLI has its own browser tool, the mount decision goes in `MCPServers` or in that CLI's `scopeToolArgs`. | new `core/api_tap_browser.go` |
+| Browser | `core.RegisterTapTool` in `core/api_tap_browser.go` (`bothouse_browser_*`), backed by `chrome-devtools-mcp` over the shared `stdioMCPClient` (`core/mcp_stdio.go`) connected to a bridge-managed isolated Chrome (`<data_dir>/browser-profile`, graceful `SIGTERM` on shutdown so cookies persist across restarts). Login handoffs (`bothouse_browser_request_login`) route through `askTapQuestion` (`AskUserQuestion` + `MetaAlwaysAskPermission`) and bring the isolated Chrome window to front on click. `DesktopOnly: true`, available across CLIs (`ExcludeCLIs: nil`, including `codex`). | `core/api_tap_browser.go` (and `_unix.go` / `_windows.go`), `contrib/tools/rules/websearch.*.md` |
 | Computer use | The same as Browser. CLIs with native computer use keep it, and the decision whether to mount the bridge's tool goes in `MCPServers` or the CLI's `scopeToolArgs`. Approval is the tool's `Approval` function (above). | new `core/api_tap_computer.go` |
 | UI | Shows channel folders and approvals. It already sends `work_dir` / `add_dirs` on every frame. The calls recorded by `/tap` are in the bridge log. | `dsh/collab/folders.mjs` (`accessOf`, folder store), `dsh/collab/cloudweb.mjs` (frame fields), `dsh/collab/approvals.mjs` (approval cards) |
 
