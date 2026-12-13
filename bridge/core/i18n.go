@@ -170,6 +170,7 @@ const (
 	MsgToolResultFmtFailed       MsgKey = "tool_result_fmt_failed"
 	MsgExecutionStopped          MsgKey = "execution_stopped"
 	MsgSessionCancelled          MsgKey = "session_cancelled"
+	MsgCapacityStopHint          MsgKey = "capacity_stop_hint"
 	MsgNoExecution               MsgKey = "no_execution"
 	MsgLocalGateStopped          MsgKey = "local_gate_stopped"
 	MsgLocalGateInserted         MsgKey = "local_gate_inserted"
@@ -1530,6 +1531,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "會話已取消。可以繼續新的對話。",
 		LangJapanese:           "セッションをキャンセルしました。新しい指示を受け付けます。",
 		LangSpanish:            "Sesion cancelada. Listo para nuevas instrucciones.",
+	},
+	MsgCapacityStopHint: {
+		LangEnglish:            " Send @%s /stop to cancel retries.",
+		LangChinese:            " 发送 @%s /stop 可取消重试。",
+		LangTraditionalChinese: " 發送 @%s /stop 可取消重試。",
+		LangJapanese:           " @%s /stop を送ると再試行をキャンセルできます。",
+		LangSpanish:            " Envía @%s /stop para cancelar los reintentos.",
 	},
 	// Built-in busy rules (gate_local.go). Keep the ⏹ / ↪ prefixes: teammates' adapters filter
 	// bot notices by them (discord isBotNotice).

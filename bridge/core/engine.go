@@ -612,6 +612,7 @@ type interactiveState struct {
 	// not complete successfully") is then only logged, not sent to the channel. Cleared when
 	// the next turn starts. Guarded by mu.
 	turnCancelled bool
+	retryCancel   context.CancelFunc // interrupts only the current turn's capacity backoff, guarded by mu
 	// stoppedByPerson: the turn was stopped by a person (/stop, an abort), not by a limit; its
 	// sub-agents' results then wake nobody. Cleared when the next turn starts. Guarded by mu.
 	stoppedByPerson bool
@@ -831,6 +832,9 @@ func (s *interactiveState) markStopped() {
 		return
 	}
 	s.stopped = true
+	if s.retryCancel != nil {
+		s.retryCancel()
+	}
 	if s.stopCh == nil {
 		s.stopCh = make(chan struct{})
 	}
@@ -1183,6 +1187,12 @@ func (e *Engine) handleMessageRecall(p Platform, msg *Message) {
 	messageID := strings.TrimSpace(msg.MessageID)
 	if messageID == "" {
 		slog.Debug("message recall ignored without message id", "platform", msg.Platform)
+		return
+	}
+
+	if len(e.cancelCapacityPending(func(entry capPendingEntry) bool {
+		return entry.platform == p.Name() && entry.messageID == messageID
+	})) > 0 {
 		return
 	}
 
