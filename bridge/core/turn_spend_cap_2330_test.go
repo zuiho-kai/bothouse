@@ -68,7 +68,7 @@ func TestSelectableClaudeModelsArePriced(t *testing.T) {
 			continue
 		}
 		if _, _, ok := familyPrice(prices, id); !ok {
-			t.Errorf("%s has no price: the spend cap would charge it at the table's highest rate", id)
+			t.Errorf("%s has no price: the spend cap would not count its usage", id)
 		}
 	}
 }
@@ -84,7 +84,7 @@ func spendStopFixture(t *testing.T, trigger string) (*Engine, *stubPlatformEngin
 			time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano), id, out)
 	}
 	writeLines(t, log, line("old", 1))
-	SetTurnSpendCap([]UsageLogSource{ClaudeCodeUsageSource{Dir: logs}}, UsagePricesWithDefaults(nil), TurnSpendCaps{})
+	SetTurnSpendCap([]UsageLogSource{ClaudeCodeUsageSource{Dir: logs}}, UsagePricesWithDefaults(nil), TurnSpendCaps{Cron: 1, Timer: 5, Workspace: 20})
 	t.Cleanup(func() { turnSpendCfg.Store(nil) })
 
 	p := &stubPlatformEngine{n: "discord"}
@@ -179,5 +179,17 @@ func TestHandleTimerAddModel(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	if j := store.Get(got.ID); j == nil || j.Model != "claude-opus-5-5" {
 		t.Fatalf("stored job %+v lacks the model", j)
+	}
+}
+
+// #2786: without [turn_spend_cap] no turn has a spend cap.
+func TestTurnSpendCapOffByDefault(t *testing.T) {
+	SetTurnSpendCap(nil, UsagePricesWithDefaults(nil), TurnSpendCaps{})
+	t.Cleanup(func() { turnSpendCfg.Store(nil) })
+	e := NewEngine("p", &stubAgent{}, []Platform{&stubPlatformEngine{n: "discord"}}, "", LangEnglish)
+	for _, trigger := range []string{TurnTriggerCron, TurnTriggerTimer, TurnTriggerWorkspace} {
+		if w := e.newTurnSpendWatch(&interactiveState{}, nil, "discord:c1", trigger, "", "", "discord:c1"); w != nil {
+			t.Errorf("%s turn got a spend cap with none configured", trigger)
+		}
 	}
 }

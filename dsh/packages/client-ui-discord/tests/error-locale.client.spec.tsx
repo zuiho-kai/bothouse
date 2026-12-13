@@ -111,30 +111,22 @@ describe('service refusals in the panel language', () => {
     }
   })
 
-  it('shows the member-name clash in the panel language and keeps the form open', async () => {
+  it('shows a refused member in the panel language and keeps the form open', async () => {
     for (const language of ['zh', 'en'] as const) {
       cleanup()
       const t = translate(language)
-      const onSubmit = vi.fn(async () => { throw conflict('name Coder is already used by Coder') })
-      render(<MemberDialog
-        member={{ id: 'm', name: 'DSH', kind: 'dsh', online: true, editable: true }} listModels={async () => []} listClis={async () => []}
-        onSubmit={onSubmit} onClose={vi.fn()} t={t} />)
-      fireEvent.change(screen.getByLabelText(t('memberName')), { target: { value: 'Coder' } })
+      const onSubmit = vi.fn(async () => { throw conflict('name DSH is already used by DSH') })
+      render(<MemberDialog listClis={async () => []} onSubmit={onSubmit} onClose={vi.fn()} t={t} />)
       await act(async () => { fireEvent.submit(screen.getByRole('dialog')) })
       const alert = screen.getByRole('alert').textContent
-      expect(alert).toBe(t('memberNameTaken', { name: 'Coder' }))
+      expect(alert).toBe(t('memberNameTaken', { name: 'DSH' }))
       expect(alert).not.toContain('already used by')
-      expect((screen.getByLabelText(t('memberName')) as HTMLInputElement).value).toBe('Coder')
     }
   })
 
   it('shows an unrelated member refusal as the fallback line, not as a bad name', async () => {
-    const t = translate('zh')
     const onSubmit = vi.fn(async () => { throw new ServiceError(400, 'model relay/x is not available: 404', 'invalid') })
-    render(<MemberDialog
-      member={{ id: 'm', name: 'DSH', kind: 'dsh', online: true, editable: true }} listModels={async () => []} listClis={async () => []}
-      onSubmit={onSubmit} onClose={vi.fn()} t={t} />)
-    fireEvent.change(screen.getByLabelText(t('memberName')), { target: { value: 'Claude Code' } })
+    render(<MemberDialog listClis={async () => []} onSubmit={onSubmit} onClose={vi.fn()} t={translate('zh')} />)
     await act(async () => { fireEvent.submit(screen.getByRole('dialog')) })
     const alert = screen.getByRole('alert').textContent
     expect(alert).toBe(zh.actionFailed.replace('{message}', 'model relay/x is not available: 404'))

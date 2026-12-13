@@ -1,0 +1,7 @@
+package scope
+
+// osShellFence reports whether this OS has a sandbox that holds the shell commands of cli inside
+// the folders its adapter passes. macOS: Codex and Claude Code both ship a Seatbelt sandbox.
+func osShellFence(cli string) bool {
+	return cli == "codex" || cli == "claudecode"
+}

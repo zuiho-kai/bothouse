@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -99,4 +100,58 @@ func (e *Engine) emitStreamEvent(typ, sessionKey, text string, data map[string]a
 	if err != nil {
 		slog.Debug("event stream: append failed", "project", e.name, "error", err)
 	}
+}
+
+// Paths a tool call names, kept on its stream event in full (#2845). The event text is cut to
+// streamEventMaxText, which loses the file a long write or patch went to (the content comes
+// first); th reads these to tell the next workspace which files the last one left behind
+// (contrib/lead/_prev_leg.py). Read from the input as text, the same for every agent: absolute
+// and home paths anywhere in it, and the value of any JSON key whose name has "path" or "file".
+var (
+	toolPathAbs = regexp.MustCompile("(?:^|[\\s\"'=:(\\[>,])((?:~/|/)[^\\s\"'<>|;&()\\\\,*?$`{}=\\[\\]]+)")
+	toolPathKey = regexp.MustCompile(`(?i)"[a-z_]*(?:path|file)[a-z_]*"\s*:\s*("(?:[^"\\]|\\.){1,400}")`)
+)
+
+const toolEventMaxPaths = 30
+
+func toolEventPaths(input string, raw map[string]any) []string {
+	text := input
+	if len(raw) > 0 {
+		if b, err := json.Marshal(raw); err == nil {
+			text += "\n" + string(b)
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.TrimRight(strings.TrimSpace(p), ".:")
+		if len(p) < 2 || p == "//" || seen[p] || len(out) >= toolEventMaxPaths {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, m := range toolPathKey.FindAllStringSubmatch(text, -1) {
+		var v string
+		if json.Unmarshal([]byte(m[1]), &v) == nil && !strings.ContainsAny(v, "\n\r") {
+			add(v)
+		}
+	}
+	for _, m := range toolPathAbs.FindAllStringSubmatch(text, -1) {
+		add(m[1])
+	}
+	return out
+}
+
+// toolStreamData is the data of a tool call's stream event: the tool, the paths its input names
+// and the directory the turn works in (relative paths are relative to it).
+func toolStreamData(tool, input string, raw map[string]any, dir string) map[string]any {
+	data := map[string]any{"tool": tool}
+	if paths := toolEventPaths(input, raw); len(paths) > 0 {
+		data["paths"] = paths
+	}
+	if dir != "" {
+		data["dir"] = dir
+	}
+	return data
 }

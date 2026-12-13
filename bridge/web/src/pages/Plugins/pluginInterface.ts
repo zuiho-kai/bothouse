@@ -21,6 +21,8 @@ export interface ExtendedRoleInfo extends RoleInfo {
   active_sessions?: RoleSessionState[];
   status?: RoleEventType;
   busy_count?: number;
+  /** 主角色（团队 lead），来自角色事件流；桌宠成员默认选它。 */
+  lead?: boolean;
 }
 
 export interface RoleEvent {

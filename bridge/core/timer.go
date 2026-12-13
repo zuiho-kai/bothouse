@@ -1037,7 +1037,7 @@ func (ts *TimerScheduler) noticeMissed(job *TimerJob) {
 		}
 	}
 	go func() {
-		p, _, key := e.timerTargetPlatform(job.SessionKey)
+		p, _, key := e.sessionKeyPlatform(job.SessionKey)
 		if p == nil || e.i18n == nil {
 			return
 		}

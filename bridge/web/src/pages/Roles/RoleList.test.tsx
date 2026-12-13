@@ -12,7 +12,7 @@ vi.mock('@/api/roles', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (_key: string, def?: string) => def || _key, i18n: { language: 'zh' } }),
+  useTranslation: () => ({ t: (_key: string, def?: string | { defaultValue?: string; count?: number }) => typeof def === 'string' ? def : def?.defaultValue ? def.defaultValue.replace('{{count}}', String(def.count ?? '')) : _key, i18n: { language: 'zh' } }),
 }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

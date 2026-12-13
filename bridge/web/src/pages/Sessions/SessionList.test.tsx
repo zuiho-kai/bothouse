@@ -39,6 +39,7 @@ vi.mock('@/api/projects', async () => {
       projects: [
         { name: 'coder', display_name: '鲸鱼娘', agent_type: 'codex', platforms: [], sessions_count: 1, heartbeat_enabled: false },
         { name: 'writer', display_name: '写字机', agent_type: 'claudecode', platforms: [], sessions_count: 1, heartbeat_enabled: false },
+        { name: 'idle', display_name: '闲着的', agent_type: 'codex', platforms: [], sessions_count: 0, heartbeat_enabled: false },
       ],
     }),
   };
@@ -49,7 +50,9 @@ vi.mock('@/api/sessions', async () => {
   return {
     ...actual,
     listSessions: async (project: string) => ({
-      sessions: project === 'coder' ? [session({ id: 'a', name: '和肥鱼聊天' })] : [session({ id: 'b', name: '写周报', live: false })],
+      sessions: project === 'coder'
+        ? [session({ id: 'a', name: '和肥鱼聊天' })]
+        : project === 'writer' ? [session({ id: 'b', name: '写周报', live: false })] : [],
       active_keys: {},
     }),
     deleteSession: async (project: string, id: string) => {
@@ -73,16 +76,17 @@ afterEach(() => {
   container?.remove();
 });
 
-const render = async () => {
+const render = async (path = '/sessions') => {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
     root!.render(
-      <MemoryRouter initialEntries={['/sessions']}>
+      <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/sessions" element={<SessionList />} />
           <Route path="/sessions/:project/:id" element={<div>chat page</div>} />
+          <Route path="/sessions/:project" element={<div>web chat page</div>} />
         </Routes>
       </MemoryRouter>
     );
@@ -101,6 +105,33 @@ const search = async (value: string) => {
 };
 
 describe('SessionList', () => {
+  it('shows every role, including roles with no session, in the by-role view (old /chat list)', async () => {
+    await render('/sessions?view=role');
+    const list = container.querySelector('[data-testid="session-role-list"]')!;
+    expect(list).toBeTruthy();
+    const links = [...list.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+    expect(links).toEqual(expect.arrayContaining(['/sessions/coder/a', '/sessions/writer/b', '/sessions/idle']));
+    expect(list.textContent).toContain('闲着的');
+    expect(cards()).toHaveLength(0);
+  });
+
+  it('switches to the by-role view from the view toggle and remembers it', async () => {
+    await render();
+    const toggle = container.querySelector('button[aria-label="按角色"]') as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-testid="session-role-list"]')).toBeTruthy();
+    expect(localStorage.getItem('cc.sessions.view')).toBe('role');
+  });
+
+  it('opens a role with no session in its Web session', async () => {
+    await render('/sessions?view=role');
+    const idle = [...container.querySelectorAll('a')].find((a) => a.getAttribute('href') === '/sessions/idle')!;
+    await act(async () => idle.click());
+    expect(container.textContent).toContain('web chat page');
+  });
+
   it('lists sessions from every project with their project label', async () => {
     await render();
     expect(cards()).toHaveLength(2);

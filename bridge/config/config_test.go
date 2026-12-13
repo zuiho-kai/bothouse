@@ -2846,16 +2846,12 @@ func TestSaveProjectSettings_ExtraFields(t *testing.T) {
 	configPath := writeConfigFixture(t, feishuConfigFixture)
 	patchConfigPath(t, configPath)
 
-	show := true
-	hideWorkdir := false
 	wd := "/tmp/patched"
 	mode := "yolo"
 	err := SaveProjectSettings("alpha", ProjectSettingsUpdate{
-		WorkDir:              &wd,
-		Mode:                 &mode,
-		ShowContextIndicator: &show,
-		ShowWorkdirIndicator: &hideWorkdir,
-		PlatformAllowFrom:    map[string]string{"telegram": "u1", "Feishu": "u2"},
+		WorkDir:           &wd,
+		Mode:              &mode,
+		PlatformAllowFrom: map[string]string{"telegram": "u1", "Feishu": "u2"},
 	})
 	if err != nil {
 		t.Fatalf("SaveProjectSettings: %v", err)
@@ -2868,12 +2864,6 @@ func TestSaveProjectSettings_ExtraFields(t *testing.T) {
 	}
 	if stringMapValue(proj.Agent.Options, "mode") != mode {
 		t.Fatalf("mode = %q, want %q", stringMapValue(proj.Agent.Options, "mode"), mode)
-	}
-	if proj.ShowContextIndicator == nil || !*proj.ShowContextIndicator {
-		t.Fatalf("ShowContextIndicator = %v, want true", proj.ShowContextIndicator)
-	}
-	if proj.ShowWorkdirIndicator == nil || *proj.ShowWorkdirIndicator {
-		t.Fatalf("ShowWorkdirIndicator = %v, want false (per patch)", proj.ShowWorkdirIndicator)
 	}
 	if stringMapValue(proj.Platforms[0].Options, "allow_from") != "u1" {
 		t.Fatalf("telegram allow_from = %q, want u1", stringMapValue(proj.Platforms[0].Options, "allow_from"))
@@ -3904,5 +3894,19 @@ name = "jingyu"
 	}
 	if err := SaveAgentEnv("x", "A B", "2"); err == nil {
 		t.Fatal("bad name saved")
+	}
+}
+
+// #3155: the technical reply footer ([ctx: ~N%] · model · effort · quota) is
+// opt-in — a fresh config shows plain replies, and the switch brings it back.
+func TestEffectiveDisplayReplyFooterDefaultsOff(t *testing.T) {
+	tru := true
+	_, _, _, _, _, _, footer, _ := EffectiveDisplay(&Config{}, &ProjectConfig{})
+	if footer {
+		t.Fatal("an empty config must not append the reply footer")
+	}
+	_, _, _, _, _, _, footer, _ = EffectiveDisplay(&Config{Display: DisplayConfig{ReplyFooter: &tru}}, &ProjectConfig{})
+	if !footer {
+		t.Fatal("display.reply_footer = true must bring the footer back")
 	}
 }

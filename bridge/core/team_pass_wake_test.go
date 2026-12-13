@@ -113,10 +113,10 @@ func TestDeliverHeldReportWakesBotAssigner(t *testing.T) {
 	}
 }
 
-func TestDeliverHeldReportWakesLeadWhenTeammateAcceptsHumanTask(t *testing.T) {
+func TestDeliverHeldReportLeavesNextStepToTheDispatcherThatPassed(t *testing.T) {
 	teamDir, dataDir := t.TempDir(), t.TempDir()
 	lead, _, leadStore := passWakeEngine(t, "lead", teamDir, dataDir, "LeadBot", "<@1001>", true)
-	worker, workerP, _ := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
+	worker, workerP, workerStore := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
 	rm := NewRelayManager(t.TempDir())
 	rm.RegisterEngine(lead.name, lead)
 	rm.RegisterEngine(worker.name, worker)
@@ -137,9 +137,41 @@ func TestDeliverHeldReportWakesLeadWhenTeammateAcceptsHumanTask(t *testing.T) {
 	if w := verdictCall(t, worker, 42, "pass", "逐条：审稿完成"); w.Code != http.StatusOK {
 		t.Fatalf("pass = %d %s", w.Code, w.Body)
 	}
-	jobs := leadStore.List()
-	if len(jobs) != 1 || jobs[0].Project != "lead" || jobs[0].ReplyBoard != 42 {
-		t.Fatalf("lead wakes = %+v, want 1 wake for #42", jobs)
+	if n := len(leadStore.List()); n != 0 {
+		t.Fatalf("lead wakes = %d, want 0: the dispatcher passed it and goes on itself", n)
+	}
+	jobs := workerStore.List()
+	if len(jobs) != 1 || !strings.Contains(jobs[0].Prompt, "放行不是结束") {
+		t.Fatalf("worker wakes = %+v, want the acceptance wake saying to go on", jobs)
+	}
+}
+
+// The lead passes a report a teammate dispatched: the teammate goes on with it.
+func TestPassWakeGoesToTheDispatcher(t *testing.T) {
+	teamDir, dataDir := t.TempDir(), t.TempDir()
+	lead, _, leadStore := passWakeEngine(t, "lead", teamDir, dataDir, "LeadBot", "<@1001>", true)
+	worker, _, workerStore := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
+	rm := NewRelayManager(t.TempDir())
+	rm.RegisterEngine(lead.name, lead)
+	rm.RegisterEngine(worker.name, worker)
+	lead.relayManager, worker.relayManager = rm, rm
+	item := teamTaskBoardItem{ID: 42, What: "step", Chat: "discord:chat1", Dispatcher: "worker"}
+	writeReviewBoard(t, worker, item)
+	if !wakeAssignerOnPass(worker, lead.name, "discord:chat1", 42, &item, "ok", "done", false, true) {
+		t.Fatal("dispatcher not woken")
+	}
+	if len(workerStore.List()) != 1 || len(leadStore.List()) != 0 {
+		t.Fatalf("worker=%d lead=%d", len(workerStore.List()), len(leadStore.List()))
+	}
+
+	// #2809: so does the goal wake once that step closes.
+	goal := teamTaskBoardItem{ID: 50, Goal: true, What: "goal", Chat: "discord:chat1", GoalSteps: []int{42}, DependsOn: []int{42}}
+	if err := os.WriteFile(filepath.Join(teamDir, "board-done.jsonl"), []byte("{\"id\":42,\"dispatcher\":\"worker\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wakeDepsReady(lead, &teamChatState{}, []teamTaskBoardItem{goal}, time.Now())
+	if len(workerStore.List()) != 2 || len(leadStore.List()) != 0 {
+		t.Fatalf("goal wake: worker=%d lead=%d", len(workerStore.List()), len(leadStore.List()))
 	}
 }
 
@@ -383,7 +415,7 @@ func TestPassWakeCallbackReusesConversationUnderNewPerRunDefault(t *testing.T) {
 		Chat:     "discord:chat1",
 		Assigner: &teamTaskAssigner{ID: "1001", Kind: CallerBot},
 	}
-	if !wakeAssignerOnPass(worker, "discord:chat1", item.ID, &item, "review complete", "result", false, false) {
+	if !wakeAssignerOnPass(worker, worker.name, "discord:chat1", item.ID, &item, "review complete", "result", false, false) {
 		t.Fatal("expected callback job to be scheduled")
 	}
 	jobs := store.List()
@@ -423,7 +455,7 @@ func TestPassWakeGoalRouting(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(teamDir, "board-done.jsonl"), []byte("{\"id\":41}\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if !wakeAssignerOnPass(worker, "discord:chat1", item.ID, &item, "recheck done", "new finding", false, true) {
+		if !wakeAssignerOnPass(worker, worker.name, "discord:chat1", item.ID, &item, "recheck done", "new finding", false, true) {
 			t.Fatal("historical goal step was suppressed even though current goal dependency is still open")
 		}
 		calls := captureLeadAutowake(t)
@@ -447,14 +479,14 @@ func TestPassWakeGoalRouting(t *testing.T) {
 		writeReviewBoard(t, worker, goal, item)
 
 		// Non-closing /send does not trigger wakeDepsReady, so it still wakes the assigner.
-		if !wakeAssignerOnPass(worker, "discord:chat1", item.ID, &item, "", "attached summary", false, false) {
+		if !wakeAssignerOnPass(worker, worker.name, "discord:chat1", item.ID, &item, "", "attached summary", false, false) {
 			t.Fatal("non-closing send should still wake assigner")
 		}
 		if len(store.List()) != 1 {
 			t.Fatalf("callbacks = %d, want 1", len(store.List()))
 		}
 		// Closing delivery on the active goal dependency defers to wakeDepsReady.
-		if wakeAssignerOnPass(worker, "discord:chat1", item.ID, &item, "pass", "done", false, true) {
+		if wakeAssignerOnPass(worker, worker.name, "discord:chat1", item.ID, &item, "pass", "done", false, true) {
 			t.Fatal("closing sole goal dependency should defer to wakeDepsReady")
 		}
 		if len(store.List()) != 1 {
@@ -475,7 +507,7 @@ func TestPassWakeGoalRouting(t *testing.T) {
 		goal := teamTaskBoardItem{ID: 50, Goal: true, What: "overall work", Chat: "discord:chat1", GoalSteps: []int{41, 42}, DependsOn: []int{41, 42}}
 		writeReviewBoard(t, worker, goal, item, teamTaskBoardItem{ID: 42, What: "step b", Chat: "discord:chat1"})
 
-		if !wakeAssignerOnPass(worker, "discord:chat1", item.ID, &item, "pass", "step a done", false, true) {
+		if !wakeAssignerOnPass(worker, worker.name, "discord:chat1", item.ID, &item, "pass", "step a done", false, true) {
 			t.Fatal("expected wake when sibling dependency #42 is still open")
 		}
 		if len(store.List()) != 1 {

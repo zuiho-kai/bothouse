@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/scope"
 )
 
 func init() {
@@ -29,16 +30,19 @@ func init() {
 //   - "default": standard mode
 //   - "yolo":    auto mode (opencode run is auto by default in non-interactive mode)
 type Agent struct {
-	workDir              string
-	model                string
-	mode                 string
-	cmd                  string   // CLI binary name, default "opencode"
-	cliExtraArgs         []string // extra args from cmd after the binary name
-	configEnv            []string // env vars from [projects.agent.options.env]
-	agentName            string   // passed as --agent to opencode (for plugin-defined agents)
-	providers            []core.ProviderConfig
-	activeIdx            int
-	sessionEnv           []string
+	workDir      string
+	model        string
+	mode         string
+	cmd          string   // CLI binary name, default "opencode"
+	cliExtraArgs []string // extra args from cmd after the binary name
+	configEnv    []string // env vars from [projects.agent.options.env]
+	agentName    string   // passed as --agent to opencode (for plugin-defined agents)
+	providers    []core.ProviderConfig
+	activeIdx    int
+	sessionEnv   []string
+	// the channel folder's role dir and extra folders (core.ChannelFolderOptions), for the folder fence (scope.go)
+	channelRoleDir       string
+	channelAddDirs       []string
 	modelCachePath       string
 	persistentModelCache *opencodePersistentModelCache
 	refreshingModelCache bool
@@ -86,7 +90,10 @@ func New(opts map[string]any) (core.Agent, error) {
 		return nil, fmt.Errorf("opencode: %q %w, install from: https://github.com/opencode-ai/opencode", cmd, core.ErrCLINotFound)
 	}
 
+	roleDir, addDirs := core.ChannelFolderOptions(opts)
 	return &Agent{
+		channelRoleDir:       roleDir,
+		channelAddDirs:       addDirs,
 		workDir:              workDir,
 		model:                model,
 		mode:                 mode,
@@ -469,7 +476,9 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 			model = m
 		}
 	}
+	sc := scope.Scope{WorkDir: workDir, AddDirs: a.channelAddDirs, RoleDir: a.channelRoleDir, Mode: mode}
 	a.mu.Unlock()
+	extraEnv = append(extraEnv, scopeFenceEnv(sc, extraEnv)...) // scope.go
 
 	model, _ = core.SessionModelAndEffort(ctx, model, "")
 

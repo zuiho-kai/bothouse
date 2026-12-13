@@ -2,7 +2,6 @@ import {
   Activity,
   Workflow,
   MessagesSquare,
-  Clock,
   Settings,
   Plug,
   Puzzle,
@@ -36,19 +35,25 @@ export interface NavGroup {
 export const primaryNav: NavItem[] = [
   { key: 'inbox', path: '/inbox', icon: Inbox },
   { key: 'roles', path: '/roles', icon: Users },
-  { key: 'taskTracker', path: '/task-tracker', icon: Workflow },
+  { key: 'taskTracker', path: '/tasks', icon: Workflow },
   { key: 'usage', path: '/usage', icon: Activity },
 ];
 
 export const navGroups: NavGroup[] = [
+  // #2739: grouped like the desktop window's rail — 团队与角色 holds the role library and the
+  // session history, 共享记忆 the forum and the galaxy.
+  {
+    key: 'team',
+    items: [
+      { key: 'library', path: '/library', icon: Library },
+      { key: 'sessions', path: '/sessions', icon: MessagesSquare },
+    ],
+  },
   {
     key: 'collab',
     items: [
-      { key: 'cron', path: '/cron', icon: Clock },
       { key: 'forum', path: '/forum', icon: Award },
-      { key: 'library', path: '/library', icon: Library },
       { key: 'wikiGalaxy', path: '/wiki-galaxy', icon: Sparkles },
-      { key: 'sessions', path: '/sessions', icon: MessagesSquare },
     ],
   },
   {
@@ -69,8 +74,8 @@ export const navGroups: NavGroup[] = [
   {
     key: 'settings',
     items: [
-      { key: 'gate', path: '/gate', icon: ShieldCheck },
       { key: 'features', path: '/features', icon: ToggleRight },
+      { key: 'gate', path: '/gate', icon: ShieldCheck },
       { key: 'isolation', path: '/isolation', icon: Lock },
       { key: 'system', path: '/system', icon: Settings },
     ],

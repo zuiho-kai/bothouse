@@ -130,12 +130,10 @@ func (rt *projectRuntime) registerHeartbeat(proj config.ProjectConfig, e *core.E
 		return
 	}
 	hbCfg := buildHeartbeatConfig(proj.Heartbeat)
-	if hbCfg.Enabled {
-		if running {
-			rt.hbSched.RegisterAndStart(proj.Name, hbCfg, e, workDir)
-		} else {
-			rt.hbSched.Register(proj.Name, hbCfg, e, workDir)
-		}
+	if running {
+		rt.hbSched.RegisterAndStart(proj.Name, hbCfg, e, workDir)
+	} else {
+		rt.hbSched.Register(proj.Name, hbCfg, e, workDir)
 	}
 	e.SetHeartbeatScheduler(rt.hbSched)
 }

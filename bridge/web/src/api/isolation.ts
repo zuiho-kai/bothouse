@@ -29,5 +29,5 @@ export interface IsolationSettings {
 
 export const getIsolationSettings = () => api.get<IsolationSettings>('/isolation');
 
-export const saveIsolationSettings = (body: { enabled: boolean; rules: ChannelIsolationRule[] }) =>
+export const saveIsolationSettings = (body: { enabled?: boolean; rules: ChannelIsolationRule[] }) =>
   api.post<IsolationSettings>('/isolation', body);

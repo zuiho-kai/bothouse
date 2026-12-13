@@ -317,6 +317,7 @@ func (e *Engine) cleanupInteractiveStateForIdleToken(sessionKey string, expected
 			e.interactiveMu.Unlock()
 			slog.Info("turn ended: agent still runs background work, process kept until it reports back", "session_key", sessionKey)
 			e.journalBackgroundKeep(sessionKey, state)
+			armSubTaskWake(e, sessionKey, state, turnSpendCheckEvery)
 			return
 		}
 	} else if wait, running := agentSessionIdleDeferral(state.agentSession, timeout); wait > 0 {
@@ -783,7 +784,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				// reader iterations fast (stopUnsolicitedReader relies on a
 				// bounded wait for the reader to exit).
 				state.mu.Lock()
-				autoApprove := state.approveAll || isYoloMode(state.agent)
+				autoApprove := state.approveAll || stateAutoApproves(state)
 				state.mu.Unlock()
 				autoApprove = autoApprove || e.turnAutoApproves(state)
 

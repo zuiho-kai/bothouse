@@ -54,6 +54,16 @@ func SessionModelAndEffort(ctx context.Context, model, effort string) (string, s
 	return model, effort
 }
 
+// SessionMode resolves the permission mode a session starts with: the channel's pick when the
+// startup settings carry one, else mode. Every adapter that has a mode calls this where it reads
+// its own, and gives the result to the folder fence too, so the fence follows the level.
+func SessionMode(ctx context.Context, mode string) string {
+	if settings, ok := SessionSettingsFromContext(ctx); ok && settings.Mode != "" {
+		return settings.Mode
+	}
+	return mode
+}
+
 func (e *Engine) sessionSelection(key string) sessionModelSelection {
 	if e.projectState != nil {
 		e.projectState.mu.RLock()

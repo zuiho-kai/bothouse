@@ -29,10 +29,6 @@ export interface ProjectDetail {
   agent_type: string;
   work_dir?: string;
   agent_mode?: string;
-  show_context_indicator?: boolean;
-  show_workdir_indicator?: boolean;
-  reply_footer?: boolean;
-  inject_sender?: boolean;
   provider_refs?: string[];
   platform_configs?: PlatformConfigInfo[];
   platforms: { type: string; connected: boolean }[];
@@ -59,10 +55,6 @@ export interface ProjectSettingsUpdate {
   work_dir?: string;
   mode?: string;
   agent_type?: string;
-  show_context_indicator?: boolean;
-  show_workdir_indicator?: boolean;
-  reply_footer?: boolean;
-  inject_sender?: boolean;
   platform_allow_from?: Record<string, string>;
 }
 

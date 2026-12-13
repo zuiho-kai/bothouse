@@ -376,6 +376,7 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		}
 
 	case "/stop":
+		noteTurnOutcome(e, interactiveKey, outcomeStopped(outcomeReasonUserStop))
 		e.stopInteractiveSession(interactiveKey, nil, nil)
 
 	case "/heartbeat":

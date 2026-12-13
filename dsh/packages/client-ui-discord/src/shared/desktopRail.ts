@@ -55,7 +55,7 @@ export const DESKTOP_RAIL_ENTRIES: readonly DesktopRailEntrySpec[] = [
     i18nKey: 'desktop.tasks',
     zhLabel: '全局任务与定时',
     enLabel: 'Tasks & schedules',
-    bridgePath: '/task-tracker',
+    bridgePath: '/tasks',
     kind: 'panel',
   },
   {
@@ -143,9 +143,9 @@ export function isDesktopPage(value: string | null): value is DesktopPage {
 export function mapLegacyPanelToPage(panelPath: string): { page: DesktopPage; customPanel?: string } {
   const clean = panelPath.split('?')[0]
   if (clean === '/inbox') return { page: 'inbox' }
-  if (clean === '/roles' || clean === '/usage' || clean.startsWith('/projects')) return { page: 'team', customPanel: panelPath }
-  if (clean === '/task-tracker' || clean === '/cron') return { page: 'tasks', customPanel: panelPath }
-  if (clean === '/forum' || clean === '/wiki-galaxy' || clean === '/library') return { page: 'memory', customPanel: panelPath }
+  if (clean === '/roles' || clean === '/usage' || clean === '/library' || clean.startsWith('/sessions') || clean.startsWith('/projects')) return { page: 'team', customPanel: panelPath }
+  if (clean === '/tasks' || clean === '/task-tracker' || clean === '/cron') return { page: 'tasks', customPanel: panelPath }
+  if (clean === '/forum' || clean === '/wiki-galaxy') return { page: 'memory', customPanel: panelPath }
   if (clean === '/devices') return { page: 'devices' }
   if (clean === '/') return { page: 'team' }
   return { page: 'settings', customPanel: panelPath }

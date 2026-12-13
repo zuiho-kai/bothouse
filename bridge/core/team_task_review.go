@@ -414,7 +414,7 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 		if x.timerScheduler == nil || skip[x.name] || taskReviewAuthor(it, x) || x.reviewUnavailable(chat) {
 			continue
 		}
-		if p, _, _ := x.timerTargetPlatform(chat); p == nil {
+		if p, _, _ := x.sessionKeyPlatform(chat); p == nil {
 			continue // cannot reply on the handback's platform: its timer would fail (platform not found)
 		}
 		switch x.name {
@@ -470,7 +470,7 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 		if x.timerScheduler == nil || skip[x.name] || !taskReviewAuthor(it, x) || x.reviewUnavailable(chat) {
 			continue
 		}
-		if p, _, _ := x.timerTargetPlatform(chat); p == nil {
+		if p, _, _ := x.sessionKeyPlatform(chat); p == nil {
 			continue
 		}
 		return x, true

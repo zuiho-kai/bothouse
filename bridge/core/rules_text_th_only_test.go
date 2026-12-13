@@ -26,6 +26,7 @@ var (
 	thOnlyExempt = map[string]string{
 		"core/lead_tools.go":              "leadRuntimeRemoved, the files an upgrade removes",
 		"core/rules_text_th_only_test.go": "this test",
+		"capability/retired_checks.json":  "the record of where each retired command's checks went",
 	}
 )
 

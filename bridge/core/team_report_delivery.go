@@ -63,7 +63,9 @@ type pendingReport struct {
 	// has not seen it. Only th ok (release), th no (reject) or leadAcceptTimeout end it.
 	Held    bool   `json:"held,omitempty"`
 	Verdict string `json:"verdict,omitempty"` // the lead's item-by-item check, or why it went back
-	Doubt   string `json:"doubt,omitempty"`   // the intent check's doubt; pass then needs the user's own words (team_report_doubt.go)
+	// PassedBy: the project that ran th ok ($CC_PROJECT); "" from an older client (reportPasser).
+	PassedBy string `json:"passed_by,omitempty"`
+	Doubt    string `json:"doubt,omitempty"` // the intent check's doubt; pass then needs the user's own words (team_report_doubt.go)
 	// Waiting: the held report says the task is blocked outside (「等外部：」, team_wait_external.go): progress,
 	// not the end. Its board item is parked and comes back by itself, so the lead's pass posts it without
 	// closing the item, and no verdict in time drops it instead of posting it unchecked (#1378).

@@ -192,7 +192,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, sessi
 	if sessionEnv == nil {
 		sessionEnv = a.sessionEnv
 	}
-	extraEnv = append(extraEnv, sessionEnv...)
+	extraEnv = compactionEnv(append(extraEnv, sessionEnv...))
 	if a.activeIdx >= 0 && a.activeIdx < len(a.providers) {
 		if m := a.providers[a.activeIdx].Model; m != "" {
 			model = m

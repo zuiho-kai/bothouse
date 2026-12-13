@@ -51,6 +51,29 @@ venv_bin = os.path.join(os.path.abspath(args.venv), "bin")
 os.makedirs(out, exist_ok=True)
 
 
+# Kill guard copied verbatim from bridge/contrib/lead/_killguard.py (#2740); test_killguard.py keeps it identical.
+class KillRefused(PermissionError):
+    pass
+
+
+def guarded_kill(pid, sig=signal.SIGTERM, group=False):
+    """Send sig to the exact pid (group=True: to the process group whose id is pid) after the guard."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        raise KillRefused(f"kill refused: not an exact pid: {pid!r}")
+    if pid <= 1:
+        raise KillRefused(f"kill refused: pid {pid} (0/1/negative would hit a whole group, launchd or every process)")
+    if pid == os.getpid():
+        raise KillRefused(f"kill refused: pid {pid} is this process")
+    if pid == os.getppid():
+        raise KillRefused(f"kill refused: pid {pid} is the parent of this process")
+    if hasattr(os, "getpgrp") and pid == os.getpgrp():
+        raise KillRefused(f"kill refused: pid {pid} leads this process's own process group")
+    if group:
+        os.killpg(pid, sig)
+    else:
+        os.kill(pid, sig)
+
+
 def fail(msg):
     print("FAIL:", msg, flush=True)
     raise SystemExit(1)
@@ -342,7 +365,7 @@ def leg(name, changed):
         if service is not None:
             run(["jiuwenswarm-start", "--stop", "default"], "stop.log", T_STOP)
             try:
-                os.killpg(service.pid, signal.SIGTERM)
+                guarded_kill(service.pid, signal.SIGTERM, group=True)
                 service.wait(timeout=T_EXIT)
             except (OSError, subprocess.TimeoutExpired):
                 pass  # already gone (macOS: EPERM for a group whose only member has exited and is not reaped yet)
@@ -350,7 +373,7 @@ def leg(name, changed):
         # else started with this HOME is killed.
         for pid in left_running(home):
             try:
-                os.kill(pid, signal.SIGKILL)
+                guarded_kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         end = time.time() + T_EXIT

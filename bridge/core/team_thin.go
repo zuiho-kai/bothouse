@@ -44,11 +44,29 @@ func forwardThinExit(e *Engine, ctx context.Context, p Platform, sessionKey, bod
 		hline = strings.TrimSpace(strings.SplitN(body, "\n", 2)[0])
 	}
 	e.clearAskBounces(sessionKey)
-	// a fact a program can state: the report cites a test log of other code than it hands in (#2408)
-	check := staleTestLogNote(e.backgroundRunsDir(), body)
+	// facts a program can state: stale test log (#2408) + PR skipped checks (#2764)
+	var checks []string
+	if s := staleTestLogNote(e.backgroundRunsDir(), body); s != "" {
+		checks = append(checks, s)
+	}
+	if s := prCheckSkippedNote(ctx, body); s != "" {
+		checks = append(checks, s)
+	}
+	check := strings.Join(checks, "\n")
 	e.holdReportForLead(ctx, p, teamChannelID(owner), ws, e.exitBotName(), body, sessionKey, item.ID, hline, "", check, item)
 	slog.Info("thin exit: report held for the lead's one acceptance", "workspace", ws, "board_item", item.ID)
 	return ""
+}
+
+// passNextLine tells acceptor lead that passing item is not the end, when the next step is its own to
+// decide (#2809: 12-11 #2806 was passed by its dispatcher, which then stopped). "" when someone else is
+// woken for that (wakeAssignerOnPass), or the goal line above already says so, or the task goes on.
+func passNextLine(lead *Engine, platform string, item *teamTaskBoardItem, rec *pendingReport) string {
+	if rec.Waiting || rec.Batch || item.Probe || goalOfStep(lead, item.ID) != nil || resolvePassWakeTarget(lead, platform, item) != lead {
+		return ""
+	}
+	return "这件是你派的，放行不是结束，系统不会再叫别人接：放行后这一轮接着定下一步。对着用户原话，还有没做到的就现在派下一件；" +
+		"都做到了，或只能等用户、等外部，就跟用户说一句结论和为什么停。\n"
 }
 
 // thinAcceptPrompt wakes the lead to judge a thin task's report: the task file, the report, two
@@ -66,7 +84,7 @@ func thinAcceptPrompt(dataDir, wsLabel, bot, body, check string, item *teamTaskB
 		b.WriteString("\n程序核到（只给你看）：" + check + "\n")
 	}
 	fmt.Fprintf(&b, "\n你只做一件事：对着任务文件的「用户原话」和「验收标准」逐条看成品，过没过；验收标准和原话对不上时信原话。看交回里给的证据，不重做。\n"+
-		"- 都过：th ok %d \"逐条：哪条过了、证据是什么\"，系统把交回贴给用户。\n"+
+		"- 都过：th ok %d \"逐条：哪条过了、证据是什么\"，系统把交回贴给用户（有留尾/剩余项须先 board add/backlog 补卡号或写明放弃，不写无卡号的「我自己收」）。\n"+
 		"- 有没过的：th no %d \"哪条没过、要补什么\"，活回工作区返工。\n", item.ID, item.ID)
 	if !waiting {
 		fmt.Fprintf(&b, "%d 分钟内两样都没做，系统照原文贴出并注明「%s」。\n", int(leadAcceptTimeout/time.Minute), leadUncheckedMark)

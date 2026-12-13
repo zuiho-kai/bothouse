@@ -69,8 +69,9 @@ func TestDSHStateRolesKeepsBotsDropsHuman(t *testing.T) {
 	if deep.AgentType != "dsh" || deep.Model != "" || deep.Source != "dsh" {
 		t.Errorf("deep = %+v, want agent_type dsh (the row is DSH's view), no invented model, source dsh", deep)
 	}
-	if off := got["dsh:gone"]; off.Online || off.Busy || off.CurrentTask != "空闲" {
-		t.Errorf("offline member = %+v, want offline and idle", off)
+	// An offline member must not claim "空闲" (idle): the page would show 不在线 beside 空闲.
+	if off := got["dsh:gone"]; off.Online || off.Busy || off.CurrentTask != "" {
+		t.Errorf("offline member = %+v, want offline with no current task", off)
 	}
 	// kind "dsh" keeps its own model and CLI: the behaviour that existed before this fix.
 	if ds := got["dsh:ds"]; ds.AgentType != "codex" || ds.Model != "deepseek-v4.1" {

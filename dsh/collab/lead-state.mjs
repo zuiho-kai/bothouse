@@ -23,6 +23,17 @@ export class LeadState {
     }
   }
 
+  /** #2731: the user chose the primary role (the guide's 选主 bot, the settings, the wizard), not an install's auto pick. */
+  picked() {
+    if (!existsSync(this.path)) return false;
+    try {
+      const value = JSON.parse(readFileSync(this.path, 'utf8'));
+      return typeof value?.lead === 'string' && value.lead.trim() !== '' && value.auto !== true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * auto: the install picked it, the user did not (same flag the bridge writes, core/setup_dsh_team.go
    * selectDSHLeadIfUnset): the gate adds no "user switched the primary role" note for it.

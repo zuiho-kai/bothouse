@@ -69,12 +69,15 @@ export function mateLabel(mate: Mate, t: T): string {
   return [mate.member.name, leadPrefix, state, doing].filter(Boolean).join(' · ')
 }
 
-export function HeadTeam({ mates, selectedId, lowQuotaIds, t, onOpen }: {
+export function HeadTeam({ mates, selectedId, lowQuotaIds, t, onOpen, onMore }: {
   mates: readonly Mate[]
   selectedId?: string
   lowQuotaIds?: ReadonlySet<string>
   t: T
-  onOpen: (memberId?: string) => void
+  /** User 12-11: an avatar opens that member's card below it. */
+  onOpen: (memberId: string, anchor: HTMLElement) => void
+  /** 「+N」 shows the whole member list. */
+  onMore: () => void
 }) {
   if (mates.length === 0) return null
   const shown = mates.slice(0, HEAD_TEAM_MAX)
@@ -95,7 +98,9 @@ export function HeadTeam({ mates, selectedId, lowQuotaIds, t, onOpen }: {
             data-low-quota={low || undefined}
             title={label}
             aria-label={label}
-            onClick={() => { onOpen(mate.member.id) }}
+            aria-haspopup="dialog"
+            aria-expanded={selected}
+            onClick={(event) => { onOpen(mate.member.id, event.currentTarget) }}
           >
             <Avatar id={mate.member.id} name={mate.member.name} avatar={mate.member.avatar} avatarVersion={mate.member.avatarVersion} {...memberLook(mate.member)} small />
             {mate.isLead && <span className={css.mateLeadStar} aria-hidden>★</span>}
@@ -111,7 +116,7 @@ export function HeadTeam({ mates, selectedId, lowQuotaIds, t, onOpen }: {
           className={css.mateMore}
           title={mates.slice(HEAD_TEAM_MAX).map(m => mateLabel(m, t)).join('\n')}
           aria-label={t('headTeamMore', { count: String(rest) })}
-          onClick={() => { onOpen(mates[HEAD_TEAM_MAX]?.member.id) }}
+          onClick={onMore}
         >
           +{rest}
         </button>

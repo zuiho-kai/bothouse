@@ -35,7 +35,7 @@ class PauseHalted(unittest.TestCase):
                 return json.loads(l)
 
     def test_board_pause_marks_halted(self):
-        p = self.cli("pause", "7", "等负责人看：先别做，等他看一下")
+        p = self.cli("pause", "7", "等负责人看：先别做，等他看一下。能定：先停；还缺：他的看法；下一棒：负责人")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue(self.row(7).get("halted"))
         p = self.cli("wait", "8", "下载依赖", "120")

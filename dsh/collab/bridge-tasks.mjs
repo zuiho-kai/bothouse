@@ -36,6 +36,12 @@ export function boardTime(value, now = new Date()) {
   return Math.floor(at.getTime() / 1000);
 }
 
+/** The step someone reported; null for what the bridge fills in itself (team_task_board.go teamTaskBoardHumanStatus). */
+function reportedStep(status) {
+  const text = String(status ?? '').trim();
+  return text === '' || text === '已交接' || text.startsWith('在做：') ? null : text;
+}
+
 /** The DSH member a board name (Who / dispatcher) means: same id or same display name. */
 function memberOf(name, members) {
   const key = String(name ?? '').trim().toLowerCase();
@@ -77,6 +83,7 @@ export function chatTasks(items, { chatId, chatOf, members }, now = new Date()) 
       next_check_at: typeof it.next_ts === 'number' && it.next_ts > 0 ? it.next_ts : null,
       assign_msg_id: null, result_msg_id: null,
       note: it.note ? String(it.note) : null,
+      progress: reportedStep(it.status),
       created_at: created,
       updated_at: Math.max(created, progress ?? 0, paused ?? 0, done ?? 0, it.returned_at ?? 0),
       returned_at: it.returned_at ? Number(it.returned_at) : null,

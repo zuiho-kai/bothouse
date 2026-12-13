@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/scope"
 )
 
 func init() {
@@ -26,9 +27,11 @@ type Agent struct {
 	staticEnv    map[string]string
 	extraEnv     []string
 	sessionEnv   []string
-	authMethod   string // optional, e.g. "cursor_login" for Cursor CLI (see authenticate RPC)
-	model        string // optional, applied on every new session (set_model or the "model" config option)
-	effort       string // optional reasoning effort, applied via the "reasoning_effort" config option
+	sessionScope scope.Scope // folder rules of the sessions this agent starts (scope.go)
+	fenceHook    bool        // the CLI's own hook bridge runs fence-guard: sessions get scope.FenceEnv (scope.go)
+	authMethod   string      // optional, e.g. "cursor_login" for Cursor CLI (see authenticate RPC)
+	model        string      // optional, applied on every new session (set_model or the "model" config option)
+	effort       string      // optional reasoning effort, applied via the "reasoning_effort" config option
 
 	// What the server advertised in the last handshake (see models.go).
 	advertisedModel  string
@@ -121,9 +124,12 @@ func New(opts map[string]any) (core.Agent, error) {
 	model = strings.TrimSpace(model)
 	effort, _ := opts["reasoning_effort"].(string)
 	effort = strings.TrimSpace(effort)
+	sessionScope := scope.FromOptions(opts)
+	sessionScope.WorkDir = workDir
 
 	return &Agent{
 		workDir:      workDir,
+		sessionScope: sessionScope,
 		cmd:          cmdStr,
 		cliExtraArgs: cliExtraArgs,
 		args:         args,
@@ -279,7 +285,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 	allArgs := append(append([]string{}, a.cliExtraArgs...), a.args...)
 	workDir := a.workDir
 	authMethod := a.authMethod
-	pendingMode := a.mode
+	pendingMode := core.SessionMode(ctx, a.mode) // the channel's level for this member, when it picked one
 	model := a.model
 	effort := a.effort
 	extra := append([]string(nil), a.extraEnv...)
@@ -287,7 +293,12 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 		sessionEnv = a.sessionEnv
 	}
 	extra = append(extra, sessionEnv...)
+	sc := a.sessionScope
+	sc.Mode = pendingMode
+	fenceHook := a.fenceHook
 	a.mu.RUnlock()
+	allArgs = append(allArgs, scopeFenceArgs(sc)...) // scope.go
+	extra = append(extra, scopeFenceEnv(sc, extra, fenceHook)...)
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
 
@@ -303,6 +314,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 		initialModel:    model,
 		initialEffort:   effort,
 		callbacks:       a,
+		mcpServers:      scopeMCPServers(sc, extra), // scope.go
 	}
 	// Only Cursor's ACP server writes thrown backend errors into assistant
 	// text and still returns end_turn; other handlers must keep their path.
@@ -469,4 +481,11 @@ func (a *Agent) reportListSupported(supported bool) {
 	} else {
 		a.listUnsupported.Store(false)
 	}
+}
+
+// SetFenceHook turns the folder fence env on for this agent's sessions (see scopeFenceEnv).
+func (a *Agent) SetFenceHook(on bool) {
+	a.mu.Lock()
+	a.fenceHook = on
+	a.mu.Unlock()
 }

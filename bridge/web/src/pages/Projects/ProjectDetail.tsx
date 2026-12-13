@@ -5,18 +5,20 @@ import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Plug, Heart, Settings, Layers, Zap, Pause, Play,
-  Trash2, Plus, Check, X, Clock, ExternalLink, Link2, UserRound, MessageSquare,
+  ArrowLeft, Plug, Heart, Settings, Layers, Zap,
+  Trash2, Plus, Check, X, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
 import { DSHLocalPlatformForm } from '@/components/dsh/DSHLocalPlatformForm';
-import { Card, Badge, Button, Input, Modal, EmptyState } from '@/components/ui';
+import { Card, Badge, Button, Input, Modal } from '@/components/ui';
 import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type ProjectDetail as ProjectDetailType } from '@/api/projects';
 import { listProviders, addProvider, removeProvider, activateProvider, type Provider, listGlobalProviders, type GlobalProvider, saveProviderRefs } from '@/api/providers';
-import { getHeartbeat, pauseHeartbeat, resumeHeartbeat, triggerHeartbeat, setHeartbeatInterval, type HeartbeatStatus } from '@/api/heartbeat';
+import { getHeartbeat, setHeartbeat, triggerHeartbeat, type HeartbeatStatus } from '@/api/heartbeat';
+import { HeartbeatControl } from '../../../../../dsh/packages/client-ui-discord/src/shared/HeartbeatControl.tsx';
+import { en as channelsEn, zh as channelsZh, type ChannelsKey } from '../../../../../dsh/packages/client-ui-discord/src/client/locales.ts';
 import { restartSystem } from '@/api/status';
 import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
@@ -100,10 +102,12 @@ const MODE_OPTIONS_BY_AGENT: Record<string, { value: string; label: string }[]> 
 
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
 
+const heartbeatView = (h: HeartbeatStatus) => ({ enabled: h.enabled && !h.paused, interval_mins: h.interval_mins ?? 0, problem: h.problem || undefined });
+
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
 export default function ProjectDetail() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { name } = useParams<{ name: string }>();
   const [tab, setTab] = useState<Tab>('overview');
   const [project, setProject] = useState<ProjectDetailType | null>(null);
@@ -120,10 +124,6 @@ export default function ProjectDetail() {
   const [agentMode, setAgentMode] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
-  const [showCtxIndicator, setShowCtxIndicator] = useState(true);
-  const [showWorkdirIndicator, setShowWorkdirIndicator] = useState(true);
-  const [replyFooter, setReplyFooter] = useState(true);
-  const [injectSender, setInjectSender] = useState(false);
   const [platformAllowFrom, setPlatformAllowFrom] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [settingsError, setSettingsError] = useState('');
@@ -144,8 +144,6 @@ export default function ProjectDetail() {
   const [newProvider, setNewProvider] = useState({ name: '', api_key: '', base_url: '', model: '' });
 
   // Interval modal
-  const [showInterval, setShowInterval] = useState(false);
-  const [newInterval, setNewInterval] = useState('30');
 
   // Add platform
   const [showAddPlatform, setShowAddPlatform] = useState(false);
@@ -179,7 +177,7 @@ export default function ProjectDetail() {
         // Wait for service to come back up before navigating
         await waitForService(8000);
       }
-      navigate('/projects');
+      navigate('/roles');
     } catch (e: any) {
       alert(e?.message || String(e));
     } finally {
@@ -221,10 +219,6 @@ export default function ProjectDetail() {
         setAgentMode(proj.value.agent_mode || 'default');
         setSelectedAgentType(proj.value.agent_type || '');
         setDisplayName(shownName(proj.value)); setNameTouched(false);
-        setShowCtxIndicator(proj.value.show_context_indicator !== false);
-        setShowWorkdirIndicator(proj.value.show_workdir_indicator !== false);
-        setReplyFooter(proj.value.reply_footer !== false);
-        setInjectSender(proj.value.inject_sender === true);
         setProviderRefs(proj.value.provider_refs || []);
         const afMap: Record<string, string> = {};
         proj.value.platform_configs?.forEach(pc => {
@@ -273,10 +267,6 @@ export default function ProjectDetail() {
         work_dir: workDir,
         mode: agentMode,
         ...(agentTypeChanged ? { agent_type: selectedAgentType } : {}),
-        show_context_indicator: showCtxIndicator,
-        show_workdir_indicator: showWorkdirIndicator,
-        reply_footer: replyFooter,
-        inject_sender: injectSender,
         platform_allow_from: platformAllowFrom,
       });
       if (res && (res as any).restart_required) {
@@ -300,19 +290,22 @@ export default function ProjectDetail() {
     fetchAll();
   };
 
-  const handleSetInterval = async () => {
-    if (!name) return;
-    await setHeartbeatInterval(name, parseInt(newInterval));
-    setShowInterval(false);
-    fetchAll();
+  const heartbeatText = (key: ChannelsKey, values?: Record<string, unknown>) =>
+    Object.entries(values ?? {}).reduce((text, [k, v]) => text.split(`{${k}}`).join(String(v)), String((i18n.language?.startsWith('zh') ? channelsZh : channelsEn)[key]));
+  const loadHeartbeat = useCallback(async (project: string) => heartbeatView(await getHeartbeat(project)), []);
+  const saveHeartbeat = async (project: string, mins: number) => {
+    const status = await setHeartbeat(project, { enabled: mins > 0, interval_mins: mins });
+    setHeartbeatState(status.enabled ? status : null);
+    return heartbeatView(status);
   };
 
+  const onQQ = project?.platform_configs?.some(p => p.type === 'qq');
   const tabs: { key: Tab; icon: React.ElementType }[] = [
     { key: 'overview', icon: Layers },
     { key: 'persona', icon: UserRound },
     { key: 'providers', icon: Zap },
     { key: 'heartbeat', icon: Heart },
-    { key: 'social', icon: MessageSquare },
+    ...(onQQ ? [{ key: 'social' as const, icon: MessageSquare }] : []),
     { key: 'settings', icon: Settings },
   ];
 
@@ -330,7 +323,7 @@ export default function ProjectDetail() {
     <div className="space-y-6 animate-fade-in ">
       {/* Back + title */}
       <div className="flex items-center gap-3">
-        <Link to="/projects" className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
+        <Link to="/roles" className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
           <ArrowLeft size={18} className="text-gray-400" />
         </Link>
         <h2 className="text-xl font-bold text-gray-900 dark:text-white">{roleLabel(headerName, selectedAgentType || project?.agent_type || '')}</h2>
@@ -357,7 +350,7 @@ export default function ProjectDetail() {
 
       {/* Tab content */}
       {tab === 'persona' && name && <PersonaPanel key={name} project={name} />}
-      {tab === 'social' && name && <SocialPanel project={name} />}
+      {tab === 'social' && onQQ && name && <SocialPanel project={name} />}
       {tab === 'overview' && project && (
         <div className="space-y-4">
           <Card>
@@ -570,50 +563,30 @@ export default function ProjectDetail() {
       })()}
 
       {tab === 'heartbeat' && (
-        <div className="space-y-4">
-          {!heartbeat ? (
-            <EmptyState message={t('heartbeat.notEnabled', 'Heartbeat is not configured for this project. Add [heartbeat] section in config.toml to enable.')} />
-          ) : (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <Card><p className="text-xs text-gray-500">{t('heartbeat.status')}</p><p className="text-lg font-bold text-gray-900 dark:text-white mt-1">{heartbeat.paused ? t('heartbeat.paused') : t('heartbeat.running')}</p></Card>
-                <Card><p className="text-xs text-gray-500">{t('heartbeat.interval')}</p><p className="text-lg font-bold text-gray-900 dark:text-white mt-1">{heartbeat.interval_mins}m</p></Card>
-                <Card><p className="text-xs text-gray-500">{t('heartbeat.runCount')}</p><p className="text-lg font-bold text-gray-900 dark:text-white mt-1">{heartbeat.run_count}</p></Card>
-                <Card><p className="text-xs text-gray-500">{t('heartbeat.errorCount')}</p><p className="text-lg font-bold text-gray-900 dark:text-white mt-1">{heartbeat.error_count}</p></Card>
-              </div>
-              <Card>
-                <div className="space-y-2 text-sm">
-                  <p className="text-gray-500">{t('heartbeat.lastRun')}: <span className="text-gray-900 dark:text-white">{formatTime(heartbeat.last_run)}</span></p>
-                  <p className="text-gray-500">{t('heartbeat.skippedBusy')}: <span className="text-gray-900 dark:text-white">{heartbeat.skipped_busy}</span></p>
-                  {heartbeat.last_error && <p className="text-red-500">{heartbeat.last_error}</p>}
-                </div>
-              </Card>
-              <div className="flex gap-2">
-                {heartbeat.paused ? (
-                  <Button onClick={() => { resumeHeartbeat(name!).then(fetchAll); }}><Play size={14} /> {t('heartbeat.resume')}</Button>
-                ) : (
-                  <Button variant="secondary" onClick={() => { pauseHeartbeat(name!).then(fetchAll); }}><Pause size={14} /> {t('heartbeat.pause')}</Button>
-                )}
+        <Card>
+          <div className="max-w-md space-y-3">
+            <HeartbeatControl id={name!} load={loadHeartbeat} save={saveHeartbeat} t={heartbeatText} />
+            {heartbeat && (
+              <>
+                <p className="text-xs text-gray-500">
+                  {[
+                    ...(heartbeat.last_run ? [`${t('heartbeat.lastRun')} ${formatTime(heartbeat.last_run)}`] : []),
+                    `${t('heartbeat.runCount')} ${heartbeat.run_count}`,
+                    `${t('heartbeat.errorCount')} ${heartbeat.error_count}`,
+                    `${t('heartbeat.skippedBusy')} ${heartbeat.skipped_busy}`,
+                  ].join(' · ')}
+                </p>
+                {heartbeat.last_error && <p className="text-sm text-red-500">{heartbeat.last_error}</p>}
                 <Button variant="secondary" onClick={() => { triggerHeartbeat(name!).then(fetchAll); }}><Heart size={14} /> {t('heartbeat.trigger')}</Button>
-                <Button variant="secondary" onClick={() => setShowInterval(true)}><Clock size={14} /> {t('heartbeat.setInterval')}</Button>
-              </div>
-            </>
-          )}
-          <Modal open={showInterval} onClose={() => setShowInterval(false)} title={t('heartbeat.setInterval')}>
-            <div className="space-y-3">
-              <Input label={`${t('heartbeat.interval')} (min)`} type="number" value={newInterval} onChange={(e) => setNewInterval(e.target.value)} />
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="secondary" onClick={() => setShowInterval(false)}>{t('common.cancel')}</Button>
-                <Button onClick={handleSetInterval}>{t('common.save')}</Button>
-              </div>
-            </div>
-          </Modal>
-        </div>
+              </>
+            )}
+          </div>
+        </Card>
       )}
 
       {tab === 'settings' && project && (
         <div className="space-y-4">
-        {project.platform_configs?.some(p => p.type === 'qq') && <QQSettingsPanel project={project.name} platforms={project.platforms} restartSeq={restartSeq} />}
+        {onQQ && <QQSettingsPanel project={project.name} platforms={project.platforms} restartSeq={restartSeq} />}
         {/* The official Bot is its own platform ("qqbot") with its own options, so it gets
             its own panel; sharing one block with the OneBot bridge would offer keys the
             other adapter ignores (#710 件 5). */}
@@ -666,58 +639,6 @@ export default function ProjectDetail() {
         <Card>
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">{t('projects.generalSettings', 'General')}</h3>
           <div className="space-y-4 max-w-lg">
-            <div className="flex items-center justify-between">
-              <div>
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('projects.replyFooter', 'Reply footer')}</label>
-                <p className="text-[11px] text-gray-400 mt-0.5">{t('projects.replyFooterHint', 'Master toggle for the per-turn reply footer')}</p>
-              </div>
-              <button
-                type="button" role="switch" aria-checked={replyFooter} aria-label={t('projects.replyFooter', 'Reply footer')}
-                onClick={() => setReplyFooter(!replyFooter)}
-                className={cn('w-10 h-6 rounded-full transition-colors', replyFooter ? 'bg-accent' : 'bg-gray-300 dark:bg-gray-700')}
-              >
-                <div className={cn('w-4 h-4 bg-white rounded-full transition-transform mx-1', replyFooter ? 'translate-x-4' : 'translate-x-0')} />
-              </button>
-            </div>
-            <div className="flex items-center justify-between">
-              <div>
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('projects.showCtxIndicator', 'Footer line 1: context')}</label>
-                <p className="text-[11px] text-gray-400 mt-0.5">{t('projects.showCtxIndicatorHint', 'Show model · effort · token usage · context % line in the reply footer')}</p>
-              </div>
-              <button
-                type="button" role="switch" aria-checked={showCtxIndicator} aria-label={t('projects.showContextIndicator', 'Context indicator')}
-                onClick={() => setShowCtxIndicator(!showCtxIndicator)}
-                className={cn('w-10 h-6 rounded-full transition-colors', showCtxIndicator ? 'bg-accent' : 'bg-gray-300 dark:bg-gray-700')}
-              >
-                <div className={cn('w-4 h-4 bg-white rounded-full transition-transform mx-1', showCtxIndicator ? 'translate-x-4' : 'translate-x-0')} />
-              </button>
-            </div>
-            <div className="flex items-center justify-between">
-              <div>
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('projects.showWorkdirIndicator', 'Footer line 2: workdir')}</label>
-                <p className="text-[11px] text-gray-400 mt-0.5">{t('projects.showWorkdirIndicatorHint', 'Show workspace directory line in the reply footer')}</p>
-              </div>
-              <button
-                type="button" role="switch" aria-checked={showWorkdirIndicator} aria-label={t('projects.showWorkdirIndicator', 'Footer line 2: workdir')}
-                onClick={() => setShowWorkdirIndicator(!showWorkdirIndicator)}
-                className={cn('w-10 h-6 rounded-full transition-colors', showWorkdirIndicator ? 'bg-accent' : 'bg-gray-300 dark:bg-gray-700')}
-              >
-                <div className={cn('w-4 h-4 bg-white rounded-full transition-transform mx-1', showWorkdirIndicator ? 'translate-x-4' : 'translate-x-0')} />
-              </button>
-            </div>
-            <div className="flex items-center justify-between">
-              <div>
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('projects.injectSender', 'Inject sender')}</label>
-                <p className="text-[11px] text-gray-400 mt-0.5">{t('projects.injectSenderHint', 'Prepend sender identity to messages sent to agent')}</p>
-              </div>
-              <button
-                type="button" role="switch" aria-checked={injectSender} aria-label={t('projects.injectSender', 'Inject sender')}
-                onClick={() => setInjectSender(!injectSender)}
-                className={cn('w-10 h-6 rounded-full transition-colors', injectSender ? 'bg-accent' : 'bg-gray-300 dark:bg-gray-700')}
-              >
-                <div className={cn('w-4 h-4 bg-white rounded-full transition-transform mx-1', injectSender ? 'translate-x-4' : 'translate-x-0')} />
-              </button>
-            </div>
             <Input label={t('projects.language')} value={language} onChange={(e) => setLanguage(e.target.value)} placeholder="en, zh, ja..." />
             <Input label={t('projects.adminFrom')} value={adminFrom} onChange={(e) => setAdminFrom(e.target.value)} placeholder="user1,user2 or *" />
             <Input label={t('projects.disabledCommands')} value={disabledCmds} onChange={(e) => setDisabledCmds(e.target.value)} placeholder="restart, upgrade, cron" />

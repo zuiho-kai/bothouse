@@ -25,6 +25,7 @@ PAGE = re.compile(r"(?:[\w-]+/)+[\w-]+\.md")
 USER_CLAIM = re.compile(r"用户(?:说|定|否决|原话|要求|拍板|同意|确认)|\buser (?:said|decided|rejected|asked|approved|confirmed)\b", re.I)
 # 来源：设计稿 §1.2 实测——b8202690 那一轮代理自己读页面用了 3 步；程序检索给每条事实同样多的候选页。
 PAGES_PER_FACT = 3
+LINES_PER_HIT, FEW_LINES = 12, 5  # #2747: matched lines shown per fact and page (see search)
 
 MAIN_RECORD = """- 只记长期有用的：配置/路径/命令/版本/运行状态、决定及原因、用户偏好与否决、失败教训、待办。
 - 跳过闲聊、过程性调试、中间尝试、一次性流程细节、「用户问了 X、还没回答」这类过程状态。
@@ -188,9 +189,13 @@ def search(pages, facts):
         scored = sorted((-sum(1 for t in terms if t in text.lower()), path) for path, text in pages.items())
         for score, path in scored[:PAGES_PER_FACT]:
             if score:
-                lines = pages[path].splitlines()
-                found.setdefault(path, set()).update(
-                    n for n, l in enumerate(lines, 1) if any(t in l.lower() for t in terms))
+                # #2747: every line holding any term made ops prompts 100-265k chars (a term like "wiki" hits thousands
+                # of lines). Lines holding two or more of the fact's terms, else its best few, at most LINES_PER_HIT.
+                hit = [(sum(1 for t in terms if t in l.lower()), n)
+                       for n, l in enumerate(pages[path].splitlines(), 1)]
+                hit = sorted((h for h in hit if h[0]), key=lambda h: (-h[0], h[1]))
+                keep = [n for c, n in hit if c >= 2] or [n for _, n in hit[:FEW_LINES]]
+                found.setdefault(path, set()).update(keep[:LINES_PER_HIT])
     return {path: sorted(hits) for path, hits in found.items()}
 
 
@@ -219,9 +224,13 @@ def ops_prompt(root, facts, rules):
     hits = search(pages, facts)
     wanted = {f.get("domain") for f in facts} | {p.rsplit("/", 1)[0] for p in hits}
     dom = []
+    # #2747: a fact names only a top-level domain; listing every sub-domain's topic rows under it made the index 59-70%
+    # of the ops prompt (15 facts: 147 of 208 domains listed, 35 used). Rows for the named domains, the hit pages'
+    # directories and their parents; every other domain keeps its one line with its free topic slots.
+    near = {a for w in wanted if w for a in ("/".join(w.split("/")[:k]) for k in range(1, w.count("/") + 2))}
     for d, active in info.items():
         free = rules.max_topics - len(active)
-        if d not in wanted and d.split("/")[0] not in wanted:
+        if d not in near:
             dom.append(f"## {d}（空余主题名额 {free}，主题行略）")
             continue
         rows = []

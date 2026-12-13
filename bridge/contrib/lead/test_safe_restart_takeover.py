@@ -1,7 +1,10 @@
 """safe-restart：桥不归后台服务管时，重启服务换不掉它（11-21、12-07 两回：记成重启了，线上还是旧程序）。
 重启后核实例锁换了进程；没换就让占锁的桥退出、由服务接管；还是没换就记「重启没成功」。"""
-import os, subprocess, tempfile, time, unittest
+import os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _killguard import guarded_kill  # noqa: E402  #2740
 
 HERE = Path(__file__).resolve().parent
 
@@ -42,7 +45,7 @@ class SafeRestartTakeoverTest(unittest.TestCase):
     def tearDown(self):
         for p in {self.old.pid, self.holder()}:
             try:
-                os.kill(p, 15)
+                guarded_kill(p, 15)
             except (OSError, TypeError):
                 pass
 

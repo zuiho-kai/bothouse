@@ -1131,6 +1131,10 @@ max_tokens = 8192           # token 计数不是密钥
 
 ---
 
+#### PUT /api/v1/projects/{name}/heartbeat
+
+开启或关闭心跳，不用改 `config.toml`；立即生效，重启后保留。返回内容同 GET。请求体：`{"enabled": true, "interval_mins": 60, "session_key": "cloud_web:room-1"}`。不带 `session_key` 时保持原频道，没有则用最近有人说过话的会话。`409` 表示没有开成，原因在 `error`。
+
 #### POST /api/v1/projects/{name}/heartbeat/pause
 
 暂停心跳。
@@ -1518,8 +1522,6 @@ native 那种列表形状也没有这个字段，整行就一个布尔。与其�
 列出 DSH 那份 profile 里已有的插件，并提供三个真正要用的写操作：装一个包（`dsh plugin --profile <profile> add`，跟用户自己在终端敲的是同一条命令）、开关一个 bundle、卸掉一个包（在一个 profile 锁里调 DSH 自己的 `runProfilePnpm` 跑 `pnpm remove`，理由见本节的卸载小节）。这页是 profile 文件的窗口（`package.json` 的依赖 + `dsh.profile.bundles`），不是第二份注册表：DSH 自己的插件页读写的就是同一批文件，两边一致。
 
 两个写操作都要求管理 API 设了 token。没设时路由直接回 `403`：没认证的管理端口分不清谁是这台机器的主人。
-
-插件页的「打开 DSH 配置插件」复用现有启动和认证入口。在 DSH 左侧选择「插件」，打开插件提供的配置表单后编辑并保存；未提供表单的插件按其文档配置。配置保存由 DSH 原生实现处理，本接口不另存一份配置。面板直接打开和嵌在 DSH 侧栏时分别沿现有代理路径及同源路径进入。
 
 #### GET /api/v1/plugins
 

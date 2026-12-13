@@ -581,6 +581,16 @@ def main():
     names, bodies = [], []
     if not hits and not posts:
         print("(no hits)")
+        if root.resolve() == WIKI.resolve():  # 主 wiki 零命中记进缺口清单，夜里整理先读（gaps.py，#2467）；隔离副本、别的库不记
+            try:
+                spec = importlib.util.spec_from_file_location("gaps", Path(__file__).resolve().parent / "gaps.py")
+                gaps = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(gaps)
+                gid = gaps.add("search", q)
+                if gid:
+                    print(f"（已记进缺口清单 {gid}：夜里整理先查原始会话补；知道答案就 python3 ~/wiki/bin/gaps.py report \"{q[:20]}…\" --fix \"<答案>\"）")
+            except Exception:
+                pass
     shown = "~/" + str(root.relative_to(Path.home())) if root.is_relative_to(Path.home()) else str(root)
     rows = [(1 / (RRF_K + i + 1), 0, i, h) for i, h in enumerate(hits)] + [(1 / (RRF_K + j + 1), 1, j, h) for j, h in enumerate(posts)]
     for _, forum, i, h in sorted(rows, key=lambda r: (-r[0], r[1]))[:TOP]:  # 同名次 wiki 在前

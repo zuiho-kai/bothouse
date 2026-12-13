@@ -12,8 +12,6 @@ import {
 } from '@/api/providers';
 import { cn } from '@/lib/utils';
 import { ModelInput } from '@/components/ModelInput';
-import { dshHomeUrl } from '@/lib/collabPages';
-import api from '@/api/client';
 
 type Tab = 'providers' | 'presets';
 
@@ -139,7 +137,7 @@ export default function ProviderList() {
 
       <div className="rounded-card border border-hairline bg-surface p-4 text-sm text-ink-soft space-y-2">
         <p>{t('dshManage.providerScope')}</p>
-        <p>{t('dshManage.dshProviderScope')} <a className="text-accent-text underline" href={dshHomeUrl(undefined, api.getToken())}>{t('dshManage.openDsh')}</a> · {t('dshManage.settingsModels')}</p>
+        <p>{t('dshManage.dshProviderScope')} {t('dshManage.settingsModels')}</p>
         <p>{t('dshManage.cliScope')}</p>
       </div>
 

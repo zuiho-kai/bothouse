@@ -681,6 +681,7 @@ func deliverAskAnswer(e *Engine, p Platform, ask *teamAsk, who, answer string, b
 	turn.ChannelID = ask.Workspace
 	turn.ChannelKey = ""
 	turn.LegacyChannelKey = ""
+	turn.Folder = nil // base states the chat channel's folder, not the workspace's
 	turn.ReplyCtx = rc
 	turn.Reference = nil
 	turn.Mentioned = true

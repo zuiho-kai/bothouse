@@ -57,6 +57,7 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		"no_video":      action == "pass" && *noVideo,
 		"scope_checked": action == "pass" && *scopeChecked,
 		"unverified":    outOfScope,
+		"by":            os.Getenv("CC_PROJECT"),
 	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)
 	if err != nil {

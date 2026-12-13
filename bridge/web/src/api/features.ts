@@ -19,6 +19,8 @@ export interface FeatureState {
   /** what the running bridge uses now */
   running: boolean;
   pending_restart: boolean;
+  /** its service has no key yet: the page leaves the switch out */
+  unconfigured?: boolean;
 }
 
 /** #2447: what the service behind a switch is doing (core/embed_proc.go EmbedStatus). */

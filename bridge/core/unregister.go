@@ -20,6 +20,7 @@ func (ts *TimerScheduler) UnregisterEngine(name string) {
 func (hs *HeartbeatScheduler) Unregister(project string) {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
+	delete(hs.hosts, project)
 	entry, ok := hs.entries[project]
 	if !ok {
 		return

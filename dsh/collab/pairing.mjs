@@ -3,7 +3,8 @@
 //
 // The machine being driven ("host", PairHost) shows a one-time number and, only while it has a
 // live number or a paired device, listens on its own Tailscale address. The driving machine
-// ("controller", PairClient) lists the tailnet's online machines, sends the number once and gets
+// ("controller", PairClient) lists the tailnet's online machines and the ones on the same Wi-Fi
+// (#2899, lanCandidates), sends the number once and gets
 // back a device credential. From then on the controller's DSH forwards /collab/remote/<link>/* to
 // the host's /collab/* with that credential, so the browser keeps talking to its own DSH and never
 // holds the credential. Tailscale (WireGuard) already encrypts and authenticates every peer, so
@@ -160,6 +161,31 @@ export function lanAddress(ifaces = networkInterfaces()) {
     }
   }
   return undefined;
+}
+
+// Interfaces that are not the Wi-Fi or cable people share: containers, VMs, VPN tunnels.
+const VIRTUAL_IFACE = /^(docker|br-|veth|virbr|vmnet|bridge\d|utun|tun|tap|wg|zt|easytier|et_|vethernet|vmware|virtualbox)/i;
+/**
+ * #2899: the addresses another computer on the same Wi-Fi can have — this machine's own /24 (or
+ * the narrower real subnet) on every private IPv4 interface, its own addresses left out. Asking
+ * each one's pairing port (PairClient.hello) finds it without mDNS, which many routers drop, and
+ * also finds older versions, which already answer there (#2183).
+ */
+export function lanCandidates(ifaces = networkInterfaces()) {
+  const own = new Set(), out = new Set();
+  for (const [name, list] of Object.entries(ifaces)) {
+    for (const i of list ?? []) {
+      if (i.family !== 'IPv4' && i.family !== 4) continue;
+      own.add(i.address);
+      const bits = Number(String(i.cidr ?? '').split('/')[1]);
+      if (i.internal || VIRTUAL_IFACE.test(name) || !isLANAddress(i.address) || !(bits >= 8 && bits <= 30)) continue;
+      const b = ipBytes(i.address);
+      const size = 2 ** (32 - Math.max(bits, 24));
+      const base = b[3] - (b[3] % size);
+      for (let k = 1; k < size - 1; k++) out.add(`${b[0]}.${b[1]}.${b[2]}.${base + k}`);
+    }
+  }
+  return [...out].filter(a => !own.has(a));
 }
 
 /**
@@ -475,6 +501,19 @@ export class PairClient {
     } catch { return undefined; }
   }
 
+  /** #2899: the machines among `ips` that answer as DSH pairing: [{ ip, hello }]. */
+  async scan(ips) {
+    const found = [];
+    // 一波 128 个：/24 两波扫完，配上 hello 的 1.5 秒超时，最慢约 3 秒。
+    for (let i = 0; i < ips.length; i += 128) {
+      await Promise.all(ips.slice(i, i + 128).map(async ip => {
+        const hello = await this.hello(ip);
+        if (hello !== undefined) found.push({ ip, hello });
+      }));
+    }
+    return found;
+  }
+
   /** Send the number once; on success keep the credential. */
   async connect({ host, port = this.port, code, mode, name, duration_ms }) {
     if (!MODES.includes(mode)) throw new PairError('mode', '连接方式只能是「临时」或「记住这台电脑」');
@@ -483,7 +522,7 @@ export class PairClient {
     try {
       r = await this.request({ host, port, path: '/collab/pair/claim', method: 'POST', body: { code: String(code ?? ''), mode, name: this.name, duration_ms: duration } });
     } catch {
-      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、连着 Tailscale，并且点了「生成数字」');
+      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、配对码还没过期，并且两台电脑连着同一个 Wi-Fi，或都连着 Tailscale');
     }
     if (r.status !== 200 || typeof r.body?.token !== 'string') {
       throw new PairError(r.body?.code ?? 'refused', r.body?.error ?? '那台电脑拒绝了配对');
@@ -634,7 +673,7 @@ export function remoteProxyRoute(req, res, url, { client, request = httpRequest 
       upRes.on('error', () => { res.destroy(); resolve(); });
     });
     up.on('error', () => {
-      if (!res.headersSent) sendError(req, res, 502, { error: '连不上那台电脑：它可能关机、bothouse 没开、Tailscale 断了，或已经把这台踢掉', code: 'unreachable' });
+      if (!res.headersSent) sendError(req, res, 502, { error: '连不上那台电脑：它可能关机、bothouse 没开、已经把这台踢掉，或两台电脑不在同一个 Wi-Fi、Tailscale 也没连着', code: 'unreachable' });
       else res.destroy();
       resolve();
     });
@@ -1111,6 +1150,8 @@ function withHTMLTail(res, tail) {
   };
 }
 
+const NEAR_ONLY = '只能连同一个 Wi-Fi，或同一个 Tailscale 网络里的电脑';
+
 /**
  * Host listener request handler: pairing endpoints for anyone in the tailnet, everything else
  * under /collab only with a device credential, handed to the plugin's own route as the owner.
@@ -1142,6 +1183,9 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         return sendJSON(res, 200, { ok: true, device, host_name: name, to: '/collab', outside: away ?? null });
       }
       if (url.pathname === '/collab/pair/claim' && req.method === 'POST') {
+        // #2899: a computer pairs from the tailnet or this machine's own subnet, not from some other
+        // private network that happens to be routed here.
+        if (!isTailnetAddress(peer) && isLANAddress(peer) && !onLink(peer)) throw new PairError('refused', NEAR_ONLY);
         const body = await readBody(req);
         const named = isTailnetAddress(peer) ? await whois(String(peer).replace(/^::ffff:/, '')) : undefined;
         const { token, device } = host.claim({ code: body?.code, mode: body?.mode, name: named || body?.name, address: peer, duration_ms: body?.duration_ms });
@@ -1266,7 +1310,7 @@ export class PairListener {
  * Owner routes on this machine's own DSH (/collab/api/pair/* host side, /collab/api/remote/*
  * controller side). The caller checks the owner first.
  */
-export function pairApiRoute(req, res, url, { host, client, listener, peers = tailnetPeers, readJSON = readBody, lan, tailnet = () => tailnetAddress(), remote }) {
+export function pairApiRoute(req, res, url, { host, client, listener, peers = tailnetPeers, readJSON = readBody, lan, tailnet = () => tailnetAddress(), remote, near = () => [], onLink = isOnLink }) {
   const p = url.pathname.replace(/\/+$/, '');
   if (!p.startsWith('/collab/api/pair') && !p.startsWith('/collab/api/remote')) return undefined;
   const run = async () => {
@@ -1320,11 +1364,19 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
         return sendJSON(res, ok ? 200 : 404, ok ? { ok: true } : { error: '没有这台设备', code: 'missing' });
       }
       if (p === '/collab/api/remote/peers' && req.method === 'GET') {
-        const list = await peers();
-        const probed = await Promise.all(list.map(async peer => {
-          const hello = peer.online ? await client.hello(peer.ip) : undefined;
-          return { ...peer, dsh: hello !== undefined, waiting: hello?.waiting === true, dsh_name: hello?.name ?? null };
-        }));
+        // #2899: no Tailscale here is not an error — the other computer may be on the same Wi-Fi.
+        const [tail, found] = await Promise.all([
+          peers().catch(() => []).then(list => Promise.all(list.map(async peer => ({ peer, hello: peer.online ? await client.hello(peer.ip) : undefined })))),
+          client.scan?.(near()) ?? [],
+        ]);
+        const probed = tail.map(({ peer, hello }) => ({ ...peer, via: 'tailnet', dsh: hello !== undefined, waiting: hello?.waiting === true, dsh_name: hello?.name ?? null }));
+        // One row per computer: reachable both ways shows its Tailscale address, as before; and not this one.
+        const seen = new Set([lan?.()?.id, ...tail.map(t => t.hello?.id)].filter(Boolean));
+        for (const { ip, hello } of found) {
+          if (hello.id && seen.has(hello.id)) continue;
+          if (hello.id) seen.add(hello.id);
+          probed.push({ name: hello.name || ip, ip, online: true, os: '', via: 'lan', dsh: true, waiting: hello.waiting === true, dsh_name: hello.name ?? null });
+        }
         probed.sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(b.dsh) - Number(a.dsh) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
         return sendJSON(res, 200, { peers: probed });
       }
@@ -1338,7 +1390,7 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
       if (p === '/collab/api/remote/links' && req.method === 'POST') {
         const body = await readJSON(req);
         const ip = String(body?.host ?? '').trim();
-        if (!isTailnetAddress(ip) && !isLoopback(ip)) throw new PairError('mode', '只能连同一个 Tailscale 网络里的电脑');
+        if (!isTailnetAddress(ip) && !isLoopback(ip) && !(isLANAddress(ip) && onLink(ip))) throw new PairError('mode', NEAR_ONLY);
         const link = await client.connect({ host: ip, port: Number.isInteger(body?.port) ? body.port : undefined, code: body?.code, mode: body?.mode, name: body?.name, duration_ms: body?.duration_ms });
         return sendJSON(res, 200, { link });
       }

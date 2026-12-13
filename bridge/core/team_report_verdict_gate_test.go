@@ -39,6 +39,10 @@ func TestVerdictGateProblem(t *testing.T) {
 		{"real deferral outside the quote", "「等你定」只是分栏名；这件事下一步等用户定", "决定留给了别人"},
 		{"real deferral in the same sentence", "「等你定」是分栏名，这件也等你定下一步", "决定留给了别人"},
 		{"unclosed quote keeps its words", "他说「等你定", "决定留给了别人"},
+		// #2758 / #2764: unnumbered "I'll finish the rest myself" is refused; numbered/backlog/dropped passes.
+		{"unnumbered self-hold refused", "逐条都过了，剩两件小的我自己收", "剩余项"},
+		{"numbered self-hold passes", "逐条都过了，剩两件小的已开卡 #2799 我自己收", ""},
+		{"dropped self-hold passes", "逐条都过了，那两件小改写明放弃不再我自己收", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

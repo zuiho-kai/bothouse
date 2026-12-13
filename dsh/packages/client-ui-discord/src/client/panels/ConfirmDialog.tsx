@@ -12,8 +12,8 @@ export function ConfirmDialog({ title, text, okLabel, onDone, t }: { title: stri
     return () => { document.removeEventListener('keydown', key, true) }
   }, [onDone])
   return (
-    <div className={shared.dialogBackdrop} onClick={() => { onDone(false) }}>
-      <section className={shared.dialog} role="dialog" aria-modal="true" aria-label={title} onClick={e => { e.stopPropagation() }}>
+    <div className={`${shared.dialogBackdrop} bh-motion-overlay`} onClick={() => { onDone(false) }}>
+      <section className={`${shared.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={title} onClick={e => { e.stopPropagation() }}>
         <h3>{title}</h3>
         <p>{text}</p>
         <div className={shared.dialogActions}>

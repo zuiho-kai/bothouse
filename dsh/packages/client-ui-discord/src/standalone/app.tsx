@@ -5,6 +5,7 @@
  * it, but with no DSH host: locale, theme and the markdown renderer are this package's own
  * (tsdown.config.ts aliases @deepseek-ai/dsh-client-ui-primitives to ./primitives.tsx for this build).
  */
+import '../../../../../shared/interaction-feedback.css'
 import { createElement, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browserTransport, createChannelSource, type ChannelSnapshot } from '../client/channel-source.ts'
@@ -35,7 +36,7 @@ export function translator(dict: Dict): (key: string, values?: Record<string, un
 /** Mount the channel page into `root`; returns the unmount. */
 export function mount(root: Element, language = globalThis.navigator?.language): () => void {
   const channels = createChannelSource(browserTransport())
-  const seats = injectedFor(channels, () => false)
+  const seats = injectedFor(channels)
   const t = translator(pickDict(language))
   const { subscribe, getSnapshot } = channels.source
   const useChannels = (select: (s: ChannelSnapshot) => unknown) => select(useSyncExternalStore(subscribe, getSnapshot))

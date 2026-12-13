@@ -1237,6 +1237,7 @@ func (e *Engine) SetProjectStateStore(store *ProjectStateStore) {
 	e.projectState = store
 	if store != nil {
 		e.pendingSwitch = maps.Clone(store.state.PendingModelSwitches)
+		restoreChannelFolders(e)
 	}
 }
 

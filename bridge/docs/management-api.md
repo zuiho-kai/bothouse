@@ -1212,6 +1212,10 @@ Returns heartbeat status.
 
 ---
 
+#### PUT /api/v1/projects/{name}/heartbeat
+
+Switches the heartbeat on or off without editing `config.toml`; takes effect at once and survives a restart. Answers the status (as GET). Body: `{"enabled": true, "interval_mins": 60, "session_key": "cloud_web:room-1"}`. Without `session_key` it keeps its channel, or uses the chat a person last spoke in. `409` = it could not be switched on (the reason is in `error`).
+
 #### POST /api/v1/projects/{name}/heartbeat/pause
 
 Pauses heartbeat.
@@ -1636,12 +1640,6 @@ The DSH profile's own plugin list, and the two writes a person actually needs: i
 off. The page is a window on the profile files (`package.json` dependencies +
 `dsh.profile.bundles`), not a second registry: DSH's own Plugins page reads and writes exactly the
 same files, so the two agree.
-
-The page also offers Open DSH to configure plugins through the existing launch and authentication
-flow. In DSH, choose Plugins and open the plugin-provided form to edit and save settings; plugins
-without a form follow their own setup instructions. DSH handles persistence without a second
-configuration store here. The link follows the existing proxy or same-origin path according to
-where the panel is mounted.
 
 Both writes require a management token. With none configured the routes answer `403`, because an
 unauthenticated management port cannot tell the owner from anyone else on the machine.

@@ -30,6 +30,7 @@ type acpSession struct {
 	modelInfo      acpModelInfo // what the server advertised for model / effort selection (models.go)
 	modelMu        sync.RWMutex // guards modelInfo.currentModel / currentEff once the reader is running
 	workDir        string
+	mcpServers     []any // see acpSessionConfig.mcpServers
 	events         chan core.Event
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -121,6 +122,15 @@ type acpSessionConfig struct {
 	// cursor_login backend so other ACP agents keep their normal text path.
 	cursorStreamErrors bool
 	usageReporter      backendUsageReporter
+	mcpServers         []any // session/new and session/load "mcpServers" (scope.go); nil = none
+}
+
+// mcpServerList is the "mcpServers" param: never null, ACP agents expect a list.
+func (s *acpSession) mcpServerList() []any {
+	if s.mcpServers == nil {
+		return []any{}
+	}
+	return s.mcpServers
 }
 
 func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, error) {
@@ -145,6 +155,7 @@ func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, erro
 		cursorStreamErrors: cfg.cursorStreamErrors,
 		usageReporter:      cfg.usageReporter,
 		quotaModel:         cfg.initialModel,
+		mcpServers:         cfg.mcpServers,
 	}
 	s.alive.Store(true)
 
@@ -364,7 +375,7 @@ func (s *acpSession) handshake(resumeSessionID string, authMethod string) error 
 		loadParams := map[string]any{
 			"sessionId":  resumeSessionID,
 			"cwd":        s.workDir,
-			"mcpServers": []any{},
+			"mcpServers": s.mcpServerList(),
 		}
 		// session/load replays history before acknowledging the load. It is not
 		// a new answer and must not fill the event buffer while handshake waits.
@@ -409,7 +420,7 @@ func (s *acpSession) handshake(resumeSessionID string, authMethod string) error 
 
 	newParams := map[string]any{
 		"cwd":        s.workDir,
-		"mcpServers": []any{},
+		"mcpServers": s.mcpServerList(),
 	}
 	newCtx, cancelNew := context.WithTimeout(s.ctx, handshakeTimeout)
 	newRes, err := s.tr.call(newCtx, "session/new", newParams)

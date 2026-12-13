@@ -38,7 +38,6 @@ export default function IsolationPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [enabled, setEnabled] = useState(false);
   const [rules, setRules] = useState<ChannelIsolationRule[]>([]);
 
   const [newChannelSelect, setNewChannelSelect] = useState('__custom__');
@@ -57,7 +56,6 @@ export default function IsolationPage() {
     try {
       const res = await getIsolationSettings();
       setData(res);
-      setEnabled(res.enabled);
       setRules((res.rules ?? []).map(normalizeRule));
       setError('');
     } catch (e: any) {
@@ -103,8 +101,8 @@ export default function IsolationPage() {
 
   const dirty = useMemo(() => {
     if (!data) return false;
-    return enabled !== data.enabled || !rulesEqual(rules, data.rules ?? []);
-  }, [data, enabled, rules]);
+    return !rulesEqual(rules, data.rules ?? []);
+  }, [data, rules]);
 
   const toggleRuleRole = (channel: string, role: string) => {
     setRules((prev) =>
@@ -161,6 +159,17 @@ export default function IsolationPage() {
     setSaveState({ saving: false, msg: '', err: '' });
   };
 
+  const flip = async () => {
+    setSaveState({ saving: true, msg: '', err: '' });
+    try {
+      const res = await saveIsolationSettings({ enabled: !data!.enabled, rules: data!.rules });
+      setData(res);
+      setSaveState({ saving: false, msg: T.saved, err: res.reload_error ? `${T.reloadError} ${res.reload_error}` : '' });
+    } catch (e: any) {
+      setSaveState({ saving: false, msg: '', err: `${T.saveFailed}: ${e?.message || e}` });
+    }
+  };
+
   const doSave = async () => {
     for (const r of rules) {
       if (normalizeRule(r).deny_bots.length === 0) {
@@ -170,12 +179,8 @@ export default function IsolationPage() {
     }
     setSaveState({ saving: true, msg: '', err: '' });
     try {
-      const res = await saveIsolationSettings({
-        enabled,
-        rules: rules.map(normalizeRule),
-      });
+      const res = await saveIsolationSettings({ rules: rules.map(normalizeRule) });
       setData(res);
-      setEnabled(res.enabled);
       setRules((res.rules ?? []).map(normalizeRule));
       setSaveState({
         saving: false,
@@ -212,28 +217,21 @@ export default function IsolationPage() {
         <LoadingState label={T.loading} />
       ) : data && (
         <>
-          <Section title={T.switchTitle} description={T.switchHint}>
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium text-ink">{T.switchLabel}</span>
-                  <Badge variant="outline">{T.defaultOff}</Badge>
-                </div>
-                <code className="mt-1 inline-block rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-ink-mute">
-                  {data.feature_switch || 'channel_isolation.enabled'}
-                </code>
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-surface px-4 py-3 ring-1 ring-hairline"
+            data-testid="isolation-status"
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium text-ink">{T.switchLabel}</span>
+                <span data-testid="isolation-status-badge" data-on={data.enabled ? 'true' : 'false'}>
+                  <Badge variant={data.enabled ? 'success' : 'outline'}>{data.enabled ? T.statusOn : T.statusOff}</Badge>
+                </span>
               </div>
-              <Switch
-                on={enabled}
-                label={T.switchLabel}
-                testId="isolation-enabled-switch"
-                onClick={() => {
-                  setEnabled((v) => !v);
-                  setSaveState({ saving: false, msg: '', err: '' });
-                }}
-              />
+              <p className="mt-1 text-xs text-ink-mute">{T.switchHint}</p>
             </div>
-          </Section>
+            <Switch on={data.enabled} busy={saveState.saving} label={T.switchLabel} onClick={flip} />
+          </div>
 
           <Section title={T.rulesTitle} description={T.rulesHint}>
             {rules.length === 0 ? (

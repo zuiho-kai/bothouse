@@ -47,3 +47,25 @@ export async function fetchShowcasePack(pack: string): Promise<PetFetchStatus> {
   return api.post<PetFetchStatus>('/plugins/pets/fetch', { pack });
 }
 
+
+/** 桌宠进程状态（#3091）：state 为 running / starting / stopped；running 时 sizes 是各绑定成员桌宠的宽度 px。 */
+export interface PetControlStatus {
+  state: 'running' | 'starting' | 'stopped' | string;
+  port?: number;
+  since?: string;
+  error?: string;
+  log?: string;
+  sizes?: Record<string, number>;
+}
+
+export async function getPetControl(): Promise<PetControlStatus> {
+  return api.get<PetControlStatus>('/plugins/pet');
+}
+
+export async function petControlAction(action: 'start' | 'stop'): Promise<PetControlStatus> {
+  return api.post<PetControlStatus>('/plugins/pet', { action });
+}
+
+export async function setPetSize(role: string, size: number): Promise<PetControlStatus> {
+  return api.post<PetControlStatus>('/plugins/pet/size', { role, size });
+}

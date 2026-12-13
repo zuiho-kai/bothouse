@@ -312,3 +312,21 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - cloud-web: 已接
 - discord: 已接
 - feishu: 不支持：open_id 每个应用看到的不同，换算不出别的机器人的 id
+
+## ChannelURLResolver
+
+全局任务页每一行跳回所属频道的网页链接（core/management_team_board.go teamBoardChatURL，#2739）。没接的平台链接为空，那一行只显示频道名。
+
+- discord: 已接
+- feishu: 不支持：飞书群没有网页链接，只有拉起客户端的 applink（国内版和 Lark 域名不同），没有真实飞书环境验证前不接
+- cloud-web: 不支持：频道只在 DSH 窗口的 Channels 页里打开，桥不知道那个窗口的网址
+- dsh: 不支持：同 cloud-web
+
+## InlineButtonAvailability
+
+带内联按钮的消息，按钮到了对方那里出不出得来（core/engine_outbound.go sendPermissionPrompt，#2822）：出得来，权限提示就不带「回复 允许 / 拒绝」那句；出不来就留着那句，用户照字回复。
+
+- discord: 已接
+- feishu: 不支持：飞书没接内联按钮（InlineButtonSender，旧账在 capability_baseline.txt），权限提示走卡片上的按钮（CardSender），不经过这条判断
+- cloud-web: 已接
+- dsh: 已接

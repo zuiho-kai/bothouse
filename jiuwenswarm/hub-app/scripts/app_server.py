@@ -50,6 +50,29 @@ child = None
 backend_port = 0
 
 
+# Kill guard copied verbatim from bridge/contrib/lead/_killguard.py (#2740); test_killguard.py keeps it identical.
+class KillRefused(PermissionError):
+    pass
+
+
+def guarded_kill(pid, sig=signal.SIGTERM, group=False):
+    """Send sig to the exact pid (group=True: to the process group whose id is pid) after the guard."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        raise KillRefused(f"kill refused: not an exact pid: {pid!r}")
+    if pid <= 1:
+        raise KillRefused(f"kill refused: pid {pid} (0/1/negative would hit a whole group, launchd or every process)")
+    if pid == os.getpid():
+        raise KillRefused(f"kill refused: pid {pid} is this process")
+    if pid == os.getppid():
+        raise KillRefused(f"kill refused: pid {pid} is the parent of this process")
+    if hasattr(os, "getpgrp") and pid == os.getpgrp():
+        raise KillRefused(f"kill refused: pid {pid} leads this process's own process group")
+    if group:
+        os.killpg(pid, sig)
+    else:
+        os.kill(pid, sig)
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -314,7 +337,7 @@ def watch_jiuwen_team():
             if changed:
                 style_team_avatars()
             if changed and child is not None and child.poll() is None:
-                os.killpg(child.pid, signal.SIGTERM)
+                guarded_kill(child.pid, signal.SIGTERM, group=True)
                 child.wait(30)  # bothouse's own graceful stop budget (沿用 stop_bothouse 的做法，放宽给会话收尾)
                 start_bothouse()
         except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -444,17 +467,17 @@ def start_channel_page(binary):
 def stop_bothouse():
     if child is not None and child.poll() is None:
         try:
-            os.killpg(child.pid, signal.SIGTERM)
+            guarded_kill(child.pid, signal.SIGTERM, group=True)
             child.wait(6)
         except (ProcessLookupError, subprocess.TimeoutExpired):
             try:
-                os.killpg(child.pid, signal.SIGKILL)
+                guarded_kill(child.pid, signal.SIGKILL, group=True)
             except ProcessLookupError:
                 pass
     # The channel page is detached from bothouse on purpose (it outlives a restart): stop it after bothouse,
     # which would otherwise start it again.
     try:
-        os.kill(json.loads((COLLAB / "collab.owner.json").read_text())["pid"], signal.SIGTERM)
+        guarded_kill(json.loads((COLLAB / "collab.owner.json").read_text())["pid"], signal.SIGTERM)
     except (OSError, ValueError, KeyError):
         pass
 

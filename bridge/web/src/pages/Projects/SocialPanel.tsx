@@ -170,17 +170,7 @@ export default function SocialPanel({ project }: { project: string }) {
 
   return (
     <div className="space-y-4">
-      {state?.status === 'not_supported' && (
-        <Card>
-          <div data-testid="social-unsupported">
-            <p className="text-sm font-semibold text-ink">{T.unsupported}</p>
-            <p className="mt-1 text-[13px] text-ink-soft">{T.unsupportedHint}</p>
-            {state.message && <p className="mt-2 text-[12px] text-ink-mute">{state.message}</p>}
-          </div>
-        </Card>
-      )}
-
-      {state && state.status !== 'not_supported' && (!canPost || !canAvatar) && (
+      {state && (!canPost || !canAvatar) && (
         <Card>
           <div data-testid="social-off">
             <p className="text-sm font-semibold text-ink">{T.off}</p>
@@ -210,7 +200,7 @@ export default function SocialPanel({ project }: { project: string }) {
       {note && <p className="text-[13px] text-emerald-600 dark:text-emerald-400" data-testid="social-note">{note}</p>}
       {failed && <p className="text-[13px] text-red-500" data-testid="social-failed">{failed}</p>}
 
-      {state && state.status !== 'not_supported' && (
+      {state && (
         <>
           <Card>
             <label className="block text-xs font-medium text-ink-soft mb-1">{T.postLabel}</label>

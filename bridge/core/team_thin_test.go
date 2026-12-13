@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -61,5 +62,31 @@ func TestThinAcceptPromptCarriesGoal(t *testing.T) {
 	}
 	if next := goalStepPrompt(teamTaskBoardItem{ID: 3, What: goal.What, Goal: true, DependsOn: []int{7}}); !strings.Contains(next, "th give 交活时带 --goal 3") {
 		t.Fatalf("thin goal's next-step wake points at the old path:\n%s", next)
+	}
+}
+
+func TestThinExitAttachesPRSkippedNoteWithoutBlocking(t *testing.T) {
+	orig := reportPRChecks
+	reportPRChecks = func(_ context.Context, _ string) ([]prCheck, error) {
+		return []prCheck{
+			{Name: "changes", Bucket: "pass"},
+			{Name: "bridge-go", Bucket: "skipping"},
+			{Name: "bridge-checks", Bucket: "skipping"},
+		}, nil
+	}
+	t.Cleanup(func() { reportPRChecks = orig })
+
+	e, p, store, item := heldFixture(t)
+	body := "#46 已提交 https://github.com/zuiho-kai/bothouse/pull/3172"
+	if probs := prCheckProblems(e.ctx, body); len(probs) != 0 {
+		t.Fatalf("skipped checks should not block precheck: %v", probs)
+	}
+	forwardThinExit(e, e.ctx, p, exitWSKey, body, item)
+	jobs := store.List()
+	if len(jobs) != 1 {
+		t.Fatalf("lead wakes = %d, want 1", len(jobs))
+	}
+	if !strings.Contains(jobs[0].Prompt, "有跳过检查（bridge-go、bridge-checks）") {
+		t.Fatalf("lead wake missing skipped checks note:\n%s", jobs[0].Prompt)
 	}
 }

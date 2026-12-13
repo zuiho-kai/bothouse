@@ -35,6 +35,6 @@ describe('DSH add page', () => {
     root = createRoot(container);
     await act(async () => root!.render(<MemoryRouter><DSHAdd lang="zh" onBack={() => {}} /></MemoryRouter>));
     const link = container.querySelector('a[href="/roles"]');
-    expect(link?.textContent).toBe('角色管理');
+    expect(link?.textContent).toBe('团队与角色');
   });
 });

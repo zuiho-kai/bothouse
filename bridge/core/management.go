@@ -28,20 +28,16 @@ type ProjectUsersUpdate struct {
 // ProjectSettingsUpdate is passed to SetSaveProjectSettings to persist management API PATCH fields.
 // The implementation (typically in cmd/cc-connect) maps this to config.ProjectSettingsUpdate.
 type ProjectSettingsUpdate struct {
-	DisplayName          *string
-	NameCustomized       *bool
-	Language             *string
-	AdminFrom            *string
-	DisabledCommands     []string
-	WorkDir              *string
-	Mode                 *string
-	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
-	PlatformAllowFrom    map[string]string
-	Users                *ProjectUsersUpdate
+	DisplayName       *string
+	NameCustomized    *bool
+	Language          *string
+	AdminFrom         *string
+	DisabledCommands  []string
+	WorkDir           *string
+	Mode              *string
+	AgentType         *string
+	PlatformAllowFrom map[string]string
+	Users             *ProjectUsersUpdate
 }
 
 // ManagementServer provides an HTTP REST API for external management tools
@@ -50,7 +46,7 @@ type ManagementServer struct {
 	usageLedger    *UsageLedger
 	usageImporter  *UsageImporter
 	port           int
-	host           string // "" = all interfaces
+	host           string // "" = this machine only (LocalListenHost)
 	token          string
 	corsOrigins    []string
 	server         *http.Server
@@ -102,6 +98,11 @@ type ManagementServer struct {
 	featureList func() (FeatureList, error)
 	featureSet  func(project, key string, on bool) (bool, error)
 
+	// petControl* / the plugin page's 开启桌宠 (management_pet_control.go)
+	petControlStatus  func() PetControlStatus
+	petControl        func(action string) error
+	petControlSetSize func(role string, size int) error
+
 	// Global provider callbacks (set by cmd/cc-connect)
 	listGlobalProviders  func() ([]GlobalProviderInfo, error)
 	addGlobalProvider    func(GlobalProviderInfo) error
@@ -147,7 +148,8 @@ func NewManagementServer(port int, token string, corsOrigins []string) *Manageme
 	}
 }
 
-// SetHost sets the listen address ("" = all interfaces, "127.0.0.1" = this machine only).
+// SetHost sets the listen address ("" or "127.0.0.1" = this machine only, "0.0.0.0" = all
+// interfaces, or one real address such as a Tailscale IP); see LocalListenHost.
 func (m *ManagementServer) SetHost(host string) { m.host = host }
 
 // SetAccountHomeSave sets how an account switch is kept in config.toml (#2230).
@@ -312,7 +314,7 @@ func (m *ManagementServer) Start() {
 	m.stopCtx = stopCtx
 	m.stopCancel = stopCancel
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", m.host, m.port))
+	ln, err := net.Listen("tcp", net.JoinHostPort(LocalListenHost(m.host), strconv.Itoa(m.port)))
 	if err != nil {
 		slog.Error("management api listen failed", "error", err)
 		return
@@ -390,10 +392,15 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/plugins/pets", m.wrap(m.handlePetPacks))
 	mux.HandleFunc(prefix+"/plugins/pets/asset", m.wrap(m.handlePetAsset))
 	mux.HandleFunc(prefix+"/plugins/pets/fetch", m.wrap(m.handlePetFetch))
+	// 桌宠开关 (#3091): the plugin page starts/stops the desktop pet and resizes a member's pet
+	mux.HandleFunc(prefix+"/plugins/pet", m.wrap(m.handlePetControl))
+	mux.HandleFunc(prefix+"/plugins/pet/size", m.wrap(m.handlePetSize))
 
 	// Cron (global)
 	mux.HandleFunc(prefix+"/cron", m.wrap(m.handleCron))
 	mux.HandleFunc(prefix+"/cron/", m.wrap(m.handleCronByID))
+	mux.HandleFunc(prefix+"/timer", m.wrap(m.handleTimers))     // one-shot timers, global tasks page (management_timer.go)
+	mux.HandleFunc(prefix+"/timer/", m.wrap(m.handleTimerByID)) // DELETE /timer/<id>
 
 	// Setup (QR onboarding for feishu/weixin)
 	mux.HandleFunc(prefix+"/setup/feishu/begin", m.wrap(m.handleSetupFeishuBegin))
@@ -454,6 +461,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 
 	// Roles
 	mux.HandleFunc(prefix+"/roles", m.wrap(m.handleRoles))
+	mux.HandleFunc(prefix+"/access", m.wrap(m.handleAccess))
 	mux.HandleFunc(prefix+"/roles/events", m.wrap(m.handleRoleEvents))
 	mux.HandleFunc(prefix+"/roles/", m.wrap(m.handleRoleRoutes))
 	mux.HandleFunc(prefix+"/dsh/summary", m.wrap(m.handleDSHSummary))
@@ -1138,19 +1146,15 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 
 	if r.Method == http.MethodPatch {
 		var body struct {
-			Language             *string           `json:"language"`
-			AdminFrom            *string           `json:"admin_from"`
-			DisabledCommands     []string          `json:"disabled_commands"`
-			WorkDir              *string           `json:"work_dir"`
-			Mode                 *string           `json:"mode"`
-			AgentType            *string           `json:"agent_type"`
-			DisplayName          *string           `json:"display_name"`
-			NameCustomized       *bool             `json:"name_customized"`
-			ShowContextIndicator *bool             `json:"show_context_indicator"`
-			ShowWorkdirIndicator *bool             `json:"show_workdir_indicator"`
-			ReplyFooter          *bool             `json:"reply_footer"`
-			InjectSender         *bool             `json:"inject_sender"`
-			PlatformAllowFrom    map[string]string `json:"platform_allow_from"`
+			Language          *string           `json:"language"`
+			AdminFrom         *string           `json:"admin_from"`
+			DisabledCommands  []string          `json:"disabled_commands"`
+			WorkDir           *string           `json:"work_dir"`
+			Mode              *string           `json:"mode"`
+			AgentType         *string           `json:"agent_type"`
+			DisplayName       *string           `json:"display_name"`
+			NameCustomized    *bool             `json:"name_customized"`
+			PlatformAllowFrom map[string]string `json:"platform_allow_from"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
@@ -1223,35 +1227,19 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				switcher.SetMode(*body.Mode)
 			}
 		}
-		if body.ShowContextIndicator != nil {
-			e.SetShowContextIndicator(*body.ShowContextIndicator)
-		}
-		if body.ShowWorkdirIndicator != nil {
-			e.SetShowWorkdirIndicator(*body.ShowWorkdirIndicator)
-		}
-		if body.ReplyFooter != nil {
-			e.SetReplyFooterEnabled(*body.ReplyFooter)
-		}
-		if body.InjectSender != nil {
-			e.SetInjectSender(*body.InjectSender)
-		}
 
 		var saveErr error
 		WithAccessReloadLock(func() {
 			if m.saveProjectSettings != nil {
 				patch := ProjectSettingsUpdate{
 					DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
-					Language:             body.Language,
-					AdminFrom:            body.AdminFrom,
-					DisabledCommands:     body.DisabledCommands,
-					WorkDir:              body.WorkDir,
-					Mode:                 body.Mode,
-					AgentType:            body.AgentType,
-					ShowContextIndicator: body.ShowContextIndicator,
-					ShowWorkdirIndicator: body.ShowWorkdirIndicator,
-					ReplyFooter:          body.ReplyFooter,
-					InjectSender:         body.InjectSender,
-					PlatformAllowFrom:    normalizedAllowFrom,
+					Language:          body.Language,
+					AdminFrom:         body.AdminFrom,
+					DisabledCommands:  body.DisabledCommands,
+					WorkDir:           body.WorkDir,
+					Mode:              body.Mode,
+					AgentType:         body.AgentType,
+					PlatformAllowFrom: normalizedAllowFrom,
 				}
 				if err := m.saveProjectSettings(name, patch); err != nil {
 					saveErr = err
@@ -1955,8 +1943,33 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 
 	switch rest {
 	case "", "status":
-		if r.Method != http.MethodGet {
-			mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+		// PUT {enabled, interval_mins?, session_key?}: switch it on or off; answers the state it is in then.
+		if r.Method == http.MethodPut && rest == "" {
+			var body struct {
+				Enabled      bool   `json:"enabled"`
+				IntervalMins int    `json:"interval_mins"`
+				SessionKey   string `json:"session_key"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+				return
+			}
+			if body.IntervalMins < 0 {
+				mgmtError(w, http.StatusBadRequest, "interval_mins must be >= 1")
+				return
+			}
+			m.mu.RLock()
+			engine := m.engines[projName]
+			m.mu.RUnlock()
+			if body.Enabled && body.SessionKey == "" && engine != nil && m.heartbeatScheduler.Status(projName) == nil {
+				body.SessionKey = lastUserChat(engine)
+			}
+			if err := m.heartbeatScheduler.Set(projName, body.Enabled, body.IntervalMins, body.SessionKey); err != nil {
+				mgmtError(w, http.StatusConflict, err.Error())
+				return
+			}
+		} else if r.Method != http.MethodGet {
+			mgmtError(w, http.StatusMethodNotAllowed, "GET or PUT only")
 			return
 		}
 		st := m.heartbeatScheduler.Status(projName)
@@ -1975,6 +1988,7 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 			"error_count":    st.ErrorCount,
 			"skipped_busy":   st.SkippedBusy,
 			"last_error":     st.LastError,
+			"problem":        st.Problem,
 		}
 		if !st.LastRun.IsZero() {
 			data["last_run"] = st.LastRun.Format(time.RFC3339)
@@ -2046,6 +2060,41 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 
 // ── Cron endpoints ────────────────────────────────────────────
 
+type cronJobPayload struct {
+	CronJob
+	NextRun *time.Time `json:"next_run,omitempty"`
+	System  bool       `json:"system,omitempty"`
+}
+
+func cronJobPayloadFor(cs *CronScheduler, job *CronJob) cronJobPayload {
+	payload := cronJobPayload{CronJob: *job, System: isSystemCronDescription(job.Description)}
+	if job.Enabled {
+		if next := cs.NextRun(job.ID); !next.IsZero() {
+			payload.NextRun = &next
+		}
+	}
+	return payload
+}
+
+func (m *ManagementServer) validateCronTarget(project string, job *CronJob) error {
+	m.mu.RLock()
+	engine := m.engines[project]
+	m.mu.RUnlock()
+	if engine == nil {
+		return fmt.Errorf("project %q not found", project)
+	}
+	return validateCronTarget(engine, job)
+}
+
+func cronTargetValidationNeeded(updates map[string]any) bool {
+	for _, field := range []string{"project", "session_key", "prompt", "exec", "mute"} {
+		if _, ok := updates[field]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 	if m.cronScheduler == nil {
 		mgmtError(w, http.StatusServiceUnavailable, "cron scheduler not available")
@@ -2061,7 +2110,11 @@ func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 		} else {
 			jobs = m.cronScheduler.Store().List()
 		}
-		mgmtJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+		payloads := make([]cronJobPayload, 0, len(jobs))
+		for _, job := range jobs {
+			payloads = append(payloads, cronJobPayloadFor(m.cronScheduler, job))
+		}
+		mgmtJSON(w, http.StatusOK, map[string]any{"jobs": payloads})
 
 	case http.MethodPost:
 		var req CronAddRequest
@@ -2113,11 +2166,15 @@ func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 			TimeoutMins: req.TimeoutMins,
 			CreatedAt:   time.Now(),
 		}
+		if err := m.validateCronTarget(project, job); err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if err := m.cronScheduler.AddJob(job); err != nil {
 			mgmtError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		mgmtJSON(w, http.StatusOK, job)
+		mgmtJSON(w, http.StatusOK, cronJobPayloadFor(m.cronScheduler, job))
 
 	default:
 		mgmtError(w, http.StatusMethodNotAllowed, "GET or POST only")
@@ -2169,7 +2226,8 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// Check the whole edit on a copy first: a refused field must not leave the others applied.
-		if job := m.cronScheduler.Store().Get(id); job != nil {
+		if original := m.cronScheduler.Store().Get(id); original != nil {
+			job := original
 			for field, value := range updates {
 				edited, err := EditedCronJob(job, field, value)
 				if err != nil {
@@ -2177,6 +2235,16 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 					return
 				}
 				job = edited
+			}
+			if cronTargetValidationNeeded(updates) {
+				// A job whose target already does not resolve (its platform was removed or is offline)
+				// keeps its other fields editable; only moving it is held to a working target.
+				moved := job.Project != original.Project || job.SessionKey != original.SessionKey
+				if err := m.validateCronTarget(job.Project, job); err != nil &&
+					(moved || m.validateCronTarget(original.Project, original) == nil) {
+					mgmtError(w, http.StatusBadRequest, err.Error())
+					return
+				}
 			}
 		}
 		for field, value := range updates {
@@ -2190,7 +2258,7 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 			mgmtError(w, http.StatusNotFound, "cron job not found after update")
 			return
 		}
-		mgmtJSON(w, http.StatusOK, job)
+		mgmtJSON(w, http.StatusOK, cronJobPayloadFor(m.cronScheduler, job))
 
 	case http.MethodPost:
 		if action != "exec" && action != "run" {

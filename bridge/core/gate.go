@@ -541,6 +541,9 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		h.msg.Files = append(h.msg.Files, msg.Files...)
 		h.msg.Mentioned = h.msg.Mentioned || msg.Mentioned
 		h.msg.AddressedOther = h.msg.AddressedOther || msg.AddressedOther
+		if msg.Folder != nil {
+			h.msg.Folder = msg.Folder // the latest statement of the channel's folder
+		}
 		h.msg.SeenUpToID = msg.MessageID
 		if h.silence && !g.silenceApplies(msg, busy) {
 			// An @, an attachment or a command joined the silent burst: answer it on the normal
@@ -658,6 +661,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 			// (10-30: 「暂停」 answered third, 2 min later, after a "queued" notice).
 			msg.abortFront = true
 		} else if busy {
+			noteTurnOutcome(e, interactiveKey, outcomeStopped(outcomeReasonGateAbort))
 			if e.stopInteractiveSessionForAbort(interactiveKey) {
 				e.replyNotice(p, msg.ReplyCtx, "⏹ 已打断当前这一轮")
 				// Let the cancelled turn release the session (same wait as a recalled message),
@@ -769,6 +773,7 @@ func (e *Engine) abortForQueuedFront(p Platform, msg *Message, interactiveKey st
 	if started {
 		return
 	}
+	state.noteOutcome(outcomeSuperseded(outcomeReasonNewMessage))
 	if e.stopInteractiveSessionForAbort(interactiveKey) {
 		e.replyNotice(p, msg.ReplyCtx, "⏹ 已打断当前这一轮")
 	}
@@ -823,14 +828,21 @@ func bufferedText(msg *Message) string {
 	text = strings.ReplaceAll(text, nativeQuotedReplyInstructions+"\n", "")
 	text = strings.ReplaceAll(text, nativeQuotedReplyInstructions, "")
 	text = strings.TrimSpace(text)
-	if ambient := strings.TrimSpace(msg.AmbientChat); ambient != "" {
-		if strings.HasPrefix(text, ambient) {
-			text = strings.TrimSpace(strings.TrimPrefix(text, ambient))
-		} else if i := strings.Index(text, ambient); i >= 0 {
-			// An older path could put another block (e.g. a quote) before the ambient chat;
-			// strip it there too so the buffer never keeps a stale copy of the group.
-			text = strings.TrimSpace(text[:i] + text[i+len(ambient):])
-		}
+	return stripAmbientChat(text, msg.AmbientChat)
+}
+
+func stripAmbientChat(text, ambient string) string {
+	ambient = strings.TrimSpace(ambient)
+	if ambient == "" {
+		return text
+	}
+	if strings.HasPrefix(text, ambient) {
+		return strings.TrimSpace(strings.TrimPrefix(text, ambient))
+	}
+	if i := strings.Index(text, ambient); i >= 0 {
+		// An older path could put another block (e.g. a quote) before the ambient chat;
+		// strip it there too so callers never keep a duplicate or stale copy.
+		return strings.TrimSpace(text[:i] + text[i+len(ambient):])
 	}
 	return text
 }
@@ -1268,6 +1280,8 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	add("approved", e.deliverApprovedBlock(session, sessionKey))
 	// once per context, when it nears the size limit (handoff_note.go); every agent, with or without turn context
 	add("handoff_note", handoffNotePrompt(session, e.i18n))
+	// Every role, a workspace too: who has no quota right now (team_quota_block.go, #2868).
+	add(teamQuotaBlockName, teamQuotaBlock(e, session))
 	if !turnCtx {
 		return content
 	}

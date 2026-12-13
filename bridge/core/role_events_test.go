@@ -21,6 +21,21 @@ func roleTestEngine(m *ManagementServer, name string) *Engine {
 	return e
 }
 
+// 主角色标记 (#3091)：事件流角色里的 lead 让插件页把桌宠成员默认成主角色，而不是硬编码某个项目。
+func TestRoleStatesLeadMarksTheTeamLead(t *testing.T) {
+	m := NewManagementServer(0, "test", nil)
+	lead := roleTestEngine(m, "cj")
+	roleTestEngine(m, "deep")
+	lead.team = &teamState{dir: t.TempDir(), inject: true, seen: map[string]*teamSession{}}
+	mark := map[string]bool{}
+	for _, r := range m.bridgeRoleStates() {
+		mark[r.Name] = r.Lead
+	}
+	if !mark["cj"] || mark["deep"] {
+		t.Fatalf("lead marks: %v", mark)
+	}
+}
+
 func TestRoleEventsAggregatePriorityAndSourceIsolation(t *testing.T) {
 	m := NewManagementServer(0, "test", nil)
 	e := roleTestEngine(m, "deep")

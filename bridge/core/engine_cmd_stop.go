@@ -16,12 +16,14 @@ func (e *Engine) cmdStop(p Platform, msg *Message) {
 	// triggers the recycling loop from issue #830.
 	iKey := e.interactiveKeyForSessionKey(msg.SessionKey)
 	e.revokeInteractiveAuthorization(iKey)
+	noteTurnOutcome(e, iKey, outcomeStopped(outcomeReasonUserStop))
 	if !e.stopInteractiveSession(iKey, p, msg.ReplyCtx) {
 		// Fallback: try suffix scan in case interactiveKeyForSessionKey
 		// resolved a different key than the one used to store the state
 		// (e.g. workspace binding lookup inconsistency).
 		if found := e.findInteractiveKeyForSession(msg.SessionKey); found != "" && found != iKey {
 			e.revokeInteractiveAuthorization(found)
+			noteTurnOutcome(e, found, outcomeStopped(outcomeReasonUserStop))
 			if e.stopInteractiveSession(found, p, msg.ReplyCtx) {
 				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgExecutionStopped))
 				return
@@ -47,6 +49,7 @@ func (e *Engine) cmdCancel(p Platform, msg *Message) {
 
 	// Stop the current execution (like /stop)
 	e.revokeInteractiveAuthorization(interactiveKey)
+	noteTurnOutcome(e, interactiveKey, outcomeStopped(outcomeReasonUserStop))
 	stopped := e.stopInteractiveSession(interactiveKey, p, msg.ReplyCtx)
 	if !stopped {
 		// No execution in progress, but still create a new session
@@ -111,6 +114,14 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 	state.mu.Lock()
 	pending := state.pending
 	state.pending = nil
+	state.stoppedByPerson = want == nil // a time or spend limit names the turn it stops
+	// Turn outcome: a caller that knows why it stops recorded that first (first cause wins);
+	// this only fills a stop nobody named.
+	if want == nil {
+		state.noteOutcomeLocked(outcomeStopped(outcomeReasonStop))
+	} else {
+		state.noteOutcomeLocked(outcomeStopped(outcomeReasonLimitStop))
+	}
 	agentSession := state.agentSession
 	state.mu.Unlock()
 

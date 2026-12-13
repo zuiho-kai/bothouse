@@ -21,3 +21,6 @@ export function formatTime(iso: string): string {
 export function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + '...' : s;
 }
+
+/** A version as shown on the page: "1.2.3" → "v1.2.3"; "dev" and "" stay as they are. */
+export const versionTag = (s: string) => (s && !s.startsWith('v') && s !== 'dev' ? `v${s}` : s);

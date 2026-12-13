@@ -86,11 +86,16 @@ def is_download(seg):
 def urls(seg):
     return re.findall(r"https?://[^\s'\"]+", seg)
 
+# #3140: a rule denial is not a tool failure. The tag lets the chat page tell
+# "the guard stopped this call before it ran" apart from a real error; the reason
+# after it stays a model-facing instruction.
+DENY_TAG = "[hook-deny] "
+
 def deny(reason):
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": reason}}, ensure_ascii=False))
+        "permissionDecisionReason": DENY_TAG + reason}}, ensure_ascii=False))
     sys.exit(0)
 
 TIMEOUT = re.compile(r"(^|[\s;&|(])(g?timeout\s|perl\s+-e\s+['\"]alarm)")
@@ -289,7 +294,7 @@ CHAT_STEPS_MAX = 8  # 隔壁实录：串行双查询每步约 12 秒，8 步约 
 CHAT_HANDED = re.compile(r"(?:^|[\s/;&|(])th['\"]?\s+(?:give|again|say|no)\b"
                          r"|\bbothouse\s+(?:send|progress|task)\b")
 CHAT_MSG = ("这是聊天频道，真人派来的这一轮你已经跑了 {n} 步工具，群里还没听到一句话。按团队规矩："
-            "预计超过 10 分钟或要改代码、跑命令的活，现在就写任务文件（两节标题：用户原话、验收标准）跑 `th give --notes <任务文件> --short <活名> \"<一句话任务>\"` 交工作区，"
+            "预计超过 10 分钟或要改代码、跑命令的活，现在就写任务文件（三节标题：用户原话、验收标准、停止条件）跑 `th give --notes <任务文件> --short <活名> \"<一句话任务>\"` 交工作区，"
             "或 @ 合适的队友派出去，然后结束本轮、在群里一句话说清派给了谁；小活就别再查了，直接回答。"
             "（规则 9；用户 2026-11-05「他妈现在搞7分钟」）")
 RO_TOOLS = {"read", "grep", "glob"}  # DSH 自己的只读工具：一步只调它一个也算单步查询

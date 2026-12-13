@@ -94,7 +94,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			Prompt:      thinAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, check, item, goalOfStep(e, hid), rec.Waiting, show),
+			Prompt:      thinAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, check, item, goalOfStep(e, hid), rec.Waiting, show) + passNextLine(lead, p.Name(), item, rec),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
@@ -572,7 +572,11 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
 	}
 	if !cp.Waiting {
-		wakeAssignerOnPass(e, chatKey, cp.Board, item, verdict, cp.Body, unchecked, !cp.Batch && !unchecked)
+		passer := ""
+		if !unchecked {
+			passer = reportPasser(e, cp.Platform, cp.PassedBy, item)
+		}
+		wakeAssignerOnPass(e, passer, chatKey, cp.Board, item, verdict, cp.Body, unchecked, !cp.Batch && !unchecked)
 	}
 	slog.Info("report accept: report posted", "board_item", cp.Board, "workspace", cp.Workspace, "parent", cp.Chat, "unchecked", unchecked, "verdict", truncateStr(verdict, 200))
 	return nil

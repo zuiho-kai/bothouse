@@ -129,6 +129,11 @@ type ModelStatus struct {
 	AutoChat      string        `json:"auto_chat,omitempty"`
 	AutoTask      string        `json:"auto_task,omitempty"`
 	AutoPaused    bool          `json:"auto_paused,omitempty"` // a hand-picked model is holding off auto switching
+	// TierLead / TierWork / TierHard: the role's dispatch tiers (SetDispatchTiers). TierHard set
+	// means th give must name the task ordinary or hard.
+	TierLead string `json:"tier_lead,omitempty"`
+	TierWork string `json:"tier_work,omitempty"`
+	TierHard string `json:"tier_hard,omitempty"`
 	Pending       string        `json:"pending,omitempty"`
 }
 
@@ -152,6 +157,10 @@ func (e *Engine) ModelStatus(ctx context.Context, sessionKey string) ModelStatus
 	if t := e.tiers; t != nil {
 		st.AutoChat, st.AutoTask = t.chatModel, t.taskModel
 		st.AutoPaused = t.manual(e.interactiveKeyForSessionKey(sessionKey), time.Now())
+	}
+	if d := e.dispatchMode.tiers; d.hard != "" {
+		own := modelOf(agent)
+		st.TierLead, st.TierWork, st.TierHard = firstNonEmpty(d.lead, own), firstNonEmpty(d.work, own), d.hard
 	}
 	e.modelSwitchMu.Lock()
 	if p, ok := e.pendingSwitch[sessionKey]; ok {

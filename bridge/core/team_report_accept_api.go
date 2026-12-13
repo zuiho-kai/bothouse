@@ -32,6 +32,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		NoVideo      bool   `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (th ok --no-video)
 		ScopeChecked bool   `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (th ok --scope-checked)
 		Unverified   string `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (th ok --unverified)
+		By           string `json:"by"`            // pass: the project that passes it ($CC_PROJECT)
 		// CarriedSums: content hashes of those files; the report leaves its copies of them out
 		CarriedSums []string `json:"carried_sums"`
 	}
@@ -95,6 +96,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	if req.Action == "reject" {
 		owner.rejectHeldReport(rec.Key, req.Verdict)
 	} else {
+		setReportPasser(owner, rec.Key, strings.TrimSpace(req.By))
 		if !req.Carried {
 			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
 				http.Error(w, why, http.StatusConflict)

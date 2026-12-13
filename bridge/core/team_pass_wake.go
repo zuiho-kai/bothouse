@@ -12,14 +12,15 @@ import (
 	"github.com/chenhg5/cc-connect/core/team"
 )
 
-// wakeAssignerOnPass wakes the upstream bot that delegated a task (or the chat's team lead when a
-// non-lead teammate accepted a workspace report / deliverable), so cross-teammate reviews and
-// co-authored work resume with the assigner without manual @-mentions.
+// wakeAssignerOnPass wakes the bot that delegated a task, so its result is followed by the next step
+// without manual @-mentions: resolvePassWakeTarget says who. passer is the project that passed the
+// report ("" when nobody did, i.e. the unchecked timeout post); when it delegated the task itself it
+// is not woken again, thinAcceptPrompt and th ok already told it to go on (#2809).
 //
 // It queues a silent internal TimerJob rather than @-mentioning the bot in chat, because public
 // release posts resolve bot assigners to human owners, notice filters may drop 📬/③ prefixes
 // before checking mentions, and a direct TimerJob avoids bot-to-bot channel ping-pong loops.
-func wakeAssignerOnPass(e *Engine, chatKey string, boardID int, item *teamTaskBoardItem, verdict, body string, unchecked, closingBoard bool) bool {
+func wakeAssignerOnPass(e *Engine, passer, chatKey string, boardID int, item *teamTaskBoardItem, verdict, body string, unchecked, closingBoard bool) bool {
 	if e == nil {
 		return false
 	}
@@ -34,12 +35,13 @@ func wakeAssignerOnPass(e *Engine, chatKey string, boardID int, item *teamTaskBo
 		return false
 	}
 	target := resolvePassWakeTarget(e, platform, item)
-	if target == nil || target == e || target.timerScheduler == nil {
+	if target == nil || target.name == passer || target.timerScheduler == nil {
 		return false
 	}
-	if closingBoard && target.isTeamLead() && goalDepsWillWakeLead(target, chatKey, boardID) {
+	if closingBoard && goalDepsWillWake(e.reportLead(platform), chatKey, boardID) {
 		// Only skip when closing this step immediately satisfies an open goal's current DependsOn
-		// and wakeDepsReady has not already woken the lead for that dependency set.
+		// and wakeDepsReady has not already woken for that dependency set. That wake goes to this
+		// same target (goalStepTarget).
 		return false
 	}
 	now := time.Now()
@@ -70,17 +72,18 @@ func wakeAssignerOnPass(e *Engine, chatKey string, boardID int, item *teamTaskBo
 	return true
 }
 
-func goalDepsWillWakeLead(target *Engine, chatKey string, boardID int) bool {
-	if target.team == nil || boardID <= 0 {
+// goalDepsWillWake: lead runs the board pass (wakeDepsReady) and keeps its DepsWoke.
+func goalDepsWillWake(lead *Engine, chatKey string, boardID int) bool {
+	if lead == nil || lead.team == nil || boardID <= 0 {
 		return false
 	}
-	closed := closedBoardIDs(target.team.dir)
+	closed := closedBoardIDs(lead.team.dir)
 	if closed[boardID] {
 		return false
 	}
-	st := loadTeamChatState(target.teamChatStatePath())
-	for _, it := range readTeamTaskBoardFile(target.team.dir, team.TaskBoardFile) {
-		if !it.Goal || !slices.Contains(it.DependsOn, boardID) || target.leadChatOf(it) != chatKey {
+	st := loadTeamChatState(lead.teamChatStatePath())
+	for _, it := range readTeamTaskBoardFile(lead.team.dir, team.TaskBoardFile) {
+		if !it.Goal || !slices.Contains(it.DependsOn, boardID) || lead.leadChatOf(it) != chatKey {
 			continue
 		}
 		if _, woke := st.DepsWoke[depsWokeKey(it)]; !woke && boardDepsClosed(it.DependsOn, closed, boardID) {
@@ -106,6 +109,9 @@ func passWakeJobID(chatKey, targetName string, boardID int, item *teamTaskBoardI
 	return fmt.Sprintf("pass-wake-%x", sum[:10])
 }
 
+// resolvePassWakeTarget: who decides what comes after item. The bot that asked for it, when a teammate
+// handed it off on that bot's word (th give records it as the assigner); else the dispatcher on the
+// board row, whoever the configured lead is; the lead only when that role is not running here.
 func resolvePassWakeTarget(e *Engine, platform string, item *teamTaskBoardItem) *Engine {
 	if item != nil && item.Assigner != nil && item.Assigner.Kind == CallerBot {
 		for _, id := range []string{item.Assigner.ID, item.Assigner.Name} {
@@ -116,10 +122,35 @@ func resolvePassWakeTarget(e *Engine, platform string, item *teamTaskBoardItem) 
 			}
 		}
 	}
-	if e.isTeamLead() {
+	return e.reportAcceptor(platform, item)
+}
+
+// reportPasser: the project that passed rec. by is what report pass said ($CC_PROJECT); an older
+// client says nothing, then it is the role the acceptance wake went to.
+func reportPasser(e *Engine, platform, by string, item *teamTaskBoardItem) string {
+	if by != "" {
+		return by
+	}
+	if x := e.reportAcceptor(platform, item); x != nil {
+		return x.name
+	}
+	return e.name
+}
+
+// goalStepTarget: who hands out the next step of goal it, the role resolvePassWakeTarget names for the
+// step that closed last; nil when no closed step is on record (the lead then).
+func goalStepTarget(e *Engine, chat string, it teamTaskBoardItem) *Engine {
+	plat, _, ok := strings.Cut(chat, ":")
+	if !ok || e.team == nil {
 		return nil
 	}
-	return e.reportLead(platform)
+	done := readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile)
+	for i := len(done) - 1; i >= 0; i-- {
+		if done[i].AutoPruned == "" && slices.Contains(it.DependsOn, done[i].ID) {
+			return resolvePassWakeTarget(e, plat, &done[i])
+		}
+	}
+	return nil
 }
 
 func assignerPassWakePrompt(dataDir, teammate string, boardID int, item *teamTaskBoardItem, verdict, body string, unchecked bool) string {
@@ -148,7 +179,18 @@ func assignerPassWakePrompt(dataDir, teammate string, boardID int, item *teamTas
 	if out := strings.TrimSpace(body); out != "" {
 		fmt.Fprintf(&b, "\n交回内容：\n%s\n", truncateRelayMore(dataDir, "team-pass", out, chatLeadWakeLimit))
 	}
-	b.WriteString("\n你是本任务的派活方/频道主角色：请对照用户原话自己评判以上结果并决定下一步（例如修改代码、补测、继续推进或答复用户）。\n")
+	b.WriteString("\n这件活的下一步归你定（你是派活方；派活方不在时是主角色）：请对照用户原话自己评判以上结果并决定下一步（例如修改代码、补测、继续推进或答复用户）。\n")
 	b.WriteString("（这是系统内部回调通知，结果已贴进频道，无需重复转述；若该任务已完结且无需你评判、修改或跟进，直接回复 NO_REPLY，不要把同一件已完结的活再次派回同一队友。）\n")
 	return b.String()
+}
+
+// setReportPasser keeps who passed the held report, for the wake after it is posted (a slow post or the
+// recovery sweep outlasts the call that passed it).
+func setReportPasser(e *Engine, key, by string) {
+	e.teamExit.mu.Lock()
+	defer e.teamExit.mu.Unlock()
+	if rec := e.loadReportsLocked()[key]; rec != nil && by != "" {
+		rec.PassedBy = by
+		e.saveReportsLocked()
+	}
 }

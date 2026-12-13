@@ -12,7 +12,11 @@ import './tracker.css';
 const platforms: Record<string, string> = { dsh: 'DSH', discord: 'Discord', feishu: 'Feishu', qq: 'QQ', qqbot: 'QQ', cloud_web: 'Cloud Web', telegram: 'Telegram', slack: 'Slack' };
 const empty = activityMap({ projects: [], dsh_channels: [], dsh: { status: 'stopped' } });
 
-export default function TaskTracker() {
+/**
+ * The activity map: channels, their sessions and the hand-offs between them. Since #2739 it is
+ * the 地图 view of 团队与角色 → 像素办公室 (embedded: no page title, the office header names it).
+ */
+export default function TaskTracker({ embedded = false }: { embedded?: boolean } = {}) {
   const { t, i18n } = useTranslation();
   const [snapshot, setSnapshot] = useState<ActivitySnapshot>();
   const [updatedAt, setUpdatedAt] = useState<Date>();
@@ -70,15 +74,16 @@ export default function TaskTracker() {
   }
 
   return (
-    <div className="task-tracker" onKeyDown={(event) => { if (selected && event.key === 'Escape') closeDetails(); }}>
+    <div className="task-tracker" data-embedded={embedded || undefined} onKeyDown={(event) => { if (selected && event.key === 'Escape') closeDetails(); }}>
       <header className="tracker-page-heading">
-        <div className="tracker-title-wrap">
+        {!embedded && <div className="tracker-title-wrap">
           <span className="tracker-title-icon" aria-hidden="true"><Workflow size={25} strokeWidth={1.65} /></span>
           <div>
             <h1>{t('nav.taskTracker')}</h1>
             <p>{t('tracker.subtitle')}</p>
           </div>
-        </div>
+        </div>}
+        {embedded && <p className="tracker-embedded-hint">{t('tracker.subtitle')}</p>}
         <div className="tracker-tools">
           {snapshot && <span className="tracker-live" data-stale={failed}><i />{t(failed ? 'tracker.stale' : 'tracker.live')}</span>}
           <button className="tracker-refresh" type="button" onClick={refresh} disabled={refreshing}>

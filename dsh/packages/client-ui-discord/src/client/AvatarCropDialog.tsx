@@ -42,11 +42,11 @@ export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
         : t('memberAvatarConvertError'))
     }
   }
-  return createPortal(<div className={css.dialogBackdrop} data-dc-scheme={getScheme()} onMouseDown={event => {
+  return createPortal(<div className={`${css.dialogBackdrop} bh-motion-overlay`} data-dc-scheme={getScheme()} onMouseDown={event => {
     event.stopPropagation()
     if (event.target === event.currentTarget) onCancel()
   }}>
-    <div className={css.dialog} role="dialog" aria-modal="true" aria-label={t('memberAvatarCrop')} tabIndex={-1} ref={modal}
+    <div className={`${css.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={t('memberAvatarCrop')} tabIndex={-1} ref={modal}
       onKeyDown={event => {
         event.stopPropagation()
         if (event.key === 'Escape') { event.preventDefault(); onCancel() }
@@ -85,7 +85,7 @@ export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
         </div>
       </div>
       <label className={css.field}>{t('memberAvatarZoom')}<input type="range" min={minimum} max={Math.max(4, minimum)} step="any" value={rect.scale} onChange={event => zoom(Number(event.target.value))} /></label>
-      {error && <div role="alert" className={css.sendError}>{error}</div>}
+      {error && <div role="alert" className="bh-feedback" data-tone="error">{error}</div>}
       <div className={css.dialogActions}>
         <button type="button" className={css.secondaryButton} onClick={onCancel}>{t('cancel')}</button>
         <button type="button" className={css.primaryButton} onClick={confirm}>{t('memberAvatarConfirm')}</button>

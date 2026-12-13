@@ -14,11 +14,11 @@ import (
 )
 
 func TestQuotaCoolingDuration(t *testing.T) {
-	got, ok := quotaCoolingDuration("RESOURCE_EXHAUSTED (code 429) Individual quota reached. Resets in 83h59m53s")
+	got, ok := QuotaCoolingDuration("RESOURCE_EXHAUSTED (code 429) Individual quota reached. Resets in 83h59m53s")
 	if !ok || got != 83*time.Hour+59*time.Minute+53*time.Second {
-		t.Fatalf("quotaCoolingDuration() = %s, %v", got, ok)
+		t.Fatalf("QuotaCoolingDuration() = %s, %v", got, ok)
 	}
-	if _, ok := quotaCoolingDuration("RESOURCE_EXHAUSTED without reset"); ok {
+	if _, ok := QuotaCoolingDuration("RESOURCE_EXHAUSTED without reset"); ok {
 		t.Fatal("accepted quota error without reset duration")
 	}
 }

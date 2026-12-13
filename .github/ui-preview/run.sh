@@ -4,6 +4,31 @@
 # gateway（不注册，出站地址指向本机 discard 端口）、agent 命令是一跑就失败的假 CLI，不会调用
 # 任何模型。不读取任何密钥。
 # 用法：run.sh <仓库根目录> <输出目录>
+# Kill guard copied verbatim from bridge/contrib/lead/killguard.sh (#2740); test_killguard.py keeps it identical.
+kg_kill() {
+  local sig=-TERM grp= p me=$$ sub=${BASHPID:-$$} pp=$PPID pg rc=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -g) grp=-; shift ;;
+      -[A-Z]*) sig=$1; shift ;;
+      --) shift; break ;;
+      -*) echo "kg_kill: refused option '$1' (signals by name only); nothing sent" >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || { echo "kg_kill: no pid given; nothing sent" >&2; return 2; }
+  pg=$(ps -o pgid= -p "$me" | tr -d ' ')
+  for p in "$@"; do
+    case "$p" in ''|*[!0-9]*) echo "kg_kill: refused '$p': not an exact pid; nothing sent" >&2; return 2 ;; esac
+    if [ "$p" -le 1 ] || [ "$p" -eq "$me" ] || [ "$p" -eq "$sub" ] || [ "$p" -eq "$pp" ] || [ "$p" -eq "${pg:-0}" ]; then
+      echo "kg_kill: refused pid $p (0/1, this shell, its parent or its own group leader); nothing sent" >&2
+      return 2
+    fi
+  done
+  for p in "$@"; do kill "$sig" -- "$grp$p" 2>/dev/null || rc=1; done
+  return $rc
+}
+
 set -euo pipefail
 
 REPO=$(cd "$1" && pwd)
@@ -79,7 +104,7 @@ env -u CC_PROJECT -u CC_SESSION_KEY -u CC_DATA_DIR -u CC_CONFIG_PATH -u CC_CONNE
   XDG_STATE_HOME="$SANDBOX_HOME/.local/state" XDG_CACHE_HOME="$SANDBOX_HOME/.cache" \
   "$BIN" -config "$WORK/config.toml" > "$OUT/cc-connect.log" 2>&1 &
 PID=$!
-trap 'kill $PID 2>/dev/null || true' EXIT
+trap 'kg_kill -TERM $PID 2>/dev/null || true' EXIT
 
 # 等管理页可访问；进程退出就立刻失败。总时长由 workflow 的 timeout-minutes 兜住。
 until curl -fsS -o /dev/null "http://127.0.0.1:$MGMT_PORT/login" 2>/dev/null; do

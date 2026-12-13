@@ -70,13 +70,13 @@ describe('project detail settings naming', () => {
     updateProject.mockRejectedValueOnce(new Error('config is read-only'));
     await render();
     await clickText('projects.tabs.settings');
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reply footer"]')!.click());
+    await setInput([...container.querySelectorAll('input')].find((i) => i.value === 'Codex')!, 'Coder');
     await clickText('common.save');
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('config is read-only');
     expect(container.querySelector('[role="status"]')).toBeNull();
-    expect(container.querySelector('[aria-label="Reply footer"]')?.getAttribute('aria-checked')).toBe('false');
+    expect([...container.querySelectorAll('input')].some((i) => i.value === 'Coder')).toBe(true);
     await clickText('common.save');
-    expect(updateProject).toHaveBeenLastCalledWith('coder', expect.objectContaining({ reply_footer: false }));
+    expect(updateProject).toHaveBeenLastCalledWith('coder', expect.objectContaining({ display_name: 'Coder' }));
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved');
   });
