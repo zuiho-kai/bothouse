@@ -25,8 +25,8 @@ import (
 // (benchmarked against cua-driver: preserves HttpOnly cookies across restarts with zero steady-state focus steals).
 const (
 	chromeDevToolsMCPVersion = "1.16.0"
-	// 来源：沿用原 startBrowserMCPClient 20s 握手超时（npx 首次拉包可能较慢）。
-	chromeDevToolsInitTimeout = 20 * time.Second
+	// 来源：实测 Windows 首次冷跑 npx -y 拉取 chrome-devtools-mcp 超过 20s（约 22s），留 60s 缓冲。
+	chromeDevToolsInitTimeout = 60 * time.Second
 )
 
 func init() {
@@ -446,11 +446,15 @@ func startBrowserMCPClient(ctx context.Context, port int) (*stdioMCPClient, erro
 		Bin:         bin,
 		Args:        args,
 		Env:         env,
+		HideWindow:  true,
 		InitTimeout: chromeDevToolsInitTimeout,
 	})
 }
 
 func callBrowserTool(ctx context.Context, mcp *stdioMCPClient, name string, args map[string]any) (string, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
 	res, err := mcp.callTool(ctx, name, args)
 	if err != nil {
 		return "", err

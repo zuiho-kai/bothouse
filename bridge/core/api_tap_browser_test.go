@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -222,5 +223,51 @@ func TestAskTapQuestionLoginHandoff(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for login handoff result")
+	}
+}
+
+func TestCallBrowserToolNormalizesNilArgs(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	c := &stdioMCPClient{
+		label:   "test",
+		stdin:   pw,
+		pending: make(map[int64]chan stdioRPCResponse),
+		done:    make(chan struct{}),
+		exited:  make(chan struct{}),
+	}
+	go func() {
+		buf := make([]byte, 4096)
+		n, _ := pr.Read(buf)
+		var req struct {
+			ID     int64          `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.Unmarshal(buf[:n], &req)
+		respBytes, _ := json.Marshal(map[string]any{"content": []MCPContent{{Type: "text", Text: "1: about:blank [selected]"}}})
+		c.pendingMu.Lock()
+		ch := c.pending[req.ID]
+		delete(c.pending, req.ID)
+		c.pendingMu.Unlock()
+		if ch != nil {
+			if _, ok := req.Params["arguments"].(map[string]any); !ok {
+				ch <- stdioRPCResponse{Error: &struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				}{Code: -32602, Message: "arguments must be object, got null"}}
+				return
+			}
+			ch <- stdioRPCResponse{Result: respBytes}
+		}
+	}()
+
+	got, err := callBrowserTool(context.Background(), c, "list_pages", nil)
+	if err != nil {
+		t.Fatalf("callBrowserTool with nil args failed: %v", err)
+	}
+	if !strings.Contains(got, "about:blank") {
+		t.Fatalf("unexpected result: %q", got)
 	}
 }
