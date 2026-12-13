@@ -799,13 +799,13 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 		owner, oerr := w.e.handoffOwnerChat(h)
 		if oerr != nil {
 			slog.Error("team watch: parked task owner unresolved", "board", h.Board, "error", oerr)
-			if err := w.e.recordChatStopException(it, h.Chat, notice, now); err != nil {
+			if err := recordChatStopException(w.e, it, h.Chat, notice, now); err != nil {
 				slog.Error("team watch: save owner exception failed", "board", h.Board, "error", err)
 			}
 		} else {
 			if !w.e.wakeInternalChatStop(it, owner, notice) {
 				slog.Error("team watch: parked task owner not woken", "chat", owner, "board", h.Board)
-				if err := w.e.recordChatStopException(it, owner, notice, now); err != nil {
+				if err := recordChatStopException(w.e, it, owner, notice, now); err != nil {
 					slog.Error("team watch: save wake exception failed", "board", h.Board, "error", err)
 				}
 				if serr := w.sendOwner(p, h, notice+"\n异常：无法唤醒内部负责人，需要人工处理。"); serr != nil {

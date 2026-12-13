@@ -103,8 +103,8 @@ func loadTeamChatState(path string) *teamChatState {
 
 // updateTeamChatStates runs in the board pass (runTeamBoard), on the lead.
 func (e *Engine) updateTeamChatStates(now time.Time) {
-	e.teamChatStateMu.Lock()
-	defer e.teamChatStateMu.Unlock()
+	e.teamExit.chatStateMu.Lock()
+	defer e.teamExit.chatStateMu.Unlock()
 	path := e.teamChatStatePath()
 	if path == "" {
 		return
@@ -201,9 +201,9 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 	}
 }
 
-func (e *Engine) recordChatStopException(item teamTaskBoardItem, chat, text string, now time.Time) error {
-	e.teamChatStateMu.Lock()
-	defer e.teamChatStateMu.Unlock()
+func recordChatStopException(e *Engine, item teamTaskBoardItem, chat, text string, now time.Time) error {
+	e.teamExit.chatStateMu.Lock()
+	defer e.teamExit.chatStateMu.Unlock()
 	path := e.teamChatStatePath()
 	if path == "" {
 		return fmt.Errorf("team chat state is unavailable for task #%d", item.ID)

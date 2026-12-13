@@ -13,7 +13,7 @@ import (
 )
 
 // #988 (user 11-22 「谁布置的任务 需要拍板或者做完了要@他」): the final report opens with the
-// mention of whoever set the task — on the lead's pass and on the unchecked post after the timeout.
+// mention of whoever set the task on the lead's pass, including a pass after an acceptance timeout.
 // A bot or timer assigner gets the owner (admin_from); a row from before the field gets none.
 func TestReportMentionsAssigner(t *testing.T) {
 	for _, tc := range []struct {
@@ -34,13 +34,21 @@ func TestReportMentionsAssigner(t *testing.T) {
 				item.Assigner = tc.assigner
 				writeReviewBoard(t, e, *item)
 				holdForTest(t, e, p, item, "")
+				if got := p.sentTo("discord:chat1"); len(got) != 0 {
+					t.Fatalf("report posted before acceptance: %q", got)
+				}
 				if timeout {
 					key := e.heldReportFor(46).Key
 					e.teamExit.mu.Lock()
 					e.teamExit.reports[key].CreatedAt = time.Now().Add(-leadAcceptTimeout - time.Second)
 					e.teamExit.mu.Unlock()
 					e.recoverPendingReports(true)
-				} else if w := verdictCall(t, e, 46, "pass", "逐条：做到了"); w.Code != 200 {
+					assertHeldReportException(t, e, 46, "acceptance_timeout")
+					if got := p.sentTo("discord:chat1"); len(got) != 0 {
+						t.Fatalf("timeout posted unaccepted report: %q", got)
+					}
+				}
+				if w := verdictCall(t, e, 46, "pass", "逐条：做到了"); w.Code != 200 {
 					t.Fatalf("pass = %d %s", w.Code, w.Body)
 				}
 				got := p.sentTo("discord:chat1")

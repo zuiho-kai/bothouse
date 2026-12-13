@@ -38,6 +38,13 @@ func TestReplyTaskIDOnlyPlatformEndToEnd(t *testing.T) {
 	inputPrompt(t, ag)
 	inputDone(ag, "[report] #7 背景：你让我做这件事。\n登录不再掉线了\n要你做的：没有。\n给你的：无\n我加的：无\n改了重连逻辑，已在本机验过")
 	exitByCommand(t, e, wsKey, "[report] #7 背景：你让我做这件事。\n登录不再掉线了\n要你做的：没有。\n给你的：无\n我加的：无\n改了重连逻辑，已在本机验过")
+	inputWait(t, func() bool { return e.heldReportFor(7) != nil })
+	if got := p.sentTo("idonly:chat1"); len(got) != 0 {
+		t.Fatalf("unverified report reached the chat: %q", got)
+	}
+	if err := e.deliverHeldReport(e.heldReportFor(7).Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
 	// The four parts only; details are not posted (user 10-30, 2795ca4a).
 	inputWait(t, func() bool { return len(p.sentTo("idonly:chat1")) == 1 })
 	var postID, post string

@@ -44,20 +44,17 @@ func stallSetDue(t *testing.T, w *handoffWatch, key string, due time.Time) {
 	}
 }
 
-// Two tasks of one chat handed out 4 s apart are one round, and both are reported although neither
-// workspace said anything.
 func TestWatchRoundTakesTasksHandedOutSecondsApart(t *testing.T) {
 	e, p, w := stallFixture(t, 2)
 	w.progress = func(string, TeamHandoff, time.Time) (watchProgress, error) { return watchProgressReal, nil }
 	due := handoffsOf(e, "discord:ws1")[0].Due
 	stallSetDue(t, w, "discord:ws2", due.Add(4*time.Second))
 	w.tick(due)
-	sent := strings.Join(p.sentTo("discord:chatA"), "\n")
-	if !strings.Contains(sent, "#901 进度") || !strings.Contains(sent, "#902 进度") {
-		t.Fatalf("both tasks reported in the one round, got %q", sent)
+	if sent := p.sentTo("discord:chatA"); len(sent) != 0 {
+		t.Fatalf("routine progress reached chat: %q", sent)
 	}
 	a, b := handoffsOf(e, "discord:ws1")[0], handoffsOf(e, "discord:ws2")[0]
-	if a.Renewed != 1 || b.Renewed != 1 || !a.Due.Equal(b.Due) {
+	if a.Renewed != 1 || b.Renewed != 1 || !a.Due.Equal(b.Due) || !a.Due.After(due.Add(4*time.Second)) {
 		t.Fatalf("both checked, one next round: %+v %+v", a, b)
 	}
 }

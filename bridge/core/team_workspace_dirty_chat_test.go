@@ -35,6 +35,17 @@ func TestWorkspaceDirtyChatRepairedToOwner(t *testing.T) {
 	}
 	exitBoardItem(t, e, 7, "收口")
 	e.forwardWorkspaceExit(p, exitWSKey, "[report] #7 背景：你让我做这件事。\n收口结果\n要你做的：没有。\n给你的：无\n我加的：无")
+	if rec := e.heldReportFor(7); rec == nil || !rec.Held || rec.Chat != "chatA" {
+		t.Fatalf("report not held for repaired owner: %+v", rec)
+	}
+	for _, ch := range []string{"discord:chatA", "discord:ws2", "discord:ws1"} {
+		if got := p.sentTo(ch); len(got) != 0 {
+			t.Fatalf("report reached %s before acceptance: %q", ch, got)
+		}
+	}
+	if response := verdictCall(t, e, 7, "pass", "逐条：收口结果已核实"); response.Code != 200 {
+		t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+	}
 	if got := p.sentTo("discord:chatA"); len(got) != 1 || !strings.Contains(got[0], "收口结果") {
 		t.Fatalf("chatA got %q", got)
 	}

@@ -102,7 +102,7 @@ func TestInboxOwnerFailureRemainsUntilTaskContinues(t *testing.T) {
 		}
 	}
 	writeItem()
-	if err := fixture.e.recordChatStopException(item, item.Chat, "内部负责人无法唤醒", now); err != nil {
+	if err := recordChatStopException(fixture.e, item, item.Chat, "内部负责人无法唤醒", now); err != nil {
 		t.Fatal(err)
 	}
 	items := inboxReports([]*Engine{fixture.e, fixture.e})

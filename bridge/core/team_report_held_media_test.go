@@ -205,11 +205,17 @@ func TestHeldReportPassPostsSingleFinalVideoAndClearsStaleHeldMedia(t *testing.T
 		t.Fatal("v9 report was not held")
 	}
 	v9Rec := e.heldReportFor(1061)
-	if v9Rec == nil {
-		t.Fatal("missing held v9 report")
+	if v9Rec == nil || !v9Rec.Held {
+		t.Fatalf("v9 report was not held: %+v", v9Rec)
+	}
+	if media, events := p.sentMedia(), p.sentEvents(); len(media) != 0 || len(events) != 0 {
+		t.Fatalf("v9 published before acceptance: media=%q events=%q", media, events)
 	}
 	if !e.rejectHeldReport(v9Rec.Key, "重做第十版") {
 		t.Fatal("failed to reject v9 report")
+	}
+	if media := p.sentMedia(); len(media) != 0 {
+		t.Fatalf("rejected v9 published attachments: %q", media)
 	}
 
 	// Round 2 (v10): re-handback on the same task #1061.
@@ -246,18 +252,17 @@ func TestHeldReportPassPostsSingleFinalVideoAndClearsStaleHeldMedia(t *testing.T
 	}
 
 	v10Rec := e.heldReportFor(1061)
-	if v10Rec == nil {
-		t.Fatal("missing held v10 report")
+	if v10Rec == nil || !v10Rec.Held {
+		t.Fatalf("v10 report was not held: %+v", v10Rec)
 	}
-	if err := e.deliverHeldReport(v10Rec.Key, "逐条：第十版已核，放行", false); err != nil {
-		t.Fatalf("deliver v10 report: %v", err)
+	if media, events := p.sentMedia(), p.sentEvents(); len(media) != 0 || len(events) != 0 {
+		t.Fatalf("v10 published before acceptance: media=%q events=%q", media, events)
+	}
+	if response := verdictCall(t, e, 1061, "pass", "逐条：第十版已核，放行"); response.Code != 200 {
+		t.Fatalf("pass v10 report: %d %s", response.Code, response.Body.String())
 	}
 	got := p.sentMedia()
-	// each round's product was shown 验收中 at hold (v9, then v10); the pass posts nothing again,
-	// and never the numbered review sample.
 	want := []string{
-		"discord:111 黎曼猜想xClaude-v9-抽帧拼图.jpg",
-		"discord:111 1061_1_xClaude_v9_720p.mp4",
 		"discord:111 黎曼猜想xClaude-v10-抽帧拼图.jpg",
 		"discord:111 1061_1_xClaude_v10_720p.mp4",
 	}

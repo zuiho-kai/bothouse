@@ -153,7 +153,6 @@ type Engine struct {
 	mentionHumanGateOn     atomic.Bool
 	humanMentions          humanMentionGate
 	proactiveMu            sync.Mutex
-	teamChatStateMu        sync.Mutex
 	proactiveAuthorization *ProactiveAuthorization
 	// #618 K1: running-turn journal (turn_journal.go), opened on first use.
 	turnJournal     *TurnJournal

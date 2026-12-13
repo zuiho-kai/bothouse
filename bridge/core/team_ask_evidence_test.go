@@ -34,6 +34,13 @@ func TestWorkspaceReportNeedsNoEvidence(t *testing.T) {
 	e, _, p := exitFixture(t, mapParent{"ws1": "chat1"})
 	exitBoardItem(t, e, 7, "第一阶段")
 	e.forwardWorkspaceExit(p, exitWSKey, "[report] #7 背景：你让我做这件事。\n第一阶段做完\n要你做的：没有。\n给你的：无\n我加的：无")
+	inputWait(t, func() bool { return e.heldReportFor(7) != nil })
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("unverified report reached the chat: %q", got)
+	}
+	if err := e.deliverHeldReport(e.heldReportFor(7).Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
 	if got := p.sentTo("discord:chat1"); len(got) != 1 || !strings.Contains(got[0], "第一阶段做完") {
 		t.Fatalf("report forward = %q", got)
 	}

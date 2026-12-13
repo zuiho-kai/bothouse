@@ -28,7 +28,7 @@ func TestTurnJournalQueuedAcceptKeepsInstructionsAcrossRestart(t *testing.T) {
 		t.Fatalf("entries: %+v", got)
 	}
 	prompt := buildTurnResumePrompt(got[0], false)
-	for _, want := range []string{leadAcceptMark, "th ok 1274", "th no 1274", leadUncheckedMark} {
+	for _, want := range []string{leadAcceptMark, "th ok 1274", "th no 1274", "保留交回", "验收异常", "不向用户发布未验收成果"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("resume prompt lost %q", want)
 		}

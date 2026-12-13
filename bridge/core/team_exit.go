@@ -53,10 +53,11 @@ type teamAsk struct {
 }
 
 type teamExitState struct {
-	mu       sync.Mutex
-	resolver WorkspaceParentResolver
-	asks     map[string]*teamAsk
-	loaded   bool
+	chatStateMu sync.Mutex
+	mu          sync.Mutex
+	resolver    WorkspaceParentResolver
+	asks        map[string]*teamAsk
+	loaded      bool
 	// answered holds the board rows answered from the panel's inbox (id -> the row's paused stamp
 	// then), so the row leaves the inbox at once even when the answer went to the workspace's
 	// session and the board still says paused until that turn updates it (management_inbox.go).
@@ -178,6 +179,9 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 			return item != nil
 		}, e.exitBounceCount(sessionKey))
 		problems, hid, hline, legacy = v.Problems, v.ID, v.Line, v.Legacy
+		if item == nil && hid > 0 {
+			item = e.boardItemByID(hid)
+		}
 		if kind == team.ExitKindReport && item != nil {
 			// image work goes back without its side-by-side image, like an [ask] without its self-check
 			notes := readNotes(item.Where)
