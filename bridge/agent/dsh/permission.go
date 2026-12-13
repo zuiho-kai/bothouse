@@ -16,11 +16,12 @@ import (
 // refused and the engine falls back to a fresh session with a handoff (core/engine_turn.go).
 
 // dshPresetPermission is what each preset DSH_PERMISSION_MODE names sets (DSH's own presets:
-// danger-full-access = sandbox danger-full-access + policy never, read-only = sandbox
-// read-only + policy ask).
+// danger-full-access = sandbox danger-full-access + policy never, workspace-write = sandbox
+// workspace-write + policy ask, read-only = sandbox read-only + policy ask).
 var dshPresetPermission = map[string]struct{ sandbox, policy string }{
-	dshFullAccess: {sandbox: "danger-full-access", policy: "never"},
-	dshReadOnly:   {sandbox: "read-only", policy: "ask"},
+	dshFullAccess:     {sandbox: "danger-full-access", policy: "never"},
+	dshWorkspaceWrite: {sandbox: "workspace-write", policy: "ask"},
+	dshReadOnly:       {sandbox: "read-only", policy: "ask"},
 }
 
 // pinnedPermission returns the last sandbox/mode (data.mode) and approval/policy (data.policy)

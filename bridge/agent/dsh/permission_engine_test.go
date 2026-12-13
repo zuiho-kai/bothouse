@@ -29,8 +29,8 @@ func TestDSHPermissionFallbackEngineIngress(t *testing.T) {
 		failLoad        bool
 	}{
 		{name: "reduce permissions", mode: "default", log: pinnedFullAccessLog},
-		{name: "increase permissions", mode: "yolo", log: strings.ReplaceAll(strings.ReplaceAll(pinnedFullAccessLog, "danger-full-access", "read-only"), "never", "ask")},
-		{name: "genuine resume failure", mode: "yolo", log: pinnedFullAccessLog, failLoad: true},
+		{name: "increase permissions", mode: "danger-full-access", log: strings.ReplaceAll(strings.ReplaceAll(pinnedFullAccessLog, "danger-full-access", "read-only"), "never", "ask")},
+		{name: "genuine resume failure", mode: "danger-full-access", log: pinnedFullAccessLog, failLoad: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := map[string]any{}
@@ -81,5 +81,40 @@ func TestDSHPermissionFallbackEngineIngress(t *testing.T) {
 				t.Fatalf("handoff or new request lost: %s", requests)
 			}
 		})
+	}
+}
+
+// Existing DSH members whose stored mode was auto-written "yolo" and who have an existing
+// workspace-write + ask session must keep running in workspace-write and resume that session.
+func TestDSHUpgradeLegacyYoloResumesWorkspaceWriteSession(t *testing.T) {
+	a, record := newPermTestAgent(t, "yolo", nil)
+	const id = "aaaaaaaa-0000-0000-0000-000000000004"
+	legacyLog := strings.ReplaceAll(strings.ReplaceAll(pinnedFullAccessLog, "danger-full-access", "workspace-write"), "never", "ask")
+	writeDSHLog(t, a.home, id, legacyLog)
+	store := filepath.Join(t.TempDir(), "sessions.json")
+	sessions := core.NewSessionManager(store)
+	session := sessions.GetOrCreateActive("test:legacy")
+	session.SetAgentSessionID(id, a.Name())
+	sessions.Save()
+	p := &permissionEnginePlatform{replies: make(chan string, 16)}
+	e := core.NewEngine("test", a, []core.Platform{p}, store, core.LangChinese)
+	t.Cleanup(func() { e.Stop() })
+	e.ReceiveMessage(p, &core.Message{SessionKey: "test:legacy", Platform: p.Name(), MessageID: "resume", UserID: "human", Content: "keep going", Mentioned: true, ReplyCtx: "local"})
+	var output string
+	timeout := time.After(20 * time.Second)
+	for !strings.Contains(output, "permission-session-answer") {
+		select {
+		case reply := <-p.replies:
+			output += reply + "\n"
+		case <-timeout:
+			t.Fatalf("missing answer: %s", output)
+		}
+	}
+	envs, requests := recorded(t, record)
+	if len(envs) != 1 || envs[0] != dshWorkspaceWrite {
+		t.Fatalf("DSH_PERMISSION_MODE = %v, want [%s]", envs, dshWorkspaceWrite)
+	}
+	if !strings.Contains(requests, "session/load\n") || strings.Contains(requests, "session/new\n") {
+		t.Fatalf("expected existing session resumed without fresh session fallback: %s", requests)
 	}
 }

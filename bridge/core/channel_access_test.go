@@ -35,7 +35,7 @@ func TestAccessModeTables(t *testing.T) {
 		}
 	}
 	for mode, want := range map[string]string{"bypassPermissions": "full", "acceptEdits": "edit", "plan": "readonly",
-		"default": "ask", "suggest": "ask", "full-auto": "edit", "weird": "unknown"} {
+		"default": "ask", "suggest": "ask", "full-auto": "edit", "workspace-write": "ask", "danger-full-access": "full", "read-only": "readonly", "weird": "unknown"} {
 		if got := AccessLevelOfMode(mode); got != want {
 			t.Errorf("AccessLevelOfMode(%q) = %q, want %q", mode, got, want)
 		}

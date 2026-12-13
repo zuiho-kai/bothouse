@@ -481,20 +481,24 @@ func runMain() {
 	// Roles set up before new roles defaulted to full-auto (#225) still ask for
 	// approval; give the ones that never chose a mode the same default, once.
 	// Never blocks startup: a failed write is rolled back and retried next start.
-	applied, backup, err := config.MigrateYoloDefaults(cfg.DataDir, cfg)
-	if err != nil {
-		slog.Warn("upgrade: permission-mode migration incomplete, continuing startup", "error", err)
-	}
-	if len(applied) > 0 {
-		if newCfg, lerr := config.Load(configPath); lerr != nil {
-			slog.Warn("upgrade: config does not load after permission-mode migration, restoring backup", "backup", backup, "error", lerr)
-			if rerr := config.RestoreConfigBackup(backup); rerr != nil {
-				slog.Error("upgrade: restore config backup failed", "backup", backup, "error", rerr)
+	runModeMigration := func(fn func(string, *config.Config) ([]config.AgentOptionEdit, string, error)) {
+		applied, backup, err := fn(cfg.DataDir, cfg)
+		if err != nil {
+			slog.Warn("upgrade: permission-mode migration incomplete, continuing startup", "error", err)
+		}
+		if len(applied) > 0 {
+			if newCfg, lerr := config.Load(configPath); lerr != nil {
+				slog.Warn("upgrade: config does not load after permission-mode migration, restoring backup", "backup", backup, "error", lerr)
+				if rerr := config.RestoreConfigBackup(backup); rerr != nil {
+					slog.Error("upgrade: restore config backup failed", "backup", backup, "error", rerr)
+				}
+			} else {
+				cfg = newCfg
 			}
-		} else {
-			cfg = newCfg
 		}
 	}
+	runModeMigration(config.MigrateYoloDefaults)
+	runModeMigration(config.MigrateDSHSafeMode)
 	// Roles the migration could not give a mode (dotted/inline options, agent
 	// types with no default mode): say once in the log they may still ask.
 	if _, err := config.HintRolesWithoutKnownMode(cfg.DataDir, cfg); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,10 +76,12 @@ func TestDSHResumePermissionAllowed(t *testing.T) {
 		env  map[string]any
 		log  string
 	}{
-		"same preset (yolo)":    {mode: "yolo", log: pinnedFullAccessLog},
-		"log has no events":     {mode: "default", log: `{"type":"turn/start","seq":1,"time":1,"data":{}}` + "\n"},
-		"no log":                {mode: "default"},
-		"user env names preset": {mode: "default", env: map[string]any{"DSH_PERMISSION_MODE": "workspace-write"}, log: pinnedFullAccessLog},
+		"same preset (danger-full-access)": {mode: "danger-full-access", log: pinnedFullAccessLog},
+		"same preset (workspace-write)":    {mode: "workspace-write", log: strings.ReplaceAll(strings.ReplaceAll(pinnedFullAccessLog, "danger-full-access", "workspace-write"), "never", "ask")},
+		"legacy yolo keeps workspace-write": {mode: "yolo", log: strings.ReplaceAll(strings.ReplaceAll(pinnedFullAccessLog, "danger-full-access", "workspace-write"), "never", "ask")},
+		"log has no events":                {mode: "default", log: `{"type":"turn/start","seq":1,"time":1,"data":{}}` + "\n"},
+		"no log":                           {mode: "default"},
+		"user env names preset":            {mode: "default", env: map[string]any{"DSH_PERMISSION_MODE": "workspace-write"}, log: pinnedFullAccessLog},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, _ := newPermTestAgent(t, c.mode, c.env)

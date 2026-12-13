@@ -131,8 +131,8 @@ func TestMigrateYoloDefaults(t *testing.T) {
 	if len(applied) != 4 {
 		t.Fatalf("applied = %+v", applied)
 	}
-	// 1. missing mode -> type's full-auto mode (dsh: yolo, as the wizard); 2. explicit modes kept.
-	want := map[string]any{"cc": "bypassPermissions", "cx": "yolo", "cur": "force", "dflt": "default", "pln": "plan", "dsh1": "yolo"}
+	// 1. missing mode -> type's default mode (dsh: workspace-write); 2. explicit modes kept.
+	want := map[string]any{"cc": "bypassPermissions", "cx": "yolo", "cur": "force", "dflt": "default", "pln": "plan", "dsh1": "workspace-write"}
 	got := loadModes(t)
 	for k, v := range want {
 		if got[k] != v {
@@ -470,13 +470,13 @@ func TestMigrateACPDSHOnOldDataDir(t *testing.T) {
 	for _, e := range applied {
 		names = append(names, e.Project+"="+e.Value)
 	}
-	if strings.Join(names, ",") != "cursor-acp=yolo,dsh1=yolo" {
+	if strings.Join(names, ",") != "cursor-acp=yolo,dsh1=workspace-write" {
 		t.Fatalf("applied = %v", names)
 	}
-	// acp/dsh without mode -> yolo; acp with a mode, claudecode with a mode, and a
+	// acp without mode -> yolo; dsh without mode -> workspace-write; acp/claudecode with a mode, and a
 	// claudecode whose mode was removed after the first migration are not touched.
 	got := loadModes(t)
-	want := map[string]any{"cursor-acp": "yolo", "dsh1": "yolo", "acp-moded": "plan", "cc": "bypassPermissions", "cc-cleared": nil, "acp-dot": nil}
+	want := map[string]any{"cursor-acp": "yolo", "dsh1": "workspace-write", "acp-moded": "plan", "cc": "bypassPermissions", "cc-cleared": nil, "acp-dot": nil}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s mode = %v, want %v", k, got[k], v)
@@ -561,5 +561,77 @@ func TestIsCursorACP(t *testing.T) {
 		if got := isCursorACP(c.opts); got != c.want {
 			t.Errorf("isCursorACP(%v) = %v, want %v", c.opts, got, c.want)
 		}
+	}
+}
+
+func TestMigrateDSHSafeMode(t *testing.T) {
+	const raw = `[[projects]]
+name = "dsh-legacy"
+[projects.agent]
+type = "dsh"
+[projects.agent.options]
+mode = "yolo"
+[[projects.platforms]]
+type = "feishu"
+
+[[projects]]
+name = "dsh-explicit-full"
+[projects.agent]
+type = "dsh"
+[projects.agent.options]
+mode = "danger-full-access"
+[[projects.platforms]]
+type = "feishu"
+
+[[projects]]
+name = "dsh-ro"
+[projects.agent]
+type = "dsh"
+[projects.agent.options]
+mode = "read-only"
+[[projects.platforms]]
+type = "feishu"
+
+[[projects]]
+name = "cc"
+[projects.agent]
+type = "claudecode"
+[projects.agent.options]
+mode = "yolo"
+[[projects.platforms]]
+type = "feishu"
+`
+	dataDir := setupMigrate(t, raw)
+	cfg, err := Load(ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, backup, err := MigrateDSHSafeMode(dataDir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied) != 1 || applied[0].Project != "dsh-legacy" || applied[0].Value != "workspace-write" {
+		t.Fatalf("applied = %+v", applied)
+	}
+	if len(backups(t)) != 1 || backups(t)[0] != backup {
+		t.Fatalf("backups = %v, want [%s]", backups(t), backup)
+	}
+	want := map[string]any{
+		"dsh-legacy":        "workspace-write",
+		"dsh-explicit-full": "danger-full-access",
+		"dsh-ro":            "read-only",
+		"cc":                "yolo",
+	}
+	got := loadModes(t)
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s mode = %v, want %v", k, got[k], v)
+		}
+	}
+	assertTomllibLoads(t, ConfigPath)
+	// Running again after user explicitly sets yolo does not touch it a second time.
+	cfg, _ = Load(ConfigPath)
+	if again, _, err := MigrateDSHSafeMode(dataDir, cfg); err != nil || len(again) != 0 {
+		t.Fatalf("second run applied=%v err=%v", again, err)
 	}
 }

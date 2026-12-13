@@ -116,17 +116,29 @@ func recorded(t *testing.T, record string) (envs []string, requests string) {
 
 func TestDSHPermissionMode(t *testing.T) {
 	for mode, want := range map[string]string{
-		"yolo": dshFullAccess, "bypassPermissions": dshFullAccess, "force": dshFullAccess,
-		"default": dshReadOnly, "": dshReadOnly, "ask": dshReadOnly,
+		"danger-full-access": dshFullAccess, "full-access": dshFullAccess,
+		"read-only": dshReadOnly, "readonly": dshReadOnly, "plan": dshReadOnly,
+		"default": dshWorkspaceWrite, "": dshWorkspaceWrite, "ask": dshWorkspaceWrite,
+		"workspace-write": dshWorkspaceWrite, "yolo": dshWorkspaceWrite,
 	} {
 		if got := dshPermissionMode(mode); got != want {
 			t.Errorf("dshPermissionMode(%q) = %q, want %q", mode, got, want)
 		}
 	}
+	modes := (&Agent{}).PermissionModes()
+	if len(modes) != 3 || modes[0].Key != dshWorkspaceWrite || modes[1].Key != dshReadOnly || modes[2].Key != dshFullAccess {
+		t.Fatalf("PermissionModes() = %+v, want 3 DSH presets", modes)
+	}
 }
 
 func TestDSHSessionEnvFollowsMode(t *testing.T) {
-	for mode, want := range map[string]string{"yolo": dshFullAccess, "default": dshReadOnly} {
+	for mode, want := range map[string]string{
+		"danger-full-access": dshFullAccess,
+		"workspace-write":    dshWorkspaceWrite,
+		"default":            dshWorkspaceWrite,
+		"read-only":          dshReadOnly,
+		"yolo":               dshWorkspaceWrite,
+	} {
 		t.Run(mode, func(t *testing.T) {
 			a, record := newPermTestAgent(t, mode, nil)
 			s := startPermSession(t, a)
@@ -143,7 +155,7 @@ func TestDSHSessionEnvFollowsMode(t *testing.T) {
 }
 
 func TestDSHConfiguredPermissionModeKept(t *testing.T) {
-	a, record := newPermTestAgent(t, "yolo", map[string]any{"DSH_PERMISSION_MODE": "workspace-write"})
+	a, record := newPermTestAgent(t, "danger-full-access", map[string]any{"DSH_PERMISSION_MODE": "workspace-write"})
 	s := startPermSession(t, a)
 	s.Close()
 	if envs, _ := recorded(t, record); len(envs) != 1 || envs[0] != "workspace-write" {
@@ -154,12 +166,12 @@ func TestDSHConfiguredPermissionModeKept(t *testing.T) {
 func TestDSHModeChangeAppliesNextSession(t *testing.T) {
 	a, record := newPermTestAgent(t, "default", nil)
 	s := startPermSession(t, a)
-	a.SetMode("yolo")
+	a.SetMode("danger-full-access")
 	live, ok := s.(interface{ SetLiveMode(string) bool })
 	if !ok {
 		t.Fatalf("session %T has no SetLiveMode", s)
 	}
-	if live.SetLiveMode("yolo") {
+	if live.SetLiveMode("danger-full-access") {
 		t.Fatal("SetLiveMode reported success on DSH")
 	}
 	s.Close()
@@ -169,7 +181,7 @@ func TestDSHModeChangeAppliesNextSession(t *testing.T) {
 	if strings.Contains(requests, "session/set_mode") {
 		t.Fatalf("sent session/set_mode to DSH:\n%s", requests)
 	}
-	if len(envs) != 2 || envs[0] != dshReadOnly || envs[1] != dshFullAccess {
-		t.Fatalf("DSH_PERMISSION_MODE per session = %v, want [%s %s]", envs, dshReadOnly, dshFullAccess)
+	if len(envs) != 2 || envs[0] != dshWorkspaceWrite || envs[1] != dshFullAccess {
+		t.Fatalf("DSH_PERMISSION_MODE per session = %v, want [%s %s]", envs, dshWorkspaceWrite, dshFullAccess)
 	}
 }

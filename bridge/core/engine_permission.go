@@ -412,7 +412,7 @@ var (
 // isYoloModeStr reports whether a mode string represents YOLO / full-auto permission mode.
 func isYoloModeStr(mode string) bool {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "yolo", "bypasspermissions", "bypass-permissions", "bypass_permissions", "force":
+	case "yolo", "bypasspermissions", "bypass-permissions", "bypass_permissions", "force", "danger-full-access", "full-access":
 		return true
 	default:
 		return false
