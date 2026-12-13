@@ -14,8 +14,10 @@ import (
 	"github.com/chenhg5/cc-connect/scope"
 )
 
+const agentName = "acp"
+
 func init() {
-	core.RegisterAgent("acp", New)
+	core.RegisterAgent(agentName, New)
 }
 
 // Agent runs an ACP (Agent Client Protocol) agent subprocess over stdio JSON-RPC.
@@ -217,7 +219,7 @@ func parseStringSlice(v any) []string {
 	}
 }
 
-func (a *Agent) Name() string { return "acp" }
+func (a *Agent) Name() string { return agentName }
 
 func (a *Agent) SetWorkDir(dir string) {
 	a.mu.Lock()

@@ -21,8 +21,10 @@ import (
 	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
 
+const agentName = "codex"
+
 func init() {
-	core.RegisterAgent("codex", New)
+	core.RegisterAgent(agentName, New)
 }
 
 // Agent drives OpenAI Codex CLI using `codex exec --json`.
@@ -201,7 +203,7 @@ func normalizeReasoningEffort(raw string) string {
 	}
 }
 
-func (a *Agent) Name() string { return "codex" }
+func (a *Agent) Name() string { return agentName }
 
 // ReportsContextCompaction: only the app-server backend reports contextCompaction items
 // (appserver_session.go); exec runs compact inside codex without telling the bridge.

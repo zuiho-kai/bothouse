@@ -966,8 +966,9 @@ func (e *Engine) onTurnPermissionRequest(turn *interactiveTurn, p Platform, rv r
 	autoApprove := turn.state.approveAll || stateAutoApproves(turn.state)
 	turn.state.mu.Unlock()
 	autoApprove = autoApprove || e.turnAutoApproves(turn.state)
+	alwaysAsk, _ := event.Metadata[MetaAlwaysAskPermission].(bool)
 
-	if autoApprove && !isAskQuestion {
+	if autoApprove && !isAskQuestion && !alwaysAsk {
 		slog.Debug("auto-approving (approve-all)", "request_id", event.RequestID, "tool", event.ToolName)
 		_ = e.respondTurnPermission(turn.state, turn.agentSession, event.RequestID, PermissionResult{
 			Behavior:     "allow",

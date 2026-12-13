@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 const (
@@ -21,8 +23,11 @@ var callerEnv = []string{"CC_PROJECT", "CC_SESSION_KEY", "CC_DATA_DIR"}
 // executable is the bridge binary; a variable so tests can fix it.
 var executable = os.Executable
 
-// hasTools is HasTools; a variable so tests can fix it.
-var hasTools = HasTools
+// hasToolsFor is core.HasTapToolsFor; a variable so tests can fix it.
+var hasToolsFor = core.HasTapToolsFor
+
+// isDesktop reports whether the bridge runs inside a desktop app; a variable so tests can fix it.
+var isDesktop = core.IsDesktop
 
 // MCPServer is one stdio MCP server a session mounts.
 type MCPServer struct {
@@ -37,7 +42,15 @@ type MCPServer struct {
 // runs in a channel folder or the bridge has a tool that is not a probe (HasTools). With only
 // probe tools a session outside a channel folder mounts nothing and starts as it did before.
 func MCPServers(sc Scope) []MCPServer {
-	if !sc.InChannel() && !hasTools() {
+	return MCPServersForCLI(sc, "")
+}
+
+// MCPServersForCLI is like MCPServers, gated for a specific CLI adapter (e.g. "codex",
+// "claudecode", "acp"). CLIs with native support omit excluded tools and desktop-only tools are
+// omitted when not running inside the desktop app.
+func MCPServersForCLI(sc Scope, cli string) []MCPServer {
+	desktop := isDesktop()
+	if !sc.InChannel() && !hasToolsFor(cli, desktop) {
 		return nil
 	}
 	bin, err := executable()
@@ -45,10 +58,17 @@ func MCPServers(sc Scope) []MCPServer {
 		slog.Warn("scope: bridge binary not found, bridge tools not mounted", "err", err)
 		return nil
 	}
+	args := []string{ServeArg}
+	if cli != "" {
+		args = append(args, "--cli", cli)
+	}
+	if desktop {
+		args = append(args, "--desktop")
+	}
 	return []MCPServer{{
 		Name:    ServerName,
 		Command: bin,
-		Args:    []string{ServeArg},
+		Args:    args,
 		EnvVars: append([]string(nil), callerEnv...),
 	}}
 }
