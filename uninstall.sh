@@ -12,7 +12,8 @@
 #     systemd user unit bothouse.service / cc-connect.service
 #   - running bothouse processes and what they started (channel page, DSH web, desktop pet, gate)
 #   - data and settings: ~/.bothouse, ~/.cc-connect (old name), ~/.conest-collab (channel page),
-#     the app's caches and web storage, the desktop pet's data
+#     the app's caches and web storage, the desktop pet's data, the computer-use driver and its data
+#     (~/.bothouse/tools/cua-driver; its running driver is stopped with the other processes under ~/.bothouse)
 #   - what bothouse wrote into other tools: its hooks in ~/.claude, its skills in ~/.agents/~/.claude/~/.gemini,
 #     its channel plugins in DSH profiles
 #   - the PATH line install.sh added to your shell config (only when nothing else is left in that folder)

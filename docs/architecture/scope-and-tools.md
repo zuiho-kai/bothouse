@@ -68,7 +68,7 @@ CLI (Claude Code / Codex / ACP agent)
   ```
 
   - `RegisterTapTool` panics on a name registered twice, so a clash between two lines shows at startup.
-  - `mcp-tap` is the same binary, so `tools/list` shows the tool with no other change. Do not edit `scope/mcp.go`, `scope/tools.go` or `handleTap`.
+  - `mcp-tap` is the same binary, so `tools/list` shows the tool with no other change. Do not edit `scope/mcp.go`, `scope/tools.go` or `handleTap`; a CLI with the feature built in is left out with `NativeIn` (see Computer use).
   - `Probe: true` marks a tool that only reports bridge state.
   - `Handle` returns the text the CLI gets. An error becomes an MCP tool error with the error's text.
   - A working sample with arguments and approval is `core/api_tap_testtool.go` (`bothouse_test_echo`). It is compiled only with `-tags taptest`.
@@ -96,6 +96,22 @@ Measured on 2026-12-11 in an isolated bridge with the desktop page, in a channel
 An ACP agent that ignores `mcpServers` in `session/new` will not list the tools. That depends on the agent and is not checked by the bridge.
 
 In a channel that is not bound to a folder, a bridge with only the probe starts Claude Code and Codex without the server (same arguments as before). A bridge built with a tool that is not a probe (`-tags taptest`) mounts the server there and both CLIs call the tool.
+
+## Computer use
+
+Issue #3205. Off until `bothouse computer install`; user guide: [computer-use.md](../computer-use.md).
+
+| Piece | File | What |
+|---|---|---|
+| `IsDesktopApp()` | `core/desktop_app.go` | **The** "is this the desktop app" check, also for the built-in browser (#3206). macOS: the program runs inside a `.app` bundle (the launchd service runs the same program), or LaunchServices opened it (`XPC_SERVICE_NAME=application.*`, same test as `daemon.OpenedAsApp`). Windows: the tray entry marked the process (`MarkDesktopApp`). A program installed by `install.sh` is not the desktop app. |
+| Driver host | `core/computer_driver.go` | `StartComputerDriver(dataDir)` (from `main` after the API server) starts one resident `cua-driver serve --embedded --socket <data>/run/cua.sock` on the desktop app with the driver installed; `StopComputerDriver` (from `APIServer.Stop`) stops it. The bridge program starts it itself, never through `open`, so macOS counts the permissions against Bothouse. A driver that exits is started again on the next call (at most 5 starts a minute). Calls go through `cua-driver call --socket`; cancelling the call's context (the CLI's call ended, `/stop`) kills it. |
+| Pinned driver | `core/computer_driver.go` | `ComputerDriverVersion` and `computerDriverPackages` (release URL + SHA-256 per arch). `InstallComputerDriver` downloads, checks the checksum, unpacks as released (vendor signature kept) into `<data>/tools/cua-driver/<version>`. The driver's environment points HOME and `CUA_*` at `<data>/tools/cua-driver/home` and turns telemetry and update checks off. |
+| Command | `cmd/cc-connect/computer.go` | `bothouse computer install|status|uninstall`. `install` refuses on a bridge that is not the desktop app ("needs the desktop app"). |
+| Tool | `core/api_tap_computer.go` | `bothouse_computer {action, args}`: `action` is one of an allow-list of cua-driver tools (no browser, clipboard, script, kill, virtual display, config or update tools), `args` goes to the driver unchanged. Screenshots come back as file paths. `Enabled` is `computerAvailable` (desktop app + driver installed), so a command-line bridge never lists it. |
+
+- **Native first.** `TapTool.NativeIn` lists the agents with the feature built in (`codex`). `/tap/tools?project=` (sent by `mcp-tap`) leaves the tool out for them and `/tap` refuses their calls; `scope.MCPServersFor(sc, "codex")` (Codex `scopeToolArgs`) does not count it, so the tool alone does not mount the bridge's server in a Codex session. Claude Code's own computer use needs an interactive session (the bridge runs stream-json), so Claude Code uses the bridge's tool.
+- **Approval.** `TapTool.Ask(call)` sees the caller and returns a `TapInsist`, carried on the request as `Event.PermissionInsist`; `permissionAutoApproves` (`core/api_tap.go`) decides in `onTurnPermissionRequest`. The first action on an app in a session asks with `TapInsistOverMode`: the card shows even in an approve-all mode; "allow all for this session" still answers. `delivery_mode: "foreground"`, `scope: "desktop"` and `bring_to_front` ask with `TapInsistAlways`. A refusal from the driver is returned as is; the bridge never retries in the foreground.
+- **Recording.** `/tap` logs each call with project and channel. The driver runs one action at a time; the bridge has no queue.
 
 ## Persona files and `/memory`
 
