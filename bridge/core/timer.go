@@ -1019,11 +1019,15 @@ func formatRemaining(d time.Duration) string {
 	return fmt.Sprintf("%dh%dm", hours, mins)
 }
 
+func (job *TimerJob) shouldNotifyMissed() bool {
+	return job != nil && !job.Handoff && !job.Mute && job.resume == nil && job.TaskReview == nil && !job.WaitUserQuiet
+}
+
 // noticeMissed tells the job's chat that a timer the user set was skipped because the bridge was
 // down past its time (#1492 常识：被跳过要留一句话). A handoff, a resume or a muted job posts
 // nothing: those are recovered by turn resume or were never meant to speak.
 func (ts *TimerScheduler) noticeMissed(job *TimerJob) {
-	if job == nil || job.Handoff || job.Mute || job.resume != nil || job.TaskReview != nil {
+	if !job.shouldNotifyMissed() {
 		return
 	}
 	ts.mu.RLock()
