@@ -333,9 +333,9 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 			if err := e.deliverHeldReport(e.heldReportFor(7).Key, "逐条：已核", false); err != nil {
 				t.Fatal(err)
 			}
-			inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) == 1 })
+			inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) >= 1 })
 			posts := p.sentTo("discord:chat1")
-			passed := posts[len(posts)-1]
+			passed := posts[0]
 			t.Logf("chat post:\n%s", passed)
 			if _, give, ok := strings.Cut(c.body, "给你的："); ok {
 				if u := exitURLRe.FindString(strings.SplitN(give, "\n", 2)[0]); u != "" {
@@ -351,6 +351,15 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 				inputWait(t, func() bool { return len(p.filesTo("discord:chat1")) == len(c.files) })
 			}
 			time.Sleep(50 * time.Millisecond) // nothing more may follow
+			wantPosts := 1
+			for _, name := range c.files {
+				if isVideoFile(FileAttachment{FileName: name}) {
+					wantPosts++
+				}
+			}
+			if got := len(p.sentTo("discord:chat1")); got != wantPosts {
+				t.Fatalf("chat posts = %d, want %d", got, wantPosts)
+			}
 			if got := p.filesTo("discord:chat1"); strings.Join(got, ",") != strings.Join(c.files, ",") {
 				t.Fatalf("files posted with the passed report = %v, want %v", got, c.files)
 			}
