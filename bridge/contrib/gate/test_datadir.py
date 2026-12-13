@@ -157,6 +157,14 @@ class DataDir(unittest.TestCase):
         self.assertEqual(sorted(x.name for x in live.rglob("*") if x.is_file()),
                          ["board.jsonl", "config.toml"])
 
+    def test_import_survives_unusable_tempdir(self):
+        p = spawn(self.home,
+                  "import tempfile; tempfile.gettempdir = lambda: (_ for _ in ()).throw(FileNotFoundError('no tmp')); "
+                  "import datadir; print(datadir.data_dir())",
+                  BOTHOUSE_DATA_DIR=str(self.home / "data"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), str(self.home / "data"))
+
 
 if __name__ == "__main__":
     unittest.main()
