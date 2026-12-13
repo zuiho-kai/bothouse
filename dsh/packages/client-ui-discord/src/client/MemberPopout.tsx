@@ -188,7 +188,7 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
           </div>
         )}
         {!human && !guest && <PersonaField key={`persona-${member.id}`} member={member} editable={editable} listPersonas={listPersonas} updateMember={updateMember} t={t} />}
-        {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && (member.cli === undefined || member.cli === 'claude')} listModels={listModels} updateMember={updateMember} t={t} />}
+        {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && (member.cli === undefined || member.cli === 'claude' || member.cli === 'dsh')} listModels={listModels} updateMember={updateMember} t={t} />}
         {!human && !guest && access !== undefined && <PermissionField key={`permission-${member.id}`} member={member} access={access} folderSet={folderSet === true} onPick={onPickAccess} t={t} />}
         {!human && !guest && !editable && <div className={css.popoutNote}>{t('memberReadOnlyHint')}</div>}
         {onRemove !== undefined && <button type="button" className={css.popoutRemove} onClick={() => { onRemove(member) }}>{t('removeMember')}</button>}
@@ -326,14 +326,14 @@ function PersonaField({ member, editable, listPersonas, updateMember, t }: { mem
   )
 }
 
-/** A DSH member's model is a dropdown, a Claude CLI member's a text field; both save by themselves. Others show the text. */
+/** A DSH or DSH CLI member's model is a dropdown, a Claude CLI member's a text field; both save by themselves. Others show the text. */
 function ModelField({ member, editable, listModels, updateMember, t }: { member: ChannelMember; editable: boolean; listModels: () => Promise<readonly ModelRoute[]>; updateMember: Update; t: T }) {
   const [routes, setRoutes] = useState<readonly ModelRoute[] | undefined>(undefined)
   const [picked, setPicked] = useState<string | undefined>(undefined)
   const [note, setNote] = useState<'saving' | 'saved' | undefined>(undefined)
   const [error, setError] = useState<string>()
   useEffect(() => {
-    if (!editable || member.cli !== undefined) return
+    if (!editable || (member.cli !== undefined && member.cli !== 'dsh')) return
     let live = true
     listModels().then((list) => { if (live) setRoutes(list) }).catch(() => { if (live) setRoutes([]) })
     return () => { live = false }
@@ -367,7 +367,7 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
         {note === 'saving' && <span className="bh-feedback" data-tone="pending" role="status"><span className="bh-spinner" aria-hidden="true" />{t('settingsSaving')}</span>}
         {note === 'saved' && <span className="bh-feedback" data-tone="success" role="status">{t('memberSaved')}</span>}
       </div>
-      {member.cli !== undefined
+      {member.cli === 'claude'
         ? <input id={`member-card-model-${member.id}`} className={css.popoutSelect} defaultValue={typeof member.model === 'string' ? member.model : ''} placeholder={t('memberClaudeModelDefault')}
             onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
             onBlur={(event) => {
