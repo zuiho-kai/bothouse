@@ -1840,9 +1840,15 @@ func (m *ManagementServer) handleProjectModels(w http.ResponseWriter, r *http.Re
 	for i, m := range models {
 		names[i] = m.Name
 	}
+	current := displayModelName(ms.GetModel())
+	if current == "" {
+		if defaults, ok := e.agent.(interface{ DefaultModel(context.Context) string }); ok {
+			current = displayModelName(defaults.DefaultModel(fetchCtx))
+		}
+	}
 	mgmtJSON(w, http.StatusOK, map[string]any{
 		"models":  names,
-		"current": ms.GetModel(),
+		"current": current,
 	})
 }
 

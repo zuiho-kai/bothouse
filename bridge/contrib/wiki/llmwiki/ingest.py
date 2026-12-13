@@ -678,51 +678,14 @@ A1 lint ok。A2 第 2–9 步每项都检查过。A3 没有新增事实、没有
 每处修改一行「<path>: <改了什么>」，最后一行列出 2–9 步各自 ok/fixed；无修改则输出 "lint clean"。"""
 SOP_LINT = persona(SOP_LINT + PR_REFERENCES)
 
-SOP_SPLIT = """SPLIT 任务（执行型：照 SOP 做）。下列页面已接近预算，同族切片已由脚本合并过，现在每页是一个超预算的单一主题，按小节拆进它自己的子目录。不增删事实，只搬家。
+SOP_SPLIT = """SPLIT：只按主题给出分组计划，不读写文件，不运行命令。每页的编号仅在该页有效，一组是一整帖或一个独立段落，不能拆开。
+只输出 JSON：{"pages":[{"page":"源路径","parts":[{"name":"topic","desc":"子主题简述","groups":[1,3]}]}]}。
+每个源路径恰好一次。只列要搬走的组，其余留在总览；组号不能重复。不要输出正文、文件路径作为目标或 Wiki-Blocks。
+新页名用小写英文、数字和连字符，不带扩展名，不与同目录页同名或互为「页名-…」。描述用简短单行。
+按主题分到新页，每页尽量低于预算 @SPLIT_TARGET@，不要为了降到预算以下拆开一帖。"""
 
-## 规则
-R1 先读 CLAUDE.md 并遵守（层级、预算、页面格式、一事一页、[[链接]]、不遗忘）。
-R2 只拆下列页面；不发明事实，不删、不改写任何一行：每一行原样落在某一页上（脚本逐行核对，缺一行整次回滚）。
-R3 不在原页同目录新建平级页面（如 X-details.md、X-2.md）：新页只能放进 `<原页目录>/<原页名>/`；原页已是 `<d>/<X>/<X>.md`（子目录总览）时，新页直接放进 `<d>/<X>/`，不建 `<d>/<X>/<X>/`。分页按子主题命名，不用 `<X>-` 开头（会被脚本当成同族并回原页）。脚本核对。
-R4 只改 MEMORY.md、log.md、各域目录里的 *.md（含子域子目录）；log.md 只追加；不运行 git，不改 CLAUDE.md、bin/、隐藏文件。
-
-## SOP
-1. 读 CLAUDE.md、下列每个页面所在目录的 README、下列每个页面。
-2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：留下没搬走的行；不加新行，分页由 README 导航）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
-   按原页的小节或子主题把其余行原样搬进同目录的分页（完整 frontmatter：name、description、metadata.scope），各页都降到预算 @SPLIT_TARGET@ 以下。
-   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行是记忆论坛的一个帖，按帖编号分组，同一帖的行（连同标注原样）搬进同一页，不拆帖；
-   一帖就是一个子主题，先按帖分页，没标注的行再按小节归到最近的帖所在页。脚本核对，一帖散到两页整次回滚。
-3. 写 `<d>/<X>/README.md`（标题行 + 每页一行 `- [名](名.md) — 描述`）；父目录 README 里原来那一行改成目录行 `- [<X>](<X>/README.md) — <描述>`，不新增父目录条目（页面已是总览时只在 `<d>/<X>/README.md` 加分页行）。
-4. `[[<X>]]` 仍指向同名总览，不用改；别的页正文不改（正文行由脚本按原文落位，改了也会被还原）。
-5. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md，如 refs/papers/x>`，下面每页一行说明搬了什么。
-6. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出这些页面。
-
-## 交付
-每处修改一行「<path>: <改了什么>」。
-
-页面（lint --warn 输出）："""
-
-SOP_SPLIT_FULL = """SPLIT 任务（执行型：照 SOP 做）。下列页面已超预算，但它所在目录的 README 已满（条目到上限）、目录也到了最深层，
-不能再建新页、不能再拆子目录。改做法：把它的一部分行原样搬进同目录已有的、主题最近的页。不增删事实，只搬家。
-
-## 规则
-R1 先读 CLAUDE.md 并遵守（预算、页面格式、[[链接]]、不遗忘）。
-R2 不新建任何 .md 文件，不移动、不改名任何文件，不碰别的目录；README 条目数不变（脚本核对，违反整次回滚）。
-R3 每一行原样落在某一页上，不删、不改写（脚本逐行核对，缺一行整次回滚）；只搬整条 bullet，搬进目标页同名小节（没有就建这一节）。
-R4 只改下列页面、它同目录的已有页面和 log.md（只追加）；不运行 git，不改 CLAUDE.md、bin/、隐藏文件。
-
-## SOP
-1. 读 CLAUDE.md、页面所在目录的 README 和目录里每一页。
-2. 按子主题挑出原页里能归到某张同目录页的整段，原样搬过去；原页降到预算 @SPLIT_TARGET@ 以下，接收的页不超过预算 @WARN@（下面列了各页余量）。
-   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行，同一帖编号的行要么都留下、要么一起搬进同一页（标注原样），不拆帖（脚本核对）。
-3. 正文不加新行（拆页只搬原行，新写的行脚本会去掉）；接收页的 description 必要时补一句新主题（frontmatter，不改其他行）。
-4. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md>`，下面每页一行说明搬了什么去哪。
-5. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出原页。
-
-## 交付
-每处修改一行「<path>: <改了什么>」。
-
-页面（lint --warn 输出）："""
+SOP_SPLIT_FULL = """目录已满，禁止新建页。parts 的 name 只能选下面列出的同目录已有页名（不带 .md），省略 desc。
+优先移到主题最近的页，接收页尽量不超过预算 @WARN@。"""
 
 # Over budget in a domain with no free topic slot: CLAUDE.md's other road ("move history to log.md"), not a split
 # that the lint fix round merges back (2026-10-16: 17 splits, 10 merged back; user approved 「域满了就不拆，改走标准里
@@ -3431,6 +3394,114 @@ def sibling_room(page):
     return "\n".join(out)
 
 
+def apply_split_plan(answer, sources, full):
+    """Resolve local group numbers against the exact pages shown to the planner, before writing anything."""
+    try:
+        plans = llmjson.loads(answer)['pages']
+        if not isinstance(plans, list) or sorted(plan['page'] for plan in plans) != sorted(sources):
+            return 'SPLIT: list every source exactly once'
+        writes, renames, entries = {}, [], []
+        for plan in plans:
+            page, parts = plan['page'], plan['parts']
+            source = WIKI / page
+            text, units = sources[page]
+            if source.read_text() != text:
+                return f'SPLIT: {page} changed since grouping'
+            if not isinstance(parts, list) or not parts:
+                return f'SPLIT: {page} needs a nonempty parts list'
+            home = WIKI / split_home(page)
+            overview = home / source.name
+            index = home / 'README.md'
+            if source != overview:
+                if full or home.exists():
+                    return f'SPLIT: unavailable directory for {page}'
+                parent = source.parent / 'README.md'
+                directory = writes.get(parent) or parent.read_text()
+                links = [line for line in directory.splitlines() if line.startswith('- [') and LINK.search(line)
+                         and LINK.search(line)[1] == source.name]
+                if len(links) != 1:
+                    return f'SPLIT: {page} needs one README entry'
+                entry = links[0]
+                writes[parent] = directory.replace(entry, entry.replace(f']({source.name})', f']({source.stem}/README.md)', 1), 1)
+                writes[index] = f'# {source.stem}\n\n{entry}\n'
+                renames.append((source, overview))
+            elif not full:
+                writes[index] = index.read_text()
+            targets = {}
+            entries.append(f"\n## [{time.strftime('%Y-%m-%d')}] restructure | split {page[:-3]}\n")
+            for part in parts:
+                name, groups = part['name'], part['groups']
+                if not isinstance(name, str) or not name or '/' in name or '\\' in name or '\x00' in name:
+                    return 'SPLIT: expected a page name, not a path'
+                dest = home / (name + '.md')
+                if dest in writes or dest == overview or dest == index or dest.is_symlink():
+                    return f'SPLIT: invalid or repeated destination {name}'
+                if full:
+                    if not dest.is_file():
+                        return f'SPLIT: {name} is not an existing sibling'
+                    writes[dest] = dest.read_text()
+                else:
+                    desc = part['desc']
+                    if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name) or dest.exists():
+                        return f'SPLIT: invalid or taken name {name}'
+                    if not isinstance(desc, str) or not desc.strip() or desc.splitlines() != [desc]:
+                        return f'SPLIT: {name} needs a one-line description'
+                    label = json.dumps(desc, ensure_ascii=False)
+                    writes[dest] = f'---\nname: {name}\ndescription: {label}\nmetadata:\n  scope: {label}\n---\n# {desc}\n'
+                    writes[index] = writes[index].rstrip('\n') + f'\n- [{name}]({dest.name}) — {desc}\n'
+                if not isinstance(groups, list) or not groups:
+                    return f'SPLIT: {name} needs group numbers'
+                for number in groups:
+                    if type(number) is not int or not 1 <= number <= len(units) or number in targets:
+                        return f'SPLIT: unknown or repeated group {number!r} on {page}'
+                    targets[number] = dest
+                entries.append(f'- {dest.name}: {len(groups)} 组\n')
+            moves = sorted((row['line'], row, targets[number]) for number, unit in enumerate(units, 1)
+                           if number in targets for row in unit)
+            for _, row, dest in moves:
+                writes[dest] = block_contract.append_block(writes[dest], row['section'], row['text'], create=True)
+            for _, row, dest in reversed(moves):
+                text = block_contract.remove_block(text, row)
+            writes[overview] = text
+    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        return f'SPLIT: invalid grouping plan: {exc}'
+    for source, overview in renames:
+        overview.parent.mkdir()
+        source.rename(overview)
+    for path, text in writes.items():
+        path.write_text(text)
+    with (WIKI / 'log.md').open('a') as stream:
+        stream.writelines(entries)
+    return ''
+
+
+def split_pages(part, full=False):
+    sync_work()
+    sources = {}
+    prompt = [SOP_SPLIT]
+    if full:
+        prompt.append(SOP_SPLIT_FULL)
+    for line, page in part:
+        text = (WIKI / page).read_text()
+        units = block_contract.split_units(block_contract.blocks(page, text))
+        sources[page] = text, units
+        prompt.append(line)
+        if full:
+            prompt.append(sibling_room(page))
+        else:
+            home = split_home(page)
+            room = readme_room(home) - int(not (WIKI / home).exists())
+            prompt.append(f'分页目录 {home}，可新增 {room} 页，已用名：{Path(page).stem} ' +
+                          ' '.join(sorted(path.stem for path in (WIKI / home).glob('*.md'))))
+        for number, unit in enumerate(units, 1):
+            prompt.append(f"组 {number}：" + '\n'.join(row['section'] + ' ' + block_contract.key(row['text']) for row in unit))
+    pages = list(sources)
+    label = ('split-full-plan ' if full else 'split-plan ') + ', '.join(pages)
+    return model_pass(label, '\n'.join(prompt), engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3,
+                      kind='restructure', apply=lambda answer: apply_split_plan(answer, sources, full),
+                      check=lambda: '\n'.join(filter(None, (no_new_pages(), thread_whole(pages)))) if full else split_check(pages))
+
+
 def split_pass(db, at=SPLIT_AT):
     """Pages ≥ `at` of budget are restructured before a model writes more into them (Haiku skips facts rather
     than split). SOP v2 (2026-10-25): merge first, split last. family_pass merges every X-*.md family into X.md;
@@ -3499,19 +3570,13 @@ def split_pass(db, at=SPLIT_AT):
                 return
             part = split[start:start + SPLIT_BATCH]
             pages = [p for _, p in part]
-            res = model_pass("split " + ", ".join(pages), SOP_SPLIT + "\n" + "\n".join(
-                f"{l}  → 拆出的新页只放 {split_home(p)}（不要再建 {split_home(p)}{posixpath.basename(p[:-3])}/）"
-                for l, p in part), engine=SPLIT_ENGINE,
-                             max_delete=MAX_NET_DELETE * 3, kind="restructure", check=lambda: split_check(pages))
+            res = split_pages(part)
             remember(db, pages, res)
     for line, p in full:  # one page per pass: each moves lines into its own directory's pages
         if not round_ready("split-full"):
             return
         log(f"split: {p} sits in a full README at MAX_DEPTH {MAX_DEPTH} → move lines into its directory's pages ({SPLIT_ENGINE})")
-        sync_work()
-        res = model_pass("split-full", SOP_SPLIT_FULL + "\n" + line + "\n同目录各页余量：\n" + sibling_room(p),
-                         engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3, kind="restructure",
-                         check=lambda: "\n".join(x for x in (no_new_pages(), thread_whole([p])) if x))
+        res = split_pages([(line, p)], full=True)
         remember(db, [p], res)
 
 
