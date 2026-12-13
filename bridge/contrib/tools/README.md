@@ -11,7 +11,7 @@ role. "on" copies the scripts to `<data_dir>/tools` (default `~/.bothouse/tools`
 | `peek.py` | what each bot is doing right now: last action, how long ago, last steps (read-only). DSH logs, plain or zstd (the DSH default), are read by `dshlog.py`, installed next to it | uv |
 | `watchvid.py` | turns a video link (Bilibili, YouTube, anything yt-dlp reads) into frames, transcript, bullet comments, top comments and a `watchvid-index.md` | uv, ffmpeg + ffprobe |
 | `websearch.py` | free web search (DuckDuckGo/Bing/Brave via ddgs; Baidu/Sogou/360/Bilibili for Chinese) and page text | uv |
-| `videoread.py` | optional standalone video analyzer via OpenAI Responses API `video_read` (`server` mode) | uv, OpenAI API key |
+| `videoread.py` | optional standalone video analyzer via Responses API (`server` `video_read` or `inline` `input_video`) | uv, OpenAI-compatible key |
 
 ## Install what they need
 
@@ -75,7 +75,8 @@ limits. The query or URL is sent to api.keenable.ai.
 
 ### videoread
 
-Uploads a local video file to the Files API (`purpose=user_data`), runs Responses API `video_read`
-(`execution="server"`, default model `gpt-6.3-astra`), and deletes the uploaded file in `finally` (logging
-redacted cleanup failures to stderr). Reads credentials from `VIDEOREAD_API_KEY`, `OPENAI_API_KEY`, or
-`~/.config/bothouse/videoread.env` (mode `0600`, optional `API_KEY`, `BASE_URL`, `MODEL`).
+Analyzes a local video via Responses API (`--mode auto|server|inline`, default `auto`):
+- `server` (default for non-Gemini models, e.g. `gpt-6.3-astra`): uploads via Files API (`purpose=user_data`), calls Responses API `video_read` (`execution="server"`), and deletes the uploaded file in `finally` (logging redacted cleanup failures to stderr).
+- `inline` (auto-selected for `gemini*` models, or `--mode inline`): sends a base64 `input_video` data URI directly to `/v1/responses` without calling `/v1/files`, for gateways without Files API support.
+
+Reads credentials from `VIDEOREAD_API_KEY`, `OPENAI_API_KEY`, or `~/.config/bothouse/videoread.env` (mode `0600`, optional `API_KEY`, `BASE_URL`, `MODEL`, `MODE`).
