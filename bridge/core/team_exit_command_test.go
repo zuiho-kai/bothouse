@@ -13,8 +13,6 @@ import (
 	"github.com/chenhg5/cc-connect/core/team"
 )
 
-// #775: the exit API must move the task named in the draft, never the newer task
-// occupying the same workspace. Old board-only tasks still have no state record.
 func TestWorkspaceExitAPIKeepsDraftTaskIdentity(t *testing.T) {
 	for _, tracked := range []bool{true, false} {
 		t.Run(fmt.Sprintf("old_task_tracked=%t", tracked), func(t *testing.T) {
@@ -23,8 +21,13 @@ func TestWorkspaceExitAPIKeepsDraftTaskIdentity(t *testing.T) {
 			e.markPlatformReady(p)
 			exitBoardItem(t, e, 765, "旧任务")
 			exitBoardItem(t, e, 771, "新任务")
+			oldHandoff := "old-claim"
 			if tracked {
 				if err := e.ClaimTeamWorkspaceTask("discord:chat1", "ws1", "工作区1", "", "旧任务", 765); err != nil {
+					t.Fatal(err)
+				}
+				oldHandoff = teamHandoffID(handoffsOf(e, "discord:ws1")[0])
+				if _, err := e.ParkTeamWorkspace("discord:ws1"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -32,36 +35,48 @@ func TestWorkspaceExitAPIKeepsDraftTaskIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			current, _, _ := e.TeamTask(771)
-			s := &APIServer{engines: map[string]*Engine{"lead": e}}
-			call := func(id int) WorkspaceExitResult {
+			old, oldKnown, err := e.TeamTask(765)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := handoffsOf(e, "discord:ws1")
+			currentHandoff := teamHandoffID(rows[len(rows)-1])
+			s := &APIServer{engines: map[string]*Engine{e.name: e}}
+			call := func(id int, handoff string, wantCode int) WorkspaceExitResult {
 				t.Helper()
 				report := fmt.Sprintf("[report] #%d 背景：你让我做这件事。\n已经完成。\n要你做的：没有。\n给你的：无\n我加的：无\n入口自验：\n```\nsent ok\n```", id)
-				body, err := json.Marshal(map[string]string{"session_key": exitWSKey, "project": "lead", "kind": team.ExitKindReport, "text": report})
+				body, err := json.Marshal(map[string]string{"session_key": exitWSKey, "project": e.name, "handoff": handoff, "kind": team.ExitKindReport, "text": report})
 				if err != nil {
 					t.Fatal(err)
 				}
 				rec := httptest.NewRecorder()
 				s.handleTeamWorkspaceExit(rec, httptest.NewRequest(http.MethodPost, "/team/workspace/exit", strings.NewReader(string(body))))
-				if rec.Code != http.StatusOK {
-					t.Fatalf("exit #%d: HTTP %d: %s", id, rec.Code, rec.Body.String())
+				if rec.Code != wantCode {
+					t.Fatalf("exit #%d: HTTP %d: %s, want %d", id, rec.Code, rec.Body.String(), wantCode)
 				}
 				var res WorkspaceExitResult
+				if wantCode != http.StatusOK {
+					return res
+				}
 				if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
 					t.Fatal(err)
 				}
 				return res
 			}
-			res := call(765)
-			if res.Board != 765 {
-				t.Fatalf("exit board = %d, want draft #765", res.Board)
-			}
+			call(765, oldHandoff, http.StatusConflict)
+			call(765, currentHandoff, http.StatusConflict)
+			call(771, "", http.StatusConflict)
+			call(771, oldHandoff, http.StatusConflict)
 			if got, _, err := e.TeamTask(771); err != nil || got != current {
 				t.Fatalf("new task changed: before=%+v after=%+v err=%v", current, got, err)
 			}
-			if old, known, err := e.TeamTask(765); err != nil || known != tracked || (tracked && old.State != TeamTaskReturned) {
-				t.Fatalf("old task: %+v known=%t err=%v", old, known, err)
+			if got, known, err := e.TeamTask(765); err != nil || known != oldKnown || known != tracked || got != old {
+				t.Fatalf("old task changed: before=%+v after=%+v known=%t err=%v", old, got, known, err)
 			}
-			if res := call(771); res.Board != 771 || res.State != string(TeamTaskReturned) {
+			if e.heldReportFor(765) != nil || e.heldReportFor(771) != nil || len(p.sentTo("discord:chat1")) != 0 {
+				t.Fatal("refused report was forwarded or held for acceptance")
+			}
+			if res := call(771, currentHandoff, http.StatusOK); res.Board != 771 || res.State != string(TeamTaskReturned) {
 				t.Fatalf("new task could not hand back: %+v", res)
 			}
 		})
