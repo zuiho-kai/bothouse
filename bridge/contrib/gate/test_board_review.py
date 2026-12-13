@@ -270,7 +270,7 @@ esac
             self.assertFalse(board.items()[0].get("paused"))
             self.assertEqual(board.items()[0]["ws"],"room:ws2")
             self.assertIn("workspace check --board 80 --action resume --json",log.read_text().splitlines())
-            self.assertIn("workspace claim ws2 --session-key room:main --board 80",log.read_text().splitlines())
+            self.assertEqual(log.read_text().splitlines(),["workspace check --board 80 --action resume --json"])
 
     def test_bind_pr_to_another_pr_clears_deploy_state(self):
         import board
