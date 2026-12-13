@@ -148,10 +148,10 @@ func stripSiblingSuffix(base string) string {
 	return base
 }
 
-// appBundleOf returns the .app directory that holds p, or false when p is not inside a bundle.
+// AppBundleOf returns the .app directory that holds p, or false when p is not inside a bundle.
 // A bundle's own siblings (".Bothouse.app.old-123", the backup of a previous update) count as
 // that bundle: they have the same layout.
-func appBundleOf(p string) (string, bool) {
+func AppBundleOf(p string) (string, bool) {
 	dir := p
 	if !strings.HasSuffix(stripSiblingSuffix(filepath.Base(p)), ".app") {
 		dir = filepath.Dir(p)
@@ -171,7 +171,7 @@ func appBundleOf(p string) (string, bool) {
 // installUnit is what an update moves for a program path: the enclosing .app bundle when there is
 // one, else the program file itself (install.sh puts a bare program in place).
 func installUnit(program string) string {
-	if app, ok := appBundleOf(program); ok {
+	if app, ok := AppBundleOf(program); ok {
 		return app
 	}
 	return program
@@ -190,7 +190,7 @@ func execProgramPath(unit string) string {
 // bundle: any extra file under Contents/ breaks the seal ("a sealed resource is missing or
 // invalid", measured), and a marker that breaks the seal would fail the very check it protects.
 func markerPathFor(program string) string {
-	app, ok := appBundleOf(program)
+	app, ok := AppBundleOf(program)
 	if !ok {
 		return program + ".update-pending"
 	}
@@ -202,7 +202,7 @@ func markerPathFor(program string) string {
 // "/Applications/Bothouse.app/Contents/MacOS/bothouse". A plain program keeps the
 // BinaryFromBackupPath mapping. Paths that are not ours come back unchanged.
 func installedPathOfBackup(p string) string {
-	app, ok := appBundleOf(p)
+	app, ok := AppBundleOf(p)
 	if !ok {
 		return binaryFromBackupPath(p)
 	}
@@ -397,7 +397,7 @@ func ReplaceAppBundle(staged string) error {
 	if err != nil {
 		return fmt.Errorf("get executable path: %w", err)
 	}
-	app, bundled := appBundleOf(exe)
+	app, bundled := AppBundleOf(exe)
 	if !bundled {
 		// install.sh installs one program, not a bundle: there is no seal to keep, so the
 		// program from inside the release bundle replaces the file (replaceBinary resolves the

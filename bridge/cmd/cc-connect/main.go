@@ -316,6 +316,7 @@ func runMain() {
 		}
 		os.Exit(2)
 	}
+	core.SetDesktopHeadless(rootOpts.headless)
 
 	// Cross-check: the rotating-writer setup below consumes a pre-scanned
 	// value of --log-max-size. Validate the parsed value too so malformed
@@ -561,6 +562,11 @@ func runMain() {
 	go core.EnsureLocalHub(context.Background(), cfg.DataDir)
 	// the setup wizard named bothouse's own uv for the agent tools without waiting for its download (#2195)
 	go core.EnsureToolsUV(cfg.DataDir)
+	var cuaHost *core.CuaDriverHost
+	if core.IsDesktop() {
+		cuaHost = core.StartCuaDriverHost(cfg.DataDir)
+		core.SetGlobalCuaDriverHost(cuaHost)
+	}
 	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
 	defer core.KeepChannelPage(configPath)()
 
@@ -1092,6 +1098,9 @@ func runMain() {
 		if apiSrv != nil {
 			apiSrv.Stop()
 		}
+		if cuaHost != nil {
+			cuaHost.Stop()
+		}
 		gateSup.Stop()
 		instanceLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
@@ -1147,6 +1156,9 @@ func runMain() {
 	}
 	if apiSrv != nil {
 		apiSrv.Stop()
+	}
+	if cuaHost != nil {
+		cuaHost.Stop()
 	}
 	for _, e := range runningEngines {
 		if err := e.Stop(); err != nil {
