@@ -6,7 +6,7 @@ import PluginHubPage from './PluginHubPage';
 import api from '@/api/client';
 import { listRoles } from '@/api/roles';
 import { listPlugins, switchPlugin } from '@/api/plugins';
-import { fetchShowcasePack, getPetControl, listInstalledPetPacks, petControlAction, setPetSize } from '@/api/pets';
+import { cancelShowcasePack, fetchShowcasePack, getPetControl, listInstalledPetPacks, petControlAction, setPetSize } from '@/api/pets';
 import { getRoleBindings, saveRoleBindings } from '@/api/roleBindings';
 import { subscribeRoleEvents, type RoleState } from '@/api/roleEvents';
 vi.mock('@/api/roles', () => ({ listRoles: vi.fn() }));
@@ -15,7 +15,7 @@ vi.mock('@/api/plugins', () => ({
   getPluginConfig: vi.fn(), savePluginConfig: vi.fn(), NON_REGISTRY_CONFIRM: 'non-registry',
 }));
 vi.mock('@/api/pets', () => ({
-  listInstalledPetPacks: vi.fn(), fetchShowcasePack: vi.fn(),
+  listInstalledPetPacks: vi.fn(), fetchShowcasePack: vi.fn(), cancelShowcasePack: vi.fn(),
   getPetControl: vi.fn(), petControlAction: vi.fn(), setPetSize: vi.fn(),
 }));
 vi.mock('@/api/roleBindings', () => ({ getRoleBindings: vi.fn(), saveRoleBindings: vi.fn() }));
@@ -54,7 +54,8 @@ async function render() {
   await act(async () => { root.render(<MemoryRouter><PluginHubPage /></MemoryRouter>); });
   await act(async () => handlers.snapshot({ roles: [bridge, dsh], time, dsh: { status: 'running' } }));
 }
-const find = (id: string) => container.querySelector('[data-testid="' + id + '"]') as HTMLElement;
+// 下载确认框挂在 body 上，按 body 找
+const find = (id: string) => document.body.querySelector('[data-testid="' + id + '"]') as HTMLElement;
 async function click(id: string) { await act(async () => find(id).click()); }
 async function select(id: string, value: string) {
   await act(async () => { const e = find(id) as HTMLSelectElement; e.value = value; e.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -176,6 +177,8 @@ describe('桌宠一键开启（#3091）', () => {
       installed: [...packs.installed, { ...packs.installed[0], id: 'dsh1', name: '作者鲸鱼' }],
       showcase: [{ ...showcase[0], installed: true }] });
     await click('pet-custom-download-dsh1');
+    expect(fetchShowcasePack).not.toHaveBeenCalled();
+    await click('pet-download-confirm-ok');
     expect(fetchShowcasePack).toHaveBeenCalledWith('dsh1');
     await act(async () => { await vi.waitFor(() => expect(saveRoleBindings).toHaveBeenCalled()); });
     const calls = vi.mocked(saveRoleBindings).mock.calls;
@@ -197,6 +200,7 @@ describe('plugin page backend integration', () => {
       installed: [...packs.installed, { ...packs.installed[0], id: 'dsh1', name: '作者鲸鱼' }],
       showcase: [{ ...showcase[0], installed: true }] });
     await click('showcase-download-dsh1');
+    await click('pet-download-confirm-ok');
     expect(fetchShowcasePack).toHaveBeenCalledWith('dsh1');
     expect((find('showcase-download-dsh1') as HTMLButtonElement).disabled).toBe(true);
     expect(find('select-pack-bridge:deep').textContent).toContain('作者鲸鱼');
@@ -207,14 +211,35 @@ describe('plugin page backend integration', () => {
       license: '个人非商用', bytes: 1000000, source: 'https://github.com/hunmer/aboutme-pets', installed: false }];
     vi.mocked(listInstalledPetPacks).mockResolvedValue({ ...packs, showcase });
     vi.mocked(fetchShowcasePack).mockRejectedValue(new Error('HTTP 503'));
-    await render(); await click('showcase-download-dsh1');
+    await render(); await click('showcase-download-dsh1'); await click('pet-download-confirm-ok');
     expect(find('showcase-error-dsh1').textContent).toContain('HTTP 503');
     vi.mocked(fetchShowcasePack).mockResolvedValue({ state: 'downloading', done: 0, total: 1 });
     vi.mocked(listInstalledPetPacks).mockResolvedValue({ ...packs,
       showcase: [{ ...showcase[0], fetch: { state: 'failed', done: 1, total: 1, error: 'sha256 校验不对' } }] });
-    await click('showcase-download-dsh1');
+    await click('showcase-download-dsh1'); await click('pet-download-confirm-ok');
     expect(find('showcase-error-dsh1').textContent).toContain('sha256');
     expect((find('select-pack-bridge:deep') as HTMLSelectElement).value).toBe('local-pack');
+  });
+  it('asks before downloading, shows MB progress and can cancel', async () => {
+    const showcase = [{ id: 'dsh1', dir: 'pets/dsh1', name: '作者鲸鱼', description: '', forRole: 'DeepSeek',
+      license: '个人非商用', bytes: 256000000, source: 'https://github.com/hunmer/aboutme-pets', installed: false }];
+    vi.mocked(listInstalledPetPacks).mockResolvedValue({ ...packs, showcase });
+    vi.mocked(cancelShowcasePack).mockResolvedValue({ state: 'canceled', done: 0, total: 343 });
+    await render();
+    await click('showcase-download-dsh1');
+    const dialog = find('pet-download-confirm').textContent;
+    expect(dialog).toContain('256 MB');
+    expect(dialog).toContain('个人非商用');
+    expect(dialog).toContain('hunmer/aboutme-pets');
+    await click('pet-download-confirm-cancel');
+    expect(fetchShowcasePack).not.toHaveBeenCalled();
+    vi.mocked(listInstalledPetPacks).mockResolvedValue({ ...packs, showcase: [{ ...showcase[0],
+      fetch: { state: 'downloading', done: 40, total: 343, bytes: 64000000, totalBytes: 256000000 } }] });
+    vi.mocked(fetchShowcasePack).mockResolvedValue({ state: 'downloading', done: 0, total: 343 });
+    await click('showcase-download-dsh1'); await click('pet-download-confirm-ok');
+    expect(find('showcase-download-dsh1').textContent).toContain('64 / 256 MB（25%）');
+    await click('showcase-cancel-dsh1');
+    expect(cancelShowcasePack).toHaveBeenCalledWith('dsh1');
   });
   it('never reintroduces stale manifest actions after receiving the authoritative table', async () => {
     vi.mocked(listInstalledPetPacks).mockResolvedValue({ ...packs, installed: [{ ...packs.installed[0],
