@@ -43,12 +43,10 @@ func cronQuotaExhausted(e *Engine, job *CronJob) bool {
 	return true
 }
 
-// ProactiveSessionTargets lists configured chats that can receive proactive
-// messages before their first inbound message. It is a catalog of targets, not
-// a list of agent sessions: selecting one does not create or switch a session.
-func (e *Engine) ProactiveSessionTargets() []ProactiveSessionTarget {
-	var targets []ProactiveSessionTarget
-	for _, p := range e.Platforms() {
+// Configured targets can receive messages before any session exists.
+func proactiveSessionTargets(platforms []Platform) []ProactiveSessionTarget {
+	targets := []ProactiveSessionTarget{}
+	for _, p := range platforms {
 		provider, ok := p.(ProactiveSessionKeyProvider)
 		if !ok {
 			continue
@@ -60,32 +58,30 @@ func (e *Engine) ProactiveSessionTargets() []ProactiveSessionTarget {
 	return targets
 }
 
-func (e *Engine) cronSessionKeyGuidance() string {
-	if targets := e.ProactiveSessionTargets(); len(targets) > 0 {
-		return e.i18n.Tf(MsgCronSessionTargetExample, targets[0].SessionKey)
-	}
-	return e.i18n.T(MsgCronSessionTargetPickExisting)
-}
-
 func validateCronTarget(e *Engine, job *CronJob) error {
-	guidance := e.cronSessionKeyGuidance()
+	guidance := func() string {
+		if targets := proactiveSessionTargets(e.Platforms()); len(targets) > 0 {
+			return e.i18n.Tf(MsgCronSessionTargetExample, targets[0].SessionKey)
+		}
+		return e.i18n.T(MsgCronSessionTargetPickExisting)
+	}
 	if strings.TrimSpace(job.SessionKey) == "" {
-		return errors.New(e.i18n.Tf(MsgCronSessionKeyRequired, guidance))
+		return errors.New(e.i18n.Tf(MsgCronSessionKeyRequired, guidance()))
 	}
 	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
 	if targetPlatform == nil {
-		return errors.New(e.i18n.Tf(MsgCronSessionPlatformInvalid, job.SessionKey, platformName, e.name, guidance))
+		return errors.New(e.i18n.Tf(MsgCronSessionPlatformInvalid, job.SessionKey, platformName, e.name, guidance()))
 	}
 	rc, ok := targetPlatform.(ReplyContextReconstructor)
 	if !ok {
-		return errors.New(e.i18n.Tf(MsgCronSessionPlatformPassive, job.SessionKey, platformName, guidance))
+		return errors.New(e.i18n.Tf(MsgCronSessionPlatformPassive, job.SessionKey, platformName, guidance()))
 	}
 	if job.Mute && job.IsShellJob() {
 		// Muted shell jobs never send; their key only anchors the project/workspace.
 		return nil
 	}
 	if _, err := rc.ReconstructReplyCtx(sessionKey); err != nil {
-		return errors.New(e.i18n.Tf(MsgCronSessionContextInvalid, job.SessionKey, guidance))
+		return errors.New(e.i18n.Tf(MsgCronSessionContextInvalid, job.SessionKey, guidance()))
 	}
 	return nil
 }

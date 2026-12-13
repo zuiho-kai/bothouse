@@ -1462,12 +1462,10 @@ func (m *ManagementServer) handleProjectSessions(w http.ResponseWriter, r *http.
 			sessions = append(sessions, info)
 		}
 
-		proactiveTargets := append([]ProactiveSessionTarget{}, e.ProactiveSessionTargets()...)
-
 		mgmtJSON(w, http.StatusOK, map[string]any{
 			"sessions":          sessions,
 			"active_keys":       activeKeys,
-			"proactive_targets": proactiveTargets,
+			"proactive_targets": proactiveSessionTargets(e.Platforms()),
 		})
 
 	case http.MethodPost:
