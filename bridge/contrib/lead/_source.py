@@ -661,7 +661,7 @@ def _verified_senders(chat, project, unresolved):
                 if not isinstance(author, str) or len(author.splitlines()) != 1 or _leading_bot(text):
                     author = None
                 pairs.append((key, author or UNKNOWN_WHO))
-    return {key: name for key, name in _unique_senders(pairs).items() if is_user(name, key[1])}
+    return {key: f"用户（昵称：{name}）" for key, name in _unique_senders(pairs).items() if is_user(name, key[1])}
 
 
 def append_new(path, chat, project=None, cite=""):
@@ -686,7 +686,7 @@ def append_new(path, chat, project=None, cite=""):
                        if who == UNKNOWN_WHO and (when, text) in verified and (verified[when, text], _norm(text)) not in old]
         if corrections:
             with dump.open("a", encoding="utf-8") as fh:
-                fh.write("\n# 追加：发言人更正（同频道收信记录核实，替代对应的来源不明标记）\n\n")
+                fh.write("\n# 追加：发言人更正（收信记录已核实为用户原话，替代同一时间同一正文的旧署名。只采用与本事项有关的要求。）\n\n")
                 for when, author, text in corrections:
                     fh.write(f"### {when} {author}\n{text}\n\n")
         msgs = [(ts, verified.get((ts[5:16].replace("T", " "), text), who) if who == UNKNOWN_WHO else who, text)
