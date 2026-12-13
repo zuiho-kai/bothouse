@@ -430,8 +430,8 @@ class Increments(unittest.TestCase):
         self.assertIn("等显卡", cli()[1])
         self.assertEqual(board.items()[0]["pause_why"], "等显卡。能定：先停；还缺：显卡；下一棒：龙娘")  # 原生团队板按它出「暂停」块（core/team_task_board.go）
         self.assertFalse((Path(TMP) / "board-done.jsonl").exists())  # 暂停不算做完
-        self.assertEqual(cli("resume", "1"), (0, "已恢复"))
-        self.assertEqual(cli("resume", "1"), (0, "#1 没在暂停"))
+        self.assertEqual(cli("resume", "1"), (0, "已恢复\ncurrent task verified"))
+        self.assertEqual(cli("resume", "1"), (0, "#1 没在暂停\ncurrent task verified"))
         self.assertNotIn("暂停", cli()[1])
         self.assertNotEqual(cli("pause", "9")[0], 0)
         self.assertNotEqual(cli("resume", "9")[0], 0)
@@ -454,11 +454,39 @@ class Increments(unittest.TestCase):
         self.assertIn("｜待办（", back[0])  # 待办自己那行带标记
         self.assertIn("排在 bug 后", back[0])
         self.assertFalse((Path(TMP) / "board-done.jsonl").exists())  # 待办不算做完，也不删条目
-        self.assertEqual(cli("resume", "1"), (0, "已恢复"))  # 恢复同暂停
+        self.assertEqual(cli("resume", "1"), (0, "已恢复\ncurrent task verified"))
         self.assertNotIn("待办", cli()[1])
         self.assertEqual(cli("backlog")[1], "（没有待办）")
-        self.assertNotEqual(cli("backlog", "9")[0], 0)  # 没有这条
+        self.assertNotEqual(cli("backlog", "9")[0], 0)
 
+    def test_resume_requires_valid_current_task_check(self):
+        from unittest.mock import patch
+        self.assertEqual(cli("add", "核对恢复", "-", "在做", "龙娘"), (0, "#1"))
+        self.assertEqual(cli("pause", "1", "能定：先停；还缺：核对；下一棒：龙娘"), (0, "已暂停"))
+        before = board._read()
+        fake = Path(TMP) / "fakecheck"
+        log = Path(TMP) / "check.log"
+        for response, returncode, message in (
+            ('{"allowed":false,"message":"task is closed"}', 0, "task is closed"),
+            ("", 0, "有效记录"),
+            ("not JSON", 0, "有效记录"),
+            ('{"allowed":true}', 1, "未通过"),
+        ):
+            with self.subTest(response=response, returncode=returncode):
+                log.write_text("")
+                fake.write_text(f'''#!/bin/sh
+echo "$@" >> {log}
+[ "$1 $2" = "workspace check" ] || exit 1
+printf '%s\\n' '{response}'
+exit {returncode}
+''')
+                fake.chmod(0o700)
+                with patch.dict(os.environ, {"CC_BIN": str(fake)}):
+                    result, output = cli("resume", "1")
+                self.assertNotEqual(result, 0, output)
+                self.assertIn(message, output)
+                self.assertEqual(board._read(), before)
+                self.assertEqual(log.read_text().splitlines(), ["workspace check --board 1 --action resume --json"])
     def test_backlog_parks_workspace_and_resume_takes_it_back(self):
         """待办同样把工作区放回池子；board resume 像暂停一样先向桥收回再绑回（不然两个聊天频道抢一个工作区）。"""
         log = Path(TMP) / "park2.log"
@@ -467,7 +495,12 @@ class Increments(unittest.TestCase):
         fake.write_text(f"""#!/bin/sh
 [ "$2" = transition ] && {{ echo '{{"known":false}}'; exit 0; }}
 echo "$@" >> {log}
-case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
+case "$2" in
+  check) echo '{{"allowed":true,"message":"current task verified"}}' ;;
+  park) echo '{{"freed":true}}' ;;
+  claim) echo ok ;;
+  *) exit 1 ;;
+esac
 """)
         fake.chmod(0o755)
         os.environ["CC_BIN"] = str(fake)
@@ -482,7 +515,8 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
             self.assertEqual(row["ws_was"], "discord:201")  # 恢复时向桥收回它
             with contextlib.redirect_stdout(io.StringIO()):
                 board.main(["resume", "1"])
-            self.assertEqual([c.split()[1] for c in log.read_text().splitlines()], ["park", "claim"])
+            self.assertEqual([c.split()[1] for c in log.read_text().splitlines()], ["park", "check", "claim"])
+            self.assertIn("workspace check --board 1 --action resume --json", log.read_text())
             self.assertEqual(board.items()[0]["ws"], "discord:201")
         finally:
             os.environ["CC_BIN"] = NOBRIDGE
@@ -517,7 +551,9 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
         log = Path(TMP) / "park.log"
         log.write_text("")
         fake = Path(TMP) / "fakepark"
-        fake.write_text(f"#!/bin/sh\n[ \"$2\" = transition ] && {{ echo '{{\"known\":false}}'; exit 0; }}\necho \"$@\" >> {log}\necho '{{\"freed\":true}}'\n")
+        fake.write_text(f"#!/bin/sh\n[ \"$2\" = transition ] && {{ echo '{{\"known\":false}}'; exit 0; }}\necho \"$@\" >> {log}\n"
+                        'case "$2" in\n  check) echo \'{"allowed":true,"message":"current task verified"}\' ;;\n'
+                        '  park) echo \'{"freed":true}\' ;;\n  claim) echo ok ;;\n  *) exit 1 ;;\nesac\n')
         fake.chmod(0o755)
         os.environ["CC_BIN"] = str(fake)
         board.set_prune_conf(on=False)  # 这里只看 park；暂停挂的自动收起定时见 test_board_prune.py
@@ -536,7 +572,8 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
             self.assertNotIn("ws", board.items()[0])
             board.main(["resume", "1"]); board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             calls = log.read_text().splitlines()  # 恢复时向桥收回（claim）、重新绑上，再停再放一次
-            self.assertEqual([c.split()[1] for c in calls], ["park", "claim", "park"])
+            self.assertEqual([c.split()[1] for c in calls], ["park", "check", "claim", "park"])
+            self.assertIn("workspace check --board 1 --action resume --json", calls)
         finally:
             os.environ["CC_BIN"] = NOBRIDGE
 
@@ -666,7 +703,12 @@ esac
         fake = Path(TMP) / "fakepark2"
         fake.write_text("""#!/bin/sh
 [ "$2" = transition ] && { echo '{"known":false}'; exit 0; }
-case "$2" in park) echo '{"freed":true}' ;; claim) echo ok ;; esac
+case "$2" in
+  check) echo '{"allowed":true,"message":"current task verified"}' ;;
+  park) echo '{"freed":true}' ;;
+  claim) echo ok ;;
+  *) exit 1 ;;
+esac
 """)
         fake.chmod(0o755)
         os.environ["CC_BIN"] = str(fake)
@@ -695,9 +737,11 @@ case "$2" in park) echo '{"freed":true}' ;; claim) echo ok ;; esac
 [ "$2" = transition ] && {{ echo '{{"known":false}}'; exit 0; }}
 echo "$@" >> {log}
 case "$2" in
+  check) echo '{{"allowed":true,"message":"current task verified"}}' ;;
   park) echo '{{"freed":true}}' ;;
   list) echo '{{"parent":"discord:100","pool":[{{"id":"201","name":"工作区1"}},{{"id":"202","name":"工作区2"}}]}}' ;;
   claim) if [ -e {owned} ]; then echo "Error: team workspace claim: discord:100 → $3: workspace belongs to another chat channel (discord:300, until it finishes its last task)" >&2; exit 1; fi; echo ok ;;
+  *) exit 1 ;;
 esac
 """)
         fake.chmod(0o755)
