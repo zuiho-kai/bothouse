@@ -78,13 +78,19 @@ found:
 		return e.handleDelegatedPermission(p, msg, state, pending, content)
 	}
 
+	if len(pending.Questions) > 0 && strings.TrimSpace(content) == "" {
+		// Delivery/read receipts must not become empty AskUserQuestion answers.
+		return false
+	}
+	pending.answer(e, p, msg, state, content, nil)
+	return true // Chat consumes stale callbacks too.
+}
+
+// answer reports whether the response claimed the matching prompt.
+func (pending *pendingPermission) answer(e *Engine, p Platform, msg *Message, state *interactiveState, content string, questionIndex *int) bool {
 	lower := strings.ToLower(strings.TrimSpace(content))
 	if len(pending.Questions) == 0 && !isApproveAllResponse(lower) && !isAllowResponse(lower) && !isDenyResponse(lower) {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPermissionHint))
-		return true
-	}
-	if len(pending.Questions) > 0 && lower == "" {
-		// Delivery/read receipts must not become empty AskUserQuestion answers.
 		return false
 	}
 
@@ -93,7 +99,7 @@ found:
 	// state.pending visible to another callback. Keep that callback from
 	// submitting the already-consumed permission a second time.
 	if !pending.handling.CompareAndSwap(false, true) {
-		return true
+		return false
 	}
 	defer pending.handling.Store(false)
 	state.mu.Lock()
@@ -101,15 +107,15 @@ found:
 	as := state.agentSession
 	curIdx := pending.CurrentQuestion
 	state.mu.Unlock()
-	if !current || as == nil {
-		return true
+	if !current || as == nil || (questionIndex != nil && *questionIndex != curIdx) {
+		return false
 	}
 
 	// AskUserQuestion: interpret user response as an answer, not a permission decision
 	if len(pending.Questions) > 0 {
 		if parts := strings.SplitN(strings.TrimSpace(content), ":", 3); len(parts) == 3 && parts[0] == "askq" {
 			if index, err := strconv.Atoi(parts[1]); err != nil || index != curIdx {
-				return true
+				return false
 			}
 		}
 		q := pending.Questions[curIdx]

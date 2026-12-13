@@ -50,6 +50,7 @@
 }
 
 .room {
+  --bh-active-transform: translateY(1px) scale(0.99);
   display: flex;
   gap: 6px;
   align-items: center;
@@ -67,7 +68,6 @@
 
 .room:hover {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .room:active {
@@ -506,7 +506,6 @@
 
 .msgTool:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
 }
 .msgTool:active:not(:disabled) { transform: scale(0.92); }
 .msgTool[data-bh-copied='true'] { color: var(--bh-feedback-success, #177245); }
@@ -1234,7 +1233,6 @@
 }
 
 .secondaryButton:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
   border-color: var(--dsw-alias-label-tertiary);
 }
 
@@ -1342,6 +1340,7 @@
 }
 
 .boardTabs button {
+  --bh-active-transform: scale(0.96);
   flex: none;
   padding: 7px 10px;
   border: 0;
@@ -3250,5 +3249,5 @@ button.boardGroupTitle { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .board, .boardRowMore, .popout { animation: none; }
   .runStrip[data-state='running'] .runIcon { animation: none; }
-  :is(.boardRowMain, button.boardGroupTitle, .member, .membersFold, .sidePanelClose, .mate, .taskBoardTrigger, .popoutActions > button, .popoutRemove, .avatarOption, .room, .msgTool, .sendButton, .primaryButton, .secondaryButton, .boardTabs button):active { transform: none; }
+  :is(.boardRowMain, button.boardGroupTitle, .member, .membersFold, .sidePanelClose, .mate, .taskBoardTrigger, .popoutActions > button, .popoutRemove, .avatarOption, .room, .msgTool, .sendButton, .primaryButton, .secondaryButton, .boardTabs button):active { --bh-active-transform: none; transform: none; }
 }

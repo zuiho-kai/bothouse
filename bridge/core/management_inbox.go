@@ -213,11 +213,7 @@ func findPendingByApproval(e *Engine, approvalID string) (string, *interactiveSt
 }
 
 // answerPendingFromPanel answers a pending prompt the way a button click in its channel does.
-func answerPendingFromPanel(e *Engine, approvalID, content string) error {
-	key, s, _ := findPendingByApproval(e, approvalID)
-	if s == nil {
-		return errInboxGone
-	}
+func answerPendingFromPanel(e *Engine, key string, s *interactiveState, pending *pendingPermission, content string, questionIndex int) error {
 	s.mu.Lock()
 	p, rc := s.platform, s.replyCtx
 	s.mu.Unlock()
@@ -225,7 +221,7 @@ func answerPendingFromPanel(e *Engine, approvalID, content string) error {
 		return errors.New("the prompt's chat is not reachable")
 	}
 	msg := &Message{Platform: p.Name(), SessionKey: key, ReplyCtx: rc, Content: content, IsPermissionResponse: true}
-	if !e.handlePendingPermission(p, msg, content, key) {
+	if !pending.answer(e, p, msg, s, content, &questionIndex) {
 		return errInboxGone
 	}
 	return nil
@@ -309,9 +305,10 @@ func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body struct {
-		ID       string `json:"id"`
-		Answer   string `json:"answer"`
-		Decision string `json:"decision"`
+		QuestionIndex int    `json:"question_index"`
+		ID            string `json:"id"`
+		Answer        string `json:"answer"`
+		Decision      string `json:"decision"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		mgmtError(w, http.StatusBadRequest, "invalid JSON body")
@@ -348,8 +345,8 @@ func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Requ
 		}
 		err = errInboxGone
 		for _, e := range engines {
-			if _, s, _ := findPendingByApproval(e, ref); s != nil {
-				err = answerPendingFromPanel(e, ref, content)
+			if key, s, pending := findPendingByApproval(e, ref); s != nil {
+				err = answerPendingFromPanel(e, key, s, pending, content, body.QuestionIndex)
 				break
 			}
 		}

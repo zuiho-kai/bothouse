@@ -101,7 +101,7 @@ In a channel that is not bound to a folder, a bridge with only the probe starts 
 
 A role's persona file is `<role directory>/CLAUDE.md` (Claude Code) or `<role directory>/AGENTS.md` (Codex, DSH). It is the same file whether or not the channel is bound to a folder.
 
-- `/memory` and `/memory add` run on the role's own agent (`commandContext` in `core/engine_bind.go` returns the project's agent, not the per-channel-folder one), so `ProjectMemoryFile()` returns the role's file in both cases.
+- `/memory`, `/memory add` and `/memory show` edit the role's own file in both cases: `memoryAgent` (`core/engine_cmd_sched.go`) returns the project's agent in a channel folder instead of the per-folder agent, whose `ProjectMemoryFile()` would be the channel folder's file.
 - `/memory global` uses the directory the member's CLI really runs with: Claude Code's `GlobalMemoryFile` is `UserInstructionsPath` (the `account_home` option, else `CLAUDE_CONFIG_DIR`, else `~/.claude`), and Codex's is `usageCodexHome` (the `codex_home` option, else `CODEX_HOME`, else `~/.codex`).
 - A session in a channel folder gets the persona its CLI's way (see `core/channel_folder.go`). Each way reads the role's file again when a session starts, so an edit reaches the next new conversation in a bound channel as it does in an unbound one: Claude Code loads the file itself (`--add-dir`), Codex gets it in the preamble that `startSessionWith` builds and the first message of a new thread carries (a resumed thread keeps what it was started with), and DSH gets a copy that `StartSession` builds again (`refreshChannelFolderPersona`).
 - DSH and plain ACP members do not implement `core.MemoryFileProvider`; `/memory` answers that the agent has no memory file.
