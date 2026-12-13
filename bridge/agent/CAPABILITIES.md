@@ -239,6 +239,17 @@ CLI 的登录目录可以指向别处（Claude Code 的 CLAUDE_CONFIG_DIR、Code
 - dsh: 有
 - acp, antigravity, claudecode, codex, copilot, cursor, devin, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：只有 DSH 用环境变量存模型 key，别的 CLI 用具名 provider，不需要这项
 
+## EffectiveReasoningEffortReporter
+
+回复脚注读当前实际生效的推理强度（用户没设时 CLI 自带的默认档）；只在 GetReasoningEffort 读出空时才问它。
+
+退路：脚注改从模型名末段认档位（如 -medium、-high）；认不出就不写这一段，不编。
+
+出处：core/engine_reply_footer.go:270
+
+- claudecode: 有
+- acp, antigravity, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
+
 ## HistoryProvider
 
 从 CLI 自己的会话文件里读最近 N 条对话，给 /history 命令和历史卡片显示。

@@ -67,6 +67,9 @@ var (
 	ErrCronJobNotFound      = errors.New("cron job not found")
 	ErrCronProjectNotFound  = errors.New("cron project not found")
 	ErrCronSchedulerStopped = errors.New("cron scheduler stopped")
+	// ErrCronQuotaExhausted: a manual run (cron exec) of a prompt job was refused because the
+	// project has no model quota now (#2877). Nothing ran, no failure was recorded.
+	ErrCronQuotaExhausted = errors.New("cron job skipped: model quota exhausted")
 )
 
 // ExecutionTimeout returns how long the scheduler waits for the job goroutine to finish.
@@ -729,10 +732,21 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 		return fmt.Errorf("%w: %q", ErrCronJobNotFound, id)
 	}
 	cs.mu.RLock()
-	_, ok := cs.engines[job.Project]
+	engine, ok := cs.engines[job.Project]
 	cs.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrCronProjectNotFound, job.Project)
+	}
+	// #2877: a manual run of a prompt job while the project has no quota only
+	// fails (402), and its failure wakes the same exhausted role again. Refuse it
+	// here, before anything runs, so the caller sees why. The hourly trial
+	// (cronQuotaTrial) stays with scheduled runs: an every-minute `cron exec`
+	// (outing tick) used to win it and fail.
+	if !job.IsShellJob() {
+		if why := cronQuotaOut(engine, job.SessionKey); why != "" {
+			slog.Info("cron: manual run skipped, quota exhausted", "id", job.ID, "project", job.Project, "why", why)
+			return fmt.Errorf("%w: project %q %s; job %s not run, no failure recorded", ErrCronQuotaExhausted, job.Project, why, job.ID)
+		}
 	}
 	snapshot := *job
 	cs.runMu.Lock()
