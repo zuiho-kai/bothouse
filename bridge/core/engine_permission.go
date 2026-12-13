@@ -418,12 +418,16 @@ var (
 // isYoloModeStr reports whether a mode string represents YOLO / full-auto permission mode.
 func isYoloModeStr(mode string) bool {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "yolo", "bypasspermissions", "bypass-permissions", "bypass_permissions", "force":
+	case "yolo", "bypasspermissions", "bypass-permissions", "bypass_permissions", "force", "danger-full-access", "full-access":
 		return true
 	default:
 		return false
 	}
 }
+
+// IsYoloModeStr is isYoloModeStr for agent packages that map the member's mode to a CLI's own
+// permission preset (agent/dsh).
+func IsYoloModeStr(mode string) bool { return isYoloModeStr(mode) }
 
 // isYoloMode reports whether an Agent's currently configured mode represents YOLO / full-auto permission mode.
 func isYoloMode(a Agent) bool {

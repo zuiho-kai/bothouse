@@ -18,7 +18,7 @@ const MODE_LEVEL = {
   'danger-full-access': 'full', 'full-access': 'full',
   acceptedits: 'edit', 'auto-edit': 'edit', auto_edit: 'edit', autoedit: 'edit', 'full-auto': 'edit', auto: 'edit',
   plan: 'readonly', 'read-only': 'readonly', readonly: 'readonly',
-  default: 'ask', suggest: 'ask', ask: 'ask', manual: 'ask',
+  default: 'ask', suggest: 'ask', ask: 'ask', manual: 'ask', 'workspace-write': 'ask',
 };
 /** Most free first: a channel is as free as its freest member. */
 const LEVEL_ORDER = ['full', 'edit', 'unknown', 'ask', 'readonly'];

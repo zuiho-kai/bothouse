@@ -465,8 +465,13 @@ func dshShimScript(shim string) string {
 }
 
 // StartSession checks the steer patch before each DSH session (cheap: one stat when unchanged)
-// and, in a channel folder, builds the role's persona copy again (dsh.go).
+// and, in a channel folder, builds the role's persona copy again (dsh.go). A resume whose saved
+// permission preset differs from the member's current mode is refused (permission.go); the
+// engine then starts a fresh session with a handoff.
 func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentSession, error) {
+	if err := a.checkResumePermission(sessionID); err != nil {
+		return nil, err
+	}
 	a.args = prepareSteer(a.cmd, a.args, a.home)
 	a.refreshChannelFolderPersona()
 	return a.Agent.StartSession(ctx, sessionID)

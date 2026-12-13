@@ -54,7 +54,7 @@ var accessModeLevels = map[string]string{
 	"acceptedits": AccessEdit, "auto-edit": AccessEdit, "auto_edit": AccessEdit, "autoedit": AccessEdit,
 	"full-auto": AccessEdit, "auto": AccessEdit,
 	"plan": AccessReadonly, "read-only": AccessReadonly, "readonly": AccessReadonly,
-	"default": AccessAsk, "suggest": AccessAsk, "ask": AccessAsk, "manual": AccessAsk,
+	"default": AccessAsk, "suggest": AccessAsk, "ask": AccessAsk, "manual": AccessAsk, "workspace-write": AccessAsk,
 }
 
 // AccessLevelOfMode is the level a permission mode really is: full, edit, ask, readonly, or
