@@ -166,8 +166,14 @@ func (r *Retirement) sessionsBusy() bool {
 	return false
 }
 
-// Wait publishes the busy chats until none is left — no time limit: a running turn is never cut
-// by an install (#2481) — or until Abort (the service is stopped); returns how many were still busy.
+// retireMaxWait caps how long a retired process may keep finishing its turns (#2938). Without a
+// cap one long turn kept an old process alive for hours (12-12: 3h20m on one codex turn), still
+// connected next to the new one. At the cap the turns still running are cut, as on Abort, and the
+// next process resumes them from the journal.
+var retireMaxWait = 30 * time.Minute
+
+// Wait publishes the busy chats until none is left, until retireMaxWait has passed, or until
+// Abort (the service is stopped); returns how many were still busy.
 func (r *Retirement) Wait() int {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -187,6 +193,10 @@ func (r *Retirement) Wait() int {
 		}
 		if r.abort.Load() {
 			slog.Warn("handover: stop requested while retiring; stopping the turns still running", "busy", len(busy), "keys", text)
+			return len(busy)
+		}
+		if time.Since(r.since) >= retireMaxWait {
+			slog.Warn("handover: retire wait cap reached; stopping the turns still running", "cap", retireMaxWait, "busy", len(busy), "keys", text)
 			return len(busy)
 		}
 		<-tick.C

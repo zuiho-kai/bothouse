@@ -454,6 +454,7 @@ func runMain() {
 	config.ConfigPath = configPath
 	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
 	core.SetBridgeDataDir(cfg.DataDir)
+	core.WriteBridgeGuides()
 	core.ClearRestartDrain(cfg.DataDir) // #2481: the drain was for the process this one replaces
 	// Roles inherit this env: `bothouse about` reads the same config the bridge runs with,
 	// wherever --config put it (doctor already reads CC_CONFIG_PATH).
@@ -536,6 +537,12 @@ func runMain() {
 				slog.Warn("fence hook not switched on", "project", proj.Name, "error", err)
 			} else if len(added) > 0 {
 				slog.Info("fence hook switched on", "project", proj.Name, "hooks", added)
+			}
+			// #2910: the persona's hook block follows this build's rule text too, not only the scripts
+			if p, err := core.RefreshAgentHookRules(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
+				slog.Warn("hook rules block not refreshed", "project", proj.Name, "error", err)
+			} else if p != "" {
+				slog.Info("hook rules block refreshed", "project", proj.Name, "file", p)
 			}
 			if proj.TeamName != "" { // #2482: the team-wide guards go on every member, not role by role
 				if added, err := core.EnsureTeamAgentHooks(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
@@ -943,6 +950,7 @@ func runMain() {
 		wireGlobalSettings(mgmtSrv)
 		wireFeatures(mgmtSrv)
 		wireAutostart(mgmtSrv)
+		wirePetControl(mgmtSrv, cfg, configPath)
 		mgmtSrv.SetListGlobalProviders(func() ([]core.GlobalProviderInfo, error) {
 			providers, err := config.ListGlobalProviders()
 			if err != nil {
@@ -2252,6 +2260,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 		cfg.Proactive.MinGap == nil || *cfg.Proactive.MinGap)
 	engine.SetProactiveProgress(cfg.Proactive.Progress != nil && *cfg.Proactive.Progress) // #2524
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
+	core.SetModelAliases(cfg.ModelAliases) // bridge-wide [model_aliases]; each load re-applies
 	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 
 	// Session lifetime and context.

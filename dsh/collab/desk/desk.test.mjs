@@ -151,3 +151,35 @@ test('preview server: page, state and replay window', async () => {
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+// 用户 12-10「codex cli 没有对应龙娘的形象 dsh 也没有对应」：像素造型跟成员卡片同一套头像规则（cli → 模型 → 名字，按头像风格）。
+test('pixel look follows the member card avatar: cli/model/name per avatar style, uploads hashed apart from built-ins', () => {
+  const code = html.slice(html.indexOf('const AVATAR_SETS = {'), html.indexOf('function avatarSpec(m) {'));
+  const hashStart = html.indexOf('const HASH_HAIR = ');
+  const hashHair = html.slice(hashStart, html.indexOf('\n', hashStart));
+  const S = { rosterFor: new Map() };
+  // eslint-disable-next-line no-new-func
+  const api = new Function('S', 'ROOT', 'fetch', code + '\n' + hashHair + '\nreturn { LOOK, avatarSlugOf, lookOf, HASH_HAIR };')(S, '', () => Promise.reject(new Error('no')));
+  const members = [
+    { id: 'dsh', name: 'DSH', kind: 'dsh' },
+    { id: 'codex-cli', name: 'Codex CLI', kind: 'dsh', cli: 'codex' },
+    { id: 'claude-code', name: 'Claude Code', kind: 'dsh', cli: 'claude' },
+    { id: 'antigravity-cli', name: 'Antigravity CLI', kind: 'dsh', cli: 'antigravity' },
+    { id: 'acp', name: '岚汐', kind: 'bot', cli: 'acp' },
+    { id: 'x', name: '小白', kind: 'dsh', cli: 'codex', avatar: 'upload:u-1.png' },
+    { id: 'cur', name: 'Cursor', kind: 'bot', cli: 'cursor' },
+  ];
+  const looks = () => Object.fromEntries(members.map(m => [m.id, [api.avatarSlugOf(m) ?? null, api.lookOf(m) ?? null]]));
+  assert.deepEqual(looks(), {
+    dsh: ['brand-deepseek', 'whale'], 'codex-cli': ['brand-openai', 'dragon'], 'claude-code': ['brand-claude', 'orange'],
+    'antigravity-cli': ['brand-antigravity', 'rainbow'], acp: ['brand-minimax', 'lanxi'],
+    x: ['upload:u-1.png', null], cur: ['brand-cursor', 'brand-cursor'],
+  });
+  api.LOOK.style = 'chibi';
+  const chibi = looks();
+  assert.deepEqual([chibi.dsh, chibi['codex-cli'], chibi['claude-code']], [['whale', 'whale'], ['dragon', 'dragon'], ['orange', 'orange']]);
+  // 散列发色不和内置造型的发色相同
+  const builtIn = [...html.matchAll(/^\s+(orange|dragon|whale|rainbow|lanxi): \{ hair: '(#[0-9a-f]{6})'/gm)].map(m => m[2]);
+  assert.equal(builtIn.length, 5);
+  for (const c of api.HASH_HAIR) assert.ok(!builtIn.includes(c), c);
+});

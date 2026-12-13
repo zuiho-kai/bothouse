@@ -5,6 +5,7 @@
  * #1044: team desk, bothouse panel (with the wiki galaxy) and other computers are separate
  * packages now (dsh/packages/bothouse-embeds), one row each on the DSH Plugins page.
  */
+import '../../../../../shared/interaction-feedback.css'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'

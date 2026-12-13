@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Boxes,
   RotateCw,
@@ -8,31 +8,31 @@ import {
   PartyPopper,
   AlertTriangle,
   MessageSquare,
-  Package,
-  UserCheck,
+  ChevronDown,
   Sliders,
 } from 'lucide-react';
-import { Badge, Button, Card } from '@/components/ui';
-import { cn } from '@/lib/utils';
+import { Badge, Button } from '@/components/ui';
 import { listRoles } from '@/api/roles';
 import type { DSHPluginsState } from '@/api/plugins';
 import PluginList from './PluginList';
 import type { ExtendedRoleInfo, RoleEvent, RoleEventType } from './pluginInterface';
-import { aggregateRoleStatus, getRoleKey } from './roleAggregation';
+import { getRoleKey, STATE_LABELS } from './roleAggregation';
 import { dshPetPlugin, PET_ADAPTER_ID } from './plugins/dshPetPlugin';
+import { PetControlPanel } from './plugins/PetControlPanel';
+import { builtinPetSkin, isBuiltinPetSkin } from './plugins/petSkins';
 import { getRoleBindings, saveRoleBindings, type RoleBindings, type RolePluginBinding } from '@/api/roleBindings';
-import { listInstalledPetPacks, type InstalledPetPack, type PetShowcasePack } from '@/api/pets';
+import {
+  getPetControl,
+  listInstalledPetPacks,
+  petControlAction,
+  setPetSize,
+  type InstalledPetPack,
+  type PetControlStatus,
+  type PetShowcasePack,
+} from '@/api/pets';
 import { subscribeRoleEvents, type RoleState } from '@/api/roleEvents';
+import { dshOnlyRows } from '@/lib/dshMerge';
 import api from '@/api/client';
-
-export function deriveRoleStatus(role: ExtendedRoleInfo): RoleEventType {
-  if (role.paused || role.online === false) return 'error';
-  if (role.status) return role.status;
-  if (role.active_sessions && role.active_sessions.length > 0) {
-    return aggregateRoleStatus(role.active_sessions, role.busy ? 'working' : 'idle');
-  }
-  return role.busy ? 'working' : 'idle';
-}
 
 function streamRole(state: RoleState, previous?: ExtendedRoleInfo): ExtendedRoleInfo {
   return {
@@ -50,7 +50,7 @@ export default function PluginHubPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [apiError, setApiError] = useState(false);
 
-  // The installed list is read once, by the embedded PluginList section; the per-role table below
+  // The installed list is read once by the embedded PluginList section; the per-role table
   // reads the same list through onState instead of fetching it a second time (#2739).
   const [dshPluginsState, setDshPluginsState] = useState<DSHPluginsState | null>(null);
   const [pluginListReload, setPluginListReload] = useState(0);
@@ -68,18 +68,32 @@ export default function PluginHubPage() {
   const hasSnapshot = useRef(false);
   const bindingsDisabled = !bindingsReady || saving || !api.getToken();
 
+  // 桌宠进程状态（#3091）：starting 时轮询，第一次启动装依赖要几分钟。
+  const [petStatus, setPetStatus] = useState<PetControlStatus>({ state: 'stopped' });
+  const [petActionError, setPetActionError] = useState('');
 
   // Unified Role Events Store keyed by roleKey (source:name)
   const [liveEvents, setLiveEvents] = useState<Record<string, RoleEvent>>({});
   const [simEvents, setSimEvents] = useState<Record<string, RoleEvent>>({});
   const events = { ...liveEvents, ...simEvents };
 
-  // Simulator target roleKey
-  const [simTargetRoleKey, setSimTargetRoleKey] = useState<string>('bridge:deep');
+  const [simTargetRoleKey, setSimTargetRoleKey] = useState<string>('');
   const [simulatedRoles, setSimulatedRoles] = useState<Record<string, RoleEventType>>({});
 
-  const handleRoleBindingChange = async (roleKey: string, pluginId: string, changes: Partial<RolePluginBinding> | null) => {
-    if (bindingsDisabled || savingRef.current) return;
+  // 同一成员只出现一次：DSH 把自己跑的成员又报一遍（dsh:<id>），与 bridge 项目同名时丢掉 DSH 副本
+  //（dshMerge.ts dshOnlyRows；流里 dsh 行的前缀在 role_key 上，这里借用键名适配一下）。
+  const visibleRoles = useMemo(() => {
+    const bridgeNames = roles.filter(r => (r.source ?? 'bridge') !== 'dsh').map(r => r.name);
+    return dshOnlyRows(
+      roles.map(r => ({ row: r, name: getRoleKey(r) })),
+      bridgeNames,
+    ).map(x => x.row);
+  }, [roles]);
+
+  const handleRoleBindingChange = useCallback(async (
+    roleKey: string, pluginId: string, changes: Partial<RolePluginBinding> | null,
+  ): Promise<boolean> => {
+    if (!bindingsReady || savingRef.current || !api.getToken()) return false;
     savingRef.current = true;
     setSaving(true);
     const current = roleBindings[roleKey] || [];
@@ -93,13 +107,15 @@ export default function PluginHubPage() {
       const saved = await saveRoleBindings(next);
       setRoleBindings(saved.bindings);
       setBindingsError('');
+      return true;
     } catch (err) {
       setBindingsError(err instanceof Error ? err.message : '角色配置保存失败');
+      return false;
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
-  };
+  }, [bindingsReady, roleBindings]);
 
   const fetchSettings = useCallback(async () => {
     const results = await Promise.allSettled([getRoleBindings(), listInstalledPetPacks()]);
@@ -151,10 +167,44 @@ export default function PluginHubPage() {
     }
   }, []);
 
+  // ── 桌宠进程：读状态、开/关、调大小；starting 时每 3 秒看一眼 ──
+  const refreshPetStatus = useCallback(async () => {
+    try {
+      setPetStatus(await getPetControl());
+    } catch {
+      // 读状态失败（老版本没有这个接口、或桥没起来）：保持上次状态，开关仍然可点，错误在点了之后才报。
+    }
+  }, []);
+
+  const petAction = useCallback(async (action: 'start' | 'stop') => {
+    setPetActionError('');
+    try {
+      setPetStatus(await petControlAction(action));
+    } catch (err) {
+      setPetActionError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handlePetSize = useCallback(async (roleKey: string, size: number) => {
+    setPetActionError('');
+    try {
+      setPetStatus(await setPetSize(roleKey, size));
+    } catch (err) {
+      setPetActionError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (petStatus.state !== 'starting') return;
+    const t = setInterval(refreshPetStatus, 3000);
+    return () => clearInterval(t);
+  }, [petStatus.state, refreshPetStatus]);
+
   useEffect(() => {
     fetchRoles();
     fetchSettings();
-  }, [fetchRoles, fetchSettings]);
+    refreshPetStatus();
+  }, [fetchRoles, fetchSettings, refreshPetStatus]);
 
   useEffect(() => {
     const roleEvent = (state: RoleState, time: string): RoleEvent => ({
@@ -191,16 +241,14 @@ export default function PluginHubPage() {
     });
   }, [streamEpoch]);
 
-
-  // Synchronize target role key when roles change
   useEffect(() => {
-    if (roles.length > 0 && simTargetRoleKey !== 'all') {
-      const keys = roles.map((r) => getRoleKey(r));
+    if (visibleRoles.length > 0 && simTargetRoleKey !== 'all') {
+      const keys = visibleRoles.map((r) => getRoleKey(r));
       if (!keys.includes(simTargetRoleKey)) {
         setSimTargetRoleKey(keys[0]);
       }
     }
-  }, [roles, simTargetRoleKey]);
+  }, [visibleRoles, simTargetRoleKey]);
 
   const handleEmitEvent = (type: RoleEventType) => {
     const now = new Date().toISOString();
@@ -209,7 +257,7 @@ export default function PluginHubPage() {
       const updatedEvents: Record<string, RoleEvent> = {};
       const nextSimMap: Record<string, RoleEventType> = {};
 
-      roles.forEach((r) => {
+      visibleRoles.forEach((r) => {
         const k = getRoleKey(r);
         let speechText: string | undefined;
         if (type === 'speech') {
@@ -231,7 +279,7 @@ export default function PluginHubPage() {
       setSimEvents((prev) => ({ ...prev, ...updatedEvents }));
       setSimulatedRoles((prev) => ({ ...prev, ...nextSimMap }));
     } else {
-      const targetRole = roles.find((r) => getRoleKey(r) === simTargetRoleKey) || roles[0];
+      const targetRole = visibleRoles.find((r) => getRoleKey(r) === simTargetRoleKey) || visibleRoles[0];
       if (!targetRole) return;
 
       const k = getRoleKey(targetRole);
@@ -282,10 +330,10 @@ export default function PluginHubPage() {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-ink flex items-center gap-2">
             <Boxes className="text-accent" size={24} />
-            <span>插件</span>
+            <span>桌宠与插件</span>
           </h1>
           <p className="mt-1 text-xs text-ink-soft">
-            本机装了哪些插件、开没开、装新的或卸掉；每个角色用哪些插件；桌宠跟着角色状态动。
+            桌宠在这里开关和换形象；其他插件与调试工具在下面的「高级」里。
           </p>
         </div>
 
@@ -297,289 +345,272 @@ export default function PluginHubPage() {
               fetchRoles(true);
               setPluginListReload(n => n + 1);
               fetchSettings();
+              refreshPetStatus();
               setStreamEpoch(epoch => epoch + 1);
             }}
             disabled={refreshing || loading || saving}
             data-testid="refresh-roles-btn"
           >
             <RotateCw size={14} className={refreshing ? 'animate-spin' : ''} />
-            <span>刷新数据</span>
+            <span>刷新</span>
           </Button>
         </div>
       </div>
 
       {(apiError || streamError) && <div role="status" data-testid="roles-api-error-alert" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs">
-        {streamError ? '角色事件连接中或已断开，正在重连；当前显示最后已知状态。' : '角色列表读取失败。'}
+        {streamError ? '角色状态连接中或已断开，正在重连；当前显示最后已知状态。' : '成员列表读取失败。'}
       </div>}
       {bindingsError && <div role="alert" className="text-sm text-red-600">{bindingsError}</div>}
       {packsError && <div role="alert" className="text-sm text-amber-700">{packsError}</div>}
-      {!api.getToken() && <p className="text-xs text-ink-mute">当前为只读查看，登录后可保存角色配置。</p>}
+      {petActionError && <div role="alert" className="text-sm text-red-600" data-testid="pet-action-error">{petActionError}</div>}
+      {!api.getToken() && <p className="text-xs text-ink-mute">当前为只读查看，登录后才能开关桌宠和换形象。</p>}
 
-      {/* 1. Real DSH Plugins Section (from /api/v1/plugins) */}
-      <div className="space-y-3" data-testid="dsh-real-plugins-section">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-ink flex items-center gap-2">
-            <Package size={18} className="text-accent" />
-            <span>已接入插件列表</span>
-          </h2>
-          <span className="text-xs text-ink-soft">
-            {dshPluginsState?.plugins
-              ? `本机 DSH 装了 ${dshPluginsState.plugins.length} 个插件`
-              : '正在读取本机装了哪些插件…'}
-          </span>
-        </div>
+      {/* 桌宠：开/关、成员、形象、大小 —— 普通用户要的就这四样 */}
+      <PetControlPanel
+        roles={visibleRoles}
+        bindings={roleBindings}
+        status={petStatus}
+        petPacks={petPacks}
+        petShowcase={petShowcase}
+        disabled={bindingsDisabled}
+        onBindingChange={handleRoleBindingChange}
+        onStart={() => void petAction('start')}
+        onStop={() => void petAction('stop')}
+        onSize={(key, px) => void handlePetSize(key, px)}
+        onPacksChanged={fetchSettings}
+      />
 
-        {/* The pet adapter is a panel feature, not a DSH package. */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {/* Always display dsh-pet as the leading integrated plugin card */}
-            <Card className="h-full border bg-surface p-4" data-testid="plugin-card-dsh-pet">
+      {/* 高级：角色表、事件模拟、适配预览、形象包目录与其他插件，默认折叠 */}
+      <details className="group rounded-2xl border border-hairline bg-surface" data-testid="advanced-section">
+        <summary
+          className="flex cursor-pointer list-none items-center gap-2 px-5 py-3.5 text-sm font-semibold text-ink select-none [&::-webkit-details-marker]:hidden"
+          data-testid="advanced-summary"
+        >
+          <ChevronDown size={15} className="text-ink-soft transition-transform group-open:rotate-180" />
+          <span>高级</span>
+          <span className="text-xs font-normal text-ink-mute">按成员细配、事件模拟、形象包目录与其他插件</span>
+        </summary>
+
+        <div className="space-y-8 border-t border-hairline px-5 py-5">
+          {/* 1. 按成员细配（角色表） */}
+          <div className="space-y-3" data-testid="role-plugin-config-section">
+            <div className="flex items-center justify-between">
               <div>
-                <div className="flex items-start justify-between gap-2 border-b border-hairline pb-2.5">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-ink text-sm">桌宠角色与形象包适配</span>
-                    </div>
-                  </div>
-                  <Badge variant="outline" className="text-[10px]">面板适配器</Badge>
-                </div>
-                <p className="mt-2.5 text-xs text-ink-soft leading-relaxed line-clamp-2">
-                  为 bothouse 角色注入桌宠动画。按角色事件（空闲、工作中、思考、交活庆祝、出错）切动作并冒气泡。
+                <h2 className="text-base font-bold text-ink flex items-center gap-2">
+                  <Sliders size={16} className="text-accent" />
+                  <span>按成员细配</span>
+                </h2>
+                <p className="text-xs text-ink-soft mt-0.5">
+                  每个成员一份配置：哪个插件开着、用哪个形象包。改动即时生效并保存，刷新不丢失。
                 </p>
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {['idle', 'working', 'thinking', 'celebrate', 'error', 'speech'].map((ev) => (
-                    <span key={ev} className="rounded bg-surface-sunken px-1.5 py-0.5 text-[9px] font-mono text-ink-soft">
-                      {ev}
-                    </span>
-                  ))}
-                </div>
               </div>
-            </Card>
+              <span className="text-xs text-ink-mute">共 {visibleRoles.length} 个成员</span>
+            </div>
 
-        </div>
-
-        {/* The installed DSH packages: list, switch, install, uninstall and per-row config, once. */}
-        <PluginList onState={setDshPluginsState} reloadKey={pluginListReload} />
-      </div>
-
-      {/* 2. Plugin Configuration Per Role (每个角色配一份) */}
-      <div className="space-y-3" data-testid="role-plugin-config-section">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-bold text-ink flex items-center gap-2">
-              <UserCheck size={18} className="text-accent" />
-              <span>插件按角色配置 (每个角色配一份)</span>
-            </h2>
-            <p className="text-xs text-ink-soft mt-0.5">
-              每个角色配一份插件与形象包；解绑即时生效并持久保存，刷新不丢失，解绑真解绑不回退默认。
-            </p>
-          </div>
-          <span className="text-xs text-ink-mute font-mono">共 {roles.length} 个角色</span>
-        </div>
-
-        <Card className="overflow-hidden border p-0 bg-surface">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs" data-testid="role-config-table">
-              <thead className="border-b border-hairline bg-surface-sunken/50 text-[11px] font-semibold text-ink-soft">
-                <tr>
-                  <th className="py-2.5 px-4">角色标识</th>
-                  <th className="py-2.5 px-3">桌宠插件联动</th>
-                  <th className="py-2.5 px-4">绑定动作形象包</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-hairline">
-                {roles.map((r) => {
-                  const k = getRoleKey(r);
-                  const bindings = roleBindings[k] || [];
-                  const cfg = bindings.find(binding => binding.plugin_id === PET_ADAPTER_ID);
-
-                  return (
-                    <tr key={k} className="hover:bg-surface-sunken/30 transition-colors" data-testid={`role-config-row-${k}`}>
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-ink text-sm">{r.display_name || r.name}</span>
-                          <span className="text-[10px] font-mono text-ink-mute">({k})</span>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-3">
-                        <label className="inline-flex items-center gap-1.5">
-                          <input type="checkbox" checked={cfg?.enabled || false} disabled={bindingsDisabled}
-                            data-testid={`checkbox-plugin-${k}-${PET_ADAPTER_ID}`}
-                            onChange={event => handleRoleBindingChange(k, PET_ADAPTER_ID, { enabled: event.target.checked })} />
-                          <span>桌宠适配器</span>
-                        </label>
-                      </td>
-                      <td className="py-3 px-4">
-                        <select value={cfg?.avatar_pack || ''} disabled={bindingsDisabled}
-                          data-testid={`select-pack-${k}`}
-                          onChange={event => handleRoleBindingChange(k, PET_ADAPTER_ID, event.target.value ? { enabled: true, avatar_pack: event.target.value } : null)}
-                          className="h-8 rounded-md border border-hairline bg-surface px-2.5 text-xs text-ink disabled:opacity-50">
-                          <option value="">形象待接入 (未绑定)</option>
-                          {cfg?.avatar_pack && !petPacks.some(pack => pack.id === cfg.avatar_pack) && <option value={cfg.avatar_pack}>未安装：{cfg.avatar_pack}</option>}
-                          {petPacks.map(pack => <option key={pack.id} value={pack.id} disabled={!!pack.error}>{pack.name} [{pack.error ? '包异常' : '本地已装'}]</option>)}
-                        </select>
-                      </td>
+            <div className="overflow-hidden rounded-card border border-hairline bg-surface shadow-ui-1">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs" data-testid="role-config-table">
+                  <thead className="border-b border-hairline bg-surface-sunken/50 text-[11px] font-semibold text-ink-soft">
+                    <tr>
+                      <th className="py-2.5 px-4">成员</th>
+                      <th className="py-2.5 px-3">插件开关</th>
+                      <th className="py-2.5 px-4">形象包</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      </div>
+                  </thead>
+                  <tbody className="divide-y divide-hairline">
+                    {visibleRoles.map((r) => {
+                      const k = getRoleKey(r);
+                      const bindings = roleBindings[k] || [];
+                      const cfg = bindings.find(binding => binding.plugin_id === PET_ADAPTER_ID);
+                      const look = cfg?.avatar_pack || '';
 
-      {/* 3. Unified Simulator Section */}
-      <Card className="bg-surface p-4 shadow-sm ring-1 ring-hairline" data-testid="unified-simulator">
-        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-          {/* Target Role Selector */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-ink flex items-center gap-1">
-              <Sliders size={14} className="text-accent" />
-              <span>事件模拟目标角色：</span>
-            </span>
+                      return (
+                        <tr key={k} className="hover:bg-surface-sunken/30 transition-colors" data-testid={`role-config-row-${k}`}>
+                          <td className="py-3 px-4">
+                            <span className="font-semibold text-ink text-sm">{r.display_name || r.name}</span>
+                            {r.lead && <span className="ml-1.5 text-[10px] text-ink-mute">主角色</span>}
+                          </td>
 
-            <select
-              data-testid="sim-target-select"
-              value={simTargetRoleKey}
-              onChange={(e) => setSimTargetRoleKey(e.target.value)}
-              className="h-8 rounded-md border border-hairline bg-surface-sunken px-2.5 text-xs font-medium text-ink focus:border-accent focus:outline-none"
-            >
-              <option value="all">📢 全部角色 (逐个广播，不串台)</option>
-              {roles.map((r) => {
-                const k = getRoleKey(r);
-                return (
-                  <option key={k} value={k}>
-                    {r.display_name || r.name} ({k})
-                  </option>
-                );
-              })}
-            </select>
-
-            {isTargetSimulated ? (
-              <Badge variant="warning" className="text-xs" data-testid="sim-broadcasting-badge">
-                {simTargetRoleKey === 'all'
-                  ? '广播模拟中'
-                  : `正在模拟：${simulatedRoles[simTargetRoleKey]}`}
-              </Badge>
-            ) : (
-              <Badge variant="success" className="text-xs">
-                {streamError ? '事件流重连中' : '实时总线监听'}
-              </Badge>
-            )}
+                          <td className="py-3 px-3">
+                            {[{ name: PET_ADAPTER_ID, label: '桌宠' }, ...(dshPluginsState?.plugins || []).map(plugin => ({ name: plugin.name, label: plugin.name }))].map(plugin => {
+                              const binding = bindings.find(item => item.plugin_id === plugin.name);
+                              return <label key={plugin.name} className="mr-3 inline-flex items-center gap-1.5">
+                                <input type="checkbox" checked={binding?.enabled || false} disabled={bindingsDisabled}
+                                  data-testid={`checkbox-plugin-${k}-${plugin.name}`}
+                                  onChange={event => void handleRoleBindingChange(k, plugin.name, { enabled: event.target.checked })} />
+                                <span>{plugin.label}</span>
+                              </label>;
+                            })}
+                          </td>
+                          <td className="py-3 px-4">
+                            <select value={look} disabled={bindingsDisabled}
+                              data-testid={`select-pack-${k}`}
+                              onChange={event => void handleRoleBindingChange(k, PET_ADAPTER_ID, event.target.value ? { enabled: true, avatar_pack: event.target.value } : null)}
+                              className="h-8 rounded-md border border-hairline bg-surface px-2.5 text-xs text-ink disabled:opacity-50">
+                              <option value="">未绑定形象包</option>
+                              {look && isBuiltinPetSkin(look) && <option value={look}>内置形象：{builtinPetSkin(look)?.name || look}</option>}
+                              {look && !isBuiltinPetSkin(look) && !petPacks.some(pack => pack.id === look) && <option value={look}>未安装的形象包：{look}</option>}
+                              {petPacks.map(pack => <option key={pack.id} value={pack.id} disabled={!!pack.error}>{pack.name}{pack.error ? '（包异常）' : ''}</option>)}
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
-          {/* Unified Simulator Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="sim-btn-idle"
-              onClick={() => handleEmitEvent('idle')}
-              className="flex items-center gap-1 text-xs"
-            >
-              <Coffee size={13} />
-              <span>待机呼吸</span>
-            </Button>
+          {/* 2. 事件模拟：手动触发，看桌宠/展台怎么动 */}
+          <div className="rounded-card bg-surface p-4 shadow-ui-1 ring-1 ring-hairline" data-testid="unified-simulator">
+            <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-ink flex items-center gap-1">
+                  <Sliders size={14} className="text-accent" />
+                  <span>事件模拟，触发给：</span>
+                </span>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="sim-btn-working"
-              onClick={() => handleEmitEvent('working')}
-              className="flex items-center gap-1 text-xs"
-            >
-              <Flame size={13} className="text-amber-500" />
-              <span>干活中</span>
-            </Button>
+                <select
+                  data-testid="sim-target-select"
+                  value={simTargetRoleKey}
+                  onChange={(e) => setSimTargetRoleKey(e.target.value)}
+                  className="h-8 rounded-md border border-hairline bg-surface-sunken px-2.5 text-xs font-medium text-ink focus:border-accent focus:outline-none"
+                >
+                  <option value="all">全部成员</option>
+                  {visibleRoles.map((r) => {
+                    const k = getRoleKey(r);
+                    return (
+                      <option key={k} value={k}>
+                        {r.display_name || r.name}
+                      </option>
+                    );
+                  })}
+                </select>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="sim-btn-thinking"
-              onClick={() => handleEmitEvent('thinking')}
-              className="flex items-center gap-1 text-xs"
-            >
-              <HelpCircle size={13} className="text-blue-500" />
-              <span>思考中</span>
-            </Button>
+                {isTargetSimulated ? (
+                  <span data-testid="sim-broadcasting-badge">
+                    <Badge variant="warning" className="text-xs">
+                      {simTargetRoleKey === 'all'
+                        ? '正在对全部成员模拟'
+                        : `正在模拟：${STATE_LABELS[simulatedRoles[simTargetRoleKey]] || ''}`}
+                    </Badge>
+                  </span>
+                ) : (
+                  <Badge variant="success" className="text-xs">
+                    {streamError ? '事件流重连中' : '跟着真实状态走'}
+                  </Badge>
+                )}
+              </div>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="sim-btn-celebrate"
-              onClick={() => handleEmitEvent('celebrate')}
-              className="flex items-center gap-1 text-xs"
-            >
-              <PartyPopper size={13} className="text-emerald-500" />
-              <span>交活庆祝</span>
-            </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="sim-btn-idle"
+                  onClick={() => handleEmitEvent('idle')}
+                  className="flex items-center gap-1 text-xs"
+                >
+                  <Coffee size={13} />
+                  <span>待机呼吸</span>
+                </Button>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="sim-btn-error"
-              onClick={() => handleEmitEvent('error')}
-              className="flex items-center gap-1 text-xs"
-            >
-              <AlertTriangle size={13} className="text-red-500" />
-              <span>出错/疲惫</span>
-            </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="sim-btn-working"
+                  onClick={() => handleEmitEvent('working')}
+                  className="flex items-center gap-1 text-xs"
+                >
+                  <Flame size={13} className="text-amber-500" />
+                  <span>干活中</span>
+                </Button>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="sim-btn-speech"
-              onClick={() => handleEmitEvent('speech')}
-              className="flex items-center gap-1 text-xs"
-            >
-              <MessageSquare size={13} />
-              <span>说了一句</span>
-            </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="sim-btn-thinking"
+                  onClick={() => handleEmitEvent('thinking')}
+                  className="flex items-center gap-1 text-xs"
+                >
+                  <HelpCircle size={13} className="text-blue-500" />
+                  <span>思考中</span>
+                </Button>
 
-            {isTargetSimulated && (
-              <Button
-                variant="ghost"
-                size="sm"
-                data-testid="sim-btn-reset"
-                onClick={handleResetLive}
-                className="text-xs text-ink-soft hover:text-ink"
-              >
-                {simTargetRoleKey === 'all' ? '恢复全部实时事件' : '恢复该角色实时'}
-              </Button>
-            )}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="sim-btn-celebrate"
+                  onClick={() => handleEmitEvent('celebrate')}
+                  className="flex items-center gap-1 text-xs"
+                >
+                  <PartyPopper size={13} className="text-emerald-500" />
+                  <span>交活庆祝</span>
+                </Button>
+
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="sim-btn-error"
+                  onClick={() => handleEmitEvent('error')}
+                  className="flex items-center gap-1 text-xs"
+                >
+                  <AlertTriangle size={13} className="text-red-500" />
+                  <span>出错/疲惫</span>
+                </Button>
+
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="sim-btn-speech"
+                  onClick={() => handleEmitEvent('speech')}
+                  className="flex items-center gap-1 text-xs"
+                >
+                  <MessageSquare size={13} />
+                  <span>说了一句</span>
+                </Button>
+
+                {isTargetSimulated && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid="sim-btn-reset"
+                    onClick={handleResetLive}
+                    className="text-xs text-ink-soft hover:text-ink"
+                  >
+                    {simTargetRoleKey === 'all' ? '全部恢复真实状态' : '恢复真实状态'}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 3. 桌宠展台：实时动作预览与形象包目录（适配模式、包标识、许可原文都在这里） */}
+          <div className="rounded-2xl border border-hairline bg-surface p-6 shadow-ui-1" data-testid="pet-showcase-viewport">
+            {(() => {
+              const PetView = dshPetPlugin.render;
+              return (
+                <PetView
+                  events={events}
+                  roles={visibleRoles}
+                  isSimulated={Object.keys(simulatedRoles).length > 0}
+                  roleBindings={roleBindings}
+                  petPacks={petPacks}
+                  petShowcase={petShowcase}
+                  onPetPacksChanged={fetchSettings}
+                  bindingsDisabled={bindingsDisabled}
+                  onRoleBindingChange={(key, plugin, changes) => void handleRoleBindingChange(key, plugin, changes)}
+                />
+              );
+            })()}
+          </div>
+
+          {/* 4. 其他插件（DSH Profile 里实际安装的）：列表、开关、安装卸载与单行配置只保留 PluginList 这一处 */}
+          <div data-testid="dsh-real-plugins-section">
+            <PluginList onState={setDshPluginsState} reloadKey={pluginListReload} />
           </div>
         </div>
-      </Card>
-
-      {/* 4. Selected Plugin Viewport: 桌宠专区 */}
-      <div className="rounded-2xl border border-hairline bg-surface p-6 shadow-sm">
-        <div className="mb-4 flex items-center justify-between border-b border-hairline pb-3">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold uppercase tracking-wider text-accent">
-              插件专区视图：
-            </span>
-            <h2 className="text-lg font-bold text-ink">{dshPetPlugin.name}</h2>
-          </div>
-        </div>
-
-        {/* Plugin Render execution */}
-        {(() => {
-          const ActivePluginView = dshPetPlugin.render;
-          return (
-            <ActivePluginView
-              events={events}
-              roles={roles}
-              isSimulated={Object.keys(simulatedRoles).length > 0}
-              roleBindings={roleBindings}
-              petPacks={petPacks}
-              petShowcase={petShowcase}
-              onPetPacksChanged={fetchSettings}
-              bindingsDisabled={bindingsDisabled}
-              onRoleBindingChange={handleRoleBindingChange}
-            />
-          );
-        })()}
-      </div>
+      </details>
     </div>
   );
 }

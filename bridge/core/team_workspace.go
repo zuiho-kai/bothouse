@@ -970,38 +970,32 @@ func (e *Engine) teamWorkspacePlatform(chat string) (TeamWorkspaceChannels, bool
 	return p, ok
 }
 
-// teamLeadChats lists the distinct chats ("<platform>:<id>") of the lead's sessions on
-// platforms that can have workspaces.
+// teamLeadChats lists the distinct parent chats of the lead's loaded sessions on platforms
+// that support team workspaces. Channel folders hold their sessions in the workspace pool.
 func (e *Engine) teamLeadChats() []string {
-	if e.sessions == nil {
-		return nil
-	}
 	seen := map[string]bool{}
 	var out []string
-	for _, k := range e.sessions.UserKeys() {
-		c := chatOf(k)
-		if seen[c] {
-			continue
-		}
-		if _, ok := e.teamWorkspacePlatform(c); ok {
-			seen[c] = true
-			out = append(out, c)
+	for _, manager := range e.allSessionManagers() {
+		for _, key := range manager.UserKeys() {
+			chat := chatOf(key)
+			if seen[chat] {
+				continue
+			}
+			seen[chat] = true
+			if _, ok := e.teamWorkspacePlatform(chat); ok && !e.isTeamWorkspaceChat(chat) {
+				out = append(out, chat)
+			}
 		}
 	}
 	return out
 }
 
-// isTeamLeadChat: the lead has a session in chat or chat already has recorded workspaces.
+// isTeamLeadChat assumes the caller has checked platform support. Without recorded workspaces,
+// a channel-folder chat is recognized while its lead session is loaded. The lead's active turn
+// keeps it loaded, and it can be reaped once idle. Recorded workspaces identify the parent
+// even after the channel-folder session is reaped.
 func (e *Engine) isTeamLeadChat(chat string) bool {
-	if len(e.TeamWorkspacesOf(chat)) > 0 {
-		return true
-	}
-	for _, c := range e.teamLeadChats() {
-		if c == chat {
-			return true
-		}
-	}
-	return false
+	return len(e.TeamWorkspacesOf(chat)) > 0 || slices.Contains(e.teamLeadChats(), chat)
 }
 
 var teamWorkspaceOpMu sync.Mutex
@@ -1573,11 +1567,13 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 			}
 		}
 	}
-	if wait := worker.capacityWait(worker.admissionQuotaScope(worker.agent, chat, platform+":"+wsID)); wait > 0 {
-		slog.Warn("team workspace claim: project model cooling, task not handed off",
-			"chat", chat, "workspace", wsID, "project", worker.name, "cooling_for", wait)
-		return fmt.Errorf("team workspace claim: %s → %s: %w (resets in %s)",
-			chat, wsID, ErrTeamWorkspaceCooling, wait.Truncate(time.Second))
+	// #2868: quotaDeadFor, not the deadline alone: exhausted with no reset time is refused too, and
+	// the error names who is free so the dispatcher (th prints it) can hand the work to one of them.
+	if until, dead := quotaDeadFor(worker, worker.admissionQuotaScope(worker.agent, chat, platform+":"+wsID), time.Now()); dead {
+		slog.Warn("team workspace claim: project has no quota, task not handed off",
+			"chat", chat, "workspace", wsID, "project", worker.name, "cooling_until", until)
+		return fmt.Errorf("team workspace claim: %s → %s: %w: %s",
+			chat, wsID, ErrTeamWorkspaceCooling, quotaDeadNotice(worker, until, chat, e.name))
 	}
 	plat, _, _ := strings.Cut(chat, ":")
 	path := teamWorkspacePath(e.dataDir)
@@ -2487,8 +2483,17 @@ func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 			continue
 		}
 		e.dropPendingReset(k)
-		e.cleanupInteractiveState(e.interactiveKeyForSessionKey(k))
 		old := sessions.GetOrCreateActive(k)
+		oldID := old.GetAgentSessionID()
+		e.cleanupInteractiveState(e.interactiveKeyForSessionKey(k))
+		// #2851: the close above can wait two minutes; a new task claimed in that window may
+		// already run in this session. Clearing it now would cut that task off and start a
+		// second process for it, so leave a session that changed while the old one closed.
+		if cur := sessions.GetOrCreateActive(k); cur != old || cur.GetAgentSessionID() != oldID {
+			slog.Info("team workspace: session taken by a new turn while the old process closed, reset skipped",
+				"session_key", k, "old_agent_session", oldID, "agent_session", cur.GetAgentSessionID())
+			continue
+		}
 		old.SetAgentSessionID("", "")
 		old.ClearHistory()
 		old.TakeHandoffFrom()

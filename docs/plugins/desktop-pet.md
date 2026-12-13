@@ -2,6 +2,8 @@
 
 桌宠不只在插件页里播，也能单独待在桌面上。桌宠是 bothouse 自带的一份（`plugins/desktop-pet`），fork 自 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（MIT）：透明、置顶、点穿空白处、可拖动的小窗和托盘照上游，右键菜单接 bothouse。fork 的改动、上游基线提交和同步方法见 `plugins/desktop-pet/BOTHOUSE.md`。
 
+平常不用进命令行：设置 → 插件里的「桌宠」卡点「开启桌宠」，没选形象时挑一个缩略图就会启动。命令行同样可用：
+
 ```sh
 bothouse pet start    # 起桌宠（第一次用 npm 装本版本发布页上的 bothouse-pet.tgz 到数据目录 pet/app，再自动下载 Electron）
 bothouse pet status   # 是否在跑、端口、日志位置

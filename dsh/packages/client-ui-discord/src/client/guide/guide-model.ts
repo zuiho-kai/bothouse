@@ -68,16 +68,94 @@ export function moreCards(check: CliCheck | null, members: readonly ChannelMembe
   return (check?.all ?? []).filter(a => !top.has(a.cli) && !HIDDEN_CLIS.has(a.cli)).map(a => cliCard(check, members, a.cli))
 }
 
+/**
+ * #2731 选主 bot: the AI members this user actually connected (no CLI is assumed: user 12-10「用户不准备接入claude code也设为主bot」).
+ * External chat bots never lead (hub.mjs selectedPrimaryMember).
+ */
+export function primaryChoices(members: readonly ChannelMember[]): ChannelMember[] {
+  return members.filter(m => m.kind !== 'human' && m.external !== true)
+}
+
+/**
+ * #2733 返工: 选主 bot lists only the AI that is really connected. A CLI found on first start is a member before it is
+ * logged in (or before 接 API), so a member on a listed CLI counts only when its row reads ready; members on something
+ * not listed (a model member) count as they are.
+ */
+export function connectedChoices(cards: readonly CliCard[], members: readonly ChannelMember[]): ChannelMember[] {
+  const byCli = new Map(cards.map(c => [c.cli, c]))
+  return primaryChoices(members).filter((m) => {
+    const card = byCli.get((m.cli as string | undefined) ?? '')
+    return card === undefined || card.kind === 'ready'
+  })
+}
+
+/** 选主 bot is done once the user picked one of them, or by itself when only one is connected. */
+export function primaryDone(choices: readonly ChannelMember[], leadId: string | null | undefined, picked: boolean): boolean {
+  if (choices.length === 1) return true
+  return picked && choices.some(m => m.id === leadId)
+}
+
 /** Someone (the owner or a member) has said something in this channel; system notices do not count. */
 export const talked = (messages: readonly ChannelMessage[]): boolean => messages.some(m => m.author_kind !== 'system')
 
 /**
- * The guide's counted steps: 连接一个 AI 队友 and 发第一条消息 (the old page folded the guide once both were true,
- * #2353 走查 19: with one CLI installed the others stay 未安装 for good, so 「all ready」 can not be the bar).
+ * #2733 the guide walks one step at a time (user 12-10「应该改成一步步的，现在用户根本不知道那些是下一步」):
+ * 接上一个 AI → 选主 bot (done by itself with one AI) → 谁来接话 (#2734, only with two or more AIs) → 发第一条消息.
+ * The current step is the first one not done; finished steps fold to ✓, later ones only show their title.
  */
-export function guideProgress(cards: readonly CliCard[], messages: readonly ChannelMessage[]): { done: number; total: number } {
-  const steps = [cards.some(c => c.kind === 'ready'), talked(messages)]
-  return { done: steps.filter(Boolean).length, total: steps.length }
+export type GuideStepId = 'ai' | 'primary' | 'gate' | 'first'
+
+export interface GuideStep {
+  readonly id: GuideStepId
+  readonly done: boolean
+}
+
+export interface GuideStepsInput {
+  readonly aiDone: boolean
+  readonly primaryDone: boolean
+  /**
+   * #2734 谁来接话 is listed: two or more AIs are connected (user 12-10「等用户接上第二个 AI 时，引导里再冒出「谁来接话」这一步」
+   * →「加上」). With one AI there is nobody to choose between.
+   */
+  readonly gate?: boolean
+  readonly gateDone?: boolean
+  readonly talked: boolean
+}
+
+export function guideSteps({ aiDone, primaryDone, gate = false, gateDone = false, talked }: GuideStepsInput): { steps: GuideStep[]; current: number } {
+  const steps: GuideStep[] = [
+    { id: 'ai', done: aiDone },
+    // Nobody to pick before an AI is connected: the step waits its turn instead of passing.
+    { id: 'primary', done: aiDone && primaryDone },
+  ]
+  if (gate) steps.push({ id: 'gate', done: gateDone })
+  steps.push({ id: 'first', done: talked })
+  return { steps, current: steps.findIndex(s => !s.done) }
+}
+
+/**
+ * 接上一个 AI is done once a CLI row reads ready, or an AI member runs on something other than a listed CLI (a model member).
+ * A CLI found on first start is added as a member before it is logged in, so a member alone does not count.
+ */
+export function aiConnected(cards: readonly CliCard[], choices: readonly ChannelMember[]): boolean {
+  return connectedNames(cards, choices).length > 0
+}
+
+/** Who 接上一个 AI counts as connected, for its ✓ line: ready CLI rows, then AI members not on a listed CLI. */
+export function connectedNames(cards: readonly CliCard[], choices: readonly ChannelMember[]): string[] {
+  const listed = new Set(cards.map(c => c.cli))
+  return [...cards.filter(c => c.kind === 'ready').map(c => c.member?.name ?? c.label), ...choices.filter(m => !listed.has((m.cli as string | undefined) ?? '')).map(m => m.name)]
+}
+
+/** Step 1 lists only what this machine can use now (installed); the rest go under 更多. */
+export function splitUsable(cards: readonly CliCard[], more: readonly CliCard[]): { usable: CliCard[]; later: CliCard[] } {
+  const all = [...cards, ...more]
+  return { usable: all.filter(c => c.kind !== 'missing'), later: all.filter(c => c.kind === 'missing') }
+}
+
+/** The one row in step 1 that gets the main button: the first usable row the user can act on. */
+export function nextCli(usable: readonly CliCard[]): string | undefined {
+  return usable.find(c => c.kind === 'login' || c.kind === 'connect')?.cli
 }
 
 /** The bottom-left line (old renderFoot): installed of listed, and how many can be used. */
@@ -85,10 +163,10 @@ export function readiness(cards: readonly CliCard[]): { ready: number; installed
   return { ready: cards.filter(c => c.kind === 'ready').length, installed: cards.filter(c => c.kind !== 'missing').length, total: cards.length }
 }
 
-/** 发第一条消息: a line that @-mentions a connected member (old page starters()[0]). */
-export function firstMessage(members: readonly ChannelMember[]): string | undefined {
+/** 发第一条消息: a line that @-mentions the main bot (#2731), else a connected member (old page starters()[0]). */
+export function firstMessage(members: readonly ChannelMember[], leadId?: string | null): string | undefined {
   const agents = members.filter(m => m.kind !== 'human')
   if (agents.length === 0) return undefined
-  const a = ['claude', 'codex', 'antigravity', 'gemini'].map(cli => agentOf(members, cli)).find(Boolean) ?? agents[0]!
+  const a = agents.find(m => m.id === leadId) ?? ['claude', 'codex', 'antigravity', 'gemini'].map(cli => agentOf(members, cli)).find(Boolean) ?? agents[0]!
   return a.name
 }

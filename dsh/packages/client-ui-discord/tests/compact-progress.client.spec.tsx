@@ -109,6 +109,19 @@ it('names a failed step whose call is JSON by its kind alone', () => {
   expect(view.container.querySelector('[data-message-id="3"] button[title="' + zh.runFailedOpen + '"]')?.textContent).toBe('这一轮有 1 步出错：read_image — Error: cannot read')
 })
 
+it.each([
+  ['"C://Users/me/AppData/Local/Programs/Python/python.exe" build.py', '"python.exe" build.py'],
+  ['C:\\Program Files\\Git\\bin\\git.exe status', 'git.exe status'],
+  ['"C:\\Program Files\\Git\\bin\\bash.exe" -lc ls', '"bash.exe" -lc ls'],
+  ['/usr/local/bin/node /home/me/app/index.js', 'node index.js'],
+  ['~/bin/run.sh --x=/tmp/a/b.txt', 'run.sh --x=b.txt'],
+  ['curl https://example.com/a/b', 'curl https://example.com/a/b'],
+])('names a failed command without its absolute paths: %s', (cmd, short) => {
+  const messages = [failedRun(2, 100, { chips: [{ tool: 'bash', state: 'failed', input: cmd, output: 'Error: C:\\Users\\me\\x\\out.log missing' }] }), { ...message, id: 3, created_at: 200 }]
+  const view = render(<ChannelsPage {...props(() => ({ ...state, messages }))} />)
+  expect(view.container.querySelector('[data-message-id="3"] button[title="' + zh.runFailedOpen + '"]')?.textContent).toBe(`这一轮有 1 步出错：${zh.toolRun} ${short} — Error: out.log missing`)
+})
+
 it('leaves later turns, running runs and clean runs without the note', () => {
   const reply = (id: number, at: number, over: Partial<ChannelMessage> = {}): ChannelMessage => ({ ...message, id, created_at: at, ...over })
   // a reply after the run ended (100 + 256) belongs to a later turn; a command answer (from_turn 0) is not a reply

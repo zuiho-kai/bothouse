@@ -89,9 +89,12 @@ function ImageAttachment({ attachment: a, t }: { readonly attachment: ChannelAtt
   // Both surfaces use the same controls, copy callback and feedback state.
   const actions = <>
     <a className={copyState === 'error' ? css.primaryButton : css.secondaryButton} href={attachmentUrl(a.id)} download={a.name} target="_blank" rel="noreferrer" aria-label={t('attachmentDownload')}>{t('attachmentDownload')}</a>
-    <button type="button" className={css.secondaryButton} onClick={() => { void copy() }} disabled={copyState === 'copying'} aria-label={copyLabel} aria-live="polite">{copyLabel}</button>
+    <button type="button" className={css.secondaryButton} onClick={() => { void copy() }} disabled={copyState === 'copying'} aria-label={copyLabel} aria-live="polite" aria-busy={copyState === 'copying' || undefined}>
+      {copyState === 'copying' && <span className="bh-spinner" aria-hidden="true" />}
+      {copyLabel}
+    </button>
   </>
-  const error = copyState === 'error' && <div className={css.sendError} role="alert">{t('attachmentCopyError')}</div>
+  const error = copyState === 'error' && <div className="bh-feedback" data-tone="error" role="alert">{t('attachmentCopyError')}</div>
   return (
     <div className={css.imageAttachment} data-copy-state={copyState}>
       <button ref={trigger} type="button" className={css.imagePreviewTrigger} title={a.name} aria-haspopup="dialog" aria-expanded={opened} onClick={() => setOpened(true)}>
@@ -100,8 +103,8 @@ function ImageAttachment({ attachment: a, t }: { readonly attachment: ChannelAtt
       <div className={css.attachmentActions}>{actions}</div>
       {!opened && error}
       {opened && createPortal(
-        <div className={css.dialogBackdrop} data-dc-scheme={getScheme()} onClick={event => { if (event.target === event.currentTarget) setOpened(false) }}>
-          <section ref={dialog} className={`${css.dialog} ${css.imagePreviewDialog}`} role="dialog" aria-modal="true" aria-label={a.name} tabIndex={-1} onKeyDown={event => {
+        <div className={`${css.dialogBackdrop} bh-motion-overlay`} data-dc-scheme={getScheme()} onClick={event => { if (event.target === event.currentTarget) setOpened(false) }}>
+          <section ref={dialog} className={`${css.dialog} ${css.imagePreviewDialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={a.name} tabIndex={-1} onKeyDown={event => {
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpened(false) }
             if (event.key === 'Tab') {
               const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]'))

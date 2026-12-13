@@ -702,7 +702,7 @@ export default function SetupWizard() {
       {!choosing && <div className="setup-welcome">
         <span className="setup-home" aria-hidden="true"><House size={26} strokeWidth={1.7} /></span>
         <p className="setup-eyebrow">{T.welcomeEyebrow}</p>
-        <h1>{addPlatformMode ? T.addPlatformTitle : addMode ? (zh ? '添加角色 / 模型' : 'Add a role / model') : T.welcomeTitle}</h1>
+        <h1>{addPlatformMode ? T.addPlatformTitle : addMode ? (zh ? '添加角色' : 'Add a role') : T.welcomeTitle}</h1>
         <p className="setup-intro">{addMode ? (zh ? '在现有配置上追加，已有角色不会被改动或删除；重名会被拒绝。' : 'Added next to your current setup. Existing roles are not changed or removed; a taken name is refused.') : T.welcomeIntro}</p>
         {addMode && (state?.projects?.length ?? 0) > 0 && (
           <p className="setup-intro" data-testid="add-mode-existing">{zh ? '已有角色：' : 'Existing roles: '}<b>{(state!.project_display_names || state!.projects!).join(zh ? '、' : ', ')}</b></p>

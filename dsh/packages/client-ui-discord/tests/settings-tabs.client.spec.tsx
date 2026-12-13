@@ -89,12 +89,14 @@ describe('channel settings tabs', () => {
     const button = screen.getByRole('button', { name: zh.settingsSaving }) as HTMLButtonElement
     expect(button.disabled).toBe(true)
     expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(button.querySelector('.bh-spinner')).not.toBeNull()
     fireEvent.click(button)
     expect(pending).toHaveBeenCalledOnce()
     await act(async () => { resolve() })
     expect(saveDisabled()).toBe(true)
     const status = screen.getByRole('status')
     expect(status.textContent).toBe(zh.settingsSaved)
+    expect(status.getAttribute('data-tone')).toBe('success')
     expect(screen.getByRole('tabpanel').contains(status)).toBe(false)
   })
 

@@ -43,6 +43,23 @@ func cronQuotaExhausted(e *Engine, job *CronJob) bool {
 	return true
 }
 
+// cronQuotaOut says why e has no model quota for sessionKey right now ("" = it
+// has): a cooldown with a deadline, or an exhausted verdict without one (Grok
+// gives no reset time). Used by manual runs and by the failure wake (#2877).
+func cronQuotaOut(e *Engine, sessionKey string) string {
+	if e == nil {
+		return ""
+	}
+	scope := e.admissionQuotaScope(e.agent, sessionKey)
+	if wait := e.capacityWait(scope); wait > 0 {
+		return "is cooling down until " + time.Now().Add(wait).Local().Format("01-02 15:04")
+	}
+	if quotaProbeExhausted(e, scope) {
+		return "has its quota exhausted (no reset time known)"
+	}
+	return ""
+}
+
 func validateCronTarget(e *Engine, job *CronJob) error {
 	if strings.TrimSpace(job.SessionKey) == "" {
 		return fmt.Errorf("session_key is required")

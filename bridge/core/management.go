@@ -46,7 +46,7 @@ type ManagementServer struct {
 	usageLedger    *UsageLedger
 	usageImporter  *UsageImporter
 	port           int
-	host           string // "" = all interfaces
+	host           string // "" = this machine only (LocalListenHost)
 	token          string
 	corsOrigins    []string
 	server         *http.Server
@@ -98,6 +98,11 @@ type ManagementServer struct {
 	featureList func() (FeatureList, error)
 	featureSet  func(project, key string, on bool) (bool, error)
 
+	// petControl* / the plugin page's 开启桌宠 (management_pet_control.go)
+	petControlStatus  func() PetControlStatus
+	petControl        func(action string) error
+	petControlSetSize func(role string, size int) error
+
 	// Global provider callbacks (set by cmd/cc-connect)
 	listGlobalProviders  func() ([]GlobalProviderInfo, error)
 	addGlobalProvider    func(GlobalProviderInfo) error
@@ -143,7 +148,8 @@ func NewManagementServer(port int, token string, corsOrigins []string) *Manageme
 	}
 }
 
-// SetHost sets the listen address ("" = all interfaces, "127.0.0.1" = this machine only).
+// SetHost sets the listen address ("" or "127.0.0.1" = this machine only, "0.0.0.0" = all
+// interfaces, or one real address such as a Tailscale IP); see LocalListenHost.
 func (m *ManagementServer) SetHost(host string) { m.host = host }
 
 // SetAccountHomeSave sets how an account switch is kept in config.toml (#2230).
@@ -308,7 +314,7 @@ func (m *ManagementServer) Start() {
 	m.stopCtx = stopCtx
 	m.stopCancel = stopCancel
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", m.host, m.port))
+	ln, err := net.Listen("tcp", net.JoinHostPort(LocalListenHost(m.host), strconv.Itoa(m.port)))
 	if err != nil {
 		slog.Error("management api listen failed", "error", err)
 		return
@@ -386,6 +392,9 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/plugins/pets", m.wrap(m.handlePetPacks))
 	mux.HandleFunc(prefix+"/plugins/pets/asset", m.wrap(m.handlePetAsset))
 	mux.HandleFunc(prefix+"/plugins/pets/fetch", m.wrap(m.handlePetFetch))
+	// 桌宠开关 (#3091): the plugin page starts/stops the desktop pet and resizes a member's pet
+	mux.HandleFunc(prefix+"/plugins/pet", m.wrap(m.handlePetControl))
+	mux.HandleFunc(prefix+"/plugins/pet/size", m.wrap(m.handlePetSize))
 
 	// Cron (global)
 	mux.HandleFunc(prefix+"/cron", m.wrap(m.handleCron))
@@ -1831,9 +1840,15 @@ func (m *ManagementServer) handleProjectModels(w http.ResponseWriter, r *http.Re
 	for i, m := range models {
 		names[i] = m.Name
 	}
+	current := displayModelName(ms.GetModel())
+	if current == "" {
+		if defaults, ok := e.agent.(interface{ DefaultModel(context.Context) string }); ok {
+			current = displayModelName(defaults.DefaultModel(fetchCtx))
+		}
+	}
 	mgmtJSON(w, http.StatusOK, map[string]any{
 		"models":  names,
-		"current": ms.GetModel(),
+		"current": current,
 	})
 }
 
@@ -2152,6 +2167,7 @@ func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 			Description: req.Description,
 			Enabled:     true,
 			Silent:      req.Silent,
+			OwnerOnly:   req.OwnerOnly,
 			SessionMode: NormalizeCronSessionMode(req.SessionMode),
 			Mode:        req.Mode,
 			TimeoutMins: req.TimeoutMins,
@@ -2259,6 +2275,10 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 		if err := m.cronScheduler.RunJobNow(id); err != nil {
 			if errors.Is(err, ErrCronJobNotFound) {
 				mgmtError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			if errors.Is(err, ErrCronQuotaExhausted) {
+				mgmtError(w, http.StatusConflict, err.Error())
 				return
 			}
 			mgmtError(w, http.StatusBadRequest, err.Error())

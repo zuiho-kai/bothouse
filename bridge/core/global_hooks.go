@@ -701,6 +701,9 @@ func writeGlobalHookRules(persona, lang string, enabled []string, python, dir, c
 	lang = hookLang(lang, string(b))
 	block := HookRules(lang, enabled, python, dir, claudeDir)
 	if block != "" {
+		if err := writeHookRulesFull(lang, python, dir); err != nil {
+			return err
+		}
 		block = globalRulesNote(lang) + block
 	}
 	out := WithHookRules(string(b), block)

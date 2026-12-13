@@ -179,6 +179,21 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !m.dshAuthorized(r) {
+		// #3149: a page opened directly (bookmark, phone) has no panel to show the notice in. The
+		// browser has no /dsh/ cookie here (it is only set by the ?token= hop), so send it to the
+		// panel's sign-in with next=<this page>; the panel then makes that hop with its own token
+		// and lands back on the page. Frames keep the notice, since the panel must not load inside them.
+		if r.Header.Get("Sec-Fetch-Dest") == "document" {
+			// A token that just failed must not travel on in next=.
+			next := *r.URL
+			if q := next.Query(); q.Has("token") {
+				q.Del("token")
+				next.RawQuery = q.Encode()
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "/login?next="+url.QueryEscape(next.RequestURI()), http.StatusSeeOther)
+			return
+		}
 		dshProxyPage(w, http.StatusUnauthorized, "未登录：请先登录 bothouse 面板，再从面板打开频道页。 / Sign in to the bothouse panel first, then open the channels page from it.")
 		return
 	}

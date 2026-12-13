@@ -506,14 +506,22 @@ type interactiveState struct {
 	accountHome   string          // immutable: the login directory the process was started with (#2230)
 	handoffID     string          // immutable: the workspace task the process was started for (CC_HANDOFF), "" when none
 	quotaScope    quotaScope      // immutable attribution captured at session creation
+	// #2868: user ID of the bot whose @ started the turn now running, nil when a person, a timer
+	// or a queued message did. Read when the turn dies on a quota refusal (quotaDiedOnCall).
+	botCaller     atomic.Pointer[string]
 	authorization *AuthorizationTurn
 	// #618 K4 S1: resumeArmed is set while a resumed turn has not yet shown it
 	// works (no tool step, no first result); resumeFailed holds the error its
 	// first result was, and resumeFailedQueued the queued message that turn ran
-	// (nil = the turn the loop started with). Guarded by mu.
+	// (nil = the turn the loop started with). resumeStartFailed: the saved agent
+	// session could not be resumed when the process started (an ACP server's
+	// session/resume errors in StartSession, before any turn), so a fresh one runs
+	// and a resumed turn's first prompt carries its original message in full
+	// (msg.resumeFallback); taken by the first turn. Guarded by mu.
 	resumeArmed              bool
 	resumeFailed             string
 	resumeFailedQueued       *queuedMessage
+	resumeStartFailed        bool
 	publicProgressRun        string
 	externalTaskInput        *externalInputDelivery
 	resetHandoff             bool            // session new --after-turn: queued messages move to the fresh session instead of being dropped; guarded by mu
@@ -607,6 +615,14 @@ type interactiveState struct {
 	// stoppedByPerson: the turn was stopped by a person (/stop, an abort), not by a limit; its
 	// sub-agents' results then wake nobody. Cleared when the next turn starts. Guarded by mu.
 	stoppedByPerson bool
+	// turnOutcome: how the running turn ended, recorded by whatever ended it (first cause wins,
+	// turn_outcome.go); read when its journal entry ends. Cleared when the next turn starts.
+	// Guarded by mu.
+	turnOutcome turnOutcome
+	// failedCard: the progress card the running turn closed as failed; a break the supervisor
+	// resumes flips it once the work is done (turn_break_cards.go). Cleared when the next turn
+	// starts. Guarded by mu.
+	failedCard *compactProgressWriter
 	// subTaskWakeFor: the agent session armSubTaskWake is waiting on. Guarded by mu.
 	subTaskWakeFor AgentSession
 
@@ -658,6 +674,8 @@ func (s *interactiveState) markTurnStartLocked() {
 	s.turnCancelled = false
 	s.turnStartedAt = time.Now()
 	s.stoppedByPerson = false
+	s.turnOutcome = turnOutcome{}
+	s.failedCard = nil
 }
 
 // latestUserMessageWatermarkLocked returns the highest UserMessageTimeMs among
@@ -1014,6 +1032,7 @@ func (e *Engine) Stop() error {
 	// event reader can persist state after Stop returns.
 	e.messageWorkers.Wait()
 	e.productPyWG.Wait() // the role-PATH python3 link is not written into the data dir after Stop
+	stopTurnSupervisor(e) // no broken-turn supervisor writes the journal after Stop
 	if len(errs) > 0 {
 		return fmt.Errorf("engine stop errors: %v", errs)
 	}
@@ -1170,6 +1189,7 @@ func (e *Engine) handleMessageRecall(p Platform, msg *Message) {
 
 	if sessionKey, ok := e.findCurrentMessageSession(messageID); ok {
 		e.revokeInteractiveAuthorization(sessionKey)
+		noteTurnOutcome(e, sessionKey, outcomeStopped(outcomeReasonRecalled))
 		if e.stopInteractiveSessionSilently(sessionKey) {
 			slog.Info("active message recalled; session stopped",
 				"platform", p.Name(),
@@ -1405,6 +1425,7 @@ func (e *Engine) stopCurrentMessageIfRecalled(sessionKey string) bool {
 		return false
 	}
 	e.revokeInteractiveAuthorization(sessionKey)
+	noteTurnOutcome(e, sessionKey, outcomeStopped(outcomeReasonRecalled))
 	if e.stopInteractiveSessionSilently(sessionKey) {
 		slog.Info("active message recalled by fallback probe; session stopped",
 			"platform", platform.Name(),

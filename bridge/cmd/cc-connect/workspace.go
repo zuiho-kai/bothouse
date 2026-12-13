@@ -255,7 +255,8 @@ func printWorkspaceUsage() {
   transition  --board <id> --to closed|paused|returned|failed [--why]: board.py's done, reject
          and wait; a task with no state record is left as is (known=false)
 
-On by default for the primary role project (Discord only); team_workspaces = false turns it off.`)
+Enabled by default for the primary role on supported channels, including compatible cloud_web gateways.
+team_workspaces = false turns it off.`)
 }
 
 func workspaceFail(err error) {

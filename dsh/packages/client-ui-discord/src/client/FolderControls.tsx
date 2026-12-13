@@ -204,8 +204,8 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
   const access = folders.access
   const title = t(asking ? 'folderAskTitle' : 'folderDialogTitle')
   const listing = browsing?.listing
-  return <div className={base.dialogBackdrop} onClick={() => { if (!busy) onClose() }}>
-    <section ref={dialogRef} tabIndex={-1} className={`${base.dialog} ${css.dialog}`} role="dialog" aria-modal="true" aria-label={title} onClick={event => { event.stopPropagation() }}>
+  return <div className={`${base.dialogBackdrop} bh-motion-overlay`} onClick={() => { if (!busy) onClose() }}>
+    <section ref={dialogRef} tabIndex={-1} className={`${base.dialog} ${css.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={title} onClick={event => { event.stopPropagation() }}>
       <h2 className={base.dialogTitle}>{title}</h2>
       {listing !== undefined
         ? <div className={css.group}>
@@ -270,7 +270,7 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
           </div>}
         </>}
       {notice !== undefined && <div className={css.hint} role="status">{notice}</div>}
-      {error !== undefined && <div className={base.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
       <div className={base.dialogActions}>
         {listing !== undefined
           ? <>

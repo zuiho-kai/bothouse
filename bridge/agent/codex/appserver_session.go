@@ -1288,6 +1288,9 @@ func (s *appServerSession) waitLoop() {
 	}
 
 	err := cmd.Wait()
+	// Dead before the error goes out: the engine reads Alive() when it handles the error,
+	// to tell a dead process from a failed turn (#2897).
+	s.alive.Store(false)
 	if s.ctx.Err() == nil && err != nil {
 		slog.Warn("codex app-server exited unexpectedly", "error", err)
 		s.emitError(fmt.Errorf("codex app-server exited: %w", err))
@@ -1296,7 +1299,6 @@ func (s *appServerSession) waitLoop() {
 		// event the engine waits forever (2026-10-13, 龙娘 stuck ~1h).
 		s.failRunningTurn("codex app-server exited mid-turn")
 	}
-	s.alive.Store(false)
 	if err == nil {
 		err = io.EOF
 	}
@@ -1434,6 +1436,21 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 		}
 		msg := notif.text()
 		if msg == "" {
+			return
+		}
+		if notif.WillRetry && core.IsModelNotFoundError(msg) {
+			// The upstream has no such model (12-12 /model astra): codex's own 5 re-sends would
+			// only delay the answer. Stop the turn now; core tells the user the name is wrong.
+			s.stateMu.Lock()
+			turn := s.currentTurn
+			s.stateMu.Unlock()
+			s.failRunningTurnAs(msg, nil, "", 0)
+			if turn != "" {
+				go func() {
+					var resp map[string]any
+					_ = s.request("turn/interrupt", map[string]any{"threadId": s.CurrentSessionID(), "turnId": turn}, &resp)
+				}()
+			}
 			return
 		}
 		if notif.WillRetry {

@@ -106,6 +106,8 @@ it('GearMenu standalone component reads inbox badge now and every minute', async
   const menu = screen.getByRole('menu')
   expect(within(menu).getByText(zh.gearPlatforms).closest('a')!.getAttribute('href')).toBe('collab/panel/setup')
   fireEvent.keyDown(document, { key: 'Escape' })
+  expect(screen.getByRole('menu').getAttribute('data-state')).toBe('closing')
+  await act(async () => { vi.advanceTimersByTime(170) })
   expect(screen.queryByRole('menu')).toBeNull()
 })
 
@@ -122,7 +124,8 @@ it('join requests merged into DecideTray: 同意 / 不同意 answer the service;
   cleanup()
   render(<ChannelsPage {...props({ ...base, joins: [{ id: 'j2', name: '小红' }] }, { decideJoin })} />)
   fireEvent.click(screen.getByRole('button', { name: zh.joinNo }))
-  await waitFor(() => { expect(alert).toHaveBeenCalledWith(zh.joinLocalOnly) })
+  await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe(zh.joinLocalOnly) })
+  expect(alert).not.toHaveBeenCalled()
   vi.unstubAllGlobals()
 })
 

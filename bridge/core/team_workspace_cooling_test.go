@@ -19,7 +19,7 @@ func TestWorkspaceClaimRefusedWhileProjectCooling(t *testing.T) {
 	if !errors.Is(err, ErrTeamWorkspaceCooling) {
 		t.Fatalf("claim during cooldown = %v, want ErrTeamWorkspaceCooling", err)
 	}
-	if !strings.Contains(err.Error(), "resets in") {
+	if !strings.Contains(err.Error(), "cooling down until") {
 		t.Fatalf("error should say when the cooldown ends: %v", err)
 	}
 	// The task was not recorded: another role can take it, nobody is woken for it.

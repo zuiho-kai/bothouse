@@ -5,6 +5,7 @@
  * it, but with no DSH host: locale, theme and the markdown renderer are this package's own
  * (tsdown.config.ts aliases @deepseek-ai/dsh-client-ui-primitives to ./primitives.tsx for this build).
  */
+import '../../../../../shared/interaction-feedback.css'
 import { createElement, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browserTransport, createChannelSource, type ChannelSnapshot } from '../client/channel-source.ts'

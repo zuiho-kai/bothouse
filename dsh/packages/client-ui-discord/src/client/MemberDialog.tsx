@@ -67,8 +67,8 @@ export function MemberDialog({ members = [], standalone, listClis, onSubmit, onC
   }
 
   return (
-    <div className={css.dialogBackdrop} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <form className={css.dialog} role="dialog" aria-modal="true" aria-label={t('memberDialogAdd')} onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onClose() }}>
+    <div className={`${css.dialogBackdrop} bh-motion-overlay`} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <form className={`${css.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={t('memberDialogAdd')} onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onClose() }}>
         <h2 className={css.dialogTitle}>{t('memberDialogAdd')}</h2>
         <div className={css.field} role="radiogroup" aria-label={t('memberRole')}>
           <span>{clis === undefined ? t('memberCliLoading') : t('memberRole')}</span>
@@ -86,10 +86,13 @@ export function MemberDialog({ members = [], standalone, listClis, onSubmit, onC
           </span>
         </div>
         <HeartbeatRow id="new-member-heartbeat" mins={wake} onChange={setWake} t={t} />
-        {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+        {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
         <div className={css.dialogActions}>
           <button type="button" className={css.secondaryButton} onClick={onClose}>{t('cancel')}</button>
-          <button type="submit" className={css.primaryButton} disabled={busy || cli === undefined}>{t('memberAddConfirm')}</button>
+          <button type="submit" className={css.primaryButton} disabled={busy || cli === undefined} aria-busy={busy || undefined}>
+            {busy && <span className="bh-spinner" aria-hidden="true" />}
+            {t('memberAddConfirm')}
+          </button>
         </div>
       </form>
     </div>

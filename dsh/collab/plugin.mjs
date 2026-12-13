@@ -33,8 +33,9 @@ import { wikiGalaxyRoute } from './wiki-galaxy.mjs';
 import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.mjs';
 import { panelRoute } from './panel.mjs';
 import { TeamStatus } from './team-status.mjs';
-import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_GUEST, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
-import { DEFAULT_RELAY, PhoneRemote, outsideURL } from './remote-p2p.mjs';
+import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_GUEST, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanCandidates, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
+import { DEFAULT_RELAY, PhoneRemote, loadDatachannel, outsideURL } from './remote-p2p.mjs';
+import { dialLan } from './lan-link.mjs';
 import { homedir, hostname } from 'node:os';
 import { migratePageRows } from './pages-migrate.mjs';
 
@@ -504,7 +505,10 @@ export async function apply(ctx, rawConfig) {
   const pairHost = new PairHost({ file: join(config.dataDir, 'pair-devices.json') });
   // #2186 二审 P2-2: a friend let in, kicked, coming online or leaving shows in every open member list at once.
   pairHost.onChange = () => hub.emit({ type: 'guests', guests: guestsView() });
-  const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort });
+  // #2902: same-Wi-Fi links run inside an encrypted WebRTC data channel; a remembered computer is
+  // known by its key and found again on the Wi-Fi when its IP changed.
+  const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort, near: lanCandidates,
+    dial: o => dialLan({ ...o, rtc: () => loadDatachannel({ logger: ctx.logger }) }) });
   // #2183: how a phone on the same Wi-Fi finds this machine — today's IP for the QR, the .local
   // name it can keep using after the IP changes, and a per-run id the phone page checks so it only
   // moves to a .local name that answers as this very DSH.
@@ -515,7 +519,9 @@ export async function apply(ctx, rawConfig) {
     host: pairHost, port: pairPort, logger: ctx.logger,
     // Default: every interface (Wi-Fi and Tailscale); hostHandler refuses public addresses.
     address: pairAddr === '' ? () => '::' : async () => pairAddr,
-    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan, outside: (token, device) => phoneOutside(token, device) }),
+    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan, outside: (token, device) => phoneOutside(token, device),
+      // #2902: same-Wi-Fi signalling for the encrypted channel, answered and signed by phoneRemote's key.
+      rtc: (body, peer) => phoneRemote.lanAnswer(body, { address: peer }), hostKey: () => ({ hostId: phoneRemote.hostId }) }),
   });
   // #2186: remembered phones reach this machine from outside the home Wi-Fi: our server only
   // introduces them, the chat runs phone <-> computer directly (remote-p2p.mjs).
@@ -532,6 +538,8 @@ export async function apply(ctx, rawConfig) {
     return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
   };
   pairHost.onDrop = id => phoneRemote.dropDevice(id);
+  // #2902: a phone that paired inside the channel gets its outside link there too.
+  phoneRemote.outside = phoneOutside;
   // #2186 审稿 7: a friend asking to join shows on the channel page too, not only on 「其他电脑」.
   phoneRemote.onJoins = joins => hub.emit({ type: 'joins', joins });
   phoneRemote.check();
@@ -616,7 +624,7 @@ export async function apply(ctx, rawConfig) {
     // #131: pairing (this machine lets others in) and remote links (this machine drives others).
     if (!req[REMOTE_OWNER]) {
       if (path === '/collab/devices' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', DEVICES_PAGE);
-      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan, remote: phoneRemote });
+      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan, remote: phoneRemote, near: lanCandidates });
       if (paired !== undefined) return paired;
       const remote = remoteProxyRoute(req, res, url, { client: pairClient });
       if (remote !== undefined) return remote;
@@ -646,6 +654,8 @@ export async function apply(ctx, rawConfig) {
       }
       return json(res, 200, { me: speaker(req).author, lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null,
+        // #2731: the guide's 选主 bot step is done once the user picked one (an install's auto pick is not a pick).
+        lead_picked: leadState.picked(),
         rooms: store.roomsView().map(r => ({ ...r, lead_id: store.leadId(r.id), effective_lead_id: hub.defaultReplyIn(r.id)?.id ?? null,
           ...store.folderView(r.id, config.workspacePath) })), members: hub.memberView(),
         thinking: Object.fromEntries([...hub.thinking].map(([k, v]) => [k, [...v]])),
@@ -672,12 +682,26 @@ export async function apply(ctx, rawConfig) {
         const id = String(body?.lead_id ?? '').trim();
         const member = hub.members.get(id);
         if (member === undefined || member.kind === 'human') throw new CollabError('member-missing', `member ${id} is not a routable role`);
+        const before = leadState.selected();
         leadState.set(id, member.name);
+        // #2731: the channels the old primary held as their own (the first start gives each chat channel the
+        // auto-picked one, roster.seedDefaults) follow the new pick, or 选主 bot would change nothing there.
+        if (before !== undefined && before !== id) {
+          for (const room of store.rooms()) {
+            if (room.kind !== 'chat' || store.leadId(room.id) !== before || !hub.routableIn(room.id).some(m => m.id === id)) continue;
+            store.setLead(room.id, id);
+            hub.emit({ type: 'room-settings', room_id: room.id, lead_id: id, effective_lead_id: hub.defaultReplyIn(room.id)?.id ?? null,
+              workspace_path: store.workspacePath(room.id, config.workspacePath), max_relay: store.relaySetting(room.id).max_relay });
+          }
+        }
         bridge.sync();
-        hub.emit({ type: 'lead', lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null });
-        return { lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null };
+        hub.emit({ type: 'lead', lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null, lead_picked: true });
+        return { lead_id: id, effective_lead_id: hub.primaryMember()?.id ?? null, lead_picked: true };
       });
     }
+    // #2734 新手引导「谁来接话」: read and write the gate mode the setup wizard's step 4 writes (bridge /setup/gate).
+    if (path === '/collab/api/gate' && req.method === 'GET') return withBody(req, res, () => bridge.gateMode(), false);
+    if (path === '/collab/api/gate' && req.method === 'POST') return withBody(req, res, body => bridge.setGateMode(String(body?.mode ?? '')));
     // #197: one attachment streams straight to disk instead of riding base64 in the
     // message JSON, so its cap no longer comes from MAX_MESSAGE_BODY. The bytes are
     // the raw request body; the name and type travel in the query string because a
@@ -841,6 +865,18 @@ export async function apply(ctx, rawConfig) {
       if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
       if (store.members().some(m => m.cli === cli)) return { member: store.members().find(m => m.cli === cli).name, added: false };
       const m = await roster.create({ name: CLI_NAMES[cli], cli, persona: '', nameCustomized: false });
+      // #2731: the first AI member connected here is the primary role until the user picks one (only one = that one),
+      // so the bridge does not fall back to a role the user never connected.
+      if (hub.selectedPrimaryMember() === undefined) {
+        leadState.set(m.id, m.name, { auto: true });
+        for (const room of store.rooms()) {
+          if (room.kind !== 'chat' || store.leadId(room.id) !== null) continue;
+          store.setLead(room.id, m.id);
+          hub.emit({ type: 'room-settings', room_id: room.id, lead_id: m.id, effective_lead_id: hub.defaultReplyIn(room.id)?.id ?? null,
+            workspace_path: store.workspacePath(room.id, config.workspacePath), max_relay: store.relaySetting(room.id).max_relay });
+        }
+        hub.emit({ type: 'lead', lead_id: m.id, effective_lead_id: hub.primaryMember()?.id ?? null, lead_picked: false });
+      }
       return { member: m.name, added: true };
     });
     // #2279: the page's 一键登录 for a CLI shown 需登录: the same login a message to its member opens (cliLogin,
