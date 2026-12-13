@@ -80,6 +80,15 @@ func TestWorkspaceMissingReportRecoversBeforeReset(t *testing.T) {
 				// #1802: the handback is the command run during the turn, not the reply text.
 				exitByCommand(t, e, key, "[report] #666 背景：你让我做这件事。\nDraft delivered with verification evidence.\n要你做的：没有。\n给你的：无\n我加的：无")
 				inputDone(a, "[report] #666 背景：你让我做这件事。\nDraft delivered with verification evidence.\n要你做的：没有。\n给你的：无\n我加的：无")
+				if rec := e.heldReportFor(666); rec == nil || !rec.Held || rec.Chat != "chat1" || rec.Platform != platform {
+					t.Fatalf("recovered report was not held for its parent: %+v", rec)
+				}
+				if got := p.sentTo(parent); len(got) != 0 {
+					t.Fatalf("recovered report posted before acceptance: %q", got)
+				}
+				if response := verdictCall(t, e, 666, "pass", "逐条：草稿和验证证据已核实"); response.Code != 200 {
+					t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+				}
 				inputWait(t, func() bool { return len(p.sentTo(parent)) == 1 })
 				t.Logf("recovery prompt received in retained session %s; parent %s received %q", old, parent, p.sentTo(parent)[0])
 				if strings.HasPrefix(mode, "reset") {
@@ -216,6 +225,15 @@ func TestLateWorkspaceRecoveryDrainAppliesReset(t *testing.T) {
 	}
 	exitByCommand(t, e, key, "[report] #666 背景：你让我做这件事。\nDraft delivered with verification evidence.\n要你做的：没有。\n给你的：无\n我加的：无")
 	inputDone(a, "report delivered")
+	if rec := e.heldReportFor(666); rec == nil || !rec.Held {
+		t.Fatalf("late recovered report was not held: %+v", rec)
+	}
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("late recovered report posted before acceptance: %q", got)
+	}
+	if response := verdictCall(t, e, 666, "pass", "逐条：草稿和验证证据已核实"); response.Code != 200 {
+		t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+	}
 	if got := p.sentTo("discord:chat1"); len(got) != 1 || !strings.Contains(got[0], "Draft delivered") {
 		t.Fatalf("parent deliveries: %q", got)
 	}

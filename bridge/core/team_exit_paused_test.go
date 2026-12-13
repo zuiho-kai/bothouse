@@ -34,8 +34,25 @@ func TestPausedTaskExitNotForwarded(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.forwardWorkspaceExit(p, exitWSKey, "[ask] #4 背景：你让我做这件事。\n能不能开子任务\n要你做的：没有。\n我加的：无\n自验：设计稿已写好\n类别：权限确认")
+			asks := len(p.sentTo("discord:chat1"))
+			if c.forward && asks != 1 || !c.forward && asks != 0 {
+				t.Fatalf("active ask forwarding = %d, forward=%v: %+v", asks, c.forward, p.out)
+			}
 			e.forwardWorkspaceExit(p, exitWSKey, "[report] #4 背景：你让我做这件事。\n已停手\n要你做的：没有。\n给你的：无\n我加的：无")
-			// Each reply's three parts are posted, named by item #4 (its details may follow them).
+			if got := len(p.sentTo("discord:chat1")); got != asks {
+				t.Fatalf("report posted before acceptance: %+v", p.out)
+			}
+			rec := e.heldReportFor(4)
+			if c.forward {
+				if rec == nil || !rec.Held {
+					t.Fatalf("active report was not held: %+v", rec)
+				}
+				if response := verdictCall(t, e, 4, "pass", "逐条：已核实停手结果"); response.Code != 200 {
+					t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+				}
+			} else if rec != nil {
+				t.Fatalf("stopped report was held: %+v", rec)
+			}
 			got := 0
 			for _, s := range p.sentTo("discord:chat1") {
 				if strings.HasPrefix(s, "📬「守卫」") || strings.HasPrefix(s, "③做完【守卫】") { // #1965: a released report reads ③做完
@@ -72,6 +89,19 @@ func TestStoppedJudgedByHeadlineID(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.forwardWorkspaceExit(p, exitWSKey, c.reply)
+			if sent := p.sentTo("discord:chat1"); len(sent) != 0 {
+				t.Fatalf("report posted before acceptance: %q", sent)
+			}
+			if c.forward {
+				if rec := e.heldReportFor(3); rec == nil || !rec.Held {
+					t.Fatalf("active report was not held: %+v", rec)
+				}
+				if response := verdictCall(t, e, 3, "pass", "逐条：旧活交付已核实"); response.Code != 200 {
+					t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+				}
+			} else if rec := e.heldReportFor(4); rec != nil {
+				t.Fatalf("stopped report was held: %+v", rec)
+			}
 			got := 0
 			for _, s := range p.sentTo("discord:chat1") {
 				if strings.HasPrefix(s, c.head) {

@@ -81,8 +81,11 @@ func TestProactiveWorkspaceExitSendScope(t *testing.T) {
 				t.Fatalf("unverified workspace report reached chat: %q", posted)
 			}
 			record := e.heldReportFor(7)
-			if record == nil || record.Authorization == nil || *record.Authorization != *ref {
+			if tc.allowSend && (record == nil || record.Authorization == nil || *record.Authorization != *ref) {
 				t.Fatalf("held report lost its original authorization: %+v", record)
+			}
+			if !tc.allowSend && record != nil {
+				t.Fatalf("unauthorized report entered acceptance: %+v", record)
 			}
 			backend.events <- Event{Type: EventResult, Done: true, Content: "[report] #7 背景：你让我做这件事。\n第一阶段做完\n要你做的：没有。\n给你的：无\n我加的：无"}
 			close(backend.events)
@@ -95,9 +98,10 @@ func TestProactiveWorkspaceExitSendScope(t *testing.T) {
 			if got := platform.sentTo("discord:chat1"); len(got) != len(posted) {
 				t.Fatalf("a reply was forwarded: %q", got[len(posted):])
 			}
-			err = e.deliverHeldReport(record.Key, "核实通过", false)
-			if (err == nil) != tc.allowSend {
-				t.Fatalf("accepted report authority differs from message.send=%v: %v", tc.allowSend, err)
+			if tc.allowSend {
+				if err := e.deliverHeldReport(record.Key, "核实通过", false); err != nil {
+					t.Fatalf("authorized report delivery failed: %v", err)
+				}
 			}
 			if got := platform.sentTo("discord:chat1"); (len(got) > 0) != tc.allowSend {
 				t.Fatalf("accepted report output differs from message.send=%v: %q", tc.allowSend, got)
