@@ -41,7 +41,7 @@ it('answers a structured question and shows the next step when the inbox is empt
   vi.mocked(answerInbox).mockResolvedValue({});
   await openQuestion();
   await act(async () => option('Casual')!.click());
-  expect(answerInbox).toHaveBeenCalledExactlyOnceWith('perm:q', { answer: 'askq:0:1' });
+  expect(answerInbox).toHaveBeenCalledExactlyOnceWith('perm:q', { answer: 'askq:0:1', question_index: 0 });
   expect(container.querySelector('[data-testid="inbox-row"]')).toBeNull();
   expect(container.querySelector('[role="status"]')?.textContent).toBe('Answered · Which style?');
   expect(container.querySelector('a[href="/chat"]')).not.toBeNull();
@@ -70,5 +70,5 @@ it('shows the next subquestion in the open detail and sends its current option i
   expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Which size?');
   expect(option('Casual')).toBeUndefined();
   await act(async () => option('Large')!.click());
-  expect(answerInbox).toHaveBeenCalledExactlyOnceWith('perm:q', { answer: 'askq:1:1' });
+  expect(answerInbox).toHaveBeenCalledExactlyOnceWith('perm:q', { answer: 'askq:1:1', question_index: 1 });
 });

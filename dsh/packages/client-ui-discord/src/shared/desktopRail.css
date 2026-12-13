@@ -55,7 +55,7 @@
   gap: 6px;
 }
 
-.bhDesktopRailBtn {
+.bhDesktopRail .bhDesktopRailBtn {
   --bh-active-transform: scale(0.92) translateY(1px);
   position: relative;
   display: flex;
@@ -72,23 +72,23 @@
   transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 180ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
-.bhDesktopRailBtn:hover {
+.bhDesktopRail .bhDesktopRailBtn:hover {
   background: var(--bh-rail-hover-bg);
   color: var(--bh-rail-ink);
 }
 
-.bhDesktopRailBtn:active {
+.bhDesktopRail .bhDesktopRailBtn:not(:disabled):active {
   transform: scale(0.92) translateY(1px);
   transition-duration: 90ms;
 }
 
-.bhDesktopRailBtn:focus-visible {
+.bhDesktopRail .bhDesktopRailBtn:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--bh-accent);
 }
 
-.bhDesktopRailBtnActive,
-.bhDesktopRailBtnActive:hover {
+.bhDesktopRail .bhDesktopRailBtnActive,
+.bhDesktopRail .bhDesktopRailBtnActive:hover {
   background: var(--bh-rail-active-bg);
   color: var(--bh-rail-active-ink);
   box-shadow: var(--bh-rail-active-shadow);
@@ -118,10 +118,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bhDesktopRailBtn {
+  .bhDesktopRail .bhDesktopRailBtn {
+    --bh-active-transform: none;
     transition-duration: 1ms;
   }
-  .bhDesktopRailBtn:active {
+  .bhDesktopRail .bhDesktopRailBtn:not(:disabled):active {
     transform: none;
   }
   .bhDesktopRailIndicator {
