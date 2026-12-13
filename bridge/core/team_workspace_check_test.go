@@ -218,6 +218,35 @@ func TestTeamWorkspaceCheckMissingRecords2986(t *testing.T) {
 	}
 }
 
+func TestTaskStateFollowupInFreshChat(t *testing.T) {
+	engine := workspaceCheckFixture2986(t, teamWorkspaceState{Tasks: map[int]TeamTask{
+		1: {ID: 1, State: TeamTaskWorking, Chat: "discord:200", WS: "discord:201"},
+		2: {ID: 2, State: TeamTaskWorking, Chat: "discord:300", WS: "discord:301"},
+		3: {ID: 3, State: TeamTaskPaused, Chat: "discord:200"},
+		4: {ID: 4, State: TeamTaskWorking, Chat: "discord:200", WS: "discord:202"},
+	}}, []map[string]any{
+		{"id": 1, "chat": "discord:200", "what": "读书会邀请", "who": "主持人", "post": "card-link", "where": "private-path"},
+		{"id": 2, "chat": "discord:300", "what": "其他频道"},
+		{"id": 3, "chat": "discord:200", "what": "暂停事项"},
+		{"id": 4, "chat": "discord:200", "what": "内部探针", "probe": true},
+	}, nil)
+	checker := workspaceStateChecker{engine}
+	prompt := checker.currentTaskStateBlock("discord:200:user", "刚才那份邀请再加一句")
+	for _, want := range []string{"读书会邀请", "主持人", "card-link", "th say --user"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("follow-up context lacks %q: %s", want, prompt)
+		}
+	}
+	for _, forbidden := range []string{"其他频道", "暂停事项", "内部探针", "private-path"} {
+		if strings.Contains(prompt, forbidden) {
+			t.Errorf("unexpected follow-up context %q", forbidden)
+		}
+	}
+	if workspace := checker.currentTaskStateBlock("discord:201:user"); strings.Contains(workspace, "th say --user") {
+		t.Errorf("workspace received chat instructions: %s", workspace)
+	}
+}
+
 func TestTeamWorkspaceCheckMessageAndPrompt2986(t *testing.T) {
 	for _, recorded := range []bool{false, true} {
 		name := "unrecorded"

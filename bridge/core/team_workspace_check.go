@@ -359,13 +359,26 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 	}
 	sort.Ints(ordered)
 	var lines []string
+	hasWork := false
 	for _, id := range ordered {
 		res := e.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: id, Action: "resume", Project: e.name, SessionKey: sessionKey})
-		data, _ := json.Marshal(map[string]any{"board": id, "state": res.State, "verdict": res.Verdict, "remaining": res.Remaining, "message": res.Message})
+		row := map[string]any{"board": id, "state": res.State, "verdict": res.Verdict, "remaining": res.Remaining, "message": res.Message}
+		if res.Allowed && res.Task != nil && teamTaskInWork(res.Task.State) && res.Task.Chat == key && res.Board["active"] == true && res.Board["chat"] == key && res.Board["probe"] != true {
+			goal, _ := res.Board["what"].(string)
+			row["goal"] = taskIndexLabel(goal, 180)
+			row["owner"] = res.Board["who"]
+			row["post"] = res.Board["post"]
+			hasWork = true
+		}
+		data, _ := json.Marshal(row)
 		lines = append(lines, string(data))
 	}
 	if len(lines) == 0 {
 		return "【当前任务权威状态】unknown，当前聊天或工作区无任务状态记录。旧交接不构成接手、恢复或交回授权。"
 	}
-	return "【当前任务权威状态】以下为本轮只读快照，状态 unknown 表示未记录。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。\n" + strings.Join(lines, "\n")
+	header := "【当前任务权威状态】以下为本轮只读快照，状态 unknown 表示未记录。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。\n"
+	if hasWork {
+		header += "goal、owner、post 是本频道在办事项的目标、负责人和原卡链接，仅供识别。用户补充要求时按上下文匹配，明确属于一件时用 th say --user <编号> \"<补充原话>\" 转给原工作区，成功后再确认。歧义时问区别，不要求报编号。闲聊直接答，不建卡、不转交。\n"
+	}
+	return header + strings.Join(lines, "\n")
 }

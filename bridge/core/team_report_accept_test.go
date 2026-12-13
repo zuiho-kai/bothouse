@@ -180,7 +180,7 @@ func TestWorkspaceLegacyReportRequiresAcceptance(t *testing.T) {
 				e.timerScheduler = nil
 			}
 			e.teamExit.bounces = map[string]int{exitWSKey: team.ExitRules.Bounce.WakeLimit}
-			body := "[report] #46 背景：旧预算核验。\n做了什么：用量复算完成。"
+			body := "#46 背景：旧预算核验。\n做了什么：用量复算完成。"
 			judged := team.JudgeExit(team.ExitKindReport, body, false, func(id int) bool { return id == 46 }, team.ExitRules.Bounce.WakeLimit)
 			if !judged.Legacy {
 				t.Fatalf("fixture did not exercise a legacy report: %+v", judged)
