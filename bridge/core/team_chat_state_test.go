@@ -108,6 +108,7 @@ func TestChatWaitingOneMessageMovesOnNewAndStrikesAnswered(t *testing.T) {
 }
 
 func TestChatStopSaidOnceOnlyForNewStops(t *testing.T) {
+	calls := captureLeadAutowake(t)
 	e := &Engine{ctx: context.Background()}
 	now := time.Date(2026, 11, 24, 15, 0, 0, 0, time.Local)
 	st := &teamChatState{Since: now.Add(-time.Hour), Waiting: map[string]*chatWaitNote{}, Stopped: map[string]time.Time{}}
@@ -136,11 +137,11 @@ func TestChatStopSaidOnceOnlyForNewStops(t *testing.T) {
 	}
 	e.announceChatStops(f, st, chat, items, now)
 	e.announceChatStops(f, st, chat, items, now)
-	if len(f.sent) != 1 {
-		t.Fatalf("want one ② for the new stop only, got %q", f.sent)
+	if len(f.sent) != 0 {
+		t.Fatalf("internal stops reached chat: %q", f.sent)
 	}
-	if f.sent[0] != want0 {
-		t.Fatalf("② = %q", f.sent[0])
+	if len(*calls) != 1 || (*calls)[0].board != 5 {
+		t.Fatalf("new internal stop must wake its owner once: %+v", *calls)
 	}
 	// #1976: the secretary channel reads the same line from the state, for every chat, said once
 	st.Stops = map[string]chatStopSaid{}
@@ -158,6 +159,45 @@ func TestChatStopSaidOnceOnlyForNewStops(t *testing.T) {
 	}
 	if len(st.Stops) != 2 || st.Stops["5@p"+stop.PausedAt+stop.Paused].Text != strings.TrimPrefix(want0, "post ") {
 		t.Fatalf("stops = %+v", st.Stops)
+	}
+}
+
+func TestInternalChatStopWakeFailureStaysVisible(t *testing.T) {
+	old := leadAutowakeHook
+	leadAutowakeHook = func(*Engine, string, string, string, int) bool { return false }
+	t.Cleanup(func() { leadAutowakeHook = old })
+	e := &Engine{ctx: context.Background()}
+	now := time.Now()
+	chat := "discord:c1"
+	none := ""
+	it := teamTaskBoardItem{ID: 3004, Short: "通知收敛", Paused: "12-14 00:00", PausedAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano), PauseWhy: "等待内部接续", WaitKind: &none, own: chat}
+	st := &teamChatState{Since: now.Add(-time.Hour), Stopped: map[string]time.Time{}}
+	f := &fakeNotePoster{}
+	e.announceChatStops(f, st, chat, []teamTaskBoardItem{it}, now)
+	e.announceChatStops(f, st, chat, []teamTaskBoardItem{it}, now)
+	if len(f.sent) != 1 || !strings.Contains(f.sent[0], "无法唤醒内部负责人") {
+		t.Fatalf("wake failure must remain visible once: %q", f.sent)
+	}
+}
+
+func TestInternalChatStopDeduplicatesChangedTimestamp(t *testing.T) {
+	calls := captureLeadAutowake(t)
+	engine := &Engine{ctx: context.Background()}
+	now := time.Now()
+	chat, none := "discord:c1", ""
+	item := teamTaskBoardItem{ID: 3004, Short: "通知收敛", Paused: "12-14 00:00", PausedAt: now.Add(-3 * time.Minute).Format(time.RFC3339Nano), PauseWhy: "等待内部接续", WaitKind: &none, own: chat}
+	state := &teamChatState{Since: now.Add(-time.Hour), Stopped: map[string]time.Time{}}
+	poster := &fakeNotePoster{}
+	engine.announceChatStops(poster, state, chat, []teamTaskBoardItem{item}, now)
+	item.PausedAt = now.Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	engine.announceChatStops(poster, state, chat, []teamTaskBoardItem{item}, now)
+	if len(*calls) != 1 || len(poster.sent) != 0 {
+		t.Fatalf("unchanged pause repeated: wakes=%+v, messages=%q", *calls, poster.sent)
+	}
+	item.PauseWhy = "等待另一位负责人接续"
+	engine.announceChatStops(poster, state, chat, []teamTaskBoardItem{item}, now)
+	if len(*calls) != 2 || len(poster.sent) != 0 {
+		t.Fatalf("changed pause was lost: wakes=%+v, messages=%q", *calls, poster.sent)
 	}
 }
 

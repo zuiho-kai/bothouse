@@ -83,18 +83,19 @@ func heldMediaFixture(t *testing.T, jobID string) (*Engine, *heldMediaPlatform, 
 	return e, p, key
 }
 
-// #1888: #1885 was held, the lead gave no verdict in time, the bridge posted it unchecked; the
-// video and the picture went only into the task forum post, the chat channel got the text alone.
-func TestHeldReportTimeoutPostsVideoAndImageInChat(t *testing.T) {
-	e, p, _ := heldMediaFixture(t, "")
+func TestHeldReportTimeoutKeepsVideoAndImagePrivate(t *testing.T) {
+	e, p, key := heldMediaFixture(t, "")
 	e.recoverPendingReports(true)
-	got := p.sentMedia()
-	want := []string{"discord:111 compare.jpg", "discord:111 demo-v3.mp4"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("attachments = %q, want both in the chat channel %q", got, want)
+	assertHeldReportException(t, e, 1885, "acceptance_timeout")
+	if media, posts := p.sentMedia(), p.sentEvents(); len(media) != 0 || len(posts) != 0 {
+		t.Fatalf("timeout published report: media=%q events=%q", media, posts)
 	}
-	if len(p.post("th1").nodes) == 0 {
-		t.Fatal("the forum post did not get the result; the test no longer covers a forum task")
+	heldReportImages.mu.Lock()
+	images := len(heldReportImages.m[key])
+	files := len(heldReportImages.files[key])
+	heldReportImages.mu.Unlock()
+	if images != 1 || files != 1 {
+		t.Fatalf("timeout lost held attachments: images=%d files=%d", images, files)
 	}
 }
 
@@ -120,7 +121,7 @@ func TestHeldReportLeadPromptCarriesAttachments(t *testing.T) {
 			t.Fatalf("attachment %s not kept for the lead (%v) or not in the prompt:\n%s", name, err, prompt)
 		}
 	}
-	for _, want := range []string{"看交回里给的证据，不重做", leadUncheckedMark, "ffmpeg -v error -i", "tile=4x3"} {
+	for _, want := range []string{"看交回里给的证据，不重做", "保留交回", "验收异常", "ffmpeg -v error -i", "tile=4x3"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("lead prompt lacks %q:\n%s", want, prompt)
 		}
@@ -130,8 +131,6 @@ func TestHeldReportLeadPromptCarriesAttachments(t *testing.T) {
 	}
 }
 
-// #1888 matrix: direct exit, held then passed, held then timed out × task forum on and off; a
-// picture and an 8.5 MB video sent with the report all reach the chat channel.
 func TestHeldReportAttachmentsReachChat(t *testing.T) {
 	video := make([]byte, 8583316) // #1885's tiehuafei-demo-v3-send.mp4
 	for _, route := range []string{"direct", "pass", "timeout"} {
@@ -157,6 +156,11 @@ func TestHeldReportAttachmentsReachChat(t *testing.T) {
 					}
 				case "timeout":
 					e.recoverPendingReports(true)
+					assertHeldReportException(t, e, 1885, "acceptance_timeout")
+					if media, events := p.sentMedia(), p.sentEvents(); len(media) != 0 || len(events) != 0 {
+						t.Fatalf("timeout published attachments: media=%q events=%q", media, events)
+					}
+					return
 				}
 				got := strings.Join(p.sentMedia(), "|")
 				if got != "discord:111 compare.jpg|discord:111 demo-v3.mp4" {

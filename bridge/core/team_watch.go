@@ -791,13 +791,26 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 			return time.Time{}
 		}
 		notice := w.e.i18n.Tf(MsgWatchParkedNotice, channelLabel(plat, teamChannelID(key)), h.Title)
-		if serr := w.sendOwner(p, h, notice); serr != nil {
-			slog.Warn("team watch: park notice failed", "chat", h.Chat, "error", serr)
+		it := teamTaskBoardItem{ID: h.Board}
+		if row := w.e.boardItemByID(h.Board); row != nil {
+			it = *row
 		}
 		// This chat has no ② line, and the ② line is what wakes the lead (announceChatStops).
-		if owner, oerr := w.e.handoffOwnerChat(h); oerr == nil && h.Board > 0 {
-			if !leadAutowake(w.e, owner, "停摆唤醒 #"+strconv.Itoa(h.Board), stopLeadPrompt(teamTaskBoardItem{ID: h.Board}, notice), h.Board) {
-				slog.Warn("team watch: lead not woken for the parked task", "chat", owner, "board", h.Board)
+		owner, oerr := w.e.handoffOwnerChat(h)
+		if oerr != nil {
+			slog.Error("team watch: parked task owner unresolved", "board", h.Board, "error", oerr)
+			if err := w.e.recordChatStopException(it, h.Chat, notice, now); err != nil {
+				slog.Error("team watch: save owner exception failed", "board", h.Board, "error", err)
+			}
+		} else {
+			if !w.e.wakeInternalChatStop(it, owner, notice) {
+				slog.Error("team watch: parked task owner not woken", "chat", owner, "board", h.Board)
+				if err := w.e.recordChatStopException(it, owner, notice, now); err != nil {
+					slog.Error("team watch: save wake exception failed", "board", h.Board, "error", err)
+				}
+				if serr := w.sendOwner(p, h, notice+"\n异常：无法唤醒内部负责人，需要人工处理。"); serr != nil {
+					slog.Warn("team watch: report wake failure failed", "board", h.Board, "error", serr)
+				}
 			}
 		}
 		return time.Time{}
@@ -1163,9 +1176,6 @@ func (e *Engine) chatHearsStops(p Platform, chat string) bool {
 	return notes && e.teamBoardKindOf(chat) == teamBoardSummary
 }
 
-// autoResume stops the turns running in workspace key (a hung request keeps the session busy
-// without events), posts a notice in the chat the task came from, and wakes the workspace's role
-// to continue the task in the same agent session.
 func (w *handoffWatch) autoResume(p Platform, key string, h TeamHandoff) {
 	plat, _, _ := strings.Cut(key, ":")
 	stopped := 0
@@ -1175,12 +1185,6 @@ func (w *handoffWatch) autoResume(p Platform, key string, h TeamHandoff) {
 		}
 	}
 	sender := w.e.watchSender(h)
-	label := channelLabel(plat, teamChannelID(key))
-	if !w.e.chatHearsStops(p, h.Chat) {
-		if err := w.sendOwner(p, h, sender.i18n.Tf(MsgWatchAutoResumed, label, h.Title)); err != nil {
-			slog.Warn("team watch: auto-resume notice failed", "chat", h.Chat, "error", err)
-		}
-	}
 	text := sender.i18n.Tf(MsgWatchResume, h.Title)
 	if notes := w.e.watchTaskNotes(h); notes != "" {
 		text += "\n" + sender.i18n.Tf(MsgWatchResumeNotes, notes)

@@ -50,8 +50,8 @@ func TestWatchProgressLineIsMarkedAsSystemNotice(t *testing.T) {
 	if err := w.sendProgress(p, h, "🔁 #46 被桥重启打断了一轮（工作区1），已自动接着做"); err != nil {
 		t.Fatal(err)
 	}
-	if got := rp.sentTo("notice|discord:chat1"); len(got) != 2 {
-		t.Fatalf("marked posts = %q, want the ⏳ and 🔁 lines; unmarked = %q", got, rp.sentTo("discord:chat1"))
+	if got := rp.sentTo("notice|discord:chat1"); len(got) != 0 || len(rp.sentTo("discord:chat1")) != 0 {
+		t.Fatalf("routine progress or recovery reached chat: marked = %q; unmarked = %q", got, rp.sentTo("discord:chat1"))
 	}
 }
 

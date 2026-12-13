@@ -13,11 +13,8 @@ import (
 	"github.com/chenhg5/cc-connect/core/team"
 )
 
-// Show the product while it is judged (user 12-01 「做」: 「所有成品一出来就先贴给你，标『验收中』。PR、文档、
-// 片子都这样，你不用等验收那一圈走完。」). holdReportForLead keeps the four-part report for the lead as
-// before; the product itself (images, videos, files, and the report's first lines for a link or a
-// document) goes to the task's chat channel at once, marked 「验收中」. The lead's verdict follows
-// as its own line: 「#号 验收通过」 on the released report, 「#号 已打回：…」 when it is sent back.
+// Legacy product-display helpers remain for existing delivery records. New reports stay held
+// until acceptance, including their images, videos, files and links.
 
 // These are package functions, not Engine methods (engine_shape_test.go ratchet): e is the
 // engine that holds the record, passed in.
@@ -43,10 +40,7 @@ func heldReportHasProduct(sessionKey, body string, item *teamTaskBoardItem, imgs
 // showHeldWanted: the held report's product goes to the user now. A report waiting outside is
 // progress, not a product; test and probe tasks post nothing (same rule as _show.py).
 func showHeldWanted(sessionKey, body string, item *teamTaskBoardItem, waiting bool, imgs []ImageAttachment, files []FileAttachment) bool {
-	if waiting || item == nil || isTestWorkTitle(item.What) || isTestWorkTitle(item.Short) {
-		return false
-	}
-	return heldReportHasProduct(sessionKey, body, item, imgs, files)
+	return false
 }
 
 // showingHeadline is the first line of the 「验收中」 post.
@@ -86,7 +80,7 @@ func clearReportShown(e *Engine, key string) {
 func showHeldReport(e *Engine, ctx context.Context, p Platform, key, markDir string, imgs []ImageAttachment, files []FileAttachment) {
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
-	if rec == nil || !rec.Held || rec.delivered() || !rec.ShownAt.IsZero() {
+	if rec == nil || !rec.Held || !rec.delivered() || rec.Verdict == "" || rec.Verdict == leadUncheckedMark || !rec.ShownAt.IsZero() {
 		e.teamExit.mu.Unlock()
 		return
 	}

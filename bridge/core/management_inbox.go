@@ -9,12 +9,9 @@ import (
 	"strings"
 )
 
-// The panel's inbox: everything that waits on the user, from every bot and chat, on one page.
-// Two sources, both existing state: board items paused on a question the lead passed to the user
-// (board.jsonl + asks/<id>.md, the same rows the 「等你看」 board line shows) and the permission
-// prompts a running turn is blocked on (interactiveState.pending, memory only). Answering goes the
-// same way as answering in the channel: deliverAskAnswer for a question, handlePendingPermission
-// for a prompt.
+// The panel's inbox combines user decisions, permission prompts, verified results and unresolved
+// exceptions from existing task and report state. Results and exceptions link to the original task.
+// Answers use deliverAskAnswer for task questions and handlePendingPermission for prompts.
 //
 //	GET  /api/v1/team/inbox          → {"items": [inboxItem…]}
 //	POST /api/v1/team/inbox/answer   {"id": "ask:<board id>", "answer": "…"}
@@ -22,7 +19,7 @@ import (
 
 type inboxItem struct {
 	ID            string        `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
-	Kind          string        `json:"kind"` // "ask", "permission", "question"
+	Kind          string        `json:"kind"` // "ask", "permission", "question", "result", "exception"
 	Project       string        `json:"project"`
 	Title         string        `json:"title"`
 	Text          string        `json:"text"`
@@ -32,6 +29,8 @@ type inboxItem struct {
 	At            string        `json:"at,omitempty"`
 	Question      *UserQuestion `json:"question,omitempty"`
 	QuestionIndex int           `json:"question_index"`
+	BoardID       int           `json:"board_id,omitempty"`
+	TaskURL       string        `json:"task_url,omitempty"`
 }
 
 func (m *ManagementServer) inboxEngines() []*Engine {
@@ -95,7 +94,7 @@ func inboxAsks(engines []*Engine) []inboxItem {
 			ID: "ask:" + strconv.Itoa(it.ID), Kind: "ask", Project: lead.name,
 			Title: "#" + strconv.Itoa(it.ID) + " " + title, Text: text,
 			Channel: chatOf(chat), ChannelName: inboxChannelName(lead, chat),
-			Who: it.Who, At: it.PausedAt,
+			Who: it.Who, At: it.PausedAt, BoardID: it.ID, TaskURL: inboxTaskURL(&it),
 		})
 	}
 	return out
@@ -296,6 +295,7 @@ func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
 	for _, e := range engines {
 		items = append(items, inboxPending(e)...)
 	}
+	items = append(items, inboxReports(engines)...)
 	mgmtJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 

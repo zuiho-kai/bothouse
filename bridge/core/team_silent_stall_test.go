@@ -90,11 +90,12 @@ func TestChatProgressSaysTheToolStepWhenNothingWasSaid(t *testing.T) {
 		w.postChatProgress(p, "discord:ws1", h, watchProgressReal, false, now.Add(-10*time.Minute), now)
 	}
 	sent := p.sentTo("discord:chatA")
-	if len(sent) != 2 { // identical words: held once, never twice running
-		t.Fatalf("want posts 1 and 3 of 4, got %q", sent)
+	if len(sent) != 0 {
+		t.Fatalf("routine progress reached chat: %q", sent)
 	}
-	if !strings.Contains(sent[0], "做到哪：在和远端机器传文件") || strings.Contains(sent[0], "rsync") {
-		t.Fatalf("plain words, no raw command: %q", sent[0])
+	text, _ := w.workingNews("discord:ws1", h, false, now.Add(-10*time.Minute))
+	if !strings.Contains(text, "在和远端机器传文件") || strings.Contains(text, "rsync") {
+		t.Fatalf("plain words, no raw command: %q", text)
 	}
 }
 
@@ -124,7 +125,7 @@ func TestWatchParkWakesTheLead(t *testing.T) {
 	if handoffsOf(e, "discord:ws1")[0].Parked.IsZero() {
 		t.Fatal("not parked")
 	}
-	if chat != "discord:chatA" || !strings.Contains(prompt, "th again 901") {
+	if chat != "discord:chatA" || !strings.Contains(prompt, "原事项 #901") || !strings.Contains(prompt, "NO_REPLY") {
 		t.Fatalf("lead wake: %q %q", chat, prompt)
 	}
 }
