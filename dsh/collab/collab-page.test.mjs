@@ -38,8 +38,10 @@ test('#2404 /collab: shell page, its script and sheet; strangers refused', { ski
   try {
     const state = await until(() => existsSync(join(data, 'standalone.json')) && JSON.parse(readFileSync(join(data, 'standalone.json'), 'utf8')));
     const at = p => `http://127.0.0.1:${state.port}${p}`;
+    // #3257: browsers come through the panel proxy; the test calls as the local owner.
+    const owner = { headers: { 'x-collab-local': JSON.parse(readFileSync(join(data, 'collab.owner.json'), 'utf8')).local.token } };
 
-    const shell = await fetch(at('/collab'));
+    const shell = await fetch(at('/collab'), owner);
     assert.equal(shell.status, 200);
     assert.match(shell.headers.get('content-type'), /^text\/html/);
     const html = await shell.text();
@@ -60,10 +62,10 @@ test('#2404 /collab: shell page, its script and sheet; strangers refused', { ski
     assert.equal(`/collab/remote/${id}/`.match(eval(remoteRule[1]))[1], `/collab/remote/${id}`);
     assert.equal(`/dsh/collab/remote/${id}`.match(eval(remoteRule[1]))[1], `/dsh/collab/remote/${id}`);
     assert.equal('/collab'.match(eval(remoteRule[1])), null);
-    assert.equal((await fetch(at('/collab/'))).status, 200, 'a trailing slash is the same page');
+    assert.equal((await fetch(at('/collab/'), owner)).status, 200, 'a trailing slash is the same page');
 
     for (const [name, type] of [['app.js', /^text\/javascript/], ['style.css', /^text\/css/]]) {
-      const res = await fetch(at(`/collab/assets/${name}`));
+      const res = await fetch(at(`/collab/assets/${name}`), owner);
       if (existsSync(new URL(name, LIB))) {
         assert.equal(res.status, 200, name);
         assert.match(res.headers.get('content-type'), type);

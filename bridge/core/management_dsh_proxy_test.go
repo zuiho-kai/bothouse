@@ -787,6 +787,10 @@ func TestDSHProxyEmbeddedPageCookieAndAssets(t *testing.T) {
 func TestDSHProxyFallsBackToStandaloneChannelPage(t *testing.T) {
 	var seen atomic.Value
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/collab") && r.Header.Get("X-Collab-Local") != "local-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		seen.Store(r.Header.Get("Origin") + "|" + r.Header.Get("Sec-Fetch-Site") + "|" + r.Header.Get("Cookie"))
 		if r.URL.Path == "/" {
 			http.Redirect(w, r, "/collab", http.StatusFound)
@@ -802,6 +806,7 @@ func TestDSHProxyFallsBackToStandaloneChannelPage(t *testing.T) {
 	if err := os.WriteFile(channelPagePath(channelPageState), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeDSHLocalOwner(t, page.URL, "local-secret", os.Getpid())
 	c := dshSignIn(t, panel, "secret")
 	req, _ := http.NewRequest(http.MethodGet, panel.URL+"/dsh/collab/devices", nil)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")

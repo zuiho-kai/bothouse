@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -60,10 +61,13 @@ type PetShowcaseEntry struct {
 
 // PetFetchStatus is one download from the source repo.
 type PetFetchStatus struct {
-	State string `json:"state"` // downloading | done | failed
-	Done  int    `json:"done"`
-	Total int    `json:"total"`
-	Error string `json:"error,omitempty"`
+	State      string `json:"state"` // downloading | done | failed | canceled
+	Done       int    `json:"done"`
+	Total      int    `json:"total"`
+	Bytes      int64  `json:"bytes"`
+	TotalBytes int64  `json:"totalBytes"`
+	Error      string `json:"error,omitempty"`
+	cancel     context.CancelFunc
 }
 
 var petFetches = struct {
@@ -109,7 +113,8 @@ func (m *ManagementServer) handlePetFetch(w http.ResponseWriter, r *http.Request
 	}
 	// 来源：沿用管理 API 的 4 KiB 请求体上限。
 	var body struct {
-		Pack string `json:"pack"`
+		Pack   string `json:"pack"`
+		Cancel bool   `json:"cancel"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
 		mgmtError(w, http.StatusBadRequest, "invalid body: "+err.Error())
@@ -136,8 +141,22 @@ func (m *ManagementServer) handlePetFetch(w http.ResponseWriter, r *http.Request
 		return
 	}
 	dest := filepath.Join(dir, pack.ID)
+	if body.Cancel {
+		petFetches.Lock()
+		st, ok := petFetches.m[dest]
+		if ok && st.State == "downloading" {
+			st.cancel()
+		}
+		petFetches.Unlock()
+		if !ok {
+			mgmtError(w, http.StatusNotFound, "这个形象包没有在下载："+body.Pack)
+			return
+		}
+		mgmtJSON(w, http.StatusOK, petFetchStatus(dest))
+		return
+	}
 	if _, err := os.Stat(dest); err == nil {
-		mgmtJSON(w, http.StatusOK, PetFetchStatus{State: "done", Done: len(pack.Files), Total: len(pack.Files)})
+		mgmtJSON(w, http.StatusOK, PetFetchStatus{State: "done", Done: len(pack.Files), Total: len(pack.Files), Bytes: pack.Bytes, TotalBytes: pack.Bytes})
 		return
 	}
 	petFetches.Lock()
@@ -147,32 +166,40 @@ func (m *ManagementServer) handlePetFetch(w http.ResponseWriter, r *http.Request
 		mgmtJSON(w, http.StatusAccepted, c)
 		return
 	}
-	st := &PetFetchStatus{State: "downloading", Total: len(pack.Files)}
+	ctx, cancel := context.WithCancel(context.Background())
+	st := &PetFetchStatus{State: "downloading", Total: len(pack.Files), TotalBytes: pack.Bytes, cancel: cancel}
 	petFetches.m[dest] = st
+	first := *st
 	petFetches.Unlock()
 	go func() {
-		err := fetchShowcasePack(sc, *pack, dest, func(done int) {
+		defer cancel()
+		err := fetchShowcasePack(ctx, sc, *pack, dest, func(files int, bytes int64) {
 			petFetches.Lock()
-			st.Done = done
+			st.Done += files
+			st.Bytes += bytes
 			petFetches.Unlock()
 		})
 		petFetches.Lock()
-		if err != nil {
+		switch {
+		case errors.Is(err, context.Canceled):
+			st.State, st.Error = "canceled", ""
+		case err != nil:
 			st.State, st.Error = "failed", "从作者仓库下载失败："+err.Error()
-		} else {
+		default:
 			st.State = "done"
 		}
 		petFetches.Unlock()
 	}()
-	mgmtJSON(w, http.StatusAccepted, PetFetchStatus{State: "downloading", Total: len(pack.Files)})
+	mgmtJSON(w, http.StatusAccepted, first)
 }
 
 // petRawBase is where pack files are read from; tests point it at a local server.
 var petRawBase = "https://raw.githubusercontent.com"
 
 // fetchShowcasePack downloads every file of the pack at the pinned commit into a staging directory,
-// checks its sha256 and renames the directory into place only when all of them match.
-func fetchShowcasePack(sc petShowcase, pack PetShowcasePack, dest string, progress func(int)) error {
+// checks its sha256 and renames the directory into place only when all of them match. progress gets
+// the finished-file and byte deltas as they arrive, so a large file moves the bar while it downloads.
+func fetchShowcasePack(ctx context.Context, sc petShowcase, pack PetShowcasePack, dest string, progress func(files int, bytes int64)) error {
 	stage := dest + ".part"
 	if err := os.MkdirAll(stage, 0o755); err != nil {
 		return err
@@ -186,7 +213,6 @@ func fetchShowcasePack(sc petShowcase, pack PetShowcasePack, dest string, progre
 	jobs := make(chan string)
 	var (
 		mu    sync.Mutex
-		done  int
 		first error
 		wg    sync.WaitGroup
 	)
@@ -195,14 +221,15 @@ func fetchShowcasePack(sc petShowcase, pack PetShowcasePack, dest string, progre
 		go func() {
 			defer wg.Done()
 			for name := range jobs {
-				err := fetchPetFile(client, sc, pack, stage, name)
+				err := fetchPetFile(ctx, client, sc, pack, stage, name, func(n int64) { progress(0, n) })
 				mu.Lock()
-				done++
 				if err != nil && first == nil {
 					first = fmt.Errorf("%s: %w", name, err)
 				}
-				progress(done)
 				mu.Unlock()
+				if err == nil {
+					progress(1, 0)
+				}
 			}
 		}()
 	}
@@ -210,26 +237,30 @@ func fetchShowcasePack(sc petShowcase, pack PetShowcasePack, dest string, progre
 		mu.Lock()
 		stop := first != nil
 		mu.Unlock()
-		if stop {
+		if stop || ctx.Err() != nil {
 			break
 		}
 		jobs <- name
 	}
 	close(jobs)
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if first != nil {
 		return first
 	}
 	return os.Rename(stage, dest)
 }
 
-func fetchPetFile(client *http.Client, sc petShowcase, pack PetShowcasePack, stage, name string) error {
+func fetchPetFile(ctx context.Context, client *http.Client, sc petShowcase, pack PetShowcasePack, stage, name string, onBytes func(int64)) error {
 	if !petValidRel(name) {
 		return errors.New("bad file name in showcase list")
 	}
 	want := pack.Files[name]
 	out := filepath.Join(stage, filepath.FromSlash(name))
 	if b, err := os.ReadFile(out); err == nil && petSHA256(b) == want {
+		onBytes(int64(len(b)))
 		return nil // resumed
 	}
 	segs := strings.Split(pack.Dir+"/"+name, "/")
@@ -237,7 +268,11 @@ func fetchPetFile(client *http.Client, sc petShowcase, pack PetShowcasePack, sta
 		segs[i] = url.PathEscape(s)
 	}
 	u := fmt.Sprintf("%s/%s/%s/%s", petRawBase, sc.Upstream, sc.Commit, strings.Join(segs, "/"))
-	resp, err := client.Get(u)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -245,7 +280,7 @@ func fetchPetFile(client *http.Client, sc petShowcase, pack PetShowcasePack, sta
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20)) // 64 MiB 远高于包内最大文件（约 3 MB）
+	b, err := io.ReadAll(&petCountingReader{r: io.LimitReader(resp.Body, 64<<20), onBytes: onBytes}) // 64 MiB 远高于包内最大文件（约 3 MB）
 	if err != nil {
 		return err
 	}
@@ -274,4 +309,18 @@ func petValidRel(name string) bool {
 		}
 	}
 	return path.Clean(name) == name
+}
+
+// petCountingReader reports each read to the download progress.
+type petCountingReader struct {
+	r       io.Reader
+	onBytes func(int64)
+}
+
+func (c *petCountingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.onBytes(int64(n))
+	}
+	return n, err
 }

@@ -10,6 +10,8 @@ export interface Provider {
   active: boolean;
   model: string;
   base_url: string;
+  missing?: string[];
+  incomplete?: boolean;
 }
 
 export interface CodexConfig {
@@ -30,6 +32,8 @@ export interface GlobalProvider {
   agent_models?: Record<string, string>;
   agent_model_lists?: Record<string, ProviderModel[]>;
   codex?: CodexConfig;
+  missing?: string[];
+  incomplete?: boolean;
 }
 
 export interface PresetAgentConfig {
@@ -85,6 +89,8 @@ export const removeGlobalProvider = (name: string) =>
   api.delete<{ message: string }>(`/providers/${name}`);
 export const fetchProviderPresets = () =>
   api.get<PresetsResponse>('/providers/presets');
+export const fetchBuiltinProviderPresets = () =>
+  api.get<PresetsResponse>('/providers/presets/builtin');
 
 // cc-switch migration
 export interface CCSwitchProvider {

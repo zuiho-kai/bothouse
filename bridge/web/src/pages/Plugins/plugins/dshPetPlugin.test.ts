@@ -36,8 +36,8 @@ describe('dshPetPlugin 动作匹配：只播真正对应的动作', () => {
       { id: '站着晃神打瞌睡', name: '站着晃神打瞌睡', category: '日常起居', sources: { webp: 'spritesheet/a.webp' }, spritesheet: { columns: 8, frameCount: 8, frameWidth: 10, frameHeight: 10, fps: 12 } },
     ];
     expect(matchPetAction(actions, 'celebrate', '站着晃神打瞌睡')).toBeNull();
-    const pack = { id: 'p', name: 'p', repo: '', description: '', format: 'webp-sprite', installed: true, formatSpecs: '', actionCount: 2,
-      manifest: { idleAnimationId: '站着晃神打瞌睡' }, actionsList: actions, assets: {} } as unknown as PetAssetPack;
+    const pack = { id: 'p', name: 'p', repo: '', description: '', installed: true, actionCount: 2,
+      manifest: { idleAnimationId: '站着晃神打瞌睡' }, actionsList: actions } as unknown as PetAssetPack;
     expect(resolvePetAsset(pack, 'celebrate')).toEqual({ kind: 'unmatched' });
     const idle = resolvePetAsset(pack, 'idle');
     expect(idle?.kind === 'asset' && idle.asset.actionName).toBe('站着晃神打瞌睡');

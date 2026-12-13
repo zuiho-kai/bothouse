@@ -844,6 +844,10 @@ func (s *APIServer) handleCronExec(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
+		if errors.Is(err, ErrCronQuotaExhausted) { // #2877: refused, not broken; the CLI exits with its own code
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

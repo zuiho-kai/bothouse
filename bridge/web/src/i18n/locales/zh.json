@@ -330,7 +330,10 @@
     "noCompatible": "没有适用于该项目 agent 类型的全局服务商。",
     "emptyProjectMismatch": "已关联的全局服务商不适用于该项目的 agent 类型。",
     "emptyProjectMismatchHint": "在“服务商”页调整它们的适用类型，或添加自定义服务商。",
-    "manageGlobal": "管理全局服务商"
+    "manageGlobal": "管理全局服务商",
+    "incomplete": "未配置完整",
+    "missingFields": "缺少：{{fields}}",
+    "incompleteError": "服务商「{{name}}」未配置完整。请先补 API Key、Base URL、模型或其他有效配置，再保存、关联或启用。"
   },
   "cron": {
     "sessionKeyHint": "必填。可以直接选择已有聊天；新聊天按 平台:聊天:用户 输入，保存时平台会检查。",
@@ -400,7 +403,7 @@
     "selectProject": "选择项目",
     "descPlaceholder": "任务描述",
     "promptPlaceholder": "发送给 Agent 的提示词...",
-    "sessionKeyRequired": "先填会话键：任务需要知道发到哪个会话（例如 qq:10001）。",
+    "sessionKeyRequired": "先填会话键：任务需要知道发到哪个会话。",
     "scheduleRequired": "先选执行时间。",
     "taskRequired": "请填提示词或命令其中一项。",
     "projectRequired": "先选项目。",
@@ -694,6 +697,7 @@
     "deleteHint": "移除服务商「{{name}}」？引用该服务商的项目将失去访问权限。",
     "noPresets": "暂无预设",
     "noPresetsHint": "无法加载服务商预设列表，请检查网络连接。",
+    "presetsUpdateFailed": "远程预设更新失败，当前显示内置列表。",
     "register": "注册",
     "addPreset": "添加",
     "added": "已添加",

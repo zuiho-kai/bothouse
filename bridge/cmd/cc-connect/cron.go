@@ -398,6 +398,11 @@ func runCronExec(args []string) {
 	defer closeCronResponseBody(resp.Body)
 
 	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusConflict {
+		// #2877: the bridge refused the run because the project has no model quota; nothing ran.
+		fmt.Fprintf(os.Stderr, "Skipped cron job %s: %s\n", id, strings.TrimSpace(string(body)))
+		os.Exit(cronExecSkippedExit)
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", strings.TrimSpace(string(body)))
 		os.Exit(1)
@@ -405,6 +410,11 @@ func runCronExec(args []string) {
 
 	fmt.Printf("Triggered cron job: %s\n", id)
 }
+
+// cronExecSkippedExit: exit code of `cron exec` when the bridge refused the run for lack of
+// quota (#2877). Not 1 (any error) so a caller such as outing-tick can tell "skipped" from "broken";
+// 3 because 2 is the usual usage-error code.
+const cronExecSkippedExit = 3
 
 func runCronDel(args []string) {
 	var dataDir string
@@ -719,6 +729,8 @@ func printCronExecUsage() {
 	fmt.Println(`Usage: bothouse cron exec <id> [options]
 
 Trigger an existing scheduled task immediately.
+A prompt task is not run while its project has no model quota; then the
+command says why and exits with code 3 (nothing ran, no failure recorded).
 
 Options:
       --data-dir <path>      Data directory (default: ~/.bothouse)
