@@ -4,7 +4,7 @@ import {
   Clock, Play, Plus, Trash2, Terminal, MessageSquare, Power,
   ChevronDown,
 } from 'lucide-react';
-import { Button, Badge, Modal, Input, Textarea, EmptyState, PageHeader, LoadingState } from '@/components/ui';
+import { Button, Badge, Modal, Input, Textarea, EmptyState, PageHeader, LoadingState, Switch } from '@/components/ui';
 import { listCronJobs, createCronJob, updateCronJob, deleteCronJob, triggerCronJob, type CronJob } from '@/api/cron';
 import { listProjects, shownName, shownNames, type ProjectSummary } from '@/api/projects';
 import { listSessions, type ProactiveSessionTarget, type Session } from '@/api/sessions';
@@ -242,21 +242,12 @@ function Select({ label, value, onChange, options, placeholder, hint }: {
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
     <label className="inline-flex items-center gap-2 cursor-pointer">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
+      <Switch
+        size="sm"
+        on={checked}
+        label={label || 'Toggle'}
         onClick={() => onChange(!checked)}
-        className={cn(
-          'relative h-5 w-9 shrink-0 rounded-full transition-colors duration-base ease-ui-standard',
-          checked ? 'bg-accent' : 'bg-hairline-strong',
-        )}
-      >
-        <span className={cn(
-          'mt-[3px] block h-3.5 w-3.5 rounded-full bg-surface shadow-sm transition-transform duration-base ease-ui-out',
-          checked ? 'translate-x-[18px]' : 'translate-x-[3px]',
-        )} />
-      </button>
+      />
       {label && <span className="text-sm text-ink-soft">{label}</span>}
     </label>
   );

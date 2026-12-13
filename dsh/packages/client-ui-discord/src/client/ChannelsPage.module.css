@@ -50,6 +50,7 @@
 }
 
 .room {
+  --bh-active-transform: translateY(1px) scale(0.99);
   display: flex;
   gap: 6px;
   align-items: center;
@@ -1342,6 +1343,7 @@
 }
 
 .boardTabs button {
+  --bh-active-transform: scale(0.96);
   flex: none;
   padding: 7px 10px;
   border: 0;
@@ -3250,5 +3252,5 @@ button.boardGroupTitle { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .board, .boardRowMore, .popout { animation: none; }
   .runStrip[data-state='running'] .runIcon { animation: none; }
-  :is(.boardRowMain, button.boardGroupTitle, .member, .membersFold, .sidePanelClose, .mate, .taskBoardTrigger, .popoutActions > button, .popoutRemove, .avatarOption, .room, .msgTool, .sendButton, .primaryButton, .secondaryButton, .boardTabs button):active { transform: none; }
+  :is(.boardRowMain, button.boardGroupTitle, .member, .membersFold, .sidePanelClose, .mate, .taskBoardTrigger, .popoutActions > button, .popoutRemove, .avatarOption, .room, .msgTool, .sendButton, .primaryButton, .secondaryButton, .boardTabs button):active { --bh-active-transform: none; transform: none; }
 }
