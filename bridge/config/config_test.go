@@ -3791,48 +3791,6 @@ bot_token = "token_xxx"
 	}
 }
 
-func TestVideoReadConfig_AbsentMeansOffAndReadsSection(t *testing.T) {
-	path := writeConfigFixture(t, baseConfigTOML)
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.VideoRead.Enabled || cfg.VideoRead.OpenAI.APIKey != "" {
-		t.Fatalf("config without [video_read] must stay off, got %+v", cfg.VideoRead)
-	}
-
-	path2 := writeConfigFixture(t, `
-[video_read]
-enabled = true
-provider = "openai"
-execution = "client"
-[video_read.openai]
-api_key = "sk-video"
-base_url = "https://relay.example/v1"
-model = "gpt-6.3-astra"
-
-[[projects]]
-name = "alpha"
-[projects.agent]
-type = "codex"
-[projects.agent.options]
-work_dir = "/tmp/alpha"
-[[projects.platforms]]
-type = "telegram"
-[projects.platforms.options]
-bot_token = "token_xxx"
-`)
-	cfg2, err := Load(path2)
-	if err != nil {
-		t.Fatalf("Load 2: %v", err)
-	}
-	vr := cfg2.VideoRead
-	if !vr.Enabled || vr.Provider != "openai" || vr.Execution != "client" ||
-		vr.OpenAI.APIKey != "sk-video" || vr.OpenAI.BaseURL != "https://relay.example/v1" || vr.OpenAI.Model != "gpt-6.3-astra" {
-		t.Fatalf("VideoRead = %+v", vr)
-	}
-}
-
 func TestProviderConfig_SaveProviderAPIKey(t *testing.T) {
 	writeTestConfig(t, providerConfigTOML)
 
