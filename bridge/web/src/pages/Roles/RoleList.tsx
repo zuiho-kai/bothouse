@@ -139,7 +139,7 @@ export default function RoleList() {
       setFresh(p.status === 'fulfilled' && projs.length === 0 && sum.status === 'fulfilled' && dshStatus(sum.value) === 'stopped'
         && install.status === 'fulfilled' && !install.value.plugin_installed);
       if ('error' in roster) { setMembers([]); setMemberError(errorMessage(roster.error)); }
-      else { setMembers(roster.value.members); setMemberError(''); }
+      else { setMembers(Array.isArray(roster.value?.members) ? roster.value.members : []); setMemberError(''); }
       const all = res.roles || [];
       // Keep bridge controls when DSH reports the same registered bot.
       setRoles(dshOnlyRows(all, all.filter((r) => r.source !== 'dsh').map((r) => r.name)));
