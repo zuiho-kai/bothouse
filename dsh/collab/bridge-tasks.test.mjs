@@ -125,11 +125,13 @@ test('#2404 GET /collab/api/rooms/:id/tasks forwards the bridge board with its t
   try {
     const state = await until(() => existsSync(join(data, 'standalone.json')) && JSON.parse(readFileSync(join(data, 'standalone.json'), 'utf8')));
     const at = p => `http://127.0.0.1:${state.port}${p}`;
-    const rooms = (await (await fetch(at('/collab/api/state'))).json()).rooms;
+    // #3257: browsers come through the panel proxy; the test calls as the local owner.
+    const owner = { headers: { 'x-collab-local': JSON.parse(readFileSync(join(data, 'collab.owner.json'), 'utf8')).local.token } };
+    const rooms = (await (await fetch(at('/collab/api/state'), owner)).json()).rooms;
     const room = rooms.find(r => r.kind !== 'workspace');
     assert.ok(room, 'standalone has a chat channel');
     chat = room.id;
-    const res = await fetch(at(`/collab/api/rooms/${room.id}/tasks`));
+    const res = await fetch(at(`/collab/api/rooms/${room.id}/tasks`), owner);
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.chat_id, room.id);
@@ -137,7 +139,7 @@ test('#2404 GET /collab/api/rooms/:id/tasks forwards the bridge board with its t
     const read = seen.find(s => s.url === '/api/v1/team/board?done=1');
     assert.ok(read, 'read the board with today\'s done items');
     assert.equal(read.auth, 'Bearer t0k', 'signed with the management token');
-    assert.equal((await fetch(at('/collab/api/rooms/99999/tasks'))).status, 404);
+    assert.equal((await fetch(at('/collab/api/rooms/99999/tasks'), owner)).status, 404);
     assert.equal((await fetch(at(`/collab/api/rooms/${room.id}/tasks`), { headers: { origin: 'https://evil.example' } })).status, 401);
   } finally {
     const exited = new Promise(r => child.once('exit', r));
