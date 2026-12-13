@@ -14,7 +14,7 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 const base =
   'relative inline-flex items-center justify-center gap-2 overflow-hidden font-medium select-none ' +
   'transition-[background-color,box-shadow,transform,color,border-color] duration-base ease-ui-out ' +
-  'active:translate-y-px active:duration-press ' +
+  '[--bh-active-transform:translateY(1px)_scale(0.985)] active:translate-y-px active:scale-[0.985] active:duration-press motion-reduce:active:translate-y-0 motion-reduce:active:scale-100 ' +
   'focus-visible:outline-none focus-visible:shadow-ui-ring ' +
   'disabled:opacity-50 disabled:pointer-events-none';
 

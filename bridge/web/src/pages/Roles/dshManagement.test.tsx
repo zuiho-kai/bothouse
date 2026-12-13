@@ -72,6 +72,24 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.useRealTimers(); });
 
 describe('DSH member management', () => {
+  it.each(['dsh', 'antigravity', 'gemini', 'kimi'])('preserves the displayed CLI type when editing a %s member', async cli => {
+    mocks.members.mockResolvedValue({ members: [{ ...member('managed'), cli }] });
+    await render(<RoleList />);
+    await clickText('dshManage.edit');
+    expect(select('dshManage.type').value).toBe(cli);
+    await clickText('common.save');
+    expect(mocks.update).toHaveBeenCalledWith('managed', expect.objectContaining({ cli }));
+  });
+  it('offers antigravity and dsh choices while keeping Codex capability probing', async () => {
+    await render(<DSHAdd lang="en" onBack={() => {}} />);
+    const typeSelect = select('dshManage.type');
+    expect([...typeSelect.options].map(o => o.value)).toEqual(['', 'dsh', 'codex', 'claude', 'antigravity']);
+    await change(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!, 'agy');
+    await change(typeSelect, 'antigravity');
+    expect(document.body.textContent).toContain('dshManage.cliHint');
+    await clickText('common.save');
+    expect(mocks.create).toHaveBeenCalledWith({ name: 'agy', persona: '', cli: 'antigravity' });
+  });
   it('shows saved Codex settings separately from the current model and labels the native route', async () => {
     mocks.members.mockResolvedValue({ members: [
       { ...member('managed'), cli: 'codex', cliConfig: { model: 'saved-model', reasoningEffort: 'high' }, apply: { timing: 'next_turn', status: 'pending' } },

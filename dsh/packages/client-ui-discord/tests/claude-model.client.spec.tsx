@@ -43,3 +43,20 @@ it('creates a Claude member on the CLI default model and never sends a model to 
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(2))
   expect(submit.mock.calls[1][0]).not.toHaveProperty('model')
 })
+
+it('lets a DSH CLI member pick a model route and displays route errors on the member card', async () => {
+  const routes = [
+    { provider: 'relay', name: 'Relay', models: [{ id: 'm1', name: 'Model 1' }] },
+    { provider: 'dsh', name: 'DSH', models: [], error: 'dsh probe timed out' },
+  ]
+  const { props } = renderCard(
+    { id: 'dsh-cli', name: 'DSH CLI', kind: 'dsh', online: true, cli: 'dsh', editable: true },
+    { listModels: vi.fn(async () => routes) },
+  )
+  const select = await screen.findByLabelText(zh.memberModelLabel) as HTMLSelectElement
+  await waitFor(() => expect(select.disabled).toBe(false))
+  expect(select.querySelector('optgroup')?.getAttribute('label')).toBe('Relay')
+  expect(select.querySelectorAll('optgroup')[1]?.getAttribute('label')).toContain('dsh probe timed out')
+  fireEvent.change(select, { target: { value: 'relay\u0000m1' } })
+  await waitFor(() => expect(props.updateMember).toHaveBeenCalledWith('dsh-cli', { model: { provider: 'relay', model: 'm1' } }))
+})

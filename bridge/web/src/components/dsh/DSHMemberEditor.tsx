@@ -44,6 +44,21 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
 
   const route = routes?.find(r => r.provider === provider);
   const validConfig = !configChanged || cli !== 'codex' || (!probing && !optionError && !!options?.supported && (!cliModel || !!options.model?.options.some(o => o.value === cliModel)) && (!effort || !!options.reasoningEffort?.options.some(o => o.value === effort)));
+  const fallbackLabels: Record<string, string> = {
+    dsh: 'DSH CLI',
+    codex: cliDisplay(supported, 'codex', 'Codex CLI'),
+    claude: cliDisplay(supported, 'claudecode', 'Claude Code'),
+    antigravity: cliDisplay(supported, 'antigravity', 'Antigravity CLI'),
+    gemini: cliDisplay(supported, 'gemini', 'Gemini CLI'),
+  };
+  const cliChoices = supported.length > 0
+    ? supported
+        .map(s => ({ cli: s.agent_type === 'claudecode' ? 'claude' : s.agent_type, label: s.agent_type === 'dsh' ? 'DSH CLI' : (s.display || s.label) }))
+        .filter(c => c.cli !== 'gemini' || member?.cli === 'gemini')
+    : ['dsh', 'codex', 'claude', 'antigravity'].map(id => ({ cli: id, label: fallbackLabels[id] }));
+  if (member?.cli && !cliChoices.some(choice => choice.cli === member.cli)) {
+    cliChoices.push({ cli: member.cli, label: fallbackLabels[member.cli] ?? cliDisplay(supported, member.cli, member.cli) });
+  }
   const save = async () => {
     const body: DSHMemberInput = { name: name.trim(), persona, cli: cli || null };
     if (!cli) body.model = provider && model ? { provider, model } : null;
@@ -56,7 +71,7 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
       <label className="block text-sm text-ink-soft">{t('dshManage.name')}<Input aria-label={t('dshManage.name')} required value={name} onChange={e => setName(e.target.value)} /></label>
       <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.type')}
         <select className={field} value={cli} onChange={e => { setCli(e.target.value as DSHCli | ''); setConfigChanged(false); setCliModel(''); setEffort(''); setProvider(''); setModel(''); }}>
-          <option value="">DSH</option><option value="codex">{cliDisplay(supported, 'codex', 'Codex CLI')}</option><option value="claude">{cliDisplay(supported, 'claudecode', 'Claude Code')}</option>
+          <option value="">DSH</option>{cliChoices.map(choice => <option key={choice.cli} value={choice.cli}>{choice.label}</option>)}
         </select>
       </label>
       <label className="block text-sm text-ink-soft">{t('dshManage.persona')}<Textarea aria-label={t('dshManage.persona')} rows={3} value={persona} onChange={e => setPersona(e.target.value)} /></label>

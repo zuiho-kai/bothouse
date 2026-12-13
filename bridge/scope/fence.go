@@ -83,14 +83,27 @@ var cliFences = map[string]cliFence{
 // "claudecode", "codex", "dsh") with this Scope on this OS. The UI shows this value and does not
 // work it out again.
 func Level(cli string, sc Scope) FenceLevel {
+	name := strings.ToLower(strings.TrimSpace(cli))
+	// On Windows the file-tool block of Claude Code is a setting that older CLIs ignore; it is
+	// the whole "half" claim there, so ask the installed CLI before claiming it.
+	claudeOK := true
+	if runtime.GOOS == "windows" && name == "claudecode" {
+		claudeOK = claudeToolCheck()
+	}
+	return levelOn(name, sc, runtime.GOOS, claudeOK)
+}
+
+// levelOn is Level with the OS and Claude Code's file-tool support given, so the Windows answer
+// can be tested on any machine.
+func levelOn(name string, sc Scope, goos string, claudeOK bool) FenceLevel {
 	if !sc.Fenced() {
 		return FenceOff
 	}
-	f := cliFences[strings.ToLower(strings.TrimSpace(cli))]
+	f := cliFences[name]
 	switch {
-	case f.sandbox && osShellFence(cli):
+	case f.sandbox && osShellFenceOn(name, goos):
 		return FenceFull
-	case f.toolCheck && !(f.hook && fenceHookOff(sc)):
+	case f.toolCheck && !(f.hook && fenceHookOff(sc)) && (goos != "windows" || name != "claudecode" || claudeOK):
 		return FenceHalf
 	}
 	return FenceRemind
@@ -101,6 +114,16 @@ func Level(cli string, sc Scope) FenceLevel {
 // not have would stop every command.
 func ShellFence(cli string) bool {
 	return osShellFence(cli)
+}
+
+// osShellFenceOn is osShellFence for the named OS. The compiled per-OS file answers for its own
+// OS; the only other OS this package knows is macOS (Seatbelt). Keeping this here lets the Windows
+// answer be tested on a Mac without pretending that a Windows sandbox exists.
+func osShellFenceOn(cli, goos string) bool {
+	if goos == runtime.GOOS {
+		return osShellFence(cli)
+	}
+	return goos == "darwin" && (cli == "codex" || cli == "claudecode")
 }
 
 // fullAccessModes are the permission modes in which a CLI asks nothing and holds nothing back

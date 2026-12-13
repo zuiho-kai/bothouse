@@ -153,7 +153,7 @@ export default function RoleList() {
       setFresh(p.status === 'fulfilled' && projs.length === 0 && sum.status === 'fulfilled' && dshStatus(sum.value) === 'stopped'
         && install.status === 'fulfilled' && !install.value.plugin_installed);
       if ('error' in roster) { setMembers([]); setMemberError(errorMessage(roster.error)); }
-      else { setMembers(roster.value.members); setMemberError(''); }
+      else { setMembers(Array.isArray(roster.value?.members) ? roster.value.members : []); setMemberError(''); }
       const all = res.roles || [];
       // Keep bridge controls when DSH reports the same registered bot.
       setRoles(dshOnlyRows(all, all.filter((r) => r.source !== 'dsh').map((r) => r.name)));
@@ -230,13 +230,10 @@ export default function RoleList() {
   // 这一屏的「一个发现」：谁在忙、谁掉线，写在标题下面一行，别让它埋在卡片里。
   const counts = roles.reduce(
     (acc, r) => {
-      if (r.paused) acc.paused += 1;
-      else if (!r.online) acc.offline += 1;
-      else if (r.busy) acc.busy += 1;
-      else acc.idle += 1;
+      acc[roleState(r)] += 1;
       return acc;
     },
-    { busy: 0, idle: 0, offline: 0, paused: 0 }
+    { busy: 0, idle: 0, offline: 0, paused: 0, login: 0 }
   );
 
   const extraMembers = members.filter(m => !roles.some(r => r.source === 'dsh' ? dshMemberId(r.name) === m.id : r.name === m.id));
@@ -282,6 +279,7 @@ export default function RoleList() {
     { key: 'busy', n: counts.busy },
     { key: 'idle', n: counts.idle },
     { key: 'offline', n: counts.offline },
+    ...(counts.login > 0 ? [{ key: 'login' as const, n: counts.login }] : []),
     ...(counts.paused > 0 ? [{ key: 'paused' as const, n: counts.paused }] : []),
   ];
   return (
@@ -641,7 +639,7 @@ export default function RoleList() {
                     </div>
                   ) : (
                     <p className="text-sm leading-6 text-ink-mute">
-                      {role.current_task || (state === 'idle' ? '待命中，等新消息' : state === 'paused' ? '已暂停，恢复后继续接消息' : '离线')}
+                      {role.login || role.current_task || (state === 'idle' ? '待命中，等新消息' : state === 'paused' ? '已暂停，恢复后继续接消息' : '离线')}
                     </p>
                   )}
 

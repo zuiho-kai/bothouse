@@ -15,7 +15,7 @@ import (
 // ──────────────────────────────────────────────────────────────
 
 func (e *Engine) cmdMemory(p Platform, msg *Message, args []string) {
-	agent, _, _, err := e.commandContext(p, msg)
+	agent, err := memoryAgent(e, p, msg)
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 		return
@@ -69,6 +69,19 @@ func (e *Engine) cmdMemory(p Platform, msg *Message, args []string) {
 	default:
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgMemoryAddUsage))
 	}
+}
+
+// memoryAgent resolves the agent whose memory files /memory edits. A session in a channel
+// folder runs on the per-folder agent, whose ProjectMemoryFile is the channel folder's file;
+// the memory being edited is the member's persona file, the same file as outside the folder,
+// so the role's own agent is used there (channel_folder.go). A package function, not an Engine
+// method: engine_shape_test.go caps the number of Engine methods.
+func memoryAgent(e *Engine, p Platform, msg *Message) (Agent, error) {
+	if _, ok := channelFolderContext(e, msg.SessionKey); ok && e.agent != nil {
+		return e.agent, nil
+	}
+	agent, _, _, err := e.commandContext(p, msg)
+	return agent, err
 }
 
 func (e *Engine) showMemoryFile(p Platform, msg *Message, filePath string, isGlobal bool) {

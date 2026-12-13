@@ -52,6 +52,10 @@ var ErrNotSupported = errors.New("operation not supported by this platform")
 // It must not be saved as a successful assistant reply or retried automatically.
 var ErrEmptyAgentResponse = errors.New("agent returned no answer")
 
+// ErrSessionPermissionChanged requests a fresh session because resuming would
+// retain the saved permissions instead of applying the current settings.
+var ErrSessionPermissionChanged = errors.New("session permission settings changed")
+
 // ErrNoPublicAnswer marks a completed turn with no public answer, including
 // empty and reasoning-only completions. Tools may already have run; this
 // is a failed reply, never a successful history entry or an automatic retry.

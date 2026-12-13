@@ -36,6 +36,9 @@ type Agent struct {
 	// built from (withChannelFolderPersona); both empty otherwise.
 	channelRoleDir, sharedAgentsHome string
 	channelAddDirs                   []string // the channel's extra folders, named in the persona copy
+	// userPermissionMode: the config's env sets DSH_PERMISSION_MODE, so the member's mode picks
+	// no preset and a resume is never refused for it (permission.go).
+	userPermissionMode bool
 }
 
 // Name is the agent type in config, session keys and logs.
@@ -48,6 +51,7 @@ func (a *Agent) DSHKeyTarget() core.DSHKeyTarget { return core.ResolveDSHKeyTarg
 // New builds a DSH agent from project options.
 func New(opts map[string]any) (core.Agent, error) {
 	opts = applyDSHDefaults(opts)
+	userPermissionMode := envHasKey(opts["env"], permissionModeEnv)
 	opts = withNoAutoCompact(opts)
 	opts, channelRoleDir, sharedAgentsHome := withChannelFolderPersona(opts)
 	cmd, _ := opts["cmd"].(string)
@@ -67,8 +71,64 @@ func New(opts map[string]any) (core.Agent, error) {
 		return a, nil
 	}
 	base.SetFenceHook(true) // the fence-guard hook is on DSH's hook bridge (core fenceGuardCLIs)
+	// DSH's ACP has no availableModes / session/set_mode: the member's mode picks DSH's own
+	// permission preset at boot, so a mode change applies from the next session.
+	base.SetNoSessionSetMode(true)
+	base.SetStartEnv(func(mode string) []string {
+		if userPermissionMode {
+			return nil // the config's env names a preset: the user's choice stands
+		}
+		return []string{permissionModeEnv + "=" + dshPermissionMode(mode)}
+	})
 	_, channelAddDirs := core.ChannelFolderOptions(opts)
-	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs, sharedAgentsHome: sharedAgentsHome}, nil
+	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs, sharedAgentsHome: sharedAgentsHome, userPermissionMode: userPermissionMode}, nil
+}
+
+// DSH picks its permission preset from DSH_PERMISSION_MODE; the preset names are DSH's own
+// (dsh-base/cordis.patch.yml:243-276: read-only = read-only tools + ask, workspace-write =
+// workspace sandbox + ask, danger-full-access = everything + never ask).
+const (
+	permissionModeEnv = "DSH_PERMISSION_MODE"
+	dshFullAccess     = "danger-full-access"
+	dshWorkspaceWrite = "workspace-write"
+	dshReadOnly       = "read-only"
+)
+
+// dshPermissionMode maps the member's mode to DSH's preset. Full access requires an explicit
+// opt-in ("danger-full-access"); read-only maps to read-only; everything else (including legacy
+// auto-written "yolo" or "default") keeps DSH's conservative workspace-write + ask preset.
+func dshPermissionMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "danger-full-access", "full-access":
+		return dshFullAccess
+	case "read-only", "readonly", "plan":
+		return dshReadOnly
+	default:
+		return dshWorkspaceWrite
+	}
+}
+
+// PermissionModes exposes DSH's three presets (#3144); workspace-write is the conservative default,
+// and full access requires explicit opt-in.
+func (a *Agent) PermissionModes() []core.PermissionModeInfo {
+	return []core.PermissionModeInfo{
+		{Key: dshWorkspaceWrite, Name: "Ask before edits (Workspace Write)", NameZh: "改文件前问我（工作区可写）", Desc: "Write inside the workspace; ask before edits or commands", DescZh: "可在工作区内操作，改文件或执行命令前先询问"},
+		{Key: dshReadOnly, Name: "Ask every step (Read Only)", NameZh: "每步都问我（只读）", Desc: "Read-only sandbox; ask before edits or commands", DescZh: "只读沙箱，改文件或执行命令前先询问"},
+		{Key: dshFullAccess, Name: "Full Access", NameZh: "全自动（完全访问）", Desc: "No filesystem sandbox and no approval prompt", DescZh: "无沙箱限制，所有操作自动通过"},
+	}
+}
+
+// envHasKey reports whether the config's env option sets key.
+func envHasKey(env any, key string) bool {
+	switch m := env.(type) {
+	case map[string]any:
+		_, ok := m[key]
+		return ok
+	case map[string]string:
+		_, ok := m[key]
+		return ok
+	}
+	return false
 }
 
 // applyDSHDefaults fills cmd "dsh", args ["--profile", "acp"] (dsh --help: the profile under

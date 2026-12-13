@@ -1,0 +1,177 @@
+import importlib.util
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stderr
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+TOOL_PATH = Path(os.environ.get("VIDEOREAD_SCRIPT") or Path(__file__).resolve().with_name("videoread.py"))
+
+
+def load_mod():
+    spec = importlib.util.spec_from_file_location("videoread", TOOL_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class MockOpenAIHandler(BaseHTTPRequestHandler):
+    state = {}
+
+    def log_message(self, fmt, *args):
+        return
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(n)
+        self.state["auths"].append(self.headers.get("Authorization"))
+        if self.path == "/v1/files":
+            self.state["upload_body"] = body
+            if self.state.get("upload_fail"):
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(self.state["upload_fail"].encode())
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"id": "file_mock_123"}).encode())
+            return
+        if self.path == "/v1/responses":
+            self.state["resp_req"] = json.loads(body.decode())
+            if self.state.get("resp_fail"):
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(self.state["resp_fail"].encode())
+                return
+            payload = self.state.get("resp_payload") or {
+                "id": "resp_1",
+                "status": "completed",
+                "output_text": "Red then blue frame with 440Hz tone.",
+                "output": [{"type": "video_read_call", "call_id": "call_1"}],
+            }
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_DELETE(self):
+        self.state["auths"].append(self.headers.get("Authorization"))
+        self.state["deletes"].append(self.path)
+        if self.state.get("delete_fail"):
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b"delete boom sk-leak-99999999")
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"id": "file_mock_123", "deleted": True}).encode())
+
+
+class VideoReadTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_mod()
+        MockOpenAIHandler.state = {"auths": [], "deletes": []}
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), MockOpenAIHandler)
+        self.port = self.srv.server_address[1]
+        self.t = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.t.start()
+        self.td = tempfile.TemporaryDirectory()
+        self.video = Path(self.td.name) / "clip.mp4"
+        self.video.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.td.cleanup()
+
+    def test_server_flow_upload_read_delete(self):
+        res = self.mod.read_video(
+            str(self.video),
+            "Summarize this clip",
+            "gpt-6.3-astra",
+            f"http://127.0.0.1:{self.port}/v1",
+            "sk-test-1234567890",
+        )
+        self.assertEqual(res["answer"], "Red then blue frame with 440Hz tone.")
+        self.assertEqual(res["calls"], 1)
+        self.assertEqual(res["file_id"], "file_mock_123")
+        self.assertIn(b'name="purpose"\r\n\r\nuser_data', MockOpenAIHandler.state["upload_body"])
+        req = MockOpenAIHandler.state["resp_req"]
+        self.assertEqual(req["model"], "gpt-6.3-astra")
+        self.assertEqual(req["tools"], [{"type": "video_read", "execution": "server"}])
+        content = req["input"][0]["content"]
+        self.assertEqual(content[0], {"type": "input_video_reference", "execution": "server", "file_id": "file_mock_123"})
+        self.assertEqual(MockOpenAIHandler.state["deletes"], ["/v1/files/file_mock_123"])
+        self.assertEqual(MockOpenAIHandler.state["auths"], ["Bearer sk-test-1234567890"] * 3)
+
+    def test_delete_failure_logs_sanitized_warning_and_returns_answer(self):
+        MockOpenAIHandler.state["delete_fail"] = True
+        MockOpenAIHandler.state["resp_payload"] = {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+                {"type": "video_read_call"},
+                {"type": "message", "content": [{"type": "output_text", "text": "Fallback message text."}]},
+            ],
+        }
+        err = io.StringIO()
+        with redirect_stderr(err):
+            res = self.mod.read_video(
+                str(self.video), "p", "gpt-6.3-astra", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123"
+            )
+        self.assertEqual(res["answer"], "Fallback message text.")
+        self.assertIn("cleanup DELETE /files/file_mock_123 HTTP 500", err.getvalue())
+        self.assertNotIn("sk-leak-99999999", err.getvalue())
+
+    def test_error_redacts_key_and_url_query_and_deletes_on_resp_fail(self):
+        MockOpenAIHandler.state["resp_fail"] = (
+            "bad key sk-secret-abcdef123 Bearer mytok https://x.example/v1?api_key=leak"
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            self.mod.read_video(
+                str(self.video), "p", "gpt-6.3-astra", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123"
+            )
+        msg = str(ctx.exception)
+        self.assertNotIn("sk-secret-abcdef123", msg)
+        self.assertNotIn("mytok", msg)
+        self.assertNotIn("api_key=leak", msg)
+        self.assertEqual(MockOpenAIHandler.state["deletes"], ["/v1/files/file_mock_123"])
+
+    def test_cli_uv_json_real_entrypoint(self):
+        uv_bin = shutil.which("uv") or "/opt/homebrew/bin/uv"
+        if not Path(uv_bin).exists():
+            self.skipTest("uv not installed")
+        env = dict(os.environ, VIDEOREAD_API_KEY="sk-cli-secret-12345")
+        env.pop("HTTP_PROXY", None)
+        env.pop("HTTPS_PROXY", None)
+        proc = subprocess.run(
+            [uv_bin, "run", "-q", "--script", str(TOOL_PATH),
+             str(self.video), "--base-url", f"http://127.0.0.1:{self.port}", "--json"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["answer"], "Red then blue frame with 440Hz tone.")
+        self.assertEqual(MockOpenAIHandler.state["deletes"], ["/v1/files/file_mock_123"])
+
+    def test_env_file_mode_and_regular_file_checks(self):
+        bad_env = Path(self.td.name) / "bad.env"
+        bad_env.write_text("API_KEY=sk-123\n")
+        os.chmod(bad_env, stat.S_IRUSR | stat.S_IWUSR | stat.S_IROTH)
+        with self.assertRaises(ValueError):
+            self.mod._load_env_file(bad_env)
+        with self.assertRaises(ValueError):
+            self.mod.read_video(self.td.name, "p", "m", f"http://127.0.0.1:{self.port}/v1", "sk-123")
+
+
+if __name__ == "__main__":
+    unittest.main()
