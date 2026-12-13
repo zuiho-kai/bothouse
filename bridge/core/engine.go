@@ -1190,7 +1190,7 @@ func (e *Engine) handleMessageRecall(p Platform, msg *Message) {
 		return
 	}
 
-	if len(e.cancelCapacityPending(func(entry capPendingEntry) bool {
+	if len(cancelCapacityPending(e, func(entry capPendingEntry) bool {
 		return entry.platform == p.Name() && entry.messageID == messageID
 	})) > 0 {
 		return

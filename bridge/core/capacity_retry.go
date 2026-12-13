@@ -401,7 +401,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		if attempt > 1 && lastClass.retryable() {
 			wait := rateLimitDelay(lastErr, attempt)
 			slog.Warn("rate limited, waiting before retry", "session_key", key, "attempt", attempt, "wait", wait)
-			if !e.waitForCapacityRetry(state, wait) {
+			if !waitForCapacityRetry(e, state, wait) {
 				e.boardEndHeld(key, BoardDoneStopped)
 				return
 			}
@@ -502,7 +502,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 
 // waitForCapacityRetry waits through one retry backoff; a graceful /stop cancels only this
 // turn's backoff so the underlying agent session can stay alive for the next message.
-func (e *Engine) waitForCapacityRetry(state *interactiveState, wait time.Duration) bool {
+func waitForCapacityRetry(e *Engine, state *interactiveState, wait time.Duration) bool {
 	state.mu.Lock()
 	if state.stopped || state.turnCancelled {
 		state.mu.Unlock()
@@ -641,7 +641,7 @@ type capPendingEntry struct {
 }
 
 // cancelCapacityPending removes matching held messages and ends any board row whose last held item was stopped.
-func (e *Engine) cancelCapacityPending(match func(capPendingEntry) bool) map[string]bool {
+func cancelCapacityPending(e *Engine, match func(capPendingEntry) bool) map[string]bool {
 	cancelled := make(map[string]bool)
 	e.capMu.Lock()
 	e.capPending = slices.DeleteFunc(e.capPending, func(entry capPendingEntry) bool {

@@ -70,7 +70,7 @@ func (e *Engine) cmdCancel(p Platform, msg *Message) {
 
 func (e *Engine) stopInteractiveSession(sessionKey string, quietPlatform Platform, quietReplyCtx any) bool {
 	stopped := e.stopInteractiveSessionWithOptions(sessionKey, true)
-	held := e.cancelCapacityPending(func(entry capPendingEntry) bool { return entry.key == sessionKey })
+	held := cancelCapacityPending(e, func(entry capPendingEntry) bool { return entry.key == sessionKey })
 	return stopped || len(held) > 0
 }
 

@@ -115,7 +115,7 @@ func (e *Engine) stopChannel(platform, sessionKey, onlyBy string) int {
 			liveStopped[k] = true
 		}
 	}
-	held := e.cancelCapacityPending(func(entry capPendingEntry) bool {
+	held := cancelCapacityPending(e, func(entry capPendingEntry) bool {
 		ch, ok := sessionKeyChannel(entry.key, platform)
 		return ok && ch == target && (onlyBy == "" || entry.userID == onlyBy)
 	})
