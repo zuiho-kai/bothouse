@@ -25,7 +25,7 @@ function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (
     setBusy(true);
     setErr('');
     try {
-      await answerInbox(item.id, body);
+      await answerInbox(item.id, { ...body, question_index: item.question_index });
       onDone(true);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
