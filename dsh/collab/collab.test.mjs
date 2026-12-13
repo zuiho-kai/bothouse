@@ -504,6 +504,30 @@ test('hub #1798: a member whose CLI is not logged in shows 需登录 (login), no
   function pick(m) { return { online: m.online, ...(m.login ? { login: m.login } : {}) }; }
 });
 
+test('approvals: clearing login expires pending loginConsent cards without affecting other bots', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const cx = { id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex' };
+  const cc = { id: 'cc', name: 'Claude', kind: 'dsh', cli: 'claude' };
+  hub.setMember({ ...cx, online: false });
+  hub.setMember({ ...cc, online: false });
+  const cardCx = gw.approvals.open({
+    room: 1, author: cx, meta: { gateway: gw, bot: 'cx', loginConsent: true },
+    text: 'Codex 尚未登录', actions: [{ decision: 'allow', label: '登录并回复' }, { decision: 'deny', label: '取消' }],
+  });
+  const cardCc = gw.approvals.open({
+    room: 1, author: cc, meta: { gateway: gw, bot: 'cc', loginConsent: true },
+    text: 'Claude 尚未登录', actions: [{ decision: 'allow', label: '登录并回复' }, { decision: 'deny', label: '取消' }],
+  });
+  gw.approvals.expireWhere(p => p.meta?.gateway === gw && p.meta?.bot === 'cx' && p.meta?.loginConsent);
+  assert.equal(await cardCx.decision, 'expired');
+  assert.equal(JSON.parse(hub.store.message(cardCx.messageId).card).state, 'expired');
+  assert.equal(JSON.parse(hub.store.message(cardCc.messageId).card).state, 'pending');
+  // Reconnecting also expires any remaining approval cards for that bot.
+  connect(gw, 'bot=cc&name=Claude');
+  assert.equal(await cardCc.decision, 'expired');
+});
+
 test('cloud-web: register ack, routing, prefixes, no self-echo, reconnect replaces', async () => {
   const hub = makeHub();
   hub.setMember({ id: 'ds', name: 'DeepSeek', kind: 'dsh', online: true });
