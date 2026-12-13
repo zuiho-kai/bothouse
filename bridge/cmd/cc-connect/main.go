@@ -34,7 +34,6 @@ var (
 	version   = "dev"
 	commit    = "none"
 	buildTime = "unknown"
-	trayMode  bool
 )
 
 // globalAPIServer holds the running API server so the config-reload path can
@@ -275,7 +274,7 @@ func runMain() {
 	}
 	ensureHiddenConsole()
 	reapInheritedChildren()
-	if trayMode {
+	if core.DesktopTray() {
 		defer quitDesktopTray()
 	}
 	// Packaging checks inspect only the embedded assets, without update recovery,
@@ -316,6 +315,7 @@ func runMain() {
 		}
 		os.Exit(2)
 	}
+	core.SetDesktopHeadless(rootOpts.headless)
 
 	// Cross-check: the rotating-writer setup below consumes a pre-scanned
 	// value of --log-max-size. Validate the parsed value too so malformed
@@ -411,7 +411,7 @@ func runMain() {
 
 	// Acquire instance lock to prevent duplicate processes
 	instanceLock, err := AcquireInstanceLock(configPath)
-	if err != nil && trayMode && showRunningInstanceWindow(configPath) {
+	if err != nil && core.DesktopTray() && showRunningInstanceWindow(configPath) {
 		os.Exit(0)
 	}
 	if err != nil {
@@ -420,7 +420,7 @@ func runMain() {
 		os.Exit(1)
 	}
 	slog.Info("acquired instance lock", "path", instanceLock.Path())
-	slog.Info("desktop tray", "enabled", trayMode)
+	slog.Info("desktop tray", "enabled", core.DesktopTray())
 
 	// After an upgrade, bring ~/.bothouse/dsh plugin code up to this version (user files kept).
 	// In the background: when its dependencies changed it runs pnpm install, which must not hold
@@ -561,6 +561,11 @@ func runMain() {
 	go core.EnsureLocalHub(context.Background(), cfg.DataDir)
 	// the setup wizard named bothouse's own uv for the agent tools without waiting for its download (#2195)
 	go core.EnsureToolsUV(cfg.DataDir)
+	var cuaHost *core.CuaDriverHost
+	if core.IsDesktop() {
+		cuaHost = core.StartCuaDriverHost(cfg.DataDir)
+		core.SetGlobalCuaDriverHost(cuaHost)
+	}
 	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
 	defer core.KeepChannelPage(configPath)()
 
@@ -1092,6 +1097,9 @@ func runMain() {
 		if apiSrv != nil {
 			apiSrv.Stop()
 		}
+		if cuaHost != nil {
+			cuaHost.Stop()
+		}
 		gateSup.Stop()
 		instanceLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
@@ -1116,7 +1124,7 @@ func runMain() {
 	slog.Info("shutting down...")
 	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
-	if trayMode {
+	if core.DesktopTray() {
 		if restartReq != nil {
 			// #2463: tell the restarted image whether the window was open. Without this the Windows
 			// restart child looked like a start by hand and reopened the window; with no
@@ -1147,6 +1155,9 @@ func runMain() {
 	}
 	if apiSrv != nil {
 		apiSrv.Stop()
+	}
+	if cuaHost != nil {
+		cuaHost.Stop()
 	}
 	for _, e := range runningEngines {
 		if err := e.Stop(); err != nil {

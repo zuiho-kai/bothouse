@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/config"
+	"github.com/chenhg5/cc-connect/core"
 	"github.com/getlantern/systray"
 )
 
@@ -19,7 +20,7 @@ var (
 )
 
 func runDesktopTray() {
-	trayMode = true
+	core.SetDesktopTray(true)
 	go func() { defer close(trayDone); runMain() }()
 	systray.Run(onTrayReady, func() {})
 	<-trayDone

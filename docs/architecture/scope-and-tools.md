@@ -115,6 +115,14 @@ A role's persona file is `<role directory>/CLAUDE.md` (Claude Code) or `<role di
 | Computer use | The same as Browser. CLIs with native computer use keep it, and the decision whether to mount the bridge's tool goes in `MCPServers` or the CLI's `scopeToolArgs`. Approval is the tool's `Approval` function (above). | new `core/api_tap_computer.go` |
 | UI | Shows channel folders and approvals. It already sends `work_dir` / `add_dirs` on every frame. The calls recorded by `/tap` are in the bridge log. | `dsh/collab/folders.mjs` (`accessOf`, folder store), `dsh/collab/cloudweb.mjs` (frame fields), `dsh/collab/approvals.mjs` (approval cards) |
 
+## Desktop check and embedded `cua-driver` host (`#3205` B)
+
+- **`core.IsDesktop() bool`** (`bridge/core/desktop.go`): single entry for "is this process running as the Bothouse desktop app?" (`appBundleOf` on macOS, tray/window binary on Windows, `false` on Linux and when `--headless` is set). Bare CLI installs on macOS return `false` even when the tray icon is enabled, because they have no `.app` bundle (`ai.bothouse.desktop`) to carry TCC grants.
+- **`core.GlobalCuaDriverHost() *CuaDriverHost`** (`bridge/core/cua_driver.go`): started by `cmd/cc-connect` when `IsDesktop()` is true on macOS. It ensures pinned `cua-driver 0.73.7` (SHA-256 + vendor signature verified, telemetry and update checks off, state scoped under `<data_dir>/cua-driver`), runs `cua-driver serve --embedded` directly as a child process on `<data_dir>/run/cua-driver.sock`, and exposes:
+  - `Running() bool` — daemon alive and socket accepting connections.
+  - `EnsureReady(ctx)` / `Endpoint()` — returns `{BinaryPath, SocketPath, Env, Generation}`.
+  - `CallTool(ctx, name, args)` — invokes any `cua-driver` MCP tool over the host's persistent `cua-driver mcp --embedded --socket` proxy.
+
 ## Windows: the level that really holds
 
 Windows has no ShellFence, so `osShellFence` returns false for every CLI and `Level` can never report `full`. The levels below are what the code really enforces, not a target:

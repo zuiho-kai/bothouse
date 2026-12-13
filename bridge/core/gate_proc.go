@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -213,15 +212,12 @@ type GateSupervisor struct {
 	want         bool
 	external     bool   // the gate port was taken by a gate bothouse did not start: leave it alone
 	externalAddr string // localGateAddr() where external was seen; cleared if port moves or frees (#1961)
-	failedFP     string // inputs of the last start that failed quickly: no retry until they change
-	cmd          *exec.Cmd
-	stdin        io.Closer
-	exited       chan struct{}
-	started      time.Time
-	backoff      time.Duration
-	kick         chan struct{}
-	done         chan struct{}
-	stopOnce     sync.Once
+	failedFP string // inputs of the last start that failed quickly: no retry until they change
+	supervisedChild
+	backoff  time.Duration
+	kick     chan struct{}
+	done     chan struct{}
+	stopOnce sync.Once
 }
 
 var (
@@ -388,35 +384,14 @@ func (g *GateSupervisor) poke() {
 }
 
 func (g *GateSupervisor) loop() {
-	t := time.NewTimer(gateRecheck)
-	defer t.Stop()
-	for {
-		wait := g.step()
-		if !t.Stop() {
-			select {
-			case <-t.C:
-			default:
-			}
-		}
-		t.Reset(wait)
+	runSupervisedLoop(g.done, g.kick, func() <-chan struct{} {
 		g.mu.Lock()
 		exited := g.exited
 		g.mu.Unlock()
-		select {
-		case <-g.done:
-			return
-		case <-g.kick:
-		case <-t.C:
-		case <-exitedOrNever(exited):
-		}
-	}
-}
-
-func exitedOrNever(c chan struct{}) <-chan struct{} {
-	if c == nil {
-		return nil
-	}
-	return c
+		return exited
+	}, gateRecheck, func() (time.Duration, bool) {
+		return g.step(), false
+	})
 }
 
 // step looks at the gate once and returns when to look again.
@@ -456,18 +431,14 @@ func (g *GateSupervisor) step() time.Duration {
 		case <-g.exited:
 			ran := time.Since(g.started)
 			fp := g.inputsLocked()
-			g.cmd, g.stdin, g.exited = nil, nil, nil
+			g.supervisedChild = supervisedChild{}
 			if ran < gateQuickExit {
 				g.failedFP = fp
 				slog.Warn("gate: exited right after start; not restarting until jev, the team or python changes",
 					"ran", ran.Round(time.Millisecond), "log", g.logPath())
 				return gateRecheck
 			}
-			if g.backoff == 0 {
-				g.backoff = time.Second
-			} else if g.backoff *= 2; g.backoff > gateMaxBackoff {
-				g.backoff = gateMaxBackoff
-			}
+			g.backoff = nextProcBackoff(g.backoff, gateMaxBackoff)
 			slog.Warn("gate: exited; restarting", "ran", ran.Round(time.Second), "in", g.backoff, "log", g.logPath())
 			return g.backoff
 		default:
@@ -542,16 +513,7 @@ func (g *GateSupervisor) startLocked(python string) error {
 	if err := installGateScripts(g.dir); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(g.logPath()), 0o755); err != nil {
-		return err
-	}
-	logf, err := os.OpenFile(g.logPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(python, "-c", gateLauncher)
-	cmd.Dir = g.dir
-	cmd.Env = append(append(os.Environ(), gateWikiEnv(g.dataDir, g.roleWiki)...),
+	env := append(append(os.Environ(), gateWikiEnv(g.dataDir, g.roleWiki)...),
 		// Both names point at the bridge's data dir so the gate never mixes it with an inherited one
 		// (contrib/gate/datadir.py: lead.json follows BOTHOUSE_DATA_DIR, the rest GATE_SETUP_DIR).
 		"GATE_SETUP_DIR="+g.dataDir,
@@ -561,33 +523,20 @@ func (g *GateSupervisor) startLocked(python string) error {
 		"GATE_LOG="+filepath.Join(g.dataDir, "gate.jsonl"),
 		"PYTHONUNBUFFERED=1", "PYTHONIOENCODING=utf-8")
 	if g.vector != "" { // g.mu is held (startLocked)
-		cmd.Env = append(cmd.Env, "GATE_VECTOR="+g.vector)
+		env = append(env, "GATE_VECTOR="+g.vector)
 	}
 	if g.rerank != "" {
-		cmd.Env = append(cmd.Env, "GATE_CE="+g.rerank)
+		env = append(env, "GATE_CE="+g.rerank)
 	}
 	if g.noSource {
-		cmd.Env = append(cmd.Env, "GATE_SOURCES=off")
+		env = append(env, "GATE_SOURCES=off")
 	}
-	cmd.Stdout, cmd.Stderr = logf, logf
-	hideWindow(cmd)
-	in, err := cmd.StdinPipe()
+	child, err := startSupervisedChild(python, []string{"-c", gateLauncher}, env, g.dir, g.logPath(), nil)
 	if err != nil {
-		logf.Close()
 		return err
 	}
-	if err := cmd.Start(); err != nil {
-		logf.Close()
-		return err
-	}
-	exited := make(chan struct{})
-	go func() { // the loop wakes up on exited
-		_ = cmd.Wait()
-		logf.Close()
-		close(exited)
-	}()
-	g.cmd, g.stdin, g.exited, g.started = cmd, in, exited, time.Now()
-	slog.Info("gate: started", "pid", cmd.Process.Pid, "dir", g.dir, "log", g.logPath())
+	g.supervisedChild = child
+	slog.Info("gate: started", "pid", child.cmd.Process.Pid, "dir", g.dir, "log", g.logPath())
 	return nil
 }
 
@@ -597,20 +546,14 @@ func (g *GateSupervisor) stopChild() {
 	g.op.Lock()
 	defer g.op.Unlock()
 	g.mu.Lock()
-	cmd, in, exited := g.cmd, g.stdin, g.exited
-	g.cmd, g.stdin, g.exited = nil, nil, nil
+	child := g.supervisedChild
+	g.supervisedChild = supervisedChild{}
 	g.mu.Unlock()
-	if cmd == nil {
+	if child.cmd == nil {
 		return
 	}
-	_ = in.Close()
-	select {
-	case <-exited:
-	case <-time.After(gateStopWait):
-		_ = cmd.Process.Kill()
-		<-exited
-	}
-	slog.Info("gate: stopped", "pid", cmd.Process.Pid)
+	child.stop(gateStopWait, 0)
+	slog.Info("gate: stopped", "pid", child.cmd.Process.Pid)
 }
 
 // gateStatusAfterWizard: the gate line of a wizard result for a team with the gate on.

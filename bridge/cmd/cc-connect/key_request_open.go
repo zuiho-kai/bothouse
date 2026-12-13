@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 // keyRequestOpener is what the bridge runs when "bothouse provider ask-key" asks the user for a key
@@ -18,7 +20,7 @@ func keyRequestOpener(host string, port int, token string) func(path string) {
 	base := fmt.Sprintf("http://%s:%d", host, port)
 	return func(path string) {
 		u := base + "/login?token=" + url.QueryEscape(token) + "&next=" + url.QueryEscape(path+"&desktop=1")
-		if trayMode && showKeyRequestWindow(u) {
+		if core.DesktopTray() && showKeyRequestWindow(u) {
 			return
 		}
 		if os.Getenv("CC_LOG_FILE") != "" || overSSH() {
