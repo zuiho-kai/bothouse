@@ -1026,6 +1026,30 @@ describe('channels page', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('keeps an uploaded portrait on the member card across reconnect and persona save, and after reopening', async () => {
+    const coder = { id: 'coder', name: 'Coder', kind: 'dsh' as const, online: true, editable: true, avatar: 'orange' }
+    const state = { ...ready, members: [...ready.members, coder], thinking: {} }
+    const p = props(state)
+    const view = render(<ChannelsPage {...p} />)
+    pickMember('Coder')
+    const card = screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', 'Coder') })
+    const updated = { ...coder, avatar: 'upload:coder.png', avatarVersion: 'two' }
+    view.rerender(<ChannelsPage {...props({ ...state, phase: 'reconnecting' })} />)
+    const restored = props({ ...state, members: [...ready.members, updated] })
+    view.rerender(<ChannelsPage {...restored} />)
+    const activeCard = await screen.findByRole('dialog', { name: zh.memberCard.replace('{name}', 'Coder') })
+    expect(activeCard.querySelector('img[src$="uploads/coder.png?v=two"]')).toBeTruthy()
+    const persona = within(activeCard).getByLabelText(zh.memberPersonaShort) as HTMLTextAreaElement
+    fireEvent.change(persona, { target: { value: 'updated persona' } })
+    await act(async () => { fireEvent.blur(persona) })
+    expect(restored.updateMember).toHaveBeenCalledWith('coder', { persona: 'updated persona' })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    pickMember('Coder')
+    expect(screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', 'Coder') }).querySelector('img[src$="uploads/coder.png?v=two"]')).toBeTruthy()
+    expect(card).toBeTruthy()
+  })
+
   // User 12-11: 「重构一下 这块设计 还不如做成小弹唱窗 类似discord」 — an avatar opens a small card beside it;
   // everything is edited where it shows: avatar, name, persona, model.
   it('opens the member card from a message or member-row avatar and edits avatar, name, persona and model in place', async () => {

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 import { avatarSrc } from '../src/client/avatars.ts'
 import { Avatar } from '../src/client/Avatar.tsx'
+import { MemberPopout } from '../src/client/MemberPopout.tsx'
 import { openPicker, renderCard } from './helpers/member-card.tsx'
 import { zh } from '../src/client/locales.ts'
 
@@ -22,6 +23,18 @@ function picker() {
   const { container, props } = renderCard(member)
   return { input: openPicker(container), props }
 }
+
+it('saving a persona on the member card preserves a newly uploaded avatar', async () => {
+  const original = { ...member, avatar: 'orange' }
+  const { rerender, props } = renderCard(original)
+  const anchor = props.anchor as HTMLButtonElement
+  rerender(<MemberPopout {...{ ...props, anchor, member: { ...member, avatarVersion: 'two' } } as never} />)
+  const persona = screen.getByLabelText(zh.memberPersonaShort) as HTMLTextAreaElement
+  fireEvent.change(persona, { target: { value: 'updated persona' } })
+  fireEvent.blur(persona)
+  await waitFor(() => expect(props.updateMember).toHaveBeenCalledWith('coder', { persona: 'updated persona' }))
+  expect(props.updateMember.mock.calls[0][1]).not.toHaveProperty('avatar')
+})
 
 it('opens the file picker, resizes PNG to 256 square, uploads and restores default', async () => {
   const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ member }) })
