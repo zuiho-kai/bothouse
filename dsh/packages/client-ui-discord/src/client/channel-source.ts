@@ -122,7 +122,7 @@ export interface ChannelMember {
   /** DSH provider route, Claude CLI model ID, or null for the backend default. */
   readonly model?: MemberModel | string | null
   /** Local CLI members only: which CLI the member runs as. */
-  readonly cli?: 'claude' | 'codex' | 'gemini'
+  readonly cli?: string
   /** #321: a stored third-party chat bot; it never leads. */
   readonly external?: boolean
   /** Local CLI members only: DSH permission preset for its tool calls; absent means DSH's default (workspace-write). */
