@@ -62,10 +62,16 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
 
 .room:hover {
   color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.room:active {
+  transform: translateY(1px) scale(0.99);
 }
 
 .room:focus-visible {
@@ -483,7 +489,11 @@
 }
 
 .msgTool {
-  padding: 2px 8px;
+  --bh-active-transform: scale(0.92);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 8px;
   border: 0;
   border-radius: var(--dsw-radius-sm, 6px);
   background: transparent;
@@ -491,9 +501,15 @@
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 160ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
-.msgTool:hover { color: var(--dsw-alias-label-primary); }
+.msgTool:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.msgTool:active:not(:disabled) { transform: scale(0.92); }
+.msgTool[data-bh-copied='true'] { color: var(--bh-feedback-success, #177245); }
 .msgTool:disabled { cursor: default; opacity: 0.6; }
 
 .msgToolNote {
@@ -619,6 +635,7 @@
 }
 
 .sendButton {
+  --bh-active-transform: scale(0.92) translateY(1px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -633,11 +650,21 @@
   background: var(--dsw-alias-label-primary);
   font: inherit;
   cursor: pointer;
+  transition: opacity 150ms ease, filter 150ms ease, transform 180ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.sendButton:hover:not(:disabled) {
+  filter: brightness(1.14);
+}
+
+.sendButton:active:not(:disabled) {
+  transform: scale(0.92) translateY(1px);
+  transition-duration: 90ms;
 }
 
 .sendButton:disabled {
   opacity: .45;
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .sendButton:focus-visible,
@@ -1168,16 +1195,31 @@
 
 .primaryButton,
 .secondaryButton {
+  --bh-active-transform: translateY(1px) scale(0.985);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 7px 14px;
   border-radius: var(--dsw-radius-sm);
   font: inherit;
   cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, filter 150ms ease, transform 160ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .primaryButton {
   border: 0;
   color: #fff;
   background: var(--dsw-alias-state-business-primary);
+}
+
+.primaryButton:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.primaryButton:active:not(:disabled),
+.secondaryButton:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
 }
 
 .primaryButton:disabled {
@@ -1189,6 +1231,11 @@
   border: 1px solid var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-primary);
   background: transparent;
+}
+
+.secondaryButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-label-tertiary);
 }
 
 .memberFailed .memberStatus { color: var(--dsw-alias-state-error-primary, #ed4245); }
@@ -1304,9 +1351,11 @@
   font: inherit;
   font-size: 13px;
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms var(--bh-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .boardTabs button:hover { color: var(--dsw-alias-state-business-primary); }
+.boardTabs button:active { transform: scale(0.96); }
 .boardTabs button[aria-selected='true'] {
   color: var(--dsw-alias-state-business-primary);
   background: var(--dsw-alias-interactive-bg-hover);
@@ -3197,4 +3246,8 @@ button.boardGroupTitle { cursor: pointer; }
 .popoutSelect + .popoutPersona { margin-top: 6px; }
 .popout .avatarOption[aria-checked='true'] { border-color: var(--bh-amber); }
 :is(.popoutPersona, .popoutSelect):focus, .popoutNameInput { border-color: var(--bh-amber); }
-@media (prefers-reduced-motion: reduce) { .board, .boardRowMore, .popout { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .board, .boardRowMore, .popout { animation: none; }
+  .runStrip[data-state='running'] .runIcon { animation: none; }
+  :is(.boardRowMain, button.boardGroupTitle, .member, .membersFold, .sidePanelClose, .mate, .taskBoardTrigger, .popoutActions > button, .popoutRemove, .avatarOption, .room, .msgTool, .sendButton, .primaryButton, .secondaryButton, .boardTabs button):active { transform: none; }
+}

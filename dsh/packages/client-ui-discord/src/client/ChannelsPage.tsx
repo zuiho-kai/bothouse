@@ -712,7 +712,8 @@ function MessageRow({ message, member, members, quoteAuthor, t, onConfigure, ava
   const retryButtons = (role === 'failure' || card?.state === 'failed') && card !== undefined && (
     <div className={css.cardButtons}>
       {card.state !== 'retried' && (
-        <button type="button" className={css.secondaryButton} disabled={retrying} onClick={() => onRetry(message.id)}>
+        <button type="button" className={css.secondaryButton} disabled={retrying} aria-busy={retrying || undefined} onClick={() => onRetry(message.id)}>
+          {retrying && <span className="bh-spinner" aria-hidden="true" />}
           {retrying ? t('retrying') : t('retry')}
         </button>
       )}
@@ -800,8 +801,12 @@ function MessageRow({ message, member, members, quoteAuthor, t, onConfigure, ava
         <span className={css.msgTools} data-message-tools>
           {toolNote !== undefined && <span ref={noteRef} className={`${css.msgToolNote} ${noteBelow ? css.msgToolNoteBelow : ''}`} data-note-below={noteBelow ? '' : undefined} role="status">{toolNote.text}</span>}
           {/* #1017: icons with a label 80 ms after hover (data-tip); aria-label keeps the name for readers. */}
-          {message.text !== '' && <button type="button" className={css.msgTool} data-tip={t('toolCopy')} aria-label={t('toolCopy')} onClick={copy}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h8" /></svg>
+          {message.text !== '' && <button type="button" className={css.msgTool} data-tip={t('toolCopy')} data-bh-copied={toolNote?.tool === 'copy' && toolNote.text === t('toolCopied') ? 'true' : undefined} aria-label={t('toolCopy')} onClick={copy}>
+            {toolNote?.tool === 'copy' && toolNote.text === t('toolCopied') ? (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7" /></svg>
+            ) : (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h8" /></svg>
+            )}
           </button>}
           <button type="button" className={`${css.msgTool} ${css.replyButton}`} data-tip={t('reply')} aria-label={t('reply')} onClick={() => { onReply(message) }}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 6 6v5" /></svg>
@@ -2639,6 +2644,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                   className={css.sendButton}
                   title={t('sendButton')}
                   aria-label={t('sendButton')}
+                  aria-busy={state.roomId !== undefined && sending[state.roomId] === true ? true : undefined}
                   disabled={state.roomId === undefined || sending[state.roomId] === true || (draft.trim() === '' && (pendingFiles[state.roomId] ?? []).length === 0)}
                   // Keep focus (and the soft keyboard) in the textarea when tapped.
                   onMouseDown={(event) => { event.preventDefault() }}
