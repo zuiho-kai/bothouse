@@ -34,9 +34,9 @@ const (
 	cuaDriverArchiveSHA256  = "5a20e20d1decb87a411edbc9bacc5da3496761abd09033a50fba56fe5876c9b9"
 	cuaDriverBinarySHA256   = "3bca0ed6c628c17e58d0d4fdb14b9a73defdc573994da4aac02513b80e773b05"
 	cuaDriverPathEnv        = "BOTHOUSE_CUA_DRIVER_PATH"
-	cuaDriverMaxSunPath     = 100 // 来源：macOS sockaddr_un.sun_path 上限为 104 字节，留 4 字节余量避免越界
+	cuaDriverMaxSunPath     = 100 // Source: macOS sockaddr_un.sun_path limit is 104 bytes
 	cuaDriverStartTimeout   = 15 * time.Second
-	cuaDriverMaxBackoff     = 30 * time.Second // 来源：沿用 embed_proc.go / gateMaxBackoff 退避上限
+	cuaDriverMaxBackoff     = 30 * time.Second // Source: matches gateMaxBackoff in embed_proc.go
 	cuaDriverQuickExit      = 5 * time.Second
 	cuaDriverPollInterval   = 50 * time.Millisecond
 )
@@ -528,17 +528,15 @@ func (h *CuaDriverHost) setError(err error) {
 }
 
 func (h *CuaDriverHost) startChild(bin string) (chan struct{}, error) {
-	if err := os.MkdirAll(filepath.Dir(h.sockPath), 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(h.pidPath), 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(h.logPath), 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(cuaDriverDataDir(h.dataDir), 0o755); err != nil {
-		return nil, err
+	for _, dir := range []string{
+		filepath.Dir(h.sockPath),
+		filepath.Dir(h.pidPath),
+		filepath.Dir(h.logPath),
+		cuaDriverDataDir(h.dataDir),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
 	}
 	_ = os.Remove(h.sockPath)
 
