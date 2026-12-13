@@ -33,8 +33,12 @@ type TeamWorkspaceCheckResult struct {
 	Handoff   *TeamHandoff   `json:"handoff"`
 }
 
-func (e *Engine) taskBoardSnapshot(id int) (map[string]any, error) {
-	dir := taskBoardDir(e)
+type workspaceStateChecker struct {
+	*Engine
+}
+
+func (e workspaceStateChecker) taskBoardSnapshot(id int) (map[string]any, error) {
+	dir := taskBoardDir(e.Engine)
 	if dir == "" {
 		return nil, fmt.Errorf("任务板来源未知")
 	}
@@ -74,9 +78,9 @@ func (e *Engine) taskBoardSnapshot(id int) (map[string]any, error) {
 	return nil, nil
 }
 
-func (e *Engine) CheckTeamWorkspace(req TeamWorkspaceCheckRequest) TeamWorkspaceCheckResult {
+func (e workspaceStateChecker) CheckTeamWorkspace(req TeamWorkspaceCheckRequest) TeamWorkspaceCheckResult {
 	res := TeamWorkspaceCheckResult{State: "unknown", Verdict: map[string]any{"recorded": false}, Remaining: map[string]any{"recorded": false, "message": "未记录"}}
-	if e == nil || e.dataDir == "" {
+	if e.Engine == nil || e.dataDir == "" {
 		res.Message = "任务状态来源不可用"
 		return res
 	}
@@ -96,7 +100,7 @@ func (e *Engine) CheckTeamWorkspace(req TeamWorkspaceCheckRequest) TeamWorkspace
 	return e.checkTeamWorkspaceLocked(req, res, st)
 }
 
-func (e *Engine) checkTeamWorkspaceClaimLocked(request TeamWorkspaceCheckRequest, st *teamWorkspaceState) TeamWorkspaceCheckResult {
+func (e workspaceStateChecker) checkTeamWorkspaceClaimLocked(request TeamWorkspaceCheckRequest, st *teamWorkspaceState) TeamWorkspaceCheckResult {
 	row, err := e.taskBoardSnapshot(request.Board)
 	res := TeamWorkspaceCheckResult{State: "unknown", Board: row, Verdict: map[string]any{"recorded": false}, Remaining: map[string]any{"recorded": false, "message": "未记录"}}
 	if err != nil {
@@ -121,7 +125,7 @@ func readTeamWorkspaceCheckState(path string) (*teamWorkspaceState, error) {
 	return &state, nil
 }
 
-func (e *Engine) checkTeamWorkspaceLocked(req TeamWorkspaceCheckRequest, res TeamWorkspaceCheckResult, st *teamWorkspaceState) (result TeamWorkspaceCheckResult) {
+func (e workspaceStateChecker) checkTeamWorkspaceLocked(req TeamWorkspaceCheckRequest, res TeamWorkspaceCheckResult, st *teamWorkspaceState) (result TeamWorkspaceCheckResult) {
 	defer func() {
 		verdict := "未记录"
 		if recorded, _ := result.Verdict["recorded"].(bool); recorded {
@@ -285,13 +289,13 @@ func (s *APIServer) handleTeamWorkspaceCheck(w http.ResponseWriter, r *http.Requ
 		apiJSON(w, http.StatusOK, TeamWorkspaceCheckResult{State: "unknown", Message: "当前 project 未知", Verdict: map[string]any{"recorded": false}, Remaining: map[string]any{"recorded": false, "message": "未记录"}})
 		return
 	}
-	apiJSON(w, http.StatusOK, e.CheckTeamWorkspace(req))
+	apiJSON(w, http.StatusOK, (workspaceStateChecker{e}).CheckTeamWorkspace(req))
 }
 
 var taskStateReference = regexp.MustCompile(`#([0-9]+)`)
 
-func (e *Engine) currentTaskStateBlock(sessionKey string, queries ...string) string {
-	if e == nil || e.dataDir == "" || e.team == nil {
+func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries ...string) string {
+	if e.Engine == nil || e.dataDir == "" || e.team == nil {
 		return ""
 	}
 	key := teamChatKey(sessionKey)
@@ -340,7 +344,7 @@ func (e *Engine) currentTaskStateBlock(sessionKey string, queries ...string) str
 	if err != nil {
 		return "【当前任务权威状态】unknown，读取失败 " + err.Error()
 	}
-	items, err := readTeamTaskBoardStrict(taskBoardDir(e))
+	items, err := readTeamTaskBoardStrict(taskBoardDir(e.Engine))
 	if err != nil {
 		return "【当前任务权威状态】unknown，任务板读取失败 " + err.Error()
 	}

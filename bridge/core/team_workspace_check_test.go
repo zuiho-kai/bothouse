@@ -89,7 +89,7 @@ func TestTeamWorkspaceCheckClosedOldSession2986(t *testing.T) {
 					Tasks:    map[int]TeamTask{2986: {ID: 2986, State: TeamTaskClosed, Chat: handoff.Chat, SessionWS: "discord:201", Since: handoff.Closed}},
 					Handoffs: map[string][]TeamHandoff{"discord:201": {handoff}},
 				}, active, done)
-				result := engine.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: entry.action, Project: engine.name, SessionKey: entry.session, Handoff: entry.handoff})
+				result := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: entry.action, Project: engine.name, SessionKey: entry.session, Handoff: entry.handoff})
 				if result.Allowed || result.State != "closed" || result.Task == nil || result.Task.ID != 2986 {
 					t.Fatalf("closed old session check = %+v", result)
 				}
@@ -119,7 +119,7 @@ func TestTeamWorkspaceCheckReturnRound2986(t *testing.T) {
 				Tasks:    map[int]TeamTask{2986: {ID: 2986, State: TeamTaskWorking, Chat: current.Chat, WS: "discord:201", Since: current.At.Add(time.Minute)}},
 				Handoffs: map[string][]TeamHandoff{"discord:201": {old, current}},
 			}, []map[string]any{{"id": 2986, "chat": current.Chat}}, nil)
-			result := engine.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: "return", Project: engine.name, SessionKey: entry.session, Handoff: entry.handoff})
+			result := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: "return", Project: engine.name, SessionKey: entry.session, Handoff: entry.handoff})
 			if result.Allowed != entry.allowed || result.State != "working" {
 				t.Fatalf("return check = %+v, want allowed=%v", result, entry.allowed)
 			}
@@ -152,7 +152,7 @@ func TestTeamWorkspaceCheckReusedWorkspace2986(t *testing.T) {
 		{"new_card_current_handoff", teamHandoffID(current), "working", 2986, true},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
-			result := engine.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: entry.board, Action: "return", Project: engine.name, SessionKey: "discord:201:user", Handoff: entry.handoff})
+			result := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: entry.board, Action: "return", Project: engine.name, SessionKey: "discord:201:user", Handoff: entry.handoff})
 			if result.Allowed != entry.allowed || result.State != entry.state || result.Task == nil || result.Task.ID != entry.board || result.Handoff == nil || result.Handoff.Board != entry.board {
 				t.Fatalf("workspace reuse crossed task identities: %+v", result)
 			}
@@ -178,7 +178,7 @@ func TestTeamWorkspaceCheckExplicitResume2986(t *testing.T) {
 				Handoffs: map[string][]TeamHandoff{"discord:201": {{Board: 2986, Chat: "discord:200", Owner: "lead"}}},
 			}, nil, []map[string]any{{"id": 2986, "chat": "discord:200", "dispatcher": entry.dispatcher}})
 			engine.SetTeam(engine.team.dir, "橘", entry.lead)
-			result := engine.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: "resume", Project: engine.name, SessionKey: entry.session})
+			result := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: "resume", Project: engine.name, SessionKey: entry.session})
 			if result.Allowed != entry.allowed || result.State != "closed" {
 				t.Fatalf("explicit resume = %+v, want allowed=%v", result, entry.allowed)
 			}
@@ -206,12 +206,12 @@ func TestTeamWorkspaceCheckMissingRecords2986(t *testing.T) {
 				if action == "return" {
 					session = "discord:201:user"
 				}
-				result := engine.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: action, Project: engine.name, SessionKey: session, Handoff: teamHandoffID(old)})
+				result := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: action, Project: engine.name, SessionKey: session, Handoff: teamHandoffID(old)})
 				if result.Allowed || result.State != "unknown" || result.Task != nil || result.Verdict["recorded"] != false {
 					t.Fatalf("%s inferred state from old handoff: %+v", action, result)
 				}
 			}
-			if prompt := engine.currentTaskStateBlock("discord:201:user"); !strings.Contains(prompt, "unknown") || !strings.Contains(prompt, "2986") {
+			if prompt := (workspaceStateChecker{engine}).currentTaskStateBlock("discord:201:user"); !strings.Contains(prompt, "unknown") || !strings.Contains(prompt, "2986") {
 				t.Fatalf("missing state is absent from prompt: %s", prompt)
 			}
 		})
@@ -231,7 +231,7 @@ func TestTeamWorkspaceCheckMessageAndPrompt2986(t *testing.T) {
 				row["remaining"] = []string{"follow_up_2986"}
 			}
 			engine := workspaceCheckFixture2986(t, teamWorkspaceState{Tasks: map[int]TeamTask{2986: {ID: 2986, State: TeamTaskClosed, Chat: "discord:200"}}}, nil, []map[string]any{row})
-			result := engine.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: "take", Project: engine.name, SessionKey: "discord:200:user"})
+			result := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: 2986, Action: "take", Project: engine.name, SessionKey: "discord:200:user"})
 			if result.Allowed || result.Verdict["recorded"] != recorded {
 				t.Fatalf("unexpected check verdict: %+v", result)
 			}
@@ -239,7 +239,7 @@ func TestTeamWorkspaceCheckMessageAndPrompt2986(t *testing.T) {
 			if !ok || remaining["recorded"] != recorded {
 				t.Fatalf("unexpected remaining items: %#v", result.Remaining)
 			}
-			prompt := engine.currentTaskStateBlock("discord:200:user")
+			prompt := (workspaceStateChecker{engine}).currentTaskStateBlock("discord:200:user")
 			for name, text := range map[string]string{"message": result.Message, "prompt": prompt} {
 				for _, want := range []string{"2986", "closed", "验收", "未完成项"} {
 					if !strings.Contains(text, want) {

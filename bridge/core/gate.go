@@ -1262,7 +1262,7 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 		}
 	}()
 	add("reply_task", e.replyTaskBlock(session, ref))
-	add("task_state", e.currentTaskStateBlock(sessionKey, query))
+	add("task_state", (workspaceStateChecker{e}).currentTaskStateBlock(sessionKey, query))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
 	add("handoff", e.handoffBlock(session, sessionKey, content))

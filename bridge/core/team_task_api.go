@@ -68,7 +68,7 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		request.Action = "return"
 	}
 	if guarded {
-		check := caller.CheckTeamWorkspace(request)
+		check := (workspaceStateChecker{caller}).CheckTeamWorkspace(request)
 		if !check.Allowed {
 			apiJSON(w, http.StatusConflict, check)
 			return
@@ -82,7 +82,7 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if guarded {
-		check := caller.checkTeamWorkspaceClaimLocked(request, st)
+		check := (workspaceStateChecker{caller}).checkTeamWorkspaceClaimLocked(request, st)
 		if !check.Allowed {
 			apiJSON(w, http.StatusConflict, check)
 			return

@@ -73,7 +73,7 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 	request := TeamWorkspaceCheckRequest{Board: res.Board, Action: "return", Project: e.name, SessionKey: sessionKey, Handoff: claim}
 	var check TeamWorkspaceCheckResult
 	if len(handoff) > 0 {
-		check = e.CheckTeamWorkspace(request)
+		check = (workspaceStateChecker{e}).CheckTeamWorkspace(request)
 		if !check.Allowed {
 			return res, workspaceCheckError(check)
 		}
@@ -112,7 +112,7 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
 	if err == nil {
 		if len(handoff) > 0 {
-			check = e.checkTeamWorkspaceClaimLocked(request, st)
+			check = (workspaceStateChecker{e}).checkTeamWorkspaceClaimLocked(request, st)
 			if !check.Allowed {
 				teamWorkspaceStore.mu.Unlock()
 				return res, workspaceCheckError(check)

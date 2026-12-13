@@ -226,7 +226,7 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 	}
 	request := TeamWorkspaceCheckRequest{Board: req.Board, Action: "take", Project: req.Project, SessionKey: req.SessionKey}
 	if req.Board > 0 {
-		check := caller.CheckTeamWorkspace(request)
+		check := (workspaceStateChecker{caller}).CheckTeamWorkspace(request)
 		if !check.Allowed {
 			apiJSON(w, http.StatusConflict, check)
 			return
@@ -249,7 +249,7 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if err := e.ClaimTeamWorkspaceTask(req.SessionKey, req.WorkspaceID, req.Name, req.Owner, req.Title, req.Board, func(state *teamWorkspaceState) TeamWorkspaceCheckResult {
-		return caller.checkTeamWorkspaceClaimLocked(request, state)
+		return (workspaceStateChecker{caller}).checkTeamWorkspaceClaimLocked(request, state)
 	}); err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, ErrTeamWorkspaceOwned) || errors.Is(err, ErrTeamTaskTransition) {
