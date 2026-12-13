@@ -2277,6 +2277,10 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 				mgmtError(w, http.StatusNotFound, err.Error())
 				return
 			}
+			if errors.Is(err, ErrCronQuotaExhausted) {
+				mgmtError(w, http.StatusConflict, err.Error())
+				return
+			}
 			mgmtError(w, http.StatusBadRequest, err.Error())
 			return
 		}
