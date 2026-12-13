@@ -129,7 +129,7 @@ func TestTimedChatPostsGoThroughDoor(t *testing.T) {
 	}
 	files, _ := filepath.Glob("*.go")
 	fset := token.NewFileSet()
-	sawDoor := false
+	sawInternalProgress := false
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -157,17 +157,22 @@ func TestTimedChatPostsGoThroughDoor(t *testing.T) {
 					if _, ok := events[fn.Name.Name]; !ok {
 						t.Errorf("%s: %s posts to the task's chat with sendOwner, not through sendProgress (the proactive door)", fset.Position(call.Pos()), fn.Name.Name)
 					}
-				case "holdProgress":
+				case "Info":
 					if fn.Name.Name == "sendProgress" {
-						sawDoor = true
+						sawInternalProgress = true
+					}
+				}
+				if fn.Name.Name == "sendProgress" || fn.Name.Name == "autoResume" || fn.Name.Name == "notifyResumeOwnerChat" {
+					if sel.Sel.Name == "sendOwner" || sel.Sel.Name == "sendNotice" || sel.Sel.Name == "Send" {
+						t.Errorf("%s: %s sends routine progress to chat", fset.Position(call.Pos()), fn.Name.Name)
 					}
 				}
 				return true
 			})
 		}
 	}
-	if !sawDoor {
-		t.Error("sendProgress no longer asks holdProgress")
+	if !sawInternalProgress {
+		t.Error("sendProgress must retain an internal progress record")
 	}
 }
 
@@ -368,8 +373,8 @@ func TestChatProgressOnlyWhileTaskInWork(t *testing.T) {
 	h := handoffsOf(e, "discord:ws1")[0]
 	now := time.Now()
 	w.postChatProgress(p, "discord:ws1", h, watchProgressReal, true, now.Add(-10*time.Minute), now)
-	if len(p.sentTo("discord:chatA")) != 1 {
-		t.Fatalf("task in work: want one progress post, got %v", p.sentTo("discord:chatA"))
+	if len(p.sentTo("discord:chatA")) != 0 {
+		t.Fatalf("task in work: routine progress reached chat: %v", p.sentTo("discord:chatA"))
 	}
 	for i, to := range []TeamTaskState{TeamTaskReturned, TeamTaskClosed} {
 		teamWorkspaceStore.mu.Lock()
@@ -387,7 +392,7 @@ func TestChatProgressOnlyWhileTaskInWork(t *testing.T) {
 		writeRunArtifact(t, d2, "pid", itoa(os.Getpid())+"\n", time.Time{})
 		writeRunArtifact(t, d2, "cmd", "sleep 1000\n", time.Now().Add(time.Duration(i+1)*time.Hour))
 		w.postChatProgress(p, "discord:ws1", h, watchProgressReal, true, now.Add(-10*time.Minute), now.Add(time.Duration(i+1)*time.Hour))
-		if n := len(p.sentTo("discord:chatA")); n != 1 {
+		if n := len(p.sentTo("discord:chatA")); n != 0 {
 			t.Fatalf("task %s: progress still posted (%d posts)", to, n)
 		}
 	}

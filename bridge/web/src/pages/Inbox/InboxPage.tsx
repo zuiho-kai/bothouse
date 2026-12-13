@@ -5,6 +5,8 @@ import { Badge, Button, EmptyState, LoadingState, Modal, PageHeader, Textarea } 
 import { answerInbox, listInbox, type InboxItem } from '@/api/inbox';
 import { ApiError } from '@/api/client';
 import { OpenChannels } from '@/components/OpenChannels';
+import { isAbsoluteHttpUrl } from '@/lib/cloudWebFormValidation';
+import { formatTime } from '@/lib/utils';
 import { inboxTexts, type InboxTexts } from './texts';
 
 /**
@@ -13,15 +15,34 @@ import { inboxTexts, type InboxTexts } from './texts';
  * goes the same way as in the channel and the row leaves the list.
  */
 
-const kindLabel = (T: InboxTexts, k: InboxItem['kind']) => (k === 'ask' ? T.kindAsk : k === 'permission' ? T.kindPermission : T.kindQuestion);
+const kindLabel = (T: InboxTexts, kind: InboxItem['kind']) => ({
+  ask: T.kindAsk, permission: T.kindPermission, question: T.kindQuestion,
+  result: T.kindResult, exception: T.kindException,
+})[kind];
+
+const isReadOnly = (item: InboxItem) => item.kind === 'result' || item.kind === 'exception';
+
+const kindVariant = (kind: InboxItem['kind']) => kind === 'result' ? 'success' : kind === 'exception' ? 'danger' : kind === 'permission' ? 'warning' : 'info';
+
+function taskLink(value?: string): string {
+  if (!value) return '';
+  try {
+    const url = new URL(value, window.location.origin).href;
+    return isAbsoluteHttpUrl(url) ? url : '';
+  } catch {
+    return '';
+  }
+}
 
 function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (gone: boolean) => void }) {
   const [answer, setAnswer] = useState('');
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [err, setErr] = useState('');
+  const readOnly = isReadOnly(item);
+  const link = taskLink(item.task_url);
   const send = async (body: { answer?: string; decision?: 'allow' | 'deny' }) => {
-    if (busy || conflict) return;
+    if (readOnly || busy || conflict) return;
     setBusy(true);
     setErr('');
     try {
@@ -40,13 +61,15 @@ function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (
   return (
     <div className="space-y-4" data-testid="inbox-detail">
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-        <Badge variant={item.kind === 'permission' ? 'warning' : 'info'}>{kindLabel(T, item.kind)}</Badge>
+        <Badge variant={kindVariant(item.kind)}>{kindLabel(T, item.kind)}</Badge>
         <span className="font-medium text-ink">{item.channel_name}</span>
         <span>{item.project}</span>
-        {item.who && <span>{T.from(item.who)}</span>}
+        {item.who && <span>{readOnly ? T.owner(item.who) : T.from(item.who)}</span>}
+        {item.at && <time dateTime={item.at}>{formatTime(item.at)}</time>}
       </div>
-      <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface-sunken p-3 text-[13px] leading-6 text-ink">{item.question && !item.question.multiSelect ? item.title : item.text || item.title}</pre>
-      {item.kind === 'permission' ? (
+      <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface-sunken p-3 text-[13px] leading-6 text-ink">{!readOnly && item.question && !item.question.multiSelect ? item.title : item.text || item.title}</pre>
+      {link && <a href={link} target="_blank" rel="noreferrer" className="text-sm text-accent-text hover:underline" data-testid="inbox-task-link">{T.openTask}{item.board_id ? ` #${item.board_id}` : ''}</a>}
+      {!readOnly && (item.kind === 'permission' ? (
         <div className="flex gap-2">
           <Button disabled={busy || conflict} onClick={() => send({ decision: 'allow' })} data-testid="inbox-allow">{T.allow}</Button>
           <Button variant="secondary" disabled={busy || conflict} onClick={() => send({ decision: 'deny' })} data-testid="inbox-deny">{T.deny}</Button>
@@ -62,7 +85,7 @@ function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (
           <Textarea label={T.answerLabel} value={answer} placeholder={T.answerPlaceholder} rows={4} disabled={conflict} onChange={(e) => setAnswer(e.target.value)} data-testid="inbox-answer" />
           <Button disabled={busy || conflict || !answer.trim()} onClick={() => send({ answer: answer.trim() })} data-testid="inbox-send">{T.send}</Button>
         </div>
-      )}
+      ))}
       {err && <p className="text-sm text-red-700 dark:text-red-400">{err}</p>}
     </div>
   );
@@ -76,7 +99,8 @@ export default function InboxPage() {
   const [open, setOpen] = useState<InboxItem | null>(null);
   const [answered, setAnswered] = useState('');
   const request = useRef(0);
-  const pending = open && items?.find(item => item.id === open.id);
+  const pending = open && (items?.find(item => item.id === open.id) ?? (isReadOnly(open) ? open : null));
+  const pendingCount = items?.filter(item => !isReadOnly(item)).length ?? 0;
 
   const load = useCallback(async () => {
     const sequence = ++request.current;
@@ -120,6 +144,7 @@ export default function InboxPage() {
       />
       {error && <p className="text-sm text-red-700 dark:text-red-400">{T.loadFailed}：{error}</p>}
       {answered && <p className="text-sm text-ink-soft" role="status">{T.answered} · {answered}</p>}
+      {!!items?.length && <p className="text-sm text-ink-soft" data-testid="inbox-pending-count">{T.pending(pendingCount)}</p>}
       {items === null ? (
         <LoadingState />
       ) : items.length === 0 ? (
@@ -138,12 +163,13 @@ export default function InboxPage() {
                 data-testid="inbox-row"
                 data-id={it.id}
               >
-                <span className="mt-0.5 shrink-0"><Badge variant={it.kind === 'permission' ? 'warning' : 'info'}>{kindLabel(T, it.kind)}</Badge></span>
+                <span className="mt-0.5 shrink-0"><Badge variant={kindVariant(it.kind)}>{kindLabel(T, it.kind)}</Badge></span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-ink">{it.title}</span>
                   <span className="mt-0.5 block truncate text-xs text-ink-soft">
                     <span className="font-medium text-ink">{it.channel_name}</span>
-                    {' · '}{it.project}{it.who ? ` · ${T.from(it.who)}` : ''}
+                    {' · '}{it.project}{it.who ? ` · ${isReadOnly(it) ? T.owner(it.who) : T.from(it.who)}` : ''}
+                    {it.at && <> · <time dateTime={it.at}>{formatTime(it.at)}</time></>}
                   </span>
                 </span>
               </button>
@@ -152,7 +178,7 @@ export default function InboxPage() {
         </ul>
       )}
       <Modal open={!!open} onClose={() => setOpen(null)} title={open?.title ?? ''}>
-        {pending ? <Detail key={JSON.stringify([pending.id, pending.question_index])} item={pending} T={T} onDone={gone => done(pending, gone)} /> : open && (
+        {pending ? <Detail key={JSON.stringify([pending.id, pending.kind, pending.question_index])} item={pending} T={T} onDone={gone => done(pending, gone)} /> : open && (
           <p className="text-sm text-ink-soft" role="status">{open.kind === 'permission' ? T.gone : T.answered}</p>
         )}
       </Modal>

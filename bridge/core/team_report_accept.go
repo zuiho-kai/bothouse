@@ -20,13 +20,9 @@ import (
 // A workspace's text [report] goes to the chat lead before the user sees it (user 11-09 「我都说工作群返回你要看一眼，结果你他妈就图片跟视频，你看一眼文字你不看」;
 // 11-08 #1223 「他给了你的时候你再看一下是否符合预期，然后看打回还是说重做」). The lead releases it
 // with th ok (posted as the usual 📬 headline) or sends it back with th no
-// (nothing posted). A lead that does neither within leadAcceptTimeout gets the report posted
-// as written with 「主角色未验收」 on its first line, so a report is never lost (10-29 「我这看不见」).
+// (nothing posted). A missing verdict keeps the result held and creates an inbox exception.
 
 const (
-	// leadAcceptTimeout: no verdict from the lead this long after the hold, the report is posted
-	// unchecked. 来源：团队规矩「分发的活系统每10分钟看进展」、主角色手册「10 分钟砍活」的同一节奏；
-	// teamReportRecoveryGrace（2 分钟）只防记录刚写、叫醒还没排上，不够主角色读交接逐条对。
 	leadAcceptTimeout = 10 * time.Minute
 	leadAcceptMark    = "【待主角色验收】"
 	leadUncheckedMark = "主角色未验收"
@@ -42,8 +38,7 @@ var heldReportImages = struct {
 
 // holdReportForLead takes the place of postExitHeadline for a [report]: the record is kept
 // pending (Held) on the lead engine and the lead is woken to accept it. The board records the
-// final handback and frees its workspace; a batch retains both. false: nothing was held (a duplicate, or no
-// lead could be asked and the unchecked copy went out instead) — the caller does nothing more.
+// final handback and frees its workspace; a batch retains both.
 func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, bot, body, sessionKey string, hid int, hline, doubt, check string, item *teamTaskBoardItem) bool {
 	if item.DoneAt != "" && item.AutoPruned == "" && e.exitReportedForHandoff(hid, item.Bound) {
 		slog.Info("team exit: report for a task already done; not held again", "board_item", hid, "workspace", ws)
@@ -75,10 +70,18 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		Session: sessionKey, CreatedAt: time.Now(), Held: true, Doubt: doubt,
 		Waiting: waiting && !batch, Batch: batch, HeldBound: item.Bound, HeldDone: item.DoneAt != "" && item.AutoPruned == "",
 	}
+	if execution, ok := ctx.Value(proactiveExecutionKey{}).(proactiveExecution); ok {
+		rec.Authorization = &AuthorizationTurn{Project: execution.source.name, TaskID: execution.taskID, DecisionID: execution.decisionID}
+	}
 	if ok, err := owner.rememberReportErr(rec); err != nil || !ok {
 		if err != nil {
-			slog.Error("report accept: cannot persist the held report; posting it unchecked", "board_item", hid, "error", err)
-			e.postUncheckedNow(ctx, p, rec, item)
+			slog.Error("report accept: cannot persist the held report", "board_item", hid, "error", err)
+			rec.Exception = "acceptance_storage_failed"
+			rec.LastError = err.Error()
+			owner.teamExit.mu.Lock()
+			owner.loadReportsLocked()[rec.Key] = rec
+			owner.teamExit.mu.Unlock()
+			noteExitOutcome(ctx, func(outcome *exitOutcome) { outcome.dropped = "cannot persist report for acceptance: " + err.Error() })
 		}
 		return false
 	}
@@ -88,7 +91,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	heldReportImages.files[rec.Key] = heldFiles
 	heldReportImages.mu.Unlock()
 	queued := false
-	show := lead != nil && lead.timerScheduler != nil && showHeldWanted(sessionKey, body, item, rec.Waiting, heldImgs, heldFiles)
+	show := false
 	if lead != nil && lead.timerScheduler != nil {
 		silent := true
 		job := &TimerJob{
@@ -124,14 +127,6 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	acceptor := ""
 	if queued {
 		acceptor = lead.name
-		if show {
-			// the product goes to the user now, marked 验收中 (team_report_show.go); the verdict follows
-			markDir := ""
-			if e.dataDir != "" && hid > 0 {
-				markDir = filepath.Join(e.dataDir, "team", "held-media", fmt.Sprint(hid))
-			}
-			showHeldReport(owner, ctx, p, rec.Key, markDir, heldImgs, heldFiles)
-		}
 	}
 	// the event layer (cron_event.go): any `bothouse cron add --event workspace.report` job runs
 	e.fireTrigger(TriggerEvent{Name: EventWorkspaceReport, Text: body, Fields: map[string]string{
@@ -142,12 +137,8 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		e.endWorkspaceTask(p.Name()+":"+parent, sessionKey, team.ExitKindReport, hid, body)
 	}
 	if !queued {
-		// No lead can look at it: the user still gets it, marked unchecked.
-		slog.Warn("report accept: no lead to accept the report; posting it unchecked", "board_item", hid, "workspace", ws)
-		if err := owner.deliverHeldReport(rec.Key, "", true); err != nil {
-			slog.Error("report accept: unchecked post failed; record kept for recovery", "board_item", hid, "error", err)
-		}
-		return false
+		slog.Warn("report accept: no lead to accept the report; keeping it pending", "board_item", hid, "workspace", ws)
+		return reportAcceptanceException(owner, rec.Key, "acceptance_unavailable")
 	}
 	slog.Info("team exit: report held for the lead's acceptance", "board_item", hid, "workspace", ws, "parent", parent, "lead", lead.name)
 	return true
@@ -158,42 +149,6 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 // own handoff (user 11-25 「我让你自己根据意见迭代，你没迭代，直接停了」).
 const dispatcherAcceptNote = "（这件活是你派的：验收归派活人，也就是你。照用户原话验，不照你写的交接验；" +
 	"用户原话要的结果没做到就退回或接着派下一轮，不要停在这份交回。结论里写「没看完」「没过关」「等谁定」，系统会拒绝放行。放行或退回都由你来。）\n"
-
-// postUncheckedNow posts a report whose record could not be saved, marked unchecked.
-func (e *Engine) postUncheckedNow(ctx context.Context, p Platform, rec *pendingReport, item *teamTaskBoardItem) {
-	rcr, ok := p.(ReplyContextReconstructor)
-	if !ok {
-		return
-	}
-	rc, err := rcr.ReconstructReplyCtx(rec.Platform + ":" + rec.Chat)
-	if err != nil {
-		slog.Error("report accept: chat unreachable", "chat", rec.Chat, "error", err)
-		return
-	}
-	rc = e.recordReplyTask(p, rc, rec.Board)
-	rc = markSystemNotice(p, rc) // same route as the 📬 card in deliverHeldReport (12-08)
-	chatKey := rec.Platform + ":" + rec.Chat
-	text := spaceExitLines(heldHeadlineText(teamTaskBoardShort(*item), rec.Headline, true))
-	text, mentionUser := e.prepareAssignerMention(p, chatKey, item, text)
-	sendCtx := ctx
-	if mentionUser != "" {
-		sendCtx = WithAllowHumanMentions(ctx, mentionUser)
-	}
-	if err := e.sendRenderedWithContext(sendCtx, p, rc, text); err != nil {
-		slog.Error("report accept: unchecked post failed", "board_item", rec.Board, "error", err)
-		return
-	}
-	if mentionUser != "" {
-		e.recordHumanMention(chatKey, mentionUser, rec.Board)
-	}
-	e.postChatItems(sendCtx, p, rc, rec.Body)                           // #1949: same rule when the record could not be kept
-	e.postExitImages(ctx, p, rc, rec.Chat, rec.Session, rec.Body, item) // unchecked: shown even on a reference task (#1951)
-	if !rec.Batch {
-		e.exitMarkPosted(team.ExitKindReport, rec.Board, rec.Headline)
-		e.markExitReported(rec.Board)
-		e.endWorkspaceTask(rec.Platform+":"+rec.Chat, rec.Session, team.ExitKindReport, rec.Board, rec.Body)
-	}
-}
 
 func boundTime(item *teamTaskBoardItem) time.Time {
 	if item == nil {
@@ -420,10 +375,18 @@ func (e *Engine) endHeldReportAs(key, verdict string, rejected bool) bool {
 // errHeldReportSending: another call is posting this held report right now; it ends the record and closes the item.
 var errHeldReportSending = errors.New("held report is being posted by another call")
 
-// deliverHeldReport posts a held report as the 📬 headline: released by the lead (verdict) or,
-// unchecked, after leadAcceptTimeout. The workspace was already freed when it was held.
+// deliverHeldReport publishes a held report after acceptance. An unchecked attempt records an exception.
 // carried: content hashes of the files the lead sends itself with this pass; they are not posted here too.
-func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried ...string) error {
+func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried ...string) (deliveryErr error) {
+	if unchecked {
+		reportAcceptanceException(e, key, "acceptance_timeout")
+		return nil
+	}
+	defer func() {
+		if deliveryErr != nil && !errors.Is(deliveryErr, errHeldReportSending) {
+			reportAcceptanceException(e, key, "delivery_failed")
+		}
+	}()
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
 	if rec != nil && rec.Held && !rec.delivered() && rec.sending {
@@ -475,9 +438,8 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	}
 	text := spaceExitLines(heldHeadlineText(name, cp.Headline, unchecked))
 	// #1897: a reference task's attachments go out only through th ok's judge against the original.
-	// #1951: at timeout nobody judged; the attachments still go out, marked not judged yet.
 	ref := refGated(item)
-	withhold := ref && !unchecked
+	withhold := ref
 	refNote := ""
 	if ref {
 		heldReportImages.mu.Lock()
@@ -486,9 +448,6 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		// what the lead sends itself with this pass (th ok <files>) was judged and is not withheld
 		if n += len(reportNamedImages(cp.Body)) + len(exitFilesFor(cp.Session, cp.Body, item, nil, false)) - len(carried); n > 0 {
 			note := refWithheldNote
-			if unchecked {
-				note = refUncheckedNote
-			}
 			refNote = fmt.Sprintf(note, n)
 			text += "\n" + refNote
 			slog.Info("report accept: reference task attachments", "board_item", cp.Board, "attachments", n, "withheld", withhold)
@@ -533,8 +492,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if mentionUser != "" {
 		e.recordHumanMention(chatKey, mentionUser, cp.Board)
 	}
-	// #1949: both posting paths (the lead's pass and the unchecked timeout copy) go through here;
-	// the 「材料逐条：」 block is read in the channel, right after the four parts.
+	// The 「材料逐条：」 block follows an accepted result in the channel.
 	e.postChatItems(sendCtx, p, rc, cp.Body)
 	heldReportImages.mu.Lock()
 	imgs, files := heldReportImages.m[key], heldReportImages.files[key]
@@ -558,13 +516,10 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		}
 	}
 	e.teamExit.mu.Lock()
-	if unchecked {
-		rec.Verdict = leadUncheckedMark
-	} else {
-		rec.Verdict = verdict
-	}
+	rec.Verdict = verdict
 	rec.DeliveredAt = time.Now()
 	rec.LastError = ""
+	rec.Exception = ""
 	e.saveReportsLocked()
 	e.teamExit.mu.Unlock()
 	if !inForum {
@@ -572,11 +527,8 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
 	}
 	if !cp.Waiting {
-		passer := ""
-		if !unchecked {
-			passer = reportPasser(e, cp.Platform, cp.PassedBy, item)
-		}
-		wakeAssignerOnPass(e, passer, chatKey, cp.Board, item, verdict, cp.Body, unchecked, !cp.Batch && !unchecked)
+		passer := reportPasser(e, cp.Platform, cp.PassedBy, item)
+		wakeAssignerOnPass(e, passer, chatKey, cp.Board, item, verdict, cp.Body, false, !cp.Batch)
 	}
 	slog.Info("report accept: report posted", "board_item", cp.Board, "workspace", cp.Workspace, "parent", cp.Chat, "unchecked", unchecked, "verdict", truncateStr(verdict, 200))
 	return nil

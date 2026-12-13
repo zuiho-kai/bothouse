@@ -51,9 +51,7 @@ func TestHeldReportDroppedWhenItemClosedAfterHold(t *testing.T) {
 	}
 }
 
-// Closed before the hold (the workspace ran board done itself, then [report]): still held and,
-// unjudged, still posted unchecked.
-func TestHeldReportClosedBeforeHoldStillPosts(t *testing.T) {
+func TestHeldReportClosedBeforeHoldKeepsAcceptanceException(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	item.DoneAt = "11-10 17:30"
 	holdForTest(t, e, p, item, "")
@@ -63,8 +61,9 @@ func TestHeldReportClosedBeforeHoldStillPosts(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(e.team.dir, team.TaskBoardDoneFile), append(b, '\n'), 0600)
 	expireHeld(t, e, key)
 	e.recoverPendingReports(true)
-	if got := p.sentTo("discord:chat1"); len(got) != 1 || !strings.Contains(got[0], leadUncheckedMark) {
-		t.Fatalf("timeout post = %q", got)
+	assertHeldReportException(t, e, 46, "acceptance_timeout")
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("timeout published unaccepted report: %q", got)
 	}
 }
 
@@ -150,9 +149,6 @@ func TestHeldWaitingReportPassPosts(t *testing.T) {
 	}
 }
 
-// #1382: the handback itself (board returned) moves the item to board-done.jsonl with returned_at
-// just after the hold. That is no reason to withdraw: the lead can still th ok, and unjudged it
-// still posts unchecked.
 func TestHeldReportKeptWhenHandbackClosesItem(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	item.Bound = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
@@ -175,7 +171,8 @@ func TestHeldReportKeptWhenHandbackClosesItem(t *testing.T) {
 	}
 	expireHeld(t, e, key)
 	e.recoverPendingReports(true)
-	if got := p.sentTo("discord:chat1"); len(got) != 1 || !strings.Contains(got[0], leadUncheckedMark) {
-		t.Fatalf("timeout post = %q", got)
+	assertHeldReportException(t, e, 46, "acceptance_timeout")
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("timeout published unaccepted report: %q", got)
 	}
 }

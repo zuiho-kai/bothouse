@@ -1,0 +1,111 @@
+package core
+
+import (
+	"log/slog"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func reportInboxResult(rec *pendingReport) bool {
+	return rec != nil && rec.Held && rec.delivered() && !rec.Rejected && !rec.Waiting && strings.TrimSpace(rec.Verdict) != "" && rec.Verdict != leadUncheckedMark
+}
+
+func reportAcceptanceException(engine *Engine, key, reason string) bool {
+	engine.teamExit.mu.Lock()
+	defer engine.teamExit.mu.Unlock()
+	rec := engine.loadReportsLocked()[key]
+	if rec == nil || !rec.Held || rec.delivered() {
+		return false
+	}
+	if rec.Exception == reason {
+		return true
+	}
+	rec.Exception = reason
+	if err := engine.saveReportsLocked(); err != nil {
+		slog.Error("report accept: cannot persist acceptance exception", "board_item", rec.Board, "error", err)
+	}
+	return true
+}
+
+func inboxTaskURL(item *teamTaskBoardItem) string {
+	if item == nil {
+		return ""
+	}
+	if item.Post != "" {
+		return item.Post
+	}
+	return item.Card
+}
+
+func inboxReports(engines []*Engine) []inboxItem {
+	var out []inboxItem
+	seen := map[string]bool{}
+	for _, engine := range engines {
+		state := loadTeamChatState(engine.teamChatStatePath())
+		for board, failure := range state.StopExceptions {
+			identity := "stop:" + strconv.Itoa(board)
+			if seen[identity] {
+				continue
+			}
+			item := engine.boardItemByID(board)
+			if item == nil || pauseNeedsUser(*item) {
+				continue
+			}
+			stamp, _, _ := chatStopOf(*item, time.Now())
+			if stamp == "" || state.StopNotices[board] != chatStopNoticeKey(*item, failure.Chat, time.Now()) {
+				continue
+			}
+			seen[identity] = true
+			out = append(out, inboxItem{
+				ID: "exception:" + identity, Kind: "exception", Project: engine.name,
+				Title: "#" + strconv.Itoa(board) + " " + teamTaskBoardShort(*item),
+				Text:  engine.i18n.T(MsgInboxOwnerException), Channel: failure.Chat,
+				ChannelName: inboxChannelName(engine, failure.Chat), Who: item.Who,
+				At: failure.At.Format(time.RFC3339Nano), BoardID: board, TaskURL: inboxTaskURL(item),
+			})
+		}
+		engine.teamExit.mu.Lock()
+		var reports []pendingReport
+		for _, rec := range engine.loadReportsLocked() {
+			if rec != nil && (reportInboxResult(rec) || (rec.Held && !rec.delivered() && rec.Exception != "")) {
+				reports = append(reports, *rec)
+			}
+		}
+		engine.teamExit.mu.Unlock()
+		for _, rec := range reports {
+			identity := rec.Platform + ":" + rec.Chat + ":" + rec.Key
+			if seen[identity] {
+				continue
+			}
+			seen[identity] = true
+			item := engine.boardItemByID(rec.Board)
+			title, who := "#"+strconv.Itoa(rec.Board), rec.Bot
+			if item != nil {
+				title += " " + teamTaskBoardShort(*item)
+				if item.Who != "" {
+					who = item.Who
+				}
+			}
+			kind, text, at := "result", rec.Body, rec.DeliveredAt
+			if rec.Exception != "" && !rec.delivered() {
+				kind, at = "exception", rec.CreatedAt
+				text = engine.i18n.T(MsgInboxAcceptanceException)
+			}
+			out = append(out, inboxItem{
+				ID: kind + ":" + rec.Key, Kind: kind, Project: engine.name,
+				Title: title, Text: text, Channel: rec.Platform + ":" + rec.Chat,
+				ChannelName: inboxChannelName(engine, rec.Platform+":"+rec.Chat),
+				Who:         who, At: at.Format(time.RFC3339Nano), BoardID: rec.Board, TaskURL: inboxTaskURL(item),
+			})
+		}
+	}
+	sort.Slice(out, func(left, right int) bool {
+		if out[left].At == out[right].At {
+			return out[left].ID < out[right].ID
+		}
+		return out[left].At > out[right].At
+	})
+	return out
+}
