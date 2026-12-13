@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -414,5 +415,41 @@ func TestBackfillImages_ConcurrentMessagesDeliverOnce(t *testing.T) {
 	}
 	if len(imgs) != 2 || n != 1 {
 		t.Fatalf("sends=%d images=%d, want the photo delivered once", len(imgs), n)
+	}
+}
+
+func TestBackfillImages_CountCapped(t *testing.T) {
+	files := make(map[string][]byte, 20)
+	now := time.Now()
+	for i := 1; i <= 20; i++ {
+		files[string(rune('a'+i-1))] = []byte("TINY")
+	}
+	srv := attachmentServer(t, files)
+	hist := []ChannelHistoryMessage{{ID: "100", Author: "u", Time: now}}
+	for i := 1; i <= 20; i++ {
+		name := string(rune('a' + i - 1))
+		hist = append(hist, ChannelHistoryMessage{
+			ID:          fmt.Sprintf("%d", 100+i),
+			Author:      "u",
+			Time:        now,
+			Attachments: []ChannelHistoryAttachment{{URL: srv.URL + "/" + name, FileName: name + ".png", ContentType: "image/png", Size: 4}},
+		})
+	}
+	p := &historyPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}, history: hist}
+	e, _, _ := newImgEngine(t, p)
+	s := e.sessions.GetOrCreateActive("discord:c1")
+	s.SetLastSeenMsgID("100")
+
+	own := ImageAttachment{Data: []byte("OWN")}
+	msg := &Message{SessionKey: "discord:c1", ChannelID: "c1", MessageID: "200", Content: "check", Images: []ImageAttachment{own}}
+	back, images, ok := e.channelBackfill(p, msg, s)
+	if !ok {
+		t.Fatal("channelBackfill failed")
+	}
+	if got := len(images) + 1; got != 16 {
+		t.Fatalf("total images = %d (backfill %d + own 1), want 16", got, len(images))
+	}
+	if strings.Count(back, "超出图片预算") != 5 {
+		t.Fatalf("expected 5 skipped images in backfill text:\n%s", back)
 	}
 }

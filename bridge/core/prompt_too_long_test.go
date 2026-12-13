@@ -7,19 +7,24 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The provider's error as cc-connect logged it for jingyu on 2026-10-19.
 const tooLongErrText = `{"error":{"message":"{\"code\":11115,\"msg\":\"prompt is too long: 1227574 tokens > 1048576 maximum\",\"requestId\":\"x\"}"}}`
 
+const tooManyImagesErrText = `json-rpc -32603: Internal error: turn failed: 400: {"message":"Too many images in a single chat request (17 provided, maximum 16 allowed).","type":"new_api_error","param":"","code":"invalid_request"}`
+
 // tooLongAgent starts a new session (ID s1, s2, …) on every StartSession and
 // answers the sends of all its sessions from one script: "long" → the
-// too-long turn error, "hold:<x>" → wait for release, anything else → a result.
+// too-long turn error, "toomany" → the too-many-images turn error, "hold:<x>" →
+// wait for release, anything else → a result.
 type tooLongAgent struct {
 	mu       sync.Mutex
 	script   []string
 	sent     []string          // prompts, in order, across sessions
 	sentBy   []string          // session ID per send
+	sentImgs [][]ImageAttachment // images per send
 	starts   []string          // resume ID per StartSession
 	settings []SessionSettings // per StartSession (#1562: which provider a workspace started on)
 	release  chan struct{}
@@ -57,11 +62,12 @@ type tooLongSession struct {
 	alive  bool
 }
 
-func (s *tooLongSession) Send(prompt string, _ string, _ []ImageAttachment, _ []FileAttachment) error {
+func (s *tooLongSession) Send(prompt string, _ string, images []ImageAttachment, _ []FileAttachment) error {
 	a := s.a
 	a.mu.Lock()
 	a.sent = append(a.sent, prompt)
 	a.sentBy = append(a.sentBy, s.id)
+	a.sentImgs = append(a.sentImgs, append([]ImageAttachment(nil), images...))
 	next := "ok"
 	if len(a.script) > 0 {
 		next, a.script = a.script[0], a.script[1:]
@@ -70,6 +76,8 @@ func (s *tooLongSession) Send(prompt string, _ string, _ []ImageAttachment, _ []
 	emit := func(next string) {
 		if next == "long" {
 			s.events <- Event{Type: EventError, Error: errors.New(tooLongErrText)}
+		} else if next == "toomany" {
+			s.events <- Event{Type: EventError, Error: errors.New(tooManyImagesErrText)}
 		} else if next == "toolarge" { // #1562: the CLI's text for the provider proxy's 413
 			s.events <- Event{Type: EventResult, Content: "Request too large (max 32MB). Accumulated images and attachments in the conversation pushed the request over the limit.", Done: true, Metadata: map[string]any{MetaResultIsError: true}}
 		} else if next == "refuse" {
@@ -224,5 +232,77 @@ func TestPromptTooLong_MessageQueuedDuringRecycleKept(t *testing.T) {
 	sent, by, _ := a.snapshot()
 	if len(sent) != 3 || !strings.HasSuffix(sent[1], "hello") || !strings.HasSuffix(sent[2], "msgLate") || by[2] != "s2" {
 		t.Fatalf("sends = %q on %q, want hello on s1, then hello and msgLate on s2", sent, by)
+	}
+}
+
+// An upstream too-many-images error rotates to a fresh session without
+// re-attaching old channel images onto the retry turn.
+func TestTooManyImages_FreshSessionRerunsWithoutOldImages(t *testing.T) {
+	srv := attachmentServer(t, map[string][]byte{"old.png": []byte("OLDIMG")})
+	now := time.Now()
+	p := &historyPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}, history: []ChannelHistoryMessage{
+		{ID: "100", Author: "u", Time: now, Attachments: []ChannelHistoryAttachment{
+			{URL: srv.URL + "/old.png", FileName: "old.png", ContentType: "image/png"},
+		}},
+		{ID: "101", Author: "u", Content: "earlier", Time: now},
+	}}
+	e, a := newTooLongEngine(t, p, "ok", "toomany", "recovered")
+	e.SetGate(replyWhenMentioned(t).URL, 2000, "reply")
+	s := e.sessions.GetOrCreateActive("discord:c1")
+	s.SetLastSeenMsgID("101")
+
+	m1 := &Message{SessionKey: "discord:c1", ChannelID: "c1", MessageID: "102", Platform: "discord", UserID: "u", UserName: "u", Content: "hi", Mentioned: true, ReplyCtx: "ctx"}
+	m1.burstDone = true
+	e.handleMessage(p, m1)
+	waitFor(t, "first reply", func() bool { return strings.Contains(strings.Join(p.getSent(), "\n"), "reply:ok") })
+	waitFor(t, "first release", func() bool { return !s.Busy() })
+
+	// Add a newer channel image seen by s1 (or sitting before m2's BackfillFrom)
+	// so freshContextImages would re-attach it on a normal fresh start.
+	p.history = append(p.history, ChannelHistoryMessage{
+		ID: "102", Author: "u", Time: now, Attachments: []ChannelHistoryAttachment{
+			{URL: srv.URL + "/old.png", FileName: "old.png", ContentType: "image/png"},
+		},
+	})
+	s.SetLastSeenMsgID("102")
+
+	m2 := &Message{SessionKey: "discord:c1", ChannelID: "c1", MessageID: "103", Platform: "discord", UserID: "u", UserName: "u", Content: "next", Mentioned: true, ReplyCtx: "ctx"}
+	m2.burstDone = true
+	e.handleMessage(p, m2)
+	waitFor(t, "recovered reply", func() bool { return strings.Contains(strings.Join(p.getSent(), "\n"), "reply:recovered") })
+	waitFor(t, "second release", func() bool { return !s.Busy() })
+
+	sent, by, starts := a.snapshot()
+	if len(sent) != 3 || by[1] != "s1" || by[2] != "s2" || len(starts) != 2 || starts[1] != "" {
+		t.Fatalf("sends=%d by=%v starts=%v, want retry on fresh s2", len(sent), by, starts)
+	}
+	a.mu.Lock()
+	retryImgs := len(a.sentImgs[2])
+	a.mu.Unlock()
+	if retryImgs != 0 {
+		t.Fatalf("retry turn attached %d old channel images, want 0", retryImgs)
+	}
+	if s.GetAgentSessionID() != "s2" {
+		t.Fatalf("agent session = %q, want s2", s.GetAgentSessionID())
+	}
+}
+
+// When the retry after too-many-images fails again on a quiet group platform,
+// the raw provider error stays out of the group chat.
+func TestTooManyImages_RerunFailsAgain_KeptOutOfQuietGroup(t *testing.T) {
+	p := &groupErrorPlatform{stubPlatformEngine{n: "test"}}
+	e, a := newTooLongEngine(t, p, "toomany", "toomany", "never")
+
+	e.handleMessage(p, &Message{SessionKey: "test:group", Platform: "test", UserID: "u", UserName: "u", Content: "hello", ReplyCtx: "group", GroupChat: true})
+	waitFor(t, "two attempts", func() bool {
+		sent, _, _ := a.snapshot()
+		return len(sent) == 2
+	})
+	waitFor(t, "session released", func() bool { return !e.sessions.GetOrCreateActive("test:group").Busy() })
+
+	for _, s := range p.getSent() {
+		if strings.Contains(s, "Too many images") || strings.Contains(s, "invalid_request") {
+			t.Fatalf("raw backend error leaked into quiet group: %q", s)
+		}
 	}
 }
