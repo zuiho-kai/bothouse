@@ -1169,10 +1169,12 @@ test('member IDs skip stored references in random fallback candidates too', asyn
     const candidates = [0.5, 0.25];
     const occupied = `m-${candidates[0].toString(36).slice(2, 8)}`;
     const available = `m-${candidates[1].toString(36).slice(2, 8)}`;
+    store.setWorkspacePath(1, '/project');
     store.setMemberAccess(1, occupied, 'full');
     const random = t.mock.method(Math, 'random', () => candidates.shift());
     const member = await roster.create({ name: '作者', rooms: [1], cli: 'codex' });
-    assert.equal(store.accessChoice(1, member.id), undefined);
+    assert.deepEqual(store.accessChoices(1).members, new Map([[occupied, 'full']]));
+    assert.equal(store.accessChoice(1, member.id), 'readonly');
     assert.equal(member.id, available);
     assert.equal(random.mock.callCount(), 2);
   } finally {
@@ -1456,6 +1458,7 @@ test('store shutdown: live drafts remain queryable and late disconnect cleanup i
 
 test('cloud-web #120: permission prompt → button → card_action → card state; duplicates, expiry, offline', async () => {
   const hub = makeHub();
+  hub.store.setWorkspacePath(1, '/project');
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
   const bot = connect(gw, 'bot=dou&name=大豆包');
   assert.ok(CAPABILITIES.includes('buttons'));

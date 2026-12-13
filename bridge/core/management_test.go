@@ -1937,6 +1937,9 @@ func TestMgmt_Restart_MethodNotAllowed(t *testing.T) {
 // ── Agents ──
 
 func TestMgmt_Agents(t *testing.T) {
+	const target = "static-test-agent"
+	RegisterAgent(target, nil, (&stubModelModeAgent{}).PermissionModes()...)
+	t.Cleanup(func() { delete(agentFactories, target) })
 	_, ts, _ := testManagementServer(t, "tok")
 
 	r := mgmtGet(t, ts.URL+"/api/v1/agents", "tok")
@@ -1944,11 +1947,20 @@ func TestMgmt_Agents(t *testing.T) {
 		t.Fatalf("agents failed: %s", r.Error)
 	}
 	var data struct {
-		Agents    []string `json:"agents"`
-		Platforms []string `json:"platforms"`
+		Agents      []string                      `json:"agents"`
+		Platforms   []string                      `json:"platforms"`
+		Permissions map[string]projectPermissions `json:"permissions"`
 	}
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		t.Fatalf("unmarshal agents: %v", err)
+	}
+	p := data.Permissions[target]
+	if p.Default != "default" || len(p.Modes) != 2 || p.Modes[0].Access != AccessAsk || p.Modes[1].Key != "yolo" || p.Modes[1].Access != AccessFull {
+		t.Fatalf("permissions = %+v", p)
+	}
+	dshPerms := describePermissions("dsh", []PermissionModeInfo{{Key: "workspace-write"}, {Key: "read-only"}, {Key: "danger-full-access"}})
+	if dshPerms.Default != "workspace-write" || len(dshPerms.Modes) != 3 || dshPerms.Modes[0].Access != AccessAsk || dshPerms.Modes[1].Access != AccessReadonly || dshPerms.Modes[2].Access != AccessFull {
+		t.Fatalf("dsh permissions = %+v", dshPerms)
 	}
 }
 
@@ -2933,6 +2945,32 @@ func TestMgmt_ProjectPatch_UnknownAgentType(t *testing.T) {
 	}
 	if !strings.Contains(r.Error, "unknown agent type") {
 		t.Fatalf("error = %q", r.Error)
+	}
+}
+
+func TestMgmt_ProjectPatch_ModeBelongsToNewAgent(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	agent := &stubModelModeAgent{mode: "default"}
+	e.agent = agent
+	const target = "test-replacement"
+	RegisterAgent(target, nil, []PermissionModeInfo{{Key: "default"}, {Key: "bypassPermissions"}}...)
+	t.Cleanup(func() { delete(agentFactories, target) })
+	var saved ProjectSettingsUpdate
+	mgmt.SetSaveProjectSettings(func(_ string, update ProjectSettingsUpdate) error {
+		saved = update
+		return nil
+	})
+	r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{
+		"agent_type": target, "mode": "yolo",
+	})
+	if r.OK || saved.Mode != nil || agent.GetMode() != "default" {
+		t.Fatalf("unsupported mode: patch=%+v saved=%+v running mode=%s", r, saved, agent.GetMode())
+	}
+	r = mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{
+		"agent_type": target, "mode": "bypassPermissions",
+	})
+	if !r.OK || saved.Mode == nil || *saved.Mode != "bypassPermissions" || agent.GetMode() != "default" {
+		t.Fatalf("patch=%+v saved=%+v running mode=%s", r, saved, agent.GetMode())
 	}
 }
 

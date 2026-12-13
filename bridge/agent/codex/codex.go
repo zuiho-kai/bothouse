@@ -24,7 +24,7 @@ import (
 const agentName = "codex"
 
 func init() {
-	core.RegisterAgent(agentName, New)
+	core.RegisterAgent(agentName, New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives OpenAI Codex CLI using `codex exec --json`.

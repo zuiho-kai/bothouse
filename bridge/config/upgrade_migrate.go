@@ -20,10 +20,9 @@ import (
 // before new roles defaulted to full-auto (#225) have been given a mode once.
 const YoloDefaultMigrationID = "yolo-default-2026-10"
 
-// YoloACPMigrationID marks that acp and dsh roles without a mode were given
-// a default mode once. Data dirs that already ran YoloDefaultMigrationID (which left
-// those types alone) run only this part; on a fresh data dir both are marked by
-// the same run.
+// YoloACPMigrationID marks that legacy dsh roles without a mode were given their
+// safe default mode once. Data dirs that already ran YoloDefaultMigrationID (which
+// left dsh alone) run only this part; on a fresh data dir both are marked by the same run.
 const YoloACPMigrationID = "yolo-default-acp-dsh-2026-10"
 
 // DSHSafeModeMigrationID marks that existing dsh roles with auto-written mode = "yolo"
@@ -163,42 +162,35 @@ func applyAgentOptionEdits(edits []AgentOptionEdit, shouldEdit func(cur any, exi
 }
 
 // migrationYoloMode is the mode the upgrade migration writes for a role of
-// agentType with no mode: core.KnownAgentYoloMode, "yolo" for acp, and
-// "workspace-write" for dsh so existing DSH members keep their sandbox + ask
-// default instead of moving to danger-full-access without consent (#3282).
+// agentType with no mode: core.KnownAgentYoloMode, and "workspace-write" for
+// dsh so existing DSH members keep their sandbox + ask default instead of
+// moving to danger-full-access without consent (#3282). acp is left without
+// an auto-written yolo mode so unconfigured ACP roles keep asking for approval.
 func migrationYoloMode(agentType string) (mode string, ok bool) {
 	if m, ok := core.KnownAgentYoloMode(agentType); ok {
 		return m, true
 	}
-	switch strings.ToLower(strings.TrimSpace(agentType)) {
-	case "acp":
-		return "yolo", true
-	case "dsh":
+	if isDSH(agentType) {
 		return "workspace-write", true
 	}
 	return "", false
 }
 
-func isACPOrDSH(agentType string) bool {
-	switch strings.ToLower(strings.TrimSpace(agentType)) {
-	case "acp", "dsh":
-		return true
-	}
-	return false
+func isDSH(agentType string) bool {
+	return strings.EqualFold(strings.TrimSpace(agentType), "dsh")
 }
 
 // MigrateYoloDefaults runs once per data dir: every role whose agent options
 // have no "mode" key and whose type has a default mode (migrationYoloMode) gets
-// that mode written, the same default new roles get from the setup wizard.
-// Roles with any mode (default, plan, …) and other agent types are left alone
-// (HintRolesWithoutKnownMode logs those). A data dir that already ran
-// YoloDefaultMigrationID only gets the acp and dsh roles (YoloACPMigrationID),
-// so a mode a user removed after that run is not written again. The run is
-// marked done only when every role was written or permanently skipped (a role
-// whose options cannot be patched as text, e.g. an inline table or dotted keys);
-// an I/O failure leaves it unmarked so the next start retries (roles written
-// meanwhile are skipped because they now have a mode). A symlinked config.toml
-// is left alone entirely.
+// that mode written. Roles with any mode (default, plan, …) and other agent
+// types (including acp) are left alone (HintRolesWithoutKnownMode logs those).
+// A data dir that already ran YoloDefaultMigrationID only gets dsh roles
+// (YoloACPMigrationID), so a mode a user removed after that run is not written
+// again. The run is marked done only when every role was written or permanently
+// skipped (a role whose options cannot be patched as text, e.g. an inline table
+// or dotted keys); an I/O failure leaves it unmarked so the next start retries
+// (roles written meanwhile are skipped because they now have a mode). A
+// symlinked config.toml is left alone entirely.
 func MigrateYoloDefaults(dataDir string, cfg *Config) (applied []AgentOptionEdit, backup string, err error) {
 	baseDone, err := migrationDone(dataDir, YoloDefaultMigrationID)
 	if err != nil {
@@ -216,7 +208,7 @@ func MigrateYoloDefaults(dataDir string, cfg *Config) (applied []AgentOptionEdit
 		if _, ok := p.Agent.Options["mode"]; ok {
 			continue
 		}
-		if baseDone && !isACPOrDSH(p.Agent.Type) {
+		if baseDone && !isDSH(p.Agent.Type) {
 			continue
 		}
 		mode, ok := migrationYoloMode(p.Agent.Type)

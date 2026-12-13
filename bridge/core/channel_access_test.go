@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -17,16 +18,34 @@ type accessAgent struct {
 func (a *accessAgent) Name() string    { return a.name }
 func (a *accessAgent) GetMode() string { return a.mode }
 
+func TestDefaultAgentMode(t *testing.T) {
+	data, err := os.ReadFile("testdata/permission-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defaults map[string]string
+	if err := json.Unmarshal(data, &defaults); err != nil {
+		t.Fatal(err)
+	}
+	for agent, want := range defaults {
+		if got := DefaultAgentMode(agent); got != want {
+			t.Errorf("%s default = %q, want %q", agent, got, want)
+		}
+	}
+}
+
 func TestAccessModeTables(t *testing.T) {
 	cc := &accessAgent{name: "claudecode", mode: "bypassPermissions"}
 	cx := &accessAgent{name: "codex", mode: "yolo"}
-	other := &accessAgent{name: "dsh", mode: "yolo"}
+	dsh := &accessAgent{name: "dsh", mode: "workspace-write"}
+	other := &accessAgent{name: "unknown", mode: "yolo"}
 	cases := []struct {
 		a           Agent
 		level, want string
 	}{
 		{cc, "full", "bypassPermissions"}, {cc, "edit", "acceptEdits"}, {cc, "ask", "default"}, {cc, "readonly", "plan"},
 		{cx, "full", "yolo"}, {cx, "edit", "full-auto"}, {cx, "ask", "suggest"}, {cx, "readonly", "suggest"},
+		{dsh, "full", "danger-full-access"}, {dsh, "edit", ""}, {dsh, "ask", "workspace-write"}, {dsh, "readonly", "read-only"},
 		{other, "ask", ""}, {cc, "bogus", ""},
 	}
 	for _, c := range cases {
@@ -40,7 +59,7 @@ func TestAccessModeTables(t *testing.T) {
 			t.Errorf("AccessLevelOfMode(%q) = %q, want %q", mode, got, want)
 		}
 	}
-	if AccessSupported(other) || !AccessSupported(cc) {
+	if AccessSupported(other) || !AccessSupported(cc) || !AccessSupported(dsh) {
 		t.Error("AccessSupported wrong")
 	}
 }
@@ -115,7 +134,11 @@ func TestManagementAccess(t *testing.T) {
 	}
 	t.Cleanup(func() { AccessFenceLevel = fence })
 	mgmt := NewManagementServer(0, "tok", nil)
-	for name, a := range map[string]Agent{"cc": &accessAgent{name: "claudecode", mode: "bypassPermissions"}, "ds": &accessAgent{name: "dsh", mode: "yolo"}} {
+	for name, a := range map[string]Agent{
+		"cc": &accessAgent{name: "claudecode", mode: "bypassPermissions"},
+		"ds": &accessAgent{name: "dsh", mode: "workspace-write"},
+		"tm": &accessAgent{name: "tmux", mode: "yolo"},
+	} {
 		e := NewEngine(name, a, nil, "", LangEnglish)
 		t.Cleanup(func() { e.Stop() })
 		mgmt.RegisterEngine(name, e)
@@ -128,15 +151,18 @@ func TestManagementAccess(t *testing.T) {
 			Projects []AccessProject `json:"projects"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || len(env.Data.Projects) != 2 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || len(env.Data.Projects) != 3 {
 		t.Fatalf("body %s err %v", rec.Body.String(), err)
 	}
 	t.Log(rec.Body.String())
-	cc, ds := env.Data.Projects[0], env.Data.Projects[1]
+	cc, ds, tm := env.Data.Projects[0], env.Data.Projects[1], env.Data.Projects[2]
 	if cc.Project != "cc" || cc.Own.Level != "full" || cc.Own.Fence != "off" || cc.Levels["ask"].Mode != "default" || cc.Levels["ask"].Fence != "full" {
 		t.Fatalf("cc = %+v", cc)
 	}
-	if ds.Levels != nil || ds.Own.Mode != "yolo" {
-		t.Fatalf("an unsupported CLI must list no levels: %+v", ds)
+	if ds.Project != "ds" || ds.Own.Mode != "workspace-write" || ds.Levels["full"].Mode != "danger-full-access" || ds.Levels["ask"].Mode != "workspace-write" || ds.Levels["readonly"].Mode != "read-only" {
+		t.Fatalf("ds = %+v", ds)
+	}
+	if tm.Levels != nil || tm.Own.Mode != "yolo" {
+		t.Fatalf("an unsupported CLI must list no levels: %+v", tm)
 	}
 }

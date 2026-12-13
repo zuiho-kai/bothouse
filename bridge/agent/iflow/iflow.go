@@ -19,7 +19,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgent("iflow", New)
+	core.RegisterAgent("iflow", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives iFlow CLI one turn at a time using interactive `iflow -i`

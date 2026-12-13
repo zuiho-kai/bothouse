@@ -1584,8 +1584,7 @@ func DefaultAgentYoloMode(agentType string) string {
 
 // KnownAgentYoloMode is DefaultAgentYoloMode for the agent types whose YOLO mode
 // is known; ok is false for any other type (dsh, acp, …). The upgrade migration
-// adds "yolo" for acp and dsh itself (config.migrationYoloMode), matching
-// DefaultAgentYoloMode; callers here must not guess other types.
+// keeps "workspace-write" for dsh itself (config.migrationYoloMode).
 func KnownAgentYoloMode(agentType string) (mode string, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(agentType)) {
 	case "claudecode", "copilot":
@@ -1933,10 +1932,7 @@ func planWizard(s WizardSnapshot, ids []wizardIdentity, req WizardRequest, state
 		}
 		if !exists {
 			pw.AgentArgs, pw.AgentEnv = r.agentArgs, r.agentEnv
-			pw.AgentOptions = map[string]any{}
-			if mode := DefaultAgentYoloMode(r.AgentType); mode != "" {
-				pw.AgentOptions["mode"] = mode
-			}
+			pw.AgentOptions = map[string]any{"mode": DefaultAgentMode(r.AgentType)}
 			if r.AgentType == "codex" {
 				// The exec backend has no approval path: a command outside its read-only sandbox
 				// is refused with no card to click. app_server asks through a permission card.

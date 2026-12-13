@@ -19,7 +19,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgent("antigravity", New)
+	core.RegisterAgent("antigravity", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives the Antigravity CLI (agy) in headless mode.

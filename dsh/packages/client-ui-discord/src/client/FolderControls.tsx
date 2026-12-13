@@ -34,9 +34,9 @@ export function fenceText(level: AccessLevel, fence: AccessFence | undefined, t:
  * The four levels as one segmented control (radio group). `value` is the selected level, if one applies to everybody.
  * Used for the whole channel in the folder dialog and for one member on the member card.
  */
-export function AccessSegments({ value, label, disabled, onPick, t }: { value: AccessLevel | undefined; label: string; disabled?: boolean; onPick: (level: AccessChoice) => void; t: T }) {
+export function AccessSegments({ value, label, disabled, fullDisabled, onPick, t }: { value: AccessLevel | undefined; label: string; disabled?: boolean; fullDisabled?: boolean; onPick: (level: AccessChoice) => void; t: T }) {
   return <div className={css.segments} role="radiogroup" aria-label={label}>
-    {ACCESS_CHOICES.map(level => <button key={level} type="button" role="radio" aria-checked={value === level} data-level={level} className={css.segment} disabled={disabled} onClick={() => { if (value !== level) onPick(level) }}>{t(ACCESS_LABEL[level])}</button>)}
+    {ACCESS_CHOICES.map(level => <button key={level} type="button" role="radio" aria-checked={value === level} data-level={level} className={css.segment} disabled={disabled || (fullDisabled && level === 'full')} onClick={() => { if (value !== level) onPick(level) }}>{t(ACCESS_LABEL[level])}</button>)}
   </div>
 }
 
@@ -251,10 +251,11 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
           {access !== undefined && <div className={css.group}>
             <div className={css.groupHead}><strong>{t('accessTitle')}</strong></div>
             {actions.setRoomAccess !== undefined && access.choice !== undefined && access.members.some(member => member.switchable === true)
-              && <AccessSegments value={shownChoice(access)} disabled={busy} label={t('accessGroupLabel')} t={t} onPick={level => {
+              && <AccessSegments value={shownChoice(access)} disabled={busy} fullDisabled={!folders.folder_set} label={t('accessGroupLabel')} t={t} onPick={level => {
                 void run(() => actions.setRoomAccess!(roomId, { level })).then(result => { if (result !== undefined) onSaved(result) })
               }} />}
             <div className={css.access} data-level={channelAccess(access).level}>
+              {!folders.folder_set && <span className={css.hint}>{t('accessChooseFolder')}</span>}
               <span>{t(ACCESS_HINT[channelAccess(access).level])}</span>
               {folders.folder_set && fenceText(channelAccess(access).level, channelAccess(access).fence, t) !== undefined && <span className={css.hint}>{fenceText(channelAccess(access).level, channelAccess(access).fence, t)}</span>}
               {access.members.length > 0 && <ul className={css.members}>

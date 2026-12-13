@@ -9,12 +9,13 @@ import {
   Trash2, Plus, Check, X, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
+import { permissionModes } from './permissionModes';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
 import { DSHLocalPlatformForm } from '@/components/dsh/DSHLocalPlatformForm';
 import { Card, Badge, Button, Input, Modal } from '@/components/ui';
-import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type ProjectDetail as ProjectDetailType } from '@/api/projects';
+import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type AgentPermissions, type ProjectDetail as ProjectDetailType } from '@/api/projects';
 import { listProviders, addProvider, removeProvider, activateProvider, type Provider, listGlobalProviders, type GlobalProvider, saveProviderRefs } from '@/api/providers';
 import { useProjectModels } from '@/lib/useProjectModels';
 import { ProjectModelControl } from '@/components/ProjectModelControl';
@@ -40,68 +41,6 @@ const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: strin
   { key: 'qqbot', label: 'QQ Bot (Official)', abbr: 'QB', color: 'bg-cyan-50 dark:bg-cyan-900/30 text-cyan-600 dark:text-cyan-400' },
   { key: 'cloud_web', label: 'Cloud Web (自建 IM)', abbr: 'CW', color: 'bg-stone-100 dark:bg-stone-800/50 text-stone-600 dark:text-stone-300' },
 ];
-
-// Permission mode options per agent type. The values must match the keys
-// emitted by each agent's `normalizeMode` / `PermissionModes` so that
-// "save" round-trips correctly. See:
-//   claudecode: agent/claudecode/claudecode.go:818  (PermissionModes)
-//   codex:      agent/codex/codex.go:129            (normalizeMode)
-const CLAUDECODE_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'acceptEdits', label: 'acceptEdits (edit)' },
-  { value: 'plan', label: 'plan' },
-  { value: 'bypassPermissions', label: 'bypassPermissions (yolo)' },
-  { value: 'dontAsk', label: 'dontAsk' },
-];
-const CODEX_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'suggest', label: 'suggest (default)' },
-  { value: 'auto-edit', label: 'auto-edit' },
-  { value: 'full-auto', label: 'full-auto' },
-  { value: 'yolo', label: 'yolo (bypass)' },
-];
-const GEMINI_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'auto_edit', label: 'auto_edit' },
-  { value: 'yolo', label: 'yolo' },
-  { value: 'plan', label: 'plan' },
-];
-const CURSOR_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'force', label: 'force (yolo)' },
-  { value: 'plan', label: 'plan' },
-  { value: 'ask', label: 'ask' },
-];
-const GENERIC_YOLO_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'yolo', label: 'yolo' },
-];
-const MODE_OPTIONS_BY_AGENT: Record<string, { value: string; label: string }[]> = {
-  claudecode: CLAUDECODE_MODE_OPTIONS,
-  copilot: CLAUDECODE_MODE_OPTIONS,
-  codex: CODEX_MODE_OPTIONS,
-  gemini: GEMINI_MODE_OPTIONS,
-  cursor: CURSOR_MODE_OPTIONS,
-  antigravity: [
-    { value: 'default', label: 'default' },
-    { value: 'yolo', label: 'yolo' },
-    { value: 'plan', label: 'plan' },
-  ],
-  pi: GENERIC_YOLO_MODE_OPTIONS,
-  qoder: GENERIC_YOLO_MODE_OPTIONS,
-  opencode: GENERIC_YOLO_MODE_OPTIONS,
-  kimi: GENERIC_YOLO_MODE_OPTIONS,
-  iflow: [
-    { value: 'default', label: 'default' },
-    { value: 'auto-edit', label: 'auto-edit' },
-    { value: 'plan', label: 'plan' },
-    { value: 'yolo', label: 'yolo' },
-  ],
-  reasonix: [
-    { value: 'default', label: 'default' },
-    { value: 'yolo', label: 'yolo' },
-    { value: 'plan', label: 'plan' },
-  ],
-};
 
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
 
@@ -141,6 +80,7 @@ function ProjectDetailView({ name }: { name: string }) {
 
   // Agent type
   const [agentTypes, setAgentTypes] = useState<string[]>([]);
+  const [agentPermissions, setAgentPermissions] = useState<Record<string, AgentPermissions>>({});
   const [selectedAgentType, setSelectedAgentType] = useState('');
 
   // Global providers & refs
@@ -172,12 +112,11 @@ function ProjectDetailView({ name }: { name: string }) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  // Permission mode options track the *effective* agent type: a freshly-picked
-  // type overrides the saved one so the dropdown matches what would be saved.
-  // Unknown agent types fall back to ClaudeCode (matches the previous hardcoded
-  // behavior) so this change is non-breaking for other agents.
-  const effectiveAgentType = selectedAgentType || project?.agent_type || '';
-  const modeOptions = MODE_OPTIONS_BY_AGENT[effectiveAgentType] || CLAUDECODE_MODE_OPTIONS;
+  const permissions = (project?.agent_type === selectedAgentType ? project.permissions : undefined)
+    ?? agentPermissions[selectedAgentType];
+  const modeOptions = permissionModes(permissions, i18n.language);
+  const selectedMode = modeOptions.find(mode => mode.key === agentMode)
+    ?? modeOptions.find(mode => mode.key === permissions?.default_mode);
 
   const handleDeleteProject = async () => {
     if (!name) return;
@@ -230,7 +169,7 @@ function ProjectDetailView({ name }: { name: string }) {
         setAdminFrom(proj.value.settings?.admin_from || '');
         setDisabledCmds(proj.value.settings?.disabled_commands?.join(', ') || '');
         setWorkDir(proj.value.work_dir || '');
-        setAgentMode(proj.value.agent_mode || 'default');
+        setAgentMode(proj.value.agent_mode || '');
         setSelectedAgentType(proj.value.agent_type || '');
         setDisplayName(shownName(proj.value)); setNameTouched(false);
         setProviderRefs(proj.value.provider_refs || []);
@@ -253,6 +192,7 @@ function ProjectDetailView({ name }: { name: string }) {
       }
       if (at.status === 'fulfilled') {
         setAgentTypes((at.value.agents || []).sort());
+        setAgentPermissions(at.value.permissions ?? {});
       }
     } finally {
       setLoading(false);
@@ -285,7 +225,7 @@ function ProjectDetailView({ name }: { name: string }) {
         admin_from: adminFrom,
         disabled_commands: disabledCmds.split(',').map(s => s.trim()).filter(Boolean),
         work_dir: workDir,
-        mode: agentMode,
+        ...(selectedMode ? { mode: selectedMode.key } : {}),
         ...(agentTypeChanged ? { agent_type: selectedAgentType } : {}),
         platform_allow_from: platformAllowFrom,
       });
@@ -698,7 +638,10 @@ function ProjectDetailView({ name }: { name: string }) {
               </label>
               <select
                 value={selectedAgentType}
-                onChange={(e) => setSelectedAgentType(e.target.value)}
+                onChange={(e) => {
+                  setSelectedAgentType(e.target.value);
+                  setAgentMode('');
+                }}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
                 {agentTypes.map(a => <option key={a} value={a}>{a}</option>)}
@@ -711,23 +654,20 @@ function ProjectDetailView({ name }: { name: string }) {
               )}
             </div>
             <Input label={t('projects.workDir', 'Working directory')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" />
-            <div>
+            {modeOptions.length > 0 && <div>
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
                 {t('projects.agentMode', 'Permission mode')}
               </label>
               <select
-                value={agentMode}
+                value={selectedMode?.key ?? ''}
                 onChange={(e) => setAgentMode(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
-                {modeOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-                {agentMode && !modeOptions.some((o) => o.value === agentMode) && (
-                  <option value={agentMode}>{agentMode}</option>
-                )}
+                {!selectedMode && <option value="" disabled>{heartbeatText('accessUnknown')}</option>}
+                {modeOptions.map(mode => <option key={mode.key} value={mode.key}>{mode.name}</option>)}
               </select>
-            </div>
+              <p className="text-xs text-gray-500 mt-2">{selectedMode?.hint}</p>
+            </div>}
           </div>
         </Card>
 

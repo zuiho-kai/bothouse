@@ -37,7 +37,7 @@ func TestRoleIdentitySwitchPreservesCustomNameAndPersona(t *testing.T) {
 			if tc.customized != nil && !*tc.customized {
 				initial = "Codex"
 			}
-			if err := UpsertWizardProject(WizardProjectOptions{Name: "coder", AgentType: "codex", WorkDir: work, DisplayName: initial, NameCustomized: tc.customized, PlatformType: "cloud_web", Options: map[string]any{"ws_url": "ws://localhost/cloud-web/ws?name=Codex"}}); err != nil {
+			if err := UpsertWizardProject(WizardProjectOptions{Name: "coder", AgentType: "codex", AgentOptions: map[string]any{"mode": "yolo"}, WorkDir: work, DisplayName: initial, NameCustomized: tc.customized, PlatformType: "cloud_web", Options: map[string]any{"ws_url": "ws://localhost/cloud-web/ws?name=Codex"}}); err != nil {
 				t.Fatal(err)
 			}
 			if err := UpsertWizardProject(WizardProjectOptions{Name: "taken", AgentType: "claudecode", DisplayName: "Claude Code"}); err != nil {
@@ -52,6 +52,9 @@ func TestRoleIdentitySwitchPreservesCustomNameAndPersona(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := cfg.Projects[0]
+			if mode := got.Agent.Options["mode"]; mode != "default" {
+				t.Fatalf("mode after switching to %s = %v, want default", backend, mode)
+			}
 			if got.TeamName != tc.want || got.Agent.Type != backend {
 				t.Fatalf("name=%s backend=%s", got.TeamName, got.Agent.Type)
 			}
