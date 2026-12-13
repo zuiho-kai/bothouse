@@ -202,6 +202,15 @@ func TestReplyToWorkspaceReportBringsTask(t *testing.T) {
 	inputPrompt(t, ag)
 	inputDone(ag, "[report] #7 背景：你让我做这件事。\n登录不再掉线了\n要你做的：没有。\n给你的：无\n我加的：无\n改了重连逻辑，已在本机验过")
 	exitByCommand(t, e, exitWSKey, "[report] #7 背景：你让我做这件事。\n登录不再掉线了\n要你做的：没有。\n给你的：无\n我加的：无\n改了重连逻辑，已在本机验过")
+	if rec := e.heldReportFor(7); rec == nil || !rec.Held {
+		t.Fatalf("workspace report was not held: %+v", rec)
+	}
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("report posted before acceptance: %q", got)
+	}
+	if response := verdictCall(t, e, 7, "pass", "逐条：登录修复和验证证据已核实"); response.Code != 200 {
+		t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+	}
 	inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) == 1 })
 	var postID, post string
 	p.mu.Lock()

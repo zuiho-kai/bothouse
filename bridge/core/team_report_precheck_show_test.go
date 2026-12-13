@@ -171,47 +171,37 @@ func showPosts(p *showTestPlatform) []string {
 	return out
 }
 
-// 12-01 「所有成品一出来就先贴给你，标『验收中』」: the product goes to the chat channel at hold, once;
-// the lead's pass then opens with 「#46 验收通过」 and does not post the picture again.
-func TestHeldReportShownWhileJudgedThenPassed(t *testing.T) {
+func TestHeldReportWaitsForAcceptanceBeforeShowing(t *testing.T) {
 	e, p, store := showFixture(t, "")
-	waitFor(t, "the 验收中 post", func() bool { return len(showPosts(p)) == 1 && len(p.images()) == 1 })
-	got := showPosts(p)[0]
-	if !strings.HasPrefix(got, "🔍 验收中 #46「验证报告」") || !strings.Contains(got, "做了什么：改好了，已上线") {
-		t.Fatalf("验收中 post = %q", got)
-	}
-	t.Logf("shown: %s", strings.SplitN(got, "\n", 2)[0])
 	rec := e.heldReportFor(46)
-	if rec == nil || rec.ShownAt.IsZero() {
-		t.Fatalf("held record not marked shown: %+v", rec)
+	if rec == nil || !rec.ShownAt.IsZero() {
+		t.Fatalf("report shown before acceptance: %+v", rec)
 	}
-	if _, err := os.Stat(filepath.Join(e.dataDir, "team", "held-media", "46", shownMark)); err != nil {
-		t.Fatalf("no %s mark for _show.py: %v", shownMark, err)
+	markDir := filepath.Join(e.dataDir, "team", "held-media", "46")
+	showHeldReport(e, e.ctx, p, rec.Key, markDir,
+		[]ImageAttachment{{FileName: "cover.jpg", MimeType: "image/jpeg", Data: []byte("jpg")}},
+		[]FileAttachment{{FileName: "demo.mp4", MimeType: "video/mp4", Data: []byte("mp4")}})
+	if posts, images := p.sentTo("discord:chat1"), p.images(); len(posts) != 0 || len(images) != 0 {
+		t.Fatalf("unaccepted product sent: posts=%q images=%q", posts, images)
 	}
-	if jobs := store.List(); len(jobs) != 1 || !strings.Contains(jobs[0].Prompt, "成品已标「验收中」贴给用户看了") {
-		t.Fatalf("lead prompt does not say the product was shown")
+	if rec = e.heldReportFor(46); rec == nil || !rec.ShownAt.IsZero() {
+		t.Fatal("compatibility show marked the unaccepted report shown")
 	}
-	// a restart's recovery or a duplicate call does not post it again
-	showHeldReport(e, e.ctx, p, rec.Key, "", nil, nil)
-	if n := len(showPosts(p)); n != 1 {
-		t.Fatalf("验收中 posted %d times", n)
+	if _, err := os.Stat(filepath.Join(markDir, shownMark)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected shown mark: %v", err)
 	}
-	if w := verdictCall(t, e, 46, "pass", "逐条：修汇报做到了，线上日志有 report posted"); w.Code != http.StatusOK {
-		t.Fatalf("pass = %d %s", w.Code, w.Body)
+	if jobs := store.List(); len(jobs) != 1 || !strings.Contains(jobs[0].Prompt, "用户还没看到") {
+		t.Fatal("lead prompt must describe an unshown report")
 	}
-	all := p.sentTo("discord:chat1")
-	last := all[len(all)-1]
-	if !strings.HasPrefix(last, "#46 验收通过「验证报告」") {
-		t.Fatalf("pass post = %q, want it to open with the verdict on #46", last)
+	if response := verdictCall(t, e, 46, "pass", "逐条：修汇报做到了，线上日志有 report posted"); response.Code != http.StatusOK {
+		t.Fatalf("pass = %d %s", response.Code, response.Body)
 	}
-	for _, dup := range []string{"做了什么", "改好了，已上线", "③做完"} {
-		if strings.Contains(last, dup) {
-			t.Fatalf("pass post repeated %q already shown in 验收中: %q", dup, last)
-		}
+	posts := p.sentTo("discord:chat1")
+	if len(posts) != 1 || !strings.Contains(posts[0], "改好了，已上线") || len(showPosts(p)) != 0 {
+		t.Fatalf("accepted report posts = %q", posts)
 	}
-	t.Logf("passed: %s", strings.SplitN(last, "\n", 2)[0])
-	if imgs := p.images(); len(imgs) != 1 {
-		t.Fatalf("images = %q, want the picture once", imgs)
+	if images := p.images(); len(images) != 1 || images[0] != "cover.jpg" {
+		t.Fatalf("accepted images = %q", images)
 	}
 }
 
@@ -227,77 +217,63 @@ func holdLinkReport(t *testing.T, body, hline string) (*Engine, *reportTestPlatf
 	return e, p, rec.Key
 }
 
-func TestHeldReportShownWithLinksDoesNotRepeatLinksOnPass(t *testing.T) {
+func TestHeldReportLinksOnlyAppearAfterPass(t *testing.T) {
 	const pr = "https://github.com/example/repo/pull/1"
 	const issue = "https://github.com/example/repo/issues/2"
 	body := "[report] #46 背景：优化检索链路。\n已完成异步刷新与按需改写。\n要你做的：请转给审阅者看一眼。\n给你的：" + pr + "\n" + issue + "\n我加的：补充了阶段耗时记录\n细节：无"
-	hline := "背景：优化检索链路。\n已完成异步刷新与按需改写。\n要你做的：请转给审阅者看一眼。\n给你的：" + pr + "\n" + issue + "\n我加的：补充了阶段耗时记录"
-	e, p, _ := holdLinkReport(t, body, hline)
-	waitFor(t, "the 验收中 post", func() bool { return len(p.sentTo("discord:chat1")) == 1 })
-	shown := p.sentTo("discord:chat1")[0]
-	for _, want := range []string{"🔍 验收中 #46「验证报告」", "做了什么：已完成异步刷新与按需改写。", "要你做的：请转给审阅者看一眼。", pr, issue, "我加的：补充了阶段耗时记录"} {
-		if !strings.Contains(shown, want) {
-			t.Fatalf("验收中 post lacks %q:\n%s", want, shown)
-		}
+	e, p, _ := holdLinkReport(t, body, strings.TrimPrefix(body, "[report] #46 "))
+	if posts := p.sentTo("discord:chat1"); len(posts) != 0 {
+		t.Fatalf("links shown before acceptance: %q", posts)
 	}
-	if w := verdictCall(t, e, 46, "pass", "逐条：已提交 PR 与 Issue 并完成验证"); w.Code != http.StatusOK {
-		t.Fatalf("pass = %d %s", w.Code, w.Body)
+	if response := verdictCall(t, e, 46, "pass", "逐条：已提交 PR 与 Issue 并完成验证"); response.Code != http.StatusOK {
+		t.Fatalf("pass = %d %s", response.Code, response.Body)
 	}
 	posts := p.sentTo("discord:chat1")
-	if len(posts) != 2 {
-		t.Fatalf("chat posts = %d, want 2: %q", len(posts), posts)
+	if len(posts) != 1 || !strings.Contains(posts[0], "已完成异步刷新与按需改写") {
+		t.Fatalf("accepted report posts = %q", posts)
 	}
-	passed := posts[1]
-	if passed != "#46 验收通过「验证报告」" {
-		t.Fatalf("pass post = %q, want %q", passed, "#46 验收通过「验证报告」")
-	}
-	joined := strings.Join(posts, "\n")
 	for _, link := range []string{pr, issue} {
-		if n := strings.Count(joined, link); n != 1 {
-			t.Fatalf("link %s appeared %d times, want 1; posts=%q", link, n, posts)
+		if count := strings.Count(posts[0], link); count != 1 {
+			t.Fatalf("link %s appeared %d times in %q", link, count, posts)
 		}
 	}
 }
 
-func TestHeldReportShownThenUncheckedTimeoutDoesNotRepeatLinks(t *testing.T) {
+func TestHeldReportTimeoutKeepsLinksPrivate(t *testing.T) {
 	const pr = "https://github.com/example/repo/pull/3"
 	body := "[report] #46 背景：修发布脚本。\n脚本已提交。\n要你做的：请确认合并。\n给你的：" + pr + "\n我加的：无\n细节：无"
-	hline := "背景：修发布脚本。\n脚本已提交。\n要你做的：请确认合并。\n给你的：" + pr + "\n我加的：无"
-	e, p, key := holdLinkReport(t, body, hline)
-	waitFor(t, "the 验收中 post", func() bool { return len(p.sentTo("discord:chat1")) == 1 })
-	if err := e.deliverHeldReport(key, "", true); err != nil {
-		t.Fatalf("unchecked deliverHeldReport: %v", err)
-	}
-	posts := p.sentTo("discord:chat1")
-	if len(posts) != 2 {
-		t.Fatalf("chat posts = %d, want 2: %q", len(posts), posts)
-	}
-	if posts[1] != "#46 "+leadUncheckedMark+"「验证报告」" {
-		t.Fatalf("unchecked release post = %q, want %q", posts[1], "#46 "+leadUncheckedMark+"「验证报告」")
-	}
-	if n := strings.Count(strings.Join(posts, "\n"), pr); n != 1 {
-		t.Fatalf("link %s appeared %d times, want 1; posts=%q", pr, n, posts)
+	e, p, key := holdLinkReport(t, body, strings.TrimPrefix(body, "[report] #46 "))
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := e.deliverHeldReport(key, "", true); err != nil {
+			t.Fatalf("timeout deliverHeldReport: %v", err)
+		}
+		rec := assertHeldReportException(t, e, 46, "acceptance_timeout")
+		if rec.Body != body {
+			t.Fatalf("timeout changed held body: %q", rec.Body)
+		}
+		if posts := p.sentTo("discord:chat1"); len(posts) != 0 {
+			t.Fatalf("timeout published links: %q", posts)
+		}
 	}
 }
 
-func TestHeldReportPreShowFailureFallsBackToFullPassPost(t *testing.T) {
+func TestHeldReportFirstPassPostsFullReport(t *testing.T) {
 	const pr = "https://github.com/example/repo/pull/4"
 	e, p, _, item := heldFixture(t)
-	p.failSends = 1
 	e.workspaceChatForTest = func(string) bool { return true }
 	body := "[report] #46 背景：修链路。\n已修好。\n要你做的：看链接。\n给你的：" + pr + "\n我加的：无\n细节：无"
 	hline := "背景：修链路。\n已修好。\n要你做的：看链接。\n给你的：" + pr + "\n我加的：无"
 	e.holdReportForLead(e.ctx, p, "chat1", "ws1", "橘", body, exitWSKey, 46, hline, "", "", item)
 	rec := e.heldReportFor(46)
 	if rec == nil || !rec.ShownAt.IsZero() {
-		t.Fatalf("ShownAt should be cleared when pre-show fails, got %+v", rec)
+		t.Fatalf("report must stay unshown until acceptance, got %+v", rec)
 	}
 	if w := verdictCall(t, e, 46, "pass", "逐条：已修复并验证"); w.Code != http.StatusOK {
 		t.Fatalf("pass = %d %s", w.Code, w.Body)
 	}
 	posts := p.sentTo("discord:chat1")
 	if len(posts) != 1 || !strings.HasPrefix(posts[0], "③做完【验证报告】已修好。") || !strings.Contains(posts[0], pr) {
-		t.Fatalf("fallback pass posts = %q, want single full summary with link", posts)
+		t.Fatalf("first pass posts = %q, want single full summary with link", posts)
 	}
 }
 
@@ -322,7 +298,7 @@ func TestHeldReportUnshownWaitingStillPostsFullSummaryAndLink(t *testing.T) {
 	}
 }
 
-func TestHeldReportShownWithForumKeepsForumLinkWithoutRepeatingBody(t *testing.T) {
+func TestHeldReportForumOnlyPublishesAfterPass(t *testing.T) {
 	const pr = "https://github.com/example/repo/pull/6"
 	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
 	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
@@ -347,8 +323,11 @@ func TestHeldReportShownWithForumKeepsForumLinkWithoutRepeatingBody(t *testing.T
 		t.Fatal("report was not held")
 	}
 	rec := e.heldReportFor(1149)
-	if rec == nil || rec.ShownAt.IsZero() {
-		t.Fatalf("expected shown report, got %+v", rec)
+	if rec == nil || !rec.ShownAt.IsZero() {
+		t.Fatalf("expected unshown held report, got %+v", rec)
+	}
+	if events := p.sentEvents(); len(events) != 0 {
+		t.Fatalf("forum report published before acceptance: %q", events)
 	}
 	if err := e.deliverHeldReport(rec.Key, "逐条：已核 PR 与测试", false); err != nil {
 		t.Fatalf("deliverHeldReport: %v", err)
@@ -360,17 +339,8 @@ func TestHeldReportShownWithForumKeepsForumLinkWithoutRepeatingBody(t *testing.T
 			chatPosts = append(chatPosts, strings.TrimPrefix(ev, "text:discord:111 "))
 		}
 	}
-	if len(chatPosts) != 2 {
-		t.Fatalf("chat posts = %d, want 2: %q", len(chatPosts), chatPosts)
-	}
-	if !strings.HasPrefix(chatPosts[0], "🔍 验收中 #1149「修复汇报链路」") || !strings.Contains(chatPosts[0], pr) {
-		t.Fatalf("first chat post = %q, want 验收中 carrying link", chatPosts[0])
-	}
-	if !strings.HasPrefix(chatPosts[1], "#1149 验收通过「修复汇报链路」\n\n📌 [修复汇报链路](") {
-		t.Fatalf("pass chat post = %q, want verdict line + forum link", chatPosts[1])
-	}
-	if strings.Contains(chatPosts[1], pr) || strings.Contains(chatPosts[1], "已完成修复并推 PR") {
-		t.Fatalf("pass chat post repeated link or summary: %q", chatPosts[1])
+	if len(chatPosts) != 1 || !strings.Contains(chatPosts[0], "已完成修复并推 PR") || !strings.Contains(chatPosts[0], "📌 [修复汇报链路](") || strings.Contains(chatPosts[0], "验收中") {
+		t.Fatalf("accepted forum report = %q", chatPosts)
 	}
 	p.stubForumPlatform.mu.Lock()
 	var nodes []string
@@ -384,23 +354,17 @@ func TestHeldReportShownWithForumKeepsForumLinkWithoutRepeatingBody(t *testing.T
 	}
 }
 
-// th no after the product was shown: one line 「#46 已打回：原因」 in the same channel.
-func TestHeldReportShownThenRejectedSaysSo(t *testing.T) {
+func TestHeldReportRejectedBeforeShowingStaysPrivate(t *testing.T) {
 	e, p, _ := showFixture(t, "")
-	waitFor(t, "the 验收中 post", func() bool { return len(showPosts(p)) == 1 })
-	if w := verdictCall(t, e, 46, "reject", "打回：用户原话要线上验，汇报只在本机跑了。补线上截图"); w.Code != http.StatusOK {
-		t.Fatalf("reject = %d %s", w.Code, w.Body)
+	if response := verdictCall(t, e, 46, "reject", "打回：补线上截图"); response.Code != http.StatusOK {
+		t.Fatalf("reject = %d %s", response.Code, response.Body)
 	}
-	want := "#46 已打回：用户原话要线上验，汇报只在本机跑了"
-	waitFor(t, "the rejection line", func() bool {
-		for _, s := range p.sentTo("discord:chat1") {
-			if s == want {
-				return true
-			}
-		}
-		return false
-	})
-	t.Logf("rejected: %s", want)
+	if posts, images := p.sentTo("discord:chat1"), p.images(); len(posts) != 0 || len(images) != 0 {
+		t.Fatalf("rejected report published: posts=%q images=%q", posts, images)
+	}
+	if rec := e.heldReportFor(46); rec != nil {
+		t.Fatalf("rejected report still held: %+v", rec)
+	}
 }
 
 // Test and probe tasks post nothing (_show.py's rule); the lead is told the user has not seen it.
@@ -428,5 +392,29 @@ func TestHeldMediaPromptListsReportImages(t *testing.T) {
 	body := "[report] #5 背景：x\n做了什么：做了\n要你做的：没有\n给你的：" + img + "\n我加的：无"
 	if got := heldMediaPrompt(nil, body); !strings.Contains(got, "- "+img) {
 		t.Fatalf("prompt lacks the image:\n%s", got)
+	}
+}
+
+func TestShowHeldWantedAlwaysFalse(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		item    *teamTaskBoardItem
+		waiting bool
+		images  []ImageAttachment
+		files   []FileAttachment
+	}{
+		{name: "text", item: &teamTaskBoardItem{ID: 46, What: "成品报告"}},
+		{name: "image", images: []ImageAttachment{{FileName: "cover.jpg", Data: []byte("jpg")}}},
+		{name: "video", files: []FileAttachment{{FileName: "demo.mp4", Data: []byte("mp4")}}},
+		{name: "document", files: []FileAttachment{{FileName: "report.pdf", Data: []byte("pdf")}}},
+		{name: "missing item"},
+		{name: "waiting", waiting: true},
+		{name: "test", item: &teamTaskBoardItem{ID: 46, What: "测试：报告"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if showHeldWanted(exitWSKey, "报告 https://github.com/example/repo/pull/1", test.item, test.waiting, test.images, test.files) {
+				t.Fatal("unaccepted report requested pre-show")
+			}
+		})
 	}
 }

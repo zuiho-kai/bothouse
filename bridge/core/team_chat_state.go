@@ -49,9 +49,11 @@ type chatWaitNote struct {
 type teamChatState struct {
 	// Since: the first pass of this feature; stops older than this are not announced (the
 	// channels would otherwise get every item paused before the feature at once).
-	Since   time.Time                `json:"since"`
-	Waiting map[string]*chatWaitNote `json:"waiting"`
-	Stopped map[string]time.Time     `json:"stopped"` // "<id>@<stamp>" → when ② was posted
+	Since          time.Time                `json:"since"`
+	Waiting        map[string]*chatWaitNote `json:"waiting"`
+	Stopped        map[string]time.Time     `json:"stopped"` // "<id>@<stamp>" → when ② was posted
+	StopNotices    map[int]string           `json:"stop_notices,omitempty"`
+	StopExceptions map[int]chatStopSaid     `json:"stop_exceptions,omitempty"`
 	// Stops: every ② said, whatever chat it belongs to ("<id>@<stamp>" → the line). The secretary
 	// channel (experimental script, not in the product) posts these lines instead of judging stops
 	// itself (#1976: the two wrote different 「接下来」 for one stop).
@@ -101,6 +103,8 @@ func loadTeamChatState(path string) *teamChatState {
 
 // updateTeamChatStates runs in the board pass (runTeamBoard), on the lead.
 func (e *Engine) updateTeamChatStates(now time.Time) {
+	e.teamExit.chatStateMu.Lock()
+	defer e.teamExit.chatStateMu.Unlock()
 	path := e.teamChatStatePath()
 	if path == "" {
 		return
@@ -124,6 +128,14 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 			continue
 		}
 		stopItems = append(stopItems, it)
+	}
+	for _, item := range items {
+		state, _ := teamTaskBoardStateOf(item, now)
+		if state != teamTaskPaused && state != teamTaskWaiting && st.StopNotices[item.ID] != "" {
+			delete(st.StopNotices, item.ID)
+			delete(st.StopExceptions, item.ID)
+			changed = true
+		}
 	}
 	if recordChatStops(st, stopItems, now) {
 		changed = true
@@ -187,6 +199,32 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 			}
 		}
 	}
+}
+
+func recordChatStopException(e *Engine, item teamTaskBoardItem, chat, text string, now time.Time) error {
+	e.teamExit.chatStateMu.Lock()
+	defer e.teamExit.chatStateMu.Unlock()
+	path := e.teamChatStatePath()
+	if path == "" {
+		return fmt.Errorf("team chat state is unavailable for task #%d", item.ID)
+	}
+	state := loadTeamChatState(path)
+	if state.StopNotices == nil {
+		state.StopNotices = map[int]string{}
+	}
+	if state.StopExceptions == nil {
+		state.StopExceptions = map[int]chatStopSaid{}
+	}
+	state.StopNotices[item.ID] = chatStopNoticeKey(item, chat, now)
+	state.StopExceptions[item.ID] = chatStopSaid{ID: item.ID, Chat: chat, Text: text, At: now}
+	body, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode task #%d owner exception: %w", item.ID, err)
+	}
+	if err := AtomicWriteFile(path, body, 0o600); err != nil {
+		return fmt.Errorf("save task #%d owner exception: %w", item.ID, err)
+	}
+	return nil
 }
 
 // chatWaitRows: this chat's items waiting on the user, oldest question first.
@@ -421,6 +459,14 @@ func chatStopNext(it teamTaskBoardItem) string {
 	return "已交 " + chatStopWho(it) + " 接着处理。"
 }
 
+func chatStopNoticeKey(it teamTaskBoardItem, chat string, now time.Time) string {
+	_, why := teamTaskBoardStateOf(it, now)
+	if reason := strings.TrimSpace(it.PauseWhy); reason != "" {
+		why = reason
+	}
+	return chat + "\n" + strings.Join(strings.Fields(why), " ") + "\n" + it.Who + "\n" + chatStopNext(it)
+}
+
 // chatStopSettle: how long a pause must last before it is a ② stop. The board pass runs every
 // teamBoardInterval (10 s); a rework or resume redispatches within seconds (#1974: 7 s).
 const chatStopSettle = time.Minute
@@ -449,6 +495,12 @@ func recordChatStops(st *teamChatState, items []teamTaskBoardItem, now time.Time
 // announceChatStops posts ② once for each stop of this chat's items that began after Since.
 func (e *Engine) announceChatStops(poster ChatNotePoster, st *teamChatState, chat string, items []teamTaskBoardItem, now time.Time) bool {
 	changed := false
+	if st.StopNotices == nil {
+		st.StopNotices = map[int]string{}
+	}
+	if st.StopExceptions == nil {
+		st.StopExceptions = map[int]chatStopSaid{}
+	}
 	for _, it := range items {
 		if !it.shownIn(chat) {
 			continue
@@ -458,8 +510,28 @@ func (e *Engine) announceChatStops(poster ChatNotePoster, st *teamChatState, cha
 			continue
 		}
 		key := strconv.Itoa(it.ID) + "@" + stamp
-		if _, said := st.Stopped[key]; said {
+		notice := chatStopNoticeKey(it, chat, now)
+		if st.StopNotices[it.ID] == notice {
 			continue
+		}
+		if _, said := st.Stopped[key]; said {
+			st.StopNotices[it.ID] = notice
+			changed = true
+			continue
+		}
+		if !pauseNeedsUser(it) {
+			if e.wakeInternalChatStop(it, chat, text) {
+				st.Stopped[key] = now
+				st.StopNotices[it.ID] = notice
+				delete(st.StopExceptions, it.ID)
+				changed = true
+				continue
+			}
+			slog.Error("team chat state: internal stop wake failed", "chat", chat, "board_item", it.ID)
+			text += "\n异常：无法唤醒内部负责人，需要人工处理。"
+			st.StopExceptions[it.ID] = chatStopSaid{ID: it.ID, Chat: chat, Text: text, At: now}
+			st.StopNotices[it.ID] = notice
+			changed = true
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
 		_, err := poster.PostChatNote(ctx, chat, "", text, false)
@@ -471,10 +543,22 @@ func (e *Engine) announceChatStops(poster ChatNotePoster, st *teamChatState, cha
 			}
 		}
 		st.Stopped[key] = now
+		st.StopNotices[it.ID] = notice
 		changed = true
-		if !wakeForStop(e, it, chat, text) {
-			slog.Warn("team chat state: nobody woken for ②", "chat", chat, "board_item", it.ID)
+		if pauseNeedsUser(it) && !wakeForStop(e, it, chat, text) {
+			slog.Warn("team chat state: nobody woken for user decision", "chat", chat, "board_item", it.ID)
 		}
 	}
 	return changed
+}
+
+func (e *Engine) wakeInternalChatStop(it teamTaskBoardItem, chat, text string) bool {
+	who := e
+	if plat, _, ok := strings.Cut(chat, ":"); ok {
+		if acc := e.reportAcceptor(plat, &it); acc != nil {
+			who = acc
+		}
+	}
+	prompt := fmt.Sprintf("[停摆唤醒] 原事项 #%d 的内部暂停，未发送用户聊天：\n%s\n\n你是本轮内部负责人，核对事项记录，更新原事项的最新进展、阶段结论和下一负责人，自行继续、改派或收口。不要向用户聊天发送进展、恢复或内部暂停通知，也不要要求用户转述。只有确需用户回答的问题及团队无法自行解决的异常才对用户可见。无需用户处理时回复 NO_REPLY。", it.ID, text)
+	return wakeNamed(who, chat, "停摆唤醒 #"+strconv.Itoa(it.ID), prompt, it.ID)
 }

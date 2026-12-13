@@ -261,11 +261,11 @@ type Engine struct {
 	teamWSGatherFailed           sync.Map                        // workspace channel ID → not movable into the workspace category this run (gatherTeamWorkspaces)
 	channelIsolationConfigured   atomic.Bool
 	channelIsolationEnabled      atomic.Bool
-	board                        *channelBoardHub                // maomao fork: channel task board (channel_board.go); shared by the process
-	memoryIndex                  string                          // maomao fork: MEMORY.md for fresh contexts (memoryindex.go; "" = off)
-	experienceDir                string                          // team memory folder for personal agents' lessons (team_experience.go; "" = off)
-	personalAgents               []string                        // bot IDs of personal agents (team_experience.go)
-	lifePage                     string                          // life_page: "how she is now" file put before every turn (lifepage.go; "" = off)
+	board                        *channelBoardHub // maomao fork: channel task board (channel_board.go); shared by the process
+	memoryIndex                  string           // maomao fork: MEMORY.md for fresh contexts (memoryindex.go; "" = off)
+	experienceDir                string           // team memory folder for personal agents' lessons (team_experience.go; "" = off)
+	personalAgents               []string         // bot IDs of personal agents (team_experience.go)
+	lifePage                     string           // life_page: "how she is now" file put before every turn (lifepage.go; "" = off)
 	dirHistory                   *DirHistory
 	baseWorkDir                  string
 	projectState                 *ProjectStateStore
@@ -1034,7 +1034,7 @@ func (e *Engine) Stop() error {
 	// Cancellation requests shutdown; joining ensures no accepted message or
 	// event reader can persist state after Stop returns.
 	e.messageWorkers.Wait()
-	e.productPyWG.Wait() // the role-PATH python3 link is not written into the data dir after Stop
+	e.productPyWG.Wait()  // the role-PATH python3 link is not written into the data dir after Stop
 	stopTurnSupervisor(e) // no broken-turn supervisor writes the journal after Stop
 	if len(errs) > 0 {
 		return fmt.Errorf("engine stop errors: %v", errs)

@@ -26,6 +26,9 @@ func TestHeldReportCardIsMarkedAsSystemNotice(t *testing.T) {
 	e.platforms = []Platform{p}
 	e.platformReady = map[Platform]bool{p: true}
 	holdForTest(t, e, p, item, "")
+	if rec := e.heldReportFor(46); rec == nil || !rec.ShownAt.IsZero() || len(rp.sentTo("notice|discord:chat1")) != 0 || len(rp.sentTo("discord:chat1")) != 0 {
+		t.Fatalf("report was not held unseen: %+v", rec)
+	}
 	if w := verdictCall(t, e, 46, "pass", "逐条：修汇报做到了"); w.Code != 200 {
 		t.Fatalf("pass = %d %s", w.Code, w.Body)
 	}
@@ -50,8 +53,8 @@ func TestWatchProgressLineIsMarkedAsSystemNotice(t *testing.T) {
 	if err := w.sendProgress(p, h, "🔁 #46 被桥重启打断了一轮（工作区1），已自动接着做"); err != nil {
 		t.Fatal(err)
 	}
-	if got := rp.sentTo("notice|discord:chat1"); len(got) != 2 {
-		t.Fatalf("marked posts = %q, want the ⏳ and 🔁 lines; unmarked = %q", got, rp.sentTo("discord:chat1"))
+	if got := rp.sentTo("notice|discord:chat1"); len(got) != 0 || len(rp.sentTo("discord:chat1")) != 0 {
+		t.Fatalf("routine progress or recovery reached chat: marked = %q; unmarked = %q", got, rp.sentTo("discord:chat1"))
 	}
 }
 
@@ -84,8 +87,8 @@ func (p noticeShowPlatform) MarkSystemNotice(rc any) any {
 	return rc
 }
 
-// th path (th back → hold → 🔍 验收中; th no → 「#N 已打回」): both lines are system posts too.
-func TestShownAndRejectedLinesAreMarkedAsSystemNotice(t *testing.T) {
+// A held report rejected before acceptance has no public post to correct.
+func TestUnseenRejectedReportIsNotPosted(t *testing.T) {
 	e, rp, _, item := heldFixture(t)
 	p := noticeShowPlatform{&showTestPlatform{reportTestPlatform: rp}}
 	e.platforms = []Platform{p}
@@ -93,25 +96,21 @@ func TestShownAndRejectedLinesAreMarkedAsSystemNotice(t *testing.T) {
 	e.workspaceChatForTest = func(string) bool { return true }
 	e.noteWorkspaceImages(exitWSKey, []ImageAttachment{{FileName: "cover.jpg", MimeType: "image/jpeg", Data: []byte("jpg")}})
 	holdForTest(t, e, p, item, "")
-	waitFor(t, "the marked 验收中 post", func() bool {
-		for _, s := range rp.sentTo("notice|discord:chat1") {
-			if strings.Contains(s, "🔍 验收中 #46") {
-				return true
-			}
-		}
-		return false
-	})
+	if rec := e.heldReportFor(46); rec == nil || !rec.ShownAt.IsZero() {
+		t.Fatalf("report was not held unseen: %+v", rec)
+	}
+	if got := rp.sentTo("notice|discord:chat1"); len(got) != 0 {
+		t.Fatalf("unaccepted report reached notice channel: %q", got)
+	}
 	if w := verdictCall(t, e, 46, "reject", "打回：用户原话要线上验。补线上截图"); w.Code != 200 {
 		t.Fatalf("reject = %d %s", w.Code, w.Body)
 	}
-	waitFor(t, "the marked 已打回 line", func() bool {
-		for _, s := range rp.sentTo("notice|discord:chat1") {
-			if s == "#46 已打回：用户原话要线上验" {
-				return true
-			}
-		}
-		return false
-	})
+	if rec := e.heldReportFor(46); rec != nil {
+		t.Fatalf("rejected report remains held: %+v", rec)
+	}
+	if got := rp.sentTo("notice|discord:chat1"); len(got) != 0 {
+		t.Fatalf("unseen rejection reached notice channel: %q", got)
+	}
 	if got := rp.sentTo("discord:chat1"); len(got) != 0 {
 		t.Fatalf("unmarked chat posts = %q", got)
 	}

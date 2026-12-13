@@ -47,7 +47,7 @@ func TestChatStopWakesLeadOnce(t *testing.T) {
 	e.announceChatStops(f, st, chat, items, now)
 	e.announceChatStops(f, st, chat, items, now)
 	// #2087: the timed wait is 在等 (it carries on by itself), not a ②: two stops, each posted once
-	if len(f.sent) != 2 || strings.Contains(strings.Join(f.sent, "\n"), "#1146") {
+	if len(f.sent) != 1 || strings.Contains(strings.Join(f.sent, "\n"), "#1146") {
 		t.Fatalf("each stop posted once, got %q", f.sent)
 	}
 	if len(*calls) != 1 {
@@ -204,20 +204,17 @@ func TestNonUserPauseWakesDispatcherOnce(t *testing.T) {
 	f := &fakeNotePoster{}
 	e.announceChatStops(f, st, chat, []teamTaskBoardItem{it, ask}, now)
 	e.announceChatStops(f, st, chat, []teamTaskBoardItem{it, ask}, now)
-	if len(f.sent) != 2 {
+	if len(f.sent) != 1 {
 		t.Fatalf("cards = %q", f.sent)
 	}
-	if strings.Contains(f.sent[0], "你说接着做") || !strings.Contains(f.sent[0], "已交 jingyu 接着处理") || !strings.Contains(f.sent[0], "下一棒：鲸鱼娘") {
-		t.Fatalf("dispatcher card = %q", f.sent[0])
-	}
-	if !strings.Contains(f.sent[1], "你说接着做就接着派") {
-		t.Fatalf("user card = %q", f.sent[1])
+	if !strings.Contains(f.sent[0], "你说接着做就接着派") {
+		t.Fatalf("user card = %q", f.sent[0])
 	}
 	if len(*calls) != 1 || (*calls)[0].board != 2753 || (*calls)[0].chat != chat {
 		t.Fatalf("wakes = %+v", *calls)
 	}
 	p := (*calls)[0].prompt
-	if !strings.Contains(p, "阶段结论") || !strings.Contains(p, "@") || !strings.Contains(p, "派活方（jingyu）") {
+	if !strings.Contains(p, "阶段结论") || !strings.Contains(p, "原事项 #2753") || !strings.Contains(p, "NO_REPLY") {
 		t.Fatalf("prompt = %q", p)
 	}
 }

@@ -33,6 +33,7 @@ class MockOpenAIHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(n)
         self.state["auths"].append(self.headers.get("Authorization"))
         if self.path == "/v1/files":
+            self.state["uploads"] = self.state.get("uploads", 0) + 1
             self.state["upload_body"] = body
             if self.state.get("upload_fail"):
                 self.send_response(401)
@@ -79,7 +80,7 @@ class MockOpenAIHandler(BaseHTTPRequestHandler):
 class VideoReadTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_mod()
-        MockOpenAIHandler.state = {"auths": [], "deletes": []}
+        MockOpenAIHandler.state = {"auths": [], "deletes": [], "uploads": 0}
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), MockOpenAIHandler)
         self.port = self.srv.server_address[1]
         self.t = threading.Thread(target=self.srv.serve_forever, daemon=True)
@@ -171,6 +172,76 @@ class VideoReadTests(unittest.TestCase):
             self.mod._load_env_file(bad_env)
         with self.assertRaises(ValueError):
             self.mod.read_video(self.td.name, "p", "m", f"http://127.0.0.1:{self.port}/v1", "sk-123")
+
+    def test_auto_mode_picks_inline_for_gemini_without_files_api(self):
+        MockOpenAIHandler.state["resp_payload"] = {
+            "id": "chatcmpl-1",
+            "object": "response",
+            "status": "completed",
+            "model": "gemini-4-hydrogen",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "Gemini inline answer."}]}],
+        }
+        res = self.mod.read_video(
+            str(self.video),
+            "Describe video",
+            "gemini-4-hydrogen",
+            f"http://127.0.0.1:{self.port}/v1",
+            "sk-gemini-123",
+        )
+        self.assertEqual(res, {
+            "answer": "Gemini inline answer.",
+            "model": "gemini-4-hydrogen",
+            "mode": "inline",
+            "calls": 0,
+            "file_id": None,
+        })
+        self.assertEqual(MockOpenAIHandler.state["uploads"], 0)
+        self.assertEqual(MockOpenAIHandler.state["deletes"], [])
+        req = MockOpenAIHandler.state["resp_req"]
+        self.assertEqual(req["model"], "gemini-4-hydrogen")
+        self.assertNotIn("tools", req)
+        part = req["input"][0]["content"][0]
+        self.assertEqual(part["type"], "input_video")
+        self.assertTrue(part["video_url"].startswith("data:video/mp4;base64,"))
+
+    def test_inline_mode_validates_video_mime_and_mode_and_redacts_errors(self):
+        txt = Path(self.td.name) / "note.txt"
+        txt.write_text("not video")
+        with self.assertRaises(ValueError):
+            self.mod.read_video(str(txt), "p", "gemini-4-hydrogen", f"http://127.0.0.1:{self.port}/v1", "sk-123")
+        with self.assertRaises(ValueError):
+            self.mod.read_video(str(self.video), "p", "gpt-6.3-astra", f"http://127.0.0.1:{self.port}/v1", "sk-123", mode="bogus")
+        MockOpenAIHandler.state["resp_fail"] = "bad sk-secret-abcdef123 https://x.example/v1?key=leak"
+        with self.assertRaises(RuntimeError) as ctx:
+            self.mod.read_video(str(self.video), "p", "gpt-6.3-astra", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123", mode="inline")
+        self.assertNotIn("sk-secret-abcdef123", str(ctx.exception))
+        self.assertNotIn("key=leak", str(ctx.exception))
+        self.assertEqual(MockOpenAIHandler.state["uploads"], 0)
+
+    def test_cli_uv_json_inline_mode(self):
+        uv_bin = shutil.which("uv") or "/opt/homebrew/bin/uv"
+        if not Path(uv_bin).exists():
+            self.skipTest("uv not installed")
+        MockOpenAIHandler.state["resp_payload"] = {
+            "id": "chatcmpl-2",
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "Inline CLI OK."}]}],
+        }
+        env = dict(os.environ, VIDEOREAD_API_KEY="sk-cli-secret-12345")
+        env.pop("HTTP_PROXY", None)
+        env.pop("HTTPS_PROXY", None)
+        proc = subprocess.run(
+            [uv_bin, "run", "-q", "--script", str(TOOL_PATH),
+             str(self.video), "--base-url", f"http://127.0.0.1:{self.port}",
+             "--model", "gemini-4-hydrogen", "--json"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["mode"], "inline")
+        self.assertEqual(out["calls"], 0)
+        self.assertIsNone(out["file_id"])
+        self.assertEqual(MockOpenAIHandler.state["uploads"], 0)
 
 
 if __name__ == "__main__":

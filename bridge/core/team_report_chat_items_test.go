@@ -3,7 +3,6 @@ package core
 import (
 	"strings"
 	"testing"
-	"time"
 )
 
 const itemsBody = "[report] #46 背景：你让我修材料。\n看完了，都写进逐条。\n要你做的：没有。\n给你的：无\n我加的：无\n细节：\n材料逐条：\n" +
@@ -85,21 +84,18 @@ func TestHeldReportPassPostsChatItems(t *testing.T) {
 	}
 }
 
-// No verdict in time: the unchecked copy carries the block too.
-func TestHeldReportTimeoutPostsChatItems(t *testing.T) {
+func TestHeldReportTimeoutKeepsChatItemsPrivate(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdItemsForTest(t, e, p, item)
 	key := e.heldReportFor(46).Key
-	e.teamExit.mu.Lock()
-	e.teamExit.reports[key].CreatedAt = time.Now().Add(-leadAcceptTimeout - time.Second)
-	e.teamExit.mu.Unlock()
+	expireHeld(t, e, key)
 	e.recoverPendingReports(true)
-	got := p.sentTo("discord:chat1")
-	if len(got) != 2 {
-		t.Fatalf("timeout posted %d messages: %q", len(got), got)
+	rec := assertHeldReportException(t, e, 46, "acceptance_timeout")
+	if !strings.Contains(rec.Body, "材料逐条：") {
+		t.Fatalf("timeout lost chat items: %q", rec.Body)
 	}
-	if !strings.HasPrefix(got[0], "③做完【验证报告】（"+leadUncheckedMark+"）") || !strings.HasPrefix(got[1], "材料逐条：\n1. 知乎") {
-		t.Fatalf("timeout post = %q", got)
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("timeout published chat items: %q", got)
 	}
 }
 

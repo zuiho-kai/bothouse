@@ -87,7 +87,7 @@ func thinAcceptPrompt(dataDir, wsLabel, bot, body, check string, item *teamTaskB
 		"- 都过：th ok %d \"逐条：哪条过了、证据是什么\"，系统把交回贴给用户（有留尾/剩余项须先 board add/backlog 补卡号或写明放弃，不写无卡号的「我自己收」）。\n"+
 		"- 有没过的：th no %d \"哪条没过、要补什么\"，活回工作区返工。\n", item.ID, item.ID)
 	if !waiting {
-		fmt.Fprintf(&b, "%d 分钟内两样都没做，系统照原文贴出并注明「%s」。\n", int(leadAcceptTimeout/time.Minute), leadUncheckedMark)
+		fmt.Fprintf(&b, "%d 分钟内没有结论，系统保留交回并在收件箱列出验收异常，不向用户发布未验收成果。\n", int(leadAcceptTimeout/time.Minute))
 	}
 	if waiting {
 		b.WriteString("这是中间进度：工作区写了「等外部」，活没做完也不用做完。只看它说的进度属不属实；th ok 后活不关，到点系统接着做。\n")

@@ -5,7 +5,9 @@ export interface InboxItem {
   /** "ask:<board id>" or "perm:<approval id>" */
   id: string;
   /** ask: a workspace question passed to the user; permission: a tool waits for approval; question: an agent's question card */
-  kind: 'ask' | 'permission' | 'question';
+  kind: 'ask' | 'permission' | 'question' | 'result' | 'exception';
+  board_id?: number;
+  task_url?: string;
   project: string;
   title: string;
   text: string;

@@ -193,6 +193,13 @@ func TestWorkspaceExitDefaultResolverUsesRecordedWorkspaces(t *testing.T) {
 	inputPrompt(t, a)
 	inputDone(a, "[report] #7 背景：你让我做这件事。\n第一阶段做完\n要你做的：没有。\n给你的：无\n我加的：无")
 	exitByCommand(t, e, exitWSKey, "[report] #7 背景：你让我做这件事。\n第一阶段做完\n要你做的：没有。\n给你的：无\n我加的：无")
+	inputWait(t, func() bool { return e.heldReportFor(7) != nil })
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("unverified report reached the chat: %q", got)
+	}
+	if err := e.deliverHeldReport(e.heldReportFor(7).Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
 	inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) == 1 })
 	if fwd := p.sentTo("discord:chat1")[0]; !strings.HasPrefix(fwd, "③做完") || !strings.Contains(fwd, "第一阶段做完") {
 		t.Fatalf("forward = %q", fwd)

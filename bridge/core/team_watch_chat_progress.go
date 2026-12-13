@@ -15,15 +15,6 @@ import (
 	"time"
 )
 
-// #2503: the ten-minute watch renewed a working handoff silently (team_watch.go check), so a chat
-// heard nothing of a running task unless the workspace itself ran th back: 12-07 #2452 was in work
-// from 17:03 to 17:45 and its chat got no message (user 17:45「不是定期汇报进度么，为什么一个小时没
-// 消息」「不是搞定期+事件推送了么」). Now every renewal also posts one plain progress line to the
-// task's owner chat (where it is, whether it is stuck), whatever the workspace posts itself, and a
-// turn cut by a bridge restart says so in that chat at once (deliverTurnResume).
-
-// postChatProgress posts the periodic progress of handoff h (workspace key) to its owner chat.
-// Non-fatal: a failed post is one log line, the renewal stands.
 func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, progressed watchProgress, background bool, since, now time.Time) {
 	if w == nil || w.e == nil || p == nil || h.Board <= 0 {
 		return
@@ -61,27 +52,13 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 	}
 	msg := watchChatProgressText(h, text, at, progressed, background, stuck, since, now)
 	if err := w.sendProgress(p, h, msg); err != nil {
-		slog.Warn("team watch: chat progress not posted", "workspace", key, "board", h.Board, "error", err)
+		slog.Warn("team watch: internal progress not recorded", "workspace", key, "board", h.Board, "error", err)
 		return
 	}
 }
 
-// sendProgress is the only way a progress post of this file reaches a chat: the owner chat of h,
-// judged at the proactive door (holdProgress). A held post is logged with its text, so the line
-// can be read before the switch is turned on. TestTimedChatPostsGoThroughDoor keeps it that way.
 func (w *handoffWatch) sendProgress(p Platform, h TeamHandoff, msg string) error {
-	owner, err := w.e.handoffOwnerChat(h)
-	if err != nil {
-		return err
-	}
-	if why := w.e.holdProgress(owner); why != "" {
-		slog.Info("team watch: chat progress held", "board", h.Board, "chat", owner, "why", why, "text", msg)
-		return nil
-	}
-	if err := w.sendNotice(p, owner, msg); err != nil {
-		return err
-	}
-	slog.Info("team watch: chat progress posted", "board", h.Board, "chat", owner, "text", msg)
+	slog.Info("team watch: progress kept internal", "board", h.Board, "text", msg)
 	return nil
 }
 
@@ -367,10 +344,10 @@ func notifyResumeOwnerChat(e *Engine, en TurnJournalEntry) {
 	}
 	msg := fmt.Sprintf("🔁 #%d 被桥重启打断了一轮（%s），已自动接着做", h.Board, name)
 	if err := newHandoffWatch(e).sendProgress(p, h, msg); err != nil {
-		slog.Warn("turn resume: owner chat notice failed", "board", h.Board, "workspace", key, "error", err)
+		slog.Warn("turn resume: internal restart record failed", "board", h.Board, "workspace", key, "error", err)
 		return
 	}
-	slog.Info("turn resume: owner chat told of the restart", "board", h.Board, "workspace", key)
+	slog.Info("turn resume: restart kept internal", "board", h.Board, "workspace", key)
 }
 
 var progressLastMu sync.Mutex

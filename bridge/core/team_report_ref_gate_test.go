@@ -12,7 +12,7 @@ import (
 
 // #1897: a held report on a task whose handoff has a 「原件」 section keeps its attachments off the
 // chat channel on a text-only release and says so in the text; the same report on a task without
-// one still posts them (#1888). At timeout both post them; a reference task's says unjudged (#1951).
+// one still posts them (#1888).
 func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 	for _, ref := range []bool{true, false} {
 		for _, route := range []string{"pass", "timeout", "direct"} {
@@ -44,12 +44,9 @@ func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 				media := p.sentMedia()
 				said := strings.Join(p.getSent(), "\n")
 				if route == "timeout" {
-					// #1951: nobody judged in time; the user still sees every product, marked unjudged.
-					if len(media) == 0 {
-						t.Fatal("timeout post lost the attachments")
-					}
-					if ref && !strings.Contains(said, "验收人还没判") {
-						t.Fatalf("timeout post of a reference task does not say it is unjudged:\n%s", said)
+					assertHeldReportException(t, e, 1885, "acceptance_timeout")
+					if len(media) != 0 || said != "" {
+						t.Fatalf("timeout published reference report: media=%q text=%q", media, said)
 					}
 					return
 				}

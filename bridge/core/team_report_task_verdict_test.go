@@ -90,8 +90,6 @@ func TestTaskVerdictPassEndsEveryHeldCopy(t *testing.T) {
 	}
 }
 
-// A verdict given before this report was held belongs to an earlier handback; neither pass nor
-// reject since the hold: posted unchecked as before.
 func TestTaskVerdictBeforeHoldDoesNotCount(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	recordTaskVerdict(e.dataDir, 46, "reject", "打回：上一轮没做完", time.Now().Add(-2*leadAcceptTimeout))
@@ -99,12 +97,12 @@ func TestTaskVerdictBeforeHoldDoesNotCount(t *testing.T) {
 	key := e.heldReportFor(46).Key
 	expireHeld(t, e, key)
 	e.recoverPendingReports(true)
-	if !unchecked(p) {
-		t.Fatalf("unjudged report not posted unchecked: %q", p.sentTo("discord:chat1"))
+	assertHeldReportException(t, e, 46, "acceptance_timeout")
+	if posts := p.sentTo("discord:chat1"); len(posts) != 0 {
+		t.Fatalf("unaccepted report published: %q", posts)
 	}
 }
 
-// A refused pass (empty verdict) is not a pass: the report still goes out unchecked.
 func TestTaskVerdictRefusedPassDoesNotCount(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "测的是另一个入口")
@@ -114,8 +112,9 @@ func TestTaskVerdictRefusedPassDoesNotCount(t *testing.T) {
 	}
 	expireHeld(t, e, key)
 	e.recoverPendingReports(true)
-	if !unchecked(p) {
-		t.Fatalf("refused pass silenced the timeout: %q", p.sentTo("discord:chat1"))
+	assertHeldReportException(t, e, 46, "acceptance_timeout")
+	if posts := p.sentTo("discord:chat1"); len(posts) != 0 {
+		t.Fatalf("unaccepted report published: %q", posts)
 	}
 }
 

@@ -323,7 +323,7 @@ func TestDeliverHeldReportNoSelfWakeOrWaitingWake(t *testing.T) {
 	})
 }
 
-func TestDeliverHeldReportTimeoutUncheckedWakesBotAssigner(t *testing.T) {
+func TestDeliverHeldReportTimeoutKeepsExceptionUntilPassWakesBotAssigner(t *testing.T) {
 	teamDir, dataDir := t.TempDir(), t.TempDir()
 	lead, _, leadStore := passWakeEngine(t, "lead", teamDir, dataDir, "LeadBot", "<@1001>", true)
 	worker, workerP, _ := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
@@ -349,9 +349,22 @@ func TestDeliverHeldReportTimeoutUncheckedWakesBotAssigner(t *testing.T) {
 	worker.teamExit.mu.Unlock()
 
 	worker.recoverPendingReports(true)
+	assertHeldReportException(t, worker, 48, "acceptance_timeout")
+	if got := workerP.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("timeout published unaccepted report: %q", got)
+	}
+	if jobs := leadStore.List(); len(jobs) != 0 {
+		t.Fatalf("timeout woke assigner before acceptance: %+v", jobs)
+	}
+	if w := verdictCall(t, worker, 48, "pass", "逐条：超时后复核完成"); w.Code != http.StatusOK {
+		t.Fatalf("pass = %d %s", w.Code, w.Body)
+	}
+	if got := workerP.sentTo("discord:chat1"); len(got) != 1 || strings.Contains(got[0], leadUncheckedMark) {
+		t.Fatalf("accepted report posts = %q", got)
+	}
 	jobs := leadStore.List()
-	if len(jobs) != 1 || !strings.Contains(jobs[0].Prompt, leadUncheckedMark) {
-		t.Fatalf("timeout callback jobs = %+v, want 1 mentioning unchecked", jobs)
+	if len(jobs) != 1 || jobs[0].ReplyBoard != 48 || !strings.Contains(jobs[0].Prompt, "逐条：超时后复核完成") || strings.Contains(jobs[0].Prompt, leadUncheckedMark) {
+		t.Fatalf("accepted callback jobs = %+v", jobs)
 	}
 }
 

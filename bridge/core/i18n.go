@@ -753,10 +753,12 @@ const (
 )
 
 const (
-	MsgPublicVoiceResult    MsgKey = "MsgPublicVoiceResult"
-	MsgPublicVoiceWaiting   MsgKey = "MsgPublicVoiceWaiting"
-	MsgAuthorizationRecheck MsgKey = "MsgAuthorizationRecheck"
-	MsgPublicAccepted       MsgKey = "MsgPublicAccepted"
+	MsgPublicVoiceResult        MsgKey = "MsgPublicVoiceResult"
+	MsgPublicVoiceWaiting       MsgKey = "MsgPublicVoiceWaiting"
+	MsgAuthorizationRecheck     MsgKey = "MsgAuthorizationRecheck"
+	MsgPublicAccepted           MsgKey = "MsgPublicAccepted"
+	MsgInboxAcceptanceException MsgKey = "MsgInboxAcceptanceException"
+	MsgInboxOwnerException      MsgKey = "MsgInboxOwnerException"
 )
 
 const (
@@ -996,6 +998,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "%s 已驗收",
 		LangJapanese:           "%s が検収しました",
 		LangSpanish:            "Aceptado por %s",
+	},
+	MsgInboxAcceptanceException: {
+		LangEnglish:            "Result verification or delivery could not complete. Please open the task to decide how to continue.",
+		LangChinese:            "成果核实或交付未能完成，请打开原事项查看并决定如何继续。",
+		LangTraditionalChinese: "成果核實或交付未能完成，請開啟原事項查看並決定如何繼續。",
+		LangJapanese:           "成果の確認または配信を完了できませんでした。タスクを開いて続行方法を決めてください。",
+		LangSpanish:            "No se pudo completar la verificación o entrega del resultado. Abra la tarea para decidir cómo continuar.",
+	},
+	MsgInboxOwnerException: {
+		LangEnglish:            "The team could not wake the task owner. Please open the task to arrange continuation.",
+		LangChinese:            "团队无法唤醒事项负责人，请打开原事项安排接续。",
+		LangTraditionalChinese: "團隊無法喚醒事項負責人，請開啟原事項安排接續。",
+		LangJapanese:           "担当者を起動できませんでした。タスクを開いて引き継ぎを手配してください。",
+		LangSpanish:            "No se pudo activar al responsable. Abra la tarea para organizar su continuación.",
 	},
 	MsgPublicVoiceWaiting: {
 		LangEnglish:            "Your decision is needed. Please check the task card.",

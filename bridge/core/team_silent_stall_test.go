@@ -44,20 +44,17 @@ func stallSetDue(t *testing.T, w *handoffWatch, key string, due time.Time) {
 	}
 }
 
-// Two tasks of one chat handed out 4 s apart are one round, and both are reported although neither
-// workspace said anything.
 func TestWatchRoundTakesTasksHandedOutSecondsApart(t *testing.T) {
 	e, p, w := stallFixture(t, 2)
 	w.progress = func(string, TeamHandoff, time.Time) (watchProgress, error) { return watchProgressReal, nil }
 	due := handoffsOf(e, "discord:ws1")[0].Due
 	stallSetDue(t, w, "discord:ws2", due.Add(4*time.Second))
 	w.tick(due)
-	sent := strings.Join(p.sentTo("discord:chatA"), "\n")
-	if !strings.Contains(sent, "#901 进度") || !strings.Contains(sent, "#902 进度") {
-		t.Fatalf("both tasks reported in the one round, got %q", sent)
+	if sent := p.sentTo("discord:chatA"); len(sent) != 0 {
+		t.Fatalf("routine progress reached chat: %q", sent)
 	}
 	a, b := handoffsOf(e, "discord:ws1")[0], handoffsOf(e, "discord:ws2")[0]
-	if a.Renewed != 1 || b.Renewed != 1 || !a.Due.Equal(b.Due) {
+	if a.Renewed != 1 || b.Renewed != 1 || !a.Due.Equal(b.Due) || !a.Due.After(due.Add(4*time.Second)) {
 		t.Fatalf("both checked, one next round: %+v %+v", a, b)
 	}
 }
@@ -90,11 +87,12 @@ func TestChatProgressSaysTheToolStepWhenNothingWasSaid(t *testing.T) {
 		w.postChatProgress(p, "discord:ws1", h, watchProgressReal, false, now.Add(-10*time.Minute), now)
 	}
 	sent := p.sentTo("discord:chatA")
-	if len(sent) != 2 { // identical words: held once, never twice running
-		t.Fatalf("want posts 1 and 3 of 4, got %q", sent)
+	if len(sent) != 0 {
+		t.Fatalf("routine progress reached chat: %q", sent)
 	}
-	if !strings.Contains(sent[0], "做到哪：在和远端机器传文件") || strings.Contains(sent[0], "rsync") {
-		t.Fatalf("plain words, no raw command: %q", sent[0])
+	text, _ := w.workingNews("discord:ws1", h, false, now.Add(-10*time.Minute))
+	if !strings.Contains(text, "在和远端机器传文件") || strings.Contains(text, "rsync") {
+		t.Fatalf("plain words, no raw command: %q", text)
 	}
 }
 
@@ -124,7 +122,7 @@ func TestWatchParkWakesTheLead(t *testing.T) {
 	if handoffsOf(e, "discord:ws1")[0].Parked.IsZero() {
 		t.Fatal("not parked")
 	}
-	if chat != "discord:chatA" || !strings.Contains(prompt, "th again 901") {
+	if chat != "discord:chatA" || !strings.Contains(prompt, "原事项 #901") || !strings.Contains(prompt, "NO_REPLY") {
 		t.Fatalf("lead wake: %q %q", chat, prompt)
 	}
 }

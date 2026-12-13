@@ -84,6 +84,7 @@ type pendingReport struct {
 	DeliveredAt time.Time `json:"delivered_at,omitzero"`
 	Attempts    int       `json:"attempts,omitempty"`
 	LastError   string    `json:"last_error,omitempty"`
+	Exception   string    `json:"exception,omitempty"`
 }
 
 func (rec *pendingReport) delivered() bool { return !rec.DeliveredAt.IsZero() }
@@ -120,7 +121,7 @@ func (e *Engine) loadReportsLocked() map[string]*pendingReport {
 	_ = json.Unmarshal(b, &e.teamExit.reports)
 	now := time.Now()
 	for k, rec := range e.teamExit.reports {
-		if rec == nil || (rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe) {
+		if rec == nil || (rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec)) {
 			delete(e.teamExit.reports, k)
 		}
 	}
@@ -136,7 +137,7 @@ func (e *Engine) saveReportsLocked() error {
 	}
 	now := time.Now()
 	for k, rec := range e.teamExit.reports {
-		if rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe {
+		if rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec) {
 			delete(e.teamExit.reports, k)
 		}
 	}

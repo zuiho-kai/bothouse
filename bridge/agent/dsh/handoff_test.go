@@ -190,3 +190,33 @@ func TestParseHandoffSilentPunctuation(t *testing.T) {
 		}
 	}
 }
+
+func TestParseHandoffImageBytesAndOffload(t *testing.T) {
+	preCompact := strings.Join([]string{
+		`{"type":"session","version":4,"id":"s1","createdAt":1792926432591,"cwd":"/w","isSeeded":false,"delegationDepth":0}`,
+		`{"type":"user/message","seq":5,"time":1792926433123,"data":{"content":[{"type":"text","text":"a"},{"type":"image","attachment":{"attachmentId":"sha256:1","mediaType":"image/png","bytes":1000}},{"type":"image","attachment":{"attachmentId":"sha256:2","mediaType":"image/png","bytes":2000}}],"source":{"kind":"user"}}}`,
+		`{"type":"tool/result","seq":6,"time":1792926434000,"data":{"turn":1,"step":1,"message":{"role":"tool","content":[{"type":"image","attachment":{"attachmentId":"sha256:3","mediaType":"image/png","bytes":3000}}]}}}`,
+		`{"type":"image/offload","seq":7,"time":1792926435000,"data":{"targets":[{"seq":5,"imageIndexes":[0]}]}}`,
+	}, "\n")
+	h, err := parseHandoff(strings.NewReader(preCompact))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPre := (2000+2)/3*4 + (3000+2)/3*4
+	if h.ImageBytes != wantPre {
+		t.Fatalf("pre-compaction ImageBytes = %d, want %d", h.ImageBytes, wantPre)
+	}
+
+	withCompact := preCompact + "\n" + strings.Join([]string{
+		`{"type":"compaction/summary","seq":8,"time":1792927000200,"data":{"compactionId":"k1","summary":[{"type":"text","text":"summary"}]}}`,
+		`{"type":"user/message","seq":9,"time":1792927000500,"data":{"content":[{"type":"image","attachment":{"attachmentId":"sha256:4","mediaType":"image/png","bytes":300}}],"source":{"kind":"user"}}}`,
+	}, "\n")
+	h2, err := parseHandoff(strings.NewReader(withCompact))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPost := (300 + 2) / 3 * 4
+	if h2.ImageBytes != wantPost {
+		t.Fatalf("post-compaction ImageBytes = %d, want %d", h2.ImageBytes, wantPost)
+	}
+}

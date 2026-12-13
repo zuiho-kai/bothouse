@@ -312,7 +312,7 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 		start--
 	}
 	// maomao fork: only the lines that are shown bring their attachments.
-	notes, images := e.backfillAttachments(shown[start:], e.imageContextBudget()-imagesBase64(own))
+	notes, images := e.backfillAttachments(shown[start:], e.imageContextBudget()-imagesBase64(own), DefaultMaxContextImages-len(own))
 	for i, n := range notes {
 		lines[start+i] += n
 	}
@@ -375,7 +375,7 @@ var backfillDownload = func(u string) ([]byte, error) {
 // #1097 (11-24): this bot's own posts are skipped. The lead sent a draft with `bothouse send
 // --file`, its next turn read 「附件 … 正在后台下载到 …」 for that post, and it took the draft for
 // one not yet in the channel. Its own attachments are named as already posted, not downloaded.
-func (e *Engine) backfillAttachments(ms []ChannelHistoryMessage, budget int) ([]string, []ImageAttachment) {
+func (e *Engine) backfillAttachments(ms []ChannelHistoryMessage, budget, maxCount int) ([]string, []ImageAttachment) {
 	others := make([]ChannelHistoryMessage, len(ms))
 	for i, m := range ms {
 		others[i] = m
@@ -383,7 +383,7 @@ func (e *Engine) backfillAttachments(ms []ChannelHistoryMessage, budget int) ([]
 			others[i].Attachments = nil
 		}
 	}
-	picked := downloadImages(others, budget)
+	picked := downloadImages(others, budget, maxCount)
 	workDir := e.attachmentWorkDir()
 	notes := make([]string, len(ms))
 	var images []ImageAttachment
@@ -431,11 +431,11 @@ type msgImages struct {
 	failed []string // "name 下载失败（error）"
 }
 
-// downloadImages fetches the images of msgs (oldest first) concurrently — at most the
-// backfillFetchLimit posts of one history read, so no separate cap — keeping the newest while
-// their base64 total stays under budget. The platform's announced size picks them before the
+// downloadImages fetches the images of msgs (oldest first) concurrently, keeping
+// the newest while both their total count stays within maxCount and their base64
+// total stays under budget. The platform's announced size picks them before the
 // download; the real size is checked after it.
-func downloadImages(msgs []ChannelHistoryMessage, budget int) []msgImages {
+func downloadImages(msgs []ChannelHistoryMessage, budget, maxCount int) []msgImages {
 	out := make([]msgImages, len(msgs))
 	type job struct {
 		i    int
@@ -452,7 +452,7 @@ func downloadImages(msgs []ChannelHistoryMessage, budget int) []msgImages {
 			if !a.isImage() {
 				continue
 			}
-			if full || used+base64Len(a.Size) >= budget {
+			if full || len(jobs) >= maxCount || used+base64Len(a.Size) >= budget {
 				full = true
 				out[i].over++
 				continue
@@ -470,7 +470,7 @@ func downloadImages(msgs []ChannelHistoryMessage, budget int) []msgImages {
 		}(jb)
 	}
 	wg.Wait()
-	used, full = 0, false
+	used, kept, full := 0, 0, false
 	for _, jb := range jobs {
 		if jb.err != nil {
 			slog.Warn("backfill: download image failed", "file", jb.a.FileName, "error", jb.err)
@@ -478,12 +478,13 @@ func downloadImages(msgs []ChannelHistoryMessage, budget int) []msgImages {
 			continue
 		}
 		n := base64Len(len(jb.data))
-		if full || used+n >= budget {
+		if full || kept >= maxCount || used+n >= budget {
 			full = true
 			out[jb.i].over++
 			continue
 		}
 		used += n
+		kept++
 		out[jb.i].images = append([]ImageAttachment{{MimeType: jb.a.ContentType, Data: jb.data, FileName: jb.a.FileName}}, out[jb.i].images...)
 	}
 	return out
@@ -548,6 +549,11 @@ func markSeen(p Platform, session *Session, msg *Message) {
 // took 90-130 s; with 3.4 MB, 8-20 s; with none, 16-25 s.
 const DefaultImageFreshMB = 3.0
 
+// DefaultMaxContextImages caps the total number of images attached to one turn
+// (own images plus backfilled/re-attached history images).
+// Source: observed upstream OpenAI-compatible chat request limit of 16 images per request.
+const DefaultMaxContextImages = 16
+
 // imageContextBudget is the base64 size of images a context may hold before image_fresh
 // starts a new one: the configured limit, or its default when image_fresh is off.
 func (e *Engine) imageContextBudget() int {
@@ -599,7 +605,7 @@ func (e *Engine) freshContextImages(p Platform, session *Session, msg *Message, 
 		}
 		cand = append(cand, m)
 	}
-	picked := downloadImages(cand, e.imageContextBudget()-imagesBase64(already))
+	picked := downloadImages(cand, e.imageContextBudget()-imagesBase64(already), DefaultMaxContextImages-len(already))
 	var images []ImageAttachment
 	var where []string
 	over, failed := 0, 0

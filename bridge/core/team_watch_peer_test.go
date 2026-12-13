@@ -3,7 +3,6 @@
 package core
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -22,16 +21,19 @@ func TestWatchSeesTheTurnOfARetiringProcess(t *testing.T) {
 	resetHandoverPeerCache()
 	w.tick(h.Due)
 	got := handoffsOf(e, "discord:ws1")[0]
-	if got.Nudged || got.Renewed != 1 || got.BusyRenewed != 0 {
+	if got.Nudged || got.Renewed != 1 || got.BusyRenewed != 0 || !got.Due.After(h.Due) {
 		t.Fatalf("a working peer turn is real progress: %+v", got)
 	}
-	if sent := p.sentTo("discord:chatA"); len(sent) != 1 || !strings.Contains(sent[0], "在跑测试") {
-		t.Fatalf("its step is reported: %q", sent)
+	if sent := p.sentTo("discord:chatA"); len(sent) != 0 {
+		t.Fatalf("routine peer progress reached chat: %q", sent)
 	}
 	// it goes quiet: still busy, but only on the capped busy-only budget
 	w.tick(got.Due)
 	if got = handoffsOf(e, "discord:ws1")[0]; got.Nudged || got.BusyRenewed != 1 {
 		t.Fatalf("a quiet peer turn renews as busy only: %+v", got)
+	}
+	if sent := p.sentTo("discord:chatA"); len(sent) != 0 {
+		t.Fatalf("routine busy progress reached chat: %q", sent)
 	}
 	// the process is gone: judged as before
 	if err := writeHandoverState(e.dataDir, HandoverState{PID: peer, Released: true, Exited: true}); err != nil {
@@ -64,8 +66,8 @@ func TestWatchBackgroundWaitInARetiringProcess(t *testing.T) {
 			t.Fatalf("check %d: %+v", i, got)
 		}
 	}
-	if sent := p.sentTo("discord:chatA"); len(sent) == 0 || !strings.Contains(sent[0], "后台任务还在跑") || !strings.Contains(sent[0], "在等后台命令跑完") {
-		t.Fatalf("%q", sent)
+	if sent := p.sentTo("discord:chatA"); len(sent) != 0 {
+		t.Fatalf("routine background progress reached chat: %q", sent)
 	}
 	w.tick(handoffsOf(e, "discord:ws1")[0].Due)
 	if got := handoffsOf(e, "discord:ws1")[0]; !got.Nudged {

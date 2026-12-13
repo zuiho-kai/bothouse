@@ -319,24 +319,36 @@ func (e *Engine) imageBloat(agent Agent, session *Session) (string, int) {
 	return id, h.ImageBytes
 }
 
+// isTooManyImagesError matches upstream rejections where accumulated history or
+// attachments exceed the model/gateway's per-request image count limit.
+func isTooManyImagesError(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "too many images")
+}
+
 // isPromptTooLongError matches the provider's context-overflow turn failure, e.g.
 // new-api/DeepSeek's 400 {"code":11115,"msg":"prompt is too long: 1227574 tokens > 1048576 maximum"}
-// (jingyu, 2026-10-19), or Claude Code's "Prompt is too long" (what it reports when it
-// cannot or may not compact). Resuming that session can only fail the same way.
+// (jingyu, 2026-10-19), Claude Code's "Prompt is too long", or an upstream
+// "Too many images" limit error. Resuming that session can only fail the same way.
 func isPromptTooLongError(msg string) bool {
-	return strings.Contains(strings.ToLower(msg), "prompt is too long")
+	return strings.Contains(strings.ToLower(msg), "prompt is too long") || isTooManyImagesError(msg)
 }
 
 // freshOnPromptTooLong clears the session's agent ID after the provider refused
-// its prompt as too long, and records the old session as the handoff source.
-// Returns the notice for the channel ("" when there is no session to replace).
-func (e *Engine) freshOnPromptTooLong(agent Agent, session *Session) string {
+// its prompt as too long (or over the per-request image limit), and records the
+// old session as the handoff source. Returns the notice for the channel ("" when
+// there is no session to replace).
+func (e *Engine) freshOnPromptTooLong(agent Agent, session *Session, errMsg ...string) string {
 	id := session.GetAgentSessionID()
 	if id == "" || id == ContinueSession {
 		return ""
 	}
+	tooManyImages := len(errMsg) > 0 && isTooManyImagesError(errMsg[0])
 	reason := "上下文超过模型上限（prompt is too long）"
-	slog.Info("prompt too long: starting fresh with handoff", "old_agent_session", id)
+	if tooManyImages {
+		reason = "上下文里的图片数量超过模型上限"
+		session.SkipFreshContextImages()
+	}
+	slog.Info("prompt too long: starting fresh with handoff", "old_agent_session", id, "too_many_images", tooManyImages)
 	session.SetAgentSessionID("", agent.Name())
 	if _, ok := agent.(SessionHandoffReader); !ok {
 		return "♻️ " + reason + "：开新会话重跑这条，之前的上下文靠频道记录补回"
@@ -354,10 +366,13 @@ func (e *Engine) freshOnPromptTooLong(agent Agent, session *Session) string {
 func (e *Engine) retryFreshOnPromptTooLong(p Platform, msg Message, errMsg string, old *interactiveState, session *Session, sessions *SessionManager, agent Agent, interactiveKey, workspaceDir, ccSessionKey string) bool {
 	notice := ""
 	if !msg.freshRetried {
-		notice = e.freshOnPromptTooLong(agent, session)
+		notice = e.freshOnPromptTooLong(agent, session, errMsg)
 	}
 	if notice == "" {
-		e.send(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), errMsg))
+		text := fmt.Sprintf(e.i18n.T(MsgError), errMsg)
+		if !e.errorKeptOutOfChat(p, msg.ReplyCtx, text) {
+			e.send(p, msg.ReplyCtx, text)
+		}
 		return false
 	}
 	sessions.Save()
@@ -1044,11 +1059,24 @@ func (s *Session) freshImagesDoneUpTo(upTo string) string {
 	return s.freshDoneUpTo
 }
 
+// SkipFreshContextImages suppresses re-attaching old channel images on the
+// next fresh context when the previous context failed due to image limits.
+func (s *Session) SkipFreshContextImages() {
+	s.mu.Lock()
+	s.freshCtx = false
+	s.skipFreshImages = true
+	s.mu.Unlock()
+}
+
 // MarkFreshContext records that the agent process was started without resuming, so the next
 // turn's context holds none of the channel's earlier images (maomao fork, freshContextImages).
 func (s *Session) MarkFreshContext() {
 	s.mu.Lock()
-	s.freshCtx = true
+	if s.skipFreshImages {
+		s.skipFreshImages = false
+	} else {
+		s.freshCtx = true
+	}
 	s.memCtx = true // and its MEMORY.md (memoryBlock; only when memory_index is set)
 	s.mu.Unlock()
 }

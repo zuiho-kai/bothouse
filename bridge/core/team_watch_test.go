@@ -1115,8 +1115,8 @@ func TestWatchResumesOnceBeforeParking(t *testing.T) {
 		t.Fatalf("must park after one resume: resumed %v %+v", resumed, got)
 	}
 	chat := strings.Join(p.sentTo("discord:chatA"), "\n")
-	if !strings.Contains(chat, e.i18n.Tf(MsgWatchParkedNotice, "<#ws1>", "叠板")) {
-		t.Fatalf("the chat must be told the task is paused, got %q", chat)
+	if strings.Contains(chat, e.i18n.Tf(MsgWatchParkedNotice, "<#ws1>", "叠板")) && !strings.Contains(chat, "无法唤醒内部负责人") {
+		t.Fatalf("an internal pause reached chat without a wake failure: %q", chat)
 	}
 }
 

@@ -72,3 +72,64 @@ it('shows the next subquestion in the open detail and sends its current option i
   await act(async () => option('Large')!.click());
   expect(answerInbox).toHaveBeenCalledExactlyOnceWith('perm:q', { answer: 'askq:1:1', question_index: 1 });
 });
+
+it.each([
+  ['result', 'Accepted result'],
+  ['exception', 'Unrecoverable exception'],
+] as const)('shows %s as read-only content with its owner, time and task link', async (kind, label) => {
+  const notice = { ...item, id: `${kind}:3004`, kind, title: 'Task update', text: 'Full task update',
+    who: 'Longniang', at: '2026-12-14T00:00:00Z', board_id: 3004, task_url: 'https://example.com/tasks/3004' };
+  vi.mocked(listInbox).mockResolvedValue({ items: [notice] });
+  await openQuestion();
+  const detail = document.querySelector('[data-testid="inbox-detail"]')!;
+  expect(detail.textContent).toContain(label);
+  expect(detail.textContent).toContain('Full task update');
+  expect(detail.textContent).toContain('Owner Longniang');
+  expect(detail.querySelector('time')?.dateTime).toBe(notice.at);
+  expect(detail.querySelector('a')?.getAttribute('href')).toBe(notice.task_url);
+  expect(detail.querySelector('a')?.textContent).toBe('Back to task #3004');
+  expect(detail.querySelector('a')?.getAttribute('rel')).toBe('noreferrer');
+  expect(detail.querySelector('button, textarea')).toBeNull();
+  expect(container.querySelector('[data-testid="inbox-pending-count"]')?.textContent).toBe('0 awaiting your answer or approval');
+  expect(answerInbox).not.toHaveBeenCalled();
+});
+
+it('counts only actionable items in a mixed inbox', async () => {
+  vi.mocked(listInbox).mockResolvedValue({ items: [
+    item,
+    { ...item, id: 'ask:3004', kind: 'ask' },
+    { ...item, id: 'perm:3004', kind: 'permission' },
+    { ...item, id: 'result:3004', kind: 'result' },
+    { ...item, id: 'exception:3004', kind: 'exception' },
+  ] });
+  await openQuestion();
+  expect(container.querySelectorAll('[data-testid="inbox-row"]')).toHaveLength(5);
+  expect(container.querySelector('[data-testid="inbox-pending-count"]')?.textContent).toBe('3 awaiting your answer or approval');
+});
+
+it.each(['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'java\nscript:alert(1)', 'data:text/html,test', 'file:///tmp/task', 'vbscript:msgbox(1)', 'http://[', ''])('does not render an unsafe or missing task URL %j', async (task_url) => {
+  vi.mocked(listInbox).mockResolvedValue({ items: [{ ...item, kind: 'result', task_url }] });
+  await openQuestion();
+  expect(document.querySelector('[data-testid="inbox-task-link"]')).toBeNull();
+  expect(document.querySelector('[data-testid="inbox-detail"] textarea')).toBeNull();
+  expect(answerInbox).not.toHaveBeenCalled();
+});
+
+it.each(['https://example.com/tasks/3004', 'http://example.com/tasks/3004', '/tasks?board_id=3004'])('links an actionable item back to a safe task URL %j', async (task_url) => {
+  vi.mocked(listInbox).mockResolvedValue({ items: [{ ...item, board_id: 3004, task_url }] });
+  await openQuestion();
+  expect(document.querySelector('[data-testid="inbox-task-link"]')?.getAttribute('href')).toBe(new URL(task_url, window.location.origin).href);
+  expect(document.querySelector('[data-testid="inbox-answer"]')).not.toBeNull();
+});
+
+it.each(['result', 'exception'] as const)('keeps an open %s readable when it leaves the refreshed list', async (kind) => {
+  vi.useFakeTimers();
+  vi.mocked(listInbox).mockResolvedValueOnce({ items: [{ ...item, kind, text: 'Task update' }] }).mockResolvedValue({ items: [] });
+  await openQuestion();
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(container.querySelector('[data-testid="inbox-row"]')).toBeNull();
+  expect(document.querySelector('[data-testid="inbox-detail"] pre')?.textContent).toBe('Task update');
+  expect(document.querySelector('[role="dialog"] [role="status"]')).toBeNull();
+  expect(document.querySelector('[data-testid="inbox-answer"]')).toBeNull();
+  expect(answerInbox).not.toHaveBeenCalled();
+});
