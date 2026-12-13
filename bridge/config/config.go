@@ -107,7 +107,6 @@ type Config struct {
 	Speech             SpeechConfig            `toml:"speech"`
 	TTS                TTSConfig               `toml:"tts"`
 	ImageGen           ImageGenConfig          `toml:"image_gen"`
-	VideoRead          VideoReadConfig         `toml:"video_read"`
 	Display            DisplayConfig           `toml:"display"`
 	StreamPreview      StreamPreviewConfig     `toml:"stream_preview"`      // real-time streaming preview
 	InstantReply       InstantReplyConfig      `toml:"instant_reply"`       // immediate confirmation reply
@@ -638,20 +637,6 @@ type ImageGenConfig struct {
 		Model   string `toml:"model"`             // default gpt-image-1
 		Size    string `toml:"size,omitempty"`    // e.g. "1024x1024"; empty = provider default
 		Quality string `toml:"quality,omitempty"` // e.g. "low"; empty = provider default
-	} `toml:"openai"`
-}
-
-// VideoReadConfig configures opt-in native video understanding via Responses API video_read.
-type VideoReadConfig struct {
-	Enabled     bool   `toml:"enabled"`
-	Provider    string `toml:"provider"`  // "openai" (default)
-	Execution   string `toml:"execution"` // "client" (default) | "server"
-	FFmpegPath  string `toml:"ffmpeg_path,omitempty"`
-	FFprobePath string `toml:"ffprobe_path,omitempty"`
-	OpenAI      struct {
-		APIKey  string `toml:"api_key"`
-		BaseURL string `toml:"base_url"`
-		Model   string `toml:"model"` // default gpt-6.3-astra
 	} `toml:"openai"`
 }
 
@@ -3885,17 +3870,17 @@ func extractLineComment(line string) string {
 
 // ProjectSettingsUpdate carries optional field updates for SaveProjectSettings.
 type ProjectSettingsUpdate struct {
-	DisplayName       *string
-	NameCustomized    *bool
-	Language          *string
-	AdminFrom         *string
-	DisabledCommands  []string
-	WorkDir           *string
-	Mode              *string
-	AgentType         *string
-	PlatformAllowFrom map[string]string
-	MemberWorkspaces  *bool
-	Users             *UsersConfig
+	DisplayName          *string
+	NameCustomized       *bool
+	Language             *string
+	AdminFrom            *string
+	DisabledCommands     []string
+	WorkDir              *string
+	Mode                 *string
+	AgentType            *string
+	PlatformAllowFrom    map[string]string
+	MemberWorkspaces     *bool
+	Users                *UsersConfig
 }
 
 // SaveProjectSettings persists project-level settings and the global language to config.toml.

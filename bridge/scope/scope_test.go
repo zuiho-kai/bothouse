@@ -42,25 +42,11 @@ func TestFromOptions(t *testing.T) {
 func TestMCPServersOnlyInChannel(t *testing.T) {
 	fixedExecutable(t)
 	if got := MCPServers(Scope{WorkDir: "/w"}); got != nil {
-		t.Fatalf("no channel folder and video_read off: got %v, want nil", got)
+		t.Fatalf("no channel folder: got %v, want nil", got)
 	}
 	got := MCPServers(Scope{WorkDir: "/w", RoleDir: "/roles/a"})
 	if len(got) != 1 || got[0].Name != ServerName || got[0].Command != "/opt/bh/bothouse" || got[0].Args[0] != ServeArg {
 		t.Fatalf("servers = %+v", got)
-	}
-}
-
-func TestMCPServersOutsideChannelWithVideoReadEnabled(t *testing.T) {
-	fixedExecutable(t)
-	core.SetVideoReadEnabled(true)
-	t.Cleanup(func() { core.SetVideoReadEnabled(false) })
-	got := MCPServers(Scope{WorkDir: "/w"})
-	if len(got) != 1 || got[0].Name != ServerName {
-		t.Fatalf("video_read enabled outside channel folder: servers = %+v", got)
-	}
-	core.SetVideoReadEnabled(false)
-	if got := MCPServers(Scope{WorkDir: "/w"}); got != nil {
-		t.Fatalf("video_read disabled again: got %v, want nil", got)
 	}
 }
 
@@ -188,23 +174,6 @@ func TestServeToolError(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"isError":true`) || !strings.Contains(out.String(), "bridge down") {
-		t.Fatalf("out = %s", out.String())
-	}
-}
-
-func TestServeWithList_DispatchesDynamicTool(t *testing.T) {
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dynamic_tool","arguments":{}}}` + "\n"
-	var out bytes.Buffer
-	call := func(_ context.Context, tool string, _ json.RawMessage) (string, error) {
-		return "called:" + tool, nil
-	}
-	list := func(context.Context) ([]Tool, error) {
-		return []Tool{{Name: "dynamic_tool"}}, nil
-	}
-	if err := ServeWithList(context.Background(), strings.NewReader(in), &out, call, list); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), `"text":"called:dynamic_tool"`) {
 		t.Fatalf("out = %s", out.String())
 	}
 }

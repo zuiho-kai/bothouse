@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -275,15 +276,63 @@ func splitPaths(list string) []string {
 	return out
 }
 
-// ResolvePath returns the absolute path with every symbolic link resolved (core.ResolvePath).
+// ResolvePath returns the absolute path with every symbolic link resolved. A path that does not
+// exist yet (a file about to be written) is resolved through its nearest existing parent. It
+// fails when the path is relative or a part of it cannot be resolved (a dangling link, a link
+// loop, no permission); the caller must then refuse the path.
 func ResolvePath(path string) (string, error) {
-	return core.ResolvePath(path)
+	if !filepath.IsAbs(path) {
+		return "", errors.New("path is not absolute: " + path)
+	}
+	path = filepath.Clean(path)
+	rest := ""
+	for cur := path; ; {
+		real, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		// Lstat tells a missing entry from a dangling link: only a truly missing entry may be
+		// skipped, a link that points nowhere could be made to point anywhere later.
+		if _, lerr := os.Lstat(cur); !errors.Is(lerr, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
 }
 
 // Inside reports whether path is one of dirs or below one of them, after resolving symbolic
-// links on both sides (core.PathInsideDirs).
+// links on both sides (ResolvePath). An unresolvable path is an error, to be treated as outside.
+// A dir that cannot be resolved matches nothing.
 func Inside(path string, dirs []string) (bool, error) {
-	return core.PathInsideDirs(path, dirs)
+	real, err := ResolvePath(path)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range dirs {
+		realDir, err := ResolvePath(d)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(foldPath(realDir), foldPath(real))
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// foldPath lower-cases a path where the file system ignores case (macOS, Windows), as
+// dsh/collab/folders.mjs canonical does.
+func foldPath(p string) string {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
 }
 
 // fenceHookOff reports whether the role switched fence-guard off (its own hook switch file, in the role dir).

@@ -668,10 +668,13 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 		extraEnv = append(extraEnv, "CODEX_HOME="+codexHome)
 	}
 
+	if len(toolArgs) > 0 {
+		cliExtraArgs = append(append([]string(nil), cliExtraArgs...), toolArgs...)
+	}
 	cs, err := newCodexSession(ctx, cliBin, cliExtraArgs, workDir, model, reasoningEffort, mode, sessionID, baseURL, extraEnv, provName, systemPrompt, appendPrompt)
 	if err == nil {
 		cs.spawnOpts = spawnOpts
-		cs.fenceArgs = append(append([]string(nil), fenceArgs...), toolArgs...)
+		cs.fenceArgs = fenceArgs
 		cs.instructionsFile = instrFile
 		if forceExec {
 			cs.compactInstructions = instrText

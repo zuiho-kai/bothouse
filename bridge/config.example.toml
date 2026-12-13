@@ -657,23 +657,6 @@ level = "info" # debug, info, warn, error
 # 运行时命令：面板「生图」页输入提示词生成；管理 API POST /api/v1/image-gen。
 
 # =============================================================================
-# Native Video Understanding (video_read) / 原生视频读取工具
-# =============================================================================
-# Opt-in OpenAI Responses API `video_read` integration (e.g. gpt-6.3-astra).
-# Exposed to sessions through the bridge MCP server (`bothouse mcp-tap` → `video_read`)
-# and `bothouse video-read`. Off by default until enabled = true and an api_key is set.
-#
-# [video_read]
-# enabled   = false            # 默认关闭 / off unless enabled
-# provider  = "openai"         # 目前只支持 "openai"
-# execution = "client"         # "client" (default: local ffprobe/ffmpeg, video stays on disk) | "server" (Files API upload)
-#
-# [video_read.openai]
-# api_key   = "sk-xxx"         # 留空时在 enabled=true 下读取 OPENAI_API_KEY
-# base_url  = ""               # 留空 = https://api.openai.com/v1；自建/中转填到这里
-# model     = "gpt-6.3-astra"  # 支持原生 video_read 的模型
-
-# =============================================================================
 # Daemon Mode / 守护进程模式
 # =============================================================================
 # Run bothouse as a background service (systemd user / launchd LaunchAgent).
