@@ -68,7 +68,6 @@
 
 .room:hover {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .room:active {
@@ -507,7 +506,6 @@
 
 .msgTool:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
 }
 .msgTool:active:not(:disabled) { transform: scale(0.92); }
 .msgTool[data-bh-copied='true'] { color: var(--bh-feedback-success, #177245); }
@@ -1235,7 +1233,6 @@
 }
 
 .secondaryButton:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
   border-color: var(--dsw-alias-label-tertiary);
 }
 

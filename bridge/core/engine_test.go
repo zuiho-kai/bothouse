@@ -12792,6 +12792,43 @@ func TestCmdMemory_Add_And_Show(t *testing.T) {
 	}
 }
 
+// #3203 F: in a channel folder /memory edits the member's own persona file, not the channel
+// folder's file (which is what the per-folder agent's ProjectMemoryFile returns).
+type memoryChannelRoleAgent struct {
+	stubMemoryAgentFull
+}
+
+func (a *memoryChannelRoleAgent) Name() string { return "test-memory-channel-folder" }
+
+func TestCmdMemory_ChannelFolderUsesRoleFile(t *testing.T) {
+	roleDir := t.TempDir()
+	folder := t.TempDir()
+	roleFile := filepath.Join(roleDir, "CLAUDE.md")
+	folderFile := filepath.Join(folder, "CLAUDE.md")
+
+	RegisterAgent("test-memory-channel-folder", func(map[string]any) (Agent, error) { return &stubAgent{}, nil })
+
+	p := &stubPlatformEngine{n: "test"}
+	agent := &memoryChannelRoleAgent{stubMemoryAgentFull{projectFile: roleFile}}
+	e := NewEngine("test", agent, []Platform{p}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+	sessionKey := "test:room-1:user1"
+	routeChannelFolder(e, &Message{SessionKey: sessionKey, Folder: &MessageFolder{WorkDir: folder}})
+	if _, ok := channelFolderContext(e, sessionKey); !ok {
+		t.Fatal("channel folder route not set up")
+	}
+
+	msg := &Message{SessionKey: sessionKey, Content: "/memory add role memory", ReplyCtx: "ctx"}
+	e.handleCommand(p, msg, msg.Content)
+
+	data, err := os.ReadFile(roleFile)
+	if err != nil || !strings.Contains(string(data), "role memory") {
+		t.Fatalf("role memory file = %q, err %v", data, err)
+	}
+	if _, err := os.Stat(folderFile); !os.IsNotExist(err) {
+		t.Fatalf("channel folder memory file must stay untouched, stat err = %v", err)
+	}
+}
+
 func TestCmdMemory_Add_EmptyText_ShowsUsage(t *testing.T) {
 	tmpDir := t.TempDir()
 	p := &stubPlatformEngine{n: "test"}
