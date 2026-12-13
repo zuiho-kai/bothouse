@@ -52,9 +52,9 @@ func TestMCPServersOnlyInChannel(t *testing.T) {
 
 func TestMCPServersOutsideChannelWithRealTool(t *testing.T) {
 	fixedExecutable(t)
-	old := hasTools
-	hasTools = func() bool { return true }
-	t.Cleanup(func() { hasTools = old })
+	old := hasToolsFor
+	hasToolsFor = func(string, bool) bool { return true }
+	t.Cleanup(func() { hasToolsFor = old })
 	got := MCPServers(Scope{WorkDir: "/w"})
 	if len(got) != 1 || got[0].Name != ServerName {
 		t.Fatalf("no channel folder, a tool that is not a probe: servers = %+v", got)
@@ -190,10 +190,10 @@ func TestMCPServersForCLIComputerGating(t *testing.T) {
 	if got := MCPServersForCLI(Scope{WorkDir: "/w", RoleDir: "/roles/a"}, "codex"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli codex") {
 		t.Fatalf("codex in channel args = %+v", got)
 	}
-	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "claudecode"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli claudecode") {
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "claudecode"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli claudecode") || !strings.Contains(strings.Join(got[0].Args, " "), "--desktop") {
 		t.Fatalf("claudecode on desktop args = %+v", got)
 	}
-	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "acp"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli acp") {
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "acp"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli acp") || !strings.Contains(strings.Join(got[0].Args, " "), "--desktop") {
 		t.Fatalf("acp/dsh on desktop args = %+v", got)
 	}
 
@@ -201,7 +201,7 @@ func TestMCPServersForCLIComputerGating(t *testing.T) {
 	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "claudecode"); got != nil {
 		t.Fatalf("non-desktop outside channel must not mount tools: %+v", got)
 	}
-	if got := MCPServersForCLI(Scope{WorkDir: "/w", RoleDir: "/roles/a"}, "claudecode"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--no-desktop") {
+	if got := MCPServersForCLI(Scope{WorkDir: "/w", RoleDir: "/roles/a"}, "claudecode"); len(got) != 1 || strings.Contains(strings.Join(got[0].Args, " "), "--desktop") {
 		t.Fatalf("non-desktop in channel args = %+v", got)
 	}
 }

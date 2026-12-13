@@ -19,8 +19,10 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+const agentName = "claudecode"
+
 func init() {
-	core.RegisterAgent("claudecode", New)
+	core.RegisterAgent(agentName, New)
 }
 
 // Agent drives Claude Code CLI using --input-format stream-json
@@ -315,7 +317,7 @@ func normalizePermissionMode(raw string) string {
 	}
 }
 
-func (a *Agent) Name() string           { return "claudecode" }
+func (a *Agent) Name() string           { return agentName }
 func (a *Agent) CLIBinaryName() string  { return a.cmd }
 func (a *Agent) CLIDisplayName() string { return "Claude" }
 

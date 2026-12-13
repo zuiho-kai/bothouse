@@ -464,9 +464,6 @@ func init() {
 }
 
 func runCuaTapTool(ctx context.Context, spec cuaToolSpec, call TapCall) ([]TapContent, error) {
-	if !IsDesktop() {
-		return nil, ErrDesktopRequired
-	}
 	parsed, err := prepareCuaArgs(spec, call.Args, call.Caller.SessionKey)
 	if err != nil {
 		return nil, err
@@ -489,11 +486,7 @@ func runCuaTapTool(ctx context.Context, spec cuaToolSpec, call TapCall) ([]TapCo
 	if len(res.Content) == 0 {
 		return []TapContent{{Type: "text", Text: res.Text}}, nil
 	}
-	out := make([]TapContent, 0, len(res.Content))
-	for _, c := range res.Content {
-		out = append(out, TapContent(c))
-	}
-	return out, nil
+	return res.Content, nil
 }
 
 func prepareCuaArgs(spec cuaToolSpec, raw json.RawMessage, sessionKey string) (map[string]any, error) {

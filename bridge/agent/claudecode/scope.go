@@ -125,7 +125,7 @@ func appendStrings(have any, add []string) []any {
 // scopeToolArgs mounts the session's bridge tools (--mcp-config). env is the session's env, so
 // the bridge server learns its caller (CC_PROJECT, CC_SESSION_KEY). Nil when the session mounts nothing (scope.MCPServers).
 func scopeToolArgs(sc scope.Scope, env []string) []string {
-	return scope.ClaudeArgs(scope.MCPServersForCLI(sc, "claudecode"), env)
+	return scope.ClaudeArgs(scope.MCPServersForCLI(sc, agentName), env)
 }
 
 // scopeArgs runs both for StartSession: the extra CLI args and the env to merge.

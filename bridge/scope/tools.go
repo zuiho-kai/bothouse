@@ -23,8 +23,8 @@ var callerEnv = []string{"CC_PROJECT", "CC_SESSION_KEY", "CC_DATA_DIR"}
 // executable is the bridge binary; a variable so tests can fix it.
 var executable = os.Executable
 
-// hasTools is HasTools; a variable so tests can fix it.
-var hasTools = HasTools
+// hasToolsFor is core.HasTapToolsFor; a variable so tests can fix it.
+var hasToolsFor = core.HasTapToolsFor
 
 // isDesktop reports whether the bridge runs inside a desktop app; a variable so tests can fix it.
 var isDesktop = core.IsDesktop
@@ -50,11 +50,7 @@ func MCPServers(sc Scope) []MCPServer {
 // omitted when not running inside the desktop app.
 func MCPServersForCLI(sc Scope, cli string) []MCPServer {
 	desktop := isDesktop()
-	hasNonProbe := hasTools()
-	if cli != "" {
-		hasNonProbe = core.HasTapToolsFor(cli, desktop)
-	}
-	if !sc.InChannel() && !hasNonProbe {
+	if !sc.InChannel() && !hasToolsFor(cli, desktop) {
 		return nil
 	}
 	bin, err := executable()
@@ -65,9 +61,9 @@ func MCPServersForCLI(sc Scope, cli string) []MCPServer {
 	args := []string{ServeArg}
 	if cli != "" {
 		args = append(args, "--cli", cli)
-		if !desktop {
-			args = append(args, "--no-desktop")
-		}
+	}
+	if desktop {
+		args = append(args, "--desktop")
 	}
 	return []MCPServer{{
 		Name:    ServerName,

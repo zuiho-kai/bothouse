@@ -23,31 +23,15 @@ import (
 // CC_SESSION_KEY (core/role_env.go), and every tool call goes to the bridge's /tap route, which
 // records and runs it (core/api_tap.go). stdout carries the protocol only.
 func runMCPTap(args []string) {
-	const usage = "Usage: bothouse mcp-tap [--cli <name>] [--no-desktop]   (started by the agent CLI as an MCP server)"
-	var cli string
-	noDesktop := false
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-h", "--help", "help":
-			fmt.Println(usage)
-			return
-		case "--no-desktop":
-			noDesktop = true
-		case "--cli":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, usage)
-				os.Exit(1)
-			}
-			i++
-			cli = strings.TrimSpace(args[i])
-		default:
-			if strings.HasPrefix(args[i], "--cli=") {
-				cli = strings.TrimSpace(strings.TrimPrefix(args[i], "--cli="))
-			} else {
-				fmt.Fprintln(os.Stderr, usage)
-				os.Exit(1)
-			}
-		}
+	const usage = "Usage: bothouse mcp-tap [--cli <name>] [--desktop]   (started by the agent CLI as an MCP server)"
+	cli, desktop, showHelp, err := parseMCPTapArgs(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(1)
+	}
+	if showHelp {
+		fmt.Println(usage)
+		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -56,7 +40,7 @@ func runMCPTap(args []string) {
 	sessionKey := envSessionKey()
 	opts := scope.ServeOptions{
 		CLI:     cli,
-		Desktop: !noDesktop && core.IsDesktop(),
+		Desktop: desktop,
 		CallContent: func(ctx context.Context, tool string, args json.RawMessage) ([]core.TapContent, error) {
 			return mcpTapCallContent(ctx, sock, core.TapRequest{Project: project, SessionKey: sessionKey, Tool: tool, Args: args})
 		},
@@ -65,6 +49,32 @@ func runMCPTap(args []string) {
 		fmt.Fprintln(os.Stderr, "mcp-tap:", err)
 		os.Exit(1)
 	}
+}
+
+func parseMCPTapArgs(args []string) (cli string, desktop, showHelp bool, err error) {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help", "help":
+			return "", false, true, nil
+		case "--desktop":
+			desktop = true
+		case "--no-desktop":
+			desktop = false
+		case "--cli":
+			if i+1 >= len(args) {
+				return "", false, false, errors.New("missing --cli value")
+			}
+			i++
+			cli = strings.TrimSpace(args[i])
+		default:
+			if strings.HasPrefix(args[i], "--cli=") {
+				cli = strings.TrimSpace(strings.TrimPrefix(args[i], "--cli="))
+			} else {
+				return "", false, false, fmt.Errorf("unknown argument: %s", args[i])
+			}
+		}
+	}
+	return cli, desktop, false, nil
 }
 
 // mcpTapCall sends one tool call to the bridge and waits for its answer. The wait has no time

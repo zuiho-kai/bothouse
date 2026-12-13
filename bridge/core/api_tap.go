@@ -34,12 +34,7 @@ type TapRequest struct {
 }
 
 // TapContent is one MCP content block returned by a bridge tool call.
-type TapContent struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
-	MimeType string `json:"mimeType,omitempty"`
-}
+type TapContent = MCPContent
 
 // TapResponse is the answer to one tool call: the tool's text/content blocks, or its error text with IsError.
 type TapResponse struct {
@@ -123,15 +118,21 @@ func TapTools() []TapTool {
 	return out
 }
 
-// TapToolAvailable reports whether t should be offered to cli under desktop mode.
-func TapToolAvailable(t TapTool, cli string, desktop bool) bool {
+// CheckTapToolAvailable is the single gating check shared by mount, MCP listing/dispatch,
+// and /tap execution.
+func CheckTapToolAvailable(t TapTool, cli string, desktop bool) error {
 	if t.DesktopOnly && !desktop {
-		return false
+		return ErrDesktopRequired
 	}
 	if cli != "" && slices.Contains(t.ExcludeCLIs, cli) {
-		return false
+		return fmt.Errorf("bridge tool %s is disabled for %s (use native capability)", t.Name, cli)
 	}
-	return true
+	return nil
+}
+
+// TapToolAvailable reports whether t should be offered to cli under desktop mode.
+func TapToolAvailable(t TapTool, cli string, desktop bool) bool {
+	return CheckTapToolAvailable(t, cli, desktop) == nil
 }
 
 // TapToolsFor returns registered bridge tools available to cli under desktop mode.
@@ -222,11 +223,12 @@ func runTapTool(ctx context.Context, e *Engine, tool TapTool, call TapCall) (str
 }
 
 func runTapToolContent(ctx context.Context, e *Engine, tool TapTool, call TapCall) (TapResponse, error) {
-	if tool.DesktopOnly && !IsDesktop() {
-		return TapResponse{}, ErrDesktopRequired
+	cli := ""
+	if e != nil && e.agent != nil {
+		cli = e.agent.Name()
 	}
-	if e != nil && e.agent != nil && slices.Contains(tool.ExcludeCLIs, e.agent.Name()) {
-		return TapResponse{}, fmt.Errorf("bridge tool %s is disabled for %s (use native capability)", tool.Name, e.agent.Name())
+	if err := CheckTapToolAvailable(tool, cli, IsDesktop()); err != nil {
+		return TapResponse{}, err
 	}
 	if tool.Approval != nil {
 		if what, ask := tool.Approval(call.Args); ask {
@@ -314,19 +316,49 @@ var (
 
 var errTapDenied = errors.New("the user denied this tool call")
 
-// askTapApproval asks the user about one tool call through the session's running turn and waits
-// for the answer. It returns nil only on "allow".
-func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string, alwaysAsk bool) error {
-	sessionKey := call.Caller.SessionKey
+func tapAskLineForSession(e *Engine, sessionKey string) *tapAskLine {
+	if e == nil {
+		return nil
+	}
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[e.interactiveKeyForSessionKeyLocked(sessionKey)]
 	e.interactiveMu.Unlock()
-	var line *tapAskLine
-	if state != nil {
-		state.mu.Lock()
-		line = state.tapAsks
-		state.mu.Unlock()
+	if state == nil {
+		return nil
 	}
+	state.mu.Lock()
+	line := state.tapAsks
+	state.mu.Unlock()
+	return line
+}
+
+func sendTapPermissionEvent(ctx context.Context, line *tapAskLine, ev Event) (PermissionResult, error) {
+	answer := make(chan PermissionResult, 1)
+	tapWaiters.Store(ev.RequestID, answer)
+	defer tapWaiters.Delete(ev.RequestID)
+
+	closed := errors.New("the turn ended before the user answered")
+	select {
+	case line.ch <- ev:
+	case <-line.done:
+		return PermissionResult{}, closed
+	case <-ctx.Done():
+		return PermissionResult{}, ctx.Err()
+	}
+	select {
+	case result := <-answer:
+		return result, nil
+	case <-line.done:
+		return PermissionResult{}, closed
+	case <-ctx.Done():
+		return PermissionResult{}, ctx.Err()
+	}
+}
+
+// askTapApproval asks the user about one tool call through the session's running turn and waits
+// for the answer. It returns nil only on "allow".
+func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string, alwaysAsk bool) error {
+	line := tapAskLineForSession(e, call.Caller.SessionKey)
 	if line == nil {
 		return fmt.Errorf("%s needs the user's approval, and this session has no running turn to ask in", call.Tool)
 	}
@@ -337,36 +369,21 @@ func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string, a
 		what = string(call.Args)
 	}
 	id := fmt.Sprintf("%s%d", tapRequestPrefix, tapRequestSeq.Add(1))
-	answer := make(chan PermissionResult, 1)
-	tapWaiters.Store(id, answer)
-	defer tapWaiters.Delete(id)
-
 	ev := Event{Type: EventPermissionRequest, RequestID: id, ToolName: call.Tool, ToolInput: what, ToolInputRaw: raw}
 	if alwaysAsk {
 		ev.Metadata = map[string]any{MetaAlwaysAskPermission: true}
 	}
-	closed := errors.New("the turn ended before the user answered")
-	select {
-	case line.ch <- ev:
-	case <-line.done:
-		return closed
-	case <-ctx.Done():
-		return ctx.Err()
+	result, err := sendTapPermissionEvent(ctx, line, ev)
+	if err != nil {
+		return err
 	}
-	select {
-	case result := <-answer:
-		if strings.EqualFold(strings.TrimSpace(result.Behavior), "allow") {
-			return nil
-		}
-		if msg := strings.TrimSpace(result.Message); msg != "" {
-			return errors.New(msg)
-		}
-		return errTapDenied
-	case <-line.done:
-		return closed
-	case <-ctx.Done():
-		return ctx.Err()
+	if strings.EqualFold(strings.TrimSpace(result.Behavior), "allow") {
+		return nil
 	}
+	if msg := strings.TrimSpace(result.Message); msg != "" {
+		return errors.New(msg)
+	}
+	return errTapDenied
 }
 
 // tapPermissionSession returns the session a permission answer goes to: for a bridge tool's
