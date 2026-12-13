@@ -55,6 +55,27 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(out[1][2], "就按这个改")
         self.assertTrue(_source.is_user(out[1][1], out[1][2]))
 
+    def test_unknown_sender_recovered_only_from_matching_bridge_receipt(self):
+        now = dt.datetime.now().astimezone()
+        stamp = now.strftime("%m-%d %H:%M")
+        path = self.write("## 用户原话\n旧要求\n", f"### {stamp} {_source.UNKNOWN_WHO}\n带书来\n")
+        def receipt(name, text, chat="discord:42", human=True):
+            return json.dumps(dict(time=now.isoformat(), source="bridge", type="message", project="proj",
+                                   session_key=chat, text="（最新，回这条）\n" + text,
+                                   data=dict(trigger="user", human=human, user=name)))
+        events = [receipt("alice", "带书来"), receipt("bob", "带书来", "discord:7"),
+                  receipt("alice", "相同"), receipt("bob", "相同"), receipt("helper", "催办", human=False)]
+        (self.tmp / "events.jsonl").write_text("\n".join(events))
+        with patch.dict(os.environ, {"CC_DATA_DIR": str(self.tmp)}), patch.object(_source, "_history", return_value=([], [])):
+            keys = {(stamp, text) for text in ("带书来", "相同", "催办")}
+            self.assertEqual(_source._verified_senders("discord:42", "proj", keys), {(stamp, "带书来"): "alice"})
+            self.assertEqual(_source._verified_senders("discord:42", "other", keys), {})
+            _source.append_new(path, "discord:42", "proj")
+            _source.append_new(path, "discord:42", "proj")
+        self.assertEqual(_source.read_dump(_source.dump_path(path)),
+                         [(stamp, _source.UNKNOWN_WHO, "带书来"), (stamp, "alice", "带书来")])
+        self.assertNotIn("带书来", self.notes.read_text())
+
     def test_relay_text(self):
         fresh = [("11-24 15:00", "zuiho", "标题别动")]
         out = _source.relay_text(fresh, "用户让改副标题")

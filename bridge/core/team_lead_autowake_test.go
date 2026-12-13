@@ -84,6 +84,19 @@ func TestStuckItemWakesLeadWithoutPost(t *testing.T) {
 	}
 }
 
+func TestIdleWakeEscalatesOnlyToLead(t *testing.T) {
+	calls := captureLeadAutowake(t)
+	engine, platform, _, handoff := watchFixtureBoard(t, "", "读书会邀请", 42)
+	forgetTurnFact("discord:ws1")
+	writeReleaseBoard(t, engine, map[string]any{"id": 42, "chat": "discord:chatA", "ws": "discord:ws1"})
+	handoff.Idle = watchIdleState{Ended: time.Now().Add(-time.Minute), Wakes: 2, Reported: true, ToLead: true}
+	idleWatchSeed(t, engine, "discord:ws1", false, handoff)
+	wakeLeadRound(engine, &teamChatState{}, nil, time.Now())
+	if len(*calls) != 1 || (*calls)[0].board != 42 || len(platform.sentTo("discord:chatA")) != 0 {
+		t.Fatalf("idle escalation calls=%v posts=%v", *calls, platform.sentTo("discord:chatA"))
+	}
+}
+
 // #2203: keep-running (default on) wakes a chat's lead once after its work has run out for
 // keepRunningAfter, not during a short gap, and not again until there is new work that runs out.
 func TestKeepRunningWakesLeadOnceWhenWorkRunsOut(t *testing.T) {

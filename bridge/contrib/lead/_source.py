@@ -626,6 +626,44 @@ def cited(text, cite):
     return False
 
 
+def _verified_senders(chat, project, unresolved):
+    import datetime as dt
+    if not unresolved or not project:
+        return {}
+    data = Path(os.environ.get("CC_DATA_DIR") or Path.home() / ".bothouse")
+    pairs = []
+    for filename in ("events.jsonl.1", "events.jsonl"):
+        try:
+            stream = (data / filename).open(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with stream:
+            for line in stream:
+                if chat not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                    if (event.get("source") != "bridge" or event.get("type") != "message" or
+                            event.get("project") != project or event.get("session_key") != chat):
+                        continue
+                    stamp = dt.datetime.fromisoformat(event["time"].replace("Z", "+00:00")).astimezone()
+                except (ValueError, KeyError, AttributeError):
+                    continue
+                body = event.get("text") or ""
+                if not isinstance(body, str) or body.endswith("...") or len(_LATEST.findall(body)) != 1:
+                    continue
+                text = latest_parts(body)[2]
+                key = (stamp.strftime("%m-%d %H:%M"), text)
+                if key not in unresolved:
+                    continue
+                meta = event.get("data") or {}
+                author = meta.get("user") if isinstance(meta, dict) and meta.get("human") is True and meta.get("trigger") == "user" else None
+                if not isinstance(author, str) or len(author.splitlines()) != 1 or _leading_bot(text):
+                    author = None
+                pairs.append((key, author or UNKNOWN_WHO))
+    return {key: name for key, name in _unique_senders(pairs).items() if is_user(name, key[1])}
+
+
 def append_new(path, chat, project=None, cite=""):
     """续派、转话时：聊天频道里上次导出之后新说的话追加进 <交接>.原话.md，返回其中用户说的 [(「MM-DD HH:MM」, 谁, 原文)]。
     上次导出到哪 = 原话文件的修改时间；没有原话文件（旧交接、当时没导成）就不导。出任何错返回 []，不拦续派和转话。
@@ -638,8 +676,21 @@ def append_new(path, chat, project=None, cite=""):
         start = dt.datetime.fromtimestamp(dump.stat().st_mtime).astimezone()
         msgs, _ = _history(chat, project or os.environ.get("CC_PROJECT", ""), start)
         mine = Path(lead_path(path))
-        old = {(who, _norm(text)) for _, who, text in read_dump(dump) + read_dump(mine)}  # 主角色的话按全文对，全文在她那份里
+        previous = read_dump(dump)
+        old = {(who, _norm(text)) for _, who, text in previous + read_dump(mine)}  # 主角色的话按全文对，全文在她那份里
         msgs = [m for m in msgs if (m[1], _norm(m[2])) not in old]
+        unknown = {(when, text) for when, who, text in previous if who == UNKNOWN_WHO}
+        unknown.update((ts[5:16].replace("T", " "), text) for ts, who, text in msgs if who == UNKNOWN_WHO)
+        verified = _verified_senders(chat, project or os.environ.get("CC_PROJECT", ""), unknown)
+        corrections = [(when, verified[when, text], text) for when, who, text in previous
+                       if who == UNKNOWN_WHO and (when, text) in verified and (verified[when, text], _norm(text)) not in old]
+        if corrections:
+            with dump.open("a", encoding="utf-8") as fh:
+                fh.write("\n# 追加：发言人更正（同频道收信记录核实，替代对应的来源不明标记）\n\n")
+                for when, author, text in corrections:
+                    fh.write(f"### {when} {author}\n{text}\n\n")
+        msgs = [(ts, verified.get((ts[5:16].replace("T", " "), text), who) if who == UNKNOWN_WHO else who, text)
+                for ts, who, text in msgs]
         other = _caller_chat(chat)
         said_other = []
         if other and cite:  # 别的频道说到这件活、由那边的主角色转过来：转话引了的那几句用户原话一起导进来（#2303）
