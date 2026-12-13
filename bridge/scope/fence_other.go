@@ -8,3 +8,7 @@ package scope
 func osShellFence(string) bool {
 	return false
 }
+
+// claudeToolCheck is only consulted on Windows; elsewhere the CLI's setting is not the only thing
+// holding a fenced session.
+func claudeToolCheck() bool { return true }

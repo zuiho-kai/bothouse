@@ -48,6 +48,8 @@ describe('Wiki galaxy sub-page', () => {
     await act(async () => { c = renderPage(); });
     expect(fetchPage).toHaveBeenCalled();
     expect(c.querySelector('iframe')).not.toBeNull();
+    expect(c.textContent).not.toContain('nav.dashboard');
+    expect(c.textContent).not.toContain('wikiGalaxy.open');
   });
 
   it('keeps the frame absent until the availability check finishes', () => {

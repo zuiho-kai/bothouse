@@ -37,7 +37,11 @@ func (e *Engine) reassignFailedWork(a idleAssignment, h TeamHandoff) bool {
 	plat, _, _ := strings.Cut(a.key, ":")
 	sender := e.watchSender(h)
 	if p := sender.lookupReadyPlatform(plat); p != nil {
-		text := sender.i18n.Tf(MsgWatchFailReassigned, e.DisplayName(), h.Title, target.DisplayName())
+		msg := MsgWatchFailReassigned
+		if h.Idle.Hopeless {
+			msg = MsgWatchHopelessReassigned
+		}
+		text := sender.i18n.Tf(msg, e.DisplayName(), h.Title, target.DisplayName())
 		if err := newHandoffWatch(sender).sendOwner(p, h, text); err != nil {
 			slog.Warn("watch reassign: notice failed", "error", err)
 		}

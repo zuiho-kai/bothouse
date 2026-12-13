@@ -203,3 +203,24 @@ func TestAccessFenceLevelInjected(t *testing.T) {
 		t.Errorf("ask fence = %q, want %q (not off)", got, want)
 	}
 }
+
+func TestLevelWindowsClaudeToolCheck(t *testing.T) {
+	sc := Scope{WorkDir: "/w", RoleDir: "/r", Mode: "default"}
+	if got := levelOn("claudecode", sc, "windows", true); got != FenceHalf {
+		t.Errorf("Claude Code 2.1.314+ on Windows = %v, want half", got)
+	}
+	// An older CLI ignores the setting that would hold its file tools; never claim half.
+	if got := levelOn("claudecode", sc, "windows", false); got != FenceRemind {
+		t.Errorf("old Claude Code on Windows = %v, want remind", got)
+	}
+	// The version gate belongs to Claude Code only: DSH and pi are held by their hook.
+	for _, cli := range []string{"dsh", "pi"} {
+		if got := levelOn(cli, sc, "windows", false); got != FenceHalf {
+			t.Errorf("%s on Windows = %v, want half", cli, got)
+		}
+	}
+	// macOS keeps the sandbox answer regardless of the setting's version.
+	if got := levelOn("claudecode", sc, "darwin", false); got != FenceFull {
+		t.Errorf("Claude Code on macOS = %v, want full", got)
+	}
+}

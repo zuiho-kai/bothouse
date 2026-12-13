@@ -11,9 +11,9 @@ import (
 	"time"
 )
 
-// Every outcome kind and reason: only "broken: bridge_stopping" keeps the journal entry in
-// step 1; every other end deletes it as before.
-func TestTurnOutcomeKeepsEntryOnlyBridgeStopping(t *testing.T) {
+// Every outcome kind and reason: bridge_stopping and the breaks the supervisor owns keep the
+// journal entry; done, stopped, superseded and the bridge's own retries delete it.
+func TestTurnOutcomeKeepsEntryForBreaks(t *testing.T) {
 	cases := []struct {
 		name string
 		out  turnOutcome
@@ -30,14 +30,21 @@ func TestTurnOutcomeKeepsEntryOnlyBridgeStopping(t *testing.T) {
 		{"superseded new message", outcomeSuperseded(outcomeReasonNewMessage), false},
 		{"broken bridge stopping", outcomeBroken(outcomeReasonBridgeStopping), true},
 		{"broken bridge stopping with class", outcomeBrokenBy(outcomeReasonBridgeStopping, errClassTransient, time.Time{}, ""), true},
-		{"broken agent error", outcomeBrokenBy(outcomeReasonAgentError, errClassRateLimit, time.Now().Add(time.Hour), ""), false},
-		{"broken process exit", outcomeBroken(outcomeReasonProcessExit), false},
-		{"broken idle timeout", outcomeBroken(outcomeReasonIdleTimeout), false},
-		{"broken max turn time", outcomeBroken(outcomeReasonMaxTurnTime), false},
-		{"broken scheduled limit", outcomeBroken(outcomeReasonScheduledLimit), false},
-		{"broken send failed", outcomeBroken(outcomeReasonSendFailed), false},
+		{"broken agent error", outcomeBrokenBy(outcomeReasonAgentError, errClassRateLimit, time.Now().Add(time.Hour), ""), true},
+		{"broken process exit", outcomeBroken(outcomeReasonProcessExit), true},
+		{"broken idle timeout", outcomeBroken(outcomeReasonIdleTimeout), true},
+		{"broken max turn time", outcomeBroken(outcomeReasonMaxTurnTime), true},
+		{"broken scheduled limit", outcomeBroken(outcomeReasonScheduledLimit), true},
+		{"broken send failed", outcomeBroken(outcomeReasonSendFailed), true},
 		{"broken capacity deferred", outcomeBrokenBy(outcomeReasonCapacityDeferred, errClassCapacity, time.Now(), ""), false},
-		{"broken no result", outcomeBroken(outcomeReasonNoResult), false},
+		{"broken no result", outcomeBroken(outcomeReasonNoResult), true},
+		{"broken quota exhausted", outcomeBrokenBy(outcomeReasonQuotaExhausted, errClassPermanent, time.Time{}, ""), true},
+		{"broken quota cooling (never sent)", outcomeBroken(outcomeReasonQuotaCooling), false},
+		{"broken capacity retry", outcomeBrokenBy(outcomeReasonCapacityRetry, errClassCapacity, time.Time{}, ""), false},
+		{"broken prompt too long", outcomeBroken(outcomeReasonPromptTooLong), false},
+		{"broken resume failed", outcomeBroken(outcomeReasonResumeFailed), false},
+		{"broken refused", outcomeBroken(outcomeReasonRefused), false},
+		{"broken cheap lane failed", outcomeBroken(outcomeReasonCheapLaneFailed), false},
 		{"unknown", turnOutcome{}, false},
 		// bridge_stopping is a broken reason; under another kind it keeps nothing.
 		{"stopped bridge stopping", outcomeStopped(outcomeReasonBridgeStopping), false},
@@ -283,6 +290,11 @@ func TestTurnOutcomeJournalEndDeleteOrMark(t *testing.T) {
 			if stopping {
 				if len(list) != 1 || !list[0].Interrupted {
 					t.Fatalf("stopping %s/%s: want kept+marked, got %+v", out.Kind, out.Reason, list)
+				}
+			} else if out.Kind == turnOutcomeBroken {
+				// #2885 step 2: a break is kept, with how it ended, for the supervisor.
+				if len(list) != 1 || !list[0].Interrupted || list[0].Outcome == nil || list[0].Outcome.Reason != out.Reason || list[0].BreakCount != 1 {
+					t.Fatalf("%s/%s: want kept for the supervisor, got %+v", out.Kind, out.Reason, list)
 				}
 			} else if len(list) != 0 {
 				t.Fatalf("%s/%s: want deleted, got %+v", out.Kind, out.Reason, list)

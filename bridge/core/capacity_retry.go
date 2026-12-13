@@ -51,6 +51,12 @@ func isModelCapacityError(msg string) bool {
 	return strings.Contains(msg, "at capacity")
 }
 
+// A Messages stream can open successfully and end without its terminal event.
+// ACP may forward only this diagnostic, without the upstream HTTP status.
+func isIncompleteUpstreamStream(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "stream ended before message_stop")
+}
+
 // ---- #134: rate limits (HTTP 429) ----
 //
 // 用户 2026-11-04 17:07「可以」：中转 429 按 Retry-After 退避加抖动. A turn that fails with a 429
@@ -96,7 +102,12 @@ func isRateLimitError(msg string) bool {
 // error seen 11-04), and content-safety blocks.
 var transientErrorRE = regexp.MustCompile(`(?i)stream disconnected|transport (?:failed|error)|could not reach|request failed \((?:stream error|5\d\d)\)|request to \S+ failed|connection error|fetch failed|socket hang up|premature close|\bE(?:CONNRESET|CONNREFUSED|TIMEDOUT|PIPE|AI_AGAIN)\b|stream (?:closed|ended|terminated|interrupted)|adapter_eof|\bEOF\b|connection (?:reset|refused|closed)|broken pipe|socks5 (?:upstream|socket)|idle timeout|\btime(?:d)? ?out\b|timeout|\b50[234]\b|\b529\b|bad gateway|service unavailable|gateway timeout|temporarily unavailable|overloaded|稍后重试|上游请求超时|上游连接中断|上游服务异常|首字超时|请求超时`)
 
-var permanentErrorRE = regexp.MustCompile(`(?i)\b40[0-3]\b|unauthori[sz]ed|forbidden|invalid api key|authentication|认证失败|鉴权|insufficient balance|余额不足|quota|resource_exhausted|content[ _-]?(?:filter|policy)|safety|内容安全|违规`)
+var permanentErrorRE = regexp.MustCompile(`(?i)\b40[0-3]\b|unauthori[sz]ed|forbidden|invalid api key|authentication|认证失败|鉴权|insufficient balance|余额不足|quota|resource_exhausted|content[ _-]?(?:filter|policy)|safety|内容安全|违规|` + missingSetupErrorPattern)
+
+// missingSetupErrorPattern: a missing key or a lost login; resending the same turn never gets
+// past it, someone has to set it up (#2897: DSH's 「no API key for provider route」 was classed
+// "other", resumed twice in vain and handed on a minute late).
+const missingSetupErrorPattern = `no api[ _-]?key|missing (?:an? )?api[ _-]?key|api[ _-]?key (?:is )?(?:missing|required|not (?:set|found|configured))|not logged in|(?:login|log in|sign in) (?:is )?required|please (?:log ?in|sign ?in|re-?authenticate|run \S+ login)|(?:token|credentials?) (?:has |have )?(?:expired|been revoked)|invalid_grant|未登录|请先登录|登录(?:已)?(?:失效|过期)|(?:密钥|令牌)(?:无效|缺失|已过期)`
 
 // isTransientError: a failure that resending the same turn may get past (429s included). A
 // "temporarily unavailable" sent with a 403 (seen 11-04 from the relay) still counts as temporary.
@@ -120,6 +131,8 @@ const (
 	errClassTransient                   // other temporary failure: back off, then re-send
 	errClassRetryOnce                   // unclear cause: exactly one re-send
 	errClassPermanent                   // never retried
+
+	errClassIncompleteStream // opened successfully but missing its terminal event
 )
 
 // retryable: the class goes through runTurnWithCapacityRetry.
@@ -142,6 +155,12 @@ func classifyEventError(ev Event) errorClass {
 func classifyError(kind ErrorKind, status int, msg string) errorClass {
 	if isModelCapacityError(msg) {
 		return errClassCapacity // only ever a sentence from codex; no status goes with it
+	}
+	if (status == 0 || status == 200) && isIncompleteUpstreamStream(msg) {
+		return errClassIncompleteStream
+	}
+	if isModelNotFoundError(msg) {
+		return errClassPermanent // relays send it as 503; a re-send gets the same answer
 	}
 	switch kind {
 	case ErrorKindRateLimit:
@@ -420,7 +439,10 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		alive := state.agentSession != nil && state.agentSession.Alive()
 		state.mu.Unlock()
 		if !failed {
-			e.capacityReset()
+			// Keep any existing cooldown when the upstream stream ends incomplete.
+			if lastClass != errClassIncompleteStream {
+				e.capacityReset()
+			}
 			// A probe only proves the model is back when the turn actually finished
 			// cleanly: a 503 (or any error event) must leave the cooldown alone.
 			if probe && !errored {

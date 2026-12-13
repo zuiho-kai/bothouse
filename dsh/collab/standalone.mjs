@@ -6,8 +6,8 @@
 //
 //   node standalone.mjs --data <dir> --port <port> [--workspace <dir>]
 //
-// Listens on 127.0.0.1 only. A request from the browser counts as the owner when its Host is this
-// machine's loopback and any Origin it sends is this page's own (a web page elsewhere cannot post here).
+// Listens on 127.0.0.1 only. Browsers enter through the management panel's authenticated proxy.
+// Internal callers prove ownership with the private discovery credential (local-host.mjs).
 // `Origin: null` (a sandboxed frame, a file:// page, the CSP-sandboxed `?view=page` attachment) is
 // someone else, and so is a browser's Sec-Fetch-Site other than same-origin / none (#2190 审查 1).
 // The state file <data>/standalone.json says which pid and port serve the page (bothouse reads it).
@@ -16,6 +16,8 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'no
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultBridgeConfig, managementSettings } from './bridge-files.mjs';
+import { dialHost } from './panel.mjs';
 
 export const STATE_FILE = 'standalone.json';
 
@@ -43,14 +45,11 @@ export function parseArgs(argv) {
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 // The page's own addresses (plugin.mjs browserRoute answers them with the page shell).
-const PAGE_PATHS = new Set(['/collab', '/collab/desk', '/collab/wiki-galaxy']);
+const PAGE_PATHS = new Set(['/collab', '/collab/desk', '/collab/wiki-galaxy', '/collab/devices']);
 
 /**
- * #2703: a link from the bothouse panel (127.0.0.1:<panel port>) to this page is another port of the same
- * host, so the browser sends Sec-Fetch-Site: same-site, and the page answered 「请先在同一个浏览器打开 DSH
- * 网页登录」 to every user who opened it from the panel in a browser. A top-level GET of the page itself is let
- * through like a typed address: it only loads the page shell (another site cannot read it), its later calls
- * are same-origin, and a frame (Sec-Fetch-Dest: iframe) or any other request stays refused.
+ * Links from the panel use another port and carry same-site metadata. Let document navigations
+ * reach the sign-in redirect, while cross-origin API requests and frames remain refused.
  */
 function pageNavigation(req) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
@@ -60,7 +59,7 @@ function pageNavigation(req) {
   return PAGE_PATHS.has(path);
 }
 
-/** undefined = the owner; else the HTTP status to refuse with. */
+/** The origin fence alone never establishes an owner's identity. */
 export function rejection(req, port) {
   const host = String(req.headers.host ?? '').toLowerCase();
   const name = host.replace(/:\d+$/, '');
@@ -74,7 +73,7 @@ export function rejection(req, port) {
     try { u = new URL(origin); } catch { return 403; } // 'null' lands here too
     if (u.protocol !== 'http:' || !LOOPBACK_HOSTS.has(u.hostname.toLowerCase().replace(/^::1$/, '[::1]')) || Number(u.port || 80) !== port) return 403;
   }
-  return undefined;
+  return 401;
 }
 
 const consoleLogger = {
@@ -108,6 +107,22 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
     if (path === undefined) return fail(res, 400, `bad url ${req.url}`);
     if (path === '/' || path === '') {
       res.writeHead(302, { location: '/collab' });
+      return res.end();
+    }
+    const pageRequest = PAGE_PATHS.has(path.replace(/\/+$/, '')) ||
+      (path.startsWith('/collab/') && req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document');
+    if (pageRequest && (req.method === 'GET' || req.method === 'HEAD')
+      && req.headers['x-collab-local'] === undefined && rejection(req, listenPort) !== 403) {
+      let settings;
+      try { settings = managementSettings(readFileSync(defaultBridgeConfig(), 'utf8')); } catch {}
+      if (!settings?.enabled) {
+        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ error: 'management sign-in unavailable' }));
+      }
+      const next = new URL(req.url, 'http://127.0.0.1');
+      next.searchParams.delete('token');
+      res.writeHead(303, { location: `http://${dialHost(settings.host)}:${settings.port}/dsh${next.pathname}${next.search}`,
+        'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
       return res.end();
     }
     const route = routes.filter(r => path === r.path || path.startsWith(`${r.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];

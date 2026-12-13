@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-// Turn outcome: every end of a journaled turn names how it ended (journalTurnEnd). Step 1 of
-// the stall root-cause plan only records and logs it; what happens to the journal entry is
-// unchanged (turnOutcomeKeepsEntry). A later step keeps and resumes the "broken" ones.
+// Turn outcome: every end of a journaled turn names how it ended (journalTurnEnd). A broken
+// turn nobody else picks up keeps its journal entry and goes to the break supervisor
+// (turn_supervise.go), which resumes it or hands it to whoever started it (#2885 step 2).
 
 // turnOutcomeKind is how a turn ended.
 type turnOutcomeKind string
@@ -43,6 +43,8 @@ const (
 	outcomeReasonRefused          = "refused"
 	outcomeReasonCheapLaneFailed  = "cheap_lane_failed"
 	outcomeReasonNoResult         = "ended_without_result"
+	outcomeReasonQuotaExhausted   = "quota_exhausted" // the provider's quota is spent (an agent error)
+	outcomeReasonQuotaCooling     = "quota_cooling"   // never sent: the role is cooling down; the caller was told
 	// stopped
 	outcomeReasonUserStop         = "user_stop"
 	outcomeReasonStopWord         = "stop_word"
@@ -64,15 +66,21 @@ const (
 )
 
 // turnOutcome is how one turn ended. The zero value means "not known yet".
+// A broken one is kept on its journal entry (TurnJournalEntry.Outcome), hence the tags.
 type turnOutcome struct {
-	Kind   turnOutcomeKind
-	Reason string
+	Kind   turnOutcomeKind `json:"kind"`
+	Reason string          `json:"reason,omitempty"`
 	// ErrClass: the error class of a broken turn (capacity, rate_limit, …); "" if none.
-	ErrClass string
+	ErrClass string `json:"err_class,omitempty"`
 	// RetryAt: when the other side said it can take the work again (quota reset, cooldown
 	// end); zero when it said nothing. RetryHint keeps an unparsed reset text.
-	RetryAt   time.Time
-	RetryHint string
+	RetryAt   time.Time `json:"retry_at,omitempty"`
+	RetryHint string    `json:"retry_hint,omitempty"`
+	// CallerTold: the error reply already mentioned the role that called this one, with
+	// whom to give the work to instead (quotaDiedOnCall); the supervisor does not tell it again.
+	CallerTold bool `json:"caller_told,omitempty"`
+	// card: the turn's progress card it closed as failed (not stored; turn_break_cards.go).
+	card *compactProgressWriter
 }
 
 func outcomeDone() turnOutcome { return turnOutcome{Kind: turnOutcomeDone} }
@@ -97,13 +105,42 @@ func outcomeBrokenBy(reason string, class errorClass, retryAt time.Time, retryHi
 func (o turnOutcome) known() bool { return o.Kind != "" }
 
 // turnOutcomeKeepsEntry says whether the journal entry of a turn that ended with out stays on
-// disk (marked interrupted, resumed by the next start) instead of being deleted.
-//
-// Step 1 (behaviour unchanged): done, stopped and superseded delete the entry; of the broken
-// ones only bridge_stopping keeps it, exactly as the old "the engine is stopping" check did.
-// Every other broken reason still deletes it for now; step 2 keeps those too and resumes them.
+// disk (marked interrupted) instead of being deleted: a bridge_stopping end (the next start
+// resumes it) and every break the supervisor owns (turnOutcomeSupervised). Done, stopped and
+// superseded delete it.
 func turnOutcomeKeepsEntry(out turnOutcome) bool {
-	return out.Kind == turnOutcomeBroken && out.Reason == outcomeReasonBridgeStopping
+	return out.Kind == turnOutcomeBroken && out.Reason == outcomeReasonBridgeStopping || turnOutcomeSupervised(out)
+}
+
+// turnOutcomeSupervised: out is a break the supervisor (turn_supervise.go) owns: it broke off,
+// nobody meant it to, and the bridge has no retry of its own under way for it.
+func turnOutcomeSupervised(out turnOutcome) bool {
+	if out.Kind != turnOutcomeBroken {
+		return false
+	}
+	switch out.Reason {
+	case outcomeReasonBridgeStopping: // the restart path's (ResumeInterruptedTurns)
+		return false
+	case outcomeReasonCapacityRetry, outcomeReasonCapacityDeferred: // re-sent, or re-delivered after the cooldown
+		return false
+	case outcomeReasonPromptTooLong, outcomeReasonResumeFailed, outcomeReasonRefused, outcomeReasonCheapLaneFailed:
+		return false // re-run by the caller (fresh session, lead model)
+	case outcomeReasonQuotaCooling: // never sent; the caller was told
+		return false
+	}
+	return true
+}
+
+// brokenHopeless: out is a break waiting does not cure: a missing key, a lost login, a plan
+// (classed permanent). A spent quota is not: it comes back, and has its own rows.
+func brokenHopeless(out turnOutcome) bool {
+	return out.Kind == turnOutcomeBroken && out.ErrClass == errClassPermanent.String() && out.Reason != outcomeReasonQuotaExhausted
+}
+
+// processDiedWith: the turn's agent process is gone after an error of class, and the error
+// is not one that names its own cause (login, quota: classed permanent; those keep it).
+func processDiedWith(as AgentSession, class errorClass) bool {
+	return as != nil && !as.Alive() && class != errClassPermanent
 }
 
 // String names an error class for logs and outcomes.
@@ -220,7 +257,9 @@ func (s *interactiveState) endedOutcome() turnOutcome {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return resolveOutcome(s.turnOutcome, s.stopped)
+	out := resolveOutcome(s.turnOutcome, s.stopped)
+	out.card = s.failedCard
+	return out
 }
 
 func resolveOutcome(recorded turnOutcome, stopped bool) turnOutcome {
