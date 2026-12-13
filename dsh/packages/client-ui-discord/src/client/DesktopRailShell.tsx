@@ -187,14 +187,18 @@ export function DesktopRailShell({
     if (typeof globalThis.addEventListener !== 'function') return
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== globalThis.location?.origin) return
-      const data = event.data as { type?: unknown; theme?: unknown } | null
+      const data = event.data as { type?: unknown; theme?: unknown; page?: unknown } | null
+      if (data?.type === 'bothouse:open-page' && data.page === 'channels' && event.source && Object.values(frameRefs.current).some(frame => frame?.contentWindow === event.source)) {
+        openPage('channels')
+        return
+      }
       if (data?.type !== 'bothouse:set-theme') return
       const next = resolveThemePayload(data.theme)
       if (next !== undefined) setScheme(next)
     }
     globalThis.addEventListener('message', onMessage)
     return () => { globalThis.removeEventListener('message', onMessage) }
-  }, [])
+  }, [openPage])
 
   useEffect(() => {
     const origin = globalThis.location?.origin

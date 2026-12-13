@@ -42,7 +42,7 @@ func TestScheduledTurnTimeoutCompletedCancelDoesNotSilenceQueuedError(t *testing
 	p := &scheduledResultBarrierPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}, entered: make(chan struct{}), release: make(chan struct{})}
 	session := e.sessions.GetOrCreateActive(key)
 	id := e.journalTurnBegin(&Message{SessionKey: key, Platform: "discord", UserID: "cron", Content: "old", turnTrigger: TurnTriggerCron}, key, "", session)
-	defer e.journalTurnEnd(id)
+	defer e.journalTurnEnd(id, outcomeDone())
 	state := &interactiveState{agentSession: as, platform: p, replyCtx: key, currentMessageID: "old", turnScheduled: true,
 		pendingMessages: []queuedMessage{{platform: p, replyCtx: key, messageID: "next", userID: "human", content: "continue the work", msgPlatform: "discord", msgSessionKey: key}}}
 	state.markTurnStartLocked()
@@ -80,7 +80,7 @@ func TestScheduledTurnTimeoutCurrentCancelSurvivesReaderEntry(t *testing.T) {
 	p := &stubPlatformEngine{n: "discord"}
 	session := e.sessions.GetOrCreateActive(key)
 	id := e.journalTurnBegin(&Message{SessionKey: key, Platform: "discord", Content: "current"}, key, "", session)
-	defer e.journalTurnEnd(id)
+	defer e.journalTurnEnd(id, outcomeDone())
 	state := &interactiveState{agentSession: as, platform: p, replyCtx: key, currentMessageID: "current"}
 	state.markTurnStartLocked()
 	state.scheduledWatch = 7

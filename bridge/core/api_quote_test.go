@@ -73,7 +73,7 @@ func TestNativeQuoteContextReachesAgent(t *testing.T) {
 		})
 	}
 	// Roles on platforms without quoted replies (Discord, Feishu, DSH…) must not carry it.
-	if strings.Contains(AgentSystemPrompt(), "--reply-to") || strings.Contains(bridgeInstructions, nativeQuotedReplyInstructions) {
+	if strings.Contains(AgentSystemPrompt(), "--reply-to") || strings.Contains(bridgeInstructionsFull, nativeQuotedReplyInstructions) {
 		t.Fatal("quoted-reply usage belongs in the message header of platforms that support it, not in the shared instructions")
 	}
 }

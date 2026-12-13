@@ -230,7 +230,7 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 	// #2453: without DSH the channels are served by the standalone channel page (channel_page.go). It
 	// refuses frames and requests from another origin (standalone.mjs rejection), so the desktop window,
 	// which shows every page under the panel's origin, reaches it through this same mount. It has no
-	// launch token or cookie: the proxy only has to present a loopback Host without Origin/Sec-Fetch-*.
+	// launch token or cookie: the proxy uses the private local owner credential instead.
 	standalone := false
 	if page, ok := channelPageHoldsChannels(); ok && dshCollabPath(r.URL.Path) {
 		// #2811: a dsh web opened for something else runs beside the page, and the chat is the page's.
@@ -252,6 +252,9 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 	var transport http.RoundTripper = &dshProxyTransport{p: p, target: target, launchToken: launchToken}
 	if standalone {
 		transport = p.transport
+		if host, ok := FindLocalDSHHost(); ok && host.target == target && dshCollabPath(r.URL.Path) {
+			transport = &dshLocalTransport{transport: p.transport, target: target, token: host.ownerToken}
+		}
 	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -267,7 +270,7 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 				// Let the transport negotiate (and transparently decode) gzip so the body can be rewritten.
 				out.Header.Del("Accept-Encoding")
 			}
-			for _, h := range []string{"Origin", "Referer", "Authorization", "Cookie", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User"} {
+			for _, h := range []string{"Origin", "Referer", "Authorization", "Cookie", "X-Collab-Local", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User"} {
 				out.Header.Del(h)
 			}
 		},

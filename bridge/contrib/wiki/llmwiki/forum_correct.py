@@ -15,6 +15,10 @@
 
 增量规则：状态 ~/.bothouse/forum-daily/correct.json 的 commit 之后新增的行；每晚最多 CAP 个新行、PAIRS 个「新行×旧结论」判断。
 日志：~/.bothouse/logs/forum-correct.log（一行总计）+ forum-correct-detail.log（每条：旧行、新行、理由）。
+12-08 收紧（试跑 6 条里 2 条判错：两处不是同一对象；旧行是用户抱怨/历史事件）：宁可不更正，也不错更正。要同时过六关，任一不过就「不更正」：
+  1 模型逐字引出新旧两行里对应的片段（代码核对确在原文里）；2 同一对象、同一属性；3 旧行是「当前状态/数字/决定」（用户原话、
+  历史事件、待办不算），新行是「实测结果/已落地定案」（推测、转述的设想、待办不算）；4 新行日期严格晚于旧行、来源等级不低于旧行
+  （亲验/实测/原话 3 > 转述或没标 2 > 推论 1）；5 置信分 >= 80；6 另一次调用只看两个片段，判「新句是否表明旧句现在不成立」。
 撤销：删掉那条「更正（…）」子条目即可（这是本脚本自己加的行）；forum-correct.jsonl 记了每条的页和行文。
 """
 import argparse
@@ -48,19 +52,37 @@ FLOOR = re.compile(r"<!-- 帖 (t[0-9a-f]{10})·(\d+)楼[^>]*-->")
 DATE = re.compile(r"20\d\d-\d\d-\d\d")
 CORR = "更正（"
 
-PROMPT = """下面有一条旧结论和一条新记录，都来自团队 wiki。判断：新记录是否讲的是同一件事、并且比旧结论更新、足以盖过它（旧结论里的数字或判断今天已不该照信）。
+MIN_CONF = int(os.environ.get("FORUM_CORRECT_MIN_CONF", "80"))
+MAX_COST = float(os.environ.get("FORUM_CORRECT_MAX_COST", "2.0"))  # 估计花费超过就停（只对付费线路有意义）
+WORKERS = 4
+OLD_OK = ("状态或数字", "决定")
+NEW_OK = ("实测结果", "已落地定案")
+PENDING = re.compile(r"待|尚未|还没|未定|未量|计划|打算|准备|拟|将要|要等|想要|考虑|可能|或许|大概|估计|应该")
+SRC = re.compile(r"[｜|]\s*源[：:]\s*([^\s·（(）)｜|]+)")
 
-旧结论（日期 {od}）：
+PROMPT = """下面有一条旧行和一条新行，都来自团队 wiki。判断新行是否让旧行里的判断或数字「今天不该再照信」。要求非常严：宁可判否。
+
+旧行（日期 {od}）：
 {old}
 
-新记录（日期 {nd}，页 {npage}）：
+新行（日期 {nd}，页 {npage}）：
 {new}
 
-规则：
-- 只有「同一件事（同一个系统、同一个问题、同一个指标）」且新记录给出了更新的结果、数字或定案，才算盖过。
-- 只是相关、只是同一个大话题、只是补充细节、新记录并没有否定或更新旧结论的数字或判断：不算。
-- 拿不准就判否。
-只输出 JSON：{{"same": true|false, "supersedes": true|false, "reason": "一句话，指出新旧各是什么、为什么盖过或为什么不算"}}"""
+先逐字引出两行里讲同一个对象同一个属性的片段（必须是原文里连续的字，不许改写、不许拼接），再判：
+- same_object：两行讲的是不是同一个对象（同一个系统、同一个问题、同一个指标；只是同一个大话题不算）。
+- same_attribute：是不是这个对象的同一个属性（同一个数字、同一个状态、同一个决定）。
+- old_type：旧片段是「状态或数字」「决定」「历史事件或用户原话」「待办」里的哪一种。用户的抱怨、要求、当时发生过的事，都是「历史事件或用户原话」，后来的结果推翻不了它。
+- new_type：新片段是「实测结果」「已落地定案」「推测或设想」「待办计划」「其他」里的哪一种。
+- overrides：新片段是否直接表明旧片段说的情形现在不成立（被改掉、被纠正、被作废）。只是另一次测量、另一个时间点的数字、相关的新进展、补充细节：判否。
+- confidence：0 到 100，你对 overrides 为真的把握。拿不准给低分。
+只输出 JSON：{{"old_quote": "...", "new_quote": "...", "same_object": true|false, "same_attribute": true|false, "old_type": "...", "new_type": "...", "overrides": true|false, "confidence": 0-100, "reason": "一句话，指出新旧各是什么、为什么盖过或为什么不算"}}"""
+
+PROMPT2 = """下面是同一个 wiki 里两句话，各带日期。只回答：晚的那句，是否明确表明早的那句描述的情形「现在已经不成立」（被改掉、被纠正、被作废、被替代）？
+只是另一次测量、另一个时间点的数字、相关的新进展、补充细节、改了评测方法或口径：答 false。拿不准答 false。
+
+早的那句（{od}）：{old}
+晚的那句（{nd}）：{new}
+只输出 JSON：{{"contradicts": true|false, "reason": "一句话"}}"""
 
 
 def git(*a):
@@ -156,10 +178,71 @@ def lines_of(rel):
     return _cache[rel]
 
 
+def src_rank(t):
+    """行里「｜源：」标注的等级：亲验/实测/原话 3，转述或没标 2，推论 1。取最后一个标注。"""
+    m = SRC.findall(t)
+    if not m:
+        return 2
+    s = m[-1]
+    if any(k in s for k in ("推论", "推测", "猜")):
+        return 1
+    if any(k in s for k in ("亲验", "实测", "原话")):
+        return 3
+    return 2
+
+
+def _squash(x):
+    return re.sub(r"\s+", "", x)
+
+
+def in_text(quote, text):
+    q = _squash(str(quote or ""))
+    return len(q) >= 8 and q in _squash(text)
+
+
+def check1(j):
+    ok = isinstance(j, dict) and all(isinstance(j.get(k), bool) for k in ("same_object", "same_attribute", "overrides"))
+    ok = ok and isinstance(j.get("confidence"), (int, float)) and not isinstance(j.get("confidence"), bool)
+    return None if ok else "缺 same_object/same_attribute/overrides/confidence"
+
+
 def judge(llm, old, od, new, nd, npage):
-    r = llm.ask_json(PROMPT.format(old=bare(old)[:900], od=od, new=bare(new)[:900], nd=nd, npage=npage), label="更正",
-                     check=lambda j: None if isinstance(j, dict) and isinstance(j.get("same"), bool) and isinstance(j.get("supersedes"), bool) else "缺 same/supersedes")
-    return bool(r["same"] and r["supersedes"]), str(r.get("reason", ""))[:200]
+    """返回 dict：ok 是否更正；stage 在哪一关停的（pass 表示全过）；reason；j1/j2 模型原答。任一关不过就不更正。"""
+    o, n = bare(old), bare(new)
+    v = {"ok": False, "stage": "", "reason": "", "j1": None, "j2": None}
+    if not (od and nd and nd > od):
+        v.update(stage="日期", reason=f"新行 {nd} 不晚于旧行 {od}")
+        return v
+    ro, rn = src_rank(o), src_rank(n)
+    if rn < ro:
+        v.update(stage="来源", reason=f"新行来源等级 {rn} 低于旧行 {ro}")
+        return v
+    j = llm.ask_json(PROMPT.format(old=o[:900], od=od, new=n[:900], nd=nd, npage=npage), label="更正", check=check1)
+    v["j1"] = j
+    v["reason"] = str(j.get("reason", ""))[:200]
+    if not (in_text(j.get("old_quote"), o) and in_text(j.get("new_quote"), n)):
+        v["stage"] = "引文"  # 引不出原文片段：多半是拼接或编造
+        return v
+    if not (j["same_object"] and j["same_attribute"]):
+        v["stage"] = "同一对象属性"
+        return v
+    if j.get("old_type") not in OLD_OK or j.get("new_type") not in NEW_OK:
+        v["stage"] = "类型"
+        return v
+    if PENDING.search(str(j.get("new_quote"))):
+        v["stage"] = "新句像待办或推测"
+        return v
+    if not j["overrides"] or j["confidence"] < MIN_CONF:
+        v["stage"] = "置信"
+        return v
+    j2 = llm.ask_json(PROMPT2.format(old=str(j["old_quote"])[:400], od=od, new=str(j["new_quote"])[:400], nd=nd), label="更正复核",
+                      check=lambda x: None if isinstance(x, dict) and isinstance(x.get("contradicts"), bool) else "缺 contradicts")
+    v["j2"] = j2
+    if not j2["contradicts"]:
+        v.update(stage="复核", reason=v["reason"] + "｜复核：" + str(j2.get("reason", ""))[:100])
+        return v
+    v.update(ok=True, stage="pass", reason=v["reason"] + "｜复核：" + str(j2.get("reason", ""))[:100])
+    return v
 
 
 TITLE = re.compile(r"题「([^」]{2,80})」")
@@ -199,7 +282,8 @@ def apply(plans):
     return list(byp)
 
 
-def run(llm=None, dry=False, index=None, limit=None, only=None):
+def run(llm=None, dry=False, index=None, limit=None, only=None, max_pairs=None, out=None, workers=WORKERS):
+    """dry=True：只判不写（不改 wiki、不记 jsonl、不推基线）；out=文件：每个候选一行 JSON（含没过哪一关）。"""
     t0 = time.time()
     st = load_state()
     base, head = base_commit(st), git("rev-parse", "HEAD").strip()
@@ -215,24 +299,47 @@ def run(llm=None, dry=False, index=None, limit=None, only=None):
         index = search.Index(WIKI, scored=True)
     llm = llm or forum_llm.Llm(log_path=os.path.join(LOGDIR, "forum-correct-model.log"))
     today = time.strftime("%F")
-    plans, pairs, judged, claimed = [], 0, 0, set()
+    npairs = max_pairs or PAIRS
+    cands = []  # 先收齐候选（不调模型），再并发判断
     for page, ln, text in rows_run:
-        if pairs >= PAIRS:
+        if len(cands) >= npairs:
             break
         for rel, k, old, od in find_old(index, page, ln, text, lines_of):
-            if (rel, k) in claimed or pairs >= PAIRS:
-                continue
-            pairs += 1
-            try:
-                ok, why = judge(llm, old, od, text, date_of(text), page)
-            except Exception as e:  # 模型断了：这个新行下一晚再来（不推进基线）
-                why, ok = f"判断失败：{str(e)[:80]}", False
-                st["_failed"] = True
+            if len(cands) < npairs:
+                cands.append((page, ln, text, rel, k, old, od))
+
+    def one(c):
+        page, ln, text, rel, k, old, od = c
+        if llm.cost() > MAX_COST:
+            return {"ok": False, "stage": "超预算", "reason": f"估计花费超过 ${MAX_COST}，停", "j1": None, "j2": None, "stop": True}
+        try:
+            return judge(llm, old, od, text, date_of(text), page)
+        except Exception as e:  # 模型断了：这个新行下一晚再来（不推进基线）
+            return {"ok": False, "stage": "出错", "reason": f"判断失败：{str(e)[:80]}", "j1": None, "j2": None, "error": True}
+
+    if workers > 1 and len(cands) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(workers, WORKERS)) as ex:
+            verdicts = list(ex.map(one, cands))
+    else:
+        verdicts = [one(c) for c in cands]
+    plans, judged, claimed = [], 0, set()
+    outf = open(out, "w", encoding="utf-8") if out else None
+    for (page, ln, text, rel, k, old, od), v in zip(cands, verdicts):
+        if not (v.get("stop") or v.get("error")):
             judged += 1
-            forum_llm.log_line(DETAIL, "更正" if ok else "不动", f"旧 {rel}:{k} 【{bare(old)[:120]}】", f"新 {page}:{ln} 【{bare(text)[:120]}】", why)
-            if ok:
-                claimed.add((rel, k))
-                plans.append((rel, k, correction(page, ln, text, today, old, thread_title(index, page, text)), page, ln, bare(old), bare(text), why))
+        ok = v["ok"] and (rel, k) not in claimed
+        if ok:
+            claimed.add((rel, k))
+            plans.append((rel, k, correction(page, ln, text, today, old, thread_title(index, page, text)), page, ln, bare(old), bare(text), v["reason"]))
+        forum_llm.log_line(DETAIL, "更正" if ok else f"不动[{v['stage']}]", f"旧 {rel}:{k} 【{bare(old)[:120]}】", f"新 {page}:{ln} 【{bare(text)[:120]}】", v["reason"])
+        if outf:
+            outf.write(json.dumps({"verdict": "更正" if ok else "不更正", "stage": v["stage"], "reason": v["reason"], "old_page": rel, "old_line": k, "old_date": od,
+                                   "old_text": bare(old), "new_page": page, "new_line": ln, "new_date": date_of(text), "new_text": bare(text),
+                                   "j1": v.get("j1"), "j2": v.get("j2")}, ensure_ascii=False) + "\n")
+    if outf:
+        outf.close()
+    pairs = len(cands)
     done = 0
     if plans and not dry:
         dirty = {p for p in {p[0] for p in plans} if git("status", "--porcelain", "--", p).strip()}  # 别人正改着的页不碰
@@ -245,7 +352,7 @@ def run(llm=None, dry=False, index=None, limit=None, only=None):
             git("add", "--", *pages)
             subprocess.run(["git", "-C", WIKI, "commit", "-q", "-m", f"wiki: forum-correct {len(plans)} cross-page corrections ({today})", "--", *pages], capture_output=True)
         done = len(plans)
-    if not dry and not only and not st.get("_failed") and len(rows) <= cap and pairs < PAIRS:
+    if not dry and not only and len(rows) <= cap and judged == pairs < npairs:
         st["commit"] = head  # 本晚取完才推基线，没取完明晚接着做
         save_state(st)
     forum_llm.log_line(LOG, "知识论坛更正", f"新行{len(rows)} 本晚看{len(rows_run)} 判断{judged} 补更正{done}{'（试跑未写）' if dry else ''}", f"耗时{int(time.time() - t0)}s",
@@ -255,7 +362,10 @@ def run(llm=None, dry=False, index=None, limit=None, only=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--dry", "--dry-run", dest="dry", action="store_true", help="只判不写：不改 wiki、不记 jsonl、不推基线")
+    ap.add_argument("--max-pairs", type=int, help="至多判几对（试跑用）")
+    ap.add_argument("--out", help="每个候选一行 JSON，写到这个文件（含没过哪一关）")
+    ap.add_argument("--workers", type=int, default=WORKERS, help="并发判断数，上限 4")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--only", help="只看页路径含这段的新行（验收用）")
     a = ap.parse_args(argv)
@@ -266,7 +376,7 @@ def main(argv=None):
     except OSError:
         print("另一轮在跑，退出")
         return 0
-    run(dry=a.dry, limit=a.limit, only=a.only)
+    run(dry=a.dry, limit=a.limit, only=a.only, max_pairs=a.max_pairs, out=a.out, workers=a.workers)
     return 0
 
 

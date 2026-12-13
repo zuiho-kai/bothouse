@@ -11,9 +11,9 @@ CLI = agent/ 下调用 core.RegisterAgent 的目录。dsh 和 devin 内嵌 acp �
 
 ## 重启后接着原会话
 
-桥重启打断了一轮后，用 CLI 保存的会话 id 把旧上下文接回来继续做。名单现在是 core/cli_traits.go 的 cliTraitTable[...].ResumesSession（agentResumesSessions 读它）；当前为 true 的只有 claudecode、codex。
+桥重启打断了一轮后，用 CLI 保存的会话 id 把旧上下文接回来继续做。名单现在是 core/cli_traits.go 的 cliTraitTable[...].ResumesSession（agentResumesSessions 读它）；当前为 true 的只有 claudecode、codex。另外，运行中的会话自己说能按 id 恢复（core.ResumableSession.CanResume：ACP 服务端在 initialize 里宣告 loadSession 或 session/resume，比如 DSH）时，这一轮记下 TurnJournalEntry.AgentCanResume，续做同样接原会话（turnResumesSession，#2897）。
 
-退路：名单外的 CLI 不恢复会话，续做时 resumable=false，buildTurnResumePrompt(en, true) 把原始用户消息完整重发给一个新会话；名单内的 CLI 若恢复后立刻出错，则用同一份完整提示作 fallback（core/turn_resume.go:523-528，注释「Others get the original message in full」在 core/turn_resume.go:307-308）。
+退路：名单外的 CLI 不恢复会话，续做时 resumable=false，buildTurnResumePrompt(en, true) 把原始用户消息完整重发给一个新会话；名单内的 CLI 若恢复后立刻出错，则用同一份完整提示作 fallback；ACP 的 session/resume 在启动时就失败、桥改开新会话时，第一轮也改发这份完整提示（interactiveState.resumeStartFailed）（core/turn_resume.go:523-528，注释「Others get the original message in full」在 core/turn_resume.go:307-308）。
 
 出处：core/turn_resume.go:307-311、core/turn_resume.go:523、core/cli_traits.go:13-16 与 :26-44
 
@@ -238,6 +238,17 @@ CLI 的登录目录可以指向别处（Claude Code 的 CLAUDE_CONFIG_DIR、Code
 
 - dsh: 有
 - acp, antigravity, claudecode, codex, copilot, cursor, devin, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：只有 DSH 用环境变量存模型 key，别的 CLI 用具名 provider，不需要这项
+
+## EffectiveReasoningEffortReporter
+
+回复脚注读当前实际生效的推理强度（用户没设时 CLI 自带的默认档）；只在 GetReasoningEffort 读出空时才问它。
+
+退路：脚注改从模型名末段认档位（如 -medium、-high）；认不出就不写这一段，不编。
+
+出处：core/engine_reply_footer.go:270
+
+- claudecode: 有
+- acp, antigravity, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
 
 ## HistoryProvider
 
@@ -775,3 +786,14 @@ Codex 的子任务做完后，结果只写进父会话线程、不会自己开�
 
 - acp, antigravity, codex, devin, dsh: 有
 - claudecode, copilot, cursor, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
+
+## ModelProber
+
+/model 和 `model set` 收到「不是别名、也不在清单里」的名字时，让适配器用这个名字向上游发一个极小请求；上游答模型不存在（model_not_found 等）就当场拒绝、不切换。清单里的名字和别名不探测。
+
+退路：没实现时不探测，名字原样切过去；上游没有这个模型时，那一轮报「上游没有模型」且不重试（core/capacity_retry.go 的 isModelNotFoundError）。
+
+出处：core/model_alias.go upstreamLacksModel，agent/codex/model_probe.go
+
+- codex: 有
+- acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）

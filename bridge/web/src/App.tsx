@@ -87,10 +87,14 @@ function AfterLogin() {
 
 export default function App() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const token = useAuthStore((s) => s.token);
+  const [params] = useSearchParams();
+  const launchToken = params.get('token');
+  const needsLogin = !isAuthenticated || !!launchToken && launchToken !== token;
 
   return (
     <Routes>
-      <Route path="/login" element={isAuthenticated ? <AfterLogin /> : <Login />} />
+      <Route path="/login" element={needsLogin ? <Login /> : <AfterLogin />} />
       {/* #2453: the desktop windows' page — sidebar over the channels, panel, pairing and settings, no top bar */}
       <Route path="/desktop" element={<ProtectedRoute><DesktopShell /></ProtectedRoute>} />
       {/* "bothouse provider ask-key": the small key page the desktop window pops up */}

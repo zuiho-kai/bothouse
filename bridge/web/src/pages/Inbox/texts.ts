@@ -11,6 +11,7 @@ export interface InboxTexts {
   answerLabel: string;
   answerPlaceholder: string;
   send: string;
+  answered: string;
   allow: string;
   deny: string;
   gone: string;
@@ -30,6 +31,7 @@ const zh: InboxTexts = {
   answerLabel: '你的答复',
   answerPlaceholder: '写下答复，发出后任务会接着跑',
   send: '发送答复',
+  answered: '已答复',
   allow: '批准',
   deny: '拒绝',
   gone: '这件已经处理过了。',
@@ -49,6 +51,7 @@ const en: InboxTexts = {
   answerLabel: 'Your answer',
   answerPlaceholder: 'Write an answer; the task carries on once it is sent',
   send: 'Send answer',
+  answered: 'Answered',
   allow: 'Approve',
   deny: 'Deny',
   gone: 'This one was already handled.',

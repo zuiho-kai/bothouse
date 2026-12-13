@@ -661,6 +661,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 			// (10-30: 「暂停」 answered third, 2 min later, after a "queued" notice).
 			msg.abortFront = true
 		} else if busy {
+			noteTurnOutcome(e, interactiveKey, outcomeStopped(outcomeReasonGateAbort))
 			if e.stopInteractiveSessionForAbort(interactiveKey) {
 				e.replyNotice(p, msg.ReplyCtx, "⏹ 已打断当前这一轮")
 				// Let the cancelled turn release the session (same wait as a recalled message),
@@ -772,6 +773,7 @@ func (e *Engine) abortForQueuedFront(p Platform, msg *Message, interactiveKey st
 	if started {
 		return
 	}
+	state.noteOutcome(outcomeSuperseded(outcomeReasonNewMessage))
 	if e.stopInteractiveSessionForAbort(interactiveKey) {
 		e.replyNotice(p, msg.ReplyCtx, "⏹ 已打断当前这一轮")
 	}

@@ -254,8 +254,45 @@ func replyFooterReasoningEffort(session AgentSession, agent Agent) string {
 			}
 		}
 	}
-	if getter, ok := agent.(interface{ GetReasoningEffort() string }); ok {
-		return strings.TrimSpace(getter.GetReasoningEffort())
+	if agent != nil {
+		if getter, ok := agent.(interface{ GetReasoningEffort() string }); ok {
+			if effort := strings.TrimSpace(getter.GetReasoningEffort()); effort != "" {
+				return effort
+			}
+		}
+	}
+	// No explicit setting: report the effort actually in effect. The session
+	// knows the per-conversation value (Claude Code reads the last API request
+	// from its transcript); an agent may know a provider default. A tier
+	// encoded in the model id (antigravity ships e.g. claude-sonnet-5-5-medium)
+	// is the last reliable source. When none of them knows, stay empty rather
+	// than invent a value.
+	if session != nil {
+		if reporter, ok := session.(EffectiveReasoningEffortReporter); ok {
+			if effort := strings.TrimSpace(reporter.GetEffectiveReasoningEffort()); effort != "" {
+				return effort
+			}
+		}
+	}
+	if agent != nil {
+		if reporter, ok := agent.(EffectiveReasoningEffortReporter); ok {
+			if effort := strings.TrimSpace(reporter.GetEffectiveReasoningEffort()); effort != "" {
+				return effort
+			}
+		}
+	}
+	return reasoningEffortFromModelName(replyFooterModel(session, agent))
+}
+
+// reasoningEffortFromModelName returns the reasoning tier encoded as the last
+// dash-separated segment of a model id (antigravity lists claude-sonnet-5-5-medium,
+// gemini-4-neon-high, …). Unknown ids return "" so the footer omits the segment.
+func reasoningEffortFromModelName(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	for _, tier := range []string{"xhigh", "medium", "minimal", "high", "low", "max", "none"} {
+		if strings.HasSuffix(model, "-"+tier) {
+			return tier
+		}
 	}
 	return ""
 }

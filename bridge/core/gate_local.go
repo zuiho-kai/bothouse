@@ -93,10 +93,12 @@ func (e *Engine) applyLocalStop(p Platform, msg *Message, session *Session, inte
 	if !e.gateLocal || !msg.steersWork() || !(msg.Mentioned || msg.Direct) || !session.Busy() || !isLocalStopWord(userTextOf(msg)) {
 		return false
 	}
+	noteTurnOutcome(e, interactiveKey, outcomeStopped(outcomeReasonStopWord))
 	stopped := e.stopInteractiveSession(interactiveKey, p, msg.ReplyCtx)
 	if !stopped {
 		// Same fallback as /stop (cmdStop): the state may be stored under a workspace-prefixed key.
 		if found := e.findInteractiveKeyForSession(msg.SessionKey); found != "" && found != interactiveKey {
+			noteTurnOutcome(e, found, outcomeStopped(outcomeReasonStopWord))
 			stopped = e.stopInteractiveSession(found, p, msg.ReplyCtx)
 		}
 	}
@@ -144,10 +146,12 @@ func (e *Engine) applyLocalGate(p Platform, msg *Message, session *Session, inte
 		return false
 	}
 	if stopOnly || isLocalRedirect(userTextOf(msg)) {
+		noteTurnOutcome(e, interactiveKey, outcomeSuperseded(outcomeReasonRedirect))
 		stopped := e.stopInteractiveSession(interactiveKey, p, msg.ReplyCtx)
 		if !stopped {
 			// Same fallback as /stop (cmdStop): the state may be stored under a workspace-prefixed key.
 			if found := e.findInteractiveKeyForSession(msg.SessionKey); found != "" && found != interactiveKey {
+				noteTurnOutcome(e, found, outcomeSuperseded(outcomeReasonRedirect))
 				stopped = e.stopInteractiveSession(found, p, msg.ReplyCtx)
 			}
 		}

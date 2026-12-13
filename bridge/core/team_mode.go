@@ -157,7 +157,7 @@ func SetTeamMembers(e *Engine, n int) {
 
 // contextRules is what goes once per agent context (teamRulesOnce): the team-mode rules unless
 // inject_team_rules is off, then the local house rules (<data dir>/rules/house.md, kept even when
-// inject_team_rules is off: they are the owner's own rules), plus bridgeInstructions for agents that do
+// inject_team_rules is off: they are the owner's own rules), plus the bridge directory (bridgeInstructionsBrief) for agents that do
 // not take AgentSystemPrompt natively (Codex, Gemini, DSH, Antigravity, ACP…), so every CLI reads the
 // same bridge instructions as Claude (send files back, cron, NO_REPLY, `bothouse about`…). The house file is read on every delivery; teamRulesOnce hashes the whole text,
 // so an edited file reaches each role on its next turn.
@@ -175,9 +175,9 @@ func (e *Engine) contextRules(rules, sessionKey string, session *Session, agent 
 	}
 	if _, native := agent.(SystemPromptSupporter); !native {
 		if rules == "" {
-			rules = bridgeInstructionsBlock + "\n"
+			rules = bridgeInstructionsBlock() + "\n"
 		} else {
-			rules += "\n\n" + bridgeInstructionsBlock + "\n"
+			rules += "\n\n" + bridgeInstructionsBlock() + "\n"
 		}
 	}
 	if rules == "" {
