@@ -2260,6 +2260,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 		cfg.Proactive.MinGap == nil || *cfg.Proactive.MinGap)
 	engine.SetProactiveProgress(cfg.Proactive.Progress != nil && *cfg.Proactive.Progress) // #2524
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
+	core.SetModelAliases(cfg.ModelAliases) // bridge-wide [model_aliases]; each load re-applies
 	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 
 	// Session lifetime and context.

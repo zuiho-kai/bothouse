@@ -644,7 +644,7 @@ func TestTurnResume_PlanSkips(t *testing.T) {
 // ---- review must-fix tests ----
 
 // Must-fix 1: an armed resume does not take the S1 fresh re-run while stopping,
-// after /stop, or for capacity / prompt-too-long errors.
+// after /stop, or for capacity, prompt-too-long or incomplete-stream errors.
 func TestTurnResume_FirstErrorExclusions(t *testing.T) {
 	e := newResumeEngine(t, t.TempDir())
 	isErr := map[string]any{MetaResultIsError: true}
@@ -656,7 +656,11 @@ func TestTurnResume_FirstErrorExclusions(t *testing.T) {
 	if st := arm(); !e.takeResumeFirstError(st, "API Error: 400", nil) {
 		t.Fatal("plain first EventError should take S1")
 	}
-	for _, msg := range []string{"Selected model is at capacity. Please try a different model.", "prompt is too long: 1227574 tokens > 1048576 maximum"} {
+	for _, msg := range []string{
+		"Selected model is at capacity. Please try a different model.",
+		"prompt is too long: 1227574 tokens > 1048576 maximum",
+		"DeepSeek Messages stream ended before message_stop",
+	} {
 		if st := arm(); e.takeResumeFirstResultError(st, nil, Event{Content: msg, Metadata: isErr}, nil) || st.resumeFailed != "" {
 			t.Fatalf("result %q took S1", msg)
 		}

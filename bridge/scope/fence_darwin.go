@@ -5,3 +5,6 @@ package scope
 func osShellFence(cli string) bool {
 	return cli == "codex" || cli == "claudecode"
 }
+
+// claudeToolCheck is only consulted on Windows; on macOS the sandbox holds the session.
+func claudeToolCheck() bool { return true }

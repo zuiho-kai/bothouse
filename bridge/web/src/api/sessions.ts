@@ -28,8 +28,13 @@ export interface SessionDetail extends Session {
   history: { role: string; content: string; timestamp: string }[];
 }
 
+export interface ProactiveSessionTarget {
+  session_key: string;
+  platform: string;
+}
+
 export const listSessions = (project: string) =>
-  api.get<{ sessions: Session[]; active_keys: Record<string, string> }>(`/projects/${project}/sessions`);
+  api.get<{ sessions: Session[]; active_keys: Record<string, string>; proactive_targets?: ProactiveSessionTarget[] }>(`/projects/${project}/sessions`);
 export const getSession = (project: string, id: string, historyLimit?: number, historyBefore?: number) =>
   api.get<SessionDetail>(`/projects/${project}/sessions/${id}`, {
     ...(historyLimit ? { history_limit: String(historyLimit) } : {}),

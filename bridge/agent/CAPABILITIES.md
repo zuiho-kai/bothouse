@@ -239,6 +239,17 @@ CLI 的登录目录可以指向别处（Claude Code 的 CLAUDE_CONFIG_DIR、Code
 - dsh: 有
 - acp, antigravity, claudecode, codex, copilot, cursor, devin, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：只有 DSH 用环境变量存模型 key，别的 CLI 用具名 provider，不需要这项
 
+## EffectiveReasoningEffortReporter
+
+回复脚注读当前实际生效的推理强度（用户没设时 CLI 自带的默认档）；只在 GetReasoningEffort 读出空时才问它。
+
+退路：脚注改从模型名末段认档位（如 -medium、-high）；认不出就不写这一段，不编。
+
+出处：core/engine_reply_footer.go:270
+
+- claudecode: 有
+- acp, antigravity, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
+
 ## HistoryProvider
 
 从 CLI 自己的会话文件里读最近 N 条对话，给 /history 命令和历史卡片显示。
@@ -775,3 +786,14 @@ Codex 的子任务做完后，结果只写进父会话线程、不会自己开�
 
 - acp, antigravity, codex, devin, dsh: 有
 - claudecode, copilot, cursor, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
+
+## ModelProber
+
+/model 和 `model set` 收到「不是别名、也不在清单里」的名字时，让适配器用这个名字向上游发一个极小请求；上游答模型不存在（model_not_found 等）就当场拒绝、不切换。清单里的名字和别名不探测。
+
+退路：没实现时不探测，名字原样切过去；上游没有这个模型时，那一轮报「上游没有模型」且不重试（core/capacity_retry.go 的 isModelNotFoundError）。
+
+出处：core/model_alias.go upstreamLacksModel，agent/codex/model_probe.go
+
+- codex: 有
+- acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）

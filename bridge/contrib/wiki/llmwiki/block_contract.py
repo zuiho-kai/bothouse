@@ -260,6 +260,25 @@ def append_block(text, section, raw, create=False):
     return before.rstrip('\n') + gap + raw + '\n' + ''.join(lines[stop:])
 
 
+def split_units(rows, single_page=None):
+    """Connected components of blocks sharing a thread, including multi-thread blocks."""
+    parent = {}
+
+    def find(node):
+        while parent.setdefault(node, node) != node:
+            node = parent[node]
+        return node
+
+    for row in rows:
+        for tag in map(thread_tag, row['text'].splitlines()):
+            if tag and (single_page is None or tag.tid in single_page):
+                parent[find(row['id'])] = find(tag.tid)
+    units = {}
+    for row in rows:
+        units.setdefault(find(row['id']), []).append(row)
+    return list(units.values())
+
+
 def own_split(repo, coverage, files):
     """#2508: complete a pure split's plan from the tree the model built, so the program places every block.
 
@@ -296,25 +315,11 @@ def own_split(repo, coverage, files):
             if heir and row['id'] not in moves:
                 moves[row['id']] = dict(block=row['id'], to=heir, section=row['section'])
     goes = lambda row: moves[row['id']]['to'] if row['id'] in moves else row['path']
-    tags = {row['id']: {t.tid for t in map(thread_tag, row['text'].split('\n')) if t} for row in rows}
     home = {}
     for row in snapshots[-1]:
-        for tid in tags.get(row['id'], ()):
-            home.setdefault(tid, set()).add(row['path'])
-    parent = {}
-    def find(x):
-        while parent.setdefault(x, x) != x:
-            x = parent[x]
-        return x
-    for row in rows:
-        for tid in tags[row['id']]:
-            if len(home.get(tid, ())) == 1:
-                parent[find(('b', row['id']))] = find(('t', tid))
-    groups = {}
-    for row in rows:
-        if ('b', row['id']) in parent:
-            groups.setdefault(find(('b', row['id'])), []).append(row)
-    for group in groups.values():
+        for tag in filter(None, map(thread_tag, row['text'].splitlines())):
+            home.setdefault(tag.tid, set()).add(row['path'])
+    for group in split_units(rows, {tid for tid, paths in home.items() if len(paths) == 1}):
         if len({goes(row) for row in group}) < 2:
             continue
         votes = Counter(goes(row) for row in group)

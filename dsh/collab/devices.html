@@ -177,10 +177,22 @@
   button {
     font: inherit;
     cursor: pointer;
-    transition: background-color .14s ease, border-color .14s ease, color .14s ease, opacity .14s ease;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease, opacity .15s ease, transform .16s cubic-bezier(.34, 1.56, .64, 1);
   }
-  button:disabled { opacity: 0.52; cursor: default; }
+  button:active:not(:disabled) { transform: translateY(1px) scale(0.975); transition-duration: .09s; }
+  button:disabled { opacity: 0.52; cursor: not-allowed; }
   button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+  @keyframes dvPop {
+    0% { transform: scale(1); }
+    32% { transform: scale(0.92); }
+    70% { transform: scale(1.04); }
+    100% { transform: scale(1); }
+  }
+  button.is-copied {
+    animation: dvPop .26s cubic-bezier(.34, 1.56, .64, 1) both;
+    color: var(--ok) !important;
+    border-color: rgba(22, 163, 74, 0.35) !important;
+  }
 
   .pill-tag {
     display: inline-flex;
@@ -822,12 +834,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .press { transition: background-color .14s ease, color .14s ease, opacity .14s ease, transform .1s ease; }
-  .press:active:not(:disabled) { transform: scale(0.97); }
-  @media (prefers-reduced-motion: reduce) { .press:active:not(:disabled) { transform: none; } }
+  .press { transition: background-color .14s ease, color .14s ease, opacity .14s ease, transform .16s cubic-bezier(.34, 1.56, .64, 1); }
+  .press:active:not(:disabled) { transform: scale(0.97); transition-duration: .09s; }
   .pc-actions { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
-  .hw-detail { display: flex; flex-direction: column; gap: 8px; font-size: 11.5px; color: var(--ink-2); }
+  @keyframes dvReveal {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .hw-detail { display: flex; flex-direction: column; gap: 8px; font-size: 11.5px; color: var(--ink-2); animation: dvReveal .18s ease-out both; }
   .hw-detail[hidden] { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    button, .press { transition-duration: 1ms !important; }
+    button:active:not(:disabled), .press:active:not(:disabled) { transform: none; }
+    button.is-copied, .hw-detail { animation: none; }
+  }
   .hw-note { margin: 0; color: var(--ink-3); line-height: 1.55; }
   .hw-warn { margin: 0; padding: 6px 9px; border-radius: 8px; background: var(--surface-subtle); color: var(--ink-2); }
   .hw-state { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 9px; background: var(--surface-subtle); border: 1px solid var(--line-hair); }
@@ -1197,8 +1217,14 @@ async function copyText(text, btn, idleLabel) {
     } catch { /* ignore */ }
   }
   if (btn) {
-    btn.textContent = '已复制';
-    setTimeout(() => { btn.textContent = idleLabel; }, 1600);
+    btn.textContent = '已复制 ✓';
+    btn.classList.remove('is-copied');
+    void btn.offsetWidth;
+    btn.classList.add('is-copied');
+    setTimeout(() => {
+      btn.classList.remove('is-copied');
+      btn.textContent = idleLabel;
+    }, 1600);
   }
 }
 
@@ -1476,7 +1502,20 @@ function select(p, li) {
   if (!p.waiting) $('ctlErr').textContent = '请先在对方电脑上生成 6 位配对码，再输入数字连接。';
   else $('ctlErr').textContent = '';
 }
-$('refresh').onclick = loadPeers;
+async function runBusy(btn, busyLabel, fn) {
+  if (!btn || btn.disabled) return fn();
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.setAttribute('aria-busy', 'true');
+  if (busyLabel) btn.textContent = busyLabel;
+  try { return await fn(); }
+  finally {
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+    if (busyLabel) btn.textContent = prev;
+  }
+}
+$('refresh').onclick = () => runBusy($('refresh'), '扫描中…', loadPeers);
 for (const r of document.querySelectorAll('input[name=mode]')) r.addEventListener('change', () => { $('dur').hidden = document.querySelector('input[name=mode]:checked').value !== 'temp'; });
 $('durNum').addEventListener('focus', () => { document.querySelector('input[name=dur][value=custom]').checked = true; });
 
@@ -1747,8 +1786,8 @@ $('hwToggle').onclick = () => {
   $('hwToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
   $('hwToggle').textContent = open ? '收起详情 ▴' : '查看详情 ▾';
 };
-$('hwRetry').onclick = () => { loadPeripherals(); };
-$('refreshHwBtn').onclick = () => { loadPeripherals(); };
+$('hwRetry').onclick = () => runBusy($('hwRetry'), '刷新中…', loadPeripherals);
+$('refreshHwBtn').onclick = () => runBusy($('refreshHwBtn'), '刷新中…', loadPeripherals);
 $('recheckCliBtn').onclick = async () => {
   if (typeof window === 'undefined') return;
   $('recheckCliBtn').disabled = true;

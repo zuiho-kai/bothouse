@@ -256,6 +256,9 @@ func (e *Engine) resolveModelSwitch(ctx context.Context, sessionKey string, agen
 	target := ""
 	unlisted := false
 	if model = strings.TrimSpace(model); model != "" {
+		if aliased, ok := configuredModelAlias(model); ok {
+			model = aliased
+		}
 		if !canModel {
 			return pendingModelSwitch{}, ModelSwitchResult{Message: "this agent cannot switch models"}
 		}
@@ -268,6 +271,11 @@ func (e *Engine) resolveModelSwitch(ctx context.Context, sessionKey string, agen
 			return pendingModelSwitch{}, ModelSwitchResult{Message: fmt.Sprintf("%q looks like a display name, not a model ID; pick an exact id from candidates (or ask the user)", model), Candidates: cands}
 		}
 		unlisted = !modelListed(target, options)
+		if unlisted {
+			if detail, missing := upstreamLacksModel(ctx, agent, target); missing {
+				return pendingModelSwitch{}, ModelSwitchResult{Message: fmt.Sprintf("the upstream has no model %q, not switched (available: %s); upstream said: %s", target, modelOptionNames(options), detail)}
+			}
+		}
 	}
 	eff := ""
 	if effort = normEffort(effort); effort != "" {

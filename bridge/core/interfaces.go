@@ -68,6 +68,20 @@ type ReplyContextReconstructor interface {
 	ReconstructReplyCtx(sessionKey string) (any, error)
 }
 
+// ProactiveSessionKeyProvider is an optional interface for platforms with a
+// configured chat that can receive proactive messages before the first inbound
+// message. Keys returned here must be valid ReconstructReplyCtx inputs.
+type ProactiveSessionKeyProvider interface {
+	ProactiveSessionKeys() []string
+}
+
+// ProactiveSessionTarget is one selectable proactive-message destination,
+// annotated by core with the platform that provided it.
+type ProactiveSessionTarget struct {
+	SessionKey string `json:"session_key"`
+	Platform   string `json:"platform"`
+}
+
 // DirectMessageOpener is an optional interface for platforms that can open (or
 // reuse) a private chat with a user and return the session key of that chat, so
 // the bot can message the user privately without an incoming message first
@@ -294,6 +308,11 @@ type TypingIndicatorDone interface {
 // the platform so the host closes the card. decision is "allow", "allow_all" or "deny".
 type PermissionTextAnswerNotifier interface {
 	PermissionAnsweredByText(ctx context.Context, sessionKey, decision string)
+}
+
+// QuestionAnswerNotifier updates the platform's question card when the engine applies an answer.
+type QuestionAnswerNotifier interface {
+	QuestionAnswered(ctx context.Context, replyCtx any, index int)
 }
 
 // AtMentionSender is an optional interface for platforms that support @mention in
@@ -646,6 +665,15 @@ type ReasoningEffortSwitcher interface {
 	SetReasoningEffort(effort string)
 	GetReasoningEffort() string
 	AvailableReasoningEfforts() []string
+}
+
+// EffectiveReasoningEffortReporter is an optional interface for an agent or a
+// session that can report the reasoning effort actually in effect, including a
+// value the user never configured (for example the CLI's built-in default or a
+// tier encoded in the model id). The reply footer asks for it only after
+// GetReasoningEffort returns empty, so an explicit setting always wins.
+type EffectiveReasoningEffortReporter interface {
+	GetEffectiveReasoningEffort() string
 }
 
 // ModelOption describes a selectable model.
