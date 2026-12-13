@@ -2,15 +2,16 @@ import { cn } from '@/lib/utils';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle, type RoleAvatarMatchOptions } from '@/lib/avatarMap';
 
-export type RoleState = 'busy' | 'idle' | 'offline' | 'paused';
+export type RoleState = 'busy' | 'idle' | 'offline' | 'paused' | 'login';
 
-export function roleState(r: { paused?: boolean; online?: boolean; busy?: boolean }): RoleState {
+export function roleState(r: { paused?: boolean; online?: boolean; busy?: boolean; login?: string }): RoleState {
   if (r.paused) return 'paused';
+  if (r.login) return 'login';
   if (!r.online) return 'offline';
   return r.busy ? 'busy' : 'idle';
 }
 
-export const ROLE_STATE_LABEL: Record<RoleState, string> = { busy: '在忙', idle: '空闲', offline: '不在线', paused: '已暂停' };
+export const ROLE_STATE_LABEL: Record<RoleState, string> = { busy: '在忙', idle: '空闲', offline: '不在线', paused: '已暂停', login: '需登录' };
 
 // #579 v2: four states, four looks. Busy is the one thing to look at, so it gets the accent and a
 // live ping; idle is a calm green; offline is a hollow ring; paused is amber (a choice, not a fault).
@@ -19,12 +20,14 @@ const DOT: Record<RoleState, string> = {
   idle: 'bg-emerald-500',
   offline: 'border-[1.5px] border-ink-mute bg-transparent',
   paused: 'bg-amber-500',
+  login: 'bg-amber-500',
 };
 const PILL: Record<RoleState, string> = {
   busy: 'bg-accent-wash text-accent-text',
   idle: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
   offline: 'bg-surface-sunken text-ink-mute',
   paused: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+  login: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
 };
 
 export function StateDot({ state, className }: { state: RoleState; className?: string }) {
