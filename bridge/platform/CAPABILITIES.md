@@ -339,3 +339,19 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - feishu: 不支持：飞书没接内联按钮（InlineButtonSender，旧账在 capability_baseline.txt），权限提示走卡片上的按钮（CardSender），不经过这条判断
 - cloud-web: 已接
 - dsh: 已接
+
+## QuestionAnswerNotifier
+
+用户答了结构化提问（AskUserQuestion）的某一题后，告诉平台把它自己画的那张问题卡标成已答（#3252，core/engine_permission.go）。只有自己画卡的宿主需要。
+
+- cloud-web: 已接
+- discord: 不支持：问题是桥发的按钮消息，答完桥照常发下一题或结果，没有宿主侧的卡要改
+- feishu: 不支持：问题是桥发的卡片消息，答完桥照常发下一题或结果，没有宿主侧的卡要改
+
+## anon:RichCardsAvailable
+
+发结构化提问前，按网关协商的能力决定发卡片还是发文字（#3252，core/engine_outbound.go）：自建网页的网关有的只报了按钮、不画卡片，要按连上时报的能力分开。
+
+- cloud-web: 已接
+- discord: 不支持：发不发卡片由平台是否实现 CardSender 固定决定，不随连接变化，不需要再问
+- feishu: 不支持：同 discord，飞书固定走卡片
