@@ -1491,7 +1491,7 @@ func (e *Engine) ClaimTeamWorkspaceFor(channel, wsID, name, taskOwner, title str
 // this workspace in the same step (#699): the watch writes progress to exactly that item instead
 // of guessing the row from the workspace and the title (handoffBoardID put #679's renewals on the
 // paused #677, 11-11). A task the state does not allow to be dispatched (closed) is refused.
-func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title string, board int) error {
+func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title string, board int, checks ...func(*teamWorkspaceState) TeamWorkspaceCheckResult) error {
 	committed := false // the claim was saved; a platform claim made below is undone otherwise
 	if e == nil || e.dataDir == "" || channel == "" || wsID == "" {
 		return errors.New("team workspace claim: chat channel and workspace id are required")
@@ -1701,6 +1701,12 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 	st, err := loadTeamWorkspacesLocked(path)
 	if err != nil {
 		return fmt.Errorf("team workspace claim: %w", err)
+	}
+	if board > 0 && len(checks) > 0 {
+		check := checks[0](st)
+		if !check.Allowed {
+			return workspaceCheckError(check)
+		}
 	}
 	// Only a stale record is left under another chat here (the platform freed the workspace).
 	for parent := range st.Parents {

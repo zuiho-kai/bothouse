@@ -18,6 +18,7 @@ import (
 
 // injectEveryTurn: block name → why it cannot be once per context.
 var injectEveryTurn = map[string]string{
+	"task_state":      "程序当前权威任务状态、验收与未完成项，每轮刷新",
 	"turn_ctx":        "本轮消息从记忆论坛搜出的标题，每轮按消息重搜",
 	"subagent_source": "这条是 bot/定时发的，不能算人授权开子 agent；只在这种轮附一句",
 }

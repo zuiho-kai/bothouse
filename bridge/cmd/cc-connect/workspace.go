@@ -26,6 +26,9 @@ func runWorkspace(args []string) {
 	session := fs.String("session-key", envSessionKey(), "chat or workspace channel (default: $CC_SESSION_KEY)")
 	dataDir := fs.String("data-dir", "", "data directory (default: $CC_DATA_DIR or ~/.bothouse)")
 	jsonOut := fs.Bool("json", false, "print raw JSON")
+	action := fs.String("action", "", "check: take, resume or return")
+	project := fs.String("project", os.Getenv("CC_PROJECT"), "current project")
+	handoff := fs.String("handoff", os.Getenv("CC_HANDOFF"), "current claim identity")
 	chat := fs.String("chat", "", "park: the chat channel that handed the task off; refused unless it owns the workspace")
 	before := fs.String("before", "", "park: RFC 3339 time the task was bound; parks that chat's newest handoff at or before it")
 	stop := fs.Bool("stop", false, "park: also stop the turn running in the workspace when it is freed (the user stopped the task)")
@@ -43,6 +46,25 @@ func runWorkspace(args []string) {
 	}
 	sock := resolveSocketPath(*dataDir)
 	switch sub {
+	case "check":
+		body, _ := json.Marshal(core.TeamWorkspaceCheckRequest{Board: *boardID, Action: *action, Project: *project, SessionKey: *session, Handoff: *handoff})
+		resp, err := apiPost(sock, "/team/workspace/check", body)
+		if err != nil {
+			workspaceFail(err)
+		}
+		defer resp.Body.Close()
+		var result core.TeamWorkspaceCheckResult
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			workspaceFail(err)
+		}
+		if *jsonOut {
+			printModelJSON(result)
+		} else {
+			fmt.Println(result.Message)
+		}
+		if resp.StatusCode != http.StatusOK || !result.Allowed {
+			os.Exit(1)
+		}
 	case "new":
 		body, _ := json.Marshal(map[string]string{"session_key": *session})
 		resp, err := apiPost(sock, "/team/workspace/new", body)
@@ -146,7 +168,7 @@ func runWorkspace(args []string) {
 		if err != nil {
 			workspaceFail(err)
 		}
-		body, _ := json.Marshal(map[string]any{"session_key": *session, "project": os.Getenv("CC_PROJECT"), "kind": *kind, "text": string(raw)})
+		body, _ := json.Marshal(map[string]any{"session_key": *session, "project": *project, "handoff": *handoff, "kind": *kind, "text": string(raw)})
 		resp, err := apiPost(sock, "/team/workspace/exit", body)
 		if err != nil {
 			workspaceFail(err)
@@ -169,7 +191,7 @@ func runWorkspace(args []string) {
 		if *boardID <= 0 || *to == "" {
 			workspaceFail(fmt.Errorf("usage: bothouse workspace transition --board <id> --to closed|paused|returned|failed [--why <reason>]"))
 		}
-		body, _ := json.Marshal(map[string]any{"id": *boardID, "to": *to, "why": *why, "reopen": *reopen, "by": "board:" + os.Getenv("CC_PROJECT")})
+		body, _ := json.Marshal(map[string]any{"id": *boardID, "to": *to, "why": *why, "reopen": *reopen, "by": "board:" + *project, "project": *project, "session_key": *session, "handoff": *handoff})
 		resp, err := apiPost(sock, "/team/task/transition", body)
 		if err != nil {
 			workspaceFail(err)
@@ -230,7 +252,12 @@ func parseWorkspaceFlags(fs *flag.FlagSet, args []string) error {
 }
 
 func printWorkspaceUsage() {
-	fmt.Println(`Usage: bothouse workspace <new|list|claim|park|delete|exit|transition> [<workspace id>] [--session-key discord:<channel id>] [--json]
+	fmt.Println(`Usage: bothouse workspace <new|list|claim|park|delete|exit|transition|check> [<workspace id>] [--session-key discord:<channel id>] [--json]
+
+  check  --board <id> --action take|resume|return --json
+         read-only current task, board, review and remaining work snapshot.
+         Identity defaults to CC_PROJECT, CC_SESSION_KEY and CC_HANDOFF.
+         Denied actions print the snapshot and exit 1. Allowed actions exit 0.
 
   new    create 「工作区(max+1)」 in the category's shared pool for this chat channel
   list   list this chat channel's workspaces and the category's shared pool

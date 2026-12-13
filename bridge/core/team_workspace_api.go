@@ -217,6 +217,21 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "team workspaces are off (team_workspaces = false on the primary role project, or no primary role)", http.StatusServiceUnavailable)
 		return
 	}
+	s.mu.RLock()
+	caller := s.engines[req.Project]
+	s.mu.RUnlock()
+	if req.Board > 0 && caller == nil {
+		http.Error(w, "current project is required", http.StatusForbidden)
+		return
+	}
+	request := TeamWorkspaceCheckRequest{Board: req.Board, Action: "take", Project: req.Project, SessionKey: req.SessionKey}
+	if req.Board > 0 {
+		check := caller.CheckTeamWorkspace(request)
+		if !check.Allowed {
+			apiJSON(w, http.StatusConflict, check)
+			return
+		}
+	}
 	// #1724 (11-16 23:59): 鲸鱼娘 handed #1721 off herself and worked it in the workspace, but the
 	// claim named no owner, which reads as "the primary role". Her turn's end matched no watch,
 	// so the 15-second wake was never armed and the workspace sat idle until the watch's resume
@@ -233,7 +248,9 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
-	if err := e.ClaimTeamWorkspaceTask(req.SessionKey, req.WorkspaceID, req.Name, req.Owner, req.Title, req.Board); err != nil {
+	if err := e.ClaimTeamWorkspaceTask(req.SessionKey, req.WorkspaceID, req.Name, req.Owner, req.Title, req.Board, func(state *teamWorkspaceState) TeamWorkspaceCheckResult {
+		return caller.checkTeamWorkspaceClaimLocked(request, state)
+	}); err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, ErrTeamWorkspaceOwned) || errors.Is(err, ErrTeamTaskTransition) {
 			code = http.StatusConflict

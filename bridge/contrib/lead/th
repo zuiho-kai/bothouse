@@ -261,6 +261,7 @@ def give(argv):
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task))
     it = {"id": nid, "what": task, "where": path}
     try:
+        board.check_task(nid, "take")
         to = take(it, chat, model)
     except SystemExit:
         board.unadd(nid)
@@ -291,6 +292,7 @@ def back(argv):
     f, argv = opt(argv, "--file")
     if not nid or not nid.isdigit() or not f or argv:
         bad_args("back")
+    board.check_task(int(nid), "return")
     text = read_input(f)
     if not text:
         die("交回是空的")
@@ -450,9 +452,10 @@ def redo(nid, head, why, user=False, model=None):
     """#nid 带着 why 重新交给工作区：先认领，认领成了才动任务文件和任务板；后面哪步没成，工作区放回、板上这条换回原样。
     聊天频道新说的原话和这句话写进任务文件（没有任务文件的旧活只放进开工提示）。已收口的活先拿回板上，编号不变
     （合并闸门、任务帖都按编号认这件活）。user：why 是用户原话。返回工作区名。"""
+    board.check_task(nid, "resume")
     it = on_board(nid)
     if not it:
-        it = board.take_back(nid)
+        it = board.take_back(nid, checked=True)
         if not it:
             die(f"#{nid} 不在任务板上，已完成记录里也没有")
         g = board.goal_of_step(nid)
@@ -475,7 +478,7 @@ def redo(nid, head, why, user=False, model=None):
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(f"\n\n## {head} {time.strftime('%m-%d %H:%M')}\n{line if user else why}\n")
             text = Path(path).read_text(encoding="utf-8")
-        board.resume(nid)  # 暂停、待办的标记清掉：重新交出去的活是在做的活
+        board.resume(nid, checked=True)
         hand_over(it, chat, to, model, path or "（没有任务文件）", text or str(it.get("what") or ""), again=line)
     except BaseException:
         board._park_once(_bridge.cc(), key, chat)

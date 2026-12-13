@@ -43,7 +43,7 @@ type WorkspaceExitResult struct {
 // it, its first line 「[report] #id 背景：…」 (the marker may be left out). The task's state moves to
 // returned/failed; the report itself goes through the same checks and the lead's acceptance as
 // before (forwardWorkspaceExitKind).
-func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text string) (WorkspaceExitResult, error) {
+func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text string, handoff ...string) (WorkspaceExitResult, error) {
 	res := WorkspaceExitResult{Workspace: teamChatKey(sessionKey)}
 	if e == nil || e.dataDir == "" {
 		return res, errors.New("workspace exit: no data dir")
@@ -66,6 +66,18 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		body = b // the command names the kind; a leading marker is only the skeleton's
 	}
 	res.Board, _, _ = team.ExitHeadline(body)
+	claim := ""
+	if len(handoff) > 0 {
+		claim = handoff[0]
+	}
+	request := TeamWorkspaceCheckRequest{Board: res.Board, Action: "return", Project: e.name, SessionKey: sessionKey, Handoff: claim}
+	var check TeamWorkspaceCheckResult
+	if len(handoff) > 0 {
+		check = e.CheckTeamWorkspace(request)
+		if !check.Allowed {
+			return res, workspaceCheckError(check)
+		}
+	}
 	plat, _, _ := strings.Cut(res.Workspace, ":")
 	p := e.lookupReadyPlatform(plat)
 	if p == nil {
@@ -99,6 +111,13 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 	teamWorkspaceStore.mu.Lock()
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
 	if err == nil {
+		if len(handoff) > 0 {
+			check = e.checkTeamWorkspaceClaimLocked(request, st)
+			if !check.Allowed {
+				teamWorkspaceStore.mu.Unlock()
+				return res, workspaceCheckError(check)
+			}
+		}
 		if t, tracked := st.Tasks[res.Board]; tracked {
 			late = late && teamTaskParkedByWatch(t)
 			if teamTaskInWork(t.State) && t.WS != res.Workspace {
@@ -252,6 +271,7 @@ func (s *APIServer) handleTeamWorkspaceExit(w http.ResponseWriter, r *http.Reque
 		Project    string `json:"project"`
 		Kind       string `json:"kind"`
 		Text       string `json:"text"`
+		Handoff    string `json:"handoff"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -265,13 +285,10 @@ func (s *APIServer) handleTeamWorkspaceExit(w http.ResponseWriter, r *http.Reque
 	e := s.engines[req.Project]
 	s.mu.RUnlock()
 	if e == nil {
-		e = s.teamWorkspaceEngine()
-	}
-	if e == nil {
 		http.Error(w, "no engine for project "+req.Project, http.StatusNotFound)
 		return
 	}
-	res, err := e.WorkspaceExit(e.ctx, req.SessionKey, req.Kind, req.Text)
+	res, err := e.WorkspaceExit(e.ctx, req.SessionKey, req.Kind, req.Text, req.Handoff)
 	switch {
 	case errors.Is(err, ErrWorkspaceExitNoTask):
 		http.Error(w, err.Error(), http.StatusNotFound)
