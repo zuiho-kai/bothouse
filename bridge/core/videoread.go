@@ -29,23 +29,23 @@ const (
 
 	// videoReadTimeout bounds one complete video_read session. 来源：沿用 core/media.go watchvidTimeout 的 10 分钟媒体处理预算。
 	videoReadTimeout = 10 * time.Minute
-	// videoReadMaxInlineBytes caps cumulative inline data URLs across stateless replay. 来源：OpenAI client_side_video_understanding SPEC MAX_INLINE_BYTES。
-	videoReadMaxInlineBytes = 512*1024*1024 - 1
+	// videoReadMaxInlineBytes caps cumulative inline data URLs across stateless replay. 来源：沿用 core/imagegen.go imageGenMaxBytes（20 MiB）控制守护进程内存峰值。
+	videoReadMaxInlineBytes = int(imageGenMaxBytes)
 	// videoReadMaxVideoFrames bounds frames returned per read call. 来源：OpenAI client_side_video_understanding SPEC MAX_VIDEO_FRAMES。
 	videoReadMaxVideoFrames = 16384
 	// videoReadMaxJPEGBytes bounds a single decoded JPEG frame. 来源：OpenAI client_side_video_understanding SPEC MAX_JPEG_BYTES。
 	videoReadMaxJPEGBytes = 50 * 1024 * 1024
 	// videoReadMaxAudioURLBytes bounds a single audio data URL. 来源：OpenAI client_side_video_understanding SPEC MAX_AUDIO_URL_BYTES。
 	videoReadMaxAudioURLBytes = 50 * 1024 * 1024
-	// videoReadMaxRespBytes bounds a single Responses API JSON body. 来源：沿用媒体响应上限并留足多轮密文推理余量取 32 MiB。
-	videoReadMaxRespBytes int64 = 32 << 20
+	// videoReadMaxRespBytes bounds a single Responses API JSON body. 来源：沿用 core/imagegen.go imageGenMaxBytes（20 MiB）。
+	videoReadMaxRespBytes int64 = imageGenMaxBytes
 	// videoReadAudioRate is the target sample rate for client WAV extraction. 来源：OpenAI client_side_video_understanding SPEC AUDIO_RATE。
 	videoReadAudioRate = 24000
 	// videoReadMinAudioSec is the minimum audio clip duration accepted by the API. 来源：OpenAI video understanding SPEC 12.5 ms 下限。
 	videoReadMinAudioSec = 0.0125
-	// videoReadMaxRounds prevents unbounded tool loops on malformed server responses. 来源：按每轮读取一段计算，16 轮足以覆盖短视频多轮回看与精读。
-	videoReadMaxRounds = 16
-	// videoReadJPEGQuality sets ffmpeg -q:v for sampled frames. 来源：ffmpeg mjpeg 常规高清晰均衡档位取 3。
+	// videoReadMaxRounds prevents unbounded tool loops on malformed server responses. 来源：沿用 contrib/tools/watchvid.py MAX_FRAMES=40 作为多轮读取上限。
+	videoReadMaxRounds = 40
+	// videoReadJPEGQuality sets ffmpeg -q:v for sampled frames. 来源：沿用 contrib/tools/watchvid.py 的 -q:v 3。
 	videoReadJPEGQuality = 3
 )
 
@@ -97,6 +97,7 @@ type VideoReadResult struct {
 type VideoReader struct {
 	cfg    VideoReadConfig
 	client *http.Client
+	sem    chan struct{}
 }
 
 // NewVideoReader constructs a VideoReader with normalized defaults.
@@ -124,6 +125,7 @@ func NewVideoReader(cfg VideoReadConfig) *VideoReader {
 	return &VideoReader{
 		cfg:    cfg,
 		client: &http.Client{Timeout: timeout},
+		sem:    make(chan struct{}, 1),
 	}
 }
 
@@ -174,6 +176,15 @@ func (r *VideoReader) Read(ctx context.Context, req VideoReadRequest) (*VideoRea
 
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
 	defer cancel()
+
+	if r.sem != nil {
+		select {
+		case r.sem <- struct{}{}:
+			defer func() { <-r.sem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 
 	switch execution {
 	case "client":
@@ -359,12 +370,9 @@ func (r *VideoReader) createResponse(ctx context.Context, body map[string]any) (
 		return nil, redactedWrap("video_read: request: ", err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, videoReadMaxRespBytes+1))
+	raw, err := readLimitedBody(resp.Body, videoReadMaxRespBytes, "response")
 	if err != nil {
-		return nil, fmt.Errorf("video_read: read response: %w", err)
-	}
-	if int64(len(raw)) > videoReadMaxRespBytes {
-		return nil, fmt.Errorf("video_read: response exceeded %d MiB limit", videoReadMaxRespBytes>>20)
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("video_read: provider returned %d: %s", resp.StatusCode, redactURLSecrets(truncateForError(raw)))
@@ -418,9 +426,9 @@ func (r *VideoReader) uploadVideoFile(ctx context.Context, path string) (string,
 		return "", redactedWrap("video_read: upload file: ", err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, videoReadMaxRespBytes))
+	raw, err := readLimitedBody(resp.Body, videoReadMaxRespBytes, "upload response")
 	if err != nil {
-		return "", fmt.Errorf("video_read: read upload response: %w", err)
+		return "", err
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return "", fmt.Errorf("video_read: file upload returned %d: %s", resp.StatusCode, redactURLSecrets(truncateForError(raw)))
@@ -434,17 +442,36 @@ func (r *VideoReader) uploadVideoFile(ctx context.Context, path string) (string,
 	return out.ID, nil
 }
 
+func readLimitedBody(r io.Reader, limit int64, label string) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("video_read: read %s: %w", label, err)
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("video_read: %s exceeded %d MiB limit", label, limit>>20)
+	}
+	return raw, nil
+}
+
 func (r *VideoReader) deleteFile(ctx context.Context, fileID string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, r.cfg.BaseURL+"/files/"+fileID, nil)
 	if err != nil {
+		slog.Warn("video_read: build cleanup request", "file_id", fileID, "error", err)
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+r.cfg.APIKey)
 	resp, err := r.client.Do(req)
 	if err != nil {
+		slog.Warn("video_read: cleanup file failed", "file_id", fileID, "error", err)
 		return err
 	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		err := fmt.Errorf("video_read: cleanup file returned %d: %s", resp.StatusCode, redactURLSecrets(truncateForError(body)))
+		slog.Warn("video_read: cleanup file error", "file_id", fileID, "error", err)
+		return err
+	}
 	return nil
 }
 

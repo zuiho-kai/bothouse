@@ -65,6 +65,8 @@ type TapTool struct {
 	// Probe marks a tool that only reports bridge state. A session mounts the bridge's MCP
 	// server outside a channel folder only when a tool that is not a probe exists.
 	Probe bool
+	// Enabled, when non-nil, gates whether the tool is currently active and listed by MCP.
+	Enabled func() bool
 	// Approval says whether this call needs the user's approval, and what it is about to do
 	// (one line, shown on the permission prompt). Nil means the tool never asks.
 	Approval func(args json.RawMessage) (what string, ask bool)
@@ -101,6 +103,17 @@ func TapTools() []TapTool {
 		out = append(out, t)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// TapToolsEnabled returns the registered bridge tools whose Enabled check (if any) passes.
+func TapToolsEnabled() []TapTool {
+	var out []TapTool
+	for _, t := range TapTools() {
+		if t.Enabled == nil || t.Enabled() {
+			out = append(out, t)
+		}
+	}
 	return out
 }
 
@@ -148,6 +161,10 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown tool: "+req.Tool, http.StatusBadRequest)
 		return
 	}
+	if tool.Enabled != nil && !tool.Enabled() {
+		apiJSON(w, http.StatusOK, TapResponse{Text: tool.Name + " is not enabled", IsError: true})
+		return
+	}
 	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args, Server: s}
 	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,
 		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", string(req.Args))
@@ -172,6 +189,28 @@ func runTapTool(ctx context.Context, e *Engine, tool TapTool, call TapCall) (str
 	return tool.Handle(ctx, call)
 }
 
+func (s *APIServer) handleTapTools(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		return
+	}
+	type mcpTool struct {
+		Name        string         `json:"name"`
+		Description string         `json:"description"`
+		InputSchema map[string]any `json:"inputSchema"`
+	}
+	tools := TapToolsEnabled()
+	out := make([]mcpTool, 0, len(tools))
+	for _, t := range tools {
+		schema := t.InputSchema
+		if schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		out = append(out, mcpTool{Name: t.Name, Description: t.Description, InputSchema: schema})
+	}
+	apiJSON(w, http.StatusOK, map[string]any{"tools": out})
+}
+
 // tapCaller resolves a session key to its project, channel and channel folder.
 func tapCaller(e *Engine, sessionKey string) TapResult {
 	res := TapResult{Project: e.name, SessionKey: sessionKey, Channel: extractChannelID(sessionKey)}
@@ -184,8 +223,10 @@ func tapCaller(e *Engine, sessionKey string) TapResult {
 	if folder, ok := channelFolderSpec(poolKey); ok {
 		res.WorkDir, res.AddDirs = folder.primary, folder.adds
 	}
-	if ma, ok := e.agent.(interface{ GetMode() string }); ok {
-		res.Mode = ma.GetMode()
+	if mode := channelAccessMode(e, e.agent, sessionKey); mode != "" {
+		res.Mode = mode
+	} else if mode := agentOwnMode(e.agent); mode != "" {
+		res.Mode = mode
 	}
 	return res
 }

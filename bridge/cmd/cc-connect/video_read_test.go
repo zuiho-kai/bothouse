@@ -32,6 +32,11 @@ func TestVideoReadCommand_HelpAndServerMode(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("OPENAI_API_KEY", "test-key")
+
 	clip := filepath.Join(t.TempDir(), "clip.mp4")
 	if err := os.WriteFile(clip, []byte("mp4"), 0o644); err != nil {
 		t.Fatal(err)
@@ -42,7 +47,6 @@ func TestVideoReadCommand_HelpAndServerMode(t *testing.T) {
 	code := videoReadCommand([]string{
 		"--execution", "server",
 		"--base-url", srv.URL + "/v1",
-		"--api-key", "test-key",
 		"--prompt", "Describe clip",
 		"--json",
 		clip,
@@ -52,5 +56,31 @@ func TestVideoReadCommand_HelpAndServerMode(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"answer": "CLI read ok."`) {
 		t.Fatalf("unexpected cli json: %s", out.String())
+	}
+}
+
+func TestVideoReadCommand_DisabledConfigBlocksEnvKey(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.toml")
+	cfgText := "[video_read]\nenabled = false\n\n[[projects]]\nname = \"demo\"\n[projects.agent]\ntype = \"acp\"\n[[projects.platforms]]\ntype = \"cloud_web\"\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clip := filepath.Join(tmp, "clip.mp4")
+	if err := os.WriteFile(clip, []byte("mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENAI_API_KEY", "test-key")
+
+	var out, errOut bytes.Buffer
+	code := videoReadCommand([]string{
+		"--config", cfgPath,
+		clip,
+	}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected disabled config to reject OPENAI_API_KEY, stdout=%s", out.String())
+	}
+	if !strings.Contains(errOut.String(), "not configured") {
+		t.Fatalf("expected disabled error, got %s", errOut.String())
 	}
 }

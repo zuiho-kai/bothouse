@@ -32,7 +32,6 @@ func videoReadCommand(args []string, stdout, stderr io.Writer) int {
 	execution := fs.String("execution", "", "execution mode: client or server")
 	model := fs.String("model", "", "Responses API model (default gpt-6.3-astra)")
 	baseURL := fs.String("base-url", "", "Responses API base URL")
-	apiKey := fs.String("api-key", "", "Responses API bearer key")
 	prompt := fs.String("prompt", "", "question or analysis prompt")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
@@ -44,7 +43,7 @@ func videoReadCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	videoPath := strings.TrimSpace(fs.Arg(0))
 
-	vrCfg, err := resolveCLIVideoReadConfig(*configPath, *execution, *model, *baseURL, *apiKey)
+	vrCfg, err := resolveCLIVideoReadConfig(*configPath, *execution, *model, *baseURL)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -74,25 +73,25 @@ func videoReadCommand(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func resolveCLIVideoReadConfig(configPath, execution, model, baseURL, apiKey string) (core.VideoReadConfig, error) {
+func resolveCLIVideoReadConfig(configPath, execution, model, baseURL string) (core.VideoReadConfig, error) {
 	var vrCfg core.VideoReadConfig
+	loadedCfg := false
 	if strings.TrimSpace(configPath) != "" {
 		cfg, err := config.LoadPermissive(configPath)
 		if err != nil {
 			return vrCfg, err
 		}
 		vrCfg = videoReadConfigFromTOML(cfg)
+		loadedCfg = true
 	} else if defPath := resolveConfigPath(""); defPath != "" {
 		if _, err := os.Stat(defPath); err == nil {
 			if cfg, err := config.LoadPermissive(defPath); err == nil {
 				vrCfg = videoReadConfigFromTOML(cfg)
+				loadedCfg = true
 			}
 		}
 	}
-	if strings.TrimSpace(apiKey) != "" {
-		vrCfg.APIKey = strings.TrimSpace(apiKey)
-		vrCfg.Enabled = true
-	} else if vrCfg.APIKey == "" {
+	if !loadedCfg {
 		if envKey := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); envKey != "" {
 			vrCfg.APIKey = envKey
 			vrCfg.Enabled = true
@@ -100,7 +99,7 @@ func resolveCLIVideoReadConfig(configPath, execution, model, baseURL, apiKey str
 	}
 	if strings.TrimSpace(baseURL) != "" {
 		vrCfg.BaseURL = strings.TrimSpace(baseURL)
-	} else if vrCfg.BaseURL == "" {
+	} else if vrCfg.BaseURL == "" && vrCfg.Enabled {
 		vrCfg.BaseURL = strings.TrimSpace(os.Getenv("OPENAI_BASE_URL"))
 	}
 	if strings.TrimSpace(model) != "" {
@@ -146,7 +145,6 @@ Options:
   --execution <mode>       "client" (default, local ffprobe/ffmpeg) or "server" (Files API)
   --model <model>          Model supporting video_read (default gpt-6.3-astra)
   --base-url <url>         OpenAI-compatible base URL (falls back to OPENAI_BASE_URL)
-  --api-key <key>          API key (falls back to OPENAI_API_KEY)
   --prompt <text>          Question or instructions for reading the video
   --json                   Print JSON result`)
 }

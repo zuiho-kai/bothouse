@@ -7,10 +7,23 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // VideoReadToolName is the MCP bridge tool name exposed through `bothouse mcp-tap`.
 const VideoReadToolName = "video_read"
+
+var videoReadEnabled atomic.Bool
+
+// SetVideoReadEnabled toggles whether the video_read bridge MCP tool is advertised and callable.
+func SetVideoReadEnabled(enabled bool) {
+	videoReadEnabled.Store(enabled)
+}
+
+// VideoReadEnabled reports whether the bridge has video_read enabled.
+func VideoReadEnabled() bool {
+	return videoReadEnabled.Load()
+}
 
 func init() {
 	type videoReadArgs struct {
@@ -20,6 +33,7 @@ func init() {
 	}
 	RegisterTapTool(TapTool{
 		Name:        VideoReadToolName,
+		Enabled:     VideoReadEnabled,
 		Description: "Inspect a local video file natively using the Responses API video_read tool (samples frames and audio on demand across timestamps). Use this on local video attachments or downloaded videos before planning edits.",
 		InputSchema: map[string]any{
 			"type": "object",
@@ -53,6 +67,13 @@ func init() {
 			}
 			if !filepath.IsAbs(path) && strings.TrimSpace(call.Caller.WorkDir) != "" {
 				path = filepath.Join(call.Caller.WorkDir, path)
+			}
+			if wd := strings.TrimSpace(call.Caller.WorkDir); wd != "" && AccessLevelOfMode(call.Caller.Mode) != AccessFull {
+				allowed := append([]string{wd}, call.Caller.AddDirs...)
+				inside, err := PathInsideDirs(path, allowed)
+				if err != nil || !inside {
+					return "", errors.New("video_read: path is outside the channel folder")
+				}
 			}
 			var vr *VideoReader
 			if call.Server != nil {

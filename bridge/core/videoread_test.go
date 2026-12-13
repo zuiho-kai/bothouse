@@ -258,6 +258,9 @@ func TestVideoReader_ServerModeUploadAndDelete(t *testing.T) {
 }
 
 func TestTapVideoRead_DispatchAndDisabled(t *testing.T) {
+	SetVideoReadEnabled(false)
+	t.Cleanup(func() { SetVideoReadEnabled(false) })
+
 	tool, ok := tapTool(VideoReadToolName)
 	if !ok || tool.Probe {
 		t.Fatalf("video_read tap tool missing or marked Probe: ok=%v tool=%+v", ok, tool)
@@ -291,9 +294,15 @@ func TestTapVideoRead_DispatchAndDisabled(t *testing.T) {
 		return resp
 	}
 
-	// Disabled when VideoReader is not set.
-	if resp := callTap(`{"path":"` + tmp + `"}`); !resp.IsError || !strings.Contains(resp.Text, "not configured") {
+	// Disabled when bridge feature flag is off.
+	if resp := callTap(`{"path":"` + tmp + `"}`); !resp.IsError || !strings.Contains(resp.Text, "not enabled") {
 		t.Fatalf("expected disabled error, got %+v", resp)
+	}
+
+	// Enabled without VideoReader still reports not configured.
+	SetVideoReadEnabled(true)
+	if resp := callTap(`{"path":"` + tmp + `"}`); !resp.IsError || !strings.Contains(resp.Text, "not configured") {
+		t.Fatalf("expected not configured error, got %+v", resp)
 	}
 
 	// Enabled via server-mode stub.
@@ -317,5 +326,125 @@ func TestTapVideoRead_DispatchAndDisabled(t *testing.T) {
 	}))
 	if resp := callTap(`{"path":"` + tmp + `","prompt":"Check"}`); resp.IsError || !strings.Contains(resp.Text, "Tap ok.") {
 		t.Fatalf("handleTap enabled: %+v", resp)
+	}
+}
+
+func TestTapVideoRead_FolderFence(t *testing.T) {
+	tool, ok := tapTool(VideoReadToolName)
+	if !ok {
+		t.Fatal("video_read tap tool missing")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/files":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "file-fence"})
+		case "/v1/responses":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "output_text": "Fence ok."})
+		case "/v1/files/file-fence":
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	apiSrv := &APIServer{}
+	apiSrv.SetVideoReader(NewVideoReader(VideoReadConfig{
+		Enabled:   true,
+		Execution: "server",
+		APIKey:    "test-key",
+		BaseURL:   srv.URL + "/v1",
+	}))
+
+	workDir := t.TempDir()
+	extraDir := t.TempDir()
+	outsideDir := t.TempDir()
+	insideFile := filepath.Join(workDir, "inside.mp4")
+	extraFile := filepath.Join(extraDir, "extra.mp4")
+	outsideFile := filepath.Join(outsideDir, "secret.mp4")
+	for _, p := range []string{insideFile, extraFile, outsideFile} {
+		if err := os.WriteFile(p, []byte("mp4"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	escapeLink := filepath.Join(workDir, "escape.mp4")
+	if err := os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(path, mode string) error {
+		args, _ := json.Marshal(map[string]string{"path": path})
+		_, err := tool.Handle(context.Background(), TapCall{
+			Server: apiSrv,
+			Caller: TapResult{
+				WorkDir: workDir,
+				AddDirs: []string{extraDir},
+				Mode:    mode,
+			},
+			Args: args,
+		})
+		return err
+	}
+
+	if err := call(insideFile, "default"); err != nil {
+		t.Fatalf("inside path rejected: %v", err)
+	}
+	if err := call("inside.mp4", "default"); err != nil {
+		t.Fatalf("relative inside path rejected: %v", err)
+	}
+	if err := call(extraFile, "default"); err != nil {
+		t.Fatalf("add-dir path rejected: %v", err)
+	}
+	if err := call(outsideFile, "default"); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("expected fence rejection for outside file, got %v", err)
+	}
+	if err := call(escapeLink, "default"); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("expected fence rejection for symlink escape, got %v", err)
+	}
+	if err := call(outsideFile, "yolo"); err != nil {
+		t.Fatalf("full mode should allow outside path, got %v", err)
+	}
+}
+
+func TestAPIServer_HandleTapTools(t *testing.T) {
+	SetVideoReadEnabled(false)
+	t.Cleanup(func() { SetVideoReadEnabled(false) })
+
+	apiSrv := &APIServer{}
+	list := func() []string {
+		req := httptest.NewRequest(http.MethodGet, "/tap/tools", nil)
+		rec := httptest.NewRecorder()
+		apiSrv.handleTapTools(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode tools: %v", err)
+		}
+		names := make([]string, 0, len(body.Tools))
+		for _, tool := range body.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+
+	hasVideo := func(names []string) bool {
+		for _, name := range names {
+			if name == VideoReadToolName {
+				return true
+			}
+		}
+		return false
+	}
+
+	if hasVideo(list()) {
+		t.Fatal("video_read should not be listed when disabled")
+	}
+	SetVideoReadEnabled(true)
+	if !hasVideo(list()) {
+		t.Fatal("video_read should be listed when enabled")
 	}
 }

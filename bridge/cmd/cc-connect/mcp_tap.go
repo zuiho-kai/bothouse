@@ -40,10 +40,38 @@ func runMCPTap(args []string) {
 	call := func(ctx context.Context, tool string, args json.RawMessage) (string, error) {
 		return mcpTapCall(ctx, sock, core.TapRequest{Project: project, SessionKey: sessionKey, Tool: tool, Args: args})
 	}
-	if err := scope.Serve(ctx, os.Stdin, os.Stdout, call); err != nil && ctx.Err() == nil {
+	list := func(ctx context.Context) ([]scope.Tool, error) {
+		return mcpTapList(ctx, sock)
+	}
+	if err := scope.ServeWithList(ctx, os.Stdin, os.Stdout, call, list); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "mcp-tap:", err)
 		os.Exit(1)
 	}
+}
+
+func mcpTapList(ctx context.Context, sock string) ([]scope.Tool, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/tap/tools", nil)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dialBridge(ctx, sock) },
+	}}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	var body struct {
+		Tools []scope.Tool `json:"tools"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	return body.Tools, nil
 }
 
 // mcpTapCall sends one tool call to the bridge and waits for its answer. The wait has no time

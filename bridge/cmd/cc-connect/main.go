@@ -989,9 +989,9 @@ func runMain() {
 		globalAPIServer = apiSrv
 		apiSrv.SetMaxAttachmentSize(resolveMaxAttachmentSize(cfg))
 		apiSrv.SetFeatureList(featureList)
-		if vr := buildVideoReader(cfg); vr != nil {
-			apiSrv.SetVideoReader(vr)
-		}
+		vr := buildVideoReader(cfg)
+		apiSrv.SetVideoReader(vr)
+		core.SetVideoReadEnabled(vr != nil)
 
 		relayMgr := core.NewRelayManager(cfg.DataDir)
 		if cfg.Relay.TimeoutSecs != nil {
