@@ -4,13 +4,15 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 // OpenedAsApp: launchd started this process for LaunchServices (Finder, Dock, Spotlight, `open`, or
 // System Settings' "Quit & Reopen" after a privacy switch): XPC_SERVICE_NAME is application.<bundle id>.*.
 // Such a start gets launchd's short default PATH and no CC_LOG_FILE, unlike the service.
 func OpenedAsApp() bool {
-	return strings.HasPrefix(strings.TrimSpace(os.Getenv("XPC_SERVICE_NAME")), "application.")
+	return core.OpenedAsApp()
 }
 
 // HandOffToService starts the installed bothouse launchd service instead of running the bridge in this

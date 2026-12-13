@@ -29,14 +29,17 @@ var (
 // SetDesktopTray records whether the process started the desktop tray loop (cmd/cc-connect).
 func SetDesktopTray(on bool) { desktopTray.Store(on) }
 
+// DesktopTray reports whether the process started the desktop tray loop.
+func DesktopTray() bool { return desktopTray.Load() }
+
 // SetDesktopHeadless records whether the process was explicitly started with --headless.
 func SetDesktopHeadless(headless bool) { desktopHeadless.Store(headless) }
 
 // OpenedAsApp reports whether macOS LaunchServices launched this process for a .app bundle.
-func OpenedAsApp() bool { return openedAsApp(os.Getenv) }
+func OpenedAsApp() bool { return openedAsAppFor(desktopOS, os.Getenv) }
 
-func openedAsApp(getenv func(string) string) bool {
-	if desktopOS != "darwin" {
+func openedAsAppFor(goos string, getenv func(string) string) bool {
+	if goos != "darwin" || getenv == nil {
 		return false
 	}
 	return strings.HasPrefix(strings.TrimSpace(getenv("XPC_SERVICE_NAME")), "application.")
@@ -44,7 +47,7 @@ func openedAsApp(getenv func(string) string) bool {
 
 // IsDesktop reports whether this process is running as the Bothouse desktop app rather than a
 // bare CLI install. On macOS, a bare CLI binary has no .app bundle to carry TCC permissions even
-// when trayMode is true, while the launchd service running Bothouse.app/Contents/MacOS/bothouse
+// when DesktopTray is true, while the launchd service running Bothouse.app/Contents/MacOS/bothouse
 // is inside the bundle even though LaunchServices did not launch the worker directly.
 func IsDesktop() bool {
 	if desktopHeadless.Load() {
@@ -61,11 +64,11 @@ func isDesktopFor(goos, exe string, tray bool, getenv func(string) string, exist
 	switch goos {
 	case "darwin":
 		if exe != "" {
-			if _, bundled := AppBundleOf(exe); bundled {
+			if _, bundled := appBundleOf(exe); bundled {
 				return true
 			}
 		}
-		return strings.HasPrefix(strings.TrimSpace(getenv("XPC_SERVICE_NAME")), "application.")
+		return openedAsAppFor(goos, getenv)
 	case "windows":
 		if tray {
 			return true

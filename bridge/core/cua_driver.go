@@ -1,15 +1,11 @@
 package core
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -18,7 +14,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -37,8 +32,10 @@ const (
 	cuaDriverMaxSunPath     = 100 // Source: macOS sockaddr_un.sun_path limit is 104 bytes
 	cuaDriverStartTimeout   = 15 * time.Second
 	cuaDriverMaxBackoff     = 30 * time.Second // Source: matches gateMaxBackoff in embed_proc.go
-	cuaDriverQuickExit      = 5 * time.Second
-	cuaDriverPollInterval   = 50 * time.Millisecond
+	cuaDriverQuickExit    = 5 * time.Second
+	cuaDriverPollInterval = 50 * time.Millisecond
+	// 来源：沿用原 cua_driver.go stopChild 的 stdin 关闭/SIGTERM 宽限等待时长。
+	cuaDriverStopGrace = 1500 * time.Millisecond
 )
 
 var (
@@ -88,20 +85,10 @@ type CuaDriverEndpoint struct {
 }
 
 // CuaMCPContent is one content block returned by a cua-driver MCP tool call.
-type CuaMCPContent struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
-	MimeType string `json:"mimeType,omitempty"`
-}
+type CuaMCPContent = MCPContent
 
 // CuaMCPResult is the decoded response from a cua-driver MCP tools/call invocation.
-type CuaMCPResult struct {
-	Content           []CuaMCPContent `json:"content"`
-	StructuredContent map[string]any  `json:"structuredContent,omitempty"`
-	IsError           bool            `json:"isError,omitempty"`
-	Text              string          `json:"-"`
-}
+type CuaMCPResult = MCPToolResult
 
 // EnsureCuaDriver returns the verified cua-driver executable path for dataDir, installing it
 // from the pinned release archive when missing or damaged. Vendor signatures are preserved.
@@ -116,7 +103,7 @@ func EnsureCuaDriver(dataDir string) (string, error) {
 		return "", fmt.Errorf("embedded cua-driver is not supported on %s yet", runtime.GOOS)
 	}
 	if exe, err := installedProgramPath(); err == nil {
-		if app, ok := AppBundleOf(exe); ok {
+		if app, ok := appBundleOf(exe); ok {
 			bundled := filepath.Join(app, "Contents", "Helpers", cuaDriverBinaryName)
 			if fileExists(bundled) {
 				if err := verifyCuaBinaryFile(bundled, cuaArchiveSpec.binarySHA256); err != nil {
@@ -267,9 +254,7 @@ type CuaDriverHost struct {
 	loopDone chan struct{}
 
 	mu         sync.Mutex
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	exited     chan struct{}
+	supervisedChild
 	binPath    string
 	env        []string
 	generation uint64
@@ -277,8 +262,9 @@ type CuaDriverHost struct {
 	lastErr    error
 	readyCond  *sync.Cond
 
-	mcpMu     sync.Mutex
-	mcpClient *cuaMCPClient
+	mcpMu         sync.Mutex
+	mcpClient     *stdioMCPClient
+	mcpGeneration uint64
 }
 
 // StartCuaDriverHost starts the background supervisor for the embedded cua-driver daemon.
@@ -426,39 +412,57 @@ func (h *CuaDriverHost) Stop() {
 func (h *CuaDriverHost) supervise() {
 	defer close(h.loopDone)
 	var backoff time.Duration
-	for {
-		select {
-		case <-h.done:
-			h.stopChild()
-			return
-		default:
+	runSupervisedLoop(h.done, nil, func() <-chan struct{} {
+		h.mu.Lock()
+		exited := h.exited
+		h.mu.Unlock()
+		return exited
+	}, cuaDriverMaxBackoff, func() (time.Duration, bool) {
+		h.mu.Lock()
+		child := h.supervisedChild
+		h.mu.Unlock()
+		if child.cmd != nil {
+			select {
+			case <-child.exited:
+				h.closeMCPClient()
+				h.mu.Lock()
+				h.supervisedChild = supervisedChild{}
+				h.ready = false
+				if h.lastErr == nil {
+					h.lastErr = errors.New("cua-driver daemon exited unexpectedly")
+				}
+				h.readyCond.Broadcast()
+				h.mu.Unlock()
+				if time.Since(child.started) >= cuaDriverQuickExit {
+					backoff = time.Second
+				} else {
+					backoff = nextProcBackoff(backoff, cuaDriverMaxBackoff)
+				}
+				slog.Warn("cua-driver: daemon exited; restarting", "in", backoff, "log", h.logPath)
+				return backoff, false
+			default:
+				return cuaDriverMaxBackoff, false
+			}
 		}
 		if !h.skipDesktopCheck && (!IsDesktop() || runtime.GOOS != "darwin") {
 			h.setError(ErrDesktopRequired)
-			return
+			return 0, true
 		}
 
 		bin, err := h.ensureBinFn(h.dataDir)
 		if err != nil {
 			h.setError(err)
 			slog.Warn("cua-driver: prepare binary failed", "error", err)
-			backoff = nextBackoff(backoff)
-			if !h.sleepDone(backoff) {
-				return
-			}
-			continue
+			backoff = nextProcBackoff(backoff, cuaDriverMaxBackoff)
+			return backoff, false
 		}
 
-		startedAt := time.Now()
 		exited, err := h.startChild(bin)
 		if err != nil {
 			h.setError(err)
 			slog.Warn("cua-driver: start failed", "error", err)
-			backoff = nextBackoff(backoff)
-			if !h.sleepDone(backoff) {
-				return
-			}
-			continue
+			backoff = nextProcBackoff(backoff, cuaDriverMaxBackoff)
+			return backoff, false
 		}
 
 		if h.waitSocketReady(exited) {
@@ -470,53 +474,9 @@ func (h *CuaDriverHost) supervise() {
 			h.mu.Unlock()
 			slog.Info("cua-driver: embedded host ready", "socket", h.sockPath, "generation", h.generation)
 		}
-
-		select {
-		case <-h.done:
-			h.stopChild()
-			return
-		case <-exited:
-			h.closeMCPClient()
-			h.mu.Lock()
-			h.ready = false
-			if h.lastErr == nil {
-				h.lastErr = errors.New("cua-driver daemon exited unexpectedly")
-			}
-			h.readyCond.Broadcast()
-			h.mu.Unlock()
-			if time.Since(startedAt) >= cuaDriverQuickExit {
-				backoff = time.Second
-			} else {
-				backoff = nextBackoff(backoff)
-			}
-			slog.Warn("cua-driver: daemon exited; restarting", "in", backoff, "log", h.logPath)
-			if !h.sleepDone(backoff) {
-				return
-			}
-		}
-	}
-}
-
-func nextBackoff(cur time.Duration) time.Duration {
-	if cur <= 0 {
-		return time.Second
-	}
-	cur *= 2
-	if cur > cuaDriverMaxBackoff {
-		return cuaDriverMaxBackoff
-	}
-	return cur
-}
-
-func (h *CuaDriverHost) sleepDone(d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-h.done:
-		return false
-	case <-t.C:
-		return true
-	}
+		return cuaDriverMaxBackoff, false
+	})
+	h.stopChild()
 }
 
 func (h *CuaDriverHost) setError(err error) {
@@ -531,7 +491,6 @@ func (h *CuaDriverHost) startChild(bin string) (chan struct{}, error) {
 	for _, dir := range []string{
 		filepath.Dir(h.sockPath),
 		filepath.Dir(h.pidPath),
-		filepath.Dir(h.logPath),
 		cuaDriverDataDir(h.dataDir),
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -540,10 +499,6 @@ func (h *CuaDriverHost) startChild(bin string) (chan struct{}, error) {
 	}
 	_ = os.Remove(h.sockPath)
 
-	logf, err := os.OpenFile(h.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return nil, err
-	}
 	args := []string{
 		"serve",
 		"--embedded",
@@ -552,36 +507,7 @@ func (h *CuaDriverHost) startChild(bin string) (chan struct{}, error) {
 		"--host-bundle-id", DesktopAppID,
 		"--no-permissions-gate",
 	}
-	cmd := exec.Command(bin, args...)
-	cmd.Env = cuaDriverEnv(h.dataDir, true)
-	cmd.Stdout = logf
-	cmd.Stderr = logf
-	hideWindow(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		_ = logf.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = logf.Close()
-		return nil, err
-	}
-	_ = logf.Close() // child holds its own descriptor
-
-	exited := make(chan struct{})
-	h.mu.Lock()
-	h.cmd = cmd
-	h.stdin = stdin
-	h.exited = exited
-	h.binPath = bin
-	h.env = cuaDriverEnv(h.dataDir, false)
-	h.generation++
-	h.ready = false
-	h.mu.Unlock()
-
-	go func() {
-		waitErr := cmd.Wait()
+	child, err := startSupervisedChild(bin, args, cuaDriverEnv(h.dataDir, true), "", h.logPath, func(waitErr error) {
 		h.mu.Lock()
 		if waitErr != nil {
 			h.lastErr = fmt.Errorf("cua-driver exited: %w", waitErr)
@@ -589,9 +515,19 @@ func (h *CuaDriverHost) startChild(bin string) (chan struct{}, error) {
 		h.ready = false
 		h.readyCond.Broadcast()
 		h.mu.Unlock()
-		close(exited)
-	}()
-	return exited, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	h.mu.Lock()
+	h.supervisedChild = child
+	h.binPath = bin
+	h.env = cuaDriverEnv(h.dataDir, false)
+	h.generation++
+	h.ready = false
+	h.mu.Unlock()
+	return child.exited, nil
 }
 
 func (h *CuaDriverHost) waitSocketReady(exited chan struct{}) bool {
@@ -607,7 +543,7 @@ func (h *CuaDriverHost) waitSocketReady(exited chan struct{}) bool {
 		if h.probeSocketFn(h.sockPath) {
 			return true
 		}
-		if !h.sleepDone(cuaDriverPollInterval) {
+		if !sleepOrDone(h.done, cuaDriverPollInterval) {
 			return false
 		}
 	}
@@ -618,31 +554,13 @@ func (h *CuaDriverHost) waitSocketReady(exited chan struct{}) bool {
 
 func (h *CuaDriverHost) stopChild() {
 	h.mu.Lock()
-	cmd := h.cmd
-	stdin := h.stdin
-	exited := h.exited
-	h.cmd = nil
-	h.stdin = nil
+	child := h.supervisedChild
+	h.supervisedChild = supervisedChild{}
 	h.ready = false
 	h.readyCond.Broadcast()
 	h.mu.Unlock()
 
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if cmd != nil && cmd.Process != nil && exited != nil {
-		select {
-		case <-exited:
-		case <-time.After(1500 * time.Millisecond):
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-			select {
-			case <-exited:
-			case <-time.After(1500 * time.Millisecond):
-				_ = cmd.Process.Kill()
-				<-exited
-			}
-		}
-	}
+	child.stop(cuaDriverStopGrace, syscall.SIGTERM)
 	_ = os.Remove(h.sockPath)
 	_ = os.Remove(h.pidPath)
 }
@@ -660,21 +578,34 @@ func (h *CuaDriverHost) CallTool(ctx context.Context, tool string, args any) (Cu
 	return client.callTool(ctx, tool, args)
 }
 
-func (h *CuaDriverHost) getOrCreateMCPClient(ctx context.Context, ep CuaDriverEndpoint) (*cuaMCPClient, error) {
+func (h *CuaDriverHost) getOrCreateMCPClient(ctx context.Context, ep CuaDriverEndpoint) (*stdioMCPClient, error) {
 	h.mcpMu.Lock()
 	defer h.mcpMu.Unlock()
-	if h.mcpClient != nil && h.mcpClient.generation == ep.Generation && h.mcpClient.alive() {
+	if h.mcpClient != nil && h.mcpGeneration == ep.Generation && h.mcpClient.alive() {
 		return h.mcpClient, nil
 	}
 	if h.mcpClient != nil {
 		h.mcpClient.close()
 		h.mcpClient = nil
+		h.mcpGeneration = 0
 	}
-	client, err := startCuaMCPClient(ctx, ep)
+	client, err := startStdioMCPClient(ctx, stdioMCPConfig{
+		Label: "cua-driver mcp",
+		Bin:   ep.BinaryPath,
+		Args: []string{
+			"mcp",
+			"--embedded",
+			"--socket", ep.SocketPath,
+			"--host-bundle-id", DesktopAppID,
+		},
+		Env:        ep.Env,
+		HideWindow: true,
+	})
 	if err != nil {
 		return nil, err
 	}
 	h.mcpClient = client
+	h.mcpGeneration = ep.Generation
 	return client, nil
 }
 
@@ -682,222 +613,9 @@ func (h *CuaDriverHost) closeMCPClient() {
 	h.mcpMu.Lock()
 	c := h.mcpClient
 	h.mcpClient = nil
+	h.mcpGeneration = 0
 	h.mcpMu.Unlock()
 	if c != nil {
 		c.close()
 	}
-}
-
-// cuaMCPClient holds one persistent `cua-driver mcp --embedded --socket <sock>` stdio JSON-RPC session.
-type cuaMCPClient struct {
-	generation uint64
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	writeMu    sync.Mutex
-	pendingMu  sync.Mutex
-	pending    map[int64]chan cuaRPCResponse
-	nextID     atomic.Int64
-	done       chan struct{}
-	closeOnce  sync.Once
-}
-
-type cuaRPCResponse struct {
-	ID     json.RawMessage `json:"id"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"error,omitempty"`
-}
-
-func startCuaMCPClient(ctx context.Context, ep CuaDriverEndpoint) (*cuaMCPClient, error) {
-	args := []string{
-		"mcp",
-		"--embedded",
-		"--socket", ep.SocketPath,
-		"--host-bundle-id", DesktopAppID,
-	}
-	cmd := exec.Command(ep.BinaryPath, args...)
-	cmd.Env = ep.Env
-	hideWindow(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, err
-	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("start cua-driver mcp: %w", err)
-	}
-	c := &cuaMCPClient{
-		generation: ep.Generation,
-		cmd:        cmd,
-		stdin:      stdin,
-		pending:    make(map[int64]chan cuaRPCResponse),
-		done:       make(chan struct{}),
-	}
-	go c.readLoop(stdout)
-	go func() {
-		_ = cmd.Wait()
-		c.close()
-	}()
-
-	if _, err := c.rpc(ctx, "initialize", map[string]any{
-		"protocolVersion": "2025-06-18",
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "bothouse", "version": CurrentVersion},
-	}); err != nil {
-		c.close()
-		msg := strings.TrimSpace(stderrBuf.String())
-		if msg != "" {
-			return nil, fmt.Errorf("cua-driver mcp initialize: %w: %s", err, msg)
-		}
-		return nil, fmt.Errorf("cua-driver mcp initialize: %w", err)
-	}
-	_ = c.notify("notifications/initialized")
-	return c, nil
-}
-
-func (c *cuaMCPClient) alive() bool {
-	select {
-	case <-c.done:
-		return false
-	default:
-		return true
-	}
-}
-
-func (c *cuaMCPClient) close() {
-	c.closeOnce.Do(func() {
-		close(c.done)
-		_ = c.stdin.Close()
-		if c.cmd.Process != nil {
-			_ = c.cmd.Process.Kill()
-		}
-		c.pendingMu.Lock()
-		for id, ch := range c.pending {
-			close(ch)
-			delete(c.pending, id)
-		}
-		c.pendingMu.Unlock()
-	})
-}
-
-func (c *cuaMCPClient) readLoop(r io.Reader) {
-	defer c.close()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var resp cuaRPCResponse
-		if json.Unmarshal(line, &resp) != nil || len(resp.ID) == 0 {
-			continue
-		}
-		var id int64
-		if json.Unmarshal(resp.ID, &id) != nil {
-			continue
-		}
-		c.pendingMu.Lock()
-		ch := c.pending[id]
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
-		if ch != nil {
-			ch <- resp
-		}
-	}
-}
-
-func (c *cuaMCPClient) writeJSON(v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, err = c.stdin.Write(b)
-	return err
-}
-
-func (c *cuaMCPClient) notify(method string) error {
-	return c.writeJSON(map[string]any{
-		"jsonrpc": "2.0",
-		"method":  method,
-	})
-}
-
-func (c *cuaMCPClient) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	id := c.nextID.Add(1)
-	ch := make(chan cuaRPCResponse, 1)
-	c.pendingMu.Lock()
-	if !c.alive() {
-		c.pendingMu.Unlock()
-		return nil, errors.New("cua-driver mcp connection closed")
-	}
-	c.pending[id] = ch
-	c.pendingMu.Unlock()
-
-	if err := c.writeJSON(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
-	}); err != nil {
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
-		return nil, err
-	}
-
-	select {
-	case resp, ok := <-ch:
-		if !ok {
-			return nil, errors.New("cua-driver mcp exited before answering")
-		}
-		if resp.Error != nil {
-			return nil, fmt.Errorf("cua-driver mcp error (%d): %s", resp.Error.Code, resp.Error.Message)
-		}
-		return resp.Result, nil
-	case <-c.done:
-		return nil, errors.New("cua-driver mcp connection closed")
-	case <-ctx.Done():
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
-		return nil, ctx.Err()
-	}
-}
-
-func (c *cuaMCPClient) callTool(ctx context.Context, tool string, args any) (CuaMCPResult, error) {
-	if args == nil {
-		args = map[string]any{}
-	}
-	raw, err := c.rpc(ctx, "tools/call", map[string]any{
-		"name":      tool,
-		"arguments": args,
-	})
-	if err != nil {
-		return CuaMCPResult{}, err
-	}
-	var res CuaMCPResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return CuaMCPResult{}, fmt.Errorf("decode cua-driver tool result: %w", err)
-	}
-	var texts []string
-	for _, block := range res.Content {
-		if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
-			texts = append(texts, block.Text)
-		}
-	}
-	res.Text = strings.Join(texts, "\n")
-	return res, nil
 }

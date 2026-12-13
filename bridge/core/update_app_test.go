@@ -432,7 +432,7 @@ func TestUpdateApp_RemovesInstallBackups(t *testing.T) {
 func TestUpdateApp_PlainProgramKeepsFileBehaviour(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "bothouse")
-	if _, ok := AppBundleOf(exe); ok {
+	if _, ok := appBundleOf(exe); ok {
 		t.Fatal("plain program reported as a bundle")
 	}
 	if got := installUnit(exe); got != exe {

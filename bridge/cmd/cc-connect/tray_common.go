@@ -20,7 +20,6 @@ var (
 )
 
 func runDesktopTray() {
-	trayMode = true
 	core.SetDesktopTray(true)
 	go func() { defer close(trayDone); runMain() }()
 	systray.Run(onTrayReady, func() {})
