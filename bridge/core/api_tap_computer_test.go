@@ -1,0 +1,258 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestComputerToolsGatingAndExclusions(t *testing.T) {
+	if HasTapToolsFor("claudecode", false) {
+		t.Fatal("non-desktop runtime must not expose desktop-only computer tools")
+	}
+	if !HasTapToolsFor("claudecode", true) {
+		t.Fatal("claudecode on desktop should expose computer tools")
+	}
+	if !HasTapToolsFor("acp", true) {
+		t.Fatal("acp/dsh on desktop should expose computer tools")
+	}
+	if HasTapToolsFor("codex", true) {
+		t.Fatal("codex has native computer_use and must not see bridge computer tools")
+	}
+
+	codexTools := TapToolsFor("codex", true)
+	for _, tool := range codexTools {
+		if strings.HasPrefix(tool.Name, "bothouse_computer_") {
+			t.Fatalf("unexpected computer tool exposed to codex: %s", tool.Name)
+		}
+	}
+	hasWhoami := false
+	for _, tool := range codexTools {
+		if tool.Name == TapProbeTool {
+			hasWhoami = true
+		}
+	}
+	if !hasWhoami {
+		t.Fatalf("codex should keep %s when channel tools are listed", TapProbeTool)
+	}
+
+	for _, forbidden := range []string{
+		"bothouse_computer_agent_display",
+		"bothouse_computer_browser_click",
+		"bothouse_computer_check_for_update",
+		"bothouse_computer_install_extension",
+	} {
+		if _, ok := tapTool(forbidden); ok {
+			t.Fatalf("forbidden tool %s must not be registered", forbidden)
+		}
+	}
+}
+
+func TestComputerToolRequiresDesktopAndRejectsCodex(t *testing.T) {
+	SetDesktopTray(false)
+	SetDesktopHeadless(false)
+	oldExe := installedProgramPath
+	installedProgramPath = func() (string, error) { return "/usr/local/bin/bothouse", nil }
+	t.Cleanup(func() { installedProgramPath = oldExe })
+
+	tool, ok := tapTool("bothouse_computer_launch_app")
+	if !ok {
+		t.Fatal("missing bothouse_computer_launch_app")
+	}
+	_, err := runTapToolContent(context.Background(), nil, tool, TapCall{
+		Caller: TapResult{SessionKey: "test:chat"},
+		Tool:   tool.Name,
+		Args:   json.RawMessage(`{"name":"Calculator"}`),
+	})
+	if !errors.Is(err, ErrDesktopRequired) {
+		t.Fatalf("err = %v, want ErrDesktopRequired", err)
+	}
+}
+
+func TestComputerToolForegroundApprovalAndAppCache(t *testing.T) {
+	oldAppCachePID := cuaAppNamesByPID
+	oldAppCacheWin := cuaAppNamesByWin
+	oldAppCacheSnap := cuaAppNamesBySnap
+	cuaAppNamesByPID = map[int]string{}
+	cuaAppNamesByWin = map[int]string{}
+	cuaAppNamesBySnap = map[string]string{}
+	t.Cleanup(func() {
+		cuaAppNamesByPID = oldAppCachePID
+		cuaAppNamesByWin = oldAppCacheWin
+		cuaAppNamesBySnap = oldAppCacheSnap
+	})
+
+	updateCuaAppCache(map[string]any{"name": "Calculator", "pid": 4242, "window_id": 99}, CuaMCPResult{
+		Text: "snapshot_id: s0000cafe\n[1] button 7",
+	})
+
+	clickTool, _ := tapTool("bothouse_computer_click")
+	what, ask := clickTool.Approval(json.RawMessage(`{"element_token":"s0000cafe:1"}`))
+	if !ask || !strings.Contains(what, "操作电脑：") || !strings.Contains(what, "Calculator") {
+		t.Fatalf("background approval = (%q, %v), want 操作电脑 + Calculator", what, ask)
+	}
+	if clickTool.AlwaysAsk(json.RawMessage(`{"element_token":"s0000cafe:1"}`)) {
+		t.Fatal("background click must not force AlwaysAsk")
+	}
+
+	fgArgs := json.RawMessage(`{"element_token":"s0000cafe:1","delivery_mode":"foreground"}`)
+	fgWhat, fgAsk := clickTool.Approval(fgArgs)
+	if !fgAsk || !strings.Contains(fgWhat, "操作电脑（前台控制）：Calculator") {
+		t.Fatalf("foreground approval = (%q, %v)", fgWhat, fgAsk)
+	}
+	if !clickTool.AlwaysAsk(fgArgs) {
+		t.Fatal("foreground escalation must set AlwaysAsk")
+	}
+
+	frontTool, _ := tapTool("bothouse_computer_bring_to_front")
+	if !frontTool.AlwaysAsk(json.RawMessage(`{"pid":4242}`)) {
+		t.Fatal("bring_to_front must set AlwaysAsk")
+	}
+	if fWhat, _ := frontTool.Approval(json.RawMessage(`{"pid":4242}`)); !strings.Contains(fWhat, "Calculator") {
+		t.Fatalf("bring_to_front approval = %q, want cached app Calculator", fWhat)
+	}
+}
+
+func TestComputerToolRejectsAutoForegroundFallbackAndAutoRetry(t *testing.T) {
+	oldExe := installedProgramPath
+	installedProgramPath = func() (string, error) { return "/Applications/Bothouse.app/Contents/MacOS/bothouse", nil }
+	t.Cleanup(func() { installedProgramPath = oldExe })
+	SetDesktopHeadless(false)
+
+	oldGOOS := desktopOS
+	desktopOS = "darwin"
+	t.Cleanup(func() { desktopOS = oldGOOS })
+
+	calls := 0
+	oldCall := cuaCallToolFn
+	cuaCallToolFn = func(_ context.Context, tool string, args any) (CuaMCPResult, error) {
+		calls++
+		m, _ := args.(map[string]any)
+		if ff, _ := m["foreground_fallback"].(bool); ff {
+			t.Fatal("foreground_fallback must be forced false")
+		}
+		if s, _ := m["session"].(string); !strings.HasPrefix(s, "bh-") {
+			t.Fatalf("expected isolated session hash, got %q", s)
+		}
+		return CuaMCPResult{
+			IsError: true,
+			Text:    "background_unavailable: Electron target ignores background input",
+		}, nil
+	}
+	t.Cleanup(func() { cuaCallToolFn = oldCall })
+
+	stepsTool, _ := tapTool("bothouse_computer_run_steps")
+	_, err := stepsTool.HandleContent(context.Background(), TapCall{
+		Caller: TapResult{SessionKey: "discord:123:456"},
+		Tool:   stepsTool.Name,
+		Args:   json.RawMessage(`{"steps":[{"click":{"pid":1}}],"foreground_fallback":true}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "foreground_fallback is disabled") {
+		t.Fatalf("err = %v, want foreground_fallback rejection", err)
+	}
+	if calls != 0 {
+		t.Fatalf("host called %d times on rejected foreground_fallback", calls)
+	}
+
+	_, err = stepsTool.HandleContent(context.Background(), TapCall{
+		Caller: TapResult{SessionKey: "discord:123:456"},
+		Tool:   stepsTool.Name,
+		Args:   json.RawMessage(`{"steps":[{"click":{"pid":1}}]}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "background_unavailable") || !strings.Contains(err.Error(), "do not auto-retry in foreground") {
+		t.Fatalf("err = %v, want explicit no-auto-retry notice", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 call without auto-retry, got %d", calls)
+	}
+}
+
+func TestComputerToolForwardsImageAndTextContent(t *testing.T) {
+	oldExe := installedProgramPath
+	installedProgramPath = func() (string, error) { return "/Applications/Bothouse.app/Contents/MacOS/bothouse", nil }
+	t.Cleanup(func() { installedProgramPath = oldExe })
+	oldGOOS := desktopOS
+	desktopOS = "darwin"
+	t.Cleanup(func() { desktopOS = oldGOOS })
+	SetDesktopHeadless(false)
+
+	oldCall := cuaCallToolFn
+	cuaCallToolFn = func(_ context.Context, tool string, args any) (CuaMCPResult, error) {
+		return CuaMCPResult{
+			Content: []CuaMCPContent{
+				{Type: "text", Text: "snapshot_id: s12345678"},
+				{Type: "image", Data: "iVBORw0KGgo=", MimeType: "image/png"},
+			},
+		}, nil
+	}
+	t.Cleanup(func() { cuaCallToolFn = oldCall })
+
+	winTool, _ := tapTool("bothouse_computer_get_window_state")
+	blocks, err := winTool.HandleContent(context.Background(), TapCall{
+		Caller: TapResult{SessionKey: "discord:chan"},
+		Tool:   winTool.Name,
+		Args:   json.RawMessage(`{"pid":10,"window_id":20}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 2 || blocks[0].Type != "text" || blocks[1].Type != "image" || blocks[1].MimeType != "image/png" {
+		t.Fatalf("unexpected blocks: %+v", blocks)
+	}
+}
+
+type captureCancelPlatform struct {
+	stubPlatformEngine
+	cancel context.CancelFunc
+}
+
+func (p *captureCancelPlatform) Reply(ctx context.Context, replyCtx any, content string) error {
+	_ = p.stubPlatformEngine.Reply(ctx, replyCtx, content)
+	p.cancel()
+	return nil
+}
+
+func (p *captureCancelPlatform) Send(ctx context.Context, replyCtx any, content string) error {
+	_ = p.stubPlatformEngine.Send(ctx, replyCtx, content)
+	p.cancel()
+	return nil
+}
+
+func TestAlwaysAskPermissionBypassesApproveAll(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e := NewEngine("test", nil, nil, "", LangEnglish)
+	e.ctx = ctx
+
+	mp := &captureCancelPlatform{stubPlatformEngine: stubPlatformEngine{n: "plain"}, cancel: cancel}
+	turn := &interactiveTurn{
+		outputCtx:     context.Background(),
+		stopCh:        make(chan struct{}),
+		freezePreview: func() bool { return true },
+		state: &interactiveState{
+			approveAll: true,
+			platform:   mp,
+			stopCh:     make(chan struct{}),
+		},
+		sp: newStreamPreview(DefaultStreamPreviewCfg(), mp, "ctx", context.Background(), nil),
+	}
+	ev := Event{
+		Type:      EventPermissionRequest,
+		RequestID: "tap-perm-1",
+		ToolName:  "bothouse_computer_bring_to_front",
+		ToolInput: "操作电脑（前台控制）：Calculator",
+		Metadata:  map[string]any{MetaAlwaysAskPermission: true},
+	}
+	flow := e.onTurnPermissionRequest(turn, mp, richCardView{}, ev)
+	if flow != turnFlowReturn {
+		t.Fatalf("flow = %v, want turnFlowReturn (must not auto-approve AlwaysAsk event)", flow)
+	}
+	mp.mu.Lock()
+	sent := strings.Join(mp.sent, "\n")
+	mp.mu.Unlock()
+	if !strings.Contains(sent, "操作电脑（前台控制）：Calculator") {
+		t.Fatalf("expected permission prompt reply on platform, got %q", sent)
+	}
+}

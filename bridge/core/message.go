@@ -644,6 +644,10 @@ const MetaContextCompacted = "context_compacted"
 // MetaToolIdentifier preserves a tool's structured name when ToolName is a generic display label.
 const MetaToolIdentifier = "tool_identifier"
 
+// MetaAlwaysAskPermission forces an EventPermissionRequest to prompt even when
+// session-wide auto-approval is active (e.g. escalating from background to foreground).
+const MetaAlwaysAskPermission = "always_ask_permission"
+
 // MetaModelRetry marks an Event (Metadata key, string: the agent's retry message) sent when the
 // agent has sat in its own model retry for a while with nothing else to show (#1536: codex backing
 // off 5+ minutes on "model at capacity" while the chat only showed "typing"). The engine shows a

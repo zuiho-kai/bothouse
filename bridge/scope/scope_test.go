@@ -177,3 +177,59 @@ func TestServeToolError(t *testing.T) {
 		t.Fatalf("out = %s", out.String())
 	}
 }
+
+func TestMCPServersForCLIComputerGating(t *testing.T) {
+	fixedExecutable(t)
+	oldDesktop := isDesktop
+	t.Cleanup(func() { isDesktop = oldDesktop })
+
+	isDesktop = func() bool { return true }
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "codex"); got != nil {
+		t.Fatalf("codex outside channel must not mount computer-only bridge tools: %+v", got)
+	}
+	if got := MCPServersForCLI(Scope{WorkDir: "/w", RoleDir: "/roles/a"}, "codex"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli codex") {
+		t.Fatalf("codex in channel args = %+v", got)
+	}
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "claudecode"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli claudecode") {
+		t.Fatalf("claudecode on desktop args = %+v", got)
+	}
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "acp"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--cli acp") {
+		t.Fatalf("acp/dsh on desktop args = %+v", got)
+	}
+
+	isDesktop = func() bool { return false }
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "claudecode"); got != nil {
+		t.Fatalf("non-desktop outside channel must not mount tools: %+v", got)
+	}
+	if got := MCPServersForCLI(Scope{WorkDir: "/w", RoleDir: "/roles/a"}, "claudecode"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--no-desktop") {
+		t.Fatalf("non-desktop in channel args = %+v", got)
+	}
+}
+
+func TestServeWithOptionsContentAndFiltering(t *testing.T) {
+	in := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bothouse_whoami","arguments":{}}}`,
+	}, "\n") + "\n"
+	var out bytes.Buffer
+	opts := ServeOptions{
+		CLI:     "codex",
+		Desktop: true,
+		CallContent: func(context.Context, string, json.RawMessage) ([]core.TapContent, error) {
+			return []core.TapContent{
+				{Type: "text", Text: "ok"},
+				{Type: "image", Data: "YWJj", MimeType: "image/png"},
+			}, nil
+		},
+	}
+	if err := ServeWithOptions(context.Background(), strings.NewReader(in), &out, opts); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	if strings.Contains(s, "bothouse_computer_") {
+		t.Fatalf("codex tools/list must omit computer tools: %s", s)
+	}
+	if !strings.Contains(s, `"type":"image"`) || !strings.Contains(s, `"mimeType":"image/png"`) {
+		t.Fatalf("missing image block in tools/call response: %s", s)
+	}
+}

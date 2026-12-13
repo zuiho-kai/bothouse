@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,10 +33,19 @@ type TapRequest struct {
 	Args       json.RawMessage `json:"args,omitempty"` // the tool's arguments, a JSON object, unchanged
 }
 
-// TapResponse is the answer to one tool call: the tool's text, or its error text with IsError.
+// TapContent is one MCP content block returned by a bridge tool call.
+type TapContent struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// TapResponse is the answer to one tool call: the tool's text/content blocks, or its error text with IsError.
 type TapResponse struct {
-	Text    string `json:"text"`
-	IsError bool   `json:"is_error,omitempty"`
+	Text    string       `json:"text"`
+	Content []TapContent `json:"content,omitempty"`
+	IsError bool         `json:"is_error,omitempty"`
 }
 
 // TapResult is who called and the folder rules the bridge holds for that session.
@@ -64,11 +74,21 @@ type TapTool struct {
 	// Probe marks a tool that only reports bridge state. A session mounts the bridge's MCP
 	// server outside a channel folder only when a tool that is not a probe exists.
 	Probe bool
+	// DesktopOnly restricts this tool to desktop-app runs (IsDesktop()).
+	DesktopOnly bool
+	// ExcludeCLIs lists CLI adapter names (e.g. "codex") that must not see this tool because they
+	// provide native support.
+	ExcludeCLIs []string
 	// Approval says whether this call needs the user's approval, and what it is about to do
 	// (one line, shown on the permission prompt). Nil means the tool never asks.
 	Approval func(args json.RawMessage) (what string, ask bool)
+	// AlwaysAsk, when non-nil and returning true, forces the prompt even if session-wide
+	// auto-approval is active.
+	AlwaysAsk func(args json.RawMessage) bool
 	// Handle runs the call and returns its text result.
 	Handle func(ctx context.Context, call TapCall) (string, error)
+	// HandleContent is an optional rich-content variant of Handle (e.g. returning images + text).
+	HandleContent func(ctx context.Context, call TapCall) ([]TapContent, error)
 }
 
 var (
@@ -80,7 +100,7 @@ var (
 // panics on a tool without a name or handler and on a name registered twice, so a clash between
 // two lines shows at startup.
 func RegisterTapTool(t TapTool) {
-	if t.Name == "" || t.Handle == nil {
+	if t.Name == "" || (t.Handle == nil && t.HandleContent == nil) {
 		panic("core: RegisterTapTool needs a name and a handler")
 	}
 	tapToolsMu.Lock()
@@ -101,6 +121,39 @@ func TapTools() []TapTool {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// TapToolAvailable reports whether t should be offered to cli under desktop mode.
+func TapToolAvailable(t TapTool, cli string, desktop bool) bool {
+	if t.DesktopOnly && !desktop {
+		return false
+	}
+	if cli != "" && slices.Contains(t.ExcludeCLIs, cli) {
+		return false
+	}
+	return true
+}
+
+// TapToolsFor returns registered bridge tools available to cli under desktop mode.
+func TapToolsFor(cli string, desktop bool) []TapTool {
+	all := TapTools()
+	out := make([]TapTool, 0, len(all))
+	for _, t := range all {
+		if TapToolAvailable(t, cli, desktop) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// HasTapToolsFor reports whether any non-probe bridge tool is available to cli under desktop mode.
+func HasTapToolsFor(cli string, desktop bool) bool {
+	for _, t := range TapToolsFor(cli, desktop) {
+		if !t.Probe {
+			return true
+		}
+	}
+	return false
 }
 
 func tapTool(name string) (TapTool, bool) {
@@ -150,25 +203,57 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args}
 	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,
 		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", string(req.Args))
-	text, err := runTapTool(r.Context(), e, tool, call)
+	resp, err := runTapToolContent(r.Context(), e, tool, call)
 	if err != nil {
 		slog.Info("bridge tool call failed", "session", call.Caller.SessionKey, "tool", req.Tool, "error", err)
 		apiJSON(w, http.StatusOK, TapResponse{Text: err.Error(), IsError: true})
 		return
 	}
-	apiJSON(w, http.StatusOK, TapResponse{Text: text})
+	apiJSON(w, http.StatusOK, resp)
 }
 
 // runTapTool asks for the user's approval when the tool wants it, then runs the handler.
 func runTapTool(ctx context.Context, e *Engine, tool TapTool, call TapCall) (string, error) {
+	resp, err := runTapToolContent(ctx, e, tool, call)
+	if err != nil {
+		return "", err
+	}
+	return resp.Text, nil
+}
+
+func runTapToolContent(ctx context.Context, e *Engine, tool TapTool, call TapCall) (TapResponse, error) {
+	if tool.DesktopOnly && !IsDesktop() {
+		return TapResponse{}, ErrDesktopRequired
+	}
+	if e != nil && e.agent != nil && slices.Contains(tool.ExcludeCLIs, e.agent.Name()) {
+		return TapResponse{}, fmt.Errorf("bridge tool %s is disabled for %s (use native capability)", tool.Name, e.agent.Name())
+	}
 	if tool.Approval != nil {
 		if what, ask := tool.Approval(call.Args); ask {
-			if err := askTapApproval(ctx, e, call, what); err != nil {
-				return "", err
+			alwaysAsk := tool.AlwaysAsk != nil && tool.AlwaysAsk(call.Args)
+			if err := askTapApproval(ctx, e, call, what, alwaysAsk); err != nil {
+				return TapResponse{}, err
 			}
 		}
 	}
-	return tool.Handle(ctx, call)
+	if tool.HandleContent != nil {
+		blocks, err := tool.HandleContent(ctx, call)
+		if err != nil {
+			return TapResponse{}, err
+		}
+		var texts []string
+		for _, b := range blocks {
+			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+				texts = append(texts, b.Text)
+			}
+		}
+		return TapResponse{Text: strings.Join(texts, "\n"), Content: blocks}, nil
+	}
+	text, err := tool.Handle(ctx, call)
+	if err != nil {
+		return TapResponse{}, err
+	}
+	return TapResponse{Text: text}, nil
 }
 
 // tapCaller resolves a session key to its project, channel and channel folder.
@@ -231,7 +316,7 @@ var errTapDenied = errors.New("the user denied this tool call")
 
 // askTapApproval asks the user about one tool call through the session's running turn and waits
 // for the answer. It returns nil only on "allow".
-func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string) error {
+func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string, alwaysAsk bool) error {
 	sessionKey := call.Caller.SessionKey
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[e.interactiveKeyForSessionKeyLocked(sessionKey)]
@@ -256,9 +341,13 @@ func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string) e
 	tapWaiters.Store(id, answer)
 	defer tapWaiters.Delete(id)
 
+	ev := Event{Type: EventPermissionRequest, RequestID: id, ToolName: call.Tool, ToolInput: what, ToolInputRaw: raw}
+	if alwaysAsk {
+		ev.Metadata = map[string]any{MetaAlwaysAskPermission: true}
+	}
 	closed := errors.New("the turn ended before the user answered")
 	select {
-	case line.ch <- Event{Type: EventPermissionRequest, RequestID: id, ToolName: call.Tool, ToolInput: what, ToolInputRaw: raw}:
+	case line.ch <- ev:
 	case <-line.done:
 		return closed
 	case <-ctx.Done():

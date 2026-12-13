@@ -49,5 +49,5 @@ func scopeFenceArgs(sc scope.Scope, env []string) []string {
 // for both `codex exec` and `codex app-server`. Nil when the session mounts nothing
 // (scope.MCPServers).
 func scopeToolArgs(sc scope.Scope) []string {
-	return scope.CodexArgs(scope.MCPServers(sc))
+	return scope.CodexArgs(scope.MCPServersForCLI(sc, "codex"))
 }
