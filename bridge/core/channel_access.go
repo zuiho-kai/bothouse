@@ -41,9 +41,11 @@ func NormalizeAccess(s string) string {
 //	codex: readonly maps to suggest: codex's "suggest" runs a read-only sandbox (exec backend) or
 //	asks for approval (app-server), and there is no stricter mode. accessModeLevel reports that
 //	honestly as "ask".
+//	dsh: DSH_PERMISSION_MODE presets (no edit preset).
 var accessModes = map[string]map[string]string{
 	"claudecode": {AccessFull: "bypassPermissions", AccessEdit: "acceptEdits", AccessAsk: "default", AccessReadonly: "plan"},
 	"codex":      {AccessFull: "yolo", AccessEdit: "full-auto", AccessAsk: "suggest", AccessReadonly: "suggest"},
+	"dsh":        {AccessFull: "danger-full-access", AccessAsk: "workspace-write", AccessReadonly: "read-only"},
 }
 
 // DefaultAgentMode starts a new role with the CLI's approval mode.

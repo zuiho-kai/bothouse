@@ -54,7 +54,6 @@ func TestApplyWizard_FirstRunRequiresApproval(t *testing.T) {
 		WizardRole{Name: "cursor-bot", AgentType: "cursor"},
 	)
 
-	req.Language = "zh"
 	res := ApplyWizard(context.Background(), env, req)
 	if !res.Saved {
 		t.Fatalf("first run failed: %+v", res)
@@ -74,9 +73,6 @@ func TestApplyWizard_FirstRunRequiresApproval(t *testing.T) {
 		}
 		if p.AgentOptions == nil {
 			t.Fatalf("project %q has nil AgentOptions", name)
-		}
-		if p.Language != "zh" {
-			t.Errorf("project %q language = %q, want zh", name, p.Language)
 		}
 		if got := p.AgentOptions["mode"]; got != wantMode {
 			t.Errorf("project %q mode = %v, want %q", name, got, wantMode)
@@ -105,16 +101,12 @@ func TestApplyWizard_AppendModeRequiresApproval(t *testing.T) {
 		WizardRole{Name: "c", AgentType: "cursor"},
 	)
 	req2.AppendOnly = true
-	req2.Language = ""
 
 	res2 := ApplyWizard(context.Background(), env, req2)
 	if !res2.Saved {
 		t.Fatalf("append run failed: %+v", res2)
 	}
 
-	if store.projects["b"].Language != "" {
-		t.Fatal("omitted language must preserve the configured language")
-	}
 	if p := store.projects["b"]; p == nil || p.AgentOptions["mode"] != "default" {
 		t.Fatalf("project b mode = %v, want default", p.AgentOptions["mode"])
 	}
@@ -211,8 +203,8 @@ func TestDSH_ExplicitYoloAutoApprovesPermission(t *testing.T) {
 	}
 
 	pCfg := store.projects["dsh-bot"]
-	if pCfg == nil || pCfg.AgentOptions["mode"] != "default" {
-		t.Fatalf("expected DSH role to require approval, got: %v", pCfg)
+	if pCfg == nil || pCfg.AgentOptions["mode"] != "workspace-write" {
+		t.Fatalf("expected DSH role to default to workspace-write, got: %v", pCfg)
 	}
 
 	// 2. The owner explicitly selects full access.

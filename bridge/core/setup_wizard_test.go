@@ -207,9 +207,6 @@ func (s *memStore) ApplyProjects(plan func(WizardSnapshot) ([]WizardProjectWrite
 		if w.AgentType != "" {
 			p.AgentType = w.AgentType
 		}
-		if w.Language != "" {
-			p.Language = w.Language
-		}
 		if w.WorkDir != "" {
 			p.WorkDir = w.WorkDir
 		}
@@ -1777,7 +1774,7 @@ func TestWizardAddressedPreservesOtherPlatform(t *testing.T) {
 		Platforms: map[string]map[string]any{"discord": {"token": fakeToken("111"), "group_reply_all": true}, "cloud_web": {"group_reply_all": true}}}}}
 	req := WizardRequest{Platform: "discord", Gate: &WizardGate{Enabled: true, Mode: "addressed"}}
 	ids := []wizardIdentity{{WizardRole: WizardRole{ReuseProject: "juzi"}, reuse: "juzi"}}
-	pl, err := planWizard(snap, ids, req, req.Language, SetupState{}, t.TempDir(), "codex", nil, "900", "", "777", false, "", "")
+	pl, err := planWizard(snap, ids, req, SetupState{}, t.TempDir(), "codex", nil, "900", "", "777", false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

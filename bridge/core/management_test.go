@@ -1958,6 +1958,10 @@ func TestMgmt_Agents(t *testing.T) {
 	if p.Default != "default" || len(p.Modes) != 2 || p.Modes[0].Access != AccessAsk || p.Modes[1].Key != "yolo" || p.Modes[1].Access != AccessFull {
 		t.Fatalf("permissions = %+v", p)
 	}
+	dshPerms := describePermissions("dsh", []PermissionModeInfo{{Key: "workspace-write"}, {Key: "read-only"}, {Key: "danger-full-access"}})
+	if dshPerms.Default != "workspace-write" || len(dshPerms.Modes) != 3 || dshPerms.Modes[0].Access != AccessAsk || dshPerms.Modes[1].Access != AccessReadonly || dshPerms.Modes[2].Access != AccessFull {
+		t.Fatalf("dsh permissions = %+v", dshPerms)
+	}
 }
 
 func TestMgmt_Agents_MethodNotAllowed(t *testing.T) {

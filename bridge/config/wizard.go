@@ -18,7 +18,6 @@ import (
 // Empty fields leave the existing value alone.
 type WizardProjectOptions struct {
 	Name           string
-	Language       string // empty leaves the configured language unchanged
 	AgentType      string
 	WorkDir        string
 	PlatformType   string         // "discord", "feishu", …
@@ -296,9 +295,6 @@ func applyWizardProject(doc map[string]any, o WizardProjectOptions) error {
 		projects = append(projects, p)
 	}
 	doc["projects"] = projects
-	if o.Language != "" {
-		doc["language"] = o.Language
-	}
 	agent, err := subMap(p, "agent")
 	if err != nil {
 		return err

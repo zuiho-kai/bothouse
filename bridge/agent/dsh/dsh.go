@@ -22,7 +22,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgent("dsh", New)
+	core.RegisterAgent("dsh", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent embeds *acp.Agent; Name() differs, and it reads DSH's session logs

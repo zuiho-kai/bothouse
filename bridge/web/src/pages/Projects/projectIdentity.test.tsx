@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { zh } from '../../../../../dsh/packages/client-ui-discord/src/client/locales.ts';
 import ProjectDetail from './ProjectDetail';
 
 const updateProject = vi.fn(async (_name: string, _body: unknown) => ({ message: 'ok' }));
@@ -174,5 +175,5 @@ it('explains permission consequences without backend jargon', async () => {
   expect(mode).toBeTruthy();
   expect(mode.textContent).not.toContain('yolo (bypass)');
   expect(mode.querySelector('option[value="yolo"]')!.textContent).toContain('完全访问');
-  expect(container.textContent).toContain('修改文件和执行命令前均需批准');
+  expect(container.textContent).toContain(zh.accessAskHint);
 });

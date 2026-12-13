@@ -2,6 +2,6 @@
   "claudecode": "default",
   "codex": "suggest",
   "cursor": "default",
-  "dsh": "default",
+  "dsh": "workspace-write",
   "gemini": "default"
 }

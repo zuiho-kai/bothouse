@@ -463,20 +463,21 @@ func TestMigrateACPDSHOnOldDataDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, backup, err := MigrateYoloDefaults(dataDir, cfg)
-	if err == nil || !onlyRoleSkips(err) || !strings.Contains(err.Error(), `"acp-dot"`) {
-		t.Fatalf("err = %v (want only the dotted role skipped)", err)
+	if err != nil {
+		t.Fatalf("err = %v", err)
 	}
 	var names []string
 	for _, e := range applied {
 		names = append(names, e.Project+"="+e.Value)
 	}
-	if strings.Join(names, ",") != "cursor-acp=yolo,dsh1=workspace-write" {
+	if strings.Join(names, ",") != "dsh1=workspace-write" {
 		t.Fatalf("applied = %v", names)
 	}
-	// acp without mode -> yolo; dsh without mode -> workspace-write; acp/claudecode with a mode, and a
-	// claudecode whose mode was removed after the first migration are not touched.
+	// acp without mode stays unset (asking); dsh without mode -> workspace-write;
+	// acp/claudecode with a mode, and a claudecode whose mode was removed after
+	// the first migration are not touched.
 	got := loadModes(t)
-	want := map[string]any{"cursor-acp": "yolo", "dsh1": "workspace-write", "acp-moded": "plan", "cc": "bypassPermissions", "cc-cleared": nil, "acp-dot": nil}
+	want := map[string]any{"cursor-acp": nil, "dsh1": "workspace-write", "acp-moded": "plan", "cc": "bypassPermissions", "cc-cleared": nil, "acp-dot": nil}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s mode = %v, want %v", k, got[k], v)
@@ -490,29 +491,24 @@ func TestMigrateACPDSHOnOldDataDir(t *testing.T) {
 	}
 	assertTomllibLoads(t, ConfigPath)
 	out := logs.String()
-	if n := strings.Count(out, "set to full-auto"); n != 2 {
+	if n := strings.Count(out, "set to full-auto"); n != 1 {
 		t.Fatalf("info lines = %d:\n%s", n, out)
-	}
-	if n := strings.Count(out, "initial mode could not be applied"); n != 1 {
-		t.Fatalf("cursor note lines = %d (want on cursor-acp only):\n%s", n, out)
 	}
 	if done, _ := migrationDone(dataDir, YoloACPMigrationID); !done {
 		t.Fatal("acp/dsh migration not marked")
 	}
 
-	// Hint: only the role that could not be written (dotted options) is logged.
+	// Hint: unconfigured acp roles and the removed-mode claudecode role are logged once.
 	cfg, _ = Load(ConfigPath)
 	logs.Reset()
 	hinted, err := HintRolesWithoutKnownMode(dataDir, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// cc-cleared has no mode either: the user removed it after the first run; it
-	// is reported too (its mode was not set automatically) but never written.
-	if strings.Join(hinted, ",") != "cc-cleared,acp-dot" {
+	if strings.Join(hinted, ",") != "cursor-acp,cc-cleared,acp-dot" {
 		t.Fatalf("hinted = %v", hinted)
 	}
-	if !strings.Contains(logs.String(), "inline or dotted keys") {
+	if !strings.Contains(logs.String(), "no default full-auto mode for this agent type") {
 		t.Fatalf("hint does not say why:\n%s", logs.String())
 	}
 

@@ -230,7 +230,6 @@ type WizardResult struct {
 
 type WizardProjectWrite struct {
 	Name, AgentType, WorkDir, PlatformType string
-	Language                               string            // language selected when creating a role
 	AgentCmd                               string            // absolute CLI path when it was found outside PATH (L2); "" = leave
 	AgentArgs                              []string          // agent option args; nil = leave
 	AgentEnv                               map[string]string // merged into agent option env
@@ -835,7 +834,6 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	}
 	// The reply language: a role's reply_language, else the request's language, else this
 	// machine's locale. Messages in the result use req.Language (default: system).
-	selectedLanguage := req.Language
 	replyLang, replyFrom := NormalizeLanguage(req.Language), "request"
 	if req.Language == "" {
 		req.Language = SystemLanguage()
@@ -1184,7 +1182,7 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	// 2. plan against a config snapshot: names, work dirs, team merge. It runs again
 	//    inside the lock against the config as it is then (H3.4).
 	plan := func(s WizardSnapshot) (*wizardPlan, error) {
-		return planWizard(s, ids, req, selectedLanguage, state, env.DataDir, defaultAgent, clis, guildID, channelID, allowFrom, env.AlwaysWriteCmd, cwBase, cwToken)
+		return planWizard(s, ids, req, state, env.DataDir, defaultAgent, clis, guildID, channelID, allowFrom, env.AlwaysWriteCmd, cwBase, cwToken)
 	}
 	pl, err := plan(snap)
 	if err != nil {
@@ -1586,8 +1584,7 @@ func DefaultAgentYoloMode(agentType string) string {
 
 // KnownAgentYoloMode is DefaultAgentYoloMode for the agent types whose YOLO mode
 // is known; ok is false for any other type (dsh, acp, …). The upgrade migration
-// adds "yolo" for acp and dsh itself (config.migrationYoloMode), matching
-// DefaultAgentYoloMode; callers here must not guess other types.
+// keeps "workspace-write" for dsh itself (config.migrationYoloMode).
 func KnownAgentYoloMode(agentType string) (mode string, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(agentType)) {
 	case "claudecode", "copilot":
@@ -1603,7 +1600,7 @@ func KnownAgentYoloMode(agentType string) (mode string, ok bool) {
 
 // planWizard fixes project names against the snapshot, fills defaults and builds
 // the config writes, merging the team wiring with what each project already has.
-func planWizard(s WizardSnapshot, ids []wizardIdentity, req WizardRequest, selectedLanguage string, state SetupState, dataDir, defaultAgent string,
+func planWizard(s WizardSnapshot, ids []wizardIdentity, req WizardRequest, state SetupState, dataDir, defaultAgent string,
 	clis []LocalCLI, guildID, channelID, allowFrom string, alwaysCmd bool, cwBase, cwToken string) (*wizardPlan, error) {
 	pl := &wizardPlan{}
 	cloudWeb := isCloudWebPlatform(req.Platform)
@@ -1934,7 +1931,6 @@ func planWizard(s WizardSnapshot, ids []wizardIdentity, req WizardRequest, selec
 			pw.Provider = &p
 		}
 		if !exists {
-			pw.Language = selectedLanguage
 			pw.AgentArgs, pw.AgentEnv = r.agentArgs, r.agentEnv
 			pw.AgentOptions = map[string]any{"mode": DefaultAgentMode(r.AgentType)}
 			if r.AgentType == "codex" {

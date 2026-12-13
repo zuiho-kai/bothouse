@@ -25,7 +25,9 @@ const LEVEL_ORDER = ['full', 'edit', 'unknown', 'ask', 'readonly'];
 
 /** Conservative defaults written by the setup wizard for new roles. */
 export function defaultMode(type) {
-  return type === 'codex' ? 'suggest' : 'default';
+  if (type === 'codex') return 'suggest';
+  if (type === 'dsh') return 'workspace-write';
+  return 'default';
 }
 
 /** Bridge mode string → 'full' | 'edit' | 'ask' | 'readonly' | 'unknown'. */
