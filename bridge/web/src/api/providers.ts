@@ -10,6 +10,8 @@ export interface Provider {
   active: boolean;
   model: string;
   base_url: string;
+  missing?: string[];
+  incomplete?: boolean;
 }
 
 export interface CodexConfig {
@@ -30,6 +32,8 @@ export interface GlobalProvider {
   agent_models?: Record<string, string>;
   agent_model_lists?: Record<string, ProviderModel[]>;
   codex?: CodexConfig;
+  missing?: string[];
+  incomplete?: boolean;
 }
 
 export interface PresetAgentConfig {
@@ -65,8 +69,8 @@ export const listProviders = (project: string) =>
 export const addProvider = (project: string, body: any) => api.post(`/projects/${project}/providers`, body);
 export const removeProvider = (project: string, provider: string) => api.delete(`/projects/${project}/providers/${provider}`);
 export const activateProvider = (project: string, provider: string) => api.post(`/projects/${project}/providers/${provider}/activate`);
-export const listModels = (project: string) => api.get<{ models: string[]; current: string }>(`/projects/${project}/models`);
-export const setModel = (project: string, model: string) => api.post(`/projects/${project}/model`, { model });
+export const listModels = (project: string) => api.get<{ models: string[]; current: string }>(`/projects/${encodeURIComponent(project)}/models`);
+export const setModel = (project: string, model: string) => api.post<{ model: string; message: string }>(`/projects/${encodeURIComponent(project)}/model`, { model });
 
 // Project provider_refs APIs
 export const getProviderRefs = (project: string) =>
@@ -85,6 +89,8 @@ export const removeGlobalProvider = (name: string) =>
   api.delete<{ message: string }>(`/providers/${name}`);
 export const fetchProviderPresets = () =>
   api.get<PresetsResponse>('/providers/presets');
+export const fetchBuiltinProviderPresets = () =>
+  api.get<PresetsResponse>('/providers/presets/builtin');
 
 // cc-switch migration
 export interface CCSwitchProvider {

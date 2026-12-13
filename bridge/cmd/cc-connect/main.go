@@ -34,7 +34,6 @@ var (
 	version   = "dev"
 	commit    = "none"
 	buildTime = "unknown"
-	trayMode  bool
 )
 
 // globalAPIServer holds the running API server so the config-reload path can
@@ -275,7 +274,7 @@ func runMain() {
 	}
 	ensureHiddenConsole()
 	reapInheritedChildren()
-	if trayMode {
+	if core.DesktopTray() {
 		defer quitDesktopTray()
 	}
 	// Packaging checks inspect only the embedded assets, without update recovery,
@@ -316,6 +315,7 @@ func runMain() {
 		}
 		os.Exit(2)
 	}
+	core.SetDesktopHeadless(rootOpts.headless)
 
 	// Cross-check: the rotating-writer setup below consumes a pre-scanned
 	// value of --log-max-size. Validate the parsed value too so malformed
@@ -411,7 +411,7 @@ func runMain() {
 
 	// Acquire instance lock to prevent duplicate processes
 	instanceLock, err := AcquireInstanceLock(configPath)
-	if err != nil && trayMode && showRunningInstanceWindow(configPath) {
+	if err != nil && core.DesktopTray() && showRunningInstanceWindow(configPath) {
 		os.Exit(0)
 	}
 	if err != nil {
@@ -420,7 +420,7 @@ func runMain() {
 		os.Exit(1)
 	}
 	slog.Info("acquired instance lock", "path", instanceLock.Path())
-	slog.Info("desktop tray", "enabled", trayMode)
+	slog.Info("desktop tray", "enabled", core.DesktopTray())
 
 	// After an upgrade, bring ~/.bothouse/dsh plugin code up to this version (user files kept).
 	// In the background: when its dependencies changed it runs pnpm install, which must not hold
@@ -481,20 +481,24 @@ func runMain() {
 	// Roles set up before new roles defaulted to full-auto (#225) still ask for
 	// approval; give the ones that never chose a mode the same default, once.
 	// Never blocks startup: a failed write is rolled back and retried next start.
-	applied, backup, err := config.MigrateYoloDefaults(cfg.DataDir, cfg)
-	if err != nil {
-		slog.Warn("upgrade: permission-mode migration incomplete, continuing startup", "error", err)
-	}
-	if len(applied) > 0 {
-		if newCfg, lerr := config.Load(configPath); lerr != nil {
-			slog.Warn("upgrade: config does not load after permission-mode migration, restoring backup", "backup", backup, "error", lerr)
-			if rerr := config.RestoreConfigBackup(backup); rerr != nil {
-				slog.Error("upgrade: restore config backup failed", "backup", backup, "error", rerr)
+	runModeMigration := func(fn func(string, *config.Config) ([]config.AgentOptionEdit, string, error)) {
+		applied, backup, err := fn(cfg.DataDir, cfg)
+		if err != nil {
+			slog.Warn("upgrade: permission-mode migration incomplete, continuing startup", "error", err)
+		}
+		if len(applied) > 0 {
+			if newCfg, lerr := config.Load(configPath); lerr != nil {
+				slog.Warn("upgrade: config does not load after permission-mode migration, restoring backup", "backup", backup, "error", lerr)
+				if rerr := config.RestoreConfigBackup(backup); rerr != nil {
+					slog.Error("upgrade: restore config backup failed", "backup", backup, "error", rerr)
+				}
+			} else {
+				cfg = newCfg
 			}
-		} else {
-			cfg = newCfg
 		}
 	}
+	runModeMigration(config.MigrateYoloDefaults)
+	runModeMigration(config.MigrateDSHSafeMode)
 	// Roles the migration could not give a mode (dotted/inline options, agent
 	// types with no default mode): say once in the log they may still ask.
 	if _, err := config.HintRolesWithoutKnownMode(cfg.DataDir, cfg); err != nil {
@@ -557,6 +561,11 @@ func runMain() {
 	go core.EnsureLocalHub(context.Background(), cfg.DataDir)
 	// the setup wizard named bothouse's own uv for the agent tools without waiting for its download (#2195)
 	go core.EnsureToolsUV(cfg.DataDir)
+	var cuaHost *core.CuaDriverHost
+	if core.IsDesktop() {
+		cuaHost = core.StartCuaDriverHost(cfg.DataDir)
+		core.SetGlobalCuaDriverHost(cuaHost)
+	}
 	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
 	defer core.KeepChannelPage(configPath)()
 
@@ -1088,6 +1097,9 @@ func runMain() {
 		if apiSrv != nil {
 			apiSrv.Stop()
 		}
+		if cuaHost != nil {
+			cuaHost.Stop()
+		}
 		gateSup.Stop()
 		instanceLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
@@ -1112,18 +1124,11 @@ func runMain() {
 	slog.Info("shutting down...")
 	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
-	if trayMode {
-		if restartReq != nil {
-			// #2463: tell the restarted image whether the window was open. Without this the Windows
-			// restart child looked like a start by hand and reopened the window; with no
-			// BothouseWindow.exe that fell back to a new browser tab on every restart.
-			rememberDesktopWindowForRestart()
-		}
-		if restartReq == nil || !restartReplacesImage {
-			// exec(2) on macOS swaps this image in place and the tray goes with it; quitting it here is
-			// [NSApp terminate:], which exited the whole app before the exec ran.
-			quitDesktopTray()
-		}
+	if core.DesktopTray() && restartReq != nil {
+		// #2463: tell the restarted image whether the window was open. Without this the Windows
+		// restart child looked like a start by hand and reopened the window; with no
+		// BothouseWindow.exe that fell back to a new browser tab on every restart.
+		rememberDesktopWindowForRestart()
 	}
 	if mgmtSrv != nil {
 		mgmtSrv.Stop()
@@ -1143,6 +1148,9 @@ func runMain() {
 	}
 	if apiSrv != nil {
 		apiSrv.Stop()
+	}
+	if cuaHost != nil {
+		cuaHost.Stop()
 	}
 	for _, e := range runningEngines {
 		if err := e.Stop(); err != nil {
@@ -1168,6 +1176,11 @@ func runMain() {
 		// Restart from the updated binary instead.
 		execPath = core.BinaryFromBackupPath(execPath)
 		slog.Info("restarting...", "path", execPath, "args", os.Args)
+		if core.DesktopTray() && !restartReplacesImage {
+			// exec(2) on macOS swaps this image in place and the tray goes with it; quitting it here is
+			// [NSApp terminate:], which exited the whole app before the exec ran.
+			quitDesktopTray()
+		}
 		if err := restartProcess(execPath); err != nil {
 			slog.Error("restart: failed", "error", err)
 			os.Exit(1)
@@ -2260,6 +2273,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 		cfg.Proactive.MinGap == nil || *cfg.Proactive.MinGap)
 	engine.SetProactiveProgress(cfg.Proactive.Progress != nil && *cfg.Proactive.Progress) // #2524
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
+	core.SetModelAliases(cfg.ModelAliases) // bridge-wide [model_aliases]; each load re-applies
 	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 
 	// Session lifetime and context.

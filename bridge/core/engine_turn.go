@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -262,6 +264,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	state.mu.Lock()
 	agentSession := state.agentSession
 	startErr := state.startErr
+	startErrNotice := state.startErrNotice
 	resumeStartFailed := state.resumeStartFailed
 	state.resumeStartFailed = false
 	state.mu.Unlock()
@@ -277,8 +280,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("start session: %s", startErr))
 		text := e.i18n.T(MsgFailedToStartAgentSession)
-		if startErr != "" {
-			// maomao fork: say why, so whoever reads it can act.
+		if startErrNotice != "" {
+			text += "：" + startErrNotice + "\n" + e.i18n.T(MsgAgentStartupLogHint)
+		} else if startErr != "" {
 			text += "：" + truncateRunes(startErr, 200)
 		}
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
@@ -1040,15 +1044,25 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if err != nil {
 		// If resume/continue failed, try a fresh session as fallback.
 		if startSessionID != "" && input == nil && e.ctx.Err() == nil {
-			slog.Error("session resume failed, falling back to fresh session",
+			level := slog.LevelError
+			reason := "旧会话恢复失败"
+			noticeKey := MsgSessionResumeFailed
+			logMessage := "session resume failed, falling back to fresh session"
+			if errors.Is(err, ErrSessionPermissionChanged) {
+				level = slog.LevelInfo
+				reason = "session permission settings changed"
+				noticeKey = MsgSessionPermissionChanged
+				logMessage = "session permissions changed, starting fresh session"
+			}
+			slog.Log(e.ctx, level, logMessage,
 				"session_key", sessionKey, "failed_session_id", startSessionID,
-				"error", err, "elapsed", startElapsed)
+				"error", RedactDiagnosticSecrets(err.Error()), "elapsed", startElapsed)
 			// Clear the stale session ID so CompareAndSetAgentSessionID can
 			// write the new ID, matching the relay fallback at line 12640.
 			session.SetAgentSessionID("", agent.Name())
 			_, canHandoff := agent.(SessionHandoffReader)
 			if canHandoff {
-				session.SetHandoffFrom(startSessionID, "旧会话恢复失败")
+				session.SetHandoffFrom(startSessionID, reason)
 			}
 			sessions.Save()
 			startAt = time.Now()
@@ -1058,12 +1072,14 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			startElapsed = time.Since(startAt)
 			startedFresh = true
 			if err == nil {
-				slog.Info("fresh session started after resume failure",
+				slog.Info("fresh session started after resume fallback",
 					"session_key", sessionKey, "elapsed", startElapsed)
 				// maomao fork: never lose context silently.
-				notice := "⚠️ 旧会话恢复失败，已改开新会话；之前的上下文靠频道记录补回"
+				notice := e.i18n.T(noticeKey)
 				if canHandoff {
-					notice = "⚠️ 旧会话恢复失败，已改开新会话；带上最近的对话原文和任务状态，再加频道记录补回"
+					notice += e.i18n.T(MsgSessionFallbackHandoff)
+				} else {
+					notice += e.i18n.T(MsgSessionFallbackHistory)
 				}
 				go e.send(p, replyCtx, notice)
 			}
@@ -1086,14 +1102,19 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	if err != nil {
-		slog.Error("failed to start interactive session", "error", err, "elapsed", startElapsed)
+		diagnostic := RedactDiagnosticSecrets(err.Error())
+		slog.Error("failed to start interactive session", "project", e.name, "session_key", ccKey,
+			"agent", agent.Name(), "error", diagnostic, "elapsed", startElapsed)
 		e.emitEvent(HookEvent{
 			Event:      HookEventError,
 			SessionKey: sessionKey,
 			Platform:   p.Name(),
-			Error:      fmt.Sprintf("failed to start session: %v", err),
+			Error:      "failed to start session: " + diagnostic,
 		})
-		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true, startErr: err.Error()}
+		newState := &interactiveState{
+			platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true,
+			startErr: diagnostic, startErrNotice: agentStartupNotice(e.i18n, err, diagnostic),
+		}
 		adoptPendingMessages(placeholder, newState, true)
 		e.interactiveStates[sessionKey] = newState
 		return newState
@@ -1163,7 +1184,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState
 
-	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", isResume, "elapsed", startElapsed)
+	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", !startedFresh, "elapsed", startElapsed)
 
 	e.emitEvent(HookEvent{
 		Event:      HookEventSessionStarted,
@@ -1171,11 +1192,28 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		Platform:   p.Name(),
 		Extra: map[string]any{
 			"agent_session_id": session.GetAgentSessionID(),
-			"is_resume":        isResume,
+			"is_resume":        !startedFresh,
 		},
 	})
 
 	return newState
+}
+
+func agentStartupNotice(i18n *I18n, err error, diagnostic string) string {
+	if runtime.GOOS == "windows" {
+		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+		var linkErr *os.LinkError
+		if errors.As(err, &linkErr) && linkErr.Op == "symlink" && errors.Is(linkErr, privilegeNotHeld) {
+			return i18n.T(MsgAgentStartupSymlinkPrivilege)
+		}
+	}
+	line := strings.Join(strings.Fields(diagnostic), " ")
+	runes := []rune(line)
+	if len(runes) <= 200 {
+		return line
+	}
+	// Keep the operation at the beginning and the underlying cause at the end.
+	return string(runes[:60]) + " … " + string(runes[len(runes)-137:])
 }
 
 // cleanupInteractiveState removes the interactive state for the given session key
@@ -1245,9 +1283,12 @@ func (e *Engine) cleanupInteractiveState(sessionKey string, expected ...*interac
 
 	// Now delete the state from the map after the session is closed.
 	e.interactiveMu.Lock()
-	// Re-check that the state hasn't been replaced during the close
+	// Re-check that the state hasn't been replaced during the close: delete only the state this
+	// cleanup found. #2851: a reset with no expected state closed a process for two minutes, a new
+	// turn started its own state in that window, and the delete dropped it without closing it; the
+	// next message then started a second process for the same session.
 	currentState, currentOk := e.interactiveStates[sessionKey]
-	if currentOk && len(expected) > 0 && expected[0] != nil && currentState != expected[0] {
+	if currentOk && currentState != state {
 		// Another turn has replaced the state during our close — don't delete it.
 		e.interactiveMu.Unlock()
 		return

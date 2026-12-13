@@ -141,6 +141,9 @@ type Config struct {
 	Hooks           []HookConfig    `toml:"hooks"`
 	IdleTimeoutMins *int            `toml:"idle_timeout_mins,omitempty"`  // max minutes between consecutive agent events; 0 = no timeout; default 120
 	MaxTurnTimeMins *int            `toml:"max_turn_time_mins,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
+	// ModelAliases: short names /model accepts for a full model ID, bridge-wide (core/model_alias.go),
+	// e.g. astra = "gpt-6.3-astra". A new model generation only changes this table.
+	ModelAliases map[string]string `toml:"model_aliases"`
 	// TeamWatchCheckMins: minutes after a handoff before the watch looks at the workspace
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`
@@ -375,7 +378,7 @@ type DisplayConfig struct {
 	ToolMessages         *bool   `toml:"tool_messages"`          // whether tool progress messages are shown; default true
 	HistoryMaxLen        *int    `toml:"history_max_len"`        // max chars per /history entry; 0 = no truncation; default 1000
 	ShowContextIndicator *bool   `toml:"show_context_indicator"` // whether [ctx: ~N%] suffix is shown; default true
-	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default false (#3155)
+	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default true
 	HideAgentFooter      *bool   `toml:"hide_agent_footer"`      // strip agent-emitted model/token footer lines; default false
 	// AvatarStyle: which built-in role avatar set the web panel and DSH plugin show.
 	// "brand" (default, each vendor's own icon) or "chibi" (the built-in Q-style set);
@@ -1461,9 +1464,7 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 		showContextIndicator = true
 	}
 
-	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default false
-	// #3155: the technical footer ([ctx: ~N%] · model · effort · quota) is opt-in: a fresh
-	// setup shows plain replies, and the per-member settings switch brings the footer back.
+	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default true
 	if proj != nil && proj.ReplyFooter != nil {
 		replyFooter = *proj.ReplyFooter
 	} else if projDisp != nil && projDisp.ReplyFooter != nil {
@@ -1471,7 +1472,7 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 	} else if cfg.Display.ReplyFooter != nil {
 		replyFooter = *cfg.Display.ReplyFooter
 	} else {
-		replyFooter = false
+		replyFooter = true
 	}
 
 	hideAgentFooter = pickBool(
@@ -3963,6 +3964,10 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 				}
 			}
 			proj.Agent.Type = newType
+			if update.Mode == nil {
+				mode := core.DefaultAgentMode(newType)
+				update.Mode = &mode
+			}
 			// Filter out provider_refs incompatible with the new agent type.
 			globalByName := make(map[string]ProviderConfig, len(cfg.Providers))
 			for _, p := range cfg.Providers {

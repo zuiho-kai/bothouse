@@ -122,7 +122,7 @@ export interface ChannelMember {
   /** DSH provider route, Claude CLI model ID, or null for the backend default. */
   readonly model?: MemberModel | string | null
   /** Local CLI members only: which CLI the member runs as. */
-  readonly cli?: 'claude' | 'codex' | 'gemini'
+  readonly cli?: string
   /** #321: a stored third-party chat bot; it never leads. */
   readonly external?: boolean
   /** Local CLI members only: DSH permission preset for its tool calls; absent means DSH's default (workspace-write). */
@@ -613,9 +613,8 @@ export interface ChannelActions {
   inboxCount?(): Promise<number>
 }
 
-/** Decisions a permission prompt accepts (dsh/collab/cloudweb.mjs PERM_DECISIONS). */
-/** #2841: `allow_channel` also switches the channel to full access. */
-export type PermissionDecision = 'allow' | 'deny' | 'allow_all' | 'allow_channel'
+/** Decisions sent to the shared permission and question endpoint. */
+export type PermissionDecision = 'allow' | 'deny' | 'allow_all' | 'allow_channel' | `askq:${number}:${number}`
 
 /** Narrow EventSource surface used here, so tests can pass a fake. */
 export type EventStreamLike = Pick<EventSource, 'close'> & {

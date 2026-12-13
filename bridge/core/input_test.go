@@ -572,11 +572,13 @@ func TestLocalInputRejectsMissingAndUnsupported(t *testing.T) {
 	}
 }
 func TestLocalInputResumeFailureNeverFallsBack(t *testing.T) {
-	for _, wrongID := range []bool{false, true} {
-		t.Run(fmt.Sprint(wrongID), func(t *testing.T) {
+	for _, failure := range []string{"missing", "wrong ID", "permissions changed"} {
+		t.Run(failure, func(t *testing.T) {
 			api, _, a, p, s := inputFixture(t)
-			if wrongID {
+			if failure == "wrong ID" {
 				a.session.id = "replacement"
+			} else if failure == "permissions changed" {
+				a.err = fmt.Errorf("saved permissions: %w", ErrSessionPermissionChanged)
 			} else {
 				a.err = errors.New("resume missing")
 			}

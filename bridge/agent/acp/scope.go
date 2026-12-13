@@ -18,7 +18,7 @@ func scopeFenceArgs(scope.Scope) []string {
 // session/load. env is the session's env (CC_PROJECT, CC_SESSION_KEY), passed to the server
 // explicitly as ACP requires. An empty list when the session mounts nothing (scope.MCPServers).
 func scopeMCPServers(sc scope.Scope, env []string) []any {
-	return scope.ACPServers(scope.MCPServers(sc), env)
+	return scope.ACPServers(scope.MCPServersForCLI(sc, agentName), env)
 }
 
 // scopeFenceEnv is the folder fence (#3204) for an ACP agent whose own hook bridge runs the fence-guard hook (DSH,

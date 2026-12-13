@@ -12,7 +12,20 @@ import tempfile
 import threading
 from pathlib import Path
 
-_TEMP = tuple(str(Path(t).resolve()) for t in {tempfile.gettempdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"} if os.path.isdir(t))
+def _temp_roots():
+    # _TEMP 只做前缀比对，沙盒（如 workspace-write/read-only）无可用临时目录时不能在 import 期崩掉
+    cands = {"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
+    for key in ("TMPDIR", "TEMP", "TMP"):
+        if os.environ.get(key):
+            cands.add(os.environ[key])
+    try:
+        cands.add(tempfile.gettempdir())
+    except OSError:
+        pass
+    return tuple(str(Path(t).resolve()) for t in cands if os.path.isdir(t))
+
+
+_TEMP = _temp_roots()
 
 
 def _in_test():

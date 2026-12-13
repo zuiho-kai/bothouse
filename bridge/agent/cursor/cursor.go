@@ -20,7 +20,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgent("cursor", New)
+	core.RegisterAgent("cursor", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives the Cursor Agent CLI (`agent`) using --print --output-format stream-json.
@@ -279,7 +279,7 @@ func (a *Agent) PermissionModes() []core.PermissionModeInfo {
 		{Key: "default", Name: "Default", NameZh: "默认", Desc: "Trust workspace, ask before tool use", DescZh: "信任工作区，工具调用前询问"},
 		{Key: "force", Name: "Force (YOLO)", NameZh: "强制执行", Desc: "Auto-approve all tool calls", DescZh: "自动批准所有工具调用"},
 		{Key: "plan", Name: "Plan", NameZh: "规划模式", Desc: "Read-only analysis, no edits", DescZh: "只读分析，不做修改"},
-		{Key: "ask", Name: "Ask", NameZh: "问答模式", Desc: "Q&A style, read-only", DescZh: "问答风格，只读"},
+		{Key: "ask", Access: core.AccessReadonly, Name: "Ask", NameZh: "问答模式", Desc: "Q&A style, read-only", DescZh: "问答风格，只读"},
 	}
 }
 

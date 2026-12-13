@@ -24,8 +24,6 @@ import { withBase } from '@/lib/basePath';
 import api from '@/api/client';
 import { PetPackSources } from './PetPackSources';
 
-export type PetPackFormat = 'webp-sprite' | 'webm' | '';
-
 export interface PetAsset {
   key: RoleEventType;
   title: string;
@@ -46,10 +44,7 @@ export interface PetAssetPack {
   name: string;
   repo: string;
   description: string;
-  format: PetPackFormat;
   installed: boolean;
-  localPath?: string;
-  formatSpecs: string;
   actionCount: number;
   recommendedRole?: string;
   avatarUrl?: string;
@@ -57,7 +52,6 @@ export interface PetAssetPack {
   actionsList?: Array<Record<string, unknown>>;
   notice?: string;
   error?: string;
-  assets: Record<RoleEventType, PetAsset>;
 }
 
 export const PET_ADAPTER_ID = 'dsh-pet';
@@ -112,9 +106,11 @@ export function resolvePetAsset(pack: PetAssetPack, eventType: RoleEventType): P
   if (sprite && !['columns', 'frameCount', 'frameWidth', 'frameHeight', 'fps'].every(
     key => typeof sheet[key] === 'number' && Number.isFinite(sheet[key]) && Number(sheet[key]) > 0
   )) return null;
+  const rawName = String(matched.name || matched.id || eventType);
+  const displayName = STATE_LABELS[rawName.toLowerCase() as RoleEventType] || rawName;
   return { kind: 'asset', asset: {
-    key: eventType, title: String(matched.name || matched.id || eventType),
-    actionName: String(matched.name || matched.id || eventType), filename,
+    key: eventType, title: displayName,
+    actionName: displayName, filename,
     url: withBase('/api/v1/plugins/pets/asset') + '?' + query,
     badgeText: STATE_LABELS[eventType],
     badgeVariant: eventType === 'error' ? 'danger' : eventType === 'working' || eventType === 'thinking' ? 'info' : 'default',
@@ -251,11 +247,11 @@ function RolePetCard({
                 </span>
                 {pack ? (
                   <Badge variant={pack.installed ? 'success' : 'warning'} className="text-[10px]">
-                    {pack.name} {pack.installed ? '[本地已装]' : '[未安装]'}
+                    {pack.name} · {pack.installed ? '已安装' : '未安装'}
                   </Badge>
                 ) : (
                   <Badge variant="outline" className="text-[10px] text-ink-soft">
-                    形象待接入
+                    还没选形象
                   </Badge>
                 )}
 
@@ -279,9 +275,9 @@ function RolePetCard({
                   </button>
                 )}
               </div>
-              <p className="mt-0.5 text-xs text-ink-soft font-mono">
-                {role.model || 'model'}
-              </p>
+              {role.model && (
+                <p className="mt-0.5 text-xs text-ink-soft font-mono">{role.model}</p>
+              )}
             </div>
             <Badge variant={badgeVariant} className="shrink-0 text-[11px]">
               {badgeText}
@@ -295,15 +291,14 @@ function RolePetCard({
               className="mt-3 rounded-lg border border-hairline bg-surface-sunken/60 p-2.5 text-xs space-y-1.5 animate-fade-in"
             >
               <div className="flex items-center justify-between text-[11px] font-semibold text-ink">
-                <span>会话多开任务详情 ({role.active_sessions.length})：</span>
-                <span className="text-[10px] text-ink-mute">按优先级合并</span>
+                <span>这个成员同时进行的会话 ({role.active_sessions.length})：</span>
               </div>
-              {role.active_sessions.map((sess) => (
+              {role.active_sessions.map((sess, index) => (
                 <div
                   key={sess.sessionId}
                   className="flex items-center justify-between gap-2 rounded bg-surface px-2 py-1 text-[11px] ring-1 ring-hairline"
                 >
-                  <span className="truncate text-ink font-mono">• {sess.task || sess.sessionId}</span>
+                  <span className="truncate text-ink">• {sess.task || `会话 ${index + 1}`}</span>
                   <Badge
                     variant={sess.type === 'error' ? 'danger' : sess.type === 'working' ? 'info' : 'default'}
                     className="text-[9px] shrink-0"
@@ -353,7 +348,7 @@ function RolePetCard({
                   <ImageOff size={18} />
                 </div>
                 <span className="text-xs font-semibold text-ink">
-                  {isOffline ? '角色已离线' : pack && !pack.installed ? '形象包未在本地安装' : unmatched ? '这个形象包没有对应动作' : '形象待接入'}
+                  {isOffline ? '角色已离线' : pack && !pack.installed ? '形象包未在本地安装' : unmatched ? '这个形象包没有对应动作' : '还没选形象'}
                 </span>
                 <p className="mt-1 max-w-xs text-[11px] text-ink-mute leading-tight">
                   {isOffline
@@ -362,7 +357,7 @@ function RolePetCard({
                     ? `已选定 ${pack.name}，属于来源仓库素材，请先下载安装到本机。`
                     : unmatched && pack
                     ? `${pack.name} 里没有「${STATE_LABELS[eventType]}」对应的动作，不拿别的动作顶替。`
-                    : '当前角色暂未绑定本地形象包，可在上面的按角色配置表里绑定已安装的形象包。'}
+                    : '这个成员还没选形象。在上面的简单控制卡或「按成员细配」里选一个。'}
                 </p>
               </div>
             )}
@@ -389,7 +384,7 @@ function RolePetCard({
           <div className="flex items-center justify-between text-[11px] text-ink-mute">
             <span>当前状态：{STATE_LABELS[eventType] || eventType}</span>
             <span className="text-[10px] text-ink-soft font-mono">
-              {pack ? `形象包：${pack.id}` : '未绑定形象包'}
+              {pack ? (pack.installed ? '形象已安装' : '形象未安装') : '还没选形象'}
             </span>
           </div>
         </div>
@@ -402,8 +397,7 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
   const [displayMode, setDisplayMode] = useState<'single' | 'all'>('single');
   const availablePacks = useMemo(() => Object.fromEntries(petPacks.map(inst => [inst.id, {
     ...inst, installed: true, repo: '', description: `本机形象包，包含 ${inst.actionCount} 个动作。`,
-    formatSpecs: inst.format === 'webm' ? '透明 WebM' : 'WebP 精灵图（规格读自形象包）',
-    actionsList: inst.actions, assets: {},
+    actionsList: inst.actions,
   } as PetAssetPack])), [petPacks]);
   // 展台默认显示主角色（团队 lead）；这里只选择角色，不生成任何形象包绑定。
   const defaultRole = roles.find(r => r.lead)
@@ -424,13 +418,13 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-hairline pb-4">
         <div>
           <div className="flex items-center gap-2">
-            <h3 className="text-base font-semibold text-ink">桌宠角色展台与形象包适配</h3>
+            <h3 className="text-base font-semibold text-ink">桌宠预览与形象包</h3>
             <Badge variant="outline" className="text-xs">
-              形象包适配模式
+              预览
             </Badge>
           </div>
           <p className="mt-0.5 text-xs text-ink-soft">
-            支持透明 WebM 与 hunmer/aboutme-pets 透明 WebP 精灵图规范；不内置素材，分清本地已装与来源仓库。
+            先看看成员动作，再管理本机和开源形象包。
           </p>
         </div>
 
@@ -449,7 +443,7 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
               )}
             >
               <User size={13} />
-              <span>只显示一只 (默认)</span>
+              <span>只看一个成员</span>
             </button>
             <button
               type="button"
@@ -463,7 +457,7 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
               )}
             >
               <Users size={13} />
-              <span>全部角色 ({roles.length})</span>
+              <span>全部成员 ({roles.length})</span>
             </button>
           </div>
         </div>
@@ -474,7 +468,7 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl bg-surface-sunken/40 px-4 py-2.5 border border-hairline">
           <div className="flex items-center gap-2">
             <label htmlFor="pet-role-select" className="text-xs font-medium text-ink">
-              切换展示角色：
+              看哪个成员：
             </label>
             <div className="relative">
               <select
@@ -489,7 +483,7 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
                   const pack = getPackForRole(r);
                   return (
                     <option key={k} value={k}>
-                      {r.display_name || r.name} — {pack ? pack.name : '未绑定形象'}
+                      {r.display_name || r.name} — {pack ? pack.name : '还没选形象'}
                     </option>
                   );
                 })}
@@ -498,14 +492,14 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <span className="text-ink-mute">当前绑定形象包：</span>
+            <span className="text-ink-mute">当前形象：</span>
             {currentPack ? (
               <Badge variant={currentPack.installed ? 'success' : 'warning'} className="text-[11px]">
                 {currentPack.installed ? '已就绪：' : '未安装：'}{currentPack.name}
               </Badge>
             ) : (
               <Badge variant="outline" className="text-[11px] text-ink-soft">
-                未绑定 (形象待接入)
+                还没选形象
               </Badge>
             )}
           </div>
@@ -551,14 +545,14 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
           <div>
             <h4 className="text-sm font-bold text-ink flex items-center gap-2">
               <Boxes size={16} className="text-accent" />
-              <span>形象包适配管理与来源仓库</span>
+              <span>形象包</span>
             </h4>
             <p className="text-xs text-ink-mute">
-              开源形象包点了才从作者仓库下载，校验通过后可在插件页给角色选用。
+              本机已安装的包可以直接用；开源包确认后才会下载到本机。
             </p>
           </div>
           <Badge variant="outline" className="text-[11px] self-start sm:self-auto">
-            支持透明 WebM / WebP 精灵图两种规范
+            本机不内置素材
           </Badge>
         </div>
 
@@ -567,7 +561,9 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
           <div className="flex items-center gap-2 text-xs font-semibold text-ink">
             <CheckCircle2 size={14} className="text-emerald-500" />
             <span>本地已装形象包 ({installedPacks.length})</span>
-            <span className="text-[11px] text-ink-mute font-normal">异常包需先修正，才能播放与绑定</span>
+            {installedPacks.some(p => p.error) && (
+              <span className="text-[11px] text-ink-mute font-normal">标出问题的包要先修正，才能使用</span>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -582,10 +578,8 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
                     <div>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-ink text-sm">{pack.name}</span>
-                        <Badge variant={pack.error ? 'danger' : 'success'} className="text-[10px]">{pack.error ? '包异常' : '本地已装'}</Badge>
-                        <Badge variant="outline" className="text-[10px] font-mono">{pack.format}</Badge>
+                        <Badge variant={pack.error ? 'danger' : 'success'} className="text-[10px]">{pack.error ? '需要修正' : '已安装'}</Badge>
                       </div>
-                      <p className="text-xs text-ink-mute font-mono mt-0.5">安装路径：{pack.localPath}</p>
                     </div>
                     <span className="text-xs font-medium text-emerald-600 bg-emerald-500/10 px-2 py-0.5 rounded">
                       {pack.actionCount} 动作
@@ -594,15 +588,15 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
 
                   <p className="text-xs text-ink-soft mt-2">{pack.description}</p>
 
-                  <div className="mt-3 space-y-1 text-xs text-ink-mute bg-surface/60 rounded-lg p-2.5 ring-1 ring-hairline">
-                    <p><span className="font-medium text-ink">规格：</span>{pack.formatSpecs}</p>
-                    <p><span className="font-medium text-ink">状态：</span><span className={pack.error ? 'text-red-600' : 'text-emerald-600'}>{pack.error || '本机已安装就绪'}</span></p>
-                  </div>
+                  {pack.error && (
+                    <div className="mt-3 space-y-1 text-xs text-ink-mute bg-surface/60 rounded-lg p-2.5 ring-1 ring-hairline">
+                      <p><span className="font-medium text-ink">问题：</span><span className="text-red-600">{pack.error}</span></p>
+                    </div>
+                  )}
                 </div>
 
-                <div className="mt-3 pt-2 border-t border-hairline flex items-center justify-between text-xs">
-                  <span className="text-[11px] text-ink-mute font-mono">ID: {pack.id}</span>
-                  <span className="text-[11px] font-medium">{pack.error ? '需修正形象包' : '● 适配就绪'}</span>
+                <div className="mt-3 pt-2 border-t border-hairline text-xs">
+                  <span className="text-[11px] font-medium">{pack.error ? '修正后才能使用' : '可以使用'}</span>
                 </div>
               </div>
             ))}
@@ -616,10 +610,10 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
       <div className="mt-4 rounded-lg border border-hairline bg-surface-sunken/40 p-3.5 text-xs text-ink-soft flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5 font-semibold text-ink">
           <Sparkles size={13} className="text-accent" />
-          <span>形象包适配规范说明</span>
+          <span>形象包说明</span>
         </div>
         <p className="text-[11px] leading-relaxed">
-          bothouse 仅提供前端形象包适配器（支持透明 WebM 与 hunmer/aboutme-pets 透明 WebP 精灵图规范）。所有素材均由用户本机自行安装或前往原作者仓库下载，仓库内不内置任何第三方素材文件；未安装的包可在上面从作者仓库按需下载并校验，使用限制见各卡片的许可说明。
+          bothouse 不自带这些形象素材。开源形象包从作者仓库下载到本机并完成校验后才能使用；使用限制以各包许可为准。
         </p>
       </div>
     </div>
@@ -628,11 +622,11 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
 
 export const dshPetPlugin: BothousePlugin = {
   id: 'dsh-pet',
-  name: '桌宠角色与形象包适配 (dsh-pet & aboutme-pets)',
+  name: '桌宠与形象包',
   repo: 'https://github.com/hunmer/aboutme-pets',
   version: 'v0.3.0',
   description:
-    'bothouse 形象包适配插件：支持透明 WebM 与 hunmer/aboutme-pets 透明 WebP 精灵图规范；不内置素材，分清本地已装与来源仓库；每角色一只桌宠，独立 roleKey 防串流，多开按优先级合并展示；支持自选形象包绑定与未绑定待接入展示。',
+    '让成员以桌宠形象出现在桌面上；可以按成员选择本机或作者仓库提供的形象包。',
   subscriptions: ['idle', 'working', 'thinking', 'celebrate', 'error', 'speech'],
   enabled: true,
   status: 'active',

@@ -57,6 +57,9 @@ func TestWebSocketChannelReplyGuidance(t *testing.T) {
 				if !strings.Contains(guidance, `\$10`) || !strings.Contains(guidance, `\(…\)`) {
 					t.Fatalf("missing currency and formula guidance: %q", guidance)
 				}
+				if !strings.Contains(guidance, "structured question tool") {
+					t.Fatalf("missing question guidance: %q", guidance)
+				}
 			} else if guidance != "" {
 				t.Fatalf("non-DSH gateway got guidance: %q", guidance)
 			}

@@ -1,10 +1,12 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +51,12 @@ func QuotaCoolingDuration(msg string) (time.Duration, bool) {
 // try a different model." turn failure.
 func isModelCapacityError(msg string) bool {
 	return strings.Contains(msg, "at capacity")
+}
+
+// A Messages stream can open successfully and end without its terminal event.
+// ACP may forward only this diagnostic, without the upstream HTTP status.
+func isIncompleteUpstreamStream(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "stream ended before message_stop")
 }
 
 // ---- #134: rate limits (HTTP 429) ----
@@ -125,6 +133,8 @@ const (
 	errClassTransient                   // other temporary failure: back off, then re-send
 	errClassRetryOnce                   // unclear cause: exactly one re-send
 	errClassPermanent                   // never retried
+
+	errClassIncompleteStream // opened successfully but missing its terminal event
 )
 
 // retryable: the class goes through runTurnWithCapacityRetry.
@@ -147,6 +157,12 @@ func classifyEventError(ev Event) errorClass {
 func classifyError(kind ErrorKind, status int, msg string) errorClass {
 	if isModelCapacityError(msg) {
 		return errClassCapacity // only ever a sentence from codex; no status goes with it
+	}
+	if (status == 0 || status == 200) && isIncompleteUpstreamStream(msg) {
+		return errClassIncompleteStream
+	}
+	if isModelNotFoundError(msg) {
+		return errClassPermanent // relays send it as 503; a re-send gets the same answer
 	}
 	switch kind {
 	case ErrorKindRateLimit:
@@ -385,7 +401,8 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		if attempt > 1 && lastClass.retryable() {
 			wait := rateLimitDelay(lastErr, attempt)
 			slog.Warn("rate limited, waiting before retry", "session_key", key, "attempt", attempt, "wait", wait)
-			if !e.sleepCtx(wait) {
+			if !waitForCapacityRetry(e, state, wait) {
+				e.boardEndHeld(key, BoardDoneStopped)
 				return
 			}
 		}
@@ -425,7 +442,10 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		alive := state.agentSession != nil && state.agentSession.Alive()
 		state.mu.Unlock()
 		if !failed {
-			e.capacityReset()
+			// Keep any existing cooldown when the upstream stream ends incomplete.
+			if lastClass != errClassIncompleteStream {
+				e.capacityReset()
+			}
 			// A probe only proves the model is back when the turn actually finished
 			// cleanly: a 503 (or any error event) must leave the cooldown alone.
 			if probe && !errored {
@@ -480,6 +500,26 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	giveUp(d)
 }
 
+// waitForCapacityRetry waits through one retry backoff; a graceful /stop cancels only this
+// turn's backoff so the underlying agent session can stay alive for the next message.
+func waitForCapacityRetry(e *Engine, state *interactiveState, wait time.Duration) bool {
+	state.mu.Lock()
+	if state.stopped || state.turnCancelled {
+		state.mu.Unlock()
+		return false
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, wait)
+	state.retryCancel = cancel
+	state.mu.Unlock()
+	<-ctx.Done()
+	state.mu.Lock()
+	state.retryCancel = nil
+	retry := ctx.Err() == context.DeadlineExceeded && !state.turnCancelled && !state.stopped
+	state.mu.Unlock()
+	cancel()
+	return retry
+}
+
 // isScheduledSideKey reports whether an interactive key belongs to a cron or
 // timer side session (new-per-run). Those are cleaned up right after their
 // run, so a capacity failure there is left to the scheduler, not re-delivered.
@@ -516,7 +556,19 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 	if channel == "" {
 		channel = msg.SessionKey
 	}
+	msg.UserMessageTimeMs = 0 // a re-delivery is never "stale"
+	entry := capPendingEntry{
+		key: interactiveKey, userID: msg.UserID, messageID: msg.MessageID, platform: p.Name(),
+		redeliver: func() { e.redeliverMessage(p, &msg, agent, sessions, interactiveKey, workspaceDir) },
+		// The watch of this workspace when the message was held: after repeated errors the work
+		// may be handed to a teammate while the message waits, and a re-delivery would then run
+		// the same work twice (#986 review 6.1).
+		handoff: e.capHandoffAt(interactiveKey),
+	}
 	e.capMu.Lock()
+	e.capPending = append(e.capPending, entry)
+	arm := !e.capArmed
+	e.capArmed = true
 	why := e.capWhy
 	if why == "" {
 		why = "模型满载（at capacity）"
@@ -541,31 +593,19 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 		slog.Warn("capacity: background turn held for re-delivery, no channel notice", "session_key", interactiveKey, "trigger", turnTriggerOf(&msg), "why", why, "wait", wait, "cooling", cooling)
 	}
 	if !already {
+		stopHint := fmt.Sprintf(e.i18n.T(MsgCapacityStopHint), e.DisplayName())
 		switch {
 		case switchedTo != "" && !cooling:
 			// Switched to a configured backup model: say which, and that the conversation is kept.
-			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("🔁 %s，连试 %d 次都失败，已切到备用模型 %s（对话保留），稍后用它重试这条。", why, capacityAttempts, switchedTo))
+			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("🔁 %s，连试 %d 次都失败，已切到备用模型 %s（对话保留），稍后用它重试这条。", why, capacityAttempts, switchedTo)+stopHint)
 		case cooling:
-			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ 模型满载冷却中，这条 %d 分钟后再处理。", mins))
+			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ 模型满载冷却中，这条 %d 分钟后再处理。", mins)+stopHint)
 		default:
 			// Why it cooled (满载 / 中转限流 / 上游临时故障) (#983 ①); sendSystemNotice keeps QQ
 			// groups free of bridge notices.
-			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ %s，连试 %d 次都失败，冷却 %d 分钟后自动重试这条。", why, capacityAttempts, mins))
+			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ %s，连试 %d 次都失败，冷却 %d 分钟后自动重试这条。", why, capacityAttempts, mins)+stopHint)
 		}
 	}
-	msg.UserMessageTimeMs = 0 // a re-delivery is never "stale"
-	redeliver := func() { e.redeliverMessage(p, &msg, agent, sessions, interactiveKey, workspaceDir) }
-	e.capMu.Lock()
-	e.capPending = append(e.capPending, capPendingEntry{
-		redeliver: redeliver,
-		// The watch of this workspace when the message was held: after repeated errors the work
-		// may be handed to a teammate while the message waits, and a re-delivery would then run
-		// the same work twice (#986 review 6.1).
-		handoff: e.capHandoffAt(interactiveKey),
-	})
-	arm := !e.capArmed
-	e.capArmed = true
-	e.capMu.Unlock()
 	if arm {
 		time.AfterFunc(wait, e.flushCapacityPending)
 	}
@@ -595,8 +635,34 @@ func (e *Engine) flushCapacityPending() {
 // capPendingEntry is one message held through a cooldown: how to re-deliver it and the watch it
 // belonged to when it was held.
 type capPendingEntry struct {
-	redeliver func()
-	handoff   capHandoffRef
+	key, userID, messageID, platform string
+	redeliver                        func()
+	handoff                          capHandoffRef
+}
+
+// cancelCapacityPending removes matching held messages and ends any board row whose last held item was stopped.
+func cancelCapacityPending(e *Engine, match func(capPendingEntry) bool) map[string]bool {
+	cancelled := make(map[string]bool)
+	e.capMu.Lock()
+	e.capPending = slices.DeleteFunc(e.capPending, func(entry capPendingEntry) bool {
+		if !match(entry) {
+			return false
+		}
+		cancelled[entry.key] = true
+		return true
+	})
+	for _, entry := range e.capPending {
+		if _, ok := cancelled[entry.key]; ok {
+			cancelled[entry.key] = false
+		}
+	}
+	e.capMu.Unlock()
+	for key, last := range cancelled {
+		if last {
+			e.boardEndHeld(key, BoardDoneStopped)
+		}
+	}
+	return cancelled
 }
 
 // capHandoffRef names the open handoff of a workspace at one moment (its key and start time).

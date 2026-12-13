@@ -132,6 +132,7 @@ export function memberRole(m) {
   if (typeof m.model === 'string' && m.model) role.model = m.model;
   // DSH's ACP names a model as the JSON pair it lists in its model option: ["<provider route>","<model>"].
   else if (m.model?.provider && m.model?.model) role.model = JSON.stringify([m.model.provider, m.model.model]);
+  else if ((!m.cli || m.cli === 'dsh') && m.source === 'ui') role.model = ''; // Clear a previous selection when the member follows DSH's default.
   if (m.avatar && !m.avatar.startsWith('upload:')) role.avatar = m.avatar;
   return role;
 }
@@ -264,12 +265,13 @@ function run(cmd, args, { input, timeout, log, env, stdoutOnly = false }) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     let out = '';
+    let err = '';
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeout);
     child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { if (!stdoutOnly) out += d; });
+    child.stderr.on('data', d => { if (stdoutOnly) err += d; else out += d; });
     child.on('error', error => { clearTimeout(timer); resolve({ code: -1, out: String(error?.message ?? error) }); });
-    child.on('close', code => { clearTimeout(timer); if (log) writeFileSync(log, out, { mode: 0o600 }); resolve({ code, out, timedOut }); });
+    child.on('close', code => { clearTimeout(timer); if (log) writeFileSync(log, out, { mode: 0o600 }); resolve({ code, out, err, timedOut }); });
     // A child that exits before reading its input breaks the pipe; its exit code and output still tell the result.
     child.stdin.on('error', () => {});
     child.stdin.end(input ?? '');
@@ -447,6 +449,26 @@ export class Bridge {
   async cliLogins() {
     const list = await this.localClis();
     return list ? Object.fromEntries(list.filter(c => c?.agent_type).map(c => [c.agent_type, c.login])) : {};
+  }
+
+  /** Model routes advertised by the same local DSH ACP profile that runs standalone members. */
+  async dshModelRoutes() {
+    if (this.dshModelsPending) return this.dshModelsPending;
+    this.dshModelsPending = (async () => {
+      const bin = bridgeBinary(this.env);
+      if (bin === undefined) return [];
+      // Let the bridge's 12 s ACP deadline terminate the probe before timing out its caller.
+      const result = await run(bin, this.cli(['setup', 'dsh-models']), { timeout: 15_000, env: this.env, stdoutOnly: true });
+      if (result.timedOut) throw new Error('bothouse setup dsh-models timed out');
+      if (result.code !== 0) throw new Error((result.err || result.out || `exit ${result.code}`).trim());
+      let routes;
+      try { routes = JSON.parse(result.out); } catch (error) {
+        throw new Error(`invalid dsh-models JSON: ${error?.message ?? error}`);
+      }
+      if (!Array.isArray(routes)) throw new Error('dsh-models did not return an array');
+      return routes;
+    })().finally(() => { this.dshModelsPending = undefined; });
+    return this.dshModelsPending;
   }
 
   /** #2351: `bothouse setup supported`: every agent CLI the bridge has an adapter for, with its install command. */

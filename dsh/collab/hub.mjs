@@ -27,6 +27,11 @@ export class Hub {
 
   memberList() { return [...this.members.values()]; }
 
+  messageAuthorName({ author_kind, author, name }) {
+    const member = author_kind === 'role' ? this.members.get(author) : undefined;
+    return member !== undefined && member.kind !== 'human' ? member.name : name;
+  }
+
   membersInRoom(roomId) {
     // #1023: a private chat has the owner and its one agent, whatever that agent's channel list says.
     const dm = this.store.dmMember?.(roomId);
@@ -65,9 +70,8 @@ export class Hub {
     // #321: an external chat bot never takes a channel's default messages.
     const members = this.routableIn(roomId).filter(m => !m.external);
     const chosen = id === null ? (members.length === 1 ? members[0] : undefined) : members.find(member => member.id === id);
-    // #2226: a member whose CLI is not logged in (需登录) cannot answer; a logged-in member here takes its
-    // default messages. With none, it stays the one called: the gateway then says how to log in (cloudweb onNew).
-    if (chosen?.login) return members.find(m => !m.login) ?? chosen;
+    // Default replies require a signed-in member. An explicit mention can ask for sign-in separately.
+    if (chosen?.login) return members.find(m => !m.login);
     return chosen;
   }
 

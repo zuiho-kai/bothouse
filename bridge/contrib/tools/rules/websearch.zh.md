@@ -1,1 +1,1 @@
-- 搜网页：`{{UV}} run -q --script {{TOOLS}}/websearch.py search "关键词" [条数]` 返回标题、链接、摘要（免费，不要 key）；`… websearch.py fetch <网址>` 取网页正文。不认识的名字、拿不准的事实、有时效的事（新闻、版本、价格、日期）先搜再说。
+- 搜网页：`{{UV}} run -q --script {{TOOLS}}/websearch.py search "关键词" [条数]` 返回标题、链接、摘要（免费，不要 key）；`… websearch.py fetch <网址>` 取网页正文。不认识的名字、拿不准的事实、有时效的事（新闻、版本、价格、日期）先搜再说。工具顺序：先搜读（websearch.py），需要交互/填表/登录态再开内置浏览器（`bothouse_browser_*`，遇登录或验证码调 `bothouse_browser_request_login` 让用户接手），最后才操作电脑。

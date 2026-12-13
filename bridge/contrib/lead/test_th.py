@@ -409,7 +409,8 @@ class ThTest(unittest.TestCase):
         t = self.timers()[-1]
         return t[t.index("--prompt") + 1]
 
-    def fail(self, cmd, err, project="*"):
+    def break_cmd(self, cmd, err, project="*"):
+        """让假桥的这条命令报错。不叫 fail：那会盖掉 unittest 的 self.fail，断言失败时只剩 TypeError。"""
         (self.root / f"fail-{cmd}").write_text(f"{project}|{err}", encoding="utf-8")
 
     def asked(self, *give):
@@ -463,7 +464,7 @@ class ThTest(unittest.TestCase):
     def test_again_changes_nothing_when_no_workspace_is_claimed(self):
         p, nid = self.asked()
         board, text, woken = self.board(), p.read_text(encoding="utf-8"), len(self.timers())
-        self.fail("workspace-claim", "something odd")
+        self.break_cmd("workspace-claim", "something odd")
         r = self.th("again", "--user", nid, "用 20 条")
         self.assertEqual(r.returncode, 1)
         self.assertTrue(r.stderr.strip().splitlines()[-1].startswith("th: "), r.stderr)
@@ -474,7 +475,7 @@ class ThTest(unittest.TestCase):
     def test_again_restores_the_task_when_the_wake_fails(self):
         p, nid = self.asked()
         board = self.board()
-        self.fail("timer-add", "timer 坏了")
+        self.break_cmd("timer-add", "timer 坏了")
         r = self.th("again", nid, "用 20 条")
         self.assertEqual(r.returncode, 1)
         self.assertIn("timer 坏了", r.stderr.strip().splitlines()[-1])
@@ -499,7 +500,7 @@ class ThTest(unittest.TestCase):
     def test_again_with_a_model_that_does_not_switch_exits_config_and_restores(self):
         p, nid = self.asked("--model", "opus-x")
         board = self.board()
-        self.fail("model-set", "没切")
+        self.break_cmd("model-set", "没切")
         r = self.th("again", nid, "接着做")
         self.assertEqual(r.returncode, 3)
         self.assertRegex(r.stderr.strip().splitlines()[-1], r"^th: .*没切成")
@@ -526,7 +527,7 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.board()[0]["dispatcher"], "lead-proj")
         self.assertEqual(self.timers()[-1][self.timers()[-1].index("-p") + 1], "lead-proj")
         self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="再问？\n").returncode, 0)
-        self.fail("workspace-claim", "project model is cooling down after quota exhaustion", "lead-proj")
+        self.break_cmd("workspace-claim", "project model is cooling down after quota exhaustion", "lead-proj")
         self.assertEqual(self.th("again", nid, "接着做").returncode, 0)
         self.assertEqual(self.board()[0]["dispatcher"], "other")
 
@@ -576,7 +577,7 @@ class ThTest(unittest.TestCase):
         p, nid = self.asked()
         self.assertEqual(self.board()[0]["ask"]["to"], "lead")
         self.assertIn(f"th ask --id {nid} --file - 问用户", self.prompt())
-        self.fail("send--p", "没连上")
+        self.break_cmd("send--p", "没连上")
         self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="一页几条？\n推荐 20\n").returncode, 1)
         self.assertEqual(self.board()[0]["ask"]["to"], "lead")  # 没发出去就不标
         (self.root / "fail-send--p").unlink()
@@ -601,7 +602,7 @@ class ThTest(unittest.TestCase):
         it = self.board()[-1]
         self.assertEqual((it["executor"], it["dispatcher"]), ("second", "lead-proj"))
         self.assertEqual(self.timers()[-1][self.timers()[-1].index("-p") + 1], "second")
-        self.fail("workspace-claim", "project model is cooling down after quota exhaustion", "second")
+        self.break_cmd("workspace-claim", "project model is cooling down after quota exhaustion", "second")
         _, r = self.give_one()
         self.assertEqual(r.returncode, 0, r.stderr)
         it = self.board()[-1]
@@ -664,6 +665,24 @@ class ThTest(unittest.TestCase):
         rg = self.th("back", "--id", nid, "--file", str(good))
         self.assertEqual(rg.returncode, 0, rg.stderr)
 
+    def test_back_blocks_pushing_owner_choice_back(self):
+        """12-12 反思 a 类 #5：交回写「这两件都还没开卡，要主角色定谁做」被拦；写清负责人或引号引用可过。"""
+        p = self.root / "t2969.md"
+        p.write_text("## 用户原话\n清旧桥\n\n## 验收标准\n旧桥退出\n\n## 停止条件\n交回即可\n", encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "清旧桥").returncode, 0)
+        nid = str(self.board()[-1]["id"])
+        for i, bad_text in enumerate(("完成了。\n\n这两件都还没开卡，要主角色定谁做。\n",
+                                      "完成了。\n\n剩下的谁来做请主角色定。\n")):
+            bad = self.root / f"bad{i}.md"
+            bad.write_text(bad_text, encoding="utf-8")
+            rb = self.th("back", "--id", nid, "--file", str(bad))
+            self.assertNotEqual(rb.returncode, 0, bad_text)
+            self.assertIn("负责人和检查时间", rb.stderr)
+        good = self.root / "good.md"
+        good.write_text("完成了。\n\n反思原句「要主角色定谁做」已拦。剩余项：装线上后看日志｜#3001｜龙娘｜12-14 10:00\n", encoding="utf-8")
+        rg = self.th("back", "--id", nid, "--file", str(good))
+        self.assertEqual(rg.returncode, 0, rg.stderr)
+
 
     # —— #2845：参照路径、上一棒留下的 ——
     REFS = ("## 用户原话\n先抢救一下\n\n## 验收标准\n参照 scripts/chrome_user_driver.py:434、:570、:1160 和 "
@@ -712,19 +731,22 @@ class ThTest(unittest.TestCase):
         self.assertEqual(sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls()), before)
 
     def _moved(self, events, to="test:901"):
-        """派一件活（工作区 900），桥记它 10:00–10:10 在 900、之后停下；流水里放 events；再把池子换成只有工作区 901。返回任务文件和编号。"""
+        """派一件活（工作区 900），桥记它 20 分钟前到 10 分钟前在 900、之后停下；流水里放 events；再把池子换成只有工作区 901。返回任务文件和编号。"""
         p = self.root / "t.md"
         p.write_text(TASK, encoding="utf-8")
         self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
         nid = self.board()[0]["id"]
-        day = datetime.date.today().isoformat()
+        # 时间按现在往前推：上一棒 20 分钟前开工、10 分钟前停。写死钟点（旧写法「今天 10:00」）时，
+        # 早上 10 点前跑，测试里刚写的文件改动时间早于「开工」，不算上一棒改的，用例就红了（#2970）。
+        t0 = datetime.datetime.now().astimezone().replace(microsecond=500000) - datetime.timedelta(minutes=20)
+        at = lambda minutes: (t0 + datetime.timedelta(minutes=minutes)).isoformat()  # noqa: E731
         data = self.root / "data"
         (data / "team_task_events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (
-            {"at": f"{day}T10:00:00.5+09:00", "id": nid, "to": "dispatched", "ws": "test:900"},
-            {"at": f"{day}T10:00:02+09:00", "id": nid, "to": "working", "ws": "test:900"},
-            {"at": f"{day}T10:10:00+09:00", "id": nid, "to": "paused", "ws": ""},
-            {"at": f"{day}T10:11:00+09:00", "id": nid, "to": "dispatched", "ws": to})))
-        (data / "events.jsonl").write_text("".join(json.dumps(dict(e, time=f"{day}T10:0{k + 1}:00+09:00")) + "\n" for k, e in enumerate(events)))
+            {"at": at(0), "id": nid, "to": "dispatched", "ws": "test:900"},
+            {"at": at(0.03), "id": nid, "to": "working", "ws": "test:900"},
+            {"at": at(10), "id": nid, "to": "paused", "ws": ""},
+            {"at": at(11), "id": nid, "to": "dispatched", "ws": to})))
+        (data / "events.jsonl").write_text("".join(json.dumps(dict(e, time=at(k + 1))) + "\n" for k, e in enumerate(events)))
         (data / "team_workspaces.json").write_text(json.dumps({
             "parents": {"test:100": [{"id": "900", "name": "工作区1"}, {"id": "901", "name": "工作区2"}]},
             "tasks": {str(nid): {"id": nid, "state": "paused", "by": "park"}}}))

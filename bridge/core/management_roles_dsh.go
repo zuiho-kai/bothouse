@@ -25,6 +25,7 @@ type dshStateMember struct {
 	Name     string   `json:"name"`
 	Kind     string   `json:"kind"`
 	Online   bool     `json:"online"`
+	Login    string   `json:"login"`
 	Model    dshModel `json:"model"`
 	CLI      string   `json:"cli"`
 	Busy     bool     `json:"busy"`
@@ -70,9 +71,10 @@ type dshStateRoom struct {
 }
 
 type dshState struct {
-	Rooms    []dshStateRoom      `json:"rooms"`
-	Members  []dshStateMember    `json:"members"`
-	Thinking map[string][]string `json:"thinking"`
+	Standalone bool                `json:"standalone"`
+	Rooms      []dshStateRoom      `json:"rooms"`
+	Members    []dshStateMember    `json:"members"`
+	Thinking   map[string][]string `json:"thinking"`
 }
 
 // dshRoles lists DSH members and reports whether their state was available.
@@ -123,6 +125,10 @@ func dshStateRoles(st *dshState) []RoleInfo {
 		}
 	}
 	roles := []RoleInfo{}
+	platform := "dsh"
+	if st.Standalone {
+		platform = "cloud_web"
+	}
 	for _, mb := range st.Members {
 		if mb.ID == "" || mb.Kind == "human" {
 			continue
@@ -134,7 +140,8 @@ func dshStateRoles(st *dshState) []RoleInfo {
 		model := string(mb.Model)
 		task := ""
 		busy := false
-		if mb.Online {
+		online := mb.Online && mb.Login == "" && mb.Error == ""
+		if online {
 			task = "空闲"
 			if room, ok := thinkingIn[mb.ID]; ok {
 				busy = true
@@ -164,10 +171,11 @@ func dshStateRoles(st *dshState) []RoleInfo {
 			DisplayName: name,
 			AgentType:   agentType,
 			Model:       model,
-			Online:      mb.Online,
+			Online:      online,
+			Login:       mb.Login,
 			Busy:        busy,
 			CurrentTask: task,
-			Platforms:   []PlatformStatus{{Name: "dsh", Ready: mb.Online}},
+			Platforms:   []PlatformStatus{{Name: platform, Ready: online}},
 			Source:      "dsh",
 		})
 	}
@@ -197,11 +205,12 @@ type DSHChannel struct {
 
 // DSHSummary reports availability separately from successfully read members and channels.
 type DSHSummary struct {
-	Running  bool         `json:"running"`
-	Status   string       `json:"status"`
-	Error    string       `json:"error,omitempty"`
-	Members  []RoleInfo   `json:"members"`
-	Channels []DSHChannel `json:"channels"`
+	Running    bool         `json:"running"`
+	Standalone bool         `json:"standalone"`
+	Status     string       `json:"status"`
+	Error      string       `json:"error,omitempty"`
+	Members    []RoleInfo   `json:"members"`
+	Channels   []DSHChannel `json:"channels"`
 }
 
 // dshSummaryChannels caps the per-channel last-message reads (one request each).
@@ -233,6 +242,7 @@ func (m *ManagementServer) dshSummary(ctx context.Context) DSHSummary {
 		return out
 	}
 	out.Running = true
+	out.Standalone = st.Standalone
 	out.Members = dshStateRoles(&st)
 	rooms := st.Rooms
 	if len(rooms) > dshSummaryChannels {

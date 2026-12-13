@@ -98,6 +98,22 @@ func TestDSHStateRolesEmptyState(t *testing.T) {
 	}
 }
 
+func TestDSHStateRolesPreservesLoginReadiness(t *testing.T) {
+	st := dshStateFromJSON(t, "{\"members\":[{\"id\":\"coder\",\"kind\":\"bot\",\"online\":false,\"login\":\"codex login\",\"busy\":true}]}")
+	roles := dshStateRoles(&st)
+	body, err := json.Marshal(roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded[0]["login"] != "codex login" || roles[0].Online || roles[0].Busy || roles[0].CurrentTask != "" {
+		t.Fatalf("role readiness = %s", body)
+	}
+}
+
 func names(roles []RoleInfo) []string {
 	out := make([]string, len(roles))
 	for i, r := range roles {

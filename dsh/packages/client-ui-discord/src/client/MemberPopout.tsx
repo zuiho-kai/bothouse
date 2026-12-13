@@ -77,7 +77,7 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
   listPersonas?: () => Promise<readonly MemberPersona[]>
   memberHeartbeat?: (id: string) => Promise<Heartbeat | null>
   setMemberHeartbeat?: (id: string, mins: number) => Promise<Heartbeat | null>
-  onMention: (member: ChannelMember) => void
+  onMention?: (member: ChannelMember) => void
   onDm?: (member: ChannelMember) => void
   onRemove?: (member: ChannelMember) => void
   onClose: (refocus: boolean) => void
@@ -178,17 +178,17 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
         <NameField key={`name-${member.id}`} member={member} editable={editable} updateMember={updateMember} t={t} />
         {mate?.isLead === true && <div className={css.popoutSub}>{t('leadCardHint')}</div>}
         {mate?.task !== undefined && <div className={css.popoutTask}>{t('mateTask', { id: String(mate.task.id), title: mate.task.title })}</div>}
-        <div className={css.popoutActions}>
-          <button type="button" onClick={() => { onMention(member); onClose(false) }}>{t('memberActionMention')}</button>
+        {(onMention !== undefined || (onDm !== undefined && !human)) && <div className={css.popoutActions}>
+          {onMention !== undefined && <button type="button" onClick={() => { onMention(member); onClose(false) }}>{t('memberActionMention')}</button>}
           {onDm !== undefined && !human && <button type="button" onClick={() => { onClose(false); onDm(member) }}>{t('dmOpen')}</button>}
-        </div>
+        </div>}
         {!human && !guest && memberHeartbeat !== undefined && setMemberHeartbeat !== undefined && (
           <div className={css.popoutSection}>
             <HeartbeatControl key={`heartbeat-${member.id}`} id={member.id} load={memberHeartbeat} save={setMemberHeartbeat} t={t} />
           </div>
         )}
         {!human && !guest && <PersonaField key={`persona-${member.id}`} member={member} editable={editable} listPersonas={listPersonas} updateMember={updateMember} t={t} />}
-        {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && (member.cli === undefined || member.cli === 'claude')} listModels={listModels} updateMember={updateMember} t={t} />}
+        {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && (member.cli === undefined || member.cli === 'claude' || member.cli === 'dsh')} listModels={listModels} updateMember={updateMember} t={t} />}
         {!human && !guest && access !== undefined && <PermissionField key={`permission-${member.id}`} member={member} access={access} folderSet={folderSet === true} onPick={onPickAccess} t={t} />}
         {!human && !guest && !editable && <div className={css.popoutNote}>{t('memberReadOnlyHint')}</div>}
         {onRemove !== undefined && <button type="button" className={css.popoutRemove} onClick={() => { onRemove(member) }}>{t('removeMember')}</button>}
@@ -326,14 +326,14 @@ function PersonaField({ member, editable, listPersonas, updateMember, t }: { mem
   )
 }
 
-/** A DSH member's model is a dropdown, a Claude CLI member's a text field; both save by themselves. Others show the text. */
+/** A DSH or DSH CLI member's model is a dropdown, a Claude CLI member's a text field; both save by themselves. Others show the text. */
 function ModelField({ member, editable, listModels, updateMember, t }: { member: ChannelMember; editable: boolean; listModels: () => Promise<readonly ModelRoute[]>; updateMember: Update; t: T }) {
   const [routes, setRoutes] = useState<readonly ModelRoute[] | undefined>(undefined)
   const [picked, setPicked] = useState<string | undefined>(undefined)
   const [note, setNote] = useState<'saving' | 'saved' | undefined>(undefined)
   const [error, setError] = useState<string>()
   useEffect(() => {
-    if (!editable || member.cli !== undefined) return
+    if (!editable || (member.cli !== undefined && member.cli !== 'dsh')) return
     let live = true
     listModels().then((list) => { if (live) setRoutes(list) }).catch(() => { if (live) setRoutes([]) })
     return () => { live = false }
@@ -367,7 +367,7 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
         {note === 'saving' && <span className="bh-feedback" data-tone="pending" role="status"><span className="bh-spinner" aria-hidden="true" />{t('settingsSaving')}</span>}
         {note === 'saved' && <span className="bh-feedback" data-tone="success" role="status">{t('memberSaved')}</span>}
       </div>
-      {member.cli !== undefined
+      {member.cli === 'claude'
         ? <input id={`member-card-model-${member.id}`} className={css.popoutSelect} defaultValue={typeof member.model === 'string' ? member.model : ''} placeholder={t('memberClaudeModelDefault')}
             onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
             onBlur={(event) => {
@@ -402,7 +402,7 @@ function PermissionField({ member, access, folderSet, onPick, t }: { member: Cha
     <div className={css.popoutSection}>
       <div className={css.popoutLabel} id={`member-card-permission-${member.id}`}>{t('memberPermission')}</div>
       {onPick !== undefined && access.switchable === true
-        ? <AccessSegments value={access.level} label={t('memberPermission')} disabled={busy} t={t} onPick={(level) => {
+        ? <AccessSegments value={access.level} label={t('memberPermission')} disabled={busy} fullDisabled={!folderSet} t={t} onPick={(level) => {
             setBusy(true)
             setError(undefined)
             onPick(level).catch((reason: unknown) => { setError(errorText(reason, t)) }).finally(() => { setBusy(false) })

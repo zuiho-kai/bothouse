@@ -28,6 +28,8 @@
     "collab/*.json",
     "collab/desk/index.html",
     "collab/devices.html",
+    "collab/phone-tunnel.js",
+    "collab/phone-rtc.js",
     "collab/wiki-galaxy/index.html",
     "collab/avatars/*.png",
     "locale/*.json",

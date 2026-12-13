@@ -34,7 +34,8 @@ import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.
 import { panelRoute } from './panel.mjs';
 import { TeamStatus } from './team-status.mjs';
 import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_GUEST, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanCandidates, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
-import { DEFAULT_RELAY, PhoneRemote, outsideURL } from './remote-p2p.mjs';
+import { DEFAULT_RELAY, PhoneRemote, loadDatachannel, outsideURL } from './remote-p2p.mjs';
+import { dialLan } from './lan-link.mjs';
 import { homedir, hostname } from 'node:os';
 import { migratePageRows } from './pages-migrate.mjs';
 
@@ -266,13 +267,20 @@ export async function apply(ctx, rawConfig) {
     else if (p.stage === 'members' && p.online > 0) gateway.release();
     else gateway.hold();
   };
+  const clearLogin = (id) => {
+    hub.setLogin(id, undefined);
+    gateway.approvals.expireWhere(p => p.meta?.gateway === gateway && p.meta?.bot === id && p.meta?.loginConsent);
+  };
   // #1798: a member whose CLI is not logged in shows 需登录, not online (the apply's blocking warnings).
   bridge.onBlocking = (items) => {
     for (const m of store.members()) {
       // #2230: the bridge checked the default login; a member on an added account is asked about that one.
       const hooks = ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {};
-      if (hooks.check) hooks.check().then(l => hub.setLogin(m.id, l[AGENT_TYPES[m.cli]] === 'logged_in' ? undefined : '发消息叫它时会自动打开登录页，在浏览器里确认账号就行')).catch(() => {});
-      else hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
+      if (hooks.check) hooks.check().then(l => l[AGENT_TYPES[m.cli]] === 'logged_in' ? clearLogin(m.id) : hub.setLogin(m.id, '请先在新手引导中登录；点名后确认也可登录并回复')).catch(() => {});
+      else {
+        const hint = items.find(i => i.member === m.id)?.hint;
+        if (hint) hub.setLogin(m.id, hint); else clearLogin(m.id);
+      }
     }
   };
   // #1797: someone called a member whose role is not connected: apply again (starts a stopped bridge, picks up
@@ -298,7 +306,7 @@ export async function apply(ctx, rawConfig) {
     // #2282: only a CLI known to be logged out is held; an unknown login (a relay's key, a check that failed)
     // gets the message, and its own error says what is wrong.
     if (logins[AGENT_TYPES[m.cli]] === 'not_logged_in') return false;
-    hub.setLogin(m.id, undefined);
+    clearLogin(m.id);
     bridge.sync();
     return true;
   };
@@ -314,9 +322,7 @@ export async function apply(ctx, rawConfig) {
     }
     return added;
   };
-  // #2228: still not logged in: the plugin runs the CLI's own login itself (it opens the browser's sign-in page;
-  // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
-  // in they go to it, and the line in the channel says so.
+  // The CLI's own login opens only after the owner requests it.
   const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger,
     locate: async cli => (await bridge.localClis())?.find(c => c?.agent_type === AGENT[cli])?.path || undefined });
   // #2351: the CLIs bothouse can drive come from the bridge itself (`bothouse setup supported`), not from a copy
@@ -394,11 +400,19 @@ export async function apply(ctx, rawConfig) {
     const waiting = loginWaiting.get(m.id);
     if (waiting) { waiting.push(msg); return; }
     loginWaiting.set(m.id, [msg]);
-    loggedInNow(m).then(ok => {
+    loggedInNow(m).then(async ok => {
       if (ok) { sendHeld(m, loginWaiting.get(m.id) ?? []); loginWaiting.delete(m.id); return; }
       // #2384: DSH has no sign-in to run (most people use DeepSeek's own API or a relay): the line says where to
       // connect it; the message stays in loginWaiting and goes to it once 接 API is saved (/collab/api/clis/dsh-api).
       if (m.cli === 'dsh') { loginLine(msg.room_id, DSH_API_LINE); return; }
+      const { decision } = gateway.approvals.open({
+        room: msg.room_id, author: m,
+        meta: { gateway, bot: m.id, loginConsent: true },
+        text: `${m.name} 尚未登录。是否打开登录页？发给它的消息会暂存，登录成功后自动回复；取消则不交给它。`,
+        actions: [{ decision: 'allow', label: '登录并回复' }, { decision: 'deny', label: '取消' }],
+        mapDecision: choice => choice === 'allow' ? 'allow' : 'deny',
+      });
+      if (await decision !== 'allow') { loginWaiting.delete(m.id); return; }
       let line = loginLine(msg.room_id, `${m.name} 尚未登录：已在浏览器中打开登录页，确认账号后将自动回复这条消息。`);
       cliLogin.start(m.cli, {
         ...(ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {}),
@@ -411,7 +425,7 @@ export async function apply(ctx, rawConfig) {
           line = loginLine(msg.room_id, `${m.name} 的登录没能自动打开，这条消息没交给它。`, line);
           return;
         }
-        hub.setLogin(m.id, undefined);
+        clearLogin(m.id);
         bridge.sync();
         line = loginLine(msg.room_id, `${m.name} 已登录，接着回刚才的消息。`, line);
         sendHeld(m, held);
@@ -431,7 +445,7 @@ export async function apply(ctx, rawConfig) {
     dropConnection: (id) => gateway.disconnect(id, 'credential replaced'),
     dropExternal: (id) => { gateway.disconnect(id, 'member removed'); hub.removeMember(id); },
   };
-  const roster = new Roster(hub, members, ctx.llm, avatarUploads);
+  const roster = new Roster(hub, members, ctx.llm, avatarUploads, config.standalone ? () => bridge.dshModelRoutes() : undefined);
   roster.load(config.dshMembers);
   const wizard = await roster.importWizard(join(config.dataDir, 'wizard-members.json'), ctx.logger);
   if (wizard.length) ctx.logger.info('conest-collab: added wizard members %s', wizard.join(', '));
@@ -504,7 +518,10 @@ export async function apply(ctx, rawConfig) {
   const pairHost = new PairHost({ file: join(config.dataDir, 'pair-devices.json') });
   // #2186 二审 P2-2: a friend let in, kicked, coming online or leaving shows in every open member list at once.
   pairHost.onChange = () => hub.emit({ type: 'guests', guests: guestsView() });
-  const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort });
+  // #2902: same-Wi-Fi links run inside an encrypted WebRTC data channel; a remembered computer is
+  // known by its key and found again on the Wi-Fi when its IP changed.
+  const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort, near: lanCandidates,
+    dial: o => dialLan({ ...o, rtc: () => loadDatachannel({ logger: ctx.logger }) }) });
   // #2183: how a phone on the same Wi-Fi finds this machine — today's IP for the QR, the .local
   // name it can keep using after the IP changes, and a per-run id the phone page checks so it only
   // moves to a .local name that answers as this very DSH.
@@ -515,7 +532,9 @@ export async function apply(ctx, rawConfig) {
     host: pairHost, port: pairPort, logger: ctx.logger,
     // Default: every interface (Wi-Fi and Tailscale); hostHandler refuses public addresses.
     address: pairAddr === '' ? () => '::' : async () => pairAddr,
-    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan, outside: (token, device) => phoneOutside(token, device) }),
+    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan, outside: (token, device) => phoneOutside(token, device),
+      // #2902: same-Wi-Fi signalling for the encrypted channel, answered and signed by phoneRemote's key.
+      rtc: (body, peer) => phoneRemote.lanAnswer(body, { address: peer }), hostKey: () => ({ hostId: phoneRemote.hostId }) }),
   });
   // #2186: remembered phones reach this machine from outside the home Wi-Fi: our server only
   // introduces them, the chat runs phone <-> computer directly (remote-p2p.mjs).
@@ -532,6 +551,8 @@ export async function apply(ctx, rawConfig) {
     return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
   };
   pairHost.onDrop = id => phoneRemote.dropDevice(id);
+  // #2902: a phone that paired inside the channel gets its outside link there too.
+  phoneRemote.outside = phoneOutside;
   // #2186 审稿 7: a friend asking to join shows on the channel page too, not only on 「其他电脑」.
   phoneRemote.onJoins = joins => hub.emit({ type: 'joins', joins });
   phoneRemote.check();
@@ -594,7 +615,14 @@ export async function apply(ctx, rawConfig) {
     if (auth?.member !== undefined && !JSON.parse(auth.member.rooms).includes(store.settingsRoom(Number(m[1])))) return json(res, 404, { error: 'room not found' });
     const before = url.searchParams.get('before');
     const rows = store.page(Number(m[1]), before === null ? undefined : Number(before), url.searchParams.get('limit'));
-    return json(res, 200, { messages: rows.map(r => publicMessage(r, store)) });
+    const messages = rows.map(row => {
+      const message = publicMessage(row, store);
+      message.name = hub.messageAuthorName(row);
+      const quote = message.reply_to;
+      if (quote && !quote.deleted) quote.name = hub.messageAuthorName(quote);
+      return message;
+    });
+    return json(res, 200, { messages });
   }
 
   async function browserRoute(req, res) {
@@ -889,7 +917,7 @@ export async function apply(ctx, rawConfig) {
         // checks again at once instead of showing 一键登录 until the user clicks 重新检测.
         hub.emit({ type: 'clis', cli, login: result });
         if (result !== 'logged_in') { line = loginLine(room, `${name} 没登录上，可以再点一次「一键登录」。`, line); return; }
-        for (const m of store.members()) if (m.cli === cli) hub.setLogin(m.id, undefined);
+        for (const m of store.members()) if (m.cli === cli) clearLogin(m.id);
         bridge.sync();
         line = loginLine(room, `${name} 已登录，现在可以 @ 它了。`, line);
       });
@@ -1174,6 +1202,7 @@ export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspa
     return withBody(req, res, body => withTable(() => {
       const level = body?.level ?? null;
       if (level !== null && !ACCESS_LEVELS.includes(level)) throw new CollabError('invalid', '权限档要是 readonly、ask、edit 或 full');
+      if (level === 'full' && !store.boundPath(roomId)) throw new CollabError('invalid', '请先选择频道文件夹，再开启完全访问');
       if (body?.member !== undefined) {
         if (typeof body.member !== 'string' || !hub.routableIn(roomId).some(m => m.id === body.member && !m.external)) throw new CollabError('invalid', '该成员不在本频道');
         store.setMemberAccess(roomId, body.member, level);

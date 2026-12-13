@@ -215,7 +215,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	}
 	// #2453: the desktop app (tray) shows its own window on the channel page (desktop_window.go
 	// openDesktopAtLaunch); a browser tab beside it would be a second copy.
-	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH() && !trayMode
+	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH() && !core.DesktopTray()
 	// #2590: a fresh install opens the wizard, whose first page offers the channel page (直接在这里用, the default) and
 	// the chat platforms. A machine that picked the channel page opens it again here.
 	// #2195: start the downloads the first apply needs (uv, Python) now, not when the page applies the members
@@ -262,7 +262,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 		if !needsSetup(configPath) {
 			core.WantChannelPage()
 		}
-		if trayMode {
+		if core.DesktopTray() {
 			rememberDesktopWindowForRestart()
 		}
 		exe, err := os.Executable()
@@ -295,7 +295,7 @@ func executableInfo() os.FileInfo {
 // replaced) and the wizard's own platform setup (its window has to move on to /desktop).
 func keepDesktopWindow(configPath string, started os.FileInfo) bool {
 	now := executableInfo()
-	return trayMode && core.ChannelPageWanted() && !needsSetup(configPath) &&
+	return core.DesktopTray() && core.ChannelPageWanted() && !needsSetup(configPath) &&
 		started != nil && now != nil && os.SameFile(started, now) && started.ModTime().Equal(now.ModTime())
 }
 
@@ -599,6 +599,15 @@ func runSetup(args []string) {
 		}
 	case "supported":
 		_ = enc.Encode(core.SupportedCLIs())
+	case "dsh-models":
+		ctx, cancel := context.WithTimeout(context.Background(), dshModelProbeTimeout)
+		defer cancel()
+		routes, err := probeDSHModelRoutes(ctx)
+		if err != nil {
+			fail(err)
+			return
+		}
+		_ = enc.Encode(routes)
 	case "matrix":
 		_ = enc.Encode(map[string]any{"vendors": core.WizardVendors, "matrix": core.VendorMatrix()})
 	case "dsh":

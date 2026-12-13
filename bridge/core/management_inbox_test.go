@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -16,10 +17,15 @@ import (
 
 type inboxNamedPlatform struct {
 	stubPlatformEngine
-	names map[string]string
+	names             map[string]string
+	answeredQuestions []int
 }
 
 func (p *inboxNamedPlatform) ResolveChannelName(id string) (string, error) { return p.names[id], nil }
+
+func (p *inboxNamedPlatform) QuestionAnswered(_ context.Context, _ any, index int) {
+	p.answeredQuestions = append(p.answeredQuestions, index)
+}
 
 type inboxFixture struct {
 	t       *testing.T
@@ -165,6 +171,26 @@ func TestInboxRejectsBadDecision(t *testing.T) {
 	}
 }
 
+func TestInboxQuestionChoiceResolvesTheChannelCard(t *testing.T) {
+	f := newInboxFixture(t)
+	pp := f.permission("discord:chat2:u1", "question1")
+	pp.Questions = []UserQuestion{{Question: "Which style?", Options: []UserQuestionOption{{Label: "Casual", Description: "Friendly tone"}}}}
+	items := f.list()
+	if len(items) != 1 || items[0].Question == nil || items[0].Question.Options[0].Label != "Casual" {
+		t.Fatalf("inbox must expose structured choices: %+v", items)
+	}
+	rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"perm:question1","answer":"askq:0:1"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("answer: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(f.p.answeredQuestions) != 1 || f.p.answeredQuestions[0] != 0 {
+		t.Fatalf("channel card updates = %v, want [0]", f.p.answeredQuestions)
+	}
+	if remaining := f.list(); len(remaining) != 0 {
+		t.Fatalf("answered question still pending: %+v", remaining)
+	}
+}
+
 // The answer goes the way a reply in the chat channel goes: the forwarded ask is taken and the
 // task handed to a workspace again with th again --user <id> <answer>.
 func TestInboxAnswerResumesTheAskedTask(t *testing.T) {
@@ -205,5 +231,34 @@ func TestInboxAnswerToAnAnsweredAskConflicts(t *testing.T) {
 	f := newInboxFixture(t)
 	if rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"ask:99","answer":"好"}`); rec.Code != http.StatusConflict {
 		t.Errorf("answer to a missing row: %d, want 409", rec.Code)
+	}
+}
+
+func TestInboxAnswerMatchesCurrentQuestion(t *testing.T) {
+	for _, answer := range []string{"Casual", "askq:0:1"} {
+		t.Run(answer, func(t *testing.T) {
+			f := newInboxFixture(t)
+			pp := f.permission("discord:chat2:u1", "q")
+			pp.Questions = []UserQuestion{{Question: "Style?", Options: []UserQuestionOption{{Label: "Casual"}}}, {Question: "Size?"}}
+			post := func(item inboxItem, answer string, want int) {
+				t.Helper()
+				body, _ := json.Marshal(map[string]any{"id": item.ID, "question_index": item.QuestionIndex, "answer": answer})
+				rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", string(body))
+				if rec.Code != want {
+					t.Errorf("question %d: got %d, want %d; answers: %v", item.QuestionIndex, rec.Code, want, pp.Answers)
+				}
+			}
+			first := f.list()[0]
+			post(first, answer, http.StatusOK)
+			post(first, answer, http.StatusConflict)
+			items := f.list()
+			if len(items) != 1 || items[0].QuestionIndex != 1 || f.session.calls.Load() != 0 {
+				t.Fatal("second question must remain pending")
+			}
+			post(items[0], "Large", http.StatusOK)
+			if pp.Answers[1] != "Large" || f.session.calls.Load() != 1 || len(f.list()) != 0 {
+				t.Fatalf("unexpected final answers: %v", pp.Answers)
+			}
+		})
 	}
 }

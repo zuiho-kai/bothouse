@@ -165,3 +165,13 @@ func (p *Platform) displayMentions(frame map[string]any) {
 func (p *Platform) PermissionAnsweredByText(ctx context.Context, sessionKey, decision string) {
 	_ = p.sendWire(ctx, map[string]any{"type": "permission_resolved", "session_key": sessionKey, "decision": decision})
 }
+
+// RichCardsAvailable distinguishes rich-card hubs from DSH gateways that only advertise buttons.
+func (p *Platform) RichCardsAvailable() bool { return p.hasCap(capCard) }
+
+func (p *Platform) QuestionAnswered(ctx context.Context, replyCtx any, index int) {
+	rc, err := parseReplyCtx(replyCtx)
+	if err == nil {
+		_ = p.sendWire(ctx, map[string]any{"type": "question_resolved", "session_key": rc.SessionKey, "question_index": index})
+	}
+}

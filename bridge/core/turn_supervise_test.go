@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -396,7 +397,7 @@ func runBreakCell(t *testing.T, mode string, place breakPlace, stop bool) (break
 	lead := newBreakRole(t, "orange", "橘", "1001", true, teamDir, dataDir, parents)
 	worker := newBreakRole(t, "whale", "鲸鱼娘", "1002", false, teamDir, dataDir, parents)
 	writePassWakeLeadSelection(t, dataDir, "orange", "橘")
-	rm := NewRelayManager(t.TempDir())
+	rm := NewRelayManager("") // no data dir: its balance watch would outlive the fake clock
 	rm.RegisterEngine(lead.e.name, lead.e)
 	rm.RegisterEngine(worker.e.name, worker.e)
 	lead.e.relayManager, worker.e.relayManager = rm, rm
@@ -435,6 +436,16 @@ func runBreakCell(t *testing.T, mode string, place breakPlace, stop bool) (break
 	return lookBreak(runner, lead, chat, 1), time.Since(broke)
 }
 
+// runBreakCellFakeClock is runBreakCell on a fake clock. The cell's budget is about the waits the
+// bridge plans, but every journal write is an fsync: on the real clock one slow disk write on a
+// CI runner ate the two seconds left over in the "hang" cells. The fake clock stands still while
+// anything is running or writing.
+func runBreakCellFakeClock(t *testing.T, mode string, place breakPlace, stop bool) (seen breakSeen, took time.Duration) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) { seen, took = runBreakCell(t, mode, place, stop) })
+	return seen, took
+}
+
 // TestTurnBreakMatrix: each way a turn breaks off, in each place a turn runs, must be resumed or
 // its initiator woken within two minutes (live time; run here at 1/turnBreakScale), and /stop
 // must be neither.
@@ -444,7 +455,7 @@ func TestTurnBreakMatrix(t *testing.T) {
 	for _, m := range turnBreakModes {
 		for _, place := range turnBreakPlaces {
 			t.Run(m.mode+"/"+place.name, func(t *testing.T) {
-				seen, took := runBreakCell(t, m.mode, place, false)
+				seen, took := runBreakCellFakeClock(t, m.mode, place, false)
 				cells = append(cells, breakCell{m.mode, m.label, place.name, seen, took})
 				if !seen.any() {
 					t.Fatalf("%s in %s: nothing within %s (live 2m)", m.label, place.name, scaled(2*time.Minute))
@@ -456,14 +467,14 @@ func TestTurnBreakMatrix(t *testing.T) {
 		}
 	}
 	t.Run("stop/chat/person", func(t *testing.T) {
-		seen, took := runBreakCell(t, "hold", turnBreakPlaces[0], true)
+		seen, took := runBreakCellFakeClock(t, "hold", turnBreakPlaces[0], true)
 		cells = append(cells, breakCell{"stop", "/stop 主动停", turnBreakPlaces[0].name, seen, took})
 		if seen.any() {
 			t.Fatalf("/stop must not be resumed or handed on: %s", seen)
 		}
 	})
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n所有等待按 1/%d 缩短（真时钟，非假时钟）；耗时从这轮开始算起，到第一个续做/叫醒/告知信号。\n| 断法 | 位置 | 结果 | 实测耗时 | 线上折算 |\n|---|---|---|---|---|\n", turnBreakScale)
+	fmt.Fprintf(&b, "\n所有等待按 1/%d 缩短（假时钟，写盘快慢不算在内）；耗时从这轮开始算起，到第一个续做/叫醒/告知信号。\n| 断法 | 位置 | 结果 | 实测耗时 | 线上折算 |\n|---|---|---|---|---|\n", turnBreakScale)
 	for _, c := range cells {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", c.label, c.place, c.seen, c.took.Round(time.Millisecond), (c.took * turnBreakScale).Round(time.Second))
 	}

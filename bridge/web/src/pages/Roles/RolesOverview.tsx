@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, CheckCircle2, FolderKanban, Radio, WifiOff } from 'lucide-react';
-import { Bars, RoleAvatar, StatePill, roleState } from '@/components/ui';
+import { Bars, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL } from '@/components/ui';
 import type { RoleInfo } from '@/api/roles';
 import type { SystemStatus } from '@/api/status';
 import { shownName, type ProjectSummary } from '@/api/projects';
@@ -100,8 +100,8 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
     for (const p of r.platforms ?? []) if (p.notice) issues.push({ key: `n-${r.name}-${p.name}`, text: `${shownName(r) || r.name} · ${p.name}: ${p.notice}`, tone: 'warn' });
   }
   // #2113: an offline role is something to fix, not a footnote under 「一切正常」
-  for (const r of roles) if (roleState(r) === 'offline') issues.push({ key: `off-r-${r.name}`, text: `${shownName(r) || r.name} ${t('dashboard.isOffline', '不在线')}`, tone: 'warn' });
-  for (const m of dshMembers) if (roleState(m) === 'offline') issues.push({ key: `off-d-${m.name}`, text: `${m.display_name || m.name} ${t('dashboard.isOffline', '不在线')}`, tone: 'warn' });
+  for (const r of roles) if ((roleState(r) === 'offline' || roleState(r) === 'login')) issues.push({ key: `off-r-${r.name}`, text: `${shownName(r) || r.name} ${r.login ? ROLE_STATE_LABEL.login : t('dashboard.isOffline', '不在线')}`, tone: 'warn' });
+  for (const m of dshMembers) if ((roleState(m) === 'offline' || roleState(m) === 'login')) issues.push({ key: `off-d-${m.name}`, text: `${m.display_name || m.name} ${m.login ? ROLE_STATE_LABEL.login : t('dashboard.isOffline', '不在线')}`, tone: 'warn' });
   const warnCount = issues.filter((i) => i.tone === 'warn').length;
 
   const dshLine = summary && !adminError && (dshStatus(summary) === 'running' || pluginInstalled);
@@ -144,7 +144,7 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
       {adminError && <p role="alert" className="rounded-control bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400">{adminError}</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-ink-soft">
         <span className="text-ink-mute">{t('dshManage.projectScope')}</span>
-        {dshLine && <span>{dshStatus(summary!) === 'running' ? t('dsh.connected', 'DSH 已接入') : t('dsh.installed', 'DSH 已安装')}</span>}
+        {dshLine && <span>{dshStatus(summary!) === 'running' ? summary!.standalone ? t('dsh.channelsConnected', '本机频道已接入') : t('dsh.connected', 'DSH 已接入') : t('dsh.installed', 'DSH 已安装')}</span>}
         {projectsKnown && !adminError && projects.length === 0 && (
           <span className="inline-flex items-center gap-1 text-ink-mute" data-testid="roles-no-bridge-projects">
             <FolderKanban size={12} /><span>{t('dsh.noBridgeProjects', '暂无桥接项目')}</span><span aria-hidden>·</span><span>{t('dsh.addBridgeProjectHint', '可使用右上角按钮添加桥接项目。')}</span>

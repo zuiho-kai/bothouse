@@ -9,13 +9,16 @@ import {
   Trash2, Plus, Check, X, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
+import { permissionModes } from './permissionModes';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
 import { DSHLocalPlatformForm } from '@/components/dsh/DSHLocalPlatformForm';
 import { Card, Badge, Button, Input, Modal } from '@/components/ui';
-import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type ProjectDetail as ProjectDetailType } from '@/api/projects';
+import { getProject, updateProject, deleteProject, listAgentTypes, shownName, type AgentPermissions, type ProjectDetail as ProjectDetailType } from '@/api/projects';
 import { listProviders, addProvider, removeProvider, activateProvider, type Provider, listGlobalProviders, type GlobalProvider, saveProviderRefs } from '@/api/providers';
+import { useProjectModels } from '@/lib/useProjectModels';
+import { ProjectModelControl } from '@/components/ProjectModelControl';
 import { getHeartbeat, setHeartbeat, triggerHeartbeat, type HeartbeatStatus } from '@/api/heartbeat';
 import { HeartbeatControl } from '../../../../../dsh/packages/client-ui-discord/src/shared/HeartbeatControl.tsx';
 import { en as channelsEn, zh as channelsZh, type ChannelsKey } from '../../../../../dsh/packages/client-ui-discord/src/client/locales.ts';
@@ -24,6 +27,7 @@ import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 import { platformMeta } from '@/lib/platformMeta';
+import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/providerValidation';
 
 const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: string; qr?: boolean }[] = [
   { key: 'feishu', label: 'Feishu / Lark', abbr: 'FS', color: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400', qr: true },
@@ -38,68 +42,6 @@ const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: strin
   { key: 'cloud_web', label: 'Cloud Web (自建 IM)', abbr: 'CW', color: 'bg-stone-100 dark:bg-stone-800/50 text-stone-600 dark:text-stone-300' },
 ];
 
-// Permission mode options per agent type. The values must match the keys
-// emitted by each agent's `normalizeMode` / `PermissionModes` so that
-// "save" round-trips correctly. See:
-//   claudecode: agent/claudecode/claudecode.go:818  (PermissionModes)
-//   codex:      agent/codex/codex.go:129            (normalizeMode)
-const CLAUDECODE_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'acceptEdits', label: 'acceptEdits (edit)' },
-  { value: 'plan', label: 'plan' },
-  { value: 'bypassPermissions', label: 'bypassPermissions (yolo)' },
-  { value: 'dontAsk', label: 'dontAsk' },
-];
-const CODEX_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'suggest', label: 'suggest (default)' },
-  { value: 'auto-edit', label: 'auto-edit' },
-  { value: 'full-auto', label: 'full-auto' },
-  { value: 'yolo', label: 'yolo (bypass)' },
-];
-const GEMINI_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'auto_edit', label: 'auto_edit' },
-  { value: 'yolo', label: 'yolo' },
-  { value: 'plan', label: 'plan' },
-];
-const CURSOR_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'force', label: 'force (yolo)' },
-  { value: 'plan', label: 'plan' },
-  { value: 'ask', label: 'ask' },
-];
-const GENERIC_YOLO_MODE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'default' },
-  { value: 'yolo', label: 'yolo' },
-];
-const MODE_OPTIONS_BY_AGENT: Record<string, { value: string; label: string }[]> = {
-  claudecode: CLAUDECODE_MODE_OPTIONS,
-  copilot: CLAUDECODE_MODE_OPTIONS,
-  codex: CODEX_MODE_OPTIONS,
-  gemini: GEMINI_MODE_OPTIONS,
-  cursor: CURSOR_MODE_OPTIONS,
-  antigravity: [
-    { value: 'default', label: 'default' },
-    { value: 'yolo', label: 'yolo' },
-    { value: 'plan', label: 'plan' },
-  ],
-  pi: GENERIC_YOLO_MODE_OPTIONS,
-  qoder: GENERIC_YOLO_MODE_OPTIONS,
-  opencode: GENERIC_YOLO_MODE_OPTIONS,
-  kimi: GENERIC_YOLO_MODE_OPTIONS,
-  iflow: [
-    { value: 'default', label: 'default' },
-    { value: 'auto-edit', label: 'auto-edit' },
-    { value: 'plan', label: 'plan' },
-    { value: 'yolo', label: 'yolo' },
-  ],
-  reasonix: [
-    { value: 'default', label: 'default' },
-    { value: 'yolo', label: 'yolo' },
-    { value: 'plan', label: 'plan' },
-  ],
-};
-
 const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || type === 'weixin';
 
 const heartbeatView = (h: HeartbeatStatus) => ({ enabled: h.enabled && !h.paused, interval_mins: h.interval_mins ?? 0, problem: h.problem || undefined });
@@ -107,8 +49,12 @@ const heartbeatView = (h: HeartbeatStatus) => ({ enabled: h.enabled && !h.paused
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
 export default function ProjectDetail() {
-  const { t, i18n } = useTranslation();
   const { name } = useParams<{ name: string }>();
+  return name ? <ProjectDetailView key={name} name={name} /> : null;
+}
+
+function ProjectDetailView({ name }: { name: string }) {
+  const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<Tab>('overview');
   const [project, setProject] = useState<ProjectDetailType | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -129,8 +75,12 @@ export default function ProjectDetail() {
   const [settingsError, setSettingsError] = useState('');
   const [settingsSaved, setSettingsSaved] = useState(false);
 
+  // Runtime model exposed by the agent itself, separate from provider configuration.
+  const projectModels = useProjectModels(name);
+
   // Agent type
   const [agentTypes, setAgentTypes] = useState<string[]>([]);
+  const [agentPermissions, setAgentPermissions] = useState<Record<string, AgentPermissions>>({});
   const [selectedAgentType, setSelectedAgentType] = useState('');
 
   // Global providers & refs
@@ -142,6 +92,10 @@ export default function ProjectDetail() {
   const [showAddProvider, setShowAddProvider] = useState(false);
   const [addMode, setAddMode] = useState<'pick' | 'custom'>('pick');
   const [newProvider, setNewProvider] = useState({ name: '', api_key: '', base_url: '', model: '' });
+  const [providerError, setProviderError] = useState('');
+  const [linkError, setLinkError] = useState('');
+  const customProvider = useProviderFormValidation(newProvider);
+  const providerFormError = addMode === 'pick' ? linkError : customProvider.error;
 
   // Interval modal
 
@@ -158,12 +112,11 @@ export default function ProjectDetail() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  // Permission mode options track the *effective* agent type: a freshly-picked
-  // type overrides the saved one so the dropdown matches what would be saved.
-  // Unknown agent types fall back to ClaudeCode (matches the previous hardcoded
-  // behavior) so this change is non-breaking for other agents.
-  const effectiveAgentType = selectedAgentType || project?.agent_type || '';
-  const modeOptions = MODE_OPTIONS_BY_AGENT[effectiveAgentType] || CLAUDECODE_MODE_OPTIONS;
+  const permissions = (project?.agent_type === selectedAgentType ? project.permissions : undefined)
+    ?? agentPermissions[selectedAgentType];
+  const modeOptions = permissionModes(permissions, i18n.language);
+  const selectedMode = modeOptions.find(mode => mode.key === agentMode)
+    ?? modeOptions.find(mode => mode.key === permissions?.default_mode);
 
   const handleDeleteProject = async () => {
     if (!name) return;
@@ -216,7 +169,7 @@ export default function ProjectDetail() {
         setAdminFrom(proj.value.settings?.admin_from || '');
         setDisabledCmds(proj.value.settings?.disabled_commands?.join(', ') || '');
         setWorkDir(proj.value.work_dir || '');
-        setAgentMode(proj.value.agent_mode || 'default');
+        setAgentMode(proj.value.agent_mode || '');
         setSelectedAgentType(proj.value.agent_type || '');
         setDisplayName(shownName(proj.value)); setNameTouched(false);
         setProviderRefs(proj.value.provider_refs || []);
@@ -239,6 +192,7 @@ export default function ProjectDetail() {
       }
       if (at.status === 'fulfilled') {
         setAgentTypes((at.value.agents || []).sort());
+        setAgentPermissions(at.value.permissions ?? {});
       }
     } finally {
       setLoading(false);
@@ -251,6 +205,12 @@ export default function ProjectDetail() {
     window.addEventListener('cc:refresh', handler);
     return () => window.removeEventListener('cc:refresh', handler);
   }, [fetchAll]);
+
+  const modelSummary = projectModels.info.status === 'loading'
+    ? t('common.loading', 'Loading...')
+    : projectModels.info.status === 'error'
+      ? t('projects.modelUnavailable', '这个引擎没有向面板提供模型列表，继续用它自己的默认模型。')
+      : projectModels.info.current || t('projects.modelDefault', '引擎默认模型');
 
   const handleSaveSettings = async () => {
     if (!name) return;
@@ -265,7 +225,7 @@ export default function ProjectDetail() {
         admin_from: adminFrom,
         disabled_commands: disabledCmds.split(',').map(s => s.trim()).filter(Boolean),
         work_dir: workDir,
-        mode: agentMode,
+        ...(selectedMode ? { mode: selectedMode.key } : {}),
         ...(agentTypeChanged ? { agent_type: selectedAgentType } : {}),
         platform_allow_from: platformAllowFrom,
       });
@@ -283,11 +243,64 @@ export default function ProjectDetail() {
   };
 
   const handleAddProvider = async () => {
-    if (!name || !newProvider.name) return;
-    await addProvider(name, newProvider);
-    setShowAddProvider(false);
-    setNewProvider({ name: '', api_key: '', base_url: '', model: '' });
-    fetchAll();
+    if (!name || !newProvider.name || !customProvider.validate()) return;
+    try {
+      await addProvider(name, newProvider);
+      setShowAddProvider(false);
+      setNewProvider({ name: '', api_key: '', base_url: '', model: '' });
+      fetchAll();
+    } catch (e) {
+      customProvider.setSaveError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleActivateProvider = async (providerName: string) => {
+    if (!name) return;
+    setProviderError('');
+    const provider = providers.find(p => p.name === providerName);
+    if (provider?.incomplete) {
+      setProviderError(t('providers.incompleteError', { name: providerName }));
+      return;
+    }
+    try {
+      await activateProvider(name, providerName);
+      await fetchAll();
+    } catch (e) {
+      setProviderError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleLinkProvider = async (provider: GlobalProvider) => {
+    if (!name) return;
+    setLinkError('');
+    if (provider.incomplete) {
+      setLinkError(t('providers.incompleteError', { name: provider.name }));
+      return;
+    }
+    setSavingRefs(true);
+    try {
+      await saveProviderRefs(name, [...providerRefs, provider.name]);
+      await fetchAll();
+      setShowAddProvider(false);
+    } catch (e) {
+      setLinkError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRefs(false);
+    }
+  };
+
+  const handleUnlinkProvider = async (providerName: string) => {
+    if (!name) return;
+    setProviderError('');
+    setSavingRefs(true);
+    try {
+      await saveProviderRefs(name, providerRefs.filter(r => r !== providerName));
+      await fetchAll();
+    } catch (e) {
+      setProviderError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRefs(false);
+    }
   };
 
   const heartbeatText = (key: ChannelsKey, values?: Record<string, unknown>) =>
@@ -369,6 +382,14 @@ export default function ProjectDetail() {
             </div>
           </Card>
           <Card>
+            <div className="flex items-center justify-between gap-3 mb-2">
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.model', '模型')}</h3>
+              <Button size="sm" variant="secondary" onClick={() => setTab('settings')}>{t('projects.changeModel', '换模型')}</Button>
+            </div>
+            <p className="text-sm text-gray-700 dark:text-gray-300 break-all" data-testid="project-current-model">{modelSummary}</p>
+            {activeProvider && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('providers.title', '服务商')}: {activeProvider}</p>}
+          </Card>
+          <Card>
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">{t('sessions.title')}</h3>
             <p className="text-sm text-gray-500 dark:text-gray-400">
               {project.sessions_count} {t('nav.sessions').toLowerCase()}
@@ -404,8 +425,16 @@ export default function ProjectDetail() {
           {/* Header */}
           <div className="flex justify-between items-center">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('providers.title')}</h3>
-            <Button size="sm" onClick={() => { setAddMode('pick'); setShowAddProvider(true); }}><Plus size={14} /> {t('providers.add')}</Button>
+            <Button size="sm" onClick={() => {
+              setProviderError('');
+              setLinkError('');
+              customProvider.reset();
+              setAddMode('pick');
+              setShowAddProvider(true);
+            }}><Plus size={14} /> {t('providers.add')}</Button>
           </div>
+
+          {providerError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerError}</p>}
 
           {/* Unified provider list */}
           {providers.length === 0 ? (
@@ -441,6 +470,7 @@ export default function ProjectDetail() {
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium text-gray-900 dark:text-white">{p.name}</span>
                       {p.active && <Badge variant="success">{t('providers.active')}</Badge>}
+                      {p.incomplete && <Badge variant="warning">{t('providers.incomplete')}</Badge>}
                       {isGlobal(p.name) && (
                         <Link to="/providers" className="inline-flex items-center gap-0.5 text-[10px] text-gray-400 hover:text-accent transition-colors">
                           <Link2 size={10} /> {t('providers.global', 'global')}
@@ -450,10 +480,15 @@ export default function ProjectDetail() {
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
                       {p.model}{p.base_url ? ` · ${p.base_url}` : ''}
                     </p>
+                    {p.incomplete && p.missing && p.missing.length > 0 && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
+                        {t('providers.missingFields', { fields: formatProviderMissingFields(p.missing, t) })}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0 ml-3">
                     {!p.active && (
-                      <Button size="sm" variant="ghost" onClick={() => { activateProvider(name!, p.name).then(fetchAll); }}>
+                      <Button size="sm" variant="ghost" onClick={() => handleActivateProvider(p.name)}>
                         <Zap size={14} /> {t('providers.activate')}
                       </Button>
                     )}
@@ -463,14 +498,7 @@ export default function ProjectDetail() {
                           size="sm"
                           variant="ghost"
                           className="text-gray-400 hover:text-red-500"
-                          onClick={async () => {
-                            const next = providerRefs.filter(r => r !== p.name);
-                            setSavingRefs(true);
-                            try {
-                              await saveProviderRefs(name!, next);
-                              await fetchAll();
-                            } finally { setSavingRefs(false); }
-                          }}
+                          onClick={() => handleUnlinkProvider(p.name)}
                         >
                           <Trash2 size={14} />
                         </Button>
@@ -501,6 +529,8 @@ export default function ProjectDetail() {
                 >{t('providers.addCustom', 'Add custom')}</button>
               </div>
 
+              {providerFormError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{providerFormError}</p>}
+
               {addMode === 'pick' ? (
                 unlinkedGlobals.length === 0 ? (
                   <div className="py-4 text-center">
@@ -525,18 +555,13 @@ export default function ProjectDetail() {
                       <button
                         key={gp.name}
                         className="flex items-center justify-between w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-accent/40 hover:bg-accent/5 transition-all text-left"
-                        onClick={async () => {
-                          const next = [...providerRefs, gp.name];
-                          setSavingRefs(true);
-                          try {
-                            await saveProviderRefs(name!, next);
-                            await fetchAll();
-                          } finally { setSavingRefs(false); }
-                          setShowAddProvider(false);
-                        }}
+                        onClick={() => handleLinkProvider(gp)}
                       >
                         <div className="min-w-0">
-                          <div className="text-sm font-medium text-gray-900 dark:text-white">{gp.name}</div>
+                          <div className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-white">
+                            <span className="truncate">{gp.name}</span>
+                            {gp.incomplete && <Badge variant="warning">{t('providers.incomplete')}</Badge>}
+                          </div>
                           <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{gp.model}{gp.base_url ? ` · ${gp.base_url}` : ''}</div>
                         </div>
                         <Plus size={16} className="shrink-0 text-gray-400" />
@@ -591,6 +616,17 @@ export default function ProjectDetail() {
             its own panel; sharing one block with the OneBot bridge would offer keys the
             other adapter ignores (#710 件 5). */}
         {project.platform_configs?.some(p => p.type === 'qqbot') && <QQBotSettingsPanel project={project.name} />}
+        {/* Runtime model: the common case. Engine replacement stays below in settings. */}
+        <Card>
+          <div className="mb-4">
+            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.model', '模型')}</h3>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('projects.modelHint', '只换这个成员之后新会话使用的模型，不换引擎或服务商。')}</p>
+          </div>
+          <div className="max-w-lg">
+            <ProjectModelControl controller={projectModels} />
+          </div>
+        </Card>
+
         {/* Agent settings */}
         <Card>
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">{t('projects.agentSettings', 'Agent')}</h3>
@@ -602,7 +638,10 @@ export default function ProjectDetail() {
               </label>
               <select
                 value={selectedAgentType}
-                onChange={(e) => setSelectedAgentType(e.target.value)}
+                onChange={(e) => {
+                  setSelectedAgentType(e.target.value);
+                  setAgentMode('');
+                }}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
                 {agentTypes.map(a => <option key={a} value={a}>{a}</option>)}
@@ -615,23 +654,20 @@ export default function ProjectDetail() {
               )}
             </div>
             <Input label={t('projects.workDir', 'Working directory')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" />
-            <div>
+            {modeOptions.length > 0 && <div>
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
                 {t('projects.agentMode', 'Permission mode')}
               </label>
               <select
-                value={agentMode}
+                value={selectedMode?.key ?? ''}
                 onChange={(e) => setAgentMode(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
-                {modeOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-                {agentMode && !modeOptions.some((o) => o.value === agentMode) && (
-                  <option value={agentMode}>{agentMode}</option>
-                )}
+                {!selectedMode && <option value="" disabled>{heartbeatText('accessUnknown')}</option>}
+                {modeOptions.map(mode => <option key={mode.key} value={mode.key}>{mode.name}</option>)}
               </select>
-            </div>
+              <p className="text-xs text-gray-500 mt-2">{selectedMode?.hint}</p>
+            </div>}
           </div>
         </Card>
 

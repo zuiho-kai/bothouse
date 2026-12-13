@@ -6,7 +6,7 @@ All code paths are relative to the repository root.
 - **A. Folder rules → CLI.** The folders and the permission mode that the engine already decides for a session reach each CLI adapter through one entry file.
 - **B. Bridge tools.** The bridge mounts one MCP server into each CLI. The server runs as a bridge subcommand. Every tool call is recorded with its project and channel.
 
-Nothing here adds message fields, config fields or switches. A session outside a channel folder gets the same folder flags as before. It mounts the bridge's MCP server only when the bridge has a tool that is not a probe. A release build today has only the probe, so such a session starts as it did before.
+Nothing here adds message fields, config fields or switches. A session outside a channel folder gets the same folder flags as before. It mounts the bridge's MCP server only when the bridge has an available tool that is not a probe (`HasTapToolsFor`). With `bothouse_browser_*` (`DesktopOnly: true`) and `bothouse_computer_*` registered, bare CLI sessions (`IsDesktop() == false`) outside a channel folder still mount nothing, while desktop sessions mount the tools supported for their CLI.
 
 ## Package `bridge/scope`
 
@@ -34,9 +34,9 @@ Each CLI adapter has one file, `agent/<cli>/scope.go`, with two separate functio
 | Claude Code | `scopeFenceArgs`: the existing channel-folder flags (`--add-dir`, `--settings`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`) | `scopeToolArgs` → `--mcp-config` | `startSessionWithEnv`, through `scopeArgs` |
 | Codex | `scopeFencePrompt`: the existing channel-folder preamble (`channelFolderInstructions`) | `scopeToolArgs` → `-c mcp_servers.*` (on `exec` through the CLI extra args; on `app-server` through `configArgs`) | both: `startSessionWith` (the preamble reads the role's `AGENTS.md` at each session start) |
 | ACP | `scopeFenceArgs`: adds nothing (ACP gets only its cwd, as before) | `scopeMCPServers` → `mcpServers` | `startSessionWithEnv` |
-| DSH | not wired (see "Known gaps" below) | the ACP row: DSH runs on the ACP adapter (`agent/dsh/dsh.go` calls `acp.New`), so its sessions carry the same `mcpServers` | `agent/dsh/steer_heal.go` `StartSession` → ACP `StartSession` |
+| DSH | `scopeFenceArgs`: the fence-guard hook through the role's DSH overlay (`--patch`), plus the channel's extra folders | the ACP row: DSH runs on the ACP adapter (`agent/dsh/dsh.go` calls `acp.New`), so its sessions carry the same `mcpServers` | `agent/dsh/steer_heal.go` `StartSession` → ACP `StartSession` |
 
-The fence functions return exactly what the adapters passed before. The fence itself is not implemented yet.
+The fence is implemented in `bridge/scope/fence.go`. `Level(cli, Scope)` returns the level that really holds: `off` (not fenced), `remind` (folders only named in the prompt), `half` (the CLI's file-writing tools are refused outside the folders; shell commands are not held), or `full` (an OS sandbox also holds shell commands). Every adapter's fence function is listed in `cliFences`; a CLI that is not listed is only `remind`. The UI reads `Level` through `GET /api/v1/access` and does not work it out again.
 
 The permission mode is in `Scope.Mode`. Each adapter keeps mapping it as it did before. Examples: Codex sandbox by mode in `agent/codex/session.go`; Claude Code `--permission-mode`.
 
@@ -101,7 +101,7 @@ In a channel that is not bound to a folder, a bridge with only the probe starts 
 
 A role's persona file is `<role directory>/CLAUDE.md` (Claude Code) or `<role directory>/AGENTS.md` (Codex, DSH). It is the same file whether or not the channel is bound to a folder.
 
-- `/memory` and `/memory add` run on the role's own agent (`commandContext` in `core/engine_bind.go` returns the project's agent, not the per-channel-folder one), so `ProjectMemoryFile()` returns the role's file in both cases.
+- `/memory`, `/memory add` and `/memory show` edit the role's own file in both cases: `memoryAgent` (`core/engine_cmd_sched.go`) returns the project's agent in a channel folder instead of the per-folder agent, whose `ProjectMemoryFile()` would be the channel folder's file.
 - `/memory global` uses the directory the member's CLI really runs with: Claude Code's `GlobalMemoryFile` is `UserInstructionsPath` (the `account_home` option, else `CLAUDE_CONFIG_DIR`, else `~/.claude`), and Codex's is `usageCodexHome` (the `codex_home` option, else `CODEX_HOME`, else `~/.codex`).
 - A session in a channel folder gets the persona its CLI's way (see `core/channel_folder.go`). Each way reads the role's file again when a session starts, so an edit reaches the next new conversation in a bound channel as it does in an unbound one: Claude Code loads the file itself (`--add-dir`), Codex gets it in the preamble that `startSessionWith` builds and the first message of a new thread carries (a resumed thread keeps what it was started with), and DSH gets a copy that `StartSession` builds again (`refreshChannelFolderPersona`).
 - DSH and plain ACP members do not implement `core.MemoryFileProvider`; `/memory` answers that the agent has no memory file.
@@ -111,13 +111,34 @@ A role's persona file is `<role directory>/CLAUDE.md` (Claude Code) or `<role di
 | Line | Plugs in at | Owns these files |
 |---|---|---|
 | Folder fence | The fence functions in each `agent/<cli>/scope.go`. Reads `Scope.WorkDir`, `AddDirs`, `RoleDir` and `Mode`. | `agent/claudecode/scope.go` (`scopeFenceArgs`), `agent/codex/scope.go` (`scopeFencePrompt`), `agent/acp/scope.go` (`scopeFenceArgs`), `bridge/scope/scope.go` (fields of `Scope`, if it needs more), DSH entry (`agent/dsh/dsh.go`) |
-| Browser | `core.RegisterTapTool` in its own file. If a CLI has its own browser tool, the mount decision goes in `MCPServers` or in that CLI's `scopeToolArgs`. | new `core/api_tap_browser.go` |
+| Browser | `core.RegisterTapTool` in `core/api_tap_browser.go` (`bothouse_browser_*`), backed by `chrome-devtools-mcp` over the shared `stdioMCPClient` (`core/mcp_stdio.go`) connected to a bridge-managed isolated Chrome (`<data_dir>/browser-profile`, graceful `SIGTERM` on shutdown so cookies persist across restarts). Login handoffs (`bothouse_browser_request_login`) route through `askTapQuestion` (`AskUserQuestion` + `MetaAlwaysAskPermission`) and bring the isolated Chrome window to front on click. `DesktopOnly: true`, available across CLIs (`ExcludeCLIs: nil`, including `codex`). | `core/api_tap_browser.go` (and `_unix.go` / `_windows.go`), `contrib/tools/rules/websearch.*.md` |
 | Computer use | The same as Browser. CLIs with native computer use keep it, and the decision whether to mount the bridge's tool goes in `MCPServers` or the CLI's `scopeToolArgs`. Approval is the tool's `Approval` function (above). | new `core/api_tap_computer.go` |
 | UI | Shows channel folders and approvals. It already sends `work_dir` / `add_dirs` on every frame. The calls recorded by `/tap` are in the bridge log. | `dsh/collab/folders.mjs` (`accessOf`, folder store), `dsh/collab/cloudweb.mjs` (frame fields), `dsh/collab/approvals.mjs` (approval cards) |
 
-## Reminder for the fence line: the self-use area
+## Desktop check and embedded `cua-driver` host (`#3205` B)
 
-This is a reminder only; nothing here implements it. When the fence is turned on, the bot must still be able to write these places, or it breaks:
+- **`core.IsDesktop() bool`** (`bridge/core/desktop.go`): single entry for "is this process running as the Bothouse desktop app?" (`appBundleOf` on macOS, tray/window binary on Windows, `false` on Linux and when `--headless` is set). Bare CLI installs on macOS return `false` even when the tray icon is enabled, because they have no `.app` bundle (`ai.bothouse.desktop`) to carry TCC grants.
+- **`core.GlobalCuaDriverHost() *CuaDriverHost`** (`bridge/core/cua_driver.go`): started by `cmd/cc-connect` when `IsDesktop()` is true on macOS. It ensures pinned `cua-driver 0.73.7` (SHA-256 + vendor signature verified, telemetry and update checks off, state scoped under `<data_dir>/cua-driver`), runs `cua-driver serve --embedded` directly as a child process on `<data_dir>/run/cua-driver.sock`, and exposes:
+  - `Running() bool` — daemon alive and socket accepting connections.
+  - `EnsureReady(ctx)` / `Endpoint()` — returns `{BinaryPath, SocketPath, Env, Generation}`.
+  - `CallTool(ctx, name, args)` — invokes any `cua-driver` MCP tool over the host's persistent `cua-driver mcp --embedded --socket` proxy.
+
+## Windows: the level that really holds
+
+Windows has no ShellFence, so `osShellFence` returns false for every CLI and `Level` can never report `full`. The levels below are what the code really enforces, not a target:
+
+| CLI | Windows | What holds |
+|---|---|---|
+| Claude Code | `half` (2.1.314+), `remind` (older) | `permissions.blockWritesOutsideWorkingDirectories` refuses `Write`/`Edit`/`NotebookEdit` outside the folders; it does not cover shell commands. The setting is ignored before 2.1.314, so `Level` checks the installed CLI and claims only `remind` then. |
+| Codex | `remind` | The bridge passes `sandbox_workspace_write.writable_roots`, but `osShellFence("codex")` is false until a real Windows run proves the native Windows sandbox holds. Codex can enforce more on Windows (MXC or the elevated setup), so this row under-reports rather than over-claims. |
+| DSH, pi | `half` | The fence-guard hook refuses their file-writing tools; shell commands are not held. The hook is a Python entry (`run.py` → `fence-guard.py`) and the path list uses `os.PathListSeparator`, so the code is cross-platform; a Windows machine run has not been done yet. |
+| OpenCode, Kimi, others | `remind` | Folders are written into the prompt only. OpenCode is wired but deliberately unlisted until it has run on a real CLI. |
+
+Evidence: [Claude Code settings reference](https://code.claude.com/docs/en/settings-reference#permissions-blockwritesoutsideworkingdirectories) (the key, the tools it covers, and v2.1.314); [Claude Code sandboxing](https://code.claude.com/docs/en/sandboxing) ("Bash sandboxing runs on macOS, Linux, and WSL2. On Windows, run Claude Code in WSL2"); [Codex Windows sandbox](https://developers.openai.com/codex/windows/windows-sandbox.md) (mxc / elevated / unelevated).
+
+## The self-use area the fence keeps writable
+
+When the fence is turned on, the bot must still be able to write these places, or it breaks:
 
 - its role directory (`Scope.RoleDir`), except the files listed below;
 - its memory (the memory/notes directories the role uses);
@@ -125,7 +146,7 @@ This is a reminder only; nothing here implements it. When the fence is turned on
 - temp directories (`$TMPDIR`, `/tmp`);
 - the bridge's local socket (`<data dir>/run/api.sock`): `bothouse send`, `mcp-tap` and the other subcommands talk to the bridge through it.
 
-The persona files and the hook configuration must be write-protected:
+`scope.FenceEnv` adds the task board and the bridge socket to the writable roots; the temp directories stay writable. The persona files and the hook configuration are refused by `Scope.ProtectedFiles`:
 
 - `CLAUDE.md`, `AGENTS.md` and the other persona files in the role directory;
 - `.claude/settings.json`, `.codex/hooks.json` and the channel CODEX_HOME hooks.
@@ -143,6 +164,6 @@ A channel can set a permission level for each member: `full`, `edit`, `ask` or `
 
 ## Known gaps (left to later work)
 
-- **DSH fence.** DSH gets no fence through `scope`. `agent/dsh/dsh.go` reads only the role directory (`withChannelFolderPersona`) and drops the channel's extra folders. The bridge tools do reach DSH (see "Measured" below).
+- **DSH and pi are half.** Their fence-guard hook holds the file-writing tools, not shell commands. A Windows run has not been done; the level claims `half`, never `full`.
 - **ACP channel folders.** An ACP agent gets the channel folder only as its cwd. No other folder rule reaches the agent.
 - **Claude Code MCP env.** `ClaudeArgs` writes the caller variables into the config's `env`, so the server gets them even if Claude Code passes its MCP children a reduced environment.

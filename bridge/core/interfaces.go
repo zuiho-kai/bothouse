@@ -52,6 +52,10 @@ var ErrNotSupported = errors.New("operation not supported by this platform")
 // It must not be saved as a successful assistant reply or retried automatically.
 var ErrEmptyAgentResponse = errors.New("agent returned no answer")
 
+// ErrSessionPermissionChanged requests a fresh session because resuming would
+// retain the saved permissions instead of applying the current settings.
+var ErrSessionPermissionChanged = errors.New("session permission settings changed")
+
 // ErrNoPublicAnswer marks a completed turn with no public answer, including
 // empty and reasoning-only completions. Tools may already have run; this
 // is a failed reply, never a successful history entry or an automatic retry.
@@ -66,6 +70,20 @@ var ErrTaskAlreadyCompleted = errors.New("task is already completed")
 // to send messages to users without an incoming message.
 type ReplyContextReconstructor interface {
 	ReconstructReplyCtx(sessionKey string) (any, error)
+}
+
+// ProactiveSessionKeyProvider is an optional interface for platforms with a
+// configured chat that can receive proactive messages before the first inbound
+// message. Keys returned here must be valid ReconstructReplyCtx inputs.
+type ProactiveSessionKeyProvider interface {
+	ProactiveSessionKeys() []string
+}
+
+// ProactiveSessionTarget is one selectable proactive-message destination,
+// annotated by core with the platform that provided it.
+type ProactiveSessionTarget struct {
+	SessionKey string `json:"session_key"`
+	Platform   string `json:"platform"`
 }
 
 // DirectMessageOpener is an optional interface for platforms that can open (or
@@ -294,6 +312,11 @@ type TypingIndicatorDone interface {
 // the platform so the host closes the card. decision is "allow", "allow_all" or "deny".
 type PermissionTextAnswerNotifier interface {
 	PermissionAnsweredByText(ctx context.Context, sessionKey, decision string)
+}
+
+// QuestionAnswerNotifier updates the platform's question card when the engine applies an answer.
+type QuestionAnswerNotifier interface {
+	QuestionAnswered(ctx context.Context, replyCtx any, index int)
 }
 
 // AtMentionSender is an optional interface for platforms that support @mention in
@@ -648,6 +671,15 @@ type ReasoningEffortSwitcher interface {
 	AvailableReasoningEfforts() []string
 }
 
+// EffectiveReasoningEffortReporter is an optional interface for an agent or a
+// session that can report the reasoning effort actually in effect, including a
+// value the user never configured (for example the CLI's built-in default or a
+// tier encoded in the model id). The reply footer asks for it only after
+// GetReasoningEffort returns empty, so an explicit setting always wins.
+type EffectiveReasoningEffortReporter interface {
+	GetEffectiveReasoningEffort() string
+}
+
 // ModelOption describes a selectable model.
 type ModelOption struct {
 	Name  string // model identifier passed to CLI
@@ -949,6 +981,7 @@ type StartupWarner interface {
 
 // PermissionModeInfo describes a permission mode for display.
 type PermissionModeInfo struct {
+	Access string // Optional display level when the mode key has CLI-specific semantics.
 	Key    string
 	Name   string
 	NameZh string

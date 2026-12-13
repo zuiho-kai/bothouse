@@ -111,7 +111,7 @@
   "nav": {
     "taskTracker": "Tasks & schedules",
     "addPlatform": "Add platform",
-    "addRole": "Add role / model",
+    "addRole": "Add role",
     "library": "Library",
     "imageGen": "Images",
     "dashboard": "Dashboard",
@@ -216,6 +216,15 @@
     "agentTypeChangeHint": "Changing agent type requires restart. Incompatible providers will be removed.",
     "agentMode": "Permission mode",
     "agentSettings": "Agent",
+    "model": "Model",
+    "changeModel": "Change model",
+    "modelHint": "Change only the model this member uses in later sessions, not the engine or provider.",
+    "modelUnavailable": "This engine does not expose a model list to the panel, so it keeps using its own default model.",
+    "modelDefault": "Engine default model",
+    "modelListEmpty": "This engine did not report any selectable models.",
+    "modelNow": "Current",
+    "saveModel": "Save model",
+    "modelSaved": "Model saved",
     "generalSettings": "General",
     "platformAccess": "Platform access control",
     "deleteTitle": "Delete Project",
@@ -321,7 +330,10 @@
     "noCompatible": "No global provider matches this project's agent type.",
     "emptyProjectMismatch": "Linked global providers do not match this project's agent type.",
     "emptyProjectMismatchHint": "Change their agent types on the Providers page, or add a custom one.",
-    "manageGlobal": "Manage global providers"
+    "manageGlobal": "Manage global providers",
+    "incomplete": "Not fully configured",
+    "missingFields": "Missing: {{fields}}",
+    "incompleteError": "Provider \"{{name}}\" is not fully configured. Add an API key, base URL, model, or another effective setting before saving, linking, or activating it."
   },
   "cron": {
     "sessionKeyHint": "Required. Pick an existing chat, or enter a new key as platform:chat:user; the platform checks it when you save.",
@@ -685,6 +697,7 @@
     "deleteHint": "Remove provider \"{{name}}\"? Projects referencing it will lose access.",
     "noPresets": "No presets available",
     "noPresetsHint": "Provider presets could not be loaded. Check your network connection.",
+    "presetsUpdateFailed": "Could not update provider presets. Showing the built-in list.",
     "register": "Register",
     "addPreset": "Add",
     "added": "Added",
@@ -876,6 +889,7 @@
     "recentConversations": "Recent sessions and channels",
     "unknownModel": "Unknown",
     "connected": "DSH connected",
+    "channelsConnected": "Local channels connected",
     "installed": "DSH installed",
     "noBridgeProjects": "No bridge projects",
     "addBridgeProjectHint": "Use the button above to add a bridge project."

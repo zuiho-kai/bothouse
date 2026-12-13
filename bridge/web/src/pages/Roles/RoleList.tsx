@@ -36,6 +36,8 @@ import { errorMessage } from '@/components/DSHNotice';
 import { usePageRefresh } from '@/lib/usePageRefresh';
 import { useDismiss } from '@/lib/useDismiss';
 import { DSHMemberEditor } from '@/components/dsh/DSHMemberEditor';
+import { ProjectModelControl } from '@/components/ProjectModelControl';
+import { useProjectModels } from '@/lib/useProjectModels';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
 import TaskTracker from '@/pages/TaskTracker/TaskTracker';
@@ -71,6 +73,17 @@ function isServerMembersIntentNotice(notice: string): boolean {
 /* 骨架卡的张数 = 下面网格的列数 × 2 行（lg 三列），先占住首屏的高度，加载完不跳。 */
 const SKELETON_SEATS = 6;
 
+function RoleModelDialog({ role, onClose, onSaved }: { role: RoleInfo; onClose: () => void; onSaved: () => void }) {
+  const { t } = useTranslation();
+  const controller = useProjectModels(role.name);
+  return (
+    <Modal open onClose={onClose} title={`${t('projects.changeModel')} · ${shownName(role)}`}>
+      <p className="mb-4 text-sm text-ink-soft">{t('projects.modelHint')}</p>
+      <ProjectModelControl controller={controller} onSaved={onSaved} />
+    </Modal>
+  );
+}
+
 export default function RoleList() {
   const { t } = useTranslation();
   const avatarStyle = useAvatarStyle();
@@ -83,6 +96,7 @@ export default function RoleList() {
   const [members, setMembers] = useState<DSHManagedMember[]>([]);
   const [memberError, setMemberError] = useState('');
   const [editor, setEditor] = useState<DSHManagedMember | 'new' | null>(null);
+  const [modelRole, setModelRole] = useState<RoleInfo | null>(null);
   const [deleteMember, setDeleteMember] = useState<DSHManagedMember | null>(null);
   const [deleting, setDeleting] = useState(false);
   // #579 v2: filter by state; 'all' keeps the old full grid
@@ -139,7 +153,7 @@ export default function RoleList() {
       setFresh(p.status === 'fulfilled' && projs.length === 0 && sum.status === 'fulfilled' && dshStatus(sum.value) === 'stopped'
         && install.status === 'fulfilled' && !install.value.plugin_installed);
       if ('error' in roster) { setMembers([]); setMemberError(errorMessage(roster.error)); }
-      else { setMembers(roster.value.members); setMemberError(''); }
+      else { setMembers(Array.isArray(roster.value?.members) ? roster.value.members : []); setMemberError(''); }
       const all = res.roles || [];
       // Keep bridge controls when DSH reports the same registered bot.
       setRoles(dshOnlyRows(all, all.filter((r) => r.source !== 'dsh').map((r) => r.name)));
@@ -216,13 +230,10 @@ export default function RoleList() {
   // 这一屏的「一个发现」：谁在忙、谁掉线，写在标题下面一行，别让它埋在卡片里。
   const counts = roles.reduce(
     (acc, r) => {
-      if (r.paused) acc.paused += 1;
-      else if (!r.online) acc.offline += 1;
-      else if (r.busy) acc.busy += 1;
-      else acc.idle += 1;
+      acc[roleState(r)] += 1;
       return acc;
     },
-    { busy: 0, idle: 0, offline: 0, paused: 0 }
+    { busy: 0, idle: 0, offline: 0, paused: 0, login: 0 }
   );
 
   const extraMembers = members.filter(m => !roles.some(r => r.source === 'dsh' ? dshMemberId(r.name) === m.id : r.name === m.id));
@@ -268,6 +279,7 @@ export default function RoleList() {
     { key: 'busy', n: counts.busy },
     { key: 'idle', n: counts.idle },
     { key: 'offline', n: counts.offline },
+    ...(counts.login > 0 ? [{ key: 'login' as const, n: counts.login }] : []),
     ...(counts.paused > 0 ? [{ key: 'paused' as const, n: counts.paused }] : []),
   ];
   return (
@@ -533,6 +545,8 @@ export default function RoleList() {
             const state = roleState(role);
             const busy = state === 'busy';
             const model = role.conversation_model || role.model;
+            const isDSH = role.source === 'dsh';
+            const member = isDSH ? members.find(m => m.id === dshMemberId(role.name)) : undefined;
             const proj = projectOf(role);
 
             return (
@@ -567,7 +581,17 @@ export default function RoleList() {
                       {/* 型号和平台降级：后端 · 型号，一行小字 */}
                       <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-mute" title={model || undefined}>
                         <span className="shrink-0">{backendLabel(role.agent_type)}</span>
-                        {model && <><span aria-hidden>·</span><span className="truncate font-mono text-[11px]">{model}</span></>}
+                        {(!isDSH || member?.can_edit) ? (
+                          <button
+                            type="button"
+                            title={t('projects.changeModel')}
+                            onClick={() => member ? setEditor(member) : setModelRole(role)}
+                            className="inline-flex min-w-0 items-center gap-1 rounded-control text-accent-text hover:underline focus-visible:ring-2 focus-visible:ring-accent/50"
+                          >
+                            <span className="truncate font-mono text-[11px]">{model || t('projects.modelDefault')}</span>
+                            <ChevronDown aria-hidden className="h-3 w-3 shrink-0" />
+                          </button>
+                        ) : <span className="truncate font-mono text-[11px]">{model}</span>}
                       </p>
                     </div>
                     {role.source !== 'dsh' && (
@@ -615,7 +639,7 @@ export default function RoleList() {
                     </div>
                   ) : (
                     <p className="text-sm leading-6 text-ink-mute">
-                      {role.current_task || (state === 'idle' ? '待命中，等新消息' : state === 'paused' ? '已暂停，恢复后继续接消息' : '离线')}
+                      {role.login || role.current_task || (state === 'idle' ? '待命中，等新消息' : state === 'paused' ? '已暂停，恢复后继续接消息' : '离线')}
                     </p>
                   )}
 
@@ -654,7 +678,7 @@ export default function RoleList() {
                       </p>
                     ))}
 
-                  {role.source === 'dsh' && memberActions(members.find(m => m.id === dshMemberId(role.name)))}
+                  {isDSH && memberActions(member)}
                 </div>
 
                 {/* 底栏：连接平台，小圆点 + 名字 */}
@@ -736,6 +760,7 @@ export default function RoleList() {
         <span>原「项目页」已并入角色卡详情，点击任意卡片右下角「角色设置」即可修改人设、目录与平台开关</span>
       </div>
       <ProjectDrawer project={preview} onClose={() => setPreview(null)} />
+      {modelRole && <RoleModelDialog key={modelRole.name} role={modelRole} onClose={() => setModelRole(null)} onSaved={fetchRoles} />}
       <ProjectWizard open={wizardOpen} onClose={() => setWizardOpen(false)} onCreated={() => { setWizardOpen(false); void fetchRoles(); }} />
       <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title={t('projects.deleteTitle', '删除项目')}>
         <p className="text-sm text-ink-soft">{t('projects.deleteBody', '将删除选中的 {{count}} 个项目及其配置，此操作不可撤销。', { count: selectedNames.length })}</p>

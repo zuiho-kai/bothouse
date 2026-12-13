@@ -33,7 +33,7 @@ export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex CLI', antigravit
 export const SUPPORTED = new Map();
 /** Name a CLI's member gets: the product's own name; DSH's CLI is called DSH CLI so it never meets the DSH member. */
 export const supportedName = (cli, label) => cli === 'dsh' ? 'DSH CLI' : String(label).replace(/\s*\(.*\)\s*$/, '');
-export const isCli = cli => CLIS.includes(cli) || SUPPORTED.has(cli);
+export const isCli = cli => CLIS.includes(cli) || AUTO_CLIS.includes(cli) || SUPPORTED.has(cli);
 const spacedNames = () => new Set(Object.values(CLI_NAMES));
 
 /** Store row → the member shape DshMembers and the hub use. */
@@ -74,13 +74,16 @@ export class Roster {
    * @param hub - Hub instance (member registry for uniqueness).
    * @param dsh - DshMembers (runtime routing).
    * @param llm - DSH `ctx.llm` service, or undefined to skip model checks.
+   * @param avatars - Optional AvatarUploads store.
+   * @param modelRoutes - Model catalog from DSH ACP when no DSH host is running.
    */
-  constructor(hub, dsh, llm, avatars) {
+  constructor(hub, dsh, llm, avatars, modelRoutes) {
     this.avatars = avatars;
     this.hub = hub;
     this.store = hub.store;
     this.dsh = dsh;
     this.llm = llm;
+    this.modelRoutes = modelRoutes;
   }
 
   /** Write config members as seeds, then publish every active member. */
@@ -250,6 +253,13 @@ export class Roster {
 
   /** Provider routes and their models, for the add-member picker. Slow or failing routes are reported, not fatal. */
   async models() {
+    if (this.modelRoutes !== undefined) {
+      try {
+        return await this.modelRoutes();
+      } catch (error) {
+        return [{ provider: 'dsh', name: 'DSH', models: [], error: error?.message ?? String(error) }];
+      }
+    }
     if (this.llm === undefined) return [];
     const routes = this.llm.listProviders();
     return Promise.all(routes.map(async (route) => {
@@ -338,6 +348,33 @@ export class Roster {
     return member;
   }
 
+  async resolveDSHModelRoute(inputModel) {
+    if (inputModel == null) return undefined;
+    const provider = String(inputModel.provider ?? '');
+    const id = String(inputModel.model ?? '');
+    if (!provider || !id) throw new CollabError('invalid', 'model needs provider and model');
+    if (this.modelRoutes !== undefined) {
+      let routes;
+      try {
+        routes = await this.modelRoutes();
+      } catch (error) {
+        throw new CollabError('bridge-unreachable', `DSH model routes unavailable: ${error?.message ?? error}`);
+      }
+      if (!routes.some(route => route.provider === provider && route.models.some(model => model.id === id))) {
+        const failed = routes.find(route => route.error);
+        if (failed) throw new CollabError('bridge-unreachable', `DSH model routes unavailable: ${failed.error}`);
+        throw new CollabError('invalid', `model ${provider}/${id} is not available`);
+      }
+    } else if (this.llm !== undefined) {
+      try {
+        await this.llm.resolveModelInfo(provider, id);
+      } catch (error) {
+        throw new CollabError('invalid', `model ${provider}/${id} is not available: ${error?.message ?? error}`);
+      }
+    }
+    return { provider, model: id };
+  }
+
   async validate(input, selfId) {
     let name = String(input?.name ?? '').trim();
     const existing = selfId === undefined ? undefined : this.store.member(selfId);
@@ -395,34 +432,27 @@ export class Roster {
       }
       let model;
       if (input.model != null) {
-        if (cli !== 'claude') throw new CollabError('invalid', 'CLI members cannot use a DSH model route');
-        if (typeof input.model !== 'string' || !input.model.trim()) throw new CollabError('invalid', 'Claude model must be a non-empty model id');
-        model = input.model.trim();
+        if (cli === 'dsh') {
+          model = await this.resolveDSHModelRoute(input.model);
+        } else if (cli === 'claude') {
+          if (typeof input.model !== 'string' || !input.model.trim()) throw new CollabError('invalid', 'Claude model must be a non-empty model id');
+          model = input.model.trim();
+        } else {
+          throw new CollabError('invalid', 'CLI members cannot use a DSH model route');
+        }
       }
       return { name, persona, avatar, nameCustomized, rooms, cli, model, cliConfig, cliConfigManaged: input.cliConfig !== undefined, ...(preset === undefined ? {} : { permissionPreset: preset }) };
     }
     if (input?.cliConfig != null) throw new CollabError('invalid', 'cliConfig requires a Codex member');
-    let model;
-    if (input?.model != null) {
-      const provider = String(input.model.provider ?? '');
-      const id = String(input.model.model ?? '');
-      if (!provider || !id) throw new CollabError('invalid', 'model needs provider and model');
-      if (this.llm !== undefined) {
-        try {
-          await this.llm.resolveModelInfo(provider, id);
-        } catch (error) {
-          throw new CollabError('invalid', `model ${provider}/${id} is not available: ${error?.message ?? error}`);
-        }
-      }
-      model = { provider, model: id };
-    }
+    const model = await this.resolveDSHModelRoute(input?.model);
     return { name, persona, avatar, nameCustomized, rooms, ...(model === undefined ? {} : { model }) };
   }
 
   /** A stable, unused member id derived from the name (ASCII) or a short random suffix. */
   newId(name) {
     const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
-    const taken = id => RESERVED.has(id) || this.store.member(id) !== undefined || this.hub.members.has(id);
+    // Socket-only members lose their roster entry on restart, but rows keyed by their id outlive it.
+    const taken = id => RESERVED.has(id) || this.store.member(id) !== undefined || this.hub.members.has(id) || this.store.memberIdUsed(id);
     if (slug && /^[a-z0-9]/.test(slug) && !taken(slug)) return slug;
     for (;;) {
       const id = `m-${Math.random().toString(36).slice(2, 8)}`;

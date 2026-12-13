@@ -21,15 +21,17 @@ import (
 //	POST /api/v1/team/inbox/answer   {"id": "perm:<approval id>", "decision": "allow"|"deny"} or {"answer": "…"} for a question card
 
 type inboxItem struct {
-	ID          string `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
-	Kind        string `json:"kind"` // "ask", "permission", "question"
-	Project     string `json:"project"`
-	Title       string `json:"title"`
-	Text        string `json:"text"`
-	Channel     string `json:"channel"` // "<platform>:<id>"
-	ChannelName string `json:"channel_name"`
-	Who         string `json:"who,omitempty"`
-	At          string `json:"at,omitempty"`
+	ID            string        `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
+	Kind          string        `json:"kind"` // "ask", "permission", "question"
+	Project       string        `json:"project"`
+	Title         string        `json:"title"`
+	Text          string        `json:"text"`
+	Channel       string        `json:"channel"` // "<platform>:<id>"
+	ChannelName   string        `json:"channel_name"`
+	Who           string        `json:"who,omitempty"`
+	At            string        `json:"at,omitempty"`
+	Question      *UserQuestion `json:"question,omitempty"`
+	QuestionIndex int           `json:"question_index"`
 }
 
 func (m *ManagementServer) inboxEngines() []*Engine {
@@ -157,6 +159,10 @@ func inboxPending(e *Engine) []inboxItem {
 		s := states[k]
 		s.mu.Lock()
 		p := s.pending
+		var qi int
+		if p != nil {
+			qi = p.CurrentQuestion
+		}
 		s.mu.Unlock()
 		if p == nil || p.ApprovalID == "" {
 			continue
@@ -164,11 +170,11 @@ func inboxPending(e *Engine) []inboxItem {
 		it := inboxItem{ID: "perm:" + p.ApprovalID, Project: e.name, Channel: chatOf(k), ChannelName: inboxChannelName(e, k)}
 		if len(p.Questions) > 0 {
 			it.Kind = "question"
-			qi := p.CurrentQuestion
 			if qi < 0 || qi >= len(p.Questions) {
 				qi = 0
 			}
 			q := p.Questions[qi]
+			it.Question, it.QuestionIndex = &q, qi
 			it.Title = q.Question
 			var b strings.Builder
 			b.WriteString(q.Question)
@@ -207,11 +213,7 @@ func findPendingByApproval(e *Engine, approvalID string) (string, *interactiveSt
 }
 
 // answerPendingFromPanel answers a pending prompt the way a button click in its channel does.
-func answerPendingFromPanel(e *Engine, approvalID, content string) error {
-	key, s, _ := findPendingByApproval(e, approvalID)
-	if s == nil {
-		return errInboxGone
-	}
+func answerPendingFromPanel(e *Engine, key string, s *interactiveState, pending *pendingPermission, content string, questionIndex int) error {
 	s.mu.Lock()
 	p, rc := s.platform, s.replyCtx
 	s.mu.Unlock()
@@ -219,7 +221,7 @@ func answerPendingFromPanel(e *Engine, approvalID, content string) error {
 		return errors.New("the prompt's chat is not reachable")
 	}
 	msg := &Message{Platform: p.Name(), SessionKey: key, ReplyCtx: rc, Content: content, IsPermissionResponse: true}
-	if !e.handlePendingPermission(p, msg, content, key) {
+	if !pending.answer(e, p, msg, s, content, &questionIndex) {
 		return errInboxGone
 	}
 	return nil
@@ -303,9 +305,10 @@ func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body struct {
-		ID       string `json:"id"`
-		Answer   string `json:"answer"`
-		Decision string `json:"decision"`
+		QuestionIndex int    `json:"question_index"`
+		ID            string `json:"id"`
+		Answer        string `json:"answer"`
+		Decision      string `json:"decision"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		mgmtError(w, http.StatusBadRequest, "invalid JSON body")
@@ -342,8 +345,8 @@ func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Requ
 		}
 		err = errInboxGone
 		for _, e := range engines {
-			if _, s, _ := findPendingByApproval(e, ref); s != nil {
-				err = answerPendingFromPanel(e, ref, content)
+			if key, s, pending := findPendingByApproval(e, ref); s != nil {
+				err = answerPendingFromPanel(e, key, s, pending, content, body.QuestionIndex)
 				break
 			}
 		}

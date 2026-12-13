@@ -18,7 +18,7 @@ import (
 )
 
 func init() {
-	core.RegisterAgent("reasonix", New)
+	core.RegisterAgent("reasonix", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives a remote reasonix serve instance.

@@ -966,8 +966,9 @@ func (e *Engine) onTurnPermissionRequest(turn *interactiveTurn, p Platform, rv r
 	autoApprove := turn.state.approveAll || stateAutoApproves(turn.state)
 	turn.state.mu.Unlock()
 	autoApprove = autoApprove || e.turnAutoApproves(turn.state)
+	alwaysAsk, _ := event.Metadata[MetaAlwaysAskPermission].(bool)
 
-	if autoApprove && !isAskQuestion {
+	if autoApprove && !isAskQuestion && !alwaysAsk {
 		slog.Debug("auto-approving (approve-all)", "request_id", event.RequestID, "tool", event.ToolName)
 		_ = e.respondTurnPermission(turn.state, turn.agentSession, event.RequestID, PermissionResult{
 			Behavior:     "allow",
@@ -1149,6 +1150,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 	}
 	turn.state.mu.Lock()
 	turn.state.turnErrored = true // a turn that ends in error never means "the model is back"
+	turn.state.capacityClass = errClass
 	abortedTurn := turn.state.turnCancelled
 	turn.state.mu.Unlock()
 	turn.failCard(errorTurnCardState(abortedTurn))
@@ -1258,7 +1260,6 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			} else {
 				turn.state.capacityFailed = true
 				turn.state.capacityErr = errMsg
-				turn.state.capacityClass = errClass
 				turn.keepLeadHandoffForRetry = true
 			}
 			turn.state.mu.Unlock()
@@ -1302,8 +1303,11 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			if errors.Is(event.Error, ErrTaskAlreadyCompleted) {
 				detail = e.i18n.T(MsgTaskAlreadyCompleted)
 			}
+			if errClass == errClassIncompleteStream {
+				detail = e.i18n.T(MsgIncompleteStream)
+			}
 			userMsg := e.agentErrorMessage(detail)
-			if backendMsg, ok := BackendUnavailableText(event.Error, e.i18n.CurrentLang()); ok {
+			if backendMsg, ok := BackendUnavailableText(event.Error, e.i18n.CurrentLang()); ok && errClass != errClassIncompleteStream {
 				userMsg = backendMsg
 			}
 			if errors.Is(event.Error, ErrEmptyAgentResponse) {
@@ -1311,6 +1315,9 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			}
 			if errors.Is(event.Error, ErrNoPublicAnswer) {
 				userMsg = e.i18n.T(MsgNoPublicAnswer)
+			}
+			if isModelNotFoundError(errMsg) {
+				userMsg = e.i18n.Tf(MsgModelNotFound, e.currentSessionModel(turn.sessionKey, turn.replyAgent), errMsg)
 			}
 			for _, h := range agentErrorHandlers {
 				if strings.Contains(errMsg, h.contains) {
