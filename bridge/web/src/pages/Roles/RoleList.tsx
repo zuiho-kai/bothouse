@@ -678,7 +678,7 @@ export default function RoleList() {
                       </p>
                     ))}
 
-                  {memberActions(member)}
+                  {isDSH && memberActions(member)}
                 </div>
 
                 {/* 底栏：连接平台，小圆点 + 名字 */}

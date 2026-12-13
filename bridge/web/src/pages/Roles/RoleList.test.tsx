@@ -61,6 +61,7 @@ it('shows the conversation model while editing the role default on demand', asyn
   const container = await renderRoleList();
   expect(container.textContent).toContain('conversation-model');
   expect(container.textContent).not.toContain('role-default');
+  expect(container.textContent).not.toContain('dshManage.unavailable');
   expect(listModels).not.toHaveBeenCalled();
   vi.mocked(listModels).mockResolvedValue({ models: ['role-default', 'new-model'], current: 'role-default' });
   vi.mocked(setModel).mockResolvedValue({ model: 'new-model', message: 'saved' });
@@ -78,6 +79,42 @@ it('shows the conversation model while editing the role default on demand', asyn
   await act(async () => save!.click());
   expect(setModel).toHaveBeenCalledWith('codex', 'new-model');
   expect(container.textContent).toContain('conversation-model');
+});
+
+it('renders memberActions only for DSH role cards', async () => {
+  vi.mocked(listRoles).mockResolvedValue({
+    roles: [
+      {
+        name: 'codex',
+        agent_type: 'codex',
+        model: 'gpt-5',
+        online: true,
+        busy: false,
+        paused: false,
+        current_task: '',
+        platforms: [],
+        sessions_count: 1,
+      },
+      {
+        name: 'dsh:helper',
+        display_name: 'helper',
+        agent_type: 'dsh',
+        model: 'gpt-5',
+        online: true,
+        busy: false,
+        paused: false,
+        current_task: '',
+        platforms: [],
+        sessions_count: 0,
+        source: 'dsh',
+      },
+    ],
+  });
+  const container = await renderRoleList();
+  const cards = [...container.querySelectorAll('article')];
+  expect(cards).toHaveLength(2);
+  expect(cards[0].textContent).not.toContain('dshManage.unavailable');
+  expect(cards[1].textContent).toContain('dshManage.unavailable');
 });
 
 describe('RoleList quota display', () => {
