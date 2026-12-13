@@ -68,6 +68,20 @@ type ReplyContextReconstructor interface {
 	ReconstructReplyCtx(sessionKey string) (any, error)
 }
 
+// ProactiveSessionKeyProvider is an optional interface for platforms with a
+// configured chat that can receive proactive messages before the first inbound
+// message. Keys returned here must be valid ReconstructReplyCtx inputs.
+type ProactiveSessionKeyProvider interface {
+	ProactiveSessionKeys() []string
+}
+
+// ProactiveSessionTarget is one selectable proactive-message destination,
+// annotated by core with the platform that provided it.
+type ProactiveSessionTarget struct {
+	SessionKey string `json:"session_key"`
+	Platform   string `json:"platform"`
+}
+
 // DirectMessageOpener is an optional interface for platforms that can open (or
 // reuse) a private chat with a user and return the session key of that chat, so
 // the bot can message the user privately without an incoming message first

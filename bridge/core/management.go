@@ -1551,8 +1551,9 @@ func (m *ManagementServer) handleProjectSessions(w http.ResponseWriter, r *http.
 		}
 
 		mgmtJSON(w, http.StatusOK, map[string]any{
-			"sessions":    sessions,
-			"active_keys": activeKeys,
+			"sessions":          sessions,
+			"active_keys":       activeKeys,
+			"proactive_targets": proactiveSessionTargets(e.Platforms()),
 		})
 
 	case http.MethodPost:

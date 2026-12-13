@@ -74,26 +74,27 @@ type Platform struct {
 
 // Compile-time interface checks.
 var (
-	_ core.Platform                   = (*Platform)(nil)
-	_ core.ReplyContextReconstructor  = (*Platform)(nil)
-	_ core.ImageSender                = (*Platform)(nil)
-	_ core.FileSender                 = (*Platform)(nil)
-	_ core.AudioSender                = (*Platform)(nil)
-	_ core.InlineButtonSender         = (*Platform)(nil)
-	_ core.CardSender                 = (*Platform)(nil)
-	_ core.CardNavigable              = (*Platform)(nil)
-	_ core.CardRefresher              = (*Platform)(nil)
-	_ core.TypingIndicator            = (*Platform)(nil)
-	_ core.MessageUpdater             = (*Platform)(nil)
-	_ core.PreviewStarter             = (*Platform)(nil)
-	_ core.PreviewCleaner             = (*Platform)(nil)
-	_ core.AsyncRecoverablePlatform   = (*Platform)(nil)
-	_ core.ProgressStyleProvider      = (*Platform)(nil)
-	_ core.ProgressCardPayloadSupport = (*Platform)(nil)
-	_ core.ProgressCardSizer          = (*Platform)(nil)
-	_ core.FinalReplyMarker           = (*Platform)(nil)
-	_ core.SubTaskTablePayloadSupport = (*Platform)(nil)
-	_ core.ProgressUpdateThrottler    = (*Platform)(nil)
+	_ core.Platform                    = (*Platform)(nil)
+	_ core.ReplyContextReconstructor   = (*Platform)(nil)
+	_ core.ProactiveSessionKeyProvider = (*Platform)(nil)
+	_ core.ImageSender                 = (*Platform)(nil)
+	_ core.FileSender                  = (*Platform)(nil)
+	_ core.AudioSender                 = (*Platform)(nil)
+	_ core.InlineButtonSender          = (*Platform)(nil)
+	_ core.CardSender                  = (*Platform)(nil)
+	_ core.CardNavigable               = (*Platform)(nil)
+	_ core.CardRefresher               = (*Platform)(nil)
+	_ core.TypingIndicator             = (*Platform)(nil)
+	_ core.MessageUpdater              = (*Platform)(nil)
+	_ core.PreviewStarter              = (*Platform)(nil)
+	_ core.PreviewCleaner              = (*Platform)(nil)
+	_ core.AsyncRecoverablePlatform    = (*Platform)(nil)
+	_ core.ProgressStyleProvider       = (*Platform)(nil)
+	_ core.ProgressCardPayloadSupport  = (*Platform)(nil)
+	_ core.ProgressCardSizer           = (*Platform)(nil)
+	_ core.FinalReplyMarker            = (*Platform)(nil)
+	_ core.SubTaskTablePayloadSupport  = (*Platform)(nil)
+	_ core.ProgressUpdateThrottler     = (*Platform)(nil)
 )
 
 // Progress card defaults (maomao fork). Source: the user's Discord settings in
@@ -269,6 +270,15 @@ func (p *Platform) PlatformType() string { return "cloud_web" }
 
 // StartOptions returns a clone of the options this instance started with.
 func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
+
+// ProactiveSessionKeys exposes the configured local room as a target that can
+// receive proactive messages before anyone posts in it.
+func (p *Platform) ProactiveSessionKeys() []string {
+	if !p.localDSH || !p.hasCap(capReconstructReply) {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s:room-%d", p.name, p.tp.(*wsTransport).localDSHRoom)}
+}
 
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
 func (p *Platform) HasConfiguredTeamLead() bool { return p.ConfiguredLeadID() != "" }

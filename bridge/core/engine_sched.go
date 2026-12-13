@@ -43,6 +43,21 @@ func cronQuotaExhausted(e *Engine, job *CronJob) bool {
 	return true
 }
 
+// Configured targets can receive messages before any session exists.
+func proactiveSessionTargets(platforms []Platform) []ProactiveSessionTarget {
+	targets := []ProactiveSessionTarget{}
+	for _, p := range platforms {
+		provider, ok := p.(ProactiveSessionKeyProvider)
+		if !ok {
+			continue
+		}
+		for _, key := range provider.ProactiveSessionKeys() {
+			targets = append(targets, ProactiveSessionTarget{SessionKey: key, Platform: p.Name()})
+		}
+	}
+	return targets
+}
+
 // cronQuotaOut says why e has no model quota for sessionKey right now ("" = it
 // has): a cooldown with a deadline, or an exhausted verdict without one (Grok
 // gives no reset time). Used by manual runs and by the failure wake (#2877).
@@ -61,23 +76,29 @@ func cronQuotaOut(e *Engine, sessionKey string) string {
 }
 
 func validateCronTarget(e *Engine, job *CronJob) error {
+	guidance := func() string {
+		if targets := proactiveSessionTargets(e.Platforms()); len(targets) > 0 {
+			return e.i18n.Tf(MsgCronSessionTargetExample, targets[0].SessionKey)
+		}
+		return e.i18n.T(MsgCronSessionTargetPickExisting)
+	}
 	if strings.TrimSpace(job.SessionKey) == "" {
-		return fmt.Errorf("session_key is required")
+		return errors.New(e.i18n.Tf(MsgCronSessionKeyRequired, guidance()))
 	}
 	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
 	if targetPlatform == nil {
-		return fmt.Errorf("invalid session_key %q: platform %q is not configured for project %q", job.SessionKey, platformName, e.name)
+		return errors.New(e.i18n.Tf(MsgCronSessionPlatformInvalid, job.SessionKey, platformName, e.name, guidance()))
 	}
 	rc, ok := targetPlatform.(ReplyContextReconstructor)
 	if !ok {
-		return fmt.Errorf("invalid session_key %q: platform %q does not support proactive messaging", job.SessionKey, platformName)
+		return errors.New(e.i18n.Tf(MsgCronSessionPlatformPassive, job.SessionKey, platformName, guidance()))
 	}
 	if job.Mute && job.IsShellJob() {
 		// Muted shell jobs never send; their key only anchors the project/workspace.
 		return nil
 	}
 	if _, err := rc.ReconstructReplyCtx(sessionKey); err != nil {
-		return fmt.Errorf("invalid session_key %q: %w", job.SessionKey, err)
+		return errors.New(e.i18n.Tf(MsgCronSessionContextInvalid, job.SessionKey, guidance()))
 	}
 	return nil
 }
