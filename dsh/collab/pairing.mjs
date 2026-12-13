@@ -1507,7 +1507,8 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
         // #2183: the QR a phone on the same Wi-Fi scans. Today's IP so the first scan always opens;
         // the phone page then moves to the .local name when the phone can resolve it.
         const l = listener.any() ? lan?.() : undefined;
-        const phone = l?.ip === undefined ? null : { url: `http://${l.ip}:${listener.port}/#c=${fresh.code}`, name: l.name ?? null };
+        const phoneAddress = l?.ip ? `${l.ip}:${listener.port}` : listener.any() ? listening : null;
+        const phone = phoneAddress === null ? null : { url: `http://${phoneAddress}/#c=${fresh.code}`, name: l?.ip ? l.name ?? null : null };
         if (phone !== null) phone.qr = renderQRSvg(phone.url);
         return sendJSON(res, 200, { ...fresh, listening, phone });
       }
@@ -1520,6 +1521,15 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
         return sendJSON(res, 200, { waiting: host.codeLive(), expires_at: host.code?.expires_at ?? null, listening: listener.bound ?? null });
       }
       if (p === '/collab/api/pair/devices' && req.method === 'GET') return sendJSON(res, 200, { devices: host.list() });
+      if (p === '/collab/api/pair/invite' && req.method === 'GET') {
+        return sendJSON(res, 200, remote === undefined
+          ? { available: false, error: '未加载好友直连组件，请安装 BotHouse 完整版后重试。' }
+          : await remote.inviteStatus());
+      }
+      if (p === '/collab/api/pair/invite/prepare' && req.method === 'POST' && remote !== undefined) {
+        const out = await remote.inviteStatus({ install: true });
+        return sendJSON(res, out.available ? 200 : 503, out);
+      }
       // #2186 多人：邀请朋友（链接经我们服务器牵线，朋友进来要主人同意，之后直连）。
       if (p === '/collab/api/pair/invite' && req.method === 'POST' && remote !== undefined) {
         // #2186 审稿 9: no link while our server can't be reached — it would not work for the friend.
