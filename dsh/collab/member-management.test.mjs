@@ -4,6 +4,59 @@ import {Store} from './store.mjs';
 import {Hub} from './hub.mjs';
 import {Roster} from './roster.mjs';
 import {managementMembers,managementCreate,managementUpdate,managementDelete} from './member-management.mjs';
+import {Bridge, memberRole} from './bridge.mjs';
+import {chmodSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+test('Bridge.dshModelRoutes deduplicates concurrent probes and surfaces probe failures', { skip: process.platform === 'win32' && 'sh stub' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-routes-'));
+  const bin = join(dir, 'bothouse');
+  const countFile = join(dir, 'count');
+  writeFileSync(bin, `#!/bin/sh\necho x >> "${countFile}"\nsleep 0.05\necho '[{"provider":"p","name":"P","models":[{"id":"m","name":"M"}]}]'\n`);
+  chmodSync(bin, 0o755);
+  const b = new Bridge({ dataDir: dir, configFile: join(dir, 'config.toml'), members: () => [], env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, BOTHOUSE_BIN: bin } });
+  const [r1, r2] = await Promise.all([b.dshModelRoutes(), b.dshModelRoutes()]);
+  assert.deepEqual(r1, r2);
+  assert.equal(readFileSync(countFile, 'utf8').trim().split('\n').length, 1);
+  writeFileSync(bin, '#!/bin/sh\necho "probe crashed" >&2\nexit 1\n');
+  await assert.rejects(b.dshModelRoutes(), /probe crashed/);
+});
+
+test('standalone DSH members list and save ACP model routes and can return to the default', async t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const hub = new Hub(store, { warn() {}, info() {} });
+  const routes = [{ provider: 'relay', name: 'Relay', models: [{ id: 'm', name: 'Model M' }] }];
+  const roster = new Roster(hub, { putMember(m) { hub.setMember({ ...m, kind: 'dsh' }); } }, undefined, undefined, async () => routes);
+  assert.deepEqual(await roster.models(), routes);
+  await assert.rejects(managementCreate(roster, { name: 'Writer', model: { provider: 'wrong', model: 'm' } }), /not available/);
+  const saved = await managementCreate(roster, { name: 'Writer', model: { provider: 'relay', model: 'm' } });
+  assert.equal(memberRole(saved).model, '["relay","m"]');
+  const reset = await managementUpdate(roster, saved.id, { model: null });
+  assert.equal(reset.model, null);
+  assert.equal(memberRole({ ...reset, cli: undefined }).model, '');
+});
+
+test('standalone DSH CLI members support ACP model routes and probe failures surface via route errors', async t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const hub = new Hub(store, { warn() {}, info() {} });
+  const routes = [{ provider: 'relay', name: 'Relay', models: [{ id: 'm', name: 'Model M' }] }];
+  let failProbe = false;
+  const roster = new Roster(hub, { putMember(m) { hub.setMember({ ...m, kind: 'dsh' }); } }, undefined, undefined, async () => {
+    if (failProbe) throw new Error('dsh probe timed out');
+    return routes;
+  });
+  const saved = await managementCreate(roster, { name: 'DSHCLI', cli: 'dsh', model: { provider: 'relay', model: 'm' } });
+  assert.equal(memberRole(saved).model, '["relay","m"]');
+  const reset = await managementUpdate(roster, saved.id, { model: null });
+  assert.equal(reset.model, null);
+  assert.equal(memberRole(reset).model, '');
+  failProbe = true;
+  assert.deepEqual(await roster.models(), [{ provider: 'dsh', name: 'DSH', models: [], error: 'dsh probe timed out' }]);
+  await assert.rejects(managementCreate(roster, { name: 'Writer2', model: { provider: 'relay', model: 'm' } }), /DSH model routes unavailable: dsh probe timed out/);
+});
 
 test('management persists codex config, partial edit, clearing and source permissions', async () => {
  const store=new Store(':memory:');const hub=new Hub(store,{warn(){},info(){}});hub.setMember({id:'owner',name:'owner',kind:'human'});

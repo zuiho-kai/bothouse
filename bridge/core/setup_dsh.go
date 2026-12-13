@@ -267,6 +267,16 @@ func dshLaunch(dshPath string) (cmd string, args []string) {
 	return node, append([]string{script}, args...)
 }
 
+// DSHACPCommand resolves the same executable and profile that new DSH roles use.
+func DSHACPCommand() (string, []string, error) {
+	path, _, err := lookPath("dsh")
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve DSH CLI: %w", err)
+	}
+	cmd, args := dshLaunch(path)
+	return cmd, args, nil
+}
+
 // dshRoleLaunch is what the wizard writes for a DSH role: cmd, args and env.
 // keyEnv is the role's model key (dshModelSetup).
 func dshRoleLaunch(dshPath, dataDir, project, workDir string, keyEnv map[string]string) (string, []string, map[string]string) {
