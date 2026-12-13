@@ -34,9 +34,9 @@ Each CLI adapter has one file, `agent/<cli>/scope.go`, with two separate functio
 | Claude Code | `scopeFenceArgs`: the existing channel-folder flags (`--add-dir`, `--settings`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`) | `scopeToolArgs` → `--mcp-config` | `startSessionWithEnv`, through `scopeArgs` |
 | Codex | `scopeFencePrompt`: the existing channel-folder preamble (`channelFolderInstructions`) | `scopeToolArgs` → `-c mcp_servers.*` (on `exec` through the CLI extra args; on `app-server` through `configArgs`) | both: `startSessionWith` (the preamble reads the role's `AGENTS.md` at each session start) |
 | ACP | `scopeFenceArgs`: adds nothing (ACP gets only its cwd, as before) | `scopeMCPServers` → `mcpServers` | `startSessionWithEnv` |
-| DSH | not wired (see "Known gaps" below) | the ACP row: DSH runs on the ACP adapter (`agent/dsh/dsh.go` calls `acp.New`), so its sessions carry the same `mcpServers` | `agent/dsh/steer_heal.go` `StartSession` → ACP `StartSession` |
+| DSH | `scopeFenceArgs`: the fence-guard hook through the role's DSH overlay (`--patch`), plus the channel's extra folders | the ACP row: DSH runs on the ACP adapter (`agent/dsh/dsh.go` calls `acp.New`), so its sessions carry the same `mcpServers` | `agent/dsh/steer_heal.go` `StartSession` → ACP `StartSession` |
 
-The fence functions return exactly what the adapters passed before. The fence itself is not implemented yet.
+The fence is implemented in `bridge/scope/fence.go`. `Level(cli, Scope)` returns the level that really holds: `off` (not fenced), `remind` (folders only named in the prompt), `half` (the CLI's file-writing tools are refused outside the folders; shell commands are not held), or `full` (an OS sandbox also holds shell commands). Every adapter's fence function is listed in `cliFences`; a CLI that is not listed is only `remind`. The UI reads `Level` through `GET /api/v1/access` and does not work it out again.
 
 The permission mode is in `Scope.Mode`. Each adapter keeps mapping it as it did before. Examples: Codex sandbox by mode in `agent/codex/session.go`; Claude Code `--permission-mode`.
 
@@ -115,9 +115,22 @@ A role's persona file is `<role directory>/CLAUDE.md` (Claude Code) or `<role di
 | Computer use | The same as Browser. CLIs with native computer use keep it, and the decision whether to mount the bridge's tool goes in `MCPServers` or the CLI's `scopeToolArgs`. Approval is the tool's `Approval` function (above). | new `core/api_tap_computer.go` |
 | UI | Shows channel folders and approvals. It already sends `work_dir` / `add_dirs` on every frame. The calls recorded by `/tap` are in the bridge log. | `dsh/collab/folders.mjs` (`accessOf`, folder store), `dsh/collab/cloudweb.mjs` (frame fields), `dsh/collab/approvals.mjs` (approval cards) |
 
-## Reminder for the fence line: the self-use area
+## Windows: the level that really holds
 
-This is a reminder only; nothing here implements it. When the fence is turned on, the bot must still be able to write these places, or it breaks:
+Windows has no ShellFence, so `osShellFence` returns false for every CLI and `Level` can never report `full`. The levels below are what the code really enforces, not a target:
+
+| CLI | Windows | What holds |
+|---|---|---|
+| Claude Code | `half` (2.1.314+), `remind` (older) | `permissions.blockWritesOutsideWorkingDirectories` refuses `Write`/`Edit`/`NotebookEdit` outside the folders; it does not cover shell commands. The setting is ignored before 2.1.314, so `Level` checks the installed CLI and claims only `remind` then. |
+| Codex | `remind` | The bridge passes `sandbox_workspace_write.writable_roots`, but `osShellFence("codex")` is false until a real Windows run proves the native Windows sandbox holds. Codex can enforce more on Windows (MXC or the elevated setup), so this row under-reports rather than over-claims. |
+| DSH, pi | `half` | The fence-guard hook refuses their file-writing tools; shell commands are not held. The hook is a Python entry (`run.py` → `fence-guard.py`) and the path list uses `os.PathListSeparator`, so the code is cross-platform; a Windows machine run has not been done yet. |
+| OpenCode, Kimi, others | `remind` | Folders are written into the prompt only. OpenCode is wired but deliberately unlisted until it has run on a real CLI. |
+
+Evidence: [Claude Code settings reference](https://code.claude.com/docs/en/settings-reference#permissions-blockwritesoutsideworkingdirectories) (the key, the tools it covers, and v2.1.314); [Claude Code sandboxing](https://code.claude.com/docs/en/sandboxing) ("Bash sandboxing runs on macOS, Linux, and WSL2. On Windows, run Claude Code in WSL2"); [Codex Windows sandbox](https://developers.openai.com/codex/windows/windows-sandbox.md) (mxc / elevated / unelevated).
+
+## The self-use area the fence keeps writable
+
+When the fence is turned on, the bot must still be able to write these places, or it breaks:
 
 - its role directory (`Scope.RoleDir`), except the files listed below;
 - its memory (the memory/notes directories the role uses);
@@ -125,7 +138,7 @@ This is a reminder only; nothing here implements it. When the fence is turned on
 - temp directories (`$TMPDIR`, `/tmp`);
 - the bridge's local socket (`<data dir>/run/api.sock`): `bothouse send`, `mcp-tap` and the other subcommands talk to the bridge through it.
 
-The persona files and the hook configuration must be write-protected:
+`scope.FenceEnv` adds the task board and the bridge socket to the writable roots; the temp directories stay writable. The persona files and the hook configuration are refused by `Scope.ProtectedFiles`:
 
 - `CLAUDE.md`, `AGENTS.md` and the other persona files in the role directory;
 - `.claude/settings.json`, `.codex/hooks.json` and the channel CODEX_HOME hooks.
@@ -143,6 +156,6 @@ A channel can set a permission level for each member: `full`, `edit`, `ask` or `
 
 ## Known gaps (left to later work)
 
-- **DSH fence.** DSH gets no fence through `scope`. `agent/dsh/dsh.go` reads only the role directory (`withChannelFolderPersona`) and drops the channel's extra folders. The bridge tools do reach DSH (see "Measured" below).
+- **DSH and pi are half.** Their fence-guard hook holds the file-writing tools, not shell commands. A Windows run has not been done; the level claims `half`, never `full`.
 - **ACP channel folders.** An ACP agent gets the channel folder only as its cwd. No other folder rule reaches the agent.
 - **Claude Code MCP env.** `ClaudeArgs` writes the caller variables into the config's `env`, so the server gets them even if Claude Code passes its MCP children a reduced environment.

@@ -6,7 +6,7 @@
 import { checkAvatar } from './avatars.mjs';
 import { CollabError, MAX_NAME, MAX_TEXT, messageAttachments, quotePrefix } from './store.mjs';
 import { oversizedNote } from './attachments.mjs';
-import { ChannelApprovals, parseCard } from './approvals.mjs';
+import { ChannelApprovals, parseCard, permissionPurpose } from './approvals.mjs';
 import { credentialHash, rowToExternal } from './roster.mjs';
 import { isBoardMessage } from './bridge-tasks.mjs';
 
@@ -797,7 +797,7 @@ export class CloudWebGateway {
         const sessionKey = d.session_key;
         const replyCtx = typeof d.reply_ctx === 'string' ? d.reply_ctx : roomKey(room);
         this.approvals.open({
-          room, author: member, text,
+          room, author: member, text, purpose: permissionPurpose(text),
           actions: [...decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
             ...(decisions.some(([decision]) => decision === 'allow_all') ? [{ decision: CHANNEL_DECISION, label: '本频道不再询问' }] : [])],
           meta: { gateway: this, bot: member.id, sessionKey },
