@@ -96,8 +96,10 @@ export function PermissionCard({ messageId, name, text, card, avatar, fallback, 
               className={a.decision === 'allow' ? css.primaryButton : css.secondaryButton}
               title={a.decision === 'allow_all' ? t('permAllowAllScope') : a.decision === 'allow_channel' ? t('permAllowChannelScope') : undefined}
               disabled={busy}
+              aria-busy={busy || undefined}
               onClick={() => { decide(a.decision) }}
             >
+              {busy && <span className="bh-spinner" aria-hidden="true" />}
               {a.decision === 'allow' ? t('permAllowOnce') : a.decision === 'allow_all' ? t('permAllowSession') : a.decision === 'allow_channel' ? t('permAllowChannel') : a.label}
             </button>
           ))}
