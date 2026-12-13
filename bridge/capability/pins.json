@@ -37,12 +37,12 @@
       {
         "file": "contrib/lead/test_th.py",
         "func": "test_give_uses_the_fixed_executor_and_falls_back_when_it_is_cooling",
-        "sha": "c3327f0b4f56"
+        "sha": "c4f5b82ca5f8"
       },
       {
         "file": "contrib/lead/test_th.py",
         "func": "test_again_keeps_the_worker_and_falls_back_when_it_is_cooling",
-        "sha": "2413a1502ad6"
+        "sha": "67b46208f0f7"
       }
     ]
   },
