@@ -141,6 +141,9 @@ type Config struct {
 	Hooks           []HookConfig    `toml:"hooks"`
 	IdleTimeoutMins *int            `toml:"idle_timeout_mins,omitempty"`  // max minutes between consecutive agent events; 0 = no timeout; default 120
 	MaxTurnTimeMins *int            `toml:"max_turn_time_mins,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
+	// ModelAliases: short names /model accepts for a full model ID, bridge-wide (core/model_alias.go),
+	// e.g. astra = "gpt-6.3-astra". A new model generation only changes this table.
+	ModelAliases map[string]string `toml:"model_aliases"`
 	// TeamWatchCheckMins: minutes after a handoff before the watch looks at the workspace
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`

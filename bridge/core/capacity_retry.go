@@ -148,6 +148,9 @@ func classifyError(kind ErrorKind, status int, msg string) errorClass {
 	if isModelCapacityError(msg) {
 		return errClassCapacity // only ever a sentence from codex; no status goes with it
 	}
+	if isModelNotFoundError(msg) {
+		return errClassPermanent // relays send it as 503; a re-send gets the same answer
+	}
 	switch kind {
 	case ErrorKindRateLimit:
 		return errClassRateLimit

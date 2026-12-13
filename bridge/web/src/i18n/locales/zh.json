@@ -111,7 +111,7 @@
   "nav": {
     "taskTracker": "全局任务与定时",
     "addPlatform": "添加平台",
-    "addRole": "添加角色/模型",
+    "addRole": "添加角色",
     "library": "角色库",
     "imageGen": "生图",
     "dashboard": "概览",
@@ -216,6 +216,15 @@
     "agentTypeChangeHint": "切换 Agent 类型需要重启，不兼容的服务商将被移除。",
     "agentMode": "权限模式",
     "agentSettings": "Agent 配置",
+    "model": "模型",
+    "changeModel": "换模型",
+    "modelHint": "只换这个成员之后新会话使用的模型，不换引擎或服务商。",
+    "modelUnavailable": "这个引擎没有向面板提供模型列表，继续用它自己的默认模型。",
+    "modelDefault": "引擎默认模型",
+    "modelListEmpty": "这个引擎没有报告可选模型。",
+    "modelNow": "当前",
+    "saveModel": "保存模型",
+    "modelSaved": "模型已保存",
     "generalSettings": "通用设置",
     "platformAccess": "平台访问控制",
     "deleteTitle": "删除项目",
@@ -301,7 +310,7 @@
     "countShown": "{{shown}} / {{total}} 条"
   },
   "providers": {
-    "title": "模型提供方",
+    "title": "服务商",
     "name": "名称",
     "model": "模型",
     "baseUrl": "基础 URL",

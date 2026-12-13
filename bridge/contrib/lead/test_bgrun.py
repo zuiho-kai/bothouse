@@ -312,6 +312,7 @@ class BgrunTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.wait_file(self.run_dir() / "exit").strip(), "142")
         self.wait_file(self.calls)
+        self.assertIn("没等到（超时），转查原因", json.dumps([json.loads(l) for l in self.calls.read_text().splitlines()], ensure_ascii=False))
 
     def test_zero_timeout_retains_unlimited_contract(self):
         result = subprocess.run([str(HERE / "bgrun"), "no-timeout", "0", "/bin/sh", "-c", "sleep 0.2; echo done"],

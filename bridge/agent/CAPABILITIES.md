@@ -775,3 +775,14 @@ Codex 的子任务做完后，结果只写进父会话线程、不会自己开�
 
 - acp, antigravity, codex, devin, dsh: 有
 - claudecode, copilot, cursor, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
+
+## ModelProber
+
+/model 和 `model set` 收到「不是别名、也不在清单里」的名字时，让适配器用这个名字向上游发一个极小请求；上游答模型不存在（model_not_found 等）就当场拒绝、不切换。清单里的名字和别名不探测。
+
+退路：没实现时不探测，名字原样切过去；上游没有这个模型时，那一轮报「上游没有模型」且不重试（core/capacity_retry.go 的 isModelNotFoundError）。
+
+出处：core/model_alias.go upstreamLacksModel，agent/codex/model_probe.go
+
+- codex: 有
+- acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
