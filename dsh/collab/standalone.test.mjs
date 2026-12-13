@@ -8,20 +8,20 @@ import { join } from 'node:path';
 import { isMain, rejection } from './standalone.mjs';
 import { pathToFileURL } from 'node:url';
 
-test('standalone: a link from the panel on another port opens the page (#2703)', () => {
+test('standalone: a link from the panel on another port reaches the authentication boundary', () => {
   const nav = (site, url, extra = {}) => ({ method: 'GET', url, headers: { host: '127.0.0.1:9830', 'sec-fetch-site': site, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', ...extra } });
-  assert.equal(rejection(nav('same-site', '/collab'), 9830), undefined, 'the panel at 127.0.0.1:9820 links here');
-  assert.equal(rejection(nav('cross-site', '/collab/'), 9830), undefined, 'the panel opened as localhost');
+  assert.equal(rejection(nav('same-site', '/collab'), 9830), 401, 'the panel at 127.0.0.1:9820 links here');
+  assert.equal(rejection(nav('cross-site', '/collab/'), 9830), 401, 'the panel opened as localhost');
   assert.equal(rejection(nav('same-site', '/collab/api/state'), 9830), 403, 'only the page itself');
   assert.equal(rejection(nav('same-site', '/collab', { 'sec-fetch-dest': 'iframe' }), 9830), 403, 'not in another site\'s frame');
   assert.equal(rejection({ ...nav('same-site', '/collab'), method: 'POST' }, 9830), 403);
   assert.equal(rejection(nav('same-site', '/collab', { 'sec-fetch-mode': 'cors' }), 9830), 403);
 });
 
-test('standalone: only this page on this machine is the owner', () => {
+test('standalone: loopback and same-origin requests still require authentication', () => {
   const req = (host, origin) => ({ headers: { host, ...(origin === undefined ? {} : { origin }) } });
-  assert.equal(rejection(req('127.0.0.1:9830'), 9830), undefined);
-  assert.equal(rejection(req('localhost:9830', 'http://localhost:9830'), 9830), undefined);
+  assert.equal(rejection(req('127.0.0.1:9830'), 9830), 401);
+  assert.equal(rejection(req('localhost:9830', 'http://localhost:9830'), 9830), 401);
   assert.equal(rejection(req('127.0.0.1:9830', 'https://evil.example'), 9830), 403, 'another site posting here');
   assert.equal(rejection(req('evil.example:9830'), 9830), 403, 'a rebound name');
   assert.equal(rejection(req('127.0.0.1:9831'), 9830), 403);
@@ -31,8 +31,8 @@ test('standalone: only this page on this machine is the owner', () => {
   const site = (v, origin) => ({ headers: { host: '127.0.0.1:9830', 'sec-fetch-site': v, ...(origin ? { origin } : {}) } });
   assert.equal(rejection(site('cross-site'), 9830), 403);
   assert.equal(rejection(site('same-site'), 9830), 403);
-  assert.equal(rejection(site('same-origin', 'http://127.0.0.1:9830'), 9830), undefined);
-  assert.equal(rejection(site('none'), 9830), undefined, 'typed into the address bar');
+  assert.equal(rejection(site('same-origin', 'http://127.0.0.1:9830'), 9830), 401);
+  assert.equal(rejection(site('none'), 9830), 401, 'typed into the address bar');
 });
 
 test('#2190 standalone starts from a path with spaces and non-ASCII (the URL is percent-encoded)', () => {
@@ -63,16 +63,28 @@ test('standalone: page up, one member per local CLI (no DSH member), handed to b
   writeFileSync(join(bin, 'bothouse'), `#!/bin/sh\nif [ "$3" = setup ]; then cat > "${dir}/apply.json"; echo '{"saved":true}'; fi\n`);
   for (const f of ['codex', 'bothouse']) chmodSync(join(bin, f), 0o755);
   const data = join(dir, 'data');
+  const config = join(dir, 'config.toml');
   const child = spawn(process.execPath, [new URL('./standalone.mjs', import.meta.url).pathname, '--data', data, '--port', '0'],
-    { env: { HOME: join(dir, 'home'), PATH: `${bin}:/usr/bin:/bin` }, stdio: 'ignore' });
+    { env: { HOME: join(dir, 'home'), PATH: `${bin}:/usr/bin:/bin`, BOTHOUSE_CONFIG: config }, stdio: 'ignore' });
   try {
     const state = await until(() => existsSync(join(data, 'standalone.json')) && JSON.parse(readFileSync(join(data, 'standalone.json'), 'utf8')));
     assert.equal(state.pid, child.pid);
-    const page = await fetch(state.url);
+    assert.equal((await fetch(state.url, { redirect: 'manual' })).status, 503, 'no panel fails closed');
+    writeFileSync(config, '[management]\nenabled = true\nhost = "127.0.0.1"\nport = 9820\n');
+    const redirect = await fetch(`${state.url}?room=1&token=discard`, { redirect: 'manual' });
+    assert.equal(redirect.status, 303);
+    assert.equal(redirect.headers.get('location'), 'http://127.0.0.1:9820/dsh/collab?room=1');
+    for (const path of ['/collab/api/state', '/collab/api/rooms/1/messages', '/api/rooms/1/messages']) {
+      assert.equal((await fetch(new URL(path, state.url))).status, 401, path);
+    }
+    assert.equal((await fetch(new URL('/collab/api/state', state.url), { headers: { 'x-collab-local': 'forged' } })).status, 401);
+    const discovery = JSON.parse(readFileSync(join(data, 'collab.owner.json'), 'utf8'));
+    const headers = { 'x-collab-local': discovery.local.token };
+    const page = await fetch(state.url, { headers });
     assert.equal(page.status, 200);
     // #2404: /collab is the React page's shell; its script comes from /collab/assets/app.js.
     assert.match(await page.text(), /<div id="root"><\/div>[\s\S]*collab\/assets\/app\.js/);
-    const app = await fetch(`http://127.0.0.1:${state.port}/collab/assets/app.js`);
+    const app = await fetch(`http://127.0.0.1:${state.port}/collab/assets/app.js`, { headers });
     assert.equal(app.status, 200);
     assert.match(app.headers.get('content-type'), /javascript/);
     assert.equal((await fetch(`http://127.0.0.1:${state.port}/collab/api/state`, { headers: { origin: 'https://evil.example' } })).status, 401);

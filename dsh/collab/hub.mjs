@@ -27,6 +27,11 @@ export class Hub {
 
   memberList() { return [...this.members.values()]; }
 
+  messageAuthorName({ author_kind, author, name }) {
+    const member = author_kind === 'role' ? this.members.get(author) : undefined;
+    return member !== undefined && member.kind !== 'human' ? member.name : name;
+  }
+
   membersInRoom(roomId) {
     // #1023: a private chat has the owner and its one agent, whatever that agent's channel list says.
     const dm = this.store.dmMember?.(roomId);

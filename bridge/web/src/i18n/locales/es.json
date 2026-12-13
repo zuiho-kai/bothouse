@@ -323,7 +323,10 @@
     "noCompatible": "Ningún proveedor global coincide con el tipo de agent de este proyecto.",
     "emptyProjectMismatch": "Los proveedores globales vinculados no coinciden con el tipo de agent de este proyecto.",
     "emptyProjectMismatchHint": "Cambia sus tipos en la página Proveedores o añade uno personalizado.",
-    "manageGlobal": "Gestionar proveedores globales"
+    "manageGlobal": "Gestionar proveedores globales",
+    "incomplete": "Configuración incompleta",
+    "missingFields": "Faltan: {{fields}}",
+    "incompleteError": "El proveedor «{{name}}» no está completamente configurado. Añade una API key, una URL base, un modelo u otro ajuste efectivo antes de guardarlo, vincularlo o activarlo."
   },
   "cron": {
     "sessionKeyHint": "Obligatorio. Elige un chat existente o escribe una clave nueva como plataforma:chat:usuario; la plataforma la comprobará al guardar.",
@@ -675,6 +678,7 @@
     "deleteHint": "¿Eliminar proveedor \"{{name}}\"? Los proyectos que lo referencien perderán acceso.",
     "noPresets": "Sin preajustes",
     "noPresetsHint": "No se pudieron cargar los preajustes. Verifica tu conexión de red.",
+    "presetsUpdateFailed": "No se pudieron actualizar los preajustes. Se muestra la lista integrada.",
     "register": "Registrar",
     "addPreset": "Agregar",
     "added": "Agregado",

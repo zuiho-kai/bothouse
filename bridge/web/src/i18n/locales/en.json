@@ -330,7 +330,10 @@
     "noCompatible": "No global provider matches this project's agent type.",
     "emptyProjectMismatch": "Linked global providers do not match this project's agent type.",
     "emptyProjectMismatchHint": "Change their agent types on the Providers page, or add a custom one.",
-    "manageGlobal": "Manage global providers"
+    "manageGlobal": "Manage global providers",
+    "incomplete": "Not fully configured",
+    "missingFields": "Missing: {{fields}}",
+    "incompleteError": "Provider \"{{name}}\" is not fully configured. Add an API key, base URL, model, or another effective setting before saving, linking, or activating it."
   },
   "cron": {
     "sessionKeyHint": "Required. Pick an existing chat, or enter a new key as platform:chat:user; the platform checks it when you save.",
@@ -694,6 +697,7 @@
     "deleteHint": "Remove provider \"{{name}}\"? Projects referencing it will lose access.",
     "noPresets": "No presets available",
     "noPresetsHint": "Provider presets could not be loaded. Check your network connection.",
+    "presetsUpdateFailed": "Could not update provider presets. Showing the built-in list.",
     "register": "Register",
     "addPreset": "Add",
     "added": "Added",

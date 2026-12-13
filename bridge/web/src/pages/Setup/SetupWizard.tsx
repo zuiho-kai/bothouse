@@ -110,8 +110,10 @@ export default function SetupWizard() {
   // /setup?add=1&platform=qq — `bothouse module add qq` points here; the platform comes preselected
   const [searchParams] = useSearchParams();
   const platformParam = searchParams.get('platform');
-  const [picked, setPlatform] = useState<'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh'>(
-    readDSHDraft() ? 'dsh' : platformParam === 'qq' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' ? platformParam : 'discord');
+  // /setup?add=1 — the panel's "add role / model" entry: keeps every configured role, only adds
+  const addMode = searchParams.get('add') === '1';
+  const [picked, setPlatform] = useState<'' | 'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh'>(
+    readDSHDraft() ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' ? platformParam : addMode ? '' : 'discord');
   // QQ: NapCat's forward WebSocket; the test is a dry run of the request (nothing written)
   // http_url / share_session_in_channel are the two fields the step did not send before (#710 件 5)
   const [qq, setQQ] = useState({ ws_url: 'ws://127.0.0.1:3001', token: '', clear_token: false, allow_from: '', http_url: '', share_session_in_channel: false });
@@ -157,21 +159,18 @@ export default function SetupWizard() {
   const LT = libraryTexts(lang);
   const { lib, error: libError, reload: reloadLib } = useLibrary(lang);
   const [existing, setExisting] = useState<ExistingBot[]>([]);
-  // /setup?add=1 — the panel's "add role / model" entry: keeps every configured role, only adds
-  const addMode = searchParams.get('add') === '1';
   // #2590: the wizard offers 直接在这里用 (our own chat page) unless DSH serves the channels; preselected
-  // (hereFirst) only with no role on this machine yet: an old user keeps their platform as the default
+  // (hereFirst) only with no role on this machine yet; elsewhere it is shown unselected
   const navigate = useNavigate();
   const [here, setHere] = useState(false);
   const [hereFirst, setHereFirst] = useState(false);
   const [hereBusy, setHereBusy] = useState(false);
   const [hereError, setHereError] = useState('');
   useEffect(() => {
-    if (addMode) return;
     getChannelPage().then((r) => {
       if (!r?.offered) return;
       setHere(true);
-      if (r.fresh === false) return; // roles already here: shown, not preselected
+      if (addMode || r.fresh === false) return; // adding, or roles already here: shown, not preselected
       setHereFirst(true);
       if (!platformParam && !readDSHDraft()) setPlatform('here');
     }).catch(() => {}); // not offered: the platforms alone, as before
@@ -465,6 +464,7 @@ export default function SetupWizard() {
 
   // ── request ──
   const buildRequest = (maskSecrets = false, connectionTest = false): WizardRequest => {
+    if (platform === '') throw new Error('No platform selected');
     if (platform === 'dsh' || platform === 'here') throw new Error('This platform uses its own setup form');
     const mask = (s: string, ph: string) => (maskSecrets && s ? ph : s);
     const req: WizardRequest = {
@@ -570,7 +570,7 @@ export default function SetupWizard() {
   // ── step validity ──
   const dshNoLogin = clis?.find((c) => c.agent_type === 'dsh')?.login === 'not_logged_in';
   const stepOK = [
-    true,
+    picked !== '',
     platform === 'discord' ? roles.every((r) => r.info) && !!guildID : platform === 'cloud_web' ? cwOK && !cwNameTwice
       : platform === 'qq' ? !qqTest.running && qqTest.key === qqKey && !!qqTest.ok : !!feishu,
     roles.every((r) => {
@@ -686,6 +686,7 @@ export default function SetupWizard() {
       <div className={hereFirst ? 'setup-others grid grid-cols-1 sm:grid-cols-3 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
         {platformCards.filter(([k]) => !hereFirst || k !== 'qq').map(platformCard)}
       </div>
+      {!picked && <p role="status" className="text-xs text-amber-700 dark:text-amber-400" data-testid="platform-required">{T.platformRequired}</p>}
       {/* NapCat is no longer maintained: a newcomer finds QQ folded away */}
       {hereFirst && (
         <details className="setup-others text-sm" data-testid="platform-advanced" open={platformParam === 'qq'}>
