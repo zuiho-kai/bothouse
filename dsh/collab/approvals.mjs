@@ -47,8 +47,8 @@ export class ChannelApprovals {
    * Post a pending permission card in `room` as `author` and register it.
    * @returns { messageId, decision } — decision settles with the owner's choice, or 'expired'.
    */
-  open({ room, author, text, actions = DEFAULT_ACTIONS, signal, meta, check, onDecide, mapDecision, kind = 'permission' }) {
-    const card = { kind, title: kind === 'question' ? '需要答复' : '权限请求', state: 'pending', actions: actions.map(a => ({ decision: a.decision, label: a.label })) };
+  open({ room, author, text, actions = DEFAULT_ACTIONS, signal, meta, check, onDecide, mapDecision, kind = 'permission', purpose }) {
+    const card = { kind, title: kind === 'question' ? '需要答复' : '权限请求', state: 'pending', actions: actions.map(a => ({ decision: a.decision, label: a.label })), ...(purpose ? { purpose } : {}) };
     const { message } = this.hub.post(room, { authorKind: 'role', author: author.id, name: author.name, text, card: JSON.stringify(card) });
     let resolve;
     const decision = new Promise(r => { resolve = r; });
@@ -185,4 +185,21 @@ export class ChannelApprovals {
 export function parseCard(raw) {
   if (typeof raw !== 'string') return undefined;
   try { return JSON.parse(raw); } catch { return undefined; }
+}
+
+/**
+ * The human purpose line of a bridge tool's permission prompt (#3207 C). The bridge's prompt is a
+ * heading, a bold tool name and a fence; for a `bothouse_*` tool the fence is its Approval text
+ * ("open the browser at ..."), not a command. Native CLIs' fences hold commands or JSON and stay
+ * in the code block. Undecidable → undefined, so the card shows the prompt as before.
+ */
+export function permissionPurpose(text) {
+  if (typeof text !== 'string') return undefined;
+  const fence = /```[^\n]*\n([\s\S]*?)\n?```/.exec(text);
+  if (fence === null) return undefined;
+  const bold = [...text.slice(0, fence.index).matchAll(/\*\*([^*\n]+)\*\*/g)];
+  const tool = bold.length > 1 ? bold.at(-1)?.[1] : undefined;
+  if (!tool?.startsWith('bothouse_')) return undefined;
+  const line = fence[1].trim();
+  return line === '' || line.startsWith('{') || line.startsWith('[') ? undefined : line;
 }

@@ -19,6 +19,8 @@ export interface PermissionCardData {
   readonly state: 'pending' | 'allowed' | 'denied' | 'allowed_all' | 'allowed_channel' | 'expired' | 'answered'
   readonly actions: readonly { readonly decision: PermissionDecision; readonly label: string }[]
   readonly decided_by?: 'button' | 'text'
+  /** What the tool will do, in plain words (#3207 C); bridge tools carry it as their approval line. */
+  readonly purpose?: string
 }
 
 const STATE_TEXT = { allowed: 'permAllowed', denied: 'permDenied', allowed_all: 'permAllowedAll', allowed_channel: 'permAllowedChannel', expired: 'permExpired', answered: 'questionAnswered' } as const
@@ -82,7 +84,9 @@ export function PermissionCard({ messageId, name, text, card, avatar, fallback, 
           </span>
         )}
       </div>
-      {parsed === undefined ? fallback : <pre className={css.permCommand}>{parsed.command}</pre>}
+      {card.purpose !== undefined
+        ? <div className={css.permPurpose}>{card.purpose}</div>
+        : parsed === undefined ? fallback : <pre className={css.permCommand}>{parsed.command}</pre>}
       {card.state === 'pending' && (
         <div className={css.permActions}>
           {actions.map(a => (
