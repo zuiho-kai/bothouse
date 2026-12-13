@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+  addGlobalProvider,
   fetchBuiltinProviderPresets,
   fetchProviderPresets,
   listGlobalProviders,
@@ -82,4 +83,13 @@ it('renders builtin presets while the remote update is pending and retries a fai
   });
   expect(host.textContent).not.toContain('network down');
   expect(host.textContent).not.toContain('builtin Provider');
+
+  await clickButton(host, 'globalProviders.addPreset');
+  const dialog = document.querySelector('[role="dialog"][aria-label="globalProviders.add"]');
+  expect(dialog).not.toBeNull();
+  const name = dialog!.querySelector<HTMLInputElement>('input');
+  expect(name?.value).toBe('remote');
+  expect(name?.disabled).toBe(false);
+  await clickButton(dialog!, 'common.save');
+  expect(addGlobalProvider).toHaveBeenCalledWith(expect.objectContaining({ name: 'remote', model: 'model' }));
 });

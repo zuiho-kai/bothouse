@@ -29,8 +29,7 @@ export default function ProviderList() {
   const [presetsLoading, setPresetsLoading] = useState(false);
   const [presetsUpdating, setPresetsUpdating] = useState(false);
   const [presetsError, setPresetsError] = useState('');
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [editProvider, setEditProvider] = useState<GlobalProvider | null>(null);
+  const [editor, setEditor] = useState<{ provider: GlobalProvider; isEdit: boolean } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState('');
   const deleteConfirmation = useRef(0);
@@ -117,13 +116,12 @@ export default function ProviderList() {
       if (at !== firstAt && cfg.model) agentModels[at] = cfg.model;
       const models = cfg.models?.map(m => ({ model: m }));
       if (models?.length && at !== firstAt) agentModelLists[at] = models;
-      if (at === firstAt && models?.length) { /* stored in top-level */ }
       if (at === 'codex' && cfg.codex_config?.wire_api) {
         codex = { wire_api: cfg.codex_config.wire_api, http_headers: cfg.codex_config.http_headers };
       }
     }
 
-    setEditProvider({
+    const provider: GlobalProvider = {
       name: preset.name,
       base_url: firstAc?.base_url || '',
       model: firstAc?.model || '',
@@ -134,9 +132,8 @@ export default function ProviderList() {
       agent_models: Object.keys(agentModels).length ? agentModels : undefined,
       agent_model_lists: Object.keys(agentModelLists).length ? agentModelLists : undefined,
       codex,
-      _preset: preset,
-    } as any);
-    setShowAddModal(true);
+    };
+    setEditor({ provider, isEdit: false });
   };
 
   return (
@@ -150,7 +147,7 @@ export default function ProviderList() {
             <Button variant="secondary" onClick={() => setShowCCSwitchModal(true)}>
               <Download size={16} /> {t('globalProviders.importCCSwitch')}
             </Button>
-            <Button onClick={() => { setEditProvider(null); setShowAddModal(true); }}>
+            <Button onClick={() => setEditor({ provider: { name: '' }, isEdit: false })}>
               <Plus size={16} /> {t('globalProviders.add')}
             </Button>
           </>
@@ -187,7 +184,7 @@ export default function ProviderList() {
         <ProviderGrid
           providers={providers}
           loading={loading}
-          onEdit={p => { setEditProvider(p); setShowAddModal(true); }}
+          onEdit={provider => setEditor({ provider, isEdit: true })}
           onDelete={selectDeleteTarget}
           t={t}
         />
@@ -207,17 +204,17 @@ export default function ProviderList() {
       )}
 
       {/* Add/Edit Modal */}
-      {showAddModal && (
+      {editor && (
         <ProviderFormModal
-          provider={editProvider}
-          onClose={() => setShowAddModal(false)}
+          {...editor}
+          onClose={() => setEditor(null)}
           onSave={async (p) => {
-            if (editProvider?.name && providers.some(x => x.name === editProvider.name)) {
-              await updateGlobalProvider(editProvider.name, p);
+            if (editor.isEdit) {
+              await updateGlobalProvider(editor.provider.name, p);
             } else {
               await addGlobalProvider(p);
             }
-            setShowAddModal(false);
+            setEditor(null);
             await refresh();
           }}
           t={t}
@@ -678,20 +675,20 @@ function AgentConfigEditor({
 /* ── Add/Edit Form Modal ── */
 
 function ProviderFormModal({
-  provider, onClose, onSave, t,
+  provider, isEdit, onClose, onSave, t,
 }: {
-  provider: GlobalProvider | null;
+  provider: GlobalProvider;
+  isEdit: boolean;
   onClose: () => void;
   onSave: (p: GlobalProvider) => Promise<void>;
   t: (k: string) => string;
 }) {
-  const isEdit = !!provider?.name;
-  const [form, setForm] = useState<GlobalProvider>(provider || { name: '' });
+  const [form, setForm] = useState(provider);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [perAgent, setPerAgent] = useState<Record<string, AgentConfigEntry>>(() =>
-    provider ? buildPerAgentConfigs(provider) : {},
+    buildPerAgentConfigs(provider),
   );
   const [activeAgentTab, setActiveAgentTab] = useState<string>('');
 

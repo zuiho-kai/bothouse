@@ -125,7 +125,7 @@ func (c *presetsCache) fetch() (*ProviderPresetsResponse, error) {
 	}
 
 	result, err := fetchPresetsFromURL(primaryURL, presetsHTTPTimeout)
-	if err != nil {
+	if err != nil && primaryURL == defaultPresetsURL {
 		slog.Warn("primary presets fetch failed, trying fallback", "url", primaryURL, "error", err)
 		result, err = fetchPresetsFromURL(fallbackPresetsURL, presetsFallbackHTTPTimeout)
 	}
