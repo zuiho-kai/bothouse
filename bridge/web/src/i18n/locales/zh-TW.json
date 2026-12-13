@@ -111,7 +111,7 @@
   "nav": {
     "taskTracker": "全域任務與定時",
     "addPlatform": "新增平台",
-    "addRole": "新增角色/模型",
+    "addRole": "新增角色",
     "library": "角色庫",
     "imageGen": "生圖",
     "dashboard": "總覽",
@@ -215,6 +215,15 @@
     "agentTypeChangeHint": "切換 Agent 類型需要重新啟動，不相容的服務商將被移除。",
     "agentMode": "權限模式",
     "agentSettings": "Agent 設定",
+    "model": "模型",
+    "changeModel": "換模型",
+    "modelHint": "只換這個成員之後新工作階段使用的模型，不換引擎或服務商。",
+    "modelUnavailable": "這個引擎沒有向面板提供模型清單，會繼續使用它自己的預設模型。",
+    "modelDefault": "引擎預設模型",
+    "modelListEmpty": "這個引擎沒有回報可選模型。",
+    "modelNow": "目前",
+    "saveModel": "儲存模型",
+    "modelSaved": "模型已儲存",
     "generalSettings": "通用設定",
     "platformAccess": "平台存取控制",
     "deleteTitle": "刪除專案",
@@ -298,7 +307,7 @@
 
   },
   "providers": {
-    "title": "模型供應商",
+    "title": "供應商",
     "name": "名稱",
     "model": "模型",
     "baseUrl": "基礎 URL",
@@ -318,7 +327,10 @@
     "noCompatible": "沒有適用於此專案 agent 類型的全域服務商。",
     "emptyProjectMismatch": "已關聯的全域服務商不適用於此專案的 agent 類型。",
     "emptyProjectMismatchHint": "在「服務商」頁調整它們的適用類型，或新增自訂服務商。",
-    "manageGlobal": "管理全域服務商"
+    "manageGlobal": "管理全域服務商",
+    "incomplete": "未配置完整",
+    "missingFields": "缺少：{{fields}}",
+    "incompleteError": "服務商「{{name}}」未配置完整。請先補 API Key、Base URL、模型或其他有效設定，再儲存、關聯或啟用。"
   },
   "cron": {
     "sessionKeyHint": "必填。可以直接選擇已有聊天；新聊天按 平台:聊天:使用者 輸入，保存時平台會檢查。",
@@ -682,6 +694,7 @@
     "deleteHint": "移除服務商「{{name}}」？引用該服務商的專案將失去存取權限。",
     "noPresets": "暫無預設",
     "noPresetsHint": "無法載入服務商預設清單，請確認網路連線。",
+    "presetsUpdateFailed": "遠端預設更新失敗，目前顯示內建清單。",
     "register": "註冊",
     "addPreset": "新增",
     "added": "已新增",

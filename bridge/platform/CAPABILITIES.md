@@ -191,6 +191,15 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - feishu: 不支持：本批 #783 只做 Discord 任务论坛提醒，飞书没有该任务论坛入口
 - cloud-web: 不支持：本批 #783 只做 Discord 任务论坛提醒，网页频道没有该任务论坛入口
 
+## ProactiveSessionKeyProvider
+
+定时任务可在首次对话前选择已配置的投递目标。cloud-web 仅在本地 DSH 网关声明能恢复回复上下文时列出配置的房间。
+
+- cloud-web: 已接
+- dsh: 已接
+- discord: 不支持：没有预设投递频道，需从已有会话确定频道或话题
+- feishu: 不支持：没有预设投递会话，需从已有会话确定聊天目标
+
 ## ChannelSessionKeyer
 
 任务帖回复回到来源聊天频道时，沿用平台已有的共享/按用户隔离会话策略（core/team_task_forum_inbound.go）。

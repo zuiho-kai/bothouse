@@ -538,7 +538,7 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 
 // watchRearmRetry: how soon tick looks again while a platform a pending wake needs is not
 // connected yet after a restart. Source: watchTurnEndDelay, the wake's own delay.
-const watchRearmRetry = watchTurnEndDelay
+const watchRearmRetry = 15 * time.Second
 
 // rearmIdleWakes arms the turn-end wake again for workspace handoffs whose last turn ended before
 // this process started without a handback (#1724). armIdleWake's timer lives in memory: a restart

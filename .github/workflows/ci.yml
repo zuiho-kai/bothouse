@@ -471,14 +471,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$HOME\.local\bin\bothouse.exe" --version
       # npm i -g pulls ~650 packages and took ~11 min on windows-latest. Cache what it installs (the package's own
-      # tree under the global prefix plus its dsh shims), keyed by the version npm would install, and reuse it on a hit.
+      # tree under the global prefix plus its dsh shims), keyed by Node major and the version npm would install.
       - name: DSH version npm would install
         id: dsh
         shell: bash
         run: |
           set -euo pipefail
           echo "version=$(npm view @deepseek-ai/dsh version)" >> "$GITHUB_OUTPUT"
-          echo "node=$(node -p 'process.versions.node')" >> "$GITHUB_OUTPUT"
+          echo "node=$(node -p 'process.versions.node.split(".")[0]')" >> "$GITHUB_OUTPUT"
           echo "prefix=$(npm config get prefix)" >> "$GITHUB_OUTPUT"
       - name: Cache the global DSH install
         id: dsh-cache

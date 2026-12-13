@@ -15,6 +15,24 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestProactiveSessionKeysUsesConfiguredLocalDSHRoom(t *testing.T) {
+	p := mustNew(t, map[string]any{
+		"cc_project": "relay", core.LocalDSHRoomOption: int64(2), "dsh_member_name": "QA Relay",
+	})
+	keys := p.ProactiveSessionKeys()
+	if len(keys) != 1 || keys[0] != "cloud_web:room-2" {
+		t.Fatalf("ProactiveSessionKeys = %v, want [cloud_web:room-2]", keys)
+	}
+	if _, err := p.ReconstructReplyCtx(keys[0]); err != nil {
+		t.Fatalf("advertised proactive key does not reconstruct: %v", err)
+	}
+
+	p.tp.(*wsTransport).setCaps(capabilitySet([]string{"text"}))
+	if keys := p.ProactiveSessionKeys(); len(keys) != 0 {
+		t.Fatalf("ProactiveSessionKeys without reconstruct_reply = %v, want none", keys)
+	}
+}
+
 func TestLocalDSHConnectionFollowsHostRestart(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CONEST_COLLAB_DATA", dir)

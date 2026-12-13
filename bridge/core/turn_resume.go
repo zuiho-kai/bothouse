@@ -262,6 +262,8 @@ func turnResumeMessageSummary(s string) string {
 	for i, line := range lines {
 		if line == voiceNoteMark {
 			lines[i] = ""
+		} else if rest, ok := strings.CutPrefix(line, latestMark); ok {
+			lines[i] = strings.TrimSpace(rest) // #2897: the hand-off showed 「在做：（最新，回这条） …」
 		}
 	}
 	// #1327 follow-up: the entry prepends the message IDs and the native quoted
@@ -311,6 +313,15 @@ func agentResumesSessions(agentType string) bool {
 	return cliTraitTable[agentType].ResumesSession
 }
 
+// turnResumesSession: the turn's agent session can be picked up again by id, by
+// the CLI's trait (Claude --resume, Codex resume) or because the running session
+// said so (en.AgentCanResume: an ACP server such as DSH advertised session/resume).
+// #2897: DSH only had the runtime capability, not a trait row, so every resume of
+// it went to a fresh session with the original text re-sent.
+func turnResumesSession(en TurnJournalEntry) bool {
+	return agentResumesSessions(en.AgentType) || en.AgentCanResume
+}
+
 // ResumeInterruptedTurns resumes the turns an earlier process left in the
 // journal. Run once per process (onPlatformReady, turnResumeOnce); each
 // delivery waits for its own platform.
@@ -319,6 +330,7 @@ func (e *Engine) ResumeInterruptedTurns() {
 	if j == nil {
 		return
 	}
+	startTurnSupervisor(e) // the scan also checks running turns' liveness (turn_liveness.go)
 	// M1: agent processes an earlier bridge left behind (parent gone) first,
 	// journal or not: a failed write, a deleted entry or a turn that ended
 	// during the downtime still leaves orphans. Once per dataDir.
@@ -341,6 +353,17 @@ func resumeEntries(e *Engine, entries []TurnJournalEntry) {
 	if j == nil || len(entries) == 0 {
 		return
 	}
+	// #2885: a turn that broke off on its own (not the restart) is the break
+	// supervisor's, at start as at the break.
+	rest := entries[:0:0]
+	for _, en := range entries {
+		if brokenTurnIsBreak(en) && !en.Held && en.BackgroundWork == "" && en.ResumedAt.IsZero() {
+			superviseBroken(e, en.TurnID)
+			continue
+		}
+		rest = append(rest, en)
+	}
+	entries = rest
 	answered := readAnswered(e.dataDir, e.name)
 	plans := planTurnResumes(entries, turnResumeEnv{
 		now:            time.Now(),
@@ -451,7 +474,7 @@ func (e *Engine) turnResumeNotify(en TurnJournalEntry, text string) error {
 	}
 	// The routine 「接着做」 line is a bridge notice (12-07 20:16–20:34 the quant channel got 8);
 	// the stop lines that need a person (需要人看) stay in the chat itself.
-	return e.SendToSessionWithOptions(en.SessionKey, text, nil, nil, SendOptions{Notice: text == turnResumeNotice})
+	return e.SendToSessionWithOptions(en.SessionKey, text, nil, nil, SendOptions{Notice: turnResumeNoticeLine(text)})
 }
 
 // deliverTurnResume resumes one entry: its platform ready, the old agent
@@ -505,6 +528,12 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 	if reap == nil {
 		reap = e.reapTurnOrphan
 	}
+	// #2885: a break of this process left its agent to the live session (it
+	// stopped or reuses it); only an earlier process's leftovers are reaped.
+	liveBreak := brokenTurnIsBreak(en) && !j.isInherited(en.TurnID)
+	if liveBreak {
+		reap = func(TurnJournalEntry) error { return nil }
+	}
 	if err := reap(en); err != nil {
 		// Two processes on one agent session would corrupt it: do not resume.
 		// The entry stays (not abandoned): once the process is gone the next
@@ -520,11 +549,24 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 		slog.Warn("turn resume: authorization denied after orphan cleanup", "turn", en.TurnID, "error", err)
 		return
 	}
-	resumable := agentResumesSessions(en.AgentType) && e.restoreResumeSession(en)
+	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)
 	fallback := ""
 	if resumable {
 		fallback = buildTurnResumePrompt(en, true)
+	}
+	notice := turnResumeNotice
+	if brokenTurnIsBreak(en) && !en.Held {
+		// #2885: it broke off on its own; say why, never the original message
+		// again on a resumed session, and keep the next turn from asking
+		// whether to go on (the session's interrupted mark).
+		prompt = buildBrokenResumePrompt(en, !resumable)
+		fallback = ""
+		if resumable {
+			fallback = buildBrokenResumePrompt(en, true)
+		}
+		notice = brokenResumeNotice(en)
+		clearSessionInterrupted(e, en)
 	}
 	if en.Held { // #2481: it never ran; send the held messages themselves
 		prompt, fallback = buildHeldTurnPrompt(en), ""
@@ -572,7 +614,7 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			return
 		}
 		if !noticed && !en.Held && e.turnResumeHooks.deliver == nil {
-			if err := e.turnResumeNotify(en, turnResumeNotice); err != nil {
+			if err := e.turnResumeNotify(en, notice); err != nil {
 				slog.Debug("turn resume: notice failed", "turn", en.TurnID, "error", err)
 			} else {
 				noticed = true

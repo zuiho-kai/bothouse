@@ -285,34 +285,40 @@ const (
 	MsgHeartbeatUsage         MsgKey = "heartbeat_usage"
 	MsgHeartbeatInvalidMins   MsgKey = "heartbeat_invalid_mins"
 
-	MsgCronNotAvailable       MsgKey = "cron_not_available"
-	MsgCronUsage              MsgKey = "cron_usage"
-	MsgCronAddUsage           MsgKey = "cron_add_usage"
-	MsgCronAdded              MsgKey = "cron_added"
-	MsgCronAddedExec          MsgKey = "cron_added_exec"
-	MsgCronAddExecUsage       MsgKey = "cron_addexec_usage"
-	MsgCronEmpty              MsgKey = "cron_empty"
-	MsgCronListTitle          MsgKey = "cron_list_title"
-	MsgCronListFooter         MsgKey = "cron_list_footer"
-	MsgCronExecUsage          MsgKey = "cron_exec_usage"
-	MsgCronTriggered          MsgKey = "cron_triggered"
-	MsgCronProjectUnavailable MsgKey = "cron_project_unavailable"
-	MsgCronDelUsage           MsgKey = "cron_del_usage"
-	MsgCronIDUsage            MsgKey = "cron_id_usage"
-	MsgCronDeleted            MsgKey = "cron_deleted"
-	MsgCronNotFound           MsgKey = "cron_not_found"
-	MsgCronEnabled            MsgKey = "cron_enabled"
-	MsgCronDisabled           MsgKey = "cron_disabled"
-	MsgCronMuted              MsgKey = "cron_muted"
-	MsgCronUnmuted            MsgKey = "cron_unmuted"
-	MsgCronCardHint           MsgKey = "cron_card_hint"
-	MsgCronNextShort          MsgKey = "cron_next_short"
-	MsgCronLastShort          MsgKey = "cron_last_short"
-	MsgCronBtnEnable          MsgKey = "cron_btn_enable"
-	MsgCronBtnDisable         MsgKey = "cron_btn_disable"
-	MsgCronBtnMute            MsgKey = "cron_btn_mute"
-	MsgCronBtnUnmute          MsgKey = "cron_btn_unmute"
-	MsgCronBtnDelete          MsgKey = "cron_btn_delete"
+	MsgCronNotAvailable              MsgKey = "cron_not_available"
+	MsgCronSessionKeyRequired        MsgKey = "cron_session_key_required"
+	MsgCronSessionPlatformInvalid    MsgKey = "cron_session_platform_invalid"
+	MsgCronSessionPlatformPassive    MsgKey = "cron_session_platform_passive"
+	MsgCronSessionContextInvalid     MsgKey = "cron_session_context_invalid"
+	MsgCronSessionTargetExample      MsgKey = "cron_session_target_example"
+	MsgCronSessionTargetPickExisting MsgKey = "cron_session_target_pick_existing"
+	MsgCronUsage                     MsgKey = "cron_usage"
+	MsgCronAddUsage                  MsgKey = "cron_add_usage"
+	MsgCronAdded                     MsgKey = "cron_added"
+	MsgCronAddedExec                 MsgKey = "cron_added_exec"
+	MsgCronAddExecUsage              MsgKey = "cron_addexec_usage"
+	MsgCronEmpty                     MsgKey = "cron_empty"
+	MsgCronListTitle                 MsgKey = "cron_list_title"
+	MsgCronListFooter                MsgKey = "cron_list_footer"
+	MsgCronExecUsage                 MsgKey = "cron_exec_usage"
+	MsgCronTriggered                 MsgKey = "cron_triggered"
+	MsgCronProjectUnavailable        MsgKey = "cron_project_unavailable"
+	MsgCronDelUsage                  MsgKey = "cron_del_usage"
+	MsgCronIDUsage                   MsgKey = "cron_id_usage"
+	MsgCronDeleted                   MsgKey = "cron_deleted"
+	MsgCronNotFound                  MsgKey = "cron_not_found"
+	MsgCronEnabled                   MsgKey = "cron_enabled"
+	MsgCronDisabled                  MsgKey = "cron_disabled"
+	MsgCronMuted                     MsgKey = "cron_muted"
+	MsgCronUnmuted                   MsgKey = "cron_unmuted"
+	MsgCronCardHint                  MsgKey = "cron_card_hint"
+	MsgCronNextShort                 MsgKey = "cron_next_short"
+	MsgCronLastShort                 MsgKey = "cron_last_short"
+	MsgCronBtnEnable                 MsgKey = "cron_btn_enable"
+	MsgCronBtnDisable                MsgKey = "cron_btn_disable"
+	MsgCronBtnMute                   MsgKey = "cron_btn_mute"
+	MsgCronBtnUnmute                 MsgKey = "cron_btn_unmute"
+	MsgCronBtnDelete                 MsgKey = "cron_btn_delete"
 
 	MsgStatusTitle           MsgKey = "status_title"
 	MsgReplyFooterRemaining  MsgKey = "reply_footer_remaining"
@@ -327,6 +333,8 @@ const (
 	MsgModelCurrent          MsgKey = "model_current"
 	MsgModelChanged          MsgKey = "model_changed"
 	MsgModelChangeFailed     MsgKey = "model_change_failed"
+	MsgModelNotFound         MsgKey = "model_not_found"
+	MsgModelSwitchNotFound   MsgKey = "model_switch_not_found"
 	MsgModelCardSwitching    MsgKey = "model_card_switching"
 	MsgModelCardSwitched     MsgKey = "model_card_switched"
 	MsgModelCardSwitchFailed MsgKey = "model_card_switch_failed"
@@ -716,6 +724,8 @@ const (
 	MsgWatchFailEscalate            MsgKey = "watch_fail_escalate"
 	MsgWatchCantDoEscalate          MsgKey = "watch_cantdo_escalate"
 	MsgWatchFailReassigned          MsgKey = "watch_fail_reassigned"
+	MsgWatchHopelessEscalate        MsgKey = "watch_hopeless_escalate"
+	MsgWatchHopelessReassigned      MsgKey = "watch_hopeless_reassigned"
 	MsgWatchFailPrompt              MsgKey = "watch_fail_prompt"
 	MsgTaskReviewReturned           MsgKey = "task_review_returned"
 	MsgTaskReviewOverdue            MsgKey = "task_review_overdue"
@@ -755,7 +765,11 @@ const (
 	MsgQuotaReassigned       MsgKey = "quota_reassigned"
 	MsgQuotaReassignNone     MsgKey = "quota_reassign_none"
 	MsgQuotaReassignBusy     MsgKey = "quota_reassign_busy"
-	MsgQuotaReassignPrompt   MsgKey = "quota_reassign_prompt"
+	MsgQuotaDeadYours        MsgKey = "quota_dead_yours"
+	MsgQuotaReassignOthers   MsgKey = "quota_reassign_others"
+	MsgQuotaDeadOptions      MsgKey = "quota_dead_options"
+	MsgQuotaDeadUntil        MsgKey = "quota_dead_until"
+	MsgQuotaDeadNoReset      MsgKey = "quota_dead_no_reset"
 )
 
 const (
@@ -764,6 +778,11 @@ const (
 	MsgDSHModulePreview      MsgKey = "dsh_module_preview"
 	MsgDSHModuleRestart      MsgKey = "dsh_module_restart"
 	MsgDSHModuleDesktopReady MsgKey = "dsh_module_desktop_ready"
+)
+
+const (
+	MsgAgentStartupLogHint          MsgKey = "agent_startup_log_hint"
+	MsgAgentStartupSymlinkPrivilege MsgKey = "agent_startup_symlink_privilege"
 )
 
 var messages = map[MsgKey]map[Language]string{
@@ -851,33 +870,62 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "%s は利用枠待機中です。「%s」を引き継いでください。元の依頼・ブランチと保存済みの引き継ぎを確認し、元のチャンネルへ報告してください。\n記録：\n%s",
 		LangSpanish:            "%s espera su cuota. Asumes: %s. Lee el traspaso original y el registro guardado. Conserva la petición y la rama, y entrega en el canal original.\nBase:\n%s",
 	},
+	// #2868: the second %s of these is MsgQuotaDeadUntil or MsgQuotaDeadNoReset.
 	MsgQuotaReassigned: {
-		LangEnglish:            "%s is cooling down until %s; this one goes to %s.",
-		LangChinese:            "%s 额度冷却到 %s，这件改给 %s。",
-		LangTraditionalChinese: "%s 額度冷卻到 %s，這件改給 %s。",
-		LangJapanese:           "%s は %s まで利用枠待機中のため、この件は %s に回します。",
-		LangSpanish:            "%s espera su cuota hasta %s; esto pasa a %s.",
+		LangEnglish:            "%s has no quota (%s): the message did not reach it, and this one goes to %s.",
+		LangChinese:            "%s 没额度（%s），这句没送到她，这件改给 %s。",
+		LangTraditionalChinese: "%s 沒額度（%s），這句沒送到她，這件改給 %s。",
+		LangJapanese:           "%s は利用枠がありません（%s）。このメッセージは届いておらず、この件は %s に回します。",
+		LangSpanish:            "%s no tiene cuota (%s): el mensaje no le llegó y esto pasa a %s.",
+	},
+	MsgQuotaReassignOthers: {
+		LangEnglish:            " Also free with quota: %s.",
+		LangChinese:            "其他空着、额度可用的：%s。",
+		LangTraditionalChinese: "其他空著、額度可用的：%s。",
+		LangJapanese:           "ほかに空いていて利用枠のあるメンバー：%s。",
+		LangSpanish:            " También libres y con cuota: %s.",
+	},
+	MsgQuotaDeadOptions: {
+		LangEnglish:            "%s has no quota (%s): the message did not reach it. Free with quota now: %s.",
+		LangChinese:            "%s 没额度（%s），这句没送到她。现在空着、额度可用的：%s。",
+		LangTraditionalChinese: "%s 沒額度（%s），這句沒送到她。現在空著、額度可用的：%s。",
+		LangJapanese:           "%s は利用枠がありません（%s）。このメッセージは届いていません。いま空いていて利用枠のあるメンバー：%s。",
+		LangSpanish:            "%s no tiene cuota (%s): el mensaje no le llegó. Libres y con cuota ahora: %s.",
+	},
+	MsgQuotaDeadUntil: {
+		LangEnglish:            "cooling down until %s",
+		LangChinese:            "额度冷却到 %s",
+		LangTraditionalChinese: "額度冷卻到 %s",
+		LangJapanese:           "%s まで待機中",
+		LangSpanish:            "en espera hasta %s",
+	},
+	MsgQuotaDeadNoReset: {
+		LangEnglish:            "exhausted, no reset time available",
+		LangChinese:            "额度耗尽，恢复时间拿不到",
+		LangTraditionalChinese: "額度耗盡，恢復時間拿不到",
+		LangJapanese:           "利用枠切れ、回復時刻は取得できません",
+		LangSpanish:            "agotada, sin hora de restablecimiento disponible",
 	},
 	MsgQuotaReassignNone: {
-		LangEnglish:            "%s is cooling down until %s; no teammate is confirmed available. The earliest known cooldown ends at %s.",
-		LangChinese:            "%s 额度冷却到 %s，暂无已确认可接手的队友；已知冷却最早到 %s，届时仍需确认恢复。",
-		LangTraditionalChinese: "%s 額度冷卻到 %s，暫無已確認可接手的隊友；已知冷卻最早到 %s，屆時仍需確認恢復。",
-		LangJapanese:           "%s は %s まで待機中です。引き継げるメンバーは確認できていません。既知の待機期限は最も早くて %s です。",
-		LangSpanish:            "%s espera su cuota hasta %s; no hay otro miembro con disponibilidad confirmada. La espera conocida más corta termina a las %s.",
+		LangEnglish:            "%s has no quota (%s): the message did not reach it, and no teammate is confirmed available. The earliest known cooldown ends at %s.",
+		LangChinese:            "%s 没额度（%s），这句没送到她；暂无已确认可接手的队友，已知冷却最早到 %s，届时仍需确认恢复。",
+		LangTraditionalChinese: "%s 沒額度（%s），這句沒送到她；暫無已確認可接手的隊友，已知冷卻最早到 %s，屆時仍需確認恢復。",
+		LangJapanese:           "%s は利用枠がありません（%s）。このメッセージは届いておらず、引き継げるメンバーも確認できていません。既知の待機期限は最も早くて %s です。",
+		LangSpanish:            "%s no tiene cuota (%s): el mensaje no le llegó y no hay otro miembro con disponibilidad confirmada. La espera conocida más corta termina a las %s.",
 	},
 	MsgQuotaReassignBusy: {
-		LangEnglish:            "%s is cooling down until %s; no teammate is confirmed available, so nothing was handed over.",
-		LangChinese:            "%s 额度冷却到 %s，暂无已确认可接手的队友，没换成人。",
-		LangTraditionalChinese: "%s 額度冷卻到 %s，暫無已確認可接手的隊友，沒換成人。",
-		LangJapanese:           "%s は %s まで待機中です。引き継げるメンバーを確認できず、引き継ぎませんでした。",
-		LangSpanish:            "%s espera su cuota hasta %s; no hay otro miembro con disponibilidad confirmada, así que no se reasignó.",
+		LangEnglish:            "%s has no quota (%s): the message did not reach it, and no teammate is confirmed available, so nothing was handed over.",
+		LangChinese:            "%s 没额度（%s），这句没送到她；暂无已确认可接手的队友，没换成人。",
+		LangTraditionalChinese: "%s 沒額度（%s），這句沒送到她；暫無已確認可接手的隊友，沒換成人。",
+		LangJapanese:           "%s は利用枠がありません（%s）。このメッセージは届いておらず、引き継げるメンバーを確認できなかったため、引き継いでいません。",
+		LangSpanish:            "%s no tiene cuota (%s): el mensaje no le llegó y no hay otro miembro con disponibilidad confirmada, así que no se reasignó.",
 	},
-	MsgQuotaReassignPrompt: {
-		LangEnglish:            "%s assigned this to %s, who is cooling down until %s, so it is yours now. Do it as if it had been sent to you, and report in this channel.\nOriginal message:\n%s",
-		LangChinese:            "%s 把这件派给了 %s，她额度冷却到 %s，现在改由你接手。当作派给你的活来做，结果交回本频道。\n原消息：\n%s",
-		LangTraditionalChinese: "%s 把這件派給了 %s，她額度冷卻到 %s，現在改由你接手。當作派給你的活來做，結果交回本頻道。\n原訊息：\n%s",
-		LangJapanese:           "%s が %s に依頼しましたが、%s まで待機中のため、あなたが引き継ぎます。自分への依頼として対応し、このチャンネルに報告してください。\n元のメッセージ：\n%s",
-		LangSpanish:            "%s asignó esto a %s, que espera su cuota hasta %s; ahora es tuyo. Hazlo como si te lo hubieran enviado e informa en este canal.\nMensaje original:\n%s",
+	MsgQuotaDeadYours: {
+		LangEnglish:            " The work is still yours: dispatch it again.",
+		LangChinese:            "这件还在你手上，请重新派。",
+		LangTraditionalChinese: "這件還在你手上，請重新派。",
+		LangJapanese:           "この件はまだあなたの担当です。改めて依頼してください。",
+		LangSpanish:            " El trabajo sigue siendo tuyo: asígnalo de nuevo.",
 	},
 	MsgQuotaCooling: {
 		LangEnglish:            "This role is cooling down until %s, about %s from now.",
@@ -1332,6 +1380,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "見守り：%s の %s が2回連続でエラーになったため、自動再開を止めました。主担当は担当替えか引き継ぎをしてください。",
 		LangSpanish:            "Aviso: %s falló dos veces seguidas en %s; se detuvo la reanudación automática. El rol principal debe reasignar o hacerse cargo.",
 	},
+	MsgWatchHopelessEscalate: {
+		LangEnglish:            "Watch: %s stopped on %s with an error waiting will not fix (a missing key, a lost login or a setup problem); automatic resume stopped. Primary role, fix it or reassign.",
+		LangChinese:            "看门：%s「%s」报了等也不会好的错（缺密钥、登录失效或配置问题），已停止自动接着做，请主角色处理好或换人。",
+		LangTraditionalChinese: "看門：%s「%s」報了等也不會好的錯（缺金鑰、登入失效或設定問題），已停止自動接著做，請主角色處理好或換人。",
+		LangJapanese:           "見守り：%s の %s が待っても直らないエラー（キー未設定、ログイン切れ、設定の問題）で止まったため、自動再開を止めました。主担当は対処するか担当替えをしてください。",
+		LangSpanish:            "Aviso: %s se detuvo en %s por un error que esperar no arregla (falta una clave, sesión caducada o configuración); se detuvo la reanudación automática. El rol principal debe arreglarlo o reasignar.",
+	},
+	MsgWatchHopelessReassigned: {
+		LangEnglish:            "Watch: %s stopped on %s with an error waiting will not fix (a missing key, a lost login or a setup problem); handed it to %s, who continues from the saved stop point.",
+		LangChinese:            "看门：%s「%s」报了等也不会好的错（缺密钥、登录失效或配置问题），已自动改派给 %s，从停点接着做。",
+		LangTraditionalChinese: "看門：%s「%s」報了等也不會好的錯（缺金鑰、登入失效或設定問題），已自動改派給 %s，從停點接著做。",
+		LangJapanese:           "見守り：%s の %s が待っても直らないエラー（キー未設定、ログイン切れ、設定の問題）で止まったため、%s に自動で引き継ぎ、停止点から続けます。",
+		LangSpanish:            "Aviso: %s se detuvo en %s por un error que esperar no arregla (falta una clave, sesión caducada o configuración); se reasignó a %s, que continúa desde el punto guardado.",
+	},
 	MsgWatchFailReassigned: {
 		LangEnglish:            "Watch: %s failed %s twice in a row with errors; handed it to %s, who continues from the saved stop point.",
 		LangChinese:            "看门：%s「%s」连续两次报错，已自动改派给 %s，从停点接着做。",
@@ -1675,6 +1737,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "❌ 錯誤: 啟動 Agent 會話失敗",
 		LangJapanese:           "❌ エラー: Agentセッションの起動に失敗しました",
 		LangSpanish:            "❌ Error: error al iniciar la sesión del agente",
+	},
+	MsgAgentStartupLogHint: {
+		LangEnglish:            "For the full error, run `bothouse daemon logs` and look for `failed to start interactive session`. If you started the bridge manually, check its console output.",
+		LangChinese:            "查看完整错误请运行 `bothouse daemon logs`，搜索 `failed to start interactive session`。手动启动桥接时，请查看其控制台输出。",
+		LangTraditionalChinese: "查看完整錯誤請執行 `bothouse daemon logs`，搜尋 `failed to start interactive session`。手動啟動橋接時，請查看其主控台輸出。",
+		LangJapanese:           "エラーの詳細は `bothouse daemon logs` を実行し、`failed to start interactive session` を探してください。ブリッジを手動で起動した場合はコンソール出力を確認してください。",
+		LangSpanish:            "Para ver el error completo, ejecuta `bothouse daemon logs` y busca `failed to start interactive session`. Si iniciaste el puente manualmente, consulta la salida de su consola.",
+	},
+	MsgAgentStartupSymlinkPrivilege: {
+		LangEnglish:            "Windows denied permission to create a symbolic link. Enable Developer Mode in Windows Settings or run the bridge as administrator.",
+		LangChinese:            "Windows 不允许创建符号链接。请在 Windows 设置中开启「开发人员模式」，或以管理员身份运行桥接程序。",
+		LangTraditionalChinese: "Windows 不允許建立符號連結。請在 Windows 設定中開啟「開發人員模式」，或以系統管理員身分執行橋接程式。",
+		LangJapanese:           "Windows でシンボリックリンクを作成する権限がありません。Windows の設定で開発者モードを有効にするか、ブリッジを管理者として実行してください。",
+		LangSpanish:            "Windows denegó el permiso para crear un enlace simbólico. Activa el Modo para desarrolladores en la configuración de Windows o ejecuta el puente como administrador.",
 	},
 	MsgFailedToDeleteSession: {
 		LangEnglish:            "❌ %s: %v",
@@ -2685,6 +2761,48 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "スケジューラは利用できません。",
 		LangSpanish:            "El programador de tareas no está disponible.",
 	},
+	MsgCronSessionKeyRequired: {
+		LangEnglish:            "Enter a session key. %s",
+		LangChinese:            "请填写会话键。%s",
+		LangTraditionalChinese: "請填寫會話鍵。%s",
+		LangJapanese:           "セッションキーを入力してください。%s",
+		LangSpanish:            "Escribe una clave de sesión. %s",
+	},
+	MsgCronSessionPlatformInvalid: {
+		LangEnglish:            "Cannot use session key %q: platform %q is not configured for project %q. %s",
+		LangChinese:            "无法使用会话键 %q：平台 %q 未在项目 %q 中配置。%s",
+		LangTraditionalChinese: "無法使用會話鍵 %q：平台 %q 未在專案 %q 中設定。%s",
+		LangJapanese:           "セッションキー %q は使えません：プラットフォーム %q はプロジェクト %q に設定されていません。%s",
+		LangSpanish:            "No se puede usar la clave de sesión %q: la plataforma %q no está configurada en el proyecto %q. %s",
+	},
+	MsgCronSessionPlatformPassive: {
+		LangEnglish:            "Cannot use session key %q: platform %q cannot post proactively. %s",
+		LangChinese:            "无法使用会话键 %q：平台 %q 不支持主动发消息。%s",
+		LangTraditionalChinese: "無法使用會話鍵 %q：平台 %q 不支援主動發訊息。%s",
+		LangJapanese:           "セッションキー %q は使えません：プラットフォーム %q はボット側からのメッセージ送信に対応していません。%s",
+		LangSpanish:            "No se puede usar la clave de sesión %q: la plataforma %q no puede publicar proactivamente. %s",
+	},
+	MsgCronSessionContextInvalid: {
+		LangEnglish:            "Cannot use session key %q: it does not resolve to a chat the bot can post to yet. %s",
+		LangChinese:            "无法使用会话键 %q：它还没有可投递的聊天上下文。%s",
+		LangTraditionalChinese: "無法使用會話鍵 %q：它還沒有可投遞的聊天上下文。%s",
+		LangJapanese:           "セッションキー %q は使えません：まだ投稿できるチャットコンテキストがありません。%s",
+		LangSpanish:            "No se puede usar la clave de sesión %q: todavía no corresponde a un chat donde el bot pueda publicar. %s",
+	},
+	MsgCronSessionTargetExample: {
+		LangEnglish:            "Example of a usable session key: %s.",
+		LangChinese:            "可用的会话键示例：%s。",
+		LangTraditionalChinese: "可用的會話鍵範例：%s。",
+		LangJapanese:           "使えるセッションキーの例: %s。",
+		LangSpanish:            "Ejemplo de clave de sesión usable: %s.",
+	},
+	MsgCronSessionTargetPickExisting: {
+		LangEnglish:            "Use the session key of an existing chat; for a new chat, send the bot a message in that chat first.",
+		LangChinese:            "请使用已有聊天的会话键；如果是新聊天，先在那个聊天里给机器人发一条消息。",
+		LangTraditionalChinese: "請使用既有聊天的會話鍵；如果是新聊天，先在那個聊天裡給機器人發一則訊息。",
+		LangJapanese:           "既存のチャットのセッションキーを使うか、新しいチャットでは先にボットへメッセージを送ってください。",
+		LangSpanish:            "Usa la clave de sesión de un chat existente; si es un chat nuevo, envía primero un mensaje al bot en ese chat.",
+	},
 	MsgCronUsage: {
 		LangEnglish:            "Usage:\n/cron add <min> <hour> <day> <month> <weekday> <prompt>\n/cron list\n/cron exec <id>\n/cron del <id>\n/cron enable <id> · /cron disable <id>\n/cron mute <id> · /cron unmute <id>\n/cron setup — write bothouse instructions to agent memory file",
 		LangChinese:            "用法：\n/cron add <分> <时> <日> <月> <周> <任务描述>\n/cron list\n/cron exec <id> 立即执行\n/cron del <id>\n/cron enable <id> · /cron disable <id>\n/cron mute <id> · /cron unmute <id> 静音/取消静音\n/cron setup — 将 bothouse 指令写入 agent 记忆文件",
@@ -3158,6 +3276,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "本頻道模型已切換為 `%s`，保留原對話。",
 		LangJapanese:           "このチャンネルのモデルを `%s` に切り替えました。会話は保持されます。",
 		LangSpanish:            "Modelo cambiado a `%s` para este canal. Se conserva la conversación.",
+	},
+	MsgModelSwitchNotFound: {
+		LangEnglish:            "❌ The upstream has no model `%s`; the model was not changed.\nAvailable: %s\nUpstream said: %s",
+		LangChinese:            "❌ 上游没有模型 `%s`，没有切换。\n可用：%s\n上游原话：%s",
+		LangTraditionalChinese: "❌ 上游沒有模型 `%s`，沒有切換。\n可用：%s\n上游原話：%s",
+		LangJapanese:           "❌ 上流にモデル `%s` がないため、切り替えていません。\n利用可能: %s\n上流の応答: %s",
+		LangSpanish:            "❌ El servicio no tiene el modelo `%s`; no se cambió.\nDisponibles: %s\nRespuesta: %s",
+	},
+	MsgModelNotFound: {
+		LangEnglish:            "❌ The upstream has no model `%s`, so this message was not retried. Pick another with /model.\nUpstream said: %s",
+		LangChinese:            "❌ 上游没有模型 `%s`，这条不再重试。用 /model 换一个模型。\n上游原话：%s",
+		LangTraditionalChinese: "❌ 上游沒有模型 `%s`，這條不再重試。用 /model 換一個模型。\n上游原話：%s",
+		LangJapanese:           "❌ 上流にモデル `%s` がないため、このメッセージは再試行しません。/model で別のモデルを選んでください。\n上流の応答: %s",
+		LangSpanish:            "❌ El servicio no tiene el modelo `%s`; este mensaje no se reintenta. Elige otro con /model.\nRespuesta: %s",
 	},
 	MsgModelChangeFailed: {
 		LangEnglish:            "❌ Failed to change model: %v",

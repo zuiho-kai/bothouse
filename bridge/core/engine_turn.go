@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -89,7 +91,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
-		e.journalTurnEnd(msg.resumedFrom) // #2532: a refused resume is over; left in the journal it came back at every restart
+		e.journalTurnEnd(msg.resumedFrom, outcomeStopped(outcomeReasonWorkspaceRefused)) // #2532: a refused resume is over; left in the journal it came back at every restart
 		return
 	}
 
@@ -166,7 +168,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if msg.inputTurn == nil {
 		emitMessageEvent(e, msg)
 	}
-	defer e.journalTurnEnd(journalTurnID)
+	// The entry ends with the outcome of the last turn run on it (this one, or a queued one
+	// drained into it below), as recorded on state by whatever ended that turn.
+	var state *interactiveState
+	defer func() { e.journalTurnEnd(journalTurnID, state.endedOutcome()) }()
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
@@ -185,7 +190,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if tierModel != "" {
 		e.setTurnModel(interactiveKey, tierModel)
 	}
-	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
+	state = e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
 	if tierModel != "" {
 		e.setTurnModel(interactiveKey, "")
 	}
@@ -259,20 +264,32 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	state.mu.Lock()
 	agentSession := state.agentSession
 	startErr := state.startErr
+	startErrNotice := state.startErrNotice
+	resumeStartFailed := state.resumeStartFailed
+	state.resumeStartFailed = false
 	state.mu.Unlock()
+	// The resume prompt assumes the old context; when the process could not load it
+	// (resumeStartFailed) this turn runs on a fresh session and sends the full fallback.
+	resumeFallback, freshPrompt := msg.resumeFallback, ""
+	if resumeStartFailed && resumeFallback != "" {
+		freshPrompt, resumeFallback = resumeFallback, ""
+		slog.Info("turn resume: saved session not resumable at start, sending the original message in full", "session", interactiveKey)
+	}
 	if agentSession == nil {
+		state.noteOutcome(outcomeBroken(outcomeReasonStartFailed))
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("start session: %s", startErr))
 		text := e.i18n.T(MsgFailedToStartAgentSession)
-		if startErr != "" {
-			// maomao fork: say why, so whoever reads it can act.
+		if startErrNotice != "" {
+			text += "：" + startErrNotice + "\n" + e.i18n.T(MsgAgentStartupLogHint)
+		} else if startErr != "" {
 			text += "：" + truncateRunes(startErr, 200)
 		}
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
 		return
 	}
-	e.journalTurnAgent(journalTurnID, agentSession)      // #618 K1
-	e.armResumeRetry(state, session, msg.resumeFallback) // #618 K4 S1
+	e.journalTurnAgent(journalTurnID, agentSession)  // #618 K1
+	e.armResumeRetry(state, session, resumeFallback) // #618 K4 S1
 	e.cancelAgentSessionIdleClose(state)
 
 	if workspaceDir != "" && e.workspacePool != nil {
@@ -360,16 +377,35 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// quotaCoolingForAt 只在截止值还在 now 之后时才返回非零值，
 		// 所以这里不需要「未知/已过期」的分支。
 		when, wait := quotaCoolingWhen(until), quotaCoolingWait(until, now)
-		// #1549：被 @ 派活时不只回一句冷却，把这条活转给同频道空着的队友（quota_reassign.go）。
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonQuotaCooling, errClassOther, until, "")) // #2885: told; no supervision
+		// #1549 / #2868：被 @ 派活时不只回一句冷却：@ 回派活的人，说没送到并附人选（quota_reassign.go）。
 		if !e.quotaReassignMention(p, msg, until) {
 			e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgQuotaCooling, when, wait))
 		}
+	} else if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && quotaProbeExhausted(e, state.quotaScope) &&
+		e.quotaReassignMention(p, msg, time.Time{}) {
+		// #2868: exhausted with no reset time (Grok's 402 gives none) has no deadline for the branch
+		// above to see, so a teammate's @ started the role, the turn died on the same 402 and the
+		// work went nowhere. A teammate's call gets the same @ back to the caller; a person's call still
+		// starts the role, and so does the hourly cron trial: those are how recovery is found.
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonQuotaCooling, errClassOther, time.Time{}, "")) // #2885: told; no supervision
+		slog.Info("quota exhausted: a teammate's call was not started", "project", e.name, "session", msg.SessionKey)
 	} else if capWait > 0 && msg.inputTurn == nil && !probeCapacity {
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonCapacityDeferred, errClassCapacity, time.Time{}, "")) // re-delivered after the cooldown
 		msg.capacityHeld = true
 		e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, capWait, true)
 	} else {
+		if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && msg.UserID != "" {
+			id := msg.UserID
+			state.botCaller.Store(&id)
+		} else {
+			state.botCaller.Store(nil)
+		}
 		// Local copy, not msg.Content: the caller may still read *msg (data race).
 		content := session.renderReference(msg.Content, msg.Reference)
+		if freshPrompt != "" {
+			content = freshPrompt
+		}
 		images := msg.Images
 		promptContent := content // #2041: a native command is the whole prompt, as typed
 		if !msg.nativeCommand {
@@ -1010,7 +1046,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		if startSessionID != "" && input == nil && e.ctx.Err() == nil {
 			slog.Error("session resume failed, falling back to fresh session",
 				"session_key", sessionKey, "failed_session_id", startSessionID,
-				"error", err, "elapsed", startElapsed)
+				"error", RedactDiagnosticSecrets(err.Error()), "elapsed", startElapsed)
 			// Clear the stale session ID so CompareAndSetAgentSessionID can
 			// write the new ID, matching the relay fallback at line 12640.
 			session.SetAgentSessionID("", agent.Name())
@@ -1054,14 +1090,19 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	if err != nil {
-		slog.Error("failed to start interactive session", "error", err, "elapsed", startElapsed)
+		diagnostic := RedactDiagnosticSecrets(err.Error())
+		slog.Error("failed to start interactive session", "project", e.name, "session_key", ccKey,
+			"agent", agent.Name(), "error", diagnostic, "elapsed", startElapsed)
 		e.emitEvent(HookEvent{
 			Event:      HookEventError,
 			SessionKey: sessionKey,
 			Platform:   p.Name(),
-			Error:      fmt.Sprintf("failed to start session: %v", err),
+			Error:      "failed to start session: " + diagnostic,
 		})
-		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true, startErr: err.Error()}
+		newState := &interactiveState{
+			platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true,
+			startErr: diagnostic, startErrNotice: agentStartupNotice(e.i18n, err, diagnostic),
+		}
 		adoptPendingMessages(placeholder, newState, true)
 		e.interactiveStates[sessionKey] = newState
 		return newState
@@ -1125,6 +1166,8 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		agent:            agent,
 		eventsNeedResync: true,
 		approveAll:       startApproveAll(agent, settings),
+		// a resume asked for (isResume) that fell back to a fresh session
+		resumeStartFailed: isResume && startedFresh,
 	}
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState
@@ -1142,6 +1185,23 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	})
 
 	return newState
+}
+
+func agentStartupNotice(i18n *I18n, err error, diagnostic string) string {
+	if runtime.GOOS == "windows" {
+		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+		var linkErr *os.LinkError
+		if errors.As(err, &linkErr) && linkErr.Op == "symlink" && errors.Is(linkErr, privilegeNotHeld) {
+			return i18n.T(MsgAgentStartupSymlinkPrivilege)
+		}
+	}
+	line := strings.Join(strings.Fields(diagnostic), " ")
+	runes := []rune(line)
+	if len(runes) <= 200 {
+		return line
+	}
+	// Keep the operation at the beginning and the underlying cause at the end.
+	return string(runes[:60]) + " … " + string(runes[len(runes)-137:])
 }
 
 // cleanupInteractiveState removes the interactive state for the given session key
@@ -1211,9 +1271,12 @@ func (e *Engine) cleanupInteractiveState(sessionKey string, expected ...*interac
 
 	// Now delete the state from the map after the session is closed.
 	e.interactiveMu.Lock()
-	// Re-check that the state hasn't been replaced during the close
+	// Re-check that the state hasn't been replaced during the close: delete only the state this
+	// cleanup found. #2851: a reset with no expected state closed a process for two minutes, a new
+	// turn started its own state in that window, and the delete dropped it without closing it; the
+	// next message then started a second process for the same session.
 	currentState, currentOk := e.interactiveStates[sessionKey]
-	if currentOk && len(expected) > 0 && expected[0] != nil && currentState != expected[0] {
+	if currentOk && currentState != state {
 		// Another turn has replaced the state during our close — don't delete it.
 		e.interactiveMu.Unlock()
 		return

@@ -696,33 +696,34 @@ func extractHubSource(dir string) error {
 	})
 }
 
-// portFree: nothing listens on port. Both the wildcard and 127.0.0.1 are tried: a listener on
-// *:port does not stop a bind on 127.0.0.1:port (macOS), and the reverse, so either failing = taken.
+// portFree: nothing on this machine listens on port. Only loopback is touched: binding the
+// wildcard address, even for a moment, makes Windows Firewall ask to allow this program on the
+// network. A 127.0.0.1 bind fails when a 127.0.0.1 or (on Windows) a wildcard listener holds the
+// port; macOS lets a 127.0.0.1 bind share a port with *:port, so a dial on 127.0.0.1 and [::1]
+// catches that wildcard listener (#1961).
 func portFree(port int) bool {
-	for _, host := range []string{"", "127.0.0.1"} {
-		l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
-		if err != nil {
-			return false
-		}
-		l.Close()
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return false
 	}
-	return true
+	l.Close()
+	return !loopbackTaken(port)
 }
 
 // pickHubPort: the hub's own default port when free, else one the OS hands out.
 func pickHubPort() int { return PickFreePort(localHubPort) }
 
 // PickFreePort: preferred when nothing listens on it, else a free port the OS hands out (the
-// hub, the setup wizard's 9820 and the gate's 9930 all pick this way).
+// hub, the setup wizard's 9820 and the gate's 9930 all pick this way). The OS picks on 127.0.0.1
+// (never the wildcard address, see portFree) and portFree confirms nothing answers on it on
+// [::1] or a wildcard listener either (#1961).
 func PickFreePort(preferred int) int {
 	if preferred > 0 && portFree(preferred) {
 		return preferred
 	}
-	// Ask the OS on the wildcard address first so the picked port is free on [::],
-	// [::1] and non-loopback interfaces too, then confirm portFree (both "" and
-	// 127.0.0.1, #1961).
+	last := preferred
 	for range 8 {
-		l, err := net.Listen("tcp", ":0")
+		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			break
 		}
@@ -731,13 +732,9 @@ func PickFreePort(preferred int) int {
 		if portFree(p) {
 			return p
 		}
+		last = p
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return preferred
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return last
 }
 
 func tailFile(path string, n int) string {
