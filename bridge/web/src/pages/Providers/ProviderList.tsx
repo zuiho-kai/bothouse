@@ -13,6 +13,7 @@ import {
 import { cn } from '@/lib/utils';
 import { errorMessage } from '@/components/DSHNotice';
 import { ModelInput } from '@/components/ModelInput';
+import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/providerValidation';
 
 type Tab = 'providers' | 'presets';
 
@@ -254,7 +255,7 @@ function ProviderGrid({
   loading: boolean;
   onEdit: (p: GlobalProvider) => void;
   onDelete: (name: string) => void;
-  t: (k: string) => string;
+  t: (k: string, opts?: any) => string;
 }) {
   if (loading) return <LoadingState label={t('common.loading')} />;
   if (providers.length === 0) {
@@ -288,6 +289,14 @@ function ProviderGrid({
               )}
               {p.thinking && (
                 <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">thinking: {p.thinking}</p>
+              )}
+              {p.incomplete && (
+                <div className="mt-2"><Badge variant="warning">{t('providers.incomplete')}</Badge></div>
+              )}
+              {p.incomplete && p.missing && p.missing.length > 0 && (
+                <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">
+                  {t('providers.missingFields', { fields: formatProviderMissingFields(p.missing, t) })}
+                </p>
               )}
             </div>
             <div className="flex gap-1 ring-1 ring-hairline rounded-control bg-surface/85 backdrop-blur-sm transition-opacity duration-base md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
@@ -681,11 +690,10 @@ function ProviderFormModal({
   isEdit: boolean;
   onClose: () => void;
   onSave: (p: GlobalProvider) => Promise<void>;
-  t: (k: string) => string;
+  t: (k: string, opts?: any) => string;
 }) {
   const [form, setForm] = useState(provider);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [perAgent, setPerAgent] = useState<Record<string, AgentConfigEntry>>(() =>
     buildPerAgentConfigs(provider),
@@ -725,15 +733,16 @@ function ProviderFormModal({
     });
   };
 
+  const final = multiAgent ? mergePerAgentToForm(form, perAgent) : form;
+  const { error, validate, setSaveError } = useProviderFormValidation(final);
+
   const handleSubmit = async () => {
-    if (!form.name) return;
-    setError('');
+    if (!form.name || !validate()) return;
     setSaving(true);
     try {
-      const final = multiAgent ? mergePerAgentToForm(form, perAgent) : form;
       await onSave(final);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSaveError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
