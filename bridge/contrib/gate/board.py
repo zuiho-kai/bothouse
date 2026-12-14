@@ -662,7 +662,7 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False):
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None):
     """ws：th give 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
     assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，th give 取自
@@ -682,6 +682,8 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
             it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []))
         if assigner:
             it["assigner"] = assigner
+        if dispatch_scope:
+            it['dispatch_scope'] = dispatch_scope
         if nxt:
             it["next"], it["next_ts"] = nxt, _deadline(nxt)
         if _cur_channel():

@@ -1,0 +1,143 @@
+"""核对新派任务的真人来源。事件认身份，会话只用于还原截断的正文。"""
+import datetime
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+import _approve
+import _source
+
+
+def digest(body):
+    return hashlib.sha256(body.rsplit('（最新，回这条）', 1)[-1].strip().encode()).hexdigest()
+
+
+def human_turns(chat, start):
+    data = Path(os.environ.get('CC_DATA_DIR') or Path.home() / '.bothouse')
+    bodies = {}
+    turns = []
+    for filename in ('events.jsonl.1', 'events.jsonl'):
+        try:
+            stream = (data / filename).open(encoding='utf-8')
+        except FileNotFoundError:
+            continue
+        with stream:
+            for line in stream:
+                if chat not in line:
+                    continue
+                event = json.loads(line)
+                if (event.get('source') != 'bridge' or event.get('type') != 'message'
+                        or event.get('session_key') != chat):
+                    continue
+                meta = event.get('data') or {}
+                if meta.get('human') is not True or meta.get('trigger') != 'user':
+                    continue
+                stamp = datetime.datetime.fromisoformat(event['time'].replace('Z', '+00:00'))
+                if stamp < start:
+                    continue
+                body = event.get('text') or ''
+                if event.get('request_digest'):
+                    project = event['project']
+                    if project not in bodies:
+                        history, _ = _source.session_history(chat, project, start)
+                        bodies[project] = {digest(content): content for _, role, content in history
+                                           if role == 'user' and isinstance(content, str)}
+                    body = bodies[project].get(event['request_digest'], '')
+                elif body.endswith('...'):
+                    body = ''
+                if len(_source._LATEST.findall(body)) == 1:
+                    _, reply, words = _source.latest_parts(body)
+                elif '（最新，回这条）' in body or body.startswith(_source._CTX_HEAD):
+                    reply, words = '', ''
+                else:
+                    reply, words = _source.reply_parts(body.strip())
+                turns.append((words.strip(), reply, event.get('project')))
+    return turns
+
+
+APPROVAL = re.compile(r'(?:go|ok|做吧?|可以|行|好|上|搞|开工|继续|都做|就这么做)[。！! ]*', re.I)
+READ = re.compile(r'查|看|找|分析|调查|解释|评估|对比|比较|核对|排查|研究|复盘|为什么|怎么回事|原因|方案|只读|读日志|inspect|investigate|explain', re.I)
+ACTION = re.compile(r'修改|改成|改为|改下|改一下|修复|修好|修正|解决|修补|堵住|更新|写入|写进|添加|新增|补上|实现|调整|安装|重建|重启|部署|上线|删除|替换|优化|执行|创建|制作|生成|发布|提交|运行|启动|开机|下线|关闭|换上|压低|清理?|改|修|写|做|加|跑|\b(?:fix|change|update|implement|deploy|create|remove)\b', re.I)
+REPORT = re.compile(r'转述|转发|原话|(?:他|她|别人|对方|同事|有人|助手|机器人)(?:们)?(?:说|让|叫|要求|建议)|(?:他说|她说|据说)|(?:说|建议|要求)[：:]|\b(?:said|told me|suggested)\b', re.I)
+QUESTION = re.compile(r'为什么|为啥|怎[么样]|如何|是否|是不是|能不能|要不要|可不可以|该不该|什么原因|[?？吗么]|\b(?:why|how|should)\b', re.I)
+QUOTED = re.compile(r'```.*?```|`[^`]*`|「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|^\s*>.*?$', re.S | re.M)
+NEGATIVE = re.compile(r'(?:不要|无需|不用|禁止|不许|不得|别|不|勿|不能)(?:再|去|直接|自动|擅自|动手|做任何|进行)?(?:' + ACTION.pattern + r')[^，。；\n]*', re.I)
+
+
+def scope(words, approved=False):
+    own = QUOTED.sub('', words).strip()
+    if REPORT.search(own) or re.search(r'(?:不必|先别|别再|不要|别动|暂缓|不用|先不|无需|只问|仅讨论|仅分析|只分析|只看|只查|只读)', own):
+        return 'read' if READ.search(own) else ''
+    if re.search(r'^(?:转|摘录|引用|讨论|原文|对话|命令)[：:]|^[^\n：:]{1,24}[说问][：:，,]', own):
+        return ''
+    for clause in reversed(re.split(r'[。；\n]', own)):
+        clause = clause.strip()
+        if QUESTION.search(clause) or (not approved and NEGATIVE.search(clause)):
+            continue
+        if re.search(r'^(?:请|你|帮我|麻烦你|先|只|给我|你帮我|\s)*(?:查|看|找|分析|解释|讨论|评估|研究|调查|说说|给.*方案)', clause):
+            continue
+        if not approved and re.search(r'建议|考虑|如果|假如|想知道|能否|要是|好像|好奇|打算|已经|之前|昨天|刚才|想问|讨论|可否|过了|了[，,]|了$', clause):
+            continue
+        if ACTION.search(NEGATIVE.sub('', clause)) and (approved or re.match(r'^(?:请|你|帮我|麻烦|先|直接|赶紧|现在|去|把|给|将|继续|接着|再|照|按|please\b)', clause, re.I) or ACTION.match(clause) or re.search(r'(?:一下|一轮.*|起来|掉|好|成.+|吧)$', clause)):
+            return 'execute'
+    return 'read' if READ.search(own) else ''
+
+
+def proposal(reply):
+    body = re.sub(r'^\[(?:replying to [^:\n]+:|回复 [^：\n]+：)\s*', '', reply).removesuffix(']')
+    parts = [part.strip() for part in re.split(r'[。！？\n]', body) if part.strip()]
+    suggested = [part for part in parts if re.search(r'建议|提议|可以帮你|我来|我会|要不要我|我可以|I (?:can|suggest)', part, re.I)]
+    if suggested:
+        return suggested[-1] if len(suggested) == 1 or re.search(r'建议|提议', suggested[-1]) else ''
+    return parts[0] if len(parts) == 1 else ''
+
+
+def same_subject(source, task, grams):
+    def topics(value):
+        return grams(re.sub(r'建议|帮我|请你|一下|直接|只读|问题|这个|那个|要求|然后|先把|不要|不能|用户|一个|把|将|给|请|你', ' ', ACTION.sub(' ', READ.sub(' ', value))))
+    left, right = topics(source), topics(task)
+    common = left & right
+    return source == task or bool(common and (min(len(left), len(right)) == 1 or len(common) >= 2))
+
+
+def check(text, task, turns, grams):
+    if not turns or not _source.is_user('用户', turns[-1][0]):
+        raise ValueError('没有可核实的本轮真人正文，图片、点名和内部建议不能派活')
+    latest, reply, project = turns[-1]
+    if project != os.environ.get('CC_PROJECT'):
+        raise ValueError('最新真人消息属于另一个接话角色')
+    quote = _approve.section(text, _approve.QUOTE_SEC)
+    approved = bool(APPROVAL.fullmatch(latest) or _approve.approval_only(latest))
+    source = proposal(reply) if approved else latest
+    if approved and not source:
+        raise ValueError('短答没有指向可核实的具体提议')
+    if len(re.findall(r'^#+\s*用户原话\s*$', text, re.M)) != 1:
+        raise ValueError('需要唯一的用户原话节')
+    known = {words for words, _, _ in turns if words}
+    cited = []
+    for line in ([quote.strip()] if quote.strip() in known else quote.splitlines()):
+        if line not in known:
+            line = re.sub(r'^\s*(?:[-*>•]\s*)?(?:用户(?:说)?[：:]?\s*)?', '', line).strip()
+        if not line:
+            continue
+        if approved and _approve.ITEM.match(line):
+            if _approve.body_of(_approve.ITEM.match(line).group(2)) not in reply:
+                raise ValueError('提议不在这次回复引用的消息里')
+            continue
+        if line not in known and line.startswith('「') and line.endswith('」'):
+            line = line[1:-1]
+        if line not in known:
+            raise ValueError('用户原话含未核实的内容，请逐条照抄真人正文，内部建议另列')
+        cited.append(line)
+    if not cited or cited[-1] != latest:
+        raise ValueError('原话末条与所属频道最新真人正文不一致')
+    mode = scope(source, approved)
+    if not mode or not same_subject(source, task, grams):
+        raise ValueError('真人请求或被回复提议与派活内容不符，不能借用其他事项的同意')
+    if mode == 'read':
+        request = task + '\n' + text.replace(quote, '', 1)
+        if not READ.search(task) or ACTION.search(NEGATIVE.sub('', request)):
+            raise ValueError('只获准调查，任务标题和验收均不得要求修改')
+    return mode, source
