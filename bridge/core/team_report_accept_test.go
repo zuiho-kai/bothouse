@@ -36,6 +36,26 @@ func heldFixture(t *testing.T) (*Engine, *reportTestPlatform, *TimerStore, *team
 
 const acceptBody = "[report] #46 背景：你让我修汇报。\n改好了，已上线\n要你做的：没有。\n给你的：无\n我加的：无\n细节：日志在工作区"
 
+func TestReleaseText3106(t *testing.T) {
+	for _, test := range []struct {
+		report         pendingReport
+		verdict, label string
+	}{
+		{pendingReport{}, "ok", "验收通过"},
+		{pendingReport{Waiting: true}, "ok", "等待外部条件"},
+		{pendingReport{Batch: true}, "ok", "分批进展"},
+		{pendingReport{Failed: true}, "ok", "任务未完成"},
+		{pendingReport{}, "", leadUncheckedMark},
+	} {
+		for _, text := range []string{"📬「任务」\n\n成果\n\n📌 [任务](https://example.org)", "③做了一半【任务】成果"} {
+			got := test.report.releaseText(text, test.verdict)
+			if !strings.Contains(got, test.label) || strings.Contains(got, "验收通过") != (test.label == "验收通过") || !strings.Contains(got, "成果") || strings.Contains(text, "📌") && !strings.HasSuffix(got, "📌 [任务](https://example.org)") {
+				t.Errorf("release %q = %q", test.label, got)
+			}
+		}
+	}
+}
+
 func holdForTest(t *testing.T, e *Engine, p Platform, item *teamTaskBoardItem, doubt string) {
 	t.Helper()
 	e.holdReportForLead(e.ctx, p, "chat1", "ws1", "橘", acceptBody, exitWSKey, 46, "背景：你让我修汇报。\n改好了，已上线\n要你做的：没有。\n我加的：无", doubt, "", item)
