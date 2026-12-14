@@ -59,7 +59,7 @@ function SettingsGroupHeading({ title, hint, testid }: { title: string; hint: st
   );
 }
 
-export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } = {}) {
+export default function GlobalSettings({ hideHeader, hideAppearance }: { hideHeader?: boolean; hideAppearance?: boolean } = {}) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -199,7 +199,7 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
         title={t('settings.instantGroupTitle', 'Applies immediately')}
         hint={t('settings.instantGroupHint', 'Changes in this group are saved as soon as you click them; the save button below is not needed.')}
       />
-      <ThemeSettingCard />
+      {!hideAppearance && <ThemeSettingCard />}
       <AvatarStyleSettingCard />
       <AutostartSettingCard />
 
@@ -212,13 +212,15 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.general', 'General')}</h3>
         <div className="space-y-4 max-w-lg">
-          <Select
-            label={t('settings.language', 'Language')}
-            value={language}
-            onChange={setLanguage}
-            options={languageOptions}
-            hint={t('settings.languageHint', 'Only the bot\'s start/progress/error notices in chat; the web panel language is in the top-right corner. Empty means auto-detect.')}
-          />
+          <div id="settings-bot-language">
+            <Select
+              label={t('settings.language', 'Language')}
+              value={language}
+              onChange={setLanguage}
+              options={languageOptions}
+              hint={t('settings.languageHint', 'Only the bot\'s start/progress/error notices in chat; the web panel language is in the top-right corner. Empty means auto-detect.')}
+            />
+          </div>
           <Select
             label={t('settings.attachmentSend', 'Attachment send')}
             value={attachmentSend}
