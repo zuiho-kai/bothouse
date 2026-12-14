@@ -161,7 +161,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
   const next = nextCli(usable) ?? (usable.some(c => c.kind === 'ready' || c.kind === 'scan') ? undefined : later[0]?.cli)
 
   // Back from the browser after 一键登录 (or from a terminal after a hand install): check again (old page 2188).
-  const waiting = cards.some(c => c.kind === 'login' || c.kind === 'missing') || Object.keys(data.loggingIn).length > 0
+  const waiting = ((cardShown || installOpen) && [...cards, ...more].some(c => c.kind !== 'ready')) || Object.keys(data.loggingIn).length > 0
   useEffect(() => {
     if (!available || !waiting || typeof window === 'undefined') return
     const onFocus = (): void => { void actions!.checkClis() }
@@ -188,6 +188,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
   const labelOf = (cli: string): string => [...cards, ...more].find(c => c.cli === cli)?.label ?? cli
 
   const on: RowHandlers = {
+    recheck() { void actions?.checkClis() },
     install(cli) { join(cli); patchUi(cli, { error: undefined, commandCopy: undefined }); void actions?.installCli(cli) },
     togglePrompt(cli) {
       if (ui[cli]?.prompt !== undefined) { patchUi(cli, { prompt: undefined, promptCopy: undefined }); return }

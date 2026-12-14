@@ -750,7 +750,8 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		}
 		return fmt.Errorf("session %q is busy", sessionKey)
 	}
-	restoreModel := applyAcceptModel(e, job, sessionKey, iKey, agent, sessions)
+	restoreModel := sync.OnceFunc(applyAcceptModel(e, job, sessionKey, iKey, agent, sessions))
+	msg.postTurnRestore = restoreModel
 	defer restoreModel()
 	// #1562: a forward into a workspace whose last turn ended with an API error starts fresh.
 	if job.Forward {

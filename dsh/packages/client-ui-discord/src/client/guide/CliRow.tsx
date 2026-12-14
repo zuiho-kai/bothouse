@@ -31,6 +31,7 @@ export interface RowUi {
 
 /** What a row can ask useGuide to do. */
 export interface RowHandlers {
+  recheck(): void
   install(cli: string): void
   togglePrompt(cli: string): void
   copyPrompt(cli: string): void
@@ -64,7 +65,7 @@ function rowTitle(card: CliCard, t: T): string {
 export function CliRow({ card, data, ui, on, t, emphasis }: CliRowProps) {
   const collabUrl = useCollabUrl()
   const icon = cliIcon(card.cli)
-  const job = data.installs[card.cli]
+  const job = card.kind === 'missing' ? data.installs[card.cli] : undefined
   const loggingIn = data.loggingIn[card.cli] === true
   const ready = card.kind === 'ready'
   const failed = job?.state === 'failed'
@@ -74,6 +75,8 @@ export function CliRow({ card, data, ui, on, t, emphasis }: CliRowProps) {
   if (job?.state === 'running') desc = t('guideInstalling', { sec: String(job.elapsed_s ?? 0) }) + (job.line ? ' · ' + job.line : '')
   else if (job?.state === 'done') desc = t('guideInstallDone')
   else if (card.kind === 'ready') desc = t('guideDescReady')
+  else if (card.kind === 'unknown') desc = t('guideDescUnknown')
+  else if (card.kind === 'offline') desc = t('guideDescOffline')
   else if (card.kind === 'connect') desc = t('guideDescConnect')
   else if (card.kind === 'login') desc = card.cli === 'dsh' ? t('guideDescLoginApi') : t('guideDescLogin')
   else if (card.kind === 'missing') desc = t('guideDescMissing')
@@ -82,6 +85,7 @@ export function CliRow({ card, data, ui, on, t, emphasis }: CliRowProps) {
   let button: { label: string; run?: () => void; primary?: boolean } | undefined
   if (job?.state === 'running') button = { label: t('guideWaitInstalling') }
   else if (job?.state === 'done') button = { label: t('guideWait') }
+  else if (card.kind === 'unknown' || card.kind === 'offline') button = data.checking ? { label: t('guideWaitChecking') } : { label: t('guideRescan'), run: on.recheck, primary: true }
   else if (card.kind === 'missing') button = failed ? { label: t('guideRetry'), run: () => { on.install(card.cli) }, primary: true } : { label: t('guideInstall'), run: () => { on.install(card.cli) }, primary: true }
   else if (card.kind === 'connect') button = ui.connecting === true ? { label: t('guideConnecting') } : { label: t('guideConnect'), run: () => { on.connect(card.cli) }, primary: true }
   else if (card.kind === 'login' && card.cli === 'dsh') button = { label: ui.apiOpen === true ? t('guideApiHide') : t('guideApi'), run: () => { on.toggleApi(card.cli) }, primary: ui.apiOpen !== true }
@@ -137,7 +141,8 @@ export function CliRow({ card, data, ui, on, t, emphasis }: CliRowProps) {
           )}
         </>
       )}
-      {ui.error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{ui.error}</div>}
+      {card.kind === 'login' && data.loginFailed?.[card.cli] && <div className="bh-feedback" data-tone="error" role="alert">{t('guideSignInAgain')}</div>}
+      {!ready && ui.error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{ui.error}</div>}
       {ui.prompt !== undefined && (
         <div className={css.prompt}>
           <div className={css.rowDesc}>{t('guideAiPromptLead')}</div>
