@@ -469,6 +469,9 @@ func runCuaTapTool(ctx context.Context, spec cuaToolSpec, call TapCall) ([]TapCo
 	if err != nil {
 		return nil, err
 	}
+	if err := cuaCheckPermissions(ctx, spec.cuaName, parsed); err != nil {
+		return nil, err // #3061: a missing grant is said with where to turn it on, not an empty result
+	}
 	res, err := cuaCallToolFn(ctx, spec.cuaName, parsed)
 	if err != nil {
 		return nil, err
@@ -483,6 +486,11 @@ func runCuaTapTool(ctx context.Context, spec cuaToolSpec, call TapCall) ([]TapCo
 			msg += "\nBackground input is unavailable for this target; do not auto-retry in foreground. Ask the user by calling explicitly with delivery_mode=\"foreground\"."
 		}
 		return nil, errors.New(msg)
+	}
+	if spec.cuaName == "check_permissions" && cuaPermissionGate {
+		if note := cuaPermissionNote(res.Text); note != "" {
+			return []TapContent{{Type: "text", Text: note + "\n\n" + strings.TrimSpace(res.Text)}}, nil
+		}
 	}
 	if len(res.Content) == 0 {
 		return []TapContent{{Type: "text", Text: res.Text}}, nil
