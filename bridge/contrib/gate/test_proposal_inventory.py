@@ -50,6 +50,23 @@ class ProposalInventory(unittest.TestCase):
         for detail in ("画像按人选择", "会话开场推送", "引用反馈"):
             self.assertIn(detail, ctxsvc.as_doc(block)["desc"])
 
+    def test_empty_catalog_keeps_independent_runtime_evidence(self):
+        search = self.root / "bin" / "search.py"
+        search.parent.mkdir()
+        search.touch()
+        self.records.clear()
+        for enabled, expected in ((True, "已配置每天"), (False, "夜间结算启用未核实")):
+            with self.subTest(enabled=enabled), patch.multiple(ctxsvc, MEMVOTE=search, FORUM_NIGHT=enabled):
+                caps = ctxsvc.memory_caps([self.root], None)
+                block, = ctxsvc.proposal_items("别人家按兴趣给人挑帖子，和咱们比还差啥？", caps=caps)
+                details = ctxsvc.as_doc(block)["desc"]
+                self.assertIn("系统目录和同类事项未匹配", details)
+                self.assertIn("自报只记引用，不算赞", details)
+                self.assertIn(expected, details)
+                self.assertNotIn("能力未核实", details)
+                if not enabled:
+                    self.assertNotIn("已配置每天", details)
+
     def test_previously_rejected_direction(self):
         folder = self.root / "feed"
         folder.mkdir()

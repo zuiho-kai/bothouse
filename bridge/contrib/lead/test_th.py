@@ -62,6 +62,8 @@ class ThTest(unittest.TestCase):
     def test_no_without_conclusion_refused(self):
         r = self.th("no", "1", "第 2 条没过")
         self.assertNotEqual(r.returncode, 0)
+        self.assertIn('th no 1 "能定：', r.stderr)
+        self.assertNotIn("暂停", r.stderr)
         for part in ("现在能定什么", "还缺什么", "下一棒是谁"):
             self.assertIn(part, r.stderr)
 
@@ -79,6 +81,8 @@ class ThTest(unittest.TestCase):
         p.write_text(TASK, encoding="utf-8")
         r = self.th("give", "--notes", str(p), "--short", "列表分页", "列表接口改分页")
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("只能确认已接", r.stdout)
+        self.assertIn("送达回执前不要报完成", r.stdout)
         items = self.board()
         self.assertEqual(len(items), 1)
         it = items[0]
@@ -118,6 +122,7 @@ class ThTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         wake = [c for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
         self.assertTrue(any("每一条都达到就当场交回" in " ".join(c["argv"]) for c in wake), wake)
+        self.assertTrue(any("未知事实可省略、留空或标明待确认" in " ".join(c["argv"]) for c in wake), wake)
 
     def test_give_refuses_inside_a_workspace_session(self):
         """工作区会话里交新活会把归属记成工作区频道：拒绝，不上板、不认领、不叫醒；聊天频道照常。"""

@@ -1632,17 +1632,17 @@ def memory_caps(roots, own):
         rows.append("- 记忆推送：只在会话开场那一轮和用户换了话题那一轮按话题推相关页（标题和行尾 [#编号]），其余轮不推；"
                     "上下文里没有的、用户提到以前的事，自己跑上面的查询命令，前 3 条命中直接带整节正文")
     if MEMVOTE.exists():
-        night = "；每天 05:30 夜间结算：看引用那轮用户下一句是不是纠正，记成败" if FORUM_NIGHT else ""
-        rows.append(f"- 记忆论坛：推送的定案、经验条行尾带 10 位编号，用到哪条就 `python3 {_shown(MEMVOTE, Path('/'))} +编号` 记引用（页面和卡片的 8 位编号是取正文用的，不投）{night}；"
-                    "按 Reddit best 排序，低分条折叠沉底、不删" + ("" if FORUM else "（排序模块没装，这项未生效）"))
+        night = "已配置每天 05:30 夜间结算" if FORUM_NIGHT else "夜间结算启用未核实"
+        ranking = "按 Reddit best 排序，低分条折叠沉底、不删" if FORUM else "排序模块未加载"
+        rows.append(f"- 记忆论坛：角色自报只记引用，不算赞。结算按引用后用户下一句是否纠正记成败，{night}。{ranking}。"
+                    f"推送的定案、经验条行尾带 10 位编号，用到哪条就 `python3 {_shown(MEMVOTE, Path('/'))} +编号` 记引用（页面和卡片的 8 位编号是取正文用的，不投）")
     if PROFILE and any((roots[0] / PROFILE).glob(PROFILE_PAGE.format(key="*"))):
         rows.append(f"- 懂你画像：每人一页（{_shown(PROFILE, roots[0])}/{PROFILE_PAGE.format(key='<平台>-<账号 id>')}），"
                     "夜里从各人原话重写；谁发这条消息就推谁那页，一个会话推一次")
     body = "\n".join(rows)
     tag = hashlib.sha1(body.encode()).hexdigest()[:6]
     return [{"path": f"【记忆能力 {tag}】", "desc": (
-        "这套系统开着下面这些记忆功能。有人问 llm wiki、记忆论坛、长期记忆开没开，按这里答「开了，测试中」，"
-        "说清是什么，需要时现场跑查询命令给他看；不说没有。没列出的才是没开。\n" + body)}]
+        "以下是当前能查到的记忆功能。按每项的实现、启用和实测证据回答，需要时现场查询。未列出的状态待核实。\n" + body)}]
 
 
 # ---- 已定的方向和做法（llm-wiki 页的「关键事实」「决策与踩坑」两段）----

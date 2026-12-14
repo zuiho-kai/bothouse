@@ -48,6 +48,7 @@ EXIT_FAIL, EXIT_CONFIG = 1, 3
 TIERS = {"普通": "work", "normal": "work", "难": "hard", "hard": "hard"}
 TIER_NAME = {"work": "干活档", "hard": "难活档"}
 WATCH_PARK_WHY = "watch: no progress"  # 桥 core/team_watch.go watchParkWhy：看门判没进展停下的
+REWORK_REASON = '能定：<已核实的事实>；还缺：<哪条没过、要补什么>；下一棒：原工作区'
 
 # 子命令 → （一行用法，说明）。说明只进总用法；说明里的第二行起是总用法里缩进的补充行。
 USAGE = {
@@ -60,7 +61,7 @@ USAGE = {
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
            "主角色放行，交回贴给用户\n带成品路径：先把成品和原件并排判过，过了连成品一起发给用户（照原件做的活，成品只能这样发）"),
-    "no": ('th no <编号> "<哪条没过、要补什么>"', "主角色打回，活回工作区返工"),
+    "no": (f'th no <编号> "{REWORK_REASON}"', "主角色打回，活回工作区返工"),
     "again": ('th again [--user] [--model <id>] <编号> "<要补的话>"',
               "停下的活（暂停、等答复）或已收口的活，带着这句话重新交给工作区（编号、任务文件、归属不变）\n"
               "--user：这句是用户原话，原样记进任务文件；--model 换个模型接着做"),
@@ -237,6 +238,7 @@ def kickoff(task, nid, path, text, again="", tier=""):
             + (f"{tier}\n" if tier else "")
             + f"开工先按原话判断：明确的小事直接办。若有相互牵制的目标、跨领域取舍或选错代价大，不等用户点名，先找现成事实，再运行 bothouse relay discuss --board {nid} --focus 'A 做法一，B 做法二，原话限制与已查事实'，用 --prefer 项目名,项目名 优先找互补成员。只在允许团队协作且原话可与团队共享时调用，单人模式按授权用子任务。\n"
             + "把意见当建议，逐项对照原话，排除跑偏和未授权动作，分歧查原件。意见不足就用已有证据继续，关键决定才问。记录取舍、优先级、负责人和依赖，并行做互不依赖的部分，直接执行到交付。原话变更重新对照，叫停立即停。交回附实际产物与核验依据，不转发内部讨论。\n"
+            + "制作成品时，事实和数字须有原话或已核实资料支撑。建议和自主安排写明用途。未知事实可省略、留空或标明待确认，不编造数据，不拿占位内容冒充已完成的要求。\n"
             + f"任务文件全文在下面（{path}）。只做这份文件里的事；用户原话是准绳，做到「验收标准」每一条都有证据为止；每一条都达到就当场交回，不再加做，原话外想到的改进写进交回，不当场做。开工先核验收数字与禁区是否冲突，冲突先 th ask 改线再跑。怎么做你定。\n"
             f"做完写一份交回文件：第一行一句话结论；然后逐条验收标准写做到没有、证据在哪（文件路径、命令输出、链接）；"
             f"最后写你偏离了什么、多做了什么、有什么担心，以及空行后细节末尾的剩余项表（项｜任务卡号/待开卡｜负责人｜检查时间或放弃原因；没有写「剩余项：无」，不写无卡号的「我自己收」）。卡住要人定的，也写进交回照样交。\n"
@@ -475,7 +477,7 @@ def give(argv):
             print(f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
     print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else f"，{TIER_NAME[to[6]]} {to[4]}" if to[6] else "")
           + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
-          + "。本轮到此结束，交回后系统叫你验收。")
+          + "。本轮到此结束，交回后系统叫你验收。此时只能确认已接，收到送达回执前不要报完成或请用户查收。")
 
 
 def goal(argv):
@@ -536,7 +538,7 @@ def against_original(nid, it, chat, files):
         bad, passed = deliver.exit_check(files, "", nid)
         shots, said = [], "\n\n".join(one["text"] for one in passed)
     if bad:
-        die(f"#{nid} 成品对原件没过，没放行：\n  " + "\n  ".join(bad) + f"\n成品不对就打回：th no {nid} \"<哪里不对>\"")
+        die(f"#{nid} 成品对原件没过，没放行：\n  " + "\n  ".join(bad) + f'\n成品不对就打回：th no {nid} "{REWORK_REASON}"')
     return list(shots), said
 
 
@@ -795,7 +797,7 @@ def no(argv):
         bad_args("no")
     nid, why = int(argv[0]), argv[1].strip()
     if not board.pause_conclusion_ok(why):
-        die(board.PAUSE_HINT)
+        die(f'退回要写一行结论，三件都要有：现在能定什么、还缺什么、下一棒是谁。请补全后重试：th no {nid} "{REWORK_REASON}"')
     it = on_board(nid) or board.item_by_id(nid) or {}
     if os.path.isfile(str(it.get("where") or "")):  # 返工也要过参照路径这一关：先查，免得撤了汇报却派不出去
         refs_or_die(it["where"], Path(it["where"]).read_text(encoding="utf-8") + "\n\n## 这次带的话\n" + why)
