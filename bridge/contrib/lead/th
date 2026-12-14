@@ -253,10 +253,17 @@ def pick(chat, task, nid, project, own="", leave=False):
 
 
 def kickoff(task, nid, path, text, again="", tier=""):
+    original = section(text, QUOTE)
+    decision = ""
+    if not again and original:
+        decision = (f"【决策依据·用户原话】\n{original}\n"
+                    "先从这段原话识别待决定的取舍。多个目标争用有限资源且由你分配时，先咨询再定分配。"
+                    "派活标题和验收稿中未经用户确认的分配只是备选，不能据此跳过咨询或要求照搬。\n")
     # 首句别改：contrib/gate/ctxsvc.py 的 _KICK_TASK 靠它认任务
     return (f"你是工作区频道里的主角色，从主频道接手一整块大活：{task}（任务板 #{nid}）。\n"
             + (f"这件活之前停下过，现在接着做。{again}\n" if again else "")
             + (f"{tier}\n" if tier else "")
+            + decision
             + f"开工先按原话判断：明确的小事直接办。若有相互牵制的目标、跨领域取舍或选错代价大，不等用户点名，先找现成事实，再运行 bothouse relay discuss --board {nid} --focus 'A 优先哪个目标，B 优先哪个目标'，用 --prefer 项目名,项目名 优先找互补成员。咨询只引用原话中的目标，不预填结论或额外数量。只在允许团队协作且原话可与团队共享时调用，单人模式按授权用子任务。\n"
             + "列备选方案前先分清硬性约束和可调目标。上限、必需内容、交付范围不能作为取舍选项。把意见逐项对照原话，违反约束的建议即使一致也不采纳，分歧查原件。意见不足就用已有证据继续，关键决定才问。记录取舍、优先级、负责人和依赖，并行做互不依赖的部分，直接执行到交付。原话变更重新对照，叫停立即停。交回附实际产物与核验依据，不转发内部讨论。\n"
             + "咨询后只记录采纳的目标和理由。独立核算原话授权的分配，分项之和须符合总量。制作前先分清有出处的事实、自己决定的安排和未知项。事实和数字须有原话或已核实资料支撑。建议和自主安排写明用途。未知事实可省略、留空或标明待确认，不编造数据，不拿占位内容冒充已完成的要求。\n"
@@ -504,7 +511,7 @@ def give(argv):
             print(f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
     print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else f"，{TIER_NAME[to[6]]} {to[4]}" if to[6] else "")
           + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
-          + "。本轮到此结束，交回后系统叫你验收。此时只能确认已接，收到送达回执前不要报完成或请用户查收。")
+          + "。本轮到此结束，交回后系统叫你验收。此时只能确认已接，不承诺尚待取舍的方案，收到送达回执前不要报完成或请用户查收。")
 
 
 def goal(argv):
