@@ -1042,6 +1042,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         first = next((h for h in hits if (h[0], h[1]) == rep_of.get(h[0])), None)
         if first is not None and hits[0] != first:
             hits = [first] + [h for h in hits if h is not first]
+    rank_of = {(h[0], h[1]): i for i, h in enumerate(hits)}  # 行在判相关后名单里的名次：五条名额按它取，不按页（#3046，_cap_pages）
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
@@ -1061,7 +1062,8 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
                 mark = "【旧】"
         if th:
             shown_th.add(th["tid"])
-            rows = [dict(r, weak=True) if weak else r for r in _thread_rows(th, rel, root, line, mark, need)]
+            rows = [dict(r, weak=True, rk=rank_of.get((rel, ln))) if weak else dict(r, rk=rank_of.get((rel, ln)))
+                    for r in _thread_rows(th, rel, root, line, mark, need)]
             if rows:
                 line_of.setdefault(rows[0]["id"], line)
             for r in rows:  # 旧楼逐条排到最后，新的照常
@@ -1073,6 +1075,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         fold = FORUM.label(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root)) if FORUM else ""
         row = _row(rel, line, f"{ln}: {fold}{mark}{one_sentence(line, need) or _title(line)}{exp_tag(rel, line)}", root=root, ln=ln)  # 命中那一句+编号（11-30），整行原文在正文库；角色 wiki 的条也能投（编号只看这行内容）
         line_of.setdefault(row["id"], line)
+        row["rk"] = rank_of.get((rel, ln))
         if weak:
             row["weak"] = True
         if "【旧】" in mark:
@@ -1088,7 +1091,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         for rel, r in defer:
             if rel != lastrel:  # 别的页的行写全路径，否则行号对不上那页
                 r = dict(r, text=f"{_shown(rel, root)}:{r['text']}")
-            last["rows"].append(r)
+            last["rows"].append(dict(r, rk=10**6))  # 旧说法不按名次往前提，仍排在最后
     items = list(pages.items())
     if len(items) > k and not defer:  # 没有旧说法要沉底：多留的那页不推
         items = items[:k]
@@ -2345,6 +2348,15 @@ def _cap_pages(items, own_paths):
         for i, w in enumerate(items):
             if _hit_page(w):
                 groups[w["path"] in own_paths].extend((i, r) for r in w["rows"] if bool(r.get("more")) == late)
+        if not late:  # 名额按判相关后的名次取，不按页先后（#3046）：页按首行排，排第一的页有 9 行对题的行时，
+            # 排第二的答案行（另一页）原来轮不到五条名额（241 题 43 题这样掉）。没名次的行（经验）跟着前一行的位置，旧说法排最后。
+            for g in groups:
+                rk, keyed = -1, []
+                for n, (i, r) in enumerate(g):
+                    rk = r["rk"] if r.get("rk") is not None else rk  # 没名次：接在前一行后面（同名次按原先后）
+                    keyed.append((rk, n, i, r))
+                g.clear()
+                g.extend((i, r) for _, _, i, r in sorted(keyed, key=lambda x: (x[0], x[1])))
     selected = collections.defaultdict(list)
     seen = set()
     left = TURN_ROWS
