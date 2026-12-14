@@ -333,6 +333,24 @@ func (s *TimerStore) add(job *TimerJob, once bool) (bool, error) {
 	return true, nil
 }
 
+// addKeepUnsaved is add for a wake that must happen even when it cannot be written
+// down (#3053: the data disk was full, jobs.json could not be saved, and the cron
+// failure wake was dropped). The job stays in memory and runs; only a restart
+// before it fires loses it. The save error is returned for logging, not as refusal.
+func (s *TimerStore) addKeepUnsaved(job *TimerJob, once bool) (added bool, saveErr error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if once {
+		for _, existing := range s.jobs {
+			if existing.ID == job.ID {
+				return false, nil
+			}
+		}
+	}
+	s.jobs = append(s.jobs, job)
+	return true, s.save()
+}
+
 func (s *TimerStore) Remove(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -700,6 +718,24 @@ func (ts *TimerScheduler) AddJob(job *TimerJob) error {
 }
 
 func (ts *TimerScheduler) addJob(job *TimerJob, once bool) error {
+	return ts.addJobWith(job, func() (bool, error) { return ts.store.add(job, once) })
+}
+
+// addJobUnsaved queues a one-shot job that must run even when jobs.json cannot be
+// written (disk full, read-only data dir): a failed save is only a warning and the
+// job runs from memory (#3053). Only the cron failure wake uses it; handback wakes
+// keep addJob, whose callers rely on a nil error meaning the wake is on disk.
+func (ts *TimerScheduler) addJobUnsaved(job *TimerJob) error {
+	return ts.addJobWith(job, func() (bool, error) {
+		added, saveErr := ts.store.addKeepUnsaved(job, true)
+		if saveErr != nil {
+			slog.Warn("timer: job not saved to disk; it runs from memory and is lost on restart", "id", job.ID, "error", saveErr)
+		}
+		return added, nil
+	})
+}
+
+func (ts *TimerScheduler) addJobWith(job *TimerJob, add func() (bool, error)) error {
 	if err := validateTimerJob(job); err != nil {
 		return err
 	}
@@ -709,7 +745,7 @@ func (ts *TimerScheduler) addJob(job *TimerJob, once bool) error {
 		ts.mu.Unlock()
 		return fmt.Errorf("timer scheduler is stopped")
 	}
-	added, err := ts.store.add(job, once)
+	added, err := add()
 	if err != nil {
 		ts.mu.Unlock()
 		return err
