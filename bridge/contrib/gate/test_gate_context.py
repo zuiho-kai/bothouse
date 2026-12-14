@@ -110,7 +110,7 @@ class T(unittest.TestCase):
         row = "4: 代理端口 7890 [#9fbdf5b7eb]"
         self.assertEqual(out, {"wiki": [{"path": (w / "infra/vps.md").as_posix(), "desc": "VPS 一览 | " + row,
                                          "head": "VPS 一览", "sep": " | ",
-                                         "rows": [{"id": "#9fbdf5b7eb", "text": row, "group": ""}]}]})
+                                         "rows": [{"id": "#9fbdf5b7eb", "text": row, "group": "", "rk": 0}]}]})
 
     def test_busy_mention_lead_pause_aborts(self):  # 主角色被 @ 或叫名字、正忙、「暂停」→ abort；不忙 → reply
         g = load_gate()

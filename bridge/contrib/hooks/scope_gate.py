@@ -36,7 +36,7 @@ PATHS = re.compile(r"""(?:^|[\s='"(])([^\s'"()<>|;&=-][^\s'"()<>|;&]*\.(?:md|txt
 CD = re.compile(r"(?:^|[\n;&|(])\s*cd\s+([^\s;&|)]+)")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?=\n|$)", re.S)
 ISO = re.compile(r"/tmp/iso\.\w+")  # iso-check 的隔离实例（测试用桥），不是线上
-ROUTINE_ASKS = re.compile(r"th give|timer add|later |board add|cron add|ws-handoff|派给")
+ROUTINE_ASKS = re.compile(r"th give|timer add|later |board add|cron add|派给")
 REPLAYED = "（这条是桥停机时发来的，开机后补回；可能已过去一段时间）"
 
 
