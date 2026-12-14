@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { resolveConfig } from './plugin.mjs';
 
 const base = { dataDir: '/x', workspacePath: '/w' };
@@ -23,7 +24,7 @@ test('#3041: explicit config and the older env switches still win over the scope
 test('#3041: no scope keeps the old defaults; a bad scope is refused', () => {
   const c = resolveConfig(base, { HOME: '/h' });
   assert.equal(c.boardDir, undefined);
-  assert.equal(c.wikiDir, '/h/wiki');
+  assert.equal(c.wikiDir, join('/h', 'wiki'));
   assert.throws(() => resolveConfig(base, { HOME: '/h', CC_TEAM_RUNTIME: '{"version":2}' }), /version 1/);
   assert.throws(() => resolveConfig(base, { HOME: '/h', CC_TEAM_RUNTIME: '{"version":1,"team_dir":"rel"}' }), /absolute/);
 });
