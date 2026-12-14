@@ -24,7 +24,8 @@ type inboxNamedPlatform struct {
 func (p *inboxNamedPlatform) ResolveChannelName(id string) (string, error) { return p.names[id], nil }
 
 type inboxAsyncNamedPlatform struct {
-	inboxNamedPlatform
+	*stubPlatformEngine
+	names        map[string]string
 	resolveCalls int
 }
 
@@ -32,7 +33,7 @@ func (p *inboxAsyncNamedPlatform) SetLifecycleHandler(PlatformLifecycleHandler) 
 
 func (p *inboxAsyncNamedPlatform) ResolveChannelName(id string) (string, error) {
 	p.resolveCalls++
-	return p.inboxNamedPlatform.ResolveChannelName(id)
+	return p.names[id], nil
 }
 
 func (p *inboxNamedPlatform) QuestionAnswered(_ context.Context, _ any, index int) {
@@ -277,7 +278,10 @@ func TestInboxAnswerMatchesCurrentQuestion(t *testing.T) {
 
 func TestInboxChannelNameWaitsForAsyncPlatformReady(t *testing.T) {
 	f := newInboxFixture(t)
-	p := &inboxAsyncNamedPlatform{inboxNamedPlatform: *f.p}
+	p := &inboxAsyncNamedPlatform{
+		stubPlatformEngine: &stubPlatformEngine{n: "discord"},
+		names:              map[string]string{"chat1": "inbox"},
+	}
 	f.e.platforms = []Platform{p}
 
 	if got := inboxChannelName(f.e, "discord:chat1"); got != "chat1" {
@@ -288,7 +292,7 @@ func TestInboxChannelNameWaitsForAsyncPlatformReady(t *testing.T) {
 	}
 
 	f.e.markPlatformReady(p)
-	if got := inboxChannelName(f.e, "discord:chat1"); got != "#秘书" {
+	if got := inboxChannelName(f.e, "discord:chat1"); got != "#inbox" {
 		t.Fatalf("channel name after ready = %q, want resolved name", got)
 	}
 	if p.resolveCalls != 1 {
