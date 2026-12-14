@@ -74,6 +74,23 @@ class ScopeGate(unittest.TestCase):
         self.assertIn("不是用户发话", self.decide('bothouse timer add --delay 7m --prompt "兜底"', CRON))
         self.assertIsNone(self.decide('th give --notes /x.md "派个小活"', CRON_ASK))
 
+    def test_other_human_passes_bots_still_refused(self):
+        bots = {"1558553439942737962", "1579153805545574473"}
+        human = '[bothouse sender_id=1498889779377602672 sender_name="zzzx0757" platform=discord chat_id=9]\n帮我查下'
+        bot = '[bothouse sender_id=1558553439942737962 sender_name="鲸鱼娘" platform=discord chat_id=9]\n派一下'
+        cmd = 'th give --notes /x.md "a"'
+        self.assertIsNone(g.decide(cmd, g.trigger(transcript(human)), "/tmp", bots))
+        self.assertIn("不是用户发话", g.decide(cmd, g.trigger(transcript(bot)), "/tmp", bots))
+        self.assertIn("不是用户发话", g.decide(cmd, g.trigger(transcript(TIMER)), "/tmp", bots))
+        # 名单读不到不放宽
+        self.assertFalse(g.other_human("1498889779377602672", None) and g.team_bots() is None)
+        # 自认没有用户原话的，别的真人那轮也拒
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "t.md")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("（这件没有用户原话）\n")
+        self.assertIn("没有用户原话", g.decide(f'th give --notes {p} "x"', g.trigger(transcript(human)), "/tmp", bots))
+
     def test_quoted_text_and_heredoc_are_not_commands(self):
         for cmd in ('git commit -m "feat: x\nboard goal y"', 'th ok 1 "逐条\ntimer add 过"',
                     "python3 - <<'EOF'\nlater ${a} 5\nEOF", "I=/tmp/iso.abc; $B cron add -p x"):
