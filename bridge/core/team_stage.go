@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 const stageQuietAfter = 20 * time.Minute
@@ -16,11 +18,12 @@ var stageRules = []struct {
 	pattern *regexp.Regexp
 	stage   MsgKey
 }{
-	{regexp.MustCompile(`(?:被阻塞|卡在|卡住了|遇到阻塞|无法继续|编译失败|构建失败|验证失败|测试失败|连接失败|暂时连不上)`), MsgStageBlocked},
+	{regexp.MustCompile(`(?:等待|需要|缺少|尚需|卡在)(?:外部|用户|管理员)?(?:登录|授权|权限)|(?:登录|授权)(?:失败|过期)`), MsgStageAuthorization},
+	{regexp.MustCompile(`(?:编译|构建)失败`), MsgStageBuildFailed},
+	{regexp.MustCompile(`(?:测试|验证)失败`), MsgStageCheckFailed},
+	{regexp.MustCompile(`连接失败|暂时连不上`), MsgStageConnection},
 	{regexp.MustCompile(`(?:已(?:经)?合(?:入|并|进|到| PR)|合并已完成|合并成功)`), MsgStageMerged},
-	{regexp.MustCompile(`(?:编译|构建)(?:已)?(?:通过|成功|完成)|已编好`), MsgStageBuilt},
 	{regexp.MustCompile(`(?:初稿|草稿|对比稿)(?:已(?:经)?)?(?:保存|交付|写完|写好|完成|生成)|已(?:写好|交付|生成)(?:初稿|草稿|对比稿)`), MsgStageDraft},
-	{regexp.MustCompile(`(?:用例|检查|测试|验证)(?:已|全部)?通过`), MsgStageChecked},
 	{regexp.MustCompile(`已(?:经)?(?:查完|整理完|汇总完|收齐)(?:了)?(?:清单|样本|资料|材料|数据|证据)`), MsgStagePrepared},
 }
 
@@ -32,7 +35,7 @@ func workspaceStage(text string) MsgKey {
 		return ""
 	}
 	for _, part := range strings.FieldsFunc(text, func(ch rune) bool { return strings.ContainsRune("。；！\n", ch) }) {
-		if uncertainStage.MatchString(part) {
+		if uncertainStage.MatchString(part) || stageRetry.MatchString(part) {
 			continue
 		}
 		for _, rule := range stageRules {
@@ -44,6 +47,7 @@ func workspaceStage(text string) MsgKey {
 	return ""
 }
 
+var stageRetry = regexp.MustCompile(`重试|此前|之前|上次|上轮|旧提醒|曾经|已恢复|已解决|已排除|已修复|已绕过`)
 var missingSection = regexp.MustCompile(`还缺\s*[:：]`)
 var signInReturn = regexp.MustCompile(`(?:授权|登录)(?:完成|成功)?后?(?:返回|回跳|回调)|(?:授权|登录)后[^。；\n]{0,12}继续`)
 
@@ -105,8 +109,16 @@ func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 	if report.Authorization != nil || report.Board <= 0 || !e.progressOn.Load() {
 		return
 	}
-	if report.Waiting && stage == MsgStageReview {
-		stage = MsgStageBlocked
+	if stage == MsgStageReview {
+		if report.Batch || report.Failed {
+			return
+		}
+		if report.Waiting {
+			stage = MsgStageBlocked
+			if why, _, ok := team.WaitExternalOf(report.Body); ok && strings.Contains(why, "授权") {
+				stage = MsgStageAuthorization
+			}
+		}
 	}
 	platform := e.lookupReadyPlatform(report.Platform)
 	if platform == nil {
@@ -154,10 +166,14 @@ func (event stageEvent) current(chat string) bool {
 	if record == nil || !record.Held || record.CreatedAt.String() != event.claim {
 		return false
 	}
-	if event.stage == MsgStageReview || event.stage == MsgStageBlocked {
-		return !record.delivered() && !record.sending
+	if record.Rejected {
+		return event.stage == reworkStage(record.Verdict)
 	}
-	return record.Rejected
+	if record.delivered() || record.sending || record.Exception != "" || state.State != TeamTaskReturned && !(record.Waiting && state.State == TeamTaskPaused) {
+		return false
+	}
+	_, decided := taskVerdictSince(engine.dataDir, event.board, record.CreatedAt)
+	return !decided
 }
 
 func flushStages(group stageGroup) {

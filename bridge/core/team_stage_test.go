@@ -13,6 +13,11 @@ func TestWorkspaceStageEvidence3106(t *testing.T) {
 		"乙组已整理完样本，正在比对数量。":    MsgStagePrepared,
 		"推了分支 debug：构建失败":     "",
 		"后台在跑 构建失败复现":         "",
+		"编译通过，检查通过":           "",
+		"连接失败，正在自动重试":         "",
+		"上次验证失败，已修复":          "",
+		"等待外部授权":              MsgStageAuthorization,
+		"测试失败":                MsgStageCheckFailed,
 		"合并已完成，下一步做隔离验收":      MsgStageMerged,
 		"初稿已保存到 /tmp/private": MsgStageDraft,
 	} {
@@ -83,7 +88,7 @@ func TestWorkspaceStageOwnerBatch3106(t *testing.T) {
 	if len(platform.sentTo(chat)) != 2 {
 		t.Fatal("a failed send consumed the milestone")
 	}
-	post("ws1", "编译通过")
+	post("ws1", "已整理完资料")
 	writeReviewBoard(t, engine, teamTaskBoardItem{ID: 31, Chat: "discord:other"})
 	flushStages(group)
 	if len(platform.sentTo(chat)) != 2 || len(platform.sentTo("discord:other")) != 0 {

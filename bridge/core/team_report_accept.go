@@ -66,6 +66,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	}
 	_, _, waiting := team.WaitExternalOf(body)
 	batch := workspaceBatchReport(ctx)
+	outcome, _ := ctx.Value(exitOutcomeKey{}).(*exitOutcome)
 	keyKind := team.ExitKindReport
 	if batch {
 		keyKind = exitKindBatch
@@ -79,6 +80,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		Kind: team.ExitKindReport, Body: body, Headline: hline, Board: hid,
 		Session: sessionKey, CreatedAt: time.Now(), Held: true, Doubt: doubt,
 		Waiting: waiting && !batch, Batch: batch, HeldBound: item.Bound, HeldDone: item.DoneAt != "" && item.AutoPruned == "",
+		Failed: outcome != nil && outcome.failed,
 	}
 	if len(privateReportPaths(owner, rec)) > 0 && !refGated(item) {
 		rec.DocumentRoot = roleWorkDir(e.agent)
@@ -513,7 +515,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if strings.HasPrefix(chatText, text) {
 		forumSuffix = chatText[len(text):]
 	}
-	if line := heldReleaseLine(cp, name, unchecked); line != "" {
+	if line := heldReleaseLine(cp, name, unchecked); line != "" && !cp.Waiting && !cp.Batch && !cp.Failed {
 		// Summary and links were already posted to this chat marked 「验收中」; emit only the
 		// verdict line (plus any reference note and forum link) so content is not duplicated.
 		chatText = line
@@ -521,7 +523,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 			chatText += "\n" + refNote
 		}
 		chatText += forumSuffix
-	} else if done := chatDoneText(name, text, unchecked, cp.Waiting); done != "" && strings.HasPrefix(chatText, text) {
+	} else if done := chatDoneText(name, text, unchecked, cp.Waiting || cp.Batch || cp.Failed); done != "" && strings.HasPrefix(chatText, text) {
 		// #1965 ③做完: the chat gets the result first, without the background; the forum post and
 		// task thread keep the whole four parts.
 		chatText = done + forumSuffix
@@ -531,6 +533,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if linked && refNote == "" {
 		chatText = truncateRunes(strings.TrimSuffix(chatText, forumSuffix), 180) + forumSuffix
 	}
+	chatText = cp.releaseText(chatText, verdict)
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);
 	// the task thread and forum keep the text without it.
 	chatKey := cp.Platform + ":" + cp.Chat
@@ -703,6 +706,31 @@ func heldMediaPrompt(paths []string, body string) string {
 		}
 	}
 	return b.String()
+}
+
+func (report pendingReport) releaseText(text, verdict string) string {
+	label := "验收通过"
+	switch {
+	case report.Failed:
+		label = "任务未完成"
+	case report.Waiting:
+		label = "等待外部条件"
+	case report.Batch:
+		label = "分批进展"
+	case strings.TrimSpace(verdict) == "":
+		label = leadUncheckedMark
+	case !report.ShownAt.IsZero():
+		return text
+	}
+	head, rest, _ := strings.Cut(text, "\n")
+	if (report.Failed || report.Batch) && strings.HasPrefix(head, "③做了一半") {
+		return "③" + label + strings.TrimPrefix(text, "③做了一半")
+	}
+	header := head + "（" + label + "）"
+	if rest != "" {
+		return header + "\n" + rest
+	}
+	return header
 }
 
 // chatDoneText: the chat copy of a released report (#1965 ③, mock 「③做完【事件触发】第一步上线了……还差一步没做」):

@@ -29,21 +29,18 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 	}
 	text, at, stuck := w.workspaceNews(key, h, since, now)
 	followWork(w.e, h, key, text, stuck, background, now)
+	stage := workspaceStage(text)
+	if stage == "" && now.Sub(h.At) >= stageQuietAfter && progressed == watchProgressReal {
+		stage = MsgStageQuiet
+	}
+	if stage != "" {
+		queueWorkspaceStage(w.e, p, key, h, stage)
+	}
 	if held, ok := w.heldBehindPeer(key); ok && now.Sub(held) >= peerHeldAfter {
 		// #2732: not 「后台任务还在跑」: the new work has not reached the model at all.
 		text, at = "排在旧进程后面没开工", time.Time{}
 		stuck = fmt.Sprintf("上一轮还挂在装新桥前的旧进程里没放手，新活排了 %s 没交给模型", watchSpan(now.Sub(held)))
 		slog.Warn("team watch: work held behind a retiring process", "workspace", key, "board", h.Board, "held_for", now.Sub(held).Round(time.Second))
-	}
-	stage := workspaceStage(text)
-	if stuck != "" {
-		stage = MsgStageBlocked
-	}
-	if stage != "" || now.Sub(h.At) >= stageQuietAfter {
-		if stage == "" {
-			stage = MsgStageQuiet
-		}
-		queueWorkspaceStage(w.e, p, key, h, stage)
 	}
 	if text == "" {
 		// No words, branch push or bgrun in this window, yet the check renewed it: it is at work. Saying
