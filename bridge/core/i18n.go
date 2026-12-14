@@ -704,6 +704,9 @@ const (
 	MsgStageReview            MsgKey = "MsgStageReview"
 	MsgStageRework            MsgKey = "MsgStageRework"
 	MsgStageQuiet             MsgKey = "MsgStageQuiet"
+	MsgStagePrepared          MsgKey = "MsgStagePrepared"
+	MsgStageRecheck           MsgKey = "MsgStageRecheck"
+	MsgStageCompare           MsgKey = "MsgStageCompare"
 	MsgProactiveTaskAdmitted  MsgKey = "MsgProactiveTaskAdmitted"
 	MsgPublicAutoStartedTools MsgKey = "MsgPublicAutoStartedTools"
 	MsgPublicAutoStartedTime  MsgKey = "MsgPublicAutoStartedTime"
@@ -1444,14 +1447,17 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "ターンは終了しました。最終回答を確認してください。検収は未確認です。",
 		LangSpanish:            "Turno terminado; consulte la respuesta final. Aceptación pendiente.",
 	},
-	MsgStageMerged:  {LangEnglish: "Changes merged. Verification is still pending.", LangChinese: "改动已合入，还待验收。"},
-	MsgStageBuilt:   {LangEnglish: "Build passed. Actual use still needs verification.", LangChinese: "已编译通过，还要验证实际使用效果。"},
-	MsgStageDraft:   {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
-	MsgStageChecked: {LangEnglish: "A check passed. Final review is pending.", LangChinese: "一项检查已通过，还待整体验收。"},
-	MsgStageBlocked: {LangEnglish: "Work is blocked. The next step needs attention.", LangChinese: "当前步骤受阻，还要排除卡点才能继续。"},
-	MsgStageReview:  {LangEnglish: "Submitted for review. No verdict yet.", LangChinese: "已交回待验，尚无验收结论。"},
-	MsgStageRework:  {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
-	MsgStageQuiet:   {LangEnglish: "Still in progress. No new result to verify yet.", LangChinese: "仍在处理，暂时没有新的可验收结果。"},
+	MsgStageMerged:   {LangEnglish: "Changes merged. Verification is still pending.", LangChinese: "改动已合入，还待验收。"},
+	MsgStageBuilt:    {LangEnglish: "Build passed. Actual use still needs verification.", LangChinese: "已编译通过，还要验证实际使用效果。"},
+	MsgStageDraft:    {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
+	MsgStageChecked:  {LangEnglish: "A check passed. Final review is pending.", LangChinese: "一项检查已通过，还待整体验收。"},
+	MsgStageBlocked:  {LangEnglish: "Work is blocked. The next step needs attention.", LangChinese: "当前步骤受阻，还要排除卡点才能继续。"},
+	MsgStageReview:   {LangEnglish: "Submitted for review. No verdict yet.", LangChinese: "已交回待验，尚无验收结论。"},
+	MsgStageRework:   {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
+	MsgStageQuiet:    {LangEnglish: "Still in progress. No new result to verify yet.", LangChinese: "仍在处理，暂时没有新的可验收结果。"},
+	MsgStagePrepared: {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},
+	MsgStageRecheck:  {LangEnglish: "Returned for more verification before review.", LangChinese: "验收已退回，需补实测证据后再交。"},
+	MsgStageCompare:  {LangEnglish: "Returned for missing comparison material.", LangChinese: "验收已退回，需补对照材料后再交。"},
 	MsgPublicAutoTitle: {
 		LangEnglish:            "Task in progress",
 		LangChinese:            "处理中的任务",

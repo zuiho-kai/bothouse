@@ -264,7 +264,7 @@ func (e *Engine) rejectHeldReport(key, why string) bool {
 	// the user saw the product marked 验收中: the verdict follows in the same channel
 	recordTeamTaskRework(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), cp.DeliveredAt)
 	if cp.ShownAt.IsZero() {
-		e.queueReportStage(&cp, MsgStageRework)
+		e.queueReportStage(&cp, reworkStage(why))
 	} else {
 		go tellShownRejected(e, cp, why)
 	}
