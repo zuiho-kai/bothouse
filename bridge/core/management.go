@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -136,6 +137,19 @@ type ManagementServer struct {
 	saveAgentEnv       func(project, key, value string) error // DSH roles: config.SaveAgentEnv
 	secretDataDir      string                                 // where "bothouse secret ask" stores values (secret_store.go)
 }
+
+// setupMgmtHandover is the setup wizard's management server when the roles continue in the same
+// process (#3218): the wizard hands it over instead of stopping it, so the channel page never loses
+// the API while a first apply starts the roles. main.go adopts it once and keeps serving on the port.
+var setupMgmtHandover atomic.Pointer[ManagementServer]
+
+// HandOverSetupManagementServer keeps the wizard's management server for the process that starts the
+// roles right after it (see TakeSetupManagementServer). Only meaningful in setup mode.
+func HandOverSetupManagementServer(m *ManagementServer) { setupMgmtHandover.Store(m) }
+
+// TakeSetupManagementServer returns the handed-over wizard server once, or nil when the process
+// starts roles without a wizard in front of it.
+func TakeSetupManagementServer() *ManagementServer { return setupMgmtHandover.Swap(nil) }
 
 // NewManagementServer creates a new management API server.
 func NewManagementServer(port int, token string, corsOrigins []string) *ManagementServer {
