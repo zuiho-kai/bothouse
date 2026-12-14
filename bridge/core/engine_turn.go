@@ -286,6 +286,23 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		freshPrompt, resumeFallback = resumeFallback, ""
 		slog.Info("turn resume: saved session not resumable at start, sending the original message in full", "session", interactiveKey)
 	}
+	if answer := e.directComparison(msg); answer != "" && !state.isStopped() {
+		session.mu.Lock()
+		standalone := len(session.preTurn.items) == 0
+		session.mu.Unlock()
+		if standalone {
+			if err := e.replyWithError(p, msg.ReplyCtx, answer); err != nil {
+				state.noteOutcome(outcomeBroken(outcomeReasonSendFailed))
+			} else {
+				session.AddHistory("assistant", answer)
+				sessions.Save()
+				state.noteOutcome(outcomeDone())
+			}
+			requeuePreTurn(e, interactiveKey, takePreTurn(session))
+			unlocked = drainWithRestore(e, msg.postTurnRestore, state, session, sessions, interactiveKey, resetKey, agent, workspaceDir)
+			return
+		}
+	}
 	if agentSession == nil {
 		state.noteOutcome(outcomeBroken(outcomeReasonStartFailed))
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})

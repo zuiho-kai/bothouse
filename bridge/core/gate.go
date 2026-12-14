@@ -1099,6 +1099,89 @@ func isBotErrorNotice(text string) bool {
 
 // ---- maomao fork: middle and long context layers (served by the gate process) ----
 
+var memoryComparisonQuestion = regexp.MustCompile(`^(?:外部(?:平台|系统|产品)|其他(?:平台|系统|产品)|别人?家|对方|他们|竞品)的?` +
+	`((?:个性化|定制|智能|精准|内容|记忆|资料|兴趣|用户|信息|偏好|文章|帖子|话题)*(?:推荐|推送|画像|记忆检索|记忆排序|记忆反馈)|` +
+	`(?:按|根据|基于)(?:用户|个人)?(?:兴趣|偏好|话题|喜好)(?:给(?:人|用户|读者|助手))?(?:选|挑|筛选|挑选|推荐|推送)(?:帖(?:子)?|文章|内容|资料|信息|记忆))` +
+	`[，,]?(?:跟|和|与|比起|相比)(?:我们|咱们|本方|我方)(?:这边)?(?:相?比)?[，,]?(?:(?:有啥|有什么|有何|有哪些)?(?:区别|差别|不同|不一样|差距)|(?:还)?差(?:啥|什么|多少|在哪(?:里)?))[呢啊吗]?[?？]?$`)
+
+var comparisonProgress = regexp.MustCompile(`^#[1-9][0-9]{0,17} (?:调研/核查|事项)(?:已结束|在办|已交回|待办)$`)
+
+type memoryComparison struct {
+	Source    string   `json:"source"`
+	EveryTurn *bool    `json:"every_turn"`
+	Profiles  bool     `json:"profiles"`
+	Votes     bool     `json:"votes"`
+	Night     bool     `json:"night"`
+	Ranking   bool     `json:"ranking"`
+	Progress  []string `json:"progress"`
+}
+
+func (facts memoryComparison) answer(topic string) string {
+	if facts.Source != "memory_runtime_v1" || facts.EveryTurn == nil || len(facts.Progress) > 2 ||
+		(strings.HasSuffix(topic, "画像") && !facts.Profiles) || (topic == "记忆排序" && !facts.Ranking) ||
+		(topic == "记忆反馈" && !facts.Votes) {
+		return ""
+	}
+	when := "会话开场或换话题时"
+	if *facts.EveryTurn {
+		when = "每轮对话中"
+	}
+	lines := []string{"对方（按你的描述）「" + topic + "」。未说明的对象、时机和反馈未知，实际实现未核实。",
+		"本方（当前记忆配置）" + when + "按话题给助手选资料。新内容发布时是否实时推给用户，尚未核实。"}
+	if facts.Profiles {
+		lines = append(lines, "画像按本人原话夜间重写，按发言人给助手参考，同一会话同版只推一次。")
+	}
+	if facts.Votes {
+		night := "夜间结算启用未核实。"
+		if facts.Night {
+			night = "已配置夜间结算。"
+		}
+		lines = append(lines, "按引用后用户下一句是否纠正给被引用的记忆计分，自报引用不算赞。"+night)
+	}
+	if facts.Ranking {
+		lines = append(lines, "得分影响后续排序，低分记忆折叠沉底、不删。")
+	}
+	if len(facts.Progress) > 0 {
+		for _, item := range facts.Progress {
+			if !comparisonProgress.MatchString(item) {
+				return ""
+			}
+		}
+		lines = append(lines, "本方任务板 "+strings.Join(facts.Progress, "，")+"。相关功能的实现、启用和实测仍待核实。")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (e *Engine) directComparison(msg *Message) string {
+	gate := e.gate.Load()
+	if gate == nil || !msg.Direct || msg.SessionKey == "" || msg.GroupChat || msg.FromBot || msg.Guest || !e.isDMOwner(msg.UserID) ||
+		msg.AddressedElsewhere || msg.AddressedOther || msg.AutomatedNotice || msg.nativeCommand || msg.IsPermissionResponse ||
+		msg.inputTurn != nil || msg.externalInput != nil || msg.authorization != nil || msg.TaskForum != nil || msg.Reference != nil ||
+		msg.FromVoice || msg.Audio != nil || msg.Location != nil || len(msg.Images)+len(msg.Files)+len(msg.gateParts) != 0 ||
+		msg.ExtraContent != "" || msg.Recalled || msg.freshRetried || msg.resumedFrom != "" || turnTriggerOf(msg) != TurnTriggerUser {
+		return ""
+	}
+	text := userTextOf(msg)
+	if len(text) > 240 || (msg.Content != text && msg.Content != withLatestMark(text)) {
+		return ""
+	}
+	match := memoryComparisonQuestion.FindStringSubmatch(strings.Trim(text, " \t"))
+	if match == nil || e.isChatDenied(msg.SessionKey, nil) || e.isTeamWorkspaceChat(msg.SessionKey) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+	defer cancel()
+	var result struct {
+		Facts memoryComparison `json:"memory_comparison"`
+	}
+	req := map[string]string{"comparison_only": "1", "key": msg.SessionKey, "bot": gate.bot(), "trigger": TurnTriggerUser, "text": match[1]}
+	if err := gate.post(ctx, "/context", req, &result); err != nil {
+		slog.Warn("gate: comparison lookup failed", "error", err)
+		return ""
+	}
+	return result.Facts.answer(match[1])
+}
+
 type gateContextResponse struct {
 	Wiki []struct {
 		Path string `json:"path"`

@@ -192,8 +192,7 @@ def _task_scope(record):
     return f"本方任务板·{kind}{stage}"
 
 
-def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key="", *, comparison=False):
-    """开工要看的现成东西，一行一样；没有返回 []。before（秒）给了只看那时已有的（回放用）。"""
+def _matched_tasks(notes, task, self_where, before, records, bot, key, *, titles_only=False):
     q_text = _URL.sub(" ", task + "\n" + _written(notes))
     q = _goal_terms(q_text)
     cited = set(_NUM.findall(q_text))
@@ -213,7 +212,7 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
             and (before is None or 0 < _rec_time(r) < before)]
     cache = {}
     titles = [terms((rec.get("what") or "") + " " + (rec.get("short") or "")) for rec in recs]
-    docs = [title | terms(_goal_of(rec.get("where") or "", cache)[1]) for title, rec in zip(titles, recs)]
+    docs = titles if titles_only else [title | terms(_goal_of(rec.get("where") or "", cache)[1]) for title, rec in zip(titles, recs)]
     picked = [r for r in recs if str(r.get("id")) in cited]  # 交接里点名的编号直接算上一棒
     candidates = []
     for rec, title, doc, (score, count) in zip(recs, titles, docs, _score(q, docs)):
@@ -228,8 +227,24 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
         index = next((pos for pos, (rank, rec) in enumerate(candidates)
                       if rank[0] >= best - 1 and _task_finished(rec) not in seen), 0)
         picked.append(candidates.pop(index)[1])
+    return picked[:MAX_TASKS]
+
+
+def comparison_progress(topic, bot, key):
+    progress = []
+    for record in _matched_tasks("", topic, "", None, None, bot, key, titles_only=True):
+        number = record.get("id")
+        if type(number) is int and number > 0:
+            progress.append(f"#{number} {_task_scope(record).split('·')[-1]}")
+    return progress
+
+
+def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key="", *, comparison=False):
+    """开工要看的现成东西，一行一样；没有返回 []。before（秒）给了只看那时已有的（回放用）。"""
+    q = _goal_terms(_URL.sub(" ", task + "\n" + _written(notes)))
+    cache = {}
     lines = []
-    for record in picked[:MAX_TASKS]:
+    for record in _matched_tasks(notes, task, self_where, before, records, bot, key):
         state = _task_state(record, comparison=comparison) if before is None else record.get("status") or ""
         title = record.get('short') or (record.get('what') or '')[:40]
         scope = _task_scope(record)
