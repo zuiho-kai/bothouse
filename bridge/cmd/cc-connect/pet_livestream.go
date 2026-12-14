@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/chenhg5/cc-connect/platform/livestream"
@@ -21,6 +23,13 @@ func init() {
 func runLivestreamPreview(args []string) {
 	flags := flag.NewFlagSet("bothouse livestream-preview", flag.ContinueOnError)
 	var options livestream.PreviewOptions
+	flags.Func("youtube-chat-id", "read a public YouTube live chat ID instead of stdin", func(id string) error {
+		if id == "" {
+			return errors.New("expected a live chat ID")
+		}
+		options.YouTubeChatID = id
+		return nil
+	})
 	flags.StringVar(&options.AllowFrom, "allow-from", "", "comma-separated viewer IDs or all")
 	flags.StringVar(&options.Pet, "pet", "main", "preview pet ID")
 	flags.StringVar(&options.Model.Topic, "topic", "", "current public topic to return to after an answer")
@@ -50,7 +59,13 @@ func runLivestreamPreview(args []string) {
 		client.http.Timeout = 20 * time.Second
 		send = client.sayLive
 	}
-	if err := livestream.Preview(context.Background(), os.Stdin, options, send); err != nil {
+	ctx := context.Background()
+	if options.YouTubeChatID != "" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
+	if err := livestream.Preview(ctx, os.Stdin, options, send); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
