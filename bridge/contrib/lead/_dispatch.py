@@ -14,9 +14,9 @@ def digest(body):
     return hashlib.sha256(body.rsplit('（最新，回这条）', 1)[-1].strip().encode()).hexdigest()
 
 
-def human_turns(chat, project, history, start):
+def human_turns(chat, start):
     data = Path(os.environ.get('CC_DATA_DIR') or Path.home() / '.bothouse')
-    bodies = {digest(body): body for _, role, body in history if role == 'user' and isinstance(body, str)}
+    bodies = {}
     turns = []
     for filename in ('events.jsonl.1', 'events.jsonl'):
         try:
@@ -39,7 +39,12 @@ def human_turns(chat, project, history, start):
                     continue
                 body = event.get('text') or ''
                 if event.get('request_digest'):
-                    body = bodies.get(event['request_digest'], '')
+                    project = event['project']
+                    if project not in bodies:
+                        history, _ = _source.session_history(chat, project, start)
+                        bodies[project] = {digest(content): content for _, role, content in history
+                                           if role == 'user' and isinstance(content, str)}
+                    body = bodies[project].get(event['request_digest'], '')
                 elif body.endswith('...'):
                     body = ''
                 if len(_source._LATEST.findall(body)) == 1:
@@ -49,8 +54,6 @@ def human_turns(chat, project, history, start):
                 else:
                     reply, words = _source.reply_parts(body.strip())
                 turns.append((words.strip(), reply, event.get('project')))
-    if turns and turns[-1][2] != project:
-        raise ValueError('最新真人消息属于另一个接话角色')
     return turns
 
 
@@ -65,17 +68,19 @@ NEGATIVE = re.compile(r'(?:不要|无需|不用|禁止|不许|不得|别|不|勿
 
 def scope(words, approved=False):
     own = QUOTED.sub('', words).strip()
-    if REPORT.search(own):
+    if REPORT.search(own) or re.search(r'(?:不必|先别|别再|不要|别动|暂缓|不用|先不|无需|只问|仅讨论|仅分析|只分析|只看|只查|只读)', own):
+        return 'read' if READ.search(own) else ''
+    if re.search(r'^(?:转|摘录|引用|讨论|原文|对话|命令)[：:]|^[^\n：:]{1,24}[说问][：:，,]', own):
         return ''
     for clause in reversed(re.split(r'[。；\n]', own)):
         clause = clause.strip()
-        if QUESTION.search(clause) or NEGATIVE.search(clause):
+        if QUESTION.search(clause) or (not approved and NEGATIVE.search(clause)):
             continue
         if re.search(r'^(?:请|你|帮我|麻烦你|先|只|给我|你帮我|\s)*(?:查|看|找|分析|解释|讨论|评估|研究|调查|说说|给.*方案)', clause):
             continue
         if not approved and re.search(r'建议|考虑|如果|假如|想知道|能否|要是|好像|好奇|打算|已经|之前|昨天|刚才|想问|讨论|可否|过了|了[，,]|了$', clause):
             continue
-        if ACTION.search(clause) and (approved or re.match(r'^(?:请|你|帮我|麻烦|先|直接|赶紧|现在|去|把|给|将|继续|接着|再|照|按|please\b)', clause, re.I) or ACTION.match(clause) or re.search(r'(?:一下|一轮.*|起来|掉|好|成.+|吧)$', clause)):
+        if ACTION.search(NEGATIVE.sub('', clause)) and (approved or re.match(r'^(?:请|你|帮我|麻烦|先|直接|赶紧|现在|去|把|给|将|继续|接着|再|照|按|please\b)', clause, re.I) or ACTION.match(clause) or re.search(r'(?:一下|一轮.*|起来|掉|好|成.+|吧)$', clause)):
             return 'execute'
     return 'read' if READ.search(own) else ''
 
@@ -85,20 +90,24 @@ def proposal(reply):
     parts = [part.strip() for part in re.split(r'[。！？\n]', body) if part.strip()]
     suggested = [part for part in parts if re.search(r'建议|提议|可以帮你|我来|我会|要不要我|我可以|I (?:can|suggest)', part, re.I)]
     if suggested:
-        return suggested[-1]
+        return suggested[-1] if len(suggested) == 1 or re.search(r'建议|提议', suggested[-1]) else ''
     return parts[0] if len(parts) == 1 else ''
 
 
 def same_subject(source, task, grams):
     def topics(value):
-        return grams(re.sub(r'建议|帮我|请你|一下|直接|只读|问题|一下|这个|那个|要求|然后|先把|不要|不能|用户|一个|把|将|给|请|你', ' ', ACTION.sub(' ', READ.sub(' ', value))))
-    return source == task or bool(topics(source) & topics(task))
+        return grams(re.sub(r'建议|帮我|请你|一下|直接|只读|问题|这个|那个|要求|然后|先把|不要|不能|用户|一个|把|将|给|请|你', ' ', ACTION.sub(' ', READ.sub(' ', value))))
+    left, right = topics(source), topics(task)
+    common = left & right
+    return source == task or bool(common and (min(len(left), len(right)) == 1 or len(common) >= 2))
 
 
-def check(text, task, turns, grams, background):
+def check(text, task, turns, grams):
     if not turns or not _source.is_user('用户', turns[-1][0]):
         raise ValueError('没有可核实的本轮真人正文，图片、点名和内部建议不能派活')
-    latest, reply, _ = turns[-1]
+    latest, reply, project = turns[-1]
+    if project != os.environ.get('CC_PROJECT'):
+        raise ValueError('最新真人消息属于另一个接话角色')
     quote = _approve.section(text, _approve.QUOTE_SEC)
     approved = bool(APPROVAL.fullmatch(latest) or _approve.approval_only(latest))
     source = proposal(reply) if approved else latest
@@ -119,9 +128,6 @@ def check(text, task, turns, grams, background):
             continue
         if line not in known and line.startswith('「') and line.endswith('」'):
             line = line[1:-1]
-        if line not in known and len(turns) > 1 and background:
-            known.update(background())
-            background = None
         if line not in known:
             raise ValueError('用户原话含未核实的内容，请逐条照抄真人正文，内部建议另列')
         cited.append(line)
@@ -131,7 +137,7 @@ def check(text, task, turns, grams, background):
     if not mode or not same_subject(source, task, grams):
         raise ValueError('真人请求或被回复提议与派活内容不符，不能借用其他事项的同意')
     if mode == 'read':
-        request = task + '\n' + text.replace(quote, '', 1).split('## 原话出处（程序附）', 1)[0]
+        request = task + '\n' + text.replace(quote, '', 1)
         if not READ.search(task) or ACTION.search(NEGATIVE.sub('', request)):
             raise ValueError('只获准调查，任务标题和验收均不得要求修改')
     return mode, source

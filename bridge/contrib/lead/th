@@ -138,27 +138,17 @@ def refs_or_die(path, text):
 
 
 def verified_turns(chat, text):
-    project = _team.project()
     start = _source._window_start(text)
     try:
-        messages, _ = _source.session_history(chat, project, start)
-        return _dispatch.human_turns(chat, project, messages, start)
+        return _dispatch.human_turns(chat, start)
     except (OSError, ValueError, KeyError, TypeError) as error:
         die(f"无法核对频道真人消息（{type(error).__name__}），未派活", EXIT_CONFIG)
 
 
 def approve_or_die(path, text, chat, task):
     turns = verified_turns(chat, text)
-    def background():
-        try:
-            messages = _team.channel_history(chat, _team.project()) or []
-        except OSError:
-            return []
-        return [_source.own_words(message.get('content')) for message in messages
-                if message.get('is_bot') is False and not message.get('is_self') and message.get('author_id')]
-
     try:
-        mode, source = _dispatch.check(text, task, turns, _grams, background)
+        mode, source = _dispatch.check(text, task, turns, _grams)
     except ValueError as error:
         die(f"任务文件 {path} 不收：{error}", EXIT_CONFIG)
     why = _approve.check(text, [turns[-1][1]])
@@ -171,7 +161,7 @@ def verify_forward(it, words):
     if not it:
         die('找不到原任务，无法核对用户补话', EXIT_CONFIG)
     turns = verified_turns(board.owner_chat(it), '')
-    if not turns or turns[-1][0] != words:
+    if not turns or turns[-1][0] != words or turns[-1][2] != _team.project():
         die('补话与所属频道最新真人正文不一致，不能标为用户原话', EXIT_CONFIG)
 
 

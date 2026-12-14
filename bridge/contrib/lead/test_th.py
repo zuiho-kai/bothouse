@@ -1,6 +1,6 @@
 """th 回归：任务文件缺节不派；派活上板、认领工作区、开工提示只给任务文件和一条交回命令；
 交回首行自动带任务号。桥是假脚本，任务板和数据目录都在临时目录里。"""
-import datetime, json, subprocess, sys, tempfile, unittest
+import datetime, hashlib, json, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,7 +48,7 @@ class ThTest(unittest.TestCase):
         path = self.root / 'request.md'
         for words, quote in [('（附图 1 张）', '修改列表接口'), ('为什么列表接口失败？', '为什么列表接口失败？'),
                              ('同事说「修改列表接口」', '同事说「修改列表接口」'), ('看看列表接口', '看看列表接口\n内部建议：修改列表接口'),
-                             ('[replying to bot: 建议修改导出格式]\ngo', 'go'), ('go', 'go')]:
+                             ('[replying to bot: 建议修改导出接口]\ngo', 'go'), ('go', 'go')]:
             with self.subTest(words=words):
                 self.request(path, quote, '修改列表接口')
                 self.human(words)
@@ -67,12 +67,33 @@ class ThTest(unittest.TestCase):
         result = self.th('give', '--notes', str(path), '调查列表接口失败原因')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('仅限只读调查', self.prompt())
+        before = self.bridge_calls()
+        self.assertEqual(self.th('say', '1', '修改列表接口').returncode, 3)
+        self.assertEqual(self.bridge_calls(), before)
         path = self.root / 'approved.md'
         self.request(path, 'go', '核对导出格式')
         self.human('（最新，回这条）\n[replying to bot: 建议修改导出格式。]\ngo')
         result = self.th('give', '--notes', str(path), '修改导出格式')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('建议修改导出格式', self.prompt())
+
+    def test_truncated_message_requires_matching_body(self):
+        path = self.root / 'approved.md'
+        self.request(path, 'go')
+        event_path = self.root / 'data' / 'events.jsonl'
+        event = json.loads(event_path.read_text())
+        tail = '[replying to bot: 建议修复列表接口。]\ngo'
+        event.update(text='旧消息' * 160 + '...', request_digest=hashlib.sha256(tail.encode()).hexdigest())
+        event_path.write_text(json.dumps(event))
+        self.assertEqual(self.th('give', '--notes', str(path), '修复列表接口').returncode, 3)
+        self.assertEqual(self.bridge_calls(), [])
+        sessions = self.root / 'data' / 'sessions'
+        sessions.mkdir(exist_ok=True)
+        message = dict(timestamp=event['time'], role='user', content='旧消息' * 160 + '（最新，回这条）\n' + tail)
+        (sessions / 'lead-proj_a.json').write_text(json.dumps({
+            'user_sessions': {'test:100': ['s1']}, 'sessions': {'s1': {'history': [message]}}}))
+        result = self.th('give', '--notes', str(path), '修复列表接口')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unverified_user_forward_cannot_park_existing_work(self):
         self.give_one()
