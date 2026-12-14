@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scope_gate as g  # noqa: E402
@@ -104,7 +105,8 @@ class ScopeGate(unittest.TestCase):
                  "transcript_path": transcript(TIMER)}
             self.assertIsNone(g.check(d))
             d["cwd"] = "/Users/x/.bothouse/roles/maomao"
-            self.assertIn("不是用户发话", g.check(d))
+            with patch.object(g, "mode", return_value="v1"):  # v1 的拒绝文案；v2 由 ScopeGateV2 单独测
+                self.assertIn("不是用户发话", g.check(d))
         finally:
             if old is not None:
                 os.environ["CC_PROJECT"] = old
