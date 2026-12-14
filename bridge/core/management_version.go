@@ -17,3 +17,11 @@ func (m *ManagementServer) handlePublicVersion(w http.ResponseWriter, r *http.Re
 	}
 	mgmtJSON(w, http.StatusOK, map[string]string{"version": CurrentVersion})
 }
+
+// buildInfoFields is the commit and build time the panel shows next to the version (#3090 #14/#24):
+// a source build reports version "dev", so without these the page cannot say which commit runs.
+// Same sources as the DSH stamp: the Makefile ldflags, else the go tool's vcs build info.
+func buildInfoFields() (commit, built string) {
+	st := dshStampFor(CurrentVersion, readBuildVCS())
+	return st.Commit, st.Built
+}

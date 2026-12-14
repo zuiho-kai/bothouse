@@ -331,3 +331,15 @@ func stubGuardOK(t *testing.T) {
 	lastBinaryBackup, updateExePath = spec.Backup, func() string { return spec.Exe }
 	startUpdateGuard = func(updateGuardSpec) error { return nil }
 }
+
+// A source build says "dev"; the panel still needs the commit to name the build (#3090 #14/#24).
+func TestHandleUpdate_DevReportsCommit(t *testing.T) {
+	withUpdateStubs(t, "dev", nil, nil, nil)
+	oldC, oldB := CurrentCommit, CurrentBuildTime
+	t.Cleanup(func() { CurrentCommit, CurrentBuildTime = oldC, oldB })
+	CurrentCommit, CurrentBuildTime = "b74ab7cb", "2026-12-14T08:00:00Z"
+	_, d := callMgmt(t, (&ManagementServer{}).handleUpdate, http.MethodGet)
+	if d["commit"] != "b74ab7cb" || d["build_time"] != "2026-12-14T08:00:00Z" {
+		t.Fatalf("dev build info: %v", d)
+	}
+}

@@ -224,3 +224,16 @@ describe('ForumPage old gate fields', () => {
     expect(row.textContent).toContain('最高分');
   });
 });
+
+// #18 (3090): the not-running note names the gate page, so it links there.
+describe('ForumPage when the gate is not running', () => {
+  it('links to the gate page', async () => {
+    vi.mocked(getForum).mockResolvedValue({ running: false } as never);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => { root!.render(<MemoryRouter><ForumPage /></MemoryRouter>); });
+    const link = el.querySelector<HTMLAnchorElement>('[data-testid="forum-open-gate"]');
+    expect(link?.getAttribute('href')).toBe('/gate');
+  });
+});

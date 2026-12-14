@@ -114,4 +114,21 @@ describe('闸门设置页', () => {
     expect((c.querySelector('[data-testid="gate-jev-save"]') as HTMLButtonElement).disabled).toBe(true);
     expect(c.querySelector('[data-testid="gate-jev-fail"]')?.textContent).toContain('no logprobs');
   });
+
+  // #3090 #5: the mlx preset is Apple-silicon only, and "tested automatically below" must hold here too
+  it('一键填只在 Mac 上可点，点了就自动测试', async () => {
+    const noJev = { ...teams, jev: undefined } as never;
+    vi.mocked(getGateSettings).mockResolvedValue(noJev);
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    let c = await render();
+    expect((c.querySelector('[data-testid="jev-preset-fill"]') as HTMLButtonElement).disabled).toBe(true);
+    platform.mockReturnValue('MacIntel');
+    vi.mocked(getGateSettings).mockResolvedValue(noJev);
+    vi.mocked(testJev).mockResolvedValue({ test: { usable: true }, usable: true, reason: '', hint: '' } as never);
+    c = await render();
+    await click(c.querySelector('[data-testid="jev-preset-fill"]'));
+    expect(testJev).toHaveBeenCalledWith(expect.objectContaining({ base_url: 'http://127.0.0.1:9941/v1' }));
+    expect(c.querySelector('[data-testid="gate-jev-ok"]')).toBeTruthy();
+    platform.mockRestore();
+  });
 });

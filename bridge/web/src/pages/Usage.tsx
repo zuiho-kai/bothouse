@@ -12,7 +12,8 @@ const number = (value: number) => value.toLocaleString();
 const sum = (rows: UsageRow[], key: 'total_tokens' | 'responses' | 'unknown_usage_responses' | 'unpriced_responses') => rows.reduce((s, r) => s + r[key], 0);
 const panel = 'rounded-card bg-surface p-5 ring-1 ring-hairline';
 // 热力五档：0/1/2/3/4 全部走同一个 accent 的透明度梯度，亮暗两套色自动跟随令牌。
-const colors = ['bg-surface-sunken', 'bg-accent/15', 'bg-accent/35', 'bg-accent/60', 'bg-accent/90'];
+// 0 档在深色下用 hairline-strong：surface-sunken 比深色卡片还暗，空格会融进背景（#22）。
+const colors = ['bg-surface-sunken dark:bg-hairline-strong', 'bg-accent/15', 'bg-accent/35', 'bg-accent/60', 'bg-accent/90'];
 
 export type DatePreset = 'today' | 'thisWeek' | 'thisMonth' | 'last7Days' | 'last30Days' | 'pastYear';
 
@@ -83,18 +84,19 @@ function TokenBreakdownBar({
         {outPct > 0 && <div style={{ width: `${outPct}%` }} className="bg-amber-500 transition-all" />}
         {cachePct > 0 && <div style={{ width: `${cachePct}%` }} className="bg-emerald-500 transition-all" />}
       </div>
-      <div className="flex items-center justify-between text-[11px] text-ink-mute tabular-nums gap-1">
-        <span className="flex items-center gap-1 text-sky-600 dark:text-sky-400 min-w-0" title={`${t('usage.input', '输入')}: ${number(input)} tokens`}>
+      {/* 窄屏两列卡片放不下三段说明：允许换行而不是省略号截断（#21）。 */}
+      <div className="flex flex-wrap items-center justify-between text-[11px] text-ink-mute tabular-nums gap-x-2 gap-y-0.5">
+        <span className="flex items-center gap-1 text-sky-600 dark:text-sky-400" title={`${t('usage.input', '输入')}: ${number(input)} tokens`}>
           <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
-          <span className="truncate">{t('usage.input', '输入')} {formatToken(input, unit)}</span>
+          <span className="whitespace-nowrap">{t('usage.input', '输入')} {formatToken(input, unit)}</span>
         </span>
-        <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400 min-w-0" title={`${t('usage.output', '输出')}: ${number(output)} tokens`}>
+        <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400" title={`${t('usage.output', '输出')}: ${number(output)} tokens`}>
           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-          <span className="truncate">{t('usage.output', '输出')} {formatToken(output, unit)}</span>
+          <span className="whitespace-nowrap">{t('usage.output', '输出')} {formatToken(output, unit)}</span>
         </span>
-        <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 min-w-0" title={`${t('usage.cache', '缓存')}: ${number(cache)} tokens`}>
+        <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400" title={`${t('usage.cache', '缓存')}: ${number(cache)} tokens`}>
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-          <span className="truncate">{t('usage.cache', '缓存')} {formatToken(cache, unit)}</span>
+          <span className="whitespace-nowrap">{t('usage.cache', '缓存')} {formatToken(cache, unit)}</span>
         </span>
       </div>
     </div>
@@ -246,6 +248,7 @@ export default function Usage() {
     const end = new Date(`${daily.to}T12:00:00`);
     for (const d = new Date(`${daily.from}T12:00:00`); d <= end; d.setDate(d.getDate() + 1)) days.push(new Date(d));
   }
+  const focusDay = days.some(d => dayKey(d) === selectedDay) ? selectedDay : (days.length ? dayKey(days[days.length - 1]) : '');
   const maxHour = Math.max(1, ...hours.map(r => r.total_tokens));
   const peak = hours.reduce<UsageRow | undefined>((p, r) => !p || r.total_tokens > p.total_tokens ? r : p, undefined);
   const cost = rows.reduce((s, r) => s + (r.estimated_cost ?? 0), 0);
@@ -546,12 +549,13 @@ export default function Usage() {
       </div>
 
       <section className={panel}>
-        <div className="flex justify-between items-center mb-4">
-          <h2 className="font-semibold">{t('usage.heatmap')}</h2>
+        <div className="flex flex-wrap justify-between items-center gap-x-3 gap-y-1 mb-4">
+          <h2 className="font-semibold whitespace-nowrap">{t('usage.heatmap')}</h2>
           <span className="text-xs text-ink-mute">{daily?.from} — {daily?.to} · {daily?.timezone}</span>
         </div>
         <div className="overflow-x-auto pb-2">
-          <div className="grid grid-rows-7 grid-flow-col gap-[3px] w-max" style={{ paddingTop: 2 }}>
+          {/* 一年 365 格只占一个 Tab 位（roving tabindex），格内用方向键移动：上下 = 前后一天，左右 = 前后一周。 */}
+          <div role="group" aria-label={t('usage.heatmap')} data-testid="usage-heatmap" className="grid grid-rows-7 grid-flow-col gap-[3px] w-max" style={{ paddingTop: 2 }}>
             {days.map((d, i) => {
               const key = dayKey(d), r = byDay.get(key), total = r?.total_tokens || 0;
               const level = total === 0 ? 0 : Math.min(4, Math.ceil(total / maxDay * 4));
@@ -561,7 +565,18 @@ export default function Usage() {
                   key={key}
                   aria-label={`${key}: ${tokenDisplay}, ${r?.unknown_usage_responses || 0} ${t('usage.unknown')}`}
                   title={`${key} · ${tokenDisplay} (${number(total)} tokens) · ${r?.replies || 0} ${t('usage.replies')} · ${r?.unknown_usage_responses || 0} ${t('usage.unknown')}`}
+                  aria-pressed={selectedDay === key}
+                  tabIndex={key === focusDay ? 0 : -1}
                   onClick={() => { setDayPicked(true); setSelectedDay(key); }}
+                  onKeyDown={e => {
+                    const step = ({ ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 } as Record<string, number>)[e.key];
+                    const next = e.key === 'Home' ? 0 : e.key === 'End' ? days.length - 1 : step === undefined ? -1 : i + step;
+                    if (next < 0 || next >= days.length) return;
+                    e.preventDefault();
+                    setDayPicked(true);
+                    setSelectedDay(dayKey(days[next]));
+                    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+                  }}
                   style={{ gridRow: i === 0 ? d.getDay() + 1 : undefined }}
                   className={`w-[14px] h-[14px] rounded-[3px] ${colors[level]} ${selectedDay === key ? 'ring-2 ring-accent ring-offset-1 dark:ring-offset-canvas' : ''} ${r?.unknown_usage_responses ? 'border border-amber-500/70' : ''}`}
                 />

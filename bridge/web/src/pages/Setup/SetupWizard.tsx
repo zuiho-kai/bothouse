@@ -709,6 +709,12 @@ export default function SetupWizard() {
 
   return (
     <div ref={rootRef} className="setup-wizard animate-fade-in space-y-4 w-full max-w-4xl mx-auto" data-testid="setup-wizard">
+      {/* /roles and / send an unconfigured install here (RoleList); say so, or the logo looks dead (#3090 #3) */}
+      {searchParams.get('reason') === 'unconfigured' && (
+        <p role="status" className="rounded-control bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300" data-testid="setup-unconfigured">
+          {t('setup.unconfiguredRedirect')}
+        </p>
+      )}
       {!choosing && step > 0 && <div className="setup-welcome">
         <span className="setup-home" aria-hidden="true"><House size={26} strokeWidth={1.7} /></span>
         <p className="setup-eyebrow">{T.welcomeEyebrow}</p>
