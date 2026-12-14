@@ -22,6 +22,7 @@ import _source  # noqa: E402  聊天原文导出、续派补导、转话文本�
 import _model  # noqa: E402  指定工作区模型
 import _tier  # noqa: E402  换人接手长程目标时的档位对照
 import _refs  # noqa: E402  派活前查任务文件里的参照路径（#2845）
+import _approve  # noqa: E402  用户只回「都做」时提议原文要整段进原话节（#3039）
 import _prev_leg  # noqa: E402  换工作区时附上一棒留下的文件和最后几步（#2845）
 
 QUOTE = _source.QUOTE_SEC  # 任务文件里用户原话那一节的节名
@@ -133,6 +134,20 @@ def refs_or_die(path, text):
     bad = _refs.bad_refs(text)
     if bad:
         die(_refs.complaint(path, bad), EXIT_CONFIG)
+
+
+def approve_or_die(path, text, chat):
+    """用户只回了「都做」「可以」、批的是我们的提议：提议原文要整段贴进原话节、每条一行验收（_approve.py，#3039）。
+    频道原文读得到就逐字核；读不到只做结构检查。"""
+    said = None
+    try:
+        msgs, _ = _source.session_history(chat, os.environ.get("CC_PROJECT", ""), _source._window_start(text))
+        said = [c if isinstance(c, str) else json.dumps(c, ensure_ascii=False) for _, _, c in msgs] or None
+    except Exception as e:  # noqa: BLE001
+        print(f"th: 频道原文没读到（{type(e).__name__}: {e}），提议原文只查格式、不逐字核", file=sys.stderr)
+    why = _approve.check(text, said)
+    if why:
+        die(f"任务文件 {path} 不收：{why}", EXIT_CONFIG)
 
 
 def ws_name(key):
@@ -412,6 +427,7 @@ def give(argv):
     # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
+    approve_or_die(path, raw_task, chat)
     gid, auto_goal = pick_goal(goal, chat)
     same = clash(chat, task, Path(path).read_text(encoding="utf-8"))
     if same:
