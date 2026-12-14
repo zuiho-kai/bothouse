@@ -87,7 +87,22 @@ def compare(root, base, head):
     return {'before': before[0], 'after': after[0], 'changes': changes, 'blocked': reasons}
 
 
-def guard(directory, base, head):
+def measured(directory, same):
+    """已有实测里找一份能代表本次合并的：记录的 base/head 与本次在 TARGETS 上逐字相同（same 判）。
+    develop 天天前进，只要记忆相关文件没变，旧 base 的回放仍是同口径，不逼着重跑。"""
+    for manifest in sorted((Path(directory) / 'memory').glob('*/manifest.json'), key=lambda f: f.stat().st_mtime, reverse=True):
+        try:
+            recorded = read(manifest)
+            if same(recorded['base'], recorded['head']):
+                return recorded['base'], recorded['head']
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+def guard(directory, base, head, same=None):
+    if same is not None:
+        base, head = measured(directory, same) or (base, head)
     root = Path(directory) / 'memory' / head
     try:
         result = compare(root, base, head)

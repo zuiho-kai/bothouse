@@ -291,11 +291,16 @@ def reverts(repo, n, cwd=None):
         head = pr['headRefOid']
         hits = reverted(d, base, head)
         if pr['baseRefName'] == 'develop':
-            changed = git(d, 'diff', '--name-only', f'{base}...{head}', '--', *_memory_gate.TARGETS)
+            # :(top) 让路径从仓库根算：在子目录里跑时相对路径匹配不到，记忆闸门会被悄悄跳过（#3043 实测）
+            targets = [':(top)' + t for t in _memory_gate.TARGETS]
+            changed = git(d, 'diff', '--name-only', f'{base}...{head}', '--', *targets)
             if changed.returncode:
                 return '无法确认记忆推送改动范围，暂不合并。'
             if changed.stdout.strip():
-                reason = _memory_gate.guard(EVID, base, head)
+                def same(old_base, old_head):
+                    return all(git(d, 'diff', '--quiet', old, new, '--', *targets).returncode == 0
+                               for old, new in ((old_base, base), (old_head, head)))
+                reason = _memory_gate.guard(EVID, base, head, same)
                 if reason:
                     return reason
     except (RuntimeError, subprocess.TimeoutExpired) as e:

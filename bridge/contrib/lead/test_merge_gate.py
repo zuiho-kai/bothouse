@@ -32,6 +32,9 @@ class MemoryGuard(unittest.TestCase):
             with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
                 self.assertIsNone(gate.guard(directory, 'base', 'candidate'))
             self.assertTrue(gate.guard(directory, 'other', 'candidate'))
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
+                self.assertIsNone(gate.guard(directory, 'moved', 'rebased', lambda b, h: (b, h) == ('base', 'candidate')))
+            self.assertTrue(gate.guard(directory, 'moved', 'rebased', lambda b, h: False))
 
 SHA = 'fbf006ef5a679e3687dc3b051e0f68445939fe5e'
 PRS = {('gitcode', 'openJiuwen/jiuwenswarm', 9279): ('0.2.8', SHA, False),
