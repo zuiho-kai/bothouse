@@ -15,7 +15,7 @@ vi.mock('@/api/roles', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (_key: string, def?: string | { defaultValue?: string; count?: number }) => typeof def === 'string' ? def : def?.defaultValue ? def.defaultValue.replace('{{count}}', String(def.count ?? '')) : _key, i18n: { language: 'zh' } }),
+  useTranslation: () => ({ t: (_key: string, def?: string | { defaultValue?: string; count?: number }, opts?: Record<string, unknown>) => typeof def === 'string' ? def.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => String(opts?.[k] ?? '')) : def?.defaultValue ? def.defaultValue.replace('{{count}}', String(def.count ?? '')) : _key, i18n: { language: 'zh' } }),
 }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -65,8 +65,9 @@ it('shows the conversation model while editing the role default on demand', asyn
   expect(listModels).not.toHaveBeenCalled();
   vi.mocked(listModels).mockResolvedValue({ models: ['role-default', 'new-model'], current: 'role-default' });
   vi.mocked(setModel).mockResolvedValue({ model: 'new-model', message: 'saved' });
-  const trigger = [...container.querySelectorAll('button')].find(b => b.textContent === 'conversation-model');
-  expect(trigger).toBeDefined();
+  const trigger = container.querySelector<HTMLButtonElement>('button[title="projects.changeModel"]');
+  expect(trigger?.textContent).toContain('conversation-model');
+  expect(trigger?.textContent).toContain('projects.changeModel');
   await act(async () => trigger!.click());
   expect(listModels).toHaveBeenCalledWith('codex');
   const select = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;

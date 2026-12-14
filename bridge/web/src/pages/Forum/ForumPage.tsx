@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { MessagesSquare, RotateCw } from 'lucide-react';
 import { Button, LoadingState, PageHeader } from '@/components/ui';
@@ -384,7 +384,12 @@ export default function ForumPage() {
   let body;
   if (loading && !data) body = <LoadingState label={T.loading} />;
   else if (error && !data) body = <p className="text-sm text-red-600">{T.loadFailed}：{error}</p>;
-  else if (!data?.running) body = <p className="text-sm text-ink-soft">{T.notRunning}</p>;
+  else if (!data?.running) body = (
+    <div className="space-y-2">
+      <p className="text-sm text-ink-soft">{T.notRunning}</p>
+      <Link to={params.get('embed') === 'desktop' ? '/gate?embed=desktop' : '/gate'} data-testid="forum-open-gate" className="inline-flex text-sm font-medium text-accent-text hover:underline">{T.openGate} →</Link>
+    </div>
+  );
   else if (data.error || !forum) body = <p className="text-sm text-red-600">{T.loadFailed}：{data.error}</p>;
   else if (empty) body = <div><p className="text-sm text-ink-soft">{T.noData}</p><OpenChannels /></div>;
   else if (open)

@@ -73,6 +73,9 @@ func (m *ManagementServer) handleUpdate(w http.ResponseWriter, r *http.Request) 
 		"download_url": releasesPage,
 		"error":        "",
 	}
+	if commit, built := buildInfoFields(); commit != "" || built != "" {
+		resp["commit"], resp["build_time"] = commit, built
+	}
 	// The rollback note is local state: report it whatever the GitHub check does (offline and
 	// rate-limited are exactly when an update tends to fail).
 	if lr := ReadUpdateResult(UpdateStateDir); lr != nil && lr.Status != "ok" {

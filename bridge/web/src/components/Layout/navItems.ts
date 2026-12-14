@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Users,
   Smartphone,
+  MonitorSmartphone,
   Boxes,
   ShieldCheck,
   ToggleRight,
@@ -61,6 +62,8 @@ export const navGroups: NavGroup[] = [
     items: [
       { key: 'apps', path: '/apps', icon: Smartphone },
       { key: 'providers', path: '/providers', icon: Plug },
+      // #3110: the one 设备与外接端 page (DevicesRedirect opens it); a browser has no desktop rail to reach it.
+      { key: 'devices', path: '/devices', icon: MonitorSmartphone },
     ],
   },
   {

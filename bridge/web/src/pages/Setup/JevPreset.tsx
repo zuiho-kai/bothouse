@@ -43,7 +43,8 @@ export function JevPreset({ lang, active, onFill }: { lang: string; active: bool
     <div className="rounded-lg border border-emerald-300/60 bg-emerald-50/60 dark:bg-emerald-900/10 p-3 space-y-1.5 text-xs" data-testid="jev-preset">
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-medium text-gray-900 dark:text-white">{t.title}</p>
-        <Button size="sm" variant="secondary" data-testid="jev-preset-fill" onClick={onFill}>{t.fill}</Button>
+        {/* the preset needs mlx: off Apple silicon there is nothing it could fill that works (#3090 #5) */}
+        <Button size="sm" variant="secondary" data-testid="jev-preset-fill" onClick={onFill} disabled={!mac} title={mac ? undefined : t.notMac}>{t.fill}</Button>
       </div>
       <p className="text-gray-600 dark:text-gray-400">{t.what}</p>
       {mac ? (

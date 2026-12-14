@@ -983,6 +983,8 @@ func (p *Platform) SendImage(ctx context.Context, replyCtx any, img core.ImageAt
 	})
 }
 
+func (p *Platform) FileReceiptsAvailable() bool { return p.hasCap(capFileReceipt) }
+
 func (p *Platform) SendFile(ctx context.Context, replyCtx any, file core.FileAttachment) error {
 	rc, err := parseReplyCtx(replyCtx)
 	if err != nil {

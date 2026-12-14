@@ -1,5 +1,6 @@
 {
   "qq": {
+    "fillAboveFirst": "先填好上面的新角色標識，並選好 Agent 類型，才能新增平台。",
     "setupTitle": "連接 QQ",
     "setupHint": "使用已有的 OneBot / NapCat 連接或 QQ 官方機器人憑證。儲存設定不代表已經連通。",
     "route": "接入方式",
@@ -117,7 +118,7 @@
     "dashboard": "總覽",
     "inbox": "收件匣",
     "roles": "團隊與角色",
-    "devices": "外接端",
+    "devices": "裝置與桌面夥伴",
     "apps": "聊天平台",
     "plugins": "桌寵與外掛",
     "projects": "專案",
@@ -137,7 +138,8 @@
   },
   "plugins": {
     "stateClientUi": "用戶端 UI 套件",
-    "clientUiNote": "由 DSH 提供，面板無法開關。"
+    "clientUiNote": "由 DSH 提供，面板無法開關。",
+    "petDownloadNote": "首次開啟會從 GitHub 下載桌寵元件（約 120MB）"
   },
   "desktop": {
     "channels": "聊天",
@@ -166,7 +168,33 @@
     "openDeveloperPortal": "開啟 Discord Developer Portal",
     "addMember": "新增成員",
     "addDSHHint": "只在 DSH 聊天頁裡用的成員",
-    "addNewRoleHint": "選一個平台，接一個新角色進來"
+    "addNewRoleHint": "選一個平台，接一個新角色進來",
+    "viewSwitch": "團隊視圖切換",
+    "viewCards": "成員卡片",
+    "viewOffice": "像素辦公室",
+    "officeViewSwitch": "像素辦公室顯示方式",
+    "officePixel": "像素",
+    "officeMap": "地圖",
+    "pause": "暫停",
+    "resume": "恢復",
+    "restart": "重啟",
+    "workingOn": "正在做",
+    "idleNote": "待命中，等新訊息",
+    "pausedNote": "已暫停，恢復後繼續接訊息",
+    "offlineNote": "離線",
+    "quota": "模型額度：",
+    "remaining": "剩餘",
+    "quotaUsed": "已用 {{pct}}%",
+    "quotaLeft": "剩 {{pct}}%",
+    "settingsLink": "角色設定 →",
+    "projectsMoved": "原「專案頁」已併入角色卡詳情，點擊任意卡片右下角「角色設定」即可修改人設、目錄與平台開關",
+    "state": {
+      "busy": "忙碌",
+      "idle": "空閒",
+      "offline": "不在線",
+      "paused": "已暫停",
+      "login": "需登入"
+    }
 
   },
   "dashboard": {
@@ -406,6 +434,8 @@
     "sessionKeyRequired": "先填工作階段金鑰，任務要知道發到哪個工作階段。",
     "scheduleRequired": "先選執行時間。",
     "projectRequired": "先選專案。",
+    "missingRequired": "還缺：{{fields}}。",
+    "missingSeparator": "、",
     "taskRequired": "請填提示詞或指令其中一項。",
     "taskType": "任務類型",
     "mode": "權限模式",
@@ -452,6 +482,9 @@
     "reload": "重新載入設定",
     "restartConfirm": "確定要重新啟動服務嗎？進行中的工作階段可能會中斷。",
     "reloadConfirm": "從磁碟重新載入設定？",
+    "reloadDone": "設定已重新載入（{{time}}）。",
+    "reloadPartial": "設定已重新載入（{{time}}），但有角色沒載入：{{detail}}",
+    "reloadFailed": "重新載入設定失敗（{{time}}）：{{detail}}",
     "level": "記錄層級",
     "limit": "筆數上限",
     "rawConfig": "原始設定"
@@ -489,6 +522,7 @@
 
   },
   "setup": {
+    "unconfiguredRedirect": "還沒設定好任何角色，所以先打開了安裝精靈。完成精靈後，團隊與角色頁和首頁就能打開了。",
     "addPlatform": "新增平台",
     "choosePlatform": "選擇要連接的平台：",
     "scanToConnect": "掃描 QR 碼以連接",
@@ -847,7 +881,9 @@
     "bridgeProjects": "桥接项目",
     "projectScope": "桥接项目将 Agent 和工作区连接到平台；頻道裡的成員在頻道頁管理。",
     "savedConfigNextTurn": "已儲存設定 · 下一輪前套用",
-    "savedRoute": "已儲存的 DSH 路由"
+    "savedRoute": "已儲存的 DSH 路由",
+    "notSetUp": "這台電腦還沒啟用 DSH，所以暫時不能新增成員。先去外掛頁啟用 DSH。",
+    "openPlugins": "去外掛頁"
   },
   "usage": {
     "quickFilters": "快捷篩選",

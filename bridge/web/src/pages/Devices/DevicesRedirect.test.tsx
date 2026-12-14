@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh' } }) }));
-vi.mock('@/api/client', () => ({ default: { getToken: () => 'tok' } }));
+vi.mock('@/api/dshCookie', () => ({ dshCookieReady: () => Promise.resolve() }));
 vi.mock('@/lib/basePath', () => ({ BASE_PATH: '' }));
 
 import DevicesRedirect from './DevicesRedirect';
@@ -35,7 +35,8 @@ describe('DevicesRedirect (#2739)', () => {
   it('points the old page at the DSH devices page and keeps the query', async () => {
     const page = await render('/devices?embed=desktop&scheme=dark');
     const link = page.querySelector('[data-testid="devices-redirect"] a') as HTMLAnchorElement;
-    expect(link.getAttribute('href')).toBe('/dsh/collab/devices?token=tok&embed=desktop&scheme=dark');
+    // #3110: no panel token in the address; the signed API calls set the /dsh/ cookie.
+    expect(link.getAttribute('href')).toBe('/dsh/collab/devices?embed=desktop&scheme=dark');
     expect(page.textContent).toContain('devicesMoved.text');
   });
 

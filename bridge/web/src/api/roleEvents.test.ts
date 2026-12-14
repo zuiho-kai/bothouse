@@ -7,6 +7,8 @@ afterEach(() => { vi.unstubAllGlobals(); api.setToken(''); });
 it('keeps business error events distinct from connection errors and closes on unmount', () => {
   class Stream extends EventTarget {
     static current: Stream;
+    static CLOSED = 2;
+    readyState = 0;
     onerror: ((event: Event) => void) | null = null;
     close = vi.fn();
     constructor(public url: string) { super(); Stream.current = this; }
@@ -21,8 +23,13 @@ it('keeps business error events distinct from connection errors and closes on un
   Stream.current.onerror?.(businessError);
   expect(handlers.event).toHaveBeenCalledOnce();
   expect(handlers.error).not.toHaveBeenCalled();
+  Stream.current.dispatchEvent(new Event('error'));
   Stream.current.onerror?.(new Event('error'));
   expect(handlers.error).toHaveBeenCalledOnce();
+  expect(handlers.error).toHaveBeenLastCalledWith(false);
+  Stream.current.readyState = Stream.CLOSED;
+  Stream.current.onerror?.(new Event('error'));
+  expect(handlers.error).toHaveBeenLastCalledWith(true);
   close();
   expect(Stream.current.close).toHaveBeenCalledOnce();
 });

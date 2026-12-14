@@ -675,6 +675,12 @@ func (m *ManagementServer) wrap(handler http.HandlerFunc) http.HandlerFunc {
 			mgmtError(w, http.StatusUnauthorized, "unauthorized: missing or invalid token")
 			return
 		}
+		// #3110: the panel keeps its token in localStorage, which a link or a frame cannot carry. Every call
+		// it signs with that token also refreshes the /dsh/-only cookie, so the channels, devices and galaxy
+		// pages open from plain links and frames — no ?token= in the address bar, nothing left to hand over.
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			m.setDSHCookie(w, r)
+		}
 		handler(w, r)
 	}
 }
@@ -860,6 +866,9 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"connected_platforms": platforms,
 		"projects_count":      len(m.engines),
 		"bridge_adapters":     adapters,
+	}
+	if commit, built := buildInfoFields(); commit != "" || built != "" {
+		resp["commit"], resp["build_time"] = commit, built
 	}
 	if m.bridgeServer != nil {
 		resp["bridge"] = map[string]any{

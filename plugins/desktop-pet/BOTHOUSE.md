@@ -62,6 +62,12 @@
 `bothouse-pet.tgz` 挂到发布页。`bothouse pet start` 用 npm 装本版本的这个包（开发版装最新发布的）；
 本地调试设 `BOTHOUSE_PET_DIR=<本目录>`（先 `npx pnpm@10 install && npx tsdown && node scripts/build-desktop-core.mjs`）。
 
+## 桌面语音对话
+
+在对话框按住话筒说话，松开后核对文字，回车发送。独立版在 macOS 上复用会议转写环境 `~/ai-voice/voice-train/.venv-asr/bin/python`，需要已缓存的 `mlx-community/whisper-large-v3-turbo` 和 `zhconv`。录音通过标准输入传给本机进程，不自动下载模型。已注册的识别插件仍然优先。
+
+开启原有对话语音开关后，桌面聊天回复使用系统本地中英文语音，缺少可用声音时保留文字。重新按住话筒会停止当前朗读和点播，录音中到达的声音不会补播。
+
 ## 本地试播与公开输出
 
 独立桌宠的设置页中，展开「本地试播」，填入绑定的桌宠 ID，点「打开 OBS 画面」后开播。OBS 浏览器源使用 `http://127.0.0.1:3080/live?pet=main`，端口以 `bothouse pet status` 为准。只采集这个浏览器源的画面和音频，避免采集整台电脑的声音。普通浏览器禁止自动播放时，在画面内点击「点击播放声音」。本地开播不会连接推流平台。

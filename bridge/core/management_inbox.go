@@ -58,7 +58,16 @@ func inboxChannelName(e *Engine, chat string) string {
 	if !ok || id == "" {
 		return chat
 	}
-	if r, isResolver := e.platformForName(plat).(ChannelNameResolver); isResolver {
+	platform := e.platformForName(plat)
+	if _, async := platform.(AsyncRecoverablePlatform); async {
+		e.platformLifecycleMu.Lock()
+		ready := e.platformReady[platform]
+		e.platformLifecycleMu.Unlock()
+		if !ready {
+			return id
+		}
+	}
+	if r, isResolver := platform.(ChannelNameResolver); isResolver {
 		if name, err := r.ResolveChannelName(id); err == nil && name != "" && name != id {
 			return "#" + strings.TrimPrefix(name, "#")
 		}

@@ -68,6 +68,15 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 		replyCtx = markSystemNotice(p, replyCtx)
 	}
 	postedIn := teamChatKey(target.sessionKey)
+	if opts.BoardID > 0 && len(files) > 0 && e.sessions != nil {
+		if _, direct := e.sessions.ChatPublic(postedIn); direct {
+			posted := postedMedia(e.dataDir, "accepted/"+postedIn, opts.BoardID)
+			files = unpostedFiles(files, posted)
+			if len(files) == 0 && len(images) == 0 {
+				return nil
+			}
+		}
+	}
 
 	if message == "" && len(images) == 0 && len(files) == 0 {
 		return fmt.Errorf("message or attachment is required")
