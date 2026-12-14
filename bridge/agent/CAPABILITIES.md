@@ -797,3 +797,14 @@ Codex 的子任务做完后，结果只写进父会话线程、不会自己开�
 
 - codex: 有
 - acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
+
+## UpstreamPinger
+
+中转站以余额/额度拒绝时（预扣费不足、用户剩余额度），让适配器向上游单独发一个极小请求探活；答了就提前结束等待、重发被扣下的消息，连续失败超过 30 分钟在聊天频道报一次。
+
+退路：没实现时不做主动探活，按普通冷却时间等（capacityWait），冷却结束后再重发；期间新消息排队。
+
+出处：core/relay_low.go:29-36、core/relay_low.go:124-126、core/capacity_retry.go:487-493、agent/codex/model_probe.go:44
+
+- codex: 有
+- acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）

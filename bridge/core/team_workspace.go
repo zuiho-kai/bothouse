@@ -31,6 +31,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // ErrNotTeamChannel: the channel cannot have workspaces (DM, thread, voice, …).
@@ -1570,6 +1572,14 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 			chat, wsID, ErrTeamWorkspaceCooling, quotaDeadNotice(worker, until, chat, e.name))
 	}
 	path := teamWorkspacePath(e.dataDir)
+	var bindTo, bindName string
+	// Registered before the locks below, so it runs after both are released (defers run LIFO):
+	// the board row is board.py's file under its own lock, never taken inside the workspace locks.
+	defer func() {
+		if committed && board > 0 {
+			e.bindBoardRow(board, bindTo, bindName+worker.DisplayName())
+		}
+	}()
 
 	teamWorkspaceOpMu.Lock()
 	defer teamWorkspaceOpMu.Unlock()
@@ -1771,10 +1781,47 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 		return fmt.Errorf("team workspace claim: %w", err)
 	}
 	committed = true
+	bindTo, bindName = wk, w.Name
 	if board > 0 {
 		worker.restoreTeamTaskSession(prev, wk)
 	}
 	return nil
+}
+
+// bindBoardRow records a committed claim of board item id into workspace ws on the board row,
+// as th's update + rebind do after their claim (#3253): a claim made through the API alone
+// (bothouse workspace claim --board) left the row on its old workspace, owner and pause, so
+// board list and the chat page kept showing them. A row already bound to ws keeps its status;
+// a row the user paused (user_paused) keeps its pause. A failure only logs: the claim stands.
+func (e *Engine) bindBoardRow(id int, ws, who string) {
+	if e.team == nil || ws == "" {
+		return
+	}
+	_, err := team.UpdateBoardRow(e.team.dir, id, func(row map[string]json.RawMessage) (bool, error) {
+		if team.BoardRowString(row, "ws") != ws {
+			row["status"] = team.RawJSON(boardHandedOff)
+		}
+		row["ws"], row["sk"] = team.RawJSON(ws), team.RawJSON(ws)
+		delete(row, "ch") // as board.py rebind: the channel is the workspace's, set below for Discord
+		if plat, ch, _ := strings.Cut(ws, ":"); plat == "discord" {
+			row["ch"] = team.RawJSON(ch)
+		}
+		row["bound"] = team.RawJSON(time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00")) // board.py _bound_now
+		row["who"] = team.RawJSON(who)
+		drop := []string{"ws_was", "returned_at", "reviewer", "review_rejected", "pr_merge", "await_deploy", "deployed"}
+		var userPaused bool
+		_ = json.Unmarshal(row["user_paused"], &userPaused)
+		if !userPaused {
+			drop = append(drop, "paused", "pause_why", "halted")
+		}
+		for _, k := range drop {
+			delete(row, k)
+		}
+		return true, nil
+	})
+	if err != nil && !errors.Is(err, team.ErrBoardRowMissing) && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("team workspace claim: board row not updated", "task", id, "workspace", ws, "error", err)
+	}
 }
 
 // teamWorkspaceAgentSession returns the agent session ID (and agent type) of this engine's

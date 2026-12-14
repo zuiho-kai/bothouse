@@ -13,11 +13,11 @@ import (
 
 func stubCuaInstall(t *testing.T, bin []byte, archiveSHA string) (downloads *int) {
 	t.Helper()
-	prevDownload, prevVerify, prevSpec, prevStart := cuaDownloadFn, cuaVerifyVendorFn, cuaArchiveSpec, cuaStartHostFn
+	prevDownload, prevVerify, prevSpec, prevStart := cuaDownloadFn, cuaVerifyVendorFn, cuaSpecFor, cuaStartHostFn
 	prevEnv, hadEnv := os.LookupEnv(cuaDriverPathEnv)
 	_ = os.Unsetenv(cuaDriverPathEnv)
 	t.Cleanup(func() {
-		cuaDownloadFn, cuaVerifyVendorFn, cuaArchiveSpec, cuaStartHostFn = prevDownload, prevVerify, prevSpec, prevStart
+		cuaDownloadFn, cuaVerifyVendorFn, cuaSpecFor, cuaStartHostFn = prevDownload, prevVerify, prevSpec, prevStart
 		if hadEnv {
 			_ = os.Setenv(cuaDriverPathEnv, prevEnv)
 		}
@@ -28,13 +28,15 @@ func stubCuaInstall(t *testing.T, bin []byte, archiveSHA string) (downloads *int
 	if archiveSHA == "" {
 		archiveSHA = shaHex(archive)
 	}
-	cuaArchiveSpec = cuaDriverSpec{
+	spec := cuaDriverSpec{
 		version:       "0.0.0-test",
+		binaryName:    cuaDriverBinaryName,
 		archiveName:   "test.tar.gz",
 		archiveURL:    "https://example.invalid/test.tar.gz",
 		archiveSHA256: archiveSHA,
 		binarySHA256:  shaHex(bin),
 	}
+	cuaSpecFor = func(string, string) (cuaDriverSpec, bool) { return spec, true }
 	n := 0
 	cuaDownloadFn = func(string) ([]byte, error) { n++; return archive, nil }
 	cuaVerifyVendorFn = func(string) error { return nil }

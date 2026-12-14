@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 )
@@ -28,8 +29,11 @@ var cuaStartHostFn = StartCuaDriverHost
 
 // cuaDriverInstalledBin is the one place that knows where `computer install` puts the binary.
 func cuaDriverInstalledBin(dataDir string) (path, version, wantSHA256 string) {
-	spec := cuaArchiveSpec
-	return cuaDriverBinPath(dataDir, spec.version), spec.version, spec.binarySHA256
+	spec, ok := cuaSpecFor(runtime.GOOS, runtime.GOARCH)
+	if !ok {
+		return "", CuaDriverVersion, ""
+	}
+	return cuaDriverBinPath(dataDir, spec.version, spec.binaryName), spec.version, spec.binarySHA256
 }
 
 // CuaDriverInstalled reports the installed driver when the binary in dataDir passes verification.
@@ -46,7 +50,7 @@ func CuaDriverInstalled(dataDir string) (CuaDriverInstallInfo, bool) {
 		return CuaDriverInstallInfo{}, false
 	}
 	p, ver, want := cuaDriverInstalledBin(dataDir)
-	if !fileExists(p) {
+	if p == "" || !fileExists(p) {
 		return CuaDriverInstallInfo{}, false
 	}
 	if err := verifyCuaBinaryFile(p, want); err != nil {

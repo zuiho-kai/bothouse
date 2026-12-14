@@ -259,6 +259,9 @@
 
   },
   "sessions": {
+    "historyReadOnly": "Esta conversación es de solo lectura. Para enviar mensajes, abre la conversación activa.",
+    "unsentDraft": "Borrador sin enviar",
+    "openActiveSession": "Abrir la conversación activa en otra pestaña",
     "title": "Sesiones",
     "id": "ID",
     "sessionKey": "Clave de sesión",
@@ -571,6 +574,14 @@
     "sendPath": "Ruta de envío (API saliente)"
   },
   "chat": {
+    "newImpact": "Crear una sesión borrará todo el historial de mensajes de la sesión activa «{{session}}» de este panel. Ya no podrás consultarlo aquí.",
+    "newEmpty": "Aún no hay una sesión activa aquí. Se creará una nueva.",
+    "newOther": "Estás viendo otra conversación. Abre la sesión activa antes de decidir si quieres borrar su historial.",
+    "newOpenActive": "Abrir la sesión activa",
+    "newConfirm": "Crear sesión",
+    "newChanged": "La sesión activa ha cambiado o hay otra creación en curso. Esta solicitud no ha borrado el historial.",
+    "newUnavailable": "No se pudo verificar la sesión. Comprueba que el servicio esté actualizado y vuelve a abrir este diálogo.",
+    "newUnconfirmed": "No se recibió el resultado. Consulta la lista de sesiones.",
     "noChats": "No hay proyectos",
     "noMessages": "No hay mensajes",
     "sessions": "Lista de sesiones",
@@ -795,10 +806,6 @@
     "defaultRoute": "Usar ruta DSH predeterminada",
     "chooseModel": "Selecciona un modelo",
     "noRoutes": "No hay rutas DSH disponibles.",
-    "codexHint": "La configuración se guarda por miembro y se aplica antes del siguiente turno. La autenticación usa el CLI local.",
-    "probing": "Consultando capacidades de Codex…",
-    "unsupported": "Este adaptador Codex no ofrece opciones configurables.",
-    "inherit": "Usar valor predeterminado del CLI",
     "effort": "Nivel de razonamiento",
     "cliHint": "Este miembro usa la configuración y autenticación del CLI local.",
     "source": "Origen",

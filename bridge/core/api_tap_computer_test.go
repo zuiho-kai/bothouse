@@ -266,3 +266,77 @@ func enableComputerUseForTest(t *testing.T) {
 	SetComputerUseEnabled(true)
 	t.Cleanup(func() { SetComputerUseEnabled(false) })
 }
+
+func TestComputerToolWindowsParamsAndInvokeMenuRefusal(t *testing.T) {
+	enableComputerUseForTest(t)
+	launchTool, ok := tapTool("bothouse_computer_launch_app")
+	if !ok {
+		t.Fatal("missing bothouse_computer_launch_app")
+	}
+	props, _ := launchTool.InputSchema["properties"].(map[string]any)
+	for _, key := range []string{"path", "launch_path", "aumid", "start_minimized"} {
+		if _, exists := props[key]; !exists {
+			t.Fatalf("bothouse_computer_launch_app missing Windows property %q", key)
+		}
+	}
+
+	if what, ask := launchTool.Approval(json.RawMessage(`{"path":"C:\\Windows\\System32\\notepad.exe"}`)); !ask || !strings.Contains(what, "notepad.exe") {
+		t.Fatalf("approval for path = (%q, %v), want notepad.exe", what, ask)
+	}
+	if what, ask := launchTool.Approval(json.RawMessage(`{"aumid":"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"}`)); !ask || !strings.Contains(what, "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App") {
+		t.Fatalf("approval for aumid = (%q, %v), want AUMID", what, ask)
+	}
+
+	SetDesktopHeadless(false)
+	prevTray := desktopTray.Swap(true)
+	t.Cleanup(func() { desktopTray.Store(prevTray) })
+	oldGOOS := desktopOS
+	desktopOS = "windows"
+	t.Cleanup(func() { desktopOS = oldGOOS })
+	oldExe := installedProgramPath
+	installedProgramPath = func() (string, error) { return `C:\Bothouse\bothouse.exe`, nil }
+	t.Cleanup(func() { installedProgramPath = oldExe })
+
+	listTool, ok := tapTool("bothouse_computer_list_apps")
+	if !ok {
+		t.Fatal("missing bothouse_computer_list_apps")
+	}
+	oldCall := cuaCallToolFn
+	cuaCallToolFn = func(_ context.Context, tool string, args any) (CuaMCPResult, error) {
+		if tool == "list_apps" {
+			return CuaMCPResult{Text: "notepad.exe"}, nil
+		}
+		return CuaMCPResult{
+			IsError: true,
+			Text:    "target window could not be activated",
+		}, nil
+	}
+	t.Cleanup(func() { cuaCallToolFn = oldCall })
+
+	if _, err := runTapToolContent(context.Background(), nil, listTool, TapCall{
+		Caller: TapResult{SessionKey: "discord:win"},
+		Tool:   listTool.Name,
+		Args:   json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("expected Windows desktop mode to pass DesktopOnly check, got %v", err)
+	}
+
+	menuTool, ok := tapTool("bothouse_computer_invoke_menu")
+	if !ok {
+		t.Fatal("missing bothouse_computer_invoke_menu")
+	}
+	if !menuTool.AlwaysAsk(json.RawMessage(`{"pid":123,"window_id":456,"path":["Edit","Mark"]}`)) {
+		t.Fatal("Windows invoke_menu temporarily activates target window and must set AlwaysAsk")
+	}
+	if what, ask := menuTool.Approval(json.RawMessage(`{"pid":123,"window_id":456,"path":["Edit","Mark"]}`)); !ask || !strings.Contains(what, "操作电脑（前台控制）：") {
+		t.Fatalf("Windows invoke_menu approval = (%q, %v), want foreground warning", what, ask)
+	}
+	_, err := menuTool.HandleContent(context.Background(), TapCall{
+		Caller: TapResult{SessionKey: "discord:win"},
+		Tool:   menuTool.Name,
+		Args:   json.RawMessage(`{"pid":123,"window_id":456,"path":["Edit","Mark"]}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "target window could not be activated") || !strings.Contains(err.Error(), "do not auto-retry in foreground") {
+		t.Fatalf("expected foreground-guidance error for invoke_menu activation refusal, got %v", err)
+	}
+}
