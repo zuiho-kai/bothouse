@@ -671,6 +671,9 @@ func armIdleWakeRetry(e *Engine, a idleAssignment) {
 }
 
 func (e *Engine) fireIdleWake(a idleAssignment) {
+	if e.team != nil && a.h.Board > 0 && followBlocked(readTeamTaskBoard(e.team.dir))[a.h.Board] {
+		return
+	}
 	if e.ctx.Err() != nil || !e.quotaCoolingFor(e.admissionQuotaScope(e.agent, a.key)).IsZero() {
 		return
 	}

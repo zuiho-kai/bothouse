@@ -672,6 +672,7 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 	if err != nil {
 		return err
 	}
+	rc = p.answerToItsChannel(rc)
 	frame := map[string]any{
 		"type":        "reply",
 		"session_key": rc.SessionKey,
@@ -683,6 +684,29 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 		frame["agent"] = true
 	}
 	return p.sendRecorded(ctx, rc, frame)
+}
+
+// answerToItsChannel (#3212): an answer goes back to the channel that asked. The session key names it
+// (`cloud_web:room-<id>`, share_session_in_channel, or `cloud_web:room-<id>:<user>`); a reply context left
+// over from another channel (two channels on one member: a shared per-workspace agent keeps the env of the
+// turn that set it last) would post the answer into that other room. When the two disagree, the session key
+// wins: it is the channel the message came in on.
+func (p *Platform) answerToItsChannel(rc replyContext) replyContext {
+	parts := strings.SplitN(rc.SessionKey, ":", 3)
+	if len(parts) < 2 || parts[0] != p.name {
+		return rc // not a channel key of this platform: nothing to compare
+	}
+	asked, answered := parts[1], rc.ReplyCtx
+	if i := strings.Index(answered, "?"); i >= 0 { // a reply_ctx may carry a query (cloud_web:room-1?…)
+		answered = answered[:i]
+	}
+	if asked == "" || answered == "" || asked == answered {
+		return rc
+	}
+	slog.Warn("cloud_web: reply routed to the channel that asked, not the one in the reply context",
+		"session_key", rc.SessionKey, "reply_ctx", rc.ReplyCtx)
+	rc.ReplyCtx = asked
+	return rc
 }
 
 // replyRefSeq numbers the ref_id of recorded replies and file receipts. replyRefEpoch keeps the

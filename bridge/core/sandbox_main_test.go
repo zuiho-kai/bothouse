@@ -20,6 +20,12 @@ func TestMain(m *testing.M) {
 		os.Stdout.WriteString(`{"known":false}` + "\n")
 		os.Exit(0)
 	}
+	// #3339: board.py asks `workspace check` before resume/return; answer as a bridge that allows it,
+	// the same fixture the Python board tests use (test_board_review.py NOBRIDGE).
+	if len(os.Args) > 2 && os.Args[1] == "workspace" && os.Args[2] == "check" {
+		os.Stdout.WriteString(`{"allowed":true,"message":"current task verified"}` + "\n")
+		os.Exit(0)
+	}
 	wizardFeishuBotOpenID = func(context.Context, string, string, string) (string, error) {
 		return "", errors.New("no network in core tests")
 	}

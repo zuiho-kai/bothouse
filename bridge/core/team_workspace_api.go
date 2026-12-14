@@ -146,6 +146,7 @@ func (s *APIServer) handleTeamWorkspaceNew(w http.ResponseWriter, r *http.Reques
 
 // TeamWorkspaceListResult is the reply of GET /team/workspace/list.
 type TeamWorkspaceListResult struct {
+	Handoff    string          `json:"handoff,omitempty"`
 	Parent     string          `json:"parent"`
 	Workspaces []TeamWorkspace `json:"workspaces"`
 	// Pool: every 「工作区n」 of the server/category, lowest first (shared by all chat channels),
@@ -259,8 +260,13 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	plat, _, _ := strings.Cut(teamChatKey(req.SessionKey), ":")
-	parent, _ := e.WorkspaceParent(plat + ":" + req.WorkspaceID)
-	apiJSON(w, http.StatusOK, TeamWorkspaceListResult{Parent: parent, Workspaces: e.TeamWorkspacesOf(parent)})
+	workspace := TeamSessionKey(plat, req.WorkspaceID, "", true)
+	parent, _ := e.WorkspaceParent(workspace)
+	result := TeamWorkspaceListResult{Parent: parent, Workspaces: e.TeamWorkspacesOf(parent)}
+	if scope := e.TeamRuntimeScope(workspace); scope.Parent == parent && scope.Board == req.Board {
+		result.Handoff = scope.Handoff
+	}
+	apiJSON(w, http.StatusOK, result)
 }
 
 // TeamWorkspaceParkResult is the reply of POST /team/workspace/park.

@@ -16,6 +16,9 @@ bothouse is a team coordination layer that runs on your own computer: it puts th
 
 ## What it does
 
+- **One owner and one card per job** (v0.1.111): background work keeps a persistent task card with your goal, progress, decisions and deliverables across sessions and model changes. Results stay held until verification; the Inbox links verified results, decisions waiting on you and unresolved exceptions, while routine progress and unchanged pauses stay out of chat.
+- **Workspace consultation and local previews**. A workspace owner can gather private advice on the same task. The desktop pet can answer viewer chat on a separate local stage with local inference and speech. Paired devices with local control enabled support owner-only volume queries and changes with readback.
+
 - **Silent QQ group collection (OneBot/NapCat)**: selected groups bypass conversation routing. Owner events are retained, other text is filtered locally, and a configurable model summarizes each batch once; only useful updates go to the configured owner's QQ private chat. Disabled unless configured; see docs/platforms/qq.md.
 
 - **Your own small AI team**: each role has its own name, persona, session and avatar; pick a role pack and it is ready. The persona only sets character; what a role does in the team (lead, workspace, helper) comes from a standard duty layer the bridge adds by its place in the config.

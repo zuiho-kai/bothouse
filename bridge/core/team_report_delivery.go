@@ -425,6 +425,9 @@ func (e *Engine) settleReportRecord(key, text string, runErr error) {
 // completeReportDelivery records platform acceptance separately from task verification.
 // All successful paths retain the same receipt so PR800 can retry a failed board write.
 func (e *Engine) completeReportDelivery(rec *pendingReport) {
+	if !rec.Posted {
+		recordTeamTaskInterruption(e.dataDir, rec.Board, rec.Key+rec.CreatedAt.String(), time.Now())
+	}
 	if !rec.Batch && rec.Headline != "" {
 		e.exitMarkPosted(rec.Kind, rec.Board, rec.Headline)
 	}

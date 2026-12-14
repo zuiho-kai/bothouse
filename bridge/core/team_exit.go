@@ -447,6 +447,7 @@ func (e *Engine) postExitHeadline(ctx context.Context, p Platform, rc any, paren
 		}
 		return ""
 	}
+	recordTeamTaskInterruption(e.dataDir, hid, rec.Key+rec.CreatedAt.String(), time.Now())
 	// Attachments go to the chat channel the user reads, also when the text has a forum post (#1888);
 	// a reference task's report keeps them for th ok's judge against the original (#1897).
 	if kind != team.ExitKindReport || !refGated(item) {

@@ -2333,7 +2333,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             })}
         </div>
         <button type="button" className={css.roomFootHint} onClick={() => { setRoomFilterOpen(v => !v) }}>
-          {t('roomQuickSwitch')}
+          <kbd className={css.roomFootHintKey} aria-hidden="true">⌘K</kbd>{' '}{t('roomQuickSwitch')}
         </button>
       </nav>
       <section

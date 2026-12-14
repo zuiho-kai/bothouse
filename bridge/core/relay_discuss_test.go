@@ -1,0 +1,86 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestDiscussionExchangeOnlyOnDisagreement(t *testing.T) {
+	for _, scenario := range []struct {
+		second string
+		calls  int32
+	}{{"A", 2}, {"B", 4}, {"其他", 2}} {
+		t.Run(scenario.second, func(t *testing.T) {
+			var calls atomic.Int32
+			peers := []discussionView{{Project: "first"}, {Project: "second"}, {Project: "unused"}}
+			views := collectDiscussion(context.Background(), peers, func(ctx context.Context, project, angle string) (string, error) {
+				calls.Add(1)
+				if strings.Contains(angle, "最后一轮") {
+					if strings.Contains(angle, "evidence-"+project) || !strings.Contains(angle, "evidence-") {
+						t.Errorf("missing counterpart evidence in %q", angle)
+					}
+					return "follow-up", nil
+				}
+				position := "A"
+				if project == "second" {
+					position = scenario.second
+				}
+				return position + "\nevidence-" + project, nil
+			})
+			if len(views) != 2 || calls.Load() != scenario.calls {
+				t.Fatalf("views=%+v calls=%d", views, calls.Load())
+			}
+			for _, view := range views {
+				if (view.Followup != "") != (scenario.calls == 4) {
+					t.Fatalf("unexpected followup %+v", view)
+				}
+			}
+		})
+	}
+}
+
+func TestDiscussionReplacesUnavailablePeer(t *testing.T) {
+	peers := []discussionView{{Project: "unavailable"}, {Project: "other"}, {Project: "replacement"}}
+	views := collectDiscussion(context.Background(), peers, func(ctx context.Context, project, angle string) (string, error) {
+		if project == "unavailable" {
+			return "partial", errors.New("not available")
+		}
+		return project, nil
+	})
+	if len(views) != 3 || !hasDiscussionAnswer(views) {
+		t.Fatalf("expected one replacement: %+v", views)
+	}
+	for _, view := range views {
+		if (view.Advice == "") != (view.Project == "unavailable") {
+			t.Fatalf("partial or missing reply: %+v", view)
+		}
+	}
+}
+
+func TestDiscussionReadsOnlyCurrentClaimAndOriginalWords(t *testing.T) {
+	handoff := TeamHandoff{Board: 42, Chat: "discord:200", Owner: "lead", At: time.Now()}
+	path := filepath.Join(t.TempDir(), "request.md")
+	engine := workspaceCheckFixture2986(t, teamWorkspaceState{
+		Tasks:    map[int]TeamTask{42: {ID: 42, State: TeamTaskWorking, Chat: handoff.Chat, WS: "discord:201", Since: handoff.At}},
+		Handoffs: map[string][]TeamHandoff{"discord:201": {handoff}},
+	}, []map[string]any{{"id": 42, "chat": handoff.Chat, "where": path}}, nil)
+	request := TeamWorkspaceCheckRequest{Board: 42, Project: engine.name, SessionKey: "discord:201", Handoff: teamHandoffID(handoff)}
+	for _, expected := range []string{"initial", "revision"} {
+		if err := os.WriteFile(path, []byte("## 用户原话\n"+expected+"\n## 转交结果\nprivate"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if words, err := discussionWords(engine, request); err != nil || words != expected {
+			t.Fatalf("read %q, %v", words, err)
+		}
+	}
+	request.Handoff = "previous"
+	if _, err := discussionWords(engine, request); err == nil {
+		t.Fatal("stale handoff received original words")
+	}
+}

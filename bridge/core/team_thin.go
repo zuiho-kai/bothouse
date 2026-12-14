@@ -66,7 +66,7 @@ func passNextLine(lead *Engine, platform string, item *teamTaskBoardItem, rec *p
 		return ""
 	}
 	return "这件是你派的，放行不是结束，系统不会再叫别人接：放行后这一轮接着定下一步。对着用户原话，还有没做到的就现在派下一件；" +
-		"都做到了，或只能等用户、等外部，就跟用户说一句结论和为什么停。\n"
+		"补漏沿原事项续做，不另派同一件事。放行后系统会发成果，不再复述。没有新结论、内部返工或等待时回复 NO_REPLY；需用户决定或发生真实异常才通知。\n"
 }
 
 // thinAcceptPrompt wakes the lead to judge a thin task's report: the task file, the report, two
@@ -78,14 +78,14 @@ func thinAcceptPrompt(dataDir, wsLabel, bot, body, check string, item *teamTaskB
 		seen = "成品已标「验收中」贴给用户看了，你的结论跟在后面"
 	}
 	fmt.Fprintf(&b, "%s 工作区 %s 的「%s」交回了 #%d。%s。\n", leadAcceptMark, wsLabel, bot, item.ID, seen)
-	fmt.Fprintf(&b, "任务文件：%s（用户原话和验收标准都在里面）\n", item.Where)
+	fmt.Fprintf(&b, "任务文件：%s（用户原话和验收标准都在里面）\n本轮文字不外发。需要拍板用 th ask，真实异常用 bothouse send 明确告知。\n", item.Where)
 	b.WriteString("\n交回全文：\n" + truncateRelayMore(dataDir, "workspace-report", body, chatLeadWakeLimit) + "\n")
 	if check != "" {
 		b.WriteString("\n程序核到（只给你看）：" + check + "\n")
 	}
 	fmt.Fprintf(&b, "\n你只做一件事：对着任务文件的「用户原话」和「验收标准」逐条看成品，过没过；验收标准和原话对不上时信原话。看交回里给的证据，不重做。\n"+
 		"- 都过：th ok %d \"逐条：哪条过了、证据是什么\"，系统把交回贴给用户（有留尾/剩余项须先 board add/backlog 补卡号或写明放弃，不写无卡号的「我自己收」）。\n"+
-		"- 有没过的：th no %d \"哪条没过、要补什么\"，活回工作区返工。\n", item.ID, item.ID)
+		"- 有没过的：th no %d \"哪条没过、要补什么\"，活回工作区返工。已由非作者在同一版本实际入口验过的项目直接用原证据，只补缺项和受改动影响的项。返工不另开事项，不叫用户代传。没有新的用户决定或异常就回复 NO_REPLY。\n", item.ID, item.ID)
 	if !waiting {
 		fmt.Fprintf(&b, "%d 分钟内没有结论，系统保留交回并在收件箱列出验收异常，不向用户发布未验收成果。\n", int(leadAcceptTimeout/time.Minute))
 	}

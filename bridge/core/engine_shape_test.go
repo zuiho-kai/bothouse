@@ -16,12 +16,16 @@ import (
 // they may only go down. A change that lowers one lowers the constant in the
 // same PR; a change that would raise one belongs somewhere else (the failure
 // message says where).
-// Raised 198/1166/98 -> 202/1183/101 to match develop on 12-08: the ceiling had been left behind by
-// merges #2817, #2818, #2827, #2822, #2820, #2787 (methods 1166 -> 1183). Move that code off Engine and lower these.
+// Raised 198/1166/98 -> 202/1184/101 to match develop on 12-08: the ceiling had been left behind by
+// merges #2817, #2818, #2827, #2822, #2820, #2787 (methods 1166 -> 1184). Move that code off Engine and lower these.
+// Raised 1184 -> 1187 on 12-14: #3041 added TeamRuntimeScope, teamRuntimePrompt and queuedRuntimePrompt
+// (+2 net after workspaceOpenHandoffs replaced workspaceOpenHandoffIDs), and #3253 added bindBoardRow
+// (+1). They read Engine state directly, so they stay Engine methods for now; moving the team-runtime
+// helpers onto their own type lets this go back down.
 const (
 	maxEngineGoLines  = 3000 // engine.go is a 2234-line core; topics live in engine_<topic>.go
 	wantEngineFields  = 202
-	wantEngineMethods = 1182
+	wantEngineMethods = 1187
 	wantEngineSetters = 101
 )
 

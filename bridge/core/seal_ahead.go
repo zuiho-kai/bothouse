@@ -140,14 +140,20 @@ func (e *Engine) sealWriteAhead(sessionKey, id string, session *Session) {
 // sealAheadAfterTurn runs when sessionKey has no turn left: a context over the size limit is replaced by the
 // next message, a big one by the first message after coldFreshIdle.
 func (e *Engine) sealAheadAfterTurn(sessionKey, chat string, session *Session) {
-	if !e.coldFreshEnabled || e.dataDir == "" || session == nil || e.isTeamWorkspaceChat(sessionKey) {
+	if e.dataDir == "" || session == nil {
 		return
 	}
 	id := session.GetAgentSessionID()
 	if id == "" || id == ContinueSession {
 		return
 	}
-	if overLimit(e.contextSize(e.agent, session, chat)) != nil {
+	if !e.coldFreshEnabled || e.isTeamWorkspaceChat(sessionKey) {
+		checkpointAhead(e, sessionKey, id, session, nil)
+		return
+	}
+	handoff, limit := e.contextSize(e.agent, session, chat)
+	checkpointAhead(e, sessionKey, id, session, handoff)
+	if overLimit(handoff, limit) != nil {
 		e.sealWriteAhead(sessionKey, id, session)
 		return
 	}

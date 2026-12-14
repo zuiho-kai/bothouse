@@ -22,6 +22,7 @@ import _source  # noqa: E402  聊天原文导出、续派补导、转话文本�
 import _model  # noqa: E402  指定工作区模型
 import _tier  # noqa: E402  换人接手长程目标时的档位对照
 import _refs  # noqa: E402  派活前查任务文件里的参照路径（#2845）
+import _approve  # noqa: E402  用户只回「都做」时提议原文要整段进原话节（#3039）
 import _prev_leg  # noqa: E402  换工作区时附上一棒留下的文件和最后几步（#2845）
 
 QUOTE = _source.QUOTE_SEC  # 任务文件里用户原话那一节的节名
@@ -135,6 +136,20 @@ def refs_or_die(path, text):
         die(_refs.complaint(path, bad), EXIT_CONFIG)
 
 
+def approve_or_die(path, text, chat):
+    """用户只回了「都做」「可以」、批的是我们的提议：提议原文要整段贴进原话节、每条一行验收（_approve.py，#3039）。
+    频道原文读得到就逐字核；读不到只做结构检查。"""
+    said = None
+    try:
+        msgs, _ = _source.session_history(chat, os.environ.get("CC_PROJECT", ""), _source._window_start(text))
+        said = [c if isinstance(c, str) else json.dumps(c, ensure_ascii=False) for _, _, c in msgs] or None
+    except Exception as e:  # noqa: BLE001
+        print(f"th: 频道原文没读到（{type(e).__name__}: {e}），提议原文只查格式、不逐字核", file=sys.stderr)
+    why = _approve.check(text, said)
+    if why:
+        die(f"任务文件 {path} 不收：{why}", EXIT_CONFIG)
+
+
 def ws_name(key):
     """工作区会话 key → 它的名字（桥记的 team_workspaces.json）；没记返回 ""。"""
     wid = key.split(":", 1)[-1]
@@ -220,6 +235,8 @@ def kickoff(task, nid, path, text, again="", tier=""):
     return (f"你是工作区频道里的主角色，从主频道接手一整块大活：{task}（任务板 #{nid}）。\n"
             + (f"这件活之前停下过，现在接着做。{again}\n" if again else "")
             + (f"{tier}\n" if tier else "")
+            + f"开工先按原话判断：明确的小事直接办。若有相互牵制的目标、跨领域取舍或选错代价大，不等用户点名，先找现成事实，再运行 bothouse relay discuss --board {nid} --focus 'A 做法一，B 做法二，原话限制与已查事实'，用 --prefer 项目名,项目名 优先找互补成员。只在允许团队协作且原话可与团队共享时调用，单人模式按授权用子任务。\n"
+            + "把意见当建议，逐项对照原话，排除跑偏和未授权动作，分歧查原件。意见不足就用已有证据继续，关键决定才问。记录取舍、优先级、负责人和依赖，并行做互不依赖的部分，直接执行到交付。原话变更重新对照，叫停立即停。交回附实际产物与核验依据，不转发内部讨论。\n"
             + f"任务文件全文在下面（{path}）。只做这份文件里的事；用户原话是准绳，做到「验收标准」每一条都有证据为止；每一条都达到就当场交回，不再加做，原话外想到的改进写进交回，不当场做。开工先核验收数字与禁区是否冲突，冲突先 th ask 改线再跑。怎么做你定。\n"
             f"做完写一份交回文件：第一行一句话结论；然后逐条验收标准写做到没有、证据在哪（文件路径、命令输出、链接）；"
             f"最后写你偏离了什么、多做了什么、有什么担心，以及空行后细节末尾的剩余项表（项｜任务卡号/待开卡｜负责人｜检查时间或放弃原因；没有写「剩余项：无」，不写无卡号的「我自己收」）。卡住要人定的，也写进交回照样交。\n"
@@ -307,8 +324,11 @@ def pick_goal(goal, chat):
             return 0, False
         if not goal.isdigit():
             die(f"--goal 后面写目标编号或 none，收到的是「{goal}」")
-        if not any(g["id"] == int(goal) for g in board.open_goals()):
+        selected = next((row for row in board.open_goals(chat) if row["id"] == int(goal)), None)
+        if not selected:
             die(f"板上没有没收口的长程目标 #{goal}")
+        if selected.get('user_paused'):
+            die(f"目标 #{goal} 已叫停，先 board resume {goal}")
         return int(goal), False
     live = [g for g in board.open_goals(chat) if not (g.get("paused") or g.get("halted"))]
     if len(live) > 1:
@@ -412,6 +432,7 @@ def give(argv):
     # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
+    approve_or_die(path, raw_task, chat)
     gid, auto_goal = pick_goal(goal, chat)
     same = clash(chat, task, Path(path).read_text(encoding="utf-8"))
     if same:
@@ -443,8 +464,9 @@ def give(argv):
         board._park_once(_bridge.cc(), key, chat)
         board.unadd(nid)
         raise
-    if gid:
-        board.goal_step(gid, nid)
+    if gid and not board.goal_step(gid, nid):
+        print(f"目标 #{gid} 已叫停或收口，已派出的 #{nid} 未挂到目标。", file=sys.stderr)
+        gid, auto_goal = 0, False
     if machine:
         got, msg = board.occupy(nid, machine, until, f"{name}{_team.name_of(to[2])}")
         if got:
@@ -544,8 +566,8 @@ def ok(argv):
             die(f"#{nid} 文字已放行，成品没发出去（原样再跑一遍补发）：{_bridge.why(s)}")
     it = board.item_by_id(nid) or {}
     mine = it.get("returned_at") and it.get("dispatcher") == _team.project() and (it.get("assigner") or {}).get("kind") != "bot"
-    print(f"th: #{nid} 已放行，交回{'和成品' if files else ''}贴给用户了。"
-          + ("这件是你派的，接着定下一步：还有没做到的现在派下一件，没有就跟用户说一句结论。" if mine else ""))
+    print(f"th: #{nid} 已放行，系统负责投递，不再复述。"
+          + ("还有漏项就沿原事项续做。没有新结论就回复 NO_REPLY。" if mine else ""))
 
 
 def working(it):
@@ -705,6 +727,10 @@ def redo(nid, head, why, user=False, model=None):
     （合并闸门、任务帖都按编号认这件活）。user：why 是用户原话。返回工作区名。"""
     board.check_task(nid, "resume")
     it = on_board(nid)
+    parent = board.goal_of_step(nid)
+    stopped = next((row for row in (it, parent) if row and row.get('user_paused')), None)
+    if stopped:
+        die(f"目标 #{stopped['id']} 已叫停，先 board resume {stopped['id']}")
     if not it:
         it = board.take_back(nid, checked=True)
         if not it:
@@ -735,7 +761,7 @@ def redo(nid, head, why, user=False, model=None):
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(f"\n\n## {head} {time.strftime('%m-%d %H:%M')}\n{line if user else why}\n")
             text = Path(path).read_text(encoding="utf-8")
-        board.resume(nid, checked=True)
+        board.resume(nid, checked=True, automatic=True)
         hand_over(it, chat, to, model, path or "（没有任务文件）", text or str(it.get("what") or ""), again=line)
     except BaseException:
         board._park_once(_bridge.cc(), key, chat)
@@ -816,6 +842,7 @@ def ask_user(nid, chat, text):
     r = _bridge.run("send", "-p", _team.project(), "-s", chat, "--message", text)
     if r.returncode != 0:
         die(f"#{nid} 的问题没发到聊天频道：{_bridge.why(r)}")
+    board.event(nid, "question_sent", board.item_by_id(nid) or {})
     board.ask_to_user(nid, text)
     print(f"th: #{nid} 的问题已发给用户，任务帖标了「等你」，别再说一遍；用户答了用 th again --user {nid} \"<用户原话>\"。")
 

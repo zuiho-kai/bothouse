@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { attachSubagentUpdates } from './lifecycle.mjs';
 import { apply } from './apply.mjs';
+import { steer } from '../../dsh/runtime-patches/apply.mjs';
 import { copyInstallation } from './verify-native.mjs';
 import { pathToFileURL } from 'node:url';
 import { mkdtemp, writeFile, mkdir, readFile } from 'node:fs/promises';
@@ -67,6 +68,30 @@ test('child label, preset and tool name become task, name and step; arguments ne
   assert.equal(metas[1].step, 'shell');
   assert.equal(metas.at(-1).status, 'completed');
   assert.ok(!JSON.stringify(f.updates).includes('PRIVATE'));
+});
+
+test('steer requires matching package version and all patch contexts before writing', async () => {
+  const pkg = await mkdtemp(join(tmpdir(), 'bothouse-steer-'));
+  await mkdir(join(pkg, 'lib'));
+  const file = join(pkg, 'lib/index.js');
+  const patch = await readFile(new URL('../../dsh/runtime-patches/dsh-acp-steer.patch', import.meta.url), 'utf8');
+  const stock = patch.replaceAll('\r\n', '\n').split('\n').filter(line => line.startsWith(' ') || (line.startsWith('-') && !line.startsWith('---'))).map(line => line.slice(1) + '\n').join('');
+  const version = value => writeFile(join(pkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-acp', version: value }));
+  await version('future');
+  await writeFile(file, stock);
+  assert.throws(() => steer(pkg), /Unsupported/);
+  assert.equal(await readFile(file, 'utf8'), stock);
+  await version('0.2.1-rc.2');
+  const changed = stock.replace('authMethods', 'changed');
+  await writeFile(file, changed);
+  assert.throws(() => steer(pkg), /content mismatch/);
+  assert.equal(await readFile(file, 'utf8'), changed);
+  await assert.rejects(readFile(file + '.bak-presteer'), { code: 'ENOENT' });
+  await writeFile(file, stock);
+  assert.equal(steer(pkg), true);
+  assert.match(await readFile(file, 'utf8'), /async steerPrompt/);
+  assert.equal(await readFile(file + '.bak-presteer', 'utf8'), stock);
+  assert.equal(steer(pkg), false);
 });
 
 test('installer validates version/seam before modifying, backs up and is idempotent', async () => {

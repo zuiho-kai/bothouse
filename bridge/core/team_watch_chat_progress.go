@@ -28,6 +28,7 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		return
 	}
 	text, at, stuck := w.workspaceNews(key, h, since, now)
+	followWork(w.e, h, key, text, stuck, background, now)
 	if held, ok := w.heldBehindPeer(key); ok && now.Sub(held) >= peerHeldAfter {
 		// #2732: not 「后台任务还在跑」: the new work has not reached the model at all.
 		text, at = "排在旧进程后面没开工", time.Time{}

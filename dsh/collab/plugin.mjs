@@ -11,9 +11,10 @@ import { isAbsolute, join } from 'node:path';
 import { Store, CollabError, ACCESS_LEVELS, MAX_TEXT, publicMessage } from './store.mjs';
 import { accessOf, checkFolder, listFolder, pickFolder, recentFolders } from './folders.mjs';
 import { LOCK_FILE, acquireLockWithOwner, clearLockOwner } from './instance-lock.mjs';
-import { localConnection, isLocalOwner, mountSharedHost, refuse } from './local-host.mjs';
+import { localConnection, isLocalOwner, mountSharedHost, refuse, ownerRejection } from './local-host.mjs';
 import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
+import { runtimeTeamDir, runtimeWikiDir, teamRuntime } from './team-runtime.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
 import { AGENT, CliLogin, LOGIN_ARGS, LOGIN_TYPED } from './cli-login.mjs';
@@ -153,15 +154,17 @@ export function resolveConfig(config, env = process.env) {
   const fallbackLead = String(c.fallbackLead ?? env.CONEST_FALLBACK_LEAD ?? '').trim();
   // #876: board events sit next to board.jsonl; BOARD_DIR is the same switch gate/board.py reads,
   // and an explicit config value wins so tests never point at the live board.
-  const boardDir = String(c.boardDir ?? env.BOARD_DIR ?? '').trim() || undefined;
+  // #3041: then the team dir of the bridge's runtime scope (CC_TEAM_RUNTIME), the one its roles use.
+  const runtime = teamRuntime(env);
+  const boardDir = String(c.boardDir ?? (String(env.BOARD_DIR ?? '').trim() || runtimeTeamDir(runtime)) ?? '').trim() || undefined;
   if (boardDir !== undefined && !isAbsolute(boardDir)) throw Error('conest-collab: boardDir must be an absolute path');
   // #876 K: busy/idle and board events share one team directory; an explicit value or
   // CONEST_TEAM_STATUS_DIR wins, and boardDir is the fallback so one setting covers both.
   const teamStatusRaw = c.teamStatusDir ?? (String(env.CONEST_TEAM_STATUS_DIR ?? '').trim() || boardDir);
   const teamStatusDir = teamStatusRaw == null ? undefined : String(teamStatusRaw).trim() || undefined;
   if (teamStatusDir !== undefined && !isAbsolute(teamStatusDir)) throw Error('conest-collab: teamStatusDir must be an absolute path');
-  // Wiki 星河读的 wiki 目录：配置或 CONEST_WIKI_DIR，都没给就是 ~/wiki（只读）。
-  const wikiDir = String(c.wikiDir ?? env.CONEST_WIKI_DIR ?? '').trim() || join(env.HOME || homedir(), 'wiki');
+  // Wiki 星河读的 wiki 目录：配置或 CONEST_WIKI_DIR；再是桥运行时契约里主角色记忆索引所在的 wiki（#3041）；都没有就是 ~/wiki（只读）。
+  const wikiDir = String(c.wikiDir ?? (String(env.CONEST_WIKI_DIR ?? '').trim() || runtimeWikiDir(runtime)) ?? '').trim() || join(env.HOME || homedir(), 'wiki');
   if (wikiDir !== undefined && !isAbsolute(wikiDir)) throw Error('conest-collab: wikiDir must be an absolute path');
   // #105 侧栏「bothouse」：读这份主桥配置的 [management] 段，在服务端转发管理面板（令牌不进浏览器）。
   const bridgeConfig = String(c.bridgeConfig ?? '').trim() || defaultBridgeConfig(env);
@@ -506,7 +509,8 @@ export async function apply(ctx, rawConfig) {
   const guestsView = () => [...pairHost.devices.values()].filter(d => d.guest === true)
     .map(d => ({ id: guestAuthor(d), name: d.name, kind: 'human', online: pairHost.open.has(d.id) }));
   // #2186 审稿 P0-1: a friend's device is never the owner, whatever else the request carries.
-  const owner = req => req[REMOTE_GUEST] !== true && (req[REMOTE_OWNER] === true || isLocalOwner(req, local) || ctx.connection.requestRejection(req) === undefined);
+  const requestRejection = ownerRejection(ctx);
+  const owner = req => req[REMOTE_GUEST] !== true && (req[REMOTE_OWNER] === true || isLocalOwner(req, local) || requestRejection(req) === undefined);
   const guest = req => req[REMOTE_GUEST] === true;
   const isDm = roomId => store.dmMember(roomId) !== undefined;
   // #2186 二审 P1-3: rooms a friend never sees — private chats with a role and the owner's workspaces
@@ -566,8 +570,11 @@ export async function apply(ctx, rawConfig) {
   const wss = r.wss = new WebSocketServer({ noServer: true, maxPayload: BOT_WS_MAX_PAYLOAD });
   const streams = r.streams = new Set();
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/collab', handler: (req, res) => browserRoute(req, res) }), 'conest-collab: /collab');
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/rooms', handler: (req, res) => historyRoute(req, res) }), 'conest-collab: /api/rooms');
+  // DSH 0.3 (upgrade guide connection-page-peer): routes require a signed-in Peer unless they say otherwise, which
+  // would refuse friends' devices and the bots before these handlers run. The plugin checks every caller itself
+  // (owner, guestMay, bot tokens), as it did on 0.2, where the webServer had no such check; 0.2 ignores `auth`.
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/collab', auth: 'anonymous', handler: (req, res) => browserRoute(req, res) }), 'conest-collab: /collab');
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/rooms', auth: 'anonymous', handler: (req, res) => historyRoute(req, res) }), 'conest-collab: /api/rooms');
   // #1044: keep the pages an existing install had (once). Deferred: the plugin manager reloads rows,
   // which must not run inside this plugin's own activation.
   const pagesTimer = setTimeout(() => {
@@ -593,7 +600,7 @@ export async function apply(ctx, rawConfig) {
     }
     wss.handleUpgrade(req, socket, head, ws => gateway.accept(ws, url, auth));
   };
-  ctx.effect(() => ctx.webServer.registerUpgrade({ path: WS_PATH, handler: botUpgrade }), 'conest-collab: cloud-web upgrade');
+  ctx.effect(() => ctx.webServer.registerUpgrade({ path: WS_PATH, auth: 'anonymous', handler: botUpgrade }), 'conest-collab: cloud-web upgrade');
   if (config.botPort !== undefined) {
     const listening = startBotPort({ port: config.botPort, path: WS_PATH, upgrade: botUpgrade, history: (req, res) => historyRoute(req, res), logger: ctx.logger })
       .then(l => { ctx.logger.info('conest-collab: bot port 127.0.0.1:%d', l.port); return l; },

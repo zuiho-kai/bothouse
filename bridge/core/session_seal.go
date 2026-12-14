@@ -819,6 +819,10 @@ func (e *Engine) sealCollect(sessionKey string, h *SessionHandoff) (sealMemory, 
 // sealOldContext seals the context a handoff replaces: reads its events after the last seal, writes the
 // minutes and merges the rolling memory. sessionKey "" (no channel) skips it.
 func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult {
+	return sealContextForTurn(e, sessionKey, h, false)
+}
+
+func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, checkpoint bool) sealResult {
 	var res sealResult
 	if e.dataDir == "" || sessionKey == "" {
 		return res
@@ -851,12 +855,16 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 	}()
 	var out string
 	var err error
-	select {
-	case r := <-done:
-		out, err = r.Out, r.Err
-	case <-time.After(sealDigestTimeout):
+	if checkpoint {
 		res.Late = done
-		err = fmt.Errorf("still writing after %s; the minutes go into the stored handoff when done", sealDigestTimeout)
+	} else {
+		select {
+		case r := <-done:
+			out, err = r.Out, r.Err
+		case <-time.After(sealDigestTimeout):
+			res.Late = done
+			err = fmt.Errorf("still writing after %s; the minutes go into the stored handoff when done", sealDigestTimeout)
+		}
 	}
 	line := rules // the rolling memory line when the minutes are not there (failed, late) or name none of sealMemoryCols
 	if d := sanitizeDigest(out); err == nil && d != "" {
@@ -869,7 +877,7 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 			bot = g.bot()
 		}
 		appendSealCorrected(e.dataDir, bot, sessionKey, evs[len(evs)-1].At, sealDigestItems(d, sealColCorrected))
-	} else {
+	} else if !checkpoint {
 		slog.Warn("session seal: minutes fell back to the rule summary", "session", sessionKey, "error", err, "took", time.Since(start))
 	}
 	mem = mergeSealMemory(mem, line, sealMemoryKeep)

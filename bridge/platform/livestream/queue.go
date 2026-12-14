@@ -1,5 +1,3 @@
-// Package livestream filters and queues viewer events before an adapter sends
-// them to an agent. Each queue belongs to one livestream room.
 package livestream
 
 import (

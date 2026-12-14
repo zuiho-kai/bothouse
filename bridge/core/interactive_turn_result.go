@@ -268,6 +268,30 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	}
 
 	isSilent := isSilentReply(baseResponse)
+	if turn.input == nil && e.team != nil && event.Error == nil {
+		turn.state.mu.Lock()
+		jobID := turn.state.currentJobID
+		turn.state.mu.Unlock()
+		var job *TimerJob
+		if jobID != "" && e.timerScheduler != nil && e.timerScheduler.store != nil {
+			job = e.timerScheduler.store.Get(jobID)
+		}
+		if followEvent(e, turn.sessionKey, firstNonEmpty(jobID, turn.msgID), baseResponse, e.replyTaskBoard(turn.msgID), false, job) {
+			isSilent = true
+		}
+	}
+	if !isSilent && turn.input == nil && event.Error == nil {
+		turn.state.mu.Lock()
+		scheduled, jobID := turn.state.turnScheduled, turn.state.currentJobID
+		turn.state.mu.Unlock()
+		if scheduled && jobID != "" && e.timerScheduler != nil && e.timerScheduler.store != nil {
+			job := e.timerScheduler.store.Get(jobID)
+			if holdScheduledRecap(e, job, baseResponse) {
+				slog.Info("team: scheduled recap kept internal", "job", jobID, "session", turn.sessionKey)
+				isSilent = true
+			}
+		}
+	}
 	// A reply that is nothing but a receipt note the agent wrote to
 	// itself ("(Already replied above with text + sticker.)") is not
 	// chat content; treat it as a silent turn instead of posting it.
@@ -785,6 +809,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.state.mu.Unlock()
 		return turnFlowReturn
 	}
+	turn.state.rejectOtherPanelTargetsLocked(turn.sessions, turn.session, e.startMessageWorker)
 	dropWorkspaceRefusedLocked(e, turn.state, turn.sessionKey, noTask)
 	droppedStale := 0
 	var staleDescs []string // maomao fork: channel task board
@@ -874,9 +899,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		queuedPrompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
 			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
-			queuedPrompt = e.buildSenderPrompt(withVoiceNote(queued.content, queued.fromVoice && !queued.voiceMarked), queued.userID, queued.userName, queued.msgPlatform, queued.msgSessionKey, queued.channelKey)
-			queuedPrompt = e.withSharedMemoryHint(queuedPrompt, turn.replyAgent, &Message{SessionKey: queued.msgSessionKey, ChannelKey: queued.channelKey}, turn.workspaceDir)
-			queuedPrompt = e.withChannelAgentInstructions(queuedPrompt, queued.userID, queued.fromBot, queued.platform, queued.msgSessionKey, turn.session, turn.replyAgent)
+			queuedPrompt = e.queuedRuntimePrompt(queued, turn.session, turn.replyAgent, turn.workspaceDir)
 		}
 		e.noteCallerTurn(queued.msgSessionKey, queued.msgPlatform, queued.userID, queued.userName, queued.channelKey, queued.fromBot, queued.timerJobID != "" || queued.cronJobID != "", false, false)
 		if !queued.nativeCommand {

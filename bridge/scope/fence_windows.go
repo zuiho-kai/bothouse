@@ -4,18 +4,64 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // osShellFence reports whether this OS has a sandbox that holds the shell commands of cli inside
-// the folders its adapter passes. Windows: not supported yet, so Level falls back to FenceHalf
-// (the CLI's write tools are checked) or FenceRemind. The Windows work (#3204) returns true here
-// for a CLI once its shell commands are really held on Windows: through the CLI's own Windows
-// sandbox, fed by the same adapter flags, or through a sandbox this package starts for it.
+// the folders its adapter passes. Windows: remains false after real-machine probes (#3204):
+// Codex unelevated does not block `rmdir /s /q` outside the workspace, elevated requires admin
+// setup and timed out on pipe-in, and mxc/built-in workspace profiles do not grant extra folders
+// while breaking PowerShell/Python DLL init; Claude Code has no native Windows shell sandbox;
+// DSH's dsh-sandbox-windows-acl accepts only a single workspace dir.
 func osShellFence(string) bool {
 	return false
+}
+
+// evalSymlinks resolves both symbolic links and NTFS junctions (mount points) on Windows.
+// Go's filepath.EvalSymlinks reports junctions as ModeIrregular rather than ModeSymlink and
+// leaves them unresolved; GetFinalPathNameByHandle resolves every reparse point in the chain
+// and fails on dangling links/junctions.
+func evalSymlinks(path string) (string, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(
+		p,
+		0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(h)
+
+	buf := make([]uint16, windows.MAX_PATH+1)
+	for {
+		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0) // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
+		if err != nil {
+			return "", err
+		}
+		if n < uint32(len(buf)) {
+			s := windows.UTF16ToString(buf[:n])
+			if strings.HasPrefix(s, `\\?\UNC\`) {
+				s = `\\` + strings.TrimPrefix(s, `\\?\UNC\`)
+			} else if strings.HasPrefix(s, `\\?\`) {
+				s = strings.TrimPrefix(s, `\\?\`)
+			}
+			return filepath.Clean(s), nil
+		}
+		buf = make([]uint16, n+1)
+	}
 }
 
 // Claude Code 2.1.314 is the first version that honours

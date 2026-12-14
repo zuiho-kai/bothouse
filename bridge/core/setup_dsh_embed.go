@@ -29,6 +29,28 @@ import (
 //go:embed all:dsh_bundle
 var embeddedDSH embed.FS
 
+func CheckDSHSteerPackage(data []byte) error {
+	var pkg struct{ Name, Version string }
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return fmt.Errorf("invalid dsh-acp package.json: %w", err)
+	}
+	raw, err := embeddedDSH.ReadFile("dsh_bundle/runtime-patches/manifest.json")
+	if err != nil {
+		return err
+	}
+	var rules struct {
+		Package string
+		Steer   struct{ Versions []string }
+	}
+	if err := json.Unmarshal(raw, &rules); err != nil {
+		return fmt.Errorf("invalid steer manifest: %w", err)
+	}
+	if pkg.Name != rules.Package || !slices.Contains(rules.Steer.Versions, pkg.Version) {
+		return fmt.Errorf("unsupported steer target %s@%s, expected %s %v", pkg.Name, pkg.Version, rules.Package, rules.Steer.Versions)
+	}
+	return nil
+}
+
 // errNoEmbeddedDSH: this binary was built without the generated plugin files.
 var errNoEmbeddedDSH = fmt.Errorf("this build carries no DSH plugin (built with plain `go build`); build it with `make build` or `make build-noweb`, or run `make dshbundle` first")
 

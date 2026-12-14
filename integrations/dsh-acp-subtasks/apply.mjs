@@ -2,23 +2,21 @@ import { readFile, writeFile, copyFile, access } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { realpathSync } from 'node:fs';
+import { checkPackage } from '../../dsh/runtime-patches/apply.mjs';
 
 // Explicit installation only. Never edits a running DSH installation by itself.
 export async function apply(target) {
   let pkg = resolve(target);
   try { await access(resolve(pkg, 'node_modules/@deepseek-ai/dsh-acp/package.json')); pkg = resolve(pkg, 'node_modules/@deepseek-ai/dsh-acp'); } catch {}
-  const manifest = JSON.parse(await readFile(resolve(pkg, 'package.json'), 'utf8'));
-  if (manifest.name !== '@deepseek-ai/dsh-acp' || !['0.1.5-rc.3', '0.2.1-rc.2'].includes(manifest.version)) {
-    throw new Error('Unsupported dsh-acp version; port and test before applying');
-  }
-  const file = resolve(pkg, 'lib/index.js');
+  const { file, rule } = checkPackage(pkg, 'subtasks');
   const original = await readFile(file, 'utf8');
   const marker = '// bothouse: native subagent lifecycle v1';
-  const hook = '\tctx.on("session/event", (session, event) => {';
-  if (original.includes(marker)) return false;
-  if (original.split(hook).length !== 2 || !original.includes('const ownedRecord = (agent) =>') || !original.includes('const notify = async (notification) =>')) {
+  const [hook] = rule.anchors;
+  if (rule.anchors.some(anchor => original.split(anchor).length !== 2)) {
     throw new Error('ACP ownership/notification seam changed; no files modified');
   }
+  if (original.includes(marker)) return false;
   const helper = resolve(dirname(fileURLToPath(import.meta.url)), 'lifecycle.mjs');
   // Under pnpm, ACP cannot import another package's private dependency by
   // name. Resolve scope through the native subagent package which owns it.
@@ -44,7 +42,8 @@ export async function apply(target) {
   return true;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// Compare real paths: install.sh calls this through its logical (possibly symlinked) dir, e.g. /tmp on macOS.
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]))) {
   if (!process.argv[2]) throw new Error('Usage: node apply.mjs <dsh run dir or dsh-acp package dir>');
   console.log(await apply(process.argv[2]) ? 'Subagent lifecycle installed; takes effect on the next ACP process start.' : 'Already installed.');
 }

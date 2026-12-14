@@ -16,6 +16,8 @@ import { dialHost } from './panel.mjs';
 import { CollabError } from './store.mjs';
 
 // 来源：仓库根 README / docs/GETTING_STARTED.md 第 1 步的一行安装命令。
+/** core/user_quit.go UserQuitMarker: a tray 退出 leaves it beside the bridge config; revive leaves that bridge stopped. */
+export const USER_QUIT_MARKER = 'quit-by-user';
 export const INSTALL_SH = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh';
 export const INSTALL_PS1 = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.ps1';
 /** Member cli → bridge agent type (bridge config [projects.agent] type). No cli = a DSH member. */
@@ -532,6 +534,12 @@ export class Bridge {
     this.reviving = (async () => {
       await new Promise(resolve => setTimeout(resolve, this.reviveWait).unref?.());
       if (this.closed || (await this.api('GET', 'status'))?.ok === true) return;
+      // #3061: the user quit Bothouse from the tray (core/user_quit.go writes this marker next to the config):
+      // that bridge stays stopped. Its next start removes the marker.
+      if (this.userQuit()) {
+        this.logger?.info?.('conest-collab: bothouse was quit by the user; not starting it again');
+        return;
+      }
       const bin = bridgeBinary(this.env);
       if (bin === undefined) return;
       this.logger?.warn?.('conest-collab: bothouse stopped answering; starting it again');
@@ -556,6 +564,9 @@ export class Bridge {
       .finally(() => { this.reviving = undefined; });
     return this.reviving;
   }
+
+  /** #3061: the bridge was quit from the tray (marker USER_QUIT_MARKER beside its config, core/user_quit.go). */
+  userQuit() { return existsSync(join(dirname(this.configFile), USER_QUIT_MARKER)); }
 
   /**
    * #1797: the key is saved in DSH (Settings → Models writes $DSH_HOME/.credentials.yaml; a key can also be
@@ -670,7 +681,12 @@ export class Bridge {
     this.onBlocking?.(blockingItems(res.warnings ?? [], members));
     // New roles hot-load; a removed or edited one keeps its old setup until the bridge restarts, and so does
     // one edited while this DSH was closed (the first apply after a start that changed the config).
-    const restart = remove.length > 0 || this.changed || (this.first && this.configText() !== before);
+    // #3218: a member added for the first time only adds a [[projects]] block — a reload hot-loads it, while a
+    // restart stops the management API under the channel page that is still using it. Compare the blocks of the
+    // projects that already existed: a changed block still needs the restart, a new one never does.
+    const after = this.projectBlocks();
+    const edited = [...this.projectBlocks(before)].some(([name, text]) => after.get(name) !== text);
+    const restart = remove.length > 0 || this.changed || edited;
     this.changed = false;
     this.first = false;
     this.progress({ stage: 'service' });
@@ -777,6 +793,30 @@ export class Bridge {
 
   configText() {
     try { return readFileSync(this.configFile, 'utf8'); } catch { return ''; }
+  }
+
+  /**
+   * #3218: the config's `[[projects]]` blocks, keyed by project name. `setup apply` rewrites the whole file, so
+   * the text around a block changes on every save; comparing blocks tells a member added for the first time
+   * (a name that was not there before, hot-loadable) from one whose settings changed (needs a restart).
+   */
+  projectBlocks(text = this.configText()) {
+    const blocks = new Map();
+    let name, lines;
+    for (const line of String(text).split('\n')) {
+      if (/^\s*\[\[projects\]\]\s*$/.test(line)) {
+        if (name !== undefined) blocks.set(name, lines.join('\n').trim());
+        name = undefined;
+        lines = [];
+        continue;
+      }
+      if (lines === undefined) continue;
+      lines.push(line);
+      const m = /^\s*name\s*=\s*"((?:[^"\\]|\\.)*)"\s*$/.exec(line);
+      if (m !== null && name === undefined) name = m[1];
+    }
+    if (name !== undefined) blocks.set(name, lines.join('\n').trim());
+    return blocks;
   }
 
   /** POST /api/v1/<what> on the running bridge's management server. false = not reachable. */

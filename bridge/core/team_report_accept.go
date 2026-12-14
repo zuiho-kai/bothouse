@@ -261,6 +261,7 @@ func (e *Engine) rejectHeldReport(key, why string) bool {
 	}
 	e.teamExit.mu.Unlock()
 	// the user saw the product marked 验收中: the verdict follows in the same channel
+	recordTeamTaskRework(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), cp.DeliveredAt)
 	go tellShownRejected(e, cp, why)
 	return true
 }
@@ -473,15 +474,24 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		chatText = done + forumSuffix
 	}
 	inForum := forumRC != nil
+	linked := inForum && strings.Contains(forumSuffix, "](https://") && strings.HasSuffix(chatText, forumSuffix)
+	if linked && refNote == "" {
+		chatText = truncateRunes(strings.TrimSuffix(chatText, forumSuffix), 180) + forumSuffix
+	}
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);
 	// the task thread and forum keep the text without it.
 	chatKey := cp.Platform + ":" + cp.Chat
-	chatText, mentionUser := e.prepareAssignerMention(p, chatKey, item, chatText)
+	addressed, mentionUser := e.prepareAssignerMention(p, chatKey, item, chatText)
 	sendCtx := ctx
 	if mentionUser != "" {
 		sendCtx = WithAllowHumanMentions(ctx, mentionUser)
 	}
-	if err := e.sendRenderedWithContext(sendCtx, p, rc, chatText); err != nil {
+	if linked && cp.Authorization == nil && !cp.Waiting && !cp.Batch && refNote == "" && len(carried) == 0 {
+		err = acceptedResults.post(sendCtx, p, rc, resultDestination{e, chatKey, mentionUser}, cp.Board, chatText)
+	} else {
+		err = e.sendRenderedWithContext(sendCtx, p, rc, addressed)
+	}
+	if err != nil {
 		e.teamExit.mu.Lock()
 		rec.Attempts++
 		rec.LastError = err.Error()
@@ -489,11 +499,14 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.teamExit.mu.Unlock()
 		return err
 	}
+	recordTeamTaskInterruption(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), time.Now())
 	if mentionUser != "" {
 		e.recordHumanMention(chatKey, mentionUser, cp.Board)
 	}
 	// The 「材料逐条：」 block follows an accepted result in the channel.
-	e.postChatItems(sendCtx, p, rc, cp.Body)
+	if !linked {
+		e.postChatItems(sendCtx, p, rc, cp.Body)
+	}
 	heldReportImages.mu.Lock()
 	imgs, files := heldReportImages.m[key], heldReportImages.files[key]
 	delete(heldReportImages.m, key)

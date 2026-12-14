@@ -42,7 +42,7 @@ func teamQuotaLines(e *Engine, now time.Time) []string {
 			continue
 		}
 		// Only what the bridge knows: "unknown" is not "no quota", and the lead's own block words it.
-		if !f.CoolingUntil.After(now) && f.QuotaStatus != "exhausted" {
+		if !f.CoolingUntil.After(now) && f.QuotaStatus != "exhausted" && f.CoolingWhy != teamCoolingRelayBalance {
 			continue
 		}
 		name := f.Name

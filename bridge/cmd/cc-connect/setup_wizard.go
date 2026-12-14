@@ -141,7 +141,7 @@ func saveFeishuSetup(req core.FeishuSetupSaveRequest) error {
 // runSetupOnly serves the web wizard when config.toml has no projects yet, so
 // a fresh install can be configured from the browser. After the wizard saves,
 // "restart" re-executes cc-connect with the new config. It returns true when the caller should go on
-// starting the bridge in this same process instead, the instance lock still held (keepDesktopWindow).
+// starting the bridge in this same process instead, the instance lock still held (continueInProcess).
 func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	started := executableInfo()
 	port := cfg.Management.Port
@@ -205,6 +205,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	if err != nil {
 		slog.Error("gate team synchronization failed; local gate not started, setup wizard continues", "error", err)
 	}
+	publishHubTeamRuntime(cfg)
 	stopDSHWeb := core.StartDSHWebSupervisor(cfg.DataDir, configWizardStore{})
 	// The sign-in link carries the token: it goes into a file only you can read and into the
 	// browser; the terminal only shows it when no browser could be opened.
@@ -236,6 +237,8 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	select {
 	case <-desktopShutdown:
 		slog.Info("shutdown requested", "source", "tray")
+		core.MarkUserQuit(configPath) // #3061: the channel page must not start the bridge again
+		core.StopChannelPageOnQuit()
 		stopDSHWeb()
 		srv.Stop()
 		gateSup.Stop()
@@ -248,14 +251,20 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 		gateSup.Stop()
 		release()
 	case <-core.RestartCh:
+		// #3218: a first apply (only members added) must not close the API the channel page is still using.
+		// The desktop keeps the roles in this process then; the management server goes with them, so the
+		// page's next request lands on the same listener instead of a refused connection.
+		if continueInProcessFn(configPath, started) {
+			slog.Info("setup done: starting the roles in this process, the management API stays up")
+			stopDSHWeb()
+			gateSup.Stop()
+			core.HandOverSetupManagementServer(srv)
+			return true
+		}
 		slog.Info("shutdown requested", "source", "restart_command")
 		stopDSHWeb()
 		srv.Stop()
 		gateSup.Stop()
-		if keepDesktopWindow(configPath, started) {
-			slog.Info("setup done: starting the roles in this process, the window stays open")
-			return true
-		}
 		release()
 		// #2590: the wizard set up a chat platform. The desktop window's 对话 page is the channel page, so it
 		// comes up with the restarted bridge, as it did when it was started before the wizard.
@@ -289,14 +298,19 @@ func executableInfo() os.FileInfo {
 	return fi
 }
 
-// keepDesktopWindow (#2590): the desktop user picked 直接在这里用 and the channel page just added this machine's
-// CLIs as roles. The macOS window lives in this process, so an exec closes it under whoever is typing a first
-// message; the roles are started in place instead. An exec still follows an update (the program file was
-// replaced) and the wizard's own platform setup (its window has to move on to /desktop).
-func keepDesktopWindow(configPath string, started os.FileInfo) bool {
+// continueInProcess (#2590, #3218): the wizard just wrote this machine's first roles and asked to restart.
+// The restart is an exec of the same binary — same PID, same window, same foreground — so the roles can start
+// here instead: the management API the channel page is polling goes with them, and whoever is typing a first
+// message is not cut off. An update (the program file was replaced) still execs into the new binary, and so does
+// a save that left no project behind (starting here would serve an empty bridge). The desktop without the
+// channel page still execs so its window moves on to the management panel (#2590).
+func continueInProcess(configPath string, started os.FileInfo) bool {
 	now := executableInfo()
-	return core.DesktopTray() && core.ChannelPageWanted() && !needsSetup(configPath) &&
-		started != nil && now != nil && os.SameFile(started, now) && started.ModTime().Equal(now.ModTime())
+	if needsSetup(configPath) || started == nil || now == nil ||
+		!os.SameFile(started, now) || !started.ModTime().Equal(now.ModTime()) {
+		return false
+	}
+	return !core.DesktopTray() || core.ChannelPageWanted()
 }
 
 func setupLinkFile(configPath string) string {
@@ -438,6 +452,9 @@ func startSetupWizard(configPath string, release func()) bool {
 
 // runSetupOnlyFn is the blocking wizard server; swapped in tests.
 var runSetupOnlyFn = runSetupOnly
+
+// continueInProcessFn is the exec-or-continue decision; swapped in tests that do not run a tray.
+var continueInProcessFn = continueInProcess
 
 // needsSetup: no config yet, or a config without any [[projects]].
 func needsSetup(configPath string) bool {

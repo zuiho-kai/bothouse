@@ -637,6 +637,11 @@ test('a phone on a home network with global IPv6 is on-link; the same prefix fro
   assert.equal(isOnLink('not an ip', ifaces), false);
 });
 
+test('#3061 PairClient claims under the computer name, not the raw hostname', () => {
+  assert.equal(new PairClient({ file: '/nonexistent/pair-links.json' }).name, computerName());
+  assert.equal(new PairClient({ file: '/nonexistent/pair-links.json', name: 'macbook' }).name, 'macbook');
+});
+
 test('LAN phone: QR opens the page; #2902 the number, cookie and credential are refused in plain http on the Wi-Fi', async t => {
   const ip = lanAddress();
   if (ip === undefined) return t.skip('no private IPv4 on this machine');
@@ -780,4 +785,42 @@ test('#2902: only a Mac gets the 「本地网络」 permission hint', async () =
   assert.match(macLanHint('darwin'), /系统设置 › 隐私与安全性 › 本地网络/);
   assert.equal(macLanHint('linux'), '');
   assert.equal(macLanHint('win32'), '');
+});
+
+test('lanAddress ignores virtual and tunnel interfaces and phone.via reflects address source', async () => {
+  const { lanAddress } = await import('./pairing.mjs');
+  const ifaces = {
+    utun4: [{ address: '198.18.0.1', family: 'IPv4', internal: false }],
+    bridge100: [{ address: '192.168.64.1', family: 'IPv4', internal: false }],
+    docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+    en0: [{ address: '192.168.31.42', family: 'IPv4', internal: false }],
+  };
+  assert.equal(lanAddress(ifaces), '192.168.31.42');
+
+  const host = new PairHost({ file: join(dir(), 'h-via.json') });
+  const listener = { any: () => true, port: 3082, ensure: async () => '0.0.0.0:3082' };
+
+  const resLan = fakeRes();
+  await pairApiRoute({ method: 'POST', headers: {} }, resLan, new URL('http://x/collab/api/pair/code'), {
+    host,
+    listener,
+    tailnet: async () => '100.64.0.9',
+    lan: () => ({ ip: '192.168.31.42', name: 'mac.local' }),
+  });
+  assert.equal(resLan.out.status, 200);
+  assert.equal(resLan.out.json.phone.via, 'lan');
+  assert.equal(resLan.out.json.phone.name, 'mac.local');
+  assert.match(resLan.out.json.phone.url, /^http:\/\/192\.168\.31\.42:3082\/#c=\d{6}$/);
+
+  const resTailnet = fakeRes();
+  await pairApiRoute({ method: 'POST', headers: {} }, resTailnet, new URL('http://x/collab/api/pair/code'), {
+    host,
+    listener,
+    tailnet: async () => '100.64.0.9',
+    lan: () => ({ ip: undefined, name: null }),
+  });
+  assert.equal(resTailnet.out.status, 200);
+  assert.equal(resTailnet.out.json.phone.via, 'tailnet');
+  assert.equal(resTailnet.out.json.phone.name, null);
+  assert.match(resTailnet.out.json.phone.url, /^http:\/\/100\.64\.0\.9:3082\/#c=\d{6}$/);
 });

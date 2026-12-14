@@ -624,6 +624,9 @@ func (w *handoffWatch) updateHandoffIfDue(key string, h TeamHandoff, f func(*Tea
 // check handles one due handoff; returns its next check time (zero: no longer watched).
 func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	key, h := d.key, d.h
+	if w.e.team != nil && h.Board > 0 && followBlocked(readTeamTaskBoard(w.e.team.dir))[h.Board] {
+		return now.Add(h.checkAfter())
+	}
 	ca := h.checkAfter() // this task's own check time (CheckEvery, from the workspace's estimate), else the global one
 	plat, _, _ := strings.Cut(key, ":")
 	p := w.e.lookupReadyPlatform(plat)
@@ -1063,9 +1066,15 @@ func (w *handoffWatch) sendOwner(p Platform, h TeamHandoff, text string) error {
 			w.round[owner] = r
 		}
 		r.texts = append(r.texts, text)
+		r.boards = append(r.boards, h.Board)
 		return nil
 	}
-	return w.send(p, owner, text)
+	if err := w.send(p, owner, text); err != nil {
+		return err
+	}
+	now := time.Now()
+	recordTeamTaskInterruption(w.e.dataDir, h.Board, "watch:"+now.String(), now)
+	return nil
 }
 
 func (w *handoffWatch) send(p Platform, key, text string) error {

@@ -3,14 +3,41 @@ package livestream
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
 )
+
+type fixtureModel struct{}
+
+func (fixtureModel) RoundTrip(request *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, err
+	}
+	text := "Public response"
+	if strings.Contains(string(body), `"content":"hello"`) {
+		text = "Public greeting"
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"` + text + `"}}]}`))}, nil
+}
+
+func startFixture(t *testing.T, room *Room, broadcast Broadcast) error {
+	if room.options.Broadcast == nil {
+		room.options.Model = LocalModel{Name: "fixture", Port: 1234}
+		room.options.Broadcast = broadcast
+		original := publicHTTP
+		publicHTTP = &http.Client{Transport: fixtureModel{}}
+		t.Cleanup(func() { publicHTTP = original })
+	}
+	return room.Start(func(core.Platform, *core.Message) { t.Error("viewer reached a privileged engine") })
+}
 
 type fixtureSource func(context.Context, func(), func(Message)) error
 
@@ -26,15 +53,17 @@ type roomLifecycle struct {
 	unavailable chan error
 }
 
-func (l roomLifecycle) OnPlatformReady(p core.Platform) {
-	l.ready <- p
+func (l roomLifecycle) OnPlatformReady(room core.Platform) {
+	l.ready <- room
 }
 
 func (l roomLifecycle) OnPlatformUnavailable(_ core.Platform, err error) {
 	l.unavailable <- err
 }
 
-func TestRoomDrainsAdmittedMessagesWhenSessionIsIdle(t *testing.T) {
+func discardBroadcast(context.Context, PublicReply) error { return nil }
+
+func TestRoomDrainsAdmittedMessagesToPublicBroadcast(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		src := fixtureSource(func(_ context.Context, ready func(), emit func(Message)) error {
 			ready()
@@ -43,7 +72,7 @@ func TestRoomDrainsAdmittedMessagesWhenSessionIsIdle(t *testing.T) {
 			emit(Message{ID: "repeat", ViewerID: "trusted", ViewerName: "New name", Text: "/STATUS"})
 			emit(Message{ID: "cooldown", ViewerID: "trusted", Text: "other chat"})
 			emit(Message{ID: "blocked", ViewerID: "trusted", Text: "blocked PHRASE", Kind: PaidChat})
-			emit(Message{ID: "paid", ViewerID: "trusted", ViewerName: "Viewer", Text: "priority chat", Kind: PaidChat})
+			emit(Message{ID: "paid", ViewerID: "trusted", ViewerName: "Viewer", Text: "hello", Kind: PaidChat})
 			return nil
 		})
 		room := NewRoom(src, Options{
@@ -52,49 +81,40 @@ func TestRoomDrainsAdmittedMessagesWhenSessionIsIdle(t *testing.T) {
 		})
 		lifecycle := roomLifecycle{ready: make(chan core.Platform, 1), unavailable: make(chan error, 1)}
 		room.SetLifecycleHandler(lifecycle)
-		var busy atomic.Bool
-		busy.Store(true)
-		room.SetRoomSessionBusy(func(key string) bool {
-			if key != "fixture:123" {
-				t.Errorf("busy session = %q, want fixture:123", key)
+		messages := make(chan PublicReply, 8)
+		resume := make(chan struct{})
+		if err := startFixture(t, room, func(ctx context.Context, reply PublicReply) error {
+			messages <- reply
+			select {
+			case <-resume:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-			return busy.Load()
-		})
-		messages := make(chan *core.Message, 8)
-		if err := room.Start(func(p core.Platform, msg *core.Message) {
-			if p != room {
-				t.Errorf("handler platform = %v, want room", p)
-			}
-			messages <- msg
 		}); err != nil {
 			t.Fatal(err)
 		}
 		defer room.Stop()
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if len(messages) != 0 || len(lifecycle.unavailable) != 0 {
-			t.Fatal("room dispatched or completed before the busy session became idle")
+		if len(messages) != 1 || len(lifecycle.unavailable) != 0 {
+			t.Fatal("room must wait for the current public broadcast")
 		}
 		if len(lifecycle.ready) != 1 || <-lifecycle.ready != room {
 			t.Fatal("room did not report ready")
 		}
 
-		busy.Store(false)
+		close(resume)
 		time.Sleep(time.Second)
 		synctest.Wait()
 		if len(messages) != 2 {
 			t.Fatalf("dispatched %d messages, want 2", len(messages))
 		}
-		for _, want := range []struct{ id, text, extra string }{
-			{"paid", "priority chat", ""},
-			{"first", "/status", "The viewer sent this message 2 times."},
-		} {
-			msg := <-messages
-			if msg.MessageID != want.id || msg.Content != want.text || msg.ExtraContent != want.extra ||
-				msg.SessionKey != "fixture:123" || msg.ChannelID != "123" || msg.Platform != "fixture" ||
-				msg.UserID != "trusted" || msg.UserName != "Viewer" || !msg.Guest || !msg.GroupChat || !msg.Mentioned {
-				t.Errorf("message = %+v, want %+v from trusted viewer", msg, want)
-			}
+		if first := <-messages; first.Text != "Public greeting" {
+			t.Errorf("expected paid greeting first, got %+v", first)
+		}
+		if second := <-messages; second.Text != "Public response" {
+			t.Errorf("expected safe default for slash command, got %+v", second)
 		}
 		if len(lifecycle.unavailable) != 1 || <-lifecycle.unavailable != nil {
 			t.Fatal("normal stream end did not report unavailability")
@@ -110,14 +130,17 @@ func TestRoomAllowsPublicViewerWithAnIdentity(t *testing.T) {
 			emit(Message{ID: "public", ViewerID: "viewer", Text: "hello"})
 			return nil
 		}), Options{Queue: Config{Capacity: 2}, AllowAll: true})
-		messages := make(chan *core.Message, 2)
-		if err := room.Start(func(_ core.Platform, msg *core.Message) { messages <- msg }); err != nil {
+		messages := make(chan PublicReply, 2)
+		if err := startFixture(t, room, func(_ context.Context, reply PublicReply) error {
+			messages <- reply
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 		defer room.Stop()
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if len(messages) != 1 || (<-messages).MessageID != "public" {
+		if len(messages) != 1 || (<-messages).Text != "Public greeting" {
 			t.Fatal("public room must admit an identified viewer and discard the anonymous event")
 		}
 	})
@@ -145,7 +168,7 @@ func TestRoomReconnectBackoffAndPermanentFailure(t *testing.T) {
 		room := NewRoom(src, Options{Queue: Config{Capacity: 1}, Reconnect: true})
 		lifecycle := roomLifecycle{ready: make(chan core.Platform, 4), unavailable: make(chan error, 5)}
 		room.SetLifecycleHandler(lifecycle)
-		if err := room.Start(func(core.Platform, *core.Message) {}); err != nil {
+		if err := startFixture(t, room, discardBroadcast); err != nil {
 			t.Fatal(err)
 		}
 		defer room.Stop()
@@ -178,7 +201,7 @@ func TestRoomStopCancelsSourceAndAllowsRestart(t *testing.T) {
 	lifecycle := roomLifecycle{ready: make(chan core.Platform, 1), unavailable: make(chan error, 1)}
 	room.SetLifecycleHandler(lifecycle)
 	for range 2 {
-		if err := room.Start(func(core.Platform, *core.Message) {}); err != nil {
+		if err := startFixture(t, room, discardBroadcast); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -186,7 +209,7 @@ func TestRoomStopCancelsSourceAndAllowsRestart(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("room did not start")
 		}
-		if err := room.Start(func(core.Platform, *core.Message) {}); err == nil {
+		if err := startFixture(t, room, discardBroadcast); err == nil {
 			t.Error("started an already running room")
 		}
 		if err := room.Stop(); err != nil {
@@ -208,10 +231,9 @@ func TestRoomSingleBroadcastDoesNotReconnectAfterError(t *testing.T) {
 			attempts++
 			return failure
 		}), Options{Queue: Config{Capacity: 1}})
-		room.SetRoomSessionBusy(func(string) bool { return true })
 		lifecycle := roomLifecycle{ready: make(chan core.Platform, 1), unavailable: make(chan error, 2)}
 		room.SetLifecycleHandler(lifecycle)
-		if err := room.Start(func(core.Platform, *core.Message) {}); err != nil {
+		if err := startFixture(t, room, discardBroadcast); err != nil {
 			t.Fatal(err)
 		}
 		defer room.Stop()

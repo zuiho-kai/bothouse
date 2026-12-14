@@ -723,6 +723,10 @@ CE_POOL = 30  # 来源：同上实验的候选数（PowerContext --top-k 30、#2
 CE_WAIT = 1.5  # 秒：bge 30 行实测约 0.2 秒（Mac MPS 热模型）；冷加载约 3 秒，超了这轮照关键词顺序，下一轮模型已热
 
 
+CE_LEAD = 3  # 搜到（关键词+向量）名单的前几名精排后不管排第几都交 4B 判（#3046）：241 题里 51 题答案在搜到前 5、
+# 精排排到 12 名外轮不到 4B 判，多数排第 1（定时外出那类问句，精排给日程行打低分）。只是加进判的行，判不过照样不推。
+CE_KEEP_TOP = 1  # 搜到名单第 1 名被 4B 判掉时仍占一个空位（#3050）：对话段 12 道未中里 10 道答案在搜到前 4、精排挤下去又被 4B 判掉，
+# 5 道排搜到第 1。只在 4B 留下的不够五条时补在最后，不挤判相关的行。
 CE_JUDGE = 12  # 开精排时按话搜的 4B 判精排分最高的 12 行（经验、定案两块仍只判 enough 行）。#2449 定 8 行是因为 4B 逐行判太慢；
 # #2515 起本机 4B 服务一批一起算，12 行和原来逐行 8 行差不多快。小题库「被 4B 砍掉」的 6 题有 5 题其实排第 9、10，没轮到判。
 _ce_memo = collections.OrderedDict()  # (问句, 行) → 精排分：排序和判相关共用，同一轮不重算
@@ -863,16 +867,17 @@ def _cold(name):
     return name in (getattr(_deadline, "cold", None) or ())
 
 
-def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
+def relevant(need, hits, topic, line_of, enough, judge=0, ensure=(), lead=()):
     """按 hits 的顺序一批 RERANK_CHUNK 行地判相关，留下相关的；攒够 enough 行就不再往下判。
     开了精排：先按精排分排，4B 只判前 judge（不给 = enough）行，一次问完（#2449：4B 一次只判一批，几个角色同时取同一条消息
     就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
     chunk = RERANK_CHUNK
+    full_hits = hits
     # 开了精排：4B 只判精排分最高的几行（#2449）。只有主库按话搜（传 judge）问精排；经验、定案（不传 judge）不问，照原顺序判 enough 行（#2662）
     if judge and need and CE_URL and RERANK_URL:
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
-            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))]
+            hits = full = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))]
             if judge and ensure:  # 页→段召回的代表行必判：整页在讲这件事、但这一行没有题面词，精排分可能排到 12 名外（#2542）
                 ens = [h for h in hits if (h[0], h[1]) in ensure]
                 ids = {(h[0], h[1]) for h in ens}
@@ -881,6 +886,10 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
                 chunk = max(chunk, len(pick))  # 代表行和精排前几名同一批判完，不能判够 8 行就停（#2542）
             else:
                 hits = hits[:judge or enough]
+            if lead:  # 搜到名单前几名（CE_LEAD）补进同一批判（#3046）
+                ids = {(h[0], h[1]) for h in hits}
+                hits = hits + [h for h in full if (h[0], h[1]) in lead and (h[0], h[1]) not in ids]
+                chunk = max(chunk, len(hits))
             chunk = max(chunk, judge)  # 一次问完再按分挑：分两批问，前 8 行够数就轮不到后面更对题的
     keep, rejected = [], []
     seen = set()
@@ -895,6 +904,10 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
             break
     if not keep and rejected and getattr(_deadline, "bare_retry", False):  # 整轮推空才补（#2657）：判掉的行只拿这一行重判
         keep = [h for h, w in zip(rejected, weak_lines(need, [h[2] for h in rejected], topic)) if not w][:min(enough, TURN_ROWS)]
+    if lead and len(keep) < TURN_ROWS:  # 搜到名单第 1 名判掉了也补在最后（#3050，CE_KEEP_TOP）；lead 按搜到名次排
+        ids = {(h[0], h[1]) for h in keep}
+        top = [h for h in full_hits if (h[0], h[1]) in lead[:CE_KEEP_TOP] and (h[0], h[1]) not in ids]
+        keep = keep + top[:TURN_ROWS - len(keep)]
     # #2564：判相关的行不够五条就少推，不拿判掉的行补满。12-08 同一批真人 11 轮盲判：补满时无关 22/54，
     # 不补 6/45，每轮有用的条数 2.73 → 3.45；241 题 228 → 222（6 题答案行被判官误杀后推空，另行修判官）。
     # #2547 的旧写法：if len(keep) < TURN_ROWS: keep += [判掉的行里不重复的][:TURN_ROWS - len(keep)]
@@ -989,6 +1002,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     # 精排一轮只问主库一次（判相关用同一批分，_ce_memo 共用）；角色库、经验、定案不问，走关键词顺序 + 4B（#2662：
     # 12-10 241 题逐块关，这三块各关一块对话都还是 40/51、全套 176–178，命中不降；一轮少问 2–3 次精排，不再和主库抢 9931 的锁）
     main = _same(root, WIKI)
+    lead = [(h[0], h[1]) for h in hits[:CE_LEAD]] if main and CE_URL else []  # 精排前的前几名（#3046），按搜到名次排（#3050 用第 1 名）
     if main:
         hits = ce_sort(q, hits, ctx_line)
     _step("ce", hits, root)
@@ -1007,7 +1021,9 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         for rel, i in fresh.items():  # 这页还有 7 天前的旧行在名单里：新结果行也得判，不然换不到页首
             if any(h[0] == rel and (search.lead_age(h[2]) or 0) > search.GRACE for h in hits):
                 ensure.add((idx.lines[i][0], idx.lines[i][1]))
-        if ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
+        if lead:  # 开了精排的主库才传（#3046）；没开精排的调用方（和测试里的假 relevant）签名不变
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE, ensure, lead)
+        elif ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
             hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0, ensure)
         else:
             hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0)
@@ -1033,6 +1049,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         first = next((h for h in hits if (h[0], h[1]) == rep_of.get(h[0])), None)
         if first is not None and hits[0] != first:
             hits = [first] + [h for h in hits if h is not first]
+    rank_of = {(h[0], h[1]): i for i, h in enumerate(hits)}  # 行在判相关后名单里的名次：五条名额按它取，不按页（#3046，_cap_pages）
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
@@ -1052,7 +1069,8 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
                 mark = "【旧】"
         if th:
             shown_th.add(th["tid"])
-            rows = [dict(r, weak=True) if weak else r for r in _thread_rows(th, rel, root, line, mark, need)]
+            rows = [dict(r, weak=True, rk=rank_of.get((rel, ln))) if weak else dict(r, rk=rank_of.get((rel, ln)))
+                    for r in _thread_rows(th, rel, root, line, mark, need)]
             if rows:
                 line_of.setdefault(rows[0]["id"], line)
             for r in rows:  # 旧楼逐条排到最后，新的照常
@@ -1064,6 +1082,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         fold = FORUM.label(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root)) if FORUM else ""
         row = _row(rel, line, f"{ln}: {fold}{mark}{one_sentence(line, need) or _title(line)}{exp_tag(rel, line)}", root=root, ln=ln)  # 命中那一句+编号（11-30），整行原文在正文库；角色 wiki 的条也能投（编号只看这行内容）
         line_of.setdefault(row["id"], line)
+        row["rk"] = rank_of.get((rel, ln))
         if weak:
             row["weak"] = True
         if "【旧】" in mark:
@@ -1079,7 +1098,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         for rel, r in defer:
             if rel != lastrel:  # 别的页的行写全路径，否则行号对不上那页
                 r = dict(r, text=f"{_shown(rel, root)}:{r['text']}")
-            last["rows"].append(r)
+            last["rows"].append(dict(r, rk=10**6))  # 旧说法不按名次往前提，仍排在最后
     items = list(pages.items())
     if len(items) > k and not defer:  # 没有旧说法要沉底：多留的那页不推
         items = items[:k]
@@ -1456,6 +1475,10 @@ def _context(req):
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
     if hits and chat and not recent:
         tq, need, focus = _timed("rewrite", _maybe_rewrite, text, key, tq, need)
+    if hits and chat:
+        extra = ctx_terms(key, text, tq)  # 前文实词只接在检索句后面，判相关仍按这句话（#3069）
+        if extra:
+            tq = f"{tq} {extra}"
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
 
@@ -1472,9 +1495,12 @@ def _context(req):
     def wiki_hits():  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
         found = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need, part=part)
         part["found"] = copy.deepcopy(found)  # with_lessons 会就地改 found
+        # 经验先于角色库并（#3046）：原来排在这个线程最后，整块到点只送已做完的段时经验整块没了
+        # （12-11–12-14 线上 471 轮搜索块里 90 轮只送了一部分、31 轮整块丢）。先并经验再存一份，到点送出的主库段带着经验。
+        found = _timed("lesson", lambda: with_lessons(found, tq, skip, prepared=True, need=need))
+        part["found"] = copy.deepcopy(found)
         mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=focus, need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
         part["mine"] = mine
-        found = with_lessons(found, tq, skip, prepared=True, need=need)
         # 主库、角色库、经验、定案块全都推不出才补（#2657/#2658）：主库判掉的行只拿这一行重判一次；定案块同时在算，最多等到这块截止
         if BARE_RETRY and need and not any(not r.get("weak") for w in found + mine if _hit_page(w) for r in w["rows"]) \
                 and not (decided.wait(max(0.0, (_deadline.at or time.time() + CONTEXT_BUDGET) - time.time())) and part["dec"]):
@@ -2333,6 +2359,15 @@ def _cap_pages(items, own_paths):
         for i, w in enumerate(items):
             if _hit_page(w):
                 groups[w["path"] in own_paths].extend((i, r) for r in w["rows"] if bool(r.get("more")) == late)
+        if not late:  # 名额按判相关后的名次取，不按页先后（#3046）：页按首行排，排第一的页有 9 行对题的行时，
+            # 排第二的答案行（另一页）原来轮不到五条名额（241 题 43 题这样掉）。没名次的行（经验）跟着前一行的位置，旧说法排最后。
+            for g in groups:
+                rk, keyed = -1, []
+                for n, (i, r) in enumerate(g):
+                    rk = r["rk"] if r.get("rk") is not None else rk  # 没名次：接在前一行后面（同名次按原先后）
+                    keyed.append((rk, n, i, r))
+                g.clear()
+                g.extend((i, r) for _, _, i, r in sorted(keyed, key=lambda x: (x[0], x[1])))
     selected = collections.defaultdict(list)
     seen = set()
     left = TURN_ROWS
@@ -2526,6 +2561,48 @@ def said_before(key, text):
         return best[2]
     # 长话只接和这句有共同实词的子句
     return core_topic(" ".join(c.strip() for c in _CLAUSE.split(best[2]) if own & _content_toks(c, idf)), idf)
+
+
+# ---- 查询带上前文实词（#3069）----
+# 用户说话常省略指代（「你看看过程里有什么问题没」），前文里的脚本名、项目名、路径、编号带不进查询。said_before 只接用户
+# 自己上一句整话；这里再从这个频道最近 CTX_ROWS 条消息（用户、队友、定时任务原文，都在 push.jsonl）里取整词接在查询后面。
+# 只取整词：路径、文件名、#编号、带 - _ 数字的英文名、CamelCase、索引里稀有的英文词；不拆二字碎片（#2514：碎片按稀有排全是跨词碎片）。
+CTX_TERMS = int(os.environ.get("GATE_CTX_TERMS", "6"))  # 最多接几个词，0 = 关
+CTX_ROWS = int(os.environ.get("GATE_CTX_ROWS", "6"))    # 往前看几条消息
+CTX_IDF = float(os.environ.get("GATE_CTX_IDF", "4.0"))  # 纯英文词要这么稀有才取（结构化的词不看）
+_CTX_TERM = re.compile(r"#\d{3,6}\b|~?/?(?:[\w.-]+/)+[\w.<>-]+|[\w-]+\.(?:py|sh|md|go|jsonl?|ts|js|toml|ya?ml|txt|plist|html)\b"
+                       r"|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+|[A-Za-z]+[0-9][A-Za-z0-9]*|[a-z]+[A-Z]\w*|[A-Z][a-z0-9]+[A-Z]\w*|[A-Za-z]{3,}")
+_CTX_FOOT = re.compile(r"(?m)^\s*\*[^\n]*\*\]?\s*$|\s-{1,2}[a-z][\w-]*")  # 桥附的模型额度行、命令行参数
+_CTX_STOP = {"https", "http", "www", "com", "the", "and", "for", "you", "not", "this", "that", "with", "replying", "bothouse", "claude", "discord"}
+
+
+def ctx_terms(key, text, have=""):
+    """这个频道最近几条消息里的整词（新的在前），去掉这句和 have 里已有的，最多 CTX_TERMS 个，空格连起来。"""
+    if not key or CTX_TERMS <= 0:
+        return ""
+    try:
+        idf = _index(WIKI).idf
+    except Exception:
+        return ""
+    cur = query(text)
+    seen = (cur + " " + have).lower()
+    rows = [(r.get("q") or "", bool(r.get("user"))) for r in _jsonl_tail(EXP / "push.jsonl", 1_000_000) if r.get("key") == key]
+    rows = [(q, u) for q, u in rows if q and query(q) != cur][-CTX_ROWS:]
+    out = []
+    for q, user in reversed(rows):
+        q = _CTX_FOOT.sub(" ", _URL.sub(" ", _MENTION.sub(" ", q)))  # 桥附的模型、额度行（*claude-… · ctx …*）不是话
+        for w in _CTX_TERM.findall(q):
+            w = w.strip(".-/")
+            lw = w.lower()
+            if len(w) < 3 or lw in _CTX_STOP or lw in seen or any(lw in o.lower() for o in out):
+                continue
+            plain = w.isalpha() and not (w[0].islower() and any(c.isupper() for c in w[1:]))
+            if plain and (not user or idf.get(lw, 0) < CTX_IDF):  # 普通英文词只取用户自己说的（队友长消息里的英文词多是顺手带的）
+                continue
+            out.append(w)
+            if len(out) >= CTX_TERMS:
+                return " ".join(out)
+    return " ".join(out)
 
 
 # ---- 每块用到率（#2410，用户批过「每块注入记被用到的比例，长期没人用的自动降成只给标题，不删」）----

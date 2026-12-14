@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -136,6 +137,19 @@ type ManagementServer struct {
 	saveAgentEnv       func(project, key, value string) error // DSH roles: config.SaveAgentEnv
 	secretDataDir      string                                 // where "bothouse secret ask" stores values (secret_store.go)
 }
+
+// setupMgmtHandover is the setup wizard's management server when the roles continue in the same
+// process (#3218): the wizard hands it over instead of stopping it, so the channel page never loses
+// the API while a first apply starts the roles. main.go adopts it once and keeps serving on the port.
+var setupMgmtHandover atomic.Pointer[ManagementServer]
+
+// HandOverSetupManagementServer keeps the wizard's management server for the process that starts the
+// roles right after it (see TakeSetupManagementServer). Only meaningful in setup mode.
+func HandOverSetupManagementServer(m *ManagementServer) { setupMgmtHandover.Store(m) }
+
+// TakeSetupManagementServer returns the handed-over wizard server once, or nil when the process
+// starts roles without a wizard in front of it.
+func TakeSetupManagementServer() *ManagementServer { return setupMgmtHandover.Swap(nil) }
 
 // NewManagementServer creates a new management API server.
 func NewManagementServer(port int, token string, corsOrigins []string) *ManagementServer {
@@ -511,6 +525,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/setup/clis", m.wrap(m.handleSetupCLIs))
 	mux.HandleFunc(prefix+"/setup/cli/supported", m.wrap(m.handleSetupCLISupported))
 	mux.HandleFunc(prefix+"/setup/cli/install", m.wrap(m.handleSetupCLIInstall))
+	mux.HandleFunc(prefix+"/setup/cli/login", m.wrap(m.handleSetupCLILogin))
 	mux.HandleFunc(prefix+"/setup/matrix", m.wrap(m.handleSetupMatrix))
 	mux.HandleFunc(prefix+"/setup/personas", m.wrap(m.handleSetupPersonas))
 	mux.HandleFunc(prefix+"/setup/persona", m.wrap(m.handleSetupPersona))
@@ -1604,11 +1619,15 @@ func (m *ManagementServer) handleProjectSessions(w http.ResponseWriter, r *http.
 			sessions = append(sessions, info)
 		}
 
-		mgmtJSON(w, http.StatusOK, map[string]any{
+		data := map[string]any{
 			"sessions":          sessions,
 			"active_keys":       activeKeys,
 			"proactive_targets": proactiveSessionTargets(e.Platforms()),
-		})
+		}
+		if key := r.URL.Query().Get("reset_session_key"); key != "" {
+			data["reset_target"] = e.sessions.resetTarget(key)
+		}
+		mgmtJSON(w, http.StatusOK, data)
 
 	case http.MethodPost:
 		var body struct {
@@ -1664,8 +1683,9 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 			before = n
 		}
 
-		idToKey, activeIDs := e.sessions.SessionKeyMap()
+		idToKey, _ := e.sessions.SessionKeyMap()
 		sessionKey := idToKey[s.ID]
+		activeID := e.sessions.ActiveSessionID(sessionKey)
 
 		e.interactiveMu.Lock()
 		_, live := e.interactiveStates[sessionKey]
@@ -1685,17 +1705,18 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 		histJSON := make([]HistoryEntry, end-start)
 		copy(histJSON, s.History[start:end])
 		data := map[string]any{
-			"id":               s.ID,
-			"name":             s.Name,
-			"session_key":      sessionKey,
-			"agent_session_id": s.AgentSessionID,
-			"agent_type":       s.AgentType,
-			"active":           activeIDs[s.ID],
-			"live":             live,
-			"history_count":    len(s.History),
-			"created_at":       s.CreatedAt,
-			"updated_at":       s.UpdatedAt,
-			"history":          histJSON,
+			"id":                s.ID,
+			"name":              s.Name,
+			"session_key":       sessionKey,
+			"agent_session_id":  s.AgentSessionID,
+			"agent_type":        s.AgentType,
+			"active":            activeID == s.ID,
+			"active_session_id": activeID,
+			"live":              live,
+			"history_count":     len(s.History),
+			"created_at":        s.CreatedAt,
+			"updated_at":        s.UpdatedAt,
+			"history":           histJSON,
 		}
 		data["history_start"] = start
 		s.mu.Unlock()

@@ -134,6 +134,14 @@ func healSteer(cmd string, args []string) {
 			return
 		}
 		steerHealed.Store(key, true)
+		manifest, err := os.ReadFile(filepath.Join(filepath.Dir(js), "..", "package.json"))
+		if err == nil {
+			err = core.CheckDSHSteerPackage(manifest)
+		}
+		if err != nil {
+			slog.Warn("dsh: skipping steer patch; busy messages will queue", "file", js, "err", err)
+			return
+		}
 		b, err := os.ReadFile(js)
 		if err != nil {
 			slog.Warn("dsh: cannot read dsh-acp; busy messages will queue instead of joining the turn", "file", js, "err", err)
@@ -141,7 +149,7 @@ func healSteer(cmd string, args []string) {
 		}
 		if strings.Contains(string(b), steerHealMarker) {
 			// Patched by an earlier bridge: its admission call only fits dsh-acp 0.2.1 (#882).
-			if strings.Contains(string(b), steerAdmitOld) {
+			if strings.Count(string(b), steerAdmitOld) == 1 {
 				out := strings.ReplaceAll(string(b), steerAdmitOld, steerAdmit)
 				if err := writeHealed(js, b, out, fi.Mode()); err != nil {
 					slog.Warn("dsh: the steer patch in dsh-acp does not fit this DSH version and the bridge cannot rewrite it; busy messages will queue", "file", js, "err", err)
@@ -189,8 +197,8 @@ func prepareSteer(cmd string, args []string, home string) []string {
 	stamp, _ := os.ReadFile(stampPath)
 	if sourceStamp != "" && string(stamp) == sourceStamp {
 		copyBytes, copyErr := os.ReadFile(copyPath)
-		_, manifestErr := os.Stat(filepath.Join(packageDir, "package.json"))
-		if copyErr == nil && manifestErr == nil && strings.Contains(string(copyBytes), steerHealMarker) {
+		cached, manifestErr := os.ReadFile(filepath.Join(packageDir, "package.json"))
+		if copyErr == nil && manifestErr == nil && core.CheckDSHSteerPackage(cached) == nil && strings.Contains(string(copyBytes), steerHealMarker) {
 			slog.Info("dsh: loading patched desktop ACP profile package", "archive", archive, "loaded", copyPath)
 			return args
 		}
@@ -203,6 +211,10 @@ func prepareSteer(cmd string, args []string, home string) []string {
 	manifest, err := readASARFile(archive, "dsh/node_modules/@deepseek-ai/dsh-acp/package.json")
 	if err != nil {
 		slog.Warn("dsh: cannot extract desktop dsh-acp manifest from ASAR; busy messages will queue", "archive", archive, "err", err)
+		return args
+	}
+	if err := core.CheckDSHSteerPackage(manifest); err != nil {
+		slog.Warn("dsh: skipping desktop steer patch; busy messages will queue", "archive", archive, "err", err)
 		return args
 	}
 	patched, ok := applySteerEdits(string(original))

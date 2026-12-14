@@ -166,6 +166,8 @@ Delivers an incoming user message to the engine.
 | `files` | File[] | no | Attached files (see [File Object](#file-object)). |
 | `audio` | Audio | no | Voice message (see [Audio Object](#audio-object)). |
 
+The bundled management page includes the optional `expected_session_id` storage ID on messages and card actions. Omitting it keeps session-key routing. A message with an empty ID binds a new page to its first session. A `session_bound` frame reports the bound ID (also after a session-changing command). A mismatched target returns `session_changed` directly to the sending socket. These frames include `project`, `session_key`, `msg_id`, `expected_session_id` and `active_session_id`. A rejected message also returns its unsent `draft`. Opening the active session is an explicit user action.
+
 #### `card_action`
 
 User clicked a button or selected an option on a card.

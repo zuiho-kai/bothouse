@@ -8,6 +8,7 @@
 import { type RegisteredRoute, type StandaloneLogger } from '../context.ts';
 import { type RequestSecurity } from '../request-security.ts';
 import { type StandaloneSettingsService } from '../settings.ts';
+import type { LiveActor } from '../../shared/live.ts';
 
 /** 默认监听端口。 */
 export const DEFAULT_STANDALONE_PORT = 3080;
@@ -33,6 +34,7 @@ export interface StandaloneServerOptions {
   ai?: StandaloneSettingsService;
   /** 读取用户保存的界面语言。 */
   readSettingsLocale?: () => unknown;
+  liveActor?: (id: string) => LiveActor | undefined;
   /** 正文读取时限，仅供超时测试覆盖。 */
   bodyTimeoutMs?: number;
 }

@@ -239,7 +239,7 @@ func TestTaskStateIsolatedInstanceWalk(t *testing.T) {
 	s.startHandoffWatch()
 	t.Cleanup(func() { s.Stop() })
 	// 15:22 #677 交给工作区1（th give 现在带 --board），工作区里一轮在跑、一直没发进展。
-	claim(`{"session_key":"discord:chatA","workspace_id":"ws1","name":"工作区1","owner":"<@` + k5aOwner + `>","title":"#677 WinDSH","board":677}`)
+	claim(`{"session_key":"discord:chatA","workspace_id":"ws1","name":"工作区1","owner":"<@` + k5aOwner + `>","title":"#677 WinDSH","board":677,"project":"orange"}`)
 	running := &cancelCountSession{events: make(chan Event, 1)}
 	e.interactiveMu.Lock()
 	e.interactiveStates["discord:ws1:u1"] = &interactiveState{agentSession: running}
@@ -269,7 +269,7 @@ func TestTaskStateIsolatedInstanceWalk(t *testing.T) {
 		t.Fatal("#677 暂停后工作区1 仍被占着")
 	}
 	// 15:52 #679 进同一工作区，有进展。
-	claim(`{"session_key":"discord:chatA","workspace_id":"ws1","name":"工作区1","owner":"<@` + k5aOwner + `>","title":"#679 下一件","board":679}`)
+	claim(`{"session_key":"discord:chatA","workspace_id":"ws1","name":"工作区1","owner":"<@` + k5aOwner + `>","title":"#679 下一件","board":679,"project":"orange"}`)
 	// th give 认领后把板上 #679 改成已交接、绑工作区1（board.update + board.rebind，真 board.py 来写）。
 	if out, err := e.runLeadScript("discord:chatA", "board", "update", "679", "已交接"); err != nil {
 		t.Fatalf("board update: %v %s", err, out)

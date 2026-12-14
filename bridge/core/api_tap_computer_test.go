@@ -9,6 +9,7 @@ import (
 )
 
 func TestComputerToolsGatingAndExclusions(t *testing.T) {
+	enableComputerUseForTest(t)
 	if HasTapToolsFor("claudecode", false) {
 		t.Fatal("non-desktop runtime must not expose desktop-only bridge tools")
 	}
@@ -48,6 +49,7 @@ func TestComputerToolsGatingAndExclusions(t *testing.T) {
 }
 
 func TestComputerToolRequiresDesktopAndRejectsCodex(t *testing.T) {
+	enableComputerUseForTest(t)
 	SetDesktopTray(false)
 	SetDesktopHeadless(false)
 	oldExe := installedProgramPath
@@ -69,6 +71,7 @@ func TestComputerToolRequiresDesktopAndRejectsCodex(t *testing.T) {
 }
 
 func TestComputerToolForegroundApprovalAndAppCache(t *testing.T) {
+	enableComputerUseForTest(t)
 	oldAppCachePID := cuaAppNamesByPID
 	oldAppCacheWin := cuaAppNamesByWin
 	oldAppCacheSnap := cuaAppNamesBySnap
@@ -113,6 +116,7 @@ func TestComputerToolForegroundApprovalAndAppCache(t *testing.T) {
 }
 
 func TestComputerToolRejectsAutoForegroundFallbackAndAutoRetry(t *testing.T) {
+	enableComputerUseForTest(t)
 	oldExe := installedProgramPath
 	installedProgramPath = func() (string, error) { return "/Applications/Bothouse.app/Contents/MacOS/bothouse", nil }
 	t.Cleanup(func() { installedProgramPath = oldExe })
@@ -121,6 +125,11 @@ func TestComputerToolRejectsAutoForegroundFallbackAndAutoRetry(t *testing.T) {
 	oldGOOS := desktopOS
 	desktopOS = "darwin"
 	t.Cleanup(func() { desktopOS = oldGOOS })
+
+	// This test counts the run_steps calls; the permission check (#3061) is covered in cua_permissions_test.go.
+	oldGate := cuaPermissionGate
+	cuaPermissionGate = false
+	t.Cleanup(func() { cuaPermissionGate = oldGate })
 
 	calls := 0
 	oldCall := cuaCallToolFn
@@ -167,6 +176,7 @@ func TestComputerToolRejectsAutoForegroundFallbackAndAutoRetry(t *testing.T) {
 }
 
 func TestComputerToolForwardsImageAndTextContent(t *testing.T) {
+	enableComputerUseForTest(t)
 	oldExe := installedProgramPath
 	installedProgramPath = func() (string, error) { return "/Applications/Bothouse.app/Contents/MacOS/bothouse", nil }
 	t.Cleanup(func() { installedProgramPath = oldExe })
@@ -218,6 +228,7 @@ func (p *captureCancelPlatform) Send(ctx context.Context, replyCtx any, content 
 }
 
 func TestAlwaysAskPermissionBypassesApproveAll(t *testing.T) {
+	enableComputerUseForTest(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	e := NewEngine("test", nil, nil, "", LangEnglish)
@@ -251,5 +262,117 @@ func TestAlwaysAskPermissionBypassesApproveAll(t *testing.T) {
 	mp.mu.Unlock()
 	if !strings.Contains(sent, "操作电脑（前台控制）：Calculator") {
 		t.Fatalf("expected permission prompt reply on platform, got %q", sent)
+	}
+}
+
+// enableComputerUseForTest stands for an installed driver whose host the bridge started (#2989).
+func enableComputerUseForTest(t *testing.T) {
+	t.Helper()
+	SetComputerUseEnabled(true)
+	t.Cleanup(func() { SetComputerUseEnabled(false) })
+}
+
+func TestComputerToolWindowsParamsAndInvokeMenuRefusal(t *testing.T) {
+	enableComputerUseForTest(t)
+	launchTool, ok := tapTool("bothouse_computer_launch_app")
+	if !ok {
+		t.Fatal("missing bothouse_computer_launch_app")
+	}
+	props, _ := launchTool.InputSchema["properties"].(map[string]any)
+	for _, key := range []string{"path", "launch_path", "aumid", "start_minimized"} {
+		if _, exists := props[key]; !exists {
+			t.Fatalf("bothouse_computer_launch_app missing Windows property %q", key)
+		}
+	}
+
+	if what, ask := launchTool.Approval(json.RawMessage(`{"path":"C:\\Windows\\System32\\notepad.exe"}`)); !ask || !strings.Contains(what, "notepad.exe") {
+		t.Fatalf("approval for path = (%q, %v), want notepad.exe", what, ask)
+	}
+	if what, ask := launchTool.Approval(json.RawMessage(`{"aumid":"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"}`)); !ask || !strings.Contains(what, "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App") {
+		t.Fatalf("approval for aumid = (%q, %v), want AUMID", what, ask)
+	}
+
+	SetDesktopHeadless(false)
+	prevTray := desktopTray.Swap(true)
+	t.Cleanup(func() { desktopTray.Store(prevTray) })
+	oldGOOS := desktopOS
+	desktopOS = "windows"
+	t.Cleanup(func() { desktopOS = oldGOOS })
+	oldExe := installedProgramPath
+	installedProgramPath = func() (string, error) { return `C:\Bothouse\bothouse.exe`, nil }
+	t.Cleanup(func() { installedProgramPath = oldExe })
+
+	listTool, ok := tapTool("bothouse_computer_list_apps")
+	if !ok {
+		t.Fatal("missing bothouse_computer_list_apps")
+	}
+	oldCall := cuaCallToolFn
+	cuaCallToolFn = func(_ context.Context, tool string, args any) (CuaMCPResult, error) {
+		if tool == "list_apps" {
+			return CuaMCPResult{Text: "notepad.exe"}, nil
+		}
+		return CuaMCPResult{
+			IsError: true,
+			Text:    "target window could not be activated",
+		}, nil
+	}
+	t.Cleanup(func() { cuaCallToolFn = oldCall })
+
+	if _, err := runTapToolContent(context.Background(), nil, listTool, TapCall{
+		Caller: TapResult{SessionKey: "discord:win"},
+		Tool:   listTool.Name,
+		Args:   json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("expected Windows desktop mode to pass DesktopOnly check, got %v", err)
+	}
+
+	menuTool, ok := tapTool("bothouse_computer_invoke_menu")
+	if !ok {
+		t.Fatal("missing bothouse_computer_invoke_menu")
+	}
+	if !menuTool.AlwaysAsk(json.RawMessage(`{"pid":123,"window_id":456,"path":["Edit","Mark"]}`)) {
+		t.Fatal("Windows invoke_menu temporarily activates target window and must set AlwaysAsk")
+	}
+	if what, ask := menuTool.Approval(json.RawMessage(`{"pid":123,"window_id":456,"path":["Edit","Mark"]}`)); !ask || !strings.Contains(what, "操作电脑（前台控制）：") {
+		t.Fatalf("Windows invoke_menu approval = (%q, %v), want foreground warning", what, ask)
+	}
+	_, err := menuTool.HandleContent(context.Background(), TapCall{
+		Caller: TapResult{SessionKey: "discord:win"},
+		Tool:   menuTool.Name,
+		Args:   json.RawMessage(`{"pid":123,"window_id":456,"path":["Edit","Mark"]}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "target window could not be activated") || !strings.Contains(err.Error(), "do not auto-retry in foreground") {
+		t.Fatalf("expected foreground-guidance error for invoke_menu activation refusal, got %v", err)
+	}
+}
+
+// #3061: the type_text card says what is about to be typed (before: only 「输入文字」).
+func TestComputerTypeTextApprovalShowsTheText(t *testing.T) {
+	enableComputerUseForTest(t)
+	typeTool, ok := tapTool("bothouse_computer_type_text")
+	if !ok {
+		t.Fatal("type_text not registered")
+	}
+	what, ask := typeTool.Approval(json.RawMessage(`{"pid":0,"text":"hello bothouse 3061\nsecond line"}`))
+	if !ask || !strings.Contains(what, "（输入文字：「hello bothouse 3061⏎second line」）") {
+		t.Fatalf("type_text approval = (%q, %v), want the text on one line", what, ask)
+	}
+	if strings.Contains(what, "\n") {
+		t.Fatalf("the card takes one line: %q", what)
+	}
+
+	long := strings.Repeat("字", 250)
+	what, _ = typeTool.Approval(json.RawMessage(`{"text":"` + long + `"}`))
+	if !strings.Contains(what, "「"+strings.Repeat("字", cuaApprovalPreviewMax)+"…」（共 250 字）") ||
+		strings.Contains(what, strings.Repeat("字", cuaApprovalPreviewMax+1)) {
+		t.Fatalf("long text not cut at %d: %q", cuaApprovalPreviewMax, what)
+	}
+
+	if what, _ = typeTool.Approval(json.RawMessage(`{"text":""}`)); !strings.HasSuffix(what, "（输入文字）") {
+		t.Fatalf("empty text keeps the plain label: %q", what)
+	}
+	clickTool, _ := tapTool("bothouse_computer_click")
+	if what, _ = clickTool.Approval(json.RawMessage(`{"pid":1,"text":"x"}`)); strings.Contains(what, "「") {
+		t.Fatalf("only type_text previews its text: %q", what)
 	}
 }

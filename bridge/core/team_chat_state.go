@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,9 +116,14 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 		st.Since, changed = now, true
 	}
 	items := e.dropGoneTeamTaskBoard(placeTeamTaskBoard(e.teamTaskBoardPlacer(), readTeamTaskBoard(e.team.dir)))
+	followPass(e, items, now)
+	blocked := followBlocked(items)
+	items = slices.DeleteFunc(items, func(item teamTaskBoardItem) bool { return blocked[item.ID] })
 	if e.parkCoolingPauses(items, now) {
 		// a pause made during a quota cooldown is now a wait with its time (#2095): judge that, not the pause
 		items = e.dropGoneTeamTaskBoard(placeTeamTaskBoard(e.teamTaskBoardPlacer(), readTeamTaskBoard(e.team.dir)))
+		blocked = followBlocked(items)
+		items = slices.DeleteFunc(items, func(item teamTaskBoardItem) bool { return blocked[item.ID] })
 	}
 	// a report held for the lead's verdict is not a stop yet: the lead may send the work straight
 	// back (#2000: #1998 was told 「②停了…等外部」 19 s before the lead redispatched it)
@@ -541,6 +547,8 @@ func (e *Engine) announceChatStops(poster ChatNotePoster, st *teamChatState, cha
 			if !errors.Is(err, ErrDeliveryUnrecoverable) {
 				continue
 			}
+		} else {
+			recordTeamTaskInterruption(e.dataDir, it.ID, "stop:"+key, now)
 		}
 		st.Stopped[key] = now
 		st.StopNotices[it.ID] = notice

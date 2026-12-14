@@ -359,7 +359,7 @@ func leadRoundPrompt(rows []leadRow, waiting []string) string {
 	if len(waiting) > 0 {
 		b.WriteString("- 等你定的：先核它等的事是不是已经发生；不用用户的就 th again <编号> \"<接着做什么>\" 接着做；真要用户定的在本频道用大白话问用户，带推荐；不要的先问用户再收。\n")
 	}
-	b.WriteString("用户叫停的、要花钱部署重启的先问用户。处理完合成一段说清每件怎么办的；确实都不用动就回 NO_REPLY。")
+	b.WriteString("用户叫停的、要花钱部署重启的先问用户。内部进展只记原事项。有需要拍板的事或无法自行解决的异常才发，其他回 NO_REPLY。")
 	return b.String()
 }
 
@@ -572,6 +572,9 @@ func goalWakeSuperseded(e *Engine, job *TimerJob) (int, string) {
 
 // depsWokeKey: one wake per item and prerequisite set (board depends to a new set may wake again).
 func depsWokeKey(it teamTaskBoardItem) string {
+	if it.GoalVersion > 0 {
+		return fmt.Sprintf("%d@v%d:%v", it.ID, it.GoalVersion, it.DependsOn)
+	}
 	deps := make([]string, len(it.DependsOn))
 	for i, d := range it.DependsOn {
 		deps[i] = strconv.Itoa(d)
@@ -626,6 +629,9 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 	}
 	closed := closedBoardIDs(e.team.dir)
 	for _, it := range waiting {
+		if followHalted(it) || it.Goal && it.Paused != "" {
+			continue
+		}
 		key := depsWokeKey(it)
 		if _, woke := st.DepsWoke[key]; woke && slices.ContainsFunc(it.DependsOn, func(d int) bool { return open[d] }) {
 			delete(st.DepsWoke, key) // a closed prerequisite was reopened (th again keeps its number): its next closing wakes again
@@ -644,7 +650,9 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 		}
 		// #2809: the next step of a goal is for whoever handed out this one, not always the lead.
 		queued := false
-		if who := goalStepTarget(e, chat, it); it.Goal && who != nil && !who.isTeamLead() {
+		if it.Goal && it.GoalOwner != "" && leadAutowakeHook == nil {
+			queued = followStep(e, it, now)
+		} else if who := goalStepTarget(e, chat, it); it.Goal && who != nil && !who.isTeamLead() {
 			queued = wakeNamed(who, chat, desc, prompt, it.ID)
 		} else {
 			queued = leadAutowake(e, chat, desc, prompt, it.ID)

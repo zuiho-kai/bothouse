@@ -42,13 +42,16 @@ type cuaToolSpec struct {
 	needsApproval  bool
 	opLabel        string
 	foregroundOnly bool
+	// previewArg names the argument shown on the approval card after opLabel (type_text: the text to
+	// type), so the user can see what is about to happen before allowing it (#3061).
+	previewArg string
 }
 
 var cuaToolSpecs = []cuaToolSpec{
 	{
 		tapName:       "bothouse_computer_list_apps",
 		cuaName:       "list_apps",
-		description:   "List macOS applications (running and installed) with bundle_id, pid, and launch_path.",
+		description:   "List running and installed applications (macOS bundle_id/pid/launch_path; Windows name/exe/pid/aumid).",
 		needsApproval: false,
 		schema: objSchema(map[string]any{
 			"session": strProp("Optional session identifier."),
@@ -60,19 +63,19 @@ var cuaToolSpecs = []cuaToolSpec{
 		description:   "List application windows with pid, window_id, bounds, and titles. Filter by app or pid when possible.",
 		needsApproval: false,
 		schema: objSchema(map[string]any{
-			"app":            strProp("App name substring or bundle_id."),
+			"app":            strProp("App name substring, executable name, or bundle_id."),
 			"pid":            intProp("Only windows owned by this process ID."),
-			"on_screen_only": boolProp("Only windows on the current Space."),
+			"on_screen_only": boolProp("Only windows visible on screen / current Space."),
 			"session":        strProp("Optional session identifier."),
 		}),
 	},
 	{
 		tapName:       "bothouse_computer_check_permissions",
 		cuaName:       "check_permissions",
-		description:   "Check macOS Accessibility and Screen Recording permission status for Bothouse without triggering system dialogs.",
+		description:   "Check desktop automation and capture permission status for Bothouse without triggering system dialogs (macOS Accessibility/Screen Recording; Windows desktop session status).",
 		needsApproval: false,
 		schema: objSchema(map[string]any{
-			"probe_direct_capture": boolProp("Run ScreenCaptureKit probe. Defaults to false."),
+			"probe_direct_capture": boolProp("Run direct screen capture probe (macOS ScreenCaptureKit). Defaults to false."),
 			"session":              strProp("Optional session identifier."),
 		}),
 	},
@@ -86,12 +89,16 @@ var cuaToolSpecs = []cuaToolSpec{
 	{
 		tapName:       "bothouse_computer_launch_app",
 		cuaName:       "launch_app",
-		description:   "Launch a macOS app in the background without bringing it to the foreground. Prefer bundle_id or name.",
+		description:   "Launch an application in the background without bringing it to the foreground. macOS: prefer bundle_id or name. Windows: prefer path (.exe), aumid (UWP/packaged app), name, or urls.",
 		needsApproval: true,
 		opLabel:       "启动应用",
 		schema: objSchema(map[string]any{
-			"bundle_id":                        strProp("Bundle identifier, e.g. com.apple.calculator."),
-			"name":                             strProp("App display name or .app bundle path."),
+			"bundle_id":                        strProp("macOS bundle identifier (e.g. com.apple.calculator) or Windows AppUserModelID."),
+			"name":                             strProp("App display name, .app bundle path, or Windows executable name."),
+			"path":                             strProp("Windows executable path (e.g. C:\\Windows\\System32\\notepad.exe)."),
+			"launch_path":                      strProp("Executable or app launch path."),
+			"aumid":                            strProp("Windows UWP/packaged AppUserModelID (e.g. Microsoft.WindowsCalculator_8wekyb3d8bbwe!App)."),
+			"start_minimized":                  boolProp("Windows: launch window minimized when true."),
 			"urls":                             strArrayProp("Optional file paths or URLs to open."),
 			"creates_new_application_instance": boolProp("Launch a separate instance when true."),
 			"additional_arguments":             strArrayProp("Extra argv strings."),
@@ -106,14 +113,14 @@ var cuaToolSpecs = []cuaToolSpec{
 		opLabel:       "查看窗口",
 		schema: objSchema(map[string]any{
 			"pid":                        intProp("Target process ID."),
-			"window_id":                  intProp("Target CGWindowID from list_windows or launch_app."),
+			"window_id":                  intProp("Target window_id (macOS CGWindowID or Windows HWND) from list_windows or launch_app."),
 			"query":                      strProp("Case-insensitive substring filter; use a|b for OR."),
 			"since":                      strProp("Diff against previous snapshot_id or 'latest'."),
-			"max_elements":               intProp("Max AX elements to walk (default 250)."),
-			"max_depth":                  intProp("Max AX depth."),
+			"max_elements":               intProp("Max accessibility elements to walk (default 250)."),
+			"max_depth":                  intProp("Max accessibility tree depth."),
 			"tree_format":                enumProp("markdown", "elements", "both"),
 			"include_screenshot":         boolProp("Include screenshot (default true)."),
-			"include_accessibility_tree": boolProp("Include AX tree (default true)."),
+			"include_accessibility_tree": boolProp("Include accessibility tree (macOS AX / Windows UIA, default true)."),
 			"screenshot_out_file":        strProp("Write screenshot to this file path instead of base64."),
 			"session":                    strProp("Optional session identifier."),
 		}, "pid", "window_id"),
@@ -180,8 +187,8 @@ var cuaToolSpecs = []cuaToolSpec{
 			"y":             numProp("Window-local screenshot pixel Y."),
 			"button":        enumProp("left", "right", "middle"),
 			"count":         intProp("Click count (pixel path only)."),
-			"action":        strProp("AX action (press, show_menu, pick, confirm, cancel, open, show_alternate_ui)."),
-			"modifier":      strArrayProp("Modifier keys (cmd, shift, option, ctrl) for pixel clicks."),
+			"action":        strProp("Accessibility action (macOS AX press/show_menu/pick/confirm/cancel/open; Windows UIA invoke)."),
+			"modifier":      strArrayProp("Modifier keys (cmd, shift, option/alt, ctrl) for pixel clicks."),
 			"from_zoom":     boolProp("Set true when coordinates come from a zoom crop."),
 			"delivery_mode": enumProp("background", "foreground"),
 			"scope":         enumProp("window", "desktop"),
@@ -224,9 +231,10 @@ var cuaToolSpecs = []cuaToolSpec{
 	{
 		tapName:       "bothouse_computer_type_text",
 		cuaName:       "type_text",
-		description:   "Insert text via AXSelectedText (or background CGEvent keys). Note: some native fields replace existing text instead of appending — re-read with get_window_state when appending.",
+		description:   "Insert text via accessibility value/selection (or background key events). Note: some native fields replace existing text instead of appending — re-read with get_window_state when appending.",
 		needsApproval: true,
 		opLabel:       "输入文字",
+		previewArg:    "text",
 		schema: objSchema(map[string]any{
 			"text":          strProp("Text to insert."),
 			"element_token": strProp("Target element_token."),
@@ -234,7 +242,7 @@ var cuaToolSpecs = []cuaToolSpec{
 			"window_id":     intProp("Target window_id."),
 			"x":             numProp("Window-local X."),
 			"y":             numProp("Window-local Y."),
-			"delay_ms":      intProp("Delay per char in ms for CGEvent fallback."),
+			"delay_ms":      intProp("Delay per char in ms for key-event fallback."),
 			"literal":       boolProp("Send text literally."),
 			"delivery_mode": enumProp("background", "foreground"),
 			"scope":         enumProp("window", "desktop"),
@@ -244,7 +252,7 @@ var cuaToolSpecs = []cuaToolSpec{
 	{
 		tapName:       "bothouse_computer_set_value",
 		cuaName:       "set_value",
-		description:   "Set an element's AX value directly by element_token without moving pointer or focus.",
+		description:   "Set an element's accessibility value directly by element_token without moving pointer or focus.",
 		needsApproval: true,
 		opLabel:       "设置控件值",
 		schema: objSchema(map[string]any{
@@ -277,11 +285,11 @@ var cuaToolSpecs = []cuaToolSpec{
 	{
 		tapName:       "bothouse_computer_hotkey",
 		cuaName:       "hotkey",
-		description:   "Send a key combination (e.g. [\"cmd\", \"s\"]) in background. Prefer invoke_menu for application menu commands when possible.",
+		description:   "Send a key combination (e.g. [\"cmd\", \"s\"] on macOS, [\"ctrl\", \"s\"] on Windows) in background. Prefer invoke_menu or clicking UIA menu items when possible. Windows note: background hotkey on classic Win32 controls may type characters instead of triggering menu shortcuts; use UIA click or request explicit foreground approval if needed.",
 		needsApproval: true,
 		opLabel:       "快捷键",
 		schema: objSchema(map[string]any{
-			"keys":          strArrayProp("Modifier(s) plus one key, e.g. [\"cmd\", \"c\"]."),
+			"keys":          strArrayProp("Modifier(s) plus one key, e.g. [\"cmd\", \"c\"] or [\"ctrl\", \"c\"]."),
 			"element_token": strProp("Optional element_token."),
 			"pid":           intProp("Target pid."),
 			"window_id":     intProp("Target window_id."),
@@ -350,7 +358,7 @@ var cuaToolSpecs = []cuaToolSpec{
 	{
 		tapName:       "bothouse_computer_invoke_menu",
 		cuaName:       "invoke_menu",
-		description:   "Invoke a native application menu item by path (e.g. [\"File\", \"New\"]) through accessibility APIs.",
+		description:   "Invoke a native application menu item by path (e.g. [\"File\", \"New\"]) through accessibility APIs. Windows note: classic Win32 menus may refuse in background when the target window cannot be activated; click UIA menu items via element_token or request explicit foreground approval if needed.",
 		needsApproval: true,
 		opLabel:       "调用菜单",
 		schema: objSchema(map[string]any{
@@ -386,7 +394,7 @@ var cuaToolSpecs = []cuaToolSpec{
 		opLabel:        "切到前台",
 		schema: objSchema(map[string]any{
 			"pid":       intProp("Target process ID."),
-			"window_id": intProp("Optional CGWindowID."),
+			"window_id": intProp("Optional window_id (macOS CGWindowID or Windows HWND)."),
 			"session":   strProp("Optional session identifier."),
 		}, "pid"),
 	},
@@ -447,6 +455,7 @@ func init() {
 			InputSchema: s.schema,
 			DesktopOnly: true,
 			ExcludeCLIs: []string{"codex"},
+			Enabled:     ComputerUseEnabled, // off until `bothouse computer install` (#2989)
 			HandleContent: func(ctx context.Context, call TapCall) ([]TapContent, error) {
 				return runCuaTapTool(ctx, s, call)
 			},
@@ -456,7 +465,7 @@ func init() {
 				return cuaApprovalText(s, args), true
 			}
 			tool.AlwaysAsk = func(args json.RawMessage) bool {
-				return s.foregroundOnly || cuaArgsRequestForeground(args)
+				return cuaRequiresForegroundApproval(s, args)
 			}
 		}
 		RegisterTapTool(tool)
@@ -467,6 +476,9 @@ func runCuaTapTool(ctx context.Context, spec cuaToolSpec, call TapCall) ([]TapCo
 	parsed, err := prepareCuaArgs(spec, call.Args, call.Caller.SessionKey)
 	if err != nil {
 		return nil, err
+	}
+	if err := cuaCheckPermissions(ctx, spec.cuaName, parsed); err != nil {
+		return nil, err // #3061: a missing grant is said with where to turn it on, not an empty result
 	}
 	res, err := cuaCallToolFn(ctx, spec.cuaName, parsed)
 	if err != nil {
@@ -482,6 +494,11 @@ func runCuaTapTool(ctx context.Context, spec cuaToolSpec, call TapCall) ([]TapCo
 			msg += "\nBackground input is unavailable for this target; do not auto-retry in foreground. Ask the user by calling explicitly with delivery_mode=\"foreground\"."
 		}
 		return nil, errors.New(msg)
+	}
+	if spec.cuaName == "check_permissions" && cuaPermissionGate {
+		if note := cuaPermissionNote(res.Text); note != "" {
+			return []TapContent{{Type: "text", Text: note + "\n\n" + strings.TrimSpace(res.Text)}}, nil
+		}
 	}
 	if len(res.Content) == 0 {
 		return []TapContent{{Type: "text", Text: res.Text}}, nil
@@ -557,16 +574,49 @@ func cuaMapRequestsForeground(m map[string]any) bool {
 	return false
 }
 
+func cuaRequiresForegroundApproval(spec cuaToolSpec, raw json.RawMessage) bool {
+	return spec.foregroundOnly || cuaArgsRequestForeground(raw) || (desktopOS == "windows" && spec.cuaName == "invoke_menu")
+}
+
 func cuaApprovalText(spec cuaToolSpec, raw json.RawMessage) string {
 	app := cuaResolveAppName(raw)
 	prefix := "操作电脑："
-	if spec.foregroundOnly || cuaArgsRequestForeground(raw) {
+	if cuaRequiresForegroundApproval(spec, raw) {
 		prefix = "操作电脑（前台控制）："
 	}
 	if spec.opLabel != "" {
+		if preview := cuaApprovalPreview(spec, raw); preview != "" {
+			return fmt.Sprintf("%s%s（%s：%s）", prefix, app, spec.opLabel, preview)
+		}
 		return fmt.Sprintf("%s%s（%s）", prefix, app, spec.opLabel)
 	}
 	return prefix + app
+}
+
+// cuaApprovalPreviewMax: the approval card shows at most this many characters of the previewed argument.
+const cuaApprovalPreviewMax = 200
+
+// cuaApprovalPreview quotes the spec's previewArg for the approval card (#3061: the type_text card said only
+// 「输入文字」, so the user could not tell what was about to be typed). The card takes one line: line breaks
+// show as ⏎, and a long text is cut at cuaApprovalPreviewMax characters with its full length said.
+func cuaApprovalPreview(spec cuaToolSpec, raw json.RawMessage) string {
+	if spec.previewArg == "" || len(raw) == 0 {
+		return ""
+	}
+	var args map[string]any
+	if json.Unmarshal(raw, &args) != nil {
+		return ""
+	}
+	text, _ := args[spec.previewArg].(string)
+	if text == "" {
+		return ""
+	}
+	text = strings.NewReplacer("\r\n", "⏎", "\n", "⏎", "\r", "⏎").Replace(text)
+	runes := []rune(text)
+	if len(runes) <= cuaApprovalPreviewMax {
+		return "「" + text + "」"
+	}
+	return fmt.Sprintf("「%s…」（共 %d 字）", string(runes[:cuaApprovalPreviewMax]), len(runes))
 }
 
 func cuaResolveAppName(raw json.RawMessage) string {
@@ -592,6 +642,17 @@ func cuaFindAppInMap(m map[string]any) string {
 	return ""
 }
 
+func cuaDisplayAppName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if i := strings.LastIndexAny(s, `/\`); i >= 0 && i+1 < len(s) {
+		return s[i+1:]
+	}
+	return s
+}
+
 func firstStringKey(m map[string]any, keys ...string) string {
 	for _, key := range keys {
 		if v, _ := m[key].(string); strings.TrimSpace(v) != "" {
@@ -599,6 +660,10 @@ func firstStringKey(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func firstCuaAppName(m map[string]any) string {
+	return cuaDisplayAppName(firstStringKey(m, "app", "name", "bundle_id", "aumid", "launch_path", "path"))
 }
 
 func recordPIDWin(m map[string]any, appName string) {
@@ -617,7 +682,7 @@ func cuaFindAppInMapUnlocked(m map[string]any) string {
 	if m == nil {
 		return ""
 	}
-	if name := firstStringKey(m, "app", "name", "bundle_id"); name != "" {
+	if name := firstCuaAppName(m); name != "" {
 		return name
 	}
 	if tok, _ := m["element_token"].(string); tok != "" {
@@ -662,7 +727,7 @@ func updateCuaAppCache(args map[string]any, res CuaMCPResult) {
 	if res.StructuredContent != nil {
 		cacheAppsFromStructured(res.StructuredContent)
 	}
-	reqApp := firstStringKey(args, "app", "name", "bundle_id")
+	reqApp := firstCuaAppName(args)
 	if reqApp == "" {
 		if pid, ok := intFromAny(args["pid"]); ok && pid > 0 {
 			reqApp = cuaAppNamesByPID[pid]
@@ -729,6 +794,7 @@ func cuaIsBackgroundUnavailable(msg string) bool {
 		"requires foreground",
 		"ignores background",
 		"background input is disabled",
+		"could not be activated",
 	} {
 		if strings.Contains(lower, sub) {
 			return true

@@ -33,13 +33,14 @@ const (
 
 // StreamEvent is one line of events.jsonl.
 type StreamEvent struct {
-	Time       time.Time      `json:"time"`
-	Type       string         `json:"type"`
-	Project    string         `json:"project,omitempty"`
-	SessionKey string         `json:"session_key,omitempty"`
-	Source     string         `json:"source,omitempty"`
-	Text       string         `json:"text,omitempty"`
-	Data       map[string]any `json:"data,omitempty"`
+	Time          time.Time      `json:"time"`
+	Type          string         `json:"type"`
+	Project       string         `json:"project,omitempty"`
+	SessionKey    string         `json:"session_key,omitempty"`
+	Source        string         `json:"source,omitempty"`
+	Text          string         `json:"text,omitempty"`
+	RequestDigest string         `json:"request_digest,omitempty"`
+	Data          map[string]any `json:"data,omitempty"`
 }
 
 var eventStreamMu sync.Mutex
@@ -61,7 +62,11 @@ func AppendStreamEvent(dataDir string, ev StreamEvent) error {
 	if ev.Time.IsZero() {
 		ev.Time = time.Now()
 	}
-	ev.Text = truncateRunes(ev.Text, streamEventMaxText)
+	preview := truncateRunes(ev.Text, streamEventMaxText)
+	if preview != ev.Text && ev.Type == StreamEventMessage && ev.Source == "bridge" && ev.Data["human"] == true && ev.Data["trigger"] == TurnTriggerUser && ev.Data["queued"] != true {
+		ev.RequestDigest = taskRequestDigest(ev.Text)
+	}
+	ev.Text = preview
 	line, err := json.Marshal(ev)
 	if err != nil {
 		return err
