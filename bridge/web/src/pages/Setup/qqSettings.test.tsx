@@ -41,6 +41,8 @@ const clis = [{ agent_type: 'codex', label: 'Codex', binary: 'codex', path: '/te
 
 it('keeps official QQ credentials on the official route and blocks reused IDs', async () => {
   await render(<QQSetup clis={clis} projects={['existing']} onBack={() => {}} />);
+  expect(host.textContent).toContain('qq.nameExample');
+  expect(host.querySelector<HTMLInputElement>('[aria-label="qq.projectID"]')?.value).toBe('');
   await fill('qq.projectID', 'existing');
   expect(host.querySelector('[role="alert"]')?.textContent).toBe('qq.invalidProject');
   // the credentials and the button show from the start; adding waits for a valid ID (#3090 #4)

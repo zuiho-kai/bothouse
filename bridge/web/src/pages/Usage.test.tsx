@@ -146,6 +146,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it('shows only guidance and refresh before the first reply', async () => {
+  vi.mocked(getUsage).mockResolvedValue({ ...mockDaily, items: [] });
+  const container = await renderUsage();
+  expect(container.textContent).toContain('usage.firstUse');
+  expect(container.querySelector('[aria-label="usage.refresh"]')).not.toBeNull();
+  expect(container.querySelector('table, [data-testid="usage-unit-selector"]')).toBeNull();
+});
+
 async function renderUsage() {
   const container = document.createElement('div');
   document.body.append(container);

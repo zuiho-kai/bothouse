@@ -1,5 +1,6 @@
 {
   "qq": {
+    "nameExample": "例：qq-helper。QQ 番号や AppID とは別の名前を付けます。",
     "fillAboveFirst": "先に上の新しいロール ID を入力し、エージェントの種類を選ぶとプラットフォームを追加できます。",
     "setupTitle": "QQ に接続",
     "setupHint": "QQ オープンプラットフォーム（q.qq.com）で取得した AppID と AppSecret で接続します。NapCat も個人の QQ ログインも不要です。保存だけでは接続を確認できません。",
@@ -670,9 +671,9 @@
     "language": "ボットのシステム案内言語",
     "languageAuto": "自動検出",
     "languageHint": "チャットに送られる開始・進行・エラー案内だけを変えます。Web パネルの言語は右上で切り替えます。空なら自動検出です。",
-    "instantGroupTitle": "すぐ保存される設定",
+    "instantGroupTitle": "外観と起動 · 自動保存",
     "instantGroupHint": "このグループはクリックした時点で保存されます。下の保存ボタンは不要です。",
-    "batchGroupTitle": "まとめて保存する設定",
+    "batchGroupTitle": "返信・制限・レビュー・ログ · 一括保存",
     "batchGroupHint": "以下の変更は下部の保存ボタンを押すまで適用されません。",
     "title": "グローバル設定",
     "general": "一般",
@@ -712,6 +713,7 @@
     "avatarStyleChibi": "擬人化アバター"
   },
   "globalProviders": {
+    "switchModel": "ロールでモデルを変更",
     "title": "プロバイダー管理",
     "subtitle": "全プロジェクトで共有できるグローバル API プロバイダーを管理",
     "add": "プロバイダーを追加",
@@ -890,6 +892,7 @@
     "openPlugins": "プラグインを開く"
   },
   "usage": {
+    "firstUse": "利用記録がありません。ロールから返信が届いたら更新してください。",
     "quickFilters": "クイックフィルター",
     "presetToday": "今日",
     "presetThisWeek": "今週",

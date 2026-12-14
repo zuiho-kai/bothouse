@@ -50,14 +50,6 @@ function NumberInput({ value, onChange, label, hint, min, max }: { value: number
   );
 }
 
-function SettingsGroupHeading({ title, hint, testid }: { title: string; hint: string; testid: string }) {
-  return (
-    <div className="px-1 pt-1" data-testid={testid}>
-      <h2 className="text-sm font-semibold text-ink">{title}</h2>
-      <p className="mt-0.5 text-xs text-ink-mute">{hint}</p>
-    </div>
-  );
-}
 
 export default function GlobalSettings({ hideHeader, hideAppearance }: { hideHeader?: boolean; hideAppearance?: boolean } = {}) {
   const { t } = useTranslation();
@@ -194,20 +186,15 @@ export default function GlobalSettings({ hideHeader, hideAppearance }: { hideHea
   return (
     <div className="space-y-5">
       {!hideHeader && <PageHeader icon={Save} title={t('settings.title', '全局设置')} />}
-      <SettingsGroupHeading
-        testid="settings-instant-group"
-        title={t('settings.instantGroupTitle', 'Applies immediately')}
-        hint={t('settings.instantGroupHint', 'Changes in this group are saved as soon as you click them; the save button below is not needed.')}
-      />
+      <details className="space-y-4">
+      <summary data-testid="settings-instant-group" className="cursor-pointer text-sm font-medium text-ink">{t('settings.instantGroupTitle')}</summary>
       {!hideAppearance && <ThemeSettingCard />}
       <AvatarStyleSettingCard />
       <AutostartSettingCard />
+      </details>
 
-      <SettingsGroupHeading
-        testid="settings-batch-group"
-        title={t('settings.batchGroupTitle', 'Save together')}
-        hint={t('settings.batchGroupHint', 'Changes below do not apply until you use the save button at the bottom.')}
-      />
+      <details className="space-y-4">
+      <summary data-testid="settings-batch-group" className="cursor-pointer text-sm font-medium text-ink">{t('settings.batchGroupTitle')}</summary>
       {/* General */}
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.general', 'General')}</h3>
@@ -367,6 +354,7 @@ export default function GlobalSettings({ hideHeader, hideAppearance }: { hideHea
           <p className="bh-feedback" data-tone={feedback.tone} role={feedback.tone === 'error' ? 'alert' : 'status'}>{feedback.text}</p>
         )}
       </div>
+      </details>
     </div>
   );
 }

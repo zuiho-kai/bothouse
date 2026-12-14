@@ -402,7 +402,8 @@ export default function PluginHubPage() {
 
         <div className="space-y-8 border-t border-hairline px-5 py-5">
           {/* 1. 按成员细配（角色表） */}
-          <div className="space-y-3" data-testid="role-plugin-config-section">
+          <details className="space-y-3" data-testid="role-plugin-config-section">
+            <summary className="cursor-pointer font-medium text-ink">按成员设置插件和形象 · 自动保存</summary>
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-bold text-ink flex items-center gap-2">
@@ -469,10 +470,11 @@ export default function PluginHubPage() {
                 </table>
               </div>
             </div>
-          </div>
+          </details>
 
           {/* 2. 事件模拟：手动触发，看桌宠/展台怎么动 */}
-          <div className="rounded-card bg-surface p-4 shadow-ui-1 ring-1 ring-hairline" data-testid="unified-simulator">
+          <details className="space-y-3" data-testid="unified-simulator">
+            <summary className="cursor-pointer font-medium text-ink">模拟桌宠动作</summary>
             <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-ink flex items-center gap-1">
@@ -592,7 +594,7 @@ export default function PluginHubPage() {
                 )}
               </div>
             </div>
-          </div>
+          </details>
 
           {/* 3. 桌宠展台：实时动作预览与形象包目录（适配模式、包标识、许可原文都在这里） */}
           <div className="rounded-2xl border border-hairline bg-surface p-6 shadow-ui-1" data-testid="pet-showcase-viewport">

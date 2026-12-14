@@ -187,6 +187,9 @@ describe('GlobalSettings save-model and language clarity', () => {
     expect(instant && batch && instant.compareDocumentPosition(batch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const saveBar = container.querySelector('[data-testid="settings-save-bar"]') as HTMLElement;
     expect(saveBar.className).not.toContain('sticky');
+    expect(batch?.closest('details')?.open).toBe(false);
+    expect(saveBar.closest('details')).toBe(batch?.closest('details'));
+    expect(instant?.closest('details')).not.toBe(saveBar.closest('details'));
     expect(batch!.compareDocumentPosition(saveBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     act(() => root.unmount());
   });

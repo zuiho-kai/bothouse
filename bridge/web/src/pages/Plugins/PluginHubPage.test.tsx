@@ -134,6 +134,8 @@ describe('桌宠一键开启（#3091）', () => {
     const advanced = find('advanced-section');
     expect(advanced.tagName).toBe('DETAILS');
     expect(advanced.hasAttribute('open')).toBe(false);
+    expect(find('unified-simulator').tagName).toBe('DETAILS');
+    expect(find('role-plugin-config-section').tagName).toBe('DETAILS');
     expect(advanced.querySelector('[data-testid="role-config-table"]')).not.toBeNull();
     expect(advanced.querySelector('[data-testid="unified-simulator"]')).not.toBeNull();
     expect(advanced.querySelector('[data-testid="pet-showcase-viewport"]')).not.toBeNull();
@@ -196,6 +198,7 @@ describe('plugin page backend integration', () => {
     await render();
     expect(fetchShowcasePack).not.toHaveBeenCalled();
     expect(find('showcase-pack-dsh1').textContent).toContain('个人非商用');
+    expect(find('showcase-pack-dsh1').querySelector('details')?.open).toBe(false);
     vi.mocked(listInstalledPetPacks).mockResolvedValue({ ...packs,
       installed: [...packs.installed, { ...packs.installed[0], id: 'dsh1', name: '作者鲸鱼' }],
       showcase: [{ ...showcase[0], installed: true }] });

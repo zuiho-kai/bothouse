@@ -73,8 +73,8 @@ export function SessionFiltersBar({
             type="search"
             value={filters.query}
             onChange={(e) => onChange({ ...filters, query: e.target.value })}
-            placeholder={t('sessions.searchPlaceholder', '搜索会话、成员或内容')}
-            aria-label={t('sessions.searchPlaceholder', '搜索会话、成员或内容')}
+            placeholder={t('sessions.searchPlaceholder', '搜索会话、聊天对象或消息')}
+            aria-label={t('sessions.searchPlaceholder', '搜索会话、聊天对象或消息')}
             className={cn(
               'h-11 w-full rounded-control bg-surface pl-9 pr-10 text-sm text-ink sm:h-10',
               'ring-1 ring-hairline placeholder:text-ink-mute',

@@ -1,5 +1,6 @@
 {
   "qq": {
+    "nameExample": "Choose a name like qq-helper, distinct from your QQ number and AppID.",
     "fillAboveFirst": "Fill in the new role ID above and pick an agent type first, then you can add the platform.",
     "setupTitle": "Connect QQ",
     "setupHint": "Connect with the AppID and AppSecret of a bot registered on the QQ Open Platform (q.qq.com); no NapCat and no personal QQ login. Saving does not verify a live connection.",
@@ -678,9 +679,9 @@
     "language": "Bot system-message language",
     "languageAuto": "Auto-detect",
     "languageHint": "Only the bot's start, progress and error notices in chat. The web panel language is in the top-right corner; empty means auto-detect.",
-    "instantGroupTitle": "Applies immediately",
+    "instantGroupTitle": "Appearance and startup · Auto-save",
     "instantGroupHint": "Changes in this group are saved as soon as you click them; the save button below is not needed.",
-    "batchGroupTitle": "Save together",
+    "batchGroupTitle": "Replies, limits, reviews and logs · Save together",
     "batchGroupHint": "Changes below do not apply until you use the save button at the bottom.",
     "title": "Global Settings",
     "general": "General",
@@ -725,13 +726,14 @@
     "logLevel": "Log level",
     "appearance": "Appearance",
     "theme": "Theme",
-    "themeHint": "Default is bright yellow-white. Saved in this browser only; no need to press Save.",
+    "themeHint": "Default is warm orange light. Saved in this browser only; no need to press Save.",
     "avatarStyle": "Role avatars",
     "avatarStyleHint": "Applies to the web panel and the DSH plugin; saved right away.",
     "avatarStyleBrand": "Vendor icons",
     "avatarStyleChibi": "Chibi set"
   },
   "globalProviders": {
+    "switchModel": "Switch models in Roles",
     "title": "Providers",
     "subtitle": "Manage shared API providers across all projects",
     "add": "Add Provider",
@@ -820,7 +822,7 @@
     "light": "Light",
     "dark": "Dark",
     "system": "System",
-    "yellow": "Bright yellow-white",
+    "yellow": "Warm orange",
     "toggle": "Switch theme"
   },
   "update": {
@@ -847,6 +849,7 @@
     }
   },
   "usage": {
+    "firstUse": "No usage yet. Chat with a role and refresh after its first reply.",
     "title": "Usage",
     "subtitle": "Daily consumption and hourly activity.",
     "tokenUnit": "Display unit",
@@ -936,8 +939,8 @@
     "connected": "DSH connected",
     "channelsConnected": "Local channels connected",
     "installed": "DSH installed",
-    "noBridgeProjects": "No bridge projects",
-    "addBridgeProjectHint": "Use the button above to add a bridge project."
+    "noBridgeProjects": "No roles configured",
+    "addBridgeProjectHint": "Use the button above to add a role."
   },
   "dshProject": {
     "platform": "DSH (local)",
@@ -974,15 +977,15 @@
     "otherMembers": "Other DSH members",
     "deleteConfirm": "Delete {{name}}?",
     "saved": "Member saved. Configuration applies before the next turn.",
-    "providerScope": "These providers apply to bridge projects that reference them.",
+    "providerScope": "These providers apply to roles that reference them.",
     "dshProviderScope": "DSH native members use their own model routes.",
     "openDsh": "Open DSH",
     "openDshDesktop": "Open in desktop app",
     "openDshWeb": "Web",
     "settingsModels": "In DSH, open Settings → Models.",
     "cliScope": "CLI members use local CLI authentication and configuration; these providers do not change it.",
-    "bridgeProjects": "Bridge projects",
-    "projectScope": "A bridge project connects an agent and workspace to platforms. DSH members are managed separately.",
+    "bridgeProjects": "Roles",
+    "projectScope": "A role connects an agent and workspace to platforms. DSH members are managed separately.",
     "savedConfigNextTurn": "Saved configuration · applies before the next turn",
     "savedRoute": "Saved DSH route",
     "notSetUp": "DSH is not enabled on this computer, so members cannot be added yet. Enable DSH on the Plugins page first.",
@@ -1044,7 +1047,7 @@
     "title": "Tasks & schedules",
     "subtitle": "Every channel's task board in one table, with cron jobs and one-shot timers below.",
     "boardTitle": "All channels' task boards",
-    "boardHint": "Same board as board list --all; the link on the right jumps back to the post or channel.",
+    "boardHint": "Filter by channel or status. Open the original post or channel to read the discussion.",
     "channel": "Channel",
     "allChannels": "All channels",
     "state": "State",
@@ -1059,10 +1062,10 @@
     "empty": "Nothing open on the task board",
     "noMatch": "No task matches the filter",
     "loadError": "Could not read the task board; retrying shortly",
-    "cronHint": "Set with bothouse cron; runs again on its schedule.",
+    "cronHint": "Runs repeatedly on a schedule.",
     "scheduleTitle": "Schedules",
     "timersTitle": "One-shot timers",
-    "timersHint": "Set with bothouse timer; each runs once, then is archived.",
+    "timersHint": "Runs once at the scheduled time, then is archived.",
     "noTimers": "No pending one-shot timers",
     "timerDelete": "Delete timer {{name}}",
     "timerDeleteConfirm": "Delete one-shot timer \"{{name}}\"?",

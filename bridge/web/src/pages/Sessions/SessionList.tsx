@@ -81,6 +81,10 @@ export default function SessionList() {
         })
       );
       setData(results);
+      if (results.every(({ sessions }) => sessions.length === 0)) {
+        setFilters(emptySessionFilters);
+        setSelected(new Set());
+      }
       try {
         const d = await getDSHSummary();
         setDsh(d); setDshError('');
@@ -205,15 +209,17 @@ export default function SessionList() {
         </div>
       </header>
 
-      <SessionFiltersBar
-        filters={filters}
-        facets={facets}
-        view={view}
-        onChange={setFilters}
-        onViewChange={changeView}
-        shown={shown.length}
-        total={all.length}
-      />
+      {all.length > 0 && (
+        <SessionFiltersBar
+          filters={filters}
+          facets={facets}
+          view={view}
+          onChange={setFilters}
+          onViewChange={changeView}
+          shown={shown.length}
+          total={all.length}
+        />
+      )}
 
       <div
         data-testid="session-bulk-bar"
@@ -238,7 +244,7 @@ export default function SessionList() {
           {selectedKeys.length}
         </Badge>
         <span className="hidden min-w-0 flex-1 truncate text-[13px] text-ink-mute sm:block">
-          {t('sessions.selectedHint', '批量删除只删会话记录，不影响项目配置')}
+          {t('sessions.selectedHint', '批量删除只删会话记录，不影响角色配置')}
         </span>
         <Button size="sm" variant="danger" className="ml-auto h-11 sm:ml-0 sm:h-7" onClick={() => setConfirmDelete(true)}>
           <Trash2 size={13} /> {t('common.delete')}
@@ -259,7 +265,7 @@ export default function SessionList() {
         </p>
       )}
 
-      {view === 'role' ? (
+      {view === 'role' && projects.length > 0 ? (
         <RoleRows entries={roles} />
       ) : shown.length === 0 ? (
         all.length === 0 ? (
@@ -273,7 +279,7 @@ export default function SessionList() {
           <EmptyState
             message={t('sessions.noMatch', '没有符合筛选的会话')}
             icon={MessagesSquare}
-            hint={t('sessions.noMatchHint', '换个关键词，或清掉项目与状态筛选。')}
+            hint={t('sessions.noMatchHint', '换个关键词，或清掉角色与状态筛选。')}
           />
         )
       ) : view === 'card' ? (

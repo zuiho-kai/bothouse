@@ -69,7 +69,8 @@ describe('频道隔离页', () => {
     expect(q(c, 'isolation-status-badge')!.getAttribute('data-on')).toBe('false');
     expect(q(c, 'isolation-status-badge')!.textContent).toBe('已关');
     expect(q(c, 'isolation-rule-discord:9001')!.textContent).toContain('Private (discord:9001)');
-    expect(q(c, 'isolation-boundary')!.textContent).toContain('应用层隔离');
+    expect(q(c, 'isolation-boundary')!.textContent).toContain('直接读取本机文件');
+    expect(q(c, 'isolation-boundary')!.textContent).toContain('不会删除之前已同步');
   });
 
   it('turns the switch on without saving rules still being edited', async () => {

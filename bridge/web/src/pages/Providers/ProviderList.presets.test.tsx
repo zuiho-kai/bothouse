@@ -7,7 +7,7 @@ import {
   fetchProviderPresets,
   listGlobalProviders,
 } from '@/api/providers';
-import ProviderList from './ProviderList';
+import ProviderList, { currentPreset } from './ProviderList';
 
 vi.mock('@/api/providers', () => ({
   addGlobalProvider: vi.fn(),
@@ -52,6 +52,15 @@ const preset = (name: string) => ({
   display_name: `${name} Provider`,
   tier: 1,
   agents: { claudecode: { base_url: 'https://example.test', model: 'model' } },
+});
+
+it('uses only advertised alternatives when a preset default has retired', () => {
+  const retired = 'claude-sonnet-4-20250514';
+  const config = { base_url: 'https://example.test', model: retired, models: [retired, 'claude-sonnet-4-6'] };
+  const result = currentPreset({ ...preset('remote'), agents: { claudecode: config, opencode: { ...config, models: [retired] } } });
+  expect(result.agents.claudecode.model).toBe('claude-sonnet-4-6');
+  expect(result.agents.opencode.model).toBe('');
+  expect(config.model).toBe(retired);
 });
 
 it('renders builtin presets while the remote update is pending and retries a failed update', async () => {

@@ -240,6 +240,7 @@ export default function Usage() {
   }, [selectedDay, role, model, revision]);
 
   const rows = daily?.items || [];
+  const firstUse = !role && !model && !startDate && !endDate && !roles.length && !models.length && !todayRoles.length && !rows.length;
   const today = rows.find(r => r.date === serverToday);
   const maxDay = Math.max(1, ...rows.map(r => r.total_tokens));
   const byDay = new Map(rows.map(r => [r.date, r]));
@@ -367,9 +368,10 @@ export default function Usage() {
             <Activity className="text-accent-text" size={20} />
             {t('usage.title')}
           </h1>
-          <p className="mt-0.5 text-sm text-ink-mute">{t('usage.subtitle')}</p>
+          {!firstUse && <p className="mt-0.5 text-sm text-ink-mute">{t('usage.subtitle')}</p>}
         </div>
         <div className="flex flex-wrap gap-2 items-center">
+          {!firstUse && <>
           {/* Quick Date Presets */}
           <div
             role="group"
@@ -480,6 +482,7 @@ export default function Usage() {
             {models.map(r => <option key={r.model}>{r.model}</option>)}
           </select>
 
+          </>}
           {/* Refresh Button */}
           <button
             onClick={refresh}
@@ -493,6 +496,9 @@ export default function Usage() {
 
       {error && <div role="alert" className="p-4 rounded-card bg-red-500/10 text-red-500 text-sm font-medium">{error}</div>}
 
+      {firstUse ? !error && <section className={panel} role="status">
+        {!daily || loading ? t('common.loading') : t('usage.firstUse')}
+      </section> : <>
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
         {/* Card 1: Today Tokens */}
         <div className={cn(panel, 'flex flex-col justify-between')}>
@@ -657,6 +663,7 @@ export default function Usage() {
       </div>
 
       <p className="text-xs text-ink-mute leading-relaxed">{t('usage.note', { unknown, unpriced: sum(rows, 'unpriced_responses') })}</p>
+      </>}
     </div>
   );
 }
