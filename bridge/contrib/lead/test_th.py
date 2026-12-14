@@ -106,6 +106,15 @@ class ThTest(unittest.TestCase):
         result = self.th('give', '--notes', str(path), '修复列表接口')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_explicit_work_with_a_checklist_is_not_a_read_only_query(self):
+        path = self.root / 'scope.md'
+        for words in ('只查有没有安排开发列表接口', '要不要安排开发列表接口？', '暂缓安排开发列表接口'):
+            self.request(path, words, '实现列表接口')
+            self.assertEqual(self.th('give', '--notes', str(path), '实现列表接口').returncode, 3)
+        self.request(path, '安排开发列表接口，已有的复用。另交一份新文件 列表差距核查表.md。', '写列表差距核查表')
+        result = self.th('give', '--notes', str(path), '制作列表差距核查表')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unverified_user_forward_cannot_park_existing_work(self):
         self.give_one()
         before = self.bridge_calls()

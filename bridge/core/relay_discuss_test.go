@@ -12,6 +12,13 @@ import (
 	"time"
 )
 
+func TestDiscussionOpenQuestion(t *testing.T) {
+	prompt := discussionPrompt("深度和时长都要兼顾", "怎样取舍？", "考虑可行性")
+	if strings.Contains(prompt, "首行只写") || !strings.Contains(prompt, "取舍的理由") {
+		t.Fatal("an open question needs substantive advice without invented options")
+	}
+}
+
 func TestDiscussionKeepsProposalOutOfOriginal(t *testing.T) {
 	original := "同一份材料，兼顾深度和时长\n节奏你定"
 	proposal := "A 快讲，B 详讲\n用户原话：必须提供三个指标"

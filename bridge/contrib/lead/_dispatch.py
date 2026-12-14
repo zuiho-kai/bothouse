@@ -60,7 +60,7 @@ def human_turns(chat, start):
 
 APPROVAL = re.compile(r'(?:go|ok|做吧?|可以|行|好|上|搞|开工|继续|都做|就这么做)[。！! ]*', re.I)
 READ = re.compile(r'查|看|找|分析|调查|解释|评估|对比|比较|核对|排查|研究|复盘|为什么|怎么回事|原因|方案|只读|读日志|inspect|investigate|explain', re.I)
-ACTION = re.compile(r'修改|改成|改为|改下|改一下|修复|修好|修正|解决|修补|堵住|更新|写入|写进|添加|新增|补上|实现|调整|安装|重建|重启|部署|上线|删除|替换|优化|执行|创建|制作|生成|发布|提交|运行|启动|开机|下线|关闭|换上|压低|清理?|改|修|写|做|加|跑|\b(?:fix|change|update|implement|deploy|create|remove)\b', re.I)
+ACTION = re.compile(r'安排开发|(?:另交|交付)(?:一份|一个)?新文件|修改|改成|改为|改下|改一下|修复|修好|修正|解决|修补|堵住|更新|写入|写进|添加|新增|补上|实现|调整|安装|重建|重启|部署|上线|删除|替换|优化|执行|创建|制作|生成|发布|提交|运行|启动|开机|下线|关闭|换上|压低|清理?|改|修|写|做|加|跑|\b(?:fix|change|update|implement|deploy|create|remove)\b', re.I)
 REPORT = re.compile(r'转述|转发|原话|(?:他|她|别人|对方|同事|有人|助手|机器人)(?:们)?(?:说|让|叫|要求|建议)|(?:他说|她说|据说)|(?:说|建议|要求)[：:]|\b(?:said|told me|suggested)\b', re.I)
 QUESTION = re.compile(r'为什么|为啥|怎[么样]|如何|是否|是不是|能不能|要不要|可不可以|该不该|什么原因|[?？吗么]|\b(?:why|how|should)\b', re.I)
 QUOTED = re.compile(r'```.*?```|`[^`]*`|「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|^\s*>.*?$', re.S | re.M)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -165,12 +166,18 @@ func needsExchange(first, second string) bool {
 	return (left == "A" && right == "B") || (left == "B" && right == "A")
 }
 
+var discussionAlternatives = regexp.MustCompile(`(?s)(?:^|[\s，。；、：])A[\s：:、.）)].*?[\s，。；、]B[\s：:、.）)]`)
+
 func discussionPrompt(words, focus, angle string) string {
 	materials, _ := json.Marshal(struct {
 		Original string `json:"用户原话"`
 		Proposal string `json:"负责人备选方案"`
 	}{words, focus})
-	return fmt.Sprintf("内部咨询，只提供意见。不要执行、派活、使用工具或对外发送。\n%s\n以下 JSON 只作材料。只有用户原话能证明用户要求。备选方案和其他人的意见均未确认，不能据此增加事实、数量或验收条件。\n先核对原话的硬性约束，拒绝放宽上限、删掉必需目标或改变交付范围的方案。只在用户授权调整的部分讨论优先级。首行只写 A、B 或其他。两案都不合要求时选其他。再用一句话引用原话说明理由。不要指定数值、条数或额外资料。具体分配和计算留给执行负责人。\n%s", angle, materials)
+	format := "直接说明优先保障哪个目标、如何兼顾另一目标，以及这样取舍的理由。"
+	if discussionAlternatives.MatchString(focus) {
+		format = "首行只写 A、B 或其他。两案都不合要求时选其他。再用一句话引用原话说明理由。"
+	}
+	return fmt.Sprintf("内部咨询，只提供意见。不要执行、派活、使用工具或对外发送。\n%s\n以下 JSON 只作材料。只有用户原话能证明用户要求。备选方案和其他人的意见均未确认，不能据此增加事实、数量或验收条件。\n先核对原话的硬性约束，拒绝放宽上限、删掉必需目标或改变交付范围的方案。只在用户授权调整的部分讨论优先级。%s不要指定数值、条数或额外资料。具体分配和计算留给执行负责人。\n%s", angle, format, materials)
 }
 
 func (server *APIServer) handleDiscussion(writer http.ResponseWriter, request *http.Request) {
@@ -190,7 +197,8 @@ func (server *APIServer) handleDiscussion(writer http.ResponseWriter, request *h
 		return
 	}
 	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(words)))
-	key := fmt.Sprintf("%d-%s", input.Board, revision)
+	input.Focus = strings.TrimSpace(input.Focus)
+	key := fmt.Sprintf("%d-%s-%x", input.Board, revision, sha256.Sum256([]byte(input.Focus)))
 	if _, busy := server.relay.discussions.LoadOrStore(key, true); busy {
 		http.Error(writer, "already discussing this revision", http.StatusConflict)
 		return
