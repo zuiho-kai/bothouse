@@ -242,6 +242,22 @@ it('renders members before pending balance resolves', async () => {
 // #2703: an old user without DSH whose chat page is not running sees a start button, not the proxy's
 // 「DSH 没有在运行」 text; one click starts the page and shows it in the channels frame.
 describe('DesktopShell channels without DSH', () => {
+  it('opens local chat on first launch without visiting platform setup', async () => {
+    mocks.channelPage.mockResolvedValue({ offered: true, fresh: true, first_run: true, running: false });
+    mocks.openChannelPage.mockResolvedValue({ url: 'http://127.0.0.1:9830/collab' });
+    await renderShell();
+    expect(mocks.openChannelPage).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="desktop-frame-channels"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="channel-page-start"]')).toBeNull();
+  });
+
+  it('respects an explicit platform setup link on a fresh install', async () => {
+    mocks.channelPage.mockResolvedValue({ offered: true, fresh: true, first_run: true, running: false });
+    await renderShell('/desktop?panel=/setup%3Fadd%3D1%26platform%3Ddiscord');
+    expect(mocks.openChannelPage).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="desktop-frame-settings"]')?.getAttribute('src')).toContain('platform=discord');
+  });
+
   it('offers to start the chat page, then frames it', async () => {
     mocks.channelPage.mockResolvedValue({ offered: true, fresh: false, first_run: false, notice: true, running: false });
     mocks.openChannelPage.mockResolvedValue({ url: 'http://127.0.0.1:9830/collab' });

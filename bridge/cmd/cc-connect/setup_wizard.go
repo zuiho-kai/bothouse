@@ -217,12 +217,21 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	// #2453: the desktop app (tray) shows its own window on the channel page (desktop_window.go
 	// openDesktopAtLaunch); a browser tab beside it would be a second copy.
 	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH() && !core.DesktopTray()
-	// #2590: a fresh install opens the wizard, whose first page offers the channel page (直接在这里用, the default) and
-	// the chat platforms. A machine that picked the channel page opens it again here.
 	// #2195: start the downloads the first apply needs (uv, Python) now, not when the page applies the members
 	go core.PrefetchFirstRunTools(cfg.DataDir)
 	if page, err := startChannelPageFn(configPath); err == nil {
 		announceChannelPage(page.URL, linkFile, tryBrowser)
+	} else if err == errChannelPageNotChosen && tryBrowser {
+		entry := strings.TrimSuffix(link, "/setup") + "/desktop"
+		if openBrowserFn(entry) == nil {
+			if core.SystemLanguage() == "zh" {
+				fmt.Printf("已尝试在浏览器打开本机频道。没看到请打开以下私密链接，勿转发。平台设置链接保存在 %s。\n\n  %s\n\n", linkFile, entry)
+			} else {
+				fmt.Printf("Opening local chat in your browser. Keep this link private. The platform setup link is in %s.\n\n  %s\n\n", linkFile, entry)
+			}
+		} else {
+			announceSetupWizard(link, linkFile, port, false)
+		}
 	} else {
 		if err != errChannelPageNotFresh && err != errChannelPageNotChosen {
 			fmt.Fprintf(os.Stderr, "channel page not started (%v); opening the setup wizard instead\n", err)
