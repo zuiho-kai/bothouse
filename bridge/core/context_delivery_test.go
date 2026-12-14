@@ -47,3 +47,34 @@ func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 		t.Fatal("unconfirmed backend omitted state")
 	}
 }
+
+// #3088: an unconfirmed delivery keeps the once-per-context marks; a confirmed conversation replaced
+// by a new id (history lost) clears them so identity and rules go again.
+func TestContextDeliveryOnceOnlyClearedOnLostHistory(t *testing.T) {
+	engine := &Engine{name: "project"}
+	process := &inputTestSession{id: "conversation"}
+	state := &interactiveState{agentSession: process}
+	agent := compactingTestAgent{&inputTestAgent{session: process}}
+	session := &Session{AgentSessionID: process.id}
+	mark := func() { session.takeOnce("identity", "k") }
+	marked := func() bool { _, ok := session.TurnCtx.Once["identity"]; return ok }
+	beginContextDelivery(engine, session, state, agent.inputTestAgent, "test:room", "one", "one", "work")
+	mark()
+	beginContextDelivery(engine, session, state, agent.inputTestAgent, "test:room", "one", "one", "work")
+	if !marked() {
+		t.Fatal("unconfirmed backend lost the once marks")
+	}
+	beginContextDelivery(engine, session, state, agent, "test:room", "one", "one", "work")
+	session.confirmContextDelivery(state, process)
+	beginContextDelivery(engine, session, state, agent, "test:room", "two", "two", "work")
+	if !marked() {
+		t.Fatal("a new sender in the same conversation lost the once marks")
+	}
+	session.confirmContextDelivery(state, process)
+	process.id = "lost-history"
+	session.AgentSessionID = process.id
+	beginContextDelivery(engine, session, state, agent, "test:room", "two", "two", "work")
+	if marked() {
+		t.Fatal("replaced conversation kept the once marks")
+	}
+}

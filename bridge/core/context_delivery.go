@@ -19,10 +19,11 @@ type contextDelivery struct {
 
 // beginContextDelivery decides whether this turn sends the four snapshot contexts (role directory,
 // board, task state, memory) as a delta or in full. A full delivery restarts the gate epoch and the
-// MEMORY.md block only: the once-per-context blocks (identity, rules, delegation policy; inject.go)
-// keep their own lifecycle, reset by ResetTurnCtx on compaction, /new or a switched session, and
-// resent when their text changes. Clearing them here sent them on every turn to any agent that
-// cannot confirm its history (#3088, user 11-23「只发第一遍」).
+// MEMORY.md block; the once-per-context blocks (identity, rules, delegation policy; inject.go) are
+// cleared only when the confirmed conversation was replaced by another id. Otherwise they keep their
+// own lifecycle (ResetTurnCtx on compaction or /new; resent when their text changes). Clearing them
+// whenever history was unconfirmed sent them on every turn to any agent that cannot confirm it
+// (#3088, user 11-23「只发第一遍」).
 func beginContextDelivery(engine *Engine, session *Session, state *interactiveState, agent Agent, key, member, sender, directory string) {
 	// Reuse follows the confirmed conversation id, not the process: resumable agents close their
 	// process after every turn and --resume the same conversation, history intact. Lost history
@@ -48,6 +49,12 @@ func beginContextDelivery(engine *Engine, session *Session, state *interactiveSt
 		next.reuse = true
 		next.taskDigest = previous.taskDigest
 	} else {
+		if previous != nil && previous.confirmedID != "" && currentID != "" && currentID != ContinueSession &&
+			currentID != previous.confirmedID {
+			// The confirmed conversation was replaced by one without its history (a lost or failed
+			// resume): nothing sent to the old one is there, so the once-per-context blocks go again.
+			sent.Once = nil
+		}
 		sent.Epoch = ""
 		session.memCtx = true
 	}
