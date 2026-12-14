@@ -77,6 +77,17 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	unlocked := false
 	defer func() {
 		if !unlocked {
+			if msg.postTurnRestore != nil {
+				e.interactiveMu.Lock()
+				st := e.interactiveStates[interactiveKey]
+				e.interactiveMu.Unlock()
+				if st != nil {
+					drainWithRestore(e, msg.postTurnRestore, st, session, sessions, interactiveKey, resetKey, agent, workspaceDir)
+					unlocked = true
+					return
+				}
+				msg.postTurnRestore()
+			}
 			session.Unlock()
 		}
 	}()
@@ -148,7 +159,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			e.interactiveMu.Lock()
 			st := e.interactiveStates[interactiveKey]
 			e.interactiveMu.Unlock()
-			if st != nil && e.drainPendingMessages(st, session, sessions, interactiveKey) {
+			if st != nil && drainWithRestore(e, msg.postTurnRestore, st, session, sessions, interactiveKey, resetKey, agent, workspaceDir) {
 				unlocked = true
 			}
 		}()
@@ -438,6 +449,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		state.turnScheduled = scheduledTurnUser(msg.UserID)
 		state.currentJobID = msg.timerJobID
 		state.currentWakeID = msg.wakeID
+		state.retireAfterTurn = msg.postTurnRestore != nil
 		state.mu.Unlock()
 		e.armScheduledTurnTimeout(state, interactiveKey, msg.turnTrigger, msg.timerJobID, msg.cronJobID, msg.UserID, false)
 		e.armTurnSpendCap(state, session, interactiveKey, msg.turnTrigger, msg.timerJobID, msg.cronJobID, msg.SessionKey)
@@ -571,9 +583,31 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// processInteractiveEvents observing an empty queue and returning here
 	// (session is still locked, so handleMessage's TryLock fails and routes
 	// the message to queueMessageForBusySession). Drain any such orphans.
-	if e.drainPendingMessages(state, session, sessions, interactiveKey) {
+	if drainWithRestore(e, msg.postTurnRestore, state, session, sessions, interactiveKey, resetKey, agent, workspaceDir) {
 		unlocked = true
 	}
+}
+
+// drainWithRestore ensures a per-turn model switch (e.g. acceptance review) is restored and
+// its temporary interactive process retired before unlocking the session or handing queued turns
+// onward, so queued turns do not run on the review model.
+func drainWithRestore(e *Engine, postRestore func(), state *interactiveState, session *Session, sessions *SessionManager, interactiveKey, resetKey string, agent Agent, workspaceDir string) bool {
+	if postRestore == nil {
+		return e.drainPendingMessages(state, session, sessions, interactiveKey)
+	}
+	state.mu.Lock()
+	state.resetHandoff = true
+	state.mu.Unlock()
+	postRestore()
+	state.mu.Lock()
+	held := state.pendingMessages
+	state.pendingMessages = nil
+	state.mu.Unlock()
+	session.Unlock()
+	if len(held) > 0 {
+		e.handOffQueuedAfterReset(sessions, resetKey, interactiveKey, held, agent, workspaceDir)
+	}
+	return true
 }
 
 // getOrCreateWorkspaceAgent returns (or creates) a per-workspace agent and session manager.
