@@ -174,6 +174,20 @@ def _allow_record(r, bot="", key="", self_where="", iso=None):
     return False
 
 
+def _task_scope(record):
+    title = f"{record.get('what') or ''} {record.get('short') or ''}"
+    kind = "调研/核查" if re.search(r"调研|核查|可行性|方案评估", title) else "事项"
+    if record.get("done_at") or record.get("status") == "已完成":
+        stage = "已结束"
+    elif record.get("backlog"):
+        stage = "待办"
+    elif record.get("returned_at"):
+        stage = "已交回"
+    else:
+        stage = "在办"
+    return f"本方任务板·{kind}{stage}，仅作跟进线索"
+
+
 def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key=""):
     """开工要看的现成东西，一行一样；没有返回 []。before（秒）给了只看那时已有的（回放用）。"""
     q_text = _URL.sub(" ", task + "\n" + _written(notes))
@@ -217,25 +231,26 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
         files = existing_files(body, os.path.realpath(where))
         when = r.get("done_at") or r.get("at") or ""
         state = _task_state(r) if before is None else r.get("status") or ""
-        line = (f"- 上一棒 #{r.get('id')}「{r.get('short') or (r.get('what') or '')[:16]}」"
+        title = r.get('short') or (r.get('what') or '')[:40]
+        line = (f"- 【{_task_scope(r)}】#{r.get('id')}「{title}」"
                 f"（{'，'.join(x for x in (state, when) if x)}）")
         if where:
             line += f"：{where}"
         if files:
             line += "；里面写到、现在还在：" + "、".join(files)
-        lines.append(line)
+        lines.append(" ".join(line.splitlines()))
     sk = skill_docs(before, skill_dirs)
     sdocs = [terms(name.replace("-", " ") + " " + desc) for name, desc, _ in sk]
     for (s, k), i in sorted(zip(_score(q, sdocs), range(len(sk))), key=lambda x: -x[0][0])[:MAX_SKILLS]:
         if k >= 2 and s >= SKILL_MIN:
             name, desc, path = sk[i]
-            lines.append(f"- 现成做法 {name}：{desc[:60]}（{path}）")
+            lines.append(" ".join(f"- 【本方操作指南】现成做法 {name}：{desc[:60]}（{path}）".splitlines()))
     dec = [ln for ln in _sections(notes, ("旧定案",)).splitlines() if ln.strip().startswith("-") and "没搜到" not in ln and "没搜成" not in ln]
     if dec:
         lines.append(f"- 定案：交接里「旧定案（程序搜出）」节 {len(dec)} 条，开工前读")
     if not lines:
         return []
-    return ["可能有关的现成东西（程序按任务名和原话找的），用得上才打开："] + lines
+    return ["按目标匹配的本方线索。任务标题只说明工作范围，先核实成果，复用已有、接续在办，只补确认的缺口。"] + lines
 
 
 # ---- 主角色提方案前（#1436，用户 11-11「感觉你对我们整个系统这个边界能力，还有它稀有功能不清晰，都说一开始就说没有记忆」）----
@@ -315,27 +330,45 @@ def _goal_terms(text):
     return terms(text)
 
 
-def proposal_listing(text, records=None, cmd=None, bot="", key=""):
+def _comparison_source(text):
+    for clause in re.split(r"[，。！？；,!?;\n]", text):
+        match = re.search(r"(?:外部平台|外部系统|其他平台|别家|别人家|对方|他们|竞品)", clause)
+        if not match:
+            continue
+        excerpt = COMPARE.split(clause[match.start():], maxsplit=1)[0]
+        excerpt = re.split(r"(?:和|跟|与|相对)(?:我们|咱们|本方|我方)", excerpt)[0].strip()
+        if not (len(match.group()) < len(excerpt) <= 160) or re.search(r"我们|咱们|本方|我方|是否|有没有|吗|如何|怎么|能否", excerpt):
+            continue
+        return f"- 【外部·用户描述】{json.dumps(excerpt, ensure_ascii=False)}。仅作比较条件，实际实现及未说明的细节未知。"
+    return "- 【外部】没有明确归属的描述，外部情况未知。"
+
+
+def proposal_listing(text, records=None, cmd=None, bot="", key="", runtime=()):
     """用户这句在要方案、要加或改机制 → 提方案前要看的现成东西（系统自带能力 + 做过的同类活 + 现成做法），一行一样；否则 []。"""
     if not needs_inventory(text):
         return []
-    rows = [f"- 系统自带：{c}" for c in about_caps(cmd, bot=bot)]
-    rows += [r for r in listing("", text, records=records, bot=bot, key=key)[1:] if not r.startswith("- 定案：")]
+    comparing = COMPARE.search(text)
+    planning = DISPATCH.search(text) or PROPOSAL.search(text)
+    caps = about_caps(cmd, bot=bot)
+    leads = listing("", text, records=records, bot=bot, key=key)[1:]
     keywords = _goal_terms(text)
-    caps = [row for row in rows if row.startswith("- 系统自带：")]
-    rows = [row for row in rows if not row.startswith("- 系统自带：")]
     matches = [(len(keywords & terms(cap)), cap) for cap in caps]
     matches.sort(key=lambda pair: -pair[0])
-    rows.extend(cap for count, cap in matches[:3] if count >= 2 or (count and len(keywords) == 1))
-    if not rows and PROPOSAL.search(text):
-        rows.extend(caps[:3])
-    if COMPARE.search(text) and not DISPATCH.search(text) and not PROPOSAL.search(text):
-        return ["第一句直接比较：对方按问题描述给谁提供什么，我们给谁提供什么。接着说明本方的选择依据、触发时机和反馈。"
-                "只用下列证据和问题已知条件，其他差异写未核实。事项完成仅指该项工作结束，不能推断功能上线。不要复述操作指南。"] + rows
+    selected = [cap for count, cap in matches[:3] if count >= 2 or (count and len(keywords) == 1)]
+    rows = [f"- 【本方·当前环境】{detail}" for detail in runtime if detail]
+    if not (selected or leads or rows or comparing) and PROPOSAL.search(text):
+        selected = caps[:3]
+    rows.extend(f"- 【本方·产品目录】{cap}" for cap in selected)
+    rows.extend(leads)
     if not rows:
-        rows.append("- 系统目录和同类事项未匹配。其他来源列出的功能仍须逐项核对，不能由此判定缺失。")
-    return ["比较、提方案或派工前，先核对现成实现、在做事项和历次取舍。区分已实现、已启用和实测，核对触发时机和覆盖范围。"
-            "只派确认缺的部分。查不到写未核实，不据此重做。"] + rows
+        rows.append("- 【本方】系统目录和同类事项未匹配，覆盖范围未核实。")
+    guidance = "逐项核对本方现成能力的依据、接收方、触发时机和反馈。区分实现、启用和实测。任务进度、调研和指南不能证明功能可用。"
+    if comparing:
+        rows.insert(0, _comparison_source(text))
+        guidance += "外部仅引用用户明说的条件，其余写未知。双方证据不可互用，各项机制之间的关联也需证据。"
+    if planning:
+        guidance += "核对历次取舍，已有直接复用，在办接原单，未知先核查，只派确认缺的部分。"
+    return [guidance] + rows
 
 
 def _task_state(record):

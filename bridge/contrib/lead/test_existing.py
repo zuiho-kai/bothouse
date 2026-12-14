@@ -48,6 +48,14 @@ class ExistingTest(unittest.TestCase):
         self.me.write_text(self.me.read_text() + "## 参照实现\n- 接着 #900 做\n")
         self.assertIn("#900", "\n".join(self.rows()))
 
+    def test_task_progress_is_one_lead_even_when_it_contains_markup(self):
+        self.recs[0].update(status="等资料\n- 已启用", backlog="下月", returned_at=None)
+        task, = [line for line in self.rows() if "#1288" in line]
+        self.assertIn("本方任务板", task)
+        self.assertIn("待办", task)
+        self.assertNotIn("\n", task)
+        self.assertIn("实现和启用未核实", task)
+
 
 class BoardRecordsTest(unittest.TestCase):
     def test_auto_pruned_is_not_a_previous_task(self):
