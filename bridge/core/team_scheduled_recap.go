@@ -12,18 +12,25 @@ func holdScheduledRecap(engine *Engine, job *TimerJob, text string) bool {
 	if job == nil || job.Handoff || job.resume != nil || job.Mute {
 		return false
 	}
-	text = strings.TrimSpace(text)
+	text = strings.TrimSpace(stripAgentFooterLines(text))
 	if recapNeedsAttention.MatchString(text) {
 		return false
 	}
-	if _, action, ok := strings.Cut(text, "【要你做的】"); ok && !strings.HasPrefix(strings.TrimSpace(action), "不用。") && strings.TrimSpace(action) != "无" {
+	_, action, hasAction := strings.Cut(text, "【要你做的】")
+	action = strings.TrimSpace(action)
+	if hasAction && action != "不用。" && action != "无" {
 		return false
 	}
+	routineSummary := hasAction && strings.Contains(text, "【要紧吗】不急") && strings.Contains(text, "【接下来】")
 	if job.ReportID != "" {
 		engine.teamExit.mu.Lock()
 		report := engine.loadReportsLocked()[job.ReportID]
-		settled := reportInboxResult(report) || (report != nil && report.Rejected)
+		delivered := reportInboxResult(report)
+		settled := delivered || (report != nil && report.Rejected)
 		engine.teamExit.mu.Unlock()
+		if delivered && routineSummary && strings.Contains(text, "修好并上线了") {
+			return true
+		}
 		if settled && (routineUpdate.MatchString(text) || strings.Contains(text, "已放行") || strings.Contains(text, "我验过") || strings.Contains(text, "已退回")) {
 			return true
 		}
@@ -32,5 +39,5 @@ func holdScheduledRecap(engine *Engine, job *TimerJob, text string) bool {
 	if !internal && !isCheckJob(job.Description, job.Prompt) {
 		return false
 	}
-	return routineUpdate.MatchString(text) || (internal && strings.Contains(text, "【要紧吗】不急") && strings.Contains(text, "【要你做的】不用。") && strings.Contains(text, "【接下来】"))
+	return routineUpdate.MatchString(text) || (internal && routineSummary)
 }
