@@ -6,6 +6,7 @@ import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage
 import type { ChannelMember, ChannelMessage, ChannelSnapshot } from '../src/client/channel-source.ts'
 import { createCliGuide, NO_GUIDE, type CliCheck, type GuideActions, type GuideData } from '../src/client/guide/cli-source.ts'
 import { COLLAPSED_KEY, GATE_KEY } from '../src/client/guide/useGuide.tsx'
+import { cliCards, connectedChoices, readiness } from '../src/client/guide/guide-model.ts'
 import gcss from '../src/client/guide/Guide.module.css'
 import pcss from '../src/client/ChannelsPage.module.css'
 import { zh } from '../src/client/locales.ts'
@@ -394,12 +395,63 @@ it('#2733 never changes the main bot behind the user: not over their pick, not w
   expect(a.setPrimary).not.toHaveBeenCalled()
 })
 
-it('#2733 with no AI usable here, step 1 opens 更多 and the first install is the one main button', () => {
+it('with no AI installed, show one install and keep other tools folded', () => {
   const none: GuideData = { ...ready, check: { clis: [], all: check.all!.map(c => ({ ...c, installed: false, login: null })) } }
   render(<ChannelsPage {...props({ ...base, guide: none })} />)
   expect(within(step('ai')).getByText(zh.guideAiNone)).toBeTruthy()
-  expect(step('ai').querySelector<HTMLDetailsElement>('details')!.open).toBe(true)
+  expect(step('ai').querySelector<HTMLDetailsElement>('details')!.open).toBe(false)
+  expect(step('ai').querySelectorAll(':scope > div > ul > li')).toHaveLength(1)
   expect(mainButtons().map(b => [b.textContent, b.closest('li')!.dataset.cli])).toEqual([[zh.guideInstall, 'claude']])
+})
+
+it('scanning, unknown login and offline members do not count as ready or block a usable tool', () => {
+  const members: ChannelMember[] = ['claude', 'codex', 'dsh'].map(cli => ({ id: cli, name: cli, kind: 'bot', online: cli !== 'dsh', cli }))
+  expect(readiness(cliCards(null, members)).installed).toBe(0)
+  const cards = cliCards({ clis: members.map(({ id }) => ({ cli: id, installed: true, login: id === 'claude' ? 'unknown' : 'logged_in' })) }, members)
+  expect(cards.map(card => card.kind)).toEqual(['unknown', 'ready', 'missing', 'offline'])
+  expect(connectedChoices(cards, members).map(member => member.id)).toEqual(['codex'])
+})
+
+it('a failed first check offers retry instead of installation and keeps the last good result on later failures', async () => {
+  let data = NO_GUIDE
+  let fail = true
+  const guide = createCliGuide({
+    get: () => data, set: next => { data = next }, delay: async () => {}, alive: () => true,
+    request: async <Result,>() => { if (fail) throw new Error('unavailable'); return check as Result },
+  })
+  await guide.checkClis()
+  expect(data.supported).toBe(true)
+  render(<ChannelsPage {...props({ ...base, guide: data }, guide)} />)
+  expect(within(step('ai')).getByRole('alert').textContent).toBe(zh.guideDetectionFailed)
+  expect(step('ai').querySelector('li[data-cli]')).toBeNull()
+  fail = false
+  await guide.checkClis()
+  expect(data.check?.error).toBeUndefined()
+  fail = true
+  await guide.checkClis()
+  expect(data.check?.all).toEqual(check.all)
+  expect(data.checkedAt).toBe(0)
+})
+
+it('login finishing during a stale scan triggers a fresh scan, even before the login POST returns', async () => {
+  let data = ready
+  let scans = 0
+  let finish!: (answer: CliCheck) => void
+  const stale = new Promise<CliCheck>(resolve => { finish = resolve })
+  const guide = createCliGuide({
+    get: () => data, set: next => { data = next }, delay: async () => {}, alive: () => true,
+    request: async <Result,>(path: string): Promise<Result> => {
+      if (path.endsWith('/login')) { guide.onClisEvent('codex', 'logged_in'); return {} as Result }
+      return (scans++ === 0 ? await stale : codexIn.check) as Result
+    },
+  })
+  const initial = guide.checkClis()
+  await guide.loginCli('codex')
+  finish(check)
+  await initial
+  await waitFor(() => { expect(data.check).toEqual(codexIn.check) })
+  expect(scans).toBe(2)
+  expect(data.loggingIn.codex).toBeUndefined()
 })
 
 it('#2733 a CLI member added on first start but not logged in yet does not pass 接上一个 AI', () => {
