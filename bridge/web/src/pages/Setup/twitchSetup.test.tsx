@@ -58,6 +58,10 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     ));
     expect(host.querySelector('[data-testid="platform-twitch"]')?.getAttribute('aria-pressed')).toBe('true');
     await click(host.querySelector<HTMLButtonElement>('[data-testid="next"]')!);
+    expect(host.textContent).toContain('fixed callback URL for every Twitch app');
+    expect(host.textContent).toContain('http://localhost:17563/twitch/callback');
+    expect(host.textContent).toContain('Public apps only need the Client ID');
+    expect(host.textContent).toContain('Confidential apps also need the client secret');
     const [clientID, clientSecretName, channel, viewers] = Array.from(host.querySelectorAll('input'));
     expect(viewers.placeholder).toBe('@yourhandle, @cohost');
     await type(clientID, 'fixtureclient');

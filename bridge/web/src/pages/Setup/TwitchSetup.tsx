@@ -118,14 +118,17 @@ export default function TwitchSetup({ lang, projects, onBack }: {
     <Card className="setup-card mx-auto max-w-2xl space-y-4">
       <h1 className="text-lg font-semibold">Twitch</h1>
       <p className="text-sm text-gray-500">
-        {zh ? '将 Twitch 频道聊天接到桌宠。请在 Twitch 应用中添加下方的 OAuth 回调地址。'
-          : 'Connect Twitch channel chat to your desktop pet. Add this OAuth redirect URL to your Twitch app.'}
+        {zh ? '将 Twitch 频道聊天接到桌宠。' : 'Connect Twitch channel chat to your desktop pet.'}
       </p>
       <div className="space-y-1 text-sm">
         <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noreferrer" className="block text-accent underline">
           {zh ? '打开 Twitch 开发者控制台' : 'Open Twitch Developer Console'}
         </a>
         <code className="break-all">{redirectURL}</code>
+        <p className="text-ink-mute">
+          {zh ? 'BotHouse 对每个 Twitch 应用都使用下方固定的回调地址。在开发者控制台中，找到与客户端 ID 对应的应用，将此地址加入 OAuth Redirect URLs 并保存。'
+            : 'BotHouse uses this fixed callback URL for every Twitch app. In the Developer Console, add it under OAuth Redirect URLs for the app that matches your Client ID, then save.'}
+        </p>
       </div>
       {projects?.length === 0 && <p role="status">{zh ? '请先创建要连接 Twitch 的角色。' : 'Create a role first, then return to connect Twitch.'}</p>}
       {!!projects?.length && !result?.saved && (
@@ -140,6 +143,10 @@ export default function TwitchSetup({ lang, projects, onBack }: {
           </label>
           <Input label="Twitch Client ID" value={clientID} onChange={e => editConnection(setClientID, e.target.value)}
             placeholder={zh ? '留空使用已保存的客户端 ID 或 TWITCH_CLIENT_ID' : 'Blank uses the saved Client ID or TWITCH_CLIENT_ID'} />
+          <p className="text-xs text-ink-mute">
+            {zh ? 'Public 应用只需客户端 ID。Confidential 应用还需要同一应用的客户端密钥。'
+              : 'Public apps only need the Client ID. Confidential apps also need the client secret from that same app.'}
+          </p>
           <details className="space-y-2 text-sm">
             <summary className="cursor-pointer">{zh ? 'Confidential 应用' : 'Confidential app'}</summary>
             <Input label={zh ? '客户端密钥名称' : 'Client secret name'} value={clientSecretName}
