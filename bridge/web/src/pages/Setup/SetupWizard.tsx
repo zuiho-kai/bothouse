@@ -23,6 +23,7 @@ import DSHSetup, { clearDSHDraft, readDSHDraft } from './DSHSetup';
 import DSHAdd from './DSHAdd';
 import QQSetup from './QQSetup';
 import CLIInstallButton from './CLIInstallButton';
+import CLILoginAction from './CLILoginAction';
 import { cliDisplay } from '@/lib/supportedCLIs';
 import { PersonaLibrary, useLibrary } from '@/components/library';
 import type { LibraryPersona } from '@/api/library';
@@ -65,8 +66,8 @@ interface RoleDraft {
 // #1881 / #2353: the CLIs a role can run on come from the bridge's supported list (core.SupportedCLIs, also the
 // channel page's list): names, order, install and sign-in commands. No copy of them here.
 
-/** Gemini CLI is not offered any more (Google stopped serving personal accounts 2026-06-18); its adapter and old roles stay. */
-const shownCli = (c: { agent_type: string }) => c.agent_type !== 'gemini';
+/** Gemini CLI (2026-06-18) and iFlow (2026-04-17) were shut down by their vendors; existing roles stay, not offered for new setups. */
+const shownCli = (c: { agent_type: string }) => c.agent_type !== 'gemini' && c.agent_type !== 'iflow';
 
 // Same as core memoryFileOfAgent: the instruction file each CLI reads from its work_dir.
 const MEMORY_FILE: Record<string, string> = {
@@ -630,7 +631,7 @@ export default function SetupWizard() {
                 return (
                   <div key={o.agent_type} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-testid={`cli-prereq-${o.agent_type}`} data-status={status}>
                     <span className={`w-32 shrink-0 font-medium ${found ? 'text-gray-900 dark:text-gray-100' : 'text-gray-500 dark:text-gray-400'}`}>{o.display || o.label}</span>
-                    {status === 'missing' ? <Badge>{T.prereqMissing}</Badge> : status === 'login' ? <Badge variant="warning">{T.prereqLogin}</Badge>
+                    {status === 'missing' ? <Badge>{T.prereqMissing}</Badge> : status === 'login' ? <Badge variant="warning">{o.agent_type === 'dsh' ? T.prereqApiNeeded : T.prereqLogin}</Badge>
                       : found?.login === 'logged_in' ? <Badge variant="success">{T.prereqReady}</Badge> : <Badge>{T.unknownLogin}</Badge>}
                     {status === 'missing' && o.install && <>
                       <code className="min-w-0 break-words text-xs text-gray-600 dark:text-gray-300 select-all" title={T.prereqInstall}>{o.install}</code>
@@ -638,7 +639,7 @@ export default function SetupWizard() {
                       {/* no button: a Windows PowerShell line has no one-click install (core planCLIInstall); iFlow was shut down by its vendor */}
                       {!o.install.startsWith('powershell') && o.agent_type !== 'iflow' && <CLIInstallButton agentType={o.agent_type} T={T} onDone={recheckCLIs} />}
                     </>}
-                    {status === 'login' && o.login && <span className="text-xs text-gray-500">{T.prereqLoginHow} <code>{o.login}</code></span>}
+                    {status === 'login' && <CLILoginAction agentType={o.agent_type} loginCmd={o.login} T={T} onDone={recheckCLIs} />}
                     {found && <span className="ml-auto text-[11px] text-gray-400 truncate">{found.version || found.path}</span>}
                   </div>
                 );
@@ -684,23 +685,28 @@ export default function SetupWizard() {
         <p className="pt-2 text-center text-sm text-gray-500 dark:text-gray-400">{T.hereOr}</p>
       </> : <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{T.platformQ}</p>}
       <div className={hereFirst ? 'setup-others grid grid-cols-1 sm:grid-cols-3 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
-        {platformCards.filter(([k]) => !hereFirst || k !== 'qq').map(platformCard)}
+        {!hereFirst && here && (
+          <button type="button" disabled={hereBusy} data-testid="platform-here" onClick={() => { setPlatform('here'); void openHere(); }}
+            className="setup-platform w-full text-left p-4 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-accent/50 transition-all">
+            <div className="flex items-center gap-2 font-medium text-gray-900 dark:text-white"><MessagesSquare size={16} />{T.hereTitle}</div>
+            <p className="text-xs text-gray-500 mt-1">{T.hereDesc}</p>
+          </button>
+        )}
+        {platformCards.filter(([k]) => k !== 'qq').map(platformCard)}
       </div>
       {!picked && <p role="status" className="text-xs text-amber-700 dark:text-amber-400" data-testid="platform-required">{T.platformRequired}</p>}
-      {/* NapCat is no longer maintained: a newcomer finds QQ folded away */}
-      {hereFirst && (
-        <details className="setup-others text-sm" data-testid="platform-advanced" open={platformParam === 'qq'}>
-          <summary className="cursor-pointer select-none text-gray-500 dark:text-gray-400">{T.advanced}</summary>
-          <p className="py-2 text-xs text-amber-700 dark:text-amber-400">{T.qqUnmaintained}</p>
-          {platformCards.filter(([k]) => k === 'qq').map(platformCard)}
-        </details>
-      )}
+      {/* NapCat is no longer maintained: QQ stays folded under Advanced across initial and revisit flows (#3092). */}
+      <details className="setup-others text-sm" data-testid="platform-advanced" open={platformParam === 'qq'}>
+        <summary className="cursor-pointer select-none text-gray-500 dark:text-gray-400">{T.advanced}</summary>
+        <p className="py-2 text-xs text-amber-700 dark:text-amber-400">{T.qqUnmaintained}</p>
+        {platformCards.filter(([k]) => k === 'qq').map(platformCard)}
+      </details>
     </>
   );
 
   return (
     <div ref={rootRef} className="setup-wizard animate-fade-in space-y-4 w-full max-w-4xl mx-auto" data-testid="setup-wizard">
-      {!choosing && <div className="setup-welcome">
+      {!choosing && step > 0 && <div className="setup-welcome">
         <span className="setup-home" aria-hidden="true"><House size={26} strokeWidth={1.7} /></span>
         <p className="setup-eyebrow">{T.welcomeEyebrow}</p>
         <h1>{addPlatformMode ? T.addPlatformTitle : addMode ? (zh ? '添加角色' : 'Add a role') : T.welcomeTitle}</h1>
@@ -724,8 +730,16 @@ export default function SetupWizard() {
       </div>}
       {!choosing && <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="text-lg font-bold text-gray-900 dark:text-white">{T.title}</h2>
+          {step === 0 && (
+            <h1 className="text-lg font-bold text-gray-900 dark:text-white">
+              {addPlatformMode || (!addMode && !hereFirst) ? T.addPlatformTitle : addMode ? (zh ? '添加角色' : 'Add a role') : T.title}
+            </h1>
+          )}
+          {step > 0 && <h2 className="text-lg font-bold text-gray-900 dark:text-white">{T.title}</h2>}
           <p className="text-sm text-gray-500 dark:text-gray-400" data-testid="setup-subtitle">{picked === 'dsh' ? (zh ? '检测 dsh → 安装插件 → 打开 DSH 网页。角色、CLI 和人设在 DSH 页面上配置。' : 'Detect dsh → install plugins → open DSH web. Configure roles, CLIs and personas in DSH.') : visibleSteps.map(s => T.steps[s]).join(' → ')}</p>
+          {step === 0 && addMode && (state?.projects?.length ?? 0) > 0 && (
+            <p className="text-xs text-gray-500 mt-1" data-testid="add-mode-existing">{zh ? '已有角色：' : 'Existing roles: '}<b>{(state!.project_display_names || state!.projects!).join(zh ? '、' : ', ')}</b></p>
+          )}
           {picked !== 'dsh' && roles.some((r) => !keptLang(r)) && (
             <p className="text-sm text-gray-700 dark:text-gray-300 mt-1" data-testid="reply-lang-line">{T.replyLangLine}<b>{langLabel(lang)}</b><span className="text-xs text-gray-500">{T.replyLangHow}</span></p>
           )}
@@ -738,8 +752,8 @@ export default function SetupWizard() {
         <Link to="/roles?manual=1" className="text-xs text-gray-400 hover:text-accent whitespace-nowrap">{T.manualOther}</Link>
       </div>}
 
-      {/* stepper */}
-      {!choosing && <div className="setup-steps flex flex-wrap gap-1.5" aria-label={T.title}>
+      {/* stepper: only shown once a platform flow is entered (#3092) */}
+      {!choosing && step > 0 && <div className="setup-steps flex flex-wrap gap-1.5" aria-label={T.title}>
         {(picked === 'dsh' ? [0] : visibleSteps).map((s, i) => (
           <span key={s} aria-current={s === step ? 'step' : undefined} className={`px-2.5 py-1 rounded-full text-xs ${s === step ? 'bg-accent text-white dark:text-black yellow:text-gray-900' : i < pos ? 'bg-accent/15 text-accent' : 'bg-gray-100 dark:bg-white/[0.06] text-gray-500 yellow:bg-white yellow:ring-1 yellow:ring-inset yellow:ring-gray-200'}`}>
             {i + 1}. {T.steps[s]}
@@ -751,8 +765,11 @@ export default function SetupWizard() {
         {/* 0 platform */}
         {step === 0 && (
           <div className="space-y-3">
-            {/* #2590: a fresh install chooses here first; everywhere else the CLI list comes first, as before */}
-            {hereFirst ? <>{platformChoice}{cliPrereq}</> : <>{here && hereBox}{cliPrereq}{platformChoice}</>}
+            {platformChoice}
+            <details className="pt-1 text-sm" data-testid="cli-prereq-details">
+              <summary className="cursor-pointer select-none text-xs text-gray-500 dark:text-gray-400">{T.prereqSummary}</summary>
+              <div className="pt-2">{cliPrereq}</div>
+            </details>
           </div>
         )}
 
@@ -1084,6 +1101,17 @@ export default function SetupWizard() {
                     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={r.useProvider} data-testid={`use-provider-${idx}`}
                       onChange={(e) => patchRole(r.key, { useProvider: e.target.checked })} />{T.thirdParty}</label>
                   )}
+                  {!r.reuse_project && !isDSH && (() => {
+                    const selCli = clis?.find((c) => c.agent_type === r.agent_type);
+                    if (!selCli || selCli.login !== 'not_logged_in') return null;
+                    const cmd = supported.find((s) => s.agent_type === r.agent_type)?.login;
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-amber-600" data-testid={`role-cli-login-${idx}`}>
+                        <span>{T.notLoggedIn}</span>
+                        <CLILoginAction agentType={r.agent_type} loginCmd={cmd} T={T} onDone={recheckCLIs} />
+                      </div>
+                    );
+                  })()}
                   {isDSH && !r.useProvider && <p className={`text-xs ${dshNoLogin && !r.reuse_project ? 'text-red-500' : 'text-gray-500'}`} data-testid={`dsh-own-${idx}`}>{dshNoLogin && !r.reuse_project ? T.dshNoKey : T.dshOwn}</p>}
                   {attachable && r.useProvider && (
                     <div className="space-y-2 pl-5">

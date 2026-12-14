@@ -40,9 +40,11 @@ describe('CLI requirements on the first setup page', () => {
   it('lists every supported CLI as missing with its install command when none is installed', async () => {
     await mount();
     const box = container.querySelector('[data-testid="cli-prereq"]')!;
+    const details = container.querySelector<HTMLDetailsElement>('[data-testid="cli-prereq-details"]')!;
+    expect(details.open).toBe(false);
     expect(box.textContent).toContain(T.prereqOne);
-    // the section comes before the platform (bot) choice
-    expect(box.compareDocumentPosition(container.querySelector('[data-testid="platform-discord"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // platform choice comes before the collapsed CLI check list (#3092, #3095)
+    expect(container.querySelector('[data-testid="platform-discord"]')!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (const agent of ['claudecode', 'codex', 'opencode', 'dsh']) expect(row(agent)?.dataset.status).toBe('missing');
     expect(row('codex')?.textContent).toContain('npm i -g @openai/codex');
     // #2353: names come from the bridge's list, and a missing CLI has the 安装 button
@@ -57,7 +59,7 @@ describe('CLI requirements on the first setup page', () => {
     fixture.clis = [{ agent_type: 'codex', label: 'Codex', supported: true, login: 'not_logged_in', version: 'codex-cli 0.167.2' }];
     await recheck();
     expect(row('codex')?.dataset.status).toBe('login');
-    expect(row('codex')?.textContent).toContain('codex login');
+    expect(container.querySelector('[data-testid="cli-login-codex"]')?.textContent).toContain(T.prereqOneClickLogin);
     fixture.clis = [{ ...fixture.clis[0], login: 'logged_in' }];
     await recheck();
     expect(row('codex')?.dataset.status).toBe('ready');
