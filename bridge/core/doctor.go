@@ -99,7 +99,7 @@ func checkAgentBinary(ctx context.Context, agent Agent) []DoctorCheckResult {
 	detail := path
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if out, err := exec.CommandContext(tctx, bin, "--version").Output(); err == nil {
+	if out, err := probeCmd(tctx, bin, "--version").Output(); err == nil {
 		ver := strings.TrimSpace(string(out))
 		if len(ver) > 80 {
 			ver = ver[:80]
@@ -123,7 +123,7 @@ func checkCLIAuth(ctx context.Context, bin string, args []string, label string) 
 	defer cancel()
 
 	start := time.Now()
-	cmd := exec.CommandContext(tctx, bin, args...)
+	cmd := probeCmd(tctx, bin, args...)
 	out, err := cmd.CombinedOutput()
 	latency := time.Since(start)
 
