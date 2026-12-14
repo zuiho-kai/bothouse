@@ -35,7 +35,7 @@ type discussionRecord struct {
 	ElapsedMS int64            `json:"elapsed_ms"`
 }
 
-func (engine *Engine) discussionWords(request TeamWorkspaceCheckRequest) (string, error) {
+func discussionWords(engine *Engine, request TeamWorkspaceCheckRequest) (string, error) {
 	request.Action = "return"
 	state := (workspaceStateChecker{engine}).CheckTeamWorkspace(request)
 	if !state.Allowed || state.Task == nil || !teamTaskInWork(state.Task.State) || state.Handoff == nil || !teamHandoffOpen(*state.Handoff) {
@@ -53,7 +53,7 @@ func (engine *Engine) discussionWords(request TeamWorkspaceCheckRequest) (string
 	return words, nil
 }
 
-func (engine *Engine) discussionPeers(request discussionRequest) []discussionView {
+func discussionPeers(engine *Engine, request discussionRequest) []discussionView {
 	available := make(map[string]*Engine)
 	var names []string
 	for _, peer := range engine.quotaCandidates(request.SessionKey, nil) {
@@ -176,7 +176,7 @@ func (server *APIServer) handleDiscussion(writer http.ResponseWriter, request *h
 		http.Error(writer, "team discussion unavailable", http.StatusForbidden)
 		return
 	}
-	words, err := engine.discussionWords(input.TeamWorkspaceCheckRequest)
+	words, err := discussionWords(engine, input.TeamWorkspaceCheckRequest)
 	if err != nil {
 		http.Error(writer, err.Error(), http.StatusForbidden)
 		return
@@ -198,9 +198,9 @@ func (server *APIServer) handleDiscussion(writer http.ResponseWriter, request *h
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(request.Context(), 55*time.Second)
 	defer cancel()
-	peers := engine.discussionPeers(input)
+	peers := discussionPeers(engine, input)
 	views := collectDiscussion(ctx, peers, func(turn context.Context, project, angle string) (string, error) {
-		if current, err := engine.discussionWords(input.TeamWorkspaceCheckRequest); err != nil || current != words {
+		if current, err := discussionWords(engine, input.TeamWorkspaceCheckRequest); err != nil || current != words {
 			cancel()
 			return "", errors.New("task changed")
 		}
@@ -211,7 +211,7 @@ func (server *APIServer) handleDiscussion(writer http.ResponseWriter, request *h
 		}
 		return response.Response, nil
 	})
-	if current, err := engine.discussionWords(input.TeamWorkspaceCheckRequest); err != nil || current != words || request.Context().Err() != nil {
+	if current, err := discussionWords(engine, input.TeamWorkspaceCheckRequest); err != nil || current != words || request.Context().Err() != nil {
 		http.Error(writer, "task changed or stopped, discard old advice", http.StatusConflict)
 		return
 	}

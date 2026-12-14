@@ -75,12 +75,12 @@ func TestDiscussionReadsOnlyCurrentClaimAndOriginalWords(t *testing.T) {
 		if err := os.WriteFile(path, []byte("## 用户原话\n"+expected+"\n## 转交结果\nprivate"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if words, err := engine.discussionWords(request); err != nil || words != expected {
+		if words, err := discussionWords(engine, request); err != nil || words != expected {
 			t.Fatalf("read %q, %v", words, err)
 		}
 	}
 	request.Handoff = "previous"
-	if _, err := engine.discussionWords(request); err == nil {
+	if _, err := discussionWords(engine, request); err == nil {
 		t.Fatal("stale handoff received original words")
 	}
 }
