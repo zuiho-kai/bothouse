@@ -50,6 +50,39 @@ class ProposalInventory(unittest.TestCase):
         for detail in ("画像按人选择", "会话开场推送", "引用反馈"):
             self.assertIn(detail, ctxsvc.as_doc(block)["desc"])
 
+    def test_external_claim_stays_separate_from_runtime_and_work(self):
+        self.records[:] = [
+            dict(id=221, what="多轨音画对齐调研", short="多轨音画对齐", status="已完成", done_at="12-01"),
+            dict(id=222, what="多轨音画对齐核查", status="在做"),
+        ]
+        caps = [{"desc": "- 编辑器仅支持手动校准。操作提示：查询命令"}]
+        block, = ctxsvc.proposal_items("对方按时间码做多轨音画对齐，跟我们比还差啥？安排开发多轨音画对齐", caps=caps)
+        external, local, *tasks = [row["text"] for row in block["rows"]]
+        self.assertIn("外部·用户描述", external)
+        self.assertIn("按时间码", external)
+        self.assertNotIn("手动校准", external)
+        self.assertNotIn("安排开发", external)
+        self.assertIn("未知", external)
+        self.assertIn("本方·当前环境", local)
+        self.assertIn("手动校准", local)
+        self.assertNotIn("按时间码", local)
+        self.assertNotIn("查询命令", local)
+        self.assertTrue(any("调研/核查已结束" in row and "#221" in row for row in tasks))
+        self.assertTrue(any("调研/核查在办" in row and "#222" in row for row in tasks))
+        self.assertTrue(all("实现和启用未核实" in row for row in tasks))
+        self.assertIn("在办接原单", block["head"])
+        self.assertIn("只派确认缺的部分", block["head"])
+
+    def test_question_does_not_supply_external_evidence(self):
+        self.records.clear()
+        for question in ("对比一下录音降噪", "对方是否支持录音降噪，和我们比差在哪？"):
+            with self.subTest(question=question):
+                block, = ctxsvc.proposal_items(question, caps=[{"desc": "- 录音降噪已启用"}])
+                external, local = block["rows"]
+                self.assertIn("外部情况未知", external["text"])
+                self.assertNotIn("录音降噪", external["text"])
+                self.assertIn("录音降噪已启用", local["text"])
+
     def test_empty_catalog_keeps_independent_runtime_evidence(self):
         search = self.root / "bin" / "search.py"
         search.parent.mkdir()
