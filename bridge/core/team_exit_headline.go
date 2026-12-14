@@ -64,15 +64,16 @@ func (e *Engine) exitPostedRecently(kind string, id int, line string) bool {
 	if _, tracked, err := e.TeamTask(id); err == nil && tracked {
 		return false // #699 E: a task with a state record is deduplicated by its transition (WorkspaceExit)
 	}
-	return e.postedWithin(kind, id, line, exitHeadlineDedup)
+	return e.teamExit.postedWithin(e.dataDir, kind, id, line, exitHeadlineDedup)
 }
 
-func (e *Engine) postedWithin(kind string, id int, line string, window time.Duration) bool {
-	path := filepath.Join(e.dataDir, exitPostedFile)
+// postedWithin: the headline was accepted by the chat within window (the record under dataDir).
+func (t *teamExitState) postedWithin(dataDir, kind string, id int, line string, window time.Duration) bool {
+	path := filepath.Join(dataDir, exitPostedFile)
 	key := kind + "#" + strconv.Itoa(id) + ":" + line
 	now := time.Now()
-	e.teamExit.mu.Lock()
-	defer e.teamExit.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	posted := map[string]time.Time{}
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &posted)

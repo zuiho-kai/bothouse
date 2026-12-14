@@ -73,7 +73,7 @@ var stageQueue = struct {
 	groups map[stageGroup]map[int]stageEvent
 }{groups: make(map[stageGroup]map[int]stageEvent)}
 
-func (e *Engine) queueWorkspaceStage(platform Platform, workspace string, handoff TeamHandoff, stage MsgKey) {
+func queueWorkspaceStage(e *Engine, platform Platform, workspace string, handoff TeamHandoff, stage MsgKey) {
 	if platform == nil || handoff.Board <= 0 || handoff.At.IsZero() || !teamHandoffOpen(handoff) {
 		return
 	}
@@ -81,7 +81,7 @@ func (e *Engine) queueWorkspaceStage(platform Platform, workspace string, handof
 	event.queue(handoff.Chat)
 }
 
-func (e *Engine) queueReportStage(report *pendingReport, stage MsgKey) {
+func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 	if report.Authorization != nil || report.Board <= 0 || !e.progressOn.Load() {
 		return
 	}
@@ -161,10 +161,10 @@ func flushStages(group stageGroup) {
 			continue
 		}
 		if event.stage == MsgStageQuiet {
-			if engine.postedWithin("stage:last", board, owner, stageQuietAfter) {
+			if engine.teamExit.postedWithin(engine.dataDir, "stage:last", board, owner, stageQuietAfter) {
 				continue
 			}
-		} else if engine.postedWithin("stage:"+owner, board, event.claim+string(event.stage), exitHeadlineDedup) {
+		} else if engine.teamExit.postedWithin(engine.dataDir, "stage:"+owner, board, event.claim+string(event.stage), exitHeadlineDedup) {
 			continue
 		}
 		name := fmt.Sprintf("#%d", board)
