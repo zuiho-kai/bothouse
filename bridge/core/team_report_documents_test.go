@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,6 +97,46 @@ func TestPrivateDocumentUnconfirmed(t *testing.T) {
 	}
 	if receiver.attempts != 1 || len(receiver.sentTo("discord:chat1")) != 0 {
 		t.Fatal("lost receipt was retried or reported as success")
+	}
+}
+
+func TestExplicitPrivateDocumentReceipt(t *testing.T) {
+	engine, receiver, path := holdDocument(t, true)
+	server := &APIServer{engines: map[string]*Engine{engine.name: engine}}
+	key := engine.heldReportFor(46).Key
+	engine.teamExit.mu.Lock()
+	report := engine.loadReportsLocked()[key]
+	report.Headline = "preview failed"
+	report.Body = "preview failed\n\nChecked `" + path + "`"
+	report.DocumentRoot = ""
+	engine.teamExit.mu.Unlock()
+	pass := func(sum string, want int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"board": 46, "action": "pass", "verdict": "已核三种方式齐全", "carried": true, "document_paths": []string{path}, "carried_sums": []string{sum}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		server.handleTeamReportVerdict(response, httptest.NewRequest(http.MethodPost, "/team/report/verdict", bytes.NewReader(body)))
+		if response.Code != want || (want == http.StatusOK && !strings.Contains(response.Body.String(), `"documents_delivered":true`)) {
+			t.Fatalf("unexpected verdict %d: %s", response.Code, response.Body)
+		}
+	}
+	pass("wrong", http.StatusConflict)
+	sum := mediaSum([]byte(readableCard))
+	receiver.failure = errors.New("refused")
+	pass(sum, http.StatusBadGateway)
+	if len(receiver.sentTo("discord:chat1")) != 0 {
+		t.Fatal("announced completion before receipt")
+	}
+	receiver.failure = nil
+	receiver.failSends = 1
+	pass(sum, http.StatusBadGateway)
+	pass(sum, http.StatusOK)
+	pass(sum, http.StatusOK)
+	messages := receiver.sentTo("discord:chat1")
+	if receiver.attempts != 2 || len(messages) != 1 || strings.Contains(messages[0], "preview failed") {
+		t.Fatalf("attempts %d, messages %v", receiver.attempts, messages)
 	}
 }
 

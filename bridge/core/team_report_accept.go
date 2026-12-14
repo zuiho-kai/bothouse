@@ -82,8 +82,11 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		Waiting: waiting && !batch, Batch: batch, HeldBound: item.Bound, HeldDone: item.DoneAt != "" && item.AutoPruned == "",
 		Failed: outcome != nil && outcome.failed,
 	}
-	if len(privateReportPaths(owner, rec)) > 0 && !refGated(item) {
-		rec.DocumentRoot = roleWorkDir(e.agent)
+	if privateDocumentChat(owner, rec) && !refGated(item) {
+		rec.PrivateRoot = roleWorkDir(e.agent)
+		if len(declaredDocuments(body)) > 0 {
+			rec.DocumentRoot = rec.PrivateRoot
+		}
 	}
 	if execution, ok := ctx.Value(proactiveExecutionKey{}).(proactiveExecution); ok {
 		rec.Authorization = &AuthorizationTurn{Project: execution.source.name, TaskID: execution.taskID, DecisionID: execution.decisionID}
@@ -473,6 +476,9 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	item := e.boardItemByID(cp.Board)
 	ref := refGated(item)
 	paths := privateReportPaths(e, &cp)
+	if len(cp.ApprovedPaths) > 0 && (ref || len(paths) == 0) {
+		return errors.New("cannot confirm approved private document destination")
+	}
 	if !ref && (len(paths) > 0 || cp.DocumentRoot != "") {
 		if len(paths) == 0 {
 			return errors.New("无法确认原私聊，未发送成品")
@@ -534,6 +540,10 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		chatText = truncateRunes(strings.TrimSuffix(chatText, forumSuffix), 180) + forumSuffix
 	}
 	chatText = cp.releaseText(chatText, verdict)
+	if len(cp.ApprovedPaths) > 0 {
+		chatText = e.i18n.Tf(MsgPrivateDocumentsDelivered, name)
+		linked = false
+	}
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);
 	// the task thread and forum keep the text without it.
 	chatKey := cp.Platform + ":" + cp.Chat
@@ -561,7 +571,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.recordHumanMention(chatKey, mentionUser, cp.Board)
 	}
 	// The 「材料逐条：」 block follows an accepted result in the channel.
-	if !linked {
+	if !linked && len(cp.ApprovedPaths) == 0 {
 		e.postChatItems(sendCtx, p, rc, cp.Body)
 	}
 	heldReportImages.mu.Lock()
@@ -571,7 +581,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	heldReportImages.mu.Unlock()
 	// Attachments go where the user reads the result: the chat channel, also when the text has a
 	// task forum post (#1888: #1885's video went only into the forum post, archived a second later).
-	if !withhold {
+	if !withhold && len(cp.ApprovedPaths) == 0 {
 		skip := map[string]bool{}
 		for _, sum := range carried {
 			skip[sum] = true

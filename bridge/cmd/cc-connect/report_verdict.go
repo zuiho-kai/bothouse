@@ -22,13 +22,16 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	verdict := fs.String("verdict", "", "pass: item by item, which expectation is met and the evidence")
 	reason := fs.String("reason", "", "reject: why it goes back")
 	carried := fs.Bool("with-files", false, "pass: the caller sends the deliverables with this pass itself")
+	privateDocuments := fs.Bool("private-documents", false, "pass: request confirmed delivery for direct chat documents")
 	noVideo := fs.Bool("no-video", false, "pass: explicitly declare this task delivers no video")
 	scopeChecked := fs.Bool("scope-checked", false, "pass: explicitly declare all assigned expectations were verified")
 	unverified := fs.String("unverified", "", "pass: out-of-scope items disclosed as unverified")
 	var sums []string
+	var paths []string
 	fs.Func("carries", "pass: a file the caller sends with this pass; the report does not post its own copy (repeatable)", func(path string) error {
 		b, err := os.ReadFile(path)
 		if err == nil {
+			paths = append(paths, path)
 			sums = append(sums, fmt.Sprintf("%x", sha256.Sum256(b)))
 		}
 		return err
@@ -48,16 +51,20 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	} else {
 		outOfScope = strings.TrimSpace(*unverified)
 	}
+	if !*privateDocuments {
+		paths = nil
+	}
 	body, _ := json.Marshal(map[string]any{
-		"board":         *id,
-		"action":        action,
-		"verdict":       text,
-		"carried":       *carried,
-		"carried_sums":  sums,
-		"no_video":      action == "pass" && *noVideo,
-		"scope_checked": action == "pass" && *scopeChecked,
-		"unverified":    outOfScope,
-		"by":            os.Getenv("CC_PROJECT"),
+		"document_paths": paths,
+		"board":          *id,
+		"action":         action,
+		"verdict":        text,
+		"carried":        *carried,
+		"carried_sums":   sums,
+		"no_video":       action == "pass" && *noVideo,
+		"scope_checked":  action == "pass" && *scopeChecked,
+		"unverified":     outOfScope,
+		"by":             os.Getenv("CC_PROJECT"),
 	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)
 	if err != nil {
@@ -68,6 +75,19 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	data, _ := io.ReadAll(resp.Body)
 	switch resp.StatusCode {
 	case http.StatusOK:
+		if *privateDocuments {
+			var result struct {
+				Delivered bool `json:"documents_delivered"`
+			}
+			if err := json.Unmarshal(data, &result); err != nil {
+				fmt.Fprintf(stderr, "report pass: unreadable receipt: %v\n", err)
+				return 1
+			}
+			if result.Delivered {
+				fmt.Fprintln(stdout, "documents_delivered")
+				return 0
+			}
+		}
 		if action == "pass" {
 			fmt.Fprintf(stdout, "#%d 的汇报已放行，贴到聊天频道\n", *id)
 		} else {

@@ -550,14 +550,15 @@ const (
 
 	MsgCommandTimeout MsgKey = "command_timeout"
 
-	MsgBannedWordBlocked MsgKey = "banned_word_blocked"
-	MsgCommandDisabled   MsgKey = "command_disabled"
-	MsgAdminRequired     MsgKey = "admin_required"
-	MsgRateLimited       MsgKey = "rate_limited"
-	MsgPsSent            MsgKey = "ps_sent"
-	MsgPsSendFailed      MsgKey = "ps_send_failed"
-	MsgPsEmpty           MsgKey = "ps_empty"
-	MsgPsNoSession       MsgKey = "ps_no_session"
+	MsgBannedWordBlocked         MsgKey = "banned_word_blocked"
+	MsgCommandDisabled           MsgKey = "command_disabled"
+	MsgAdminRequired             MsgKey = "admin_required"
+	MsgRateLimited               MsgKey = "rate_limited"
+	MsgPsSent                    MsgKey = "ps_sent"
+	MsgPrivateDocumentsDelivered MsgKey = "private_documents_delivered"
+	MsgPsSendFailed              MsgKey = "ps_send_failed"
+	MsgPsEmpty                   MsgKey = "ps_empty"
+	MsgPsNoSession               MsgKey = "ps_no_session"
 
 	MsgWhoamiTitle     MsgKey = "whoami_title"
 	MsgWhoamiCardTitle MsgKey = "whoami_card_title"
@@ -4592,6 +4593,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏳ 訊息發送過快，請稍後再試。",
 		LangJapanese:           "⏳ メッセージの送信が速すぎます。しばらくお待ちください。",
 		LangSpanish:            "⏳ Estás enviando mensajes demasiado rápido. Espera un momento.",
+	},
+	MsgPrivateDocumentsDelivered: {
+		LangEnglish:            "📬 %s — File delivery confirmed.",
+		LangChinese:            "📬「%s」成品已送达。",
+		LangTraditionalChinese: "📬「%s」成品已送達。",
+		LangJapanese:           "📬「%s」のファイルが届きました。",
+		LangSpanish:            "📬 «%s» Entrega de archivos confirmada.",
 	},
 	MsgPsSent: {
 		LangEnglish:            "✅ P.S. delivered.",

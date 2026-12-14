@@ -81,6 +81,9 @@ type pendingReport struct {
 	// was held. A later rebind, a newer handoff of the same notes or a close ends the hold (#1378).
 	HeldBound       string    `json:"held_bound,omitempty"`
 	DocumentRoot    string    `json:"document_root,omitempty"`
+	PrivateRoot     string    `json:"private_root,omitempty"`
+	ApprovedPaths   []string  `json:"approved_paths,omitempty"`
+	ApprovedSums    []string  `json:"approved_sums,omitempty"`
 	PendingDocument string    `json:"pending_document,omitempty"`
 	HeldDone        bool      `json:"held_done,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
