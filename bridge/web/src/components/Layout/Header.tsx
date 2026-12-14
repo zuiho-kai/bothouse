@@ -7,7 +7,7 @@ import { usePresence } from '@/components/ui/usePresence';
 import { useThemeStore, NEXT_THEME, NEXT_WIZARD_THEME } from '@/store/theme';
 import { THEME_ICONS } from '@/components/Theme/themeIcons';
 import { useAuthStore } from '@/store/auth';
-import { wizardTexts } from '@/pages/Setup/texts';
+import { setupEntry, wizardTexts } from '@/pages/Setup/texts';
 import { navItemFor, navKeyFor, primaryNav, isPrimary } from './navItems';
 import { isFramed } from './Brand';
 import { Launcher } from './Launcher';
@@ -42,6 +42,7 @@ export default function Header() {
   const { theme, resolved, setTheme } = useThemeStore();
   const { pathname, search } = useLocation();
   const isSetup = pathname === '/setup';
+  const entry = isSetup ? setupEntry(new URLSearchParams(search)) : 'initial';
   // The roles page carries its own add menu and refresh button next to the list, so the two
   // top-bar shortcuts would be a second copy of the same controls.
   const hasPageTools = pathname === '/roles';
@@ -99,7 +100,7 @@ export default function Header() {
       </NavLink>
 
       {isSetup ? (
-        <span className="mr-auto truncate text-sm font-medium text-ink">{new URLSearchParams(search).get('add') === '1' ? t('nav.addRole') : T.title}</span>
+        <span className="mr-auto truncate text-sm font-medium text-ink">{entry === 'platform' ? T.addPlatformTitle : entry === 'role' ? t('nav.addRole') : T.title}</span>
       ) : (
         <>
           {/* Phone: the page name; the tabs live in the bottom bar */}
