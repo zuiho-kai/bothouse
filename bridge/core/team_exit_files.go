@@ -482,7 +482,7 @@ func heldReportReviewProblemWithNoVideo(e *Engine, rec *pendingReport, noVideo b
 	heldReportImages.mu.Lock()
 	n := len(heldReportImages.m[rec.Key]) + len(heldReportImages.files[rec.Key])
 	heldReportImages.mu.Unlock()
-	if n+len(reportNamedImages(rec.Body))+len(exitFilesFor(rec.Session, rec.Body, e.boardItemByID(rec.Board), nil, false)) > 0 {
+	if n+len(reportNamedImages(rec.Body))+len(privateReportPaths(e, rec))+len(exitFilesFor(rec.Session, rec.Body, e.boardItemByID(rec.Board), nil, false)) > 0 {
 		return ""
 	}
 	return "汇报「要你做的」要用户" + m + "（" + truncateStr(todo, 80) + "），但这份汇报没有随交回的文件、视频、图片，贴给用户的那几段里也没有链接（只写在细节里的用户看不到），只放行文字用户收不到要" + m +

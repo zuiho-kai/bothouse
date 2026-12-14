@@ -78,13 +78,15 @@ type pendingReport struct {
 	ShownAt time.Time `json:"shown_at,omitzero"`
 	// HeldBound / HeldDone: the board item's bind time and whether it was already closed when the report
 	// was held. A later rebind, a newer handoff of the same notes or a close ends the hold (#1378).
-	HeldBound   string    `json:"held_bound,omitempty"`
-	HeldDone    bool      `json:"held_done,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	DeliveredAt time.Time `json:"delivered_at,omitzero"`
-	Attempts    int       `json:"attempts,omitempty"`
-	LastError   string    `json:"last_error,omitempty"`
-	Exception   string    `json:"exception,omitempty"`
+	HeldBound       string    `json:"held_bound,omitempty"`
+	DocumentRoot    string    `json:"document_root,omitempty"`
+	PendingDocument string    `json:"pending_document,omitempty"`
+	HeldDone        bool      `json:"held_done,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	DeliveredAt     time.Time `json:"delivered_at,omitzero"`
+	Attempts        int       `json:"attempts,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+	Exception       string    `json:"exception,omitempty"`
 }
 
 func (rec *pendingReport) delivered() bool { return !rec.DeliveredAt.IsZero() }
