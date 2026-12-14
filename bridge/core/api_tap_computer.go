@@ -447,6 +447,7 @@ func init() {
 			InputSchema: s.schema,
 			DesktopOnly: true,
 			ExcludeCLIs: []string{"codex"},
+			Enabled:     ComputerUseEnabled, // off until `bothouse computer install` (#2989)
 			HandleContent: func(ctx context.Context, call TapCall) ([]TapContent, error) {
 				return runCuaTapTool(ctx, s, call)
 			},

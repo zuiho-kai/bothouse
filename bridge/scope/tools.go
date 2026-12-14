@@ -29,6 +29,10 @@ var hasToolsFor = core.HasTapToolsFor
 // isDesktop reports whether the bridge runs inside a desktop app; a variable so tests can fix it.
 var isDesktop = core.IsDesktop
 
+// computerUse reports whether the bridge started the installed computer-use driver (#2989); a
+// variable so tests can fix it.
+var computerUse = core.ComputerUseEnabled
+
 // MCPServer is one stdio MCP server a session mounts.
 type MCPServer struct {
 	Name    string
@@ -64,6 +68,9 @@ func MCPServersForCLI(sc Scope, cli string) []MCPServer {
 	}
 	if desktop {
 		args = append(args, "--desktop")
+		if computerUse() {
+			args = append(args, "--computer")
+		}
 	}
 	return []MCPServer{{
 		Name:    ServerName,

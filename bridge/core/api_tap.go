@@ -76,6 +76,9 @@ type TapTool struct {
 	// ExcludeCLIs lists CLI adapter names (e.g. "codex") that must not see this tool because they
 	// provide native support.
 	ExcludeCLIs []string
+	// Enabled, when non-nil and returning false, hides this tool (e.g. computer use before the
+	// user installed its driver, #2989).
+	Enabled func() bool
 	// Approval says whether this call needs the user's approval, and what it is about to do
 	// (one line, shown on the permission prompt). Nil means the tool never asks.
 	Approval func(args json.RawMessage) (what string, ask bool)
@@ -125,6 +128,9 @@ func TapTools() []TapTool {
 func CheckTapToolAvailable(t TapTool, cli string, desktop bool) error {
 	if t.DesktopOnly && !desktop {
 		return ErrDesktopRequired
+	}
+	if t.Enabled != nil && !t.Enabled() {
+		return fmt.Errorf("bridge tool %s is not enabled", t.Name)
 	}
 	if cli != "" && slices.Contains(t.ExcludeCLIs, cli) {
 		return fmt.Errorf("bridge tool %s is disabled for %s (use native capability)", t.Name, cli)
