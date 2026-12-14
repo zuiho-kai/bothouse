@@ -708,6 +708,7 @@ const (
 	MsgStageProgressDetail    MsgKey = "MsgStageProgressDetail"
 	MsgStageDraftNavigation   MsgKey = "MsgStageDraftNavigation"
 	MsgStageNavigation        MsgKey = "MsgStageNavigation"
+	MsgDeployReports          MsgKey = "MsgDeployReports"
 	MsgStageQuiet             MsgKey = "MsgStageQuiet"
 	MsgStageReproduced        MsgKey = "MsgStageReproduced"
 	MsgStageCompared          MsgKey = "MsgStageCompared"
@@ -1488,6 +1489,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "驗收已退回，還要實測能否開啟正確頁面，並補上操作紀錄。",
 		LangJapanese:           "差し戻されました。正しいページが開くか確認し、操作記録を補ってください。",
 		LangSpanish:            "Se devolvió para comprobar que se abre la página correcta y documentar el resultado.",
+	},
+	MsgDeployReports: {
+		LangChinese:            "已上线（运行版本 %s）\n%s\n仅确认运行版本已包含这些改动，实际效果需另行验证。",
+		LangTraditionalChinese: "已上線（執行版本 %s）\n%s\n僅確認執行版本已包含這些變更，實際效果需另行驗證。",
+		LangEnglish:            "Deployed in running build %s\n%s\nThis confirms inclusion only. Behavior requires separate verification.",
+		LangJapanese:           "稼働中のバージョン %s に反映済み\n%s\n変更の反映のみ確認しました。動作は別途検証が必要です。",
+		LangSpanish:            "Desplegado en la versión activa %s\n%s\nSolo se confirma la inclusión. El funcionamiento requiere una verificación aparte.",
 	},
 	MsgStageQuiet:      {LangEnglish: "At least 20 minutes have passed without a new confirmed result.", LangChinese: "已过 20 分钟，暂时没有可确认的新结果。"},
 	MsgStageReproduced: {LangEnglish: "The problem was reproduced.", LangChinese: "已复现问题。"},

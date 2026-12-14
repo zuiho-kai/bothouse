@@ -556,6 +556,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		return err
 	}
 	recordTeamTaskInterruption(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), time.Now())
+	e.trackDeployReport(item, cp)
 	if mentionUser != "" {
 		e.recordHumanMention(chatKey, mentionUser, cp.Board)
 	}

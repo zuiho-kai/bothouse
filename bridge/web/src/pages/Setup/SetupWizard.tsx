@@ -29,7 +29,7 @@ import { cliDisplay } from '@/lib/supportedCLIs';
 import { PersonaLibrary, useLibrary } from '@/components/library';
 import type { LibraryPersona } from '@/api/library';
 import { ModelInput } from '@/components/ModelInput';
-import { fmt, isZhLang, keptLangLabel, langLabel, libraryTexts, replyLangOptions, stepLabel, wizardTexts } from './texts';
+import { fmt, isZhLang, keptLangLabel, langLabel, libraryTexts, replyLangOptions, setupEntry, stepLabel, wizardTexts } from './texts';
 import { copyText } from '@/lib/clipboard';
 
 interface RoleDraft {
@@ -111,7 +111,8 @@ export default function SetupWizard() {
   const [searchParams] = useSearchParams();
   const platformParam = searchParams.get('platform');
   // /setup?add=1 — the panel's "add role / model" entry: keeps every configured role, only adds
-  const addMode = searchParams.get('add') === '1';
+  const entry = setupEntry(searchParams);
+  const addMode = entry !== 'initial';
   const [resumeDSH] = useState(() => !addMode && (!platformParam || platformParam === 'dsh') && !!readDSHDraft());
   const [step, setStep] = useState(resumeDSH ? 1 : 0);
   const [picked, setPlatform] = useState<'' | 'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh'>(
@@ -195,7 +196,7 @@ export default function SetupWizard() {
       setHereBusy(false);
     }
   };
-  const addPlatformMode = addMode && (searchParams.get('pick') === 'platform' || !!platformParam);
+  const addPlatformMode = entry === 'platform';
   const newRole = useCallback((): RoleDraft => ({
     nameCustomized: false, keepPersonaName: true, key: keySeq++, token: '', agent_type: '', useProvider: false,
     provider: { vendor: 'deepseek', base_url: '', api_key: '', model: '', max_tokens: '' }, persona: '', reply_language: sysReply,

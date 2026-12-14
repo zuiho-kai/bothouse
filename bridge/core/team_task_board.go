@@ -131,6 +131,7 @@ type teamTaskBoardItem struct {
 	ReviewTier   string   `json:"review_tier,omitempty"`
 	RelayReturns []string `json:"relay_returns,omitempty"`
 	PRBinding    *struct {
+		URL      string `json:"url"`
 		NoDeploy bool   `json:"no_deploy"`
 		Bound    string `json:"bound"`
 	} `json:"pr_binding,omitempty"`

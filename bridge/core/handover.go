@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,9 +147,49 @@ func BeginRetire(dataDir string, engines []*Engine) *Retirement {
 func (r *Retirement) Busy() []HandoverKey {
 	var out []HandoverKey
 	for _, e := range r.engines {
-		out = append(out, retireBusyKeys(e)...)
+		out = append(out, retireSessionOwners(e, retireBusyKeys(e))...)
 	}
 	return out
+}
+
+func retireSessionOwners(engine *Engine, busy []HandoverKey) []HandoverKey {
+	owned := make(map[string]bool, len(busy))
+	for _, key := range busy {
+		owned[key.InteractiveKey] = true
+	}
+	engine.interactiveMu.Lock()
+	defer engine.interactiveMu.Unlock()
+	for key, state := range engine.interactiveStates {
+		if owned[key] || state == nil {
+			continue
+		}
+		state.mu.Lock()
+		session := state.agentSession
+		closing := state.agentCloseDone != nil
+		if closing {
+			select {
+			case <-state.agentCloseDone:
+				closing = false
+			default:
+			}
+		}
+		active := false
+		if session != nil && session.Alive() && !state.stopped {
+			active = state.processClaimed || state.pending != nil || len(state.pendingMessages) > 0 ||
+				agentStillAnswering(state) || agentHasBackgroundWork(session)
+			if !active && agentSessionResumable(state.agent, session) {
+				token := engine.agentSessionIdleSeq.Add(1)
+				state.agentSessionIdleToken = token
+				go engine.cleanupInteractiveStateForIdleToken(key, state, token, 0)
+				closing = true
+			}
+		}
+		state.mu.Unlock()
+		if closing || active || state.agentStartDone != nil {
+			busy = append(busy, HandoverKey{Project: engine.name, InteractiveKey: key})
+		}
+	}
+	return busy
 }
 
 // sessionsBusy: some session of this process is locked by a turn (also turns the journal does
@@ -177,7 +218,7 @@ var retireMaxWait = 30 * time.Minute
 func (r *Retirement) Wait() int {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	last := ""
+	last := "\x00"
 	for {
 		busy := r.Busy()
 		text := handoverKeysText(busy)
@@ -214,6 +255,7 @@ func handoverKeysText(keys []HandoverKey) string {
 	for _, k := range keys {
 		parts = append(parts, k.Project+" "+k.InteractiveKey)
 	}
+	sort.Strings(parts)
 	return strings.Join(parts, "; ")
 }
 

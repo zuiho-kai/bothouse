@@ -400,6 +400,11 @@ const TEXTS: Record<string, Texts> = { zh: zh as unknown as Texts, en, ja };
 /** Copy for an i18n language: zh* → zh (incl. zh-TW, closer than English), ja* → ja, else en. */
 export const wizardTexts = (lang: string): Texts => TEXTS[(lang || '').toLowerCase().split('-')[0]] ?? en;
 
+export function setupEntry(params: URLSearchParams) {
+  if (params.get('add') !== '1') return 'initial';
+  return params.get('pick') === 'platform' || params.get('platform') ? 'platform' : 'role';
+}
+
 // Reply languages offered per role: the languages of the top-right picker (Layout/Header.tsx),
 // in their own names. The reply language is the picked code as is (zh-TW, ko … are not cut).
 const REPLY_LANG_LABELS: Record<string, string> = {
