@@ -54,6 +54,49 @@ const states = () => [...card()!.querySelectorAll<HTMLElement>('[data-step]')].m
 const mainButtons = () => [...card()!.querySelectorAll<HTMLElement>(`.${pcss.primaryButton}`)]
 const foot = () => document.querySelector<HTMLElement>('[data-guide-foot]')
 
+it('starts in the composer with multiple ready tools and keeps explicit mentions', async () => {
+  const send = vi.fn(async () => {})
+  const claude: ChannelMember = { id: 'a', name: 'Claude', kind: 'bot', online: true, cli: 'claude' }
+  const codex: ChannelMember = { id: 'b', name: 'Codex', kind: 'bot', online: true, cli: 'codex' }
+  const state = { ...base, standalone: true, guide: codexIn, members: [me, claude, codex], leadId: 'a', leadPicked: false }
+  render(<ChannelsPage {...props(state, actions(), { send })} />)
+  expect(card()).toBeNull()
+  expect(screen.getByText(tr('firstTaskResponder', { name: 'Claude' }))).toBeTruthy()
+  const input = screen.getByRole('combobox')
+  expect(document.activeElement).toBe(input)
+  fireEvent.change(input, { target: { value: '@Codex hello' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(send).toHaveBeenCalledWith('@Codex hello', undefined, undefined, 1))
+})
+
+it('keeps the task until an AI is connected and the user sends it', async () => {
+  const send = vi.fn(async () => {})
+  const state = { ...base, standalone: true, leadPicked: false }
+  const { rerender } = render(<ChannelsPage {...props(state, actions(), { send })} />)
+  const input = screen.getByRole('combobox') as HTMLTextAreaElement
+  fireEvent.change(input, { target: { value: 'hello' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(send).not.toHaveBeenCalled()
+  expect(card()).toBeTruthy()
+  expect(card()?.textContent).not.toContain(zh.guidePrimaryTitle)
+  expect(card()?.textContent).not.toContain(zh.guideGateTitle)
+  const claude: ChannelMember = { id: 'a', name: 'Claude', kind: 'bot', online: true, cli: 'claude' }
+  rerender(<ChannelsPage {...props({ ...state, members: [me, claude] }, actions(), { send })} />)
+  expect(card()).toBeNull()
+  expect(input.value).toBe('hello')
+  expect(send).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(send).toHaveBeenCalledWith('@Claude hello', undefined, undefined, 1))
+})
+
+it('keeps an existing local conversation out of first-task setup', () => {
+  const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hello', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
+  render(<ChannelsPage {...props({ ...base, standalone: true, messages: [said] })} />)
+  expect(card()).toBeNull()
+  expect(document.querySelector('[data-first-task]')).toBeNull()
+  expect(screen.getByText('hello')).toBeTruthy()
+})
+
 it('keeps the first-message example empty until a member is ready', () => {
   const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: false, login: 'Sign in', cli: 'codex' } as ChannelMember
   const { rerender } = render(<ChannelsPage {...props({ ...base, members: [me, codex] })} />)

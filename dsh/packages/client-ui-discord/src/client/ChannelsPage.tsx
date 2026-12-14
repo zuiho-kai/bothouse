@@ -1618,7 +1618,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const firstRoom = state.rooms.find(room => room.kind !== 'workspace' && room.dm_member == null)
   const primaryRoom = firstRoom !== undefined && firstRoom.id === state.roomId
   const localChat = primaryRoom && state.standalone === true && !state.guest && guide !== undefined && state.guide?.supported !== false
-  const firstTask = localChat && !state.hasMoreOlder && !state.hasMoreNewer && !talked(state.messages)
+  const firstTask = localChat && !state.leadPicked && !state.hasMoreOlder && !state.hasMoreNewer && !talked(state.messages)
   const check = state.guide?.check
   const responders = useMemo(() => {
     if (!firstTask || !check) return []
@@ -1627,7 +1627,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   }, [firstTask, check, state.members, firstRoom])
   const defaultReply = firstRoom?.effective_lead_id
   const preferred = defaultReply ?? firstRoom?.lead_id ?? state.effectiveLeadId ?? state.leadId
-  const responder = responders.find(member => member.id === preferred) ?? (state.leadPicked ? undefined : responders[0])
+  const responder = responders.find(member => member.id === preferred) ?? responders[0]
   const waitingForTool = firstTask && !responder
   useEffect(() => {
     if (firstTask && state.phase === 'ready' && !compactComposer() && document.activeElement === document.body) {

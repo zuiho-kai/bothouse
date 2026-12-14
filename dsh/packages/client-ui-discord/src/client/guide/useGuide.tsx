@@ -238,6 +238,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, 
     card: cardShown
       ? <GuideCard
           {...rows}
+          connectOnly={standalone === true && primary && openedIn !== roomId && !talked && !aiOk}
           steps={steps}
           current={current}
           ai={{ usable, later, next, scanning: data.check === null, connected: connectedNames([...cards, ...more], choices) }}

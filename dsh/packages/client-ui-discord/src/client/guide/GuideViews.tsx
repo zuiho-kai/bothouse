@@ -181,6 +181,7 @@ function PrimaryBody({ primary, t }: { readonly primary: PrimaryStep; readonly t
 }
 
 interface CardProps extends RowsProps {
+  readonly connectOnly?: boolean
   readonly steps: readonly GuideStep[]
   /** Index of the step to do now; -1 when all are done. */
   readonly current: number
@@ -204,9 +205,18 @@ const STEP_TITLE: Readonly<Record<GuideStepId, 'guideAiTitle' | 'guidePrimaryTit
 }
 
 /** The 新手引导 card at the top of the log: one step at a time (#2733). */
-export function GuideCard({ steps, current, ai, primary, gate, firstText, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
+export function GuideCard({ steps, current, ai, primary, gate, firstText, folded = false, onToggleFold, onFill, onCheck, onClose, connectOnly, ...rows }: CardProps) {
   const { data, ui, on, t } = rows
   const [opened, setOpened] = useState<GuideStepId | null>(null)
+  if (connectOnly) return (
+    <section className={css.card} aria-label={t('guideAiTitle')} data-guide-card="" data-current="ai">
+      <header className={css.cardHead}>
+        <strong className={css.progressBox}>{t('guideAiTitle')}</strong>
+        <button type="button" className={css.close} title={t('guideClose')} aria-label={t('guideClose')} onClick={onClose}>×</button>
+      </header>
+      <AiBody ai={ai} data={data} ui={ui} on={on} t={t} onCheck={onCheck} />
+    </section>
+  )
   const total = steps.length
   const doneCount = steps.filter(s => s.done).length
   const percent = total === 0 ? 0 : Math.round(doneCount / total * 100)
