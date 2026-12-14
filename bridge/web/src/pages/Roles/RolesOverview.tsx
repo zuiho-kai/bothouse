@@ -7,7 +7,7 @@ import type { SystemStatus } from '@/api/status';
 import { shownName, type ProjectSummary } from '@/api/projects';
 import { connectedSources, dshStatus, type DSHSummary } from '@/api/dsh';
 import { platformMeta } from '@/lib/platformMeta';
-import { dshChannelsUrl } from '@/lib/collabPages';
+import { channelsPageUrl, dshChannelsUrl } from '@/lib/collabPages';
 import { goToDsh } from '@/lib/openDsh';
 import { getDSHStatus, openDSHDesktop } from '@/api/wizard';
 import { dshIsSetUp } from '@/api/modules';
@@ -43,7 +43,7 @@ export interface RolesOverviewProps {
  */
 export function RolesOverview({ roles, projects, projectsKnown, status, statusError, summary, summaryError, pluginInstalled, adminError }: RolesOverviewProps) {
   const { t, i18n } = useTranslation();
-  const dshUrl = dshChannelsUrl(undefined, api.getToken());
+  const dshUrl = dshChannelsUrl();
   const [dshWait, setDshWait] = useState<number | null>(null);
   // 打开 DSH only where DSH is set up: elsewhere 「DSH 未运行」 needs no button
   const [dshSetUp, setDshSetUp] = useState<boolean | undefined>(undefined);
@@ -120,7 +120,7 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
   return (
     <section className="space-y-3" data-testid="roles-overview" aria-label={t('dashboard.title', '概览')}>
       {/* an old user learns of 直接在这里用 once (#2701) */}
-      <ChannelPageNotice onOpened={(url) => { window.location.href = url; }} />
+      <ChannelPageNotice onOpened={() => { window.location.href = channelsPageUrl(); }} />
 
       {/* health, version and the numbers in one line */}
       <div className="flex flex-wrap items-center gap-2">

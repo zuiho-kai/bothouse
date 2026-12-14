@@ -4,6 +4,10 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WikiGalaxyPage from './WikiGalaxyPage';
 
+// #3110: the frame waits for the panel's signed call that sets the /dsh/ cookie.
+let cookieReady: Promise<void> = Promise.resolve();
+vi.mock('@/api/dshCookie', () => ({ dshCookieReady: () => cookieReady }));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -67,18 +71,32 @@ describe('Wiki galaxy sub-page', () => {
     expect(c.textContent).toContain('dsh.readError');
   });
 
-  it('frames the collab galaxy page through the panel mount path', () => {
-    const c = renderPage();
+  it('waits for the /dsh/ cookie before creating the frame (#3110)', async () => {
+    let done!: () => void;
+    cookieReady = new Promise<void>((resolve) => { done = resolve; });
+    let c!: HTMLDivElement;
+    await act(async () => { c = renderPage(); });
+    expect(c.querySelector('iframe')).toBeNull();
+    await act(async () => { done(); await cookieReady; });
+    expect(c.querySelector('iframe')).not.toBeNull();
+    cookieReady = Promise.resolve();
+  });
+
+  it('frames the collab galaxy page through the panel mount path', async () => {
+    let c!: HTMLDivElement;
+    await act(async () => { c = renderPage(); });
     const frame = c.querySelector<HTMLIFrameElement>('[data-testid="wiki-galaxy-frame"]')!;
     expect(frame).not.toBeNull();
     // jsdom serves index.html at the root, i.e. the panel opened directly on the management
     // server, where DSH pages come through the /dsh/ proxy. Inside the DSH sidebar entry the
     // mount is /collab/panel and the frame is /collab/wiki-galaxy (lib/collabPages.test.ts).
     expect(new URL(frame.src).pathname).toBe('/dsh/collab/wiki-galaxy');
+    expect(frame.src).not.toContain('token');
   });
 
-  it('remounts the frame on refresh so the galaxy is fetched again', () => {
-    const c = renderPage();
+  it('remounts the frame on refresh so the galaxy is fetched again', async () => {
+    let c!: HTMLDivElement;
+    await act(async () => { c = renderPage(); });
     const before = c.querySelector('[data-testid="wiki-galaxy-frame"]');
     const refresh = [...c.querySelectorAll('button')].find((b) => b.textContent?.includes('common.refresh'))!;
     act(() => refresh.dispatchEvent(new MouseEvent('click', { bubbles: true })));

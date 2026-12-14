@@ -252,7 +252,7 @@ export class PhoneRemote {
     } catch (e) {
       return { available: false, code: 'no-rtc', error: install
         ? '安装直连组件失败：' + e.message
-        : '缺少或无法加载直连组件，暂不能邀请朋友。请点击「安装直连组件」后重试。' };
+        : '邀请朋友要用直连组件，本机还没装好；点「安装直连组件」后就能邀请。手机扫码和配对不受影响。' };
     }
   }
 

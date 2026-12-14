@@ -753,6 +753,8 @@
   .err:empty { display: none; }
   .ok { color: var(--ok); font-weight: 600; }
   .err .hint { color: var(--ink-3); font-weight: 400; }
+  /* #3110: an optional part not installed yet is a note, not an error: pairing works without it. */
+  .err.note { color: var(--ink-3); }
 
   /* Peripherals Section (Merged from Panel /devices) */
   .periph-sec-bar {
@@ -1408,8 +1410,9 @@ async function loadInviteStatus() {
     const s = await api('api/pair/invite');
     $('newInvite').disabled = !s.available;
     $('inviteErr').textContent = s.available ? '' : s.error;
+    $('inviteErr').classList.toggle('note', !s.available && s.code === 'no-rtc');
     $('installInvite').hidden = s.code !== 'no-rtc';
-  } catch (e) { $('inviteErr').textContent = e.message; }
+  } catch (e) { $('inviteErr').classList.remove('note'); $('inviteErr').textContent = e.message; }
 }
 $('installInvite').onclick = async () => {
   const btn = $('installInvite');
@@ -1418,10 +1421,11 @@ $('installInvite').onclick = async () => {
   try {
     await post('api/pair/invite/prepare');
     await loadInviteStatus();
-  } catch (e) { $('inviteErr').textContent = e.message; }
+  } catch (e) { $('inviteErr').classList.remove('note'); $('inviteErr').textContent = e.message; }
   finally { btn.disabled = false; }
 };
 $('newInvite').onclick = async () => {
+  $('inviteErr').classList.remove('note');
   $('inviteErr').textContent = '';
   const btn = $('newInvite');
   const lbl = $('newInviteLabel');

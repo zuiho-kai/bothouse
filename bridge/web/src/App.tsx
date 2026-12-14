@@ -67,8 +67,8 @@ function SetupRoute() {
 function AfterLogin() {
   const [params] = useSearchParams();
   const token = useAuthStore((s) => s.token);
-  // A /dsh/ page needs the proxy's ?token= hop (#3149); everything else is an SPA route.
-  const handoff = dshHandoffUrl(params.get('next'), token);
+  // A /dsh/ page needs a full load (#3149); everything else is an SPA route.
+  const handoff = dshHandoffUrl(params.get('next'));
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!handoff) return;
