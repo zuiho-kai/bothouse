@@ -58,6 +58,13 @@
           "blocked": 26,
           "wrong": 0,
           "source": "#3045 second version (lineage judge): 12-14 04:00-16:00 26 commands all refused; #3053 disk-guard cron (18:46 workspace turn) v1 refused, v2 allowed; 19:18 owner turn allowed. Script ~/.bothouse/roles/maomao/notes/runs/scope-gate-1214/v2/replay_v2.py, result r2.json. One judge timeout (12:09 timer add) fell back to v1 and refused."
+        },
+        {
+          "date": "2026-12-14 19:58",
+          "replayed": 200,
+          "blocked": 144,
+          "wrong": 0,
+          "source": "#3045 second version, whole week 12-07..12-14 16:30 (same window as the 16:55 v1 replay), no model calls: the 73 commands that would go to the judge were stubbed as judge-down, i.e. fell back to v1; result identical to v1 on all 200 (0 differ). Real-judge results are the 28-command entry above. Script ~/.bothouse/roles/maomao/notes/runs/scope-gate-1214/v2/week_v2.py, result week.json."
         }
       ]
     }
