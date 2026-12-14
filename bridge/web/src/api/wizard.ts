@@ -109,6 +109,11 @@ export const getSupportedCLIs = () => api.get<{ supported: SupportedCLI[] }>('/s
 export interface CLIInstallState { state: 'idle' | 'running' | 'done' | 'failed'; elapsed_s?: number; line?: string; error?: string; typed?: string }
 export const installCLI = (agentType: string) => api.post<CLIInstallState>('/setup/cli/install', { agent_type: agentType });
 export const getCLIInstall = (agentType: string) => api.get<CLIInstallState>('/setup/cli/install', { agent_type: agentType });
+export interface CLILoginState { state: 'idle' | 'running' | 'logged_in' | 'failed'; elapsed_s?: number; error?: string; typed?: string }
+export const loginCLI = (agentType: string) => api.post<CLILoginState>('/setup/cli/login', { agent_type: agentType });
+export const getCLILogin = (agentType: string) => api.get<CLILoginState>('/setup/cli/login', { agent_type: agentType });
+export const saveDSHApi = (body: { mode: 'official' | 'relay'; api_key: string; base_url?: string }) =>
+  api.post<{ mode: string; base_url?: string; login: string }>('/setup/dsh/api', body);
 export const getMatrix = () => api.get<{ vendors: WizardVendor[]; agents: string[]; matrix: MatrixCell[] }>('/setup/matrix');
 export const getPersonas = (lang: string) => api.get<{ language: string; presets: PersonaPreset[] }>('/setup/personas', { lang });
 export const getExistingBots = () => api.get<{ bots: ExistingBot[] }>('/setup/discord/bots');
