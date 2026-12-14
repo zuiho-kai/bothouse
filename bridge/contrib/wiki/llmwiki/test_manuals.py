@@ -417,6 +417,13 @@ class CommandVerification(unittest.TestCase):
         self.assertTrue(manuals.bad_cmds("## 起步\n- `FOO=1 BAR=2 th status --id 1`\n"))
         self.assertTrue(manuals.bad_cmds("## 起步\n- `W=$(board show 2902 | head -5)`\n"))
         self.assertTrue(manuals.bad_cmds("## 起步\n- `zsh -ic 'board show 1'`\n"))
+        # Shell -c wrappers are unwrapped: the result must not depend on whether zsh/bash is installed
+        for shell in ("zsh", "bash"):
+            (self.bin / shell).unlink(missing_ok=True)
+        manuals._clear_cmd_cache()
+        self.assertEqual(manuals.bad_cmds("## 起步\n- `zsh -ic 'board list --all'`\n- `bash -lc 'th give --notes a.md x'`\n"), [])
+        self.assertTrue(any("board 无子命令 show" in x for x in manuals.bad_cmds("## 起步\n- `bash -lc 'board show 1'`\n")))
+        self.assertTrue(any("命令不存在：ghost-cli" in x for x in manuals.bad_cmds("## 起步\n- `zsh -c 'ghost-cli run'`\n")))
 
     def test_write_new_append_and_tidy_enforce_command_verification(self):
         bad_body = (
