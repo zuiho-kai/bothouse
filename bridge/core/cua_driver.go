@@ -184,9 +184,11 @@ func EnsureCuaDriver(dataDir string) (string, error) {
 	if err := extractCuaArchive(archive, spec.archiveName, filepath.Dir(dst), spec.binaryName, spec.binarySHA256); err != nil {
 		return "", err
 	}
-	if err := cuaVerifyVendorFn(dst); err != nil {
-		_ = os.Remove(dst)
-		return "", err
+	if runtime.GOOS == "darwin" {
+		if err := cuaVerifyVendorFn(dst); err != nil {
+			_ = os.Remove(dst)
+			return "", err
+		}
 	}
 	return dst, nil
 }
@@ -354,7 +356,10 @@ func verifyCuaBinaryFile(path, wantSHA256 string) error {
 	if err := verifySHA256Bytes(data, wantSHA256, filepath.Base(path)); err != nil {
 		return err
 	}
-	return cuaVerifyVendorFn(path)
+	if runtime.GOOS == "darwin" {
+		return cuaVerifyVendorFn(path)
+	}
+	return nil
 }
 
 func verifyCuaVendorSignature(path string) error {
