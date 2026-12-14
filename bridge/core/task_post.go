@@ -44,6 +44,12 @@ func (tp taskPoster) post(ctx context.Context, p Platform, session string, kind 
 	if !tp.admits(kind, text) {
 		return
 	}
+	if stage := workspaceStage(firstPlainLine(text)); stage != "" && e.progressOn.Load() {
+		claims := e.workspaceOpenHandoffs(session)
+		if len(claims) == 1 {
+			e.queueWorkspaceStage(p, teamChatKey(session), claims[0], stage)
+		}
+	}
 	target, ok := p.(TaskThreadTarget)
 	if !ok || e.publicProgress == nil || !e.isTeamWorkspaceChat(session) {
 		return
