@@ -144,6 +144,39 @@ async function microtasks(): Promise<void> {
 }
 
 describe('按住说话', () => {
+  test('打断系统朗读后仅新回复可以接话', async () => {
+    const spoken: string[] = [];
+    const browser = globalThis as { speechSynthesis?: unknown; SpeechSynthesisUtterance?: unknown };
+    const previous = [browser.speechSynthesis, browser.SpeechSynthesisUtterance];
+    browser.SpeechSynthesisUtterance = class {
+      readonly text: string;
+      constructor(text: string) {
+        this.text = text;
+      }
+    };
+    browser.speechSynthesis = {
+      getVoices: () => [{ localService: true, lang: 'zh-CN' }],
+      speak: (utterance: SpeechSynthesisUtterance) => spoken.push(utterance.text),
+      cancel: () => spoken.push('停'),
+    };
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      const reply = (text: string) => playSayVoice({ text, voiceTo: 'desktop', chatReply: true });
+      reply('你好');
+      await microtasks();
+      const release = beginVoiceInput();
+      reply('旧语音');
+      release();
+      reply('新回复');
+      await microtasks();
+      assert.deepEqual(spoken, ['你好', '停', '新回复']);
+    } finally {
+      beginVoiceInput()();
+      [browser.speechSynthesis, browser.SpeechSynthesisUtterance] = previous;
+    }
+  });
+
   test('开录同时停掉点播和气泡，松手只播新回复', async () => {
     const fetchStub = stubFetch();
     const browser = stubBrowser({ autoEnd: false });
@@ -155,7 +188,10 @@ describe('按住说话', () => {
       await microtasks();
       const release = beginVoiceInput();
       try {
-        assert.deepEqual(browser.audios.map((audio) => audio.paused), [true, true]);
+        assert.deepEqual(
+          browser.audios.map((audio) => audio.paused),
+          [true, true],
+        );
         assert.equal(getVoiceState(), 'idle');
         speakNotice('录音时到达');
         speakText('录音时点播');
@@ -164,7 +200,10 @@ describe('按住说话', () => {
       }
       playSayVoice({ text: '新回复', voiceTo: 'desktop' });
       await microtasks();
-      assert.deepEqual(browser.audios.map((audio) => audio.paused), [true, true, false]);
+      assert.deepEqual(
+        browser.audios.map((audio) => audio.paused),
+        [true, true, false],
+      );
       browser.audios[2].fire('ended');
     } finally {
       browser.restore();

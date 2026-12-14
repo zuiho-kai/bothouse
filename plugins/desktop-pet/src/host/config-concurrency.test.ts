@@ -101,7 +101,7 @@ async function request(path: string, method = 'GET', body?: unknown) {
     status: response.status,
     body: (await response.json()) as {
       main?: { pets: Array<{ id: string; replyDetailsEnabled?: boolean; questionPreviewEnabled?: boolean }> };
-      pets?: Record<string, { say?: { data: { text: string; replyTo?: string } } }>;
+      pets?: Record<string, { say?: { data: { text: string; replyTo?: string; voiceTo?: string } } }>;
       pack?: unknown;
     },
   };
@@ -158,6 +158,19 @@ test('question preview can be switched off and on for one pet in settings', asyn
       body.main?.pets.map((p) => p.questionPreviewEnabled),
       [enabled, undefined],
     );
+  }
+});
+
+test('desktop replies follow the voice switch without voicing ordinary broadcasts', async () => {
+  for (const voiceEnabled of [true, false]) {
+    const saved = await request('config', 'PUT', { pets: [{ ...pet('alpha'), display: 'desktop' }], voiceEnabled });
+    assert.equal(saved.status, 200);
+    for (const chatReply of [true, false]) {
+      const sent = await request('broadcast?surface=any&pet=alpha', 'POST', { text: '你好', chatReply });
+      assert.deepEqual(sent.body, { ok: true });
+      const { body } = await request('state');
+      assert.equal(body.pets?.alpha?.say?.data.voiceTo, voiceEnabled && chatReply ? 'desktop' : undefined);
+    }
   }
 });
 

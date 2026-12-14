@@ -203,7 +203,11 @@ async function loadConfigOnce(): Promise<void> {
  *
  * @param say - 要念的那一句：`text` 正文，`voiceTo` 该由哪一端念。
  */
-export function playSayVoice(say: { readonly text: string; readonly voiceTo?: VoiceTarget }): void {
+export function playSayVoice(say: {
+  readonly text: string;
+  readonly voiceTo?: VoiceTarget;
+  readonly chatReply?: boolean;
+}): void {
   const isMine = say.voiceTo !== undefined && say.voiceTo === surface;
   if (!say.text || !isMine) {
     setVoiceState('idle');
@@ -213,7 +217,7 @@ export function playSayVoice(say: { readonly text: string; readonly voiceTo?: Vo
     setVoiceState('idle');
     return;
   }
-  void speakWhenReady(say.text); // 不 await：播放是旁路，不能挡住气泡与动画
+  void speakWhenReady(say.text, false, say.chatReply === true && surface === 'desktop');
 }
 
 /**
@@ -222,7 +226,7 @@ export function playSayVoice(say: { readonly text: string; readonly voiceTo?: Vo
  * @param text - 要念的整句。
  * @param canPlayHidden - 页面隐藏时是否继续播；缺省 `false`（藏起来就静音）。
  */
-async function speakWhenReady(text: string, canPlayHidden = false): Promise<void> {
+async function speakWhenReady(text: string, canPlayHidden = false, local = false): Promise<void> {
   if (microphones.size) return;
   const session = playback;
   await loadConfigOnce();
@@ -232,7 +236,8 @@ async function speakWhenReady(text: string, canPlayHidden = false): Promise<void
   emitUtterance({ kind: 'start', seq, text });
   setVoiceState('loading');
   try {
-    await speak(text, canPlayHidden);
+    if (local) await speakLocal(text);
+    else await speak(text, canPlayHidden);
   } finally {
     // 成功、失败、超时都走这里：气泡在等这个收尾，漏一次就永远挂着。
     emitUtterance({ kind: 'end', seq, text });
@@ -287,6 +292,61 @@ let autoSeq = 0;
 
 /** 当前这句是否允许页面隐藏时继续播；跟随 autoAudio 一起换，不做成全局开关。 */
 let autoAudioCanPlayHidden = false;
+let stopLocal: (() => void) | undefined;
+
+async function speakLocal(text: string): Promise<void> {
+  ++autoSeq;
+  stopAutoAudio();
+  const synth = globalThis.speechSynthesis;
+  if (synth && !synth.getVoices().length) {
+    const token = autoSeq;
+    await new Promise<void>((resolve) => {
+      const ready = () => {
+        clearTimeout(timer);
+        synth.removeEventListener('voiceschanged', ready);
+        stopLocal = undefined;
+        resolve();
+      };
+      const timer = setTimeout(ready, 1500);
+      synth.addEventListener('voiceschanged', ready);
+      stopLocal = ready;
+    });
+    if (token !== autoSeq) return;
+  }
+  const language = /[\u3400-\u9fff]/u.test(text) ? 'zh' : 'en';
+  const voice = synth?.getVoices().find((item) => item.localService && item.lang.startsWith(language));
+  if (!voice) {
+    setVoiceState('failed');
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.voice = voice;
+    utterance.lang = voice.lang;
+    utterance.volume = voiceVolume;
+    const finish = () => {
+      utterance.onend = utterance.onerror = utterance.onstart = null;
+      stopLocal = undefined;
+      resolve();
+    };
+    stopLocal = () => {
+      finish();
+      synth.cancel();
+    };
+    utterance.onstart = () => setVoiceState('ready');
+    utterance.onend = finish;
+    utterance.onerror = () => {
+      setVoiceState('failed');
+      finish();
+    };
+    try {
+      synth.speak(utterance);
+    } catch {
+      setVoiceState('failed');
+      finish();
+    }
+  });
+}
 
 /**
  * 掐掉当前自动播报。
@@ -295,6 +355,7 @@ let autoAudioCanPlayHidden = false;
  * 气泡能照常收起，不会等一个已经不会响的音频。
  */
 function stopAutoAudio(): void {
+  stopLocal?.();
   const audio = autoAudio;
   // 标记无条件清掉：没有音频时也要清，否则下一句会被上一句的许可值带偏。
   autoAudio = null;
