@@ -49,7 +49,7 @@ class MemoryGuard(unittest.TestCase):
         # 动检索/排序/查询拼接的 PR：样本录制程序的重放对不上当时线上推送（6/10）就拦；8/10 才收。
         from unittest.mock import patch
         gate = mg._memory_gate
-        self.assertEqual(gate.surface(['bridge/contrib/gate/ctxsvc.py']), 'retrieval')
+        self.assertEqual(gate.surface(['bridge/contrib/gate/wiki_search.py']), 'retrieval')
         with tempfile.TemporaryDirectory() as directory:
             self.evidence(directory, aligned=6)
             def sample(hit):
@@ -63,6 +63,15 @@ class MemoryGuard(unittest.TestCase):
                 return ({'real': 8, 'wiki': hit}, {1: {'src': 'human', 'hit': {gate.STAGE: hit}}}, {}, {})
             with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
                 self.assertIsNone(gate.guard(directory, 'base', 'candidate', None, 'retrieval'))
+
+    def test_ctxsvc_surface_classifies_by_changed_function(self):
+        # ctxsvc.py 同时装检索和投递：改在组装函数算 delivery，改在检索函数算 retrieval。
+        gate = mg._memory_gate
+        base = 'def context(req):\n    pass\n\ndef memory_query(text):\n    pass\n'
+        delivery = 'def context(req):\n    board = 1\n    pass\n\ndef memory_query(text):\n    pass\n'
+        retrieval = 'def context(req):\n    pass\n\ndef memory_query(text):\n    q = 1\n    pass\n'
+        self.assertEqual(gate.ctxsvc_surface('@@ -1,0 +2,1 @@\n+    board = 1\n', base, delivery), 'delivery')
+        self.assertEqual(gate.ctxsvc_surface('@@ -4,0 +5,1 @@\n+    q = 1\n', base, retrieval), 'retrieval')
 
     def test_missing_and_regressed_samples_block_promotion(self):
         from unittest.mock import patch

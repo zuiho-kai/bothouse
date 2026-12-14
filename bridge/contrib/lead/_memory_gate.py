@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from pathlib import Path
 
 
@@ -10,16 +11,62 @@ STAGE = '8 五条总额度'
 ALIGNMENT = 8
 RETRIEVAL = ('bridge/contrib/gate/ctxsvc.py', 'bridge/contrib/gate/wiki_search.py',
              'bridge/contrib/gate/forum_scores.py', 'bridge/contrib/gate/vector_search.py')
+# 这三个文件整份都是检索/排序/查询拼接；ctxsvc.py 同时装两用，按改到的函数判（见 ctxsvc_surface）。
+RETRIEVAL_FILES = ('bridge/contrib/gate/wiki_search.py', 'bridge/contrib/gate/forum_scores.py',
+                   'bridge/contrib/gate/vector_search.py')
 DELIVERY = ('bridge/core/context_delivery.go', 'bridge/core/inject.go', 'bridge/core/gate.go',
             'bridge/core/memoryindex.go')
 TARGETS = RETRIEVAL + DELIVERY
+# ctxsvc.py 里只往注入块里组装/裁剪、不参与检索排序的顶层函数。新增投递函数不在这里时
+# 会按检索类拦下（fail closed），确认是投递再补进来，不放松检索类。
+DELIVERY_FUNCS = frozenset({
+    'context', 'board_items', 'ws_task', 'proposal_items', 'unused_blocks', 'only_new',
+    'exp_task', '_board_snapshot', '_snapshot_kind', '_changed_snapshots',
+})
 
 
 def surface(paths):
     """按改动面分两条硬线（#3043 验收 20:41 定 B）：
     动检索/排序/查询拼接 → 样本录制程序的重放要对齐当时线上推送 ≥8/10，否则量尺判不了这次改动；
     只动投递/上下文组装 → 硬拦是入口三件 + 同样本 base→head 不劣化，对齐数照报、不拦。"""
-    return 'retrieval' if any(path in RETRIEVAL for path in paths) else 'delivery'
+    return 'retrieval' if any(path in RETRIEVAL_FILES for path in paths) else 'delivery'
+
+
+def _defs(text):
+    return [(number, match.group(1))
+            for number, line in enumerate(text.splitlines(), 1)
+            if (match := re.match(r'^def (\w+)\(', line))]
+
+
+def _enclosing(text, numbers):
+    bounds = _defs(text)
+    names = set()
+    for number in numbers:
+        name = None
+        for start, candidate in bounds:
+            if start <= number:
+                name = candidate
+            else:
+                break
+        if name:
+            names.add(name)
+    return names
+
+
+def ctxsvc_surface(diff, base_source, head_source):
+    """ctxsvc.py 一个文件装两用：看 -U0 diff 的改动行落在哪个顶层函数。
+    只落在 DELIVERY_FUNCS 里算投递；碰到任何别的函数（含未知新函数）都按检索类，严的一边不放松。"""
+    changed = set()
+    for line in diff.splitlines():
+        match = re.match(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', line)
+        if not match:
+            continue
+        old_start, old_count, new_start, new_count = (int(value or 1) for value in match.groups())
+        if old_count:
+            changed |= _enclosing(base_source, range(old_start, old_start + old_count))
+        if new_count:
+            changed |= _enclosing(head_source, range(new_start, new_start + new_count))
+    return 'delivery' if changed and changed <= DELIVERY_FUNCS else 'retrieval'
 
 
 def read(path):
