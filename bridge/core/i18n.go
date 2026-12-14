@@ -707,6 +707,11 @@ const (
 	MsgStagePrepared          MsgKey = "MsgStagePrepared"
 	MsgStageRecheck           MsgKey = "MsgStageRecheck"
 	MsgStageCompare           MsgKey = "MsgStageCompare"
+	MsgStageIndependent       MsgKey = "MsgStageIndependent"
+	MsgStageSignIn            MsgKey = "MsgStageSignIn"
+	MsgStageSignInSend        MsgKey = "MsgStageSignInSend"
+	MsgStageIndependentSignIn MsgKey = "MsgStageIndependentSignIn"
+	MsgStageIndependentSend   MsgKey = "MsgStageIndependentSend"
 	MsgProactiveTaskAdmitted  MsgKey = "MsgProactiveTaskAdmitted"
 	MsgPublicAutoStartedTools MsgKey = "MsgPublicAutoStartedTools"
 	MsgPublicAutoStartedTime  MsgKey = "MsgPublicAutoStartedTime"
@@ -1458,6 +1463,41 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStagePrepared: {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},
 	MsgStageRecheck:  {LangEnglish: "Returned for more verification before review.", LangChinese: "验收已退回，需补实测证据后再交。"},
 	MsgStageCompare:  {LangEnglish: "Returned for missing comparison material.", LangChinese: "验收已退回，需补对照材料后再交。"},
+	MsgStageIndependent: {
+		LangEnglish:            "Returned for testing by someone who didn't make the change.",
+		LangChinese:            "验收已退回，还需要由未参与修改的人实测。",
+		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測。",
+		LangJapanese:           "差し戻されました。変更に関わっていない人による動作確認が必要です。",
+		LangSpanish:            "Se devolvió para que alguien ajeno al cambio lo pruebe.",
+	},
+	MsgStageSignIn: {
+		LangEnglish:            "Returned for testing whether the task can resume after sign-in.",
+		LangChinese:            "验收已退回，还要实测登录返回后能否继续原来的操作。",
+		LangTraditionalChinese: "驗收已退回，還要實測登入返回後能否繼續原來的操作。",
+		LangJapanese:           "差し戻されました。ログイン後に元の操作を続けられるか確認が必要です。",
+		LangSpanish:            "Se devolvió para comprobar si se puede continuar la tarea tras iniciar sesión.",
+	},
+	MsgStageSignInSend: {
+		LangEnglish:            "Returned for testing whether sending can resume after sign-in.",
+		LangChinese:            "验收已退回，还要实测登录返回后能否继续发送。",
+		LangTraditionalChinese: "驗收已退回，還要實測登入返回後能否繼續傳送。",
+		LangJapanese:           "差し戻されました。ログイン後に送信を再開できるか確認が必要です。",
+		LangSpanish:            "Se devolvió para comprobar si se puede reanudar el envío tras iniciar sesión.",
+	},
+	MsgStageIndependentSignIn: {
+		LangEnglish:            "Returned for someone who didn't make the change to test whether the task can resume after sign-in.",
+		LangChinese:            "验收已退回，还需要由未参与修改的人实测登录返回后能否继续原来的操作。",
+		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測登入返回後能否繼續原來的操作。",
+		LangJapanese:           "差し戻されました。変更に関わっていない人が、ログイン後に元の操作を続けられるか確認する必要があります。",
+		LangSpanish:            "Se devolvió para que alguien ajeno al cambio pruebe si se puede continuar la tarea tras iniciar sesión.",
+	},
+	MsgStageIndependentSend: {
+		LangEnglish:            "Returned for someone who didn't make the change to test whether sending can resume after sign-in.",
+		LangChinese:            "验收已退回，还需要由未参与修改的人实测登录返回后能否继续发送。",
+		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測登入返回後能否繼續傳送。",
+		LangJapanese:           "差し戻されました。変更に関わっていない人が、ログイン後に送信を再開できるか確認する必要があります。",
+		LangSpanish:            "Se devolvió para que alguien ajeno al cambio pruebe si se puede reanudar el envío tras iniciar sesión.",
+	},
 	MsgPublicAutoTitle: {
 		LangEnglish:            "Task in progress",
 		LangChinese:            "处理中的任务",

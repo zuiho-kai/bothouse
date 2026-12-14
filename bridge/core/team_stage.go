@@ -44,16 +44,36 @@ func workspaceStage(text string) MsgKey {
 	return ""
 }
 
+var missingSection = regexp.MustCompile(`还缺\s*[:：]`)
+var signInReturn = regexp.MustCompile(`(?:授权|登录)(?:完成|成功)?后?(?:返回|回跳|回调)|(?:授权|登录)后[^。；\n]{0,12}继续`)
+
 func reworkStage(verdict string) MsgKey {
-	_, missing, found := strings.Cut(verdict, "还缺：")
-	if found {
-		missing, _, _ = strings.Cut(missing, "下一棒")
-		switch {
-		case strings.Contains(missing, "对照"), strings.Contains(missing, "对比"):
-			return MsgStageCompare
-		case strings.Contains(missing, "实测"), strings.Contains(missing, "复验"), strings.Contains(missing, "复走"), strings.Contains(missing, "验证"):
-			return MsgStageRecheck
+	beforeNext, next, _ := strings.Cut(verdict, "下一棒")
+	marker := missingSection.FindStringIndex(beforeNext)
+	if marker == nil {
+		return MsgStageRework
+	}
+	missing := beforeNext[marker[1]:]
+	independent := strings.Contains(missing, "非作者") || strings.Contains(missing, "独立验收")
+	switch {
+	case signInReturn.MatchString(missing):
+		sending := strings.Contains(missing, "继续发送") || strings.Contains(next, "继续发送")
+		if independent {
+			if sending {
+				return MsgStageIndependentSend
+			}
+			return MsgStageIndependentSignIn
 		}
+		if sending {
+			return MsgStageSignInSend
+		}
+		return MsgStageSignIn
+	case independent:
+		return MsgStageIndependent
+	case strings.Contains(missing, "对照"), strings.Contains(missing, "对比"):
+		return MsgStageCompare
+	case strings.Contains(missing, "实测"), strings.Contains(missing, "复验"), strings.Contains(missing, "复走"), strings.Contains(missing, "验证"):
+		return MsgStageRecheck
 	}
 	return MsgStageRework
 }
@@ -134,10 +154,10 @@ func (event stageEvent) current(chat string) bool {
 	if record == nil || !record.Held || record.CreatedAt.String() != event.claim {
 		return false
 	}
-	if event.stage == MsgStageRework || event.stage == MsgStageRecheck || event.stage == MsgStageCompare {
-		return record.Rejected
+	if event.stage == MsgStageReview || event.stage == MsgStageBlocked {
+		return !record.delivered() && !record.sending
 	}
-	return !record.delivered() && !record.sending
+	return record.Rejected
 }
 
 func flushStages(group stageGroup) {
