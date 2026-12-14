@@ -232,7 +232,7 @@ func TestTaskStateFollowupInFreshChat(t *testing.T) {
 	}, nil)
 	checker := workspaceStateChecker{engine}
 	prompt := checker.currentTaskStateBlock("discord:200:user", "刚才那份邀请再加一句")
-	for _, want := range []string{"读书会邀请", "主持人", "card-link", "th say --user"} {
+	for _, want := range []string{"读书会邀请", "主持人", "card-link", "th say --user", "只问进度", "改要求或叫停", "中断原轮"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("follow-up context lacks %q: %s", want, prompt)
 		}
