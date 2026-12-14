@@ -180,5 +180,27 @@ class HeldBatchSpeakers(unittest.TestCase):
         self.assertEqual(len(out), 2)  # 第一条没吞掉第二条
 
 
+class TranscriptNamesTest(unittest.TestCase):
+    """#3060：会话 id 上千时 th say 不再按 id 逐个 glob 整个 ~/.claude/projects；只读窗内改过的会话记录。"""
+
+    def test_one_pass_and_skips_files_older_than_window(self):
+        home = Path(tempfile.mkdtemp())
+        start = dt.datetime.now().astimezone() - dt.timedelta(minutes=5)
+        ts = (start + dt.timedelta(minutes=1)).isoformat()
+        line = json.dumps({"type": "user", "timestamp": ts, "message": {"content":
+                           '[bothouse sender_id=u1 sender_name="zz" platform=discord chat_id=1]\n做一下'}}) + "\n"
+        fresh = home / ".claude" / "projects" / "-a" / "fresh.jsonl"
+        stale = home / ".claude" / "projects" / "-b" / "stale.jsonl"
+        for f in (fresh, stale):
+            f.parent.mkdir(parents=True)
+            f.write_text(line, encoding="utf-8")
+        old = start.timestamp() - 60
+        os.utime(stale, (old, old))
+        (home / ".claude" / "projects" / "-c").mkdir()
+        with patch.object(Path, "home", return_value=home), patch.object(_source, "latest_parts", return_value=("", "", "做一下")):
+            self.assertEqual(_source._transcript_names(["fresh", "missing"], start), {"做一下": "zz"})
+            self.assertEqual(_source._transcript_names(["stale"], start), {})
+
+
 if __name__ == "__main__":
     unittest.main()
