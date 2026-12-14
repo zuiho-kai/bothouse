@@ -43,17 +43,27 @@ func privateReportPaths(engine *Engine, report *pendingReport) []string {
 	if report == nil || report.Waiting || report.Batch || engine.sessions == nil {
 		return nil
 	}
-	meta := engine.sessions.GetUserMeta(report.Platform + ":" + report.Chat)
-	if meta == nil || !meta.Direct {
+	if _, direct := engine.sessions.ChatPublic(report.Platform + ":" + report.Chat); !direct {
 		return nil
 	}
 	return declaredDocuments(report.Body)
 }
 
-func readReportDocument(root, path string, bound time.Time) (FileAttachment, error) {
+func readReportDocument(root, path string, bound, held time.Time) (FileAttachment, error) {
 	name, ok := pathWithin(path, root)
 	if root == "" || !ok || !filepath.IsLocal(name) || strings.HasPrefix(name, ".") || strings.Contains(name, string(filepath.Separator)+".") || strings.HasSuffix(name, ".原话.md") || strings.HasSuffix(name, ".主角色的话.md") {
 		return FileAttachment{}, errors.New("成品不在本次工作目录的可交付范围内")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return FileAttachment{}, err
+	}
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil || resolved != filepath.Join(base, name) {
+		return FileAttachment{}, errors.New("成品路径含符号链接")
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return FileAttachment{}, errors.New("成品不是普通文件")
 	}
 	file, err := os.OpenInRoot(root, name)
 	if err != nil {
@@ -63,6 +73,9 @@ func readReportDocument(root, path string, bound time.Time) (FileAttachment, err
 	info, err := file.Stat()
 	if err != nil {
 		return FileAttachment{}, err
+	}
+	if info.ModTime().After(held) {
+		return FileAttachment{}, errors.New("交回后文件有变更，需要重新验收")
 	}
 	if !info.Mode().IsRegular() || info.ModTime().Before(bound) || info.Size() == 0 || info.Size() > exitFileMaxBytes {
 		return FileAttachment{}, errors.New("成品不是本次生成的非空普通文件，或超过附件大小限制")
@@ -79,19 +92,22 @@ func deliverReportDocuments(ctx context.Context, engine *Engine, platform Platfo
 	if !ok || !engine.attachmentSendEnabled {
 		return ErrAttachmentSendDisabled
 	}
+	if receipts, ok := platform.(interface{ FileReceiptsAvailable() bool }); ok && !receipts.FileReceiptsAvailable() {
+		return errors.New("接收端不能确认文件送达，未发送成品")
+	}
 	root := report.DocumentRoot
 	bound, err := time.Parse(time.RFC3339Nano, report.HeldBound)
 	if err != nil || root == "" {
 		return errors.New("无法核实成品所属工作目录或交接时间")
 	}
 	chat := exitImageChat(report.Platform, report.Chat)
-	posted := postedMedia(engine.dataDir, chat, report.Board)
+	posted := postedMedia(engine.dataDir, "accepted/"+chat, report.Board)
 	if report.PendingDocument != "" && !posted[report.PendingDocument] {
 		return errors.New("上次附件送达未确认，请核对收件记录，未重复发送")
 	}
 	var files []FileAttachment
 	for _, path := range paths {
-		file, err := readReportDocument(root, path, bound)
+		file, err := readReportDocument(root, path, bound, report.CreatedAt)
 		if err != nil {
 			return fmt.Errorf("成品 %s 未发送：%w", filepath.Base(path), err)
 		}
@@ -124,8 +140,8 @@ func deliverReportDocuments(ctx context.Context, engine *Engine, platform Platfo
 			}
 			return fmt.Errorf("成品 %s 未确认送达：%w", file.FileName, err)
 		}
-		notePostedMedia(engine.dataDir, chat, report.Board, file.sum)
-		if !postedMedia(engine.dataDir, chat, report.Board)[file.sum] {
+		notePostedMedia(engine.dataDir, "accepted/"+chat, report.Board, file.sum)
+		if !postedMedia(engine.dataDir, "accepted/"+chat, report.Board)[file.sum] {
 			return fmt.Errorf("成品 %s 已发送，回执未能保存", file.FileName)
 		}
 		if err := checkpoint(""); err != nil {

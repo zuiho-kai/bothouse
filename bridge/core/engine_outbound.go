@@ -69,8 +69,8 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 	}
 	postedIn := teamChatKey(target.sessionKey)
 	if opts.BoardID > 0 && len(files) > 0 && e.sessions != nil {
-		if meta := e.sessions.GetUserMeta(postedIn); meta != nil && meta.Direct {
-			posted := postedMedia(e.dataDir, postedIn, opts.BoardID)
+		if _, direct := e.sessions.ChatPublic(postedIn); direct {
+			posted := postedMedia(e.dataDir, "accepted/"+postedIn, opts.BoardID)
 			files = unpostedFiles(files, posted)
 			if len(files) == 0 && len(images) == 0 {
 				return nil
