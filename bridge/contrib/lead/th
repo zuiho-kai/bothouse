@@ -322,8 +322,11 @@ def pick_goal(goal, chat):
             return 0, False
         if not goal.isdigit():
             die(f"--goal 后面写目标编号或 none，收到的是「{goal}」")
-        if not any(g["id"] == int(goal) for g in board.open_goals()):
+        selected = next((row for row in board.open_goals(chat) if row["id"] == int(goal)), None)
+        if not selected:
             die(f"板上没有没收口的长程目标 #{goal}")
+        if selected.get('user_paused'):
+            die(f"目标 #{goal} 已叫停，先 board resume {goal}")
         return int(goal), False
     live = [g for g in board.open_goals(chat) if not (g.get("paused") or g.get("halted"))]
     if len(live) > 1:
@@ -459,8 +462,9 @@ def give(argv):
         board._park_once(_bridge.cc(), key, chat)
         board.unadd(nid)
         raise
-    if gid:
-        board.goal_step(gid, nid)
+    if gid and not board.goal_step(gid, nid):
+        print(f"目标 #{gid} 已叫停或收口，已派出的 #{nid} 未挂到目标。", file=sys.stderr)
+        gid, auto_goal = 0, False
     if machine:
         got, msg = board.occupy(nid, machine, until, f"{name}{_team.name_of(to[2])}")
         if got:
@@ -721,6 +725,10 @@ def redo(nid, head, why, user=False, model=None):
     （合并闸门、任务帖都按编号认这件活）。user：why 是用户原话。返回工作区名。"""
     board.check_task(nid, "resume")
     it = on_board(nid)
+    parent = board.goal_of_step(nid)
+    stopped = next((row for row in (it, parent) if row and row.get('user_paused')), None)
+    if stopped:
+        die(f"目标 #{stopped['id']} 已叫停，先 board resume {stopped['id']}")
     if not it:
         it = board.take_back(nid, checked=True)
         if not it:
@@ -751,7 +759,7 @@ def redo(nid, head, why, user=False, model=None):
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(f"\n\n## {head} {time.strftime('%m-%d %H:%M')}\n{line if user else why}\n")
             text = Path(path).read_text(encoding="utf-8")
-        board.resume(nid, checked=True)
+        board.resume(nid, checked=True, automatic=True)
         hand_over(it, chat, to, model, path or "（没有任务文件）", text or str(it.get("what") or ""), again=line)
     except BaseException:
         board._park_once(_bridge.cc(), key, chat)

@@ -52,7 +52,7 @@ type TimerJob struct {
 	// until the user has stopped talking in the session (holdForUser).
 	WaitUserQuiet bool `json:"wait_user_quiet,omitempty"`
 	// ReportID ties a workspace-handback wake to its pending-record entry (team_report_delivery.go).
-	ReportID    string `json:"report_id,omitempty"`
+	ReportID string `json:"report_id,omitempty"`
 	// OwnerOnly: set on the failure wake of an owner-only cron job; it waits out its own
 	// project's cooldown quietly instead of running on a teammate.
 	OwnerOnly   bool   `json:"owner_only,omitempty"`
@@ -70,7 +70,8 @@ type TimerJob struct {
 
 	// ReplyBoard: the task-board item a lead's turn on a workspace handback reports on; the
 	// turn's posts are recorded under it (reply_task.go).
-	ReplyBoard int `json:"reply_board,omitempty"`
+	ReplyBoard    int    `json:"reply_board,omitempty"`
+	FollowVersion string `json:"follow_version,omitempty"`
 
 	// resume: set (in memory only) when the job delivers a #624 K4 turn resume.
 	resume *turnResumeDelivery
@@ -524,7 +525,7 @@ func (ts *TimerScheduler) Start() error {
 			// Past due
 			// A workspace handback waiting for the lead (ReportID) is replayed however late: the
 			// lead must be woken once to accept it (#1915: #1910's wake hit a restart and was dropped).
-			if job.TaskReview != nil || job.ReportID != "" || -delay <= missedJobGracePeriod {
+			if job.TaskReview != nil || job.ReportID != "" || job.FollowVersion != "" || -delay <= missedJobGracePeriod {
 				// Just missed — fire immediately
 				slog.Info("timer: firing missed job immediately", "id", job.ID, "overdue", -delay)
 				ts.scheduleAt(job, 0)
@@ -816,6 +817,10 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 	if !ok {
 		slog.Error("timer: project not found", "job", jobID, "project", job.Project)
 		ts.store.MarkFired(jobID, fmt.Errorf("project %q not found", job.Project))
+		return
+	}
+	if engine.followSuperseded(job, false) {
+		ts.store.MarkFired(jobID, fmt.Errorf("goal follow-up superseded"))
 		return
 	}
 	if !job.IsShellJob() {

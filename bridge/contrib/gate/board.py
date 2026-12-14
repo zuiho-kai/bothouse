@@ -19,6 +19,7 @@
                                          #   活名（≤20 字）上团队板；不写就从事情去掉「用户点名：」「#N 续：」这类前缀再截
   board goal "<用户原话>" --short 目标名 [--depends-on 当前一步]   # 挂长程目标：当前一步收口桥当场叫主角色派下一步，
                                          #   交活 th give --goal <编号> 换成新一步；目标做完或用户叫停 board done <编号>（#2475）
+  board goal-handoff <目标编号> <项目名> <理由>  # 明确交棒，保留历次负责人和理由
   board depends <编号> <编号,编号|none>  # 改前置：这几件都 done / accepted 后桥当场叫本频道主角色接这件（只叫一次）；
                                          #   拒绝依赖自己、成环、板上和完成记录里都没有的编号；none 清掉（#2619）
   board update <编号> <状态> [分支/PR/路径] [谁] [--next 几点看]
@@ -135,7 +136,12 @@ def _read_locked(name="board.jsonl"):
     out = []
     for ln in lines:
         try:
-            out.append(json.loads(ln))
+            item = json.loads(ln)
+            if item.get("goal"):
+                item.setdefault("goal_owner", item.get("dispatcher") or "")
+                item.setdefault("goal_version", 1)
+                item.setdefault("user_paused", bool(item.get("halted")))
+            out.append(item)
         except ValueError:
             continue
     return out
@@ -256,6 +262,7 @@ def fmt(i):
     dep = "｜前置 " + "、".join(f"#{d}" for d in i["depends_on"]) if i.get("depends_on") else ""  # #2619
     if i.get("goal"):  # #2475：目标条目的前置就是当前一步
         dep = "｜当前一步 " + "、".join(f"#{d}" for d in i.get("depends_on") or []) + "｜做过 " + "、".join(f"#{d}" for d in i.get("goal_steps") or [])
+        dep = f"｜负责人 {i.get('goal_owner') or '待交棒'}" + dep
         dep += f"｜{i['tier_line']}" if i.get("tier_line") else ""  # 换人接手时的前任现任档位对照（#2839）
     return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{shown_status(i)}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
 
@@ -352,6 +359,8 @@ def _status_awaits_release(status):
 def wait_kind_of(it):
     """这条在等什么：user（等用户）、external（等外部）、release（等发布）、""（不在等）。
     唯一的判定处：_write 每次存 board.jsonl 都按它写 wait_kind，桥（core/team_task_board.go waitsOn）只读字段。"""
+    if it.get("user_paused"):
+        return ""
     if it.get("paused"):
         why = it.get("pause_why") or ""
         if why.startswith(WAIT_EXT):
@@ -652,7 +661,7 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None):
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False):
     """ws：th give 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
     assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，th give 取自
@@ -666,6 +675,10 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
             it["probe"] = True
         if depends_on:
             it["depends_on"] = _check_depends(nid, depends_on, cur + _read_locked("board-done.jsonl"))
+        if goal:
+            if not _viewer():
+                sys.exit("board goal 需要 CC_PROJECT 指明负责人")
+            it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []))
         if assigner:
             it["assigner"] = assigner
         if nxt:
@@ -735,6 +748,8 @@ def set_depends(nid, deps):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
+        if hit.get('goal'):
+            _retire_step_questions(cur, hit, deps)
         if deps:
             hit["depends_on"] = _check_depends(nid, deps, cur + _read_locked("board-done.jsonl"))
             if hit.get("goal"):  # 目标条目改前置 = 换当前一步，也记进做过的步（#2475）
@@ -771,14 +786,16 @@ def goal_step(gid, sid):
     with _locked():
         cur = _read_locked()
         g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
-        if g is None:
+        if g is None or g.get("user_paused"):
             return False
         if sid not in (g.get("goal_steps") or []):
             g.setdefault("goal_steps", []).append(sid)
+        _retire_step_questions(cur, g, [sid])
         g["depends_on"] = _check_depends(gid, [sid], cur + _read_locked("board-done.jsonl"))
         # 派出新一步就是在推进，不再算暂停：暂停留着，这一步收口后桥不叫人派下一步（goalWakeSuperseded），
         # 条目也会被当成闲置（12-10 #2496 标着暂停推进了一天，12-11 被自动收走，#2809）
-        for k in ("paused", "pause_why", "halted", "ask", "unpruned"):
+        _retire_ask(g, f"下一步 #{sid}")
+        for k in ("paused", "pause_why", "halted", "unpruned"):
             g.pop(k, None)
         g["at"] = _now()
         _write(cur)
@@ -808,16 +825,27 @@ def goal_tier(gid, rec, line=""):
 
 def add_goal(what, short_name, chat=None, step=None):
     """上一条目标条目，返回编号；给了 step 就把它记成第一步。"""
-    gid = add(what, "-", GOAL_STATUS, "主角色", chat=chat, short_name=short_name)
+    return add(what, "-", GOAL_STATUS, "主角色", chat=chat, short_name=short_name,
+               depends_on=[step] if step else None, goal=True)
+
+
+def goal_handoff(gid, target, why):
+    if not target or len(target.split()) != 1 or not why.strip():
+        sys.exit("交棒需要一个项目名和理由")
     with _locked():
         cur = _read_locked()
-        for i in cur:
-            if i["id"] == gid:
-                i["goal"] = True
+        goal = next((row for row in cur if row['id'] == gid and row.get('goal')), None)
+        if not goal:
+            sys.exit(f"没有未收口的目标 #{gid}")
+        old = goal['goal_owner']
+        if old == target:
+            return
+        goal['goal_owner'] = target
+        goal['goal_version'] += 1
+        goal.setdefault('goal_handoffs', []).append({'from': old, 'to': target, 'why': why,
+            'by': _viewer(), 'at': _bound_now(), 'version': goal['goal_version']})
         _write(cur)
-    if step:
-        goal_step(gid, step)
-    return gid
+        event(gid, 'goal_handoff', goal, f'{old} → {target}：{why}')
 
 
 def _split_depends(argv):
@@ -1099,6 +1127,13 @@ def pause(nid, why=None, ordered=False, fill=None):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
+        if hit.get("user_paused") and not ordered:
+            return False
+        if ordered and hit.get("goal"):
+            hit["user_paused"] = True
+            hit["goal_version"] += 1
+        if ordered or fill:
+            _retire_ask(hit, why or "暂停")
         hit["paused"] = hit["at"] = _now()
         hit["paused_at"] = _bound_now()
         hit["paused_by"] = os.environ.get("CC_PROJECT", "")
@@ -1172,13 +1207,36 @@ def ask_note(it):
     return f"：{a['title']}（整份见 {ask_file(it['id'])}）" if a and a.get("title") else ""
 
 
+def _retire_step_questions(rows, goal, current):
+    previous = set(goal.get('depends_on') or []) - set(current)
+    for row in rows:
+        if row.get('goal') and row['id'] != goal['id']:
+            previous.difference_update(row.get('depends_on') or [])
+    for row in rows:
+        if row['id'] in previous and row.get('chat') == goal.get('chat') and row.get('paused') and row.get('ask') and not row.get('goal'):
+            reason = f"目标 #{goal['id']} 已换步骤"
+            _retire_ask(row, reason)
+            row.update(pause_why=reason, halted=True)
+
+
+def _retire_ask(item, reason):
+    previous = item.pop('ask', None)
+    if previous:
+        path = ask_file(item['id'])
+        record = dict(previous, retired_at=_bound_now(), reason=reason)
+        if path.is_file():
+            record['text'] = path.read_text(encoding='utf-8')
+        item.setdefault('ask_history', []).append(record)
+
+
 def ask_save(nid, text, title):
     """存 #nid 的提问原文，条目记短标题和去向（先到主角色）。没有这条返回 False。"""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
-        if hit is None:
+        if hit is None or hit.get('user_paused'):
             return False
+        _retire_ask(hit, '新问题')
         f = ask_file(nid)
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(f".{os.getpid()}.tmp")
@@ -1205,7 +1263,7 @@ def ask_to_user(nid, plain=""):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
-        if hit is None or not hit.get("paused") or not (asking(hit) or wait_kind_of(hit) == "lead"):
+        if hit is None or hit.get('user_paused') or not hit.get("paused") or not (asking(hit) or wait_kind_of(hit) == "lead"):
             return None
         if not isinstance(hit.get("ask"), dict):  # 没走 th ask 停下的（两轮未过、老条目）也能转给用户（#2486）
             hit["ask"] = {"at": _bound_now()}
@@ -2122,7 +2180,7 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
             for key in ("done_at", "auto_pruned", "returned_at"):
                 hit.pop(key, None)
             cur.append(hit)
-        if at and _ts_before(at, hit.get("bound")):
+        if hit.get('user_paused') or (at and _ts_before(at, hit.get("bound"))):
             return False
         if hit.get("returned_at") and not (hit.get("ws") and _ts_before(hit["returned_at"], hit.get("bound"))):
             if bound is not None:
@@ -2133,6 +2191,7 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
         hit.pop("review_rejected", None)  # A new handback supersedes the earlier rejection.
         hit.pop("pause_req", None)  # 停手的那一轮交回了
         hit.pop("pause_req_at", None)
+        _retire_ask(hit, '已交回')
         hit["status"], hit["at"] = "已交回待验收", _now()
         if hit.get("chat"):
             hit["sk"] = hit["chat"]
@@ -2395,6 +2454,8 @@ def restore(snap):
         k = next((n for n, i in enumerate(cur) if i["id"] == snap.get("id")), None)
         if k is None:
             return False
+        if cur[k].get('goal_version') != snap.get('goal_version'):
+            return False
         cur[k] = json.loads(json.dumps(snap))
         _write(cur)
     return True
@@ -2457,7 +2518,7 @@ def unhold(nids, at=None, landed=None):
     return cleared
 
 
-def resume(nid, checked=False):
+def resume(nid, checked=False, automatic=False):
     """None：没有这条；False：它没在暂停也没在待办；True：已恢复。"""
     if not checked:
         check_task(nid, "resume")
@@ -2466,10 +2527,15 @@ def resume(nid, checked=False):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None or not (hit.get("paused") or hit.get("backlog")):
             return None if hit is None else False
+        if automatic and hit.get('user_paused'):
+            sys.exit(f'目标 #{nid} 已叫停，先 board resume {nid}')
         hit.pop("paused", None)
         hit.pop("pause_why", None)
         hit.pop("halted", None)
-        hit.pop("ask", None)  # 答复到了：这次提问结束（原文文件留着，下次提问覆盖）
+        if hit.get('user_paused'):
+            hit['user_paused'] = False
+            hit['goal_version'] += 1
+        _retire_ask(hit, '恢复')
         hit.pop("pr_news", None)  # 合并请求新动静已随交回带走（pr_seen 留着，不重复叫）
         hit.pop("backlog", None)
         hit.pop("backlog_why", None)
@@ -2496,6 +2562,9 @@ def backlog(nid, why=None):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return None
+        if hit.get('user_paused'):
+            sys.exit(f'目标 #{nid} 已叫停，先 board resume {nid}')
+        _retire_ask(hit, '待办')
         hit["backlog"] = hit["at"] = _now()
         hit.pop("paused", None)  # 从暂停挪进待办：团队板的「暂停 N 件」不能再算它
         hit.pop("pause_why", None)
@@ -2528,6 +2597,9 @@ def done(nid, rework=None, why=None, cross_channel_why=None):
         if hit is None:
             return False
         rest = [i for i in cur if i["id"] != nid]
+        if hit.get('goal'):
+            _retire_step_questions(rest, hit, [])
+        _retire_ask(hit, '已收口')
         _wake_dependents(rest, nid, "已收口")
         _write(rest)
         tid = hit.pop("guard", None)  # 交回了：撤兜底
@@ -2791,7 +2863,7 @@ def pr_final(numbers, now=None, repo=None):
 
 def prune_why(i, its, now, prs, idle_after=None):
     """暂停条目该自动收起返回原因；不收返回 None。prs = pr_final 的结果（{} = 不按 PR 判）。"""
-    if i.get("returned_at") or i.get("review_rejected") or not i.get("paused") or _asking(i) or queued(i.get("id")):
+    if i.get('user_paused') or i.get("returned_at") or i.get("review_rejected") or not i.get("paused") or _asking(i) or queued(i.get("id")):
         return None  # 提问等答复的一律不收
     if i.get("unpruned"):
         prs, its = {}, []  # 手动找回过（resume 被拒仍暂停）：①② 的事实不会变，不再按它们收；③从找回时刻重新计，再暂停时清掉
@@ -3042,7 +3114,7 @@ def main(argv):
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
         ids = {int(x.lstrip("#")) for x in argv[1:] if x.lstrip("#").isdigit()}
         _say_pruned(auto_prune(check_pr=False, skip=ids))
-    if cmd in WRITE_CMDS:  # 别的频道派的活，这里不改（#836）
+    if cmd in WRITE_CMDS or cmd == 'goal-handoff':  # 别的频道派的活，这里不改（#836）
         refuse_foreign(
             [x for x in argv[1:] if x.lstrip("#").isdigit()][:None if cmd in ("backlog", "hold") else 1],
             allow_cross_channel=(cmd == "done" and bool(cross_why)),
@@ -3058,6 +3130,9 @@ def main(argv):
                 sys.exit(f"不加：{why}。用完成通知，或在原条目上 board update / later <编号>")
             nid = add(*argv[1:5], nxt=nxt, short_name=short_name, depends_on=depends_on)
             print(f"#{nid}")
+        elif cmd == 'goal-handoff' and len(argv) == 4:
+            goal_handoff(int(argv[1].lstrip('#')), argv[2].strip(), argv[3])
+            print(f'目标负责人 {argv[2]}')
         elif cmd == "depends" and len(argv) == 3:
             nid = int(argv[1].lstrip("#"))
             deps = [] if argv[2].strip().lower() == "none" else _parse_depends(argv[2])

@@ -133,7 +133,12 @@ func (w *handoffWatch) retryWaitingExternal(now time.Time) {
 			continue
 		}
 		seen[e.team.dir] = true
-		for _, it := range readTeamTaskBoard(e.team.dir) {
+		items := readTeamTaskBoard(e.team.dir)
+		blocked := followBlocked(items)
+		for _, it := range items {
+			if blocked[it.ID] {
+				continue
+			}
 			if !it.waitingExternal() || it.WS != "" || it.Chat == "" || (!it.restartCame(StartTime) && (it.WaitUntil <= 0 || now.Unix() < it.WaitUntil)) {
 				continue
 			}
