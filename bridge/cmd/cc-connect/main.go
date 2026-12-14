@@ -255,6 +255,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"features":     runFeatures,
 	"isolation":    runIsolation,
 	"rules":        runRules,
+	"computer":     runComputer,
 	scope.ServeArg: runMCPTap, // bridge tools over MCP stdio (mcp_tap.go)
 
 	scope.FenceCheckArg: runFenceCheck, // folder fence path check for the fence-guard hook (fence_check.go)
@@ -563,7 +564,8 @@ func runMain() {
 	go core.EnsureToolsUV(cfg.DataDir)
 	var cuaHost *core.CuaDriverHost
 	if core.IsDesktop() {
-		cuaHost = core.StartCuaDriverHost(cfg.DataDir)
+		// #2989: off by default — only a driver installed by `bothouse computer install` starts
+		cuaHost = core.StartCuaDriverHostIfInstalled(cfg.DataDir)
 		core.SetGlobalCuaDriverHost(cuaHost)
 	}
 	publishHubTeamRuntime(cfg)
@@ -2029,6 +2031,10 @@ Commands:
     status           Show isolation state and rules
     enable/disable   Turn channel_isolation.enabled on or off in config.toml
     set / remove     Configure blocked roles for a channel
+
+  computer           Computer use (desktop app; off until installed)
+    install          Download the pinned cua-driver, check SHA-256, turn computer use on
+    status           Show whether the driver is installed, its version and path
 
   update             Check for updates and upgrade the binary (--pre for beta)
   check-update       Check if a newer version is available

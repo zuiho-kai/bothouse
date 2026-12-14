@@ -221,25 +221,33 @@ def _transcript_names(agent_ids, start):
     桥的记录里最新那条不带名字，靠这里补；不是 Claude 的主角色找不到就只写「用户」。"""
     import datetime as dt
     pairs = []
-    for aid in dict.fromkeys(agent_ids):
-        for f in sorted(Path.home().glob(f".claude/projects/*/{aid}.jsonl")):
-            for line in open(f, encoding="utf-8"):
-                try:
-                    o = json.loads(line)
-                except ValueError:
-                    continue
-                if o.get("type") != "user" or not o.get("timestamp"):
-                    continue
-                text = _jsonl_text((o.get("message") or {}).get("content"))
-                m = _HDR.search(text)
-                if not m or m.group(1) in _BOT_SENDERS:
-                    continue
-                when = dt.datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).astimezone()
-                if when < start:
-                    continue
-                _, _, own = latest_parts(text[m.end():])
-                if own:
-                    pairs.append((own, m.group(2)))
+    # 会话 id 可上千、projects 下目录也上千：每个 id 各 glob 一遍是 id×目录 次 scandir（#3060 实测 845×1369，th say 卡 3 分钟）。
+    # 只扫一遍目录按文件名挑；文件最后修改早于时间窗起点的，里面不会有窗内消息，不读。
+    want = {f"{aid}.jsonl" for aid in agent_ids}
+    root = Path.home() / ".claude" / "projects"
+    since = start.timestamp()
+    files = []
+    for d in (os.scandir(root) if root.is_dir() else ()):
+        if d.is_dir():
+            files += [e.path for e in os.scandir(d.path) if e.name in want and e.stat().st_mtime >= since]
+    for f in sorted(files):
+        for line in open(f, encoding="utf-8"):
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if o.get("type") != "user" or not o.get("timestamp"):
+                continue
+            text = _jsonl_text((o.get("message") or {}).get("content"))
+            m = _HDR.search(text)
+            if not m or m.group(1) in _BOT_SENDERS:
+                continue
+            when = dt.datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).astimezone()
+            if when < start:
+                continue
+            _, _, own = latest_parts(text[m.end():])
+            if own:
+                pairs.append((own, m.group(2)))
     return _unique_senders(pairs)
 
 

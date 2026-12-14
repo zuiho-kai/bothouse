@@ -60,6 +60,9 @@ func parseMCPTapArgs(args []string) (cli string, desktop, showHelp bool, err err
 			desktop = true
 		case "--no-desktop":
 			desktop = false
+		case "--computer":
+			// the bridge started the installed computer-use driver (#2989); internal mount arg
+			core.SetComputerUseEnabled(true)
 		case "--cli":
 			if i+1 >= len(args) {
 				return "", false, false, errors.New("missing --cli value")

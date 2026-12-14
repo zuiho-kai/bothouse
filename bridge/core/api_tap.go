@@ -76,6 +76,9 @@ type TapTool struct {
 	// ExcludeCLIs lists CLI adapter names (e.g. "codex") that must not see this tool because they
 	// provide native support.
 	ExcludeCLIs []string
+	// Enabled, when non-nil and returning false, hides this tool (e.g. computer use before the
+	// user installed its driver, #2989).
+	Enabled func() bool
 	// Approval says whether this call needs the user's approval, and what it is about to do
 	// (one line, shown on the permission prompt). Nil means the tool never asks.
 	Approval func(args json.RawMessage) (what string, ask bool)
@@ -125,6 +128,9 @@ func TapTools() []TapTool {
 func CheckTapToolAvailable(t TapTool, cli string, desktop bool) error {
 	if t.DesktopOnly && !desktop {
 		return ErrDesktopRequired
+	}
+	if t.Enabled != nil && !t.Enabled() {
+		return fmt.Errorf("bridge tool %s is not enabled", t.Name)
 	}
 	if cli != "" && slices.Contains(t.ExcludeCLIs, cli) {
 		return fmt.Errorf("bridge tool %s is disabled for %s (use native capability)", t.Name, cli)
@@ -337,6 +343,16 @@ func tapAskLineForSession(e *Engine, sessionKey string) *tapAskLine {
 	return line
 }
 
+// tapTurnInRetiringPeer: the chat's turn runs in a retiring bridge process (#2481 handover). That
+// process gave api.sock to the new one, so the turn's /tap calls arrive here while its permission
+// flow (tap ask line, pending prompt, the platform's answer) stays there (#3061).
+func tapTurnInRetiringPeer(e *Engine, sessionKey string) bool {
+	if e == nil || sessionKey == "" {
+		return false
+	}
+	return peerBusyOn(e, sessionKey) || peerBusyOn(e, e.interactiveKeyForSessionKey(sessionKey))
+}
+
 func sendTapPermissionEvent(ctx context.Context, line *tapAskLine, ev Event) (PermissionResult, error) {
 	answer := make(chan PermissionResult, 1)
 	tapWaiters.Store(ev.RequestID, answer)
@@ -365,6 +381,12 @@ func sendTapPermissionEvent(ctx context.Context, line *tapAskLine, ev Event) (Pe
 func askTapApproval(ctx context.Context, e *Engine, call TapCall, what string, alwaysAsk bool) error {
 	line := tapAskLineForSession(e, call.Caller.SessionKey)
 	if line == nil {
+		if tapTurnInRetiringPeer(e, call.Caller.SessionKey) {
+			return fmt.Errorf("%s needs the user's approval, but this chat's turn is still running in the previous bridge process, "+
+				"which is finishing its turns after a bridge update; an approval cannot be asked from here into that turn. "+
+				"Do not retry it in this turn: finish this turn without the tool (say what is left), and call it again in the chat's next turn, "+
+				"which the new bridge process runs and can ask in", call.Tool)
+		}
 		return fmt.Errorf("%s needs the user's approval, and this session has no running turn to ask in", call.Tool)
 	}
 

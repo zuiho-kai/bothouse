@@ -9,6 +9,7 @@ import (
 )
 
 func TestComputerToolsGatingAndExclusions(t *testing.T) {
+	enableComputerUseForTest(t)
 	if HasTapToolsFor("claudecode", false) {
 		t.Fatal("non-desktop runtime must not expose desktop-only bridge tools")
 	}
@@ -48,6 +49,7 @@ func TestComputerToolsGatingAndExclusions(t *testing.T) {
 }
 
 func TestComputerToolRequiresDesktopAndRejectsCodex(t *testing.T) {
+	enableComputerUseForTest(t)
 	SetDesktopTray(false)
 	SetDesktopHeadless(false)
 	oldExe := installedProgramPath
@@ -69,6 +71,7 @@ func TestComputerToolRequiresDesktopAndRejectsCodex(t *testing.T) {
 }
 
 func TestComputerToolForegroundApprovalAndAppCache(t *testing.T) {
+	enableComputerUseForTest(t)
 	oldAppCachePID := cuaAppNamesByPID
 	oldAppCacheWin := cuaAppNamesByWin
 	oldAppCacheSnap := cuaAppNamesBySnap
@@ -113,6 +116,7 @@ func TestComputerToolForegroundApprovalAndAppCache(t *testing.T) {
 }
 
 func TestComputerToolRejectsAutoForegroundFallbackAndAutoRetry(t *testing.T) {
+	enableComputerUseForTest(t)
 	oldExe := installedProgramPath
 	installedProgramPath = func() (string, error) { return "/Applications/Bothouse.app/Contents/MacOS/bothouse", nil }
 	t.Cleanup(func() { installedProgramPath = oldExe })
@@ -167,6 +171,7 @@ func TestComputerToolRejectsAutoForegroundFallbackAndAutoRetry(t *testing.T) {
 }
 
 func TestComputerToolForwardsImageAndTextContent(t *testing.T) {
+	enableComputerUseForTest(t)
 	oldExe := installedProgramPath
 	installedProgramPath = func() (string, error) { return "/Applications/Bothouse.app/Contents/MacOS/bothouse", nil }
 	t.Cleanup(func() { installedProgramPath = oldExe })
@@ -218,6 +223,7 @@ func (p *captureCancelPlatform) Send(ctx context.Context, replyCtx any, content 
 }
 
 func TestAlwaysAskPermissionBypassesApproveAll(t *testing.T) {
+	enableComputerUseForTest(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	e := NewEngine("test", nil, nil, "", LangEnglish)
@@ -252,4 +258,11 @@ func TestAlwaysAskPermissionBypassesApproveAll(t *testing.T) {
 	if !strings.Contains(sent, "操作电脑（前台控制）：Calculator") {
 		t.Fatalf("expected permission prompt reply on platform, got %q", sent)
 	}
+}
+
+// enableComputerUseForTest stands for an installed driver whose host the bridge started (#2989).
+func enableComputerUseForTest(t *testing.T) {
+	t.Helper()
+	SetComputerUseEnabled(true)
+	t.Cleanup(func() { SetComputerUseEnabled(false) })
 }

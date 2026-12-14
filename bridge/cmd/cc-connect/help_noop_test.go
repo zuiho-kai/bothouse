@@ -44,6 +44,7 @@ var helpNoopSubcommands = [][]string{
 	{"daemon", "install"}, {"daemon", "uninstall"}, {"daemon", "start"}, {"daemon", "stop"}, {"daemon", "restart"},
 	{"feishu", "setup"}, {"feishu", "new"}, {"feishu", "bind"},
 	{"weixin", "setup"}, {"weixin", "new"}, {"weixin", "bind"},
+	{"computer", "install"}, {"computer", "status"},
 	{"setup", "apply"}, {"setup", "dsh"}, {"setup", "hub"}, {"setup", "hooks"}, {"setup", "lead"}, {"setup", "tools"},
 }
 

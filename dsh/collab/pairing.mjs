@@ -499,7 +499,10 @@ export function requestJSON({ host, port, path, method = 'GET', body, headers = 
  * to, file mode 0600); temporary ones live in memory only.
  */
 export class PairClient {
-  constructor({ file, now = Date.now, port = PAIR_PORT, request = requestJSON, name = hostname(), grace = UNTIL_GRACE_MS, dial, near = () => [] }) {
+  // #3061: the name the other computer lists this one under is what people call it (macOS
+  // ComputerName), the same one the host side answers hello with, not the raw hostname (on a Mac
+  // with Tailscale MagicDNS that is the long *.ts.net name).
+  constructor({ file, now = Date.now, port = PAIR_PORT, request = requestJSON, name = computerName(), grace = UNTIL_GRACE_MS, dial, near = () => [] }) {
     this.grace = grace;
     // #2902: same-Wi-Fi links go over an encrypted WebRTC data channel (lan-link.mjs dialLan); the
     // open channel per link, and how to find a remembered computer again when its IP changed.

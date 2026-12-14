@@ -27,3 +27,20 @@ func TestParseMCPTapArgsUsesParentDesktopFlagOnly(t *testing.T) {
 		t.Fatalf("with --no-desktop: cli=%q desktop=%v help=%v err=%v", cli, desktop, help, err)
 	}
 }
+
+// #2989: the bridge mounts mcp-tap with --computer only after it started the installed driver.
+func TestParseMCPTapArgsComputerFlag(t *testing.T) {
+	t.Cleanup(func() { core.SetComputerUseEnabled(false) })
+	if _, _, _, err := parseMCPTapArgs([]string{"--cli", "claudecode", "--desktop"}); err != nil {
+		t.Fatal(err)
+	}
+	if core.ComputerUseEnabled() {
+		t.Fatal("computer use on without --computer")
+	}
+	if _, _, _, err := parseMCPTapArgs([]string{"--cli", "claudecode", "--desktop", "--computer"}); err != nil {
+		t.Fatal(err)
+	}
+	if !core.ComputerUseEnabled() {
+		t.Fatal("--computer must turn the computer tools on in the mcp-tap child")
+	}
+}
