@@ -10,7 +10,7 @@ vi.mock('@/api/dsh', () => ({
   getDSHSummary: vi.fn(async () => { throw new Error('x'); }), dshStatus: () => 'running', connectedSources: () => [],
   listDSHMembers: vi.fn(async () => ({ members: [] })),
   createDSHMember: vi.fn(), updateDSHMember: vi.fn(), deleteDSHMember: vi.fn(),
-  getDSHModelRoutes: vi.fn(async () => ({ routes: [] })), getDSHCliOptions: vi.fn(),
+  getDSHModelRoutes: vi.fn(async () => ({ routes: [] })),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh' } }) }));
 
