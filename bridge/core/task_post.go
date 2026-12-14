@@ -18,6 +18,8 @@ import (
 // holds it), and its test had no thread copy, so it passed while the posts went on (#2133).
 type taskPoster struct{ e *Engine }
 
+type workspaceTurnClaimKey struct{}
+
 // taskPostKind is what a line is to the task post.
 type taskPostKind int
 
@@ -44,9 +46,14 @@ func (tp taskPoster) post(ctx context.Context, p Platform, session string, kind 
 	if !tp.admits(kind, text) {
 		return
 	}
-	if stage := workspaceStage(firstPlainLine(text)); stage != "" && e.progressOn.Load() {
+	claim, bound := ctx.Value(workspaceTurnClaimKey{}).(string)
+	stage := workspaceStage(firstPlainLine(text))
+	if bound || stage != "" && e.progressOn.Load() {
 		claims := e.workspaceOpenHandoffs(session)
-		if len(claims) == 1 {
+		if bound && len(claims) > 0 && (len(claims) != 1 || teamHandoffID(claims[0]) != claim) {
+			return
+		}
+		if len(claims) == 1 && stage != "" && e.progressOn.Load() {
 			queueWorkspaceStage(e, p, teamChatKey(session), claims[0], stage)
 		}
 	}

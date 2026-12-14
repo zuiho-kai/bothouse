@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,7 +43,13 @@ func TestWorkspaceStageEvidence3106(t *testing.T) {
 
 func TestReworkStageMissingEvidence3106(t *testing.T) {
 	for verdict, want := range map[string]MsgKey{
-		"还缺：登录后能否继续发送。": MsgStageSignInSend,
+		"还缺：长时进度说明有变化的事实。只知道排队就发相同空话。": MsgStageProgressDetail,
+		"还缺：看不出哪件做到哪一步。":               MsgStageProgressDetail,
+		"还缺：旧草稿让添加入口跳错。其余走查仍有超时。":      MsgStageDraftNavigation,
+		"还缺：打开了错误的页面。":                 MsgStageNavigation,
+		"还缺：走查记录。":                     MsgStageRecheck,
+		"能定：草稿跳错已修复。还缺：其他。下一棒：核对具体进度。": MsgStageRework,
+		"还缺：登录后能否继续发送。":                MsgStageSignInSend,
 		"能定：对照已完成。还缺：非作者四态验收和授权返回证据。无法判定登录后能否继续。下一棒：确认能继续发送。": MsgStageIndependentSend,
 		"还缺：非作者实测登录后能否继续发送。":             MsgStageIndependentSend,
 		"还缺：非作者登录回跳验证。":                  MsgStageIndependentSignIn,
@@ -56,6 +63,33 @@ func TestReworkStageMissingEvidence3106(t *testing.T) {
 		if got := reworkStage(verdict); got != want {
 			t.Errorf("%q: got %q, want %q", verdict, got, want)
 		}
+	}
+}
+
+func TestWorkspaceStageTurnClaim3106(t *testing.T) {
+	engine, platform, _, _ := heldFixture(t)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	workspace := teamChatKey(exitWSKey)
+	group := stageGroup{engine.dataDir, chat}
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "test", 46); err != nil {
+		t.Fatal(err)
+	}
+	post := func(claim string) {
+		ctx := context.WithValue(engine.ctx, workspaceTurnClaimKey{}, claim)
+		engine.taskPoster().post(ctx, platform, workspace, taskPostStage, "改动已合入")
+		flushStages(group)
+	}
+	post("previous")
+	post("")
+	if got := platform.sentTo(chat); len(got) != 0 {
+		t.Fatalf("old turn reached a new claim: %q", got)
+	}
+	claim := engine.workspaceHandoffID(workspace)
+	post(claim)
+	post(claim)
+	if got := platform.sentTo(chat); len(got) != 1 || !strings.Contains(got[0], engine.i18n.T(MsgStageMerged)) {
+		t.Fatalf("current merge = %q", got)
 	}
 }
 

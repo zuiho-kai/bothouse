@@ -153,6 +153,9 @@ func (w *handoffWatch) workspaceNews(key string, h TeamHandoff, since, now time.
 
 // saidNews: the workspace's newest words not before from and not older than progressSaidMaxAge.
 func (w *handoffWatch) saidNews(key string, h TeamHandoff, from, now time.Time) (string, time.Time) {
+	if from.Before(h.At) {
+		from = h.At
+	}
 	if min := now.Add(-progressSaidMaxAge); from.Before(min) {
 		from = min
 	}

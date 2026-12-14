@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -78,6 +79,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return
+	}
+	if turn.state.handoffID != "" || e.isTeamWorkspaceChat(turn.sessionKey) {
+		turn.outputCtx = context.WithValue(turn.outputCtx, workspaceTurnClaimKey{}, turn.state.handoffID)
 	}
 	turn.sendOutput = func(p Platform, replyCtx any, content string) {
 		_ = authorizedOutput(turn.outputCtx, func() error { return e.sendWithContextForWorkspace(turn.outputCtx, p, replyCtx, content, "") })

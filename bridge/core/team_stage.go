@@ -52,6 +52,8 @@ func workspaceStage(text string) MsgKey {
 var stageRetry = regexp.MustCompile(`重试|此前|之前|上次|上轮|旧提醒|曾经|已恢复|已解决|已排除|已修复|已绕过`)
 var missingSection = regexp.MustCompile(`还缺\s*[:：]`)
 var signInReturn = regexp.MustCompile(`(?:授权|登录)(?:完成|成功)?后?(?:返回|回跳|回调)|(?:授权|登录)后[^。；\n]{0,12}继续`)
+var wrongDestination = regexp.MustCompile(`跳错|跳转(?:错误|异常|不对|到错误)|进入了?错误(?:的)?页面|打开了?错误(?:的)?页面|页面不对`)
+var missingProgress = regexp.MustCompile(`(?:进度|进展|通知|汇报|回报)[^。；\n]{0,24}(?:空话|不具体|变化的事实|做到哪|实质进展|重复同一句)|(?:具体|实质|有变化)的?(?:进展|进度)|看不出[^。；\n]{0,12}做到哪`)
 
 func reworkStage(verdict string) MsgKey {
 	beforeNext, next, _ := strings.Cut(verdict, "下一棒")
@@ -74,11 +76,17 @@ func reworkStage(verdict string) MsgKey {
 			return MsgStageSignInSend
 		}
 		return MsgStageSignIn
+	case wrongDestination.MatchString(missing) && strings.Contains(missing, "草稿"):
+		return MsgStageDraftNavigation
+	case wrongDestination.MatchString(missing):
+		return MsgStageNavigation
+	case missingProgress.MatchString(missing):
+		return MsgStageProgressDetail
 	case independent:
 		return MsgStageIndependent
 	case strings.Contains(missing, "对照"), strings.Contains(missing, "对比"):
 		return MsgStageCompare
-	case strings.Contains(missing, "实测"), strings.Contains(missing, "复验"), strings.Contains(missing, "复走"), strings.Contains(missing, "验证"):
+	case strings.Contains(missing, "实测"), strings.Contains(missing, "复验"), strings.Contains(missing, "复走"), strings.Contains(missing, "验证"), strings.Contains(missing, "走查"):
 		return MsgStageRecheck
 	}
 	return MsgStageRework
