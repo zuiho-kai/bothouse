@@ -329,6 +329,9 @@ def proposal_listing(text, records=None, cmd=None, bot="", key=""):
     rows.extend(cap for count, cap in matches[:3] if count >= 2 or (count and len(keywords) == 1))
     if not rows and PROPOSAL.search(text):
         rows.extend(caps[:3])
+    if COMPARE.search(text) and not DISPATCH.search(text) and not PROPOSAL.search(text):
+        return ["用户在问差别。用几句话直接回答，先逐项说我们已有的相关能力、何时触发、作用于谁和反馈如何生效。"
+                "最后只说有证据的差异，其余写未核实。不推测对方做法，不列派工方案。"] + rows
     if not rows:
         rows.append("- 系统目录和同类事项未匹配。其他来源列出的功能仍须逐项核对，不能由此判定缺失。")
     return ["比较、提方案或派工前，先核对现成实现、在做事项和历次取舍。区分已实现、已启用和实测，核对触发时机和覆盖范围。"

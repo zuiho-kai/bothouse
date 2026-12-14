@@ -60,12 +60,24 @@ class ProposalInventory(unittest.TestCase):
                 caps = ctxsvc.memory_caps([self.root], None)
                 block, = ctxsvc.proposal_items("别人家按兴趣给人挑帖子，和咱们比还差啥？", caps=caps)
                 details = ctxsvc.as_doc(block)["desc"]
-                self.assertIn("系统目录和同类事项未匹配", details)
+                self.assertNotIn("系统目录和同类事项未匹配", details)
+                self.assertIn("不能据此认定新内容发布时会实时分发", details)
+                self.assertNotIn("只派确认缺的部分", details)
                 self.assertIn("自报只记引用，不算赞", details)
                 self.assertIn(expected, details)
                 self.assertNotIn("能力未核实", details)
                 if not enabled:
                     self.assertNotIn("已配置每天", details)
+
+    def test_comparison_prioritizes_live_evidence_without_losing_tasks(self):
+        caps = [{"desc": "- 当前运行情况"}]
+        block, = ctxsvc.proposal_items("对比一下按兴趣选帖的效果", caps=caps)
+        self.assertLess(block["desc"].index("当前运行情况"), block["desc"].index("#101"))
+        self.records.clear()
+        block, = ctxsvc.proposal_items("工具有什么差别？")
+        self.assertIn("未匹配", block["desc"])
+        block, = ctxsvc.proposal_items("对比后安排开发按兴趣选帖", caps=caps)
+        self.assertIn("只派确认缺的部分", block["desc"])
 
     def test_previously_rejected_direction(self):
         folder = self.root / "feed"
