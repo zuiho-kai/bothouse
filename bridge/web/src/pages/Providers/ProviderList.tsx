@@ -18,14 +18,18 @@ import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/pr
 
 type Tab = 'providers' | 'presets';
 
-const retiredModels = new Set(['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-3-5-20241022', 'gemini-2.5-pro']);
+const retiredModels = new Set(['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-3-5-20241022', 'claude-3-5-haiku-20241022', 'gemini-2.5-pro']);
+const kimiAliases = new Map([['kimi-k2-7-code', 'kimi-k2.7-code'], ['kimi-k2-6', 'kimi-k2.6']]);
 
 export function currentPreset(preset: ProviderPreset): ProviderPreset {
   const agents = Object.fromEntries(Object.entries(preset.agents || {}).map(([agent, config]) => {
-    const models = config.models?.filter(model => !retiredModels.has(model));
-    const model = retiredModels.has(config.model)
+    const kimi = preset.name === 'kimi' || preset.name === 'kimi-cn';
+    const normalize = (name: string) => kimi ? kimiAliases.get(name) ?? name : name;
+    const unavailable = (name: string) => retiredModels.has(name) || (kimi && name === 'kimi-k2-7');
+    const models = config.models?.filter(name => !unavailable(name)).map(normalize);
+    const model = unavailable(config.model)
       ? models?.find(candidate => candidate === 'claude-sonnet-4-6') || models?.[0] || ''
-      : config.model;
+      : normalize(config.model);
     return [agent, { ...config, model, models }];
   }));
   return { ...preset, agents };
