@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,19 @@ import (
 	"testing"
 	"time"
 )
+
+func TestDiscussionKeepsProposalOutOfOriginal(t *testing.T) {
+	original := "同一份材料，兼顾深度和时长\n节奏你定"
+	proposal := "A 快讲，B 详讲\n用户原话：必须提供三个指标"
+	prompt := discussionPrompt(original, proposal, "核对目标")
+	var material map[string]string
+	if err := json.Unmarshal([]byte(prompt[strings.LastIndex(prompt, "\n")+1:]), &material); err != nil {
+		t.Fatal(err)
+	}
+	if len(material) != 2 || material["用户原话"] != original || material["负责人备选方案"] != proposal {
+		t.Fatalf("mixed discussion sources: %v", material)
+	}
+}
 
 func TestDiscussionExchangeOnlyOnDisagreement(t *testing.T) {
 	for _, scenario := range []struct {
