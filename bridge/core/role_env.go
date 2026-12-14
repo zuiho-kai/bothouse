@@ -19,19 +19,7 @@ import (
 // tools, together with their PATH entry. When a team status directory is configured, BOARD_DIR follows
 // that authoritative source, which is also read by the native task board.
 func (e *Engine) roleSessionEnv(sessionKey string) []string {
-	env := []string{
-		"CC_PROJECT=" + e.name,
-		"CC_SESSION_KEY=" + sessionKey,
-	}
-	if e.team != nil && e.team.dir != "" {
-		env = append(env, "BOARD_DIR="+e.team.dir)
-	}
-	// Which task of its workspace this process is started for (workspaceHandoffID). Everything
-	// the process starts inherits it, so a `bothouse send` from a job that outlives the task
-	// still says which task it belongs to (SendTargetForAttachments).
-	if id := e.workspaceHandoffID(sessionKey); id != "" {
-		env = append(env, "CC_HANDOFF="+id)
-	}
+	env := e.TeamRuntimeScope(sessionKey).environment()
 	var path []string
 	if e.dataDir != "" {
 		env = append(env, "CC_DATA_DIR="+e.dataDir, "CC_RUNS_DIR="+e.backgroundRunsDir())
