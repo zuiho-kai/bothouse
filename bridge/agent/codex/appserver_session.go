@@ -1154,6 +1154,23 @@ func (s *appServerSession) Alive() bool {
 	return s.alive.Load()
 }
 
+func (session *appServerSession) CloseIdle() error {
+	session.alive.Store(false)
+	session.procMu.Lock()
+	input := session.stdin
+	session.stdin = nil
+	session.procMu.Unlock()
+	if input != nil {
+		if err := input.Close(); err != nil {
+			slog.Warn("codex app-server: closing idle input failed", "error", err)
+		}
+	}
+	session.wg.Wait()
+	session.cancel()
+	session.closeOnce.Do(func() { close(session.events) })
+	return nil
+}
+
 func (s *appServerSession) Close() error {
 	s.CloseSubTasks()
 	s.alive.Store(false)

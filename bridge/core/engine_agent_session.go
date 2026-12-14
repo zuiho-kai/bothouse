@@ -368,7 +368,11 @@ func (e *Engine) cleanupInteractiveStateForIdleToken(sessionKey string, expected
 	}
 	// This is a process close, not a conversation reset. A message queued during
 	// close must be adopted by the replacement state, not reported as dropped.
-	e.closeAgentSessionAndSignal(sessionKey, agentSession, closed)
+	if idle, ok := agentSession.(interface{ CloseIdle() error }); ok {
+		e.closeAgentSessionBy(sessionKey, agentSession, closed, idle.CloseIdle)
+	} else {
+		e.closeAgentSessionAndSignal(sessionKey, agentSession, closed)
+	}
 	<-closed
 
 	e.interactiveMu.Lock()
