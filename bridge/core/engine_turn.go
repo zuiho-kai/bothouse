@@ -600,6 +600,12 @@ func drainWithRestore(e *Engine, postRestore func(), state *interactiveState, se
 	state.mu.Unlock()
 	postRestore()
 	state.mu.Lock()
+	if !state.stopped && state.agentSession != nil {
+		state.resetHandoff = false
+		state.retireAfterTurn = false
+		state.mu.Unlock()
+		return e.drainPendingMessages(state, session, sessions, interactiveKey)
+	}
 	held := state.pendingMessages
 	state.pendingMessages = nil
 	state.mu.Unlock()

@@ -250,7 +250,6 @@ func (t *modelTiers) acceptModel(agent Agent, item *teamTaskBoardItem, worker st
 // applyAcceptModel switches the idle chat session of an acceptance wake to job.Model for
 // the acceptance turn and returns a restore callback that puts the prior model/tier state back.
 func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey string, agent Agent, sessions *SessionManager) (restore func()) {
-	restore = func() {}
 	t := e.tiers
 	if job.ReportID == "" || job.Model == "" {
 		return
@@ -269,22 +268,19 @@ func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey strin
 	if job.Model == t.taskModel {
 		effort, tier = t.taskEffort, tierTask
 	}
-	t.pick(interactiveKey, tierTask, now)
 	from, switched := switchSessionModel(e, sessionKey, interactiveKey, agent, sessions, job.Model, effort, tier)
 	slog.Info("report accept: review turn model", "job", job.ID, "board", job.ReplyBoard, "session", sessionKey,
 		"from", from, "model", job.Model, "switched", switched)
-	var applied sessionModelSelection
-	if switched {
-		applied, _ = snapshotSessionSelection(e, sessionKey)
+	if !switched {
+		return nil
 	}
+	t.pick(interactiveKey, tierTask, now)
+	applied, _ := snapshotSessionSelection(e, sessionKey)
 	return func() {
 		if t.manual(interactiveKey, time.Now()) {
 			return
 		}
 		t.restoreTask(interactiveKey, prevLastTask, hadLastTask, now)
-		if !switched {
-			return
-		}
 		restored, err := restoreSessionModelState(e, sessionKey, applied, prevSel, hadPrev)
 		if err != nil {
 			slog.Warn("report accept: model restore failed", "job", job.ID, "session", sessionKey, "error", err)
@@ -307,7 +303,7 @@ func acceptTurnModel(e *Engine, job *TimerJob, sessionKey, interactiveKey string
 	if _, ok := agent.(ModelSwitcher); !ok || strings.EqualFold(from, job.Model) {
 		slog.Info("report accept: review turn model", "job", job.ID, "board", job.ReplyBoard, "session", sessionKey,
 			"from", from, "model", job.Model, "switched", false)
-		return func() {}
+		return nil
 	}
 	e.setTurnModel(interactiveKey, job.Model)
 	e.cleanupInteractiveState(interactiveKey)
