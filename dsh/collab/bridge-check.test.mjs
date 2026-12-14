@@ -3,10 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Bridge, blockingItems, checkPoster, prepText, wikiProblem } from './bridge.mjs';
+import { Bridge, USER_QUIT_MARKER, blockingItems, checkPoster, prepText, wikiProblem } from './bridge.mjs';
 
 /** A fake bridge management server; gate: { running, status }, start: what POST /setup/gate/start answers (or a function giving it). */
 async function fakeBridge({ gate, start }) {
@@ -169,6 +169,27 @@ test('#1884 revive: the bridge is gone → started again; up again → nothing s
     await b.revive();
     assert.equal(started.length, 1, 'no key: the key card is in charge, not a restart');
   } finally { srv?.close(); }
+});
+
+// #3061: the user quit Bothouse from the tray → the bridge left a marker beside its config; revive leaves it stopped.
+test('#3061 revive: a bridge quit from the tray is not started again; once it starts, revive works again', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-revive-'));
+  writeFileSync(join(dir, 'bothouse'), '#!/bin/sh\n', { mode: 0o755 });
+  const configFile = join(dir, 'config.toml');
+  writeFileSync(configFile, '[management]\nenabled = true\nhost = "127.0.0.1"\nport = 1\ntoken = "t"\n');
+  writeFileSync(join(dir, USER_QUIT_MARKER), 'now\n');
+  const b = new Bridge({ dataDir: dir, configFile, members: () => members, env: { PATH: dir, HOME: dir }, checkWait: 1_000, checkPoll: 1, reviveWait: 1 });
+  b.first = false;
+  const started = [];
+  b.start = (bin) => { started.push(bin); return Promise.resolve(0); };
+  const said = [];
+  b.onCheck = r => said.push(r);
+  await b.revive();
+  assert.deepEqual(started, [], 'quit by the user: not started');
+  assert.deepEqual(said, [], 'and nothing is said in #general');
+  rmSync(join(dir, USER_QUIT_MARKER));
+  await b.revive();
+  assert.equal(started.length, 1, 'no marker (a crash): started again');
 });
 
 test('#1884 revive: a bridge that exits at once is said in #general with its log', { skip: process.platform === 'win32' }, async () => {

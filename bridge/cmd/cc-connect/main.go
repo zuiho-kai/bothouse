@@ -421,6 +421,7 @@ func runMain() {
 		os.Exit(1)
 	}
 	slog.Info("acquired instance lock", "path", instanceLock.Path())
+	core.ClearUserQuit(configPath) // #3061: running again, so the channel page may revive it after a crash
 	slog.Info("desktop tray", "enabled", core.DesktopTray())
 
 	// After an upgrade, bring ~/.bothouse/dsh plugin code up to this version (user files kept).
@@ -839,9 +840,7 @@ func runMain() {
 			mgmtSrv.SetTimerScheduler(timerSched)
 		}
 		mgmtSrv.SetHeartbeatScheduler(heartbeatSched)
-		if imgGen := buildImageGenerator(cfg); imgGen != nil {
-			mgmtSrv.SetImageGenerator(imgGen)
-		}
+		mgmtSrv.SetImageGenerator(buildImageGenerator(cfg))
 		if bridgeSrv != nil {
 			mgmtSrv.SetBridgeServer(bridgeSrv)
 		}
@@ -1083,6 +1082,9 @@ func runMain() {
 		slog.Info("shutdown requested", "source", "system_signal", "signal", sig.String())
 	case <-desktopShutdown:
 		slog.Info("shutdown requested", "source", "tray")
+		// #3061: the user quit; the channel page must not start the bridge again, and goes too.
+		core.MarkUserQuit(configPath)
+		core.StopChannelPageOnQuit()
 		defer stopDesktopService()
 	case req := <-core.RestartCh:
 		restartReq = &req
@@ -2635,21 +2637,16 @@ func buildHeartbeatConfig(hc config.HeartbeatConfig) core.HeartbeatConfig {
 	return cfg
 }
 
-// buildImageGenerator turns [image_gen] into the opt-in generator (#150 item c). It returns nil
-// unless the section is enabled: the panel then says "not configured" instead of offering a
-// button that would spend the owner's money. Picture files live under <data_dir>/images so they
-// sit next to sessions and the avatar library, and survive a rebuild.
+// buildImageGenerator wires the gallery even when new generation is disabled.
+// Picture files default to <data_dir>/images and survive a configuration change.
 //
 // data_dir is handed over as the root out_dir must stay under: the route that serves a picture
 // has no token, so the directory it can reach is what keeps it from serving any picture on this
 // machine (review 1032, 06:33).
 func buildImageGenerator(cfg *config.Config) *core.ImageGenerator {
 	ic := cfg.ImageGen
-	if !ic.Enabled {
-		return nil
-	}
 	return core.NewImageGenerator(core.ImageGenConfig{
-		Enabled:  true,
+		Enabled:  ic.Enabled,
 		Provider: ic.Provider,
 		APIKey:   ic.OpenAI.APIKey,
 		BaseURL:  ic.OpenAI.BaseURL,

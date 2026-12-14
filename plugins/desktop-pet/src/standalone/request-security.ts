@@ -39,6 +39,9 @@ function publicRead(req: IncomingMessage): boolean {
     [
       '/',
       '/health',
+      '/live',
+      '/live/events',
+      '/live/audio',
       '/standalone-ai/',
       '/standalone-ai/settings.js',
       '/standalone-ai/settings.css',

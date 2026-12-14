@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,11 @@ func runRelay(args []string) {
 		return
 	}
 	switch args[0] {
+	case "discuss":
+		if err := relayDiscuss(args[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "send":
 		runRelaySend(args[1:])
 	case "--help", "-h", "help":
@@ -24,6 +30,34 @@ func runRelay(args []string) {
 		printRelayUsage()
 		os.Exit(1)
 	}
+}
+
+func relayDiscuss(args []string, output io.Writer) error {
+	flags := flag.NewFlagSet("relay discuss", flag.ContinueOnError)
+	board := flags.Int("board", 0, "current workspace task")
+	focus := flags.String("focus", "", "decision to resolve")
+	prefer := flags.String("prefer", "", "preferred projects, comma separated")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *board <= 0 || strings.TrimSpace(*focus) == "" || flags.NArg() != 0 || os.Getenv("CC_HANDOFF") == "" {
+		return fmt.Errorf("usage in current workspace: bothouse relay discuss --board N --focus 'trade-off' [--prefer a,b]")
+	}
+	payload, err := json.Marshal(map[string]any{"board": *board, "project": os.Getenv("CC_PROJECT"), "session_key": envSessionKey(), "handoff": os.Getenv("CC_HANDOFF"), "focus": *focus, "prefer": strings.Split(*prefer, ",")})
+	if err != nil {
+		return err
+	}
+	response, err := apiPost(resolveSocketPath(""), "/relay/discuss", payload)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
+		return fmt.Errorf("discussion: %s %s", response.Status, body)
+	}
+	_, err = io.Copy(output, response.Body)
+	return err
 }
 
 func runRelaySend(args []string) {
@@ -185,6 +219,7 @@ func printRelayUsage() {
 
 Commands:
   send      Send a message to another bot via relay
+  discuss   Collect private advice for the current workspace task (--board N --focus decision)
 
 Run 'bothouse relay <command> --help' for details.`)
 }

@@ -63,6 +63,44 @@ export const settingsScript = [
   modelPickerScript(),
   aiScript(),
   bootScript(),
+  `
+const liveControls = document.getElementById('live-controls');
+if (liveControls) {
+  const actor = document.getElementById('live-pet');
+  const preview = document.getElementById('live-preview');
+  const line = document.getElementById('live-line');
+  const status = document.getElementById('live-status');
+  const english = document.documentElement.lang === 'en';
+  let revision = 0;
+  actor.oninput = () => {
+    preview.href = '/live?pet=' + encodeURIComponent(actor.value.trim() || 'main');
+  };
+  liveControls.querySelectorAll('[data-cue]').forEach((button) => {
+    button.onclick = async () => {
+      const type = button.dataset.cue;
+      const pet = actor.value.trim() || 'main';
+      const text = type === 'say' || type === 'transition' ? line.value.trim() : '';
+      const current = ++revision;
+      status.textContent = '…';
+      try {
+        const result = await fetch('/live/cue', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type, pet, text }),
+        });
+        const data = await result.json();
+        if (current !== revision) return;
+        if (data.error === 'no-output' || (data.ok && type === 'start' && !data.receivers)) {
+          status.textContent = english ? 'Open the OBS source to hear the next line.' : '请先打开 OBS 画面，再点击说话。';
+        } else if (!result.ok) status.textContent = data.error;
+        else status.textContent = button.textContent + (english ? ' · Outputs ' : ' · 已连接画面 ') + data.receivers;
+      } catch {
+        if (current === revision) status.textContent = t('localRequestFailed');
+      }
+    };
+  });
+}
+`,
   'boot();',
   '})();',
 ].join('\n');

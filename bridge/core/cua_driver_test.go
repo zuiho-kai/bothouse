@@ -2,6 +2,7 @@ package core
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -12,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -46,9 +46,54 @@ func buildTestTarGz(t *testing.T, name string, data []byte) []byte {
 	return buf.Bytes()
 }
 
+func buildTestZip(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func shaHex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func TestCuaDriverSpecFor(t *testing.T) {
+	if s, ok := defaultCuaDriverSpec("darwin", "arm64"); !ok || s.binaryName != "cua-driver" || !strings.HasSuffix(s.archiveName, ".tar.gz") {
+		t.Fatalf("unexpected darwin spec: ok=%v spec=%+v", ok, s)
+	}
+	if s, ok := defaultCuaDriverSpec("windows", "amd64"); !ok || s.binaryName != "cua-driver.exe" || s.archiveName != cuaDriverWinAMD64Archive || s.archiveSHA256 == "" || s.binarySHA256 == "" {
+		t.Fatalf("unexpected windows/amd64 spec: ok=%v spec=%+v", ok, s)
+	}
+	if s, ok := defaultCuaDriverSpec("windows", "arm64"); !ok || s.binaryName != "cua-driver.exe" || s.archiveName != cuaDriverWinARM64Archive || s.archiveSHA256 == "" || s.binarySHA256 == "" {
+		t.Fatalf("unexpected windows/arm64 spec: ok=%v spec=%+v", ok, s)
+	}
+	if _, ok := defaultCuaDriverSpec("linux", "amd64"); ok {
+		t.Fatal("expected linux/amd64 to be unsupported")
+	}
+}
+
+func TestCuaDriverSocketPathFor(t *testing.T) {
+	p := cuaDriverSocketPathFor("windows", filepath.Join("C:", "Users", "alice", "very-long-bothouse-data-dir-name"))
+	if !strings.HasPrefix(p, `\\.\pipe\bh-cua-`) || !isWindowsNamedPipe(p) {
+		t.Fatalf("expected windows named pipe path, got %q", p)
+	}
+	unixP := cuaDriverSocketPathFor("darwin", "/tmp/bh")
+	if isWindowsNamedPipe(unixP) || !strings.HasSuffix(unixP, "cua-driver.sock") {
+		t.Fatalf("unexpected unix socket path: %q", unixP)
+	}
 }
 
 func TestEnsureCuaDriver_DownloadsVerifiesAndReusesCache(t *testing.T) {
@@ -61,21 +106,23 @@ func TestEnsureCuaDriver_DownloadsVerifiesAndReusesCache(t *testing.T) {
 
 	prevDownload := cuaDownloadFn
 	prevVerify := cuaVerifyVendorFn
-	prevSpec := cuaArchiveSpec
+	prevSpec := cuaSpecFor
 	t.Cleanup(func() {
 		cuaDownloadFn = prevDownload
 		cuaVerifyVendorFn = prevVerify
-		cuaArchiveSpec = prevSpec
+		cuaSpecFor = prevSpec
 	})
 
 	downloads := 0
-	cuaArchiveSpec = cuaDriverSpec{
+	spec := cuaDriverSpec{
 		version:       "0.73.7-test",
+		binaryName:    "cua-driver",
 		archiveName:   "test.tar.gz",
 		archiveURL:    "https://example.invalid/test.tar.gz",
 		archiveSHA256: shaHex(archive),
 		binarySHA256:  shaHex(fakeBin),
 	}
+	cuaSpecFor = func(string, string) (cuaDriverSpec, bool) { return spec, true }
 	cuaDownloadFn = func(string) ([]byte, error) {
 		downloads++
 		return archive, nil
@@ -110,7 +157,7 @@ func TestEnsureCuaDriver_DownloadsVerifiesAndReusesCache(t *testing.T) {
 	}
 
 	// Archive checksum mismatch must fail without writing binary.
-	cuaArchiveSpec.archiveSHA256 = strings.Repeat("0", 64)
+	spec.archiveSHA256 = strings.Repeat("0", 64)
 	_ = os.Remove(p1)
 	if _, err := EnsureCuaDriver(dir); !errors.Is(err, ErrUpdateChecksum) {
 		t.Fatalf("expected ErrUpdateChecksum, got %v", err)
@@ -120,18 +167,94 @@ func TestEnsureCuaDriver_DownloadsVerifiesAndReusesCache(t *testing.T) {
 	}
 }
 
+func TestEnsureCuaDriver_WindowsZipExtractsFullDirectory(t *testing.T) {
+	dir := t.TempDir()
+	exeBytes := []byte("MZ-fake-cua-driver")
+	uiaBytes := []byte("MZ-fake-cua-driver-uia")
+	dllBytes := []byte("MZ-fake-cua-sdk-dll")
+	archive := buildTestZip(t, map[string][]byte{
+		"cua-driver.exe":     exeBytes,
+		"cua-driver-uia.exe": uiaBytes,
+		"cua_driver_sdk.dll": dllBytes,
+	})
+
+	prevDownload := cuaDownloadFn
+	prevVerify := cuaVerifyVendorFn
+	prevSpec := cuaSpecFor
+	t.Cleanup(func() {
+		cuaDownloadFn = prevDownload
+		cuaVerifyVendorFn = prevVerify
+		cuaSpecFor = prevSpec
+	})
+
+	codesignCalled := false
+	spec := cuaDriverSpec{
+		version:       "0.73.7-win-test",
+		binaryName:    "cua-driver.exe",
+		archiveName:   "cua-driver-rs-0.73.7-windows-x86_64-binary.zip",
+		archiveURL:    "https://example.invalid/win.zip",
+		archiveSHA256: shaHex(archive),
+		binarySHA256:  shaHex(exeBytes),
+	}
+	cuaSpecFor = func(string, string) (cuaDriverSpec, bool) { return spec, true }
+	cuaDownloadFn = func(string) ([]byte, error) { return archive, nil }
+	cuaVerifyVendorFn = func(p string) error {
+		if runtime.GOOS == "windows" {
+			codesignCalled = true
+			return verifyCuaVendorSignature(p)
+		}
+		return nil
+	}
+
+	dst, err := EnsureCuaDriver(dir)
+	if err != nil {
+		t.Fatalf("EnsureCuaDriver windows zip: %v", err)
+	}
+	if codesignCalled {
+		t.Fatal("codesign verification must be skipped on Windows")
+	}
+	if filepath.Base(dst) != "cua-driver.exe" {
+		t.Fatalf("unexpected dst: %s", dst)
+	}
+	binDir := filepath.Dir(dst)
+	for name, want := range map[string][]byte{
+		"cua-driver.exe":     exeBytes,
+		"cua-driver-uia.exe": uiaBytes,
+		"cua_driver_sdk.dll": dllBytes,
+	} {
+		got, err := os.ReadFile(filepath.Join(binDir, name))
+		if err != nil {
+			t.Fatalf("missing extracted companion %s: %v", name, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s content mismatch", name)
+		}
+	}
+
+	// Reject zip-slip traversal entry.
+	badZip := buildTestZip(t, map[string][]byte{
+		"cua-driver.exe": exeBytes,
+		"../evil.dll":    []byte("bad"),
+	})
+	if err := extractCuaArchive(badZip, "bad.zip", filepath.Join(dir, "bad"), "cua-driver.exe", shaHex(exeBytes)); err == nil || !strings.Contains(err.Error(), "unsafe archive path") {
+		t.Fatalf("expected unsafe archive path error, got %v", err)
+	}
+}
+
 func TestCuaDriverEnv_IsolatedAndTelemetryOff(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	env := cuaDriverEnv(dir, true)
 	want := map[string]string{
-		"CUA_DRIVER_EMBEDDED":             "1",
-		"CUA_DRIVER_HOST_BUNDLE_ID":       DesktopAppID,
+		"CUA_DRIVER_EMBEDDED":              "1",
+		"CUA_DRIVER_HOST_BUNDLE_ID":        DesktopAppID,
 		"CUA_DRIVER_PARENT_LIVENESS_STDIN": "1",
-		"CUA_DRIVER_RS_HOME":              filepath.Join(dir, "cua-driver"),
-		"CUA_DRIVER_RS_TELEMETRY_ENABLED": "false",
-		"CUA_TELEMETRY_ENABLED":           "false",
-		"DO_NOT_TRACK":                    "1",
-		"CUA_DRIVER_RS_UPDATE_CHECK":      "false",
+		"HOME":                             filepath.Join(dir, "cua-driver"),
+		"USERPROFILE":                      filepath.Join(dir, "cua-driver"),
+		"CUA_DRIVER_RS_HOME":               filepath.Join(dir, "cua-driver"),
+		"CUA_DRIVER_RS_TELEMETRY_ENABLED":  "false",
+		"CUA_TELEMETRY_ENABLED":            "false",
+		"DO_NOT_TRACK":                     "1",
+		"CUA_DRIVER_RS_UPDATE_CHECK":       "false",
 	}
 	got := map[string]string{}
 	for _, kv := range env {
@@ -153,11 +276,15 @@ func init() {
 }
 
 func TestCuaDriverHost_SupervisionAndMCPToolCall(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "cua-host-")
-	if err != nil {
-		t.Fatal(err)
+	dir := t.TempDir()
+	if runtime.GOOS != "windows" && len(cuaDriverSocketPath(dir)) >= cuaDriverMaxSunPath {
+		shortDir, err := os.MkdirTemp("/tmp", "cua-host-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+		dir = shortDir
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -165,7 +292,7 @@ func TestCuaDriverHost_SupervisionAndMCPToolCall(t *testing.T) {
 	}
 	t.Setenv("BOTHOUSE_FAKE_CUA_MODE", "1")
 
-	h := newCuaDriverHost(dir, true, func(string) (string, error) { return exe, nil }, dialUnixSocketReady)
+	h := newCuaDriverHost(dir, true, func(string) (string, error) { return exe, nil }, dialCuaEndpointReady)
 	defer h.Stop()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -226,21 +353,11 @@ func runFakeCuaDriverProcess() {
 		if sock == "" || os.Getenv("CUA_DRIVER_EMBEDDED") != "1" {
 			os.Exit(3)
 		}
-		_ = os.Remove(sock)
-		ln, err := net.Listen("unix", sock)
+		ln, err := listenFakeCuaEndpoint(sock)
 		if err != nil {
 			os.Exit(4)
 		}
 		defer ln.Close()
-		go func() {
-			for {
-				c, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				_ = c.Close()
-			}
-		}()
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 

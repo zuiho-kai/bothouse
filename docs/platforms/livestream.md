@@ -1,14 +1,43 @@
 # Livestream chat with the desktop pet
 
-Add a livestream platform under the project for the role that should answer. Enable that role's desktop pet binding on the Plugins page. Start or restart the bridge, then run `bothouse pet start`. After the platform reports ready, send a line from an allowed account. The bound pet displays the role's reply.
+## Local preview
 
-Each room has a separate project session. The session key combines the platform name and the room ID, for example `twitch:<broadcaster_id>` or `youtube:<video_id>`. Viewer input enters that session as guest chat. Slash commands and approval replies are treated as ordinary text. The configured role retains its execution permissions.
+Use a dedicated, stateless local inference server with no tools, retrieval, private memory, or upstream forwarding. It must support `POST /v1/chat/completions`, `tool_choice=none` and non-streaming assistant text. Choose its model name and port explicitly. The bridge connects only to `127.0.0.1` without proxies, redirects or model credentials. A loopback address alone cannot guarantee how a server processes data.
+
+From `bridge/`, replace `local-chat` and `8080` with the local model name and port. This command reads JSON lines from stdin and prints desktop pet `say` cues to stdout. It does not open a listener, start a show or publish to a streaming platform.
+
+```sh
+printf '%s\n' '{"viewer_id":"guest1","text":"收容所里的猫也会挑室友吗？"}' | \
+  go run -tags no_web ./cmd/livestream-preview --allow-from guest1 \
+  --model local-chat --model-port 8080 --topic '周末怎样帮动物收容所募集猫粮'
+```
+
+`bothouse livestream-preview` accepts the same flags. To send the reply to an already active local stage, add `--pet-port PORT --pet main` to the bothouse command. The host uses its existing desktop pet client for `POST /live/cue`. The only action is `say`. A failed delivery or zero receivers stops the preview. Stage selection, start, interruption and stop remain operator actions.
+
+The input accepts only `viewer_id` and `text` (up to 300 characters, under 4096 bytes per line). IDs in this local fixture are self-reported. Never expose stdin as an authenticated public adapter. Each request contains the operator's current public topic and one viewer turn. No identity, chat history, project session, agent, tools, or device commands are passed to the model. Missing model settings, unavailable inference and tool-call responses fail explicitly. There is no fallback to a role or canned reply.
+
+## Read a public YouTube live chat
+
+`bothouse livestream-preview` reads stdin by default. Supply `--youtube-chat-id` to switch to YouTube for this run. Use the live chat ID from `liveStreamingDetails.activeLiveChatId` on the video or `snippet.liveChatId` on the broadcast. Video IDs and watch URLs cannot select a chat. Replace both placeholders before running.
+
+```sh
+bothouse livestream-preview --youtube-chat-id LIVE_CHAT_ID \
+  --allow-from CHANNEL_ID --model local-chat --model-port 8080
+```
+
+`--allow-from` accepts comma-separated YouTube channel IDs or `all`. The room checks `snippet.authorChannelId` and ignores display names. Only ordinary `textMessageEvent` messages up to 300 characters enter the existing queue and local model. Paid messages, gifts and system events are skipped. Replies go to stdout by default. Add `--pet-port PORT --pet main` to send `say` cues to an active local pet. The bridge never posts to YouTube.
+
+The only external request is a read-only [liveChatMessages.list](https://developers.google.com/youtube/v3/live/docs/liveChatMessages/list) GET to `https://youtube.googleapis.com/youtube/v3/liveChat/messages` with proxies and redirects disabled. If supplied in the process environment, `YOUTUBE_API_KEY` goes only in the `X-Goog-Api-Key` header. The bridge has no key flag, configuration entry or key logging. Without a key it sends an unauthenticated request, which YouTube may reject. API quota applies. OAuth and restricted chats are unsupported.
+
+The first page establishes a cursor and skips recent history. Each subsequent request waits at least `pollingIntervalMillis` and uses `nextPageToken`. The preview stops on chat end, an offline broadcast, an invalid cursor or interval, or a request failure. Requests time out after 10 seconds. Ctrl-C cancels a poll or wait. There is no automatic retry or fallback to stdin. Restarting skips history again.
+
+## Existing room adapters
+
+Keep `NewRoom(source, options)` and the platform lifecycle. Set `Options.Model` using `public_model`, `public_model_port` and optional `public_topic` in `ParseOptions`. Supply `Options.Broadcast` as a dedicated public text sink. `Start` requires both and ignores the engine message handler. Adapters remain responsible for verified viewer IDs and paid event kinds. The local preview uses the same queue and model path.
 
 ## Viewer access and queue settings
 
 Set `allow_from` in the platform's `[projects.platforms.options]`. Use comma-separated viewer account IDs to admit those viewers, or set `allow_from = "all"` to open the room to the audience. A missing or empty setting is a configuration error. The same rule applies to paid chat and gifts.
-
-Nightbot custom commands and Streamer.bot commands default to public access and support per-command permissions. StreamElements assigns access levels per command, including moderator-only controls. Livestream viewers can submit free-form prompts to a bothouse role with its configured tools, so bothouse requires an explicit audience. [Nightbot command levels](https://docs.nightbot.tv/commands/commands#userlevel-values) · [StreamElements command levels](https://support.streamelements.com/hc/en-us/articles/10474423416722-StreamElements-Chatbot-Complete-Guide-Resources) · [Streamer.bot command permissions](https://docs.streamer.bot/guide/core/commands#permissions)
 
 | Option | Default | Behavior |
 | --- | --- | --- |
@@ -17,4 +46,4 @@ Nightbot custom commands and Streamer.bot commands default to public access and 
 | `viewer_cooldown` | `"5s"` | Minimum gap between ordinary queued messages from one viewer. Use `"0s"` to disable. |
 | `duplicate_window` | `"2s"` | Merge matching ordinary chat from the same viewer while the first message is still pending. Use `"0s"` to disable. |
 
-The room hands the engine one message at a time as its session becomes idle. Paid chat and gifts have priority. Within a priority level, the oldest message goes first.
+The room processes one public turn at a time. Paid chat and gifts have priority. Within a priority level, the oldest message goes first.
