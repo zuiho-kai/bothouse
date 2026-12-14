@@ -78,6 +78,13 @@ func scanTaskMetricLines(path string, visit func([]byte)) {
 	}
 }
 
+func taskRequestDigest(text string) string {
+	if index := strings.LastIndex(text, latestMark); index >= 0 {
+		text = text[index+len(latestMark):]
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(text))))
+}
+
 func recordTeamTaskRequest(dataDir, teamDir string, board int, before time.Time) {
 	var item teamTaskBoardItem
 	for _, row := range readTeamTaskBoard(teamDir) {
@@ -99,6 +106,7 @@ func recordTeamTaskRequest(dataDir, teamDir string, board int, before time.Time)
 		return
 	}
 	var matched time.Time
+	quoteDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(quote)))
 	ambiguous := false
 	path := EventStreamPath(dataDir)
 	for _, source := range []string{path + ".1", path} {
@@ -112,11 +120,11 @@ func recordTeamTaskRequest(dataDir, teamDir string, board int, before time.Time)
 				event.Data["human"] != true || event.Data["trigger"] != TurnTriggerUser || event.Data["queued"] == true {
 				return
 			}
-			text := event.Text
-			if _, latest, ok := strings.Cut(text, latestMark); ok {
-				text = latest
+			digest := event.RequestDigest
+			if digest == "" {
+				digest = taskRequestDigest(event.Text)
 			}
-			if strings.TrimSpace(text) == quote {
+			if digest == quoteDigest {
 				ambiguous = ambiguous || (!matched.IsZero() && !matched.Equal(event.Time))
 				matched = event.Time
 			}
