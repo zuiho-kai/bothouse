@@ -178,4 +178,11 @@ test('#2404 the bridge posting or editing its board message tells pages to re-re
   ju.frame({ type: 'preview_start', ref_id: 'r9', reply_ctx: 'room-1', content: '普通预览' });
   ju.frame({ type: 'update_message', preview_handle: ju.of('preview_ack').at(-1).preview_handle, content: '普通预览 2' });
   assert.equal(events.filter(e => e.type === 'board').length, 2, 'other previews do not');
+  // #3253: the board message is removed when every item left it (accepted, handed back, archived); pages have
+  // to hear about that too, or the finished row stays on the board until they are reloaded.
+  ju.frame({ type: 'delete_message', preview_handle: handle });
+  assert.equal(events.filter(e => e.type === 'board').length, 3, 'removing the board message also tells');
+  assert.equal(store.message(Number(handle)), undefined, 'the board message is gone');
+  ju.frame({ type: 'delete_message', preview_handle: String(ju.of('preview_ack').at(-1).preview_handle) });
+  assert.equal(events.filter(e => e.type === 'board').length, 3, 'removing another preview does not');
 });
