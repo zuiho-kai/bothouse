@@ -30,7 +30,7 @@ func TestDeployReportsByOriginalChat(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	engine, platform, _, _ := watchFixture(t, "", "#7 example")
-	if err := engine.ClaimTeamWorkspaceTask("discord:chatB", "ws2", "workspace2", "", "#11 other", 11); err != nil {
+	if err := engine.ClaimTeamWorkspaceTask("discord:chatB", "ws2", "工作区2", "", "#11 other", 11); err != nil {
 		t.Fatal(err)
 	}
 	engine.i18n.SetLang(LangChinese)
