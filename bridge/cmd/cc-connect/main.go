@@ -566,6 +566,7 @@ func runMain() {
 		cuaHost = core.StartCuaDriverHost(cfg.DataDir)
 		core.SetGlobalCuaDriverHost(cuaHost)
 	}
+	publishHubTeamRuntime(cfg)
 	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
 	defer core.KeepChannelPage(configPath)()
 
@@ -2120,6 +2121,31 @@ func usersUpdateToConfig(u *core.ProjectUsersUpdate) *config.UsersConfig {
 	return &config.UsersConfig{
 		DefaultRole: u.DefaultRole,
 		Roles:       roles,
+	}
+}
+
+// publishHubTeamRuntime hands the channel host (DSH plugin, standalone channel page) the team scope of the
+// team's lead role: the same team dir and memory index its role processes get in CC_TEAM_RUNTIME. With no lead
+// it takes the first role in a team. Must run before the bridge starts a channel host.
+func publishHubTeamRuntime(cfg *config.Config) {
+	var first *config.ProjectConfig
+	var firstDir string
+	for i := range cfg.Projects {
+		proj := &cfg.Projects[i]
+		dir, _, inject := projectTeamStatus(cfg.DataDir, *proj) // inject: the configured lead (Engine.isTeamLead)
+		if dir == "" {
+			continue
+		}
+		if inject {
+			core.SetHubTeamRuntime(proj.Name, dir, proj.MemoryIndex)
+			return
+		}
+		if first == nil {
+			first, firstDir = proj, dir
+		}
+	}
+	if first != nil {
+		core.SetHubTeamRuntime(first.Name, firstDir, first.MemoryIndex)
 	}
 }
 

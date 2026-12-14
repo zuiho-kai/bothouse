@@ -45,6 +45,7 @@ func TestHealSteerRewritesOldAdmission(t *testing.T) {
 	stockCall := "const content = await admitAcpPrompt(this.ctx, promptSelection, params.prompt, imageEnabled, admissionController.signal);\n"
 	old := "_meta: { \"dsh/steer\": true }\n" + stockCall + "\t\t\tconst content = await " + steerAdmitOld + ";\n"
 	os.WriteFile(js, []byte(old), 0o644)
+	os.WriteFile(filepath.Join(filepath.Dir(js), "..", "package.json"), []byte(`{"name":"@deepseek-ai/dsh-acp","version":"0.2.2"}`), 0o644)
 	healSteer("/usr/local/bin/node", []string{filepath.Join(pkg, "lib", "bin.js"), "--profile", "acp"})
 	b, _ := os.ReadFile(js)
 	if strings.Contains(string(b), steerAdmitOld) || !strings.Contains(string(b), steerAdmit) {
@@ -80,6 +81,11 @@ func TestHealSteerFromNodeArgs(t *testing.T) {
 	os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"name": "@deepseek-ai/dsh"}`), 0o644)
 	os.WriteFile(filepath.Join(pkg, "lib", "bin.js"), nil, 0o644)
 	os.WriteFile(js, stock, 0o644)
+	metadata, err := os.ReadFile(filepath.Join(filepath.Dir(src), "..", "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(filepath.Dir(js), "..", "package.json"), metadata, 0o644)
 	healSteer("/usr/local/bin/node", []string{filepath.Join(pkg, "lib", "bin.js"), "--profile", "acp"})
 	b, _ := os.ReadFile(js)
 	if want := os.Getenv("DSH_ACP_WANT"); want != "" {
@@ -124,6 +130,7 @@ func TestDshPackageDirFromWindowsNPMShim(t *testing.T) {
 	if got := dshPackageDir(shim, nil); got != want {
 		t.Fatalf("dshPackageDir(%q) = %q, want %q", shim, got, want)
 	}
+	os.WriteFile(filepath.Join(filepath.Dir(js), "..", "package.json"), []byte(`{"name":"@deepseek-ai/dsh-acp","version":"0.2.1"}`), 0o644)
 	healSteer(shim, nil)
 	healed, err := os.ReadFile(js)
 	if err != nil {
