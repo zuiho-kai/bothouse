@@ -158,41 +158,41 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const entryCls = 'flex items-center gap-2.5 rounded-card bg-surface px-3.5 py-2.5 text-left ring-1 ring-hairline transition-colors hover:ring-accent/50';
+  const entryCls = 'flex min-w-0 items-center gap-2.5 rounded-card bg-surface px-3.5 py-2.5 text-left [overflow-wrap:anywhere] ring-1 ring-hairline transition-colors hover:ring-accent/50';
 
   return (
     <div className="space-y-4">
-      <nav aria-label={C.entriesLabel} className="grid grid-cols-2 sm:grid-cols-5 gap-2.5" data-testid="settings-home-entries">
+      <nav aria-label={C.entriesLabel} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5" data-testid="settings-home-entries">
         <button type="button" onClick={() => jumpTo('settings-appearance')} className={entryCls} data-testid="settings-entry-appearance">
           <Palette size={16} className="shrink-0 text-accent" />
-          <span className="text-sm font-medium text-ink truncate">{C.appearance}</span>
+          <span className="text-sm font-medium text-ink">{C.appearance}</span>
         </button>
         <button type="button" onClick={() => jumpTo('settings-language')} className={entryCls} data-testid="settings-entry-language">
           <Globe size={16} className="shrink-0 text-accent" />
-          <span className="text-sm font-medium text-ink truncate">{C.language}</span>
+          <span className="text-sm font-medium text-ink">{C.language}</span>
         </button>
         <button type="button" onClick={() => jumpTo('settings-notifications')} className={entryCls} data-testid="settings-entry-notifications">
           <Bell size={16} className="shrink-0 text-accent" />
-          <span className="text-sm font-medium text-ink truncate">{C.notifications}</span>
+          <span className="text-sm font-medium text-ink">{C.notifications}</span>
         </button>
         <Link to={`/providers${q}`} className={entryCls} data-testid="settings-entry-models">
           <Cpu size={16} className="shrink-0 text-accent" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1 text-sm font-medium text-ink">
-              <span className="truncate">{C.models}</span>
+              <span>{C.models}</span>
               <ArrowUpRight size={13} className="shrink-0 text-ink-mute" />
             </div>
-            <p className="text-[11px] text-ink-mute truncate">{C.modelsDesc}</p>
+            <p className="text-[11px] text-ink-mute">{C.modelsDesc}</p>
           </div>
         </Link>
         <Link to={`/apps${q}`} className={entryCls} data-testid="settings-entry-apps">
           <MessageSquare size={16} className="shrink-0 text-accent" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1 text-sm font-medium text-ink">
-              <span className="truncate">{C.apps}</span>
+              <span>{C.apps}</span>
               <ArrowUpRight size={13} className="shrink-0 text-ink-mute" />
             </div>
-            <p className="text-[11px] text-ink-mute truncate">{C.appsDesc}</p>
+            <p className="text-[11px] text-ink-mute">{C.appsDesc}</p>
           </div>
         </Link>
       </nav>

@@ -54,6 +54,13 @@ const preset = (name: string) => ({
   agents: { claudecode: { base_url: 'https://example.test', model: 'model' } },
 });
 
+it.each(['kimi', 'kimi-cn'])('corrects legacy Kimi model IDs in %s presets only', name => {
+  const config = { base_url: 'https://example.test', model: 'kimi-k2-7-code', models: ['kimi-k2-7-code', 'kimi-k2-7', 'kimi-k2-6'] };
+  const source = { ...preset(name), agents: { codex: config } };
+  expect(currentPreset(source).agents.codex).toEqual({ ...config, model: 'kimi-k2.7-code', models: ['kimi-k2.7-code', 'kimi-k2.6'] });
+  expect(currentPreset({ ...source, name: 'custom' }).agents.codex).toEqual(config);
+});
+
 it('uses only advertised alternatives when a preset default has retired', () => {
   const retired = 'claude-sonnet-4-20250514';
   const config = { base_url: 'https://example.test', model: retired, models: [retired, 'claude-sonnet-4-6'] };

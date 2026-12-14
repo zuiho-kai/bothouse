@@ -6,12 +6,14 @@ import App from './App';
 import './index.css';
 import './i18n';
 import { useAuthStore } from './store/auth';
-import { useThemeStore } from './store/theme';
+import { useThemeStore, watchSystemTheme } from './store/theme';
 import { api } from './api/client';
 import { BASE_PATH } from './lib/basePath';
 
 useAuthStore.getState().init();
 useThemeStore.getState().init();
+const stopWatchingTheme = watchSystemTheme();
+if (import.meta.hot) import.meta.hot.dispose(stopWatchingTheme);
 
 api.setOnUnauthorized(() => {
   useAuthStore.getState().logout();

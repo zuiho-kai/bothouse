@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updated_at": "2026-07-03",
+  "updated_at": "2026-12-15",
   "providers": [
     {
       "name": "kimi",
@@ -14,19 +14,19 @@
       "agents": {
         "claudecode": {
           "base_url": "https://api.moonshot.ai/v1",
-          "model": "kimi-k2-7-code",
-          "models": ["kimi-k2-7-code", "kimi-k2-7", "kimi-k2-6"]
+          "model": "kimi-k2.7-code",
+          "models": ["kimi-k2.7-code", "kimi-k2.6"]
         },
         "codex": {
           "base_url": "https://api.moonshot.ai/v1",
-          "model": "kimi-k2-7-code",
-          "models": ["kimi-k2-7-code", "kimi-k2-7", "kimi-k2-6"],
+          "model": "kimi-k2.7-code",
+          "models": ["kimi-k2.7-code", "kimi-k2.6"],
           "codex_config": {"wire_api": "responses"}
         },
         "opencode": {
           "base_url": "https://api.moonshot.ai/v1",
-          "model": "kimi-k2-7-code",
-          "models": ["kimi-k2-7-code", "kimi-k2-7", "kimi-k2-6"]
+          "model": "kimi-k2.7-code",
+          "models": ["kimi-k2.7-code", "kimi-k2.6"]
         }
       }
     },
@@ -42,19 +42,19 @@
       "agents": {
         "claudecode": {
           "base_url": "https://api.moonshot.cn/v1",
-          "model": "kimi-k2-7-code",
-          "models": ["kimi-k2-7-code", "kimi-k2-7", "kimi-k2-6"]
+          "model": "kimi-k2.7-code",
+          "models": ["kimi-k2.7-code", "kimi-k2.6"]
         },
         "codex": {
           "base_url": "https://api.moonshot.cn/v1",
-          "model": "kimi-k2-7-code",
-          "models": ["kimi-k2-7-code", "kimi-k2-7", "kimi-k2-6"],
+          "model": "kimi-k2.7-code",
+          "models": ["kimi-k2.7-code", "kimi-k2.6"],
           "codex_config": {"wire_api": "responses"}
         },
         "opencode": {
           "base_url": "https://api.moonshot.cn/v1",
-          "model": "kimi-k2-7-code",
-          "models": ["kimi-k2-7-code", "kimi-k2-7", "kimi-k2-6"]
+          "model": "kimi-k2.7-code",
+          "models": ["kimi-k2.7-code", "kimi-k2.6"]
         }
       }
     },
