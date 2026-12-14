@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { applyWizard, beginTwitchSignIn, getTwitchSignIn, type WizardResult } from '@/api/wizard';
+import { copyText } from '@/lib/clipboard';
 import SetupWizard from './SetupWizard';
 import { wizardTexts } from './texts';
 
@@ -12,6 +13,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/components/library', () => ({
   useLibrary: () => ({ lib: { personas: [] }, reload: vi.fn() }), PersonaLibrary: () => null,
 }));
+vi.mock('@/lib/clipboard', () => ({ copyText: vi.fn() }));
 vi.mock('@/api/wizard', async (original) => ({
   ...await original<object>(),
   getSetupState: async () => ({ projects: ['pet-role'], project_display_names: ['Pet role'], setup: { platform: 'discord' } }),
@@ -28,6 +30,7 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     code: 'pending', oauth_id: 'auth-ref', authorize_url: 'https://id.twitch.tv/oauth2/authorize?fixture=1', message: 'Sign in',
   });
   vi.mocked(getTwitchSignIn).mockResolvedValueOnce({ code: 'authorized', account: 'reader', message: 'Signed in' });
+  vi.mocked(copyText).mockResolvedValueOnce(true);
   const tested: WizardResult = {
     ok: true, saved: false, dry_run: true, jev_ok: false, jev_hint: '', steps: [], roles: [], restart_required: false,
     twitch: { code: 'ready', message: 'Twitch accepted the chat subscription.', account: 'reader', channel: 'streamer' },
@@ -55,17 +58,22 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     ));
     expect(host.querySelector('[data-testid="platform-twitch"]')?.getAttribute('aria-pressed')).toBe('true');
     await click(host.querySelector<HTMLButtonElement>('[data-testid="next"]')!);
-    const [clientID, clientSecretName, channel] = Array.from(host.querySelectorAll('input'));
+    const [clientID, clientSecretName, channel, viewers] = Array.from(host.querySelectorAll('input'));
+    expect(viewers.placeholder).toBe('@yourhandle, @cohost');
     await type(clientID, 'fixtureclient');
     await type(clientSecretName, 'twitch-app');
     await click(button('Sign in with Twitch'));
     expect(beginTwitchSignIn).toHaveBeenCalledWith('fixtureclient', 'pet-role', 'twitch-app');
     expect(host.querySelector('a[href^="https://id.twitch.tv"]')).toBeTruthy();
+    await click(button('Copy authorization link'));
+    expect(copyText).toHaveBeenCalledWith('https://id.twitch.tv/oauth2/authorize?fixture=1');
+    expect(host.textContent).toContain('Authorization link copied.');
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
     expect(getTwitchSignIn).toHaveBeenCalledWith('auth-ref');
     expect(host.textContent).toContain('@reader');
     await type(channel, 'https://www.twitch.tv/streamer');
+    await type(viewers, ' @streamer, @cohost ');
     const saveLabel = wizardTexts('en').save;
     expect(button(saveLabel).disabled).toBe(true);
     await click(button('Test connection'));
@@ -73,7 +81,10 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     await click(button(saveLabel));
     const request = {
       platform: 'twitch', roles: [{ reuse_project: 'pet-role' }],
-      twitch: { client_id: 'fixtureclient', client_secret_name: 'twitch-app', oauth_id: 'auth-ref', channel: 'https://www.twitch.tv/streamer' },
+      twitch: {
+        client_id: 'fixtureclient', client_secret_name: 'twitch-app', oauth_id: 'auth-ref',
+        channel: 'https://www.twitch.tv/streamer', allow_from: '@streamer, @cohost',
+      },
     };
     expect(applyWizard).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...request, dry_run: true }));
     expect(applyWizard).toHaveBeenNthCalledWith(2, expect.objectContaining({ ...request, dry_run: false }));

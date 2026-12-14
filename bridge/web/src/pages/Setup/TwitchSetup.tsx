@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { beginTwitchSignIn, getTwitchSignIn, applyWizard, type TwitchSetupStatus, type WizardResult } from '@/api/wizard';
 import { restartSystem } from '@/api/status';
+import { copyText } from '@/lib/clipboard';
 import { Button, Card, Input } from '@/components/ui';
 import { isZhLang, wizardTexts } from './texts';
 
@@ -18,15 +19,16 @@ export default function TwitchSetup({ lang, projects, onBack }: {
   const [clientID, setClientID] = useState('');
   const [clientSecretName, setClientSecretName] = useState('');
   const [channel, setChannel] = useState('');
-  const [access, setAccess] = useState<'keep' | 'broadcaster' | 'trusted' | 'all'>('keep');
-  const [viewers, setViewers] = useState('');
+  const [allowFrom, setAllowFrom] = useState('');
   const [oauth, setOAuth] = useState<TwitchSetupStatus>();
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
   const [result, setResult] = useState<WizardResult>();
   const [busy, setBusy] = useState<'signin' | 'check' | 'save' | 'restart' | ''>('');
   const [error, setError] = useState('');
   const [restartRequested, setRestartRequested] = useState(false);
   const role = chosenRole || (projects?.length === 1 ? projects[0].name : '');
   const oauthID = oauth?.oauth_id;
+  const authorizeURL = oauth?.code === 'pending' ? oauth.authorize_url : undefined;
   const pending = oauth?.code === 'pending' || oauth?.code === 'checking';
   const ready = oauth?.code === 'authorized';
   const status = result?.twitch;
@@ -62,6 +64,7 @@ export default function TwitchSetup({ lang, projects, onBack }: {
   async function signIn() {
     setBusy('signin');
     setOAuth(undefined);
+    setCopyStatus(undefined);
     setResult(undefined);
     setError('');
     try {
@@ -85,7 +88,7 @@ export default function TwitchSetup({ lang, projects, onBack }: {
           client_secret_name: clientSecretName.trim() || undefined,
           oauth_id: ready ? oauthID : undefined,
           channel: channel.trim() || undefined,
-          allow_from: access === 'trusted' ? viewers.trim() : access === 'keep' ? undefined : access,
+          allow_from: allowFrom.trim() || undefined,
         },
         dry_run: dryRun,
       });
@@ -113,7 +116,7 @@ export default function TwitchSetup({ lang, projects, onBack }: {
 
   return (
     <Card className="setup-card mx-auto max-w-2xl space-y-4">
-      <h2 className="text-lg font-semibold">Twitch</h2>
+      <h1 className="text-lg font-semibold">Twitch</h1>
       <p className="text-sm text-gray-500">
         {zh ? '将 Twitch 频道聊天接到桌宠。请在 Twitch 应用中添加下方的 OAuth 回调地址。'
           : 'Connect Twitch channel chat to your desktop pet. Add this OAuth redirect URL to your Twitch app.'}
@@ -150,32 +153,56 @@ export default function TwitchSetup({ lang, projects, onBack }: {
             <Button variant="secondary" disabled={!role} loading={busy === 'signin'} onClick={() => void signIn()}>
               {ready || pending ? (zh ? '重新登录' : 'Sign in again') : (zh ? '登录 Twitch' : 'Sign in with Twitch')}
             </Button>
-            {pending && oauth?.authorize_url && (
-              <a className="text-sm text-accent underline" href={oauth.authorize_url} target="_blank" rel="noreferrer">
-                {zh ? '在 Twitch 授权' : 'Authorize on Twitch'}
-              </a>
-            )}
             {oauth && <p role={ready || pending ? 'status' : 'alert'} className="text-sm">
               {ready && oauth.account ? `@${oauth.account}` : oauth.message}
             </p>}
           </div>
-          <Input label={zh ? 'Twitch 频道' : 'Twitch channel'} value={channel} onChange={e => { setChannel(e.target.value); setResult(undefined); }}
-            placeholder={zh ? '频道名或网址。留空使用已保存的频道或自己的频道' : 'Login or URL. Blank uses your saved channel or your own.'} />
-          <label className="block text-sm">
-            {zh ? '允许发消息的观众' : 'Who can prompt the role'}
-            <select value={access} onChange={e => { setAccess(e.target.value as typeof access); setResult(undefined); }}
-              className="mt-1 block w-full rounded-lg border border-gray-300 bg-transparent p-2 dark:border-gray-700">
-              <option value="keep">{zh ? '保留现有设置（新连接仅主播）' : 'Keep current audience (broadcaster for a new connection)'}</option>
-              <option value="broadcaster">{zh ? '仅主播' : 'Broadcaster only'}</option>
-              <option value="trusted">{zh ? '指定观众' : 'Trusted viewers'}</option>
-              <option value="all">{zh ? '所有观众' : 'Everyone in the channel'}</option>
-            </select>
+          {authorizeURL && (
+            <div className="space-y-1.5 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <a className="text-accent underline" href={authorizeURL} target="_blank" rel="noreferrer">
+                  {zh ? '在 Twitch 授权' : 'Authorize on Twitch'}
+                </a>
+                <Button variant="secondary" onClick={async () => {
+                  const copied = await copyText(authorizeURL);
+                  setCopyStatus(copied ? 'copied' : 'failed');
+                }}>
+                  {zh ? '复制授权链接' : 'Copy authorization link'}
+                </Button>
+              </div>
+              {copyStatus && (
+                <p role="status">
+                  {copyStatus === 'copied'
+                    ? (zh ? '已复制授权链接。' : 'Authorization link copied.')
+                    : (zh ? '无法复制。请尝试从授权链接的菜单复制地址。' : 'Could not copy. Try copying the address from the authorization link’s menu.')}
+                </p>
+              )}
+              <p className="text-xs text-ink-mute">
+                {zh ? '可将链接粘贴到运行 BotHouse 的电脑上的浏览器地址栏。请保持此设置页面打开。'
+                  : 'You can paste this link into the address bar of another browser on the computer running BotHouse. Keep this setup page open.'}
+              </p>
+            </div>
+          )}
+          <label className="block space-y-1.5 text-sm">
+            <span>{zh ? 'Twitch 频道链接或登录名' : 'Twitch channel link or login'}</span>
+            <Input value={channel} placeholder="https://www.twitch.tv/yourchannel" aria-describedby="twitch-channel-hint"
+              onChange={e => { setChannel(e.target.value); setResult(undefined); }} />
+            <span id="twitch-channel-hint" className="block text-xs text-ink-mute">
+              {zh ? '留空可使用已保存的频道，新连接则使用登录账号的频道。'
+                : 'Leave blank to keep the saved channel or use the signed-in account’s channel for a new connection.'}
+            </span>
           </label>
-          {access === 'trusted' && <Input label={zh ? '观众登录名或用户 ID（逗号分隔）' : 'Viewer logins or IDs, separated by commas'}
-            value={viewers} onChange={e => { setViewers(e.target.value); setResult(undefined); }} />}
-          {access === 'all' && <p className="text-sm">{zh ? '频道里的任何人都可以向此角色发消息。' : 'Anyone in this channel can prompt this role.'}</p>}
+          <label className="block space-y-1.5 text-sm">
+            <span>{zh ? '允许的观众' : 'Allowed viewers'}</span>
+            <Input value={allowFrom} placeholder="@yourhandle, @cohost" aria-describedby="twitch-viewers-hint"
+              onChange={e => { setAllowFrom(e.target.value); setResult(undefined); }} />
+            <span id="twitch-viewers-hint" className="block text-xs text-ink-mute">
+              {zh ? '输入用逗号分隔的 Twitch 登录名或数字用户 ID。输入 all 允许所有观众，或输入 broadcaster 仅允许主播。留空可保留该频道的现有名单，新连接则仅允许主播。'
+                : 'Enter comma-separated Twitch logins or numeric user IDs. Enter all to allow everyone or broadcaster for the channel owner only. Leave blank to keep this channel’s list or default to the broadcaster.'}
+            </span>
+          </label>
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" loading={busy === 'check'} disabled={!role || pending || (access === 'trusted' && !viewers.trim())}
+            <Button variant="secondary" loading={busy === 'check'} disabled={!role || pending}
               onClick={() => void submit(true)}>{zh ? '测试连接' : 'Test connection'}</Button>
             <Button loading={busy === 'save'} disabled={!result?.ok || !result.dry_run}
               onClick={() => void submit(false)}>{T.save}</Button>

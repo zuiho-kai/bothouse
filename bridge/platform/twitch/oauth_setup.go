@@ -22,8 +22,10 @@ import (
 )
 
 const (
-	callbackAddr = "127.0.0.1:17563"
-	callbackHost = "localhost:17563"
+	callbackPort = "17563"
+	callbackIPv4 = "127.0.0.1:" + callbackPort
+	callbackIPv6 = "[::1]:" + callbackPort
+	callbackHost = "localhost:" + callbackPort
 	callbackPath = "/twitch/callback"
 	callbackURL  = "http://" + callbackHost + callbackPath
 )
@@ -90,10 +92,10 @@ func withTwitchClientDefaults(credentials core.TwitchSetupCredentials) core.Twit
 }
 
 func (s *setupService) Begin(role string, credentials core.TwitchSetupCredentials) (core.TwitchSetupStatus, error) {
-	return s.begin(role, credentials, func() (net.Listener, error) { return net.Listen("tcp4", callbackAddr) })
+	return s.begin(role, credentials, net.Listen)
 }
 
-func (s *setupService) begin(role string, credentials core.TwitchSetupCredentials, listen func() (net.Listener, error)) (core.TwitchSetupStatus, error) {
+func (s *setupService) begin(role string, credentials core.TwitchSetupCredentials, listen func(network, address string) (net.Listener, error)) (core.TwitchSetupStatus, error) {
 	credentials = withTwitchClientDefaults(credentials)
 	if !clientIDPattern.MatchString(credentials.ClientID) {
 		return core.TwitchSetupStatus{}, fmt.Errorf("enter the Twitch app Client ID or set TWITCH_CLIENT_ID")
@@ -104,9 +106,19 @@ func (s *setupService) begin(role string, credentials core.TwitchSetupCredential
 		s.current.stop()
 		s.current = nil
 	}
-	listener, err := listen()
+	ipv4, err := listen("tcp4", callbackIPv4)
 	if err != nil {
-		return core.TwitchSetupStatus{}, fmt.Errorf("could not open the Twitch callback on %s; check whether another setup is using the port", callbackAddr)
+		return core.TwitchSetupStatus{}, fmt.Errorf("could not open the Twitch callback on %s; check whether another setup is using the port: %w", callbackIPv4, err)
+	}
+	listeners := []net.Listener{ipv4}
+	// localhost can resolve to either loopback address. Some hosts have IPv6 disabled.
+	if ipv6, err := listen("tcp6", callbackIPv6); err == nil {
+		listeners = append(listeners, ipv6)
+	}
+	closeListeners := func() {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
 	}
 	flowID, state, verifier := rand.Text(), rand.Text(), rand.Text()+rand.Text()
 	hash := sha256.Sum256([]byte(verifier))
@@ -123,7 +135,7 @@ func (s *setupService) begin(role string, credentials core.TwitchSetupCredential
 	timer := time.AfterFunc(time.Until(flow.expires), func() { s.Finish(role, flowID) })
 	flow.stop = func() {
 		timer.Stop()
-		_ = listener.Close()
+		closeListeners()
 		_ = server.Close()
 	}
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +160,7 @@ func (s *setupService) begin(role string, credentials core.TwitchSetupCredential
 			http.Error(w, "This Twitch sign-in is no longer active.", http.StatusBadRequest)
 			return
 		}
-		defer listener.Close()
+		defer closeListeners()
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		code := r.URL.Query().Get("code")
@@ -172,7 +184,9 @@ func (s *setupService) begin(role string, credentials core.TwitchSetupCredential
 		http.Error(w, "Twitch sign-in did not complete. Return to BotHouse for details.", http.StatusBadRequest)
 	})
 	s.current = flow
-	go func() { _ = server.Serve(listener) }()
+	for _, listener := range listeners {
+		go func() { _ = server.Serve(listener) }()
+	}
 	return core.TwitchSetupStatus{
 		Code: "pending", OAuthID: flowID, Authorize: "https://id.twitch.tv/oauth2/authorize?" + params.Encode(),
 		Message: flow.status.Message,

@@ -15,8 +15,8 @@ BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel
    http://localhost:17563/twitch/callback
    ~~~
 
-2. In BotHouse, open **Connected apps → Twitch → Add**. Choose an existing role and enter the app’s Client ID. On the same computer as the bridge, click **Sign in with Twitch**, then **Authorize on Twitch**. Sign in as the account that should read chat and allow the `user:read:chat` permission.
-3. Enter a channel login or URL. Leave it empty to keep a saved channel or use the signed-in account’s channel for a new connection. Choose who can prompt the role. New connections default to the broadcaster. Choose trusted viewers by Twitch login or numeric user ID, or explicitly allow everyone in that channel.
+2. In BotHouse, open **Connected apps → Twitch → Add**. Choose an existing role and enter the app’s Client ID. Click **Sign in with Twitch**, then **Authorize on Twitch**. To switch browsers, click **Copy authorization link** and paste it into the address bar on the computer running the bridge. Keep the setup page open. Sign in as the account that should read chat and allow the `user:read:chat` permission.
+3. Enter a channel login or URL. Leave it empty to keep a saved channel or use the signed-in account’s channel for a new connection. Under **Allowed viewers**, enter comma-separated Twitch logins or numeric user IDs. Enter `all` for the full audience or `broadcaster` for the channel owner only. Leave the field blank to keep the saved list for the same channel. A new connection defaults to the broadcaster.
 4. Click **Test connection** and review the account and channel. The test opens temporary EventSub subscriptions and sends no chat message. Save and restart when prompted.
 
 For a Confidential app, collect the Client Secret in the local secret prompt before signing in. Enter the stored name under **Confidential app**. Config stores the name as a reference and the bridge resolves it locally. A Public app can leave that field blank.

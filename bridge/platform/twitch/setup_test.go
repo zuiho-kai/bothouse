@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/gorilla/websocket"
@@ -97,16 +98,30 @@ func TestTwitchBrowserSetupUsesRoleBoundGrant(t *testing.T) {
 		src.socketURL = "ws" + strings.TrimPrefix(fixture.URL, "http") + "/ws"
 		return src
 	}}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	ipv4, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	start, err := service.begin("pet", credentials, func() (net.Listener, error) { return listener, nil })
+	defer ipv4.Close()
+	ipv6, ipv6Err := net.Listen("tcp6", "[::1]:0")
+	if ipv6Err == nil {
+		defer ipv6.Close()
+	}
+	var openedIPv6 bool
+	start, err := service.begin("pet", credentials, func(network, _ string) (net.Listener, error) {
+		if network == "tcp6" {
+			openedIPv6 = true
+			return ipv6, ipv6Err
+		}
+		return ipv4, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer service.Finish("pet", start.OAuthID)
+	if ipv6Err == nil && !openedIPv6 {
+		t.Fatal("localhost OAuth callback did not open an IPv6 loopback listener")
+	}
 	auth, err := url.Parse(start.Authorize)
 	if err != nil {
 		t.Fatal(err)
@@ -117,24 +132,29 @@ func TestTwitchBrowserSetupUsesRoleBoundGrant(t *testing.T) {
 	mu.Lock()
 	challenge = auth.Query().Get("code_challenge")
 	mu.Unlock()
-	callback := func(state string) int {
+	callbackClient := &http.Client{Timeout: 3 * time.Second}
+	callback := func(listener net.Listener, state string) int {
 		req, err := http.NewRequest(http.MethodGet, "http://"+listener.Addr().String()+callbackPath+
 			"?code=fixturecode&state="+url.QueryEscape(state), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Host = callbackHost
-		response, err := fixture.Client().Do(req)
+		response, err := callbackClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer response.Body.Close()
 		return response.StatusCode
 	}
-	if got := callback("wrong-state"); got != http.StatusBadRequest || service.Status(start.OAuthID).Code != "pending" {
+	if got := callback(ipv4, "wrong-state"); got != http.StatusBadRequest || service.Status(start.OAuthID).Code != "pending" {
 		t.Fatalf("wrong OAuth state consumed the sign-in: %d", got)
 	}
-	if got := callback(auth.Query().Get("state")); got != http.StatusOK {
+	listener := ipv4
+	if ipv6Err == nil {
+		listener = ipv6
+	}
+	if got := callback(listener, auth.Query().Get("state")); got != http.StatusOK {
 		t.Fatalf("callback: HTTP %d", got)
 	}
 	if status := service.Status(start.OAuthID); status.Account != "reader" || status.Code != "authorized" {
