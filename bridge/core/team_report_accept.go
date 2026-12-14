@@ -136,7 +136,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	if !batch {
 		e.endWorkspaceTask(p.Name()+":"+parent, sessionKey, team.ExitKindReport, hid, body)
 	}
-	owner.queueReportStage(rec, MsgStageReview)
+	queueReportStage(owner, rec, MsgStageReview)
 	if !queued {
 		slog.Warn("report accept: no lead to accept the report; keeping it pending", "board_item", hid, "workspace", ws)
 		return reportAcceptanceException(owner, rec.Key, "acceptance_unavailable")
@@ -264,7 +264,7 @@ func (e *Engine) rejectHeldReport(key, why string) bool {
 	// the user saw the product marked 验收中: the verdict follows in the same channel
 	recordTeamTaskRework(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), cp.DeliveredAt)
 	if cp.ShownAt.IsZero() {
-		e.queueReportStage(&cp, reworkStage(why))
+		queueReportStage(e, &cp, reworkStage(why))
 	} else {
 		go tellShownRejected(e, cp, why)
 	}

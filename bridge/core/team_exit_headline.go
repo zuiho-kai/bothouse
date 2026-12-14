@@ -64,10 +64,10 @@ func (e *Engine) exitPostedRecently(kind string, id int, line string) bool {
 	if _, tracked, err := e.TeamTask(id); err == nil && tracked {
 		return false // #699 E: a task with a state record is deduplicated by its transition (WorkspaceExit)
 	}
-	return e.postedWithin(kind, id, line, exitHeadlineDedup)
+	return postedWithin(e, kind, id, line, exitHeadlineDedup)
 }
 
-func (e *Engine) postedWithin(kind string, id int, line string, window time.Duration) bool {
+func postedWithin(e *Engine, kind string, id int, line string, window time.Duration) bool {
 	path := filepath.Join(e.dataDir, exitPostedFile)
 	key := kind + "#" + strconv.Itoa(id) + ":" + line
 	now := time.Now()

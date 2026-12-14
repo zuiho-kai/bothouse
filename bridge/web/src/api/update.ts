@@ -2,6 +2,8 @@ import api from './client';
 
 export interface UpdateInfo {
   current: string;
+  commit?: string;
+  build_time?: string;
   latest: string;
   has_update: boolean;
   dev: boolean;

@@ -13,7 +13,7 @@ import { getDSHStatus, openDSHDesktop } from '@/api/wizard';
 import { dshIsSetUp } from '@/api/modules';
 import { dshOnlyRows } from '@/lib/dshMerge';
 import api from '@/api/client';
-import { cn, formatTime, formatUptime } from '@/lib/utils';
+import { cn, formatTime, formatUptime, versionTag } from '@/lib/utils';
 import { ChannelPageNotice } from '@/components/ChannelPageNotice';
 
 const MAX_CHANNELS = 4;
@@ -100,8 +100,8 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
     for (const p of r.platforms ?? []) if (p.notice) issues.push({ key: `n-${r.name}-${p.name}`, text: `${shownName(r) || r.name} · ${p.name}: ${p.notice}`, tone: 'warn' });
   }
   // #2113: an offline role is something to fix, not a footnote under 「一切正常」
-  for (const r of roles) if ((roleState(r) === 'offline' || roleState(r) === 'login')) issues.push({ key: `off-r-${r.name}`, text: `${shownName(r) || r.name} ${r.login ? ROLE_STATE_LABEL.login : t('dashboard.isOffline', '不在线')}`, tone: 'warn' });
-  for (const m of dshMembers) if ((roleState(m) === 'offline' || roleState(m) === 'login')) issues.push({ key: `off-d-${m.name}`, text: `${m.display_name || m.name} ${m.login ? ROLE_STATE_LABEL.login : t('dashboard.isOffline', '不在线')}`, tone: 'warn' });
+  for (const r of roles) if ((roleState(r) === 'offline' || roleState(r) === 'login')) issues.push({ key: `off-r-${r.name}`, text: `${shownName(r) || r.name} ${r.login ? t('roles.state.login', ROLE_STATE_LABEL.login) : t('dashboard.isOffline', '不在线')}`, tone: 'warn' });
+  for (const m of dshMembers) if ((roleState(m) === 'offline' || roleState(m) === 'login')) issues.push({ key: `off-d-${m.name}`, text: `${m.display_name || m.name} ${m.login ? t('roles.state.login', ROLE_STATE_LABEL.login) : t('dashboard.isOffline', '不在线')}`, tone: 'warn' });
   const warnCount = issues.filter((i) => i.tone === 'warn').length;
 
   const dshLine = summary && !adminError && (dshStatus(summary) === 'running' || pluginInstalled);
@@ -136,7 +136,7 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
         {metric(t('nav.sessions'), sessionsTotal)}
         {heartbeatCount > 0 && metric(t('projects.heartbeat', '心跳'), heartbeatCount)}
         <span className="ml-auto flex flex-wrap items-center gap-x-2 text-[11px] text-ink-mute">
-          <span className="tabular-nums">{t('dashboard.version')} {status?.version || '-'}</span><span aria-hidden>·</span>
+          <span className="tabular-nums">{t('dashboard.version')} {status?.version ? versionTag(status.version, status.commit) : '-'}</span><span aria-hidden>·</span>
           <span className="tabular-nums">{t('dashboard.uptime')} {status ? formatUptime(status.uptime_seconds) : '-'}</span>
         </span>
       </div>

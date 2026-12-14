@@ -12,11 +12,13 @@ interface Props {
   projectName: string;
   workDir?: string;
   agentType?: string;
+  /** Set while the caller's own fields are not ready: the form shows, but saving waits (#3090 #4). */
+  blockedReason?: string;
   onComplete: () => void;
   onCancel: () => void;
 }
 
-export default function PlatformManualForm({ platformType, projectName, workDir, agentType, onComplete, onCancel }: Props) {
+export default function PlatformManualForm({ platformType, projectName, workDir, agentType, blockedReason, onComplete, onCancel }: Props) {
   const { t } = useTranslation();
   const meta = platformMeta[platformType];
   const [values, setValues] = useState<Record<string, any>>(() => {
@@ -56,7 +58,7 @@ export default function PlatformManualForm({ platformType, projectName, workDir,
   const handleSave = async () => {
     const missing = meta.fields.filter(f => fieldVisible(f) && f.required && !values[f.key]);
     if (missing.length > 0) {
-      setError(missing.map(f => t(f.labelKey)).join(', ') + ' required');
+      setError(t('providers.missingFields', { fields: missing.map(f => t(f.labelKey)).join(', ') }));
       return;
     }
 
@@ -121,9 +123,11 @@ export default function PlatformManualForm({ platformType, projectName, workDir,
         </div>
       )}
 
+      {blockedReason && <p role="status" className="text-xs text-amber-700 dark:text-amber-400" data-testid="platform-form-blocked">{blockedReason}</p>}
+
       <div className="flex justify-between pt-2">
         <Button variant="secondary" size="sm" onClick={onCancel}>{t('common.back')}</Button>
-        <Button onClick={handleSave} loading={saving}>{t('setup.addPlatform', 'Add platform')}</Button>
+        <Button onClick={handleSave} loading={saving} disabled={!!blockedReason}>{t('setup.addPlatform', 'Add platform')}</Button>
       </div>
     </div>
   );

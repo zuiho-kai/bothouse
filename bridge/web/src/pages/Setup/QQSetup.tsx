@@ -48,9 +48,10 @@ export default function QQSetup({ clis, projects, onBack }: {
       </label>
       {clis !== null && available.length === 0 && <p role="alert">{t('qq.noCLI')}</p>}
       <Input aria-label={t('projects.workDir')} label={t('projects.workDir')} value={workDir} onChange={e => setWorkDir(e.target.value)} />
-      {validName && selectedAgent ? <PlatformManualForm platformType="qqbot" projectName={name}
-        workDir={workDir} agentType={selectedAgent} onComplete={() => setSaved(true)} onCancel={onBack} />
-        : <Button variant="secondary" onClick={onBack}>{t('common.back')}</Button>}
+      {/* App ID / App Secret show from the start; saving waits for the two fields above (#3090 #4) */}
+      <PlatformManualForm platformType="qqbot" projectName={name} workDir={workDir} agentType={selectedAgent}
+        blockedReason={validName && selectedAgent ? undefined : t('qq.fillAboveFirst')}
+        onComplete={() => setSaved(true)} onCancel={onBack} />
     </>}
   </Card>;
 }

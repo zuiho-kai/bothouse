@@ -170,7 +170,8 @@ export default function RoleList() {
   // old links: ?manual=1 opens the manual project wizard
   useEffect(() => { if (searchParams.get('manual') === '1') setWizardOpen(true); }, [searchParams]);
   useEffect(() => {
-    if (fresh && searchParams.get('manual') !== '1') navigate('/setup', { replace: true });
+    // say why: the wizard shows a note instead of the page silently swapping (#3090 #3)
+    if (fresh && searchParams.get('manual') !== '1') navigate('/setup?reason=unconfigured', { replace: true });
   }, [fresh, searchParams, navigate]);
   const changed = () => { setEditor(null); setDeleteMember(null); window.dispatchEvent(new CustomEvent('cc:refresh')); };
   const removeMember = async () => {
@@ -295,7 +296,7 @@ export default function RoleList() {
           <div
             className="inline-flex rounded-[9px] bg-[#EFECE6] p-0.5 dark:bg-[#222530]"
             role="group"
-            aria-label="团队视图切换"
+            aria-label={t('roles.viewSwitch', '团队视图切换')}
           >
             <button
               type="button"
@@ -308,7 +309,7 @@ export default function RoleList() {
                   : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
               )}
             >
-              成员卡片
+              {t('roles.viewCards', '成员卡片')}
             </button>
             <button
               type="button"
@@ -321,7 +322,7 @@ export default function RoleList() {
                   : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
               )}
             >
-              像素办公室
+              {t('roles.viewOffice', '像素办公室')}
             </button>
           </div>
           {/* One add entry, two paths: a new member inside DSH, or a new role from a platform.
@@ -409,7 +410,7 @@ export default function RoleList() {
                 filter === key ? 'bg-ink text-canvas' : 'bg-surface text-ink-soft shadow-ui-1 hover:text-ink',
               )}
             >
-              {key === 'all' ? t('roles.all', '全部') : ROLE_STATE_LABEL[key]}
+              {key === 'all' ? t('roles.all', '全部') : t(`roles.state.${key}`, ROLE_STATE_LABEL[key])}
               <span className={cn('tabular-nums', filter === key ? 'opacity-70' : 'text-ink-mute')}>{n}</span>
             </button>
           ))}
@@ -436,7 +437,7 @@ export default function RoleList() {
           className={cn(
             'sticky top-0 z-20 flex min-h-11 flex-wrap items-center gap-2 overflow-hidden rounded-card px-3 py-1',
             'border border-hairline bg-surface transition-[border-color] duration-state ease-ui-standard',
-            selectedNames.length > 0 ? 'pointer-events-auto translate-y-0 opacity-100' : 'pointer-events-none -translate-y-1 opacity-0 h-0 min-h-0 py-0 border-0',
+            selectedNames.length > 0 ? 'pointer-events-auto translate-y-0 opacity-100' : 'pointer-events-none invisible -translate-y-1 opacity-0 h-0 min-h-0 py-0 border-0',
           )}
           aria-hidden={selectedNames.length === 0}
         >
@@ -475,8 +476,8 @@ export default function RoleList() {
 
       {viewMode === 'desk' ? (
         <div className="space-y-3">
-          <div className="inline-flex rounded-[9px] bg-[#EFECE6] p-0.5 dark:bg-[#222530]" role="group" aria-label="像素办公室显示方式">
-            {([['pixel', '像素'], ['map', '地图']] as const).map(([key, label]) => (
+          <div className="inline-flex rounded-[9px] bg-[#EFECE6] p-0.5 dark:bg-[#222530]" role="group" aria-label={t('roles.officeViewSwitch', '像素办公室显示方式')}>
+            {([['pixel', t('roles.officePixel', '像素')], ['map', t('roles.officeMap', '地图')]] as const).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
@@ -500,7 +501,7 @@ export default function RoleList() {
             <div className="animate-fade-in overflow-hidden rounded-card border border-hairline bg-surface shadow-ui-1">
               <iframe
                 src={withBase('/dsh/collab/desk')}
-                title="像素办公室"
+                title={t('roles.viewOffice', '像素办公室')}
                 className="h-[560px] w-full border-0"
               />
             </div>
@@ -608,8 +609,8 @@ export default function RoleList() {
                           type="button"
                           onClick={() => handleTogglePause(role)}
                           disabled={isPausing}
-                          title={role.paused ? '恢复' : '暂停'}
-                          aria-label={`${role.paused ? '恢复' : '暂停'} ${shown}`}
+                          title={role.paused ? t('roles.resume', '恢复') : t('roles.pause', '暂停')}
+                          aria-label={`${role.paused ? t('roles.resume', '恢复') : t('roles.pause', '暂停')} ${shown}`}
                           className="grid h-9 w-9 place-items-center rounded-control text-ink-mute transition-colors duration-base hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50"
                         >
                           {role.paused ? <Play size={16} /> : <Pause size={16} />}
@@ -618,8 +619,8 @@ export default function RoleList() {
                           type="button"
                           onClick={() => handleRestart(role.name)}
                           disabled={isRestarting}
-                          title="重启"
-                          aria-label={`重启 ${shown}`}
+                          title={t('roles.restart', '重启')}
+                          aria-label={`${t('roles.restart', '重启')} ${shown}`}
                           className="grid h-9 w-9 place-items-center rounded-control text-ink-mute transition-colors duration-base hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50"
                         >
                           <RotateCw size={16} className={cn(isRestarting && 'animate-spin motion-reduce:animate-none')} />
@@ -633,13 +634,13 @@ export default function RoleList() {
                     <div className="rounded-[12px] bg-accent-wash px-4 py-3">
                       <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-accent-text">
                         <span className="relative flex h-1.5 w-1.5"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-60 motion-reduce:animate-none" /><span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-accent" /></span>
-                        正在做
+                        {t('roles.workingOn', '正在做')}
                       </p>
                       <p className="mt-1.5 line-clamp-3 text-sm font-medium leading-[1.55] text-ink">{role.current_task || '—'}</p>
                     </div>
                   ) : (
                     <p className="text-sm leading-6 text-ink-mute">
-                      {role.login || role.current_task || (state === 'idle' ? '待命中，等新消息' : state === 'paused' ? '已暂停，恢复后继续接消息' : '离线')}
+                      {role.login || role.current_task || (state === 'idle' ? t('roles.idleNote', '待命中，等新消息') : state === 'paused' ? t('roles.pausedNote', '已暂停，恢复后继续接消息') : t('roles.offlineNote', '离线'))}
                     </p>
                   )}
 
@@ -647,18 +648,18 @@ export default function RoleList() {
                     <div className="space-y-2" data-testid={`role-quota-${role.name}`}>
                       <p className="flex items-center gap-1.5 text-[11px] text-ink-mute">
                         <Gauge size={12} className="shrink-0" />
-                        <span>模型额度：</span>
-                        <span className="ml-auto text-[10px]">剩余</span>
+                        <span>{t('roles.quota', '模型额度：')}</span>
+                        <span className="ml-auto text-[10px]">{t('roles.remaining', '剩余')}</span>
                       </p>
                       <div className="grid gap-x-4 gap-y-2" style={{ gridTemplateColumns: `repeat(${Math.min(role.quota.windows.length, 2)}, minmax(0, 1fr))` }}>
                         {role.quota.windows.map((w, idx) => {
                           const remaining = Math.max(0, Math.min(100, w.remaining_percent));
                           const used = Math.max(0, Math.min(100, w.used_percent));
                           return (
-                            <div key={w.name || idx} className="space-y-1" data-testid={`quota-window-${w.label || idx}`} title={`已用 ${used}%`}>
+                            <div key={w.name || idx} className="space-y-1" data-testid={`quota-window-${w.label || idx}`} title={t('roles.quotaUsed', '已用 {{pct}}%', { pct: used })}>
                               <div className="flex items-baseline justify-between text-[11px]">
                                 <span className="text-ink-soft">{w.label || w.name}</span>
-                                <span className="font-mono text-[10px] tabular-nums text-ink-soft">剩 {remaining}%</span>
+                                <span className="font-mono text-[10px] tabular-nums text-ink-soft">{t('roles.quotaLeft', '剩 {{pct}}%', { pct: remaining })}</span>
                               </div>
                               <div className="h-1 w-full overflow-hidden rounded-full bg-surface-sunken">
                                 <div className={cn('h-full rounded-full', remaining < 20 ? 'bg-amber-500' : 'bg-accent')} style={{ width: `${remaining}%` }} />
@@ -695,7 +696,7 @@ export default function RoleList() {
                         description = fixUrl ? notice.replace(fixUrl, '').trim() : notice;
                       }
                       return (
-                        <span key={p.name} className="inline-flex items-center gap-1.5" title={p.ready ? '已连接' : '未连接'}>
+                        <span key={p.name} className="inline-flex items-center gap-1.5" title={p.ready ? t('projects.connected', '已连接') : t('projects.disconnected', '未连接')}>
                           <span className={cn('h-1.5 w-1.5 rounded-full', p.ready ? 'bg-emerald-500' : 'bg-ink-mute/60')} />
                           <span>{p.name}</span>
                           {isIntentNotice && (
@@ -727,7 +728,7 @@ export default function RoleList() {
                       );
                     })
                   ) : (
-                    <span className="text-ink-mute">未连接平台</span>
+                    <span className="text-ink-mute">{t('projects.noPlatforms', '未连接平台')}</span>
                   )}
                   {shown !== role.name && role.source !== 'dsh' && (
                     <span className="hidden truncate font-mono text-[10px] text-ink-mute sm:inline">{role.name}</span>
@@ -743,7 +744,7 @@ export default function RoleList() {
                       to={`/projects/${encodeURIComponent(role.name)}${embedSuffix}`}
                       className="ml-auto shrink-0 font-medium text-ink-soft transition-colors hover:text-ink"
                     >
-                      角色设置 →
+                      {t('roles.settingsLink', '角色设置 →')}
                     </Link>
                   )}
                 </div>
@@ -757,7 +758,7 @@ export default function RoleList() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">{extraMembers.map(m => <article key={m.id} className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-ui-1"><div className="flex items-center gap-3"><LibraryAvatar url={resolveRoleAvatar({ name: m.name, agentType: m.cli ?? undefined, model: m.model?.model }, avatarStyle)} name={m.name} size={40} /><p className="font-semibold text-ink">{m.name}</p></div>{memberActions(m)}</article>)}</div>
       </section>}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-hairline bg-surface/80 px-4 py-2.5 text-xs text-ink-soft">
-        <span>原「项目页」已并入角色卡详情，点击任意卡片右下角「角色设置」即可修改人设、目录与平台开关</span>
+        <span>{t('roles.projectsMoved', '原「项目页」已并入角色卡详情，点击任意卡片右下角「角色设置」即可修改人设、目录与平台开关')}</span>
       </div>
       <ProjectDrawer project={preview} onClose={() => setPreview(null)} />
       {modelRole && <RoleModelDialog key={modelRole.name} role={modelRole} onClose={() => setModelRole(null)} onSaved={fetchRoles} />}

@@ -867,6 +867,9 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"projects_count":      len(m.engines),
 		"bridge_adapters":     adapters,
 	}
+	if commit, built := buildInfoFields(); commit != "" || built != "" {
+		resp["commit"], resp["build_time"] = commit, built
+	}
 	if m.bridgeServer != nil {
 		resp["bridge"] = map[string]any{
 			"enabled":   true,

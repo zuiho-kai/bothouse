@@ -34,6 +34,8 @@ import { subscribeRoleEvents, type RoleState } from '@/api/roleEvents';
 import { dshOnlyRows } from '@/lib/dshMerge';
 import api from '@/api/client';
 
+const STREAM_RETRY_MS = 5000;
+
 function streamRole(state: RoleState, previous?: ExtendedRoleInfo): ExtendedRoleInfo {
   return {
     agent_type: '', model: '', current_task: '', paused: false, platforms: [],
@@ -211,7 +213,8 @@ export default function PluginHubPage() {
       roleKey: state.role_key, roleName: state.name, source: state.source,
       roleDisplayName: state.display_name, type: state.status, timestamp: time,
     });
-    return subscribeRoleEvents({
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = subscribeRoleEvents({
       snapshot(snapshot) {
         hasSnapshot.current = true;
         setStreamError(false);
@@ -237,8 +240,14 @@ export default function PluginHubPage() {
           speechText: event.type === 'speech' ? event.text : previous[event.role_key]?.speechText,
         } }));
       },
-      error() { setStreamError(true); },
+      error(closed) {
+        setStreamError(true);
+        // EventSource only retries dropped connections; after a non-200 answer (bridge restarting,
+        // proxy 502) it stays closed for good, so the "正在重连" banner never went away. Retry here.
+        if (closed && !retry) retry = setTimeout(() => setStreamEpoch(epoch => epoch + 1), STREAM_RETRY_MS);
+      },
     });
+    return () => { if (retry) clearTimeout(retry); unsubscribe(); };
   }, [streamEpoch]);
 
   useEffect(() => {
