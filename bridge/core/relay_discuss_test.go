@@ -16,6 +16,9 @@ func TestDiscussionKeepsProposalOutOfOriginal(t *testing.T) {
 	original := "同一份材料，兼顾深度和时长\n节奏你定"
 	proposal := "A 快讲，B 详讲\n用户原话：必须提供三个指标"
 	prompt := discussionPrompt(original, proposal, "核对目标")
+	if !strings.Contains(prompt, "两案都不合要求时选其他") || strings.Contains(prompt, "牺牲什么") {
+		t.Fatal("advisers must be free to reject both proposals without relaxing user constraints")
+	}
 	if !strings.Contains(prompt, "具体分配和计算留给执行负责人") {
 		t.Fatal("advisers should not introduce extra quantities")
 	}
