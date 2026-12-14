@@ -1122,10 +1122,17 @@ def pause(nid, why=None, ordered=False, fill=None):
     """ordered：有人用 board pause 叫停的（不是提问让出、等外部）。记 halted，桥（core/team_lead_autowake.go stopWakesLead）
     见到它不叫醒主角色续派（11-25 #1990「先别做，等某人看一下」被 #2206 的停摆唤醒当成卡住续派）。
     fill(条目, 全表)：和暂停同一次写盘的其余字段（wait_external 用）。"""
+    return _pause(nid, why, ordered, fill)
+
+
+def _pause(nid, why, ordered=False, fill=None, expected=None):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
+            return False
+        if expected is not None and (hit.get('halted') or hit.get('paused') or
+                                     any(hit.get(key) != expected.get(key) for key in ('bound', 'ws', 'chat'))):
             return False
         if hit.get("user_paused") and not ordered:
             return False
@@ -2527,7 +2534,7 @@ def resume(nid, checked=False, automatic=False):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None or not (hit.get("paused") or hit.get("backlog")):
             return None if hit is None else False
-        if automatic and hit.get('user_paused'):
+        if automatic and (hit.get('user_paused') or hit.get('halted')):
             sys.exit(f'目标 #{nid} 已叫停，先 board resume {nid}')
         hit.pop("paused", None)
         hit.pop("pause_why", None)

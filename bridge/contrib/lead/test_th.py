@@ -426,14 +426,39 @@ class ThTest(unittest.TestCase):
     def quotes(p):
         return p.read_text(encoding="utf-8").split("## 用户原话\n", 1)[1].split("\n## ", 1)[0]
 
-    def test_say_user_files_and_marks_the_words_as_the_users(self):
+    def test_say_user_replaces_the_handoff_on_the_same_task(self):
         p, r = self.give_one()
-        r = self.th("say", "--user", str(self.board()[0]["id"]), "验收改成不显示按钮")
+        before = self.board()[0]
+        r = self.th("say", "--user", str(before["id"]), "验收改成不显示按钮")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("--inject-if-busy", self.timers()[-1])
-        self.assertTrue(self.prompt().endswith("\n打断：按新要求做。用户在聊天频道回复这件活：验收改成不显示按钮"))
-        self.assertNotIn("只作参考）：", self.prompt())
+        after, = self.board()
+        self.assertEqual(before['id'], after['id'])
+        self.assertNotEqual(before['bound'], after['bound'])
+        calls = [call['argv'] for call in self.bridge_calls() if call['argv'][:2] in (['workspace', 'park'], ['workspace', 'claim'])]
+        self.assertEqual([call[1] for call in calls], ['claim', 'park', 'claim'])
+        self.assertIn('--stop', calls[1])
+        self.assertEqual(calls[1][calls[1].index('--before') + 1], before['bound'])
+        self.assertIn('--handoff', self.timers()[-1])
+        self.assertIn('验收改成不显示按钮', self.prompt())
         self.assertIn("「验收改成不显示按钮」", self.quotes(p))
+
+    def test_change_cannot_start_a_second_round_when_stop_fails(self):
+        self.give_one()
+        before = self.board()
+        self.break_cmd('workspace-park', 'offline')
+        result = self.th('say', '--user', str(before[0]['id']), '改成两页')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('offline', result.stderr)
+        self.assertEqual(self.board(), before)
+        self.assertEqual(len(self.timers()), 1)
+
+    def test_stopped_task_refuses_automatic_redispatch(self):
+        task = self.board_row('-', halted=True, pause_why='用户叫停')
+        result = self.th('again', str(task), '上次的结果再发一次')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('已叫停', result.stderr)
+        self.assertFalse(self.timers())
+        self.assertFalse(any(call['argv'][:2] == ['workspace', 'claim'] for call in self.bridge_calls()))
 
     def test_again_user_answer_goes_into_the_users_words(self):
         p, nid = self.asked()
