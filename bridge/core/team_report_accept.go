@@ -541,7 +541,11 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	}
 	chatText = cp.releaseText(chatText, verdict)
 	if len(cp.ApprovedPaths) > 0 {
-		chatText = e.i18n.Tf(MsgPrivateDocumentsDelivered, name)
+		files := make([]string, 0, len(cp.ApprovedPaths))
+		for _, path := range cp.ApprovedPaths {
+			files = append(files, filepath.Base(path))
+		}
+		chatText = e.i18n.Tf(MsgPrivateDocumentsDelivered, strings.Join(files, ", "))
 		linked = false
 	}
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);

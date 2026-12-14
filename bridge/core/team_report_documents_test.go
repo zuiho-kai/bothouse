@@ -135,7 +135,7 @@ func TestExplicitPrivateDocumentReceipt(t *testing.T) {
 	pass(sum, http.StatusOK)
 	pass(sum, http.StatusOK)
 	messages := receiver.sentTo("discord:chat1")
-	if receiver.attempts != 2 || len(messages) != 1 || strings.Contains(messages[0], "preview failed") {
+	if receiver.attempts != 2 || len(messages) != 1 || strings.Contains(messages[0], "preview failed") || !strings.Contains(messages[0], filepath.Base(path)) || strings.Contains(messages[0], filepath.Dir(path)) {
 		t.Fatalf("attempts %d, messages %v", receiver.attempts, messages)
 	}
 }
