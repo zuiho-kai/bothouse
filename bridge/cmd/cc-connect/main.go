@@ -421,6 +421,7 @@ func runMain() {
 		os.Exit(1)
 	}
 	slog.Info("acquired instance lock", "path", instanceLock.Path())
+	core.ClearUserQuit(configPath) // #3061: running again, so the channel page may revive it after a crash
 	slog.Info("desktop tray", "enabled", core.DesktopTray())
 
 	// After an upgrade, bring ~/.bothouse/dsh plugin code up to this version (user files kept).
@@ -1081,6 +1082,9 @@ func runMain() {
 		slog.Info("shutdown requested", "source", "system_signal", "signal", sig.String())
 	case <-desktopShutdown:
 		slog.Info("shutdown requested", "source", "tray")
+		// #3061: the user quit; the channel page must not start the bridge again, and goes too.
+		core.MarkUserQuit(configPath)
+		core.StopChannelPageOnQuit()
 		defer stopDesktopService()
 	case req := <-core.RestartCh:
 		restartReq = &req
