@@ -24,7 +24,7 @@ var stageRules = []struct {
 	{regexp.MustCompile(`连接失败|暂时连不上`), MsgStageConnection},
 	{regexp.MustCompile(`(?:已(?:经)?合(?:入|并|进|到| PR)|合并已完成|合并成功)`), MsgStageMerged},
 	{regexp.MustCompile(`(?:初稿|草稿|对比稿)(?:已(?:经)?)?(?:保存|交付|写完|写好|完成|生成)|已(?:写好|交付|生成)(?:初稿|草稿|对比稿)`), MsgStageDraft},
-	{regexp.MustCompile(`已(?:经)?(?:查完|整理完|汇总完|收齐)(?:了)?(?:清单|样本|资料|材料|数据|证据)`), MsgStagePrepared},
+	{regexp.MustCompile(`已(?:经)?(?:查完|整理完|汇总完|收齐)(?:了)?(?:清单|样本|资料|材料|数据|证据)|(?:清单|样本|资料|材料|数据|证据)已(?:经)?(?:查完|整理完|汇总完|收齐)`), MsgStagePrepared},
 	{regexp.MustCompile(`(?:问题|故障|异常)已(?:经)?复现|已(?:经)?复现(?:了)?(?:问题|故障|异常)`), MsgStageReproduced},
 	{regexp.MustCompile(`(?:新旧版本|改前改后|前后结果)(?:的)?(?:对比|对照)已完成|已完成(?:了)?(?:新旧版本|改前改后|前后结果)(?:的)?(?:对比|对照)`), MsgStageCompared},
 }
