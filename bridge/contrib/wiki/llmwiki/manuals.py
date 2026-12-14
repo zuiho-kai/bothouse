@@ -762,14 +762,16 @@ def _iter_shell_cmds(text):
         if not clean:
             continue
         exe, args = clean[0], clean[1:]
-        yield exe, args
         base = Path(exe).name
         if base in ("sh", "bash", "zsh"):
-            for i, a in enumerate(args):
-                if re.fullmatch(r"-[a-z]*c", a) and i + 1 < len(args):
-                    yield from _iter_shell_cmds(args[i + 1])
-                    break
-        elif base in SAFE_HELP_BINS or base.startswith("cc-connect-"):
+            # shell -c 包装只核里面的命令，不看跑检查的机器上装没装这个 shell
+            inner = next((args[i + 1] for i, a in enumerate(args)
+                          if re.fullmatch(r"-[a-z]*c", a) and i + 1 < len(args)), None)
+            if inner is not None:
+                yield from _iter_shell_cmds(inner)
+                continue
+        yield exe, args
+        if base in SAFE_HELP_BINS or base.startswith("cc-connect-"):
             if len(args) >= 3 and args[0] == "secret" and args[1] == "run" and "--" in args:
                 idx = args.index("--")
                 rest = " ".join(shlex.quote(x) for x in args[idx + 1:])
