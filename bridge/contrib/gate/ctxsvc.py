@@ -1438,6 +1438,22 @@ def _context(req):
     key = req.get("key") or ""
     if datadir and datadir.is_chat_denied(bot, key):
         return {"wiki": []}
+    if req.get("comparison_only") == "1":
+        if not key or req.get("trigger") != "user" or WIKI is None or ws_task(key) is not None:
+            return {}
+        try:
+            own = role_wiki(bot)
+            roots = [WIKI] + ([own] if own else [])
+            if not any((root / "bin" / "search.py").is_file() for root in roots):
+                return {}
+            progress = EXISTING.comparison_progress(req["text"], bot, key) if EXISTING and datadir else []
+            return {"memory_comparison": {
+                "source": "memory_runtime_v1", "every_turn": bool(PUSH_EVERY_TURN),
+                "profiles": _has_profiles(WIKI), "votes": MEMVOTE.is_file(),
+                "night": bool(FORUM_NIGHT), "ranking": bool(FORUM), "progress": progress,
+            }}
+        except Exception:
+            return {}
     who = lead.identity(bot) if lead else None
     pb = lead.playbook(bot) if lead else None  # 团队工作手册，谁回话都附（lead.playbook，#2255）
     dm = lead.dept_manager(bot, ws_task(key)) if lead else None  # 工作区里有活才有：部门经理做法
@@ -1613,6 +1629,10 @@ def last_runs(root):
     return out
 
 
+def _has_profiles(root):
+    return bool(PROFILE and any((root / PROFILE).glob(PROFILE_PAGE.format(key="*"))))
+
+
 def memory_caps(roots, own):
     rows = []
     for root in roots:
@@ -1629,7 +1649,7 @@ def memory_caps(roots, own):
     trigger = "每轮" if PUSH_EVERY_TURN else "只在会话开场或用户换话题时"
     rows.append(f"- 记忆推送：聊天中{trigger}，按当前话题给助手选资料。不能据此认定新内容发布时会实时分发给用户。"
                 "操作提示：相关页、定案和经验只给标题和行尾 [#编号]，正文按页路径和行号读。缺少上文时由助手另行执行查询命令，前 3 条命中带整节正文")
-    if PROFILE and any((roots[0] / PROFILE).glob(PROFILE_PAGE.format(key="*"))):
+    if _has_profiles(roots[0]):
         rows.append("- 懂你画像：每人一页，夜里从本人原话重写。按发言人选其已有画像给助手参考，同一会话同一版只推一次。"
                     f"操作提示：画像路径 {_shown(PROFILE, roots[0])}/{PROFILE_PAGE.format(key='<平台>-<账号 id>')}")
     if MEMVOTE.exists():

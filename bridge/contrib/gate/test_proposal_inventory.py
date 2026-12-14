@@ -33,6 +33,28 @@ class ProposalInventory(unittest.TestCase):
             patches.start()
             self.addCleanup(patches.stop)
 
+    def test_comparison_only_uses_runtime_and_public_progress_fields(self):
+        request = dict(comparison_only="1", key="chat:42", trigger="user", text="按偏好给读者选文章")
+        self.records[:] = [
+            dict(id=32, what="偏好选文章调研", status="已完成", done_at="12-01"),
+            dict(id=33, what="偏好选文章核查", status="在做 /private/notes", where="/private/brief"),
+            dict(id=34, what="偏好选文章", paused=True),
+        ]
+        with patch.object(ctxsvc, "role_wiki", return_value=None), patch.object(ctxsvc, "datadir") as directory:
+            directory.is_chat_denied.return_value = False
+            self.assertEqual(ctxsvc.context(request), {})
+            (self.root / "bin").mkdir()
+            (self.root / "bin/search.py").touch()
+            with patch.object(_existing, "_goal_of", side_effect=AssertionError("private notes read")):
+                result = ctxsvc.context(request)
+            self.assertEqual(set(result), {"memory_comparison"})
+            facts = result["memory_comparison"]
+            self.assertEqual(facts["source"], "memory_runtime_v1")
+            self.assertCountEqual(facts["progress"], ["#32 调研/核查已结束", "#33 调研/核查在办"])
+            self.assertNotIn("private", str(facts))
+            directory.is_chat_denied.return_value = True
+            self.assertNotIn("memory_comparison", ctxsvc.context(request))
+
     def test_comparison_and_delegation(self):
         for question in ("外部系统的定制推荐跟我们有何不同？", "对比一下按兴趣选帖的效果", "安排开发按兴趣选帖",
                          "按兴趣选帖的定制推荐，召回比起我们现有的怎么样？https://example.org/post"):
