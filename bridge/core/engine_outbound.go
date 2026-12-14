@@ -354,9 +354,11 @@ func (e *Engine) resolveSendTarget(sessionKey string, attachments bool) (sendTar
 			state = s
 			break
 		}
-	} else if len(e.interactiveStates) > 1 && attachments {
+	} else if len(e.interactiveStates) > 1 {
+		// #3212: two active channels and no --session used to pick one at random (Go map order), so a send that
+		// belonged to neither could land in either. Which channel it is must be said, never guessed.
 		e.interactiveMu.Unlock()
-		return sendTarget{}, fmt.Errorf("multiple active sessions; must specify --session to send attachments")
+		return sendTarget{}, fmt.Errorf("multiple active sessions; must specify --session")
 	} else {
 		for key, s := range e.interactiveStates {
 			resolvedSessionKey = key
@@ -657,12 +659,11 @@ func (e *Engine) resolveOutboundSessionTarget(sessionKey string, hasAttachments 
 			state = s
 			break
 		}
-	} else if len(e.interactiveStates) > 1 && hasAttachments {
-		// Multiple sessions with attachments but no explicit sessionKey: ambiguous
+	} else if len(e.interactiveStates) > 1 {
+		// #3212: as above — no --session with two live channels is ambiguous for text as well; never guess one.
 		e.interactiveMu.Unlock()
-		return nil, nil, nil, fmt.Errorf("multiple active sessions; must specify --session to send attachments")
+		return nil, nil, nil, fmt.Errorf("multiple active sessions; must specify --session")
 	} else {
-		// Multiple sessions but text-only: pick the first (legacy behavior)
 		for _, s := range e.interactiveStates {
 			state = s
 			break
