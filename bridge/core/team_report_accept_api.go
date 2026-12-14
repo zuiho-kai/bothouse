@@ -74,6 +74,19 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	}
 	storedVerdict := req.Verdict
 	if req.Action == "pass" {
+		if rec != nil {
+			if why := reportExecutionBlock(owner, req.Board, owner.boardItemByID(req.Board), rec.HeldBound); why != "" {
+				http.Error(w, why, http.StatusConflict)
+				return
+			}
+		} else {
+			for _, engine := range engines {
+				if why := reportExecutionBlock(engine, req.Board, engine.boardItemByID(req.Board), ""); why != "" {
+					http.Error(w, why, http.StatusConflict)
+					return
+				}
+			}
+		}
 		// #2032: a verdict that admits it did not check the work, says the user's goal was not met,
 		// or hands the decision to someone else cannot close the task. Refuse before the verdict is
 		// recorded, so the lead's turn must finish the check, ask the question or send the work back.

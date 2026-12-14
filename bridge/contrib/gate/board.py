@@ -2461,7 +2461,7 @@ def restore(snap):
         k = next((n for n, i in enumerate(cur) if i["id"] == snap.get("id")), None)
         if k is None:
             return False
-        if cur[k].get('goal_version') != snap.get('goal_version'):
+        if cur[k].get('goal_version') != snap.get('goal_version') or cur[k].get('halted'):
             return False
         cur[k] = json.loads(json.dumps(snap))
         _write(cur)

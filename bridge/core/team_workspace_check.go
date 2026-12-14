@@ -208,6 +208,11 @@ func (e workspaceStateChecker) checkTeamWorkspaceLocked(req TeamWorkspaceCheckRe
 	if chat == "" {
 		return deny("任务板来源聊天未记录")
 	}
+	if req.Action == "take" || req.Action == "return" {
+		if goal := goalOfStep(e.Engine, req.Board); goal != nil && followHalted(*goal) {
+			return deny(fmt.Sprintf("所属目标 #%d 已叫停", goal.ID))
+		}
+	}
 	switch req.Action {
 	case "take":
 		if workspace || key != teamChatKey(chat) {
@@ -239,6 +244,9 @@ func (e workspaceStateChecker) checkTeamWorkspaceLocked(req TeamWorkspaceCheckRe
 			return deny("任务状态未知，不能从旧交接推定恢复权限")
 		}
 	case "return":
+		if res.Board["halted"] == true || res.Board["user_paused"] == true {
+			return deny("用户已叫停，不能交回")
+		}
 		if !known {
 			return deny("任务状态未知，不能从旧交接推定可交回")
 		}

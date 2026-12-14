@@ -834,6 +834,8 @@ def say(argv):
             die(f"#{nid} 未能停止旧轮次，未重新派活：{error}")
         if not board._pause(nid, '用户新要求：' + words, expected=it):
             die(f"#{nid} 交接状态已变，未重新派活")
+        if path and Path(path).is_file():
+            keep_user_words(path, words)
         name = redo(nid, "用户改了要求", words, user=True)
         print(f"th: #{nid} 已停止旧轮次，按新要求重新交给{name}。")
         fuse(nid, "say", words, user)
