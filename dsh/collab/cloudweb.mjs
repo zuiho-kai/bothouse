@@ -888,7 +888,14 @@ export class CloudWebGateway {
       case 'delete_message': {
         const h = d.preview_handle;
         if (typeof h !== 'string' || !/^\d+$/.test(h)) return;
-        if (d.type === 'delete_message') { this.hub.remove(Number(h), 'role', member.id); return; }
+        if (d.type === 'delete_message') {
+          // #3253: the bridge removes its board message when every item left it (accepted, handed back, archived).
+          // Pages only re-read the board on a board event, so say it here too — otherwise the finished row stays.
+          const gone = this.hub.store.message(Number(h));
+          this.hub.remove(Number(h), 'role', member.id);
+          if (isBoardMessage(gone?.client_key) && gone?.room_id !== undefined) this.boardChanged(gone.room_id);
+          return;
+        }
         const seq = cardSeq(d);
         // #119: a delayed older task card frame must not roll the card back.
         if (seq !== undefined && !newerSeq(this.hub.store.message(Number(h)), seq)) return;

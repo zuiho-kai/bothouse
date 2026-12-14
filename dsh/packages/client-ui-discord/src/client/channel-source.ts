@@ -679,6 +679,13 @@ const MAX_BACKOFF_MS = 30_000
 const PAGE_SIZE = 100
 
 /**
+ * #3253: how often an open task board re-reads itself as a fallback. Board events still refresh it at once;
+ * this only covers an event the page missed (a sleeping tab, a reconnected stream), so a finished or paused
+ * task cannot stay on the board until the page is reloaded. 5 s = "几秒内" in the issue.
+ */
+const BOARD_POLL_MS = 5_000
+
+/**
  * #1030: rows the page holds at most. Paging back past it drops the newest rows
  * (`loadNewer` brings them back), and back at the newest message the oldest go
  * (`loadOlder` brings them back), so a channel with thousands of messages costs
@@ -1067,6 +1074,8 @@ export function createChannelSource(transport: ChannelTransport): {
   // The task board is off the critical path: messages render first, and a
   // collab service without team mode B (404) just leaves the board empty.
   let boardRead: AbortController | undefined
+  // #3253: the fallback re-read (BOARD_POLL_MS) lives as long as the open page, not as long as one read.
+  let boardPoll: ReturnType<typeof setInterval> | undefined
   const loadBoard = async (owner: object, roomId: number, whole = false): Promise<void> => {
     boardRead?.abort()
     const read = new AbortController()
@@ -1299,6 +1308,11 @@ export function createChannelSource(transport: ChannelTransport): {
     await refresh(false)
     if (lifetime !== owner || listeners.size === 0 || snapshot.phase !== 'ready') return
     listen(owner)
+    // #3253: a board event that never arrives must not leave the page on an old row: re-read while it is shown.
+    boardPoll = setInterval(() => {
+      if (lifetime !== owner || snapshot.roomId === undefined || snapshot.taskChat === undefined) return
+      void loadBoard(owner, snapshot.roomId, true)
+    }, BOARD_POLL_MS)
   }
 
   const stop = (): void => {
@@ -1312,6 +1326,10 @@ export function createChannelSource(transport: ChannelTransport): {
     pending = undefined
     boardRead?.abort()
     boardRead = undefined
+    if (boardPoll !== undefined) {
+      clearInterval(boardPoll)
+      boardPoll = undefined
+    }
     if (stream !== undefined) {
       stream.onopen = null
       stream.onmessage = null

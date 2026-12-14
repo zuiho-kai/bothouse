@@ -730,6 +730,38 @@ it('#2404 re-reads the whole board when the bridge says its board changed in thi
   unsubscribe()
 })
 
+it('#3253 re-reads the board by itself while it is shown, so a missed board event cannot leave an old row', async () => {
+  vi.useFakeTimers()
+  try {
+    const task = (id: number) => ({ id, room_id: 1, parent_task: null, title: `t${id}`, owner: 'ds', owner_name: 'DS', created_by: '', created_by_name: '',
+      status: 'accepted', next_check_at: null, assign_msg_id: null, result_msg_id: null, note: null, created_at: 1, updated_at: 1, returned_at: null })
+    let board = [task(1), task(2)]
+    const { transport, calls } = fakeTransport((url) => {
+      if (url === '/collab/api/state') return json(200, state)
+      if (url === '/collab/api/rooms/1/tasks') return json(200, { chat_id: 1, tasks: board })
+      return json(200, { messages: [] })
+    })
+    const { source } = createChannelSource(transport)
+    const unsubscribe = source.subscribe(() => {})
+    await vi.advanceTimersByTimeAsync(0)
+    expect(source.getSnapshot().tasks?.map(t => t.id)).toEqual([2, 1])
+    const reads = () => calls.filter(c => c === 'GET /collab/api/rooms/1/tasks').length
+    const before = reads()
+    // No board event at all: the task was archived while the page was asleep. The timed re-read drops it.
+    board = [task(2)]
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(reads()).toBeGreaterThan(before)
+    expect(source.getSnapshot().tasks?.map(t => t.id)).toEqual([2])
+    // Closing the page stops the fallback: no more reads after the last subscriber leaves.
+    unsubscribe()
+    const closed = reads()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(reads()).toBe(closed)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('#2404 reads guest, guests, joins, local and me from state; accounts/joins/guests events update them', async () => {
   const { transport, streams } = fakeTransport((url) => {
     if (url === '/collab/api/state') return json(200, { ...state, guest: false, guests: [{ id: 'g1', name: '小明', kind: 'human', online: true }], joins: [{ id: 'j1', name: '小红' }], local: true, me: 'owner' })
