@@ -107,15 +107,16 @@ func TestQuietNoticeOncePerHandoff3106(t *testing.T) {
 	engine, platform, _, _ := heldFixture(t)
 	engine.SetProactiveProgress(true)
 	chat := "discord:chat1"
+	workspace := teamChatKey(exitWSKey)
 	group := stageGroup{engine.dataDir, chat}
 	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "test", 46); err != nil {
 		t.Fatal(err)
 	}
-	handoff := engine.workspaceOpenHandoffs(exitWSKey)[0]
+	handoff := engine.workspaceOpenHandoffs(workspace)[0]
 	watch := newHandoffWatch(engine)
 	check := func(elapsed time.Duration) {
 		now := handoff.At.Add(elapsed)
-		watch.postChatProgress(platform, exitWSKey, handoff, watchProgressReal, false, now.Add(-time.Minute), now)
+		watch.postChatProgress(platform, workspace, handoff, watchProgressReal, false, now.Add(-time.Minute), now)
 		flushStages(group)
 	}
 	check(stageQuietAfter - time.Second)
@@ -125,14 +126,14 @@ func TestQuietNoticeOncePerHandoff3106(t *testing.T) {
 		t.Fatal("early or failed notice reached chat")
 	}
 	check(2 * stageQuietAfter)
-	if !engine.workspaceOpenHandoffs(exitWSKey)[0].QuietSent {
+	if !engine.workspaceOpenHandoffs(workspace)[0].QuietSent {
 		t.Fatal("missing handoff receipt after retry")
 	}
 	if err := os.WriteFile(filepath.Join(engine.dataDir, exitPostedFile), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	check(2 * time.Hour)
-	engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, "已完成新旧版本对照，/tmp/private")
+	engine.taskPoster().post(engine.ctx, platform, workspace, taskPostStage, "已完成新旧版本对照，/tmp/private")
 	flushStages(group)
 	posts := platform.sentTo(chat)
 	if len(posts) != 2 || !strings.Contains(posts[0], engine.i18n.T(MsgStageQuiet)) || !strings.Contains(posts[1], engine.i18n.T(MsgStageCompared)) || strings.Contains(strings.Join(posts, ""), "private") {
