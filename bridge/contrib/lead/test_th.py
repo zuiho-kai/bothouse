@@ -32,6 +32,53 @@ class ThTest(unittest.TestCase):
         self.env = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root), "GATE_SETUP_DIR": str(root / "setup"),
                     "BOARD_DIR": str(root / "board"), "BOTHOUSE_DATA_DIR": str(root / "data"), "CC_DATA_DIR": str(root / "data"),
                     "CC_BIN": str(fake), "CC_PROJECT": "lead-proj", "CC_SESSION_KEY": "test:100"}
+        self.human('把列表接口改成分页')
+
+    def human(self, content, **metadata):
+        event = dict(source='bridge', type='message', project='lead-proj', session_key='test:100',
+                     time=datetime.datetime.now().astimezone().isoformat(), text=content,
+                     data={'human': True, 'trigger': 'user', **metadata})
+        (self.root / 'data' / 'events.jsonl').write_text(json.dumps(event, ensure_ascii=False) + '\n')
+
+    def request(self, path, words, acceptance='核对结果'):
+        self.human(words)
+        path.write_text(f'## 用户原话\n{words}\n\n## 验收标准\n{acceptance}\n\n## 停止条件\n交回即可\n')
+
+    def test_no_unrequested_work_before_board_claim_or_wake(self):
+        path = self.root / 'request.md'
+        for words, quote in [('（附图 1 张）', '修改列表接口'), ('为什么列表接口失败？', '为什么列表接口失败？'),
+                             ('同事说「修改列表接口」', '同事说「修改列表接口」'), ('看看列表接口', '看看列表接口\n内部建议：修改列表接口'),
+                             ('[replying to bot: 建议修改导出格式]\ngo', 'go'), ('go', 'go')]:
+            with self.subTest(words=words):
+                self.request(path, quote, '修改列表接口')
+                self.human(words)
+                result = self.th('give', '--notes', str(path), '修改列表接口')
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(self.board(), [])
+                self.assertEqual(self.bridge_calls(), [])
+        self.request(path, '修改列表接口')
+        self.human('修改列表接口', human=False)
+        self.assertEqual(self.th('give', '--notes', str(path), '修改列表接口').returncode, 3)
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_read_scope_and_quoted_approval(self):
+        path = self.root / 'read.md'
+        self.request(path, '查一下列表接口失败原因', '说明原因，不改代码')
+        result = self.th('give', '--notes', str(path), '调查列表接口失败原因')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('仅限只读调查', self.prompt())
+        path = self.root / 'approved.md'
+        self.request(path, 'go', '核对导出格式')
+        self.human('（最新，回这条）\n[replying to bot: 建议修改导出格式。]\ngo')
+        result = self.th('give', '--notes', str(path), '修改导出格式')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('建议修改导出格式', self.prompt())
+
+    def test_unverified_user_forward_cannot_park_existing_work(self):
+        self.give_one()
+        before = self.bridge_calls()
+        self.assertEqual(self.th('say', '--user', '1', '修改导出格式').returncode, 3)
+        self.assertEqual(self.bridge_calls(), before)
 
     def th(self, *args, stdin=None):
         return subprocess.run([sys.executable, "-I", str(HERE / "th"), *args], input=stdin, capture_output=True, text=True,
@@ -99,6 +146,7 @@ class ThTest(unittest.TestCase):
         p = self.root / "t.md"
         p.write_text(TASK, encoding="utf-8")
         first = "九问版 BotHouse 修三处：队友消息露本机完整路径、进度卡上的内部词、应用卡片名被截断"
+        self.request(p, '修复九问版 BotHouse 内部信息裸露')
         self.assertEqual(self.th("give", "--notes", str(p), first).returncode, 0)
         second = "修九问版 BotHouse 两处内部信息裸露：消息里的本机路径、进度卡上的 CC/运行次数"
         r = self.th("give", "--notes", str(p), second)
@@ -106,7 +154,7 @@ class ThTest(unittest.TestCase):
         self.assertIn("#1", r.stderr)
         self.assertIn("不重", r.stderr)
         self.assertEqual(len(self.board()), 1)
-        p.write_text(TASK + "\n和 #1 不重：这件只改应用卡片名\n", encoding="utf-8")
+        self.request(p, '修复九问版 BotHouse 内部信息裸露', '和 #1 不重：这件只改应用卡片名')
         self.assertEqual(self.th("give", "--notes", str(p), second).returncode, 0, "写了不重的理由照常交")
         self.assertEqual(len(self.board()), 2)
 
@@ -114,6 +162,7 @@ class ThTest(unittest.TestCase):
         p = self.root / "t.md"
         p.write_text(TASK, encoding="utf-8")
         self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        self.request(p, '修改安装向导第一屏')
         r = self.th("give", "--notes", str(p), "安装向导第一屏列出没装的 CLI")
         self.assertEqual(r.returncode, 0, r.stderr)
         wake = [c for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
@@ -429,6 +478,7 @@ class ThTest(unittest.TestCase):
     def test_say_user_replaces_the_handoff_on_the_same_task(self):
         p, r = self.give_one()
         before = self.board()[0]
+        self.human('验收改成不显示按钮')
         r = self.th("say", "--user", str(before["id"]), "验收改成不显示按钮")
         self.assertEqual(r.returncode, 0, r.stderr)
         after, = self.board()
@@ -446,6 +496,7 @@ class ThTest(unittest.TestCase):
         self.give_one()
         before = self.board()
         self.break_cmd('workspace-park', 'offline')
+        self.human('改成两页')
         result = self.th('say', '--user', str(before[0]['id']), '改成两页')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('offline', result.stderr)
@@ -475,6 +526,7 @@ class ThTest(unittest.TestCase):
         for i, words in enumerate(("走 B", "分页")):  # 「分页」是前面那句里的字：照样记成新的一句
             if i:
                 self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="再问？\n").returncode, 0)
+            self.human(words)
             r = self.th("again", "--user", nid, words)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(f"「{words}」", self.quotes(p))
@@ -487,6 +539,7 @@ class ThTest(unittest.TestCase):
     def test_again_user_adds_the_section_an_old_task_file_lacks(self):
         p, nid = self.asked()
         p.write_text("# 旧活\n\n## 目标\n改分页\n", encoding="utf-8")
+        self.human('用 20 条')
         self.assertEqual(self.th("again", "--user", nid, "用 20 条").returncode, 0)
         self.assertIn("「用 20 条」", self.quotes(p))
 
@@ -500,6 +553,7 @@ class ThTest(unittest.TestCase):
         p, nid = self.asked()
         board, text, woken = self.board(), p.read_text(encoding="utf-8"), len(self.timers())
         self.break_cmd("workspace-claim", "something odd")
+        self.human('用 20 条')
         r = self.th("again", "--user", nid, "用 20 条")
         self.assertEqual(r.returncode, 1)
         self.assertTrue(r.stderr.strip().splitlines()[-1].startswith("th: "), r.stderr)
@@ -623,6 +677,7 @@ class ThTest(unittest.TestCase):
         it = self.board()[0]
         self.assertEqual((it["ask"]["to"], it["ask"]["title"], it["wait_kind"]), ("user", "一页几条？", "user"))
         self.assertNotEqual(self.th("ask", "--id", nid, "--file", "-", stdin="再问？\n").returncode, 0)  # 已经在等用户，不重发
+        self.human('20 条')
         self.assertEqual(self.th("again", "--user", nid, "20 条").returncode, 0)
         self.assertNotIn("paused", self.board()[0])
 
@@ -686,6 +741,7 @@ class ThTest(unittest.TestCase):
     def test_give_warns_numeric_threshold_with_forbidden_zone_and_back_blocks_unnumbered_self_hold(self):
         p = self.root / "t2662.md"
         p.write_text("## 用户原话\n压低延迟\n\n## 验收标准\n1. 白等 <= 0.3s\n\n禁区：不碰 9931 排序服务\n\n## 停止条件\n交回即可\n", encoding="utf-8")
+        self.human('压低延迟')
         r = self.th("give", "--notes", str(p), "压低延迟")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("数字验收线", r.stderr)
@@ -704,6 +760,7 @@ class ThTest(unittest.TestCase):
         """12-12 反思 a 类 #5：交回写「这两件都还没开卡，要主角色定谁做」被拦；写清负责人或引号引用可过。"""
         p = self.root / "t2969.md"
         p.write_text("## 用户原话\n清旧桥\n\n## 验收标准\n旧桥退出\n\n## 停止条件\n交回即可\n", encoding="utf-8")
+        self.human('清旧桥')
         self.assertEqual(self.th("give", "--notes", str(p), "清旧桥").returncode, 0)
         nid = str(self.board()[-1]["id"])
         for i, bad_text in enumerate(("完成了。\n\n这两件都还没开卡，要主角色定谁做。\n",
@@ -744,8 +801,9 @@ class ThTest(unittest.TestCase):
                 f"仓库 {repo} 。参照 scripts/driver.py:12、:40 的做法。",          # 相对路径在文件里写的目录下找得到
                 "这句没说照谁做，scripts/nope.py 不查。用户说「参照 a/b.py」也不查。")):
             p = self.root / f"ok{n}.md"
-            p.write_text(f"## 用户原话\n改一下 {n}\n\n## 验收标准\n{body}\n\n## 停止条件\n交回即可\n", encoding="utf-8")
-            r = self.th("give", "--notes", str(p), ("列表接口改分页", "登录页换配色", "导出报表加水印", "清理过期缓存")[n])
+            title = ("列表接口改分页", "登录页换配色", "导出报表加水印", "清理过期缓存")[n]
+            self.request(p, '请修改' + title, body)
+            r = self.th("give", "--notes", str(p), title)
             self.assertEqual(r.returncode, 0, body + r.stderr)
         p = self.root / "gone.md"
         p.write_text(f"## 用户原话\n改\n\n## 验收标准\n参照 {repo}/scripts/gone.py\n\n## 停止条件\n交回即可\n", encoding="utf-8")
@@ -842,6 +900,7 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.board(), [])
         self.assertEqual(self.bridge_calls(), [])
         p.write_text(p.read_text(encoding="utf-8") + "\n## 停止条件\n做一小时没合就交回已做的\n", encoding="utf-8")
+        self.human('改分页')
         self.assertEqual(self.th("give", "--notes", str(p), "改分页").returncode, 0)
 
     def test_again_on_an_old_task_file_without_a_stop_section_is_not_refused(self):
@@ -907,6 +966,7 @@ class ThTest(unittest.TestCase):
     def test_a_machine_with_an_owner_refuses_a_second_task_until_it_is_released(self):
         p = self.root / "a.md"
         p.write_text(TASK.replace("把列表接口改成分页", "A3 上跑一轮出图"), encoding="utf-8")
+        self.human('A3 上跑一轮出图')
         r = self.th("give", "--notes", str(p), "--hold", "A3@23:59", "A3 上跑一轮出图")
         self.assertEqual(r.returncode, 0, r.stderr)
         first = self.board()[0]
@@ -925,13 +985,14 @@ class ThTest(unittest.TestCase):
             self.assertIn("23:59 必关", r.stderr)
         self.assertEqual(len(self.board()), 1)
         self.assertEqual(len(self.bridge_calls()), before)
-        q.write_text(q.read_text(encoding="utf-8") + "\n不占 A3：只读它的日志\n", encoding="utf-8")
+        self.request(q, '查看 A3 日志', '不占 A3：只读它的日志')
         self.assertEqual(self.th("give", "--notes", str(q), "A3 读日志").returncode, 0)
         # 机器关了撤占用，第二件就能占
         r = self.board_cmd("occupy", str(first["id"]), "--off")
         self.assertEqual(r.returncode, 0, r.stderr)
         q2 = self.root / "c.md"
         q2.write_text(TASK.replace("把列表接口改成分页", "换上新卡跑一轮"), encoding="utf-8")
+        self.human('换上新卡跑一轮')
         self.assertEqual(self.th("give", "--notes", str(q2), "--hold", "A3@23:30", "换上新卡跑一轮").returncode, 0)
 
     def test_hold_with_a_bad_time_is_refused(self):
