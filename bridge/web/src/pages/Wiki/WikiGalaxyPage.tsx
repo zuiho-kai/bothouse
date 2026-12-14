@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Sparkles, RotateCw } from 'lucide-react';
 import { Button, PageHeader } from '@/components/ui';
-import { api } from '@/api/client';
+import { dshCookieReady } from '@/api/dshCookie';
 import { collabPageUrl } from '@/lib/collabPages';
 import { goToDsh } from '@/lib/openDsh';
 import { DSHNotice } from '@/components/DSHNotice';
@@ -17,13 +17,21 @@ import { DSHNotice } from '@/components/DSHNotice';
  */
 export default function WikiGalaxyPage() {
   const { t } = useTranslation();
-  const src = collabPageUrl('wiki-galaxy', undefined, api.getToken());
+  const src = collabPageUrl('wiki-galaxy');
   // Reload means "ask the framed page again", not "re-mount the panel": a changing key
   // re-creates the frame, which refetches the graph.
   const [reload, setReload] = useState(0);
   const embedded = window.self !== window.top;
   const [availability, setAvailability] = useState<'checking' | 'running' | 'stopped' | 'error'>('checking');
   const [opening, setOpening] = useState(false);
+  // The frame waits for the panel's /dsh/ cookie (#3110); inside DSH the shell's own sign-in applies.
+  const [signedIn, setSignedIn] = useState(embedded);
+  useEffect(() => {
+    if (embedded) return;
+    let active = true;
+    void dshCookieReady().then(() => { if (active) setSignedIn(true); });
+    return () => { active = false; };
+  }, [embedded]);
 
   useEffect(() => {
     if (!embedded) return;
@@ -68,7 +76,7 @@ export default function WikiGalaxyPage() {
               </>
             )}
           </div>
-        ) : <iframe
+        ) : !signedIn ? <p role="status" className="p-4">{t('common.loading')}</p> : <iframe
           key={reload}
           className="h-full min-h-[70vh] w-full border-0"
           src={src}

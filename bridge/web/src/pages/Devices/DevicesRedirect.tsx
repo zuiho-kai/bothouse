@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import api from '@/api/client';
+import { dshCookieReady } from '@/api/dshCookie';
 import { BASE_PATH } from '@/lib/basePath';
 import { collabPageUrlKeepQuery } from '@/lib/collabPages';
 
@@ -16,9 +16,10 @@ import { collabPageUrlKeepQuery } from '@/lib/collabPages';
 export default function DevicesRedirect() {
   const { t } = useTranslation();
   const { search } = useLocation();
-  const target = collabPageUrlKeepQuery('devices', search, BASE_PATH, api.getToken());
+  const target = collabPageUrlKeepQuery('devices', search, BASE_PATH);
 
   useEffect(() => {
+    let active = true;
     const embedded = new URLSearchParams(search).get('embed') === 'desktop';
     if (embedded) {
       try {
@@ -29,7 +30,9 @@ export default function DevicesRedirect() {
         // not framed by the desktop shell
       }
     }
-    window.location.replace(target);
+    // #3110: no ?token= in the address; the page opens once the panel's /dsh/ cookie is set.
+    void dshCookieReady().then(() => { if (active) window.location.replace(target); });
+    return () => { active = false; };
   }, [search, target]);
 
   return (

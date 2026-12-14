@@ -17,6 +17,7 @@ import {
   type SetupPersona, type SetupStateResp, type WizardRequest, type WizardResult, type WizardVendor, type WizardWiki,
 } from '@/api/wizard';
 import { getChannelPage, openChannelPage } from '@/api/channelPage';
+import { channelsPageUrl } from '@/lib/collabPages';
 import { backendLabel, nextRoleName, roleLabel, personaWithName } from '@/lib/roleIdentity';
 import { wizardGate } from './wizardGate';
 import DSHSetup, { clearDSHDraft, readDSHDraft } from './DSHSetup';
@@ -183,10 +184,12 @@ export default function SetupWizard() {
   const openHere = async () => {
     setHereBusy(true); setHereError('');
     try {
-      const { url } = await openChannelPage();
+      await openChannelPage();
       // the desktop window keeps to itself (its /desktop shell frames the page); a browser goes to the page
+      // through this panel's own /dsh/ mount (#3110): the page's own 127.0.0.1 port is another origin, which
+      // the panel's sign-in does not reach and a panel opened over a proxy or the LAN cannot reach at all.
       if (searchParams.get('desktop') === '1') navigate('/desktop', { replace: true });
-      else window.location.href = url;
+      else window.location.href = channelsPageUrl();
     } catch (e) {
       setHereError(e instanceof Error ? e.message : String(e));
       setHereBusy(false);
