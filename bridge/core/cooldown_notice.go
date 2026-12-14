@@ -56,6 +56,14 @@ func cooldownSkipText(cron bool, name string, until time.Time) string {
 	return fmt.Sprintf("⏸ 模型额度用完，定时提醒「%s」推迟到 %s 冷却结束后再跑。", name, at)
 }
 
+// relaySkipText: the skip notice while the relay refuses for its balance (#3052).
+func relaySkipText(cron bool, name string) string {
+	if cron {
+		return fmt.Sprintf("⏸ %s，正在自动重试；定时「%s」这次没跑，不补跑，恢复后照常。", relayLowWhy, name)
+	}
+	return fmt.Sprintf("⏸ %s，正在自动重试；定时提醒「%s」恢复后再跑。", relayLowWhy, name)
+}
+
 func cooldownJobName(desc, prompt string) string {
 	if desc != "" {
 		return desc
@@ -71,10 +79,19 @@ func notifyCooldownSkip(e *Engine, cron bool, jobID, sessionKey, name string, wa
 		return
 	}
 	until := time.Now().Add(wait)
-	if !firstCooldownNotice(e.name, jobID, until) {
-		return
+	var text string
+	if since := relayLowSince(e); !since.IsZero() {
+		// #3052: one notice per refusal streak; the hold's end moves every minute.
+		if !firstCooldownNotice(e.name, jobID+"\x00relay", since) {
+			return
+		}
+		text = relaySkipText(cron, name)
+	} else {
+		if !firstCooldownNotice(e.name, jobID, until) {
+			return
+		}
+		text = cooldownSkipText(cron, name, until)
 	}
-	text := cooldownSkipText(cron, name, until)
 	go func() {
 		if err := e.sendNoticeOrOwnerDM(sessionKey, text); err != nil {
 			slog.Warn("cooldown: could not post skip notice", "project", e.name, "job", jobID, "session", sessionKey, "error", err)

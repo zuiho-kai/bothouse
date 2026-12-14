@@ -1138,6 +1138,9 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 	if quotaExhausted {
 		turn.watchTurnFinished = true
 	}
+	if event.Error != nil && isRelayBalanceError(event.Error.Error()) {
+		noteRelayLow(e, turn.sessionKey, event.Error.Error()) // #3052: probe and hold, not a spent quota
+	}
 	// A tool may already have changed external state, even when its
 	// progress is hidden. Only capacity failures before tools can replay
 	// the user prompt, including queued turns and cooldown redelivery.

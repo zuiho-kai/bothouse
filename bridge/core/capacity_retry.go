@@ -158,6 +158,9 @@ func classifyError(kind ErrorKind, status int, msg string) errorClass {
 	if isModelCapacityError(msg) {
 		return errClassCapacity // only ever a sentence from codex; no status goes with it
 	}
+	if isRelayBalanceError(msg) {
+		return errClassTransient // #3052: the relay is topped up or switched in minutes (relay_low.go)
+	}
 	if (status == 0 || status == 200) && isIncompleteUpstreamStream(msg) {
 		return errClassIncompleteStream
 	}
@@ -355,6 +358,7 @@ func (e *Engine) capacityReset() {
 // the condition is gone (2026-11-01 用户「逆天 这个得治疗一下」). Messages held
 // during the cooldown are re-delivered right away, in the order they arrived.
 func (e *Engine) capacityRecover(reason string) {
+	relayLowClear(e, reason)
 	e.capMu.Lock()
 	wasCooling := !e.capUntil.IsZero() || len(e.capPending) > 0
 	e.capUntil = time.Time{}
@@ -476,6 +480,20 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	case errClassTransient:
 		why = "上游临时故障（断流、超时或过载）"
 	}
+	if isRelayBalanceError(lastErr) || relayLowActive(e) {
+		// #3052: CC Switch answers 503 「所有供应商已熔断」 once the relay's refusals tripped its
+		// breaker, so a streak already open covers the 503s as well.
+		noteRelayLow(e, key, lastErr)
+		if _, ok := e.agent.(UpstreamPinger); ok {
+			// The probe loop ends the hold the moment the upstream answers; no cooldown round.
+			d := e.capacityWait()
+			slog.Warn("model upstream refused for its balance, held until a probe gets an answer", "session_key", key, "hold", d)
+			deferOutcome(d)
+			giveUp(d)
+			return
+		}
+		why = relayLowWhy
+	}
 	if to := e.switchToFallbackModel(key); to != "" {
 		// #134: re-send on the fallback model after one backoff step, no bot-wide cooldown.
 		e.capMu.Lock()
@@ -557,6 +575,11 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 		channel = msg.SessionKey
 	}
 	msg.UserMessageTimeMs = 0 // a re-delivery is never "stale"
+	// #3052: while the relay refuses for its balance the probe loop re-sends what is held the
+	// moment the upstream answers (capacityRecover); a timer would only re-send into the refusal.
+	_, canPing := e.agent.(UpstreamPinger)
+	relayLow := relayLowActive(e)
+	probed := relayLow && canPing
 	entry := capPendingEntry{
 		key: interactiveKey, userID: msg.UserID, messageID: msg.MessageID, platform: p.Name(),
 		redeliver: func() { e.redeliverMessage(p, &msg, agent, sessions, interactiveKey, workspaceDir) },
@@ -567,8 +590,10 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 	}
 	e.capMu.Lock()
 	e.capPending = append(e.capPending, entry)
-	arm := !e.capArmed
-	e.capArmed = true
+	arm := !e.capArmed && !probed
+	if arm {
+		e.capArmed = true
+	}
 	why := e.capWhy
 	if why == "" {
 		why = "模型满载（at capacity）"
@@ -595,6 +620,8 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 	if !already {
 		stopHint := fmt.Sprintf(e.i18n.T(MsgCapacityStopHint), e.DisplayName())
 		switch {
+		case relayLow:
+			e.sendSystemNotice(p, msg.ReplyCtx, "⏳ "+relayLowWhy+"，正在自动重试；恢复后自动接着处理这条。"+stopHint)
 		case switchedTo != "" && !cooling:
 			// Switched to a configured backup model: say which, and that the conversation is kept.
 			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("🔁 %s，连试 %d 次都失败，已切到备用模型 %s（对话保留），稍后用它重试这条。", why, capacityAttempts, switchedTo)+stopHint)
@@ -734,7 +761,10 @@ func (e *Engine) stillOwnsHandoff(ref capHandoffRef) bool {
 			if !teamHandoffOpen(h) {
 				return false
 			}
-			return h.Owner == "" || h.Owner == e.name || h.Owner == e.DisplayName()
+			// The owner is stored as the role's platform user id (ClaimTeamWorkspaceFor), not its
+			// name: comparing names alone dropped every held wake of a claimed task (#3052,
+			// 12-14 17:20 / 17:44 / 17:54 「not re-delivered」 for #3038 owned by 龙娘's id).
+			return h.Owner == "" || e.watchOwns(nil, h.Owner)
 		}
 	}
 	return true
