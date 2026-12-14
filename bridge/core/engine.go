@@ -1550,7 +1550,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 			if msg.Reference != nil && msg.Reference.task != nil && !msg.Reference.task.unsure {
 				board = msg.Reference.task.board
 			}
-			e.followEvent(msg.SessionKey, msg.MessageID, msg.Content, board, true, nil)
+			followEvent(e, msg.SessionKey, msg.MessageID, msg.Content, board, true, nil)
 		}
 		// A reply to work still running in a workspace is handed there at once, marked as an interrupt.
 		e.forwardReplyToWorkspace(p, msg)

@@ -116,7 +116,7 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 		st.Since, changed = now, true
 	}
 	items := e.dropGoneTeamTaskBoard(placeTeamTaskBoard(e.teamTaskBoardPlacer(), readTeamTaskBoard(e.team.dir)))
-	e.followPass(items, now)
+	followPass(e, items, now)
 	blocked := followBlocked(items)
 	items = slices.DeleteFunc(items, func(item teamTaskBoardItem) bool { return blocked[item.ID] })
 	if e.parkCoolingPauses(items, now) {

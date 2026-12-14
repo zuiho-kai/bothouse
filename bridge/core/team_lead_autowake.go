@@ -651,7 +651,7 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 		// #2809: the next step of a goal is for whoever handed out this one, not always the lead.
 		queued := false
 		if it.Goal && it.GoalOwner != "" && leadAutowakeHook == nil {
-			queued = e.followStep(it, now)
+			queued = followStep(e, it, now)
 		} else if who := goalStepTarget(e, chat, it); it.Goal && who != nil && !who.isTeamLead() {
 			queued = wakeNamed(who, chat, desc, prompt, it.ID)
 		} else {

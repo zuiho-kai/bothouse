@@ -63,7 +63,7 @@ func (r *followRig) board(items ...teamTaskBoardItem) {
 
 func (r *followRig) pass(minutes int) {
 	r.at(minutes)
-	r.roles[r.lead].followPass(readTeamTaskBoard(r.dir), r.now)
+	followPass(r.roles[r.lead], readTeamTaskBoard(r.dir), r.now)
 }
 
 func (r *followRig) reviews() []*TimerJob {
@@ -79,7 +79,7 @@ func (r *followRig) reviews() []*TimerJob {
 
 // answer is the reviewed role's turn result on review job: true when it stays out of the user's chat.
 func (r *followRig) answer(job *TimerJob, text string) bool {
-	return r.roles[job.Project].followEvent(job.SessionKey, job.ID, text, 0, false, job)
+	return followEvent(r.roles[job.Project], job.SessionKey, job.ID, text, 0, false, job)
 }
 
 func (r *followRig) record(id int) followRecord {
@@ -115,7 +115,7 @@ func TestGoalFollowReplays1214ChainBreak3044(t *testing.T) {
 	}
 	// 5083-5087: the workspace makes real progress on the step.
 	r.at(5)
-	r.roles["caihongmao"].followWork(TeamHandoff{Chat: "room:main", Board: 3013}, "room:ws1", "推了分支 caihongmao/3013\n成果：拆出新版净退步 22 秒", "", false, r.now)
+	followWork(r.roles["caihongmao"], TeamHandoff{Chat: "room:main", Board: 3013}, "room:ws1", "推了分支 caihongmao/3013\n成果：拆出新版净退步 22 秒", "", false, r.now)
 	// 9593/9595: the goal changes owner. The new owner is asked once to pick up from the latest facts.
 	goal.GoalOwner, goal.GoalVersion = "jingyu", 2
 	r.board(goal, step, other)
@@ -143,10 +143,10 @@ func TestGoalFollowReplays1214ChainBreak3044(t *testing.T) {
 	r.at(16)
 	userPings := 0
 	for range 2 {
-		r.roles["jingyu"].followEvent("room:main", "user-1", "彩虹猫登录了吗？结果呢", 0, true, nil)
+		followEvent(r.roles["jingyu"], "room:main", "user-1", "彩虹猫登录了吗？结果呢", 0, true, nil)
 	}
 	r.at(17)
-	r.roles["caihongmao"].followEvent("room:main", "caihongmao-1", "我登录后报告结果", 0, false, nil)
+	followEvent(r.roles["caihongmao"], "room:main", "caihongmao-1", "我登录后报告结果", 0, false, nil)
 	promises := r.record(2496).Promises
 	if len(promises) != 1 || promises[0].By != "caihongmao" || !promises[0].Resolved.IsZero() {
 		t.Fatalf("teammate promise not tracked once: %+v", promises)
@@ -212,7 +212,7 @@ func TestGoalFollowEscalatesWithoutResult3044(t *testing.T) {
 	}
 	// A new related message starts one fresh round.
 	r.at(310)
-	r.roles["jingyu"].followEvent("room:main", "user-2", "彩虹猫登录了吗", 0, true, nil)
+	followEvent(r.roles["jingyu"], "room:main", "user-2", "彩虹猫登录了吗", 0, true, nil)
 	r.pass(311)
 	if n := len(r.reviews()); n != 4 {
 		t.Fatalf("new message after escalation: want one more review, got %d", n)
@@ -253,10 +253,10 @@ func TestGoalFollowSurvivesRestart3044(t *testing.T) {
 		t.Fatalf("after restart: want the same single review, got %d", len(jobs))
 	}
 	runner := again.roles[jobs[0].Project]
-	if runner.followSuperseded(jobs[0], true) {
+	if followSuperseded(runner, jobs[0], true) {
 		t.Fatal("the pending review must run once")
 	}
-	if !runner.followSuperseded(jobs[0], true) {
+	if !followSuperseded(runner, jobs[0], true) {
 		t.Fatal("the same review fired twice (restart replay or race) must not run again")
 	}
 }
@@ -281,13 +281,13 @@ func TestGoalFollowUserStopAndResume3044(t *testing.T) {
 		r.pass(minutes)
 	}
 	r.at(210)
-	r.roles["jingyu"].followEvent("room:main", "user-3", "结果呢", 0, true, nil)
-	r.roles["caihongmao"].followEvent("room:main", "caihongmao-2", "成果：已登录并跑完", 0, false, nil)
+	followEvent(r.roles["jingyu"], "room:main", "user-3", "结果呢", 0, true, nil)
+	followEvent(r.roles["caihongmao"], "room:main", "caihongmao-2", "成果：已登录并跑完", 0, false, nil)
 	r.pass(220)
 	if n := len(r.reviews()); n != 1 {
 		t.Fatalf("stopped goal: want no new reviews, got %d", n)
 	}
-	if !r.roles["jingyu"].followSuperseded(before[0], false) {
+	if !followSuperseded(r.roles["jingyu"], before[0], false) {
 		t.Fatal("a review queued before the stop must not run")
 	}
 	goal.UserPaused, goal.Halted, goal.Paused, goal.PauseWhy, goal.PausedAt, goal.GoalVersion = false, false, "", "", "", 3
