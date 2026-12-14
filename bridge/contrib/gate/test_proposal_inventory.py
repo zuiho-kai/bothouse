@@ -114,6 +114,50 @@ class ProposalInventory(unittest.TestCase):
         block, = ctxsvc.proposal_items("对比后安排开发按兴趣选帖", caps=caps)
         self.assertIn("只派确认缺的部分", block["desc"])
 
+    def test_comparison_facts_keep_their_own_subject_and_scope(self):
+        self.records.clear()
+        search = self.root / "bin" / "search.py"
+        search.parent.mkdir()
+        search.touch()
+        profiles = self.root / "profiles"
+        profiles.mkdir()
+        (profiles / "profile-test.md").touch()
+        with patch.multiple(ctxsvc, PROFILE=profiles.name, MEMVOTE=search, FORUM=object(), FORUM_NIGHT=False,
+                            PUSH_EVERY_TURN=False):
+            caps = ctxsvc.memory_caps([self.root], None)
+            block, = ctxsvc.proposal_items("对方按车次分配座位，跟我们比有什么区别？", caps=caps)
+        facts = [row["text"] for row in ctxsvc.as_doc(block)["rows"]]
+        for number, fact in enumerate(facts, 1):
+            self.assertTrue(fact.startswith(f"- [{number}] 【"), fact)
+        external, delivery, profile, feedback, ranking = facts
+        self.assertIn("按车次分配座位", external)
+        self.assertIn("未知", external)
+        self.assertNotIn("助手", external)
+        self.assertIn("会话开场或用户换话题时", delivery)
+        self.assertIn("按当前话题给助手", delivery)
+        self.assertIn("夜里从本人原话重写", profile)
+        self.assertIn("按发言人选其已有画像给助手", profile)
+        self.assertIn("同一会话同一版只推一次", profile)
+        self.assertIn("用户下一句是否纠正，给被引用的记忆计分", feedback)
+        self.assertIn("夜间结算启用未核实", feedback)
+        self.assertNotIn("助手", feedback)
+        self.assertIn("记忆得分影响后续排序", ranking)
+        self.assertNotIn("未启用", block["desc"])
+
+    def test_comparison_uses_current_trigger_and_limits_missing_module_to_process(self):
+        self.records.clear()
+        search = self.root / "bin" / "search.py"
+        search.parent.mkdir()
+        search.touch()
+        with patch.multiple(ctxsvc, PROFILE="", MEMVOTE=search, FORUM=None, PUSH_EVERY_TURN=True):
+            caps = ctxsvc.memory_caps([self.root], None)
+            block, = ctxsvc.proposal_items("对比两种排班方式", caps=caps)
+        self.assertIn("每轮", block["desc"])
+        self.assertNotIn("换话题", block["desc"])
+        self.assertNotIn("画像", block["desc"])
+        self.assertIn("当前进程未加载排序模块", block["desc"])
+        self.assertNotIn("Reddit best", block["desc"])
+
     def test_previously_rejected_direction(self):
         folder = self.root / "feed"
         folder.mkdir()
