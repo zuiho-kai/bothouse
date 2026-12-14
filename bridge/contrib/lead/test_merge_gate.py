@@ -25,6 +25,9 @@ class MemoryGuard(unittest.TestCase):
                 entry = dict(case=case, head='candidate', passed=True, entry='isolated bridge')
                 (root / f'{case}.json').write_text(json.dumps(entry))
                 (root / f'{case}.log').write_text('received')
+            (root / 'live').mkdir()
+            rows = [dict(t=str(i), key='k', bot='b', live=['x'], replay=['x'] if i < 8 else []) for i in range(10)]
+            (root / 'live' / 'real10.json').write_text(json.dumps(rows))
             def sample(hit):
                 return ({'real': 9, 'wiki': hit}, {1: {'src': 'human', 'hit': {gate.STAGE: hit}}}, {}, {})
             with patch.object(gate, 'scores', side_effect=[sample(1), sample(0)]):

@@ -76,8 +76,12 @@ def compare(root, base, head):
             changes.append(['locomo', qid, old['ret5']['evidence_recall'], new['ret5']['evidence_recall'],
                             [step for step, value in old['steps_sess'].items() if new['steps_sess'].get(step) != value]])
     reasons = [name for name, value in before[0].items() if after[0][name] < value]
-    if min(before[0]['real'], after[0]['real']) < 8:
-        reasons.append('真实推送未对齐 8/10')
+    # 量尺校准：线上现行程序原样重放，与线上真实推送一致要 ≥8/10（#3040 验收线）。
+    # 不拿 base/head 比线上：develop 上已合未装的记忆改动本来就和线上推得不一样（#3043 实测 6/10）。
+    live = indexed(read(root / 'live' / 'real10.json'), lambda row: (row['t'], row['key'], row['bot']), 10)
+    aligned = sum(set(row['live']) == set(row['replay']) for row in live.values())
+    if aligned < 8:
+        reasons.append(f'量尺未对齐线上 {aligned}/10')
     for case in ('continuation', 'recovery', 'isolation'):
         entry = read(root / f'{case}.json')
         if entry['head'] != head or entry['case'] != case or entry['passed'] is not True or not entry['entry']:
