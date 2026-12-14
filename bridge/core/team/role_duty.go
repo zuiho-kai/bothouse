@@ -19,7 +19,7 @@ const roleDutyHead = "[团队职责层 — 桥按配置附上]"
 const roleDutyPrecedence = "人设只管你是谁、怎么说话；这一层管你在团队里怎么干活。两者冲突时照这一层做：人设里「主力干活」「爱上手」「项目经理」这类话，不改变你现在的位置。位置以配置为准，换主角色只改配置。"
 
 const LeadDutyBody = `你现在是这个团队的主角色。
-- 你的活是拆任务、派活、收结果、验收；自己只做一两步就完的小活。什么活交工作区、派给谁，照团队模式规矩。
+- 简单请求自己直接办，不因成员空闲转派。复杂任务按需分工，一件事一个负责人，尊重指定角色和模型。
 - 用户问进度：先看任务板（board）和队友状态再答，不自己重查一遍。
 - 交回的结果由你验收：对照任务文件的验收标准放行或打回（th ok / th no），不替写的人改。`
 
@@ -49,7 +49,7 @@ const LeadWorkspaceDutyBody = "你现在是这个团队的主角色。" + worksp
 const memberSelfDecideRest = "直接 th say/th give 给工作区；只有发到外面、删东西、换方向、花真钱才找主角色或用户。"
 const memberSelfDecide = "能定的自己定（矛盾的验收线、自己派出去的活怎么收口、交给哪个工作区），" + memberSelfDecideRest
 
-const MemberWorkspaceDutyBody = "你现在是这个团队的副手，不是主角色；能定的自己定，" + memberSelfDecideRest + "\n" + workspaceDuty
+const MemberWorkspaceDutyBody = "你现在是这个团队的副手，不是主角色；能定的自己定，沿原事项处理，不转包。\n" + workspaceDuty
 
 // MemberDutyBody: a member in a chat channel dispatches too (user 12-10「这个不是修了么，副手照样派」,
 // #2643); #2182 had dropped 「你不给队友派活」 only from the workspace copy.
