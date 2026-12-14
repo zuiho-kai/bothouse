@@ -34,6 +34,8 @@ import argparse, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, u
 
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'gate')] + ([os.environ['GATE_DIR']] if os.environ.get('GATE_DIR') else [])
 import _main_red  # noqa: E402  主线红了拒绝新的合并、修它的那个除外（修法 1207 第 4 条，#2527）
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _memory_gate
 
 EVID = os.environ.get('MERGE_EVIDENCE_DIR') or os.path.expanduser('~/.bothouse/merge-evidence')
 RELEASE = re.compile(r'^(v?\d+\.\d+(\.\d+)*|release[/-].+)$')
@@ -285,7 +287,17 @@ def reverts(repo, n, cwd=None):
             raise RuntimeError(f'取 PR 提交失败：{f.stderr.strip()[-200:]}')
         if not git(d, 'rev-parse', f'refs/merge-gate/pr-{n}').stdout.startswith(pr['headRefOid']):
             raise RuntimeError('取到的 PR 头和 GitHub 上的不一致，稍后重试')
-        hits = reverted(d, 'refs/merge-gate/base', f'refs/merge-gate/pr-{n}')
+        base = git(d, 'rev-parse', 'refs/merge-gate/base').stdout.strip()
+        head = pr['headRefOid']
+        hits = reverted(d, base, head)
+        if pr['baseRefName'] == 'develop':
+            changed = git(d, 'diff', '--name-only', f'{base}...{head}', '--', *_memory_gate.TARGETS)
+            if changed.returncode:
+                return '无法确认记忆推送改动范围，暂不合并。'
+            if changed.stdout.strip():
+                reason = _memory_gate.guard(EVID, base, head)
+                if reason:
+                    return reason
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         return f'合并 {repo}#{n} 前要查它会不会退回已合的提交，但{e}。查不到就不合。'
     said = f"{pr.get('title') or ''}\n{pr.get('body') or ''}"

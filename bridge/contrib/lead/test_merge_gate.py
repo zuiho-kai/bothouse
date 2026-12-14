@@ -9,6 +9,30 @@ mg = importlib.util.module_from_spec(importlib.util.spec_from_loader('merge_gate
 loader.exec_module(mg)
 REVERTS = mg.reverts
 
+
+class MemoryGuard(unittest.TestCase):
+    def test_missing_and_regressed_samples_block_promotion(self):
+        import json
+        from pathlib import Path
+        from unittest.mock import patch
+        gate = mg._memory_gate
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'memory' / 'candidate'
+            root.mkdir(parents=True)
+            self.assertTrue(gate.guard(directory, 'base', 'candidate'))
+            (root / 'manifest.json').write_text(json.dumps(dict(base='base', head='candidate')))
+            for case in ('continuation', 'recovery', 'isolation'):
+                entry = dict(case=case, head='candidate', passed=True, entry='isolated bridge')
+                (root / f'{case}.json').write_text(json.dumps(entry))
+                (root / f'{case}.log').write_text('received')
+            def sample(hit):
+                return ({'real': 9, 'wiki': hit}, {1: {'src': 'human', 'hit': {gate.STAGE: hit}}}, {}, {})
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(0)]):
+                self.assertIn('wiki', gate.guard(directory, 'base', 'candidate'))
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
+                self.assertIsNone(gate.guard(directory, 'base', 'candidate'))
+            self.assertTrue(gate.guard(directory, 'other', 'candidate'))
+
 SHA = 'fbf006ef5a679e3687dc3b051e0f68445939fe5e'
 PRS = {('gitcode', 'openJiuwen/jiuwenswarm', 9279): ('0.2.8', SHA, False),
        ('gitcode', 'openJiuwen/jiuwenswarm', 9300): ('develop', SHA, False),
