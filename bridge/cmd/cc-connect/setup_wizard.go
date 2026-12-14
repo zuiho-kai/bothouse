@@ -205,6 +205,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	if err != nil {
 		slog.Error("gate team synchronization failed; local gate not started, setup wizard continues", "error", err)
 	}
+	publishHubTeamRuntime(cfg)
 	stopDSHWeb := core.StartDSHWebSupervisor(cfg.DataDir, configWizardStore{})
 	// The sign-in link carries the token: it goes into a file only you can read and into the
 	// browser; the terminal only shows it when no browser could be opened.

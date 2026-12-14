@@ -14,6 +14,7 @@ import { LOCK_FILE, acquireLockWithOwner, clearLockOwner } from './instance-lock
 import { localConnection, isLocalOwner, mountSharedHost, refuse, ownerRejection } from './local-host.mjs';
 import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
+import { runtimeTeamDir, runtimeWikiDir, teamRuntime } from './team-runtime.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
 import { AGENT, CliLogin, LOGIN_ARGS, LOGIN_TYPED } from './cli-login.mjs';
@@ -153,15 +154,17 @@ export function resolveConfig(config, env = process.env) {
   const fallbackLead = String(c.fallbackLead ?? env.CONEST_FALLBACK_LEAD ?? '').trim();
   // #876: board events sit next to board.jsonl; BOARD_DIR is the same switch gate/board.py reads,
   // and an explicit config value wins so tests never point at the live board.
-  const boardDir = String(c.boardDir ?? env.BOARD_DIR ?? '').trim() || undefined;
+  // #3041: then the team dir of the bridge's runtime scope (CC_TEAM_RUNTIME), the one its roles use.
+  const runtime = teamRuntime(env);
+  const boardDir = String(c.boardDir ?? (String(env.BOARD_DIR ?? '').trim() || runtimeTeamDir(runtime)) ?? '').trim() || undefined;
   if (boardDir !== undefined && !isAbsolute(boardDir)) throw Error('conest-collab: boardDir must be an absolute path');
   // #876 K: busy/idle and board events share one team directory; an explicit value or
   // CONEST_TEAM_STATUS_DIR wins, and boardDir is the fallback so one setting covers both.
   const teamStatusRaw = c.teamStatusDir ?? (String(env.CONEST_TEAM_STATUS_DIR ?? '').trim() || boardDir);
   const teamStatusDir = teamStatusRaw == null ? undefined : String(teamStatusRaw).trim() || undefined;
   if (teamStatusDir !== undefined && !isAbsolute(teamStatusDir)) throw Error('conest-collab: teamStatusDir must be an absolute path');
-  // Wiki 星河读的 wiki 目录：配置或 CONEST_WIKI_DIR，都没给就是 ~/wiki（只读）。
-  const wikiDir = String(c.wikiDir ?? env.CONEST_WIKI_DIR ?? '').trim() || join(env.HOME || homedir(), 'wiki');
+  // Wiki 星河读的 wiki 目录：配置或 CONEST_WIKI_DIR；再是桥运行时契约里主角色记忆索引所在的 wiki（#3041）；都没有就是 ~/wiki（只读）。
+  const wikiDir = String(c.wikiDir ?? (String(env.CONEST_WIKI_DIR ?? '').trim() || runtimeWikiDir(runtime)) ?? '').trim() || join(env.HOME || homedir(), 'wiki');
   if (wikiDir !== undefined && !isAbsolute(wikiDir)) throw Error('conest-collab: wikiDir must be an absolute path');
   // #105 侧栏「bothouse」：读这份主桥配置的 [management] 段，在服务端转发管理面板（令牌不进浏览器）。
   const bridgeConfig = String(c.bridgeConfig ?? '').trim() || defaultBridgeConfig(env);

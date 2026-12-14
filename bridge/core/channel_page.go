@@ -462,6 +462,7 @@ func channelPageEnv(configPath string) []string {
 	}
 	env = append(env, "PATH="+path)
 	env = append(env, channelBridgeBinEnv()...)
+	env = append(env, hubTeamRuntimeEnv()...)
 	if abs, err := filepath.Abs(configPath); err == nil && configPath != "" {
 		env = append(env, "BOTHOUSE_CONFIG="+abs)
 	}
