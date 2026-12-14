@@ -148,8 +148,9 @@ func TestSetupHelperProcess(t *testing.T) {
 		runSetup(args)
 	case "module":
 		runModule(args)
-	case "wizard", "page":
+	case "fresh", "page":
 		rec := os.Getenv("CONEST_TEST_OPENED")
+		startChannelPageFn = startChannelPageFirst
 		if mode == "page" { // the machine picked the channel page (a stand-in: no node here)
 			startChannelPageFn = func(string) (core.ChannelPage, error) {
 				return core.ChannelPage{URL: "http://127.0.0.1:9830/collab"}, nil
@@ -325,7 +326,7 @@ func TestFirstRunOpensChatAndKeepsWizardLink(t *testing.T) {
 	b = regexp.MustCompile(`(?m)^port = \d+`).ReplaceAll(b, []byte(fmt.Sprintf("port = %d", port)))
 	_ = os.WriteFile(cfg, b, 0o600)
 	rec := filepath.Join(dir, "opened.txt")
-	cmd := helper(t, "wizard", []string{"HOME=" + dir, "CONEST_TEST_OPENED=" + rec, "LANG=en_US.UTF-8", "SSH_CONNECTION=", "SSH_TTY="}, cfg)
+	cmd := helper(t, "fresh", []string{"HOME=" + dir, "CONEST_TEST_OPENED=" + rec, "LANG=en_US.UTF-8", "SSH_CONNECTION=", "SSH_TTY="}, cfg)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Start(); err != nil {
