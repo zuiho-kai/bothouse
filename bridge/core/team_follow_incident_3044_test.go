@@ -271,14 +271,23 @@ func TestGoalFollowEscalatesOnce3044(t *testing.T) {
 	for minutes := 30; minutes <= 300; minutes += 10 {
 		r.pass(minutes)
 	}
-	if n := len(r.escalations()); n != 1 {
-		t.Fatalf("want one escalation, got %d", n)
+	esc := r.escalations()
+	if len(esc) != 1 {
+		t.Fatalf("want one escalation, got %d", len(esc))
 	}
 	for _, minutes := range []int{310, 360, 480, 720} {
 		r.pass(minutes)
 	}
 	if n := len(r.escalations()); n != 1 {
 		t.Fatalf("escalation repeated while the goal stood still: %d", n)
+	}
+	// The user stops the goal: a queued escalation must not run.
+	goal.UserPaused, goal.Halted, goal.Paused, goal.PauseWhy, goal.GoalVersion = true, true, "12-14 12:40", "用户叫停", 2
+	goal.PausedAt = r.base.Add(720 * time.Minute).Format(time.RFC3339Nano)
+	r.board(goal, step, other)
+	r.pass(721)
+	if !followSuperseded(r.roles["jingyu"], esc[0], true) {
+		t.Fatal("a queued escalation must not run after the user stopped the goal")
 	}
 }
 

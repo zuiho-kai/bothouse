@@ -475,12 +475,20 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 			board = task.ID
 		}
 	}
+	if board <= 0 {
+		return strings.HasPrefix(job.Description, goalEscalateDesc)
+	}
+	items, err := readTeamTaskBoardStrict(e.team.dir)
+	if err != nil {
+		slog.Warn("goal guard cannot read board", "error", err)
+		return true
+	}
+	if followBlocked(items)[board] {
+		return true
+	}
 	if strings.HasPrefix(job.Description, goalEscalateDesc) {
-		if board <= 0 {
-			return true
-		}
 		valid := false
-		err := followTransaction(e.team.dir, func(book followBook) bool {
+		err = followTransaction(e.team.dir, func(book followBook) bool {
 			record := book[board]
 			valid = record != nil && !record.Paused && record.Escalated && record.Version == job.FollowVersion && record.EscalationID == job.ID && record.Started.IsZero()
 			if valid && claim {
@@ -494,17 +502,6 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 			return true
 		}
 		return !valid
-	}
-	if board <= 0 {
-		return false
-	}
-	items, err := readTeamTaskBoardStrict(e.team.dir)
-	if err != nil {
-		slog.Warn("goal guard cannot read board", "error", err)
-		return true
-	}
-	if followBlocked(items)[board] {
-		return true
 	}
 	root, ok := followRoots(items)[board]
 	if job.FollowVersion == "" {
