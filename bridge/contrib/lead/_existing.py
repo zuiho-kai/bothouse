@@ -6,7 +6,7 @@
 只做字面匹配，不调模型；出任何错只少这一节，不拦交活。行数有上限：清单列得太长等于没列。
 阈值和条数在被骂回放上调过（#1362，~/.bothouse/roles/maomao/notes/indep1362/eval.md）。
 命令行：_existing.py <交接文件> ["<任务>"] [--before <ISO 时间>]  → 打出那一节（不改文件）。"""
-import http.client, importlib.util, json, math, os, re, subprocess, sys, time
+import http.client, importlib.util, json, math, os, re, shlex, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -67,7 +67,8 @@ def terms(text):
 
 def _ts(s):
     try:
-        return datetime.fromisoformat(s).timestamp()
+        normalized = re.sub(r"\.\d+", lambda match: match[0][:7].ljust(7, "0"), s)
+        return datetime.fromisoformat(normalized.replace("Z", "+00:00")).timestamp()
     except (TypeError, ValueError):
         return None
 
@@ -262,10 +263,11 @@ def _switch_caps(snapshot, bot):
 
 def about_caps(cmd=None, *, bot=""):
     """按本轮的桥和角色取产品说明与运行值。显式指定替代命令时不混入本机开关。"""
-    exe = (cmd or os.environ.get("BOTHOUSE_CTX_CMD") or "bothouse ctx").removesuffix(" ctx").strip('"')
     try:
+        command = (cmd or os.environ.get("BOTHOUSE_CTX_CMD") or "bothouse ctx").removesuffix(" ctx")
+        exe = shlex.split(command)[0] if command.startswith(("'", '"')) else command
         out = subprocess.run([exe, "about"], capture_output=True, text=True, encoding="utf-8", timeout=5, check=True).stdout
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         out = ""
     body = _sections(out, ("能做什么",))
     caps = []
@@ -275,9 +277,10 @@ def about_caps(cmd=None, *, bot=""):
             caps.append(f"{m.group(1)}（about 已列，启用和实测未核实）：{m.group(2)}")
     if cmd is None:
         try:
-            caps = _switch_caps(_features(), bot or os.environ.get("CC_PROJECT", "")) + caps
+            switches = _switch_caps(_features(), bot or os.environ.get("CC_PROJECT", ""))
         except (ImportError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
-            caps.append("运行开关未核实（/features 不可用）")
+            switches = []
+        caps.extend(switches or ["运行开关未核实（/features 不可用）"])
     return caps
 
 
@@ -306,20 +309,20 @@ def _task_state(record):
         state.append(f"验收{result} {verdict['at']}（verdicts.json #{record['id']}）")
     elif record.get("review_rejected"):
         state.append("验收退回")
-    elif record.get("review_accepted_at") and (_ts(record["review_accepted_at"]) or 0) >= since:
+    elif _ts(record.get("review_accepted_at")) and _ts(record["review_accepted_at"]) >= since:
         state.append(f"验收登记 {record['review_accepted_at']}")
     elif record.get("returned_at"):
         state.append("已交回待验收")
-    state.append("启用未核实")
+    state.append("启用未核实" if record.get("pr_merge") or record.get("deployed") else "实现和启用未核实")
     state.append(_test_evidence(record) or "实测未核实")
     return "，".join(filter(None, state))
 
 
 def _test_evidence(record):
     binding = record.get("pr_binding") or {}
-    if not binding.get("bound") or binding["bound"] != record.get("bound"):
+    if not isinstance(binding, dict) or not binding.get("bound") or binding["bound"] != record.get("bound"):
         return None
-    match = re.fullmatch(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/([1-9]\d*)", binding.get("url", ""))
+    match = re.fullmatch(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/([1-9]\d*)", binding.get("url") or "")
     if not match:
         return None
     import datadir
@@ -329,7 +332,7 @@ def _test_evidence(record):
         entries = json.loads(source.read_text(encoding="utf-8"))
         for entry in reversed(entries):
             commit = entry.get("commit", "")
-            if not re.fullmatch(r"[0-9a-f]{7,40}", commit) or not entry.get("proof") or not entry.get("entry"):
+            if not re.fullmatch(r"[0-9a-f]{7,40}", commit) or not entry.get("proof") or not entry.get("entry") or not entry.get("login"):
                 continue
             if (_ts(entry.get("at")) or 0) < (_ts(binding["bound"]) or float("inf")):
                 continue
