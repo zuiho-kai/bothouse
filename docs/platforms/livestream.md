@@ -12,7 +12,9 @@ printf '%s\n' '{"viewer_id":"guest1","text":"收容所里的猫也会挑室友�
   --model local-chat --model-port 8080 --topic '周末怎样帮动物收容所募集猫粮'
 ```
 
-`bothouse livestream-preview` accepts the same flags. To send the reply to an already active local stage, add `--pet-port PORT --pet main` to the bothouse command. The host uses its existing desktop pet client for `POST /live/cue`. The only action is `say`. A failed delivery or zero receivers stops the preview. Stage selection, start, interruption and stop remain operator actions.
+`bothouse livestream-preview` accepts the same flags. Open the local stage and run the command with `--pet-port PORT --pet main`. Keep stdin open for successive JSON lines. After the operator starts the show, wait for `following stage transitions` on stderr before selecting a topic. `--topic` sets the initial topic. Each subsequent **Transition** replaces it for the next admitted chat and cancels the previous turn. Use a single line of up to 72 characters. An empty transition clears the topic. The stage does not replay past transitions to late subscribers.
+
+The host listens to `/live/events` for the selected pet and only posts `say` to `/live/cue`. Its subscription adds one to the displayed receiver count. Delivery still requires another receiver. Stopping the show ends the preview. Restart the command after a disconnected event stream.
 
 The input accepts only `viewer_id` and `text` (up to 300 characters, under 4096 bytes per line). IDs in this local fixture are self-reported. Never expose stdin as an authenticated public adapter. Each request contains the operator's current public topic and one viewer turn. No identity, chat history, project session, agent, tools, or device commands are passed to the model. Missing model settings, unavailable inference and tool-call responses fail explicitly. There is no fallback to a role or canned reply.
 
