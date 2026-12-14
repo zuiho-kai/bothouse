@@ -357,6 +357,21 @@ class ThTest(unittest.TestCase):
         self.assertIn("原话未变就从失败步骤恢复", prompt)
         self.assertIn("送达不明先查收件记录", prompt)
 
+    def test_give_separates_the_decision_source_from_proposed_allocations(self):
+        path = self.root / 'allocation.md'
+        words = '给我做一个活动计划，只有一小时，讲解和练习的时间你定。'
+        self.request(path, words, '讲解25分钟，练习35分钟')
+        result = self.th('give', '--notes', str(path), '做一个活动计划')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('不承诺尚待取舍的方案', result.stdout)
+        timer = next(call['argv'] for call in self.bridge_calls() if call['argv'][:2] == ['timer', 'add'])
+        prompt = timer[timer.index('--prompt') + 1]
+        before, after = prompt.split('【任务文件 ', 1)
+        self.assertIn('【决策依据·用户原话】\n' + words, before)
+        self.assertIn('先咨询再定分配', before)
+        self.assertNotIn('25分钟', before)
+        self.assertIn('讲解25分钟，练习35分钟', after)
+
     def test_give_still_wakes_the_workspace_when_the_export_fails(self):
         p, r = self.give_one()  # 没有会话记录文件，导出不出东西
         self.assertEqual(r.returncode, 0, r.stderr)
