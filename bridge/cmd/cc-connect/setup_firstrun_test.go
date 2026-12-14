@@ -307,7 +307,7 @@ func TestChosenChannelPageOpensAgain(t *testing.T) {
 	}
 }
 
-func TestFirstRunServesWizardAndOpensBrowser(t *testing.T) {
+func TestFirstRunOpensChatAndKeepsWizardLink(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -340,10 +340,14 @@ func TestFirstRunServesWizardAndOpensBrowser(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	if !strings.Contains(link, fmt.Sprintf("http://localhost:%d/login?token=", port)) || !strings.HasSuffix(link, "&next=/setup") {
+	if !strings.Contains(link, fmt.Sprintf("http://localhost:%d/login?token=", port)) || !strings.HasSuffix(link, "&next=/desktop") {
 		t.Fatalf("opened %q; stdout %s", link, stdout.String())
 	}
-	tok := strings.TrimSuffix(strings.SplitN(link, "token=", 2)[1], "&next=/setup")
+	saved, err := os.ReadFile(setupLinkFile(cfg))
+	if err != nil || strings.TrimSpace(string(saved)) != strings.TrimSuffix(link, "/desktop")+"/setup" {
+		t.Fatalf("manual platform setup link missing: %v", err)
+	}
+	tok := strings.TrimSuffix(strings.SplitN(link, "token=", 2)[1], "&next=/desktop")
 	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/v1/setup/state", port), nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := http.DefaultClient.Do(req)
