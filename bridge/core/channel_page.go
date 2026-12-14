@@ -113,8 +113,13 @@ func stopStaleChannelPage(p ChannelPage) bool {
 	if owner, ok := channelPageHoldsChannels(); !ok || owner.PID != p.PID {
 		return false
 	}
-	slog.Info("channel page: the plugin was updated since it started, restarting it on the new code",
-		"pid", p.PID, "running", p.Plugin, "installed", installedPluginStamp())
+	if channelPageRuntimeChanged() {
+		slog.Info("channel page: the team runtime scope changed since it started, restarting it on the new scope",
+			"pid", p.PID)
+	} else {
+		slog.Info("channel page: the plugin was updated since it started, restarting it on the new code",
+			"pid", p.PID, "running", p.Plugin, "installed", installedPluginStamp())
+	}
 	stopProcess(p.PID)
 	for deadline := time.Now().Add(dshWebStopWait); processAlive(p.PID); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
