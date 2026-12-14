@@ -1357,6 +1357,7 @@ def _maybe_rewrite(text, key, tq, need):
 
 
 def context(req):
+    _deadline.board_snapshot = {}
     _deadline.at = time.time() + CONTEXT_BUDGET
     _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     _deadline.blocks = {}  # 这轮各块耗时（毫秒），记进 push.jsonl 的 blk，查哪块拖慢（#2255）
@@ -1365,6 +1366,7 @@ def context(req):
     try:
         return _context(req)
     finally:
+        _deadline.board_snapshot = None
         _deadline.at = None
         _deadline.rr_ok = False
         _deadline.blocks = None
@@ -2073,13 +2075,22 @@ def proposal_items(text, bot="", key=""):
                      "rows": [{"id": "txt:" + hashlib.sha1(r.encode()).hexdigest()[:16], "text": r, "group": ""} for r in rows[1:]]})]
 
 
+def _board_snapshot():
+    cache = getattr(_deadline, 'board_snapshot', None)
+    if cache is None:
+        return board.items()
+    if 'items' not in cache:
+        cache['items'] = tuple(board.items())
+    return cache['items']
+
+
 def ws_task(key=""):
     """会话 key 所在频道是工作区、任务板上有绑在这里且没暂停的活 → 最早那件的编号，否则 None。"""
     chat = ":".join(str(key or "").split(":", 2)[:2])
     if board is None or ":" not in chat or not board._path("board.jsonl").exists():
         return None
     try:
-        ids = [i["id"] for i in board.items() if i.get("ws") == chat and not i.get("paused") and not i.get("backlog")]
+        ids = [i["id"] for i in _board_snapshot() if i.get("ws") == chat and not i.get("paused") and not i.get("backlog")]
     except Exception:  # 板子读坏了不挡推页
         return None
     return min(ids) if ids else None
@@ -2093,7 +2104,7 @@ def board_items(key="", bot=""):
         return []
     try:
         iso = datadir.isolator() if datadir else None
-        its = [i for i in board.items() if not (iso and iso.is_item_denied(i, bot))]
+        its = [i for i in _board_snapshot() if not (iso and iso.is_item_denied(i, bot))]
     except Exception:  # 板子读坏了不挡推页
         return []
     shown = [i for i in its if board.visible_here(i, key, bot=bot, iso=iso) and not i.get("backlog")]  # 同 board list（#836）
@@ -2660,6 +2671,33 @@ def unused_blocks(now=None):
     return _usage_cache[1]
 
 
+def _snapshot_kind(item):
+    if 'rows' in item:
+        return None
+    for prefix, kind in (('【任务板 ', '任务板'), ('【主角色：', '主角色'), ('【主角色工作手册：', '主角色工作手册'),
+                         ('【工作区做法（', '工作区做法'), ('【常驻做法', '常驻做法'), ('【记忆能力', '记忆能力')):
+        if item['path'].startswith(prefix):
+            return kind
+    return None
+
+
+def _changed_snapshots(items, seen):
+    groups = collections.defaultdict(list)
+    for item in items:
+        kind = _snapshot_kind(item)
+        if kind:
+            groups[kind].append((item['path'], item.get('doc', item['desc'])))
+    previous = seen.get('snapshots', {})
+    current = {kind: hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).digest()
+               for kind, values in groups.items()}
+    seen['snapshots'] = current
+    result = [item for item in items if not (kind := _snapshot_kind(item)) or current[kind] != previous.get(kind)]
+    for kind in previous:
+        if kind not in current:
+            result.append({'path': f'【{kind}已失效】', 'desc': '本轮未取得该项，请勿沿用旧内容。'})
+    return result
+
+
 def only_new(out, req, own_paths=(), task=None):
     """task：叫醒/开工轮的任务号（context 传）；给了就再按「频道 + 任务号」去重：TASK_PUSH_WINDOW 内这件活推过的行不再推。"""
     items = [as_doc(w) for w in out.get("wiki", [])]
@@ -2673,23 +2711,29 @@ def only_new(out, req, own_paths=(), task=None):
     keep = []
     with _pushed_lock:
         seen = _pushed.get(k)
-        if seen is None:
+        managed = req.get('delivery') in ('full', 'delta')
+        if seen is None or req.get('delivery') == 'full':
             seen = _pushed[k] = {}  # 条目编号 → 上次推的轮次；"#" 记本会话轮次；"doc:<名>" → 上次推的那块的行编号
             while len(_pushed) > PUSHED_KEEP:
                 _pushed.popitem(last=False)
         _pushed.move_to_end(k)
         n = seen["#"] = seen.get("#", 0) + 1
         now = time.time()
-        tk = (k[0], "", f"task:{task}") if task is not None else None
+        tk = (k[0], "", f"task:{task}") if task is not None and not managed else None
         tseen = _pushed.setdefault(tk, {}) if tk else {}
         pending = set()
+        if managed:
+            items = _changed_snapshots(items, seen)
         for w in items:
+            if managed and (_snapshot_kind(w) or w['path'].endswith('已失效】')):
+                keep.append(_plain(w))
+                continue
             if "doc" in w:
                 dk, ck = "doc:" + w["name"], "cat:" + w["name"]
                 lines = [_line_id(x) for x in w["doc"].split("\n") if x.strip()]
                 before = seen.get(dk)
                 seen[dk] = lines
-                if before is None or n - seen.get(ck, n) >= PUSH_GAP:
+                if before is None or (not managed and n - seen.get(ck, n) >= PUSH_GAP):
                     seen[ck] = n
                     keep.append(_plain(w))
                 elif (d := _doc_diff(w, before)) is not None:
@@ -2701,7 +2745,7 @@ def only_new(out, req, own_paths=(), task=None):
             w = _rows_of(w)
             rows = []
             for r in w["rows"]:
-                if r["id"] not in pending and (seen.get(r["id"]) is None or n - seen[r["id"]] >= PUSH_GAP) \
+                if r["id"] not in pending and (seen.get(r["id"]) is None or not managed and n - seen[r["id"]] >= PUSH_GAP) \
                         and now - tseen.get(r["id"], 0) >= TASK_PUSH_WINDOW:
                     rows.append(r)
                     pending.add(r["id"])
@@ -2832,7 +2876,7 @@ def exp_task(key):
     """这个频道当前在做的那件活：本频道的、没暂停、不是测试活，取最近交出/绑定的一件。"""
     if board is None or not key:
         return None
-    its = [i for i in board.items() if board.in_chat(i, key) and not i.get("paused") and not i.get("backlog") and not i.get("probe")]
+    its = [i for i in _board_snapshot() if board.in_chat(i, key) and not i.get("paused") and not i.get("backlog") and not i.get("probe")]
     return max(its, key=lambda i: (i.get("bound") or "", i.get("id") or 0), default=None)
 
 
