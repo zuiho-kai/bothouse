@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,14 +40,59 @@ func declaredDocuments(body string) []string {
 	return paths
 }
 
-func privateReportPaths(engine *Engine, report *pendingReport) []string {
+func privateDocumentChat(engine *Engine, report *pendingReport) bool {
 	if report == nil || report.Waiting || report.Batch || engine.sessions == nil {
+		return false
+	}
+	_, direct := engine.sessions.ChatPublic(report.Platform + ":" + report.Chat)
+	return direct
+}
+
+func privateReportPaths(engine *Engine, report *pendingReport) []string {
+	if !privateDocumentChat(engine, report) {
 		return nil
 	}
-	if _, direct := engine.sessions.ChatPublic(report.Platform + ":" + report.Chat); !direct {
-		return nil
+	if len(report.ApprovedPaths) > 0 {
+		return report.ApprovedPaths
 	}
 	return declaredDocuments(report.Body)
+}
+
+func (engine *Engine) approvePrivateDocuments(report *pendingReport, paths, sums []string) error {
+	bound, err := time.Parse(time.RFC3339Nano, report.HeldBound)
+	if err != nil || len(paths) != len(sums) || len(paths) > exitFileMax || !privateDocumentChat(engine, report) {
+		return errors.New("cannot verify private document handoff")
+	}
+	named := namedDocPaths(report.Body)
+	for index, path := range paths {
+		if !slices.Contains(named, path) {
+			return errors.New("document not named in this handoff")
+		}
+		file, err := readReportDocument(report.PrivateRoot, path, bound, report.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if mediaSum(file.Data) != sums[index] {
+			return errors.New("approved document checksum mismatch")
+		}
+	}
+	engine.teamExit.mu.Lock()
+	defer engine.teamExit.mu.Unlock()
+	current := engine.loadReportsLocked()[report.Key]
+	if current == nil || !current.Held || current.delivered() || current.sending || !current.CreatedAt.Equal(report.CreatedAt) {
+		return errors.New("handoff unavailable for approval")
+	}
+	if len(current.ApprovedPaths) > 0 && (!slices.Equal(paths, current.ApprovedPaths) || !slices.Equal(sums, current.ApprovedSums)) {
+		return errors.New("cannot replace previously approved documents")
+	}
+	prior := *current
+	current.DocumentRoot, current.ApprovedPaths, current.ApprovedSums = current.PrivateRoot, paths, sums
+	if err := engine.saveReportsLocked(); err != nil {
+		*current = prior
+		return fmt.Errorf("save approved documents: %w", err)
+	}
+	*report = *current
+	return nil
 }
 
 func readReportDocument(root, path string, bound, held time.Time) (FileAttachment, error) {
@@ -106,12 +152,15 @@ func deliverReportDocuments(ctx context.Context, engine *Engine, platform Platfo
 		return errors.New("上次附件送达未确认，请核对收件记录，未重复发送")
 	}
 	var files []FileAttachment
-	for _, path := range paths {
+	for index, path := range paths {
 		file, err := readReportDocument(root, path, bound, report.CreatedAt)
 		if err != nil {
 			return fmt.Errorf("成品 %s 未发送：%w", filepath.Base(path), err)
 		}
 		file.sum = mediaSum(file.Data)
+		if len(report.ApprovedPaths) > 0 && (index >= len(report.ApprovedSums) || file.sum != report.ApprovedSums[index]) {
+			return errors.New("approved document changed before delivery")
+		}
 		if !posted[file.sum] {
 			if len(files) == exitFileMax {
 				return fmt.Errorf("一次最多附 %d 个成品", exitFileMax)

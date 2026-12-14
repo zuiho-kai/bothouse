@@ -582,11 +582,13 @@ def ok(argv):
         board.refuse_foreign([nid], "th")
         chat, it = board.owner_or_exit(nid, "th"), board.item_by_id(nid)
         shots, said = against_original(nid, it, chat, files)
-        flags += ["--with-files", *(x for f in files for x in ("--carries", f))]  # 成品由下面发，桥不再贴同一份
+        flags += ["--with-files", *(x for f in files for x in ("--carries", f))]
+        if not shots and not said and all(Path(path).suffix.lower() in {".md", ".markdown", ".txt", ".pdf", ".html", ".htm", ".csv", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"} for path in files):
+            flags.append("--private-documents")
     r = _bridge.run("report", "pass", "--id", str(nid), "--verdict", verdict, *flags, timeout=120)
     if r.returncode != 0 and not (files and r.returncode == NOT_HELD):  # 文字早已放行过的，照样补发成品
         die(f"#{nid} 没放行：{_bridge.why(r)}")
-    if files:
+    if files and r.stdout.strip() != "documents_delivered":
         tag = ["--mention-assigner", str(nid)] if r.returncode else []  # 刚贴出的交回已 @ 过布置人，不 @ 第二次
         put = [x for f in shots + files for x in ("--image" if f.lower().endswith(IMG) else "--file", f)]
         msg = f"「{board.short(it)}」的成品" + (f"\n\n{said}" if said else "")

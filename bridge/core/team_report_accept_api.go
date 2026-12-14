@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,9 +13,10 @@ import (
 
 // TeamReportVerdictResult answers POST /team/report/verdict (`bothouse report pass|reject`).
 type TeamReportVerdictResult struct {
-	Board  int    `json:"board"`
-	Action string `json:"action"`
-	Posted bool   `json:"posted"`
+	Board              int    `json:"board"`
+	Action             string `json:"action"`
+	Posted             bool   `json:"posted"`
+	DocumentsDelivered bool   `json:"documents_delivered,omitempty"`
 }
 
 // handleTeamReportVerdict ends a [report] held for the lead (team_report_accept.go): action
@@ -34,7 +36,8 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		Unverified   string `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (th ok --unverified)
 		By           string `json:"by"`            // pass: the project that passes it ($CC_PROJECT)
 		// CarriedSums: content hashes of those files; the report leaves its copies of them out
-		CarriedSums []string `json:"carried_sums"`
+		CarriedSums   []string `json:"carried_sums"`
+		DocumentPaths []string `json:"document_paths"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -95,6 +98,22 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		storedVerdict = formatStoredVerdict(req.Verdict, req.Unverified)
+		if req.Carried && len(req.DocumentPaths) > 0 {
+			if rec == nil {
+				for _, engine := range engines {
+					if engine.alreadyDeliveredDocuments(req.Board, req.DocumentPaths, req.CarriedSums) {
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(TeamReportVerdictResult{Board: req.Board, Action: req.Action, Posted: true, DocumentsDelivered: true})
+						return
+					}
+				}
+			} else if rec.PrivateRoot != "" || (privateDocumentChat(owner, rec) && !refGated(owner.boardItemByID(req.Board))) {
+				if err := owner.approvePrivateDocuments(rec, req.DocumentPaths, req.CarriedSums); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+			}
+		}
 	}
 	// The verdict is the task's, not one record's (#1405): kept first, so a report of this task held
 	// now or found again later (a withdrawn record put back, a second copy) settles from it too.
@@ -152,6 +171,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			res.Posted = true
+			res.DocumentsDelivered = len(rec.ApprovedPaths) > 0
 		case <-grace:
 			slog.Info("report accept: pass recorded; post still running, answering now", "board_item", rec.Board, "grace", verdictPostGrace)
 		}
@@ -168,6 +188,17 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+func (engine *Engine) alreadyDeliveredDocuments(board int, paths, sums []string) bool {
+	engine.teamExit.mu.Lock()
+	defer engine.teamExit.mu.Unlock()
+	for _, report := range engine.loadReportsLocked() {
+		if report != nil && report.Board == board && report.delivered() && !report.Rejected && slices.Equal(report.ApprovedPaths, paths) && slices.Equal(report.ApprovedSums, sums) {
+			return true
+		}
+	}
+	return false
 }
 
 // verdictPostGrace is how long the pass call waits for the post before answering 200 and leaving it running.
