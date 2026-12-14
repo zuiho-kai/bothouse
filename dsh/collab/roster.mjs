@@ -231,11 +231,13 @@ export class Roster {
       let lead;
       for (const w of wanted) {
         try {
-          const member = await this.create({ ...w, persona: '', nameCustomized: false });
+          const { member, created } = w.cli
+            ? await this.ensureCli(w.cli)
+            : { member: await this.create({ ...w, persona: '', nameCustomized: false }), created: true };
           // Right after create (its putMember only schedules the debounced apply): set before that apply reads it.
           if (lead === undefined && leadState !== undefined && leadState.selected() === undefined) leadState.set(member.id, member.name, { auto: true });
           lead ??= member;
-          added.push(member.name);
+          if (created) added.push(member.name);
         } catch (error) {
           logger?.warn?.('conest-collab: default member %s not added: %s', w.name, error?.message ?? error);
         }
@@ -273,9 +275,22 @@ export class Roster {
   }
 
   async create(input) {
-    const m = await this.validate(input);
-    const id = this.newId(m.name);
-    const row = this.store.addMember({ id, ...m });
+    return this.insertMember(await this.validate(input));
+  }
+
+  async ensureCli(cli) {
+    const existing = () => this.store.members().find(row => row.cli === cli);
+    const current = existing();
+    if (current) return { member: rowToMember(current), created: false };
+    const validated = await this.validate({ name: CLI_NAMES[cli], cli, persona: '', nameCustomized: false });
+    const concurrent = existing();
+    if (concurrent) return { member: rowToMember(concurrent), created: false };
+    return { member: this.insertMember(validated), created: true };
+  }
+
+  insertMember(validated) {
+    const id = this.newId(validated.name);
+    const row = this.store.addMember({ id, ...validated });
     const member = rowToMember(row);
     this.dsh.putMember(member);
     return member;
