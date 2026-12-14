@@ -48,6 +48,7 @@ EXIT_FAIL, EXIT_CONFIG = 1, 3
 TIERS = {"普通": "work", "normal": "work", "难": "hard", "hard": "hard"}
 TIER_NAME = {"work": "干活档", "hard": "难活档"}
 WATCH_PARK_WHY = "watch: no progress"  # 桥 core/team_watch.go watchParkWhy：看门判没进展停下的
+REWORK_REASON = '能定：<已核实的事实>；还缺：<哪条没过、要补什么>；下一棒：原工作区'
 
 # 子命令 → （一行用法，说明）。说明只进总用法；说明里的第二行起是总用法里缩进的补充行。
 USAGE = {
@@ -60,7 +61,7 @@ USAGE = {
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
            "主角色放行，交回贴给用户\n带成品路径：先把成品和原件并排判过，过了连成品一起发给用户（照原件做的活，成品只能这样发）"),
-    "no": ('th no <编号> "<哪条没过、要补什么>"', "主角色打回，活回工作区返工"),
+    "no": (f'th no <编号> "{REWORK_REASON}"', "主角色打回，活回工作区返工"),
     "again": ('th again [--user] [--model <id>] <编号> "<要补的话>"',
               "停下的活（暂停、等答复）或已收口的活，带着这句话重新交给工作区（编号、任务文件、归属不变）\n"
               "--user：这句是用户原话，原样记进任务文件；--model 换个模型接着做"),
@@ -475,7 +476,7 @@ def give(argv):
             print(f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
     print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else f"，{TIER_NAME[to[6]]} {to[4]}" if to[6] else "")
           + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
-          + "。本轮到此结束，交回后系统叫你验收。")
+          + "。本轮到此结束，交回后系统叫你验收。此时只能确认已接，收到送达回执前不要报完成或请用户查收。")
 
 
 def goal(argv):
@@ -536,7 +537,7 @@ def against_original(nid, it, chat, files):
         bad, passed = deliver.exit_check(files, "", nid)
         shots, said = [], "\n\n".join(one["text"] for one in passed)
     if bad:
-        die(f"#{nid} 成品对原件没过，没放行：\n  " + "\n  ".join(bad) + f"\n成品不对就打回：th no {nid} \"<哪里不对>\"")
+        die(f"#{nid} 成品对原件没过，没放行：\n  " + "\n  ".join(bad) + f'\n成品不对就打回：th no {nid} "{REWORK_REASON}"')
     return list(shots), said
 
 
@@ -795,7 +796,7 @@ def no(argv):
         bad_args("no")
     nid, why = int(argv[0]), argv[1].strip()
     if not board.pause_conclusion_ok(why):
-        die(board.PAUSE_HINT)
+        die(f'退回要写一行结论，三件都要有：现在能定什么、还缺什么、下一棒是谁。请补全后重试：th no {nid} "{REWORK_REASON}"')
     it = on_board(nid) or board.item_by_id(nid) or {}
     if os.path.isfile(str(it.get("where") or "")):  # 返工也要过参照路径这一关：先查，免得撤了汇报却派不出去
         refs_or_die(it["where"], Path(it["where"]).read_text(encoding="utf-8") + "\n\n## 这次带的话\n" + why)

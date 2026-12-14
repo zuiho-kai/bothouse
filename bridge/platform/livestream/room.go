@@ -201,6 +201,10 @@ func (r *Room) dispatch(ctx context.Context, queue *Queue, broadcast Broadcast, 
 		interrupted := turn.Err() != nil
 		finish()
 		if err != nil && !interrupted {
+			if errors.Is(err, errPublicToolCall) {
+				slog.Warn("livestream skipped a non-public turn", "platform", r.Name(), "error", err)
+				continue
+			}
 			r.unavailable(ctx, err)
 			return err
 		}
