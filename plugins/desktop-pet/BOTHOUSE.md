@@ -62,6 +62,24 @@
 `bothouse-pet.tgz` 挂到发布页。`bothouse pet start` 用 npm 装本版本的这个包（开发版装最新发布的）；
 本地调试设 `BOTHOUSE_PET_DIR=<本目录>`（先 `npx pnpm@10 install && npx tsdown && node scripts/build-desktop-core.mjs`）。
 
+## 本地试播与公开输出
+
+独立桌宠的设置页中，展开「本地试播」，填入绑定的桌宠 ID，点「打开 OBS 画面」后开播。OBS 浏览器源使用 `http://127.0.0.1:3080/live?pet=main`，端口以 `bothouse pet status` 为准。只采集这个浏览器源的画面和音频，避免采集整台电脑的声音。普通浏览器禁止自动播放时，在画面内点击「点击播放声音」。本地开播不会连接推流平台。
+
+桥端向同一回环地址 `POST /live/cue`，使用已有 `X-DSH-Pet-Token` 请求头和 `application/json`。授权控制端负责开停播和选择角色。嘉宾答复只取审核通过的公开文本，桥端固定 `type` 为 `say`，固定目标 `pet`，禁止透传观众给的控制对象、私聊或工作记录。公开画面地址不带凭据。
+
+| 请求体示例 | 作用 |
+| --- | --- |
+| `{"type":"start","pet":"main"}` | 开启一个本地舞台，换角色时关闭旧画面 |
+| `{"type":"say","pet":"main","text":"欢迎来聊天！"}` | 中断上一句，合成并播放新台词，按播放时间切字幕和动作 |
+| `{"type":"interrupt"}` | 取消合成，立即停音、清字幕，回到待机 |
+| `{"type":"transition","text":"观众提问"}` | 打断并转场，可选公开标题 |
+| `{"type":"stop"}` | 取消合成、停音、清空画面，关闭本地舞台 |
+
+`pet` 默认 `main`，非默认角色的每条指令都需带上同一个 ID。`text` 最多 240 个 UTF-16 码元。成功回 `200 {"ok":true,"type":"say","pet":"main","receivers":1}`。`receivers` 是已写入事件的画面连接数，不能证明扬声器已出声。`409` 表示未开播、没有画面接收或该句被打断，`503 local-voice-unavailable` 表示本机语音合成失败。macOS 使用系统 `say`，其他平台需安装可从 PATH 调用的 `espeak`。不会自动切换到联网语音服务。
+
+公开画面只订阅 `/live/events?pet=main`，使用现有角色动画素材和短期有效的 `/live/audio` 音频。断线立即清屏停音，重连只恢复待机。`/overlay` 会显示桌宠广播和工作信息，请保留给私人用途。
+
 ## OBS overlay
 
 Add a **Browser Source** in OBS with the URL `http://127.0.0.1:3080/overlay?pet=main`. Use the port from `bothouse pet status` if it differs. Set the source dimensions to match the scene or the region you want the pet to occupy. The background is transparent. Omit `pet` to use the default pet. The DSH plugin serves the same page at `/dsh-pet-7340/overlay` under its host URL.

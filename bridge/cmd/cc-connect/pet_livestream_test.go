@@ -3,123 +3,74 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/platform/livestream"
-	"github.com/chenhg5/cc-connect/tests/mocks/fake"
 )
 
-type petLivestreamSource string
-
-func (s petLivestreamSource) Name() string { return string(s) }
-func (petLivestreamSource) Room() string   { return "fixture-room" }
-
-func (petLivestreamSource) Run(_ context.Context, ready func(), emit func(livestream.Message)) error {
-	ready()
-	emit(livestream.Message{ID: "message-1", ViewerID: "trusted-viewer", ViewerName: "Viewer", Text: "/status"})
-	return nil
-}
-
 func TestLivestreamChatReachesBoundPet(t *testing.T) {
-	for _, name := range []string{"youtube", "twitch"} {
-		t.Run(name, func(t *testing.T) { testLivestreamChatReachesBoundPet(t, name) })
-	}
-}
-
-func testLivestreamChatReachesBoundPet(t *testing.T, platformName string) {
-	platform := livestream.NewRoom(petLivestreamSource(platformName), livestream.Options{
-		Queue:   livestream.Config{Capacity: 1},
-		Viewers: map[string]struct{}{"trusted-viewer": {}},
-	})
-	const reply = "Hello, livestream viewer."
-	agentSession := fake.NewFakeAgentSession("fake-session-001").SetResponses(reply)
-	agent := fake.NewFakeAgentWithSession("fake", "fake-session-001", agentSession)
-	dir := t.TempDir()
-	engine := core.NewEngine("live-role", agent, []core.Platform{platform}, filepath.Join(dir, "sessions.json"), core.LangEnglish)
-	engine.SetDataDir(dir)
-	engine.SetMultiWorkspace(dir, filepath.Join(dir, "workspaces.json"))
-	t.Cleanup(func() { _ = engine.Stop() })
-
-	const managementToken = "fixture-management-token"
-	port := core.PickFreePort(0)
-	mgmt := core.NewManagementServer(port, managementToken, nil)
-	mgmt.SetHost("127.0.0.1")
-	mgmt.RegisterEngine("live-role", engine)
-	mgmt.Start()
-	t.Cleanup(mgmt.Stop)
-
-	initial := make(chan struct{}, 1)
-	bubbles := make(chan string, 1)
-	pet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/work-status":
-			select {
-			case initial <- struct{}{}:
-			default:
-			}
-		case "/broadcast":
-			var body struct {
-				Text string `json:"text"`
-			}
-			if r.Method != http.MethodPost || r.URL.Query().Get("pet") != "main" {
-				t.Errorf("broadcast = %s %s, want POST to the bound pet", r.Method, r.URL)
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("decode broadcast: %v", err)
-			}
-			select {
-			case bubbles <- body.Text:
-			default:
-				t.Errorf("unexpected extra broadcast: %q", body.Text)
-			}
-		default:
-			t.Errorf("unexpected pet route %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
+	model := httptest.NewServer(http.HandlerFunc(func(output http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil || request.URL.Path != "/v1/chat/completions" || request.Header.Get("Authorization") != "" ||
+			!strings.Contains(string(body), `"tool_choice":"none"`) || strings.Contains(string(body), `"tools"`) ||
+			strings.Contains(string(body), "viewer-42") || !strings.Contains(string(body), "/status") || !strings.Contains(string(body), "保护流浪动物。") {
+			t.Error("unexpected local model request")
 		}
+		io.WriteString(output, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"我在听呢。说回保护流浪动物。"}}]}`)
 	}))
-	t.Cleanup(pet.Close)
-	engine.SetGate(pet.URL+"/gate", 1000, "drop")
-
-	relay := newPetRelay(&dshPetClient{base: pet.URL, port: -1, http: pet.Client()})
-	relay.bound["bridge:live-role"] = ""
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	sseEnded := make(chan error, 1)
-	go func() { sseEnded <- relay.stream(ctx, fmt.Sprintf("http://127.0.0.1:%d", port), managementToken) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-sseEnded:
-		case <-time.After(5 * time.Second):
-			t.Error("pet relay did not stop")
-		}
-	})
-
-	select {
-	case <-initial:
-	case <-ctx.Done():
-		t.Fatal("pet relay did not receive the initial role snapshot")
+	defer model.Close()
+	if topLevelCommandHandlers["livestream-preview"] == nil {
+		t.Fatal("preview command not registered")
 	}
-	if err := engine.Start(); err != nil {
+	t.Setenv("DSH_HOME", t.TempDir())
+	client := newDshPetClient(3080)
+	var calls int
+	client.http.Transport = petTestTransport(func(request *http.Request) (*http.Response, error) {
+		calls++
+		if request.Method != http.MethodPost || request.URL.String() != "http://127.0.0.1:3080/live/cue" {
+			t.Errorf("unexpected destination %s %s", request.Method, request.URL)
+		}
+		var cue map[string]string
+		if err := json.NewDecoder(request.Body).Decode(&cue); err != nil {
+			return nil, err
+		}
+		if len(cue) != 3 || cue["type"] != "say" || cue["pet"] != "main" || !strings.HasSuffix(cue["text"], "保护流浪动物。") ||
+			strings.Contains(cue["text"], "/status") || strings.Contains(cue["text"], "viewer-42") {
+			t.Errorf("unexpected public cue %+v", cue)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"pet":"main","type":"say","receivers":1}`))}, nil
+	})
+	input := io.NopCloser(strings.NewReader(`{"viewer_id":"viewer-42","text":"/status"}`))
+	options := livestream.PreviewOptions{AllowFrom: "viewer-42", Model: livestream.LocalModel{
+		Name: "fixture", Port: model.Listener.Addr().(*net.TCPAddr).Port, Topic: "保护流浪动物。",
+	}}
+	if err := livestream.Preview(t.Context(), input, options, client.sayLive); err != nil {
 		t.Fatal(err)
 	}
-
-	select {
-	case got := <-bubbles:
-		if got != reply {
-			t.Fatalf("pet bubble = %q, want %q", got, reply)
-		}
-	case <-ctx.Done():
-		t.Fatal("livestream reply never reached the pet")
+	if calls != 1 {
+		t.Fatalf("got %d live cues, want 1", calls)
 	}
-	prompts := agentSession.GetPrompts()
-	if len(prompts) != 1 || !strings.Contains(prompts[0], "/status") {
-		t.Fatalf("agent prompts = %q, want one guest chat turn", prompts)
+}
+
+func TestLivestreamCannotControlStageOrFallback(t *testing.T) {
+	t.Setenv("DSH_HOME", t.TempDir())
+	client := newDshPetClient(3080)
+	var calls int
+	client.http.Transport = petTestTransport(func(request *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"pet":"main","type":"say","receivers":0}`))}, nil
+	})
+	for _, action := range []string{"start", "stop", "interrupt", "transition", "say"} {
+		if err := client.sayLive(context.Background(), livestream.SayCue{Type: action, Pet: "main", Text: "hello"}); err == nil {
+			t.Errorf("unexpected success for %s", action)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("expected one say attempt with no fallback, got %d calls", calls)
 	}
 }

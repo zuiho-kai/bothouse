@@ -23,6 +23,7 @@ import { createStandaloneLogger } from './logger.ts';
 import { configPathsFor, describePets, isDesktopVisible, parseArgs, USAGE } from './options.ts';
 import { listenStandaloneServer } from './server.ts';
 import { ROUTE_SEGMENT } from '../shared/constants.ts';
+import { flattenConfigPets } from '../shared/config.ts';
 
 /** 启动独立模式：先起服务拿到端口，再 apply。 */
 async function run(logger: StandaloneLogger, options: { port: number }): Promise<void> {
@@ -63,6 +64,24 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     security,
     ai,
     readSettingsLocale: () => readUserConfig(paths)?.locale,
+    liveActor: (id) => {
+      const pet = flattenConfigPets(readAllConfig(paths)).find((candidate) => candidate.id === id);
+      if (!pet?.animations?.idle?.length || !pet.assetRoot) return undefined;
+      const { idle, turn, events } = pet.animations;
+      return {
+        id,
+        assetRoot: pet.assetRoot,
+        animations: {
+          idle,
+          turn: turn ?? [],
+          events: { whisper: events?.whisper ?? [] },
+          clicks: [],
+          drag: [],
+          moves: { default: {}, actions: [] },
+          categories: [],
+        },
+      };
+    },
     status: () => ({
       name: 'dsh-pet-standalone',
       pid: process.pid,
