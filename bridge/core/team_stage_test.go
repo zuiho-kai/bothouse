@@ -25,6 +25,25 @@ func TestWorkspaceStageEvidence3106(t *testing.T) {
 	}
 }
 
+func TestReworkStageMissingEvidence3106(t *testing.T) {
+	for verdict, want := range map[string]MsgKey{
+		"还缺：登录后能否继续发送。": MsgStageSignInSend,
+		"能定：对照已完成。还缺：非作者四态验收和授权返回证据。无法判定登录后能否继续。下一棒：确认能继续发送。": MsgStageIndependentSend,
+		"还缺：非作者实测登录后能否继续发送。":             MsgStageIndependentSend,
+		"还缺：非作者登录回跳验证。":                  MsgStageIndependentSignIn,
+		"还缺: 授权返回证据。下一棒：非作者验收。":          MsgStageSignIn,
+		"还缺：登录后是否能继续操作。":                 MsgStageSignIn,
+		"还缺：非作者四态验收。下一棒：检查授权返回。":         MsgStageIndependent,
+		"能定：授权返回已通过。还缺：对照。下一棒：非作者实测。":    MsgStageCompare,
+		"能定：独立验收。还缺：其他事项。下一棒：实测登录后继续发送。": MsgStageRework,
+		"private 登录后继续发送":                MsgStageRework,
+	} {
+		if got := reworkStage(verdict); got != want {
+			t.Errorf("%q: got %q, want %q", verdict, got, want)
+		}
+	}
+}
+
 func TestWorkspaceStageOwnerBatch3106(t *testing.T) {
 	engine, platform := reportFixture(t)
 	engine.SetTeam(t.TempDir(), "worker", true)
