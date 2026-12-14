@@ -2,6 +2,8 @@ package core
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -9,17 +11,22 @@ import (
 
 func TestWorkspaceStageEvidence3106(t *testing.T) {
 	for input, want := range map[string]MsgKey{
-		"甲组已查完清单，正在核对原始记录。":   MsgStagePrepared,
-		"乙组已整理完样本，正在比对数量。":    MsgStagePrepared,
-		"推了分支 debug：构建失败":     "",
-		"后台在跑 构建失败复现":         "",
-		"编译通过，检查通过":           "",
-		"连接失败，正在自动重试":         "",
-		"上次验证失败，已修复":          "",
-		"等待外部授权":              MsgStageAuthorization,
-		"测试失败":                MsgStageCheckFailed,
-		"合并已完成，下一步做隔离验收":      MsgStageMerged,
-		"初稿已保存到 /tmp/private": MsgStageDraft,
+		"甲组已查完清单，正在核对原始记录。":       MsgStagePrepared,
+		"乙组已整理完样本，正在比对数量。":        MsgStagePrepared,
+		"推了分支 debug：构建失败":         "",
+		"后台在跑 构建失败复现":             "",
+		"编译通过，检查通过":               "",
+		"连接失败，正在自动重试":             "",
+		"上次验证失败，已修复":              "",
+		"等待外部授权":                  MsgStageAuthorization,
+		"测试失败":                    MsgStageCheckFailed,
+		"合并已完成，下一步做隔离验收":          MsgStageMerged,
+		"初稿已保存到 /tmp/private":     MsgStageDraft,
+		"问题已复现，详见 /tmp/private":   MsgStageReproduced,
+		"已完成新旧版本对照":               MsgStageCompared,
+		"正在检查是否已复现问题":             "",
+		"在做：Bash echo '检查。问题已复现'": "",
+		"还没完成新旧版本对比":              "",
 	} {
 		if got := workspaceStage(input); got != want {
 			t.Errorf("%q: got %q, want %q", input, got, want)
@@ -93,6 +100,43 @@ func TestWorkspaceStageOwnerBatch3106(t *testing.T) {
 	flushStages(group)
 	if len(platform.sentTo(chat)) != 2 || len(platform.sentTo("discord:other")) != 0 {
 		t.Fatal("queued stage followed an ownership change")
+	}
+}
+
+func TestQuietNoticeOncePerHandoff3106(t *testing.T) {
+	engine, platform, _, _ := heldFixture(t)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	group := stageGroup{engine.dataDir, chat}
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "test", 46); err != nil {
+		t.Fatal(err)
+	}
+	handoff := engine.workspaceOpenHandoffs(exitWSKey)[0]
+	watch := newHandoffWatch(engine)
+	check := func(elapsed time.Duration) {
+		now := handoff.At.Add(elapsed)
+		watch.postChatProgress(platform, exitWSKey, handoff, watchProgressReal, false, now.Add(-time.Minute), now)
+		flushStages(group)
+	}
+	check(stageQuietAfter - time.Second)
+	platform.failSends = 1
+	check(stageQuietAfter)
+	if len(platform.sentTo(chat)) != 0 {
+		t.Fatal("early or failed notice reached chat")
+	}
+	check(2 * stageQuietAfter)
+	if !engine.workspaceOpenHandoffs(exitWSKey)[0].QuietSent {
+		t.Fatal("missing handoff receipt after retry")
+	}
+	if err := os.WriteFile(filepath.Join(engine.dataDir, exitPostedFile), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(2 * time.Hour)
+	engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, "已完成新旧版本对照，/tmp/private")
+	flushStages(group)
+	posts := platform.sentTo(chat)
+	if len(posts) != 2 || !strings.Contains(posts[0], engine.i18n.T(MsgStageQuiet)) || !strings.Contains(posts[1], engine.i18n.T(MsgStageCompared)) || strings.Contains(strings.Join(posts, ""), "private") {
+		t.Fatalf("quiet notice and new fact = %q", posts)
 	}
 }
 
