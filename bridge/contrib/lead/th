@@ -544,8 +544,8 @@ def ok(argv):
             die(f"#{nid} 文字已放行，成品没发出去（原样再跑一遍补发）：{_bridge.why(s)}")
     it = board.item_by_id(nid) or {}
     mine = it.get("returned_at") and it.get("dispatcher") == _team.project() and (it.get("assigner") or {}).get("kind") != "bot"
-    print(f"th: #{nid} 已放行，交回{'和成品' if files else ''}贴给用户了。"
-          + ("这件是你派的，接着定下一步：还有没做到的现在派下一件，没有就跟用户说一句结论。" if mine else ""))
+    print(f"th: #{nid} 已放行，系统负责投递，不再复述。"
+          + ("还有漏项就沿原事项续做。没有新结论就回复 NO_REPLY。" if mine else ""))
 
 
 def working(it):
@@ -816,6 +816,7 @@ def ask_user(nid, chat, text):
     r = _bridge.run("send", "-p", _team.project(), "-s", chat, "--message", text)
     if r.returncode != 0:
         die(f"#{nid} 的问题没发到聊天频道：{_bridge.why(r)}")
+    board.event(nid, "question_sent", board.item_by_id(nid) or {})
     board.ask_to_user(nid, text)
     print(f"th: #{nid} 的问题已发给用户，任务帖标了「等你」，别再说一遍；用户答了用 th again --user {nid} \"<用户原话>\"。")
 

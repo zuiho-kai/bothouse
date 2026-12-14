@@ -14,8 +14,9 @@ import (
 
 // watchRoundPost: what one round says in one owner chat.
 type watchRoundPost struct {
-	p     Platform
-	texts []string
+	p      Platform
+	texts  []string
+	boards []int
 }
 
 // flushRound posts the round's texts, one post per owner chat, and ends the collecting.
@@ -30,6 +31,10 @@ func (w *handoffWatch) flushRound() {
 		if err := w.send(r.p, chat, text); err != nil {
 			slog.Warn("team watch: round post failed", "chat", chat, "items", len(r.texts), "error", err)
 			continue
+		}
+		now := time.Now()
+		for _, board := range r.boards {
+			recordTeamTaskInterruption(w.e.dataDir, board, "watch:"+now.String(), now)
 		}
 		slog.Info("team watch: round posted", "chat", chat, "items", len(r.texts))
 	}

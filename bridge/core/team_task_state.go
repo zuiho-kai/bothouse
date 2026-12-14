@@ -204,6 +204,12 @@ func commitTeamTaskAndWorkspacesLocked(dataDir, path string, st *teamWorkspaceSt
 
 func logTeamTaskTransition(dataDir string, cur, next TeamTask) {
 	appendTeamTaskEvent(dataDir, cur, next)
+	if cur.State == "" && next.State == TeamTaskDispatched {
+		recordTaskMetric(dataDir, next.ID, "start", "first-dispatch", next.Since)
+	}
+	if cur.State == TeamTaskClosed && next.State == TeamTaskPaused {
+		recordTaskMetric(dataDir, next.ID, "reopen", next.Since.Format(time.RFC3339Nano), next.Since)
+	}
 	slog.Info("team task: state changed", "board", next.ID, "from", string(cur.State), "to", string(next.State), "ws", next.WS, "by", next.By, "why", next.Why)
 }
 

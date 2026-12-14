@@ -2,7 +2,6 @@ package core
 
 import (
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -32,20 +31,9 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
 		return
 	}
-	var eng *Engine
-	m.mu.RLock()
-	names := make([]string, 0, len(m.engines))
-	for name := range m.engines {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if e := m.engines[name]; e != nil && e.team != nil && e.team.dir != "" {
-			eng = e
-			break
-		}
-	}
-	m.mu.RUnlock()
+	engines := m.inboxEngines()
+	eng := inboxLead(engines)
+	metrics := readTeamTaskMetrics(engines)
 	type item struct {
 		ID         int      `json:"id"`
 		Name       string   `json:"name"`
@@ -76,6 +64,8 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		// Post / Card: the item's task-forum post and task card links (board post / board link).
 		Post string `json:"post,omitempty"`
 		Card string `json:"card,omitempty"`
+
+		Metrics *teamTaskMetrics `json:"metrics,omitempty"`
 	}
 	withNames := r.URL.Query().Get("names") == "1"
 	chatNames := map[string][2]string{}
@@ -89,6 +79,7 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 			What: strings.TrimSpace(it.What), State: state, Note: note, Chats: it.chats(), WSName: it.wsName,
 			At: it.At, AtTS: it.AtTS, PausedAt: it.PausedAt, DoneAt: it.DoneAt, ProgressAt: it.ProgressAt, Bound: it.Bound,
 			Dispatcher: strings.TrimSpace(it.Dispatcher), NextTS: it.NextTS, WaitUntil: it.WaitUntil,
+			Metrics: metrics[it.ID],
 		}
 		if it.Assigner != nil {
 			out.Assigner = strings.TrimSpace(it.Assigner.Name)

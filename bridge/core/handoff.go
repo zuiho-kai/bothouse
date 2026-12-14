@@ -442,6 +442,10 @@ func (s *interactiveState) takePromptTooLong() (string, *queuedMessage) {
 //
 // current is the message this turn delivers, already in the history: it is not part of the old dialogue.
 func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...string) string {
+	return handoffForTurn(e, session, sessionKey, false, current...)
+}
+
+func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint bool, current ...string) string {
 	id, reason := session.TakeHandoffFrom()
 	if id == "" {
 		return ""
@@ -475,7 +479,7 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...st
 		Owed:      e.handoffOwed(sessionKey, h),
 		Running:   handoffRunningLines(e.dataDir, sessionKey),
 	}
-	seal := e.sealOldContext(sessionKey, h)
+	seal := sealContextForTurn(e, sessionKey, h, checkpoint)
 	full := formatHandoff(id, reason, h, parts.Tasks)
 	if parts.Owed != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + parts.Owed + handoffEnd
@@ -739,6 +743,7 @@ func stamp(t time.Time) string {
 // Blocks cc-connect put before a user's words that were only true at the time,
 // with what ends each (see stripStaleBlocks).
 var staleBlocks = []struct{ head, end string }{
+	{taskCheckpointHead, taskCheckpointEnd},
 	{"（队友状态", "\n\n"},
 	{"（可能相关的 wiki 页", "\n\n"},
 	{lifePageHead, lifePageEnd}, // life_page (lifepage.go): the next context gets the page anew

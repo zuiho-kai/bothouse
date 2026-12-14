@@ -1063,9 +1063,15 @@ func (w *handoffWatch) sendOwner(p Platform, h TeamHandoff, text string) error {
 			w.round[owner] = r
 		}
 		r.texts = append(r.texts, text)
+		r.boards = append(r.boards, h.Board)
 		return nil
 	}
-	return w.send(p, owner, text)
+	if err := w.send(p, owner, text); err != nil {
+		return err
+	}
+	now := time.Now()
+	recordTeamTaskInterruption(w.e.dataDir, h.Board, "watch:"+now.String(), now)
+	return nil
 }
 
 func (w *handoffWatch) send(p Platform, key, text string) error {
