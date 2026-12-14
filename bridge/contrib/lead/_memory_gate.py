@@ -6,10 +6,20 @@ from pathlib import Path
 
 
 STAGE = '8 五条总额度'
-TARGETS = ('bridge/contrib/gate/ctxsvc.py', 'bridge/contrib/gate/wiki_search.py',
-           'bridge/contrib/gate/forum_scores.py', 'bridge/contrib/gate/vector_search.py',
-           'bridge/core/context_delivery.go', 'bridge/core/inject.go', 'bridge/core/gate.go',
-           'bridge/core/memoryindex.go')
+# 沿用 #3040 已有的 8/10 验收线（主角色 12-14 20:41 定 B：8/10 不改）。
+ALIGNMENT = 8
+RETRIEVAL = ('bridge/contrib/gate/ctxsvc.py', 'bridge/contrib/gate/wiki_search.py',
+             'bridge/contrib/gate/forum_scores.py', 'bridge/contrib/gate/vector_search.py')
+DELIVERY = ('bridge/core/context_delivery.go', 'bridge/core/inject.go', 'bridge/core/gate.go',
+            'bridge/core/memoryindex.go')
+TARGETS = RETRIEVAL + DELIVERY
+
+
+def surface(paths):
+    """按改动面分两条硬线（#3043 验收 20:41 定 B）：
+    动检索/排序/查询拼接 → 样本录制程序的重放要对齐当时线上推送 ≥8/10，否则量尺判不了这次改动；
+    只动投递/上下文组装 → 硬拦是入口三件 + 同样本 base→head 不劣化，对齐数照报、不拦。"""
+    return 'retrieval' if any(path in RETRIEVAL for path in paths) else 'delivery'
 
 
 def read(path):
@@ -45,7 +55,7 @@ def scores(folder):
     return metrics, wiki, real, public
 
 
-def compare(root, base, head):
+def compare(root, base, head, surface='delivery'):
     root = Path(root)
     manifest = read(root / 'manifest.json')
     if (manifest['base'], manifest['head']) != (base, head) or base == head:
@@ -76,19 +86,31 @@ def compare(root, base, head):
             changes.append(['locomo', qid, old['ret5']['evidence_recall'], new['ret5']['evidence_recall'],
                             [step for step, value in old['steps_sess'].items() if new['steps_sess'].get(step) != value]])
     reasons = [name for name, value in before[0].items() if after[0][name] < value]
-    # 量尺校准：线上现行程序原样重放，与线上真实推送一致要 ≥8/10（#3040 验收线）。
-    # 不拿 base/head 比线上：develop 上已合未装的记忆改动本来就和线上推得不一样（#3043 实测 6/10）。
+    # 量尺校准：样本录制时的程序原样重放，与当时线上推送一致要 ≥8/10（沿用 #3040 验收线）。
+    # 这条只硬拦检索/排序/查询拼接的改动：量尺没对齐时判不了这类改动；
+    # 只动投递/组装的改动按 base→head 同口径不劣化和入口三件收，对齐数照报（#3043 定 B）。
     live = indexed(read(root / 'live' / 'real10.json'), lambda row: (row['t'], row['key'], row['bot']), 10)
     aligned = sum(set(row['live']) == set(row['replay']) for row in live.values())
-    if aligned < 8:
-        reasons.append(f'量尺未对齐线上 {aligned}/10')
+    try:
+        sample = read(root / 'live' / 'sample.json')
+    except OSError:
+        sample = {}
+    if surface == 'retrieval':
+        if not sample.get('program') or sample.get('alignment') is None:
+            reasons.append('样本缺录制版本和对齐数')
+        elif sample['alignment'] != aligned:
+            reasons.append(f'样本对齐数 {sample["alignment"]} 与重放 {aligned}/10 不符')
+        elif aligned < ALIGNMENT:
+            reasons.append(f'量尺未对齐线上 {aligned}/10')
     for case in ('continuation', 'recovery', 'isolation'):
         entry = read(root / f'{case}.json')
         if entry['head'] != head or entry['case'] != case or entry['passed'] is not True or not entry['entry']:
             reasons.append(case)
         if not (root / f'{case}.log').read_text(encoding='utf-8').strip():
             reasons.append(case + ' 缺少入口日志')
-    return {'before': before[0], 'after': after[0], 'changes': changes, 'blocked': reasons}
+    return {'before': before[0], 'after': after[0], 'changes': changes, 'blocked': reasons,
+            'surface': surface, 'real_alignment': aligned,
+            'real_alignment_note': '量尺未校准，绝对数不作对外结论', 'sample': sample}
 
 
 def measured(directory, same):
@@ -104,12 +126,12 @@ def measured(directory, same):
     return None
 
 
-def guard(directory, base, head, same=None):
+def guard(directory, base, head, same=None, surface='delivery'):
     if same is not None:
         base, head = measured(directory, same) or (base, head)
     root = Path(directory) / 'memory' / head
     try:
-        result = compare(root, base, head)
+        result = compare(root, base, head, surface)
         (root / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
         return f'记忆回归证据缺失或不可比，暂不合并。{error}。出证据：~/work/gen-memory/rig3040/evidence.sh <仓库> {base} {head}，再由隔离桥补入口三项。'
