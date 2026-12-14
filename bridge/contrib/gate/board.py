@@ -1918,6 +1918,24 @@ def _deploy_contains(repo, merge, deployed):
     return result.stdout.strip() in ("ahead", "identical")
 
 
+def deployed_changes(previous, current, numbers):
+    repo = "zuiho-kai/bothouse"
+    result = {}
+    for number in numbers:
+        try:
+            raw = subprocess.run(["gh", "pr", "view", number, "--repo", repo, "--json", "state,mergeCommit"],
+                                 capture_output=True, text=True, check=True, timeout=GH_TIMEOUT)
+            pr = json.loads(raw.stdout)
+            merge = (pr.get("mergeCommit") or {}).get("oid", "")
+            if pr.get("state") != "MERGED" or not re.fullmatch(r"[0-9a-f]{40}", merge):
+                continue
+            if _deploy_contains(repo, merge, current) and _deploy_contains(repo, merge, previous) is False:
+                result[number] = merge
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+    return result
+
+
 def mark_deployed(commit, nids=None):
     """部署成功（桥以 commit 版本起来）后：等发布的条目若已含在 commit 里，转「待上线验收」并记交回时刻，
     桥的验收调度据此自动挑非作者去做上线验收（用户 2026-11-04「可以」：部署成功自动转待上线验收并派肥鱼验）。
@@ -3114,6 +3132,12 @@ def main(argv):
     argv, short_name = _split_short(argv)
     argv, depends_on = _split_depends(argv)
     cmd = argv[0] if argv else "list"
+    if cmd == "deployed-changes":
+        if (len(argv) < 4 or not all(re.fullmatch(r"[0-9a-f]{7,40}", rev) for rev in argv[1:3])
+                or not all(re.fullmatch(r"[1-9][0-9]*", num) for num in argv[3:])):
+            sys.exit("invalid deployment comparison")
+        print(json.dumps(deployed_changes(argv[1], argv[2], argv[3:])))
+        return
     cross_why = None
     if cmd == "done":
         argv, cross_why = _split_cross_channel(argv)
