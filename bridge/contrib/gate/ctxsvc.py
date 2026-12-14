@@ -1475,6 +1475,10 @@ def _context(req):
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
     if hits and chat and not recent:
         tq, need, focus = _timed("rewrite", _maybe_rewrite, text, key, tq, need)
+    if hits and chat:
+        extra = ctx_terms(key, text, tq)  # 前文实词只接在检索句后面，判相关仍按这句话（#3069）
+        if extra:
+            tq = f"{tq} {extra}"
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
 
@@ -2557,6 +2561,48 @@ def said_before(key, text):
         return best[2]
     # 长话只接和这句有共同实词的子句
     return core_topic(" ".join(c.strip() for c in _CLAUSE.split(best[2]) if own & _content_toks(c, idf)), idf)
+
+
+# ---- 查询带上前文实词（#3069）----
+# 用户说话常省略指代（「你看看过程里有什么问题没」），前文里的脚本名、项目名、路径、编号带不进查询。said_before 只接用户
+# 自己上一句整话；这里再从这个频道最近 CTX_ROWS 条消息（用户、队友、定时任务原文，都在 push.jsonl）里取整词接在查询后面。
+# 只取整词：路径、文件名、#编号、带 - _ 数字的英文名、CamelCase、索引里稀有的英文词；不拆二字碎片（#2514：碎片按稀有排全是跨词碎片）。
+CTX_TERMS = int(os.environ.get("GATE_CTX_TERMS", "6"))  # 最多接几个词，0 = 关
+CTX_ROWS = int(os.environ.get("GATE_CTX_ROWS", "6"))    # 往前看几条消息
+CTX_IDF = float(os.environ.get("GATE_CTX_IDF", "4.0"))  # 纯英文词要这么稀有才取（结构化的词不看）
+_CTX_TERM = re.compile(r"#\d{3,6}\b|~?/?(?:[\w.-]+/)+[\w.<>-]+|[\w-]+\.(?:py|sh|md|go|jsonl?|ts|js|toml|ya?ml|txt|plist|html)\b"
+                       r"|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+|[A-Za-z]+[0-9][A-Za-z0-9]*|[a-z]+[A-Z]\w*|[A-Z][a-z0-9]+[A-Z]\w*|[A-Za-z]{3,}")
+_CTX_FOOT = re.compile(r"(?m)^\s*\*[^\n]*\*\]?\s*$|\s-{1,2}[a-z][\w-]*")  # 桥附的模型额度行、命令行参数
+_CTX_STOP = {"https", "http", "www", "com", "the", "and", "for", "you", "not", "this", "that", "with", "replying", "bothouse", "claude", "discord"}
+
+
+def ctx_terms(key, text, have=""):
+    """这个频道最近几条消息里的整词（新的在前），去掉这句和 have 里已有的，最多 CTX_TERMS 个，空格连起来。"""
+    if not key or CTX_TERMS <= 0:
+        return ""
+    try:
+        idf = _index(WIKI).idf
+    except Exception:
+        return ""
+    cur = query(text)
+    seen = (cur + " " + have).lower()
+    rows = [(r.get("q") or "", bool(r.get("user"))) for r in _jsonl_tail(EXP / "push.jsonl", 1_000_000) if r.get("key") == key]
+    rows = [(q, u) for q, u in rows if q and query(q) != cur][-CTX_ROWS:]
+    out = []
+    for q, user in reversed(rows):
+        q = _CTX_FOOT.sub(" ", _URL.sub(" ", _MENTION.sub(" ", q)))  # 桥附的模型、额度行（*claude-… · ctx …*）不是话
+        for w in _CTX_TERM.findall(q):
+            w = w.strip(".-/")
+            lw = w.lower()
+            if len(w) < 3 or lw in _CTX_STOP or lw in seen or any(lw in o.lower() for o in out):
+                continue
+            plain = w.isalpha() and not (w[0].islower() and any(c.isupper() for c in w[1:]))
+            if plain and (not user or idf.get(lw, 0) < CTX_IDF):  # 普通英文词只取用户自己说的（队友长消息里的英文词多是顺手带的）
+                continue
+            out.append(w)
+            if len(out) >= CTX_TERMS:
+                return " ".join(out)
+    return " ".join(out)
 
 
 # ---- 每块用到率（#2410，用户批过「每块注入记被用到的比例，长期没人用的自动降成只给标题，不删」）----
