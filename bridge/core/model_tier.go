@@ -103,6 +103,26 @@ func (t *modelTiers) pick(key, tag string, now time.Time) string {
 	return ""
 }
 
+func (t *modelTiers) snapshotTask(key string) (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	prev, had := t.lastTask[key]
+	return prev, had
+}
+
+func (t *modelTiers) restoreTask(key string, prev time.Time, had bool, expected time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if cur, ok := t.lastTask[key]; !ok || !cur.Equal(expected) {
+		return
+	}
+	if had {
+		t.lastTask[key] = prev
+	} else {
+		delete(t.lastTask, key)
+	}
+}
+
 func (t *modelTiers) target(tier string) (model, effort string) {
 	if tier == tierTask {
 		return t.taskModel, t.taskEffort
@@ -227,8 +247,8 @@ func (t *modelTiers) acceptModel(agent Agent, item *teamTaskBoardItem, worker st
 	return t.taskModel // every strong choice is the worker's model: strong still beats the light one
 }
 
-// applyAcceptModel switches the idle chat session of an acceptance wake to job.Model and keeps the
-// task tier sticky, so the lead's follow-up with the user stays on it too.
+// applyAcceptModel switches the idle chat session of an acceptance wake to job.Model for
+// the acceptance turn and returns a restore callback that puts the prior model/tier state back.
 func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey string, agent Agent, sessions *SessionManager) (restore func()) {
 	restore = func() {}
 	t := e.tiers
@@ -238,18 +258,45 @@ func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey strin
 	if t == nil {
 		return acceptTurnModel(e, job, sessionKey, interactiveKey, agent)
 	}
-	if _, ok := agent.(ModelSwitcher); !ok || t.manual(interactiveKey, time.Now()) {
+	now := time.Now()
+	if _, ok := agent.(ModelSwitcher); !ok || t.manual(interactiveKey, now) {
 		return restore // a model the user picked by hand wins (model_command.go)
 	}
-	effort := ""
+	prevSel, hadPrev := snapshotSessionSelection(e, sessionKey)
+	prevLastTask, hadLastTask := t.snapshotTask(interactiveKey)
+
+	effort, tier := "", ""
 	if job.Model == t.taskModel {
-		effort = t.taskEffort
+		effort, tier = t.taskEffort, tierTask
 	}
-	t.pick(interactiveKey, tierTask, time.Now())
-	from, ok := switchSessionModel(e, sessionKey, interactiveKey, agent, sessions, job.Model, effort, tierTask)
+	t.pick(interactiveKey, tierTask, now)
+	from, switched := switchSessionModel(e, sessionKey, interactiveKey, agent, sessions, job.Model, effort, tier)
 	slog.Info("report accept: review turn model", "job", job.ID, "board", job.ReplyBoard, "session", sessionKey,
-		"from", from, "model", job.Model, "switched", ok)
-	return restore
+		"from", from, "model", job.Model, "switched", switched)
+	var applied sessionModelSelection
+	if switched {
+		applied, _ = snapshotSessionSelection(e, sessionKey)
+	}
+	return func() {
+		if t.manual(interactiveKey, time.Now()) {
+			return
+		}
+		t.restoreTask(interactiveKey, prevLastTask, hadLastTask, now)
+		if !switched {
+			return
+		}
+		restored, err := restoreSessionModelState(e, sessionKey, applied, prevSel, hadPrev)
+		if err != nil {
+			slog.Warn("report accept: model restore failed", "job", job.ID, "session", sessionKey, "error", err)
+		}
+		if restored {
+			e.cleanupInteractiveState(interactiveKey)
+			if sessions != nil {
+				sessions.Save()
+			}
+			slog.Info("report accept: review turn done, restored prior model", "job", job.ID, "session", sessionKey, "model", from)
+		}
+	}
 }
 
 // acceptTurnModel runs one acceptance turn of a role without tiers on job.Model and puts the

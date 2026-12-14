@@ -399,28 +399,29 @@ func WithMissedAttachments(content string, missed ...string) string {
 const MentionOnlyPrompt = "（用户 @ 了你，在等你回复：看上面的频道消息判断要你做什么；看不出来就问）"
 
 type Message struct {
-	panelTarget   *bridgeSessionTarget
-	authorization *AuthorizationTurn
-	SessionKey    string // unique key for user context, e.g. "feishu:{chatID}:{userID}"
-	Platform      string
-	MessageID     string // platform message ID for tracing
-	Recalled      bool   // true for platform message recall/delete events targeting MessageID
-	ChannelID     string
-	UserID        string
-	UserName      string
-	ChatName      string // human-readable chat/group name (optional)
-	Content       string
-	Reference     *MessageReference
-	TaskForum     *TaskForumReply        // authenticated task-post reply; conversation and delivery have different channels
-	Images        []ImageAttachment      // attached images (if any)
-	Files         []FileAttachment       // attached files (if any)
-	Audio         *AudioAttachment       // voice message (if any)
-	Location      *LocationAttachment    // geographical location (if any)
-	ExtraContent  string                 // platform-enriched content (e.g. location text, reply quote) prepended for the agent
-	OnAccepted    func()                 // called once when the engine accepts this message for an agent turn
-	inputTurn     *inputTurn             // local API only; never inherited by queued/platform messages
-	externalInput *externalInputDelivery // durable existing-task inbox, never set by a platform payload
-	ChannelKey    string                 // platform-provided channel identifier for workspace binding (optional)
+	panelTarget     *bridgeSessionTarget
+	authorization   *AuthorizationTurn
+	SessionKey      string // unique key for user context, e.g. "feishu:{chatID}:{userID}"
+	Platform        string
+	MessageID       string // platform message ID for tracing
+	Recalled        bool   // true for platform message recall/delete events targeting MessageID
+	ChannelID       string
+	UserID          string
+	UserName        string
+	ChatName        string // human-readable chat/group name (optional)
+	Content         string
+	Reference       *MessageReference
+	TaskForum       *TaskForumReply        // authenticated task-post reply; conversation and delivery have different channels
+	Images          []ImageAttachment      // attached images (if any)
+	Files           []FileAttachment       // attached files (if any)
+	Audio           *AudioAttachment       // voice message (if any)
+	Location        *LocationAttachment    // geographical location (if any)
+	ExtraContent    string                 // platform-enriched content (e.g. location text, reply quote) prepended for the agent
+	OnAccepted      func()                 // called once when the engine accepts this message for an agent turn
+	postTurnRestore func()                 // runs once after the turn finishes before queued turns drain (acceptance model restore)
+	inputTurn       *inputTurn             // local API only; never inherited by queued/platform messages
+	externalInput   *externalInputDelivery // durable existing-task inbox, never set by a platform payload
+	ChannelKey      string                 // platform-provided channel identifier for workspace binding (optional)
 	// Folder (#2751): what this message says the channel's folder is right now. Only a chat
 	// message from a gateway that binds channels to folders sets it (dsh/collab cloud_web
 	// frames work_dir / add_dirs), and an empty WorkDir there means the channel has no folder.
@@ -475,10 +476,10 @@ type Message struct {
 	// applyGate judges it instead of holding it again (set by the burst timer, cleared when read).
 	burstDone        bool
 	isolationChecked bool
-	userText    string     // maomao fork: Content before media notes were appended — the gate's input
-	userTextSet bool       // maomao fork: userText is set (see userTextOf)
-	gateParts   []gatePart // maomao fork: the messages an idle gate burst folded into this one, as each was (gate.go)
-	abortFront  bool       // maomao fork: a gate abort; queued first, then the running turn is cancelled (gate.go)
+	userText         string     // maomao fork: Content before media notes were appended — the gate's input
+	userTextSet      bool       // maomao fork: userText is set (see userTextOf)
+	gateParts        []gatePart // maomao fork: the messages an idle gate burst folded into this one, as each was (gate.go)
+	abortFront       bool       // maomao fork: a gate abort; queued first, then the running turn is cancelled (gate.go)
 	// nativeCommand: one of the agent's own slash commands (NativeCommandAgent), in a message that
 	// calls this role, from someone allowed to run it (handleCommand). It runs as a turn of its own
 	// and reaches the agent as typed: not held, merged or routed, no blocks, no instructions (#2041).

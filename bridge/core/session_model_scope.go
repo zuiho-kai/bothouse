@@ -155,6 +155,69 @@ func (e *Engine) updateSessionModelState(key string, selection sessionModelSelec
 	return cleared, nil
 }
 
+func snapshotSessionSelection(e *Engine, key string) (sessionModelSelection, bool) {
+	if e.projectState != nil {
+		e.projectState.mu.RLock()
+		defer e.projectState.mu.RUnlock()
+		sel, ok := e.projectState.state.SessionModelOverrides[key]
+		return sel, ok
+	}
+	e.sessionModelsMu.RLock()
+	defer e.sessionModelsMu.RUnlock()
+	sel, ok := e.sessionSelections[key]
+	return sel, ok
+}
+
+func sameSessionModelSelection(a, b sessionModelSelection) bool {
+	return a.Model == b.Model && a.Effort == b.Effort && a.Tier == b.Tier && a.ChangedAt.Equal(b.ChangedAt)
+}
+
+// restoreSessionModelState puts prev back (or deletes the temporary override when !hadPrev)
+// only if the session still holds applied, so a concurrent manual model switch wins.
+func restoreSessionModelState(e *Engine, key string, applied, prev sessionModelSelection, hadPrev bool) (bool, error) {
+	restore := func(selections map[string]sessionModelSelection) (map[string]sessionModelSelection, bool) {
+		current, exists := selections[key]
+		if !exists || !sameSessionModelSelection(current, applied) {
+			return selections, false
+		}
+		if !hadPrev {
+			delete(selections, key)
+			return selections, true
+		}
+		selections[key] = prev
+		return selections, true
+	}
+	if ps := e.projectState; ps != nil {
+		ps.mu.Lock()
+		defer ps.mu.Unlock()
+		next := ps.state
+		selections, ok := restore(maps.Clone(next.SessionModelOverrides))
+		if !ok {
+			return false, nil
+		}
+		next.SessionModelOverrides = selections
+		if ps.storePath != "" {
+			data, err := json.MarshalIndent(next, "", "  ")
+			if err != nil {
+				return false, fmt.Errorf("encode session model: %w", err)
+			}
+			if err := ps.write(data); err != nil {
+				return false, fmt.Errorf("save session model: %w", err)
+			}
+		}
+		ps.state = next
+		return true, nil
+	}
+	e.sessionModelsMu.Lock()
+	defer e.sessionModelsMu.Unlock()
+	selections, ok := restore(e.sessionSelections)
+	if !ok {
+		return false, nil
+	}
+	e.sessionSelections = selections
+	return true, nil
+}
+
 func (e *Engine) sessionEffortFor(key string, agent Agent) string {
 	if getter, ok := e.liveModelSession(key).(interface{ GetReasoningEffort() string }); ok {
 		if effort := getter.GetReasoningEffort(); effort != "" {

@@ -830,7 +830,8 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	// maomao fork: during a capacity cooldown or a session recycle, leave the
 	// queue to the drain loop, which defers it or restarts the process cleanly.
 	// #2481: while draining for a restart the drain loop holds the queue for the next process.
-	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) {
+	// Also hold the queue when the running turn uses a temporary review model that restores at turn end.
+	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) && !turn.state.retireAfterTurn {
 		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
 		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
