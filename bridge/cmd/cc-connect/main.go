@@ -802,12 +802,23 @@ func runMain() {
 	featureBoot = config.FeatureValues(cfg) // what restart-only switches run with until the next start
 	// Start management API server if enabled
 	var mgmtSrv *core.ManagementServer
-	if cfg.Management.Enabled != nil && *cfg.Management.Enabled {
+	// #3218: the setup wizard kept its management server for this process (continueInProcess). Adopting it
+	// instead of listening again leaves the API reachable the whole time a first apply starts the roles.
+	handedMgmt := core.TakeSetupManagementServer()
+	enabled := cfg.Management.Enabled != nil && *cfg.Management.Enabled
+	if handedMgmt != nil && enabled {
+		mgmtSrv = handedMgmt
+	} else if handedMgmt != nil {
+		handedMgmt.Stop()
+	}
+	if mgmtSrv != nil || enabled {
 		port := cfg.Management.Port
 		if port <= 0 {
 			port = 9820
 		}
-		mgmtSrv = core.NewManagementServer(port, cfg.Management.Token, cfg.Management.CORSOrigins)
+		if mgmtSrv == nil {
+			mgmtSrv = core.NewManagementServer(port, cfg.Management.Token, cfg.Management.CORSOrigins)
+		}
 		mgmtSrv.SetAccountHomeSave(config.SaveAgentOption) // #2230
 		mgmtSrv.SetHost(cfg.Management.Host)
 		mgmtSrv.SetUsageLedger(usageLedger)
@@ -986,7 +997,9 @@ func runMain() {
 			core.SetPresetsURL(cfg.ProviderPresetsURL)
 		}
 		mgmtSrv.SetListCCSwitchProviders(listCCSwitchProvidersForWeb)
-		mgmtSrv.Start()
+		if handedMgmt == nil {
+			mgmtSrv.Start()
+		}
 	}
 
 	// Start internal API server for CLI send
