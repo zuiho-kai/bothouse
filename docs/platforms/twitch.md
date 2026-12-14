@@ -1,5 +1,10 @@
 # Twitch EventSub credentials
 
+> [!WARNING]
+> Twitch viewer messages enter the role as guest chat. The role keeps its configured tools and execution permissions, so viewers can ask it to use those tools. Setting `allow_from = "all"` admits everyone who can post in the channel.
+>
+> Use a dedicated livestream role with its tools disabled, no access to secrets, and read-only workspace permissions. For a trusted audience, list their numeric Twitch account IDs in `allow_from`.
+
 Use a Twitch application Client ID and a user access token with the `user:read:chat` scope. Set `user_id` to the token owner's numeric Twitch account ID and `broadcaster_id` to the channel owner's numeric Twitch account ID. Twitch's token validation endpoint returns the token owner's ID, Client ID, and scopes. [Get a Twitch user access token](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/) · [Validate a token](https://dev.twitch.tv/docs/authentication/validate-tokens/)
 
 ~~~toml
