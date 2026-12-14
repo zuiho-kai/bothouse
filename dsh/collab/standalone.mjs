@@ -155,6 +155,7 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
       if (typeof dispose === 'function') disposers.push(dispose);
       return dispose;
     },
+    inject() {}, // no DSH services appear later (local-host.mjs ownerRejection)
     get: () => undefined, // no DSH plugin manager: the page migration and the npm self-update skip
     webServer: {
       getOrigin: () => `http://127.0.0.1:${listenPort}`,
@@ -167,7 +168,8 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
         return () => { const i = upgrades.indexOf(route); if (i >= 0) upgrades.splice(i, 1); };
       },
     },
-    connection: { requestRejection: req => rejection(req, listenPort) },
+    // the shape of DSH's connection.admit (local-host.mjs requestRejection reads it)
+    connection: { admit: req => { const status = rejection(req, listenPort); return status === undefined ? { peer: {} } : { rejection: status }; } },
   };
   const plugin = await import(new URL('./plugin.mjs', import.meta.url).href);
   await plugin.apply(ctx, { dataDir, workspacePath, standalone: true });

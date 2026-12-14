@@ -11,7 +11,7 @@ import { isAbsolute, join } from 'node:path';
 import { Store, CollabError, ACCESS_LEVELS, MAX_TEXT, publicMessage } from './store.mjs';
 import { accessOf, checkFolder, listFolder, pickFolder, recentFolders } from './folders.mjs';
 import { LOCK_FILE, acquireLockWithOwner, clearLockOwner } from './instance-lock.mjs';
-import { localConnection, isLocalOwner, mountSharedHost, refuse } from './local-host.mjs';
+import { localConnection, isLocalOwner, mountSharedHost, refuse, ownerRejection } from './local-host.mjs';
 import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
@@ -506,7 +506,8 @@ export async function apply(ctx, rawConfig) {
   const guestsView = () => [...pairHost.devices.values()].filter(d => d.guest === true)
     .map(d => ({ id: guestAuthor(d), name: d.name, kind: 'human', online: pairHost.open.has(d.id) }));
   // #2186 审稿 P0-1: a friend's device is never the owner, whatever else the request carries.
-  const owner = req => req[REMOTE_GUEST] !== true && (req[REMOTE_OWNER] === true || isLocalOwner(req, local) || ctx.connection.requestRejection(req) === undefined);
+  const requestRejection = ownerRejection(ctx);
+  const owner = req => req[REMOTE_GUEST] !== true && (req[REMOTE_OWNER] === true || isLocalOwner(req, local) || requestRejection(req) === undefined);
   const guest = req => req[REMOTE_GUEST] === true;
   const isDm = roomId => store.dmMember(roomId) !== undefined;
   // #2186 二审 P1-3: rooms a friend never sees — private chats with a role and the owner's workspaces
@@ -566,8 +567,11 @@ export async function apply(ctx, rawConfig) {
   const wss = r.wss = new WebSocketServer({ noServer: true, maxPayload: BOT_WS_MAX_PAYLOAD });
   const streams = r.streams = new Set();
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/collab', handler: (req, res) => browserRoute(req, res) }), 'conest-collab: /collab');
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/rooms', handler: (req, res) => historyRoute(req, res) }), 'conest-collab: /api/rooms');
+  // DSH 0.3 (upgrade guide connection-page-peer): routes require a signed-in Peer unless they say otherwise, which
+  // would refuse friends' devices and the bots before these handlers run. The plugin checks every caller itself
+  // (owner, guestMay, bot tokens), as it did on 0.2, where the webServer had no such check; 0.2 ignores `auth`.
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/collab', auth: 'anonymous', handler: (req, res) => browserRoute(req, res) }), 'conest-collab: /collab');
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/rooms', auth: 'anonymous', handler: (req, res) => historyRoute(req, res) }), 'conest-collab: /api/rooms');
   // #1044: keep the pages an existing install had (once). Deferred: the plugin manager reloads rows,
   // which must not run inside this plugin's own activation.
   const pagesTimer = setTimeout(() => {
@@ -593,7 +597,7 @@ export async function apply(ctx, rawConfig) {
     }
     wss.handleUpgrade(req, socket, head, ws => gateway.accept(ws, url, auth));
   };
-  ctx.effect(() => ctx.webServer.registerUpgrade({ path: WS_PATH, handler: botUpgrade }), 'conest-collab: cloud-web upgrade');
+  ctx.effect(() => ctx.webServer.registerUpgrade({ path: WS_PATH, auth: 'anonymous', handler: botUpgrade }), 'conest-collab: cloud-web upgrade');
   if (config.botPort !== undefined) {
     const listening = startBotPort({ port: config.botPort, path: WS_PATH, upgrade: botUpgrade, history: (req, res) => historyRoute(req, res), logger: ctx.logger })
       .then(l => { ctx.logger.info('conest-collab: bot port 127.0.0.1:%d', l.port); return l; },

@@ -78,9 +78,10 @@ export async function startHost(options) {
         };
       },
     },
+    inject() {}, // 没有后到的 DSH 服务（local-host.mjs ownerRejection）
     connection: {
-      // 插件用 requestRejection(req) === undefined 判定「合法 owner」。e2e 只有一个本机访问者。
-      requestRejection: () => undefined,
+      // 插件用 admit(req) 不带 rejection 判定「合法 owner」（DSH connection.admit 的形状）。e2e 只有一个本机访问者。
+      admit: () => ({ peer: {} }),
     },
     // 页面与 /collab/api/models 会用到；e2e 不配模型，返回空列表即可。
     llm: {
