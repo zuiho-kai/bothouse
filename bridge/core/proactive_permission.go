@@ -6,6 +6,7 @@ import (
 )
 
 type proactiveExecutionKey struct{}
+type discussionPermissionKey struct{}
 
 // A relay keeps the source task's authority even when its executor belongs to
 // another role. Context values survive the existing background-drain handoff.
@@ -40,6 +41,9 @@ func checkProactiveExecution(ctx context.Context, scope string) error {
 // the normal approval path denied. Tool notifications are not pre-execution
 // approvals and cannot provide this boundary for backends that execute directly.
 func respondTaskPermission(ctx context.Context, session AgentSession, requestID string, result PermissionResult) error {
+	if ctx.Value(discussionPermissionKey{}) == true {
+		return session.RespondPermission(requestID, PermissionResult{Behavior: "deny", Message: "advice only"})
+	}
 	if result.Behavior == "allow" {
 		if err := checkProactiveExecution(ctx, "tool.execute"); err != nil {
 			denied := PermissionResult{Behavior: "deny", Message: "task authorization is no longer valid"}

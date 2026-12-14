@@ -364,6 +364,7 @@ func (rm *RelayManager) Send(ctx context.Context, req RelayRequest) (*RelayRespo
 		return rm.sendTask(ctx, req, sourceEngine, targetEngine, toName)
 	}
 	if req.adviceScope != "" {
+		ctx = context.WithValue(ctx, discussionPermissionKey{}, true)
 		answer, err := targetEngine.handleRelay(ctx, req.From, req.SessionKey, "", req.Message, req.adviceScope, ctx.Done(), nil, nil)
 		return &RelayResponse{Response: answer, Status: RelayStatusDone}, err
 	}
