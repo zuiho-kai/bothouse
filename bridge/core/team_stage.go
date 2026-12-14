@@ -141,7 +141,11 @@ func flushStages(group stageGroup) {
 		if err != nil || owner != group.chat || item.Probe || item.DoneAt != "" || !event.current(owner) {
 			continue
 		}
-		if engine.postedWithin("stage:"+owner, board, event.claim+string(event.stage), exitHeadlineDedup) || event.stage == MsgStageQuiet && engine.postedWithin("stage:last", board, owner, stageQuietAfter) {
+		if event.stage == MsgStageQuiet {
+			if engine.postedWithin("stage:last", board, owner, stageQuietAfter) {
+				continue
+			}
+		} else if engine.postedWithin("stage:"+owner, board, event.claim+string(event.stage), exitHeadlineDedup) {
 			continue
 		}
 		name := fmt.Sprintf("#%d", board)
