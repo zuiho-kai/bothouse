@@ -18,13 +18,26 @@ const SCRIPT = (() => {
 const PUBLISHED = 'bothouse-dsh-devices: until-disconnect';
 const LEASE = 'bothouse-dsh-devices: heartbeat';
 
-function element() {
+function element(tag = '') {
   return {
+    tagName: String(tag).toUpperCase(),
     hidden: false, textContent: '', innerHTML: '', value: '', src: '', className: '', onclick: undefined,
+    attrs: {},
+    children: [],
+    listeners: {},
     dataset: {},
     classList: { add() {}, remove() {}, toggle() {} },
     style: {},
-    append() {}, replaceChildren() {}, addEventListener() {}, focus() {}, setAttribute() {},
+    append(...kids) {
+      for (const k of kids) {
+        if (typeof k === 'string') this.textContent += k;
+        else this.children.push(k);
+      }
+    },
+    replaceChildren(...kids) { this.children = []; this.append(...kids); },
+    addEventListener(ev, fn) { (this.listeners[ev] ??= []).push(fn); },
+    focus() {},
+    setAttribute(k, v) { this.attrs[k] = v; },
   };
 }
 
@@ -60,7 +73,7 @@ function page(state, options = {}) {
     getElementById: id => { if (!els.has(id)) els.set(id, element()); return els.get(id); },
     querySelectorAll: () => [],
     querySelector: () => undefined,
-    createElement: () => element(),
+    createElement: tag => element(tag),
   };
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   const fetch = async (path, init) => {
@@ -175,4 +188,64 @@ test('#238: the page stands down while a DSH window holds the beat lease', async
   assert.deepEqual(p.timers.map(t => t.ms), [3000], 'the page keeps polling for the lease without starting a second beat');
   assert.deepEqual(p.alive, [], 'and must not send a beat of its own');
   assert.equal(p.published(), '1', 'it still publishes, so a closing window hands the beat back');
+});
+
+test('phone QR badge and hint distinguish LAN from tailnet fallback', async () => {
+  let via = 'tailnet';
+  const p = page({ links: [] }, {
+    reply: (path, init) => {
+      if (path === 'api/pair/code' && init?.method === 'POST') {
+        return {
+          body: via === 'tailnet'
+            ? { code: '123456', expires_at: Date.now() + 60_000, phone: { url: 'http://100.64.0.9:3082/#c=123456', name: null, via: 'tailnet', qr: '<svg/>' } }
+            : { code: '654321', expires_at: Date.now() + 60_000, phone: { url: 'http://192.168.31.42:3082/#c=654321', name: 'mac.local', via: 'lan', qr: '<svg/>' } },
+        };
+      }
+      return undefined;
+    },
+  });
+  await p.settle();
+  await p.els.get('newPhone').onclick();
+  assert.equal(p.els.get('lanPill').textContent, 'Tailscale 地址 100.64.0.9');
+  assert.match(p.els.get('phoneName').textContent, /Tailscale/);
+  assert.equal(p.els.get('phoneUrlVal').textContent, 'http://100.64.0.9:3082/#c=123456');
+
+  via = 'lan';
+  await p.els.get('refreshCode').onclick();
+  assert.equal(p.els.get('lanPill').textContent, '本机局域网 192.168.31.42');
+  assert.match(p.els.get('phoneName').textContent, /同一个 Wi-Fi/);
+  assert.match(p.els.get('phoneName').textContent, /mac\.local:3082/);
+  assert.equal(p.els.get('phoneUrlVal').textContent, 'http://192.168.31.42:3082/#c=654321');
+});
+
+test('discovered hosts show one status pill and an explicit connect button', async () => {
+  const peers = [
+    { name: 'mac-mini', ip: '192.168.31.10', os: 'macOS', via: 'lan', online: true, dsh: true, waiting: false },
+    { name: 'win-box', ip: '192.168.31.11', os: 'Windows', via: 'lan', online: true, dsh: false, waiting: true },
+    { name: 'off-box', ip: '192.168.31.12', os: 'Linux', via: 'lan', online: false, dsh: false, waiting: false },
+  ];
+  const p = page({ links: [] }, {
+    reply: path => (path === 'api/remote/peers' ? { body: { peers } } : undefined),
+  });
+  await p.settle();
+  const rows = p.els.get('peers').children;
+  assert.equal(rows.length, 3);
+
+  const onlineBtn = rows[0].children[1];
+  assert.equal(onlineBtn.tagName, 'BUTTON');
+  assert.equal(onlineBtn.textContent, '连接');
+  assert.equal(rows[0].children[0].children[1].textContent, '在线');
+
+  const waitingBtn = rows[1].children[1];
+  assert.equal(waitingBtn.tagName, 'BUTTON');
+  assert.equal(waitingBtn.textContent, '一键配对');
+  assert.equal(rows[1].children[0].children[1].textContent, '待配对');
+
+  assert.equal(rows[2].children.length, 1);
+  assert.equal(rows[2].children[0].children[1].textContent, '离线');
+
+  p.els.get('connect').hidden = true;
+  waitingBtn.listeners.click[0]({ stopPropagation() {} });
+  assert.equal(p.els.get('connect').hidden, false);
+  assert.equal(p.els.get('selName').textContent, 'win-box');
 });

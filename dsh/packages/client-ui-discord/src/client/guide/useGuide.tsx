@@ -66,9 +66,16 @@ export interface GuideOutput {
   readonly reopen: (() => void) | undefined
 }
 
+/** Match ChannelsPage.module.css coarse/mobile breakpoint so phones start with the guide folded. */
+function defaultFoldedMobile(): boolean {
+  if (typeof window === 'undefined') return false
+  if (window.matchMedia?.('(hover: none), (pointer: coarse), (max-width: 768px)')?.matches === true) return true
+  return window.innerWidth > 0 && window.innerWidth <= 768
+}
+
 export function useGuide({ actions, data = NO_GUIDE, guest, standalone, roomId, dm, primary = true, members, messages, leadId, leadPicked, fill, openMember, setHeartbeat, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
-  const [folded, setFolded] = useState(false)
+  const [folded, setFolded] = useState(defaultFoldedMobile)
   // /guide typed in a later channel opens the card there.
   const [openedIn, setOpenedIn] = useState<number | undefined>(undefined)
   const [installOpen, setInstallOpen] = useState(false)

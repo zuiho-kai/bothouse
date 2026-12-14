@@ -781,3 +781,41 @@ test('#2902: only a Mac gets the 「本地网络」 permission hint', async () =
   assert.equal(macLanHint('linux'), '');
   assert.equal(macLanHint('win32'), '');
 });
+
+test('lanAddress ignores virtual and tunnel interfaces and phone.via reflects address source', async () => {
+  const { lanAddress } = await import('./pairing.mjs');
+  const ifaces = {
+    utun4: [{ address: '198.18.0.1', family: 'IPv4', internal: false }],
+    bridge100: [{ address: '192.168.64.1', family: 'IPv4', internal: false }],
+    docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+    en0: [{ address: '192.168.31.42', family: 'IPv4', internal: false }],
+  };
+  assert.equal(lanAddress(ifaces), '192.168.31.42');
+
+  const host = new PairHost({ file: join(dir(), 'h-via.json') });
+  const listener = { any: () => true, port: 3082, ensure: async () => '0.0.0.0:3082' };
+
+  const resLan = fakeRes();
+  await pairApiRoute({ method: 'POST', headers: {} }, resLan, new URL('http://x/collab/api/pair/code'), {
+    host,
+    listener,
+    tailnet: async () => '100.64.0.9',
+    lan: () => ({ ip: '192.168.31.42', name: 'mac.local' }),
+  });
+  assert.equal(resLan.out.status, 200);
+  assert.equal(resLan.out.json.phone.via, 'lan');
+  assert.equal(resLan.out.json.phone.name, 'mac.local');
+  assert.match(resLan.out.json.phone.url, /^http:\/\/192\.168\.31\.42:3082\/#c=\d{6}$/);
+
+  const resTailnet = fakeRes();
+  await pairApiRoute({ method: 'POST', headers: {} }, resTailnet, new URL('http://x/collab/api/pair/code'), {
+    host,
+    listener,
+    tailnet: async () => '100.64.0.9',
+    lan: () => ({ ip: undefined, name: null }),
+  });
+  assert.equal(resTailnet.out.status, 200);
+  assert.equal(resTailnet.out.json.phone.via, 'tailnet');
+  assert.equal(resTailnet.out.json.phone.name, null);
+  assert.match(resTailnet.out.json.phone.url, /^http:\/\/100\.64\.0\.9:3082\/#c=\d{6}$/);
+});
