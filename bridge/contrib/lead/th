@@ -727,6 +727,15 @@ def refuse_stopped(nid, it):
             die(f"#{row['id']} 已叫停，先 board resume {row['id']}")
 
 
+def stop_if_requested(nid, words):
+    text = re.sub(r'@[^@\n]+?\(你\)', ' ', words).strip(' \t\n\r　。.!！~～、,，…').lower()
+    if text not in {'停', '暂停', '停一下', '先停', '先停一下', '别做了', '不做了', '取消', '取消任务', '撤回', 'stop', 'pause', 'cancel'}:
+        return False
+    board.check_task(nid, 'resume')
+    board.main(['pause', str(nid), f'用户叫停「{words}」。能定：停止本事项。还缺：无。下一棒：等用户明确恢复。'])
+    return True
+
+
 def redo(nid, head, why, user=False, model=None):
     """#nid 带着 why 重新交给工作区：先认领，认领成了才动任务文件和任务板；后面哪步没成，工作区放回、板上这条换回原样。
     聊天频道新说的原话和这句话写进任务文件（没有任务文件的旧活只放进开工提示）。已收口的活先拿回板上，编号不变
@@ -803,6 +812,8 @@ def again(argv):
     model, argv = opt(argv, "--model")
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
         bad_args("again")
+    if user and stop_if_requested(int(argv[0]), argv[1].strip()):
+        return
     name = redo(int(argv[0]), "接着做", argv[1].strip(), user, model)
     print(f"th: #{argv[0]} 已重新交给{name}。本轮到此结束。")
     fuse(int(argv[0]), "again", argv[1].strip(), user)
@@ -816,6 +827,8 @@ def say(argv):
     it = on_board(nid)
     if not it:
         die(f"#{nid} 不在任务板上（没有这条，或已经收口）；收口的活用 th again {nid} \"<话>\"")
+    if user and stop_if_requested(nid, words):
+        return
     if not working(it):
         die(f"#{nid} 现在不在工作区里做（暂停、等答复、已交回或被打回）；要让它接着做用 th again {nid} \"<话>\"")
     path, chat = str(it.get("where") or ""), board.owner_chat(it)

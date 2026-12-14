@@ -460,6 +460,16 @@ class ThTest(unittest.TestCase):
         self.assertFalse(self.timers())
         self.assertFalse(any(call['argv'][:2] == ['workspace', 'claim'] for call in self.bridge_calls()))
 
+    def test_user_stop_does_not_start_a_replacement(self):
+        self.give_one()
+        task = str(self.board()[0]['id'])
+        result = self.th('say', '--user', task, '暂停！')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.board()[0]['halted'])
+        self.assertEqual(sum('--handoff' in call for call in self.timers()), 1)
+        self.assertEqual(sum(call['argv'][:2] == ['workspace', 'claim'] for call in self.bridge_calls()), 1)
+        self.assertTrue(any('--stop' in call['argv'] for call in self.bridge_calls()))
+
     def test_again_user_answer_goes_into_the_users_words(self):
         p, nid = self.asked()
         for i, words in enumerate(("走 B", "分页")):  # 「分页」是前面那句里的字：照样记成新的一句
