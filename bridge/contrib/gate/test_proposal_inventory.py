@@ -1,0 +1,74 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "lead")]
+import ctxsvc
+import _existing
+
+
+class ProposalInventory(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        notes = self.root / "old.md"
+        notes.write_text("## 验收标准\n定制推荐按兴趣选帖，保留采纳反馈。", encoding="utf-8")
+        self.records = [
+            dict(id=100, what="开场推送", where=str(notes), done_at="12-01", status="已完成"),
+            dict(id=101, what="定制推荐按兴趣选帖，改进分发", status="在做"),
+            dict(id=102, what="定制推荐按兴趣选帖", paused=True),
+            dict(id=103, what="定制推荐按兴趣选帖", probe=True),
+            dict(id=104, what="外部系统对比，方案差别与新功能派工"),
+            dict(id=105, what="推荐旅游路线"),
+        ]
+        for target, attrs in [(ctxsvc, dict(EXISTING=_existing, WIKI=self.root, EXP=self.root, board=None,
+                                            FORUM=None, RERANK_URL="", _idx={}, _idx_at={})),
+                              (_existing, dict(_board_records=lambda: self.records, SKILL_DIRS=[], about_caps=lambda *args, **kw: []))]:
+            patches = patch.multiple(target, **attrs)
+            patches.start()
+            self.addCleanup(patches.stop)
+
+    def test_comparison_and_delegation(self):
+        for question in ("外部系统的定制推荐跟我们有何不同？", "对比一下按兴趣选帖的效果", "安排开发按兴趣选帖"):
+            with self.subTest(question=question):
+                block, = ctxsvc.proposal_items(question)
+                self.assertIn("#100", block["desc"])
+                self.assertIn("#101", block["desc"])
+                self.assertIn("在做", block["desc"])
+                for item in (102, 103, 104, 105):
+                    self.assertNotIn(f"#{item}", block["desc"])
+
+    def test_previously_rejected_direction(self):
+        folder = self.root / "feed"
+        folder.mkdir()
+        (folder / "README.md").write_text("feed", encoding="utf-8")
+        (folder / "choice.md").write_text("# 内容分发\n## 决策与踩坑\n- 定制推荐按兴趣选帖，用户否决全员广播。\n", encoding="utf-8")
+        block, = ctxsvc.decision_items("定制推荐按兴趣选帖和我们有什么区别？")
+        self.assertIn("否决全员广播", block["desc"])
+        self.assertIn("choice.md", block["desc"])
+
+    def test_skips_small_talk_and_keeps_access_filter(self):
+        with patch.object(_existing, "_board_records", side_effect=AssertionError("read board")):
+            self.assertFalse(_existing.proposal_listing("今天吃什么"))
+        with patch.object(_existing, "_allow_record", side_effect=lambda rec, *args, **kw: rec["id"] != 100):
+            block, = ctxsvc.proposal_items("定制推荐按兴趣选帖有什么区别")
+            self.assertNotIn("#100", block["desc"])
+            self.assertIn("#101", block["desc"])
+
+    def test_other_topic_and_workspace(self):
+        notes = self.root / "new.md"
+        notes.write_text("## 用户原话\n把多轨音画对齐做完", encoding="utf-8")
+        self.records.extend([dict(id=200, what="多轨音画对齐", where=str(notes)), dict(id=201, what="多轨音画对齐")])
+        with patch.object(ctxsvc, "ws_task", return_value=200):
+            self.assertFalse(ctxsvc.proposal_items("继续做方案"))
+            block, = ctxsvc.proposal_items(f"从主频道接手一整块大活：音画同步（任务板 #200）。\n任务文件全文在下面（{notes}）。")
+            self.assertIn("#201", block["desc"])
+            self.assertNotIn("#200", block["desc"])
+
+
+if __name__ == "__main__":
+    unittest.main()
