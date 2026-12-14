@@ -15,7 +15,7 @@ func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 	const changed = taskStateHead + "snapshot B"
 	prepare := func(member, snapshot string, reuse bool) {
 		t.Helper()
-		engine.beginContextDelivery(session, state, agent, "test:room", member, member, "work")
+		beginContextDelivery(engine, session, state, agent, "test:room", member, member, "work")
 		got := session.contextTaskState(snapshot)
 		if (got != snapshot) != reuse || !strings.HasPrefix(got, taskStateHead) {
 			t.Fatalf("member=%s reuse=%v snapshot=%q got=%q", member, reuse, snapshot, got)
@@ -42,7 +42,7 @@ func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 	session.AgentSessionID = process.id
 	prepare("two", changed, false)
 	session.confirmContextDelivery(state, process)
-	engine.beginContextDelivery(session, state, agent.inputTestAgent, "test:room", "two", "two", "work")
+	beginContextDelivery(engine, session, state, agent.inputTestAgent, "test:room", "two", "two", "work")
 	if session.contextTaskState(changed) != changed {
 		t.Fatal("unconfirmed backend omitted state")
 	}

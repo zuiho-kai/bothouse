@@ -454,7 +454,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		state.mu.Unlock()
 		prompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			e.beginContextDelivery(session, state, queuedAgent, queued.msgSessionKey, queued.userID, queued.turnCtxSender, queuedWorkspace)
+			beginContextDelivery(e, session, state, queuedAgent, queued.msgSessionKey, queued.userID, queued.turnCtxSender, queuedWorkspace)
 			queued.content = e.withTurnBlocksRef(session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
 			prompt = e.queuedRuntimePrompt(queued, session, queuedAgent, queuedWorkspace)
 		}
