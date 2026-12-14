@@ -14,6 +14,9 @@ import (
 // A bare "insufficient" is not enough: "insufficient permissions" or
 // "insufficient disk space" must keep their own text. So must a full disk.
 func quotaErrorText(msg string) bool {
+	if isRelayBalanceError(msg) {
+		return false // #3052: a relay's pre-deduction refusal is a wait, not a spent quota (relay_low.go)
+	}
 	raw := strings.ReplaceAll(strings.ToLower(msg), "disk quota", "")
 	for _, mark := range []string{"quota", "resource_exhausted", "insufficient balance", "insufficient credit", "insufficient fund", "额度不足", "余额不足", "剩余额度"} {
 		if strings.Contains(raw, mark) {

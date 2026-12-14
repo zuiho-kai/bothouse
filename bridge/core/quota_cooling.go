@@ -180,6 +180,9 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 		// report still at 100% below does not record the cooldown again: the
 		// answer outranks the panel until the provider reports a quota error.
 		e.recoverQuotaFor(scope)
+		if relayLowActive(e) {
+			e.capacityRecover("upstream answered a turn") // #3052: ends the hold, re-sends what it held
+		}
 	}
 	if marked {
 		if until, ok := quotaResetTime(reset, now); ok {

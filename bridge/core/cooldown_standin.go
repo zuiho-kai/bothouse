@@ -58,6 +58,15 @@ func cooldownStandInText(cron bool, owner, standIn, name string, until time.Time
 		owner, until.Local().Format("01-02 15:04"), kind, name, standIn, owner)
 }
 
+// relayStandInText: the stand-in notice while the owner's relay refuses for its balance (#3052).
+func relayStandInText(cron bool, owner, standIn, name string) string {
+	kind := "定时"
+	if !cron {
+		kind = "定时提醒"
+	}
+	return fmt.Sprintf("🔁 %s 的%s，正在自动重试；%s「%s」这次由 %s 代跑，恢复后自动回到 %s。", owner, relayLowWhy, kind, name, standIn, owner)
+}
+
 // notifyCooldownStandIn tells the job's chat who runs it, once per job, stand-in
 // and cooldown. Posted by the owner (no model call). Never blocks the scheduler.
 func notifyCooldownStandIn(e, standIn *Engine, cron bool, jobID, sessionKey, name string, wait time.Duration) {
@@ -65,10 +74,19 @@ func notifyCooldownStandIn(e, standIn *Engine, cron bool, jobID, sessionKey, nam
 		return
 	}
 	until := time.Now().Add(wait)
-	if !firstCooldownNotice(e.name, jobID+"\x00standin:"+standIn.name, until) {
-		return
+	var text string
+	if since := relayLowSince(e); !since.IsZero() {
+		// #3052: the hold is renewed a minute at a time; one notice per refusal streak.
+		if !firstCooldownNotice(e.name, jobID+"\x00standin:"+standIn.name+"\x00relay", since) {
+			return
+		}
+		text = relayStandInText(cron, e.DisplayName(), standIn.DisplayName(), name)
+	} else {
+		if !firstCooldownNotice(e.name, jobID+"\x00standin:"+standIn.name, until) {
+			return
+		}
+		text = cooldownStandInText(cron, e.DisplayName(), standIn.DisplayName(), name, until)
 	}
-	text := cooldownStandInText(cron, e.DisplayName(), standIn.DisplayName(), name, until)
 	go func() {
 		if err := e.sendNoticeOrOwnerDM(sessionKey, text); err != nil {
 			slog.Warn("cooldown: could not post stand-in notice", "project", e.name, "job", jobID, "stand_in", standIn.name, "error", err)
