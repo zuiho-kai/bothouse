@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SetupWizard from './SetupWizard';
+import { DSH_DRAFT_KEY } from './DSHSetup';
 import { wizardTexts } from './texts';
 import type { WizardRequest } from '@/api/wizard';
 
@@ -38,6 +39,19 @@ const input = async (s: string, value: string) => { const el = $<HTMLInputElemen
 const button = (text: string) => [...container.querySelectorAll('button')].find((b) => b.textContent === text)!;
 
 describe('QQ in the setup wizard', () => {
+  it.each(['/setup?add=1', '/setup?add=1&platform=qq'])('keeps %s independent of a pending DSH setup', async (url) => {
+    const draft = JSON.stringify({ step: 1, target: 'web', roles: [] });
+    sessionStorage.setItem(DSH_DRAFT_KEY, draft);
+    try {
+      container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+      await act(async () => root!.render(<MemoryRouter initialEntries={[url]}><SetupWizard /></MemoryRouter>));
+      expect($('[data-testid="platform-qq"]')?.getAttribute('aria-pressed')).toBe(String(url.includes('platform=qq')));
+      expect(sessionStorage.getItem(DSH_DRAFT_KEY)).toBe(draft);
+    } finally {
+      sessionStorage.removeItem(DSH_DRAFT_KEY);
+    }
+  });
+
   it('labels the add-platform entry and describes only the QQ steps', async () => {
     container = document.createElement('div'); document.body.append(container); root = createRoot(container);
     await act(async () => root!.render(<MemoryRouter initialEntries={['/setup?add=1&pick=platform']}><SetupWizard /></MemoryRouter>));

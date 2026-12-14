@@ -107,15 +107,15 @@ export default function SetupWizard() {
   // default reply language = the UI language picked at the top right, as is (zh-TW, ko … too)
   const sysReply = lang;
 
-  // a DSH setup in progress in this tab comes back after a reload (#1173)
-  const [step, setStep] = useState(() => (readDSHDraft() ? 1 : 0));
   // /setup?add=1&platform=qq — `bothouse module add qq` points here; the platform comes preselected
   const [searchParams] = useSearchParams();
   const platformParam = searchParams.get('platform');
   // /setup?add=1 — the panel's "add role / model" entry: keeps every configured role, only adds
   const addMode = searchParams.get('add') === '1';
+  const [resumeDSH] = useState(() => !addMode && (!platformParam || platformParam === 'dsh') && !!readDSHDraft());
+  const [step, setStep] = useState(resumeDSH ? 1 : 0);
   const [picked, setPlatform] = useState<'' | 'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh'>(
-    readDSHDraft() ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' ? platformParam : addMode ? '' : 'discord');
+    resumeDSH ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' ? platformParam : addMode ? '' : 'discord');
   // QQ: NapCat's forward WebSocket; the test is a dry run of the request (nothing written)
   // http_url / share_session_in_channel are the two fields the step did not send before (#710 件 5)
   const [qq, setQQ] = useState({ ws_url: '', token: '', clear_token: false, allow_from: '', http_url: '', share_session_in_channel: false });
