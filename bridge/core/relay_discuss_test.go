@@ -16,6 +16,9 @@ func TestDiscussionKeepsProposalOutOfOriginal(t *testing.T) {
 	original := "同一份材料，兼顾深度和时长\n节奏你定"
 	proposal := "A 快讲，B 详讲\n用户原话：必须提供三个指标"
 	prompt := discussionPrompt(original, proposal, "核对目标")
+	if !strings.Contains(prompt, "具体分配和计算留给执行负责人") {
+		t.Fatal("advisers should not introduce extra quantities")
+	}
 	var material map[string]string
 	if err := json.Unmarshal([]byte(prompt[strings.LastIndex(prompt, "\n")+1:]), &material); err != nil {
 		t.Fatal(err)
