@@ -696,6 +696,14 @@ const (
 // Automatic task card (public_progress_auto.go).
 const (
 	MsgPublicAutoTitle        MsgKey = "MsgPublicAutoTitle"
+	MsgStageMerged            MsgKey = "MsgStageMerged"
+	MsgStageBuilt             MsgKey = "MsgStageBuilt"
+	MsgStageDraft             MsgKey = "MsgStageDraft"
+	MsgStageChecked           MsgKey = "MsgStageChecked"
+	MsgStageBlocked           MsgKey = "MsgStageBlocked"
+	MsgStageReview            MsgKey = "MsgStageReview"
+	MsgStageRework            MsgKey = "MsgStageRework"
+	MsgStageQuiet             MsgKey = "MsgStageQuiet"
 	MsgProactiveTaskAdmitted  MsgKey = "MsgProactiveTaskAdmitted"
 	MsgPublicAutoStartedTools MsgKey = "MsgPublicAutoStartedTools"
 	MsgPublicAutoStartedTime  MsgKey = "MsgPublicAutoStartedTime"
@@ -1436,6 +1444,14 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "ターンは終了しました。最終回答を確認してください。検収は未確認です。",
 		LangSpanish:            "Turno terminado; consulte la respuesta final. Aceptación pendiente.",
 	},
+	MsgStageMerged:  {LangEnglish: "Changes merged. Verification is still pending.", LangChinese: "改动已合入，还待验收。"},
+	MsgStageBuilt:   {LangEnglish: "Build passed. Actual use still needs verification.", LangChinese: "已编译通过，还要验证实际使用效果。"},
+	MsgStageDraft:   {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
+	MsgStageChecked: {LangEnglish: "A check passed. Final review is pending.", LangChinese: "一项检查已通过，还待整体验收。"},
+	MsgStageBlocked: {LangEnglish: "Work is blocked. The next step needs attention.", LangChinese: "当前步骤受阻，还要排除卡点才能继续。"},
+	MsgStageReview:  {LangEnglish: "Submitted for review. No verdict yet.", LangChinese: "已交回待验，尚无验收结论。"},
+	MsgStageRework:  {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
+	MsgStageQuiet:   {LangEnglish: "Still in progress. No new result to verify yet.", LangChinese: "仍在处理，暂时没有新的可验收结果。"},
 	MsgPublicAutoTitle: {
 		LangEnglish:            "Task in progress",
 		LangChinese:            "处理中的任务",

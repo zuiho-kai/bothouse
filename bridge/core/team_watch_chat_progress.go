@@ -35,6 +35,16 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		stuck = fmt.Sprintf("上一轮还挂在装新桥前的旧进程里没放手，新活排了 %s 没交给模型", watchSpan(now.Sub(held)))
 		slog.Warn("team watch: work held behind a retiring process", "workspace", key, "board", h.Board, "held_for", now.Sub(held).Round(time.Second))
 	}
+	stage := workspaceStage(text)
+	if stuck != "" {
+		stage = MsgStageBlocked
+	}
+	if stage != "" || now.Sub(h.At) >= stageQuietAfter {
+		if stage == "" {
+			stage = MsgStageQuiet
+		}
+		w.e.queueWorkspaceStage(p, key, h, stage)
+	}
 	if text == "" {
 		// No words, branch push or bgrun in this window, yet the check renewed it: it is at work. Saying
 		// nothing here left the chat without a message for up to 50 minutes (12-08 #2582, 12-09 #2594).
