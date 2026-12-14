@@ -705,6 +705,9 @@ const (
 	MsgStageBlocked           MsgKey = "MsgStageBlocked"
 	MsgStageReview            MsgKey = "MsgStageReview"
 	MsgStageRework            MsgKey = "MsgStageRework"
+	MsgStageProgressDetail    MsgKey = "MsgStageProgressDetail"
+	MsgStageDraftNavigation   MsgKey = "MsgStageDraftNavigation"
+	MsgStageNavigation        MsgKey = "MsgStageNavigation"
 	MsgDeployReports          MsgKey = "MsgDeployReports"
 	MsgStageQuiet             MsgKey = "MsgStageQuiet"
 	MsgStageReproduced        MsgKey = "MsgStageReproduced"
@@ -1466,6 +1469,27 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageBlocked:       {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
 	MsgStageReview:        {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
 	MsgStageRework:        {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
+	MsgStageProgressDetail: {
+		LangEnglish:            "Returned for corrections. Progress updates need to say what changed and where the work stands.",
+		LangChinese:            "验收已退回，进度通知还要说清这次有什么变化、具体做到了哪一步。",
+		LangTraditionalChinese: "驗收已退回，進度通知還要說清這次有什麼變化、具體做到了哪一步。",
+		LangJapanese:           "差し戻されました。進捗報告に今回の変更点と到達した段階を明記してください。",
+		LangSpanish:            "Se devolvió para indicar qué cambió y hasta dónde se avanzó en cada informe de progreso.",
+	},
+	MsgStageDraftNavigation: {
+		LangEnglish:            "Returned for corrections. Check that the right page opens with an existing draft and provide the walkthrough results.",
+		LangChinese:            "验收已退回，还要保留旧草稿实测能否打开正确页面，并补齐走查记录。",
+		LangTraditionalChinese: "驗收已退回，還要保留舊草稿實測能否開啟正確頁面，並補齊走查紀錄。",
+		LangJapanese:           "差し戻されました。既存の下書きを残したまま正しいページが開くか確認し、操作記録を補ってください。",
+		LangSpanish:            "Se devolvió para comprobar que se abre la página correcta con un borrador existente y documentar el recorrido.",
+	},
+	MsgStageNavigation: {
+		LangEnglish:            "Returned for corrections. Verify that the right page opens and provide the results.",
+		LangChinese:            "验收已退回，还要实测能否打开正确页面，并补上操作记录。",
+		LangTraditionalChinese: "驗收已退回，還要實測能否開啟正確頁面，並補上操作紀錄。",
+		LangJapanese:           "差し戻されました。正しいページが開くか確認し、操作記録を補ってください。",
+		LangSpanish:            "Se devolvió para comprobar que se abre la página correcta y documentar el resultado.",
+	},
 	MsgDeployReports: {
 		LangChinese:            "已上线（运行版本 %s）\n%s\n仅确认运行版本已包含这些改动，实际效果需另行验证。",
 		LangTraditionalChinese: "已上線（執行版本 %s）\n%s\n僅確認執行版本已包含這些變更，實際效果需另行驗證。",
