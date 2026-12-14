@@ -122,6 +122,7 @@ class ThTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         wake = [c for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
         self.assertTrue(any("每一条都达到就当场交回" in " ".join(c["argv"]) for c in wake), wake)
+        self.assertTrue(any("未知事实可省略、留空或标明待确认" in " ".join(c["argv"]) for c in wake), wake)
 
     def test_give_refuses_inside_a_workspace_session(self):
         """工作区会话里交新活会把归属记成工作区频道：拒绝，不上板、不认领、不叫醒；聊天频道照常。"""
