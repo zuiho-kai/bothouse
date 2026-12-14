@@ -725,6 +725,8 @@ CE_WAIT = 1.5  # 秒：bge 30 行实测约 0.2 秒（Mac MPS 热模型）；冷�
 
 CE_LEAD = 3  # 搜到（关键词+向量）名单的前几名精排后不管排第几都交 4B 判（#3046）：241 题里 51 题答案在搜到前 5、
 # 精排排到 12 名外轮不到 4B 判，多数排第 1（定时外出那类问句，精排给日程行打低分）。只是加进判的行，判不过照样不推。
+CE_KEEP_TOP = 1  # 搜到名单第 1 名被 4B 判掉时仍占一个空位（#3050）：对话段 12 道未中里 10 道答案在搜到前 4、精排挤下去又被 4B 判掉，
+# 5 道排搜到第 1。只在 4B 留下的不够五条时补在最后，不挤判相关的行。
 CE_JUDGE = 12  # 开精排时按话搜的 4B 判精排分最高的 12 行（经验、定案两块仍只判 enough 行）。#2449 定 8 行是因为 4B 逐行判太慢；
 # #2515 起本机 4B 服务一批一起算，12 行和原来逐行 8 行差不多快。小题库「被 4B 砍掉」的 6 题有 5 题其实排第 9、10，没轮到判。
 _ce_memo = collections.OrderedDict()  # (问句, 行) → 精排分：排序和判相关共用，同一轮不重算
@@ -870,6 +872,7 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=(), lead=()):
     开了精排：先按精排分排，4B 只判前 judge（不给 = enough）行，一次问完（#2449：4B 一次只判一批，几个角色同时取同一条消息
     就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
     chunk = RERANK_CHUNK
+    full_hits = hits
     # 开了精排：4B 只判精排分最高的几行（#2449）。只有主库按话搜（传 judge）问精排；经验、定案（不传 judge）不问，照原顺序判 enough 行（#2662）
     if judge and need and CE_URL and RERANK_URL:
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
@@ -901,6 +904,10 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=(), lead=()):
             break
     if not keep and rejected and getattr(_deadline, "bare_retry", False):  # 整轮推空才补（#2657）：判掉的行只拿这一行重判
         keep = [h for h, w in zip(rejected, weak_lines(need, [h[2] for h in rejected], topic)) if not w][:min(enough, TURN_ROWS)]
+    if lead and len(keep) < TURN_ROWS:  # 搜到名单第 1 名判掉了也补在最后（#3050，CE_KEEP_TOP）；lead 按搜到名次排
+        ids = {(h[0], h[1]) for h in keep}
+        top = [h for h in full_hits if (h[0], h[1]) in lead[:CE_KEEP_TOP] and (h[0], h[1]) not in ids]
+        keep = keep + top[:TURN_ROWS - len(keep)]
     # #2564：判相关的行不够五条就少推，不拿判掉的行补满。12-08 同一批真人 11 轮盲判：补满时无关 22/54，
     # 不补 6/45，每轮有用的条数 2.73 → 3.45；241 题 228 → 222（6 题答案行被判官误杀后推空，另行修判官）。
     # #2547 的旧写法：if len(keep) < TURN_ROWS: keep += [判掉的行里不重复的][:TURN_ROWS - len(keep)]
@@ -995,7 +1002,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     # 精排一轮只问主库一次（判相关用同一批分，_ce_memo 共用）；角色库、经验、定案不问，走关键词顺序 + 4B（#2662：
     # 12-10 241 题逐块关，这三块各关一块对话都还是 40/51、全套 176–178，命中不降；一轮少问 2–3 次精排，不再和主库抢 9931 的锁）
     main = _same(root, WIKI)
-    lead = {(h[0], h[1]) for h in hits[:CE_LEAD]} if main and CE_URL else set()  # 精排前的前几名（#3046）
+    lead = [(h[0], h[1]) for h in hits[:CE_LEAD]] if main and CE_URL else []  # 精排前的前几名（#3046），按搜到名次排（#3050 用第 1 名）
     if main:
         hits = ce_sort(q, hits, ctx_line)
     _step("ce", hits, root)
