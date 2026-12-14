@@ -82,7 +82,8 @@ class ThTest(unittest.TestCase):
         self.request(path, 'go')
         event_path = self.root / 'data' / 'events.jsonl'
         event = json.loads(event_path.read_text())
-        tail = '[replying to bot: 建议修复列表接口。]\ngo'
+        event['time'] = datetime.datetime.now().astimezone().replace(microsecond=801720).isoformat().replace('.801720', '.80172')
+        tail = '[replying to bot: 先前有人给了建议。\n建议修复列表接口，避免重复提交。]\ngo'
         event.update(text='旧消息' * 160 + '...', request_digest=hashlib.sha256(tail.encode()).hexdigest())
         event_path.write_text(json.dumps(event))
         self.assertEqual(self.th('give', '--notes', str(path), '修复列表接口').returncode, 3)

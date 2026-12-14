@@ -34,7 +34,8 @@ def human_turns(chat, start):
                 meta = event.get('data') or {}
                 if meta.get('human') is not True or meta.get('trigger') != 'user':
                     continue
-                stamp = datetime.datetime.fromisoformat(event['time'].replace('Z', '+00:00'))
+                normalized = re.sub(r'\.\d+', lambda match: match[0][:7].ljust(7, '0'), event['time'])
+                stamp = datetime.datetime.fromisoformat(normalized.replace('Z', '+00:00'))
                 if stamp < start:
                     continue
                 body = event.get('text') or ''

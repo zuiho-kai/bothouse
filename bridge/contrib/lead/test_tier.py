@@ -102,6 +102,7 @@ class ThGoalHandoverTest(unittest.TestCase):
                         f"open({str(self.calls)!r},'a').write(json.dumps({{'argv':a}})+'\\n')\n"
                         f"st={STATUS!r}\n"
                         "if a[:2]==['workspace','list']: print(json.dumps({'parent':'test:100','pool':[{'id':'900','name':'工作区1','open':0}]}))\n"
+                        "elif a[:2]==['workspace','check']: print(json.dumps({'allowed':True,'message':'current task verified'}))\n"
                         "elif a[:2]==['model','list']: print(json.dumps(dict(st[a[a.index('--project')+1]], models=[{'Name':'gemini-flash'}])))\n"
                         "elif a[:2]==['model','set']: print(json.dumps({'ok':True}))\n"
                         "else: print('ok')\n")
