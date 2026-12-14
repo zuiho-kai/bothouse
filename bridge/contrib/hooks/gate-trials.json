@@ -51,6 +51,13 @@
           "blocked": 143,
           "wrong": 0,
           "source": "#3045 返工后整周回放（同一脚本 ~/.bothouse/roles/maomao/notes/runs/scope-gate-1214/replay.py，触发取法改用线上同一个 header_trigger）：橘 12-07~12-14 会话 199 条开新活/建卡/挂定时命令。拦 143：timer 126、handoff 6、鲸鱼娘 3、Claude二号 2、cron 2（带定时正文重跑结果没变）、主人发话轮没带那条消息 4；放 56：主人发话轮带了那条消息 38、别的真人 13、长程目标 4、无消息头 1。12-14 04:00-16:00 那 26 条全拦。更正：16:35 那次记的 198 条拦错 0 不对，别的真人那 13 条被拦是拦错，按新判法已放行。"
+        },
+        {
+          "date": "2026-12-14 19:50",
+          "replayed": 28,
+          "blocked": 26,
+          "wrong": 0,
+          "source": "#3045 second version (lineage judge): 12-14 04:00-16:00 26 commands all refused; #3053 disk-guard cron (18:46 workspace turn) v1 refused, v2 allowed; 19:18 owner turn allowed. Script ~/.bothouse/roles/maomao/notes/runs/scope-gate-1214/v2/replay_v2.py, result r2.json. One judge timeout (12:09 timer add) fell back to v1 and refused."
         }
       ]
     }
