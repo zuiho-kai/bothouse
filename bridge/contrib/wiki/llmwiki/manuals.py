@@ -611,6 +611,75 @@ def _split_shell_segments(text):
     return segs
 
 
+def _extract_cmd_substs(seg):
+    """抽离未在单引号内的 $(...) 命令替换与 $((...)) 算术展开，避免 shlex 拆碎 VAR=$(...)。"""
+    outer, subs = [], []
+    in_s = in_d = esc = False
+    i, n = 0, len(seg)
+    while i < n:
+        ch = seg[i]
+        if esc:
+            outer.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and not in_s:
+            outer.append(ch)
+            esc = True
+            i += 1
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+            outer.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_s:
+            in_d = not in_d
+            outer.append(ch)
+            i += 1
+            continue
+        if not in_s and ch == "$" and i + 1 < n and seg[i + 1] == "(":
+            is_arith = i + 2 < n and seg[i + 2] == "("
+            start = i + (3 if is_arith else 2)
+            j = start
+            depth = 1
+            s2 = d2 = e2 = False
+            while j < n and depth > 0:
+                c = seg[j]
+                if e2:
+                    e2 = False
+                elif c == "\\" and not s2:
+                    e2 = True
+                elif c == "'" and not d2:
+                    s2 = not s2
+                elif c == '"' and not s2:
+                    d2 = not d2
+                elif not s2 and not d2:
+                    if is_arith and c == ")" and j + 1 < n and seg[j + 1] == ")" and depth == 1:
+                        depth = 0
+                        j += 2
+                        break
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                if is_arith:
+                    outer.append("0")
+                else:
+                    outer.append("__SUB__")
+                    subs.append(seg[start:j - 1])
+                i = j
+            else:
+                outer.append("__SUB__")
+                break
+            continue
+        outer.append(ch)
+        i += 1
+    return "".join(outer), subs
+
+
 def _tokenize_shell(seg):
     seg = seg.strip()
     if not seg or seg.startswith("#"):
@@ -623,9 +692,14 @@ def _tokenize_shell(seg):
 
 
 def _iter_shell_cmds(text):
-    """从 shell 片段提取 (exe_token, arg_tokens) 序列（去环境变量前缀、重定向、包装器，递归展开 sh -c）。"""
+    """从 shell 片段提取 (exe_token, arg_tokens) 序列（去环境变量前缀、重定向、包装器，递归展开 sh -c 与 $(...)）。"""
     for seg in _split_shell_segments(text):
-        toks = _tokenize_shell(seg)
+        outer, subs = _extract_cmd_substs(seg)
+        for sub in subs:
+            yield from _iter_shell_cmds(sub)
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\(", outer.strip()):
+            continue
+        toks = _tokenize_shell(outer)
         if not toks:
             continue
         # 跳过 for/while/case 等控制头

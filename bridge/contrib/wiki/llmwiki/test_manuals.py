@@ -390,6 +390,7 @@ class CommandVerification(unittest.TestCase):
             "- `board list --all | grep '#3085'`\n"
             "- `FOO=1 BAR=2 th give --notes a.md \"task\"`\n"
             "- `env FOO=1 th back --id 1 --file back.md`\n"
+            "- `W=$(board list --all | grep '#1'); N=$((a + 1)); echo \"$W\"`\n"
             "- `zsh -ic 'board list --all'`\n"
             "- `bothouse config apply`、`bothouse config fmt`、`bothouse channel create test`\n"
             "- `bothouse workspace check --board 1`、`bothouse vent \"卡住了\"`、`bothouse vent list`\n"
@@ -412,8 +413,9 @@ class CommandVerification(unittest.TestCase):
             "- aaaaaaaa.jsonl:1\n"
         )
         self.assertEqual(manuals.bad_cmds(body), [])
-        # Env-prefixed invalid subcommand MUST still be caught
+        # Env-prefixed and $(...) invalid subcommands MUST still be caught
         self.assertTrue(manuals.bad_cmds("## 起步\n- `FOO=1 BAR=2 th status --id 1`\n"))
+        self.assertTrue(manuals.bad_cmds("## 起步\n- `W=$(board show 2902 | head -5)`\n"))
         self.assertTrue(manuals.bad_cmds("## 起步\n- `zsh -ic 'board show 1'`\n"))
 
     def test_write_new_append_and_tidy_enforce_command_verification(self):
