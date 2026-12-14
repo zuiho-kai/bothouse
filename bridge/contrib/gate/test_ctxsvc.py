@@ -25,10 +25,10 @@ def make_wiki(d, encoding="utf-8"):
 
 
 def vps_page(d):
-    """make_wiki 里 vps.md 那页推出来的样子：desc 照旧，另带 head/sep/rows，rows 的 id 是行尾编号（ctxsvc.only_new 按它去重）。"""
+    """make_wiki 里 vps.md 那页推出来的样子：desc 照旧，另带 head/sep/rows，rows 的 id 是行尾编号（ctxsvc.only_new 按它去重），rk 是判相关后名单里的名次（#3046 _cap_pages 按它取名額）。"""
     row = "6: 代理端口 7890" + ctxsvc.exp_tag("infra/vps.md", "- 代理端口 7890")
     return {"path": (d / "infra/vps.md").as_posix(), "desc": "VPS 一览 | " + row,
-            "head": "VPS 一览", "sep": " | ", "rows": [{"id": "#9fbdf5b7eb", "text": row, "group": ""}]}
+            "head": "VPS 一览", "sep": " | ", "rows": [{"id": "#9fbdf5b7eb", "text": row, "group": "", "rk": 0}]}
 
 
 class T(unittest.TestCase):
@@ -353,7 +353,7 @@ class T(unittest.TestCase):
                 f.write("- 代理端口 7891 备用\n")
             ctxsvc._idx = {}
             row = "7: 代理端口 7891 备用" + ctxsvc.exp_tag("infra/vps.md", "- 代理端口 7891 备用")
-            new = {"id": row.rpartition(" [")[2][:-1], "text": row, "group": ""}
+            new = {"id": row.rpartition(" [")[2][:-1], "text": row, "group": "", "rk": 1}
             self.assertEqual(ctxsvc.context(req), {"wiki": [dict(first, desc="VPS 一览 | " + row, rows=[new])]},
                              "同页的新条照推，推过的不带")
             self.assertEqual(ctxsvc.context(req), {"wiki": []}, "同一代号：推过的不再推")
