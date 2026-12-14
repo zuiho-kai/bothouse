@@ -721,16 +721,28 @@ def tier_note(it, by, who, key, want=None, effort=None):
         return ""
 
 
+def refuse_stopped(nid, it):
+    for row in (it, board.goal_of_step(nid)):
+        if row and (row.get('user_paused') or row.get('halted')):
+            die(f"#{row['id']} 已叫停，先 board resume {row['id']}")
+
+
+def stop_if_requested(nid, words):
+    text = re.sub(r'@[^@\n]+?\(你\)', ' ', words).strip(' \t\n\r　。.!！~～、,，…').lower()
+    if text not in {'停', '暂停', '停一下', '先停', '先停一下', '别做了', '不做了', '取消', '取消任务', '撤回', 'stop', 'pause', 'cancel'}:
+        return False
+    board.check_task(nid, 'resume')
+    board.main(['pause', str(nid), f'用户叫停「{words}」。能定：停止本事项。还缺：无。下一棒：等用户明确恢复。'])
+    return True
+
+
 def redo(nid, head, why, user=False, model=None):
     """#nid 带着 why 重新交给工作区：先认领，认领成了才动任务文件和任务板；后面哪步没成，工作区放回、板上这条换回原样。
     聊天频道新说的原话和这句话写进任务文件（没有任务文件的旧活只放进开工提示）。已收口的活先拿回板上，编号不变
     （合并闸门、任务帖都按编号认这件活）。user：why 是用户原话。返回工作区名。"""
     board.check_task(nid, "resume")
     it = on_board(nid)
-    parent = board.goal_of_step(nid)
-    stopped = next((row for row in (it, parent) if row and row.get('user_paused')), None)
-    if stopped:
-        die(f"目标 #{stopped['id']} 已叫停，先 board resume {stopped['id']}")
+    refuse_stopped(nid, it)
     if not it:
         it = board.take_back(nid, checked=True)
         if not it:
@@ -800,6 +812,8 @@ def again(argv):
     model, argv = opt(argv, "--model")
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
         bad_args("again")
+    if user and stop_if_requested(int(argv[0]), argv[1].strip()):
+        return
     name = redo(int(argv[0]), "接着做", argv[1].strip(), user, model)
     print(f"th: #{argv[0]} 已重新交给{name}。本轮到此结束。")
     fuse(int(argv[0]), "again", argv[1].strip(), user)
@@ -813,6 +827,8 @@ def say(argv):
     it = on_board(nid)
     if not it:
         die(f"#{nid} 不在任务板上（没有这条，或已经收口）；收口的活用 th again {nid} \"<话>\"")
+    if user and stop_if_requested(nid, words):
+        return
     if not working(it):
         die(f"#{nid} 现在不在工作区里做（暂停、等答复、已交回或被打回）；要让它接着做用 th again {nid} \"<话>\"")
     path, chat = str(it.get("where") or ""), board.owner_chat(it)
@@ -820,15 +836,28 @@ def say(argv):
     project = (_team.project_of(owner) if owner else None) or it.get("executor") or _team.project()
     if isolated(project, chat):
         die(f"#{nid} 的来源频道已对 {project} 隔离，没转", EXIT_CONFIG)
-    said = _source.USER_REPLY + words if user else words
+    refuse_stopped(nid, it)
+    if user:
+        board.check_task(nid, "resume")
+        if not it.get('bound') or not it.get('chat'):
+            die(f"#{nid} 缺少本轮交接信息，未中断工作区")
+        try:
+            board.park_workspace(it, stop=True, raise_on_err=True)
+        except RuntimeError as error:
+            die(f"#{nid} 未能停止旧轮次，未重新派活：{error}")
+        if not board._pause(nid, '用户新要求：' + words, expected=it):
+            die(f"#{nid} 交接状态已变，未重新派活")
+        if path and Path(path).is_file():
+            keep_user_words(path, words)
+        name = redo(nid, "用户改了要求", words, user=True)
+        print(f"th: #{nid} 已停止旧轮次，按新要求重新交给{name}。")
+        fuse(nid, "say", words, user)
+        return
+    said = words
     head = f"主频道转来一条话（已记进 {path or '任务文件'}「转交结果」节），用户原话是准绳，主角色的话只作参考："
     if path and Path(path).is_file():  # 聊天频道里用户新说的原话先列，主角色这句标「只作参考」
         fresh = _source.append_new(path, chat, project, cite=said)
         said = _source.relay_text(fresh, said) or said
-        if user:
-            keep_user_words(path, words)
-            head = (f"用户改了要求（已记进 {path}「{QUOTE}」节，和前面各句一起算）。先停下和新话冲突的部分，"
-                    f"把节里全部原话合起来改计划，再接着做：")
         board.append_forward(path, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {said}")
     r = _bridge.timer_add(project, str(it["ws"]), "工作区转交", f"{head}\n{said}", "--forward", "--inject-if-busy")
     if r.returncode != 0:

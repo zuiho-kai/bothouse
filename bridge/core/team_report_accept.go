@@ -49,6 +49,13 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	if lead != nil {
 		owner = lead
 	}
+	if previous := owner.heldReportFor(hid); previous != nil && previous.HeldBound != "" && item.Bound != "" && previous.HeldBound != item.Bound {
+		current := owner.boardItemByID(hid)
+		if current == nil || current.Bound != item.Bound {
+			return false
+		}
+		owner.dropHeldReport(previous.Key, "已按新要求重新交接")
+	}
 	// One handoff, one report: a repair turn's copy is not held while the first still waits for
 	// the lead. Only a post counts as reported: a held report the lead sent back (th no) is
 	// ended unposted, and the reworked report after it is held again (#1491: #1489's second report
@@ -62,6 +69,9 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	keyKind := team.ExitKindReport
 	if batch {
 		keyKind = exitKindBatch
+	}
+	if item.Bound != "" {
+		keyKind += "\x00" + item.Bound
 	}
 	rec := &pendingReport{
 		Key:      reportKey(p.Name(), parent, ws, keyKind, hid, body),
@@ -214,7 +224,10 @@ func waitAfter(waiting bool, after time.Duration) time.Duration {
 // reportHeldForLead: board item hid has a report held for the lead of platform that is neither
 // posted nor ended yet.
 func (e *Engine) reportHeldForLead(platform string, hid int) bool {
-	return e.heldReportOnAcceptor(platform, e.boardItemByID(hid), hid) != nil
+	if item := e.boardItemByID(hid); item != nil {
+		return e.heldReportThisRound(platform, *item) != nil
+	}
+	return e.heldReportOnAcceptor(platform, nil, hid) != nil
 }
 
 // heldReportOnAcceptor: the report for hid held on whoever may have taken it — the acceptor as e
@@ -317,14 +330,14 @@ func (e *Engine) heldReportSuperseded(key string) string {
 		return ""
 	}
 	item := e.boardItemByID(cp.Board)
+	if why := reportExecutionBlock(e, cp.Board, item, cp.HeldBound); why != "" {
+		return why
+	}
 	if item == nil {
 		return ""
 	}
 	if item.DoneAt != "" && item.AutoPruned == "" && !cp.HeldDone && !returnedThisBind(item) {
 		return fmt.Sprintf("#%d 在任务板上已结束（%s）", cp.Board, item.DoneAt)
-	}
-	if cp.HeldBound != "" && item.Bound != "" && item.Bound != cp.HeldBound {
-		return fmt.Sprintf("#%d 已重新交给工作区接着做", cp.Board)
 	}
 	where := strings.TrimSpace(item.Where)
 	if where == "" || strings.Contains(where, "://") {
@@ -341,6 +354,21 @@ func (e *Engine) heldReportSuperseded(key string) string {
 		if t, err := time.Parse(time.RFC3339Nano, it.Bound); err == nil && t.After(cp.CreatedAt) {
 			return fmt.Sprintf("同一份交接已由 #%d 接着做", it.ID)
 		}
+	}
+	return ""
+}
+
+func reportExecutionBlock(engine *Engine, board int, item *teamTaskBoardItem, heldBound string) string {
+	if item != nil {
+		if followHalted(*item) {
+			return fmt.Sprintf("#%d 已暂停或变更要求，旧结果不能放行", board)
+		}
+		if heldBound != "" && item.Bound != "" && item.Bound != heldBound {
+			return fmt.Sprintf("#%d 已重新交给工作区接着做", board)
+		}
+	}
+	if goal := goalOfStep(engine, board); goal != nil && followHalted(*goal) {
+		return fmt.Sprintf("目标 #%d 已叫停，不能放行 #%d", goal.ID, board)
 	}
 	return ""
 }
@@ -404,7 +432,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	}
 	if rec == nil || !rec.Held || rec.delivered() {
 		e.teamExit.mu.Unlock()
-		return nil
+		return errors.New("交回已经失效，未投递")
 	}
 	rec.sending = true
 	cp := *rec
@@ -414,6 +442,9 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		rec.sending = false
 		e.teamExit.mu.Unlock()
 	}()
+	if why := reportExecutionBlock(e, cp.Board, e.boardItemByID(cp.Board), cp.HeldBound); why != "" {
+		return errors.New(why)
+	}
 	ctx, err := e.turnOutputContext(cp.Authorization)
 	if err != nil {
 		return fmt.Errorf("restore report authority: %w", err)
