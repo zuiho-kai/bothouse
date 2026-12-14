@@ -126,6 +126,11 @@ func TestComputerToolRejectsAutoForegroundFallbackAndAutoRetry(t *testing.T) {
 	desktopOS = "darwin"
 	t.Cleanup(func() { desktopOS = oldGOOS })
 
+	// This test counts the run_steps calls; the permission check (#3061) is covered in cua_permissions_test.go.
+	oldGate := cuaPermissionGate
+	cuaPermissionGate = false
+	t.Cleanup(func() { cuaPermissionGate = oldGate })
+
 	calls := 0
 	oldCall := cuaCallToolFn
 	cuaCallToolFn = func(_ context.Context, tool string, args any) (CuaMCPResult, error) {
