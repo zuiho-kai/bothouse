@@ -80,6 +80,9 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		Session: sessionKey, CreatedAt: time.Now(), Held: true, Doubt: doubt,
 		Waiting: waiting && !batch, Batch: batch, HeldBound: item.Bound, HeldDone: item.DoneAt != "" && item.AutoPruned == "",
 	}
+	if len(privateReportPaths(owner, rec)) > 0 && !refGated(item) {
+		rec.DocumentRoot = roleWorkDir(e.agent)
+	}
 	if execution, ok := ctx.Value(proactiveExecutionKey{}).(proactiveExecution); ok {
 		rec.Authorization = &AuthorizationTurn{Project: execution.source.name, TaskID: execution.taskID, DecisionID: execution.decisionID}
 	}
@@ -146,6 +149,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	if !batch {
 		e.endWorkspaceTask(p.Name()+":"+parent, sessionKey, team.ExitKindReport, hid, body)
 	}
+	queueReportStage(owner, rec, MsgStageReview)
 	if !queued {
 		slog.Warn("report accept: no lead to accept the report; keeping it pending", "board_item", hid, "workspace", ws)
 		return reportAcceptanceException(owner, rec.Key, "acceptance_unavailable")
@@ -275,7 +279,11 @@ func (e *Engine) rejectHeldReport(key, why string) bool {
 	e.teamExit.mu.Unlock()
 	// the user saw the product marked 验收中: the verdict follows in the same channel
 	recordTeamTaskRework(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), cp.DeliveredAt)
-	go tellShownRejected(e, cp, why)
+	if cp.ShownAt.IsZero() {
+		queueReportStage(e, &cp, reworkStage(why))
+	} else {
+		go tellShownRejected(e, cp, why)
+	}
 	return true
 }
 
@@ -460,17 +468,31 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		return fmt.Errorf("chat %s unreachable: %w", cp.Chat, err)
 	}
 	rc = e.recordReplyTask(p, rc, cp.Board)
+	item := e.boardItemByID(cp.Board)
+	ref := refGated(item)
+	paths := privateReportPaths(e, &cp)
+	if !ref && (len(paths) > 0 || cp.DocumentRoot != "") {
+		if len(paths) == 0 {
+			return errors.New("无法确认原私聊，未发送成品")
+		}
+		if err := deliverReportDocuments(ctx, e, p, rc, rec, paths); err != nil {
+			e.teamExit.mu.Lock()
+			rec.Attempts++
+			rec.LastError = err.Error()
+			e.saveReportsLocked()
+			e.teamExit.mu.Unlock()
+			return err
+		}
+	}
 	// 12-08 quant channel: the 📬 card (text and its attachments) is bridge output, not a reply to
 	// the user; a chat with a log channel (Discord aux_channels) gets it there.
 	rc = markSystemNotice(p, rc)
-	item := e.boardItemByID(cp.Board)
 	name := fmt.Sprintf("#%d", cp.Board)
 	if item != nil {
 		name = teamTaskBoardShort(*item)
 	}
 	text := spaceExitLines(heldHeadlineText(name, cp.Headline, unchecked))
 	// #1897: a reference task's attachments go out only through th ok's judge against the original.
-	ref := refGated(item)
 	withhold := ref
 	refNote := ""
 	if ref {
@@ -551,7 +573,11 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 			skip[sum] = true
 		}
 		e.postHeldImages(ctx, p, rc, cp.Chat, cp.Board, imgs, cp.Body, skip)
-		e.postExitFiles(ctx, p, rc, exitImageChat(p.Name(), cp.Chat), cp.Board, exitFilesFor(cp.Session, cp.Body, e.boardItemByID(cp.Board), files, false), skip)
+		outgoing := exitFilesFor(cp.Session, cp.Body, item, files, false)
+		if len(paths) > 0 {
+			outgoing = slices.DeleteFunc(outgoing, func(file FileAttachment) bool { return !isMediaFile(file) })
+		}
+		e.postExitFiles(ctx, p, rc, exitImageChat(p.Name(), cp.Chat), cp.Board, outgoing, skip)
 	}
 	if !cp.Batch {
 		e.exitMarkPosted(team.ExitKindReport, cp.Board, cp.Headline)

@@ -9,6 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { createLlmFacade, createOfflineLlm, type StandaloneModelService } from './llm-facade.ts';
+import { localSpeech } from './local-speech.ts';
 
 /** 独立模式下余额路由报出的未登记服务商 id。 */
 export const STANDALONE_PROVIDER = 'standalone';
@@ -153,6 +154,7 @@ export function createStandaloneContext(options: StandaloneContextOptions): Stan
     },
     logger,
     webServer,
+    speechToText: localSpeech(),
     connection: { authenticatedUrl: options.authenticatedUrl ?? ((baseUrl: string): string => baseUrl) },
     ...(ai
       ? {

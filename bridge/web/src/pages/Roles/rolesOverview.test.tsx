@@ -82,7 +82,7 @@ describe('overview at the top of /roles', () => {
     expect(ov).toBeTruthy();
     const firstCard = el.querySelector('article')!;
     expect(ov.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(ov.textContent).toContain('dashboard.version test');
+    expect(ov.textContent).toContain('dashboard.version vtest');
     expect(ov.textContent).toContain('dashboard.platforms2'); // discord + the running DSH
     expect(ov.textContent).toContain('dashboard.projects1');
     expect(ov.textContent).toContain('一切正常');

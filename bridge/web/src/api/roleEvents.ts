@@ -35,15 +35,18 @@ export interface RoleStateEvent {
 export function subscribeRoleEvents(handlers: {
   snapshot: (snapshot: RoleSnapshot) => void;
   event: (event: RoleStateEvent) => void;
-  error: () => void;
+  /** closed: the browser gave up (non-200 answer such as 401/502) and will not retry on its own. */
+  error: (closed: boolean) => void;
 }): () => void {
   const token = api.getToken();
   const query = token ? `?${new URLSearchParams({ token })}` : '';
   const stream = new EventSource(withBase('/api/v1/roles/events') + query);
   const receive = (kind: string, callback: (data: any) => void) => {
     stream.addEventListener(kind, (event) => {
-      try { callback(JSON.parse((event as MessageEvent).data)); }
-      catch { handlers.error(); }
+      // A dropped connection fires a plain Event named "error" here too; onerror below handles it.
+      if (!(event instanceof MessageEvent)) return;
+      try { callback(JSON.parse(event.data)); }
+      catch { handlers.error(false); }
     });
   };
   receive('snapshot', handlers.snapshot);
@@ -52,7 +55,7 @@ export function subscribeRoleEvents(handlers: {
   }
   // A named business "error" event is a MessageEvent too; it is not a disconnect.
   stream.onerror = (event) => {
-    if (!(event instanceof MessageEvent)) handlers.error();
+    if (!(event instanceof MessageEvent)) handlers.error(stream.readyState === EventSource.CLOSED);
   };
   return () => stream.close();
 }

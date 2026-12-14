@@ -135,6 +135,26 @@ test('#2185 the page without DSH seeds only the local CLIs; the first one leads'
  assert.deepEqual(await r2.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>[],undefined,undefined,{dsh:false}),[],'no CLI: no member at all');
 });
 
+test('first launch reuses a CLI discovered by the page while startup detection was pending', async () => {
+  const store = new Store(':memory:');
+  store.ensureRoom(1, 'general');
+  const hub = new Hub(store, { warn() {}, info() {} });
+  const roster = new Roster(hub, { putMember(member) { hub.setMember({ ...member, kind: 'dsh' }); } });
+  const marker = join(mkdtempSync(join(tmpdir(), 'seed-')), 'default-members.json');
+  const detection = Promise.withResolvers();
+  const startup = roster.seedDefaults(marker, () => detection.promise, undefined, undefined, { dsh: false });
+  const [scan, connect] = await Promise.all([roster.ensureCli('claude'), roster.ensureCli('claude')]);
+  assert.equal(scan.created, true);
+  assert.equal(connect.created, false);
+  assert.equal(connect.member.id, scan.member.id);
+  detection.resolve([{ cli: 'claude', login: 'logged_in' }]);
+  assert.deepEqual(await startup, []);
+  assert.deepEqual(store.members().map(row => row.name), ['Claude Code']);
+  assert.equal(store.leadId(1), scan.member.id);
+  const manual = await roster.create({ cli: 'claude', name: 'Claude Code', nameCustomized: false });
+  assert.equal(manual.name, 'Claude Code-2');
+});
+
 test('#2190 a logged-in CLI leads over one not logged in; no CLI leaves no marker so a later install is found', async () => {
  const {mkdtempSync,existsSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
  const store=new Store(':memory:');store.ensureRoom(1,'general');const hub=new Hub(store,{warn(){},info(){}});

@@ -319,8 +319,11 @@ export async function apply(ctx, rawConfig) {
     const removed = roster.removedClis();
     const added = [];
     for (const c of found) {
-      if (removed.has(c.cli) || store.members().some(m => m.cli === c.cli)) continue;
-      try { added.push((await roster.create({ name: CLI_NAMES[c.cli], cli: c.cli, persona: '', nameCustomized: false })).name); }
+      if (removed.has(c.cli)) continue;
+      try {
+        const { member, created } = await roster.ensureCli(c.cli);
+        if (created) added.push(member.name);
+      }
       catch (error) { ctx.logger.warn('conest-collab: member for %s not added: %s', c.cli, error?.message ?? error); }
     }
     return added;
@@ -890,8 +893,8 @@ export async function apply(ctx, rawConfig) {
       await loadSupported();
       const cli = String(body?.cli ?? '');
       if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
-      if (store.members().some(m => m.cli === cli)) return { member: store.members().find(m => m.cli === cli).name, added: false };
-      const m = await roster.create({ name: CLI_NAMES[cli], cli, persona: '', nameCustomized: false });
+      const { member: m, created } = await roster.ensureCli(cli);
+      if (!created) return { member: m.name, added: false };
       // #2731: the first AI member connected here is the primary role until the user picks one (only one = that one),
       // so the bridge does not fall back to a role the user never connected.
       if (hub.selectedPrimaryMember() === undefined) {

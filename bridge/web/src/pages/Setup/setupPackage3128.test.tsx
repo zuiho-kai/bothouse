@@ -59,6 +59,7 @@ const mount = async (entry = '/setup') => {
 describe('SetupWizard #3128 pack', () => {
   it('#3092 & #3095: revisit lands on Add Platform with platform cards at top, QQ folded, CLI list collapsed, and iFlow hidden', async () => {
     mocks.fresh = false;
+    mocks.clis = [{ agent_type: 'codex', label: 'Codex', supported: true, login: 'logged_in' }];
     await mount('/setup');
     expect(container.querySelector('h1')?.textContent).toBe('添加平台');
     expect(container.querySelector('.setup-steps')).toBeNull();

@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Input, Modal, Textarea } from '@/components/ui';
+import { Link } from 'react-router-dom';
+import { Button, Input, Modal, Textarea } from '@/components/ui';
+import { dshIsSetUp } from '@/api/modules';
+import { api } from '@/api/client';
+import { dshChannelsUrl } from '@/lib/collabPages';
+import { goToDsh } from '@/lib/openDsh';
 import { createDSHMember, updateDSHMember, getDSHModelRoutes, type DSHCli, type DSHManagedMember, type DSHMemberInput, type DSHModelRoute } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { DSHSetupForm } from './DSHSetupForm';
@@ -18,12 +23,18 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
   const [model, setModel] = useState(member?.model?.model ?? '');
   const [routes, setRoutes] = useState<DSHModelRoute[] | null>(null);
   const [routeError, setRouteError] = useState('');
+  // #8 (3090): the routes read fails when DSH is not reachable, and then saving fails too. Say so once,
+  // up front, with a real way out, instead of a form that only fails on save.
+  const [setUp, setSetUp] = useState<boolean | undefined>(undefined);
+  const [opening, setOpening] = useState(false);
+  const blocked = !!routeError;
 
   useEffect(() => {
     let alive = true;
     getDSHModelRoutes().then(r => { if (alive) setRoutes(r.routes); }).catch(e => { if (alive) setRouteError(errorMessage(e)); });
     return () => { alive = false; };
   }, []);
+  useEffect(() => { if (routeError) void dshIsSetUp().then(setSetUp); }, [routeError]);
   const route = routes?.find(r => r.provider === provider);
   const fallbackLabels: Record<string, string> = {
     dsh: 'DSH CLI',
@@ -47,7 +58,14 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
     onSaved();
   };
   return <Modal open onClose={onClose} title={member ? t('dshManage.edit') : t('dshManage.add')} className="max-h-[90vh] overflow-y-auto">
-    <DSHSetupForm onCancel={onClose} submit={{ run: save, disabled: !name.trim() || (!!provider && !model) }}>
+    <DSHSetupForm onCancel={onClose} submit={{ run: save, disabled: blocked || !name.trim() || (!!provider && !model) }}>
+      {blocked && <div role="alert" data-testid="dsh-member-unavailable" className="flex flex-wrap items-center gap-3 rounded-control bg-amber-500/[0.08] px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+        <span className="min-w-0 flex-1">{setUp === false ? t('dshManage.notSetUp') : routeError}</span>
+        {setUp === false
+          ? <Link to="/plugins" className="shrink-0 font-medium text-accent-text hover:underline">{t('dshManage.openPlugins')}</Link>
+          : <Button type="button" size="sm" variant="secondary" disabled={opening} onClick={() => { setOpening(true); void goToDsh(dshChannelsUrl()).finally(() => setOpening(false)); }}>{t('dshManage.openDsh')}</Button>}
+      </div>}
+      <fieldset className="min-w-0 space-y-4" disabled={blocked}>
       <label className="block text-sm text-ink-soft">{t('dshManage.name')}<Input aria-label={t('dshManage.name')} required value={name} onChange={e => setName(e.target.value)} /></label>
       <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.type')}
         <select className={field} value={cli} onChange={e => { setCli(e.target.value as DSHCli | ''); setProvider(''); setModel(''); }}>
@@ -57,7 +75,6 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
       <label className="block text-sm text-ink-soft">{t('dshManage.persona')}<Textarea aria-label={t('dshManage.persona')} rows={3} value={persona} onChange={e => setPersona(e.target.value)} /></label>
       {!cli && <div className="space-y-3">
         <p className="text-xs text-ink-mute">{t('dshManage.nativeHint')}</p>
-        {routeError && <p role="alert" className="text-sm text-red-600">{routeError}</p>}
         {!routes && !routeError && <p role="status">{t('common.loading')}</p>}
         {routes && routes.length === 0 && <p>{t('dshManage.noRoutes')}</p>}
         {routes?.map(r => r.error && <p key={r.provider} role="alert" className="text-sm text-red-600">{r.name}: {r.error}</p>)}
@@ -69,6 +86,7 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
         </select></label>}
       </div>}
       {cli && <p className="text-xs text-ink-mute">{t('dshManage.cliHint')}</p>}
+      </fieldset>
     </DSHSetupForm>
   </Modal>;
 }

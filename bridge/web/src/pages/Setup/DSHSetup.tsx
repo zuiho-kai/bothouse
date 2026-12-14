@@ -19,12 +19,11 @@ const DEEPSEEK = 'deepseek';
 
 /**
  * The panel serves the channels page under /dsh/ (bridge/core/management_dsh_proxy.go), so it opens from
- * wherever the panel itself was opened (another device over Tailscale included). `?token=` trades the panel
- * token for a /dsh/-only cookie and is dropped from the address bar by a redirect.
+ * wherever the panel itself was opened (another device over Tailscale included). The panel's signed API
+ * calls set the proxy's /dsh/-only cookie (#3110), so no token rides in the address.
  */
 function channelsURL(): string {
-  const token = api.getToken();
-  return `/dsh/${token ? `?token=${encodeURIComponent(token)}` : ''}#channels`;
+  return '/dsh/#channels';
 }
 
 type Role = { key: number; name: string; nameCustomized: boolean; keepName: boolean; runner: string; persona: string; personaSlug?: string; avatar?: string };

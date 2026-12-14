@@ -17,6 +17,7 @@ import {
   type SetupPersona, type SetupStateResp, type WizardRequest, type WizardResult, type WizardVendor, type WizardWiki,
 } from '@/api/wizard';
 import { getChannelPage, openChannelPage } from '@/api/channelPage';
+import { channelsPageUrl } from '@/lib/collabPages';
 import { backendLabel, nextRoleName, roleLabel, personaWithName } from '@/lib/roleIdentity';
 import { wizardGate } from './wizardGate';
 import DSHSetup, { clearDSHDraft, readDSHDraft } from './DSHSetup';
@@ -183,10 +184,12 @@ export default function SetupWizard() {
   const openHere = async () => {
     setHereBusy(true); setHereError('');
     try {
-      const { url } = await openChannelPage();
+      await openChannelPage();
       // the desktop window keeps to itself (its /desktop shell frames the page); a browser goes to the page
+      // through this panel's own /dsh/ mount (#3110): the page's own 127.0.0.1 port is another origin, which
+      // the panel's sign-in does not reach and a panel opened over a proxy or the LAN cannot reach at all.
       if (searchParams.get('desktop') === '1') navigate('/desktop', { replace: true });
-      else window.location.href = url;
+      else window.location.href = channelsPageUrl();
     } catch (e) {
       setHereError(e instanceof Error ? e.message : String(e));
       setHereBusy(false);
@@ -606,6 +609,7 @@ export default function SetupWizard() {
 
   if (picked === 'qq' && step > 0 && officialQQ) return <QQSetup clis={clis} projects={state?.projects || []} onBack={() => setOfficialQQ(false)} />;
 
+  const needsTool = cliError || (clis !== null && !clis.some(tool => tool.supported && tool.login === 'logged_in' && (picked !== 'dsh' || tool.agent_type === 'dsh')));
   const cliPrereq = (
     <>
       {/* #1881: what the machine needs, before any bot is set up */}
@@ -677,11 +681,18 @@ export default function SetupWizard() {
       {hereError && <p role="alert" className="text-center text-sm text-red-500" data-testid="here-error">{T.hereFailed}{hereError}</p>}
     </>
   );
+  const toolCheck = (
+    <details className="pt-1 text-sm" data-testid="cli-prereq-details" open={needsTool}>
+      <summary className="cursor-pointer select-none font-medium text-ink">{T.prereqSummary}</summary>
+      <div className="pt-2">{cliPrereq}</div>
+    </details>
+  );
   const platformChoice = (
     <>
       {hereFirst ? <>
         <h1 className="pb-2 text-center text-2xl font-bold text-gray-900 dark:text-white">{T.hereQ}</h1>
         {hereBox}
+        {needsTool && toolCheck}
         <p className="pt-2 text-center text-sm text-gray-500 dark:text-gray-400">{T.hereOr}</p>
       </> : <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{T.platformQ}</p>}
       <div className={hereFirst ? 'setup-others grid grid-cols-1 sm:grid-cols-3 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
@@ -706,14 +717,17 @@ export default function SetupWizard() {
 
   return (
     <div ref={rootRef} className="setup-wizard animate-fade-in space-y-4 w-full max-w-4xl mx-auto" data-testid="setup-wizard">
-      {!choosing && step > 0 && <div className="setup-welcome">
+      {/* /roles and / send an unconfigured install here (RoleList); say so, or the logo looks dead (#3090 #3) */}
+      {searchParams.get('reason') === 'unconfigured' && (
+        <p role="status" className="rounded-control bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300" data-testid="setup-unconfigured">
+          {t('setup.unconfiguredRedirect')}
+        </p>
+      )}
+      {!choosing && !addMode && step > 0 && <div className="setup-welcome">
         <span className="setup-home" aria-hidden="true"><House size={26} strokeWidth={1.7} /></span>
         <p className="setup-eyebrow">{T.welcomeEyebrow}</p>
-        <h1>{addPlatformMode ? T.addPlatformTitle : addMode ? (zh ? '添加角色' : 'Add a role') : T.welcomeTitle}</h1>
-        <p className="setup-intro">{addMode ? (zh ? '在现有配置上追加，已有角色不会被改动或删除；重名会被拒绝。' : 'Added next to your current setup. Existing roles are not changed or removed; a taken name is refused.') : T.welcomeIntro}</p>
-        {addMode && (state?.projects?.length ?? 0) > 0 && (
-          <p className="setup-intro" data-testid="add-mode-existing">{zh ? '已有角色：' : 'Existing roles: '}<b>{(state!.project_display_names || state!.projects!).join(zh ? '、' : ', ')}</b></p>
-        )}
+        <h1>{T.welcomeTitle}</h1>
+        <p className="setup-intro">{T.welcomeIntro}</p>
         <div className="setup-team" aria-label={T.teamCliNames}>
           {[
             { src: withBase('/avatars/orange.png'), name: 'Claude' },
@@ -730,14 +744,15 @@ export default function SetupWizard() {
       </div>}
       {!choosing && <div className="flex items-start justify-between gap-4">
         <div>
-          {step === 0 && (
+          {(step === 0 || addMode) && (
             <h1 className="text-lg font-bold text-gray-900 dark:text-white">
-              {addPlatformMode || (!addMode && !hereFirst) ? T.addPlatformTitle : addMode ? (zh ? '添加角色' : 'Add a role') : T.title}
+              {addPlatformMode || (!addMode && !hereFirst) ? T.addPlatformTitle : addMode ? t('nav.addRole') : T.title}
             </h1>
           )}
-          {step > 0 && <h2 className="text-lg font-bold text-gray-900 dark:text-white">{T.title}</h2>}
+          {addMode && <p className="text-sm text-ink-soft" data-testid="add-mode-progress">{T.appendNote} {pos + 1}/{visibleSteps.length} · {T.steps[step]}</p>}
+          {step > 0 && !addMode && <h2 className="text-lg font-bold text-gray-900 dark:text-white">{T.title}</h2>}
           <p className="text-sm text-gray-500 dark:text-gray-400" data-testid="setup-subtitle">{picked === 'dsh' ? (zh ? '检测 dsh → 安装插件 → 打开 DSH 网页。角色、CLI 和人设在 DSH 页面上配置。' : 'Detect dsh → install plugins → open DSH web. Configure roles, CLIs and personas in DSH.') : visibleSteps.map(s => T.steps[s]).join(' → ')}</p>
-          {step === 0 && addMode && (state?.projects?.length ?? 0) > 0 && (
+          {addMode && (state?.projects?.length ?? 0) > 0 && (
             <p className="text-xs text-gray-500 mt-1" data-testid="add-mode-existing">{zh ? '已有角色：' : 'Existing roles: '}<b>{(state!.project_display_names || state!.projects!).join(zh ? '、' : ', ')}</b></p>
           )}
           {picked !== 'dsh' && roles.some((r) => !keptLang(r)) && (
@@ -765,11 +780,9 @@ export default function SetupWizard() {
         {/* 0 platform */}
         {step === 0 && (
           <div className="space-y-3">
+            {needsTool && !hereFirst && toolCheck}
             {platformChoice}
-            <details className="pt-1 text-sm" data-testid="cli-prereq-details">
-              <summary className="cursor-pointer select-none text-xs text-gray-500 dark:text-gray-400">{T.prereqSummary}</summary>
-              <div className="pt-2">{cliPrereq}</div>
-            </details>
+            {!needsTool && toolCheck}
           </div>
         )}
 

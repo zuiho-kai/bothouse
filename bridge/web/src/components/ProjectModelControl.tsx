@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui';
+import { withBase } from '@/lib/basePath';
 import type { ProjectModelsController } from '@/lib/useProjectModels';
 
 const selectClass = 'w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50 disabled:opacity-60';
@@ -15,16 +16,14 @@ export function ProjectModelControl({ controller, onSaved }: {
   if (info.status === 'loading') {
     return <p className="text-sm text-gray-500 dark:text-gray-400">{t('common.loading', 'Loading...')}</p>;
   }
-  if (info.status === 'error') {
+  if (info.status === 'error' || info.models.length === 0) {
     return (
       <div>
-        <p className="text-sm text-gray-500 dark:text-gray-400">{t('projects.modelUnavailable', '这个引擎没有向面板提供模型列表，继续用它自己的默认模型。')}</p>
-        <p className="mt-1 text-xs text-gray-400 dark:text-gray-500 break-all">{info.error}</p>
+        <p className="text-sm text-ink-soft">{info.status === 'error' ? t('projects.modelUnavailable') : t('projects.modelListEmpty')}</p>
+        {info.status === 'error' ? <p className="mt-1 text-xs text-ink-mute break-all">{info.error}</p> : info.current && <p>{t('projects.modelNow')}: {info.current}</p>}
+        <a className="mt-2 inline-block text-sm text-accent-text underline" href={withBase('/providers')}>{t('globalProviders.add')}</a>
       </div>
     );
-  }
-  if (info.models.length === 0 && !info.current) {
-    return <p className="text-sm text-gray-500 dark:text-gray-400">{t('projects.modelListEmpty', '这个引擎没有报告可选模型。')}</p>;
   }
 
   const unchanged = choice === info.current;

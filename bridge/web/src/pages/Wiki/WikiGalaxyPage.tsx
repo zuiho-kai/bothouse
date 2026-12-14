@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Sparkles, RotateCw } from 'lucide-react';
 import { Button, PageHeader } from '@/components/ui';
-import { api } from '@/api/client';
+import { dshCookieReady } from '@/api/dshCookie';
 import { collabPageUrl } from '@/lib/collabPages';
 import { goToDsh } from '@/lib/openDsh';
 import { DSHNotice } from '@/components/DSHNotice';
@@ -17,16 +17,25 @@ import { DSHNotice } from '@/components/DSHNotice';
  */
 export default function WikiGalaxyPage() {
   const { t } = useTranslation();
-  const src = collabPageUrl('wiki-galaxy', undefined, api.getToken());
+  const src = collabPageUrl('wiki-galaxy');
   // Reload means "ask the framed page again", not "re-mount the panel": a changing key
   // re-creates the frame, which refetches the graph.
   const [reload, setReload] = useState(0);
-  const embedded = window.self !== window.top;
   const [availability, setAvailability] = useState<'checking' | 'running' | 'stopped' | 'error'>('checking');
   const [opening, setOpening] = useState(false);
-
+  const embedded = window.self !== window.top;
+  // The frame waits for the panel's /dsh/ cookie (#3110); inside DSH the shell's own sign-in applies.
+  const [signedIn, setSignedIn] = useState(embedded);
   useEffect(() => {
-    if (!embedded) return;
+    if (embedded) return;
+    let active = true;
+    void dshCookieReady().then(() => { if (active) setSignedIn(true); });
+    return () => { active = false; };
+  }, [embedded]);
+
+  // #18 (3090): check before framing on every mount, not only inside the DSH sidebar — opened from
+  // the panel, an unchecked frame showed the browser's broken-page icon when DSH was not running.
+  useEffect(() => {
     const controller = new AbortController();
     // Check the actual collab page, not the management server's DSH process state:
     // an embedded panel can be served by a different, healthy DSH host.
@@ -40,7 +49,7 @@ export default function WikiGalaxyPage() {
       if (!controller.signal.aborted) setAvailability('error');
     });
     return () => controller.abort();
-  }, [embedded, src, reload]);
+  }, [src, reload]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="wiki-galaxy-page">
@@ -56,7 +65,7 @@ export default function WikiGalaxyPage() {
         }
       />
       <div className="min-h-[70vh] flex-1 overflow-hidden rounded-card border border-hairline bg-surface">
-        {embedded && availability !== 'running' ? (
+        {availability !== 'running' ? (
           <div className="flex flex-col items-start gap-3 p-4">
             {availability === 'checking' ? <p role="status">{t('common.loading')}</p> : (
               <>
@@ -68,7 +77,7 @@ export default function WikiGalaxyPage() {
               </>
             )}
           </div>
-        ) : <iframe
+        ) : !signedIn ? <p role="status" className="p-4">{t('common.loading')}</p> : <iframe
           key={reload}
           className="h-full min-h-[70vh] w-full border-0"
           src={src}

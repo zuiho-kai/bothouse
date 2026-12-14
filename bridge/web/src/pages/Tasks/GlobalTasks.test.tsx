@@ -71,10 +71,10 @@ describe('global tasks page', () => {
   });
 
   it('offers a next step in Channels when the task board is empty', async () => {
-    expect(container.querySelector('a[href="/chat"]')).toBeNull();
+    expect(container.querySelector('a[href="/dsh/collab"]')).toBeNull();
     vi.mocked(listAllBoards).mockResolvedValue({ team: true, items: [] });
     await act(async () => window.dispatchEvent(new Event('cc:refresh')));
     expect(rows()).toHaveLength(0);
-    expect(container.querySelector('a[href="/chat"]')?.textContent).toBe('desktop.channels');
+    expect(container.querySelector('a[href="/dsh/collab"]')?.textContent).toBe('desktop.channels');
   });
 });

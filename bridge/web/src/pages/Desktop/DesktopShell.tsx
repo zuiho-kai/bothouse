@@ -35,10 +35,11 @@ interface Entry {
   src: string;
 }
 
-function dshUrl(path: string, token: string, scheme: 'light' | 'dark'): string {
+// No ?token=: the frames render after the shell's first signed call (getChannelPage), which set the
+// proxy's /dsh/ cookie (#3110).
+function dshUrl(path: string, scheme: 'light' | 'dark'): string {
   const base = BASE_PATH.replace(/\/+$/, '');
   const q = new URLSearchParams();
-  if (token) q.set('token', token);
   q.set('embed', 'desktop');
   q.set('scheme', scheme);
   return `${base}/dsh${path}?${q.toString()}`;
@@ -47,11 +48,10 @@ function dshUrl(path: string, token: string, scheme: 'light' | 'dark'): string {
 function entrySrc(
   entry: DesktopRailEntrySpec,
   start: { page: DesktopPage; customPanel?: string },
-  token: string,
   scheme: 'light' | 'dark',
 ): string {
-  if (entry.kind === 'channels') return dshUrl('/collab', token, scheme);
-  if (entry.kind === 'devices') return dshUrl('/collab/devices', token, scheme);
+  if (entry.kind === 'channels') return dshUrl('/collab', scheme);
+  if (entry.kind === 'devices') return dshUrl('/collab/devices', scheme);
   const path = start.page === entry.key && start.customPanel ? start.customPanel : (entry.bridgePath ?? '/');
   return desktopPanelEmbedUrl(BASE_PATH, path);
 }
@@ -99,7 +99,6 @@ export default function DesktopShell() {
   const frameRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
   // A panel page another frame asked for (bothouse:open-page with `panel`), per rail entry.
   const [panelPaths, setPanelPaths] = useState<Partial<Record<DesktopPage, string>>>({});
-  const token = api.getToken();
   const [entry, setEntry] = useState<'loading' | 'setup' | 'ready'>('loading');
   // #2703: no DSH and the chat page is not running (an old user): the channels page offers to start it
   const [needStart, setNeedStart] = useState(false);
@@ -224,7 +223,7 @@ export default function DesktopShell() {
     label: t(spec.i18nKey, spec.zhLabel),
     src: spec.kind === 'panel' && panelPaths[spec.key]
       ? desktopPanelEmbedUrl(BASE_PATH, panelPaths[spec.key] as string)
-      : entrySrc(spec, start, token, resolvedScheme),
+      : entrySrc(spec, start, resolvedScheme),
   }));
 
   const open = (key: DesktopPage) => {

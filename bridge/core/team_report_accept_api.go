@@ -141,6 +141,10 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			}
 			done <- err
 		}()
+		var grace <-chan time.Time
+		if rec.DocumentRoot == "" && len(privateReportPaths(owner, rec)) == 0 {
+			grace = time.After(verdictPostGrace)
+		}
 		select {
 		case err := <-done:
 			if err != nil {
@@ -148,7 +152,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			res.Posted = true
-		case <-time.After(verdictPostGrace):
+		case <-grace:
 			slog.Info("report accept: pass recorded; post still running, answering now", "board_item", rec.Board, "grace", verdictPostGrace)
 		}
 	}

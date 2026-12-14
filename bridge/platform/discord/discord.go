@@ -2071,7 +2071,11 @@ func (p *Platform) ResolveChannelName(channelID string) (string, error) {
 	if cached, ok := p.channelNameCache.Load(channelID); ok {
 		return cached.(string), nil
 	}
-	ch, err := p.session.Channel(channelID)
+	session := p.boardSession()
+	if session == nil {
+		return channelID, fmt.Errorf("discord: resolve channel name: not connected: %w", core.ErrPlatformNotReady)
+	}
+	ch, err := session.Channel(channelID)
 	if err != nil {
 		slog.Debug("discord: resolve channel name failed", "channel", channelID, "error", err)
 		return channelID, err

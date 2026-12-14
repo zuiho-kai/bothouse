@@ -74,7 +74,7 @@ export default function Login() {
       await getStatus();
       loginStore(token.trim());
       // Same target the /login route picks for a token link: `next` when it is a same-site path.
-      const handoff = dshHandoffUrl(searchParams.get('next'), token.trim());
+      const handoff = dshHandoffUrl(searchParams.get('next'));
       if (handoff) window.location.assign(handoff);
       else navigate(sameSitePath(searchParams.get('next')));
     } catch {

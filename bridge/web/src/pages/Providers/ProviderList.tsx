@@ -485,6 +485,7 @@ function ModelListEditor({
   defaultModel?: string;
   onSetDefault?: (model: string) => void;
 }) {
+  const { t } = useTranslation();
   const [input, setInput] = useState('');
 
   const addModel = () => {
@@ -519,7 +520,8 @@ function ModelListEditor({
                     type="button"
                     onClick={() => onSetDefault(m.model)}
                     className="text-ink-mute hover:text-accent transition-colors"
-                    title="Set as default"
+                    title={t('modelInput.setDefault', '设为默认模型')}
+                    aria-label={`${t('modelInput.setDefault', '设为默认模型')} ${m.model}`}
                   >
                     <Check size={12} />
                   </button>
@@ -530,6 +532,7 @@ function ModelListEditor({
                   type="button"
                   onClick={() => removeModel(m.model)}
                   className="text-ink-mute hover:text-red-500 transition-colors"
+                  aria-label={`${t('common.delete')} ${m.model}`}
                 >
                   <X size={12} />
                 </button>
@@ -547,8 +550,10 @@ function ModelListEditor({
           className="flex-1"
           baseUrl={baseUrl}
           apiKey={apiKey}
+          fetchText={t('modelInput.fetchToAdd', '获取模型列表（添加到可用模型）')}
         />
-        <Button type="button" variant="ghost" size="sm" onClick={addModel} disabled={!input.trim()}>
+        <Button type="button" variant="ghost" size="sm" onClick={addModel} disabled={!input.trim()}
+          aria-label={t('modelInput.addModel', '添加到可用模型')} title={t('modelInput.addModel', '添加到可用模型')}>
           <Plus size={14} />
         </Button>
       </div>

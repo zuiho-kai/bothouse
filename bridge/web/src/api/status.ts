@@ -2,6 +2,9 @@ import api from './client';
 
 export interface SystemStatus {
   version: string;
+  /** Build commit and time (ldflags or go vcs info); absent when the binary carries none. */
+  commit?: string;
+  build_time?: string;
   uptime_seconds: number;
   connected_platforms: string[];
   projects_count: number;

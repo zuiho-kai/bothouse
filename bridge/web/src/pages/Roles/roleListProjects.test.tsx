@@ -143,6 +143,8 @@ describe('RoleList: the old project list features', () => {
     await render();
     const bulkBar = () => container.querySelector('[data-testid="project-bulk-bar"]');
     expect(bulkBar()!.getAttribute('aria-hidden')).toBe('true');
+    // #9 (3090): hidden = visibility hidden too, so its buttons leave the Tab order
+    expect(bulkBar()!.className).toContain('invisible');
 
     const selectBox = [...container.querySelectorAll('[role="checkbox"]')][0] as HTMLButtonElement;
     expect(selectBox).toBeTruthy();
@@ -150,6 +152,7 @@ describe('RoleList: the old project list features', () => {
 
     expect(selectBox.getAttribute('aria-checked')).toBe('true');
     expect(bulkBar()!.getAttribute('aria-hidden')).toBe('false');
+    expect(bulkBar()!.className).not.toContain('invisible');
     expect(bulkBar()!.textContent).toContain('已选中的项目可批量删除');
   });
 

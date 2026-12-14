@@ -376,6 +376,21 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
     setShowForm(true);
   };
 
+  // Required fields still empty, by their form labels. The submit button stays disabled while this
+  // is non-empty so the user sees every gap at once instead of fixing them one click at a time.
+  const missingFields = [
+    !form.project && t('cron.role'),
+    !form.cron_expr.trim() && t('cron.schedule'),
+    !(form._type === 'prompt' ? form.prompt : form.exec).trim()
+      && (form._type === 'prompt' ? t('cron.prompt') : t('cron.exec')),
+    !form.session_key.trim() && t('cron.target'),
+  ].filter((v): v is string => !!v);
+  const missingText = missingFields.length > 0
+    ? t('cron.missingRequired', {
+      fields: missingFields.join(t('cron.missingSeparator')),
+    })
+    : '';
+
   const handleSave = async () => {
     const activePrompt = form._type === 'prompt' ? form.prompt : '';
     const activeExec   = form._type === 'exec'   ? form.exec   : '';
@@ -534,9 +549,7 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
                     onClick={() => handleToggleEnabled(job)}
                     className={cn(
                       'inline-flex h-8 items-center gap-1 rounded-control px-2 text-[11px] font-medium transition-colors duration-base',
-                      job.enabled
-                        ? 'text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400'
-                        : 'text-ink-soft hover:bg-surface-sunken',
+                      'text-ink-soft ring-1 ring-hairline hover:bg-surface-sunken hover:text-ink',
                     )}
                     title={job.enabled ? t('cron.disable') : t('cron.enable')}
                     aria-label={job.enabled ? t('cron.disable') : t('cron.enable')}
@@ -562,7 +575,11 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
                   {describeCron(job.cron_expr, t)}
                 </span>
                 {job.system && <Badge variant="info" className="px-1.5 py-0 text-[10px]">{t('cron.system')}</Badge>}
-                {!job.enabled && <Badge variant="warning" className="px-1.5 py-0 text-[10px]">{t('cron.disabled')}</Badge>}
+                {/* State is always spelled out as a badge; the Power button beside the title is the action.
+                    A green "停用" button alone read as "this job is disabled" (#3090 r-bug4). */}
+                {job.enabled
+                  ? <Badge variant="success" className="px-1.5 py-0 text-[10px]">{t('cron.enabled')}</Badge>
+                  : <Badge variant="warning" className="px-1.5 py-0 text-[10px]">{t('cron.disabled')}</Badge>}
                 {job.silent && <Badge variant="outline" className="px-1.5 py-0 text-[10px]">{t('cron.silent')}</Badge>}
                 <Badge variant="default" className="px-1.5 py-0 text-[10px]">{modeLabel(job.mode, t)}</Badge>
               </div>
@@ -779,9 +796,13 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
             </p>
           )}
 
+          {!formError && missingText && (
+            <p data-testid="cron-missing" className="text-xs text-ink-mute">{missingText}</p>
+          )}
+
           <div className="flex justify-end gap-2 border-t border-hairline pt-3">
             <Button variant="secondary" onClick={() => setShowForm(false)}>{t('common.cancel')}</Button>
-            <Button onClick={handleSave} loading={saving}>
+            <Button onClick={handleSave} loading={saving} disabled={missingFields.length > 0}>
               {isEdit ? t('common.save') : t('cron.add')}
             </Button>
           </div>

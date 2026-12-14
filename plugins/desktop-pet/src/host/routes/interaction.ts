@@ -172,7 +172,11 @@ export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteIn
           ? { replyDetails: o.replyDetails.trim() }
           : {}),
         ...(preview ? { replyTo: preview } : {}),
-        ...(speak && voiceTo ? { voiceTo } : {}),
+        ...(o.chatReply === true && want === 'any' && cfg.main?.voiceEnabled === true
+          ? { voiceTo: 'desktop' }
+          : speak && voiceTo
+            ? { voiceTo }
+            : {}),
       });
       return okResult({ ok: true });
     } catch (e) {
