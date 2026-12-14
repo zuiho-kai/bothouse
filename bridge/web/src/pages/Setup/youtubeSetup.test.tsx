@@ -23,12 +23,15 @@ vi.mock('@/api/wizard', async (original) => ({
   applyWizard: vi.fn(),
 }));
 
-it('checks a selected broadcast before saving it to an existing role', async () => {
+it.each([
+  { mode: 'fixed video', target: 'https://youtu.be/dQw4w9WgXcQ', summary: { title: 'Scheduled stream' } },
+  { mode: 'channel discovery', target: 'UCcccccccccccccccccccccc', summary: { channel: 'Test channel', channel_id: 'UCcccccccccccccccccccccc' } },
+])('checks $mode before saving it to an existing role', async ({ target, summary }) => {
   const response: WizardResult = {
     ok: true, saved: false, dry_run: true, jev_ok: false, jev_hint: '', roles: [], steps: [], restart_required: false,
-    youtube: { code: 'waiting_for_stream', title: 'Scheduled stream', message: 'Waiting for stream' },
+    youtube: { code: 'waiting_for_stream', ...summary, message: 'Waiting for stream' },
   };
-  vi.mocked(applyWizard).mockResolvedValueOnce(response).mockResolvedValueOnce({
+  vi.mocked(applyWizard).mockReset().mockResolvedValueOnce(response).mockResolvedValueOnce({
     ...response, dry_run: false, saved: true, restart_required: true,
   });
   const host = document.createElement('div');
@@ -50,7 +53,7 @@ it('checks a selected broadcast before saving it to an existing role', async () 
     expect(button(saveLabel).disabled).toBe(true);
 
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(broadcast, 'https://youtu.be/dQw4w9WgXcQ');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(broadcast, target);
       broadcast.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => button('Test connection').click());
@@ -60,7 +63,7 @@ it('checks a selected broadcast before saving it to an existing role', async () 
 
     const configuration = {
       platform: 'youtube', roles: [{ reuse_project: 'my-role' }],
-      youtube: { broadcast: 'https://youtu.be/dQw4w9WgXcQ' },
+      youtube: { broadcast: target },
     };
     expect(applyWizard).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...configuration, dry_run: true }));
     expect(applyWizard).toHaveBeenNthCalledWith(2, expect.objectContaining({ ...configuration, dry_run: false }));

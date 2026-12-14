@@ -22,6 +22,7 @@ export default function YouTubeSetup({ lang, projects, onBack }: {
   const [restartRequested, setRestartRequested] = useState(false);
   const project = chosenProject || (projects?.length === 1 ? projects[0].name : '');
   const status = result?.youtube;
+  const broadcastTitle = [status?.title, status?.channel].filter(Boolean).join(' · ');
 
   const edit = (set: (value: string) => void, value: string) => {
     set(value);
@@ -86,8 +87,12 @@ export default function YouTubeSetup({ lang, projects, onBack }: {
             </select>
           </label>
           <label className="block space-y-1.5 text-sm">
-            <span>{zh ? '直播链接或视频 ID' : 'Livestream link or video ID'}</span>
-            <Input value={broadcast} onChange={e => edit(setBroadcast, e.target.value)} />
+            <span>{zh ? '直播链接、视频 ID 或频道 ID' : 'Livestream link, video ID, or channel ID'}</span>
+            <Input value={broadcast} aria-describedby="youtube-target-hint" onChange={e => edit(setBroadcast, e.target.value)} />
+            <span id="youtube-target-hint" className="block text-xs text-ink-mute">
+              {zh ? '输入以 UC 开头的频道 ID，即可自动跟随该频道的公开直播。'
+                : 'Enter a channel ID beginning with UC to follow its public livestreams automatically.'}
+            </span>
           </label>
           <label className="block space-y-1.5 text-sm">
             <span>{zh ? 'YouTube API 密钥' : 'YouTube API key'}</span>
@@ -116,8 +121,8 @@ export default function YouTubeSetup({ lang, projects, onBack }: {
       )}
       {status && (
         <div role={result?.ok ? 'status' : 'alert'} className="space-y-1 text-sm">
-          {status.title && <p className="font-medium">{status.title}{status.channel ? ` · ${status.channel}` : ''}</p>}
-          <p>{status.code === 'waiting_for_stream' && zh ? '等待直播开始。' : status.code === 'ready' && zh ? '可读取 YouTube 直播聊天。' : status.message}</p>
+          {broadcastTitle && <p className="font-medium">{broadcastTitle}</p>}
+          <p>{status.code === 'waiting_for_stream' && zh ? (status.channel_id ? '已找到频道，启动后将自动查找正在进行的公开直播。' : '等待直播开始。') : status.code === 'ready' && zh ? '可读取 YouTube 直播聊天。' : status.message}</p>
           {status.fix && <p className="text-gray-500">{status.fix}</p>}
         </div>
       )}

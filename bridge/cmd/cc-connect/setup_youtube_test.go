@@ -43,6 +43,7 @@ custom_option = "preserve platform settings"
 		t.Fatal(err)
 	}
 
+	const channel = "UCcccccccccccccccccccccc"
 	probes := 0
 	oldTransport := http.DefaultTransport
 	http.DefaultTransport = youtubeSetupTransport(func(r *http.Request) (*http.Response, error) {
@@ -55,6 +56,11 @@ custom_option = "preserve platform settings"
 		probes++
 		var response string
 		switch r.URL.Path {
+		case "/youtube/v3/channels":
+			if r.URL.Query().Get("id") != channel {
+				t.Errorf("expected broadcaster channel %s", channel)
+			}
+			response = `{"items":[{"snippet":{"title":"Test channel"}}]}`
 		case "/youtube/v3/videos":
 			response = `{"items":[{"snippet":{"title":"Test broadcast","liveBroadcastContent":"upcoming"}}]}`
 		default:
@@ -85,7 +91,17 @@ custom_option = "preserve platform settings"
 	}
 	flags.apiKeySecret = ""
 	flags.allowFrom = ""
-	flags.broadcast = "fT2uTsAJ08s"
+	flags.broadcast = ""
+	flags.channelID = channel
+	check(true)
+	auto, err := config.WizardSnapshot()
+	if err != nil || len(auto) != 1 {
+		t.Fatalf("could not read channel configuration: %v", err)
+	}
+	if opts := auto[0].Platforms["youtube"]; opts["channel_id"] != channel || opts["video_id"] != nil {
+		t.Fatalf("channel setup must clear the old video ID: %+v", opts)
+	}
+	flags.broadcast = "fT2uTsAJ08s" // An explicit broadcast wins when both options are set.
 	check(true)
 	loaded, err := config.Load(path)
 	if err != nil {
@@ -94,8 +110,8 @@ custom_option = "preserve platform settings"
 	if enabled := config.ModuleStates(loaded)["youtube"].Enabled; len(enabled) != 1 || enabled[0] != "streamer" {
 		t.Fatal("saving a broadcast must re-enable the role's YouTube connection")
 	}
-	if probes != 3 {
-		t.Fatalf("got %d video probes, want 3", probes)
+	if probes != 4 {
+		t.Fatalf("got %d video and channel probes, want 4", probes)
 	}
 
 	raw, err = os.ReadFile(path)
@@ -108,7 +124,7 @@ custom_option = "preserve platform settings"
 	}
 	p := snapshot[0]
 	opts := p.Platforms["youtube"]
-	if opts["video_id"] != flags.broadcast || opts["allow_from"] != "all" || opts["api_key"] != ref || p.AgentType != "codex" ||
+	if opts["video_id"] != flags.broadcast || opts["channel_id"] != nil || opts["allow_from"] != "all" || opts["api_key"] != ref || p.AgentType != "codex" ||
 		p.Platforms["local"]["custom_option"] != "preserve platform settings" || !strings.Contains(string(raw), "preserve agent settings") {
 		t.Fatal("switching broadcasts must preserve the key reference and existing settings")
 	}

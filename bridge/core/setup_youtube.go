@@ -12,7 +12,8 @@ import (
 
 // WizardYouTube configures public livestream chat on an existing role.
 type WizardYouTube struct {
-	Broadcast    string `json:"broadcast"`
+	Broadcast    string `json:"broadcast,omitempty"`
+	ChannelID    string `json:"channel_id,omitempty"`
 	APIKey       string `json:"api_key,omitempty"`
 	APIKeySecret string `json:"api_key_secret,omitempty"`
 	AllowFrom    string `json:"allow_from,omitempty"`
@@ -20,18 +21,19 @@ type WizardYouTube struct {
 
 // YouTubeSetupStatus describes the broadcast and connection check without credentials.
 type YouTubeSetupStatus struct {
-	Code    string `json:"code"`
-	VideoID string `json:"video_id,omitempty"`
-	Title   string `json:"title,omitempty"`
-	Channel string `json:"channel,omitempty"`
-	Message string `json:"message"`
-	Fix     string `json:"fix,omitempty"`
+	Code      string `json:"code"`
+	VideoID   string `json:"video_id,omitempty"`
+	ChannelID string `json:"channel_id,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	Message   string `json:"message"`
+	Fix       string `json:"fix,omitempty"`
 }
 
-var checkYouTubeSetup func(context.Context, string, string, string) (YouTubeSetupStatus, string)
+var checkYouTubeSetup func(context.Context, string, string, string, string) (YouTubeSetupStatus, string)
 
 // RegisterYouTubeSetupCheck lets the adapter share its API client with setup.
-func RegisterYouTubeSetupCheck(check func(context.Context, string, string, string) (YouTubeSetupStatus, string)) {
+func RegisterYouTubeSetupCheck(check func(context.Context, string, string, string, string) (YouTubeSetupStatus, string)) {
 	checkYouTubeSetup = check
 }
 
@@ -39,8 +41,8 @@ func applyYouTubeSetup(ctx context.Context, env WizardEnv, req WizardRequest, re
 	if checkYouTubeSetup == nil {
 		return fail("youtube", errors.New("this bothouse build does not include YouTube Live"))
 	}
-	if req.YouTube == nil || strings.TrimSpace(req.YouTube.Broadcast) == "" {
-		return fail("youtube.broadcast", errors.New("enter a YouTube livestream link or video ID"))
+	if req.YouTube == nil || (strings.TrimSpace(req.YouTube.Broadcast) == "" && strings.TrimSpace(req.YouTube.ChannelID) == "") {
+		return fail("youtube.broadcast", errors.New("enter a YouTube channel ID, livestream link, or video ID"))
 	}
 	if req.AppendOnly || len(req.Roles) != 1 || req.Roles[0].ReuseProject == "" {
 		return fail("roles", errors.New("select one existing role for YouTube Live using reuse_project, with append_only off"))
@@ -71,7 +73,7 @@ func applyYouTubeSetup(ctx context.Context, env WizardEnv, req WizardRequest, re
 		viewers, _, _ = expandEnvRefs(storedViewers)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	status, allowed := checkYouTubeSetup(probeCtx, key, settings.Broadcast, viewers)
+	status, allowed := checkYouTubeSetup(probeCtx, key, settings.Broadcast, settings.ChannelID, viewers)
 	cancel()
 	res.YouTube = &status
 	if status.Code != "ready" && status.Code != "waiting_for_stream" {
@@ -111,7 +113,8 @@ func applyYouTubeSetup(ctx context.Context, env WizardEnv, req WizardRequest, re
 			}
 			ref = SecretRef(name)
 		}
-		options := map[string]any{"video_id": status.VideoID}
+		// Clear the old mode's option when changing how the role joins a broadcast.
+		options := map[string]any{"video_id": status.VideoID, "channel_id": status.ChannelID}
 		if settings.AllowFrom != "" {
 			options["allow_from"] = allowed
 		}

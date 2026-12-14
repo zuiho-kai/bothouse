@@ -43,7 +43,9 @@ const setupApplyFields = `
 Request JSON (only the fields marked REQUIRED must be given; everything else has a default):
   platform           "discord" (default) | "feishu" | "lark" | "cloud_web" | "qq" (NapCat / OneBot 11) | "youtube"
                      "cloud_web" is a self-hosted platform (e.g. the role-household hub).
-  youtube.broadcast  livestream link or video ID; use one roles[].reuse_project and omit append_only.
+  youtube.channel_id broadcaster channel ID for automatic discovery.
+  youtube.broadcast  livestream link or video ID, which takes precedence over channel_id.
+                     Use one roles[].reuse_project and omit append_only.
   youtube.api_key_secret  name of a key saved with bothouse secret ask. If omitted, uses the saved key or YOUTUBE_API_KEY.
   youtube.allow_from comma-separated @handles, channel IDs, or "all". Blank keeps the saved allowlist.
   language           reply language of the bots: "zh" | "en" | "ja" (any language code works) — ask the user.

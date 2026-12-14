@@ -58,7 +58,7 @@ export interface WizardRequest {
    * http_url = file sending, optional; share_session_in_channel is only sent when ticked, so a
    * rerun leaves an existing value as it is (#710 件 5). */
   qq?: { ws_url: string; token?: string; clear_token?: boolean; allow_from: string; http_url?: string; share_session_in_channel?: boolean };
-  youtube?: { broadcast: string; api_key?: string; api_key_secret?: string; allow_from?: string };
+  youtube?: { broadcast?: string; channel_id?: string; api_key?: string; api_key_secret?: string; allow_from?: string };
   roles: WizardRole[]; fallback_role?: string; fallback_bot_id?: string;
   jev?: { base_url: string; api_key?: string; model: string; remove?: boolean };
   gate?: { enabled: boolean; mode?: 'smart' | 'addressed' };
@@ -82,7 +82,7 @@ export interface WizardResult {
     invite_url?: string; in_guild?: boolean; provider?: string; provider_via?: string; fallback: boolean; reused: boolean; persona_written: boolean;
     reply_language?: string; reply_language_name?: string; reply_language_from?: string }[];
   cloud_web?: CloudWebTest;
-  youtube?: { code: string; message: string; fix?: string; video_id?: string; title?: string; channel?: string };
+  youtube?: { code: string; message: string; fix?: string; video_id?: string; channel_id?: string; title?: string; channel?: string };
   qq?: { code: string; message: string; fix?: string; user_id?: string; nickname?: string };
   fallback_role?: string; jev_test?: JevTest; jev_ok: boolean; jev_reason?: string; jev_in_use?: string; jev_hint: string; restart_required: boolean; config_backup?: string;
   // the running service started the roles this save added: projects_added are online, projects_failed says why one is not

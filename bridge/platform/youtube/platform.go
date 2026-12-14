@@ -20,8 +20,10 @@ func init() {
 func newPlatform(opts map[string]any) (core.Platform, error) {
 	videoID, _ := opts["video_id"].(string)
 	videoID = strings.TrimSpace(videoID)
-	if videoID == "" {
-		return nil, fmt.Errorf("youtube requires a video_id")
+	broadcaster, _ := opts["channel_id"].(string)
+	broadcaster = strings.TrimSpace(broadcaster)
+	if videoID == "" && !channelID.MatchString(broadcaster) {
+		return nil, fmt.Errorf("youtube requires a video_id or a broadcaster channel_id starting with UC")
 	}
 	room, err := livestream.ParseOptions("youtube", opts, channelID.MatchString)
 	if err != nil {
@@ -35,5 +37,12 @@ func newPlatform(opts map[string]any) (core.Platform, error) {
 	if err != nil {
 		return nil, err
 	}
-	return livestream.NewRoom(&source{client: client, videoID: videoID}, room), nil
+	return client.room(videoID, broadcaster, room), nil
+}
+
+func (c *Client) room(videoID, broadcaster string, opts livestream.Options) *livestream.Room {
+	if videoID != "" {
+		return livestream.NewRoom(&source{client: c, videoID: videoID}, opts)
+	}
+	return livestream.NewFollowingRoom("youtube", c.followChannel(broadcaster), opts)
 }

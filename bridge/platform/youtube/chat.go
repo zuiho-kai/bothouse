@@ -105,6 +105,10 @@ func (c *Client) poll(ctx context.Context, videoID string, ready func(), receive
 		}
 	}
 
+	return c.pollChat(ctx, chatID, ready, receive)
+}
+
+func (c *Client) pollChat(ctx context.Context, chatID string, ready func(), receive func(livestream.Message)) error {
 	query := url.Values{
 		"liveChatId": {chatID},
 		"part":       {"snippet,authorDetails"},

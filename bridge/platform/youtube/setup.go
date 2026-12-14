@@ -40,12 +40,18 @@ func parseBroadcast(input string) string {
 }
 
 type broadcastDetails struct {
+	ID      string `json:"id"`
 	Snippet struct {
+		ChannelID            string `json:"channelId"`
 		Title                string `json:"title"`
 		ChannelTitle         string `json:"channelTitle"`
 		LiveBroadcastContent string `json:"liveBroadcastContent"`
 	} `json:"snippet"`
+	Status struct {
+		PrivacyStatus string `json:"privacyStatus"`
+	} `json:"status"`
 	LiveStreamingDetails struct {
+		ActualStartTime  string `json:"actualStartTime"`
 		ActiveLiveChatID string `json:"activeLiveChatId"`
 		ActualEndTime    string `json:"actualEndTime"`
 	} `json:"liveStreamingDetails"`
@@ -76,20 +82,49 @@ func (c *Client) broadcast(ctx context.Context, id string, retry bool) (broadcas
 
 var errVideoUnavailable = errors.New("video is unavailable")
 
-func checkSetup(ctx context.Context, key, broadcast, viewers string) (core.YouTubeSetupStatus, string) {
-	status := core.YouTubeSetupStatus{VideoID: parseBroadcast(broadcast)}
+func checkSetup(ctx context.Context, key, broadcast, broadcaster, viewers string) (core.YouTubeSetupStatus, string) {
+	broadcast, broadcaster = strings.TrimSpace(broadcast), strings.TrimSpace(broadcaster)
+	status := core.YouTubeSetupStatus{}
+	switch {
+	case channelID.MatchString(broadcast):
+		status.ChannelID = broadcast
+	case broadcast != "":
+		status.VideoID = parseBroadcast(broadcast)
+	case channelID.MatchString(broadcaster):
+		status.ChannelID = broadcaster
+	}
 	fail := func(code, message, fix string) (core.YouTubeSetupStatus, string) {
 		status.Code, status.Message, status.Fix = code, message, fix
 		return status, ""
 	}
-	if status.VideoID == "" {
-		return fail("invalid_broadcast", "Enter a YouTube livestream link or video ID.", "Copy the broadcast's watch link from YouTube Studio.")
+	if status.VideoID == "" && status.ChannelID == "" {
+		return fail("invalid_broadcast", "Enter a YouTube channel ID, livestream link, or video ID.", "Copy the channel ID beginning with UC, or copy the broadcast's watch link.")
 	}
 	client, err := New(key)
 	if err != nil {
 		return fail("missing_api_key", "A YouTube Data API key is required.", "Enable YouTube Data API v3 in Google Cloud then enter the restricted key here, use a saved secret, or set YOUTUBE_API_KEY for bothouse.")
 	}
-	return client.checkBroadcast(ctx, status, viewers)
+	if status.ChannelID == "" {
+		return client.checkBroadcast(ctx, status, viewers)
+	}
+	var channel struct {
+		Items []struct {
+			Snippet struct {
+				Title string `json:"title"`
+			} `json:"snippet"`
+		} `json:"items"`
+	}
+	if err := client.getOnce(ctx, "/channels", url.Values{
+		"id": {status.ChannelID}, "part": {"snippet"}, "fields": {"items(snippet(title))"},
+	}, &channel); err != nil {
+		return youtubeCheckFailure(status, err)
+	}
+	if len(channel.Items) == 0 {
+		return fail("channel_not_found", "YouTube could not find that broadcaster channel.", "Enter the channel ID beginning with UC.")
+	}
+	status.Channel = channel.Items[0].Snippet.Title
+	status.Code, status.Message = "waiting_for_stream", "Channel found. Bothouse will look for its active public livestream when it starts."
+	return client.checkViewers(ctx, status, viewers)
 }
 
 func (client *Client) checkBroadcast(ctx context.Context, status core.YouTubeSetupStatus, viewers string) (core.YouTubeSetupStatus, string) {
@@ -133,6 +168,10 @@ func (client *Client) checkBroadcast(ctx context.Context, status core.YouTubeSet
 		status.Code, status.Message = "ready", "YouTube Live chat is readable."
 	}
 
+	return client.checkViewers(ctx, status, viewers)
+}
+
+func (client *Client) checkViewers(ctx context.Context, status core.YouTubeSetupStatus, viewers string) (core.YouTubeSetupStatus, string) {
 	if viewers == "all" {
 		return status, viewers
 	}
@@ -153,12 +192,14 @@ func (client *Client) checkBroadcast(ctx context.Context, status core.YouTubeSet
 				return youtubeCheckFailure(status, err)
 			}
 			if len(channels.Items) == 0 {
-				return fail("viewer_not_found", "YouTube could not find a viewer by that handle.", "Check the handle or enter the viewer's channel ID.")
+				status.Code, status.Message, status.Fix = "viewer_not_found", "YouTube could not find a viewer by that handle.", "Check the handle or enter the viewer's channel ID."
+				return status, ""
 			}
 			id = channels.Items[0].ID
 		}
 		if !channelID.MatchString(id) {
-			return fail("invalid_viewer", "Enter at least one trusted YouTube @handle or channel ID.", "Separate multiple viewers with commas, or enter all to accept any viewer.")
+			status.Code, status.Message, status.Fix = "invalid_viewer", "Enter at least one trusted YouTube @handle or channel ID.", "Separate multiple viewers with commas, or enter all to accept any viewer."
+			return status, ""
 		}
 		if !seen[id] {
 			seen[id] = true

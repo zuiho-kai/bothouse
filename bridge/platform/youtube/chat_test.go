@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ const (
 
 type youtubeResponse struct {
 	path, token      string
+	query            url.Values
 	status           int
 	retryAfter, body string
 }
@@ -47,12 +49,18 @@ func scriptedClient(t *testing.T, script ...youtubeResponse) (*Client, *[]time.D
 		if r.Header.Get("X-Goog-Api-Key") != testKey || query.Has("key") {
 			t.Error("request should send the API key only in the header")
 		}
-		switch step.path {
-		case "/videos":
+		switch {
+		case step.query != nil:
+			for key, want := range step.query {
+				if !slices.Equal(query[key], want) {
+					t.Errorf("request %d: %s = %q, want %q", index, key, query[key], want)
+				}
+			}
+		case step.path == "/videos":
 			if query.Get("id") != "test-video" || query.Get("part") != "snippet,liveStreamingDetails" || !strings.Contains(query.Get("fields"), "liveBroadcastContent") {
 				t.Errorf("video lookup query = %v", query)
 			}
-		case "/liveChat/messages":
+		case step.path == "/liveChat/messages":
 			if query.Get("liveChatId") != "test-chat" || query.Get("part") != "snippet,authorDetails" {
 				t.Errorf("chat query = %v", query)
 			}

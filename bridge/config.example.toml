@@ -2354,7 +2354,8 @@ app_secret = "your-feishu-app-secret"
 # [[projects.platforms]]
 # type = "youtube"
 # [projects.platforms.options]
-# video_id = "your-video-id"
+# channel_id = "UCaaaaaaaaaaaaaaaaaaaaaa"  # Follow the channel's public livestreams.
+# video_id = "your-video-id"  # When set, listen only to this video.
 # api_key = ""
 # allow_from = "UCaaaaaaaaaaaaaaaaaaaaaa"  # Use "all" to admit the public.
 # blocked_terms = ["example blocked phrase"]

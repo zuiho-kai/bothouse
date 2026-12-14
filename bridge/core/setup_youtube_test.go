@@ -16,7 +16,7 @@ func TestYouTubeSetupChecksBeforeSavingAndKeepsStoredCredentials(t *testing.T) {
 	const credential = "sample-private-credential"
 	const broadcast = "tt7u8k19TAA"
 	checkCode := "waiting_for_stream"
-	checkYouTubeSetup = func(_ context.Context, key, link, viewers string) (YouTubeSetupStatus, string) {
+	checkYouTubeSetup = func(_ context.Context, key, link, _ string, viewers string) (YouTubeSetupStatus, string) {
 		if key != credential || link != broadcast || viewers != viewer {
 			t.Error("probe did not use the selected broadcast, saved credential, and viewer list")
 		}
@@ -69,7 +69,7 @@ func TestYouTubeSetupStoresTypedKeyOnlyAfterSuccessfulProbe(t *testing.T) {
 	original := checkYouTubeSetup
 	t.Cleanup(func() { checkYouTubeSetup = original })
 	const key = "typed-private-key"
-	checkYouTubeSetup = func(_ context.Context, apiKey, broadcast, allowFrom string) (YouTubeSetupStatus, string) {
+	checkYouTubeSetup = func(_ context.Context, apiKey, broadcast, _ string, allowFrom string) (YouTubeSetupStatus, string) {
 		if apiKey != key || allowFrom != "all" {
 			t.Fatal("connection check did not use the supplied key and viewer access")
 		}
