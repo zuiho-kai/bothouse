@@ -15,7 +15,7 @@ import (
 
 // Idle wakeups are armed by terminal events, never by the periodic progress scan.
 // Fifteen seconds lets the completed turn unlock and queued work start first.
-const watchTurnEndDelay = 15 * time.Second
+var watchTurnEndDelay = 15 * time.Second // var: tests shorten it
 
 // Turns of one watched assignment that may end in an agent error in a row before
 // the watch stops resuming it and asks the primary role to reassign (user 2026-11-01:
@@ -34,16 +34,6 @@ const watchWakeSettleGrace = 2 * time.Minute
 // the 15s turn-end delay, which would poll a workspace for the whole grace.
 const watchWakeRetry = time.Minute
 
-// watchStalledGrace: a run bgrun marked stalled keeps a live process, and bgrun has already
-// woken the session once about that stall and will wake it again when the command exits. Until
-// this long after the marker, such a run is still work the workspace is waiting for (12-03
-// #2300: a replay was marked stalled at 15:06, the woken workspace answered "still running",
-// but the watch counted the stall as no progress, woke it twice and escalated at 15:08; the
-// replay exited at 15:10 and woke the workspace itself). Past the grace (three of bgrun's
-// 10-minute windows after the marker) the #2231 rule stands: a run that never recovered is not
-// work, whatever the process says.
-var watchStalledGrace = 30 * time.Minute
-
 type watchIdleState struct {
 	Returned bool      `json:"returned,omitempty"`
 	Ended    time.Time `json:"ended,omitzero"`
@@ -51,9 +41,13 @@ type watchIdleState struct {
 	// Woke: when the last wake was posted. A wake the workspace has not taken up
 	// yet is work in flight, not a stop (idleWakeUnconsumed).
 	Woke     time.Time `json:"woke,omitzero"`
-	Fails    int       `json:"fails,omitempty"`   // consecutive turns that ended in an agent error
-	CantDo   int       `json:"cant_do,omitempty"` // consecutive turns that answered "can't do it"
+	Fails    int       `json:"fails,omitempty"`    // consecutive turns that ended in an agent error
+	Hopeless bool      `json:"hopeless,omitempty"` // the last failure waiting does not cure (watchTurnEndedHow)
+	CantDo   int       `json:"cant_do,omitempty"`  // consecutive turns that answered "can't do it"
 	Reported bool      `json:"reported,omitempty"`
+	// ToLead: two wakes did not get it going; the chat's next lead round names it (#2510,
+	// wakeLeadRound), instead of one post and one lead turn per assignment.
+	ToLead bool `json:"to_lead,omitempty"`
 }
 
 // watchBoardWaiting: a board status that says the item waits on someone else (等上游, 等待…, 等用户):
@@ -88,8 +82,17 @@ func (e *Engine) watchOwns(p Platform, owner string) bool {
 	if owner == e.name || owner == e.DisplayName() {
 		return true
 	}
-	m, ok := p.(SelfMentioner)
-	return ok && watchOwnerID(m.SelfMention()) == watchOwnerID(owner)
+	wantID := watchOwnerID(owner)
+	if p != nil {
+		m, ok := p.(SelfMentioner)
+		return ok && watchOwnerID(m.SelfMention()) == wantID
+	}
+	for _, ep := range e.platforms {
+		if m, ok := ep.(SelfMentioner); ok && watchOwnerID(m.SelfMention()) == wantID {
+			return true
+		}
+	}
+	return false
 }
 
 // watchOwnerIsPerson: owner is a person, not a bot (a claim that named the user who asked for
@@ -187,7 +190,35 @@ func idleWakeUnconsumed(e *Engine, key string, h TeamHandoff) bool {
 // wake and again right before escalating to the primary role; a true here only postpones the
 // escalation (armIdleWakeRetry), never reports the workspace stopped.
 func idleWorkInFlight(e *Engine, a idleAssignment) bool {
-	return e.watchBusy(a.key) || e.watchDelegatedWork(a.key) || idleWakeUnconsumed(e, a.key, a.h)
+	return e.watchBusy(a.key) || e.watchDelegatedWork(a.key) || idleWakeUnconsumed(e, a.key, a.h) || e.watchPendingTimer(a.key)
+}
+
+// watchTimerWaitMax: a timer the workspace set for itself (`later`) counts as "waiting on purpose"
+// only when it is due within this long; a far-off one does not switch the watch off.
+const watchTimerWaitMax = time.Hour
+
+// watchPendingTimer: the workspace set a timer for itself that has not fired yet. A turn that
+// ended with only NO_REPLY after `later` is waiting for that timer, not stopped (12-07 #2499: the
+// owner hung `later 2499 30m` at 17:40, two wakes 35 s apart got NO_REPLY, and the watch told the
+// lead it was stuck at 17:46). The timer's own firing is a turn, and its terminal event re-arms
+// the watch, so skipping the wake here loses nothing. The watch's own wakes (Handoff), a job
+// waiting for its task (WaitsTask) and fired jobs are not such a wait.
+func (e *Engine) watchPendingTimer(key string) bool {
+	now := time.Now()
+	for _, x := range e.watchEngines() {
+		if x == nil || x.timerScheduler == nil {
+			continue
+		}
+		for _, j := range x.timerScheduler.Store().ListBySessionKey(key) {
+			if j.Fired || j.Handoff || j.Guard || j.WaitsTask != 0 {
+				continue
+			}
+			if d := j.ScheduledAt.Sub(now); d > -time.Minute && d <= watchTimerWaitMax {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // A coordinator waiting for its dispatched work is not an idle worker.
@@ -316,6 +347,14 @@ func watchStale(h TeamHandoff, key string, items []teamTaskBoardItem, now time.T
 // failure count stays untouched for those turns; handback, registration and wake-ups are not
 // affected.
 func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, scheduled, cardResult bool, since time.Time) {
+	watchTurnEndedHow(e, p, key, text, worked, failed, false, scheduled, cardResult, since)
+}
+
+// watchTurnEndedHow is watchTurnEnded with hopeless: the failure is one that waiting does not
+// cure (a missing key, a lost login: brokenHopeless). The watch hands it on at once instead of
+// waking the role into the same error watchFailLimit times (#2897). A package function: the
+// Engine method count is capped (engine_shape_test.go).
+func watchTurnEndedHow(e *Engine, p Platform, key, text string, worked, failed, hopeless, scheduled, cardResult bool, since time.Time) {
 	if e.finishWorkspaceReportTurn(key, text) {
 		return // missing delivery owns this wake; do not also arm the idle watch
 	}
@@ -330,8 +369,8 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 	text = strings.TrimSpace(watchLeadingMentions.ReplaceAllString(strings.TrimSpace(text), ""))
 	first, _, _ := strings.Cut(text, "\n")
 	accepted := strings.HasPrefix(strings.TrimSpace(first), "【接】")
-	// #699 C: handed back, asking or failed is the task's state (WorkspaceExit from ws-up --report,
-	// the park of ws-up --ask, board.py through the bridge), never a marker in the reply text: the
+	// #699 C: handed back, asking or failed is the task's state (WorkspaceExit from th back,
+	// the park of th ask, board.py through the bridge), never a marker in the reply text: the
 	// [report]/【交回】/PR-link/【接】≥300 guesses and the 「做不了」 pattern are gone (design §4 rows 1–2).
 	// A stale waiting-user card cannot turn a fresh acceptance into a handback.
 	returned := cardResult && !accepted
@@ -437,7 +476,7 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 			slog.Error("idle watch: close stale watch failed", "workspace", key, "error", err)
 		}
 	}
-	// Direct acceptance and board-owned active work have no handoff/d10
+	// Direct acceptance and board-owned active work have no handoff
 	// registration. Register unfinished work from this terminal event only.
 	// A chat-channel 「已交给工作区」 acceptance is not work left in the chat channel.
 	// Only board-owned work in a workspace with no handoff registration is registered here; a 【接】
@@ -495,7 +534,8 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 			if failed {
 				// Tools run before an error are not progress: keep the wake count.
 				h.Idle.Fails++
-				if !returned && h.Idle.Fails >= watchFailLimit && !h.Idle.Reported {
+				h.Idle.Hopeless = hopeless
+				if !returned && (h.Idle.Fails >= watchFailLimit || hopeless) && !h.Idle.Reported {
 					h.Idle.Reported = true
 					giveUp = true
 				}
@@ -515,22 +555,32 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 			}
 		})
 		if ok && giveUp {
+			if failed && !scheduled {
+				noteWatchedBreak(e, key) // the break supervisor leaves this turn to the watch (#2885)
+			}
 			if e.reassignFailedWork(a, h) {
 				continue
 			}
-			e.escalateIdle(a.key, h, MsgWatchFailEscalate)
+			msg := MsgWatchFailEscalate
+			if h.Idle.Hopeless {
+				msg = MsgWatchHopelessEscalate
+			}
+			e.escalateIdle(a.key, h, msg)
 			continue
 		}
 		if ok && !returned && !delegated && !h.Idle.Reported {
 			a.h = h
+			if failed && !scheduled {
+				noteWatchedBreak(e, key) // the break supervisor leaves this turn to the watch (#2885)
+			}
 			e.armIdleWake(a)
 		}
 	}
 }
 
 // watchHandoffLeft: a handoff item (it came from a chat, it.Chat) is no longer bound to
-// workspace key. Asking the user (ws-up --ask) pauses the item and drops its workspace; the
-// answer (ws-handoff --resume) clears the pause before the item is bound again, possibly to
+// workspace key. Asking the user (th ask) pauses the item and drops its workspace; the
+// answer (th again) clears the pause before the item is bound again, possibly to
 // another workspace or only queued. The old workspace's watch must not wake it then: its
 // session never got the answer and asks the user again (11-01 #855: answered at 03:22:32,
 // the old workspace was told to carry on at 03:22:56 and posted the same [ask] at 03:23:11).
@@ -549,14 +599,9 @@ func (e *Engine) backgroundRunsDir() string {
 // however quiet its log (#1972: a long build or test that prints nothing for ten minutes was taken
 // for idle and the workspace was told to carry on; 11-20 #1807 got 35 such wakes in 15 minutes).
 // bgrun's own timeout ends a hung command, and its exit wakes the session.
-// A run bgrun marked stalled (its log stopped growing, or fell under a tenth of its best rate over
-// ten minutes; contrib/lead/bgrun _stall_watch) is not running work: 12-01 #2231, a vote job's
-// output fell from 3000 lines per ten minutes to 11, the live process renewed the ten-minute
-// check for half an hour and nobody was told. bgrun wakes the session once; from then on the
-// watch judges the workspace as if nothing ran, and its nudge and escalation follow as usual.
-// That wake is also the difference between a stall and a wait (#2300): when the process is still
-// alive and bgrun's wake went out, the session has been told and a second wake only nags it
-// while the command runs; the run counts as waiting until watchStalledGrace ends.
+// A stalled marker does not change that (12-04 #2321): bgrun already wakes the session once when
+// the output stops (contrib/lead/bgrun _stall_watch), but the process is still there, so the watch
+// counts it as work and neither nudges nor escalates. Only the exit record ends the run.
 func (e *Engine) watchBackgroundRun(key string) string {
 	dir := e.backgroundRunsDir()
 	runs, err := os.ReadDir(dir)
@@ -572,15 +617,6 @@ func (e *Engine) watchBackgroundRun(key string) string {
 		if _, err := os.Stat(filepath.Join(d, "exit")); err == nil {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Join(d, "stalled")); err == nil {
-			// #2300: bgrun already told the session about this stall and will tell it again
-			// when the command exits; while it runs, nudge and escalation only interrupt a
-			// workspace that is waiting. Past watchStalledGrace the #2231 rule returns.
-			if time.Since(fi.ModTime()) < watchStalledGrace && backgroundRunAlive(d) && backgroundRunStallWoke(d) {
-				return r.Name()
-			}
-			continue
-		}
 		if backgroundRunAlive(d) {
 			return r.Name()
 		}
@@ -593,13 +629,6 @@ func backgroundRunAlive(d string) bool {
 	raw, _ := os.ReadFile(filepath.Join(d, "pid"))
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
 	return pid > 0 && processAlive(pid)
-}
-
-// backgroundRunStallWoke: bgrun's wake for this run reached the session (its stall notice;
-// the completion one is written after exit and is not read here).
-func backgroundRunStallWoke(d string) bool {
-	b, err := os.ReadFile(filepath.Join(d, "wake"))
-	return err == nil && strings.Contains(string(b), "叫醒成功")
 }
 
 // backgroundRunStartedSince: session key started a bgrun run at or after since (the turn's start).
@@ -642,6 +671,9 @@ func armIdleWakeRetry(e *Engine, a idleAssignment) {
 }
 
 func (e *Engine) fireIdleWake(a idleAssignment) {
+	if e.team != nil && a.h.Board > 0 && followBlocked(readTeamTaskBoard(e.team.dir))[a.h.Board] {
+		return
+	}
 	if e.ctx.Err() != nil || !e.quotaCoolingFor(e.admissionQuotaScope(e.agent, a.key)).IsZero() {
 		return
 	}
@@ -680,7 +712,7 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 					}
 					if watchBoardWaiting(it.Status) {
 						// #1492: in a workspace a 「等…」 written with `board update` is text, not a state
-						// (#699 D). Waiting on the user goes through ws-up --ask (the item pauses), on
+						// (#699 D). Waiting on the user goes through th ask (the item pauses), on
 						// something outside through 等外部 (it parks); a bare 「等用户确认」 asked no one,
 						// and the watch went quiet for good. A chat channel's own note still waits.
 						if _, inWS := e.WorkspaceParent(a.key); !inWS {
@@ -688,8 +720,13 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 						}
 					}
 					// Handed to a workspace since: the workspace's watch keeps it, not this chat.
-					closed = it.Paused != "" || it.Backlog != "" || it.own != a.key && it.parent == a.key && !it.wsEnded ||
-						watchHandoffLeft(it, a.key)
+					// If board.jsonl was written without ws (e.g. manual board add + workspace claim),
+					// trust the bridge's authoritative task store when it still records h.Board in work here.
+					left := watchHandoffLeft(it, a.key)
+					if left && it.WS == "" && w.taskInWorkspace(a.key, a.h) {
+						left = false
+					}
+					closed = it.Paused != "" || it.Backlog != "" || it.own != a.key && it.parent == a.key && !it.wsEnded || left
 					break
 				}
 			}
@@ -720,6 +757,14 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 			return
 		}
 	}
+	// #2481: while the bridge drains for a restart no turn starts, so a wake now would be held
+	// and then counted as unanswered. Look again later; do not count it or escalate.
+	// The same while a retiring process still runs this workspace's turn (handover.go): this
+	// process does not see that turn, and a wake would be held until it ends.
+	if restartHolding(e) || peerBusy(e.dataDir, "", a.key) {
+		armIdleWakeRetry(e, a)
+		return
+	}
 	escalate, wake := false, false
 	h, ok := e.updateIdle(a, func(h *TeamHandoff) {
 		// Ignore timers belonging to a prior turn or a task already handed back.
@@ -728,6 +773,7 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 		}
 		if h.Idle.Wakes >= 2 {
 			h.Idle.Reported = true
+			h.Idle.ToLead = true
 			escalate = true
 		} else {
 			h.Idle.Wakes++
@@ -739,7 +785,7 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 		return
 	}
 	if escalate {
-		e.escalateIdle(a.key, h, MsgWatchIdleEscalate)
+		slog.Info("idle watch: not resumed after two wakes; left to the chat's lead round", "workspace", a.key, "board", h.Board)
 		return
 	}
 	e.sendIdleWake(a, h)
@@ -812,7 +858,7 @@ func (e *Engine) escalateIdle(key string, h TeamHandoff, msg MsgKey) {
 	who := watchMention(plat, h.Owner)
 	if sender.watchOwns(p, h.Owner) || e.watchOwnerIsPerson(plat, h.Chat, h.Owner) {
 		who = sender.DisplayName() // a lone bot does not mention itself; a person is never mentioned
-	} else if msg == MsgWatchFailEscalate {
+	} else if msg == MsgWatchFailEscalate || msg == MsgWatchHopelessEscalate {
 		// Naming, not mentioning: a mention would start one more failing turn.
 		if t := e.watchTarget(key, h.Owner); t != nil {
 			who = t.DisplayName()
@@ -855,7 +901,7 @@ func (e *Engine) watchCardResult(state *interactiveState) bool {
 	return r.record.Task.State == TaskStateResultReady || r.record.Task.State == TaskStateWaitingUser
 }
 
-// /team/watch lets d10 register its assignment with terminal-event wakeups.
+// /team/watch registers an assignment with terminal-event wakeups.
 // Its existing ten-minute timer remains responsible for progress deadlines.
 func (s *APIServer) handleTeamIdleWatch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -965,7 +1011,7 @@ func (s *APIServer) handleTeamIdleWatch(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if found == nil && req.Action == "register" {
-		// Reassignment supersedes the prior d10 for this role in this channel.
+		// Reassignment supersedes the prior watch for this role in this channel.
 		for i := range st.ScriptWatches[key] {
 			if h := &st.ScriptWatches[key][i]; h.Owner == req.Owner {
 				h.Closed = time.Now()

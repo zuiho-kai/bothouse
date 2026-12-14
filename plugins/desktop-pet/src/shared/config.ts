@@ -6,6 +6,8 @@
  * @module dsh-pet/src/shared/config
  */
 import type { Animations, FontConfig, ModelSelection, Pet, PetDisplay, PhysicsParams, Weights } from './types.ts';
+import { resolveLocale } from '../locales/index.ts';
+import { englishWorkStatusTexts } from './work-status.ts';
 
 /** 显示位置白名单。 */
 export const PET_DISPLAYS: PetDisplay[] = ['web', 'desktop', 'both', 'none'];
@@ -19,10 +21,13 @@ export const isDesktopVisible = (display: PetDisplay): boolean => display === 'd
 /** 把成品聚合拍平成渲染用宠物列表。
  *  条目级字段（animations / physics / font 等）由所属条目一份、多实例共享；assetRoot 取条目 key，
  *  即素材根。非 main 条目打 extra 标记：文件宠物在设置页不可编辑、保存时排除。 */
-export function flattenConfigPets(merged: Record<string, Record<string, unknown>>): Pet[] {
+export function flattenConfigPets(merged: Record<string, Record<string, unknown>>, systemLanguage?: string): Pet[] {
   const out: Pet[] = [];
+  const english = systemLanguage !== undefined && resolveLocale(merged.main?.locale, systemLanguage) === 'en';
   for (const [entry, conf] of Object.entries(merged)) {
     const list = Array.isArray(conf?.pets) ? (conf.pets as Pet[]) : [];
+    const lines = conf.workStatusTexts as string[][] | undefined;
+    const workStatusTexts = english && lines ? englishWorkStatusTexts(lines) : lines;
     for (const p of list) {
       out.push({
         ...p,
@@ -32,7 +37,7 @@ export function flattenConfigPets(merged: Record<string, Record<string, unknown>
         physics: conf.physics as PhysicsParams | undefined,
         font: conf.font as FontConfig | undefined,
         confineToScreen: conf.confineToScreen as boolean | undefined,
-        workStatusTexts: conf.workStatusTexts as string[][] | undefined,
+        workStatusTexts,
         // 睡觉文案：渲染端要能「睡着时点对话/碎碎念就弹拒绝台词」，所以必须在拍平时带出来
         // （与 workStatusTexts 同一类条目级字段：多实例共享所属条目那一份）。
         sleepStartTexts: conf.sleepStartTexts as string[] | undefined,

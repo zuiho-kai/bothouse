@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from rh.config import Role
 from rh.hub import MAX_BODY, Hub, make_app
-from rh.meeting import Meeting
+from rh.meeting import MAX_TEXT_CHARS, Meeting
 from tests.test_meeting import FakeBrain
 
 
@@ -259,6 +259,16 @@ class HubMessages(HubBase):
         self.assertEqual(self.hub.message(um["id"])["status"], "user")
         async with self.http.patch(f"{self.url}/api/messages/{rm['id']}", json={"status": "done"}, headers=AUTH) as r:
             self.assertEqual(r.status, 200)
+
+    async def test_edit_overlong_text_marks_cut(self):
+        """改正文超长和发消息一样标「已截断」，不悄悄丢后半段。"""
+        _, um = await self.post("原话")
+        text = "x" * (MAX_TEXT_CHARS + 10)   # ASCII：JSON 里一字一字节，不撞 MAX_BODY
+        async with self.http.patch(f"{self.url}/api/messages/{um['id']}", json={"text": text}, headers=AUTH) as r:
+            self.assertEqual(r.status, 200)
+        got = self.hub.message(um["id"])["text"]
+        self.assertEqual(len(got), MAX_TEXT_CHARS)
+        self.assertTrue(got.endswith(f"（已截断：原文 {MAX_TEXT_CHARS + 10} 字，只收前 {MAX_TEXT_CHARS} 字）"), got[-40:])
 
     async def test_host_disconnect_interrupts_speaking(self):
         web_ws, host_ws = await self.web_client(), await self.web_client(kind="host")

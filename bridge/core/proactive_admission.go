@@ -31,7 +31,7 @@ func (e *Engine) handleAdmittedMessage(p Platform, msg *Message) {
 		slog.Error("rejected admission withdrawal failed", "error", err)
 		return
 	}
-	e.journalTurnEnd(msg.resumedFrom)
+	e.journalTurnEnd(msg.resumedFrom, outcomeStopped(outcomeReasonAdmission))
 }
 
 // An admission intent has not yet passed ordinary intake checks. Recover its

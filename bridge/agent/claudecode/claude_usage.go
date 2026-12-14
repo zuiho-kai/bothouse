@@ -30,7 +30,11 @@ const (
 )
 
 var (
-	claudeUsagePromptRe     = regexp.MustCompile("(?m)^[>❯]\\s*$")
+	// Claude Code 2.1.335 draws the idle input box as "❯" + U+00A0 + placeholder
+	// text ("Claude Code"). Go's \s is ASCII-only, so the old "^[>❯]\s*$" never
+	// matched it and the probe typed nothing until the timeout. A menu cursor
+	// ("❯ 1. Yes", "❯ No, exit") uses a plain space, so U+00A0 keeps menus out.
+	claudeUsagePromptRe     = regexp.MustCompile("(?m)^[>❯](?:\\s*|\\x{00A0}.*)$")
 	claudeUsagePercentRe    = regexp.MustCompile(`(?i)\b(\d{1,3})\s*%\s*used\b`)
 	claudeUsageResetLineRe  = regexp.MustCompile(`(?i)^resets\s+(.+?)\s*$`)
 	claudeUsageParenTZRe    = regexp.MustCompile(`^(.*?)\s*\(([^()]+)\)\s*$`)
@@ -397,6 +401,12 @@ func trustDialogAction(screen string) string {
 }
 
 func usageReady(screen string) bool {
+	// Claude Code 2.1.335 paints the cached numbers first and shows "Refreshing
+	// usage…" for about half a second; the figures and reset time change when it
+	// ends (seen: 1:59pm -> 2pm). A snapshot taken before that is stale.
+	if strings.Contains(strings.ToLower(screen), "refreshing usage") {
+		return false
+	}
 	// Both windows must be complete before retaining a panel snapshot.
 	_, err := parseClaudeUsageReport(screen, time.Now())
 	return err == nil

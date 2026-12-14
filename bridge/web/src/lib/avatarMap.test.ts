@@ -73,4 +73,13 @@ describe('role avatar sets', () => {
     expect(postMessage).toHaveBeenCalledWith('chibi');
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it('prioritizes specific agent_type over Claude model while letting generic acp follow model', () => {
+    expect(resolveRoleAvatar({ agentType: 'antigravity', model: 'claude-opus-4-6-thinking' }, 'brand')).toMatch(/brand-antigravity\.png$/);
+    expect(resolveRoleAvatar({ agentType: 'antigravity', model: 'claude-opus-4-6-thinking' }, 'chibi')).toMatch(/rainbow\.png$/);
+    expect(resolveRoleAvatar({ agentType: 'dsh', model: 'claude-sonnet-4-6' }, 'brand')).toMatch(/brand-deepseek\.png$/);
+    expect(resolveRoleAvatar({ agentType: 'cursor', model: 'claude-4-sonnet' }, 'brand')).toMatch(/brand-cursor\.png$/);
+    expect(resolveRoleAvatar({ agentType: 'opencode', model: 'claude-sonnet-4' }, 'brand')).toMatch(/brand-opencode\.png$/);
+    expect(resolveRoleAvatar({ agentType: 'acp', model: 'claude-sonnet-4-6' }, 'brand')).toMatch(/brand-claude\.png$/);
+  });
 });

@@ -3,7 +3,7 @@ HOME with no bothouse in it, the one install command of jiuwenswarm/plugin-pkg/R
 stub model that keeps every request body.
 
   0. files.txt (what the curl install downloads) lists every file of bridge/contrib/wiki/template
-  1. the venv's target file is the one the patch was made for (sha256 in patches/jiuwenswarm/manifest.json)
+  1. the venv's target file is the one the patch was made for (sha256 in jiuwenswarm/patches/manifest.json)
   2. leg "installed": install.sh patches workswarm and makes the default role; the chat answers, and the persona
      and the memory wiki section are in the system message, not in the user's message
   3. leg "mismatch": the target file is not the recorded one (a comment line added); install.sh says it skipped
@@ -30,7 +30,7 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PKG = os.path.join(REPO, "jiuwenswarm", "plugin-pkg")
 TEMPLATE = "bridge/contrib/wiki/template"
-VERSION = "0.2.8"  # the workswarm version the patch is made for (patches/jiuwenswarm/manifest.json)
+VERSION = "0.2.8"  # the workswarm version the patch is made for (jiuwenswarm/patches/manifest.json)
 PERSONA, WIKI = "# 角色：橘", "## 记忆 wiki"  # install.py SEED_PERSONA / SEED_WIKI, their first lines
 REPLY = "CI-STUB-REPLY-jw"  # what the stub model answers
 PROMPT = "你好，报一下名字"
@@ -49,6 +49,29 @@ args = ap.parse_args()
 out = os.path.realpath(args.out)
 venv_bin = os.path.join(os.path.abspath(args.venv), "bin")
 os.makedirs(out, exist_ok=True)
+
+
+# Kill guard copied verbatim from bridge/contrib/lead/_killguard.py (#2740); test_killguard.py keeps it identical.
+class KillRefused(PermissionError):
+    pass
+
+
+def guarded_kill(pid, sig=signal.SIGTERM, group=False):
+    """Send sig to the exact pid (group=True: to the process group whose id is pid) after the guard."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        raise KillRefused(f"kill refused: not an exact pid: {pid!r}")
+    if pid <= 1:
+        raise KillRefused(f"kill refused: pid {pid} (0/1/negative would hit a whole group, launchd or every process)")
+    if pid == os.getpid():
+        raise KillRefused(f"kill refused: pid {pid} is this process")
+    if pid == os.getppid():
+        raise KillRefused(f"kill refused: pid {pid} is the parent of this process")
+    if hasattr(os, "getpgrp") and pid == os.getpgrp():
+        raise KillRefused(f"kill refused: pid {pid} leads this process's own process group")
+    if group:
+        os.killpg(pid, sig)
+    else:
+        os.kill(pid, sig)
 
 
 def fail(msg):
@@ -88,7 +111,7 @@ if missing or not template:
 ok(f"files.txt lists the {len(template)} files of {TEMPLATE}")
 
 # ---- 1. the venv has the file the patch was made for ----
-with open(os.path.join(REPO, "patches", "jiuwenswarm", "manifest.json"), encoding="utf-8") as f:
+with open(os.path.join(REPO, "jiuwenswarm", "patches", "manifest.json"), encoding="utf-8") as f:
     entry = json.load(f)["workswarm"][VERSION][0]
 found = subprocess.run([os.path.join(venv_bin, "python"), "-c",
                         "import importlib.metadata as m, jiuwenswarm, os;"
@@ -342,7 +365,7 @@ def leg(name, changed):
         if service is not None:
             run(["jiuwenswarm-start", "--stop", "default"], "stop.log", T_STOP)
             try:
-                os.killpg(service.pid, signal.SIGTERM)
+                guarded_kill(service.pid, signal.SIGTERM, group=True)
                 service.wait(timeout=T_EXIT)
             except (OSError, subprocess.TimeoutExpired):
                 pass  # already gone (macOS: EPERM for a group whose only member has exited and is not reaped yet)
@@ -350,7 +373,7 @@ def leg(name, changed):
         # else started with this HOME is killed.
         for pid in left_running(home):
             try:
-                os.kill(pid, signal.SIGKILL)
+                guarded_kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         end = time.time() + T_EXIT

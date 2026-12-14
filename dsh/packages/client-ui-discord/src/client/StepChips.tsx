@@ -58,6 +58,22 @@ const KINDS: ReadonlyArray<readonly [RegExp, KindKey]> = [
   [/^(web_?fetch|fetch|web_?search|browse)$/i, 'toolWeb'],
   [/^(todo_?write|update_?plan|plan)$/i, 'toolPlan'],
 ]
+/**
+ * Absolute paths in a one-line step summary cut to their last segment, so the run-failed note reads
+ * 「运行 python.exe x.py」 not 「运行 "C://Users/…/python.exe" x.py」. Handles Windows drive paths
+ * (C:\, C:/, C://, backslashes), POSIX (/usr/…) and home (~/…) paths, quoted or bare; URLs are left alone.
+ */
+export function shortenPaths(text: string): string {
+  const base = (p: string): string => p.split(/[\\/]+/).filter(s => s !== '').pop() ?? p
+  return text
+    // a quoted path may hold spaces ("C:\Program Files\Git\bin\bash.exe")
+    .replace(/(["'])((?:[A-Za-z]:|~)?[\\/][^"'\n]*)\1/g, (_m, q: string, p: string) => q + base(p) + q)
+    // a bare Windows path to an executable may hold spaces too (C:\Program Files\Git\bin\git.exe)
+    .replace(/(^|[\s=(,])[A-Za-z]:[\\/][^"'\n]*?[\\/]([^\\/\s"']+\.(?:exe|cmd|bat|com|ps1))(?=\s|$)/gi, (_m, pre: string, name: string) => pre + name)
+    // a bare path: drop its directories, keep the name
+    .replace(/(^|[\s=(,])(?:[A-Za-z]:[\\/]+|~[\\/]+|\/)(?:[^\s\\/"']+[\\/]+)+(?=[^\s\\/"']+)/g, (_m, pre: string) => pre)
+}
+
 /** A title that is a shell command, not a tool name: shell punctuation or a path, not a short English phrase. */
 const looksLikeCommand = (title: string): boolean => /[\s;|&<>$`=/]/.test(title) && !/^[A-Z][a-z]+( [a-z]+)*$/.test(title)
 
@@ -84,9 +100,17 @@ export function stepLine(input: string | undefined): string {
 
 export const OUTPUT_LINES = 4 // 来源：交接参照「像 Claude Code、Codex 的进度卡，长输出默认折叠」，Claude Code 只露输出开头几行再写「+N 行」
 
-interface StepGroup { kind: string; state: StepChip['state']; steps: Array<StepChip & { line: string; call: string | undefined }> }
+interface StepGroup { kind: string; state: StepChip['state']; steps: Array<StepChip & { line: string; call: string | undefined }>; countable: boolean }
 
-/** 用户 2026-11-11：同一轮所有同名工具显示 ×N；沿用失败 > 在途 > 未知 > 成功。 */
+/** 用户 2026-11-11：同一轮所有同名工具显示 ×N；沿用失败 > 在途 > 未知 > 成功。
+ * 2026-12-09 用户：应用自己定义的团队步骤（「派活」「做完」）不要次数——只有内置工具和命令行标题
+ * 才计数，团队自定义的步骤词按原样显示。 */
+function countsSteps(name: string): boolean {
+  const n = name.trim()
+  // MCP 工具（mcp__<server>__<tool>）也是工具调用，照内置工具计数。
+  return n === '' || looksLikeCommand(n) || /^mcp__.+?__./.test(n) || KINDS.some(([re]) => re.test(n))
+}
+
 function groupTools(chips: readonly StepChip[], t: T): StepGroup[] {
   const groups: StepGroup[] = []
   const byKind = new Map<string, StepGroup>()
@@ -100,7 +124,7 @@ function groupTools(chips: readonly StepChip[], t: T): StepGroup[] {
       const states = [previous.state, chip.state]
       previous.state = states.includes('failed') ? 'failed' : states.includes('running') ? 'running' : states.includes('unknown') ? 'unknown' : 'ok'
     } else {
-      const group = { kind, state: chip.state, steps: [step] }
+      const group = { kind, state: chip.state, steps: [step], countable: countsSteps(chip.tool) }
       groups.push(group)
       byKind.set(key, group)
     }
@@ -175,12 +199,44 @@ function StepOutput({ text, t }: { text: string; t: T }) {
   )
 }
 
+/**
+ * A step can only still run while its run does: once the card is done, failed or cancelled,
+ * an open step has no reported outcome.
+ */
+function settledChips(chips: readonly StepChip[], runState: string | undefined): readonly StepChip[] {
+  return runState === 'running' ? chips : chips.map(c => c.state === 'running' ? { ...c, state: 'unknown' as const } : c)
+}
+
+/** The 详细 view (#2797): every step in order with its whole call and output open, a long output still folded. */
+export function StepList({ chips, runState, t }: { chips: readonly StepChip[]; runState?: string; t: T }) {
+  return (
+    <div className={`${css.stepOut} ${css.stepAll}`} role="group" aria-label={t('stepChips')}>
+      {settledChips(chips, runState).map((chip, i) => {
+        const { kind, input } = stepKind(chip, t)
+        return (
+          <div key={i} className={css.stepRow} data-state={chip.state}>
+            <div className={css.stepLine}>
+              <span className={css.stepMark} aria-hidden />
+              <b>{kind}</b>
+              {chip.state === 'failed' ? <em>{t('stepFailed')}</em> : <span>{t(LABEL[chip.state])}</span>}
+            </div>
+            {(input !== undefined || chip.output !== undefined) && (
+              <div className={css.stepDetail}>
+                {input !== undefined && <div className={css.stepField}><span>{t('stepInput')}</span><pre className={css.stepPre}>{input}</pre></div>}
+                {chip.output !== undefined && <StepOutput text={chip.output} t={t} />}
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function StepChips({ chips: given, runState, t, latest }: { chips: readonly StepChip[]; runState?: string; t: T; latest?: number }) {
   const [open, setOpen] = useState<number>()
   const [line, setLine] = useState<number>()
-  // A step can only still run while its run does: once the card is done, failed or cancelled,
-  // an open step has no reported outcome.
-  const chips = runState === 'running' ? given : given.map(c => c.state === 'running' ? { ...c, state: 'unknown' as const } : c)
+  const chips = settledChips(given, runState)
   const all = groupTools(chips, t)
   const groups = latest !== undefined && all.length > latest ? all.slice(-latest) : all
   const hidden = all.length - groups.length
@@ -190,7 +246,7 @@ export function StepChips({ chips: given, runState, t, latest }: { chips: readon
       {hidden > 0 && <span className={css.stepChip} data-state="unknown" data-steps-folded>{t('stepsFolded', { total: String(chips.length) })}</span>}
       {groups.map((chip, i) => {
         const detail = chip.steps.some(step => step.call !== undefined || step.output !== undefined)
-        const name = `${chip.kind}${chip.steps.length > 1 ? ` ×${chip.steps.length}` : ''}`
+        const name = `${chip.kind}${chip.countable && chip.steps.length > 1 ? ` ×${chip.steps.length}` : ''}`
         const label = `${name} · ${t(LABEL[chip.state])}`
         return (
           <button key={i} type="button" className={css.stepChip} data-state={chip.state} aria-expanded={detail ? open === i : undefined}

@@ -599,3 +599,51 @@ func TestSendChunks_AppliesQuota(t *testing.T) {
 		t.Fatalf("sendmessage calls = %d, want 1 (over-budget send not attempted)", got)
 	}
 }
+
+// TestSendChunks_NoSendDoesNotConsumeQuota: an empty reply or a peer without a
+// context_token sends nothing, so it must not burn the ~5/day ilink budget.
+func TestSendChunks_NoSendDoesNotConsumeQuota(t *testing.T) {
+	var sendCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sendCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message_id":123}`))
+	}))
+	defer srv.Close()
+
+	p := &Platform{httpClient: &http.Client{}, sendQuotaLimit: 1, sendQuotaWindow: time.Hour}
+	p.api = newAPIClient(srv.URL, "tok", "", p.httpClient)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	if err := p.sendChunks(ctx, &replyContext{peerUserID: "peer-1", contextToken: "tok-1"}, "  "); err != nil {
+		t.Fatalf("empty send: %v", err)
+	}
+	if err := p.sendChunks(ctx, &replyContext{peerUserID: "no-token"}, "hi"); err == nil {
+		t.Fatal("missing context_token should fail")
+	}
+	if err := p.sendChunks(ctx, &replyContext{peerUserID: "peer-1", contextToken: "tok-1"}, "real"); err != nil {
+		t.Fatalf("real send after no-op sends should pass quota: %v", err)
+	}
+	if got := sendCalls.Load(); got != 1 {
+		t.Fatalf("sendmessage calls = %d, want 1", got)
+	}
+}
+
+func TestWeixinReloadAllowFromLive(t *testing.T) {
+	pl, err := New(map[string]any{"token": "tok", "allow_from": "wx1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	if r := p.ReloadOptions(map[string]any{"token": "tok", "allow_from": "wx1,wx2"}); len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if !core.AllowList(p.allowFromCSV(), "wx2") {
+		t.Fatalf("allowFrom = %q, want wx1,wx2", p.allowFromCSV())
+	}
+	p.SetAllowFrom("wx3")
+	if !core.AllowList(p.allowFromCSV(), "wx3") || core.AllowList(p.allowFromCSV(), "wx1") {
+		t.Fatalf("SetAllowFrom = %q, want wx3", p.allowFromCSV())
+	}
+}

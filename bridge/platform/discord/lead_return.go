@@ -24,11 +24,11 @@ const leadReturnTTL = 24 * time.Hour
 // @-mentions multiple bots (including the lead), each bot answers directly
 // instead of chaining back through returnToLead.
 func (p *Platform) dispatchedBy(fromBot, mentioned bool, authorID, content string) string {
-	if !mentioned || !fromBot || p.lead() == "" || p.lead() == p.selfID() {
+	if !mentioned || !fromBot {
 		return ""
 	}
-	if authorID == p.lead() {
-		return p.lead()
+	if lead := p.lead(); lead != p.selfID() && authorID == lead {
+		return lead
 	}
 	return ""
 }
@@ -75,10 +75,13 @@ func (p *Platform) MergeInjectedReply(turnCtx, injectedCtx any) any {
 var _ core.InjectedReplyMerger = (*Platform)(nil)
 
 // HasConfiguredTeamLead reports whether team_lead_bot is set (core.ConfiguredTeamLead).
-func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
+func (p *Platform) HasConfiguredTeamLead() bool { return p.ConfiguredLeadID() != "" }
 
 // IsConfiguredTeamLead reports whether team_lead_bot names this bot (core.ConfiguredTeamLeadSelf).
-func (p *Platform) IsConfiguredTeamLead() bool { return p.lead() != "" && p.lead() == p.selfID() }
+func (p *Platform) IsConfiguredTeamLead() bool {
+	lead := p.ConfiguredLeadID()
+	return lead != "" && lead == p.selfID()
+}
 
 // addressedOther reports whether a person's message @-s or names (at a line start) another
 // team bot rather than this one, so a no-gate lead leaves it to that teammate.

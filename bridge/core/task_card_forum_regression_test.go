@@ -85,7 +85,7 @@ func TestOutputThreadTaskFallsBackAfterSessionResetAndBeforeAutoStart(t *testing
 	e.workspaceChatForTest = func(s string) bool { return s == "discord:222" }
 	ctx := context.Background()
 
-	// Pre-autoStart / ws-forward turn (no publicProgress task card created yet): falls back to board forum post.
+	// Pre-autoStart / th say turn (no publicProgress task card created yet): falls back to board forum post.
 	preTask := e.outputThreadTask(ctx, "discord:222")
 	if preTask == nil || !preTask.ForumPost || preTask.ThreadID != "th1" {
 		t.Fatalf("pre-autoStart outputThreadTask = %+v, want forum post th1", preTask)

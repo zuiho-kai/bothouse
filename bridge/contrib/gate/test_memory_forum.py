@@ -117,7 +117,11 @@ class T(unittest.TestCase):
         memvote.outcome([(cid, 1)], key="discord:1")  # 成功逐行累加
         forum_scores._cache.clear()
         self.assertEqual(forum_scores.counts(cid), (3, 0))
-        for _ in range(8):
+        memvote.outcome([(cid, -1)])
+        forum_scores._cache.clear()
+        page = "tooling/rule-candidates-recurrence.md"
+        self.assertEqual(forum_scores.rerank([(page, 9, line), (page, 7, "- 别的")])[0][2], line)  # 赞多于踩：不沉到没票的后面（#2497）
+        for _ in range(7):
             memvote.outcome([(cid, -1)])
         forum_scores._cache.clear()
         self.assertTrue(forum_scores.collapsed(cid))  # 赞 3 踩 8：低于 -4 折叠

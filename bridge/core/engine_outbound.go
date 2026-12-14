@@ -32,6 +32,9 @@ type SendOptions struct {
 	// ReplyBoard: the board item the message is for; each posted message id is recorded with it
 	// (team_reply_tasks.json), so a user's reply to it is known to be about that task (#2010).
 	ReplyBoard int
+	// Notice: the message is a bridge notice (markSystemNotice), not a reply; a chat with a log
+	// channel (Discord aux_channels) gets it there.
+	Notice bool
 }
 
 func (e *Engine) SendToSessionWithAttachments(sessionKey, message string, images []ImageAttachment, files []FileAttachment, atUsers []string, atAll bool) error {
@@ -61,6 +64,9 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 		return fmt.Errorf("no active session found (key=%q)", sessionKey)
 	}
 	replyCtx = e.recordReplyTask(p, replyCtx, opts.ReplyBoard)
+	if opts.Notice {
+		replyCtx = markSystemNotice(p, replyCtx)
+	}
 	postedIn := teamChatKey(target.sessionKey)
 
 	if message == "" && len(images) == 0 && len(files) == 0 {
@@ -142,7 +148,7 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 			state.mu.Unlock()
 		}
 		e.recordExternalSend(p, contextKey, workDir, message, "脚本/API")
-		// a workspace's own posts (ws-up stage results) also go into its task thread
+		// a workspace's own posts (th back stage results) also go into its task thread
 		e.taskPoster().post(e.ctx, p, sessionKey, taskPostStage, message)
 	}
 	for _, img := range images {
@@ -348,9 +354,11 @@ func (e *Engine) resolveSendTarget(sessionKey string, attachments bool) (sendTar
 			state = s
 			break
 		}
-	} else if len(e.interactiveStates) > 1 && attachments {
+	} else if len(e.interactiveStates) > 1 {
+		// #3212: two active channels and no --session used to pick one at random (Go map order), so a send that
+		// belonged to neither could land in either. Which channel it is must be said, never guessed.
 		e.interactiveMu.Unlock()
-		return sendTarget{}, fmt.Errorf("multiple active sessions; must specify --session to send attachments")
+		return sendTarget{}, fmt.Errorf("multiple active sessions; must specify --session")
 	} else {
 		for key, s := range e.interactiveStates {
 			resolvedSessionKey = key
@@ -374,28 +382,7 @@ func (e *Engine) resolveSendTarget(sessionKey string, attachments bool) (sendTar
 	}
 
 	if p == nil && resolvedSessionKey != "" {
-		strippedKey := resolvedSessionKey
-		platformName := ""
-		if idx := strings.Index(strippedKey, ":"); idx > 0 {
-			platformName = strippedKey[:idx]
-		}
-		var targetPlatform Platform
-		for _, candidate := range e.platforms {
-			if candidate.Name() == platformName {
-				targetPlatform = candidate
-				break
-			}
-		}
-		if targetPlatform == nil {
-			for _, candidate := range e.platforms {
-				needle := ":" + candidate.Name() + ":"
-				if idx := strings.Index(strippedKey, needle); idx >= 0 {
-					targetPlatform = candidate
-					strippedKey = strippedKey[idx+1:]
-					break
-				}
-			}
-		}
+		targetPlatform, _, strippedKey := e.sessionKeyPlatform(resolvedSessionKey)
 		if targetPlatform != nil {
 			rc, ok := targetPlatform.(ReplyContextReconstructor)
 			if !ok {
@@ -672,12 +659,11 @@ func (e *Engine) resolveOutboundSessionTarget(sessionKey string, hasAttachments 
 			state = s
 			break
 		}
-	} else if len(e.interactiveStates) > 1 && hasAttachments {
-		// Multiple sessions with attachments but no explicit sessionKey: ambiguous
+	} else if len(e.interactiveStates) > 1 {
+		// #3212: as above — no --session with two live channels is ambiguous for text as well; never guess one.
 		e.interactiveMu.Unlock()
-		return nil, nil, nil, fmt.Errorf("multiple active sessions; must specify --session to send attachments")
+		return nil, nil, nil, fmt.Errorf("multiple active sessions; must specify --session")
 	} else {
-		// Multiple sessions but text-only: pick the first (legacy behavior)
 		for _, s := range e.interactiveStates {
 			state = s
 			break
@@ -699,30 +685,7 @@ func (e *Engine) resolveOutboundSessionTarget(sessionKey string, hasAttachments 
 	}
 
 	if p == nil && sessionKey != "" {
-		strippedKey := sessionKey
-		platformName := ""
-		if idx := strings.Index(strippedKey, ":"); idx > 0 {
-			platformName = strippedKey[:idx]
-		}
-		var targetPlatform Platform
-		for _, candidate := range e.platforms {
-			if candidate.Name() == platformName {
-				targetPlatform = candidate
-				break
-			}
-		}
-		// Fallback: multi-workspace mode may prefix the session key with the
-		// workspace path (same heuristic as ExecuteCronJob / ExecuteHeartbeat).
-		if targetPlatform == nil {
-			for _, candidate := range e.platforms {
-				needle := ":" + candidate.Name() + ":"
-				if idx := strings.Index(strippedKey, needle); idx >= 0 {
-					targetPlatform = candidate
-					strippedKey = strippedKey[idx+1:]
-					break
-				}
-			}
-		}
+		targetPlatform, _, strippedKey := e.sessionKeyPlatform(sessionKey)
 		if targetPlatform != nil {
 			rc, ok := targetPlatform.(ReplyContextReconstructor)
 			if !ok {
@@ -768,7 +731,13 @@ func (e *Engine) sendPermissionPrompt(p Platform, replyCtx any, prompt, toolName
 			slog.Warn("sendPermissionPrompt: outgoing wait cancelled", "platform", p.Name(), "error", err)
 			return
 		}
-		if err := bs.SendWithButtons(e.ctx, replyCtx, prompt, buttons); err == nil {
+		// The buttons are the answer: the "reply allow / deny" sentence is
+		// only for platforms (and fallbacks below) that show no buttons.
+		buttonPrompt := prompt
+		if avail, ok := p.(InlineButtonAvailability); !ok || avail.InlineButtonsAvailable(replyCtx) {
+			buttonPrompt = strings.Replace(prompt, "\n\n"+e.i18n.T(MsgPermissionReplyLine), "", 1)
+		}
+		if err := bs.SendWithButtons(e.ctx, replyCtx, buttonPrompt, buttons); err == nil {
 			return
 		} else {
 			slog.Warn("sendPermissionPrompt: inline buttons failed, falling back", "error", err)
@@ -821,7 +790,11 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 	}
 
 	// Try card (Feishu/Lark)
-	if supportsCards(p) {
+	rich := supportsCards(p)
+	if negotiated, ok := p.(interface{ RichCardsAvailable() bool }); ok {
+		rich = negotiated.RichCardsAvailable()
+	}
+	if rich {
 		cb := NewCard().Title(e.i18n.T(MsgAskQuestionTitle)+titleSuffix, "blue")
 		body := "**" + q.Question + "**"
 		if q.MultiSelect {
@@ -874,7 +847,7 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 				break
 			}
 		}
-		if hasDesc {
+		if hasDesc || q.MultiSelect {
 			textBuf.WriteString("\n")
 			for i, opt := range q.Options {
 				textBuf.WriteString(fmt.Sprintf("\n*%d. %s*", i+1, opt.Label))
@@ -886,8 +859,10 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 			textBuf.WriteString("\n")
 		}
 		var rows [][]ButtonOption
-		for i, opt := range q.Options {
-			rows = append(rows, []ButtonOption{{Text: opt.Label, Data: fmt.Sprintf("askq:%d:%d", qIdx, i+1)}})
+		if !q.MultiSelect {
+			for i, opt := range q.Options {
+				rows = append(rows, []ButtonOption{{Text: opt.Label, Data: fmt.Sprintf("askq:%d:%d", qIdx, i+1)}})
+			}
 		}
 		if err := e.waitOutgoing(p); err != nil {
 			slog.Warn("sendAskQuestionPrompt: outgoing wait cancelled", "platform", p.Name(), "error", err)

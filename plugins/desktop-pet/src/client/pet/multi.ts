@@ -131,7 +131,7 @@ export function createPetMulti(
         // 音色与音量同源：缺字段即「用默认音色 / 最大音量」，不在端上兜默认值。
         setVoiceConfig(main.voiceName, main.voiceVolume);
         setVoiceNotifyEnabled(main.voiceNotifyEnabled);
-        const flattened = flattenConfigPets(merged);
+        const flattened = flattenConfigPets(merged, navigator.language);
         menuLocale.current = main.locale;
         petBridge.current = flattened;
         // 「添加宠物」模板取 main 条目的 pets[0]。
@@ -269,7 +269,11 @@ export function createPetMulti(
           case 'say': {
             const said = readSay(leaf);
             if (!said) return;
-            sayRef.current[petId] = { ...said, seq: (sayRef.current[petId]?.seq ?? 0) + 1 };
+            const cue =
+              said.kind === 'say' && said.replyDetails
+                ? { ...said, text: said.text + '\n\n*' + said.replyDetails + '*' }
+                : said;
+            sayRef.current[petId] = { ...cue, seq: (sayRef.current[petId]?.seq ?? 0) + 1 };
             setSayTick((t) => t + 1);
             return;
           }

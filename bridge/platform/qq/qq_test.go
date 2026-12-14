@@ -149,3 +149,128 @@ func TestStart_FetchesSelfIDWithoutTimeout(t *testing.T) {
 		t.Errorf("selfID = %d, want %d (self-message filter would be disabled)", p.selfID, botUserID)
 	}
 }
+
+func TestQQReloadAllowlistsLive(t *testing.T) {
+	opts := map[string]any{
+		"allow_from":         "10001",
+		"command_allow_from": "10001",
+		"allow_groups_with":  "90001",
+	}
+	pl, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	p.groupAnchorCache.Store(int64(777), groupAnchorEntry{ok: false, at: time.Now()})
+
+	if !p.isAllowed(10001) || p.isAllowed(10002) {
+		t.Fatal("initial allow_from mismatch")
+	}
+	next := map[string]any{
+		"allow_from":         "10001,10002",
+		"command_allow_from": "10002",
+		"allow_groups_with":  "90001,90002",
+	}
+	if r := p.ReloadOptions(next); len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if !p.isAllowed(10002) || !core.AllowList(p.commandAllowFromCSV(), "10002") {
+		t.Fatal("reloaded allow_from / command_allow_from not applied")
+	}
+	if _, cached := p.groupAnchorCache.Load(int64(777)); cached {
+		t.Fatal("groupAnchorCache must be cleared when allow_groups_with changes")
+	}
+	p.SetAllowFrom("10003")
+	if !p.isAllowed(10003) || p.isAllowed(10001) {
+		t.Fatalf("SetAllowFrom not applied: %q", p.allowFromCSV())
+	}
+}
+
+func TestQQGroupAnchor_StaleInflightLookupIgnoredAfterReload(t *testing.T) {
+	firstAnchorStarted := make(chan struct{})
+	releaseFirstAnchor := make(chan struct{})
+
+	upgrader := websocket.Upgrader{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			_, msg, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req map[string]any
+			if err := json.Unmarshal(msg, &req); err != nil {
+				continue
+			}
+			action, _ := req["action"].(string)
+			echo, _ := req["echo"].(string)
+			switch action {
+			case "get_login_info":
+				raw, _ := json.Marshal(map[string]any{
+					"status": "ok", "retcode": 0, "echo": echo,
+					"data": map[string]any{"user_id": 999999, "nickname": "Bot"},
+				})
+				_ = c.WriteMessage(websocket.TextMessage, raw)
+			case "get_group_member_info":
+				params, _ := req["params"].(map[string]any)
+				uid, _ := params["user_id"].(float64)
+				if int64(uid) == 90001 {
+					close(firstAnchorStarted)
+					<-releaseFirstAnchor
+					raw, _ := json.Marshal(map[string]any{
+						"status": "ok", "retcode": 0, "echo": echo,
+						"data": map[string]any{"user_id": 90001},
+					})
+					_ = c.WriteMessage(websocket.TextMessage, raw)
+				} else {
+					raw, _ := json.Marshal(map[string]any{
+						"status": "failed", "retcode": 1404, "echo": echo,
+					})
+					_ = c.WriteMessage(websocket.TextMessage, raw)
+				}
+			}
+		}
+	}))
+	defer ts.Close()
+
+	pl, err := New(map[string]any{
+		"ws_url":            "ws" + strings.TrimPrefix(ts.URL, "http"),
+		"allow_from":        "10001",
+		"allow_groups_with": "90001",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	if err := p.Start(func(core.Platform, *core.Message) {}); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+
+	anchors0, gen0 := p.allowGroupsWithSnapshot()
+	inflightDone := make(chan bool, 1)
+	go func() {
+		inflightDone <- p.groupHasAnchorWith(777, anchors0, gen0)
+	}()
+	<-firstAnchorStarted
+
+	// Reload allow_groups_with while the old lookup is still in flight.
+	p.ReloadOptions(map[string]any{
+		"allow_from":        "10001",
+		"allow_groups_with": "90002",
+	})
+	close(releaseFirstAnchor)
+	if !<-inflightDone {
+		t.Fatal("expected old in-flight lookup to finish with ok=true")
+	}
+
+	// A new lookup using the reloaded anchor list must ignore the stale gen0 entry.
+	anchors1, gen1 := p.allowGroupsWithSnapshot()
+	if p.groupHasAnchorWith(777, anchors1, gen1) {
+		t.Fatal("stale gen0 groupAnchorCache entry re-admitted group 777 after reload")
+	}
+}

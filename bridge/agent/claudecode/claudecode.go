@@ -19,8 +19,10 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+const agentName = "claudecode"
+
 func init() {
-	core.RegisterAgent("claudecode", New)
+	core.RegisterAgent(agentName, New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives Claude Code CLI using --input-format stream-json
@@ -53,6 +55,11 @@ type Agent struct {
 	routerAPIKey     string   // Claude Code Router API key (optional)
 	systemPrompt     string   // Custom system prompt to pass to Claude CLI
 	pluginDirs       []string // Plugin directories to load via --plugin-dir (repeatable)
+	// channelRoleDir / channelAddDirs (#2751, core/channel_folder.go): when this agent runs in a
+	// channel's folder, the role's own directory (CLAUDE.md, .claude/settings.json hooks) and the
+	// channel's extra folders, loaded with --add-dir and --settings.
+	channelRoleDir string
+	channelAddDirs []string
 
 	appendSystemPrompt string // Custom text appended to the system prompt (keeps Claude's default)
 
@@ -79,49 +86,40 @@ type Agent struct {
 	mu sync.RWMutex
 }
 
+// Only routing and credential keys mark the provider as host-managed. Model
+// choice keys (ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_*_MODEL*,
+// ANTHROPIC_SMALL_FAST_MODEL, CLAUDE_CODE_SUBAGENT_MODEL) pick a model on
+// whatever provider is already in use: a project that only sets
+// CLAUDE_CODE_SUBAGENT_MODEL on the official subscription must keep the CLI's
+// own login. Marking it host-managed made the CLI report "Not logged in" (#2347).
 var claudeProviderManagedEnvVars = map[string]struct{}{
-	"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST":                 {},
-	"CLAUDE_CODE_USE_BEDROCK":                              {},
-	"CLAUDE_CODE_USE_VERTEX":                               {},
-	"CLAUDE_CODE_USE_FOUNDRY":                              {},
-	"ANTHROPIC_BASE_URL":                                   {},
-	"ANTHROPIC_BEDROCK_BASE_URL":                           {},
-	"ANTHROPIC_VERTEX_BASE_URL":                            {},
-	"ANTHROPIC_FOUNDRY_BASE_URL":                           {},
-	"ANTHROPIC_FOUNDRY_RESOURCE":                           {},
-	"ANTHROPIC_VERTEX_PROJECT_ID":                          {},
-	"CLOUD_ML_REGION":                                      {},
-	"ANTHROPIC_API_KEY":                                    {},
-	"ANTHROPIC_AUTH_TOKEN":                                 {},
-	"CLAUDE_CODE_OAUTH_TOKEN":                              {},
-	"AWS_BEARER_TOKEN_BEDROCK":                             {},
-	"ANTHROPIC_FOUNDRY_API_KEY":                            {},
-	"CLAUDE_CODE_SKIP_BEDROCK_AUTH":                        {},
-	"CLAUDE_CODE_SKIP_VERTEX_AUTH":                         {},
-	"CLAUDE_CODE_SKIP_FOUNDRY_AUTH":                        {},
-	"ANTHROPIC_MODEL":                                      {},
-	"ANTHROPIC_DEFAULT_HAIKU_MODEL":                        {},
-	"ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION":            {},
-	"ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME":                   {},
-	"ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES": {},
-	"ANTHROPIC_DEFAULT_OPUS_MODEL":                         {},
-	"ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION":             {},
-	"ANTHROPIC_DEFAULT_OPUS_MODEL_NAME":                    {},
-	"ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES":  {},
+	"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": {},
+	"CLAUDE_CODE_USE_BEDROCK":              {},
+	"CLAUDE_CODE_USE_VERTEX":               {},
+	"CLAUDE_CODE_USE_FOUNDRY":              {},
+	"ANTHROPIC_BASE_URL":                   {},
+	"ANTHROPIC_BEDROCK_BASE_URL":           {},
+	"ANTHROPIC_VERTEX_BASE_URL":            {},
+	"ANTHROPIC_FOUNDRY_BASE_URL":           {},
+	"ANTHROPIC_FOUNDRY_RESOURCE":           {},
+	"ANTHROPIC_VERTEX_PROJECT_ID":          {},
+	"CLOUD_ML_REGION":                      {},
+	"ANTHROPIC_API_KEY":                    {},
+	"ANTHROPIC_AUTH_TOKEN":                 {},
+	"CLAUDE_CODE_OAUTH_TOKEN":              {},
+	"AWS_BEARER_TOKEN_BEDROCK":             {},
+	"ANTHROPIC_FOUNDRY_API_KEY":            {},
+	"CLAUDE_CODE_SKIP_BEDROCK_AUTH":        {},
+	"CLAUDE_CODE_SKIP_VERTEX_AUTH":         {},
+	"CLAUDE_CODE_SKIP_FOUNDRY_AUTH":        {},
 
 	// Provider-specific base URL env vars for thinking rewrite proxy routing.
 	// These are set by cc-connect when thinking override is needed for
 	// Bedrock/Vertex/Foundry providers that don't use base_url config.
-	"ANTHROPIC_BEDROCK_PROXY_BASE_URL":                      {},
-	"ANTHROPIC_VERTEX_PROXY_BASE_URL":                       {},
-	"ANTHROPIC_FOUNDRY_PROXY_BASE_URL":                      {},
-	"ANTHROPIC_DEFAULT_SONNET_MODEL":                        {},
-	"ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION":            {},
-	"ANTHROPIC_DEFAULT_SONNET_MODEL_NAME":                   {},
-	"ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES": {},
-	"ANTHROPIC_SMALL_FAST_MODEL":                            {},
-	"ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION":                 {},
-	"CLAUDE_CODE_SUBAGENT_MODEL":                            {},
+	"ANTHROPIC_BEDROCK_PROXY_BASE_URL":      {},
+	"ANTHROPIC_VERTEX_PROXY_BASE_URL":       {},
+	"ANTHROPIC_FOUNDRY_PROXY_BASE_URL":      {},
+	"ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": {},
 }
 
 var claudeProviderManagedEnvPrefixes = []string{
@@ -161,6 +159,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendSystemPrompt, _ := opts["append_system_prompt"].(string)
 	ccDataDir, _ := opts["cc_data_dir"].(string)
+	channelRoleDir, channelAddDirs := core.ChannelFolderOptions(opts)
 
 	var pluginDirs []string
 	if dir, ok := opts["plugin_dir"].(string); ok && dir != "" {
@@ -239,18 +238,7 @@ func New(opts map[string]any) (core.Agent, error) {
 
 	// Parse project-level env from opts["env"] (set via [projects.agent.options.env] in config.toml).
 	// Stored separately from runtime sessionEnv so SetSessionEnv calls cannot overwrite it.
-	var configEnv []string
-	if envMap, ok := opts["env"].(map[string]string); ok {
-		for k, v := range envMap {
-			configEnv = append(configEnv, k+"="+v)
-		}
-	} else if envMap, ok := opts["env"].(map[string]any); ok {
-		for k, v := range envMap {
-			if s, ok := v.(string); ok {
-				configEnv = append(configEnv, k+"="+s)
-			}
-		}
-	}
+	configEnv := core.ParseConfigEnv(opts)
 
 	// Eagerly materialise the shared cc-connect-system.md at startup so
 	// the file exists on disk before the first spawn. claude reads it
@@ -264,6 +252,8 @@ func New(opts map[string]any) (core.Agent, error) {
 
 	return &Agent{
 		workDir:          workDir,
+		channelRoleDir:   channelRoleDir,
+		channelAddDirs:   channelAddDirs,
 		cmd:              cmd,
 		cliExtraArgs:     cliExtraArgs,
 		voiceStream:      voiceStream,
@@ -327,7 +317,7 @@ func normalizePermissionMode(raw string) string {
 	}
 }
 
-func (a *Agent) Name() string           { return "claudecode" }
+func (a *Agent) Name() string           { return agentName }
 func (a *Agent) CLIBinaryName() string  { return a.cmd }
 func (a *Agent) CLIDisplayName() string { return "Claude" }
 
@@ -511,8 +501,31 @@ func (a *Agent) ValidateSessionID(_ context.Context, sessionID string) bool {
 	}
 	a.mu.RLock()
 	workDir := a.workDir
+	accountHome := a.accountHome
 	a.mu.RUnlock()
+	// #2751: an account picked for the role (CLAUDE_CONFIG_DIR) keeps its transcripts in
+	// <account>/projects, not ~/.claude/projects; a resumable session there is this project's.
+	if accountHome != "" && validateSessionIDInProjectsBase(filepath.Join(accountHome, "projects"), workDir, sessionID) {
+		return true
+	}
 	return validateSessionIDInProject(homeDir, workDir, sessionID)
+}
+
+// validateSessionIDInProjectsBase: validateSessionIDInProject for a Claude projects directory.
+func validateSessionIDInProjectsBase(projectsBase, workDir, sessionID string) bool {
+	if sessionID == "" || workDir == "" {
+		return false
+	}
+	absWorkDir, err := filepath.Abs(workDir)
+	if err != nil {
+		return false
+	}
+	projectDir := findProjectDirIn(projectsBase, absWorkDir)
+	if projectDir == "" {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(projectDir, sessionID+".jsonl"))
+	return err == nil
 }
 
 // validateSessionIDInProject checks whether sessionID has a .jsonl file
@@ -554,7 +567,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	model := a.model
 	effort := a.reasoningEffort
 	workDir := a.workDir
-	mode := a.mode
+	mode := core.SessionMode(ctx, a.mode) // the channel's level for this member, when it picked one
 	pluginDirs := make([]string, len(a.pluginDirs))
 	copy(pluginDirs, a.pluginDirs)
 	extraEnv := a.runtimeEnvLocked()
@@ -594,11 +607,14 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	// When router_url is set, --verbose conflicts with --output-format stream-json
 	// (verbose emits non-JSON text to stdout that corrupts the JSON stream).
 	disableVerbose := a.routerURL != ""
+	sc := a.scopeLocked()
+	sc.Mode = mode
+	channelArgs, extraEnv := scopeArgs(sc, extraEnv) // scope.go
 	a.mu.Unlock()
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
 
-	return newClaudeSession(ctx, workDir, a.cmd, a.cliExtraArgs, a.cmdArgsFlag, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt, tools, disTools, pluginDirs, extraEnv, platformPrompt, disableVerbose, a.spawnOpts, maxTok, a.ccDataDir, a.voiceStream)
+	return newClaudeSession(ctx, workDir, a.cmd, a.cliExtraArgs, a.cmdArgsFlag, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt, tools, disTools, pluginDirs, extraEnv, platformPrompt, disableVerbose, a.spawnOpts, maxTok, a.ccDataDir, a.voiceStream, channelArgs...)
 }
 
 func (a *Agent) ListSessions(ctx context.Context) ([]core.AgentSessionInfo, error) {
@@ -1007,9 +1023,9 @@ func (a *Agent) PermissionModes() []core.PermissionModeInfo {
 		{Key: "default", Name: "Default", NameZh: "默认", Desc: "Ask permission for every tool call", DescZh: "每次工具调用都需确认"},
 		{Key: "acceptEdits", Name: "Accept Edits", NameZh: "接受编辑", Desc: "Auto-approve file edits, ask for others", DescZh: "自动允许文件编辑，其他需确认"},
 		{Key: "plan", Name: "Plan Mode", NameZh: "计划模式", Desc: "Plan only, no execution until approved", DescZh: "只做规划不执行，审批后再执行"},
-		{Key: "auto", Name: "Auto", NameZh: "自动模式", Desc: "Claude decides when to ask for permission", DescZh: "由 Claude 自动判断何时需要确认"},
+		{Key: "auto", Access: "unknown", Name: "Auto", NameZh: "自动模式", Desc: "Claude decides when to ask for permission", DescZh: "由 Claude 自动判断何时需要确认"},
 		{Key: "bypassPermissions", Name: "YOLO", NameZh: "YOLO 模式", Desc: "Auto-approve everything", DescZh: "全部自动通过"},
-		{Key: "dontAsk", Name: "Don't Ask", NameZh: "静默拒绝", Desc: "Auto-deny tools unless pre-approved via allowed_tools or settings.json allow rules", DescZh: "未预授权的工具自动拒绝，不弹确认"},
+		{Key: "dontAsk", Access: "deny", Name: "Don't Ask", NameZh: "静默拒绝", Desc: "Auto-deny tools unless pre-approved via allowed_tools or settings.json allow rules", DescZh: "未预授权的工具自动拒绝，不弹确认"},
 	}
 }
 
@@ -1179,12 +1195,10 @@ func (a *Agent) ProjectMemoryFile() string {
 	return filepath.Join(absDir, "CLAUDE.md")
 }
 
+// GlobalMemoryFile is the user CLAUDE.md this agent's sessions load (UserInstructionsPath), so
+// `/memory global` edits the file of the account the member runs with.
 func (a *Agent) GlobalMemoryFile() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(homeDir, ".claude", "CLAUDE.md")
+	return a.UserInstructionsPath()
 }
 
 func (a *Agent) HasSystemPromptSupport() bool { return true }
@@ -1646,7 +1660,23 @@ func encodeClaudeProjectKey(absPath string) string {
 // handling, slash direction), so we try multiple key candidates and fall back to
 // scanning the projects directory.
 func findProjectDir(homeDir, absWorkDir string) string {
-	projectsBase := filepath.Join(homeDir, ".claude", "projects")
+	return findProjectDirIn(filepath.Join(homeDir, ".claude", "projects"), absWorkDir)
+}
+
+// findProjectDirIn looks up absWorkDir's project directory under projectsBase. Claude Code keys
+// it by the real path, so a work_dir behind a symlink (macOS /tmp -> /private/tmp, a linked
+// project folder; #2751 channel folders) is also tried resolved.
+func findProjectDirIn(projectsBase, absWorkDir string) string {
+	if dir := findProjectDirExact(projectsBase, absWorkDir); dir != "" {
+		return dir
+	}
+	if real, err := filepath.EvalSymlinks(absWorkDir); err == nil && real != absWorkDir {
+		return findProjectDirExact(projectsBase, real)
+	}
+	return ""
+}
+
+func findProjectDirExact(projectsBase, absWorkDir string) string {
 
 	// Build candidate keys: different ways Claude Code might encode the path.
 	// Primary encoding: Claude Code's actual algorithm (non-ASCII → "-")
@@ -1709,3 +1739,45 @@ func (a *Agent) SetAccountHome(dir string) {
 }
 
 func (a *Agent) AccountHomeOption() string { return "account_home" }
+
+// UserInstructionsPath implements core.UserInstructionsLoader: the CLAUDE.md that Claude Code
+// loads as user memory in every session this agent starts (the picked account's config dir, else
+// $CLAUDE_CONFIG_DIR or ~/.claude). "" when sessions run as another OS user, whose home differs.
+func (a *Agent) UserInstructionsPath() string {
+	a.mu.RLock()
+	dir, other := a.accountHome, a.spawnOpts.RunAsUser
+	a.mu.RUnlock()
+	if other != "" {
+		return ""
+	}
+	if dir == "" {
+		dir = claudeConfigHomeDir()
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "CLAUDE.md")
+}
+
+// channelFolderArgs (#2751): the flags that keep a role's persona and hooks when it runs in a
+// channel's folder instead of its own directory. Claude Code reads CLAUDE.md from --add-dir
+// directories only with CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1, and the project hooks
+// in <role>/.claude/settings.json only from the cwd, so they are passed with --settings.
+func channelFolderArgs(roleDir string, addDirs []string) (args, env []string) {
+	if roleDir == "" && len(addDirs) == 0 {
+		return nil, nil
+	}
+	for _, d := range append([]string{roleDir}, addDirs...) {
+		if d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
+	if roleDir != "" {
+		env = append(env, "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1")
+		settings := filepath.Join(roleDir, ".claude", "settings.json")
+		if st, err := os.Stat(settings); err == nil && !st.IsDir() {
+			args = append(args, "--settings", settings)
+		}
+	}
+	return args, env
+}

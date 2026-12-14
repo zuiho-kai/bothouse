@@ -14,7 +14,7 @@ import (
 //
 // Live 2026-11-11 18:19 jingyu: the turn on "彻底改一下这个剧本分镜" failed with a relay 401
 // while it wrote a handoff. 23 hours later "你应该叫我什么" resumed the same context; the
-// model took the dangling request as this turn's work, rewrote the handoff, ran ws-handoff
+// model took the dangling request as this turn's work, rewrote the handoff, handed it out
 // four times and answered after 11 minutes (user: "这不是我给你的任务 为什么会串").
 type InterruptedTurn struct {
 	At  time.Time `json:"at"`

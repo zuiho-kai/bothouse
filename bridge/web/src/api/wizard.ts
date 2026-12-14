@@ -99,7 +99,21 @@ export const startLocalHub = (lang: string) => api.post<LocalHubStatus>('/setup/
 export const testCloudWeb = (body: { url: string; token: string; lang: string }) => api.post<CloudWebTest>('/setup/cloudweb/test', body);
 
 export const getSetupState = (lang: string, fallbackName = '') => api.get<SetupStateResp>('/setup/state', { lang, fallback_name: fallbackName });
-export const getCLIs = () => api.get<{ clis: LocalCLI[]; acp_presets?: ACPPreset[] }>('/setup/clis');
+/** One CLI of the bridge's supported list (core.SupportedCLIs): the one list, order, display name and install line the
+ * channel page (dsh/collab) and the admin pages share. */
+export interface SupportedCLI { agent_type: string; label: string; display: string; bins: string[]; install?: string; install_note_zh?: string; install_note_en?: string; login?: string }
+export const getCLIs = () => api.get<{ clis: LocalCLI[]; acp_presets?: ACPPreset[]; supported?: SupportedCLI[] }>('/setup/clis');
+export const getSupportedCLIs = () => api.get<{ supported: SupportedCLI[] }>('/setup/cli/supported');
+/** The 安装 button: runs the supported list's install line on the bridge machine (core/setup_cli_install.go; the channel
+ * page reads the same fields): seconds so far, the newest output line, why it failed, the command to type by hand. */
+export interface CLIInstallState { state: 'idle' | 'running' | 'done' | 'failed'; elapsed_s?: number; line?: string; error?: string; typed?: string }
+export const installCLI = (agentType: string) => api.post<CLIInstallState>('/setup/cli/install', { agent_type: agentType });
+export const getCLIInstall = (agentType: string) => api.get<CLIInstallState>('/setup/cli/install', { agent_type: agentType });
+export interface CLILoginState { state: 'idle' | 'running' | 'logged_in' | 'failed'; elapsed_s?: number; error?: string; typed?: string }
+export const loginCLI = (agentType: string) => api.post<CLILoginState>('/setup/cli/login', { agent_type: agentType });
+export const getCLILogin = (agentType: string) => api.get<CLILoginState>('/setup/cli/login', { agent_type: agentType });
+export const saveDSHApi = (body: { mode: 'official' | 'relay'; api_key: string; base_url?: string }) =>
+  api.post<{ mode: string; base_url?: string; login: string }>('/setup/dsh/api', body);
 export const getMatrix = () => api.get<{ vendors: WizardVendor[]; agents: string[]; matrix: MatrixCell[] }>('/setup/matrix');
 export const getPersonas = (lang: string) => api.get<{ language: string; presets: PersonaPreset[] }>('/setup/personas', { lang });
 export const getExistingBots = () => api.get<{ bots: ExistingBot[] }>('/setup/discord/bots');

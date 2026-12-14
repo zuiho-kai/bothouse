@@ -8,6 +8,7 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from './locales.ts'
 import { randomUUID } from './uuid.ts'
+import { createCliGuide, NO_GUIDE, type GuideActions, type GuideData } from './guide/cli-source.ts'
 
 /** One stored channel message, as the collab service serializes it. */
 export interface ChannelMessage {
@@ -121,7 +122,9 @@ export interface ChannelMember {
   /** DSH provider route, Claude CLI model ID, or null for the backend default. */
   readonly model?: MemberModel | string | null
   /** Local CLI members only: which CLI the member runs as. */
-  readonly cli?: 'claude' | 'codex' | 'gemini'
+  readonly cli?: string
+  /** #321: a stored third-party chat bot; it never leads. */
+  readonly external?: boolean
   /** Local CLI members only: DSH permission preset for its tool calls; absent means DSH's default (workspace-write). */
   readonly permissionPreset?: PermissionPreset
   /** DSH members only. */
@@ -167,7 +170,23 @@ export interface CliMemberInput {
 export type PermissionPreset = 'read-only' | 'workspace-write' | 'danger-full-access'
 
 /** Body of `POST /collab/api/members` / `PATCH /collab/api/members/:id`. */
-export type MemberInput = DshMemberInput | CliMemberInput
+export type MemberInput = (DshMemberInput | CliMemberInput) & MemberHeartbeatInput
+
+/** #2800: asked for while adding a member: wake by itself every so many minutes; absent = off. */
+export interface MemberHeartbeatInput { readonly heartbeat?: { readonly interval_mins: number } }
+
+/** A partial edit from the member panel (12-11): the host keeps every field left out (collab/roster.mjs update). */
+export interface MemberPatch {
+  readonly persona?: string
+  /** Built-in avatar slug, an earlier `upload:<file>`, or '' for the initial badge. */
+  readonly avatar?: string
+  /** A rename from the member card; `nameCustomized` keeps a CLI's detected name from replacing it. */
+  readonly name?: string
+  readonly nameCustomized?: boolean
+  /** A DSH member's model route or a Claude CLI model ID; null follows the default. */
+  readonly model?: MemberModel | string | null
+  readonly permissionPreset?: PermissionPreset
+}
 
 /** One CLI agent found on this machine, from `GET /collab/api/clis`. */
 export interface LocalCli {
@@ -188,9 +207,15 @@ export interface ModelRoute {
 export type DispatchMode = 'solo' | 'team' | 'mixed'
 
 export interface ChannelRoom {
+  /** #2841: counts room-settings events that carried the access view, so a page reads the channel's folders again. */
+  readonly access_rev?: number
   readonly lead_id?: string | null
   readonly effective_lead_id?: string | null
   readonly workspace_path?: string
+  /** #2751: extra folders beside the main one; a workspace shows its channel's. */
+  readonly extra_paths?: readonly string[]
+  /** #2751: false while the owner chose no folder (workspace_path is then the instance default). */
+  readonly folder_set?: boolean
   readonly dispatch_mode?: DispatchMode
   readonly dispatch_explicit?: boolean
   /** Relay cap for this channel (#445); workspaces show their chat channel's value. */
@@ -209,6 +234,65 @@ export interface ChannelRoom {
   readonly free?: boolean
 }
 
+/** #2751: how freely a channel's members change files — the freest member decides. */
+export type AccessLevel = 'full' | 'edit' | 'ask' | 'readonly' | 'unknown'
+/** #2841: the four levels a channel or member can be switched to. */
+export type AccessChoice = 'readonly' | 'ask' | 'edit' | 'full'
+/** #2841: how firmly a bound folder holds a member back from writing outside it, weakest first. */
+export type AccessFence = 'off' | 'remind' | 'half' | 'full'
+
+/** #2841: one member's level in the channel: `source` says where it comes from; `switchable` is false for members the bridge cannot switch per channel. */
+export interface MemberAccess {
+  readonly id: string
+  readonly name: string
+  readonly mode: string
+  readonly level: AccessLevel
+  readonly source: 'member' | 'channel' | 'config' | 'default'
+  readonly fence?: AccessFence
+  readonly switchable?: boolean
+}
+
+/** #2751: a channel's folders as the settings endpoint answers them. */
+export interface RoomFolders {
+  readonly workspace_path: string
+  readonly extra_paths: readonly string[]
+  readonly folder_set: boolean
+  /** Other channels that use the main folder too. */
+  readonly shared_with: readonly string[]
+  /** Absent from services that cannot read the bridge config. */
+  readonly access?: {
+    readonly level: AccessLevel
+    /** The channel-wide level; null when none was set or a member was set apart from it. Absent from older services. */
+    readonly choice?: AccessChoice | null
+    /** The weakest fence among members below full access; absent when none is known. */
+    readonly fence?: AccessFence
+    readonly members: readonly MemberAccess[]
+  }
+}
+
+/** #2751: an older service answers no folder fields; read those as "no folder chosen". */
+function foldersOf(raw: Partial<RoomFolders>): RoomFolders {
+  return {
+    workspace_path: raw.workspace_path ?? '',
+    extra_paths: Array.isArray(raw.extra_paths) ? raw.extra_paths : [],
+    folder_set: raw.folder_set === true,
+    shared_with: Array.isArray(raw.shared_with) ? raw.shared_with : [],
+    ...(raw.access !== undefined ? { access: raw.access } : {}),
+  }
+}
+
+/** #2751: one level of folders on the computer, for picking a folder from a phone. */
+export interface FolderListing {
+  readonly path: string
+  readonly parent: string | null
+  readonly home: string
+  readonly dirs: readonly { readonly name: string; readonly path: string }[]
+  readonly roots?: readonly { readonly name: string; readonly path: string }[]
+}
+
+/** #2751: a folder some channel already uses. */
+export interface RecentFolder { readonly path: string; readonly name: string; readonly rooms: readonly string[] }
+
 /** One row of the channel list: a chat channel at depth 0, its workspaces at depth 1. */
 export interface RoomRow {
   readonly room: ChannelRoom
@@ -217,6 +301,29 @@ export interface RoomRow {
 
 /** #1023: the private chats, one per agent member, in id order. */
 export const dmRooms = (rooms: readonly ChannelRoom[]): ChannelRoom[] => rooms.filter(r => r.dm_member != null)
+
+/** One task workspace together with the chat channel it belongs to (if still present). */
+export interface WorkspaceEntry {
+  readonly room: ChannelRoom
+  readonly parent: ChannelRoom | undefined
+}
+
+/**
+ * Split non-DM rooms into top-level chat channels and an independent list of task
+ * workspaces (each carrying its owning chat channel for display), in id order.
+ */
+export function splitRooms(allRooms: readonly ChannelRoom[]): {
+  readonly chats: readonly ChannelRoom[]
+  readonly workspaces: readonly WorkspaceEntry[]
+} {
+  const rooms = allRooms.filter(r => r.dm_member == null)
+  const chats = rooms.filter(r => r.kind !== 'workspace')
+  const byId = new Map(chats.map(r => [r.id, r]))
+  const workspaces = rooms
+    .filter(r => r.kind === 'workspace')
+    .map(room => ({ room, parent: room.parent_id != null ? byId.get(room.parent_id) : undefined }))
+  return { chats, workspaces }
+}
 
 /**
  * Order rooms as chat channel, then its workspaces, in id order. A workspace whose
@@ -268,6 +375,8 @@ export interface ChannelTask {
   /** Delivery message bound at hand-back. */
   readonly result_msg_id: number | null
   readonly note: string | null
+  /** The last step a person or the lead reported (the board's 进度 column); null when there is none. */
+  readonly progress?: string | null
   readonly created_at: number
   readonly updated_at: number
   readonly returned_at: number | null
@@ -347,6 +456,8 @@ export interface ChannelSnapshot {
   readonly leadId: string | null
   /** Effective fallback role shown in the selector before an explicit choice. */
   readonly effectiveLeadId?: string | null
+  /** #2731: the user picked the primary role (an install's auto pick is not a pick): the guide's 选主 bot is done. */
+  readonly leadPicked?: boolean
   /** Task board of the selected room's chat channel (itself and its workspaces), newest first. */
   readonly tasks?: readonly ChannelTask[]
   /** Chat channel the board belongs to. */
@@ -363,17 +474,61 @@ export interface ChannelSnapshot {
   readonly maxUploadBytes?: number
   /** #1445: the service's message-text cap in characters (`max_text_chars`), read back from `/collab/api/state`. */
   readonly maxTextChars?: number
+  /** #2404: the 新手引导 / 安装 slice (guide/cli-source.ts); absent until the first check. */
+  readonly guide?: GuideData
+  /** #2404 (#2186): this page is a friend's (state `guest: true`): no settings, quota, devices or joins. */
+  readonly guest?: boolean
+  /** #2404 (#2186 审稿 10): friends the owner invited; they show among the people. */
+  readonly guests?: readonly ChannelMember[]
+  /** #2404 (#2186 审稿 7): friends waiting for the owner's yes; only this machine's own page gets any. */
+  readonly joins?: readonly JoinRequest[]
+  /** #2404 (#2186 审稿 11): the page runs on this machine (not a remote owner's phone). */
+  readonly local?: boolean
+  /** #2404 (#2185): run without DSH (standalone.mjs). */
+  readonly standalone?: boolean
+  /** #2404 (#2186): who this page is (state `me`): `owner` on the owner's page, the friend's id on a friend's. */
+  readonly me?: string
+  /** #2404: bumped on each state read (stream open) and each `accounts` event: the accounts card reads its list again. */
+  readonly accountsTick?: number
+}
+
+/** #2404: a friend asking to join through an invite link (dsh/collab/pairing.mjs joinList). */
+export interface JoinRequest {
+  readonly id: string
+  readonly name: string
+}
+
+/** #2404 (#2230): one CLI's accounts, as GET collab/api/accounts lists them. */
+export interface CliAccounts {
+  readonly cli: string
+  readonly label: string
+  readonly accounts: readonly { readonly id: string; readonly email?: string }[]
+  /** Account id in use; null = this machine's default login. */
+  readonly active: string | null
+  /** A login for a new account is open in the browser. */
+  readonly adding?: boolean
+}
+
+/** #2404 (#2279): one quota window of a member (bridge GET /api/v1/roles quota). */
+export interface QuotaWindow {
+  readonly name?: string
+  readonly label?: string
+  readonly remaining_percent?: number
+  readonly used_percent?: number
+  readonly reset_after_seconds?: number
 }
 
 /** Actions the panel can take; each returns once the service answered. */
 export interface ChannelActions {
-  reviewTask(id: number, verdict: 'done' | 'rework', note?: string): Promise<void>
-  terminateTask?(id: number, action: 'cancel' | 'supersede', reason: string, supersededBy?: number): Promise<void>
+  /** #2404: 新手引导 / 安装 (check, install, log in, connect, 接 API). */
+  readonly guide: GuideActions
+  /** Optional task actions supplied by the host. The bridge-backed channel board reads task state. */
+  reviewTask?(id: number, verdict: 'done' | 'rework', note?: string): Promise<void>
   /** #1016 转任务: put a message on the task board for `owner`. The DSH channel host has none since #1662 (the board is the bridge's). */
   dispatchTask?(roomId: number, task: { readonly title: string; readonly owner: string; readonly messageId: number }): Promise<void>
   /** Show another room and load its recent messages. */
   selectRoom(roomId: number): Promise<void>
-  /** Post one human message into the selected room, optionally replying to `replyTo`; rejects with the service's reason. */
+  /** Post a human message, or retry the room's latest failed submission when its contents match. */
   send(text: string, replyTo?: number, attachments?: readonly OutgoingAttachment[], roomId?: number): Promise<void>
   /**
    * #197: stream one file up before the message is posted; `onProgress` gets bytes sent and
@@ -402,7 +557,7 @@ export interface ChannelActions {
   /** Add a DSH member; rejects with the service's reason (name taken, model unavailable…). */
   addMember(input: MemberInput): Promise<void>
   /** Edit a UI-created DSH member. */
-  updateMember(id: string, input: MemberInput): Promise<void>
+  updateMember(id: string, input: MemberInput | MemberPatch): Promise<void>
   /** Remove a UI-created DSH member. */
   removeMember(id: string): Promise<void>
   /** Select the member that owns the primary-role slot for this collab service. */
@@ -411,6 +566,18 @@ export interface ChannelActions {
   setMaxRelay(roomId: number, maxRelay: number): Promise<void>
   setLead(id: string, roomId?: number): Promise<void>
   setWorkspacePath(roomId: number, path: string): Promise<void>
+  /** #2751: the channel's folders, shared users and permission level. */
+  roomFolders?(roomId: number): Promise<RoomFolders>
+  /** #2751: change the main folder (null = none, which drops the extras too) and/or the extra folders. */
+  setRoomFolders?(roomId: number, change: { readonly workspace_path?: string | null; readonly extra_paths?: readonly string[] }): Promise<RoomFolders>
+  /** #2841: switch the whole channel to a level, or one member (`level: null` = follow the channel again). */
+  setRoomAccess?(roomId: number, change: { readonly level: AccessChoice | null; readonly member?: string }): Promise<RoomFolders>
+  /** #2751: this computer's own folder dialog; rejects with code `not-local` from a phone. */
+  pickFolder?(): Promise<{ readonly path?: string; readonly cancelled?: boolean }>
+  /** #2751: folders inside `path` (default: the home folder). */
+  listFolders?(path?: string): Promise<FolderListing>
+  /** #2751: folders channels already use. */
+  recentFolders?(): Promise<readonly RecentFolder[]>
   renewRoom(roomId: number): Promise<void>
   /** Answer a bot's permission prompt (#120); rejects with the service's reason (already decided, expired, offline). */
   decidePermission(messageId: number, decision: PermissionDecision): Promise<void>
@@ -428,10 +595,26 @@ export interface ChannelActions {
   editMessage(messageId: number, text: string): Promise<void>
   /** Withdraw a message you wrote (#148); stopped names members whose running turn on it was cancelled, stillRunning those it could not reach. */
   withdrawMessage(messageId: number): Promise<{ readonly stopped: readonly string[]; readonly stillRunning: readonly string[] }>
+  /** #2404 (#2230): the accounts of each CLI the members run on. */
+  listAccounts?(): Promise<readonly CliAccounts[]>
+  /** #2404: use account `id` (null = this machine's default login) from the next message on. */
+  selectAccount?(cli: string, id: string | null): Promise<void>
+  /** #2404: open the CLI's login in the browser to add another account. */
+  addAccount?(cli: string, roomId: number | undefined): Promise<void>
+  /** #2404 (#2279): a member's quota windows; null when the bridge has none yet. */
+  memberQuota?(id: string): Promise<import('../shared/quota.ts').Quota | null>
+  /** #2800: a member's heartbeat; null when it cannot have one. */
+  memberHeartbeat?(id: string): Promise<import('../shared/HeartbeatControl.tsx').Heartbeat | null>
+  /** #2800: wake every mins minutes in the open channel; 0 = off. */
+  setMemberHeartbeat?(id: string, mins: number): Promise<import('../shared/HeartbeatControl.tsx').Heartbeat | null>
+  /** #2404 (#2186 审稿 7): let a friend in, or not. */
+  decideJoin?(id: string, approve: boolean): Promise<void>
+  /** #2404: how many items wait for the owner in the management page's inbox; 0 when it does not answer. */
+  inboxCount?(): Promise<number>
 }
 
-/** Decisions a permission prompt accepts (dsh/collab/cloudweb.mjs PERM_DECISIONS). */
-export type PermissionDecision = 'allow' | 'deny' | 'allow_all'
+/** Decisions sent to the shared permission and question endpoint. */
+export type PermissionDecision = 'allow' | 'deny' | 'allow_all' | 'allow_channel' | `askq:${number}:${number}`
 
 /** Narrow EventSource surface used here, so tests can pass a fake. */
 export type EventStreamLike = Pick<EventSource, 'close'> & {
@@ -459,9 +642,16 @@ type ServiceEvent =
   | { readonly type: 'thinking'; readonly room_id: number; readonly members: readonly string[] }
   | { readonly type: 'queue'; readonly room_id: number; readonly queued: Readonly<Record<string, readonly number[]>> }
   | { readonly type: 'rooms'; readonly rooms: readonly ChannelRoom[] }
-  | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number }
+  | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number; readonly extra_paths?: readonly string[]; readonly folder_set?: boolean; readonly access?: unknown }
   | { readonly type: 'task'; readonly task: ChannelTask; readonly chat_id: number }
-  | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null }
+  /** #2404: the bridge's task board changed in chat channel room_id (dsh/collab/cloudweb.mjs boardChanged). */
+  | { readonly type: 'board'; readonly room_id: number }
+  | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null; readonly lead_picked?: boolean }
+  | { readonly type: 'clis'; readonly cli: string }
+  /** #2404: dsh/collab/plugin.mjs emits these three: accounts changed, join requests, friends. */
+  | { readonly type: 'accounts' }
+  | { readonly type: 'joins'; readonly joins: readonly JoinRequest[] }
+  | { readonly type: 'guests'; readonly guests: readonly ChannelMember[] }
 
 const INITIAL: ChannelSnapshot = {
   phase: 'idle', error: undefined, rooms: [], roomId: undefined, members: [], thinking: {}, messages: [], leadId: null, tasks: [], taskChat: undefined,
@@ -487,6 +677,13 @@ const MAX_BACKOFF_MS = 30_000
 
 /** Messages requested per page, both for the first read and for `loadOlder`. */
 const PAGE_SIZE = 100
+
+/**
+ * #3253: how often an open task board re-reads itself as a fallback. Board events still refresh it at once;
+ * this only covers an event the page missed (a sleeping tab, a reconnected stream), so a finished or paused
+ * task cannot stay on the board until the page is reloaded. 5 s = "几秒内" in the issue.
+ */
+const BOARD_POLL_MS = 5_000
 
 /**
  * #1030: rows the page holds at most. Paging back past it drops the newest rows
@@ -603,6 +800,7 @@ export function errorText(error: unknown, t: TranslateNS<typeof NS>, place: Erro
   // its English sentence. The cap holds for an edit as much as for a send, so no `place` here.
   if (error.code === 'too-long') return t('messageTooLarge', { limit: t('charCount', { count: limits.textChars ?? DEFAULT_MAX_TEXT_CHARS }) })
   const code = error.code
+  if (code === 'reply-missing' && place === 'send') return t('replyUnavailable')
   // A channel name reaches the store with a leading # already dropped (collab/plugin.mjs), while a
   // member name is only trimmed (collab/roster.mjs), so word the name each one actually answered for.
   const name = place === 'room' ? typed.trim().replace(/^#/, '') : typed.trim()
@@ -688,6 +886,8 @@ export function createChannelSource(transport: ChannelTransport): {
   /** #1445: how many characters one message may hold, as `/collab/api/state` reported it (`max_text_chars`). */
   let textLimit = DEFAULT_MAX_TEXT_CHARS
   let outbox: OutboxMessage[] = []
+  /** Key for each room's latest submission, until it is confirmed or dismissed. */
+  const lastSendByRoom = new Map<number, string>()
   /**
    * Page-back request in flight per room, tagged with the ticket and the epoch
    * it was issued under. Only a latch from the current epoch blocks a new page:
@@ -728,6 +928,13 @@ export function createChannelSource(transport: ChannelTransport): {
     set({ outbox: outbox.filter(entry => entry.roomId === snapshot.roomId) })
   }
 
+  const forgetSend = (clientKey: string): void => {
+    const entry = outbox.find(row => row.clientKey === clientKey)
+    if (entry !== undefined && lastSendByRoom.get(entry.roomId) === clientKey) lastSendByRoom.delete(entry.roomId)
+    outbox = outbox.filter(row => row.clientKey !== clientKey)
+    publishOutbox()
+  }
+
   const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
     const response = await transport.fetch(transport.url(path), init)
     if (!response.ok) {
@@ -736,6 +943,16 @@ export function createChannelSource(transport: ChannelTransport): {
     }
     return await response.json() as T
   }
+
+  // #2404: the guide's slice lives here so a refresh (which rebuilds the snapshot) keeps it.
+  let guideData: GuideData = NO_GUIDE
+  const guide = createCliGuide({
+    request,
+    get: () => guideData,
+    set: (next) => { guideData = next; set({ guide: next }) },
+    delay: ms => transport.delay?.(ms) ?? new Promise(resolve => setTimeout(resolve, ms)),
+    alive: () => lifetime !== undefined,
+  })
 
   /**
    * #216: a 404 from the channel service means one of two things — no service is configured,
@@ -826,8 +1043,11 @@ export function createChannelSource(transport: ChannelTransport): {
       case 'thinking': return { ...current, thinking: { ...current.thinking, [String(event.room_id)]: event.members } }
       case 'queue': return { ...current, queued: { ...current.queued, [String(event.room_id)]: event.queued } }
       case 'rooms': return { ...current, rooms: event.rooms.map(r => ({ ...current.rooms.find(old => old.id === r.id), ...r })) }
-      case 'room-settings': return { ...current, rooms: current.rooms.map(r => r.id === event.room_id || r.parent_id === event.room_id ? { ...r, lead_id: event.lead_id, effective_lead_id: event.effective_lead_id, workspace_path: event.workspace_path, max_relay: event.max_relay ?? r.max_relay } : r) }
-      case 'lead': return { ...current, leadId: event.lead_id, effectiveLeadId: event.effective_lead_id ?? event.lead_id }
+      case 'room-settings': return { ...current, rooms: current.rooms.map(r => r.id === event.room_id || r.parent_id === event.room_id ? { ...r, lead_id: event.lead_id, effective_lead_id: event.effective_lead_id, workspace_path: event.workspace_path, max_relay: event.max_relay ?? r.max_relay, extra_paths: event.extra_paths ?? r.extra_paths, folder_set: event.folder_set ?? r.folder_set, ...(event.access !== undefined ? { access_rev: (r.access_rev ?? 0) + 1 } : {}) } : r) }
+      case 'lead': return { ...current, leadId: event.lead_id, effectiveLeadId: event.effective_lead_id ?? event.lead_id, leadPicked: event.lead_picked ?? current.leadPicked }
+      case 'accounts': return { ...current, accountsTick: (current.accountsTick ?? 0) + 1 }
+      case 'joins': return { ...current, joins: event.joins ?? [] }
+      case 'guests': return { ...current, guests: event.guests ?? [] }
       case 'task': {
         if (current.taskChat === undefined) {
           if (newer(earlyTasks.get(event.task.id)?.task, event.task)) earlyTasks.set(event.task.id, { chat: event.chat_id, task: event.task })
@@ -843,14 +1063,20 @@ export function createChannelSource(transport: ChannelTransport): {
   }
 
   const onEvent = (event: ServiceEvent): void => {
+    if (event.type === 'clis') { guide.onClisEvent(event.cli); return }
     pending?.events.push(event)
     set(applyEvent(snapshot, event))
+    // #2404: the board is the bridge's; its change is a signal to read it again, as a whole (items leave it too).
+    if (event.type === 'board' && lifetime !== undefined && snapshot.roomId !== undefined &&
+      (snapshot.taskChat === undefined || snapshot.taskChat === event.room_id)) void loadBoard(lifetime, snapshot.roomId, true)
   }
 
   // The task board is off the critical path: messages render first, and a
   // collab service without team mode B (404) just leaves the board empty.
   let boardRead: AbortController | undefined
-  const loadBoard = async (owner: object, roomId: number): Promise<void> => {
+  // #3253: the fallback re-read (BOARD_POLL_MS) lives as long as the open page, not as long as one read.
+  let boardPoll: ReturnType<typeof setInterval> | undefined
+  const loadBoard = async (owner: object, roomId: number, whole = false): Promise<void> => {
     boardRead?.abort()
     const read = new AbortController()
     boardRead = read
@@ -860,7 +1086,8 @@ export function createChannelSource(transport: ChannelTransport): {
       )
       if (lifetime !== owner || boardRead !== read || snapshot.roomId !== roomId) return
       // Task events that arrived while the board was loading are newer than it.
-      const live = snapshot.taskChat === board.chat_id ? snapshot.tasks ?? [] : []
+      // A whole re-read (board event) replaces the list: the bridge drops finished and removed items.
+      const live = !whole && snapshot.taskChat === board.chat_id ? snapshot.tasks ?? [] : []
       const early = [...earlyTasks.values()].filter(e => e.chat === board.chat_id).map(e => e.task)
       earlyTasks.clear()
       const rows = new Map(board.tasks.map(t => [t.id, t]))
@@ -884,7 +1111,8 @@ export function createChannelSource(transport: ChannelTransport): {
     const previous = snapshot
     const current = (): boolean => lifetime === owner && pending === read && !read.controller.signal.aborted
     try {
-      const state = await request<{ rooms: ChannelRoom[]; members: ChannelMember[]; thinking: Record<string, string[]>; queued?: Record<string, Record<string, number[]>>; lead_id?: string | null; effective_lead_id?: string | null; max_upload_bytes?: number; max_text_chars?: number }>(
+      const state = await request<{ rooms: ChannelRoom[]; members: ChannelMember[]; thinking: Record<string, string[]>; queued?: Record<string, Record<string, number[]>>; lead_id?: string | null; effective_lead_id?: string | null; lead_picked?: boolean; max_upload_bytes?: number; max_text_chars?: number;
+        guest?: boolean; guests?: ChannelMember[]; joins?: JoinRequest[]; local?: boolean; standalone?: boolean; me?: string }>(
         'collab/api/state', { signal: read.controller.signal },
       )
       if (!current()) return
@@ -967,11 +1195,13 @@ export function createChannelSource(transport: ChannelTransport): {
       let next: ChannelSnapshot = {
         phase: 'ready', error: undefined, lockHolder: undefined, lockDataDir: undefined, lockPath: undefined, lockFree: undefined, rooms: state.rooms, roomId,
         members: state.members, thinking: state.thinking, queued: state.queued ?? {}, messages: rows, hasMoreOlder, hasMoreNewer,
-        leadId: state.lead_id ?? null, effectiveLeadId: state.effective_lead_id ?? state.lead_id ?? null,
+        leadId: state.lead_id ?? null, effectiveLeadId: state.effective_lead_id ?? state.lead_id ?? null, leadPicked: state.lead_picked === true,
         maxUploadBytes: uploadLimit,
         maxTextChars: textLimit,
         tasks: keepBoard ? previous.tasks : [], taskChat: keepBoard ? previous.taskChat : undefined,
         outbox: outbox.filter(entry => entry.roomId === roomId),
+        guide: guideData, guest: state.guest === true, guests: state.guests ?? [], joins: state.joins ?? [], local: state.local === true, standalone: state.standalone === true, me: state.me,
+        accountsTick: (previous.accountsTick ?? 0) + 1,
       }
       for (const row of rows) newestSeen = Math.max(newestSeen, row.id)
       if (roomId !== undefined) unreadIds.delete(String(roomId))
@@ -1078,6 +1308,11 @@ export function createChannelSource(transport: ChannelTransport): {
     await refresh(false)
     if (lifetime !== owner || listeners.size === 0 || snapshot.phase !== 'ready') return
     listen(owner)
+    // #3253: a board event that never arrives must not leave the page on an old row: re-read while it is shown.
+    boardPoll = setInterval(() => {
+      if (lifetime !== owner || snapshot.roomId === undefined || snapshot.taskChat === undefined) return
+      void loadBoard(owner, snapshot.roomId, true)
+    }, BOARD_POLL_MS)
   }
 
   const stop = (): void => {
@@ -1091,6 +1326,10 @@ export function createChannelSource(transport: ChannelTransport): {
     pending = undefined
     boardRead?.abort()
     boardRead = undefined
+    if (boardPoll !== undefined) {
+      clearInterval(boardPoll)
+      boardPoll = undefined
+    }
     if (stream !== undefined) {
       stream.onopen = null
       stream.onmessage = null
@@ -1138,8 +1377,7 @@ export function createChannelSource(transport: ChannelTransport): {
         body: JSON.stringify({ text, client_key: clientKey, ...(replyTo === undefined ? {} : { reply_to: replyTo }), ...(files === undefined ? {} : { attachments: files }) }),
       })
       if (lifetime !== owner) return
-      outbox = outbox.filter(entry => entry.clientKey !== clientKey)
-      publishOutbox()
+      forgetSend(clientKey)
       onEvent({ type: 'message', message })
     } catch (error) {
       if (lifetime === owner) show('failed', error instanceof Error ? error.message : String(error))
@@ -1168,20 +1406,26 @@ export function createChannelSource(transport: ChannelTransport): {
   }
 
   const actions: ChannelActions = {
+    guide,
     uploadAttachment: upload,
-    async reviewTask(id, verdict, note) {
-      const { task } = await request<{ task: ChannelTask }>(`collab/api/tasks/${id}/review`, json('POST', { verdict, note }))
-      set({ tasks: (snapshot.tasks ?? []).map(row => row.id === task.id ? task : row) })
-    },
-    async terminateTask(id, action, reason, supersededBy) {
-      const { task } = await request<{ task: ChannelTask }>(`collab/api/tasks/${id}/${action}`, json('POST', { reason, superseded_by: supersededBy }))
-      set({ tasks: (snapshot.tasks ?? []).map(row => row.id === task.id ? task : row) })
-    },
     selectRoom,
     async send(text, replyTo, attachments, targetRoomId) {
       const roomId = targetRoomId ?? snapshot.roomId
       if (roomId === undefined) throw new Error('No channel is open')
-      await post(roomId, randomUUID(), text, replyTo, attachments)
+      // The composer keeps its draft on failure. Sending that draft again retries
+      // the last submission, whose POST might already have reached the service.
+      const lastKey = lastSendByRoom.get(roomId)
+      const failed = outbox.find(entry => entry.clientKey === lastKey && entry.state === 'failed')
+      const files = attachments ?? []
+      const previousFiles = failed?.attachments ?? []
+      const sameSubmission = failed !== undefined && failed.text === text && failed.replyTo === replyTo
+        && files.length === previousFiles.length && files.every((file, i) => {
+          const previous = previousFiles[i]
+          return previous?.id === file.id && previous.name === file.name && previous.mime === file.mime && previous.size === file.size
+        })
+      const clientKey = sameSubmission ? failed.clientKey : randomUUID()
+      lastSendByRoom.set(roomId, clientKey)
+      await post(roomId, clientKey, text, replyTo, attachments)
     },
     async retrySend(clientKey) {
       const roomId = snapshot.roomId
@@ -1192,10 +1436,7 @@ export function createChannelSource(transport: ChannelTransport): {
       }
       await post(entry.roomId, entry.clientKey, entry.text, entry.replyTo, entry.attachments)
     },
-    dismissSend(clientKey) {
-      outbox = outbox.filter(entry => entry.clientKey !== clientKey)
-      publishOutbox()
-    },
+    dismissSend: forgetSend,
     async createRoom(name) {
       const { room, workspace } = await request<{ room: ChannelRoom; workspace?: ChannelRoom }>('collab/api/rooms', json('POST', { name }))
       const added = [room, workspace].filter((r): r is ChannelRoom => r !== undefined && !snapshot.rooms.some(s => s.id === r.id))
@@ -1243,7 +1484,7 @@ export function createChannelSource(transport: ChannelTransport): {
       if (roomId === undefined) throw new Error('No channel is open')
       const selected = snapshot.rooms.find(r => r.id === roomId)
       const chatId = selected?.parent_id ?? roomId
-      const { avatarPng, ...fields } = input
+      const { avatarPng, heartbeat, ...fields } = input
       const { member } = await request<{ member: ChannelMember }>('collab/api/members', json('POST', { ...fields, rooms: [chatId] }))
       if (avatarPng) {
         try { await request(`collab/api/members/${encodeURIComponent(member.id)}/avatar`, json('POST', { png: avatarPng })) }
@@ -1252,6 +1493,7 @@ export function createChannelSource(transport: ChannelTransport): {
           throw error
         }
       }
+      if (heartbeat !== undefined) await request(`collab/api/members/${encodeURIComponent(member.id)}/heartbeat`, json('PATCH', { interval_mins: heartbeat.interval_mins, room: chatId }))
     },
     async updateMember(id, input) {
       await request(`collab/api/members/${encodeURIComponent(id)}`, json('PATCH', input))
@@ -1281,8 +1523,63 @@ export function createChannelSource(transport: ChannelTransport): {
       const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
       if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
     },
+    async roomFolders(roomId) {
+      return foldersOf(await request<Partial<RoomFolders>>(`collab/api/rooms/${roomId}/settings`))
+    },
+    async setRoomFolders(roomId, change) {
+      const result = await request<RoomFolders & { lead_id: string | null; effective_lead_id: string | null; max_relay?: number }>(`collab/api/rooms/${roomId}/settings`, json('PATCH', change))
+      const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
+      if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
+      return foldersOf(result)
+    },
+    async setRoomAccess(roomId, change) {
+      const result = await request<RoomFolders & { lead_id: string | null; effective_lead_id: string | null; max_relay?: number }>(`collab/api/rooms/${roomId}/access`, json('PUT', change))
+      const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
+      if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
+      return foldersOf(result)
+    },
+    async pickFolder() {
+      return await request<{ path?: string; cancelled?: boolean }>('collab/api/pick-folder', json('POST', {}))
+    },
+    async listFolders(path) {
+      return await request<FolderListing>(`collab/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`)
+    },
+    async recentFolders() {
+      return (await request<{ folders?: RecentFolder[] }>('collab/api/folders/recent')).folders ?? []
+    },
     async renewRoom(roomId) {
       await request(`collab/api/rooms/${roomId}/renew`, json('POST', {}))
+    },
+    async listAccounts() {
+      return (await request<{ clis?: CliAccounts[] }>('collab/api/accounts')).clis ?? []
+    },
+    async selectAccount(cli, id) {
+      await request('collab/api/accounts/select', json('POST', { cli, id }))
+    },
+    async addAccount(cli, roomId) {
+      await request('collab/api/accounts/add', json('POST', { cli, room_id: roomId }))
+    },
+    async memberQuota(id) {
+      return (await request<{ quota?: import('../shared/quota.ts').Quota | null }>(`collab/api/members/${encodeURIComponent(id)}/quota`)).quota ?? null
+    },
+    async memberHeartbeat(id) {
+      return (await request<{ heartbeat: import('../shared/HeartbeatControl.tsx').Heartbeat | null }>(`collab/api/members/${encodeURIComponent(id)}/heartbeat`)).heartbeat
+    },
+    async setMemberHeartbeat(id, mins) {
+      return (await request<{ heartbeat: import('../shared/HeartbeatControl.tsx').Heartbeat | null }>(`collab/api/members/${encodeURIComponent(id)}/heartbeat`, json('PATCH', { interval_mins: mins, room: snapshot.roomId }))).heartbeat
+    },
+    async decideJoin(id, approve) {
+      await request(`collab/api/pair/joins/${encodeURIComponent(id)}`, json('POST', { approve }))
+    },
+    async inboxCount() {
+      // The old page's pollInbox (dsh/collab/page.html): the management inbox's items; anything else reads as none.
+      try {
+        const body = await request<{ data?: { items?: unknown[] } }>('collab/panel/api/v1/team/inbox', { headers: { accept: 'application/json' } })
+        return body.data?.items?.length ?? 0
+      } catch (error) {
+        void error
+        return 0
+      }
     },
     async decidePermission(messageId, decision) {
       const owner = lifetime

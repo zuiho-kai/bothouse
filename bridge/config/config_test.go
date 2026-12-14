@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -2845,16 +2846,12 @@ func TestSaveProjectSettings_ExtraFields(t *testing.T) {
 	configPath := writeConfigFixture(t, feishuConfigFixture)
 	patchConfigPath(t, configPath)
 
-	show := true
-	hideWorkdir := false
 	wd := "/tmp/patched"
 	mode := "yolo"
 	err := SaveProjectSettings("alpha", ProjectSettingsUpdate{
-		WorkDir:              &wd,
-		Mode:                 &mode,
-		ShowContextIndicator: &show,
-		ShowWorkdirIndicator: &hideWorkdir,
-		PlatformAllowFrom:    map[string]string{"telegram": "u1", "Feishu": "u2"},
+		WorkDir:           &wd,
+		Mode:              &mode,
+		PlatformAllowFrom: map[string]string{"telegram": "u1", "Feishu": "u2"},
 	})
 	if err != nil {
 		t.Fatalf("SaveProjectSettings: %v", err)
@@ -2868,17 +2865,66 @@ func TestSaveProjectSettings_ExtraFields(t *testing.T) {
 	if stringMapValue(proj.Agent.Options, "mode") != mode {
 		t.Fatalf("mode = %q, want %q", stringMapValue(proj.Agent.Options, "mode"), mode)
 	}
-	if proj.ShowContextIndicator == nil || !*proj.ShowContextIndicator {
-		t.Fatalf("ShowContextIndicator = %v, want true", proj.ShowContextIndicator)
-	}
-	if proj.ShowWorkdirIndicator == nil || *proj.ShowWorkdirIndicator {
-		t.Fatalf("ShowWorkdirIndicator = %v, want false (per patch)", proj.ShowWorkdirIndicator)
-	}
 	if stringMapValue(proj.Platforms[0].Options, "allow_from") != "u1" {
 		t.Fatalf("telegram allow_from = %q, want u1", stringMapValue(proj.Platforms[0].Options, "allow_from"))
 	}
 	if stringMapValue(proj.Platforms[1].Options, "allow_from") != "u2" {
 		t.Fatalf("feishu allow_from = %q, want u2", stringMapValue(proj.Platforms[1].Options, "allow_from"))
+	}
+}
+
+func TestSaveProjectSettings_PlatformAllowFromMatchesCustomNameAndUsers(t *testing.T) {
+	fixture := `
+[[projects]]
+name = "alpha"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "cloud_web"
+[projects.platforms.options]
+name = "deskA"
+allow_from = "u1"
+
+[[projects.platforms]]
+type = "cloud_web"
+[projects.platforms.options]
+name = "deskB"
+allow_from = "u2"
+`
+	configPath := writeConfigFixture(t, fixture)
+	patchConfigPath(t, configPath)
+
+	maxMsg := 5
+	winSecs := 30
+	err := SaveProjectSettings("alpha", ProjectSettingsUpdate{
+		PlatformAllowFrom: map[string]string{"deskA": "u1,u3"},
+		Users: &UsersConfig{
+			DefaultRole: "guest",
+			Roles: map[string]RoleConfig{
+				"guest": {
+					UserIDs:          []string{"u1"},
+					DisabledCommands: []string{"shell"},
+					RateLimit:        &RateLimitConfig{MaxMessages: &maxMsg, WindowSecs: &winSecs},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveProjectSettings: %v", err)
+	}
+
+	cfg := readConfigFixture(t, configPath)
+	proj := cfg.Projects[0]
+	if got := stringMapValue(proj.Platforms[0].Options, "allow_from"); got != "u1,u3" {
+		t.Fatalf("deskA allow_from = %q, want u1,u3", got)
+	}
+	if got := stringMapValue(proj.Platforms[1].Options, "allow_from"); got != "u2" {
+		t.Fatalf("deskB allow_from = %q, want u2 (must not be overwritten)", got)
+	}
+	if proj.Users == nil || proj.Users.DefaultRole != "guest" || len(proj.Users.Roles["guest"].DisabledCommands) != 1 {
+		t.Fatalf("persisted Users = %#v", proj.Users)
 	}
 }
 
@@ -3036,6 +3082,86 @@ func TestFormatConfigFile(t *testing.T) {
 			t.Error("expected error for invalid TOML")
 		}
 	})
+}
+
+func TestConfigFormattingPreservesMultilineStrings(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt string
+	}{
+		{"literal", "'''\nKeep these instructions.  \n[example]\n[next]\n\n\nFinish.\t\n'''"},
+		{"basic", "\"\"\"\nKeep these instructions.  \n[example]\n[next]\n\n\nFinish.\t\n\"\"\""},
+		{"escaped delimiter", `"""
+Escaped \""" delimiter
+[example]
+[next]
+
+
+Finish.
+"""`},
+		{"line continuation", `"""
+Keep \
+
+  these instructions.
+[example]
+[next]
+"""`},
+		{"quotes at end", `"""
+[example]
+[next]
+Finish."""""`},
+		{"single line quotes and comments", `"the ''' and \"\"\" are text" # ''' and """
+other = 'literal """ text'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := "language = \"en\"\n\n[[projects]]\nname = \"demo\"\n[projects.agent]\ntype = \"codex\"\n[projects.agent.options]\nsystem_prompt = " + tc.prompt + "\n\n[[projects.platforms]]\ntype = \"telegram\"\n[projects.platforms.options]\ntoken = \"test-only\"\n"
+			for _, operation := range []string{"format", "save language"} {
+				t.Run(operation, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "config.toml")
+					if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					var want map[string]any
+					if _, err := toml.Decode(original, &want); err != nil {
+						t.Fatalf("invalid fixture: %v", err)
+					}
+					if operation == "format" {
+						if err := FormatConfigFile(path); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						oldPath := ConfigPath
+						ConfigPath = path
+						t.Cleanup(func() { ConfigPath = oldPath })
+						if err := SaveLanguage("zh"); err != nil {
+							t.Fatal(err)
+						}
+						want["language"] = "zh"
+					}
+					var got map[string]any
+					if _, err := toml.DecodeFile(path, &got); err != nil {
+						t.Fatalf("written config is invalid TOML: %v", err)
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("config values changed: got %#v; want %#v", got, want)
+					}
+					before, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := FormatConfigFile(path); err != nil {
+						t.Fatal(err)
+					}
+					after, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(before) != string(after) {
+						t.Fatal("formatting is not idempotent")
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestResolveProviderRefs(t *testing.T) {
@@ -3662,5 +3788,124 @@ bot_token = "token_xxx"
 	}
 	if ig.OutDir != filepath.Join(home, "pictures/gen") {
 		t.Fatalf("out_dir not expanded: %q", ig.OutDir)
+	}
+}
+
+func TestProviderConfig_SaveProviderAPIKey(t *testing.T) {
+	writeTestConfig(t, providerConfigTOML)
+
+	if err := SaveProviderAPIKey("demo", "backup", "sk-new"); err != nil {
+		t.Fatalf("SaveProviderAPIKey() error: %v", err)
+	}
+	cfg := readTestConfig(t)
+	if got := cfg.Projects[0].Agent.Providers[1].APIKey; got != "sk-new" {
+		t.Fatalf("backup api_key = %q, want sk-new", got)
+	}
+	if got := cfg.Projects[0].Agent.Providers[0].APIKey; got != "sk-primary" {
+		t.Fatalf("primary api_key = %q, want unchanged", got)
+	}
+	if err := SaveProviderAPIKey("demo", "missing", "sk-x"); err == nil {
+		t.Fatal("SaveProviderAPIKey() missing provider: expected error")
+	}
+}
+
+func TestSaveAgentEnv(t *testing.T) {
+	const withEnv = `# top comment
+[[projects]]
+name = "other"
+
+  [projects.agent]
+    type = "claudecode"
+
+    [projects.agent.options]
+      work_dir = "/tmp/o"
+
+      [projects.agent.options.env]
+        RELAY_API_KEY = "other-key"
+
+  [[projects.platforms]]
+    type = "discord"
+
+[[projects]]
+name = "jingyu"
+
+  [projects.agent]
+    type = "dsh"
+
+    [projects.agent.options]
+      cmd = "dsh" # keep me
+      args = ["--profile", "acp"]
+
+      [projects.agent.options.env]
+        DSH_HOME = "/h/.dsh"
+        RELAY_API_KEY = "old"
+
+  [[projects.platforms]]
+    type = "discord"
+`
+	writeTestConfig(t, withEnv)
+	if err := SaveAgentEnv("jingyu", "RELAY_API_KEY", "sk-new"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := func(i int) map[string]any { m, _ := cfg.Projects[i].Agent.Options["env"].(map[string]any); return m }
+	if env(1)["RELAY_API_KEY"] != "sk-new" || env(1)["DSH_HOME"] != "/h/.dsh" || env(0)["RELAY_API_KEY"] != "other-key" {
+		t.Fatalf("env = %v / %v", env(0), env(1))
+	}
+	raw, _ := os.ReadFile(ConfigPath)
+	if !strings.Contains(string(raw), "# keep me") || !strings.Contains(string(raw), "# top comment") || strings.Contains(string(raw), `"old"`) {
+		t.Fatalf("config text:\n%s", raw)
+	}
+	if len(cfg.Projects[1].Platforms) != 1 {
+		t.Fatalf("platforms = %v", cfg.Projects[1].Platforms)
+	}
+
+	// a new variable is added; a role without an env table gets one
+	if err := SaveAgentEnv("jingyu", "DSH_WIZARD_API_KEY", "sk-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveAgentEnv("other", "DEEPSEEK_API_KEY", "sk-3"); err != nil {
+		t.Fatal(err)
+	}
+	noEnv := strings.Replace(withEnv, "      [projects.agent.options.env]\n        RELAY_API_KEY = \"other-key\"\n", "", 1)
+	cfg, _ = Load(ConfigPath)
+	if env(1)["DSH_WIZARD_API_KEY"] != "sk-2" || env(1)["RELAY_API_KEY"] != "sk-new" || env(0)["DEEPSEEK_API_KEY"] != "sk-3" {
+		t.Fatalf("env = %v / %v", env(0), env(1))
+	}
+	writeTestConfig(t, noEnv)
+	if err := SaveAgentEnv("other", "DEEPSEEK_API_KEY", "sk-4"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = Load(ConfigPath)
+	if env(0)["DEEPSEEK_API_KEY"] != "sk-4" || cfg.Projects[0].Agent.Options["work_dir"] != "/tmp/o" || env(1)["RELAY_API_KEY"] != "old" {
+		t.Fatalf("env = %v / %v", env(0), env(1))
+	}
+
+	// refused: inline env, unknown role, a name that is not a plain key
+	writeTestConfig(t, "[[projects]]\nname = \"x\"\n[projects.agent]\ntype = \"dsh\"\n[projects.agent.options]\nenv = { A = \"1\" }\n")
+	if err := SaveAgentEnv("x", "A", "2"); err == nil || !strings.Contains(err.Error(), "inline") {
+		t.Fatalf("inline env: %v", err)
+	}
+	if err := SaveAgentEnv("nope", "A", "2"); err == nil {
+		t.Fatal("unknown role saved")
+	}
+	if err := SaveAgentEnv("x", "A B", "2"); err == nil {
+		t.Fatal("bad name saved")
+	}
+}
+
+// The reply footer (model · usage · context %) is on unless display.reply_footer = false.
+func TestEffectiveDisplayReplyFooterDefaultsOn(t *testing.T) {
+	off := false
+	_, _, _, _, _, _, footer, _ := EffectiveDisplay(&Config{}, &ProjectConfig{})
+	if !footer {
+		t.Fatal("an empty config must append the reply footer")
+	}
+	_, _, _, _, _, _, footer, _ = EffectiveDisplay(&Config{Display: DisplayConfig{ReplyFooter: &off}}, &ProjectConfig{})
+	if footer {
+		t.Fatal("display.reply_footer = false must hide the reply footer")
 	}
 }

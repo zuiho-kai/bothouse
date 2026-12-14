@@ -8,7 +8,7 @@
  * 打包二进制统一走 npmmirror 镜像，因为本机 github.com 不通。
  * @module dsh-pet/scripts/dist
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -61,6 +61,14 @@ if (target !== 'dir') {
 }
 
 const electronDist = resolveElectronDist();
+// These generated scripts are excluded from Git and needed by the desktop window and tray.
+const desktopCore = spawnSync(process.execPath, [join(here, 'build-desktop-core.mjs')], {
+  cwd: root,
+  stdio: 'inherit',
+});
+if (desktopCore.error) throw desktopCore.error;
+if (desktopCore.status !== 0) process.exit(desktopCore.status ?? 1);
+
 /** mirror 默认 npmmirror：本机 github.com 不通；CI 上可用环境变量覆盖成官方源 */
 const env = {
   ...process.env,

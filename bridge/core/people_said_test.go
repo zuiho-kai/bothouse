@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -71,15 +72,47 @@ func TestTurnContextSendsSender(t *testing.T) {
 	e.SetGate(srv.URL+"/decide", 1000, "reply")
 	sess := &Session{AgentSessionID: "a1"}
 	msg := &Message{Platform: "discord", UserID: "42", UserName: "zzzx0757"}
-	out := e.withTurnBlocksRef(sess, "discord:c1", "hi", personKey(msg), "hi", true, nil)
+	out := e.withTurnBlocksRef(sess, "discord:c1", "hi", personKey(msg), "user", "hi", true, nil)
 	if s := <-got; s != "discord-42" {
 		t.Fatalf("sender = %q", s)
 	}
 	if !strings.Contains(out, "zzzx0757 的画像") {
 		t.Fatalf("turn content:\n%s", out)
 	}
-	_ = e.withTurnBlocksRef(&Session{AgentSessionID: "a2"}, "discord:c1", "tick", personKey(&Message{Platform: "discord", UserID: "cron"}), "tick", true, nil)
+	_ = e.withTurnBlocksRef(&Session{AgentSessionID: "a2"}, "discord:c1", "tick", personKey(&Message{Platform: "discord", UserID: "cron"}), "cron", "tick", true, nil)
 	if s := <-got; s != "" {
 		t.Fatalf("cron turn sender = %q", s)
+	}
+}
+
+// The gate skips the by-the-words search on cron/timer/heartbeat turns (ctxsvc SCHED_TRIGGERS), so the request must
+// say what started the turn; sender "" alone is also empty for handoffs and relays.
+func TestGateContextRequestCarriesTurnTrigger(t *testing.T) {
+	got := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got <- req["trigger"]
+		_, _ = w.Write([]byte(`{"wiki":[]}`))
+	}))
+	defer srv.Close()
+	e := NewEngine("test", &stubAgent{}, []Platform{&stubPlatformEngine{n: "x"}}, "", LangEnglish)
+	defer e.Stop()
+	e.SetGate(srv.URL+"/decide", 1000, "reply")
+	for i, c := range []struct {
+		msg  *Message
+		want string
+	}{
+		{&Message{Platform: "discord", UserID: "42"}, TurnTriggerUser},
+		{&Message{Platform: "discord", UserID: "cron", turnTrigger: TurnTriggerCron}, TurnTriggerCron},
+		{&Message{Platform: "discord", UserID: "timer", turnTrigger: TurnTriggerTimer}, TurnTriggerTimer},
+		{&Message{Platform: "discord", UserID: "handoff", turnTrigger: TurnTriggerWorkspace}, TurnTriggerWorkspace},
+		{&Message{Platform: "discord", UserID: "heartbeat"}, TurnTriggerHeartbeat},
+	} {
+		sess := &Session{AgentSessionID: fmt.Sprintf("a%d", i)}
+		_ = e.withTurnBlocksRef(sess, "discord:c1", "q", personKey(c.msg), turnTriggerOf(c.msg), "q", true, nil)
+		if g := <-got; g != c.want {
+			t.Fatalf("case %d: trigger = %q, want %q", i, g, c.want)
+		}
 	}
 }

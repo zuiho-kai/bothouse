@@ -161,7 +161,7 @@ func (s *APIServer) handleProactiveLevel(w http.ResponseWriter, r *http.Request)
 	chat := proactiveChat(req.SessionKey)
 	res := ProactiveLevelResult{Chat: chat}
 	if !e.proactiveOn.Load() {
-		res.Note = "主动消息控量现在是关的（[proactive] enabled），档位已记下，打开后生效"
+		res.Note = "主动消息控量现在是关的（[proactive] enabled），档位已记下，打开后生效；工作区进度播报现在就照这个档位"
 	}
 	if r.Method == http.MethodGet {
 		e.proactive.mu.Lock()

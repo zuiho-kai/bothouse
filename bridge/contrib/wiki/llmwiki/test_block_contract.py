@@ -105,7 +105,7 @@ class BlockContract(unittest.TestCase):
     def test_split_batches_keep_accepted_commits_after_a_later_batch_fails(self):
         pages = [f"misc/p{n}.md" for n in range(7)]
         for page in pages:
-            (self.repo / page).write_text(PAGE + FACT)
+            (self.repo / page).write_text(PAGE + FACT + '- another fact\n')
         with (self.repo / "misc/README.md").open("a") as stream:
             for page in pages:
                 stream.write(f"- [{Path(page).stem}]({Path(page).name}) — synthetic page\n")
@@ -124,9 +124,9 @@ class BlockContract(unittest.TestCase):
             # the retry policy gives a failed batch three more calls from the round baseline before the pass fails
             if any(page + ": 100/100" in instruction for page in pages[3:6]):
                 return False, "synthetic upstream failure", 0
-            with (I.WORK / "log.md").open("a") as stream:
-                stream.write(f"\naccepted split batch {len(seen)}\n")
-            return True, I.block_contract.PLAN_PREFIX + json.dumps(dict(moves=[], updates=[])), 0
+            (I.WORK / 'log.md').write_text('model edits must be discarded')
+            return True, json.dumps({'pages': [dict(page=page, parts=[dict(name='part' + Path(page).stem,
+                                desc='another topic', groups=[2])]) for page in seen[-1]]}), 0
 
         with patch.object(I, "family_pass"), patch.object(I.lint, "tree", return_value=[]), \
                 patch.object(I.consolidate, "pinned", return_value=[]), \
@@ -138,9 +138,27 @@ class BlockContract(unittest.TestCase):
             db.close()
         self.assertEqual(seen, [pages[:3]] + [pages[3:6]] * 4 + [pages[6:]])
         text = (self.repo / "log.md").read_text()
-        self.assertIn("accepted split batch 1", text)
-        self.assertIn("accepted split batch 6", text)
-        self.assertNotIn("accepted split batch 2", text)
+        self.assertIn('restructure | split misc/p0', text)
+        self.assertIn('restructure | split misc/p6', text)
+        self.assertNotIn('restructure | split misc/p3', text)
+        self.assertNotIn('model edits', text)
+
+    def test_split_group_is_indivisible_and_invalid_plans_write_nothing(self):
+        page = 'misc/source.md'
+        text = PAGE + '- one <!-- 帖 t0123456789·1楼 -->\n' + FACT + '## 历史\n- two <!-- 帖 t0123456789·2楼 -->\n'
+        (self.repo / page).write_text(text)
+        self.commit('thread across sections')
+        units = I.block_contract.split_units(I.block_contract.blocks(page, text))
+        self.assertEqual([len(unit) for unit in units], [2, 1])
+        sources = {page: (text, units)}
+        part = dict(name='detail', desc='split', groups=[1])
+        for answer in ['bad JSON', json.dumps(dict(pages=[dict(page=page, parts=[part, dict(part, name='other')])]))]:
+            self.assertTrue(I.apply_split_plan(answer, sources, False))
+            self.assertEqual(self.git('status', '--porcelain'), '')
+        answer = json.dumps(dict(pages=[dict(page=page, parts=[part])]))
+        self.assertEqual(I.apply_split_plan(answer, sources, False), '')
+        self.assertEqual((self.repo / 'misc/source/detail.md').read_text().count('帖 t0123456789'), 2)
+        self.assertIn(FACT, (self.repo / 'misc/source/source.md').read_text())
 
     def test_program_moves_one_occurrence_and_delivery_has_contract(self):
         with patch.object(I, "runner", return_value=self.move_model):
@@ -213,6 +231,20 @@ class BlockContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "indexed"):
             c.check(self.repo, coverage, final, "restructure")
 
+    def test_orphan_already_in_main_does_not_refuse_an_unrelated_candidate(self):
+        # #2492 12-07: wechat-reads-1206.md was committed without its README line; every batch was refused for its
+        # 12 blocks (「has no declared searchable destination」) and 34 sessions paused
+        c = I.block_contract
+        (self.repo / "misc/orphan.md").write_text(PAGE + "- orphan fact\n", encoding="utf-8")
+        self.commit("hand commit without README line")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        files = c.working_tree(self.repo)
+        files["misc/source.md"] += "- a new fact from this batch\n"
+        self.assertEqual(c.check(self.repo, coverage, files), [])
+        lost = dict(files)
+        lost["misc/orphan.md"] = PAGE  # the candidate itself dropping the orphan's block is still refused
+        self.assertTrue(any("orphan fact" in e or "misc/orphan.md" in e for e in c.check(self.repo, coverage, lost)))
+
     def test_pending_move_survives_two_main_advances_without_duplicate_source(self):
         (self.repo / "misc/other.md").write_text(PAGE + "- unrelated original fact\n", encoding="utf-8")
         with (self.repo / "misc/README.md").open("a", encoding="utf-8") as f:
@@ -244,42 +276,24 @@ class BlockContract(unittest.TestCase):
         self.assertEqual(db.execute("select count(*) from ingested").fetchone(), (1,))
         db.close()
 
-    def test_conflicting_pending_index_enters_repair_and_keeps_both_sides(self):
+    def test_conflicting_pending_runs_fresh_on_main_and_keeps_old_candidate(self):
+        # #2492: split-full's repair round 「Resolve saved candidate conflict markers」 never landed 12-05..12-07;
+        # a conflicted candidate now runs fresh on current main, like apply passes since #2326
         with patch.object(I, 'runner', return_value=self.move_model), patch.object(I, 'deliver', return_value=[]):
             self.assertFalse(I.model_pass('pending index', 'move', engine='fake', kind='restructure'))
+        key = I.block_contract.digest(['pending index', 'restructure', None])
+        saved = self.git('rev-parse', 'refs/wiki-ingest/pending/' + key)
         (self.repo / 'misc/README.md').write_text('# Misc\n- [source](source.md) — updated description\n')
         self.commit('new main changes the same index line')
-        calls = []
-
-        def repair(*args, **kwargs):
-            calls.append(kwargs.get('label'))
-            (I.WORK / 'misc/README.md').write_text(
-                '# Misc\n- [source](source.md) — updated description\n- [dest](dest.md) — destination\n')
-            return True, '', 0
-
-        with patch.object(I, 'runner', return_value=repair):
+        self.calls.clear()
+        with patch.object(I, 'runner', return_value=self.move_model):
             self.assertEqual(I.model_pass('pending index', 'move', engine='fake', kind='restructure'), 'changed')
-        self.assertEqual(calls, ['pending index fix'])
+        self.assertEqual(self.calls, ['pending index'])  # a fresh call, no conflict-repair round
         self.assertIn('updated description', (self.repo / 'misc/README.md').read_text())
         self.assertEqual((self.repo / 'misc/source.md').read_text().count(FACT), 1)
         self.assertEqual((self.repo / 'misc/dest.md').read_text().count(FACT), 1)
-
-    def test_unresolved_pending_conflict_keeps_candidate_and_offsets(self):
-        with patch.object(I, 'runner', return_value=self.move_model), patch.object(I, 'deliver', return_value=[]):
-            self.assertFalse(I.model_pass('pending conflict', 'move', engine='fake', kind='restructure'))
-        (self.repo / 'misc/README.md').write_text('# Misc\n- [source](source.md) — newer description\n')
-        head = self.commit('overlapping main edit')
-        calls = []
-
-        def unresolved(*args, **kwargs):
-            calls.append(True)
-            return True, '', 0
-
-        with patch.object(I, 'runner', return_value=unresolved):
-            self.assertFalse(I.model_pass('pending conflict', 'move', engine='fake', kind='restructure'))
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
-        self.assertIn('conflict markers', I.LOG.read_text())
+        self.assertEqual(self.git('rev-parse', f'refs/wiki-ingest/stale/{key}/{saved}'), saved)
+        self.assertIn('conflicts with main', I.LOG.read_text())
 
     def test_rule_classifier_uses_callers_effort_instead_of_global_max(self):
         with patch.object(I, 'DREAM_ENGINE', 'codex:high'), patch.object(I, 'EFFORT', 'max'), \
@@ -334,6 +348,58 @@ class BlockContract(unittest.TestCase):
         self.assertTrue(any('no declared searchable destination' in error
                             for error in c.check(self.repo, coverage, files, 'restructure')))
 
+    def test_split_program_places_bytes_after_model_copies_renamed_page(self):
+        # #2508 12-07: the model moved X.md to X/X.md with every block AND declared moves of some blocks to a part
+        # page: 65 duplicates, 「pure split body multiset differs」 every round. It also typed a pointer line.
+        c = I.block_contract
+        other = "- synthetic budget: 4 units\n"
+        (self.repo / "misc/source.md").write_text(PAGE + FACT + other)
+        self.commit("two facts")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        coverage["kind"] = "restructure"
+        (self.repo / "misc/source").mkdir()
+        self.git("mv", "misc/source.md", "misc/source/source.md")
+        (self.repo / "misc/source/source.md").write_text(PAGE + FACT + other + "- 分页见 [[part]]\n")
+        (self.repo / "misc/source/part.md").write_text(PAGE + FACT)
+        (self.repo / "misc/source/README.md").write_text(
+            "# Source\n- [source](source.md) — overview\n- [part](part.md) — part\n")
+        (self.repo / "misc/README.md").write_text("# Misc\n- [source](source/README.md) — synthetic source\n")
+        refs = c.catalog(self.repo, self.repo, coverage)
+        catalog = json.loads((self.repo / c.CATALOG).read_text())
+        ref = next(r["ref"] for r in catalog["blocks"] if r["text"] == FACT.strip())
+        coverage["plan"] = c.plan_output(c.PLAN_PREFIX + json.dumps(dict(
+            moves=[dict(block=ref, to="misc/source/part.md", section="## 关键事实")], updates=[])), refs)
+        files = c.working_tree(self.repo)
+        coverage["plan"] = c.own_split(self.repo, coverage, files)
+        final = c.render(self.repo, coverage, files, "restructure")
+        self.assertEqual(c.check(self.repo, coverage, final, "restructure"), [])
+        self.assertNotIn(FACT, final["misc/source/source.md"])
+        self.assertIn(other, final["misc/source/source.md"])
+        self.assertNotIn("分页见", final["misc/source/source.md"])
+        self.assertEqual(c.render(self.repo, coverage, final, "restructure"), final)
+
+    def test_split_keeps_a_thread_on_one_page(self):
+        # #2508: a plan that sends one floor of a 帖 elsewhere is completed so the whole 帖 lands on one page
+        c = I.block_contract
+        tag = lambda n: f" <!-- 帖 t0123456789·{n}楼 -->"
+        floors = [f"- synthetic thread floor {n}{tag(n)}\n" for n in (1, 2, 3)]
+        (self.repo / "misc/source.md").write_text(PAGE + "".join(floors))
+        (self.repo / "misc/dest.md").write_text(PAGE)
+        with (self.repo / "misc/README.md").open("a") as f:
+            f.write("- [dest](dest.md) — destination\n")
+        self.commit("one thread")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        by_id, _ = c.inventory(self.repo, coverage["sources"])
+        moved = [i for i, r in by_id.items() if "floor 1" in r["text"] or "floor 2" in r["text"]]
+        coverage["plan"] = dict(moves=[dict(block=i, to="misc/dest.md", section="## 关键事实") for i in moved],
+                                updates=[])
+        files = c.working_tree(self.repo)
+        coverage["plan"] = c.own_split(self.repo, coverage, files)
+        final = c.render(self.repo, coverage, files, "restructure")
+        self.assertEqual(c.check(self.repo, coverage, final, "restructure"), [])
+        self.assertEqual(final["misc/dest.md"].count("t0123456789"), 3)
+        self.assertNotIn("t0123456789", final["misc/source.md"])
+
     def test_pending_rebase_does_not_blame_candidate_for_main_in_place_rewrites(self):
         # #2126: a reflection saved a day earlier was held for every block that later ingests rewrote on main
         c = I.block_contract
@@ -348,14 +414,32 @@ class BlockContract(unittest.TestCase):
         errors = c.check(self.repo, coverage, c.working_tree(self.repo), "restructure")
         self.assertTrue(any("missing" in e or "no declared searchable destination" in e for e in errors), errors)
 
-    def test_historical_paths_require_a_declared_accepted_relocation(self):
+    def test_main_relocation_without_trailer_counts_for_older_sources(self):
+        # #2326: a page or line moved by an ordinary commit (a person, wiki-commit) carries no coverage trailer; the
+        # pending reflections of 12-02 and 12-03 were refused for blocks main had only moved. Main's own snapshot is
+        # checked in full, so its new place is the destination; a candidate that drops it there is still caught.
         before = self.git("rev-parse", "HEAD")
         self.git("mv", "misc/source.md", "misc/renamed.md")
         (self.repo / "misc/README.md").write_text("# Misc\n- [renamed](renamed.md) — renamed page\n")
         after = self.commit("unrecorded relocation")
         coverage = I.block_contract.freeze(self.repo, [before, after])
+        self.assertEqual(I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo),
+                                                "restructure"), [])
+        (self.repo / "misc/renamed.md").write_text(PAGE + FACT)
         errors = I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo), "restructure")
-        self.assertTrue(any("no declared searchable destination" in error for error in errors))
+        self.assertTrue(any("missing" in e or "no declared searchable destination" in e for e in errors), errors)
+
+    def test_a_relocation_only_the_older_source_saw_still_needs_a_declaration(self):
+        # the exemption is main's own placement: text moved somewhere main does not have it is still refused
+        before = self.git("rev-parse", "HEAD")
+        (self.repo / "misc/other.md").write_text(PAGE + "- unrelated\n")
+        (self.repo / "misc/README.md").write_text("# Misc\n- [source](source.md) — s\n- [other](other.md) — o\n")
+        after = self.commit("main adds an unrelated page")
+        coverage = I.block_contract.freeze(self.repo, [before, after])
+        (self.repo / "misc/source.md").write_text(PAGE)
+        (self.repo / "misc/other.md").write_text(PAGE + "- unrelated\n" + FACT + FACT)
+        errors = I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo), "restructure")
+        self.assertTrue(any("no declared searchable destination" in e for e in errors), errors)
 
     def test_update_waits_for_exact_tree_review_and_resumes_without_model(self):
         policy = patch.dict(I.CFG, fact_update_review=True)

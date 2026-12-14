@@ -10,8 +10,8 @@ import (
 
 // #2091: human mentions are gated at the bridge so ordinary bot replies never ping a human
 // (the <@id> text stays visible, while Discord allowed_mentions omits human users). Only two
-// explicit exits allow human pings: task release posts (ws-pass / timeout report, controlled by
-// mention_assigner) and decision asks (ws-forward --ask-user / bothouse send --ask-user).
+// explicit exits allow human pings: task release posts (th ok / timeout report, controlled by
+// mention_assigner) and decision asks (th ask / bothouse send --ask-user).
 
 type allowHumanMentionsKey struct{}
 
@@ -229,7 +229,8 @@ func (e *Engine) ownerUserForSession(sessionKey string) (string, string) {
 }
 
 // prepareAskUserMention prepares an explicit --ask-user send: it allows mentions of the named
-// human(s) (from atUsers or <@id> in message), or prepends the project owner when none is named.
+// human(s) (from atUsers or <@id> in message), else whoever set task taskID (askUser, #2345), or
+// prepends the project owner when none of those is known.
 // Any user already mentioned by this bot in this channel within humanMentionDedupWindow stays as
 // plain text without triggering a second notification.
 func (e *Engine) prepareAskUserMention(sessionKey, message string, atUsers []string, taskID int) (string, []string) {
@@ -251,6 +252,19 @@ func (e *Engine) prepareAskUserMention(sessionKey, message string, atUsers []str
 	}
 	for _, id := range extractMentionUserIDs(message) {
 		add(id)
+	}
+	if len(targets) == 0 && taskID > 0 {
+		// A question about a task goes to whoever set it, not the owner (#2345).
+		if platName, _ := e.ownerUserForSession(sessionKey); platName != "" {
+			if p := e.platformForName(platName); p != nil {
+				if u := askUser(p, e.boardItemByID(taskID), e.dmUser()); u != "" {
+					add(u)
+					if m := watchMention(platName, u); m != "" && message != "" {
+						message = m + " " + message
+					}
+				}
+			}
+		}
 	}
 	if len(targets) == 0 {
 		if platName, owner := e.ownerUserForSession(sessionKey); owner != "" {

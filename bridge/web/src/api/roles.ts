@@ -17,6 +17,8 @@ export interface RoleQuotaWindow {
 }
 
 export interface RoleQuota {
+  kind?: 'api';
+  balance?: { amount: number; currency: string } | null;
   windows?: RoleQuotaWindow[];
 }
 
@@ -28,6 +30,7 @@ export interface RoleInfo {
   model: string;
   conversation_model?: string;
   online: boolean;
+  login?: string;
   busy: boolean;
   current_task: string;
   paused: boolean;
@@ -40,6 +43,11 @@ export interface RoleInfo {
 
 export async function listRoles(): Promise<{ roles: RoleInfo[]; dsh?: { status: 'running' | 'stopped' | 'error'; error?: string } }> {
   return api.get('/roles');
+}
+
+export async function getRoleBalance(name: string): Promise<RoleQuota> {
+  const data = await api.get<{ quota: RoleQuota }>('/roles/' + encodeURIComponent(name) + '/balance');
+  return data.quota;
 }
 
 export async function restartRole(name: string): Promise<{ role: string; status: string; message: string }> {

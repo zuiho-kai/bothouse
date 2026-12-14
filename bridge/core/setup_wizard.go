@@ -125,8 +125,8 @@ type WizardRole struct {
 	EditPersona     bool              `json:"edit_persona,omitempty"` // an existing bot's persona file is only written when this is true
 	ReplyLanguage   string            `json:"reply_language,omitempty"`
 	Provider        *WizardProvider   `json:"provider,omitempty"` // nil = the CLI's own local login
-	// Model: the agent's model option ("" = leave). DSH takes its ACP model value, `["<provider route>","<model>"]`.
-	Model string `json:"model,omitempty"`
+	// Model is the agent's model option. DSH takes its ACP model value, or "" to follow its default.
+	Model *string `json:"model,omitempty"`
 	// Library picks; nil / "" = keep what the state already has for this project.
 	PersonaPreset *string `json:"persona_preset,omitempty"` // library persona slug ("" via pointer = clear)
 	Avatar        *string `json:"avatar,omitempty"`         // library avatar slug ("" via pointer = clear)
@@ -454,7 +454,6 @@ func LoadJevConfig(dataDir string) (JevConfig, bool) {
 	ok := readJSONFile(filepath.Join(dataDir, jevFile), &j) && j.URL != ""
 	return j, ok
 }
-
 
 // SystemReplyLanguage is the reply-language code of the process locale (LC_ALL / LC_MESSAGES /
 // LANG, e.g. "ja_JP.UTF-8" → "ja"); "C", "POSIX" or none → "en".
@@ -815,7 +814,7 @@ type wizardPlan struct {
 }
 
 // makeRoleDir creates a role's work_dir with its notes/: the lead writes handoff files to
-// notes/<name>.md there (PLAYBOOK, ws-handoff), and a missing notes/ made its first write fail
+// notes/<name>.md there (PLAYBOOK, th give), and a missing notes/ made its first write fail
 // (#597 G38, v0.1.25 web check).
 func makeRoleDir(workDir string) error {
 	return os.MkdirAll(filepath.Join(workDir, "notes"), 0o755)
@@ -1082,7 +1081,7 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 			res.Roles = append(res.Roles, WizardRoleResult{})
 		} else {
 			if isFeishu {
-				// the bot's open_id goes into the team file (who is who for d10 / ws-handoff); not
+				// the bot's open_id goes into the team file (who is who for the collaboration scripts); not
 				// reachable now = the member is written without it, the role is still made
 				f := req.Feishu
 				if id, err := wizardFeishuBotOpenID(ctx, f.AppID, f.AppSecret, f.PlatformType); err == nil {
@@ -1390,14 +1389,20 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 				addStep(res, ts, nil, stepToolsOn(req.Language, t.Enabled, t.PersonaFile))
 			}
 		}
-		if !r.reused && r.project == pl.fallback && LeadToolFS != nil {
-			// Only the new primary role gets collaboration tools.
-			ls := fmt.Sprintf("role %d lead tools", i+1)
-			if tools, err := InstallLeadTools(env.DataDir, r.workDir, r.AgentType); err != nil {
-				addStep(res, ls, err, "")
-			} else {
-				addStep(res, ls, nil, tools["tools_dir"])
-			}
+	}
+
+	for i, r := range pl.roles {
+		if r.project != pl.fallback || len(pl.roles) < 2 || LeadToolFS == nil {
+			continue
+		}
+		// Only the primary role of a team of two or more gets collaboration tools (workspaces, th give):
+		// a lone role has nobody to hand work to, and the block made it open with handoff talk (#2353).
+		// When a second member joins, the existing primary gets them then (the marked block is rewritten in place).
+		ls := fmt.Sprintf("role %d lead tools", i+1)
+		if tools, err := InstallLeadTools(env.DataDir, r.workDir, r.AgentType); err != nil {
+			addStep(res, ls, err, "")
+		} else {
+			addStep(res, ls, nil, tools["tools_dir"])
 		}
 	}
 
@@ -1432,14 +1437,10 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	if (req.Platform == "discord" || cloudWeb || isFeishu) && (len(pl.team) > 1 || len(pl.team) == 1 && !pl.soloShared) && req.gateOn() {
 		after, _ := env.Store.Snapshot()
 		gt := gateTeamJSON(pl.team, pl.fallback, pl.fallbackName, after)
-		path := filepath.Join(env.DataDir, gateTeamFile)
 		var prev map[string]any
-		if readJSONFile(path, &prev) {
-			mergeGateTeam(gt, prev)
-		}
-		// the file is rewritten whole: DSH's members (kind "dsh") go back in as they were
-		keepDSHGateTeamEntries(path, gt)
-		if err := writeJSONFile(path, gt, 0o644); err != nil {
+		readJSONFile(filepath.Join(env.DataDir, gateTeamFile), &prev)
+		keepOtherGateTeams(gt, prev, after, req.Platform)
+		if _, err := saveGateTeam(env.DataDir, gt, nil, false); err != nil {
 			return fail("gate team", err)
 		}
 		addStep(res, "team", nil, stepTeam(req.Language, len(pl.team), pl.fallbackName))
@@ -1514,6 +1515,11 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	}
 	// every new role's own wiki + nightly reflection (core/rolewiki.go); the cron jobs below then run its sub-wiki.sh
 	env.WikiSubScript = applyRoleWikis(ctx, res, env, req, pl, clis)
+	if RoleWikiFS != nil {
+		if _, err := ProductPythonReady(env.DataDir); errors.Is(err, ErrPythonPending) {
+			recordPendingWiki(env, req, pl, wikiSession) // #2353: the bridge makes the wiki steps once Python is there
+		}
+	}
 	applyWizardWiki(res, env, req, pl.fallback, wikiSession)
 	if wikiSession != cloudWebWikiSession { // the hourly check needs a real channel to speak in
 		applyWizardMood(res, env, req, moodRoles, wikiSession)
@@ -1578,8 +1584,7 @@ func DefaultAgentYoloMode(agentType string) string {
 
 // KnownAgentYoloMode is DefaultAgentYoloMode for the agent types whose YOLO mode
 // is known; ok is false for any other type (dsh, acp, …). The upgrade migration
-// adds "yolo" for acp and dsh itself (config.migrationYoloMode), matching
-// DefaultAgentYoloMode; callers here must not guess other types.
+// keeps "workspace-write" for dsh itself (config.migrationYoloMode).
 func KnownAgentYoloMode(agentType string) (mode string, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(agentType)) {
 	case "claudecode", "copilot":
@@ -1927,10 +1932,7 @@ func planWizard(s WizardSnapshot, ids []wizardIdentity, req WizardRequest, state
 		}
 		if !exists {
 			pw.AgentArgs, pw.AgentEnv = r.agentArgs, r.agentEnv
-			pw.AgentOptions = map[string]any{}
-			if mode := DefaultAgentYoloMode(r.AgentType); mode != "" {
-				pw.AgentOptions["mode"] = mode
-			}
+			pw.AgentOptions = map[string]any{"mode": DefaultAgentMode(r.AgentType)}
 			if r.AgentType == "codex" {
 				// The exec backend has no approval path: a command outside its read-only sandbox
 				// is refused with no card to click. app_server asks through a permission card.
@@ -1940,11 +1942,13 @@ func planWizard(s WizardSnapshot, ids []wizardIdentity, req WizardRequest, state
 				}
 			}
 		}
-		if m := strings.TrimSpace(r.Model); m != "" {
-			if pw.AgentOptions == nil {
-				pw.AgentOptions = map[string]any{}
+		if r.Model != nil {
+			if m := strings.TrimSpace(*r.Model); m != "" || r.AgentType == "dsh" {
+				if pw.AgentOptions == nil {
+					pw.AgentOptions = map[string]any{}
+				}
+				pw.AgentOptions["model"] = m
 			}
-			pw.AgentOptions["model"] = m
 		}
 		if cloudWeb {
 			pw.PlatformType = "cloud_web"
@@ -2557,7 +2561,12 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (m *ManagementServer) handleSetupCLIs(w http.ResponseWriter, r *http.Request) {
-	mgmtJSON(w, http.StatusOK, map[string]any{"clis": DetectLocalCLIs(r.Context()), "acp_presets": ACPPresets(r.Context())})
+	mgmtJSON(w, http.StatusOK, map[string]any{"clis": DetectLocalCLIs(r.Context()), "acp_presets": ACPPresets(r.Context()), "supported": SupportedCLIs()})
+}
+
+// handleSetupCLISupported: the list alone (no detection), for pages that only need names, order and install lines.
+func (m *ManagementServer) handleSetupCLISupported(w http.ResponseWriter, r *http.Request) {
+	mgmtJSON(w, http.StatusOK, map[string]any{"supported": SupportedCLIs()})
 }
 
 func (m *ManagementServer) handleSetupMatrix(w http.ResponseWriter, r *http.Request) {
@@ -2956,7 +2965,7 @@ func (m *ManagementServer) handleProjectPersona(w http.ResponseWriter, r *http.R
 // itself: top-level keys (e.g. the workspace channel id "workspace") and, per member, keys the user
 // added by hand (e.g. "wt"). A member is matched by its id, else by its project key / name; what the
 // wizard wrote now always wins. "id" and "workspace" (work dir) are the wizard's own keys and are never
-// carried over: a matched-by-name old member may be a deleted bot (the id comes from planWizard/state only).
+// carried over, nor is "team" (SyncGateTeam): a matched-by-name old member may be a deleted bot (the id comes from planWizard/state only).
 func mergeGateTeam(gt, prev map[string]any) {
 	for k, v := range prev {
 		if _, ok := gt[k]; !ok {
@@ -2990,12 +2999,30 @@ func mergeGateTeam(gt, prev map[string]any) {
 				return o
 			}
 		}
+		// Fall back to alias matching so renaming a member without an id retains preserved metadata.
+		for _, o := range olds {
+			if isDSHEntry(o) {
+				continue
+			}
+			if on, _ := o["name"].(string); on != "" && gateMemberAlias(m, on) {
+				return o
+			}
+			if name != "" && gateMemberAlias(o, name) {
+				return o
+			}
+			for _, alias := range gateMemberAliases(m) {
+				if gateMemberAlias(o, alias) {
+					return o
+				}
+			}
+		}
 		return nil
 	}
 	fill := func(key string, m map[string]any) {
 		if o := find(key, m); o != nil {
 			for k, v := range o {
-				if k == "id" || k == "workspace" {
+				// A configured project is not a native DSH member, and id/workspace belong to the current config.
+				if k == "id" || k == "workspace" || k == "kind" || k == "team" {
 					continue
 				}
 				if _, ok := m[k]; !ok {
@@ -3017,7 +3044,7 @@ func mergeGateTeam(gt, prev map[string]any) {
 }
 
 // warnFeishuBotIDUnknown: the bot's open_id could not be looked up (network, or the app has no bot
-// capability); the role is made, but d10 / ws-handoff cannot tell who she is until a rerun finds it.
+// capability); the role is made, but the collaboration scripts cannot tell who she is until a rerun finds it.
 func warnFeishuBotIDUnknown(lang, project string, err error) WizardWarning {
 	return WizardWarning{Code: "feishu_bot_id_unknown", Project: project, Blocking: false,
 		Message: tr3(lang, "没查到这个飞书机器人的 open_id（"+err.Error()+"），协作脚本暂时认不出她。",
@@ -3031,21 +3058,29 @@ func warnFeishuBotIDUnknown(lang, project string, err error) WizardWarning {
 // wizardFeishuBotOpenID is FeishuBotOpenID; tests swap it (no network in core tests).
 var wizardFeishuBotOpenID = FeishuBotOpenID
 
+func newGateTeamMember(name string, aliases []string, botID, workDir string) map[string]any {
+	m := map[string]any{"name": name, "aliases": aliases}
+	if botID != "" {
+		m["id"] = botID
+	}
+	if workDir != "" {
+		m["workspace"] = workDir
+	}
+	return m
+}
+
 // gateTeamJSON is <data_dir>/gate-team.json, the one team file the gate and the collaboration
-// scripts (contrib/lead/_team.py: d10, ws-handoff) read to know who is who: every member has its
+// scripts (contrib/lead/_team.py) read to know who is who: every member has its
 // platform user id ("id": a Discord bot id, a Feishu open_id, a DSH member id — kept as the string
 // the platform uses, never assumed numeric) and its work directory ("workspace"). Both are left out
 // when the wizard does not know them.
 func gateTeamJSON(team []SetupTeamEntry, fallback, fallbackName string, s WizardSnapshot) map[string]any {
 	member := func(t SetupTeamEntry, name string, aliases []string) map[string]any {
-		m := map[string]any{"name": name, "aliases": aliases}
-		if t.BotID != "" {
-			m["id"] = t.BotID
+		workDir := ""
+		if p, ok := s.project(t.Project); ok {
+			workDir = p.WorkDir
 		}
-		if p, ok := s.project(t.Project); ok && p.WorkDir != "" {
-			m["workspace"] = p.WorkDir
-		}
-		return m
+		return newGateTeamMember(name, aliases, t.BotID, workDir)
 	}
 	subs := map[string]any{}
 	gt := map[string]any{"lead": map[string]any{"name": fallbackName, "aliases": []string{fallback}}, "subs": subs}

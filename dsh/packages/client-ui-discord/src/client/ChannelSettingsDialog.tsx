@@ -94,8 +94,8 @@ export function ChannelSettingsDialog({ room, members, effectiveLead, renameRoom
     }
   }
 
-  return <div className={css.dialogBackdrop} onClick={close}>
-    <section ref={dialogRef} tabIndex={-1} className={`${css.dialog} ${css.settingsDialog}`} role="dialog" aria-modal="true" aria-label={t('channelSettings')} onClick={event => { event.stopPropagation() }} onKeyDown={event => {
+  return <div className={`${css.dialogBackdrop} bh-motion-overlay`} onClick={close}>
+    <section ref={dialogRef} tabIndex={-1} className={`${css.dialog} ${css.settingsDialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={t('channelSettings')} onClick={event => { event.stopPropagation() }} onKeyDown={event => {
       if (event.key === 'Escape') { event.preventDefault(); close() }
       if (event.key !== 'Tab') return
       const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')).filter(control => control.tabIndex >= 0)
@@ -156,21 +156,27 @@ export function ChannelSettingsDialog({ room, members, effectiveLead, renameRoom
           <div className={css.field}>{t('renewConfirm')}</div>
           <div className={css.dialogActions}>
             <button type="button" className={css.secondaryButton} disabled={renewing} onClick={() => { setRenewPending(false) }}>{t('renewLater')}</button>
-            <button type="button" className={css.primaryButton} disabled={renewing} onClick={() => {
+            <button type="button" className={css.primaryButton} disabled={renewing} aria-busy={renewing || undefined} onClick={() => {
               setRenewing(true); setErrors(previous => ({ ...previous, workspace: undefined }))
               renewRoom(room.id).then(() => { setRenewPending(false) }).catch((error: unknown) => {
                 setErrors(previous => ({ ...previous, workspace: errorText(error, t) }))
               }).finally(() => { setRenewing(false) })
-            }}>{t('renewNow')}</button>
+            }}>
+              {renewing && <span className="bh-spinner" aria-hidden="true" />}
+              {t('renewNow')}
+            </button>
           </div>
         </section>}
       </div>
       {(errors[tab] !== undefined || success[tab]) && <div className={css.settingsFeedback}>
-        {errors[tab] !== undefined ? <div className={css.sendError} role="alert">{errors[tab]}</div> : <div className={css.field} role="status">{t('settingsSaved')}</div>}
+        {errors[tab] !== undefined ? <div className="bh-feedback" data-tone="error" role="alert">{errors[tab]}</div> : <div className="bh-feedback" data-tone="success" role="status">{t('settingsSaved')}</div>}
       </div>}
       <div className={css.dialogActions}>
         <button type="button" className={css.secondaryButton} disabled={Object.values(saving).some(Boolean) || renewing} onClick={close}>{t('close')}</button>
-        <button type="submit" form="channel-settings-form" aria-busy={Boolean(saving[tab])} className={css.primaryButton} disabled={saving[tab] || !dirty[tab] || (tab === 'basic' && (!name || name.length > 32 || /\s/.test(name))) || (tab === 'dispatch' && !relayValid) || (tab === 'workspace' && (!directory || renewing || renewPending))}>{t(saving[tab] ? 'settingsSaving' : 'messageSave')}</button>
+        <button type="submit" form="channel-settings-form" aria-busy={Boolean(saving[tab])} className={css.primaryButton} disabled={saving[tab] || !dirty[tab] || (tab === 'basic' && (!name || name.length > 32 || /\s/.test(name))) || (tab === 'dispatch' && !relayValid) || (tab === 'workspace' && (!directory || renewing || renewPending))}>
+          {saving[tab] && <span className="bh-spinner" aria-hidden="true" />}
+          {t(saving[tab] ? 'settingsSaving' : 'messageSave')}
+        </button>
       </div>
     </section>
   </div>

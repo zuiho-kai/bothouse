@@ -17,6 +17,7 @@ const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   containers.splice(0).forEach((container) => container.remove());
+  localStorage.removeItem('cc_server_url');
   vi.resetAllMocks();
 });
 
@@ -43,6 +44,15 @@ async function renderLogin(entry = '/login') {
   });
   return container;
 }
+
+it('shows the current server address as read-only even with a legacy address saved', async () => {
+  localStorage.setItem('cc_server_url', 'http://localhost:9821');
+  vi.mocked(getVersion).mockResolvedValue({ version: 'v0-test' });
+  const container = await renderLogin();
+  const address = container.querySelector<HTMLInputElement>('input[type="text"]');
+  expect(address?.readOnly).toBe(true);
+  expect(address?.value).toBe(window.location.origin);
+});
 
 describe('login runtime version', () => {
   it('shows the server version before a token is entered', async () => {
@@ -85,13 +95,14 @@ describe('login returns to the requested page', () => {
     expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/usage');
   });
 
-  it('refuses an off-site next and lands on the dashboard', async () => {
+  it('refuses an off-site next and lands on the roles page', async () => {
     const container = await submitToken('/login?next=//evil.com');
-    expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/');
+    expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/roles');
   });
 
-  it('lands on the dashboard when no next was remembered', async () => {
+  // #2739: the 概览 page merged into /roles, so a login without next lands there
+  it('lands on the roles page when no next was remembered', async () => {
     const container = await submitToken('/login');
-    expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/');
+    expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/roles');
   });
 });

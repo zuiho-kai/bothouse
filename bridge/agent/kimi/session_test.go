@@ -2,6 +2,10 @@ package kimi
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -472,6 +476,34 @@ func TestQuietModeSuppressesIntermediateEvents(t *testing.T) {
 	require.Len(t, final, 1)
 	assert.Equal(t, core.EventText, final[0].Type)
 	assert.Equal(t, "done!", final[0].Content)
+}
+
+// A Kimi process that exits non-zero without writing stderr (including a turn
+// killed by its timeout) must reach core as an error, not an empty success.
+func TestSendReportsProcessFailureWithoutStderr(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not available")
+	}
+	bin := filepath.Join(t.TempDir(), "fail-kimi")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 7\n"), 0o700))
+
+	ks, err := newKimiSession(context.Background(), sh, []string{bin}, t.TempDir(), "", "default", "", nil, 0, kimiFlagSupport{})
+	require.NoError(t, err)
+	defer func() { _ = ks.Close() }()
+
+	require.NoError(t, ks.Send("hello", "", nil, nil))
+	select {
+	case ev := <-ks.Events():
+		if ev.Type != core.EventError || ev.Error == nil || !strings.Contains(ev.Error.Error(), "exit status 7") {
+			t.Fatalf("failed process must produce an error, got %+v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing process failure")
+	}
+	if extra := drainEvents(ks.events, 1); len(extra) != 0 {
+		t.Fatalf("no success result may follow a failed process, got %+v", extra)
+	}
 }
 
 func drainEvents(ch <-chan core.Event, max int) []core.Event {

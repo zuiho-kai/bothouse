@@ -3,6 +3,7 @@ package core
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -246,5 +247,113 @@ func TestProductPythonLinkConcurrent(t *testing.T) {
 		if strings.Contains(e.Name(), ".tmp") {
 			t.Errorf("tmp left behind: %s", e.Name())
 		}
+	}
+}
+
+// #2353: the setup apply path must not wait for a Python download.
+func TestProductPythonReadyNeverDownloads(t *testing.T) {
+	dir := t.TempDir()
+	oldPath, oldRun := pathPython312, uvRun
+	t.Cleanup(func() { pathPython312, uvRun = oldPath, oldRun })
+	pathPython312 = func() string { return "" }
+	uvRun = func(time.Duration, string, string, []string, ...string) (string, error) {
+		t.Fatal("uv must not run when there is no uv")
+		return "", nil
+	}
+	t.Setenv("PATH", t.TempDir())
+	start := time.Now()
+	if _, err := ProductPythonReady(dir); !errors.Is(err, ErrPythonPending) {
+		t.Fatalf("err = %v, want ErrPythonPending", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("took too long")
+	}
+	// the wiki step turns it into a step error, not a failed apply
+	if _, _, err := prepareRoleWikis(context.Background(), WizardEnv{DataDir: dir}, wizardLead{}, nil); !errors.Is(err, ErrPythonPending) {
+		t.Fatalf("prepareRoleWikis err = %v", err)
+	}
+}
+
+// #2353: a marker left by apply stays while Python is pending; once there is one the wiki steps run and it goes.
+func TestResumePendingWikiMakesWikiAndClearsMarker(t *testing.T) {
+	useRepoWiki(t)
+	py, err := FindPython()
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("WIKI_DIR", filepath.Join(t.TempDir(), "wiki"))
+	data, work := t.TempDir(), t.TempDir()
+	mark := filepath.Join(data, pendingWikiFile)
+	if err := writeJSONFile(mark, pendingWiki{Fallback: "m1", FallbackName: "A", Session: cloudWebWikiSession,
+		Roles: []pendingWikiRole{{"m1", "A", "claudecode", work, ""}}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := pathPython312
+	t.Cleanup(func() { pathPython312 = old })
+	env := WizardEnv{Store: &hookMemStore{memStore: newMemStore()}, DataDir: data, Cron: &memCron{}}
+	pathPython312 = func() string { return "" }
+	t.Setenv("PATH", t.TempDir()+string(os.PathListSeparator)+os.Getenv("PATH")) // uv unknown: nothing to find, no download
+	oldRun := uvRun
+	uvRun = func(time.Duration, string, string, []string, ...string) (string, error) { return "", errors.New("no") }
+	t.Cleanup(func() { uvRun = oldRun })
+	if FindUV() == "" {
+		if done, err := ResumePendingWiki(context.Background(), env); done || err != nil {
+			t.Fatalf("no python: done=%v err=%v", done, err)
+		}
+		if _, err := os.Stat(mark); err != nil {
+			t.Fatal("marker must stay while Python is pending")
+		}
+	}
+	pathPython312 = func() string { return py }
+	done, err := ResumePendingWiki(context.Background(), env)
+	if !done || err != nil {
+		t.Fatalf("python there: done=%v err=%v", done, err)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("marker must be removed")
+	}
+	if !fileExists(filepath.Join(os.Getenv("WIKI_DIR"), "bin", "ingest.py")) {
+		t.Fatal("main wiki not made")
+	}
+}
+
+// #2539: a start with a shorter PATH (app opened from Finder / reopened by System Settings) must keep the
+// interpreter the shared python3 link already points at, not move it to whatever PATH or uv offers.
+func TestProductPythonKeepsLinkedInterpreter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no link on Windows")
+	}
+	dataDir, _ := stubPythonEnv(t)
+	py := filepath.Join(t.TempDir(), "python3.12")
+	if err := os.WriteFile(py, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gatePythonOK.Store(py, true)
+	t.Cleanup(func() { gatePythonOK.Delete(py) })
+	if _, err := productPythonLink(dataDir, py); err != nil {
+		t.Fatal(err)
+	}
+	pathPython312 = func() string { return "/opt/py/bin/python3.14" }
+	fetchUV = func(string) ([]byte, error) { t.Error("downloaded although the linked Python works"); return nil, errors.New("x") }
+	if p, err := ProductPython(dataDir); err != nil || p != py {
+		t.Fatalf("ProductPython = %q %v, want the linked %q", p, err, py)
+	}
+	if p, err := ProductPythonReady(dataDir); err != nil || p != py {
+		t.Fatalf("ProductPythonReady = %q %v, want %q", p, err, py)
+	}
+}
+
+// A link whose target is gone falls back to the normal lookup.
+func TestProductPythonIgnoresDeadLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no link on Windows")
+	}
+	dataDir, _ := stubPythonEnv(t)
+	if _, err := productPythonLink(dataDir, filepath.Join(t.TempDir(), "gone", "python3.12")); err != nil {
+		t.Fatal(err)
+	}
+	pathPython312 = func() string { return "/opt/py/bin/python3.12" }
+	if p, err := ProductPython(dataDir); err != nil || p != "/opt/py/bin/python3.12" {
+		t.Fatalf("%q %v", p, err)
 	}
 }

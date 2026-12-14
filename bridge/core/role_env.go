@@ -6,11 +6,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // roleSessionEnv is the env every role process gets (normal turns and relays alike): its identity for
 // `bothouse cron/send …` (in a workspace with a task in work also CC_HANDOFF, that task), CC_BIN, and a PATH that has the product Python, the collaboration scripts
-// (board, later, d10, …) and this binary in front.
+// (board, later, th, …) and this binary in front.
 //
 // GATE_SETUP_DIR / BOTHOUSE_DATA_DIR (the data dir under both names the gate/lead scripts read, same as
 // gate_proc.go: contrib/gate/datadir.py lets lead.json follow BOTHOUSE_DATA_DIR and the rest
@@ -18,19 +19,7 @@ import (
 // tools, together with their PATH entry. When a team status directory is configured, BOARD_DIR follows
 // that authoritative source, which is also read by the native task board.
 func (e *Engine) roleSessionEnv(sessionKey string) []string {
-	env := []string{
-		"CC_PROJECT=" + e.name,
-		"CC_SESSION_KEY=" + sessionKey,
-	}
-	if e.team != nil && e.team.dir != "" {
-		env = append(env, "BOARD_DIR="+e.team.dir)
-	}
-	// Which task of its workspace this process is started for (workspaceHandoffID). Everything
-	// the process starts inherits it, so a `bothouse send` from a job that outlives the task
-	// still says which task it belongs to (SendTargetForAttachments).
-	if id := e.workspaceHandoffID(sessionKey); id != "" {
-		env = append(env, "CC_HANDOFF="+id)
-	}
+	env := e.TeamRuntimeScope(sessionKey).environment()
 	var path []string
 	if e.dataDir != "" {
 		env = append(env, "CC_DATA_DIR="+e.dataDir, "CC_RUNS_DIR="+e.backgroundRunsDir())
@@ -66,6 +55,33 @@ func (e *Engine) roleSessionEnv(sessionKey string) []string {
 	}
 	extra = append(extra, ExtraBinDirs()...)
 	env = append(env, "PATH="+AppendPathDirs(strings.Join(path, string(filepath.ListSeparator)), extra...))
+	return append(env, liveSecretEnvOf(e)...)
+}
+
+// liveSecretEnv: *Engine -> *sync.Map of env name -> value that "bothouse secret ask --env" just
+// saved for that role. The same request wrote name = "${secret:...}" into the role's config env,
+// which config.Load resolves to the same value after a restart; this covers the time until then, so
+// the role's next session has the variable without a restart. Kept outside Engine on purpose
+// (engine_shape_test.go).
+var liveSecretEnv sync.Map
+
+// setLiveSecretEnv gives the role's sessions started from now on env variable name = value.
+func setLiveSecretEnv(e *Engine, name, value string) {
+	m, _ := liveSecretEnv.LoadOrStore(e, &sync.Map{})
+	m.(*sync.Map).Store(name, value)
+}
+
+// liveSecretEnvOf lists the role's live secret env as NAME=value pairs.
+func liveSecretEnvOf(e *Engine) []string {
+	m, ok := liveSecretEnv.Load(e)
+	if !ok {
+		return nil
+	}
+	var env []string
+	m.(*sync.Map).Range(func(k, v any) bool {
+		env = append(env, k.(string)+"="+v.(string))
+		return true
+	})
 	return env
 }
 

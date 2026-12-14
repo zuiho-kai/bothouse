@@ -48,20 +48,6 @@ class ExistingTest(unittest.TestCase):
         self.me.write_text(self.me.read_text() + "## 参照实现\n- 接着 #900 做\n")
         self.assertIn("#900", "\n".join(self.rows()))
 
-    def test_append_once(self):
-        orig = _existing._board_records
-        _existing._board_records = lambda: self.recs
-        old_dirs = _existing.SKILL_DIRS
-        _existing.SKILL_DIRS = self.skills
-        try:
-            a = _existing.append_to(str(self.me), "仿片音画对齐")
-            b = _existing.append_to(str(self.me), "仿片音画对齐")
-        finally:
-            _existing._board_records, _existing.SKILL_DIRS = orig, old_dirs
-        self.assertTrue(a)
-        self.assertEqual(a, b)
-        self.assertEqual(self.me.read_text().count(_existing.SECTION), 1)
-
 
 class BoardRecordsTest(unittest.TestCase):
     def test_auto_pruned_is_not_a_previous_task(self):

@@ -36,6 +36,15 @@ func TestScopedModelACPProcess(t *testing.T) {
 			result["agentCapabilities"] = map[string]any{}
 		case "session/new":
 			result["sessionId"] = "scoped-session"
+			if os.Getenv("ACP_SCOPED_MODEL_DSH") == "1" {
+				result["configOptions"] = []any{
+					map[string]any{
+						"id": "model", "category": "model", "currentValue": `["provider","sol"]`,
+						"options": []any{map[string]any{"value": `["provider","sol"]`, "name": "Sol"}},
+					},
+				}
+				break
+			}
 			result["models"] = map[string]any{"currentModelId": "astra", "availableModels": []any{map[string]any{"modelId": "astra"}, map[string]any{"modelId": `["provider","sol"]`}}}
 			result["configOptions"] = []any{map[string]any{"id": "reasoning_effort", "category": "thought_level", "currentValue": "medium", "options": []any{map[string]any{"value": "high"}, map[string]any{"value": "medium"}}}}
 		case "session/set_model", "session/set_config_option":
@@ -48,6 +57,24 @@ func TestScopedModelACPProcess(t *testing.T) {
 			_ = f.Close()
 		}
 		_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}
+}
+
+func TestProbeModelValuesPreservesDSHRoute(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "requests.jsonl")
+	a := &Agent{
+		cmd: os.Args[0], args: []string{"-test.run=^TestScopedModelACPProcess$"}, workDir: t.TempDir(),
+		extraEnv: []string{"ACP_SCOPED_MODEL_RECORD=" + record, "ACP_SCOPED_MODEL_DSH=1"},
+	}
+	models, err := a.ProbeModelValues(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].Name != `["provider","sol"]` || models[0].Alias != "Sol" {
+		t.Fatalf("provider identity lost: %+v", models)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatalf("the probe must not select a model: %v", err)
 	}
 }
 

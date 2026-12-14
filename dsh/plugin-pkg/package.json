@@ -24,10 +24,12 @@
   "license": "Apache-2.0",
   "files": [
     "collab/*.mjs",
-    "collab/page.html",
+    "packages/client-ui-discord/lib/standalone/*",
     "collab/*.json",
     "collab/desk/index.html",
     "collab/devices.html",
+    "collab/phone-tunnel.js",
+    "collab/phone-rtc.js",
     "collab/wiki-galaxy/index.html",
     "collab/avatars/*.png",
     "locale/*.json",

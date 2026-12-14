@@ -20,10 +20,10 @@ func injectNames(m map[string]string) []string {
 // block is once per agent context unless named here. Adding a per-turn block means changing this
 // test on purpose; a new block that just calls add() or injectBlock is once by default.
 func TestInjectEveryTurnLocked(t *testing.T) {
-	if got, want := injectNames(injectEveryTurn), []string{"subagent_source", "turn_ctx"}; !reflect.DeepEqual(got, want) {
+	if got, want := injectNames(injectEveryTurn), []string{"subagent_source", "task_state", "turn_ctx"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("per-turn blocks = %v, want %v", got, want)
 	}
-	if got, want := injectNames(injectEvents), []string{"handoff", "interrupted", "lead_handoff", "memory", "outbound", "reply_task"}; !reflect.DeepEqual(got, want) {
+	if got, want := injectNames(injectEvents), []string{"handoff", "interrupted", "lead_handoff", "memory", "outbound", "reply_task", "task_checkpoint"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("event blocks = %v, want %v", got, want)
 	}
 }

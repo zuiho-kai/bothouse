@@ -1857,6 +1857,98 @@ func TestAllowChat_FiltersGroupMessages(t *testing.T) {
 	}
 }
 
+func TestReloadOptions_OnMessageUsesReloadedPolicy(t *testing.T) {
+	p, err := newPlatform("feishu", lark.FeishuBaseUrl, map[string]any{
+		"app_id": "cli_xxx", "app_secret": "secret",
+		"enable_feishu_card": true,
+		"group_reply_all":    true,
+		"allow_bots":         "ou_bot_b",
+		"allow_from":         "ou_user_ok",
+		"allow_chat":         "oc_x",
+	})
+	if err != nil {
+		t.Fatalf("newPlatform() error = %v", err)
+	}
+	ip := p.(*interactivePlatform)
+	stubRoutingLookups(t, ip.Platform)
+	ip.botOpenID = "ou_self"
+
+	msgCh := make(chan *core.Message, 2)
+	ip.handler = func(_ core.Platform, msg *core.Message) {
+		msgCh <- msg
+	}
+
+	send := func(msgID, openID, senderType string) {
+		chatID := "oc_x"
+		chatType := "group"
+		msgType := "text"
+		content := `{"text":"hello"}`
+		createTime := strconv.FormatInt(time.Now().UnixMilli(), 10)
+		botKey := "@_user_1"
+		selfID := "ou_self"
+		if err := ip.onMessage(context.Background(), &larkim.P2MessageReceiveV1{
+			Event: &larkim.P2MessageReceiveV1Data{
+				Sender: &larkim.EventSender{
+					SenderId:   &larkim.UserId{OpenId: &openID},
+					SenderType: &senderType,
+				},
+				Message: &larkim.EventMessage{
+					MessageId:   &msgID,
+					ChatId:      &chatID,
+					ChatType:    &chatType,
+					MessageType: &msgType,
+					Content:     &content,
+					CreateTime:  &createTime,
+					Mentions: []*larkim.MentionEvent{
+						{Key: &botKey, Id: &larkim.UserId{OpenId: &selfID}},
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("onMessage(%s) error = %v", msgID, err)
+		}
+	}
+
+	// Control before reload: ou_bot_b is admitted.
+	send("om_bot_b_before", "ou_bot_b", "app")
+	select {
+	case msg := <-msgCh:
+		if msg.UserID != "ou_bot_b" {
+			t.Fatalf("control sender = %q, want ou_bot_b", msg.UserID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected bot B message before reload")
+	}
+
+	// Reload to remove ou_bot_b while keeping oc_x and ou_user_ok allowed.
+	ip.ReloadOptions(map[string]any{
+		"app_id": "cli_xxx", "app_secret": "secret",
+		"enable_feishu_card": true,
+		"group_reply_all":    true,
+		"allow_bots":         "",
+		"allow_from":         "ou_user_ok",
+		"allow_chat":         "oc_x",
+	})
+
+	// Wait independently after sending removed bot B before sending the user control.
+	send("om_bot_b_after", "ou_bot_b", "app")
+	select {
+	case unexpected := <-msgCh:
+		t.Fatalf("removed bot B still delivered after reload: %q", unexpected.UserID)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	send("om_user_ok", "ou_user_ok", "user")
+	select {
+	case msg := <-msgCh:
+		if msg.UserID != "ou_user_ok" {
+			t.Fatalf("delivered unexpected sender %q after reload", msg.UserID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected permitted user message after reload")
+	}
+}
+
 // --- Mention resolution tests ---
 
 func TestResolveMentions_ReplacesKnownMember(t *testing.T) {

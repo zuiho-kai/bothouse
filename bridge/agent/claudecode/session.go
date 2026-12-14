@@ -29,6 +29,7 @@ import (
 // In "auto" mode, permission requests are auto-approved internally
 // (avoiding --dangerously-skip-permissions which fails under root).
 type claudeSession struct {
+	inputs          queuedInputs // #2687: user messages the CLI has not taken yet
 	cmd             *exec.Cmd
 	stdin           io.WriteCloser
 	stdinMu         sync.Mutex
@@ -288,7 +289,7 @@ func withSessionEnvKeys(allow, extraEnv []string) []string {
 	return out
 }
 
-func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs []string, cmdArgsFlag string, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt string, allowedTools, disallowedTools []string, pluginDirs []string, extraEnv []string, platformPrompt string, disableVerbose bool, spawnOpts core.SpawnOptions, maxContextTokens int, ccDataDir string, voiceStream bool) (*claudeSession, error) {
+func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs []string, cmdArgsFlag string, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt string, allowedTools, disallowedTools []string, pluginDirs []string, extraEnv []string, platformPrompt string, disableVerbose bool, spawnOpts core.SpawnOptions, maxContextTokens int, ccDataDir string, voiceStream bool, channelArgs ...string) (*claudeSession, error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 
 	// Claude Code rejects bypassPermissions when running as root.
@@ -312,6 +313,7 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 	if voiceStream {
 		innerArgs = append(innerArgs, "--include-partial-messages")
 	}
+	innerArgs = append(innerArgs, channelArgs...) // #2751 channel folder: role dir + extra folders
 	if !disableVerbose {
 		innerArgs = append(innerArgs, "--verbose")
 	}
@@ -672,8 +674,14 @@ func (cs *claudeSession) handleReadLoopLine(line string) {
 	case "assistant":
 		cs.handleAssistant(raw)
 	case "user":
+		if replay, _ := raw["isReplay"].(bool); replay && !isSubAgentMessage(raw) {
+			cs.inputs.echoed()
+		}
 		cs.handleUser(raw)
 	case "result":
+		if !isCompactionResult(raw) {
+			cs.inputs.resulted() // before the result reaches the engine, which may close the process on it
+		}
 		cs.handleResult(raw)
 	case "control_request":
 		cs.handleControlRequest(raw)
@@ -1355,7 +1363,7 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 	cs.interrupting.Store(false) // an interrupt sent while idle must not end this turn
 
 	if len(images) == 0 && len(files) == 0 {
-		return cs.writeJSON(map[string]any{
+		return cs.writeUserInput(map[string]any{
 			"type":    "user",
 			"message": map[string]any{"role": "user", "content": prompt},
 		})
@@ -1374,12 +1382,13 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 		ext := extFromMime(img.MimeType)
 		fname := fmt.Sprintf("img_%d_%d%s", time.Now().UnixMilli(), i, ext)
 		fpath := filepath.Join(attachDir, fname)
+		// A failed local save only loses the archive copy; the model still gets the base64 image.
 		if err := os.WriteFile(fpath, img.Data, 0o644); err != nil {
 			slog.Error("claudeSession: save image failed", "error", err)
-			continue
+		} else {
+			savedPaths = append(savedPaths, fpath)
+			slog.Debug("claudeSession: image saved", "path", fpath, "size", len(img.Data))
 		}
-		savedPaths = append(savedPaths, fpath)
-		slog.Debug("claudeSession: image saved", "path", fpath, "size", len(img.Data))
 
 		mimeType := img.MimeType
 		if mimeType == "" {
@@ -1415,10 +1424,21 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 	}
 	parts = append(parts, map[string]any{"type": "text", "text": textPart})
 
-	return cs.writeJSON(map[string]any{
+	return cs.writeUserInput(map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": parts},
 	})
+}
+
+// writeUserInput writes a user message and counts it as queued until the CLI takes it.
+// Counted first: the CLI may echo it before writeJSON returns.
+func (cs *claudeSession) writeUserInput(msg map[string]any) error {
+	cs.inputs.wrote()
+	if err := cs.writeJSON(msg); err != nil {
+		cs.inputs.unwrote()
+		return err
+	}
+	return nil
 }
 
 func extFromMime(mime string) string {

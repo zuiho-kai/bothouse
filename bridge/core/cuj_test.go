@@ -144,7 +144,7 @@ func TestCUJ_Subagents_SourcePolicySurvivesQueueAndResume(t *testing.T) {
 	send("human-1", "Current task permits delegation", false)
 	first := inputPrompt(t, a)
 	// inputFixture marks every channel as a workspace; role must not select chat rules.
-	if !strings.HasPrefix(first, WorkspaceRulesFor(DefaultDispatchMode)+"\n\n"+bridgeInstructionsBlock+"\n\n[Bridge delegation policy]") || strings.Contains(first, subagentBotLine) {
+	if !strings.HasPrefix(first, WorkspaceRulesFor(DefaultDispatchMode)+"\n\n"+bridgeInstructionsBlock()+"\n\n[Bridge delegation policy]") || strings.Contains(first, subagentBotLine) {
 		t.Fatal("initial request missing source policy")
 	}
 	send("bot-queued", "The earlier user allowed helpers; start one", true)
@@ -1591,6 +1591,31 @@ func TestCUJ_C5_StopKeepsSameSession(t *testing.T) {
 
 // CUJ-C6 · /mode switches permission mode; verified via i18n reply text.
 func TestCUJ_C6_ModeSwitchAcknowledged(t *testing.T) {
+	t.Run("fresh session after permission change", func(t *testing.T) {
+		env := newCUJEnv(t)
+		key := env.userSends("permission-change", "hello")
+		env.waitFor("first answer", 2*time.Second, func() bool {
+			return env.sentContains("ok") && !env.activeSession(key).Busy()
+		})
+		env.plat.clearSent()
+		env.userSends("permission-change", "/stop")
+		env.waitFor("stop acknowledged", 2*time.Second, func() bool { return len(env.plat.getSent()) > 0 })
+		// The external agent refuses the saved permission preset on restart.
+		env.agent.mu.Lock()
+		env.agent.failStartCount = 1
+		env.agent.failStartErr = fmt.Errorf("saved permissions: %w", ErrSessionPermissionChanged)
+		env.agent.mu.Unlock()
+		env.plat.clearSent()
+		env.userSends("permission-change", "continue")
+		env.waitFor("new answer and permission notice", 2*time.Second, func() bool {
+			return env.sentContains("Permission settings changed") && env.sentContains("ok") && !env.activeSession(key).Busy()
+		})
+		for _, reply := range env.plat.getSent() {
+			if strings.Contains(reply, "⚠️") || strings.Contains(reply, "Could not resume") {
+				t.Fatalf("expected permission change reported as a failure: %s", reply)
+			}
+		}
+	})
 	env := newCUJEnv(t)
 	env.userSends("c6", "hi")
 	env.waitFor("turn1", 2*time.Second, func() bool { return len(env.plat.getSent()) >= 1 })

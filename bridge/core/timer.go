@@ -30,10 +30,10 @@ type TimerJob struct {
 	// InjectIfBusy: when the target session is mid-turn, write the prompt into that turn
 	// instead of queuing a new one after it. Falls back to queuing when injection fails.
 	InjectIfBusy bool `json:"inject_if_busy,omitempty"`
-	// Handoff: the job wakes a workspace for a handed-over task (ws-handoff). Its turn is
+	// Handoff: the job wakes a workspace for a handed-over task (th give). Its turn is
 	// work, not a routine timer, so it runs as user "handoff" and gets the automatic card.
 	Handoff bool `json:"handoff,omitempty"`
-	// Forward: a one-shot notice the lead forwards into a workspace (ws-forward: the user's
+	// Forward: a one-shot notice the lead forwards into a workspace (th say: the user's
 	// new words for work already handed over). It is a delivery, not a status poll, so the
 	// anti-spin guard lets it through (anti_spin.go); unlike Handoff it changes nothing about
 	// the turn's user, card or inject-if-busy behaviour, so --interrupt still folds in.
@@ -52,10 +52,14 @@ type TimerJob struct {
 	// until the user has stopped talking in the session (holdForUser).
 	WaitUserQuiet bool `json:"wait_user_quiet,omitempty"`
 	// ReportID ties a workspace-handback wake to its pending-record entry (team_report_delivery.go).
-	ReportID    string `json:"report_id,omitempty"`
+	ReportID string `json:"report_id,omitempty"`
+	// OwnerOnly: set on the failure wake of an owner-only cron job; it waits out its own
+	// project's cooldown quietly instead of running on a teammate.
+	OwnerOnly   bool   `json:"owner_only,omitempty"`
 	SessionMode string `json:"session_mode,omitempty"` // "" or "reuse" = share active session; "new_per_run" = fresh session each run
 	// Model: the agent model a new_per_run turn starts on instead of the session's ("" = as
-	// usual). Set for a task review on a tier model ([team_review] simple_model/complex_model).
+	// usual). Set for a task review on a tier model ([team_review] simple_model/complex_model),
+	// and for an acceptance wake (ReportID), whose shared session is switched to it (#2371).
 	Model       string    `json:"model,omitempty"`
 	Mode        string    `json:"mode,omitempty"`         // permission mode override; "" = use project default
 	TimeoutMins *int      `json:"timeout_mins,omitempty"` // nil = default 30m; 0 = no limit; >0 = minutes
@@ -66,7 +70,8 @@ type TimerJob struct {
 
 	// ReplyBoard: the task-board item a lead's turn on a workspace handback reports on; the
 	// turn's posts are recorded under it (reply_task.go).
-	ReplyBoard int `json:"reply_board,omitempty"`
+	ReplyBoard    int    `json:"reply_board,omitempty"`
+	FollowVersion string `json:"follow_version,omitempty"`
 
 	// resume: set (in memory only) when the job delivers a #624 K4 turn resume.
 	resume *turnResumeDelivery
@@ -78,6 +83,9 @@ func (j *TimerJob) IsShellJob() bool {
 }
 
 const defaultTimerJobTimeout = 30 * time.Minute
+
+// acceptBusyRetry: how soon an acceptance wake that found its session busy tries again.
+const acceptBusyRetry = 20 * time.Second
 
 // ExecutionTimeout returns how long the scheduler waits for the job goroutine to finish.
 func (j *TimerJob) ExecutionTimeout() time.Duration {
@@ -109,7 +117,7 @@ func validateTimerJob(j *TimerJob) error {
 		return fmt.Errorf("prompt and exec are mutually exclusive")
 	}
 	mode := NormalizeCronSessionMode(j.SessionMode)
-	if mode != "" && mode != "new_per_run" {
+	if mode != "" && mode != "reuse" && mode != "new_per_run" {
 		return fmt.Errorf("invalid session_mode %q (want reuse, new_per_run, or new-per-run)", j.SessionMode)
 	}
 	if j.Mode != "" {
@@ -325,6 +333,24 @@ func (s *TimerStore) add(job *TimerJob, once bool) (bool, error) {
 	return true, nil
 }
 
+// addKeepUnsaved is add for a wake that must happen even when it cannot be written
+// down (#3053: the data disk was full, jobs.json could not be saved, and the cron
+// failure wake was dropped). The job stays in memory and runs; only a restart
+// before it fires loses it. The save error is returned for logging, not as refusal.
+func (s *TimerStore) addKeepUnsaved(job *TimerJob, once bool) (added bool, saveErr error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if once {
+		for _, existing := range s.jobs {
+			if existing.ID == job.ID {
+				return false, nil
+			}
+		}
+	}
+	s.jobs = append(s.jobs, job)
+	return true, s.save()
+}
+
 func (s *TimerStore) Remove(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -444,6 +470,7 @@ type TimerScheduler struct {
 	timers             map[string]*time.Timer // job ID → active timer
 	callbacks          sync.WaitGroup         // scheduled callbacks, including in-flight store writers
 	stopped            bool
+	retiring           bool // stopped by Retire: the running turns go on in this process
 	pruneStarted       bool
 	pruneInterval      time.Duration
 	stopCh             chan struct{}
@@ -516,7 +543,7 @@ func (ts *TimerScheduler) Start() error {
 			// Past due
 			// A workspace handback waiting for the lead (ReportID) is replayed however late: the
 			// lead must be woken once to accept it (#1915: #1910's wake hit a restart and was dropped).
-			if job.TaskReview != nil || job.ReportID != "" || -delay <= missedJobGracePeriod {
+			if job.TaskReview != nil || job.ReportID != "" || job.FollowVersion != "" || -delay <= missedJobGracePeriod {
 				// Just missed — fire immediately
 				slog.Info("timer: firing missed job immediately", "id", job.ID, "overdue", -delay)
 				ts.scheduleAt(job, 0)
@@ -640,6 +667,34 @@ func (ts *TimerScheduler) taskReviewKeeper() func(*TimerJob) bool {
 	}
 }
 
+// Retire stops the scheduler of a process that hands over and only finishes its turns (#2481). A
+// job whose turn runs here is done with; left pending, the next process ran it a second time (#2521).
+func (ts *TimerScheduler) Retire() {
+	ts.mu.Lock()
+	ts.retiring = true
+	ts.mu.Unlock()
+	ts.Stop()
+}
+
+// leaveRunning: the scheduler stopped while the job runs. In a retiring process a job whose turn is
+// in the journal counts as fired: the turn goes on there, and a crash resumes it from the journal.
+func (ts *TimerScheduler) leaveRunning(e *Engine, jobID string) {
+	ts.mu.RLock()
+	retiring := ts.retiring
+	ts.mu.RUnlock()
+	j := e.turnJournalStore()
+	if !retiring || j == nil {
+		return
+	}
+	for _, en := range j.List() {
+		if en.TimerJobID == jobID && !en.Held {
+			ts.store.MarkFired(jobID, nil)
+			slog.Info("timer: job left to its running turn", "id", jobID)
+			return
+		}
+	}
+}
+
 func (ts *TimerScheduler) Stop() {
 	ts.mu.Lock()
 	if !ts.stopped {
@@ -663,6 +718,24 @@ func (ts *TimerScheduler) AddJob(job *TimerJob) error {
 }
 
 func (ts *TimerScheduler) addJob(job *TimerJob, once bool) error {
+	return ts.addJobWith(job, func() (bool, error) { return ts.store.add(job, once) })
+}
+
+// addJobUnsaved queues a one-shot job that must run even when jobs.json cannot be
+// written (disk full, read-only data dir): a failed save is only a warning and the
+// job runs from memory (#3053). Only the cron failure wake uses it; handback wakes
+// keep addJob, whose callers rely on a nil error meaning the wake is on disk.
+func (ts *TimerScheduler) addJobUnsaved(job *TimerJob) error {
+	return ts.addJobWith(job, func() (bool, error) {
+		added, saveErr := ts.store.addKeepUnsaved(job, true)
+		if saveErr != nil {
+			slog.Warn("timer: job not saved to disk; it runs from memory and is lost on restart", "id", job.ID, "error", saveErr)
+		}
+		return added, nil
+	})
+}
+
+func (ts *TimerScheduler) addJobWith(job *TimerJob, add func() (bool, error)) error {
 	if err := validateTimerJob(job); err != nil {
 		return err
 	}
@@ -672,7 +745,7 @@ func (ts *TimerScheduler) addJob(job *TimerJob, once bool) error {
 		ts.mu.Unlock()
 		return fmt.Errorf("timer scheduler is stopped")
 	}
-	added, err := ts.store.add(job, once)
+	added, err := add()
 	if err != nil {
 		ts.mu.Unlock()
 		return err
@@ -782,11 +855,28 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		ts.store.MarkFired(jobID, fmt.Errorf("project %q not found", job.Project))
 		return
 	}
+	if followSuperseded(engine, job, false) {
+		ts.store.MarkFired(jobID, fmt.Errorf("goal follow-up superseded"))
+		return
+	}
 	if !job.IsShellJob() {
-		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
+		wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey))
+		// #2650: a plain reminder runs on a free teammate instead of waiting. Handoffs
+		// and task reviews belong to the quota work takeover and keep waiting here.
+		if wait > 0 && !job.Handoff && job.TaskReview == nil && !job.OwnerOnly {
+			if peer := cooldownStandIn(engine, job.SessionKey); peer != nil {
+				slog.Info("timer: teammate runs job during provider cooldown", "id", jobID, "project", job.Project, "stand_in", peer.name, "cooling_for", wait)
+				notifyCooldownStandIn(engine, peer, false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+				engine = peer
+				wait = 0
+			}
+		}
+		if wait > 0 {
 			slog.Info("timer: delaying job until provider cooldown ends", "id", jobID, "project", job.Project, "delay", wait)
 			if job.Handoff {
 				noteHandoffQuotaHeld(engine, job.SessionKey, time.Now(), wait)
+			} else if !job.OwnerOnly {
+				notifyCooldownSkip(engine, false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
 			}
 			ts.scheduleAt(job, wait)
 			return
@@ -801,6 +891,12 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 	}
 
 	if ts.holdForUser(engine, job) || ts.holdGuardWhileWorking(engine, job) {
+		return
+	}
+	if step, reason := goalWakeSuperseded(engine, job); reason != "" {
+		goal := job.ReplyBoard
+		slog.Info("timer: goal step wake skipped", "id", jobID, "goal", goal, "step", step, "reason", reason)
+		ts.store.MarkFired(jobID, fmt.Errorf("goal #%d wake skipped: %s (step #%d)", goal, reason, step))
 		return
 	}
 	if !ts.deliverToTask(engine, job) {
@@ -822,7 +918,8 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		select {
 		case err = <-done:
 		case <-ts.stopCh:
-			return // leave the interrupted job pending; Engine.Stop owns its turn
+			ts.leaveRunning(engine, jobID)
+			return // otherwise leave the interrupted job pending; Engine.Stop owns its turn
 		case <-time.After(timeout):
 			err = fmt.Errorf("job timed out after %v", timeout)
 			engine.StopScheduledTurn(job.ID)
@@ -831,6 +928,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		select {
 		case err = <-done:
 		case <-ts.stopCh:
+			ts.leaveRunning(engine, jobID)
 			return
 		}
 	}
@@ -841,6 +939,11 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey))
 		slog.Info("timer: cooldown began before the run; delaying job", "id", jobID, "delay", wait)
 		ts.scheduleAt(job, max(wait, time.Second))
+		return
+	}
+	if errors.Is(err, errTimerSessionBusy) {
+		slog.Info("timer: session busy; acceptance wake retries after the turn", "id", jobID)
+		ts.scheduleAt(job, acceptBusyRetry)
 		return
 	}
 	if errors.Is(err, errTimerPlatformNotReady) {
@@ -957,11 +1060,15 @@ func formatRemaining(d time.Duration) string {
 	return fmt.Sprintf("%dh%dm", hours, mins)
 }
 
+func (job *TimerJob) shouldNotifyMissed() bool {
+	return job != nil && !job.Handoff && !job.Mute && job.resume == nil && job.TaskReview == nil && !job.WaitUserQuiet
+}
+
 // noticeMissed tells the job's chat that a timer the user set was skipped because the bridge was
 // down past its time (#1492 常识：被跳过要留一句话). A handoff, a resume or a muted job posts
 // nothing: those are recovered by turn resume or were never meant to speak.
 func (ts *TimerScheduler) noticeMissed(job *TimerJob) {
-	if job == nil || job.Handoff || job.Mute || job.resume != nil || job.TaskReview != nil {
+	if !job.shouldNotifyMissed() {
 		return
 	}
 	ts.mu.RLock()
@@ -978,7 +1085,7 @@ func (ts *TimerScheduler) noticeMissed(job *TimerJob) {
 		}
 	}
 	go func() {
-		p, _, key := e.timerTargetPlatform(job.SessionKey)
+		p, _, key := e.sessionKeyPlatform(job.SessionKey)
 		if p == nil || e.i18n == nil {
 			return
 		}

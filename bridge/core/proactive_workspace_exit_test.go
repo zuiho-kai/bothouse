@@ -67,7 +67,7 @@ func TestProactiveWorkspaceExitSendScope(t *testing.T) {
 					e.processInteractiveEvents(state, session, e.sessions, exitWSKey, "", time.Now(), nil, nil, exitWSKey)
 				}()
 			}
-			// The exit command runs inside the turn (ws-up is a tool call), while the turn's state
+			// The exit command runs inside the turn (th back is a tool call), while the turn's state
 			// is still registered; once the turn ends the idle close may drop it at any moment.
 			e.platformReady = map[Platform]bool{platform: true}
 			e.interactiveMu.Lock()
@@ -77,8 +77,15 @@ func TestProactiveWorkspaceExitSendScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			posted := platform.sentTo("discord:chat1")
-			if (len(posted) > 0) != tc.allowSend {
-				t.Fatalf("workspace report output does not match message.send=%v: %q", tc.allowSend, posted)
+			if len(posted) != 0 {
+				t.Fatalf("unverified workspace report reached chat: %q", posted)
+			}
+			record := e.heldReportFor(7)
+			if tc.allowSend && (record == nil || record.Authorization == nil || *record.Authorization != *ref) {
+				t.Fatalf("held report lost its original authorization: %+v", record)
+			}
+			if !tc.allowSend && record != nil {
+				t.Fatalf("unauthorized report entered acceptance: %+v", record)
 			}
 			backend.events <- Event{Type: EventResult, Done: true, Content: "[report] #7 背景：你让我做这件事。\n第一阶段做完\n要你做的：没有。\n给你的：无\n我加的：无"}
 			close(backend.events)
@@ -90,6 +97,14 @@ func TestProactiveWorkspaceExitSendScope(t *testing.T) {
 			// #699 C: the reply itself is never forwarded, only the command's post.
 			if got := platform.sentTo("discord:chat1"); len(got) != len(posted) {
 				t.Fatalf("a reply was forwarded: %q", got[len(posted):])
+			}
+			if tc.allowSend {
+				if err := e.deliverHeldReport(record.Key, "核实通过", false); err != nil {
+					t.Fatalf("authorized report delivery failed: %v", err)
+				}
+			}
+			if got := platform.sentTo("discord:chat1"); (len(got) > 0) != tc.allowSend {
+				t.Fatalf("accepted report output differs from message.send=%v: %q", tc.allowSend, got)
 			}
 		})
 	}

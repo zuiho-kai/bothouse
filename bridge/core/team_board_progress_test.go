@@ -63,8 +63,8 @@ func TestWatchProgressWritesBoardRow(t *testing.T) {
 	}
 	t.Logf("board row on disk:\n%s", readBoardLine(t, boardDir, 7)) // 交接 :69 ③ 贴原始输出
 	t.Logf("board list:\n%s", out)
-	if !strings.Contains(string(out), "在做：Bash # 跑看门测试") {
-		t.Fatalf("board list does not show the step:\n%s", out)
+	if !strings.Contains(string(out), "｜在做（") || strings.Contains(string(out), "Bash") {
+		t.Fatalf("board list shows the raw step, not how long ago it moved (#2486):\n%s", out)
 	}
 }
 

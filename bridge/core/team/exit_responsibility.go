@@ -48,8 +48,8 @@ func responsibilityHitReady(body string) bool {
 		}
 		switch word {
 		case "没用", "没有用":
-			if strings.HasPrefix(after, "的") || strings.HasPrefix(after, "户") {
-				continue // 没用的模型, 没有用户拍板
+			if !uselessEnd.MatchString(after) {
+				continue // 没用的模型, 没有用户拍板, 没用上, 没用过, 没用真的安装包: not used, not useless (#2522)
 			}
 		case "不行":
 			if strings.HasSuffix(before, "行") || strings.HasPrefix(after, "的话") || strings.HasPrefix(after, "吗") {
@@ -64,6 +64,9 @@ func responsibilityHitReady(body string) bool {
 // responsibilityHit: the report says the result fell short. The three phrases are the user's own
 // (「没提升」「不行」「没用」, 11-17); the longer forms are the same statement.
 var responsibilityHit = regexp.MustCompile(`没用|没提升|不行`)
+
+// uselessEnd: what follows 「没用」 when it means useless: the clause ends there, or 「了」「处」.
+var uselessEnd = regexp.MustCompile(`^(?:[了处啊吧呢]|[\s\p{P}]|$)`)
 
 var responsibilityAnswer = []struct {
 	label string // what the bounce message names

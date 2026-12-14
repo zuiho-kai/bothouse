@@ -67,6 +67,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	turn.changed, turn.unwatch, turn.watchErr = e.watchTurnAuthorization(ref)
 	if turn.watchErr != nil {
 		e.failAuthorizedTurn(ref)
+		turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return
 	}
@@ -74,6 +75,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	turn.outputCtx, turn.contextErr = e.turnOutputContext(ref)
 	if turn.contextErr != nil {
 		e.failAuthorizedTurn(ref)
+		turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return
 	}
@@ -81,7 +83,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		_ = authorizedOutput(turn.outputCtx, func() error { return e.sendWithContextForWorkspace(turn.outputCtx, p, replyCtx, content, "") })
 	}
 
-	defer func() { e.journalTurnEnd(turn.chainedJournalID) }()
+	defer func() { e.journalTurnEnd(turn.chainedJournalID, turn.state.endedOutcome()) }()
 	defer func() {
 		// maomao fork: a lead handoff block assembled into this turn becomes
 		// active only on a successful terminal result (#274). Any other exit
@@ -103,9 +105,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			turn.state.mu.Lock()
 			p := turn.state.platform
 			scheduled := turn.state.turnScheduled
+			hopeless := brokenHopeless(turn.state.turnOutcome)
 			turn.state.mu.Unlock()
 			// A scheduled turn's error is not the watched board item's failure (watchTurnEnded).
-			e.watchTurnEnded(p, turn.sessionKey, "", turn.toolCount > 0, turn.turnFailed, scheduled, e.watchCardResult(turn.state), turn.turnStart)
+			watchTurnEndedHow(e, p, turn.sessionKey, "", turn.toolCount > 0, turn.turnFailed, turn.turnFailed && hopeless, scheduled, e.watchCardResult(turn.state), turn.turnStart)
 		}
 	}()
 	turn.waitStart = time.Now()
@@ -159,6 +162,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	}
 
 	turn.events = turn.agentSession.Events()
+	tapLine := turn.state.openTapAsks()
+	defer turn.state.closeTapAsks(tapLine)
+	turn.tapAsks = tapLine.ch
 	turn.stopCh = turn.state.stopSignal()
 
 	// maomao fork: sub-agent table, and the progress card kept alive while the
@@ -290,6 +296,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 	for {
 		e.stopUnsolicitedReader(state)
 		noTask := workspaceHoldsNoTask(e, sessionKey) // before state.mu: it reads the workspace record
+		iso := e.loadChannelIsolator()
 		state.mu.Lock()
 		// A time limit claimed for the turn that just ended finishes its stop
 		// first: it drops the queue itself, so a message dequeued meanwhile is
@@ -306,6 +313,15 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			session.Unlock()
 			state.mu.Unlock()
 			return true
+		}
+		if len(state.pendingMessages) > 0 && restartHolding(e) {
+			// #2481: draining for a restart: the queue waits for the next process.
+			held := state.pendingMessages
+			state.pendingMessages = nil
+			workspaceDir := state.workspaceDir
+			state.mu.Unlock()
+			holdQueuedForRestart(e, held, sessionKey, workspaceDir)
+			continue
 		}
 		if state.stopped && state.resetHandoff {
 			// A gate abort had to close the process. This worker still owns the
@@ -333,6 +349,17 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			return true
 		}
 		dropWorkspaceRefusedLocked(e, state, sessionKey, noTask)
+		if iso != nil {
+			kept := state.pendingMessages[:0]
+			for _, q := range state.pendingMessages {
+				if iso.IsDenied(e.name, q.msgSessionKey, nil) || iso.IsDenied(e.name, sessionKey, nil) {
+					rejectIsolatedTurn(e, q.authorization, nil, q.wakeID)
+					continue
+				}
+				kept = append(kept, q)
+			}
+			state.pendingMessages = kept
+		}
 		droppedStale := 0
 		var staleDescs []string // maomao fork: channel task board
 		e.refreshQueuedTaskReviewsLocked(state)
@@ -351,7 +378,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		if len(state.pendingMessages) == 0 {
 			alive := state.agentSession != nil && state.agentSession.Alive() && !state.stopped && !state.eventsNeedResync
 			closeAfterFailure := !state.stopped && agentSessionResumable(state.agent, state.agentSession)
-			workspaceDir := state.workspaceDir
+			agent, workspaceDir := state.agent, state.workspaceDir
 			state.mu.Unlock()
 			if alive {
 				e.startUnsolicitedReader(state, session, sessions, sessionKey, workspaceDir)
@@ -373,6 +400,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			if alive || closeAfterFailure {
 				e.scheduleAgentSessionIdleClose(sessionKey, state)
 			}
+			startRetiredQueue(e, session, sessions, sessionKey, agent, workspaceDir)
 			return true
 		}
 		if as := state.agentSession; as != nil && as != recycleChecked && as.Alive() && !state.stopped {
@@ -425,10 +453,8 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		state.mu.Unlock()
 		prompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			queued.content = e.withTurnBlocksRef(session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queued.content, queued.turnCtx, queued.reference)
-			prompt = e.buildSenderPrompt(withVoiceNote(queued.content, queued.fromVoice && !queued.voiceMarked), queued.userID, queued.userName, queued.msgPlatform, queued.msgSessionKey, queued.channelKey)
-			prompt = e.withSharedMemoryHint(prompt, queuedAgent, &Message{SessionKey: queued.msgSessionKey, ChannelKey: queued.channelKey}, queuedWorkspace)
-			prompt = e.withChannelAgentInstructions(prompt, queued.userID, queued.fromBot, queued.platform, queued.msgSessionKey, session, queuedAgent)
+			queued.content = e.withTurnBlocksRef(session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
+			prompt = e.queuedRuntimePrompt(queued, session, queuedAgent, queuedWorkspace)
 		}
 
 		state.mu.Lock()
@@ -445,6 +471,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		drainEvents(as.Events())
 
 		session.AddHistory("user", queued.content)
+		emitQueuedMessageEvent(e, sessionKey, &queued)
 		// #618 K1: chained into a running turn -> update its entry; a drain with
 		// no outer turn (orphaned queue, after /compress) owns one per message.
 		journalID, journalOwned := e.journalQueuedTurn(&rawQueued, sessionKey, queuedWorkspace, as) // raw text, before the turn blocks
@@ -501,7 +528,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				e.deferForCapacity(queued.platform, queuedToMessage(rawQueued), state.agent, sessions, sessionKey, state.workspaceDir, wait, false)
 			})
 		if journalOwned {
-			e.journalTurnEnd(journalID)
+			e.journalTurnEnd(journalID, state.endedOutcome())
 		}
 		// maomao fork: the provider refused the prompt as too long; re-run on a fresh session.
 		if errMsg, q := state.takePromptTooLong(); errMsg != "" {

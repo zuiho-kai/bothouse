@@ -111,7 +111,7 @@
   "nav": {
     "taskTracker": "タスクトラッカー",
     "addPlatform": "プラットフォーム追加",
-    "addRole": "ロール/モデルを追加",
+    "addRole": "ロールを追加",
     "library": "ライブラリ",
     "imageGen": "画像生成",
     "dashboard": "ダッシュボード",
@@ -127,18 +127,45 @@
     "system": "システム",
     "wikiGalaxy": "Wiki ギャラクシー",
     "forum": "記憶フォーラム",
-    "plugins": "プラグイン",
+    "plugins": "デスクトップペットとプラグイン",
     "gate": "ゲート",
     "features": "機能スイッチ",
+    "isolation": "チャンネル隔離",
     "pet": "デスクトップペット"
   },
   "plugins": {
     "stateClientUi": "クライアント UI パッケージ",
     "clientUiNote": "DSH が提供するもので、このパネルからは切り替えられません。"
   },
+  "desktop": {
+    "channels": "チャット",
+    "inbox": "受信トレイ",
+    "tasks": "全体タスクとスケジュール",
+    "team": "チームとロール",
+    "memory": "共有メモリフォーラムと Wiki ギャラクシー",
+    "devices": "デバイスとコンパニオン",
+    "settings": "設定",
+    "nav": "ページ"
+  },
+  "devices": {
+    "title": "コンパニオン",
+    "subtitle": "ローカル API 経由で接続されたデスクトップペット、トレイクライアントなどを管理します",
+    "noDevices": "接続中のコンパニオンはありません。デスクトップペットやトレイクライアントはローカル API 経由で自動接続できます。"
+  },
+  "devicesMoved": {
+    "text": "コンパニオンは「デバイスと外部端末」に移動しました。開いています…",
+    "open": "デバイスと外部端末を開く"
+  },
   "roles": {
     "title": "ロール管理",
-    "all": "All"
+    "all": "All",    "subtitle": "すべてのロールの状態、現在の作業、モデル設定、使用量をまとめて確認できます",
+    "noRoles": "ロールが設定されていません",
+    "membersIntentOff": "Server Members Intent がオフです",
+    "openDeveloperPortal": "Discord Developer Portal を開く",
+    "addMember": "メンバーを追加",
+    "addDSHHint": "DSH のチャット画面だけで使うメンバー",
+    "addNewRoleHint": "プラットフォームを選んで新しいロールを接続"
+
   },
   "dashboard": {
     "title": "ダッシュボード",
@@ -185,13 +212,16 @@
     "agentTypeChangeHint": "エージェントタイプの変更には再起動が必要です。互換性のないプロバイダーは削除されます。",
     "agentMode": "権限モード",
     "agentSettings": "エージェント",
+    "model": "モデル",
+    "changeModel": "モデルを変更",
+    "modelHint": "このメンバーが今後のセッションで使うモデルだけを変更し、エンジンやプロバイダーは変えません。",
+    "modelUnavailable": "このエンジンはモデル一覧をパネルに提供していないため、自身のデフォルトモデルを使い続けます。",
+    "modelDefault": "エンジンのデフォルトモデル",
+    "modelListEmpty": "このエンジンは選択可能なモデルを報告しませんでした。",
+    "modelNow": "現在",
+    "saveModel": "モデルを保存",
+    "modelSaved": "モデルを保存しました",
     "generalSettings": "一般",
-    "showCtxIndicator": "コンテキスト表示",
-    "showCtxIndicatorHint": "返信の末尾に [ctx: ~N%] を表示",
-    "replyFooter": "返信フッター",
-    "replyFooterHint": "返信の末尾にモデル/使用量のメタ情報を付加",
-    "injectSender": "送信者の注入",
-    "injectSenderHint": "エージェントに送信するメッセージの前に送信者の身元情報を付加",
     "platformAccess": "プラットフォームのアクセス制御",
     "deleteTitle": "プロジェクトを削除",
     "deleteConfirm": "プロジェクト「{{name}}」を削除してもよろしいですか？設定ファイルから削除されます。",
@@ -203,7 +233,30 @@
       "heartbeat": "ハートビート",
       "settings": "設定",
       "social": "投稿"
-    }
+    },    "select": "選択",
+    "preview": "プレビュー",
+    "noPlatforms": "プラットフォーム未接続",
+    "on": "オン",
+    "off": "オフ",
+    "connected": "接続済み",
+    "disconnected": "未接続",
+    "openDetail": "プロジェクトページを開く",
+    "searchPlaceholder": "プロジェクト、エージェント、プラットフォームを検索",
+    "view": "表示",
+    "viewGrid": "カード表示",
+    "viewList": "リスト表示",
+    "heartbeatOn": "ハートビート有効",
+    "withSessions": "セッションあり",
+    "noMatch": "一致するプロジェクトがありません",
+    "noMatchHint": "別の検索語を試すか、フィルターをクリアしてください。",
+    "unselectAll": "すべて選択解除",
+    "selectAll": "表示中をすべて選択",
+    "selectedHint": "選択したプロジェクトをまとめて削除できます",
+    "clearSelection": "選択を解除",
+    "deleteFailed": "削除できなかったプロジェクト（{{count}}件）：{{names}}",
+    "deleteNeedsRestart": "プロジェクトを削除しました。変更を適用するにはサービスを再起動してください。",
+    "deleteBody": "選択した{{count}}件のプロジェクトと設定を削除します。この操作は取り消せません。"
+
   },
   "sessions": {
     "title": "セッション",
@@ -218,6 +271,8 @@
     "messageInput": "メッセージ",
     "delete": "削除",
     "noSessions": "セッションがありません",
+    "loadEarlier": "以前のメッセージを読み込む",
+    "retryEarlier": "読み込みに失敗しました。再試行",
     "noMessages": "メッセージはまだありません",
     "notLiveHint": "このセッションは現在アクティブではありません。エージェント実行中のみメッセージを送信できます。",
     "offline": "オフライン",
@@ -228,7 +283,24 @@
     "bridgeConnected": "接続済み",
     "bridgeConnecting": "接続中...",
     "bridgeDisconnected": "未接続",
-    "bridgeNotAvailable": "ブリッジが利用できません。config.toml で [bridge] を有効にしてください。"
+    "bridgeNotAvailable": "ブリッジが利用できません。config.toml で [bridge] を有効にしてください。",    "select": "選択",
+    "preview": "プレビュー",
+    "lastMessage": "最新メッセージ",
+    "searchPlaceholder": "セッション、メンバー、メッセージを検索",
+    "view": "表示",
+    "viewCards": "カード表示",
+    "viewRows": "コンパクト表示",
+    "viewRoles": "ロール別",
+    "liveOnly": "オンライン",
+    "withMessages": "メッセージあり",
+    "emptyHint": "いずれかのプラットフォームでボットにメッセージを送ると、ここにセッションが表示されます。",
+    "noMatch": "一致するセッションがありません",
+    "noMatchHint": "別の検索語を試すか、プロジェクトと状態のフィルターをクリアしてください。",
+    "selectedHint": "選択したセッションを削除すると記録だけが削除され、プロジェクト設定は保持されます。",
+    "deleteFailed": "削除できなかったセッション記録：{{count}}件。",
+    "deleteTitle": "セッションを削除",
+    "deleteBody": "選択した{{count}}件のセッション記録を削除します。この操作は取り消せません。"
+
   },
   "providers": {
     "title": "プロバイダー",
@@ -251,9 +323,57 @@
     "noCompatible": "このプロジェクトの agent タイプに適合するグローバルプロバイダーはありません。",
     "emptyProjectMismatch": "リンク済みのグローバルプロバイダーは、このプロジェクトの agent タイプに適合しません。",
     "emptyProjectMismatchHint": "「プロバイダー」ページで適用タイプを変更するか、カスタムプロバイダーを追加してください。",
-    "manageGlobal": "グローバルプロバイダーの管理"
+    "manageGlobal": "グローバルプロバイダーの管理",
+    "incomplete": "設定が不完全",
+    "missingFields": "不足: {{fields}}",
+    "incompleteError": "プロバイダー「{{name}}」の設定が不完全です。APIキー、Base URL、モデル、またはその他の有効な設定を追加してから保存、関連付け、または有効化してください。"
   },
   "cron": {
+    "sessionKeyHint": "必須。既存のチャットを選ぶか、新しいチャットを プラットフォーム:チャット:ユーザー の形式で入力してください。保存時にプラットフォームが確認します。",
+    "selectSessionKey": "プラットフォーム:チャット:ユーザー",
+    "pageDesc": "ロールを決まった時刻に実行します。実行役、送り先、頻度を選びます。",
+    "role": "実行ロール",
+    "target": "送信先",
+    "system": "内蔵",
+    "disabled": "無効",
+    "enable": "有効にする",
+    "disable": "無効にする",
+    "neverRun": "まだ実行されていません",
+    "nextRun": "次回実行",
+    "nextRunDisabled": "無効のため停止中",
+    "nextRunUnknown": "スケジューラー起動後に計算されます",
+    "showCommand": "コマンドを表示",
+    "selectTarget": "チャットを選択",
+    "noKnownSessions": "保存済みのチャットはまだありません。下に入力してください",
+    "customSessionKey": "セッションキーを手入力",
+    "projectHint": "時刻になったらこのロールが実行します。",
+    "modeHint": "このタスクだけ権限モードを一時的に変えます。迷ったらプロジェクト既定のままにしてください。",
+    "silentHint": "サイレントは開始と進行メッセージを隠します。最終結果は送信されます。",
+    "selectSchedule": "実行頻度を選択",
+    "customExpression": "✏ カスタム式",
+    "freqEvent": "イベント起動",
+    "freqEveryMinute": "毎分",
+    "freqEveryNMinutes": "{{count}} 分ごと",
+    "freqHourly": "毎時",
+    "freqEveryNHours": "{{count}} 時間ごと",
+    "freqDailyAt": "毎日 {{time}}",
+    "freqWeekdaysAt": "平日 {{time}}",
+    "freqWeeklyAt": "毎週{{day}} {{time}}",
+    "freqWeeklyRangeAt": "毎週{{from}}〜{{to}} {{time}}",
+    "freqMonthlyAt": "毎月 {{day}} 日 {{time}}",
+    "freqCustom": "カスタム頻度（{{expr}}）",
+    "weekday0": "日曜日",
+    "weekday1": "月曜日",
+    "weekday2": "火曜日",
+    "weekday3": "水曜日",
+    "weekday4": "木曜日",
+    "weekday5": "金曜日",
+    "weekday6": "土曜日",
+    "mode_bypassPermissions": "すべて自動承認",
+    "mode_acceptEdits": "編集を自動承認",
+    "mode_auto": "自動判断",
+    "mode_plan": "まず計画",
+    "mode_dontAsk": "確認しない",
     "title": "スケジュールジョブ",
     "expression": "Cron 式",
     "prompt": "プロンプト",
@@ -276,8 +396,6 @@
     "selectProject": "プロジェクトを選択",
     "descPlaceholder": "ジョブの説明",
     "promptPlaceholder": "エージェントに送信するプロンプト...",
-    "selectSessionKey": "セッションから選ぶか、qq:10001 のように入力",
-    "sessionKeyHint": "必須：実行時にこのセッションへ送ります。",
     "sessionKeyRequired": "セッションキーを入力してください（投稿先のチャットが必要です）。",
     "scheduleRequired": "先に実行時間を選んでください。",
     "projectRequired": "先にプロジェクトを選んでください。",
@@ -287,20 +405,11 @@
     "modeDefault": "プロジェクトのデフォルトを使用"
   },
   "heartbeat": {
-    "title": "ハートビート",
-    "status": "状態",
-    "interval": "間隔",
-    "paused": "一時停止",
-    "running": "実行中",
-    "pause": "一時停止",
-    "resume": "再開",
     "trigger": "今すぐ実行",
-    "setInterval": "間隔を設定",
     "runCount": "実行回数",
     "errorCount": "エラー回数",
     "skippedBusy": "スキップ（ビジー）",
-    "lastRun": "最終実行",
-    "notEnabled": "このプロジェクトではハートビートが設定されていません。config.toml に [heartbeat] セクションを追加して有効にしてください。"
+    "lastRun": "最終実行"
   },
   "bridge": {
     "title": "ブリッジ",
@@ -321,6 +430,14 @@
     "retry": "再試行"
   },
   "system": {
+    "pageDesc": "バージョンと実行状態を確認し、ボットの動作、表示、レート制限、ログを調整します。",
+    "currentVersion": "現在のバージョン",
+    "versionHint": "実行中のバージョンと利用できる更新を確認できます。",
+    "versionLatest": "最新です",
+    "versionUpdate": "更新できます：{{version}}",
+    "versionDev": "開発ビルド",
+    "versionCheckFailed": "更新を確認できません",
+    "versionChecking": "更新を確認中…",
     "title": "システム",
     "config": "設定",
     "logs": "ログ",
@@ -359,7 +476,10 @@
     "confirmDelete": "本当に削除しますか？",
     "close": "閉じる",
     "saving": "保存中…",
-    "saved": "保存しました"
+    "saved": "保存しました",    "clearSearch": "検索をクリア",
+    "name": "名前",
+    "deleting": "削除中…"
+
   },
   "setup": {
     "addPlatform": "プラットフォームを追加",
@@ -402,7 +522,8 @@
       "invalidHttpUrl": "{{field}} は有効な http(s) URL または host[:port] である必要があります",
       "invalidWsUrl": "WebSocket URL は ws:// または wss:// で始める必要があります",
       "publicUrlRequiredGateway": "登録 URL を設定する場合は公開 Webhook URL が必須です"
-    }
+    },    "acpCommand": "ACP 起動コマンド"
+
   },
   "fields": {
     "botToken": "ボットトークン",
@@ -462,7 +583,12 @@
     "search": "Find a role",
     "you": "You",
     "sessionCount": "{{count}} 件のセッション",
-    "empty": "まだメッセージはありません"
+    "empty": "まだメッセージはありません",    "send": "送信",
+    "user": "メンバー",
+    "chat": "セッション名",
+    "unsupportedMessage": "[未対応のメッセージ]",
+    "sessionUnavailable": "このセッションは利用できません。セッション一覧から別のセッションを選んでください。"
+
   },
   "cmd": {
     "search": "コマンドを検索...",
@@ -494,18 +620,22 @@
     "alias": "エイリアス",
     "config": "設定",
     "skills": "スキル",
-    "upgrade": "アップグレード",
-    "deleteMode": "削除モード"
+    "upgrade": "アップグレード"
   },
   "settings": {
+    "language": "ボットのシステム案内言語",
+    "languageAuto": "自動検出",
+    "languageHint": "チャットに送られる開始・進行・エラー案内だけを変えます。Web パネルの言語は右上で切り替えます。空なら自動検出です。",
+    "instantGroupTitle": "すぐ保存される設定",
+    "instantGroupHint": "このグループはクリックした時点で保存されます。下の保存ボタンは不要です。",
+    "batchGroupTitle": "まとめて保存する設定",
+    "batchGroupHint": "以下の変更は下部の保存ボタンを押すまで適用されません。",
     "title": "グローバル設定",
     "general": "一般",
-    "language": "言語",
     "quiet": "サイレントモード",
     "quietHint": "開始/終了通知をグローバルで抑制",
     "attachmentSend": "添付ファイル送信",
     "attachmentSendHint": "ファイル/画像の添付ファイルをプラットフォームに返送",
-    "default": "デフォルト",
     "idleTimeout": "アイドルタイムアウト（分）",
     "idleTimeoutHint": "N分間アイドル後にエージェントを自動停止；0 = 無効",
     "display": "表示",
@@ -548,6 +678,7 @@
     "deleteHint": "プロバイダー「{{name}}」を削除しますか？参照しているプロジェクトはアクセスできなくなります。",
     "noPresets": "プリセットなし",
     "noPresetsHint": "プリセット一覧を読み込めませんでした。ネットワーク接続をご確認ください。",
+    "presetsUpdateFailed": "プリセットのリモート更新に失敗しました。内蔵リストを表示しています。",
     "register": "登録",
     "addPreset": "追加",
     "added": "追加済み",
@@ -602,7 +733,24 @@
     "download": "ダウンロード",
     "free": "無料",
     "freemium": "フリーミアム",
-    "paid": "有料"
+    "paid": "有料",    "global": "全ロールに表示",
+    "managed": "管理対象スキル",
+    "pending": "承認待ち",
+    "awaiting": "承認待ち",
+    "learned": "自動学習",
+    "uses": "使用回数",
+    "unknown": "利用不可",
+    "approve": "承認",
+    "enabled": "有効",
+    "view": "内容を表示",
+    "edit": "スキルを編集",
+    "delete": "削除",
+    "deleteConfirm": "{{name}}を削除しますか？",
+    "body": "スキルの内容",
+    "installUnavailable": "インストール元がありません",
+    "installed": "インストール済み",
+    "install": "管理ライブラリにインストール"
+
   },
   "theme": {
     "light": "ライト",
@@ -636,8 +784,7 @@
   },
   "wikiGalaxy": {
     "title": "Wiki ギャラクシー",
-    "subtitle": "wiki を銀河として表示：1 ページ 1 星、星をクリックで内容。読み取り専用。",
-    "open": "単独で開く"
+    "subtitle": "wiki を銀河として表示：1 ページ 1 星、星をクリックで内容。読み取り専用。"
   },
   "notFound": {
     "title": "ページが見つかりません",
@@ -655,7 +802,6 @@
     "unknownModel": "不明",
     "connected": "DSH 接続済み",
     "installed": "DSH インストール済み",
-    "manageChannels": "DSH のチャンネルとメンバーを管理",
     "noBridgeProjects": "ブリッジプロジェクトはありません",
     "addBridgeProjectHint": "右上のボタンからブリッジプロジェクトを追加できます。"
   },

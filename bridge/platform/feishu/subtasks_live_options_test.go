@@ -90,3 +90,22 @@ func TestFeishuReloadOptions(t *testing.T) {
 	}
 	var _ core.OptionsReloader = core.Platform(p).(core.OptionsReloader)
 }
+
+func TestFeishuReloadAllowFromAndChatLive(t *testing.T) {
+	opts := map[string]any{"allow_from": "ou_1", "allow_chat": "oc_1", "group_reply_all": false}
+	p := newOptionsPlatform(t, opts)
+	if p.OwnerUserID() != "ou_1" || !core.AllowList(p.allowChatCSV(), "oc_1") || core.AllowList(p.allowChatCSV(), "oc_2") {
+		t.Fatal("initial feishu allowlists mismatch")
+	}
+	next := map[string]any{"app_id": "cli_size", "app_secret": "s", "allow_from": "ou_2,ou_3", "allow_chat": "oc_1,oc_2", "group_reply_all": false}
+	if got := p.ReloadOptions(next); len(got) != 0 {
+		t.Fatalf("restart keys = %v, want none", got)
+	}
+	if p.OwnerUserID() != "ou_2" || !core.AllowList(p.allowFromCSV(), "ou_3") || !core.AllowList(p.allowChatCSV(), "oc_2") {
+		t.Fatalf("reloaded allow_from=%q allow_chat=%q", p.allowFromCSV(), p.allowChatCSV())
+	}
+	p.SetAllowFrom("ou_9")
+	if p.OwnerUserID() != "ou_9" {
+		t.Fatalf("SetAllowFrom = %q, want ou_9", p.OwnerUserID())
+	}
+}

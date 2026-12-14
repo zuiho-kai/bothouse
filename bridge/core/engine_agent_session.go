@@ -151,12 +151,28 @@ func (e *Engine) journalBackgroundKeep(iKey string, state *interactiveState) {
 	}
 	state.mu.Lock()
 	as := state.agentSession
+	gone := as == nil || state.stopped || !as.Alive()
 	state.mu.Unlock()
+	if gone && !e.isStoppingForJournal() { // while stopping the record stays: the next start wakes the session (#1894)
+		// #2732: the process was closed (a /new, a reset) between the turn end and here; its close
+		// already cleared the record, and one written now would wait for a process that is gone.
+		slog.Info("turn journal: background keep skipped, the agent process is already closed", "key", iKey)
+		return
+	}
 	ok, err := j.KeepBackground(iKey, describeBackgroundWork(as), time.Now())
 	if err != nil {
 		slog.Warn("turn journal: background keep failed", "key", iKey, "error", err)
 	} else if !ok {
 		slog.Warn("turn journal: background keep has no turn to copy the chat from", "key", iKey)
+	}
+	// A close that ran while the record was written cleared nothing; clear it now.
+	state.mu.Lock()
+	closed := state.agentSession != as || state.stopped
+	state.mu.Unlock()
+	if ok && closed && !e.isStoppingForJournal() {
+		if err := j.BackgroundDone(iKey); err != nil {
+			slog.Warn("turn journal: background done failed", "key", iKey, "error", err)
+		}
 	}
 }
 
@@ -185,6 +201,23 @@ func describeBackgroundWork(as AgentSession) string {
 		return "后台活"
 	}
 	return strings.Join(parts, "、")
+}
+
+// agentStillAnswering reports whether the agent process is still answering after the
+// turn that just ended (#2687): a user message it has not answered (an injected one
+// that missed the turn), or a following turn the unsolicited reader is relaying or has
+// not read yet. Closing now cancels that reader and the answer never reaches the chat
+// (12-10 12:18 and 12:37; 12:49 test: the CLI took the injected message 1.8s before
+// the close, while the bridge was still sending the long first answer). Caller holds state.mu.
+func agentStillAnswering(state *interactiveState) bool {
+	as := state.agentSession
+	if r, ok := as.(QueuedInputReporter); ok && r.QueuedInputs() > 0 {
+		return true
+	}
+	if state.unsolicitedCancel == nil {
+		return false // no reader: buffered events are drained by the next turn
+	}
+	return state.unsolicitedTurn || len(as.Events()) > 0
 }
 
 // agentHasBackgroundWork reports whether the agent process still runs work of its own
@@ -271,12 +304,20 @@ func (e *Engine) cleanupInteractiveStateForIdleToken(sessionKey string, expected
 		e.interactiveMu.Unlock()
 		return
 	}
+	if agentStillAnswering(state) {
+		// #2687: the unsolicited reader relays the answer and schedules this close again after it.
+		state.mu.Unlock()
+		e.interactiveMu.Unlock()
+		slog.Info("turn ended: agent still answering a message, process kept", "session_key", sessionKey, "timeout", timeout)
+		return
+	}
 	if timeout <= 0 {
 		if agentHasBackgroundWork(state.agentSession) {
 			state.mu.Unlock()
 			e.interactiveMu.Unlock()
 			slog.Info("turn ended: agent still runs background work, process kept until it reports back", "session_key", sessionKey)
 			e.journalBackgroundKeep(sessionKey, state)
+			armSubTaskWake(e, sessionKey, state, turnSpendCheckEvery)
 			return
 		}
 	} else if wait, running := agentSessionIdleDeferral(state.agentSession, timeout); wait > 0 {
@@ -363,10 +404,16 @@ func (e *Engine) closeAgentSessionBy(sessionKey string, agentSession AgentSessio
 	// #1894: the process closes while the bridge runs, so the restart record of its
 	// background work is no longer needed. While stopping it stays: the next start
 	// wakes the session.
-	if j := e.turnJournalStore(); j != nil && !e.isStoppingForJournal() {
-		if err := j.BackgroundDone(sessionKey); err != nil {
-			slog.Warn("turn journal: background done failed", "key", sessionKey, "error", err)
+	// An idle close may outlive its reader. Admit the journal operation before
+	// opening the store (which creates a directory), so Stop joins that I/O.
+	// The agent's actual Close keeps its separate shutdown budget below.
+	if e.dataDir != "" && e.beginMessageWork() {
+		if j := e.turnJournalStore(); j != nil && !e.isStoppingForJournal() {
+			if err := j.BackgroundDone(sessionKey); err != nil {
+				slog.Warn("turn journal: background done failed", "key", sessionKey, "error", err)
+			}
 		}
+		e.messageWorkers.Done()
 	}
 	// Allow enough time for the agent's own graceful shutdown sequence:
 	// stdin close → Stop hooks (claude-mem summary etc.) → SIGTERM → SIGKILL.
@@ -539,6 +586,9 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 
 	var turnActive bool // true after first event, cleared on EventResult
 	defer func() {
+		state.mu.Lock()
+		state.unsolicitedTurn = false
+		state.mu.Unlock()
 		if turnActive {
 			if workspaceDir != "" && e.workspacePool != nil {
 				if ws := e.workspacePool.Get(workspaceDir); ws != nil {
@@ -614,6 +664,9 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				e.beginResetTurn(sessionKey)
 				slog.Info("unsolicited events detected, relaying to platform",
 					"session", sessionKey)
+				state.mu.Lock()
+				state.unsolicitedTurn = true
+				state.mu.Unlock()
 			}
 
 			state.mu.Lock()
@@ -672,7 +725,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 						send(p, markAgentReply(p, replyCtx, session), chunk)
 					}
 				}
-				// #699 C: a reply is not a handback; the workspace hands back with ws-up --report
+				// #699 C: a reply is not a handback; the workspace hands back with th back
 				// (WorkspaceExit), so nothing in this text is forwarded as a [report]/[ask].
 
 				e.watchTurnEnded(p, sessionKey, fullResponse, len(toolsUsed) > 0, false, false, false, time.Time{})
@@ -700,6 +753,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				// Mark clean exit so next foreground turn preserves events.
 				state.mu.Lock()
 				state.eventsNeedResync = false
+				state.unsolicitedTurn = false
 				state.mu.Unlock()
 
 				// Reset the per-session idle close timer so a series of
@@ -730,7 +784,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				// reader iterations fast (stopUnsolicitedReader relies on a
 				// bounded wait for the reader to exit).
 				state.mu.Lock()
-				autoApprove := state.approveAll || isYoloMode(state.agent)
+				autoApprove := state.approveAll || stateAutoApproves(state)
 				state.mu.Unlock()
 				autoApprove = autoApprove || e.turnAutoApproves(state)
 

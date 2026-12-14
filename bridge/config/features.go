@@ -37,6 +37,8 @@ type FeatureSwitch struct {
 	def func(p *ProjectConfig) bool
 	get func(cfg *Config, p *ProjectConfig) bool
 	set func(cfg *Config, p *ProjectConfig, on bool)
+	// configured, when set, says whether what the switch turns on has been set up.
+	configured func(cfg *Config) bool
 }
 
 // FeatureState is a switch with its value in one config (and one project).
@@ -48,6 +50,8 @@ type FeatureState struct {
 	// Running is what the running bridge uses: the value at start for a Restart switch, On otherwise.
 	Running        bool `json:"running"`
 	PendingRestart bool `json:"pending_restart"`
+	// Unconfigured: the service behind it has no key, so the panel leaves the switch out.
+	Unconfigured bool `json:"unconfigured,omitempty"`
 }
 
 // ID names a state in the start-time snapshot: "<key>" or "<project>/<key>".
@@ -83,6 +87,11 @@ func p(key string, dflt, restart bool, name, desc, nameEN, descEN string, field 
 }
 
 // gPlain / pPlain: the same on a plain bool (unset = false).
+func (f FeatureSwitch) needs(configured func(*Config) bool) FeatureSwitch {
+	f.configured = configured
+	return f
+}
+
 func gPlain(key string, restart bool, name, desc, nameEN, descEN string, field func(*Config) *bool) FeatureSwitch {
 	return FeatureSwitch{Key: key, Scope: FeatureScopeGlobal, Name: name, Desc: desc, NameEN: nameEN, DescEN: descEN, Restart: restart,
 		def: always(false),
@@ -103,6 +112,43 @@ func globalDisplay(cfg *Config) (thinking, tool, showCtx, footer, hideAgentFoote
 	return
 }
 
+// speechConfigured: the provider in use has a key (the same choice as cmd/cc-connect buildProject).
+func speechConfigured(c *Config) bool {
+	switch c.Speech.Provider {
+	case "groq":
+		return c.Speech.Groq.APIKey != ""
+	case "qwen":
+		return c.Speech.Qwen.APIKey != ""
+	case "gemini":
+		return c.Speech.Gemini.APIKey != ""
+	}
+	return c.Speech.OpenAI.APIKey != ""
+}
+
+// ttsConfigured: the same for speech out; a role may use a provider of its own.
+func ttsConfigured(c *Config) bool {
+	ready := func(provider string) bool {
+		switch strings.TrimSpace(provider) {
+		case "espeak", "pico", "local", "edge":
+			return true
+		case "qwen":
+			return c.TTS.Qwen.APIKey != ""
+		case "mimo":
+			return c.TTS.Mimo.APIKey != ""
+		case "minimax":
+			local, _ := LoadMiniMaxLocalConfig(c.DataDir, c.TTS.MiniMax.ConfigFile)
+			return c.TTS.MiniMax.APIKey != "" || local.APIKey != ""
+		}
+		return c.TTS.OpenAI.APIKey != ""
+	}
+	for _, a := range c.TTS.Agents {
+		if a.Provider != "" && ready(a.Provider) {
+			return true
+		}
+	}
+	return ready(c.TTS.Provider)
+}
+
 var featureSwitches = []FeatureSwitch{
 	// ── global ──
 	g("proactive.enabled", false, false, "主动消息控量", "角色自己主动发的消息：同时到点的合成一条、每个聊天有上限、没人理就少发。",
@@ -111,6 +157,9 @@ var featureSwitches = []FeatureSwitch{
 	g("proactive.min_gap", true, false, "主动消息最小间隔", "他没回时，同一个聊天两小时内不再主动发第二条（「过一阵再找他」）；他说话或点反应就从头算。",
 		"Proactive message min gap", "While nobody answers, at most one proactive message per chat every two hours; an answer starts the count over.",
 		func(c *Config) **bool { return &c.Proactive.MinGap }),
+	g("proactive.progress", false, false, "工作区进度播报", "工作区干活时，每次巡查往派活的聊天发一条进度：后台在跑的命令和日志末行、任务帖最新一条、分支推送；都没有就不发。也照这个聊天的主动消息档位，「关」「少」不发。",
+		"Workspace progress posts", "While a workspace works, each check posts its progress to the task's chat: the background command and its last log line, the newest task post, a branch push; nothing when none. Follows the chat's proactive level (off / low: none).",
+		func(c *Config) **bool { return &c.Proactive.Progress }),
 	g("stream_preview.enabled", true, true, "回复流式预览", "回复边写边显示，不用等整段写完。",
 		"Streaming preview", "Show the reply while it is being written.",
 		func(c *Config) **bool { return &c.StreamPreview.Enabled }),
@@ -136,13 +185,13 @@ var featureSwitches = []FeatureSwitch{
 		func(c *Config) **bool { return &c.Display.HideAgentFooter }),
 	gPlain("speech.enabled", true, "语音转文字", "收到语音消息先转成文字再给角色。要先配好语音服务。",
 		"Speech to text", "Transcribe voice messages before the role sees them. Needs a speech provider.",
-		func(c *Config) *bool { return &c.Speech.Enabled }),
+		func(c *Config) *bool { return &c.Speech.Enabled }).needs(speechConfigured),
 	gPlain("tts.enabled", true, "语音回复", "把回复合成语音发出去。要先配好语音合成服务。",
 		"Text to speech", "Send replies as synthesized voice. Needs a TTS provider.",
-		func(c *Config) *bool { return &c.TTS.Enabled }),
+		func(c *Config) *bool { return &c.TTS.Enabled }).needs(ttsConfigured),
 	gPlain("image_gen.enabled", true, "生图", "角色可以生成图片。花的是主人的钱，要先填好生图的密钥。",
 		"Image generation", "Roles may generate pictures. It costs the owner money and needs an API key.",
-		func(c *Config) *bool { return &c.ImageGen.Enabled }),
+		func(c *Config) *bool { return &c.ImageGen.Enabled }).needs(func(c *Config) bool { return c.ImageGen.OpenAI.APIKey != "" }),
 	{Key: "team_review.disabled", Scope: FeatureScopeGlobal, Inverted: true, Name: "交回自动验收", Desc: "工作区交回后自动派一位队友验收；关掉就直接算完成。",
 		NameEN: "Review of handbacks", DescEN: "A teammate verifies each workspace handback; off closes it as done.", def: always(true),
 		get: func(c *Config, _ *ProjectConfig) bool { return !c.TeamReview.Disabled },
@@ -159,22 +208,30 @@ var featureSwitches = []FeatureSwitch{
 	g("bridge.enabled", false, true, "外接适配器通道", "网页聊天和外部平台适配器接进来的通道。要有令牌才起得来。",
 		"Adapter bridge", "The WebSocket channel web chat and external adapters connect to. Needs a token.",
 		func(c *Config) **bool { return &c.Bridge.Enabled }),
-	{Key: "gate.vector", Scope: FeatureScopeGlobal, Restart: true, Name: "记忆推送加向量一路", Desc: "记忆推送除了关键词，再按意思找一路合并。要先起向量服务（embed_svc.py），没起就只用关键词。",
-		NameEN: "Vector search in the memory push", DescEN: "Also search memory by meaning and merge both lists. Needs the embedding service (embed_svc.py); without it the push stays keyword-only.",
+	{Key: "gate.vector", Scope: FeatureScopeGlobal, Restart: true, Name: "记忆推送加向量一路", Desc: "记忆推送除了关键词，再按意思找一路合并。打开并重启后桥自己装依赖、下模型（约 1.2 GB）、起服务，状态就显示在这里；没就绪前只用关键词。",
+		NameEN: "Vector search in the memory push", DescEN: "Also search memory by meaning and merge both lists. Once on and restarted, bothouse installs the dependencies, downloads the model (about 1.2 GB) and runs the service itself; its state shows here. Keyword-only until it is ready.",
 		def: always(false),
 		get: func(c *Config, _ *ProjectConfig) bool { return c.Gate.Vector },
 		set: func(c *Config, _ *ProjectConfig, on bool) { c.Gate.Vector = on }},
+	{Key: "gate.rerank", Scope: FeatureScopeGlobal, Restart: true, Name: "记忆推送精排", Desc: "记忆推送多拿 30 条候选，用本机精排模型重新排好再推。打开并重启后桥自己装依赖、下模型（约 2.3 GB）、起服务，状态就显示在这里；没就绪前照关键词顺序推。",
+		NameEN: "Rerank the memory push", DescEN: "Take 30 candidates and reorder them with a local reranker model before pushing. Once on and restarted, bothouse installs the dependencies, downloads the model (about 2.3 GB) and runs the service itself; its state shows here. Keyword order until it is ready.",
+		def: always(false),
+		get: func(c *Config, _ *ProjectConfig) bool { return c.Gate.Rerank },
+		set: func(c *Config, _ *ProjectConfig, on bool) { c.Gate.Rerank = on }},
+	g("gate.sources", true, true, "记忆推送附原对话", "推送的记忆带着出处引文时，把引文前后几条原对话一起推，作答不只看提炼后的一句。不要模型。",
+		"Source messages in the memory push", "When a pushed memory cites a conversation, push the few messages around the quote too, so the answer sees more than the one distilled sentence. No model needed.",
+		func(c *Config) **bool { return &c.Gate.Sources }),
 	gPlain("reply_check.enabled", false, "回复出口对账", "回复发出前，拿每句讲事实的话去对本轮真读过的文件、跑过的命令；对不上的退回去查。先只记录、量过误拦才拦。判定模型在 [reply_check] 里配，没配用 DeepSeek。",
 		"Reply fact check", "Before a reply goes out, check each factual sentence against what the agent actually read and ran; send unsupported ones back. Logs only until a replay shows few false blocks. Judge model in [reply_check]; DeepSeek when unset.",
 		func(c *Config) *bool { return &c.ReplyCheck.Enabled }),
 	gPlain("exit_compare.enabled", false, "交付前并排对照", "交给你的成品都先和原件或你认过的样并排比，写出三处差别跟成品一起给你；没原件就只交小样带问话，跳过要写理由。判定模型和回复出口对账同一套选法：在 [exit_compare] 里配了用你配的，没配用 DeepSeek。先只记录、量过误拦才拦。",
 		"Side-by-side check before delivery", "Every product handed to you is first compared with its original or a sample you approved; the three biggest differences come with it. No original: only a small sample with a question; skipping needs a reason. The judge model is chosen like the reply fact check: what you set in [exit_compare], else DeepSeek. Logs only until a replay shows few false blocks.",
 		func(c *Config) *bool { return &c.ExitCompare.Enabled }),
+	gPlain("channel_isolation.enabled", false, "频道记忆与上下文隔离", "按频道屏蔽指定角色访问记忆、历史会话、任务同步、知识库整理及跨频道上下文（需配合频道隔离规则；不阻断同系统账号直接读盘）。",
+		"Channel memory & context isolation", "Block selected roles from accessing a channel's memory, history, task sync, wiki export/ingest, and cross-channel context (configure rules via CLI or Channel Isolation; does not block same-OS-user direct disk reads).",
+		func(c *Config) *bool { return &c.ChannelIsolation.Enabled }),
 
 	// ── per project ──
-	p("heartbeat.enabled", false, true, "心跳", "隔一段时间自动叫醒角色看一眼。要先填好发到哪个会话。",
-		"Heartbeat", "Wake the role at an interval. Needs a target session.",
-		func(p *ProjectConfig) **bool { return &p.Heartbeat.Enabled }),
 	p("auto_compress.enabled", false, false, "自动压缩上下文", "上下文太长时自动压缩一次。",
 		"Auto compress", "Compress the context when it grows too long.",
 		func(p *ProjectConfig) **bool { return &p.AutoCompress.Enabled }),
@@ -184,15 +241,6 @@ var featureSwitches = []FeatureSwitch{
 	p("image_fresh.enabled", false, false, "图片太多换新会话", "上下文里图片攒多了，下一条消息开新会话，只带文字。",
 		"Fresh session on many images", "Once images pile up in the context, the next message starts a fresh session with text only.",
 		func(p *ProjectConfig) **bool { return &p.ImageFresh.Enabled }),
-	{Key: "observe.enabled", Scope: FeatureScopeProject, Restart: true, Name: "转发终端会话", Desc: "把本机终端里直接开的会话转发到聊天频道。要先填好频道。",
-		NameEN: "Observe terminal sessions", DescEN: "Forward sessions started in a local terminal to a chat channel. Needs a channel.", def: always(false),
-		get: func(_ *Config, p *ProjectConfig) bool { return p.Observe != nil && p.Observe.Enabled },
-		set: func(_ *Config, p *ProjectConfig, on bool) {
-			if p.Observe == nil {
-				p.Observe = &ObserveConfig{}
-			}
-			p.Observe.Enabled = on
-		}},
 	p("public_progress", true, true, "公开任务卡", "派活时在频道里自动建一张公开的任务进度卡。",
 		"Public task cards", "A delegation creates a public progress card in the channel.",
 		func(p *ProjectConfig) **bool { return &p.PublicProgress }),
@@ -222,8 +270,8 @@ var featureSwitches = []FeatureSwitch{
 	p("mention_human_gate", false, false, "收口 @ 真人", "普通回复里的 @ 真人只留文字不提醒，只在放行交回和要拍板两个出口响铃并防重复 @；关掉时桥不拦，按角色规矩走。开着时规矩里写的 @ 也只在这两个出口生效。单角色配在自己项目上，团队里主角色打开后全队生效。",
 		"Gate human mentions", "Ordinary replies keep @human as text without pinging; only release posts and decision asks notify (with dedup). Off leaves mentions to role rules. While on, @ in rules only notifies on those two exits. Per project; enabling on the team lead applies to the whole team.",
 		func(p *ProjectConfig) **bool { return &p.MentionHumanGate }),
-	p("team_workspaces", true, false, "工作区", "每个频道配一个工作区频道，大活交到那里做。只对主角色起作用。",
-		"Team workspaces", "Each channel gets a workspace channel big jobs are handed to. Lead only.",
+	p("team_workspaces", true, false, "工作区", "每个频道配一个工作区频道，大活交到那里做。工作区由主 bot 开，请先设置主 bot（新手引导里选，或在频道设置里改）。",
+		"Team workspaces", "Each channel gets a workspace channel big jobs are handed to. The main bot opens workspaces: set a main bot first (pick it in the getting-started guide, or in the channel settings).",
 		func(p *ProjectConfig) **bool { return &p.TeamWorkspaces }),
 	p("member_workspaces", false, false, "成员个人目录", "每个加入的真人有自己的目录，可以用自己的 GitHub 授权。",
 		"Member workspaces", "Every person who joins gets a personal directory and may authorize their own GitHub.",
@@ -279,6 +327,8 @@ var featureNotSwitch = map[string]string{
 	"projects.workspace_init_allow_local_paths": "permission: which paths workspace init may bind",
 	"projects.name_customized":                  "state the wizard records, not a feature",
 	"projects.team_status_inject":               "marks the primary role; changing it changes who leads",
+	"projects.heartbeat.enabled":                "the heartbeat interval on the member card is the switch",
+	"projects.observe.enabled":                  "needs a channel in config.toml and only works on Slack",
 	"projects.heartbeat.only_when_idle":         "option of the heartbeat, not a feature of its own",
 	"projects.heartbeat.silent":                 "option of the heartbeat, not a feature of its own",
 	"projects.display.thinking_messages":        "per-project display override; the global switch is listed",
@@ -293,7 +343,7 @@ var featureNotSwitch = map[string]string{
 func FeatureStates(cfg *Config, boot map[string]bool) []FeatureState {
 	var out []FeatureState
 	add := func(f FeatureSwitch, proj *ProjectConfig) {
-		s := FeatureState{FeatureSwitch: f, On: f.get(cfg, proj), Default: f.def(proj)}
+		s := FeatureState{FeatureSwitch: f, On: f.get(cfg, proj), Default: f.def(proj), Unconfigured: f.configured != nil && !f.configured(cfg)}
 		if proj != nil {
 			s.Project = proj.Name
 		}

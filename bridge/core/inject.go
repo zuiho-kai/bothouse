@@ -18,6 +18,7 @@ import (
 
 // injectEveryTurn: block name → why it cannot be once per context.
 var injectEveryTurn = map[string]string{
+	"task_state":      "程序当前权威任务状态、验收与未完成项，每轮刷新",
 	"turn_ctx":        "本轮消息从记忆论坛搜出的标题，每轮按消息重搜",
 	"subagent_source": "这条是 bot/定时发的，不能算人授权开子 agent；只在这种轮附一句",
 }
@@ -26,12 +27,13 @@ var injectEveryTurn = map[string]string{
 // since the last turn and is cleared once sent, by its own take/settle; withTurnBlocksRef passes
 // them through. The channel backfill (backfill.go) is the same kind and is part of the message.
 var injectEvents = map[string]string{
-	"reply_task":   "回复引用的那件活的背景，每件活每会话一次",
-	"outbound":     "上一轮以来往外发过的消息，有才发、发过即清",
-	"lead_handoff": "主角色交接记录，换会话后发一次",
-	"handoff":      "旧会话交接，换会话后发一次",
-	"memory":       "记忆目录，新会话第一轮发一次",
-	"interrupted":  "上一轮被打断的提示，有才发、发过即清",
+	"task_checkpoint": "按事项和上下文去重，发送失败后重试",
+	"reply_task":      "回复引用的那件活的背景，每件活每会话一次",
+	"outbound":        "上一轮以来往外发过的消息，有才发、发过即清",
+	"lead_handoff":    "主角色交接记录，换会话后发一次",
+	"handoff":         "旧会话交接，换会话后发一次",
+	"memory":          "记忆目录，新会话第一轮发一次",
+	"interrupted":     "上一轮被打断的提示，有才发、发过即清",
 }
 
 // injectFixedKey: blocks sent once per context even when their text changes later: the life page

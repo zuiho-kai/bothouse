@@ -99,7 +99,11 @@ async function request(path: string, method = 'GET', body?: unknown) {
   });
   return {
     status: response.status,
-    body: (await response.json()) as { main?: { pets: Array<{ id: string }> }; pack?: unknown },
+    body: (await response.json()) as {
+      main?: { pets: Array<{ id: string; replyDetailsEnabled?: boolean; questionPreviewEnabled?: boolean }> };
+      pets?: Record<string, { say?: { data: { text: string; replyTo?: string } } }>;
+      pack?: unknown;
+    },
   };
 }
 
@@ -118,6 +122,64 @@ test('concurrent display changes preserve both main pets', async () => {
   ]);
   assert.ok(results.every((r) => r.status === 200 && r.body.main));
   assert.deepEqual(displays(read()), { alpha: 'none', beta: 'both' });
+});
+
+test('reply details persist for one pet alongside a concurrent display change', async () => {
+  const [details, display] = await Promise.all([
+    request('pet-reply-details', 'POST', { id: 'alpha', enabled: false }),
+    request('pet-display', 'POST', { id: 'beta', display: 'both' }),
+  ]);
+  assert.equal(details.status, 200);
+  assert.deepEqual(details.body, { ok: true });
+  assert.equal(display.status, 200);
+  assert.deepEqual(displays(read()), { alpha: 'web', beta: 'both' });
+  const { body } = await request('config');
+  assert.deepEqual(
+    body.main?.pets.map(({ id, replyDetailsEnabled }) => [id, replyDetailsEnabled]),
+    [
+      ['alpha', false],
+      ['beta', undefined],
+    ],
+  );
+  const reenabled = await request('pet-reply-details', 'POST', { id: 'alpha', enabled: true });
+  assert.deepEqual(reenabled.body, { ok: true });
+  const reloaded = await request('config');
+  assert.equal(reloaded.body.main?.pets.find(({ id }) => id === 'alpha')?.replyDetailsEnabled, true);
+});
+
+test('question preview can be switched off and on for one pet in settings', async () => {
+  for (const enabled of [false, true]) {
+    const saved = await request('config', 'PUT', {
+      pets: [{ ...pet('alpha'), questionPreviewEnabled: enabled }, pet('beta')],
+    });
+    assert.equal(saved.status, 200);
+    const { body } = await request('config');
+    assert.deepEqual(
+      body.main?.pets.map((p) => p.questionPreviewEnabled),
+      [enabled, undefined],
+    );
+  }
+});
+
+test('broadcast stores a bounded quotation independently of the answer', async () => {
+  for (const { chatReply, replyTo, preview } of [
+    { chatReply: true, replyTo: '  What\n happened? ', preview: 'What happened?' },
+    { chatReply: true, replyTo: '🐟'.repeat(80), preview: '🐟'.repeat(80) },
+    { chatReply: true, replyTo: '🐟'.repeat(81), preview: '🐟'.repeat(77) + '...' },
+    { chatReply: true, replyTo: ' \n ', preview: undefined },
+    { chatReply: false, replyTo: 'This is a general announcement', preview: undefined },
+  ]) {
+    const sent = await request('broadcast?surface=any&pet=alpha', 'POST', {
+      text: 'The full answer',
+      chatReply,
+      replyTo,
+    });
+    assert.deepEqual(sent.body, { ok: true });
+    const { body } = await request('state');
+    const say = body.pets?.alpha?.say?.data;
+    assert.equal(say?.text, 'The full answer');
+    assert.equal(say?.replyTo, preview);
+  }
 });
 
 test('concurrent display changes preserve both pack pets and custom fields', async () => {

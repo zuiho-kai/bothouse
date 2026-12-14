@@ -2,7 +2,7 @@ package core
 
 // #988: the person who set a task gets the task's result and its questions (user 11-22 「以后谁布置的
 // 任务 需要拍板或者做完了要@他一下 通知一下，就是@真人」, 11-23 「我只关心用户 也就是说真人角色能得到反馈
-// 就是结果或者需要拍板」). ws-handoff writes the sender of the turn that handed the task off (bothouse
+// 就是结果或者需要拍板」). th give writes the sender of the turn that handed the task off (bothouse
 // identity show, signed by the bridge) to the board row; the report post and the question call read it.
 
 // teamTaskAssigner: who set the task, as the bridge recorded the turn's sender (callerKindOf).
@@ -35,20 +35,31 @@ func (e *Engine) mentionAssignerEnabled() bool {
 	return e.mentionAssignerOn.Load()
 }
 
-// assignerUser is the platform user to notify for item: the assigner when a person set it; when a
-// bot, a timer or the local API did, the owner — the first user ID in admin_from (as send --dm),
-// else the first in p's allow_from (PlatformOwner; this machine's lead has only allow_from).
-// "" while mention_assigner is off (#2089), for a row written before the field existed, or with no
-// owner configured.
+// assignerUser is the platform user to notify of item's result: askUser while mention_assigner is
+// on, "" while it is off (#2089: the switch covers result posts only — user 11-23 「这个做完通知…
+// 做个开关默认关闭」).
 func (e *Engine) assignerUser(p Platform, item *teamTaskBoardItem) string {
-	if !e.mentionAssignerEnabled() || item == nil || item.Assigner == nil {
+	if !e.mentionAssignerEnabled() {
+		return ""
+	}
+	return askUser(p, item, e.dmUser())
+}
+
+// askUser is the person a decision on item goes to: the assigner when a person set it; when a
+// bot, a timer or the local API did, the owner — owner (the engine's dmUser: first admin_from ID),
+// else the first in p's allow_from (PlatformOwner; this machine's lead has only allow_from).
+// Not behind mention_assigner: a question must reach whoever gave the order, never the owner in
+// their place (#2345, owner 12-04 「你别找我，他说的你找他，这个问题不是修过了么」).
+// "" for a row written before the field existed, or with no owner configured.
+func askUser(p Platform, item *teamTaskBoardItem, owner string) string {
+	if item == nil || item.Assigner == nil {
 		return ""
 	}
 	if item.Assigner.Kind == CallerHuman && item.Assigner.ID != "" {
 		return item.Assigner.ID
 	}
-	if u := e.dmUser(); u != "" {
-		return u
+	if owner != "" {
+		return owner
 	}
 	if o, ok := p.(PlatformOwner); ok {
 		return o.OwnerUserID()
@@ -82,7 +93,7 @@ func (e *Engine) prepareAssignerMention(p Platform, sessionKey string, item *tea
 }
 
 // prepareAssignerMentionFor is prepareAssignerMention for a message sent to sessionKey that
-// delivers the result of board item id (ws-pass posting the finished files, #988 / #2091).
+// delivers the result of board item id (th ok posting the finished files, #988 / #2091).
 func (e *Engine) prepareAssignerMentionFor(sessionKey string, id int, text string) (string, string) {
 	name, _, err := parseSessionKeyParts(sessionKey)
 	if err != nil {

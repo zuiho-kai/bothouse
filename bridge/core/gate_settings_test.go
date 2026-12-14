@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The 闸门 page (#217) backend: what it reads, what one mode saves, and that a save takes effect
@@ -286,5 +287,21 @@ func TestSetupGateStartReasons(t *testing.T) {
 	_, out = call("POST", "/setup/gate/start", nil)
 	if d := dataOf(out); d["started"] != false || d["reason"] != "not_managed" {
 		t.Fatalf("start = %v, want not_managed (no supervisor in this process)", d)
+	}
+}
+
+// #2353: while the first-run Python is downloading, 一键启动 answers at once with that reason; it does not wait
+// on the download past the channel page's 10 s request (which then said 「原因不明」).
+func TestSetupGateStartWhilePythonDownloads(t *testing.T) {
+	_, _, call := gateTestServer(t, withTwoRoles())
+	productPythonResolving.Store(true)
+	t.Cleanup(func() { productPythonResolving.Store(false) })
+	start := time.Now()
+	_, out := call("POST", "/setup/gate/start", nil)
+	if d := dataOf(out); d["started"] != false || d["reason"] != GateReasonPythonDownloading {
+		t.Fatalf("start = %v, want python_downloading", d)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("took too long")
 	}
 }

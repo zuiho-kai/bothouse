@@ -401,3 +401,24 @@ func TestDetectEnvOnlyProviderType(t *testing.T) {
 		}
 	}
 }
+
+// #2347: only a subagent default model on the official login must not mark the
+// provider host-managed, or the CLI drops its own login ("Not logged in").
+func TestRuntimeEnv_ModelOnlyConfigEnvKeepsOwnLogin(t *testing.T) {
+	for _, kv := range []string{
+		"CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
+		"ANTHROPIC_MODEL=opus",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-4-5",
+		"ANTHROPIC_SMALL_FAST_MODEL=haiku",
+	} {
+		a := &Agent{configEnv: []string{kv}}
+		env := envSliceToMap(a.runtimeEnvLocked())
+		if _, ok := env["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"]; ok {
+			t.Fatalf("%s: CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST unexpectedly set", kv)
+		}
+	}
+	a := &Agent{configEnv: []string{"CLAUDE_CODE_SUBAGENT_MODEL=sonnet", "ANTHROPIC_BASE_URL=https://x.example/v1"}}
+	if got := envSliceToMap(a.runtimeEnvLocked())["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"]; got != "1" {
+		t.Fatalf("base URL still must mark host-managed, got %q", got)
+	}
+}

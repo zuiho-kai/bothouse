@@ -490,7 +490,7 @@
     },
     {
       "name": "parts name a path, a file and identifiers",
-      "reply": "[report] #7 背景：你让我修汇报。\n改了 ~/code/x 里的 team_exit.go 和 postExitHeadline，跑了 ws-forward。\n要你做的：没有。\n给你的：无\n我加的：无",
+      "reply": "[report] #7 背景：你让我修汇报。\n改了 ~/code/x 里的 team_exit.go 和 postExitHeadline，跑了 safe-restart。\n要你做的：没有。\n给你的：无\n我加的：无",
       "known": [
         7
       ],
@@ -498,9 +498,9 @@
       "want": {
         "kind": "report",
         "id": 7,
-        "line": "背景：你让我修汇报。\n改了 ~/code/x 里的 team_exit.go 和 postExitHeadline，跑了 ws-forward。\n要你做的：没有。\n给你的：无\n我加的：无",
+        "line": "背景：你让我修汇报。\n改了 ~/code/x 里的 team_exit.go 和 postExitHeadline，跑了 safe-restart。\n要你做的：没有。\n给你的：无\n我加的：无",
         "problems": [
-          "jargon.line:~/code/x、team_exit.go、postExitHeadline、ws-forward"
+          "jargon.line:~/code/x、team_exit.go、postExitHeadline、safe-restart"
         ],
         "legacy": false
       }

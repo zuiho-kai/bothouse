@@ -140,8 +140,9 @@ test('a refused instance serves holder status and forwards to the holder, never 
   const ctx = {
     webServer: { register(route) { routes.push(route); return route; } },
     effect(fn) { fn(); },
+    inject() {},
     // 真实契约：不是 undefined 就是拒绝；desk-e2e 的桩同样返回 undefined 或状态码。
-    connection: { requestRejection: req => (req.headers['x-owner'] === 'yes' ? undefined : 401) },
+    connection: { admit: req => (req.headers['x-owner'] === 'yes' ? { peer: {} } : { rejection: 401 }) },
   };
   mountSharedHost(ctx, path);
   assert.deepEqual(routes.map(r => [r.kind, r.path]), [['exact', BUSY_PATH], ['prefix', '/collab']]);
@@ -222,7 +223,8 @@ test('a real apply() under a held lock mounts the shared host and writes nothing
     },
     on() { return () => {}; },
     effect(fn) { fn(); return () => {}; },
-    connection: { requestRejection: () => undefined },
+    inject() {},
+    connection: { admit: () => ({ peer: {} }) },
     llm: { listProviders: () => [], listModels: async () => [] },
   };
   const plugin = await import(new URL('./plugin.mjs', import.meta.url).href);

@@ -29,16 +29,18 @@
 | `bridge/platform/*` | 3.9 万 | 每个平台一个目录：身份、收发、卡片 | 各包 `New` 注册到 core | 实现 core 的 `Platform` 及可选能力接口 |
 | `bridge/web` | 2.4 万 | 管理网页（TypeScript），编译进二进制 | `src/App.tsx` | 管理 HTTP |
 | `bridge/contrib/gate` | 0.9 万 | 可选 Python 服务：谁接话、每轮上下文、记忆论坛打分、任务板 `board.py` | `gate.py`、`ctxsvc.py` | HTTP；本机线上副本在 `~/.bothouse/gate-exp` |
-| `bridge/contrib/lead` | 0.25 万 | 派活与交回脚本：ws-handoff、ws-up、ws-forward、board、later、d10、merge-gate、safe-restart | 各脚本 | 由 `embed_lead.go` 内嵌，桥写到数据目录 `collaboration/runtime/lead` |
+| `bridge/contrib/lead` | 0.25 万 | 派活与交回脚本：th、board、later、merge-gate、safe-restart | 各脚本 | 由 `embed_lead.go` 内嵌，桥写到数据目录 `collaboration/runtime/lead` |
 | `bridge/contrib/hooks` | 0.5 万 | 各 CLI 的 hook：`run.py` 统一入口、守卫、代码地图注入与回填 | `run.py` | 由 `core/agent_hooks.go` 装进各 CLI |
 | `bridge/contrib/wiki` | 1.4 万 | 记忆 wiki 整理程序 llmwiki（ingest、dream、反思、画像） | `llmwiki/ingest.py` | 写 wiki 目录 |
 | `bridge/contrib` 其它 | 0.4 万 | discord-voice 会议助手、routine 定时、tools、qq-gate、task-events、cwip-example | — | — |
 | `dsh/` | 1.8 万 | DSH 插件：collab 协作网关与成员（`collab/`）、聊天页（`packages/client-ui-discord`） | `collab/plugin.mjs` | 打包副本在 `bridge/core/dsh_bundle`，改 `dsh/` 后同步 |
 | `plugins/` | 5.7 万 | desktop-pet 桌宠（Electron 应用，5.6 万）、bothouse-role-* 角色事件样例、template | 样例插件 `index.mjs`；桌宠见其 README | 读桥的角色事件 SSE |
 | `role-household/rh` | 0.5 万 | 自建网页频道 hub，经 cloud_web WebSocket 接角色 | `rh/hub.py` | 发版时 `make hubsrc` 嵌进二进制 |
-| `integrations/`、`jiuwenswarm/`、`patches/` | 0.2 万 | DSH/QQ 集成补丁、[Muse 的 ACP 外壳](../integrations/muse-acp/README.md)、九问 swarm 插件包 | — | — |
+| `integrations/`、`jiuwenswarm/` | 0.2 万 | DSH/QQ 集成补丁、[Muse 的 ACP 外壳](../integrations/muse-acp/README.md)、九问 swarm 插件包 | — | — |
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
+
+Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects. Core exposes idle session status and routes queued guest messages to the project agent. The role event stream delivers the reply to the bound pet. See [livestream chat](platforms/livestream.md).
 
 单文件最大（不含测试）：`platform/feishu/feishu.go` 6704 行、`contrib/wiki/llmwiki/ingest.py` 6274、`core/i18n.go` 5164、`config/config.go` 4400、`core/setup_wizard.go` 3068、`contrib/gate/board.py` 2830、`core/team_workspace.go` 2586、`cmd/cc-connect/main.go` 2504。
 
@@ -56,6 +58,8 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 
 桌宠对话按绑定的 bridge 角色在项目会话存储里使用独立键。桌宠宿主通过带令牌的本机接口转接到 bridge socket，桌面适配器把消息交给普通聊天入口，沿用命令、审批、排队、空闲重置和上下文续接。适配器将普通文本输出通过本机事件流送回桌宠，角色事件流保留工作状态。历史由 bridge 会话提供，桌宠设置中的删除只隐藏显示记录。
 
+Each desktop chat turn carries the original message in its reply context. The private desktop reply stream and the pet's `/broadcast` route carry it separately from the answer. The host bounds the preview before publishing pet state, and the desktop renderer uses the per-pet preview setting.
+
 管理 API [`GET /api/v1/activity`](../bridge/docs/management-api.md#get-apiv1activity) 为任务追踪插件提供当前运行状态的快照。桥接项目汇总主会话、工作区会话和正在执行的转交任务；DSH 按频道列出正在工作的成员。接口返回活动元数据，DSH 读取失败时仍返回桥接项目的状态。
 管理面板的任务追踪页轮询该接口，按不透明频道标识汇总会话，并用桥接转交的来源与执行频道绘制方向。
 
@@ -70,6 +74,8 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 Engine 在普通启动、严格恢复、恢复失败后的启动及 relay 启动中，通过 context 传入不可变 SessionSettings。各支持切换的适配器在复制 provider 默认值后应用这份设置；Codex 原生压缩也显式接收模型与强度。CLI 切换排到下一轮应用，持久化失败则保留旧选择及排队请求；成功后只回收目标进程，保留原生对话编号和历史。空闲进程再次启动时比较快照，强度单独变化也会重建。
 
 ## 模型额度归属
+
+角色列表只标识 API 接入，不等待上游余额查询。经管理鉴权的 `GET /api/v1/roles/{name}/balance` 读取当前接入保存的凭据，返回金额和币种；密钥留在服务端。桌面端异步加载余额，DSH 通过成员额度接口读取，两端共用底栏与数据类型。New API 仅接受明确的账户余额及换算单位，DeepSeek 读取账户余额接口；令牌限额、累计消费及缺失数据不作为余额。API 接入查不到时显示余额未知，订阅接入继续显示测得的窗口与重置时间。
 
 团队可派判定复用 quota-cooling 中的 probe_status，并用 probe_scope 绑定产生证据的后端、账号和额度池；原 scope 仍只标识待处理的额度接管。成功终态回复或有效用量测量提供可用证据，期限经过本身不代表恢复。team heartbeat 发布 quota_status 和 cooling_until；队友提示、看板、语音台、自动接手、任务派单与审稿分配共用判定，缺失或未知证据先不派活，忙闲信息独立保留。旧版本状态文件缺少额度状态时按未知处理。任务派单先检查已有回执，再用锁外读取的额度证据决定是否创建新回执，避免查询旧结果触发执行或任务锁与额度锁互等。
 
@@ -139,14 +145,16 @@ QQ 独立手写记忆可经 [qq-memory-quote](../integrations/qq-memory-quote/RE
 
 成员身份与模型后端分开：多个成员可以指向同一模型或同一种 CLI。DSH 频道的绑定键是「成员 ID × 频道 ID」；原生成员创建独立的内部 DSH Session，本机 CLI 按成员创建实例并按频道维护 ACP session。不会以模型名或 CLI 类型作为成员唯一键。
 
-独立会话并不隔离工作文件、操作系统权限或长期记忆。频道历史是显式提供给成员的共同输入，wiki 检索和共享文件也是信息传递路径；DSH 成员新会话使用频道的 `workspacePath`，工作区继承父频道；未设置时使用实例默认目录。界面保存目录在 `room_settings.workspace_path` 保留覆盖值（启动配置继续写入 `rooms.workspace_path`，不会覆盖界面选择）。主角色同样按 `room_settings.lead_id` 保存，频道默认接话、有效接话者展示及额度接管通过 `Hub.defaultReplyIn(roomId)` 读取；未设置时只有单成员频道自动接话，多成员须显式选择频道主角色或 @ 成员。私聊仍交给该私聊成员；派活票据、团队创建和派活交回仍通过 `Hub.primaryIn(roomId)` 保留旧全局回退兼容逻辑；未选择频道默认接话者不撤销已有派活权限，单成员自动接话也不会新增派活权限。派活模式 `solo` / `team` / `mixed` 分别选择自己的子任务、频道成员或两者，和成员是否使用同一模型无关。用户操作见[同模型多成员指南](single-cli-team.md)。
+独立会话并不隔离工作文件、操作系统权限或长期记忆。频道历史是显式提供给成员的共同输入，wiki 检索和共享文件也是信息传递路径；频道文件夹（#2751）：频道可绑一个主文件夹和若干附加文件夹，存于 `room_settings.workspace_path` / `extra_paths`（启动配置写 `rooms.workspace_path`，不覆盖界面选择），工作区继承父频道。插件发给成员的消息帧带 `work_dir` / `add_dirs`，没选文件夹时不带；桥（`core/channel_folder.go`）按文件夹为每个成员开独立的 agent 与会话库，工作目录就是频道文件夹，换文件夹开新会话、换回接回原会话。成员的人设和 hooks 仍取自它自己的角色目录：Claude Code 用 `--add-dir` 加 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 与 `--settings`，Codex 把 `AGENTS.md` 放进提示前言、角色 hooks 放进自己的 `CODEX_HOME/hooks.json`，DSH 用角色自己的 `DSH_AGENTS_HOME`。频道文件夹不能是任何成员的角色目录。没选文件夹的频道，成员在自己的角色目录工作。频道头部显示的权限是成员实际运行的模式，第一期只显示、不改。主角色同样按 `room_settings.lead_id` 保存，频道默认接话、有效接话者展示及额度接管通过 `Hub.defaultReplyIn(roomId)` 读取；未设置时只有单成员频道自动接话，多成员须显式选择频道主角色或 @ 成员。私聊仍交给该私聊成员；派活票据、团队创建和派活交回仍通过 `Hub.primaryIn(roomId)` 保留旧全局回退兼容逻辑；未选择频道默认接话者不撤销已有派活权限，单成员自动接话也不会新增派活权限。派活模式 `solo` / `team` / `mixed` 分别选择自己的子任务、频道成员或两者，和成员是否使用同一模型无关。用户操作见[同模型多成员指南](single-cli-team.md)。
 
 - 平台把作者、点名和是否来自机器人带进 Engine。未触发回复的队友消息可作为上下文，作者身份保留。
 - 主角色与队员的路由通过 gate 与 fallback 配置决定。`team_lead_bot` 把被主角色派发任务的最终回复交回主角色；这不自动迁移另一个角色已经运行的任务。
 - 工作区身份由当前归属、历史交接或平台上的工作区名称确认；释放不清除身份。`new` 的规划和 `claim` 共用此判断，`claim` 拒绝以工作区为来源（包括已有父频道的工作区），要求从原聊天频道发起；拒绝不新增归属、交接或看门记录。
-- 工作区规则按频道身份注入，主角色和副手被队友点名时都使用工作区规则，需要真人决定的问题走 `ws-up --ask`。Discord 沿用工作区静默发送边界，对新消息、编辑、附件及交互回复设置原生提及权限，只允许已登记的机器人身份，并保留调用者更窄的限制；正文不改写，真人、身份组及全体提及不触发通知，聊天频道沿用原提及行为。
+- 工作区规则按频道身份注入，主角色和副手被队友点名时都使用工作区规则，需要真人决定的问题走 `th ask`。Discord 沿用工作区静默发送边界，对新消息、编辑、附件及交互回复设置原生提及权限，只允许已登记的机器人身份，并保留调用者更窄的限制；正文不改写，真人、身份组及全体提及不触发通知，聊天频道沿用原提及行为。
 - 工作区只有首行明确标记 `[report]` / `[ask]` 的回复进入交付校验；定时回查和普通进度文字不因存在未完交接而自动变成报告。任务板新转完成、等用户或请求清会话时，缺报告恢复仍会保留会话并要求补交。
-- 报告批次与整件任务的终态分开：`workspace exit --kind batch` / `ws-up --batch` 把批次属性存入待验报告，交回与放行均保留任务、工作区和会话；最终交回才释放工作区，最终放行才关卡。报告引擎负责自身会话，当前主角色负责任务板写入；明确退回的报告记录允许同文重交，任务板的实时交接绑定是脚本选任务的依据，最近交接文件只是缓存。
+- 报告批次与整件任务的终态分开：`workspace exit --kind batch` 把批次属性存入待验报告，交回与放行均保留任务、工作区和会话；最终交回才释放工作区，最终放行才关卡。报告引擎负责自身会话，当前主角色负责任务板写入；明确退回的报告记录允许同文重交，任务板的实时交接绑定是脚本选任务的依据。
+- 报告全部先保存为待验状态，通过验收后才允许对聊天交付。验收超时、无法安排验收或交付失败保留原报告并在收件箱显示异常，超时不会自动发布未核实成果。已交付且有验收结论的成果持久保存在收件箱，关联原事项编号、负责人和原帖。
+- 日常聊天不自动建事项。后台工作沿用任务板、事项原帖和消息到事项的持久映射，补话和换人继续使用原事项。周期进展只更新事项和内部记录，内部暂停先唤醒负责人，相同原因和负责人按语义去重，无法唤醒的异常进入收件箱。
 - 手动换主时，bridge 从持久任务卡、工作区登记和待回答 `[ask]` 生成 `lead-handoff.json`；旧主无需在线，新主在下一轮收到记录。它不迁移 CLI 内部 session 或工具进程，也不自动回切。见[主角色手动交接](LEAD_HANDOFF.md)。
 - 额度事件或五小时额度剩余不足 5% 且有明确恢复时间时，公共层按本文“模型额度归属”保存所属额度域的期限。bridge 的定时任务、看门和 relay 按目标额度域决定是否启动；team 的 `cooling_until` 保留当前目标状态供外部宿主展示和接手，恢复时不会重新变成角色级限制。绑定在同一频道且空闲的成员接手未完成任务，保留原交接。全局主角色通过 gate `/lead`（无 gate 时为 `lead.json`）临时切换，恢复时仅撤销这次自动选择，保留后来的手动选择。DSH 宿主读取公布的期限管理频道主角色与原生任务；宿主回执单独保存为 `.takeover.json`，不覆盖桥的冷却文件。公开卡转交后，新负责人使用自己的轮次令牌续报原卡，结果仍需用户验收。
 - 自建平台多角色向导给每位成员写稳定的 `mention_id`，给队员写交回对象，并在人设的标记行说明自建平台上的队伍。手写且没有向导标记的人设保留。
@@ -154,7 +162,7 @@ QQ 独立手写记忆可经 [qq-memory-quote](../integrations/qq-memory-quote/RE
 - 工具审批、公开进展和任务卡按项目启用；一次任务有结果与真人已验收是不同状态。
 - 任务日志不依赖平台有卡片：没有 `TaskCardPublisher` 的平台也能记录开始、更新、结果、查询和重启恢复，成功只表示日志已写入，不表示消息或卡片已送达。任务可以有多次修订，产物引用和指定返工写在同一份日志里；产物引用不是上传或发布证明。无卡片平台不提供成员派工；平台后来获得卡片能力时只为工作区会话补投影，工作区外的记录保留但不会反复重写，也不会伪造投递序号。
 
-协议与使用方法见 [自建平台协议](../bridge/docs/cloud-web.md)、[wiki 配置](ccm-and-wiki.md)、[公开进展](PUBLIC_PROGRESS.md)、[工具代批](DELEGATED_PERMISSIONS.md)。
+协议与使用方法见 [自建平台协议](../bridge/docs/cloud-web.md)、[wiki 配置](ccm-and-wiki.md)、[频道记忆与上下文隔离](CHANNEL_ISOLATION.md)、[公开进展](PUBLIC_PROGRESS.md)、[工具代批](DELEGATED_PERMISSIONS.md)。
 
 ## 主动接单
 

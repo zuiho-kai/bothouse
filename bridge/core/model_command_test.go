@@ -8,20 +8,28 @@ import (
 	"time"
 )
 
-func TestQueueModelSwitchEmptyCatalogDoesNotClaimIDMismatch(t *testing.T) {
-	agent := &stubStrictModelAgent{}
-	e := NewEngine("test", agent, nil, "", LangEnglish)
-	t.Cleanup(func() { e.Stop() })
-	r := e.QueueModelSwitch(context.Background(), "test", "native-model", "", false)
-	if r.OK || !strings.Contains(r.Message, "unavailable or empty") || strings.Contains(r.Message, "no unique model") {
-		t.Fatalf("empty discovery misreported as model mismatch: %+v", r)
-	}
-	if st := e.ModelStatus(context.Background(), "test"); st.Pending != "" {
-		t.Fatalf("empty catalog queued a switch: %+v", st)
+// #2343: an ID the backend does not list (a model newer than its catalog code, a relay's own
+// name) is passed through, list or no list; only a display name is refused.
+func TestQueueModelSwitchAcceptsUnlistedID(t *testing.T) {
+	for _, models := range [][]ModelOption{nil, {{Name: "gemini-4-neon-high"}}} {
+		agent := &stubStrictModelAgent{models: models}
+		e := NewEngine("test", agent, nil, "", LangEnglish)
+		t.Cleanup(func() { e.Stop() })
+		r := e.QueueModelSwitch(context.Background(), "test", "gemini-9-brand-new", "", false)
+		if !r.OK || r.Model != "gemini-9-brand-new" || !strings.Contains(r.Message, "not in this backend's model list") {
+			t.Fatalf("unlisted ID refused (catalog %v): %+v", models, r)
+		}
+		if st := e.ModelStatus(context.Background(), "test"); st.Pending != "gemini-9-brand-new" {
+			t.Fatalf("pending = %q", st.Pending)
+		}
+		r = e.QueueModelSwitch(context.Background(), "test", "Gemini 9 Brand New", "", false)
+		if r.OK || !strings.Contains(r.Message, "display name") || len(r.Candidates) != len(models) {
+			t.Fatalf("display name queued (catalog %v): %+v", models, r)
+		}
 	}
 }
 
-func TestResolveModelQueryRequiresExactAdvertisedID(t *testing.T) {
+func TestResolveModelQuery(t *testing.T) {
 	options := []ModelOption{{Name: "relay/opus-5", Alias: "opus"}, {Name: "relay/opus-5-5"}, {Name: "relay/opus55"}}
 	for _, option := range options {
 		got, candidates := resolveModelQuery(option.Name, options)
@@ -29,10 +37,15 @@ func TestResolveModelQueryRequiresExactAdvertisedID(t *testing.T) {
 			t.Fatalf("exact ID changed: %q -> %q", option.Name, got)
 		}
 	}
-	for _, query := range []string{"opus", "opus5.5", "relay/opus-55", "v4.1 falsh", "unknown/model", ""} {
+	for query, want := range map[string]string{"opus": "relay/opus-5", "RELAY/OPUS-5-5": "relay/opus-5-5", "unknown/model": "unknown/model", "opus5.5": "opus5.5"} {
+		if got, _ := resolveModelQuery(query, options); got != want {
+			t.Fatalf("%q -> %q, want %q", query, got, want)
+		}
+	}
+	for _, query := range []string{"v4.1 falsh", "Opus 5.5", ""} {
 		got, candidates := resolveModelQuery(query, options)
 		if got != "" || len(candidates) != len(options) {
-			t.Fatalf("invented a model for %q: %q", query, got)
+			t.Fatalf("display name %q -> %q", query, got)
 		}
 	}
 }
@@ -123,10 +136,10 @@ func TestModelAutoWithoutTiersClearsSavedPick(t *testing.T) {
 	}
 }
 
-func TestQueueModelSwitchAmbiguousReturnsCandidates(t *testing.T) {
+func TestQueueModelSwitchDisplayNameReturnsCandidates(t *testing.T) {
 	agent := &stubStrictModelAgent{models: []ModelOption{{Name: "xiao/gpt-6-astra"}, {Name: "xiao/gpt-6-sol"}}}
 	e := NewEngine("test", agent, []Platform{&stubPlatformEngine{n: "test"}}, "", LangEnglish)
-	r := e.QueueModelSwitch(context.Background(), "k", "gpt", "", false)
+	r := e.QueueModelSwitch(context.Background(), "k", "GPT 6", "", false)
 	if r.OK || len(r.Candidates) != 2 {
 		t.Fatalf("ambiguous = %+v", r)
 	}

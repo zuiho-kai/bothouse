@@ -6,18 +6,31 @@
 //
 //   node standalone.mjs --data <dir> --port <port> [--workspace <dir>]
 //
-// Listens on 127.0.0.1 only. A request from the browser counts as the owner when its Host is this
-// machine's loopback and any Origin it sends is this page's own (a web page elsewhere cannot post here).
+// Listens on 127.0.0.1 only. Browsers enter through the management panel's authenticated proxy.
+// Internal callers prove ownership with the private discovery credential (local-host.mjs).
 // `Origin: null` (a sandboxed frame, a file:// page, the CSP-sandboxed `?view=page` attachment) is
 // someone else, and so is a browser's Sec-Fetch-Site other than same-origin / none (#2190 审查 1).
 // The state file <data>/standalone.json says which pid and port serve the page (bothouse reads it).
 import { createServer } from 'node:http';
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultBridgeConfig, managementSettings } from './bridge-files.mjs';
+import { dialHost } from './panel.mjs';
 
 export const STATE_FILE = 'standalone.json';
+
+/**
+ * The stamp of the installed plugin this process loaded (bothouse's `.version` beside collab/, core/setup_dsh_embed.go
+ * dshVersionFile); '' for a checkout without one. Read once at load: the page keeps running the code it loaded, so
+ * after bothouse refreshes the plugin files the stamp on disk differs from this one and bothouse restarts the page
+ * (core/channel_page.go channelPageStale). Before, the page outlived every refresh and served the old member code.
+ */
+export function pluginStamp(url = new URL('../.version', import.meta.url)) {
+  try { return readFileSync(url, 'utf8').trim(); } catch { return ''; }
+}
+const PLUGIN_STAMP = pluginStamp();
 
 /** --name value pairs. */
 export function parseArgs(argv) {
@@ -31,21 +44,36 @@ export function parseArgs(argv) {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
-/** undefined = the owner; else the HTTP status to refuse with. */
+// The page's own addresses (plugin.mjs browserRoute answers them with the page shell).
+const PAGE_PATHS = new Set(['/collab', '/collab/desk', '/collab/wiki-galaxy', '/collab/devices']);
+
+/**
+ * Links from the panel use another port and carry same-site metadata. Let document navigations
+ * reach the sign-in redirect, while cross-origin API requests and frames remain refused.
+ */
+function pageNavigation(req) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (req.headers['sec-fetch-mode'] !== 'navigate' || req.headers['sec-fetch-dest'] !== 'document') return false;
+  let path;
+  try { path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname.replace(/\/+$/, ''); } catch { return false; }
+  return PAGE_PATHS.has(path);
+}
+
+/** The origin fence alone never establishes an owner's identity. */
 export function rejection(req, port) {
   const host = String(req.headers.host ?? '').toLowerCase();
   const name = host.replace(/:\d+$/, '');
   if (!LOOPBACK_HOSTS.has(name) || (host !== name && host !== `${name}:${port}`)) return 403;
   // 来源：Fetch Metadata（W3C）：浏览器发起的跨站/同站请求带 cross-site / same-site，本页自己的是 same-origin，地址栏直接打开是 none。
   const site = req.headers['sec-fetch-site'];
-  if (site !== undefined && site !== 'same-origin' && site !== 'none') return 403;
+  if (site !== undefined && site !== 'same-origin' && site !== 'none' && !pageNavigation(req)) return 403;
   const origin = req.headers.origin;
   if (origin !== undefined) {
     let u;
     try { u = new URL(origin); } catch { return 403; } // 'null' lands here too
     if (u.protocol !== 'http:' || !LOOPBACK_HOSTS.has(u.hostname.toLowerCase().replace(/^::1$/, '[::1]')) || Number(u.port || 80) !== port) return 403;
   }
-  return undefined;
+  return 401;
 }
 
 const consoleLogger = {
@@ -81,6 +109,22 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
       res.writeHead(302, { location: '/collab' });
       return res.end();
     }
+    const pageRequest = PAGE_PATHS.has(path.replace(/\/+$/, '')) ||
+      (path.startsWith('/collab/') && req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document');
+    if (pageRequest && (req.method === 'GET' || req.method === 'HEAD')
+      && req.headers['x-collab-local'] === undefined && rejection(req, listenPort) !== 403) {
+      let settings;
+      try { settings = managementSettings(readFileSync(defaultBridgeConfig(), 'utf8')); } catch {}
+      if (!settings?.enabled) {
+        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ error: 'management sign-in unavailable' }));
+      }
+      const next = new URL(req.url, 'http://127.0.0.1');
+      next.searchParams.delete('token');
+      res.writeHead(303, { location: `http://${dialHost(settings.host)}:${settings.port}/dsh${next.pathname}${next.search}`,
+        'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+      return res.end();
+    }
     const route = routes.filter(r => path === r.path || path.startsWith(`${r.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
     if (route === undefined) {
       res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
@@ -111,6 +155,7 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
       if (typeof dispose === 'function') disposers.push(dispose);
       return dispose;
     },
+    inject() {}, // no DSH services appear later (local-host.mjs ownerRejection)
     get: () => undefined, // no DSH plugin manager: the page migration and the npm self-update skip
     webServer: {
       getOrigin: () => `http://127.0.0.1:${listenPort}`,
@@ -123,13 +168,13 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
         return () => { const i = upgrades.indexOf(route); if (i >= 0) upgrades.splice(i, 1); };
       },
     },
-    connection: { requestRejection: req => rejection(req, listenPort) },
-    llm: { listProviders: () => [], listModels: async () => [] }, // no DSH models: members are local CLIs
+    // the shape of DSH's connection.admit (local-host.mjs requestRejection reads it)
+    connection: { admit: req => { const status = rejection(req, listenPort); return status === undefined ? { peer: {} } : { rejection: status }; } },
   };
   const plugin = await import(new URL('./plugin.mjs', import.meta.url).href);
   await plugin.apply(ctx, { dataDir, workspacePath, standalone: true });
   const stateFile = join(dataDir, STATE_FILE);
-  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, port: listenPort, url: `http://127.0.0.1:${listenPort}/collab` }) + '\n', { mode: 0o600 });
+  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, port: listenPort, url: `http://127.0.0.1:${listenPort}/collab`, plugin: PLUGIN_STAMP }) + '\n', { mode: 0o600 });
   return {
     port: listenPort,
     async close() {

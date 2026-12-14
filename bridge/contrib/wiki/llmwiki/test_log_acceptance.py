@@ -44,6 +44,11 @@ class LogAcceptance(unittest.TestCase):
         self.log.write_bytes(self.old + self.entry)
         self.assertEqual(I.acceptance(["12345678"]), "")
 
+    def test_merged_entry_counts_for_every_sid_in_its_heading(self):
+        self.log.write_bytes(self.old + b"\n## [2026-11-20] ingest | 11111111 22222222 title\n- x\n")
+        self.assertEqual(I.acceptance(["11111111", "22222222"]), "")
+        self.assertIn("33333333", I.acceptance(["11111111", "33333333"]))
+
     def test_old_bytes_changed_or_removed_are_rejected(self):
         for old in (self.old.replace(b"old", b"changed"), self.old[:-1]):
             with self.subTest(old=old):

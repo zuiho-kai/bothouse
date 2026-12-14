@@ -8,6 +8,8 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   resolve: {
+    // Shared UI source outside this package uses the host's React installation.
+    dedupe: ['react', 'react-dom'],
     alias: {
       '@': path.resolve(__dirname, './src'),
     },

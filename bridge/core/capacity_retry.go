@@ -1,10 +1,12 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +32,9 @@ const capacityCooldownMax = 20 * time.Minute // 用户原话「最多 20 分钟�
 
 var quotaResetDurationRE = regexp.MustCompile(`(?i)Resets in ([0-9hms.]+)`)
 
-func quotaCoolingDuration(msg string) (time.Duration, bool) {
+// QuotaCoolingDuration reads the countdown of a spent-quota refusal ("quota" or
+// RESOURCE_EXHAUSTED plus "Resets in <duration>").
+func QuotaCoolingDuration(msg string) (time.Duration, bool) {
 	lower := strings.ToLower(msg)
 	if !strings.Contains(lower, "quota") && !strings.Contains(lower, "resource_exhausted") {
 		return 0, false
@@ -49,6 +53,12 @@ func isModelCapacityError(msg string) bool {
 	return strings.Contains(msg, "at capacity")
 }
 
+// A Messages stream can open successfully and end without its terminal event.
+// ACP may forward only this diagnostic, without the upstream HTTP status.
+func isIncompleteUpstreamStream(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "stream ended before message_stop")
+}
+
 // ---- #134: rate limits (HTTP 429) ----
 //
 // 用户 2026-11-04 17:07「可以」：中转 429 按 Retry-After 退避加抖动. A turn that fails with a 429
@@ -61,8 +71,7 @@ var rateLimitRE = regexp.MustCompile(`(?i)\b429\b|too many requests|rate[ _-]?li
 // isRateLimitError matches a provider/relay rate-limit failure, e.g. Codex's
 // "exceeded retry limit, last status: 429 Too Many Requests".
 func isRateLimitError(msg string) bool {
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "quota") || strings.Contains(lower, "resource_exhausted") {
+	if quotaErrorText(msg) {
 		return false // a spent quota (also sent as 429) cools down until its reset, see quota_cooling.go
 	}
 	return rateLimitRE.MatchString(msg)
@@ -95,7 +104,12 @@ func isRateLimitError(msg string) bool {
 // error seen 11-04), and content-safety blocks.
 var transientErrorRE = regexp.MustCompile(`(?i)stream disconnected|transport (?:failed|error)|could not reach|request failed \((?:stream error|5\d\d)\)|request to \S+ failed|connection error|fetch failed|socket hang up|premature close|\bE(?:CONNRESET|CONNREFUSED|TIMEDOUT|PIPE|AI_AGAIN)\b|stream (?:closed|ended|terminated|interrupted)|adapter_eof|\bEOF\b|connection (?:reset|refused|closed)|broken pipe|socks5 (?:upstream|socket)|idle timeout|\btime(?:d)? ?out\b|timeout|\b50[234]\b|\b529\b|bad gateway|service unavailable|gateway timeout|temporarily unavailable|overloaded|稍后重试|上游请求超时|上游连接中断|上游服务异常|首字超时|请求超时`)
 
-var permanentErrorRE = regexp.MustCompile(`(?i)\b40[0-3]\b|unauthori[sz]ed|forbidden|invalid api key|authentication|认证失败|鉴权|insufficient balance|余额不足|quota|resource_exhausted|content[ _-]?(?:filter|policy)|safety|内容安全|违规`)
+var permanentErrorRE = regexp.MustCompile(`(?i)\b40[0-3]\b|unauthori[sz]ed|forbidden|invalid api key|authentication|认证失败|鉴权|insufficient balance|余额不足|quota|resource_exhausted|content[ _-]?(?:filter|policy)|safety|内容安全|违规|` + missingSetupErrorPattern)
+
+// missingSetupErrorPattern: a missing key or a lost login; resending the same turn never gets
+// past it, someone has to set it up (#2897: DSH's 「no API key for provider route」 was classed
+// "other", resumed twice in vain and handed on a minute late).
+const missingSetupErrorPattern = `no api[ _-]?key|missing (?:an? )?api[ _-]?key|api[ _-]?key (?:is )?(?:missing|required|not (?:set|found|configured))|not logged in|(?:login|log in|sign in) (?:is )?required|please (?:log ?in|sign ?in|re-?authenticate|run \S+ login)|(?:token|credentials?) (?:has |have )?(?:expired|been revoked)|invalid_grant|未登录|请先登录|登录(?:已)?(?:失效|过期)|(?:密钥|令牌)(?:无效|缺失|已过期)`
 
 // isTransientError: a failure that resending the same turn may get past (429s included). A
 // "temporarily unavailable" sent with a 403 (seen 11-04 from the relay) still counts as temporary.
@@ -119,6 +133,8 @@ const (
 	errClassTransient                   // other temporary failure: back off, then re-send
 	errClassRetryOnce                   // unclear cause: exactly one re-send
 	errClassPermanent                   // never retried
+
+	errClassIncompleteStream // opened successfully but missing its terminal event
 )
 
 // retryable: the class goes through runTurnWithCapacityRetry.
@@ -141,6 +157,15 @@ func classifyEventError(ev Event) errorClass {
 func classifyError(kind ErrorKind, status int, msg string) errorClass {
 	if isModelCapacityError(msg) {
 		return errClassCapacity // only ever a sentence from codex; no status goes with it
+	}
+	if isRelayBalanceError(msg) {
+		return errClassTransient // #3052: the relay is topped up or switched in minutes (relay_low.go)
+	}
+	if (status == 0 || status == 200) && isIncompleteUpstreamStream(msg) {
+		return errClassIncompleteStream
+	}
+	if isModelNotFoundError(msg) {
+		return errClassPermanent // relays send it as 503; a re-send gets the same answer
 	}
 	switch kind {
 	case ErrorKindRateLimit:
@@ -333,6 +358,7 @@ func (e *Engine) capacityReset() {
 // the condition is gone (2026-11-01 用户「逆天 这个得治疗一下」). Messages held
 // during the cooldown are re-delivered right away, in the order they arrived.
 func (e *Engine) capacityRecover(reason string) {
+	relayLowClear(e, reason)
 	e.capMu.Lock()
 	wasCooling := !e.capUntil.IsZero() || len(e.capPending) > 0
 	e.capUntil = time.Time{}
@@ -367,13 +393,20 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		attempts = 1 // one question, not the usual three-in-a-row
 	}
 	lastErr, lastClass := "", errClassOther
+	// Turn outcome: a capacity failure is recorded as capacity_retry; a re-send
+	// clears it so the next attempt records its own end, and giving up turns it
+	// into capacity_deferred with the time of the re-delivery.
+	deferOutcome := func(wait time.Duration) {
+		state.replaceOutcome(outcomeReasonCapacityRetry, outcomeBrokenBy(outcomeReasonCapacityDeferred, lastClass, time.Now().Add(wait), ""))
+	}
 	for attempt := 1; ; attempt++ {
 		// #134: an "at capacity" re-send waits too (主区 17:54: 立即重发改成等待退避), as do the
 		// retry-once errors.
 		if attempt > 1 && lastClass.retryable() {
 			wait := rateLimitDelay(lastErr, attempt)
 			slog.Warn("rate limited, waiting before retry", "session_key", key, "attempt", attempt, "wait", wait)
-			if !e.sleepCtx(wait) {
+			if !waitForCapacityRetry(e, state, wait) {
+				e.boardEndHeld(key, BoardDoneStopped)
 				return
 			}
 		}
@@ -383,6 +416,9 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		state.turnErrored = false
 		state.capacityAttempt = attempt
 		state.mu.Unlock()
+		if attempt > 1 {
+			state.replaceOutcome(outcomeReasonCapacityRetry, turnOutcome{})
+		}
 		if attempt > 1 && as != nil {
 			drainEvents(as.Events())
 		}
@@ -410,7 +446,10 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		alive := state.agentSession != nil && state.agentSession.Alive()
 		state.mu.Unlock()
 		if !failed {
-			e.capacityReset()
+			// Keep any existing cooldown when the upstream stream ends incomplete.
+			if lastClass != errClassIncompleteStream {
+				e.capacityReset()
+			}
 			// A probe only proves the model is back when the turn actually finished
 			// cleanly: a 503 (or any error event) must leave the cooldown alone.
 			if probe && !errored {
@@ -430,6 +469,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		// Still at capacity: keep the running cooldown as it is, so a probe
 		// can never push the next retry further away.
 		slog.Warn("model still at capacity after a probe, cooldown unchanged", "session_key", key)
+		deferOutcome(e.capacityWait())
 		giveUp(e.capacityWait())
 		return
 	}
@@ -440,11 +480,26 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	case errClassTransient:
 		why = "上游临时故障（断流、超时或过载）"
 	}
+	if isRelayBalanceError(lastErr) || relayLowActive(e) {
+		// #3052: CC Switch answers 503 「所有供应商已熔断」 once the relay's refusals tripped its
+		// breaker, so a streak already open covers the 503s as well.
+		noteRelayLow(e, key, lastErr)
+		if _, ok := e.agent.(UpstreamPinger); ok {
+			// The probe loop ends the hold the moment the upstream answers; no cooldown round.
+			d := e.capacityWait()
+			slog.Warn("model upstream refused for its balance, held until a probe gets an answer", "session_key", key, "hold", d)
+			deferOutcome(d)
+			giveUp(d)
+			return
+		}
+		why = relayLowWhy
+	}
 	if to := e.switchToFallbackModel(key); to != "" {
 		// #134: re-send on the fallback model after one backoff step, no bot-wide cooldown.
 		e.capMu.Lock()
 		e.capWhy = why
 		e.capMu.Unlock()
+		deferOutcome(rateLimitBackoffBase)
 		giveUp(rateLimitBackoffBase)
 		return
 	}
@@ -459,7 +514,28 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	e.capWhy = why
 	e.capMu.Unlock()
 	slog.Warn("model at capacity after retries, cooling down", "session_key", key, "cooldown", d, "why", why)
+	deferOutcome(d)
 	giveUp(d)
+}
+
+// waitForCapacityRetry waits through one retry backoff; a graceful /stop cancels only this
+// turn's backoff so the underlying agent session can stay alive for the next message.
+func waitForCapacityRetry(e *Engine, state *interactiveState, wait time.Duration) bool {
+	state.mu.Lock()
+	if state.stopped || state.turnCancelled {
+		state.mu.Unlock()
+		return false
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, wait)
+	state.retryCancel = cancel
+	state.mu.Unlock()
+	<-ctx.Done()
+	state.mu.Lock()
+	state.retryCancel = nil
+	retry := ctx.Err() == context.DeadlineExceeded && !state.turnCancelled && !state.stopped
+	state.mu.Unlock()
+	cancel()
+	return retry
 }
 
 // isScheduledSideKey reports whether an interactive key belongs to a cron or
@@ -498,7 +574,26 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 	if channel == "" {
 		channel = msg.SessionKey
 	}
+	msg.UserMessageTimeMs = 0 // a re-delivery is never "stale"
+	// #3052: while the relay refuses for its balance the probe loop re-sends what is held the
+	// moment the upstream answers (capacityRecover); a timer would only re-send into the refusal.
+	_, canPing := e.agent.(UpstreamPinger)
+	relayLow := relayLowActive(e)
+	probed := relayLow && canPing
+	entry := capPendingEntry{
+		key: interactiveKey, userID: msg.UserID, messageID: msg.MessageID, platform: p.Name(),
+		redeliver: func() { e.redeliverMessage(p, &msg, agent, sessions, interactiveKey, workspaceDir) },
+		// The watch of this workspace when the message was held: after repeated errors the work
+		// may be handed to a teammate while the message waits, and a re-delivery would then run
+		// the same work twice (#986 review 6.1).
+		handoff: e.capHandoffAt(interactiveKey),
+	}
 	e.capMu.Lock()
+	e.capPending = append(e.capPending, entry)
+	arm := !e.capArmed && !probed
+	if arm {
+		e.capArmed = true
+	}
 	why := e.capWhy
 	if why == "" {
 		why = "模型满载（at capacity）"
@@ -523,31 +618,21 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 		slog.Warn("capacity: background turn held for re-delivery, no channel notice", "session_key", interactiveKey, "trigger", turnTriggerOf(&msg), "why", why, "wait", wait, "cooling", cooling)
 	}
 	if !already {
+		stopHint := fmt.Sprintf(e.i18n.T(MsgCapacityStopHint), e.DisplayName())
 		switch {
+		case relayLow:
+			e.sendSystemNotice(p, msg.ReplyCtx, "⏳ "+relayLowWhy+"，正在自动重试；恢复后自动接着处理这条。"+stopHint)
 		case switchedTo != "" && !cooling:
 			// Switched to a configured backup model: say which, and that the conversation is kept.
-			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("🔁 %s，连试 %d 次都失败，已切到备用模型 %s（对话保留），稍后用它重试这条。", why, capacityAttempts, switchedTo))
+			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("🔁 %s，连试 %d 次都失败，已切到备用模型 %s（对话保留），稍后用它重试这条。", why, capacityAttempts, switchedTo)+stopHint)
 		case cooling:
-			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ 模型满载冷却中，这条 %d 分钟后再处理。", mins))
+			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ 模型满载冷却中，这条 %d 分钟后再处理。", mins)+stopHint)
 		default:
 			// Why it cooled (满载 / 中转限流 / 上游临时故障) (#983 ①); sendSystemNotice keeps QQ
 			// groups free of bridge notices.
-			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ %s，连试 %d 次都失败，冷却 %d 分钟后自动重试这条。", why, capacityAttempts, mins))
+			e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ %s，连试 %d 次都失败，冷却 %d 分钟后自动重试这条。", why, capacityAttempts, mins)+stopHint)
 		}
 	}
-	msg.UserMessageTimeMs = 0 // a re-delivery is never "stale"
-	redeliver := func() { e.redeliverMessage(p, &msg, agent, sessions, interactiveKey, workspaceDir) }
-	e.capMu.Lock()
-	e.capPending = append(e.capPending, capPendingEntry{
-		redeliver: redeliver,
-		// The watch of this workspace when the message was held: after repeated errors the work
-		// may be handed to a teammate while the message waits, and a re-delivery would then run
-		// the same work twice (#986 review 6.1).
-		handoff: e.capHandoffAt(interactiveKey),
-	})
-	arm := !e.capArmed
-	e.capArmed = true
-	e.capMu.Unlock()
 	if arm {
 		time.AfterFunc(wait, e.flushCapacityPending)
 	}
@@ -577,8 +662,34 @@ func (e *Engine) flushCapacityPending() {
 // capPendingEntry is one message held through a cooldown: how to re-deliver it and the watch it
 // belonged to when it was held.
 type capPendingEntry struct {
-	redeliver func()
-	handoff   capHandoffRef
+	key, userID, messageID, platform string
+	redeliver                        func()
+	handoff                          capHandoffRef
+}
+
+// cancelCapacityPending removes matching held messages and ends any board row whose last held item was stopped.
+func cancelCapacityPending(e *Engine, match func(capPendingEntry) bool) map[string]bool {
+	cancelled := make(map[string]bool)
+	e.capMu.Lock()
+	e.capPending = slices.DeleteFunc(e.capPending, func(entry capPendingEntry) bool {
+		if !match(entry) {
+			return false
+		}
+		cancelled[entry.key] = true
+		return true
+	})
+	for _, entry := range e.capPending {
+		if _, ok := cancelled[entry.key]; ok {
+			cancelled[entry.key] = false
+		}
+	}
+	e.capMu.Unlock()
+	for key, last := range cancelled {
+		if last {
+			e.boardEndHeld(key, BoardDoneStopped)
+		}
+	}
+	return cancelled
 }
 
 // capHandoffRef names the open handoff of a workspace at one moment (its key and start time).
@@ -650,7 +761,10 @@ func (e *Engine) stillOwnsHandoff(ref capHandoffRef) bool {
 			if !teamHandoffOpen(h) {
 				return false
 			}
-			return h.Owner == "" || h.Owner == e.name || h.Owner == e.DisplayName()
+			// The owner is stored as the role's platform user id (ClaimTeamWorkspaceFor), not its
+			// name: comparing names alone dropped every held wake of a claimed task (#3052,
+			// 12-14 17:20 / 17:44 / 17:54 「not re-delivered」 for #3038 owned by 龙娘's id).
+			return h.Owner == "" || e.watchOwns(nil, h.Owner)
 		}
 	}
 	return true
@@ -672,7 +786,7 @@ func (e *Engine) capacityCoolingUntil() time.Time {
 }
 
 func (e *Engine) quotaCoolingUntilFor(scope quotaScope, msg string) (time.Time, bool) {
-	d, ok := quotaCoolingDuration(msg)
+	d, ok := QuotaCoolingDuration(msg)
 	if !ok {
 		return time.Time{}, false
 	}
@@ -683,6 +797,7 @@ func (e *Engine) quotaCoolingUntilFor(scope quotaScope, msg string) (time.Time, 
 // redeliverMessage mirrors the tail of message dispatch: run now if the
 // session is free, otherwise queue behind the running turn.
 func (e *Engine) redeliverMessage(p Platform, msg *Message, agent Agent, sessions *SessionManager, interactiveKey, workspaceDir string) {
+	msg.isolationChecked = false
 	session := sessions.GetOrCreateActive(msg.SessionKey)
 	e.ensureInteractiveStateForQueueing(interactiveKey, p, msg.ReplyCtx)
 	if !session.TryLock() {

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +35,7 @@ func (f desktopChatFixture) send(text string) {
 	}
 }
 
-func (f desktopChatFixture) output(want string) {
+func (f desktopChatFixture) output(want string) RoleEvent {
 	f.t.Helper()
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
@@ -46,7 +47,7 @@ func (f desktopChatFixture) output(want string) {
 				f.t.Fatalf("desktop event routed to wrong conversation: %+v", event)
 			}
 			if strings.Contains(event.Text, want) {
-				return
+				return event
 			}
 			got = append(got, event.Text)
 		case <-deadline.C:
@@ -67,6 +68,26 @@ func (f desktopChatFixture) history() (string, []HistoryEntry) {
 		f.t.Fatalf("desktop history = %d %s (%v)", out.Code, out.Body, err)
 	}
 	return history.ID, history.History
+}
+
+func TestDesktopChatPublishesReplyDetailsSeparately(t *testing.T) {
+	broker := newRoleEventBroker()
+	events, cancel := broker.subscribe()
+	defer cancel()
+	platform := desktopChatPlatform{project: "fish", output: broker}
+	ctx := context.Background()
+	send := func(p Platform, replyCtx any, text string) error { return p.Send(ctx, replyCtx, text) }
+	if !sendChunksWithStatusFooter(ctx, platform, nil, "2", "model · ctx 10%", send) {
+		t.Fatal("desktop reply was not sent")
+	}
+	select {
+	case event := <-events:
+		if event.Text != "2" || event.ReplyDetails != "model · ctx 10%" {
+			t.Fatalf("desktop reply mixed answer and footer: %+v", event)
+		}
+	default:
+		t.Fatal("no desktop reply event")
+	}
 }
 
 func TestDesktopChatLocalizesIngressErrors(t *testing.T) {
@@ -176,10 +197,14 @@ func TestDesktopChatQueuesAndHandlesPermissionThroughNormalChat(t *testing.T) {
 	q.send("queued message")
 	q.output(e.i18n.T(MsgMessageQueued))
 	inputDone(agent, "first reply")
-	q.output("first reply")
+	if got := q.output("first reply").ReplyTo; got != "first message" {
+		t.Fatalf("first reply quotes %q", got)
+	}
 	if prompt := inputPrompt(t, agent); !strings.Contains(prompt, "queued message") {
 		t.Fatalf("wrong prompt drained from normal queue: %q", prompt)
 	}
 	inputDone(agent, "queued reply")
-	q.output("queued reply")
+	if got := q.output("queued reply").ReplyTo; got != "queued message" {
+		t.Fatalf("queued reply quotes %q", got)
+	}
 }

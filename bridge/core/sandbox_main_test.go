@@ -20,6 +20,12 @@ func TestMain(m *testing.M) {
 		os.Stdout.WriteString(`{"known":false}` + "\n")
 		os.Exit(0)
 	}
+	// #3339: board.py asks `workspace check` before resume/return; answer as a bridge that allows it,
+	// the same fixture the Python board tests use (test_board_review.py NOBRIDGE).
+	if len(os.Args) > 2 && os.Args[1] == "workspace" && os.Args[2] == "check" {
+		os.Stdout.WriteString(`{"allowed":true,"message":"current task verified"}` + "\n")
+		os.Exit(0)
+	}
 	wizardFeishuBotOpenID = func(context.Context, string, string, string) (string, error) {
 		return "", errors.New("no network in core tests")
 	}
@@ -36,6 +42,11 @@ func TestMain(m *testing.M) {
 	// the handback precheck asks gh about PR checks; tests never do, a test that needs it stubs it.
 	reportPRChecks = func(context.Context, string) ([]prCheck, error) {
 		return nil, errors.New("no gh in core tests")
+	}
+	// the seal's minutes go to magpie or `claude -p`/`codex exec`; tests never call a model (a seal under a
+	// loaded run took seconds and timed out TestTurnResume_RecoveryNoticePolicy). A test that needs it stubs it.
+	sealDigestFn = func(context.Context, string) (string, error) {
+		return "", errors.New("no model in core tests")
 	}
 	// #2078: the DSH web self-heal reads this machine's real listeners. A test only ever looks for its
 	// own fake hosts, so it sees the ports this test process serves or has claimed — never another

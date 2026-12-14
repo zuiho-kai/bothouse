@@ -11,6 +11,7 @@ role. "on" copies the scripts to `<data_dir>/tools` (default `~/.bothouse/tools`
 | `peek.py` | what each bot is doing right now: last action, how long ago, last steps (read-only). DSH logs, plain or zstd (the DSH default), are read by `dshlog.py`, installed next to it | uv |
 | `watchvid.py` | turns a video link (Bilibili, YouTube, anything yt-dlp reads) into frames, transcript, bullet comments, top comments and a `watchvid-index.md` | uv, ffmpeg + ffprobe |
 | `websearch.py` | free web search (DuckDuckGo/Bing/Brave via ddgs; Baidu/Sogou/360/Bilibili for Chinese) and page text | uv |
+| `videoread.py` | optional standalone video analyzer via Responses API (`server` `video_read` or `inline` `input_video`) | uv, OpenAI-compatible key |
 
 ## Install what they need
 
@@ -19,7 +20,7 @@ role. "on" copies the scripts to `<data_dir>/tools` (default `~/.bothouse/tools`
 - **ffmpeg** (watchvid only): macOS `brew install ffmpeg`, Debian/Ubuntu `sudo apt install ffmpeg`,
   Windows `winget install Gyan.FFmpeg`. watchvid says so and stops when it is missing.
 
-No API key, account or cookie is required.
+No API key, account or cookie is required for `peek.py`, `watchvid.py`, or `websearch.py` (`videoread.py` requires an OpenAI-compatible key).
 
 ## Use by hand
 
@@ -30,6 +31,7 @@ uv run -q --script $T/peek.py <bot> -n 20     # one bot's last 20 steps
 uv run -q --script $T/watchvid.py 'https://www.youtube.com/watch?v=jNQXAC9IVRw'   # last line: index path
 uv run -q --script $T/websearch.py search "query" 5
 uv run -q --script $T/websearch.py fetch https://example.com
+uv run -q --script $T/videoread.py /path/to/video.mp4 --prompt "Summarize scenes and audio"
 ```
 
 Each script's `--help` (or its docstring) has the details.
@@ -70,3 +72,11 @@ scraping until you fill in its `play_url()` with one of them.
 `keenable` is the [Keenable](https://keenable.ai) search and fetch API. It is used only when you name it (`keenable`,
 or combined like `keenable+cn`) and needs no key (1000 requests per hour per IP); `KEENABLE_API_KEY` raises the
 limits. The query or URL is sent to api.keenable.ai.
+
+### videoread
+
+Analyzes a local video via Responses API (`--mode auto|server|inline`, default `auto`):
+- `server` (default for non-Gemini models, e.g. `gpt-6.3-astra`): uploads via Files API (`purpose=user_data`), calls Responses API `video_read` (`execution="server"`), and deletes the uploaded file in `finally` (logging redacted cleanup failures to stderr).
+- `inline` (auto-selected for `gemini*` models, or `--mode inline`): sends a base64 `input_video` data URI directly to `/v1/responses` without calling `/v1/files`, for gateways without Files API support.
+
+Reads credentials from `VIDEOREAD_API_KEY`, `OPENAI_API_KEY`, or `~/.config/bothouse/videoread.env` (mode `0600`, optional `API_KEY`, `BASE_URL`, `MODEL`, `MODE`).

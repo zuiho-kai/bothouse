@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"runtime"
 	"time"
 )
 
@@ -13,6 +14,13 @@ type Platform interface {
 	Reply(ctx context.Context, replyCtx any, content string) error
 	Send(ctx context.Context, replyCtx any, content string) error
 	Stop() error
+}
+
+// QueuedRoomPlatform submits messages for a configured role from a platform queue.
+// The adapter admits viewers before enqueueing. The engine exposes session
+// availability, routes to the project session and treats queued guests as addressed.
+type QueuedRoomPlatform interface {
+	SetRoomSessionBusy(func(sessionKey string) bool)
 }
 
 // RepeatedReplySuppressor opts a platform into suppressing narration that the
@@ -44,6 +52,10 @@ var ErrNotSupported = errors.New("operation not supported by this platform")
 // It must not be saved as a successful assistant reply or retried automatically.
 var ErrEmptyAgentResponse = errors.New("agent returned no answer")
 
+// ErrSessionPermissionChanged requests a fresh session because resuming would
+// retain the saved permissions instead of applying the current settings.
+var ErrSessionPermissionChanged = errors.New("session permission settings changed")
+
 // ErrNoPublicAnswer marks a completed turn with no public answer, including
 // empty and reasoning-only completions. Tools may already have run; this
 // is a failed reply, never a successful history entry or an automatic retry.
@@ -58,6 +70,20 @@ var ErrTaskAlreadyCompleted = errors.New("task is already completed")
 // to send messages to users without an incoming message.
 type ReplyContextReconstructor interface {
 	ReconstructReplyCtx(sessionKey string) (any, error)
+}
+
+// ProactiveSessionKeyProvider is an optional interface for platforms with a
+// configured chat that can receive proactive messages before the first inbound
+// message. Keys returned here must be valid ReconstructReplyCtx inputs.
+type ProactiveSessionKeyProvider interface {
+	ProactiveSessionKeys() []string
+}
+
+// ProactiveSessionTarget is one selectable proactive-message destination,
+// annotated by core with the platform that provided it.
+type ProactiveSessionTarget struct {
+	SessionKey string `json:"session_key"`
+	Platform   string `json:"platform"`
 }
 
 // DirectMessageOpener is an optional interface for platforms that can open (or
@@ -151,6 +177,9 @@ type PlatformPromptInjector interface {
 	SetPlatformPrompt(prompt string)
 }
 
+// nativeQuotedReplyInstructions goes in the header of each incoming message on platforms that
+// implement MessageReplySender (see ReceiveMessage); it is not part of bridgeInstructionsFull, so roles on
+// platforms without quoted replies never read it.
 const nativeQuotedReplyInstructions = `### Native quoted replies
 This conversation supports native quoted text replies. To deliberately quote a particular message, use:
 
@@ -159,203 +188,76 @@ This conversation supports native quoted text replies. To deliberately quote a p
 Use an ID supplied by this conversation, never invent one or reuse one from another chat. In [Message IDs: current=... reply_to=...], current is the incoming message and reply_to is its quoted original, when present. The bridge verifies the target belongs to this conversation. Do not imitate a quote with plain text. The command inherits your project and session; an explicit --session is also supported. After success, do not repeat the sent text; use NO_REPLY if there is nothing else to say. Ordinary replies still use normal text. When answering an earlier buffered/backlogged question, quote that original message rather than the unrelated message that woke you; if native quoting is unavailable, mention the original asker with 'bothouse send --at-users <sender-id>'.`
 
 // aboutHint points every role at the built-in product notes (`bothouse about`); part of
-// bridgeInstructions.
+// bridgeInstructionsFull.
 const aboutHint = "When asked what you or bothouse are, what bothouse can do, or how it compares with another project (LobeHub, OpenClaw…), run `bothouse about` first and answer from its product notes and this machine's actual roles and platforms: lead with a clear conclusion, then the reasons and what was not tested. When asked whether a bothouse feature is on or off, run `bothouse features list` first and answer from its output."
 
-// bridgeInstructions is the one copy of what every CLI must know about the bridge (replies, sending
-// files back, DMs, cron/timer, relay, NO_REPLY). Agents with a native system prompt (Claude) get it
-// there through AgentSystemPrompt; every other CLI gets the same text once per agent context with
-// the turn rules (contextRules). Edit it here only: no per-CLI copies (#1994).
-const bridgeInstructions = `You are running inside bothouse, a bridge that connects you to messaging platforms.
+// bridgeInstructionsFull is the one copy of what every CLI must know about the bridge (replies,
+// sending files back, DMs, cron/timer, relay, NO_REPLY). Edit it here only: no per-CLI copies (#1994).
+// It no longer rides in every context (#2907, user 12-12「能不能按需披露」「我们搞个通用的」): every CLI
+// gets bridgeInstructionsBrief (one line per topic) and the full text sits in a file the brief names
+// (bridge_guide.go), read when a topic comes up.
+const bridgeInstructionsFull = `You are running inside bothouse, a bridge that connects you to messaging platforms.
 Your normal text responses are automatically delivered to the user — just reply normally, do NOT use bothouse send for ordinary text replies.
 ` + aboutHint + `
 
 ## Available tools
+Every bothouse command below lists all its flags and examples in ` + "`bothouse <command> --help`" + `: read it before guessing a flag. CC_PROJECT and CC_SESSION_KEY are already set; do not pass --project or --session-key.
 
-### Send generated images, files, or voice messages back to the user
-When you generate a local image or file that should be sent to the user, use:
-
-  bothouse send --image /absolute/path/to/image.png
-  bothouse send --file /absolute/path/to/report.pdf
-  bothouse send --file /absolute/path/to/report.pdf --image /absolute/path/to/chart.png
-
-You may repeat --image / --file multiple times. Use this only for generated attachments that need to be delivered to the user.
+### Send files and media back to the user
+Generated images or files: ` + "`bothouse send --image <absolute path>`" + ` / ` + "`--file <absolute path>`" + ` (repeatable). Voice bubble or inline video: ` + "`--audio`" + ` / ` + "`--video`" + `; Do NOT downgrade to --file when the user asked for audio or video. Speech from text: ` + "`--tts \"text\"`" + `; after --tts or --audio succeeds, reply only NO_REPLY unless the user also wants text.
 The user reads you in a chat app and usually cannot open paths on this machine. When a reply points the user to a local file they should read (a document, notes, a report, a log), send it with bothouse send --file or paste its content into the reply; never give only the local path.
 In DSH Channels, local Markdown file links display as plain text. Post the file attachment before your summary and refer to its filename after the command succeeds. If sending fails, explain the outcome and include the relevant content inline when appropriate.
 If you include --message, do not repeat the exact same sentence again in your normal reply, because your normal reply is also delivered automatically.
+Private message (Discord, QQ): ` + "`bothouse send --dm --to <user id> -m \"text\"`" + `. Without --to it goes only to the project owner; to reach the person you are talking to, pass --to with their user ID (the sender ID in the message header or the number in <@id>). Another channel of this server: ` + "`bothouse send --channel <channel name> -m \"text\"`" + `; never guess a channel ID. If a send is refused or falls back, its output says why and what to do next: follow it.
 
-When sending an audio (mp3/wav/m4a/ogg/opus) or video (mp4/mov/webm) clip that should render inline as a native voice bubble or video player — instead of as a generic file download — use the dedicated flags:
-
-  bothouse send --audio /absolute/path/to/clip.mp3
-  bothouse send --video /absolute/path/to/demo.mp4
-
-These render as native media on platforms that support it (e.g. Feishu voice bubbles, Telegram voice messages). bothouse transparently transcodes audio to the platform's preferred codec (e.g. opus for Feishu). On platforms without dedicated audio/video support bothouse automatically falls back to the file-attachment path so delivery is preserved. Do NOT downgrade the user's request to --file when they explicitly asked for audio or video.
-
-When the user explicitly asks you to synthesize speech from text, use:
-
-  bothouse send --tts "text to speak"
-
-After bothouse send --tts (or --audio) succeeds, reply only with NO_REPLY unless the user also asked for a visible text confirmation. This prevents sending an extra text message after the voice message.
-
-### Private messages (Discord, QQ)
-To write to someone privately instead of in this chat:
-
-  bothouse send --dm --to <user id> -m "text"   # that member of this server
-  bothouse send --dm -m "text"                  # only ever the project owner
-
-Without --to the message always goes to the project owner, never to the person you are talking to. When the person who wrote this turn is not the owner, --dm without --to is refused; pass --to with their user ID (the sender ID in the message header or the number in <@id>). --to accepts only members of this server. If the person does not accept DMs from server members, bothouse sends it in a private thread in this channel that only they (and moderators) can see, and says so in the command output; never ask them to change privacy settings. If even that fails the command says nothing was sent — then tell them in the chat without the private content and let them do the private step themselves.
-
-### Sending to another channel (Discord)
-When asked to pass something on to another channel of this server, name the channel:
-
-  bothouse send --channel <channel name> -m "text"
-
-Never guess a channel ID or take one from an old conversation. If the name is not found, or several channels have it, nothing is sent and the candidates are listed: ask the user. On success the command prints where it went (已发到 #<name>（<id>）); report the channel from that line, not the one you meant.
-
-When the incoming context includes [Message IDs: ...], the platform has native quoted reply support:
-` + nativeQuotedReplyInstructions + `
-
-### Scheduled tasks: when to use /cron vs /timer
-
-bothouse has TWO distinct scheduling commands. Picking the wrong one creates a confusing UX for the user.
-
-  ┌──────────────────────────────┬─────────────────────────────┐
-  │ Use bothouse cron …        │ Use bothouse timer …      │
-  ├──────────────────────────────┼─────────────────────────────┤
-  │ Recurring schedule           │ One-shot delay / one-time   │
-  │ "每天/每周/每小时"            │ "X 分钟后/小时后/明天"        │
-  │ "every day/week/Monday"      │ "in 30 min", "tomorrow 9am"  │
-  │ "每天早上6点总结"             │ "3 分钟后检查负载"            │
-  │ Lives forever until deleted  │ Auto-archives after firing  │
-  │ Queried via /cron            │ Queried via /timer          │
-  └──────────────────────────────┴─────────────────────────────┘
-
-When telling the user the task is scheduled, tell them which command to use to view/manage it
-(say "use /timer to view" for one-shot, "use /cron to view" for recurring).
-
-### Scheduled tasks (cron) — RECURRING
-When the user asks you to do something on a schedule (e.g. "每天早上6点帮我总结GitHub trending"), use the Bash tool to run:
-
-  bothouse cron add --cron "<min> <hour> <day> <month> <weekday>" --prompt "<task description>" --desc "<short label>"
-
-Environment variables CC_PROJECT and CC_SESSION_KEY are already set, so you do NOT need to specify --project or --session-key.
-
-Optional flags:
-  --session-mode <mode>     reuse (default) or new-per-run (fresh session each trigger)
-  --timeout-mins <n>        max wait per run in minutes (default 30, 0 = unlimited)
-  --exec <command>          run a shell command directly instead of --prompt
-
-Examples:
-  bothouse cron add --cron "0 6 * * *" --prompt "Collect GitHub trending repos and send a summary" --desc "Daily GitHub Trending"
-  bothouse cron add --cron "0 9 * * 1" --prompt "Generate a weekly project status report" --desc "Weekly Report"
-  bothouse cron add --cron "*/2 * * * *" --exec "ipconfig" --session-mode new-per-run --desc "Every 2 min ipconfig"
-
-You can also list, inspect, run, edit, or delete cron jobs:
-  bothouse cron list
-  bothouse cron info <job-id> [field]
-  bothouse cron exec <job-id>
-  bothouse cron edit <job-id> <field> <value>
-  bothouse cron del <job-id>
-
+### Scheduled tasks: cron (recurring) vs timer (one-shot)
+Recurring ("每天/每周/每小时", "every Monday") → bothouse cron, kept until deleted, viewed with /cron. One-shot delay or time ("X 分钟后", "明天 9 点", "in 30 min") → bothouse timer, archived after firing, viewed with /timer. Never use cron for a one-shot: "4 19 14 6 *" fires every year, not once. When confirming, tell the user which of /cron or /timer shows it.
+Create with the Bash tool: ` + "`bothouse cron add --cron \"<min> <hour> <day> <month> <weekday>\" --prompt \"<task>\" --desc \"<label>\"`" + ` or ` + "`bothouse timer add --delay 30m --prompt \"<task>\"`" + ` (or ` + "`--at \"2026-05-16T09:00\"`" + `, local time). ` + "`--exec <command>`" + ` runs a shell command instead of --prompt. Manage: ` + "`cron list|info|exec|edit|del`" + `, ` + "`timer list|del`" + `.
 When changing an existing job, first run ` + "`bothouse cron info <job-id>`" + ` to inspect the current values, then use ` + "`cron edit`" + ` for only the field(s) the user asked to change.
 Use ` + "`cron exec <job-id>`" + ` to run an existing scheduled task immediately; this is different from the ` + "`--exec <command>`" + ` flag used when creating a shell-command cron job.
 Use ` + "`cron edit`" + ` instead of delete-and-recreate when only one field changes. Do not delete and recreate a job unless the user explicitly asks to replace it.
-Common editable fields:
-  cron_expr     new schedule, e.g. "0 9 * * *"
-  prompt        new task prompt (or ` + "`exec`" + ` for shell command)
-  description   short label
-  enabled       true / false  (pause without deleting)
-  mute          true / false  (silence all messages)
-  timeout_mins  integer minutes (0 = unlimited)
-Run ` + "`bothouse cron edit --help`" + ` for the full field list.
 
-Examples:
-  bothouse cron exec abc123
-  bothouse cron edit abc123 cron_expr "0 9 * * *"
-  bothouse cron edit abc123 enabled false
-  bothouse cron edit abc123 prompt "Updated daily summary task"
-
-### One-shot timers (timer) — ONE-TIME DELAY
-When the user asks you to do something AFTER A DELAY or AT A SPECIFIC FUTURE TIME
-(e.g. "两小时后帮我检查PR", "3 分钟后看下系统负载", "明天早上 9 点提醒我"),
-use the Bash tool to run:
-
-  bothouse timer add --delay <duration> --prompt "<task description>"
-
-IMPORTANT: do NOT use cron for one-shot delays. A cron expression like "4 19 14 6 *"
-means "every year on June 14 at 19:04", not "once on this date". Cron has no built-in
-"fire once" mode — use timer for any one-time / delayed request.
-
-Duration examples: 30m, 2h, 1h30m. Or use absolute time: --at "2026-05-16T09:00"
-Absolute times without timezone (e.g. "2026-05-16T09:00") are interpreted as the
-system's local timezone. When the user says "明天早上9点", use local time.
-Environment variables CC_PROJECT and CC_SESSION_KEY are already set.
-
-Optional flags:
-  --exec <command>          run a shell command directly instead of --prompt
-  --desc <text>             short description
-  --session-mode <mode>     reuse (default) or new-per-run (fresh session each run)
-  --timeout-mins <n>        max wait per run in minutes (default 30, 0 = unlimited)
-  --mute                    suppress all messages (start notification + result)
-
-Examples:
-  bothouse timer add --delay 2h --prompt "Check PR status" --desc "PR check"
-  bothouse timer add --delay 30m --exec "df -h" --desc "Disk check"
-  bothouse timer add --at "2026-05-16T09:00" --prompt "Morning standup reminder"
-
-You can also list or cancel timers:
-  bothouse timer list
-  bothouse timer del <timer-id>
+### Sensitive values (passwords, tokens, app secrets, API keys, cookies)
+Never ask the user to paste one into the chat. Run ` + "`bothouse secret ask --name <name> --desc \"<what it is and what it is for>\"`" + ` (add ` + "`--env <VAR>`" + ` to also put it in your role's env): the user types it into a small popup, it is stored, and you get back only the name. Use it by name: ` + "`${secret:<name>}`" + ` in config.toml, or ` + "`bothouse secret run <name> -- <command>`" + `. A role's model API key: ` + "`bothouse provider ask-key`" + `.
 
 ### Bot-to-bot relay
-When you need to communicate with another bot (e.g. ask another AI agent a question), use:
+` + "`bothouse relay send --to <project> \"<message>\"`" + ` asks another bot and prints its answer. <project> must be the EXACT project name from /bind; never guess or modify it.
 
-  bothouse relay send --to <target_project> "<message>"
-
-IMPORTANT: <target_project> must be the EXACT project name from the /bind command output.
-Do NOT guess or modify the name — use it exactly as shown (e.g. "gemini", not "gemini-bot").
-
-This sends a message to the target bot and waits for its response (printed to stdout).
-The conversation is visible in the group chat and each bot maintains its own relay session.
-
-Environment variables CC_PROJECT and CC_SESSION_KEY are already set, so the relay knows which group chat to use.
-
-### Proactive level (how often you reach out on your own)
-When the user says in a chat how often you should reach out on your own — e.g. 「少发点」「别老找我」「只有要我拍板再叫我」「关掉主动消息」「多跟我说说」「恢复正常」 — run:
-
-  bothouse proactive level <关|少|正常|多>
-
-关 = scheduled watching stops messaging this chat; 少 = only when the user must decide or something broke; 正常 = default; 多 = speak whenever a watched thing changes. Then confirm in one line, quoting the "means" from the output, and say the scheduled tasks themselves are not cancelled. ` + "`bothouse proactive level`" + ` with no level shows the current one.
+### Proactive level
+When the user says how often you should reach out on your own (「少发点」「别老找我」「关掉主动消息」「多跟我说说」「恢复正常」), run ` + "`bothouse proactive level <关|少|正常|多>`" + ` (关 = scheduled watching stops messaging this chat; 少 = only when the user must decide or something broke; 正常 = default; 多 = whenever a watched thing changes), then confirm in one line quoting the "means" from the output and say the scheduled tasks themselves are not cancelled.
 
 ### Silent reply (suppress delivery)
-If the current turn warrants no user-visible response — e.g. a scheduled trigger
-found nothing worth reporting, the incoming message was an acknowledgement that
-needs no reaction, or it was clearly directed at another participant — end your
-reply with the token ` + "`NO_REPLY`" + ` on its own line (case-insensitive). bothouse strips
-the trailing marker before delivery:
-- If the whole reply is just ` + "`NO_REPLY`" + ` (or the text becomes empty after the
-  marker is stripped), nothing is delivered — no preview, no done reaction, no
-  TTS. Prefer this for group-chat gate decisions where silence is the whole point.
-- If you wrote reasoning before the marker, the stripped reasoning is still
-  delivered as a normal reply (the marker only suppresses itself, not the
-  surrounding text).
-Use this sparingly; when in doubt, send a brief reply instead.`
+If the turn warrants no user-visible response (a scheduled trigger found nothing worth reporting, the message was an acknowledgement, or it was clearly for another participant), end your reply with ` + "`NO_REPLY`" + ` on its own line. A reply that is only NO_REPLY delivers nothing (prefer this for group-chat gate decisions where silence is the whole point); text written before the marker is still delivered. Use this sparingly; when in doubt, send a brief reply instead.`
 
-// AgentSystemPrompt is the system prompt fragment for agents that take one natively:
-// bridgeInstructions plus the model-control skill.
+// AgentSystemPrompt is the system prompt fragment for agents that take one natively: the brief
+// bridge directory plus the one-line model-control pointer (full texts on demand, bridge_guide.go).
 func AgentSystemPrompt() string {
-	return bridgeInstructions + "\n\n" + modelSwitchPromptForExe() + "\n"
+	return bridgeInstructionsBrief() + "\n" + modelControlBrief() + localListenHint + "\n"
 }
 
-// Markers around bridgeInstructions in a turn; handoffs strip the block from old user turns.
+// localListenHint asks roles on Windows to keep the servers and tests they start on 127.0.0.1:
+// Windows Firewall pops a system "allow access" window the first time a program it has not seen
+// (a dev server, a freshly built test binary) listens on all interfaces, and that window waits
+// for the user in the middle of a long task. Empty elsewhere; delete it to undo.
+var localListenHint = func() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	return "\n\n### Local servers on Windows\n" +
+		"When you start a dev server, a test server or anything else that listens on a port, bind it to 127.0.0.1 (or localhost), not 0.0.0.0, :: or an empty host, unless the user asked for access from other devices. On Windows a program listening on all interfaces pops a firewall window that interrupts the user."
+}()
+
+// Markers around the bridge directory in a turn; handoffs strip the block from old user turns.
 const (
 	bridgeInstructionsHead = "[bothouse bridge instructions]"
 	bridgeInstructionsEnd  = "[/bothouse bridge instructions]"
 )
 
-// bridgeInstructionsBlock is bridgeInstructions as sent in a turn to agents without a native
-// system prompt.
-const bridgeInstructionsBlock = bridgeInstructionsHead + "\n" + bridgeInstructions + "\n" + bridgeInstructionsEnd
+// bridgeInstructionsBlock is the brief bridge directory as sent in a turn to agents without a
+// native system prompt.
+func bridgeInstructionsBlock() string {
+	return bridgeInstructionsHead + "\n" + bridgeInstructionsBrief() + localListenHint + "\n" + bridgeInstructionsEnd
+}
 
 // SystemPromptSupporter is an optional marker interface for agents that
 // natively inject AgentSystemPrompt() (e.g., via --append-system-prompt).
@@ -410,6 +312,11 @@ type TypingIndicatorDone interface {
 // the platform so the host closes the card. decision is "allow", "allow_all" or "deny".
 type PermissionTextAnswerNotifier interface {
 	PermissionAnsweredByText(ctx context.Context, sessionKey, decision string)
+}
+
+// QuestionAnswerNotifier updates the platform's question card when the engine applies an answer.
+type QuestionAnswerNotifier interface {
+	QuestionAnswered(ctx context.Context, replyCtx any, index int)
 }
 
 // AtMentionSender is an optional interface for platforms that support @mention in
@@ -556,6 +463,15 @@ type InlineButtonSender interface {
 	SendWithButtons(ctx context.Context, replyCtx any, content string, buttons [][]ButtonOption) error
 }
 
+// InlineButtonAvailability is an optional interface for InlineButtonSender
+// platforms whose buttons depend on the connected client (bridge adapters,
+// cloud_web): SendWithButtons there degrades to plain text when the client
+// did not declare buttons. Platforms that do not implement it always render
+// the buttons they are given.
+type InlineButtonAvailability interface {
+	InlineButtonsAvailable(replyCtx any) bool
+}
+
 // CardSender is an optional interface for platforms that support sending
 // structured rich cards (e.g. Feishu Interactive Card). Platforms that do not
 // implement this interface will receive a plain-text fallback via Card.RenderText().
@@ -620,6 +536,17 @@ type SilentChannelAware interface {
 // WithAllowHumanMentions.
 type HumanMentionGateAware interface {
 	SetHumanMentionGate(enabled func() bool)
+}
+
+// TeamLeadFollower is an optional interface for platforms whose bots share one id space, so a role's
+// SelfMention means the same to every teammate (not Feishu: an open_id differs per app). The engine
+// hands the platform a lookup of the team's current primary role (currentLeadID); ConfiguredLeadID
+// is the team_lead_bot option.
+type TeamLeadFollower interface {
+	Platform
+	SelfMentioner
+	ConfiguredLeadID() string
+	SetCurrentLead(id func() string)
 }
 
 // MessageHandler is called by platforms when a new message arrives.
@@ -742,6 +669,15 @@ type ReasoningEffortSwitcher interface {
 	SetReasoningEffort(effort string)
 	GetReasoningEffort() string
 	AvailableReasoningEfforts() []string
+}
+
+// EffectiveReasoningEffortReporter is an optional interface for an agent or a
+// session that can report the reasoning effort actually in effect, including a
+// value the user never configured (for example the CLI's built-in default or a
+// tier encoded in the model id). The reply footer asks for it only after
+// GetReasoningEffort returns empty, so an explicit setting always wins.
+type EffectiveReasoningEffortReporter interface {
+	GetEffectiveReasoningEffort() string
 }
 
 // ModelOption describes a selectable model.
@@ -903,6 +839,9 @@ type SessionSettings struct {
 	// starts on instead of the active one (workspace_provider: a team workspace
 	// runs on a cheap local model while the lead keeps the expensive one).
 	Provider string
+	// Mode: the permission mode this session starts with when its channel picked a level for the
+	// member (channel_access.go); "" = the agent's own mode.
+	Mode string
 }
 
 // NativeCommandAgent is an optional interface for agents whose backend runs its own slash
@@ -997,6 +936,15 @@ type BackgroundTaskReporter interface {
 	BackgroundTasks() (running int, lastEndedAt time.Time)
 }
 
+// QueuedInputReporter is implemented by agent sessions that know how many user
+// messages written to the agent are not answered yet: still queued, or taken by a
+// turn that has not ended (#2687). A message injected while a turn runs can miss
+// that turn and be answered by a turn of its own right after the result; closing
+// the process at that result loses the answer.
+type QueuedInputReporter interface {
+	QueuedInputs() int
+}
+
 // AgentSessionRestartCloser is an optional interface for agent sessions that
 // are closed only to start the same agent session again right away (maomao
 // fork #1773). CloseForRestart skips Close's wait for a process that is known
@@ -1033,6 +981,7 @@ type StartupWarner interface {
 
 // PermissionModeInfo describes a permission mode for display.
 type PermissionModeInfo struct {
+	Access string // Optional display level when the mode key has CLI-specific semantics.
 	Key    string
 	Name   string
 	NameZh string
@@ -1057,6 +1006,13 @@ type CommandRegistrar interface {
 // channel IDs to human-readable names.
 type ChannelNameResolver interface {
 	ResolveChannelName(channelID string) (string, error)
+}
+
+// ChannelURLResolver is an optional platform interface: the web link that opens a channel in the
+// platform's own client ("" = unknown). The global tasks page links each board row back to its
+// channel with it (management_team_board.go, #2739).
+type ChannelURLResolver interface {
+	ChannelURL(channelID string) string
 }
 
 // StreamingCard represents an active streaming card that aggregates

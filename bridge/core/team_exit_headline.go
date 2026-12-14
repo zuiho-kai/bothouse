@@ -30,7 +30,7 @@ const (
 
 // boardItemByID: board item id, on the open board first, then among finished items.
 func (e *Engine) boardItemByID(id int) *teamTaskBoardItem {
-	dir := e.teamStatusDir()
+	dir := taskBoardDir(e)
 	if dir == "" || id <= 0 {
 		return nil
 	}
@@ -184,4 +184,19 @@ func (e *Engine) exitBounceCount(sessionKey string) int {
 		}
 	}
 	return n
+}
+
+// taskBoardDir: the board e's workspace tasks are on: its own team's, else the lead's. A role outside
+// the team (no team status dir) can be handed a task on the lead's board, and its report was refused
+// as 「no task board item」 (#2480, #2486).
+func taskBoardDir(e *Engine) string {
+	if dir := e.teamStatusDir(); dir != "" || e == nil {
+		return dir
+	}
+	for _, x := range e.watchEngines() {
+		if x != nil && x.dataDir == e.dataDir && x.isTeamLead() && x.teamStatusDir() != "" {
+			return x.teamStatusDir()
+		}
+	}
+	return ""
 }

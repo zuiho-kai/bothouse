@@ -50,13 +50,15 @@ func (m *schtasksManager) Install(cfg Config) error {
 	}
 
 	scriptPath := windowsTaskScriptPath()
+	// Windows PowerShell 5.1 needs a BOM to read the script as UTF-8.
+	//
 	// 0644 has weak semantics on Windows; the file ACL is what matters.
 	// We still write 0600 so the file's POSIX bits do not advertise read
 	// access, and rely on the user's own profile ACLs for primary defense
 	// (the script lives under %USERPROFILE%\.cc-connect by default).
 	// WriteFile only applies perm on create, so Chmod the existing file
 	// after writing to harden reinstalls of pre-existing 0644 scripts.
-	if err := os.WriteFile(scriptPath, []byte(buildWindowsTaskScript(cfg)), 0600); err != nil {
+	if err := os.WriteFile(scriptPath, append([]byte("\ufeff"), buildWindowsTaskScript(cfg)...), 0600); err != nil {
 		return fmt.Errorf("write task script: %w", err)
 	}
 	if err := os.Chmod(scriptPath, 0600); err != nil {
@@ -236,10 +238,19 @@ func writePowerShellEnv(sb *strings.Builder, key, value string) {
 	fmt.Fprintf(sb, "$env:%s = %s\r\n", key, powerShellLiteral(value))
 }
 
+// PowerShell treats all five characters as single-quote delimiters.
+var powerShellSingleQuoteEscaper = strings.NewReplacer(
+	"'", "''",
+	"‘", "‘‘",
+	"’", "’’",
+	"‚", "‚‚",
+	"‛", "‛‛",
+)
+
 func powerShellLiteral(value string) string {
 	value = strings.ReplaceAll(value, "\r", " ")
 	value = strings.ReplaceAll(value, "\n", " ")
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	return "'" + powerShellSingleQuoteEscaper.Replace(value) + "'"
 }
 
 // stopWindowsTask stops the service: the task and everything its wrapper script started.
@@ -329,7 +340,7 @@ func powerShellBool(b bool) string {
 func (*schtasksManager) Autostart() (bool, error) {
 	out, err := runPowerShell(windowsAutostartQueryPS())
 	if err != nil {
-		return false, nil
+		return false, fmt.Errorf("query logon trigger: %s (%w)", out, err)
 	}
 	return strings.EqualFold(strings.TrimSpace(out), "true"), nil
 }
@@ -337,7 +348,7 @@ func (*schtasksManager) Autostart() (bool, error) {
 func windowsAutostartQueryPS() string {
 	return fmt.Sprintf(`
 $task = Get-ScheduledTask -TaskName %s -ErrorAction SilentlyContinue
-if ($null -eq $task) { exit 1 }
+if ($null -eq $task) { Write-Output 'false'; exit 0 }
 $on = $false
 foreach ($t in @($task.Triggers)) { if ($t.Enabled) { $on = $true } }
 Write-Output $on.ToString().ToLower()

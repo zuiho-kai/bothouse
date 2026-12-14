@@ -415,12 +415,39 @@ func (o *proactiveOutbox) answered(chat string) {
 	}
 }
 
+// turnEndSnapshot is a session's history length and last entry when a turn ended.
+type turnEndSnapshot struct {
+	histLen int
+	last    []HistoryEntry
+}
+
+func snapshotTurnEnd(s *Session) *turnEndSnapshot {
+	if s == nil {
+		return nil
+	}
+	return &turnEndSnapshot{histLen: s.HistoryLen(), last: s.GetHistory(1)}
+}
+
+// turnEndOf is msg's turn-end snapshot, or the live session when the turn
+// never reached its end (refused before it began).
+func turnEndOf(msg *Message, s *Session) *turnEndSnapshot {
+	if msg != nil && msg.turnEnd != nil {
+		return msg.turnEnd
+	}
+	return snapshotTurnEnd(s)
+}
+
+// turnAnswered: the turn added a user and an assistant entry (empty-response check).
+func turnAnswered(end *turnEndSnapshot, prevLen int) bool {
+	return end != nil && end.histLen >= prevLen+2
+}
+
 // turnDelivered: the turn added an assistant entry that is not a bare NO_REPLY.
-func turnDelivered(s *Session, prevLen int) bool {
-	if s == nil || s.HistoryLen() < prevLen+2 {
+func turnDelivered(end *turnEndSnapshot, prevLen int) bool {
+	if !turnAnswered(end, prevLen) {
 		return false
 	}
-	h := s.GetHistory(1)
+	h := end.last
 	if len(h) == 0 || h[len(h)-1].Role != "assistant" {
 		return false
 	}
@@ -471,4 +498,44 @@ func (e *Engine) outbox() *proactiveOutbox {
 		return nil
 	}
 	return e.proactive
+}
+
+// #2524 (修法第 1 条): the bridge's own timed posts to a chat — the workspace progress line and its
+// restart notice — go through this door too, not straight to the chat. On 12-07 the progress line
+// went out while the chat's level was 关 (it never asked the outbox), and stopping it took a code
+// change and a deploy, 41 minutes after the user said 「其他进展报告都暂停，纯浪费」.
+//
+// SetProactiveProgress turns the workspace progress posts on or off ([proactive] progress, shown in
+// `bothouse features list`; default off, user 12-07 19:22 「修好再开」). Applied at startup and on
+// every config reload, so a change takes effect without a restart.
+func (e *Engine) SetProactiveProgress(on bool) { e.progressOn.Store(on) }
+
+// holdProgress judges a bridge-timed post to chat: the switch, the chat's level (it applies even
+// while [proactive] enabled is off — the level is what the user said for this chat), and while
+// control is on the chat's budget. Returns why it is held, or "" and takes one budget token.
+func (e *Engine) holdProgress(chat string) string {
+	if !e.progressOn.Load() {
+		return "进度播报开关关着（proactive.progress）"
+	}
+	if o := e.proactive; o != nil {
+		o.mu.Lock()
+		level := o.levelLocked(proactiveChat(chat))
+		o.mu.Unlock()
+		switch level {
+		case proactiveLevelOff:
+			return "这个聊天的主动消息档位是「关」"
+		case proactiveLevelLow:
+			return "这个聊天是「少」档，进度播报不算「要你定」「出事」"
+		}
+	}
+	if o := e.outbox(); o != nil {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		b := o.bucket(proactiveChat(chat))
+		if b.tokens < 1 {
+			return fmt.Sprintf("这个聊天的主动消息已到上限（一小时最多 %d 条）", proactiveCapPerHour)
+		}
+		b.tokens--
+	}
+	return ""
 }

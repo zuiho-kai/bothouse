@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,8 @@ type WSPlatform struct {
 	botID       string
 	secret      string
 	allowFrom   string
+	liveMu      sync.RWMutex
+	startOpts   map[string]any
 	conn        *websocket.Conn
 	handler     core.MessageHandler
 	ctx         context.Context
@@ -129,7 +132,27 @@ func newWebSocket(opts map[string]any) (core.Platform, error) {
 		botID:     botID,
 		secret:    secret,
 		allowFrom: allowFrom,
+		startOpts: maps.Clone(opts),
 	}, nil
+}
+
+var (
+	_ core.OptionsReloader  = (*WSPlatform)(nil)
+	_ core.AllowFromUpdater = (*WSPlatform)(nil)
+)
+
+func (p *WSPlatform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *WSPlatform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+// ReloadOptions applies allow_from live without reconnecting.
+func (p *WSPlatform) ReloadOptions(opts map[string]any) []string {
+	return core.ReloadAllowFromOption(&p.liveMu, &p.allowFrom, p.startOpts, opts)
 }
 
 // generateReqID creates a unique req_id with the given prefix (e.g. "ping_1", "aibot_subscribe_2").
@@ -139,6 +162,9 @@ func (p *WSPlatform) generateReqID(prefix string) string {
 }
 
 func (p *WSPlatform) Name() string { return "wecom" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *WSPlatform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 func (p *WSPlatform) Start(handler core.MessageHandler) error {
 	p.handler = handler
@@ -389,7 +415,7 @@ func (p *WSPlatform) handleMsgCallback(frame wsFrame) {
 		userID:   body.From.UserID,
 	}
 
-	if !core.AllowList(p.allowFrom, body.From.UserID) {
+	if !core.AllowList(p.allowFromCSV(), body.From.UserID) {
 		slog.Debug("wecom-ws: message from unauthorized user", "user", body.From.UserID)
 		if err := p.Reply(context.Background(), rctx, core.UnauthorizedAccessMessage); err != nil {
 			slog.Warn("wecom-ws: unauthorized reply failed", "error", err)

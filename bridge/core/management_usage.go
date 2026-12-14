@@ -18,7 +18,7 @@ func (m *ManagementServer) handleUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m.usageLedger == nil {
-		http.Error(w, "usage ledger unavailable", http.StatusServiceUnavailable)
+		mgmtError(w, http.StatusServiceUnavailable, "usage ledger unavailable")
 		return
 	}
 	group := strings.TrimPrefix(r.URL.Path, "/api/v1/usage/")
@@ -35,19 +35,19 @@ func (m *ManagementServer) handleUsage(w http.ResponseWriter, r *http.Request) {
 	if s := r.URL.Query().Get("from"); s != "" {
 		from, err = time.ParseInLocation("2006-01-02", s, time.Local)
 		if err != nil {
-			http.Error(w, "invalid from date", 400)
+			mgmtError(w, http.StatusBadRequest, "invalid from date")
 			return
 		}
 	}
 	if s := r.URL.Query().Get("to"); s != "" {
 		to, err = time.ParseInLocation("2006-01-02", s, time.Local)
 		if err != nil {
-			http.Error(w, "invalid to date", 400)
+			mgmtError(w, http.StatusBadRequest, "invalid to date")
 			return
 		}
 	}
 	if from.After(to) || to.After(from.AddDate(1, 0, 0)) {
-		http.Error(w, "date range must be at most one year", 400)
+		mgmtError(w, http.StatusBadRequest, "date range must be at most one year")
 		return
 	}
 	if err := m.usageImporter.Sync(); err != nil {
@@ -55,7 +55,7 @@ func (m *ManagementServer) handleUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := m.usageLedger.QueryMember(from, to, group, r.URL.Query().Get("role"), r.URL.Query().Get("model"), r.URL.Query().Get("member"))
 	if err != nil {
-		http.Error(w, "cannot read usage ledger", 500)
+		mgmtError(w, http.StatusInternalServerError, "cannot read usage ledger")
 		return
 	}
 	if model := r.URL.Query().Get("model"); model == "" && group != "models" && group != "members" && r.URL.Query().Get("member") == "" {

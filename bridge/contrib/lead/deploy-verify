@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""交付前三项核对辅助脚本（2026-12-11 #2764，12-10 反思 a 类 #10）。
+一次核对客观前两项：
+1) PR 是否已 merged 及 merge_commit_sha（gh api 实查）；
+2) 本机 /Applications/Bothouse.app/Contents/MacOS/bothouse --version 是否包含该合并提交，
+   且运行中 bothouse 进程启动时间晚于二进制 mtime。
+缺一项即打印「已合并未上线 / 未上线，交付不写『修好了』」；全过仍提醒补第 3 项（在用户实际入口复现一次）。
+用法：deploy-verify [-R 所有者/仓库] [--repo <本地仓库路径>] [--bin <bothouse 路径>] <PR号…>
+"""
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+BOTHOUSE_BIN = Path("/Applications/Bothouse.app/Contents/MacOS/bothouse")
+BOTHOUSE_REPO = Path.home() / "code" / "bothouse"
+
+
+def gh_pr(repo, n):
+    r = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{n}"], capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        return None
+    p = json.loads(r.stdout or "{}")
+    if p.get("merged"):
+        state = f"merged → {p.get('base', {}).get('ref', '?')}"
+        sha = p.get("merge_commit_sha") or ""
+    else:
+        state = "open（草稿）" if p.get("draft") and p.get("state") == "open" else (p.get("state") or "?")
+        sha = ""
+    return state, sha, (p.get("title") or "")[:70]
+
+
+def live_bridge_info(bin_path=BOTHOUSE_BIN):
+    info = {"version": "", "commit": "", "bin_mtime": None, "proc_pid": "", "proc_lstart": "", "proc_fresh": False}
+    bin_path = Path(bin_path)
+    if not bin_path.exists():
+        return info
+    try:
+        info["bin_mtime"] = dt.datetime.fromtimestamp(bin_path.stat().st_mtime)
+    except OSError:
+        pass
+    try:
+        r = subprocess.run([str(bin_path), "--version"], capture_output=True, text=True, timeout=10)
+        raw = (r.stdout or r.stderr).strip()
+        ver = raw.splitlines()[0] if raw else ""
+        info["version"] = ver
+        m = re.search(r"-g([0-9a-f]{7,40})\b|\b([0-9a-f]{7,40})\b", ver)
+        if m:
+            info["commit"] = m.group(1) or m.group(2) or ""
+    except Exception:
+        pass
+    try:
+        ps = subprocess.run(["ps", "-eo", "pid,lstart,command"], capture_output=True, text=True, timeout=10)
+        best = None
+        for ln in ps.stdout.splitlines():
+            if str(bin_path) not in ln or "--version" in ln or " send " in ln:
+                continue
+            parts = ln.strip().split(None, 6)
+            if len(parts) < 7:
+                continue
+            pid = parts[0]
+            lstart_s = " ".join(parts[1:6])
+            try:
+                lstart = dt.datetime.strptime(lstart_s, "%a %b %d %H:%M:%S %Y")
+            except ValueError:
+                continue
+            if best is None or lstart > best[0]:
+                best = (lstart, pid, lstart_s)
+        if best:
+            info["proc_pid"] = best[1]
+            info["proc_lstart"] = best[2]
+            if info["bin_mtime"]:
+                info["proc_fresh"] = best[0] >= info["bin_mtime"] - dt.timedelta(seconds=2)
+    except Exception:
+        pass
+    return info
+
+
+def commit_included(merge_sha, live_commit, repo_dir=BOTHOUSE_REPO):
+    if not merge_sha or not live_commit:
+        return None
+    if merge_sha.startswith(live_commit) or live_commit.startswith(merge_sha):
+        return True
+    repo_dir = Path(repo_dir)
+    if not repo_dir.exists():
+        return None
+    r = subprocess.run(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", merge_sha, live_commit],
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+        return True
+    if r.returncode == 1:
+        return False
+    return None
+
+
+def main(argv):
+    repo = "zuiho-kai/bothouse"
+    repo_dir = BOTHOUSE_REPO
+    bin_path = BOTHOUSE_BIN
+    args = list(argv)
+    while args:
+        if args[0] == "-R" and len(args) >= 2:
+            repo, args = args[1], args[2:]
+        elif args[0] == "--repo" and len(args) >= 2:
+            repo_dir, args = Path(args[1]), args[2:]
+        elif args[0] == "--bin" and len(args) >= 2:
+            bin_path, args = Path(args[1]), args[2:]
+        else:
+            break
+    if not args:
+        sys.exit(__doc__)
+    live = live_bridge_info(bin_path)
+    print(f"| PR | 状态 | 线上核对 | 标题 |  （{repo}，gh + 本机实查）\n|---|---|---|---|")
+    miss, not_live = 0, []
+    for raw in args:
+        n = raw.lstrip("#")
+        got = gh_pr(repo, n)
+        if not got:
+            miss += 1
+            not_live.append(f"#{n}(查不到)")
+            print(f"| #{n} | 查不到 | - | |")
+            continue
+        state, sha, title = got
+        if not state.startswith("merged"):
+            col = "未合未上线"
+            not_live.append(f"#{n}(未合)")
+        else:
+            inc = commit_included(sha, live["commit"], repo_dir)
+            if inc is True and live["proc_fresh"]:
+                col = f"已装新版({live['commit'][:9]}, pid={live['proc_pid']})"
+            elif inc is True:
+                col = f"包已换但进程旧(pid={live['proc_pid'] or '未跑'})"
+                not_live.append(f"#{n}(进程未重启)")
+            elif inc is False:
+                col = f"已合并未上线(线上 {live['commit'][:9] or '?'})"
+                not_live.append(f"#{n}(已合并未上线)")
+            else:
+                col = f"版本未证实(线上 {live['version'][:28] or '?'})"
+                not_live.append(f"#{n}(版本未证实)")
+        print(f"| #{n} | {state} | {col} | {title} |")
+    print(f"\n线上桥：{live['version'] or '未知'}｜bin_mtime={live['bin_mtime'] or '?'}｜"
+          f"运行进程 pid={live['proc_pid'] or '无'} lstart={live['proc_lstart'] or '-'}")
+    if not_live:
+        print(f"核对结论：{'、'.join(not_live)} → 交付只能写「已合并未上线 / 未上线」，不写「修好了」。")
+    else:
+        print("核对结论：PR 已合且线上版本与进程已是新版；补齐「用户入口复现一次」后才写「修好了」。")
+    return 1 if miss else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

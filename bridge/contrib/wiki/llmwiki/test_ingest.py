@@ -18,6 +18,7 @@ os.environ.update({"HOME": _HOME, "WIKI_DIR": os.path.join(_HOME, "wiki"),
                    "MANUALS_STATE": os.path.join(_HOME, "manuals.json"), "MANUALS_WIKI": os.path.join(_HOME, "wiki"),
                    "MANUALS_MAPS": os.path.join(_HOME, "codemaps"),
                    "MANUALS_PENDING_DIR": os.path.join(_HOME, "pending")})
+CC_BIN = os.environ["CC_BIN"] = "/opt/test/bothouse"  # the bridge program ingest.cc_bin() picks; never run
 _OK = tuple(os.path.realpath(d) + os.sep for d in (_HOME, tempfile.gettempdir()))
 _WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
@@ -232,6 +233,34 @@ class ForumPlace(Fake):
         k = next(i for i, x in enumerate(ls) if x.startswith(after))
         return ls[:k + 1] + [text] + ls[k + 1:]
 
+    def test_overturn_moves_only_that_line_and_never_outcome_lines(self):
+        # #2326 12-02: one judged line moved every identical copy (「11-21 频道」, 「效果（截至 12-01）…」) out of four
+        # lessons, the blocks broke and the reflection was refused; outcome lines are the script's own, never facts
+        ls = ["# h3", "", "## 关键事实",
+              "- 经验：甲", "  - 效果（截至 12-01）：11-21 记下后满 7 天没再记到同类错，暂算管用", "  - 11-21 频道",
+              "- 经验：乙", "  - 效果（截至 12-01）：11-21 记下后满 7 天没再记到同类错，暂算管用", "  - 11-21 频道", ""]
+        self.write(ls)
+        self.commit("h3")
+        now = ls[:5] + ["  - 11-21 频道", "  - 12-02 频道再犯"] + ls[6:]
+        now[4] = "  - 效果（截至 12-02）：11-21 记下后又犯 1 次（12-02），没管住，这条改法要换或丢"
+        self.write(now)
+        seen = []
+
+        def ask(prompt):
+            block = prompt.split("## GROUP 0")[1]
+            seen.append(block)
+            idx = int(block.split("11-21 频道")[0].rsplit("idx=", 1)[1].split(",", 1)[0])
+            return json.dumps({"results": [{"g": 0, "n": 0, "contradicted_facts": [idx]}]})
+
+        moved, _, _ = self.real_invalidate(self.w, ask=ask, log=lambda m: None)
+        self.assertNotIn("效果（截至", seen[0])
+        self.assertEqual(moved, 1)
+        out = (self.w / "ai/h3.md").read_text()
+        body, _, hist = out.partition("## 历史")
+        self.assertEqual(body.count("  - 11-21 频道"), 1)
+        self.assertEqual(body.count("效果（截至 12-01）"), 1)
+        self.assertIn("- 11-21 频道", hist)
+
     def test_overturn_takes_old_thread_and_conclusion(self):
         ls = h3_tagged()
         old = next(self.fr.parse(x) for x in ls if "11-29 重下后能出片" in x)
@@ -358,6 +387,20 @@ class ThreadWhole(Fake):
         msg = I.thread_whole(["ai/h3.md"])
         self.assertIn(a, msg)
         self.assertIn("move whole threads", msg)
+
+    def test_thread_already_on_two_pages_is_not_blamed_on_the_split(self):
+        # #2508 12-07: t628aa9dc61 sat on 5 pages of the directory in main; split-full of one was refused every round
+        (self.w / "ai").mkdir()
+        ls = h3_tagged(split_at=3)
+        import forum_rules
+        tags = [(i, forum_rules.parse(x)) for i, x in enumerate(ls) if forum_rules.parse(x)]
+        a = {t.tid for _, t in tags if t.title == "H3 本机出视频"}.pop()
+        first = [ls[i] for i, t in tags if t.tid == a]
+        head = "---\nname: {n}\ndescription: d\n---\n# {n}\n\n"
+        (self.w / "ai/h3.md").write_text(head.format(n="h3") + first[0] + "\n")
+        (self.w / "ai/other.md").write_text(head.format(n="other") + "\n".join(first[1:]) + "\n")
+        self.commit("thread already spread")
+        self.assertEqual(I.thread_whole(["ai/h3.md"]), "")
 
 
 class Speakers(unittest.TestCase):
@@ -678,6 +721,61 @@ class Speakers(unittest.TestCase):
         self.assertIn("补漏 <label>", I.CONTEXT)
         self.assertIn("补漏 <标签>", I.SOP_INGEST)
         self.assertIn("补漏 <标签>", I.SOP_REVIEW)
+
+    def test_bridge_headers_stripped_and_non_roles_dir_detected(self):
+        msg = (
+            "[Bridge identity — current responder]\nYour conversation name is \"Claude二号\".\n"
+            "[Request and reference material]\n"
+            "[团队模式规矩 — 每个角色都适用]\n- 频道分两种：聊天频道和工作区。\n\n"
+            "[bothouse sender_id=727153614614822942 sender_name=\"zuiho_kai\" platform=discord chat_id=123]\n"
+            "（用户回复的那条消息属于下面这件活，系统附上它的背景，不用回应这段）\n任务板 #2585「发新版本」\n\n"
+            "（最新，回这条）\n真实用户原话"
+        )
+        self.assertEqual(I.speakers(msg, bridge=True), [("USER", "真实用户原话")])
+        ws_msg = (
+            "[工作区规矩 — 工作区会话适用]\n- 这件活由你收口。\n"
+            "[团队职责层 — 桥按配置附上]\n你现在是副手。\n"
+            "[bothouse sender_id=handoff sender_name=\"handoff\" platform=discord chat_id=123]\n"
+            "（定时任务，回这条）\n执行任务"
+        )
+        self.assertEqual(I.speakers(ws_msg, bridge=True), [("SYSTEM", "执行任务")])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "-Users-zuiho-custom-bot" / "b.jsonl"
+            jsonl(p, [dict(user(msg), entrypoint="sdk-cli")])
+            self.assertTrue(I.bridged(p))
+            with unittest.mock.patch.object(I, "DISCORD_SOURCE", False):
+                self.assertEqual(I.dialog(p, 0)["said"], ["真实用户原话"])
+
+    def test_auto_sender_and_workspace_accept_stripped(self):
+        timer_accept = (
+            "[bothouse sender_id=timer sender_name=\"timer\" platform=discord chat_id=123]\n"
+            "【待主角色验收】 工作区交上来的附件，还没发给用户。"
+        )
+        self.assertEqual(
+            I.speakers(timer_accept, bridge=True),
+            [("SYSTEM", "【待主角色验收】 工作区交上来的附件，还没发给用户。")],
+        )
+        handoff_ws = (
+            "[工作区规矩 — 工作区会话适用]\n- 这件活由你收口。\n"
+            "[bothouse sender_id=handoff sender_name=\"handoff\" platform=discord chat_id=456]\n"
+            "（你的记忆 wiki 目录页 ~/.bothouse/roles/caihongmao/wiki/MEMORY.md）\n"
+            "- [experiences](experiences/README.md)\n\n"
+            "你是工作区频道里的主角色，从主频道接手一整块大活：修抽取。"
+        )
+        self.assertEqual(
+            I.speakers(handoff_ws, bridge=True),
+            [("SYSTEM", "你是工作区频道里的主角色，从主频道接手一整块大活：修抽取。")],
+        )
+        direct_accept = "【待主角色验收，用户未见】工作区汇报"
+        self.assertEqual(I.speakers(direct_accept, bridge=True), [("SYSTEM", direct_accept)])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "-Users-zuiho-bothouse-roles-caihongmao" / "s.jsonl"
+            jsonl(p, [dict(user(timer_accept), entrypoint="sdk-cli"),
+                      dict(user(handoff_ws), entrypoint="sdk-cli")])
+            with unittest.mock.patch.object(I, "DISCORD_SOURCE", False):
+                res = I.dialog(p, 0)
+                self.assertEqual(res["quotable"], [])
+                self.assertEqual(res["said"], [])
 
 
 class Todo(Fake):
@@ -1319,7 +1417,7 @@ class Split(Fake):
             I.split_pass(I.state())
         finally:
             I.model_pass, I.sync_work = keep
-        self.assertEqual([l for l, _ in seen], ["split"])
+        self.assertEqual([l for l, _ in seen], ["split-plan tooling/big.md"])
         self.assertIn("tooling/big.md", seen[0][1])
 
     def test_split_pass_fingerprints_full_path(self):
@@ -1713,7 +1811,7 @@ class Alerts(Fake):
         self.sent, self.keep2 = [], (I.HOME, I.DREAM_NOTIFY, I.model_pass, I.MAX_FAILS, I.subprocess.run, I.candidates_note)
         I.HOME, I.DREAM_NOTIFY, I.MAX_FAILS = self.w, "maomao discord:1", 99  # REPO is HOME: a real send (mocked)
         I.candidates_note = lambda text: ""
-        I.subprocess.run = lambda cmd, **k: (self.sent.append(cmd) if cmd[0] == "cc-connect" else 1/0) or \
+        I.subprocess.run = lambda cmd, **k: (self.sent.append(cmd) if cmd[0] == CC_BIN else 1/0) or \
             subprocess.CompletedProcess(cmd, 0, "Message sent successfully.", "")
         self.n = 0
 
@@ -1738,7 +1836,7 @@ class Alerts(Fake):
         self.batch(self.LINT)
         retained = [c for c in self.sent if "保留了 1 个待办" in c[-1]]
         self.assertEqual(len(retained), 1, self.sent)
-        self.assertEqual(retained[0][:6], ["cc-connect", "send", "-p", "maomao", "-s", "discord:1"])
+        self.assertEqual(retained[0][:6], [CC_BIN, "send", "-p", "maomao", "-s", "discord:1"])
         self.assertIn("link to missing page", retained[0][-1])
         self.assertEqual(I.state().execute("select count(*) from ingested").fetchone(), (0,))
 
@@ -1820,7 +1918,7 @@ class CrashedCheck(Fake):
                 return getattr(subprocess, k)
 
             def run(self, cmd, **k):
-                if cmd[0] == "cc-connect":
+                if cmd[0] == CC_BIN:
                     sent.append(cmd)
                     return subprocess.CompletedProcess(cmd, 0, "Message sent successfully.", "")
                 return subprocess.run(cmd, **k)
@@ -1849,7 +1947,7 @@ class CrashedCheck(Fake):
         sends = [c for c in self.sent if c[1] == "send"]  # the second same-reason batch also starts a self-fix (timer)
         self.assertEqual(len(sends), 1, self.sent)  # once a day per error type
         self.assertIn("脚本出错（FileNotFoundError", self.sent[0][-1])
-        self.assertEqual(self.sent[0][:6], ["cc-connect", "send", "-p", "maomao", "-s", "discord:1"])
+        self.assertEqual(self.sent[0][:6], [CC_BIN, "send", "-p", "maomao", "-s", "discord:1"])
         log = I.LOG.read_text()
         self.assertIn("CRASHED", log)
         self.assertIn("Traceback (most recent call last)", log)
@@ -2547,6 +2645,12 @@ class TeammateConfig(unittest.TestCase):
         out = ingest_with(self.w, "db = I.state(); print(db.execute('select offset from ingested').fetchall())")
         self.assertEqual(out.strip(), "[(46897,)]")
 
+    def test_bridge_program_is_cc_bin_then_bothouse_on_path(self):
+        self.assertEqual(I.cc_bin(), CC_BIN)
+        with mock.patch.dict(os.environ), mock.patch.object(I.shutil, "which", lambda n: {"bothouse": "/p/bothouse", "cc-connect": "/p/cc-connect"}[n]):
+            del os.environ["CC_BIN"]
+            self.assertEqual(I.cc_bin(), "/p/bothouse")
+
     def test_dream_notify_goes_to_her_and_trial_copy_only_logs(self):
         log = self.w / ".ingest.log"
         ingest_with(self.w, "I.dream_page = lambda: 'misc/rule-candidates.md'; I.notify_dream()")
@@ -2721,7 +2825,7 @@ class SelfFix(Fake):
         I.candidates_note = lambda text: ""
         real = self.keep2[4]  # git and the rest run for real; only the bridge's timer is faked
         I.subprocess.run = lambda cmd, **k: (self.sent.append(cmd) or subprocess.CompletedProcess(cmd, 0, "timer added", "")
-                                             if cmd[0] == "cc-connect" else real(cmd, **k))
+                                             if cmd[0] == CC_BIN else real(cmd, **k))
         self.n, self.runs = 0, []
 
     def tearDown(self):
@@ -2741,7 +2845,7 @@ class SelfFix(Fake):
                                        "cwd": "/", "date": "2026-11-09", "text": "USER: hi"}], ["haiku"])
 
     def timers(self):
-        return [c for c in self.sent if c[:3] == ["cc-connect", "timer", "add"]]
+        return [c for c in self.sent if c[:3] == [CC_BIN, "timer", "add"]]
 
     def test_same_reason_twice_starts_self_fix_not_alert(self):
         self.batch(self.LINT)
@@ -2817,6 +2921,90 @@ class SelfFix(Fake):
             self.batch(self.LINT)
         self.assertEqual(self.sent, [])
         self.assertIn("self-fix skipped (trial copy", I.LOG.read_text())
+
+
+class CostGateAndDailyReportTests(unittest.TestCase):
+    """2026-12-11 #2764 (12-10 反思 a 类 #1): model pricing, upgrade cost gate, multi-wiki daily cost report."""
+
+    def test_cost_upgrade_blocked_from_deepseek_or_luna_to_pricier(self):
+        from unittest import mock
+        with mock.patch.dict(I.CFG, {"api_model": "deepseek-v4.1-flash", "allow_cost_upgrade": False}), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WIKI_ALLOW_COST_UPGRADE", None)
+            self.assertEqual(I.cost_upgrade_blocked("openai", "dsh"), "")
+            self.assertEqual(I.cost_upgrade_blocked("dsh", "openai"), "")
+            msg = I.cost_upgrade_blocked("openai", "codex:gpt-6.1-sol")
+            self.assertIn("本批将改用 gpt-6.1-sol", msg)
+            msg2 = I.cost_upgrade_blocked("codex:gpt-6-luna", "codex:gpt-6.1-sol")
+            self.assertIn("本批将改用 gpt-6.1-sol", msg2)
+            msg3 = I.cost_upgrade_blocked("codex:gpt-6-luna", "haiku")
+            self.assertIn("本批将改用 claude-haiku-5-5", msg3)
+            # Explicit override allows upgrade
+            with mock.patch.dict(os.environ, {"WIKI_ALLOW_COST_UPGRADE": "1"}):
+                self.assertEqual(I.cost_upgrade_blocked("codex:gpt-6-luna", "codex:gpt-6.1-sol"), "")
+
+    def test_call_chain_stops_and_alerts_on_price_upgrade(self):
+        import shutil
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp(prefix="wiki-costgate-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        w = tmp / "wiki"
+        w.mkdir()
+        (w / "bin").mkdir()
+        put_lint(w / "bin")
+        (w / ".gitignore").write_text(".ingest-work/\n__pycache__/\n")
+        (w / "tooling").mkdir()
+        (w / "tooling" / "README.md").write_text("# tooling\n\n- [a](a.md) — a\n")
+        (w / "tooling" / "a.md").write_text("---\nname: a\ndescription: a\n---\n# a\n\n## 现状\n- x\n")
+        for args in (["init", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"],
+                     ["add", "."], ["commit", "-q", "-m", "init"]):
+            subprocess.run(["git", "-C", str(w), *args], check=True, capture_output=True)
+        called_models, alerts = [], []
+
+        def fake_codex(prompt, stdin="", label="?", context=None, effort=None, model=None, resume=None):
+            called_models.append(model)
+            return False, I.codex_retry.Failure("Selected model is at capacity", "capacity", retryable=True), 0, None
+
+        def fake_alert(db, kinds, text):
+            alerts.append((kinds, text))
+
+        with mock.patch.multiple(I, REPO=w, HOME=w, WIKI=w, WORK=w / ".ingest-work", STATE=w / ".ingest.sqlite",
+                                 LOG=w / ".ingest.log", USAGE=w / ".ingest-usage.tsv",
+                                 CODEX_CHAIN=["gpt-6-luna", "gpt-6.1-sol"], AFTER_CODEX=[],
+                                 codex=fake_codex, alert=fake_alert), \
+                mock.patch.dict(I.CFG, {"allow_cost_upgrade": False}):
+            os.environ.pop("WIKI_ALLOW_COST_UPGRADE", None)
+            ok = I.model_pass("cost-test", "DO", context="ctx", engine="codex:high", kind="ingest")
+        self.assertFalse(ok)
+        self.assertTrue(all(m == "gpt-6-luna" for m in called_models), called_models)
+        self.assertNotIn("gpt-6.1-sol", called_models)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("本批将改用 gpt-6.1-sol", alerts[0][1])
+        self.assertIn("model=gpt-6-luna rate=", (w / ".ingest.log").read_text())
+
+    def test_daily_cost_report_aggregates_multiple_wikis(self):
+        import shutil
+        tmp = Path(tempfile.mkdtemp(prefix="wiki-daily-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        w1, w2 = tmp / "main", tmp / "role1"
+        w1.mkdir()
+        w2.mkdir()
+        hdr = "\t".join(I.USAGE_COLS) + "\n"
+        (w1 / ".ingest-usage.tsv").write_text(
+            hdr
+            + "2026-12-11 03:10:00\tingest a\topenai:deepseek-v4.1-flash/high\t1\t100000\t0\t0\t10000\t0\t0\n"
+            + "2026-12-10 23:00:00\tingest old\topenai:deepseek-v4.1-flash/high\t1\t500000\t0\t0\t50000\t0\t0.2\n",
+            encoding="utf-8",
+        )
+        (w2 / ".ingest-usage.tsv").write_text(
+            hdr
+            + "2026-12-11 04:00:00\tdream\tdsh\t3\t200000\t100000\t0\t20000\t0\t0.0672\n",
+            encoding="utf-8",
+        )
+        line = I.daily_cost_report(day="2026-12-11", wikis=[("main", w1), ("role1", w2)])
+        self.assertIn("2026-12-11 wiki 费用日报：共 2 次", line)
+        self.assertIn("main:1/$0.032", line)
+        self.assertIn("role1:1/$0.067", line)
 
 
 class HomeGuard(unittest.TestCase):

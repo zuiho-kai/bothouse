@@ -24,6 +24,29 @@ _fallback_end = None  # this run's own end (epoch), only when the scheduler pass
 FALLBACK_ENV = "CC_JOB_DEADLINE_FALLBACK"
 
 
+# Kill guard copied verbatim from bridge/contrib/lead/_killguard.py (#2740); test_killguard.py keeps it identical.
+class KillRefused(PermissionError):
+    pass
+
+
+def guarded_kill(pid, sig=signal.SIGTERM, group=False):
+    """Send sig to the exact pid (group=True: to the process group whose id is pid) after the guard."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        raise KillRefused(f"kill refused: not an exact pid: {pid!r}")
+    if pid <= 1:
+        raise KillRefused(f"kill refused: pid {pid} (0/1/negative would hit a whole group, launchd or every process)")
+    if pid == os.getpid():
+        raise KillRefused(f"kill refused: pid {pid} is this process")
+    if pid == os.getppid():
+        raise KillRefused(f"kill refused: pid {pid} is the parent of this process")
+    if hasattr(os, "getpgrp") and pid == os.getpgrp():
+        raise KillRefused(f"kill refused: pid {pid} leads this process's own process group")
+    if group:
+        os.killpg(pid, sig)
+    else:
+        os.kill(pid, sig)
+
+
 def window(seconds=None):
     """Arm a fallback ceiling for a run the scheduler gave no deadline: the bridge installed before #1562 passes no
     CC_JOB_DEADLINE (the two role runs of 11-10 had only WIKI_DIR/WIKI_BOTS/WIKI_NEWEST_FIRST and ran 4h+), so such a
@@ -61,6 +84,24 @@ def cap(until):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+
+@contextlib.contextmanager
+def unlimited():
+    """Lift this run's own limits inside the block (the night's cap and stop_at, the fallback window): 夜间反思 has no
+    time limit (用户 12-09「没有限制」, #2607). A deadline the scheduler set stays — it kills the job then anyway.
+    Yields True when lifted; everything is restored on exit."""
+    if scheduler_deadline():
+        yield False
+        return
+    names = ("CC_JOB_DEADLINE", FALLBACK_ENV, "WIKI_STOP_AT")
+    saved = {k: os.environ.pop(k, None) for k in names}
+    os.environ["CC_JOB_DEADLINE"] = ""  # present but empty = unlimited (window())
+    try:
+        yield True
+    finally:
+        os.environ.pop("CC_JOB_DEADLINE", None)
+        os.environ.update({k: v for k, v in saved.items() if v is not None})
 
 
 def scheduler_deadline():
@@ -139,7 +180,7 @@ def run(cmd, **kw):
                     owned.extend(pid for pid, _, pgid in rows if pgid == group and pid not in before and pid not in owned)
                     for pid in reversed(owned):
                         try:
-                            os.kill(pid, signal.SIGKILL)
+                            guarded_kill(pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
             except (OSError, subprocess.SubprocessError):

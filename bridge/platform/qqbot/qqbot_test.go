@@ -1679,3 +1679,24 @@ func TestPlatformImplementsInlineButtonSender(t *testing.T) {
 		t.Error("Platform does not implement core.InlineButtonSender")
 	}
 }
+
+func TestQQBotReloadAllowFromLive(t *testing.T) {
+	pl, err := New(map[string]any{"app_id": "aid", "app_secret": "sec", "allow_from": "u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	if r := p.ReloadOptions(map[string]any{"app_id": "aid", "app_secret": "sec", "allow_from": "u1,u2"}); len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if !core.AllowList(p.allowFromCSV(), "u2") {
+		t.Fatalf("allowFrom = %q, want u1,u2", p.allowFromCSV())
+	}
+	if r := p.ReloadOptions(map[string]any{"app_id": "aid2", "app_secret": "sec", "allow_from": "u1,u2"}); len(r) != 1 || r[0] != "app_id" {
+		t.Fatalf("restart keys = %v, want [app_id]", r)
+	}
+	p.SetAllowFrom("u3")
+	if !core.AllowList(p.allowFromCSV(), "u3") || core.AllowList(p.allowFromCSV(), "u1") {
+		t.Fatalf("SetAllowFrom = %q, want u3", p.allowFromCSV())
+	}
+}

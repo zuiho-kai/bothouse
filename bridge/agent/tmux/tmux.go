@@ -94,7 +94,7 @@ func New(opts map[string]any) (core.Agent, error) {
 			pollMs = v
 		}
 	case float64:
-		if v > 0 {
+		if int(v) > 0 {
 			pollMs = int(v)
 		}
 	}

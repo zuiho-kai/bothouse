@@ -55,7 +55,7 @@ function iconButton(title: string, icon: SVGElement): HTMLButtonElement {
 }
 
 /** 输入框宽度随文本自适应：宽度按测量值，封顶后由高度接住折行。 */
-function enableAutoResize(input: HTMLTextAreaElement, root: HTMLElement): () => void {
+function enableAutoResize(input: HTMLTextAreaElement, root: HTMLElement, desktop: boolean): () => void {
   let measureCtx: CanvasRenderingContext2D | null = null;
   const resize = (): void => {
     const ctx =
@@ -64,8 +64,11 @@ function enableAutoResize(input: HTMLTextAreaElement, root: HTMLElement): () => 
     const textW = ctx.measureText(input.value || ' ').width;
     const w = Math.max(CHAT_MIN_W, Math.min(Math.ceil(textW + CHAT_H_PAD), CHAT_MAX_W));
     root.style.width = w + 'px'; // 根宽度跟随 → 夹回仍按实际宽
+    if (desktop) input.style.overflowY = 'hidden';
     input.style.height = 'auto';
     input.style.height = Math.max(input.scrollHeight, 22) + 'px';
+    // Integer scroll measurements can differ by a pixel at fractional Electron zoom.
+    if (desktop && input.value && input.scrollHeight > input.clientHeight + 1) input.style.overflowY = 'auto';
   };
   input.addEventListener('input', resize);
   return resize;
@@ -78,9 +81,14 @@ function enableAutoResize(input: HTMLTextAreaElement, root: HTMLElement): () => 
  *   （录不了时按住说话的按钮照样在，点它给一句原因）。
  * @returns 元素引用与行为（清理附件、临时提示、自适应、释放计时器）。
  */
-export function createChatDom(opts: { capture?: () => Promise<EncodedImage>; hearUrl?: string } = {}): ChatDom {
+export function createChatDom(opts: {
+  capture?: () => Promise<EncodedImage>;
+  hearUrl?: string;
+  desktop: boolean;
+}): ChatDom {
   const root = document.createElement('div');
   root.className = 'dsh-pet-chat';
+  if (opts.desktop) root.classList.add('dsh-pet-chat-desktop');
 
   const input = document.createElement('textarea');
   input.className = 'dsh-pet-chat-input';
@@ -139,7 +147,7 @@ export function createChatDom(opts: { capture?: () => Promise<EncodedImage>; hea
   root.append(input, actions, hint, err);
   document.body.appendChild(root);
 
-  const resizeInput = enableAutoResize(input, root);
+  const resizeInput = enableAutoResize(input, root, opts.desktop);
 
   let attachment: ChatAttachment | undefined;
   let encoding = false;

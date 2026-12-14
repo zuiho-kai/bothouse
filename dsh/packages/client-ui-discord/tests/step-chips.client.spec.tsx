@@ -19,7 +19,7 @@ const progressCardOf = (payload: object): { text: string; card: string } => JSON
   JSON.stringify(payload),
 ], { encoding: 'utf8' }))
 
-// The 细节/简略 choice is remembered per room; start each case from the default.
+// The 简略/详细 choice is remembered per room; start each case from the default.
 afterEach(() => { cleanup(); globalThis.localStorage?.clear?.() })
 
 const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
@@ -125,13 +125,35 @@ it('reads chips from a card and ignores malformed or missing ones', () => {
   expect(chipsOf({ chips: [] })).toBeUndefined()
 })
 
-it('shows one chip per kind with its outcome, failed marked as failed, and no 细节/简略 switch', () => {
+it('shows one chip per kind with its outcome, failed marked as failed, and the 简略/详细 switch on 简略', () => {
   render(<ChannelsPage {...props({ ...base, messages: [run()] })} />)
   expect(chip(RUN, 'stepOk').dataset.state).toBe('ok')
   expect(chip(EDIT, 'stepFailed').dataset.state).toBe('failed')
   expect(chip(READ, 'stepRunning').dataset.state).toBe('running')
   expect(screen.queryByText('✅ bash · 成功')).toBeNull()
-  expect(screen.queryByRole('button', { name: zh.cardViewDetail })).toBeNull()
+  expect(screen.getByRole('button', { name: '简略' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('button', { name: '详细' }).getAttribute('aria-pressed')).toBe('false')
+})
+
+it.each(['running', 'completed'])('#2797 详细 opens every step of a %s card at once, 简略 folds them back, and the choice survives a reload', (state) => {
+  const text = '第 3 步 · 9秒\n🔧 bash — go test ./...\n• 先跑测试。'
+  const output = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n')
+  // More kinds than CHAT_RUN_STEPS: 详细 lists all of them in a running chat card too.
+  const many = [{ tool: 'grep', state: 'ok', input: 'needle', output }, ...chips]
+  const message = { ...run({ state, chips: many }), text }
+  const first = render(<ChannelsPage {...props({ ...base, messages: [message] })} />)
+  const row = () => document.querySelector('[data-message-id="5"]')!
+  expect(row().textContent).not.toContain('permission denied')
+  expect(row().textContent).toContain('先跑测试。')
+  fireEvent.click(screen.getByRole('button', { name: '详细' }))
+  for (const part of ['needle', 'go test ./...', 'a.go', 'permission denied', 'b.go', '先跑测试。', `line ${OUTPUT_LINES}`]) expect(row().textContent).toContain(part)
+  expect(row().textContent).not.toContain(`line ${OUTPUT_LINES + 1}`)
+  first.unmount()
+  render(<ChannelsPage {...props({ ...base, messages: [message] })} />)
+  expect(row().textContent).toContain('permission denied')
+  expect(screen.getByRole('button', { name: '详细' }).getAttribute('aria-pressed')).toBe('true')
+  fireEvent.click(screen.getByRole('button', { name: '简略' }))
+  expect(row().textContent).not.toContain('permission denied')
 })
 
 it('opens a one-step chip straight to its call and output, one chip at a time, and closes again', () => {
@@ -159,7 +181,7 @@ it('keeps chips on a finished run and says how many steps failed', () => {
   expect(row.textContent).toContain('已完成')
 })
 
-it('keeps the plain step lines and the 细节/简略 switch for older cards without chips', () => {
+it('keeps the plain step lines and the 简略/详细 switch for older cards without chips', () => {
   const view = render(<ChannelsPage {...props({ ...base, messages: [run({ chips: undefined })] })} />)
   expect(screen.queryByRole('group', { name: zh.stepChips })).toBeNull()
   expect(view.container.querySelector('[data-message-id="5"]')?.textContent).toContain('✅ bash · 成功')
@@ -273,4 +295,33 @@ it('accepts dropped files anywhere on the channel pane and shows the drop overla
   fireEvent.drop(log, { dataTransfer: { types: ['Files'], files: [file] } })
   expect(screen.queryByText(zh.dropFilesHint)).toBeNull()
   expect(uploadAttachment).toHaveBeenCalledWith(file, expect.any(Function), expect.any(AbortSignal))
+})
+
+it('#3140 a command that only prints the tag keeps its own result', () => {
+  const made = progressCardOf({ agent: '大豆包', state: 'done', steps: 1, items: [
+    { kind: 'tool_use', tool: 'bash', text: 'cat bash-guard.py' },
+    { kind: 'tool_result', tool: 'bash', text: '[hook-deny] is the tag', success: true },
+    { kind: 'tool_use', tool: 'grep', text: 'go test' },
+    { kind: 'tool_result', tool: 'grep', text: 'FAIL\nDENY_TAG = "[hook-deny] "', success: false },
+  ] })
+  expect(JSON.parse(made.card).chips.map((c: { state: string }) => c.state)).toEqual(['ok', 'failed'])
+})
+
+it('#3140 a built-in rule denial is not a failed step: no red chip, no failure note, no internal rule text', () => {
+  const items = [
+    { kind: 'tool_use', tool: 'bash', text: 'echo hi' },
+    { kind: 'tool_result', tool: 'bash', text: '[hook-deny] 这是聊天频道，不是干活的地方。聊天频道超过几步后不再允许跑工具。', success: false },
+  ]
+  const made = progressCardOf({ agent: '大豆包', state: 'done', steps: 1, items })
+  const parsed = JSON.parse(made.card)
+  const bashChip = parsed.chips.find((c: { tool: string }) => c.tool === 'bash')
+  expect(bashChip.state).not.toBe('failed')
+  expect(bashChip.output).not.toContain('[hook-deny]')
+  expect(made.card).toContain('被规则拦下')
+  expect(made.card).not.toContain('[hook-deny]')
+  // The chat row shows no 「有 1 步失败」 line for a step the guard stopped before it ran.
+  const reply = { id: 9, room_id: 1, author_kind: 'role' as const, author: 'ju', name: '橘', text: '答完了', created_at: 2, card: null, from_turn: 1 }
+  const runMessage = { ...run(), ...made, id: 5 }
+  render(<ChannelsPage {...props({ ...base, messages: [runMessage, reply] })} />)
+  expect(screen.queryByText(/步出错/)).toBeNull()
 })

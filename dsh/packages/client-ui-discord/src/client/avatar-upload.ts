@@ -54,3 +54,11 @@ export async function uploadAvatar(id: string, png?: string, url: (path: string)
   if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`)
   return result.member
 }
+
+/** #3062: every portrait uploaded on this machine (upload:<file> values), newest first. */
+export async function listUploadedAvatars(url: (path: string) => string = path => path): Promise<readonly string[]> {
+  const response = await fetch(url('collab/api/avatars/uploads'))
+  const result = await response.json() as { avatars?: unknown; error?: string }
+  if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`)
+  return Array.isArray(result.avatars) ? result.avatars.filter((a): a is string => typeof a === 'string' && /^upload:[a-z0-9-]+\.png$/.test(a)) : []
+}

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { Store, publicMessage, MAX_TEXT } from './store.mjs';
 import { Hub } from './hub.mjs';
-import { CloudWebGateway, CAPABILITIES, progressCard, PROGRESS_PREFIX, roomKey } from './cloudweb.mjs';
+import { CloudWebGateway, CAPABILITIES, mentionsMember, progressCard, PROGRESS_PREFIX, roomKey } from './cloudweb.mjs';
 import { resolveConfig } from './plugin.mjs';
 import { LeadState } from './lead-state.mjs';
 import { Roster } from './roster.mjs';
@@ -295,7 +295,7 @@ test('channel settings API: validates directories before writing and survives co
   };
   for (const path of ['relative', join(dir, 'missing'), file]) {
     const result = await call({ workspace_path: path, lead_id: 'a' });
-    assert.equal(result.status, 400); assert.match(result.result.error, /工作目录/);
+    assert.equal(result.status, 400); assert.match(result.result.error, /文件夹|工作目录|完整路径/);
     assert.equal(hub.store.workspacePath(1, '/old'), '/old'); assert.equal(hub.store.leadId(1), null);
   }
   assert.equal((await call({ lead_id: 'b' })).status, 400);
@@ -460,7 +460,11 @@ test('cloud-web #2226: a member marked 需登录 is not given the message; being
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '你好' });
   await tick();
   assert.equal(cx.of('message').length, 0, 'its CLI would only answer with a raw 401');
-  assert.deepEqual(told, [['cx', '你好']], 'the only member, so the one called');
+  assert.deepEqual(told, [], 'an unaddressed message does not request sign-in');
+  assert.equal(hub.defaultReplyIn(1), undefined);
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '@Codex 你好' });
+  await tick();
+  assert.deepEqual(told, [['cx', '@Codex 你好']]);
   hub.setLogin('cx', undefined);
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '再来' });
   await tick();
@@ -498,6 +502,30 @@ test('hub #1798: a member whose CLI is not logged in shows 需登录 (login), no
   hub.setLogin('cx', undefined);
   assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: true });
   function pick(m) { return { online: m.online, ...(m.login ? { login: m.login } : {}) }; }
+});
+
+test('approvals: clearing login expires pending loginConsent cards without affecting other bots', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const cx = { id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex' };
+  const cc = { id: 'cc', name: 'Claude', kind: 'dsh', cli: 'claude' };
+  hub.setMember({ ...cx, online: false });
+  hub.setMember({ ...cc, online: false });
+  const cardCx = gw.approvals.open({
+    room: 1, author: cx, meta: { gateway: gw, bot: 'cx', loginConsent: true },
+    text: 'Codex 尚未登录', actions: [{ decision: 'allow', label: '登录并回复' }, { decision: 'deny', label: '取消' }],
+  });
+  const cardCc = gw.approvals.open({
+    room: 1, author: cc, meta: { gateway: gw, bot: 'cc', loginConsent: true },
+    text: 'Claude 尚未登录', actions: [{ decision: 'allow', label: '登录并回复' }, { decision: 'deny', label: '取消' }],
+  });
+  gw.approvals.expireWhere(p => p.meta?.gateway === gw && p.meta?.bot === 'cx' && p.meta?.loginConsent);
+  assert.equal(await cardCx.decision, 'expired');
+  assert.equal(JSON.parse(hub.store.message(cardCx.messageId).card).state, 'expired');
+  assert.equal(JSON.parse(hub.store.message(cardCc.messageId).card).state, 'pending');
+  // Reconnecting also expires any remaining approval cards for that bot.
+  connect(gw, 'bot=cc&name=Claude');
+  assert.equal(await cardCc.decision, 'expired');
 });
 
 test('cloud-web: register ack, routing, prefixes, no self-echo, reconnect replaces', async () => {
@@ -763,6 +791,7 @@ test('external member: wrong credential, the shared token and a removed member a
   assert.equal(second.closed.code, 4002);
   assert.equal(hub.members.has(member.id), false);
   assert.equal(dial(rotated.credential), undefined);
+  assert.equal(connect(gw, `bot=${member.id}&name=Replacement`).of('register_ack')[0].ok, false);
 
   assert.throws(() => roster.createExternal({ name: 'NoRoom', rooms: [] }), /exactly one/);
   assert.throws(() => roster.createExternal({ name: 'TwoRooms', rooms: [1, 2] }), /exactly one/);
@@ -785,7 +814,7 @@ test('external member: back after a restart, a call while it is offline is answe
   await tick();
   await tick();
   const notices = store.page(1).filter(m => m.author_kind === 'system');
-  assert.deepEqual(notices.map(m => m.text), ['ExtBot 现在不在线，这条消息它没有收到。']);
+  assert.deepEqual(notices.map(m => m.text), ['ExtBot 暂时离线，未收到这条消息。']);
 
   const bot = dial(credential);
   hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: '@ExtBot 现在呢' });
@@ -1053,6 +1082,168 @@ test('hub: a draft is shown but never fanned out; commit writes the full text an
   again.store.close();
 });
 
+test('#3237 a new member cannot take a transient historical author ID after restart', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'collab-history-author-')), 'collab.sqlite3');
+  const store = new Store(path);
+  const { hub, gw } = externalSetup(store);
+  store.ensureRoom(1, 'general');
+  const bot = connect(gw, 'bot=writer&name=Original');
+  assert.equal(bot.of('register_ack')[0].ok, true);
+  bot.frame({ type: 'reply', reply_ctx: 'room-1', content: 'Written by Original' });
+  const [original] = store.page(1);
+  assert.equal(original.author, 'writer');
+  assert.equal(store.member(original.author), undefined, 'the socket-only member has no roster row');
+  await tick();
+  gw.closeAll();
+  hub.store.close();
+
+  const restarted = externalSetup(new Store(path));
+  try {
+    assert.equal(restarted.hub.members.has(original.author), false);
+    const newRole = await restarted.roster.create({ name: 'Writer', rooms: [1], cli: 'codex' });
+    const recipient = connect(restarted.gw, 'bot=recipient&name=Recipient');
+    restarted.hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Reply to Original', replyTo: original.id });
+    await tick();
+    const reply = recipient.of('message').at(-1);
+    assert.equal(reply.reply_to_author, 'Original', 'the persisted reply belongs to the old bot');
+    assert.equal(reply.reply_to_role_id, original.author);
+    assert.equal(reply.reply_to_text, 'Written by Original');
+    assert.notEqual(newRole.id, original.author);
+    assert.equal(restarted.hub.messageAuthorName(restarted.store.message(original.id)), 'Original');
+
+    recipient.frame({ type: 'team_workspace', ref_id: 'history', op: 'messages', reply_ctx: 'room-1' });
+    const history = recipient.of('team_workspace_ack').at(-1).messages;
+    assert.deepEqual(history.map(({ author, name, text }) => [author, name, text]), [
+      ['writer', 'Original', 'Written by Original'],
+      ['owner', 'Owner', 'Reply to Original'],
+    ]);
+
+    const reconnected = connect(restarted.gw, 'bot=writer&name=OriginalRenamed');
+    assert.equal(reconnected.of('register_ack')[0].ok, true, 'the same socket identity can reconnect');
+    assert.equal(restarted.hub.messageAuthorName(restarted.store.message(original.id)), 'OriginalRenamed');
+
+    restarted.roster.remove(newRole.id);
+    assert.equal(connect(restarted.gw, `bot=${newRole.id}&name=Replacement`).of('register_ack')[0].ok, false);
+  } finally {
+    restarted.gw.closeAll();
+    restarted.store.close();
+  }
+});
+
+for (const reference of ['room_access', 'bindings', 'jobs']) {
+  for (const kind of ['local', 'external']) {
+    test(`new ${kind} members cannot inherit an ID retained only in ${reference} after restart`, async () => {
+      const path = join(mkdtempSync(join(tmpdir(), 'collab-member-id-')), 'collab.sqlite3');
+      const original = new Store(path);
+      try {
+        original.ensureRoom(1, 'general');
+        if (reference === 'room_access') original.setMemberAccess(1, 'writer', 'full');
+        if (reference === 'bindings') original.db.prepare('INSERT INTO bindings (member_id, room_id, session_id, context_cursor) VALUES (?, ?, ?, ?)').run('writer', 1, 'original-session', 0);
+        if (reference === 'jobs') {
+          const { message } = original.append(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Original task' });
+          original.db.prepare("INSERT INTO jobs (member_id, room_id, trigger_id, state, created_at) VALUES (?, ?, ?, 'pending', ?)").run('writer', 1, message.id, 0);
+        }
+      } finally { original.close(); }
+
+      const { store, hub, gw, roster } = externalSetup(new Store(path));
+      try {
+        assert.equal(store.member('writer'), undefined);
+        assert.equal(hub.members.has('writer'), false);
+        const input = { name: 'Writer', rooms: [1] };
+        const member = kind === 'local' ? await roster.create({ ...input, cli: 'codex' }) : roster.createExternal(input).member;
+        const inherited = store.db.prepare(`SELECT * FROM ${reference} WHERE member_id = ?`).all(member.id);
+        assert.deepEqual(inherited, [], 'the new member must not inherit stored permissions, sessions or jobs');
+        assert.notEqual(member.id, 'writer');
+        assert.equal(store.db.prepare(`SELECT COUNT(*) AS n FROM ${reference} WHERE member_id = ?`).get('writer').n, 1, 'the original identity retains its state');
+      } finally {
+        gw.closeAll();
+        store.close();
+      }
+    });
+  }
+}
+
+test('member IDs skip stored references in random fallback candidates too', async (t) => {
+  const { store, gw, roster } = externalSetup();
+  try {
+    const candidates = [0.5, 0.25];
+    const occupied = `m-${candidates[0].toString(36).slice(2, 8)}`;
+    const available = `m-${candidates[1].toString(36).slice(2, 8)}`;
+    store.setWorkspacePath(1, '/project');
+    store.setMemberAccess(1, occupied, 'full');
+    const random = t.mock.method(Math, 'random', () => candidates.shift());
+    const member = await roster.create({ name: '作者', rooms: [1], cli: 'codex' });
+    assert.deepEqual(store.accessChoices(1).members, new Map([[occupied, 'full']]));
+    assert.equal(store.accessChoice(1, member.id), 'readonly');
+    assert.equal(member.id, available);
+    assert.equal(random.mock.callCount(), 2);
+  } finally {
+    gw.closeAll();
+    store.close();
+  }
+});
+
+test('#3237 cloud-web uses current member names for live senders and reply metadata', async () => {
+  const { hub, gw: gateway, roster, dial } = externalSetup();
+  try {
+    const managed = await roster.create({ name: 'Writer', rooms: [1], cli: 'codex' });
+    await roster.update(managed.id, { name: 'Original' });
+    const writer = connect(gateway, 'bot=writer&name=Original');
+    const recipient = connect(gateway, 'bot=recipient&name=Recipient');
+    writer.frame({ type: 'reply', reply_ctx: 'room-1', content: 'Written by Original' });
+    await tick();
+    const [original] = hub.store.page(1);
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+    await roster.update(managed.id, { name: 'Renamed' });
+    const other = roster.createExternal({ name: 'Original', rooms: [1] });
+    const otherSocket = dial(other.credential);
+
+    // A row deferred before the rename still carries its send-time snapshot.
+    gateway.onNew(original);
+    const delivered = recipient.of('message').at(-1);
+    assert.equal(delivered.user_id, 'writer');
+    assert.equal(delivered.user_name, 'Renamed');
+    assert.equal(delivered.content, 'Written by Original');
+
+    writer.frame({ type: 'reply', reply_ctx: 'room-1', content: 'New reply' });
+    await tick();
+    assert.equal(recipient.of('message').at(-1).user_name, 'Renamed');
+    assert.equal(hub.store.page(1).at(-1).name, 'Renamed');
+    assert.equal(hub.store.message(original.id).name, 'Original');
+
+    hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Reply to Original', replyTo: original.id });
+    await tick();
+    const reply = recipient.of('message').at(-1);
+    assert.equal(reply.reply_to_role_id, 'writer');
+    assert.equal(reply.reply_to_author, 'Renamed');
+    assert.equal(reply.quote, '[回复 Renamed：Written by Original] ');
+    assert.equal(reply.content, 'Reply to Original');
+
+    recipient.frame({ type: 'reply', reply_ctx: 'room-1', content: `@${reply.reply_to_author} follow-up` });
+    await tick();
+    const followUp = writer.of('message').at(-1);
+    assert.equal(followUp.user_id, 'recipient');
+    assert.equal(followUp.content, '@Renamed follow-up');
+    assert.deepEqual(followUp.members.filter(member => mentionsMember(followUp.content, member)).map(member => member.id), ['writer']);
+    assert.equal(otherSocket.of('message').at(-1).mentioned, false);
+
+    recipient.frame({ type: 'reply', reply_ctx: 'room-1', content: '@Original separate follow-up' });
+    await tick();
+    const otherFollowUp = otherSocket.of('message').at(-1);
+    assert.equal(otherFollowUp.mentioned, true);
+    assert.deepEqual(otherFollowUp.members.filter(member => mentionsMember(otherFollowUp.content, member)).map(member => member.id), [other.member.id]);
+
+    hub.removeMember('writer');
+    gateway.onNew(original);
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+    gateway.onNew({ ...original, author: '' });
+    assert.equal(recipient.of('message').at(-1).user_name, 'Original');
+  } finally {
+    gateway.closeAll();
+    hub.store.close();
+  }
+});
+
 test('cloud-web reply ids: a reply to a task card carries the card id (reply_to_id); a reply frame with ref_id is acked with its row id', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
@@ -1078,6 +1269,9 @@ test('cloud-web reply ids: a reply to a task card carries the card id (reply_to_
   const acks = ju.of('preview_ack').length;
   ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '无 ref_id' });
   assert.equal(ju.of('preview_ack').length, acks, 'no ref_id, no ack (wire unchanged)');
+  ju.frame({ type: 'reply', reply_ctx: 'room-999', ref_id: 'reply-gone', content: '房间没了' });
+  assert.deepEqual(ju.of('preview_ack').at(-1), { type: 'preview_ack', ref_id: 'reply-gone', preview_handle: '' },
+    '#2618: a reply to a room that is gone is acked as stored-nothing so the bridge outbox drops it');
 });
 
 test('cloud-web reply idempotency: repeated reply frames with the same ref_id keep one row, fan out once, and re-ack the original id', async () => {
@@ -1116,6 +1310,38 @@ test('cloud-web reply idempotency: repeated reply frames with the same ref_id ke
   ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '普通消息' });
   ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '普通消息' });
   assert.equal(hub.store.page(1, undefined, 20).filter(m => m.text === '普通消息').length, 2);
+});
+
+test('cloud-web long replies preserve Unicode across chunk boundaries and replay', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const ju = connect(gw, 'bot=ju&name=橘');
+  const whale = connect(gw, 'bot=whale&name=鲸鱼娘');
+  try {
+    for (const [index, symbol] of ['😀', '𠮷'].entries()) {
+      // Both boundaries would split the supplementary character's UTF-16 pair.
+      const content = 'a'.repeat(MAX_TEXT - 1) + symbol + 'b'.repeat(MAX_TEXT - 2) + symbol + 'done';
+      const frame = { type: 'reply', reply_ctx: 'room-1', ref_id: `unicode-${index}`, content, agent: true };
+      const before = hub.store.page(1).at(-1)?.id ?? 0;
+      const forwarded = whale.of('message').length;
+      ju.frame(frame);
+      await tick(); await tick();
+      const rows = hub.store.since(1, before, 10);
+      assert.equal(rows.length, 3);
+      assert.ok(rows.every(row => row.text.length <= MAX_TEXT));
+      assert.ok(rows.every(row => row.text.isWellFormed()), 'each SQLite row preserves complete Unicode characters');
+      const stored = rows.map(row => row.text).join('');
+      assert.ok(stored === content, `reply chunks must preserve ${symbol}; got tail ${JSON.stringify(stored.slice(-8))}`);
+      assert.equal(whale.of('message').length - forwarded, rows.length);
+      const ack = ju.of('preview_ack').at(-1);
+      assert.equal(ack.preview_handle, String(rows.at(-1).id));
+      ju.frame(frame);
+      await tick(); await tick();
+      assert.deepEqual(ju.of('preview_ack').at(-1), ack);
+      assert.equal(hub.store.since(1, before, 10).length, rows.length, 'retry adds no duplicate rows');
+      assert.equal(whale.of('message').length - forwarded, rows.length, 'retry does not forward twice');
+    }
+  } finally { gw.closeAll(); hub.store.close(); }
 });
 
 test('cloud-web reply_in_place: a text preview is a draft; the reply with its handle commits that row and is forwarded once', async () => {
@@ -1194,6 +1420,23 @@ test('cloud-web #119 task card seq: a retried create refreshes the row, an older
   assert.equal(JSON.parse(hub.store.message(Number(handle)).card).state, 'completed', 'a delayed first create does not reopen a finished card');
 });
 
+test('cloud-web team board renders as kind=board without fake 0-step progress header', () => {
+  const c = progressCard(PROGRESS_PREFIX + JSON.stringify({
+    version: 2,
+    agent: '📋 任务表（12-04 15:55 更新）',
+    state: 'running',
+    items: [{ kind: 'info', text: '待处理 1' }, { kind: 'info', text: '▶ 论文保版式翻译' }],
+  }));
+  assert.ok(c);
+  assert.doesNotMatch(c.text, /第 0 步/);
+  assert.match(c.text, /待处理 1/);
+  assert.match(c.text, /论文保版式翻译/);
+  const meta = JSON.parse(c.card);
+  assert.equal(meta.kind, 'board');
+  assert.equal(meta.title, '📋 任务表（12-04 15:55 更新）');
+  assert.equal(meta.state, 'running');
+});
+
 test('store shutdown: live drafts remain queryable and late disconnect cleanup is safe', () => {
   const hub = makeHub();
   const gateway = new CloudWebGateway(hub, { token: 't', logger: quiet });
@@ -1215,6 +1458,7 @@ test('store shutdown: live drafts remain queryable and late disconnect cleanup i
 
 test('cloud-web #120: permission prompt → button → card_action → card state; duplicates, expiry, offline', async () => {
   const hub = makeHub();
+  hub.store.setWorkspacePath(1, '/project');
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
   const bot = connect(gw, 'bot=dou&name=大豆包');
   assert.ok(CAPABILITIES.includes('buttons'));
@@ -1226,7 +1470,7 @@ test('cloud-web #120: permission prompt → button → card_action → card stat
   const card = JSON.parse(first.card);
   assert.equal(card.kind, 'permission');
   assert.equal(card.state, 'pending');
-  assert.deepEqual(card.actions.map(a => a.decision), ['allow', 'deny', 'allow_all']);
+  assert.deepEqual(card.actions.map(a => a.decision), ['allow', 'deny', 'allow_all', 'allow_channel']);
 
   // A newer prompt in the same session supersedes the old one.
   prompt();
@@ -1281,6 +1525,16 @@ test('cloud-web: bridge question buttons and a text reply reach the bot exactly 
   await tick();
   assert.equal(JSON.parse(hub.store.message(second.id).card).state, 'answered');
   assert.equal(bot.of('message').at(-1).content, '我选自定义方案');
+  assert.equal(bot.of('card_action').length, 1);
+  ask();
+  await tick();
+  const third = hub.store.page(1).at(-1);
+  bot.frame({ type: 'question_resolved', session_key: 'cloud_web:room-1', question_index: 41 });
+  await tick();
+  assert.equal(JSON.parse(hub.store.message(third.id).card).state, 'pending');
+  bot.frame({ type: 'question_resolved', session_key: 'cloud_web:room-1', question_index: 42 });
+  await tick();
+  assert.equal(JSON.parse(hub.store.message(third.id).card).state, 'answered');
   assert.equal(bot.of('card_action').length, 1);
 });
 
@@ -1924,14 +2178,6 @@ test('#2186 review P0-4: a friend edits and withdraws only their own messages, n
   assert.equal(hub.store.page(1).some(m => m.id === theirs.id), false);
 });
 
-test('channel page (#123): grouped messages keep the avatar column and the empty placeholder is cleared', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
-  assert.match(page, /\.msg\.cont \.avatar \{ visibility: hidden; \}/, 'hiding the avatar must keep its grid slot');
-  assert.match(page, /\.msg > :not\(\.avatar\) \{ grid-column: 2; min-width: 0; \}/, 'the message column stays in column 2');
-  assert.match(page, /log\.querySelector\('\.state\.empty'\)\?\.remove\(\)/, 'the first message takes the empty placeholder down');
-});
-
 function route(hub, gateway, dsh, author) {
   return async (method, path, body) => {
     const req = new EventEmitter();
@@ -2210,27 +2456,3 @@ test('#155: a removed member\'s private chat is left out; a member without a sto
 });
 
 
-test('channel page (#2279): Gemini CLI card only when installed, and a missing CLI never says it is in the channel', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
-  const pick = (re) => { const m = page.match(re); assert.ok(m, String(re)); return m[0]; };
-  const src = [
-    pick(/const GUIDE_CLIS = [^\n]*/),
-    pick(/const agentOf = [^\n]*/),
-    pick(/const CLI_LABEL = [^\n]*/),
-    pick(/function cliCards\(\) \{[\s\S]*?\n\}/),
-    pick(/function cliRole\(c\) \{[\s\S]*?\n\}/),
-    'return { cliCards, cliRole };',
-  ].join('\n');
-  const state = { members: [{ id: 'g', kind: 'agent', cli: 'gemini', name: 'Gemini CLI' }, { id: 'c', kind: 'agent', cli: 'claude', name: 'Claude Code', online: true }] };
-  const { cliCards, cliRole } = new Function('state', src)(state);
-  state.cliCheck = { clis: [{ cli: 'claude', installed: true }, { cli: 'codex', installed: false }, { cli: 'antigravity', installed: false }, { cli: 'gemini', installed: false }] };
-  let cards = cliCards();
-  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity'], 'a Gemini member alone does not bring the Gemini card');
-  for (const c of cards.filter(c => c.kind === 'missing')) assert.equal(cliRole(c), '本机还没装');
-  state.cliCheck.clis[3].installed = true;
-  cards = cliCards();
-  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'gemini']);
-  assert.equal(cliRole(cards[0]), '已在频道里');
-  assert.notEqual(cliRole({ cli: 'gemini', kind: 'missing', m: state.members[0] }), '已在频道里');
-});

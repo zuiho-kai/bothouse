@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PluginList from './PluginList';
+import { INTERACTION_EXIT_MS } from '@/components/ui';
 import { ApiError } from '@/api/client';
 import type { DSHPluginsState } from '@/api/plugins';
 
@@ -163,7 +164,8 @@ describe('插件卸载', () => {
     await typeConfirm('demo-bundle');
     await act(async () => { byTestId('plugins-uninstall-go')!.click(); });
     expect(uninstallPlugin).toHaveBeenCalledWith('demo-bundle', 'demo-bundle');
-    // The dialog closes and the row says so where it stands; nothing reloads the list.
+    // The dialog closes — through the shared exit transition — and the row says so where it stands; nothing reloads the list.
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, INTERACTION_EXIT_MS + 40); }); });
     expect(byTestId('plugins-uninstall-dialog')).toBeNull();
     // The row stays where it was, marked, even though the server's list no longer has it.
     expect(byTestId('plugin-demo-bundle')).not.toBeNull();
@@ -236,8 +238,7 @@ describe('插件卸载', () => {
     expect(byTestId('plugin-demo-bundle')).not.toBeNull();
 
     // 刷新: the list is the server's again, and demo-bundle is not in it.
-    const refresh = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('刷新'));
-    await act(async () => { refresh!.click(); });
+    await act(async () => { window.dispatchEvent(new Event('cc:refresh')); });
     expect(byTestId('plugin-demo-bundle')).toBeNull();
 
     await openDialog('@deepseek-ai/dsh-experimental-client-ui-discord');

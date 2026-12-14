@@ -102,8 +102,7 @@ Object.assign(PetSprite.prototype, {
     const balanceOn = !!(this.bubbleOn && this.balanceView);
     const workTerminal = this.workState === 'success' || this.workState === 'error';
     const workFirst = workTerminal && workOn && !(whisperOn && this.whisperIsChatReply);
-    const slot =
-      workFirst ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
+    const slot = workFirst ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
     // 记住当前槽位：点击处理在 init.js，必须知道「现在显示的是哪一种气泡」才能分清翻页与跳会话。
     this.bubbleSlot = slot;
     // 配图两种形态二选一：url 用完整地址，image 按素材根拼表情包路径；样式/class 共用。
@@ -145,10 +144,22 @@ Object.assign(PetSprite.prototype, {
     } else if (slot === 'whisper') {
       // 配图（shared 生成的 <img> + 共用样式）：先看图再读话
       if (whisperImg) this.bubble.appendChild(whisperImg);
+      if (this.whisperIsChatReply && this.pet.questionPreviewEnabled !== false && this.whisperReplyTo) {
+        const quote = document.createElement('blockquote');
+        quote.className = 'pet-bub-question-preview';
+        quote.textContent = this.whisperReplyTo;
+        this.bubble.appendChild(quote);
+      }
       const line = document.createElement('div');
       line.className = 'pet-bub-text';
       line.textContent = this.whisperView[0]?.text ?? '';
       this.bubble.appendChild(line);
+      if (this.pet.replyDetailsEnabled !== false && this.whisperReplyDetails) {
+        const details = document.createElement('div');
+        details.className = 'pet-bub-reply-details';
+        details.textContent = this.whisperReplyDetails;
+        this.bubble.appendChild(details);
+      }
       // 语音状态角标：idle 时什么都不加；failed 用静音喇叭，表示这句没念出来
       const voice = S.getVoiceState();
       if (voice !== 'idle') {

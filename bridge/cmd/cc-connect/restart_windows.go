@@ -41,6 +41,11 @@ var restartByExit = func() bool {
 	return v
 }()
 
+// restartReplacesImage: Windows starts a new process (or exits for the service to start one), and that
+// process makes its own tray icon, so this one's icon is removed first. BothouseWindow.exe is its own
+// process and stays open across the restart.
+const restartReplacesImage = false
+
 func restartProcess(execPath string) error {
 	if restartByExit {
 		os.Exit(restartExitCode)

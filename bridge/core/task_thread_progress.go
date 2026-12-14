@@ -75,7 +75,7 @@ func (e *Engine) taskThreadProgressContext(ctx context.Context, p Platform, sess
 		if !ok {
 			return nil
 		}
-		w := newCompactProgressWriter(ctx, p, rc, e.agent.Name(), e.i18n.CurrentLang(), transform)
+		w := newCompactProgressWriter(ctx, p, rc, progressAgentName(e.agent), e.i18n.CurrentLang(), transform)
 		if !w.Active() {
 			return nil
 		}

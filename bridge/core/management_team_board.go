@@ -2,51 +2,165 @@ package core
 
 import (
 	"net/http"
-	"sort"
 	"strings"
+	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
+
+// teamBoardStateName: the board state as a word for API readers (the DSH channels page maps it to
+// its own task statuses, dsh/collab/bridge-tasks.mjs). Hidden items are not listed.
+var teamBoardStateName = map[teamTaskBoardState]string{
+	teamTaskStuck:   "stuck",
+	teamTaskRunning: "running",
+	teamTaskWaiting: "waiting",
+	teamTaskPaused:  "paused",
+	teamTaskReview:  "review",
+	teamTaskRelease: "release",
+	teamTaskOnHold:  "on_hold",
+}
 
 // handleTeamBoard: GET /api/v1/team/board lists the open items of the team task board (board.jsonl):
 // the desktop pet's 「待办事项」 menu reads it (bridge/cmd/cc-connect/pet_api.go). Finished and
-// backlog items are left out, same as the board the leads see.
+// backlog items are left out, same as the board the leads see. Each item also says where it shows
+// (chats: the same placement as the pinned board, placeTeamTaskBoard) and its board state, so the
+// DSH channels page can draw one channel's board from it (#2404). ?done=1 adds the items finished
+// today (board-done.jsonl, same day as channel_board.go 「今天做完的」) with state "done".
 func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
 		return
 	}
-	dir := ""
-	m.mu.RLock()
-	names := make([]string, 0, len(m.engines))
-	for name := range m.engines {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if e := m.engines[name]; e != nil && e.team != nil && e.team.dir != "" {
-			dir = e.team.dir
-			break
-		}
-	}
-	m.mu.RUnlock()
+	engines := m.inboxEngines()
+	eng := inboxLead(engines)
+	metrics := readTeamTaskMetrics(engines)
 	type item struct {
-		ID     int    `json:"id"`
-		Name   string `json:"name"`
-		Status string `json:"status"`
-		Who    string `json:"who"`
-		Paused bool   `json:"paused"`
+		ID         int      `json:"id"`
+		Name       string   `json:"name"`
+		Status     string   `json:"status"`
+		Who        string   `json:"who"`
+		Paused     bool     `json:"paused"`
+		What       string   `json:"what"`
+		State      string   `json:"state"`
+		Note       string   `json:"note,omitempty"`
+		Chats      []string `json:"chats"`
+		WSName     string   `json:"ws_name,omitempty"`
+		At         string   `json:"at,omitempty"`
+		AtTS       float64  `json:"at_ts,omitempty"`
+		PausedAt   string   `json:"paused_at,omitempty"`
+		DoneAt     string   `json:"done_at,omitempty"`
+		ProgressAt float64  `json:"progress_at,omitempty"`
+		Bound      string   `json:"bound,omitempty"`
+		ReturnedAt int64    `json:"returned_at,omitempty"`
+		Dispatcher string   `json:"dispatcher,omitempty"`
+		Assigner   string   `json:"assigner,omitempty"`
+		NextTS     int64    `json:"next_ts,omitempty"`
+		WaitUntil  int64    `json:"wait_until,omitempty"`
+		// Chat: the channel the item belongs to ("<platform>:<id>", the first of Chats); with
+		// ?names=1 also its shown name and a link that opens it (the global tasks page, #2739).
+		Chat     string `json:"chat,omitempty"`
+		ChatName string `json:"chat_name,omitempty"`
+		ChatURL  string `json:"chat_url,omitempty"`
+		// Post / Card: the item's task-forum post and task card links (board post / board link).
+		Post string `json:"post,omitempty"`
+		Card string `json:"card,omitempty"`
+
+		Metrics *teamTaskMetrics `json:"metrics,omitempty"`
+	}
+	withNames := r.URL.Query().Get("names") == "1"
+	chatNames := map[string][2]string{}
+	row := func(it teamTaskBoardItem, state, note string) item {
+		name := strings.TrimSpace(it.Short)
+		if name == "" {
+			name = strings.TrimSpace(it.What)
+		}
+		out := item{
+			ID: it.ID, Name: name, Status: strings.TrimSpace(it.Status), Who: it.Who, Paused: it.Paused != "",
+			What: strings.TrimSpace(it.What), State: state, Note: note, Chats: it.chats(), WSName: it.wsName,
+			At: it.At, AtTS: it.AtTS, PausedAt: it.PausedAt, DoneAt: it.DoneAt, ProgressAt: it.ProgressAt, Bound: it.Bound,
+			Dispatcher: strings.TrimSpace(it.Dispatcher), NextTS: it.NextTS, WaitUntil: it.WaitUntil,
+			Metrics: metrics[it.ID],
+		}
+		if it.Assigner != nil {
+			out.Assigner = strings.TrimSpace(it.Assigner.Name)
+		}
+		if out.Chats == nil {
+			out.Chats = []string{}
+		}
+		out.Post, out.Card = strings.TrimSpace(it.Post), strings.TrimSpace(it.Card)
+		if len(out.Chats) > 0 {
+			out.Chat = out.Chats[0]
+			if withNames && eng != nil {
+				got, ok := chatNames[out.Chat]
+				if !ok {
+					got = [2]string{inboxChannelName(eng, out.Chat), teamBoardChatURL(eng, out.Chat)}
+					chatNames[out.Chat] = got
+				}
+				out.ChatName, out.ChatURL = got[0], got[1]
+			}
+		}
+		if !it.ReturnedAt.IsZero() {
+			out.ReturnedAt = it.ReturnedAt.Unix()
+		}
+		return out
 	}
 	items := []item{}
-	if dir != "" {
-		for _, it := range readTeamTaskBoard(dir) {
+	if eng != nil {
+		dir := eng.team.dir
+		now := time.Now()
+		for _, it := range placeTeamTaskBoard(eng.teamTaskBoardPlacer(), readTeamTaskBoard(dir)) {
 			if it.Backlog != "" || it.statusClosed() {
 				continue
 			}
-			name := strings.TrimSpace(it.Short)
-			if name == "" {
-				name = strings.TrimSpace(it.What)
+			state, note := teamTaskBoardStateOf(it, now)
+			word, ok := teamBoardStateName[state]
+			if !ok {
+				continue
 			}
-			items = append(items, item{ID: it.ID, Name: name, Status: strings.TrimSpace(it.Status), Who: it.Who, Paused: it.Paused != ""})
+			items = append(items, row(it, word, note))
+		}
+		if r.URL.Query().Get("done") == "1" {
+			seen := map[int]bool{}
+			for _, it := range items {
+				seen[it.ID] = true
+			}
+			var today []teamTaskBoardItem
+			done := readTeamTaskBoardFile(dir, team.TaskBoardDoneFile)
+			for i := len(done) - 1; i >= 0; i-- {
+				it := done[i]
+				// An auto-pruned pause is not work done; a reopened item is listed open; the last
+				// line of an item is its newest close.
+				if seen[it.ID] || it.AutoPruned != "" {
+					continue
+				}
+				seen[it.ID] = true
+				if at, ok := teamTaskBoardLocal(it.DoneAt, now); ok && sameDay(at, now) {
+					today = append(today, it)
+				}
+			}
+			for _, it := range placeTeamTaskBoard(eng.teamTaskBoardPlacer(), today) {
+				items = append(items, row(it, "done", ""))
+			}
 		}
 	}
-	mgmtJSON(w, http.StatusOK, map[string]any{"team": dir != "", "items": items})
+	mgmtJSON(w, http.StatusOK, map[string]any{"team": eng != nil, "items": items})
+}
+
+// teamBoardChatURL: the link that opens chat ("<platform>:<id>") in its platform's client, "" when
+// the platform cannot say (DSH channels open from the desktop window's channels page instead).
+func teamBoardChatURL(e *Engine, chat string) string {
+	plat, id, ok := strings.Cut(chatOf(chat), ":")
+	if !ok || id == "" {
+		return ""
+	}
+	if r, isResolver := e.platformForName(plat).(ChannelURLResolver); isResolver {
+		return r.ChannelURL(id)
+	}
+	return ""
+}
+
+func sameDay(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	return ay == by && am == bm && ad == bd
 }

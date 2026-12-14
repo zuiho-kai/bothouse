@@ -1,7 +1,7 @@
 package main
 
 // `bothouse report pass|reject --id <board>`: end a workspace [report] the bridge holds for the
-// chat lead (core/team_report_accept.go). ws-pass calls pass, ws-forward calls reject.
+// chat lead (core/team_report_accept.go). th ok calls pass, th no calls reject.
 
 import (
 	"crypto/sha256"
@@ -57,6 +57,7 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		"no_video":      action == "pass" && *noVideo,
 		"scope_checked": action == "pass" && *scopeChecked,
 		"unverified":    outOfScope,
+		"by":            os.Getenv("CC_PROJECT"),
 	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)
 	if err != nil {

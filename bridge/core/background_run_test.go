@@ -151,11 +151,10 @@ func TestBackgroundRunWatchEntries(t *testing.T) {
 	}
 }
 
-// #2231: a live run whose output stalled is not running work for the watch. The real bgrun marks
-// it (window shortened to a second); from then the watcher no longer reports it.
-// #2300: bgrun also wakes the session about the stall, and that wake is what separates a stall
-// from a wait; the watcher keeps reporting the run only for watchStalledGrace after the marker.
-func TestBackgroundRunStalledIsNotProgress(t *testing.T) {
+// #2321: a stalled run is still a live run. bgrun marks it (window shortened to a second) and
+// wakes the session once; from then on the watch keeps reporting it as work, however quiet the
+// log, and only the exit record ends it.
+func TestBackgroundRunStalledStaysProgress(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bgrun is a POSIX collaboration helper")
 	}
@@ -176,9 +175,6 @@ func TestBackgroundRunStalledIsNotProgress(t *testing.T) {
 	if run == "" {
 		t.Fatalf("watcher cannot see the fresh run: %s", out)
 	}
-	t.Cleanup(func() {
-		watchStalledGrace = 30 * time.Minute
-	})
 	t.Cleanup(func() {
 		if raw, err := os.ReadFile(filepath.Join(e.backgroundRunsDir(), run, "pid")); err == nil {
 			if pid, _ := strconv.Atoi(strings.TrimSpace(string(raw))); pid > 0 {
@@ -202,26 +198,23 @@ func TestBackgroundRunStalledIsNotProgress(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if got := e.watchBackgroundRun("test:workspace"); got != run {
-		t.Fatalf("a stalled run bgrun already woke the session about is a wait, got %q", got)
+	// Pretend the log has been quiet far past the watch's old half-hour grace.
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stalledPath, old, old); err != nil {
+		t.Fatal(err)
 	}
-	watchStalledGrace = time.Second
-	deadline = time.Now().Add(6 * time.Second)
-	for e.watchBackgroundRun("test:workspace") != "" {
-		if time.Now().After(deadline) {
-			t.Fatal("a run with no output for the whole window still counts as progress")
-		}
-		time.Sleep(50 * time.Millisecond)
+	if got := e.watchBackgroundRun("test:workspace"); got != run {
+		t.Fatalf("a live stalled run must count as work, got %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(e.backgroundRunsDir(), run, "exit")); err == nil {
 		t.Fatal("the run ended before the stall was observed")
 	}
 }
 
-// #2300: a stalled run is a wait while its process is alive and bgrun's stall wake reached the
-// session (the run ends with another wake); without that wake, once the grace is over, or with
-// the process gone it stays a stall.
-func TestBackgroundRunStalledWait(t *testing.T) {
+// #2321: the watch judges a run by its process, not by its log. A live run counts as work however
+// old its stalled marker and whatever bgrun's wake receipt says; a run whose process is gone does
+// not count, and the nudge/escalation follow as before.
+func TestBackgroundRunQuietLiveIsProgress(t *testing.T) {
 	self := itoa(os.Getpid())
 	now := time.Now()
 	cases := []struct {
@@ -231,11 +224,10 @@ func TestBackgroundRunStalledWait(t *testing.T) {
 		age  time.Duration
 		live bool
 	}{
-		{"waiting", self, "Timer created: 1\n叫醒成功（第 1 次）\n", 5 * time.Minute, true},
-		{"grace over", self, "Timer created: 1\n叫醒成功（第 1 次）\n", watchStalledGrace + time.Minute, false},
-		{"nobody woken", self, "Timer created: 1\n叫醒失败 3 次\n", 5 * time.Minute, false},
-		{"no wake record", self, "", 5 * time.Minute, false},
-		{"process gone", deadTestPID, "Timer created: 1\n叫醒成功（第 1 次）\n", 5 * time.Minute, false},
+		{"quiet over the old grace", self, "Timer created: 1\n叫醒成功（第 1 次）\n", 45 * time.Minute, true},
+		{"quiet, nobody woken", self, "Timer created: 1\n叫醒失败 3 次\n", 45 * time.Minute, true},
+		{"quiet, no wake record", self, "", 45 * time.Minute, true},
+		{"process gone", deadTestPID, "Timer created: 1\n叫醒成功（第 1 次）\n", 45 * time.Minute, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -253,11 +245,65 @@ func TestBackgroundRunStalledWait(t *testing.T) {
 			}
 			got := e.watchBackgroundRun("test:workspace")
 			if tc.live && got != "run" {
-				t.Fatalf("a woken, live, stalled run is a wait, got %q", got)
+				t.Fatalf("a live quiet run must count as work, got %q", got)
 			}
 			if !tc.live && got != "" {
-				t.Fatalf("a stalled run must not count as progress, got %q", got)
+				t.Fatalf("a run whose process is gone must not count as work, got %q", got)
 			}
 		})
+	}
+}
+
+// #2321: the decisions built on watchBackgroundRun keep a quiet live run out of the nudge and
+// escalation path, and still nudge once its process is gone.
+func TestWatchQuietLiveRunNotNudged(t *testing.T) {
+	previous := watchCheckAfter()
+	SetTeamWatchCheckAfter(time.Second)
+	defer SetTeamWatchCheckAfter(previous)
+	e, _, p := exitFixture(t, nil)
+	data, _ := roleEnvFixture(t, e)
+	e.SetTeam(data, "isolated", true)
+	e.markPlatformReady(p)
+	e.handoffWatchOn.Store(true)
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "quiet long build", 0); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(e.backgroundRunsDir(), "quiet")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeRunArtifact(t, dir, "session", "discord:ws1\n", time.Time{})
+	writeRunArtifact(t, dir, "pid", itoa(os.Getpid())+"\n", time.Time{})
+	writeRunArtifact(t, dir, "cmd", "sleep 1000\n", time.Now())
+	writeRunArtifact(t, dir, "stalled", "log did not grow\n", time.Now().Add(-2*time.Hour))
+
+	// Past its due time, with an owner so the numberless watch is not closed as stale.
+	got := handoffsOf(e, "discord:ws1")[0]
+	got.Owner = "isolated"
+	got.Idle.Ended = time.Now().Add(-time.Hour)
+	got.Due = time.Now().Add(-time.Minute)
+	e.updateIdle(idleAssignment{"discord:ws1", got, false}, func(row *TeamHandoff) {
+		row.Owner, row.Idle, row.Due = got.Owner, got.Idle, got.Due
+	})
+
+	w := newHandoffWatch(e)
+	w.tick(time.Now())
+	got = handoffsOf(e, "discord:ws1")[0]
+	if got.Nudged || len(p.sentTo("discord:ws1")) != 0 {
+		t.Fatalf("a live quiet run was nudged: %+v %v", got, p.sentTo("discord:ws1"))
+	}
+	e.fireIdleWake(idleAssignment{"discord:ws1", got, false})
+	idle := handoffsOf(e, "discord:ws1")[0].Idle
+	if idle.Wakes != 0 || idle.Reported {
+		t.Fatalf("a live quiet run was woken or escalated: %+v", idle)
+	}
+
+	writeRunArtifact(t, dir, "pid", deadTestPID+"\n", time.Time{})
+	got = handoffsOf(e, "discord:ws1")[0]
+	got.Due = time.Now().Add(-time.Minute)
+	e.updateIdle(idleAssignment{"discord:ws1", got, false}, func(row *TeamHandoff) { row.Due = got.Due })
+	w.tick(time.Now())
+	if got := handoffsOf(e, "discord:ws1")[0]; !got.Nudged {
+		t.Fatalf("a run whose process is gone must still nudge: %+v", got)
 	}
 }

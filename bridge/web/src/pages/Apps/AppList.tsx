@@ -6,6 +6,7 @@ import { Badge, Button, LoadingState, PageHeader } from '@/components/ui';
 import { listModules, type PlatformModule } from '@/api/modules';
 import { listProjects, shownNames, type ProjectSummary } from '@/api/projects';
 import { appTexts } from './texts';
+import ConnectedPlatforms from './ConnectedPlatforms';
 
 /**
  * 接入应用 (#150): one page for the outside apps (QQ / Discord / 飞书) and DSH itself.
@@ -23,6 +24,8 @@ export default function AppList() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  // Bumped on every refresh so the 已连接平台 section reloads with the page (#2739).
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -41,7 +44,7 @@ export default function AppList() {
 
   useEffect(() => {
     fetchData();
-    const handler = () => fetchData();
+    const handler = () => { setRefreshKey((n) => n + 1); fetchData(); };
     window.addEventListener('cc:refresh', handler);
     return () => window.removeEventListener('cc:refresh', handler);
   }, [fetchData]);
@@ -67,7 +70,7 @@ export default function AppList() {
         actions={
           <>
             {configured > 0 && <Badge variant="outline">{T.configuredCount(configured)}</Badge>}
-            <Button variant="secondary" size="sm" onClick={fetchData} disabled={loading}>
+            <Button variant="secondary" size="sm" onClick={() => { setRefreshKey((n) => n + 1); fetchData(); }} disabled={loading}>
               <RotateCw size={14} className={loading ? 'animate-spin' : ''} />
               {T.refresh}
             </Button>
@@ -141,6 +144,8 @@ export default function AppList() {
           })}
         </div>
       )}
+
+      <ConnectedPlatforms refreshKey={refreshKey} />
     </div>
   );
 }

@@ -1,5 +1,7 @@
 # bothouse installer for Windows: downloads the prebuilt binary (with the setup wizard)
 # from the GitHub Release, puts it in %USERPROFILE%\.local\bin and adds that to your user PATH.
+# Next to it goes BothouseWindow.exe, the app window bothouse opens (channel, panel, pairing and
+# settings in one window); if that download fails, bothouse falls back to the browser.
 # No Go or Node needed. Windows PowerShell 5.1 or PowerShell 7, x64 or arm64.
 #
 #   irm https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.ps1 | iex      # public repo
@@ -116,6 +118,46 @@ function Install-Bothouse {
     if ($LASTEXITCODE -ne 0) { Fail "installed, but $target does not run" }
     Write-Host "Installed: $target ($tag)"
 
+    # 3b. the app window (#2453): bothouse.exe starts BothouseWindow.exe from its own folder and only
+    # falls back to the browser when it is missing, so a failure here is a warning, not an error.
+    $winAsset = 'bothouse-window-windows.exe'
+    $winDownload = Join-Path $tmp $winAsset
+    try {
+      $got = $false
+      if ($via -ne 'gh') {
+        try {
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/releases/download/$tag/$winAsset" -OutFile $winDownload
+          $got = $true
+        } catch { }
+      }
+      if (-not $got -and (Test-Gh)) {
+        & gh release download $tag -R $repo -p $winAsset -D $tmp --clobber 2>$null
+        $got = ($LASTEXITCODE -eq 0) -and (Test-Path -LiteralPath $winDownload)
+      }
+      if (-not $got) { throw "$winAsset is not in release $tag" }
+      $winExpected = $null
+      foreach ($line in Get-Content -LiteralPath $sums) {
+        $parts = $line -split '\s+', 2
+        if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq $winAsset) { $winExpected = $parts[0].ToLower() }
+      }
+      $winActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $winDownload).Hash.ToLower()
+      if (-not $winExpected -or $winExpected -ne $winActual) { throw "checksum mismatch for $winAsset" }
+      $winTarget = Join-Path $installDir 'BothouseWindow.exe'
+      # same as bothouse.exe: a running window cannot be overwritten, but it can be renamed
+      Get-ChildItem -LiteralPath $installDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'BothouseWindow.exe.old-*' } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $winTarget) {
+        Move-Item -LiteralPath $winTarget -Destination ("$winTarget.old-" + [DateTime]::UtcNow.Ticks) -Force
+      }
+      Move-Item -LiteralPath $winDownload -Destination $winTarget -Force
+      Write-Host "Installed: $winTarget (app window)"
+    } catch {
+      Write-Warning "app window not installed ($($_.Exception.Message)); bothouse opens its pages in the browser instead."
+      # a failed `gh release download` above leaves a non-zero exit code; the install itself succeeded
+      $global:LASTEXITCODE = 0
+    }
+
     # 4. PATH: add the folder to the user PATH (new windows) and to this window's PATH.
     # Read and write the raw registry value: [Environment]::GetEnvironmentVariable expands
     # %VARS% and would write them back expanded (and as REG_SZ), breaking entries like %USERPROFILE%\bin.
@@ -167,16 +209,16 @@ function Install-Bothouse {
       $outLog = Join-Path $data 'first-run.log'
       $errLog = Join-Path $data 'first-run.err.log'
       Start-Process -FilePath $target -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-      Write-Host "Started bothouse: the channel page opens in your browser, type a message there to chat."
+      Write-Host "Started bothouse: the Bothouse window opens on the channel page, type a message there to chat."
       Write-Host "Its output: $outLog and $errLog"
       Write-Host "Discord, Feishu and the rest: the setup wizard (link in $data\setup-link.txt). Guide: https://github.com/$repo/blob/main/docs/GETTING_STARTED.md"
       return
     }
     Write-Host "Next: run   $run"
-    Write-Host "It opens the channel page in your browser. Guide: https://github.com/$repo/blob/main/docs/GETTING_STARTED.md"
+    Write-Host "It opens the Bothouse window on the channel page. Guide: https://github.com/$repo/blob/main/docs/GETTING_STARTED.md"
   } finally {
     # only the files this script made, one by one, then the (now empty) folders
-    foreach ($f in @((Join-Path $tmp 'SHA256SUMS'), (Join-Path $tmp 'bothouse-windows.exe'))) {
+    foreach ($f in @((Join-Path $tmp 'SHA256SUMS'), (Join-Path $tmp 'bothouse-windows.exe'), (Join-Path $tmp 'bothouse-window-windows.exe'))) {
       Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
     }
     foreach ($d in @($tmp)) {

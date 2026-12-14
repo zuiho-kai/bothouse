@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""killguard: send a signal to exact pids after the kill guard (#2740).
+
+  killguard [-SIGNAL] [-g] [--dry-run] PID...
+
+-SIGNAL is a name (-TERM, -KILL, -HUP, -USR2 ...); numbers are refused so `-1` can never mean anything.
+-g sends to the process group whose id is PID. Every PID is checked first (not 0/1/negative, not this
+process, not its parent, not its own process group leader, and it must exist); the target list with each
+command line is printed; only then are the signals sent. A refusal sends nothing and exits 2.
+"""
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _killguard import KillRefused, guarded_kill  # noqa: E402
+
+
+def usage(msg):
+    print(f"killguard: {msg}\n{__doc__.strip().splitlines()[2]}", file=sys.stderr)
+    sys.exit(2)
+
+
+def describe(pid):
+    r = subprocess.run(["ps", "-o", "pid=,pgid=,command=", "-p", str(pid)], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def main(argv):
+    sig, group, dry, pids = signal.SIGTERM, False, False, []
+    for a in argv:
+        if a == "-g":
+            group = True
+        elif a == "--dry-run":
+            dry = True
+        elif a.startswith("-") and len(a) > 1:
+            name = a[1:].upper()
+            if not name.isalpha():
+                usage(f"signal must be a name, not {a!r}")
+            name = name if name.startswith("SIG") else "SIG" + name
+            if not hasattr(signal, name):
+                usage(f"unknown signal {a!r}")
+            sig = getattr(signal, name)
+        elif a.isdigit():
+            pids.append(int(a))
+        else:
+            usage(f"not an exact pid: {a!r}")
+    if not pids:
+        usage("no pid given; nothing sent")
+    lines = []
+    for pid in pids:
+        # Check every target before sending anything: guarded_kill with signal 0 runs the same guard.
+        try:
+            guarded_kill(pid, 0, group)
+        except KillRefused as e:
+            print(f"killguard: {e}; nothing sent", file=sys.stderr)
+            return 2
+        except ProcessLookupError:
+            print(f"killguard: pid {pid} does not exist; nothing sent", file=sys.stderr)
+            return 2
+        lines.append(describe(pid) or f"{pid} (group)")
+    print(f"killguard: {'would send' if dry else 'sending'} {signal.Signals(sig).name}"
+          f"{' to process groups' if group else ''}:")
+    for line in lines:
+        print(f"  {line}")
+    if dry:
+        return 0
+    rc = 0
+    for pid in pids:
+        try:
+            guarded_kill(pid, sig, group)
+        except ProcessLookupError:
+            print(f"killguard: pid {pid} already gone", file=sys.stderr)
+        except (KillRefused, OSError) as e:
+            print(f"killguard: {e}", file=sys.stderr)
+            rc = 1
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -3,13 +3,15 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/chenhg5/cc-connect/tests/testutil"
 )
 
 func TestParseDaemonInstallArgs_ConfigSetsWorkDir(t *testing.T) {
-	cfg, force, err := parseDaemonInstallArgs([]string{"--config", "/tmp/example/config.toml"})
+	want := t.TempDir()
+	cfg, force, err := parseDaemonInstallArgs([]string{"--config", filepath.Join(want, "config.toml")})
 	if err != nil {
 		t.Fatalf("parseDaemonInstallArgs returned error: %v", err)
 	}
@@ -17,19 +19,18 @@ func TestParseDaemonInstallArgs_ConfigSetsWorkDir(t *testing.T) {
 		t.Fatalf("force = true, want false")
 	}
 
-	want := filepath.Clean("/tmp/example")
 	if cfg.WorkDir != want {
 		t.Fatalf("cfg.WorkDir = %q, want %q", cfg.WorkDir, want)
 	}
 }
 
 func TestParseDaemonInstallArgs_ConfigEqualsFormSetsWorkDir(t *testing.T) {
-	cfg, _, err := parseDaemonInstallArgs([]string{"--config=/tmp/example/config.toml"})
+	want := t.TempDir()
+	cfg, _, err := parseDaemonInstallArgs([]string{"--config=" + filepath.Join(want, "config.toml")})
 	if err != nil {
 		t.Fatalf("parseDaemonInstallArgs returned error: %v", err)
 	}
 
-	want := filepath.Clean("/tmp/example")
 	if cfg.WorkDir != want {
 		t.Fatalf("cfg.WorkDir = %q, want %q", cfg.WorkDir, want)
 	}
@@ -103,9 +104,10 @@ func TestParseDaemonInstallArgs_NoCaptureSecretsFlagAndEnvCombine(t *testing.T) 
 }
 
 func TestParseDaemonInstallArgs_WorkDirOverridesConfig(t *testing.T) {
+	want := t.TempDir()
 	cfg, force, err := parseDaemonInstallArgs([]string{
-		"--config", "/tmp/example/config.toml",
-		"--work-dir", "/tmp/override",
+		"--config", filepath.Join(t.TempDir(), "config.toml"),
+		"--work-dir", want,
 		"--force",
 	})
 	if err != nil {
@@ -115,7 +117,6 @@ func TestParseDaemonInstallArgs_WorkDirOverridesConfig(t *testing.T) {
 		t.Fatalf("force = false, want true")
 	}
 
-	want := filepath.Clean("/tmp/override")
 	if cfg.WorkDir != want {
 		t.Fatalf("cfg.WorkDir = %q, want %q", cfg.WorkDir, want)
 	}
@@ -139,5 +140,54 @@ func TestDefaultDaemonWorkDirIsUserConfigDir(t *testing.T) {
 	want, _ := filepath.EvalSymlinks(dir)
 	if got != want {
 		t.Fatalf("with ./config.toml: work dir = %q, want %q", got, want)
+	}
+}
+
+func TestParseDaemonInstallArgs_AbsolutePaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(cwd, "sub")
+	dataDir := t.TempDir()
+	t.Setenv("BOTHOUSE_DATA_DIR", dataDir)
+	logFile := filepath.Join(cwd, "bothouse.log")
+	for _, tt := range []struct {
+		name    string
+		args    []string
+		workDir string
+		logFile string
+	}{
+		{"relative config", []string{"--config", "config.toml"}, cwd, ""},
+		{"relative current dir", []string{"--work-dir", "."}, cwd, ""},
+		{"relative subdir", []string{"--work-dir=sub"}, workDir, ""},
+		{"relative log file stays relative to the work dir", []string{"--work-dir", workDir, "--log-file", "bothouse.log"}, workDir, "bothouse.log"},
+		{"relative log file with default work dir", []string{"--log-file=bothouse.log"}, dataDir, "bothouse.log"},
+		{"absolute paths", []string{"--work-dir", workDir, "--log-file", logFile}, workDir, logFile},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, _, err := parseDaemonInstallArgs(tt.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.WorkDir != tt.workDir || !filepath.IsAbs(cfg.WorkDir) {
+				t.Errorf("WorkDir = %q, want %q", cfg.WorkDir, tt.workDir)
+			}
+			if cfg.LogFile != tt.logFile {
+				t.Errorf("LogFile = %q, want %q", cfg.LogFile, tt.logFile)
+			}
+		})
+	}
+}
+
+func TestDaemonUsage_WorkDirDefault(t *testing.T) {
+	out := captureStdout(t, printDaemonUsage)
+	if strings.Contains(out, "default: current dir") {
+		t.Error("daemon help still says 'default: current dir'")
+	}
+	const want = "Directory containing config.toml (default: ./ if it has config.toml, else the data dir, usually ~/.bothouse)"
+	if !strings.Contains(out, want) {
+		t.Errorf("daemon help is missing %q", want)
 	}
 }

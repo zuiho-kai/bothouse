@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
-import { createChannelSource, groupRooms, type ChannelRoom, type ChannelTransport, type EventStreamLike } from '../src/client/channel-source.ts'
+import { createChannelSource, groupRooms, splitRooms, type ChannelRoom, type ChannelTransport, type EventStreamLike } from '../src/client/channel-source.ts'
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -35,6 +35,23 @@ function deferred<T>() {
 const state = { rooms: [{ id: 1, name: 'general' }, { id: 2, name: 'other' }], members: [], thinking: {} }
 
 describe('channel source', () => {
+  it('a room-settings event that carries the access view bumps access_rev so the page reads the channel again (#2841)', async () => {
+    const { transport, streams } = fakeTransport((url) => {
+      if (url === '/collab/api/state') return json(200, { ...state, rooms: [{ id: 1, name: 'one', workspace_path: '/a' }, { id: 2, name: 'two', workspace_path: '/b' }] })
+      return json(200, { messages: [] })
+    })
+    const { source } = createChannelSource(transport)
+    const unsubscribe = source.subscribe(() => {})
+    await vi.waitFor(() => expect(source.getSnapshot().roomId).toBe(1))
+    const event = (access?: unknown) => ({ data: JSON.stringify({ type: 'room-settings', room_id: 1, lead_id: null, effective_lead_id: null, workspace_path: '/a', ...(access ? { access } : {}) }) }) as MessageEvent
+    streams[0].onmessage?.(event({ level: 'full', members: [] }))
+    expect(source.getSnapshot().rooms[0].access_rev).toBe(1)
+    expect(source.getSnapshot().rooms[1].access_rev).toBeUndefined()
+    streams[0].onmessage?.(event())
+    expect(source.getSnapshot().rooms[0].access_rev).toBe(1)
+    unsubscribe()
+  })
+
   it('updates settings only in the addressed channel and its workspaces, then explicitly renews', async () => {
     const { transport, streams, calls } = fakeTransport((url, init) => {
       if (url === '/collab/api/state') return json(200, { ...state, rooms: [
@@ -501,6 +518,9 @@ describe('channel source', () => {
       { id: 7, name: 'legacy' },
     ]
     expect(groupRooms(rooms).map(r => [r.room.id, r.depth])).toEqual([[1, 0], [3, 1], [5, 1], [2, 0], [4, 1], [6, 0], [7, 0]])
+    const split = splitRooms(rooms)
+    expect(split.chats.map(r => r.id)).toEqual([1, 2, 7])
+    expect(split.workspaces.map(w => [w.room.id, w.parent?.id ?? null])).toEqual([[3, 1], [4, 2], [5, 1], [6, null]])
   })
 
   it('adds a new chat channel and its 工作区1 to the list, then selects the channel (#139)', async () => {
@@ -685,46 +705,105 @@ describe('#197 streamed uploads', () => {
   })
 })
 
-it('sends an explicit owner review and updates the task from the API response', async () => {
-  const returned = { id: 1, room_id: 1, status: 'returned' }
-  const { transport, calls } = fakeTransport((url, init) => {
+it('#2404 re-reads the whole board when the bridge says its board changed in this channel', async () => {
+  const task = (id: number) => ({ id, room_id: 1, parent_task: null, title: `t${id}`, owner: 'ds', owner_name: 'DS', created_by: '', created_by_name: '',
+    status: 'accepted', next_check_at: null, assign_msg_id: null, result_msg_id: null, note: null, created_at: 1, updated_at: 1, returned_at: null })
+  let board = [task(1), task(2)]
+  const { transport, streams, calls } = fakeTransport((url) => {
     if (url === '/collab/api/state') return json(200, state)
-    if (url === '/collab/api/rooms/1/tasks') return json(200, { chat_id: 1, tasks: [returned] })
-    if (url === '/collab/api/tasks/1/review') {
-      expect(init?.method).toBe('POST')
-      expect(JSON.parse(String(init?.body))).toEqual({ verdict: 'rework', note: 'missing evidence' })
-      return json(200, { task: { ...returned, status: 'rework' } })
-    }
+    if (url === '/collab/api/rooms/1/tasks') return json(200, { chat_id: 1, tasks: board })
     return json(200, { messages: [] })
   })
-  const { source, actions } = createChannelSource(transport)
+  const { source } = createChannelSource(transport)
   const unsubscribe = source.subscribe(() => {})
-  await vi.waitFor(() => expect(source.getSnapshot().tasks?.[0]?.status).toBe('returned'))
-  await actions.reviewTask(1, 'rework', 'missing evidence')
-  expect(source.getSnapshot().tasks?.[0]?.status).toBe('rework')
-  expect(calls).toContain('POST /collab/api/tasks/1/review')
+  await vi.waitFor(() => expect(source.getSnapshot().tasks?.map(t => t.id)).toEqual([2, 1]))
+  const reads = () => calls.filter(c => c === 'GET /collab/api/rooms/1/tasks').length
+  const before = reads()
+  const send = (event: unknown) => streams[0]?.onmessage?.(new MessageEvent('message', { data: JSON.stringify(event) }))
+  send({ type: 'board', room_id: 2 })
+  await setImmediate()
+  expect(reads()).toBe(before)
+  board = [task(3), task(2)]
+  send({ type: 'board', room_id: 1 })
+  // Item 1 left the bridge board: a whole re-read drops it instead of merging it back.
+  await vi.waitFor(() => expect(source.getSnapshot().tasks?.map(t => t.id)).toEqual([3, 2]))
   unsubscribe()
 })
 
-it('sends terminal actions to the task ID endpoint and updates status only on success', async () => {
-  const assigned = { id: 7, room_id: 10, status: 'accepted' }
-  const { transport, calls } = fakeTransport((url, init) => {
-    if (url === '/collab/api/state') return json(200, state)
-    if (url === '/collab/api/rooms/1/tasks') return json(200, { chat_id: 1, tasks: [assigned] })
-    if (url === '/collab/api/tasks/7/cancel') return json(403, { error: 'permission denied' })
-    if (url === '/collab/api/tasks/7/supersede') {
-      expect(JSON.parse(String(init?.body))).toEqual({ reason: 'moved to B', superseded_by: 9 })
-      return json(200, { task: { ...assigned, status: 'superseded', termination_reason: 'moved to B', superseded_by: 9 } })
-    }
-    return json(200, { messages: [] })
+it('#3253 re-reads the board by itself while it is shown, so a missed board event cannot leave an old row', async () => {
+  vi.useFakeTimers()
+  try {
+    const task = (id: number) => ({ id, room_id: 1, parent_task: null, title: `t${id}`, owner: 'ds', owner_name: 'DS', created_by: '', created_by_name: '',
+      status: 'accepted', next_check_at: null, assign_msg_id: null, result_msg_id: null, note: null, created_at: 1, updated_at: 1, returned_at: null })
+    let board = [task(1), task(2)]
+    const { transport, calls } = fakeTransport((url) => {
+      if (url === '/collab/api/state') return json(200, state)
+      if (url === '/collab/api/rooms/1/tasks') return json(200, { chat_id: 1, tasks: board })
+      return json(200, { messages: [] })
+    })
+    const { source } = createChannelSource(transport)
+    const unsubscribe = source.subscribe(() => {})
+    await vi.advanceTimersByTimeAsync(0)
+    expect(source.getSnapshot().tasks?.map(t => t.id)).toEqual([2, 1])
+    const reads = () => calls.filter(c => c === 'GET /collab/api/rooms/1/tasks').length
+    const before = reads()
+    // No board event at all: the task was archived while the page was asleep. The timed re-read drops it.
+    board = [task(2)]
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(reads()).toBeGreaterThan(before)
+    expect(source.getSnapshot().tasks?.map(t => t.id)).toEqual([2])
+    // Closing the page stops the fallback: no more reads after the last subscriber leaves.
+    unsubscribe()
+    const closed = reads()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(reads()).toBe(closed)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('#2404 reads guest, guests, joins, local and me from state; accounts/joins/guests events update them', async () => {
+  const { transport, streams } = fakeTransport((url) => {
+    if (url === '/collab/api/state') return json(200, { ...state, guest: false, guests: [{ id: 'g1', name: '小明', kind: 'human', online: true }], joins: [{ id: 'j1', name: '小红' }], local: true, me: 'owner' })
+    return json(200, { messages: [], tasks: [] })
   })
-  const { source, actions } = createChannelSource(transport)
+  const { source } = createChannelSource(transport)
   const unsubscribe = source.subscribe(() => {})
-  await vi.waitFor(() => expect(source.getSnapshot().tasks?.[0]?.status).toBe('accepted'))
-  await expect(actions.terminateTask!(7, 'cancel', 'ended')).rejects.toThrow('permission denied')
-  expect(source.getSnapshot().tasks?.[0]?.status).toBe('accepted')
-  await actions.terminateTask!(7, 'supersede', 'moved to B', 9)
-  expect(source.getSnapshot().tasks?.[0]?.status).toBe('superseded')
-  expect(calls).toContain('POST /collab/api/tasks/7/supersede')
+  await vi.waitFor(() => expect(source.getSnapshot().joins).toEqual([{ id: 'j1', name: '小红' }]))
+  const snap = source.getSnapshot()
+  expect([snap.guest, snap.local, snap.me, snap.guests?.map(g => g.id)]).toEqual([false, true, 'owner', ['g1']])
+  const tick = snap.accountsTick ?? 0
+  const send = (event: unknown) => streams[0]?.onmessage?.(new MessageEvent('message', { data: JSON.stringify(event) }))
+  send({ type: 'accounts' })
+  send({ type: 'joins', joins: [] })
+  send({ type: 'guests', guests: [] })
+  await vi.waitFor(() => expect(source.getSnapshot().accountsTick).toBe(tick + 1))
+  expect(source.getSnapshot().joins).toEqual([])
+  expect(source.getSnapshot().guests).toEqual([])
   unsubscribe()
+})
+
+it('#2404 account, quota, join and inbox actions call the old page\'s endpoints', async () => {
+  const seen: string[] = []
+  const { transport } = fakeTransport((url, init) => {
+    seen.push(`${init?.method ?? 'GET'} ${url} ${typeof init?.body === 'string' ? init.body : ''}`.trim())
+    if (url === '/collab/api/accounts') return json(200, { clis: [{ cli: 'codex', label: 'Codex', accounts: [], active: null }] })
+    if (url === '/collab/api/members/cx/quota') return json(200, { quota: { windows: [{ name: '5h', remaining_percent: 40 }] } })
+    if (url === '/collab/panel/api/v1/team/inbox') return json(200, { data: { items: [1, 2] } })
+    return json(200, {})
+  })
+  const { actions } = createChannelSource(transport)
+  expect((await actions.listAccounts!()).map(c => c.cli)).toEqual(['codex'])
+  await actions.selectAccount!('codex', null)
+  await actions.addAccount!('codex', 3)
+  expect(await actions.memberQuota!('cx')).toEqual({ windows: [{ name: '5h', remaining_percent: 40 }] })
+  await actions.decideJoin!('j1', true)
+  expect(await actions.inboxCount!()).toBe(2)
+  expect(seen).toEqual(expect.arrayContaining([
+    'POST /collab/api/accounts/select {"cli":"codex","id":null}',
+    'POST /collab/api/accounts/add {"cli":"codex","room_id":3}',
+    'POST /collab/api/pair/joins/j1 {"approve":true}',
+  ]))
+  const { actions: down } = createChannelSource(fakeTransport(() => json(401, { error: 'no' })).transport)
+  expect(await down.inboxCount!()).toBe(0)
 })

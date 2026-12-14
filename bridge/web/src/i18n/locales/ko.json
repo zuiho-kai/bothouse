@@ -111,7 +111,7 @@
   "nav": {
     "taskTracker": "작업 추적기",
     "addPlatform": "플랫폼 추가",
-    "addRole": "역할/모델 추가",
+    "addRole": "역할 추가",
     "library": "라이브러리",
     "imageGen": "이미지 생성",
     "dashboard": "대시보드",
@@ -127,18 +127,45 @@
     "system": "시스템",
     "wikiGalaxy": "Wiki 갤럭시",
     "forum": "기억 포럼",
-    "plugins": "플러그인",
+    "plugins": "데스크톱 펫 및 플러그인",
     "gate": "게이트",
     "features": "기능 스위치",
+    "isolation": "채널 격리",
     "pet": "데스크톱 펫"
   },
   "plugins": {
     "stateClientUi": "클라이언트 UI 패키지",
     "clientUiNote": "DSH가 제공하며 패널에서 켜고 끌 수 없습니다."
   },
+  "desktop": {
+    "channels": "채팅",
+    "inbox": "받은 편지함",
+    "tasks": "전체 작업 및 일정",
+    "team": "팀 및 역할",
+    "memory": "공유 메모리 포럼 및 Wiki 갤럭시",
+    "devices": "기기 및 동반 앱",
+    "settings": "설정",
+    "nav": "페이지"
+  },
+  "devices": {
+    "title": "동반 앱",
+    "subtitle": "로컬 API로 연결된 데스크톱 펫, 트레이 클라이언트 및 기타 동반 앱을 관리합니다",
+    "noDevices": "연결된 동반 앱이 없습니다. 데스크톱 펫과 트레이 클라이언트는 로컬 API를 통해 자동으로 연결할 수 있습니다."
+  },
+  "devicesMoved": {
+    "text": "동반 앱은 \"기기 및 외부 연결\"로 이동했습니다. 여는 중…",
+    "open": "기기 및 외부 연결 열기"
+  },
   "roles": {
     "title": "역할 관리",
-    "all": "All"
+    "all": "All",    "subtitle": "모든 역할의 상태, 현재 작업, 모델 설정 및 사용량을 한곳에서 확인합니다",
+    "noRoles": "설정된 역할이 없습니다",
+    "membersIntentOff": "Server Members Intent가 꺼져 있습니다",
+    "openDeveloperPortal": "Discord Developer Portal 열기",
+    "addMember": "멤버 추가",
+    "addDSHHint": "DSH 채팅 화면에서만 쓰는 멤버",
+    "addNewRoleHint": "플랫폼을 고르고 새 역할 연결"
+
   },
   "dashboard": {
     "title": "대시보드",
@@ -185,13 +212,16 @@
     "agentTypeChangeHint": "에이전트 유형을 변경하려면 재시작이 필요합니다. 호환되지 않는 제공업체는 제거됩니다.",
     "agentMode": "권한 모드",
     "agentSettings": "에이전트",
+    "model": "모델",
+    "changeModel": "모델 변경",
+    "modelHint": "이 멤버가 이후 세션에서 사용할 모델만 바꾸고 엔진이나 제공업체는 바꾸지 않습니다.",
+    "modelUnavailable": "이 엔진은 패널에 모델 목록을 제공하지 않아 자체 기본 모델을 계속 사용합니다.",
+    "modelDefault": "엔진 기본 모델",
+    "modelListEmpty": "이 엔진은 선택 가능한 모델을 보고하지 않았습니다.",
+    "modelNow": "현재",
+    "saveModel": "모델 저장",
+    "modelSaved": "모델이 저장되었습니다",
     "generalSettings": "일반",
-    "showCtxIndicator": "컨텍스트 표시기",
-    "showCtxIndicatorHint": "답변에 [ctx: ~N%] 접미사를 표시합니다",
-    "replyFooter": "답변 푸터",
-    "replyFooterHint": "답변에 모델/사용량 메타데이터를 추가합니다",
-    "injectSender": "발신자 삽입",
-    "injectSenderHint": "에이전트에게 전송되는 메시지에 발신자 정보를 앞에 추가합니다",
     "platformAccess": "플랫폼 접근 제어",
     "deleteTitle": "프로젝트 삭제",
     "deleteConfirm": "프로젝트 \"{{name}}\"을(를) 정말 삭제하시겠습니까? 설정 파일에서 제거됩니다.",
@@ -203,7 +233,30 @@
       "heartbeat": "하트비트",
       "settings": "설정",
       "social": "게시물"
-    }
+    },    "select": "선택",
+    "preview": "미리 보기",
+    "noPlatforms": "연결된 플랫폼이 없습니다",
+    "on": "켜짐",
+    "off": "꺼짐",
+    "connected": "연결됨",
+    "disconnected": "연결 끊김",
+    "openDetail": "프로젝트 페이지 열기",
+    "searchPlaceholder": "프로젝트, 에이전트 또는 플랫폼 검색",
+    "view": "보기",
+    "viewGrid": "카드 보기",
+    "viewList": "목록 보기",
+    "heartbeatOn": "하트비트 사용",
+    "withSessions": "세션 있음",
+    "noMatch": "일치하는 프로젝트가 없습니다",
+    "noMatchHint": "다른 검색어를 입력하거나 필터를 지워 보세요.",
+    "unselectAll": "모두 선택 해제",
+    "selectAll": "표시된 항목 모두 선택",
+    "selectedHint": "선택한 프로젝트를 한 번에 삭제할 수 있습니다",
+    "clearSelection": "선택 지우기",
+    "deleteFailed": "삭제하지 못한 프로젝트 ({{count}}개): {{names}}",
+    "deleteNeedsRestart": "프로젝트를 삭제했습니다. 변경 사항을 적용하려면 서비스를 다시 시작하세요.",
+    "deleteBody": "선택한 프로젝트 {{count}}개와 구성이 삭제됩니다. 이 작업은 되돌릴 수 없습니다."
+
   },
   "sessions": {
     "title": "세션",
@@ -218,6 +271,8 @@
     "messageInput": "메시지",
     "delete": "삭제",
     "noSessions": "세션이 없습니다",
+    "loadEarlier": "이전 메시지 불러오기",
+    "retryEarlier": "불러오기 실패. 다시 시도",
     "noMessages": "아직 메시지가 없습니다",
     "notLiveHint": "이 세션은 활성 상태가 아닙니다. 에이전트가 실행 중일 때만 메시지를 전송할 수 있습니다.",
     "offline": "오프라인",
@@ -228,7 +283,24 @@
     "bridgeConnected": "연결됨",
     "bridgeConnecting": "연결 중...",
     "bridgeDisconnected": "연결 끊김",
-    "bridgeNotAvailable": "브리지를 사용할 수 없습니다. 웹에서 채팅하려면 config.toml에서 [bridge]를 사용 설정하세요."
+    "bridgeNotAvailable": "브리지를 사용할 수 없습니다. 웹에서 채팅하려면 config.toml에서 [bridge]를 사용 설정하세요.",    "select": "선택",
+    "preview": "미리 보기",
+    "lastMessage": "마지막 메시지",
+    "searchPlaceholder": "세션, 구성원 또는 메시지 검색",
+    "view": "보기",
+    "viewCards": "카드 보기",
+    "viewRows": "간단히 보기",
+    "viewRoles": "역할별",
+    "liveOnly": "온라인",
+    "withMessages": "메시지 있음",
+    "emptyHint": "어떤 플랫폼에서든 봇에 메시지를 보내면 세션이 여기에 표시됩니다.",
+    "noMatch": "일치하는 세션이 없습니다",
+    "noMatchHint": "다른 검색어를 입력하거나 프로젝트 및 상태 필터를 지워 보세요.",
+    "selectedHint": "선택한 세션을 삭제하면 기록만 삭제되고 프로젝트 설정은 유지됩니다.",
+    "deleteFailed": "삭제하지 못한 세션 기록: {{count}}개.",
+    "deleteTitle": "세션 삭제",
+    "deleteBody": "선택한 세션 기록 {{count}}개가 삭제됩니다. 이 작업은 되돌릴 수 없습니다."
+
   },
   "providers": {
     "title": "제공업체",
@@ -251,9 +323,57 @@
     "noCompatible": "이 프로젝트의 agent 유형에 맞는 전역 제공업체가 없습니다.",
     "emptyProjectMismatch": "연결된 전역 제공업체가 이 프로젝트의 agent 유형과 맞지 않습니다.",
     "emptyProjectMismatchHint": "'제공업체' 페이지에서 적용 유형을 바꾸거나 사용자 지정 제공업체를 추가하세요.",
-    "manageGlobal": "전역 제공업체 관리"
+    "manageGlobal": "전역 제공업체 관리",
+    "incomplete": "구성이 완전하지 않음",
+    "missingFields": "누락: {{fields}}",
+    "incompleteError": "공급자 \"{{name}}\"의 구성이 완전하지 않습니다. API 키, Base URL, 모델 또는 다른 유효한 설정을 추가한 후 저장, 연결 또는 활성화하세요."
   },
   "cron": {
+    "sessionKeyHint": "필수입니다. 기존 채팅을 고르거나 새 채팅을 플랫폼:채팅:사용자 형식으로 입력하세요. 저장할 때 플랫폼이 확인합니다.",
+    "selectSessionKey": "플랫폼:채팅:사용자",
+    "pageDesc": "역할을 정해진 시간에 실행합니다. 실행할 역할, 보낼 곳, 주기를 고르세요.",
+    "role": "실행 역할",
+    "target": "보낼 곳",
+    "system": "기본 제공",
+    "disabled": "비활성화됨",
+    "enable": "활성화",
+    "disable": "비활성화",
+    "neverRun": "아직 실행되지 않음",
+    "nextRun": "다음 실행",
+    "nextRunDisabled": "비활성화되어 중지됨",
+    "nextRunUnknown": "스케줄러 시작 후 계산됨",
+    "showCommand": "명령 보기",
+    "selectTarget": "채팅 선택",
+    "noKnownSessions": "저장된 채팅이 아직 없습니다. 아래에 직접 입력하세요",
+    "customSessionKey": "세션 키 직접 입력",
+    "projectHint": "시간이 되면 작업을 실행할 역할입니다.",
+    "modeHint": "이 작업에만 권한 모드를 임시로 바꿉니다. 잘 모르겠으면 프로젝트 기본값을 유지하세요.",
+    "silentHint": "조용히 실행은 시작과 진행 메시지를 숨기고 최종 결과는 계속 보냅니다.",
+    "selectSchedule": "실행 주기 선택",
+    "customExpression": "✏ 사용자 정의 표현식",
+    "freqEvent": "이벤트로 실행",
+    "freqEveryMinute": "매분",
+    "freqEveryNMinutes": "{{count}}분마다",
+    "freqHourly": "매시간",
+    "freqEveryNHours": "{{count}}시간마다",
+    "freqDailyAt": "매일 {{time}}",
+    "freqWeekdaysAt": "평일 {{time}}",
+    "freqWeeklyAt": "매주 {{day}} {{time}}",
+    "freqWeeklyRangeAt": "매주 {{from}}~{{to}} {{time}}",
+    "freqMonthlyAt": "매월 {{day}}일 {{time}}",
+    "freqCustom": "사용자 정의 주기({{expr}})",
+    "weekday0": "일요일",
+    "weekday1": "월요일",
+    "weekday2": "화요일",
+    "weekday3": "수요일",
+    "weekday4": "목요일",
+    "weekday5": "금요일",
+    "weekday6": "토요일",
+    "mode_bypassPermissions": "모두 자동 승인",
+    "mode_acceptEdits": "수정 자동 승인",
+    "mode_auto": "자동 판단",
+    "mode_plan": "계획 먼저",
+    "mode_dontAsk": "묻지 않음",
     "title": "예약 작업",
     "expression": "Cron 표현식",
     "prompt": "프롬프트",
@@ -276,8 +396,6 @@
     "selectProject": "프로젝트 선택",
     "descPlaceholder": "작업 설명",
     "promptPlaceholder": "에이전트에게 보낼 프롬프트...",
-    "selectSessionKey": "세션에서 고르거나 qq:10001 처럼 입력",
-    "sessionKeyHint": "필수: 실행 시 이 세션으로 보냅니다.",
     "sessionKeyRequired": "세션 키를 먼저 입력하세요. 게시할 채팅이 필요합니다.",
     "scheduleRequired": "먼저 실행 시간을 고르세요.",
     "projectRequired": "먼저 프로젝트를 고르세요.",
@@ -287,20 +405,11 @@
     "modeDefault": "프로젝트 기본값 사용"
   },
   "heartbeat": {
-    "title": "하트비트",
-    "status": "상태",
-    "interval": "간격",
-    "paused": "일시 정지됨",
-    "running": "실행 중",
-    "pause": "일시 정지",
-    "resume": "재개",
     "trigger": "지금 실행",
-    "setInterval": "간격 설정",
     "runCount": "실행 횟수",
     "errorCount": "오류 횟수",
     "skippedBusy": "건너뜀 (사용 중)",
-    "lastRun": "마지막 실행",
-    "notEnabled": "이 프로젝트에는 하트비트가 구성되어 있지 않습니다. 사용하려면 config.toml에 [heartbeat] 섹션을 추가하세요."
+    "lastRun": "마지막 실행"
   },
   "bridge": {
     "title": "브리지",
@@ -321,6 +430,14 @@
     "retry": "다시 시도"
   },
   "system": {
+    "pageDesc": "버전과 실행 상태를 확인하고 봇 동작, 화면, 속도 제한, 로그를 조정합니다.",
+    "currentVersion": "현재 버전",
+    "versionHint": "실행 중인 버전과 사용 가능한 업데이트를 확인합니다.",
+    "versionLatest": "최신 상태",
+    "versionUpdate": "업데이트 가능: {{version}}",
+    "versionDev": "개발 빌드",
+    "versionCheckFailed": "업데이트를 확인할 수 없음",
+    "versionChecking": "업데이트 확인 중…",
     "title": "시스템",
     "config": "설정",
     "logs": "로그",
@@ -359,7 +476,10 @@
     "confirmDelete": "정말 삭제하시겠습니까?",
     "close": "닫기",
     "saving": "저장 중…",
-    "saved": "저장되었습니다"
+    "saved": "저장되었습니다",    "clearSearch": "검색 지우기",
+    "name": "이름",
+    "deleting": "삭제 중…"
+
   },
   "setup": {
     "addPlatform": "플랫폼 추가",
@@ -402,7 +522,8 @@
       "invalidHttpUrl": "{{field}}은(는) 유효한 http(s) URL 또는 host[:port] 형식이어야 합니다",
       "invalidWsUrl": "WebSocket URL은 ws:// 또는 wss://로 시작해야 합니다",
       "publicUrlRequiredGateway": "등록 URL을 설정한 경우 공개 웹훅 URL이 필요합니다"
-    }
+    },    "acpCommand": "ACP 시작 명령"
+
   },
   "fields": {
     "botToken": "봇 토큰",
@@ -462,7 +583,12 @@
     "search": "Find a role",
     "you": "You",
     "sessionCount": "세션 {{count}}개",
-    "empty": "아직 메시지가 없습니다"
+    "empty": "아직 메시지가 없습니다",    "send": "보내기",
+    "user": "구성원",
+    "chat": "세션 이름",
+    "unsupportedMessage": "[지원하지 않는 메시지]",
+    "sessionUnavailable": "이 세션을 사용할 수 없습니다. 세션 목록에서 다른 세션을 선택하세요."
+
   },
   "cmd": {
     "search": "명령어 검색...",
@@ -494,18 +620,22 @@
     "alias": "별칭",
     "config": "설정",
     "skills": "스킬",
-    "upgrade": "업그레이드",
-    "deleteMode": "삭제 모드"
+    "upgrade": "업그레이드"
   },
   "settings": {
+    "language": "봇 시스템 안내 언어",
+    "languageAuto": "자동 인식",
+    "languageHint": "채팅에 표시되는 봇의 시작, 진행, 오류 안내만 바뀝니다. 웹 패널 언어는 오른쪽 위에서 바꿉니다. 비워 두면 자동 인식합니다.",
+    "instantGroupTitle": "바로 저장되는 설정",
+    "instantGroupHint": "이 그룹은 클릭하는 즉시 저장됩니다. 아래 저장 버튼이 필요 없습니다.",
+    "batchGroupTitle": "함께 저장하는 설정",
+    "batchGroupHint": "아래 변경 사항은 맨 아래 저장 버튼을 눌러야 적용됩니다.",
     "title": "전역 설정",
     "general": "일반",
-    "language": "언어",
     "quiet": "조용한 모드",
     "quietHint": "시작/종료 알림을 전역으로 억제합니다",
     "attachmentSend": "첨부 파일 전송",
     "attachmentSendHint": "파일/이미지 첨부 파일을 플랫폼으로 다시 전송합니다",
-    "default": "기본값",
     "idleTimeout": "유휴 시간 초과 (분)",
     "idleTimeoutHint": "N분 비활성 후 에이전트를 자동 중지합니다; 0 = 사용 안 함",
     "display": "표시",
@@ -548,6 +678,7 @@
     "deleteHint": "제공업체 \"{{name}}\"을(를) 삭제하시겠습니까? 이 제공업체를 참조하는 프로젝트는 액세스를 잃게 됩니다.",
     "noPresets": "사용 가능한 프리셋이 없습니다",
     "noPresetsHint": "제공업체 프리셋을 불러올 수 없습니다. 네트워크 연결을 확인하세요.",
+    "presetsUpdateFailed": "원격 프리셋 업데이트에 실패했습니다. 내장 목록을 표시합니다.",
     "register": "등록",
     "addPreset": "추가",
     "added": "추가됨",
@@ -602,7 +733,24 @@
     "download": "다운로드",
     "free": "무료",
     "freemium": "부분 유료",
-    "paid": "유료"
+    "paid": "유료",    "global": "전체 역할에 표시",
+    "managed": "관리되는 스킬",
+    "pending": "승인 대기 중",
+    "awaiting": "승인 대기 중",
+    "learned": "자동으로 학습됨",
+    "uses": "사용 횟수",
+    "unknown": "사용할 수 없음",
+    "approve": "승인",
+    "enabled": "사용",
+    "view": "내용 보기",
+    "edit": "스킬 편집",
+    "delete": "삭제",
+    "deleteConfirm": "{{name}}을(를) 삭제할까요?",
+    "body": "스킬 내용",
+    "installUnavailable": "설치할 수 있는 소스가 없습니다",
+    "installed": "설치됨",
+    "install": "관리 라이브러리에 설치"
+
   },
   "theme": {
     "light": "라이트",
@@ -613,8 +761,7 @@
   },
   "wikiGalaxy": {
     "title": "Wiki 갤럭시",
-    "subtitle": "wiki를 은하로 표시: 페이지마다 별 하나, 별을 눌러 내용 확인. 읽기 전용.",
-    "open": "따로 열기"
+    "subtitle": "wiki를 은하로 표시: 페이지마다 별 하나, 별을 눌러 내용 확인. 읽기 전용."
   },
   "notFound": {
     "title": "페이지를 찾을 수 없습니다",
@@ -632,7 +779,6 @@
     "unknownModel": "알 수 없음",
     "connected": "DSH 연결됨",
     "installed": "DSH 설치됨",
-    "manageChannels": "DSH 채널 및 구성원 관리",
     "noBridgeProjects": "브리지 프로젝트가 없습니다",
     "addBridgeProjectHint": "위 버튼으로 브리지 프로젝트를 추가할 수 있습니다."
   },

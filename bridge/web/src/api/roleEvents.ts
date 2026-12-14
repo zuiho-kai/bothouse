@@ -11,6 +11,8 @@ export interface RoleState {
   status: RoleEventType;
   busy_count: number;
   sessions: { session_key: string; status: RoleEventType; busy: boolean }[];
+  /** 主角色（团队 lead）：没被点名的消息由它接；插件页桌宠成员默认选它。 */
+  lead?: boolean;
 }
 
 export interface RoleSnapshot {

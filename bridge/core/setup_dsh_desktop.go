@@ -105,12 +105,7 @@ func dshDesktopPluginInstalled() bool {
 	if json.Unmarshal(raw, &manifest) != nil {
 		return false
 	}
-	for name := range manifest.Dependencies {
-		if dshPluginName(name) {
-			return true
-		}
-	}
-	return false
+	return hasDSHChannelPlugin(manifest.Dependencies)
 }
 
 // dshDesktopRuntimeBins returns the node and pnpm the app ships with (runtime/primary-runtime, see its
@@ -259,10 +254,7 @@ func dshDesktopEnv(dataDir string) []string {
 		dataDir = ccconnect.DataDir(home) // same resolution as openDSHWeb
 	}
 	// Resolve the parent's channel default before the child receives BOTHOUSE_DATA_DIR.
-	env := []string{"BOTHOUSE_DATA_DIR=" + dataDir, "CONEST_COLLAB_DATA=" + collabDataDir(), "CONEST_LEAD_FILE=" + filepath.Join(dataDir, "lead.json"), "GATE_PORT=" + gatePort(), watchCheckSecondsEnv()}
-	if fallback := dshFallbackLead(dataDir); fallback != "" {
-		env = append(env, "CONEST_FALLBACK_LEAD="+fallback)
-	}
+	env := dshPluginEnv(dataDir)
 	if os.Getenv("HOME") == "" { // Windows: see openDSHWeb
 		if home, err := os.UserHomeDir(); err == nil {
 			env = append(env, "HOME="+home)
@@ -406,6 +398,6 @@ func (m *ManagementServer) handleSetupDSHOpenDesktop(w http.ResponseWriter, r *h
 		mgmtError(w, http.StatusBadGateway, msg)
 		return
 	}
-	go makeDSHMemberWikisOnImport(m.wizardDataDir, dshWikiImportWait)
+	m.startDSHMemberWikiImport()
 	mgmtJSON(w, http.StatusOK, res)
 }

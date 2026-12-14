@@ -518,6 +518,13 @@ func (m *ManagementServer) handleSetupGateStart(w http.ResponseWriter, r *http.R
 		mgmtJSON(w, http.StatusOK, out)
 		return
 	}
+	// GatePrereq would wait for the first-run Python download (~95 s) past the page's 10 s request (#2353:
+	// the self-check then said 「原因不明」); say it is downloading, the gate starts by itself once it is there.
+	if ProductPythonResolving() {
+		out["started"], out["reason"] = false, GateReasonPythonDownloading
+		mgmtJSON(w, http.StatusOK, out)
+		return
+	}
 	if _, reason := GatePrereq(m.wizardDataDir); reason != "" {
 		out["started"], out["reason"] = false, reason
 		mgmtJSON(w, http.StatusOK, out)

@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // heldFixture: a lead engine with a timer scheduler, board item 46 handed to ws1.
@@ -63,9 +66,14 @@ func TestHeldReportGoesToLeadFirst(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("lead wakes = %d", len(jobs))
 	}
-	for _, want := range []string{leadAcceptMark, "改好了，已上线", "/tmp/notes-46.md", "对题检查：有疑点——测的是另一个入口", "ws-pass --id 46 --verdict", "ws-forward --id 46", leadUncheckedMark} {
+	for _, want := range []string{leadAcceptMark, "改好了，已上线", "/tmp/notes-46.md", "th ok 46", "th no 46", "保留交回", "验收异常"} {
 		if !strings.Contains(jobs[0].Prompt, want) {
 			t.Fatalf("lead prompt misses %q:\n%s", want, jobs[0].Prompt)
+		}
+	}
+	for _, forbidden := range []string{leadUncheckedMark, "按原文发给用户", "原样发给用户"} {
+		if strings.Contains(jobs[0].Prompt, forbidden) {
+			t.Fatalf("lead prompt promises unchecked delivery %q:\n%s", forbidden, jobs[0].Prompt)
 		}
 	}
 	if jobs[0].SessionKey != "discord:chat1" || jobs[0].ReplyBoard != 46 {
@@ -83,7 +91,7 @@ func TestHeldReportGoesToLeadFirst(t *testing.T) {
 	}
 }
 
-// ws-pass (report pass) posts it as the usual 📬 headline, without the unchecked mark, once.
+// th ok (report pass) posts it as the usual 📬 headline, without the unchecked mark, once.
 func TestHeldReportPassPosts(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
@@ -108,7 +116,7 @@ func TestHeldReportPassPosts(t *testing.T) {
 	}
 }
 
-// ws-forward (report reject) drops it: nothing posted, not even after the timeout.
+// th no (report reject) drops it: nothing posted, not even after the timeout.
 func TestHeldReportRejectNotPosted(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
@@ -128,8 +136,7 @@ func TestHeldReportRejectNotPosted(t *testing.T) {
 	}
 }
 
-// No verdict within leadAcceptTimeout: posted as written, 「主角色未验收」 on the first line.
-func TestHeldReportTimeoutPostsUnchecked(t *testing.T) {
+func TestHeldReportTimeoutKeepsAcceptanceException(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
 	key := e.heldReportFor(46).Key
@@ -137,31 +144,77 @@ func TestHeldReportTimeoutPostsUnchecked(t *testing.T) {
 	if got := p.sentTo("discord:chat1"); len(got) != 0 {
 		t.Fatalf("posted before the timeout: %q", got)
 	}
-	e.teamExit.mu.Lock()
-	e.teamExit.reports[key].CreatedAt = time.Now().Add(-leadAcceptTimeout - time.Second)
-	e.teamExit.mu.Unlock()
-	e.recoverPendingReports(true)
-	got := p.sentTo("discord:chat1")
-	if len(got) != 1 || !strings.HasPrefix(got[0], "③做完【验证报告】（"+leadUncheckedMark+"）") || !strings.Contains(got[0], "改好了，已上线") {
-		t.Fatalf("timeout post = %q", got)
-	}
-	e.recoverPendingReports(true)
-	if n := len(p.sentTo("discord:chat1")); n != 1 {
-		t.Fatalf("timeout posted %d times", n)
+	expireHeld(t, e, key)
+	for attempt := 0; attempt < 2; attempt++ {
+		e.recoverPendingReports(true)
+		assertHeldReportException(t, e, 46, "acceptance_timeout")
+		if got := p.sentTo("discord:chat1"); len(got) != 0 {
+			t.Fatalf("timeout released unaccepted report: %q", got)
+		}
 	}
 }
 
-// No lead engine can take it: the user still gets it at once, marked unchecked.
-func TestHeldReportWithoutLeadPostsUnchecked(t *testing.T) {
+func TestHeldReportWithoutLeadKeepsAcceptanceException(t *testing.T) {
 	e, p := reportFixture(t)
-	e.SetTeam(t.TempDir(), "橘", true) // no ready platform: no lead can speak
+	e.SetTeam(t.TempDir(), "橘", true)
 	item := teamTaskBoardItem{ID: 46, What: "验证报告", Chat: "discord:chat1", WS: exitWSKey}
 	writeReviewBoard(t, e, item)
-	holdForTest(t, e, p, &item, "")
-	got := p.sentTo("discord:chat1")
-	if len(got) != 1 || !strings.Contains(got[0], leadUncheckedMark) {
-		t.Fatalf("no-lead post = %q", got)
+	if !e.holdReportForLead(e.ctx, p, "chat1", "ws1", "橘", acceptBody, exitWSKey, 46, "改好了，已上线", "", "", &item) {
+		t.Fatal("unavailable acceptance did not retain the report")
 	}
+	assertHeldReportException(t, e, 46, "acceptance_unavailable")
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("no-lead report released: %q", got)
+	}
+}
+
+func TestWorkspaceLegacyReportRequiresAcceptance(t *testing.T) {
+	for _, available := range []bool{true, false} {
+		name := "acceptance-unavailable"
+		if available {
+			name = "acceptance-queued"
+		}
+		t.Run(name, func(t *testing.T) {
+			e, p, store, _ := heldFixture(t)
+			if !available {
+				e.timerScheduler = nil
+			}
+			e.teamExit.bounces = map[string]int{exitWSKey: team.ExitRules.Bounce.WakeLimit}
+			body := "#46 背景：旧预算核验。\n做了什么：用量复算完成。"
+			judged := team.JudgeExit(team.ExitKindReport, body, false, func(id int) bool { return id == 46 }, team.ExitRules.Bounce.WakeLimit)
+			if !judged.Legacy {
+				t.Fatalf("fixture did not exercise a legacy report: %+v", judged)
+			}
+			e.forwardWorkspaceExitKind(e.ctx, p, exitWSKey, team.ExitKindReport, body)
+			rec := e.heldReportFor(46)
+			if rec == nil || rec.Body != body || rec.delivered() || !rec.ShownAt.IsZero() {
+				t.Fatalf("legacy report escaped acceptance: %+v", rec)
+			}
+			if posts := p.sentTo("discord:chat1"); len(posts) != 0 {
+				t.Fatalf("legacy report published before acceptance: %q", posts)
+			}
+			if available {
+				jobs := store.List()
+				if len(jobs) != 1 || jobs[0].ReportID != rec.Key || !strings.Contains(jobs[0].Prompt, leadAcceptMark) || !strings.Contains(jobs[0].Prompt, "用户还没看到") {
+					t.Fatalf("legacy report did not queue acceptance: %+v", jobs)
+				}
+			} else {
+				assertHeldReportException(t, e, 46, "acceptance_unavailable")
+				if jobs := store.List(); len(jobs) != 0 {
+					t.Fatalf("unavailable acceptance queued a rewrite: %+v", jobs)
+				}
+			}
+		})
+	}
+}
+
+func assertHeldReportException(t *testing.T, e *Engine, board int, reason string) *pendingReport {
+	t.Helper()
+	rec := e.heldReportFor(board)
+	if rec == nil || !rec.Held || rec.delivered() || rec.Exception != reason || rec.Verdict != "" || !rec.ShownAt.IsZero() {
+		t.Fatalf("held exception = %+v, want undelivered %s", rec, reason)
+	}
+	return rec
 }
 
 // The lead's pass is the acceptance: the board item closes with it (agentm #35 11-10: left
@@ -189,16 +242,13 @@ func TestHeldReportPassClosesBoardItem(t *testing.T) {
 	}
 }
 
-// #1402: ws-pass with attachments passes the held text with the same verdict; the timeout after it
+// #1402: th ok with attachments passes the held text with the same verdict; the timeout after it
 // posts nothing more (11-10 #1395/#1398 went out 「主角色未验收」 after the attachments were passed).
 // Passing the text first and the attachments after: the second pass finds nothing, no repeat post.
 func TestHeldReportPassedNotPostedAgainAtTimeout(t *testing.T) {
-	e, p, store, item := heldFixture(t)
+	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
 	key := e.heldReportFor(46).Key
-	if !strings.Contains(store.List()[0].Prompt, "带附件放行时这份文字一并放行") {
-		t.Fatalf("lead prompt does not say an attachment pass closes the text:\n%s", store.List()[0].Prompt)
-	}
 	if w := verdictCall(t, e, 46, "pass", "逐条：样片做到了，附件已看过并放行"); w.Code != http.StatusOK {
 		t.Fatalf("pass = %d %s", w.Code, w.Body)
 	}
@@ -215,7 +265,7 @@ func TestHeldReportPassedNotPostedAgainAtTimeout(t *testing.T) {
 	}
 }
 
-// #1491: a held report the lead sent back (ws-forward) was counted as posted, so the reworked
+// #1491: a held report the lead sent back (th no) was counted as posted, so the reworked
 // report of the same handoff was dropped as 「already posted」 and never reached the lead. Only a
 // post counts: the rework is held again, and once it is passed a further copy is not.
 func TestHeldReportRejectedThenReworkIsHeldAgain(t *testing.T) {
@@ -255,7 +305,7 @@ func TestHeldReportRejectedThenReworkIsHeldAgain(t *testing.T) {
 
 // #1097: 「要你做的」 asks the user to review something the report neither carries nor links. The
 // lead's text-only pass is refused (409) and nothing is posted; a pass that carries files itself
-// (ws-pass <files> --verdict sends "carried") goes through.
+// (th ok <files> sends "carried") goes through.
 func TestVerdictPassRefusesReviewWithoutDeliverable(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	body := "[report] #46 背景：你让我改两份英文稿。\n两份都改完了\n要你做的：审两份定稿。\n给你的：无\n我加的：无\n细节：在工作区"
@@ -276,5 +326,29 @@ func TestVerdictPassRefusesReviewWithoutDeliverable(t *testing.T) {
 	s.handleTeamReportVerdict(w, httptest.NewRequest(http.MethodPost, "/team/report/verdict", bytes.NewReader(b)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("carried pass = %d %q", w.Code, w.Body.String())
+	}
+}
+
+// #2455: while the pass call's own post is still running, the recovery sweep must not treat the
+// report as settled (it logged 「settled」 every minute and closed the item before the post).
+func TestSettleFromVerdictWhilePostInFlight(t *testing.T) {
+	e, p, _, item := heldFixture(t)
+	holdForTest(t, e, p, item, "")
+	key := e.heldReportFor(46).Key
+	recordTaskVerdict(e.dataDir, 46, "pass", "逐条：已核", time.Now())
+	e.teamExit.mu.Lock()
+	e.teamExit.reports[key].sending = true
+	e.teamExit.mu.Unlock()
+	if err := e.deliverHeldReport(key, "逐条：已核", false); !errors.Is(err, errHeldReportSending) {
+		t.Fatalf("deliver while sending = %v, want errHeldReportSending", err)
+	}
+	if !e.settleFromTaskVerdict(key) {
+		t.Fatal("sweep should leave an in-flight post to its owner and report true")
+	}
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("sweep posted while another call was posting: %q", got)
+	}
+	if e.heldReportFor(46) == nil {
+		t.Fatal("held record ended before its post finished")
 	}
 }

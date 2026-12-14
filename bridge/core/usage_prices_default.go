@@ -170,6 +170,11 @@ var defaultUsagePrices = map[string]TokenPrice{
 	"gpt-6-luna":                          {Input: 0.1, Output: 0.5, CacheRead: 0.01, CacheWrite: 0.125},
 	"gpt-6-sol":                           {Input: 2.0, Output: 10.0, CacheRead: 0.2, CacheWrite: 2.5},
 	"gpt-6.1-sol":                         {Input: 2.0, Output: 10.0, CacheRead: 0.1, CacheWrite: 2.5},
+	// gpt-6.2 rows are added by hand because the cc-switch export predates the models.
+	// Rates are from https://developers.openai.com/api/docs/pricing (read 2026-12-11): standard
+	// tier, short context (<=272K input; codex's window is 258400), 30-minute cache write.
+	"gpt-6.2-astra":                       {Input: 8.0, Output: 40.0, CacheRead: 0.4, CacheWrite: 10.0},
+	"gpt-6.2-sol":                         {Input: 2.0, Output: 10.0, CacheRead: 0.1, CacheWrite: 2.5},
 	"gpt-daybreak-blue-latest":            {Input: 4.0, Output: 20.0, CacheRead: 0.4, CacheWrite: 5.0},
 	"gpt-daybreak-red-latest":             {Input: 12.5, Output: 75.0, CacheRead: 1.25, CacheWrite: 15.625},
 	"grok-3":                              {Input: 3.0, Output: 15.0, CacheRead: 0.75, CacheWrite: 0.0},

@@ -30,7 +30,7 @@ func TestWorkspaceTurnRefusedOnceItsTaskLeft(t *testing.T) {
 		t.Fatalf("a person writing in the workspace is refused: %s", why)
 	}
 	// #2216 follow-up: a teammate's post in the handed-back workspace is not a person writing.
-	// At 07:52:39 a bot's @ there woke a fresh session with no task; ws-forward already refuses
+	// At 07:52:39 a bot's @ there woke a fresh session with no task; th say already refuses
 	// to send there (「话发过去没人接」), so the turn takes the same check.
 	if why := workspaceTurnRefused(e, ws, TurnTriggerUser, true); why == "" {
 		t.Fatal("a teammate's post woke a workspace that holds no task")
@@ -67,6 +67,6 @@ func TestWorkspaceMediaToChatRefused(t *testing.T) {
 		t.Fatalf("media in the workspace itself refused: %s", why)
 	}
 	if why := workspaceProductProblem(e, chat, chat, true); why != "" {
-		t.Fatalf("the lead's own send (ws-pass) refused: %s", why)
+		t.Fatalf("the lead's own send (th ok) refused: %s", why)
 	}
 }

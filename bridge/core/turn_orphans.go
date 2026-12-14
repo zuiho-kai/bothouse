@@ -14,17 +14,10 @@ import (
 // on launchd: run the bridge some other way and those children can survive.
 
 // orphanMarkers returns the command-line substrings a process of agentType
-// must all carry to be ours; nil means no check.
+// must all carry to be ours; nil means no check. Read from cliTraitTable (cli_traits.go).
 func orphanMarkers(agentType, dataDir string) []string {
-	switch agentType {
-	case "claudecode":
-		if dataDir == "" {
-			return nil
-		}
-		return []string{strings.TrimRight(dataDir, "/") + "/agent-prompts"}
-	case "codex":
-		// Fixed args of the bridge's codex exec turn (agent/codex/session.go).
-		return []string{"exec", "--skip-git-repo-check"}
+	if fn := cliTraitTable[agentType].OrphanMarkers; fn != nil {
+		return fn(dataDir)
 	}
 	return nil
 }

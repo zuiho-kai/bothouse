@@ -40,15 +40,37 @@ func normModelKey(s string) string {
 	return b.String()
 }
 
-// resolveModelQuery validates an exact advertised ID. Semantic selection belongs
-// to the agent's model-switch skill, never to fuzzy matching in the bridge.
+// resolveModelQuery picks the model to switch to. An advertised ID (or its alias, any case) is
+// used as listed. Any other ID is passed to the backend as typed (#2343): backends name new models
+// before each agent's catalog code learns them, and requiring a catalog entry meant every new model
+// needed its own adapter fix. Only a display name (with spaces, "Gemini 4 Neon") is refused, with
+// the catalog as candidates: the agent's model-switch skill picks the ID, the bridge never guesses.
 func resolveModelQuery(query string, options []ModelOption) (string, []ModelOption) {
+	query = strings.TrimSpace(query)
 	for _, option := range options {
 		if query == option.Name {
 			return option.Name, nil
 		}
 	}
-	return "", options
+	for _, option := range options {
+		if strings.EqualFold(query, option.Name) || option.Alias != "" && strings.EqualFold(query, option.Alias) {
+			return option.Name, nil
+		}
+	}
+	if query == "" || LooksLikeDisplayName(query) {
+		return "", options
+	}
+	return query, nil
+}
+
+// modelListed: model is one of the advertised IDs.
+func modelListed(model string, options []ModelOption) bool {
+	for _, option := range options {
+		if option.Name == model {
+			return true
+		}
+	}
+	return false
 }
 
 // effortVariant finds the model whose name is current with its effort level swapped, for agents
@@ -107,6 +129,11 @@ type ModelStatus struct {
 	AutoChat      string        `json:"auto_chat,omitempty"`
 	AutoTask      string        `json:"auto_task,omitempty"`
 	AutoPaused    bool          `json:"auto_paused,omitempty"` // a hand-picked model is holding off auto switching
+	// TierLead / TierWork / TierHard: the role's dispatch tiers (SetDispatchTiers). TierHard set
+	// means th give must name the task ordinary or hard.
+	TierLead string `json:"tier_lead,omitempty"`
+	TierWork string `json:"tier_work,omitempty"`
+	TierHard string `json:"tier_hard,omitempty"`
 	Pending       string        `json:"pending,omitempty"`
 }
 
@@ -130,6 +157,10 @@ func (e *Engine) ModelStatus(ctx context.Context, sessionKey string) ModelStatus
 	if t := e.tiers; t != nil {
 		st.AutoChat, st.AutoTask = t.chatModel, t.taskModel
 		st.AutoPaused = t.manual(e.interactiveKeyForSessionKey(sessionKey), time.Now())
+	}
+	if d := e.dispatchMode.tiers; d.hard != "" {
+		own := modelOf(agent)
+		st.TierLead, st.TierWork, st.TierHard = firstNonEmpty(d.lead, own), firstNonEmpty(d.work, own), d.hard
 	}
 	e.modelSwitchMu.Lock()
 	if p, ok := e.pendingSwitch[sessionKey]; ok {
@@ -205,7 +236,11 @@ func (e *Engine) QueueModelSwitch(ctx context.Context, sessionKey, model, effort
 	if err := e.queueSwitch(sessionKey, p); err != nil {
 		return ModelSwitchResult{Message: err.Error()}
 	}
+	note := res.Message
 	res.Message = "queued: takes effect from the user's next message (the conversation is kept)"
+	if note != "" {
+		res.Message += "; " + note
+	}
 	return res
 }
 
@@ -219,20 +254,27 @@ func (e *Engine) resolveModelSwitch(ctx context.Context, sessionKey string, agen
 	}
 	current := e.currentSessionModel(sessionKey, agent)
 	target := ""
+	unlisted := false
 	if model = strings.TrimSpace(model); model != "" {
+		if aliased, ok := configuredModelAlias(model); ok {
+			model = aliased
+		}
 		if !canModel {
 			return pendingModelSwitch{}, ModelSwitchResult{Message: "this agent cannot switch models"}
-		}
-		if len(options) == 0 {
-			return pendingModelSwitch{}, ModelSwitchResult{Message: e.i18n.T(MsgModelListUnavailable)}
 		}
 		var cands []ModelOption
 		target, cands = resolveModelQuery(model, options)
 		if target == "" {
 			if len(cands) == 0 {
-				cands = options
+				return pendingModelSwitch{}, ModelSwitchResult{Message: fmt.Sprintf("%q looks like a display name, not a model ID (IDs have no spaces); give the backend's model ID", model)}
 			}
-			return pendingModelSwitch{}, ModelSwitchResult{Message: fmt.Sprintf("no unique model matches %q; pick an exact id from candidates (or ask the user)", model), Candidates: cands}
+			return pendingModelSwitch{}, ModelSwitchResult{Message: fmt.Sprintf("%q looks like a display name, not a model ID; pick an exact id from candidates (or ask the user)", model), Candidates: cands}
+		}
+		unlisted = !modelListed(target, options)
+		if unlisted {
+			if detail, missing := upstreamLacksModel(ctx, agent, target); missing {
+				return pendingModelSwitch{}, ModelSwitchResult{Message: fmt.Sprintf("the upstream has no model %q, not switched (available: %s); upstream said: %s", target, modelOptionNames(options), detail)}
+			}
 		}
 	}
 	eff := ""
@@ -262,8 +304,15 @@ func (e *Engine) resolveModelSwitch(ctx context.Context, sessionKey string, agen
 	if target == "" && eff == "" {
 		return pendingModelSwitch{}, ModelSwitchResult{Message: "nothing to change: give a model and/or --effort"}
 	}
-	return pendingModelSwitch{Model: target, Effort: eff}, ModelSwitchResult{OK: true, Model: target, Effort: eff}
+	res := ModelSwitchResult{OK: true, Model: target, Effort: eff}
+	if unlisted {
+		res.Message = unlistedModelNote
+	}
+	return pendingModelSwitch{Model: target, Effort: eff}, res
 }
+
+// unlistedModelNote tells the agent a custom ID went through unchecked.
+const unlistedModelNote = "not in this backend's model list: passed to it as typed; if the backend rejects the ID, the next turn reports its error"
 
 func (e *Engine) queueSwitch(key string, p pendingModelSwitch) error {
 	e.modelSwitchMu.Lock()

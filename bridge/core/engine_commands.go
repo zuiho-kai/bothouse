@@ -658,11 +658,17 @@ func (e *Engine) startFreshSession(sessions *SessionManager, interactiveKey, ses
 	slog.Info("cmdNew: cleanup done, creating new session", "session_key", sessionKey)
 
 	sessions.mu.Lock()
-	defer sessions.mu.Unlock()
-	sessions.finishNewSessionLocked(e.agent, sessionKey, name, handoffReason)
+	fresh, sealFrom := sessions.finishNewSessionLocked(e.agent, sessionKey, name, handoffReason)
+	sessions.mu.Unlock()
+	if sealFrom != "" {
+		go e.sealWriteAhead(sessionKey, sealFrom, fresh)
+	}
 }
 
-func (sessions *SessionManager) finishNewSessionLocked(agent Agent, sessionKey, name, handoffReason string) *Session {
+// finishNewSessionLocked retires the active conversation of sessionKey and opens
+// a fresh one. sealFrom is the old agent session whose write-ahead the caller
+// seals into fresh after releasing sm.mu (empty when there is none).
+func (sessions *SessionManager) finishNewSessionLocked(agent Agent, sessionKey, name, handoffReason string) (fresh *Session, sealFrom string) {
 	old := sessions.sessions[sessions.activeSession[sessionKey]]
 	if old == nil {
 		old = sessions.createLocked(sessionKey, "default")
@@ -672,19 +678,20 @@ func (sessions *SessionManager) finishNewSessionLocked(agent Agent, sessionKey, 
 	old.SetAgentSessionID("", "")
 	old.ClearHistory()
 
-	fresh := sessions.createLocked(sessionKey, name)
+	fresh = sessions.createLocked(sessionKey, name)
 	// maomao fork: the fresh context inherits the old transcript's tail. The
 	// channel backfill keeps its own window: a message marked seen may never
 	// have reached the old context (dropped from the queue by this /new).
 	if _, ok := agent.(SessionHandoffReader); ok {
 		if oldAgentID != "" && oldAgentID != ContinueSession {
 			fresh.SetHandoffFrom(oldAgentID, handoffReason)
+			sealFrom = oldAgentID
 		} else if pendingFrom != "" {
 			fresh.SetHandoffFrom(pendingFrom, pendingReason)
 		}
 	}
 	sessions.saveLocked()
-	return fresh
+	return fresh, sealFrom
 }
 
 // applySessionFilter conditionally filters agent sessions based on the
@@ -913,18 +920,23 @@ func (e *Engine) matchSession(sessions []AgentSessionInfo, manager *SessionManag
 }
 
 // Refresh the pointer on every turn, including warm CLI sessions and queued input.
+// The hints go before the prompt so the user's words stay last in the turn input.
 func (e *Engine) withSharedMemoryHint(prompt string, agent Agent, msg *Message, workspaceDir string) string {
 	dir := workspaceDir
 	if dir == "" {
 		dir = e.commandWorkDir(agent, msg)
 	}
+	var hints []string
 	if hint := e.experienceHint(); hint != "" {
-		prompt += "\n\n" + hint
+		hints = append(hints, hint)
 	}
 	if hint := sharedMemoryHint(dir, msg.SessionKey); hint != "" {
-		return prompt + "\n\n" + hint
+		hints = append(hints, hint)
 	}
-	return prompt
+	if len(hints) == 0 {
+		return prompt
+	}
+	return strings.Join(append(hints, prompt), "\n\n")
 }
 
 func (e *Engine) commandWorkDir(agent Agent, msg *Message) string {

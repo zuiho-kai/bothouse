@@ -242,3 +242,32 @@ func TestNew_AuxChannelsOption(t *testing.T) {
 		t.Fatal("no option → no table")
 	}
 }
+
+// 12-08: the 📬 report card goes to the log channel with its attachments, and a reply to it still
+// finds its task (recordSent survives the redirect). An unmarked image stays in the main channel.
+func TestAuxChannels_NoticeAttachmentsFollowAndRecordSentKept(t *testing.T) {
+	p, posted := newAuxTestPlatform(t, map[string]string{"main": "log"})
+	ctx := context.Background()
+	var recorded []string
+	rc := p.RecordSentMessages(replyContext{channelID: "main"}, func(id string) { recorded = append(recorded, id) })
+	card := p.MarkSystemNotice(rc)
+
+	if err := p.Send(ctx, card, "📬「示例任务」做完了"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SendImage(ctx, card, core.ImageAttachment{FileName: "a.png", MimeType: "image/png", Data: []byte("png")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SendFile(ctx, card, core.FileAttachment{FileName: "a.txt", MimeType: "text/plain", Data: []byte("txt")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SendImage(ctx, replyContext{channelID: "main"}, core.ImageAttachment{FileName: "b.png", MimeType: "image/png", Data: []byte("png")}); err != nil {
+		t.Fatal(err)
+	}
+	if c := strings.Join(channelsOf(posted()), ","); c != "log,log,log,main" {
+		t.Fatalf("channels = %s, want log,log,log,main", c)
+	}
+	if strings.Join(recorded, ",") != "m1,m2,m3" {
+		t.Fatalf("recorded = %v, want the three card posts", recorded)
+	}
+}

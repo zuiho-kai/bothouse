@@ -110,6 +110,9 @@ func (e *Engine) deliverApprovedText(sessionKey string) string {
 		if !ok || !deliverInChat(rec.Chat, it, chat) {
 			continue
 		}
+		if e.isChatDenied(rec.Chat, nil) || e.isChatDenied(it.Chat, nil) {
+			continue
+		}
 		title := strings.TrimSpace(rec.Title)
 		if title == "" {
 			title = teamTaskBoardShort(it)

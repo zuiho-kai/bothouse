@@ -11,16 +11,15 @@ import (
 // #1949: a report's 「材料逐条：」 block is posted into the chat channel itself, right after the
 // headline, not only into the detail under the post (user 11-24 「那你告诉他们在看什么东西啊」,
 // 「首先把这问题修一下，怎么避免以后再出现这种问题」; #1944's ten items stayed in the thread).
-// #1948 put this in ws-pass, but the bridge posts the timeout copy itself and never runs ws-pass,
-// so the rule lives here once and both posting paths use it.
+// The release and the timeout copy both use this one rule.
 //
 // Only the heading counts. A four-part section that merely mentions 「逐条」 is not a list to post:
-// 13:32 #1948's own report said 「逐条」 in its parts and ws-pass posted the replayed片段 from its
+// 13:32 #1948's own report said 「逐条」 in its parts and the release posted the replayed片段 from its
 // details into the user's channel by mistake.
 //
 // #1953: lines inside ``` fences never count. 14:32 #1949's details pasted an isolated test's
 // output whose fenced block held a 「材料逐条：」 sample, and that sample was posted to the channel.
-const chatItemLimit = 1900 // 来源：沿用 #1948 的 _read_gate.py LIMIT=1900（Discord 单条 2000 字，留余量）
+const chatItemLimit = 1900 // 来源：Discord 单条 2000 字，留余量（#1948）
 
 var (
 	chatItemHead = regexp.MustCompile(`^\s*材料逐条\s*[:：]?\s*$`)

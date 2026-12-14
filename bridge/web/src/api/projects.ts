@@ -22,6 +22,11 @@ export interface PlatformConfigInfo {
   allow_from?: string;
 }
 
+export interface AgentPermissions {
+  default_mode: string;
+  modes: { key: string; access: string; name: string; name_zh: string; desc: string; desc_zh: string }[];
+}
+
 export interface ProjectDetail {
   name_customized?: boolean | null;
   name: string;
@@ -29,10 +34,7 @@ export interface ProjectDetail {
   agent_type: string;
   work_dir?: string;
   agent_mode?: string;
-  show_context_indicator?: boolean;
-  show_workdir_indicator?: boolean;
-  reply_footer?: boolean;
-  inject_sender?: boolean;
+  permissions?: AgentPermissions;
   provider_refs?: string[];
   platform_configs?: PlatformConfigInfo[];
   platforms: { type: string; connected: boolean }[];
@@ -59,14 +61,12 @@ export interface ProjectSettingsUpdate {
   work_dir?: string;
   mode?: string;
   agent_type?: string;
-  show_context_indicator?: boolean;
-  show_workdir_indicator?: boolean;
-  reply_footer?: boolean;
-  inject_sender?: boolean;
   platform_allow_from?: Record<string, string>;
 }
 
-export const listAgentTypes = () => api.get<{ agents: string[]; platforms: string[] }>('/agents');
+export const listAgentTypes = () => api.get<{
+  agents: string[]; platforms: string[]; permissions?: Record<string, AgentPermissions>;
+}>('/agents');
 
 export const listProjects = () => api.get<{ projects: ProjectSummary[] }>('/projects');
 export const getProject = (name: string) => api.get<ProjectDetail>(`/projects/${name}`);

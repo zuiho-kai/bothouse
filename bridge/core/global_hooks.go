@@ -701,6 +701,9 @@ func writeGlobalHookRules(persona, lang string, enabled []string, python, dir, c
 	lang = hookLang(lang, string(b))
 	block := HookRules(lang, enabled, python, dir, claudeDir)
 	if block != "" {
+		if err := writeHookRulesFull(lang, python, dir); err != nil {
+			return err
+		}
 		block = globalRulesNote(lang) + block
 	}
 	out := WithHookRules(string(b), block)
@@ -820,7 +823,12 @@ func SyncRoleWikiPrograms(dataDir string) (bool, error) {
 			return false, err
 		}
 		if have, _ := os.ReadFile(filepath.Join(dir, "llmwiki", path.Base(f))); !bytes.Equal(have, want) {
-			_, err := InstallRoleWikiPrograms(dataDir)
+			unlock, err := lockWikiSetup(dataDir)
+			if err != nil {
+				return false, err
+			}
+			defer unlock()
+			_, err = InstallRoleWikiPrograms(dataDir)
 			return true, err
 		}
 	}
@@ -856,6 +864,11 @@ func refreshWikiPrograms(dataDir, wiki, msg string) error {
 	if RoleWikiFS == nil {
 		return errors.New("the wiki programs are not built into this binary")
 	}
+	unlock, err := lockWikiSetup(dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	src, err := InstallRoleWikiPrograms(dataDir)
 	if err != nil {
 		return err

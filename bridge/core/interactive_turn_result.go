@@ -86,12 +86,14 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// 400 for a tool_use the cut-off turn left dangling) is re-run once
 	// on a fresh session by the caller (retryFreshOnResumeError).
 	if e.takeResumeFirstResultError(turn.state, turn.input, event, turn.chainedQueued) {
+		turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, classifyEventError(event), time.Time{}, ""))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
 	}
 	// #1414: the upstream classifier refused the turn; re-run once on a fresh session.
 	if e.takeRefusalResult(turn.state, turn.input, event, turn.chainedQueued) {
+		turn.state.noteOutcome(outcomeBroken(outcomeReasonRefused))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
@@ -100,10 +102,13 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// turn that ended with an API error is re-run on the lead model by the caller.
 	e.noteWorkspaceTurnOutcome(turn.sessionKey, event)
 	if e.takeCheapLaneFailure(turn.state, turn.input, event, turn.chainedQueued, turn.sessionKey) {
+		turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonCheapLaneFailed, classifyEventError(event), time.Time{}, ""))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
 	}
+	// A terminal result that no retry claimed: the agent finished this turn.
+	turn.state.noteOutcome(outcomeDone())
 
 	// Count the turn for the bot-loop pause before its reply goes out, so the teammate's answer
 	// to it is judged on the new count (bot_loop_pause.go).
@@ -155,7 +160,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// The adapter marked an exhausted quota; say which bot/model ran out so
 	// other bots in the channel are not blamed.
 	if reset, ok := QuotaExhaustedReset(event); ok {
-		fullResponse = e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent)
+		fullResponse = quotaDiedOnCall(e, p, turn, e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent))
 		terminalReply = true
 	}
 	if replace != "" {
@@ -179,6 +184,12 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	if event.Error == nil && !turn.state.isStopped() {
 		if _, exhausted := QuotaExhaustedReset(event); !exhausted {
 			e.confirmLeadHandoff(turn.session)
+			if isErr, _ := event.Metadata[MetaResultIsError].(bool); !isErr && turn.input == nil {
+				turn.state.mu.Lock()
+				msgID := turn.state.currentMessageID
+				turn.state.mu.Unlock()
+				noteAnswered(e, turn.sessionKey, msgID)
+			}
 			if model := replyFooterModel(turn.agentSession, nil); model != "" {
 				turn.session.SetLastModel(model)
 			}
@@ -257,6 +268,30 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	}
 
 	isSilent := isSilentReply(baseResponse)
+	if turn.input == nil && e.team != nil && event.Error == nil {
+		turn.state.mu.Lock()
+		jobID := turn.state.currentJobID
+		turn.state.mu.Unlock()
+		var job *TimerJob
+		if jobID != "" && e.timerScheduler != nil && e.timerScheduler.store != nil {
+			job = e.timerScheduler.store.Get(jobID)
+		}
+		if followEvent(e, turn.sessionKey, firstNonEmpty(jobID, turn.msgID), baseResponse, e.replyTaskBoard(turn.msgID), false, job) {
+			isSilent = true
+		}
+	}
+	if !isSilent && turn.input == nil && event.Error == nil {
+		turn.state.mu.Lock()
+		scheduled, jobID := turn.state.turnScheduled, turn.state.currentJobID
+		turn.state.mu.Unlock()
+		if scheduled && jobID != "" && e.timerScheduler != nil && e.timerScheduler.store != nil {
+			job := e.timerScheduler.store.Get(jobID)
+			if holdScheduledRecap(e, job, baseResponse) {
+				slog.Info("team: scheduled recap kept internal", "job", jobID, "session", turn.sessionKey)
+				isSilent = true
+			}
+		}
+	}
 	// A reply that is nothing but a receipt note the agent wrote to
 	// itself ("(Already replied above with text + sticker.)") is not
 	// chat content; treat it as a silent turn instead of posting it.
@@ -327,6 +362,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	// through BuildRichCard, so re-appending the legacy footer here
 	// would double-print model/ctx/workdir into the card body.
 	e.noteContextWindow(turn.agentSession.CurrentSessionID(), turn.agentSession)
+	e.keepContextWindow(turn.session, turn.sessions, turn.agentSession.CurrentSessionID())
 	var statusFooter string
 	var legacyStatusFooter string
 	if !isSilent {
@@ -390,7 +426,13 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turnMsgIDs := append([]string{turn.msgID}, turn.state.injectedMsgIDs...)
 	turn.state.injectedMsgIDs = nil
 	turn.state.mu.Unlock()
+	// What this turn posts belongs to the work its message was about (#2386, reply_task.go). It is
+	// sure only when the message was already about that one work before the turn (a reply to its
+	// report or answer) and the turn handed over no other work; an answer in a turn that handed
+	// work over is a free chat reply that may speak of other work too (#2513, 12-07 17:54).
+	before, _ := replyTaskLookup(e, turn.msgID)
 	e.noteTurnHandoffs(turn.sessionKey, turnMsgIDs, turn.turnStart)
+	turn.replyCtx = recordTurnReplyTask(e, p, turn.replyCtx, turn.msgID, before)
 
 	normalizedBaseResponse := strings.TrimSpace(baseResponse)
 	turn.state.mu.Lock()
@@ -785,7 +827,8 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	}
 	// maomao fork: during a capacity cooldown or a session recycle, leave the
 	// queue to the drain loop, which defers it or restarts the process cleanly.
-	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle {
+	// #2481: while draining for a restart the drain loop holds the queue for the next process.
+	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) {
 		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
 		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
@@ -810,14 +853,16 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.outputCtx, turn.contextErr = e.turnOutputContext(queued.authorization)
 		if turn.contextErr != nil {
 			e.failAuthorizedTurn(queued.authorization)
-			e.journalTurnEnd(queued.resumedFrom)
+			turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
+			e.journalTurnEnd(queued.resumedFrom, outcomeStopped(outcomeReasonAuthorization))
 			e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 			return turnFlowReturn
 		}
 
 		if turn.watchErr != nil {
 			e.failAuthorizedTurn(queued.authorization)
-			e.journalTurnEnd(queued.resumedFrom)
+			turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
+			e.journalTurnEnd(queued.resumedFrom, outcomeStopped(outcomeReasonAuthorization))
 			e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 			return turnFlowReturn
 		}
@@ -852,10 +897,8 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		queued.content = turn.session.renderReference(queued.content, queued.reference)
 		queuedPrompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queued.content, queued.turnCtx, queued.reference)
-			queuedPrompt = e.buildSenderPrompt(withVoiceNote(queued.content, queued.fromVoice && !queued.voiceMarked), queued.userID, queued.userName, queued.msgPlatform, queued.msgSessionKey, queued.channelKey)
-			queuedPrompt = e.withSharedMemoryHint(queuedPrompt, turn.replyAgent, &Message{SessionKey: queued.msgSessionKey, ChannelKey: queued.channelKey}, turn.workspaceDir)
-			queuedPrompt = e.withChannelAgentInstructions(queuedPrompt, queued.userID, queued.fromBot, queued.platform, queued.msgSessionKey, turn.session, turn.replyAgent)
+			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
+			queuedPrompt = e.queuedRuntimePrompt(queued, turn.session, turn.replyAgent, turn.workspaceDir)
 		}
 		e.noteCallerTurn(queued.msgSessionKey, queued.msgPlatform, queued.userID, queued.userName, queued.channelKey, queued.fromBot, queued.timerJobID != "" || queued.cronJobID != "", false, false)
 		if !queued.nativeCommand {
@@ -870,7 +913,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		// #618 K1: the running turn's entry now describes this queued message.
 		if id, owned := e.journalQueuedTurn(turn.chainedQueued, turn.sessionKey, turn.workspaceDir, as); owned { // raw text, before the turn blocks
 			if turn.chainedJournalID != "" && turn.chainedJournalID != id {
-				e.journalTurnEnd(turn.chainedJournalID)
+				e.journalTurnEnd(turn.chainedJournalID, outcomeDone()) // the turn before this queued one ended with its result
 			}
 			turn.chainedJournalID = id
 		}
@@ -899,6 +942,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 
 		// Reset per-turn state for the next turn
 		turn.msgID = queued.messageID
+		turn.state.botCaller.Store(nil) // the chained message is not the bot call that started the loop
 		turn.textParts = nil
 		turn.sentReplySegments = nil
 		turn.blockedDraft = ""
@@ -939,7 +983,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		}
 		turn.quietNarration = scheduledTurnUser(queued.userID) && !e.isTeamWorkspaceChat(turn.sessionKey)
 		turn.sp = newStreamPreview(e.turnPreviewCfg(turn.quietNarration), queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), turn.outputCtx, queuedRenderer)
-		turn.cp = newCompactProgressWriter(turn.outputCtx, queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), e.agent.Name(), e.i18n.CurrentLang(), queuedRenderer)
+		turn.cp = newCompactProgressWriter(turn.outputCtx, queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), progressAgentName(e.agent), e.i18n.CurrentLang(), queuedRenderer)
 		turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, queued.platform, turn.sessionKey, queuedRenderer)
 		if workspaceDisplay(e, turn.sessionKey) {
 			startCardsDetailed(queued.platform, queued.replyCtx)
@@ -976,6 +1020,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		}
 
 		turn.session.AddHistory("user", queued.content)
+		emitQueuedMessageEvent(e, turn.sessionKey, &queued)
 		// Persist queued user message immediately (mirror of the
 		// initial AddHistory("user",...) save above).
 		turn.sessions.Save()

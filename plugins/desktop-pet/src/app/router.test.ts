@@ -128,6 +128,28 @@ test('invalid URL and percent encodings return 400 and leave the app service ava
   }
 });
 
+test('the loopback overlay can read plugin state without a desktop token', async () => {
+  const server = await start([
+    {
+      kind: 'prefix',
+      path: '/dsh-pet-7340',
+      handler: (_req, res) => res.end('state'),
+    },
+  ]);
+  try {
+    const url = server.base + '/dsh-pet-7340/state';
+    const metadata = { 'Sec-Fetch-Site': 'same-origin' };
+    const state = await fetch(url, { headers: metadata });
+    assert.equal(state.status, 200);
+    assert.equal(await state.text(), 'state');
+
+    assert.equal((await fetch(url, { method: 'POST', headers: metadata })).status, 403);
+    assert.equal((await fetch(url, { headers: { ...metadata, Origin: 'null' } })).status, 403);
+  } finally {
+    await server.close();
+  }
+});
+
 test('app caps request bodies before plugins/settings and catches synchronous and async handler failures', async () => {
   let calls = 0;
   const logs: string[] = [];

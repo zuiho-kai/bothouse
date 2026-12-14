@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -139,8 +140,10 @@ func saveFeishuSetup(req core.FeishuSetupSaveRequest) error {
 
 // runSetupOnly serves the web wizard when config.toml has no projects yet, so
 // a fresh install can be configured from the browser. After the wizard saves,
-// "restart" re-executes cc-connect with the new config.
-func runSetupOnly(cfg *config.Config, configPath string, release func()) {
+// "restart" re-executes cc-connect with the new config. It returns true when the caller should go on
+// starting the bridge in this same process instead, the instance lock still held (continueInProcess).
+func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
+	started := executableInfo()
 	port := cfg.Management.Port
 	if port <= 0 {
 		port = 9820 // 来源：沿用 main.go 管理接口的默认端口
@@ -202,6 +205,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 	if err != nil {
 		slog.Error("gate team synchronization failed; local gate not started, setup wizard continues", "error", err)
 	}
+	publishHubTeamRuntime(cfg)
 	stopDSHWeb := core.StartDSHWebSupervisor(cfg.DataDir, configWizardStore{})
 	// The sign-in link carries the token: it goes into a file only you can read and into the
 	// browser; the terminal only shows it when no browser could be opened.
@@ -210,14 +214,17 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 	if err := os.WriteFile(linkFile, []byte(link+"\n"), 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "cannot write %s: %v\n", linkFile, err)
 	}
-	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH()
-	// #2185: a fresh install opens the channel page and is chatting at once; the wizard stays for Discord and the rest.
+	// #2453: the desktop app (tray) shows its own window on the channel page (desktop_window.go
+	// openDesktopAtLaunch); a browser tab beside it would be a second copy.
+	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH() && !core.DesktopTray()
+	// #2590: a fresh install opens the wizard, whose first page offers the channel page (直接在这里用, the default) and
+	// the chat platforms. A machine that picked the channel page opens it again here.
 	// #2195: start the downloads the first apply needs (uv, Python) now, not when the page applies the members
 	go core.PrefetchFirstRunTools(cfg.DataDir)
 	if page, err := startChannelPageFn(configPath); err == nil {
 		announceChannelPage(page.URL, linkFile, tryBrowser)
 	} else {
-		if err != errChannelPageNotFresh {
+		if err != errChannelPageNotFresh && err != errChannelPageNotChosen {
 			fmt.Fprintf(os.Stderr, "channel page not started (%v); opening the setup wizard instead\n", err)
 		}
 		announceSetupWizard(link, linkFile, port, tryBrowser)
@@ -242,11 +249,29 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 		gateSup.Stop()
 		release()
 	case <-core.RestartCh:
+		// #3218: a first apply (only members added) must not close the API the channel page is still using.
+		// The desktop keeps the roles in this process then; the management server goes with them, so the
+		// page's next request lands on the same listener instead of a refused connection.
+		if continueInProcessFn(configPath, started) {
+			slog.Info("setup done: starting the roles in this process, the management API stays up")
+			stopDSHWeb()
+			gateSup.Stop()
+			core.HandOverSetupManagementServer(srv)
+			return true
+		}
 		slog.Info("shutdown requested", "source", "restart_command")
 		stopDSHWeb()
 		srv.Stop()
 		gateSup.Stop()
 		release()
+		// #2590: the wizard set up a chat platform. The desktop window's 对话 page is the channel page, so it
+		// comes up with the restarted bridge, as it did when it was started before the wizard.
+		if !needsSetup(configPath) {
+			core.WantChannelPage()
+		}
+		if core.DesktopTray() {
+			rememberDesktopWindowForRestart()
+		}
 		exe, err := os.Executable()
 		if err == nil {
 			err = restartProcess(core.BinaryFromBackupPath(exe))
@@ -256,18 +281,51 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 			os.Exit(1)
 		}
 	}
+	return false
+}
+
+func executableInfo() os.FileInfo {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	fi, err := os.Stat(exe)
+	if err != nil {
+		return nil
+	}
+	return fi
+}
+
+// continueInProcess (#2590, #3218): the wizard just wrote this machine's first roles and asked to restart.
+// The restart is an exec of the same binary — same PID, same window, same foreground — so the roles can start
+// here instead: the management API the channel page is polling goes with them, and whoever is typing a first
+// message is not cut off. An update (the program file was replaced) still execs into the new binary, and so does
+// a save that left no project behind (starting here would serve an empty bridge). The desktop without the
+// channel page still execs so its window moves on to the management panel (#2590).
+func continueInProcess(configPath string, started os.FileInfo) bool {
+	now := executableInfo()
+	if needsSetup(configPath) || started == nil || now == nil ||
+		!os.SameFile(started, now) || !started.ModTime().Equal(now.ModTime()) {
+		return false
+	}
+	return !core.DesktopTray() || core.ChannelPageWanted()
 }
 
 func setupLinkFile(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "setup-link.txt")
 }
 
-var errChannelPageNotFresh = errors.New("not a fresh install")
+var (
+	errChannelPageNotFresh  = errors.New("not a fresh install")
+	errChannelPageNotChosen = errors.New("the channel page was not picked yet")
+)
 
 // startChannelPageFn is swapped in tests (they do not start node).
 var startChannelPageFn = startChannelPageFirst
 
-// startChannelPageFirst: on a fresh install (no DSH set up for this machine), start the standalone channel page.
+// startChannelPageFirst: start the standalone channel page when this machine uses it (no DSH set up for it). A fresh
+// install has not picked it yet: the page adds the local CLIs as roles and restarts the bridge, which would throw out
+// whoever is filling in a platform, so it only starts from the wizard (core handleSetupChannelPage, #2590).
 // DSH is checked first also when the marker is there: a machine that once ran the page and has DSH set up
 // since (or a DSH holding the channels) keeps DSH; the marker is dropped so the page is not kept up beside
 // it (#2190 审查 10).
@@ -275,6 +333,9 @@ func startChannelPageFirst(configPath string) (core.ChannelPage, error) {
 	if core.ChannelPageYieldsToDSH() {
 		core.DropChannelPage("DSH serves this machine's channels")
 		return core.ChannelPage{}, errChannelPageNotFresh
+	}
+	if !core.ChannelPageWanted() {
+		return core.ChannelPage{}, errChannelPageNotChosen
 	}
 	return core.StartChannelPage(context.Background(), configPath)
 }
@@ -364,8 +425,8 @@ func pruneRetiredHooks(cli, workDir string) {
 }
 
 // startSetupWizard serves only the setup wizard for a config without projects
-// (writing the first-run config when there is none). lock is already held.
-func startSetupWizard(configPath string, release func()) {
+// (writing the first-run config when there is none). lock is already held. True: go on starting the bridge.
+func startSetupWizard(configPath string, release func()) bool {
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		if err := bootstrapSetupConfig(configPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Error creating config: %v\n", err)
@@ -384,11 +445,14 @@ func startSetupWizard(configPath string, release func()) {
 	// #1727: this path returns into the wizard instead of continuing through main.go's startup,
 	// so the upgrade refresh of installed hook scripts has to happen here too.
 	refreshInstalledHookScripts(pc.DataDir)
-	runSetupOnlyFn(pc, configPath, release)
+	return runSetupOnlyFn(pc, configPath, release)
 }
 
 // runSetupOnlyFn is the blocking wizard server; swapped in tests.
 var runSetupOnlyFn = runSetupOnly
+
+// continueInProcessFn is the exec-or-continue decision; swapped in tests that do not run a tray.
+var continueInProcessFn = continueInProcess
 
 // needsSetup: no config yet, or a config without any [[projects]].
 func needsSetup(configPath string) bool {
@@ -548,6 +612,17 @@ func runSetup(args []string) {
 		if hint := setupCLIsHint(core.SystemLanguage(), clis); hint != "" {
 			fmt.Fprintln(os.Stderr, hint) // stdout stays the JSON list
 		}
+	case "supported":
+		_ = enc.Encode(core.SupportedCLIs())
+	case "dsh-models":
+		ctx, cancel := context.WithTimeout(context.Background(), dshModelProbeTimeout)
+		defer cancel()
+		routes, err := probeDSHModelRoutes(ctx)
+		if err != nil {
+			fail(err)
+			return
+		}
+		_ = enc.Encode(routes)
 	case "matrix":
 		_ = enc.Encode(map[string]any{"vendors": core.WizardVendors, "matrix": core.VendorMatrix()})
 	case "dsh":
@@ -605,8 +680,11 @@ func runSetup(args []string) {
 			fail(err)
 		}
 		var req core.WizardRequest
-		if err := json.Unmarshal(raw, &req); err != nil {
-			fail(fmt.Errorf("invalid JSON: %w", err))
+		// A misspelled field would otherwise be dropped and the apply run on defaults with ok: true.
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			fail(fmt.Errorf("invalid JSON: %w (run \"bothouse setup apply -h\" for the fields)", err))
 		}
 		if *dryRun {
 			req.DryRun = true
@@ -655,6 +733,9 @@ func wizardApplyCLI(req core.WizardRequest, configFile string) (*core.WizardResu
 		}
 		dataDir = cfg.DataDir
 		wikiSub = subWikiScript(cfg)
+		// #2590: the saved gate port is this install's. Without it the apply planned from 9930 and, with another
+		// install's gate there, saved a new port every time, which restarted the bridge on every channel page start.
+		core.SetLocalGatePort(cfg.Gate.Port)
 	}
 	env := core.WizardEnv{Store: store, DataDir: dataDir, AlwaysWriteCmd: true, WikiSubScript: wikiSub, CLIs: wizardCLIs}
 	if sock := resolveSocketPath(dataDir); !req.DryRun && fileExistsCmd(sock) && instanceRunning(config.ConfigPath) {

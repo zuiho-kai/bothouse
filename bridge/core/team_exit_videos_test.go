@@ -219,16 +219,16 @@ func TestNoVideoDoesNotBypassReviewAsk(t *testing.T) {
 	t.Run("no_video with review link passes", func(t *testing.T) {
 		body := "#1 背景：复核候选文稿，看不到之前生成的视频。\n页面已更新。\n要你做的：请核对页面改动。\n给你的：https://example.com/preview\n我加的：无\n"
 		e, p, _ := heldVideoFixture(t, body, "")
+		if rec := e.heldReportFor(1); rec == nil || !rec.ShownAt.IsZero() || len(p.sentTo("discord:chat1")) != 0 {
+			t.Fatalf("linked report was not held unseen: %+v", rec)
+		}
 		w := verdictPassCall(t, e, 1, "逐条：已核对", true)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d %q, want 200", w.Code, w.Body.String())
 		}
 		got := p.sentTo("discord:chat1")
-		if len(got) != 2 || !strings.HasPrefix(got[0], "🔍 验收中 #1") {
-			t.Fatalf("posts = %q, want the 验收中 post (the link is a product) then the passed report", got)
-		}
-		if passed := got[1:]; len(passed) != 1 || !strings.HasPrefix(passed[0], "#1 验收通过") {
-			t.Fatalf("passed report posts = %q, want 1 starting with 「#1 验收通过」", passed)
+		if len(got) != 1 || !strings.HasPrefix(got[0], "③做完【验证任务】已完成。") {
+			t.Fatalf("posts = %q, want one accepted report", got)
 		}
 	})
 }

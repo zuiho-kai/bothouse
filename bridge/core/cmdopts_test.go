@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -301,9 +302,14 @@ func TestParseConfigEnv(t *testing.T) {
 			want: []string{"FOO=bar", "BAZ=qux"},
 		},
 		{
-			name: "env map any with non-string value is skipped",
-			opts: map[string]any{"env": map[string]any{"FOO": "bar", "NUM": 42}},
-			want: []string{"FOO=bar"},
+			name: "TOML integers and booleans",
+			opts: map[string]any{"env": map[string]any{"PORT": int64(8080), "DEBUG": true}},
+			want: []string{"PORT=8080", "DEBUG=true"},
+		},
+		{
+			name: "native integers and decimal floats",
+			opts: map[string]any{"env": map[string]any{"NUM": -42, "RATIO": 1e-7}},
+			want: []string{"NUM=-42", "RATIO=0.0000001"},
 		},
 		{
 			name: "env empty map",
@@ -326,6 +332,33 @@ func TestParseConfigEnv(t *testing.T) {
 			got := ParseConfigEnv(tt.opts)
 			if !equalStrings(got, tt.want) {
 				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseConfigEnv_WarnsForUnsupportedValues(t *testing.T) {
+	for key, value := range map[string]any{
+		"ARRAY": []any{"item"},
+		"TABLE": map[string]any{"nested": "value"},
+		// TOML accepts inf and nan; they are not usable env values and would break JSON config comparison.
+		"INF": math.Inf(1),
+		"NAN": math.NaN(),
+	} {
+		t.Run(key, func(t *testing.T) {
+			buf, restore := captureSlog(t)
+			defer restore()
+
+			got := ParseConfigEnv(map[string]any{"env": map[string]any{"FOO": "bar", key: value}})
+			if !equalStrings(got, []string{"FOO=bar"}) {
+				t.Errorf("got %v, want [FOO=bar]", got)
+			}
+			var rec map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+				t.Fatalf("expected one warning for %s, got %q: %v", key, buf.String(), err)
+			}
+			if rec["level"] != "WARN" || rec["key"] != key {
+				t.Errorf("expected warning for %s, got %s", key, buf.String())
 			}
 		})
 	}

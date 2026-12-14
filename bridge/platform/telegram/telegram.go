@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,6 +110,8 @@ type botFactory func(token string, onUpdate func(context.Context, *models.Update
 type Platform struct {
 	token                 string
 	allowFrom             string
+	liveMu                sync.RWMutex
+	startOpts             map[string]any
 	groupReplyAll         bool
 	shareSessionInChannel bool
 	enableReactions       bool
@@ -185,6 +190,7 @@ func New(opts map[string]any) (core.Platform, error) {
 	return &Platform{
 		token:                 token,
 		allowFrom:             allowFrom,
+		startOpts:             maps.Clone(opts),
 		groupReplyAll:         groupReplyAll,
 		shareSessionInChannel: shareSessionInChannel,
 		enableReactions:       enableReactions,
@@ -193,7 +199,29 @@ func New(opts map[string]any) (core.Platform, error) {
 	}, nil
 }
 
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+// ReloadOptions applies allow_from live without reconnecting.
+func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	return core.ReloadAllowFromOption(&p.liveMu, &p.allowFrom, p.startOpts, opts)
+}
+
 func (p *Platform) Name() string { return "telegram" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 // ProgressStyle reports the streaming-progress style for this platform.
 //
@@ -430,7 +458,7 @@ func (p *Platform) handleMessage(ctx context.Context, msg *models.Message) {
 	channelKey := buildChannelKey(msg.Chat.ID, threadID)
 
 	userID := strconv.FormatInt(msg.From.ID, 10)
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(p.allowFromCSV(), userID) {
 		slog.Debug("telegram: message from unauthorized user", "user", userID)
 		return
 	}
@@ -822,7 +850,7 @@ func (p *Platform) handleCallbackQuery(ctx context.Context, cb *models.CallbackQ
 	msgID := msg.ID
 	userID := strconv.FormatInt(cb.From.ID, 10)
 
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(p.allowFromCSV(), userID) {
 		slog.Debug("telegram: callback from unauthorized user", "user", userID)
 		return
 	}
@@ -1547,6 +1575,14 @@ func (p *Platform) UpdateMessage(ctx context.Context, previewHandle any, content
 // Telegram's limit is 4096 characters for text messages.
 const telegramMaxMessageLen = 4096
 
+var reHTMLTag = regexp.MustCompile(`<[^>]+>`)
+
+// htmlToPlain undoes MarkdownToSimpleHTML for the plain-text retry, so a chunk
+// Telegram can't parse isn't shown with raw tags and entities.
+func htmlToPlain(s string) string {
+	return html.UnescapeString(reHTMLTag.ReplaceAllString(s, ""))
+}
+
 // sendChunked splits a message that's too long and sends it as multiple messages.
 // It uses SplitMessageCodeFenceAware to respect code block boundaries.
 func (p *Platform) sendChunked(ctx context.Context, bot telegramBot, rc replyContext, html string) error {
@@ -1564,7 +1600,7 @@ func (p *Platform) sendChunked(ctx context.Context, bot telegramBot, rc replyCon
 		if _, err := bot.SendMessage(ctx, params); err != nil {
 			// If HTML fails, try plain text
 			if strings.Contains(err.Error(), "can't parse") {
-				params.Text = chunk
+				params.Text = htmlToPlain(chunk)
 				params.ParseMode = ""
 				if _, err2 := bot.SendMessage(ctx, params); err2 != nil {
 					return fmt.Errorf("telegram: send chunk %d: %w", i, err2)
@@ -1595,7 +1631,7 @@ func (p *Platform) sendChunkedWithButtons(ctx context.Context, bot telegramBot, 
 		if _, err := bot.SendMessage(ctx, params); err != nil {
 			// If HTML fails, try plain text
 			if strings.Contains(err.Error(), "can't parse") {
-				params.Text = chunk
+				params.Text = htmlToPlain(chunk)
 				params.ParseMode = ""
 				if _, err2 := bot.SendMessage(ctx, params); err2 != nil {
 					return fmt.Errorf("telegram: send chunk %d: %w", i, err2)

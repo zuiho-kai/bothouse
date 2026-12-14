@@ -303,7 +303,7 @@ func applyWizardProject(doc map[string]any, o WizardProjectOptions) error {
 	if err != nil {
 		return err
 	}
-	if o.AgentType != "" {
+	if o.AgentType != "" && !standsInFor(agentOpts, o.AgentType) {
 		agent["type"] = o.AgentType
 	}
 	if o.WorkDir != "" {
@@ -407,6 +407,14 @@ func applyWizardProject(doc map[string]any, o WizardProjectOptions) error {
 		agentOpts["provider"] = o.Provider.Name
 	}
 	return nil
+}
+
+// standsInFor: an app runs this role's CLI through its own ACP agent, marked by env BOTHOUSE_STANDS_IN_FOR
+// (see acp.Agent.StandsInFor). The channel page applies its members again on every start; that must not
+// move the role back.
+func standsInFor(agentOpts map[string]any, agentType string) bool {
+	env, _ := agentOpts["env"].(map[string]any)
+	return env["BOTHOUSE_STANDS_IN_FOR"] == agentType
 }
 
 // defaultFeishuDirectCodex applies to newly provisioned, single-platform roles.

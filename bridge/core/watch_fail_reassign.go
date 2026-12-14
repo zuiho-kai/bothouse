@@ -37,7 +37,11 @@ func (e *Engine) reassignFailedWork(a idleAssignment, h TeamHandoff) bool {
 	plat, _, _ := strings.Cut(a.key, ":")
 	sender := e.watchSender(h)
 	if p := sender.lookupReadyPlatform(plat); p != nil {
-		text := sender.i18n.Tf(MsgWatchFailReassigned, e.DisplayName(), h.Title, target.DisplayName())
+		msg := MsgWatchFailReassigned
+		if h.Idle.Hopeless {
+			msg = MsgWatchHopelessReassigned
+		}
+		text := sender.i18n.Tf(msg, e.DisplayName(), h.Title, target.DisplayName())
 		if err := newHandoffWatch(sender).sendOwner(p, h, text); err != nil {
 			slog.Warn("watch reassign: notice failed", "error", err)
 		}
@@ -49,7 +53,7 @@ func (e *Engine) reassignFailedWork(a idleAssignment, h TeamHandoff) bool {
 // failedWork: the quota-takeover record of a's work (its board item, else its handoff).
 func (e *Engine) failedWork(a idleAssignment, h TeamHandoff) (quotaWork, bool) {
 	board := h.Board // #699 D: the id the claim recorded, never a number read from the title
-	for _, w := range e.quotaWorkItems() {
+	for _, w := range quotaWorkItemsOpt(e, true) {
 		if w.Task != "" {
 			continue // a public task's owner moves with its handoff, not on its own
 		}

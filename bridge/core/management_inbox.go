@@ -9,27 +9,30 @@ import (
 	"strings"
 )
 
-// The panel's inbox: everything that waits on the user, from every bot and chat, on one page.
-// Two sources, both existing state: board items paused on a question the lead passed to the user
-// (board.jsonl + asks/<id>.md, the same rows the 「等你看」 board line shows) and the permission
-// prompts a running turn is blocked on (interactiveState.pending, memory only). Answering goes the
-// same way as answering in the channel: deliverAskAnswer for a question, handlePendingPermission
-// for a prompt.
+// The panel's inbox combines user decisions, permission prompts, verified results and unresolved
+// exceptions from existing task and report state. Results and exceptions link to the original task.
+// Answers use deliverAskAnswer for task questions and handlePendingPermission for prompts.
 //
 //	GET  /api/v1/team/inbox          → {"items": [inboxItem…]}
 //	POST /api/v1/team/inbox/answer   {"id": "ask:<board id>", "answer": "…"}
 //	POST /api/v1/team/inbox/answer   {"id": "perm:<approval id>", "decision": "allow"|"deny"} or {"answer": "…"} for a question card
 
 type inboxItem struct {
-	ID          string `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
-	Kind        string `json:"kind"` // "ask", "permission", "question"
-	Project     string `json:"project"`
-	Title       string `json:"title"`
-	Text        string `json:"text"`
-	Channel     string `json:"channel"` // "<platform>:<id>"
-	ChannelName string `json:"channel_name"`
-	Who         string `json:"who,omitempty"`
-	At          string `json:"at,omitempty"`
+	ID            string        `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
+	Kind          string        `json:"kind"` // "ask", "permission", "question", "result", "exception"
+	Project       string        `json:"project"`
+	Title         string        `json:"title"`
+	Text          string        `json:"text"`
+	Channel       string        `json:"channel"` // "<platform>:<id>"
+	ChannelName   string        `json:"channel_name"`
+	Who           string        `json:"who,omitempty"`
+	At            string        `json:"at,omitempty"`
+	Question      *UserQuestion `json:"question,omitempty"`
+	QuestionIndex int           `json:"question_index"`
+	BoardID       int           `json:"board_id,omitempty"`
+	TaskURL       string        `json:"task_url,omitempty"`
+
+	Metrics *teamTaskMetrics `json:"metrics,omitempty"`
 }
 
 func (m *ManagementServer) inboxEngines() []*Engine {
@@ -93,7 +96,7 @@ func inboxAsks(engines []*Engine) []inboxItem {
 			ID: "ask:" + strconv.Itoa(it.ID), Kind: "ask", Project: lead.name,
 			Title: "#" + strconv.Itoa(it.ID) + " " + title, Text: text,
 			Channel: chatOf(chat), ChannelName: inboxChannelName(lead, chat),
-			Who: it.Who, At: it.PausedAt,
+			Who: it.Who, At: it.PausedAt, BoardID: it.ID, TaskURL: inboxTaskURL(&it),
 		})
 	}
 	return out
@@ -157,6 +160,10 @@ func inboxPending(e *Engine) []inboxItem {
 		s := states[k]
 		s.mu.Lock()
 		p := s.pending
+		var qi int
+		if p != nil {
+			qi = p.CurrentQuestion
+		}
 		s.mu.Unlock()
 		if p == nil || p.ApprovalID == "" {
 			continue
@@ -164,11 +171,11 @@ func inboxPending(e *Engine) []inboxItem {
 		it := inboxItem{ID: "perm:" + p.ApprovalID, Project: e.name, Channel: chatOf(k), ChannelName: inboxChannelName(e, k)}
 		if len(p.Questions) > 0 {
 			it.Kind = "question"
-			qi := p.CurrentQuestion
 			if qi < 0 || qi >= len(p.Questions) {
 				qi = 0
 			}
 			q := p.Questions[qi]
+			it.Question, it.QuestionIndex = &q, qi
 			it.Title = q.Question
 			var b strings.Builder
 			b.WriteString(q.Question)
@@ -207,11 +214,7 @@ func findPendingByApproval(e *Engine, approvalID string) (string, *interactiveSt
 }
 
 // answerPendingFromPanel answers a pending prompt the way a button click in its channel does.
-func answerPendingFromPanel(e *Engine, approvalID, content string) error {
-	key, s, _ := findPendingByApproval(e, approvalID)
-	if s == nil {
-		return errInboxGone
-	}
+func answerPendingFromPanel(e *Engine, key string, s *interactiveState, pending *pendingPermission, content string, questionIndex int) error {
 	s.mu.Lock()
 	p, rc := s.platform, s.replyCtx
 	s.mu.Unlock()
@@ -219,7 +222,7 @@ func answerPendingFromPanel(e *Engine, approvalID, content string) error {
 		return errors.New("the prompt's chat is not reachable")
 	}
 	msg := &Message{Platform: p.Name(), SessionKey: key, ReplyCtx: rc, Content: content, IsPermissionResponse: true}
-	if !e.handlePendingPermission(p, msg, content, key) {
+	if !pending.answer(e, p, msg, s, content, &questionIndex) {
 		return errInboxGone
 	}
 	return nil
@@ -294,6 +297,13 @@ func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
 	for _, e := range engines {
 		items = append(items, inboxPending(e)...)
 	}
+	items = append(items, inboxReports(engines)...)
+	metrics := readTeamTaskMetrics(engines)
+	for index := range items {
+		if items[index].BoardID > 0 {
+			items[index].Metrics = metrics[items[index].BoardID]
+		}
+	}
 	mgmtJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -303,9 +313,10 @@ func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body struct {
-		ID       string `json:"id"`
-		Answer   string `json:"answer"`
-		Decision string `json:"decision"`
+		QuestionIndex int    `json:"question_index"`
+		ID            string `json:"id"`
+		Answer        string `json:"answer"`
+		Decision      string `json:"decision"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		mgmtError(w, http.StatusBadRequest, "invalid JSON body")
@@ -342,8 +353,8 @@ func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Requ
 		}
 		err = errInboxGone
 		for _, e := range engines {
-			if _, s, _ := findPendingByApproval(e, ref); s != nil {
-				err = answerPendingFromPanel(e, ref, content)
+			if key, s, pending := findPendingByApproval(e, ref); s != nil {
+				err = answerPendingFromPanel(e, key, s, pending, content, body.QuestionIndex)
 				break
 			}
 		}

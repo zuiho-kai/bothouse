@@ -15,6 +15,34 @@ type UserRole struct {
 	RateLimitCfg *RateLimitCfg   // nil = no role-specific limit; use global fallback
 }
 
+// DefaultUserRoleName is the fallback role name when default_role is omitted.
+const DefaultUserRoleName = "member"
+
+// NormalizeDefaultRole returns role or DefaultUserRoleName when role is empty.
+func NormalizeDefaultRole(role string) string {
+	if role == "" {
+		return DefaultUserRoleName
+	}
+	return role
+}
+
+// DefaultRoleRateLimit builds a RateLimitCfg using standard defaults
+// when either maxMessages or windowSecs is omitted.
+func DefaultRoleRateLimit(maxMessages, windowSecs *int) *RateLimitCfg {
+	// source: default 20 msgs / 60s window shared by role config and management API.
+	maxMsgs, winSecs := 20, 60
+	if maxMessages != nil {
+		maxMsgs = *maxMessages
+	}
+	if windowSecs != nil {
+		winSecs = *windowSecs
+	}
+	return &RateLimitCfg{
+		MaxMessages: maxMsgs,
+		Window:      time.Duration(winSecs) * time.Second,
+	}
+}
+
 // RoleInput is the configuration data used to build a UserRoleManager.
 type RoleInput struct {
 	Name             string
@@ -46,34 +74,20 @@ func NewUserRoleManager() *UserRoleManager {
 	}
 }
 
-// Configure replaces the role configuration. Should be called on a fresh manager
-// before passing to Engine.SetUserRoles().
-func (m *UserRoleManager) Configure(defaultRole string, roles []RoleInput) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	// Stop any existing limiters
-	for _, rl := range m.limiters {
-		rl.Stop()
-	}
-
-	m.defaultRole = defaultRole
-	m.roleMap = make(map[string]*UserRole, len(roles))
-	m.limiters = make(map[string]*RateLimiter, len(roles))
-	m.roles = make([]roleEntry, 0, len(roles))
-
-	// Sort roles by name for deterministic iteration order
+func normalizeRolePolicy(roles []RoleInput) ([]roleEntry, map[string]*UserRole) {
 	sorted := make([]RoleInput, len(roles))
 	copy(sorted, roles)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 
+	roleMap := make(map[string]*UserRole, len(sorted))
+	entries := make([]roleEntry, 0, len(sorted))
 	for _, ri := range sorted {
 		role := &UserRole{
 			Name:         ri.Name,
 			DisabledCmds: resolveDisabledCmds(ri.DisabledCommands),
 			RateLimitCfg: ri.RateLimit,
 		}
-		m.roleMap[ri.Name] = role
+		roleMap[ri.Name] = role
 
 		entry := roleEntry{roleName: ri.Name}
 		for _, uid := range ri.UserIDs {
@@ -86,8 +100,74 @@ func (m *UserRoleManager) Configure(defaultRole string, roles []RoleInput) {
 				entry.userIDs[strings.ToLower(uid)] = true
 			}
 		}
-		m.roles = append(m.roles, entry)
+		entries = append(entries, entry)
+	}
+	return entries, roleMap
+}
 
+func snapshotRoleEntries(defaultRole string, entries []roleEntry, roleMap map[string]*UserRole) map[string]any {
+	roles := make(map[string]any, len(entries))
+	for _, entry := range entries {
+		role := roleMap[entry.roleName]
+
+		userIDs := make([]string, 0)
+		if entry.wildcard {
+			userIDs = append(userIDs, "*")
+		}
+		for id := range entry.userIDs {
+			userIDs = append(userIDs, id)
+		}
+		sort.Strings(userIDs)
+
+		disabledCmds := make([]string, 0, len(role.DisabledCmds))
+		for cmd := range role.DisabledCmds {
+			disabledCmds = append(disabledCmds, cmd)
+		}
+		sort.Strings(disabledCmds)
+
+		roleData := map[string]any{
+			"user_ids":          userIDs,
+			"disabled_commands": disabledCmds,
+		}
+		if role.RateLimitCfg != nil {
+			roleData["rate_limit"] = map[string]any{
+				"max_messages": role.RateLimitCfg.MaxMessages,
+				"window_secs":  int(role.RateLimitCfg.Window / time.Second),
+			}
+		}
+		roles[entry.roleName] = roleData
+	}
+
+	return map[string]any{
+		"configured":   true,
+		"default_role": defaultRole,
+		"roles":        roles,
+	}
+}
+
+// SnapshotRoleInputs returns the normalized Snapshot representation of role inputs
+// without starting rate limiter goroutines.
+func SnapshotRoleInputs(defaultRole string, roles []RoleInput) map[string]any {
+	entries, roleMap := normalizeRolePolicy(roles)
+	return snapshotRoleEntries(defaultRole, entries, roleMap)
+}
+
+// Configure replaces the role configuration. Should be called on a fresh manager
+// before passing to Engine.SetUserRoles().
+func (m *UserRoleManager) Configure(defaultRole string, roles []RoleInput) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// Stop any existing limiters
+	for _, rl := range m.limiters {
+		rl.Stop()
+	}
+
+	m.defaultRole = defaultRole
+	m.roles, m.roleMap = normalizeRolePolicy(roles)
+	m.limiters = make(map[string]*RateLimiter, len(roles))
+
+	for _, ri := range roles {
 		// Create per-role rate limiter if configured
 		if ri.RateLimit != nil && ri.RateLimit.MaxMessages > 0 {
 			m.limiters[ri.Name] = NewRateLimiter(ri.RateLimit.MaxMessages, ri.RateLimit.Window)
@@ -159,44 +239,7 @@ func (m *UserRoleManager) Snapshot() map[string]any {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
-	roles := make(map[string]any, len(m.roles))
-	for _, entry := range m.roles {
-		role := m.roleMap[entry.roleName]
-
-		userIDs := make([]string, 0)
-		if entry.wildcard {
-			userIDs = append(userIDs, "*")
-		}
-		for id := range entry.userIDs {
-			userIDs = append(userIDs, id)
-		}
-		sort.Strings(userIDs)
-
-		disabledCmds := make([]string, 0, len(role.DisabledCmds))
-		for cmd := range role.DisabledCmds {
-			disabledCmds = append(disabledCmds, cmd)
-		}
-		sort.Strings(disabledCmds)
-
-		roleData := map[string]any{
-			"user_ids":          userIDs,
-			"disabled_commands": disabledCmds,
-		}
-		if role.RateLimitCfg != nil {
-			roleData["rate_limit"] = map[string]any{
-				"max_messages": role.RateLimitCfg.MaxMessages,
-				"window_secs":  int(role.RateLimitCfg.Window / time.Second),
-			}
-		}
-		roles[entry.roleName] = roleData
-	}
-
-	return map[string]any{
-		"configured":   true,
-		"default_role": m.defaultRole,
-		"roles":        roles,
-	}
+	return snapshotRoleEntries(m.defaultRole, m.roles, m.roleMap)
 }
 
 // ValidateRoleInputs checks role inputs for consistency: duplicate user IDs,

@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/chenhg5/cc-connect/core"
@@ -68,5 +69,18 @@ func TestWorkspaceAgentOptions(t *testing.T) {
 	}
 	if got, _ := opts["display_name"].(string); got != "Copilot ACP" {
 		t.Fatalf("display_name = %q, want Copilot ACP", got)
+	}
+}
+
+func TestSetEnvVarReplacesConfiguredValue(t *testing.T) {
+	a := &Agent{staticEnv: map[string]string{"K": "old", "O": "1"}, extraEnv: []string{"K=old", "O=1"}}
+	a.SetEnvVar("K", "new")
+	a.SetEnvVar("N", "x")
+	if a.staticEnv["K"] != "new" || a.staticEnv["N"] != "x" || a.staticEnv["O"] != "1" {
+		t.Fatalf("staticEnv = %v", a.staticEnv)
+	}
+	got := strings.Join(a.extraEnv, ",")
+	if got != "O=1,K=new,N=x" {
+		t.Fatalf("extraEnv = %s", got)
 	}
 }

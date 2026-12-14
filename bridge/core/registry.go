@@ -8,17 +8,24 @@ type PlatformFactory func(opts map[string]any) (Platform, error)
 // AgentFactory creates an Agent from config options.
 type AgentFactory func(opts map[string]any) (Agent, error)
 
+type agentRegistration struct {
+	factory AgentFactory
+	modes   []PermissionModeInfo
+}
+
 var (
 	platformFactories = make(map[string]PlatformFactory)
-	agentFactories    = make(map[string]AgentFactory)
+	agentFactories    = make(map[string]agentRegistration)
 )
 
 func RegisterPlatform(name string, factory PlatformFactory) {
 	platformFactories[name] = factory
 }
 
-func RegisterAgent(name string, factory AgentFactory) {
-	agentFactories[name] = factory
+// RegisterAgent records static permission modes without starting a CLI. Agents
+// that discover modes during a handshake expose them on the running project.
+func RegisterAgent(name string, factory AgentFactory, modes ...PermissionModeInfo) {
+	agentFactories[name] = agentRegistration{factory: factory, modes: modes}
 }
 
 func CreatePlatform(name string, opts map[string]any) (Platform, error) {
@@ -50,7 +57,7 @@ func ListRegisteredPlatforms() []string {
 }
 
 func CreateAgent(name string, opts map[string]any) (Agent, error) {
-	f, ok := agentFactories[name]
+	registration, ok := agentFactories[name]
 	if !ok {
 		available := make([]string, 0, len(agentFactories))
 		for k := range agentFactories {
@@ -58,5 +65,5 @@ func CreateAgent(name string, opts map[string]any) (Agent, error) {
 		}
 		return nil, fmt.Errorf("unknown agent %q, available: %v", name, available)
 	}
-	return f(opts)
+	return registration.factory(opts)
 }

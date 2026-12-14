@@ -18,8 +18,30 @@ export const AVATAR_SETS: Record<AvatarStyle, Record<Family, string>> = {
   brand: { claude: 'brand-claude', gpt: 'brand-openai', deepseek: 'brand-deepseek', gemini: 'brand-gemini', grok: 'brand-grok', minimax: 'brand-minimax' },
   chibi: { claude: 'orange', gpt: 'dragon', deepseek: 'whale', gemini: 'rainbow', grok: 'grok', minimax: 'lanxi' },
 }
+/** Software/CLI-specific icons under collab/avatars/, checked ahead of model in brand mode. */
+const CLI_BRAND_SLUGS: Readonly<Record<string, string>> = {
+  claude: 'brand-claude',
+  claudecode: 'brand-claude',
+  codex: 'brand-openai',
+  dsh: 'brand-deepseek',
+  deepseek: 'brand-deepseek',
+  gemini: 'brand-gemini',
+  antigravity: 'brand-antigravity',
+  grok: 'brand-grok',
+  minimax: 'brand-minimax',
+  opencode: 'brand-opencode',
+  cursor: 'brand-cursor',
+  copilot: 'brand-copilot',
+  kimi: 'brand-kimi',
+  qoder: 'brand-qoder',
+  iflow: 'brand-iflow',
+  pi: 'brand-pi',
+  workbuddy: 'brand-workbuddy',
+}
+/** Generic multi-model transports fall back to model/name matching rather than overriding model brand. */
+const GENERIC_CLIS = new Set(['acp', 'tmux', 'reasonix', 'external'])
 /** Every image the plugin serves under collab/avatars/ (both sets). */
-const SERVED: readonly string[] = [...AVATARS, ...Object.values(AVATAR_SETS.brand)]
+const SERVED: readonly string[] = [...new Set([...AVATARS, ...Object.values(AVATAR_SETS.brand), ...Object.values(CLI_BRAND_SLUGS)])]
 
 export function normalizeAvatarStyle(v: unknown): AvatarStyle {
   return v === 'chibi' ? 'chibi' : DEFAULT_AVATAR_STYLE
@@ -41,32 +63,50 @@ export function matchAvatarSlug(opts: AvatarOptions, style: AvatarStyle = DEFAUL
   if (opts.avatar && SERVED.includes(opts.avatar)) {
     return opts.avatar
   }
+  const cli = (opts.cli || '').trim().toLowerCase()
+  const model = (opts.model || '').toLowerCase()
+  if (style === 'brand') {
+    if (cli && !GENERIC_CLIS.has(cli) && CLI_BRAND_SLUGS[cli]) {
+      return CLI_BRAND_SLUGS[cli]
+    }
+    const family = matchFamilyFromModel(model)
+    if (family !== undefined) return AVATAR_SETS.brand[family]
+    if (model.includes('minimax') || model.includes('abab')) return 'brand-minimax'
+    if (model.includes('kimi') || model.includes('moonshot')) return 'brand-kimi'
+  }
   const family = matchFamily(opts)
   return family === undefined ? undefined : AVATAR_SETS[style][family]
 }
 
+function matchFamilyFromModel(model: string): Family | undefined {
+  if (!model) return undefined
+  if (model.includes('claude') || model.includes('opus') || model.includes('sonnet') || model.includes('haiku')) return 'claude'
+  if (model.includes('gpt') || model.includes('codex') || model.includes('o1') || model.includes('o3') || model.includes('o4') || model.includes('chatgpt')) return 'gpt'
+  if (model.includes('deepseek') || model.includes('r1') || model.includes('v3')) return 'deepseek'
+  if (model.includes('gemini')) return 'gemini'
+  if (model.includes('grok') || model.includes('xai')) return 'grok'
+  if (model.includes('minimax') || model.includes('abab')) return 'minimax'
+  return undefined
+}
+
 function matchFamily(opts: AvatarOptions): Family | undefined {
   const model = (opts.model || '').toLowerCase()
-  const cli = (opts.cli || '').toLowerCase()
+  const cli = (opts.cli || '').trim().toLowerCase()
   const name = (opts.name || opts.id || '').toLowerCase()
 
-  // Model family
-  if (model) {
-    if (model.includes('claude') || model.includes('opus') || model.includes('sonnet') || model.includes('haiku')) return 'claude'
-    if (model.includes('gpt') || model.includes('codex') || model.includes('o1') || model.includes('o3') || model.includes('o4') || model.includes('chatgpt')) return 'gpt'
-    if (model.includes('deepseek') || model.includes('r1') || model.includes('v3')) return 'deepseek'
-    if (model.includes('gemini')) return 'gemini'
-    if (model.includes('grok') || model.includes('xai')) return 'grok'
-  }
-
-  // CLI / agent type
-  if (cli) {
+  // Specific CLI / software identity takes precedence over configured model (so e.g. Antigravity or DSH running Claude stays distinct).
+  if (cli && !GENERIC_CLIS.has(cli)) {
     if (cli === 'claude' || cli === 'claudecode') return 'claude'
     if (cli === 'codex') return 'gpt'
     if (cli === 'deepseek' || cli === 'dsh') return 'deepseek'
     if (cli === 'gemini' || cli === 'antigravity') return 'gemini'
     if (cli === 'grok') return 'grok'
+    if (cli === 'minimax') return 'minimax'
   }
+
+  // Model family (for generic wrappers like ACP or when CLI is omitted)
+  const fromModel = matchFamilyFromModel(model)
+  if (fromModel !== undefined) return fromModel
 
   // Role name / identity
   if (name) {

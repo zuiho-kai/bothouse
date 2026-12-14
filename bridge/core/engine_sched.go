@@ -16,6 +16,93 @@ import (
 	"time"
 )
 
+// cronQuotaExhausted skips a prompt cron job while the project's quota verdict is
+// "exhausted" even though no reset time is recorded (probe_status=exhausted,
+// cooling_until zero). Without it such a job started the agent every minute and
+// each run died (2026-12-03: 412 empty-response failures). The verdict ends the
+// way it always does: the probe in quotaTick, or a real answered turn. This is
+// the one entry for both the schedule and `cron exec`. Shell jobs never reach it.
+// One info line per job per exhausted period; no error, no failure record.
+var cronQuotaSkipLog sync.Map // project+job id -> true: its skip in this exhausted period is already logged
+
+func cronQuotaExhausted(e *Engine, job *CronJob) bool {
+	logKey := e.name + "/" + job.ID
+	scope := e.admissionQuotaScope(e.agent, job.SessionKey)
+	if !quotaProbeExhausted(e, scope) {
+		cronQuotaSkipLog.Delete(logKey)
+		return false
+	}
+	if cronQuotaTrial(e, scope, time.Now()) {
+		slog.Info("quota exhausted: cron job let through as the hourly trial", "project", e.name, "job", job.ID)
+		cronQuotaSkipLog.Delete(logKey)
+		return false
+	}
+	if _, logged := cronQuotaSkipLog.LoadOrStore(logKey, true); !logged {
+		slog.Info("quota exhausted: cron skipped until the quota is available again", "project", e.name, "job", job.ID)
+	}
+	return true
+}
+
+// Configured targets can receive messages before any session exists.
+func proactiveSessionTargets(platforms []Platform) []ProactiveSessionTarget {
+	targets := []ProactiveSessionTarget{}
+	for _, p := range platforms {
+		provider, ok := p.(ProactiveSessionKeyProvider)
+		if !ok {
+			continue
+		}
+		for _, key := range provider.ProactiveSessionKeys() {
+			targets = append(targets, ProactiveSessionTarget{SessionKey: key, Platform: p.Name()})
+		}
+	}
+	return targets
+}
+
+// cronQuotaOut says why e has no model quota for sessionKey right now ("" = it
+// has): a cooldown with a deadline, or an exhausted verdict without one (Grok
+// gives no reset time). Used by manual runs and by the failure wake (#2877).
+func cronQuotaOut(e *Engine, sessionKey string) string {
+	if e == nil {
+		return ""
+	}
+	scope := e.admissionQuotaScope(e.agent, sessionKey)
+	if wait := e.capacityWait(scope); wait > 0 {
+		return "is cooling down until " + time.Now().Add(wait).Local().Format("01-02 15:04")
+	}
+	if quotaProbeExhausted(e, scope) {
+		return "has its quota exhausted (no reset time known)"
+	}
+	return ""
+}
+
+func validateCronTarget(e *Engine, job *CronJob) error {
+	guidance := func() string {
+		if targets := proactiveSessionTargets(e.Platforms()); len(targets) > 0 {
+			return e.i18n.Tf(MsgCronSessionTargetExample, targets[0].SessionKey)
+		}
+		return e.i18n.T(MsgCronSessionTargetPickExisting)
+	}
+	if strings.TrimSpace(job.SessionKey) == "" {
+		return errors.New(e.i18n.Tf(MsgCronSessionKeyRequired, guidance()))
+	}
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
+	if targetPlatform == nil {
+		return errors.New(e.i18n.Tf(MsgCronSessionPlatformInvalid, job.SessionKey, platformName, e.name, guidance()))
+	}
+	rc, ok := targetPlatform.(ReplyContextReconstructor)
+	if !ok {
+		return errors.New(e.i18n.Tf(MsgCronSessionPlatformPassive, job.SessionKey, platformName, guidance()))
+	}
+	if job.Mute && job.IsShellJob() {
+		// Muted shell jobs never send; their key only anchors the project/workspace.
+		return nil
+	}
+	if _, err := rc.ReconstructReplyCtx(sessionKey); err != nil {
+		return errors.New(e.i18n.Tf(MsgCronSessionContextInvalid, job.SessionKey, guidance()))
+	}
+	return nil
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
@@ -24,6 +111,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	if !job.IsShellJob() {
 		if until := e.quotaCoolingFor(e.admissionQuotaScope(e.agent, job.SessionKey)); !until.IsZero() {
 			slog.Info("quota cooldown: cron skipped", "project", e.name, "job", job.ID, "cooling_until", until)
+			return nil
+		}
+		if cronQuotaExhausted(e, job) {
 			return nil
 		}
 	}
@@ -64,35 +154,11 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	})
 
 	sessionKey := job.SessionKey
-	platformName := ""
-	if idx := strings.Index(sessionKey, ":"); idx > 0 {
-		platformName = sessionKey[:idx]
-	}
-
-	var targetPlatform Platform
-	for _, p := range e.platforms {
-		if p.Name() == platformName {
-			targetPlatform = p
-			break
-		}
-	}
-	// Fallback: in multi-workspace mode the stored session key may be prefixed
-	// with the workspace path (e.g. "/home/user/project:slack:C123:U456").
-	// Search for a known platform name within the key and strip the prefix.
-	if targetPlatform == nil {
-		for _, p := range e.platforms {
-			needle := ":" + p.Name() + ":"
-			if idx := strings.Index(sessionKey, needle); idx >= 0 {
-				targetPlatform = p
-				platformName = p.Name()
-				sessionKey = sessionKey[idx+1:] // strip workspace prefix
-				break
-			}
-		}
-	}
+	targetPlatform, platformName, resolvedKey := e.sessionKeyPlatform(sessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
+	sessionKey = resolvedKey
 
 	rc, ok := targetPlatform.(ReplyContextReconstructor)
 	if !ok {
@@ -198,26 +264,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		boardLabel:   "⏰ " + boardJobDesc(job.Description, job.Prompt, job.Exec), // maomao fork: channel task board
 	}
 
-	// Resolve workspace-specific agent and sessions for multi-workspace mode.
-	// Priority: job.WorkDir (explicit) > workspace binding > global agent fallback.
-	agent := e.agent
-	sessions := e.sessions
-	workspaceDir := ""
-
-	if e.multiWorkspace {
-		channelID := extractChannelID(sessionKey)
-		if channelID != "" {
-			workspace, _, err := e.resolveWorkspace(targetPlatform, channelID)
-			if err == nil && workspace != "" {
-				wsAgent, wsSessions, _, effectiveDir, err := e.workspaceContext(workspace, sessionKey)
-				if err == nil {
-					agent = wsAgent
-					sessions = wsSessions
-					workspaceDir = effectiveDir
-				}
-			}
-		}
-	}
+	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
+	route := sessionRoute(e, targetPlatform, sessionKey)
+	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
 
 	if job.WorkDir != "" {
 		wsAgent, wsSessions, err := e.getOrCreateWorkspaceAgent(job.WorkDir)
@@ -255,17 +304,27 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		}
 		prevHistLen := session.HistoryLen()
 		e.noteScheduledTurn(job.ID, iKey)
+		e.setTurnModel(iKey, job.Model)
 		endProactive := e.startProactiveRun(proactiveIDs, sessionKey, runSessionKey, msg.SessionKey)
 		e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, runSessionKey)
 		endProactive()
+		e.setTurnModel(iKey, "")
 		e.forgetScheduledTurn(job.ID, iKey)
 		e.cleanupSideRunState(iKey)
+		if err := takeTurnSpendStop(e, iKey); err != nil {
+			return err
+		}
+		if msg.restartHeld {
+			slog.Info("cron: run held for the restart, the next process runs it", "id", job.ID, "session", runSessionKey)
+			return nil
+		}
 		if msg.capacityHeld {
 			// deferForCapacity already told the channel this run is skipped.
 			slog.Warn("cron: model cooling down, run skipped", "id", job.ID, "session", runSessionKey)
 			return nil
 		}
-		if !job.Mute && turnDelivered(session, prevHistLen) {
+		end := turnEndOf(msg, session)
+		if !job.Mute && turnDelivered(end, prevHistLen) {
 			e.proactiveDelivered(proactiveIDs, runSessionKey)
 		}
 		// Empty-response detection via session history delta: processInteractiveMessageWith
@@ -273,7 +332,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		// (prevHistLen+2). This approach correctly detects empty responses across all
 		// delivery modes (plain text, cards, rich cards, DingTalk AI streaming) because
 		// AddHistory("assistant",...) is called before any platform-specific rendering path.
-		if !job.Mute && session.HistoryLen() < prevHistLen+2 {
+		// The turn-end snapshot, not the live session: a `session new --after-turn`
+		// queued in this turn clears the history before this line runs.
+		if !job.Mute && !turnAnswered(end, prevHistLen) {
 			return fmt.Errorf("cron job %q produced an empty response", job.ID)
 		}
 		return nil
@@ -309,16 +370,25 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, sessionKey)
 	endProactive()
 	e.forgetScheduledTurn(job.ID, iKey)
+	if err := takeTurnSpendStop(e, iKey); err != nil {
+		return err
+	}
+	if msg.restartHeld {
+		// Journaled by the restart drain: the next process runs it, as a queued run counts as run.
+		slog.Info("cron: run held for the restart, the next process runs it", "id", job.ID, "session", sessionKey)
+		return nil
+	}
 	if msg.capacityHeld {
 		// Held for re-delivery after the cooldown: the job counts as run from here, as a queued one does.
 		slog.Warn("cron: model cooling down, run held for re-delivery", "id", job.ID, "session", sessionKey)
 		return nil
 	}
-	if !job.Mute && turnDelivered(session, prevHistLen) {
+	end := turnEndOf(msg, session)
+	if !job.Mute && turnDelivered(end, prevHistLen) {
 		e.proactiveDelivered(proactiveIDs, sessionKey)
 	}
 	// Same empty-response detection as the useNewSession path above.
-	if !job.Mute && session.HistoryLen() < prevHistLen+2 {
+	if !job.Mute && !turnAnswered(end, prevHistLen) {
 		return fmt.Errorf("cron job %q produced an empty response", job.ID)
 	}
 	return nil
@@ -336,6 +406,10 @@ var timerPlatformReadyTimeout = 2 * time.Minute
 // became ready within timerPlatformReadyTimeout. The scheduler re-queues the job
 // instead of marking it fired, so it runs once the platform connects.
 var errTimerPlatformNotReady = errors.New("timer platform not ready")
+
+// errTimerSessionBusy: an acceptance wake found its chat session mid-turn and must switch its model
+// first (#2371); the scheduler tries again shortly instead of marking it fired.
+var errTimerSessionBusy = errors.New("timer session busy")
 
 // errTimerQuotaCooling marks a prompt timer run skipped because the model is in a
 // quota cooldown: the job did not run, so it must not be recorded as fired (#1492).
@@ -397,10 +471,10 @@ func (e *Engine) WaitPlatformsReady(timeout time.Duration) error {
 // timer job gives an async platform (timerPlatformReadyTimeout).
 func PlatformReadyTimeout() time.Duration { return timerPlatformReadyTimeout }
 
-// timerTargetPlatform resolves the platform a timer job's session key runs on, as
-// ExecuteTimerJob does: nil when this engine has no such platform. The returned
-// session key drops a multi-workspace prefix.
-func (e *Engine) timerTargetPlatform(sessionKey string) (Platform, string, string) {
+// sessionKeyPlatform resolves the platform a stored session key runs on: nil when this
+// engine has no such platform. In multi-workspace mode the key may be prefixed with the
+// workspace path ("/home/user/project:slack:C123:U456"); the returned key drops it.
+func (e *Engine) sessionKeyPlatform(sessionKey string) (Platform, string, string) {
 	platformName := ""
 	if idx := strings.Index(sessionKey, ":"); idx > 0 {
 		platformName = sessionKey[:idx]
@@ -421,6 +495,9 @@ func (e *Engine) timerTargetPlatform(sessionKey string) (Platform, string, strin
 }
 
 func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
+	if followSuperseded(e, job, true) {
+		return nil
+	}
 	if job.TaskReview != nil {
 		prepared, err := e.prepareTaskReview(job, time.Now())
 		if err != nil {
@@ -460,7 +537,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		Extra:      map[string]any{"job_id": job.ID, "job_description": job.Description},
 	})
 
-	targetPlatform, platformName, sessionKey := e.timerTargetPlatform(job.SessionKey)
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
@@ -573,7 +650,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		timerJobID:      job.ID,
 		handoffSeenMark: handoffSeenMark,
 	}
-	// A handoff wake-up (ws-handoff, report bounce, ws-forward) starts or resumes a whole task in a workspace
+	// A handoff wake-up (th give, again, no) starts or resumes a whole task in a workspace
 	// session: give it the same wiki recall, standing practices and decisions a chat turn gets (cron does the
 	// same above). The prompt names the handoff file, which is how the gate's context service tells a start.
 	if job.Handoff {
@@ -594,24 +671,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		}
 	}
 
-	agent := e.agent
-	sessions := e.sessions
-	workspaceDir := ""
-
-	if e.multiWorkspace {
-		channelID := extractChannelID(sessionKey)
-		if channelID != "" {
-			workspace, _, err := e.resolveWorkspace(targetPlatform, channelID)
-			if err == nil && workspace != "" {
-				wsAgent, wsSessions, _, effectiveDir, err := e.workspaceContext(workspace, sessionKey)
-				if err == nil {
-					agent = wsAgent
-					sessions = wsSessions
-					workspaceDir = effectiveDir
-				}
-			}
-		}
-	}
+	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
+	route := sessionRoute(e, targetPlatform, sessionKey)
+	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
 
 	if job.WorkDir != "" {
 		wsAgent, wsSessions, err := e.getOrCreateWorkspaceAgent(job.WorkDir)
@@ -654,7 +716,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		e.setTurnModel(iKey, "")
 		e.forgetScheduledTurn(job.ID, iKey)
 		e.cleanupSideRunState(iKey)
-		return nil
+		return takeTurnSpendStop(e, iKey)
 	}
 
 	session := sessions.GetOrCreateActive(sessionKey)
@@ -663,6 +725,11 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		iKey = workspaceDir + ":" + sessionKey
 	}
 	if !session.TryLock() {
+		// #2371: an acceptance wake waits for the turn to end instead of queuing behind it: queued, it
+		// would run in the light model's process; idle, the session is switched first.
+		if acceptNeedsSwitch(e, job, sessionKey, agent) {
+			return errTimerSessionBusy
+		}
 		// inject_if_busy: fold the prompt into the running turn, the same way a gate mid-turn
 		// message is (same checks: canInjectInto); otherwise, or on failure, fall through to queuing.
 		// It carries the scheduled-turn mark and sender header a new timer turn would, so it is
@@ -683,6 +750,8 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		}
 		return fmt.Errorf("session %q is busy", sessionKey)
 	}
+	restoreModel := applyAcceptModel(e, job, sessionKey, iKey, agent, sessions)
+	defer restoreModel()
 	// #1562: a forward into a workspace whose last turn ended with an API error starts fresh.
 	if job.Forward {
 		if note := e.freshForwardAfterFailure(sessionKey, session, sessions, agent); note != "" {
@@ -703,7 +772,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	e.noteScheduledTurn(job.ID, iKey)
 	e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, sessionKey)
 	e.forgetScheduledTurn(job.ID, iKey)
-	return nil
+	return takeTurnSpendStop(e, iKey)
 }
 
 // queueScheduledTurn queues a cron/timer (or heartbeat/webhook) turn whose session is busy behind the running turn,
@@ -779,6 +848,9 @@ func (e *Engine) turnAutoApproves(state *interactiveState) bool {
 	}
 	if agent == nil {
 		agent = e.agent
+	}
+	if m := state.modelSettings.Mode; m != "" {
+		return isYoloModeStr(m) // the level the channel picked for this session
 	}
 	ma, ok := agent.(interface{ GetMode() string })
 	if !ok {
@@ -1334,32 +1406,7 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 	if e.IsPaused() {
 		return fmt.Errorf("engine %q is paused", e.name)
 	}
-	platformName := ""
-	if idx := strings.Index(sessionKey, ":"); idx > 0 {
-		platformName = sessionKey[:idx]
-	}
-
-	var targetPlatform Platform
-	for _, p := range e.platforms {
-		if p.Name() == platformName {
-			targetPlatform = p
-			break
-		}
-	}
-	// Fallback: in multi-workspace mode the stored session key may be prefixed
-	// with the workspace path (e.g. "/home/user/project:slack:C123:U456").
-	// Search for a known platform name within the key and strip the prefix.
-	if targetPlatform == nil {
-		for _, p := range e.platforms {
-			needle := ":" + p.Name() + ":"
-			if idx := strings.Index(sessionKey, needle); idx >= 0 {
-				targetPlatform = p
-				platformName = p.Name()
-				sessionKey = sessionKey[idx+1:] // strip workspace prefix
-				break
-			}
-		}
-	}
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(sessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
@@ -1388,11 +1435,12 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		wakeID:     wakeID,
 	}
 
-	session := e.sessions.GetOrCreateActive(sessionKey)
+	route := folderOrOwnRoute(e, sessionKey)
+	session := route.sessions.GetOrCreateActive(sessionKey)
 	if !session.TryLock() {
 		// maomao fork: queued behind the running turn like a cron/timer job (see ExecuteTimerJob),
 		// instead of skipping this beat. No scheduledFrom: a direct heartbeat turn has no backfill.
-		switch e.queueScheduledTurn(targetPlatform, nil, msg, session, e.sessions, sessionKey, e.agent, "") {
+		switch e.queueScheduledTurn(targetPlatform, nil, msg, session, route.sessions, route.interactiveKey, route.agent, route.workspace) {
 		case queueAccepted:
 			slog.Info("heartbeat: session busy, queued after current turn", "session", sessionKey)
 			return nil
@@ -1402,8 +1450,8 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		return fmt.Errorf("session %q is busy", sessionKey)
 	}
 
-	e.noteScheduledTurn(runID, msg.SessionKey)
-	e.processInteractiveMessage(targetPlatform, msg, session)
-	e.forgetScheduledTurn(runID, msg.SessionKey)
+	e.noteScheduledTurn(runID, route.interactiveKey)
+	e.processInteractiveMessageWith(targetPlatform, msg, session, route.agent, route.sessions, route.interactiveKey, route.workspace, sessionKey)
+	e.forgetScheduledTurn(runID, route.interactiveKey)
 	return nil
 }

@@ -231,9 +231,17 @@ def _skippable(e):
     return getattr(e, "code", None) in (403, 404)  # 403 the bot can't read it, 404 deleted: no history to read
 
 
+def _iso_denied_cids(iso):
+    return iso.denied_channel_ids() if iso else set()
+
+
 def channels(tok, uid, lo):
     """[(id, label)] every channel this bot can read that may hold a message at or after `lo`."""
     out = []
+    import wikiroot  # noqa: PLC0415
+    dd = wikiroot.load_datadir(Path(CONFIG).expanduser().parent / "gate")
+    iso = dd.isolator() if dd else None
+    denied = _iso_denied_cids(iso)
     try:
         me = _get("/users/@me", tok)
         dm = _get("/users/@me/channels", tok, {"recipient_id": uid})
@@ -242,11 +250,15 @@ def channels(tok, uid, lo):
             chans = _get(f"/guilds/{g['id']}/channels", tok)
             threads = _get(f"/guilds/{g['id']}/threads/active", tok).get("threads", [])
             for c in chans:
+                if c["id"] in denied:
+                    continue
                 if c.get("type") in THREAD_PARENTS:
                     for kind in ("public", "private"):
                         threads += archived(c["id"], kind, tok, lo)
             for c in chans + threads:
                 if c.get("type") in NO_MESSAGES:
+                    continue
+                if c["id"] in denied or (c.get("parent_id") or "") in denied:
                     continue
                 last = c.get("last_message_id")
                 if not last or _snow_ts(last) < lo:
@@ -522,11 +534,18 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
     """[Msg] the user's own messages (author_kind "user") on the cloud_web hub(s) in [lo, hi), every room including
     archived ones. `get(url, tok)` is injectable (tests). Any failure is Unavailable, as for Discord."""
     get = get or _hub_get
+    import wikiroot  # noqa: PLC0415
+    dd = wikiroot.load_datadir(Path(CONFIG).expanduser().parent / "gate")
+    iso = dd.isolator() if dd else None
+    denied = iso.denied_chats() if iso else set()
     out = []
     for base, botvar in hubs(assistant, main).items():
         try:
             web, bot = _secret(HUB_WEB_TOKEN), _token(botvar)
             for room in get(f"{base}/api/rooms?archived=1", web):
+                rid = str(room["id"])
+                if f"cloud_web:{rid}" in denied or f"cloud:{rid}" in denied or rid in denied:
+                    continue
                 before = ""
                 while True:
                     try:
@@ -542,6 +561,8 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
                     for m in msgs:
                         ts = float(m.get("created_at") or 0)
                         if m.get("author_kind") != "user" or not (lo <= ts < hi):
+                            continue
+                        if iso and (iso.isolated_chat_of(f"cloud_web:{rid}", ts=ts) or iso.isolated_chat_of(f"cloud:{rid}", ts=ts)):
                             continue
                         # the hub stores text only (rh/hub.py:149-162 has no attachment column); attachments, if
                         # a later hub sends them, are marked like Discord's
@@ -584,13 +605,19 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
     `only` (channel ids): read just those, no listing. #2246: a session's quote check needs the user's words in the
     channels the session names (its bridge headers' chat_id, a handoff's discord:<id>), not every guild channel,
     active and archived thread of every bot — that listing was most of a batch's Discord requests and its 429s."""
+    import wikiroot  # noqa: PLC0415
+    dd = wikiroot.load_datadir(Path(CONFIG).expanduser().parent / "gate")
+    iso = dd.isolator() if dd else None
+    denied = _iso_denied_cids(iso)
     toks = tokens(assistant, main)
     listing = list_channels or (lambda tok, uid_, lo_: _listed(tok, uid_, lo_, hi))
     found = {}  # channel → (label, the bots that list it first, then the rest): a channel every bot sees is read once
     if only is not None:
-        found = {ch: ("#" + ch, []) for ch in dict.fromkeys(only)}
+        found = {ch: ("#" + ch, []) for ch in dict.fromkeys(only) if ch not in denied}
     for tok in (toks if only is None else ()):
         for ch, label in listing(tok, uid, lo):
+            if ch in denied:
+                continue
             found.setdefault(ch, (label, []))[1].append(tok)
     for ch, (label, first) in found.items():
         msgs = None
@@ -601,10 +628,16 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
             except Forbidden:
                 continue  # this bot may not read it: try the next one (one bot's 403 is not the channel's)
         if msgs is None:
-            if strict:
+            # `only` ids are guessed from the session text (a command or a log line that merely names a channel, e.g. an
+            # isolated test bridge's discord:<id>): one the bots cannot read is dropped for that session, not the
+            # batch's failure (12-04 17:11: one such mention reverted every session of a batch). Listed channels
+            # (only is None) are real sources: strict still refuses there.
+            if strict and only is None:
                 raise Unavailable(f"Discord channel {ch}: history forbidden for every credential")
             GONE.add(ch)  # every bot got 403: logged by the caller
             continue
+        if iso and msgs:
+            msgs = [m for m in msgs if not iso.isolated_chat_of(f"discord:{ch}", ts=m.get("timestamp"))]
         yield ch, label, msgs
 
 

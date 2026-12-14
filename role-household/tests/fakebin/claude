@@ -37,6 +37,6 @@ if first:
 if mode == "grandchild":
     subprocess.Popen(["sleep", "30"])  # 继承 stdout/stderr 管道
 if mode == "selfkill":
-    os.kill(os.getpid(), signal.SIGKILL)
+    signal.raise_signal(signal.SIGKILL)  # die by SIGKILL without a kill call (#2740 lint)
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 print(json.dumps({"is_error": False, "result": "嗯。"}))

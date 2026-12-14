@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Save } from 'lucide-react';
 import { Button, Card, Textarea } from '@/components/ui';
+import { ApiError } from '@/api/client';
 import { getPersonas, getProjectPersona, saveProjectPersona, type PersonaPreset } from '@/api/wizard';
 import { isZhLang } from '@/pages/Setup/texts';
 
@@ -15,17 +16,32 @@ export default function PersonaPanel({ project }: { project: string }) {
   const [presets, setPresets] = useState<PersonaPreset[]>([]);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState<Error | null>(null);
 
   useEffect(() => {
-    getProjectPersona(project).then((r) => { setPath(r.path); setContent(r.content); }).catch((e) => setError(e?.message || String(e)));
+    getProjectPersona(project).then((r) => { setPath(r.path); setContent(r.content); }).catch(setLoadError);
+  }, [project]);
+
+  useEffect(() => {
     getPersonas(zh ? 'zh' : 'en').then((r) => setPresets(r.presets)).catch(() => {});
-  }, [project, zh]);
+  }, [zh]);
 
   const save = async () => {
     setError('');
     try { await saveProjectPersona(project, content); setSaved(true); window.setTimeout(() => setSaved(false), 1500); } // 来源：“已保存”提示停留时间，纯界面
     catch (e: any) { setError(e?.message || String(e)); }
   };
+
+  if (!path) {
+    const unsupported = loadError instanceof ApiError && loadError.status === 400 && loadError.message === 'this agent has no instruction file';
+    const loading = zh ? '正在读取角色人设…' : 'Loading persona…';
+    const unavailable = zh ? '当前引擎未向面板提供可编辑的人设文件。' : 'This agent does not expose an editable persona file to the panel.';
+    return (
+      <Card data-testid="persona-panel">
+        <p className="text-sm text-gray-500" role="status">{unsupported ? unavailable : (loadError?.message || loading)}</p>
+      </Card>
+    );
+  }
 
   return (
     <Card className="space-y-3" data-testid="persona-panel">

@@ -27,16 +27,16 @@ func TestWindowsLeadArgvRunsScripts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(lead, "ws-up"), "#!/usr/bin/env -S python3 -I\nimport sys\nprint('ws-up', sys.flags.isolated, *sys.argv[1:])\n")
+	write(filepath.Join(lead, "th"), "#!/usr/bin/env -S python3 -I\nimport sys\nprint('th', sys.flags.isolated, *sys.argv[1:])\n")
 	write(filepath.Join(lead, "lead"), "#!/usr/bin/env python3\nimport sys\nprint('lead', sys.flags.isolated)\n")
 	write(filepath.Join(lead, "board"), "#!/bin/sh\nexec python3 -I \"${GATE_DIR:-$d/../gate}/board.py\" \"$@\"\n")
 	write(filepath.Join(gate, "board.py"), "import sys\nprint('board', *sys.argv[1:])\n")
 	write(filepath.Join(lead, "later"), "#!/bin/sh\necho later\n")
 
-	if _, err := exec.Command(filepath.Join(lead, "ws-up")).CombinedOutput(); err == nil {
+	if _, err := exec.Command(filepath.Join(lead, "th")).CombinedOutput(); err == nil {
 		t.Fatal("expected Windows to refuse the extensionless script (the bug this guards)")
 	}
-	for name, want := range map[string]string{"ws-up": "ws-up 1 a b", "lead": "lead 0", "board": "board a b"} {
+	for name, want := range map[string]string{"th": "th 1 a b", "lead": "lead 0", "board": "board a b"} {
 		argv, err := windowsLeadArgv(filepath.Join(lead, name), py)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)

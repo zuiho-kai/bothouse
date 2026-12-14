@@ -41,6 +41,15 @@ func (a *deadlineAwareModelAgent) sawDeadline() bool {
 	return a.hasDeadline
 }
 
+type inheritedDefaultModelAgent struct {
+	stubModelModeAgent
+	defaultModel string
+}
+
+func (a *inheritedDefaultModelAgent) DefaultModel(context.Context) string {
+	return a.defaultModel
+}
+
 // testManagementServer creates a ManagementServer with a test engine and returns an httptest.Server.
 func testManagementServer(t *testing.T, token string) (*ManagementServer, *httptest.Server, *Engine) {
 	t.Helper()
@@ -290,7 +299,9 @@ func TestMgmt_StatusExcludesBridgePseudoPlatform(t *testing.T) {
 	mgmt, ts, e := testManagementServer(t, "tok")
 	bs := NewBridgeServer(9810, "bridge-secret", "/bridge/ws", nil)
 	mgmt.SetBridgeServer(bs)
-	e.platforms = append(e.platforms, bs.NewPlatform("test-project"), &stubPlatform{n: "feishu"})
+	ready := &stubPlatform{n: "feishu"}
+	e.platforms = append(e.platforms, bs.NewPlatform("test-project"), ready, &stubPlatform{n: "discord"})
+	e.platformReady = map[Platform]bool{ready: true}
 	bs.mu.Lock()
 	bs.adapters["feishu"] = &bridgeAdapter{platform: "feishu", capabilities: map[string]bool{"text": true}}
 	bs.mu.Unlock()
@@ -470,6 +481,43 @@ func TestMgmt_SessionDetail(t *testing.T) {
 	}
 	if len(data.History) != 2 {
 		t.Fatalf("expected 2 history entries, got %d", len(data.History))
+	}
+}
+
+// Earlier pages use absolute positions so a new turn cannot shift page boundaries.
+func TestMgmt_SessionHistoryPages(t *testing.T) {
+	_, ts, e := testManagementServer(t, "tok")
+	s := e.sessions.GetOrCreateActive("reader")
+	for _, text := range []string{"first", "repeat", "repeat", "last"} {
+		s.AddHistory("user", text)
+	}
+	url := ts.URL + "/api/v1/projects/test-project/sessions/" + s.ID + "?history_limit=2"
+	check := func(query string, start, total int, want ...string) {
+		t.Helper()
+		response := mgmtGet(t, url+query, "tok")
+		var page struct {
+			Start   int            `json:"history_start"`
+			Total   int            `json:"history_count"`
+			History []HistoryEntry `json:"history"`
+		}
+		if !response.OK || json.Unmarshal(response.Data, &page) != nil ||
+			page.Start != start || page.Total != total || page.History == nil || len(page.History) != len(want) {
+			t.Fatalf("unexpected history page for %q: %s (%s)", query, response.Data, response.Error)
+		}
+		for i, entry := range page.History {
+			if entry.Content != want[i] {
+				t.Fatalf("page %q entry %d = %q, want %q", query, i, entry.Content, want[i])
+			}
+		}
+	}
+	check("", 2, 4, "repeat", "last")
+	s.AddHistory("assistant", "new arrival")
+	check("&history_before=2", 0, 5, "first", "repeat")
+	check("&history_before=0", 0, 5)
+	for _, value := range []string{"-1", "abc", "6"} {
+		if r := mgmtGet(t, url+"&history_before="+value, "tok"); r.OK {
+			t.Errorf("unexpected success for history_before=%s", value)
+		}
 	}
 }
 
@@ -838,6 +886,55 @@ func TestMgmt_CronNilScheduler(t *testing.T) {
 	}
 }
 
+type managementCronTargetPlatform struct {
+	stubPlatformEngine
+}
+
+func (p *managementCronTargetPlatform) ReconstructReplyCtx(sessionKey string) (any, error) {
+	prefix := p.Name() + ":"
+	if !strings.HasPrefix(sessionKey, prefix) || strings.TrimSpace(strings.TrimPrefix(sessionKey, prefix)) == "" {
+		return nil, fmt.Errorf("session key %q is malformed for platform %q", sessionKey, p.Name())
+	}
+	if strings.HasSuffix(sessionKey, ":no-context") {
+		return nil, fmt.Errorf("no such chat")
+	}
+	return sessionKey, nil
+}
+
+func (p *managementCronTargetPlatform) ProactiveSessionKeys() []string {
+	return []string{p.Name() + ":brand-new-chat"}
+}
+
+func useManagementCronTargetPlatform(e *Engine) {
+	e.platforms = []Platform{&managementCronTargetPlatform{stubPlatformEngine{n: "test"}}}
+}
+
+func TestMgmt_ProjectSessionsIncludesProactiveTargets(t *testing.T) {
+	_, ts, e := testManagementServer(t, "tok")
+	useManagementCronTargetPlatform(e)
+
+	r := mgmtGet(t, ts.URL+"/api/v1/projects/test-project/sessions", "tok")
+	if !r.OK {
+		t.Fatalf("sessions list failed: %s", r.Error)
+	}
+	var data struct {
+		Sessions         []map[string]any `json:"sessions"`
+		ProactiveTargets []struct {
+			SessionKey string `json:"session_key"`
+			Platform   string `json:"platform"`
+		} `json:"proactive_targets"`
+	}
+	if err := json.Unmarshal(r.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Sessions) != 0 {
+		t.Fatalf("test fixture should start without stored sessions, got %+v", data.Sessions)
+	}
+	if len(data.ProactiveTargets) != 1 || data.ProactiveTargets[0].SessionKey != "test:brand-new-chat" || data.ProactiveTargets[0].Platform != "test" {
+		t.Fatalf("proactive_targets = %+v, want the platform's usable key", data.ProactiveTargets)
+	}
+}
+
 func TestMgmt_CronWithScheduler(t *testing.T) {
 	mgmt, ts, e := testManagementServer(t, "tok")
 	store, err := NewCronStore(t.TempDir())
@@ -845,6 +942,7 @@ func TestMgmt_CronWithScheduler(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
 	cs.RegisterEngine("test-project", e)
 	mgmt.SetCronScheduler(cs)
 
@@ -857,7 +955,7 @@ func TestMgmt_CronWithScheduler(t *testing.T) {
 	// Add
 	r = mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
 		"project":     "test-project",
-		"session_key": "user1",
+		"session_key": "test:user1",
 		"cron_expr":   "0 9 * * *",
 		"prompt":      "hello",
 		"description": "test cron",
@@ -890,6 +988,175 @@ func TestMgmt_CronWithScheduler(t *testing.T) {
 	r = mgmtDelete(t, ts.URL+"/api/v1/cron/nonexistent", "tok")
 	if r.OK {
 		t.Fatal("expected 404 for nonexistent cron job")
+	}
+}
+
+func TestMgmt_CronListIncludesNextRunAndSystemFlag(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
+	cs.RegisterEngine("test-project", e)
+	mgmt.SetCronScheduler(cs)
+	job := &CronJob{
+		ID:          "wiki-ingest-system",
+		Project:     "test-project",
+		SessionKey:  "test:wiki",
+		CronExpr:    "0 0 1 1 *",
+		Exec:        "echo wiki",
+		Description: "wiki ingest",
+		Enabled:     true,
+		CreatedAt:   time.Now(),
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cs.Stop)
+
+	r := mgmtGet(t, ts.URL+"/api/v1/cron", "tok")
+	if !r.OK {
+		t.Fatalf("cron list failed: %s", r.Error)
+	}
+	var body struct {
+		Jobs []struct {
+			ID          string    `json:"id"`
+			Description string    `json:"description"`
+			NextRun     time.Time `json:"next_run"`
+			System      bool      `json:"system"`
+		}
+	}
+	if err := json.Unmarshal(r.Data, &body); err != nil {
+		t.Fatalf("unmarshal cron list: %v", err)
+	}
+	if len(body.Jobs) != 1 {
+		t.Fatalf("jobs = %d, want 1", len(body.Jobs))
+	}
+	if body.Jobs[0].NextRun.IsZero() {
+		t.Fatalf("next_run missing for enabled job: %s", r.Data)
+	}
+	if !body.Jobs[0].System {
+		t.Fatalf("system flag missing for built-in wiki job: %s", r.Data)
+	}
+}
+
+func TestMgmt_CronRejectsSessionKeyForUnknownPlatform(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
+	cs.RegisterEngine("test-project", e)
+	mgmt.SetCronScheduler(cs)
+	e.i18n.SetLang(LangChinese)
+
+	bad := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
+		"project":     "test-project",
+		"session_key": "dsh:周报",
+		"cron_expr":   "0 9 * * *",
+		"prompt":      "hello",
+	})
+	if bad.OK {
+		t.Fatal("expected a session key with an unconfigured platform prefix to be rejected")
+	}
+	if strings.Contains(bad.Error, "invalid session_key") || !strings.Contains(bad.Error, "会话键") || !strings.Contains(bad.Error, "dsh") || !strings.Contains(bad.Error, "test:brand-new-chat") {
+		t.Fatalf("error = %q, want localized guidance naming the bad platform and a usable example", bad.Error)
+	}
+
+	noContext := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
+		"project":     "test-project",
+		"session_key": "test:no-context",
+		"cron_expr":   "0 9 * * *",
+		"prompt":      "hello",
+	})
+	if noContext.OK {
+		t.Fatal("expected a session key without a postable chat context to be rejected")
+	}
+	if strings.Contains(noContext.Error, "no such chat") || !strings.Contains(noContext.Error, "聊天上下文") || !strings.Contains(noContext.Error, "test:brand-new-chat") {
+		t.Fatalf("error = %q, want localized context guidance with a usable example, not the platform's raw error", noContext.Error)
+	}
+
+	good := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
+		"project":     "test-project",
+		"session_key": "test:brand-new-chat",
+		"cron_expr":   "0 9 * * *",
+		"prompt":      "hello",
+	})
+	if !good.OK {
+		t.Fatalf("valid-format key for a configured platform must stay accepted: %s", good.Error)
+	}
+}
+
+func TestMgmt_CronPatchRejectsInvalidSessionKeyWithoutPartialUpdate(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
+	cs.RegisterEngine("test-project", e)
+	mgmt.SetCronScheduler(cs)
+
+	created := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
+		"project":     "test-project",
+		"session_key": "test:chan:user",
+		"cron_expr":   "0 9 * * *",
+		"prompt":      "hello",
+	})
+	if !created.OK {
+		t.Fatalf("cron add failed: %s", created.Error)
+	}
+	var job CronJob
+	if err := json.Unmarshal(created.Data, &job); err != nil {
+		t.Fatal(err)
+	}
+
+	bad := mgmtPatch(t, ts.URL+"/api/v1/cron/"+job.ID, "tok", map[string]any{
+		"session_key": "dsh:周报",
+		"description": "must not be applied",
+	})
+	if bad.OK {
+		t.Fatal("expected invalid session_key patch to be rejected")
+	}
+	stored := store.Get(job.ID)
+	if stored == nil || stored.SessionKey != "test:chan:user" || stored.Description == "must not be applied" {
+		t.Fatalf("invalid patch changed the stored job: %+v", stored)
+	}
+}
+
+// A job saved before target validation, or whose platform was removed since, must stay editable;
+// only a new target has to work.
+func TestMgmt_CronPatchKeepsOldJobWithDeadTargetEditable(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewCronScheduler(store)
+	t.Cleanup(cs.Stop)
+	useManagementCronTargetPlatform(e)
+	cs.RegisterEngine("test-project", e)
+	mgmt.SetCronScheduler(cs)
+	if err := store.Add(&CronJob{ID: "old", Project: "test-project", SessionKey: "gone:chan:user",
+		CronExpr: "0 9 * * *", Prompt: "hello", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if r := mgmtPatch(t, ts.URL+"/api/v1/cron/old", "tok", map[string]any{"prompt": "new"}); !r.OK {
+		t.Fatalf("prompt edit of an old job refused: %s", r.Error)
+	}
+	if r := mgmtPatch(t, ts.URL+"/api/v1/cron/old", "tok", map[string]any{"session_key": "other:x"}); r.OK {
+		t.Fatal("a new invalid target was accepted")
+	}
+	if r := mgmtPatch(t, ts.URL+"/api/v1/cron/old", "tok", map[string]any{"session_key": "test:chan:user"}); !r.OK {
+		t.Fatalf("repairing the target refused: %s", r.Error)
 	}
 }
 
@@ -1336,6 +1603,33 @@ func TestMgmt_ProjectModel_ReturnsErrorWhenModelSaveFails(t *testing.T) {
 	}
 }
 
+func TestMgmt_ProjectModels_IncludesInheritedDefaultModel(t *testing.T) {
+	agent := &inheritedDefaultModelAgent{defaultModel: "gpt-inherited"}
+	e := NewEngine("test-project", agent, nil, "", LangEnglish)
+	t.Cleanup(func() { e.Stop() })
+
+	mgmt := NewManagementServer(0, "tok", nil)
+	mgmt.RegisterEngine("test-project", e)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/", mgmt.wrap(mgmt.handleProjectRoutes))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	r := mgmtGet(t, ts.URL+"/api/v1/projects/test-project/models", "tok")
+	if !r.OK {
+		t.Fatalf("project models failed: %s", r.Error)
+	}
+	var data struct {
+		Current string `json:"current"`
+	}
+	if err := json.Unmarshal(r.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Current != "gpt-inherited" {
+		t.Fatalf("current = %q, want inherited default gpt-inherited", data.Current)
+	}
+}
+
 func TestMgmt_ProjectModels_UsesTimeoutContext(t *testing.T) {
 	agent := &deadlineAwareModelAgent{}
 	e := NewEngine("test-project", agent, nil, "", LangEnglish)
@@ -1643,6 +1937,9 @@ func TestMgmt_Restart_MethodNotAllowed(t *testing.T) {
 // ── Agents ──
 
 func TestMgmt_Agents(t *testing.T) {
+	const target = "static-test-agent"
+	RegisterAgent(target, nil, (&stubModelModeAgent{}).PermissionModes()...)
+	t.Cleanup(func() { delete(agentFactories, target) })
 	_, ts, _ := testManagementServer(t, "tok")
 
 	r := mgmtGet(t, ts.URL+"/api/v1/agents", "tok")
@@ -1650,11 +1947,20 @@ func TestMgmt_Agents(t *testing.T) {
 		t.Fatalf("agents failed: %s", r.Error)
 	}
 	var data struct {
-		Agents    []string `json:"agents"`
-		Platforms []string `json:"platforms"`
+		Agents      []string                      `json:"agents"`
+		Platforms   []string                      `json:"platforms"`
+		Permissions map[string]projectPermissions `json:"permissions"`
 	}
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		t.Fatalf("unmarshal agents: %v", err)
+	}
+	p := data.Permissions[target]
+	if p.Default != "default" || len(p.Modes) != 2 || p.Modes[0].Access != AccessAsk || p.Modes[1].Key != "yolo" || p.Modes[1].Access != AccessFull {
+		t.Fatalf("permissions = %+v", p)
+	}
+	dshPerms := describePermissions("dsh", []PermissionModeInfo{{Key: "workspace-write"}, {Key: "read-only"}, {Key: "danger-full-access"}})
+	if dshPerms.Default != "workspace-write" || len(dshPerms.Modes) != 3 || dshPerms.Modes[0].Access != AccessAsk || dshPerms.Modes[1].Access != AccessReadonly || dshPerms.Modes[2].Access != AccessFull {
+		t.Fatalf("dsh permissions = %+v", dshPerms)
 	}
 }
 
@@ -2068,7 +2374,7 @@ func TestMgmt_GlobalProviders_PostSuccess(t *testing.T) {
 		return nil
 	})
 
-	r := mgmtPost(t, ts.URL+"/api/v1/providers", "tok", map[string]string{"name": "new-relay"})
+	r := mgmtPost(t, ts.URL+"/api/v1/providers", "tok", map[string]string{"name": "new-relay", "api_key": "sk-test"})
 	if !r.OK {
 		t.Fatalf("add global provider failed: %s", r.Error)
 	}
@@ -2083,7 +2389,7 @@ func TestMgmt_GlobalProviders_PostDuplicate(t *testing.T) {
 		return errors.New("already exists: " + info.Name)
 	})
 
-	r := mgmtPost(t, ts.URL+"/api/v1/providers", "tok", map[string]string{"name": "dup"})
+	r := mgmtPost(t, ts.URL+"/api/v1/providers", "tok", map[string]string{"name": "dup", "api_key": "sk-test"})
 	if r.OK {
 		t.Fatal("expected conflict error")
 	}
@@ -2157,6 +2463,24 @@ func TestMgmt_ProviderPresets_Error(t *testing.T) {
 	r := mgmtGet(t, ts.URL+"/api/v1/providers/presets", "tok")
 	if r.OK {
 		t.Fatal("expected error")
+	}
+}
+
+func TestMgmt_ProviderPresets_Builtin(t *testing.T) {
+	_, ts, _ := testManagementServer(t, "tok")
+	r := mgmtGet(t, ts.URL+"/api/v1/providers/presets/builtin", "tok")
+	if !r.OK {
+		t.Fatalf("builtin presets failed: %s", r.Error)
+	}
+	var data ProviderPresetsResponse
+	if err := json.Unmarshal(r.Data, &data); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(data.Providers) == 0 {
+		t.Fatal("builtin presets are empty")
+	}
+	if data.Providers[0].Name == "" || len(data.Providers[0].Agents) == 0 {
+		t.Fatalf("first builtin preset is incomplete: %+v", data.Providers[0])
 	}
 }
 
@@ -2328,6 +2652,7 @@ func TestMgmt_CronPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
 	cs.RegisterEngine("test-project", e)
 	mgmt.SetCronScheduler(cs)
 
@@ -2620,6 +2945,32 @@ func TestMgmt_ProjectPatch_UnknownAgentType(t *testing.T) {
 	}
 	if !strings.Contains(r.Error, "unknown agent type") {
 		t.Fatalf("error = %q", r.Error)
+	}
+}
+
+func TestMgmt_ProjectPatch_ModeBelongsToNewAgent(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	agent := &stubModelModeAgent{mode: "default"}
+	e.agent = agent
+	const target = "test-replacement"
+	RegisterAgent(target, nil, []PermissionModeInfo{{Key: "default"}, {Key: "bypassPermissions"}}...)
+	t.Cleanup(func() { delete(agentFactories, target) })
+	var saved ProjectSettingsUpdate
+	mgmt.SetSaveProjectSettings(func(_ string, update ProjectSettingsUpdate) error {
+		saved = update
+		return nil
+	})
+	r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{
+		"agent_type": target, "mode": "yolo",
+	})
+	if r.OK || saved.Mode != nil || agent.GetMode() != "default" {
+		t.Fatalf("unsupported mode: patch=%+v saved=%+v running mode=%s", r, saved, agent.GetMode())
+	}
+	r = mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{
+		"agent_type": target, "mode": "bypassPermissions",
+	})
+	if !r.OK || saved.Mode == nil || *saved.Mode != "bypassPermissions" || agent.GetMode() != "default" {
+		t.Fatalf("patch=%+v saved=%+v running mode=%s", r, saved, agent.GetMode())
 	}
 }
 

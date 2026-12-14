@@ -30,6 +30,7 @@ type acpSession struct {
 	modelInfo      acpModelInfo // what the server advertised for model / effort selection (models.go)
 	modelMu        sync.RWMutex // guards modelInfo.currentModel / currentEff once the reader is running
 	workDir        string
+	mcpServers     []any // see acpSessionConfig.mcpServers
 	events         chan core.Event
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -64,6 +65,7 @@ type acpSession struct {
 	inputActive    bool
 	inputErr       error
 	strictResume   bool // immutable: cold start must never fall back to session/new
+	noSetMode      bool // immutable: the server has no session/set_mode; SetLiveMode reports false
 
 	cursorStreamErrors bool                 // Cursor ACP streams backend errors as assistant text
 	usageReporter      backendUsageReporter // optional quota lookup used to classify that text
@@ -121,6 +123,16 @@ type acpSessionConfig struct {
 	// cursor_login backend so other ACP agents keep their normal text path.
 	cursorStreamErrors bool
 	usageReporter      backendUsageReporter
+	mcpServers         []any // session/new and session/load "mcpServers" (scope.go); nil = none
+	noSetMode          bool  // the server has no session/set_mode (Agent.SetNoSessionSetMode)
+}
+
+// mcpServerList is the "mcpServers" param: never null, ACP agents expect a list.
+func (s *acpSession) mcpServerList() []any {
+	if s.mcpServers == nil {
+		return []any{}
+	}
+	return s.mcpServers
 }
 
 func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, error) {
@@ -145,6 +157,8 @@ func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, erro
 		cursorStreamErrors: cfg.cursorStreamErrors,
 		usageReporter:      cfg.usageReporter,
 		quotaModel:         cfg.initialModel,
+		mcpServers:         cfg.mcpServers,
+		noSetMode:          cfg.noSetMode,
 	}
 	s.alive.Store(true)
 
@@ -274,7 +288,7 @@ func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, erro
 	// log and carry on with whatever mode the server defaulted to —
 	// the alternative would be to reject the session entirely, which
 	// is worse UX for a non-critical control.
-	if strings.TrimSpace(cfg.initialMode) != "" {
+	if strings.TrimSpace(cfg.initialMode) != "" && !cfg.noSetMode {
 		if ok := s.SetLiveMode(cfg.initialMode); !ok {
 			slog.Warn("acp: initial mode could not be applied",
 				"mode", cfg.initialMode,
@@ -364,7 +378,7 @@ func (s *acpSession) handshake(resumeSessionID string, authMethod string) error 
 		loadParams := map[string]any{
 			"sessionId":  resumeSessionID,
 			"cwd":        s.workDir,
-			"mcpServers": []any{},
+			"mcpServers": s.mcpServerList(),
 		}
 		// session/load replays history before acknowledging the load. It is not
 		// a new answer and must not fill the event buffer while handshake waits.
@@ -409,7 +423,7 @@ func (s *acpSession) handshake(resumeSessionID string, authMethod string) error 
 
 	newParams := map[string]any{
 		"cwd":        s.workDir,
-		"mcpServers": []any{},
+		"mcpServers": s.mcpServerList(),
 	}
 	newCtx, cancelNew := context.WithTimeout(s.ctx, handshakeTimeout)
 	newRes, err := s.tr.call(newCtx, "session/new", newParams)
@@ -488,6 +502,9 @@ func (s *acpSession) CurrentMode() string {
 // (devin acp in 2026.4.9) silently accepts unknown modeIds without
 // any error, so a server-only check would let typos go undetected.
 func (s *acpSession) SetLiveMode(mode string) bool {
+	if s.noSetMode {
+		return false
+	}
 	if !s.Alive() {
 		return false
 	}

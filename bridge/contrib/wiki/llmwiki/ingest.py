@@ -47,6 +47,7 @@ import invalidate  # write-time contradiction check (Graphiti): superseded lines
 import block_contract  # immutable source blocks, program-owned moves and reviewed replacements
 import restate  # nightly: one page's old and new statements of the same thing → one current line, old lines → 「## 历史」
 import propose  # day ingest: two tool-less calls (facts, operations); this script searches, writes and checks
+import episodes  # #2428 存来龙去脉（config.json "episodes"，默认关）
 
 
 
@@ -147,13 +148,18 @@ DEFAULTS = {
     "ingest_engine": "haiku", "fallback_engine": "sonnet", "night_engine": "codex:high", "review_engine": "codex:high",
     "lint_engine": "codex:max", "dream_engine": "codex:high", "split_engine": "codex:high",
     "codex_models": ["gpt-6-luna", "gpt-6.1-sol"], "after_codex": ["agy", "haiku"],
-    "agy_model": "gemini-3.8-flash-high",  # Existing default; each wiki can choose its own Antigravity model.
+    # gemini-3.8-flash-high no longer exists (`agy models` 12-08 lists only gemini-4-*). Closest cheap/fast tier: gemini-4-hydrogen-medium
+    # (the one agy runs most on the live machine: 287 log hits 12-08 vs carbon-high 128, hydrogen-xhigh 44). Each wiki can choose its own.
+    "agy_model": "gemini-4-hydrogen-medium",
     "agy_cmd": "agy",  # Existing CLI name; installations outside PATH can supply an absolute executable.
     # the nightly reflection (dream) on or off: the role turns it off when its user asks in chat (export.py --switch;
     # user 2026-10-22 「插件默认全开，别人可关」「用户直接跟机器人说，就可以关了」)
     "dream": True,
     # 来源：用户 PR1853 返工要求，人工批准可选、默认自动更新。
     "fact_update_review": False,
+    # #2428 存来龙去脉：整理通过的会话再切段写情节（episodes.py），每段会话多调 2–3 次模型，默认关
+    # （用户 12-06 21:51「需要额外模型……可选配置，默认关」）
+    "episodes": False,
     "discord_source": False,
     # dsh engine: the command that starts dsh (the wizard writes [node, dsh's bin.js] so a service PATH without node
     # works), an extra overlay (`dsh --patch`, the role's wizard-picked API; "" = none) and a KEY=VALUE file whose
@@ -169,6 +175,8 @@ DEFAULTS = {
     "api_concurrency": 6,  # source: measured 2026-11-20, six concurrent calls all succeeded
     # 来源：沿用 2026-11-30 频道定案的近 24 小时保护窗口口径。
     "archive_retention_hours": 24,
+    # 2026-12-11 #2764（12-10 反思 a 类 #1）：默认不允许从 DeepSeek/Codex 自动升档到更高价模型，须频道确认后再放行
+    "allow_cost_upgrade": False,
 }
 
 
@@ -342,6 +350,99 @@ MODELS = {"claude": os.environ.get("WIKI_CLAUDE_MODEL", "sonnet"), "gemini": "ge
 CLAUDE_MODELS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"}
 CODEX_CHAIN = os.environ.get("WIKI_CODEX_CHAIN", ",".join(CFG["codex_models"])).split(",")  # models in turn
 AFTER_CODEX = os.environ.get("WIKI_AFTER_CODEX", ",".join(CFG["after_codex"])).split(",")  # fresh engines once the chain fails
+# 2026-12-11 #2764（12-10 反思 a 类 #1）：模型单价估算表（USD / 1M tokens: input, cache_read, output）与价格档位
+# 档位：0=DeepSeek/免费(dsh/deepseek/devin)，1=Codex 基础(gpt-6-luna)，2=高价模型(gpt-6.1-sol/Claude/AGY/Gemini)
+MODEL_PRICING = (
+    ("deepseek", (0.28, 0.028, 0.42), 0),
+    ("dsh", (0.28, 0.028, 0.42), 0),
+    ("devin", (0.0, 0.0, 0.0), 0),
+    ("swe-2", (0.0, 0.0, 0.0), 0),
+    ("gpt-6-luna", (1.25, 0.125, 10.0), 1),
+    ("gpt-6.1-sol", (5.0, 0.5, 15.0), 2),
+    ("gpt-6-astra", (5.0, 0.5, 15.0), 2),
+    ("claude-haiku", (1.0, 0.1, 5.0), 2),
+    ("haiku", (1.0, 0.1, 5.0), 2),
+    ("claude-sonnet", (3.0, 0.3, 15.0), 2),
+    ("sonnet", (3.0, 0.3, 15.0), 2),
+    ("claude-opus", (15.0, 1.5, 75.0), 2),
+    ("opus", (15.0, 1.5, 75.0), 2),
+    ("gemini-4-hydrogen", (0.5, 0.05, 3.0), 2),
+    ("gemini-4-neon", (2.5, 0.25, 15.0), 2),
+    ("gemini-3", (2.5, 0.25, 15.0), 2),
+    ("agy", (0.5, 0.05, 3.0), 2),
+)
+
+
+def model_for_engine(engine):
+    """Resolve an engine spec (e.g. 'openai', 'dsh', 'codex:gpt-6.1-sol', 'haiku') to its concrete model name."""
+    spec = (engine or ENGINE or "").strip()
+    prov, _, sub = spec.partition(":")
+    base = prov[4:] if prov.startswith("api-") else prov
+    if base == "openai":
+        return CFG.get("api_model") or "openai"
+    if base == "dsh":
+        return "dsh"
+    if base == "codex":
+        if sub and sub not in ("low", "medium", "high", "max", "xhigh"):
+            return sub
+        return (CODEX_CHAIN[0] if CODEX_CHAIN and CODEX_CHAIN[0] else MODELS["codex"])
+    if base in CLAUDE_MODELS:
+        return CLAUDE_MODELS[base]
+    if base in MODELS:
+        return CLAUDE_MODELS.get(MODELS[base], MODELS[base])
+    return spec or "unknown"
+
+
+def model_rate_and_tier(model):
+    """Return ((in_per_1m, cache_per_1m, out_per_1m), tier_or_None) for a model name."""
+    low = (model or "").lower()
+    if low.startswith("openai:"):
+        low = low[len("openai:"):]
+    if low.startswith("api:"):
+        low = low[len("api:"):]
+    for pat, rate, tier in MODEL_PRICING:
+        if pat in low:
+            return rate, tier
+    return (0.0, 0.0, 0.0), None
+
+
+def estimate_usd(model, inp=0, cache_read=0, out=0, thinking=0):
+    """List-price USD estimate from token counts and MODEL_PRICING."""
+    (r_in, r_cache, r_out), _ = model_rate_and_tier(model)
+    return (max(0, inp) * r_in + max(0, cache_read) * r_cache + max(0, out + thinking) * r_out) / 1_000_000.0
+
+
+def format_model_rate(engine):
+    m = model_for_engine(engine)
+    (r_in, _, r_out), _ = model_rate_and_tier(m)
+    return f"model={m} rate=${r_in:.2f}/${r_out:.2f}/1M"
+
+
+def cost_upgrade_blocked(base_engine, target_engine):
+    """Block silent upgrade from DeepSeek/Codex (tier <= 1) to a higher-cost tier unless explicitly allowed."""
+    if os.environ.get("WIKI_ALLOW_COST_UPGRADE") == "1" or CFG.get("allow_cost_upgrade"):
+        return ""
+    base_m = model_for_engine(base_engine)
+    target_m = model_for_engine(target_engine)
+    base_r, base_t = model_rate_and_tier(base_m)
+    target_r, target_t = model_rate_and_tier(target_m)
+    if base_t is None or target_t is None:
+        return ""
+    if base_t <= 1 and target_t > base_t:
+        return (f"本批将改用 {target_m}（估算单价 ${target_r[0]:.2f}/${target_r[2]:.2f}/1M，"
+                f"高于原模型 {base_m} ${base_r[0]:.2f}/${base_r[2]:.2f}/1M），已停下等频道确认")
+    return ""
+
+
+def _notify_cost_gate(label, target_engine, reason):
+    target_m = model_for_engine(target_engine)
+    log(f"{label}: cost gate blocked → {reason}")
+    try:
+        db = state()
+        alert(db, [f"cost-gate:{target_m}"],
+              f"【wiki 成本闸门】{label}：{reason}。如确认允许升档，请回复确认后再设 WIKI_ALLOW_COST_UPGRADE=1 或改 config.json。")
+    except Exception as e:
+        log(f"{label}: cost gate alert failed: {type(e).__name__}: {e}")
 RESUME_PROMPT = "上一轮调用已结束但任务未完成。核对会话记录和文件，保留完成的修改，只继续未完成的部分（含 log.md 与 lint），不要重复已完成的操作；最后按原任务交付格式输出。"
 EFFORT = os.environ.get("WIKI_INGEST_EFFORT", "high")  # codex only; luna runs at high or medium, not max
 TIER = os.environ.get("WIKI_CODEX_TIER", "")  # codex only: "fast" = Fast mode (service_tier)
@@ -577,51 +678,14 @@ A1 lint ok。A2 第 2–9 步每项都检查过。A3 没有新增事实、没有
 每处修改一行「<path>: <改了什么>」，最后一行列出 2–9 步各自 ok/fixed；无修改则输出 "lint clean"。"""
 SOP_LINT = persona(SOP_LINT + PR_REFERENCES)
 
-SOP_SPLIT = """SPLIT 任务（执行型：照 SOP 做）。下列页面已接近预算，同族切片已由脚本合并过，现在每页是一个超预算的单一主题，按小节拆进它自己的子目录。不增删事实，只搬家。
+SOP_SPLIT = """SPLIT：只按主题给出分组计划，不读写文件，不运行命令。每页的编号仅在该页有效，一组是一整帖或一个独立段落，不能拆开。
+只输出 JSON：{"pages":[{"page":"源路径","parts":[{"name":"topic","desc":"子主题简述","groups":[1,3]}]}]}。
+每个源路径恰好一次。只列要搬走的组，其余留在总览；组号不能重复。不要输出正文、文件路径作为目标或 Wiki-Blocks。
+新页名用小写英文、数字和连字符，不带扩展名，不与同目录页同名或互为「页名-…」。描述用简短单行。
+按主题分到新页，每页尽量低于预算 @SPLIT_TARGET@，不要为了降到预算以下拆开一帖。"""
 
-## 规则
-R1 先读 CLAUDE.md 并遵守（层级、预算、页面格式、一事一页、[[链接]]、不遗忘）。
-R2 只拆下列页面；不发明事实，不删、不改写任何一行：每一行原样落在某一页上（脚本逐行核对，缺一行整次回滚）。
-R3 不在原页同目录新建平级页面（如 X-details.md、X-2.md）：新页只能放进 `<原页目录>/<原页名>/`；原页已是 `<d>/<X>/<X>.md`（子目录总览）时，新页直接放进 `<d>/<X>/`，不建 `<d>/<X>/<X>/`。分页按子主题命名，不用 `<X>-` 开头（会被脚本当成同族并回原页）。脚本核对。
-R4 只改 MEMORY.md、log.md、各域目录里的 *.md（含子域子目录）；log.md 只追加；不运行 git，不改 CLAUDE.md、bin/、隐藏文件。
-
-## SOP
-1. 读 CLAUDE.md、下列每个页面所在目录的 README、下列每个页面。
-2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：保留现状要点，加一行指向各分页的 [[链接]]）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
-   按原页的小节或子主题把其余行原样搬进同目录的分页（完整 frontmatter：name、description、metadata.scope），各页都降到预算 @SPLIT_TARGET@ 以下。
-   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行是记忆论坛的一个帖，按帖编号分组，同一帖的行（连同标注原样）搬进同一页，不拆帖；
-   一帖就是一个子主题，先按帖分页，没标注的行再按小节归到最近的帖所在页。脚本核对，一帖散到两页整次回滚。
-3. 写 `<d>/<X>/README.md`（标题行 + 每页一行 `- [名](名.md) — 描述`）；父目录 README 里原来那一行改成目录行 `- [<X>](<X>/README.md) — <描述>`，不新增父目录条目（页面已是总览时只在 `<d>/<X>/README.md` 加分页行）。
-4. grep 全库 `[[<X>]]`，指向已搬到分页内容的改成分页名；相对路径链接 `](…<X>.md)` 改到新位置。
-5. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md，如 refs/papers/x>`，下面每页一行说明搬了什么。
-6. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出这些页面。
-
-## 交付
-每处修改一行「<path>: <改了什么>」。
-
-页面（lint --warn 输出）："""
-
-SOP_SPLIT_FULL = """SPLIT 任务（执行型：照 SOP 做）。下列页面已超预算，但它所在目录的 README 已满（条目到上限）、目录也到了最深层，
-不能再建新页、不能再拆子目录。改做法：把它的一部分行原样搬进同目录已有的、主题最近的页。不增删事实，只搬家。
-
-## 规则
-R1 先读 CLAUDE.md 并遵守（预算、页面格式、[[链接]]、不遗忘）。
-R2 不新建任何 .md 文件，不移动、不改名任何文件，不碰别的目录；README 条目数不变（脚本核对，违反整次回滚）。
-R3 每一行原样落在某一页上，不删、不改写（脚本逐行核对，缺一行整次回滚）；只搬整条 bullet，搬进目标页同名小节（没有就建这一节）。
-R4 只改下列页面、它同目录的已有页面和 log.md（只追加）；不运行 git，不改 CLAUDE.md、bin/、隐藏文件。
-
-## SOP
-1. 读 CLAUDE.md、页面所在目录的 README 和目录里每一页。
-2. 按子主题挑出原页里能归到某张同目录页的整段，原样搬过去；原页降到预算 @SPLIT_TARGET@ 以下，接收的页不超过预算 @WARN@（下面列了各页余量）。
-   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行，同一帖编号的行要么都留下、要么一起搬进同一页（标注原样），不拆帖（脚本核对）。
-3. 原页「现状」里加一行，用 [[链接]] 指向接收了内容的页；接收页的 description 必要时补一句新主题（不改其他行）。
-4. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md>`，下面每页一行说明搬了什么去哪。
-5. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出原页。
-
-## 交付
-每处修改一行「<path>: <改了什么>」。
-
-页面（lint --warn 输出）："""
+SOP_SPLIT_FULL = """目录已满，禁止新建页。parts 的 name 只能选下面列出的同目录已有页名（不带 .md），省略 desc。
+优先移到主题最近的页，接收页尽量不超过预算 @WARN@。"""
 
 # Over budget in a domain with no free topic slot: CLAUDE.md's other road ("move history to log.md"), not a split
 # that the lint fix round merges back (2026-10-16: 17 splits, 10 merged back; user approved 「域满了就不拆，改走标准里
@@ -815,6 +879,19 @@ DISCORD_SOURCE = bool(CFG.get("discord_source", False))
 
 QUOTE = re.compile(r"(\d{2}-\d{2} (?:[0-9a-f]{8}|\d{2}:\d{2} [^\s「」『』]+))「([^」]+)」")
 
+# 经验怎么写（#2359，用户 12-04「都做 看看有用吗」，接 #2356 实测：同一条对口教训带上当时的纠正原话和错成什么，
+# 重犯回放净好 41 → 57 轮；纠正里的具体事实 269 轮里 129 轮有，教训表只留下 3 条——「写成跨任务通用」把事实抽没了）。
+# 夜里反思和交付后两处提示词共用这段；原话、错成由 lesson_head 接在「- 经验：」那一行上，推送只给这一行也带得到。
+LESSON_WRITE_RULES = """- 类：纠正里说出了某个具体东西的具体情况或用户定过的具体设定（数量、谁负责、它是什么，如「我们两个号，应该 32 并发」
+  「盯盘是 ds」）写「事实」；只是评价、抱怨、要求怎么做（「一坨」「太慢」「你自己修」）写「做法」。拿不准写「做法」。
+- 事实：内容先照用户原话的词写这条事实，不抽象、不改写成方法论，再接「，所以…」写以后照做的动作；
+  对象写它挂的名字（用户和活里出现的叫法 2–4 个）。
+- 做法：内容是一句祈使句，≤60 字，具体到能照做（「先看详情页图片和规格书，再下结论」比「要仔细」好）；
+  原话里有的数字、名字、设定照写，不为了「通用」删掉。场景 ≤30 字。
+- 新写的每条（「同」为空）必填「错成」：当时实际做成了什么样（做了哪件事、写了什么数），≤40 字；
+  用户纠正引出的必填「原话」（那句的 U 编号）。缺了打回。
+"""
+
 SOP_REFLECT_JSON = SOP_REFLECT.split("## SOP")[0].replace("R5 只改", "R5（脚本代写，你不改文件）只改") + """
 ## 交付（只交内容，不改任何文件；读文件可以用 cat、rg 这类只读命令；页面、待办、日志、篇幅都由脚本写）
 只输出一个 JSON 对象，不要别的文字：
@@ -831,10 +908,9 @@ SOP_REFLECT_JSON = SOP_REFLECT.split("## SOP")[0].replace("R5 只改", "R5（脚
 「弯路信号」里找真正走了弯路的地方，每处写一条下次能直接照做的经验，脚本写进教训表（{lesson_page}）「关键事实」的
 「- 经验：」行，之后每轮推给所有角色前三条。不只看用户骂：自己报错重试、被拦、被打回、被砍、改了又撤回同样是坑；
 没有 ⚑ 标记但明显来回试了好几次、做了又推翻、把该自己查的事推给用户的也算。
- "经验": [{"内容": "先…，再…；不…", "场景": "什么时候该想起这条", "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>", "来源": "…"}]
-- 内容是一句祈使句，≤60 字；写成跨任务通用的做法（不写文件名、型号、编号），但要具体到能照做
-  （「先看详情页图片和规格书，再下结论」比「要仔细」好）。场景 ≤30 字。
-- 先读教训表里现有的「- 经验：」行：和某条是同一个坑就填「同」（内容可留空），脚本给那条记一次；不重复新写。同一批同一个坑只写一条。
+ "经验": [{"类": "做法|事实", "内容": "先…，再…；不…", "场景": "什么时候该想起这条", "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>", "来源": "…",
+   "原话": "<纠正那句的 U 编号；不是用户纠正的写空串>", "错成": "<当时实际做成了什么样，≤40 字>", "对象": ["<这条挂的名字>"]}]
+""" + LESSON_WRITE_RULES + """- 先读教训表里现有的「- 经验：」行：和某条是同一个坑就填「同」（内容可留空），脚本给那条记一次；不重复新写。同一批同一个坑只写一条。
 - 来源同上（数据包原句用『』逐字抄，用户的话写 U 编号）。偶发网络错误、一次就改对的小报错、纯工具噪音不写；没有就写 []。
 """
 
@@ -854,6 +930,9 @@ LESSON_NAME = os.environ.get("WIKI_LESSON_PAGE", "rule-candidates-recurrence.md"
 LESSON_HEAD = "- 经验："
 LESSON_MAX = 80
 BRIDGE_DIRS = tuple(x for x in os.environ.get("WIKI_BRIDGE_DIR_MARKERS", ".bothouse/roles/|-bothouse-roles-").split("|") if x)
+_BRIDGE_MSG_MARKER = re.compile(
+    r"\[(?:Bridge identity — current responder|bothouse sender_id=|bothouse bridge instructions|"
+    r"团队模式规矩\s*—|工作区规矩\s*—|团队职责层\s*—)")
 KEEP_CLI = ("<pasted_content",)
 PROGRAM = "（程序）"
 _NATIVE = {}
@@ -1082,9 +1161,23 @@ def bridged(path):
     if not is_record(path):
         # Claude Code names a project dir after its cwd; bridge bots run under ~/im-bridge, open-source bothouse's
         # (since 2026-10-28) under ~/.bothouse/roles/<bot>: missing it read every user turn as （程序） (10-28 quote rejects)
-        return any(k in str(path) for k in BRIDGE_DIRS)
-    cwd = file_meta(path).get("cwd") or ""
-    return path.parent.name == "bridge" or any(k in cwd for k in BRIDGE_DIRS)
+        if any(k in str(path) for k in BRIDGE_DIRS) or "-bothouse-" in str(path):
+            return True
+    else:
+        meta = file_meta(path)
+        cwd = meta.get("cwd") or ""
+        if path.parent.name == "bridge" or any(k in cwd for k in BRIDGE_DIRS) or "/bothouse-" in cwd:
+            return True
+    try:
+        with open(path, "r", errors="replace") as f:
+            for i, raw in enumerate(f):
+                if i >= 12:
+                    break
+                if _BRIDGE_MSG_MARKER.search(raw):
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 def scripted(path):
@@ -1272,7 +1365,7 @@ def activate_block_candidate(key):
     """Rebase pending output; only original sources and new main enter the inventory.
 
     A transformed candidate is never a fresh pre-plan source: that would count a
-    moved block twice. Conflicts remain saved for resolution, never discarded.
+    moved block twice. Conflicts are never discarded: model_pass keeps them under refs/wiki-ingest/stale/.
     """
     sha = git("rev-parse", "--verify", "refs/wiki-ingest/pending/" + key, cwd=REPO)
     if not sha or sha == git("rev-parse", "--verify", "refs/wiki-ingest/completed/" + key, cwd=REPO):
@@ -1288,6 +1381,13 @@ def activate_block_candidate(key):
         pending["coverage"] = coverage
     elif head not in coverage["sources"]:
         coverage["sources"] = block_contract.freeze(REPO, coverage["sources"] + [head])["sources"]
+        # Main moved on since the candidate was saved. It is stale only if main touched the pages it rewrote;
+        # an unrelated commit landing mid-delivery must not throw a finished pass away (#2326 12-02 16:45).
+        base = git("merge-base", head, sha, cwd=REPO)
+        if base:
+            ours = set(git("diff", "--name-only", base, sha, cwd=REPO).split())
+            theirs = set(git("diff", "--name-only", base, head, cwd=REPO).split())
+            pending["advanced"] = bool(ours & theirs)
     merged = subprocess.run(["git", "merge-tree", "--write-tree", head, sha], cwd=REPO,
                             capture_output=True, text=True)
     if merged.returncode not in (0, 1):
@@ -1505,6 +1605,15 @@ def sync_work():
     replace_work(head)
 
 
+DELIVERY_WHY = ""  # #2326: why the last deliver() did not land, for the night's alert (was "model gave nothing")
+
+
+def not_delivered(msg):
+    global DELIVERY_WHY
+    DELIVERY_WHY = re.sub(r"^\s*(\(retry later\))?:?\s*", "", msg.split("NOT DELIVERED", 1)[-1])[:300]
+    log(msg)
+
+
 def deliver(label):
     """Cherry-pick WORK's new commit onto REPO. Returns True when it landed; else the files it conflicts on with
     commits REPO got while the pass ran (model_pass merges those in the same pass), or [] when it failed for
@@ -1521,19 +1630,19 @@ def deliver(label):
     busy = [n for n in ("CHERRY_PICK_HEAD", "MERGE_HEAD", "rebase-merge", "rebase-apply") if (gitdir / n).exists()]
     unmerged = sorted({l.split("\t", 1)[-1] for l in git("-c", "core.quotepath=off", "ls-files", "-u", cwd=REPO).splitlines()})
     if busy or unmerged:
-        log(f"{label} NOT DELIVERED (retry later): the wiki has an unfinished git operation, left untouched: "
+        not_delivered(f"{label} NOT DELIVERED (retry later): the wiki has an unfinished git operation, left untouched: "
             f"{', '.join(busy) or 'no operation'}; unmerged files: {', '.join(unmerged) or 'none'}")
         return []
     sha = git("rev-parse", "HEAD", cwd=WORK)
     coverage = block_contract.from_message(git("show", "-s", "--format=%B", sha, cwd=WORK))
     if coverage is None:
-        log(f"{label} NOT DELIVERED: candidate has no frozen block contract")
+        not_delivered(f"{label} NOT DELIVERED: candidate has no frozen block contract")
         return []
     errors = block_contract.check(REPO, coverage, block_contract.tree(REPO, sha), coverage.get("kind", "ingest"))
     if git("rev-parse", "HEAD", cwd=REPO) not in coverage["sources"]:
         errors.append("block coverage: delivery target advanced; resume the saved candidate against the new source")
     if errors:
-        log(f"{label} NOT DELIVERED: " + "\n".join(errors))
+        not_delivered(f"{label} NOT DELIVERED: " + "\n".join(errors))
         return []
     # uncommitted edits in REPO that are only what this commit (or lint's code wrap) would write anyway — a hand
     # `lint.py --wrap` left uncommitted while acceptance wrapped the same lines in WORK — are dropped, not blamed:
@@ -1554,17 +1663,28 @@ def deliver(label):
     # committed, 2026-11-03): set aside, pick, put back on top (log.md merges by union); if they don't go back
     # cleanly the pick is undone and they are restored untouched — retried on a later run, as before
     dirty = set(git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD", cwd=REPO).splitlines())
+    # #2326: a file someone staged (`git add`) and has not committed blocks the whole pick even when this commit
+    # never touches it ("your local changes would be overwritten by cherry-pick", exit 128; 75 times since 10-14,
+    # 12-04 03:25–08:08 every ingest batch and the night's reflection). Set those aside too.
+    staged = set(git("-c", "core.quotepath=off", "diff", "--cached", "--name-only", cwd=REPO).splitlines())
     held = sorted(dirty & set(git("-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r",
-                                  sha, cwd=REPO).splitlines()))
+                                  sha, cwd=REPO).splitlines()) | staged)
     if held:
         before = git("rev-parse", "HEAD", cwd=REPO)
         git("stash", "push", "-q", "-m", f"ingest deliver {label}", "--", *held, cwd=REPO)
+
+    def unstash():
+        """Put the set-aside edits back; staged ones staged again (#2326), plain pop when the index can't be restored."""
+        r = subprocess.run(["git", "stash", "pop", "-q", "--index"], cwd=REPO, capture_output=True, text=True)
+        if r.returncode and f"ingest deliver {label}" in git("stash", "list", "-n", "1", cwd=REPO):
+            r = subprocess.run(["git", "stash", "pop", "-q"], cwd=REPO, capture_output=True, text=True)
+        return r
     picking.write_text(sha + "\n")
     # An accepted final piece may change no page; its durable progress is still a delivery.
     r = subprocess.run(["git", "cherry-pick", "--allow-empty", sha], cwd=REPO, capture_output=True, text=True)
     if held:
         if not r.returncode:
-            p = subprocess.run(["git", "stash", "pop", "-q"], cwd=REPO, capture_output=True, text=True)
+            p = unstash()
             if p.returncode:
                 # Reset every path touched by the stash or cherry-pick before `--keep`: the commit may have
                 # deleted or renamed a stashed file, so `HEAD` can lack `held` paths and `stash pop` can leave
@@ -1582,9 +1702,9 @@ def deliver(label):
                     for f in removed:
                         (REPO / f).unlink(missing_ok=True)
                 git("reset", "-q", "--keep", before, cwd=REPO)
-                git("stash", "pop", "-q", cwd=REPO)
+                unstash()
                 picking.unlink()
-                log(f"{label} NOT DELIVERED (retry later): uncommitted edits in {', '.join(held)} don't merge back "
+                not_delivered(f"{label} NOT DELIVERED (retry later): uncommitted edits in {', '.join(held)} don't merge back "
                     f"over this commit; left as they were")
                 return []
             log(f"{label} note: delivered over uncommitted edits in {', '.join(held)}, kept on top")
@@ -1598,9 +1718,9 @@ def deliver(label):
         git("cherry-pick", "--abort", cwd=REPO)
     picking.unlink()
     if held:
-        git("stash", "pop", "-q", cwd=REPO)
+        unstash()
     if not files:
-        log(f"{label} NOT DELIVERED (retry later): {(r.stderr or r.stdout).strip()[-300:]}")
+        not_delivered(f"{label} NOT DELIVERED (retry later): {(r.stderr or r.stdout).strip()[-300:]}")
     return files
 
 
@@ -1619,7 +1739,7 @@ MERGE = """MERGE 任务（执行型）：你这一轮的结果已经通过验收
 冲突文件：{conflicts}
 别人的改动（git diff，从你开工时的 wiki 到现在的 wiki；含 git 已自动合好、你这一轮也改过的文件，这些文件里别人的改动同样要留下）：
 {theirs}"""
-CONFLICT_MARK = re.compile(r"^(<{7}|>{7})( |$)|^={7}$", re.M)
+CONFLICT_MARK = block_contract.CONFLICT_MARK
 FRONT_KEY = re.compile(r"\s*[A-Za-z_]\w*:\s|---$", re.A)  # frontmatter keys (ASCII): 「结论: …」 is a fact line
 # heading, code fence, table separator, rule: structure a new page repeats, not a fact the merge brings back
 STRUCTURE = re.compile(r"\s*(#|```|~~~|\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$|([-*_]\s*){3,}$)")
@@ -1748,16 +1868,31 @@ def speakers(text, bridge=True):
     if SAVED_ONLY.match(text.strip()):
         return []
     text = _cut_handoff(text)
-    out, block, cur = [], "latest", None
+    out, block, cur, auto_sender = [], "latest", None, False
     def add(label, t):
         t = t.strip()
         if t:
             out.append([label, t])
     for line in text.strip().split("\n"):
         st = line.strip()
+        m_sender = re.fullmatch(r"\[bothouse sender_id=([^\s\]]+)[^\]]*\]", st)
+        if m_sender:
+            sid = m_sender.group(1).strip("\"'")
+            auto_sender = bool(re.fullmatch(r"(?:timer|heartbeat|handoff|cron|relay|system)(?::.*)?", sid))
+            block, cur = ("system" if auto_sender else "latest"), None
+            continue
+        if re.match(r"\[(?:团队模式规矩|工作区规矩|团队职责层|bothouse bridge instructions|"
+                    r"bothouse model-control instructions|Task lifecycle|Request and reference material|"
+                    r"Bridge identity — current responder)\b", st):
+            block, cur = "bridge_sys", None
+            continue
+        if st.startswith("（用户回复的那条消息") or st.startswith("【工作区提问，先由你定】"):
+            block, cur = "drop", None
+            continue
         # only the bridge's own headers: a line like 「（arxiv 抓取失败）」 inside a message is content
         head = re.fullmatch(r"（((?:最新|之前没回复|补充附件|只 @ 了你|以下是补充信息|队友状态|可能相关的 wiki|本频道进展总结|"
-                            r"频道里你上次看到|定时任务|你的记忆 wiki 目录页|用户这条明确 @ 了你|队友 [^ ）]{1,20} 报错了)[^）]{0,80})）", st)
+                            r"频道里你上次看到|定时任务|你的记忆 wiki 目录页|用户这条明确 @ 了你|这条是桥停机时发来的|"
+                            r"用户 @ 了你，在等你回复|队友 [^ ）]{1,20} 报错了)[^）]{0,80})）", st)
         # 以下是补充信息: gate.go insertNote. 用户这条明确 @ / 队友 X 报错了: the gate's one-line notes before the user's
         # message or a teammate's ❌ forward (gate.go:226 「（队友 " + msg.UserName + " 报错了。你是负责人：…）」);
         # dream 2026-10-23 (fc2e847) quoted the first as the user's words (4ea4ab33). Seen in ~/.claude/projects on
@@ -1772,11 +1907,18 @@ def speakers(text, bridge=True):
             cur = None
             continue
         if st.startswith("[replying to"):  # the user's own message starts here, whatever block came before
-            block, cur = "latest", None
+            block, cur, auto_sender = "latest", None, False
+        if block == "bridge_sys":
+            if re.match(r"【(" + "|".join(map(re.escape, TEAMMATES)) + r"|系统)】", st):
+                block, cur = "latest", None
+            else:
+                continue
         if block == "drop" and not st:  # status and wiki hints are one list each, ended by a blank line
-            block = "latest"
+            block = "system" if auto_sender else "latest"
         if block in ("drop", "summary"):  # a summary has blank lines inside: it lasts until the next header
             continue
+        if st.startswith("你是工作区频道里的主角色") or re.match(r"【待主角色验收(?:[，,][^】]*)?】", st):
+            block, cur = "system", None
         if block == "channel":
             if re.fullmatch(r"\[[^\]]*\] [^:：\n]{1,40}?(（[^）]*）)?[:：] ?" + re.escape(EMPTY_MSG), st):
                 cur = None  # backfill.go's stand-in for an empty or attachment-only message: no words to quote
@@ -1866,12 +2008,14 @@ def extract(path, offset, stop=None):
     """Readable session text from byte `offset` (up to `stop`): user prompts, assistant text, short tool calls."""
     evs, end = events(path, offset, stop)
     out, prompts, cwd, title = [], 0, None, None
+    labels, replies = set(), []  # #2747: what no_ingest() reads
     bridge = bridged(path)
     for e in evs:
         if e[0] == "cwd":
             cwd = cwd or e[1]
         elif e[0] == "out":
             out.append(f"CLAUDE: {e[1].strip()}")
+            replies.append(e[1].strip())
         elif e[0] == "in":
             text, speaker, cli = e[1].strip(), e[2], e[4]
             if cli and cli_skip(text):
@@ -1879,6 +2023,9 @@ def extract(path, offset, stop=None):
             prompts += 1  # any record: a cron-only session still holds Claude's work worth ingesting
             for label, piece in said_by(speaker, text) if speaker else speakers(text, bridge):
                 out.append(f"{label}: {piece}")
+                # a teammate's line in the 补漏 catch-up block is old channel context; the user's words always count
+                if not (label.startswith(CHANNEL) and not label.endswith("USER")):
+                    labels.add(label.split(" ")[0])
         elif e[0] == "tool":
             out.append(f"[{e[1]}] {str(e[2])[:300]}")
     if is_record(path):  # cwd is recorded when it changes: the one in effect where the delta starts; last title
@@ -1890,7 +2037,31 @@ def extract(path, offset, stop=None):
             if b'"ai-title"' in line:
                 title = json.loads(line).get("aiTitle")
     text = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", "\n\n".join(out))
-    return {"text": text, "end": end, "prompts": prompts, "cwd": cwd, "title": title}
+    return {"text": text, "end": end, "prompts": prompts, "cwd": cwd, "title": title,
+            "_labels": labels, "_replies": replies}
+
+
+SELF_CHECK = "This is an automated bridge self-check. Reply with exactly: OK"
+
+
+def no_ingest(it):
+    """#2747: the rule a new stretch of a session is not worth a model call by, or None. Only stretches that can't
+    yield a fact (measured 12-10 over 985 ingested sessions: these 262 gave facts=0 in every batch made of them alone):
+    - self-check: the bridge's config self-check (117 a day, 62 chars each, an \"OK\" reply, never cited in a page).
+    - no-reply: nobody but the program spoke (no USER, no teammate) and every reply was NO_REPLY — a timer, cron or
+      heartbeat round that found nothing to tell (121 that day, 25-33k chars each of injected context). A
+      teammate's line inside the 补漏 catch-up block is old channel context and does not count as someone speaking.
+    A teammate's or the user's line, or any reply other than NO_REPLY, keeps the stretch (a cron round that answered
+    still has facts: 13 of 28 such batches did)."""
+    labels, replies = it.get("_labels"), it.get("_replies")
+    if labels is None or it.get("_chunk"):
+        return None
+    if SELF_CHECK in it["text"] and len(it["text"]) < 4 * len(SELF_CHECK):  # its reply is "OK" or a quota notice
+        return "self-check"
+    if labels and labels <= {"SYSTEM", "PROGRAM"} and replies and \
+            all(r.rstrip().endswith("NO_REPLY") for r in replies):
+        return "no-reply"
+    return None
 
 
 def record_usage(label, res, prefix=""):
@@ -1980,9 +2151,11 @@ def gemini(instruction, stdin="", label="?", context=None):
         with open(USAGE, "a") as f:
             for model, m in models.items():
                 t = m.get("tokens", {})
+                inp_t, cache_t = t.get("prompt", 0) - t.get("cached", 0), t.get("cached", 0)
+                out_t, th_t = t.get("candidates", 0), t.get("thoughts", 0)
+                usd = round(estimate_usd(model, inp_t, cache_t, out_t, th_t), 4)
                 f.write("\t".join(map(str, [time.strftime("%F %T"), label, model, m.get("api", {}).get("totalRequests", 0),
-                        t.get("prompt", 0) - t.get("cached", 0), t.get("cached", 0), 0, t.get("candidates", 0),
-                        t.get("thoughts", 0), 0])) + "\n")
+                        inp_t, cache_t, 0, out_t, th_t, usd])) + "\n")
         log(f"{label} tokens: " + "; ".join(f"{k} {v.get('tokens')}" for k, v in models.items()))
         out = res.get("response") or json.dumps(res.get("error"))
         return r.returncode == 0 and not res.get("error"), out.strip(), 0
@@ -2012,14 +2185,18 @@ def agy(instruction, stdin="", label="?", context=None):
     except ValueError:
         return False, (r.stdout + r.stderr)[-500:], 0
     u = res.get("usage") or {}
+    inp_t, cache_t = u.get("input_tokens", 0) - u.get("cache_read_tokens", 0), u.get("cache_read_tokens", 0)
+    out_t, th_t = u.get("output_tokens", 0), u.get("thinking_tokens", 0)
+    usd = round(estimate_usd(MODELS["agy"], inp_t, cache_t, out_t, th_t), 4)
     with open(USAGE, "a") as f:
         f.write("\t".join(map(str, [time.strftime("%F %T"), label, f"agy/{MODELS['agy']}", res.get("num_turns", 0),
-                u.get("input_tokens", 0) - u.get("cache_read_tokens", 0), u.get("cache_read_tokens", 0), 0,
-                u.get("output_tokens", 0), u.get("thinking_tokens", 0), 0])) + "\n")
+                inp_t, cache_t, 0, out_t, th_t, usd])) + "\n")
     log(f"{label} tokens: {u}")
     out = (res.get("response") or "").strip()
     ok = r.returncode == 0 and res.get("status") == "SUCCESS" and bool(out)
-    return ok, out or f"rc={r.returncode} status={res.get('status')} {r.stderr[-300:]}", 0
+    # the CLI's own error first: 12-07 its 「invalid model selection」 head was cut off and only the model list remained
+    err = str(res.get("error") or "")[:300]
+    return ok, out or f"rc={r.returncode} status={res.get('status')} {err} {r.stderr[-300:]}", 0
 
 
 def codex(instruction, stdin="", label="?", context=None, effort=None, model=None, resume=None):
@@ -2046,10 +2223,12 @@ def codex(instruction, stdin="", label="?", context=None, effort=None, model=Non
                            env={**os.environ, "WIKI_INGEST": "1"})
         result = out.read().strip()
     u, turns, errors, tid, terminal, active, progress = codex_retry.events(r.stdout, resume)
+    inp_t, cache_t = u.get("input_tokens", 0) - u.get("cached_input_tokens", 0), u.get("cached_input_tokens", 0)
+    out_t, th_t = u.get("output_tokens", 0), u.get("reasoning_output_tokens", 0)
+    usd = round(estimate_usd(model, inp_t, cache_t, out_t, th_t), 4)
     with open(USAGE, "a") as f:
         f.write("\t".join(map(str, [time.strftime("%F %T"), label, f"{model}/{effort or EFFORT}{'/' + TIER if TIER else ''}", turns,
-                u.get("input_tokens", 0) - u.get("cached_input_tokens", 0), u.get("cached_input_tokens", 0), 0,
-                u.get("output_tokens", 0), u.get("reasoning_output_tokens", 0), 0])) + "\n")
+                inp_t, cache_t, 0, out_t, th_t, usd])) + "\n")
     log(f"{label} tokens: {u}")
     if r.returncode == 0 and result and terminal != "turn.failed":
         return True, result, 0, tid
@@ -2095,7 +2274,7 @@ def _dsh_stream(cmd, task, timeout=3600):
         timed_out.set()
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
-                os.killpg(p.pid, sig)
+                budget.guarded_kill(p.pid, sig, group=True)
             except ProcessLookupError:
                 return
             until = time.monotonic() + budget.CLEANUP_TIMEOUT  # 来源：budget.py 现有的两秒收尾等待，先礼后兵
@@ -2154,9 +2333,10 @@ def dsh(instruction, stdin="", label="?", context=None):
     cmd = [*CFG["dsh_cmd"], "--profile", "headless", *(["--patch", os.path.expanduser(CFG["dsh_patch"])] if CFG["dsh_patch"] else []),
            "--json", "-"]
     r = _dsh_stream(cmd, task)
+    usd = round(estimate_usd("dsh", r["input"], r["cache"], r["output"], 0), 4)
     with open(USAGE, "a") as f:  # real per-step counts (this row was all zeros before #619)
         f.write("\t".join(map(str, [time.strftime("%F %T"), label, "dsh", r["steps"], r["input"], r["cache"], 0,
-                                    r["output"], 0, 0])) + "\n")
+                                    r["output"], 0, usd])) + "\n")
     out = r["final"].strip()
     log(f"{label} dsh rc={r['rc']} steps={r['steps']} in={r['input']} cache={r['cache']} out_tokens={r['output']} "
         f"out={len(out)} chars")
@@ -2234,11 +2414,28 @@ def lint_errors():
     return "" if r.returncode == 0 else (r.stdout.strip() or r.stderr.strip()[-500:] or f"lint exit {r.returncode}")
 
 
+# Best-effort free-pool calls (forum_place, episodes, restate thread repair): ~10 s when healthy. Bound wait to
+# 60 s / 1 try and trip a per-run breaker after a network timeout so a silently hanging free pool (e.g. oracle/guomo
+# outage while ingest itself runs on relay) never blocks ingest for 30 min (600 s x 3 tries); 06:00 sweep catches up.
+FREE_ASK_TIMEOUT = 60
+FREE_ASK_TRIES = 1
+FREE_ASK_DOWN = False
+
+
 def free_ask(prompt):
     """forum_rules.free_ask within this run's hard deadline (nightly caps it at stop_at): none after it, none, retries
     included, running past it. A soft WIKI_STOP_AT alone still lets an admitted pass finish placing its threads."""
+    global FREE_ASK_DOWN
+    if FREE_ASK_DOWN:
+        raise TimeoutError("free pool unavailable earlier in this run; skipping until next run")
     left = budget.remaining()
-    return forum_rules.free_ask(prompt, deadline=None if left is None else time.time() + left)
+    try:
+        return forum_rules.free_ask(prompt, timeout=FREE_ASK_TIMEOUT, tries=FREE_ASK_TRIES,
+                                    deadline=None if left is None else time.time() + left)
+    except (TimeoutError, OSError) as e:
+        if getattr(e, "code", None) != 429:
+            FREE_ASK_DOWN = True
+        raise
 
 
 def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
@@ -2413,30 +2610,30 @@ def model_pass(label, *a, **k):
 
 
 def _model_pass(label, instruction, stdin="", context=None, engine=None, sids=(), max_delete=None, kind="ingest", check=None,
-                apply=None, extra_contexts=(), fix_context=None, merge=None, checkpoint=None):
+                apply=None, extra_contexts=(), fix_context=None, merge=None, checkpoint=None, pieces=None, saved=None):
     """"first|rest": `first` (an api-* engine) unless today's API budget is spent; a failed call (not a rejected
     result) runs the same pass on `rest`, so the job never stops on the credits running out or the gateway being down."""
     first, bar, rest = (engine or ENGINE).partition("|")
     if not bar:
         return _one_pass(label, instruction, stdin, context, engine or ENGINE, sids, max_delete, kind, check, apply,
-                         extra_contexts, fix_context, merge, checkpoint)
+                         extra_contexts, fix_context, merge, checkpoint, pieces, saved)
     spent = api_spent_today()
     if spent >= API_DAILY_USD:
         log(f"{label}: API budget spent today (${spent:.2f} ≥ ${API_DAILY_USD:.2f}) → {rest}")
     else:
         res = _one_pass(label, instruction, stdin, context, first, sids, max_delete, kind, check, apply, extra_contexts,
-                        fix_context, merge, checkpoint)
+                        fix_context, merge, checkpoint, pieces, saved)
         if res or LAST_REJECTED or CRASHED or BLOCK_PENDING:
             return res
         if REJECT_REASONS and REJECT_REASONS[-1] == "model failed":
             REJECT_REASONS.pop()  # the fallback below decides whether this pass failed
         log(f"{label}: {first} call failed → {rest}")
     return _model_pass(label, instruction, stdin, context, rest, sids, max_delete, kind, check, apply, extra_contexts,
-                       fix_context, merge, checkpoint)
+                       fix_context, merge, checkpoint, pieces, saved)
 
 
 def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind, check, apply, extra_contexts,
-              fix_context, merge, checkpoint=None):
+              fix_context, merge, checkpoint=None, pieces=None, saved=None):
     """One model pass + acceptance checks + one fix round. Delivers on success, retains candidates on failure.
     Codex: continue safe interruptions within the shared deadline; quota/refused or unfinished-tool calls stop.
     Every failed engine retries three times from the round baseline, then uses the next configured model.
@@ -2445,7 +2642,10 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     `apply(answer)`: the model only answers (its own edits are dropped) and the script makes the edits from the
     answer; an error string from it fails the pass like acceptance does, and the fix round asks for a new answer,
     showing the previous one. `merge(answers)`: with apply and extra_contexts, the batches' answers are combined by the
-    script, so a later batch that leaves out an earlier batch's finding does not lose it (review L1)."""
+    script, so a later batch that leaves out an earlier batch's finding does not lose it (review L1).
+    `pieces` = (split(answer) → items, join(items) → answer): a rejected answer is not written again whole; only the items
+    that fail are sent back, and one that still fails is left out (用户 12-09「退回是不是每次都重新写还是小修改，有点笨了」,
+    #2607). `saved` (SavedAnswers): the batches' answers are kept as they come, a later run starts after the last one."""
     global WIKI, LAST_ENGINE, LAST_REJECTED, BLOCK_PENDING
     LAST_REJECTED = BLOCK_PENDING = False
     name, _, effort = (engine or ENGINE).partition(":")
@@ -2453,6 +2653,26 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     sync_work()
     key = block_contract.digest([label, kind, checkpoint])
     pending = activate_block_candidate(key)
+    # #2492: a conflicted candidate of a direct-edit pass (split-full) fared no better: its repair round 「Resolve saved
+    # candidate conflict markers」 never landed from 12-05 to 12-07 (each night RETAINED, then the same conflict again),
+    # so every saved conflict now runs fresh on current main; the old candidate stays under refs/wiki-ingest/stale/.
+    # #2508: a split is likewise a pure function of the pages it splits; once main rewrote them, the saved plan
+    # addresses blocks main has moved (12-04/12-05 split candidates, resumed with 2-4 sources, never passed).
+    prior = list(saved.answers) if saved else []
+    if pending and (prior or pending.get("conflict") or ((apply or kind == "restructure") and pending.get("advanced"))):
+        # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate rendered
+        # against older main has nothing a repair turn can keep: the 12-02/12-03 reflections first spent their only
+        # fix round on 「Resolve saved candidate conflict markers」; once 12-01 landed without conflict, the resumed
+        # candidates still carried 12-01's old outcome lines and were refused for block coverage. Keep the old
+        # candidate under a ref and run the pass fresh on current main.
+        old_sha = git("rev-parse", "refs/wiki-ingest/pending/" + key, cwd=REPO)
+        block_contract.git(REPO, "update-ref", f"refs/wiki-ingest/stale/{key}/{old_sha}", old_sha)
+        block_contract.git(REPO, "update-ref", "refs/wiki-ingest/completed/" + key, old_sha)
+        log(f"{label}: saved candidate {old_sha[:9]} {'conflicts with main' if pending.get('conflict') else 'has its answers saved' if prior else 'predates main'}; "
+            f"kept as refs/wiki-ingest/stale/{key[:12]}…, "
+            "running fresh")
+        discard()
+        pending = None
     execution = dict(engine=name, model=None, effort=(effort or EFFORT) if name == "codex" else None)
     source = None
     if pending:
@@ -2471,9 +2691,15 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     # 来源：用户要求旧 pending 也按当前可选审批模式恢复；交付后契约固定用于断点恢复。
     coverage["review_required"] = CFG["fact_update_review"]
     block_refs = block_contract.catalog(REPO, WORK, coverage)
-    instruction += block_contract.instruction(coverage["review_required"])
-    instruction += (f"\nRead CLAUDE.md first. The wiki is {WIKI} (your working directory); edit files only there, "
-                    "never in any other copy. Never run git: committing and reverting are done for you.")
+    if apply:
+        # The program writes the pages from the JSON answer. Sent off to read CLAUDE.md and the block catalog as well,
+        # the 12-08 reflection's first batch filled its window, was compacted and read it all again: 15 min (#2607).
+        instruction += (f"\nThe wiki is {WIKI} (your working directory): read it only as far as the task above asks, "
+                        "edit nothing, never run git. Do not read CLAUDE.md or .ingest-work/.")
+    else:
+        instruction += block_contract.instruction(coverage["review_required"])
+        instruction += (f"\nRead CLAUDE.md first. The wiki is {WIKI} (your working directory); edit files only there, "
+                        "never in any other copy. Never run git: committing and reverting are done for you.")
     home_before = home_state()
     ok, out, cost = False, "", 0
     called = not pending
@@ -2499,9 +2725,18 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                 if first in AFTER_CODEX else [first])
 
     def call_chain(prompt, stdin="", label=label, context=None, reset=restart, last=True):
+        cands = choices()
+        base_cand = cands[0] if cands else (engine or ENGINE)
+        log(f"{label}: pass start → {base_cand} ({format_model_rate(base_cand)})")
+
         def invoke(candidate, _tid):
             global LAST_ENGINE
             nonlocal execution
+            if candidate != base_cand:
+                why = cost_upgrade_blocked(base_cand, candidate)
+                if why:
+                    _notify_cost_gate(label, candidate, why)
+                    return False, codex_retry.Failure(why, "cancelled", started=False), 0, None
             provider, _, model = candidate.partition(":")
             execution = dict(engine=provider, model=model if provider == "codex" else MODELS.get(provider),
                              effort=(effort or EFFORT) if provider == "codex" else None)
@@ -2514,14 +2749,20 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                 tid = None
             return finished(ok, out, last), out, spent, tid
         # Source: #848/#791 measured admission time; every engine now shares the user's retry policy.
-        return codex_retry.run(invoke, choices(), round_remaining, ROUND_SECONDS,
-                               lambda msg: log(f"{label}: {msg}"), reset=reset)[:3]
+        return codex_retry.run(invoke, cands, round_remaining, ROUND_SECONDS,
+                               lambda msg: log(f"{label}: {msg}"), reset=reset, skip_db=STATE)[:3]
 
     if pending:
         LAST_ENGINE = pending["engine"]
         ok, out = True, ""
+    elif prior:
+        log(f"{label}: {len(prior)}/{len(extra_contexts) + 1} batch answers saved by an earlier run, not asked again")
+        LAST_ENGINE = name
+        ok, out = True, prior[0]
     else:
         ok, out, cost = call_chain(instruction, stdin, context=context, last=not extra_contexts)
+        if ok and saved:
+            saved.keep([out])
     if home_state() != home_before:  # warning only: other sessions edit the real wiki too
         log(f"{label} note: {HOME} changed during a trial on {WIKI} — check it wasn't this model")
     log(f"{label} ${cost:.3f}: {out[-400:]}")
@@ -2547,12 +2788,18 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     for n, more in enumerate(() if pending else extra_contexts, 2):
         if not ok:
             break
+        if n <= len(prior):
+            out = prior[n - 1]
+            answers.append(out)
+            continue
         later = ("\n这是后续资料批次。上一批你交的 JSON 如下：在它基础上增补纠正，保留仍有依据的结论和来源，输出合并后的完整 JSON。\n"
                  + combined()) if apply else "\n这是后续资料批次；先读今天已写的反思，增补纠正，保留前批仍有依据的结论和来源。"
         ok, out, c2 = once(instruction + later, context=more, label=f"{label} part {n}/{len(extra_contexts) + 1}",
                           last=n == len(extra_contexts) + 1)
         ok = finished(ok, out, n == len(extra_contexts) + 1)
         answers.append(out)
+        if ok and saved:
+            saved.keep(answers)
         log(f"{label} part {n}/{len(extra_contexts) + 1} ${c2:.3f}: {out[-400:]}")
     out = combined() if ok else out
 
@@ -2596,12 +2843,95 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                                                              edits=PROGRAM_EDITS)
         try:
             if not apply and (not pending or answer):
-                proposed = block_contract.plan_output(answer, block_refs)
+                try:
+                    proposed = block_contract.plan_output(answer, block_refs)
+                except ValueError as exc:
+                    if kind != "restructure":
+                        raise
+                    # #2508: a split's tree is its evidence; a garbled Wiki-Blocks line (12-07 17:30 「Expecting
+                    # value」) loses only the declared addresses, which own_split recovers from the moved bytes
+                    log(f"{label}: unreadable block plan ({exc}); placing blocks from the pages the model built")
+                    proposed = dict(moves=[], updates=[])
                 if any(proposed.values()) or not any(coverage["plan"].values()):
                     coverage["plan"] = proposed
+            if kind == "restructure" and not apply and len(coverage["sources"]) == 1:
+                coverage["plan"] = block_contract.own_split(REPO, coverage, block_contract.working_tree(WORK))
             return accept()
         except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
             return f"block coverage: invalid candidate: {exc}"
+
+    def trial(items):
+        """The program's own checks on these items alone, no model call: their errors, "" when they can be delivered."""
+        git("reset", "-q", "--hard", "HEAD")
+        git("clean", "-fdq")
+        PROGRAM_EDITS.clear()
+        noted = len(MEM_EXCEPTIONS)
+        try:
+            error = apply(pieces[1](items))
+            if error:
+                return error
+            coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WORK),
+                                                             edits=PROGRAM_EDITS)
+            error = block_contract.materialize(REPO, WORK, coverage, kind)
+            return error or "\n".join(e for e in (acceptance(sids, max_delete, kind, coverage=coverage), check and check()) if e)
+        except (ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as exc:
+            return f"block coverage: invalid candidate: {exc}"
+        finally:
+            del MEM_EXCEPTIONS[noted:]
+
+    def mend(answer, errors):
+        """(answer, errors) of a rejected answer with only its failing items changed or left out. None: the answer
+        does not parse."""
+        try:
+            items = pieces[0](answer)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+        log(f"{label}: rejected, looking for the failing items among {len(items)}: {errors[:500]}")
+        kept, bad = [], []
+
+        def add(group):
+            if not group:
+                return
+            error = trial(kept + group)
+            if not error:
+                kept.extend(group)
+            elif len(group) == 1:
+                bad.append((group[0], error))
+            else:
+                half = len(group) // 2
+                add(group[:half])
+                add(group[half:])
+        if (base := trial([])):
+            log(f"{label}: the pages fail without any item too, asking again changes nothing: {base[:300]}")
+            return answer, errors
+        add(items)
+        # an error in pages the program wrote (a line too long, a block without a place) is not the model's to fix
+        ask_again = [(it, e) for it, e in bad if not e.startswith("block coverage") and not BODY_LINE_ERROR.match(e)]
+        if ask_again:
+            again = pieces[1]([it for it, _ in ask_again])
+            ids = set(re.findall(r"\bU\d+\b", again))
+            lines = [l for c in (context, *extra_contexts) for l in (c or "").splitlines()
+                     if (m := re.match(r"USER \[[^\]\n]*\] (U\d+): ", l)) and m[1] in ids]
+            ok_, out_, c_ = once(instruction + "\n\n上一次的输出里只有下面这几条没通过验收，其余已经收下。只改这几条，按同一 JSON 格式"
+                                 "只输出改好的这几条，别的不写。\n问题：\n" + "\n".join(dict.fromkeys(e[:600] for _, e in ask_again))
+                                 + "\n\n这几条：\n" + again + "\n\n这几条引用的原话：\n" + "\n".join(lines), label=label + " fix")
+            log(f"{label} fix ${c_:.3f}: {len(ask_again)} item(s): {out_[-300:]}")
+            try:
+                fixed = pieces[0](out_) if ok_ else []
+            except (ValueError, KeyError, TypeError, AttributeError):
+                fixed = []
+            if fixed:
+                bad = [b for b in bad if b not in ask_again]
+                add(fixed)
+        for it, e in bad:
+            log(f"{label}: item left out ({e[:200]}): {json.dumps(it, ensure_ascii=False)}")
+        answer = pieces[1](kept)
+        log(f"{label}: {len(kept)} item(s) kept, {len(bad)} left out")
+        # obsolete-line marking and thread placement as usual; if those break the pages, deliver without them (06:00 sweep)
+        if (errors := settle(answer)):
+            log(f"{label}: delivered without invalidate/thread placement, which failed: {errors[:300]}")
+            errors = trial(kept)
+        return answer, errors
 
     def held_for_review(errors):
         global BLOCK_PENDING
@@ -2619,7 +2949,10 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         errs = "Finish the saved incomplete model turn before this candidate can be accepted."
     if ok and held_for_review(errs):
         return False
-    if ok and errs:
+    mended = mend(out, errs) if ok and errs and pieces and apply and not pending else None
+    if mended:
+        out, errs = mended
+    if ok and errs and not mended:
         save_block_candidate(label, coverage, key, "fix", checkpoint,
                              execution if called else pending.get("execution"), source)
         block_contract.catalog(REPO, WORK, coverage)
@@ -2630,13 +2963,17 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         # apply: the previous answer goes with the errors (the fix is to that answer; review M6)
         fix = (instruction + "\n\n" + REDO.format(errors=errs) + "\n\n上一次的输出：\n" + out) if apply else FIX.format(errors=errs) + block_contract.instruction(coverage["review_required"])
         original_source = block_contract.git(REPO, "cat-file", "blob", coverage["input"]).decode()
-        ok, out, c2 = once(fix, label=label + " fix", context=fix_context or original_source)
+        ok, out, c2 = once(fix, label=label + " fix", context=None if pieces else fix_context or original_source)
         ok = finished(ok, out)
         log(f"{label} fix ${c2:.3f}: {out[-300:]}")
         if ok and merge and apply and len(answers) > 1:  # the fix replaces the last batch's answer, earlier ones stay
             answers[-1] = out
             out = combined()
         errs = settle(out) if ok else ""
+        if ok and errs and pieces and apply and not pending:
+            out, errs = mend(out, errs) or (out, errs)
+        if saved and (not ok or errs):  # the last answer is what kept failing: the next run asks it again, not the others
+            saved.keep(answers[:-1])
         if ok and held_for_review(errs):
             return False
     if not ok or errs:
@@ -2736,6 +3073,14 @@ def mirror(db):
         log(f"mirror FAILED (will retry next run): {e}")
 
 
+def _iso_datadir():
+    return wikiroot.load_datadir(Path(__file__).resolve().parents[2] / "gate")
+
+
+def _is_isolated_transcript(path, dd=None, iso=None):
+    return wikiroot.is_isolated_source(dd or _iso_datadir(), path.stem, path, iso=iso)
+
+
 def ready(db, only=None, closed=()):
     """Sessions with new content that are idle ≥ IDLE_MIN, closed (hook / queue: no need to wait), or still active but
     last ingested ≥ IDLE_MIN ago (first seen that long ago when never ingested): only the tail past the offset goes in,
@@ -2743,8 +3088,12 @@ def ready(db, only=None, closed=()):
     User 2026-10-22「半小时力度的总结到wiki」: an always-busy bot session never went idle, so it waited for hours."""
     done = {sid: (off, at) for sid, off, at in db.execute("select id, offset, at from ingested")}
     now = time.time()
+    dd = _iso_datadir()
+    iso = dd.isolator() if dd else None
     for p in transcripts(live=True).values():
         if only and p.stem != only:
+            continue
+        if _is_isolated_transcript(p, dd, iso=iso):
             continue
         st = p.stat()
         off, at = done.get(p.stem, (0, None))
@@ -2825,6 +3174,14 @@ def run(a, engines=None):
         # source still needs acceptance; only a truly empty extraction is read.
         if not it["text"].strip() and not it.get("_chunk"):
             db.execute("insert or replace into ingested values (?,?,?)", (it["id"], it["end"], time.time()))
+            continue
+        if rule := no_ingest(it):  # #2747: read, logged and listed in `skipped`, never sent to a model
+            db.execute("create table if not exists skipped(id text, start integer, end integer, rule text, chars integer,"
+                       " at real)")
+            db.execute("insert into skipped values (?,?,?,?,?,?)",
+                       (it["id"], start, it["end"], rule, len(it["text"]), time.time()))
+            db.execute("insert or replace into ingested values (?,?,?)", (it["id"], it["end"], time.time()))
+            log(f"ingest skip {it['id'][:8]}: rule={rule} chars={len(it['text'])} bytes={start}-{it['end']}")
             continue
         items.append(it)
     db.commit()
@@ -2974,17 +3331,29 @@ def split_check(pages):
 def thread_whole(pages):
     """SPLIT 整帖搬（用户 11-30「做梦那个也要改」，记忆论坛一帖一个对象）：拆之前只在一页上的帖（HEAD 里看），
     拆完还得只在一页上（原页目录、split_home 里找）。帖编号、标注语法见 forum_rules。返回违规说明，"" = 过。"""
-    before = {}
+    # #2508: 「拆之前只在一页上」 is judged over the same directories the after-count scans, not the listed pages
+    # alone: 12-07 t628aa9dc61 already sat on 5 pages of rule-candidates-recurrence/ in main, so every split-full of
+    # one of them was refused as 「cut」 for a spread the split had not made, and each fix round was spent for nothing.
+    dirs = sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages})
+    listed, before = set(), {}
     for p in pages:
         for ln in git("show", f"HEAD:{p}").split("\n"):
             t = forum_rules.parse(ln)
             if t:
-                before.setdefault(t.tid, set()).add(p)
+                listed.add(t.tid)
+    for d in dirs:
+        for f in git("-c", "core.quotepath=off", "ls-tree", "--name-only", "HEAD", d + "/").splitlines():
+            if not f.endswith(".md"):
+                continue
+            for ln in git("show", f"HEAD:{f}").split("\n"):
+                t = forum_rules.parse(ln)
+                if t and t.tid in listed:
+                    before.setdefault(t.tid, set()).add(f)
     want = {tid for tid, ps in before.items() if len(ps) == 1}
     if not want:
         return ""
     where = {}
-    for d in sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages}):
+    for d in dirs:
         for f in sorted((WIKI / d).glob("*.md")) if (WIKI / d).is_dir() else []:
             rel = f.relative_to(WIKI).as_posix()
             for ln in f.read_text(encoding="utf-8", errors="replace").split("\n"):
@@ -3025,6 +3394,114 @@ def sibling_room(page):
     return "\n".join(out)
 
 
+def apply_split_plan(answer, sources, full):
+    """Resolve local group numbers against the exact pages shown to the planner, before writing anything."""
+    try:
+        plans = llmjson.loads(answer)['pages']
+        if not isinstance(plans, list) or sorted(plan['page'] for plan in plans) != sorted(sources):
+            return 'SPLIT: list every source exactly once'
+        writes, renames, entries = {}, [], []
+        for plan in plans:
+            page, parts = plan['page'], plan['parts']
+            source = WIKI / page
+            text, units = sources[page]
+            if source.read_text() != text:
+                return f'SPLIT: {page} changed since grouping'
+            if not isinstance(parts, list) or not parts:
+                return f'SPLIT: {page} needs a nonempty parts list'
+            home = WIKI / split_home(page)
+            overview = home / source.name
+            index = home / 'README.md'
+            if source != overview:
+                if full or home.exists():
+                    return f'SPLIT: unavailable directory for {page}'
+                parent = source.parent / 'README.md'
+                directory = writes.get(parent) or parent.read_text()
+                links = [line for line in directory.splitlines() if line.startswith('- [') and LINK.search(line)
+                         and LINK.search(line)[1] == source.name]
+                if len(links) != 1:
+                    return f'SPLIT: {page} needs one README entry'
+                entry = links[0]
+                writes[parent] = directory.replace(entry, entry.replace(f']({source.name})', f']({source.stem}/README.md)', 1), 1)
+                writes[index] = f'# {source.stem}\n\n{entry}\n'
+                renames.append((source, overview))
+            elif not full:
+                writes[index] = index.read_text()
+            targets = {}
+            entries.append(f"\n## [{time.strftime('%Y-%m-%d')}] restructure | split {page[:-3]}\n")
+            for part in parts:
+                name, groups = part['name'], part['groups']
+                if not isinstance(name, str) or not name or '/' in name or '\\' in name or '\x00' in name:
+                    return 'SPLIT: expected a page name, not a path'
+                dest = home / (name + '.md')
+                if dest in writes or dest == overview or dest == index or dest.is_symlink():
+                    return f'SPLIT: invalid or repeated destination {name}'
+                if full:
+                    if not dest.is_file():
+                        return f'SPLIT: {name} is not an existing sibling'
+                    writes[dest] = dest.read_text()
+                else:
+                    desc = part['desc']
+                    if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name) or dest.exists():
+                        return f'SPLIT: invalid or taken name {name}'
+                    if not isinstance(desc, str) or not desc.strip() or desc.splitlines() != [desc]:
+                        return f'SPLIT: {name} needs a one-line description'
+                    label = json.dumps(desc, ensure_ascii=False)
+                    writes[dest] = f'---\nname: {name}\ndescription: {label}\nmetadata:\n  scope: {label}\n---\n# {desc}\n'
+                    writes[index] = writes[index].rstrip('\n') + f'\n- [{name}]({dest.name}) — {desc}\n'
+                if not isinstance(groups, list) or not groups:
+                    return f'SPLIT: {name} needs group numbers'
+                for number in groups:
+                    if type(number) is not int or not 1 <= number <= len(units) or number in targets:
+                        return f'SPLIT: unknown or repeated group {number!r} on {page}'
+                    targets[number] = dest
+                entries.append(f'- {dest.name}: {len(groups)} 组\n')
+            moves = sorted((row['line'], row, targets[number]) for number, unit in enumerate(units, 1)
+                           if number in targets for row in unit)
+            for _, row, dest in moves:
+                writes[dest] = block_contract.append_block(writes[dest], row['section'], row['text'], create=True)
+            for _, row, dest in reversed(moves):
+                text = block_contract.remove_block(text, row)
+            writes[overview] = text
+    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        return f'SPLIT: invalid grouping plan: {exc}'
+    for source, overview in renames:
+        overview.parent.mkdir()
+        source.rename(overview)
+    for path, text in writes.items():
+        path.write_text(text)
+    with (WIKI / 'log.md').open('a') as stream:
+        stream.writelines(entries)
+    return ''
+
+
+def split_pages(part, full=False):
+    sync_work()
+    sources = {}
+    prompt = [SOP_SPLIT]
+    if full:
+        prompt.append(SOP_SPLIT_FULL)
+    for line, page in part:
+        text = (WIKI / page).read_text()
+        units = block_contract.split_units(block_contract.blocks(page, text))
+        sources[page] = text, units
+        prompt.append(line)
+        if full:
+            prompt.append(sibling_room(page))
+        else:
+            home = split_home(page)
+            room = readme_room(home) - int(not (WIKI / home).exists())
+            prompt.append(f'分页目录 {home}，可新增 {room} 页，已用名：{Path(page).stem} ' +
+                          ' '.join(sorted(path.stem for path in (WIKI / home).glob('*.md'))))
+        for number, unit in enumerate(units, 1):
+            prompt.append(f"组 {number}：" + '\n'.join(row['section'] + ' ' + block_contract.key(row['text']) for row in unit))
+    pages = list(sources)
+    label = ('split-full-plan ' if full else 'split-plan ') + ', '.join(pages)
+    return model_pass(label, '\n'.join(prompt), engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3,
+                      kind='restructure', apply=lambda answer: apply_split_plan(answer, sources, full),
+                      check=lambda: '\n'.join(filter(None, (no_new_pages(), thread_whole(pages)))) if full else split_check(pages))
+
+
 def split_pass(db, at=SPLIT_AT):
     """Pages ≥ `at` of budget are restructured before a model writes more into them (Haiku skips facts rather
     than split). SOP v2 (2026-10-25): merge first, split last. family_pass merges every X-*.md family into X.md;
@@ -3037,7 +3514,7 @@ def split_pass(db, at=SPLIT_AT):
     if not round_ready("split"):
         return
     sync_work()
-    family_pass()
+    family_pass(db)
     done = dict(db.execute("select page, sha from restructured"))
     # first a full README is split into subdomains, so the pages below find free slots in their new READMEs
     # recomputed after every split: a full child README a parent's split moved is split at its new path, this run
@@ -3093,19 +3570,13 @@ def split_pass(db, at=SPLIT_AT):
                 return
             part = split[start:start + SPLIT_BATCH]
             pages = [p for _, p in part]
-            res = model_pass("split " + ", ".join(pages), SOP_SPLIT + "\n" + "\n".join(
-                f"{l}  → 拆出的新页只放 {split_home(p)}（不要再建 {split_home(p)}{posixpath.basename(p[:-3])}/）"
-                for l, p in part), engine=SPLIT_ENGINE,
-                             max_delete=MAX_NET_DELETE * 3, kind="restructure", check=lambda: split_check(pages))
+            res = split_pages(part)
             remember(db, pages, res)
     for line, p in full:  # one page per pass: each moves lines into its own directory's pages
         if not round_ready("split-full"):
             return
         log(f"split: {p} sits in a full README at MAX_DEPTH {MAX_DEPTH} → move lines into its directory's pages ({SPLIT_ENGINE})")
-        sync_work()
-        res = model_pass("split-full", SOP_SPLIT_FULL + "\n" + line + "\n同目录各页余量：\n" + sibling_room(p),
-                         engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3, kind="restructure",
-                         check=lambda: "\n".join(x for x in (no_new_pages(), thread_whole([p])) if x))
+        res = split_pages([(line, p)], full=True)
         remember(db, [p], res)
 
 
@@ -3379,10 +3850,12 @@ def codex_json(prompt, schema, label, model, effort):
                        env={**os.environ, "WIKI_INGEST": "1"})
         result = out.read().strip()
     u, turns, errors, tid, terminal, active, progress = codex_retry.events(r.stdout)
+    inp_t, cache_t = u.get("input_tokens", 0) - u.get("cached_input_tokens", 0), u.get("cached_input_tokens", 0)
+    out_t, th_t = u.get("output_tokens", 0), u.get("reasoning_output_tokens", 0)
+    usd = round(estimate_usd(model, inp_t, cache_t, out_t, th_t), 4)
     with open(USAGE, "a") as f:
         f.write("\t".join(map(str, [time.strftime("%F %T"), label, f"{model}/{effort}{'/' + TIER if TIER else ''}", turns,
-                u.get("input_tokens", 0) - u.get("cached_input_tokens", 0), u.get("cached_input_tokens", 0), 0,
-                u.get("output_tokens", 0), u.get("reasoning_output_tokens", 0), 0])) + "\n")
+                inp_t, cache_t, 0, out_t, th_t, usd])) + "\n")
     log(f"{label} tokens: {u}")
     if r.returncode == 0 and result and terminal != "turn.failed":
         return True, result, 0, tid
@@ -3415,14 +3888,80 @@ def api_json(prompt, schema, label):
     if status is None:  # not sent for lack of time: the codex route's admission outcome, not the route's failure
         return False, codex_retry.Failure(out, "budget_exhausted", started=False), False
     cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+    inp_t = u.get("prompt_tokens", 0) - cached
+    out_t = u.get("completion_tokens", 0)
+    th_t = (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0
+    usd = round(estimate_usd(CFG["api_model"], inp_t, cached, out_t, th_t), 4)
     row = [time.strftime("%F %T"), label, f"openai:{CFG['api_model']}/{effort}",
-           1 if u else 0, u.get("prompt_tokens", 0) - cached, cached, 0, u.get("completion_tokens", 0),
-           (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0, 0]
+           1 if u else 0, inp_t, cached, 0, out_t, th_t, usd]
     with USAGE_LOCK:
         with open(USAGE, "a") as f:
             f.write("\t".join(map(str, row)) + "\n")
     log(f"{label} tokens: in={row[4]} cache_read={row[5]} out={row[7]} think={row[8]} http={status}")
     return ok, out, not ok and codex_retry.provider_unavailable(status)
+
+
+def api_send(schema, sub):
+    """schema_ask's send() for the openai route; a refused call raises RouteFailed((error, route_down))."""
+    def send(text):
+        ok, out, down = api_json(text, schema, sub)
+        if not ok:
+            raise RouteFailed((out, down))
+        return out
+    return send
+
+
+class RouteFailed(Exception):
+    """schema_ask's send(): the route itself failed (not the answer's shape); .out is what the caller records."""
+    def __init__(self, out):
+        super().__init__(str(out)[:200])
+        self.out = out
+
+
+def _rejected_path(sub):
+    """Path under PROPOSE_DIR/rejected for a failed structured answer; capped well below NAME_MAX (255 bytes)
+    so a multi-session batch label never crashes with OSError Errno 63 (12-10 17:21 24-session batch)."""
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    safe = re.sub(r"[/\\\x00]+", "_", sub.replace(" ", "_"))
+    name = f"{ts}-{safe}.txt"
+    if len(name.encode("utf-8")) <= 180:
+        return PROPOSE_DIR / "rejected" / name
+    head, _, tail = safe.rpartition("_")
+    digest = hashlib.sha1(sub.encode("utf-8")).hexdigest()[:8]
+    tail_b = tail.encode("utf-8")[:32].decode("utf-8", "ignore") if head else ""
+    suffix = f"-{digest}" + (f"_{tail_b}" if tail_b else "") + ".txt"
+    budget_b = max(16, 180 - len(f"{ts}-".encode("utf-8")) - len(suffix.encode("utf-8")))
+    prefix = (head or safe).encode("utf-8")[:budget_b].decode("utf-8", "ignore").rstrip("_,")
+    return PROPOSE_DIR / "rejected" / f"{ts}-{prefix}{suffix}"
+
+
+def schema_ask(sub, prompt, schema, send):
+    """#2326: one structured call through llmjson.ask (the shared re-ask): an answer that is not JSON or does not
+    match `schema` goes back once with the error; still wrong, the items that are valid are kept (propose.prune)
+    and only the bad ones dropped. Before, a missing key in one fact raised in propose.validate, read as a script
+    error (CRASHED), and rolled back the whole batch of 3–9 sessions (12-02..12-04, 3 of 142 DeepSeek calls).
+    send(prompt) -> answer text, or raises RouteFailed. Returns (value, None) or (None, failure)."""
+    def one(messages):
+        text = messages[0]["content"]
+        for answer, fix in zip(messages[1::2], messages[2::2]):
+            text += f"\n\n你上一次的回答：\n{answer['content']}\n\n{fix['content']}"
+        return send(text)
+    try:
+        return llmjson.ask(prompt, label=sub, parse=lambda raw: propose.validate(llmjson.loads(raw, want=None), schema),
+                           send=one, system=None, tries=2, limit=0, log=log), None
+    except RouteFailed as e:
+        return None, e.out
+    except llmjson.Failed as e:
+        saved = _rejected_path(sub)
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_text("\n".join(e.errors) + "\n\n" + (e.raw or ""), encoding="utf-8")
+        try:
+            value, dropped = propose.prune(llmjson.loads(e.raw, want=None), schema)
+        except ValueError as bad:
+            return None, f"answer unusable after one re-ask: {bad} (raw kept in {saved})"
+        log(f"{sub}: still invalid after one re-ask; kept the valid part, dropped {len(dropped)}: "
+            f"{'; '.join(dropped)[:300]} (raw kept in {saved})")
+        return value, None
 
 
 # Devin CLI refusals that hold for every model of the account. Source: #931 measurement 2026-11-21 — eight
@@ -3547,14 +4086,10 @@ class Prefetch:
         failed = []
 
         def call(prompt, schema, sub):
-            ok, out, down = api_json(prompt, schema, sub)
-            if ok:
-                try:
-                    return llmjson.loads(out, want=None)
-                except ValueError:
-                    out, down = f"not JSON: {out[:300]}", False
-            failed.append((out, down))
-            return None
+            got, err = schema_ask(sub, prompt, schema, api_send(schema, sub))
+            if got is None:
+                failed.append(err if isinstance(err, tuple) else (err, False))
+            return got
         try:
             rules = role_rules(sources, text)[1]
             got = propose.prepare(REPO, text, rules, call, label, cache=PROPOSE_DIR / "facts")
@@ -3656,13 +4191,11 @@ def propose_pass(label, it, text, sids, sources, engine):
     def call(prompt, schema, sub):
         global LAST_ENGINE, ROUTE_DOWN, OUT_OF_TIME
         if name == "openai":
-            ok, out, down = api_json(prompt, schema, sub)
-            if ok:
-                try:
-                    LAST_ENGINE = f"openai:{CFG['api_model']}"
-                    return llmjson.loads(out, want=None)
-                except ValueError:
-                    out = f"not JSON: {out[:300]}"
+            got, err = schema_ask(sub, prompt, schema, api_send(schema, sub))
+            if got is not None:
+                LAST_ENGINE = f"openai:{CFG['api_model']}"
+                return got
+            out, down = err if isinstance(err, tuple) else (err, False)
             ROUTE_DOWN, OUT_OF_TIME = ROUTE_DOWN or down, OUT_OF_TIME or out_of_time(out)
             failed.append(out)
             return None
@@ -3677,14 +4210,22 @@ def propose_pass(label, it, text, sids, sources, engine):
             return None
         # Source: measured 2026-11-20 over 110 tool-less proposal calls: median 29 s, longest 97 s. The session itself
         # is bounded by the run's deadline; each call only needs room for one such call.
-        ok, out, _, _, model = codex_retry.run(lambda m, _tid: codex_json(prompt, schema, sub, m, effort), CODEX_CHAIN,
-                                               budget.remaining, 97, lambda msg: log(f"{sub}: {msg}"))
-        if ok:
-            try:
-                LAST_ENGINE = f"codex:{model}"
-                return llmjson.loads(out, want=None)
-            except ValueError:
-                out = f"not JSON: {out[:300]}"
+        used = []
+
+        def send(text):
+            # "codex:" names: the same skip keys as model_pass's chain (an empty balance skips the whole provider)
+            ok, out, _, _, model = codex_retry.run(
+                lambda m, _tid: codex_json(text, schema, sub, m.partition(":")[2], effort),
+                [f"codex:{m}" for m in CODEX_CHAIN], budget.remaining, 97, lambda msg: log(f"{sub}: {msg}"),
+                skip_db=STATE)
+            if not ok:
+                raise RouteFailed(out)
+            used.append(model.partition(":")[2])
+            return out
+        got, out = schema_ask(sub, prompt, schema, send)
+        if got is not None:
+            LAST_ENGINE = f"codex:{used[-1]}"
+            return got
         if getattr(out, "provider_down", False):
             ROUTE_DOWN = True  # source: #906 only global failures stop the run uncounted
         failed.append(out)
@@ -3765,6 +4306,12 @@ def openai_route(engines):
 
 def ingest_batches(db, items, engines, pending=False):
     global PREFETCH
+    paused = paused_ids(db)
+    if held := sorted({it["id"][:8] for it in items if it["id"] in paused}):
+        log(f"ingest: {len(held)} session(s) paused for self-fix, not re-run until --selffix-done: {', '.join(held)}")
+        items = [it for it in items if it["id"] not in paused]
+    if not items:
+        return
     batches = batches_of(items)  # reuse the existing input budget: small sessions share both tool-less calls
     if family((engines or [ENGINE])[0]) in ("codex", "openai", "devin"):
         batches = [[(it, re.sub(r"\A=== SESSION [^\n]*\n", "", piece)) for it, piece in b] for b in batches]
@@ -3809,10 +4356,26 @@ def _ingest_batches(db, batches, engines, pending):
             if remaining[it["id"]] > 1:
                 progress.update(chunk=session_chunk(it), part=it.get("_part", 0) + 1)
             checkpoint.append(progress)
-        for engine in dict.fromkeys(filter(None, engines)):
+        toolless = False
+        ordered_engines = list(dict.fromkeys(filter(None, engines)))
+        base_engine = ordered_engines[0] if ordered_engines else ENGINE
+        for engine in ordered_engines:
             if quota_hit and is_claude(engine):
                 continue  # every Claude model shares the quota that just refused
-            log(f"{label}: {len(text)} chars → {engine}")
+            if engine != base_engine:
+                why = cost_upgrade_blocked(base_engine, engine)
+                if why:
+                    _notify_cost_gate(label, engine, why)
+                    REJECT_REASONS.append(why)
+                    break
+            if toolless and family(engine) not in ("codex", "openai", "devin"):
+                # #2747: a tool-less batch that failed (schema, rejected ops) is counted and retried smaller on a later
+                # run; handing it to an agentic engine re-sent the whole context every step (12-10 19:24: a 20911-char
+                # batch → dsh 47 steps, 5.2M input tokens, rc=124, nothing written; 3 such since 17:00 = 20M tokens)
+                log(f"{label}: tool-less pass failed; not handed to agentic {engine}, retried on a later run")
+                break
+            toolless = toolless or family(engine) in ("codex", "openai", "devin")
+            log(f"{label}: {len(text)} chars → {engine} ({format_model_rate(engine)})")
             if family(engine) in ("codex", "openai", "devin"):
                 item = {**batch[0][0], "_sessions": list(dict.fromkeys(
                     (it["id"][:8], it["date"]) for it, _ in batch))}
@@ -3830,6 +4393,8 @@ def _ingest_batches(db, batches, engines, pending):
             if res or CRASHED or ROUTE_DOWN or OUT_OF_TIME or BLOCK_PENDING:  # an outage or the deadline: no expensive fallback
                 break
         crashed = CRASHED
+        if res and CFG["episodes"]:
+            episodes_pass(batch)
         db.execute("create table if not exists meta(key text primary key, value text)")
         if res:
             db.execute("delete from meta where key='route_down'")  # the route served a batch: the outage streak ends
@@ -3898,6 +4463,15 @@ def _ingest_batches(db, batches, engines, pending):
         if (pending and not openai_route(engines)) or \
                 (not res and any(len(session_chunk(it)) > MAX_CHARS for it, _ in batch)):
             return  # never skip ahead within an unfinished record
+
+
+def episodes_pass(batch):
+    """#2428 存来龙去脉：这一批整理已交进 REPO，再把每段会话写成情节行（episodes.py），单独提交。走 free_ask 那条路由；
+    不通或回答不合格只跳过，整理不算失败。"""
+    items = [{**it, "text": re.sub(r"\A=== SESSION [^\n]*\n", "", piece)} for it, piece in batch]
+    files = episodes.run(REPO, items, free_ask, log)
+    if files and (REPO / ".git").exists():
+        commit_pages("ingest: 来龙去脉 " + ", ".join(dict.fromkeys(it["id"][:8] for it in items)), files)
 
 
 def day_commits(sids, since):
@@ -4284,9 +4858,10 @@ def review(db, deadline):
         except sqlite3.Error as e:
             log(f"review: can't read {host}: {e}")
     items = []
+    dd = _iso_datadir()
     for sid, end in spans:
         start, p = done.get(sid, 0), paths.get(sid)
-        if p is None or end <= start:
+        if p is None or end <= start or _is_isolated_transcript(p, dd):
             continue
         try:
             it = extract(p, start, end)
@@ -4405,15 +4980,22 @@ def _night_steps(a, deadline, scold):
         log(f"nightly: stage={name} stopped={stopped}")
         return not stopped
 
+    # 缺口清单先读（#2467，用户 12-10「都做吧，搞快点！」）：干活时搜不到、推空、角色报错的行，先分「原料里有 = 召回问题」
+    # 和「原料里没有 = 交整理补」，带建议的当场追加进页；不调模型、几秒到几分钟，放在最前面，不被后面的步骤挤掉
+    log("nightly: stage=gaps")
+    try:
+        import gaps
+        gaps.night(wiki=REPO, log=log)
+        gaps.close_todos(wiki=REPO, log=log)  # 引用的活都已收口的待办原样挪历史：不再把「还没跑完」当现状推（老给旧的根因）
+    except Exception as e:  # 清单读坏了不挡整晚的整理
+        log(f"nightly: gaps failed {type(e).__name__}: {e}")
     log("nightly: stage=ingest")
     run(a, engines=[NIGHT_ENGINE])
     if ROUTE_DOWN:
         return  # the outage ends this round, including paid maintenance
-    if not stage("split"):
-        return
-    split_pass(state())
-    if not stage("dream"):
-        return
+    if stage("split"):
+        split_pass(state())
+    stage("dream")  # out of time: dream's own batches wait for tomorrow, the reflection inside it still runs (#2607)
     dream(state(), deadline)  # before review: review backlog can eat the whole budget
     # The scold count runs right after dream, whose reflect() fills SCOLD_INPUT: after review (#2051 merge, 11-27) it
     # found the night's budget gone three nights out of three (11-28, 12-01, 12-03 stage=scold stopped=True), and
@@ -4834,6 +5416,127 @@ def reflect_batches(text, limit=MAX_CHARS):
             for n, c in enumerate(chunks, 1)]
 
 
+class SavedAnswers:
+    """One day's reflection input and the batch answers so far (table reflect_saved), until it is written: a rejected or
+    interrupted reflection goes on after its last batch, on the same input (U numbers included). 12-09 the 12-07
+    reflection's 12 answers, 3 hours of calls, were thrown away over one 303-character line (#2607)."""
+
+    def __init__(self, db, day):
+        self.db, self.day = db, day
+        db.execute("create table if not exists reflect_saved(day text primary key, input text, answers text)")
+        row = db.execute("select input, answers from reflect_saved where day=?", (day,)).fetchone()
+        self.input, self.answers = (json.loads(row[0]), json.loads(row[1])) if row else (None, [])
+
+    def start(self, data):
+        self.input, self.answers = data, []
+        self.db.execute("insert or replace into reflect_saved values (?,?,'[]')", (self.day, json.dumps(data, ensure_ascii=False)))
+        self.db.commit()
+
+    def keep(self, answers):
+        self.answers = list(answers)
+        self.db.execute("update reflect_saved set answers=? where day=?", (json.dumps(self.answers, ensure_ascii=False), self.day))
+        self.db.commit()
+
+    def drop(self):
+        self.db.execute("delete from reflect_saved where day=?", (self.day,))
+        self.db.commit()
+
+
+def reflect_pieces():
+    """model_pass's `pieces` for the reflection JSON: its problems and 经验, one item each."""
+    seen = {}  # 昨日对照, which is not an item: from the first answer split
+
+    def split(answer):
+        data = answer_json(answer)
+        items = []
+        for cat in CATS:
+            items += [[cat, it] for it in reflect_items(data.get(cat))]
+        items += [["经验", it] for it in as_list(data.get("经验"))]
+        seen.setdefault("昨日对照", data.get("昨日对照"))
+        return items
+
+    def join(items):
+        data = {cat: [it for c, it in items if c == cat] or [{"无法判断": True}] for cat in CATS}
+        return json.dumps({**data, "经验": [it for c, it in items if c == "经验"], "昨日对照": seen.get("昨日对照") or "无对照"},
+                          ensure_ascii=False)
+    return split, join
+
+
+def dream_split(answer):
+    ops = answer_json(answer)["ops"]
+    if not isinstance(ops, list):
+        raise ValueError("ops is not a list")
+    return ops
+
+
+DREAM_PIECES = (dream_split, lambda ops: json.dumps({"ops": ops}, ensure_ascii=False))
+
+
+def reflect_once(db, deadline, day=None):
+    """(result, why): one reflect() and, on failure, its real reason (#2326: every failure used to say 「模型没交出结果，
+    或今晚预算已用完」; 12-04 the answer was written and git refused the commit, which no rerun of the model fixes)."""
+    global DELIVERY_WHY
+    mark, DELIVERY_WHY = len(REJECT_REASONS), ""
+    try:
+        res = reflect(db, deadline, day)
+    except Exception as e:  # e.g. daypack's FileNotFoundError/ValueError: a failed reflection, the night goes on
+        log(f"reflect failed: {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
+        return False, f"脚本出错 {type(e).__name__}: {e}"
+    if res:
+        return res, ""
+    if REJECT_REASONS[mark:]:
+        return res, "检查没过：" + REJECT_REASONS[-1]
+    if DELIVERY_WHY:
+        return res, "反思已写好，提交进 wiki 时被挡住：" + DELIVERY_WHY
+    if time.time() > deadline:
+        return res, "今晚的时间用完了"
+    return res, f"模型没交出结果（日志 {LOG} 里 reflect 开头的行）"
+
+
+REFLECT_CATCH_UP_TRIES = 3  # a missed day redone on 3 nights and still failing is left to the alert (and --reflect-day)
+
+
+def reflect_catch_up(db, deadline):
+    """#2326: redo the days earlier nights failed to reflect (table reflect_missed), oldest first, before tonight's."""
+    db.execute("create table if not exists reflect_missed(day text primary key, tries integer)")
+    changed = False
+    today = time.strftime("%Y-%m-%d")
+    for day, tries in db.execute("select day, tries from reflect_missed where day < ? order by day", (today,)).fetchall():
+        if time.time() > deadline:
+            break
+        res, why = reflect_once(db, deadline, day)
+        changed |= res == "changed"
+        if res:
+            db.execute("delete from reflect_missed where day=?", (day,))
+            db.commit()
+            log(f"reflect {day}: missed day caught up")
+            continue
+        tries += 1
+        if tries >= REFLECT_CATCH_UP_TRIES:
+            db.execute("delete from reflect_missed where day=?", (day,))
+            alert(db, [f"reflect-missed:{day}"], f"夜间反思 {day} 补了 {tries} 晚仍没写进去，最后卡在：{why[:300]}。"
+                                                 f"不再自动补，要补跑 ingest.py --reflect-day {day}。")
+        else:
+            db.execute("update reflect_missed set tries=? where day=?", (tries, day))
+        db.commit()
+    return changed
+
+
+def reflect_days(days):
+    """--reflect-day: the given past days join reflect_missed and every missed day is redone now (#2326: the flag the
+    comments and alerts named had been dropped from the CLI; 12-01..12-03 could only wait)."""
+    db = state()
+    db.execute("create table if not exists reflect_missed(day text primary key, tries integer)")
+    for day in days:
+        time.strptime(day, "%Y-%m-%d")  # a malformed day fails here, before any model call
+        db.execute("insert or ignore into reflect_missed values (?, 0)", (day,))
+    db.commit()
+    with budget.unlimited() as free:  # #2607
+        reflect_catch_up(db, float("inf") if free else time.time() + max(0, budget.remaining()))
+    left = [d for d, in db.execute("select day from reflect_missed order by day")]
+    log(f"--reflect-day: done; still missed: {', '.join(left) or 'none'}")
+
+
 def reflect(db, deadline, day=None):
     """今日反思, after dream's rule candidates in the same run: the day's data pack (daypack.py, no model) plus what the
     user said → one model pass writing today's section (problems, root cause, a/b fix) on reflect_page(). The pack's
@@ -4862,57 +5565,68 @@ def reflect(db, deadline, day=None):
         # only the last 24 h: a failed night no longer snowballs the next window (10-25 → 11-02 grew to 4 batches and
         # every re-run failed again); the days a failure skips stay redoable with --reflect-day
         start = max(last or 0, end - 86400)  # 来源：沿用 dream() 首晚只读最近一天（time.time() - 86400）
+    day = day or time.strftime("%Y-%m-%d", time.localtime((start + end) / 2))  # the day the window mostly covers
+    # #2326: a night's day that failed is redone by the next nights (reflect_catch_up), not left to --reflect-day by
+    # hand (12-01..12-03 three nights missed and none came back by itself)
+    db.execute("create table if not exists reflect_missed(day text primary key, tries integer)")
+    if not redo:
+        db.execute("insert or ignore into reflect_missed values (?, 0)", (day,))
+        db.commit()
     if time.time() > deadline:
         log("reflect: night budget used up, waits for tomorrow")
         return False
-    day = day or time.strftime("%Y-%m-%d", time.localtime((start + end) / 2))  # the day the window mostly covers
     if not redo:
         # compare against the last day before this one: a --reflect-day redo of yesterday run after midnight stores
         # yesterday's row with the newest `at`, and the night run (whose window is mostly yesterday too) would take
         # that row and compare the day with itself (review 2026-10-23 third pass #2)
         row = db.execute("select day, at, totals from reflected where day < ? order by at desc limit 1",
                          (day,)).fetchone()
-    sessions = day_sessions(start, end)
-    prev_day, fixes = last_fixes(day, REPO)
-    prev = {"day": row[0], "totals": json.loads(row[2])} if row and row[2] else None
-    # usage and tool timings exist only in Claude Code's own logs: a wiki whose sessions come from elsewhere (ROOT, a
-    # teammate's export) gets no cost figures rather than 橘's
-    words, citations, reacts = [], {}, None
-    for sid, title, _, d in sessions:
-        lines = [f"USER [{dd}] {cite_user(citations, sid, dd, t)}: {t}" for dd, t in d["quotable"]]
-        if lines:
-            words.append(f"=== SESSION {sid[:8]} | {title or '-'}\n" + "\n\n".join(lines))
-    if DISCORD_SOURCE:  # discord_said.Unavailable propagates: no reflection rather than one without the user's words
-        for name, lines in said_lines(discord_words(start, end), citations).values():
-            words.append(f"=== SESSION {name} | Discord {name}（用户本人发的消息，按发送者 id 取）\n" + "\n\n".join(lines))
-        reacts = delivery_reacts(start, end, citations)
-    words = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", "\n\n".join(words))
+    saved = SavedAnswers(db, day)
+    if saved.input:
+        got = saved.input
+        end, pack, totals, contexts = got["end"], got["pack"], got["totals"], got["contexts"]
+        citations = {k: tuple(v) for k, v in got["citations"].items()}
+        about = "input saved by an earlier run"
+    else:
+        sessions = day_sessions(start, end)
+        prev_day, fixes = last_fixes(day, REPO)
+        prev = {"day": row[0], "totals": json.loads(row[2])} if row and row[2] else None
+        # usage and tool timings exist only in Claude Code's own logs: a wiki whose sessions come from elsewhere (ROOT, a
+        # teammate's export) gets no cost figures rather than 橘's
+        words, citations, reacts = [], {}, None
+        for sid, title, _, d in sessions:
+            lines = [f"USER [{dd}] {cite_user(citations, sid, dd, t)}: {t}" for dd, t in d["quotable"]]
+            if lines:
+                words.append(f"=== SESSION {sid[:8]} | {title or '-'}\n" + "\n\n".join(lines))
+        if DISCORD_SOURCE:  # discord_said.Unavailable propagates: no reflection rather than one without the user's words
+            for name, lines in said_lines(discord_words(start, end), citations).values():
+                words.append(f"=== SESSION {name} | Discord {name}（用户本人发的消息，按发送者 id 取）\n" + "\n\n".join(lines))
+            reacts = delivery_reacts(start, end, citations)
+        words = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", "\n\n".join(words))
+        # the pack after the user's words: its 「交付后用户的话」 section names them by the same U numbers
+        pack, totals = daypack.build(start, end, [(s, t, r) for s, t, r, _ in sessions], prev=prev,
+                                     prev_fixes=fixes, usage=ROOT is None and ASSISTANT == DEFAULTS["assistant"],
+                                     reply_chars=DREAM_REPLY_CHARS, reacts=reacts)
+        pack = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", pack)
+        text = pack + "\n=== 用户的话（当天，只列用户本人的 USER 行）===\n" + (words or "无") + "\n"
+        contexts = reflect_batches(text)
+        saved.start(dict(end=end, pack=pack, totals=totals, contexts=contexts, citations=citations))
+        about = f"{len(words)} chars of the user's words, {len(sessions)} sessions, prev {prev_day or '-'}"
     # 挨骂四类记数（scold_pass，nightly 在 dream 之后调）用的就是这份当天用户原话：U 编号 → 日期、会话或频道、原话（已去密钥）
     SCOLD_INPUT.clear()
     SCOLD_INPUT.update(day=day, items=[{"id": k, "day": v[0], "src": v[1], "text": v[2]} for k, v in citations.items()])
-    # the pack after the user's words: its 「交付后用户的话」 section names them by the same U numbers
-    pack, totals = daypack.build(start, end, [(s, t, r) for s, t, r, _ in sessions], prev=prev,
-                                 prev_fixes=fixes, usage=ROOT is None and ASSISTANT == DEFAULTS["assistant"],
-                                 reply_chars=DREAM_REPLY_CHARS, reacts=reacts)
-    pack = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", pack)
-    text = pack + "\n=== 用户的话（当天，只列用户本人的 USER 行）===\n" + (words or "无") + "\n"
-    contexts = reflect_batches(text)
-    said = {sid[:8]: d["user"] for sid, _, _, d in sessions}
-    known = countable(transcripts(hosts=True).values(), said)
     page = reflect_page()
     sop = reflect_sop(day, page)
     label = f"reflect {day}"
-    log(f"{label}: pack {len(pack)} + words {len(words)} chars, {len(sessions)} sessions, {len(contexts)} batches, "
-        f"prev {prev_day or '-'} → {DREAM_ENGINE}")
+    log(f"{label}: pack {len(pack)} chars, {about}, {len(contexts)} batches → {DREAM_ENGINE}")
     # the model answers JSON, reflect_render writes the pages; what's left to check is a made-up number (its line is
     # dropped first) and acceptance's wiki-safety guards
-    # the fix round only reshapes the answer it is shown: the pack (for numbers) when it fits one call, not the whole
-    # day again (10-21 was 32 万字 over 2 batches, past MAX_CHARS; review M6)
     ok = model_pass(label, sop, context=contexts[0], extra_contexts=contexts[1:], engine=DREAM_ENGINE,
                     max_delete=MAX_NET_DELETE, kind="reflect", apply=lambda out: reflect_render(out, day, citations, page, pack),
-                    merge=reflect_merge, check=lambda: pack_misquotes(pack),
-                    fix_context=pack if len(pack) <= MAX_CHARS else None)
+                    merge=reflect_merge, check=lambda: pack_misquotes(pack), pieces=reflect_pieces(), saved=saved)
     if ok:
+        saved.drop()
+        db.execute("delete from reflect_missed where day=?", (day,))
         db.execute("insert or replace into reflected values (?,?,?)", (day, end, json.dumps(totals) if totals else None))
         if not redo:
             db.execute("insert into reflect_nights values (?)", (end,))
@@ -4949,11 +5663,12 @@ def dream(db, deadline):
         words = {}
     paths = list(transcripts(hosts=True).values())
     items, replies = [], []
+    dd = _iso_datadir()
     for p in paths if words is not None else ():
         st = p.stat()
         if st.st_mtime < since or done.get(p.stem, 0) >= st.st_size:
             continue
-        if scripted(p):  # scripted runs (replays, evals): not the user talking
+        if scripted(p) or _is_isolated_transcript(p, dd):  # scripted runs (replays, evals): not the user talking
             continue
         # sessions dream has never seen start at `since`, not at their first line (bot sessions run for months)
         try:
@@ -5004,8 +5719,8 @@ def dream(db, deadline):
                 log(f"{label}: {len(text)} chars → {DREAM_ENGINE}")
                 ok = model_pass(label, SOP_DREAM_JSON, context=text, engine=DREAM_ENGINE, max_delete=MAX_NET_DELETE,
                                 kind="dreamed", apply=lambda out: dream_render(out, citations, known, verdicts, label),
-                                check=lambda: "\n".join(e for e in (misquotes(said, citations=citations), dream_counts(known)) if e),
-                                fix_context=text)
+                                pieces=DREAM_PIECES,
+                                check=lambda: "\n".join(e for e in (misquotes(said, citations=citations), dream_counts(known)) if e))
         except Exception as e:  # noqa: BLE001 — a script error fails this batch only; reflect and review still run (M1)
             log(f"{label} FAILED: {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
             discard()
@@ -5023,22 +5738,21 @@ def dream(db, deadline):
             db.commit()
     # a failed reflection runs once more by itself; only a second failure is said, with where it is stuck — not "read
     # the log" (五晚无声到 11-02；用户 11-20「修一下，以后问题你自己修」，7046c351c)
-    res, why = False, ""
-    for attempt in (1, 2):
-        mark = len(REJECT_REASONS)
-        try:
-            res = reflect(db, deadline)
-            why = "" if res else (REJECT_REASONS[mark:] or ["模型没交出结果，或今晚预算已用完"])[-1]
-        except Exception as e:  # e.g. daypack's FileNotFoundError/ValueError: a failed reflection, the night goes on
-            log(f"reflect failed: {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
-            res, why = False, f"脚本出错 {type(e).__name__}: {e}"
-        changed |= res == "changed"
-        if res:
-            break
-        if attempt == 1:
-            log(f"reflect: failed ({why[:200]}), retrying once")
+    with budget.unlimited() as free:  # #2607: the night's time limit never cuts the reflection
+        until = float("inf") if free else deadline
+        changed |= reflect_catch_up(db, until)
+        res, why = False, ""
+        for attempt in (1, 2):
+            res, why = reflect_once(db, until)
+            changed |= res == "changed"
+            if res or time.time() > until:  # #2326: out of time, a rerun cannot get further
+                break
+            if attempt == 1:
+                log(f"reflect: failed ({why[:200]}), retrying once")
     if not res:
-        alert(db, ["reflect"], f"夜间反思今晚没写进去：已自动重跑一次，仍卡在：{why[:300]}")
+        missed = [d for d, in db.execute("select day from reflect_missed order by day")]
+        alert(db, ["reflect"], f"夜间反思今晚没写进去，卡在：{why[:300]}。"
+                               + (f"没写进去的日子（{'、'.join(missed)}）下一晚会自动补。" if missed else ""))
     profiles_pass(db, deadline)
     notify_exceptions(db, rules_before)
     if changed and DREAM_NOTIFY:
@@ -5070,9 +5784,30 @@ def bridge_data_dir():
 PERSONA_KEEP = "rules/history/persona"  # 角色说明被画像覆盖前的留底（#2311），同人设改前留底的目录
 
 
+# 说明文件文件名：Claude Code、Codex/DSH/grok、Gemini/agy 各读工作目录里的这一个（profiles.to_roles 只写要画像的那份）。
+PERSONA_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+
+
+def config_personas():
+    """{项目名: 说明文件}：桥配置里每个项目工作目录下的说明文件（PERSONA_FILES 里第一份存在的）。bots.json 只登记有自己
+    wiki 的队友，主 wiki 自己那个角色（本机的橘）不在里面，它的 owner-profile.md 从 11-27 起就没再写过（#2451）；
+    从桥配置补上，写不写仍由说明文件自己决定（标记或 `@owner-profile.md`，profiles.to_roles）。"""
+    out = {}
+    for p in consolidate.bridge_projects():
+        wd = ((p.get("agent") or {}).get("options") or {}).get("work_dir")
+        if not p.get("name") or not isinstance(wd, str) or not wd.strip():
+            continue
+        for fn in PERSONA_FILES:
+            f = Path(os.path.expanduser(wd)) / fn
+            if f.is_file():
+                out[p["name"]] = str(f)
+                break
+    return out
+
+
 def owner_to_roles(done):
     """今晚重写了主人（桥配置里的 admin_from）那页 → 写进各角色的说明文件（profiles.to_roles，#1757：每个会话本来就读
-    说明文件，不靠每轮推送）。角色和说明文件照 bots.json。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
+    说明文件，不靠每轮推送）。角色和说明文件照 bots.json，再加桥配置里各项目工作目录的说明文件（config_personas）。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
     （.bothouse-role）、试跑副本（WIKI_DIR、PROFILE_NO_COMMIT）不写。"""
     import profiles
     try:
@@ -5080,11 +5815,12 @@ def owner_to_roles(done):
     except discord_said.Unavailable:  # 桥配置里没有主人
         return
     bots = Path(os.environ.get("WIKI_BOTS") or Path(bridge_data_dir()) / "wiki/bots.json").expanduser()
-    if key not in done or not bots.is_file() or (REPO / ".bothouse-role").exists() \
+    if key not in done or (REPO / ".bothouse-role").exists() \
             or REPO.resolve() != HOME.resolve() or os.environ.get("PROFILE_NO_COMMIT"):
         return []
     personas = {k: v["persona"] for k, v in json.loads(bots.read_text(encoding="utf-8")).items()
-                if isinstance(v, dict) and v.get("persona")}
+                if isinstance(v, dict) and v.get("persona")} if bots.is_file() else {}
+    personas.update((k, f) for k, f in config_personas().items() if k not in personas)
     kept = []  # 覆盖前的旧说明文件（#2311），随画像 log 一起提交，能从这里恢复
     roles = profiles.to_roles(REPO / profiles.page_rel(key), key, personas, bots.parent / profiles.ROLE_STATE,
                               counts=profiles.COUNTS.get(key), days=PROFILE_FIX_DAYS,
@@ -5182,6 +5918,11 @@ def notify_exceptions(db, rules_before):
         log("memory exceptions: none tonight, nothing sent")
 
 
+def cc_bin():
+    """The bridge program, found like the team scripts do (lead/_bridge.py): CC_BIN, then bothouse / cc-connect on PATH."""
+    return os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect") or "bothouse"
+
+
 def notify_dream():
     """Hands tonight's dream to the wiki's owner (橘, or the teammate whose wiki this is): a one-shot cc-connect timer
     that runs a turn in DREAM_NOTIFY's channel. A trial copy (REPO is not HOME) only logs the command."""
@@ -5199,7 +5940,7 @@ def notify_dream():
               "没有值得说的就回 NO_REPLY。")
     try:
         project, key = DREAM_NOTIFY.split()
-        cmd = ["cc-connect", "timer", "add", "--delay", "1m", "-p", project, "-s", key, "--desc", "dream 结果处理",
+        cmd = [cc_bin(), "timer", "add", "--delay", "1m", "-p", project, "-s", key, "--desc", "dream 结果处理",
                "--prompt", prompt]
         if REPO.resolve() != HOME.resolve():
             return log(f"dream notify skipped (trial copy {REPO}, home {HOME}): would run {cmd}")
@@ -5229,6 +5970,53 @@ def show_usage(days):
     for (day, model), t in sorted(totals.items()):
         print(f"{day:10} {model:18} {t[6]:>4.0f} {t[0]:>8.0f} {t[1]:>11.0f} {t[2]:>11.0f} {t[3]:>8.0f} {t[4]:>7.0f} {t[5]:>8.3f}")
     print("api_est$ = list-price estimate only; on a subscription this counts against usage limits, not billed.")
+
+
+def discover_wikis():
+    """Return [(name, wiki_dir)] for main wiki plus ~/.bothouse/roles/*/wiki directories."""
+    out = [("main", REPO)]
+    roles_dir = Path.home() / ".bothouse" / "roles"
+    if roles_dir.is_dir():
+        for p in sorted(roles_dir.glob("*/wiki")):
+            if p.is_dir() and p.resolve() != REPO.resolve():
+                out.append((p.parent.name, p))
+    return out
+
+
+def daily_cost_report(day=None, wikis=None):
+    """Aggregate daily calls and estimated USD across all wikis into a single report line (2026-12-11 #2764)."""
+    import csv
+    day = day or time.strftime("%F")
+    targets = wikis if wikis is not None else discover_wikis()
+    total_calls, total_usd = 0, 0.0
+    parts = []
+    for name, wdir in targets:
+        usage_file = Path(wdir) / ".ingest-usage.tsv"
+        if not usage_file.exists():
+            continue
+        calls, usd = 0, 0.0
+        try:
+            with open(usage_file, encoding="utf-8", errors="replace") as f:
+                for r in csv.DictReader(f, delimiter="\t"):
+                    if not (r.get("time") or "").startswith(day):
+                        continue
+                    calls += 1
+                    est = float(r.get("est_usd") or 0)
+                    if est == 0:
+                        est = estimate_usd(r.get("model") or "",
+                                           int(float(r.get("input") or 0)),
+                                           int(float(r.get("cache_read") or 0)),
+                                           int(float(r.get("output") or 0)),
+                                           int(float(r.get("thinking") or 0)))
+                    usd += est
+        except (OSError, ValueError):
+            continue
+        if calls:
+            total_calls += calls
+            total_usd += usd
+            parts.append(f"{name}:{calls}/${usd:.3f}")
+    detail = "，".join(parts) if parts else "无调用"
+    return f"{day} wiki 费用日报：共 {total_calls} 次 ${total_usd:.3f}（{detail}）"
 
 
 def _cut_handoff(text):
@@ -5266,7 +6054,7 @@ def alert(db, kinds, text):
         return
     try:
         project, key = DREAM_NOTIFY.split()
-        cmd = ["cc-connect", "send", "-p", project, "-s", key, "-m", text]
+        cmd = [cc_bin(), "send", "-p", project, "-s", key, "-m", text]
         if REPO.resolve() != HOME.resolve():
             log(f"alert skipped (trial copy {REPO}, home {HOME}): would run {cmd}")
             err = ""
@@ -5523,14 +6311,23 @@ def dream_render(answer, citations, known, verdicts, label):
         hits = [(p, i) for p, t in texts.items() for i, l in enumerate(t.split("\n")) if l.startswith("- ") and needle in l]
         return hits[0] if len(hits) == 1 else None
 
+    def edit(p, i, head=None, more=()):
+        """Change the block starting at line i (its head line, lines added after it) and report it as the program's own
+        edit. Unreported, every op on an old block was refused by block coverage, whatever the model answered (#2607)."""
+        lines = texts[p].split("\n")
+        (s, e), = [b for b in dream_blocks(lines) if b[0] == i]
+        block = [head or lines[s], *lines[s + 1:e], *more]
+        note_edit(p, "\n".join(lines[s:e]), "\n".join(block))
+        lines[s:e] = block
+        texts[p] = "\n".join(lines)
+
     def attach(p, i, new):
         lines = texts[p].split("\n")
         (s, e), = [b for b in dream_blocks(lines) if b[0] == i]
         block = "\n".join(lines[s:e])
         add = [c for c in new if c not in block]
         if add:
-            lines[e:e] = wrap("  - " + "；".join(add))
-        texts[p] = "\n".join(lines)
+            edit(p, i, more=wrap("  - " + "；".join(add)))
 
     for op in ops:
         if not isinstance(op, dict):
@@ -5552,8 +6349,7 @@ def dream_render(answer, citations, known, verdicts, label):
             if op.get("建议") and hit:
                 lines = texts[hit[0]].split("\n")
                 if "建议改写为" not in lines[hit[1]]:
-                    lines[hit[1]] = lines[hit[1]].replace("已有规则仍犯：" + rule, f"已有规则仍犯：{rule} → 建议改写为「{op['建议']}」", 1)
-                    texts[hit[0]] = "\n".join(lines)
+                    edit(*hit, lines[hit[1]].replace("已有规则仍犯：" + rule, f"已有规则仍犯：{rule} → 建议改写为「{op['建议']}」", 1))
         elif kind == "add" and op.get("to"):
             new = cites(op.get("ids"))
             hit = find(str(op["to"]))
@@ -5565,8 +6361,7 @@ def dream_render(answer, citations, known, verdicts, label):
             if op.get("草稿"):
                 lines = texts[hit[0]].split("\n")
                 if "是否把" not in lines[hit[1]]:
-                    lines[hit[1]] = f"- 是否把「{op['草稿']}」加进 {op.get('规则') or '常驻规则'}：" + lines[hit[1]][2:]
-                    texts[hit[0]] = "\n".join(lines)
+                    edit(*hit, f"- 是否把「{op['草稿']}」加进 {op.get('规则') or '常驻规则'}：" + lines[hit[1]][2:])
         elif kind == "new" and op.get("模式"):
             new = cites(op.get("ids"))
             if new:
@@ -5578,13 +6373,20 @@ def dream_render(answer, citations, known, verdicts, label):
         for s_, e_ in reversed(dream_blocks(lines)):
             block = "\n".join(lines[s_:e_])
             sids = occurrences(block, known)
+            move = False
             if sids and re.search(r"出现 ?(?:\d+|N) ?次", lines[s_]):
                 lines[s_] = re.sub(r"出现 ?(?:\d+|N) ?次", f"出现 {len(sids)} 次", lines[s_], count=1)
             sec = next((l for l in reversed(lines[:s_]) if l.startswith("## ")), "")
             proposal = "是否把" in lines[s_] or "建议改写为" in lines[s_]
             if sec.startswith("## 关键事实") and proposal and len(sids) >= 2:
                 if "dream 建议" not in "\n".join(lines[s_:e_]):  # the whole block: wrap may have moved it
-                    lines[s_] += "；dream 建议，用户未答复"
+                    tag = lint.FLOOR_TAG.search(lines[s_])  # the thread tag stays at the line's end
+                    at = tag.start() if tag else len(lines[s_])
+                    lines[s_] = lines[s_][:at] + "；dream 建议，用户未答复" + lines[s_][at:]
+                move = True
+            if (after := "\n".join(lines[s_:e_])) != block:
+                note_edit(p, block, after)
+            if move:
                 moves.append(lines[s_:e_])
                 lines[s_:e_] = []
         t = "\n".join(lines)
@@ -5593,7 +6395,17 @@ def dream_render(answer, citations, known, verdicts, label):
         texts[p] = t
     # SOP v2: no budget step any more (it moved old 原话 to log.md); every line the rewrite lost goes to the page's 历史
     for p, t in texts.items():
-        t = with_history(olds.get(p, ""), "\n".join(w for l in t.split("\n") for w in wrap(l)), p.name, hists.get(p, ()))
+        kept = set(olds.get(p, "").split("\n"))  # only new lines are wrapped: an old block stays as it was
+        fold = lambda text: "\n".join(w for l in text.split("\n") for w in ([l] if l in kept else wrap(l)))
+        t = with_history(olds.get(p, ""), fold(t), p.name, hists.get(p, ()))
+        rel, gone = str(p.relative_to(WIKI)), []
+        for i, (r, o, n) in enumerate(PROGRAM_EDITS):
+            if r == rel:
+                PROGRAM_EDITS[i] = (r, o, fold(n))
+                if o in olds.get(p, ""):  # a head line that changed: its old wording goes to 历史 (R-memory)
+                    gone += [lint.FLOOR_TAG.sub("", l).strip() for l in block_contract.lost_lines(o, t)]
+        if gone:
+            t = put(t, HISTORY, list(dict.fromkeys(gone)))
         if over_budget(t):
             log(f"{label}: {p.relative_to(WIKI)} over budget, left for split_pass")
         p.write_text(t)
@@ -5607,7 +6419,34 @@ def family(engine):
     return engine.split("|")[0].split(":")[0].removeprefix("api-")
 
 
-def family_pass():
+def pass_streak(db, kind, why, head):
+    """#2326: a pass that fails the same way run after run (consolidate families: 41 times from 12-03 17:57, nobody
+    told) reports it once at ALERT_STREAK in a row, with its reason; pass_stuck() then skips it until the wiki
+    changes. why None = it passed (the streak ends)."""
+    db.execute("create table if not exists pass_streak(kind text primary key, why text, n integer, head text)")
+    if why is None:
+        db.execute("delete from pass_streak where kind=?", (kind,))
+        db.commit()
+        return 0
+    key = "\n".join(sorted(reasons_of([why])))
+    row = db.execute("select why, n from pass_streak where kind=?", (kind,)).fetchone()
+    n = row[1] + 1 if row and row[0] == key else 1
+    db.execute("insert or replace into pass_streak values (?,?,?,?)", (kind, key, n, head))
+    db.commit()
+    if n == ALERT_STREAK:
+        alert(db, [f"streak:{kind}:{hashlib.sha1(key.encode()).hexdigest()[:8]}"],
+              f"wiki 夜间脚本的「{kind}」连续 {n} 次因同一原因失败，wiki 没变之前不再重跑，修好后自动恢复。原因：{why[:300]}")
+    return n
+
+
+def pass_stuck(db, kind, head):
+    """True while `kind` has failed ALERT_STREAK+ times the same way and the wiki's HEAD is still the one it failed on."""
+    db.execute("create table if not exists pass_streak(kind text primary key, why text, n integer, head text)")
+    row = db.execute("select n, head from pass_streak where kind=?", (kind,)).fetchone()
+    return bool(row and row[0] >= ALERT_STREAK and row[1] == head)
+
+
+def family_pass(db):
     """SOP v2: before any split, consolidate.py merges every X-*.md family back into X.md (mechanical, lossless- and
     lint-checked; reverted otherwise) and the result is delivered like a model pass's commit."""
     label = "consolidate families"
@@ -5616,12 +6455,18 @@ def family_pass():
     if pending and pending.get("conflict"):
         log(f"{label}: pending candidate conflicts with newer main; retained")
         return
+    head = git("rev-parse", "HEAD", cwd=REPO)
+    if not pending and pass_stuck(db, label, head):
+        log(f"{label}: skipped — failed {ALERT_STREAK}+ times in a row for the same reason and the wiki has not "
+            f"changed since (reported once)")
+        return
     coverage = pending["coverage"] if pending else block_contract.freeze(REPO, ["HEAD"])
     coverage["kind"] = "restructure"
     ok, summary = (True, "resumed candidate") if pending else consolidate.consolidate(
-        WIKI, ("families",), label=label, commit=False)
+        WIKI, ("families",), label=label, commit=False, lint_errors=new_lint_errors)
+    pass_streak(db, label, None if ok else summary, head)
     if not ok:
-        log(f"{label}: REVERTED: {summary[:500]}")
+        log(f"{label}: REVERTED: {summary}")
     elif summary != "nothing to do":
         if not pending:
             coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WIKI))
@@ -5729,6 +6574,11 @@ _OUTCOME = re.compile(r"^  - 效果（截至 (\d\d-\d\d)）：(\d\d-\d\d) 记下
 
 def outcome_line(rec, ev, today, old=""):
     """一条经验的效果行。ev：证据日期（MM-DD）；结论没变就留旧行（截至日期不天天变，免得每晚整页 diff）。"""
+    seen = _OUTCOME.match(old) if old else None
+    if seen and seen.group(1) > today:
+        # #2326: a --reflect-day redo of an older day must not take a later night's 「截至」 back (12-04 the 12-01
+        # redo rewrote 「截至 12-02」 to 「截至 12-01」, and the saved 12-02/12-03 reflections no longer matched main)
+        return old
     after = sorted(d for d in set(ev) if d > rec)
     y = time.localtime().tm_year
     days = (time.mktime(time.strptime(f"{y}-{today}", "%Y-%m-%d")) - time.mktime(time.strptime(f"{y}-{rec}", "%Y-%m-%d"))) // 86400
@@ -5783,6 +6633,40 @@ def lesson_outcomes(today, since=None, pages=None):
     return n
 
 
+WRONG_MAX = 60  # 「错成」进教训表的字数上限（提示词写 ≤40，留余量不截断正常长度）
+SAID_MAX = 120  # 接在经验行上的纠正原话字数上限
+
+
+_REPLY_HEAD = re.compile(r"^\s*(?:\[\d\d:\d\d\]\s*)?(?:\[回复 [^：:\]]{1,40}[：:](?:.{0,41}\] |[^\]]*\] ?))?")  # 同 dialog 的回复头
+
+
+def said_text(cite, citations):
+    """「原话」U 编号 → 「那句纠正」：取引用表里整句（不是 short_quote 的第一句），多行并一行，去掉「[时:分] [回复 某某：…]」
+    引用头，最多 SAID_MAX 字。#2359 回放：截第一句时常常只截到引用头，用户真说的那半句没带上。"""
+    v = (citations or {}).get(str(cite or "").strip())
+    if not v or v[0] == "?":
+        return ""
+    t = " ".join(str(v[2]).split())
+    t = _REPLY_HEAD.sub("", t).strip() or t
+    return "「" + (t[:SAID_MAX] + "…" if len(t) > SAID_MAX else t) + "」"
+
+
+def lesson_head(it, what, when2, fill, wrong):
+    """新经验那一行「- 经验：」后面的正文（#2359）：事实类加「事实：」照原话写；行尾接「｜当时用户<原话>；错成：…」。
+    推送（ctxsvc.with_lessons）只给这一行，原话和错法写在行上才送得到；下面缩进的证据行推送看不到。"""
+    said = said_text(it.get("原话"), getattr(fill, "citations", None)) or fill(it.get("原话")).strip()
+    kind = "事实：" if str(it.get("类") or "").strip() == "事实" else ""
+    tail = "；".join(x for x in (f"当时用户{said}" if said else "", f"错成：{wrong}" if wrong else "") if x)
+    return kind + what + (f"（场景：{when2}）" if when2 else "") + (f"｜{tail}" if tail else "")
+
+
+def lesson_missing(items):
+    """新写的经验（「同」为空）缺「错成」的，给打回提示用；再踩旧条的不要求（#2359）。"""
+    return [str(it.get("内容") or "")[:30] for it in as_list(items) if isinstance(it, dict)
+            and not str(it.get("同") or "").strip() and str(it.get("内容") or "").strip()
+            and not str(it.get("错成") or "").strip()]
+
+
 def _lesson_write(items, day, fill, pack=None):
     """今日反思 JSON 的「经验」→ 教训表：同一个坑（「同」能唯一找到那行，或内容一字不差）给那条加一行证据，否则新写一条。
     「同」和一字不差在主页加拆出的子页全体里找（#1447），命中子页就加在子页那条下面；新条只写主页「关键事实」。
@@ -5801,7 +6685,12 @@ def _lesson_write(items, day, fill, pack=None):
         when = fill(it.get("场景")).strip().rstrip("。")
         same = str(it.get("同") or "").strip().removeprefix(LESSON_HEAD)
         src = fill(it.get("来源"))
-        ev = (f"  - {src}" if src.startswith(day[5:] + " ") else f"  - {day[5:]} {src}")[:280]  # U 号回填已带 MM-DD
+        wrong = fill(it.get("错成")).strip().rstrip("。")[:WRONG_MAX]
+        # #2359：再踩时也记下这次错成什么，同一条以后带出的是最近的真实错法
+        tail = f"（错成：{wrong}）" if wrong else ""
+        # 来源和错成合起来不超过 lint 的单行上限（#2607：只截来源到 280 再接错成，303 字，12-07 整份反思作废）
+        ev = (f"  - {src}" if src.startswith(day[5:] + " ") else f"  - {day[5:]} {src}")  # U 号回填已带 MM-DD
+        ev = ev[:min(280, lint.BODY_LINE - len(tail))] + tail
         if not src or (pack is not None and pack_bad(ev, rel, pack)):
             log(f"reflect {day}: 经验 dropped (no source / not in pack): {what or same}")
             continue
@@ -5827,8 +6716,8 @@ def _lesson_write(items, day, fill, pack=None):
         elif what and len(what) <= LESSON_MAX:
             obj = obj_words(it, pack)
             when2 = "；".join(x for x in (when, f"对象：{obj}" if obj else "") if x)
-            head = LESSON_HEAD + what + (f"（场景：{when2}）" if when2 else "")
-            texts[page] = put("\n".join(texts[page]), "关键事实", [head, ev]).rstrip("\n").split("\n")
+            head = LESSON_HEAD + lesson_head(it, what, when2, fill, wrong)
+            texts[page] = put("\n".join(texts[page]), "关键事实", wrap(head) + [ev]).rstrip("\n").split("\n")
             changed.add(page)
             done.append(f"新增 — {what}")
         else:
@@ -5953,6 +6842,7 @@ def make_fill(citations, day):
         t = re.sub(r"[（(]\s*[、，；,]?\s*[)）]", "", t)
         t = re.sub(r"[、，；,]\s*(?=[)）]|$)", "", t)
         return lint.META.sub("", t).replace("未答复", "未回").strip()
+    fill.citations = citations  # lesson_head 取整句原话用（#2359）
     return fill
 
 
@@ -5964,13 +6854,15 @@ SOP_DELIVERY = """DELIVERY 任务（执行型：根据交付后的用户反应�
 {
   "经验": [
     {
-      "内容": "先…，再…；不…（跨任务通用的做法，祈使句，≤60字）",
+      "类": "做法|事实",
+      "内容": "做法：祈使句，≤60字；事实：照用户原话的词写那条事实",
       "场景": "什么时候该想起这条（活的类别和环节，≤30字，不写项目名）",
       "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>",
       "来源": "频道",
       "项目页": "<那件活所在的项目页路径，如 projects/.../xxx.md；没有用户纠正写空串>",
       "做法": "做<活的类别>、<出错的环节>的时候 → <以后照着就能做的具体动作>",
       "原话": "<用户纠正那句的 U 编号>",
+      "错成": "<当时交付实际做成了什么样，≤40字>",
       "会话": "<交付行里写的会话 sid8，没有写空串>",
       "任务": "<交付行里的 #编号，没有写空串>",
       "对象": ["<这件活的具体对象词 4–8 个：项目/产品名、交付物和文件类型、工具或平台、动作名，只挑数据包里真出现的>"]
@@ -5978,7 +6870,7 @@ SOP_DELIVERY = """DELIVERY 任务（执行型：根据交付后的用户反应�
   ]
 }
 如果没有批评或不需要提取经验，输出 {"经验": []}。不要输出任何其他文字。
-"""
+""" + LESSON_WRITE_RULES
 
 
 def delivery_render(answer, day, citations, pack):
@@ -5988,6 +6880,8 @@ def delivery_render(answer, day, citations, pack):
         return f"DELIVERY: answer is not the JSON object asked for ({e}); output only that JSON"
     fill = make_fill(citations, day)
     items = data.get("经验") or []
+    if (miss := lesson_missing(items)):
+        return "DELIVERY: every new 经验 needs 「错成」（当时实际做成了什么样，≤40 字）: " + "、".join(miss)
     lessons = lesson_write(items, day, fill, pack)
     practices = practice_write(items, day, fill, pack)
     if lessons or practices:
@@ -5999,6 +6893,9 @@ def delivery_render(answer, day, citations, pack):
         with open(WIKI / "log.md", "a") as f:
             f.write("\n".join(entry) + "\n")
     return ""
+
+
+DELIVERY_EVERY = 3 * 3600  # #2747: under delivery_reacts' 4 h window, so no reaction falls between two passes
 
 
 def delivery_pass(db, engines=None):
@@ -6045,6 +6942,17 @@ def delivery_pass(db, engines=None):
 
     engine = (engines or [ENGINE])[0]
     if family(engine) == "openai":  # tool-less API cannot edit pages: delivery takes the agent fallback (#2246)
+        # #2747: that agent pass costs ~0.2-2.5M tokens however small the pack (12-10 20:07: 636 chars, 32 steps, 2.47M);
+        # it ran every round a reaction arrived (12-10: 13 runs, 6.5M). The 4-hour window still covers every reaction
+        # when it runs at most once per DELIVERY_EVERY, and the nightly reflection reads the day's reactions anyway.
+        db.execute("create table if not exists meta(key text primary key, value text)")
+        last = float((db.execute("select value from meta where key='delivery_agent_at'").fetchone() or [0])[0])
+        if now - last < DELIVERY_EVERY:
+            log(f"{label}: agent delivery pass ran {int((now - last) / 60)} min ago; these reactions wait for the next "
+                f"one (every {DELIVERY_EVERY // 3600} h, 4 h window) or the nightly reflection")
+            return False
+        db.execute("insert or replace into meta values ('delivery_agent_at', ?)", (str(now),))
+        db.commit()
         engine = FALLBACK_ENGINE
     ok = model_pass(label, SOP_DELIVERY, context=pack, engine=engine,
                     max_delete=MAX_NET_DELETE, kind="delivery",
@@ -6139,7 +7047,7 @@ def self_fix(db, kind, ids, why):
               "频道里不转这条通知原文：修好了只回一句修了什么；修不了只回一句卡在哪、要谁做什么。")
     try:
         project, key = DREAM_NOTIFY.split()
-        cmd = ["cc-connect", "timer", "add", "--delay", "1m", "-p", project, "-s", key, "--desc", "wiki 整理自修",
+        cmd = [cc_bin(), "timer", "add", "--delay", "1m", "-p", project, "-s", key, "--desc", "wiki 整理自修",
                "--prompt", prompt]
         if REPO.resolve() != HOME.resolve():
             log(f"self-fix skipped (trial copy {REPO}, home {HOME}): would run {cmd}")
@@ -6391,19 +7299,35 @@ def new_lint_errors(base="HEAD"):
             new_path = next(fields)
             if status == "R100":
                 renamed[new_path] = old_path
+    # #2326: lint.py runs the house-rules check (bin/rules.py check: hooks registered, checks not conflicting) only on
+    # the live wiki, never on the --root baseline, so every such error read as this pass's own — 12-04 a hook left
+    # unregistered rejected the reflection's fix round. A pass that did not touch rules/ did not cause them.
+    rules_py = WIKI / "bin" / "rules.py"
+    if rules_py.exists() and not git("diff", "--name-only", base, "--", "rules/"):
+        old += "\n" + subprocess.run([sys.executable, "-I", str(rules_py), "check"], capture_output=True,
+                                     text=True).stdout
     left = collections.Counter(lint_key(l) for l in old.splitlines())
+    # #2326: a page this pass deleted (consolidate merges X-a.md into X.md) carries its old errors to wherever its
+    # lines went; matched by the diagnostic alone, an error that was already on a gone page is not the pass's
+    deleted = {f for f in git("-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=D", base, "--")
+               .splitlines() if f}
+    gone = collections.Counter(lint_key(l.partition(": ")[2]) for l in old.splitlines()
+                               if l.partition(": ")[0] in deleted)
     new, moved = [], []
     for l in lines:
         path, sep, diagnostic = l.partition(": ")
         k = lint_key(renamed.get(path, path) + sep + diagnostic)
         if left[k] > 0:
             left[k] -= 1
+        elif gone[lint_key(diagnostic)] > 0:
+            gone[lint_key(diagnostic)] -= 1
+            moved.append(l)
         elif moved_long_line(l, baseline):
             moved.append(l)
         else:
             new.append(l)
     if moved:
-        log(f"lint: {len(moved)} over-long line(s) moved verbatim from {base}, not blamed on this pass: "
+        log(f"lint: {len(moved)} error(s) moved verbatim from {base}'s pages, not blamed on this pass: "
             + " | ".join(moved)[:500])
     if len(new) < len(lines):
         log(f"lint: {len(lines) - len(new)} error(s) already on {base}, not blamed on this pass: "
@@ -6656,6 +7580,8 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
              for cat in CATS for it in reflect_items(data.get(cat)) if not (it.get("无") and not it.get("问题"))
              and not it.get("无法判断") for fx in as_list(it.get("改法"))
              if not (isinstance(fx, dict) and str(fx.get("旧决定") or "").strip())]
+    if (miss := lesson_missing(data.get("经验"))):
+        return "REFLECT: every new 经验 needs 「错成」（当时实际做成了什么样，≤40 字）: " + "、".join(miss)
     if nodec:
         return ("REFLECT R4: every 改法 needs 「旧决定」 — run `python3 bin/search.py <words>` and write "
                 "「搜「<词>」：<页>:<行>「<原文短摘>」」 or 「搜「<词>」：无」: " + "、".join(nodec))
@@ -6755,7 +7681,7 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
         _, k, q = max(qs, key=lambda x: x[0])
         body[k] = body[k][:q.start()] + q[1] + body[k][q.end():]
         cut.append(q[0])
-    text = with_history(old, build(text), rel, hist)
+    text = with_history(old, build(text), rel, hist, moved=[l for l in moved if l.strip()])
     if over_budget(text):
         log(f"reflect {day}: {rel} still over the line budget, left for split_pass")
     page.write_text(text)
@@ -6930,11 +7856,17 @@ def split_home(page):
     return d + "/" if posixpath.basename(d) == x else page[:-3] + "/"
 
 
-def with_history(old, new, path="page.md", hist=()):
-    """`new` with a last `## 历史` section holding `hist` (the page's history so far), the history `new` has, and every
-    content line of `old` that `new` lost (lossless.lost), word for word: a script that rewrites a page forgets nothing."""
+def with_history(old, new, path="page.md", hist=(), moved=()):
+    """`new` with a last `## 历史` section holding `hist` (the page's history so far), the history `new` has, `moved`
+    (whole blocks the script itself moved out, lines as they were, indentation kept) and every content line of `old`
+    that `new` still lost (lossless.lost), word for word: a script that rewrites a page forgets nothing.
+    #2326: `hist` and `moved` are kept line for line, not deduplicated, and `moved` keeps its sub-bullets indented: a
+    reflection that pushed an older day to 历史 used to get it back through lossless.lost, stripped and deduplicated
+    (「  - 慢：无」 twice became one 「- 慢：无」), so the day's block was on no page and the 12-01 reflection was refused."""
     main, have = cut_history(new)
-    keep = list(dict.fromkeys(list(hist) + have))
+    keep = list(hist) + list(moved)
+    seen = set(keep)
+    keep += [l for l in have if l not in seen]
     keep += lossless.lost(old, main + "\n".join(keep), path)
     return main.rstrip("\n") + ("\n\n## " + HISTORY + "\n" + "\n".join(keep) + "\n" if keep else "\n")
 
@@ -6945,8 +7877,12 @@ def main():
     ap.add_argument("--session")
     ap.add_argument("--lint", action="store_true")
     ap.add_argument("--nightly", action="store_true")
+    ap.add_argument("--reflect-day", action="append", metavar="YYYY-MM-DD",
+                    help="redo a past day's reflection now (with the other missed days); repeatable")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--usage", nargs="?", const=7, type=int, metavar="DAYS", help="token totals per day (default 7 days)")
+    ap.add_argument("--daily-cost-report", nargs="?", const="", metavar="YYYY-MM-DD",
+                    help="one-line daily call count and estimated USD across main + role wikis")
     ap.add_argument("--hook", action="store_true")
     ap.add_argument("--selffix-done", action="store_true", help="self-fix done: unpause its sessions (next run re-ingests)")
     ap.add_argument("--make-room", metavar="DOMAIN", help="split this full domain/subdomain into subdomains now (e.g. refs)")
@@ -6969,6 +7905,9 @@ def main():
         return
     if a.usage is not None:
         show_usage(a.usage)
+        return
+    if a.daily_cost_report is not None:
+        print(daily_cost_report(a.daily_cost_report or None))
         return
     if os.environ.get("WIKI_INGEST"):
         return  # inside an ingest run: never recurse
@@ -7019,7 +7958,7 @@ def main():
     # 主 wiki 的 --nightly/--lint 由 launchd 在 03:00 起，没有调度器期限，也不是 cron 的 30 分钟任务：兜底用夜间预算
     # NIGHT_BUDGET（nightly() 本来就按它收）。12-02 #2213：上一行对主 wiki 也给 30 分钟后，03:06 拿到锁、03:30 就到期，
     # dream/反思一轮没跑就「night budget used up」。
-    if (a.nightly or a.lint) and not ROLE_WIKI:
+    if (a.nightly or a.lint or a.reflect_day) and not ROLE_WIKI:
         budget.window(NIGHT_BUDGET)
     else:
         budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint or a.session else None)
@@ -7027,7 +7966,8 @@ def main():
         with open(LOCK, "w") as lk:
             try:
                 # scheduled night/week runs wait for a day run to finish; day runs never wait
-                take_lock(lk, a.nightly or a.lint, "nightly" if a.nightly else "lint" if a.lint else
+                take_lock(lk, a.nightly or a.lint or bool(a.reflect_day), "nightly" if a.nightly else "lint" if a.lint else
+                          "--reflect-day" if a.reflect_day else
                           "--pending" if a.pending else "--session" if a.session else "run")
             except BlockingIOError:
                 if a.session:  # a run is going: leave the closed session for it instead of queueing a process
@@ -7036,11 +7976,13 @@ def main():
                 return
             pull()
             prepare()
-            nightly(a) if a.nightly else run(a)
+            nightly(a) if a.nightly else reflect_days(a.reflect_day) if a.reflect_day else run(a)
             push()
             clean_archives(auto=True)
             if MIRROR_TO and not budget.exhausted():
                 mirror(state())
+        if a.reflect_day:
+            return
         # Pending is one round, including hooks queued while it ran. Their hints
         # and unread byte offsets remain for the next scheduled invocation.
         if a.pending and not a.nightly:

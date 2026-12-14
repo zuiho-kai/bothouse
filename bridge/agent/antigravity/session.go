@@ -565,6 +565,10 @@ func (as *antigravitySession) Close() error {
 	return nil
 }
 
+// GetModel reports the model this session's agy runs. Without it a channel override was
+// taken for the Agent's default model and its exhaustion charged to the wrong quota group (#2819).
+func (as *antigravitySession) GetModel() string { return as.model }
+
 // CachedUsage implements core.CachedUsageReporter (maomao fork). It never
 // waits on the network: it returns the Agent's last quota snapshot and lets
 // the Agent refresh it in the background.

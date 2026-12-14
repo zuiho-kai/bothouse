@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -88,11 +89,13 @@ type Platform struct {
 	cardViews                  cardViews                         // maomao fork: 细节/简略 view per card message (card_view.go)
 	token                      string
 	allowFrom                  string
+	startOpts                  map[string]any
 	permissionApprovers        []string
 	liveMu                     sync.RWMutex      // guards allowBots, teamLead, groupReplyAllGuilds/Channels and shareSessionInChannel, which ReloadOptions swaps while running
 	allowBots                  string            // maomao fork: bot user IDs whose @-mentions of this bot are accepted
 	allowBotsFile              *allowBotsFile    // maomao fork: more allowed bot/webhook IDs, one per line; see allow_bots_file.go
 	testWebhookPeople          map[string]bool   // test only (test_webhook_people): these webhooks post as people, one per display name; off by default
+	currentLead                func() string     // the team's primary role right now (SetCurrentLead)
 	teamLead                   string            // maomao fork: bot ID of the primary role; a reply to its @ is routed back to it (lead_return.go)
 	botName                    string            // maomao fork: this bot's username, for self-mention marking and name calls (mentions.go)
 	auxChannels                map[string]string // maomao fork: main channel ID → log channel ID; see aux_channels.go
@@ -117,6 +120,7 @@ type Platform struct {
 	threadOps                  discordThreadOps // tests only; nil = the live session
 	respondToAtEveryoneAndHere bool
 	proxyURL                   *url.URL
+	restTransport              *http.Transport // this bot's own REST connection (rest_transport.go)
 	handler                    core.MessageHandler
 	identityMu                 sync.RWMutex // guards botID/appID (identity.go)
 	botID                      string
@@ -223,6 +227,16 @@ func New(opts map[string]any) (core.Platform, error) {
 	if err != nil {
 		return nil, err
 	}
+	// #2964: a TOML number or a non-string list used to read as "unset" (every server, no DM block).
+	allowGuilds, ok := parseAllowGuildsChecked(opts)
+	if !ok {
+		return nil, fmt.Errorf("discord: allow_guilds must be a comma-separated string of server IDs (quote them: \"123,456\"), got %T", opts["allow_guilds"])
+	}
+	if v, set := opts["dm_deny_from"]; set {
+		if _, isStr := v.(string); !isStr {
+			return nil, fmt.Errorf("discord: dm_deny_from must be a comma-separated string of user IDs (quote them: \"123,456\"), got %T", v)
+		}
+	}
 
 	var proxyU *url.URL
 	if proxyStr, _ := opts["proxy"].(string); proxyStr != "" {
@@ -240,13 +254,14 @@ func New(opts map[string]any) (core.Platform, error) {
 	base := &Platform{
 		token:                      token,
 		allowFrom:                  allowFrom,
+		startOpts:                  maps.Clone(opts),
 		permissionApprovers:        approvers,
 		allowBots:                  allowBots,
 		allowBotsFile:              newAllowBotsFile(allowBotsFilePath),
 		testWebhookPeople:          testWebhookPeople,
 		teamLead:                   teamLead,
 		guildID:                    guildID,
-		allowGuilds:                parseAllowGuilds(opts),
+		allowGuilds:                allowGuilds,
 		dmDenyFrom:                 parseDMDenyFrom(opts),
 		progressStyle:              progressStyle,
 		cardEntries:                cardEntries,
@@ -288,6 +303,9 @@ func New(opts map[string]any) (core.Platform, error) {
 }
 
 func (p *Platform) Name() string { return "discord" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 func (p *Platform) selfPlatform() core.Platform {
 	if p != nil && p.self != nil {
@@ -392,10 +410,7 @@ func rememberDedupID(store *sync.Map, id string) bool {
 }
 
 func buildSessionKey(channelID string, userID string, shareSessionInChannel bool) string {
-	if shareSessionInChannel {
-		return fmt.Sprintf("discord:%s", channelID)
-	}
-	return fmt.Sprintf("discord:%s:%s", channelID, userID)
+	return core.TeamSessionKey("discord", channelID, userID, shareSessionInChannel)
 }
 
 func (p *Platform) threadSessionKey(threadID, userID string) string {
@@ -696,6 +711,7 @@ func (p *Platform) RegisterCommands(commands []core.BotCommandInfo) error {
 	// is DM-only, so an instance never shows commands in servers it ignores.
 	guilds := p.commandGuilds()
 	scopes := append(append([]string{}, guilds...), "")
+	var errs []error
 	for _, guildID := range scopes {
 		if guildID == "" {
 			contexts := []discordgo.InteractionContextType{discordgo.InteractionContextBotDM}
@@ -710,14 +726,16 @@ func (p *Platform) RegisterCommands(commands []core.BotCommandInfo) error {
 		if err != nil {
 			slog.Error("discord: failed to register slash commands — "+
 				"make sure the bot was invited with BOTH 'bot' AND 'applications.commands' OAuth2 scopes. "+
-				"Re-invite URL: "+core.DiscordInviteURL(p.selfAppID(), p.guildID),
-				"error", err, "guild_id", guildID)
-			return fmt.Errorf("discord: register slash commands (guild_id=%q): %w", guildID, err)
+				"Re-invite URL: "+core.DiscordInviteURL(p.selfAppID(), guildID),
+				"error", err, "guild_id", guildID, "bot", p.selfID())
+			// One server failing must not keep commands out of the others.
+			errs = append(errs, fmt.Errorf("discord: register slash commands (guild_id=%q): %w", guildID, err))
+			continue
 		}
-		slog.Info("discord: registered slash commands", "count", len(registered), "guild_id", guildID)
+		slog.Info("discord: registered slash commands", "count", len(registered), "guild_id", guildID, "bot", p.selfID())
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // SetLifecycleHandler registers a handler that will be notified when the
@@ -764,9 +782,11 @@ func (p *Platform) buildSession() (*discordgo.Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discord: create session: %w", err)
 	}
-	var base http.RoundTripper = http.DefaultTransport
+	if p.restTransport == nil {
+		p.restTransport = newRESTTransport(p.proxyURL)
+	}
+	var base http.RoundTripper = &stallRetryTransport{base: p.restTransport}
 	if p.proxyURL != nil {
-		base = &http.Transport{Proxy: http.ProxyURL(p.proxyURL)}
 		session.Dialer = &websocket.Dialer{Proxy: http.ProxyURL(p.proxyURL)}
 		slog.Info("discord: using proxy", "proxy", p.proxyURL.Host)
 	}
@@ -838,11 +858,12 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	if m.Author.ID == p.selfID() {
 		return
 	}
-	if !p.guildAllowed(m.GuildID) {
+	policy := p.accessPolicy()
+	if !p.guildAllowedIn(m.GuildID, policy.allowGuilds) {
 		return
 	}
 	p.noteMeetingImages(m) // meeting.go: pictures posted during a meeting go into its minutes
-	if p.dmDenied(m.GuildID, m.Author.ID) {
+	if dmDeniedIn(m.GuildID, m.Author.ID, policy.dmDenyFrom) {
 		slog.Info("discord: DM skipped by dm_deny_from", "user", m.Author.ID, "msg_id", m.ID)
 		return
 	}
@@ -851,7 +872,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	// maomao fork: other bots get through only if listed in allow_bots or allow_bots_file,
 	// and only when they @ this bot (checked below), so bots can hand work to each other without loops.
 	fromBot := m.Author.Bot
-	if fromBot && !p.botAllowed(m.Author.ID) && !p.CanApprovePermission(m.Author.ID) {
+	if fromBot && !p.botAllowedIn(m.Author.ID, policy.allowBots) && !p.CanApprovePermission(m.Author.ID) {
 		return
 	}
 	if cu != nil && fromBot {
@@ -865,7 +886,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		// maomao fork: before isBotNotice drops ✅ lines and ReferencedMessage is cleared.
 		p.notePermitReceipt(m.Message)
 	}
-	if !fromBot && !core.AllowList(p.allowFrom, m.Author.ID) {
+	if !fromBot && !core.AllowList(policy.allowFrom, m.Author.ID) {
 		slog.Debug("discord: message from unauthorized user", "user", m.Author.ID)
 		return
 	}
@@ -1144,7 +1165,8 @@ func (p *Platform) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		slog.Debug("discord: ignoring duplicate interaction", "interaction_id", i.ID, "type", i.Type)
 		return
 	}
-	if !p.guildAllowed(i.GuildID) {
+	policy := p.accessPolicy()
+	if !p.guildAllowedIn(i.GuildID, policy.allowGuilds) {
 		return
 	}
 
@@ -1157,11 +1179,11 @@ func (p *Platform) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		userName = i.User.Username
 	}
 
-	if p.dmDenied(i.GuildID, userID) {
+	if dmDeniedIn(i.GuildID, userID, policy.dmDenyFrom) {
 		slog.Info("discord: DM interaction skipped by dm_deny_from", "user", userID)
 		return
 	}
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(policy.allowFrom, userID) {
 		slog.Debug("discord: interaction from unauthorized user", "user", userID)
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -1404,7 +1426,7 @@ func (p *Platform) sendInteraction(ctx context.Context, ictx *interactionReplyCt
 // OwnerUserID is the first user ID in allow_from (the setup wizard writes the owner's ID into an
 // empty one).
 // The bridge mentions them for a task a bot or a timer set (core.PlatformOwner, #988).
-func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFrom) }
+func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFromCSV()) }
 
 func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, content string) error {
 	rc = p.redirectNotice(rc) // maomao fork: cc-connect notices go to the log channel when there is one
@@ -1504,6 +1526,7 @@ func (p *Platform) SendImage(ctx context.Context, rctx any, img core.ImageAttach
 		p.noteInteractionSent(rc, sent)
 		return nil
 	case replyContext:
+		rc = p.redirectNotice(rc) // maomao fork: a notice's attachments go with it to the log channel
 		sent, err := p.session.ChannelMessageSendComplex(rc.targetChannelID(), &discordgo.MessageSend{
 			Files: []*discordgo.File{newFile()},
 		})
@@ -1558,6 +1581,7 @@ func (p *Platform) SendFile(ctx context.Context, rctx any, file core.FileAttachm
 		p.noteInteractionSent(rc, sent)
 		return nil
 	case replyContext:
+		rc = p.redirectNotice(rc) // maomao fork: a notice's attachments go with it to the log channel
 		sent, err := p.session.ChannelMessageSendComplex(rc.targetChannelID(), &discordgo.MessageSend{
 			Files: []*discordgo.File{newFile()},
 		})
@@ -1598,6 +1622,10 @@ func buildDiscordActionRows(rows [][]core.ButtonOption) []discordgo.MessageCompo
 	}
 	return components
 }
+
+// InlineButtonsAvailable implements core.InlineButtonAvailability: Discord renders message
+// components for every client, so the buttons SendWithButtons is given always show.
+func (p *Platform) InlineButtonsAvailable(any) bool { return true }
 
 func (p *Platform) SendWithButtons(ctx context.Context, rctx any, content string, buttons [][]core.ButtonOption) error {
 	if len(buttons) == 0 {
@@ -2055,6 +2083,31 @@ func (p *Platform) ResolveChannelName(channelID string) (string, error) {
 	}
 	p.channelNameCache.Store(channelID, name)
 	return name, nil
+}
+
+// ChannelURL: https://discord.com/channels/<guild>/<channel>, "" when the channel is not found
+// (core.ChannelURLResolver, the global tasks page's link back to a board row's channel).
+func (p *Platform) ChannelURL(channelID string) string {
+	if channelID == "" || p.session == nil {
+		return ""
+	}
+	var guild string
+	if p.session.State != nil {
+		if ch, err := p.session.State.Channel(channelID); err == nil && ch != nil {
+			guild = ch.GuildID
+		}
+	}
+	if guild == "" {
+		ch, err := p.session.Channel(channelID)
+		if err != nil || ch == nil {
+			return ""
+		}
+		guild = ch.GuildID
+	}
+	if guild == "" {
+		guild = "@me"
+	}
+	return "https://discord.com/channels/" + guild + "/" + channelID
 }
 
 func (p *Platform) Stop() error {

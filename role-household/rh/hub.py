@@ -647,7 +647,7 @@ class Hub:
             text = body["text"]
             if not isinstance(text, str) or not clean(text):
                 raise BadRequest("text must be a non-empty string")
-            self.db.execute("UPDATE messages SET text=?, updated_at=? WHERE id=?", (clean(text), time.time(), msg_id))
+            self.db.execute("UPDATE messages SET text=?, updated_at=? WHERE id=?", (clip(text), time.time(), msg_id))
             self.db.commit()
             return self.message(msg_id)
         if msg["author_kind"] != "role":
@@ -1003,6 +1003,9 @@ def make_app(hub: Hub) -> web.Application:
     async def md_js(request):
         return web.FileResponse(STATIC / "rh-md.js", headers={"Cache-Control": "no-store"})
 
+    async def theme_js(request):
+        return web.FileResponse(STATIC / "rh-theme.js", headers={"Cache-Control": "no-store"})
+
     async def index(request):
         return web.FileResponse(STATIC / "hub.html", headers={"Cache-Control": "no-store"})
 
@@ -1249,6 +1252,7 @@ def make_app(hub: Hub) -> web.Application:
         web.patch("/api/messages/{id}", patch_message),
         web.delete("/api/messages/{id}", delete_message),
         web.get("/rh-md.js", md_js),
+        web.get("/rh-theme.js", theme_js),
         web.post("/api/mic", post_mic),
         web.post("/api/volume", post_volume),
         web.get("/api/push", get_push),

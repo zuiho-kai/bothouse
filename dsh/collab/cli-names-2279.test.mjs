@@ -67,5 +67,82 @@ test('#2279 Antigravity CLI has no background login: a terminal opens with agy t
 
 test('#2279 a friend device may not re-check or log in this machine\'s CLIs', async () => {
   const { guestMay } = await import('./plugin.mjs');
-  for (const p of ['/collab/api/clis/check', '/collab/api/clis/login']) assert.equal(guestMay('POST', p, () => false), false, p);
+  for (const p of ['/collab/api/clis/check', '/collab/api/clis/login', '/collab/api/clis/dsh-api']) assert.equal(guestMay('POST', p, () => false), false, p);
+});
+
+// #2384 (user 12-05「DShcli大部分人都是接官方的API或者是中转站API」): a DSH CLI that is not logged in has no sign-in to run; the page's
+// 接 API form posts mode + key (+ address for a relay) and the bridge's refusal text reaches the page.
+test('#2384 Bridge.api passes the bridge\'s error text; the page offers 接 API for DSH CLI only', async () => {
+  const { createServer } = await import('node:http');
+  const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { Bridge } = await import('./bridge.mjs');
+  let got;
+  const srv = createServer((req, res) => {
+    let b = ''; req.on('data', d => { b += d; });
+    req.on('end', () => {
+      got = { url: req.url, body: b };
+      res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'API Key 不能为空' }));
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-2384-'));
+  const configFile = join(dir, 'config.toml');
+  writeFileSync(configFile, `[management]\nenabled = true\nhost = "127.0.0.1"\nport = ${srv.address().port}\ntoken = "t"\n`);
+  try {
+    const b = new Bridge({ dataDir: dir, configFile, members: () => [], env: { PATH: dir, HOME: dir } });
+    const r = await b.api('POST', 'setup/dsh/api', { mode: 'relay', api_key: '', base_url: 'https://x.example' });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'API Key 不能为空');
+    assert.equal(got.url, '/api/v1/setup/dsh/api');
+  } finally { srv.close(); }
+  // The channel page (client-ui-discord guide/) posts the 接 API form here.
+  const guide = readFileSync(new URL('../packages/client-ui-discord/src/client/guide/cli-source.ts', import.meta.url), 'utf8');
+  assert.match(guide, /collab\/api\/clis\/dsh-api/);
+});
+
+test('#3016 memberRole preserves agent_type for dsh and non-4 CLIs; hub exposes cli/model for bot members and roleQuota checks voter', async () => {
+  const { createServer } = await import('node:http');
+  const { writeFileSync } = await import('node:fs');
+  const { Bridge } = await import('./bridge.mjs');
+  const { CloudWebGateway } = await import('./cloudweb.mjs');
+  for (const [cli, want] of [['dsh', 'dsh'], ['opencode', 'opencode'], ['cursor', 'cursor'], ['copilot', 'copilot'], ['kimi', 'kimi'], ['custom-cli', 'custom-cli']]) {
+    assert.equal(memberRole({ id: cli, name: cli, cli }).agent_type, want);
+  }
+
+  const store = new Store(':memory:');
+  store.ensureRoom(1, 'general');
+  const hub = new Hub(store, { warn() {}, info() {} });
+  const gw = new CloudWebGateway(hub, { token: 't', logger: { warn() {}, info() {} } });
+  const fakeWs = { send() {}, close() {} };
+  gw.register(
+    fakeWs,
+    new URL('http://127.0.0.1/cloud-web/ws?bot=bot-agy&name=Antigravity'),
+    { type: 'register', project: 'proj-agy', metadata: { agent_type: 'antigravity', model: 'claude-opus-4-6-thinking' } },
+    { shared: true },
+  );
+  const view = hub.memberView().find(m => m.id === 'bot-agy');
+  assert.equal(view.kind, 'bot');
+  assert.equal(view.cli, 'antigravity');
+  assert.equal(view.model, 'claude-opus-4-6-thinking');
+  const stored = hub.members.get('bot-agy');
+
+  const srv = createServer((req, res) => {
+    if (req.url === '/api/v1/roles') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, data: { roles: [{ name: 'proj-agy', quota: { windows: [{ name: '5h', used_percent: 25 }] } }] } }));
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-3016-'));
+  const configFile = join(dir, 'config.toml');
+  writeFileSync(configFile, `[management]\nenabled = true\nhost = "127.0.0.1"\nport = ${srv.address().port}\ntoken = "t"\n`);
+  try {
+    const b = new Bridge({ dataDir: dir, configFile, members: () => [], env: { PATH: dir, HOME: dir } });
+    const quota = await b.roleQuota('bot-agy', stored.voter);
+    assert.deepEqual(quota, { windows: [{ name: '5h', used_percent: 25 }] });
+  } finally { srv.close(); }
 });

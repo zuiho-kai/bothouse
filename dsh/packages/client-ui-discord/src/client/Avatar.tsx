@@ -7,7 +7,7 @@ import css from './ChannelsPage.module.css'
 
 const PALETTE = ['#5865f2', '#eb459e', '#3ba55c', '#faa61a', '#ed4245', '#00a8fc', '#9b59b6', '#e67e22']
 
-function color(id: string): string {
+export function avatarColor(id: string): string {
   let h = 7
   for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0
   return PALETTE[h % PALETTE.length] as string
@@ -43,7 +43,7 @@ export function Avatar({ id, name, avatar, avatarVersion, small, cli, model }: {
   const src = base && avatar?.startsWith('upload:') && avatarVersion ? `${base}?v=${avatarVersion}` : base
   const [broken, setBroken] = useState<string | undefined>(undefined)
   return (
-    <span className={small === true ? `${css.avatar} ${css.avatarSmall}` : css.avatar} style={{ background: color(id) }} aria-hidden>
+    <span className={small === true ? `${css.avatar} ${css.avatarSmall}` : css.avatar} style={{ background: avatarColor(id) }} aria-hidden>
       {initialOf(name || id)}
       {src !== undefined && broken !== src && <img className={css.avatarImage} src={src} alt="" onError={() => { setBroken(src) }} />}
     </span>
@@ -66,7 +66,7 @@ export function AvatarStack({ members, max = 3, label }: { members: readonly { i
       {shown.map(m => {
         const base = avatarSrc({ avatar: m.avatar, name: m.name, ...memberLook(m), id: m.id }, url, style)
         const src = base && m.avatar?.startsWith('upload:') && m.avatarVersion ? `${base}?v=${m.avatarVersion}` : base
-        return <span key={m.id} className={css.stackDot} style={{ background: color(m.id), ...(src === undefined ? {} : { backgroundImage: `url("${src}")` }) }} />
+        return <span key={m.id} className={css.stackDot} style={{ background: avatarColor(m.id), ...(src === undefined ? {} : { backgroundImage: `url("${src}")` }) }} />
       })}
     </span>
   )

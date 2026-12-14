@@ -146,14 +146,14 @@ func (s *APIServer) handleTeamWorkspaceNew(w http.ResponseWriter, r *http.Reques
 
 // TeamWorkspaceListResult is the reply of GET /team/workspace/list.
 type TeamWorkspaceListResult struct {
+	Handoff    string          `json:"handoff,omitempty"`
 	Parent     string          `json:"parent"`
 	Workspaces []TeamWorkspace `json:"workspaces"`
 	// Pool: every 「工作区n」 of the server/category, lowest first (shared by all chat channels),
 	// each with its owner ("" = free).
 	Pool []TeamWorkspace `json:"pool,omitempty"`
 	// WatchDue: when session_key is a workspace, the earliest check time of the bridge's
-	// ten-minute watch on its tasks in work (zero: not watched; the lead's d10 scripts skip a
-	// watched workspace).
+	// ten-minute watch on its tasks in work (zero: not watched).
 	WatchDue time.Time `json:"watch_due,omitzero"`
 	// Hint: what to do next when the chat channel has no workspace at all (none of its own and
 	// none in the pool) — workspaces are only made on request, so say how (#587).
@@ -205,7 +205,7 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 		// Board (optional): the task-board item handed off. The handoff and the task's state
 		// record name it, so the watch and a later park act on exactly this task (#699).
 		Board int `json:"board"`
-		// Project (optional): the project whose turn runs the claim (CC_PROJECT). ws-handoff wakes
+		// Project (optional): the project whose turn runs the claim (CC_PROJECT). th give wakes
 		// the workspace under that same project, so it is who works the task.
 		Project string `json:"project"`
 	}
@@ -217,6 +217,21 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 	if e == nil {
 		http.Error(w, "team workspaces are off (team_workspaces = false on the primary role project, or no primary role)", http.StatusServiceUnavailable)
 		return
+	}
+	s.mu.RLock()
+	caller := s.engines[req.Project]
+	s.mu.RUnlock()
+	if req.Board > 0 && caller == nil {
+		http.Error(w, "current project is required", http.StatusForbidden)
+		return
+	}
+	request := TeamWorkspaceCheckRequest{Board: req.Board, Action: "take", Project: req.Project, SessionKey: req.SessionKey}
+	if req.Board > 0 {
+		check := (workspaceStateChecker{caller}).CheckTeamWorkspace(request)
+		if !check.Allowed {
+			apiJSON(w, http.StatusConflict, check)
+			return
+		}
 	}
 	// #1724 (11-16 23:59): 鲸鱼娘 handed #1721 off herself and worked it in the workspace, but the
 	// claim named no owner, which reads as "the primary role". Her turn's end matched no watch,
@@ -234,7 +249,9 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
-	if err := e.ClaimTeamWorkspaceTask(req.SessionKey, req.WorkspaceID, req.Name, req.Owner, req.Title, req.Board); err != nil {
+	if err := e.ClaimTeamWorkspaceTask(req.SessionKey, req.WorkspaceID, req.Name, req.Owner, req.Title, req.Board, func(state *teamWorkspaceState) TeamWorkspaceCheckResult {
+		return (workspaceStateChecker{caller}).checkTeamWorkspaceClaimLocked(request, state)
+	}); err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, ErrTeamWorkspaceOwned) || errors.Is(err, ErrTeamTaskTransition) {
 			code = http.StatusConflict
@@ -243,8 +260,13 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	plat, _, _ := strings.Cut(teamChatKey(req.SessionKey), ":")
-	parent, _ := e.WorkspaceParent(plat + ":" + req.WorkspaceID)
-	apiJSON(w, http.StatusOK, TeamWorkspaceListResult{Parent: parent, Workspaces: e.TeamWorkspacesOf(parent)})
+	workspace := TeamSessionKey(plat, req.WorkspaceID, "", true)
+	parent, _ := e.WorkspaceParent(workspace)
+	result := TeamWorkspaceListResult{Parent: parent, Workspaces: e.TeamWorkspacesOf(parent)}
+	if scope := e.TeamRuntimeScope(workspace); scope.Parent == parent && scope.Board == req.Board {
+		result.Handoff = scope.Handoff
+	}
+	apiJSON(w, http.StatusOK, result)
 }
 
 // TeamWorkspaceParkResult is the reply of POST /team/workspace/park.
@@ -274,7 +296,7 @@ func (s *APIServer) handleTeamWorkspacePark(w http.ResponseWriter, r *http.Reque
 		Chat   string `json:"chat"`
 		Before string `json:"before"`
 		// Stop: the user stopped the task (board pause); a freed workspace's running turn is
-		// stopped too, so nothing more comes out of it. ws-up --ask parks without it.
+		// stopped too, so nothing more comes out of it. th ask parks without it.
 		Stop bool `json:"stop"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

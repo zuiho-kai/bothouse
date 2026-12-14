@@ -50,6 +50,10 @@ export function saveUserConfig(
     }
     const balanceEnabled = pp.balanceEnabled;
     if (typeof balanceEnabled !== 'boolean') return null;
+    const replyDetailsEnabled = pp.replyDetailsEnabled;
+    if (replyDetailsEnabled !== undefined && typeof replyDetailsEnabled !== 'boolean') return null;
+    const questionPreviewEnabled = pp.questionPreviewEnabled;
+    if (questionPreviewEnabled !== undefined && typeof questionPreviewEnabled !== 'boolean') return null;
     const whisperEnabled = pp.whisperEnabled;
     if (whisperEnabled !== undefined && typeof whisperEnabled !== 'boolean') return null;
     const workStatusEnabled = pp.workStatusEnabled;
@@ -78,6 +82,8 @@ export function saveUserConfig(
       name,
       size,
       balanceEnabled,
+      replyDetailsEnabled,
+      questionPreviewEnabled,
       whisperEnabled,
       workStatusEnabled,
       fixedEnabled,

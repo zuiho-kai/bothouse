@@ -12,7 +12,7 @@ import (
 
 // #1897: a held report on a task whose handoff has a 「原件」 section keeps its attachments off the
 // chat channel on a text-only release and says so in the text; the same report on a task without
-// one still posts them (#1888). At timeout both post them; a reference task's says unjudged (#1951).
+// one still posts them (#1888).
 func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 	for _, ref := range []bool{true, false} {
 		for _, route := range []string{"pass", "timeout", "direct"} {
@@ -26,7 +26,7 @@ func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 				if err := os.WriteFile(notes, []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				writeTaskBoard(t, e.team.dir, team.TaskBoardFile, `{"id":1885,"what":"样片","status":"在做","chat":"discord:111","ws":"discord:222","where":"`+notes+`"}`+"\n")
+				writeTaskBoard(t, e.team.dir, team.TaskBoardFile, `{"id":1885,"what":"样片","status":"在做","chat":"discord:111","ws":"discord:222","where":"`+filepath.ToSlash(notes)+`"}`+"\n") // ToSlash: a raw Windows path's backslashes break the JSON line
 				switch route {
 				case "pass":
 					if err := e.deliverHeldReport(key, "逐条：看了四段", false); err != nil {
@@ -44,12 +44,9 @@ func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 				media := p.sentMedia()
 				said := strings.Join(p.getSent(), "\n")
 				if route == "timeout" {
-					// #1951: nobody judged in time; the user still sees every product, marked unjudged.
-					if len(media) == 0 {
-						t.Fatal("timeout post lost the attachments")
-					}
-					if ref && !strings.Contains(said, "验收人还没判") {
-						t.Fatalf("timeout post of a reference task does not say it is unjudged:\n%s", said)
+					assertHeldReportException(t, e, 1885, "acceptance_timeout")
+					if len(media) != 0 || said != "" {
+						t.Fatalf("timeout published reference report: media=%q text=%q", media, said)
 					}
 					return
 				}
@@ -64,20 +61,5 @@ func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// The lead's acceptance turn on a reference task says the attachments leave only through ws-pass.
-func TestHeldReportRefTaskLeadPrompt(t *testing.T) {
-	e, p, store, item := heldFixture(t)
-	notes := filepath.Join(t.TempDir(), "handoff.md")
-	if err := os.WriteFile(notes, []byte("## 原件\n- 文章体例：原件=原文；我们=原文；证据=/tmp/a.md\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	item.Where = notes
-	holdForTest(t, e, p, item, "")
-	jobs := store.List()
-	if len(jobs) != 1 || !strings.Contains(jobs[0].Prompt, fmt.Sprintf("ws-pass --id %d <附件路径…>", item.ID)) {
-		t.Fatalf("lead prompt lacks the reference route: %+v", jobs)
 	}
 }

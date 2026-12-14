@@ -14,6 +14,11 @@ type MessageSourceAuthenticator interface {
 // Only the registered platform adapter supplies the authenticated intake.
 // Local API and replay inputs continue through their existing checked paths.
 func (e *Engine) handlePlatformMessage(p Platform, msg *Message) {
+	if ProcessRetiring() {
+		// #2481: the new process gets this message from its own connection (or its restart
+		// catch-up); this one only finishes the turns it has.
+		return
+	}
 	d, managed, err := e.evaluatePlatformFollowup(p, msg)
 	if err != nil {
 		slog.Warn("platform followup evaluation failed", "error", err)

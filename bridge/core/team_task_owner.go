@@ -31,7 +31,7 @@ func taskOwnerOf(it teamTaskBoardItem) string {
 }
 
 // taskOwnerChat is taskOwnerOf for item, or why there is no answer: no item, no chat recorded, or
-// the chat recorded is a workspace (an old row written by ws-handoff run inside one). A caller
+// the chat recorded is a workspace (an old row written from inside one). A caller
 // stops there; it does not fall back to another channel.
 func (e *Engine) taskOwnerChat(it *teamTaskBoardItem) (string, error) {
 	if it == nil {

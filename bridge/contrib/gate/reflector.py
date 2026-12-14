@@ -218,7 +218,11 @@ def ready_turns(recs, st, now):
         r["next_ts"] = nxt.get((r["proj"], r["key"]))
         nxt[(r["proj"], r["key"])] = r["ts"]
     turns, finished = [], set()
+    iso = datadir.isolator()
     for r in todo:
+        if iso.isolated_chat_of(r.get("key") or "", ts=r.get("t") or r.get("ts")):
+            finished.add(r["i"])
+            continue
         end = r["next_ts"]
         if end is None and running(r["proj"], r["key"]):
             continue  # 这轮还在跑

@@ -30,7 +30,7 @@ func TestHeldReportGoesToDispatcher(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].Project != "disp" || jobs[0].SessionKey != "discord:chat1" {
 		t.Fatalf("dispatcher wakes = %+v", jobs)
 	}
-	if !strings.Contains(jobs[0].Prompt, "验收归派活人") || !strings.Contains(jobs[0].Prompt, "ws-pass --id 46") {
+	if !strings.Contains(jobs[0].Prompt, "信原话") || !strings.Contains(jobs[0].Prompt, "th ok 46") {
 		t.Fatalf("dispatcher prompt:\n%s", jobs[0].Prompt)
 	}
 	if d.heldReportFor(46) == nil || e.heldReportFor(46) != nil {
@@ -92,7 +92,7 @@ func TestHeldReportDispatcherIsWriterStillGoesToDispatcher(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].Project != e.name || jobs[0].SessionKey != "discord:chat1" {
 		t.Fatalf("dispatcher wakes = %+v", jobs)
 	}
-	for _, w := range []string{"验收归派活人", "照用户原话验", "接着派下一轮"} {
+	for _, w := range []string{"「用户原话」", "信原话", "th no 46"} {
 		if !strings.Contains(jobs[0].Prompt, w) {
 			t.Fatalf("dispatcher prompt lacks %q:\n%s", w, jobs[0].Prompt)
 		}

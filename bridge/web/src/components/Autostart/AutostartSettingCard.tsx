@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import i18n from '@/i18n';
 import { useTranslation } from 'react-i18next';
-import { Card } from '@/components/ui';
+import { Card, Switch } from '@/components/ui';
 import { getAutostart, setAutostart, type AutostartState } from '@/api/autostart';
-import { cn } from '@/lib/utils';
 
 // Strings live here (not in locales/*.json) so this card stays one self-contained file.
 // Importing @/i18n (not i18next) makes sure init ran before the bundles are added.
@@ -87,21 +86,14 @@ export default function AutostartSettingCard() {
           <p className="text-[11px] text-gray-400 mt-0.5">{hint}</p>
           {err && <p className="text-[11px] text-red-500 mt-0.5">{err}</p>}
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={on}
-          aria-label={t('autostart.title', STRINGS.en.title)}
-          disabled={!self || busy}
+        <Switch
+          on={on}
+          busy={busy}
+          disabled={!self}
+          label={t('autostart.title', STRINGS.en.title)}
+          testId="autostart-switch"
           onClick={toggle}
-          className={cn(
-            'w-10 h-6 rounded-full transition-colors shrink-0',
-            on ? 'bg-accent' : 'bg-gray-300 dark:bg-gray-700',
-            (!self || busy) && 'opacity-50 cursor-not-allowed',
-          )}
-        >
-          <div className={cn('w-4 h-4 bg-white rounded-full transition-transform mx-1', on ? 'translate-x-4' : 'translate-x-0')} />
-        </button>
+        />
       </div>
     </Card>
   );

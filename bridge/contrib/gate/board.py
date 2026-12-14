@@ -15,26 +15,37 @@
 用法：
   board                                  # 列出进行中的事：在聊天频道里跑只列本频道的（别的频道只计数），工作区列它绑的
   board list --all                       # 全表，每行标来源频道；别的频道的活只看，改要到派活的频道（#836）
-  board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看]   # 新加一条，打印编号
+  board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看] [--depends-on 编号,编号]   # 新加一条，打印编号
                                          #   活名（≤20 字）上团队板；不写就从事情去掉「用户点名：」「#N 续：」这类前缀再截
+  board goal "<用户原话>" --short 目标名 [--depends-on 当前一步]   # 挂长程目标：当前一步收口桥当场叫主角色派下一步，
+                                         #   交活 th give --goal <编号> 换成新一步；目标做完或用户叫停 board done <编号>（#2475）
+  board goal-handoff <目标编号> <项目名> <理由>  # 明确交棒，保留历次负责人和理由
+  board depends <编号> <编号,编号|none>  # 改前置：这几件都 done / accepted 后桥当场叫本频道主角色接这件（只叫一次）；
+                                         #   拒绝依赖自己、成环、板上和完成记录里都没有的编号；none 清掉（#2619）
   board update <编号> <状态> [分支/PR/路径] [谁] [--next 几点看]
                                          #   状态只是展示文字，写什么都不结束这件；结束用 board done / accepted
   board move <编号> --to <频道会话 key> [理由]   # 改这件活的归属频道（唯一改法，留痕）；交回、放行、看门都跟着走
   board backfill-owner [--apply]                # 没记归属的旧条目一次性补（默认只预演）；补不出的标归属未知
   board next <编号> <几点> | --restore <JSON>  # 只改「下次看」（later 专用，要 BOARD_LATER=1）；打印改前记录和事情
-  board done <编号> <返工次数> [原因]      # 结束：移出任务板，记进 board-done.jsonl；返工次数必填，大于 0 时原因必填
+  board done <编号> <返工次数> [原因] [--cross-channel <授权理由>]
+                                         # 结束：移出任务板，记进 board-done.jsonl；返工次数必填，大于 0 时原因必填；
+                                         #   默认禁止跨频道结束，显式带 --cross-channel <授权理由> 时留痕跨频道收口（仍受隔离边界限制）
   board rework [天数]                    # 最近 14 天的返工次数和原因
   board backlog                          # 列出待办：排在 bug 后面的小问题、非阻塞的验收发现。默认列表和置顶团队板都不显示它们
   board backlog <编号...> [--why 原因]     # 把条目挪进待办：留在板上（不删、不进 board-done.jsonl），默认列表和置顶团队板
                                          #   只留一行「待办 N 件」；条目在工作区里时同 pause 放回工作区。恢复用 board resume <编号>
-  board pause <编号> [原因]               # 暂停：留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
+  board pause <编号> <结论>               # 暂停：结论一行写全三件（现在能定什么、还缺什么、下一棒是谁），缺了就拒绝。
+                                         #   留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
                                          #   条目在工作区里时同时 <桥> workspace park：那里没别的活就放回池子、清会话
-                                         #   （恢复后重新 ws-handoff，先复用空着的工作区，不保证回原号）
+                                         #   （恢复用 th again <编号> "<话>"，能回原工作区就回，不保证）
   board resume <编号>                     # 恢复：回到「在做」
   board hold [编号...] [--why 原因]        # 为集中发布暂停：标「为发布暂停」，不放回工作区、不清会话；不给编号 = 板上所有
                                          #   在工作区里、没交回、没暂停的条目。看门不把这期间的报错算失败；桥重启（发布切换）
                                          #   后自动去掉标记、叫原工作区从停点续（core/team_release_hold.go）
   board unhold [编号...] [--landed <提交>] # 发布没切（取消/改期）时手动去掉「为发布暂停」；不给编号 = 全部
+  board occupy <编号> <机器> <几点必关> [谁] # 登记这件活占着一台计费机器到几点（HH:MM 或 MM-DD HH:MM）：同一台机器别的活占着就拒，
+                                         #   th give / th again 碰到别人占着的机器也拒；打印开机命令自带到点必关的写法（#2880）
+  board occupy <编号> --off               # 机器关了，撤掉占用（活 done 或过了必关时刻也自动不算）
   board pr <编号> <GitHub PR URL> no-deploy|deploy  # 派活人绑定本代次 PR 和交接部署范围
   board stage <编号> 样|全量 [--product 成品] [--ref 原件 ...]   # 成品活先交一小段样、用户认了才铺开全量（#1904）：
                                          #   登记这件活做到哪一段、成品和原件在哪（路径或链接；--ref 给了就整份换）。
@@ -49,6 +60,7 @@
                                          #   桥换复杂档的审核人再审一遍（用户 2026-11-04「简单的交给便宜模型」）
   board watch-pr <编号> <GitHub PR URL>   # 这件事暂停在「等外部」时盯这个合并请求：有新评论、新审核、检查失败或跑完、合并或关闭，
                                          #   桥几分钟内交回工作区接着做（交回正文里的合并请求链接桥自动记，这条用来手动补）
+  board main-red                        # 主线红了：找弄红它的合并对应的活，打印要叫醒的（桥每 2 分钟调，见 _main_red.py）
   board pr-events                       # 查一遍暂停在「等外部」的条目盯的合并请求（桥每 2 分钟调）；有新动静才改「再看」时间并打印，没有就不出声
   board merged                          # 核对绑定 PR：已合并且不部署转待收口（不代替验收）；要部署的转「等发布」（不算卡住）
   board deployed <提交> [编号...]         # 桥以 <提交> 版本起来后（桥自己会跑）：等发布的条目已含在这次部署里的转「待上线验收」，
@@ -75,14 +87,14 @@
 暂停条目自动收起（已经没用的暂停条目不再要人手动清）：暂停条目满足任一条就移进 board-done.jsonl（带 auto_pruned=原因，不删数据，board resume 能找回）：
   ① 「分支/PR/路径」（where）里的 PR 全部已合或已关，且合/关超过 2 小时（要设 BOARD_PR_REPO；gh 查不到就不按这条收）；
   ② 状态或暂停原因写了「并入 #N」/「并入主线 #N」，且 #N 还在板上；
-  ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的不按③收。
-  提问暂停（ws-up --ask，原因以「等待用户答复」开头）一律不收。等用户的条目团队板暂停行标「等你 N 小时」（core/team_task_board.go）。
+  ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的、没收口的长程目标（goal）不按③收。
+  提问暂停（th ask，原因以「等待用户答复」开头）一律不收。等用户的条目团队板暂停行标「等你 N 小时」（core/team_task_board.go）。
   触发：每个 board 命令顺带跑（不查 gh）、board refresh / board prune（查 gh）、暂停时挂两个定时（2 小时、闲置门槛）跑 refresh。
   开关和门槛是整块板子的设定（多个角色共用一块板）：只存在 <BOARD_DIR>/board-prune.json，只有 board prune --off / --on /
   --idle <小时> 写它；所有角色的命令和桥跑的定时都只读它。文件没有 = 开、24 小时；文件坏了 = 不收并警告一行。
   返工汇总和团队板「今天做完」都不算自动收起的记录。
 """
-import json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import difflib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,13 +130,18 @@ def _read(name="board.jsonl"):
 def _read_locked(name="board.jsonl"):
     """Read a snapshot while the caller holds board.lock."""
     try:
-        lines = _path(name).read_text(encoding="utf-8").splitlines()  # 显式 UTF-8（#2261）：写侧可能是 -X utf8 的 board.cmd，读侧可能是只带 -I 的 ws-handoff 后台 worker
+        lines = _path(name).read_text(encoding="utf-8").splitlines()  # 显式 UTF-8（#2261）：写侧可能是 -X utf8 的 board.cmd，读侧可能只带 -I
     except FileNotFoundError:
         return []
     out = []
     for ln in lines:
         try:
-            out.append(json.loads(ln))
+            item = json.loads(ln)
+            if item.get("goal"):
+                item.setdefault("goal_owner", item.get("dispatcher") or "")
+                item.setdefault("goal_version", 1)
+                item.setdefault("user_paused", bool(item.get("halted")))
+            out.append(item)
         except ValueError:
             continue
     return out
@@ -185,7 +202,7 @@ def _write(items, name="board.jsonl"):
         mode = _default_file_mode()
     fd, tmp = tempfile.mkstemp(prefix=name + ".", suffix=".tmp", dir=str(DIR))
     try:
-        # 显式 UTF-8（#2261）：写侧（board.cmd 带 -X utf8）和读侧（ws-handoff 后台 worker 只带 -I）钉死同一个编码，不随 Windows 代码页漂
+        # 显式 UTF-8（#2261）：写侧（board.cmd 带 -X utf8）和读侧（只带 -I 的后台进程）钉死同一个编码，不随 Windows 代码页漂
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
         if os.name == "posix" and mode is not None:
@@ -202,39 +219,89 @@ def items():
     return _read()
 
 
+_TOOL_STEP = re.compile(r"在做：(?:已开工$|(?:Bash|Read|Edit|Write|Grep|Glob|Agent|Task|Skill|ToolSearch|WebFetch|WebSearch|mcp__\w+)(?:\s|$))", re.I)
+
+
+def _ago(sec):
+    return f"{int(sec // 60)} 分钟" if sec < 3600 else f"{int(sec // 3600)} 小时" if sec < 2 * 86400 else f"{int(sec // 86400)} 天"
+
+
+def shown_status(i, now=None):
+    """板上给人看的状态（#2486）：桥填的「在做：Bash cd…」是工具命令片段，看不出在动还是卡住，换成多久前有动静。
+    人写的状态原样；在工作区里的后面补动静。门槛同 STALE_AFTER、桥的 teamTaskUnownedAfter。"""
+    now = time.time() if now is None else now
+    st = i.get("status") or "-"
+    auto = bool(_TOOL_STEP.match(st))
+    if i.get("paused") or i.get("backlog") or i.get("returned_at"):
+        return "-" if auto else st
+    ts = [i.get("progress_at") or 0]
+    with suppress(TypeError, ValueError):
+        ts.append(datetime.fromisoformat(i["bound"]).timestamp() if i.get("bound") else 0)
+    last = max(ts)
+    if i.get("ws") and last:
+        idle = max(0, now - last)
+        beat = f"卡住，{_ago(idle)}没动静" if idle >= STALE_AFTER else f"{_ago(idle)}前有动静"
+        return f"{'在做' if auto else st}（{beat}）"
+    if not i.get("ws") and not i.get("goal") and not i.get("depends_on"):
+        with suppress(TypeError, ValueError):
+            last = max(last, _ts(i.get("at"), now) or 0)
+        if last and now - last >= 86400:
+            return f"没人在做，{_ago(now - last)}没动" + ("" if auto else f"（{st}）")
+    return "在做" if auto else st
+
+
 def fmt(i):
-    nxt = f"｜下次看 {i['next']}" if i.get("next") else ""
+    # 过了点的「下次看」不再列：定时已经响过，留着只会让人以为还有人要看（#2486）
+    nxt = f"｜下次看 {i['next']}" if i.get("next") and (i.get("next_ts") or time.time()) >= time.time() - 60 else ""
     pz = f"｜暂停（{i['paused']}{'：' + i['pause_why'] if i.get('pause_why') else ''}{ask_note(i)}）" if i.get("paused") else ""
     bl = f"｜待办（{i['backlog']}{'：' + i['backlog_why'] if i.get('backlog_why') else ''}）" if i.get("backlog") else ""
     card = f"｜卡 {i['card']}" if i.get("card") else ""
     card += f"｜帖 {i['post']}" if i.get("post") else ""
     hd = "｜为发布暂停" if i.get("release_hold") else ""
-    md = f"｜模型 {model_label(i)}" if i.get("model") else ""  # 交活指定的模型（ws-handoff --model，#2075）
-    return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{i.get('status') or '-'}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{nxt}{pz}{bl}{hd}{card}"
+    md = f"｜模型 {model_label(i)}" if i.get("model") else ""  # 交活指定的模型（th give --model，#2075）
+    dep = "｜前置 " + "、".join(f"#{d}" for d in i["depends_on"]) if i.get("depends_on") else ""  # #2619
+    if i.get("goal"):  # #2475：目标条目的前置就是当前一步
+        dep = "｜当前一步 " + "、".join(f"#{d}" for d in i.get("depends_on") or []) + "｜做过 " + "、".join(f"#{d}" for d in i.get("goal_steps") or [])
+        dep = f"｜负责人 {i.get('goal_owner') or '待交棒'}" + dep
+        dep += f"｜{i['tier_line']}" if i.get("tier_line") else ""  # 换人接手时的前任现任档位对照（#2839）
+    return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{shown_status(i)}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
 
 
 def model_label(i):
     return " ".join(x for x in (i.get("model"), i.get("effort")) if x)
 
 
-def lines(all_chats=False):
+def lines(all_chats=False, bot=None):
     """进行中的事，只列当前频道的（visible_here，#836）；all_chats 列全表，每行标来源频道。
     待办（backlog）不在这里列，见 backlog_lines（用户 2026-11-05「任务板怎么还有一堆任务」）。"""
-    its = [i for i in items() if not i.get("backlog")]
+    iso = datadir.isolator()
+    its = [i for i in items() if not i.get("backlog") and _visible_viewer(i, bot, iso=iso)]
     if all_chats:
-        return [fmt(i) + f"｜来自 {_channel_name(channel_of(i)) if channel_of(i) else '-'}" for i in its]
-    shown = [i for i in its if visible_here(i)]
+        return [fmt(i) + _occ_tag(i) + f"｜来自 {_channel_name(channel_of(i)) if channel_of(i) else '-'}" for i in its]
+    shown = [i for i in its if visible_here(i, bot=bot, iso=iso)]
     rest = len(its) - len(shown)
-    return [fmt(i) for i in shown] + ([f"别的频道还有 {rest} 件，到派活的频道处理（board list --all 看全表）"] if rest else [])
+    return [fmt(i) + _occ_tag(i) for i in shown] + ([f"别的频道还有 {rest} 件，到派活的频道处理（board list --all 看全表）"] if rest else [])
 
 
-def backlog_lines():
-    return [fmt(i) for i in items() if i.get("backlog") and visible_here(i)]
+def _occ_tag(i):
+    """board list 那行末尾的「占用」（只在命令行列表里，不进 fmt / 上下文，#2880）；过了必关时刻标「已过」。"""
+    o = i.get("occupy") or {}
+    if not o.get("machine"):
+        return ""
+    late = "，已过" if float(o.get("until") or 0) <= time.time() else ""
+    return (f"｜占用 {o['machine']}（{o.get('who') or '?'}，"
+            f"{time.strftime('%m-%d %H:%M', time.localtime(float(o.get('until') or 0)))} 必关{late}）")
 
 
-def backlog_count():
+def backlog_lines(bot=None):
+    iso = datadir.isolator()
+    return [fmt(i) for i in items() if i.get("backlog") and visible_here(i, bot=bot, iso=iso)]
+
+
+def backlog_count(bot=None):
     """待办各有几条（置顶团队板末尾只写一行「待办 N 件」，core/team_task_board.go teamTaskBoardBacklogCount，改要一起改）。"""
-    return sum(1 for i in _read() if i.get("backlog"))
+    iso = datadir.isolator()
+    return sum(1 for i in _read() if i.get("backlog") and visible_here(i, bot=bot, iso=iso))
 
 
 def _now():
@@ -245,22 +312,13 @@ def _now():
 # 活名是这件活在任务帖标题、置顶任务表、汇报里的同一个名字。原先限 10 字，写出来的是「issue1541」「at-spam」这类
 # 派活人自己才懂的代号（用户 2026-11-17「那个标题我根本看不懂啊」）；放到 20 字，够写一句「要做成什么」（#1732）。
 SHORT_RUNES = 20
-_SHORT_CODE = re.compile(r"#\d|(?<![A-Za-z])(?i:issue|pr|bug)[\s\-_#]*\d+")
 
 
-def short_problem(name):
-    """派活人写的活名哪里不像人话，没问题返回 ""。只挡程序认得出的两种：拿编号当名字、单个英文代号。"""
-    s = str(name or "").strip()
-    if _SHORT_CODE.search(s):
-        return "拿编号当了名字"
-    if re.fullmatch(r"[\x21-\x7e]+", s):
-        return "只是一个英文代号"
-    return ""
 _SHORT_TAG = re.compile(r"[（(]用户点名[)）]")
 _SHORT_PREFIX = re.compile(r"^\s*(?:用户点名(?:「[^」]*」|（[^）]*）|\s*#\d+\s*\S{0,3})?[：:]|用户点名\s*|事故\s*#\d+[^：:]{0,8}[：:]|#\d+[^：:]{0,10}[：:])\s*")
 
 
-# 探针：ws-handoff --probe 建的条目带 probe=true，交回、提问、上报都不进用户的聊天频道
+# 探针：条目带 probe=true，交回、提问、上报都不进用户的聊天频道
 # （用户 2026-10-28「这个傻逼提问探针是什么东西啊？来了三个」）。只看这个字段，不看标题：用户自己派的「测试：…」是正常活。
 def is_probe(ids):
     """ids 里有一条是探针（板上和已完成记录都查）。"""
@@ -301,6 +359,8 @@ def _status_awaits_release(status):
 def wait_kind_of(it):
     """这条在等什么：user（等用户）、external（等外部）、release（等发布）、""（不在等）。
     唯一的判定处：_write 每次存 board.jsonl 都按它写 wait_kind，桥（core/team_task_board.go waitsOn）只读字段。"""
+    if it.get("user_paused"):
+        return ""
     if it.get("paused"):
         why = it.get("pause_why") or ""
         if why.startswith(WAIT_EXT):
@@ -322,7 +382,7 @@ def says_wait(rx, text):
 
 
 def _user_or_lead(it):
-    """写着等用户的条目：只有派活人用 ws-forward --ask-user 转给了用户（ask.to = user）才算等用户；
+    """写着等用户的条目：只有派活人用 th ask 转给了用户（ask.to = user）才算等用户；
     其余（工作区自己在状态里写「等用户…」、返工上限等）先等派活人定，帖子不标「等你」、不 @ 用户
     （11-19 用户：「谁给你发任务，你给谁说去啊」）。"""
     return "user" if (it.get("ask") or {}).get("to") == "user" else "lead"
@@ -332,7 +392,7 @@ TEST_TITLE = re.compile(r"^\s*[\[【(（]?\s*(验收探针|提问探针|探针|�
 
 
 def is_test(title):
-    """事情是测试/探针活（标题以「测试」「探针」「自检」等开头）：本地 ws-up 据此不往用户的聊天频道报（#1702 起本机副本里的补丁，#1791 合回）。"""
+    """事情是测试/探针活（标题以「测试」「探针」「自检」等开头）：本机的交回钩子据此不往用户的聊天频道报（#1702 起本机副本里的补丁，#1791 合回）。"""
     return bool(TEST_TITLE.match(title or ""))
 
 
@@ -357,13 +417,9 @@ def channel_of(it):
 
 def owner_chat(it):
     """这件活归哪个聊天频道（<平台>:<id>）：只认条目的 chat（建活时定，改归属只走 board move）；没记返回空串。
-    往外发的口子（ws-up、ws-pass、ws-forward、桥的交回和看门）都只问这一处，查不到就停，不退到 sk、ch、
+    往外发的口子（th、桥的交回和看门）都只问这一处，查不到就停，不退到 sk、ch、
     工作区主人或跑命令的频道（11-25 Fable 复盘：一个月 12 起传错频道，都是各口子各猜各的）。"""
-    c = str((it or {}).get("chat") or "").strip()
-    if not c:
-        return ""
-    c = c if ":" in c else f"discord:{c}"
-    return ":".join(c.split(":", 2)[:2])
+    return datadir.item_owner_chat(it)
 
 
 def owner_or_exit(nid, tool="board"):
@@ -386,6 +442,29 @@ def workspace_state():
         return {}
 
 
+def check_task(nid, action):
+    command = _cc_bin()
+    if not command:
+        sys.exit(f"board: 无法核对 #{nid} 的当前状态，未执行")
+    try:
+        result = subprocess.run([command, "workspace", "check", "--board", str(nid),
+                                 "--action", action, "--json"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"board: 无法核对 #{nid} 的当前状态（{error}），未执行")
+    if result.returncode:
+        sys.exit(f"board: #{nid} 状态核对未通过：{(result.stderr or result.stdout).strip()}")
+    try:
+        snapshot = json.loads(result.stdout)
+    except ValueError:
+        sys.exit(f"board: #{nid} 状态核对没有返回有效记录，未执行")
+    if not isinstance(snapshot, dict) or snapshot.get("allowed") is not True:
+        message = snapshot.get("message", "未提供当前状态") if isinstance(snapshot, dict) else "未提供当前状态"
+        sys.exit(f"board: #{nid} 状态核对未通过：{message}")
+    print(snapshot.get("message") or f"board: #{nid} 状态核对通过", file=sys.stderr)
+    return snapshot
+
+
 def _workspace_keys():
     """桥记过的工作区频道（team_workspaces.json 的 handoffs 键和各聊天频道 parents 里的工作区）。"""
     st = workspace_state()
@@ -397,11 +476,7 @@ def _workspace_keys():
 
 
 def _norm_chat(c):
-    c = str(c or "").strip()
-    if not c:
-        return ""
-    c = c if ":" in c else f"discord:{c}"
-    return ":".join(c.split(":", 2)[:2])
+    return datadir.norm_chat_key(c, default_platform="discord")
 
 
 def move(nid, to, why=""):
@@ -428,18 +503,8 @@ def move(nid, to, why=""):
 
 
 def backfill_owner(apply=False):
-    """板上没记归属的条目一次性补：交接记录（ws-handoff-last.json）里记这个编号的 chat，否则建活时的 sk、卡片频道 ch
+    """板上没记归属的条目一次性补：建活时的 sk、卡片频道 ch
     （是工作区的不算）；都补不出标 owner_unknown，往外发的口子遇到就停。返回 [(编号, 补成什么或 None)]。"""
-    try:
-        last = json.loads((SETUP / "ws-handoff-last.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        last = {}
-    by_id = {}
-    for v in (last.get("tasks") or {}).values():
-        if isinstance(v, dict) and v.get("chat"):
-            for b in v.get("board") or []:
-                if str(b).isdigit():
-                    by_id[int(b)] = _norm_chat(v["chat"])
     wss = _workspace_keys()
     out = []
     with _locked():
@@ -447,7 +512,7 @@ def backfill_owner(apply=False):
         for it in cur:
             if owner_chat(it):
                 continue
-            cands = [by_id.get(it["id"]), _norm_chat(it.get("sk")), _norm_chat(it.get("ch"))]
+            cands = [_norm_chat(it.get("sk")), _norm_chat(it.get("ch"))]
             got = next((c for c in cands if c and c not in wss), None)
             out.append((it["id"], got))
             if apply:
@@ -466,32 +531,53 @@ def _channel_name(chat):
     return f"<#{cid}>" if chat.startswith("discord:") else (chat or "别的频道")
 
 
-def visible_here(it, key=None):
+def _viewer():
+    return os.environ.get("CC_PROJECT", "").strip()
+
+
+def _visible_viewer(it, bot=None, iso=None):
+    who = _viewer() if bot is None else str(bot or "").strip()
+    return not (iso or datadir).is_item_denied(it, who)
+
+
+def visible_here(it, key=None, bot=None, iso=None):
     """条目在会话 key（默认 CC_SESSION_KEY）里看得到、能操作（#836）：建在、绑在或从这里交出（in_chat），
     或这一轮跑在它绑过的工作区里（ws / ws_was，同 unreturned_in_workspace）。不在聊天频道里跑（key 没有频道）
     或条目没记任何频道的照旧都算。board list 和每轮注入的任务板（ctxsvc.board_items）共用这一个判断。"""
+    iso = iso or datadir
+    if not _visible_viewer(it, bot, iso=iso):
+        return False
     key = os.environ.get("CC_SESSION_KEY", "") if key is None else str(key or "")
     if ":" not in key or not (channel_of(it) or it.get("ws") or it.get("ws_was")):
         return True
     here = key.split(":")[1:2]
+    if iso.is_item_denied(it):
+        # 隔离频道的条目不再凭历史 ws_was 暴露给池子里复用过同一工作区的其它会话
+        return in_chat(it, key) or (bool(it.get("ws")) and here == it["ws"].split(":")[1:2])
     return in_chat(it, key) or here in [k.split(":")[1:2] for k in (it.get("ws"), it.get("ws_was")) if k]
 
 
-def foreign_why(it, key=None):
+def foreign_why(it, key=None, bot=None):
     """条目不是当前频道的：返回拒绝的话（「这件是 <#频道> 派的，到那边处理」）；是本频道的或查不到条目返回 None。"""
-    if not it or visible_here(it, key):
+    if not it:
+        return None
+    if not _visible_viewer(it, bot):
+        return f"#{it['id']} 无权查看或操作"
+    if visible_here(it, key, bot=bot):
         return None
     return f"#{it['id']} 这件是 {_channel_name(channel_of(it))} 派的，到那边处理"
 
 
-def refuse_foreign(nids, tool="board"):
-    """nids 里有别的频道派的条目就退出（板上和已完成记录都查）；ws-handoff --resume / ws-pass / ws-forward 和
-    board 的写操作开头调（#836：在主频道续办、讨论了别的频道的 #834）。"""
-    follow = {x.strip().lstrip("#") for x in os.environ.get("BOARD_FOLLOW", "").split(",") if x.strip()}
+def refuse_foreign(nids, tool="board", allow_cross_channel=False):
+    """nids 里有别的频道派的条目就退出（板上和已完成记录都查）；th ok / no / again / say 和
+    board 的写操作开头调（#836：在主频道续办、讨论了别的频道的 #834）。
+    allow_cross_channel=True 时仍保留隔离频道权限边界（_visible_viewer），仅放行非隔离的跨频道收口。"""
     for n in nids or []:
-        if str(n).lstrip("#") in follow:  # ws-handoff --follow 明写了接着这件做（#2010），不是在别的频道顺手动它
-            continue
-        why = foreign_why(item_by_id(int(str(n).lstrip("#")))) if str(n).lstrip("#").isdigit() else None
+        it = item_by_id(int(str(n).lstrip("#"))) if str(n).lstrip("#").isdigit() else None
+        if allow_cross_channel:
+            why = f"#{it['id']} 无权查看或操作" if it and not _visible_viewer(it) else None
+        else:
+            why = foreign_why(it)
         if why:
             sys.exit(f"{tool}: {why}；本频道没动它")
 
@@ -575,10 +661,10 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None):
-    """ws：ws-handoff 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False):
+    """ws：th give 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
-    assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，ws-handoff 取自
+    assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，th give 取自
     bothouse identity show）；桥贴最终汇报、叫人拍板时 @ 他，不是真人就 @ 主人（#988 用户 11-22「谁布置的任务 需要拍板或者做完了要@他」）。"""
     with _locked():
         cur = _read_locked()
@@ -587,6 +673,12 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
               "where": where, "status": status, "who": who, "at": _now(), "dispatcher": os.environ.get("CC_PROJECT", "")}
         if probe:
             it["probe"] = True
+        if depends_on:
+            it["depends_on"] = _check_depends(nid, depends_on, cur + _read_locked("board-done.jsonl"))
+        if goal:
+            if not _viewer():
+                sys.exit("board goal 需要 CC_PROJECT 指明负责人")
+            it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []))
         if assigner:
             it["assigner"] = assigner
         if nxt:
@@ -601,7 +693,7 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
         owner = _norm_chat(chat) if chat and ":" in str(chat) else (it.get("sk") or "")
         if not owner or owner in _workspace_keys():
             sys.exit("board add: 这件活归哪个聊天频道没定（" + ("在工作区里建" if owner else "不在聊天频道里跑") +
-                     "，也没给归属频道），没上板。到派它的聊天频道建，或交活时写明续哪件（ws-handoff --follow <编号>）")
+                     "，也没给归属频道），没上板。到派它的聊天频道建，或续那件旧活（th again <编号> \"<要补的话>\"）")
         it["chat"] = owner
         if ws:
             it["ws"] = it["sk"] = ws
@@ -615,8 +707,158 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
     return nid
 
 
+# ---- 前置依赖（#2619）----
+# 「等 A、B 都验收了马上合稿 C」：C 记 depends_on=[A, B]。A、B 都 done / accepted（移进 board-done.jsonl，不算自动收起的）后，
+# 桥（core/team_lead_autowake.go wakeDepsReady）在下一次任务板文件变动的同一秒里叫一次本频道主角色接 C，
+# 只完成一部分不叫；触发键记在桥的 .chatstate，重启或重扫不重复叫。没写前置的条目行为不变。
+def _parse_depends(raw):
+    try:
+        out = sorted({int(x.strip().lstrip("#")) for x in str(raw).replace("，", ",").split(",") if x.strip()})
+    except ValueError:
+        sys.exit(f"前置要写编号，用逗号隔开，比如 --depends-on 61,62（收到：{raw}）")
+    if not out or any(d <= 0 for d in out):
+        sys.exit(f"前置要写编号，用逗号隔开，比如 --depends-on 61,62（收到：{raw}）")
+    return out
+
+
+def _check_depends(nid, deps, known):
+    """deps 合法就原样返回；依赖自己、编号不存在、成环直接退出（调用方持锁）。known：板上和完成记录里的全部条目。"""
+    if nid in deps:
+        sys.exit(f"#{nid} 不能依赖自己")
+    graph = {i["id"]: list(i.get("depends_on") or []) for i in known}
+    missing = [d for d in deps if d not in graph]
+    if missing:
+        sys.exit("没有这些编号：" + "、".join(f"#{d}" for d in missing) + "，先跑 board 看编号")
+    graph[nid] = deps
+    seen, stack = set(), list(deps)
+    while stack:  # 从新前置往上游走，走回 nid 就是环
+        d = stack.pop()
+        if d == nid:
+            sys.exit(f"成环了：#{nid} 的前置往上追又回到 #{nid}")
+        if d not in seen:
+            seen.add(d)
+            stack.extend(graph.get(d) or [])
+    return deps
+
+
+def set_depends(nid, deps):
+    """改 #nid 的前置；deps 为空就清掉。返回 False = 板上没有这件。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False
+        if hit.get('goal'):
+            _retire_step_questions(cur, hit, deps)
+        if deps:
+            hit["depends_on"] = _check_depends(nid, deps, cur + _read_locked("board-done.jsonl"))
+            if hit.get("goal"):  # 目标条目改前置 = 换当前一步，也记进做过的步（#2475）
+                hit["goal_steps"] = (hit.get("goal_steps") or []) + [d for d in deps if d not in (hit.get("goal_steps") or [])]
+        else:
+            hit.pop("depends_on", None)
+        _write(cur)
+        event(nid, "depends", hit, "、".join(f"#{d}" for d in deps) or "无")
+    return True
+
+
+# ---- 长程目标（#2475）----
+# 用户给的是一个要一步步做下去的目标（原话带 goal、「一直做」）时，板上挂一条常驻的目标条目 G：goal=true，
+# what 是用户原话，goal_steps 记做过的每一步，depends_on 永远指向「当前这一步」。这一步 done / accepted 后，
+# 桥照 #2619 的前置叫醒（core/team_lead_autowake.go wakeDepsReady）当场叫一次本频道主角色，提示里带目标原话，
+# 让她派下一步；下一步交活时 th give 把 depends_on 换成新一步（键变了，下次收口再叫）。目标做完或用户叫停：board done G。
+# 目标不靠主角色记性、不靠整个频道闲下来（keep-running 要全频道没活 20 分钟），桥重启、换会话、换主角色都还在板上。
+GOAL_STATUS = "长程目标"
+
+
+def open_goals(chat=None):
+    """板上没收口的目标条目；给了 chat 只要归它的。"""
+    want = _norm_chat(chat) if chat and ":" in str(chat) else None
+    return [i for i in _read() if i.get("goal") and (want is None or i.get("chat") == want)]
+
+
+def goal_of_step(sid):
+    """#sid 是哪个没收口目标的一步；不是返回 None。"""
+    return next((g for g in open_goals() if sid in (g.get("goal_steps") or [])), None)
+
+
+def goal_step(gid, sid):
+    """把 #sid 记成目标 #gid 的当前一步（前置换成它）。返回 False = 板上没有这个目标。"""
+    with _locked():
+        cur = _read_locked()
+        g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
+        if g is None or g.get("user_paused"):
+            return False
+        if sid not in (g.get("goal_steps") or []):
+            g.setdefault("goal_steps", []).append(sid)
+        _retire_step_questions(cur, g, [sid])
+        g["depends_on"] = _check_depends(gid, [sid], cur + _read_locked("board-done.jsonl"))
+        # 派出新一步就是在推进，不再算暂停：暂停留着，这一步收口后桥不叫人派下一步（goalWakeSuperseded），
+        # 条目也会被当成闲置（12-10 #2496 标着暂停推进了一天，12-11 被自动收走，#2809）
+        _retire_ask(g, f"下一步 #{sid}")
+        for k in ("paused", "pause_why", "halted", "unpruned"):
+            g.pop(k, None)
+        g["at"] = _now()
+        _write(cur)
+        event(gid, "depends", g, f"目标下一步 #{sid}")
+    return True
+
+
+GOAL_TIERS_KEEP = 40
+
+
+def goal_tier(gid, rec, line=""):
+    """目标 #gid 的一步用的模型、思考档、执行人记进目标条目（contrib/lead/_tier.py，#2839）；line 是换人接手时的
+    前任现任对照行，有就换掉条目上显示的那一行（fmt）。返回 False = 板上没有这个目标。"""
+    with _locked():
+        cur = _read_locked()
+        g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
+        if g is None:
+            return False
+        g["goal_tiers"] = ([r for r in g.get("goal_tiers") or [] if r.get("sid") != rec.get("sid")] + [rec])[-GOAL_TIERS_KEEP:]
+        if line:
+            g["tier_line"] = line
+        _write(cur)
+        if line:
+            event(gid, "tier", g, line)
+    return True
+
+
+def add_goal(what, short_name, chat=None, step=None):
+    """上一条目标条目，返回编号；给了 step 就把它记成第一步。"""
+    return add(what, "-", GOAL_STATUS, "主角色", chat=chat, short_name=short_name,
+               depends_on=[step] if step else None, goal=True)
+
+
+def goal_handoff(gid, target, why):
+    if not target or len(target.split()) != 1 or not why.strip():
+        sys.exit("交棒需要一个项目名和理由")
+    with _locked():
+        cur = _read_locked()
+        goal = next((row for row in cur if row['id'] == gid and row.get('goal')), None)
+        if not goal:
+            sys.exit(f"没有未收口的目标 #{gid}")
+        old = goal['goal_owner']
+        if old == target:
+            return
+        goal['goal_owner'] = target
+        goal['goal_version'] += 1
+        goal.setdefault('goal_handoffs', []).append({'from': old, 'to': target, 'why': why,
+            'by': _viewer(), 'at': _bound_now(), 'version': goal['goal_version']})
+        _write(cur)
+        event(gid, 'goal_handoff', goal, f'{old} → {target}：{why}')
+
+
+def _split_depends(argv):
+    if "--depends-on" in argv:
+        k = argv.index("--depends-on")
+        if k + 1 >= len(argv):
+            sys.exit("--depends-on 后面要写前置编号，比如 --depends-on 61,62")
+        return argv[:k] + argv[k + 2:], _parse_depends(argv[k + 1])
+    return argv, None
+
+
 def unadd(nid):
-    """撤掉刚 add 的条目（ws-handoff 叫醒失败时用）：不进 board-done，不算返工。"""
+    """撤掉刚 add 的条目（th give 叫醒失败时用）：不进 board-done，不算返工。"""
     with _locked():
         cur = _read_locked()
         tid = next((i.get("guard") for i in cur if i.get("id") == nid), None)
@@ -691,12 +933,12 @@ def _moves_ws(old_who, new_who):
 
 def _keeps_handoff(old, new):
     """「分支/PR/路径」原来是交接文件、新给的不是文件（合并请求链接、分支名）：保留交接路径，新值记进 where_link。
-    11-10 #1347：路径栏被改成 PR 链接后，ws-pass 按交接找不到条目，主角色核完放不出去。"""
+    11-10 #1347：路径栏被改成 PR 链接后，按交接找不到条目，主角色核完放不出去。"""
     old, new = (old or "").strip(), (new or "").strip()
     return bool(old) and new != old and os.path.isfile(old) and not os.path.isfile(os.path.expanduser(new))
 
 
-def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatcher=None):
+def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatcher=None, executor=None):
     """same_ws：调用方已查明新「谁」指的就是条目眼下绑的工作区（main 里按桥的池子对过 id），不解绑。"""
     with _locked():
         cur = _read_locked()
@@ -711,16 +953,20 @@ def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatche
         if who and hit.get("ws") and not same_ws and _moves_ws(before.get("who"), who):
             hit["ws_was"] = hit.pop("ws")  # 改派到另一个工作区：这件不再算在原工作区（main 里 park 掉它的交接）
             _back_to_chat(hit)
-            tid = hit.pop("guard", None)  # 改派：撤兜底，交给新工作区时 ws-handoff 再挂
+            tid = hit.pop("guard", None)  # 改派：撤兜底，交给新工作区时再挂
         if where:
             if _keeps_handoff(hit.get("where"), where):
-                hit["where_link"] = where  # 交接文件留在 where：ws-pass / ws-forward / 桥都按它找这件活（#1350）
+                hit["where_link"] = where  # 交接文件留在 where：th ok / th say / 桥都按它找这件活（#1350）
             else:
                 hit["where"] = where
         if who:
             hit["who"] = who
         if dispatcher:
             hit["dispatcher"] = dispatcher
+        if executor:  # 工作区固定执行者（#2531）：跑活的和派活验收的不是一位时才记
+            hit["executor"] = executor
+        elif executor is not None:
+            hit.pop("executor", None)
         if nxt:
             hit["next"], hit["next_ts"] = nxt, _deadline(nxt)
         if not hit.get("ch") and _cur_channel():
@@ -732,7 +978,7 @@ def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatche
 
 
 def progress(nid):
-    """Record an explicit ws-up progress report for this bound workspace task."""
+    """Record an explicit progress report for this bound workspace task."""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -740,7 +986,6 @@ def progress(nid):
             return False
         hit["progress_at"] = time.time()
         _write(cur)
-    schedule_stale_check(hit)
     return True
 
 
@@ -760,7 +1005,7 @@ def link(nid, url, field="card"):
     return True
 
 
-# 交接文件「## 转交结果」节：ws-forward 转话和 board pause 的停手话都插到这一节末尾（下一个「## 」之前），节不存在才在
+# 交接文件「## 转交结果」节：th say 转话和 board pause 的停手话都插到这一节末尾（下一个「## 」之前），节不存在才在
 # 文件末尾新建。只往文件末尾追加时，节后面有「## 检查点」就落进检查点，工作区按提示读转交结果节读到的是旧的「接着做」，
 # 把暂停的活又跑了三次（用户 2026-10-28「为什么又重新跑了一次，什么问题修一下」）。
 FORWARD_HEAD = "## 转交结果"
@@ -829,20 +1074,14 @@ def append_forward(path, line):
             os.close(dfd)
 
 
-def paused_item(path):
-    """交接文件 path 对应、正在暂停的条目（ws-handoff 建条目时 where 记的就是交接文件）；没有返回 None。
-    待办（backlog）的交接也在停手：ws-forward 转话时同样按「已停下」提醒（见 ws-forward wake_prompt）。"""
-    return next((i for i in _read() if (i.get("paused") or i.get("backlog")) and i.get("where") == path), None)
-
-
 def done_records():
-    """board-done.jsonl 里全部做完的记录（旧到新）。ws-forward 按交接记下的编号查这件活交回没有。"""
+    """board-done.jsonl 里全部做完的记录（旧到新）。th say 按交接记下的编号查这件活交回没有。"""
     return _read("board-done.jsonl")
 
 
 def done_item(path):
     """交接文件 path 对应的活已交回：板上没有它的条目，board-done.jsonl 里有它做完的记录（自动收起的暂停不算），返回最后一条；否则 None。
-    ws-forward 用它拦下往已交回的活转话（工作区交回后会话已清空，话发过去没人接）。"""
+    th say 用它拦下往已交回的活转话（工作区交回后会话已清空，话发过去没人接）。"""
     if any(i.get("where") == path for i in _read()):
         return None
     return next((r for r in reversed(_read("board-done.jsonl")) if r.get("where") == path and not r.get("auto_pruned")), None)
@@ -850,21 +1089,13 @@ def done_item(path):
 
 def item_by_id(nid):
     """编号 nid 的条目：先看板上（在做、交回待验收），再看 board-done.jsonl 最后一条；没有返回 None。
-    ws-pass / ws-forward --id 用（#1371：路径栏是分支、提交、PR 链接时按交接文件认不出这件活）。"""
+    th ok / th no 用（#1371：路径栏是分支、提交、PR 链接时按交接文件认不出这件活）。"""
     try:
         nid = int(nid)
     except (TypeError, ValueError):
         return None
     return (next((i for i in _read() if i.get("id") == nid), None)
             or next((r for r in reversed(_read("board-done.jsonl")) if r.get("id") == nid and not r.get("auto_pruned")), None))
-
-
-def ids_by_link(link):
-    """路径栏（where 或 where_link）就是 link 的条目编号，板上的在前、做完的在后（#1371）。"""
-    link = (link or "").strip().rstrip("/")
-    hit = lambda i: link and link in ((i.get("where") or "").strip().rstrip("/"), (i.get("where_link") or "").strip().rstrip("/"))
-    out = [i["id"] for i in _read() if hit(i)]
-    return out + [r["id"] for r in reversed(_read("board-done.jsonl")) if hit(r) and r["id"] not in out and not r.get("auto_pruned")]
 
 
 def handoff_of(it):
@@ -876,15 +1107,33 @@ def handoff_of(it):
     return ""
 
 
+# 暂停结论：现在能定什么、还缺什么、下一棒是谁。board pause / th no 缺这三件就拒绝。
+PAUSE_HINT = ("暂停要写一行结论，三件都要有：现在能定什么、还缺什么、下一棒是谁。"
+              "例如：能定：只读分析已经够用；还缺：没有；下一棒：鲸鱼娘")
+
+
+def pause_conclusion_ok(why):
+    text = why or ""
+    return "能定" in text and "还缺" in text and "下一棒" in text
+
+
 # 暂停：条目留在 board.jsonl（不写 board-done.jsonl，不算完成），带 paused（暂停时刻）和 pause_why；团队板上单列「暂停」块。
-def pause(nid, why=None, ordered=False):
+def pause(nid, why=None, ordered=False, fill=None):
     """ordered：有人用 board pause 叫停的（不是提问让出、等外部）。记 halted，桥（core/team_lead_autowake.go stopWakesLead）
-    见到它不叫醒主角色续派（11-25 #1990「先别做，等某人看一下」被 #2206 的停摆唤醒当成卡住续派）。"""
+    见到它不叫醒主角色续派（11-25 #1990「先别做，等某人看一下」被 #2206 的停摆唤醒当成卡住续派）。
+    fill(条目, 全表)：和暂停同一次写盘的其余字段（wait_external 用）。"""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
+        if hit.get("user_paused") and not ordered:
+            return False
+        if ordered and hit.get("goal"):
+            hit["user_paused"] = True
+            hit["goal_version"] += 1
+        if ordered or fill:
+            _retire_ask(hit, why or "暂停")
         hit["paused"] = hit["at"] = _now()
         hit["paused_at"] = _bound_now()
         hit["paused_by"] = os.environ.get("CC_PROJECT", "")
@@ -909,6 +1158,8 @@ def pause(nid, why=None, ordered=False):
         else:
             hit.pop("pause_why", None)
         tid = hit.pop("guard", None)  # 暂停、提问让出（ask 也走这里）：不再等工作区交回
+        if fill:
+            fill(hit, cur)
         _write(cur)
         event(nid, "paused", hit, why)
     _del_timer(tid)
@@ -920,7 +1171,7 @@ WAIT_EXT = "等外部："  # board wait 暂停时写的原因前缀；wait_kind_
 # ---- 等另一件任务板的活（#2052）----
 # 用户 11-27「为什么还要等外部你没搞事件触发」：#2051 等 #2050 先合，只能写「再看：2h」到点空叫，任务板没有
 # 「那件好了叫我」。等外部原因里写的 #编号 记进 wait_task；那件交回（returned）、收口（done）或被自动收起时，
-# 在同一把锁里把等它的条目 wait_until 改成现在、wait_news 记一句，桥主循环（≤1 分钟）照原路 ws-handoff --resume 交回。
+# 在同一把锁里把等它的条目 wait_until 改成现在、wait_news 记一句，桥主循环（≤1 分钟）照原路 th again 交回。
 TASK_REF = re.compile(r"#(\d{3,6})(?!\d)")
 
 
@@ -940,7 +1191,7 @@ def _wake_dependents(cur, nid, how):
 
 
 # ---- 工作区提问只存一份 ----
-# ws-up --ask 的整份原文存 <BOARD_DIR>/asks/<编号>.md，条目只留 ask = {title 短标题, to 去向 lead/user, at}；
+# th ask 的整份原文存 <BOARD_DIR>/asks/<编号>.md，条目只留 ask = {title 短标题, to 去向 lead/user, at}；
 # 暂停原因只写去向（ASK_LEAD_WHY / ASK_WHY），不再塞问题原文。任务帖、团队板（桥 core/team_task_board.go 读同一个文件）、
 # 给主角色的提示、转给用户的话都读这一份。来源：11-17 #1727 的提问在任务板原因里被截成半句，四条推荐全丢。
 ASK_LEAD_WHY = "等主角色定"  # 提问先到主角色；wait_kind_of 按它记 lead
@@ -950,18 +1201,32 @@ def ask_file(nid):
     return _path("asks") / f"{int(nid)}.md"
 
 
-def ask_text(nid):
-    """#nid 提问的整份原文；没有返回空串。"""
-    try:
-        return ask_file(nid).read_text(encoding="utf-8").strip()
-    except (OSError, ValueError):
-        return ""
-
-
 def ask_note(it):
     """board 列表里暂停原因后面跟的短标题。"""
     a = it.get("ask") if isinstance(it.get("ask"), dict) else None
     return f"：{a['title']}（整份见 {ask_file(it['id'])}）" if a and a.get("title") else ""
+
+
+def _retire_step_questions(rows, goal, current):
+    previous = set(goal.get('depends_on') or []) - set(current)
+    for row in rows:
+        if row.get('goal') and row['id'] != goal['id']:
+            previous.difference_update(row.get('depends_on') or [])
+    for row in rows:
+        if row['id'] in previous and row.get('chat') == goal.get('chat') and row.get('paused') and row.get('ask') and not row.get('goal'):
+            reason = f"目标 #{goal['id']} 已换步骤"
+            _retire_ask(row, reason)
+            row.update(pause_why=reason, halted=True)
+
+
+def _retire_ask(item, reason):
+    previous = item.pop('ask', None)
+    if previous:
+        path = ask_file(item['id'])
+        record = dict(previous, retired_at=_bound_now(), reason=reason)
+        if path.is_file():
+            record['text'] = path.read_text(encoding='utf-8')
+        item.setdefault('ask_history', []).append(record)
 
 
 def ask_save(nid, text, title):
@@ -969,8 +1234,9 @@ def ask_save(nid, text, title):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
-        if hit is None:
+        if hit is None or hit.get('user_paused'):
             return False
+        _retire_ask(hit, '新问题')
         f = ask_file(nid)
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(f".{os.getpid()}.tmp")
@@ -981,15 +1247,26 @@ def ask_save(nid, text, title):
     return True
 
 
-def ask_to_user(nid, kind, plain=""):
+def pending_ask(nid):
+    """#nid 上还没答的提问 {"at","title","to"}（暂停在「等主角色定」「等待用户答复」且 ask 还在；答复到了 resume 会清掉 ask）；
+    没有返回 None。th ask 用它拒绝同一件活重复问同类问题（#2410：#2340 16:56 问过、18:57 又问一遍）。"""
+    it = next((i for i in _read() if i["id"] == nid), None)
+    if it is None or not it.get("paused") or not asking(it) or not isinstance(it.get("ask"), dict):
+        return None
+    return {"at": it["ask"].get("at") or it.get("paused_at") or "", "title": it["ask"].get("title") or "", "to": it["ask"].get("to") or "lead"}
+
+
+def ask_to_user(nid, plain=""):
     """主角色把 #nid 的提问转给用户：去向改 user、暂停原因改「等待用户答复」（wait_kind 变 user，帖子才标「等你」并 @ 用户）。
     plain 是主角色改写的大白话：它替掉 asks/<编号>.md（任务帖读这份），工作区原文挪到 <编号>.raw.md（#1827）。
     返回改后的条目；没有这条、没在提问暂停返回 None。"""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
-        if hit is None or not hit.get("paused") or not asking(hit) or not isinstance(hit.get("ask"), dict):
+        if hit is None or hit.get('user_paused') or not hit.get("paused") or not (asking(hit) or wait_kind_of(hit) == "lead"):
             return None
+        if not isinstance(hit.get("ask"), dict):  # 没走 th ask 停下的（两轮未过、老条目）也能转给用户（#2486）
+            hit["ask"] = {"at": _bound_now()}
         if plain.strip():
             f = ask_file(nid)
             if f.is_file():
@@ -998,12 +1275,12 @@ def ask_to_user(nid, kind, plain=""):
             f.write_text(plain.strip() + "\n", encoding="utf-8")
             # 任务帖顶上「要你做的」读短标题：也换成大白话的第一句，不留工作区的原标题
             hit["ask"]["title"] = re.split(r"(?<=[。？！?!])", plain.strip(), maxsplit=1)[0].strip()
-        hit["ask"].update({"to": "user", "kind": kind})
+        hit["ask"]["to"] = "user"
         hit["pause_why"] = ASK_WHY
         hit["paused"] = hit["at"] = _now()  # 「等了多久」从转给用户这一刻算
         hit["paused_at"] = _bound_now()
         _write(cur)
-        event(nid, "paused", hit, f"{ASK_WHY}（{kind}）")
+        event(nid, "paused", hit, ASK_WHY)
     return hit
 
 
@@ -1012,51 +1289,51 @@ def wait_external(nid, why, minutes, prs=(), event_only=False):
     prs：交回正文里的合并请求链接，记进 watch_pr，暂停期间 pr_events 盯它们。
     event_only（#2052）：写了 #编号/合并请求、没约时间的，只等事件叫醒——不排到点重试（wait_until=0、记 wait_event），
     wait_task 那件交回/收口/被自动收起、或 watch_pr 的合并请求有动静，_wake_dependents / pr_events 当场把它改成到点。"""
-    hit = pause(nid, WAIT_EXT + (why or "外部条件"))
-    if not hit:
-        return hit
     until = int(time.time()) + minutes * 60
     is_event = False
     done_ids = {r.get("id") for r in _read("board-done.jsonl")}  # 锁外读：_read 自己拿锁
-    with _locked():
-        cur = _read_locked()
-        it = next((i for i in cur if i["id"] == nid), None)
-        if it is not None:
-            it["wait_until"] = until
-            it.pop("pr_news", None)
-            for url in prs:
-                if PR_URL.fullmatch(url) and url not in it.setdefault("watch_pr", []):
-                    it["watch_pr"].append(url)
-            it.pop("wait_news", None)
-            on_board = {i["id"] for i in cur}
-            deps = [int(n) for n in dict.fromkeys(TASK_REF.findall(why or "")) if int(n) != nid]
-            it["wait_task"] = [d for d in deps if d in on_board]
-            for d in deps:  # 等的那件已经收口：不用等，当场到点
-                if d not in on_board and d in done_ids:
-                    it.setdefault("wait_news", []).append(f"#{d} 等外部时已收口")
-                    it["wait_until"] = until = int(time.time())
-            if not it["wait_task"]:
-                it.pop("wait_task")
-            # 有事件源（等另一件活 / 盯合并请求 / 那件已收口）就只等事件；写了个板上没有也查不到的 #编号，退回 1 小时再看，免得空转。
-            has_event = bool(it.get("wait_task")) or bool(it.get("watch_pr")) or bool(it.get("wait_news"))
-            if event_only and has_event:
-                it["wait_event"] = True
-                until = 0
-                it["wait_until"] = 0
-                is_event = True
-            else:
-                it.pop("wait_event", None)
-                if event_only:  # 写了 #编号/链接却没有事件源：按 1 小时再看一次，不每分钟空转
-                    until = int(time.time()) + 3600
-                    it["wait_until"] = until
-            on = "、".join(f"#{d}" for d in it.get("wait_task") or [])
-            if on:
-                it["status"] = (f"等外部（{on} 交回或收口就叫醒）：{why}")[:120]
-            elif is_event:
-                it["status"] = (f"等外部（合并请求有动静就叫醒）：{why}")[:120]
-            else:
-                it["status"] = (f"等外部（{time.strftime('%H:%M', time.localtime(until))} 再看）：{why}")[:120]
-            _write(cur)
+
+    def fill(it, cur):
+        # 和暂停同一次写盘（#2522）：以前先写「等外部」再写到点时刻，中间读到的条目没有 wait_until，主线用例偶发红
+        nonlocal until, is_event
+        it["wait_until"] = until
+        it.pop("pr_news", None)
+        for url in prs:
+            if PR_URL.fullmatch(url) and url not in it.setdefault("watch_pr", []):
+                it["watch_pr"].append(url)
+        it.pop("wait_news", None)
+        on_board = {i["id"] for i in cur}
+        deps = [int(n) for n in dict.fromkeys(TASK_REF.findall(why or "")) if int(n) != nid]
+        it["wait_task"] = [d for d in deps if d in on_board]
+        for d in deps:  # 等的那件已经收口：不用等，当场到点
+            if d not in on_board and d in done_ids:
+                it.setdefault("wait_news", []).append(f"#{d} 等外部时已收口")
+                it["wait_until"] = until = int(time.time())
+        if not it["wait_task"]:
+            it.pop("wait_task")
+        # 有事件源（等另一件活 / 盯合并请求 / 那件已收口）就只等事件；写了个板上没有也查不到的 #编号，退回 1 小时再看，免得空转。
+        has_event = bool(it.get("wait_task")) or bool(it.get("watch_pr")) or bool(it.get("wait_news"))
+        if event_only and has_event:
+            it["wait_event"] = True
+            until = 0
+            it["wait_until"] = 0
+            is_event = True
+        else:
+            it.pop("wait_event", None)
+            if event_only:  # 写了 #编号/链接却没有事件源：按 1 小时再看一次，不每分钟空转
+                until = int(time.time()) + 3600
+                it["wait_until"] = until
+        on = "、".join(f"#{d}" for d in it.get("wait_task") or [])
+        if on:
+            it["status"] = (f"等外部（{on} 交回或收口就叫醒）：{why}")[:120]
+        elif is_event:
+            it["status"] = (f"等外部（合并请求有动静就叫醒）：{why}")[:120]
+        else:
+            it["status"] = (f"等外部（{time.strftime('%H:%M', time.localtime(until))} 再看）：{why}")[:120]
+
+    hit = pause(nid, WAIT_EXT + (why or "外部条件"), fill=fill)
+    if not hit:
+        return hit
     hit["wait_until"] = until
     _pr_baseline(nid, hit.get("paused_at"))
     if os.path.isfile(hit.get("where") or ""):
@@ -1087,7 +1364,7 @@ def wait_stop(nid, why):
 # ---- 等外部时盯合并请求（#1855）----
 # 用户 11-21「你到底有没有搞事件触发」：#1850 交回「等外部，再看 1h」后，审核人两次新意见、检查 20 秒变红都没人知道。
 # 暂停在「等外部」的条目带 watch_pr（合并请求链接）时，桥每 2 分钟调 board pr-events（core/team_pr_events.go）：
-# 用 gh 查一次，有新动静就把 wait_until 改成现在、原文链接记进 pr_news，桥照原路 ws-handoff --resume 交回；
+# 用 gh 查一次，有新动静就把 wait_until 改成现在、原文链接记进 pr_news，桥照原路 th again 交回；
 # 没动静不打印、不叫模型。报过的记在 pr_seen，不重复叫。
 PR_URL = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/([1-9]\d*)")
 PR_CHECK_BAD = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
@@ -1152,45 +1429,9 @@ def _head_checks(pr):
     return commit["oid"], out
 
 
-WAIT_EXT_LINE = re.compile(r"(?m)^[\s>*\-【\[]*等外部[】\]]?[ \t]*[：:][ \t]*(.+?)\s*$")  # 同桥 core/team/wait_external.go waitExternalLine
-WAIT_AGAIN_LINE = re.compile(r"(?m)^[\s>*\-【\[]*再看[】\]]?\s*[：:]\s*\S")
-WAIT_AGAIN_INLINE = re.compile(r"再看[】\]]?\s*[：:]\s*\S")
 # 「等外部：无。」「没有（…）」「不用」说的是没在等，「无法推送」「没空卡」才是卡住（#2219：#2050、#2082、#2217 做完了
-# 写「无。」被当成等外部暂停、到点空派）。同桥 waitNone；两边跑同一份样例 core/team/testdata/wait_external_cases.json。
+# 写「无。」被当成等外部暂停、到点空派）。同桥 waitNone。
 WAIT_NONE = re.compile(r"^(?:无|没有|没|不用|不需要|无需|暂无|none|n/?a)(?:$|[\s。．.，,；;：:（(、!！\-—])", re.I)
-
-
-def report_waits_outside(text):
-    """交回正文是不是在等外部（同桥 core/team/wait_external.go waitExternal 的 ok）：有「等外部：」行且不是「无」；
-    写「无」又带「再看：」的是本件没做完、到点换会话接着做，照旧算等。"""
-    m = WAIT_EXT_LINE.search(text or "")
-    if not m:
-        return False
-    why = m.group(1).strip()
-    if why and not WAIT_NONE.match(why):
-        return True
-    return bool(WAIT_AGAIN_LINE.search(text) or WAIT_AGAIN_INLINE.search(why))
-
-
-def wait_report_pr_problem(text):
-    """工作区交回写了「等外部」又带合并请求链接时，先核它当前提交的检查（ws-up --report 调）：一项都没出结论
-    （刚推完就交）不收；有失败而交回里没点名的不收。返回退回理由，没问题返回空串；gh 查不到不拦。
-    来源：#1855 主角色 11-21 定「刚推提交且该提交检查无结论时拒收等外部」——#1850 推完没等，格式检查 20 秒就红。"""
-    if not report_waits_outside(text):
-        return ""
-    for url in dict.fromkeys(m.group(0) for m in PR_URL.finditer(text)):
-        pr = _pr_query(url)
-        if not pr or pr["state"] != "OPEN":
-            continue
-        oid, checks = _head_checks(pr)
-        unsaid = [c["name"] for c in checks if c["state"] == "bad" and c["name"] not in text]
-        if unsaid:
-            return (f"合并请求 {url} 当前提交 {oid[:8]} 有检查失败，交回里没提：{'、'.join(unsaid)}。先打开看失败原因："
-                    "是这次改动弄的就修好再推；和这次无关的，在交回里点出检查名、写明依据再交。")
-        if checks and all(c["state"] == "pending" for c in checks):
-            return (f"合并请求 {url} 当前提交 {oid[:8]} 的检查还一项都没出结论（刚推完）。等最快的几项（格式检查这类）"
-                    "出结果，红了先修，再交「等外部」。")
-    return ""
 
 
 def pr_news(pr, since, seen):
@@ -1212,7 +1453,7 @@ def pr_news(pr, since, seen):
             out.append((f"r{r['databaseId']}", f"新审核 {r['state']}（{who(r)}）：{r['url']}"))
     if pr["state"] != "OPEN":
         if after(pr.get("mergedAt") or pr.get("closedAt")):
-            out.append((f"state:{pr['state']}", f"合并请求已{'合并' if pr['state'] == 'MERGED' else '关闭'}：{pr['url']}"))
+            out.append((f"state:{pr['state']}:{pr['url']}", f"合并请求已{'合并' if pr['state'] == 'MERGED' else '关闭'}：{pr['url']}"))
     else:
         oid, checks = _head_checks(pr)
         out += [(c["key"], f"检查失败 {c['name']}：{c['url']}") for c in checks if c["state"] == "bad"]
@@ -1275,6 +1516,48 @@ def pr_events():
     return woke
 
 
+# 主线红了叫醒弄红它的那件活（修法 1207 第 4 条，#2527；判定在 _main_red.py）。桥每 2 分钟和 pr-events 一起调 board main-red：
+# 合并闸门放行过合并的仓库分支，主线最新出结论的一轮是红的，就按弄红它的那次合并的 PR 编号找到这块板上的活，
+# 每个弄红的提交只叫一次（记在 <BOARD_DIR>/main-red.json），转绿清掉。打印「wake<TAB>编号<TAB>频道<TAB>怎么叫<TAB>话」交给桥：
+# 活还在工作区里做（没暂停、没交回）用 forward（th say 插进去），别的（做完、交回、暂停）用 resume（th again）。
+def main_red():
+    import _main_red
+    try:
+        seen = json.loads(_path("main-red.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seen = {}
+    out, keep = [], {}
+    for repo, base in _main_red.watched():
+        key = f"{repo}@{base}"
+        s = _main_red.state(repo, base)
+        if not s:
+            continue  # 绿或判不出：清掉记录，下次再红重新叫
+        if not s.get("culprit"):
+            keep[key] = seen.get(key)
+            print(f"main-red: {repo} {base} 红着，最早红的提交不在查到的检查记录里，没叫人", file=sys.stderr)
+            continue
+        keep[key] = seen.get(key) if (seen.get(key) or {}).get("culprit") == s["culprit"] else None
+        if keep[key]:
+            continue
+        keep[key] = {"culprit": s["culprit"], "board": s.get("board"), "at": _now()}
+        it = item_by_id(s["board"]) if s.get("board") else None
+        if not it or not it.get("chat"):
+            print(f"main-red: {repo} {base} 红了，弄红它的是 {s['culprit'][:9]}"
+                  f"（{(s.get('pr') or {}).get('url') or '没查到合并请求'}），这块板上没有对应的活，没叫人", file=sys.stderr)
+            continue
+        live = any(i.get("id") == it["id"] for i in _read()) and it.get("ws") and not it.get("paused") and not it.get("returned_at")
+        note = _main_red.wake_note(repo, base, s).replace("\t", " ").replace("\n", " ")
+        out.append(f"wake\t{it['id']}\t{it['chat']}\t{'forward' if live else 'resume'}\t{note}")
+        keep[key]["woke"] = it["id"]
+    keep = {k: v for k, v in keep.items() if v}
+    if keep != seen:
+        with _locked():
+            tmp = _path("main-red.json.tmp")
+            tmp.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, _path("main-red.json"))
+    return out
+
+
 def _in_own_workspace(it):
     """这一轮就跑在条目绑定的工作区里（CC_SESSION_KEY 的频道 = it["ws"] 的频道）。"""
     here = os.environ.get("CC_SESSION_KEY", "").split(":")[1:2]
@@ -1283,14 +1566,14 @@ def _in_own_workspace(it):
 
 def unreturned_in_workspace(it):
     """#1695：工作区自己标完成却没交回——这一轮跑在条目的工作区（ws 或已放回的 ws_was）里，又没有 returned_at。
-    这样收口原聊天频道收不到结果（用户 11-16「工作区把任务卡标成了完成，但没有执行 ws-up --report」）。"""
+    这样收口原聊天频道收不到结果（用户 11-16「工作区把任务卡标成了完成，但没有执行交回」）。"""
     here = os.environ.get("CC_SESSION_KEY", "").split(":")[1:2]
     bound = [k.split(":")[1:2] for k in (it.get("ws"), it.get("ws_was")) if k]
     return bool(here) and here in bound and here != (it.get("chat") or "").split(":")[1:2] and not it.get("returned_at")
 
 
 NO_SILENT_DONE = ("board: #{nid} 还没交回，工作区里不能直接标完成——标了原聊天频道看不到结果。"
-                  "用 ws-up --notes <交接文件> --report - 交回（照交接「交回骨架」写），交回后系统自动标完成。")
+                  "用 th back --id {nid} --file <交回文件> 交回，主角色放行后系统自动标完成。")
 
 
 def self_pause(nid, why=None):
@@ -1365,11 +1648,11 @@ def _park_done(hit):
 
 
 def park_workspace(it, stop=False, raise_on_err=False):
-    """暂停即放回（用户同意的「停着的活挪到待办列表」）：条目是 ws-handoff 交活时建、绑了工作区的（it["ws"]），
+    """暂停即放回（用户同意的「停着的活挪到待办列表」）：条目是 th give 交活时建、绑了工作区的（it["ws"]），
     <桥> workspace park 放掉它在那里的那一件交接；那里没别的活在做，桥就把工作区放回池子并清掉会话
     （core/team_workspace.go ParkTeamWorkspace）。只按绑定的条目放：没绑的（在工作区里手动 add 的）不动桥，
     免得把刚交、还没上板的活一起放掉、串频道（审查 ~/.claude/reviews/ws-stale-local-code.md 第二轮）。
-    stop：用户叫停（board pause）时连工作区正在跑的那一轮一起打断，暂停后不再有输出；ws-up --ask 自己挂起不打断
+    stop：用户叫停（board pause）时连工作区正在跑的那一轮一起打断，暂停后不再有输出；th ask 自己挂起不打断
     （用户 2026-10-28「我都说不做了，你还问我」「为什么工作区没暂停」）。
     返回 True 放回了 / False 还有别的活留着 / None 没绑工作区、没桥或失败（失败写 stderr，不拦 pause）。"""
     cc = _cc_bin()
@@ -1402,33 +1685,11 @@ def _timer_command(windows=None):
     return f"env {' '.join(env)} {shlex.quote(sys.executable)} {shlex.quote(script)} refresh"
 
 
-def schedule_stale_check(it, delay="60m"):
-    if not it.get("ws") or not _cc_bin() or not it.get("sk"):
-        return
-    # #2052：每次 ws-up 报进度都挂一个，#2051 同时挂了 4 个。同一件只留一个：先撤上一个再挂，id 记在 stale_timer。
-    command = _timer_command()
-    _del_timer(it.get("stale_timer"))
-    r = subprocess.run([_cc_bin(), "timer", "add", "--session-key", it["sk"], "--delay", delay,
-                        "--exec", command, "--mute", "--desc", f"检查任务 #{it['id']} 是否停滞"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode:
-        print(f"board: #{it['id']} 自动停滞检查未安排：{r.stderr.strip()[:200]}", file=sys.stderr)
-        return
-    m = TIMER_ID_RE.search(r.stdout)
-    if m:
-        with _locked():
-            cur = _read_locked()
-            hit = next((i for i in cur if i["id"] == it["id"]), None)
-            if hit is not None:
-                hit["stale_timer"] = m.group(1)
-                _write(cur)
-
-
 # 兜底定时器（用户 2026-10-29「他那边返回给你的时候，这个定时任务自动删了，你那边还是要有个定时任务，防止说他那边超时」）：
-# ws-handoff / ws-forward 交活时在交活的聊天频道（条目 chat）挂一个，到点叫醒那里的主角色查卡在哪、跟用户说；
+# 交活时在交活的聊天频道（条目 chat）挂一个，到点叫醒那里的主角色查卡在哪、跟用户说；
 # 条目结束（工作区 [report] 交回，桥调 board update 已完成）、提问让出（board ask）、暂停、「谁」改走时撤掉。
 # 结果靠工作区 [report] 推回聊天频道，定时器只管超时，不轮询。条目上记 guard（timer id）。
-GUARD_DELAY = "30m"  # 橘定的默认（交接 notes/ws-fallback-timer-1029.md），ws-handoff --guard 可改
+GUARD_DELAY = "30m"  # 橘定的默认（交接 notes/ws-fallback-timer-1029.md）
 TIMER_ID_RE = re.compile(r"Timer created:\s*(\S+)")
 
 
@@ -1437,7 +1698,7 @@ def _guard_prompt(it, delay):
     return (f"兜底到点：#{it['id']}「{it.get('what', '')}」交给{where} {delay} 了，还没交回。"
             f"先看任务板 #{it['id']}：已经完成或暂停就什么都不说，只回 NO_REPLY。"
             f"还在做就查卡在哪（工作区最后的发言、看门催促、命令是不是挂住），"
-            f"要接着等就用 ws-forward --id {it['id']} \"<要它做的>\" 催一下（会重挂兜底），不自己 timer add，然后只回 NO_REPLY。"
+            f"要接着等就用 th say {it['id']} \"<要它做的>\" 催一下，不自己 timer add，然后只回 NO_REPLY。"
             # #1188：兜底是系统内部检查，不对用户汇报进度；只有卡住要用户拍板或动手时才说
             f"只有卡住、非用户拍板或动手不可时，才跟用户说一句要用户做什么，并写明这是兜底检查发现的、不是用户要求的。")
 
@@ -1500,7 +1761,7 @@ def arm_guard(nid, delay=None):
     return m.group(1)
 
 
-WS_NAME_RE = re.compile(r"^(工作区\d+)")  # 「谁」= 工作区名 + 主角色名（ws-handoff 写的 f"{name}{lead_name}"）
+WS_NAME_RE = re.compile(r"^(工作区\d+)")  # 「谁」= 工作区名 + 主角色名（th give 写的 f"{name}{lead_name}"）
 
 
 def _ws_id_by_name(cc, chat, name):
@@ -1531,7 +1792,8 @@ def reoccupy(it, ws):
     cc, chat = _cc_bin(), it.get("chat")
     if not cc or not chat or not ws:
         return None
-    env = dict(os.environ, CC_PROJECT=it["dispatcher"]) if it.get("dispatcher") else None
+    worker = it.get("executor") or it.get("dispatcher")
+    env = dict(os.environ, CC_PROJECT=worker) if worker else None
     try:
         # --board：桥按编号把这件活记回「派出」（#699），看门恢复后只写这一条的进展
         p = subprocess.run([cc, "workspace", "claim", ws.split(":", 1)[-1], "--session-key", chat, "--board", str(it["id"])],
@@ -1548,7 +1810,7 @@ def reoccupy(it, ws):
 
 def _refuse(nid, why):
     sys.exit(f"#{nid} 不能回到原工作区：{why}，板子没改。把「谁」改成「待接手」（board update {nid} <状态> \"\" 待接手），"
-             f"或用 ws-handoff 另交一个工作区")
+             f"或用 th again {nid} \"<要补的话>\" 另交一个工作区")
 
 
 def bind_pr(nid, url, no_deploy):
@@ -1559,7 +1821,7 @@ def bind_pr(nid, url, no_deploy):
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         actor = os.environ.get("CC_PROJECT", "")
-        if hit is None or not actor or actor != hit.get("dispatcher"):
+        if hit is None or not actor or actor not in (hit.get("dispatcher"), hit.get("executor")):
             raise ValueError("只有该条目的派活人可以绑定 PR 与部署范围")
         binding = {"url": url, "repo": match[1], "number": int(match[2]),
                    "no_deploy": no_deploy, "bound": hit.get("bound", "")}
@@ -1698,7 +1960,7 @@ REVIEW_TIERS = {"simple": "simple", "简单": "simple", "complex": "complex", "�
 
 
 def set_model(nid, model, effort=None):
-    """这件活交活时指定的模型和推理强度（ws-handoff / ws-forward --model，#2075）：任务板显示，接回、续做时照它再切。"""
+    """这件活交活时指定的模型和推理强度（th give / th again --model，#2075）：任务板显示，接回、续做时照它再切。"""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -1716,6 +1978,22 @@ def set_model(nid, model, effort=None):
     return True
 
 
+def set_work_tier(nid, tier):
+    """这件活按哪一档派的（th give --tier，记在 work_tier：work 普通、hard 难；角色配了难活档才有）。续做、返工时照这一档在接活角色的配置里取模型；
+    手带 --model 的活没有档（tier 给空就清掉）。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False
+        if tier:
+            hit["work_tier"] = tier
+        else:
+            hit.pop("work_tier", None)
+        _write(cur)
+        return True
+
+
 def set_tier(nid, tier):
     """验收档位记在条目 review_tier 上，桥的复盘扫描（core/team_task_review.go）按它选审核人。"""
     with _locked():
@@ -1726,6 +2004,137 @@ def set_tier(nid, tier):
         hit["review_tier"] = REVIEW_TIERS[tier]
         _write(cur)
     return True
+
+
+# 计费机器一物一主（#2880）：一件活登记「占用：哪台机器、谁、几点必关」，同一台机器在必关时刻之前只认这一件。
+# 12-11 那台 A3：工作区开机、鲸鱼娘挂定时防偷扣、龙娘转话，三只手碰一台机器，放行靠频道里一句「守护撤了没」，66 分钟一题没跑。
+# 现成的 /tmp/a3_bench.lock 是远端机器上按单次跑分排队的 flock，只管同一时刻一条跑分，不管哪件活、谁、几点关；_deadline.py
+# 只管 bgrun/later 什么时候回来看，不杀不关。所以占用记在任务板上（唯一的账），到点必关落在开机命令自带的超时上（OCCUPY_RUN）。
+# 只在 board list 里显示，不进 fmt：fmt 是 ctxsvc 附进每个会话上下文的那份，这里不往上下文加字。
+OCCUPY_RUN = ("开机那条命令自带到点必关，不另挂定时盯：bgrun <名字> {secs} sh -c "
+              "'perl -e \"alarm shift; exec @ARGV\" {run_secs} <开机并跑>; <关机>'"
+              "（跑的那段到点被 perl 的 alarm 杀掉，后面的关机照样跑；bgrun 的 {secs} 秒是整条的硬上限）")
+OCCUPY_STOP_GRACE = 300  # 秒：留给关机那一步的时间（A3 release --stop-stage 实测一两分钟，放宽到 5 分钟）
+
+
+def parse_until(text, ref=None):
+    """「几点必关」→ epoch：HH:MM（之后第一个，跨午夜算明天）、MM-DD HH:MM、YYYY-MM-DD HH:MM。认不出返回 None。"""
+    ref = time.time() if ref is None else ref
+    s = str(text or "").strip()
+    if re.fullmatch(r"\d{1,2}:\d{2}", s):
+        return _deadline(s, ref)
+    for f in ("%Y-%m-%d %H:%M", "%m-%d %H:%M"):
+        try:
+            d = datetime.strptime(s, f)
+        except ValueError:
+            continue
+        if f == "%m-%d %H:%M":
+            d = d.replace(year=time.localtime(ref).tm_year)
+        return int(time.mktime(d.timetuple()))
+    return None
+
+
+def _occ_active(i, now):
+    o = i.get("occupy") or {}
+    return o if o.get("machine") and float(o.get("until") or 0) > now else None
+
+
+def occupied(now=None):
+    """板上还在占用期的：[(条目, 占用)]。条目离开任务板（done）或过了必关时刻就不算。"""
+    now = time.time() if now is None else now
+    return [(i, o) for i in items() for o in [_occ_active(i, now)] if o]
+
+
+def _machine_re(machine):
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(machine)}(?![A-Za-z0-9])", re.I)
+
+
+def occupy_clash(machine=None, text="", skip=None, now=None):
+    """要派的活碰到别人占着的机器：返回 [(条目, 占用)]。machine：这次登记要占的；text：任务文件，里面点了名的占用机器也算，
+    除非任务文件写了一行「不占 <机器>」（只读、只分析时用）。skip：这件活自己。"""
+    hits = []
+    for i, o in occupied(now):
+        if skip is not None and i.get("id") == skip:
+            continue
+        m = str(o["machine"])
+        named = bool(text) and _machine_re(m).search(text) and not re.search(rf"不占\s*{re.escape(m)}", text, re.I)
+        if (machine and machine.lower() == m.lower()) or named:
+            hits.append((i, o))
+    return hits
+
+
+def known_machines():
+    """计费机器名单（#2880 补洞）：不另造名单，只认任务板自己登记过的——板上条目的占用栏，加 board-events.jsonl 里
+    每一次 occupy / release 的机器名。登记过一次的机器，以后派活点到它就得写明占不占。"""
+    names = {}
+    for i in items():
+        m = str((i.get("occupy") or {}).get("machine") or "").strip()
+        if m:
+            names.setdefault(m.lower(), m)
+    try:
+        with open(_path(EVENTS), encoding="utf-8") as fh:
+            for line in fh:
+                if '"occupy"' not in line and '"release"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("kind") not in ("occupy", "release"):
+                    continue
+                m = str(rec.get("note") or "").rpartition(" 到 ")[0 if rec["kind"] == "occupy" else 2].strip()
+                if m:
+                    names.setdefault(m.lower(), m)
+    except OSError:
+        pass
+    return sorted(names.values())
+
+
+def unclaimed_machines(text, hold=""):
+    """任务文本里点了名、又没登记占用（--hold）也没写「不占 <机器>」的计费机器。"""
+    return [m for m in known_machines()
+            if m.lower() != str(hold or "").lower() and _machine_re(m).search(text or "")
+            and not re.search(rf"不占\s*{re.escape(m)}", text or "", re.I)]
+
+
+def occupy_line(i, o):
+    return (f"#{i['id']} 占着 {o['machine']}（{o.get('who') or i.get('who') or '?'}，"
+            f"{time.strftime('%m-%d %H:%M', time.localtime(float(o['until'])))} 必关）：{short(i)}")
+
+
+def occupy(nid, machine, until, who="", now=None):
+    """登记 #nid 占用 machine 到 until（epoch）。别的活占着同一台就不登，返回（False, 占着的那条说明）；成了返回（True, 开机命令写法）。"""
+    now = time.time() if now is None else now
+    if until <= now:
+        return False, "必关时刻已经过了"
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False, f"#{nid} 不在任务板上"
+        for i in cur:
+            o = _occ_active(i, now)
+            if i is not hit and o and str(o["machine"]).lower() == machine.lower():
+                return False, occupy_line(i, o)
+        hit["occupy"] = {"machine": machine, "who": who or _member(hit.get("who")) or os.environ.get("CC_PROJECT", ""),
+                         "until": int(until), "at": _bound_now()}
+        _write(cur)
+    secs = int(until - now)
+    event(nid, "occupy", hit, f"{machine} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}")
+    return True, OCCUPY_RUN.format(secs=secs, run_secs=max(60, secs - OCCUPY_STOP_GRACE))
+
+
+def release(nid):
+    """撤掉 #nid 的占用（机器已关）。返回撤掉的占用，没有返回 None。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        o = hit.pop("occupy", None) if hit else None
+        if o:
+            _write(cur)
+    if o:
+        event(nid, "release", hit, o.get("machine"))
+    return o
 
 
 def _iso_ts(value):
@@ -1771,7 +2180,7 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
             for key in ("done_at", "auto_pruned", "returned_at"):
                 hit.pop(key, None)
             cur.append(hit)
-        if at and _ts_before(at, hit.get("bound")):
+        if hit.get('user_paused') or (at and _ts_before(at, hit.get("bound"))):
             return False
         if hit.get("returned_at") and not (hit.get("ws") and _ts_before(hit["returned_at"], hit.get("bound"))):
             if bound is not None:
@@ -1782,6 +2191,7 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
         hit.pop("review_rejected", None)  # A new handback supersedes the earlier rejection.
         hit.pop("pause_req", None)  # 停手的那一轮交回了
         hit.pop("pause_req_at", None)
+        _retire_ask(hit, '已交回')
         hit["status"], hit["at"] = "已交回待验收", _now()
         if hit.get("chat"):
             hit["sk"] = hit["chat"]
@@ -1804,7 +2214,7 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
 
 
 def reject(nid, reason, user_change=False):
-    """Keep feedback for ws-handoff --resume's occupancy-aware dispatch.
+    """Keep feedback for th again's occupancy-aware dispatch.
 
     user_change: the user changed the requirement after the handback. The work goes back the same way,
     but nobody judged it, so it is not a failed review round and never reaches REWORK_CAP."""
@@ -1835,41 +2245,68 @@ def reject(nid, reason, user_change=False):
         rounds = hit.get("reject_reasons") or []
         rounds.append(reason)
         hit["reject_reasons"] = rounds
-        # 返工上限（11-06 用户：评审死循环）：第二次退回不再续做，停下等用户定；ws-handoff --resume 会拒。
+        # 返工上限（11-06 用户：评审死循环）。#2483（用户 12-07 15:29「自动搞，自动批，不要每次我说做」、15:55「可以，做」）：
+        # 第二次起理由不同、交的东西也变了，不再停下等用户，照常续做，th no 换一个干净工作区开新会话（主角色可同时 --model 换模型、在话里缩小范围）；
+        # 只有同一个理由再打回（同一报错），或连着两轮交回没有实质改动，才停下找用户。
+        handed = _handed_text(hit)
+        prev = hit.get("reject_handed")
+        hit["reject_handed"] = handed[:HANDED_KEEP]
         capped = len(rounds) >= REWORK_CAP
         same = capped and any(same_reason(reason, r) for r in rounds[:-1])
-        if same:
-            # 同一个理由打回第二次（用户 12-01「同一个理由第二次打回，直接转给你定，不再打第三圈」）：
+        stale = capped and not same and prev is not None and no_real_change(prev, handed)
+        if same or stale:
+            # 同一个理由打回第二次（用户 12-01「同一个理由第二次打回，直接转给你定，不再打第三圈」），或连着两轮交回没有实质改动（#2483）：
             # 不再在主角色和工作区之间转圈，直接等用户答复（ask.to=user：任务帖标「等你」并 @ 用户），用户答了照提问接回。
             hit["rework_cap"] = True
             hit.pop("review_rejected", None)
-            hit["ask"] = {"title": f"两次打回同一个理由：{_reason_gist(reason)}", "to": "user", "kind": "成品", "at": _bound_now()}
-            hit["pause_why"] = f"{ASK_WHY}：两次打回同一个理由"
+            title = "连着两轮交回没有实质改动" if stale else "两次打回同一个理由"
+            hit["ask"] = {"title": f"{title}：{_reason_gist(reason)}", "to": "user", "kind": "成品", "at": _bound_now()}
+            hit["pause_why"] = f"{ASK_WHY}：{title}"
         elif capped:
-            hit["rework_cap"] = True
-            hit["pause_why"] = f"{REWORK_CAP_WHY}：" + reason
+            # 理由不同、交的东西也变了：不锁、不问用户，th no 照常续做，换干净工作区
+            hit["pause_why"] = f"{REROUTE_WHY}（第 {len(rounds)} 次）：" + reason
         else:
             hit["pause_why"] = "验收退回：" + reason
         hit["status"] = hit["pause_why"]
         _write(cur)
         event(nid, "rejected", hit, reason)
         snap = dict(hit)
+    # 只有真发出去才说「已发」（#1492 常识：做了才记做过）
+    if stale:
+        return "stale" if _ask_rework_cap(snap, same=True, stale=True) else "stale_unsent"
+    if same:
+        return "same" if _ask_rework_cap(snap, same=True) else "same_unsent"
     if capped:
-        # 只有真发出去才说「已发」（#1492 常识：做了才记做过）
-        if same:
-            return "same" if _ask_rework_cap(snap, same=True) else "same_unsent"
-        return "capped" if _ask_rework_cap(snap) else "capped_unsent"
+        return "reroute"
     return True
 
 
 REWORK_CAP = 2
 REWORK_CAP_WHY = "两轮未过，等用户"
+REROUTE_WHY = "验收退回，换路重开"
+HANDED_KEEP = 4000  # 记下这次被打回的交回正文（前 4000 字），下次打回时比有没有实质改动
+# 两轮交回算「没有实质改动」的门槛：去标点后 difflib 相似度 ≥ 0.9。原样再交一遍、只改几个字是 0.95 以上；
+# 真改了做法、补了新证据的交回，正文段落换掉一大半，在 0.6 以下。
+SAME_HANDED = 0.9
+
+
+def _handed_text(it):
+    """这次被打回的交回正文：交回草稿（<交接>.report.md）去标点；没有返回空。"""
+    try:
+        return _reason_norm(Path(it.get("where") or "").with_suffix(".report.md").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # 没有交接路径（where 空）时 with_suffix 报 ValueError
+        return ""
+
+
+def no_real_change(prev, cur):
+    """两轮交回没有实质改动：两份都在且几乎一样（见 SAME_HANDED）。读不到草稿的不算，照常换路。"""
+    if not prev or not cur:
+        return False
+    return difflib.SequenceMatcher(None, prev[:HANDED_KEEP], cur[:HANDED_KEEP], autojunk=False).ratio() >= SAME_HANDED
 SAME_QUOTE_MIN = 4  # 引号里去标点后至少几个字才算引了同一句：一两个字（「视频」）到处都有，不算
 # 两次理由算「高度相近」的门槛：去标点后的字符 bigram Jaccard ≥ 0.6。
-# 为什么是 0.6：中文没有分词，字符 bigram 是最便宜的近似。主要靠「引了同一句」认同一理由（打回必须引原话，
-# ../lead/_bounce.py）；这个门槛只兜「几乎原样再打一次」：只换几个字、加一句客气话的两句在 0.75 上下，
+# 为什么是 0.6：中文没有分词，字符 bigram 是最便宜的近似。主要靠「引了同一句」认同一理由（打回一般引用户原话）；这个门槛只兜「几乎原样再打一次」：只换几个字、加一句客气话的两句在 0.75 上下，
 # 换了一条真不同的理由在 0.3 以下（#2167 两次打回措辞不同，算出 0.26，测试里的两条不同理由 0.03），0.6 两边都留了余量。
-# #2167 那种只改字眼的打回，在新规矩下第一次就过不了 _bounce（没引原话），轮不到这里。
 SAME_JACCARD = 0.6
 
 
@@ -1916,20 +2353,23 @@ def _handed_in(it, cap=80):
     """工作区这次交的是什么：交回草稿（<交接>.report.md）第一行，去掉「[report] #N」，截到 cap 字；没有返回空。"""
     try:
         first = Path(it.get("where") or "").with_suffix(".report.md").read_text(encoding="utf-8").strip().splitlines()[0]
-    except (OSError, IndexError):
+    except (OSError, IndexError, ValueError):  # where 空时 with_suffix 报 ValueError
         return ""
     first = re.sub(r"^\s*\[report\]\s*(?:#\d+\s*)?", "", first).strip()
     return first[:cap] + ("…" if len(first) > cap else "")
 
 
-def _ask_rework_cap(it, same=False):
+def _ask_rework_cap(it, same=False, stale=False):
     """第二次退回：交接里记一笔，并在聊天频道发 [ask] 让用户定（失败只写 stderr，不拦退回）。
     same：两次是同一个理由，用问用户通道（send --ask-user，@ 用户），说清理由和工作区交了什么。
     返回 [ask] 真发出去没有。"""
     nid, rounds = it["id"], it.get("reject_reasons") or []
     # 用户只看一两句大白话：哪件活、卡在哪、回什么词（11-29「说人话呀」「那么长是根本不想看」#2138）。
     # 打回原文是验收方写给工作区的内部话，不贴给用户；原文在交接和任务板里，主角色要细说自己讲。
-    if same:
+    if stale:
+        text = (f"「{short(it)}」打回后换路重做，连着两轮交回没有实质改动，我先停下等你。\n"
+                "回「接着改」就接着做，回「就这样」按现在的收。")
+    elif same:
         got = _handed_in(it)
         text = (f"「{short(it)}」两次打回同一个理由：{_reason_gist(rounds[-1])}，"
                 f"工作区交的是：{got or '（交回草稿没找到，见任务帖）'}。要你定：\n"
@@ -1938,7 +2378,8 @@ def _ask_rework_cap(it, same=False):
         text = (f"「{short(it)}」打回两次还没改好，我先停下等你。\n"
                 "回「接着改」就接着做，回「就这样」按现在的收。")
     if it.get("where") and os.path.isfile(it["where"]):
-        tail = "同一个理由，已转用户定，用户答了照提问接回" if same else "ws-handoff --resume 已停用，等用户定"
+        tail = ("连着两轮没有实质改动，已转用户定，用户答了照提问接回" if stale else
+                "同一个理由，已转用户定，用户答了照提问接回" if same else "先停着，等用户定")
         append_forward(it["where"], f"{_now()} {REWORK_CAP_WHY}（#{nid}）：第二次退回「{rounds[-1]}」；{tail}。")
     chat, proj = it.get("chat") or it.get("sk") or "", it.get("project") or os.environ.get("CC_PROJECT", "")
     if not chat or not proj:
@@ -1979,7 +2420,7 @@ def unbind(nid, previous, why):
 
 def rebind(nid, ws, chat=None):
     """reoccupy 收回后，条目重新绑上工作区（之后 pause / 改走会再放回）。
-    chat：交活的聊天频道，同 add(ws=…, chat=…)；ws-handoff 先上板拿编号再 claim（#699）时由这里补上，pause 按它放工作区。"""
+    chat：交活的聊天频道，同 add(ws=…, chat=…)；th give 先上板拿编号再 claim（#699）时由这里补上，pause 按它放工作区。"""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -2005,13 +2446,15 @@ def rebind(nid, ws, chat=None):
 
 
 def restore(snap):
-    """整条换回改前的样子（snap 是改前从 items() 取的那条）。ws-handoff 交接/续做时叫醒工作区失败用：
+    """整条换回改前的样子（snap 是改前从 items() 取的那条）。th give 交接/续做时叫醒工作区失败用：
     update + rebind 已把它记成「已交接」、绑上那个工作区，叫醒没成就得退回原样，不能停在「已交接」（#1492 L3）。
     返回 True 换回了 / False 板上已没有这条。"""
     with _locked():
         cur = _read_locked()
         k = next((n for n, i in enumerate(cur) if i["id"] == snap.get("id")), None)
         if k is None:
+            return False
+        if cur[k].get('goal_version') != snap.get('goal_version'):
             return False
         cur[k] = json.loads(json.dumps(snap))
         _write(cur)
@@ -2075,17 +2518,24 @@ def unhold(nids, at=None, landed=None):
     return cleared
 
 
-def resume(nid):
+def resume(nid, checked=False, automatic=False):
     """None：没有这条；False：它没在暂停也没在待办；True：已恢复。"""
+    if not checked:
+        check_task(nid, "resume")
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None or not (hit.get("paused") or hit.get("backlog")):
             return None if hit is None else False
+        if automatic and hit.get('user_paused'):
+            sys.exit(f'目标 #{nid} 已叫停，先 board resume {nid}')
         hit.pop("paused", None)
         hit.pop("pause_why", None)
         hit.pop("halted", None)
-        hit.pop("ask", None)  # 答复到了：这次提问结束（原文文件留着，下次提问覆盖）
+        if hit.get('user_paused'):
+            hit['user_paused'] = False
+            hit['goal_version'] += 1
+        _retire_ask(hit, '恢复')
         hit.pop("pr_news", None)  # 合并请求新动静已随交回带走（pr_seen 留着，不重复叫）
         hit.pop("backlog", None)
         hit.pop("backlog_why", None)
@@ -2112,6 +2562,9 @@ def backlog(nid, why=None):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return None
+        if hit.get('user_paused'):
+            sys.exit(f'目标 #{nid} 已叫停，先 board resume {nid}')
+        _retire_ask(hit, '待办')
         hit["backlog"] = hit["at"] = _now()
         hit.pop("paused", None)  # 从暂停挪进待办：团队板的「暂停 N 件」不能再算它
         hit.pop("pause_why", None)
@@ -2137,13 +2590,16 @@ def backlog(nid, why=None):
 # #699 D：状态文字不再结束一件活（删了收尾词 CLOSED_RE，和桥 watchBoardClosed、drift-check 同一组）；结束只有 board done / accepted。
 
 
-def done(nid, rework=None, why=None):
+def done(nid, rework=None, why=None, cross_channel_why=None):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
         rest = [i for i in cur if i["id"] != nid]
+        if hit.get('goal'):
+            _retire_step_questions(rest, hit, [])
+        _retire_ask(hit, '已收口')
         _wake_dependents(rest, nid, "已收口")
         _write(rest)
         tid = hit.pop("guard", None)  # 交回了：撤兜底
@@ -2156,8 +2612,13 @@ def done(nid, rework=None, why=None):
                 rec["rework"] = rework
                 if why:
                     rec["rework_why"] = why
+            if cross_channel_why:
+                rec["cross_channel_why"] = cross_channel_why
+                rec["cross_channel_by"] = _viewer()
+                if session:
+                    rec["cross_channel_from"] = session
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        event(nid, "done", hit)
+        event(nid, "done", hit, note=f"跨频道：{cross_channel_why}" if cross_channel_why else None)
     _del_timer(tid)
     return hit  # 移出板的条目（绑着工作区时 main 里 park 掉，_park_done）
 
@@ -2178,10 +2639,11 @@ def _done_time(s):
     return ts
 
 
-def rework_report(days=REWORK_DAYS):
+def rework_report(days=REWORK_DAYS, bot=None):
     since = time.time() - days * 86400
+    iso = datadir.isolator()
     recs = [r for r in _read("board-done.jsonl")
-            if (_done_time(r.get("done_at")) or 0) >= since and not r.get("auto_pruned")]  # 自动收起不是做完，不算返工
+            if (_done_time(r.get("done_at")) or 0) >= since and not r.get("auto_pruned") and _visible_viewer(r, bot, iso=iso)]  # 自动收起不是做完，不算返工
     by, clean, unset = {}, [], []
     for r in recs:
         n = r.get("rework")
@@ -2205,7 +2667,7 @@ PRUNE_PR_AFTER = 2 * 3600  # 秒：规则「PR 已合或已关，且超过 2 小
 # 小时：闲置门槛默认 24 小时，board prune --idle 改
 PRUNE_IDLE_DEFAULT_H = 24
 PR_FINAL_RECHECK = 30 * 60  # 秒：沿用本机 board.py PR_FINAL_RECHECK；开着/查不到的 PR 半小时内不再问 gh，终态缓存后不再问
-ASK_WHY = "等待用户答复"  # ws-up --ask 暂停时写的原因（contrib/lead/ws-up）
+ASK_WHY = "等待用户答复"  # th ask 停下时写的原因
 # 等用户：wait_kind_of 按它记 user
 WAIT_USER_RE = re.compile(r"等待?用户")
 _MERGED_INTO = re.compile(r"并入(?:主线)?\s*#(\d+)")
@@ -2347,7 +2809,7 @@ def _where_prs(i, repo=None):
 
 
 def _idle_since(i, now):
-    """暂停条目闲置的起点：暂停时刻、ws-up 上报（progress_at）、暂停之后的手改（at）取最晚的。
+    """暂停条目闲置的起点：暂停时刻、th back 上报（progress_at）、暂停之后的手改（at）取最晚的。
     不早于暂停时刻（PR #457 审查第 1 条）：progress_at 只在没暂停时写，总在暂停之前；只看它，刚暂停的会因为暂停前
     久没汇报被当场收走。"""
     ts = [t for t in (_ts(i.get("paused"), now), i.get("progress_at"), _ts(i.get("at"), now))
@@ -2401,7 +2863,7 @@ def pr_final(numbers, now=None, repo=None):
 
 def prune_why(i, its, now, prs, idle_after=None):
     """暂停条目该自动收起返回原因；不收返回 None。prs = pr_final 的结果（{} = 不按 PR 判）。"""
-    if i.get("returned_at") or i.get("review_rejected") or not i.get("paused") or _asking(i) or queued(i.get("id")):
+    if i.get('user_paused') or i.get("returned_at") or i.get("review_rejected") or not i.get("paused") or _asking(i) or queued(i.get("id")):
         return None  # 提问等答复的一律不收
     if i.get("unpruned"):
         prs, its = {}, []  # 手动找回过（resume 被拒仍暂停）：①② 的事实不会变，不再按它们收；③从找回时刻重新计，再暂停时清掉
@@ -2419,6 +2881,8 @@ def prune_why(i, its, now, prs, idle_after=None):
         return None  # 只等事件（#2052）：没排到点，等的那件交回/收口或合并请求有动静才叫醒；空闲也别自动收起
     if (i.get("wait_until") or 0) > now:
         return None  # 等外部、约好的时间还没到：不是闲着（#1993：等到 11-27 的被 24 小时截短重派）
+    if i.get("goal"):
+        return None  # 长程目标只由 board done 收口：闲多久都不按③收（#2809：#2496 被收走后每一步收口都没人接）
     if _waiting_user(i) or "主线" in (i.get("what") or ""):
         return None  # 等用户：只免③（PR 已合/已并入时等的事已过，照①②收）；主线条目闲着也不收
     idle_after = prune_idle_after() if idle_after is None else idle_after
@@ -2505,9 +2969,11 @@ def unprune(nid):
     return rec
 
 
-def take_back(nid):
-    """已完成或自动收起的条目拿回板上暂停着，board resume 和 ws-handoff --resume 共用。完成后返工先让桥把这件从「已关」
+def take_back(nid, checked=False):
+    """已完成或自动收起的条目拿回板上暂停着，board resume 和 th again 共用。完成后返工先让桥把这件从「已关」
     拿回暂停，桥拒绝就退出、板不动。返回放回的条目；本来就在板上、或没有它的记录返回 None。"""
+    if not checked:
+        check_task(nid, "resume")
     if _done_completed(nid):
         task_state(nid, "paused", "rework", reopen=True)
     return unprune(nid)
@@ -2515,7 +2981,7 @@ def take_back(nid):
 
 def schedule_prune_check(it):
     """暂停时挂两个定时跑 board refresh：PR 合/关满 PRUNE_PR_AFTER、闲置满门槛（③）各一个，没人动板也会收（方案二审第 C 条）。
-    不要求条目绑工作区（schedule_stale_check 要 ws，暂停时 ws 已解绑）；只要有桥和条目所在频道的会话 key（sk），
+    不要求条目绑工作区（暂停时 ws 已解绑）；只要有桥和条目所在频道的会话 key（sk），
     没有就跳过，靠每次 board 命令顺带清理兜底。挂失败只写 stderr，不拦 pause。到点晚一分钟跑，免得正好卡在门槛前。"""
     cc, sk = _cc_bin(), it.get("sk")
     if not prune_on() or not cc or not sk or _asking(it):
@@ -2608,19 +3074,51 @@ def open_pr_hint():
     return f"还有 {len(prs)} 个 PR 没合：" + " ".join(f"#{x['number']}" for x in prs)
 
 
-WRITE_CMDS = ("update", "done", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare")  # 只能在派活频道改的命令
+def _split_cross_channel(argv):
+    out, why, i = [], None, 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--cross-channel":
+            if i + 1 >= len(argv):
+                sys.exit("board done: --cross-channel 必须写明授权理由，例如 board done 3 0 --cross-channel \"授权跨频道清理\"")
+            val = argv[i + 1].strip()
+            step = 2
+        elif arg.startswith("--cross-channel="):
+            val = arg.split("=", 1)[1].strip()
+            step = 1
+        else:
+            out.append(arg)
+            i += 1
+            continue
+        if not val:
+            sys.exit("board done: --cross-channel 授权理由不能为空")
+        if why is not None:
+            sys.exit("board done: --cross-channel 不能重复指定")
+        why = val
+        i += step
+    return out, why
+
+
+WRITE_CMDS = ("update", "depends", "done", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare", "occupy")  # 只能在派活频道改的命令
 
 
 def main(argv):
     argv, nxt = _split_next(argv)
     argv, short_name = _split_short(argv)
+    argv, depends_on = _split_depends(argv)
     cmd = argv[0] if argv else "list"
+    cross_why = None
+    if cmd == "done":
+        argv, cross_why = _split_cross_channel(argv)
     if cmd not in ("refresh", "prune"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
         ids = {int(x.lstrip("#")) for x in argv[1:] if x.lstrip("#").isdigit()}
         _say_pruned(auto_prune(check_pr=False, skip=ids))
-    if cmd in WRITE_CMDS:  # 别的频道派的活，这里不改（#836）
-        refuse_foreign([x for x in argv[1:] if x.lstrip("#").isdigit()][:None if cmd in ("backlog", "hold") else 1])
+    if cmd in WRITE_CMDS or cmd == 'goal-handoff':  # 别的频道派的活，这里不改（#836）
+        refuse_foreign(
+            [x for x in argv[1:] if x.lstrip("#").isdigit()][:None if cmd in ("backlog", "hold") else 1],
+            allow_cross_channel=(cmd == "done" and bool(cross_why)),
+        )
     try:
         if cmd in ("list", "ls") and argv[1:] in ([], ["--all"]):
             print("\n".join(lines(argv[1:] == ["--all"])) or "（任务板是空的）")
@@ -2630,8 +3128,26 @@ def main(argv):
             why = _lookback_reason(*argv[1:4])
             if why:
                 sys.exit(f"不加：{why}。用完成通知，或在原条目上 board update / later <编号>")
-            nid = add(*argv[1:5], nxt=nxt, short_name=short_name)
+            nid = add(*argv[1:5], nxt=nxt, short_name=short_name, depends_on=depends_on)
             print(f"#{nid}")
+        elif cmd == 'goal-handoff' and len(argv) == 4:
+            goal_handoff(int(argv[1].lstrip('#')), argv[2].strip(), argv[3])
+            print(f'目标负责人 {argv[2]}')
+        elif cmd == "depends" and len(argv) == 3:
+            nid = int(argv[1].lstrip("#"))
+            deps = [] if argv[2].strip().lower() == "none" else _parse_depends(argv[2])
+            if not set_depends(nid, deps):
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            print(f"#{nid} 前置：" + ("、".join(f"#{d}" for d in deps) or "无"))
+        elif cmd == "goal" and len(argv) == 2 and argv[1].strip():
+            # board goal "<用户原话>" --short 名 [--depends-on 当前一步]：给已经在做的长程目标补挂目标条目（#2475）
+            if not (short_name or "").strip() or len(short_name.strip()) > SHORT_RUNES:
+                sys.exit(f"不加：要写 --short 目标名（≤{SHORT_RUNES} 字）")
+            if depends_on and len(depends_on) != 1:
+                sys.exit("目标只挂当前一步：--depends-on 写一个编号")
+            gid = add_goal(argv[1], short_name, step=depends_on[0] if depends_on else None)
+            print(f"#{gid} 长程目标" + (f"，当前一步 #{depends_on[0]}：它收口桥就叫主角色派下一步" if depends_on else
+                                    "：下一步交活写 th give --goal " + str(gid)))
         elif cmd == "move" and len(argv) >= 4 and argv[2] == "--to":
             nid = int(argv[1].lstrip("#"))
             refuse_foreign([nid], "board move")  # 只在它现在的归属频道里改
@@ -2719,20 +3235,22 @@ def main(argv):
             if not got:
                 sys.exit("条目不在待验收状态，未退回")
             if user_change:
-                print("已记录用户新要求（不算验收退回）；用 ws-handoff --resume <编号> <要求> 续办")
+                print("已记录用户新要求（不算验收退回）；用 th again <编号> \"<要求>\" 续办")
                 return
             if got == "same":
                 print("第二次退回、同一个理由：没发给工作区，已在聊天频道问用户定（任务帖标「等你」）；用户答了照提问接回")
             elif got == "same_unsent":
                 print("第二次退回、同一个理由：没发给工作区，任务板已标等用户，但问用户的话没发出去（原文见上面的报错），请你转给用户")
-            elif got == "capped":
-                print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，已在聊天频道发 [ask] 请用户定；ws-handoff --resume 不再续做")
-            elif got == "capped_unsent":
-                print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，但 [ask] 没发出去（原文见上面的报错），请你转给用户；ws-handoff --resume 不再续做")
+            elif got in ("stale", "stale_unsent"):
+                print("第二次退回、连着两轮交回没有实质改动：没发给工作区，任务板已标等用户" +
+                      ("，已在聊天频道问用户定；用户答了照提问接回" if got == "stale" else "，但问用户的话没发出去（原文见上面的报错），请你转给用户"))
+            elif got == "reroute":
+                print(f"第二次起退回、理由不同：不问用户，「{REROUTE_WHY}」——用 th again <编号> \"<问题>\" 接着做，可在话里缩小范围；"
+                      "同一个理由再打回、或连着两轮没有实质改动才停下找用户")
             else:
-                print("已记录退回问题；用 ws-handoff --resume <编号> <问题> 续办")
+                print("已记录退回问题；用 th again <编号> \"<问题>\" 续办")
         elif cmd == "accepted" and len(argv) == 2:
-            # 主角色放行了交回的汇报（ws-pass，桥 team_report_accept_api.go）：那就是验收，当场收口。
+            # 主角色放行了交回的汇报（th ok，桥 team_report_accept_api.go）：那就是验收，当场收口。
             # 不收口时任务留在「已交回待验收」，几小时后「没人验收」再叫主角色验一遍，它拿 GitHub
             # 最新代码对旧报告，把已交付的活退回重做（agentm #35 11-10 07:16）。返工次数 = 退回轮数。
             nid = int(argv[1].lstrip("#"))
@@ -2764,8 +3282,9 @@ def main(argv):
                 sys.exit(f"没有 #{argv[1].lstrip('#')}，先跑 board 看编号")
             if unreturned_in_workspace(hit):
                 sys.exit(NO_SILENT_DONE.format(nid=nid))
-            task_state(nid, "closed", why)
-            ended = done(nid, rework, why or None)
+            state_why = (f"{why}（跨频道：{cross_why}）" if why else f"跨频道：{cross_why}") if cross_why else why
+            task_state(nid, "closed", state_why)
+            ended = done(nid, rework, why or None, cross_channel_why=cross_why)
             if not ended:
                 sys.exit(f"没有 #{argv[1].lstrip('#')}，先跑 board 看编号")
             print("已结束")
@@ -2791,7 +3310,7 @@ def main(argv):
                     missing.append(nid)
                     continue
                 moved.append(nid)
-                if os.path.isfile(hit.get("where") or ""):  # ws-handoff 建的条目：停手话写进交接，工作区读得到
+                if os.path.isfile(hit.get("where") or ""):  # th give 建的条目：停手话写进交接，工作区读得到
                     append_forward(hit["where"], f"{_now()} 挪进待办（#{nid}）{'：' + hit['backlog_why'] if hit.get('backlog_why') else ''}。"
                                                  "停手，不要再起后台命令，正在跑的停掉；上面更早的「接着做」作废，等主频道恢复再做。")
                 # 同 pause：在别处下的命令连那一轮一起停；在那个工作区里自己下的不打断（会把正在跑的这一轮掐掉）
@@ -2807,13 +3326,18 @@ def main(argv):
                 sys.exit(1)
         elif cmd == "pause" and 2 <= len(argv) <= 3:
             nid = int(argv[1].lstrip("#"))
-            req = self_pause(nid, argv[2] if len(argv) > 2 else None)
+            why = argv[2] if len(argv) > 2 else None
+            if next((i for i in _read() if i["id"] == nid), None) is None:
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            if not pause_conclusion_ok(why):
+                sys.exit(PAUSE_HINT)
+            req = self_pause(nid, why)
             if req:
                 # 工作区在自己那一轮里 pause 自己：当场放回会清会话、把这一轮连同要写的 [report] 一起掐掉，
                 # 暂停的条目又会让桥把交回扣在工作区（agentm #26，11-09）。改成记一笔「要停手」，不放回：
                 # 这一轮照常写 [report] 交回，桥收到后放回工作区；没写，桥叫它补交，补不上就把最后一段话转给主角色。
                 print(f"已记停手（#{nid}）：工作区里不自己暂停。把 [report] #{nid} 写进草稿文件，"
-                      "说做到哪、卡在哪、要谁定，跑 ws-up --report <草稿文件> 交回；交回后桥自动放回工作区。")
+                      "说做到哪、卡在哪、要谁定，跑 th back --id {nid} --file <草稿文件> 交回；交回后桥自动放回工作区。")
                 return
             before = next((i for i in _read() if i["id"] == nid), None)
             if not before:
@@ -2826,12 +3350,12 @@ def main(argv):
                     freed = park_workspace(before, stop=True, raise_on_err=True)
                 except RuntimeError as e:
                     sys.exit(f"工作区放回失败（{e}），未暂停；请重试 board pause")
-            task_state(nid, "paused", argv[2] if len(argv) > 2 else "board pause", in_workspace_ok=True)
-            hit = pause(nid, argv[2] if len(argv) > 2 else None, ordered=True)
+            task_state(nid, "paused", why, in_workspace_ok=True)
+            hit = pause(nid, why, ordered=True)
             if not hit:
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print("已暂停")
-            if os.path.isfile(hit.get("where") or ""):  # ws-handoff 建的条目：停手话写进交接的转交结果节，工作区读得到
+            if os.path.isfile(hit.get("where") or ""):  # th give 建的条目：停手话写进交接的转交结果节，工作区读得到
                 append_forward(hit["where"], f"{_now()} 已暂停（#{nid}）{'：' + hit['pause_why'] if hit.get('pause_why') else ''}。"
                                              "停手，不要再起后台命令，正在跑的停掉；上面更早的「接着做」作废，等主频道恢复再做。")
             schedule_prune_check(hit)
@@ -2839,7 +3363,7 @@ def main(argv):
                 print("工作区已放回池子，会话已清" if freed else "工作区里还有别的活，先不放回")
         elif cmd == "ask" and len(argv) == 2:
             # 工作区发了 [ask]（桥调，core/team_workspace_one.go endWorkspaceTask）：条目记「等你」，工作区放回池子、清会话，
-            # 不打断这一轮；用户答复后 ws-handoff --resume 找空工作区接着做（用户 2026-10-28 批第 3 条）
+            # 不打断这一轮；用户答复后 th again 找空工作区接着做（用户 2026-10-28 批第 3 条）
             nid = int(argv[1].lstrip("#"))
             hit = pause(nid, ASK_WHY)
             if not hit:
@@ -2857,13 +3381,16 @@ def main(argv):
             if not ok:
                 sys.exit("要完整的合并请求链接：https://github.com/<owner>/<repo>/pull/<编号>")
             print("已记：暂停在等外部时盯这个合并请求")
+        elif cmd == "main-red" and len(argv) == 1:
+            for line in main_red():
+                print(line)
         elif cmd == "pr-events" and len(argv) == 1:
             for nid, n in pr_events():
                 print(f"#{nid} 合并请求有新动静 {n} 条，交回工作区")
         elif cmd == "wait" and len(argv) >= 4:
             # 工作区 [report] 写了「等外部：…」（桥调，core/team_wait_external.go）：外部条件卡住（没空卡、等 CI、等对方），
             # 第 4 个参数起是交回正文里的合并请求链接，暂停期间盯它们（pr_events）。
-            # 条目记「等外部」并带 wait_until，工作区放回池子、撤兜底；看门不再叫醒，到点桥 ws-handoff --resume 接着做
+            # 条目记「等外部」并带 wait_until，工作区放回池子、撤兜底；看门不再叫醒，到点桥 th again 接着做
             # （用户 11-09「没卡导致不断重复跑」→「修」）。
             raw_min = int(argv[3])
             event_only = raw_min <= 0  # 0 = 只等事件（#2052）：写了 #编号/合并请求、没约时间，桥不在到点重试，等事件叫醒
@@ -2878,13 +3405,14 @@ def main(argv):
             if freed is not None:
                 print("工作区已放回池子，会话已清" if freed else "工作区里还有别的活，先不放回")
         elif cmd == "wait-stop" and len(argv) == 3:
-            # 等外部到点重试是配置错（ws-handoff 退出码 3），再试也一样：停重试，条目留暂停（#1972）
+            # 等外部到点重试是配置错（th again 退出码 3），再试也一样：停重试，条目留暂停（#1972）
             if not wait_stop(int(argv[1].lstrip("#")), argv[2].strip()):
                 sys.exit(f"没有 #{argv[1]}，先跑 board 看编号")
             print("已停到点重试，等人说接着做")
         elif cmd == "resume" and len(argv) == 2:
             nid = int(argv[1].lstrip("#"))
-            restored = take_back(nid)  # 自动收起或已完成的：先拿回暂停态，再照常恢复
+            check_task(nid, "resume")
+            restored = take_back(nid, checked=True)  # 自动收起或已完成的：先拿回暂停态，再照常恢复
             if restored:
                 print(f"#{nid} 已从{'完成记录' if restored.get('status') == '待接续' else '自动收起'}里找回")
             cur = next((i for i in items() if i["id"] == nid), None)
@@ -2893,17 +3421,12 @@ def main(argv):
             why = reoccupy(cur, back) if back else None
             if why:
                 _refuse(nid, why)
-            r = resume(nid)
+            r = resume(nid, checked=True)
             if r and back and cur.get("chat") and _cc_bin():
                 rebind(nid, back)
             if r is None:
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print("已恢复" if r else f"#{nid} 没在暂停")
-            if in_queue:
-                script = Path(__file__).resolve().parent.parent / "lead" / "ws-handoff"
-                result = subprocess.run([sys.executable, "-I", str(script), "--drain"], timeout=60)
-                if result.returncode != 0:
-                    sys.exit("已恢复，队列派发失败；条目仍在原队列位置，请重试 ws-handoff --drain")
         elif cmd == "link" and len(argv) == 3:
             nid = int(argv[1].lstrip("#"))
             try:
@@ -2961,6 +3484,17 @@ def main(argv):
             got = hold(nids, opt) if cmd == "hold" else unhold(nids, opt, landed)
             word = "为发布暂停" if cmd == "hold" else "去掉为发布暂停"
             print(f"{word}：" + ("、".join(f"#{n}" for n in got) if got else "没有符合的条目"))
+        elif cmd == "occupy" and len(argv) == 3 and argv[2] == "--off":
+            o = release(int(argv[1].lstrip("#")))
+            print(f"#{argv[1].lstrip('#')} 的占用已撤（{o['machine']}）" if o else f"#{argv[1].lstrip('#')} 没有登记占用")
+        elif cmd == "occupy" and len(argv) in (4, 5):
+            nid, until = int(argv[1].lstrip("#")), parse_until(argv[3])
+            if until is None:
+                sys.exit(f"几点必关写 HH:MM 或 MM-DD HH:MM，收到的是「{argv[3]}」")
+            ok, msg = occupy(nid, argv[2].strip(), until, argv[4] if len(argv) == 5 else "")
+            if not ok:
+                sys.exit(f"不登：{msg}" + ("；同一台机器一件活一个主，等它关了或让它的主 board occupy <编号> --off" if "占着" in msg else ""))
+            print(f"#{nid} 占用 {argv[2].strip()} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}。{msg}")
         elif cmd == "keep-running" and argv[1:] in ([], ["on"], ["off"], ["default"]):
             chat, c = keep_running({"on": True, "off": False, "default": "default"}.get(argv[1]) if len(argv) == 2 else None)
             state = "跟主角色项目的 keep_running（默认开）" if c is None else ("开（" + c.get("since", "") + " 起）" if c.get("on", True) else "关")

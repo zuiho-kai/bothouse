@@ -488,6 +488,9 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 
 func (p *Platform) Name() string { return p.platformName }
 
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
+
 func (p *Platform) ProgressStyle() string { return p.progressStyle }
 
 func (p *Platform) SupportsProgressCardPayload() bool { return true }
@@ -534,20 +537,17 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 	p.handler = handler
 	p.mu.Unlock()
 
-	// In webhook mode (private/self-hosted Feishu/Lark), startup must not depend
-	// on a successful bot-info API call. Older private deployments may not support
-	// the same auth/bootstrap flow as the public SDK path, but the webhook server
-	// can still receive events and operate correctly. We therefore only attempt
-	// bot open_id discovery eagerly for WebSocket mode.
-	if !p.shouldUseWebhookMode() {
-		if openID, err := p.fetchBotOpenID(); err != nil {
-			slog.Warn(p.platformName+": failed to get bot open_id, group chat filtering disabled", "error", err)
-		} else {
-			p.mu.Lock()
-			p.botOpenID = openID
-			p.mu.Unlock()
-			slog.Info(p.platformName+": bot identified", "open_id", openID)
-		}
+	// Discover the bot open_id in both WebSocket and webhook mode: group @-mention
+	// filtering, self-mention and bot handoff all depend on it. A failure only
+	// logs a warning, so startup (notably webhook mode on older private
+	// deployments) never depends on the bot-info API succeeding.
+	if openID, err := p.fetchBotOpenID(); err != nil {
+		slog.Warn(p.platformName+": failed to get bot open_id, group chat filtering disabled", "error", err)
+	} else {
+		p.mu.Lock()
+		p.botOpenID = openID
+		p.mu.Unlock()
+		slog.Info(p.platformName+": bot identified", "open_id", openID)
 	}
 
 	// Register for shared WebSocket: multiple projects using the same app_id
@@ -741,7 +741,7 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callba
 
 	// Check allow_chat filter: skip card actions from chats this platform doesn't own.
 	if event.Event.Context != nil && event.Event.Context.OpenChatID != "" {
-		if !core.AllowList(p.allowChat, event.Event.Context.OpenChatID) {
+		if !core.AllowList(p.allowChatCSV(), event.Event.Context.OpenChatID) {
 			return nil, nil
 		}
 	}
@@ -1382,7 +1382,7 @@ func (p *Platform) onMessageRecalled(_ context.Context, event *larkim.P2MessageR
 		slog.Debug(p.tag()+": recall event without message id", "chat_id", chatID)
 		return nil
 	}
-	if chatID != "" && !core.AllowList(p.allowChat, chatID) {
+	if chatID != "" && !core.AllowList(p.allowChatCSV(), chatID) {
 		slog.Debug(p.tag()+": recall event from unauthorized chat", "chat_id", chatID, "message_id", messageID)
 		return nil
 	}
@@ -1476,10 +1476,11 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		p.dmChats.Store(userID, chatID) // OpenDM reuses this chat (dm.go)
 	}
 
+	allowBots, allowFrom, allowChat := p.accessPolicy()
 	// maomao fork: other bots get through only if listed in allow_bots, and only when they @
 	// this bot, so bots can hand work to each other without loops (same rule as Discord).
 	fromBot := senderIsBot(sender)
-	if fromBot && !(p.botAllowed(userID) && isBotMentioned(msg.Mentions, p.getBotOpenID())) {
+	if fromBot && !(allowBots != "" && core.AllowList(allowBots, userID) && isBotMentioned(msg.Mentions, p.getBotOpenID())) {
 		slog.Debug(p.tag()+": ignoring bot message", "sender", userID, "chat_id", chatID)
 		return nil
 	}
@@ -1520,7 +1521,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		}
 	}
 
-	if !fromBot && !core.AllowList(p.allowFrom, userID) {
+	if !fromBot && !core.AllowList(allowFrom, userID) {
 		slog.Debug(p.tag()+": message from unauthorized user", "user", userID)
 		if !checkReplyTarget {
 			p.replyUnauthorizedAccess(ctx, replyContext{messageID: messageID, chatID: chatID, sessionKey: sessionKey})
@@ -1528,7 +1529,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		return nil
 	}
 
-	if chatType == "group" && !core.AllowList(p.allowChat, chatID) {
+	if chatType == "group" && !core.AllowList(allowChat, chatID) {
 		slog.Debug(p.tag()+": message from unauthorized chat", "chat_id", chatID)
 		return nil
 	}
@@ -5023,7 +5024,7 @@ func (p *Platform) onBotMenu(event *larkapplication.P2BotMenuV6) error {
 		return nil
 	}
 
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(p.allowFromCSV(), userID) {
 		slog.Debug(p.tag()+": menu event from unauthorized user", "user", userID, "event_key", eventKey)
 		return nil
 	}
@@ -6711,4 +6712,4 @@ func isStopAllEvent(sender *larkim.EventSender, msgType string, content *string)
 // OwnerUserID is the first user ID in allow_from (the setup wizard writes the owner's ID into an
 // empty one). The bridge mentions them (<at user_id>) for a task a bot or a timer set
 // (core.PlatformOwner, #988).
-func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFrom) }
+func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFromCSV()) }

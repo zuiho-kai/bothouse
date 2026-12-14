@@ -1,6 +1,9 @@
 // GET /collab/api/clis: which local CLI agents this machine can run as members.
 // Route registration lives in plugin.mjs and is wired separately.
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, posix, win32 } from 'node:path';
 import { CLIS } from './roster.mjs';
 
 /**
@@ -15,9 +18,28 @@ export function which(name, platform = process.platform) {
       const lines = String(stdout ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       const exts = String(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').toLowerCase().split(';').filter(Boolean);
       const path = win ? (lines.find(l => exts.some(e => l.toLowerCase().endsWith(e))) ?? lines[0]) : lines[0];
-      resolve(error || !path ? undefined : path);
+      resolve(error || !path ? inExtraDirs(name, platform) : path);
     });
   });
+}
+
+/**
+ * #2348: the install dirs the bridge also looks in after PATH (bridge core/setup_detect.go extraBinDirs, same
+ * list): a service's PATH often lacks them, and Antigravity's installer puts agy in ~/.local/bin, so a CLI just
+ * installed from the page is found without restarting anything.
+ */
+export function extraBinDirs(platform = process.platform, env = process.env, home = homedir()) {
+  if (platform === 'win32') {
+    return [...(env.APPDATA ? [join(env.APPDATA, 'npm')] : []), join(home, '.local', 'bin'), join(home, '.bun', 'bin'), join(home, '.cargo', 'bin'), join(home, 'go', 'bin')];
+  }
+  return [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', join(home, '.npm-global', 'bin'),
+    join(home, '.bun', 'bin'), join(home, '.cargo', 'bin'), join(home, 'go', 'bin'), join(home, '.claude', 'local')];
+}
+export function inExtraDirs(name, platform = process.platform, exists = existsSync, dirs = extraBinDirs(platform)) {
+  const names = platform === 'win32' ? ['.cmd', '.exe', ''].map(e => name + e) : [name];
+  const { join } = platform === 'win32' ? win32 : posix;
+  for (const d of dirs) for (const n of names) if (exists(join(d, n))) return join(d, n);
+  return undefined;
 }
 
 /** The command each CLI is started as, where it is not the CLI's own id (bridge core/setup_detect.go: antigravity → agy). */

@@ -23,10 +23,15 @@ export class LeadState {
     }
   }
 
-  /** #2282: the selection was made by the install (auto), not by the user: it may follow the first usable member. */
-  auto() {
-    if (!existsSync(this.path)) return true;
-    try { return JSON.parse(readFileSync(this.path, 'utf8'))?.auto === true; } catch { return true; }
+  /** #2731: the user chose the primary role (the guide's 选主 bot, the settings, the wizard), not an install's auto pick. */
+  picked() {
+    if (!existsSync(this.path)) return false;
+    try {
+      const value = JSON.parse(readFileSync(this.path, 'utf8'));
+      return typeof value?.lead === 'string' && value.lead.trim() !== '' && value.auto !== true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -36,7 +41,9 @@ export class LeadState {
   set(id, name, { auto = false } = {}) {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     const temp = `${this.path}.tmp-${process.pid}`;
-    writeFileSync(temp, `${JSON.stringify({ lead: id, name, at: new Date().toISOString(), ...(auto ? { auto: true } : {}) })}\n`, { mode: 0o600 });
+    // #2353: an install pick has no "at", like the bridge's own first record (core/lead_entry.go): "at" is what tells
+    // the bridge a switch happened, and with it a fresh install's first reply opened with "已接手主角色" (lead_handoff.go).
+    writeFileSync(temp, `${JSON.stringify(auto ? { lead: id, name, auto: true } : { lead: id, name, at: new Date().toISOString() })}\n`, { mode: 0o600 });
     renameSync(temp, this.path);
   }
 }

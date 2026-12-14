@@ -84,3 +84,25 @@ def test_guard_blocks_new_handrolled_call(tmp_path):
     (tmp_path / "new.py").write_text('import requests\nr = requests.post(u, json={"response_format": 1})\n')
     git("add", ".")
     assert llmjson.guard(str(tmp_path)) == 1
+
+
+def test_free_send_skips_busy_provider_never_relay(tmp_path, monkeypatch):
+    import urllib.error
+    asked = []
+
+    def fake(messages, model=None, meta=None, **kw):
+        asked.append(model)
+        if model.startswith("oracle/"):
+            raise urllib.error.HTTPError("u", 429, "busy", {}, None)
+        meta["provider"] = model.split("/")[0]
+        return '{"a": 1}'
+
+    monkeypatch.setattr(llmjson, "http_send", fake)
+    log = tmp_path / "calls.jsonl"
+    send = llmjson.free_send(log_path=str(log))
+    assert send([{"role": "user", "content": "x"}]) == '{"a": 1}'
+    assert asked == ["oracle/deepseek-v4.1-flash", "guomo/deepseek-v4.1-flash"]
+    recs = [json.loads(l) for l in log.read_text().splitlines()]
+    assert [(r["asked"], r["ok"]) for r in recs] == [("oracle", False), ("guomo", True)]
+    assert recs[0]["status"] == 429 and recs[1]["provider"] == "guomo"
+    assert all("relay" not in m for m in asked)

@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/chenhg5/cc-connect/core"
+
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
 
 const codexRolloutTailBytes int64 = 1 << 20
@@ -139,14 +141,10 @@ func resolveCodexHome(extraEnv []string) (string, error) {
 	if value := getenvFromList(extraEnv, "CODEX_HOME"); value != "" {
 		return strings.TrimSpace(value), nil
 	}
-	if value := strings.TrimSpace(os.Getenv("CODEX_HOME")); value != "" {
-		return value, nil
+	if dir := codexhome.Dir(); dir != "" {
+		return dir, nil
 	}
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolve home directory: %w", err)
-	}
-	return filepath.Join(homeDir, ".codex"), nil
+	return "", fmt.Errorf("resolve home directory: no CODEX_HOME and no home folder")
 }
 
 func getenvFromList(env []string, key string) string {

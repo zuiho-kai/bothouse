@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // quickFinishTimeout is how long to wait before assuming the command is long-running.
@@ -282,17 +283,16 @@ func updaterFor(p Platform) MessageUpdater {
 	return p.(MessageUpdater)
 }
 
-func (e *Engine) cmdShell(p Platform, msg *Message, raw string) {
-	// Strip the command prefix ("/shell ", "/sh ", "/exec ", "/run ")
-	shellCmd := raw
-	for _, prefix := range []string{"/shell ", "/sh ", "/exec ", "/run "} {
-		if strings.HasPrefix(strings.ToLower(raw), prefix) {
-			shellCmd = raw[len(prefix):]
-			break
-		}
+func commandRest(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if separator := strings.IndexFunc(raw, unicode.IsSpace); separator >= 0 {
+		return strings.TrimSpace(raw[separator:])
 	}
-	shellCmd = strings.TrimSpace(shellCmd)
+	return ""
+}
 
+func (e *Engine) cmdShell(p Platform, msg *Message, raw string) {
+	shellCmd := commandRest(raw)
 	if shellCmd == "" {
 		e.reply(p, msg.ReplyCtx, "Usage: /shell [--timeout <seconds>] <command>\nExample: /shell ls -la\nExample: /shell --timeout 300 npm install")
 		return
@@ -326,11 +326,7 @@ func (e *Engine) cmdShell(p Platform, msg *Message, raw string) {
 }
 
 func (e *Engine) cmdDiff(p Platform, msg *Message, raw string) {
-	// Parse optional target: /diff [target]
-	diffTarget := ""
-	if strings.HasPrefix(strings.ToLower(raw), "/diff ") {
-		diffTarget = strings.TrimSpace(raw[6:])
-	}
+	diffTarget := commandRest(raw)
 
 	if strings.HasPrefix(diffTarget, "-") {
 		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), "diff target must not start with '-'"))

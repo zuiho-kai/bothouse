@@ -84,3 +84,32 @@ export function leadFile(env = process.env, exists = existsSync, isDir = dirExis
   if (explicit !== '') return explicit;
   return join(bridgeDataDir(env, exists, isDir), 'lead.json');
 }
+
+/**
+ * #2751: each [[projects]] of a bridge config as { name, type, mode, workDir }: the role's own folder
+ * ([projects.agent.options] work_dir, or a work_dir on the project itself) and the permission mode its agent
+ * runs with ([projects.agent.options] mode; '' when the config sets none). Flat `key = value` lines only, like managementSettings.
+ * @param {string} text - config.toml contents.
+ */
+export function bridgeProjects(text) {
+  const out = [];
+  let table = '';
+  let current;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const header = /^\s*(\[\[?)\s*([^\]]+?)\s*\]\]?/.exec(line);
+    if (header !== null) {
+      table = header[2];
+      if (header[1] === '[[' && table === 'projects') { current = { name: '', type: '', mode: '', workDir: '' }; out.push(current); }
+      continue;
+    }
+    if (current === undefined || !table.startsWith('projects')) continue;
+    const kv = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$/.exec(line);
+    if (kv === null) continue;
+    const value = String(scalar(kv[2]));
+    if (table === 'projects' && kv[1] === 'name') current.name = value;
+    else if (table === 'projects.agent' && kv[1] === 'type') current.type = value;
+    else if (table === 'projects.agent.options' && kv[1] === 'mode') current.mode = value;
+    else if ((table === 'projects.agent.options' || table === 'projects') && kv[1] === 'work_dir' && value) current.workDir = value;
+  }
+  return out.filter(p => p.name);
+}

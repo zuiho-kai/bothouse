@@ -75,8 +75,11 @@ func (request *confirmedSessionReset) apply(e *Engine, sm *SessionManager, inter
 		request.result(current.SessionID, false)
 		return false
 	}
-	fresh := sm.finishNewSessionLocked(e.agent, key, name, reason)
+	fresh, sealFrom := sm.finishNewSessionLocked(e.agent, key, name, reason)
 	sm.mu.Unlock()
+	if sealFrom != "" {
+		go e.sealWriteAhead(key, sealFrom, fresh)
+	}
 	request.result(fresh.ID, true)
 	return true
 }

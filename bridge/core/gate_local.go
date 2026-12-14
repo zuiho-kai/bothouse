@@ -93,10 +93,12 @@ func (e *Engine) applyLocalStop(p Platform, msg *Message, session *Session, inte
 	if !e.gateLocal || !msg.steersWork() || !(msg.Mentioned || msg.Direct) || !session.Busy() || !isLocalStopWord(userTextOf(msg)) {
 		return false
 	}
+	noteTurnOutcome(e, interactiveKey, outcomeStopped(outcomeReasonStopWord))
 	stopped := e.stopInteractiveSession(interactiveKey, p, msg.ReplyCtx)
 	if !stopped {
 		// Same fallback as /stop (cmdStop): the state may be stored under a workspace-prefixed key.
 		if found := e.findInteractiveKeyForSession(msg.SessionKey); found != "" && found != interactiveKey {
+			noteTurnOutcome(e, found, outcomeStopped(outcomeReasonStopWord))
 			stopped = e.stopInteractiveSession(found, p, msg.ReplyCtx)
 		}
 	}
@@ -144,10 +146,12 @@ func (e *Engine) applyLocalGate(p Platform, msg *Message, session *Session, inte
 		return false
 	}
 	if stopOnly || isLocalRedirect(userTextOf(msg)) {
+		noteTurnOutcome(e, interactiveKey, outcomeSuperseded(outcomeReasonRedirect))
 		stopped := e.stopInteractiveSession(interactiveKey, p, msg.ReplyCtx)
 		if !stopped {
 			// Same fallback as /stop (cmdStop): the state may be stored under a workspace-prefixed key.
 			if found := e.findInteractiveKeyForSession(msg.SessionKey); found != "" && found != interactiveKey {
+				noteTurnOutcome(e, found, outcomeSuperseded(outcomeReasonRedirect))
 				stopped = e.stopInteractiveSession(found, p, msg.ReplyCtx)
 			}
 		}
@@ -181,11 +185,13 @@ func (e *Engine) injectLocal(p Platform, msg *Message, session *Session, interac
 	if strings.TrimSpace(content) == "" {
 		content = "（补充附件，和刚才的消息是一起发的）"
 	}
-	if !e.injectIntoRunningTurn(interactiveKey, e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.ReplyCtx, msg.Images, msg.Files) {
+	r := injectOrHold(e, p, session, msg, interactiveKey, e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.Images, msg.Files)
+	if r == injectFailed {
 		return false
 	}
+	noteCarried(e, interactiveKey, msg.MessageID)
 	e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 	e.teamNoteTurn(msg, session)
-	e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
+	e.insertNotice(p, msg.ReplyCtx, insertReceipt(e, r, e.i18n.T(MsgLocalGateInserted)))
 	return true
 }

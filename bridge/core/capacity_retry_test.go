@@ -14,11 +14,11 @@ import (
 )
 
 func TestQuotaCoolingDuration(t *testing.T) {
-	got, ok := quotaCoolingDuration("RESOURCE_EXHAUSTED (code 429) Individual quota reached. Resets in 83h59m53s")
+	got, ok := QuotaCoolingDuration("RESOURCE_EXHAUSTED (code 429) Individual quota reached. Resets in 83h59m53s")
 	if !ok || got != 83*time.Hour+59*time.Minute+53*time.Second {
-		t.Fatalf("quotaCoolingDuration() = %s, %v", got, ok)
+		t.Fatalf("QuotaCoolingDuration() = %s, %v", got, ok)
 	}
-	if _, ok := quotaCoolingDuration("RESOURCE_EXHAUSTED without reset"); ok {
+	if _, ok := QuotaCoolingDuration("RESOURCE_EXHAUSTED without reset"); ok {
 		t.Fatal("accepted quota error without reset duration")
 	}
 }
@@ -46,12 +46,16 @@ func (s *capacityScriptSession) Send(prompt string, _ string, _ []ImageAttachmen
 			s.events <- Event{Type: EventError, Error: errors.New("Selected model is at capacity. Please try a different model.")}
 		} else if next == "503" {
 			s.events <- Event{Type: EventError, Error: errors.New("503 Service Unavailable")}
+		} else if next == "empty-stream" {
+			s.events <- Event{Type: EventError, Error: errors.New("json-rpc -32603: Internal error: turn failed: DeepSeek Messages stream ended before message_stop")}
 		} else if next == "rl" {
 			s.events <- Event{Type: EventError, Error: errors.New("exceeded retry limit, last status: 429 Too Many Requests")}
 		} else if next == "rlra" {
 			s.events <- Event{Type: EventError, Error: errors.New("429 Too Many Requests; Retry-After: 0.2s")}
 		} else if next == "once" {
 			s.events <- Event{Type: EventError, Error: errors.New("json-rpc -32603: Internal error: turn failed: 公开答复生成失败；工具操作可能已完成，请核对成果后再要求补充结论。")}
+		} else if next == "relay" {
+			s.events <- Event{Type: EventError, Error: errors.New(relayRefusalText)}
 		} else if next == "quota" {
 			s.events <- Event{Type: EventError, Error: errors.New("RESOURCE_EXHAUSTED (code 429) Individual quota reached. Resets in 83h59m53s")}
 		} else {
@@ -94,6 +98,118 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 func joined(p *stubPlatformEngine) string { return strings.Join(p.getSent(), "\n") }
+
+func sendRetryTestMessage(e *Engine, p Platform, id, content string) {
+	e.handleMessage(p, &Message{SessionKey: "test:c1", Platform: p.Name(), UserID: "u", MessageID: id, Content: content, Mentioned: true, ReplyCtx: "ctx"})
+}
+
+func TestCapacityStopAfterCooldownNotice(t *testing.T) {
+	sess := &capacityScriptSession{events: make(chan Event, 8), script: []string{"rl", "503", "rl", "next"}}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("role", &resultAgent{session: sess}, []Platform{p}, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	sendRetryTestMessage(e, p, "m1", "original")
+	waitFor(t, "cooldown notice", func() bool { return strings.Contains(joined(p), "冷却") })
+	if !strings.Contains(joined(p), "Send @role /stop to cancel retries.") {
+		t.Fatalf("missing localized stop hint in cooldown notice: %s", joined(p))
+	}
+	sendRetryTestMessage(e, p, "stop", "/stop")
+	if !strings.Contains(joined(p), e.i18n.T(MsgExecutionStopped)) {
+		t.Fatalf("missing stop confirmation: %s", joined(p))
+	}
+	e.capMu.Lock()
+	pending := len(e.capPending)
+	e.capMu.Unlock()
+	if pending != 0 {
+		t.Fatalf("%d messages still waiting for redelivery after /stop", pending)
+	}
+	e.capacityRecover("relay back online")
+	sendRetryTestMessage(e, p, "m2", "new question")
+	waitFor(t, "new reply", func() bool { return strings.Contains(joined(p), "reply:next") })
+	prompts := sess.sentPrompts()
+	if len(prompts) != 4 || !strings.Contains(prompts[3], "new question") {
+		t.Fatalf("unexpected requests after recovery: %q", prompts)
+	}
+}
+
+type cancellableRetrySession struct{ *capacityScriptSession }
+
+func (*cancellableRetrySession) CancelTurn() error { return nil }
+
+func TestCapacityStopDuringRetryAfter(t *testing.T) {
+	sess := &cancellableRetrySession{&capacityScriptSession{events: make(chan Event, 8), script: []string{"rlra", "next"}}}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("role", &resultAgent{session: sess}, []Platform{p}, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	sendRetryTestMessage(e, p, "m1", "original")
+	waitFor(t, "first failed request", func() bool {
+		if sess.sends() == 0 {
+			return false
+		}
+		e.interactiveMu.Lock()
+		state := e.interactiveStates["test:c1"]
+		e.interactiveMu.Unlock()
+		if state == nil {
+			return false
+		}
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.eventsNeedResync && !state.turnErrored && len(sess.events) == 0
+	})
+	sendRetryTestMessage(e, p, "stop", "/stop")
+	session := e.sessions.GetOrCreateActive("test:c1")
+	waitFor(t, "stopped turn to release the session", func() bool { return !session.Busy() })
+	if got := sess.sends(); got != 1 {
+		t.Fatalf("sent %d requests after /stop during Retry-After, want 1", got)
+	}
+	sendRetryTestMessage(e, p, "m2", "new question")
+	waitFor(t, "next turn on same session", func() bool { return strings.Contains(joined(p), "reply:next") })
+}
+
+func TestCapacityStopChannelAndRecall(t *testing.T) {
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("role", &resultAgent{}, []Platform{p}, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	hub := newChannelBoardHub()
+	e.board = hub
+	hub.turns[e.name+"\x00test:c1:u2"] = &boardTurn{seq: 1, key: "test:c1:u2", desc: "held", held: true}
+	var delivered []string
+	for _, m := range []Message{
+		{SessionKey: "test:c1:u1", UserID: "u1", MessageID: "mine"},
+		{SessionKey: "test:c1:u2", UserID: "u2", MessageID: "recalled"},
+		{SessionKey: "test:c1:u2", UserID: "u2", MessageID: "theirs"},
+		{SessionKey: "test:c2:u1", UserID: "u1", MessageID: "other channel"},
+	} {
+		e.deferForCapacity(p, m, e.agent, e.sessions, m.SessionKey, "", time.Hour, true)
+		e.capPending[len(e.capPending)-1].redeliver = func() { delivered = append(delivered, m.MessageID) }
+	}
+	e.handleMessageRecall(p, &Message{MessageID: "recalled", Platform: p.Name()})
+	hub.mu.Lock()
+	stillHeld := hub.turns[e.name+"\x00test:c1:u2"] != nil && hub.turns[e.name+"\x00test:c1:u2"].held
+	hub.mu.Unlock()
+	if !stillHeld {
+		t.Fatal("board row ended while another held message remained for the session")
+	}
+	if got := e.stopChannel(p.Name(), "test:c1", "u1"); got != 1 {
+		t.Fatalf("sender stop cancelled %d sessions, want 1", got)
+	}
+	if len(e.capPending) != 2 {
+		t.Fatalf("after recall and sender stop, %d entries remain, want 2", len(e.capPending))
+	}
+	if got := e.stopChannel(p.Name(), "test:c1", ""); got != 1 {
+		t.Fatalf("channel stop cancelled %d sessions, want 1", got)
+	}
+	hub.mu.Lock()
+	endedAfterLast := hub.turns[e.name+"\x00test:c1:u2"] == nil
+	hub.mu.Unlock()
+	if !endedAfterLast {
+		t.Fatal("board row remained held after last held message was stopped")
+	}
+	e.flushCapacityPending()
+	if strings.Join(delivered, ",") != "other channel" {
+		t.Fatalf("delivered %q", delivered)
+	}
+}
 
 func TestQuotaCooling_EventErrorWritesTeamStatusUntilProviderReset(t *testing.T) {
 	p := &stubPlatformEngine{n: "test"}
@@ -184,6 +300,35 @@ func TestCapacityRetry_RetriesWithinTurnThenSucceeds(t *testing.T) {
 	}
 }
 
+func TestCUJ_Capacity_EmptyUpstreamStreamIsOrdinaryFailure(t *testing.T) {
+	const notice = "中转站返回了空内容"
+	sess := &capacityScriptSession{events: make(chan Event, 8), script: []string{"empty-stream", "empty-stream", "empty-stream"}}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", &resultAgent{session: sess}, []Platform{p}, filepath.Join(t.TempDir(), "sessions.json"), LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	for sent := 1; sent <= 3; sent++ {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:c1", Platform: "test", UserID: "u", UserName: "u", Content: "hello", ReplyCtx: "ctx"})
+		waitFor(t, "turn failure or cooldown notice", func() bool {
+			out := joined(p)
+			return strings.Count(out, notice) == sent || strings.Contains(out, "冷却")
+		})
+		if got := sess.sends(); got != sent {
+			t.Fatalf("provider sends = %d, want %d (one per user message); channel output: %s", got, sent, joined(p))
+		}
+		e.capMu.Lock()
+		round, until := e.capRound, e.capUntil
+		e.capMu.Unlock()
+		if round != 0 || !until.IsZero() {
+			t.Fatalf("cooldown after message %d: round=%d, until=%s", sent, round, until)
+		}
+	}
+	if out := joined(p); strings.Contains(out, "模型满载") || strings.Contains(out, "冷却") {
+		t.Fatalf("unexpected cooldown notice: %s", out)
+	}
+	t.Logf("3 user messages, 3 provider sends, cooldown round 0\n%s", joined(p))
+}
+
 func TestCapacityRetry_CooldownThenRedeliverAndDouble(t *testing.T) {
 	old := capacityCooldownBase
 	capacityCooldownBase = 150 * time.Millisecond
@@ -215,9 +360,10 @@ func TestCapacityRetry_CooldownThenRedeliverAndDouble(t *testing.T) {
 			t.Fatalf("a retry sent a different message: %q", s)
 		}
 	}
-	if c := strings.Count(joined(p), "冷却"); c != 2 {
-		t.Fatalf("cooldown notices = %d, want 2:\n%s", c, joined(p))
+	if out := joined(p); strings.Count(out, "模型满载（at capacity）") != 2 {
+		t.Fatalf("want two model capacity cooldown notices:\n%s", out)
 	}
+	t.Logf("6 at-capacity failures, two cooldown rounds, then success\n%s", joined(p))
 	e.capMu.Lock()
 	round := e.capRound
 	e.capMu.Unlock()

@@ -3,10 +3,12 @@ import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { MessagesSquare, RotateCw } from 'lucide-react';
 import { Button, LoadingState, PageHeader } from '@/components/ui';
+import { OpenChannels } from '@/components/OpenChannels';
 import { cn } from '@/lib/utils';
 import { getForum, type ForumData, type ForumPost, type ForumResp, type ForumThread, type ForumVoter } from '@/api/forum';
 import { forumTexts, type ForumTexts } from './texts';
 import { buildIndex, parseQuery, postKey, queryEmpty, searchForum, type ThreadHit } from './forumSearch';
+import { copyText } from '@/lib/clipboard';
 
 /**
  * 记忆论坛 (#1143): the memories each role gets per turn, as forum posts — a one-line title, up/down
@@ -57,7 +59,8 @@ function Tag({ children, strong }: { children: string; strong?: boolean }) {
 function Post({ p, rank, T, tags, pinned }: { p: ForumPost; rank: number | null; T: ForumTexts; tags?: string[]; pinned?: boolean }) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
-    navigator.clipboard?.writeText(p.id).then(() => {
+    void copyText(p.id).then((ok) => {
+      if (!ok) return;
       setCopied(true);
       setTimeout(() => setCopied(false), 800);
     });
@@ -383,7 +386,7 @@ export default function ForumPage() {
   else if (error && !data) body = <p className="text-sm text-red-600">{T.loadFailed}：{error}</p>;
   else if (!data?.running) body = <p className="text-sm text-ink-soft">{T.notRunning}</p>;
   else if (data.error || !forum) body = <p className="text-sm text-red-600">{T.loadFailed}：{data.error}</p>;
-  else if (empty) body = <p className="text-sm text-ink-soft">{T.noData}</p>;
+  else if (empty) body = <div><p className="text-sm text-ink-soft">{T.noData}</p><OpenChannels /></div>;
   else if (open)
     body = (
       <>

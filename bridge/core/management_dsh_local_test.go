@@ -34,6 +34,37 @@ func writeDSHLocalOwner(t *testing.T, origin, token string, pid int) {
 	}
 }
 
+func TestManagementRolesRequiresChannelLogin(t *testing.T) {
+	testutil.SetHome(t, t.TempDir())
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Collab-Local") != "local-secret" {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		fmt.Fprint(w, `{"standalone":true,"members":[{"id":"coder","kind":"bot","online":false,"login":"codex login"}]}`)
+	}))
+	defer upstream.Close()
+	writeDSHLocalOwner(t, upstream.URL, "local-secret", os.Getpid())
+	platform := &stubPlatform{n: "cloud_web"}
+	m := NewManagementServer(0, "panel-secret", nil)
+	m.RegisterEngine("coder", &Engine{name: "coder", agent: &stubAgent{}, sessions: NewSessionManager(""), platforms: []Platform{platform}, platformReady: map[Platform]bool{platform: true}})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/roles", nil)
+	req.Header.Set("Authorization", "Bearer panel-secret")
+	rec := httptest.NewRecorder()
+	m.buildHandler(http.NewServeMux()).ServeHTTP(rec, req)
+	var response struct{ Data struct{ Roles []RoleInfo } }
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || len(response.Data.Roles) != 2 {
+		t.Fatalf("roles response: %s", rec.Body.String())
+	}
+	role := response.Data.Roles[0]
+	if role.Source != "" || role.Login != "codex login" || role.Online || role.Busy || role.CurrentTask != "" || !role.Platforms[0].Ready {
+		t.Fatalf("connected transport must preserve CLI login requirement: %+v", role)
+	}
+}
+
 func TestDSHLocalDiscoveryManagementAPI(t *testing.T) {
 	testutil.SetHome(t, t.TempDir())
 	var mu sync.Mutex

@@ -10,7 +10,6 @@ import math, os, re, sys, time
 from datetime import datetime
 from pathlib import Path
 
-SECTION = "手里现成的（程序列出）"
 # 下面几个值是初定后在被骂回放上实测过的（eval.md：17 件「现成的没用」列到 10 件，平均每件 4 行左右）
 MAX_TASKS = 2  # 来源：回放实测 eval.md
 MAX_SKILLS = 2  # 来源：回放实测 eval.md
@@ -147,15 +146,47 @@ def _score(q, docs):
     return out
 
 
-def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None):
+def _allow_record(r, bot="", key="", self_where="", iso=None):
+    if iso is None:
+        try:
+            import datadir  # noqa: PLC0415
+        except ImportError:
+            return True
+        iso = datadir.isolator()
+    else:
+        import datadir  # noqa: PLC0415
+    if not iso.is_item_denied(r):
+        return True
+    if bot and iso.is_item_denied(r, bot):
+        return False
+    owner = datadir.item_owner_chat(r)
+    if key and iso.isolated_chat_of(key) == owner:
+        return True
+    if self_where:
+        real_self = os.path.realpath(self_where)
+        for item in datadir._read_board_rows():
+            if item.get("where") and os.path.realpath(item["where"]) == real_self:
+                return datadir.item_owner_chat(item) == owner
+    return False
+
+
+def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key=""):
     """开工要看的现成东西，一行一样；没有返回 []。before（秒）给了只看那时已有的（回放用）。"""
     q_text = task + "\n" + _written(notes)
     q = terms(q_text)
     cited = set(_NUM.findall(q_text))
     if records is None:
         records = _board_records()
+    viewer = bot or os.environ.get("CC_PROJECT", "").strip()
+    cur_key = key or os.environ.get("CC_SESSION_KEY", "").strip()
     me = os.path.realpath(self_where) if self_where else ""
+    try:
+        import datadir  # noqa: PLC0415
+        iso = datadir.isolator()
+    except ImportError:
+        iso = None
     recs = [r for r in records if r.get("where") and os.path.realpath(r["where"]) != me
+            and _allow_record(r, viewer, cur_key, self_where, iso=iso)
             and (before is None or 0 < _rec_time(r) < before)]
     cache = {}
     docs = [terms((r.get("what") or "") + " " + (r.get("short") or "") + " " + _goal_of(r["where"], cache)[1]) for r in recs]
@@ -218,12 +249,12 @@ def about_caps(cmd=None):
     return caps
 
 
-def proposal_listing(text, records=None, cmd=None):
+def proposal_listing(text, records=None, cmd=None, bot="", key=""):
     """用户这句在要方案、要加或改机制 → 提方案前要看的现成东西（系统自带能力 + 做过的同类活 + 现成做法），一行一样；否则 []。"""
     if not PROPOSAL.search(text or ""):
         return []
     rows = [f"- 系统自带：{c}" for c in about_caps(cmd)]
-    rows += [r for r in listing("", text, records=records)[1:] if not r.startswith("- 定案：")]
+    rows += [r for r in listing("", text, records=records, bot=bot, key=key)[1:] if not r.startswith("- 定案：")]
     if not rows:
         return []
     return ["你要加东西、改机制：先对一遍系统里现成有的（下面是自带能力和做过的同类活），提方案只写现成的哪样不够、差在哪；"
@@ -234,24 +265,8 @@ def _board_records():
     """任务板上做完的和进行中的活（../gate/board.py）。读不到返回 []。
     自动收起的暂停条目（auto_pruned）不是做完，是作废的暂停活，不当「上一棒」列（同 board.done_item）。"""
     try:
-        import board  # noqa: PLC0415  ws-handoff 已把 gate 目录放进 sys.path
+        import board  # noqa: PLC0415  调用方已把 gate 目录放进 sys.path
         return [r for r in board.done_records() if not r.get("auto_pruned")] + list(board.items())
-    except Exception:  # noqa: BLE001
-        return []
-
-
-def append_to(path, task=""):
-    """给交接追加本节（已有就不加，返回已有的行），返回列出的行；没有可列的或出错返回 []。"""
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-        if f"## {SECTION}" in text:
-            return [ln for ln in _sections(text, (SECTION,)).splitlines() if ln.strip()]
-        rows = listing(text, task, self_where=path)
-        if not rows:
-            return []
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(("" if text.endswith("\n") else "\n") + f"\n## {SECTION}\n" + "\n".join(rows) + "\n")
-        return rows
     except Exception:  # noqa: BLE001
         return []
 

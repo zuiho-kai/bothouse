@@ -11,6 +11,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -288,6 +289,18 @@ var wikiCronJobs = []wikiCronJob{
 	{"wiki weekly lint", "0 3 * * 0", "lint"},
 }
 
+func isSystemCronDescription(desc string) bool {
+	if desc == moodCronDesc || desc == forumCronDesc || desc == threadsCronDesc || desc == reflectorCronDesc {
+		return true
+	}
+	for _, job := range wikiCronJobs {
+		if desc == job.desc {
+			return true
+		}
+	}
+	return false
+}
+
 // SubWikiScriptFromHooks: the sub-wiki.py of an agent.closed hook command (README step 3), "" if none. A hook
 // from before sub-wiki.py (to sub-wiki.sh, now a one-line forwarder) gives the sub-wiki.py next to it.
 func SubWikiScriptFromHooks(commands []string) string {
@@ -432,6 +445,10 @@ func applyWizardWiki(res *WizardResult, env WizardEnv, req WizardRequest, projec
 	if !ok {
 		if req.Wiki != nil && *req.Wiki != (WizardWiki{}) {
 			addStep(res, "wiki", fmt.Errorf("no wiki at %s (bin/ingest.py missing): models not saved", dir), "")
+		}
+		if _, err := ProductPythonReady(env.DataDir); errors.Is(err, ErrPythonPending) { // #2353: made on the next apply
+			addStep(res, "wiki cron", nil, pythonPendingDetail(req.Language))
+			return
 		}
 		addStep(res, "wiki cron", nil, tr3(req.Language,
 			"跳过：没有主 wiki（"+dir+" 里没有 bin/ingest.py），所以没加 wiki 整理定时",

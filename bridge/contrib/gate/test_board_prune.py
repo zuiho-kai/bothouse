@@ -19,7 +19,8 @@ os.environ.setdefault("BOARD_DIR", TMP)
 # #699 D：board done/pause/wait 先问桥改状态；测试里的「没有桥」只回 transition（known=false），别的命令都失败
 NOBRIDGE = os.path.join(tempfile.mkdtemp(), "nobridge")
 with open(NOBRIDGE, "w") as _f:
-    _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\nexit 1\n')
+    _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\n'
+             '[ "$2" = check ] && { echo \'{"allowed":true,"message":"current task verified"}\'; exit 0; }\nexit 1\n')
 os.chmod(NOBRIDGE, 0o755)
 import board  # noqa: E402
 
@@ -240,7 +241,7 @@ class Timers(unittest.TestCase):
         self.log = Path(TMP) / "cc.log"
         self.log.write_text("")
         fake = Path(TMP) / "fakecc"
-        fake.write_text(f"#!{sys.executable}\nimport json, sys\nif sys.argv[2:3] == ['transition']:\n    print('{{\"known\": false}}'); sys.exit(0)\nopen({str(self.log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
+        fake.write_text(f"#!{sys.executable}\nimport json, sys\nif sys.argv[2:3] == ['transition']:\n    print('{{\"known\": false}}'); sys.exit(0)\nif sys.argv[2:3] == ['check']:\n    print('{{\"allowed\": true, \"message\": \"current task verified\"}}'); sys.exit(0)\nopen({str(self.log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
         fake.chmod(0o755)
         os.environ["CC_BIN"] = str(fake)
 
@@ -251,13 +252,13 @@ class Timers(unittest.TestCase):
         return [json.loads(x) for x in self.log.read_text().splitlines()]
 
     def test_pause_schedules_two_checks(self):
-        """聊天频道里直接 pause、没绑工作区的条目也挂（不复用要求 ws 的 schedule_stale_check）。"""
+        """聊天频道里直接 pause、没绑工作区的条目也挂。"""
         os.environ["CC_SESSION_KEY"] = "discord:100:u1"
         try:
             board.add("修登录", "-", "在做", "龙娘")
         finally:
             os.environ.pop("CC_SESSION_KEY")
-        board.main(["pause", "1", "等显卡"])
+        board.main(["pause", "1", "等显卡。能定：先停；还缺：显卡；下一棒：龙娘"])
         timers = [c for c in self.calls() if c[:2] == ["timer", "add"]]
         self.assertEqual([c[c.index("--delay") + 1] for c in timers], ["121m", "1441m"])
         for c in timers:
@@ -269,7 +270,7 @@ class Timers(unittest.TestCase):
             self.assertIn("BOARD_PR_REPO=zuiho-kai/bothouse", cmd)
         board.set_prune_conf(idle_hours=2)
         self.log.write_text("")
-        board.main(["resume", "1"]); board.main(["pause", "1"])
+        board.main(["resume", "1"]); board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
         self.assertEqual([c[c.index("--delay") + 1] for c in self.calls() if c[:2] == ["timer", "add"]], ["121m"])
 
     def test_refresh_runs_prune(self):
@@ -318,8 +319,30 @@ class Timers(unittest.TestCase):
     def test_no_sk_no_timer(self):
         # 建活现在必带归属（#2010）；这里造一条没记频道的旧条目
         board._write([{"id": 1, "what": "顺手", "where": "-", "status": "s", "who": "橘", "at": "11-25 10:00"}])
-        board.main(["pause", "1"])
+        board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
         self.assertEqual(self.calls(), [])
+
+class Goal(unittest.TestCase):
+    """#2809：没收口的长程目标不按「暂停后 24 小时」收；派出新一步就不再算暂停。"""
+
+    def test_paused_goal_is_not_pruned_for_idling(self):
+        row = {"id": 1, "what": "一直做", "paused": "12-01 09:00", "pause_why": "等出分", "at": "12-01 09:00"}
+        now = time.time()
+        self.assertIn("没汇报", board.prune_why(dict(row), [], now, {}, idle_after=-10 ** 9) or "")
+        self.assertIsNone(board.prune_why({**row, "goal": True}, [], now, {}, idle_after=-10 ** 9))
+
+    def test_next_step_unpauses(self):
+        f = Path(TMP) / "board.jsonl"
+        old = f.read_text() if f.exists() else None
+        rows = [{"id": 9001, "what": "目标", "goal": True, "paused": "12-01 09:00", "pause_why": "等出分", "at": "12-01 09:00"},
+                {"id": 9002, "what": "一步", "at": "12-01 09:00"}]
+        f.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        try:
+            self.assertTrue(board.goal_step(9001, 9002))
+            self.assertFalse(board.item_by_id(9001).get("paused"))
+        finally:
+            f.unlink() if old is None else f.write_text(old)
+
 
 if __name__ == "__main__":
     try:

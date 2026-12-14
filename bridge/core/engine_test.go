@@ -297,6 +297,16 @@ func (p *stubInlineButtonPlatform) SendWithButtons(_ context.Context, _ any, con
 	return nil
 }
 
+type stubNegotiatedQuestionPlatform struct {
+	stubInlineButtonPlatform
+}
+
+func (*stubNegotiatedQuestionPlatform) SendCard(context.Context, any, *Card) error {
+	return fmt.Errorf("rich cards were not negotiated")
+}
+
+func (*stubNegotiatedQuestionPlatform) RichCardsAvailable() bool { return false }
+
 type stubCardPlatform struct {
 	stubPlatformEngine
 	mu             sync.Mutex
@@ -2415,10 +2425,14 @@ func TestAgentSystemPrompt_MentionsAttachmentSend(t *testing.T) {
 	if !strings.Contains(prompt, "bothouse send --image") {
 		t.Fatalf("prompt missing image send instructions: %q", prompt)
 	}
-	if !strings.Contains(prompt, "bothouse send --file") {
-		t.Fatalf("prompt missing file send instructions: %q", prompt)
+	// #2907: the prompt names each send flag on one line; the full how-to is in the guide file.
+	if !strings.Contains(prompt, "--file") || !strings.Contains(prompt, BridgeGuidePath()) {
+		t.Fatalf("prompt missing file send instructions or the guide pointer: %q", prompt)
 	}
-	if !strings.Contains(prompt, "bothouse send --tts") {
+	if full, err := os.ReadFile(BridgeGuidePath()); err != nil || !strings.Contains(string(full), "--file <absolute path>") {
+		t.Fatalf("bridge guide file lacks the file send instructions (err=%v): %s", err, full)
+	}
+	if !strings.Contains(prompt, "--tts") {
 		t.Fatalf("prompt missing tts send instructions: %q", prompt)
 	}
 	if !strings.Contains(prompt, "never give only the local path") {
@@ -6666,6 +6680,16 @@ func TestSendAskQuestionPrompt_InlineButtonPlatform(t *testing.T) {
 	}
 	if p.buttonRows[0][0].Data != "askq:0:1" {
 		t.Errorf("expected askq:0:1, got %s", p.buttonRows[0][0].Data)
+	}
+}
+
+func TestSendAskQuestionPrompt_UsesNegotiatedButtonCapability(t *testing.T) {
+	e := newTestEngine()
+	p := &stubNegotiatedQuestionPlatform{}
+	qs := []UserQuestion{{Question: "Which style?", Options: []UserQuestionOption{{Label: "Casual"}}}}
+	e.sendAskQuestionPrompt(p, nil, qs, 0)
+	if len(p.buttonRows) != 1 || p.buttonRows[0][0].Data != "askq:0:1" {
+		t.Fatalf("expected the question to use negotiated button cards, got %v", p.buttonRows)
 	}
 }
 
@@ -12768,6 +12792,43 @@ func TestCmdMemory_Add_And_Show(t *testing.T) {
 	}
 }
 
+// #3203 F: in a channel folder /memory edits the member's own persona file, not the channel
+// folder's file (which is what the per-folder agent's ProjectMemoryFile returns).
+type memoryChannelRoleAgent struct {
+	stubMemoryAgentFull
+}
+
+func (a *memoryChannelRoleAgent) Name() string { return "test-memory-channel-folder" }
+
+func TestCmdMemory_ChannelFolderUsesRoleFile(t *testing.T) {
+	roleDir := t.TempDir()
+	folder := t.TempDir()
+	roleFile := filepath.Join(roleDir, "CLAUDE.md")
+	folderFile := filepath.Join(folder, "CLAUDE.md")
+
+	RegisterAgent("test-memory-channel-folder", func(map[string]any) (Agent, error) { return &stubAgent{}, nil })
+
+	p := &stubPlatformEngine{n: "test"}
+	agent := &memoryChannelRoleAgent{stubMemoryAgentFull{projectFile: roleFile}}
+	e := NewEngine("test", agent, []Platform{p}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+	sessionKey := "test:room-1:user1"
+	routeChannelFolder(e, &Message{SessionKey: sessionKey, Folder: &MessageFolder{WorkDir: folder}})
+	if _, ok := channelFolderContext(e, sessionKey); !ok {
+		t.Fatal("channel folder route not set up")
+	}
+
+	msg := &Message{SessionKey: sessionKey, Content: "/memory add role memory", ReplyCtx: "ctx"}
+	e.handleCommand(p, msg, msg.Content)
+
+	data, err := os.ReadFile(roleFile)
+	if err != nil || !strings.Contains(string(data), "role memory") {
+		t.Fatalf("role memory file = %q, err %v", data, err)
+	}
+	if _, err := os.Stat(folderFile); !os.IsNotExist(err) {
+		t.Fatalf("channel folder memory file must stay untouched, stat err = %v", err)
+	}
+}
+
 func TestCmdMemory_Add_EmptyText_ShowsUsage(t *testing.T) {
 	tmpDir := t.TempDir()
 	p := &stubPlatformEngine{n: "test"}
@@ -16082,15 +16143,16 @@ func TestAudioFormatHint(t *testing.T) {
 
 func TestAgentSystemPrompt_DocumentsAudioVideoFlags(t *testing.T) {
 	prompt := AgentSystemPrompt()
-	for _, want := range []string{"send --audio", "send --video"} {
+	for _, want := range []string{"--audio", "--video"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("AgentSystemPrompt missing %q", want)
 		}
 	}
 	// Make sure the surrounding guidance is also present so the agent
-	// doesn't silently downgrade --audio/--video to --file.
-	if !strings.Contains(prompt, "Do NOT downgrade") {
-		t.Error("AgentSystemPrompt missing the 'Do NOT downgrade' anti-regression line")
+	// doesn't silently downgrade --audio/--video to --file. Since #2907 it lives in the
+	// on-demand full text the prompt names.
+	if !strings.Contains(bridgeGuideFull(), "Do NOT downgrade") || !strings.Contains(prompt, BridgeGuidePath()) {
+		t.Error("bridge guide missing the 'Do NOT downgrade' anti-regression line, or the prompt does not name the guide")
 	}
 }
 

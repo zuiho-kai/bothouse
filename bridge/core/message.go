@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// MessageFolder is a channel's folder as a chat message states it: the folder (absolute) and its
+// extra folders. WorkDir "" = the channel has no folder; the role works in its own directory.
+type MessageFolder struct {
+	WorkDir string
+	AddDirs []string
+}
+
 // UnauthorizedAccessMessage is safe to show to an inbound sender when the
 // platform boundary rejects their identity. Keep it user-facing: do not mention
 // allow_from, user IDs, or chat IDs.
@@ -413,6 +420,18 @@ type Message struct {
 	inputTurn     *inputTurn             // local API only; never inherited by queued/platform messages
 	externalInput *externalInputDelivery // durable existing-task inbox, never set by a platform payload
 	ChannelKey    string                 // platform-provided channel identifier for workspace binding (optional)
+	// Folder (#2751): what this message says the channel's folder is right now. Only a chat
+	// message from a gateway that binds channels to folders sets it (dsh/collab cloud_web
+	// frames work_dir / add_dirs), and an empty WorkDir there means the channel has no folder.
+	// nil = the message says nothing about the folder (cron, heartbeat, button clicks, recalls,
+	// relays, other platforms, ...): the session keeps the folder it has (channel_folder.go).
+	Folder *MessageFolder
+	// Access: the permission level ("full" | "edit" | "ask" | "readonly") the channel picked for the
+	// member that gets this message; "" = none picked, the member keeps its own. Only a chat message
+	// from a gateway that sets levels per channel carries it (cloud_web frame "access"), and every
+	// such message states it, so an absent level clears. nil = the message says nothing (cron,
+	// heartbeat, button clicks, ...): the session keeps the level it has (channel_access.go).
+	Access *string
 	// LegacyChannelKey is the platform-provided channel identifier used by an
 	// older workspace-binding scope. When both keys are set, multi-workspace
 	// routing atomically migrates the legacy binding to ChannelKey.
@@ -453,7 +472,8 @@ type Message struct {
 	BackfillRan  bool
 	// burstDone: the gate collected this message's burst and its window has passed; the next
 	// applyGate judges it instead of holding it again (set by the burst timer, cleared when read).
-	burstDone   bool
+	burstDone        bool
+	isolationChecked bool
 	userText    string     // maomao fork: Content before media notes were appended — the gate's input
 	userTextSet bool       // maomao fork: userText is set (see userTextOf)
 	gateParts   []gatePart // maomao fork: the messages an idle gate burst folded into this one, as each was (gate.go)
@@ -521,6 +541,19 @@ type Message struct {
 	// response (2026-11-24 bf8654ba: Sydney admission timed out, the run was held, the job said
 	// "produced an empty response").
 	capacityHeld bool
+
+	// restartHeld: a restart drain held this turn (holdMessageForRestart journals it and the next
+	// process runs it), so it wrote no answer now; a cron job reads it instead of reporting an
+	// empty response (2026-12-07: two cron runs held at 17:00/17:36 were reported as failed and
+	// woke the failure self-check, though both ran after the restart).
+	restartHeld bool
+
+	// turnEnd: this turn's session history as it stood when the turn ended, taken
+	// before a queued `session new --after-turn` clears it. A cron job judges
+	// "replied or empty" from this, not from the live session (2026-12-04 3ef8b484:
+	// the review went out, the reset emptied the history, the job said "produced an
+	// empty response").
+	turnEnd *turnEndSnapshot
 }
 
 // EventType distinguishes different kinds of agent output.
@@ -610,6 +643,10 @@ const MetaContextCompacted = "context_compacted"
 
 // MetaToolIdentifier preserves a tool's structured name when ToolName is a generic display label.
 const MetaToolIdentifier = "tool_identifier"
+
+// MetaAlwaysAskPermission forces an EventPermissionRequest to prompt even when
+// session-wide auto-approval is active (e.g. escalating from background to foreground).
+const MetaAlwaysAskPermission = "always_ask_permission"
 
 // MetaModelRetry marks an Event (Metadata key, string: the agent's retry message) sent when the
 // agent has sat in its own model retry for a while with nothing else to show (#1536: codex backing

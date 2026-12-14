@@ -139,6 +139,7 @@ func readHandoff(home, sessionID string) (*core.SessionHandoff, error) {
 //   - turn/start: a new turn.
 type logLine struct {
 	Type string `json:"type"`
+	Seq  int    `json:"seq"`
 	Time int64  `json:"time"`
 	Data struct {
 		Content []block `json:"content"` // user/message
@@ -147,25 +148,35 @@ type logLine struct {
 		} `json:"source"`
 		Message *struct {
 			Content []block `json:"content"`
-		} `json:"message"` // assistant/message
+		} `json:"message"` // assistant/message and tool/result
 		Usage *struct {
 			InputTokens     int `json:"inputTokens"`
 			CacheReadTokens int `json:"cacheReadTokens"`
 		} `json:"usage"`
-		Summary []block `json:"summary"` // compaction/summary
+		Summary []block         `json:"summary"` // compaction/summary
+		Targets []offloadTarget `json:"targets"` // image/offload
 	} `json:"data"`
 }
 
+type offloadTarget struct {
+	Seq          int   `json:"seq"`
+	ImageIndexes []int `json:"imageIndexes"`
+}
+
 type block struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type       string `json:"type"`
+	Text       string `json:"text"`
+	Attachment *struct {
+		Bytes int `json:"bytes"`
+	} `json:"attachment"`
 }
 
 // handoffParser walks a log once, keeping what the model's context holds after
 // its newest compaction.
 type handoffParser struct {
-	h       core.SessionHandoff
-	inReply bool // the last Tail entry is an assistant reply of the running turn
+	h           core.SessionHandoff
+	inReply     bool          // the last Tail entry is an assistant reply of the running turn
+	imagesBySeq map[int][]int // seq -> base64 bytes per retained image occurrence
 }
 
 func parseHandoff(r io.Reader) (*core.SessionHandoff, error) {
@@ -200,7 +211,24 @@ func (p *handoffParser) add(l *logLine) {
 		h.Tail, p.inReply = nil, false
 		// DSH writes no post-compaction size; the next reply's usage sets it.
 		h.ContextTokens = 0
+		h.ImageBytes = 0
+		p.imagesBySeq = nil
+	case "image/offload":
+		for _, t := range l.Data.Targets {
+			imgs := p.imagesBySeq[t.Seq]
+			for _, idx := range t.ImageIndexes {
+				if idx >= 0 && idx < len(imgs) && imgs[idx] > 0 {
+					h.ImageBytes -= imgs[idx]
+					imgs[idx] = 0
+				}
+			}
+		}
+	case "tool/result":
+		if l.Data.Message != nil {
+			p.recordImages(l.Seq, l.Data.Message.Content)
+		}
 	case "user/message":
+		p.recordImages(l.Seq, l.Data.Content)
 		if l.Data.Source == nil || l.Data.Source.Kind != "user" {
 			return
 		}
@@ -231,6 +259,27 @@ func (p *handoffParser) add(l *logLine) {
 		}
 		h.Tail = append(h.Tail, e)
 		p.inReply = true
+	}
+}
+
+func (p *handoffParser) recordImages(seq int, blocks []block) {
+	var sizes []int
+	for _, b := range blocks {
+		if b.Type != "image" {
+			continue
+		}
+		n := 0
+		if b.Attachment != nil && b.Attachment.Bytes > 0 {
+			n = (b.Attachment.Bytes + 2) / 3 * 4
+		}
+		sizes = append(sizes, n)
+		p.h.ImageBytes += n
+	}
+	if seq > 0 && len(sizes) > 0 {
+		if p.imagesBySeq == nil {
+			p.imagesBySeq = make(map[int][]int)
+		}
+		p.imagesBySeq[seq] = sizes
 	}
 }
 

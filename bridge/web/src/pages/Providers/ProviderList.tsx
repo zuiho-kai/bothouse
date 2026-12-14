@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Plug, Plus, Trash2, Pencil, ExternalLink, Star, Sparkles, X, Eye, EyeOff, Check,
@@ -7,15 +7,19 @@ import {
 import { Card, Button, Badge, Modal, Input, PageHeader, EmptyState, LoadingState } from '@/components/ui';
 import {
   listGlobalProviders, addGlobalProvider, updateGlobalProvider, removeGlobalProvider,
-  fetchProviderPresets, listCCSwitchProviders, importCCSwitchProviders,
+  fetchProviderPresets, fetchBuiltinProviderPresets, listCCSwitchProviders, importCCSwitchProviders,
   type GlobalProvider, type ProviderPreset, type ProviderModel, type CCSwitchProvider,
 } from '@/api/providers';
 import { cn } from '@/lib/utils';
+import { errorMessage } from '@/components/DSHNotice';
 import { ModelInput } from '@/components/ModelInput';
-import { dshHomeUrl } from '@/lib/collabPages';
-import api from '@/api/client';
+import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/providerValidation';
 
 type Tab = 'providers' | 'presets';
+
+// Only the error box scrolls (a model-name error can list a dozen IDs): scrolling the whole form
+// would clip the model picker's dropdown.
+const modalErrorClass = 'rounded-card border border-amber-200 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-900/10 p-4 text-sm text-amber-700 dark:text-amber-400 max-h-40 overflow-y-auto break-words whitespace-pre-wrap';
 
 export default function ProviderList() {
   const { t, i18n } = useTranslation();
@@ -24,9 +28,12 @@ export default function ProviderList() {
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [loading, setLoading] = useState(true);
   const [presetsLoading, setPresetsLoading] = useState(false);
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [editProvider, setEditProvider] = useState<GlobalProvider | null>(null);
+  const [presetsUpdating, setPresetsUpdating] = useState(false);
+  const [presetsError, setPresetsError] = useState('');
+  const [editor, setEditor] = useState<{ provider: GlobalProvider; isEdit: boolean } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteConfirmation = useRef(0);
   const [showCCSwitchModal, setShowCCSwitchModal] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -38,27 +45,61 @@ export default function ProviderList() {
     setLoading(false);
   }, []);
 
-  const loadPresets = useCallback(async () => {
-    setPresetsLoading(true);
+  const updatePresets = useCallback(async () => {
+    setPresetsUpdating(true);
     try {
       const data = await fetchProviderPresets();
       setPresets(data.providers || []);
-    } catch { /* empty */ }
-    setPresetsLoading(false);
+      setPresetsError('');
+    } catch (e) {
+      setPresetsError(errorMessage(e));
+    } finally {
+      setPresetsUpdating(false);
+    }
   }, []);
+
+  const loadPresets = useCallback(async () => {
+    setPresetsLoading(true);
+    try {
+      const data = await fetchBuiltinProviderPresets();
+      setPresets(data.providers || []);
+      setPresetsError('');
+    } catch (e) {
+      setPresetsError(errorMessage(e));
+      setPresetsLoading(false);
+      return;
+    }
+    setPresetsLoading(false);
+    void updatePresets();
+  }, [updatePresets]);
 
   useEffect(() => { refresh(); }, [refresh]);
   useEffect(() => {
-    if (tab === 'presets' && presets.length === 0) loadPresets();
+    if (tab === 'presets' && presets.length === 0) void loadPresets();
   }, [tab, presets.length, loadPresets]);
 
+  const selectDeleteTarget = (name: string | null) => {
+    deleteConfirmation.current += 1;
+    setDeleteTarget(name);
+    setDeleteError('');
+  };
+
   const handleDelete = async () => {
-    if (!deleteTarget) return;
+    const target = deleteTarget;
+    if (!target) return;
+    const confirmation = deleteConfirmation.current;
+    setDeleteError('');
     try {
-      await removeGlobalProvider(deleteTarget);
+      await removeGlobalProvider(target);
       await refresh();
-    } catch { /* empty */ }
-    setDeleteTarget(null);
+      if (deleteConfirmation.current === confirmation) selectDeleteTarget(null);
+      // A confirmation reopened for the provider just deleted has nothing left to delete.
+      else setDeleteTarget(current => (current === target ? null : current));
+    } catch (e) {
+      if (deleteConfirmation.current === confirmation) {
+        setDeleteError(e instanceof Error ? e.message : String(e));
+      }
+    }
   };
 
   const handleAddFromPreset = (preset: ProviderPreset) => {
@@ -76,13 +117,12 @@ export default function ProviderList() {
       if (at !== firstAt && cfg.model) agentModels[at] = cfg.model;
       const models = cfg.models?.map(m => ({ model: m }));
       if (models?.length && at !== firstAt) agentModelLists[at] = models;
-      if (at === firstAt && models?.length) { /* stored in top-level */ }
       if (at === 'codex' && cfg.codex_config?.wire_api) {
         codex = { wire_api: cfg.codex_config.wire_api, http_headers: cfg.codex_config.http_headers };
       }
     }
 
-    setEditProvider({
+    const provider: GlobalProvider = {
       name: preset.name,
       base_url: firstAc?.base_url || '',
       model: firstAc?.model || '',
@@ -93,9 +133,8 @@ export default function ProviderList() {
       agent_models: Object.keys(agentModels).length ? agentModels : undefined,
       agent_model_lists: Object.keys(agentModelLists).length ? agentModelLists : undefined,
       codex,
-      _preset: preset,
-    } as any);
-    setShowAddModal(true);
+    };
+    setEditor({ provider, isEdit: false });
   };
 
   return (
@@ -109,7 +148,7 @@ export default function ProviderList() {
             <Button variant="secondary" onClick={() => setShowCCSwitchModal(true)}>
               <Download size={16} /> {t('globalProviders.importCCSwitch')}
             </Button>
-            <Button onClick={() => { setEditProvider(null); setShowAddModal(true); }}>
+            <Button onClick={() => setEditor({ provider: { name: '' }, isEdit: false })}>
               <Plus size={16} /> {t('globalProviders.add')}
             </Button>
           </>
@@ -118,7 +157,7 @@ export default function ProviderList() {
 
       <div className="rounded-card border border-hairline bg-surface p-4 text-sm text-ink-soft space-y-2">
         <p>{t('dshManage.providerScope')}</p>
-        <p>{t('dshManage.dshProviderScope')} <a className="text-accent-text underline" href={dshHomeUrl(undefined, api.getToken())}>{t('dshManage.openDsh')}</a> · {t('dshManage.settingsModels')}</p>
+        <p>{t('dshManage.dshProviderScope')} {t('dshManage.settingsModels')}</p>
         <p>{t('dshManage.cliScope')}</p>
       </div>
 
@@ -146,8 +185,8 @@ export default function ProviderList() {
         <ProviderGrid
           providers={providers}
           loading={loading}
-          onEdit={p => { setEditProvider(p); setShowAddModal(true); }}
-          onDelete={name => setDeleteTarget(name)}
+          onEdit={provider => setEditor({ provider, isEdit: true })}
+          onDelete={selectDeleteTarget}
           t={t}
         />
       )}
@@ -155,26 +194,28 @@ export default function ProviderList() {
         <PresetGrid
           presets={presets}
           loading={presetsLoading}
+          updating={presetsUpdating}
+          error={presetsError}
           existingNames={new Set(providers.map(p => p.name))}
           onAdd={handleAddFromPreset}
-          onRefresh={loadPresets}
+          onRefresh={presets.length === 0 ? loadPresets : updatePresets}
           t={t}
           lang={i18n.language || 'en'}
         />
       )}
 
       {/* Add/Edit Modal */}
-      {showAddModal && (
+      {editor && (
         <ProviderFormModal
-          provider={editProvider}
-          onClose={() => setShowAddModal(false)}
+          {...editor}
+          onClose={() => setEditor(null)}
           onSave={async (p) => {
-            if (editProvider?.name && providers.some(x => x.name === editProvider.name)) {
-              await updateGlobalProvider(editProvider.name, p);
+            if (editor.isEdit) {
+              await updateGlobalProvider(editor.provider.name, p);
             } else {
               await addGlobalProvider(p);
             }
-            setShowAddModal(false);
+            setEditor(null);
             await refresh();
           }}
           t={t}
@@ -182,12 +223,13 @@ export default function ProviderList() {
       )}
 
       {/* Delete confirm */}
-      <Modal open={!!deleteTarget} onClose={() => setDeleteTarget(null)} title={t('common.confirmDelete')}>
+      <Modal open={!!deleteTarget} onClose={() => selectDeleteTarget(null)} title={t('common.confirmDelete')}>
         <p className="text-sm text-ink-soft mb-4">
           {t('globalProviders.deleteHint', { name: deleteTarget })}
         </p>
+        {deleteError && <div role="alert" className={cn(modalErrorClass, 'mb-4')}>{deleteError}</div>}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
+          <Button variant="ghost" onClick={() => selectDeleteTarget(null)}>{t('common.cancel')}</Button>
           <Button variant="danger" onClick={handleDelete}>{t('common.delete')}</Button>
         </div>
       </Modal>
@@ -213,7 +255,7 @@ function ProviderGrid({
   loading: boolean;
   onEdit: (p: GlobalProvider) => void;
   onDelete: (name: string) => void;
-  t: (k: string) => string;
+  t: (k: string, opts?: any) => string;
 }) {
   if (loading) return <LoadingState label={t('common.loading')} />;
   if (providers.length === 0) {
@@ -248,6 +290,14 @@ function ProviderGrid({
               {p.thinking && (
                 <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">thinking: {p.thinking}</p>
               )}
+              {p.incomplete && (
+                <div className="mt-2"><Badge variant="warning">{t('providers.incomplete')}</Badge></div>
+              )}
+              {p.incomplete && p.missing && p.missing.length > 0 && (
+                <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">
+                  {t('providers.missingFields', { fields: formatProviderMissingFields(p.missing, t) })}
+                </p>
+              )}
             </div>
             <div className="flex gap-1 ring-1 ring-hairline rounded-control bg-surface/85 backdrop-blur-sm transition-opacity duration-base md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               <button
@@ -275,23 +325,26 @@ function ProviderGrid({
 /* ── Presets Grid ── */
 
 function PresetGrid({
-  presets, loading, existingNames, onAdd, onRefresh, t, lang,
+  presets, loading, updating, error, existingNames, onAdd, onRefresh, t, lang,
 }: {
   presets: ProviderPreset[];
   loading: boolean;
+  updating: boolean;
+  error: string;
   existingNames: Set<string>;
   onAdd: (p: ProviderPreset) => void;
   onRefresh: () => void;
   t: (k: string, opts?: any) => string;
   lang: string;
 }) {
-  if (loading) return <LoadingState label={t('common.loading')} />;
+  if (loading && presets.length === 0) return <LoadingState label={t('common.loading')} />;
   if (presets.length === 0) {
+    if (error) return <PresetLoadError message={t('globalProviders.noPresetsHint')} error={error} updating={loading || updating} onRetry={onRefresh} t={t} />;
     return (
       <div>
         <EmptyState icon={Sparkles} message={t('globalProviders.noPresets')} hint={t('globalProviders.noPresetsHint')} />
         <div className="flex justify-center">
-          <Button variant="ghost" onClick={onRefresh}>{t('common.refresh')}</Button>
+          <Button variant="ghost" onClick={onRefresh}>{t('bridge.retry')}</Button>
         </div>
       </div>
     );
@@ -299,6 +352,7 @@ function PresetGrid({
   const sorted = [...presets].sort((a, b) => a.tier - b.tier);
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {error && <div className="col-span-full"><PresetLoadError message={t('globalProviders.presetsUpdateFailed')} error={error} updating={updating} onRetry={onRefresh} t={t} /></div>}
       {sorted.map(p => {
         const added = existingNames.has(p.name);
         return (
@@ -361,6 +415,28 @@ function PresetGrid({
           </Card>
         );
       })}
+    </div>
+  );
+}
+
+function PresetLoadError({ message, error, updating, onRetry, t }: {
+  message: string;
+  error: string;
+  updating: boolean;
+  onRetry: () => void;
+  t: (k: string) => string;
+}) {
+  return (
+    <div role="alert" className="rounded-card border border-amber-200 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-900/10 p-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-amber-700 dark:text-amber-400">{message}</p>
+          <p className="mt-1 break-words text-xs text-ink-soft">{error}</p>
+        </div>
+        <Button size="sm" variant="secondary" onClick={onRetry} loading={updating} className="shrink-0">
+          {t('bridge.retry')}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -608,19 +684,19 @@ function AgentConfigEditor({
 /* ── Add/Edit Form Modal ── */
 
 function ProviderFormModal({
-  provider, onClose, onSave, t,
+  provider, isEdit, onClose, onSave, t,
 }: {
-  provider: GlobalProvider | null;
+  provider: GlobalProvider;
+  isEdit: boolean;
   onClose: () => void;
   onSave: (p: GlobalProvider) => Promise<void>;
-  t: (k: string) => string;
+  t: (k: string, opts?: any) => string;
 }) {
-  const isEdit = !!provider?.name;
-  const [form, setForm] = useState<GlobalProvider>(provider || { name: '' });
+  const [form, setForm] = useState(provider);
   const [saving, setSaving] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [perAgent, setPerAgent] = useState<Record<string, AgentConfigEntry>>(() =>
-    provider ? buildPerAgentConfigs(provider) : {},
+    buildPerAgentConfigs(provider),
   );
   const [activeAgentTab, setActiveAgentTab] = useState<string>('');
 
@@ -657,14 +733,19 @@ function ProviderFormModal({
     });
   };
 
+  const final = multiAgent ? mergePerAgentToForm(form, perAgent) : form;
+  const { error, validate, setSaveError } = useProviderFormValidation(final);
+
   const handleSubmit = async () => {
-    if (!form.name) return;
+    if (!form.name || !validate()) return;
     setSaving(true);
     try {
-      const final = multiAgent ? mergePerAgentToForm(form, perAgent) : form;
       await onSave(final);
-    } catch { /* empty */ }
-    setSaving(false);
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -713,7 +794,7 @@ function ProviderFormModal({
               {t('globalProviders.form.agentTypes')}
             </label>
             <div className="flex flex-wrap gap-2">
-              {['claudecode', 'codex', 'gemini', 'opencode', 'cursor', 'kimi', 'qoder', 'acp'].map(at => {
+              {['claudecode', 'codex', 'opencode', 'cursor', 'kimi', 'qoder', 'acp'].map(at => {
                 const selected = agents.includes(at);
                 return (
                   <button
@@ -836,6 +917,7 @@ function ProviderFormModal({
           </div>
         </div>
 
+        {error && <div role="alert" className={modalErrorClass}>{error}</div>}
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button onClick={handleSubmit} disabled={!form.name || saving}>

@@ -23,14 +23,10 @@ const leadReturnTTL = 24 * time.Hour // same as platform/discord/lead_return.go
 // platform/discord dispatchedBy: only when the lead bot itself @-s this sub. Human co-mentions
 // wake every mentioned bot directly without chaining back to the lead.
 func (p *Platform) dispatchedBy(m wireInboundMessage, mentioned bool) string {
-	lead := p.lead()
-	if !mentioned || !m.FromBot || lead == "" {
+	if !mentioned || !m.FromBot || m.UserMentionID == "" || m.UserMentionID != p.lead() {
 		return ""
 	}
-	if m.UserMentionID == lead {
-		return lead
-	}
-	return ""
+	return m.UserMentionID
 }
 
 func (p *Platform) returnToLead(rc replyContext, content string) string {

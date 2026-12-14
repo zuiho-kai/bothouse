@@ -60,10 +60,12 @@ type pendingReport struct {
 	Session   string `json:"session"`
 	Posted    bool   `json:"posted"` // the headline is already in the chat channel
 	// Held: a [report] waiting for the chat lead's acceptance (team_report_accept.go); the user
-	// has not seen it. Only ws-pass (release), ws-forward (reject) or leadAcceptTimeout end it.
+	// has not seen it. Only th ok (release), th no (reject) or leadAcceptTimeout end it.
 	Held    bool   `json:"held,omitempty"`
 	Verdict string `json:"verdict,omitempty"` // the lead's item-by-item check, or why it went back
-	Doubt   string `json:"doubt,omitempty"`   // the intent check's doubt; pass then needs the user's own words (team_report_doubt.go)
+	// PassedBy: the project that ran th ok ($CC_PROJECT); "" from an older client (reportPasser).
+	PassedBy string `json:"passed_by,omitempty"`
+	Doubt    string `json:"doubt,omitempty"` // the intent check's doubt; pass then needs the user's own words (team_report_doubt.go)
 	// Waiting: the held report says the task is blocked outside (「等外部：」, team_wait_external.go): progress,
 	// not the end. Its board item is parked and comes back by itself, so the lead's pass posts it without
 	// closing the item, and no verdict in time drops it instead of posting it unchecked (#1378).
@@ -82,6 +84,7 @@ type pendingReport struct {
 	DeliveredAt time.Time `json:"delivered_at,omitzero"`
 	Attempts    int       `json:"attempts,omitempty"`
 	LastError   string    `json:"last_error,omitempty"`
+	Exception   string    `json:"exception,omitempty"`
 }
 
 func (rec *pendingReport) delivered() bool { return !rec.DeliveredAt.IsZero() }
@@ -118,7 +121,7 @@ func (e *Engine) loadReportsLocked() map[string]*pendingReport {
 	_ = json.Unmarshal(b, &e.teamExit.reports)
 	now := time.Now()
 	for k, rec := range e.teamExit.reports {
-		if rec == nil || (rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe) {
+		if rec == nil || (rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec)) {
 			delete(e.teamExit.reports, k)
 		}
 	}
@@ -134,7 +137,7 @@ func (e *Engine) saveReportsLocked() error {
 	}
 	now := time.Now()
 	for k, rec := range e.teamExit.reports {
-		if rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe {
+		if rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec) {
 			delete(e.teamExit.reports, k)
 		}
 	}
@@ -422,6 +425,9 @@ func (e *Engine) settleReportRecord(key, text string, runErr error) {
 // completeReportDelivery records platform acceptance separately from task verification.
 // All successful paths retain the same receipt so PR800 can retry a failed board write.
 func (e *Engine) completeReportDelivery(rec *pendingReport) {
+	if !rec.Posted {
+		recordTeamTaskInterruption(e.dataDir, rec.Board, rec.Key+rec.CreatedAt.String(), time.Now())
+	}
 	if !rec.Batch && rec.Headline != "" {
 		e.exitMarkPosted(rec.Kind, rec.Board, rec.Headline)
 	}
@@ -548,7 +554,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 						continue
 					}
 				}
-				if err := e.deliverHeldReport(k, "", true); err != nil {
+				if err := e.deliverHeldReport(k, "", true); err != nil && !errors.Is(err, errHeldReportSending) {
 					slog.Error("report accept: unchecked fallback post failed; record kept", "key", k, "error", err)
 				}
 			}

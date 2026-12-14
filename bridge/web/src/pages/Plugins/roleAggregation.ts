@@ -19,8 +19,17 @@ export function getRoleKey(roleOrName: { name: string; source?: string } | strin
     if (roleOrName.includes(':')) return roleOrName;
     return `${source || 'bridge'}:${roleOrName}`;
   }
-  return `${roleOrName.source || 'bridge'}:${roleOrName.name}`;
+  const src = roleOrName.source || 'bridge';
+  // REST /roles 的 DSH 行名字本身带前缀（dsh:<id>，management_roles_dsh.go）；事件流里的不带。两种都认。
+  if (roleOrName.name.startsWith(src + ':')) return roleOrName.name;
+  return `${src}:${roleOrName.name}`;
 }
+
+/** 状态的中文叫法：页面上不露英文事件代号（#3091），展台、模拟器、会话徽章共用这一份。 */
+export const STATE_LABELS: Record<RoleEventType, string> = {
+  idle: '待机中', working: '干活中', thinking: '思考中',
+  celebrate: '交活庆祝', error: '出错', speech: '说话',
+};
 
 export const STATE_PRIORITY: Record<RoleEventType, number> = {
   error: 4,

@@ -47,6 +47,7 @@ export function apply(ctx, config = {}) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyFor(config.format, ev)),
+        signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) ctx.logger.warn(`${name}: webhook answered HTTP ${res.status}`);
     },

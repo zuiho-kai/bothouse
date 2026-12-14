@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
+import '../../../shared/interaction-feedback.css';
 import App from './App';
 import './index.css';
 import './i18n';

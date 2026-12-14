@@ -39,3 +39,14 @@ func TestStaleTimerTellsTheChat(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestMissedInternalWakeStaysOutOfChat(t *testing.T) {
+	silent := true
+	job := &TimerJob{Silent: &silent, WaitUserQuiet: true, ReplyBoard: 42}
+	if job.shouldNotifyMissed() {
+		t.Fatal("internal wake would post to chat")
+	}
+	if !(&TimerJob{Silent: &silent}).shouldNotifyMissed() {
+		t.Fatal("a user reminder without a start notice still needs a missed notice")
+	}
+}

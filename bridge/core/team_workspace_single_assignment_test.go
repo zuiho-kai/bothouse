@@ -13,7 +13,7 @@ import (
 )
 
 // #857: a second claim moved the task's state but left its original handoff and
-// session running. Reproduce through the same entry point ws-handoff calls.
+// session running. Reproduce through the same entry point th give calls.
 func TestWorkspaceActiveTaskCannotClaimAnotherWorkspace(t *testing.T) {
 	for _, working := range []bool{false, true} {
 		e, _, _ := exitFixture(t, nil)
@@ -32,7 +32,7 @@ func TestWorkspaceActiveTaskCannotClaimAnotherWorkspace(t *testing.T) {
 		s := &APIServer{engines: map[string]*Engine{"lead": e}}
 		rec := httptest.NewRecorder()
 		s.handleTeamWorkspaceClaim(rec, httptest.NewRequest(http.MethodPost, "/team/workspace/claim",
-			strings.NewReader(`{"session_key":"discord:chatA","workspace_id":"ws2","name":"工作区2","board":823}`)))
+			strings.NewReader(`{"session_key":"discord:chatA","workspace_id":"ws2","name":"工作区2","board":823,"project":"lead"}`)))
 		if rec.Code != http.StatusConflict {
 			t.Fatalf("HTTP duplicate claim = %d %s, want 409", rec.Code, rec.Body.String())
 		}
