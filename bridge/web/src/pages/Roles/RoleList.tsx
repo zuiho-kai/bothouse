@@ -167,8 +167,6 @@ export default function RoleList() {
 
   usePageRefresh(fetchRoles);
   useEffect(() => () => { requestId.current++; }, []);
-  // old links: ?manual=1 opens the manual project wizard
-  useEffect(() => { if (searchParams.get('manual') === '1') setWizardOpen(true); }, [searchParams]);
   useEffect(() => {
     // say why: the wizard shows a note instead of the page silently swapping (#3090 #3)
     if (fresh && searchParams.get('manual') !== '1') navigate('/setup?reason=unconfigured', { replace: true });

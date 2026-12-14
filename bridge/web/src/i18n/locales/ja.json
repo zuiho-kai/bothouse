@@ -136,7 +136,8 @@
   },
   "plugins": {
     "stateClientUi": "クライアント UI パッケージ",
-    "clientUiNote": "DSH が提供するもので、このパネルからは切り替えられません。"
+    "clientUiNote": "DSH が提供するもので、このパネルからは切り替えられません。",
+    "petDownloadNote": "初回起動時に GitHub からデスクトップペットのコンポーネント（約 120MB）をダウンロードします"
   },
   "desktop": {
     "channels": "チャット",

@@ -136,7 +136,8 @@
   },
   "plugins": {
     "stateClientUi": "Paquete de interfaz de cliente",
-    "clientUiNote": "Lo proporciona DSH; el panel no puede activarlo ni desactivarlo."
+    "clientUiNote": "Lo proporciona DSH; el panel no puede activarlo ni desactivarlo.",
+    "petDownloadNote": "La primera vez se descarga el componente de la mascota desde GitHub (unos 120MB)"
   },
   "desktop": {
     "channels": "Chat",

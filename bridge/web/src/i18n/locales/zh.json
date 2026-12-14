@@ -159,7 +159,8 @@
   },
   "plugins": {
     "stateClientUi": "客户端 UI 包",
-    "clientUiNote": "由 DSH 提供，面板不能开关。"
+    "clientUiNote": "由 DSH 提供，面板不能开关。",
+    "petDownloadNote": "首次开启会从 GitHub 下载桌宠组件（约 120MB）"
   },
   "roles": {
     "title": "团队与角色",
