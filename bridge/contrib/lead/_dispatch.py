@@ -79,7 +79,9 @@ def scope(words, approved=False):
             continue
         if re.search(r'^(?:请|你|帮我|麻烦你|先|只|给我|你帮我|\s)*(?:查|看|找|分析|解释|讨论|评估|研究|调查|说说|给.*方案)', clause):
             continue
-        if not approved and re.search(r'建议|考虑|如果|假如|想知道|能否|要是|好像|好奇|打算|已经|之前|昨天|刚才|想问|讨论|可否|过了|了[，,]|了$', clause):
+        if not approved and re.search(r'建议|考虑|如果|假如|想知道|能否|要是|好像|好奇|打算|已经|之前|昨天|刚才|想问|可否|过了|了[，,]|了$', clause):
+            continue
+        if not approved and '讨论' in clause and not re.match(r'^(?:请|你|帮我|给我|麻烦你|直接|\s)*(?:制作|生成|写|做)[^，,讨论]+[，,]', clause):
             continue
         if ACTION.search(NEGATIVE.sub('', clause)) and (approved or re.match(r'^(?:请|你|帮我|麻烦|先|直接|赶紧|现在|去|把|给|将|继续|接着|再|照|按|please\b)', clause, re.I) or ACTION.match(clause) or re.search(r'(?:一下|一轮.*|起来|掉|好|成.+|吧)$', clause)):
             return 'execute'

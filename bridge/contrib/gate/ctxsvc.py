@@ -1629,13 +1629,13 @@ def memory_caps(roots, own):
     if PUSH_EVERY_TURN:
         rows.append("- 每轮记忆推送：桥每轮按话题从 wiki 推相关页、定案和经验，只给标题和行尾 [#编号]，正文按页路径和行号读")
     else:  # #2243（12-08 改）：只开场和用户换话题时推，别让角色以为每轮都会推、不用自己搜
-        rows.append("- 记忆推送：只在会话开场那一轮和用户换了话题那一轮按话题推相关页（标题和行尾 [#编号]），其余轮不推；"
-                    "这是为当前会话选择资料，不能据此认定新内容发布时会实时分发。用户提到以前的事而上下文没有时，自己跑上面的查询命令，前 3 条命中直接带整节正文")
+        rows.append("- 记忆推送：只在会话开场或用户换话题时，按当前话题给助手选相关资料（标题和行尾 [#编号]）。"
+                    "接收方是助手，不能据此认定新内容发布时会实时分发给用户。操作提示：缺少上文时由助手另行执行查询命令，前 3 条命中带整节正文")
     if MEMVOTE.exists():
         night = "已配置每天 05:30 夜间结算" if FORUM_NIGHT else "夜间结算启用未核实"
         ranking = "按 Reddit best 排序，低分条折叠沉底、不删" if FORUM else "排序模块未加载"
         rows.append(f"- 记忆论坛：角色自报只记引用，不算赞。结算按引用后用户下一句是否纠正记成败，{night}。{ranking}。"
-                    f"推送的定案、经验条行尾带 10 位编号，用到哪条就 `python3 {_shown(MEMVOTE, Path('/'))} +编号` 记引用（页面和卡片的 8 位编号是取正文用的，不投）")
+                    f"操作提示：推送的定案、经验条行尾带 10 位编号，用到哪条就 `python3 {_shown(MEMVOTE, Path('/'))} +编号` 记引用（页面和卡片的 8 位编号是取正文用的，不投）")
     if PROFILE and any((roots[0] / PROFILE).glob(PROFILE_PAGE.format(key="*"))):
         rows.append(f"- 懂你画像：每人一页（{_shown(PROFILE, roots[0])}/{PROFILE_PAGE.format(key='<平台>-<账号 id>')}），"
                     "夜里从各人原话重写；谁发这条消息就推谁那页，一个会话推一次")
@@ -2084,7 +2084,7 @@ def proposal_items(text, bot="", key="", caps=()):
     if not rows:
         return []
     if caps and exp_is_user(text):
-        details = [line for block in caps for line in block["desc"].splitlines()
+        details = [line.partition("操作提示：")[0] for block in caps for line in block["desc"].splitlines()
                    if line.startswith("- ") and "llm wiki" not in line]
         rows = [rows[0], *details, *rows[1:]]
     if len(rows) == 1:

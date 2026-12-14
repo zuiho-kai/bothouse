@@ -61,6 +61,16 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.th('give', '--notes', str(path), '修改列表接口').returncode, 3)
         self.assertEqual(self.bridge_calls(), [])
 
+    def test_deliverable_can_include_discussion_without_authorizing_discussion_only(self):
+        path = self.root / 'deliverable.md'
+        for words in ('先讨论怎么做会议材料', '给我讨论一下会议材料', '给我做会议材料可以吗？'):
+            self.request(path, words)
+            self.assertEqual(self.th('give', '--notes', str(path), '制作会议材料').returncode, 3)
+        words = '给我做一张会议议程卡，留时间讨论计划。'
+        self.request(path, words)
+        result = self.th('give', '--notes', str(path), words)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_read_scope_and_quoted_approval(self):
         path = self.root / 'read.md'
         self.request(path, '查一下列表接口失败原因', '说明原因，不改代码')

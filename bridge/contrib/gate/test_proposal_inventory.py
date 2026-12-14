@@ -64,6 +64,8 @@ class ProposalInventory(unittest.TestCase):
                 self.assertIn("不能据此认定新内容发布时会实时分发", details)
                 self.assertNotIn("只派确认缺的部分", details)
                 self.assertIn("自报只记引用，不算赞", details)
+                self.assertNotIn("操作提示：", details)
+                self.assertNotIn("查询命令", details)
                 self.assertIn(expected, details)
                 self.assertNotIn("能力未核实", details)
                 if not enabled:
