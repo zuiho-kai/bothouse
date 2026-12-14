@@ -13,7 +13,7 @@ const computerUsage = `Usage: bothouse computer <install|status> [--config <path
 Computer use (the bothouse_computer_* tools, desktop app only) is off until you install its driver.
 
   install   Download the pinned cua-driver release, check its SHA-256 and install it into
-            <data_dir>/agent-tools. The desktop app starts it and lists the tools from its
+            <data_dir>/tools. The desktop app starts it and lists the tools from its
             next start on.
   status    Show whether the driver is installed, its version and path.`
 
