@@ -455,7 +455,8 @@ func queueEscalation(e *Engine, item teamTaskBoardItem, record *followRecord, no
 		slog.Warn("goal escalation queue failed", "board", item.ID, "error", err)
 		return false
 	}
-	record.EscalationID, record.Escalated = id, true
+	// Started belongs to whichever follow-up job is queued now; a claimed review leaves it set.
+	record.EscalationID, record.Escalated, record.Started = id, true, time.Time{}
 	slog.Info("goal escalated to lead", "board", item.ID, "project", target.name, "id", id)
 	return true
 }
@@ -483,16 +484,28 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 		slog.Warn("goal guard cannot read board", "error", err)
 		return true
 	}
-	if followBlocked(items)[board] {
-		return true
-	}
+	blocked := followBlocked(items)[board]
 	if strings.HasPrefix(job.Description, goalEscalateDesc) {
 		valid := false
 		err = followTransaction(e.team.dir, func(book followBook) bool {
 			record := book[board]
-			valid = record != nil && !record.Paused && record.Escalated && record.Version == job.FollowVersion && record.EscalationID == job.ID && record.Started.IsZero()
-			if valid && claim {
+			if record == nil || record.EscalationID != job.ID {
+				return false
+			}
+			if !record.Started.IsZero() {
+				return false // already delivered once
+			}
+			valid = !blocked && !record.Paused && record.Escalated && record.Version == job.FollowVersion
+			if !valid {
+				// #3065: an escalation dropped before delivery woke nobody, so it does not count;
+				// the next stall of this round can escalate again.
+				record.Escalated, record.EscalationID = false, ""
+				slog.Info("goal escalation dropped before delivery", "board", board, "id", job.ID)
+				return true
+			}
+			if claim {
 				record.Started = followNow()
+				slog.Info("goal escalation delivered", "board", board, "project", job.Project, "id", job.ID)
 				return true
 			}
 			return false
@@ -502,6 +515,9 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 			return true
 		}
 		return !valid
+	}
+	if blocked {
+		return true
 	}
 	root, ok := followRoots(items)[board]
 	if job.FollowVersion == "" {
