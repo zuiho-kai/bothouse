@@ -345,3 +345,34 @@ func TestComputerToolWindowsParamsAndInvokeMenuRefusal(t *testing.T) {
 		t.Fatalf("expected foreground-guidance error for invoke_menu activation refusal, got %v", err)
 	}
 }
+
+// #3061: the type_text card says what is about to be typed (before: only 「输入文字」).
+func TestComputerTypeTextApprovalShowsTheText(t *testing.T) {
+	enableComputerUseForTest(t)
+	typeTool, ok := tapTool("bothouse_computer_type_text")
+	if !ok {
+		t.Fatal("type_text not registered")
+	}
+	what, ask := typeTool.Approval(json.RawMessage(`{"pid":0,"text":"hello bothouse 3061\nsecond line"}`))
+	if !ask || !strings.Contains(what, "（输入文字：「hello bothouse 3061⏎second line」）") {
+		t.Fatalf("type_text approval = (%q, %v), want the text on one line", what, ask)
+	}
+	if strings.Contains(what, "\n") {
+		t.Fatalf("the card takes one line: %q", what)
+	}
+
+	long := strings.Repeat("字", 250)
+	what, _ = typeTool.Approval(json.RawMessage(`{"text":"` + long + `"}`))
+	if !strings.Contains(what, "「"+strings.Repeat("字", cuaApprovalPreviewMax)+"…」（共 250 字）") ||
+		strings.Contains(what, strings.Repeat("字", cuaApprovalPreviewMax+1)) {
+		t.Fatalf("long text not cut at %d: %q", cuaApprovalPreviewMax, what)
+	}
+
+	if what, _ = typeTool.Approval(json.RawMessage(`{"text":""}`)); !strings.HasSuffix(what, "（输入文字）") {
+		t.Fatalf("empty text keeps the plain label: %q", what)
+	}
+	clickTool, _ := tapTool("bothouse_computer_click")
+	if what, _ = clickTool.Approval(json.RawMessage(`{"pid":1,"text":"x"}`)); strings.Contains(what, "「") {
+		t.Fatalf("only type_text previews its text: %q", what)
+	}
+}

@@ -42,6 +42,9 @@ type cuaToolSpec struct {
 	needsApproval  bool
 	opLabel        string
 	foregroundOnly bool
+	// previewArg names the argument shown on the approval card after opLabel (type_text: the text to
+	// type), so the user can see what is about to happen before allowing it (#3061).
+	previewArg string
 }
 
 var cuaToolSpecs = []cuaToolSpec{
@@ -231,6 +234,7 @@ var cuaToolSpecs = []cuaToolSpec{
 		description:   "Insert text via accessibility value/selection (or background key events). Note: some native fields replace existing text instead of appending — re-read with get_window_state when appending.",
 		needsApproval: true,
 		opLabel:       "输入文字",
+		previewArg:    "text",
 		schema: objSchema(map[string]any{
 			"text":          strProp("Text to insert."),
 			"element_token": strProp("Target element_token."),
@@ -581,9 +585,38 @@ func cuaApprovalText(spec cuaToolSpec, raw json.RawMessage) string {
 		prefix = "操作电脑（前台控制）："
 	}
 	if spec.opLabel != "" {
+		if preview := cuaApprovalPreview(spec, raw); preview != "" {
+			return fmt.Sprintf("%s%s（%s：%s）", prefix, app, spec.opLabel, preview)
+		}
 		return fmt.Sprintf("%s%s（%s）", prefix, app, spec.opLabel)
 	}
 	return prefix + app
+}
+
+// cuaApprovalPreviewMax: the approval card shows at most this many characters of the previewed argument.
+const cuaApprovalPreviewMax = 200
+
+// cuaApprovalPreview quotes the spec's previewArg for the approval card (#3061: the type_text card said only
+// 「输入文字」, so the user could not tell what was about to be typed). The card takes one line: line breaks
+// show as ⏎, and a long text is cut at cuaApprovalPreviewMax characters with its full length said.
+func cuaApprovalPreview(spec cuaToolSpec, raw json.RawMessage) string {
+	if spec.previewArg == "" || len(raw) == 0 {
+		return ""
+	}
+	var args map[string]any
+	if json.Unmarshal(raw, &args) != nil {
+		return ""
+	}
+	text, _ := args[spec.previewArg].(string)
+	if text == "" {
+		return ""
+	}
+	text = strings.NewReplacer("\r\n", "⏎", "\n", "⏎", "\r", "⏎").Replace(text)
+	runes := []rune(text)
+	if len(runes) <= cuaApprovalPreviewMax {
+		return "「" + text + "」"
+	}
+	return fmt.Sprintf("「%s…」（共 %d 字）", string(runes[:cuaApprovalPreviewMax]), len(runes))
 }
 
 func cuaResolveAppName(raw json.RawMessage) string {
