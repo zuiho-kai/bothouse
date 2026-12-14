@@ -1,10 +1,29 @@
 package core
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWorkspaceStageEvidence3106(t *testing.T) {
+	for input, want := range map[string]MsgKey{
+		"甲组已查完清单，正在核对原始记录。":   MsgStagePrepared,
+		"乙组已整理完样本，正在比对数量。":    MsgStagePrepared,
+		"推了分支 debug：构建失败":     "",
+		"后台在跑 构建失败复现":         "",
+		"合并已完成，下一步做隔离验收":      MsgStageMerged,
+		"初稿已保存到 /tmp/private": MsgStageDraft,
+	} {
+		if got := workspaceStage(input); got != want {
+			t.Errorf("%q: got %q, want %q", input, got, want)
+		}
+	}
+	if reworkStage("能定：已编译；还缺：实测截图；下一棒：补对照") != MsgStageRecheck || reworkStage("还缺：原文和七图对照") != MsgStageCompare {
+		t.Fatal("rework must only describe missing evidence")
+	}
+}
 
 func TestWorkspaceStageOwnerBatch3106(t *testing.T) {
 	engine, platform := reportFixture(t)
@@ -15,7 +34,7 @@ func TestWorkspaceStageOwnerBatch3106(t *testing.T) {
 	group := stageGroup{engine.dataDir, chat}
 	for index, workspace := range []string{"ws1", "ws2"} {
 		exitBoardItemChat(t, engine, 31+index, "internal description", chat)
-		if err := engine.ClaimTeamWorkspaceTask(chat, workspace, workspace, "", "work", 31+index); err != nil {
+		if err := engine.ClaimTeamWorkspaceTask(chat, workspace, fmt.Sprintf("工作区%d", index+1), "", "work", 31+index); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -58,7 +77,7 @@ func TestWorkspaceStageReview3106(t *testing.T) {
 	engine.SetProactiveProgress(true)
 	chat := "discord:chat1"
 	group := stageGroup{engine.dataDir, chat}
-	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "workspace", "", "test", 46); err != nil {
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "test", 46); err != nil {
 		t.Fatal(err)
 	}
 	handoff := engine.workspaceOpenHandoffs(exitWSKey)[0]

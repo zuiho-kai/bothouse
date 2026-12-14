@@ -21,11 +21,16 @@ var stageRules = []struct {
 	{regexp.MustCompile(`(?:编译|构建)(?:已)?(?:通过|成功|完成)|已编好`), MsgStageBuilt},
 	{regexp.MustCompile(`(?:初稿|草稿|对比稿)(?:已(?:经)?)?(?:保存|交付|写完|写好|完成|生成)|已(?:写好|交付|生成)(?:初稿|草稿|对比稿)`), MsgStageDraft},
 	{regexp.MustCompile(`(?:用例|检查|测试|验证)(?:已|全部)?通过`), MsgStageChecked},
+	{regexp.MustCompile(`已(?:经)?(?:查完|整理完|汇总完|收齐)(?:了)?(?:清单|样本|资料|材料|数据|证据)`), MsgStagePrepared},
 }
 
 var uncertainStage = regexp.MustCompile(`不会|尚未|没有|还没|未能|并非|不是|如果|假如|计划|预计|准备|等到|能否|是否|[?？]|^(?:在做：|Bash |Read |Exec |\[report\]|\[ask\])`)
 
 func workspaceStage(text string) MsgKey {
+	text = followQuoted.ReplaceAllString(StripCode(text), " ")
+	if strings.HasPrefix(text, "推了分支 ") || strings.HasPrefix(text, "后台在跑 ") {
+		return ""
+	}
 	for _, part := range strings.FieldsFunc(text, func(ch rune) bool { return strings.ContainsRune("。；！\n", ch) }) {
 		if uncertainStage.MatchString(part) {
 			continue
@@ -37,6 +42,20 @@ func workspaceStage(text string) MsgKey {
 		}
 	}
 	return ""
+}
+
+func reworkStage(verdict string) MsgKey {
+	_, missing, found := strings.Cut(verdict, "还缺：")
+	if found {
+		missing, _, _ = strings.Cut(missing, "下一棒")
+		switch {
+		case strings.Contains(missing, "对照"), strings.Contains(missing, "对比"):
+			return MsgStageCompare
+		case strings.Contains(missing, "实测"), strings.Contains(missing, "复验"), strings.Contains(missing, "复走"), strings.Contains(missing, "验证"):
+			return MsgStageRecheck
+		}
+	}
+	return MsgStageRework
 }
 
 type stageEvent struct {
@@ -115,7 +134,7 @@ func (event stageEvent) current(chat string) bool {
 	if record == nil || !record.Held || record.CreatedAt.String() != event.claim {
 		return false
 	}
-	if event.stage == MsgStageRework {
+	if event.stage == MsgStageRework || event.stage == MsgStageRecheck || event.stage == MsgStageCompare {
 		return record.Rejected
 	}
 	return !record.delivered() && !record.sending
