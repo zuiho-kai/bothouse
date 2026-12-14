@@ -351,6 +351,10 @@ class ThTest(unittest.TestCase):
         self.assertIn("分页要带总数", Path(p.with_suffix("").as_posix() + ".原话.md").read_text(encoding="utf-8"))
         timer = next(c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"])
         self.assertIn("原话出处（程序附）", timer[timer.index("--prompt") + 1])
+        prompt = timer[timer.index("--prompt") + 1]
+        self.assertIn("咨询只引用原话中的目标", prompt)
+        self.assertIn("原话未变就从失败步骤恢复", prompt)
+        self.assertIn("送达不明先查收件记录", prompt)
 
     def test_give_still_wakes_the_workspace_when_the_export_fails(self):
         p, r = self.give_one()  # 没有会话记录文件，导出不出东西
