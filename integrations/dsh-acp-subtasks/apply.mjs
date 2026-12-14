@@ -2,6 +2,7 @@ import { readFile, writeFile, copyFile, access } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { realpathSync } from 'node:fs';
 import { checkPackage } from '../../dsh/runtime-patches/apply.mjs';
 
 // Explicit installation only. Never edits a running DSH installation by itself.
@@ -41,7 +42,8 @@ export async function apply(target) {
   return true;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// Compare real paths: install.sh calls this through its logical (possibly symlinked) dir, e.g. /tmp on macOS.
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]))) {
   if (!process.argv[2]) throw new Error('Usage: node apply.mjs <dsh run dir or dsh-acp package dir>');
   console.log(await apply(process.argv[2]) ? 'Subagent lifecycle installed; takes effect on the next ACP process start.' : 'Already installed.');
 }

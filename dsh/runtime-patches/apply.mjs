@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { constants, copyFileSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const catalog = JSON.parse(readFileSync(new URL('manifest.json', import.meta.url), 'utf8'));
 
@@ -39,7 +39,8 @@ export function steer(pkg) {
   return true;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// Compare real paths: install.sh calls this through its logical (possibly symlinked) dir, e.g. /tmp on macOS.
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]))) {
   try { console.log(steer(process.argv[2]) ? 'dsh-acp patched for steer' : 'dsh-acp steer already installed'); }
   catch (error) { console.warn(`Skipping steer (busy messages will queue): ${error.message}`); }
 }
