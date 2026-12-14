@@ -3251,3 +3251,32 @@ button.boardGroupTitle { cursor: pointer; }
   .runStrip[data-state='running'] .runIcon { animation: none; }
   :is(.boardRowMain, button.boardGroupTitle, .member, .membersFold, .sidePanelClose, .mate, .taskBoardTrigger, .popoutActions > button, .popoutRemove, .avatarOption, .room, .msgTool, .sendButton, .primaryButton, .secondaryButton, .boardTabs button):active { --bh-active-transform: none; transform: none; }
 }
+
+.roomFootHintKey {
+  font: inherit;
+  color: inherit;
+}
+
+@media (hover: none), (pointer: coarse), (max-width: 600px) {
+  .roomFootHintKey,
+  .mentionHint {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .page {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+  .page .chat {
+    border-radius: 0;
+  }
+  .composer {
+    padding: 0 8px max(8px, env(safe-area-inset-bottom, 0px));
+  }
+  .log {
+    padding-bottom: 16px;
+    scroll-padding-bottom: 16px;
+  }
+}

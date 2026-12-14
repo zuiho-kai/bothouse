@@ -160,9 +160,13 @@ export function computerName({ platform = process.platform, run = execFileSync, 
   return String(host).split('.')[0] || String(host);
 }
 
-/** This machine's address on the home network (first private IPv4 that is not the tailnet). */
+// Interfaces that are not the Wi-Fi or cable people share: containers, VMs, VPN tunnels.
+const VIRTUAL_IFACE = /^(docker|br-|veth|virbr|vmnet|bridge\d|utun|tun|tap|wg|zt|easytier|et_|vethernet|vmware|virtualbox)/i;
+
+/** This machine's address on the home network (first private non-virtual IPv4 that is not the tailnet). */
 export function lanAddress(ifaces = networkInterfaces()) {
-  for (const list of Object.values(ifaces)) {
+  for (const [name, list] of Object.entries(ifaces)) {
+    if (VIRTUAL_IFACE.test(name)) continue;
     for (const i of list ?? []) {
       if (i.internal || i.family !== 'IPv4' && i.family !== 4) continue;
       if (isLANAddress(i.address) && !isTailnetAddress(i.address)) return i.address;
@@ -170,9 +174,6 @@ export function lanAddress(ifaces = networkInterfaces()) {
   }
   return undefined;
 }
-
-// Interfaces that are not the Wi-Fi or cable people share: containers, VMs, VPN tunnels.
-const VIRTUAL_IFACE = /^(docker|br-|veth|virbr|vmnet|bridge\d|utun|tun|tap|wg|zt|easytier|et_|vethernet|vmware|virtualbox)/i;
 /**
  * #2899: the addresses another computer on the same Wi-Fi can have — this machine's own /24 (or
  * the narrower real subnet) on every private IPv4 interface, its own addresses left out. Asking
@@ -1508,7 +1509,7 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
         // the phone page then moves to the .local name when the phone can resolve it.
         const l = listener.any() ? lan?.() : undefined;
         const phoneAddress = l?.ip ? `${l.ip}:${listener.port}` : listener.any() ? listening : null;
-        const phone = phoneAddress === null ? null : { url: `http://${phoneAddress}/#c=${fresh.code}`, name: l?.ip ? l.name ?? null : null };
+        const phone = phoneAddress === null ? null : { url: `http://${phoneAddress}/#c=${fresh.code}`, name: l?.ip ? l.name ?? null : null, via: l?.ip ? 'lan' : 'tailnet' };
         if (phone !== null) phone.qr = renderQRSvg(phone.url);
         return sendJSON(res, 200, { ...fresh, listening, phone });
       }

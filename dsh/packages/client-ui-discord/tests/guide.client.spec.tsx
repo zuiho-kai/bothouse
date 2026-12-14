@@ -503,3 +503,18 @@ it('#3120 a missing CLI row reads as a verb phrase and the prompt button says wh
   expect(within(c).getByText('给 DSH CLI 接 API')).toBeTruthy()
 })
 
+it('starts folded on narrow phone viewports and expands on demand', () => {
+  const prevWidth = window.innerWidth
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+  try {
+    render(<ChannelsPage {...props(base)} />)
+    const unfold = within(card()!).getByRole('button', { name: zh.guideUnfold })
+    expect(unfold.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText(zh.guideWelcome)).toBeNull()
+    fireEvent.click(unfold)
+    expect(screen.getByText(zh.guideWelcome)).toBeTruthy()
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+  }
+})
+
