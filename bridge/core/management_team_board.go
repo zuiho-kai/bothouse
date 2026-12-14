@@ -113,6 +113,10 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 				continue
 			}
 			state, note := teamTaskBoardStateOf(it, now)
+			if state == teamTaskPaused && note == "" {
+				// The page shows whether a pause needs someone only through its reason (#3253).
+				note = teamTaskBoardReason(it.PauseWhy)
+			}
 			word, ok := teamBoardStateName[state]
 			if !ok {
 				continue
@@ -138,7 +142,12 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 					today = append(today, it)
 				}
 			}
-			for _, it := range placeTeamTaskBoard(eng.teamTaskBoardPlacer(), today) {
+			// Done items only: the open handoffs were placed with the open list above. Placed here
+			// they found no open item and came back as 「未登记」 rows under the same ids, marked
+			// done, which replaced the live rows on the page (it keys rows by id, #3253).
+			placer := eng.teamTaskBoardPlacer()
+			placer.openHandoffs = nil
+			for _, it := range placeTeamTaskBoard(placer, today) {
 				items = append(items, row(it, "done", ""))
 			}
 		}
