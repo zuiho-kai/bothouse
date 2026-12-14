@@ -65,8 +65,9 @@ it('shows the conversation model while editing the role default on demand', asyn
   expect(listModels).not.toHaveBeenCalled();
   vi.mocked(listModels).mockResolvedValue({ models: ['role-default', 'new-model'], current: 'role-default' });
   vi.mocked(setModel).mockResolvedValue({ model: 'new-model', message: 'saved' });
-  const trigger = [...container.querySelectorAll('button')].find(b => b.textContent === 'conversation-model');
-  expect(trigger).toBeDefined();
+  const trigger = container.querySelector<HTMLButtonElement>('button[title="projects.changeModel"]');
+  expect(trigger?.textContent).toContain('conversation-model');
+  expect(trigger?.textContent).toContain('projects.changeModel');
   await act(async () => trigger!.click());
   expect(listModels).toHaveBeenCalledWith('codex');
   const select = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
