@@ -46,7 +46,7 @@ func TestDiscussionExchangeOnlyOnDisagreement(t *testing.T) {
 		t.Run(scenario.second, func(t *testing.T) {
 			var calls atomic.Int32
 			peers := []discussionView{{Project: "first"}, {Project: "second"}, {Project: "unused"}}
-			views := collectDiscussion(context.Background(), peers, func(ctx context.Context, project, angle string) (string, error) {
+			views := collectDiscussion(context.Background(), peers, "A 快讲，B 详讲", func(ctx context.Context, project, angle string) (string, error) {
 				calls.Add(1)
 				if strings.Contains(angle, "最后一轮") {
 					if strings.Contains(angle, "evidence-"+project) || !strings.Contains(angle, "evidence-") {
@@ -72,15 +72,46 @@ func TestDiscussionExchangeOnlyOnDisagreement(t *testing.T) {
 	}
 }
 
+func TestDiscussionOpenExchangeAfterDecline(t *testing.T) {
+	for _, refusal := range []string{"无法满足请求。超出可提供建议的范围。", "A\n抱歉，我无法提供建议。", "A", "DECLINE", "NO_REPLY"} {
+		peers := []discussionView{{Project: "skip"}, {Project: "first"}, {Project: "second"}}
+		focus := "如何兼顾目标？"
+		views := collectDiscussion(context.Background(), peers, focus, func(ctx context.Context, project, angle string) (string, error) {
+			if project == "skip" {
+				return refusal, nil
+			}
+			if strings.Contains(angle, "最后一轮") {
+				if !strings.Contains(angle, "first") || !strings.Contains(angle, "second") {
+					t.Errorf("missing earlier views: %q", angle)
+				}
+				return "采纳对方保留目标的意见", nil
+			}
+			return "不同意删掉目标，应精简过场。" + project, nil
+		})
+		if len(views) != 3 || !discussionComplete(focus, views) {
+			t.Fatalf("expected replacement and exchange: %+v", views)
+		}
+		for index, view := range views {
+			if view.Project == "skip" && (view.Status != "declined" || view.Advice != "") {
+				t.Fatalf("counted refusal: %+v", view)
+			}
+			views[index].Followup = ""
+		}
+		if discussionComplete(focus, views) {
+			t.Fatal("incomplete exchange must remain retryable")
+		}
+	}
+}
+
 func TestDiscussionReplacesUnavailablePeer(t *testing.T) {
 	peers := []discussionView{{Project: "unavailable"}, {Project: "other"}, {Project: "replacement"}}
-	views := collectDiscussion(context.Background(), peers, func(ctx context.Context, project, angle string) (string, error) {
+	views := collectDiscussion(context.Background(), peers, "如何取舍？", func(ctx context.Context, project, angle string) (string, error) {
 		if project == "unavailable" {
 			return "partial", errors.New("not available")
 		}
 		return project, nil
 	})
-	if len(views) != 3 || !hasDiscussionAnswer(views) {
+	if len(views) != 3 || !discussionComplete("如何取舍？", views) {
 		t.Fatalf("expected one replacement: %+v", views)
 	}
 	for _, view := range views {
