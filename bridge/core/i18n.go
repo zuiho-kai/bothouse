@@ -705,6 +705,7 @@ const (
 	MsgStageBlocked           MsgKey = "MsgStageBlocked"
 	MsgStageReview            MsgKey = "MsgStageReview"
 	MsgStageRework            MsgKey = "MsgStageRework"
+	MsgDeployReports          MsgKey = "MsgDeployReports"
 	MsgStageQuiet             MsgKey = "MsgStageQuiet"
 	MsgStageReproduced        MsgKey = "MsgStageReproduced"
 	MsgStageCompared          MsgKey = "MsgStageCompared"
@@ -1465,12 +1466,19 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageBlocked:       {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
 	MsgStageReview:        {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
 	MsgStageRework:        {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
-	MsgStageQuiet:         {LangEnglish: "At least 20 minutes have passed without a new confirmed result.", LangChinese: "已过 20 分钟，暂时没有可确认的新结果。"},
-	MsgStageReproduced:    {LangEnglish: "The problem was reproduced.", LangChinese: "已复现问题。"},
-	MsgStageCompared:      {LangEnglish: "The before-and-after comparison is complete.", LangChinese: "已完成改前改后的对照。"},
-	MsgStagePrepared:      {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},
-	MsgStageRecheck:       {LangEnglish: "Returned for more verification before review.", LangChinese: "验收已退回，需补实测证据后再交。"},
-	MsgStageCompare:       {LangEnglish: "Returned for missing comparison material.", LangChinese: "验收已退回，需补对照材料后再交。"},
+	MsgDeployReports: {
+		LangChinese:            "已上线（运行版本 %s）\n%s\n仅确认运行版本已包含这些改动，实际效果需另行验证。",
+		LangTraditionalChinese: "已上線（執行版本 %s）\n%s\n僅確認執行版本已包含這些變更，實際效果需另行驗證。",
+		LangEnglish:            "Deployed in running build %s\n%s\nThis confirms inclusion only. Behavior requires separate verification.",
+		LangJapanese:           "稼働中のバージョン %s に反映済み\n%s\n変更の反映のみ確認しました。動作は別途検証が必要です。",
+		LangSpanish:            "Desplegado en la versión activa %s\n%s\nSolo se confirma la inclusión. El funcionamiento requiere una verificación aparte.",
+	},
+	MsgStageQuiet:      {LangEnglish: "At least 20 minutes have passed without a new confirmed result.", LangChinese: "已过 20 分钟，暂时没有可确认的新结果。"},
+	MsgStageReproduced: {LangEnglish: "The problem was reproduced.", LangChinese: "已复现问题。"},
+	MsgStageCompared:   {LangEnglish: "The before-and-after comparison is complete.", LangChinese: "已完成改前改后的对照。"},
+	MsgStagePrepared:   {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},
+	MsgStageRecheck:    {LangEnglish: "Returned for more verification before review.", LangChinese: "验收已退回，需补实测证据后再交。"},
+	MsgStageCompare:    {LangEnglish: "Returned for missing comparison material.", LangChinese: "验收已退回，需补对照材料后再交。"},
 	MsgStageIndependent: {
 		LangEnglish:            "Returned for testing by someone who didn't make the change.",
 		LangChinese:            "验收已退回，还需要由未参与修改的人实测。",
