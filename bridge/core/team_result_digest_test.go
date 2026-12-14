@@ -29,7 +29,18 @@ func TestResultDigestSharedOutcome(t *testing.T) {
 }
 
 func TestOnlyInternalRecoveryIsMuted(t *testing.T) {
-	if !internalRecoveryWake("[停摆唤醒] 原事项 #4 的内部暂停") || internalRecoveryWake("[停摆唤醒] 本频道任务板 #4 停了") || internalRecoveryWake("用户追问") {
-		t.Fatal("internal recovery must stay separate from questions and decisions")
+	job := &TimerJob{Prompt: "[整体跟踪] 本频道这一轮有两件活"}
+	for _, text := range []string{"没有新结论。", "已退回返工。", "【要紧吗】不急。\n【接下来】继续处理。\n【要你做的】不用。"} {
+		if !holdScheduledRecap(nil, job, text) {
+			t.Fatalf("unnecessary update: %s", text)
+		}
+	}
+	for _, text := range []string{"【要紧吗】不急。\n【接下来】发生故障。\n【要你做的】不用。", "请确认是否发布？", "这是约好的清单。第一项。第二项。第三项。"} {
+		if holdScheduledRecap(nil, job, text) {
+			t.Fatalf("important update held: %s", text)
+		}
+	}
+	if holdScheduledRecap(nil, &TimerJob{Prompt: "提醒我说一切正常"}, "一切正常。") {
+		t.Fatal("explicit reminder suppressed")
 	}
 }
