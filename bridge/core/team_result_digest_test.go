@@ -28,6 +28,25 @@ func TestResultDigestSharedOutcome(t *testing.T) {
 	}
 }
 
+func TestScheduledRecapPreservesNewContent(t *testing.T) {
+	engine, _ := reportFixture(t)
+	job := &TimerJob{ReportID: "finished"}
+	recap := "【结论】修好并上线了。\n【要紧吗】不急。\n【接下来】继续观察。\n【要你做的】不用。"
+	if holdScheduledRecap(engine, job, recap) {
+		t.Fatal("held before delivery")
+	}
+	engine.loadReportsLocked()[job.ReportID] = &pendingReport{Held: true, DeliveredAt: time.Now(), Verdict: "ok"}
+	footer := "\n\n*agent · out 10 · in 20 · ctx 14%*"
+	if !holdScheduledRecap(engine, job, recap+footer) {
+		t.Fatal("repeated delivery with footer")
+	}
+	for _, extra := range []string{"新的结果已经出来了。", "\n\n另附完整清单。", "\n请确认？"} {
+		if holdScheduledRecap(engine, job, "我验过。"+recap+extra+footer) {
+			t.Fatalf("held additional content %q", extra)
+		}
+	}
+}
+
 func TestOnlyInternalRecoveryIsMuted(t *testing.T) {
 	job := &TimerJob{Prompt: "[整体跟踪] 本频道这一轮有两件活"}
 	for _, text := range []string{"没有新结论。", "已退回返工。", "【要紧吗】不急。\n【接下来】继续处理。\n【要你做的】不用。"} {

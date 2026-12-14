@@ -2,41 +2,41 @@ package core
 
 import "encoding/json"
 
+func TeamSessionKey(platform, channel, member string, shared bool) string {
+	key := platform + ":" + channel
+	if !shared {
+		key += ":" + member
+	}
+	return key
+}
+
 type TeamRuntimeScope struct {
-	Version    int    `json:"version"`
-	Project    string `json:"project"`
-	SessionKey string `json:"session_key"`
-	Channel    string `json:"channel"`
-	TeamDir    string `json:"team_dir,omitempty"`
-	Workspace  string `json:"workspace,omitempty"`
-	Parent     string `json:"parent,omitempty"`
-	Handoff    string `json:"handoff,omitempty"`
-	Board      int    `json:"board,omitempty"`
-	Sender     string `json:"sender,omitempty"`
+	Version     int    `json:"version"`
+	Project     string `json:"project"`
+	SessionKey  string `json:"session_key"`
+	Channel     string `json:"channel"`
+	TeamDir     string `json:"team_dir,omitempty"`
+	MemoryIndex string `json:"memory_index,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
+	Parent      string `json:"parent,omitempty"`
+	Handoff     string `json:"handoff,omitempty"`
+	Board       int    `json:"board,omitempty"`
+	Sender      string `json:"sender,omitempty"`
 }
 
 func (engine *Engine) TeamRuntimeScope(sessionKey string) TeamRuntimeScope {
 	scope := TeamRuntimeScope{Version: 1, Project: engine.name, SessionKey: sessionKey, Channel: chatOf(sessionKey)}
+	scope.MemoryIndex = engine.memoryIndex
 	if engine.team != nil {
 		scope.TeamDir = engine.team.dir
 	}
 	if engine.dataDir == "" || sessionKey == "" {
 		return scope
 	}
-	key := teamChatKey(sessionKey)
-	teamWorkspaceStore.mu.Lock()
-	defer teamWorkspaceStore.mu.Unlock()
-	state, err := loadTeamWorkspacesLocked(teamWorkspacePath(engine.dataDir))
-	if err != nil {
-		return scope
-	}
-	for index := len(state.Handoffs[key]) - 1; index >= 0; index-- {
-		claim := state.Handoffs[key][index]
-		if id := teamHandoffID(claim); id != "" && teamHandoffOpen(claim) {
-			scope.Workspace, scope.Parent, scope.Handoff = key, claim.Chat, id
-			scope.Board, scope.Sender = claim.Board, claim.Sender
-			break
-		}
+	if claims := engine.workspaceOpenHandoffs(sessionKey); len(claims) > 0 {
+		claim := claims[len(claims)-1]
+		scope.Workspace, scope.Parent, scope.Handoff = teamChatKey(sessionKey), claim.Chat, teamHandoffID(claim)
+		scope.Board, scope.Sender = claim.Board, claim.Sender
 	}
 	return scope
 }

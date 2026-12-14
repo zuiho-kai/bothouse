@@ -669,9 +669,7 @@ func teamHandoffID(h TeamHandoff) string {
 	return strconv.FormatInt(h.At.UnixNano(), 10)
 }
 
-// workspaceOpenHandoffIDs returns the ids of the handoffs in work (not paused, not closed) in the
-// workspace of sessionKey, oldest first; nil for a channel with none.
-func (e *Engine) workspaceOpenHandoffIDs(sessionKey string) []string {
+func (e *Engine) workspaceOpenHandoffs(sessionKey string) []TeamHandoff {
 	if e == nil || e.dataDir == "" || sessionKey == "" {
 		return nil
 	}
@@ -682,11 +680,19 @@ func (e *Engine) workspaceOpenHandoffIDs(sessionKey string) []string {
 	if err != nil {
 		return nil
 	}
-	var ids []string
+	var claims []TeamHandoff
 	for _, h := range st.Handoffs[key] {
 		if id := teamHandoffID(h); id != "" && teamHandoffOpen(h) {
-			ids = append(ids, id)
+			claims = append(claims, h)
 		}
+	}
+	return claims
+}
+
+func (e *Engine) workspaceOpenHandoffIDs(sessionKey string) []string {
+	var ids []string
+	for _, claim := range e.workspaceOpenHandoffs(sessionKey) {
+		ids = append(ids, teamHandoffID(claim))
 	}
 	return ids
 }
@@ -709,15 +715,7 @@ func (e *Engine) workspaceHandoffID(sessionKey string) string {
 // held back as an older task's.
 func (e *Engine) staleHandoffEnv(sessionKey, id string) bool {
 	ids := e.workspaceOpenHandoffIDs(sessionKey)
-	if len(ids) == 0 {
-		return false
-	}
-	for _, x := range ids {
-		if x == id {
-			return false
-		}
-	}
-	return true
+	return len(ids) > 0 && !slices.Contains(ids, id)
 }
 
 // freshForNewTask gives a workspace session an empty context when the task it was on has ended and a
@@ -1323,12 +1321,9 @@ func teamWorkspacePlan(path, chat string, self TeamChannel, guild []TeamChannel,
 				teamWorkspaceDropLocked(st, old, pick.ID)
 			}
 			list = append(list, TeamWorkspace{Name: pick.Name, ID: pick.ID})
-			claimed[pick.ID] = chat
 			return list, "", true, pick.ID, nil
 		}
-	}
 
-	if next || len(list) == 0 {
 		// #2269: the lowest number free over the whole category pool, from 1, whichever chat
 		// channel owns each — a deleted 工作区1 is handed out again (it used to be max+1, so a
 		// freed low number never came back). A shelved workspace belongs to the pool too: its
@@ -1531,8 +1526,8 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 	// The project that works the task (taskOwner when it names a role of this bridge, else this
 	// lead's own project) cannot take it while its model is cooling.
 	worker := e
+	plat, _, _ := strings.Cut(chat, ":")
 	if taskOwner != "" {
-		plat, _, _ := strings.Cut(chat, ":")
 		for _, x := range e.watchEngines() {
 			p := x.lookupReadyPlatform(plat)
 			if taskOwner == x.name || taskOwner == x.DisplayName() {
@@ -1556,12 +1551,11 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 			taskOwner = ""
 		}
 	}
-	platform, _, _ := strings.Cut(chat, ":")
 	if taskOwner == "" {
 		// Recorded, not left to mean "the primary role": a later role switch would move the task to
 		// the new lead, and the role working it could not hand it back (#2516, 12-07 20:38).
 		taskOwner = e.name
-		if m, ok := e.lookupReadyPlatform(platform).(SelfMentioner); ok {
+		if m, ok := e.lookupReadyPlatform(plat).(SelfMentioner); ok {
 			if id := watchOwnerID(m.SelfMention()); id != "" {
 				taskOwner = id
 			}
@@ -1569,13 +1563,12 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 	}
 	// #2868: quotaDeadFor, not the deadline alone: exhausted with no reset time is refused too, and
 	// the error names who is free so the dispatcher (th prints it) can hand the work to one of them.
-	if until, dead := quotaDeadFor(worker, worker.admissionQuotaScope(worker.agent, chat, platform+":"+wsID), time.Now()); dead {
+	if until, dead := quotaDeadFor(worker, worker.admissionQuotaScope(worker.agent, chat, plat+":"+wsID), time.Now()); dead {
 		slog.Warn("team workspace claim: project has no quota, task not handed off",
 			"chat", chat, "workspace", wsID, "project", worker.name, "cooling_until", until)
 		return fmt.Errorf("team workspace claim: %s → %s: %w: %s",
 			chat, wsID, ErrTeamWorkspaceCooling, quotaDeadNotice(worker, until, chat, e.name))
 	}
-	plat, _, _ := strings.Cut(chat, ":")
 	path := teamWorkspacePath(e.dataDir)
 
 	teamWorkspaceOpMu.Lock()
@@ -1686,35 +1679,33 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 		if home != "" && home != chat {
 			return fmt.Errorf("team workspace claim: %s → %s: %w (%s's, also while free)", chat, wsID, ErrTeamWorkspaceOwned, home)
 		}
-		if owner != "" && owner != chat {
-			return fmt.Errorf("team workspace claim: %s → %s: %w (%s, until it finishes its last task)", chat, wsID, ErrTeamWorkspaceOwned, owner)
-		}
-		if c, ok := p.(TeamWorkspaceClaimer); ok {
-			ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-			claim, err := c.ClaimTeamWorkspaceChannel(ctx, teamChannelID(chat), wsID)
-			cancel()
-			if err != nil {
-				return fmt.Errorf("team workspace claim: %s → %s: %w", chat, wsID, err)
-			}
-			w.Claim = claim
-			if r, ok := p.(TeamWorkspaceReleaser); ok && owner == "" {
-				// #1492: a claim refused or failed below (closed task, unreadable state) is rolled
-				// back here; the platform's claim is undone too, or it keeps the workspace owned
-				// with no local record to release it. Only a fresh claim: one this chat already
-				// held stays its own.
-				defer func() {
-					if !committed {
-						ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-						if rerr := r.ReleaseTeamWorkspaceChannel(ctx, wsID, claim); rerr != nil {
-							slog.Warn("team workspace claim: undoing the platform claim failed", "workspace", wsID, "claim", claim, "error", rerr)
-						}
-						cancel()
-					}
-				}()
-			}
-		}
-	} else if owner != "" && owner != chat {
+	}
+	if owner != "" && owner != chat {
 		return fmt.Errorf("team workspace claim: %s → %s: %w (%s, until it finishes its last task)", chat, wsID, ErrTeamWorkspaceOwned, owner)
+	}
+	if c, ok := p.(TeamWorkspaceClaimer); ok {
+		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+		claim, err := c.ClaimTeamWorkspaceChannel(ctx, teamChannelID(chat), wsID)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("team workspace claim: %s → %s: %w", chat, wsID, err)
+		}
+		w.Claim = claim
+		if r, ok := p.(TeamWorkspaceReleaser); ok && owner == "" {
+			// #1492: a claim refused or failed below (closed task, unreadable state) is rolled
+			// back here; the platform's claim is undone too, or it keeps the workspace owned
+			// with no local record to release it. Only a fresh claim: one this chat already
+			// held stays its own.
+			defer func() {
+				if !committed {
+					ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+					if rerr := r.ReleaseTeamWorkspaceChannel(ctx, wsID, claim); rerr != nil {
+						slog.Warn("team workspace claim: undoing the platform claim failed", "workspace", wsID, "claim", claim, "error", rerr)
+					}
+					cancel()
+				}
+			}()
+		}
 	}
 
 	// A workspace still beside the chat channels (from before the workspace category) moves

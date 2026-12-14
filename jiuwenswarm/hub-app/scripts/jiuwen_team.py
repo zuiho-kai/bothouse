@@ -36,6 +36,9 @@ import tomllib
 import traceback
 import urllib.parse
 
+from team_runtime import memory_root, session_scope, topic_link
+
+RUNTIME = session_scope(os.environ)
 SESSION_KEY = os.environ.get("CC_SESSION_KEY", "")
 PROJECT = os.environ.get("CC_PROJECT", "")
 
@@ -56,10 +59,9 @@ def topic_link_path(key):
     return os.path.join(TOPICS, short_hash(key) + ".json")
 
 
-try:
-    TOPIC_LINK = json.load(open(topic_link_path(SESSION_KEY), encoding="utf-8"))
-except (OSError, ValueError):
-    TOPIC_LINK = None
+TOPIC_LINK = topic_link(RUNTIME, topic_link_path((RUNTIME or {}).get("workspace") or SESSION_KEY))
+
+
 def install_salt():
     """What makes this install's team ids its own. jiuwen gives the lead's Claude Code a session id derived from the
     team, and Claude keeps that session under the work directory, which is the same path after the app is reinstalled
@@ -188,7 +190,7 @@ ME, ROSTER = load_roles()
 if ME is None:
     sys.exit(f"jiuwen team: role {LEAD_PROJECT!r} is not a Claude Code / Codex role in {os.environ['JW_CONFIG']}")
 LEAD, LEAD_DISPLAY = ME["name"], ME["display"]
-BOARD_DIR = os.environ.get("BOARD_DIR") or (
+BOARD_DIR = (RUNTIME or {}).get("team_dir") or os.environ.get("BOARD_DIR") or (
     os.path.join(os.environ["BOTHOUSE_DATA_DIR"], "team") if os.environ.get("BOTHOUSE_DATA_DIR") else "")
 DISPLAY = {LEAD: LEAD_DISPLAY, **{m["name"]: m["display"] for m in ROSTER}}
 PROJECT_OF = {m["name"]: m["project"] for m in ROSTER}
@@ -557,6 +559,8 @@ class Topic:
         os.makedirs(TOPICS, exist_ok=True)
         link = {"team_id": TEAM_ID, "parent": CHAT_KEY, "project": LEAD_PROJECT, "title": title, "board": board_id,
                 "name": self.name, "at": time.time()}
+        if isinstance(d, dict) and d.get("handoff"):
+            link.update(parent=d["parent"], handoff=d["handoff"])
         tmp = topic_link_path(self.key) + ".tmp"
         json.dump(link, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
         os.replace(tmp, topic_link_path(self.key))
@@ -584,8 +588,7 @@ class Memory:
     rules ride along in its brief and in the lead's instructions."""
 
     def __init__(self):
-        self.wiki = os.environ.get("JW_WIKI") or (os.path.join(os.path.dirname(os.environ["JW_CONFIG"]), "wiki")
-                                                  if os.environ.get("JW_CONFIG") else "")
+        self.wiki = memory_root(RUNTIME, os.environ)
         self.dir = os.path.join(self.wiki, "team") if self.wiki else ""
 
     def search_cmd(self):

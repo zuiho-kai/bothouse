@@ -44,10 +44,17 @@ const LeadWorkspaceDutyBody = "你现在是这个团队的主角色。" + worksp
 //	MemberWorkspaceDutyBody: 「你现在是这个团队的副手，不是主角色；要拍板、升级找主角色。」
 //	MemberDutyBody line 3:   「- 该派的活照团队模式规矩派；不替主角色验收，要拍板、升级找主角色。」
 //
+// #3039 (user 12-14「agent 互相审完就定，少往你那儿推」): replay of #2662 showed the 12-10 wording still let a member
+// fix the line and then ask the user 「要不要放开限制」, because team-mode-rules said 「会缩小范围的决定不要自己定」.
+// Both places now say a contradictory line is not a scope cut. Old text, kept for history:
+//
+//	memberSelfDecide: 「能定的自己定（矛盾的验收线、自己派出去的活怎么收口、交给哪个工作区），」
+//	team-mode-rules:  「- 会缩小或改变用户原话范围的决定（砍功能、换方向等），…」
+//
 // Only the four R-ask kinds go to the lead or the user. The workspace copy drops the examples to stay
 // under teamModeInjectMaxBytes.
 const memberSelfDecideRest = "直接 th say/th give 给工作区；只有发到外面、删东西、换方向、花真钱才找主角色或用户。"
-const memberSelfDecide = "能定的自己定（矛盾的验收线、自己派出去的活怎么收口、交给哪个工作区），" + memberSelfDecideRest
+const memberSelfDecide = "能定的自己定（矛盾的验收线：守限制、改到够得着，不问放不放开限制；派出去的活怎么收口；交给哪个工作区），" + memberSelfDecideRest
 
 const MemberWorkspaceDutyBody = "你现在是这个团队的副手，不是主角色；能定的自己定，不用 th give 转包；发到外面、删东西、换方向、花真钱先问。\n" + workspaceDuty
 
