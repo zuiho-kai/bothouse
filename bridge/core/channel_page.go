@@ -92,6 +92,9 @@ func installedPluginStampPath() string {
 // restarted page writes that file again, so an installed standalone.mjs that still records no stamp is
 // restarted once, not over and over.
 func channelPageStale(p ChannelPage) bool {
+	if channelPageRuntimeChanged() {
+		return true // started with another team runtime scope (team_runtime_hub.go)
+	}
 	if strings.TrimSpace(p.Plugin) != "" {
 		return strings.TrimSpace(p.Plugin) != installedPluginStamp()
 	}
@@ -254,6 +257,9 @@ func StartChannelPage(ctx context.Context, configPath string) (ChannelPage, erro
 	home, _ := os.UserHomeDir()
 	cmd := exec.Command(node, host, "--data", data, "--port", strconv.Itoa(port), "--workspace", home)
 	cmd.Env = channelPageEnv(configPath)
+	if err := recordChannelPageRuntime(); err != nil {
+		slog.Warn("channel page: runtime scope not recorded", "error", err)
+	}
 	logf, err := os.OpenFile(channelPagePath(channelPageLog), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return ChannelPage{}, err

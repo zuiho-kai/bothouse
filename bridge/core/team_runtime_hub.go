@@ -2,6 +2,8 @@ package core
 
 import (
 	"encoding/json"
+	"os"
+	"strings"
 	"sync/atomic"
 )
 
@@ -25,10 +27,33 @@ func SetHubTeamRuntime(project, teamDir, memoryIndex string) {
 // hubTeamRuntimeEnv is appended after the inherited environment, so it replaces a CC_TEAM_RUNTIME the bridge
 // itself inherited from a role session.
 func hubTeamRuntimeEnv() []string {
+	if value := hubTeamRuntimeValue(); value != "" {
+		return []string{"CC_TEAM_RUNTIME=" + value}
+	}
+	return nil
+}
+
+func hubTeamRuntimeValue() string {
 	scope := hubTeamRuntime.Load()
 	if scope == nil {
-		return nil
+		return ""
 	}
 	encoded, _ := json.Marshal(scope)
-	return []string{"CC_TEAM_RUNTIME=" + string(encoded)}
+	return string(encoded)
+}
+
+// channelPageRuntime records the scope the running channel page was started with. The page is detached and
+// keeps the environment it started with: the setup wizard starts it before any role exists (no scope), then
+// starts the roles in the same process, so without this the page went on with the plugin defaults until it died.
+const channelPageRuntime = "standalone.runtime"
+
+func recordChannelPageRuntime() error {
+	return os.WriteFile(channelPagePath(channelPageRuntime), []byte(hubTeamRuntimeValue()+"\n"), 0o600)
+}
+
+// channelPageRuntimeChanged: the scope now differs from the one the page started with. A page with no record
+// (started by an older bridge) counts as started without a scope.
+func channelPageRuntimeChanged() bool {
+	b, _ := os.ReadFile(channelPagePath(channelPageRuntime))
+	return strings.TrimSpace(string(b)) != hubTeamRuntimeValue()
 }
