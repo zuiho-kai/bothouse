@@ -353,6 +353,7 @@ class ThTest(unittest.TestCase):
         self.assertIn("原话出处（程序附）", timer[timer.index("--prompt") + 1])
         prompt = timer[timer.index("--prompt") + 1]
         self.assertIn("咨询只引用原话中的目标", prompt)
+        self.assertIn("分项之和须符合总量", prompt)
         self.assertIn("原话未变就从失败步骤恢复", prompt)
         self.assertIn("送达不明先查收件记录", prompt)
 
