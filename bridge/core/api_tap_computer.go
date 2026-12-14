@@ -461,7 +461,7 @@ func init() {
 				return cuaApprovalText(s, args), true
 			}
 			tool.AlwaysAsk = func(args json.RawMessage) bool {
-				return s.foregroundOnly || cuaArgsRequestForeground(args)
+				return cuaRequiresForegroundApproval(s, args)
 			}
 		}
 		RegisterTapTool(tool)
@@ -562,10 +562,14 @@ func cuaMapRequestsForeground(m map[string]any) bool {
 	return false
 }
 
+func cuaRequiresForegroundApproval(spec cuaToolSpec, raw json.RawMessage) bool {
+	return spec.foregroundOnly || cuaArgsRequestForeground(raw) || (desktopOS == "windows" && spec.cuaName == "invoke_menu")
+}
+
 func cuaApprovalText(spec cuaToolSpec, raw json.RawMessage) string {
 	app := cuaResolveAppName(raw)
 	prefix := "操作电脑："
-	if spec.foregroundOnly || cuaArgsRequestForeground(raw) {
+	if cuaRequiresForegroundApproval(spec, raw) {
 		prefix = "操作电脑（前台控制）："
 	}
 	if spec.opLabel != "" {

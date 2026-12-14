@@ -325,6 +325,12 @@ func TestComputerToolWindowsParamsAndInvokeMenuRefusal(t *testing.T) {
 	if !ok {
 		t.Fatal("missing bothouse_computer_invoke_menu")
 	}
+	if !menuTool.AlwaysAsk(json.RawMessage(`{"pid":123,"window_id":456,"path":["Edit","Mark"]}`)) {
+		t.Fatal("Windows invoke_menu temporarily activates target window and must set AlwaysAsk")
+	}
+	if what, ask := menuTool.Approval(json.RawMessage(`{"pid":123,"window_id":456,"path":["Edit","Mark"]}`)); !ask || !strings.Contains(what, "操作电脑（前台控制）：") {
+		t.Fatalf("Windows invoke_menu approval = (%q, %v), want foreground warning", what, ask)
+	}
 	_, err := menuTool.HandleContent(context.Background(), TapCall{
 		Caller: TapResult{SessionKey: "discord:win"},
 		Tool:   menuTool.Name,
