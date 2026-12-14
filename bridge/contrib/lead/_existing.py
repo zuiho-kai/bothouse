@@ -174,10 +174,14 @@ def _allow_record(r, bot="", key="", self_where="", iso=None):
     return False
 
 
+def _task_finished(record):
+    return bool(record.get("done_at")) or record.get("status") == "已完成"
+
+
 def _task_scope(record):
     title = f"{record.get('what') or ''} {record.get('short') or ''}"
     kind = "调研/核查" if re.search(r"调研|核查|可行性|方案评估", title) else "事项"
-    if record.get("done_at") or record.get("status") == "已完成":
+    if _task_finished(record):
         stage = "已结束"
     elif record.get("backlog"):
         stage = "待办"
@@ -185,10 +189,10 @@ def _task_scope(record):
         stage = "已交回"
     else:
         stage = "在办"
-    return f"本方任务板·{kind}{stage}，仅作跟进线索"
+    return f"本方任务板·{kind}{stage}"
 
 
-def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key=""):
+def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key="", *, comparison=False):
     """开工要看的现成东西，一行一样；没有返回 []。before（秒）给了只看那时已有的（回放用）。"""
     q_text = _URL.sub(" ", task + "\n" + _written(notes))
     q = _goal_terms(q_text)
@@ -220,20 +224,25 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
     candidates.sort(key=lambda pair: pair[0], reverse=True)
     while candidates and len(picked) < MAX_TASKS:
         best = candidates[0][0][0]
-        seen = {bool(rec.get("done_at")) for rec in picked}
+        seen = {_task_finished(rec) for rec in picked}
         index = next((pos for pos, (rank, rec) in enumerate(candidates)
-                      if rank[0] >= best - 1 and bool(rec.get("done_at")) not in seen), 0)
+                      if rank[0] >= best - 1 and _task_finished(rec) not in seen), 0)
         picked.append(candidates.pop(index)[1])
     lines = []
-    for r in picked[:MAX_TASKS]:
-        where = r.get("where") or ""
+    for record in picked[:MAX_TASKS]:
+        state = _task_state(record, comparison=comparison) if before is None else record.get("status") or ""
+        title = record.get('short') or (record.get('what') or '')[:40]
+        scope = _task_scope(record)
+        if comparison:
+            fact = f"- 【{scope}】#{record.get('id')}「{title}」{state}。"
+            lines.append(" ".join(fact.splitlines()))
+            continue
+        where = record.get("where") or ""
         body = _goal_of(where, cache)[0]
         files = existing_files(body, os.path.realpath(where))
-        when = r.get("done_at") or r.get("at") or ""
-        state = _task_state(r) if before is None else r.get("status") or ""
-        title = r.get('short') or (r.get('what') or '')[:40]
-        line = (f"- 【{_task_scope(r)}】#{r.get('id')}「{title}」"
-                f"（{'，'.join(x for x in (state, when) if x)}）")
+        when = record.get("done_at") or record.get("at") or ""
+        line = (f"- 【{scope}，仅作跟进线索】#{record.get('id')}「{title}」"
+                f"（{'，'.join(value for value in (state, when) if value)}）")
         if where:
             line += f"：{where}"
         if files:
@@ -244,7 +253,8 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
     for (s, k), i in sorted(zip(_score(q, sdocs), range(len(sk))), key=lambda x: -x[0][0])[:MAX_SKILLS]:
         if k >= 2 and s >= SKILL_MIN:
             name, desc, path = sk[i]
-            lines.append(" ".join(f"- 【本方操作指南】现成做法 {name}：{desc[:60]}（{path}）".splitlines()))
+            source = f"- 【本方操作指南】{name}（仅供查阅）" if comparison else f"- 【本方操作指南】现成做法 {name}：{desc[:60]}（{path}）"
+            lines.append(" ".join(source.splitlines()))
     dec = [ln for ln in _sections(notes, ("旧定案",)).splitlines() if ln.strip().startswith("-") and "没搜到" not in ln and "没搜成" not in ln]
     if dec:
         lines.append(f"- 定案：交接里「旧定案（程序搜出）」节 {len(dec)} 条，开工前读")
@@ -339,7 +349,7 @@ def _comparison_source(text):
         excerpt = re.split(r"(?:和|跟|与|相对)(?:我们|咱们|本方|我方)", excerpt)[0].strip()
         if not (len(match.group()) < len(excerpt) <= 160) or re.search(r"我们|咱们|本方|我方|是否|有没有|吗|如何|怎么|能否", excerpt):
             continue
-        return f"- 【外部·用户描述】{json.dumps(excerpt, ensure_ascii=False)}。仅作比较条件，实际实现及未说明的细节未知。"
+        return f"- 【外部·用户描述】{json.dumps(excerpt, ensure_ascii=False)}。仅作比较条件，未说明的对象、时机和反馈未知，实际实现未核实。"
     return "- 【外部】没有明确归属的描述，外部情况未知。"
 
 
@@ -350,7 +360,7 @@ def proposal_listing(text, records=None, cmd=None, bot="", key="", runtime=()):
     comparing = COMPARE.search(text)
     planning = DISPATCH.search(text) or PROPOSAL.search(text)
     caps = about_caps(cmd, bot=bot)
-    leads = listing("", text, records=records, bot=bot, key=key)[1:]
+    leads = listing("", text, records=records, bot=bot, key=key, comparison=bool(comparing))[1:]
     keywords = _goal_terms(text)
     matches = [(len(keywords & terms(cap)), cap) for cap in caps]
     matches.sort(key=lambda pair: -pair[0])
@@ -358,20 +368,22 @@ def proposal_listing(text, records=None, cmd=None, bot="", key="", runtime=()):
     rows = [f"- 【本方·当前环境】{detail}" for detail in runtime if detail]
     if not (selected or leads or rows or comparing) and PROPOSAL.search(text):
         selected = caps[:3]
-    rows.extend(f"- 【本方·产品目录】{cap}" for cap in selected)
-    rows.extend(leads)
+    catalog = [f"- 【本方·产品目录】{cap}" for cap in selected]
+    rows.extend(leads + catalog if comparing else catalog + leads)
     if not rows:
         rows.append("- 【本方】系统目录和同类事项未匹配，覆盖范围未核实。")
-    guidance = "逐项核对本方现成能力的依据、接收方、触发时机和反馈。区分实现、启用和实测。任务进度、调研和指南不能证明功能可用。"
     if comparing:
         rows.insert(0, _comparison_source(text))
-        guidance += "外部仅引用用户明说的条件，其余写未知。双方证据不可互用，各项机制之间的关联也需证据。"
+        rows = [f"- [{number}] {row.removeprefix('- ')}" for number, row in enumerate(rows, 1)]
+        guidance = "比较事实可按编号逐条引用。保留各自的对象、时机和范围。未核实只表示未知。任务进度和指南不能证明功能可用。"
+    else:
+        guidance = "逐项核对本方现成能力的依据、接收方、触发时机和反馈。区分实现、启用和实测。任务进度、调研和指南不能证明功能可用。"
     if planning:
         guidance += "核对历次取舍，已有直接复用，在办接原单，未知先核查，只派确认缺的部分。"
     return [guidance] + rows
 
 
-def _task_state(record):
+def _task_state(record, *, comparison=False):
     state = [record.get("status") or ""]
     if record.get("pr_merge"):
         state.append("已合并")
@@ -386,11 +398,14 @@ def _task_state(record):
         state.append("验收退回")
     elif _ts(record.get("review_accepted_at")) and _ts(record["review_accepted_at"]) >= since:
         state.append(f"验收登记 {record['review_accepted_at']}")
-    elif record.get("returned_at"):
+    elif record.get("returned_at") and not _task_finished(record):
         state.append("已交回待验收")
-    state.append("启用未核实" if record.get("pr_merge") or record.get("deployed") else "实现和启用未核实")
-    state.append(_test_evidence(record) or "实测未核实")
-    return "，".join(filter(None, state))
+    progress = "，".join(filter(None, state))
+    capability = "启用未核实" if record.get("pr_merge") or record.get("deployed") else "实现和启用未核实"
+    evidence = _test_evidence(record) or "实测未核实"
+    if comparison:
+        return "。".join(filter(None, (progress, f"功能{capability}，{evidence}")))
+    return "，".join(filter(None, (progress, capability, evidence)))
 
 
 def _test_evidence(record):

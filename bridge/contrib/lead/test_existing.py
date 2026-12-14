@@ -44,6 +44,15 @@ class ExistingTest(unittest.TestCase):
         before = _existing._ts("2026-11-05T00:00:00+00:00")
         self.assertNotIn("#1288", "\n".join(self.rows(before=before)))
 
+    def test_comparison_limits_completed_work_to_its_scope(self):
+        self.recs[0].update(what="仿片音画对齐去卡顿调研")
+        summary = "\n".join(self.rows(comparison=True))
+        self.assertIn("调研/核查已结束", summary)
+        self.assertIn("#1288「去卡顿」已完成。功能实现和启用未核实", summary)
+        self.assertIn("实测未核实", summary)
+        self.assertNotIn(str(self.tmp), summary)
+        self.assertIn(str(self.script), "\n".join(self.rows()))
+
     def test_cited_id_is_listed(self):
         self.me.write_text(self.me.read_text() + "## 参照实现\n- 接着 #900 做\n")
         self.assertIn("#900", "\n".join(self.rows()))

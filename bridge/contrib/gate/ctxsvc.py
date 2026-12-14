@@ -1626,19 +1626,20 @@ def memory_caps(roots, own):
                     f"查：`{_search_cmd(root)}`")
     if not rows:
         return []
-    if PUSH_EVERY_TURN:
-        rows.append("- 每轮记忆推送：桥每轮按话题从 wiki 给助手推相关页、定案和经验，只给标题和行尾 [#编号]，正文按页路径和行号读")
-    else:  # #2243（12-08 改）：只开场和用户换话题时推，别让角色以为每轮都会推、不用自己搜
-        rows.append("- 记忆推送：只在会话开场或用户换话题时，按当前话题给助手选相关资料（标题和行尾 [#编号]）。"
-                    "接收方是助手，不能据此认定新内容发布时会实时分发给用户。操作提示：缺少上文时由助手另行执行查询命令，前 3 条命中带整节正文")
+    trigger = "每轮" if PUSH_EVERY_TURN else "只在会话开场或用户换话题时"
+    rows.append(f"- 记忆推送：聊天中{trigger}，按当前话题给助手选资料。不能据此认定新内容发布时会实时分发给用户。"
+                "操作提示：相关页、定案和经验只给标题和行尾 [#编号]，正文按页路径和行号读。缺少上文时由助手另行执行查询命令，前 3 条命中带整节正文")
+    if PROFILE and any((roots[0] / PROFILE).glob(PROFILE_PAGE.format(key="*"))):
+        rows.append("- 懂你画像：每人一页，夜里从本人原话重写。按发言人选其已有画像给助手参考，同一会话同一版只推一次。"
+                    f"操作提示：画像路径 {_shown(PROFILE, roots[0])}/{PROFILE_PAGE.format(key='<平台>-<账号 id>')}")
     if MEMVOTE.exists():
         night = "已配置每天 05:30 夜间结算" if FORUM_NIGHT else "夜间结算启用未核实"
-        ranking = "按 Reddit best 排序，低分条折叠沉底、不删" if FORUM else "排序模块未加载"
-        rows.append(f"- 记忆论坛：反馈对象是被引用的记忆。角色自报只记引用，不算赞。结算按引用后用户下一句是否纠正记成败，{night}。{ranking}。"
+        rows.append(f"- 记忆论坛反馈：按引用后用户下一句是否纠正，给被引用的记忆计分。角色自报只记引用，不算赞。{night}。"
                     f"操作提示：推送的定案、经验条行尾带 10 位编号，用到哪条就 `python3 {_shown(MEMVOTE, Path('/'))} +编号` 记引用（页面和卡片的 8 位编号是取正文用的，不投）")
-    if PROFILE and any((roots[0] / PROFILE).glob(PROFILE_PAGE.format(key="*"))):
-        rows.append("- 懂你画像：每人一页，夜里从各人原话重写。按发言人选取已有画像供助手参考，同一会话同一版只推一次。"
-                    f"操作提示：画像路径 {_shown(PROFILE, roots[0])}/{PROFILE_PAGE.format(key='<平台>-<账号 id>')}")
+    if FORUM:
+        rows.append("- 记忆论坛排序：记忆得分影响后续排序（Reddit best），低分记忆折叠沉底、不删。")
+    elif MEMVOTE.exists():
+        rows.append("- 记忆论坛排序：当前进程未加载排序模块，其他环境的排序情况未知。")
     body = "\n".join(rows)
     tag = hashlib.sha1(body.encode()).hexdigest()[:6]
     return [{"path": f"【记忆能力 {tag}】", "desc": (
