@@ -78,7 +78,7 @@ func thinAcceptPrompt(dataDir, wsLabel, bot, body, check string, item *teamTaskB
 		seen = "成品已标「验收中」贴给用户看了，你的结论跟在后面"
 	}
 	fmt.Fprintf(&b, "%s 工作区 %s 的「%s」交回了 #%d。%s。\n", leadAcceptMark, wsLabel, bot, item.ID, seen)
-	fmt.Fprintf(&b, "任务文件：%s（用户原话和验收标准都在里面）\n", item.Where)
+	fmt.Fprintf(&b, "任务文件：%s（用户原话和验收标准都在里面）\n本轮文字不外发。需要拍板用 th ask，真实异常用 bothouse send 明确告知。\n", item.Where)
 	b.WriteString("\n交回全文：\n" + truncateRelayMore(dataDir, "workspace-report", body, chatLeadWakeLimit) + "\n")
 	if check != "" {
 		b.WriteString("\n程序核到（只给你看）：" + check + "\n")

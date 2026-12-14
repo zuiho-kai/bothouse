@@ -816,6 +816,7 @@ def ask_user(nid, chat, text):
     r = _bridge.run("send", "-p", _team.project(), "-s", chat, "--message", text)
     if r.returncode != 0:
         die(f"#{nid} 的问题没发到聊天频道：{_bridge.why(r)}")
+    board.event(nid, "question_sent", board.item_by_id(nid) or {})
     board.ask_to_user(nid, text)
     print(f"th: #{nid} 的问题已发给用户，任务帖标了「等你」，别再说一遍；用户答了用 th again --user {nid} \"<用户原话>\"。")
 

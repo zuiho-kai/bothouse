@@ -139,6 +139,7 @@ func wakeNamed(e *Engine, chat, desc, prompt string, board int) bool {
 		ScheduledAt:   time.Now(),
 		Prompt:        prompt,
 		Description:   desc,
+		Mute:          internalRecoveryWake(prompt),
 		Silent:        &silent,
 		WaitUserQuiet: true,
 		ReplyBoard:    board,
@@ -149,6 +150,10 @@ func wakeNamed(e *Engine, chat, desc, prompt string, board int) bool {
 		return false
 	}
 	return true
+}
+
+func internalRecoveryWake(prompt string) bool {
+	return strings.HasPrefix(prompt, "[停摆唤醒] 原事项 #") || strings.HasPrefix(prompt, "[卡住唤醒]")
 }
 
 func stopDispatcherPrompt(it teamTaskBoardItem, text, note string) string {

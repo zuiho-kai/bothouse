@@ -155,6 +155,9 @@ func (e *Engine) teamTaskTurnStarted(chat string) int {
 		}
 	}
 	teamWorkspaceStore.mu.Unlock()
+	if first && e.team != nil {
+		go recordTeamTaskRequest(e.dataDir, e.team.dir, best, bestAt)
+	}
 	if first && e.timerScheduler != nil {
 		e.timerScheduler.releaseTaskTimers(best) // its own wakes that came due while it was in no workspace
 	}

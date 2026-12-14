@@ -541,6 +541,8 @@ func (e *Engine) announceChatStops(poster ChatNotePoster, st *teamChatState, cha
 			if !errors.Is(err, ErrDeliveryUnrecoverable) {
 				continue
 			}
+		} else {
+			recordTeamTaskInterruption(e.dataDir, it.ID, "stop:"+key, now)
 		}
 		st.Stopped[key] = now
 		st.StopNotices[it.ID] = notice

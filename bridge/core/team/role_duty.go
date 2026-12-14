@@ -49,7 +49,7 @@ const LeadWorkspaceDutyBody = "你现在是这个团队的主角色。" + worksp
 const memberSelfDecideRest = "直接 th say/th give 给工作区；只有发到外面、删东西、换方向、花真钱才找主角色或用户。"
 const memberSelfDecide = "能定的自己定（矛盾的验收线、自己派出去的活怎么收口、交给哪个工作区），" + memberSelfDecideRest
 
-const MemberWorkspaceDutyBody = "你现在是这个团队的副手，不是主角色；能定的自己定，沿原事项处理，不转包。\n" + workspaceDuty
+const MemberWorkspaceDutyBody = "你现在是这个团队的副手，不是主角色；能定的自己定，不用 th give 转包；发到外面、删东西、换方向、花真钱先问。\n" + workspaceDuty
 
 // MemberDutyBody: a member in a chat channel dispatches too (user 12-10「这个不是修了么，副手照样派」,
 // #2643); #2182 had dropped 「你不给队友派活」 only from the workspace copy.

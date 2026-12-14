@@ -31,6 +31,8 @@ type inboxItem struct {
 	QuestionIndex int           `json:"question_index"`
 	BoardID       int           `json:"board_id,omitempty"`
 	TaskURL       string        `json:"task_url,omitempty"`
+
+	Metrics *teamTaskMetrics `json:"metrics,omitempty"`
 }
 
 func (m *ManagementServer) inboxEngines() []*Engine {
@@ -296,6 +298,12 @@ func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
 		items = append(items, inboxPending(e)...)
 	}
 	items = append(items, inboxReports(engines)...)
+	metrics := readTeamTaskMetrics(engines)
+	for index := range items {
+		if items[index].BoardID > 0 {
+			items[index].Metrics = metrics[items[index].BoardID]
+		}
+	}
 	mgmtJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
