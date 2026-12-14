@@ -140,6 +140,13 @@ if [ -n "$DSH_DIR" ] && [ -f "$DSH_DIR/package.json" ] && [ -z "$WEB_APP" ]; the
   exit 1
 fi
 
+echo "== step: acp steer"
+if [ -n "$DSH_DIR" ]; then
+  node "$HERE/runtime-patches/apply.mjs" "$DSH_DIR/node_modules/@deepseek-ai/dsh-acp" || echo "Skipping steer (busy messages will queue)" >&2
+else
+  echo "Skipping steer: no local DSH package"
+fi
+
 echo "== step: deps"
 # Reinstall when deps are missing or package.json/pnpm-lock.yaml changed since the last install
 # (an upgrade refreshes these files in place); the stamp is a copy of both files.

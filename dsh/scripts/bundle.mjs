@@ -19,6 +19,10 @@ const core = join(dsh, '../bridge/core')
 const out = join(core, 'dsh_bundle')
 const pnpm = process.env.PNPM || 'pnpm'
 
+for (const file of ['manifest.json', 'apply.mjs', 'dsh-acp-steer.patch']) {
+  cpSync(join(dsh, 'runtime-patches', file), join(out, 'runtime-patches', file))
+}
+
 for (const dir of ['collab', 'packages']) rmSync(join(out, dir), { recursive: true, force: true })
 
 // #2185: the channel page bothouse runs without DSH (collab/standalone.mjs) needs the plugin's pure-JS npm
