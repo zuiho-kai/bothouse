@@ -647,7 +647,7 @@ type ServiceEvent =
   /** #2404: the bridge's task board changed in chat channel room_id (dsh/collab/cloudweb.mjs boardChanged). */
   | { readonly type: 'board'; readonly room_id: number }
   | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null; readonly lead_picked?: boolean }
-  | { readonly type: 'clis'; readonly cli: string }
+  | { readonly type: 'clis'; readonly cli: string; readonly login?: string }
   /** #2404: dsh/collab/plugin.mjs emits these three: accounts changed, join requests, friends. */
   | { readonly type: 'accounts' }
   | { readonly type: 'joins'; readonly joins: readonly JoinRequest[] }
@@ -1063,7 +1063,7 @@ export function createChannelSource(transport: ChannelTransport): {
   }
 
   const onEvent = (event: ServiceEvent): void => {
-    if (event.type === 'clis') { guide.onClisEvent(event.cli); return }
+    if (event.type === 'clis') { guide.onClisEvent(event.cli, event.login); return }
     pending?.events.push(event)
     set(applyEvent(snapshot, event))
     // #2404: the board is the bridge's; its change is a signal to read it again, as a whole (items leave it too).
