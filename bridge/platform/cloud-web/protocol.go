@@ -352,10 +352,7 @@ func buildSessionKey(platformName, chatID, userID string, shareInChannel bool, p
 	if chatID == "" {
 		chatID = userID
 	}
-	if shareInChannel {
-		return fmt.Sprintf("%s:%s", platformName, chatID)
-	}
-	return fmt.Sprintf("%s:%s:%s", platformName, chatID, userID)
+	return core.TeamSessionKey(platformName, chatID, userID, shareInChannel)
 }
 
 func isGroupChat(chatType string) bool {

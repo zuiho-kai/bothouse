@@ -669,9 +669,7 @@ func teamHandoffID(h TeamHandoff) string {
 	return strconv.FormatInt(h.At.UnixNano(), 10)
 }
 
-// workspaceOpenHandoffIDs returns the ids of the handoffs in work (not paused, not closed) in the
-// workspace of sessionKey, oldest first; nil for a channel with none.
-func (e *Engine) workspaceOpenHandoffIDs(sessionKey string) []string {
+func (e *Engine) workspaceOpenHandoffs(sessionKey string) []TeamHandoff {
 	if e == nil || e.dataDir == "" || sessionKey == "" {
 		return nil
 	}
@@ -682,11 +680,19 @@ func (e *Engine) workspaceOpenHandoffIDs(sessionKey string) []string {
 	if err != nil {
 		return nil
 	}
-	var ids []string
+	var claims []TeamHandoff
 	for _, h := range st.Handoffs[key] {
 		if id := teamHandoffID(h); id != "" && teamHandoffOpen(h) {
-			ids = append(ids, id)
+			claims = append(claims, h)
 		}
+	}
+	return claims
+}
+
+func (e *Engine) workspaceOpenHandoffIDs(sessionKey string) []string {
+	var ids []string
+	for _, claim := range e.workspaceOpenHandoffs(sessionKey) {
+		ids = append(ids, teamHandoffID(claim))
 	}
 	return ids
 }

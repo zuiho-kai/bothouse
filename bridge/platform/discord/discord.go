@@ -410,10 +410,7 @@ func rememberDedupID(store *sync.Map, id string) bool {
 }
 
 func buildSessionKey(channelID string, userID string, shareSessionInChannel bool) string {
-	if shareSessionInChannel {
-		return fmt.Sprintf("discord:%s", channelID)
-	}
-	return fmt.Sprintf("discord:%s:%s", channelID, userID)
+	return core.TeamSessionKey("discord", channelID, userID, shareSessionInChannel)
 }
 
 func (p *Platform) threadSessionKey(threadID, userID string) string {
