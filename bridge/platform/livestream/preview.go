@@ -57,9 +57,10 @@ func validViewerID(id string) bool {
 }
 
 type PreviewOptions struct {
-	AllowFrom string
-	Pet       string
-	Model     LocalModel
+	AllowFrom     string
+	Pet           string
+	Model         LocalModel
+	YouTubeChatID string
 }
 
 type SayCue struct {
@@ -68,8 +69,30 @@ type SayCue struct {
 	Text string `json:"text"`
 }
 
+type livePreviewSource struct {
+	Source
+	cancel context.CancelCauseFunc
+}
+
+func (source livePreviewSource) Run(ctx context.Context, ready func(), emit func(Message)) error {
+	err := source.Source.Run(ctx, ready, emit)
+	if err != nil && ctx.Err() == nil {
+		source.cancel(err)
+	}
+	return err
+}
+
 func Preview(ctx context.Context, input io.ReadCloser, preview PreviewOptions, send func(context.Context, SayCue) error) error {
-	options, err := ParseOptions("preview", map[string]any{"allow_from": preview.AllowFrom}, validViewerID)
+	var source Source = PreviewSource{Input: input}
+	validate := validViewerID
+	if preview.YouTubeChatID != "" {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		source = livePreviewSource{Source: YouTubeSource{ChatID: preview.YouTubeChatID}, cancel: cancel}
+		validate = validChannelID
+	}
+	options, err := ParseOptions(source.Name(), map[string]any{"allow_from": preview.AllowFrom}, validate)
 	if err != nil {
 		return err
 	}
@@ -80,7 +103,11 @@ func Preview(ctx context.Context, input io.ReadCloser, preview PreviewOptions, s
 	if send == nil {
 		return fmt.Errorf("preview: public broadcast required")
 	}
-	return NewRoom(PreviewSource{Input: input}, options).Run(ctx, func(ctx context.Context, reply PublicReply) error {
+	err = NewRoom(source, options).Run(ctx, func(ctx context.Context, reply PublicReply) error {
 		return send(ctx, SayCue{Type: "say", Pet: preview.Pet, Text: reply.Text})
 	})
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
 }
