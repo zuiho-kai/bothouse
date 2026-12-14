@@ -160,7 +160,8 @@
   },
   "plugins": {
     "stateClientUi": "Client UI package",
-    "clientUiNote": "Provided by DSH; the panel cannot switch it."
+    "clientUiNote": "Provided by DSH; the panel cannot switch it.",
+    "petDownloadNote": "First start downloads the desktop pet component from GitHub (about 120MB)"
   },
   "roles": {
     "title": "Team & roles",

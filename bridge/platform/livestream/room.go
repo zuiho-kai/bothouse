@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/internal/livestage"
 )
 
 type Broadcast func(context.Context, PublicReply) error
@@ -195,14 +196,30 @@ func (r *Room) dispatch(ctx context.Context, queue *Queue, broadcast Broadcast, 
 			}
 			continue
 		}
-		reply, err := r.options.Model.answer(ctx, entry)
-		if err != nil {
+		turn, topic, finish := livestage.Turn(ctx, r.options.Model.Topic)
+		err := broadcastTurn(turn, r.options.Model, topic, entry, broadcast)
+		interrupted := turn.Err() != nil
+		finish()
+		if err != nil && !interrupted {
 			r.unavailable(ctx, err)
 			return err
 		}
-		if err := broadcast(ctx, reply); err != nil {
-			r.unavailable(ctx, err)
-			return fmt.Errorf("livestream public broadcast: %w", err)
+	}
+}
+
+func broadcastTurn(ctx context.Context, model LocalModel, topic string, entry Entry, broadcast Broadcast) error {
+	if topic != model.Topic {
+		model.Topic = topic
+		if err := model.validate(); err != nil {
+			return err
 		}
 	}
+	reply, err := model.answer(ctx, entry)
+	if err != nil || ctx.Err() != nil {
+		return err
+	}
+	if err := broadcast(ctx, reply); err != nil {
+		return fmt.Errorf("livestream public broadcast: %w", err)
+	}
+	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/chenhg5/cc-connect/internal/livestage"
 	"github.com/chenhg5/cc-connect/platform/livestream"
 )
 
@@ -50,6 +51,12 @@ func runLivestreamPreview(args []string) {
 		flags.Usage()
 		os.Exit(2)
 	}
+	ctx := context.Background()
+	if options.YouTubeChatID != "" || *port > 0 {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
 	output := json.NewEncoder(os.Stdout)
 	send := func(_ context.Context, cue livestream.SayCue) error { return output.Encode(cue) }
 	if *port > 0 {
@@ -57,15 +64,20 @@ func runLivestreamPreview(args []string) {
 		client.http.Transport = &http.Transport{}
 		client.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client.http.Timeout = 20 * time.Second
-		send = client.sayLive
-	}
-	ctx := context.Background()
-	if options.YouTubeChatID != "" {
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		stage, stop, err := livestage.Follow(ctx, *port, options.Pet, options.Model.Topic)
+		if err != nil {
+			if ctx.Err() == nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
 		defer stop()
+		ctx = stage
+		send = client.sayLive
+		fmt.Fprintln(os.Stderr, "livestream-preview: following stage transitions")
 	}
-	if err := livestream.Preview(ctx, os.Stdin, options, send); err != nil && ctx.Err() == nil {
+	if err := livestream.Preview(ctx, os.Stdin, options, send); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -94,7 +106,7 @@ func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) 
 	if err := client.sendJSON(request, &receipt); err != nil {
 		return errors.New("local live cue failed: check the active preview, pet and voice service")
 	}
-	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 1 {
+	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 2 {
 		return errors.New("local preview did not confirm delivery to the selected pet")
 	}
 	return nil

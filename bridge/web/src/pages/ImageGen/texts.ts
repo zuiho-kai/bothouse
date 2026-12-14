@@ -9,6 +9,8 @@ export interface ImageGenTexts {
   misconfiguredHint: string
   providersHint: string
   restartNote: string
+  sample: string
+  openSystem: string
   promptLabel: string
   promptPlaceholder: string
   draw: string
@@ -37,6 +39,8 @@ const zh: ImageGenTexts = {
   misconfiguredHint: '配置里有一项没法照做（下面那行是原因）。改好 config.toml 后重启 bothouse。',
   providersHint: '只支持 OpenAI 兼容的 /images/generations 接口，一次画一张。',
   restartNote: '改完配置要重启 bothouse 才生效（管理面板「系统 → 重启」）。',
+  sample: '查看配置示例。已有同名设置时请修改原来的值，密钥只填在本机。',
+  openSystem: '改好后前往系统页',
   promptLabel: '提示词',
   promptPlaceholder: '例如：一只戴眼镜的橘猫，像素头像，纯色背景',
   draw: '生成一张',
@@ -65,6 +69,8 @@ const en: ImageGenTexts = {
   misconfiguredHint: 'A setting in config.toml cannot be honoured (the reason is the line below). Fix it and restart bothouse.',
   providersHint: 'Only OpenAI-compatible /images/generations endpoints are supported; one picture at a time.',
   restartNote: 'Config changes need a restart of bothouse (System → Restart in this panel).',
+  sample: 'View sample settings. Update existing sections in place and keep your key on this machine.',
+  openSystem: 'Open System after editing',
   promptLabel: 'Prompt',
   promptPlaceholder: 'e.g. an orange cat with glasses, pixel avatar, flat background',
   draw: 'Draw one',
@@ -93,6 +99,8 @@ const ja: ImageGenTexts = {
   misconfiguredHint: 'config.toml の設定をそのまま使えません（理由は下の行）。直して bothouse を再起動してください。',
   providersHint: 'OpenAI 互換の /images/generations のみ対応。一度に 1 枚です。',
   restartNote: '設定の変更は bothouse の再起動が必要です（「システム → 再起動」）。',
+  sample: '設定例を表示。既存の項目は上書きし、キーはローカルでのみ入力します。',
+  openSystem: '編集後にシステム画面へ',
   promptLabel: 'プロンプト',
   promptPlaceholder: '例：眼鏡をかけたオレンジ色の猫、ピクセルアバター、無地の背景',
   draw: '1 枚描く',

@@ -13,6 +13,7 @@ import {
 import { listProjects, shownNames, type ProjectSummary } from '@/api/projects';
 import { listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { cn } from '@/lib/utils';
+import { withBase } from '@/lib/basePath';
 
 type Tab = 'local' | 'recommended';
 
@@ -121,6 +122,9 @@ export default function SkillList() {
         )}
       </div>
 
+      {!loading && !activeProject && (
+        <a className="inline-flex rounded-control bg-accent px-3 py-2 text-sm text-white dark:text-black" href={withBase('/setup?add=1')}>{t('nav.addRole')}</a>
+      )}
       {tab === 'local' && (
         <LocalSkills
           projects={projects}
@@ -128,6 +132,7 @@ export default function SkillList() {
           current={current}
           activeProject={activeProject}
           onSelectProject={setActiveProject}
+          onBrowse={() => setTab('recommended')}
           loading={loading}
           t={t}
           managed={managed}
@@ -153,13 +158,14 @@ export default function SkillList() {
 /* ── Local Skills ── */
 
 function LocalSkills({
-  projects, shown, current, activeProject, onSelectProject, loading, t, managed, pending, refresh,
+  projects, shown, current, activeProject, onSelectProject, onBrowse, loading, t, managed, pending, refresh,
 }: {
   projects: ProjectSkills[];
   shown: (name: string) => string;
   current?: ProjectSkills;
   activeProject: string;
   onSelectProject: (name: string) => void;
+  onBrowse: () => void;
   loading: boolean;
   t: (k: string, opts?: any) => string;
   managed: ManagedSkill[];
@@ -188,7 +194,7 @@ function LocalSkills({
   if (projects.length === 0) {
     return (
       <div className="rounded-card bg-surface p-8 border border-hairline">
-        <EmptyState message={t('skills.noSkills')} hint={t('skills.noSkillsHint')} icon={Puzzle} />
+        <EmptyState message={t('roles.noRoles')} hint={t('roles.addNewRoleHint')} icon={Puzzle} />
       </div>
     );
   }
@@ -244,7 +250,10 @@ function LocalSkills({
             )}
 
             {(!current.skills || current.skills.length === 0) ? (
-              <p className="mb-2 text-sm text-ink-mute">{t('skills.emptyProject')}</p>
+              <div className="space-y-2">
+                <p className="text-sm text-ink-mute">{t('skills.emptyProject')}</p>
+                <Button size="sm" onClick={onBrowse}>{t('skills.tab.recommended')}</Button>
+              </div>
             ) : (
               <div className="space-y-2">
                 {current.skills.map(s => (

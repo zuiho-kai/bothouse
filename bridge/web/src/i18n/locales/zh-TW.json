@@ -139,7 +139,8 @@
   },
   "plugins": {
     "stateClientUi": "用戶端 UI 套件",
-    "clientUiNote": "由 DSH 提供，面板無法開關。"
+    "clientUiNote": "由 DSH 提供，面板無法開關。",
+    "petDownloadNote": "首次開啟會從 GitHub 下載桌寵元件（約 120MB）"
   },
   "desktop": {
     "channels": "聊天",
