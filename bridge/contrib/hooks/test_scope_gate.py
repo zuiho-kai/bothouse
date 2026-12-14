@@ -110,5 +110,70 @@ class ScopeGate(unittest.TestCase):
                 os.environ["CC_PROJECT"] = old
 
 
+
+def lines(*msgs):
+    return [json.dumps({"type": "user", "message": {"role": "user", "content": m}}, ensure_ascii=False) + "\n" for m in msgs]
+
+
+HANDOFF = ('[bothouse sender_id=handoff sender_name="handoff" platform=discord chat_id=9]\n'
+           "## 用户原话\n- 17:50「搞什么狗屎，炸了唤醒llm自己修啊」\n## 验收标准\n1. 盘满也叫得醒")
+
+
+class ScopeGateV2(unittest.TestCase):
+    """第二版：看来路（用户原话 + 判官），不看这轮谁叫醒（#3045 12-14 晚续）。"""
+
+    def v2(self, cmd, msgs, verdict=("serve", "炸了唤醒llm自己修啊", "兜底定时就是这句要的"), boom=False):
+        calls = []
+
+        def judge(c, words, woke, task):
+            calls.append(words)
+            if boom:
+                raise TimeoutError("timed out")
+            return verdict
+        return g.decide_v2(cmd, lines(*msgs), "/tmp", bots=set(), judge=judge), calls
+
+    def test_task_need_in_system_turn_passes(self):
+        why, calls = self.v2('bothouse cron add -p maomao --cron "*/10 * * * *" --exec /x/disk_guard.sh', [HANDOFF, TIMER])
+        self.assertIsNone(why)
+        self.assertTrue(any("炸了唤醒llm" in w for w in calls[0]))
+
+    def test_extra_refused_without_asking_user(self):
+        why, _ = self.v2('board add "judge 测试 4 条红" p s 橘', [HANDOFF, TIMER], verdict=("extra", "", "顺手发现的"))
+        self.assertIn("别拿去问用户", why or "")
+        self.assertIn("todo.md", why)
+
+    def test_no_user_words_refused_without_judge(self):
+        why, calls = self.v2('th give --notes /x.md "a"', [TIMER])
+        self.assertIn("找不到用户的原话", why or "")
+        self.assertEqual(calls, [])
+
+    def test_made_up_quote_refused(self):
+        why, _ = self.v2("bothouse cron add x", [HANDOFF, TIMER], verdict=("serve", "用户说过要每小时回看", "x"))
+        self.assertIn("找不到", why or "")
+
+    def test_owner_turn_with_quote_passes_like_v1(self):
+        why, calls = self.v2('th give --notes /x.md "盘前卡的现价和挂单表对不上，修一下"', [OWNER])
+        self.assertIsNone(why)
+        self.assertEqual(calls, [])
+
+    def test_judge_down_falls_back_to_v1(self):
+        why, _ = self.v2("bothouse cron add x", [HANDOFF, TIMER], boom=True)
+        self.assertIn("不是用户发话", why or "")
+        self.assertIn("再跑一次", why)
+
+    def test_tool_path_in_variable_is_seen(self):
+        self.assertEqual(g.actions('BD=/a/lead/board; out=$($BD add "x" p s 橘)'), ["board add"])
+
+    def test_mode_v1_switch(self):
+        d = tempfile.mkdtemp()
+        old = g.MODE_FILE
+        try:
+            g.MODE_FILE = os.path.join(d, "mode")
+            self.assertEqual(g.mode(), "v2")
+            open(g.MODE_FILE, "w").write("v1\n")
+            self.assertEqual(g.mode(), "v1")
+        finally:
+            g.MODE_FILE = old
+
 if __name__ == "__main__":
     unittest.main()
