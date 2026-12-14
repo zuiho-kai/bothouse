@@ -269,6 +269,18 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	}
 
 	isSilent := isSilentReply(baseResponse)
+	if turn.input == nil && e.team != nil && event.Error == nil {
+		turn.state.mu.Lock()
+		jobID := turn.state.currentJobID
+		turn.state.mu.Unlock()
+		var job *TimerJob
+		if jobID != "" && e.timerScheduler != nil && e.timerScheduler.store != nil {
+			job = e.timerScheduler.store.Get(jobID)
+		}
+		if followEvent(e, turn.sessionKey, firstNonEmpty(jobID, turn.msgID), baseResponse, e.replyTaskBoard(turn.msgID), false, job) {
+			isSilent = true
+		}
+	}
 	if !isSilent && turn.input == nil && event.Error == nil {
 		turn.state.mu.Lock()
 		scheduled, jobID := turn.state.turnScheduled, turn.state.currentJobID

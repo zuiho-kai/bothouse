@@ -205,6 +205,18 @@ func TestMCPServersForCLIComputerGating(t *testing.T) {
 		t.Fatalf("acp/dsh on desktop args = %+v", got)
 	}
 
+	// #2989: --computer only when the bridge started the installed driver
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "claudecode"); len(got) != 1 || strings.Contains(strings.Join(got[0].Args, " "), "--computer") {
+		t.Fatalf("computer use not installed must not mount --computer: %+v", got)
+	}
+	oldComputer := computerUse
+	t.Cleanup(func() { computerUse = oldComputer })
+	computerUse = func() bool { return true }
+	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "claudecode"); len(got) != 1 || !strings.Contains(strings.Join(got[0].Args, " "), "--computer") {
+		t.Fatalf("installed computer use must mount --computer: %+v", got)
+	}
+	computerUse = oldComputer
+
 	isDesktop = func() bool { return false }
 	if got := MCPServersForCLI(Scope{WorkDir: "/w"}, "claudecode"); got != nil {
 		t.Fatalf("non-desktop outside channel must not mount tools: %+v", got)

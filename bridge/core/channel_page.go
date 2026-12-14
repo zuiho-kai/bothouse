@@ -92,6 +92,9 @@ func installedPluginStampPath() string {
 // restarted page writes that file again, so an installed standalone.mjs that still records no stamp is
 // restarted once, not over and over.
 func channelPageStale(p ChannelPage) bool {
+	if channelPageRuntimeChanged() {
+		return true // started with another team runtime scope (team_runtime_hub.go)
+	}
 	if strings.TrimSpace(p.Plugin) != "" {
 		return strings.TrimSpace(p.Plugin) != installedPluginStamp()
 	}
@@ -110,8 +113,13 @@ func stopStaleChannelPage(p ChannelPage) bool {
 	if owner, ok := channelPageHoldsChannels(); !ok || owner.PID != p.PID {
 		return false
 	}
-	slog.Info("channel page: the plugin was updated since it started, restarting it on the new code",
-		"pid", p.PID, "running", p.Plugin, "installed", installedPluginStamp())
+	if channelPageRuntimeChanged() {
+		slog.Info("channel page: the team runtime scope changed since it started, restarting it on the new scope",
+			"pid", p.PID)
+	} else {
+		slog.Info("channel page: the plugin was updated since it started, restarting it on the new code",
+			"pid", p.PID, "running", p.Plugin, "installed", installedPluginStamp())
+	}
 	stopProcess(p.PID)
 	for deadline := time.Now().Add(dshWebStopWait); processAlive(p.PID); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -254,6 +262,9 @@ func StartChannelPage(ctx context.Context, configPath string) (ChannelPage, erro
 	home, _ := os.UserHomeDir()
 	cmd := exec.Command(node, host, "--data", data, "--port", strconv.Itoa(port), "--workspace", home)
 	cmd.Env = channelPageEnv(configPath)
+	if err := recordChannelPageRuntime(); err != nil {
+		slog.Warn("channel page: runtime scope not recorded", "error", err)
+	}
 	logf, err := os.OpenFile(channelPagePath(channelPageLog), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return ChannelPage{}, err
@@ -462,6 +473,7 @@ func channelPageEnv(configPath string) []string {
 	}
 	env = append(env, "PATH="+path)
 	env = append(env, channelBridgeBinEnv()...)
+	env = append(env, hubTeamRuntimeEnv()...)
 	if abs, err := filepath.Abs(configPath); err == nil && configPath != "" {
 		env = append(env, "BOTHOUSE_CONFIG="+abs)
 	}

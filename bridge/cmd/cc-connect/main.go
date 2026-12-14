@@ -255,6 +255,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"features":     runFeatures,
 	"isolation":    runIsolation,
 	"rules":        runRules,
+	"computer":     runComputer,
 	scope.ServeArg: runMCPTap, // bridge tools over MCP stdio (mcp_tap.go)
 
 	scope.FenceCheckArg: runFenceCheck, // folder fence path check for the fence-guard hook (fence_check.go)
@@ -563,9 +564,11 @@ func runMain() {
 	go core.EnsureToolsUV(cfg.DataDir)
 	var cuaHost *core.CuaDriverHost
 	if core.IsDesktop() {
-		cuaHost = core.StartCuaDriverHost(cfg.DataDir)
+		// #2989: off by default — only a driver installed by `bothouse computer install` starts
+		cuaHost = core.StartCuaDriverHostIfInstalled(cfg.DataDir)
 		core.SetGlobalCuaDriverHost(cuaHost)
 	}
+	publishHubTeamRuntime(cfg)
 	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
 	defer core.KeepChannelPage(configPath)()
 
@@ -2029,6 +2032,10 @@ Commands:
     enable/disable   Turn channel_isolation.enabled on or off in config.toml
     set / remove     Configure blocked roles for a channel
 
+  computer           Computer use (desktop app; off until installed)
+    install          Download the pinned cua-driver, check SHA-256, turn computer use on
+    status           Show whether the driver is installed, its version and path
+
   update             Check for updates and upgrade the binary (--pre for beta)
   check-update       Check if a newer version is available
   config-example     (deprecated: use 'config example' instead)
@@ -2120,6 +2127,31 @@ func usersUpdateToConfig(u *core.ProjectUsersUpdate) *config.UsersConfig {
 	return &config.UsersConfig{
 		DefaultRole: u.DefaultRole,
 		Roles:       roles,
+	}
+}
+
+// publishHubTeamRuntime hands the channel host (DSH plugin, standalone channel page) the team scope of the
+// team's lead role: the same team dir and memory index its role processes get in CC_TEAM_RUNTIME. With no lead
+// it takes the first role in a team. Must run before the bridge starts a channel host.
+func publishHubTeamRuntime(cfg *config.Config) {
+	var first *config.ProjectConfig
+	var firstDir string
+	for i := range cfg.Projects {
+		proj := &cfg.Projects[i]
+		dir, _, inject := projectTeamStatus(cfg.DataDir, *proj) // inject: the configured lead (Engine.isTeamLead)
+		if dir == "" {
+			continue
+		}
+		if inject {
+			core.SetHubTeamRuntime(proj.Name, dir, proj.MemoryIndex)
+			return
+		}
+		if first == nil {
+			first, firstDir = proj, dir
+		}
+	}
+	if first != nil {
+		core.SetHubTeamRuntime(first.Name, firstDir, first.MemoryIndex)
 	}
 }
 

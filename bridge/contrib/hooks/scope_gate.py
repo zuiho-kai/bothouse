@@ -10,7 +10,10 @@
   - 带 sender_is_owner=true：用户发话。动作要带上这条消息的正文（命令本身或命令里点到的任务文件里），对不上就拒。
   - sender_id=cron（定时表里的例行流程）：例行流程本身照跑；这条定时的原文里就叫派活、挂定时的（如「验收派活」）放行，
     别的和下面一样拒——12-14 查过 maomao 在用的定时表，没有一条要橘开新活或挂定时。
-  - 其余（timer、handoff、队友、别的真人）：拒，只给两条路：返工原来那件（th again），或记一行待办。
+  - 别的真人（消息头 sender_id 是数字账号、不在桥配置的团队机器人名单里、也没有 sender_is_owner）：不归这道闸管，照装闸前放行。
+    方案原文只说「定时、工作区交回这类系统消息或队友的话」，没说到别的真人（主角色 12-14 16:52 验收定）。
+    机器人名单取桥 config.toml 里各角色 discord 选项的 allow_bots 和 team_lead_bot；配置读不到时不放宽，照旧拒。
+  - 其余（timer、handoff、cron 以外的系统消息、队友机器人）：拒，只给两条路：返工原来那件（th again），或记一行待办。
 - th give 带 --goal <编号>（长程目标的下一步）不管。
 - 任务文件或命令里写着「没有用户原话」的，哪一轮都拒。
 """
@@ -122,6 +125,42 @@ def owner_body(text):
     return body.strip()
 
 
+def header_trigger(t):
+    """一条带桥消息头的消息 → (sender_id, sender_name, is_owner, 正文)；用户发的取正文，定时取定时原文，别的空。"""
+    h = HEADER.search(t or "")
+    if not h:
+        return None
+    owner = "sender_is_owner=true" in h.group(3)
+    if owner:
+        return h.group(1), h.group(2), True, owner_body(t)
+    body = t[t.rfind(CRON_MARK) + len(CRON_MARK):] if h.group(1) == "cron" and CRON_MARK in t else ""
+    return h.group(1), h.group(2), False, body
+
+
+def team_bots():
+    """桥配置里的团队机器人账号（各角色 discord 选项的 allow_bots、team_lead_bot）；读不到返回 None。"""
+    try:
+        import judge_model
+        cfg = judge_model.load_config()
+    except Exception:
+        return None
+    ids = set()
+    for proj in cfg.get("projects") or []:
+        for plat in proj.get("platforms") or []:
+            opt = plat.get("options") or {}
+            for k in ("allow_bots", "team_lead_bot"):
+                ids.update(x.strip() for x in str(opt.get(k) or "").split(",") if x.strip().isdigit())  # "*" 不是名单
+    return ids or None
+
+
+def other_human(sid, bots=None):
+    """别的真人：数字账号、不在团队机器人名单里（sender_is_owner 的另算）。名单读不到不算。"""
+    if not (sid or "").isdigit():
+        return False
+    bots = team_bots() if bots is None else bots
+    return bots is not None and sid not in bots
+
+
 def trigger(transcript_path):
     """这一轮是谁叫醒的：(sender_id, sender_name, is_owner, 正文)；找不到返回 None。"""
     last = None
@@ -142,12 +181,7 @@ def trigger(transcript_path):
             t = _text((d.get("message") or {}).get("content"))
             if not t:
                 continue
-            h = HEADER.search(t)
-            if not h:
-                continue
-            owner = "sender_is_owner=true" in h.group(3)
-            last = (h.group(1), h.group(2), owner, owner_body(t) if owner else
-                    (t[t.rfind(CRON_MARK) + len(CRON_MARK):] if h.group(1) == "cron" and CRON_MARK in t else ""))
+            last = header_trigger(t) or last
     return last
 
 
@@ -186,8 +220,8 @@ def quoted(body, text):
     return any(b[i:i + 20] in t for i in range(0, len(b) - 19))
 
 
-def decide(cmd, trig, cwd=None):
-    """返回拒绝原因；放行返回 None。trig 是 trigger() 的结果。"""
+def decide(cmd, trig, cwd=None, bots=None):
+    """返回拒绝原因；放行返回 None。trig 是 trigger() 的结果；bots 是团队机器人名单（None 时读桥配置）。"""
     acts = actions(cmd)
     if not acts:
         return None
@@ -203,6 +237,8 @@ def decide(cmd, trig, cwd=None):
     sid, name, owner, body = trig
     if sid == "cron" and ROUTINE_ASKS.search(body):
         return None  # 用户批过的例行流程，定时表里这条本身就叫派活或挂定时
+    if not owner and other_human(sid, bots):
+        return None  # 别的真人当面交办，不归这道闸管
     if not owner:
         return (f"这一轮是{name}叫醒的，不是用户发话，不能{what}（开新活、建卡、挂定时只在用户发话那一轮做）。"
                 + _ways())

@@ -287,7 +287,7 @@ func ResolvePath(path string) (string, error) {
 	path = filepath.Clean(path)
 	rest := ""
 	for cur := path; ; {
-		real, err := filepath.EvalSymlinks(cur)
+		real, err := evalSymlinks(cur)
 		if err == nil {
 			return filepath.Join(real, rest), nil
 		}

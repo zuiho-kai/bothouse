@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +58,34 @@ func TestTeamTaskMetricsManagement(t *testing.T) {
 		if got.Interruptions == nil || *got.Interruptions != 1 || got.Reworks == nil || *got.Reworks != 1 || got.TimeToUsable == nil || *got.TimeToUsable != 240000 {
 			t.Fatalf("%s: %s", path, response.Body.String())
 		}
+	}
+}
+
+func TestTaskRequestBeyondPreview(t *testing.T) {
+	fixture := newInboxFixture(t)
+	engine := fixture.e
+	notes := filepath.Join(t.TempDir(), "handoff.md")
+	if err := os.WriteFile(notes, []byte("## 用户原话\n> 请补配色说明\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeBoardRows(t, engine.team.dir, team.TaskBoardFile, map[string]any{
+		"id": 7, "what": "配色", "status": "在做", "chat": "test:room", "dispatcher": engine.name, "where": notes,
+	})
+	start := time.Now().UTC().Add(-time.Minute)
+	text := withLatestMark("前一次") + strings.Repeat("旧", streamEventMaxText) + "\n" + withLatestMark("请补配色说明")
+	if err := AppendStreamEvent(engine.dataDir, StreamEvent{Type: StreamEventMessage, Project: engine.name,
+		Source: "bridge", SessionKey: "test:room", Time: start, Text: text,
+		Data: map[string]any{"human": true, "trigger": TurnTriggerUser}}); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := os.ReadFile(EventStreamPath(engine.dataDir))
+	if err != nil || strings.Contains(string(stream), "请补配色说明") {
+		t.Fatalf("expected bounded preview: %v", err)
+	}
+	recordTeamTaskRequest(engine.dataDir, engine.team.dir, 7, time.Now())
+	got := readTeamTaskMetrics([]*Engine{engine})[7]
+	if got == nil || !got.RequestedAt.Equal(start) {
+		t.Fatalf("request time lost: %+v", got)
 	}
 }
 

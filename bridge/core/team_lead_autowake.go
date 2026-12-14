@@ -572,6 +572,9 @@ func goalWakeSuperseded(e *Engine, job *TimerJob) (int, string) {
 
 // depsWokeKey: one wake per item and prerequisite set (board depends to a new set may wake again).
 func depsWokeKey(it teamTaskBoardItem) string {
+	if it.GoalVersion > 0 {
+		return fmt.Sprintf("%d@v%d:%v", it.ID, it.GoalVersion, it.DependsOn)
+	}
 	deps := make([]string, len(it.DependsOn))
 	for i, d := range it.DependsOn {
 		deps[i] = strconv.Itoa(d)
@@ -626,6 +629,9 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 	}
 	closed := closedBoardIDs(e.team.dir)
 	for _, it := range waiting {
+		if followHalted(it) || it.Goal && it.Paused != "" {
+			continue
+		}
 		key := depsWokeKey(it)
 		if _, woke := st.DepsWoke[key]; woke && slices.ContainsFunc(it.DependsOn, func(d int) bool { return open[d] }) {
 			delete(st.DepsWoke, key) // a closed prerequisite was reopened (th again keeps its number): its next closing wakes again
@@ -644,7 +650,9 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 		}
 		// #2809: the next step of a goal is for whoever handed out this one, not always the lead.
 		queued := false
-		if who := goalStepTarget(e, chat, it); it.Goal && who != nil && !who.isTeamLead() {
+		if it.Goal && it.GoalOwner != "" && leadAutowakeHook == nil {
+			queued = followStep(e, it, now)
+		} else if who := goalStepTarget(e, chat, it); it.Goal && who != nil && !who.isTeamLead() {
 			queued = wakeNamed(who, chat, desc, prompt, it.ID)
 		} else {
 			queued = leadAutowake(e, chat, desc, prompt, it.ID)

@@ -650,6 +650,8 @@ Sessions are conversation contexts within a project. A session is identified by 
 
 Lists sessions for a project with summary info including the last message preview.
 
+The optional `reset_session_key` query returns a `reset_target` containing the routing key, current storage `session_id` (empty when unbound), and opaque activation `revision`. After confirming the target, send those fields unchanged as `reset_target` on a Bridge `confirmed_new_session` frame with the usual project, key, user, unique `msg_id` and `content: "/new"`. The originating connection receives `session_reset_result` with the request ID, project, key, `ok` and `active_session_id`. Switching away and back, replaying a completed reset or restarting the instance invalidates the confirmation. If disconnected, read back the active session before any further action.
+
 **Response:**
 
 ```json

@@ -140,6 +140,9 @@ func reportPasser(e *Engine, platform, by string, item *teamTaskBoardItem) strin
 // goalStepTarget: who hands out the next step of goal it, the role resolvePassWakeTarget names for the
 // step that closed last; nil when no closed step is on record (the lead then).
 func goalStepTarget(e *Engine, chat string, it teamTaskBoardItem) *Engine {
+	if it.GoalOwner != "" {
+		return e.watchTarget(chat, it.GoalOwner)
+	}
 	plat, _, ok := strings.Cut(chat, ":")
 	if !ok || e.team == nil {
 		return nil
