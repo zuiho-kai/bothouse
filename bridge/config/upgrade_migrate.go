@@ -20,11 +20,14 @@ import (
 // before new roles defaulted to full-auto (#225) have been given a mode once.
 const YoloDefaultMigrationID = "yolo-default-2026-10"
 
-// YoloACPMigrationID marks that acp and dsh roles without a mode were given
-// "yolo" once. Data dirs that already ran YoloDefaultMigrationID (which left
-// those types alone) run only this part; on a fresh data dir both are marked by
-// the same run.
+// YoloACPMigrationID marks that legacy dsh roles without a mode were given their
+// safe default mode once. Data dirs that already ran YoloDefaultMigrationID (which
+// left dsh alone) run only this part; on a fresh data dir both are marked by the same run.
 const YoloACPMigrationID = "yolo-default-acp-dsh-2026-10"
+
+// DSHSafeModeMigrationID marks that existing dsh roles with auto-written mode = "yolo"
+// were moved to the conservative "workspace-write" preset once (#3144, #3282).
+const DSHSafeModeMigrationID = "dsh-safe-mode-2026-12"
 
 // ModeHintMigrationID marks that roles the migration could not give a mode
 // (options written as an inline table or dotted keys, or an agent type with no
@@ -51,6 +54,10 @@ type AgentOptionEdit struct {
 // file is parsed and validated again, and on any mismatch the backup is put back.
 // applied lists the edits that are in the file when it returns.
 func SetAgentOptionsIfAbsent(edits []AgentOptionEdit) (applied []AgentOptionEdit, backup string, err error) {
+	return applyAgentOptionEdits(edits, func(_ any, exists bool) bool { return !exists })
+}
+
+func applyAgentOptionEdits(edits []AgentOptionEdit, shouldEdit func(cur any, exists bool) bool) (applied []AgentOptionEdit, backup string, err error) {
 	configMu.Lock()
 	defer configMu.Unlock()
 	if ConfigPath == "" {
@@ -81,7 +88,8 @@ func SetAgentOptionsIfAbsent(edits []AgentOptionEdit) (applied []AgentOptionEdit
 			failures = append(failures, roleSkipped(fmt.Errorf("project %q not found", e.Project)))
 			continue
 		}
-		if _, ok := cfg.Projects[idx].Agent.Options[e.Key]; ok {
+		curVal, ok := cfg.Projects[idx].Agent.Options[e.Key]
+		if !shouldEdit(curVal, ok) {
 			continue
 		}
 		if hasNonStandardOptionsTable(cur, idx, cfg.Projects[idx].Agent.Options != nil) {
@@ -154,42 +162,35 @@ func SetAgentOptionsIfAbsent(edits []AgentOptionEdit) (applied []AgentOptionEdit
 }
 
 // migrationYoloMode is the mode the upgrade migration writes for a role of
-// agentType with no mode: core.KnownAgentYoloMode, plus "yolo" for acp and dsh,
-// the same value the setup wizard gives new roles of those types
-// (core.DefaultAgentYoloMode). The engine treats "yolo" as full-auto and
-// approves permission requests itself whatever the ACP server's own session
-// modes are. Other types are not guessed.
+// agentType with no mode: core.KnownAgentYoloMode, and "workspace-write" for
+// dsh so existing DSH members keep their sandbox + ask default instead of
+// moving to danger-full-access without consent (#3282). acp is left without
+// an auto-written yolo mode so unconfigured ACP roles keep asking for approval.
 func migrationYoloMode(agentType string) (mode string, ok bool) {
 	if m, ok := core.KnownAgentYoloMode(agentType); ok {
 		return m, true
 	}
-	switch strings.ToLower(strings.TrimSpace(agentType)) {
-	case "acp", "dsh":
-		return "yolo", true
+	if isDSH(agentType) {
+		return "workspace-write", true
 	}
 	return "", false
 }
 
-func isACPOrDSH(agentType string) bool {
-	switch strings.ToLower(strings.TrimSpace(agentType)) {
-	case "acp", "dsh":
-		return true
-	}
-	return false
+func isDSH(agentType string) bool {
+	return strings.EqualFold(strings.TrimSpace(agentType), "dsh")
 }
 
 // MigrateYoloDefaults runs once per data dir: every role whose agent options
 // have no "mode" key and whose type has a default mode (migrationYoloMode) gets
-// that mode written, the same default new roles get from the setup wizard.
-// Roles with any mode (default, plan, …) and other agent types are left alone
-// (HintRolesWithoutKnownMode logs those). A data dir that already ran
-// YoloDefaultMigrationID only gets the acp and dsh roles (YoloACPMigrationID),
-// so a mode a user removed after that run is not written again. The run is
-// marked done only when every role was written or permanently skipped (a role
-// whose options cannot be patched as text, e.g. an inline table or dotted keys);
-// an I/O failure leaves it unmarked so the next start retries (roles written
-// meanwhile are skipped because they now have a mode). A symlinked config.toml
-// is left alone entirely.
+// that mode written. Roles with any mode (default, plan, …) and other agent
+// types (including acp) are left alone (HintRolesWithoutKnownMode logs those).
+// A data dir that already ran YoloDefaultMigrationID only gets dsh roles
+// (YoloACPMigrationID), so a mode a user removed after that run is not written
+// again. The run is marked done only when every role was written or permanently
+// skipped (a role whose options cannot be patched as text, e.g. an inline table
+// or dotted keys); an I/O failure leaves it unmarked so the next start retries
+// (roles written meanwhile are skipped because they now have a mode). A
+// symlinked config.toml is left alone entirely.
 func MigrateYoloDefaults(dataDir string, cfg *Config) (applied []AgentOptionEdit, backup string, err error) {
 	baseDone, err := migrationDone(dataDir, YoloDefaultMigrationID)
 	if err != nil {
@@ -199,18 +200,15 @@ func MigrateYoloDefaults(dataDir string, cfg *Config) (applied []AgentOptionEdit
 	if err != nil || (baseDone && acpDone) {
 		return nil, "", err
 	}
-	if ConfigPath != "" {
-		if fi, lerr := os.Lstat(ConfigPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			slog.Warn("upgrade: config.toml is a symlink, permission-mode migration skipped; roles without a mode may still ask for approval", "path", ConfigPath)
-			return nil, "", nil
-		}
+	if isSymlinkConfig("upgrade: config.toml is a symlink, permission-mode migration skipped; roles without a mode may still ask for approval") {
+		return nil, "", nil
 	}
 	var edits []AgentOptionEdit
 	for _, p := range cfg.Projects {
 		if _, ok := p.Agent.Options["mode"]; ok {
 			continue
 		}
-		if baseDone && !isACPOrDSH(p.Agent.Type) {
+		if baseDone && !isDSH(p.Agent.Type) {
 			continue
 		}
 		mode, ok := migrationYoloMode(p.Agent.Type)
@@ -239,6 +237,53 @@ func MigrateYoloDefaults(dataDir string, cfg *Config) (applied []AgentOptionEdit
 		}
 	}
 	if merr != nil {
+		return applied, backup, errors.Join(err, merr)
+	}
+	return applied, backup, err
+}
+
+func isSymlinkConfig(warnMsg string) bool {
+	if ConfigPath == "" {
+		return false
+	}
+	fi, err := os.Lstat(ConfigPath)
+	if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		slog.Warn(warnMsg, "path", ConfigPath)
+		return true
+	}
+	return false
+}
+
+// MigrateDSHSafeMode runs once per data dir: existing DSH roles whose stored mode
+// was auto-written as "yolo" move to "workspace-write" so upgrading does not
+// silently drop DSH's sandbox and approval prompt (#3282).
+func MigrateDSHSafeMode(dataDir string, cfg *Config) (applied []AgentOptionEdit, backup string, err error) {
+	done, err := migrationDone(dataDir, DSHSafeModeMigrationID)
+	if err != nil || done || isSymlinkConfig("upgrade: config.toml is a symlink, DSH safe-mode migration skipped") {
+		return nil, "", err
+	}
+	var edits []AgentOptionEdit
+	for _, p := range cfg.Projects {
+		if !strings.EqualFold(strings.TrimSpace(p.Agent.Type), "dsh") {
+			continue
+		}
+		if mode, ok := p.Agent.Options["mode"].(string); ok && strings.EqualFold(strings.TrimSpace(mode), "yolo") {
+			edits = append(edits, AgentOptionEdit{Project: p.Name, Key: "mode", Value: "workspace-write"})
+		}
+	}
+	if len(edits) > 0 {
+		applied, backup, err = applyAgentOptionEdits(edits, func(cur any, exists bool) bool {
+			s, _ := cur.(string)
+			return exists && strings.EqualFold(strings.TrimSpace(s), "yolo")
+		})
+		for _, e := range applied {
+			slog.Info("upgrade: existing DSH role kept at workspace-write instead of yolo", "project", e.Project, "mode", e.Value, "backup", backup)
+		}
+		if err != nil && !onlyRoleSkips(err) {
+			return applied, backup, err
+		}
+	}
+	if merr := markMigrationDone(dataDir, DSHSafeModeMigrationID); merr != nil {
 		return applied, backup, errors.Join(err, merr)
 	}
 	return applied, backup, err

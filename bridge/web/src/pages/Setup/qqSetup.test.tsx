@@ -14,7 +14,7 @@ vi.mock('@/components/library', () => ({ useLibrary: () => ({ lib: { personas: [
 vi.mock('@/api/wizard', async (original) => ({
   ...await original<object>(),
   getSetupState: async () => ({ projects: ['juzi'], project_display_names: ['Juzi'], setup: { platform: 'discord' }, configured_platforms: { discord: true } }),
-  getCLIs: async () => ({ clis: ['codex', 'gemini'].map(agent_type => ({ agent_type, label: agent_type, supported: true, login: 'logged_in' })) }),
+  getCLIs: async () => ({ clis: ['codex', 'claudecode'].map(agent_type => ({ agent_type, label: agent_type, supported: true, login: 'logged_in' })) }),
   getMatrix: async () => ({ vendors: [], matrix: [] }), getExistingBots: async () => ({ bots: [] }),
   getSetupPersona: async () => ({ path: '/existing/GEMINI.md', exists: true, content: '# My existing role' }),
   applyWizard: async (req: WizardRequest) => {
@@ -107,7 +107,7 @@ describe('QQ in the setup wizard', () => {
     // QQ skips the gate and jev steps: CLI → persona → review
     await act(async () => button(T.next).click());
     expect($<HTMLInputElement>('[data-testid="role-name-0"]')?.value).toBe('肥鱼');
-    await click('[data-testid="cli-0-gemini"]');
+    await click('[data-testid="cli-0-claudecode"]');
     expect($<HTMLInputElement>('[data-testid="role-name-0"]')?.value).toBe('肥鱼');
     await input('[data-testid="role-name-0"]', 'My QQ');
     await click('[data-testid="cli-0-codex"]');

@@ -5,6 +5,7 @@
  * #1044: team desk, bothouse panel (with the wiki galaxy) and other computers are separate
  * packages now (dsh/packages/bothouse-embeds), one row each on the DSH Plugins page.
  */
+import '../../../../../shared/interaction-feedback.css'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -14,10 +15,13 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { browserTransport, createChannelSource } from './channel-source.ts'
 import { ChannelsIcon } from './ChannelsIcon.tsx'
 import { ChannelsPage, type ChannelsInjected } from './ChannelsPage.tsx'
+import { withDesktopRail } from './DesktopRailShell.tsx'
+import { injectedFor } from './injected.ts'
 import { mappedTransport, remoteCollabUrl } from './collab-url.ts'
 import { RemoteChannelsPage, type RemoteChannelsInjected } from './RemoteChannelsPage.tsx'
 import { en, NS, zh, type ChannelsKey } from './locales.ts'
 import { followPanelHash, openOnce, restorePanelFromHash } from './panel-hash.ts'
+import { autoCollapseDshSidebar } from './dsh-sidebar.ts'
 import { bindHostTheme, type Scheme } from './scheme.ts'
 import './plugin-page.css'
 
@@ -56,6 +60,7 @@ export const inject = ['slots', 'locale', 'layout']
  * @param ctx - Client root context.
  */
 export function apply(ctx: ClientContext): void {
+  const BotHouseMainPage = withDesktopRail(ChannelsPage)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'client-ui-discord: dictionaries')
   // #1447: the address bar carries the open panel, and a load reopens it (panel-hash.ts).
   ctx.effect(() => followPanelHash(ctx.layout), 'client-ui-discord: panel hash')
@@ -63,43 +68,7 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   const channels = createChannelSource(browserTransport())
   ctx.effect(() => channels.dispose, 'client-ui-discord: channel stream')
-  const injected = (openModelSettings: () => boolean): ChannelsInjected => injectedFor(channels, openModelSettings)
-  const injectedFor = (channels: ReturnType<typeof createChannelSource>, openModelSettings: () => boolean): ChannelsInjected => ({
-    openModelSettings,
-    hooks: { channels: channels.source },
-    selectRoom: channels.actions.selectRoom,
-    send: channels.actions.send,
-    uploadAttachment: channels.actions.uploadAttachment,
-    reviewTask: channels.actions.reviewTask,
-    terminateTask: channels.actions.terminateTask,
-    // #1662: no 转任务 here: the task board is the bridge's now, the channel host has no task API.
-    openDm: channels.actions.openDm,
-    closeDm: channels.actions.closeDm,
-    deleteWorkspace: channels.actions.deleteWorkspace,
-    retrySend: channels.actions.retrySend,
-    dismissSend: channels.actions.dismissSend,
-    loadOlder: channels.actions.loadOlder,
-    loadNewer: channels.actions.loadNewer,
-    keepLatest: channels.actions.keepLatest,
-    showLatest: channels.actions.showLatest,
-    createRoom: channels.actions.createRoom,
-    renameRoom: channels.actions.renameRoom,
-    listModels: channels.actions.listModels,
-    listClis: channels.actions.listClis,
-    listPersonas: channels.actions.listPersonas,
-    addMember: channels.actions.addMember,
-    updateMember: channels.actions.updateMember,
-    removeMember: channels.actions.removeMember,
-    setDispatchMode: channels.actions.setDispatchMode,
-    setMaxRelay: channels.actions.setMaxRelay,
-    setLead: channels.actions.setLead,
-    setWorkspacePath: channels.actions.setWorkspacePath,
-    renewRoom: channels.actions.renewRoom,
-    decidePermission: channels.actions.decidePermission,
-    retryMessage: channels.actions.retryMessage,
-    editMessage: channels.actions.editMessage,
-    withdrawMessage: channels.actions.withdrawMessage,
-  })
+  const injected = (openModelSettings?: () => void): ChannelsInjected => injectedFor(channels, openModelSettings)
   ctx.slots.inject('main', () => {
     let currentStore: SettingsStore | undefined
     let disposePanel: (() => void) | undefined
@@ -111,12 +80,12 @@ export function apply(ctx: ClientContext): void {
       disposePanel = shellStore
         ? ctx.slots.register({
             name: 'main', key: PANEL_ID, locale: NS, store: shellStore,
-            inject: actions => injected(() => { actions.openSection('models'); return true }),
-          }, ChannelsPage)
+            inject: actions => injected(() => { actions.openSection('models') }),
+          }, BotHouseMainPage)
         : ctx.slots.register({
             name: 'main', key: PANEL_ID, locale: NS,
-            inject: () => injected(() => false),
-          }, ChannelsPage)
+            inject: () => injected(),
+          }, BotHouseMainPage)
     }
     bindPanel()
     const unsubscribe = ctx.slots.subscribe('sidebar.settings', bindPanel)
@@ -136,9 +105,9 @@ export function apply(ctx: ClientContext): void {
         const source = createChannelSource(mappedTransport(browserTransport(), url))
         const unregister = ctx.slots.register({
           name: 'main', key: REMOTE_PANEL_ID, locale: NS,
-          // Model settings belong to this computer's shell, not the paired one: show the web hint.
+          // Model settings belong to this computer's shell, not the paired one.
           inject: (): ChannelsInjected & RemoteChannelsInjected => ({
-            ...injectedFor(source, () => false),
+            ...injectedFor(source),
             remoteName: name,
             collabUrl: url,
             back: () => { ctx.layout.selectPanel(DEVICES_PANEL_ID) },
@@ -157,6 +126,7 @@ export function apply(ctx: ClientContext): void {
   })
   // #1798: the first load (立即启用 on the Plugins page) lands in the channel, one click less.
   ctx.effect(() => openOnce(ctx.layout, ctx.slots, PANEL_ID, firstOpenMarks(), FIRST_OPEN_KEY), 'client-ui-discord: first open')
+  ctx.effect(() => autoCollapseDshSidebar(ctx.layout, PANEL_ID), 'client-ui-discord: auto collapse dsh sidebar')
   // 体检 #11: follow the DSH theme (ui-theme's ThemeRuntime) when it is loaded.
   if (typeof ctx.inject === 'function') ctx.inject(['theme'], (themed) => {
     const theme = Reflect.get(themed, 'theme') as { getTheme(): { active: { colorScheme: Scheme } }; setTheme(id: string): void } | undefined

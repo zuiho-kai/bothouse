@@ -38,8 +38,8 @@ func TestDefaultAgentYoloMode(t *testing.T) {
 	}
 }
 
-// First-run wizard: all new roles default to their respective YOLO permission modes.
-func TestApplyWizard_FirstRunDefaultsToYolo(t *testing.T) {
+// New roles require approval before changing files or executing commands.
+func TestApplyWizard_FirstRunRequiresApproval(t *testing.T) {
 	noLocalGate(t)
 	noLocalHub(t)
 	hub := fakeHub(t, "bot-secret")
@@ -60,10 +60,10 @@ func TestApplyWizard_FirstRunDefaultsToYolo(t *testing.T) {
 	}
 
 	expected := map[string]string{
-		"claude-bot": "bypassPermissions",
-		"codex-bot":  "yolo",
-		"gemini-bot": "yolo",
-		"cursor-bot": "force",
+		"claude-bot": "default",
+		"codex-bot":  "suggest",
+		"gemini-bot": "default",
+		"cursor-bot": "default",
 	}
 
 	for name, wantMode := range expected {
@@ -80,8 +80,8 @@ func TestApplyWizard_FirstRunDefaultsToYolo(t *testing.T) {
 	}
 }
 
-// Append mode: newly added roles default to their respective YOLO permission mode.
-func TestApplyWizard_AppendModeDefaultsToYolo(t *testing.T) {
+// Appending roles keeps approval as the default.
+func TestApplyWizard_AppendModeRequiresApproval(t *testing.T) {
 	noLocalGate(t)
 	noLocalHub(t)
 	hub := fakeHub(t, "bot-secret")
@@ -107,11 +107,11 @@ func TestApplyWizard_AppendModeDefaultsToYolo(t *testing.T) {
 		t.Fatalf("append run failed: %+v", res2)
 	}
 
-	if p := store.projects["b"]; p == nil || p.AgentOptions["mode"] != "yolo" {
-		t.Fatalf("project b mode = %v, want yolo", p.AgentOptions["mode"])
+	if p := store.projects["b"]; p == nil || p.AgentOptions["mode"] != "default" {
+		t.Fatalf("project b mode = %v, want default", p.AgentOptions["mode"])
 	}
-	if p := store.projects["c"]; p == nil || p.AgentOptions["mode"] != "force" {
-		t.Fatalf("project c mode = %v, want force", p.AgentOptions["mode"])
+	if p := store.projects["c"]; p == nil || p.AgentOptions["mode"] != "default" {
+		t.Fatalf("project c mode = %v, want default", p.AgentOptions["mode"])
 	}
 }
 
@@ -156,9 +156,9 @@ func TestApplyWizard_PreservesExistingRoleMode(t *testing.T) {
 	if p := store.projects["existing-bot"]; p.AgentOptions["mode"] != "plan" {
 		t.Fatalf("existing role mode overwritten on append: got %v, want plan", p.AgentOptions["mode"])
 	}
-	// New bot gets "yolo"
-	if p := store.projects["new-bot"]; p.AgentOptions["mode"] != "yolo" {
-		t.Fatalf("new role mode = %v, want yolo", p.AgentOptions["mode"])
+	// New bot requires approval
+	if p := store.projects["new-bot"]; p.AgentOptions["mode"] != "default" {
+		t.Fatalf("new role mode = %v, want default", p.AgentOptions["mode"])
 	}
 }
 
@@ -181,9 +181,8 @@ func (s *dshTestAgentSession) RespondPermission(id string, res PermissionResult)
 	return nil
 }
 
-// TestDSH_DefaultYoloAutoApprovesPermission verifies that a new DSH role gets mode="yolo"
-// from wizard defaults and automatically approves permission requests during interactive turns.
-func TestDSH_DefaultYoloAutoApprovesPermission(t *testing.T) {
+// Explicit full access still approves permission requests during interactive turns.
+func TestDSH_ExplicitYoloAutoApprovesPermission(t *testing.T) {
 	dshStoredKey(t)
 	noLocalGate(t)
 	noLocalHub(t)
@@ -204,11 +203,14 @@ func TestDSH_DefaultYoloAutoApprovesPermission(t *testing.T) {
 	}
 
 	pCfg := store.projects["dsh-bot"]
-	if pCfg == nil || pCfg.AgentOptions["mode"] != "yolo" {
-		t.Fatalf("expected DSH role to default to yolo mode, got: %v", pCfg)
+	if pCfg == nil || pCfg.AgentOptions["mode"] != "workspace-write" {
+		t.Fatalf("expected DSH role to default to workspace-write, got: %v", pCfg)
 	}
 
-	// 2. Instantiate DSH agent with the options produced by wizard
+	// 2. The owner explicitly selects full access.
+	pCfg.AgentOptions["mode"] = "yolo"
+
+	// Instantiate the agent with that selection.
 	dshAgent, err := CreateAgent("dsh", pCfg.AgentOptions)
 	if err != nil {
 		t.Fatalf("CreateAgent(dsh) failed: %v", err)

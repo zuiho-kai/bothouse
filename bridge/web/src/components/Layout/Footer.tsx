@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getStatus } from '@/api/status';
-import { cn } from '@/lib/utils';
+import { cn, versionTag } from '@/lib/utils';
 
 const link = cn(
   'rounded transition-colors duration-base ease-ui-out hover:text-accent-text',
@@ -20,7 +20,7 @@ export default function Footer() {
     <footer className="mt-4 shrink-0 select-none pb-1 pt-3 text-center text-xs text-ink-mute">
       <span>© {year} bothouse</span>
       {version && <span className="mx-1.5 opacity-60">·</span>}
-      {version && <span className="tabular-nums">{version.startsWith('v') ? version : `v${version}`}</span>}
+      {version && <span className="tabular-nums">{versionTag(version)}</span>}
       <span className="mx-1.5 opacity-60">·</span>
       <a
         href="https://github.com/zuiho-kai/bothouse"

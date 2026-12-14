@@ -35,6 +35,13 @@ var (
 	verdictClauseCut = regexp.MustCompile(`[，,、：:（(]`)
 	// absolved: the sentence says there was nothing left unread/unmet, not that it was skipped.
 	verdictAbsolveRe = regexp.MustCompile(`(?:没有|无|不存在|不用|不必|不需要|不是)[^，。；\n]{0,6}(?:未读|没看|未核|没核|未验|没验|没过关|未过关|未通过|没通过|没做到|等用户|待定)|(?:未|没)(?:读|看|核|查|验)(?:的)?(?:部分|地方|东西)?[：:]\s*(?:无|没有|0)`)
+	// self-hold: closing with an unnumbered "I'll finish the leftover myself" drops the follow-up (#2758 / #2764).
+	verdictSelfHoldRe = regexp.MustCompile(`我自己收|留给自己收|回头我自己|后续我自己|我回头补|自己收尾`)
+	verdictTrackIDRe  = regexp.MustCompile(`#\d+|已开卡|已进待办|已放弃|放弃`)
+	// board label: the task board's own section name (「①等你定」), not a verdict that
+	// hands the decision to the user. Only the circled form is a label; a bare
+	// 「等你定」 in the verdict body still counts as deferring.
+	verdictBoardLabelRe = regexp.MustCompile(`[①❶]\s*等(?:你|用户)定`)
 )
 
 // verdictGateProblem: why this pass verdict cannot close the task, "" when it can. A progress
@@ -73,11 +80,15 @@ func verdictOutcomeProblem(board int, text string) string {
 			return fmt.Sprintf("验收结论把决定留给了别人（「%s」），这件活不能这样收口，任务没有关。"+
 				"二选一：你能定的，直接把结论写进 --verdict 再放行；要用户定的，先在本频道用 "+
 				"bothouse send --ask-user -m \"<大白话问题>\" 把问题发出去（任务留在板上等答复），再决定放行或打回；"+
-				"没做到就 ws-forward --id %d 打回。", m, board)
+				"没做到就 th no %d \"<哪条没过、要补什么>\" 打回。", m, board)
 		}
 		if m := verdictUnmetMatch(sentence); m != "" {
 			return fmt.Sprintf("验收结论说用户原话要的目标没达到（「%s」），不能按做完收，任务没有关。"+
-				"没做到就 ws-forward --id %d \"打回：哪条没做到、要补什么\"，或者接着派下一轮；做到了再放行。", m, board)
+				"没做到就 th no %d \"<哪条没做到、要补什么>\" 打回，或者接着派下一轮；做到了再放行。", m, board)
+		}
+		if m := verdictSelfHoldRe.FindString(sentence); m != "" && !verdictTrackIDRe.MatchString(sentence) {
+			return fmt.Sprintf("验收结论留了剩余项（「%s」）但没带任务卡号或放弃说明，这样收口后剩余项会悬空，任务没有关。"+
+				"请先当场 board add / board backlog 补上新卡号（或写明放弃原因），再带着卡号放行；仍要工作区补完就 th no %d 打回。", m, board)
 		}
 	}
 	return ""
@@ -103,7 +114,7 @@ func verdictIncompleteProblem(board int, verdict string) string {
 	for _, sentence := range cleanVerdictSentences(verdict) {
 		if m := verdictIncompleteRe.FindString(sentence); m != "" {
 			return fmt.Sprintf("验收结论自己说没看完/没核（「%s」），默认规则不能放行，任务没有关。"+
-				"若确实没核完，核完再放行或 ws-forward --id %d 打回让工作区补证据；"+
+				"若确实没核完，核完再放行或 th no %d \"<要补什么证据>\" 打回让工作区补证据；"+
 				"若指派范围内已核完、仅需如实说明范围外未验项，请把范围外未验项改写进 --unverified \"<说明>\"；"+
 				"若范围内已全核、仅因描述根因或引用字眼带到该词，放行时加 --scope-checked 显式确认。", m, board)
 		}
@@ -112,6 +123,11 @@ func verdictIncompleteProblem(board int, verdict string) string {
 }
 
 func cleanVerdictSentences(text string) []string {
+	// Strip citations before splitting: a board name or a user sentence quoted in the
+	// verdict must not be read as the verdict's own words (#2404: citing 「等你定」 was
+	// refused as if the decision were left to the user).
+	text = verdictOutsideQuotes(text)
+	text = verdictBoardLabelRe.ReplaceAllString(text, " ")
 	var out []string
 	for _, sentence := range verdictSentences(text) {
 		sentence = strings.TrimSpace(verdictAbsolveRe.ReplaceAllString(strings.TrimSpace(sentence), ""))
@@ -128,6 +144,31 @@ func formatStoredVerdict(verdict, unverified string) string {
 		return verdict
 	}
 	return verdict + "\n未验（范围外）：" + unverified
+}
+
+// verdictOutsideQuotes drops what the verdict cites: a quoted board section name or a
+// quoted sentence is being referred to, not said. #2404 was refused because its verdict
+// cited the board's 「等你定」; a real deferral written outside the quotes still refuses.
+func verdictOutsideQuotes(s string) string {
+	pairs := map[rune]rune{'「': '」', '『': '』', '“': '”', '‘': '’', '"': '"'}
+	runes := []rune(s)
+	var b strings.Builder
+	for i := 0; i < len(runes); {
+		if close, ok := pairs[runes[i]]; ok {
+			j := i + 1
+			for j < len(runes) && runes[j] != close {
+				j++
+			}
+			if j < len(runes) { // closed quote: drop what it holds
+				b.WriteRune(' ')
+				i = j + 1
+				continue
+			}
+		}
+		b.WriteRune(runes[i]) // unclosed quote: keep it, cannot tell where the citation ends
+		i++
+	}
+	return b.String()
 }
 
 // verdictSentences splits a verdict at sentence ends so an absolved clause (「没看的部分：无」)

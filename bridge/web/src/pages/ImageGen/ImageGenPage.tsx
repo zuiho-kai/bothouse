@@ -5,6 +5,7 @@ import { Button, Card, EmptyState, LoadingState, PageHeader, Textarea } from '@/
 import { drawImage, getImageGen, type ImageGenResult, type ImageGenState } from '@/api/imagegen';
 import { withBase } from '@/lib/basePath';
 import { imageGenTexts } from './texts';
+import { copyText } from '@/lib/clipboard';
 
 /**
  * 生图 (#150 第 c 项): draws one picture from the configured [image_gen] service and
@@ -63,12 +64,8 @@ export default function ImageGenPage() {
   };
 
   const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(text);
-    } catch {
-      /* clipboard blocked: the path is on screen and selectable anyway */
-    }
+    // clipboard blocked: the path is on screen and selectable anyway
+    if (await copyText(text)) setCopied(text);
   };
 
   if (loading) return <LoadingState label={T.drawing} />;

@@ -122,10 +122,10 @@ func exitSay(e *Engine, p Platform, key, channel, content string) {
 
 func TestTeamModeRulesInEveryPrompt(t *testing.T) {
 	e, a, p := exitFixture(t, nil)
-	e.SetTeam(t.TempDir(), "橘", false)
+	addTeamPeer(t, e, "橘", false)
 	exitSay(e, p, exitWSKey, "ws1", "开始")
 	prompt := inputPrompt(t, a)
-	for _, want := range []string{"[团队模式规矩", "聊天频道要保持畅通", "预计超过 10 分钟", "谁接活谁这一轮跑", "问话小活直接答，不表态", "跑 `ws-handoff \"<一句话任务>\" --short 活名`", "不算开子 agent", "叫你派活给队友：最终回复里 @ 她，首行不写【接】", "只做一件活，没空的就新开", "多步骤自己做的活先开公开任务卡", "同团队同平台成员", "在新频道默认可派", "团队外成员才请用户发", "`/bind <队友项目名>`", "机器人自己发的 /bind 不生效", "拿不准的设定", "主角色拿不准也一样", "写的人不验收自己的活", "派活方式：混合", "ws-up --ask", "[report]", "参照实现、底分支写在交活的地方", "「无（新建）」", "填 ref、base", "改公共接口的那份先合", "每 10 分钟前推一次半成品分支", "「自验：」", "「选项与推荐：」", "提问先到主角色", "ws-forward --ask-user <类别>", "方向、花钱、需要用户看的成品、权限确认", "在发布包上验", "审稿分大小", "小修自动检查过就合", "留一名非作者只读审再合", "先跑 core 测试", "在用户实际入口走一遍", "整点只做发版、重启和真实入口验证", "真实配置的副本（去掉密钥）", "回到改前配置"} {
+	for _, want := range []string{"[团队模式规矩", "聊天频道要保持畅通", "预计超过 10 分钟", "谁接活谁这一轮写任务文件", "问话小活直接答，不表态", "跑 `th give --notes <文件> --short 活名 \"<一句话任务>\"`", "不算开子 agent", "叫你派活给队友：最终回复里 @ 她，首行不写【接】", "只做一件活，没空的就新开", "多步骤自己做的活先开公开任务卡", "同团队同平台成员", "在新频道默认可派", "团队外成员才请用户发", "`/bind <队友项目名>`", "机器人自己发的 /bind 不生效", "拿不准的设定", "主角色拿不准也一样", "写的人不验收自己的活", "派活方式：混合", "th ask --id <编号> --file", "th back --id", "参照实现、底分支写在交活的地方", "「无（新建）」", "填 ref、base", "改公共接口的那份先合", "每 10 分钟前推一次半成品分支", "th ask）先到主角色", "th say <编号>", "方向、花钱、需要用户看的成品、权限确认", "在发布包上验", "审稿分大小", "小修自动检查过就合", "留一名非作者只读审再合", "先跑 core 测试", "在用户实际入口走一遍", "整点只做发版、重启和真实入口验证", "真实配置的副本（去掉密钥）", "回到改前配置"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("team rules missing %q in %q", want, prompt)
 		}
@@ -193,6 +193,13 @@ func TestWorkspaceExitDefaultResolverUsesRecordedWorkspaces(t *testing.T) {
 	inputPrompt(t, a)
 	inputDone(a, "[report] #7 背景：你让我做这件事。\n第一阶段做完\n要你做的：没有。\n给你的：无\n我加的：无")
 	exitByCommand(t, e, exitWSKey, "[report] #7 背景：你让我做这件事。\n第一阶段做完\n要你做的：没有。\n给你的：无\n我加的：无")
+	inputWait(t, func() bool { return e.heldReportFor(7) != nil })
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("unverified report reached the chat: %q", got)
+	}
+	if err := e.deliverHeldReport(e.heldReportFor(7).Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
 	inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) == 1 })
 	if fwd := p.sentTo("discord:chat1")[0]; !strings.HasPrefix(fwd, "③做完") || !strings.Contains(fwd, "第一阶段做完") {
 		t.Fatalf("forward = %q", fwd)

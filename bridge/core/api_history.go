@@ -1,7 +1,7 @@
 package core
 
-// GET /channel/history: the last messages of a chat channel for local scripts (contrib/lead
-// d10-fire), so they need no platform token (#597 K9). Same api.sock and same project
+// GET /channel/history: the last messages of a chat channel for local scripts
+// so they need no platform token (#597 K9). Same api.sock and same project
 // resolution as /send; reading goes through the platform's ChannelHistoryReader.
 
 import (
@@ -89,7 +89,9 @@ func (s *APIServer) handleChannelHistory(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "session_key has no channel", http.StatusBadRequest)
 		return
 	}
-	if !s.historyAllowed(strings.TrimSpace(q.Get("caller")), e, plat+":"+channel) {
+	caller := strings.TrimSpace(q.Get("caller"))
+	chat := plat + ":" + channel
+	if !s.historyAllowed(caller, e, chat) {
 		http.Error(w, "private chat of another role", http.StatusForbidden)
 		return
 	}
@@ -100,7 +102,7 @@ func (s *APIServer) handleChannelHistory(w http.ResponseWriter, r *http.Request)
 	}
 	reader, ok := p.(ChannelHistoryReader)
 	if !ok {
-		// 501: scripts fall back to their non-history signals (d10-fire: commits only).
+		// 501: scripts fall back to their non-history signals.
 		http.Error(w, plat+": "+errHistoryUnsupported.Error(), http.StatusNotImplemented)
 		return
 	}
@@ -109,8 +111,17 @@ func (s *APIServer) handleChannelHistory(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	iso := LoadChannelIsolator(e.dataDir)
 	out := ChannelHistoryResult{Platform: plat, Channel: channel, Messages: make([]ChannelHistoryItem, 0, len(msgs))}
 	for _, m := range msgs {
+		var at *time.Time
+		if !m.Time.IsZero() {
+			t := m.Time
+			at = &t
+		}
+		if (caller != "" && iso.IsDenied(caller, chat, at)) || iso.IsDenied(e.name, chat, at) {
+			continue
+		}
 		out.Messages = append(out.Messages, ChannelHistoryItem{
 			ID: m.ID, AuthorID: m.AuthorID, AuthorName: m.Author, IsBot: m.IsBot, IsSelf: m.IsSelf,
 			Content: m.Content, Time: m.Time, Mentions: m.MentionIDs,
@@ -125,6 +136,12 @@ func (s *APIServer) handleChannelHistory(w http.ResponseWriter, r *http.Request)
 // bot is in. Reading through another role's bot is limited to channels that some role has
 // recorded a real name for and nobody saw a direct message in; unknown counts as private.
 func (s *APIServer) historyAllowed(caller string, e *Engine, chat string) bool {
+	if caller != "" && e.loadChannelIsolator().IsDenied(caller, chat, nil) {
+		return false
+	}
+	if e.isChatDenied(chat, nil) {
+		return false
+	}
 	if caller == "" || caller == e.name {
 		return true
 	}

@@ -13,7 +13,7 @@ class T(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "h.md"
             f.write_text(HANDOFF, encoding="utf-8")
-            text = f"你是工作区频道里的主角色，从主频道接手一整块大活：石头短片返工。先读交接 {f}。工作区规矩：做完照交回骨架交 [report]，任务板 board update。"
+            text = f"你是工作区频道里的主角色，从主频道接手一整块大活：石头短片返工（任务板 #1）。\n任务文件全文在下面（{f}）。工作区规矩：做完照交回骨架交 [report]，任务板 board update。"
             q = ctxsvc.kickoff_query(text)
             self.assertIn("石头短片返工", q)
             self.assertIn("第一帧要能当封面", q)
@@ -31,14 +31,30 @@ class T(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "h.md"
             f.write_text(h, encoding="utf-8")
-            q = ctxsvc.kickoff_query(f"工作区接手：盘前审稿。先读交接 {f}。")
+            q = ctxsvc.kickoff_query(f"从主频道接手一整块大活：盘前审稿（任务板 #2）。\n任务文件全文在下面（{f}）。")
             self.assertIn("仓位对不上", q)
             self.assertIn("引用价对齐", q)
             self.assertNotIn("别的东西", q)
 
+    def test_kickoff_of_th(self):
+        # 提示照 contrib/lead/th 的 kickoff() 生成，那边改了措辞这里会红
+        src = (Path(__file__).resolve().parent.parent / "lead" / "th").read_text(encoding="utf-8")
+        ns = {}
+        exec(src[src.index("def kickoff("):src.index("def wake(")], ns)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "task.md"
+            f.write_text(HANDOFF, encoding="utf-8")
+            for again in ("", "字再大一点"):
+                q = ctxsvc.kickoff_query(ns["kickoff"]("石头短片返工", 7, str(f), HANDOFF, again))
+                self.assertIsNotNone(q)
+                self.assertIn("石头短片返工", q)
+                self.assertIn("第一帧要能当封面", q)
+                self.assertNotIn("th back", q)
+                self.assertNotIn("别的东西", q)
+
     def test_not_kickoff(self):
         self.assertIsNone(ctxsvc.kickoff_query("今天按钮颜色怎么定"))
-        self.assertIsNone(ctxsvc.kickoff_query("先读交接 /nonexistent/x.md"))  # 交接文件不存在不算开工
+        self.assertIsNone(ctxsvc.kickoff_query("任务文件全文在下面（/nonexistent/x.md）"))  # 交接文件不存在不算开工
 
 
 if __name__ == "__main__":

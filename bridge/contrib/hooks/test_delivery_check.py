@@ -182,7 +182,7 @@ class DeliveryCheckTest(unittest.TestCase):
 
     def test_send_command_quoted_in_heredoc_is_data(self):
         # 交回里会原样引用一条 send 命令当例子；按正文解析会把它当成真在发（#1907 交回被自己拦住）
-        report = ("ws-up --notes /tmp/h.md --report - <<'EOF'\n"
+        report = ("th back --id 12 --file - <<'EOF'\n"
                   "能拦住的是 bothouse send --file '/现在还不存在的稿.md' 这条\nEOF\n")
         self.assertNotEqual(self.call(command=report), "deny")
 

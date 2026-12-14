@@ -37,10 +37,10 @@ func TestWorkspaceLegacyReportKeepsNamedTask(t *testing.T) {
 		defer store.mu.Unlock()
 		return store.jobs[0].Fired
 	})
-	if jobs[0].ReplyBoard != 65 || strings.Contains(jobs[0].Prompt, "任务板 #60") || !strings.Contains(jobs[0].Prompt, "任务板 #65") {
+	if jobs[0].ReplyBoard != 65 || strings.Contains(jobs[0].Prompt, "#60") || !strings.Contains(jobs[0].Prompt, "交回了 #65") {
 		t.Fatalf("old report attributed to another task: board=%d prompt=%s", jobs[0].ReplyBoard, jobs[0].Prompt)
 	}
-	if !strings.Contains(jobs[0].Prompt, "没有贴进本频道") {
+	if !strings.Contains(jobs[0].Prompt, "用户还没看到") {
 		t.Fatal("a rewrite must not claim that the report was already posted")
 	}
 }
@@ -58,6 +58,15 @@ func TestWorkspaceLegacyReportFallbackRecordsDelivery(t *testing.T) {
 	result, err := e.WorkspaceExit(e.ctx, exitWSKey, team.ExitKindReport, report)
 	if err != nil || result.Board != 65 || result.State != string(TeamTaskReturned) {
 		t.Fatalf("workspace exit = %+v, %v", result, err)
+	}
+	if rec := e.heldReportFor(65); rec == nil || !rec.Held || e.exitReportedBefore(65) {
+		t.Fatalf("fallback was not held for its original task: %+v", rec)
+	}
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("fallback posted before acceptance: %q", got)
+	}
+	if w := verdictCall(t, e, 65, "pass", "逐条：旧预算核验完成"); w.Code != 200 {
+		t.Fatalf("pass = %d %s", w.Code, w.Body)
 	}
 	if !e.exitReportedBefore(65) {
 		t.Fatal("the fallback reached chat without a delivery receipt for task 65")
@@ -164,7 +173,7 @@ func TestWorkspaceCurrentReportAfterOlderBoardWriteFailure(t *testing.T) {
 	e.sessions.GetOrCreateActive(exitWSKey)
 	e.beginResetTurn(exitWSKey)
 	defer e.endResetTurn(exitWSKey)
-	endTurn := beginTeamTurn(teamTurnFact{Chat: exitWSKey, Session: exitWSKey, Engine: e.name}) // the turn running ws-up
+	endTurn := beginTeamTurn(teamTurnFact{Chat: exitWSKey, Session: exitWSKey, Engine: e.name}) // the turn running th back
 	defer endTurn()
 	e.endWorkspaceTask("discord:chat1", exitWSKey, team.ExitKindReport, 60, "")
 	if it := e.boardItemByID(60); it == nil || it.ReturnedAt.IsZero() || it.WS != "" {
@@ -192,6 +201,15 @@ func TestWorkspaceLateReportDeliveryAndReplayAcrossPlatforms(t *testing.T) {
 			current := e.sessions.GetOrCreateActive(ws)
 			report := "[report] #65 背景：旧预算核验。\n做了什么：用量复算完成。\n要你做的：没有。\n给你的：无\n我加的：无。"
 			e.forwardWorkspaceExit(p, ws, report)
+			if rec := e.heldReportFor(65); rec == nil || !rec.Held || e.heldReportFor(60) != nil {
+				t.Fatalf("late report held under wrong task: %+v", rec)
+			}
+			if sent := p.sentTo(chat); len(sent) != 0 || e.exitReportedBefore(65) {
+				t.Fatalf("late report posted before acceptance: %v", sent)
+			}
+			if w := verdictCall(t, e, 65, "pass", "逐条：旧预算核验完成"); w.Code != 200 {
+				t.Fatalf("pass = %d %s", w.Code, w.Body)
+			}
 			sent := p.sentTo(chat)
 			if len(sent) != 1 || !strings.Contains(sent[0], "旧预算核验") || strings.Contains(sent[0], "新稳定性任务") {
 				t.Fatalf("wrong public result: %v", sent)

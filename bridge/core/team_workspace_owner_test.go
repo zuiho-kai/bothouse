@@ -26,6 +26,18 @@ func TestWorkspaceOwnedRefusesOtherChat(t *testing.T) {
 	}
 	exitBoardItem(t, e, 7, "活")
 	e.forwardWorkspaceExit(p, exitWSKey, "[report] #7 背景：你让我做这件事。\n做好了\n要你做的：没有。\n给你的：无\n我加的：无")
+	if rec := e.heldReportFor(7); rec == nil || !rec.Held || rec.Chat != "chatA" {
+		t.Fatalf("report not held for owner: %+v", rec)
+	}
+	if got := p.sentTo("discord:chatA"); len(got) != 0 {
+		t.Fatalf("report posted before acceptance: %q", got)
+	}
+	if got := p.sentTo("discord:chatB"); len(got) != 0 {
+		t.Fatalf("report reached another chat before acceptance: %q", got)
+	}
+	if response := verdictCall(t, e, 7, "pass", "逐条：交付已核实"); response.Code != 200 {
+		t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+	}
 	if got := p.sentTo("discord:chatA"); len(got) != 1 || !strings.Contains(got[0], "做好了") {
 		t.Fatalf("chatA got %q", got)
 	}
@@ -58,6 +70,18 @@ func TestWorkspaceLeadResetReleasesForOwnChatOnly(t *testing.T) {
 	}
 	exitBoardItem(t, e, 7, "A 的下一件活")
 	e.forwardWorkspaceExit(p, exitWSKey, "[report] #7 背景：你让我做这件事。\nA 的下一件活做好了\n要你做的：没有。\n给你的：无\n我加的：无")
+	if rec := e.heldReportFor(7); rec == nil || !rec.Held || rec.Chat != "chatA" {
+		t.Fatalf("report not held for reclaimed owner: %+v", rec)
+	}
+	if got := p.sentTo("discord:chatA"); len(got) != 0 {
+		t.Fatalf("report posted before acceptance: %q", got)
+	}
+	if got := p.sentTo("discord:chatB"); len(got) != 0 {
+		t.Fatalf("report reached another chat before acceptance: %q", got)
+	}
+	if response := verdictCall(t, e, 7, "pass", "逐条：下一件活已核实"); response.Code != 200 {
+		t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+	}
 	if got := p.sentTo("discord:chatA"); len(got) != 1 || !strings.Contains(got[0], "A 的下一件活做好了") {
 		t.Fatalf("chatA got %q", got)
 	}

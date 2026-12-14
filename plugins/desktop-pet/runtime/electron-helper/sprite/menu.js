@@ -40,6 +40,14 @@ Object.assign(PetSprite.prototype, {
       },
       // 「查看余额」无条件显示：关了 balanceEnabled 的宠物也能点，手动请求不受开关限制，点了一定给答复。
       { label: text.balance, action: 'show-balance' },
+      ...(CONFIG.opensBothouseDashboard
+        ? [
+            {
+              label: (this.pet.replyDetailsEnabled !== false ? '✓ ' : '　') + text.replyDetails,
+              action: 'reply-details',
+            },
+          ]
+        : []),
       // 「待办事项」是待办面板的唯一入口（单击宠物不再弹面板），排在余额之后。
       { label: text.todo, action: 'todo', hint: S.formatMenuKey(text, S.TODO_HOTKEY) },
       { label: text.whisper, action: 'whisper' },
@@ -148,6 +156,10 @@ Object.assign(PetSprite.prototype, {
     }
     if (leaf.action === 'menu-language') {
       window.petBridge?.openDshSite(ORIGIN, 'menu-language');
+      return;
+    }
+    if (leaf.action === 'reply-details') {
+      void this.toggleReplyDetails();
       return;
     }
     if (leaf.action === 'show-balance') {
@@ -429,13 +441,16 @@ Object.assign(PetSprite.prototype, {
     }
     // 语音接口同样走 bridge 地址；念不念由 say.voiceTo 决定（本端身份启动时已 setSurface('desktop')）
     S.setVoiceBase(BASE);
+    // The video includes transparent margins outside the pet body.
+    const { right, top } = this.hit.getBoundingClientRect();
     const m = S.mountChatDialog({
       petId: this.pet.id,
       text: config.menuText,
       baseUrl: BASE + '/chat',
       surface: 'desktop',
-      x: Math.max(4, this.hit.getBoundingClientRect().right + 6),
-      y: Math.max(4, this.hit.getBoundingClientRect().top + 6),
+      x: right + 6,
+      y: Math.max(4, top + 6),
+      desktopAnchor: () => this.hit.getBoundingClientRect(),
       // 拖拽落到宠物身上时直接带着图开弹窗
       ...(image ? { initialImage: image } : {}),
       // 截图快捷键：截到的帧是 base64，没有 File
@@ -443,7 +458,7 @@ Object.assign(PetSprite.prototype, {
       // 截屏：主进程取宠物所在屏的一帧（JPEG base64），形状与浏览器侧一致
       capture: () => this.captureEncoded(),
       // 弹窗同菜单：只允许在「窗口 ∩ 工作区」内显示，贴边时不被屏幕裁掉
-      clamp: this.visibleClampRect(),
+      clamp: () => this.visibleClampRect(),
       onSent: () => {
         // 发送成功：回复已写进 S → 版本号变 → 挂着的长轮询立刻返回并弹气泡
         console.info('[dsh-pet] 对话已发送 pet=' + this.pet.id);
@@ -540,6 +555,22 @@ Object.assign(PetSprite.prototype, {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id: this.pet.id, size }),
     }).catch((e) => console.warn('[dsh-pet] 改大小失败', e));
+  },
+
+  async toggleReplyDetails() {
+    const enabled = this.pet.replyDetailsEnabled === false;
+    try {
+      const res = await fetch(BASE + '/pet-reply-details', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: this.pet.id, enabled }),
+      });
+      if (!res.ok || (await res.json()).ok !== true) throw new Error('Could not save reply details');
+      this.pet.replyDetailsEnabled = enabled;
+      this.renderBubble();
+    } catch (error) {
+      console.warn('[dsh-pet] Could not save reply details', error);
+    }
   },
 
   setPetDisplay(display) {

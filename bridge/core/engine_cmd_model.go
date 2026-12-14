@@ -89,11 +89,19 @@ func (e *Engine) cmdModel(p Platform, msg *Message, args []string) {
 	}
 
 	target := strings.TrimSpace(targetInput)
-	if modelSwitchNeedsLookup(target) {
+	if aliased, ok := configuredModelAlias(target); ok {
+		target = aliased
+	} else if modelSwitchNeedsLookup(target) {
 		fetchCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 		defer cancel()
 		models := switcher.AvailableModels(fetchCtx)
 		target = resolveModelSwitchTarget(target, models)
+		if !modelListed(target, models) {
+			if detail, missing := upstreamLacksModel(e.ctx, switcher, target); missing {
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgModelSwitchNotFound, target, modelOptionNames(models), detail))
+				return
+			}
+		}
 	}
 
 	target, err = e.selectSessionModel(msg.SessionKey, target)

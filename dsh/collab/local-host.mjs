@@ -83,6 +83,28 @@ export function refuse(req, res) {
 }
 
 /**
+ * Why DSH refuses a request as the signed-in owner: the returned function gives undefined for the owner,
+ * else an HTTP status. DSH 0.3 removed `connection.requestRejection`, the wrapper 0.2 had around
+ * `connection.admit` (upstream upgrade guide docs/upgrade-guide/v0.2.2-rc.2/connection-page-peer: "Use `admit`
+ * instead of `requestRejection`"; providers "inject `connection` and `connection.authentication`").
+ * `admit` returns `{ peer }` or `{ rejection }` on both. On 0.3 it reads `connection.authentication`, which
+ * Cordis lets only a context that injects it read; 0.2 has no such service, so a plain inject would keep
+ * the plugin from starting there. The scoped inject below runs only where the service exists.
+ * @param ctx - the plugin context: `connection`, `inject`, `effect`.
+ */
+export function ownerRejection(ctx) {
+  let connection = ctx.connection;
+  ctx.inject(['connection', 'connection.authentication'], inner => inner.effect(() => {
+    connection = inner.connection;
+    return () => { connection = ctx.connection; };
+  }, 'conest-collab: owner check'));
+  return req => {
+    const admission = connection.admit(req);
+    return 'rejection' in admission ? admission.rejection : undefined;
+  };
+}
+
+/**
  * #227: the two routes a second DSH serves when another process holds the channel data.
  * It is a client of that host, never a second writer, so it publishes the holder's status and
  * forwards the channel API instead of opening the store.
@@ -90,17 +112,18 @@ export function refuse(req, res) {
  * Extracted from `apply` so this branch can be tested without loading the plugin (审稿 F2:
  * `plugin.mjs` needs the DSH runtime to import, and this branch had no unit test at all).
  *
- * @param ctx - the plugin context: `webServer.register`, `effect`, `connection.requestRejection`.
+ * @param ctx - the plugin context: `webServer.register`, `effect`, what ownerRejection reads.
  * @param lockPath - the lock file the holder took; both routes answer from it.
  */
 export function mountSharedHost(ctx, lockPath) {
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: BUSY_PATH,
+  const requestRejection = ownerRejection(ctx);
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: BUSY_PATH, auth: 'anonymous',
     handler: (req, res) => {
-      if (ctx.connection.requestRejection(req) !== undefined) return refuse(req, res);
+      if (requestRejection(req) !== undefined) return refuse(req, res);
       return reply(res, 200, lockStatus(lockPath));
     },
   }), 'conest-collab: holder status');
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/collab',
-    handler: (req, res) => forwardLocal(req, res, lockPath, req => ctx.connection.requestRejection(req)),
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/collab', auth: 'anonymous',
+    handler: (req, res) => forwardLocal(req, res, lockPath, req => requestRejection(req)),
   }), 'conest-collab: shared local host');
 }

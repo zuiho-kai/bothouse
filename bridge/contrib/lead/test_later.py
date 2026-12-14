@@ -1,5 +1,5 @@
 """later：挂在任务板已有条目上记「下次看」，定时挂不上就改回原值。任务板用真的 ../gate/board.py（数据放临时目录），桥用假脚本。"""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -47,7 +47,8 @@ class LaterTest(unittest.TestCase):
         self.assertEqual(argv[:7], ["timer", "add", "-p", "p", "-s", "test:1", "--delay"])
         # 到点提醒写短名和这次回来做什么，不重复整条事情（#2231）
         self.assertEqual(argv[argv.index("--desc") + 1], "到点回来看 #1 修登录页：看 CI")
-        self.assertIn("看 CI", argv[argv.index("--prompt") + 1])
+        self.assertIn("看 CI", argv[argv.index("--exec") + 1])  # 到点先由 later-fire 看动静（#2470）
+        self.assertIn("--silent", argv)
         rows = self.rows()
         self.assertEqual(len(rows), 1)  # 没新建回看条目
         self.assertRegex(rows[0]["next"], r"^\d\d:\d\d$")
@@ -89,6 +90,59 @@ class LaterTest(unittest.TestCase):
         self.assertEqual(len([c for c in self.calls_() if c["cc"][:2] == ["timer", "add"]]), 7)  # 第 8 次没去挂
         self.env["CC_PROJECT"] = "q"  # 别的角色不受这件的次数影响
         self.assertEqual(self.later("1", "10m", "看").returncode, 0)
+
+    # #2470：到点先看这件活有没有动静，交回了不叫，有事件往后延，没动静才叫
+    def fire_cmd(self):
+        rows = self.rows()  # 条目本身是一小时前改的
+        rows[0]["at"] = time.strftime("%m-%d %H:%M", time.localtime(time.time() - 3600))
+        (self.tmp / "board" / "board.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        (self.tmp / "board" / "board-events.jsonl").write_text("")  # 建条目那条事件也是一小时前的
+        self.fake_cc(0)
+        self.assertEqual(self.later("1", "10m", "看 CI").returncode, 0)
+        return [c["cc"] for c in self.calls_() if c["cc"][:2] == ["timer", "add"]][-1][-1]
+
+    def fire(self, cmd, shift=0):
+        # 模拟到点：把起算时刻往前挪 shift 秒，等于过了这么久
+        import re
+        cmd = re.sub(r" (\d{9,}) ", lambda m: f" {int(m.group(1)) - shift} ", cmd, count=1)
+        self.calls.unlink(missing_ok=True)
+        r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r, [c["cc"] for c in self.calls_() if c["cc"][:2] == ["timer", "add"]]
+
+    def test_fire_quiet_wakes_with_original_prompt(self):
+        cmd = self.fire_cmd()
+        r, adds = self.fire(cmd, shift=600)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(len(adds), 1)
+        self.assertIn("【later 到点】任务板 #1：看 CI", adds[0][adds[0].index("--prompt") + 1])
+
+    def test_fire_after_handback_does_not_wake(self):
+        cmd = self.fire_cmd()
+        subprocess.run(["sh", str(HERE / "board"), "update", "1", "已交回：做完了"], env=self.env, capture_output=True)
+        _, adds = self.fire(cmd, shift=600)
+        self.assertEqual(adds, [])
+        self.assertNotIn("next", self.rows()[0])  # 「下次看」也撤掉
+
+    def test_fire_after_closed_does_not_wake(self):
+        cmd = self.fire_cmd()
+        (self.tmp / "board" / "board.jsonl").write_text("")
+        _, adds = self.fire(cmd, shift=600)
+        self.assertEqual(adds, [])
+
+    def test_fire_after_event_postpones(self):
+        cmd = self.fire_cmd()
+        ev = Path(self.env["GATE_SETUP_DIR"]) / "team_task_events.jsonl"
+        ev.parent.mkdir(parents=True, exist_ok=True)
+        from datetime import datetime, timedelta
+        at = (datetime.now().astimezone() - timedelta(minutes=2)).isoformat()
+        ev.write_text(json.dumps({"at": at, "id": 1, "from": "dispatched", "to": "working"}) + "\n")
+        _, adds = self.fire(cmd, shift=600)
+        self.assertEqual(len(adds), 1)
+        self.assertIn("--exec", adds[0])  # 没叫，改挂
+        delay = int(adds[0][adds[0].index("--delay") + 1].rstrip("s"))
+        self.assertTrue(400 < delay <= 480, delay)  # 从事件起再等满 10 分钟
+
 
 if __name__ == "__main__":
     unittest.main()

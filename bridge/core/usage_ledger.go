@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -181,6 +182,73 @@ func lookupPrice(prices map[string]TokenPrice, model string) (TokenPrice, bool) 
 		}
 	}
 	return TokenPrice{}, false
+}
+
+// familyPrice prices a model the table does not list yet at the newest earlier version of the
+// same family: "claude-mythos-5-2" at "claude-mythos-5-1" (#2330). Each new Claude version came
+// out before its price row: claude-fable-5-2 (#1747), Gemini 4 (#2024) and claude-mythos-5-2
+// were each charged at the table's highest rate meanwhile, and the 12-04 timer turn on
+// mythos-5-2 was stopped at 6.46 USD that the previous version's rate puts at 1.73. Only ids
+// of the form <name>-<n>[-<n>...] are matched, against rows of the same name with a lower
+// version; anything else stays unpriced.
+func familyPrice(prices map[string]TokenPrice, model string) (TokenPrice, string, bool) {
+	name, ver, ok := splitModelVersion(model)
+	if !ok {
+		return TokenPrice{}, "", false
+	}
+	var best []int
+	bestID := ""
+	for id := range prices {
+		n, v, ok := splitModelVersion(id)
+		if !ok || n != name || compareVersion(v, ver) >= 0 {
+			continue
+		}
+		if best == nil || compareVersion(v, best) > 0 || (compareVersion(v, best) == 0 && id < bestID) {
+			best, bestID = v, id
+		}
+	}
+	if bestID == "" {
+		return TokenPrice{}, "", false
+	}
+	return prices[bestID], bestID, true
+}
+
+// splitModelVersion splits "claude-mythos-5-2" into "claude-mythos" and [5 2]. A trailing
+// date stamp ("-20251101") counts as a version segment too. ok is false when the id has no
+// numeric segments after a name.
+func splitModelVersion(id string) (string, []int, bool) {
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		id = id[i+1:]
+	}
+	parts := strings.Split(id, "-")
+	k := len(parts)
+	for k > 0 {
+		if _, err := strconv.Atoi(parts[k-1]); err != nil {
+			break
+		}
+		k--
+	}
+	if k == 0 || k == len(parts) {
+		return "", nil, false
+	}
+	ver := make([]int, 0, len(parts)-k)
+	for _, s := range parts[k:] {
+		n, _ := strconv.Atoi(s)
+		ver = append(ver, n)
+	}
+	return strings.Join(parts[:k], "-"), ver, true
+}
+
+func compareVersion(a, b []int) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] != b[i] {
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return len(a) - len(b)
 }
 
 // syntheticModel is what Claude Code logs for messages it makes up locally

@@ -191,6 +191,15 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - feishu: 不支持：本批 #783 只做 Discord 任务论坛提醒，飞书没有该任务论坛入口
 - cloud-web: 不支持：本批 #783 只做 Discord 任务论坛提醒，网页频道没有该任务论坛入口
 
+## ProactiveSessionKeyProvider
+
+定时任务可在首次对话前选择已配置的投递目标。cloud-web 仅在本地 DSH 网关声明能恢复回复上下文时列出配置的房间。
+
+- cloud-web: 已接
+- dsh: 已接
+- discord: 不支持：没有预设投递频道，需从已有会话确定频道或话题
+- feishu: 不支持：没有预设投递会话，需从已有会话确定聊天目标
+
 ## ChannelSessionKeyer
 
 任务帖回复回到来源聊天频道时，沿用平台已有的共享/按用户隔离会话策略（core/team_task_forum_inbound.go）。
@@ -280,7 +289,7 @@ Maps a bridge session to its native DSH room so the management Activity page can
 
 ## HumanMentionGateAware
 
-项目级开关 `mention_human_gate` 控制「收口真 @ 真人」（默认关，支持热加载；团队里主角色打开后全队生效，core/mention_gate.go，#2091）。开关关着时桥不拦，正文里的 `<@真人>` 按角色规矩照常提醒；开关开着时普通回复里的 `<@真人>` 只留文字不响提醒（保留队友机器人互 @），只在「放行交回」（`ws-pass` / 超时交回，由 `mention_assigner` 控制是否带 @ 布置人）和「要拍板」（`ws-forward --ask-user` / `bothouse send --ask-user`）两个出口响铃并做短窗去重。注意：`mention_human_gate` 开着时，角色规矩里写的 `@` 也只在这两个出口响，与 `mention_assigner` 各自独立、不冲突。
+项目级开关 `mention_human_gate` 控制「收口真 @ 真人」（默认关，支持热加载；团队里主角色打开后全队生效，core/mention_gate.go，#2091）。开关关着时桥不拦，正文里的 `<@真人>` 按角色规矩照常提醒；开关开着时普通回复里的 `<@真人>` 只留文字不响提醒（保留队友机器人互 @），只在「放行交回」（`th ok` / 超时交回，由 `mention_assigner` 控制是否带 @ 布置人）和「要拍板」（`th ask` / `bothouse send --ask-user`）两个出口响铃并做短窗去重。注意：`mention_human_gate` 开着时，角色规矩里写的 `@` 也只在这两个出口响，与 `mention_assigner` 各自独立、不冲突。
 
 - discord: 已接
 - feishu: 不支持：飞书没有类似 Discord `allowed_mentions` 的「正文留 `<@id>` 但不响提醒」发送字段，这次只接 Discord（#2091）
@@ -304,3 +313,45 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - discord: 不支持：进度使用 Discord embed 或普通消息，走各自的分段更新流程
 - cloud-web: 不支持：预览通过网关消息更新或原地结束，使用 `ReplyInPlace` 协议
 - dsh: 不支持：通过 cloud-web 网关更新预览
+
+## TeamLeadFollower
+
+换主角色后，队友答完 @ 回 lead.json 指的现任主角色（core/current_lead.go）。没接的平台沿用配置里的 team_lead_bot。
+
+- cloud-web: 已接
+- discord: 已接
+- feishu: 不支持：open_id 每个应用看到的不同，换算不出别的机器人的 id
+
+## ChannelURLResolver
+
+全局任务页每一行跳回所属频道的网页链接（core/management_team_board.go teamBoardChatURL，#2739）。没接的平台链接为空，那一行只显示频道名。
+
+- discord: 已接
+- feishu: 不支持：飞书群没有网页链接，只有拉起客户端的 applink（国内版和 Lark 域名不同），没有真实飞书环境验证前不接
+- cloud-web: 不支持：频道只在 DSH 窗口的 Channels 页里打开，桥不知道那个窗口的网址
+- dsh: 不支持：同 cloud-web
+
+## InlineButtonAvailability
+
+带内联按钮的消息，按钮到了对方那里出不出得来（core/engine_outbound.go sendPermissionPrompt，#2822）：出得来，权限提示就不带「回复 允许 / 拒绝」那句；出不来就留着那句，用户照字回复。
+
+- discord: 已接
+- feishu: 不支持：飞书没接内联按钮（InlineButtonSender，旧账在 capability_baseline.txt），权限提示走卡片上的按钮（CardSender），不经过这条判断
+- cloud-web: 已接
+- dsh: 已接
+
+## QuestionAnswerNotifier
+
+用户答了结构化提问（AskUserQuestion）的某一题后，告诉平台把它自己画的那张问题卡标成已答（#3252，core/engine_permission.go）。只有自己画卡的宿主需要。
+
+- cloud-web: 已接
+- discord: 不支持：问题是桥发的按钮消息，答完桥照常发下一题或结果，没有宿主侧的卡要改
+- feishu: 不支持：问题是桥发的卡片消息，答完桥照常发下一题或结果，没有宿主侧的卡要改
+
+## anon:RichCardsAvailable
+
+发结构化提问前，按网关协商的能力决定发卡片还是发文字（#3252，core/engine_outbound.go）：自建网页的网关有的只报了按钮、不画卡片，要按连上时报的能力分开。
+
+- cloud-web: 已接
+- discord: 不支持：发不发卡片由平台是否实现 CardSender 固定决定，不随连接变化，不需要再问
+- feishu: 不支持：同 discord，飞书固定走卡片

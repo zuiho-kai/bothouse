@@ -1,45 +1,92 @@
-/* Direction: wiki role-household-oss-promo.md:33-34 (bright white).
-   Accents: README's docs/assets/demo-chat.zh.png (blurple, green, orange).
+/* Direction: bright and light (wiki role-household-oss-promo-review.md).
    Keep the existing system sans stack and rounded controls; no remote fonts. */
 .setup-layout {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', sans-serif;
 }
-/* Light wizard: blurple. Text accent is set too — :root resolves --color-accent-text to a fixed value,
-   so without it text-accent here would stay the panel green. */
+/* #2590: the wizard is the same place as the chat page it opens, so it wears that page's colours:
+   dsh/packages/client-ui-discord/src/client/ChannelsPage.module.css, "Warm Stone & Obsidian Dark"
+   (--bh-shell-bg, --bh-stage-bg, --bh-ink-*, --bh-line-*, --bh-amber*). Its see-through lines are written
+   here as the solid colour they make on the card. Only the wizard: the panel's own tokens stay. */
+:root .setup-layout {
+  background: rgb(var(--ui-canvas));
+  /* index.css resolves these two on :root, with the panel's colours: say them again for these */
+  --ui-shadow-1: 0 0 0 1px rgb(var(--ui-hairline-strong)), 0 1px 2px rgb(24 22 18 / .04);
+  --ui-ring: 0 0 0 2px rgb(var(--ui-canvas)), 0 0 0 4px rgb(var(--color-accent-text) / .55);
+}
+:root:not(.dark) .setup-layout {
+  --ui-canvas: 243 241 236;          /* #f3f1ec shell */
+  --ui-surface: 255 255 255;
+  --ui-surface-raised: 255 255 255;
+  --ui-surface-sunken: 250 249 246;  /* #faf9f6 */
+  --ui-ink: 22 22 24;                /* #161618 */
+  --ui-ink-soft: 74 73 80;           /* #4a4950 */
+  --ui-ink-mute: 74 73 80;           /* the chat's #78767e is under 4.5:1 on the shell */
+  --ui-hairline: 225 225 225;
+  --ui-hairline-strong: 225 225 225;
+  --gray-50: 250 249 246;
+  --gray-100: 243 241 236;
+  --gray-200: 225 225 225;
+  --gray-300: 225 225 225;
+  --gray-400: 74 73 80;
+  --gray-500: 74 73 80;
+  --gray-600: 74 73 80;
+  --gray-700: 74 73 80;
+  --gray-800: 22 22 24;
+  --gray-900: 22 22 24;
+}
+/* The accent text stays the theme's #A84F16: the chat's #b85614 is under 4.5:1 on the shell. */
+.theme-yellow .setup-layout {
+  --color-accent: 224 122 47;        /* #e07a2f */
+  --color-accent-dim: 224 122 47;
+  --ui-accent-wash: 255 242 229;     /* #fff2e5 */
+}
+/* The plain light style keeps its blurple: it is what tells it from the orange one. */
 :root:not(.dark):not(.theme-yellow) .setup-layout {
   --color-accent: 88 101 242;
   --color-accent-dim: 71 82 196;
-  --color-accent-text: 88 101 242;
+  --color-accent-text: 71 82 196;
   --color-accent-text-dim: 71 82 196;
-  background: radial-gradient(ellipse at 15% 0%, #f0f1ff 0, transparent 45%),
-    radial-gradient(ellipse at 95% 65%, #fff6e8 0, transparent 45%), #fdfdff;
+  --ui-accent-wash: 240 241 255;
 }
-/* Yellow-white wizard: brand orange (inherited from .theme-yellow) on cream.
-   Colors: promo-collab/film-promo/page.html:3 (#FFFCF5/#FFF4D9/#FFE9B8/#2A2420), :9 #E9E1D2, :22 #6b5f52.
-   The two text rules keep the promo page's warmer ink; other styles get theirs from --ui-ink above. */
-.theme-yellow .setup-layout {
-  background: radial-gradient(ellipse at 15% 0%, #fff4d9 0, transparent 45%),
-    radial-gradient(ellipse at 95% 65%, #ffe9b8 0, transparent 45%), #fffcf5;
+.dark .setup-layout {
+  --color-accent: 224 122 47;
+  --color-accent-dim: 224 122 47;
+  --color-accent-text: 253 186 116;  /* #fdba74 */
+  --color-accent-text-dim: 253 186 116;
+  --ui-canvas: 13 14 18;             /* #0d0e12 */
+  --ui-surface: 21 23 30;            /* #15171e */
+  --ui-surface-raised: 26 29 38;     /* #1a1d26 */
+  --ui-surface-sunken: 26 29 38;
+  --ui-ink: 236 236 239;
+  --ui-ink-soft: 200 203 214;
+  --ui-ink-mute: 140 144 160;
+  --ui-hairline: 51 53 59;
+  --ui-hairline-strong: 51 53 59;
+  --ui-accent-wash: 54 39 33;
+  --gray-700: 51 53 59;
+  --gray-800: 39 40 47;
 }
-.theme-yellow .setup-welcome h1 { color: #2a2420; }
-.theme-yellow :is(.setup-intro, .setup-team small) { color: #6b5f52; }
-:root.theme-yellow .setup-layout .setup-card { border-color: #e9e1d2; box-shadow: 0 12px 40px -16px rgb(120 80 30 / .16); }
-.setup-layout main { padding: 32px 24px 16px; }
-.setup-welcome { text-align: center; padding: 4px 0 8px; }
+.setup-layout > header { border-color: rgb(var(--ui-ink) / .075); }
+.setup-layout main { padding: 24px 24px 16px; }
+/* One short band (icon, words, team side by side), so the step's own fields are in view at once. */
+.setup-welcome { display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 16px; }
+.setup-welcome > * { grid-column: 2; }
+.setup-welcome > .setup-home { grid-column: 1; grid-row: 1 / span 5; }
+.setup-welcome > .setup-team { grid-column: 3; grid-row: 1 / span 5; }
 .setup-home {
   display: inline-flex; padding: 13px; border-radius: 20px;
   color: rgb(var(--color-accent-text)); background: rgb(var(--color-accent) / .09);
 }
 .setup-eyebrow {
-  margin: 16px 0 8px; font-size: 11px; letter-spacing: .16em;
+  margin: 0 0 2px; font-size: 11px; letter-spacing: .16em;
   font-weight: 700; color: rgb(var(--color-accent-text));
 }
 /* Wizard text reads the panel token layer (index.css:59-71): light / dark / yellow each carry their
    own --ui-ink step, so the wizard needs no per-style hex here. #272938 and #676c80 were hard-coded
    and only the h1/intro had a .dark patch — #225. */
-.setup-welcome h1 { font-size: clamp(26px, 4vw, 38px); font-weight: 750; letter-spacing: -.035em; color: rgb(var(--ui-ink)); }
-.setup-intro { margin: 12px auto 0; max-width: 540px; color: rgb(var(--ui-ink-soft)); font-size: 14px; line-height: 1.8; }
-.setup-team { display: flex; justify-content: center; gap: 12px; margin-top: 20px; }
+.setup-welcome h1 { font-size: 24px; line-height: 1.3; font-weight: 750; letter-spacing: -.02em; color: rgb(var(--ui-ink)); }
+.setup-intro { margin: 2px 0 0; color: rgb(var(--ui-ink-soft)); font-size: 14px; line-height: 1.6; }
+.setup-team { display: flex; gap: 12px; }
 .setup-team span { display: flex; flex-direction: column; align-items: center; gap: 5px; }
 .setup-team small { font-size: 10px; color: rgb(var(--ui-ink-soft)); }
 .setup-team img {
@@ -55,6 +102,7 @@
 .setup-team img:hover { z-index: 1; transform: translateY(-3px) scale(1.08); }
 .setup-steps { justify-content: center; }
 .setup-steps span { padding: 7px 12px; }
+:root:not(.dark) .setup-steps .bg-gray-100 { background: rgb(var(--ui-surface)); }
 /* Card surface + hairline come from the token layer in every style, so dark gets its own #16171A /
    #2C2E34 instead of inheriting a light #fff rule. The lifted shadow stays light-only: the house rule
    is border-or-shadow, and in dark the border does the dividing. */
@@ -62,11 +110,29 @@
   padding: 28px; border-radius: 24px;
   background: rgb(var(--ui-surface)); border-color: rgb(var(--ui-hairline));
 }
-:root:not(.dark) .setup-card { box-shadow: 0 12px 40px -16px rgb(54 60 105 / .16); }
+:root:not(.dark) .setup-card { box-shadow: 0 2px 6px rgb(24 22 18 / .03), 0 10px 26px -10px rgb(24 22 18 / .06); }
 .setup-platform { min-height: 142px; border-radius: 16px; }
 .setup-platform p { line-height: 1.8; margin-top: 12px; }
 .setup-platform:hover { transform: translateY(-2px); }
-.setup-wizard :is(button, a, input, select, textarea):focus-visible {
+/* #2590: 直接在这里用 is the biggest thing on the first page, centred; the platforms below it are smaller. */
+.setup-here {
+  display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; padding: 36px 24px; text-align: center;
+  border: 2px solid rgb(var(--ui-hairline)); border-radius: 22px; background: rgb(var(--ui-surface-sunken));
+  transition: transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
+}
+.setup-here[aria-pressed="true"], .setup-here:hover { border-color: rgb(var(--color-accent)); }
+.setup-here:hover:not(:disabled) { transform: translateY(-2px); }
+.setup-here strong { font-size: clamp(24px, 3.4vw, 32px); font-weight: 750; letter-spacing: -.02em; color: rgb(var(--ui-ink)); }
+.setup-here-desc { max-width: 520px; font-size: 14px; line-height: 1.8; color: rgb(var(--ui-ink-soft)); }
+.setup-here-go {
+  display: inline-flex; align-items: center; gap: 8px; padding: 11px 30px; border-radius: 12px; font-weight: 600;
+}
+.setup-others .setup-platform { min-height: 0; padding: 12px; }
+.setup-others .setup-platform p { margin-top: 6px; line-height: 1.6; }
+/* the browser's own ring is a blue bar across the whole row */
+.setup-wizard summary { width: fit-content; border-radius: 6px; }
+.setup-wizard summary:focus { outline: none; }
+.setup-wizard :is(button, a, input, select, textarea, summary):focus-visible {
   outline: 2px solid rgb(var(--color-accent-text)); outline-offset: 3px; /* >= 3:1 in every style */
 }
 .setup-card > :last-child { padding-top: 20px; }
@@ -78,6 +144,8 @@
 .dark .setup-layout .text-gray-400 { color: rgb(var(--ui-ink-mute)); }
 @media (max-width: 640px) {
   .setup-layout main { padding: 20px 16px 12px; }
+  .setup-welcome { grid-template-columns: auto 1fr; }
+  .setup-welcome > .setup-team { grid-column: 1 / -1; grid-row: auto; margin-top: 12px; }
   .setup-card { padding: 20px; }
   .setup-platform { min-height: auto; }
   .setup-steps { gap: 4px; }

@@ -73,6 +73,7 @@ const bufferedBacklogNote = "（之前没回复的消息，按时间顺序。每
 // shared by every copy, so a config reload keeps the silent context and bursts being collected.
 type gateState struct {
 	url             string
+	project         string
 	timeout         time.Duration
 	fallback        string        // action on gate error/timeout
 	inject          bool          // agent folds mid-turn input into the running turn (claudecode only)
@@ -297,6 +298,7 @@ func (e *Engine) SetGate(url string, timeoutMs int, fallback string) {
 	if next.gateRuntime == nil {
 		next.gateRuntime = e.heard() // one listen buffer for both modes (call_context.go)
 	}
+	next.project = e.name
 	next.url, next.timeout, next.fallback = url, time.Duration(timeoutMs)*time.Millisecond, fallback
 	next.inject, next.injectDyn = inject, injectDyn
 	e.gate.Store(next)
@@ -425,6 +427,7 @@ func (g *gateState) decide(ctx context.Context, req gateRequest) gateResponse {
 // (buffered or injected) and must not continue down the normal path. Otherwise it may have
 // rewritten msg.Content (buffered context prepended, insert note) for the normal turn.
 func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interactiveKey string) bool {
+	WarmEmbed() // #2447: the vector / rerank models start loading when the message arrives, not on its turn's push
 	if msg.authorization != nil {
 		// The durable admission already selected this role. A routing model
 		// cannot merge the task into another turn or widen its authority.
@@ -438,8 +441,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		msg.Content = "（队友 " + msg.UserName + " 报错了。你是负责人：查原因，告诉用户，必要时换人接手）\n" + msg.Content
 	}
 	if msg.FromBot && !msg.Mentioned && e.workspaceTaskFromLead(p, msg) {
-		// The primary role handed this role a task in a workspace channel without @-ing it
-		// (ws-handoff posts the handoff note with mentions disabled): start, not just listen.
+		// The primary role handed this role a task in a workspace channel without @-ing it: start, not just listen.
 		msg.Mentioned = true
 		slog.Info("gate: workspace task from the primary role", "session", msg.SessionKey, "from", msg.UserName, "project", e.name)
 	}
@@ -473,7 +475,8 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		msg.Mentioned = true
 	}
 	busy := session.Busy()
-	if g == nil || msg.IsPermissionResponse || (ownerDM && !busy) {
+	_, queuedRoom := p.(QueuedRoomPlatform)
+	if g == nil || msg.IsPermissionResponse || (!busy && (ownerDM || (queuedRoom && msg.Guest))) {
 		msg.burstDone = false // held while busy, released after the turn ended: nothing left to judge
 		if !msg.IsPermissionResponse {
 			if g == nil && !ownerDM && e.suppressUnaddressedGroup(p, msg) {
@@ -538,6 +541,9 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		h.msg.Files = append(h.msg.Files, msg.Files...)
 		h.msg.Mentioned = h.msg.Mentioned || msg.Mentioned
 		h.msg.AddressedOther = h.msg.AddressedOther || msg.AddressedOther
+		if msg.Folder != nil {
+			h.msg.Folder = msg.Folder // the latest statement of the channel's folder
+		}
 		h.msg.SeenUpToID = msg.MessageID
 		if h.silence && !g.silenceApplies(msg, busy) {
 			// An @, an attachment or a command joined the silent burst: answer it on the normal
@@ -655,6 +661,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 			// (10-30: 「暂停」 answered third, 2 min later, after a "queued" notice).
 			msg.abortFront = true
 		} else if busy {
+			noteTurnOutcome(e, interactiveKey, outcomeStopped(outcomeReasonGateAbort))
 			if e.stopInteractiveSessionForAbort(interactiveKey) {
 				e.replyNotice(p, msg.ReplyCtx, "⏹ 已打断当前这一轮")
 				// Let the cancelled turn release the session (same wait as a recalled message),
@@ -698,16 +705,21 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	content = e.withCallContext(p, msg, session, content, buffered)
 
 	inject := content
+	injected := injectFailed
 	if strings.TrimSpace(inject) == "" {
 		inject = "（补充附件，和刚才的消息是一起发的）"
 	}
-	if busy && g.canInject() && !msg.abortFront && e.injectIntoRunningTurn(interactiveKey, e.buildSenderPrompt(inject, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.ReplyCtx, msg.Images, msg.Files) {
+	if busy && g.canInject() && !msg.abortFront {
+		injected = injectOrHold(e, p, session, msg, interactiveKey, e.buildSenderPrompt(inject, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.Images, msg.Files)
+	}
+	if injected != injectFailed {
 		g.mu.Lock()
 		g.dropBuffered(interactiveKey, len(buffered))
 		g.mu.Unlock()
 		e.noteInjectedMessage(interactiveKey, msg.MessageID)
+		noteCarried(e, interactiveKey, msg.MessageID)
 		e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
-		e.insertNotice(p, msg.ReplyCtx, "↪ 已插入")
+		e.insertNotice(p, msg.ReplyCtx, insertReceipt(e, injected, "↪ 已插入"))
 		return true
 	}
 
@@ -761,6 +773,7 @@ func (e *Engine) abortForQueuedFront(p Platform, msg *Message, interactiveKey st
 	if started {
 		return
 	}
+	state.noteOutcome(outcomeSuperseded(outcomeReasonNewMessage))
 	if e.stopInteractiveSessionForAbort(interactiveKey) {
 		e.replyNotice(p, msg.ReplyCtx, "⏹ 已打断当前这一轮")
 	}
@@ -815,14 +828,21 @@ func bufferedText(msg *Message) string {
 	text = strings.ReplaceAll(text, nativeQuotedReplyInstructions+"\n", "")
 	text = strings.ReplaceAll(text, nativeQuotedReplyInstructions, "")
 	text = strings.TrimSpace(text)
-	if ambient := strings.TrimSpace(msg.AmbientChat); ambient != "" {
-		if strings.HasPrefix(text, ambient) {
-			text = strings.TrimSpace(strings.TrimPrefix(text, ambient))
-		} else if i := strings.Index(text, ambient); i >= 0 {
-			// An older path could put another block (e.g. a quote) before the ambient chat;
-			// strip it there too so the buffer never keeps a stale copy of the group.
-			text = strings.TrimSpace(text[:i] + text[i+len(ambient):])
-		}
+	return stripAmbientChat(text, msg.AmbientChat)
+}
+
+func stripAmbientChat(text, ambient string) string {
+	ambient = strings.TrimSpace(ambient)
+	if ambient == "" {
+		return text
+	}
+	if strings.HasPrefix(text, ambient) {
+		return strings.TrimSpace(strings.TrimPrefix(text, ambient))
+	}
+	if i := strings.Index(text, ambient); i >= 0 {
+		// An older path could put another block (e.g. a quote) before the ambient chat;
+		// strip it there too so callers never keep a duplicate or stale copy.
+		return strings.TrimSpace(text[:i] + text[i+len(ambient):])
 	}
 	return text
 }
@@ -920,11 +940,28 @@ func (g *gateRuntime) bufferContext(interactiveKey string, msg *Message) {
 // turn is in flight; covers "text first, image 300ms later" splits too.
 // Claude Code folds it into the current turn (one result), exactly like typing mid-turn.
 func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx any, images []ImageAttachment, files []FileAttachment) bool {
+	return injectInto(e, nil, interactiveKey, preTurnInput{content: content, replyCtx: replyCtx, images: images, files: files}) != injectFailed
+}
+
+// injectInto is injectIntoRunningTurn. For a person's message (in.msg), a turn that has taken the session but
+// not sent its first prompt yet (opening a new session, sealing the old one, starting the CLI) holds it for that
+// prompt (#2711, preturn.go): the backend has no turn to take it. A bridge note is not held: if that turn ended
+// unsent there would be no message to queue, and its caller already handles a refusal.
+func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) injectResult {
+	if in.msg == nil || s == nil {
+		// fall through to the running turn
+	} else if held, fresh := holdForStartingTurn(s, interactiveKey, in); held {
+		if fresh {
+			return injectHeldFresh
+		}
+		return injectHeld
+	}
+	content, replyCtx, images, files := in.content, in.replyCtx, in.images, in.files
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[interactiveKey]
 	e.interactiveMu.Unlock()
 	if state == nil {
-		return false
+		return injectFailed
 	}
 	state.mu.Lock()
 	as := state.agentSession
@@ -936,7 +973,7 @@ func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx 
 	// in vain) must not take the message either: it would be lost or answered by another turn.
 	// Queued, it is answered by the next turn once the cancelled one ends.
 	if as == nil || !as.Alive() || localInput || cancelled {
-		return false
+		return injectFailed
 	}
 	// The injected message becomes part of this turn's input, so the turn's final answer must also
 	// carry what its reply context says about the trigger (InjectedReplyMerger, e.g. the lead
@@ -960,11 +997,11 @@ func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx 
 			}
 		}
 		state.mu.Unlock()
-		return false
+		return injectFailed
 	}
 	slog.Info("gate: injected into running turn", "interactive_key", interactiveKey, "len", len(content))
 	go e.releaseForegroundSubTask(interactiveKey, state, as, replyCtx)
-	return true
+	return injectSent
 }
 
 // releaseForegroundSubTask keeps a message injected into a running turn from waiting behind a
@@ -1072,10 +1109,14 @@ type gateContextResponse struct {
 	Notice []string `json:"notice"`
 }
 
-// bot returns the gate URL's ?bot= value ("" for the main bot).
+// bot returns the gate URL's ?bot= value ("" for the main bot). Every team's lead has a gate_url
+// without one; the lead of a team that is not the local gate's main one is known by its project name.
 func (g *gateState) bot() string {
-	if u, err := url.Parse(g.url); err == nil {
+	if u, err := url.Parse(g.url); err == nil && u.Query().Get("bot") != "" {
 		return u.Query().Get("bot")
+	}
+	if subs := gateSubs.Load(); subs != nil && (*subs)[g.project] && isWizardGateURL(g.url) {
+		return g.project
 	}
 	return ""
 }
@@ -1087,7 +1128,11 @@ func (g *gateState) liveURL() string {
 		return g.url
 	}
 	rest := strings.TrimPrefix(g.url, "http://127.0.0.1:")
-	return "http://" + localGateAddr() + rest[strings.Index(rest, "/"):]
+	live := "http://" + localGateAddr() + rest[strings.Index(rest, "/"):]
+	if bot := g.bot(); bot != "" && leadGateURL(live) {
+		live += "?bot=" + url.QueryEscape(bot)
+	}
+	return live
 }
 
 // endpoint returns the gate URL with its path replaced (query dropped).
@@ -1129,16 +1174,29 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // only names the context (turnEpoch) and does not parse the entries.
 // sender: personKey of this turn's message ("" = no person: cron, timer, relay); ctxsvc pushes that person's
 // 懂你 page and no one else's (#1160).
-func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) string {
+// trigger: what started this turn (turnTriggerOf: user, cron, timer, heartbeat, workspace, relay). ctxsvc skips the
+// by-the-words wiki search on cron/timer/heartbeat turns that carry no task (2026-12-08); sender "" alone cannot say
+// that, it is also empty for handoffs, relays and system messages.
+func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string) string {
+	if e.isChatDenied(sessionKey, nil) {
+		return ""
+	}
 	g := e.gate.Load()
 	if g == nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+	// 4s: ctxsvc.CONTEXT_BUDGET (3.5s) plus margin. Since the 11-26 4B reranker the opening-turn search block needs
+	// 1.2-2.2s+, so the old 2s/1.5s pair dropped over half of those blocks (12-03: 84 of 152). Keep the two in step.
+	ctx, cancel := context.WithTimeout(e.ctx, 4*time.Second)
 	defer cancel()
 	var out gateContextResponse
 	// bot: the gate_url's ?bot= (a sub); ctxsvc then searches her own wiki first (maomao fork, 2026-10-20)
-	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender}
+	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender, "trigger": trigger}
+	session.UpdateTurnCtx(func(t *TurnCtxSent) {
+		if t.Continued {
+			req["continued"] = "1"
+		}
+	})
 	if err := g.post(ctx, "/context", req, &out); err != nil {
 		slog.Warn("gate: context fetch failed", "session", sessionKey, "error", err)
 		return ""
@@ -1163,6 +1221,7 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) 
 
 // turnEpoch is this agent context's name for the gate's push dedup: made on first use and
 // dropped with TurnCtx (/new, switched conversation, compaction), so a new context gets a new one.
+// Whether that context also opens a conversation is TurnCtxSent.Continued.
 func turnEpoch(session *Session) string {
 	var ep string
 	session.UpdateTurnCtx(func(t *TurnCtxSent) {
@@ -1178,7 +1237,7 @@ func turnEpoch(session *Session) string {
 
 // withTurnBlocksRef also puts the background of the work a reply quotes (ref, reply_task.go)
 // right before the message, once per agent context.
-func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, content string, turnCtx bool, ref *MessageReference) string {
+func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, trigger, content string, turnCtx bool, ref *MessageReference) string {
 	// Record how many characters each block adds every turn (11-02 reflection: a turn read 7k more and nobody
 	// could say what was injected). One log line per turn that injected anything: "turn blocks injected".
 	var sizes []any
@@ -1203,9 +1262,12 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 		}
 	}()
 	add("reply_task", e.replyTaskBlock(session, ref))
+	checkpoint := taskCheckpointBlock(e, session, sessionKey, query, ref)
+	add("task_checkpoint", checkpoint)
+	add("task_state", (workspaceStateChecker{e}).currentTaskStateBlock(sessionKey, query))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
-	add("handoff", e.handoffBlock(session, sessionKey))
+	add("handoff", handoffForTurn(e, session, sessionKey, checkpoint != "", content))
 	add("memory", e.memoryBlock(session)) // before the handoff: the index, then what the old context did
 	// A workspace chat does one handed-over job by itself (#1625): the life page, the member-directory note and
 	// the teammate status are written for the lead chatting in its channel, so a workspace turn skips them.
@@ -1218,10 +1280,14 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	// What the user approved in this chat's open tasks: once per context, a workspace too, since that is
 	// where the approved product gets changed (deliver_approved.go).
 	add("approved", e.deliverApprovedBlock(session, sessionKey))
+	// once per context, when it nears the size limit (handoff_note.go); every agent, with or without turn context
+	add("handoff_note", handoffNotePrompt(session, e.i18n))
+	// Every role, a workspace too: who has no quota right now (team_quota_block.go, #2868).
+	add(teamQuotaBlockName, teamQuotaBlock(e, session))
 	if !turnCtx {
 		return content
 	}
-	add("turn_ctx", e.turnContext(session, sessionKey, query, sender))
+	add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger))
 	if !ws {
 		add("team", e.teamBlock(session, sessionKey))
 	}

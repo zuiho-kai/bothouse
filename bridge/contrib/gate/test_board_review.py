@@ -10,11 +10,20 @@ import unittest
 # #699 D：board done/pause/wait 先问桥改状态；「没有桥」只回 transition（known=false）
 NOBRIDGE = os.path.join(tempfile.mkdtemp(), "nobridge")
 with open(NOBRIDGE, "w") as _f:
-    _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\nexit 1\n')
+    _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\n'
+             '[ "$2" = check ] && { echo \'{"allowed":true,"message":"current task verified"}\'; exit 0; }\nexit 1\n')
 os.chmod(NOBRIDGE, 0o755)
+os.environ["CC_BIN"] = NOBRIDGE
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I drops the script dir (like test_board.py / test_board_prune.py)
+
+
+
+def board_norm(s):
+    """board._reason_norm 的同一写法（这个文件不 import board）：去掉标点和空白。"""
+    import re
+    return re.sub(r"[\W_]+", "", s or "")
 
 
 class HandbackReview(unittest.TestCase):
@@ -45,7 +54,7 @@ class HandbackReview(unittest.TestCase):
         self.assertTrue(json.loads((Path(tmp) / "board-done.jsonl").read_text())["review_accepted_at"])
 
     def test_lead_pass_closes_with_reject_rounds(self):
-        # agentm #35 11-10: the lead passed the report (ws-pass) but the item stayed 「已交回待验收」;
+        # agentm #35 11-10: the lead passed the report (th ok) but the item stayed 「已交回待验收」;
         # the review nudge reopened it four hours later. `board accepted` is what the bridge runs on pass.
         tmp = tempfile.mkdtemp()
         env = {**os.environ, "BOARD_DIR": tmp, "CC_BIN": NOBRIDGE, "CC_PROJECT": "lead", "CC_SESSION_KEY": "room:chat"}
@@ -71,7 +80,8 @@ class HandbackReview(unittest.TestCase):
         path = Path(tmp) / "board.jsonl"
         path.write_text(json.dumps({"id": 35, "what": "review", "chat": "room:chat", "ws": "room:work", "project": "lead",
                                     "returned_at": "2026-11-10T03:21:00+00:00", "reject_reasons": ["第一次"]}) + "\n")
-        p = subprocess.run([sys.executable, "-I", str(HERE / "board.py"), "reject", "35", "第二次"],
+        # #2483 起理由不同的第二次退回换路续做、不问用户；同一个理由才发问，这里用同一理由走发问那条
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board.py"), "reject", "35", "第一次"],
                            env=env, text=True, capture_output=True, timeout=10)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue(json.loads(path.read_text())["rework_cap"])
@@ -79,24 +89,29 @@ class HandbackReview(unittest.TestCase):
         self.assertIn("没发出去", p.stdout)
 
     def test_rework_cap_ask_is_two_plain_lines(self):
-        # #2138 用户 11-29「我没看懂你妈一大堆字…你们说人话呀」「那么长是根本不想看」：第二次退回自动发给用户的
+        # #2138 用户 11-29「我没看懂你妈一大堆字…你们说人话呀」「那么长是根本不想看」：自动发给用户的
         # 只有两句大白话（哪件活、回什么词），不贴两次打回原文，不出现「验收这边」「干活这边」。
+        # #2483 起理由不同的第二次退回换路续做；连着两轮交回没有实质改动才发问，走这条。
         tmp = tempfile.mkdtemp()
         sent = Path(tmp) / "sent.txt"
         fake = Path(tmp) / "fakebridge"
         fake.write_text(f"#!/bin/sh\nfor a; do last=\"$a\"; done\nprintf '%s' \"$last\" > {sent}\n")
         fake.chmod(0o755)
+        notes = Path(tmp) / "handoff.md"
+        notes.write_text("# 交接\n", encoding="utf-8")
+        notes.with_suffix(".report.md").write_text("[report] #35 补满了二十秒，画框换了\n", encoding="utf-8")
         env = {**os.environ, "BOARD_DIR": tmp, "CC_BIN": str(fake), "CC_PROJECT": "lead", "CC_SESSION_KEY": "room:chat"}
         path = Path(tmp) / "board.jsonl"
         path.write_text(json.dumps({"id": 35, "what": "新歌秘封风格补满20秒", "chat": "room:chat", "ws": "room:work",
-                                    "project": "lead", "returned_at": "2026-11-10T03:21:00+00:00",
+                                    "project": "lead", "returned_at": "2026-11-10T03:21:00+00:00", "where": str(notes),
+                                    "reject_handed": board_norm("[report] #35 补满了二十秒，画框换了\n"),
                                     "reject_reasons": ["第一次：前景手是实拍 workspace head 变了"]}) + "\n")
         p = subprocess.run([sys.executable, "-I", str(HERE / "board.py"), "reject", "35", "第二次：画框平、字太小，见 report-35.md"],
                            env=env, text=True, capture_output=True, timeout=10)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("已在聊天频道发 [ask]", p.stdout)
+        self.assertIn("已在聊天频道问用户定", p.stdout)
         msg = sent.read_text()
-        self.assertEqual(msg, "「新歌秘封风格补满20秒」打回两次还没改好，我先停下等你。\n回「接着改」就接着做，回「就这样」按现在的收。")
+        self.assertEqual(msg, "「新歌秘封风格补满20秒」打回后换路重做，连着两轮交回没有实质改动，我先停下等你。\n回「接着改」就接着做，回「就这样」按现在的收。")
         for bad in ("第一次", "第二次", "验收这边", "干活这边", "report-", "[ask]", "#35"):
             self.assertNotIn(bad, msg)
 
@@ -221,7 +236,19 @@ class AwaitDeploy(unittest.TestCase):
         import board
         from unittest.mock import patch
         tmp=Path(tempfile.mkdtemp())
-        with patch.object(board,"DIR",tmp),patch.dict(os.environ,{"CC_PROJECT":"lead"}):
+        log=tmp/"bridge.log"
+        fake=tmp/"bridge"
+        fake.write_text(f'''#!/bin/sh
+echo "$@" >> {log}
+case "$1 $2" in
+  "workspace check") echo '{{"allowed":true,"message":"current task verified"}}' ;;
+  "workspace transition") echo '{{"known":false}}' ;;
+  "workspace claim") echo ok ;;
+  *) exit 1 ;;
+esac
+''')
+        fake.chmod(0o700)
+        with patch.object(board,"DIR",tmp),patch.dict(os.environ,{"CC_PROJECT":"lead","CC_BIN":str(fake)}):
             board._write([{"id":80,"chat":"room:main","dispatcher":"lead","bound":"g1","ws":"room:ws1",
                            "await_deploy":{"commit":"aaa1111","url":"u","merged_at":"m"},
                            "pr_binding":{"url":"u","repo":"example/project","number":990,"no_deploy":False,"bound":"g1"}}])
@@ -240,6 +267,10 @@ class AwaitDeploy(unittest.TestCase):
             board._write([it])
             board.resume(80)
             self.assertNotIn("await_deploy",board.items()[0])
+            self.assertFalse(board.items()[0].get("paused"))
+            self.assertEqual(board.items()[0]["ws"],"room:ws2")
+            self.assertIn("workspace check --board 80 --action resume --json",log.read_text().splitlines())
+            self.assertEqual(log.read_text().splitlines(),["workspace check --board 80 --action resume --json"])
 
     def test_bind_pr_to_another_pr_clears_deploy_state(self):
         import board
@@ -418,3 +449,4 @@ class AutoCloseSimple(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

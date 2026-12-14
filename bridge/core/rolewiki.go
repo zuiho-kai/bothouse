@@ -115,6 +115,7 @@ var shippedSubWikiSums = []string{
 	"bf0523df6c09a883c893ea13fa2186092a799c87e2f60e20b26cc1293dc274cb",
 	"b6c68baf8ee11a36d653fb6c27e8be1a5ed95072dc3330f5de162b69cb74594a", // #1957: no console window on Windows
 	"e0bd341ea9f0466d6123b872d696c3839f42a102ff8456b7ba85ac628a9dfe11", // #1929: role nightly passes run concurrently
+	"c91877075d4042766b56f01f9f8f36c1eb6749b71eebd868f5086e8bead5699b", // #2740: kill guard, exact-pid kills only
 }
 
 // subWikiSum: sha256 of a sub-wiki.py with LF line endings (a checkout with core.autocrlf has CRLF).
@@ -136,6 +137,11 @@ func RefreshRoleWikiHookScript(dataDir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := lockWikiSetup(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var done []string
 	for _, d := range []string{"wiki", "wiki-programs"} {
 		p := filepath.Join(dataDir, d, "sub-wiki.py")
@@ -467,7 +473,9 @@ func (s *roleWikiSetup) leadOfMain(project, mw string) (string, string) {
 // prepareRoleWikis installs the programs (or uses the user's) and makes the main wiki when there is none (--main
 // runs only then: setup_wiki.py's made() may remove what it takes for a half-made wiki), as the lead's.
 func prepareRoleWikis(ctx context.Context, env WizardEnv, lead wizardLead, engines map[string]any) (*roleWikiSetup, string, error) {
-	py, err := ProductPython(env.DataDir) // the gate's Python (python_env.go): may fetch one the first time
+	// The gate's Python (python_env.go), never fetched here: the download would hold apply past the channel
+	// page's 120 s (#2353). Without it the wiki step reports "pending" and the members are saved all the same.
+	py, err := ProductPythonReady(env.DataDir)
 	if err != nil {
 		return nil, "", err
 	}
@@ -619,9 +627,33 @@ func errMemoryIndexNoWiki(lang string) error {
 		"memory_index not set: the memory wiki was not made (see the wiki step)"))
 }
 
+func pythonPendingDetail(lang string) string {
+	return tr3(lang, "稍后补：Python 3.12 还在后台下载，成员已写入；下好后再应用一次即建记忆 wiki",
+		"後で追加：Python 3.12 をバックグラウンドでダウンロード中です。メンバーは保存済みで、完了後にもう一度適用すると記憶 wiki を作ります",
+		"later: Python 3.12 is still downloading in the background; the members are saved, apply again once it is there to make the memory wiki")
+}
+
+// addWikiErrStep: a wiki step that failed. A Python still downloading (#2353) is not a failure of the
+// apply: the step says it comes later, ok, so the channel page does not show an unfinished item.
+func addWikiErrStep(res *WizardResult, lang string, err error) {
+	if errors.Is(err, ErrPythonPending) {
+		addStep(res, "wiki", nil, pythonPendingDetail(lang))
+		return
+	}
+	addStep(res, "wiki", notWikiHint(lang, err), "")
+}
+
 // applyRoleWikis: step "role N wiki" of ApplyWizard for every new role, then the agent.closed hook. Returns the
 // sub-wiki.py the wiki cron jobs should run ("" = none). A failure is reported but does not undo the roles.
 func applyRoleWikis(ctx context.Context, res *WizardResult, env WizardEnv, req WizardRequest, pl *wizardPlan, clis []LocalCLI) string {
+	if !req.DryRun {
+		unlock, err := lockWikiSetup(env.DataDir)
+		if err != nil {
+			addWikiErrStep(res, req.Language, err)
+			return env.WikiSubScript
+		}
+		defer unlock()
+	}
 	if RoleWikiFS == nil && env.WikiSubScript == "" {
 		if mw, ok := FindWiki(); !ok {
 			addStep(res, "wiki", nil, tr3(req.Language,
@@ -650,7 +682,7 @@ func applyRoleWikis(ctx context.Context, res *WizardResult, env WizardEnv, req W
 		}
 		// no new lead this run: the main wiki is hers only when bots.json sends her sessions there (leadOfMain)
 		if _, detail, err := prepareRoleWikis(ctx, env, planLead(pl), engines); err != nil {
-			addStep(res, "wiki", notWikiHint(req.Language, err), "")
+			addWikiErrStep(res, req.Language, err)
 		} else if detail != "" {
 			addStep(res, "wiki", nil, detail)
 		}
@@ -658,8 +690,12 @@ func applyRoleWikis(ctx context.Context, res *WizardResult, env WizardEnv, req W
 	}
 	s, detail, err := prepareRoleWikis(ctx, env, planLead(pl), roleWikiConfig(env.DataDir, pl.roles[roles[0]], req.Wiki, clis))
 	if err != nil {
-		addStep(res, "wiki", notWikiHint(req.Language, err), "")
+		addWikiErrStep(res, req.Language, err)
 		for _, i := range roles {
+			if errors.Is(err, ErrPythonPending) {
+				addStep(res, fmt.Sprintf("role %d memory_index", i+1), nil, pythonPendingDetail(req.Language))
+				continue
+			}
 			addStep(res, fmt.Sprintf("role %d memory_index", i+1), errMemoryIndexNoWiki(req.Language), "")
 		}
 		return env.WikiSubScript

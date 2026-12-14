@@ -75,7 +75,13 @@ func sessionNewRequest(args []string, getenv func(string) string) ([]byte, strin
 	if *dataDir == "" {
 		*dataDir = getenv("CC_DATA_DIR")
 	}
-	body, _ := json.Marshal(map[string]any{"project": project, "session_key": key, "after_turn": true})
+	req := map[string]any{"project": project, "session_key": key, "after_turn": true}
+	if getenv("CC_SCHEDULED_RUN") == "1" {
+		// a cron/timer run in its own session shares CC_SESSION_KEY with its chat: the bridge must
+		// not reset the chat's conversation for it
+		req["scheduled_run"] = true
+	}
+	body, _ := json.Marshal(req)
 	return body, resolveSocketPath(*dataDir), nil
 }
 

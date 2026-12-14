@@ -11,10 +11,13 @@ import (
 	"sync/atomic"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/scope"
 )
 
+const agentName = "acp"
+
 func init() {
-	core.RegisterAgent("acp", New)
+	core.RegisterAgent(agentName, New)
 }
 
 // Agent runs an ACP (Agent Client Protocol) agent subprocess over stdio JSON-RPC.
@@ -26,9 +29,11 @@ type Agent struct {
 	staticEnv    map[string]string
 	extraEnv     []string
 	sessionEnv   []string
-	authMethod   string // optional, e.g. "cursor_login" for Cursor CLI (see authenticate RPC)
-	model        string // optional, applied on every new session (set_model or the "model" config option)
-	effort       string // optional reasoning effort, applied via the "reasoning_effort" config option
+	sessionScope scope.Scope // folder rules of the sessions this agent starts (scope.go)
+	fenceHook    bool        // the CLI's own hook bridge runs fence-guard: sessions get scope.FenceEnv (scope.go)
+	authMethod   string      // optional, e.g. "cursor_login" for Cursor CLI (see authenticate RPC)
+	model        string      // optional, applied on every new session (set_model or the "model" config option)
+	effort       string      // optional reasoning effort, applied via the "reasoning_effort" config option
 
 	// What the server advertised in the last handshake (see models.go).
 	advertisedModel  string
@@ -41,6 +46,12 @@ type Agent struct {
 	// When set, StartSession applies it via session/set_mode right after
 	// session/new. Empty means "use whatever the agent selects by default".
 	mode string
+
+	// startEnv, when set, adds env for each new session from the mode it starts in (pending mode, else
+	// the last advertised one); an agent whose CLI picks its permissions at boot uses it (agent/dsh).
+	startEnv func(mode string) []string
+	// noSetMode: the server has no session/set_mode, so a mode change waits for the next session.
+	noSetMode bool
 
 	// listUnsupported caches a negative result after we probe the agent
 	// for sessionCapabilities.list once. Eliminates spawn cost on
@@ -121,9 +132,12 @@ func New(opts map[string]any) (core.Agent, error) {
 	model = strings.TrimSpace(model)
 	effort, _ := opts["reasoning_effort"].(string)
 	effort = strings.TrimSpace(effort)
+	sessionScope := scope.FromOptions(opts)
+	sessionScope.WorkDir = workDir
 
 	return &Agent{
 		workDir:      workDir,
+		sessionScope: sessionScope,
 		cmd:          cmdStr,
 		cliExtraArgs: cliExtraArgs,
 		args:         args,
@@ -205,7 +219,7 @@ func parseStringSlice(v any) []string {
 	}
 }
 
-func (a *Agent) Name() string { return "acp" }
+func (a *Agent) Name() string { return agentName }
 
 func (a *Agent) SetWorkDir(dir string) {
 	a.mu.Lock()
@@ -246,9 +260,37 @@ func (a *Agent) WorkspaceAgentOptions() map[string]any {
 	return opts
 }
 
+// SetEnvVar sets one variable of the configured env ([projects.agent.options.env]) for sessions
+// started from now on; running sessions keep the env they were started with. "bothouse provider
+// ask-key" uses it to hand a DSH role its new model key without a restart.
+func (a *Agent) SetEnvVar(key, value string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.staticEnv == nil {
+		a.staticEnv = map[string]string{}
+	}
+	a.staticEnv[key] = value
+	a.extraEnv = core.MergeEnv(a.extraEnv, []string{key + "=" + value})
+}
+
 func (a *Agent) SetSessionEnv(env []string) {
 	a.mu.Lock()
 	a.sessionEnv = env
+	a.mu.Unlock()
+}
+
+// SetStartEnv sets the env added to each new session from the mode it starts in (see startEnv).
+func (a *Agent) SetStartEnv(f func(mode string) []string) {
+	a.mu.Lock()
+	a.startEnv = f
+	a.mu.Unlock()
+}
+
+// SetNoSessionSetMode marks a server without session/set_mode: sessions never send it, and
+// SetLiveMode reports false so the mode applies from the next session on.
+func (a *Agent) SetNoSessionSetMode(v bool) {
+	a.mu.Lock()
+	a.noSetMode = v
 	a.mu.Unlock()
 }
 
@@ -266,7 +308,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 	allArgs := append(append([]string{}, a.cliExtraArgs...), a.args...)
 	workDir := a.workDir
 	authMethod := a.authMethod
-	pendingMode := a.mode
+	pendingMode := core.SessionMode(ctx, a.mode) // the channel's level for this member, when it picked one
 	model := a.model
 	effort := a.effort
 	extra := append([]string(nil), a.extraEnv...)
@@ -274,7 +316,23 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 		sessionEnv = a.sessionEnv
 	}
 	extra = append(extra, sessionEnv...)
+	sc := a.sessionScope
+	sc.Mode = pendingMode
+	fenceHook := a.fenceHook
+	startEnv := a.startEnv
+	noSetMode := a.noSetMode
 	a.mu.RUnlock()
+	allArgs = append(allArgs, scopeFenceArgs(sc)...) // scope.go
+	extra = append(extra, scopeFenceEnv(sc, extra, fenceHook)...)
+	if startEnv != nil {
+		mode := pendingMode
+		if mode == "" {
+			a.modesMu.RLock()
+			mode = a.modesCurrent
+			a.modesMu.RUnlock()
+		}
+		extra = append(extra, startEnv(mode)...)
+	}
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
 
@@ -290,6 +348,8 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 		initialModel:    model,
 		initialEffort:   effort,
 		callbacks:       a,
+		mcpServers:      scopeMCPServers(sc, extra), // scope.go
+		noSetMode:       noSetMode,
 	}
 	// Only Cursor's ACP server writes thrown backend errors into assistant
 	// text and still returns end_turn; other handlers must keep their path.
@@ -308,6 +368,12 @@ func (a *Agent) CLIBinaryName() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return filepath.Base(a.cmd)
+}
+
+// StandsInFor: the agent type this ACP agent stands in for, "" otherwise. An app that runs a role's CLI
+// through its own ACP agent sets env BOTHOUSE_STANDS_IN_FOR = "<the role's original agent type>".
+func (a *Agent) StandsInFor() string {
+	return a.staticEnv["BOTHOUSE_STANDS_IN_FOR"]
 }
 
 func (a *Agent) CLIDisplayName() string {
@@ -450,4 +516,11 @@ func (a *Agent) reportListSupported(supported bool) {
 	} else {
 		a.listUnsupported.Store(false)
 	}
+}
+
+// SetFenceHook turns the folder fence env on for this agent's sessions (see scopeFenceEnv).
+func (a *Agent) SetFenceHook(on bool) {
+	a.mu.Lock()
+	a.fenceHook = on
+	a.mu.Unlock()
 }

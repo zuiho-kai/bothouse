@@ -12,7 +12,7 @@
      跟成品一起交给你」）：要发的文件是登记过的成品（任务板目录 deliver/<编号>.json 的 product，board stage 登记）时，
      有原件或用户认可过的样 → 要有和现在这份文件指纹一致的对照件（board compare <编号>，干净模型写的三处差别），
      而且三处差别原样带在这条 send 的话里；没有原件也没有认可样 → 话里要有一句问话。没登记的文件不管。
-     判断在 gate/deliver.py 的 exit_check（ws-pass 放行也调它）；找不到 deliver.py（旧安装）这项跳过。
+     判断在 gate/deliver.py 的 exit_check（th ok 带成品放行也会用到）；找不到 deliver.py（旧安装）这项跳过。
  (d) 文案摆过对标原句（#1907）：要发的文本稿（.md/.markdown/.txt、README）或 -m/--message 正文，只要标题、加粗行、
      标签行像对外文案（简介、README、首屏、宣传语、标语、标题、帖子、文案、卖点、bio/tagline/slogan/profile/pitch），
      没有标题/加粗/标签的整段文字里带简介、宣传稿、宣传语、标题、帖子这类词也算；
@@ -21,7 +21,7 @@
      我们的每句文案（我们：/中文：/英文：/→ 开头的行）后面标「照：第 N 条」。没摆就拦。
      聊天回复正文也查：run.py 在 Stop 时先于 choice-ask-guard 调本脚本，回复里有文案稿没摆原句就 block（桥撤回已流出的草稿、
      不拼回回复里）；同一轮第二次还没补原句就换成一句「文案检查没过，草稿没发出」，原文不出频道。没覆盖：--stdin、位置参数正文。
-另有一项验收门（#1617）：主角色跑 ws-pass（放行，--stitch 预检不算）或 board done <号> 时，桥扣着的那件活的 [report]
+另有一项验收门（#1617）：主角色跑 th ok <号>（放行）或 board done <号> 时，桥扣着的那件活的 [report]
 正文里写到的本地图片，本会话都要 Read 打开过（打开后没再改）；内容完全相同的截图也拦下，要打回补拍。
 由 run.py 在 bash-guard 之前调用（共用 bash-guard 在各家 CLI 的注册），可单独 `run.py off deliver-check` 关掉。
 钩子自己出错时放行。"""
@@ -423,7 +423,7 @@ def deny(reason):
 
 
 # ---- 验收放行前看过截图（#1617）----
-# 主角色 ws-pass（放行）或 board done（收口）一件工作区交回的活之前，桥扣着的 [report] 正文里写到的本地图片
+# 主角色 th ok（放行）或 board done（收口）一件工作区交回的活之前，桥扣着的 [report] 正文里写到的本地图片
 # 本会话都要用 Read 打开过（打开后没再改）；内容完全相同的截图也报出来，打回补拍。
 # 来源：#1609 只核了 PR 状态和测试数就放行，用户一眼看出页面乱；同类错 10-22、10-26、11-14 第三次
 # （用户 11-14「我希望你能更加自主，不要老是我给你提醒」）。图片路径的认法照桥 core/team_exit_images.go exitImagePathRe。
@@ -432,7 +432,7 @@ PATH_LEAD = set(" \t\n:：(（「`'\"")
 
 
 def accept_targets(command):
-    """命令里每个 ws-pass（不含 --stitch 预检）/ board done 调用：[(工具, 任务号 0=没写, 交接文件)]。"""
+    """命令里每个 th ok <号> / board done <号> 调用：[(工具, 任务号)]。"""
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
@@ -442,21 +442,15 @@ def accept_targets(command):
     out, i = [], 0
     while i < len(toks):
         name = os.path.basename(toks[i])
-        if name in ("ws-pass", "board"):
+        if name in ("board", "th"):
             j, args = i + 1, []
             while j < len(toks) and toks[j] not in SEPS:
                 args.append(toks[j])
                 j += 1
-            if name == "ws-pass" and "--stitch" not in args and not any(a in ("-h", "--help") for a in args):
-                nid, notes = 0, ""
-                for k, a in enumerate(args[:-1]):
-                    if a == "--id" and args[k + 1].lstrip("#").isdigit():
-                        nid = int(args[k + 1].lstrip("#"))
-                    elif a == "--notes":
-                        notes = args[k + 1]
-                out.append(("ws-pass", nid, notes))
-            elif name == "board" and args[:1] == ["done"] and len(args) > 1 and args[1].lstrip("#").isdigit():
-                out.append(("board done", int(args[1].lstrip("#")), ""))
+            if name == "board" and args[:1] == ["done"] and len(args) > 1 and args[1].lstrip("#").isdigit():
+                out.append(("board done", int(args[1].lstrip("#"))))
+            elif name == "th" and args[:1] == ["ok"] and len(args) > 1 and args[1].lstrip("#").isdigit():
+                out.append(("th ok", int(args[1].lstrip("#"))))
             i = j
             continue
         i += 1
@@ -487,26 +481,6 @@ def held_reports():
     return out
 
 
-def board_ids_for_notes(notes):
-    """交接文件在任务板上的编号（where 栏）。"""
-    real = os.path.realpath(os.path.expanduser(notes))
-    bdir = str(datadir.board_dir())
-    ids = set()
-    try:
-        with open(os.path.join(bdir, "board.jsonl"), encoding="utf-8") as f:
-            for line in f:
-                try:
-                    it = json.loads(line)
-                except ValueError:
-                    continue
-                w = str(it.get("where") or "")
-                if w and os.path.realpath(os.path.expanduser(w)) == real and str(it.get("id", "")).isdigit():
-                    ids.add(int(it["id"]))
-    except OSError:
-        pass
-    return ids
-
-
 def report_images(body):
     """正文里写到的本地图片（绝对路径或 ~/），按出现顺序去重；同 reportNamedImages 的认法。"""
     out = []
@@ -530,16 +504,8 @@ def md5_of(path):
 def accept_problems(targets, reads, cwd):
     """每件要放行的活：挂着的汇报里没看过的截图、内容相同的截图。返回问题行列表。"""
     held, problems, done = held_reports(), [], set()
-    sk = os.environ.get("CC_SESSION_KEY") or ""
-    chat = sk.split(":", 1)[1] if ":" in sk else sk
-    for tool, nid, notes in targets:
-        if nid:
-            recs = [r for r in held if str(r.get("board")) == str(nid)]
-        elif notes:
-            ids = board_ids_for_notes(notes)
-            recs = [r for r in held if str(r.get("board")).isdigit() and int(r["board"]) in ids]
-        else:  # 不写是哪件：本频道挂着的每份都查（几份都挂着时不留后门；用户 11-14 打回）
-            recs = [r for r in held if not chat or str(r.get("chat")) == chat]
+    for tool, nid in targets:
+        recs = [r for r in held if str(r.get("board")) == str(nid)]
         for r in recs:
             key = r.get("key") or id(r)
             if key in done:
@@ -561,13 +527,13 @@ def accept_problems(targets, reads, cwd):
             tag = "#%s" % r.get("board")
             if unseen:
                 problems.append("【没看过截图】%s 的汇报里列了 %d 张图，你这个会话还没打开过 %d 张：\n  %s\n"
-                                "逐张用 Read 打开，对着交接的用户原话和验收看界面对不对，再 %s%s。"
-                                % (tag, len(imgs), len(unseen), "\n  ".join(unseen), tool,
-                                   "" if (nid or notes) else "（没写编号时本频道挂着的每份都查；只放行一件就带 --id）"))
+                                "逐张用 Read 打开，对着交接的用户原话和验收看界面对不对，再 %s。"
+                                % (tag, len(imgs), len(unseen), "\n  ".join(unseen), tool))
             if dup:
                 problems.append("【重复截图】%s 的汇报里这些截图内容完全相同（同一张图换了名字，证明不了它说的不同场景）：\n  %s\n"
-                                "用 ws-forward --id %s \"打回：这几张截图是同一张，补拍各自的场景\" 打回补拍。"
-                                % (tag, "\n  ".join(" = ".join(g) for g in dup), r.get("board")))
+                                "用 th no %s \"打回：这几张截图是同一张，补拍各自的场景\" 打回补拍。"
+                                % (tag, "\n  ".join(" = ".join(g) for g in dup),
+                                   r.get("board")))
     return problems
 
 
@@ -699,7 +665,7 @@ def main():
     if payload.get("tool_name") != "Bash":
         return
     cmd = strip_heredocs((payload.get("tool_input") or {}).get("command") or "")
-    if "ws-pass" in cmd or "board" in cmd:
+    if "board" in cmd or re.search(r"\bth\b", cmd):
         accept_gate(payload, cmd, payload.get("cwd") or os.getcwd())
     if "bothouse" not in cmd or "send" not in cmd:
         return

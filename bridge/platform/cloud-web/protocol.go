@@ -151,6 +151,13 @@ type wireInboundMessage struct {
 	Guest bool `json:"guest,omitempty"`
 	// ChatName (maomao fork): the channel's display name, for the team status block (core/team.go).
 	ChatName string `json:"chat_name,omitempty"`
+	// WorkDir / AddDirs (#2751): the folder the room is bound to and its extra folders
+	// (dsh/collab; a workspace room sends its parent's). Absent = no folder.
+	WorkDir string   `json:"work_dir,omitempty"`
+	AddDirs []string `json:"add_dirs,omitempty"`
+	// Access: the permission level the channel picked for this member ("full" | "edit" | "ask" |
+	// "readonly"). Absent = the member keeps its own level (core/channel_access.go).
+	Access string `json:"access,omitempty"`
 	// UserMentionID (maomao fork): the sending bot's <@id>; matched against team_lead_bot to know the
 	// lead dispatched this turn (lead_return.go), as Discord matches the author ID.
 	UserMentionID string `json:"user_mention_id,omitempty"`
@@ -233,16 +240,23 @@ func joinURL(base, path string) string {
 	return base + path
 }
 
-func buildRegisterPayload(name, project, transport string) wireRegister {
+func buildRegisterPayload(name, project, transport, agentType, model string) wireRegister {
+	meta := map[string]any{
+		"protocol_version": protocolVersion,
+	}
+	if s := strings.TrimSpace(agentType); s != "" {
+		meta["agent_type"] = s
+	}
+	if s := strings.TrimSpace(model); s != "" {
+		meta["model"] = s
+	}
 	return wireRegister{
 		Type:      "register",
 		Platform:  name,
 		Client:    "bothouse",
 		Project:   project,
 		Transport: transport,
-		Metadata: map[string]any{
-			"protocol_version": protocolVersion,
-		},
+		Metadata:  meta,
 	}
 }
 
@@ -338,10 +352,7 @@ func buildSessionKey(platformName, chatID, userID string, shareInChannel bool, p
 	if chatID == "" {
 		chatID = userID
 	}
-	if shareInChannel {
-		return fmt.Sprintf("%s:%s", platformName, chatID)
-	}
-	return fmt.Sprintf("%s:%s:%s", platformName, chatID, userID)
+	return core.TeamSessionKey(platformName, chatID, userID, shareInChannel)
 }
 
 func isGroupChat(chatType string) bool {

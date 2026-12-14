@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,8 +45,12 @@ func (*outboundCaptureSession) Close() error                                    
 // Exercise the real QQ adapter and OneBot send acknowledgement on loopback.
 // The OneBot server and model are substitutes; no QQ account is contacted.
 func TestOutboundContext_RealQQAdapter(t *testing.T) {
-	for _, trigger := range []string{"user", "heartbeat"} {
+	for _, trigger := range []string{"user", "cron"} {
 		t.Run(trigger, func(t *testing.T) {
+			var (
+				mu   sync.Mutex
+				hist []map[string]any
+			)
 			upgrader := websocket.Upgrader{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c, err := upgrader.Upgrade(w, r, nil)
@@ -58,9 +63,41 @@ func TestOutboundContext_RealQQAdapter(t *testing.T) {
 					if err := c.ReadJSON(&req); err != nil {
 						return
 					}
-					data := map[string]any{"message_id": 616}
-					if req["action"] == "get_login_info" {
+					var data map[string]any
+					switch req["action"] {
+					case "get_login_info":
 						data = map[string]any{"user_id": 999999, "nickname": "fish"}
+					case "send_private_msg":
+						params, _ := req["params"].(map[string]any)
+						msgText, _ := params["message"].(string)
+						mu.Lock()
+						hist = append(hist, map[string]any{
+							"message_type": "private",
+							"user_id":      float64(999999),
+							"message_id":   float64(616),
+							"message_seq":  float64(16),
+							"real_seq":     float64(1),
+							"time":         float64(time.Now().Unix() - 5),
+							"sender":       map[string]any{"user_id": float64(999999), "nickname": "fish"},
+							"message":      []any{map[string]any{"type": "text", "data": map[string]any{"text": msgText}}},
+						})
+						mu.Unlock()
+						data = map[string]any{"message_id": 616}
+					case "get_friend_msg_history":
+						params, _ := req["params"].(map[string]any)
+						anchor := jsonInt64(params, "message_seq")
+						mu.Lock()
+						var msgs []any
+						for _, m := range hist {
+							if anchor != 0 && historySeq(m) > anchor {
+								continue
+							}
+							msgs = append(msgs, m)
+						}
+						mu.Unlock()
+						data = map[string]any{"messages": msgs}
+					default:
+						data = map[string]any{}
 					}
 					if err := c.WriteJSON(map[string]any{"status": "ok", "retcode": 0, "echo": req["echo"], "data": data}); err != nil {
 						return
@@ -82,19 +119,32 @@ func TestOutboundContext_RealQQAdapter(t *testing.T) {
 			if err := e.SendToSession("qq:616", text); err != nil {
 				t.Fatal(err)
 			}
-			if trigger == "heartbeat" {
-				if err := e.ExecuteHeartbeat("qq:616", "刚才推荐的是什么？", true); err != nil {
+			if trigger == "cron" {
+				if err := e.ExecuteCronJob(&core.CronJob{ID: "616", SessionKey: "qq:616", Description: "hb", Prompt: "刚才推荐的是什么？", Mute: true}); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				p.(*Platform).handleMessage(map[string]any{"message_type": "private", "user_id": float64(616), "message_id": float64(617), "raw_message": "刚才推荐的是什么？", "sender": map[string]any{"nickname": "user"}})
+				inbound := map[string]any{
+					"message_type": "private",
+					"user_id":      float64(616),
+					"message_id":   float64(617),
+					"message_seq":  float64(17),
+					"real_seq":     float64(2),
+					"time":         float64(time.Now().Unix()),
+					"raw_message":  "刚才推荐的是什么？",
+					"sender":       map[string]any{"user_id": float64(616), "nickname": "user"},
+				}
+				mu.Lock()
+				hist = append(hist, inbound)
+				mu.Unlock()
+				p.(*Platform).handleMessage(inbound)
 			}
 			select {
 			case prompt := <-as.prompts:
-				if strings.Count(prompt, text) != 1 || !strings.Contains(prompt, "来源：脚本/API") {
-					t.Fatal("QQ external text missing or duplicated in actual model input")
+				if strings.Count(prompt, text) != 1 || !strings.Contains(prompt, "你这个账号") {
+					t.Fatalf("QQ external text missing or duplicated in actual model input:\n%s", prompt)
 				}
-				t.Log("QQ OneBot send acknowledged; next model input contains external text once with source")
+				t.Log("QQ OneBot send acknowledged; next model input contains external text once via channel history")
 			case <-time.After(5 * time.Second):
 				t.Fatal("QQ follow-up did not reach model input")
 			}

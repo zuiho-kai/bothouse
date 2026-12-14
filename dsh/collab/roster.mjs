@@ -15,12 +15,26 @@ const MODEL_LIST_TIMEOUT_MS = 5_000;
 /**
  * Local CLI agents a member may run as (task spec 2026-10-23: cli: 'claude' | 'codex' | 'gemini'). #2279 (user
  * 12-03「应该是codex cli和antigravity cli吧」): Antigravity CLI (`agy`, the bridge's agent_type antigravity) too;
- * the defaults are Claude Code, Codex CLI, Antigravity CLI, Gemini CLI only when installed.
+ * the defaults are Claude Code, Codex CLI, Antigravity CLI. Gemini CLI stays here so its adapter and an old member keep
+ * working, but it is not added by itself nor listed (user 12-06「接入代码先保留吧 只是不展示了」, AUTO_CLIS).
  */
 export const CLIS = ['claude', 'codex', 'antigravity', 'gemini'];
+// #2380: the CLIs that join the channel by themselves once installed (logged in or not). DSH CLI is found by the
+// bridge (its agent type dsh, also inside the DSH desktop app), not by a PATH lookup like CLIS; it joined the
+// guide's four on 12-04 but stayed off this list, so it waited for 连接 while Gemini CLI joined by itself (Gemini CLI no longer does, 12-06).
+export const AUTO_CLIS = [...CLIS.filter(cli => cli !== 'gemini'), 'dsh'];
 /** A CLI member's automatic name (also the name it is given when seeded on the first start): the product's own name. */
 export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', gemini: 'Gemini CLI' };
-const SPACED_NAMES = new Set(Object.values(CLI_NAMES));
+/**
+ * #2351: every CLI bothouse has an adapter for (the bridge's own list, `bothouse setup supported`, filled in by
+ * the plugin at start): cli id → { agent_type, label, bins, install }. CLIS above stay the ones added by themselves;
+ * the others are added with the page's 连接 button.
+ */
+export const SUPPORTED = new Map();
+/** Name a CLI's member gets: the product's own name; DSH's CLI is called DSH CLI so it never meets the DSH member. */
+export const supportedName = (cli, label) => cli === 'dsh' ? 'DSH CLI' : String(label).replace(/\s*\(.*\)\s*$/, '');
+export const isCli = cli => CLIS.includes(cli) || AUTO_CLIS.includes(cli) || SUPPORTED.has(cli);
+const spacedNames = () => new Set(Object.values(CLI_NAMES));
 
 /** Store row → the member shape DshMembers and the hub use. */
 export function rowToMember(row) {
@@ -60,13 +74,16 @@ export class Roster {
    * @param hub - Hub instance (member registry for uniqueness).
    * @param dsh - DshMembers (runtime routing).
    * @param llm - DSH `ctx.llm` service, or undefined to skip model checks.
+   * @param avatars - Optional AvatarUploads store.
+   * @param modelRoutes - Model catalog from DSH ACP when no DSH host is running.
    */
-  constructor(hub, dsh, llm, avatars) {
+  constructor(hub, dsh, llm, avatars, modelRoutes) {
     this.avatars = avatars;
     this.hub = hub;
     this.store = hub.store;
     this.dsh = dsh;
     this.llm = llm;
+    this.modelRoutes = modelRoutes;
   }
 
   /** Write config members as seeds, then publish every active member. */
@@ -188,7 +205,7 @@ export class Roster {
   /**
    * Plugin-only installs (`dsh plugin add bothouse-dsh`) have no setup wizard: on the very first start,
    * with no member ever stored, add a DSH member (DSH's own default model, no persona) and one member per
-   * local CLI found (Claude Code / Codex CLI / Antigravity CLI / Gemini CLI), so the channel works with one click (user 11-19「一键就能装上
+   * local CLI found (Claude Code / Codex CLI / Antigravity CLI), so the channel works with one click (user 11-19「一键就能装上
    * 自动识别用户本地的cli…人设 名字 头像啥的都进阶玩法」). Avatars stay empty: the page draws each one's
    * software icon from its cli / name (client avatars.ts matchAvatarSlug). The DSH member is the primary role.
    * Runs once (marker file); a channel that ever had members, or the wizard's roles, is left alone.
@@ -209,7 +226,7 @@ export class Roster {
       // logged-in CLI goes before one whose login is unknown, and that before one not logged in (same order
       // as the wizard, bridge/core/setup_wizard.go); otherwise CLIS order.
       const rank = cli => ({ logged_in: 0, not_logged_in: 2 })[found.find(c => c.cli === cli)?.login] ?? 1;
-      const clis = CLIS.filter(cli => found.some(c => c.cli === cli)).sort((a, b) => rank(a) - rank(b));
+      const clis = AUTO_CLIS.filter(cli => found.some(c => c.cli === cli)).sort((a, b) => rank(a) - rank(b));
       const wanted = [...(dsh ? [{ name: 'DSH' }] : []), ...clis.map(cli => ({ name: CLI_NAMES[cli], cli }))];
       let lead;
       for (const w of wanted) {
@@ -236,6 +253,13 @@ export class Roster {
 
   /** Provider routes and their models, for the add-member picker. Slow or failing routes are reported, not fatal. */
   async models() {
+    if (this.modelRoutes !== undefined) {
+      try {
+        return await this.modelRoutes();
+      } catch (error) {
+        return [{ provider: 'dsh', name: 'DSH', models: [], error: error?.message ?? String(error) }];
+      }
+    }
     if (this.llm === undefined) return [];
     const routes = this.llm.listProviders();
     return Promise.all(routes.map(async (route) => {
@@ -276,10 +300,22 @@ export class Roster {
     if (m.cli !== undefined && input?.permissionPreset === undefined && existing.cli && existing.permission_preset) {
       m.permissionPreset = existing.permission_preset;
     }
+    // #3062: an upload picked from the dialog must exist here (no dangling upload:<file> values).
+    if (m.avatar?.startsWith('upload:') && m.avatar !== old.avatar && this.avatars && !this.avatars.has(m.avatar)) {
+      throw new CollabError('invalid', '所选的上传头像不存在');
+    }
     const row = this.store.updateMember(id, m);
     const member = rowToMember(row);
-    this.dsh.putMember(member);
+    // #3062: a save that only changes the avatar (e.g. picking an earlier upload) is avatar-only, like setAvatar:
+    // counting it as an edit restarts the bridge mid-dialog (#2878, Failed to fetch).
+    const withoutAvatar = ({ avatar: _avatar, ...rest }) => JSON.stringify(rest);
+    this.dsh.putMember(member, { avatarOnly: withoutAvatar(member) === withoutAvatar(old) });
     return member;
+  }
+
+  /** #3062: every portrait uploaded on this machine, newest first, for the dialog's avatar picker. */
+  uploadedAvatars() {
+    return this.avatars?.list() ?? [];
   }
 
   /** #2282: the CLIs whose member the user removed from the page: detection does not add them back. */
@@ -291,7 +327,7 @@ export class Roster {
     const existing = this.store.member(id);
     if (existing === undefined || existing.removed) throw new CollabError('member-missing', `member ${id} does not exist`);
     if (existing.source !== 'ui') throw new CollabError('read-only', `member ${id} comes from the config file and cannot be removed here`);
-    this.avatars?.remove(id);
+    // #3062: its uploaded portrait stays in the picker for other members.
     this.store.removeMember(id);
     // #176: a dead id must not linger as a channel's primary role.
     for (const roomId of this.store.clearLeadOf(id)) this.hub.emit({ type: 'room-settings', room_id: this.store.settingsRoom(roomId), lead_id: null, effective_lead_id: this.hub.defaultReplyIn(roomId)?.id ?? null });
@@ -303,13 +339,40 @@ export class Roster {
     const existing = this.store.member(id);
     if (existing === undefined || existing.removed) throw new CollabError('member-missing', `member ${id} does not exist`);
     if (existing.source !== 'ui') throw new CollabError('read-only', '配置文件中的成员不能在这里修改头像');
-    let avatar = '';
-    if (png === undefined) this.avatars.remove(id);
-    else avatar = this.avatars.save(id, png);
+    // #3062: a reset only clears the member's choice; the uploaded file stays for the picker.
+    const avatar = png === undefined ? '' : this.avatars.save(png);
     const row = this.store.updateMember(id, { ...rowToMember(existing), avatar });
     const member = rowToMember(row);
-    this.dsh.putMember(member);
+    // An avatar change alone needs no bridge restart (a restart drops the panel and the /dsh/ proxy mid-dialog).
+    this.dsh.putMember(member, { avatarOnly: true });
     return member;
+  }
+
+  async resolveDSHModelRoute(inputModel) {
+    if (inputModel == null) return undefined;
+    const provider = String(inputModel.provider ?? '');
+    const id = String(inputModel.model ?? '');
+    if (!provider || !id) throw new CollabError('invalid', 'model needs provider and model');
+    if (this.modelRoutes !== undefined) {
+      let routes;
+      try {
+        routes = await this.modelRoutes();
+      } catch (error) {
+        throw new CollabError('bridge-unreachable', `DSH model routes unavailable: ${error?.message ?? error}`);
+      }
+      if (!routes.some(route => route.provider === provider && route.models.some(model => model.id === id))) {
+        const failed = routes.find(route => route.error);
+        if (failed) throw new CollabError('bridge-unreachable', `DSH model routes unavailable: ${failed.error}`);
+        throw new CollabError('invalid', `model ${provider}/${id} is not available`);
+      }
+    } else if (this.llm !== undefined) {
+      try {
+        await this.llm.resolveModelInfo(provider, id);
+      } catch (error) {
+        throw new CollabError('invalid', `model ${provider}/${id} is not available: ${error?.message ?? error}`);
+      }
+    }
+    return { provider, model: id };
   }
 
   async validate(input, selfId) {
@@ -333,7 +396,7 @@ export class Roster {
     }
     // A spaced name is allowed only as a CLI's own product name (Claude Code, Codex CLI…; #2279 user 12-03「写清楚」):
     // @-mentions match the whole name (cloudweb.mjs mentionsMember, bridge cloud-web mentions.go, longest first).
-    if (!name || name.length > MAX_NAME || /[@<>\r\n\t]/.test(name) || (/\s/.test(name) && !SPACED_NAMES.has(name.replace(/-\d+$/, '')))) {
+    if (!name || name.length > MAX_NAME || /[@<>\r\n\t]/.test(name) || (/\s/.test(name) && !spacedNames().has(name.replace(/-\d+$/, '')))) {
       throw new CollabError('invalid', `name must be 1-${MAX_NAME} characters without spaces (except ${Object.values(CLI_NAMES).join(', ')}), @ or <>`);
     }
     const rooms = input?.rooms ?? [];
@@ -353,7 +416,7 @@ export class Roster {
     if (input?.cli != null) {
       // A local CLI member brings its own model; no provider route to check.
       const cli = String(input.cli);
-      if (!CLIS.includes(cli)) throw new CollabError('invalid', `cli must be one of ${CLIS.join(', ')}`);
+      if (!isCli(cli)) throw new CollabError('invalid', `cli must be one of ${[...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ')}`);
       // Tool approval tier: one of DSH's permission presets; absent = DSH's default (cli-member.mjs).
       const preset = input.permissionPreset == null || input.permissionPreset === '' ? undefined : String(input.permissionPreset);
       if (preset !== undefined && !PERMISSION_PRESETS.includes(preset)) throw new CollabError('invalid', `permissionPreset must be one of ${PERMISSION_PRESETS.join(', ')}`);
@@ -369,34 +432,27 @@ export class Roster {
       }
       let model;
       if (input.model != null) {
-        if (cli !== 'claude') throw new CollabError('invalid', 'CLI members cannot use a DSH model route');
-        if (typeof input.model !== 'string' || !input.model.trim()) throw new CollabError('invalid', 'Claude model must be a non-empty model id');
-        model = input.model.trim();
+        if (cli === 'dsh') {
+          model = await this.resolveDSHModelRoute(input.model);
+        } else if (cli === 'claude') {
+          if (typeof input.model !== 'string' || !input.model.trim()) throw new CollabError('invalid', 'Claude model must be a non-empty model id');
+          model = input.model.trim();
+        } else {
+          throw new CollabError('invalid', 'CLI members cannot use a DSH model route');
+        }
       }
       return { name, persona, avatar, nameCustomized, rooms, cli, model, cliConfig, cliConfigManaged: input.cliConfig !== undefined, ...(preset === undefined ? {} : { permissionPreset: preset }) };
     }
     if (input?.cliConfig != null) throw new CollabError('invalid', 'cliConfig requires a Codex member');
-    let model;
-    if (input?.model != null) {
-      const provider = String(input.model.provider ?? '');
-      const id = String(input.model.model ?? '');
-      if (!provider || !id) throw new CollabError('invalid', 'model needs provider and model');
-      if (this.llm !== undefined) {
-        try {
-          await this.llm.resolveModelInfo(provider, id);
-        } catch (error) {
-          throw new CollabError('invalid', `model ${provider}/${id} is not available: ${error?.message ?? error}`);
-        }
-      }
-      model = { provider, model: id };
-    }
+    const model = await this.resolveDSHModelRoute(input?.model);
     return { name, persona, avatar, nameCustomized, rooms, ...(model === undefined ? {} : { model }) };
   }
 
   /** A stable, unused member id derived from the name (ASCII) or a short random suffix. */
   newId(name) {
     const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
-    const taken = id => RESERVED.has(id) || this.store.member(id) !== undefined || this.hub.members.has(id);
+    // Socket-only members lose their roster entry on restart, but rows keyed by their id outlive it.
+    const taken = id => RESERVED.has(id) || this.store.member(id) !== undefined || this.hub.members.has(id) || this.store.memberIdUsed(id);
     if (slug && /^[a-z0-9]/.test(slug) && !taken(slug)) return slug;
     for (;;) {
       const id = `m-${Math.random().toString(36).slice(2, 8)}`;

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,34 +60,41 @@ type Platform struct {
 
 	liveMu       sync.RWMutex   // guards teamLead, which ReloadOptions swaps while running
 	botName      string         // maomao fork: the hub's name for this bot, for leading-name calls (name_call.go)
+	currentLead  func() string  // the team's primary role right now (SetCurrentLead)
 	teamLead     string         // maomao fork: team_lead_bot, the lead's <@id>; a reply to its @ is routed back to it (lead_return.go)
 	startOpts    map[string]any // options as read in New; ReloadOptions reports other changed keys for a restart
 	leadReturned sync.Map       // maomao fork: trigger message ID → time the reply was routed back to the lead
 	wsAcks       sync.Map       // team mode E: ref_id → chan wireTeamWorkspaceAck (workspaces.go)
+
+	outbox           *replyOutbox  // durable final-reply outbox for reconnect redelivery (reply_outbox.go)
+	outboxAckTimeout time.Duration // zero means taskCardAckTimeout (tests shrink it)
+	flushMu          sync.Mutex    // serializes outbox flushes to preserve FIFO order
+	outboxRecorders  sync.Map      // ref_id → func(string) from RecordSentMessages
 }
 
 // Compile-time interface checks.
 var (
-	_ core.Platform                   = (*Platform)(nil)
-	_ core.ReplyContextReconstructor  = (*Platform)(nil)
-	_ core.ImageSender                = (*Platform)(nil)
-	_ core.FileSender                 = (*Platform)(nil)
-	_ core.AudioSender                = (*Platform)(nil)
-	_ core.InlineButtonSender         = (*Platform)(nil)
-	_ core.CardSender                 = (*Platform)(nil)
-	_ core.CardNavigable              = (*Platform)(nil)
-	_ core.CardRefresher              = (*Platform)(nil)
-	_ core.TypingIndicator            = (*Platform)(nil)
-	_ core.MessageUpdater             = (*Platform)(nil)
-	_ core.PreviewStarter             = (*Platform)(nil)
-	_ core.PreviewCleaner             = (*Platform)(nil)
-	_ core.AsyncRecoverablePlatform   = (*Platform)(nil)
-	_ core.ProgressStyleProvider      = (*Platform)(nil)
-	_ core.ProgressCardPayloadSupport = (*Platform)(nil)
-	_ core.ProgressCardSizer          = (*Platform)(nil)
-	_ core.FinalReplyMarker           = (*Platform)(nil)
-	_ core.SubTaskTablePayloadSupport = (*Platform)(nil)
-	_ core.ProgressUpdateThrottler    = (*Platform)(nil)
+	_ core.Platform                    = (*Platform)(nil)
+	_ core.ReplyContextReconstructor   = (*Platform)(nil)
+	_ core.ProactiveSessionKeyProvider = (*Platform)(nil)
+	_ core.ImageSender                 = (*Platform)(nil)
+	_ core.FileSender                  = (*Platform)(nil)
+	_ core.AudioSender                 = (*Platform)(nil)
+	_ core.InlineButtonSender          = (*Platform)(nil)
+	_ core.CardSender                  = (*Platform)(nil)
+	_ core.CardNavigable               = (*Platform)(nil)
+	_ core.CardRefresher               = (*Platform)(nil)
+	_ core.TypingIndicator             = (*Platform)(nil)
+	_ core.MessageUpdater              = (*Platform)(nil)
+	_ core.PreviewStarter              = (*Platform)(nil)
+	_ core.PreviewCleaner              = (*Platform)(nil)
+	_ core.AsyncRecoverablePlatform    = (*Platform)(nil)
+	_ core.ProgressStyleProvider       = (*Platform)(nil)
+	_ core.ProgressCardPayloadSupport  = (*Platform)(nil)
+	_ core.ProgressCardSizer           = (*Platform)(nil)
+	_ core.FinalReplyMarker            = (*Platform)(nil)
+	_ core.SubTaskTablePayloadSupport  = (*Platform)(nil)
+	_ core.ProgressUpdateThrottler     = (*Platform)(nil)
 )
 
 // Progress card defaults (maomao fork). Source: the user's Discord settings in
@@ -160,6 +168,11 @@ func New(opts map[string]any) (core.Platform, error) {
 	cardHideThinking, _ := opts["progress_hide_thinking"].(bool)
 	teamLead, _ := opts["team_lead_bot"].(string)
 
+	agentType, _ := opts["cc_agent_type"].(string)
+	model, _ := opts["cc_model"].(string)
+	agentType = strings.TrimSpace(agentType)
+	model = strings.TrimSpace(model)
+
 	selfID, botName := hubBotID(wsURL, project), hubBotName(wsURL)
 	var tp transport
 	switch transportKind {
@@ -169,6 +182,7 @@ func New(opts map[string]any) (core.Platform, error) {
 			return nil, fmt.Errorf("cloud_web: ws_url or base_url is required for websocket transport")
 		}
 		ws := newWSTransport(resolved, token, name, project)
+		ws.agentType, ws.model = agentType, model
 		if localDSH {
 			ws.localDSHRoom = pickInt(room)
 			if ws.localDSHRoom <= 0 || project == "" {
@@ -182,7 +196,9 @@ func New(opts map[string]any) (core.Platform, error) {
 		if strings.TrimSpace(baseURL) == "" {
 			return nil, fmt.Errorf("cloud_web: base_url is required for long_poll transport")
 		}
-		tp = newPollTransport(baseURL, token, name, project, eventsPath, sendPath, longPollMS)
+		poll := newPollTransport(baseURL, token, name, project, eventsPath, sendPath, longPollMS)
+		poll.agentType, poll.model = agentType, model
+		tp = poll
 	case "gateway":
 		if strings.TrimSpace(baseURL) == "" && strings.TrimSpace(registerURL) != "" {
 			baseURL = deriveBaseURL(registerURL)
@@ -193,7 +209,14 @@ func New(opts map[string]any) (core.Platform, error) {
 		if strings.TrimSpace(registerURL) != "" && strings.TrimSpace(publicURL) == "" {
 			return nil, fmt.Errorf("cloud_web: public_url is required when register_url is set for gateway transport")
 		}
-		tp = newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
+		gw := newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
+		gw.agentType, gw.model = agentType, model
+		tp = gw
+	}
+
+	var outbox *replyOutbox
+	if dataDir, _ := opts["cc_data_dir"].(string); transportKind == "websocket" && strings.TrimSpace(dataDir) != "" {
+		outbox = newReplyOutbox(replyOutboxPath(dataDir, name, project))
 	}
 
 	return &Platform{
@@ -215,7 +238,8 @@ func New(opts map[string]any) (core.Platform, error) {
 		selfID:           selfID,
 		botName:          botName,
 		teamLead:         strings.TrimSpace(teamLead),
-		startOpts:        copyOpts(opts),
+		startOpts:        maps.Clone(opts),
+		outbox:           outbox,
 	}, nil
 }
 
@@ -241,8 +265,23 @@ func pickInt(v any) int {
 
 func (p *Platform) Name() string { return p.name }
 
+// PlatformType returns the config platform type ("cloud_web") even when p.name is customized.
+func (p *Platform) PlatformType() string { return "cloud_web" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
+
+// ProactiveSessionKeys exposes the configured local room as a target that can
+// receive proactive messages before anyone posts in it.
+func (p *Platform) ProactiveSessionKeys() []string {
+	if !p.localDSH || !p.hasCap(capReconstructReply) {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s:room-%d", p.name, p.tp.(*wsTransport).localDSHRoom)}
+}
+
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
-func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
+func (p *Platform) HasConfiguredTeamLead() bool { return p.ConfiguredLeadID() != "" }
 
 // ProgressStyle implements core.ProgressStyleProvider (maomao fork).
 func (p *Platform) ProgressStyle() string {
@@ -313,6 +352,10 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 }
 
 func (p *Platform) notifyReady() {
+	if p.outbox != nil {
+		// Run off the WS connectOnce goroutine so the read loop can receive preview_ack.
+		go p.flushReplyOutbox()
+	}
 	if p.lifecycleHandler != nil {
 		p.lifecycleHandler.OnPlatformReady(p)
 	}
@@ -405,7 +448,7 @@ func (p *Platform) handleMessage(raw []byte) {
 	// maomao fork: teammate bots are vouched for by the gateway (same as Discord's allow_bots path),
 	// so allow_from only restricts people.
 	// #2186: a friend the gateway let in (Guest) is vouched for the same way.
-	if !m.FromBot && !m.Guest && !core.AllowList(p.allowFrom, m.UserID) {
+	if !m.FromBot && !m.Guest && !core.AllowList(p.allowFromCSV(), m.UserID) {
 		slog.Debug("cloud_web: unauthorized user", "user", m.UserID)
 		return
 	}
@@ -461,13 +504,18 @@ func (p *Platform) handleMessage(raw []byte) {
 		MessageID:  msgID,
 		ChannelID:  m.ChatID,
 		ChatName:   m.ChatName, // maomao fork: team status shows the channel name (core/team.go)
-		UserID:     m.UserID,
-		UserName:   firstNonEmpty(m.UserName, m.UserID),
-		Content:    m.Content,
-		Images:     decodeImages(m.Images),
-		Files:      decodeFiles(m.Files),
-		Audio:      decodeAudio(m.Audio),
-		ReplyCtx:   rc,
+		// #2751: a chat frame states the room's folder; no work_dir = the room has none
+		// (core/channel_folder.go). The messages this platform makes itself state nothing.
+		Folder:   &core.MessageFolder{WorkDir: m.WorkDir, AddDirs: m.AddDirs},
+		// Every chat frame states the member's channel level; absent clears it.
+		Access: &m.Access,
+		UserID:   m.UserID,
+		UserName: firstNonEmpty(m.UserName, m.UserID),
+		Content:  m.Content,
+		Images:   decodeImages(m.Images),
+		Files:    decodeFiles(m.Files),
+		Audio:    decodeAudio(m.Audio),
+		ReplyCtx: rc,
 		// maomao fork: the gate decides who answers from these (core/gate.go).
 		Mentioned:          mentioned,
 		FromBot:            m.FromBot,
@@ -522,7 +570,7 @@ func (p *Platform) handleCardAction(raw []byte) {
 		return
 	}
 	if strings.HasPrefix(ca.Action, "askq:") {
-		p.dispatchAsMessage(ca.SessionKey, rc, ca.Action)
+		p.dispatchAsPermissionResponse(ca.SessionKey, rc, ca.Action)
 		return
 	}
 	if strings.HasPrefix(ca.Action, "cmd:") {
@@ -624,6 +672,7 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 	if err != nil {
 		return err
 	}
+	rc = p.answerToItsChannel(rc)
 	frame := map[string]any{
 		"type":        "reply",
 		"session_key": rc.SessionKey,
@@ -635,6 +684,29 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 		frame["agent"] = true
 	}
 	return p.sendRecorded(ctx, rc, frame)
+}
+
+// answerToItsChannel (#3212): an answer goes back to the channel that asked. The session key names it
+// (`cloud_web:room-<id>`, share_session_in_channel, or `cloud_web:room-<id>:<user>`); a reply context left
+// over from another channel (two channels on one member: a shared per-workspace agent keeps the env of the
+// turn that set it last) would post the answer into that other room. When the two disagree, the session key
+// wins: it is the channel the message came in on.
+func (p *Platform) answerToItsChannel(rc replyContext) replyContext {
+	parts := strings.SplitN(rc.SessionKey, ":", 3)
+	if len(parts) < 2 || parts[0] != p.name {
+		return rc // not a channel key of this platform: nothing to compare
+	}
+	asked, answered := parts[1], rc.ReplyCtx
+	if i := strings.Index(answered, "?"); i >= 0 { // a reply_ctx may carry a query (cloud_web:room-1?…)
+		answered = answered[:i]
+	}
+	if asked == "" || answered == "" || asked == answered {
+		return rc
+	}
+	slog.Warn("cloud_web: reply routed to the channel that asked, not the one in the reply context",
+		"session_key", rc.SessionKey, "reply_ctx", rc.ReplyCtx)
+	rc.ReplyCtx = asked
+	return rc
 }
 
 // replyRefSeq numbers the ref_id of recorded replies and file receipts. replyRefEpoch keeps the
@@ -664,10 +736,13 @@ func (p *Platform) RecordSentMessages(replyCtx any, record func(string)) any {
 	return replyCtx
 }
 
-// sendRecorded sends frame; when rc records sent ids it asks the gateway for the posted id
-// and records it when the ack comes, without holding up the send.
+// sendRecorded sends frame; final replies go through the durable outbox when enabled,
+// and recorded non-final replies ask the gateway for the posted id without holding up send.
 func (p *Platform) sendRecorded(ctx context.Context, rc replyContext, frame map[string]any) error {
 	waiter, ok := p.tp.(previewWaiter)
+	if rc.final && p.outbox != nil && ok && p.supportsReplyAck() {
+		return p.sendFinalReliable(ctx, rc, frame)
+	}
 	if rc.recordSent == nil || !ok {
 		return p.sendWire(ctx, frame)
 	}
@@ -718,6 +793,9 @@ func (p *Platform) ReplyInPlace(ctx context.Context, previewHandle any, replyCtx
 func (p *Platform) Send(ctx context.Context, replyCtx any, content string) error {
 	return p.Reply(ctx, replyCtx, content)
 }
+
+// InlineButtonsAvailable reports whether the connected client declared buttons.
+func (p *Platform) InlineButtonsAvailable(any) bool { return p.hasCap(capButtons) }
 
 func (p *Platform) SendWithButtons(ctx context.Context, replyCtx any, content string, buttons [][]core.ButtonOption) error {
 	rc, err := parseReplyCtx(replyCtx)

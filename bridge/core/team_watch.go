@@ -7,8 +7,8 @@ package core
 // channel. A second quiet check parks it (ParkTeamWorkspaceFor, as workspace park does). A
 // renewal justified only by a session still being busy is capped at watchBusyMaxRenew, so a
 // stuck turn cannot hold the workspace forever (PR #430 review P1). Same rule as the DSH
-// gateway's task watch (dsh/collab/tasks.mjs CHECK_AFTER_S, MAX_RENEWALS) and the lead's
-// d10-fire script. One watcher per bridge on the team workspace engine; the state lives in the
+// gateway's task watch (dsh/collab/tasks.mjs CHECK_AFTER_S, MAX_RENEWALS).
+// One watcher per bridge on the team workspace engine; the state lives in the
 // team workspace file, so a restart re-arms it and a check missed while down fires on start.
 //
 // B9a: the watcher, its tick and the claim fields. B9b part 1 (#597 K5a): the progress signals
@@ -64,6 +64,86 @@ func SetTeamWatchCheckAfter(d time.Duration) {
 	watchCheckAfterNs.Store(int64(d))
 }
 
+// Bounds of a workspace's own check time (TeamHandoff.CheckEvery): 12-07 user「不超过30分钟，最短3分钟…后续可以改」.
+// config.toml team_watch_check_min_mins / team_watch_check_max_mins change them.
+const (
+	watchCheckMinDefault = 3 * time.Minute
+	watchCheckMaxDefault = 30 * time.Minute
+)
+
+var watchCheckMinNs, watchCheckMaxNs atomic.Int64
+
+func init() {
+	watchCheckMinNs.Store(int64(watchCheckMinDefault))
+	watchCheckMaxNs.Store(int64(watchCheckMaxDefault))
+}
+
+// SetTeamWatchCheckBounds sets the lower and upper bound of a workspace's own check time; a value
+// <= 0 restores its default, and an upper bound under the lower one is raised to it.
+func SetTeamWatchCheckBounds(lo, hi time.Duration) {
+	if lo <= 0 {
+		lo = watchCheckMinDefault
+	}
+	if hi <= 0 {
+		hi = watchCheckMaxDefault
+	}
+	if hi < lo {
+		hi = lo
+	}
+	watchCheckMinNs.Store(int64(lo))
+	watchCheckMaxNs.Store(int64(hi))
+}
+
+// checkAfter is the check time of this handoff: the workspace's own estimate (CheckEvery) held
+// between the bounds, else the global check time.
+func (h TeamHandoff) checkAfter() time.Duration {
+	if h.CheckEvery <= 0 {
+		return watchCheckAfter()
+	}
+	d := h.CheckEvery
+	if lo := time.Duration(watchCheckMinNs.Load()); d < lo {
+		d = lo
+	}
+	if hi := time.Duration(watchCheckMaxNs.Load()); d > hi {
+		d = hi
+	}
+	return d
+}
+
+// SetHandoffCheckEvery records the workspace's estimate (minutes) for the task id (teamHandoffID)
+// in workspace session key, and moves the next check to now + that time (clamped). It can be
+// called again while the task runs to change it.
+func (e *Engine) SetHandoffCheckEvery(key, id string, mins int) (time.Duration, error) {
+	if e == nil || e.dataDir == "" || key == "" || id == "" || mins <= 0 {
+		return 0, fmt.Errorf("eta needs a workspace session, its task and minutes > 0")
+	}
+	path := teamWorkspacePath(e.dataDir)
+	teamWorkspaceStore.mu.Lock()
+	defer teamWorkspaceStore.mu.Unlock()
+	st, err := loadTeamWorkspacesLocked(path)
+	if err != nil {
+		return 0, err
+	}
+	wk := teamChatKey(key)
+	for i, x := range st.Handoffs[wk] {
+		if teamHandoffID(x) != id {
+			continue
+		}
+		if !teamHandoffOpen(x) {
+			return 0, fmt.Errorf("the task is no longer in work")
+		}
+		x.CheckEvery = time.Duration(mins) * time.Minute
+		d := x.checkAfter()
+		if !x.Due.IsZero() {
+			x.Due = time.Now().Add(d)
+		}
+		x.Nudged, x.Since = false, time.Time{}
+		st.Handoffs[wk][i] = x
+		return d, saveTeamWorkspacesLocked(path, st)
+	}
+	return 0, fmt.Errorf("no such task in %s", wk)
+}
+
 // watchCheckSecondsEnv: "BOTHOUSE_WATCH_CHECK_SECONDS=<n>" for a child that keeps its own watch.
 func watchCheckSecondsEnv() string {
 	return WatchCheckSecondsEnv + "=" + strconv.Itoa(int(watchCheckAfter()/time.Second))
@@ -82,7 +162,8 @@ var watchMaxRenew = 0
 // pre-#429 watchMaxRenew default of 2.
 const watchBusyMaxRenew = 2
 
-// Live native background work retains its six-renewal budget.
+// Live native background work has six renewals running (TeamHandoff.BgRenewed). Counted over the
+// whole task, a task an hour in was nudged and parked at its first wait on a background command.
 const watchMaxBackgroundRenew = 6
 
 // watchCanRenew: a watch renewed n times may renew again on progress.
@@ -137,6 +218,9 @@ type handoffWatch struct {
 	// watches whose turn-end wake was armed again after the restart (rearmIdleWakes).
 	started time.Time
 	rearmed map[string]bool
+	// round: while tick runs, the posts to each owner chat, sent as one post per chat at its end
+	// (#2510: a chat is followed as a whole). nil outside a tick: sendOwner posts at once.
+	round map[string]*watchRoundPost
 }
 
 func newHandoffWatch(e *Engine) *handoffWatch {
@@ -215,12 +299,16 @@ func (s *APIServer) startHandoffWatch() {
 	slog.Info("team workspace watch started", "project", e.name, "check_after", watchCheckAfter())
 }
 
+// watchParkWhy: the reason on a task the watch itself paused, not a person (a late handback of it
+// is still taken, WorkspaceExit).
+const watchParkWhy = "watch: no progress"
+
 // watchPark is the watch's park: the watch is outside the turn, so its park stops what still runs
 // in the workspace before giving it back (#699; 11-11 15:42 it passed stop=false and the paused
 // #677 kept running while #679 was handed to the same workspace, #698 ①).
 func (s *APIServer) watchPark(e *Engine) func(key, chat string, at time.Time) (bool, error) {
 	return func(key, chat string, at time.Time) (bool, error) {
-		return s.parkAndReset(e, key, chat, at, "watch: no progress", true)
+		return s.parkAndReset(e, key, chat, at, watchParkWhy, true)
 	}
 }
 
@@ -244,6 +332,9 @@ func (w *handoffWatch) run(ctx context.Context) {
 	go w.prEventLoop(ctx)
 	var recovered, reviewHour time.Time
 	for {
+		if ProcessRetiring() { // the new process keeps the watch (handover.go); two would post each round twice (#2510)
+			return
+		}
 		w.beat.Store(w.now().UnixNano())
 		if now := w.now(); now.Sub(recovered) >= teamReportRecoveryEvery {
 			recovered = now
@@ -284,6 +375,9 @@ func (w *handoffWatch) run(ctx context.Context) {
 // collects evidence; the root cause of that stall is not known (the restart lost it).
 func (w *handoffWatch) sweepLoop(ctx context.Context) {
 	for {
+		if ProcessRetiring() {
+			return
+		}
 		freed := w.reconcileTeamWorkspaces(w.now())
 		slog.Info("team workspace: hourly sweep", "freed", len(freed))
 		t := time.NewTimer(teamWorkspaceReconcileEvery)
@@ -338,6 +432,9 @@ func (w *handoffWatch) stallLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+			continue
+		}
 		reported = w.checkStall(w.now(), reported)
 	}
 }
@@ -383,7 +480,7 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 		return time.Time{}
 	}
 	path := teamWorkspacePath(e.dataDir)
-	var due []watchDue
+	var due, soon []watchDue
 	var next time.Time
 	teamWorkspaceStore.mu.Lock()
 	st, err := loadTeamWorkspacesLocked(path)
@@ -399,8 +496,13 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 			}
 			if !now.Before(h.Due) {
 				due = append(due, watchDue{key, h})
-			} else if next.IsZero() || h.Due.Before(next) {
+				continue
+			}
+			if next.IsZero() || h.Due.Before(next) {
 				next = h.Due
+			}
+			if h.Due.Sub(now) <= watchRoundWindow(h) {
+				soon = append(soon, watchDue{key, h})
 			}
 		}
 	}
@@ -419,17 +521,24 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 	if w.rearmIdleWakes(idle) {
 		next = now.Add(watchRearmRetry) // a platform is not connected yet: look again soon
 	}
+	if len(due) == 0 {
+		return next
+	}
+	due = w.joinRound(due, soon)
+	w.round = map[string]*watchRoundPost{}
 	for _, d := range due {
 		if n := w.check(d, now); !n.IsZero() && (next.IsZero() || n.Before(next)) {
 			next = n
 		}
 	}
+	w.flushRound()
+	w.alignRounds(due, now)
 	return next
 }
 
 // watchRearmRetry: how soon tick looks again while a platform a pending wake needs is not
 // connected yet after a restart. Source: watchTurnEndDelay, the wake's own delay.
-const watchRearmRetry = watchTurnEndDelay
+const watchRearmRetry = 15 * time.Second
 
 // rearmIdleWakes arms the turn-end wake again for workspace handoffs whose last turn ended before
 // this process started without a handback (#1724). armIdleWake's timer lives in memory: a restart
@@ -498,9 +607,27 @@ func (w *handoffWatch) updateHandoff(key string, h TeamHandoff, f func(*TeamHand
 	return false, nil
 }
 
+// updateHandoffIfDue is updateHandoff that also requires the stored Due to be still h.Due: the
+// watch of every role engine reads the one shared store, and three of them renewed #2508 at
+// 19:32:22 and posted its progress three times (#2503). Only the first to claim this due time acts.
+func (w *handoffWatch) updateHandoffIfDue(key string, h TeamHandoff, f func(*TeamHandoff)) (bool, error) {
+	claimed := false
+	ok, err := w.updateHandoff(key, h, func(x *TeamHandoff) {
+		if x.Due.Equal(h.Due) {
+			f(x)
+			claimed = true
+		}
+	})
+	return ok && claimed, err
+}
+
 // check handles one due handoff; returns its next check time (zero: no longer watched).
 func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	key, h := d.key, d.h
+	if w.e.team != nil && h.Board > 0 && followBlocked(readTeamTaskBoard(w.e.team.dir))[h.Board] {
+		return now.Add(h.checkAfter())
+	}
+	ca := h.checkAfter() // this task's own check time (CheckEvery, from the workspace's estimate), else the global one
 	plat, _, _ := strings.Cut(key, ":")
 	p := w.e.lookupReadyPlatform(plat)
 	if p == nil {
@@ -553,17 +680,17 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	// pushed the next check ten minutes out without renewing the handoff or recording board
 	// progress (#2280: #2277's fin2277 run and #2278's subagent were live, progress_at stayed 0,
 	// and the table woke the lead at exactly +1h with 「交出 1 小时没人接」).
-	background, _ := w.workspaceBackgroundProgress(key, h.Due.Add(-watchCheckAfter()))
+	background, observed := w.workspaceBackgroundProgress(key, h.Due.Add(-ca))
 	if !busy && !background && target != nil && !h.Idle.Ended.IsZero() && !h.Idle.Returned && !h.Idle.Reported {
 		target.armIdleWake(idleAssignment{key, h, false})
-		due := now.Add(watchCheckAfter())
+		due := now.Add(ca)
 		_, _ = w.updateHandoff(key, h, func(x *TeamHandoff) { x.Due = due })
 		return due
 	}
 	if h.ParkFails == 0 && (watchCanRenew(h.Renewed) || background && h.Renewed < watchMaxBackgroundRenew) && w.progress != nil {
 		since := h.Since
 		if since.IsZero() {
-			since = h.Due.Add(-watchCheckAfter())
+			since = h.Due.Add(-ca)
 			if h.At.After(since) {
 				since = h.At
 			}
@@ -573,13 +700,19 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 			slog.Warn("team watch: progress signal unreadable; counted as no progress", "workspace", key, "error", perr)
 		}
 		if progressed != watchProgressNone {
-			due := h.Due.Add(watchCheckAfter())
+			due := h.Due.Add(ca)
 			if !due.After(now) {
-				due = now.Add(watchCheckAfter())
+				due = now.Add(ca)
 			}
-			ok, err := w.updateHandoff(key, h, func(x *TeamHandoff) {
+			bgOnly := background && !observed && !w.workspaceEventActive(key, since) && !w.workspaceTurnSince(key, since)
+			ok, err := w.updateHandoffIfDue(key, h, func(x *TeamHandoff) {
 				x.Due = due
 				x.Renewed++
+				if bgOnly {
+					x.BgRenewed++
+				} else {
+					x.BgRenewed = 0
+				}
 				x.Since = time.Time{}
 				x.Nudged = false
 				if progressed == watchProgressBusy {
@@ -597,6 +730,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 				// record it on the board row too (#208 交接 :10), or the table keeps counting from
 				// the hand edit and calls live work stuck.
 				w.markBoardProgress(key, h, since, now)
+				w.postChatProgress(p, key, h, progressed, background && !busy, since, now)
 				return due
 			}
 			slog.Warn("team watch: save renewal failed; parking instead", "workspace", key, "error", err)
@@ -607,7 +741,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	// is saved before the send: a task handed back meanwhile gets no nudge, and a crash between
 	// the two loses at most that one nudge, never sends it twice.
 	if !h.Nudged {
-		due := now.Add(watchCheckAfter())
+		due := now.Add(ca)
 		ok, err := w.updateHandoff(key, h, func(x *TeamHandoff) {
 			x.Nudged = true
 			x.Due = due
@@ -633,12 +767,12 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	// continue once (a hung request or a killed session otherwise parks the task silently); the
 	// next no-progress check parks.
 	if !h.AutoResumed && h.ParkFails == 0 && w.resume != nil {
-		due := now.Add(watchCheckAfter())
+		due := now.Add(ca)
 		ok, err := w.updateHandoff(key, h, func(x *TeamHandoff) {
 			x.AutoResumed = true
 			x.Nudged = true // the resume is the warning: the next check without progress parks
 			x.Renewed = 0
-			x.BusyRenewed = 0
+			x.BusyRenewed, x.BgRenewed = 0, 0
 			x.Since = now
 			x.Due = due
 		})
@@ -659,8 +793,28 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 		if w.e.chatHearsStops(p, h.Chat) {
 			return time.Time{}
 		}
-		if serr := w.sendOwner(p, h, w.e.i18n.Tf(MsgWatchParkedNotice, channelLabel(plat, teamChannelID(key)), h.Title)); serr != nil {
-			slog.Warn("team watch: park notice failed", "chat", h.Chat, "error", serr)
+		notice := w.e.i18n.Tf(MsgWatchParkedNotice, channelLabel(plat, teamChannelID(key)), h.Title)
+		it := teamTaskBoardItem{ID: h.Board}
+		if row := w.e.boardItemByID(h.Board); row != nil {
+			it = *row
+		}
+		// This chat has no ② line, and the ② line is what wakes the lead (announceChatStops).
+		owner, oerr := w.e.handoffOwnerChat(h)
+		if oerr != nil {
+			slog.Error("team watch: parked task owner unresolved", "board", h.Board, "error", oerr)
+			if err := recordChatStopException(w.e, it, h.Chat, notice, now); err != nil {
+				slog.Error("team watch: save owner exception failed", "board", h.Board, "error", err)
+			}
+		} else {
+			if !w.e.wakeInternalChatStop(it, owner, notice) {
+				slog.Error("team watch: parked task owner not woken", "chat", owner, "board", h.Board)
+				if err := recordChatStopException(w.e, it, owner, notice, now); err != nil {
+					slog.Error("team watch: save wake exception failed", "board", h.Board, "error", err)
+				}
+				if serr := w.sendOwner(p, h, notice+"\n异常：无法唤醒内部负责人，需要人工处理。"); serr != nil {
+					slog.Warn("team watch: report wake failure failed", "board", h.Board, "error", serr)
+				}
+			}
 		}
 		return time.Time{}
 	case errors.Is(err, ErrTeamWorkspaceNotOwned):
@@ -699,12 +853,24 @@ func (w *handoffWatch) taskLeftWorkspace(key string, h TeamHandoff) bool {
 	return err == nil && t.ID == h.Board && !inWork
 }
 
+// taskInWorkspace reports whether the bridge's authoritative task store still
+// records h.Board as actively in work on workspace key.
+func (w *handoffWatch) taskInWorkspace(key string, h TeamHandoff) bool {
+	if h.Board <= 0 || w.e == nil || w.e.dataDir == "" {
+		return false
+	}
+	teamWorkspaceStore.mu.Lock()
+	defer teamWorkspaceStore.mu.Unlock()
+	t, inWork, err := teamTaskInWorkOnLocked(w.e.dataDir, h.Board, key)
+	return err == nil && t.ID == h.Board && inWork
+}
+
 // watchHistoryLimit: how many recent posts of the workspace channel a check reads (one request;
 // Discord's maximum per request).
 const watchHistoryLimit = 100
 
 // watchLeadingMentions: what a post opens with before its own text: mentions ("<@id>" live,
-// "@name" as channel history renders them; d10-fire LEADING_MENTION_RE) and the reply quote
+// "@name" as channel history renders them) and the reply quote
 // Discord's history puts first ("[回复 name：…] "). "@name" stops at 【 and [: "<@橘>【接】…" with no
 // space renders as "@橘【接】…" and the stance line must stay visible.
 var watchLeadingMentions = regexp.MustCompile(`^(?:(?:<@[!&]?\d+>|@[^\s【\[]+|\[回复 [^\]]*\])\s*)+`)
@@ -721,7 +887,7 @@ var watchFeishuMention = regexp.MustCompile(`user_id="([^"]+)"`)
 // retries it).
 func (w *handoffWatch) workspaceProgress(key string, h TeamHandoff, since time.Time) (watchProgress, error) {
 	running, observed := w.workspaceBackgroundProgress(key, since)
-	if observed || running && h.Renewed < watchMaxBackgroundRenew {
+	if observed || running && h.BgRenewed < watchMaxBackgroundRenew {
 		return watchProgressReal, nil
 	}
 	if !running && w.workspaceBusy(key) {
@@ -782,6 +948,9 @@ func (w *handoffWatch) workspaceBackgroundProgress(key string, since time.Time) 
 			}
 		}
 	}
+	if _, turns := w.peerTurns(key); peerOnlyBackground(turns) {
+		return true, false
+	}
 	// Successful pushes update remote-tracking reflogs with "update by push".
 	// Use the local observation time, not a commit's author/committer timestamp;
 	// a freshly pushed older commit still represents progress in this window.
@@ -812,7 +981,14 @@ func (w *handoffWatch) workspaceTurnSince(key string, since time.Time) bool {
 
 // workspaceBusy: a turn is running in workspace key on any role engine (the turn fact, #699 B;
 // team_turn_fact.go), whichever session table holds its session.
-func (w *handoffWatch) workspaceBusy(key string) bool { return teamTurnRunning(key) }
+// A turn a retiring process still runs there counts too (team_watch_peer.go).
+func (w *handoffWatch) workspaceBusy(key string) bool {
+	if teamTurnRunning(key) {
+		return true
+	}
+	busy, turns := w.peerTurns(key)
+	return busy && !peerOnlyBackground(turns)
+}
 
 // interactiveSessionInWorkspace: the session key of an interactiveStates entry when it belongs to
 // workspace key. A multi-workspace engine keys the map "<workspace path>:<session key>"
@@ -858,7 +1034,7 @@ func (w *handoffWatch) workspaceEventActive(key string, since time.Time) bool {
 			}
 		}
 	}
-	return false
+	return w.peerActiveSince(key, since)
 }
 
 // watchOwnerID: the platform id in a claim's owner (a bare id, "<@id>", "@id" or a Feishu
@@ -883,7 +1059,22 @@ func (w *handoffWatch) sendOwner(p Platform, h TeamHandoff, text string) error {
 		slog.Error("team watch: no owner chat for the task; notice not posted", "handoff", h.Title, "board", h.Board, "error", err)
 		return err
 	}
-	return w.send(p, owner, text)
+	if w.round != nil {
+		r := w.round[owner]
+		if r == nil {
+			r = &watchRoundPost{p: p}
+			w.round[owner] = r
+		}
+		r.texts = append(r.texts, text)
+		r.boards = append(r.boards, h.Board)
+		return nil
+	}
+	if err := w.send(p, owner, text); err != nil {
+		return err
+	}
+	now := time.Now()
+	recordTeamTaskInterruption(w.e.dataDir, h.Board, "watch:"+now.String(), now)
+	return nil
 }
 
 func (w *handoffWatch) send(p Platform, key, text string) error {
@@ -896,6 +1087,20 @@ func (w *handoffWatch) send(p Platform, key, text string) error {
 		return err
 	}
 	return p.Send(w.e.ctx, rc, text)
+}
+
+// sendNotice is send for a bridge notice (⏳ progress, 🔁 restart): marked for SystemNoticeMarker,
+// so a chat with a log channel (Discord aux_channels) gets it there.
+func (w *handoffWatch) sendNotice(p Platform, key, text string) error {
+	rec, ok := p.(ReplyContextReconstructor)
+	if !ok {
+		return fmt.Errorf("platform %s cannot send to a channel by id", p.Name())
+	}
+	rc, err := rec.ReconstructReplyCtx(key)
+	if err != nil {
+		return err
+	}
+	return p.Send(w.e.ctx, markSystemNotice(p, rc), text)
 }
 
 // watchNudgeText is the nudge at the check time; it mentions the owner when the claim named one.
@@ -911,6 +1116,18 @@ func watchNudgeText(plat string, h TeamHandoff) string {
 	return b.String()
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // watchMention addresses owner (a platform user/bot id, or a ready mention) on plat.
 func watchMention(plat, owner string) string {
 	owner = strings.TrimSpace(owner)
@@ -921,6 +1138,8 @@ func watchMention(plat, owner string) string {
 		return owner
 	case strings.EqualFold(plat, "discord"):
 		return "<@" + owner + ">"
+	case strings.EqualFold(plat, "cloud_web") && isAllDigits(owner):
+		return "<@" + owner + ">"
 	case strings.EqualFold(plat, "feishu"), strings.EqualFold(plat, "lark"):
 		return `<at user_id="` + owner + `"></at>`
 	}
@@ -928,8 +1147,7 @@ func watchMention(plat, owner string) string {
 }
 
 // teamWorkspaceWatchDue: the earliest check time of the tasks in work in workspace key
-// ("<platform>:<id>[:user]") that the bridge watches; zero = not watched, so the lead's d10
-// scripts keep watching it themselves.
+// ("<platform>:<id>[:user]") that the bridge watches; zero = not watched.
 // Zero while the watch is not started on e.
 func (e *Engine) teamWorkspaceWatchDue(key string) time.Time {
 	if e == nil || e.dataDir == "" || !e.handoffWatchOn.Load() {
@@ -967,9 +1185,6 @@ func (e *Engine) chatHearsStops(p Platform, chat string) bool {
 	return notes && e.teamBoardKindOf(chat) == teamBoardSummary
 }
 
-// autoResume stops the turns running in workspace key (a hung request keeps the session busy
-// without events), posts a notice in the chat the task came from, and wakes the workspace's role
-// to continue the task in the same agent session.
 func (w *handoffWatch) autoResume(p Platform, key string, h TeamHandoff) {
 	plat, _, _ := strings.Cut(key, ":")
 	stopped := 0
@@ -979,12 +1194,6 @@ func (w *handoffWatch) autoResume(p Platform, key string, h TeamHandoff) {
 		}
 	}
 	sender := w.e.watchSender(h)
-	label := channelLabel(plat, teamChannelID(key))
-	if !w.e.chatHearsStops(p, h.Chat) {
-		if err := w.sendOwner(p, h, sender.i18n.Tf(MsgWatchAutoResumed, label, h.Title)); err != nil {
-			slog.Warn("team watch: auto-resume notice failed", "chat", h.Chat, "error", err)
-		}
-	}
 	text := sender.i18n.Tf(MsgWatchResume, h.Title)
 	if notes := w.e.watchTaskNotes(h); notes != "" {
 		text += "\n" + sender.i18n.Tf(MsgWatchResumeNotes, notes)

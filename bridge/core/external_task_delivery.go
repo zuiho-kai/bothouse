@@ -94,7 +94,9 @@ func (e *Engine) externalTaskTarget(event ExternalTaskEvent) (*externalTaskTarge
 		return nil, err
 	}
 	out := &externalTaskTarget{engine: target, platform: platform, reply: reply, agent: target.agent, sessions: target.sessions, sessionKey: key, interactiveKey: key}
-	if target.multiWorkspace {
+	if r, ok := channelFolderContext(target, key); ok {
+		out.agent, out.sessions, out.workspace, out.interactiveKey = r.agent, r.sessions, r.workspace, r.interactiveKey
+	} else if target.multiWorkspace {
 		workspace, _, err := target.resolveWorkspace(platform, channel)
 		if err != nil {
 			return nil, err

@@ -3,7 +3,7 @@
  * Highlights valid channel members/roles as pill badges (Discord-style),
  * cleanly separated from regular text, without false positives in code or emails.
  */
-import React, { useLayoutEffect, useEffect, useRef } from 'react'
+import React, { useCallback, useLayoutEffect, useEffect, useRef } from 'react'
 import type { ChannelMember } from './channel-source.ts'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './ChannelsPage.module.css'
@@ -860,6 +860,8 @@ export interface HighlightedMarkdownProps {
   inline?: boolean
   dataCardText?: boolean
   onMention?: (member: ChannelMember) => void
+  /** #3118: extra ref so a parent can measure the rendered height (long-message folding). */
+  measureRef?: (el: HTMLElement | null) => void
 }
 
 /**
@@ -874,8 +876,13 @@ export function HighlightedMarkdown({
   inline,
   dataCardText,
   onMention,
+  measureRef,
 }: HighlightedMarkdownProps) {
   const containerRef = useRef<HTMLElement | null>(null)
+  const setRefs = useCallback((el: HTMLElement | null): void => {
+    containerRef.current = el
+    measureRef?.(el)
+  }, [measureRef])
 
   useIsomorphicLayoutEffect(() => {
     const el = containerRef.current
@@ -898,7 +905,7 @@ export function HighlightedMarkdown({
   if (inline) {
     return (
       <span
-        ref={(el) => { containerRef.current = el }}
+        ref={setRefs}
         className={className}
         onClick={handleClick}
       >
@@ -909,7 +916,7 @@ export function HighlightedMarkdown({
 
   return (
     <div
-      ref={(el) => { containerRef.current = el }}
+      ref={setRefs}
       className={className}
       data-card-text={dataCardText ? true : undefined}
       onClick={handleClick}

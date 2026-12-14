@@ -7,7 +7,7 @@ import (
 )
 
 // taskPoster is the one way into a task's post (its card's thread, or its board item's forum
-// post). Every path that puts something there — the progress card's notes, a ws-up stage
+// post). Every path that puts something there — the progress card's notes, a th back stage
 // result, the turn's reply, [ask], [report] — goes through it, and it alone decides what is
 // posted (user 11-29 「统一抽象出来一个类，专门去管这个东西，不要每次都乱改……同一个拦截位」).
 // TestTaskPostOnlyThroughPoster keeps other files from sending there directly.
@@ -22,7 +22,7 @@ type taskPoster struct{ e *Engine }
 type taskPostKind int
 
 const (
-	// taskPostStage is written once: a stage note, a ws-up result, a reply, [ask], [report].
+	// taskPostStage is written once: a stage note, a th back result, a reply, [ask], [report].
 	taskPostStage taskPostKind = iota + 1
 	// taskPostLive is state redrawn in place on the card (the 「在等模型 N 秒」 / 「等子 agent」
 	// / retry line): it stays on the card and is never a message in the post.
@@ -65,6 +65,7 @@ func (tp taskPoster) post(ctx context.Context, p Platform, session string, kind 
 			return
 		}
 	}
+	noteTaskPost(teamChatKey(session), text) // #2524: the progress line's 「任务帖最新一条」
 	slog.Info("task thread: workspace post copied", "session", session, "task_id", t.ID, "thread", t.ThreadID)
 }
 
@@ -73,5 +74,6 @@ func (tp taskPoster) postBoard(hid int, text string) {
 	if !tp.admits(taskPostStage, text) {
 		return
 	}
+	noteTaskPost(taskPostBoardKey(hid), text)
 	tp.e.sendTaskForumNode(hid, text)
 }

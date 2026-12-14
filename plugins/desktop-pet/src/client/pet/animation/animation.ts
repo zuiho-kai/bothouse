@@ -65,6 +65,8 @@ export interface OwnAnimationDeps {
   finishReaction: (name: string) => boolean;
   /** 挂载那一刻是否已被锁冻住。 */
   initiallyFrozen: boolean;
+  /** HTTP prefix for renderers outside the main plugin page. */
+  assetBase?: string;
   /** 素材加载器；缺省用带超时的默认实现。 */
   loader?: AssetLoader;
 }
@@ -158,13 +160,10 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     el.playsInline = true;
     el.onended = nextOnce ? (event: Event) => deps.onEnded(handleEnded(event, next)) : null;
     // fetch + blob 一次拿全文件，绕开 video 流式加载在 DSH WebServer 上偶发的 stalled。
-    const assetUrl = animationAssetUrl({
-      cueUrl: url,
-      assetRoot: cfg.assetRoot ?? '',
-      id: cfg.id,
-      anim: next,
-      ext: thumbExt(),
-    });
+    const assetUrl = animationAssetUrl(
+      { cueUrl: url, assetRoot: cfg.assetRoot ?? '', id: cfg.id, anim: next, ext: thumbExt() },
+      deps.assetBase,
+    );
     const handlers: AssetHandlers = {
       onObjectUrl: (objectUrl) => {
         if (!mounted) {

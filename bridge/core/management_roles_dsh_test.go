@@ -69,8 +69,9 @@ func TestDSHStateRolesKeepsBotsDropsHuman(t *testing.T) {
 	if deep.AgentType != "dsh" || deep.Model != "" || deep.Source != "dsh" {
 		t.Errorf("deep = %+v, want agent_type dsh (the row is DSH's view), no invented model, source dsh", deep)
 	}
-	if off := got["dsh:gone"]; off.Online || off.Busy || off.CurrentTask != "空闲" {
-		t.Errorf("offline member = %+v, want offline and idle", off)
+	// An offline member must not claim "空闲" (idle): the page would show 不在线 beside 空闲.
+	if off := got["dsh:gone"]; off.Online || off.Busy || off.CurrentTask != "" {
+		t.Errorf("offline member = %+v, want offline with no current task", off)
 	}
 	// kind "dsh" keeps its own model and CLI: the behaviour that existed before this fix.
 	if ds := got["dsh:ds"]; ds.AgentType != "codex" || ds.Model != "deepseek-v4.1" {
@@ -97,10 +98,47 @@ func TestDSHStateRolesEmptyState(t *testing.T) {
 	}
 }
 
+func TestDSHStateRolesPreservesLoginReadiness(t *testing.T) {
+	st := dshStateFromJSON(t, "{\"members\":[{\"id\":\"coder\",\"kind\":\"bot\",\"online\":false,\"login\":\"codex login\",\"busy\":true}]}")
+	roles := dshStateRoles(&st)
+	body, err := json.Marshal(roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded[0]["login"] != "codex login" || roles[0].Online || roles[0].Busy || roles[0].CurrentTask != "" {
+		t.Fatalf("role readiness = %s", body)
+	}
+}
+
 func names(roles []RoleInfo) []string {
 	out := make([]string, len(roles))
 	for i, r := range roles {
 		out[i] = r.Name
 	}
 	return out
+}
+
+func TestDSHStateRolesPreservesBotCLIAndModel(t *testing.T) {
+	const raw = `{"members":[
+	  {"id":"b1","name":"Antigravity","kind":"bot","online":true,"cli":"antigravity","model":"claude-opus-4-6-thinking"},
+	  {"id":"b2","name":"Codex","kind":"bot","online":true,"cli":"codex","model":"gpt-5.4"}
+	]}`
+	roles := dshStateRoles(func() *dshState { st := dshStateFromJSON(t, raw); return &st }())
+	if len(roles) != 2 {
+		t.Fatalf("roles = %d, want 2", len(roles))
+	}
+	got := map[string]RoleInfo{}
+	for _, r := range roles {
+		got[r.Name] = r
+	}
+	if r := got["dsh:b1"]; r.AgentType != "antigravity" || r.Model != "claude-opus-4-6-thinking" {
+		t.Fatalf("bot antigravity = %+v", r)
+	}
+	if r := got["dsh:b2"]; r.AgentType != "codex" || r.Model != "gpt-5.4" {
+		t.Fatalf("bot codex = %+v", r)
+	}
 }

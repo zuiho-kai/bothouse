@@ -46,10 +46,10 @@ func TestSubagentPolicySwitch_DefaultOnAndToggle(t *testing.T) {
 }
 
 // #597 G27: the per-turn policy said "do the task yourself … no bot handoffs", so a lead never ran the
-// team rules' ws-handoff for a big task. The policy now names ws-handoff as allowed routing.
+// team rules' th give for a big task. The policy now names th give as allowed routing.
 func TestSubagentPolicy_AllowsTeamWorkspaceHandoff(t *testing.T) {
 	got := subagentPolicyText
-	if !strings.Contains(got, "`ws-handoff`") || !strings.Contains(got, "not a subagent") {
-		t.Fatalf("policy does not let the lead use ws-handoff: %q", got)
+	if !strings.Contains(got, "`th give`") || !strings.Contains(got, "not a subagent") {
+		t.Fatalf("policy does not let the lead use th give: %q", got)
 	}
 }

@@ -1,4 +1,4 @@
-import ast, importlib.util, json, os, sys, tempfile, time, types, unittest
+import os, ast, importlib.util, json, os, sys, tempfile, time, types, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -58,6 +58,31 @@ class ManualsPending(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in active.parent.iterdir()), ['SKILL.md'])
         self.assertEqual((manuals.WIKI / manuals.HISTORY / 'guide.md').read_text(), old)
         self.assertIn('rules/history/manuals/guide.md', active.read_text())
+
+    def test_second_rewrite_appends_history_and_refused_commit_leaves_nothing(self):
+        # #2492: overwriting the history page dropped the previous version's lines; the lossless hook refused the
+        # commit and the edit stayed uncommitted in the main wiki from 12-01 on
+        import subprocess
+        manuals.WIKI = self.root / 'wiki'
+        manuals.WIKI.mkdir()
+        env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
+               'GIT_COMMITTER_EMAIL': 't@t', 'GIT_CONFIG_GLOBAL': os.devnull}
+        sh = lambda *a: subprocess.run(['git', '-C', str(manuals.WIKI), *a], capture_output=True, text=True, env=env)
+        sh('init', '-q')
+        with patch.dict(os.environ, env):
+            first = '---\nname: guide\n---\n- first version line\n'
+            manuals.keep_old('guide', first, '2026-12-01')
+            manuals.keep_old('guide', '---\nname: guide\n---\n- second version line\n', '2026-12-04')
+            page = (manuals.WIKI / manuals.HISTORY / 'guide.md').read_text()
+            self.assertIn('- first version line', page)
+            self.assertIn('## 2026-12-04 改写前\n\n- second version line', page)
+            self.assertEqual(sh('status', '--porcelain').stdout, '')
+            hook = manuals.WIKI / '.git' / 'hooks' / 'pre-commit'
+            hook.write_text('#!/bin/sh\nexit 1\n')
+            hook.chmod(0o755)
+            manuals.keep_old('guide', '- third version line\n', '2026-12-07')
+            self.assertEqual((manuals.WIKI / manuals.HISTORY / 'guide.md').read_text(), page)
+            self.assertEqual(sh('status', '--porcelain').stdout, '')
 
     def test_standalone_ask_uses_configured_wiki_runner(self):
         calls = []

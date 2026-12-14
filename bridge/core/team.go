@@ -40,6 +40,7 @@ type teamState struct {
 	boardGen          uint64 // running board loop's generation: a loop that wakes to a newer one exits
 	workspacesEnabled bool
 	dynamicLead       *bool // nil until a channel host reports its current primary role
+	members           int   // configured roles sharing dir (SetTeamMembers); 0 = unknown
 	mu                sync.Mutex
 	seen              map[string]*teamSession // sessionKey → state
 }
@@ -159,6 +160,9 @@ type teamFile struct {
 	QuotaScoped      bool      `json:"quota_scoped,omitempty"`
 	CoolingUntil     time.Time `json:"cooling_until,omitzero"`
 	QuotaStatus      string    `json:"quota_status,omitempty"`
+	// CoolingWhy: "relay_balance" while the upstream relay refuses for its balance and the
+	// bridge probes it (relay_low.go, #3052); CoolingUntil is then only the next probe.
+	CoolingWhy string `json:"cooling_why,omitempty"`
 	// Mention (maomao fork): how teammates address this bot on its platform (SelfMentioner),
 	// so a voice-desk dispatch can hand work to it in the right channel.
 	Mention string `json:"mention,omitempty"`
@@ -245,7 +249,7 @@ func (e *Engine) teamNoteTurn(msg *Message, session *Session) {
 	if t == nil {
 		return
 	}
-	// What the user wrote, not the bridge's notes; a cron/timer turn (a ws-handoff wake-up too)
+	// What the user wrote, not the bridge's notes; a cron/timer turn (a th give wake-up too)
 	// has its job label, not the prompt the bridge sends the agent (#597 G36: the wake-up prompt
 	// showed as the task on 谁在干啥). Same text as the channel board (boardDescOf).
 	task := boardDescOf(msg)
@@ -289,6 +293,9 @@ func (e *Engine) runTeamWriter() {
 		case <-e.ctx.Done():
 			return
 		case <-tick.C:
+		}
+		if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+			continue
 		}
 		t := e.team
 		if t == nil {
@@ -341,14 +348,19 @@ func (e *Engine) runTeamWriter() {
 		e.capMu.Unlock()
 		f.CoolingUntil, f.QuotaStatus = e.quotaAvailabilityFor(e.quotaScopeFor(e.agent, modelOf(e.agent)), now)
 		f.CoolingUntil = f.CoolingUntil.Truncate(time.Second) // whole seconds: outing-tick parses it with Python fromisoformat
+		f.CoolingWhy = ""
+		if relayLowActive(e) {
+			f.CoolingWhy = teamCoolingRelayBalance
+		}
 		body, _ := json.Marshal(struct {
 			S        []teamEntry
 			C        time.Time
 			Capacity time.Time
 			Legacy   time.Time
 			Quota    string
+			Why      string
 			T        []teamTaskLink
-		}{f.Sessions, f.CoolingUntil, f.CapacityUntil, f.LegacyQuotaUntil, f.QuotaStatus, f.Tasks})
+		}{f.Sessions, f.CoolingUntil, f.CapacityUntil, f.LegacyQuotaUntil, f.QuotaStatus, f.CoolingWhy, f.Tasks})
 		if string(body) == string(last) && now.Sub(lastWrite) < teamHeartbeat {
 			continue
 		}
@@ -385,6 +397,7 @@ func (e *Engine) teamSummary(sessionKey string) (string, string) {
 	}
 	files, _ := filepath.Glob(filepath.Join(t.dir, "*"+teamStatusFileExt))
 	here := chatOf(sessionKey)
+	iso := e.loadChannelIsolator()
 	now := time.Now()
 	var lines, keys []string
 	for _, path := range files {
@@ -420,6 +433,13 @@ func (e *Engine) teamSummary(sessionKey string) (string, string) {
 			continue
 		}
 		for _, s := range f.Sessions {
+			sAt := s.DoneAt
+			if s.Busy {
+				sAt = s.Since
+			}
+			if iso.IsDenied(e.name, s.Key, &sAt) || iso.IsDenied(e.name, s.Key, nil) {
+				continue
+			}
 			where := "#" + s.Chat
 			if chatOf(s.Key) == here {
 				where = "本频道"
@@ -465,11 +485,18 @@ func (e *Engine) teamSummary(sessionKey string) (string, string) {
 
 // teamElsewhereNote ends a status line for work in another channel or a DM: each channel is
 // its own session, so that work does not keep the teammate from taking work here.
+// teamCoolingRelayBalance: teamFile.CoolingWhy while the relay refuses for its balance.
+const teamCoolingRelayBalance = "relay_balance"
+
 const teamElsewhereNote = "（别的频道，不影响在这里派活）"
 
 // Empty means there is positive evidence for dispatch. Old files without
 // quota_status are unknown, so mixed-version peers never advertise availability.
 func (f teamFile) quotaDispatchNote(now time.Time) string {
+	if f.CoolingWhy == teamCoolingRelayBalance {
+		// #3052: not a spent quota and no fixed end; the role resumes its own work when it is back.
+		return relayLowWhy + "，正在自动重试"
+	}
 	if f.CoolingUntil.After(now) {
 		return "额度冷却到 " + f.CoolingUntil.Local().Format("01-02 15:04") + "，先别派活，派给别人"
 	}
@@ -477,7 +504,7 @@ func (f teamFile) quotaDispatchNote(now time.Time) string {
 	case "available":
 		return ""
 	case "exhausted":
-		return "额度耗尽，恢复尚未确认，先别派活"
+		return "额度耗尽，恢复时间拿不到，先别派活，派给别人"
 	default:
 		return "额度未知，查不到用量，先别派活"
 	}

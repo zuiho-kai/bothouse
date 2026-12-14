@@ -6,7 +6,8 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
-const dshChannelReplyGuidance = `In Markdown replies to this DSH channel, escape dollar signs in currency amounts (for example: \$10 to \$20) or write a currency code (USD 10 to USD 20). For formulas, use \(…\) for inline math or \[…\] for display math.`
+const dshChannelReplyGuidance = `In Markdown replies to this DSH channel, escape dollar signs in currency amounts (for example: \$10 to \$20) or write a currency code (USD 10 to USD 20). For formulas, use \(…\) for inline math or \[…\] for display math.
+When you need the user to choose between options, use your structured question tool if available, so the user can answer in the channel or Inbox.`
 
 // ChannelReplyGuidance implements core.ChannelReplyGuidanceProvider.
 func (p *Platform) ChannelReplyGuidance() string {

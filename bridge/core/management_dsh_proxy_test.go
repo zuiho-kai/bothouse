@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -199,6 +201,38 @@ func TestDSHProxyRequiresPanelToken(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("forged cookie: status = %d, want 401", res.StatusCode)
+	}
+}
+
+// #3149: a top-level page load without the /dsh/ cookie (a bookmarked /dsh/collab on a phone) goes
+// to the panel's sign-in page, with next= pointing back at the page, instead of a bare text notice.
+// Iframe loads keep the notice.
+func TestDSHProxyUnauthenticatedNavigationRedirectsToPanel(t *testing.T) {
+	panel := setupDSHProxyTest(t, newProxyFakeDSH(t), "secret")
+	c := dshTestClient(t)
+	req, _ := http.NewRequest(http.MethodGet, panel.URL+"/dsh/collab/desk", nil)
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	const want = "/login?next=%2Fdsh%2Fcollab%2Fdesk"
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != want {
+		t.Fatalf("top-level unauthenticated navigation: status %d Location %q, want 303 to %s", res.StatusCode, res.Header.Get("Location"), want)
+	}
+
+	// A wrong token is dropped from next=, so it cannot pile up across redirects.
+	req, _ = http.NewRequest(http.MethodGet, panel.URL+"/dsh/collab/desk?token=stale", nil)
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	res, err = c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if got := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || got != want {
+		t.Fatalf("stale token: status %d Location %q, want 303 to %s", res.StatusCode, got, want)
 	}
 }
 
@@ -745,5 +779,55 @@ func TestDSHProxyEmbeddedPageCookieAndAssets(t *testing.T) {
 	}
 	if status, _ := request("GET", "/dsh/collab/app.js", bare, "cross-site", panel.URL+"/dsh/", "no-cors"); status != http.StatusForbidden {
 		t.Errorf("cross-site asset: %d", status)
+	}
+}
+
+// #2453: with no dsh web but a running standalone channel page, /dsh/ reaches the page, which
+// refuses any Origin/Sec-Fetch-Site from another origin and any Host but its own loopback address.
+func TestDSHProxyFallsBackToStandaloneChannelPage(t *testing.T) {
+	var seen atomic.Value
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/collab") && r.Header.Get("X-Collab-Local") != "local-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		seen.Store(r.Header.Get("Origin") + "|" + r.Header.Get("Sec-Fetch-Site") + "|" + r.Header.Get("Cookie"))
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/collab", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "page:"+r.URL.Path)
+	}))
+	t.Cleanup(page.Close)
+	panel := setupDSHProxyTest(t, nil, "secret")
+	t.Setenv("CONEST_COLLAB_DATA", t.TempDir())
+	port := page.Listener.Addr().(*net.TCPAddr).Port
+	b, _ := json.Marshal(ChannelPage{PID: os.Getpid(), Port: port, URL: fmt.Sprintf("http://127.0.0.1:%d/collab", port)})
+	if err := os.WriteFile(channelPagePath(channelPageState), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeDSHLocalOwner(t, page.URL, "local-secret", os.Getpid())
+	c := dshSignIn(t, panel, "secret")
+	req, _ := http.NewRequest(http.MethodGet, panel.URL+"/dsh/collab/devices", nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || string(body) != "page:/collab/devices" {
+		t.Fatalf("status %d body %q", res.StatusCode, body)
+	}
+	if got := seen.Load().(string); got != "||" {
+		t.Fatalf("page saw Origin|Sec-Fetch-Site|Cookie = %q, want none", got)
+	}
+	res, err = c.Get(panel.URL + "/dsh/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if loc := res.Header.Get("Location"); loc != "/dsh/collab" {
+		t.Fatalf("redirect Location = %q, want /dsh/collab", loc)
 	}
 }

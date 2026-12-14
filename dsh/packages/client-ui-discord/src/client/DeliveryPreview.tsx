@@ -68,9 +68,12 @@ export function DeliveryPreview({ page, task, t, onReview, onRevise }: {
     <div className={css.deliveryActions}>
       {!inDialog && <button type="button" className={css.secondaryButton} onClick={() => { setFull(true) }}>{t('deliveryFull')}</button>}
       {waiting && <button type="button" className={css.secondaryButton} onClick={() => { setFull(false); onRevise() }}>{t('deliveryRevise')}</button>}
-      {waiting && <button type="button" className={css.primaryButton} disabled={state === 'saving'} onClick={accept}>{t('deliveryAccept')}</button>}
+      {waiting && <button type="button" className={css.primaryButton} disabled={state === 'saving'} aria-busy={state === 'saving' || undefined} onClick={accept}>
+        {state === 'saving' && <span className="bh-spinner" aria-hidden="true" />}
+        {t('deliveryAccept')}
+      </button>}
       {task?.status === 'done' && <span className={css.deliveryDone}>{t('deliveryAccepted')}</span>}
-      {state === 'error' && <span className={css.sendError} role="alert">{t('deliveryAcceptFailed')}</span>}
+      {state === 'error' && <span className="bh-feedback" data-tone="error" role="alert">{t('deliveryAcceptFailed')}</span>}
     </div>
   )
   return (
@@ -80,8 +83,8 @@ export function DeliveryPreview({ page, task, t, onReview, onRevise }: {
       </div>
       {actions(false)}
       {full && createPortal(
-        <div className={css.dialogBackdrop} data-dc-scheme={getScheme()} onClick={event => { if (event.target === event.currentTarget) setFull(false) }}>
-          <section className={`${css.dialog} ${css.deliveryFullDialog}`} role="dialog" aria-modal="true" aria-label={page.title}
+        <div className={`${css.dialogBackdrop} bh-motion-overlay`} data-dc-scheme={getScheme()} onClick={event => { if (event.target === event.currentTarget) setFull(false) }}>
+          <section className={`${css.dialog} ${css.deliveryFullDialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={page.title}
             onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setFull(false) } }}>
             <div className={css.imagePreviewHeader}>
               <span>{page.title}</span>

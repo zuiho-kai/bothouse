@@ -32,6 +32,20 @@ func (g *askGuild) TeamGuildChannels(_ context.Context, id string) (TeamChannel,
 	return TeamChannel{}, nil, fmt.Errorf("unknown channel %s", id)
 }
 
+// SendFile records a product sent to a channel, by name.
+func (g *askGuild) SendFile(ctx context.Context, rc any, file FileAttachment) error {
+	return g.Send(ctx, rc, "[file] "+file.FileName)
+}
+
+// memberPlatform is the worker's bot on the chat platform: a claim records the owner by its id.
+type memberPlatform struct{ *reportTestPlatform }
+
+func (p memberPlatform) SendFile(ctx context.Context, rc any, file FileAttachment) error {
+	return p.Send(ctx, rc, "[file] "+file.FileName)
+}
+
+func (memberPlatform) SelfMention() string { return "<@901>" }
+
 func (g *askGuild) CreateTeamWorkspaceChannel(context.Context, string, string) (TeamChannel, error) {
 	return TeamChannel{}, errors.New("this guild makes no new workspace")
 }
@@ -78,11 +92,13 @@ func (t askTurn) done(text string) {
 // askCUJ is task #46 of chat1 at work in 工作区2 (ws2) with 工作区1 (ws1) free, the 11-21 #928
 // scene: the worker's first turn there is running.
 type askCUJ struct {
-	t              *testing.T
-	lead, worker   *Engine
-	agent          *askAgent
-	binary, root   string
-	notes, handoff string
+	t            *testing.T
+	lead, worker *Engine
+	agent        *askAgent
+	guild        *askGuild
+	member       memberPlatform
+	binary, root string
+	handoffs     map[string]string // workspace session → the handoff id its process carries
 }
 
 func (f *askCUJ) call(session, project string, argv ...string) string {
@@ -91,8 +107,11 @@ func (f *askCUJ) call(session, project string, argv ...string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), "CC_SESSION_KEY="+session, "CC_PROJECT="+project)
-	if session == "discord:ws2" {
-		cmd.Env = append(cmd.Env, "CC_HANDOFF="+f.handoff) // what the bridge gives the workspace's process
+	if session != "discord:chat1" {
+		if id := f.worker.workspaceHandoffID(session); id != "" {
+			f.handoffs[session] = id // kept after a pause, as in the environment of the turn still running there
+		}
+		cmd.Env = append(cmd.Env, "CC_HANDOFF="+f.handoffs[session]) // what the bridge gives the workspace's process
 	}
 	out, err := cmd.CombinedOutput()
 	f.t.Logf("$ %s\n%s", strings.Join(argv, " "), out)
@@ -100,6 +119,12 @@ func (f *askCUJ) call(session, project string, argv ...string) string {
 		f.t.Fatalf("command failed: %v", err)
 	}
 	return string(out)
+}
+
+// th runs the real th script as project in session.
+func (f *askCUJ) th(session, project string, args ...string) string {
+	f.t.Helper()
+	return f.call(session, project, append([]string{"python3", "-I", filepath.Join(f.root, "lead", "th")}, args...)...)
 }
 
 func (f *askCUJ) wait(what string, ok func() bool) {
@@ -145,20 +170,23 @@ func (f *askCUJ) next(want string) askTurn {
 	}
 }
 
-// ask: the workspace's turn runs ws-up --ask. The question wakes the asking role's own session
-// in the chat channel (ws-up: timer add -p <its project> -s <chat>).
+// ask: the workspace's turn runs th ask. The question wakes the asking role's own session
+// in the chat channel.
 func (f *askCUJ) ask() {
 	f.t.Helper()
-	f.call("discord:ws2", f.worker.name, "python3", "-I", filepath.Join(f.root, "lead", "ws-up"), "--notes", f.notes,
-		"问题：汇报走 A 还是走 B\n背景：两种做法都能交，用户没说\n选项与推荐：\n- A 只改文案\n- B 连格式一起改\n推荐：B，因为格式也不对\n自验：无", "--ask")
+	question := filepath.Join(f.lead.dataDir, "ask.md")
+	if err := os.WriteFile(question, []byte("汇报走 A 还是走 B\n- A 只改文案\n- B 连格式一起改\n推荐：B，因为格式也不对\n"), 0600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.th("discord:ws2", f.worker.name, "ask", "--id", "46", "--file", question)
 	f.next("走 A 还是走 B").done("等主角色定")
 }
 
 // answer: the role's chat-channel session forwards the lead's decision (as on 11-21: 「定案（devin
-// 聊天频道会话定的…）：走 B」); ws-forward has ws-handoff --resume hand the task to a workspace again.
+// 聊天频道会话定的…）：走 B」); th again hands the task to a workspace again.
 func (f *askCUJ) answer() {
 	f.t.Helper()
-	f.call("discord:chat1", f.worker.name, "python3", "-I", filepath.Join(f.root, "lead", "ws-forward"), "--id", "46", "定案：走 B")
+	f.th("discord:chat1", f.worker.name, "again", "46", "定案：走 B")
 }
 
 func askFixture(t *testing.T) *askCUJ {
@@ -173,7 +201,9 @@ func askFixture(t *testing.T) *askCUJ {
 		{ID: "chat1", Name: "主频道", ParentID: "cat"}, {ID: "ws1", Name: "工作区1", ParentID: "cat"}, {ID: "ws2", Name: "工作区2", ParentID: "cat"}}}
 	lead.platforms = []Platform{guild}
 	lead.platformReady = map[Platform]bool{guild: true}
-	worker, wp := reportFixture(t)
+	worker, base := reportFixture(t)
+	wp := memberPlatform{base}
+	worker.platforms = []Platform{wp}
 	agent := &askAgent{turns: make(chan askTurn, 8)}
 	worker.name, worker.dataDir, worker.agent = "worker", lead.dataDir, agent
 	worker.SetTeam(lead.team.dir, "Worker", false)
@@ -211,10 +241,6 @@ func askFixture(t *testing.T) *askCUJ {
 	if err := os.WriteFile(notes, []byte("# 修汇报\n\n## 用户原话\n- 把汇报改好。\n\n## 总目标\n汇报能看懂。\n\n## 范围\n- 改：汇报。\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cache, _ := json.Marshal(map[string]any{"tasks": map[string]any{notes: map[string]any{"file": notes, "channel": "ws2", "chat": "discord:chat1", "project": worker.name, "board": []int{46}}}})
-	if err := os.WriteFile(filepath.Join(data, "ws-handoff-last.json"), cache, 0600); err != nil {
-		t.Fatal(err)
-	}
 	api, err := NewAPIServer(data)
 	if err != nil {
 		t.Fatal(err)
@@ -226,10 +252,9 @@ func askFixture(t *testing.T) *askCUJ {
 	go api.server.Serve(api.listener)
 	t.Cleanup(api.Stop)
 
-	f := &askCUJ{t: t, lead: lead, worker: worker, agent: agent, binary: binary, root: root, notes: notes}
+	f := &askCUJ{t: t, lead: lead, worker: worker, agent: agent, guild: guild, member: wp, binary: binary, root: root, handoffs: map[string]string{}}
 	f.call("discord:chat1", lead.name, binary, "workspace", "claim", "--session-key", "discord:chat1", "--title", "修汇报", "--board", "46", "ws2")
-	f.handoff = worker.workspaceHandoffID("discord:ws2")
-	// The board row is bound after the claim, as ws-handoff does (board.rebind): a park names the
+	// The board row is bound after the claim, as th does (board.rebind): a park names the
 	// handoff made at or before that moment.
 	item.Where, item.Bound = notes, time.Now().UTC().Format(time.RFC3339Nano)
 	item.WS, item.Who, item.Status = "discord:ws2", "工作区2worker", "在做"
@@ -246,8 +271,8 @@ func askFixture(t *testing.T) *askCUJ {
 	return f
 }
 
-// The chain a workspace uses to ask: ws-up --ask from its own turn → the lead answers
-// (ws-forward) → the task goes on. One task has one session at any moment. Run both with
+// The chain a workspace uses to ask: th ask from its own turn → the lead answers
+// (th again) → the task goes on. One task has one session at any moment. Run both with
 // CONEST_PROGRESS_BINARY pointing at the candidate executable; scripts, CLI, the Unix socket
 // API, task state, timers and both engines are real, only the model and the chat platform are
 // stubs. (Short names: the test's temp dir holds the API socket, and a socket path is short.)
@@ -324,4 +349,71 @@ func TestCUJ_AskBgWakeCLI(t *testing.T) {
 		t.Fatalf("the command's wake went to %s (agent session %s), want the resumed task's session: %s (%s)", got, woken.s.id, task.WS, resumed.s.id)
 	}
 	woken.done("看过后台命令结果")
+}
+
+// One task through th from start to end: give → back → ok with a product (the local pass_gate judges
+// it against the original first), and ask → again --user.
+func TestCUJ_ThCLI(t *testing.T) {
+	f := askFixture(t)
+	f.next("接手一整块大活") // #46, still at work in ws2
+	data := f.lead.dataDir
+	write := func(name, text string) string {
+		t.Helper()
+		p := filepath.Join(data, name)
+		if err := os.WriteFile(p, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	judged := filepath.Join(data, "judged.txt")
+	hooks := write("hooks.py", "def pass_gate(rec, notes, have, files, rng):\n"+
+		"    open("+fmt.Sprintf("%q", judged)+", 'a').write(repr((rec['board'], notes, files)) + '\\n')\n"+
+		"    return [], (['不像原件'] if 'bad' in files[0] else [])\n")
+	t.Setenv("LEAD_LOCAL_HOOKS", hooks)
+	notes := write("poster.md", "# 海报\n\n## 用户原话\n- 照样张做一张海报。\n\n## 验收标准\n1. 和样张一个版式。\n\n## 原件\n样张：/tmp/sample.png\n")
+	out := f.th("discord:chat1", f.worker.name, "give", "--notes", notes, "--short", "海报", "照样张做一张海报")
+	if !strings.Contains(out, "#47 已交给工作区1") {
+		t.Fatalf("give: %s", out)
+	}
+	turn := f.next("照样张做一张海报（任务板 #47）")
+	if !strings.Contains(turn.prompt, "th back --id 47") {
+		t.Fatalf("the kickoff does not teach th back: %s", turn.prompt)
+	}
+
+	// the workspace asks; the user's answer goes back with again --user
+	f.th("discord:ws1", f.worker.name, "ask", "--id", "47", "--file", write("q.md", "海报要横的还是竖的\n"))
+	f.next("海报要横的还是竖的").done("转给用户")
+	f.th("discord:chat1", f.worker.name, "again", "--user", "47", "竖的")
+	turn.done("等答复")
+	turn = f.next("竖的")
+	if b, _ := os.ReadFile(notes); !strings.Contains(string(b), "竖的") {
+		t.Fatalf("the user's answer is not in the task file:\n%s", b)
+	}
+
+	f.th("discord:ws1", f.worker.name, "back", "--id", "47", "--file", write("back.md", "海报做好了\n1. 版式和样张一致。\n"))
+	turn.done("交回了")
+	f.wait("the held report", func() bool { return f.lead.heldReportFor(47) != nil || f.worker.heldReportFor(47) != nil })
+	boss := f.lead.name
+	if f.lead.heldReportFor(47) == nil {
+		boss = f.worker.name
+	}
+	bad, good := write("bad.txt", "x"), write("poster.txt", "海报")
+	cmd := exec.Command("python3", "-I", filepath.Join(f.root, "lead", "th"), "ok", "47", "1 过了", bad, "--scope-checked")
+	cmd.Env = append(os.Environ(), "CC_SESSION_KEY=discord:chat1", "CC_PROJECT="+boss)
+	if b, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(b), "不像原件") {
+		t.Fatalf("a product pass_gate refused went out: %v %s", err, b)
+	} else {
+		t.Logf("$ th ok 47 … bad.txt\n%s", b)
+	}
+	f.th("discord:chat1", boss, "ok", "47", "1 过了：版式和样张一致", good, "--scope-checked")
+	b, _ := os.ReadFile(judged)
+	t.Logf("pass_gate calls:\n%s", b)
+	sent := append(f.guild.sentTo("discord:chat1"), f.member.sentTo("discord:chat1")...)
+	t.Logf("chat1 got: %q", sent)
+	if all := strings.Join(sent, "\n"); !strings.Contains(all, "海报做好了") || !strings.Contains(all, "[file] poster.txt") || strings.Contains(all, "bad.txt") || strings.Contains(all, "先不贴") {
+		t.Fatalf("chat1 got: %q", sent)
+	}
+	if !strings.Contains(string(b), "bad.txt") || !strings.Contains(string(b), "poster.txt") {
+		t.Fatalf("pass_gate calls: %s", b)
+	}
 }

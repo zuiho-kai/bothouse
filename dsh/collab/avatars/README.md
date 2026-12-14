@@ -30,5 +30,6 @@ Settings → Role avatars (bothouse config `[display] avatar_style = "brand" | "
   - `brand-openai.png`: GPT / Codex (`openai.png`)
   - `brand-deepseek.png`: DeepSeek / DSH (`deepseek-color.png`)
   - `brand-gemini.png`: Gemini (`gemini-color.png`)
+  - `brand-antigravity.png`: Antigravity CLI (lobe-icons 5.22 `antigravity-color.svg`, same disc and scale as above)
   - `brand-grok.png`: Grok (`grok.png`)
   - `brand-minimax.png`: MiniMax (`minimax-color.png`)

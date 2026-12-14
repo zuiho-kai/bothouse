@@ -101,15 +101,6 @@ All agents support permission modes switchable at runtime via `/mode`.
 | Plan | `plan` | Read-only analysis |
 | Ask | `ask` | Q&A style, read-only |
 
-### Gemini CLI Modes
-
-| Mode | Config Value | Behavior |
-|------|-------------|----------|
-| Default | `default` | Prompt for approval |
-| Auto Edit | `auto_edit` / `edit` | Auto-approve edits |
-| YOLO | `yolo` | Auto-approve all |
-| Plan | `plan` | Read-only plan mode |
-
 ### Qoder CLI / OpenCode / iFlow CLI
 
 | Mode | Config Value | Behavior |
@@ -207,7 +198,6 @@ bothouse provider import --project my-backend  # from cc-switch
 |-------|-----------|------------|
 | Claude Code | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL` |
 | Codex | `OPENAI_API_KEY` | `OPENAI_BASE_URL` |
-| Gemini CLI | `GEMINI_API_KEY` | use `env` map |
 | OpenCode | `ANTHROPIC_API_KEY` | use `env` map |
 | iFlow CLI | `IFLOW_API_KEY` | `IFLOW_BASE_URL` |
 
@@ -1006,14 +996,13 @@ Cross-platform bot communication in group chats.
 ```
 /bind              Show bindings
 /bind claudecode   Add claudecode project
-/bind gemini       Add gemini project
 /bind -claudecode  Remove claudecode
 ```
 
 ### Bot-to-Bot Communication
 
 ```bash
-bothouse relay send --to gemini "What do you think about this architecture?"
+bothouse relay send --to claudecode "What do you think about this architecture?"
 ```
 
 ---
@@ -1217,7 +1206,7 @@ See [config.example.toml](../config.example.toml) for full examples.
 name = "my-project"
 
 [projects.agent]
-type = "claudecode"  # or codex, cursor, gemini, qoder, opencode, iflow
+type = "claudecode"  # or codex, cursor, qoder, opencode, iflow
 
 [projects.agent.options]
 work_dir = "/path/to/project"

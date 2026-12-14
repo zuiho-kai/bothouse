@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -415,7 +414,7 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 		if x.timerScheduler == nil || skip[x.name] || taskReviewAuthor(it, x) || x.reviewUnavailable(chat) {
 			continue
 		}
-		if p, _, _ := x.timerTargetPlatform(chat); p == nil {
+		if p, _, _ := x.sessionKeyPlatform(chat); p == nil {
 			continue // cannot reply on the handback's platform: its timer would fail (platform not found)
 		}
 		switch x.name {
@@ -471,7 +470,7 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 		if x.timerScheduler == nil || skip[x.name] || !taskReviewAuthor(it, x) || x.reviewUnavailable(chat) {
 			continue
 		}
-		if p, _, _ := x.timerTargetPlatform(chat); p == nil {
+		if p, _, _ := x.sessionKeyPlatform(chat); p == nil {
 			continue
 		}
 		return x, true
@@ -606,16 +605,6 @@ func (e *Engine) prepareTaskReview(job *TimerJob, now time.Time) (*TimerJob, err
 		}
 	}
 	prompt := strings.Join(prompts, "\n\n")
-	root, err := e.leadRuntimeDir()
-	if err != nil {
-		return nil, err
-	}
-	if root != "" {
-		for _, name := range []string{"board", "ws-handoff"} {
-			command := "env GATE_DIR=" + shellQuoteRelay(filepath.Join(root, "gate")) + " " + shellQuoteRelay(filepath.Join(root, "lead", name))
-			prompt = strings.ReplaceAll(prompt, name+" ", command+" ")
-		}
-	}
 	copy := *job
 	copy.Prompt, copy.Description = prompt, title
 	return &copy, nil

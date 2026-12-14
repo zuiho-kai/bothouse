@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -216,7 +217,7 @@ func (e *Engine) archiveTeamWorkspace(ctx context.Context, key string, rec teamW
 			var found []string
 			for _, pat := range []string{
 				filepath.Join(home, ".claude", "projects", "*", s.AgentSessionID+".jsonl"),
-				filepath.Join(home, ".codex", "sessions", "*", "*", "*", "*"+s.AgentSessionID+"*.jsonl"),
+				filepath.Join(codexhome.Dir(), "sessions", "*", "*", "*", "*"+s.AgentSessionID+"*.jsonl"), // #2397
 			} {
 				m, _ := filepath.Glob(pat)
 				found = append(found, m...)

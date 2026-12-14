@@ -60,9 +60,9 @@ func closeCronResponseBody(body io.Closer) {
 }
 
 func runCronAdd(args []string) {
-	var project, sessionKey, cronExpr, prompt, execCmd, desc, dataDir, sessionMode, event, match string
+	var project, sessionKey, cronExpr, prompt, execCmd, desc, dataDir, sessionMode, event, match, model string
 	var timeoutMins *int
-	var silent, mute, poll bool
+	var silent, mute, poll, ownerOnly bool
 
 	var positional []string
 	for i := 0; i < len(args); i++ {
@@ -117,6 +117,11 @@ func runCronAdd(args []string) {
 				i++
 				sessionMode = args[i]
 			}
+		case "--model":
+			if i+1 < len(args) {
+				i++
+				model = args[i]
+			}
 		case "--timeout-mins":
 			if i+1 < len(args) {
 				i++
@@ -133,6 +138,8 @@ func runCronAdd(args []string) {
 			mute = true
 		case "--poll":
 			poll = true
+		case "--owner-only":
+			ownerOnly = true
 		case "--help", "-h":
 			printCronAddUsage()
 			return
@@ -205,8 +212,14 @@ func runCronAdd(args []string) {
 	if poll {
 		body["poll"] = true
 	}
+	if ownerOnly {
+		body["owner_only"] = true
+	}
 	if sessionMode != "" {
 		body["session_mode"] = sessionMode
+	}
+	if model != "" {
+		body["model"] = model
 	}
 	if timeoutMins != nil {
 		body["timeout_mins"] = *timeoutMins
@@ -385,6 +398,11 @@ func runCronExec(args []string) {
 	defer closeCronResponseBody(resp.Body)
 
 	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusConflict {
+		// #2877: the bridge refused the run because the project has no model quota; nothing ran.
+		fmt.Fprintf(os.Stderr, "Skipped cron job %s: %s\n", id, strings.TrimSpace(string(body)))
+		os.Exit(cronExecSkippedExit)
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", strings.TrimSpace(string(body)))
 		os.Exit(1)
@@ -392,6 +410,11 @@ func runCronExec(args []string) {
 
 	fmt.Printf("Triggered cron job: %s\n", id)
 }
+
+// cronExecSkippedExit: exit code of `cron exec` when the bridge refused the run for lack of
+// quota (#2877). Not 1 (any error) so a caller such as outing-tick can tell "skipped" from "broken";
+// 3 because 2 is the usual usage-error code.
+const cronExecSkippedExit = 3
 
 func runCronDel(args []string) {
 	var dataDir string
@@ -623,7 +646,7 @@ func runCronEdit(args []string) {
 // regression test in cron_edit_test.go.
 func parseCronEditValue(field, valueStr string) (any, error) {
 	switch field {
-	case "enabled", "mute", "silent":
+	case "enabled", "mute", "silent", "owner_only":
 		v, err := strconv.ParseBool(valueStr)
 		if err != nil {
 			return nil, fmt.Errorf("%s must be true or false", field)
@@ -681,9 +704,12 @@ Options:
       --exec <command>       Shell command (runs directly, mutually exclusive with --prompt)
       --desc <text>          Short description
       --session-mode <mode>  reuse (default) or new-per-run — fresh agent session each run
+      --model <id>           Model each run starts on, whatever the chat is on (needs --session-mode new-per-run)
       --timeout-mins <n>     Max minutes to wait per run (0 = no limit; default 30 if omitted)
       --silent               Suppress cron start notification
       --mute                 Post nothing (no start notification, no output)
+      --owner-only           Personal job (a role's own free time, diary, private chat): while the project's
+                             model cools down the run is skipped and no teammate runs it instead
       --poll                 --exec is a check script: no output = nothing happens; output = one event
                              in events.jsonl and the agent is woken with --prompt plus the output
       --data-dir <path>      Data directory (default: ~/.bothouse)
@@ -703,6 +729,8 @@ func printCronExecUsage() {
 	fmt.Println(`Usage: bothouse cron exec <id> [options]
 
 Trigger an existing scheduled task immediately.
+A prompt task is not run while its project has no model quota; then the
+command says why and exits with code 3 (nothing ran, no failure recorded).
 
 Options:
       --data-dir <path>      Data directory (default: ~/.bothouse)
@@ -727,11 +755,13 @@ Editable Fields (string):
   work_dir      Working directory for exec
   description   Short description
   session_mode  reuse or new_per_run
+  model         Model each new_per_run run starts on ("" in the job = the chat's model)
 
 Editable Fields (bool: true/false):
   enabled       Enable or disable the task
   mute          Suppress all messages
   silent        Suppress start notification
+  owner_only    During the project's cooldown skip the run; no teammate stands in
 
 Editable Fields (int: number):
   timeout_mins  Max minutes per run (0 = no limit)

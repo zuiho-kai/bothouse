@@ -92,10 +92,19 @@ func TestForwardReportLogsSuccess(t *testing.T) {
 
 	exitBoardItem(t, e, 7, "活")
 	e.forwardWorkspaceExit(p, exitWSKey, "[report] #7 背景：你让我做这件事。\n好了\n要你做的：没有。\n给你的：无\n我加的：无")
+	inputWait(t, func() bool { return e.heldReportFor(7) != nil })
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("unverified report reached the chat: %q", got)
+	}
+	if strings.Contains(logs.String(), "report accept: report posted") {
+		t.Fatalf("unverified report logged as posted: %s", logs.String())
+	}
+	if err := e.deliverHeldReport(e.heldReportFor(7).Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
 	if got := p.sentTo("discord:chat1"); len(got) != 1 {
 		t.Fatalf("chat1 got %q", got)
 	}
-	// No lead engine can accept it here, so it goes out at once marked unchecked (team_report_accept.go).
 	if !strings.Contains(logs.String(), "report accept: report posted") {
 		t.Fatalf("no success line: %s", logs.String())
 	}
@@ -126,6 +135,13 @@ func TestForwardReportAfterCommentary(t *testing.T) {
 	})
 	exitBoardItem(t, e, 7, "活")
 	e.forwardWorkspaceExit(p, exitWSKey, "退回原因是漏了两项，本龙只修正交回文字。[report] #7 背景：你让我做这件事。\n好了\n要你做的：没有。\n给你的：无\n我加的：无")
+	inputWait(t, func() bool { return e.heldReportFor(7) != nil })
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("unverified report reached the chat: %q", got)
+	}
+	if err := e.deliverHeldReport(e.heldReportFor(7).Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
 	if got := p.sentTo("discord:chat1"); len(got) != 1 {
 		t.Fatalf("chat1 got %q, logs %s", got, logs.String())
 	}

@@ -2,7 +2,6 @@ package gemini
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -118,6 +117,16 @@ func (gs *geminiSession) Send(prompt string, messageID string, images []core.Ima
 		"--output-format", "stream-json",
 	)
 
+	// The CLI otherwise re-executes itself to raise its heap limit; killing the process we started
+	// then leaves the second one running and retrying.
+	env := core.MergeEnv(os.Environ(), []string{"GEMINI_CLI_NO_RELAUNCH=true"})
+	if len(gs.extraEnv) > 0 {
+		env = core.MergeEnv(env, gs.extraEnv)
+	}
+	if supportsSkipTrust(gs.ctx, gs.cmd, gs.extraArgs, env) {
+		args = append(args, "--skip-trust")
+	}
+
 	switch gs.mode {
 	case "yolo":
 		args = append(args, "-y")
@@ -175,10 +184,6 @@ func (gs *geminiSession) Send(prompt string, messageID string, images []core.Ima
 	// Set a short WaitDelay to ensure I/O goroutines don't block for long after the context is done
 	cmd.WaitDelay = 1 * time.Second
 	cmd.Dir = gs.workDir
-	env := os.Environ()
-	if len(gs.extraEnv) > 0 {
-		env = core.MergeEnv(env, gs.extraEnv)
-	}
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(fullPrompt)
 
@@ -187,8 +192,8 @@ func (gs *geminiSession) Send(prompt string, messageID string, images []core.Ima
 		return fmt.Errorf("geminiSession: stdout pipe: %w", err)
 	}
 
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderr := &stderrWatch{model: gs.model, stop: cancel}
+	cmd.Stderr = stderr
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("geminiSession: start: %w", err)
@@ -198,30 +203,18 @@ func (gs *geminiSession) Send(prompt string, messageID string, images []core.Ima
 	gs.wg.Add(1)
 	go func() {
 		defer cancel()
-		gs.readLoop(ctx, cmd, stdout, &stderrBuf, append(imageRefs, fileRefs...))
+		gs.readLoop(ctx, cmd, stdout, stderr, append(imageRefs, fileRefs...))
 	}()
 
 	return nil
 }
 
-func (gs *geminiSession) readLoop(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser, stderrBuf *bytes.Buffer, tempImages []string) {
+func (gs *geminiSession) readLoop(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser, stderr *stderrWatch, tempImages []string) {
 	defer gs.wg.Done()
 	defer func() {
 		// Clean up temp image files
 		for _, f := range tempImages {
 			os.Remove(f)
-		}
-		if err := cmd.Wait(); err != nil {
-			stderrMsg := strings.TrimSpace(stderrBuf.String())
-			if stderrMsg != "" {
-				slog.Error("geminiSession: process failed", "error", err, "stderr", stderrMsg)
-				evt := core.Event{Type: core.EventError, Error: fmt.Errorf("%s", stderrMsg)}
-				select {
-				case gs.events <- evt:
-				case <-gs.ctx.Done():
-					return
-				}
-			}
 		}
 	}()
 
@@ -234,6 +227,8 @@ func (gs *geminiSession) readLoop(ctx context.Context, cmd *exec.Cmd, stdout io.
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
 
+	ended := false // the CLI reported the turn's result or error itself
+	var plain []string
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
@@ -245,20 +240,39 @@ func (gs *geminiSession) readLoop(ctx context.Context, cmd *exec.Cmd, stdout io.
 		var raw map[string]any
 		if err := json.Unmarshal([]byte(line), &raw); err != nil {
 			slog.Debug("geminiSession: non-JSON line", "line", line)
+			if plain = append(plain, line); len(plain) > maxPlainLines {
+				plain = plain[1:]
+			}
 			continue
 		}
 
+		switch raw["type"] {
+		case "result":
+			ended = true
+		case "error":
+			msg, _ := raw["message"].(string)
+			ended = ended || msg != ""
+		case "message":
+			if raw["role"] != "user" {
+				stderr.answering.Store(true)
+			}
+		case "tool_use":
+			stderr.answering.Store(true)
+		}
 		gs.handleEvent(raw)
 	}
 
-	if err := scanner.Err(); err != nil {
-		slog.Error("geminiSession: scanner error", "error", err)
-		evt := core.Event{Type: core.EventError, Error: fmt.Errorf("read stdout: %w", err)}
-		select {
-		case gs.events <- evt:
-		case <-gs.ctx.Done():
-			return
-		}
+	scanErr := scanner.Err()
+	waitErr := cmd.Wait()
+	if ended || gs.ctx.Err() != nil {
+		return
+	}
+	gs.pendingMsgs = gs.pendingMsgs[:0] // a failed turn's leftovers are not part of the next answer
+	err := turnError(stderr, plain, scanErr, waitErr)
+	slog.Error("geminiSession: process ended without an answer", "error", err, "exit", waitErr)
+	select {
+	case gs.events <- core.Event{Type: core.EventError, Error: err}:
+	case <-gs.ctx.Done():
 	}
 }
 

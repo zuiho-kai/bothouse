@@ -8,6 +8,7 @@ test('macOS quotes title and body for AppleScript', () => {
   assert.equal(args[1], 'display notification "b" with title "A \\"x\\""');
 });
 test('linux uses notify-send; others have none', () => {
-  assert.deepEqual(notifyCommand('linux', 't', 'b'), ['notify-send', ['t', 'b']]);
+  assert.deepEqual(notifyCommand('linux', 't', 'b'), ['notify-send', ['--', 't', 'b']]);
+  assert.deepEqual(notifyCommand('linux', '-v', '--help'), ['notify-send', ['--', '-v', '--help']]);
   assert.equal(notifyCommand('win32', 't', 'b'), undefined);
 });

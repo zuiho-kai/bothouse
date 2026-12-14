@@ -181,9 +181,9 @@ companion/scripts/autonomy --config ~/.conest-gge/autonomy/config.json resume
 
 **agent 工具执行注意**
 
-- DSH agent 默认使用 `workspace-write` 沙箱，只能写自己的 work_dir；若日志出现
-  `EPERM: operation not permitted, mkdtemp ...`，通常是 subprocess/spill 的临时目录落在工作区之外；
-- 把该实例的 `TMP`/`TEMP` 指向实例工作区内的目录并重启实例即可；
+- DSH agent 可选三档权限预设：`workspace-write`（默认，仅可写 `work_dir` 且非白名单工具需确认）、`read-only`（只读且工具需确认）、`danger-full-access`（放开工作区写入与命令免确认，需显式配置）；
+- `workspace-write` 模式下若日志出现
+  `EPERM: operation not permitted, mkdtemp ...`，通常是 subprocess/spill 的临时目录落在工作区之外；把该实例的 `TMP`/`TEMP` 指向实例工作区内的目录并重启实例即可；
 - 多设备场景下按最小权限原则配置，不要默认给远程成员开放 `danger-full-access`。
 
 **验证清单**

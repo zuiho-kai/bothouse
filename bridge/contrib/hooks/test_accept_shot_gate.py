@@ -1,4 +1,4 @@
-"""Accept gate (#1617): ws-pass / board done need every screenshot of the held [report] opened first.
+"""Accept gate (#1617): th ok / board done need every screenshot of the held [report] opened first.
 
 Runs run.py in an isolated data dir; commands are inspected, never executed.
 """
@@ -63,34 +63,42 @@ class AcceptShotGateTest(unittest.TestCase):
         return (out.get("decision") or hso.get("permissionDecision"),
                 out.get("reason") or hso.get("permissionDecisionReason") or "")
 
-    def test_no_id_checks_every_held_report_in_channel(self):
-        # 两份都挂着、不写编号：两份都要查，不再放过（用户 11-14 打回「等于留了后门」）
-        self.hold((2001, "111", [self.a]), (2002, "111", [self.b]))
-        self.opened(self.a)
-        decision, reason = self.call("ws-pass --verdict 逐条")
-        self.assertEqual(decision, "deny")
-        self.assertIn("#2002", reason)
-        self.assertIn(str(self.b), reason)
-        self.assertNotIn("#2001", reason)
-        self.assertIn("--id", reason)
-
-    def test_no_id_passes_when_every_held_report_seen(self):
-        self.hold((2001, "111", [self.a]), (2002, "111", [self.b]))
-        self.opened(self.a, self.b)
-        decision, _ = self.call("ws-pass --verdict 逐条")
-        self.assertNotEqual(decision, "deny")
-
-    def test_no_id_ignores_other_channels(self):
-        self.hold((2001, "111", [self.a]), (2003, "999", [self.c]))
-        self.opened(self.a)
-        decision, _ = self.call("ws-pass --verdict 逐条")
-        self.assertNotEqual(decision, "deny")
-
     def test_id_only_checks_that_report(self):
         self.hold((2001, "111", [self.a]), (2002, "111", [self.b]))
         self.opened(self.a)
-        self.assertNotEqual(self.call("ws-pass --id 2001 --verdict 逐条")[0], "deny")
+        self.assertNotEqual(self.call("th ok 2001 逐条")[0], "deny")
         self.assertEqual(self.call("board done 2002 已合")[0], "deny")
+
+    def test_th_ok_is_an_accept_action_too(self):
+        # 绝对路径、python3 起、env 前缀、接在别的命令后面都认
+        self.hold((2001, "111", [self.a]), (2002, "111", [self.b]))
+        self.opened(self.a)
+        for cmd in ('th ok 2002 "1 过了：见截图"',
+                    '/opt/lead/th ok 2002 "1 过了" --scope-checked',
+                    'python3 /opt/lead/th ok 2002 "1 过了"',
+                    'env GATE_DIR=/opt/gate th ok \'#2002\' "1 过了"',
+                    'cd /tmp && th ok 2002 "1 过了"'):
+            decision, reason = self.call(cmd)
+            self.assertEqual(decision, "deny", cmd)
+            self.assertIn("#2002", reason)
+            self.assertIn(str(self.b), reason)
+        self.assertNotEqual(self.call('th ok 2001 "1 过了：见截图"')[0], "deny")
+
+    def test_th_ok_duplicate_screenshots_hint_teaches_th_no(self):
+        self.b.write_bytes(self.a.read_bytes())
+        self.hold((2001, "111", [self.a, self.b]))
+        self.opened(self.a, self.b)
+        decision, reason = self.call('th ok 2001 "1 过了"')
+        self.assertEqual(decision, "deny")
+        self.assertIn("th no 2001", reason)
+
+    def test_other_th_subcommands_and_lookalikes_are_not_accept_actions(self):
+        self.hold((2002, "111", [self.b]))
+        self.opened()
+        for cmd in ('th no 2002 "第 1 条没过"', 'th say 2002 "ok 了再说"', 'th again 2002 "接着做"',
+                    'th ok', 'th ok --help', 'echo "th ok 2002 逐条"', 'grep -n "th ok" notes/th.md',
+                    'cat notes/meth ok 2002'):
+            self.assertNotEqual(self.call(cmd)[0], "deny", cmd)
 
 
 if __name__ == "__main__":

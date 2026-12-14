@@ -159,7 +159,7 @@ TIMEOUT, NET_TRIES = 600, 4
 
 
 def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
-              net_tries=NET_TRIES):
+              net_tries=NET_TRIES, meta=None):
     """OpenAI 兼容 /chat/completions，返回回答原文。429、5xx、超时、断连退避重试（网络错不算格式错）。
     json_mode：开 response_format=json_object；服务端回 400 说不支持就关掉再发（方案原话「能开就开」）。本机地址不走系统代理。"""
     import urllib.error
@@ -175,6 +175,8 @@ def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT,
                                      headers={"Content-Type": "application/json", **(headers or {})})
         try:
             with opener.open(req, timeout=timeout) as r:
+                if meta is not None:  # magpie 回头里写了这次真正服务的 provider（实测 X-Magpie-Provider: oracle）
+                    meta["provider"] = r.headers.get("X-Magpie-Provider", "")
                 return json.load(r)["choices"][0]["message"].get("content") or ""
         except urllib.error.HTTPError as e:
             err = e
@@ -187,6 +189,43 @@ def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT,
         if n < net_tries - 1:
             time.sleep(2 ** (n + 1))
     raise err
+
+
+# ---- 只走免费路径（12-04 反思 a 类：免费回放不能悄悄落到付费中转） ----
+# magpie 的 auto/deepseek-v4.1-flash 组顺序是 oracle→guomo→guomo-r1→guomo-r2→relay（relay＝东京中转，付费；
+# `magpie group auto-deepseek-v4-1-flash` 实看）。别的任务要靠 relay 兜底，所以组不动；免费脚本改用「provider/模型」直指前四个，
+# 不含 relay。实测 oracle/deepseek-v4.1-flash 回 200 且头里 X-Magpie-Provider: oracle。
+FREE_PROVIDERS = ("oracle", "guomo", "guomo-r1", "guomo-r2")
+
+
+def free_send(model="deepseek-v4.1-flash", providers=FREE_PROVIDERS, log_path=None, **http):
+    """返回 send(messages)->原文，只在 providers 里依次试（429/5xx/断连换下一个 provider，全不通抛最后一个错；永远不到 relay）。
+    log_path：每次调用追加一行 JSON {t, provider(实际服务的), ok, status/err, ms}，供每批事后统计实际 provider 和失败原因。"""
+    import urllib.error
+    state = {"i": 0}
+
+    def send(messages):
+        last = None
+        for k in range(len(providers)):
+            prov = providers[(state["i"] + k) % len(providers)]
+            meta, t0 = {}, time.time()
+            rec = {"t": time.strftime("%F %T"), "asked": prov}
+            try:
+                out = http_send(messages, model=f"{prov}/{model}", net_tries=1, meta=meta, **http)
+                rec.update(provider=meta.get("provider", prov), ok=True, empty=not out.strip(), ms=int((time.time() - t0) * 1000))
+                state["i"] = (state["i"] + k) % len(providers)  # 下次从能用的那个起
+                return out
+            except (urllib.error.HTTPError, TimeoutError, OSError, KeyError, ValueError) as e:
+                last = e
+                rec.update(ok=False, status=getattr(e, "code", None), err=repr(e)[:200], ms=int((time.time() - t0) * 1000))
+                if isinstance(e, urllib.error.HTTPError) and e.code not in (429, 500, 502, 503, 504):
+                    raise
+            finally:
+                if log_path:
+                    with open(log_path, "a") as f:
+                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        raise last
+    return send
 
 
 # ---- 问到合格为止 ----

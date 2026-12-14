@@ -192,6 +192,12 @@ func TestTaskForumExitRequiresDeliveredPost(t *testing.T) {
 	if ask, _ := e.taskForumExitText(context.Background(), p, "discord:222", 783, "❓ 问题", detail, true); !strings.HasPrefix(ask, "📌 ") {
 		t.Fatalf("ask in the chat channel is no longer the link alone: %q", ask)
 	}
+	// The result is remembered in the background (#2474): let that write land before the temp dir goes.
+	for deadline := time.Now().Add(5 * time.Second); readForumState(t, e).Posts["783"].Result != headline; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the result never reached the post state")
+		}
+	}
 	p.failSend = true
 	text, rc = e.taskForumExitText(context.Background(), p, "discord:222", 783, headline, detail, false)
 	if rc != nil || text != headline {
@@ -376,7 +382,7 @@ func TestTaskForumRunningStepIsNotAQuestion(t *testing.T) {
 
 // #1787 (user 11-19 「谁给你发任务，你给谁说去啊」): a waiting row the dispatcher has not passed on
 // waits on the dispatcher — the post names it, never says 等你拍板 and never mentions the user;
-// only after ws-forward --ask-user (wait_kind user, ask.to user) is the user mentioned.
+// only after th ask (wait_kind user, ask.to user) is the user mentioned.
 func TestTaskForumWaitsOnDispatcherUntilForwarded(t *testing.T) {
 	for _, tc := range []struct{ name, waiting string }{
 		{"workspace ask", `,"wait_kind":"lead","paused":"11-19 09:50","pause_why":"等主角色定：要不要推 PR","ask":{"title":"要不要推 PR","to":"lead"}`},
@@ -401,7 +407,7 @@ func TestTaskForumWaitsOnDispatcherUntilForwarded(t *testing.T) {
 			e.syncTaskForum()
 			t.Logf("after forward:\n%s", strings.Join(p.posts["th1"].nodes, "\n")+"\n"+p.posts["th1"].card)
 			if len(p.mentions) != 1 || p.mentions[0] != "123" {
-				t.Fatalf("after ws-forward --ask-user mentions=%v, want the user once", p.mentions)
+				t.Fatalf("after th ask mentions=%v, want the user once", p.mentions)
 			}
 		})
 	}

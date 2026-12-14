@@ -99,6 +99,29 @@ class T(unittest.TestCase):
         st = json.loads((self.exp / "score-state.json").read_text())
         self.assertGreater(st["since"], 0)
 
+    def test_main_writes_scorecard_stat(self):
+        """非 --dry 结算末尾调 scorecard.run，summary 写进当晚统计 first_try；--dry 不调（#2339）。"""
+        import scorecard
+        b, e = datetime(2026, 11, 3, 6, 0, 0), datetime(2026, 11, 3, 7, 0, 0)  # 本机时间；收口+2h（09:00）早于 tags 最晚时刻（10:xx）
+        utc = lambda d: d.astimezone().isoformat()
+        board = Path(os.environ["SCORE_BOARD_DONE"])
+        board.write_text(json.dumps({"id": 9, "short": "活", "what": "活", "status": "已完成", "ws_was": "ws1", "chat": "discord:1",
+                                     "bound": utc(b), "review_accepted_at": utc(e)}) + "\n", encoding="utf-8")
+        reply = {"tasks": [{"i": 0, "kind": "改代码", "reworks": []}], "corrections": []}
+        try:
+            with patch.object(score_night, "judge", self.judge), patch.object(scorecard, "ask", lambda p, label: reply), \
+                    patch.object(score_night.invalidate, "codex_ask", lambda p: '{"results": []}'), \
+                    patch.object(forum_scores, "path", lambda: self.exp / "scores.json"):
+                score_night.main(dry=True)
+                self.assertFalse(scorecard.CARDS.exists())
+                score_night.main()
+        finally:
+            board.unlink()
+        stat = [json.loads(x) for x in (self.exp / "nightly.jsonl").read_text(encoding="utf-8").splitlines()][-1]
+        ft = stat["first_try"]
+        self.assertEqual((ft["new"], ft["failed"], ft["all"]["n"], ft["all"]["rate"]), (1, [], 1, 1.0))
+        self.assertEqual([c["id"] for c in scorecard._recs(scorecard.CARDS)], [9])
+
     def test_dry_writes_nothing(self):
         with patch.object(score_night, "judge", self.judge), \
                 patch.object(score_night.invalidate, "codex_ask", lambda p: '{"results": []}'):
@@ -185,6 +208,65 @@ class Invalidate(unittest.TestCase):
 
     def test_nothing_new_no_call(self):
         self.assertEqual(self.inv.run(WIKI, ask=lambda p: self.fail("不该调模型"), log=lambda m: None), (0, 0, []))
+
+
+class JudgeRetryTest(unittest.TestCase):
+    """judge：codex 失败退避重试 → 仍不通改 DS → 都不通才抛错；判完的批缓存（续跑）。"""
+    SCHEMA = score_night.CORRECT_SCHEMA
+
+    def setUp(self):
+        self.waits, self.n = [], 0
+        c = score_night._cache_path()
+        if c.exists():
+            c.unlink()
+        self.p = [patch.object(score_night, "_sleep", self.waits.append)]
+        for x in self.p:
+            x.start()
+        self.batch = [{"t": "x", "q": "q1", "next": "n1"}]
+
+    def tearDown(self):
+        for x in self.p:
+            x.stop()
+
+    def run_judge(self):
+        return score_night.judge(self.batch, "P\n", score_night.render_qn, self.SCHEMA)
+
+    def test_codex_recovers_after_backoff(self):
+        def codex(text, schema):
+            self.n += 1
+            if self.n < 3:
+                raise RuntimeError("codex 失败：403")
+            return [{"i": 0, "corrected": False, "repeat": False}]
+        with patch.object(score_night, "_codex", codex), patch.object(score_night, "_ds", lambda *a: self.fail("不该走 DS")):
+            self.assertEqual(self.run_judge()[0]["i"], 0)
+        self.assertEqual(self.waits, [30, 90])
+
+    def test_falls_back_to_ds(self):
+        def codex(text, schema):
+            raise RuntimeError("codex 失败：403")
+        ds = [{"i": 0, "corrected": True, "repeat": False}]
+        with patch.object(score_night, "_codex", codex), patch.object(score_night, "_ds", lambda t, s: ds):
+            self.assertEqual(self.run_judge(), ds)
+
+    def test_both_fail_raises_and_import_error_keeps_codex_error(self):
+        def codex(text, schema):
+            raise RuntimeError("codex 失败：403")
+
+        def no_llmjson(t, s):
+            raise ImportError("llmjson")
+        with patch.object(score_night, "_codex", codex), patch.object(score_night, "_ds", no_llmjson):
+            with self.assertRaisesRegex(RuntimeError, "403"):
+                self.run_judge()
+        with patch.object(score_night, "_codex", codex), patch.object(score_night, "_ds", lambda t, s: 1 / 0):
+            with self.assertRaisesRegex(RuntimeError, "改用 DS 也失败"):
+                self.run_judge()
+
+    def test_done_batch_is_cached(self):
+        calls = []
+        with patch.object(score_night, "_codex", lambda t, s: calls.append(1) or [{"i": 0, "corrected": False, "repeat": False}]):
+            self.run_judge()
+            self.run_judge()
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

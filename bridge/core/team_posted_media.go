@@ -13,7 +13,7 @@ import (
 )
 
 // A task's deliverable can reach the chat channel twice: the lead releases a file the workspace
-// submitted ahead of its report (ws-pass <file>), then the report hands the same file back and its
+// submitted ahead of its report (th ok <file>), then the report hands the same file back and its
 // release posts every attachment it carries. What a task has posted in a chat channel is kept by
 // content, and an exit leaves out what that task already posted there.
 const (

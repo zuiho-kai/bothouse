@@ -14,7 +14,7 @@ import (
 const (
 	WaitExternalWhy = "等外部："
 	// WaitAgainHint: how a workspace writes when to look again — one wording for every prompt that
-	// teaches it (exit intent, hand-back, PR news; ws-handoff copies it). #1993: #1973 knew the quota came
+	// teaches it (exit intent, hand-back, PR news). #1993: #1973 knew the quota came
 	// back 11-27 14:00 and still asked to be retried the next morning, a hand-back that could only fail.
 	// #2052: waiting on another board item or a pull request needs no 再看 — the event wakes it.
 	WaitAgainHint = "「再看：<卡的那件事最早能好的时候，如 2h、11-23 18:00；知道它几点才好就写那个点或更晚，不写更早的例行时刻>」" +
@@ -59,7 +59,36 @@ func WaitUserProblems(body string) []string {
 	if !ok || !waitOnUserWords.MatchString(why) {
 		return nil
 	}
-	return []string{"「等外部：」写的是等用户发话（" + truncateStr(why, 40) + "），用户不算外部条件：改用 ws-up --ask 提给主角色（问题、背景、选项与推荐、自验），由她转给用户进「等你定」，不排到点重跑"}
+	return []string{"「等外部：」写的是等用户发话（" + truncateStr(why, 40) + "），用户不算外部条件：改用 th ask --id <编号> --file <问题文件> 提给主角色（问题、背景、选项与推荐、自验），由她转给用户进「等你定」，不排到点重跑"}
+}
+
+// waitRestate: words that only say "not done, continue later" — they restate 再看 and give no reason.
+var waitRestate = regexp.MustCompile(`本件|没做完|未做完|没完成|未完成|没做|换会话|新会话|到点|接着|继续|再做|无|没有|不用|[\s。．.，,；;：:（()）、!！\-—]`)
+
+// WaitNoReasonProblems: a [report] that writes 「等外部：无」 and still 「再看：」 says "not finished, a new
+// session at that time" (#2219 keeps that for a workspace that really must change session, e.g. at the
+// context limit). It must say why it cannot go on now; without a reason it goes back to keep working (#2410:
+// 20 of 95 pauses in 3 days were such parks, #2332 idle 4h40m).
+func WaitNoReasonProblems(body string) []string {
+	m := waitExternalLine.FindStringSubmatch(body)
+	if m == nil {
+		return nil
+	}
+	why := strings.TrimSpace(m[1])
+	if why != "" && !waitNone.MatchString(why) {
+		return nil
+	}
+	if waitAgainLine.FindStringSubmatch(body) == nil && waitAgainInline.FindStringSubmatch(why) == nil {
+		return nil // no 再看: a finished task (#2219)
+	}
+	if loc := waitAgainInline.FindStringIndex(why); loc != nil {
+		why = why[:loc[0]]
+	}
+	if len([]rune(waitRestate.ReplaceAllString(why, ""))) >= 4 {
+		return nil
+	}
+	return []string{"「等外部：无」又写了「再看：」，等于本件没做完、换会话接着做，却没说为什么现在不能接着做：" +
+		"在「等外部：无」后面写出真原因（上下文到线、额度几点恢复、等某个时间点这类），写不出就现在接着做，做完再交"}
 }
 
 // pullRequestLink: a GitHub pull request link in a [report] (board.py PR_URL reads the same form).

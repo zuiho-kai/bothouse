@@ -7,7 +7,8 @@ export interface FlatSession extends Session {
   _project: string;
 }
 
-export type SessionView = 'card' | 'row';
+/** 'role'：按角色一行一个（原「对话」页 /chat 的列表），没有会话的角色也列出来，点进去就能开聊。 */
+export type SessionView = 'card' | 'row' | 'role';
 
 export interface SessionFilters {
   query: string;
@@ -91,4 +92,38 @@ export function relativeTime(iso: string, justNow: string): string {
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours}h`;
   return `${Math.floor(hours / 24)}d`;
+}
+export interface RoleEntry {
+  project: ProjectSummary;
+  /** 该角色最新的一条会话；没有会话时为 null，点进去开一条新的 Web 会话。 */
+  latest: Session | null;
+}
+
+const sessionTime = (s: Session | null | undefined) => s?.updated_at || s?.created_at || '';
+
+/** 按角色列表：每个角色一行，带最新一条会话；最近说过话的排在前面；搜索框按角色名、项目名、后端过滤。 */
+export function roleEntries(
+  data: { project: string; sessions: Session[] }[],
+  projects: ProjectSummary[],
+  query = ''
+): RoleEntry[] {
+  const byProject = new Map(data.map((d) => [d.project, d.sessions ?? []]));
+  const q = query.trim().toLowerCase();
+  return projects
+    .filter((p) => !q || `${shownName(p)} ${p.name} ${p.agent_type}`.toLowerCase().includes(q))
+    .map((project) => {
+      const sorted = [...(byProject.get(project.name) ?? [])].sort((a, b) => sessionTime(b).localeCompare(sessionTime(a)));
+      return { project, latest: sorted[0] ?? null };
+    })
+    .sort((a, b) => sessionTime(b.latest).localeCompare(sessionTime(a.latest)));
+}
+
+/** 点一个角色去哪：有会话进最新那条，没有就进该角色的 Web 会话（/sessions/:project），直接能发第一句。 */
+export function roleChatPath(project: string, latest: Pick<Session, 'id'> | null | undefined): string {
+  return latest ? `/sessions/${project}/${latest.id}` : `/sessions/${project}`;
+}
+
+/** 角色的 Web 会话 key：和桥的 web-admin 通道约定一致，原 /chat/:name 默认用的就是它。 */
+export function webSessionKey(project: string): string {
+  return `bridge:web-admin:${project}`;
 }

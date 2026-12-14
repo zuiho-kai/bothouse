@@ -53,10 +53,11 @@ type teamAsk struct {
 }
 
 type teamExitState struct {
-	mu       sync.Mutex
-	resolver WorkspaceParentResolver
-	asks     map[string]*teamAsk
-	loaded   bool
+	chatStateMu sync.Mutex
+	mu          sync.Mutex
+	resolver    WorkspaceParentResolver
+	asks        map[string]*teamAsk
+	loaded      bool
 	// answered holds the board rows answered from the panel's inbox (id -> the row's paused stamp
 	// then), so the row leaves the inbox at once even when the answer went to the workspace's
 	// session and the board still says paused until that turn updates it (management_inbox.go).
@@ -81,7 +82,7 @@ func (e *Engine) SetWorkspaceParentResolver(r WorkspaceParentResolver) {
 // the chat of its latest handoff (a parked/closed workspace whose turn was still running).
 //
 // Choosing the target from records is all that happens here; which chat a handoff is recorded
-// under is decided when it is claimed (ws-handoff's home_chat, ClaimTeamWorkspaceFor). On 10-28
+// under is decided when it is claimed (ClaimTeamWorkspaceFor). On 10-28
 // a claim recorded 「彩虹猫的外出」 as 工作区1's owner, so 工作区1's #674 report went there. That
 // record was indistinguishable from a real handoff after the fact (the handoff row carried the
 // same channel), so this path cannot repair it — the write side is where it is prevented, and
@@ -152,7 +153,7 @@ func newAskID() string {
 
 // forwardWorkspaceExitKind forwards a workspace's answer of kind (report/ask) to the chat channel
 // that handed the task off, with every check of the report. Since #699 batch C the bridge calls it
-// only from the explicit exit command (WorkspaceExit: ws-up --report, POST /team/workspace/exit).
+// only from the explicit exit command (WorkspaceExit: th back, POST /team/workspace/exit).
 // No text marker in a reply is a handback, the first-line one included (design §7.2); the entry
 // that read the kind from a reply's marker is gone from the bridge.
 func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessionKey, kind, body string) string {
@@ -163,6 +164,9 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 	// separately in finishWorkspaceReportTurn.
 	// The first line's #id and sentence are posted as written (team_exit_headline.go); once the
 	// bounces stop waking the bot, a reply still without them takes the old path (legacy).
+	if kind == team.ExitKindReport {
+		body = team.FoldExitLength(body) // #2410: sentences past the limit go to the details
+	}
 	var problems []string
 	var hid int
 	var hline string
@@ -175,6 +179,9 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 			return item != nil
 		}, e.exitBounceCount(sessionKey))
 		problems, hid, hline, legacy = v.Problems, v.ID, v.Line, v.Legacy
+		if item == nil && hid > 0 {
+			item = e.boardItemByID(hid)
+		}
 		if kind == team.ExitKindReport && item != nil {
 			// image work goes back without its side-by-side image, like an [ask] without its self-check
 			notes := readNotes(item.Where)
@@ -252,7 +259,7 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 	// Where the answer goes is the task's owner chat on the board and nothing else: not the
 	// workspace's current owner, not the workspace's last chat. No task number, no owner chat or
 	// one on another platform: the answer stays, the sender is told why (team_exit_command.go
-	// returns the error to ws-up), and the lead fixes the item with board move (11-25 #2010).
+	// returns the error to th back), and the lead fixes the item with board move (11-25 #2010).
 	if item != nil && item.ID != hid {
 		item = nil
 	}
@@ -301,6 +308,13 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 		problems = nil
 		e.clearAskBounces(sessionKey)
 	}
+	if kind == team.ExitKindReport {
+		// a bgrun test log that tested other code than the code handed in: a line for the acceptor (#2408)
+		if note := staleTestLogNote(e.backgroundRunsDir(), body); note != "" {
+			check = team.JoinIntentLines(check, note)
+			slog.Info("team exit: report cites a test log of other code; for the acceptor only", "board_item", hid, "note", note)
+		}
+	}
 	// a doubt never blocks; like the check above it is for the acceptor (the lead's prompt), not the user
 	if item != nil && item.Probe {
 		// test work: the answer stays in the workspace and the log, the task still closes or yields
@@ -326,13 +340,9 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 		slog.Info("team exit: report for this handoff already posted; not posted again", "board_item", hid, "workspace", ws, "bound", item.Bound, "legacy", legacy)
 		return ""
 	}
-	if !legacy && kind == team.ExitKindReport && item != nil {
-		if _, bound := ctx.Value(proactiveExecutionKey{}).(proactiveExecution); !bound {
-			// The lead accepts a text report before the user sees it (user 11-09, team_report_accept.go).
-			// A proactive task's turn keeps the old direct post: its authority cannot ride a lead timer.
-			e.holdReportForLead(ctx, p, parent, ws, bot, body, sessionKey, hid, hline, doubt, check, item)
-			return ""
-		}
+	if kind == team.ExitKindReport && item != nil {
+		e.holdReportForLead(ctx, p, parent, ws, bot, body, sessionKey, hid, hline, doubt, check, item)
+		return ""
 	}
 	if !legacy {
 		// The 📬 posts report on board item hid: a reply to them brings its background (reply_task.go).
@@ -369,8 +379,8 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 // postExitHeadline posts the part for the user (background, what was done, what the user is to
 // do; exitSplit) in chat channel parent, named by board item hid; the details go under that post
 // (postWithDetail; user 10-30 「要么只给最后一句…看不懂前面，要么给全量…更加炸」). A report normally
-// does not come here: since 11-09 it is held for the chat lead first (holdReportForLead); only a
-// proactive task's report still posts directly. An [ask] is handed to the
+// does not come here: it is held for the chat lead first (holdReportForLead).
+// An [ask] is handed to the
 // lead as background. A report for an item the board already closed is the workspace answering
 // a late nudge: it stays in the workspace. The same text for the same item within
 // exitHeadlineDedup is not posted or handed again.
@@ -437,8 +447,9 @@ func (e *Engine) postExitHeadline(ctx context.Context, p Platform, rc any, paren
 		}
 		return ""
 	}
+	recordTeamTaskInterruption(e.dataDir, hid, rec.Key+rec.CreatedAt.String(), time.Now())
 	// Attachments go to the chat channel the user reads, also when the text has a forum post (#1888);
-	// a reference task's report keeps them for ws-pass's judge against the original (#1897).
+	// a reference task's report keeps them for th ok's judge against the original (#1897).
 	if kind != team.ExitKindReport || !refGated(item) {
 		e.postExitImages(ctx, p, rc, parent, sessionKey, body, item)
 	}
@@ -558,7 +569,7 @@ func (e *Engine) postExitOriginalErr(ctx context.Context, p Platform, rc any, pa
 // [ask]/[report] is not forwarded (user 2026-10-28 「我都说不做了，你还问我」: a turn already
 // running when the task was paused still sent an [ask]). Stopped means no handoff is in work
 // there and the board item last bound to it is paused for a reason other than waiting on the
-// user (ws-up --ask pauses its own item with 「等待用户答复」; that [ask] still goes out).
+// user (th ask pauses its own item with 「等待用户答复」; that [ask] still goes out).
 // named is the item the first line's #id names: when it was bound to this workspace it is the
 // one judged (a newer item stopped there no longer swallows its answer), and only a handoff
 // open for it (or one without an item) counts as work in progress.
@@ -671,6 +682,7 @@ func deliverAskAnswer(e *Engine, p Platform, ask *teamAsk, who, answer string, b
 	turn.ChannelID = ask.Workspace
 	turn.ChannelKey = ""
 	turn.LegacyChannelKey = ""
+	turn.Folder = nil // base states the chat channel's folder, not the workspace's
 	turn.ReplyCtx = rc
 	turn.Reference = nil
 	turn.Mentioned = true

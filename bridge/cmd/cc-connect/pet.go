@@ -145,29 +145,39 @@ func petFail(err error) {
 	os.Exit(1)
 }
 
+// spawnPet launches the detached `pet run` background process with the pet's log as its output.
+// The caller owns waiting; the process outlives it (pet_unix.go/pet_windows.go detachPetProcess).
+func spawnPet(paths petPaths, configPath string) (*exec.Cmd, error) {
+	if err := os.MkdirAll(paths.dir, 0o755); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(paths.stateFile)
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	logf, err := os.OpenFile(paths.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	defer logf.Close() // the child keeps its own copy of the descriptor
+	cmd := exec.Command(exe, "--config", configPath, "pet", "run")
+	cmd.Stdout, cmd.Stderr = logf, logf
+	detachPetProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start: %w", err)
+	}
+	return cmd, nil
+}
+
 func petStart(paths petPaths, configPath string) {
 	if st, alive := readPetState(paths); alive {
 		fmt.Printf("Desktop pet is already running (port %d).\n", st.Port)
 		return
 	}
-	if err := os.MkdirAll(paths.dir, 0o755); err != nil {
-		petFail(err)
-	}
-	_ = os.Remove(paths.stateFile)
-	exe, err := os.Executable()
+	cmd, err := spawnPet(paths, configPath)
 	if err != nil {
 		petFail(err)
-	}
-	logf, err := os.OpenFile(paths.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		petFail(err)
-	}
-	defer logf.Close()
-	cmd := exec.Command(exe, "--config", configPath, "pet", "run")
-	cmd.Stdout, cmd.Stderr = logf, logf
-	detachPetProcess(cmd)
-	if err := cmd.Start(); err != nil {
-		petFail(fmt.Errorf("start: %w", err))
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
@@ -185,12 +195,13 @@ func petStart(paths petPaths, configPath string) {
 	}
 }
 
-func petStop(paths petPaths) {
+// stopPetRun stops the pet the state file points at: dsh-pet's graceful shutdown first, the relay
+// process as a fallback. Already stopped is not an error; still alive after 10 s is.
+func stopPetRun(paths petPaths) error {
 	st, alive := readPetState(paths)
 	if !alive {
-		fmt.Println("Desktop pet is not running.")
 		_ = os.Remove(paths.stateFile)
-		return
+		return nil
 	}
 	// dsh-pet's own stop; the relay exits with it. Kill the relay (and what it started) only as a fallback.
 	if newDshPetClient(st.Port).shutdown() != nil {
@@ -201,7 +212,19 @@ func petStop(paths petPaths) {
 	}
 	_ = os.Remove(paths.stateFile)
 	if petAlive(st) {
-		petFail(fmt.Errorf("still running on port %d, see %s", st.Port, paths.logFile))
+		return fmt.Errorf("still running on port %d, see %s", st.Port, paths.logFile)
+	}
+	return nil
+}
+
+func petStop(paths petPaths) {
+	if _, alive := readPetState(paths); !alive {
+		fmt.Println("Desktop pet is not running.")
+		_ = os.Remove(paths.stateFile)
+		return
+	}
+	if err := stopPetRun(paths); err != nil {
+		petFail(err)
 	}
 	fmt.Println("Desktop pet stopped.")
 }
@@ -214,11 +237,19 @@ func petStatus(paths petPaths) {
 	fmt.Printf("not running\nlog: %s\n", paths.logFile)
 }
 
+// developmentPetDir may be set at link time for a local build that runs a source checkout.
+// Release builds leave it empty and use the packaged pet.
+var developmentPetDir string
+
 // findPet returns the command line that runs the bundled pet's standalone mode, installing the
 // package for this version with npm when it is missing or was installed from another package.
 func findPet(paths petPaths) ([]string, error) {
 	node, nodeErr := exec.LookPath("node")
-	if dir := os.Getenv("BOTHOUSE_PET_DIR"); dir != "" {
+	dir := os.Getenv("BOTHOUSE_PET_DIR")
+	if dir == "" && os.Getenv("BOTHOUSE_PET_PACKAGE") == "" {
+		dir = developmentPetDir
+	}
+	if dir != "" {
 		if nodeErr != nil {
 			return nil, fmt.Errorf("node was not found; install Node.js 22.12 or newer")
 		}
@@ -518,11 +549,13 @@ func (role petRole) workState() string {
 }
 
 type petEvent struct {
-	Type    string  `json:"type"`
-	RoleKey string  `json:"role_key"`
-	Text    string  `json:"text"`
-	Draft   bool    `json:"draft"`
-	Role    petRole `json:"role"`
+	Type         string  `json:"type"`
+	RoleKey      string  `json:"role_key"`
+	Text         string  `json:"text"`
+	ReplyDetails string  `json:"reply_details"`
+	ReplyTo      string  `json:"reply_to"`
+	Draft        bool    `json:"draft"`
+	Role         petRole `json:"role"`
 }
 
 type petBinding struct {
@@ -679,7 +712,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 		assignment := r.assign[ev.RoleKey]
 		r.mu.Unlock()
 		if bound && assignment.Pet != "" {
-			r.sayToPet(assignment.Pet, ev.Text, true)
+			r.sayToPet(assignment.Pet, ev.Text, ev.ReplyDetails, ev.ReplyTo, true)
 		}
 		return
 	}
@@ -843,10 +876,10 @@ func (r *petRelay) say(role, text string) {
 	r.mu.Lock()
 	pet := r.petOf(role)
 	r.mu.Unlock()
-	r.sayToPet(pet, text, false)
+	r.sayToPet(pet, text, "", "", false)
 }
 
-func (r *petRelay) sayToPet(pet, text string, chatReply bool) {
+func (r *petRelay) sayToPet(pet, text, replyDetails, replyTo string, chatReply bool) {
 	text = strings.TrimSpace(text)
 	if r.out != nil {
 		r.out(pet, "speech", text)
@@ -857,6 +890,12 @@ func (r *petRelay) sayToPet(pet, text string, chatReply bool) {
 	if chatReply {
 		body["chatReply"] = true
 		body["anim"] = false
+		if replyDetails != "" {
+			body["replyDetails"] = replyDetails
+		}
+		if replyTo != "" {
+			body["replyTo"] = replyTo
+		}
 	}
 	if err := r.pet.do("POST", "/broadcast?surface=any&pet="+url.QueryEscape(pet), body); err != nil {
 		r.logf("broadcast %s: %v", pet, err)

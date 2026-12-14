@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// #1492 常识：一件活一个状态。A pass settled by the recovery sweep (the lead's ws-pass found no held
+// #1492 常识：一件活一个状态。A pass settled by the recovery sweep (the lead's th ok found no held
 // copy at that moment, or its post failed) posted the report but left the board item 「已交回待验收」:
 // only the verdict call ran `board accepted`, so the review nudge had the lead accept it again.
 func TestSweepPassClosesTheBoardItem(t *testing.T) {

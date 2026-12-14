@@ -33,6 +33,8 @@ import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 EXP = Path(__file__).resolve().parent  # bothouse 装的 gate 目录（<数据目录>/gate，ctxsvc 把推送记录写在这）
+sys.path.insert(0, str(EXP))
+import datadir  # noqa: E402
 DATA = Path(os.environ.get("MEMVOTE_DIR") or EXP)  # 隔离测试时指到副本目录（同 memvote.py）
 PUSH = DATA / "push.jsonl"
 VOTES = DATA / "votes.jsonl"
@@ -67,7 +69,7 @@ DSH_LOGS = Path(os.environ.get("SCORE_DSH_LOGS") or HOME / ".dsh/sessions")
 NODE = os.environ.get("SCORE_NODE") or shutil.which("node") or "node"
 
 
-WS_START = "你是工作区频道里的主角色"  # ws-handoff 叫醒工作区的开头（同 ctxsvc._NOT_USER）
+WS_START = "你是工作区频道里的主角色"  # th 叫醒工作区的开头（同 ctxsvc._NOT_USER）
 sys.path.insert(0, str(EXP))
 import memvote  # 引用（by=self）和成功/失败（by=outcome）都记在 votes.jsonl
 
@@ -107,10 +109,13 @@ def turns(since):
         lines = PUSH.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
+    iso = datadir.isolator()
     for ln in lines:
         try:
             r = json.loads(ln)
         except ValueError:
+            continue
+        if iso.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
             continue
         r["ts"] = time.mktime(time.strptime(r["t"], "%Y-%m-%d %H:%M:%S"))
         r["ws"] = r.get("q", "").startswith(WS_START)
@@ -289,9 +294,13 @@ def err_kind(t):
 def log_events(since):
     """会话记录里的失败事件 [(频道, 秒, 种类)]。只扫 since 之后改过的文件，只解析含关键字的行。"""
     out = []
+    iso = datadir.isolator()
+    iso_sids = iso.isolated_session_ids()
     files = [f for d in claude_logs() for f in d.glob("*.jsonl")] + [(f, "codex") for f in CODEX_LOGS.rglob("*.jsonl")]
     for f in files:
         f, kind = (f if isinstance(f, tuple) else (f, "claude"))
+        if f.stem in iso_sids:
+            continue
         try:
             if f.stat().st_mtime < since:
                 continue
@@ -345,7 +354,8 @@ def log_events(since):
                         if e and _fail_out(e.group(1), o.split("Output:", 1)[-1]):
                             out.append((key, ts, "cmd_fail", "codex"))
     amap = agent_keys()
-    return out + agy_events(since, amap) + dsh_events(since, amap)
+    raw_events = out + agy_events(since, amap) + dsh_events(since, amap)
+    return [(k, ts, kd, src) for k, ts, kd, src in raw_events if not iso.isolated_chat_of(k, ts=ts)]
 
 
 def _board_done():
@@ -447,11 +457,13 @@ def batches(ts, prompt, fmt):
 CALLS = [0]  # 本次跑调了几次模型（打印用）
 
 
-def judge(batch, prompt, fmt, schema):
-    """一批交 codex；--output-schema 固定输出格式（codex exec --help：Path to a JSON Schema file describing the
-    model's final response shape）。返回 turns 列表。"""
-    text = prompt + "\n\n".join(fmt(i, t) for i, t in enumerate(batch))
-    CALLS[0] += 1
+RETRY_WAITS = (30, 90)  # codex 失败（403 额度、网络）退避重试：第 1、2 次失败后各等这么多秒
+_sleep = time.sleep
+
+
+def _codex(text, schema):
+    """一次 codex 调用；--output-schema 固定输出格式（codex exec --help：Path to a JSON Schema file describing the
+    model's final response shape）。失败抛 RuntimeError。"""
     with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
         sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
         sf.write_text(json.dumps(schema), encoding="utf-8")
@@ -461,6 +473,76 @@ def judge(batch, prompt, fmt, schema):
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
         return json.loads(out.read_text(encoding="utf-8"))["turns"]
+
+
+def _ds(text, schema):
+    """codex 退避用完还不通：改问免费 DS（wiki 共用的 llmjson，本机 magpie 号池）。没有 llmjson（产品 gate 目录不带）就抛 ImportError，
+    调用方照旧抛原来的 codex 错。"""
+    import forum_scores  # 同目录；wiki_module 只从 wiki 程序目录取 llmjson（全系统一份源）
+    llmjson = forum_scores.wiki_module("llmjson")
+
+    def check(o):
+        t = o.get("turns") if isinstance(o, dict) else None
+        if not isinstance(t, list) or not all(isinstance(x, dict) and isinstance(x.get("i"), int) and isinstance(x.get("corrected"), bool)
+                                              and isinstance(x.get("repeat"), bool) for x in t):
+            return '要 {"turns":[{"i":整数,"corrected":true/false,"repeat":true/false}, ...]}'
+        return ""
+    send = llmjson.free_send(model="deepseek-v4.1-flash", json_mode=True)
+    return llmjson.ask(text + "\n\n只输出一个 JSON 对象，格式：" + json.dumps(schema, ensure_ascii=False),
+                       label="score_night", check=check, send=send)["turns"]
+
+
+def _cache_path():
+    return DATA / "score-judge-cache.json"
+
+
+def _cache_get(key):
+    try:
+        return json.loads(_cache_path().read_text(encoding="utf-8")).get(key)
+    except (OSError, ValueError):
+        return None
+
+
+def _cache_put(key, turns):
+    """已判完的批落盘：中途失败重跑时这些批不再问模型（续跑）。只留最近 200 批。"""
+    try:
+        d = json.loads(_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    d[key] = turns
+    d = dict(list(d.items())[-200:])
+    tmp = _cache_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _cache_path())
+
+
+def judge(batch, prompt, fmt, schema):
+    """一批交 codex；失败退避重试（RETRY_WAITS），仍不通改 DS；两条都不通才抛错。返回 turns 列表。
+    判完的批按内容哈希缓存，整夜中途失败后重跑不重判。"""
+    text = prompt + "\n\n".join(fmt(i, t) for i, t in enumerate(batch))
+    key = hashlib.sha1(text.encode("utf-8")).hexdigest()
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    CALLS[0] += 1
+    err = None
+    for n in range(len(RETRY_WAITS) + 1):
+        try:
+            turns = _codex(text, schema)
+            _cache_put(key, turns)
+            return turns
+        except RuntimeError as e:
+            err = e
+            if n < len(RETRY_WAITS):
+                _sleep(RETRY_WAITS[n])
+    try:
+        turns = _ds(text, schema)
+        _cache_put(key, turns)
+        return turns
+    except ImportError:
+        raise err
+    except Exception as e:
+        raise RuntimeError(f"{err}；改用 DS 也失败：{e!r}"[:900])
 
 
 def cites():
@@ -520,7 +602,7 @@ def tag_turns(ts, log=None):
     mark_signals(ts)
     cs = cites()
     for t in ts:
-        row = {"t": t["t"], "key": t["key"], "bots": t.get("bots"), "q": t["q"][:200], "next": t["next"][:200],
+        row = {"t": t["t"], "key": t["key"], "bots": t.get("bots"), "q": t["q"][:200], "next": own_words(t["next"])[:200],  # 去掉被引用的 bot 长文，只存用户自己的话（#2339）
                "corrected": t["corrected"], "repeat": t["repeat"], "signals": t.get("signals", []),
                "signal_src": t.get("signal_src", []), "cited": cited(t, cs)}
         if log:
@@ -572,6 +654,17 @@ def main(dry=False, replay=None):
         subprocess.run(["git", "commit", "-qm", "记忆论坛：用户纠正推翻的条目挪进历史（score_night，照 Graphiti）",
                         "--", *pages], cwd=WIKI, check=True)
     stat["moved"] = [{"page": r, "line": l.strip()[:200], "by": f[:200]} for r, l, f in moved]
+    if not dry:  # 每件活的成绩单和长活一次做成率（#2339，同目录 scorecard.py）：读刚写完的 tags.jsonl，出错不影响当晚结算
+        try:
+            import scorecard
+            new, failed = scorecard.run(log=lambda m: print(m, file=sys.stderr))
+            stat["first_try"] = {**scorecard.summary(list(scorecard._recs(scorecard.CARDS))), "new": len(new), "failed": failed}
+            # 喂回记忆（#2339 方案② 1、2）：新出的成绩单里被用户纠正的，期间引用的记忆各记一次失败；同类同步两周内栽两次起经验
+            stat["first_try"]["user_fix_votes"] = sum(len(ids) for _, ids in scorecard.feed_votes(new))
+            stat["first_try"]["lessons"] = [f"{k}/{s}" for k, s, _, _ in
+                                            scorecard.lessons(list(scorecard._recs(scorecard.CARDS)), log=lambda m: print(m, file=sys.stderr))]
+        except Exception as ex:
+            print(f"成绩单没出：{ex}", file=sys.stderr)
     print(json.dumps(stat, ensure_ascii=False))
     print(f"调模型 {CALLS[0]} 次，耗时 {time.time() - t0:.0f} 秒", file=sys.stderr)
     if dry:

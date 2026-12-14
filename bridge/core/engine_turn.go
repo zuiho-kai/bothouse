@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -59,9 +61,14 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// inside the turn checks this count, not only the main session's lock.
 	e.beginResetTurn(resetKey)
 	defer func() {
+		msg.turnEnd = snapshotTurnEnd(session)
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
+		startRetiredQueue(e, session, sessions, interactiveKey, agent, workspaceDir) // exits that never reach the final queue check
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)
+		if agent == e.agent && !isScheduledSideKey(interactiveKey) {
+			go e.sealAheadAfterTurn(msg.SessionKey, contextFreshChat(p, interactiveKey), session)
+		}
 	}()
 	// session.Unlock() is NOT deferred here — it is called explicitly in
 	// the drain loop below while holding state.mu to close the race window
@@ -77,12 +84,29 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if e.ctx.Err() != nil {
 		return
 	}
+	if (!msg.isolationChecked && e.isChatDenied(msg.SessionKey, nil)) || (ccSessionKey != "" && ccSessionKey != msg.SessionKey && e.isChatDenied(ccSessionKey, nil)) {
+		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
+		return
+	}
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
+		e.journalTurnEnd(msg.resumedFrom, outcomeStopped(outcomeReasonWorkspaceRefused)) // #2532: a refused resume is over; left in the journal it came back at every restart
 		return
 	}
 
+	// #2481: the bridge is draining for a restart; the next process runs this turn.
+	if holdMessageForRestart(e, msg, interactiveKey, workspaceDir, session) {
+		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
+		unlocked = true
+		return
+	}
+	// #2481: a retiring process still runs a turn on this chat; it is run when that one lets go.
+	if holdMessageForPeer(e, p, msg, interactiveKey, workspaceDir, session) {
+		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
+		unlocked = true
+		return
+	}
 	// All interactive ingress paths own the session lock here, including
 	// no-gate messages, scheduled jobs and capacity redelivery.
 	if err := e.applyPendingSwitchOnAgent(agent, interactiveKey, msg.SessionKey, ccSessionKey); err != nil {
@@ -106,6 +130,30 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	turnStart := time.Now()
 	origMsg := *msg // maomao fork: re-delivered as-is after a capacity cooldown
 
+	// #2711: the chat is busy from here, the backend gets nothing until the prompt below is sent. A message the
+	// gate puts into this turn meanwhile is held and goes out with that prompt (preturn.go). A local input turn
+	// answers only its own input, and a native command is the whole prompt as typed: neither takes others.
+	if msg.inputTurn == nil && !msg.nativeCommand {
+		openPreTurn(session)
+		defer func() {
+			// Still held: the turn ended before sending (early return). Queue them and drain unless done.
+			left := takePreTurn(session)
+			if len(left) == 0 {
+				return
+			}
+			requeuePreTurn(e, interactiveKey, left)
+			if unlocked {
+				return
+			}
+			e.interactiveMu.Lock()
+			st := e.interactiveStates[interactiveKey]
+			e.interactiveMu.Unlock()
+			if st != nil && e.drainPendingMessages(st, session, sessions, interactiveKey) {
+				unlocked = true
+			}
+		}()
+	}
+
 	e.i18n.DetectAndSet(msg.Content)
 	if !msg.freshRetried { // maomao fork: a prompt-too-long re-run is already in the history
 		session.AddHistory("user", msg.Content)
@@ -118,16 +166,34 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// before the agent (cold) starts; a bridge killed mid-turn leaves it on disk.
 	journalTurnID := e.journalTurnBegin(msg, interactiveKey, workspaceDir, session)
 	if msg.inputTurn == nil {
-		e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": turnTriggerOf(msg)})
+		emitMessageEvent(e, msg)
 	}
-	defer e.journalTurnEnd(journalTurnID)
+	// The entry ends with the outcome of the last turn run on it (this one, or a queued one
+	// drained into it below), as recorded on state by whatever ended that turn.
+	var state *interactiveState
+	defer func() { e.journalTurnEnd(journalTurnID, state.endedOutcome()) }()
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
 	if agent != e.agent {
 		agentOverride = agent
 	}
-	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
+	selectionKey := ccSessionKey
+	if selectionKey == "" {
+		selectionKey = interactiveKey
+	}
+	// #2819: only for this start; a model the job itself picked (TimerJob.Model) stays.
+	tierModel := scheduledTierModel(e, msg, selectionKey)
+	if e.turnModelFor(interactiveKey) != "" {
+		tierModel = ""
+	}
+	if tierModel != "" {
+		e.setTurnModel(interactiveKey, tierModel)
+	}
+	state = e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
+	if tierModel != "" {
+		e.setTurnModel(interactiveKey, "")
+	}
 	// #1421: messages that queued between this turn being accepted and its
 	// journal entry existing had nothing to attach to. enqueueForBusySession
 	// syncs through j.Active(interactiveKey), which is empty until
@@ -198,20 +264,32 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	state.mu.Lock()
 	agentSession := state.agentSession
 	startErr := state.startErr
+	startErrNotice := state.startErrNotice
+	resumeStartFailed := state.resumeStartFailed
+	state.resumeStartFailed = false
 	state.mu.Unlock()
+	// The resume prompt assumes the old context; when the process could not load it
+	// (resumeStartFailed) this turn runs on a fresh session and sends the full fallback.
+	resumeFallback, freshPrompt := msg.resumeFallback, ""
+	if resumeStartFailed && resumeFallback != "" {
+		freshPrompt, resumeFallback = resumeFallback, ""
+		slog.Info("turn resume: saved session not resumable at start, sending the original message in full", "session", interactiveKey)
+	}
 	if agentSession == nil {
+		state.noteOutcome(outcomeBroken(outcomeReasonStartFailed))
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("start session: %s", startErr))
 		text := e.i18n.T(MsgFailedToStartAgentSession)
-		if startErr != "" {
-			// maomao fork: say why, so whoever reads it can act.
+		if startErrNotice != "" {
+			text += "：" + startErrNotice + "\n" + e.i18n.T(MsgAgentStartupLogHint)
+		} else if startErr != "" {
 			text += "：" + truncateRunes(startErr, 200)
 		}
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
 		return
 	}
-	e.journalTurnAgent(journalTurnID, agentSession)      // #618 K1
-	e.armResumeRetry(state, session, msg.resumeFallback) // #618 K4 S1
+	e.journalTurnAgent(journalTurnID, agentSession)  // #618 K1
+	e.armResumeRetry(state, session, resumeFallback) // #618 K4 S1
 	e.cancelAgentSessionIdleClose(state)
 
 	if workspaceDir != "" && e.workspacePool != nil {
@@ -274,7 +352,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// A local input turn (msg.inputTurn) is never deferred: its caller waits on it.
 	// A real person's new message asks the model once even while cooling down
 	// (2026-11-01: 「复活」之后发一句话就该恢复正常). Bots, cron/timer/heartbeat
-	// turns and ws-handoff wake-ups still wait: they are not someone sitting
+	// turns and th give wake-ups still wait: they are not someone sitting
 	// there, and key suffixes alone do not prove where a message came from.
 	//
 	// The same holds for a quota cooldown: a deadline is a prediction, and a person
@@ -299,16 +377,35 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// quotaCoolingForAt 只在截止值还在 now 之后时才返回非零值，
 		// 所以这里不需要「未知/已过期」的分支。
 		when, wait := quotaCoolingWhen(until), quotaCoolingWait(until, now)
-		// #1549：被 @ 派活时不只回一句冷却，把这条活转给同频道空着的队友（quota_reassign.go）。
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonQuotaCooling, errClassOther, until, "")) // #2885: told; no supervision
+		// #1549 / #2868：被 @ 派活时不只回一句冷却：@ 回派活的人，说没送到并附人选（quota_reassign.go）。
 		if !e.quotaReassignMention(p, msg, until) {
 			e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgQuotaCooling, when, wait))
 		}
+	} else if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && quotaProbeExhausted(e, state.quotaScope) &&
+		e.quotaReassignMention(p, msg, time.Time{}) {
+		// #2868: exhausted with no reset time (Grok's 402 gives none) has no deadline for the branch
+		// above to see, so a teammate's @ started the role, the turn died on the same 402 and the
+		// work went nowhere. A teammate's call gets the same @ back to the caller; a person's call still
+		// starts the role, and so does the hourly cron trial: those are how recovery is found.
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonQuotaCooling, errClassOther, time.Time{}, "")) // #2885: told; no supervision
+		slog.Info("quota exhausted: a teammate's call was not started", "project", e.name, "session", msg.SessionKey)
 	} else if capWait > 0 && msg.inputTurn == nil && !probeCapacity {
+		state.noteOutcome(outcomeBrokenBy(outcomeReasonCapacityDeferred, errClassCapacity, time.Time{}, "")) // re-delivered after the cooldown
 		msg.capacityHeld = true
 		e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, capWait, true)
 	} else {
+		if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && msg.UserID != "" {
+			id := msg.UserID
+			state.botCaller.Store(&id)
+		} else {
+			state.botCaller.Store(nil)
+		}
 		// Local copy, not msg.Content: the caller may still read *msg (data race).
 		content := session.renderReference(msg.Content, msg.Reference)
+		if freshPrompt != "" {
+			content = freshPrompt
+		}
 		images := msg.Images
 		promptContent := content // #2041: a native command is the whole prompt, as typed
 		if !msg.nativeCommand {
@@ -317,17 +414,17 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				content = note + "\n\n" + content
 				images = append(imgs, images...)
 			}
-			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, content, msg.TurnCtx, msg.Reference)
+			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, turnTriggerOf(msg), content, msg.TurnCtx, msg.Reference)
 			// voiceMarked: a merged queue batch already carries its per-part marks, so this
 			// turn must not mark the whole text again (#215).
 			content = withVoiceNote(content, msg.FromVoice && !msg.voiceMarked)
-			promptContent = e.buildSenderPrompt(content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-			promptContent = e.withSharedMemoryHint(promptContent, agent, msg, workspaceDir)
-			promptContent = e.withChannelAgentInstructions(promptContent, msg.UserID, msg.FromBot, p, msg.SessionKey, session, agent)
+			promptContent = e.teamRuntimePrompt(content, msg, p, session, agent, workspaceDir)
 		}
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
 		var attemptPrompt string
+		files := msg.Files
+		preTurnMerged, heldText := false, ""
 
 		sendStart := time.Now()
 		state.mu.Lock()
@@ -361,6 +458,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				if !msg.nativeCommand {
 					attemptPrompt = e.withPublicProgress(promptContent, state, msg.SessionKey, msg.FromBot, msg.FromVoice || msg.inputTurn != nil)
 				}
+				attemptPrompt += heldText
 			},
 			func(as AgentSession) error {
 				if as == nil {
@@ -376,6 +474,13 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 					}
 				}
 				var err error
+				if !preTurnMerged {
+					// #2711: what was said while this turn was being prepared goes out with its first prompt.
+					preTurnMerged = true
+					before := len(attemptPrompt)
+					attemptPrompt, images, files = mergePreTurn(session, state, interactiveKey, attemptPrompt, images, files)
+					heldText = attemptPrompt[before:] // a capacity retry re-sends it
+				}
 				promptContent := attemptPrompt
 				if msg.inputTurn != nil {
 					if strict, ok := as.(StrictResumeSession); ok {
@@ -384,7 +489,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 						err = fmt.Errorf("live session does not support strict resume")
 					}
 				} else {
-					err = as.Send(promptContent, msg.MessageID, sniffImageMimes(images), msg.Files)
+					err = as.Send(promptContent, msg.MessageID, sniffImageMimes(images), files)
 				}
 				session.SettleHandoff(err == nil) // maomao fork: put an undelivered handoff back
 				if msg.externalInput != nil {
@@ -458,6 +563,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		}
 	}
 
+	// #2711: held for a prompt that was never sent (quota cooling, capacity wait): queued for the drain below.
+	requeuePreTurn(e, interactiveKey, takePreTurn(session))
+
 	// Guard against a narrow race: a message may have been queued between
 	// processInteractiveEvents observing an empty queue and returning here
 	// (session is still locked, so handleMessage's TryLock fails and routes
@@ -496,6 +604,19 @@ func (e *Engine) getOrCreateWorkspaceAgent(workspace string) (Agent, *SessionMan
 
 	// workspace-specific overrides always win
 	opts["work_dir"] = workspace
+	// #2751: a channel folder runs in its folder and keeps the role's own directory
+	// (persona, hooks) and the channel's extra folders (channel_folder.go).
+	if folder, ok := channelFolderSpec(workspace); ok {
+		opts["work_dir"] = folder.primary
+		if role := roleWorkDir(e.agent); role != "" {
+			opts[OptChannelRoleDir] = role
+		}
+		if len(folder.adds) > 0 {
+			opts[OptChannelAddDirs] = append([]string(nil), folder.adds...)
+		}
+	} else if isChannelFolderKey(workspace) {
+		return nil, nil, fmt.Errorf("channel folder %q is not known (not a directory any more?)", strings.TrimPrefix(workspace, channelFolderKeyPrefix))
+	}
 
 	if e.projectState != nil {
 		if m := e.projectState.WorkspaceModelOverride(workspace); m != "" {
@@ -595,31 +716,16 @@ func (e *Engine) workspaceContext(workspace, sessionKey string) (Agent, *Session
 	return wsAgent, wsSessions, interactiveKey, effectiveDir, nil
 }
 
-// adoptPendingMessages moves queued messages from a recycled state to newState
-// without carrying over per-session permission flags such as approveAll.
+// adoptPendingMessages moves queued messages from existing to newState.
+// When preserveApproveAll is true (replacing a placeholder), approveAll is also carried over;
+// when false (recycling a finished session), per-session permission flags are reset.
 // Must be called under interactiveMu.
-func adoptPendingMessages(existing, newState *interactiveState) {
+func adoptPendingMessages(existing, newState *interactiveState, preserveApproveAll bool) {
 	if existing == nil || existing == newState {
 		return
 	}
 	existing.mu.Lock()
-	if len(existing.pendingMessages) > 0 {
-		newState.pendingMessages = append(newState.pendingMessages, existing.pendingMessages...)
-		existing.pendingMessages = nil
-	}
-	existing.mu.Unlock()
-}
-
-// getOrCreateInteractiveStateWith accepts an optional agent override for multi-workspace mode.
-// adoptPendingFromPlaceholder copies pendingMessages from an existing placeholder
-// state to newState so queued messages are not lost when the map entry is replaced.
-// Must be called under interactiveMu.
-func adoptPendingFromPlaceholder(existing, newState *interactiveState) {
-	if existing == nil || existing == newState {
-		return
-	}
-	existing.mu.Lock()
-	if existing.approveAll {
+	if preserveApproveAll && existing.approveAll {
 		newState.approveAll = true
 	}
 	if len(existing.pendingMessages) > 0 {
@@ -645,6 +751,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if m := e.turnModelFor(sessionKey); m != "" {
 		settings.Model = m // a review side turn on its tier model (TimerJob.Model)
 		settings.Provider = ""
+	}
+	if agentOverride != nil {
+		settings.Mode = channelAccessMode(e, agentOverride, ccKey)
 	}
 	if settings.Provider != "" {
 		slog.Info("workspace exec: session starts on workspace provider", "session", ccKey, "provider", settings.Provider, "model", settings.Model)
@@ -690,6 +799,10 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		state, ok = e.interactiveStates[sessionKey]
 	}
 	var recycledState *interactiveState
+	newTask := input == nil && freshForNewTask(e, session, ccKey)
+	if newTask {
+		sessions.Save()
+	}
 	if ok && state.agentSession != nil && state.agentSession.Alive() {
 		// Claim under the same map lock the closer uses. Cancelling later in the
 		// foreground worker leaves a window in which cleanup can close this process.
@@ -734,7 +847,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				wantID, needRecycle = "", true
 			}
 		}
-		restartForTask := false
+		restartForTask := newTask
 		if input == nil && !needRecycle && e.staleHandoffEnv(ccKey, state.handoffID) {
 			// The process was started outside the task now in work in this workspace; its
 			// CC_HANDOFF is fixed. Start it again (same agent session) for that task.
@@ -785,8 +898,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	// Inject per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
 	env := scheduledRunEnv(e.roleSessionEnv(ccKey), sessionKey)
 	handoffID := roleEnvValue(env, "CC_HANDOFF") // kept for an agent that takes no env too, so it is not restarted every turn (staleHandoffEnv)
+	agentEnv := append(env, "CC_AGENT="+agent.Name())
 	if inj, ok := agent.(SessionEnvInjector); ok {
-		inj.SetSessionEnv(append(env, "CC_AGENT="+agent.Name()))
+		inj.SetSessionEnv(agentEnv)
 	}
 	e.applySessionModel(agent, ccKey)
 	if m := e.turnModelFor(sessionKey); m != "" {
@@ -811,8 +925,8 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if e.ctx.Err() != nil {
 		slog.Debug("skipping session start: context canceled", "session_key", sessionKey)
 		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true}
-		adoptPendingMessages(recycledState, newState)
-		adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], newState)
+		adoptPendingMessages(recycledState, newState, false)
+		adoptPendingMessages(e.interactiveStates[sessionKey], newState, true)
 		e.interactiveStates[sessionKey] = newState
 		e.interactiveMu.Unlock()
 		return newState
@@ -877,12 +991,22 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
-		approveAll:       isYoloMode(agent),
+		approveAll:       startApproveAll(agent, settings),
 	}
-	adoptPendingMessages(recycledState, placeholder)
-	adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], placeholder)
+	adoptPendingMessages(recycledState, placeholder, false)
+	adoptPendingMessages(e.interactiveStates[sessionKey], placeholder, true)
 	e.interactiveStates[sessionKey] = placeholder
 	e.interactiveMu.Unlock()
+
+	// A paused task can come back before the process that ran it is gone (kept for
+	// background work, or closing slowly). Resuming the same saved conversation then
+	// starts a second claude on the same worktree (#2404: session 51ed8057, pids
+	// 31643 and 51785, each ran a set of subtasks into one tree). Stop the old
+	// process first; it carries this bridge's agent-prompts marker and is its own
+	// group leader, so nothing else is signalled.
+	if startSessionID != "" {
+		stopAgentProcessesResuming(e.dataDir, startSessionID)
+	}
 
 	startAt := time.Now()
 	var agentSession AgentSession
@@ -892,10 +1016,14 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		if !ok || !strict.SupportsStrictResume() {
 			err = errors.New("strict resume unsupported")
 		} else {
-			agentSession, err = strict.StartSessionStrict(WithSessionSettings(e.ctx, settings), startSessionID)
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return strict.StartSessionStrict(WithSessionSettings(e.ctx, settings), startSessionID)
+			})
 		}
 	} else {
-		agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+		agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+			return agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+		})
 	}
 	startElapsed := time.Since(startAt)
 	// A Codex app-server can still be releasing the thread after it exits.
@@ -903,7 +1031,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if err != nil && startSessionID != "" && input == nil && strings.Contains(strings.ToLower(err.Error()), "already has an active writer") {
 		select {
 		case <-time.After(750 * time.Millisecond):
-			agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+			})
 		case <-e.ctx.Done():
 			err = e.ctx.Err()
 		}
@@ -912,28 +1042,42 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if err != nil {
 		// If resume/continue failed, try a fresh session as fallback.
 		if startSessionID != "" && input == nil && e.ctx.Err() == nil {
-			slog.Error("session resume failed, falling back to fresh session",
+			level := slog.LevelError
+			reason := "旧会话恢复失败"
+			noticeKey := MsgSessionResumeFailed
+			logMessage := "session resume failed, falling back to fresh session"
+			if errors.Is(err, ErrSessionPermissionChanged) {
+				level = slog.LevelInfo
+				reason = "session permission settings changed"
+				noticeKey = MsgSessionPermissionChanged
+				logMessage = "session permissions changed, starting fresh session"
+			}
+			slog.Log(e.ctx, level, logMessage,
 				"session_key", sessionKey, "failed_session_id", startSessionID,
-				"error", err, "elapsed", startElapsed)
+				"error", RedactDiagnosticSecrets(err.Error()), "elapsed", startElapsed)
 			// Clear the stale session ID so CompareAndSetAgentSessionID can
 			// write the new ID, matching the relay fallback at line 12640.
 			session.SetAgentSessionID("", agent.Name())
 			_, canHandoff := agent.(SessionHandoffReader)
 			if canHandoff {
-				session.SetHandoffFrom(startSessionID, "旧会话恢复失败")
+				session.SetHandoffFrom(startSessionID, reason)
 			}
 			sessions.Save()
 			startAt = time.Now()
-			agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), "")
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return agent.StartSession(WithSessionSettings(e.ctx, settings), "")
+			})
 			startElapsed = time.Since(startAt)
 			startedFresh = true
 			if err == nil {
-				slog.Info("fresh session started after resume failure",
+				slog.Info("fresh session started after resume fallback",
 					"session_key", sessionKey, "elapsed", startElapsed)
 				// maomao fork: never lose context silently.
-				notice := "⚠️ 旧会话恢复失败，已改开新会话；之前的上下文靠频道记录补回"
+				notice := e.i18n.T(noticeKey)
 				if canHandoff {
-					notice = "⚠️ 旧会话恢复失败，已改开新会话；带上旧会话的压缩摘要和最近对话，再加频道记录补回"
+					notice += e.i18n.T(MsgSessionFallbackHandoff)
+				} else {
+					notice += e.i18n.T(MsgSessionFallbackHistory)
 				}
 				go e.send(p, replyCtx, notice)
 			}
@@ -956,15 +1100,20 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	if err != nil {
-		slog.Error("failed to start interactive session", "error", err, "elapsed", startElapsed)
+		diagnostic := RedactDiagnosticSecrets(err.Error())
+		slog.Error("failed to start interactive session", "project", e.name, "session_key", ccKey,
+			"agent", agent.Name(), "error", diagnostic, "elapsed", startElapsed)
 		e.emitEvent(HookEvent{
 			Event:      HookEventError,
 			SessionKey: sessionKey,
 			Platform:   p.Name(),
-			Error:      fmt.Sprintf("failed to start session: %v", err),
+			Error:      "failed to start session: " + diagnostic,
 		})
-		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true, startErr: err.Error()}
-		adoptPendingFromPlaceholder(placeholder, newState)
+		newState := &interactiveState{
+			platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true,
+			startErr: diagnostic, startErrNotice: agentStartupNotice(e.i18n, err, diagnostic),
+		}
+		adoptPendingMessages(placeholder, newState, true)
 		e.interactiveStates[sessionKey] = newState
 		return newState
 	}
@@ -1026,12 +1175,14 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
-		approveAll:       isYoloMode(agent),
+		approveAll:       startApproveAll(agent, settings),
+		// a resume asked for (isResume) that fell back to a fresh session
+		resumeStartFailed: isResume && startedFresh,
 	}
-	adoptPendingFromPlaceholder(placeholder, newState)
+	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState
 
-	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", isResume, "elapsed", startElapsed)
+	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", !startedFresh, "elapsed", startElapsed)
 
 	e.emitEvent(HookEvent{
 		Event:      HookEventSessionStarted,
@@ -1039,11 +1190,28 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		Platform:   p.Name(),
 		Extra: map[string]any{
 			"agent_session_id": session.GetAgentSessionID(),
-			"is_resume":        isResume,
+			"is_resume":        !startedFresh,
 		},
 	})
 
 	return newState
+}
+
+func agentStartupNotice(i18n *I18n, err error, diagnostic string) string {
+	if runtime.GOOS == "windows" {
+		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+		var linkErr *os.LinkError
+		if errors.As(err, &linkErr) && linkErr.Op == "symlink" && errors.Is(linkErr, privilegeNotHeld) {
+			return i18n.T(MsgAgentStartupSymlinkPrivilege)
+		}
+	}
+	line := strings.Join(strings.Fields(diagnostic), " ")
+	runes := []rune(line)
+	if len(runes) <= 200 {
+		return line
+	}
+	// Keep the operation at the beginning and the underlying cause at the end.
+	return string(runes[:60]) + " … " + string(runes[len(runes)-137:])
 }
 
 // cleanupInteractiveState removes the interactive state for the given session key
@@ -1113,9 +1281,12 @@ func (e *Engine) cleanupInteractiveState(sessionKey string, expected ...*interac
 
 	// Now delete the state from the map after the session is closed.
 	e.interactiveMu.Lock()
-	// Re-check that the state hasn't been replaced during the close
+	// Re-check that the state hasn't been replaced during the close: delete only the state this
+	// cleanup found. #2851: a reset with no expected state closed a process for two minutes, a new
+	// turn started its own state in that window, and the delete dropped it without closing it; the
+	// next message then started a second process for the same session.
 	currentState, currentOk := e.interactiveStates[sessionKey]
-	if currentOk && len(expected) > 0 && expected[0] != nil && currentState != expected[0] {
+	if currentOk && currentState != state {
 		// Another turn has replaced the state during our close — don't delete it.
 		e.interactiveMu.Unlock()
 		return
@@ -1134,4 +1305,30 @@ func scheduledRunEnv(env []string, sessionKey string) []string {
 		env = append(env, "CC_SCHEDULED_RUN=1")
 	}
 	return env
+}
+
+// emitMessageEvent puts a message that starts a turn on the event stream; queued ones go on it when the
+// session takes them in (emitQueuedMessageEvent; #2410: they were not on it, so a seal could not tell which
+// corrections the person wrote).
+// human: a person sent it (not a teammate bot, guest, timer or cron).
+func emitMessageEvent(e *Engine, msg *Message) {
+	trig := turnTriggerOf(msg)
+	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": trig,
+		"human": msg.steersWork() && trig == TurnTriggerUser})
+}
+
+// emitQueuedMessageEvent is emitMessageEvent for a queued message when the running session takes it in
+// (its content final: a timer's backfill is added at dequeue). The role status is left as the turn set it.
+func emitQueuedMessageEvent(e *Engine, sessionKey string, q *queuedMessage) {
+	if e == nil || e.dataDir == "" {
+		return
+	}
+	if q.msgSessionKey != "" { // the key the message came in on, as emitMessageEvent uses
+		sessionKey = q.msgSessionKey
+	}
+	data := map[string]any{"user": q.userName, "trigger": queuedTurnTrigger(q), "human": q.human, "queued": true}
+	if err := AppendStreamEvent(e.dataDir, StreamEvent{Type: StreamEventMessage, Project: e.name, SessionKey: sessionKey,
+		Source: "bridge", Text: q.content, Data: data}); err != nil {
+		slog.Debug("event stream: append failed", "project", e.name, "error", err)
+	}
 }

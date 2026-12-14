@@ -190,8 +190,8 @@ func TestSetDSHPatchConfigImageDimension(t *testing.T) {
 	if s := read(other); s != "- id: tool-web\n  config:\n    search: false\n- id: attachment-local\n  config:\n    maxImageDimension: 65535\n" {
 		t.Fatalf("other patch:\n%s", s)
 	}
-	if err := setDSHPatchConfig(other, "x", "y", "str"); err == nil {
-		t.Fatal("a string value must be refused")
+	if err := setDSHPatchConfig(other, "x", "y", 1.5); err == nil {
+		t.Fatal("a float value must be refused")
 	}
 }
 

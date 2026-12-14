@@ -75,7 +75,9 @@ func TestPromptTooLong_RecoveryNoticePolicy(t *testing.T) {
 					t.Fatalf("sends=%q sessions=%q starts=%q; want one fresh retry", sent, by, starts)
 				}
 				last := sent[len(sent)-1]
-				if !strings.HasSuffix(last, "hello") || !strings.Contains(last, handoffHead+" s1") || !strings.Contains(last, "旧会话里的话") {
+				// the old dialogue comes from the bridge's history ("seed" when one went before), else the transcript stub
+				old := strings.Contains(last, "旧会话里的话") || (path != "foreground" && strings.Contains(last, "seed"))
+				if !strings.HasSuffix(last, "hello") || !strings.Contains(last, handoffHead+" s1") || !old {
 					t.Fatalf("recovered prompt lost the message or handoff: %s", last)
 				}
 				if id := session.GetAgentSessionID(); id != "s2" {

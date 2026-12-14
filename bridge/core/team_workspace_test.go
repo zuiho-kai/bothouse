@@ -134,7 +134,7 @@ func newWorkspaceGuild() *fakeWorkspaceGuild {
 		channels: []TeamChannel{
 			{ID: "100", Name: "主频道", ParentID: "catA"},
 			{ID: "200", Name: "量化", ParentID: "catB"},
-			{ID: "201", Name: "工作区1", ParentID: "catB"}, // made earlier by the ws-handoff script
+			{ID: "201", Name: "工作区1", ParentID: "catB"}, // made earlier by hand
 			{ID: "205", Name: "工作区5", ParentID: "catB"},
 		},
 		nonText: map[string]bool{"900": true},
@@ -629,6 +629,37 @@ func TestNewTeamWorkspaceOnlyLeadDiscordChats(t *testing.T) {
 	e.sessions.GetOrCreateActive("discord:100:u1")
 	if _, w, err := e.NewTeamWorkspace("discord:100"); err != nil || w.Name != "工作区1" {
 		t.Fatalf("lead chat: %+v %v", w, err)
+	}
+}
+
+func TestNewTeamWorkspaceRecognizesCloudWebChannelFolder(t *testing.T) {
+	gateway := &fakeWorkspaceGuild{
+		stubPlatformEngine: stubPlatformEngine{n: "cloud_web"},
+		channels: []TeamChannel{
+			{ID: "room-1", Name: "大厅"},
+			{ID: "room-2", Name: "其他频道"},
+		},
+	}
+	e := newWorkspaceLead(t, gateway, t.TempDir())
+	e.teamWS = newTeamWorkspaces()
+	e.workspacePool = newWorkspacePool(0)
+	folder := e.workspacePool.GetOrCreate(channelFolderKey(t.TempDir(), nil))
+	folder.sessions = NewSessionManager("")
+	folder.sessions.GetOrCreateActive("cloud_web:room-1:owner")
+
+	if _, _, err := e.NewTeamWorkspace("cloud_web:room-2"); !errors.Is(err, ErrTeamWorkspaceNotLeadChat) {
+		t.Fatalf("unvisited room: %v, want ErrTeamWorkspaceNotLeadChat", err)
+	}
+	parent, workspace, err := e.NewTeamWorkspace("cloud_web:room-1")
+	if err != nil || parent != "cloud_web:room-1" || workspace.Name != "工作区1" {
+		t.Fatalf("new workspace: parent=%q, workspace=%+v, err=%v", parent, workspace, err)
+	}
+	if got, ok := e.WorkspaceParent("cloud_web:" + workspace.ID); !ok || got != parent {
+		t.Fatalf("workspace parent = %q, %t, want %q, true", got, ok, parent)
+	}
+	folder.sessions.GetOrCreateActive("cloud_web:" + workspace.ID + ":owner")
+	if chats := e.teamLeadChats(); len(chats) != 1 || chats[0] != parent {
+		t.Fatalf("lead chats = %v, want [%s]", chats, parent)
 	}
 }
 

@@ -35,14 +35,23 @@ type CronJob struct {
 	WorkDir     string            `json:"work_dir,omitempty"` // working directory for exec; empty = agent work_dir
 	Description string            `json:"description"`
 	Enabled     bool              `json:"enabled"`
-	Silent      *bool             `json:"silent,omitempty"`       // suppress start and ⏳ progress notifications; nil = use global default
-	Mute        bool              `json:"mute,omitempty"`         // suppress ALL messages (start + result); job runs silently
-	SessionMode string            `json:"session_mode,omitempty"` // "" or "reuse" = share active session; "new_per_run" = fresh session each run
-	Mode        string            `json:"mode,omitempty"`         // permission mode override for this job; "" = use project default
-	TimeoutMins *int              `json:"timeout_mins,omitempty"` // nil = default 30m wait; 0 = no limit; >0 = minutes
-	CreatedAt   time.Time         `json:"created_at"`
-	LastRun     time.Time         `json:"last_run,omitempty"`
-	LastError   string            `json:"last_error,omitempty"`
+	Silent      *bool             `json:"silent,omitempty"` // suppress start and ⏳ progress notifications; nil = use global default
+	Mute        bool              `json:"mute,omitempty"`   // suppress ALL messages (start + result); job runs silently
+	// OwnerOnly: the job only makes sense when its own project runs it (a role's free time, its
+	// own diary or chat). During a cooldown no teammate stands in and no notice is posted.
+	OwnerOnly   bool   `json:"owner_only,omitempty"`
+	SessionMode string `json:"session_mode,omitempty"` // "" or "reuse" = share active session; "new_per_run" = fresh session each run
+	Mode        string `json:"mode,omitempty"`         // permission mode override for this job; "" = use project default
+	// Model: the agent model a new_per_run run starts on, whatever model the chat is on (#2330:
+	// a judgment job followed the channel onto a model the spend cap had no price for). "" = as usual.
+	Model       string    `json:"model,omitempty"`
+	TimeoutMins *int      `json:"timeout_mins,omitempty"` // nil = default 30m wait; 0 = no limit; >0 = minutes
+	CreatedAt   time.Time `json:"created_at"`
+	LastRun     time.Time `json:"last_run,omitempty"`
+	LastError   string    `json:"last_error,omitempty"`
+	// FailStreak: runs failed in a row since the last success. The first failure of a streak
+	// wakes the job's own session to look into it (cron_fail_wake.go); later ones do not.
+	FailStreak int `json:"fail_streak,omitempty"`
 
 	eventEnv []string // the firing event as CC_EVENT* variables, for an exec run (cron_event.go)
 }
@@ -58,6 +67,9 @@ var (
 	ErrCronJobNotFound      = errors.New("cron job not found")
 	ErrCronProjectNotFound  = errors.New("cron project not found")
 	ErrCronSchedulerStopped = errors.New("cron scheduler stopped")
+	// ErrCronQuotaExhausted: a manual run (cron exec) of a prompt job was refused because the
+	// project has no model quota now (#2877). Nothing ran, no failure was recorded.
+	ErrCronQuotaExhausted = errors.New("cron job skipped: model quota exhausted")
 )
 
 // ExecutionTimeout returns how long the scheduler waits for the job goroutine to finish.
@@ -79,14 +91,18 @@ func (j *CronJob) UsesNewSessionPerRun() bool {
 	return NormalizeCronSessionMode(j.SessionMode) == "new_per_run"
 }
 
-// NormalizeCronSessionMode maps CLI/API aliases to canonical values ("", "new_per_run").
+// NormalizeCronSessionMode maps CLI/API aliases to canonical values ("", "reuse", "new_per_run").
+// Preserving explicit "reuse" lets a job override a global "new_per_run" default across AddJob
+// and store reloads, while "" inherits the scheduler default.
 // Returns the original string if unrecognized (caller should validate).
 func NormalizeCronSessionMode(s string) string {
 	s = strings.TrimSpace(s)
 	low := strings.ToLower(s)
 	switch low {
-	case "", "reuse":
+	case "":
 		return ""
+	case "reuse":
+		return "reuse"
 	case "new_per_run", "new-per-run":
 		return "new_per_run"
 	default:
@@ -105,7 +121,7 @@ func validateCronJob(j *CronJob) error {
 		return fmt.Errorf("session_key is required")
 	}
 	mode := NormalizeCronSessionMode(j.SessionMode)
-	if mode != "" && mode != "new_per_run" {
+	if mode != "" && mode != "reuse" && mode != "new_per_run" {
 		return fmt.Errorf("invalid session_mode %q (want reuse, new_per_run, or new-per-run)", j.SessionMode)
 	}
 	if j.Mode != "" {
@@ -224,7 +240,9 @@ func (s *CronStore) ToggleMute(id string) (newState bool, ok bool) {
 	return false, false
 }
 
-func (s *CronStore) MarkRun(id string, err error) {
+// MarkRun records a run's outcome and returns how many runs in a row have now failed
+// (0 after a success or when the job is gone).
+func (s *CronStore) MarkRun(id string, err error) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, j := range s.jobs {
@@ -232,15 +250,18 @@ func (s *CronStore) MarkRun(id string, err error) {
 			j.LastRun = time.Now()
 			if err != nil {
 				j.LastError = err.Error()
+				j.FailStreak++
 			} else {
 				j.LastError = ""
+				j.FailStreak = 0
 			}
 			if saveErr := s.save(); saveErr != nil {
 				slog.Warn("cron: failed to save after mark run", "error", saveErr)
 			}
-			return
+			return j.FailStreak
 		}
 	}
+	return 0
 }
 
 func (s *CronStore) List() []*CronJob {
@@ -404,6 +425,11 @@ func updateJobField(job *CronJob, field string, value any) error {
 			job.Mute = v
 			return nil
 		}
+	case "owner_only":
+		if v, ok := value.(bool); ok {
+			job.OwnerOnly = v
+			return nil
+		}
 	case "session_mode":
 		if v, ok := value.(string); ok {
 			job.SessionMode = v
@@ -412,6 +438,11 @@ func updateJobField(job *CronJob, field string, value any) error {
 	case "mode":
 		if v, ok := value.(string); ok {
 			job.Mode = v
+			return nil
+		}
+	case "model":
+		if v, ok := value.(string); ok {
+			job.Model = strings.TrimSpace(v)
 			return nil
 		}
 	case "timeout_mins":
@@ -448,6 +479,12 @@ type CronScheduler struct {
 
 	eventMu      sync.Mutex
 	eventRunning map[string]bool // event job ID → a run it started is still going (cron_event.go)
+
+	// failNoticeMu guards failNoticed: job ID → the failure notice text last posted for it.
+	// The same failure is posted once; a success clears it (in memory only: after a
+	// restart the next failure is posted again).
+	failNoticeMu sync.Mutex
+	failNoticed  map[string]string
 }
 
 func NewCronScheduler(store *CronStore) *CronScheduler {
@@ -459,6 +496,7 @@ func NewCronScheduler(store *CronStore) *CronScheduler {
 		stopCh:  make(chan struct{}),
 
 		eventRunning: make(map[string]bool),
+		failNoticed:  make(map[string]string),
 	}
 }
 
@@ -694,10 +732,21 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 		return fmt.Errorf("%w: %q", ErrCronJobNotFound, id)
 	}
 	cs.mu.RLock()
-	_, ok := cs.engines[job.Project]
+	engine, ok := cs.engines[job.Project]
 	cs.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrCronProjectNotFound, job.Project)
+	}
+	// #2877: a manual run of a prompt job while the project has no quota only
+	// fails (402), and its failure wakes the same exhausted role again. Refuse it
+	// here, before anything runs, so the caller sees why. The hourly trial
+	// (cronQuotaTrial) stays with scheduled runs: an every-minute `cron exec`
+	// (outing tick) used to win it and fail.
+	if !job.IsShellJob() {
+		if why := cronQuotaOut(engine, job.SessionKey); why != "" {
+			slog.Info("cron: manual run skipped, quota exhausted", "id", job.ID, "project", job.Project, "why", why)
+			return fmt.Errorf("%w: project %q %s; job %s not run, no failure recorded", ErrCronQuotaExhausted, job.Project, why, job.ID)
+		}
 	}
 	snapshot := *job
 	cs.runMu.Lock()
@@ -735,8 +784,25 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 	}
 	if !job.IsShellJob() {
 		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
-			slog.Info("cron: skipping job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
-			return
+			if job.OwnerOnly {
+				slog.Info("cron: skipping owner-only job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
+				return
+			}
+			peer := cooldownStandIn(engine, job.SessionKey)
+			if peer == nil {
+				slog.Info("cron: skipping job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
+				notifyCooldownSkip(engine, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+				return
+			}
+			// #2650: a teammate runs this one; the job stays the owner's. Only
+			// this run's copy gets the stand-in's roles/<project> paths (its
+			// diary, say, ...); the stored job keeps the owner's.
+			slog.Info("cron: teammate runs job during provider cooldown", "id", job.ID, "project", job.Project, "stand_in", peer.name, "cooling_for", wait)
+			notifyCooldownStandIn(engine, peer, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+			run := *job
+			run.Prompt = standInPrompt(job.Prompt, job.Project, peer.name)
+			job = &run
+			engine = peer
 		}
 	}
 
@@ -771,14 +837,16 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 		return
 	}
 
-	cs.store.MarkRun(job.ID, err)
+	streak := cs.store.MarkRun(job.ID, err)
 	boardTouchJob(engine, job.SessionKey) // maomao fork: next run on the channel task board
 
 	if err != nil {
-		slog.Error("cron: job failed", "id", job.ID, "manual", manual, "error", err)
+		slog.Error("cron: job failed", "id", job.ID, "manual", manual, "error", err, "streak", streak)
 		cs.notifyFailure(job, err)
+		wakeOnCronFailure(engine, job, err, streak)
 	} else {
 		runLog("cron: job completed", "id", job.ID, "manual", manual)
+		cs.clearFailureNotice(job.ID)
 	}
 }
 
@@ -1034,6 +1102,30 @@ func padZero(s string) string {
 	return s
 }
 
+// firstFailureNotice records text as the failure notice for jobID and reports
+// whether it differs from the one already posted (11-26: one job timing out
+// every few minutes posted 36 identical notices in a day).
+func (cs *CronScheduler) firstFailureNotice(jobID, text string) bool {
+	cs.failNoticeMu.Lock()
+	defer cs.failNoticeMu.Unlock()
+	if cs.failNoticed == nil {
+		cs.failNoticed = make(map[string]string)
+	}
+	if prev, ok := cs.failNoticed[jobID]; ok && prev == text {
+		return false
+	}
+	cs.failNoticed[jobID] = text
+	return true
+}
+
+// clearFailureNotice forgets jobID's posted failure after a successful run, so
+// the next failure is posted again.
+func (cs *CronScheduler) clearFailureNotice(jobID string) {
+	cs.failNoticeMu.Lock()
+	delete(cs.failNoticed, jobID)
+	cs.failNoticeMu.Unlock()
+}
+
 // notifyFailure tells the job's chat that it failed (maomao fork: failures used to
 // be log-only, so a missed daily digest went unnoticed). Uses the job's own
 // engine, or any engine whose platform can reach the session when the project
@@ -1048,6 +1140,10 @@ func (cs *CronScheduler) notifyFailure(job *CronJob, err error) {
 	}
 	// 600: room for the output tail a failed shell job carries (shellExitError), not just "exit code 1".
 	text := fmt.Sprintf("⚠️ 定时任务「%s」失败：%s", name, truncateStr(err.Error(), 600))
+	if !cs.firstFailureNotice(job.ID, text) {
+		slog.Info("cron: same failure already posted, not posting again until the job succeeds", "job", job.ID)
+		return
+	}
 	cs.mu.RLock()
 	engines := make([]*Engine, 0, len(cs.engines)+1)
 	if e, ok := cs.engines[job.Project]; ok {

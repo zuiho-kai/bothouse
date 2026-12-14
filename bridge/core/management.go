@@ -13,28 +13,33 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// ProjectUsersUpdate carries validated role configuration for SaveProjectSettings.
+type ProjectUsersUpdate struct {
+	DefaultRole string
+	Roles       []RoleInput
+}
 
 // ProjectSettingsUpdate is passed to SetSaveProjectSettings to persist management API PATCH fields.
 // The implementation (typically in cmd/cc-connect) maps this to config.ProjectSettingsUpdate.
 type ProjectSettingsUpdate struct {
-	DisplayName          *string
-	NameCustomized       *bool
-	Language             *string
-	AdminFrom            *string
-	DisabledCommands     []string
-	WorkDir              *string
-	Mode                 *string
-	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
-	PlatformAllowFrom    map[string]string
+	DisplayName       *string
+	NameCustomized    *bool
+	Language          *string
+	AdminFrom         *string
+	DisabledCommands  []string
+	WorkDir           *string
+	Mode              *string
+	AgentType         *string
+	PlatformAllowFrom map[string]string
+	Users             *ProjectUsersUpdate
 }
 
 // ManagementServer provides an HTTP REST API for external management tools
@@ -43,7 +48,7 @@ type ManagementServer struct {
 	usageLedger    *UsageLedger
 	usageImporter  *UsageImporter
 	port           int
-	host           string // "" = all interfaces
+	host           string // "" = this machine only (LocalListenHost)
 	token          string
 	corsOrigins    []string
 	server         *http.Server
@@ -95,6 +100,11 @@ type ManagementServer struct {
 	featureList func() (FeatureList, error)
 	featureSet  func(project, key string, on bool) (bool, error)
 
+	// petControl* / the plugin page's 开启桌宠 (management_pet_control.go)
+	petControlStatus  func() PetControlStatus
+	petControl        func(action string) error
+	petControlSetSize func(role string, size int) error
+
 	// Global provider callbacks (set by cmd/cc-connect)
 	listGlobalProviders  func() ([]GlobalProviderInfo, error)
 	addGlobalProvider    func(GlobalProviderInfo) error
@@ -108,8 +118,9 @@ type ManagementServer struct {
 	listCCSwitchProviders func() ([]CCSwitchProviderInfo, error)
 
 	// setup wizard (setup_wizard.go)
-	wizardStore   WizardStore
-	wizardDataDir string
+	wizardStore    WizardStore
+	wizardDataDir  string
+	dshWikiImports sync.WaitGroup
 
 	// 接入应用 (#150): config.toml module states, wired by cmd/cc-connect
 	// (management_modules.go). nil = no config read, every row shows not_configured.
@@ -117,7 +128,28 @@ type ManagementServer struct {
 	// 插件 (#150 第 b 项): what config.toml allows for installs, wired by cmd/cc-connect
 	// (plugin_spec.go). nil = registry-only, npm's own registry.
 	pluginInstallPolicy func() PluginInstallPolicy
+
+	// key requests (management_key_request.go): "bothouse provider ask-key"
+	keyReqOnce         sync.Once
+	keyReqs            *keyRequestRegistry
+	keyRequestOpener   func(path string)
+	saveProviderAPIKey func(project, provider, apiKey string) error
+	saveAgentEnv       func(project, key, value string) error // DSH roles: config.SaveAgentEnv
+	secretDataDir      string                                 // where "bothouse secret ask" stores values (secret_store.go)
 }
+
+// setupMgmtHandover is the setup wizard's management server when the roles continue in the same
+// process (#3218): the wizard hands it over instead of stopping it, so the channel page never loses
+// the API while a first apply starts the roles. main.go adopts it once and keeps serving on the port.
+var setupMgmtHandover atomic.Pointer[ManagementServer]
+
+// HandOverSetupManagementServer keeps the wizard's management server for the process that starts the
+// roles right after it (see TakeSetupManagementServer). Only meaningful in setup mode.
+func HandOverSetupManagementServer(m *ManagementServer) { setupMgmtHandover.Store(m) }
+
+// TakeSetupManagementServer returns the handed-over wizard server once, or nil when the process
+// starts roles without a wizard in front of it.
+func TakeSetupManagementServer() *ManagementServer { return setupMgmtHandover.Swap(nil) }
 
 // NewManagementServer creates a new management API server.
 func NewManagementServer(port int, token string, corsOrigins []string) *ManagementServer {
@@ -131,7 +163,8 @@ func NewManagementServer(port int, token string, corsOrigins []string) *Manageme
 	}
 }
 
-// SetHost sets the listen address ("" = all interfaces, "127.0.0.1" = this machine only).
+// SetHost sets the listen address ("" or "127.0.0.1" = this machine only, "0.0.0.0" = all
+// interfaces, or one real address such as a Tailscale IP); see LocalListenHost.
 func (m *ManagementServer) SetHost(host string) { m.host = host }
 
 // SetAccountHomeSave sets how an account switch is kept in config.toml (#2230).
@@ -242,6 +275,8 @@ type GlobalProviderInfo struct {
 	AgentModels     map[string]string             `json:"agent_models,omitempty"`
 	AgentModelLists map[string][]GlobalModelEntry `json:"agent_model_lists,omitempty"`
 	Codex           *GlobalCodexConfig            `json:"codex,omitempty"`
+	Missing         []string                      `json:"missing,omitempty"`
+	Incomplete      bool                          `json:"incomplete,omitempty"`
 }
 
 // GlobalModelEntry is a model entry inside AgentModelLists.
@@ -254,6 +289,92 @@ type GlobalModelEntry struct {
 type GlobalCodexConfig struct {
 	WireAPI     string            `json:"wire_api,omitempty"`
 	HTTPHeaders map[string]string `json:"http_headers,omitempty"`
+}
+
+func providerConfigHasModel(p ProviderConfig) bool {
+	if strings.TrimSpace(p.Model) != "" {
+		return true
+	}
+	for _, m := range p.Models {
+		if strings.TrimSpace(m.Name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func providerConfigEffective(p ProviderConfig) bool {
+	return strings.TrimSpace(p.APIKey) != "" || strings.TrimSpace(p.BaseURL) != "" ||
+		providerConfigHasModel(p) || strings.TrimSpace(p.Thinking) != "" ||
+		len(p.Env) > 0 || strings.TrimSpace(p.CodexWireAPI) != "" ||
+		len(p.CodexHTTPHeaders) > 0 || strings.TrimSpace(p.APIFormat) != ""
+}
+
+func providerConfigMissing(p ProviderConfig) []string {
+	var missing []string
+	if strings.TrimSpace(p.APIKey) == "" {
+		missing = append(missing, "api_key")
+	}
+	if strings.TrimSpace(p.BaseURL) == "" {
+		missing = append(missing, "base_url")
+	}
+	if !providerConfigHasModel(p) {
+		missing = append(missing, "model")
+	}
+	return missing
+}
+
+func nonEmptyStringMapValue(values map[string]string) bool {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func globalProviderHasModel(g GlobalProviderInfo) bool {
+	if strings.TrimSpace(g.Model) != "" || nonEmptyStringMapValue(g.AgentModels) {
+		return true
+	}
+	for _, m := range g.Models {
+		if strings.TrimSpace(m.Model) != "" {
+			return true
+		}
+	}
+	for _, list := range g.AgentModelLists {
+		for _, m := range list {
+			if strings.TrimSpace(m.Model) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func globalProviderEffective(g GlobalProviderInfo) bool {
+	return strings.TrimSpace(g.APIKey) != "" || strings.TrimSpace(g.BaseURL) != "" ||
+		globalProviderHasModel(g) || strings.TrimSpace(g.Thinking) != "" || len(g.Env) > 0 ||
+		nonEmptyStringMapValue(g.Endpoints) ||
+		(g.Codex != nil && (strings.TrimSpace(g.Codex.WireAPI) != "" || len(g.Codex.HTTPHeaders) > 0))
+}
+
+func globalProviderMissing(g GlobalProviderInfo) []string {
+	var missing []string
+	if strings.TrimSpace(g.APIKey) == "" {
+		missing = append(missing, "api_key")
+	}
+	if strings.TrimSpace(g.BaseURL) == "" && !nonEmptyStringMapValue(g.Endpoints) {
+		missing = append(missing, "base_url")
+	}
+	if !globalProviderHasModel(g) {
+		missing = append(missing, "model")
+	}
+	return missing
+}
+
+func incompleteProviderMessage(name string) string {
+	return fmt.Sprintf("incomplete provider %q: configure at least one provider-specific setting (for example api_key, base_url, model, endpoint, or env) before saving, linking, or activating it", name)
 }
 
 func (m *ManagementServer) SetListGlobalProviders(fn func() ([]GlobalProviderInfo, error)) {
@@ -296,7 +417,7 @@ func (m *ManagementServer) Start() {
 	m.stopCtx = stopCtx
 	m.stopCancel = stopCancel
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", m.host, m.port))
+	ln, err := net.Listen("tcp", net.JoinHostPort(LocalListenHost(m.host), strconv.Itoa(m.port)))
 	if err != nil {
 		slog.Error("management api listen failed", "error", err)
 		return
@@ -331,6 +452,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/team/board", m.wrap(m.handleTeamBoard)) // desktop pet 待办 (management_team_board.go)
 	mux.HandleFunc(prefix+"/team/inbox", m.wrap(m.handleInbox))     // panel inbox: questions and permission prompts (management_inbox.go)
 	mux.HandleFunc(prefix+"/team/inbox/answer", m.wrap(m.handleInboxAnswer))
+	mux.HandleFunc(prefix+"/key-requests", m.wrap(m.handleKeyRequests)) // provider ask-key (management_key_request.go)
+	mux.HandleFunc(prefix+"/key-requests/", m.wrap(m.handleKeyRequestAction))
 
 	// System
 	mux.HandleFunc(prefix+"/version", m.handlePublicVersion)
@@ -343,7 +466,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/reload", m.wrap(m.handleReload))
 	mux.HandleFunc(prefix+"/config", m.wrap(m.handleConfig))
 	mux.HandleFunc(prefix+"/settings", m.wrap(m.handleGlobalSettings))
-	mux.HandleFunc(prefix+"/features", m.wrap(m.handleFeatures)) // 功能开关 (management_features.go)
+	mux.HandleFunc(prefix+"/features", m.wrap(m.handleFeatures))   // 功能开关 (management_features.go)
+	mux.HandleFunc(prefix+"/isolation", m.wrap(m.handleIsolation)) // 频道隔离 (management_isolation.go)
 	mux.HandleFunc(prefix+"/autostart", m.wrap(m.handleAutostart))
 
 	// Agents & Platforms (registry)
@@ -371,10 +495,15 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/plugins/pets", m.wrap(m.handlePetPacks))
 	mux.HandleFunc(prefix+"/plugins/pets/asset", m.wrap(m.handlePetAsset))
 	mux.HandleFunc(prefix+"/plugins/pets/fetch", m.wrap(m.handlePetFetch))
+	// 桌宠开关 (#3091): the plugin page starts/stops the desktop pet and resizes a member's pet
+	mux.HandleFunc(prefix+"/plugins/pet", m.wrap(m.handlePetControl))
+	mux.HandleFunc(prefix+"/plugins/pet/size", m.wrap(m.handlePetSize))
 
 	// Cron (global)
 	mux.HandleFunc(prefix+"/cron", m.wrap(m.handleCron))
 	mux.HandleFunc(prefix+"/cron/", m.wrap(m.handleCronByID))
+	mux.HandleFunc(prefix+"/timer", m.wrap(m.handleTimers))     // one-shot timers, global tasks page (management_timer.go)
+	mux.HandleFunc(prefix+"/timer/", m.wrap(m.handleTimerByID)) // DELETE /timer/<id>
 
 	// Setup (QR onboarding for feishu/weixin)
 	mux.HandleFunc(prefix+"/setup/feishu/begin", m.wrap(m.handleSetupFeishuBegin))
@@ -388,10 +517,15 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/setup/dsh/status", m.wrap(m.handleSetupDSHStatus))
 	mux.HandleFunc(prefix+"/setup/dsh/install", m.wrap(m.handleSetupDSHInstall))
 	mux.HandleFunc(prefix+"/setup/dsh/configure", traceDSHRequest(m.wrap(m.handleSetupDSHConfigure)))
+	mux.HandleFunc(prefix+"/setup/dsh/api", m.wrap(m.handleSetupDSHAPI))
 	mux.HandleFunc(prefix+"/setup/dsh/open", traceDSHRequest(m.wrap(m.handleSetupDSHOpen)))
 	mux.HandleFunc(prefix+"/setup/dsh/open-desktop", m.wrap(m.handleSetupDSHOpenDesktop))
+	mux.HandleFunc(prefix+"/setup/channel-page", m.wrap(m.handleSetupChannelPage))
 	mux.HandleFunc(prefix+"/setup/state", m.wrap(m.handleSetupState))
 	mux.HandleFunc(prefix+"/setup/clis", m.wrap(m.handleSetupCLIs))
+	mux.HandleFunc(prefix+"/setup/cli/supported", m.wrap(m.handleSetupCLISupported))
+	mux.HandleFunc(prefix+"/setup/cli/install", m.wrap(m.handleSetupCLIInstall))
+	mux.HandleFunc(prefix+"/setup/cli/login", m.wrap(m.handleSetupCLILogin))
 	mux.HandleFunc(prefix+"/setup/matrix", m.wrap(m.handleSetupMatrix))
 	mux.HandleFunc(prefix+"/setup/personas", m.wrap(m.handleSetupPersonas))
 	mux.HandleFunc(prefix+"/setup/persona", m.wrap(m.handleSetupPersona))
@@ -431,6 +565,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 
 	// Roles
 	mux.HandleFunc(prefix+"/roles", m.wrap(m.handleRoles))
+	mux.HandleFunc(prefix+"/access", m.wrap(m.handleAccess))
 	mux.HandleFunc(prefix+"/roles/events", m.wrap(m.handleRoleEvents))
 	mux.HandleFunc(prefix+"/roles/", m.wrap(m.handleRoleRoutes))
 	mux.HandleFunc(prefix+"/dsh/summary", m.wrap(m.handleDSHSummary))
@@ -631,14 +766,57 @@ func mgmtOK(w http.ResponseWriter, msg string) {
 
 // ── System endpoints ──────────────────────────────────────────
 
+type projectPermissionMode struct {
+	Key    string `json:"key"`
+	Access string `json:"access"`
+	Name   string `json:"name"`
+	NameZh string `json:"name_zh"`
+	Desc   string `json:"desc"`
+	DescZh string `json:"desc_zh"`
+}
+
+type projectPermissions struct {
+	Default string                  `json:"default_mode"`
+	Modes   []projectPermissionMode `json:"modes"`
+}
+
+func describePermissions(agent string, modes []PermissionModeInfo) projectPermissions {
+	var result projectPermissions
+	for _, mode := range modes {
+		if mode.Key == DefaultAgentMode(agent) {
+			result.Default = mode.Key
+		}
+		level := mode.Access
+		if level == "" {
+			level = AccessLevelOfMode(mode.Key)
+		}
+		result.Modes = append(result.Modes, projectPermissionMode{mode.Key, level, mode.Name, mode.NameZh, mode.Desc, mode.DescZh})
+	}
+	return result
+}
+
+func projectModes(agent Agent, target string) []PermissionModeInfo {
+	if ms, ok := agent.(ModeSwitcher); ok && target == agent.Name() {
+		return ms.PermissionModes()
+	}
+	return agentFactories[target].modes
+}
+
 func (m *ManagementServer) handleAgents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
 		return
 	}
+	permissions := make(map[string]projectPermissions)
+	for name, registration := range agentFactories {
+		if len(registration.modes) > 0 {
+			permissions[name] = describePermissions(name, registration.modes)
+		}
+	}
 	mgmtJSON(w, http.StatusOK, map[string]any{
-		"agents":    ListRegisteredAgents(),
-		"platforms": ListRegisteredPlatforms(),
+		"permissions": permissions,
+		"agents":      ListRegisteredAgents(),
+		"platforms":   ListRegisteredPlatforms(),
 	})
 }
 
@@ -653,13 +831,18 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 
 	platformSet := make(map[string]bool)
 	for _, e := range m.engines {
+		e.platformLifecycleMu.Lock()
 		for _, p := range e.platforms {
+			if !e.platformReady[p] {
+				continue
+			}
 			// The bridge transport is not a chat platform; it is reported under "bridge".
 			if _, ok := p.(*BridgePlatform); ok {
 				continue
 			}
 			platformSet[p.Name()] = true
 		}
+		e.platformLifecycleMu.Unlock()
 	}
 	platforms := make([]string, 0, len(platformSet))
 	for p := range platformSet {
@@ -716,21 +899,68 @@ func (m *ManagementServer) handleRestart(w http.ResponseWriter, r *http.Request)
 // "<project>: <option>" entries that changed but need a restart.
 func (m *ManagementServer) reloadRunning() ([]string, error) {
 	var pending []string
+	var reloadErr error
+	WithAccessReloadLock(func() {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		for name, e := range m.engines {
+			if e.configReloadFunc == nil {
+				continue
+			}
+			r, err := e.configReloadFunc()
+			if err != nil {
+				reloadErr = fmt.Errorf("reload %s: %v", name, err)
+				return
+			}
+			for _, k := range r.RestartKeys {
+				pending = append(pending, name+": "+k)
+			}
+		}
+	})
+	return pending, reloadErr
+}
+
+// reloadPlatformSave applies live-reloadable allowlist fields after a platform settings
+// save and reports whether any non-live changes still require a restart.
+// Callers must hold accessReloadMu via WithAccessReloadLock.
+func (m *ManagementServer) reloadPlatformSave(projName, platType string, allowFrom *string, changed []string) bool {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for name, e := range m.engines {
-		if e.configReloadFunc == nil {
-			continue
-		}
-		r, err := e.configReloadFunc()
-		if err != nil {
-			return pending, fmt.Errorf("reload %s: %v", name, err)
-		}
-		for _, k := range r.RestartKeys {
-			pending = append(pending, name+": "+k)
-		}
+	e := m.engines[projName]
+	m.mu.RUnlock()
+	if e == nil || !hasRunningPlatform(e, platType) {
+		return len(changed) > 0
 	}
-	return pending, nil
+	if allowFrom != nil {
+		setPlatformAllowFrom(e, map[string]string{platType: *allowFrom})
+	}
+	if e.configReloadFunc != nil {
+		res, err := e.configReloadFunc()
+		if err != nil {
+			slog.Warn("management: config reload failed after saving platform settings", "project", projName, "platform", platType, "error", err)
+			return len(changed) > 0
+		}
+		return len(res.RestartKeys) > 0
+	}
+	return len(changed) > 0
+}
+
+func normalizePlatformAllowFrom(in map[string]string) (map[string]string, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" {
+			return nil, fmt.Errorf("empty platform name in platform_allow_from")
+		}
+		val := strings.TrimSpace(v)
+		if prev, exists := out[key]; exists && prev != val {
+			return nil, fmt.Errorf("conflicting platform_allow_from values for %q", key)
+		}
+		out[key] = val
+	}
+	return out, nil
 }
 
 func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) {
@@ -757,17 +987,19 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 
 	var updated []string
 	var reloadErr error
-	m.mu.RLock()
-	for name, e := range m.engines {
-		if e.configReloadFunc != nil {
-			if _, err := e.configReloadFunc(); err != nil {
-				reloadErr = fmt.Errorf("reload %s: %v", name, err)
-				break
+	WithAccessReloadLock(func() {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		for name, e := range m.engines {
+			if e.configReloadFunc != nil {
+				if _, err := e.configReloadFunc(); err != nil {
+					reloadErr = fmt.Errorf("reload %s: %v", name, err)
+					return
+				}
+				updated = append(updated, name)
 			}
-			updated = append(updated, name)
 		}
-	}
-	m.mu.RUnlock()
+	})
 	if reloadErr != nil {
 		mgmtError(w, http.StatusInternalServerError, reloadErr.Error())
 		return
@@ -969,7 +1201,7 @@ func (m *ManagementServer) handleProjectRoutes(w http.ResponseWriter, r *http.Re
 	case "authorization":
 		m.handleProjectAuthorization(w, r, engine, rest)
 	case "users":
-		m.handleProjectUsers(w, r, engine)
+		m.handleProjectUsers(w, r, projName, engine)
 	case "persona":
 		m.handleProjectPersona(w, r, engine)
 	case "account-home":
@@ -1051,6 +1283,11 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 		}
 		data["work_dir"] = workDir
 		data["agent_mode"] = agentMode
+		if len(agentFactories[e.agent.Name()].modes) == 0 {
+			if modes := projectModes(e.agent, e.agent.Name()); len(modes) > 0 {
+				data["permissions"] = describePermissions(e.agent.Name(), modes)
+			}
+		}
 
 		if m.getProjectConfig != nil {
 			if extra := m.getProjectConfig(name); extra != nil {
@@ -1066,19 +1303,15 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 
 	if r.Method == http.MethodPatch {
 		var body struct {
-			Language             *string           `json:"language"`
-			AdminFrom            *string           `json:"admin_from"`
-			DisabledCommands     []string          `json:"disabled_commands"`
-			WorkDir              *string           `json:"work_dir"`
-			Mode                 *string           `json:"mode"`
-			AgentType            *string           `json:"agent_type"`
-			DisplayName          *string           `json:"display_name"`
-			NameCustomized       *bool             `json:"name_customized"`
-			ShowContextIndicator *bool             `json:"show_context_indicator"`
-			ShowWorkdirIndicator *bool             `json:"show_workdir_indicator"`
-			ReplyFooter          *bool             `json:"reply_footer"`
-			InjectSender         *bool             `json:"inject_sender"`
-			PlatformAllowFrom    map[string]string `json:"platform_allow_from"`
+			Language          *string           `json:"language"`
+			AdminFrom         *string           `json:"admin_from"`
+			DisabledCommands  []string          `json:"disabled_commands"`
+			WorkDir           *string           `json:"work_dir"`
+			Mode              *string           `json:"mode"`
+			AgentType         *string           `json:"agent_type"`
+			DisplayName       *string           `json:"display_name"`
+			NameCustomized    *bool             `json:"name_customized"`
+			PlatformAllowFrom map[string]string `json:"platform_allow_from"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
@@ -1101,6 +1334,29 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			*body.WorkDir = workDir
 		}
 
+		target := e.agent.Name()
+		if body.AgentType != nil && *body.AgentType != target {
+			target = *body.AgentType
+			if _, ok := agentFactories[target]; !ok {
+				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
+				return
+			}
+		}
+		restartRequired := target != e.agent.Name()
+		if body.Mode != nil {
+			modes := projectModes(e.agent, target)
+			if len(modes) > 0 && !slices.ContainsFunc(modes, func(mode PermissionModeInfo) bool { return mode.Key == *body.Mode }) {
+				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unsupported permission mode for %s", target))
+				return
+			}
+		}
+
+		normalizedAllowFrom, err := normalizePlatformAllowFrom(body.PlatformAllowFrom)
+		if err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
 		if body.Language != nil {
 			switch *body.Language {
 			case "en":
@@ -1115,9 +1371,6 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				e.i18n.SetLang(LangSpanish)
 			}
 		}
-		if body.AdminFrom != nil {
-			e.SetAdminFrom(*body.AdminFrom)
-		}
 		if body.DisabledCommands != nil {
 			e.SetDisabledCommands(body.DisabledCommands)
 		}
@@ -1126,61 +1379,41 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				switcher.SetWorkDir(*body.WorkDir)
 			}
 		}
-		if body.Mode != nil {
-			if switcher, ok := e.agent.(ModeSwitcher); ok {
-				switcher.SetMode(*body.Mode)
-			}
-		}
-		if body.ShowContextIndicator != nil {
-			e.SetShowContextIndicator(*body.ShowContextIndicator)
-		}
-		if body.ShowWorkdirIndicator != nil {
-			e.SetShowWorkdirIndicator(*body.ShowWorkdirIndicator)
-		}
-		if body.ReplyFooter != nil {
-			e.SetReplyFooterEnabled(*body.ReplyFooter)
-		}
-		if body.InjectSender != nil {
-			e.SetInjectSender(*body.InjectSender)
-		}
 
-		restartRequired := false
-		if body.AgentType != nil && *body.AgentType != e.agent.Name() {
-			registered := ListRegisteredAgents()
-			found := false
-			for _, a := range registered {
-				if a == *body.AgentType {
-					found = true
-					break
+		var saveErr error
+		WithAccessReloadLock(func() {
+			if m.saveProjectSettings != nil {
+				patch := ProjectSettingsUpdate{
+					DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
+					Language:          body.Language,
+					AdminFrom:         body.AdminFrom,
+					DisabledCommands:  body.DisabledCommands,
+					WorkDir:           body.WorkDir,
+					Mode:              body.Mode,
+					AgentType:         body.AgentType,
+					PlatformAllowFrom: normalizedAllowFrom,
+				}
+				if err := m.saveProjectSettings(name, patch); err != nil {
+					saveErr = err
+					return
 				}
 			}
-			if !found {
-				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
-				return
+			if body.Mode != nil && !restartRequired {
+				if switcher, ok := e.agent.(ModeSwitcher); ok {
+					switcher.SetMode(*body.Mode)
+				}
 			}
-			restartRequired = true
-		}
-
-		if m.saveProjectSettings != nil {
-			patch := ProjectSettingsUpdate{
-				DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
-				Language:             body.Language,
-				AdminFrom:            body.AdminFrom,
-				DisabledCommands:     body.DisabledCommands,
-				WorkDir:              body.WorkDir,
-				Mode:                 body.Mode,
-				AgentType:            body.AgentType,
-				ShowContextIndicator: body.ShowContextIndicator,
-				ShowWorkdirIndicator: body.ShowWorkdirIndicator,
-				ReplyFooter:          body.ReplyFooter,
-				InjectSender:         body.InjectSender,
-				PlatformAllowFrom:    body.PlatformAllowFrom,
+			if body.AdminFrom != nil {
+				e.SetAdminFrom(*body.AdminFrom)
 			}
-			if err := m.saveProjectSettings(name, patch); err != nil {
-				slog.Warn("management: failed to persist project settings", "project", name, "error", err)
-				mgmtError(w, http.StatusInternalServerError, "save project settings: "+err.Error())
-				return
+			if normalizedAllowFrom != nil {
+				setPlatformAllowFrom(e, normalizedAllowFrom)
 			}
+		})
+		if saveErr != nil {
+			slog.Warn("management: failed to persist project settings", "project", name, "error", saveErr)
+			mgmtError(w, http.StatusInternalServerError, "save project settings: "+saveErr.Error())
+			return
 		}
 
 		resp := map[string]any{"message": "settings updated"}
@@ -1231,7 +1464,7 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 
 // ── Users endpoints ──────────────────────────────────────────
 
-func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Request, e *Engine) {
+func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Request, projName string, e *Engine) {
 	switch r.Method {
 	case http.MethodGet:
 		e.userRolesMu.RLock()
@@ -1255,8 +1488,8 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 				UserIDs          []string `json:"user_ids"`
 				DisabledCommands []string `json:"disabled_commands"`
 				RateLimit        *struct {
-					MaxMessages int `json:"max_messages"`
-					WindowSecs  int `json:"window_secs"`
+					MaxMessages *int `json:"max_messages"`
+					WindowSecs  *int `json:"window_secs"`
 				} `json:"rate_limit"`
 			}
 			if err := json.Unmarshal(raw, &rc); err != nil {
@@ -1269,27 +1502,37 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 				DisabledCommands: rc.DisabledCommands,
 			}
 			if rc.RateLimit != nil {
-				ri.RateLimit = &RateLimitCfg{
-					MaxMessages: rc.RateLimit.MaxMessages,
-					Window:      time.Duration(rc.RateLimit.WindowSecs) * time.Second,
-				}
+				ri.RateLimit = DefaultRoleRateLimit(rc.RateLimit.MaxMessages, rc.RateLimit.WindowSecs)
 			}
 			roles = append(roles, ri)
 		}
 
-		defaultRole := body.DefaultRole
-		if defaultRole == "" {
-			defaultRole = "member"
-		}
+		defaultRole := NormalizeDefaultRole(body.DefaultRole)
 
 		if err := ValidateRoleInputs(defaultRole, roles); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid users config: "+err.Error())
 			return
 		}
 
-		urm := NewUserRoleManager()
-		urm.Configure(defaultRole, roles)
-		e.SetUserRoles(urm)
+		var saveErr error
+		WithAccessReloadLock(func() {
+			if m.saveProjectSettings != nil {
+				if err := m.saveProjectSettings(projName, ProjectSettingsUpdate{
+					Users: &ProjectUsersUpdate{DefaultRole: defaultRole, Roles: roles},
+				}); err != nil {
+					saveErr = err
+					return
+				}
+			}
+			urm := NewUserRoleManager()
+			urm.Configure(defaultRole, roles)
+			e.SetUserRoles(urm)
+		})
+		if saveErr != nil {
+			slog.Warn("management: failed to persist project users", "project", projName, "error", saveErr)
+			mgmtError(w, http.StatusInternalServerError, "save project users: "+saveErr.Error())
+			return
+		}
 
 		mgmtOK(w, "users config updated")
 
@@ -1377,8 +1620,9 @@ func (m *ManagementServer) handleProjectSessions(w http.ResponseWriter, r *http.
 		}
 
 		mgmtJSON(w, http.StatusOK, map[string]any{
-			"sessions":    sessions,
-			"active_keys": activeKeys,
+			"sessions":          sessions,
+			"active_keys":       activeKeys,
+			"proactive_targets": proactiveSessionTargets(e.Platforms()),
 		})
 
 	case http.MethodPost:
@@ -1425,15 +1669,14 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 				histLimit = n
 			}
 		}
-		hist := s.GetHistory(histLimit)
-
-		histJSON := make([]map[string]any, len(hist))
-		for i, h := range hist {
-			histJSON[i] = map[string]any{
-				"role":      h.Role,
-				"content":   h.Content,
-				"timestamp": h.Timestamp,
+		before := -1
+		if v := r.URL.Query().Get("history_before"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				mgmtError(w, http.StatusBadRequest, "history_before must be a non-negative index")
+				return
 			}
+			before = n
 		}
 
 		idToKey, activeIDs := e.sessions.SessionKeyMap()
@@ -1444,6 +1687,18 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 		e.interactiveMu.Unlock()
 
 		s.mu.Lock()
+		end := len(s.History)
+		if before >= 0 {
+			if before > end {
+				s.mu.Unlock()
+				mgmtError(w, http.StatusConflict, "history changed; reload the session")
+				return
+			}
+			end = before
+		}
+		start := max(0, end-histLimit)
+		histJSON := make([]HistoryEntry, end-start)
+		copy(histJSON, s.History[start:end])
 		data := map[string]any{
 			"id":               s.ID,
 			"name":             s.Name,
@@ -1457,6 +1712,7 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 			"updated_at":       s.UpdatedAt,
 			"history":          histJSON,
 		}
+		data["history_start"] = start
 		s.mu.Unlock()
 
 		if len(sessionKey) > 0 {
@@ -1550,6 +1806,22 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 			action = parts[1]
 		}
 		if action == "activate" && r.Method == http.MethodPost {
+			providers := ps.ListProviders()
+			var target *ProviderConfig
+			for i := range providers {
+				if providers[i].Name == provName {
+					target = &providers[i]
+					break
+				}
+			}
+			if target == nil {
+				mgmtError(w, http.StatusNotFound, fmt.Sprintf("provider not found: %s", provName))
+				return
+			}
+			if !providerConfigEffective(*target) {
+				mgmtError(w, http.StatusBadRequest, incompleteProviderMessage(provName))
+				return
+			}
 			if !ps.SetActiveProvider(provName) {
 				mgmtError(w, http.StatusNotFound, fmt.Sprintf("provider not found: %s", provName))
 				return
@@ -1606,10 +1878,12 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 		}
 		for i, p := range providers {
 			provList[i] = map[string]any{
-				"name":     p.Name,
-				"active":   p.Name == activeName,
-				"model":    p.Model,
-				"base_url": p.BaseURL,
+				"name":       p.Name,
+				"active":     p.Name == activeName,
+				"model":      p.Model,
+				"base_url":   p.BaseURL,
+				"missing":    providerConfigMissing(p),
+				"incomplete": !providerConfigEffective(p),
 			}
 		}
 		mgmtJSON(w, http.StatusOK, map[string]any{
@@ -1634,13 +1908,6 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 			mgmtError(w, http.StatusBadRequest, "name is required")
 			return
 		}
-		// #2113: a display name ("Opus 4.7") becomes the endpoint's model ID before it is saved
-		model, err := ResolveModelID(r.Context(), body.BaseURL, body.APIKey, body.Model)
-		if err != nil {
-			mgmtError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		body.Model = model
 		prov := ProviderConfig{
 			Name:     body.Name,
 			APIKey:   body.APIKey,
@@ -1649,6 +1916,18 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 			Thinking: body.Thinking,
 			Env:      body.Env,
 		}
+		if !providerConfigEffective(prov) {
+			mgmtError(w, http.StatusBadRequest, incompleteProviderMessage(body.Name))
+			return
+		}
+		// #2113: a display name ("Opus 4.7") becomes the endpoint's model ID before it is saved
+		model, err := ResolveModelID(r.Context(), body.BaseURL, body.APIKey, body.Model)
+		if err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		body.Model = model
+		prov.Model = model
 		providers := ps.ListProviders()
 		providers = append(providers, prov)
 		ps.SetProviders(providers)
@@ -1691,6 +1970,35 @@ func (m *ManagementServer) handleProjectProviderRefs(w http.ResponseWriter, r *h
 			mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 			return
 		}
+		currentRefs := make(map[string]bool)
+		if m.getProjectConfig != nil {
+			if cfg := m.getProjectConfig(projName); cfg != nil {
+				refs, _ := cfg["provider_refs"].([]string)
+				for _, ref := range refs {
+					currentRefs[ref] = true
+				}
+			}
+		}
+		globalMap := make(map[string]GlobalProviderInfo)
+		if m.listGlobalProviders != nil {
+			globals, err := m.listGlobalProviders()
+			if err != nil {
+				mgmtError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			for _, g := range globals {
+				globalMap[g.Name] = g
+			}
+			for _, ref := range body.ProviderRefs {
+				if currentRefs[ref] {
+					continue
+				}
+				if g, ok := globalMap[ref]; ok && !globalProviderEffective(g) {
+					mgmtError(w, http.StatusBadRequest, incompleteProviderMessage(ref))
+					return
+				}
+			}
+		}
 		if err := m.saveProviderRefs(projName, body.ProviderRefs); err != nil {
 			mgmtError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -1698,11 +2006,6 @@ func (m *ManagementServer) handleProjectProviderRefs(w http.ResponseWriter, r *h
 		// Reload providers into the running engine, resolving per-agent overrides
 		ps, ok := e.agent.(ProviderSwitcher)
 		if ok && m.listGlobalProviders != nil {
-			globals, _ := m.listGlobalProviders()
-			globalMap := make(map[string]GlobalProviderInfo, len(globals))
-			for _, g := range globals {
-				globalMap[g.Name] = g
-			}
 			existing := ps.ListProviders()
 			existingNames := make(map[string]bool, len(existing))
 			for _, p := range existing {
@@ -1742,9 +2045,15 @@ func (m *ManagementServer) handleProjectModels(w http.ResponseWriter, r *http.Re
 	for i, m := range models {
 		names[i] = m.Name
 	}
+	current := displayModelName(ms.GetModel())
+	if current == "" {
+		if defaults, ok := e.agent.(interface{ DefaultModel(context.Context) string }); ok {
+			current = displayModelName(defaults.DefaultModel(fetchCtx))
+		}
+	}
 	mgmtJSON(w, http.StatusOK, map[string]any{
 		"models":  names,
-		"current": ms.GetModel(),
+		"current": current,
 	})
 }
 
@@ -1845,8 +2154,33 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 
 	switch rest {
 	case "", "status":
-		if r.Method != http.MethodGet {
-			mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+		// PUT {enabled, interval_mins?, session_key?}: switch it on or off; answers the state it is in then.
+		if r.Method == http.MethodPut && rest == "" {
+			var body struct {
+				Enabled      bool   `json:"enabled"`
+				IntervalMins int    `json:"interval_mins"`
+				SessionKey   string `json:"session_key"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+				return
+			}
+			if body.IntervalMins < 0 {
+				mgmtError(w, http.StatusBadRequest, "interval_mins must be >= 1")
+				return
+			}
+			m.mu.RLock()
+			engine := m.engines[projName]
+			m.mu.RUnlock()
+			if body.Enabled && body.SessionKey == "" && engine != nil && m.heartbeatScheduler.Status(projName) == nil {
+				body.SessionKey = lastUserChat(engine)
+			}
+			if err := m.heartbeatScheduler.Set(projName, body.Enabled, body.IntervalMins, body.SessionKey); err != nil {
+				mgmtError(w, http.StatusConflict, err.Error())
+				return
+			}
+		} else if r.Method != http.MethodGet {
+			mgmtError(w, http.StatusMethodNotAllowed, "GET or PUT only")
 			return
 		}
 		st := m.heartbeatScheduler.Status(projName)
@@ -1865,6 +2199,7 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 			"error_count":    st.ErrorCount,
 			"skipped_busy":   st.SkippedBusy,
 			"last_error":     st.LastError,
+			"problem":        st.Problem,
 		}
 		if !st.LastRun.IsZero() {
 			data["last_run"] = st.LastRun.Format(time.RFC3339)
@@ -1936,6 +2271,41 @@ func (m *ManagementServer) handleProjectHeartbeat(w http.ResponseWriter, r *http
 
 // ── Cron endpoints ────────────────────────────────────────────
 
+type cronJobPayload struct {
+	CronJob
+	NextRun *time.Time `json:"next_run,omitempty"`
+	System  bool       `json:"system,omitempty"`
+}
+
+func cronJobPayloadFor(cs *CronScheduler, job *CronJob) cronJobPayload {
+	payload := cronJobPayload{CronJob: *job, System: isSystemCronDescription(job.Description)}
+	if job.Enabled {
+		if next := cs.NextRun(job.ID); !next.IsZero() {
+			payload.NextRun = &next
+		}
+	}
+	return payload
+}
+
+func (m *ManagementServer) validateCronTarget(project string, job *CronJob) error {
+	m.mu.RLock()
+	engine := m.engines[project]
+	m.mu.RUnlock()
+	if engine == nil {
+		return fmt.Errorf("project %q not found", project)
+	}
+	return validateCronTarget(engine, job)
+}
+
+func cronTargetValidationNeeded(updates map[string]any) bool {
+	for _, field := range []string{"project", "session_key", "prompt", "exec", "mute"} {
+		if _, ok := updates[field]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 	if m.cronScheduler == nil {
 		mgmtError(w, http.StatusServiceUnavailable, "cron scheduler not available")
@@ -1951,7 +2321,11 @@ func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 		} else {
 			jobs = m.cronScheduler.Store().List()
 		}
-		mgmtJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+		payloads := make([]cronJobPayload, 0, len(jobs))
+		for _, job := range jobs {
+			payloads = append(payloads, cronJobPayloadFor(m.cronScheduler, job))
+		}
+		mgmtJSON(w, http.StatusOK, map[string]any{"jobs": payloads})
 
 	case http.MethodPost:
 		var req CronAddRequest
@@ -1998,16 +2372,21 @@ func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 			Description: req.Description,
 			Enabled:     true,
 			Silent:      req.Silent,
+			OwnerOnly:   req.OwnerOnly,
 			SessionMode: NormalizeCronSessionMode(req.SessionMode),
 			Mode:        req.Mode,
 			TimeoutMins: req.TimeoutMins,
 			CreatedAt:   time.Now(),
 		}
+		if err := m.validateCronTarget(project, job); err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if err := m.cronScheduler.AddJob(job); err != nil {
 			mgmtError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		mgmtJSON(w, http.StatusOK, job)
+		mgmtJSON(w, http.StatusOK, cronJobPayloadFor(m.cronScheduler, job))
 
 	default:
 		mgmtError(w, http.StatusMethodNotAllowed, "GET or POST only")
@@ -2059,7 +2438,8 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// Check the whole edit on a copy first: a refused field must not leave the others applied.
-		if job := m.cronScheduler.Store().Get(id); job != nil {
+		if original := m.cronScheduler.Store().Get(id); original != nil {
+			job := original
 			for field, value := range updates {
 				edited, err := EditedCronJob(job, field, value)
 				if err != nil {
@@ -2067,6 +2447,16 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 					return
 				}
 				job = edited
+			}
+			if cronTargetValidationNeeded(updates) {
+				// A job whose target already does not resolve (its platform was removed or is offline)
+				// keeps its other fields editable; only moving it is held to a working target.
+				moved := job.Project != original.Project || job.SessionKey != original.SessionKey
+				if err := m.validateCronTarget(job.Project, job); err != nil &&
+					(moved || m.validateCronTarget(original.Project, original) == nil) {
+					mgmtError(w, http.StatusBadRequest, err.Error())
+					return
+				}
 			}
 		}
 		for field, value := range updates {
@@ -2080,7 +2470,7 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 			mgmtError(w, http.StatusNotFound, "cron job not found after update")
 			return
 		}
-		mgmtJSON(w, http.StatusOK, job)
+		mgmtJSON(w, http.StatusOK, cronJobPayloadFor(m.cronScheduler, job))
 
 	case http.MethodPost:
 		if action != "exec" && action != "run" {
@@ -2090,6 +2480,10 @@ func (m *ManagementServer) handleCronByID(w http.ResponseWriter, r *http.Request
 		if err := m.cronScheduler.RunJobNow(id); err != nil {
 			if errors.Is(err, ErrCronJobNotFound) {
 				mgmtError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			if errors.Is(err, ErrCronQuotaExhausted) {
+				mgmtError(w, http.StatusConflict, err.Error())
 				return
 			}
 			mgmtError(w, http.StatusBadRequest, err.Error())
@@ -2168,6 +2562,10 @@ func (m *ManagementServer) handleGlobalProviders(w http.ResponseWriter, r *http.
 			mgmtError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		for i := range providers {
+			providers[i].Missing = globalProviderMissing(providers[i])
+			providers[i].Incomplete = !globalProviderEffective(providers[i])
+		}
 		mgmtJSON(w, http.StatusOK, map[string]any{"providers": providers})
 
 	case http.MethodPost:
@@ -2182,6 +2580,10 @@ func (m *ManagementServer) handleGlobalProviders(w http.ResponseWriter, r *http.
 		}
 		if body.Name == "" {
 			mgmtError(w, http.StatusBadRequest, "name is required")
+			return
+		}
+		if !globalProviderEffective(body) {
+			mgmtError(w, http.StatusBadRequest, incompleteProviderMessage(body.Name))
 			return
 		}
 		if !resolveGlobalProviderModel(w, r, &body) {
@@ -2252,6 +2654,11 @@ func (m *ManagementServer) handleGlobalProviderRoutes(w http.ResponseWriter, r *
 		return
 	}
 
+	if rest == "presets/builtin" {
+		m.handleBuiltinProviderPresets(w, r)
+		return
+	}
+
 	// /providers/cc-switch — list providers from cc-switch database
 	if rest == "cc-switch" {
 		m.handleCCSwitchProviders(w, r)
@@ -2271,6 +2678,10 @@ func (m *ManagementServer) handleGlobalProviderRoutes(w http.ResponseWriter, r *
 		var body GlobalProviderInfo
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return
+		}
+		if !globalProviderEffective(body) {
+			mgmtError(w, http.StatusBadRequest, incompleteProviderMessage(body.Name))
 			return
 		}
 		if !resolveGlobalProviderModel(w, r, &body) {
@@ -2338,7 +2749,20 @@ func (m *ManagementServer) handleProviderPresets(w http.ResponseWriter, r *http.
 	}
 	data, err := m.fetchPresets()
 	if err != nil {
-		mgmtError(w, http.StatusBadGateway, "fetch presets: "+err.Error())
+		mgmtError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	mgmtJSON(w, http.StatusOK, data)
+}
+
+func (m *ManagementServer) handleBuiltinProviderPresets(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+		return
+	}
+	data, err := loadBuiltinProviderPresets()
+	if err != nil {
+		mgmtError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	mgmtJSON(w, http.StatusOK, data)
@@ -2402,6 +2826,10 @@ func (m *ManagementServer) handleCCSwitchProviders(w http.ResponseWriter, r *htt
 				gp.AgentTypes = []string{"claudecode"}
 			} else if src.AppType == "codex" {
 				gp.AgentTypes = []string{"codex"}
+			}
+			if !globalProviderEffective(gp) {
+				skipped = append(skipped, name)
+				continue
 			}
 			if err := m.addGlobalProvider(gp); err != nil {
 				skipped = append(skipped, name)

@@ -1,14 +1,11 @@
 import UsageMembers from './UsageMembers';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, RefreshCw, X, Calendar } from 'lucide-react';
+import { Activity, RefreshCw, Calendar } from 'lucide-react';
 import { getUsage, type UsageResult, type UsageRow } from '@/api/usage';
 import { listProjects, shownNames, type ProjectSummary } from '@/api/projects';
 import { useUsageSettingsStore, formatToken, TOKEN_UNITS, type TokenUnit } from '@/store/usageSettings';
 import { cn } from '@/lib/utils';
-
-// 来源: SPEC bridge/core/management_usage.go 要求跨度不超过一年 (366天)
-const MAX_RANGE_DAYS = 366;
 
 const dayKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const number = (value: number) => value.toLocaleString();
@@ -138,13 +135,6 @@ export default function Usage() {
   const nameOf = shownNames(projects);
   useEffect(() => { window.addEventListener('cc:refresh', refresh); return () => window.removeEventListener('cc:refresh', refresh); }, [refresh]);
 
-  const handleResetDates = () => {
-    setStartDate('');
-    setEndDate('');
-    setSelectedPreset('pastYear');
-    setError('');
-  };
-
   const handleSelectPreset = (preset: DatePreset) => {
     const range = getPresetRange(preset, serverToday);
     setStartDate(range.from);
@@ -187,11 +177,15 @@ export default function Usage() {
     if (startDate && endDate) {
       if (startDate > endDate) {
         setError(t('usage.dateRangeInvalid'));
+        setLoading(false);
         return;
       }
-      const dayDiff = (new Date(endDate).getTime() - new Date(startDate).getTime()) / (1000 * 3600 * 24);
-      if (dayDiff > MAX_RANGE_DAYS) {
+      // 用 UTC 做日历运算，与后端 AddDate(1, 0, 0) 一致，闰日进位到次年 3 月 1 日。
+      const limit = new Date(`${startDate}T00:00:00Z`);
+      limit.setUTCFullYear(limit.getUTCFullYear() + 1);
+      if (new Date(`${endDate}T00:00:00Z`) > limit) {
         setError(t('usage.dateRangeTooLong'));
+        setLoading(false);
         return;
       }
     }
@@ -459,18 +453,6 @@ export default function Usage() {
               className="bg-transparent text-ink text-xs focus:outline-none"
               data-testid="usage-end-date"
             />
-            {isCustomRange && (
-              <button
-                type="button"
-                onClick={handleResetDates}
-                aria-label={t('usage.resetRange')}
-                title={t('usage.resetRange')}
-                className="text-ink-mute hover:text-ink ml-1"
-                data-testid="usage-reset-dates"
-              >
-                <X size={14} />
-              </button>
-            )}
           </div>
 
           {/* Role Filter */}

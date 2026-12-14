@@ -804,3 +804,63 @@ func TestReportRecoveryPreservesSourceAuthorization(t *testing.T) {
 		})
 	}
 }
+
+func TestHeldReportStorageFailureKeepsInMemoryException(t *testing.T) {
+	e, p, store, item := heldFixture(t)
+	blocker := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.dataDir = blocker
+	holdForTest(t, e, p, item, "")
+	rec := assertHeldReportException(t, e, 46, "acceptance_storage_failed")
+	if rec.LastError == "" || rec.Body != acceptBody {
+		t.Fatalf("storage failure lost error or body: %+v", rec)
+	}
+	if posts := p.sentTo("discord:chat1"); len(posts) != 0 {
+		t.Fatalf("storage failure published report: %q", posts)
+	}
+	if jobs := store.List(); len(jobs) != 0 {
+		t.Fatalf("storage failure queued acceptance: %+v", jobs)
+	}
+}
+
+func TestHeldReportTimeoutExceptionPersists(t *testing.T) {
+	e, p, _, item := heldFixture(t)
+	holdForTest(t, e, p, item, "")
+	key := e.heldReportFor(46).Key
+	if err := e.deliverHeldReport(key, "", true); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewEngine(e.name, &stubAgent{}, []Platform{p}, "", LangChinese)
+	t.Cleanup(reloaded.cancel)
+	reloaded.dataDir = e.dataDir
+	rec := assertHeldReportException(t, reloaded, 46, "acceptance_timeout")
+	if rec.Key != key || rec.Body != acceptBody {
+		t.Fatalf("persisted exception lost report: %+v", rec)
+	}
+	if posts := p.sentTo("discord:chat1"); len(posts) != 0 {
+		t.Fatalf("timeout published report: %q", posts)
+	}
+}
+
+func TestHeldReportTimeoutStorageFailureKeepsInMemoryException(t *testing.T) {
+	e, p, _, item := heldFixture(t)
+	holdForTest(t, e, p, item, "")
+	key := e.heldReportFor(46).Key
+	blocker := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.dataDir = blocker
+	if err := e.deliverHeldReport(key, "", true); err != nil {
+		t.Fatal(err)
+	}
+	rec := assertHeldReportException(t, e, 46, "acceptance_timeout")
+	if rec.Body != acceptBody {
+		t.Fatalf("failed exception persistence lost body: %+v", rec)
+	}
+	if posts := p.sentTo("discord:chat1"); len(posts) != 0 {
+		t.Fatalf("failed exception persistence published report: %q", posts)
+	}
+}

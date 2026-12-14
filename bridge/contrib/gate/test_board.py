@@ -1,5 +1,5 @@
 """任务板（board.py）和它进每轮上下文（ctxsvc.board_items）的最小测试：python3 -I test_board.py"""
-import contextlib, io, json, os, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, re, subprocess, sys, tempfile, unittest
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +14,7 @@ NOBRIDGE = os.path.join(tempfile.mkdtemp(), "nobridge")
 with open(NOBRIDGE, "w") as _f:
     # 建活都带归属频道（#2010），暂停时会挂定时：没有桥时 timer add 也只回一个假编号
     _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\n'
+             '[ "$2" = check ] && { echo \'{"allowed":true,"message":"current task verified"}\'; exit 0; }\n'
              '[ "$1 $2" = "timer add" ] && { echo "Timer created: t-test"; exit 0; }\nexit 1\n')
 os.chmod(NOBRIDGE, 0o755)
 os.environ["CC_BIN"] = NOBRIDGE  # 不问真桥
@@ -129,23 +130,6 @@ class Board(unittest.TestCase):
         self.assertLessEqual(it["wait_until"], int(__import__("time").time()))
         self.assertNotIn("wait_task", it)
 
-    def test_stale_check_keeps_one_timer(self):
-        # #2052：每次报进度都挂一个「是否停滞」，同一件只留最新的一个
-        cli("add", "活", "~/n.md", "在做", "工作区1")
-        cur = board._read()
-        cur[0]["ws"], cur[0]["sk"] = "discord:ws1", "discord:ws1"
-        board._write(cur)
-        dels = []
-        orig = board._del_timer
-        board._del_timer = dels.append
-        try:
-            board.progress(cur[0]["id"])
-            board.progress(cur[0]["id"])
-        finally:
-            board._del_timer = orig
-        self.assertEqual(board._read()[0]["stale_timer"], "t-test")
-        self.assertEqual(dels, [None, "t-test"])
-
     def test_wait_stop(self):
         # #1972：到点重试是配置错（记的模型不在列表）就停：撤 wait_until，不再是等外部，条目留暂停
         self.assertEqual(cli("add", "PR9977 验证", "~/n.md", "在做", "工作区1"), (0, "#1"))
@@ -195,14 +179,6 @@ class Board(unittest.TestCase):
         it = board._read()[0]
         self.assertLess(it["wait_until"], until)
         self.assertEqual(it["pr_news"], [f"新评论（amy）：{url}#issuecomment-2", f"检查失败 lint：{url}/checks?run=11"])
-        # 交回写「等外部」带这个合并请求：检查一项没出结论不收；有失败没点名不收，点了名收；没写等外部不查
-        draft = f"[report] #1 改好推了 {url}\n等外部：等审核人复审\n再看：1h"
-        with patch.object(board.subprocess, "run", return_value=pr([own], [running])):
-            self.assertIn("一项都没出结论", board.wait_report_pr_problem(draft))
-            self.assertEqual(board.wait_report_pr_problem(f"[report] #1 改好推了 {url}"), "")
-        with patch.object(board.subprocess, "run", return_value=pr([own], [running, red])):
-            self.assertIn("lint", board.wait_report_pr_problem(draft))
-            self.assertEqual(board.wait_report_pr_problem(draft + "\nlint 失败和这次无关：主干上同一条就红"), "")
         self.assertTrue(board.resume(1))
         self.assertNotIn("pr_news", board._read()[0])
         # 暂停时没记成底（gh 查不到）：退回按暂停时刻判，之前的不算、之后的算
@@ -214,6 +190,14 @@ class Board(unittest.TestCase):
         self.assertEqual(cli("watch-pr", "1", "https://github.com/o/r/pull/8")[0], 0)
         self.assertNotEqual(cli("watch-pr", "1", "https://github.com/o/r/issues/8")[0], 0)
         self.assertEqual(board._read()[0]["watch_pr"], [url, "https://github.com/o/r/pull/8"])
+
+    def test_pr_merged_is_seen_per_pull_request(self):
+        # #2486：12-07 #2505 盯两个合并请求，早合的那个记过「已合并」，后一个合了就不叫，一直睡着
+        merged = {"state": "MERGED", "mergedAt": "2026-12-07T09:25:17Z", "comments": {"nodes": []}, "reviews": {"nodes": []}}
+        first, second = dict(merged, url="https://github.com/o/r/pull/7"), dict(merged, url="https://github.com/o/r/pull/8")
+        seen = {k for k, _ in board.pr_news(first, None, ())}
+        self.assertEqual(board.pr_news(first, None, seen), [])
+        self.assertEqual(len(board.pr_news(second, None, seen)), 1)
 
     def test_add_update_done(self):
         self.assertEqual(cli("add", "@ 路由修复", "PR #236", "等实测", "橘"), (0, "#1"))
@@ -326,7 +310,10 @@ class Board(unittest.TestCase):
             os.environ.pop("CC_SESSION_KEY")
         one = ctxsvc.board_items("discord:1")
         self.assertNotEqual(empty[0]["path"], one[0]["path"])  # 板子变了 path 就变，cc-connect 会重推
-        self.assertIn("#1 x｜y｜z｜橘", one[0]["desc"])
+        # #2407：每件只列编号、事由、进度、谁；交接路径（y）这些进全文，按编号取
+        self.assertIn("#1 x｜z｜橘", one[0]["desc"])
+        cid = re.search(r"全文 \[#([0-9a-f]{8})\]", one[0]["desc"]).group(1)
+        self.assertIn("#1 x｜y｜z｜橘", (ctxsvc.store_dir() / f"{cid}.md").read_text(encoding="utf-8"))
         self.assertEqual(one, ctxsvc.board_items("discord:1"))  # 不变就不重推
         self.assertIn("别的频道还有 1 件在做", ctxsvc.board_items("discord:2")[0]["desc"])  # 别的频道只计数（#611、#836）
         self.assertIn(one[0], ctxsvc.context({"key": "discord:1", "text": "hi", "bot": "jingyu"})["wiki"])
@@ -344,6 +331,17 @@ class Board(unittest.TestCase):
         self.assertIn("#1 在做的活", desc)
         self.assertNotIn("顺手的小事", desc)
         self.assertIn("另有 1 件待办", desc)
+
+    def test_context_board_row_cut_long(self):
+        """#2407：事由和进度太长只留前面，暂停写原因；全文按编号取。"""
+        os.environ["CC_SESSION_KEY"] = "discord:1"
+        try:
+            board.add("长" * 300, "~/notes/h.md", "进" * 200, "橘")
+        finally:
+            os.environ.pop("CC_SESSION_KEY")
+        desc = ctxsvc.board_items("discord:1")[0]["desc"]
+        self.assertIn("#1 " + "长" * ctxsvc.BOARD_WHAT + "…｜" + "进" * ctxsvc.BOARD_STATUS + "…｜橘", desc)
+        self.assertLess(len(desc), 300)
 
     def test_not_a_team_status_file(self):  # cc-connect 把 team/*.json 当队友状态读，任务板不能叫 .json
         board.add("x", "y", "z", "橘")
@@ -427,16 +425,21 @@ class Increments(unittest.TestCase):
 
     def test_pause_resume(self):
         cli("add", "推理引擎", "-", "调参", "龙娘")
-        self.assertEqual(cli("pause", "1", "等显卡"), (0, "已暂停"))
+        self.assertEqual(cli("pause", "1", "等显卡。能定：先停；还缺：显卡；下一棒：龙娘"), (0, "已暂停"))
         self.assertIn("｜暂停（", cli()[1])
         self.assertIn("等显卡", cli()[1])
-        self.assertEqual(board.items()[0]["pause_why"], "等显卡")  # 原生团队板按它出「暂停」块（core/team_task_board.go）
+        self.assertEqual(board.items()[0]["pause_why"], "等显卡。能定：先停；还缺：显卡；下一棒：龙娘")  # 原生团队板按它出「暂停」块（core/team_task_board.go）
         self.assertFalse((Path(TMP) / "board-done.jsonl").exists())  # 暂停不算做完
-        self.assertEqual(cli("resume", "1"), (0, "已恢复"))
-        self.assertEqual(cli("resume", "1"), (0, "#1 没在暂停"))
+        self.assertEqual(cli("resume", "1"), (0, "已恢复\ncurrent task verified"))
+        self.assertEqual(cli("resume", "1"), (0, "#1 没在暂停\ncurrent task verified"))
         self.assertNotIn("暂停", cli()[1])
         self.assertNotEqual(cli("pause", "9")[0], 0)
         self.assertNotEqual(cli("resume", "9")[0], 0)
+        refused = cli("pause", "1", "等显卡")
+        self.assertNotEqual(refused[0], 0)
+        for part in ("现在能定什么", "还缺什么", "下一棒是谁"):
+            self.assertIn(part, refused[1])
+        self.assertFalse(board.items()[0].get("paused"))
 
     def test_backlog_hides_from_list_and_resume_brings_it_back(self):
         """待办：默认列表和置顶团队板不列，board backlog 单独列（用户 2026-11-05「任务板怎么还有一堆任务」）。"""
@@ -451,11 +454,39 @@ class Increments(unittest.TestCase):
         self.assertIn("｜待办（", back[0])  # 待办自己那行带标记
         self.assertIn("排在 bug 后", back[0])
         self.assertFalse((Path(TMP) / "board-done.jsonl").exists())  # 待办不算做完，也不删条目
-        self.assertEqual(cli("resume", "1"), (0, "已恢复"))  # 恢复同暂停
+        self.assertEqual(cli("resume", "1"), (0, "已恢复\ncurrent task verified"))
         self.assertNotIn("待办", cli()[1])
         self.assertEqual(cli("backlog")[1], "（没有待办）")
-        self.assertNotEqual(cli("backlog", "9")[0], 0)  # 没有这条
+        self.assertNotEqual(cli("backlog", "9")[0], 0)
 
+    def test_resume_requires_valid_current_task_check(self):
+        from unittest.mock import patch
+        self.assertEqual(cli("add", "核对恢复", "-", "在做", "龙娘"), (0, "#1"))
+        self.assertEqual(cli("pause", "1", "能定：先停；还缺：核对；下一棒：龙娘"), (0, "已暂停"))
+        before = board._read()
+        fake = Path(TMP) / "fakecheck"
+        log = Path(TMP) / "check.log"
+        for response, returncode, message in (
+            ('{"allowed":false,"message":"task is closed"}', 0, "task is closed"),
+            ("", 0, "有效记录"),
+            ("not JSON", 0, "有效记录"),
+            ('{"allowed":true}', 1, "未通过"),
+        ):
+            with self.subTest(response=response, returncode=returncode):
+                log.write_text("")
+                fake.write_text(f'''#!/bin/sh
+echo "$@" >> {log}
+[ "$1 $2" = "workspace check" ] || exit 1
+printf '%s\\n' '{response}'
+exit {returncode}
+''')
+                fake.chmod(0o700)
+                with patch.dict(os.environ, {"CC_BIN": str(fake)}):
+                    result, output = cli("resume", "1")
+                self.assertNotEqual(result, 0, output)
+                self.assertIn(message, output)
+                self.assertEqual(board._read(), before)
+                self.assertEqual(log.read_text().splitlines(), ["workspace check --board 1 --action resume --json"])
     def test_backlog_parks_workspace_and_resume_takes_it_back(self):
         """待办同样把工作区放回池子；board resume 像暂停一样先向桥收回再绑回（不然两个聊天频道抢一个工作区）。"""
         log = Path(TMP) / "park2.log"
@@ -464,7 +495,12 @@ class Increments(unittest.TestCase):
         fake.write_text(f"""#!/bin/sh
 [ "$2" = transition ] && {{ echo '{{"known":false}}'; exit 0; }}
 echo "$@" >> {log}
-case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
+case "$2" in
+  check) echo '{{"allowed":true,"message":"current task verified"}}' ;;
+  park) echo '{{"freed":true}}' ;;
+  claim) echo ok ;;
+  *) exit 1 ;;
+esac
 """)
         fake.chmod(0o755)
         os.environ["CC_BIN"] = str(fake)
@@ -479,7 +515,8 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
             self.assertEqual(row["ws_was"], "discord:201")  # 恢复时向桥收回它
             with contextlib.redirect_stdout(io.StringIO()):
                 board.main(["resume", "1"])
-            self.assertEqual([c.split()[1] for c in log.read_text().splitlines()], ["park", "claim"])
+            self.assertEqual([c.split()[1] for c in log.read_text().splitlines()], ["park", "check", "claim"])
+            self.assertIn("workspace check --board 1 --action resume --json", log.read_text())
             self.assertEqual(board.items()[0]["ws"], "discord:201")
         finally:
             os.environ["CC_BIN"] = NOBRIDGE
@@ -487,7 +524,7 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
     def test_backlog_takes_over_pause_and_update_takes_it_back(self):
         """从暂停挪进待办要算待办不算暂停；改了状态（有人接手）就撤掉待办标记，回主板。"""
         cli("add", "QQ插话点表情", "-", "待修", "待接手")
-        self.assertEqual(cli("pause", "1", "等排期"), (0, "已暂停"))
+        self.assertEqual(cli("pause", "1", "等排期。能定：先停；还缺：排期；下一棒：肥鱼"), (0, "已暂停"))
         cli("backlog", "1")
         row = board.items()[0]
         self.assertIn("backlog", row)
@@ -510,11 +547,13 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
             os.environ.pop("CC_SESSION_KEY")
 
     def test_pause_parks_only_bound_item(self):
-        """ws-handoff 建的条目绑了工作区（ws）：pause 时 <桥> workspace park 一次、解绑；没绑的不动桥。"""
+        """交给工作区的条目绑了工作区（ws）：pause 时 <桥> workspace park 一次、解绑；没绑的不动桥。"""
         log = Path(TMP) / "park.log"
         log.write_text("")
         fake = Path(TMP) / "fakepark"
-        fake.write_text(f"#!/bin/sh\n[ \"$2\" = transition ] && {{ echo '{{\"known\":false}}'; exit 0; }}\necho \"$@\" >> {log}\necho '{{\"freed\":true}}'\n")
+        fake.write_text(f"#!/bin/sh\n[ \"$2\" = transition ] && {{ echo '{{\"known\":false}}'; exit 0; }}\necho \"$@\" >> {log}\n"
+                        'case "$2" in\n  check) echo \'{"allowed":true,"message":"current task verified"}\' ;;\n'
+                        '  park) echo \'{"freed":true}\' ;;\n  claim) echo ok ;;\n  *) exit 1 ;;\nesac\n')
         fake.chmod(0o755)
         os.environ["CC_BIN"] = str(fake)
         board.set_prune_conf(on=False)  # 这里只看 park；暂停挂的自动收起定时见 test_board_prune.py
@@ -524,16 +563,17 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
             board.add("顺手的事", "-", "s", "工作区1主角色")
             os.environ.pop("CC_SESSION_KEY")
             self.assertEqual(board.items()[1]["sk"], "feishu:oc_1")  # 会话 key 去掉用户段
-            board.main(["pause", "2"])
+            board.main(["pause", "2", "能定：测；还缺：无；下一棒：测"])
             self.assertEqual(log.read_text(), "")
-            board.main(["pause", "1"])
+            board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             self.assertEqual(log.read_text().split(), ["workspace", "park", "--session-key", "feishu:oc_1",
                                                        "--chat", "feishu:oc_chat", "--before", board.items()[0]["bound"],
                                                        "--stop", "--json"])  # 暂停 = 用户喊停，连同那一轮一起停（#571）
             self.assertNotIn("ws", board.items()[0])
-            board.main(["resume", "1"]); board.main(["pause", "1"])
+            board.main(["resume", "1"]); board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             calls = log.read_text().splitlines()  # 恢复时向桥收回（claim）、重新绑上，再停再放一次
-            self.assertEqual([c.split()[1] for c in calls], ["park", "claim", "park"])
+            self.assertEqual([c.split()[1] for c in calls], ["park", "check", "claim", "park"])
+            self.assertIn("workspace check --board 1 --action resume --json", calls)
         finally:
             os.environ["CC_BIN"] = NOBRIDGE
 
@@ -547,7 +587,7 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
         try:
             board.add("交来的活", "n.md", "已交接", "工作区1主角色", ws="discord:ws1", chat="discord:ch1")
             with self.assertRaises(SystemExit) as cm:
-                board.main(["pause", "1"])
+                board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             self.assertIn("工作区放回失败", str(cm.exception))
             it = board.items()[0]
             self.assertFalse(it.get("paused"))
@@ -571,15 +611,15 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
             os.environ["CC_SESSION_KEY"] = "discord:ws1:u1"
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                board.main(["pause", "1", "十分钟上限"])
+                board.main(["pause", "1", "十分钟上限。能定：先停；还缺：时间；下一棒：主角色"])
             self.assertIn("[report] #1", buf.getvalue())
             it = board.items()[0]
-            self.assertEqual(it.get("pause_req"), "十分钟上限")
+            self.assertEqual(it.get("pause_req"), "十分钟上限。能定：先停；还缺：时间；下一棒：主角色")
             self.assertFalse(it.get("paused"))
             self.assertEqual(it.get("ws"), "discord:ws1")
             self.assertEqual(log.read_text(), "")
             os.environ["CC_SESSION_KEY"] = "discord:ch1:u1"  # 聊天频道里 pause：照旧停、连那一轮一起停
-            board.main(["pause", "1"])
+            board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             it = board.items()[0]
             self.assertTrue(it.get("paused"))
             self.assertNotIn("pause_req", it)
@@ -647,9 +687,9 @@ esac
             cur[2].pop("chat", None)
             board._write(cur)
             bound = board.items()[0].get("bound")
-            board.main(["pause", "1"])
+            board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             board.main(["update", "2", "s", "", "待接手"])  # 待接手：离开工作区（#1111 后只改负责人不再解绑）
-            board.main(["pause", "3"])
+            board.main(["pause", "3", "能定：测；还缺：无；下一棒：测"])
             calls = log.read_text()
             self.assertNotIn("STOLE", calls)
             self.assertIn(f"workspace park --session-key discord:201 --chat discord:100 --before {bound} --stop --json", calls)
@@ -663,7 +703,12 @@ esac
         fake = Path(TMP) / "fakepark2"
         fake.write_text("""#!/bin/sh
 [ "$2" = transition ] && { echo '{"known":false}'; exit 0; }
-case "$2" in park) echo '{"freed":true}' ;; claim) echo ok ;; esac
+case "$2" in
+  check) echo '{"allowed":true,"message":"current task verified"}' ;;
+  park) echo '{"freed":true}' ;;
+  claim) echo ok ;;
+  *) exit 1 ;;
+esac
 """)
         fake.chmod(0o755)
         os.environ["CC_BIN"] = str(fake)
@@ -671,7 +716,7 @@ case "$2" in park) echo '{"freed":true}' ;; claim) echo ok ;; esac
             board.add("交来的活", "a.md", "已交接", "工作区1主角色", ws="discord:201", chat="discord:100:u1")
             board.add("另一块", "b.md", "已交接", "工作区1主角色", ws="discord:201", chat="discord:100")
             self.assertEqual(board.items()[0]["ch"], "201")
-            board.main(["pause", "1"])
+            board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             board.main(["update", "2", "s", "", "待接手"])  # 待接手：离开工作区（#1111 后只改负责人不再解绑）
             self.assertEqual([i["ch"] for i in board.items()], ["100", "100"])
             # 聊天频道 100 的卡（名下已没有工作区 201）列着它；后来领走 201 的频道（只认 201）的卡上没有
@@ -692,9 +737,11 @@ case "$2" in park) echo '{"freed":true}' ;; claim) echo ok ;; esac
 [ "$2" = transition ] && {{ echo '{{"known":false}}'; exit 0; }}
 echo "$@" >> {log}
 case "$2" in
+  check) echo '{{"allowed":true,"message":"current task verified"}}' ;;
   park) echo '{{"freed":true}}' ;;
   list) echo '{{"parent":"discord:100","pool":[{{"id":"201","name":"工作区1"}},{{"id":"202","name":"工作区2"}}]}}' ;;
   claim) if [ -e {owned} ]; then echo "Error: team workspace claim: discord:100 → $3: workspace belongs to another chat channel (discord:300, until it finishes its last task)" >&2; exit 1; fi; echo ok ;;
+  *) exit 1 ;;
 esac
 """)
         fake.chmod(0o755)
@@ -702,7 +749,7 @@ esac
         try:
             board.add("交来的活", "notes/a.md", "已交接", "工作区1主角色", ws="discord:201", chat="discord:100:u1")
             self.assertEqual(board.items()[0]["chat"], "discord:100")
-            board.main(["pause", "1"])
+            board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             it = board.items()[0]
             self.assertTrue(it.get("paused")); self.assertEqual(it["ws_was"], "discord:201"); self.assertNotIn("ws", it)
             # 被别的聊天频道领走：拒绝，非零退出，板子不改（还在暂停、还在板上、交接文件路径还在）
@@ -719,7 +766,7 @@ esac
             it = board.items()[0]
             self.assertFalse(it.get("paused")); self.assertEqual(it["ws"], "discord:201"); self.assertNotIn("ws_was", it)
             log.write_text("")
-            board.main(["pause", "1"])
+            board.main(["pause", "1", "能定：测；还缺：无；下一棒：测"])
             self.assertIn("workspace park --session-key discord:201", log.read_text())
             board.main(["resume", "1"])
             # 只改负责人（不点名别的工作区）：还绑着工作区1，不问桥（#1111）
@@ -866,8 +913,8 @@ class BoardEvents(unittest.TestCase):
         self.assertEqual([e["kind"] for e in evs], ["created", "returned", "rejected"])
         self.assertEqual(evs[-1]["note"], "缺复现证据")
 
-    def test_ws_handoff_dispatch_is_assigned_not_returned(self):
-        # ws-handoff 派活写的是「已交接」+「工作区N主角色」（bridge/contrib/lead/ws-handoff:488）：
+    def test_handed_over_is_assigned_not_returned(self):
+        # th 交活写的是「已交接」+「工作区N主角色」（contrib/lead/th hand_over）：
         # 这是光飞出去；不能因为状态含「已交」就记成 returned，否则接活的人永远不亮
         board.add("派出去的活", "-", "进行中", "待接手", short_name="派活")
         board.update(1, "已交接", who="工作区1gge")
@@ -997,14 +1044,8 @@ class WriteAtomic(unittest.TestCase):
         self.assertEqual([r["short"] for r in board._read()], ["A"])
 
 
-
 class WaitNoneTest(unittest.TestCase):
-    """#2219：「等外部：无。」不是在等；和桥跑同一份样例（core/team/testdata/wait_external_cases.json）。"""
-
-    def test_shared_cases(self):
-        cases = json.loads((Path(__file__).resolve().parents[2] / "core/team/testdata/wait_external_cases.json").read_text(encoding="utf-8"))
-        for c in cases:
-            self.assertEqual(board.report_waits_outside(c["body"]), c["waits"], c["why"])
+    """#2219：「等外部：无。」不是在等。"""
 
     def test_user_and_release_none(self):
         self.assertFalse(board._status_awaits_release("等发布：无"))

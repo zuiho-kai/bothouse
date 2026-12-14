@@ -109,6 +109,16 @@ func TestWorkspaceReportCarriesDocuments(t *testing.T) {
 	}
 	e.noteWorkspaceFiles(exitWSKey, []FileAttachment{{MimeType: "text/csv", Data: []byte("a,b"), FileName: "bench.csv"}})
 	e.forwardWorkspaceExit(p, exitWSKey, "[report] #36 背景：你让我检查那个合并请求。\n完成中文审查报告，列出两个 P2 问题。\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n- 改：产出中文审查报告 —— 已完成，报告路径 "+doc+"。")
+	inputWait(t, func() bool { return e.heldReportFor(36) != nil })
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("unverified report reached the chat: %q", got)
+	}
+	if got := p.filesTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("unverified files reached the chat: %v", got)
+	}
+	if err := e.deliverHeldReport(e.heldReportFor(36).Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
 	inputWait(t, func() bool { return len(p.filesTo("discord:chat1")) == 2 })
 	got := p.filesTo("discord:chat1")
 	if got[0] != "bench.csv" || got[1] != filepath.Base(doc) {
@@ -246,7 +256,7 @@ func TestExitFilesForDedupVideosAndKeepFinal(t *testing.T) {
 	})
 }
 
-// #1097 (11-24): the lead releases a held text [report] with `ws-pass --verdict` and no attachments;
+// #1097 (11-24): the lead releases a held text [report] with `th ok` and no attachments;
 // the deliverable the workspace handed back must follow the text into the chat channel. #1095 used
 // no --file, said 「两份英文定稿和中文对照已写好」 and named the file in its details; the text went out
 // alone (「你没发我定稿啊 为什么会这样」).
@@ -262,7 +272,7 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 	}
 	cases := []struct {
 		name  string
-		sent  []FileAttachment // what ws-up --report --file sent in the workspace before the exit
+		sent  []FileAttachment // what was sent in the workspace before the exit
 		body  string
 		files []string
 		block bool // the lead may not pass it as text alone (heldReportReviewProblem)
@@ -308,9 +318,11 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 			e.noteWorkspaceFiles(exitWSKey, c.sent)
 			exitByCommand(t, e, exitWSKey, c.body)
 			inputWait(t, func() bool { return e.heldReportFor(7) != nil })
-			// 12-01 「所有成品一出来就先贴给你，标『验收中』」: the files reach the chat at hold, before the verdict.
-			if got := p.filesTo("discord:chat1"); strings.Join(got, ",") != strings.Join(c.files, ",") {
-				t.Fatalf("files shown 验收中 at hold = %v, want %v", got, c.files)
+			if got := p.sentTo("discord:chat1"); len(got) != 0 {
+				t.Fatalf("unverified report reached the chat: %q", got)
+			}
+			if got := p.filesTo("discord:chat1"); len(got) != 0 {
+				t.Fatalf("unverified files reached the chat: %v", got)
 			}
 			if why := e.heldReportReviewProblem(e.heldReportFor(7)); (why != "") != c.block {
 				t.Fatalf("review problem = %q, want blocked=%v", why, c.block)
@@ -323,18 +335,31 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 			}
 			inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) >= 1 })
 			posts := p.sentTo("discord:chat1")
-			passed := posts[len(posts)-1]
+			passed := posts[0]
 			t.Logf("chat post:\n%s", passed)
-			// #1982: what 「给你的」 names reaches the user in the post itself, not only the forum details.
 			if _, give, ok := strings.Cut(c.body, "给你的："); ok {
-				if u := exitURLRe.FindString(strings.SplitN(give, "\n", 2)[0]); u != "" && !strings.Contains(passed, u) {
-					t.Fatalf("the chat post lacks 「给你的」 %s: %q", u, passed)
+				if u := exitURLRe.FindString(strings.SplitN(give, "\n", 2)[0]); u != "" {
+					if n := strings.Count(strings.Join(posts, "\n"), u); n != 1 {
+						t.Fatalf("「给你的」 %s count in chat posts = %d, want 1; posts=%q", u, n, posts)
+					}
+					if !strings.Contains(passed, u) {
+						t.Fatalf("pass post lost 「给你的」 %s: %q", u, passed)
+					}
 				}
 			}
 			if len(c.files) > 0 {
 				inputWait(t, func() bool { return len(p.filesTo("discord:chat1")) == len(c.files) })
 			}
 			time.Sleep(50 * time.Millisecond) // nothing more may follow
+			wantPosts := 1
+			for _, name := range c.files {
+				if isVideoFile(FileAttachment{FileName: name}) {
+					wantPosts++
+				}
+			}
+			if got := len(p.sentTo("discord:chat1")); got != wantPosts {
+				t.Fatalf("chat posts = %d, want %d", got, wantPosts)
+			}
 			if got := p.filesTo("discord:chat1"); strings.Join(got, ",") != strings.Join(c.files, ",") {
 				t.Fatalf("files posted with the passed report = %v, want %v", got, c.files)
 			}

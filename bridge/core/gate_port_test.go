@@ -117,8 +117,8 @@ func TestApplyWizardMovesOffTakenGatePort(t *testing.T) {
 	if gateStarts(dataDir) != 1 {
 		t.Fatalf("starts = %d", gateStarts(dataDir))
 	}
-	if !sameDir(gateWhoami(), dataDir) {
-		t.Fatalf("/whoami = %q, want %s", gateWhoami(), dataDir)
+	if !sameDir(gateWhoami(localGateAddr()), dataDir) {
+		t.Fatalf("/whoami = %q, want %s", gateWhoami(localGateAddr()), dataDir)
 	}
 }
 
@@ -264,6 +264,7 @@ func TestDSHOpenMovesOffTakenGatePort(t *testing.T) {
 	defer g.Stop()
 
 	m := &ManagementServer{wizardStore: store, wizardDataDir: dataDir}
+	ownDSHWikiImports(t, m)
 	// Run before g.Stop and TempDir cleanup: the CI timeout otherwise loses the
 	// child state and Python traceback needed to distinguish startup from ownership.
 	defer func() {
@@ -283,7 +284,7 @@ func TestDSHOpenMovesOffTakenGatePort(t *testing.T) {
 			t.Logf("gate child: pid=%d exited=%t", g.cmd.Process.Pid, childExited)
 		}
 		g.mu.Unlock()
-		t.Logf("gate starts=%d whoami=%q expected=%q", gateStarts(dataDir), gateWhoami(), dataDir)
+		t.Logf("gate starts=%d whoami=%q expected=%q", gateStarts(dataDir), gateWhoami(localGateAddr()), dataDir)
 		log, err := os.ReadFile(g.logPath())
 		t.Logf("gate.log (read error=%v):\n%s", err, log)
 	}()

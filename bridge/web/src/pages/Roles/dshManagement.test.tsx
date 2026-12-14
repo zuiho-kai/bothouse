@@ -12,7 +12,7 @@ declare const process: { env: Record<string, string | undefined> };
 const mocks = vi.hoisted(() => ({ roles: vi.fn(), members: vi.fn(), routes: vi.fn(), options: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), status: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }) }));
 vi.mock('@/api/roles', () => ({ listRoles: mocks.roles, restartRole: vi.fn(), setRolePaused: vi.fn() }));
-vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, getDSHModelRoutes: mocks.routes, getDSHCliOptions: mocks.options, createDSHMember: mocks.create, updateDSHMember: mocks.update, deleteDSHMember: mocks.remove }));
+vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, getDSHModelRoutes: mocks.routes, getDSHCliOptions: mocks.options, createDSHMember: mocks.create, updateDSHMember: mocks.update, deleteDSHMember: mocks.remove, getDSHSummary: vi.fn(async () => { throw new Error('x'); }), dshStatus: () => 'running', connectedSources: () => [] }));
 vi.mock('@/api/wizard', async original => ({ ...await original<object>(), getDSHStatus: mocks.status }));
 vi.mock('@/pages/Setup/DSHSetup', () => ({ default: () => <div>INSTALL WIZARD</div> }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -58,7 +58,8 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
   await change(select('dshManage.provider'), route!.provider); await change(select('dshManage.model'), route!.models[0].id);
   await clickText('common.save');
   expect(mocks.update).toHaveBeenCalledWith(editable!.id, expect.objectContaining({ model: { provider: route!.provider, model: route!.models[0].id } }));
-  await clickText('dshManage.add');
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="roles-add"]')!.click());
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="roles-add-dsh"]')!.click());
   await change(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!, 'contract-codex');
   await change(select('dshManage.type'), 'codex'); await flush();
   const cliModel = fixture.cliOptions.model!.options[0];
@@ -71,6 +72,24 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.useRealTimers(); });
 
 describe('DSH member management', () => {
+  it.each(['dsh', 'antigravity', 'gemini', 'kimi'])('preserves the displayed CLI type when editing a %s member', async cli => {
+    mocks.members.mockResolvedValue({ members: [{ ...member('managed'), cli }] });
+    await render(<RoleList />);
+    await clickText('dshManage.edit');
+    expect(select('dshManage.type').value).toBe(cli);
+    await clickText('common.save');
+    expect(mocks.update).toHaveBeenCalledWith('managed', expect.objectContaining({ cli }));
+  });
+  it('offers antigravity and dsh choices while keeping Codex capability probing', async () => {
+    await render(<DSHAdd lang="en" onBack={() => {}} />);
+    const typeSelect = select('dshManage.type');
+    expect([...typeSelect.options].map(o => o.value)).toEqual(['', 'dsh', 'codex', 'claude', 'antigravity']);
+    await change(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!, 'agy');
+    await change(typeSelect, 'antigravity');
+    expect(document.body.textContent).toContain('dshManage.cliHint');
+    await clickText('common.save');
+    expect(mocks.create).toHaveBeenCalledWith({ name: 'agy', persona: '', cli: 'antigravity' });
+  });
   it('shows saved Codex settings separately from the current model and labels the native route', async () => {
     mocks.members.mockResolvedValue({ members: [
       { ...member('managed'), cli: 'codex', cliConfig: { model: 'saved-model', reasoningEffort: 'high' }, apply: { timing: 'next_turn', status: 'pending' } },
@@ -158,7 +177,7 @@ describe('DSH member management', () => {
     await render(<RoleList />); expect(container.textContent).toContain('暂无角色配置');
     mocks.roles.mockImplementationOnce(() => new Promise(() => {}));
     await act(async () => window.dispatchEvent(new Event('cc:refresh')));
-    expect(container.textContent).toContain('暂无角色配置'); expect(container.querySelector('[aria-hidden=true]')).toBeNull();
+    expect(container.textContent).toContain('暂无角色配置'); expect(container.querySelector('.animate-pulse')).toBeNull();
     act(() => root.unmount()); const n = mocks.roles.mock.calls.length;
     await act(async () => { vi.advanceTimersByTime(30000); }); expect(mocks.roles).toHaveBeenCalledTimes(n);
     root = undefined as unknown as Root;

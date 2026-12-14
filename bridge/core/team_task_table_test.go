@@ -129,7 +129,7 @@ func TestTeamTaskTableShowsLastProgressAndOneLiveRowPerWorkspace(t *testing.T) {
 		// An older item in the same workspace that moved within the hour: still not the one running.
 		{ID: 60, What: "QQ卡顿治理", Short: "QQ卡顿治理", Status: "进行中", WS: "discord:ws1", Chat: "discord:main",
 			Bound: now.Add(-50 * time.Minute).UTC().Format(time.RFC3339Nano), At: now.Add(-30 * time.Minute).Format("01-02 15:04")},
-		// Bound 14 hours ago with a ws-up report 3 minutes ago: alive, shown as how long it has run.
+		// Bound 14 hours ago with a th back report 3 minutes ago: alive, shown as how long it has run.
 		{ID: 55, What: "conest同步验收", Short: "conest同步验收", Status: "进行中", WS: "discord:ws3", Chat: "discord:main",
 			Bound: now.Add(-14 * time.Hour).UTC().Format(time.RFC3339Nano), At: now.Add(-14 * time.Hour).Format("01-02 15:04"), ProgressAt: float64(now.Add(-3 * time.Minute).Unix())},
 		{ID: 61, What: "重试层定位", Short: "重试层定位", Status: "进行中", WS: "discord:ws4", Chat: "discord:main",
@@ -139,7 +139,7 @@ func TestTeamTaskTableShowsLastProgressAndOneLiveRowPerWorkspace(t *testing.T) {
 	want := strings.Join([]string{
 		"**工作区 3**",
 		"  🟢 工作区1 · 肥鱼并行推进 · 已做 5分钟",
-		// #1492 N5: 上次进展 is the workspace's (ws-up report, binding), not the lead's board edit (At).
+		// #1492 N5: 上次进展 is the workspace's (th back report, binding), not the lead's board edit (At).
 		"  ⚠ 工作区1 · 可选模块 · 上次进展 13小时前 · 卡住",
 		"  ⚠ 工作区1 · QQ卡顿治理 · 上次进展 50分钟前 · 没在跑",
 		"  🟢 工作区3 · conest同步验收 · 已做 14小时",

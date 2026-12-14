@@ -79,11 +79,10 @@ const (
 )
 
 type turnResumePlan struct {
-	entry     TurnJournalEntry
-	action    turnResumeAction
-	stopText  string
-	reason    string
-	countBump bool // entry.NoProgressCount was raised (a handed-off resume never took over)
+	entry    TurnJournalEntry
+	action   turnResumeAction
+	stopText string
+	reason   string
 }
 
 // turnResumeEnv is what planTurnResumes asks the engine.
@@ -94,6 +93,8 @@ type turnResumeEnv struct {
 	timerWillRerun func(jobID string) bool
 	// repliedBetween: the entry's session got an assistant reply in [from, to).
 	repliedBetween func(en TurnJournalEntry, from, to time.Time) bool
+	// answered: a finished turn answered this platform message (answered_messages.go).
+	answered func(messageID string) bool
 	// watchStopped: the assignment this turn worked on was stopped (closed, or given up
 	// after repeated failures); returns the watch title, or "".
 	watchStopped func(en TurnJournalEntry) string
@@ -127,6 +128,14 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 			// a stopped assignment came back after a bridge restart).
 			plans = append(plans, turnResumePlan{entry: en, action: turnResumeDrop, reason: "assignment stopped: " + env.watchStopped(en)})
 		default:
+			if en.Held {
+				// Its messages never had a turn of their own, so a reply on the chat says nothing
+				// about them: each is judged by its own id (#2534).
+				if en.dropAnswered(env.answered); len(en.HeldMessages) == 0 {
+					plans = append(plans, turnResumePlan{entry: en, action: turnResumeDrop, reason: "its messages were answered"})
+					continue
+				}
+			}
 			candidates = append(candidates, en)
 		}
 	}
@@ -136,15 +145,23 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 	for i, en := range candidates {
 		newest[turnAuthorizationGroup(en)] = i
 	}
-	folded := map[int][]string{}
+	folded, foldedIDs := map[int][]string{}, map[int][]string{} // messages, and the id of each
+	fold := func(n int, msgs, ids []string) {
+		folded[n] = append(folded[n], msgs...)
+		foldedIDs[n] = append(foldedIDs[n], pairIDs(msgs, ids)...)
+	}
 	for i, en := range candidates {
 		if n := newest[turnAuthorizationGroup(en)]; n != i {
 			if en.BackgroundWork != "" {
-				folded[n] = append(folded[n], "（桥重启停掉了这个会话派出去、还没交回的后台活："+en.BackgroundWork+"。先核对它已写出的产物，没做完的接着做或重新派出）")
-			} else if en.LastUserMessage != "" {
-				folded[n] = append(folded[n], en.LastUserMessage)
+				fold(n, []string{"（桥重启停掉了这个会话派出去、还没交回的后台活：" + en.BackgroundWork + "。先核对它已写出的产物，没做完的接着做或重新派出）"}, nil)
+			} else if en.LastUserMessage != "" && !en.Held {
+				fold(n, []string{en.LastUserMessage}, []string{en.MessageID})
 			}
-			folded[n] = append(folded[n], en.QueuedMessages...)
+			if en.Held {
+				fold(n, en.HeldMessages, en.QueuedMessageIDs)
+			} else {
+				fold(n, en.QueuedMessages, en.QueuedMessageIDs)
+			}
 			plans = append(plans, turnResumePlan{entry: en, action: turnResumeDrop, reason: "older entry on the same chat, folded into the newest"})
 		}
 	}
@@ -153,7 +170,15 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 			continue
 		}
 		if f := folded[i]; len(f) > 0 {
-			en.QueuedMessages = append(append([]string{}, f...), en.QueuedMessages...)
+			if en.Held {
+				en.HeldMessages = append(append([]string{}, f...), en.HeldMessages...)
+				en.QueuedMessageIDs = append(append([]string{}, foldedIDs[i]...), en.QueuedMessageIDs...)
+				en.dropAnswered(env.answered) // the same message held twice goes out once
+			} else {
+				ids := pairIDs(en.QueuedMessages, en.QueuedMessageIDs)
+				en.QueuedMessages = append(append([]string{}, f...), en.QueuedMessages...)
+				en.QueuedMessageIDs = append(append([]string{}, foldedIDs[i]...), ids...)
+			}
 		}
 		p := turnResumePlan{entry: en, action: turnResumeDeliver}
 		from := en.InterruptedAt
@@ -168,15 +193,11 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 		case (en.Trigger == TurnTriggerTimer || en.Trigger == TurnTriggerWorkspace) && en.TimerJobID != "" &&
 			env.timerWillRerun != nil && env.timerWillRerun(en.TimerJobID):
 			p.action, p.reason = turnResumeDrop, "the timer re-runs the job itself"
-		case env.repliedBetween != nil && env.repliedBetween(en, from, env.startTime):
+		case !en.Held && env.repliedBetween != nil && env.repliedBetween(en, from, env.startTime):
 			p.action, p.reason = turnResumeDrop, "a reply came after the interruption"
 		default:
-			if !en.ResumedAt.IsZero() {
-				// Handed off to a resume that never took over (still queued when
-				// the bridge went down): that resume counts as one without progress.
-				p.entry.NoProgressCount++
-				p.countBump = true
-			}
+			// An entry handed to a resume that never started (ResumedAt set, still here) ran
+			// nothing, so it is not a resume without progress (#2534).
 			if p.entry.NoProgressCount >= turnResumeMaxNoProgress {
 				p.action, p.stopText, p.reason = turnResumeStop, turnResumeStopNoProgress, "no progress"
 			} else if env.now.Sub(latest) > turnResumeMaxAge {
@@ -241,6 +262,8 @@ func turnResumeMessageSummary(s string) string {
 	for i, line := range lines {
 		if line == voiceNoteMark {
 			lines[i] = ""
+		} else if rest, ok := strings.CutPrefix(line, latestMark); ok {
+			lines[i] = strings.TrimSpace(rest) // #2897: the hand-off showed 「在做：（最新，回这条） …」
 		}
 	}
 	// #1327 follow-up: the entry prepends the message IDs and the native quoted
@@ -285,12 +308,18 @@ func turnResumeOneLine(s string, n int) string {
 
 // agentResumesSessions: agents whose session id resumes the old context
 // (Claude --resume, Codex resume). Others get the original message in full.
+// Read from cliTraitTable (cli_traits.go).
 func agentResumesSessions(agentType string) bool {
-	switch agentType {
-	case "claudecode", "codex":
-		return true
-	}
-	return false
+	return cliTraitTable[agentType].ResumesSession
+}
+
+// turnResumesSession: the turn's agent session can be picked up again by id, by
+// the CLI's trait (Claude --resume, Codex resume) or because the running session
+// said so (en.AgentCanResume: an ACP server such as DSH advertised session/resume).
+// #2897: DSH only had the runtime capability, not a trait row, so every resume of
+// it went to a fresh session with the original text re-sent.
+func turnResumesSession(en TurnJournalEntry) bool {
+	return agentResumesSessions(en.AgentType) || en.AgentCanResume
 }
 
 // ResumeInterruptedTurns resumes the turns an earlier process left in the
@@ -301,21 +330,48 @@ func (e *Engine) ResumeInterruptedTurns() {
 	if j == nil {
 		return
 	}
+	startTurnSupervisor(e) // the scan also checks running turns' liveness (turn_liveness.go)
 	// M1: agent processes an earlier bridge left behind (parent gone) first,
 	// journal or not: a failed write, a deleted entry or a turn that ended
 	// during the downtime still leaves orphans. Once per dataDir.
 	reapStrayAgentProcesses(e.dataDir, StartTime)
 	entries := j.Inherited()
-	if len(entries) == 0 {
+	// #2481: a chat a retiring process still runs a turn on is its own until it lets go.
+	entries, deferred := splitPeerEntries(e, entries)
+	deferToPeer(e, deferred)
+	markInheritedTaken(e, entries)
+	resumeEntries(e, entries)
+	if len(handoverPeerStates(e.dataDir)) > 0 {
+		startHandoverTakeover(e) // what they leave later is taken over, and their files go
+	}
+}
+
+// resumeEntries plans and runs the resume of entries (inherited at start, or taken over from a
+// retiring process later).
+func resumeEntries(e *Engine, entries []TurnJournalEntry) {
+	j := e.turnJournalStore()
+	if j == nil || len(entries) == 0 {
 		return
 	}
-
+	// #2885: a turn that broke off on its own (not the restart) is the break
+	// supervisor's, at start as at the break.
+	rest := entries[:0:0]
+	for _, en := range entries {
+		if brokenTurnIsBreak(en) && !en.Held && en.BackgroundWork == "" && en.ResumedAt.IsZero() {
+			superviseBroken(e, en.TurnID)
+			continue
+		}
+		rest = append(rest, en)
+	}
+	entries = rest
+	answered := readAnswered(e.dataDir, e.name)
 	plans := planTurnResumes(entries, turnResumeEnv{
 		now:            time.Now(),
 		startTime:      StartTime,
 		timerWillRerun: e.timerWillRerun,
 		repliedBetween: e.repliedBetween,
 		watchStopped:   e.watchStoppedFor,
+		answered:       func(id string) bool { return answered[id] },
 	})
 	var deliveries []TurnJournalEntry
 	for _, p := range plans {
@@ -340,7 +396,8 @@ func (e *Engine) ResumeInterruptedTurns() {
 		case turnResumeDeliver:
 			if _, err := j.Update(en.TurnID, func(x *TurnJournalEntry) {
 				x.NoProgressCount = en.NoProgressCount
-				x.QueuedMessages = en.QueuedMessages // older entries folded in (they are deleted above)
+				// older entries folded in (they are deleted above), answered held messages out
+				x.QueuedMessages, x.HeldMessages, x.QueuedMessageIDs = en.QueuedMessages, en.HeldMessages, en.QueuedMessageIDs
 			}); err != nil {
 				slog.Warn("turn resume: update failed", "turn", en.TurnID, "error", err)
 			}
@@ -415,7 +472,9 @@ func (e *Engine) turnResumeNotify(en TurnJournalEntry, text string) error {
 	if e.turnResumeHooks.notify != nil {
 		return e.turnResumeHooks.notify(en, text)
 	}
-	return e.SendToSession(en.SessionKey, text)
+	// The routine 「接着做」 line is a bridge notice (12-07 20:16–20:34 the quant channel got 8);
+	// the stop lines that need a person (需要人看) stay in the chat itself.
+	return e.SendToSessionWithOptions(en.SessionKey, text, nil, nil, SendOptions{Notice: turnResumeNoticeLine(text)})
 }
 
 // deliverTurnResume resumes one entry: its platform ready, the old agent
@@ -461,9 +520,19 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			return
 		}
 	}
+	if ProcessRetiring() {
+		slog.Info("turn resume: left to the newer process", "turn", en.TurnID, "key", en.InteractiveKey)
+		return
+	}
 	reap := e.turnResumeHooks.reap
 	if reap == nil {
 		reap = e.reapTurnOrphan
+	}
+	// #2885: a break of this process left its agent to the live session (it
+	// stopped or reuses it); only an earlier process's leftovers are reaped.
+	liveBreak := brokenTurnIsBreak(en) && !j.isInherited(en.TurnID)
+	if liveBreak {
+		reap = func(TurnJournalEntry) error { return nil }
 	}
 	if err := reap(en); err != nil {
 		// Two processes on one agent session would corrupt it: do not resume.
@@ -480,11 +549,34 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 		slog.Warn("turn resume: authorization denied after orphan cleanup", "turn", en.TurnID, "error", err)
 		return
 	}
-	resumable := agentResumesSessions(en.AgentType) && e.restoreResumeSession(en)
+	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)
 	fallback := ""
 	if resumable {
 		fallback = buildTurnResumePrompt(en, true)
+	}
+	notice := turnResumeNotice
+	if brokenTurnIsBreak(en) && !en.Held {
+		// #2885: it broke off on its own; say why, never the original message
+		// again on a resumed session, and keep the next turn from asking
+		// whether to go on (the session's interrupted mark).
+		prompt = buildBrokenResumePrompt(en, !resumable)
+		fallback = ""
+		if resumable {
+			fallback = buildBrokenResumePrompt(en, true)
+		}
+		notice = brokenResumeNotice(en)
+		clearSessionInterrupted(e, en)
+	}
+	if en.Held { // #2481: it never ran; send the held messages themselves
+		prompt, fallback = buildHeldTurnPrompt(en), ""
+		if resumable {
+			fallback = prompt
+		}
+	}
+	noProgress := en.NoProgressCount + 1 // #16: carried on the chain; only progress clears it
+	if en.Held {
+		noProgress = en.NoProgressCount // its first run is not a resume
 	}
 	silent := true
 	job := &TimerJob{
@@ -502,7 +594,7 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			resumedFrom:   en.TurnID,
 			trigger:       en.Trigger,
 			timerJobID:    en.TimerJobID,
-			noProgress:    en.NoProgressCount + 1, // #16: carried on the chain; only progress clears it
+			noProgress:    noProgress,
 			fallback:      fallback,
 		},
 	}
@@ -521,16 +613,16 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			slog.Warn("turn resume: authorization changed before delivery", "turn", en.TurnID, "error", err)
 			return
 		}
-		if !noticed && e.turnResumeHooks.deliver == nil {
-			if err := e.turnResumeNotify(en, turnResumeNotice); err != nil {
+		if !noticed && !en.Held && e.turnResumeHooks.deliver == nil {
+			if err := e.turnResumeNotify(en, notice); err != nil {
 				slog.Debug("turn resume: notice failed", "turn", en.TurnID, "error", err)
 			} else {
 				noticed = true
+				notifyResumeOwnerChat(e, en)
 			}
 		}
-		// ResumedAt marks the hand-off (a resume still queued when the bridge
-		// goes down counts as one without progress at the next start); a
-		// delivery that failed is rolled back so it is not counted.
+		// ResumedAt marks the hand-off (a held entry being delivered takes no more
+		// messages); a delivery that failed is rolled back.
 		e.markTurnResumed(en.TurnID, time.Now())
 		err := e.runTurnResumeTimed(en, job, deliver)
 		if err == nil || errors.Is(err, errTurnResumeTimedOut) {
@@ -706,7 +798,7 @@ func (e *Engine) takeResumeFirstError(state *interactiveState, errMsg string, ch
 // bridge keeps the turn for the next start; capacity and prompt-too-long have
 // their own retries (runTurnWithCapacityRetry / retryFreshOnPromptTooLong).
 func (e *Engine) resumeErrorExcluded(errMsg string) bool {
-	return e.isStoppingForJournal() || isModelCapacityError(errMsg) || isPromptTooLongError(errMsg)
+	return e.isStoppingForJournal() || isModelCapacityError(errMsg) || isPromptTooLongError(errMsg) || isIncompleteUpstreamStream(errMsg)
 }
 
 func (s *interactiveState) takeResumeFailed() (string, *queuedMessage) {

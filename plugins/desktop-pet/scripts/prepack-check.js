@@ -57,6 +57,9 @@ const stripJsonc = (s) => {
 const required = [
   'lib/index.js', // 宿主半侧
   'lib/client.js', // 浏览器半侧
+  'lib/overlay.js',
+  'assets/overlay/index.html',
+  'assets/overlay/style.css',
   'lib/types/index.d.ts', // 宿主类型声明
   'lib/types/client/index.d.ts', // 客户端类型声明
   'cordis.patch.yml', // bundle patch（挂载声明）

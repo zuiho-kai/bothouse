@@ -89,7 +89,7 @@ var ConfigPath string
 
 type Config struct {
 	UsagePrices map[string]core.TokenPrice `toml:"usage_prices"`
-	// TurnSpendCap: USD one cron / timer / workspace turn may cost before it is stopped; unset = built-in (1 / 5 / 20).
+	// TurnSpendCap: USD one cron / timer / workspace turn may cost before it is stopped; unset = no cap.
 	TurnSpendCap   core.TurnSpendCaps `toml:"turn_spend_cap"`
 	DataDir        string             `toml:"data_dir"` // session store directory, default ~/.cc-connect
 	AttachmentSend string             `toml:"attachment_send"`
@@ -122,6 +122,8 @@ type Config struct {
 	Management ManagementConfig `toml:"management"`
 	Plugins    PluginsConfig    `toml:"plugins"`
 	Gate       GateConfig       `toml:"gate"`
+	// ChannelIsolation: per-channel memory and context isolation (default off; rules in <data_dir>/channel_isolation.json).
+	ChannelIsolation ChannelIsolationConfig `toml:"channel_isolation"`
 	// ReplyCheck: the reply-exit fact check (contrib/hooks/reply-check.py, #2259). The hook reads this section of
 	// config.toml itself on every reply; the bridge only shows and flips the switch.
 	ReplyCheck ReplyCheckConfig `toml:"reply_check"`
@@ -139,9 +141,16 @@ type Config struct {
 	Hooks           []HookConfig    `toml:"hooks"`
 	IdleTimeoutMins *int            `toml:"idle_timeout_mins,omitempty"`  // max minutes between consecutive agent events; 0 = no timeout; default 120
 	MaxTurnTimeMins *int            `toml:"max_turn_time_mins,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
+	// ModelAliases: short names /model accepts for a full model ID, bridge-wide (core/model_alias.go),
+	// e.g. astra = "gpt-6.3-astra". A new model generation only changes this table.
+	ModelAliases map[string]string `toml:"model_aliases"`
 	// TeamWatchCheckMins: minutes after a handoff before the watch looks at the workspace
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`
+	// TeamWatchCheckMinMins / TeamWatchCheckMaxMins: the bounds (minutes) of the check time a
+	// workspace estimates for its own task. Unset or <= 0 = 3 / 30.
+	TeamWatchCheckMinMins *int `toml:"team_watch_check_min_mins,omitempty"`
+	TeamWatchCheckMaxMins *int `toml:"team_watch_check_max_mins,omitempty"`
 	// WorkspaceIdleTimeoutMins controls the workspace idle reaper timeout
 	// (multi-workspace mode) for every engine in the process. 0 disables
 	// reaping. Default: 15 minutes. Defined as a top-level (process-global)
@@ -222,7 +231,7 @@ type GitHubRuleConfig struct {
 // BridgeConfig controls the WebSocket bridge for external platform adapters.
 type BridgeConfig struct {
 	Enabled     *bool    `toml:"enabled"`                // default false
-	Host        string   `toml:"host,omitempty"`         // listen address; empty means all interfaces
+	Host        string   `toml:"host,omitempty"`         // listen address; empty = this machine only (127.0.0.1), "0.0.0.0" = all interfaces
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9810
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required unless insecure=true
 	Path        string   `toml:"path,omitempty"`         // URL path; default "/bridge/ws"
@@ -244,7 +253,7 @@ type HookConfig struct {
 type ManagementConfig struct {
 	Enabled     *bool    `toml:"enabled"`                // default false
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9820
-	Host        string   `toml:"host,omitempty"`         // listen address; "" = all interfaces (upstream default), "127.0.0.1" = this machine only
+	Host        string   `toml:"host,omitempty"`         // listen address; "" = this machine only (127.0.0.1), "0.0.0.0" = all interfaces, or one address (Tailscale IP)
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required
 	CORSOrigins []string `toml:"cors_origins,omitempty"` // allowed CORS origins; empty = no CORS
 }
@@ -271,6 +280,9 @@ type ProactiveConfig struct {
 	// MinGap: while nobody has answered, at most one proactive message per chat every two hours
 	// (the rhythm from 11-20 「他没回也没关系，过一阵再找他」). Default true; only matters while Enabled.
 	MinGap *bool `toml:"min_gap,omitempty"`
+	// Progress: the periodic workspace progress line in the task's chat (#2524). Default false
+	// (user 12-07 「其他进展报告都暂停，纯浪费」「修好再开」); goes through the chat's level either way.
+	Progress *bool `toml:"progress,omitempty"`
 }
 
 type GateConfig struct {
@@ -279,6 +291,20 @@ type GateConfig struct {
 	// needs the embedding service contrib/gate/embed_svc.py running. Default off (user 11-27「可配置项…默认关」).
 	Vector    bool   `toml:"vector,omitempty"`
 	VectorURL string `toml:"vector_url,omitempty"` // embedding service address; "" = DefaultGateVectorURL
+	// Rerank: the memory push takes 30 candidates and orders them with a cross-encoder (bge-reranker-v2-m3) served by
+	// the same embed_svc.py (/rerank) before picking what to push (#2423: LoCoMo 1540 questions, strict 50.1%→64.4%).
+	// Needs a local model, so default off (user 12-06「如果需要额外模型…可选配置，默认关」); service down = keyword order.
+	Rerank bool `toml:"rerank,omitempty"`
+	// Sources: a pushed memory line that cites a conversation (sid8「…」 / MM-DD HH:MM #频道「…」) carries the few
+	// messages around the quote (contrib/gate/sources.py; #2423 small batch strict 62.7%→78.1%). No model needed:
+	// default on; false turns it off.
+	Sources *bool `toml:"sources,omitempty"`
+}
+
+// ChannelIsolationConfig controls per-channel memory and context isolation (default off).
+// Rules live in <data_dir>/channel_isolation.json (or CC_CHANNEL_ISOLATION).
+type ChannelIsolationConfig struct {
+	Enabled bool `toml:"enabled,omitempty"`
 }
 
 // ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read
@@ -318,6 +344,22 @@ func (g GateConfig) GateVectorURL() string {
 	}
 	return DefaultGateVectorURL
 }
+
+// GateRerankURL: the cross-encoder endpoint the gate should ask ([gate] rerank), "" when off. Same service as the
+// vector search (embed_svc.py serves /rerank next to /search), so vector_url names it for both.
+func (g GateConfig) GateRerankURL() string {
+	if !g.Rerank {
+		return ""
+	}
+	base := g.VectorURL
+	if base == "" {
+		base = DefaultGateVectorURL
+	}
+	return strings.TrimRight(base, "/") + "/rerank"
+}
+
+// GateSources: whether pushed memory lines carry their source conversation (default on).
+func (g GateConfig) GateSources() bool { return g.Sources == nil || *g.Sources }
 
 // Display mode constants.
 const (
@@ -750,6 +792,13 @@ type ProjectConfig struct {
 	ChatEffort          string `toml:"chat_effort,omitempty"`
 	TaskEffort          string `toml:"task_effort,omitempty"`
 	ModelTierStickyMins int    `toml:"model_tier_sticky_mins,omitempty"`
+	// WorkModel / HardModel: the models a workspace runs this role's dispatched tasks on. `th give`
+	// must then say whether the task is ordinary (WorkModel; empty falls back to TaskModel, then
+	// the role's own model) or hard (HardModel); a rejected or stalled task is re-dispatched on
+	// HardModel. The role's own model (chat_model, else the agent's model) stays for chatting,
+	// dispatching and accepting. Without HardModel dispatch is unchanged.
+	WorkModel string `toml:"work_model,omitempty"`
+	HardModel string `toml:"hard_model,omitempty"`
 	// FallbackModels (#134): models this bot switches between when a turn keeps failing with a
 	// temporary error (429, at capacity, 5xx, cut-off stream …) capacityAttempts times in a row.
 	// The next entry after the current model is tried (the list wraps, so two entries back each
@@ -798,17 +847,18 @@ type ProjectConfig struct {
 	// keep_running = false turns it off for every chat, board keep-running on|off overrides per chat.
 	KeepRunning *bool `toml:"keep_running,omitempty"`
 	// MentionHumanGate: gate human @ notifications so ordinary bot replies keep <@human> as text
-	// without pinging; only release posts (ws-pass, controlled by mention_assigner) and decision
-	// asks (ws-forward --ask-user / bothouse send --ask-user) ping, with short-window dedup
+	// without pinging; only release posts (th ok, controlled by mention_assigner) and decision
+	// asks (th ask / bothouse send --ask-user) ping, with short-window dedup
 	// (core/mention_gate.go, #2091). Default off (user 11-23 「依旧是开关默认关的形式 就是关了
 	// 用户也能通过添加规则让角色做完了或者啥时侯at它 就是不要影响或者导致冲突」).
 	MentionHumanGate *bool `toml:"mention_human_gate,omitempty"`
 	// Source: #797. Nonpositive values follow the existing one-hour stuck threshold.
 	TeamReviewAfterSeconds int `toml:"team_review_after_seconds,omitempty"`
-	// TeamWorkspaces (lead only, Discord): give each of the lead's channels a 「工作区1」 channel in
-	// the same category (existing channels are backfilled at start) and allow `bothouse workspace new`
-	// to add 「工作区n+1」 (core/team_workspace.go). Default on for the lead (user 2026-10-24 00:50
-	// 「默认给我们频道建立工作区1」); set team_workspaces = false to opt out. Ignored on non-lead projects.
+	// TeamWorkspaces (lead only, on supported platforms) enables `bothouse workspace new` to create
+	// or adopt 「工作区1」 and add 「工作区n+1」 (core/team_workspace.go). Existing channels were
+	// previously backfilled at startup. Workspaces are now created on request, per the user follow-up
+	// 「先不用，干活了再建」. Default on for the lead (user 2026-10-24 00:50
+	// 「默认给我们频道建立工作区1」). Set team_workspaces = false to opt out. Ignored on non-lead projects.
 	TeamWorkspaces *bool `toml:"team_workspaces,omitempty"`
 	// MemberWorkspaces (#1355): every real person who joins gets a personal directory and may authorize
 	// GitHub with their own device code; gh / git run through `bothouse member` with the credentials of
@@ -1084,6 +1134,7 @@ func load(path string) (*Config, error) {
 			cfg.DataDir = ".bothouse"
 		}
 	}
+	resolveSecretsInConfig(cfg)
 	cfg.AttachmentSend = strings.ToLower(strings.TrimSpace(cfg.AttachmentSend))
 	if cfg.AttachmentSend == "" {
 		cfg.AttachmentSend = "on"
@@ -1151,10 +1202,36 @@ func warnMisplacedAdminFrom(cfg *Config) {
 var envPlaceholderPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 func resolveEnvInConfig(cfg *Config) {
-	resolveEnvValue(reflect.ValueOf(cfg))
+	resolveStrings(reflect.ValueOf(cfg), resolveEnvPlaceholders)
 }
 
-func resolveEnvValue(v reflect.Value) {
+// resolveSecretsInConfig swaps each ${secret:NAME} for the value the user typed into a
+// "bothouse secret ask" popup (core/secret_store.go). It runs after the env pass, once data_dir is
+// known, and logs only the names it cannot find.
+func resolveSecretsInConfig(cfg *Config) {
+	path := core.SecretStorePath(cfg.DataDir)
+	var store map[string]core.SecretEntry
+	resolveStrings(reflect.ValueOf(cfg), func(s string) string {
+		if !strings.Contains(s, "${secret:") {
+			return s
+		}
+		if store == nil {
+			var err error
+			if store, err = core.LoadSecretStore(path); err != nil {
+				slog.Warn("config: secret store unreadable; ${secret:...} references stay empty", "path", path, "error", err)
+				store = map[string]core.SecretEntry{}
+			}
+		}
+		out, missing := core.ResolveSecretRefs(s, store)
+		for _, name := range missing {
+			slog.Warn("config: ${secret:...} names a secret that is not stored; ask the user with bothouse secret ask", "name", name)
+		}
+		return out
+	})
+}
+
+// resolveStrings applies fn to every string reachable from v.
+func resolveStrings(v reflect.Value, fn func(string) string) {
 	if !v.IsValid() {
 		return
 	}
@@ -1162,24 +1239,24 @@ func resolveEnvValue(v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Pointer:
 		if !v.IsNil() {
-			resolveEnvValue(v.Elem())
+			resolveStrings(v.Elem(), fn)
 		}
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
-			resolveEnvValue(v.Field(i))
+			resolveStrings(v.Field(i), fn)
 		}
 	case reflect.String:
 		if v.CanSet() {
-			v.SetString(resolveEnvPlaceholders(v.String()))
+			v.SetString(fn(v.String()))
 		}
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < v.Len(); i++ {
 			elem := v.Index(i)
 			if elem.CanSet() {
-				elem.Set(resolveEnvClone(elem))
+				elem.Set(resolveClone(elem, fn))
 				continue
 			}
-			resolveEnvValue(elem)
+			resolveStrings(elem, fn)
 		}
 	case reflect.Map:
 		if v.IsNil() {
@@ -1187,17 +1264,17 @@ func resolveEnvValue(v reflect.Value) {
 		}
 		iter := v.MapRange()
 		for iter.Next() {
-			v.SetMapIndex(iter.Key(), resolveEnvClone(iter.Value()))
+			v.SetMapIndex(iter.Key(), resolveClone(iter.Value(), fn))
 		}
 	case reflect.Interface:
 		if v.IsNil() || !v.CanSet() {
 			return
 		}
-		v.Set(resolveEnvClone(v.Elem()))
+		v.Set(resolveClone(v.Elem(), fn))
 	}
 }
 
-func resolveEnvClone(v reflect.Value) reflect.Value {
+func resolveClone(v reflect.Value, fn func(string) string) reflect.Value {
 	if !v.IsValid() {
 		return v
 	}
@@ -1205,7 +1282,7 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 	switch v.Kind() {
 	case reflect.String:
 		out := reflect.New(v.Type()).Elem()
-		out.SetString(resolveEnvPlaceholders(v.String()))
+		out.SetString(fn(v.String()))
 		return out
 	case reflect.Pointer:
 		if v.IsNil() {
@@ -1213,12 +1290,12 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 		}
 		out := reflect.New(v.Type().Elem())
 		out.Elem().Set(v.Elem())
-		resolveEnvValue(out.Elem())
+		resolveStrings(out.Elem(), fn)
 		return out
 	case reflect.Struct:
 		out := reflect.New(v.Type()).Elem()
 		out.Set(v)
-		resolveEnvValue(out)
+		resolveStrings(out, fn)
 		return out
 	case reflect.Slice:
 		if v.IsNil() {
@@ -1226,13 +1303,13 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 		}
 		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
 		for i := 0; i < v.Len(); i++ {
-			out.Index(i).Set(resolveEnvClone(v.Index(i)))
+			out.Index(i).Set(resolveClone(v.Index(i), fn))
 		}
 		return out
 	case reflect.Array:
 		out := reflect.New(v.Type()).Elem()
 		for i := 0; i < v.Len(); i++ {
-			out.Index(i).Set(resolveEnvClone(v.Index(i)))
+			out.Index(i).Set(resolveClone(v.Index(i), fn))
 		}
 		return out
 	case reflect.Map:
@@ -1242,7 +1319,7 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 		out := reflect.MakeMapWithSize(v.Type(), v.Len())
 		iter := v.MapRange()
 		for iter.Next() {
-			out.SetMapIndex(iter.Key(), resolveEnvClone(iter.Value()))
+			out.SetMapIndex(iter.Key(), resolveClone(iter.Value(), fn))
 		}
 		return out
 	case reflect.Interface:
@@ -1250,7 +1327,7 @@ func resolveEnvClone(v reflect.Value) reflect.Value {
 			return reflect.Zero(v.Type())
 		}
 		out := reflect.New(v.Type()).Elem()
-		out.Set(resolveEnvClone(v.Elem()))
+		out.Set(resolveClone(v.Elem(), fn))
 		return out
 	default:
 		return v
@@ -1726,6 +1803,98 @@ func SaveActiveProvider(projectName, providerName string) error {
 // global [[providers]] if the provider is referenced via provider_refs.
 // Uses surgical text editing to preserve comments and unknown fields.
 func SaveProviderModel(projectName, providerName, model string) error {
+	return saveProviderField(projectName, providerName, "model", model)
+}
+
+// SaveProviderAPIKey writes the api_key of one of a project's providers (inline, or the global
+// [[providers]] entry it references), the same way SaveProviderModel writes its model. It is what
+// "bothouse provider ask-key" saves once the user typed the key in the desktop window (#key-prompt).
+func SaveProviderAPIKey(projectName, providerName, apiKey string) error {
+	return saveProviderField(projectName, providerName, "api_key", apiKey)
+}
+
+// SaveAgentEnv sets one variable of a project's agent env ([projects.agent.options.env]), creating that
+// table when the project has none. It is where "bothouse provider ask-key" saves a DSH role's model key
+// (the variable its llm-deepseek apiKeyEnv names). Only that one line changes.
+func SaveAgentEnv(projectName, key, value string) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	if ConfigPath == "" {
+		return fmt.Errorf("config path not set")
+	}
+	data, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+	out, err := patchProjectAgentEnvText(string(data), projectName, key, value)
+	if err != nil {
+		return err
+	}
+	return writeRawConfig(out)
+}
+
+var tomlBareKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// patchProjectAgentEnvText is SaveAgentEnv on a string.
+func patchProjectAgentEnvText(raw, projectName, key, value string) (string, error) {
+	if !tomlBareKeyRe.MatchString(key) {
+		return "", fmt.Errorf("env variable name %q is not a plain name", key)
+	}
+	cfg := &Config{}
+	if err := toml.Unmarshal([]byte(raw), cfg); err != nil {
+		return "", fmt.Errorf("parse config: %w", err)
+	}
+	projectIdx := -1
+	for i := range cfg.Projects {
+		if cfg.Projects[i].Name == projectName {
+			projectIdx = i
+			break
+		}
+	}
+	if projectIdx < 0 {
+		return "", fmt.Errorf("project %q not found in config", projectName)
+	}
+	lines, hadTrailing := splitConfigLines(raw)
+	spans := buildRawProjectSpans(lines)
+	if projectIdx >= len(spans) {
+		return "", fmt.Errorf("project %q located in parsed config but not raw file", projectName)
+	}
+	span := spans[projectIdx]
+	if span.agentOptionsStart < 0 {
+		return "", fmt.Errorf("project %q has no [projects.agent.options]", projectName)
+	}
+	for ln := span.agentOptionsStart + 1; ln <= span.agentOptionsEnd; ln++ {
+		if matchTomlStringKey(lines[ln], "env") {
+			return "", fmt.Errorf("project %q writes its agent env inline (env = {...}); move it to a [projects.agent.options.env] table", projectName)
+		}
+	}
+	for ln := span.start + 1; ln <= span.end; ln++ {
+		if !matchTableHeader(lines[ln], "[projects.agent.options.env]") {
+			continue
+		}
+		end := span.end
+		for j := ln + 1; j <= span.end; j++ {
+			if isAnyTableHeader(lines[j]) {
+				end = j - 1
+				break
+			}
+		}
+		// insert after the last non-blank line, not after the blank lines before the next table
+		for end > ln && strings.TrimSpace(lines[end]) == "" {
+			end--
+		}
+		lines = upsertTomlStringKey(lines, ln+1, end, key, value)
+		return joinConfigLines(lines, hadTrailing), nil
+	}
+	at := span.agentOptionsEnd
+	for at > span.agentOptionsStart && strings.TrimSpace(lines[at]) == "" {
+		at--
+	}
+	lines = insertLines(lines, at+1, []string{"", "[projects.agent.options.env]", fmt.Sprintf("%s = %s", key, quoteTomlString(value))})
+	return joinConfigLines(lines, hadTrailing), nil
+}
+
+func saveProviderField(projectName, providerName, key, value string) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 	if ConfigPath == "" {
@@ -1763,7 +1932,7 @@ func SaveProviderModel(projectName, providerName, model string) error {
 		if prov.Name == providerName {
 			if j < len(projSpan.agentProviders) {
 				ps := projSpan.agentProviders[j]
-				lines = upsertTomlStringKey(lines, ps.start+1, ps.end, "model", model)
+				lines = upsertTomlStringKey(lines, ps.start+1, ps.end, key, value)
 				return writeRawConfig(joinConfigLines(lines, hadTrailing))
 			}
 			break
@@ -1772,7 +1941,7 @@ func SaveProviderModel(projectName, providerName, model string) error {
 
 	for _, ref := range cfg.Projects[projectIdx].Agent.ProviderRefs {
 		if ref == providerName {
-			return patchGlobalProviderField(lines, hadTrailing, cfg, providerName, "model", model)
+			return patchGlobalProviderField(lines, hadTrailing, cfg, providerName, key, value)
 		}
 	}
 	return fmt.Errorf("provider %q not found in project %q", providerName, projectName)
@@ -2117,17 +2286,22 @@ func saveConfig(cfg any) error {
 // (e.g. `thinking_messages = false`, `port = 0`), because those may be explicitly set by the user.
 func formatTOML(raw string) string {
 	lines := strings.Split(raw, "\n")
+	stringLines := multilineTOMLLines(lines)
 
 	// Pass 1: identify empty sections (header followed only by blank lines
 	// until the next header or EOF).
 	skipSection := make(map[int]bool)
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if len(trimmed) == 0 || trimmed[0] != '[' {
+		if stringLines[i] || len(trimmed) == 0 || trimmed[0] != '[' {
 			continue
 		}
 		hasContent := false
 		for j := i + 1; j < len(lines); j++ {
+			if stringLines[j] {
+				hasContent = true
+				break
+			}
 			t := strings.TrimSpace(lines[j])
 			if len(t) > 0 && t[0] == '[' {
 				break
@@ -2149,6 +2323,11 @@ func formatTOML(raw string) string {
 	prevBlank := false
 	for i, line := range lines {
 		if skipSection[i] {
+			continue
+		}
+		if stringLines[i] {
+			out = append(out, line)
+			prevBlank = false
 			continue
 		}
 		line = strings.TrimRight(line, " \t")
@@ -2181,6 +2360,62 @@ func formatTOML(raw string) string {
 		out = out[:len(out)-1]
 	}
 	return strings.Join(out, "\n") + "\n"
+}
+
+// multilineTOMLLines marks lines that touch a multiline string so the formatter
+// leaves their bytes intact. Single-line strings and comments can contain triple
+// quotes too, so track those while looking for multiline delimiters.
+func multilineTOMLLines(lines []string) []bool {
+	protected := make([]bool, len(lines))
+	var quote byte
+	multiline := false
+	for n, line := range lines {
+		protected[n] = multiline
+		for i := 0; i < len(line); {
+			c := line[i]
+			if quote == 0 {
+				if c == '#' {
+					break
+				}
+				if c == '\'' || c == '"' {
+					quote = c
+					if i+2 < len(line) && line[i+1] == c && line[i+2] == c {
+						multiline = true
+						protected[n] = true
+						i += 3
+						continue
+					}
+				}
+				i++
+				continue
+			}
+			if quote == '"' && c == '\\' {
+				i += 2 // An escaped quote cannot open or close a string.
+				continue
+			}
+			if c != quote {
+				i++
+				continue
+			}
+			if !multiline {
+				quote = 0
+				i++
+				continue
+			}
+			end := i
+			for end < len(line) && line[end] == quote {
+				end++
+			}
+			if end-i >= 3 {
+				// Four or five quotes end the string with one or two quote
+				// characters; consume the whole run, not just the delimiter.
+				quote = 0
+				multiline = false
+			}
+			i = end
+		}
+	}
+	return protected
 }
 
 // SaveLanguage saves the language setting to the config file.
@@ -3643,12 +3878,9 @@ type ProjectSettingsUpdate struct {
 	WorkDir              *string
 	Mode                 *string
 	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
 	PlatformAllowFrom    map[string]string
 	MemberWorkspaces     *bool
+	Users                *UsersConfig
 }
 
 // SaveProjectSettings persists project-level settings and the global language to config.toml.
@@ -3732,6 +3964,10 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 				}
 			}
 			proj.Agent.Type = newType
+			if update.Mode == nil {
+				mode := core.DefaultAgentMode(newType)
+				update.Mode = &mode
+			}
 			// Filter out provider_refs incompatible with the new agent type.
 			globalByName := make(map[string]ProviderConfig, len(cfg.Providers))
 			for _, p := range cfg.Providers {
@@ -3791,22 +4027,6 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 		if update.DisabledCommands != nil {
 			proj.DisabledCommands = update.DisabledCommands
 		}
-		if update.ShowContextIndicator != nil {
-			v := *update.ShowContextIndicator
-			proj.ShowContextIndicator = &v
-		}
-		if update.ShowWorkdirIndicator != nil {
-			v := *update.ShowWorkdirIndicator
-			proj.ShowWorkdirIndicator = &v
-		}
-		if update.ReplyFooter != nil {
-			v := *update.ReplyFooter
-			proj.ReplyFooter = &v
-		}
-		if update.InjectSender != nil {
-			v := *update.InjectSender
-			proj.InjectSender = &v
-		}
 		if update.WorkDir != nil || update.Mode != nil {
 			if proj.Agent.Options == nil {
 				proj.Agent.Options = map[string]any{}
@@ -3828,20 +4048,17 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 				proj.Agent.Options["mode"] = mode
 			}
 		}
+		if update.Users != nil {
+			proj.Users = update.Users
+		}
 		if update.PlatformAllowFrom != nil {
 			for j := range proj.Platforms {
 				typ := strings.TrimSpace(proj.Platforms[j].Type)
 				if typ == "" {
 					continue
 				}
-				var af string
-				var found bool
-				for k, v := range update.PlatformAllowFrom {
-					if strings.EqualFold(strings.TrimSpace(k), typ) {
-						af, found = v, true
-						break
-					}
-				}
+				platName, _ := proj.Platforms[j].Options["name"].(string)
+				af, found := core.LookupPlatformAllowFrom(update.PlatformAllowFrom, strings.TrimSpace(platName), typ)
 				if !found {
 					continue
 				}
@@ -3859,6 +4076,7 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 			if dataDir == "" {
 				home, err := os.UserHomeDir()
 				if err != nil {
+					_ = core.AtomicWriteFile(ConfigPath, data, 0o600)
 					return fmt.Errorf("resolve setup data directory: %w", err)
 				}
 				dataDir = ccconnect.DataDir(home)
@@ -3870,7 +4088,10 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 					Platforms: p.Platforms, GateURL: p.GateURL, GateFallback: p.GateFallback,
 				})
 			}
-			return core.RefreshSetupRoleIdentity(dataDir, snapshot, projectName, oldName)
+			if err := core.RefreshSetupRoleIdentity(dataDir, snapshot, projectName, oldName); err != nil {
+				_ = core.AtomicWriteFile(ConfigPath, data, 0o600)
+				return err
+			}
 		}
 		return nil
 	}
@@ -3905,18 +4126,6 @@ func GetProjectConfigDetails(projectName string) map[string]any {
 			if mode, ok := p.Agent.Options["mode"].(string); ok && strings.TrimSpace(mode) != "" {
 				result["mode"] = mode
 			}
-		}
-		if p.ShowContextIndicator != nil {
-			result["show_context_indicator"] = *p.ShowContextIndicator
-		}
-		if p.ShowWorkdirIndicator != nil {
-			result["show_workdir_indicator"] = *p.ShowWorkdirIndicator
-		}
-		if p.ReplyFooter != nil {
-			result["reply_footer"] = *p.ReplyFooter
-		}
-		if p.InjectSender != nil {
-			result["inject_sender"] = *p.InjectSender
 		}
 		platConfigs := make([]map[string]any, len(p.Platforms))
 		for j, plat := range p.Platforms {
@@ -4240,6 +4449,10 @@ type TeamReviewConfig struct {
 	Complex      string `toml:"complex,omitempty"`
 	SimpleModel  string `toml:"simple_model,omitempty"`
 	ComplexModel string `toml:"complex_model,omitempty"`
+	// AcceptModels: the models a workspace handback is accepted on, first one the acceptor's backend
+	// offers wins (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」). Empty = the default
+	// order in core (defaultAcceptModels).
+	AcceptModels []string `toml:"accept_models,omitempty"`
 }
 
 // GlobalSettingsUpdate holds fields to update in global config.

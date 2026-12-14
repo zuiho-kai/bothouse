@@ -137,6 +137,7 @@ type interactiveTurn struct {
 
 	// This turn's authorization watch and output context (replaced for a chained queued turn).
 	changed       <-chan struct{}
+	tapAsks       <-chan Event // bridge tool approval requests for this turn (api_tap.go)
 	unwatch       func()
 	watchErr      error
 	outputCtx     context.Context

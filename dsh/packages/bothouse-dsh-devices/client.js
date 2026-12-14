@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
 const { jsx } = require("react/jsx-runtime");
 const primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 const NS = "bothouse-dsh-devices";
-const DICT = {"zh":{"label":"其他电脑"},"en":{"label":"Other computers"}};
+const DICT = {"zh":{"label":"设备与外接端"},"en":{"label":"Devices & remotes"}};
 const BG = "var(--dsw-alias-bg-base)";
 // Same frame as client-ui-discord EmbedPage: same-origin page, relative to document.baseURI so
 // the panel proxy's /dsh/ prefix is kept. Same-origin Referer lets the proxy verify

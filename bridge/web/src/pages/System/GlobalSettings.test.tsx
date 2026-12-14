@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import GlobalSettings from './GlobalSettings';
 import { getGlobalSettings, updateGlobalSettings } from '@/api/settings';
@@ -11,7 +12,6 @@ vi.mock('@/api/roles', () => ({ listRoles: vi.fn() }));
 vi.mock('@/api/providers', () => ({ listModels: vi.fn() }));
 vi.mock('@/components/Autostart/AutostartSettingCard', () => ({ default: () => null }));
 vi.mock('@/components/Theme/ThemeSettingCard', () => ({ default: () => null }));
-vi.mock('@/components/Usage/TokenUnitSettingCard', () => ({ default: () => null }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en', changeLanguage: vi.fn() } }),
 }));
@@ -52,7 +52,7 @@ describe('GlobalSettings review models', () => {
     document.body.append(container);
     containers.push(container);
     const root = createRoot(container);
-    await act(async () => { root.render(<GlobalSettings hideHeader />); });
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
     await act(async () => {});
     const simple = selectFor(container, 'settings.reviewSimple')!;
     expect(simple.value).toBe('deep');
@@ -78,7 +78,7 @@ describe('GlobalSettings review models', () => {
     document.body.append(container);
     containers.push(container);
     const root = createRoot(container);
-    await act(async () => { root.render(<GlobalSettings hideHeader />); });
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
     await act(async () => {});
     const simpleModel = selectFor(container, 'settings.reviewSimpleModel')!;
     expect(simpleModel.value).toBe('deepseek-v4-flash');
@@ -113,10 +113,81 @@ describe('GlobalSettings review models', () => {
     document.body.append(container);
     containers.push(container);
     const root = createRoot(container);
-    await act(async () => { root.render(<GlobalSettings hideHeader />); });
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
     await act(async () => {});
     expect(container.textContent).toContain('settings.reviewModelNoSwitch');
     expect(container.querySelector('[data-testid="review-model-notice"]')).not.toBeNull();
+    act(() => root.unmount());
+  });
+});
+
+// #2739: display.thinking_messages, display.tool_messages and stream_preview.enabled are the same
+// config keys as the 功能开关 page; the switches live there only, the numbers stay here.
+describe('GlobalSettings display switches', () => {
+  it('has no thinking / tool / streaming switches, and does not save them', async () => {
+    vi.mocked(getGlobalSettings).mockResolvedValue({
+      thinking_messages: true, tool_messages: false, stream_preview_enabled: false,
+      thinking_max_len: 111, tool_max_len: 222, stream_preview_interval_ms: 900,
+    } as never);
+    vi.mocked(listRoles).mockResolvedValue({ roles: [] as never });
+    vi.mocked(updateGlobalSettings).mockResolvedValue({} as never);
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<MemoryRouter initialEntries={['/system']}><GlobalSettings hideHeader /></MemoryRouter>);
+    });
+    await act(async () => {});
+    expect(container.querySelector('[role="switch"]')).toBeNull();
+    const values = Array.from(container.querySelectorAll('input[type="number"]')).map((i) => (i as HTMLInputElement).value);
+    expect(values).toEqual(expect.arrayContaining(['111', '222', '900']));
+    const save = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('common.save'))!;
+    await act(async () => { save.click(); });
+    const body = vi.mocked(updateGlobalSettings).mock.calls[0][0];
+    expect(body).toMatchObject({ thinking_max_len: 111, tool_max_len: 222, stream_preview_interval_ms: 900 });
+    expect(body).not.toHaveProperty('thinking_messages');
+    expect(body).not.toHaveProperty('tool_messages');
+    expect(body).not.toHaveProperty('stream_preview_enabled');
+    act(() => root.unmount());
+  });
+});
+
+describe('GlobalSettings save-model and language clarity', () => {
+  const renderSettings = async (settings: Record<string, unknown>) => {
+    vi.mocked(getGlobalSettings).mockResolvedValue(settings as never);
+    vi.mocked(listRoles).mockResolvedValue({ roles: [] } as never);
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
+    await act(async () => {});
+    return { container, root };
+  };
+
+  it('shows native language names, an explicit auto value, and explains the scope', async () => {
+    const { container, root } = await renderSettings({ language: '' });
+    const language = selectFor(container, 'settings.language')!;
+    expect(language.value).toBe('');
+    expect(Array.from(language.options).map((o) => o.value)).toEqual(['', 'en', 'zh', 'zh-TW', 'ja', 'es']);
+    expect(Array.from(language.options).map((o) => o.textContent)).toEqual([
+      'settings.languageAuto', 'English', '简体中文', '繁體中文', '日本語', 'Español',
+    ]);
+    expect(container.textContent).toContain('settings.languageHint');
+    act(() => root.unmount());
+  });
+
+  it('separates instant-save cards from batch-save cards and keeps the save bar in normal flow', async () => {
+    const { container, root } = await renderSettings({});
+    const instant = container.querySelector('[data-testid="settings-instant-group"]');
+    const batch = container.querySelector('[data-testid="settings-batch-group"]');
+    expect(instant?.textContent).toContain('settings.instantGroupTitle');
+    expect(batch?.textContent).toContain('settings.batchGroupTitle');
+    expect(instant && batch && instant.compareDocumentPosition(batch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const saveBar = container.querySelector('[data-testid="settings-save-bar"]') as HTMLElement;
+    expect(saveBar.className).not.toContain('sticky');
+    expect(batch!.compareDocumentPosition(saveBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     act(() => root.unmount());
   });
 });

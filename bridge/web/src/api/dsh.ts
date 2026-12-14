@@ -17,6 +17,7 @@ export interface DSHSummary {
   status?: 'running' | 'stopped' | 'error';
   error?: string;
   running: boolean;
+  standalone?: boolean;
   members: RoleInfo[];
   channels: DSHChannel[];
 }
@@ -32,7 +33,7 @@ export const listDSHProjectRooms = () => api.get<{ rooms: DSHProjectRoom[] }>('/
 export const attachDSHProject = (projectName: string, roomId: number) =>
   api.post<{ restart_required: boolean }>(`/dsh/projects/${encodeURIComponent(projectName)}`, { room_id: roomId });
 
-export type DSHCli = 'codex' | 'claude' | 'gemini';
+export type DSHCli = string;
 export interface DSHManagedMember {
   id: string; name: string; source: 'ui' | 'config' | 'external';
   can_edit: boolean; can_delete: boolean; persona: string; cli: DSHCli | null;
@@ -65,6 +66,6 @@ export function dshStatus(dsh: DSHSummary): 'running' | 'stopped' | 'error' {
 
 export function connectedSources(platforms: string[], dsh: DSHSummary | null): string[] {
   const names = [...platforms];
-  if (dsh && dshStatus(dsh) === 'running') names.push('dsh');
+  if (dsh && dshStatus(dsh) === 'running') names.push(dsh.standalone ? 'cloud_web' : 'dsh');
   return names.filter((name, index) => names.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === index);
 }

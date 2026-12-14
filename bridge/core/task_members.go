@@ -36,8 +36,7 @@ type TaskMemberAssignment struct {
 	Base string `json:"base,omitempty"`
 }
 
-// Source: ~/im-bridge/bin/ws-handoff has_ref_impl/multi_editor/has_base (lead
-// handoff checks); messages shared with the DSH task board (dsh/collab/tasks.mjs).
+// Messages shared with the DSH task board (dsh/collab/tasks.mjs).
 const (
 	errAssignMissingRef  = "缺参照实现：写 文件:行，非代码活写「无（新建）」"
 	errAssignMissingBase = "多人改同组文件缺底分支：加 --base <分支名>（如 feat/approvals-card），改公共接口的那份先合"

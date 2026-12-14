@@ -47,6 +47,13 @@ func TestWorkspaceSelfPauseOwesReport(t *testing.T) {
 	}
 	inputDone(a, "[report] #666 背景：你让我做这件事。\n做到传输一半，卡在远端收包。\n要你做的：没有。\n给你的：无\n我加的：无")
 	exitByCommand(t, e, exitWSKey, "[report] #666 背景：你让我做这件事。\n做到传输一半，卡在远端收包。\n要你做的：没有。\n给你的：无\n我加的：无")
+	inputWait(t, func() bool { return e.heldReportFor(666) != nil })
+	if got := p.sentTo(parent); len(got) != 0 {
+		t.Fatalf("unverified self-pause report reached the chat: %q", got)
+	}
+	if err := e.deliverHeldReport(e.heldReportFor(666).Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
 	inputWait(t, func() bool { return len(p.sentTo(parent)) == 1 })
 }
 

@@ -10,14 +10,14 @@
 //     signal,                       // abort = request withdrawn, card expires
 //     meta,                         // caller data, matched by expireWhere()
 //     check() {},                   // throw a CollabError to refuse a decision now (e.g. offline)
-//     onDecide(decision, by) {},    // 'allow' | 'deny' | 'allow_all'; by = 'button' | 'text'
+//     onDecide(decision, by) {},    // 'allow' | 'deny' | 'allow_all' | 'allow_channel'; by = 'button' | 'text'
 //     mapDecision(decision) {},     // optional: the decision actually applied (card state, decision, onDecide),
 //                                   // e.g. a text 'allow_all' becomes 'allow' when the asker has no allow-all
 //   });
 //   await decision;                 // 'allow' | 'deny' | 'allow_all' | 'expired'
 import { CollabError, publicMessage } from './store.mjs';
 
-const STATES = { allow: 'allowed', deny: 'denied', allow_all: 'allowed_all' };
+const STATES = { allow: 'allowed', deny: 'denied', allow_all: 'allowed_all', allow_channel: 'allowed_channel' };
 // Labels and order of cc-connect's permission buttons (bridge core/engine.go), so
 // a DSH member's card reads the same as a cloud-web bot's.
 export const DEFAULT_ACTIONS = [
@@ -25,6 +25,7 @@ export const DEFAULT_ACTIONS = [
   { decision: 'deny', label: '拒绝' },
   { decision: 'allow_all', label: '允许所有 (本次会话)' },
 ];
+// #2841: a card only offers allow_channel when its asker listed it in `actions`; decide() refuses it otherwise.
 export class ChannelApprovals {
   constructor(hub) {
     this.hub = hub;
@@ -46,8 +47,8 @@ export class ChannelApprovals {
    * Post a pending permission card in `room` as `author` and register it.
    * @returns { messageId, decision } — decision settles with the owner's choice, or 'expired'.
    */
-  open({ room, author, text, actions = DEFAULT_ACTIONS, signal, meta, check, onDecide, mapDecision, kind = 'permission' }) {
-    const card = { kind, title: kind === 'question' ? '需要答复' : '权限请求', state: 'pending', actions: actions.map(a => ({ decision: a.decision, label: a.label })) };
+  open({ room, author, text, actions = DEFAULT_ACTIONS, signal, meta, check, onDecide, mapDecision, kind = 'permission', purpose }) {
+    const card = { kind, title: kind === 'question' ? '需要答复' : '权限请求', state: 'pending', actions: actions.map(a => ({ decision: a.decision, label: a.label })), ...(purpose ? { purpose } : {}) };
     const { message } = this.hub.post(room, { authorKind: 'role', author: author.id, name: author.name, text, card: JSON.stringify(card) });
     let resolve;
     const decision = new Promise(r => { resolve = r; });
@@ -86,7 +87,9 @@ export class ChannelApprovals {
     if (requestCard?.request_id && (requested.room_id !== this.hub.store.room(row.room_id)?.parent_id || requestCard.kind !== card.kind)) {
       throw new CollabError('not-permission', '这个频道副本不属于该请求');
     }
-    if (card.kind === 'permission' ? !Object.hasOwn(STATES, decision) : !card.actions.some(a => a.decision === decision)) {
+    // allow_channel only exists on a card whose asker listed it (a bridge member's); other cards refuse it.
+    const offered = decision !== 'allow_channel' || card.actions?.some(a => a.decision === decision);
+    if (card.kind === 'permission' ? !Object.hasOwn(STATES, decision) || !offered : !card.actions.some(a => a.decision === decision)) {
       throw new CollabError('invalid', `unknown decision ${decision}`);
     }
     if (card.state !== 'pending') throw new CollabError('conflict', card.state === 'expired' ? '这个权限请求已过期' : '这个权限请求已经处理过了');
@@ -123,11 +126,12 @@ export class ChannelApprovals {
    * pending card matching pred as decided by text, without calling onDecide back.
    */
   settleWhere(pred, decision) {
-    if (!Object.hasOwn(STATES, decision)) return;
+    if (decision !== 'answered' && !Object.hasOwn(STATES, decision)) return;
     for (const [msgId, p] of [...this.pending]) {
       if (!pred(p)) continue;
-      this.close(msgId, STATES[decision], undefined, 'text');
+      this.close(msgId, STATES[decision] ?? 'answered', undefined, 'text');
       p.resolve(decision);
+      if (p.meta?.question) this.hub.tasks?.rewatch?.(p.room, p.author);
     }
   }
 
@@ -181,4 +185,21 @@ export class ChannelApprovals {
 export function parseCard(raw) {
   if (typeof raw !== 'string') return undefined;
   try { return JSON.parse(raw); } catch { return undefined; }
+}
+
+/**
+ * The human purpose line of a bridge tool's permission prompt (#3207 C). The bridge's prompt is a
+ * heading, a bold tool name and a fence; for a `bothouse_*` tool the fence is its Approval text
+ * ("open the browser at ..."), not a command. Native CLIs' fences hold commands or JSON and stay
+ * in the code block. Undecidable → undefined, so the card shows the prompt as before.
+ */
+export function permissionPurpose(text) {
+  if (typeof text !== 'string') return undefined;
+  const fence = /```[^\n]*\n([\s\S]*?)\n?```/.exec(text);
+  if (fence === null) return undefined;
+  const bold = [...text.slice(0, fence.index).matchAll(/\*\*([^*\n]+)\*\*/g)];
+  const tool = bold.length > 1 ? bold.at(-1)?.[1] : undefined;
+  if (!tool?.startsWith('bothouse_')) return undefined;
+  const line = fence[1].trim();
+  return line === '' || line.startsWith('{') || line.startsWith('[') ? undefined : line;
 }

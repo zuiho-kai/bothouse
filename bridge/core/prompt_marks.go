@@ -7,7 +7,7 @@ import "strings"
 //
 // Scripts outside the bridge read the same marks out of prompts and stored transcripts and cannot
 // import this file, so they match the text: contrib/hooks/dsh-cc-compat.py (LATEST_MARK),
-// contrib/lead/_handoff_rules.py, contrib/gate/ctxsvc.py, contrib/wiki/llmwiki/ingest.py
+// contrib/lead/_source.py, contrib/gate/ctxsvc.py, contrib/wiki/llmwiki/ingest.py
 // (_TURN_HEAD). Hooks are started by the agent CLI with the CLI's own stdin JSON, the bridge is
 // not on that path, so there is no field to hand them the words in. Changing a mark's text here
 // means changing those four files in the same commit; old transcripts keep the old text.

@@ -125,7 +125,7 @@ bothouse runs on your home computer with a built-in web dashboard. Tailscale let
 
 3. **Sign in:** open `http://100.x.y.z:9820/` on your phone and enter the token. See uptime and token usage by role and model with daily and hourly heatmaps; add roles, edit personas and change models; open a project to add instructions to running work.
 
-Network notes: start Tailscale first, then bothouse. Without `host`, it listens on all interfaces, so set it explicitly for remote access. With the bridge enabled, port 9810 also listens on all interfaces. To keep it on the tailnet, block 9810 on LAN and public interfaces with the host firewall.
+Network notes: start Tailscale first, then bothouse. Without `host`, the dashboard (9820) and the bridge (9810) listen on this machine only (127.0.0.1), so remote access needs `host` set explicitly; `host = "0.0.0.0"` opens a port on all interfaces. The phone reaches the live bridge through the dashboard port, so 9810 can stay local.
 
 </details>
 

@@ -402,11 +402,11 @@ func TestApplyWizardDiscordTeam(t *testing.T) {
 		ju.Options["allow_bots"] != "222" || ju.Options["group_reply_all"] != true {
 		t.Errorf("ju team opts = %v gate=%v/%v", ju.Options, *ju.GateURL, *ju.GateFallback)
 	}
-	// codex role: app_server (approval cards), yolo mode, and its model in the agent options
-	if whale.AgentOptions["backend"] != "app_server" || whale.AgentOptions["model"] == nil || whale.AgentOptions["model"] != whale.Provider.Model || whale.AgentOptions["mode"] != "yolo" {
+	// New roles require approval; Codex uses app_server for approval cards.
+	if whale.AgentOptions["backend"] != "app_server" || whale.AgentOptions["model"] == nil || whale.AgentOptions["model"] != whale.Provider.Model || whale.AgentOptions["mode"] != "suggest" {
 		t.Errorf("whale agent options = %v (provider model %q)", whale.AgentOptions, whale.Provider.Model)
 	}
-	if ju.AgentOptions["mode"] != "bypassPermissions" {
+	if ju.AgentOptions["mode"] != "default" {
 		t.Errorf("non-codex agent options = %v", ju.AgentOptions)
 	}
 	// provider: deepseek × codex is native Responses

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { MessagesSquare, Trash2, X } from 'lucide-react';
 import { Badge, Button, EmptyState, Modal } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -8,15 +9,15 @@ import { listProjects, shownName, type ProjectSummary } from '@/api/projects';
 import { deleteSession, listSessions, type Session } from '@/api/sessions';
 import { dshStatus, getDSHSummary, type DSHChannel, type DSHSummary } from '@/api/dsh';
 import { DSHNotice, errorMessage } from '@/components/DSHNotice';
-import { dshChannelsUrl } from '@/lib/collabPages';
-import api from '@/api/client';
 import { SessionCard, SessionRow, sessionKey } from './SessionCard';
 import { SessionDrawer } from './SessionDrawer';
 import { SessionFiltersBar } from './SessionFilters';
+import { RoleRows } from './RoleRows';
 import {
   emptySessionFilters,
   filterSessions,
   flattenSessions,
+  roleEntries,
   sessionProjectFacets,
   sessionTotals,
   type FlatSession,
@@ -27,9 +28,16 @@ import {
 /** 视图存本机，理由同项目页：没有账号体系，localStorage 是唯一能记住偏好的地方。 */
 const VIEW_KEY = 'cc.sessions.view';
 
-function initialView(): SessionView {
+function asView(v: string | null): SessionView | null {
+  return v === 'card' || v === 'row' || v === 'role' ? v : null;
+}
+
+/** 地址里的 ?view= 优先（旧 /chat 跳过来带 ?view=role），其次本机记住的视图。 */
+function initialView(fromUrl: string | null): SessionView {
+  const v = asView(fromUrl);
+  if (v) return v;
   try {
-    return localStorage.getItem(VIEW_KEY) === 'row' ? 'row' : 'card';
+    return asView(localStorage.getItem(VIEW_KEY)) ?? 'card';
   } catch {
     return 'card';
   }
@@ -42,7 +50,8 @@ export default function SessionList() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<SessionFilters>(emptySessionFilters);
-  const [view, setView] = useState<SessionView>(initialView);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [view, setView] = useState<SessionView>(() => initialView(searchParams.get('view')));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [preview, setPreview] = useState<FlatSession | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -97,6 +106,10 @@ export default function SessionList() {
   const shown = useMemo(() => filterSessions(all, filters), [all, filters]);
   const facets = useMemo(() => sessionProjectFacets(data, projects), [data, projects]);
   const totals = useMemo(() => sessionTotals(all), [all]);
+  const roles = useMemo(() => {
+    const list = roleEntries(data, projects, filters.query);
+    return filters.projects.length ? list.filter((r) => filters.projects.includes(r.project.name)) : list;
+  }, [data, projects, filters.query, filters.projects]);
   const projectLabel = useMemo(() => {
     const byName = new Map(projects.map((p) => [p.name, shownName(p)]));
     return (name: string) => byName.get(name) || name;
@@ -113,6 +126,13 @@ export default function SessionList() {
 
   const changeView = (next: SessionView) => {
     setView(next);
+    if (searchParams.has('view')) {
+      setSearchParams((prev) => {
+        const p = new URLSearchParams(prev);
+        p.delete('view');
+        return p;
+      }, { replace: true });
+    }
     try {
       localStorage.setItem(VIEW_KEY, next);
     } catch {
@@ -165,7 +185,7 @@ export default function SessionList() {
     <div className="flex min-h-0 flex-1 flex-col gap-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-ink">{t('sessions.title')}</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-ink">{t('nav.sessions')}</h1>
           <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-mute">
             <span className="tabular-nums">
               {totals.sessions} {t('sessions.title')}
@@ -239,7 +259,9 @@ export default function SessionList() {
         </p>
       )}
 
-      {shown.length === 0 ? (
+      {view === 'role' ? (
+        <RoleRows entries={roles} />
+      ) : shown.length === 0 ? (
         all.length === 0 ? (
           dshChannels.length > 0 ? null :
           <EmptyState
@@ -289,10 +311,9 @@ export default function SessionList() {
           <h3 className="text-sm font-semibold text-ink">DSH 频道</h3>
           <div className="flex flex-col gap-1.5">
             {dshChannels.map((ch) => (
-              <a
+              <div
                 key={ch.id}
-                href={dshChannelsUrl(undefined, api.getToken())}
-                className="flex min-w-0 items-center gap-3 rounded-control bg-surface px-3 py-2 ring-1 ring-hairline hover:ring-hairline-strong"
+                className="flex min-w-0 items-center gap-3 rounded-control bg-surface px-3 py-2 ring-1 ring-hairline"
               >
                 <span className="shrink-0 text-[13px] font-medium text-ink">#{ch.name}</span>
                 <span className="min-w-0 flex-1 truncate text-xs text-ink-mute">
@@ -303,7 +324,7 @@ export default function SessionList() {
                     {new Date(ch.updated_at).toLocaleString()}
                   </span>
                 )}
-              </a>
+              </div>
             ))}
           </div>
         </section>

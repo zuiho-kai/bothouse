@@ -78,15 +78,24 @@ func (m *ManagementServer) handleProjectQQ(w http.ResponseWriter, r *http.Reques
 			mgmtError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		changed, err := m.saveQQSettings(projName, body)
-		if err != nil {
-			m.writeQQSettingsError(w, err)
+		var changed []string
+		var saveErr error
+		var restart bool
+		WithAccessReloadLock(func() {
+			changed, saveErr = m.saveQQSettings(projName, body)
+			if saveErr != nil {
+				return
+			}
+			restart = m.reloadPlatformSave(projName, "qq", body.AllowFrom, changed)
+		})
+		if saveErr != nil {
+			m.writeQQSettingsError(w, saveErr)
 			return
 		}
 		resp := map[string]any{
 			"message":          "qq settings saved",
 			"changed":          changed,
-			"restart_required": len(changed) > 0,
+			"restart_required": restart,
 		}
 		if m.getQQSettings != nil {
 			if s, err := m.getQQSettings(projName); err == nil {

@@ -18,13 +18,26 @@ const SCRIPT = (() => {
 const PUBLISHED = 'bothouse-dsh-devices: until-disconnect';
 const LEASE = 'bothouse-dsh-devices: heartbeat';
 
-function element() {
+function element(tag = '') {
   return {
+    tagName: String(tag).toUpperCase(),
     hidden: false, textContent: '', innerHTML: '', value: '', src: '', className: '', onclick: undefined,
+    attrs: {},
+    children: [],
+    listeners: {},
     dataset: {},
     classList: { add() {}, remove() {}, toggle() {} },
     style: {},
-    append() {}, replaceChildren() {}, addEventListener() {}, focus() {}, setAttribute() {},
+    append(...kids) {
+      for (const k of kids) {
+        if (typeof k === 'string') this.textContent += k;
+        else this.children.push(k);
+      }
+    },
+    replaceChildren(...kids) { this.children = []; this.append(...kids); },
+    addEventListener(ev, fn) { (this.listeners[ev] ??= []).push(fn); },
+    focus() {},
+    setAttribute(k, v) { this.attrs[k] = v; },
   };
 }
 
@@ -47,6 +60,7 @@ function locks(taken) {
 function page(state, options = {}) {
   const els = new Map();
   const alive = [];
+  const requests = [];
   const timers = [];
   const store = options.store ?? new Map();
   const navigator = { locks: options.locks ?? locks(false) };
@@ -59,23 +73,29 @@ function page(state, options = {}) {
     getElementById: id => { if (!els.has(id)) els.set(id, element()); return els.get(id); },
     querySelectorAll: () => [],
     querySelector: () => undefined,
-    createElement: () => element(),
+    createElement: tag => element(tag),
   };
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   const fetch = async (path, init) => {
+    requests.push({ path, method: init?.method ?? 'GET' });
+    const reply = options.reply?.(path, init);
+    if (reply) return json(reply.status ?? 200, reply.body);
     if (path === 'api/remote/alive') { alive.push(init); return json(200, { ok: true }); }
     if (path === 'api/remote/links') return json(200, { links: state.links });
     if (path === 'api/remote/peers') return json(200, { peers: [] });
     if (path === 'api/pair/devices') return json(200, { devices: [] });
     if (path === 'api/pair/code') return json(200, { waiting: false });
+    if (path === 'api/pair/invite') return json(200, { available: true });
     return json(404, { error: `unexpected ${path}` });
   };
   const setInterval = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
   const clearInterval = () => {};
   // eslint-disable-next-line no-new-func
-  new Function('document', 'fetch', 'setInterval', 'clearInterval', 'confirm', 'localStorage', 'navigator', SCRIPT)(
-    document, fetch, setInterval, clearInterval, () => true, localStorage, navigator);
+  new Function('document', 'fetch', 'setInterval', 'clearInterval', 'confirm', 'localStorage', 'navigator', 'globalThis', 'window', SCRIPT)(
+    document, fetch, setInterval, clearInterval, () => true, localStorage, navigator,
+    { location: { search: options.search ?? '' } }, {});
   return {
+    requests,
     alive,
     timers,
     els,
@@ -96,6 +116,39 @@ test('#238: no paired computer means zero alive requests', async () => {
   await p.tick(); await p.tick(); await p.tick();
   assert.deepEqual(p.alive, [], 'the 3 s beat must stay silent while nothing is connected');
   assert.equal(p.published(), '0', 'the window is told there is nothing to keep alive');
+});
+
+test('embedded devices opens without generating a pairing code', async () => {
+  const p = page({ links: [] }, { search: '?embed=desktop' });
+  await p.settle();
+  assert.equal(p.requests.filter(r => r.path === 'api/pair/code' && r.method === 'POST').length, 0);
+  assert.doesNotMatch(HTML, /qr-placeholder/);
+});
+
+test('scan failures retain their cause and show an empty host list', async () => {
+  const p = page({ links: [] }, { reply: path => path === 'api/remote/peers'
+    ? { status: 503, body: { error: 'Tailscale is not running' } } : undefined });
+  await p.settle();
+  assert.match(p.els.get('ctlErr').textContent, /Tailscale is not running/);
+  assert.match(p.els.get('peers').innerHTML, /主机/);
+  assert.match(HTML, /先.*选择.*主机.*6 位/);
+});
+
+test('unavailable invitations disable the button with a nearby explanation', async () => {
+  const p = page({ links: [] }, { reply: path => path === 'api/pair/invite'
+    ? { body: { available: false, error: '缺少直连组件，请安装完整版。' } } : undefined });
+  await p.settle();
+  assert.equal(p.els.get('newInvite').disabled, true);
+  assert.match(p.els.get('inviteErr').textContent, /缺少直连组件/);
+});
+
+test('invitation generation errors stay next to the invitation button', async () => {
+  const p = page({ links: [] }, { reply: (path, init) => path === 'api/pair/invite' && init?.method === 'POST'
+    ? { status: 503, body: { error: 'relay unavailable' } } : undefined });
+  await p.settle();
+  await p.els.get('newInvite').onclick();
+  assert.equal(p.els.get('inviteErr').textContent, 'relay unavailable');
+  assert.notEqual(p.els.get('hostErr')?.textContent, 'relay unavailable');
 });
 
 test('#238: a 「记住」 link needs no beat either', async () => {
@@ -135,4 +188,64 @@ test('#238: the page stands down while a DSH window holds the beat lease', async
   assert.deepEqual(p.timers.map(t => t.ms), [3000], 'the page keeps polling for the lease without starting a second beat');
   assert.deepEqual(p.alive, [], 'and must not send a beat of its own');
   assert.equal(p.published(), '1', 'it still publishes, so a closing window hands the beat back');
+});
+
+test('phone QR badge and hint distinguish LAN from tailnet fallback', async () => {
+  let via = 'tailnet';
+  const p = page({ links: [] }, {
+    reply: (path, init) => {
+      if (path === 'api/pair/code' && init?.method === 'POST') {
+        return {
+          body: via === 'tailnet'
+            ? { code: '123456', expires_at: Date.now() + 60_000, phone: { url: 'http://100.64.0.9:3082/#c=123456', name: null, via: 'tailnet', qr: '<svg/>' } }
+            : { code: '654321', expires_at: Date.now() + 60_000, phone: { url: 'http://192.168.31.42:3082/#c=654321', name: 'mac.local', via: 'lan', qr: '<svg/>' } },
+        };
+      }
+      return undefined;
+    },
+  });
+  await p.settle();
+  await p.els.get('newPhone').onclick();
+  assert.equal(p.els.get('lanPill').textContent, 'Tailscale 地址 100.64.0.9');
+  assert.match(p.els.get('phoneName').textContent, /Tailscale/);
+  assert.equal(p.els.get('phoneUrlVal').textContent, 'http://100.64.0.9:3082/#c=123456');
+
+  via = 'lan';
+  await p.els.get('refreshCode').onclick();
+  assert.equal(p.els.get('lanPill').textContent, '本机局域网 192.168.31.42');
+  assert.match(p.els.get('phoneName').textContent, /同一个 Wi-Fi/);
+  assert.match(p.els.get('phoneName').textContent, /mac\.local:3082/);
+  assert.equal(p.els.get('phoneUrlVal').textContent, 'http://192.168.31.42:3082/#c=654321');
+});
+
+test('discovered hosts show one status pill and an explicit connect button', async () => {
+  const peers = [
+    { name: 'mac-mini', ip: '192.168.31.10', os: 'macOS', via: 'lan', online: true, dsh: true, waiting: false },
+    { name: 'win-box', ip: '192.168.31.11', os: 'Windows', via: 'lan', online: true, dsh: false, waiting: true },
+    { name: 'off-box', ip: '192.168.31.12', os: 'Linux', via: 'lan', online: false, dsh: false, waiting: false },
+  ];
+  const p = page({ links: [] }, {
+    reply: path => (path === 'api/remote/peers' ? { body: { peers } } : undefined),
+  });
+  await p.settle();
+  const rows = p.els.get('peers').children;
+  assert.equal(rows.length, 3);
+
+  const onlineBtn = rows[0].children[1];
+  assert.equal(onlineBtn.tagName, 'BUTTON');
+  assert.equal(onlineBtn.textContent, '连接');
+  assert.equal(rows[0].children[0].children[1].textContent, '在线');
+
+  const waitingBtn = rows[1].children[1];
+  assert.equal(waitingBtn.tagName, 'BUTTON');
+  assert.equal(waitingBtn.textContent, '一键配对');
+  assert.equal(rows[1].children[0].children[1].textContent, '待配对');
+
+  assert.equal(rows[2].children.length, 1);
+  assert.equal(rows[2].children[0].children[1].textContent, '离线');
+
+  p.els.get('connect').hidden = true;
+  waitingBtn.listeners.click[0]({ stopPropagation() {} });
+  assert.equal(p.els.get('connect').hidden, false);
+  assert.equal(p.els.get('selName').textContent, 'win-box');
 });

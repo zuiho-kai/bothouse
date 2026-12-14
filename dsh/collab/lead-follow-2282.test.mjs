@@ -1,40 +1,10 @@
-// #2282 (#2278 设计): the install's primary role follows the first member that can answer; a removed CLI is not added back.
+// #2282 (#2278 设计): a removed CLI is not added back.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LeadState } from './lead-state.mjs';
-import { nextAutoLead } from './plugin.mjs';
-
-const hubOf = members => ({ members: new Map(members.map(m => [m.id, m])), routable: () => members.filter(m => m.kind !== 'human') });
-const claude = { id: 'claude-code', name: 'Claude Code', cli: 'claude', login: '发消息叫它时会自动打开登录页' };
-const codex = { id: 'codex-cli', name: 'Codex CLI', cli: 'codex' };
-
-test('#2282 an auto primary role that needs login moves to the first member that can answer', () => {
-  const ls = new LeadState(join(mkdtempSync(join(tmpdir(), 'lead-')), 'lead.json'));
-  ls.set('claude-code', 'Claude Code', { auto: true });
-  assert.equal(nextAutoLead(hubOf([claude, codex]), ls)?.id, 'codex-cli');
-});
-
-test('#2282 the user\'s own pick stays even while it needs login', () => {
-  const ls = new LeadState(join(mkdtempSync(join(tmpdir(), 'lead-')), 'lead.json'));
-  ls.set('claude-code', 'Claude Code');
-  assert.equal(ls.auto(), false);
-  assert.equal(nextAutoLead(hubOf([claude, codex]), ls), undefined);
-});
-
-test('#2282 a removed primary role (even the user\'s pick) hands over to the next usable member', () => {
-  const ls = new LeadState(join(mkdtempSync(join(tmpdir(), 'lead-')), 'lead.json'));
-  ls.set('claude-code', 'Claude Code');
-  assert.equal(nextAutoLead(hubOf([codex]), ls)?.id, 'codex-cli');
-});
-
-test('#2282 nobody can answer yet: the auto pick stays', () => {
-  const ls = new LeadState(join(mkdtempSync(join(tmpdir(), 'lead-')), 'lead.json'));
-  ls.set('claude-code', 'Claude Code', { auto: true });
-  assert.equal(nextAutoLead(hubOf([claude, { ...codex, login: 'x' }]), ls), undefined);
-});
 
 test('#2282 a CLI member the user removed is listed so detection does not add it back', async () => {
   const { Store } = await import('./store.mjs');
@@ -47,4 +17,27 @@ test('#2282 a CLI member the user removed is listed so detection does not add it
   assert.deepEqual([...roster.removedClis()], []);
   roster.remove(m.id);
   assert.deepEqual([...roster.removedClis()], ['claude']);
+});
+
+test('#2353 an install pick writes no "at" (the bridge reads "at" as a switch and briefs a handoff); the user\'s pick does', async () => {
+  const { readFileSync } = await import('node:fs');
+  const path = join(mkdtempSync(join(tmpdir(), 'lead-')), 'lead.json');
+  const ls = new LeadState(path);
+  ls.set('claude-code', 'Claude Code', { auto: true });
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { lead: 'claude-code', name: 'Claude Code', auto: true });
+  ls.set('codex-cli', 'Codex CLI');
+  const v = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(v.auto, undefined);
+  assert.ok(v.at);
+});
+
+test('#2731 picked(): an install pick is not the user\'s pick; the guide\'s 选主 bot is', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'lead-')), 'lead.json');
+  const ls = new LeadState(path);
+  assert.equal(ls.picked(), false);
+  ls.set('codex-cli', 'Codex CLI', { auto: true });
+  assert.equal(ls.picked(), false);
+  ls.set('dsh-cli', 'DSH CLI');
+  assert.equal(ls.picked(), true);
+  assert.equal(ls.selected(), 'dsh-cli');
 });

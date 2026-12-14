@@ -86,6 +86,9 @@ type stubTelegramBot struct {
 	sendErr    error
 	getFileErr error
 	file       *models.File
+
+	rejectHTML bool     // SendMessage fails with "can't parse" when ParseMode is HTML
+	sentTexts  []string // Text of every successful SendMessage
 }
 
 func newStubTelegramBot() *stubTelegramBot {
@@ -94,13 +97,17 @@ func newStubTelegramBot() *stubTelegramBot {
 	}
 }
 
-func (b *stubTelegramBot) SendMessage(_ context.Context, _ *tgbot.SendMessageParams) (*models.Message, error) {
+func (b *stubTelegramBot) SendMessage(_ context.Context, params *tgbot.SendMessageParams) (*models.Message, error) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.sendMessageCalls++
-	b.mu.Unlock()
 	if b.sendErr != nil {
 		return nil, b.sendErr
 	}
+	if b.rejectHTML && params.ParseMode == models.ParseModeHTML {
+		return nil, errors.New("Bad Request: can't parse entities")
+	}
+	b.sentTexts = append(b.sentTexts, params.Text)
 	return &models.Message{ID: 99}, nil
 }
 
@@ -606,6 +613,32 @@ func TestTruncateTelegramBotDescription_UTF8Safe(t *testing.T) {
 	}
 }
 
+func TestSendChunked_PlainFallbackStripsHTML(t *testing.T) {
+	t.Parallel()
+	html := "<b>a &amp; b</b> <code>x &lt; y</code>"
+	want := "a & b x < y"
+
+	bot := newStubTelegramBot()
+	bot.rejectHTML = true
+	p := &Platform{}
+	if err := p.sendChunked(context.Background(), bot, replyContext{chatID: 1}, html); err != nil {
+		t.Fatalf("sendChunked: %v", err)
+	}
+	if len(bot.sentTexts) != 1 || bot.sentTexts[0] != want {
+		t.Fatalf("sendChunked plain fallback = %q, want [%q]", bot.sentTexts, want)
+	}
+
+	bot2 := newStubTelegramBot()
+	bot2.rejectHTML = true
+	rows := [][]models.InlineKeyboardButton{{{Text: "ok", CallbackData: "ok"}}}
+	if err := p.sendChunkedWithButtons(context.Background(), bot2, replyContext{chatID: 1}, html, rows); err != nil {
+		t.Fatalf("sendChunkedWithButtons: %v", err)
+	}
+	if len(bot2.sentTexts) != 1 || bot2.sentTexts[0] != want {
+		t.Fatalf("sendChunkedWithButtons plain fallback = %q, want [%q]", bot2.sentTexts, want)
+	}
+}
+
 func TestTruncateForLog_UTF8Safe(t *testing.T) {
 	t.Parallel()
 	s := strings.Repeat("世", 50) // 50 runes
@@ -1036,3 +1069,25 @@ func TestProgressStyleProviderInterface(t *testing.T) {
 	}
 }
 
+func TestTelegramReloadAllowFromLive(t *testing.T) {
+	pl, err := New(map[string]any{"token": "tok", "allow_from": "111"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	if r := p.ReloadOptions(map[string]any{"token": "tok", "allow_from": "111,222"}); len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if !core.AllowList(p.allowFromCSV(), "222") {
+		t.Fatalf("allowFrom = %q, want 111,222", p.allowFromCSV())
+	}
+	// Non-string allow_from must retain the existing restriction rather than opening to all.
+	_ = p.ReloadOptions(map[string]any{"token": "tok", "allow_from": 333})
+	if core.AllowList(p.allowFromCSV(), "999") || !core.AllowList(p.allowFromCSV(), "222") {
+		t.Fatalf("non-string allow_from altered restriction: %q", p.allowFromCSV())
+	}
+	p.SetAllowFrom("333")
+	if !core.AllowList(p.allowFromCSV(), "333") || core.AllowList(p.allowFromCSV(), "111") {
+		t.Fatalf("SetAllowFrom = %q, want 333", p.allowFromCSV())
+	}
+}

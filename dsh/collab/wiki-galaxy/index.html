@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<title>Wiki 星河 · CoNest</title>
+<title>知识星河 · CoNest</title>
 <link rel="icon" href="data:,">
 <style>
 :root{--text:#e9eef8;--muted:#8d9bb4;--line:#ffffff1a;--panel:#0b1020cc}
@@ -15,9 +15,6 @@ canvas.drag{cursor:grabbing}
 .top{position:fixed;left:22px;top:18px;right:22px;display:flex;align-items:flex-start;justify-content:space-between;gap:16px;pointer-events:none}
 .brand h1{margin:0;font-size:26px;font-weight:700;letter-spacing:3px;background:linear-gradient(90deg,#fff6d8,#ffd27a 40%,#9ad7ff);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:0 0 28px #ffd27a33}
 .brand p{margin:4px 0 0;color:var(--muted);font:12px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:1px}
-.links{display:flex;gap:8px;pointer-events:auto}
-.links a,.links button{border:1px solid var(--line);background:#0b1020aa;color:#cfd9ea;border-radius:99px;padding:6px 14px;font-size:12px;text-decoration:none;cursor:pointer;backdrop-filter:blur(6px)}
-.links a:hover,.links button:hover{border-color:#ffffff40;color:#fff}
 .legend{position:fixed;left:18px;bottom:16px;display:flex;flex-wrap:wrap;gap:6px;max-width:min(720px,calc(100vw - 36px))}
 .legend span.chip{display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:#0b1020aa;color:#cfd9ea;border-radius:99px;padding:4px 11px 4px 9px;font-size:12px;cursor:default;backdrop-filter:blur(6px)}
 .legend span.chip i{width:9px;height:9px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor}
@@ -47,17 +44,15 @@ canvas.drag{cursor:grabbing}
 <body>
 <canvas id="sky"></canvas>
 <div class="top">
-  <div class="brand"><h1>WIKI 星河</h1><p id="stats">正在点亮星星…</p></div>
-  <div class="links"><a href="/collab/desk">团队工作台</a><a href="/collab">频道</a></div>
+  <div class="brand"><h1>知识星河</h1><p id="stats">正在点亮星星…</p></div>
 </div>
 <div class="legend" id="legend"></div>
 <aside class="card" id="card" hidden></aside>
 <div class="msg" id="msg"></div>
 <div class="hint">拖动旋转 · 滚轮缩放 · 点星看页</div>
 <script>
-// 经面板 /dsh/ 转发时页面挂在前缀下：接口和链接都按当前地址带上前缀，直连时前缀为空。
+// 经面板 /dsh/ 转发时页面挂在前缀下：接口按当前地址带上前缀，直连时前缀为空。
 const ROOT = (location.pathname.match(/^(.*?)\/collab(?:\/|$)/) || ['', ''])[1];
-document.querySelectorAll('a[href^="/collab"]').forEach(a => a.setAttribute('href', ROOT + a.getAttribute('href')));
 'use strict';
 // 视觉取向参照 leesingx/dsh-Memory-Galaxy（旋臂星系）与 Agentage Galaxy（按文件夹分色星团）。
 const PALETTE = { '': '#fff1c9', ai: '#ff7ab6', bots: '#7dd3fc', hopover: '#b79cff', infra: '#4ade80', mac: '#e5e7eb', misc: '#fbbf24', projects: '#fb923c', refs: '#60a5fa', tooling: '#5eead4' };
@@ -98,12 +93,15 @@ function sprite(color) {
 }
 
 let nodes = [], links = [], byId = new Map(), groups = [], sprites = {}, nebula = [], dust = [];
+const titleCounts = new Map();
 let focusGroup = null, selected = null, hovered = null;
 const cam = { yaw: 0.6, pitch: 1.02, dist: 1750, targetDist: 1750, spin: true, vyaw: 0.012 };
 const born = performance.now();
 
 function layout(data) {
   nodes = data.nodes.map(n => ({ ...n, deg: 0, nbr: [] }));
+  titleCounts.clear();
+  for (const n of nodes) titleCounts.set(n.title, (titleCounts.get(n.title) ?? 0) + 1);
   byId = new Map(nodes.map(n => [n.id, n]));
   links = data.links.map(l => ({ s: byId.get(l.source), t: byId.get(l.target) })).filter(l => l.s && l.t);
   for (const l of links) { l.s.deg++; l.t.deg++; l.s.nbr.push(l.t); l.t.nbr.push(l.s); }
@@ -234,20 +232,37 @@ function frame(now) {
   ctx.globalCompositeOperation = 'source-over';
   // 星团名和最亮的几颗星的名字
   ctx.textAlign = 'center';
+  const labels = [];
+  const placeLabel = (text, x, y) => {
+    const width = Math.min(ctx.measureText(text).width, W * .4);
+    const half = width / 2 + 4;
+    const center = Math.max(half, Math.min(W - half, x));
+    for (const offset of [0, -17, 17, -34, 34, -51, 51]) {
+      const base = y + offset;
+      const box = { left: center - half, right: center + half, top: base - 13, bottom: base + 3 };
+      if (box.top < 0 || box.bottom > H || labels.some(b => box.left < b.right && box.right > b.left && box.top < b.bottom && box.bottom > b.top)) continue;
+      labels.push(box);
+      ctx.fillText(text, center, base, width);
+      break;
+    }
+  };
+  const labelStar = n => {
+    const p = n.p; if (!p) return;
+    ctx.font = '12px system-ui,"PingFang SC",sans-serif';
+    ctx.fillStyle = n === selected ? '#ffffff' : 'rgba(220,230,250,0.75)';
+    const name = titleCounts.get(n.title) > 1 ? `${short(n.title)} · ${n.id}` : short(n.title);
+    placeLabel(name, p.x, p.y - n.size * p.k * 6.5 - 6);
+  };
+  if (selected) labelStar(selected);
   for (const g of groups) {
     if (!g.tip) continue;
     const p = project(g.tip); if (!p) continue;
     ctx.font = '600 13px system-ui,"PingFang SC",sans-serif';
     ctx.fillStyle = rgba(g.color.startsWith('#') ? g.color : '#ffffff', focusGroup === null || focusGroup === g.id ? 0.9 : 0.25);
-    ctx.fillText((GROUP_NAME[g.id] ?? g.id).toUpperCase(), p.x, p.y);
+    placeLabel((GROUP_NAME[g.id] ?? g.id).toUpperCase(), p.x, p.y);
   }
-  const labelled = selected ? [selected, ...[...new Set(selected.nbr)].sort((a, b) => b.deg - a.deg).slice(0, 14)] : hubs;
-  ctx.font = '12px system-ui,"PingFang SC",sans-serif';
-  for (const n of labelled) {
-    const p = n.p; if (!p) continue;
-    ctx.fillStyle = n === selected ? '#ffffff' : 'rgba(220,230,250,0.75)';
-    ctx.fillText(short(n.title), p.x, p.y - n.size * p.k * 6.5 - 6);
-  }
+  const labelled = selected ? [...new Set(selected.nbr)].filter(n => n !== selected).sort((a, b) => b.deg - a.deg).slice(0, 14) : hubs;
+  for (const n of labelled) labelStar(n);
   requestAnimationFrame(frame);
 }
 let hubs = [];

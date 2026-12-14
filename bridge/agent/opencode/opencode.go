@@ -17,10 +17,11 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/scope"
 )
 
 func init() {
-	core.RegisterAgent("opencode", New)
+	core.RegisterAgent("opencode", New, (&Agent{}).PermissionModes()...)
 }
 
 // Agent drives the OpenCode CLI in headless mode using `opencode run --format json`.
@@ -29,16 +30,19 @@ func init() {
 //   - "default": standard mode
 //   - "yolo":    auto mode (opencode run is auto by default in non-interactive mode)
 type Agent struct {
-	workDir              string
-	model                string
-	mode                 string
-	cmd                  string   // CLI binary name, default "opencode"
-	cliExtraArgs         []string // extra args from cmd after the binary name
-	configEnv            []string // env vars from [projects.agent.options.env]
-	agentName            string   // passed as --agent to opencode (for plugin-defined agents)
-	providers            []core.ProviderConfig
-	activeIdx            int
-	sessionEnv           []string
+	workDir      string
+	model        string
+	mode         string
+	cmd          string   // CLI binary name, default "opencode"
+	cliExtraArgs []string // extra args from cmd after the binary name
+	configEnv    []string // env vars from [projects.agent.options.env]
+	agentName    string   // passed as --agent to opencode (for plugin-defined agents)
+	providers    []core.ProviderConfig
+	activeIdx    int
+	sessionEnv   []string
+	// the channel folder's role dir and extra folders (core.ChannelFolderOptions), for the folder fence (scope.go)
+	channelRoleDir       string
+	channelAddDirs       []string
 	modelCachePath       string
 	persistentModelCache *opencodePersistentModelCache
 	refreshingModelCache bool
@@ -86,7 +90,10 @@ func New(opts map[string]any) (core.Agent, error) {
 		return nil, fmt.Errorf("opencode: %q %w, install from: https://github.com/opencode-ai/opencode", cmd, core.ErrCLINotFound)
 	}
 
+	roleDir, addDirs := core.ChannelFolderOptions(opts)
 	return &Agent{
+		channelRoleDir:       roleDir,
+		channelAddDirs:       addDirs,
 		workDir:              workDir,
 		model:                model,
 		mode:                 mode,
@@ -469,7 +476,9 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 			model = m
 		}
 	}
+	sc := scope.Scope{WorkDir: workDir, AddDirs: a.channelAddDirs, RoleDir: a.channelRoleDir, Mode: mode}
 	a.mu.Unlock()
+	extraEnv = append(extraEnv, scopeFenceEnv(sc, extraEnv)...) // scope.go
 
 	model, _ = core.SessionModelAndEffort(ctx, model, "")
 
@@ -529,7 +538,7 @@ func (a *Agent) GetMode() string {
 
 func (a *Agent) PermissionModes() []core.PermissionModeInfo {
 	return []core.PermissionModeInfo{
-		{Key: "default", Name: "Default", NameZh: "默认", Desc: "Standard mode", DescZh: "标准模式"},
+		{Key: "default", Access: "cliDefault", Name: "Default", NameZh: "默认", Desc: "Standard mode", DescZh: "标准模式"},
 		{Key: "yolo", Name: "YOLO", NameZh: "全自动", Desc: "Auto-approve all tool calls", DescZh: "自动批准所有工具调用"},
 	}
 }
@@ -611,6 +620,11 @@ func (a *Agent) providerEnvLocked() []string {
 	var env []string
 	if p.APIKey != "" {
 		env = append(env, "ANTHROPIC_API_KEY="+p.APIKey)
+	}
+	if p.BaseURL != "" {
+		// OpenCode reads OPENAI_BASE_URL for OpenAI-compatible endpoints.
+		// Custom Env is appended afterwards so an explicit override still wins.
+		env = append(env, "OPENAI_BASE_URL="+p.BaseURL)
 	}
 	for k, v := range p.Env {
 		env = append(env, k+"="+v)

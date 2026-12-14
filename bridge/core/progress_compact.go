@@ -238,6 +238,9 @@ type compactProgressWriter struct {
 	// Throttle message edits to avoid platform rate limits (e.g. Discord ~5 edits/5s).
 	minUpdateInterval time.Duration
 	lastUpdateAt      time.Time
+	// lastWaitText preserves the latest wait line text so Finalize can fall back to a
+	// finalized payload if ClearSubAgentWait emptied items on a platform without PreviewCleaner.
+	lastWaitText string
 }
 
 func normalizeProgressStyle(style string) string {
@@ -348,6 +351,26 @@ func newCompactProgressWriter(ctx context.Context, p Platform, replyCtx any, age
 	return w
 }
 
+// progressAgentName: the CLI a progress card names. An ACP agent that stands in for another CLI (an app's
+// own agent, e.g. a team that runs the role) is at work, not that CLI: its card carries the name the app
+// gave it (options display_name), and the CLI's name only when the app gave none.
+func progressAgentName(a Agent) string {
+	if n := standsInFor(a); n != "" {
+		if d, ok := a.(interface{ CLIDisplayName() string }); ok && strings.TrimSpace(d.CLIDisplayName()) != "" {
+			return d.CLIDisplayName()
+		}
+		return n
+	}
+	return a.Name()
+}
+
+func standsInFor(a Agent) string {
+	if s, ok := a.(interface{ StandsInFor() string }); ok {
+		return s.StandsInFor()
+	}
+	return ""
+}
+
 func normalizeProgressAgentLabel(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "agent":
@@ -372,6 +395,9 @@ func normalizeProgressAgentLabel(name string) string {
 		n := strings.TrimSpace(name)
 		if n == "" {
 			return "Agent"
+		}
+		if n[0] >= utf8.RuneSelf { // a name that is not Latin (「团队」) has no first letter to raise
+			return n
 		}
 		return strings.ToUpper(n[:1]) + n[1:]
 	}
@@ -596,6 +622,7 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 	if ok && len(w.items) > 0 && len(w.entries) > 0 {
 		w.waitText = w.items[len(w.items)-1].Text
 		w.waitFallback = w.entries[len(w.entries)-1]
+		w.lastWaitText = w.waitText
 	}
 	return ok
 }
@@ -686,6 +713,30 @@ func (w *compactProgressWriter) Finalize(state ProgressCardState) bool {
 	}
 	w.state = state
 	w.content = w.payload()
+	if w.content == "" {
+		// Card was opened solely for a transient wait line (ShowSubAgentWait) that was later
+		// cleared by ClearSubAgentWait, and the turn finished with 0 real steps (no tools).
+		// Drop the empty wait card so it never stays stuck at "处理中 第 0 步"; if the platform
+		// cannot delete it, fall back to a finalized payload so its state still flips.
+		if cleaner, ok := w.platform.(PreviewCleaner); ok {
+			callCtx, cancel := w.withAPITimeout()
+			err := authorizedOutput(callCtx, func() error { return cleaner.DeletePreviewMessage(callCtx, w.handle) })
+			cancel()
+			if err == nil {
+				w.handle = nil
+				w.moved = true
+				return true
+			}
+			slog.Debug("progress writer: deleting empty wait card on finalize failed", "platform", w.platform.Name(), "error", err)
+		}
+		if fallback := strings.TrimSpace(w.lastWaitText); fallback != "" {
+			w.content = buildProgressCardPayload(
+				[]ProgressCardEntry{{Kind: ProgressEntryInfo, Text: fallback}},
+				w.truncated, w.agentName, w.lang, w.state,
+				w.steps, int(time.Since(w.startedAt).Seconds()), w.lineLen,
+			)
+		}
+	}
 	if w.content == "" || w.content == w.lastSent {
 		return w.content != ""
 	}

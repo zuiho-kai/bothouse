@@ -36,6 +36,11 @@ const shared = {
 export default defineConfig([
   {
     ...shared,
+    platform: 'browser',
+    entry: { overlay: 'src/client/overlay.ts' },
+  },
+  {
+    ...shared,
     entry: {
       client: 'src/client/index.ts',
     },

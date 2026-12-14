@@ -4,10 +4,11 @@
 //   ws(s)://<host>/cloud-web/ws?bot=<member id>&name=<display>&mention_id=<digits>&avatar=<slug|http(s) URL>
 // Rooms are addressed as "room-<id>", messages as "hub-<id>".
 import { checkAvatar } from './avatars.mjs';
-import { CollabError, MAX_NAME, MAX_TEXT, messageAttachments, publicMessage, quotePrefix } from './store.mjs';
+import { CollabError, MAX_NAME, MAX_TEXT, messageAttachments, quotePrefix } from './store.mjs';
 import { oversizedNote } from './attachments.mjs';
-import { ChannelApprovals, parseCard } from './approvals.mjs';
+import { ChannelApprovals, parseCard, permissionPurpose } from './approvals.mjs';
 import { credentialHash, rowToExternal } from './roster.mjs';
+import { isBoardMessage } from './bridge-tasks.mjs';
 
 
 export const WS_PATH = '/cloud-web/ws';
@@ -42,6 +43,23 @@ export function audioMime(format) {
 }
 
 export const PERM_DECISIONS = { allow: 'perm:allow', deny: 'perm:deny', allow_all: 'perm:allow_all' };
+// #2841: shown beside allow_all on a bridge member's card. The page asks for it; the bridge only ever sees allow_all
+// (the channel's level is set to full here first), so it is not a PERM_DECISIONS key.
+export const CHANNEL_DECISION = 'allow_channel';
+
+function normalizeBotCli(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.trim().toLowerCase();
+  if (!/^[a-z0-9_-]{1,32}$/.test(s)) return '';
+  if (s === 'claudecode') return 'claude';
+  if (s === 'deepseek') return 'dsh';
+  return s;
+}
+
+function normalizeBotModel(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, 128);
+}
 const REGISTER_TIMEOUT_MS = 10_000;
 const WS_BAD_REGISTER = 4002;
 const WS_REPLACED = 4003;
@@ -61,6 +79,27 @@ export function roomKey(roomId) { return `room-${roomId}`; }
  * #1023: chat_type for a frame from this room — "direct" for a private chat (the bridge's
  * documented DM value, bridge/platform/cloud-web/cloudweb.go Direct), else "group".
  */
+/**
+ * #2751: the channel's folders for a bot's message frame: work_dir (the main folder; a workspace uses its
+ * channel's) and add_dirs (extra folders, maybe []). {} when the owner chose no folder, so the bridge keeps the role's own.
+ */
+export function folderFields(store, roomId) {
+  const main = store?.boundPath?.(roomId);
+  return main ? { work_dir: main, add_dirs: store.extraPaths(roomId) } : {};
+}
+
+/**
+ * #2841: the permission level chosen for this member in the channel, as the `access` field of a chat frame.
+ * {} when none was chosen (the bridge then uses the member's own level) or when the bridge said the member's CLI
+ * cannot switch (table = the bridge's access table, Map by member id; unknown table = send it, an old bridge ignores it).
+ */
+export function accessFields(store, roomId, memberId, table) {
+  const level = store?.accessChoice?.(roomId, memberId);
+  if (!level) return {};
+  if (table !== undefined && !table.get(memberId)?.levels) return {};
+  return { access: level };
+}
+
 export function chatType(store, roomId) { return store?.dmMember?.(roomId) !== undefined ? 'direct' : 'group'; }
 
 /** Room id from a frame's reply_ctx or session_key ("<platform>:room-<id>"), or undefined. */
@@ -102,9 +141,12 @@ export function progressCardOf(p) {
   }
   const agent = String(p.agent ?? 'Agent').trim() || 'Agent';
   const run = toolSteps(items);
+  const isBoard = agent.startsWith('📋') && run.length === 0 && steps === 0 && sec === 0 && lines.length > 1;
   const brief = [lines[0], ...briefSteps(run, state)].join('\n');
   const chips = stepChips(run, state);
-  const card = { text: lines.join('\n'), card: JSON.stringify({ title: `${agent} · ${CARD_STATES[state]}`, state, steps, elapsed_sec: sec, brief, chips }) };
+  const card = isBoard
+    ? { text: lines.slice(1).join('\n'), card: JSON.stringify({ kind: 'board', title: agent, state }) }
+    : { text: lines.join('\n'), card: JSON.stringify({ title: `${agent} · ${CARD_STATES[state]}`, state, steps, elapsed_sec: sec, brief, chips }) };
   // Bridge task card (cloud-web public_progress.go): its members feed the task board (tasks.mjs fromCard).
   return Array.isArray(p.task_members) ? { ...card, members: p.task_members } : card;
 }
@@ -128,17 +170,28 @@ function toolSteps(items) {
   for (const it of items) {
     if (it === null || typeof it !== 'object') continue;
     const tool = String(it.tool ?? '').trim();
+    // #3140: a built-in guard's denial ([hook-deny], bash-guard.py) stopped the call before
+    // it ran — a rule working as intended, not a failure. State 3 keeps it out of the
+    // user-visible error lines; the output drops the machine tag.
+    // Only a failed call whose first line carries the tag: a command that prints or greps the
+    // tag (this source, a log) keeps its own result.
+    const outcome = (it, st) => {
+      const output = clip(it.text);
+      if (st !== 2 || !output.split('\n', 1)[0].includes('[hook-deny]')) return { state: st, output };
+      return { state: 3, output: output.replace(/\[hook-deny\] ?/, '') };
+    };
     if (it.kind === 'tool_use') steps.push({ tool, state: 0, input: clip(it.text), output: '' });
     else if (it.kind === 'tool_result') {
       const st = failed(it) ? 2 : 1;
       // A repeated result updates its closed step, not another execution.
       let i = open(tool);
       if (i < 0) i = steps.findLastIndex(s => tool === '' || s.tool === tool);
-      if (i >= 0) Object.assign(steps[i], { state: st, output: clip(it.text) });
-      else steps.push({ tool, state: st, input: '', output: clip(it.text) });
+      const next = outcome(it, st);
+      if (i >= 0) Object.assign(steps[i], next);
+      else steps.push({ tool, input: '', ...next });
     } else if (it.kind === 'error') {
       const i = open('');
-      if (i >= 0) Object.assign(steps[i], { state: 2, output: clip(it.text) });
+      if (i >= 0) Object.assign(steps[i], outcome(it, 2));
     }
   }
   return steps;
@@ -153,6 +206,7 @@ function briefSteps(steps, state) {
     const name = (s.tool || '工具').slice(0, 120);
     if (s.state === 1) return `✅ ${name} · 成功`;
     if (s.state === 2) return `❌ ${name} · 失败`;
+    if (s.state === 3) return `⛔ ${name} · 被规则拦下`;
     return state === 'running' ? `🔧 ${name} · 进行中` : `🔧 ${name}`;
   });
 }
@@ -174,19 +228,19 @@ function stepChips(steps, state) {
   for (let i = steps.length - 1; i >= 0; i--) sized[i] = { input: fit(steps[i].input), output: fit(steps[i].output) };
   return steps.map((s, i) => ({
     tool: (s.tool || '工具').replace(/\s+/g, ' ').slice(0, 120),
-    state: s.state === 1 ? 'ok' : s.state === 2 ? 'failed' : state === 'running' ? 'running' : 'unknown',
+    state: s.state === 1 ? 'ok' : s.state === 2 ? 'failed' : state === 'running' && s.state !== 3 ? 'running' : 'unknown',
     ...(sized[i].input ? { input: sized[i].input } : {}),
     ...(sized[i].output ? { output: sized[i].output } : {}),
   }));
 }
 
 /** reply_to_* frame fields for a reply (store.quote result); {} for a plain message. */
-function replyToFields(quoted, store, msg) {
+function replyToFields(quoted, hub, msg) {
   if (msg.reply_to == null) return {};
-  const ref = store.message(msg.reply_to);
+  const ref = hub.store.message(msg.reply_to);
   // A deleted original, or one from another room, names nobody (bridge hub_message.go reply rule).
   if (ref === undefined || ref.deleted || ref.room_id !== msg.room_id) return { reply_to_id: String(msg.reply_to), reply_to_gone: true };
-  const fields = { reply_to_id: String(ref.id), reply_to_author: ref.name, reply_to_text: ref.text ?? quoted?.text ?? '' };
+  const fields = { reply_to_id: String(ref.id), reply_to_author: hub.messageAuthorName(ref), reply_to_text: ref.text ?? quoted?.text ?? '' };
   if (ref.author_kind === 'role') fields.reply_to_role_id = ref.author;
   return fields;
 }
@@ -288,8 +342,9 @@ export class CloudWebGateway {
     const project = typeof frame.project === 'string' ? frame.project : '';
     const id = clean(url.searchParams.get('bot') || project).slice(0, MAX_NAME);
     const existing = this.hub.members.get(id);
-    // #321: the shared token cannot take the place of a stored external member.
-    if (frame.type !== 'register' || !id || RESERVED_IDS.has(id) || existing?.external || (existing !== undefined && existing.kind !== 'bot' && existing.kind !== 'dsh')) {
+    // The shared token cannot take the place of a stored external or removed member.
+    if (frame.type !== 'register' || !id || RESERVED_IDS.has(id) || existing?.external
+      || (existing ? existing.kind !== 'bot' && existing.kind !== 'dsh' : this.hub.store.member(id)?.removed)) {
       send(ws, { type: 'register_ack', ok: false, error: 'bad register' });
       ws.close(WS_BAD_REGISTER, 'bad register');
       return undefined;
@@ -315,9 +370,30 @@ export class CloudWebGateway {
     try { avatar = checkAvatar(url.searchParams.get('avatar'), { allowUrl: true }); } catch { avatar = ''; }
     // voter: the bridge project, as which its agent cites memories (memvote.py CC_PROJECT; memory-sources.mjs).
     const mention = /^\d+$/.test(mentionId) ? mentionId : '';
+    const cli = normalizeBotCli(frame?.metadata?.agent_type ?? frame?.metadata?.cli);
+    const model = normalizeBotModel(frame?.metadata?.model);
     // #1662: a member stored here (kind 'dsh') is the bothouse role of that id: it keeps its entry and comes online.
-    const member = existing?.kind === 'dsh' ? { ...existing, mentionId: mention, online: true, voter: project || id }
-      : { id, name, rooms, kind: 'bot', mentionId: mention, online: true, ...(avatar ? { avatar } : {}), voter: project || id };
+    const member = existing?.kind === 'dsh'
+      ? {
+          ...existing,
+          ...(cli && !existing.cli ? { cli } : {}),
+          ...(model ? { model } : {}),
+          mentionId: mention,
+          online: true,
+          voter: project || id,
+        }
+      : {
+          id,
+          name,
+          rooms,
+          kind: 'bot',
+          mentionId: mention,
+          online: true,
+          ...(cli ? { cli } : {}),
+          ...(model ? { model } : {}),
+          ...(avatar ? { avatar } : {}),
+          voter: project || id,
+        };
     return this.admit(ws, member);
   }
 
@@ -418,10 +494,13 @@ export class CloudWebGateway {
     if (msg.author_kind === 'user') {
       for (const m of this.hub.routableIn(msg.room_id)) {
         if (this.bots.has(m.id) || !mentionsMember(msg.text, m)) continue;
-        if (m.external) this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text: `${m.name} 现在不在线，这条消息它没有收到。` });
+        if (m.external) this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text: `${m.name} 暂时离线，未收到这条消息。` });
         // #1797: a member of this host whose bothouse role is not connected (no model key yet, the bridge
         // stopped): the plugin says what is missing and tries again (plugin.mjs onOfflineMember).
-        else if (m.kind === 'dsh') this.onOfflineMember?.(m, msg);
+        else if (m.kind === 'dsh') {
+          if (m.login && msg.author === 'owner') this.onLoginNeeded?.(m, msg);
+          else this.onOfflineMember?.(m, msg);
+        }
       }
     }
     if (this.bots.size === 0) return;
@@ -444,7 +523,9 @@ export class CloudWebGateway {
     const quoted = this.hub.store.quote(msg);
     // The replied-to row's id (same id space as a task card's preview_handle and a reply_ack),
     // so the bridge can find the work it belongs to (core.Message.Reference, reply_task.go).
-    const replyTo = replyToFields(quoted, this.hub.store, msg);
+    const replyTo = replyToFields(quoted, this.hub, msg);
+    const quote = quotePrefix(quoted && { ...quoted, name: replyTo.reply_to_author ?? quoted.name });
+    const authorName = this.hub.messageAuthorName(msg);
     // #1798: who answers a message calling no one here (the room's primary role, or its only agent);
     // the bridge gives it that member alone (hub_message.go readHubMessage).
     const defaultReply = fromAgent ? undefined : this.hub.defaultReplyIn(msg.room_id)?.id;
@@ -453,10 +534,8 @@ export class CloudWebGateway {
     // #2226: a member whose CLI is not logged in (需登录, hub.setLogin) would answer with the CLI's raw 401:
     // it is not given the message; when it is the one called, the plugin says how to log in (onLoginNeeded).
     const needLogin = new Set(members.filter(m => m.login && !m.external).map(m => m.id));
-    if (needLogin.size) {
-      const mentioned = members.filter(m => mentionsMember(text, m));
-      const called = mentioned.length ? mentioned : members.filter(m => m.id === defaultReply);
-      for (const m of called) if (needLogin.has(m.id) && this.bots.has(m.id)) this.onLoginNeeded?.(m, msg);
+    if (needLogin.size && msg.author_kind === 'user' && msg.author === 'owner') {
+      for (const m of members) if (mentionsMember(text, m) && needLogin.has(m.id) && this.bots.has(m.id)) this.onLoginNeeded?.(m, msg);
     }
     for (const { ws, member } of this.bots.values()) {
       if (!members.some(m => m.id === member.id)) continue;
@@ -465,15 +544,16 @@ export class CloudWebGateway {
       if (answered.has(member.id)) continue;
       const frame = {
         type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
-        user_id: msg.author, user_name: msg.name, content: text, reply_ctx: roomKey(msg.room_id),
+        user_id: msg.author, user_name: authorName, content: text, reply_ctx: roomKey(msg.room_id),
         from_bot: fromAgent, members: wireMembers(members), ...attached, ...replyTo,
+        // #2751: an external bot runs elsewhere; it gets no path on this computer.
+        ...(member.external ? {} : { ...folderFields(this.hub.store, msg.room_id), ...this.accessOf(msg.room_id, member.id) }),
       };
       // #2186 审稿 P0-3: a friend the owner let in. The bridge takes it on this gateway's word (allow_from
       // names the owner only) and never lets it run commands or answer permission prompts.
       if (!fromAgent && msg.author_kind === 'user' && msg.author !== 'owner') frame.guest = true;
       // #321: a bothouse role's bridge works out who is called; an external bot is told (docs/external-member.md).
       if (member.external) frame.mentioned = mentionsMember(text, member);
-      const quote = quotePrefix(quoted);
       if (quote) frame.quote = quote;
       if (tooBig) frame.note = tooBig;
       if (room !== undefined) frame.chat_name = room.name.replace(/\s+/g, ' ');
@@ -481,6 +561,12 @@ export class CloudWebGateway {
       if (defaultReply !== undefined) frame.default_reply = defaultReply;
       send(ws, frame);
     }
+  }
+
+  /** #2841: the `access` field of a chat frame to `memberId` in `roomId` (see accessFields). */
+  accessOf(roomId, memberId) {
+    this.access?.touch?.();
+    return accessFields(this.hub.store, roomId, memberId, this.access?.table?.());
   }
 
   /**
@@ -494,7 +580,7 @@ export class CloudWebGateway {
     const frame = {
       type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
       user_id: msg.author, user_name: msg.name, content: msg.text,
-      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false,
+      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false, ...folderFields(this.hub.store, msg.room_id), ...this.accessOf(msg.room_id, memberId),
     };
     if (room !== undefined) frame.chat_name = room.name.replace(/\s+/g, ' ');
     send(bot.ws, frame);
@@ -560,7 +646,7 @@ export class CloudWebGateway {
         const raw = d.before == null ? '' : String(d.before).replace(/^hub-/, '');
         const before = /^\d+$/.test(raw) ? Number(raw) : undefined;
         const messages = store.page(id, before, Number(d.limit) || 200).map(r => ({
-          id: `hub-${r.id}`, author_kind: r.author_kind, author: r.author, name: r.name,
+          id: `hub-${r.id}`, author_kind: r.author_kind, author: r.author, name: this.hub.messageAuthorName(r),
           text: r.text, created_at: r.created_at,
           ...(messageAttachments(r).length ? { attachments: messageAttachments(r).map(a => ({ name: a.name })) } : {}),
         }));
@@ -610,14 +696,15 @@ export class CloudWebGateway {
     for (const { ws, member } of this.bots.values()) {
       if (!this.hub.routableIn(roomId).some(m => m.id === member.id)) continue;
       send(ws, { type: 'message', msg_id: `renew-${roomId}-${Date.now()}-${member.id}`, chat_id: roomKey(roomId), chat_type: chatType(this.hub.store, roomId),
-        user_id: 'owner', user_name: 'Owner', content: '/new', reply_ctx: roomKey(roomId), mentioned: true, from_bot: false, ...(room ? { chat_name: room.name } : {}) });
+        user_id: 'owner', user_name: 'Owner', content: '/new', reply_ctx: roomKey(roomId), mentioned: true, from_bot: false, ...(room ? { chat_name: room.name } : {}),
+        ...folderFields(this.hub.store, roomId), ...this.accessOf(roomId, member.id) });
       told.push(member.name);
     }
     return told;
   }
 
   async fromBot(bot, d) {
-    const { member } = bot;
+    const member = this.hub.members.get(bot.member.id) ?? bot.member;
     switch (d.type) {
       case 'ping': send(bot.ws, { type: 'pong' }); return;
       case 'permission_resolved': {
@@ -628,15 +715,29 @@ export class CloudWebGateway {
           String(d.decision ?? ''));
         return;
       }
+      case 'question_resolved': {
+        if (typeof d.session_key !== 'string' || !d.session_key || !Number.isInteger(d.question_index)) return;
+        this.approvals.settleWhere(p => p.meta?.gateway === this && p.meta.bot === member.id && p.meta.sessionKey === d.session_key &&
+          p.meta.question && (p.meta.questionIndex === undefined || p.meta.questionIndex === d.question_index), 'answered');
+        return;
+      }
       case 'reply': {
         const room = roomOf(d, this.hub.store);
-        if (typeof d.content !== 'string' || room === undefined) return;
+        // #2618: a reply with ref_id waits in the bridge's outbox for this ack; answer "stored nothing"
+        // so a reply to a room that is gone does not sit at the head of that queue.
+        if (typeof d.content !== 'string' || room === undefined) { sendPostedMessageAck(bot.ws, d.ref_id); return; }
         const content = ['ask', 'report'].includes(d.kind) ? `[${d.kind}]\n${d.content}` : d.content;
         const whole = content.trim();
-        if (!whole) return;
+        if (!whole) { sendPostedMessageAck(bot.ws, d.ref_id); return; }
         // Over the store's MAX_TEXT: post it as several rows, never drop it (user 11-26: 超限照发不砍并报警).
         const parts = [];
-        for (let i = 0; i < whole.length; i += MAX_TEXT) parts.push(whole.slice(i, i + MAX_TEXT));
+        for (let i = 0; i < whole.length;) {
+          let end = Math.min(i + MAX_TEXT, whole.length);
+          // SQLite replaces isolated surrogates: keep a supplementary character in one row.
+          if (end < whole.length && /[\uD800-\uDBFF]/.test(whole[end - 1]) && /[\uDC00-\uDFFF]/.test(whole[end])) end--;
+          parts.push(whole.slice(i, end));
+          i = end;
+        }
         if (parts.length > 1) console.warn(`[collab] reply from ${member.id} is ${whole.length} chars (> ${MAX_TEXT}): posted as ${parts.length} messages`);
         const [text, ...rest] = parts;
         const refKey = typeof d.ref_id === 'string' && d.ref_id ? `reply:${member.id}:${d.ref_id}` : undefined;
@@ -676,12 +777,13 @@ export class CloudWebGateway {
             const replyCtx = typeof d.reply_ctx === 'string' ? d.reply_ctx : roomKey(room);
             this.approvals.open({ room, author: member, text, kind: 'question',
               actions: options.map(b => ({ decision: b.data, label: b.label })),
-              meta: { gateway: this, bot: member.id, sessionKey, question: true },
+              meta: { gateway: this, bot: member.id, sessionKey, question: true,
+                questionIndex: options.length ? Number(options[0].data.split(':')[1]) : undefined },
               onDecide: (answer, by, answerId) => {
                 const bot = this.bots.get(member.id);
                 if (bot !== undefined) {
                   if (by === 'text') send(bot.ws, { type: 'message', msg_id: `hub-${answerId}`, chat_id: roomKey(room), chat_type: 'group',
-                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false });
+                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false, ...folderFields(this.hub.store, room), ...this.accessOf(room, member.id) });
                   else send(bot.ws, { type: 'card_action', session_key: sessionKey, reply_ctx: replyCtx, action: answer });
                 }
               },
@@ -696,13 +798,24 @@ export class CloudWebGateway {
         const sessionKey = d.session_key;
         const replyCtx = typeof d.reply_ctx === 'string' ? d.reply_ctx : roomKey(room);
         this.approvals.open({
-          room, author: member, text,
-          actions: decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
+          room, author: member, text, purpose: permissionPurpose(text),
+          actions: [...decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
+            ...(this.hub.store.boundPath(room) && decisions.some(([decision]) => decision === 'allow_all') ? [{ decision: CHANNEL_DECISION, label: '本频道不再询问' }] : [])],
           meta: { gateway: this, bot: member.id, sessionKey },
           check: () => {
             if (!this.bots.has(member.id)) throw new CollabError('offline', `${member.name} 已断线，权限请求还在等待，重连后会失效`);
           },
+          mapDecision: decision => {
+            if (decision === CHANNEL_DECISION && !this.hub.store.boundPath(room)) throw new CollabError('invalid', '请先选择频道文件夹，再开启完全访问');
+            return decision;
+          },
           onDecide: (decision) => {
+            // #2841: "not again in this channel" = the channel's level becomes full access, then the bridge gets allow_all.
+            if (decision === CHANNEL_DECISION) {
+              this.hub.store.setChannelAccess(room, 'full');
+              this.onAccessChanged?.(room);
+              decision = 'allow_all';
+            }
             const bot = this.bots.get(member.id);
             if (bot !== undefined) send(bot.ws, { type: 'card_action', session_key: sessionKey, reply_ctx: replyCtx, action: PERM_DECISIONS[decision] });
           },
@@ -764,6 +877,8 @@ export class CloudWebGateway {
           if (!created && fresh) this.hub.edit(message.id, 'role', member.id, body.text, body.card);
           handle = String(message.id);
           // A late older frame must not reopen tasks the newer card already handed back.
+          // #2404: the bridge re-posts its board message when the board changes; the page re-reads its board.
+          if (d.ref_id.startsWith('teamboard-')) this.boardChanged(room);
         }
         // Always ack, or cc-connect waits out its 10 s timeout.
         send(bot.ws, { type: 'preview_ack', ref_id: d.ref_id, preview_handle: handle });
@@ -778,17 +893,30 @@ export class CloudWebGateway {
       case 'delete_message': {
         const h = d.preview_handle;
         if (typeof h !== 'string' || !/^\d+$/.test(h)) return;
-        if (d.type === 'delete_message') { this.hub.remove(Number(h), 'role', member.id); return; }
+        if (d.type === 'delete_message') {
+          // #3253: the bridge removes its board message when every item left it (accepted, handed back, archived).
+          // Pages only re-read the board on a board event, so say it here too — otherwise the finished row stays.
+          const gone = this.hub.store.message(Number(h));
+          this.hub.remove(Number(h), 'role', member.id);
+          if (isBoardMessage(gone?.client_key) && gone?.room_id !== undefined) this.boardChanged(gone.room_id);
+          return;
+        }
         const seq = cardSeq(d);
         // #119: a delayed older task card frame must not roll the card back.
         if (seq !== undefined && !newerSeq(this.hub.store.message(Number(h)), seq)) return;
         const body = withSeq(this.body(d.content), seq);
         if (!body.text) return;
         const row = this.hub.edit(Number(h), 'role', member.id, body.text, body.card);
+        if (isBoardMessage(this.hub.store.message(Number(h))?.client_key)) this.boardChanged(this.hub.store.message(Number(h)).room_id);
         return;
       }
       default:
     }
+  }
+
+  /** #2404: tell pages the bridge's task board changed in `room`'s channel (they re-read GET rooms/:id/tasks). */
+  boardChanged(room) {
+    this.hub.emit({ type: 'board', room_id: this.hub.store.settingsRoom(room) });
   }
 
   /** #120: the owner's decision on permission card `msgId` (approvals.mjs decide). */

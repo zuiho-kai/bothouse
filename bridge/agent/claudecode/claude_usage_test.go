@@ -538,3 +538,85 @@ func TestParseClaudeUsageReport_WeekOnlyPanel(t *testing.T) {
 		t.Fatal("a panel with no week block yet must not count as read")
 	}
 }
+
+// Screens below were captured from the live probe (bothouse.log, 2026-12-02/03,
+// and a local run of Claude Code 2.1.335 on 2026-12-04). The 2.1.335 panels keep
+// only the first lines of the pty frame the probe renders.
+const (
+	claude2132Panel           = "▐▛███▛█CodClaude Code v2.1.332\n▝▜██████▀ Opus 5.5 · Claude Ultra\n▝▝ ▝▝ ~/.bothouse/claude-usage-probe\n\n❯ /usage\n\nSettings Status Config Usage Stats\n\nSession Code\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\nCurrent week (all models)\n██████████████████████████▌ 53% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nCurrent week (Fable)\n██████████▌ 21% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\nLast 24h · shares overlap\n\n46% Run fewer sessions at once · up to 7 at once\n37% Start fresh when you switch tasks · run /clear\n32% Save max effort for hard tasks\n20% Turn off skills you don't use · 16k tokens per request\n12% Check which model \"general-purpose\" subagents use\n\nSkills % of usage\n/paper-trade-news-check-scr… 2%\n/paper-trade-judge-layout 1%\n/bothouse-websearch 1%\n/paper-trade-ds-ask 1%\n\nSubagents % of usage\ngeneral-purpose 12%\nlong-task 7%\nbothouse-admin-shot 1%\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\n←/→ to switch · f to fix 2 of 5 · d to show day · w to show week · Esc to close"
+	claude2135IdlePrompt      = "▐▛███▛█ Claude Code v2.1.335\n▝▜██████▀ Opus 5.5 · CVP: Defense Access · Claude Ultra\n▝▝ ▝▝ ~/.bothouse/claude-usage-probe\n\n❯\u00a0 Claude Code\nOpus 5.5 | ~/.bothouse/claude-usage-probe | ctx 0 / 1.0M · 压缩于 ~955.0k (0%)\n⏸ plan mode on (shift+tab to cycle)"
+	claude2135PanelRefreshing = "▝▝ ▝▝ /private/tmp/bh-usage-probe-repro\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\nSettings Status Config Claude Codes\n\nCurrent week (all models)\n█████████████████████████████████████████▌ 83% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nCurrent week (Fable)\n█████████████████████ 42% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\n✻ Scanning local sessions…\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\nRefreshing usage…\n\nSession\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\n←/→ to switch · Esc to close"
+	claude2135PanelDone       = "▝▝ ▝▝ /private/tmp/bh-usage-probe-repro\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\nSettings Status Config Claude Codes\n\nCurrent week (all models)\n█████████████████████████████████████████▌ 83% used\nResets Dec 4 at 2pm (Asia/Tokyo)\n\nCurrent week (Fable)\n█████████████████████ 42% used\nResets Dec 4 at 2pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\n✻ Scanning local sessions…\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\n\nSession\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\n←/→ to switch · Esc to close"
+)
+
+// 2.1.332: the /usage panel has no Current session block and a leading Session
+// tab; the week blocks alone must be read.
+func TestClaudeUsage_Captured2132Panel(t *testing.T) {
+	now := time.Date(2026, time.December, 2, 9, 30, 0, 0, mustLoadLocation(t, "Asia/Tokyo"))
+	report, err := parseClaudeUsageReport(claude2132Panel, now)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ws := report.Buckets[0].Windows
+	if len(ws) != 2 || ws[0].UsedPercent != 53 || ws[1].UsedPercent != 21 {
+		t.Fatalf("windows = %+v, want 53%% and 21%%", ws)
+	}
+	if !usageReady(claude2132Panel) {
+		t.Fatal("usageReady = false for the captured 2.1.332 panel")
+	}
+}
+
+// 2.1.335 draws the idle prompt as "❯" + U+00A0 + placeholder. The probe used
+// to treat that as "nothing rendered yet" and typed nothing until the timeout
+// (115 timeouts in bothouse.log, 2026-12-03 11:37 to 2026-12-04 00:14).
+func TestNextClaudeUsageProbeAction_Claude2135Prompt(t *testing.T) {
+	screen := normalizeClaudeUsageText(claude2135IdlePrompt)
+	state := &claudeUsageProbeState{}
+	now := time.Now()
+	if got := nextClaudeUsageProbeAction(screen, state, now); got != "\r" {
+		t.Fatalf("first action = %q, want wake Enter", got)
+	}
+	if got := nextClaudeUsageProbeAction(screen, state, now.Add(time.Second)); got != "/usage\r" {
+		t.Fatalf("second action = %q, want /usage", got)
+	}
+}
+
+// A menu cursor is not the idle prompt: "❯ 1. Yes" uses a plain space.
+func TestNextClaudeUsageProbeAction_MenuCursorIsNotPrompt(t *testing.T) {
+	for _, screen := range []string{
+		"Do you want to proceed?\n❯ 1. Yes\n  2. No",
+		"Pick one\n❯ Something else",
+	} {
+		if got := nextClaudeUsageProbeAction(screen, &claudeUsageProbeState{}, time.Now().Add(time.Second)); got != "" {
+			t.Fatalf("screen %q: action = %q, want none", screen, got)
+		}
+	}
+}
+
+// The 2.1.335 panel first shows cached numbers under "Refreshing usage…" (reset
+// 1:59pm), then the live ones (reset 2pm). Only the second is a reading.
+func TestClaudeUsageReady_Claude2135WaitsForRefresh(t *testing.T) {
+	if usageReady(normalizeClaudeUsageText(claude2135PanelRefreshing)) {
+		t.Fatal("usageReady = true while the panel still says Refreshing usage")
+	}
+	screen := normalizeClaudeUsageText(claude2135PanelDone)
+	if !usageReady(screen) {
+		t.Fatal("usageReady = false for the refreshed 2.1.335 panel")
+	}
+	now := time.Date(2026, time.December, 4, 0, 40, 0, 0, mustLoadLocation(t, "Asia/Tokyo"))
+	report, err := parseClaudeUsageReport(screen, now)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ws := report.Buckets[0].Windows
+	if len(ws) != 2 || ws[0].UsedPercent != 83 || ws[1].UsedPercent != 42 {
+		t.Fatalf("windows = %+v, want 83%% and 42%%", ws)
+	}
+}
+
+// The failure screen must still be rejected: no week block, no reading.
+func TestClaudeUsageReady_Claude2135IdlePromptIsNotAPanel(t *testing.T) {
+	if usageReady(normalizeClaudeUsageText(claude2135IdlePrompt)) {
+		t.Fatal("an idle prompt must not count as a usage panel")
+	}
+}

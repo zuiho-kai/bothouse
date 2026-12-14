@@ -62,6 +62,19 @@
 `bothouse-pet.tgz` 挂到发布页。`bothouse pet start` 用 npm 装本版本的这个包（开发版装最新发布的）；
 本地调试设 `BOTHOUSE_PET_DIR=<本目录>`（先 `npx pnpm@10 install && npx tsdown && node scripts/build-desktop-core.mjs`）。
 
+## OBS overlay
+
+Add a **Browser Source** in OBS with the URL `http://127.0.0.1:3080/overlay?pet=main`. Use the port from `bothouse pet status` if it differs. Set the source dimensions to match the scene or the region you want the pet to occupy. The background is transparent. Omit `pet` to use the default pet. The DSH plugin serves the same page at `/dsh-pet-7340/overlay` under its host URL.
+
+The overlay follows the selected pet's work state and broadcast messages. Subtitles are on by default and fade when the message expires.
+
+| Query option           | Default | Effect                                                         |
+| ---------------------- | ------- | -------------------------------------------------------------- |
+| `subtitle=0`           | `1`     | Hide the bottom subtitle strip.                                |
+| `subtitleSize=36`      | `28`    | Set the preferred subtitle font size in pixels, from 12 to 72. |
+| `subtitleColor=ffe08a` | `fff`   | Set the subtitle text color using 3 or 6 hexadecimal digits.   |
+| `subtitleLines=2`      | `3`     | Set the maximum subtitle line count, from 1 to 5.              |
+
 ## 跟上游拿更新
 
 1. `git clone https://github.com/PC2005-cloud/dsh-pet /tmp/dsh-pet`，看基线之后的提交：

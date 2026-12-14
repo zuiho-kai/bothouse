@@ -15,7 +15,9 @@ import (
 // google.rpc.ErrorInfo that says QUOTA_EXHAUSTED and names the reset. This file
 // turns that record into a typed failure fact. Only the machine-readable fields
 // are read: provider prose (shortError/fullError/message) can carry credentials
-// or tool output and is never read, logged or relayed.
+// or tool output and is never logged or relayed. The one exception is the
+// countdown in the result line of a turn with no answer (turn_status.go): agy
+// exits right after a refusal, so that line is the only record left.
 
 // quotaFailure is a failed turn that the provider's own record proves ran out of
 // quota. It keeps the safe turn diagnostic and adds only the validated reset
@@ -146,19 +148,21 @@ const (
 // quotaRefusal asks the native record why a refused turn ended without an
 // answer. This diagnoses a failure that is already certain, so it gets a short
 // budget of its own rather than the verification budget: without a typed
-// refusal the caller keeps the generic failure it had before.
-func (s *streamSession) quotaRefusal(t streamTurnEvidence, resultConversationID string) (string, bool) {
+// refusal the caller keeps the generic failure it had before. read reports
+// whether the record could still be read at the end: agy may exit between two
+// probes, and a half-written record read before that decides nothing.
+func (s *streamSession) quotaRefusal(t streamTurnEvidence, resultConversationID string) (reset string, refused, read bool) {
 	// Only the turn this result belongs to may be read: same conversation on
 	// three sides, and a stream that saw its own user-input boundary.
 	if s.quota == nil || !t.seen || t.invalid || t.conversationID == "" ||
 		t.conversationID != s.CurrentSessionID() {
-		return "", false
+		return "", false, false
 	}
 	// agy 1.5.x stream results may omit conversation_id. The stream process is
 	// already bound to one conversation, so an absent correlation field is not
 	// evidence of a mismatch; a present but different one still is.
 	if resultConversationID != "" && t.conversationID != resultConversationID {
-		return "", false
+		return "", false, false
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, refusalProbeTimeout)
 	defer cancel()
@@ -166,22 +170,23 @@ func (s *streamSession) quotaRefusal(t streamTurnEvidence, resultConversationID 
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return "", false
+				return "", false, read
 			case <-time.After(refusalProbeGap):
 			}
 		}
 		trajectory, err := s.quota.trajectory(ctx, t.conversationID)
 		if err != nil || trajectory == nil {
-			return "", false
+			return "", false, false
 		}
+		read = true
 		if reset, ok := trajectory.quotaReset(t); ok {
-			return reset, true
+			return reset, true, true
 		}
 		if trajectory.settled(t) {
-			return "", false // the record is complete and says nothing about quota
+			return "", false, true // the record is complete and says nothing about quota
 		}
 	}
-	return "", false
+	return "", false, read
 }
 
 // quotaReset reports the reset time when a step of this turn proves the provider

@@ -32,6 +32,10 @@ func runConfig(args []string) {
 		fmt.Println(resolveConfigPath(""))
 	case "get":
 		runConfigGet(args[1:])
+	case "check":
+		runConfigCheck(args[1:])
+	case "apply":
+		runConfigApply(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown config subcommand: %s\n", args[0])
 		printConfigUsage()
@@ -104,6 +108,10 @@ Subcommands:
   format     Format the config file (alias: fmt)
   path       Print the resolved config file path
   get        Print a value as JSON: get [--config <path>] [<key>[.<key>...]]  (no key = the whole file)
+  check      Load a config and let every role whose agent settings changed answer one real turn:
+             check [--all] [--timeout 3m] [<config>]  (default: the live config; exit 1 if any role fails)
+  apply      The way to change the live config: copy it, edit the copy, then apply [--all] <copy>.
+             Runs check first; only when every changed role answers is the copy swapped in (old one kept).
 
 Flags for 'format':
   --config <path>   Path to config file (default: auto-detect)

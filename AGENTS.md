@@ -29,8 +29,10 @@ README 只留一句「让 AI 帮你装」，命令和输出判读挪到这里；
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh
 ~/.local/bin/bothouse module add discord --token "$(cat <token 文件>)" --guild <服务器 ID> --channel <频道 ID>
-~/.local/bin/bothouse daemon install   # 在 AI 沙箱里装不上服务时：nohup ~/.local/bin/bothouse > ~/.bothouse/run.log 2>&1 &
+~/.local/bin/bothouse daemon install   # 这条要在你的沙箱外跑，见下
 ```
+
+**这三条都要联网、最后一条还要起常驻服务：在你的沙箱外跑**（Codex 申请提权 `require_escalated`，Claude Code 用 `dangerouslyDisableSandbox`）；做不到就把命令给用户，请他在自己新开的终端里跑。不要在沙箱里 `nohup` 或 `Start-Process` 起 bothouse：沙箱断网、不让装软件，它会打印原因并退出（退出码 4）。
 
 `module add` 输出 JSON：`ok: true` 就是存好了；`needs_user_action: true` 时把每条 `blocking` 警告的 `message`、`fix` 原样告诉用户。日志出现 `discord: connected` 就完成，请用户在频道里 @ 机器人试一句。机器人不理自己发的消息，别用它自己的 token 发消息自测。
 
@@ -51,8 +53,10 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh
 ~/.local/bin/bothouse module add discord --token "$(cat <token file>)" --guild <server ID> --channel <channel ID>
-~/.local/bin/bothouse daemon install   # if it fails inside an agent sandbox: nohup ~/.local/bin/bothouse > ~/.bothouse/run.log 2>&1 &
+~/.local/bin/bothouse daemon install   # run this outside your sandbox, see below
 ```
+
+**All three need the network and the last one starts a service: run them outside your sandbox** (Codex: request escalated permissions, `require_escalated`; Claude Code: `dangerouslyDisableSandbox`); if you cannot, give the user the command to run in a new terminal of their own. Do not `nohup` or `Start-Process` bothouse inside the sandbox: no network, no installs there, so it prints why and exits (code 4).
 
 `module add` prints JSON: `ok: true` means saved; with `needs_user_action: true`, pass every `blocking` warning's `message` and `fix` to the user. Done when the log shows `discord: connected`; then ask the user to @ the bot in the channel. A bot ignores its own messages, so do not try to test it with its own token.
 
@@ -94,7 +98,7 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
    原样告诉用户（Intent 没开 / 机器人没进服务器 / 没查到所有者要用户给自己的 Discord 用户 ID / CLI 没登录 / token 无效要重置，要用户点链接或回话），用户做完不用重跑，重启即可（token 无效时什么都没写，换新 token 重跑）。
    同一个 token 只能有一个 bothouse 在线：用户说这个机器人已经在别的电脑或别的进程上跑着时，两边会抢消息、各回一遍，先停掉旧的。用户没说就不用自己去翻本机别的进程和配置。
    然后**在后台**启动：`bothouse daemon install`（装成系统服务并立即启动；新安装开机自启默认关闭；重装或升级保留当前设置，要开机自启跑 `bothouse daemon autostart on`（也可在管理面板「设置 → 开机自动启动」中改；Linux 普通用户还要 `sudo loginctl enable-linger <用户名>`）；看日志 `bothouse daemon logs -f`）。**不要在你的 shell 里前台跑 `bothouse`**：它不会退出，会占住终端直到被超时杀掉，机器人跟着下线。
-   `daemon install` 报 `launchctl bootstrap` / `Bootstrap failed`、`systemctl` 失败或 operation not permitted：多半是你所在的 AI 沙箱不让装系统服务，不是配置错。先用下面的 nohup 起起来，再告诉用户在自己的终端里跑一次 `bothouse daemon install` 让它常驻（nohup 起的进程会随你的会话结束）。
+   `daemon install` 和启动 bothouse 都要在你的沙箱外跑（Codex 申请提权 `require_escalated`，Claude Code 用 `dangerouslyDisableSandbox`）。报 `launchctl bootstrap` / `Bootstrap failed`、`systemctl` 失败、operation not permitted，或 bothouse 打印「不在 AI 的沙箱里启动」退出：就是你在沙箱里，不是配置错，换沙箱外重跑同一条；做不到就请用户在自己新开的终端里跑 `bothouse daemon install`。不要在沙箱里 nohup 起它：沙箱断网，起来也连不上平台、装不了命令行（#2373）。
    只想临时试一下用 `nohup bothouse > ~/.bothouse/run.log 2>&1 &`（Windows：`$env:CC_LOG_FILE="$HOME\.bothouse\run.log"; Start-Process bothouse -WindowStyle Hidden; Remove-Item Env:CC_LOG_FILE`，日志在 `$HOME\.bothouse\run.log`）。日志出现 `discord: connected` 后请用户在频道里 @ 机器人试一句，到这里就完成了。
    **别自测回话**：机器人不理自己发的消息，用它的 token 往频道发消息、建 webhook 都测不出来，只会白等；日志里 `engine started with partial readiness … pending=1` 是 CLI 收到第一条消息才启动，正常。
    不要动用户已在运行的 bothouse 进程，除非用户同意。

@@ -142,8 +142,8 @@ func TestReplyTaskBlockOncePerContext(t *testing.T) {
 	}
 	s := &Session{}
 	ref := &MessageReference{ID: "m1", task: &replyTask{board: 7}}
-	got := e.withTurnBlocksRef(s, "discord:chat1", "", "", "继续", false, ref)
-	for _, want := range []string{"任务板 #7「修登录」：修登录掉线", "总目标：\n- 登录不再掉线", "相关改动：\n- bridge/core/login.go", "用户原话：\n- 「登录老掉，修一下」", "最近汇报：改完待验", "工作区 <#ws1> 进行中，追加要求用 ws-forward"} {
+	got := e.withTurnBlocksRef(s, "discord:chat1", "", "", "", "继续", false, ref)
+	for _, want := range []string{"任务板 #7「修登录」：修登录掉线", "总目标：\n- 登录不再掉线", "相关改动：\n- bridge/core/login.go", "用户原话：\n- 「登录老掉，修一下」", "最近汇报：改完待验", "工作区 <#ws1> 进行中，追加要求用 th say 7"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("block missing %q in %q", want, got)
 		}
@@ -151,11 +151,12 @@ func TestReplyTaskBlockOncePerContext(t *testing.T) {
 	if strings.Contains(got, "不该出现的进度") || !strings.HasSuffix(got, "继续") {
 		t.Fatalf("block = %q", got)
 	}
-	if again := e.withTurnBlocksRef(s, "discord:chat1", "", "", "再说", false, ref); again != "再说" {
+	// task_state is per turn (inject.go injectEveryTurn); the reply_task background is not.
+	if again := e.withTurnBlocksRef(s, "discord:chat1", "", "", "", "再说", false, ref); strings.Contains(again, "任务板 #7「修登录」") || !strings.HasSuffix(again, "再说") {
 		t.Fatalf("same work injected twice: %q", again)
 	}
 	s.ResetTurnCtx()
-	if again := e.withTurnBlocksRef(s, "discord:chat1", "", "", "新上下文", false, ref); !strings.Contains(again, "任务板 #7") {
+	if again := e.withTurnBlocksRef(s, "discord:chat1", "", "", "", "新上下文", false, ref); !strings.Contains(again, "任务板 #7") {
 		t.Fatalf("fresh context lost the background: %q", again)
 	}
 }
@@ -202,6 +203,15 @@ func TestReplyToWorkspaceReportBringsTask(t *testing.T) {
 	inputPrompt(t, ag)
 	inputDone(ag, "[report] #7 背景：你让我做这件事。\n登录不再掉线了\n要你做的：没有。\n给你的：无\n我加的：无\n改了重连逻辑，已在本机验过")
 	exitByCommand(t, e, exitWSKey, "[report] #7 背景：你让我做这件事。\n登录不再掉线了\n要你做的：没有。\n给你的：无\n我加的：无\n改了重连逻辑，已在本机验过")
+	if rec := e.heldReportFor(7); rec == nil || !rec.Held {
+		t.Fatalf("workspace report was not held: %+v", rec)
+	}
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("report posted before acceptance: %q", got)
+	}
+	if response := verdictCall(t, e, 7, "pass", "逐条：登录修复和验证证据已核实"); response.Code != 200 {
+		t.Fatalf("pass: %d %s", response.Code, response.Body.String())
+	}
 	inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) == 1 })
 	var postID, post string
 	p.mu.Lock()

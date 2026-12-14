@@ -24,7 +24,7 @@ export interface AppTexts {
 }
 
 const zh: AppTexts = {
-  title: '接入应用',
+  title: '聊天平台',
   subtitle: 'QQ、Discord、飞书这些外面的应用，各接了几个角色、现在开没开，都在这页看；要加就进添加平台。',
   refresh: '刷新',
   loading: '正在读配置…',
@@ -46,7 +46,7 @@ const zh: AppTexts = {
 }
 
 const en: AppTexts = {
-  title: 'Connected apps',
+  title: 'Chat platforms',
   subtitle: 'QQ, Discord and Feishu from the outside: how many roles each one reaches and whether it is on. Add one through the setup wizard.',
   refresh: 'Refresh',
   loading: 'Reading config…',

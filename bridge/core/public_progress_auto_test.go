@@ -428,7 +428,7 @@ func TestAutoProgress_OnlyWorkspaceChannelsGetAutoCard(t *testing.T) {
 	}
 }
 
-// #597 G25: a ws-handoff wake-up timer is handed-over work, not a routine timer:
+// #597 G25: a th give wake-up timer is handed-over work, not a routine timer:
 // its turn runs as "handoff", which is not a scheduled user, so the card opens.
 func TestTimerTurnUserHandoffOpensCard(t *testing.T) {
 	if got := timerTurnUser(&TimerJob{}); got != "timer" || !scheduledTurnUser(got) {

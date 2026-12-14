@@ -89,7 +89,7 @@ func postSendReq(t *testing.T, e *Engine, req SendRequest) {
 }
 
 // #2091: with both mention_human_gate and mention_assigner enabled, ordinary replies containing
-// <@human> do not allow human notifications; a release post (ws-pass) notifies the assigner once;
+// <@human> do not allow human notifications; a release post (th ok) notifies the assigner once;
 // follow-up mentions of the same human by the same bot in the same channel within
 // humanMentionDedupWindow are suppressed (both same-task --mention-assigner and untagged
 // --ask-user), while a different task or a post after the window notifies normally.
@@ -116,7 +116,7 @@ func TestMentionGateReleaseAndDedup(t *testing.T) {
 		t.Fatalf("ordinary send = %+v, want text kept and no human notified", recs)
 	}
 
-	// 2. Release post (ws-pass) notifies assigner once.
+	// 2. Release post (th ok) notifies assigner once.
 	holdForTest(t, e, mp, item, "")
 	if w := verdictCall(t, e, 46, "pass", "逐条：做到了"); w.Code != http.StatusOK {
 		t.Fatalf("pass = %d %s", w.Code, w.Body)
@@ -160,7 +160,7 @@ func TestMentionGateReleaseAndDedup(t *testing.T) {
 }
 
 // #2091: both decision-ask exits allow human mentions when mention_human_gate is on
-// (ws-forward --ask-user via taskForumCallInChat, and direct lead ask via bothouse send --ask-user),
+// (th ask via taskForumCallInChat, and direct lead ask via bothouse send --ask-user),
 // regardless of mention_assigner switch state.
 func TestMentionGateAskUserExit(t *testing.T) {
 	t.Run("send_ask_user_auto_and_explicit", func(t *testing.T) {
@@ -223,7 +223,7 @@ func TestMentionGateAskUserExit(t *testing.T) {
 //   - (off, off): bridge does not gate or auto-mention; role rules with <@human> ping freely.
 //   - (off, on):  bridge auto-mentions assigner on release without gating or dedup (same as #2090).
 //   - (on, off):  ordinary replies and rule-written <@human> in release posts stay quiet; decision
-//                 asks (--ask-user / ws-forward --ask-user) ping once and dedup within the window.
+//                 asks (--ask-user / th ask) ping once and dedup within the window.
 //   - (on, on):   ordinary replies stay quiet; release posts and decision asks ping once and dedup.
 func TestMentionSwitchFourCombinations(t *testing.T) {
 	cases := []struct {
@@ -308,7 +308,7 @@ func TestMentionSwitchFourCombinations(t *testing.T) {
 				t.Fatalf("ordinary reply ping=%v, want %v (rec=%+v)", got, tc.wantOrdinaryPing, rec0)
 			}
 
-			// 2. Release post (ws-pass).
+			// 2. Release post (th ok).
 			holdForTest(t, e, mp, item, "")
 			if w := verdictCall(t, e, 46, "pass", "逐条：做到了"); w.Code != http.StatusOK {
 				t.Fatalf("pass = %d %s", w.Code, w.Body)
@@ -329,7 +329,7 @@ func TestMentionSwitchFourCombinations(t *testing.T) {
 				t.Fatalf("dup release ping=%v, want %v (rec=%+v)", gotPing, tc.wantDupReleasePing, rec2)
 			}
 
-			// 4. Decision ask in a fresh channel (ws-forward --ask-user via taskForumCallInChat)
+			// 4. Decision ask in a fresh channel (th ask via taskForumCallInChat)
 			// followed immediately by a duplicate ask in the same channel.
 			if ok := e.taskForumCallInChat(t.Context(), mp, "discord:chat2", "1498", *item); !ok {
 				t.Fatal("first taskForumCallInChat returned false")

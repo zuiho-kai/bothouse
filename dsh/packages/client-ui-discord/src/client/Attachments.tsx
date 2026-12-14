@@ -17,6 +17,31 @@ const size = formatBytes
 
 type T = TranslateNS<typeof NS>
 
+async function clipboardPng(url: string): Promise<Blob> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('Image download failed')
+  const blob = await response.blob()
+  if (blob.type === 'image/png') return blob
+
+  const bitmap = await createImageBitmap(blob)
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const context = canvas.getContext('2d')
+    if (context === null) throw new Error('Image conversion unavailable')
+    context.drawImage(bitmap, 0, 0)
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(png => {
+        if (png === null) reject(new Error('Image conversion failed'))
+        else resolve(png)
+      }, 'image/png')
+    })
+  } finally {
+    bitmap.close()
+  }
+}
+
 function ImageAttachment({ attachment: a, t }: { readonly attachment: ChannelAttachment; readonly t: T }) {
   const url = useCollabUrl()
   const attachmentUrl = (id: string): string => url(localAttachmentUrl(id))
@@ -51,10 +76,10 @@ function ImageAttachment({ attachment: a, t }: { readonly attachment: ChannelAtt
         setCopyState('error')
         return
       }
-      const response = await fetch(attachmentUrl(a.id))
-      if (!response.ok) throw new Error('Image download failed')
-      const blob = await response.blob()
-      await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
+      // Start the write in the click handler so browsers that require a user gesture accept it.
+      const png = clipboardPng(attachmentUrl(a.id))
+      const write = async () => navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+      await Promise.all([png, write()])
       setCopyState('copied')
     } catch {
       setCopyState('error')
@@ -64,9 +89,12 @@ function ImageAttachment({ attachment: a, t }: { readonly attachment: ChannelAtt
   // Both surfaces use the same controls, copy callback and feedback state.
   const actions = <>
     <a className={copyState === 'error' ? css.primaryButton : css.secondaryButton} href={attachmentUrl(a.id)} download={a.name} target="_blank" rel="noreferrer" aria-label={t('attachmentDownload')}>{t('attachmentDownload')}</a>
-    <button type="button" className={css.secondaryButton} onClick={() => { void copy() }} disabled={copyState === 'copying'} aria-label={copyLabel} aria-live="polite">{copyLabel}</button>
+    <button type="button" className={css.secondaryButton} onClick={() => { void copy() }} disabled={copyState === 'copying'} aria-label={copyLabel} aria-live="polite" aria-busy={copyState === 'copying' || undefined}>
+      {copyState === 'copying' && <span className="bh-spinner" aria-hidden="true" />}
+      {copyLabel}
+    </button>
   </>
-  const error = copyState === 'error' && <div className={css.sendError} role="alert">{t('attachmentCopyError')}</div>
+  const error = copyState === 'error' && <div className="bh-feedback" data-tone="error" role="alert">{t('attachmentCopyError')}</div>
   return (
     <div className={css.imageAttachment} data-copy-state={copyState}>
       <button ref={trigger} type="button" className={css.imagePreviewTrigger} title={a.name} aria-haspopup="dialog" aria-expanded={opened} onClick={() => setOpened(true)}>
@@ -75,8 +103,8 @@ function ImageAttachment({ attachment: a, t }: { readonly attachment: ChannelAtt
       <div className={css.attachmentActions}>{actions}</div>
       {!opened && error}
       {opened && createPortal(
-        <div className={css.dialogBackdrop} data-dc-scheme={getScheme()} onClick={event => { if (event.target === event.currentTarget) setOpened(false) }}>
-          <section ref={dialog} className={`${css.dialog} ${css.imagePreviewDialog}`} role="dialog" aria-modal="true" aria-label={a.name} tabIndex={-1} onKeyDown={event => {
+        <div className={`${css.dialogBackdrop} bh-motion-overlay`} data-dc-scheme={getScheme()} onClick={event => { if (event.target === event.currentTarget) setOpened(false) }}>
+          <section ref={dialog} className={`${css.dialog} ${css.imagePreviewDialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={a.name} tabIndex={-1} onKeyDown={event => {
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpened(false) }
             if (event.key === 'Tab') {
               const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]'))

@@ -37,7 +37,7 @@ func TestRoleIdentitySwitchPreservesCustomNameAndPersona(t *testing.T) {
 			if tc.customized != nil && !*tc.customized {
 				initial = "Codex"
 			}
-			if err := UpsertWizardProject(WizardProjectOptions{Name: "coder", AgentType: "codex", WorkDir: work, DisplayName: initial, NameCustomized: tc.customized, PlatformType: "cloud_web", Options: map[string]any{"ws_url": "ws://localhost/cloud-web/ws?name=Codex"}}); err != nil {
+			if err := UpsertWizardProject(WizardProjectOptions{Name: "coder", AgentType: "codex", AgentOptions: map[string]any{"mode": "yolo"}, WorkDir: work, DisplayName: initial, NameCustomized: tc.customized, PlatformType: "cloud_web", Options: map[string]any{"ws_url": "ws://localhost/cloud-web/ws?name=Codex"}}); err != nil {
 				t.Fatal(err)
 			}
 			if err := UpsertWizardProject(WizardProjectOptions{Name: "taken", AgentType: "claudecode", DisplayName: "Claude Code"}); err != nil {
@@ -52,6 +52,9 @@ func TestRoleIdentitySwitchPreservesCustomNameAndPersona(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := cfg.Projects[0]
+			if mode := got.Agent.Options["mode"]; mode != "default" {
+				t.Fatalf("mode after switching to %s = %v, want default", backend, mode)
+			}
 			if got.TeamName != tc.want || got.Agent.Type != backend {
 				t.Fatalf("name=%s backend=%s", got.TeamName, got.Agent.Type)
 			}
@@ -105,5 +108,43 @@ func TestRoleIdentitySwitchRenamesPersonaIdentity(t *testing.T) {
 	want := "# 角色：Claude Code-2\n\n你是「Claude Code-2」——橘色长发、白橘黑礼裙。\n"
 	if string(b) != want {
 		t.Fatalf("persona identity not renamed:\n%s", b)
+	}
+}
+
+func TestSaveProjectSettings_RollsBackOnIdentityRefreshError(t *testing.T) {
+	dir := t.TempDir()
+	old := ConfigPath
+	ConfigPath = filepath.Join(dir, "config.toml")
+	t.Cleanup(func() { ConfigPath = old })
+
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origCfg := "data_dir = \"" + filepath.ToSlash(dataDir) + "\"\n\n[[projects]]\nname = \"coder\"\nadmin_from = \"a1\"\n[projects.agent]\ntype = \"codex\"\n[[projects.platforms]]\ntype = \"telegram\"\n[projects.platforms.options]\nallow_from = \"u1\"\n"
+	if err := os.WriteFile(ConfigPath, []byte(origCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt conest-setup.json so RefreshSetupRoleIdentity fails when display_name changes.
+	if err := os.WriteFile(filepath.Join(dataDir, "conest-setup.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	display := "New Name"
+	admin := "a2"
+	err := SaveProjectSettings("coder", ProjectSettingsUpdate{
+		DisplayName:       &display,
+		AdminFrom:         &admin,
+		PlatformAllowFrom: map[string]string{"telegram": "u2"},
+	})
+	if err == nil {
+		t.Fatal("expected error when conest-setup.json is invalid")
+	}
+	after, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != origCfg {
+		t.Fatalf("config.toml was not rolled back after failure:\n%s", string(after))
 	}
 }

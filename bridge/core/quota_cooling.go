@@ -30,6 +30,10 @@ type quotaCoolingState struct {
 	Lead        *quotaLeadTakeover       `json:"lead,omitempty"`
 	Transfers   map[string]quotaTransfer `json:"transfers,omitempty"`
 	ProbeRound  int                      `json:"probe_round,omitempty"`
+	// CronTrialAt is when a prompt cron job was last let through as the trial of
+	// an exhausted verdict that nothing can probe (cronQuotaTrial). Persisted so
+	// a restart does not release a trial at once.
+	CronTrialAt time.Time `json:"cron_trial_at,omitempty"`
 }
 
 // quotaProbeBackoffBase: 沿用 capacity_retry.go 冷却退避策略基线
@@ -77,7 +81,12 @@ func quotaResetTime(raw string, now time.Time) (time.Time, bool) {
 		raw = raw[:i]
 	}
 	local := now.In(loc)
-	for _, layout := range []string{"Jan 2, 3pm", "Jan 2, 3:04pm", "Jan 2 at 3pm", "Jan 2 at 3:04pm", "3pm", "3:04pm", "15:04"} {
+	for _, layout := range []string{
+		"Jan 2, 3pm", "Jan 2, 3:04pm", "Jan 2, 3 PM", "Jan 2, 3:04 PM", "Jan 2, 3 pm", "Jan 2, 3:04 pm",
+		"Jan 2 at 3pm", "Jan 2 at 3:04pm", "Jan 2 at 3 PM", "Jan 2 at 3:04 PM", "Jan 2 at 3 pm", "Jan 2 at 3:04 pm",
+		"3pm", "3:04pm", "3 PM", "3:04 PM", "3 pm", "3:04 pm",
+		"15:04",
+	} {
 		at, err := time.ParseInLocation(layout, raw, loc)
 		if err != nil {
 			continue
@@ -134,6 +143,7 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 	if ev.Type != EventResult && ev.Type != EventError {
 		return
 	}
+	observeLineHealth(e, ev, session) // #2349: every turn end, every agent type
 	now := time.Now()
 	reset, marked := QuotaExhaustedReset(ev)
 	var report *UsageReport
@@ -142,8 +152,7 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 	}
 	quotaError := marked
 	if ev.Error != nil {
-		raw := strings.ToLower(ev.Error.Error())
-		quotaError = quotaError || strings.Contains(raw, "quota") || strings.Contains(raw, "resource_exhausted")
+		quotaError = quotaError || quotaErrorText(ev.Error.Error())
 	}
 	if quotaError && report == nil {
 		// Ask the failed session, never the newly selected agent/model.
@@ -171,6 +180,9 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 		// report still at 100% below does not record the cooldown again: the
 		// answer outranks the panel until the provider reports a quota error.
 		e.recoverQuotaFor(scope)
+		if relayLowActive(e) {
+			e.capacityRecover("upstream answered a turn") // #3052: ends the hold, re-sends what it held
+		}
 	}
 	if marked {
 		if until, ok := quotaResetTime(reset, now); ok {
@@ -180,8 +192,7 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 		}
 	} else if ev.Error != nil {
 		raw := ev.Error.Error()
-		lower := strings.ToLower(raw)
-		if strings.Contains(lower, "quota") || strings.Contains(lower, "resource_exhausted") {
+		if quotaErrorText(raw) {
 			if until, ok := quotaResetTime(raw, now); ok {
 				e.recordQuotaWindowFor(scope, until, session, "error_text")
 			}
@@ -291,7 +302,9 @@ func (e *Engine) startQuotaCooling() {
 		tick := time.NewTicker(teamPollInterval)
 		defer tick.Stop()
 		for {
-			e.quotaTick(time.Now())
+			if !ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+				e.quotaTick(time.Now())
+			}
 			select {
 			case <-e.ctx.Done():
 				return
@@ -306,6 +319,15 @@ func (e *Engine) startQuotaCooling() {
 // free teammate bound to the same channel, first by name. What the task is about does not pick
 // the person (the title keywords and role names that used to rank candidates are gone).
 func (e *Engine) quotaCandidate(session string, reserved map[string]bool) *Engine {
+	if c := e.quotaCandidates(session, reserved); len(c) > 0 {
+		return c[0]
+	}
+	return nil
+}
+
+// quotaCandidates is every teammate quotaCandidate could pick, first by name: the list a
+// dispatcher is shown when the role it called has no quota (#2868).
+func (e *Engine) quotaCandidates(session string, reserved map[string]bool) []*Engine {
 	rm := e.relayManager
 	if rm == nil {
 		return nil
@@ -342,10 +364,7 @@ func (e *Engine) quotaCandidate(session string, reserved map[string]bool) *Engin
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].name < candidates[j].name })
-	if len(candidates) == 0 {
-		return nil
-	}
-	return candidates[0]
+	return candidates
 }
 
 // Workspace tasks and their parent channel share one availability domain.
@@ -649,7 +668,10 @@ func (e *Engine) quotaTick(now time.Time) {
 		e.quotaRestoredLocked(now, "quota recovered: turn answered")
 		return
 	}
-	if st.Until.IsZero() {
+	// An exhaustion with no reset time (Grok gives none) leaves Until zero. It
+	// is still a verdict that holds scheduled runs (cronQuotaExhausted), so the
+	// same probe below has to be able to end it.
+	if st.Until.IsZero() && !(st.ProbeStatus == "exhausted" && st.ProbeScope == targetScope.key()) {
 		return
 	}
 	if st.Until.After(now) && quotaEarlyProbeLocked(e, now, scope) {
@@ -674,6 +696,17 @@ func (e *Engine) quotaTick(now time.Time) {
 				return
 			}
 			e.quotaUnwindLeadLocked(now)
+			if st.Until.IsZero() && st.ProbeStatus == "exhausted" && st.ProbeScope == targetScope.key() {
+				// #2868: exhausted with no reset time and no usage query (Grok's 402). The role cannot
+				// work, so the work it holds goes to a free teammate exactly as during a cooldown;
+				// before this the return below kept it here (12-11: two jobs handed to grok at 10:08
+				// and 10:09 stayed with it all day). Work only: the lead selection is not switched,
+				// since its restore is driven by a deadline or a probe and this state has neither.
+				if st.Transfers == nil {
+					st.Transfers = map[string]quotaTransfer{}
+				}
+				e.quotaTransferWork(st, now)
+			}
 			return
 		}
 		// The retry gate below is local pacing, not part of the takeover's own
@@ -889,6 +922,7 @@ func (e *Engine) quotaRestoredLocked(now time.Time, event string) bool {
 	st.ProbeRound = 0
 	st.NextProbeAt = time.Time{}
 	st.ProbeStatus = "available"
+	st.CronTrialAt = time.Time{}
 	st.ProbeScope = e.quotaScopeFor(e.agent, modelOf(e.agent)).key()
 	if restored, ok := e.quotaUnwindLeadLocked(now); !ok {
 		return false

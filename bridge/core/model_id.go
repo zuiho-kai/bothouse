@@ -2,9 +2,13 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -45,7 +49,13 @@ func FetchModelIDs(ctx context.Context, baseURL, apiKey string) ([]string, error
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL(baseURL), nil)
 	if err != nil {
-		return nil, err
+		return nil, &redactedError{msg: "GET <invalid url>", err: err}
+	}
+	// Errors name only scheme://host and the fixed list path: a relay can carry its key in the
+	// userinfo, the query, or a path segment, and these errors are shown in the panel.
+	displayURL := "<invalid url>"
+	if u := req.URL; u.Host != "" {
+		displayURL = u.Scheme + "://" + u.Host + "/…/models"
 	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
@@ -54,11 +64,11 @@ func FetchModelIDs(ctx context.Context, baseURL, apiKey string) ([]string, error
 	req.Header.Set("anthropic-version", "2023-06-01")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, &redactedError{msg: fmt.Sprintf("GET %s: %s", displayURL, requestFailureKind(err)), err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: HTTP %d", modelsURL(baseURL), resp.StatusCode)
+		return nil, fmt.Errorf("GET %s: HTTP %d", displayURL, resp.StatusCode)
 	}
 	var body struct {
 		Data []struct {
@@ -87,6 +97,28 @@ func FetchModelIDs(ctx context.Context, baseURL, apiKey string) ([]string, error
 	}
 	sort.Strings(ids)
 	return ids, nil
+}
+
+// requestFailureKind names why the model list request failed without the error text, which
+// repeats the URL (with any key in it). The full error stays reachable through Unwrap.
+func requestFailureKind(err error) string {
+	var dnsErr *net.DNSError
+	var certErr *tls.CertificateVerificationError
+	var opErr *net.OpError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "request cancelled"
+	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
+		return "request timed out"
+	case errors.As(err, &dnsErr):
+		return "host not found"
+	case errors.As(err, &certErr):
+		return "TLS certificate not accepted"
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		return "connection refused or unreachable"
+	default:
+		return "request failed"
+	}
 }
 
 var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)

@@ -85,9 +85,9 @@ class SameWord(unittest.TestCase):
         short = lead.playbook("dsh:claude")["desc"]
         self.assertIn("DSH 版", short)
         self.assertIn("【开工作区】", short)
-        for gone in ("ws-handoff", "ws-forward", "ws-up", "board pause", "bothouse workspace new"):
+        for gone in ("th give", "board pause", "bothouse workspace new"):
             self.assertNotIn(gone, short)
-        self.assertIn("ws-handoff", lead.playbook("dsh-claude")["desc"])  # 桥 bot 带键，照发完整版
+        self.assertIn("th give", lead.playbook("dsh-claude")["desc"])  # 桥 bot 带键，照发完整版
 
     def test_member_by_namespace(self):
         self.assertEqual(lead.member("claude"), "claude")
@@ -101,7 +101,7 @@ class SameWord(unittest.TestCase):
         for who in ("dsh-claude", "claude"):
             lead.set_lead(who)
             self.assertIn("DSH 版", lead.playbook("dsh:claude")["desc"])
-            self.assertIn("ws-handoff", lead.playbook("claude")["desc"])
+            self.assertIn("th give", lead.playbook("claude")["desc"])
 
 
 DM_MARK = "部门经理"

@@ -394,3 +394,35 @@ func itoa(v int) string {
 	}
 	return string(buf[i:])
 }
+
+func TestTailFileLines_CapsLongLinesAndTotal(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "log")
+	long := strings.Repeat("字", 80000)
+	if err := os.WriteFile(p, []byte("first\n"+long+"\nlast\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := tailFileLines(p, 15)
+	if n := len([]rune(got)); n > 3500 {
+		t.Fatalf("tail too long: %d", n)
+	}
+	if !strings.Contains(got, "（本行共 ") || !strings.HasSuffix(got, "last\n") {
+		t.Fatalf("unexpected tail: %q", got)
+	}
+	var lines []string
+	for i := 0; i < 15; i++ {
+		lines = append(lines, strings.Repeat("x", 290))
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := tailFileLines(p, 15); !strings.HasPrefix(got, "（前面略）\n") {
+		t.Fatalf("want omitted marker: %q", got[:40])
+	}
+	if err := os.WriteFile(p, []byte("a\nb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := tailFileLines(p, 15); got != "a\nb\n" {
+		t.Fatalf("short log changed: %q", got)
+	}
+}

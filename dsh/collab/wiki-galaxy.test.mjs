@@ -60,7 +60,7 @@ test('route: 页面与接口；别的路径不处理', () => {
   const root = wiki();
   const page = fakeRes();
   assert.equal(wikiGalaxyRoute({ method: 'GET' }, page, new URL('http://x/collab/wiki-galaxy'), { wikiDir: root }), true);
-  assert.match(page.body, /WIKI 星河/);
+  assert.match(page.body, /知识星河/);
   const api = fakeRes();
   wikiGalaxyRoute({ method: 'GET' }, api, new URL('http://x/collab/api/wiki-galaxy'), { wikiDir: root });
   assert.equal(JSON.parse(api.body).nodes.length, 4);

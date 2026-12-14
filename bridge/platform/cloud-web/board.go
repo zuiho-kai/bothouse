@@ -146,5 +146,9 @@ func renderBoardText(content string, live bool) string {
 	if live {
 		state = core.ProgressCardStateRunning
 	}
-	return core.BuildProgressCardPayloadV2(items, false, "📋 "+title, "", state)
+	header := title
+	if !strings.HasPrefix(header, "📋") {
+		header = "📋 " + header
+	}
+	return core.BuildProgressCardPayloadV2(items, false, header, "", state)
 }

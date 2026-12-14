@@ -31,13 +31,16 @@ func runHandoff(args []string) {
 
 func handoffCommand(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: handoff status|show|switch [flags]")
+		return errors.New("usage: handoff status|show|switch|note [flags]")
 	}
 	if isHelpArg(args[0]) {
-		fmt.Fprintln(out, "usage: handoff status|show|switch [flags]  (handoff <action> -h lists the flags)")
+		fmt.Fprintln(out, "usage: handoff status|show|switch|note [flags]  (handoff <action> -h lists the flags)")
 		return nil
 	}
 	action, rest := args[0], args[1:]
+	if action == "note" {
+		return handoffNoteCommand(rest, out)
+	}
 	f := flag.NewFlagSet("handoff "+action, flag.ContinueOnError)
 	f.SetOutput(out)
 	dataDir := f.String("data-dir", "", "data directory (default: $CC_DATA_DIR or ~/.bothouse)")
@@ -148,8 +151,54 @@ func handoffCommand(args []string, out io.Writer) error {
 		}
 		return writeJSON(out, b)
 	default:
-		return fmt.Errorf("unknown handoff action %q (usage: handoff status|show|switch)", action)
+		return fmt.Errorf("unknown handoff action %q (usage: handoff status|show|switch|note)", action)
 	}
+}
+
+// handoffNoteCommand stores the note this agent session leaves for the fresh context that will replace it
+// (core/handoff_note.go). It writes the file directly, so it works without the bridge socket.
+func handoffNoteCommand(args []string, out io.Writer) error {
+	f := flag.NewFlagSet("handoff note", flag.ContinueOnError)
+	f.SetOutput(out)
+	dataDir := f.String("data-dir", "", "data directory (default: $CC_DATA_DIR or ~/.bothouse)")
+	project := f.String("project", os.Getenv("CC_PROJECT"), "project (default: $CC_PROJECT)")
+	sessionKey := f.String("session-key", envSessionKey(), "session key (default: $CC_SESSION_KEY)")
+	var n core.HandoffNote
+	limit := fmt.Sprintf(" (at most %d characters)", core.HandoffNoteFieldRunes)
+	f.StringVar(&n.Done, "done", "", "what is done"+limit)
+	f.StringVar(&n.Next, "next", "", "what to do next"+limit)
+	f.StringVar(&n.Branch, "branch", "", "worktree or branch"+limit)
+	f.StringVar(&n.Commits, "commits", "", "related commits"+limit)
+	f.StringVar(&n.Gotchas, "gotchas", "", "traps hit, paths not to retry"+limit)
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 {
+		return errors.New("note: unexpected positional arguments (quote each field)")
+	}
+	if *dataDir == "" {
+		*dataDir = ccconnect.GuardTestDataDir(strings.TrimSpace(os.Getenv("CC_DATA_DIR")))
+	}
+	if *dataDir == "" {
+		*dataDir = defaultDataDir()
+	}
+	if *project == "" || *sessionKey == "" {
+		return errors.New("note: project and session key are required (CC_PROJECT / CC_SESSION_KEY)")
+	}
+	id, err := findAgentSessionID(*dataDir, *project, *sessionKey)
+	if err != nil {
+		return fmt.Errorf("note: find this session: %w", err)
+	}
+	cut, err := core.WriteHandoffNote(*dataDir, *project, id, n)
+	if err != nil {
+		return err
+	}
+	if len(cut) > 0 {
+		fmt.Fprintf(out, "已存；这些栏超过 %d 字，已截断：%s\n", core.HandoffNoteFieldRunes, strings.Join(cut, ", "))
+		return nil
+	}
+	fmt.Fprintln(out, "已存；换新会话时原样交给新会话。")
+	return nil
 }
 
 func displayOr(name, project string) string {

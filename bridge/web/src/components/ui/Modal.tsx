@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
+import { usePresence } from './usePresence';
 
 interface ModalProps {
   open: boolean;
@@ -16,6 +17,7 @@ export function Modal({ open, onClose, title, children, className }: ModalProps)
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const presence = usePresence(open);
 
   // Escape closes and the panel takes focus on open, so a keyboard user is never left behind the
   // overlay. Focus returns to the previously focused element on close.
@@ -40,11 +42,12 @@ export function Modal({ open, onClose, title, children, className }: ModalProps)
     };
   }, [open]);
 
-  if (!open) return null;
+  if (!presence.mounted) return null;
   return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
       <div
-        className="absolute inset-0 bg-black/45 animate-[ui-rise_240ms_var(--ui-ease-out)]"
+        className="bh-motion-overlay absolute inset-0 bg-black/45"
+        data-state={presence.state}
         onClick={onClose}
         role="presentation"
       />
@@ -54,10 +57,10 @@ export function Modal({ open, onClose, title, children, className }: ModalProps)
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
+        data-state={presence.state}
         className={cn(
-          'relative w-full max-w-lg rounded-panel p-6 shadow-ui-3 outline-none',
+          'bh-motion-modal relative w-full max-w-lg rounded-panel p-6 shadow-ui-3 outline-none',
           'bg-surface text-ink',
-          'animate-[ui-rise_320ms_var(--ui-ease-out)]',
           className
         )}
       >

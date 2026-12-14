@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -410,4 +411,45 @@ func TestStreamSession_QuotaRefusalResultWithoutConversationID(t *testing.T) {
 	}
 	terminal := <-s.events
 	assertQuotaNotice(t, terminal, "119h44m34s")
+}
+
+// agy 1.5.28 exits right after printing a refused turn's result line, so the
+// native record cannot be read; the result's countdown still marks the quota.
+func TestStreamSession_QuotaRefusalFromResultAfterExit(t *testing.T) {
+	// The result line agy 1.5.28 prints for a refused turn before exiting with 3.
+	terminal, _ := quotaResultFeed(t, "", "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 44h35m21s.")
+	assertQuotaNotice(t, terminal, "44h35m21s")
+
+	terminal, _ = quotaResultFeed(t, "", "RESOURCE_EXHAUSTED (code 429): Too many requests.")
+	if reset, ok := core.QuotaExhaustedReset(terminal); ok {
+		t.Fatalf("refusal without a countdown marked as quota reset %q", reset)
+	}
+}
+
+// agy can exit between two probes: the first reads a record whose error step is
+// not written yet, the next finds no listener. The result line then decides.
+func TestStreamSession_QuotaRefusalWhenAgyExitsMidProbe(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			_, _ = io.WriteString(w, `{"status":"CASCADE_RUN_STATUS_RUNNING","numTotalSteps":1,"trajectory":{"cascadeId":"fixture-conversation","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"}]}}`)
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	base, err := newAntigravitySession(context.Background(), "echo", nil, t.TempDir(), "", "plan", "fixture-conversation", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = base.Close() })
+	s := &streamSession{antigravitySession: base, busy: true, quota: &nativeQuota{pid: 123, address: server.URL, csrf: "fixture-csrf"}}
+	s.turn = streamTurnEvidence{conversationID: "fixture-conversation", start: 0, last: 1, seen: true, failed: true}
+	var ev agyStreamEvent
+	ev.Result.ConversationID, ev.Result.Status = "fixture-conversation", "ERROR"
+	ev.Result.Error = "Individual quota reached. Resets in 44h35m21s."
+	_, failure := s.verifyFailedTurn(ev)
+	if reset, ok := quotaFailureOf(failure); !ok || reset != "44h35m21s" {
+		t.Fatalf("quota mark = %q, %v (calls=%d)", reset, ok, atomic.LoadInt32(&calls))
+	}
 }

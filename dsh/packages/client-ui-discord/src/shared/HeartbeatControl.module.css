@@ -1,0 +1,8 @@
+.heartbeatRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.heartbeatRow label { font-weight: 600; white-space: nowrap; }
+.heartbeatRow select {
+  min-width: 0; padding: 5px 8px; border: 1px solid var(--bh-line-hair, rgb(127 127 127 / .3)); border-radius: 8px;
+  background: var(--dsw-alias-bg-base, transparent); color: inherit; font: inherit; cursor: pointer;
+}
+.heartbeatNote { margin: 4px 0 0; color: var(--bh-ink-3, #78767e); font-size: 12px; line-height: 1.45; }
+.heartbeatNote[data-problem] { color: #c03537; }

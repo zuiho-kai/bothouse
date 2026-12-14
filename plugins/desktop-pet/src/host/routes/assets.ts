@@ -14,11 +14,14 @@ import { existsSync } from 'node:fs';
 import type { PetRouteDeps, RouteInput } from './types.ts';
 import type { RouteResult } from '../http.ts';
 import { skinAnimationFile } from '../skins.ts';
+import { overlayAsset } from '../overlay.ts';
 
 /** 静态素材领域：未命中返回 undefined，命中返回应答。 */
 export async function handleAssetsRoutes(deps: PetRouteDeps, input: RouteInput): Promise<RouteResult | undefined> {
   const { assetRootFor, memeDirsFor, petConfigDir, userRootFor } = deps;
   const { rest, url } = input;
+  const overlay = overlayAsset('/' + rest, input.method);
+  if (overlay) return overlay;
 
   // 动画素材：/thumb/<素材根>/<file>，扩展名 webm（默认）/ mov（macOS 定制）。
   // 存在 `pet/<素材根>-animation/` 的宠物只查自己的目录，查不到即 404，绝不混用；
@@ -162,4 +165,3 @@ export async function handleAssetsRoutes(deps: PetRouteDeps, input: RouteInput):
 
   return { kind: 'file', file, contentType: MIME[servedExt] ?? 'application/octet-stream' };
 }
-

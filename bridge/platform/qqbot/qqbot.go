@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -67,6 +68,8 @@ type Platform struct {
 	appSecret             string
 	sandbox               bool
 	allowFrom             string
+	liveMu                sync.RWMutex
+	startOpts             map[string]any
 	shareSessionInChannel bool
 	intents               int
 	markdownSupport       bool // enable markdown messages (msg_type: 2)
@@ -176,6 +179,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		appSecret:             appSecret,
 		sandbox:               sandbox,
 		allowFrom:             allowFrom,
+		startOpts:             maps.Clone(opts),
 		shareSessionInChannel: shareSessionInChannel,
 		intents:               intents,
 		markdownSupport:       markdownSupport,
@@ -183,7 +187,29 @@ func New(opts map[string]any) (core.Platform, error) {
 	}, nil
 }
 
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+// ReloadOptions applies allow_from live without reconnecting.
+func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	return core.ReloadAllowFromOption(&p.liveMu, &p.allowFrom, p.startOpts, opts)
+}
+
 func (p *Platform) Name() string { return "qqbot" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 // Start connects to the QQ Bot gateway and begins receiving events.
 func (p *Platform) Start(handler core.MessageHandler) error {
@@ -1242,7 +1268,7 @@ func (p *Platform) handleGroupMessage(data json.RawMessage) {
 		return
 	}
 
-	if !core.AllowList(p.allowFrom, d.Author.MemberOpenID) {
+	if !core.AllowList(p.allowFromCSV(), d.Author.MemberOpenID) {
 		return
 	}
 
@@ -1343,7 +1369,7 @@ func (p *Platform) handleC2CMessage(data json.RawMessage) {
 		return
 	}
 
-	if !core.AllowList(p.allowFrom, d.Author.UserOpenID) {
+	if !core.AllowList(p.allowFromCSV(), d.Author.UserOpenID) {
 		return
 	}
 

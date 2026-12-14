@@ -253,31 +253,31 @@ func TestGateContextWiki(t *testing.T) {
 		t.Fatalf("endpoint = %q", ep)
 	}
 	sess := &Session{AgentSessionID: "a1"}
-	if c := e.turnContext(sess, "discord:c1", "龙娘怎么了", ""); !strings.Contains(c, "~/wiki/bots/im-bridge.md") || strings.Contains(c, "进展总结") {
+	if c := e.turnContext(sess, "discord:c1", "龙娘怎么了", "", ""); !strings.Contains(c, "~/wiki/bots/im-bridge.md") || strings.Contains(c, "进展总结") {
 		t.Fatalf("context block:\n%s", c)
 	}
 	// Same agent context: nothing is sent twice.
-	if c := e.turnContext(sess, "discord:c1", "龙娘怎么了", ""); c != "" {
+	if c := e.turnContext(sess, "discord:c1", "龙娘怎么了", "", ""); c != "" {
 		t.Fatalf("second turn resent:\n%s", c)
 	}
 	// --resume forked a new id: same conversation, nothing resent.
 	sess.SetAgentSessionID("a2", "claudecode")
-	if c := e.turnContext(sess, "discord:c1", "x", ""); c != "" {
+	if c := e.turnContext(sess, "discord:c1", "x", "", ""); c != "" {
 		t.Fatalf("resume fork resent:\n%s", c)
 	}
 	// Compaction drops it from the agent's context: send again.
 	sess.ResetTurnCtx()
-	if c := e.turnContext(sess, "discord:c1", "x", ""); !strings.Contains(c, "im-bridge.md") {
+	if c := e.turnContext(sess, "discord:c1", "x", "", ""); !strings.Contains(c, "im-bridge.md") {
 		t.Fatalf("after compaction:\n%s", c)
 	}
 	// Id cleared (failed resume, /reasoning, /provider…): the next process is empty.
 	sess.SetAgentSessionID("", "claudecode")
-	if c := e.turnContext(sess, "discord:c1", "x", ""); !strings.Contains(c, "im-bridge.md") {
+	if c := e.turnContext(sess, "discord:c1", "x", "", ""); !strings.Contains(c, "im-bridge.md") {
 		t.Fatalf("after id cleared:\n%s", c)
 	}
 	// /switch to another conversation.
 	sess.SetAgentInfo("other", "claudecode", "n")
-	if c := e.turnContext(sess, "discord:c1", "x", ""); !strings.Contains(c, "im-bridge.md") {
+	if c := e.turnContext(sess, "discord:c1", "x", "", ""); !strings.Contains(c, "im-bridge.md") {
 		t.Fatalf("after switch:\n%s", c)
 	}
 }
@@ -376,5 +376,43 @@ func TestCalledChannelBackfillWithoutGate(t *testing.T) {
 	if userTextOf(msg) != MentionOnlyPrompt || session.GetLastSeenMsgID() != "102" {
 		t.Fatalf("history changed the caller's text or did not advance the cursor: %q / %q",
 			userTextOf(msg), session.GetLastSeenMsgID())
+	}
+}
+
+func TestWithCallContext_StripsAmbientChatWhenBackfillSucceeds(t *testing.T) {
+	p := &historyPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "qq"},
+		history: []ChannelHistoryMessage{
+			{ID: "100", Author: "a", Content: "seen", Time: time.Now()},
+			{ID: "101", Author: "b", Content: "unseen", Time: time.Now()},
+		},
+	}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	session := e.sessions.GetOrCreateActive("qq:g:1")
+	session.SetLastSeenMsgID("100")
+	ambient := "[recent]\nb: unseen"
+	msg := &Message{
+		Platform: "qq", SessionKey: "qq:g:1", ChannelID: "1", MessageID: "102",
+		Content: ambient + "\ncaller: ping", AmbientChat: ambient, Mentioned: true,
+	}
+	got := e.withCallContext(p, msg, session, msg.Content, nil)
+	if strings.Contains(got, ambient) {
+		t.Fatalf("duplicate ambient chat kept after successful backfill:\n%s", got)
+	}
+	if !strings.Contains(got, "unseen") || !strings.Contains(got, "caller: ping") {
+		t.Fatalf("backfill or caller content missing:\n%s", got)
+	}
+	if msg.AmbientChat != "" {
+		t.Fatalf("AmbientChat = %q, want cleared after backfill", msg.AmbientChat)
+	}
+
+	failMsg := &Message{
+		Platform: "qq", SessionKey: "qq:g:1", ChannelID: "1", MessageID: "",
+		Content: ambient + "\ncaller: ping", AmbientChat: ambient, Mentioned: true,
+	}
+	fallbackGot := e.withCallContext(p, failMsg, session, failMsg.Content, nil)
+	if !strings.Contains(fallbackGot, ambient) {
+		t.Fatalf("ambient chat should stay as fallback when backfill did not run:\n%s", fallbackGot)
 	}
 }

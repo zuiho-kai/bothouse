@@ -1,8 +1,8 @@
 import { cn } from '@/lib/utils';
-import type { InputHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import type { InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from 'react';
 
 interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
-  label?: string;
+  label?: ReactNode;
 }
 
 // Hairline ring at rest, a 2px ring + 2px offset on focus. The ring colour is accent-text (the
@@ -25,7 +25,7 @@ export function Input({ label, className, ...props }: InputProps) {
 }
 
 interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
-  label?: string;
+  label?: ReactNode;
 }
 
 export function Textarea({ label, className, ...props }: TextareaProps) {

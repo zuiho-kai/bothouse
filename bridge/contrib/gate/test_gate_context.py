@@ -135,9 +135,10 @@ class T(unittest.TestCase):
             req = {"content": content or f"[replying to {g.SUBS[sub]}: 好]\n{c}", "mentioned": False, "busy": True,
                    "session_key": "t:1", "no_insert": no_insert}
             return g.decide_sub(req, sub)[0]
-        self.assertEqual(d("怎么那么简单功能改那么久", True, 2), "abort")   # 催她、插不进：打断后回
-        self.assertEqual(d("你卡在哪了，先回我", True, 2), "abort")
-        self.assertEqual(d("你卡在哪了，先回我", False, 2), "reply")      # 插得进：照常回（插进这一轮）
+        # 回复她 = 在跟她说：只走规则（#2677），模型怎么判都 reply，插不进由 cc-connect 排队
+        self.assertEqual(d("怎么那么简单功能改那么久", True, 2), "reply")
+        self.assertEqual(d("你卡在哪了，先回我", True, 2), "reply")
+        self.assertEqual(d("你卡在哪了，先回我", False, 2), "reply")
         self.assertEqual(d("顺便把 X 也改了", True, 1), "reply")          # 补充：不打断，插不进由 cc-connect 排队
         self.assertEqual(d("暂停", False, 3), "abort")
         # 没叫她、和手上的任务相关：补充 → insert，等她回话且插不进 → abort，无关 → context
@@ -157,11 +158,11 @@ class T(unittest.TestCase):
         name = g.SUBS[sub]
         pick = 1
         g.decide_sub({"content": f"{name}，把登录页修一下", "busy": False, "session_key": "t:1"}, sub)
-        g.decide_sub({"content": f"[replying to {name}: 好]\n顺便看下注册页", "busy": True, "session_key": "t:1"}, sub)
+        g.decide_sub({"content": "顺便看下注册页", "busy": True, "session_key": "t:1"}, sub)  # 没叫她：按意思判
         self.assertIn("正在做的任务：「" + name + "，把登录页修一下」", seen[-1])
         self.assertEqual(g.current_task[(sub, "t:1")], name + "，把登录页修一下")
         pick = 3
-        g.decide_sub({"content": f"[replying to {name}: 好]\n别弄了，先查日志", "busy": True, "session_key": "t:1"}, sub)
+        g.decide_sub({"content": "别弄了，先查日志", "busy": True, "session_key": "t:1"}, sub)
         self.assertEqual(g.current_task[(sub, "t:1")], "别弄了，先查日志")
 
     def test_single_role_decide_always_replies(self):

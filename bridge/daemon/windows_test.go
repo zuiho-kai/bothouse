@@ -3,7 +3,10 @@
 package daemon
 
 import (
+	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -127,6 +130,35 @@ func TestPowerShellLiteralEscapesSingleQuotes(t *testing.T) {
 	}
 }
 
+func TestPowerShellLiteralEscapesUnicodeSingleQuotes(t *testing.T) {
+	got := powerShellLiteral(`C:\O’Brien‘x‚y‛z'w`)
+	want := `'C:\O’’Brien‘‘x‚‚y‛‛z''w'`
+	if got != want {
+		t.Fatalf("powerShellLiteral() = %q, want %q", got, want)
+	}
+}
+
+func TestPowerShellLiteralRoundTripsInUTF8Script(t *testing.T) {
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skipf("find powershell.exe: %v", err)
+	}
+	value := `C:\Users\张三\O’Brien`
+	script := "\ufeff[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n" +
+		"$x = " + powerShellLiteral(value) + "\nWrite-Output $x\n"
+	path := filepath.Join(t.TempDir(), "literal.ps1")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatalf("write PowerShell script: %v", err)
+	}
+	out, err := exec.Command(powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run PowerShell script: %v\n%s", err, out)
+	}
+	if got := strings.TrimSuffix(string(out), "\r\n"); got != value {
+		t.Fatalf("PowerShell output = %q, want %q", got, value)
+	}
+}
+
 func TestBuildWindowsTaskScript_DropsInvalidEnvName(t *testing.T) {
 	cfg := Config{
 		BinaryPath: "x", WorkDir: "y", LogFile: "l", LogMaxSize: 1, EnvPATH: "p",
@@ -149,6 +181,36 @@ func TestBuildWindowsTaskScript_DropsEmptyValue(t *testing.T) {
 	script := buildWindowsTaskScript(cfg)
 	if strings.Contains(script, "$env:EMPTY") {
 		t.Errorf("empty value should be skipped: %s", script)
+	}
+}
+
+func TestWindowsTaskInstallWritesUTF8BOM(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "张三")
+	t.Setenv("BOTHOUSE_DATA_DIR", dir)
+
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(string) (string, error) { return "", nil }
+
+	cfg := Config{
+		BinaryPath: filepath.Join(dir, "bothouse.exe"),
+		WorkDir:    dir,
+		LogFile:    filepath.Join(dir, "bothouse.log"),
+		EnvExtra:   map[string]string{"CUSTOM_LABEL": "中文"},
+	}
+	if err := (&schtasksManager{}).Install(cfg); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	data, err := os.ReadFile(windowsTaskScriptPath())
+	if err != nil {
+		t.Fatalf("read task script: %v", err)
+	}
+	body, ok := strings.CutPrefix(string(data), "\ufeff")
+	if !ok {
+		t.Fatalf("task script prefix = % x, want ef bb bf", data[:min(3, len(data))])
+	}
+	if want := buildWindowsTaskScript(cfg); body != want {
+		t.Fatalf("task script body = %q, want %q", body, want)
 	}
 }
 
@@ -193,5 +255,41 @@ func TestSchtasksInstall_TightensExistingScriptFrom0644(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("script mode after reinstall = %o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestSchtasksAutostartReportsQueryFailure(t *testing.T) {
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(string) (string, error) { return "execution policy blocked", errors.New("exit status 1") }
+	if on, err := (&schtasksManager{}).Autostart(); err == nil || on {
+		t.Fatalf("Autostart() = %v, %v; want false and an error", on, err)
+	}
+}
+
+func TestSchtasksAutostartMissingTaskIsOff(t *testing.T) {
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(string) (string, error) { return "false", nil }
+	if on, err := (&schtasksManager{}).Autostart(); err != nil || on {
+		t.Fatalf("Autostart() = %v, %v; want false, nil", on, err)
+	}
+	if s := windowsAutostartQueryPS(); strings.Contains(s, "exit 1") {
+		t.Fatalf("missing task should print false, not exit 1:\n%s", s)
+	}
+}
+
+func TestSchtasksStatusMissingTaskIsNotInstalled(t *testing.T) {
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(script string) (string, error) {
+		if strings.Contains(script, "{ exit 1 }") {
+			return "", errors.New("exit status 1")
+		}
+		return "false", nil
+	}
+	st, err := (&schtasksManager{}).Status()
+	if err != nil || st.Installed || st.Running {
+		t.Fatalf("Status() = %+v, %v; want not installed, nil", st, err)
 	}
 }

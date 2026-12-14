@@ -81,14 +81,18 @@ def sync(idx, root):
     threading.Thread(target=_sync, args=(idx, name), daemon=True).start()
 
 
-def rank(idx, root, q, vq, k):
-    """前 k 行在 idx.lines 里的下标。q = 关键词查询；vq = 向量查询（这轮的话）。开关关着 = idx.rank(q, k)。"""
+def rank(idx, root, q, vq, k, wait=None):
+    """前 k 行在 idx.lines 里的下标。q = 关键词查询；vq = 向量查询（这轮的话）。开关关着 = idx.rank(q, k)。
+    wait = 这次最多等几秒（ctxsvc 按整轮剩下的预算给，#2442）；不给 = WAIT。"""
     if not URL or not vq:
         return idx.rank(q, k)
     kw = idx.rank(q, max(k, DEPTH_KW))
     sync(idx, root)
     try:
-        got = _post("/search", {"table": table(root), "q": vq, "k": DEPTH_VEC}, WAIT)
+        w = WAIT if wait is None else min(WAIT, wait)
+        if w < 0.05:
+            return kw[:k]
+        got = _post("/search", {"table": table(root), "q": vq, "k": DEPTH_VEC}, w)
     except Exception:
         return kw[:k]
     if not got.get("ready"):

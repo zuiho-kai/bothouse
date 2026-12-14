@@ -176,3 +176,21 @@ func TestSharedMemoryHint_SymlinkRedirectsDisable(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedMemoryHint_UserWordsStayLast(t *testing.T) {
+	workDir, dir := sharedMemoryTestDir(t)
+	writeSharedMemoryTestFile(t, filepath.Join(dir, "manifest.json"), `{"session_keys":["session-a"]}`)
+	writeSharedMemoryTestFile(t, filepath.Join(dir, "index.md"), "private index")
+	e := &Engine{experienceDir: t.TempDir(), personalAgents: []string{"42"}}
+	const words = "[bothouse sender_id=u]\nplease fix the login page"
+	got := e.withSharedMemoryHint(words, nil, &Message{SessionKey: "session-a"}, workDir)
+	if !strings.HasSuffix(got, words) {
+		t.Fatalf("user words must end the turn input, got %q", got)
+	}
+	if !strings.Contains(got, "Personal agents") || !strings.Contains(got, filepath.Join(dir, "index.md")) {
+		t.Fatalf("both hints must still be sent, got %q", got)
+	}
+	if got := (&Engine{}).withSharedMemoryHint(words, nil, &Message{SessionKey: "other"}, workDir); got != words {
+		t.Fatalf("no hint must leave the prompt unchanged, got %q", got)
+	}
+}
