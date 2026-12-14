@@ -11,7 +11,8 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
-// Room queues admitted livestream messages for a single project session.
+type Broadcast func(context.Context, PublicReply) error
+
 type Room struct {
 	source    Source
 	options   Options
@@ -23,12 +24,6 @@ type Room struct {
 	done   chan struct{}
 }
 
-var (
-	_ core.Platform                 = (*Room)(nil)
-	_ core.QueuedRoomPlatform       = (*Room)(nil)
-	_ core.AsyncRecoverablePlatform = (*Room)(nil)
-)
-
 func NewRoom(src Source, o Options) *Room {
 	return &Room{source: src, options: o}
 }
@@ -39,37 +34,75 @@ func (r *Room) SetRoomSessionBusy(busy func(string) bool) { r.busy = busy }
 
 func (r *Room) SetLifecycleHandler(handler core.PlatformLifecycleHandler) { r.lifecycle = handler }
 
-func (r *Room) Start(handler core.MessageHandler) error {
+func (*Room) Reply(context.Context, any, string) error { return nil }
+func (*Room) Send(context.Context, any, string) error  { return nil }
+
+func (r *Room) Start(_ core.MessageHandler) error {
+	_, err := r.start(context.Background(), r.options.Broadcast)
+	return err
+}
+
+func (r *Room) Run(ctx context.Context, broadcast Broadcast) error {
+	result, err := r.start(ctx, broadcast)
+	if err != nil {
+		return err
+	}
+	defer r.Stop()
+	return <-result
+}
+
+func (r *Room) start(parent context.Context, broadcast Broadcast) (<-chan error, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := r.options.Model.validate(); err != nil {
+		return nil, err
+	}
+	if broadcast == nil {
+		return nil, errors.New("livestream: public broadcast required")
+	}
 	if r.cancel != nil {
-		return fmt.Errorf("%s already started", r.Name())
+		return nil, fmt.Errorf("%s already started", r.Name())
 	}
 	queue, err := NewQueue(r.options.Queue)
 	if err != nil {
-		return fmt.Errorf("%s chat queue: %w", r.Name(), err)
+		return nil, fmt.Errorf("%s chat queue: %w", r.Name(), err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
 	done := make(chan struct{})
 	r.done = done
+	result := make(chan error, 1)
 	go func() {
 		defer close(done)
 		defer cancel()
-		inputDone := make(chan struct{})
-		var dispatch sync.WaitGroup
-		dispatch.Go(func() { r.dispatch(ctx, queue, handler, inputDone) })
-		err := r.runSource(ctx, queue)
-		if err != nil && r.options.Reconnect {
-			// A channel that cannot reconnect drops its queue.
-			r.unavailable(ctx, err)
+		result <- r.run(ctx, queue, broadcast)
+	}()
+	return result, nil
+}
+
+func (r *Room) run(ctx context.Context, queue *Queue, broadcast Broadcast) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	inputDone := make(chan struct{})
+	outputDone := make(chan error, 1)
+	go func() {
+		err := r.dispatch(ctx, queue, broadcast, inputDone)
+		if err != nil {
 			cancel()
 		}
-		close(inputDone)
-		dispatch.Wait()
-		r.unavailable(ctx, err)
+		outputDone <- err
 	}()
-	return nil
+	err := r.runSource(ctx, queue)
+	if err != nil && r.options.Reconnect {
+		r.unavailable(ctx, err)
+		cancel()
+	}
+	close(inputDone)
+	if outputErr := <-outputDone; outputErr != nil {
+		return outputErr
+	}
+	r.unavailable(ctx, err)
+	return err
 }
 
 func (r *Room) Stop() error {
@@ -83,10 +116,6 @@ func (r *Room) Stop() error {
 	}
 	return nil
 }
-
-// Role replies reach the pet via the role event stream and desktop pet relay.
-func (*Room) Reply(context.Context, any, string) error { return nil }
-func (*Room) Send(context.Context, any, string) error  { return nil }
 
 func (r *Room) runSource(ctx context.Context, queue *Queue) error {
 	const initialBackoff = 5 * time.Second
@@ -137,44 +166,43 @@ func (r *Room) unavailable(ctx context.Context, err error) {
 	}
 }
 
-func (r *Room) dispatch(ctx context.Context, queue *Queue, handler core.MessageHandler, inputDone <-chan struct{}) {
-	name, room := r.Name(), r.source.Room()
-	sessionKey := name + ":" + room
+func (r *Room) dispatch(ctx context.Context, queue *Queue, broadcast Broadcast, inputDone <-chan struct{}) error {
+	sessionKey := r.Name() + ":" + r.source.Room()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-inputDone:
 			// Keep draining the queue when a broadcast ends.
 			inputDone = nil
 		case <-tick.C:
 		}
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if r.busy != nil && r.busy(sessionKey) {
 			if inputDone == nil && queue.empty() {
-				return
+				return nil
 			}
 			continue
 		}
 		entry, ok := queue.Pop()
 		if !ok {
 			if inputDone == nil {
-				return
+				return nil
 			}
 			continue
 		}
-		msg := &core.Message{
-			Platform: name, ChannelID: room, SessionKey: sessionKey,
-			MessageID: entry.ID, UserID: entry.ViewerID, UserName: entry.ViewerName, Content: entry.Text,
-			GroupChat: true, Mentioned: true, Guest: true,
+		reply, err := r.options.Model.answer(ctx, entry)
+		if err != nil {
+			r.unavailable(ctx, err)
+			return err
 		}
-		if entry.Count > 1 {
-			msg.ExtraContent = fmt.Sprintf("The viewer sent this message %d times.", entry.Count)
+		if err := broadcast(ctx, reply); err != nil {
+			r.unavailable(ctx, err)
+			return fmt.Errorf("livestream public broadcast: %w", err)
 		}
-		handler(r, msg)
 	}
 }

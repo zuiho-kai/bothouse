@@ -7,6 +7,7 @@ import type { Animations, Pet } from '../shared/types.ts';
 import { memeImageUrl } from '../shared/whisper.ts';
 import { workActivityText, WORK_STATUS_INDEX, type WorkStatusSnapshot } from '../shared/work-status.ts';
 import { createOwnAnimation, type OwnAnimation } from './pet/animation/animation.ts';
+import { mountLiveStage } from './live-stage.ts';
 import { runStatePoll } from './pet/state-poll.ts';
 import { BUBBLE_DURATION_MS, STATE_FALLBACK_MS, STATE_WAIT_MS } from './pet/timings.ts';
 
@@ -171,7 +172,9 @@ async function loadPet(revision: number | undefined): Promise<void> {
 }
 
 let snapshot: PollState | undefined;
-void runStatePoll({
+if (location.pathname === '/live') {
+  mountLiveStage(requestedPet || 'main', api, videoA, videoB, subtitle, subtitleText);
+} else void runStatePoll({
   fetch: (wait) => fetchState(api + '/state', wait),
   isAlive: () => alive,
   waitMs: STATE_WAIT_MS,

@@ -8,6 +8,8 @@ import (
 
 // Options controls admission, queuing, and reconnects for a livestream room.
 type Options struct {
+	Model     LocalModel
+	Broadcast Broadcast
 	Queue     Config
 	AllowAll  bool
 	Viewers   map[string]struct{}
@@ -19,6 +21,16 @@ type Options struct {
 func ParseOptions(platform string, opts map[string]any, validViewer func(string) bool) (Options, error) {
 	o := Options{
 		Queue: Config{Capacity: 32, ViewerCooldown: 5 * time.Second, DuplicateWindow: 2 * time.Second},
+	}
+	o.Model.Name, _ = opts["public_model"].(string)
+	o.Model.Topic, _ = opts["public_topic"].(string)
+	switch port := opts["public_model_port"].(type) {
+	case int:
+		o.Model.Port = port
+	case int64:
+		if port > 0 && port <= 65535 {
+			o.Model.Port = int(port)
+		}
 	}
 	allowed, _ := opts["allow_from"].(string)
 	allowed = strings.TrimSpace(allowed)
