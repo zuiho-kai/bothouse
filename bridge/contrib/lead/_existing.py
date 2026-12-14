@@ -330,7 +330,7 @@ def proposal_listing(text, records=None, cmd=None, bot="", key=""):
     if not rows and PROPOSAL.search(text):
         rows.extend(caps[:3])
     if not rows:
-        rows.append("- 暂未查到同类记录，能力未核实。")
+        rows.append("- 系统目录和同类事项未匹配。其他来源列出的功能仍须逐项核对，不能由此判定缺失。")
     return ["比较、提方案或派工前，先核对现成实现、在做事项和历次取舍。区分已实现、已启用和实测，核对触发时机和覆盖范围。"
             "只派确认缺的部分。查不到写未核实，不据此重做。"] + rows
 
