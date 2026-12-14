@@ -14,8 +14,8 @@ func TestReconcileArchivedWorkspace(tester *testing.T) {
 			engine, _, _ := exitFixture(test, nil)
 			engine.SetTeam(test.TempDir(), "lead", true)
 			const key = "discord:ws1"
-			for index, workspace := range []string{"ws1", "ws2"} {
-				if err := engine.ClaimTeamWorkspaceTask("discord:chatA", workspace, workspace, "", "work", 501+index); err != nil {
+			for index, name := range []string{"工作区1", "工作区2"} {
+				if err := engine.ClaimTeamWorkspaceTask("discord:chatA", []string{"ws1", "ws2"}[index], name, "", "work", 501+index); err != nil {
 					test.Fatal(err)
 				}
 			}
@@ -68,7 +68,7 @@ func TestReconcileArchivedWorkspace(tester *testing.T) {
 			if teamHandoffOpen(ended) || (want == TeamTaskPaused) != !ended.Parked.IsZero() {
 				test.Fatalf("incorrect archived handoff: %+v", ended)
 			}
-			if err := engine.ClaimTeamWorkspaceTask("discord:chatB", "ws1", "ws1", "", "new work", 503); err != nil {
+			if err := engine.ClaimTeamWorkspaceTask("discord:chatB", "ws1", "工作区1", "", "new work", 503); err != nil {
 				test.Fatal(err)
 			}
 			if again := watch.reconcileTeamWorkspaces(now); len(again) != 0 {
