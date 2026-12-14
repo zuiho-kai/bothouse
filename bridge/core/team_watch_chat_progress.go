@@ -43,7 +43,7 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		if stage == "" {
 			stage = MsgStageQuiet
 		}
-		w.e.queueWorkspaceStage(p, key, h, stage)
+		queueWorkspaceStage(w.e, p, key, h, stage)
 	}
 	if text == "" {
 		// No words, branch push or bgrun in this window, yet the check renewed it: it is at work. Saying
