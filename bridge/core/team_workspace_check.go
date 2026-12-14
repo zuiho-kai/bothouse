@@ -389,7 +389,7 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 	}
 	header := taskStateHead + "以下为本轮只读快照，状态 unknown 表示未记录。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。\n"
 	if hasWork {
-		header += "goal、owner、post 是本频道在办事项的目标、负责人和原卡链接，仅供识别。用户补充要求时按上下文匹配，明确属于一件时用 th say --user <编号> \"<补充原话>\" 转给原工作区，成功后再确认。歧义时问区别，不要求报编号。闲聊直接答，不建卡、不转交。\n"
+		header += "goal、owner、post 是本频道在办事项的目标、负责人和原卡链接，仅供识别。只问进度时按已核实的状态回答，不中断、不转交。用户改要求或叫停时按上下文匹配，明确属于一件时用 th say --user <编号> \"<用户原话>\" 转给原工作区，成功后再确认。该命令会中断原轮，不能用来查进度。歧义时问区别，不要求报编号。闲聊直接答，不建卡、不转交。\n"
 	}
 	return header + strings.Join(lines, "\n")
 }
