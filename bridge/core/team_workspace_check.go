@@ -294,6 +294,9 @@ func (s *APIServer) handleTeamWorkspaceCheck(w http.ResponseWriter, r *http.Requ
 
 var taskStateReference = regexp.MustCompile(`#([0-9]+)`)
 
+// taskStateHead opens the per-turn task_state block; a handoff drops the old snapshot (stripStaleBlocks).
+const taskStateHead = "【当前任务权威状态】"
+
 func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries ...string) string {
 	if e.Engine == nil || e.dataDir == "" || e.team == nil {
 		return ""
@@ -342,11 +345,11 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 	}
 	teamWorkspaceStore.mu.Unlock()
 	if err != nil {
-		return "【当前任务权威状态】unknown，读取失败 " + err.Error()
+		return taskStateHead + "unknown，读取失败 " + err.Error()
 	}
 	items, err := readTeamTaskBoardStrict(taskBoardDir(e.Engine))
 	if err != nil {
-		return "【当前任务权威状态】unknown，任务板读取失败 " + err.Error()
+		return taskStateHead + "unknown，任务板读取失败 " + err.Error()
 	}
 	for _, item := range items {
 		if item.Chat == key || item.SK == key || item.WS == key {
@@ -374,9 +377,9 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 		lines = append(lines, string(data))
 	}
 	if len(lines) == 0 {
-		return "【当前任务权威状态】unknown，当前聊天或工作区无任务状态记录。旧交接不构成接手、恢复或交回授权。"
+		return taskStateHead + "unknown，当前聊天或工作区无任务状态记录。旧交接不构成接手、恢复或交回授权。"
 	}
-	header := "【当前任务权威状态】以下为本轮只读快照，状态 unknown 表示未记录。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。\n"
+	header := taskStateHead + "以下为本轮只读快照，状态 unknown 表示未记录。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。\n"
 	if hasWork {
 		header += "goal、owner、post 是本频道在办事项的目标、负责人和原卡链接，仅供识别。用户补充要求时按上下文匹配，明确属于一件时用 th say --user <编号> \"<补充原话>\" 转给原工作区，成功后再确认。歧义时问区别，不要求报编号。闲聊直接答，不建卡、不转交。\n"
 	}

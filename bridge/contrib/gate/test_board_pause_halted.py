@@ -15,7 +15,8 @@ class PauseHalted(unittest.TestCase):
         self.state.mkdir()
         (root / "setup").mkdir()
         bridge = root / "fake-bridge"  # 不碰线上桥：状态转换回「桥没记过」，别的桥命令（定时、放回）本地失败
-        bridge.write_text('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known": false}\'; exit 0; }\nexit 1\n')
+        bridge.write_text('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known": false}\'; exit 0; }\n'
+                          '[ "$2" = check ] && { echo \'{"allowed":true,"message":"current task verified"}\'; exit 0; }\nexit 1\n')
         bridge.chmod(0o755)
         self.env = {**os.environ, "BOARD_DIR": str(self.state), "GATE_SETUP_DIR": str(root / "setup"),
                     "CC_BIN": str(bridge), "CC_SESSION_KEY": CHAT, "CC_PROJECT": "maomao"}
