@@ -240,7 +240,7 @@ export default function Usage() {
   }, [selectedDay, role, model, revision]);
 
   const rows = daily?.items || [];
-  const firstUse = !role && !model && !startDate && !endDate && !roles.length && !models.length && !todayRoles.length && !rows.length;
+  const firstUse = !!daily && !error && !role && !model && !startDate && !endDate && !roles.length && !models.length && !todayRoles.length && !rows.length;
   const today = rows.find(r => r.date === serverToday);
   const maxDay = Math.max(1, ...rows.map(r => r.total_tokens));
   const byDay = new Map(rows.map(r => [r.date, r]));
@@ -496,7 +496,7 @@ export default function Usage() {
 
       {error && <div role="alert" className="p-4 rounded-card bg-red-500/10 text-red-500 text-sm font-medium">{error}</div>}
 
-      {firstUse ? !error && <section className={panel} role="status">
+      {!daily || firstUse ? !error && <section className={panel} role="status">
         {!daily || loading ? t('common.loading') : t('usage.firstUse')}
       </section> : <>
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
