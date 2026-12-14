@@ -308,23 +308,24 @@ class Addressee(Base):
             if old_product is not None:
                 os.environ["BOTHOUSE_DATA_DIR"] = old_product
 
-    def test_follow_analyst(self):  # #2677：没 @、没点名，接着谁的话也只收上下文，不再由 jev 判给谁回
+    def test_follow_analyst(self):  # 未 @/未点名时不再由 jev 判给历史发言人，仅当前主角色兜底回复
         self.history([(20, "analyst", [], "要我继续查慢的原因吗？"), (300, "", ["analyst"], "先停一下")])
         r = self.all_route("继续查吧")
-        self.assertEqual(set(r.values()), {"context"}, r)
+        self.assertEqual(self.replied(r), [gate.lead.current()], r)
+        self.assertEqual({b: a for b, a in r.items() if b != gate.lead.current()},
+                         {b: "context" for b in gate.lead.KEYS if b != gate.lead.current()}, r)
         self.assertEqual(self.calls, [])
 
     def test_unsure_letter_follows_team_size(self):  # 团队几个人就几个选项，下一个字母是「看不出」
         self.assertEqual("".join(gate._addr_options("")[1]), "ABCDEFG")  # 五位成员、看不出、外部AI或他人
 
-    def test_merged_burst_shares_decision(self):  # 空闲的 bot 把连发合并成一条，忙的 bot 分条问：按同一条判，都没 @ 就都只收
+    def test_merged_burst_shares_decision(self):  # 没 @ 时非主角色只收上下文，仅当前主角色兜底接话，不调 jev
         self.history([(30, "analyst", [], "要发布吗？")])
         self.clear()
         busy = gate.route({"content": "发吧", "busy": True, "session_key": CHAT}, "analyst")
         idle = gate.route({"content": "等等\n发吧", "parts": [{"content": "等等"}, {"content": "发吧"}],
                            "session_key": CHAT}, "")
-        self.assertEqual((busy[0], idle[0]), ("context", "context"))
-        self.assertEqual(busy[1], idle[1])  # 分条和合并给同一条理由
+        self.assertEqual((busy[0], idle[0]), ("context", "reply"))
         self.assertEqual(self.calls, [])
 
     def test_mention_and_reply_unchanged(self):  # 有 @、回复某人、点名、命令的消息照旧，不经过 jev
@@ -359,13 +360,16 @@ class Addressee(Base):
         self.assertEqual(self.replied(r), [""])
         self.assertEqual(self.calls, [])
 
-    def test_attach_only_unaddressed_is_context(self):  # 只发图、没 @、没文字：也只收上下文（#2677 判谁来回不调模型）
+    def test_attach_only_unaddressed_is_context(self):  # 只发图、没 @：仅主角色 insert，其余只收上下文；空消息无附件全部只收
         self.history([(20, "analyst", [], "截图发我看看？")])
         r = self.all_route("", has_images=True)
-        self.assertEqual(set(r.values()), {"context"}, r)
+        self.assertEqual(r[""], "insert", r)
+        self.assertEqual({b: a for b, a in r.items() if b != ""},
+                         {b: "context" for b in gate.lead.KEYS if b != ""}, r)
+        self.assertEqual(set(self.all_route("").values()), {"context"})
         self.assertEqual(self.calls, [])
 
-    def test_merged_and_single_agree(self):  # 合并与逐条两种请求：适用判断和结论一致（都没 @ → 都只收）
+    def test_merged_and_single_agree(self):  # 合并与逐条请求：先叫了别的成员时主角色也不抢答，不调 jev
         self.history([(30, "analyst", [], "要发布吗？")])
         for first in ("busy", "idle"):  # 谁先到都一样
             self.clear(); self.calls.clear()
@@ -377,7 +381,6 @@ class Addressee(Base):
             else:
                 i = idle(); b = busy()
             self.assertEqual((b[0], i[0]), ("context", "context"), first)
-            self.assertEqual(b[1], i[1], first)  # 分条和合并给同一条理由
             self.assertEqual(self.calls, [], first)
         self.clear(); self.calls.clear()
         lid = IDS["coder"]
@@ -386,6 +389,10 @@ class Addressee(Base):
         single = gate.route({"content": "发吧", "busy": True, "session_key": CHAT}, "designer")
         self.assertEqual(merged[0], single[0])  # @ 的是码农，设计师两条都只收
         self.assertEqual((merged[0], single[0]), ("context", "context"))
+        # 连发前一条 @ 的是码农时，主角色看到 <@coder> 也不抢答
+        lead_merged = gate.route({"content": f"<@{lid}> 看下\n发吧", "session_key": CHAT,
+                                  "parts": [{"content": f"<@{lid}> 看下"}, {"content": "发吧"}]}, "")
+        self.assertEqual(lead_merged[0], "context")
         # 前面那条 @ 的是码农本人：bridge 把连发的 @ 合并进 mentioned，码农照被 @ 的规则回
         r = gate.route({"content": "看下\n发吧", "mentioned": True, "session_key": CHAT,
                         "parts": [{"content": "看下", "mentioned": True}, {"content": "发吧"}]}, "coder")
@@ -401,21 +408,21 @@ class Addressee(Base):
 
 
 class Talk(Base):
-    """#2677：没 @ 的消息只收上下文，谁来回全走规则，不再由 jev 判「接谁的话」（原来的对话延续、附件插话都不做了）。"""
+    """没 @/未点名的消息不再由 jev 判收件人：仅当前主角色兜底，其余成员只收上下文。"""
 
-    def test_unaddressed_attach_not_reply(self):  # 只发图、没 @：主角色也不自己插话，只收上下文，不记成对话
+    def test_unaddressed_attach_not_reply(self):  # 只发图、没 @：主角色走 insert，不记成对话；切主后由新主角色兜底
         self.jev_timeout()
         gate.lead.current = lambda *_: ""
         self.history([])
         self.clear()
         a, why, _ = gate.route({"content": "", "busy": True, "has_images": True, "session_key": CHAT}, "")
-        self.assertEqual(a, "context", why)
+        self.assertEqual(a, "insert", why)
         self.assertNotIn(CHAT, gate._talk)
         gate.lead.current = lambda *_: "analyst"
         r = self.route_plain("但是你成片就很正常")
-        self.assertEqual(self.replied({b: v[0] for b, v in r.items()}), [], r)
+        self.assertEqual(self.replied({b: v[0] for b, v in r.items()}), ["analyst"], r)
 
-    def test_unaddressed_never_calls_model(self):  # 没 @：一次模型都不调，jev 慢或挂着都立刻只收
+    def test_unaddressed_never_calls_model(self):  # 没 @：一次模型都不调，jev 慢或挂着时仅主角色立刻兜底、其余只收
         self.jev_timeout()
         self.history([(20, "analyst", [], "要我继续查吗？")])
         slow = lambda r: types.SimpleNamespace(score=lambda *a, **k: (time.sleep(1.0), r)[1])
@@ -424,10 +431,12 @@ class Talk(Base):
         self.clear()
         req = {"content": "那你接着往下看看后端那边的情况，顺手瞧瞧还有哪里不对劲", "busy": False, "session_key": CHAT}
         t = time.time()
-        a, why, _ = gate.route(req, "analyst")
+        a_lead, why_lead, _ = gate.route(req, "analyst")
+        a_sub, why_sub, _ = gate.route(req, "coder")
         took = time.time() - t
-        self.assertEqual(a, "context", why)
-        self.assertIn("没@", why)
+        self.assertEqual(a_lead, "reply", why_lead)
+        self.assertEqual(a_sub, "context", why_sub)
+        self.assertIn("没@", why_sub)
         self.assertLess(took, 0.5, took)  # 一调模型就是 1s，这里不该等
 
 
@@ -719,15 +728,81 @@ class PromptTemplates(unittest.TestCase):
 
 
 class ExternalBotRouting(Base):
-    """非团队外部 AI 在群内发言或被用户点名后，门闸应保留上下文并在追问时静默放行，不抢答。"""
+    """外部对象/机器人防循环/点名他人的消息保留上下文不抢答；普通未点名真人消息仅当前主角色兜底且不调 jev。"""
 
-    def test_external_bot_addressed_by_user_supersedes_older_team_turn_on_timeout(self):
-        ext = gate._ExternalBot("外部助手")
-        gate._talk[CHAT] = ("", time.time() - 120)
-        self.history([(10, None, [ext], "思考下怎么协作"), (120, "", [], "之前做完了")])
+    def test_external_and_bot_boundaries_stay_context(self):
+        gate.lead.current = lambda *_: ""
+        # 1. 机器人消息（含外部 AI）未叫成员：全员只收，防止循环互触发
+        r_bot = self.all_route("我这边也看下", from_bot=True)
+        self.assertEqual(r_bot, {b: "context" for b in gate.lead.KEYS}, r_bot)
+        # 2. addressed_other 或 @ 外部对象：全员只收
+        r_other = self.all_route("需不需要加白名单？", addressed_other=True)
+        self.assertEqual(r_other, {b: "context" for b in gate.lead.KEYS}, r_other)
+        r_ext_at = self.all_route("<@999999> 需不需要加白名单？")
+        self.assertEqual(r_ext_at, {b: "context" for b in gate.lead.KEYS}, r_ext_at)
+        # 3. 普通未点名真人消息：不调 jev / recent_messages，仅主角色回复
         self.jev_timeout(lead_key="")
-        r = self.route_plain("需不需要加白名单？")
-        self.assertEqual({b: v[0] for b, v in r.items()}, {b: "context" for b in gate.lead.KEYS})
+        r_plain = self.route_plain("需不需要加白名单？")
+        self.assertEqual(self.replied({b: v[0] for b, v in r_plain.items()}), [""], r_plain)
+        self.assertEqual(self.calls, [])
+
+
+class LeadFallbackRouting(Base):
+    """未 @/未点名消息的主角色兜底、切主跟随、点名不抢答与边界行为。"""
+
+    def test_lead_switch_shifts_unaddressed_fallback(self):
+        state = gate._test_data_dir / "lead.json"
+        try:
+            state.write_text(json.dumps({"lead": ""}), encoding="utf-8")
+            r1 = self.all_route("帮我看下当前进度")
+            self.assertEqual(self.replied(r1), [""], r1)
+            state.write_text(json.dumps({"lead": "coder"}), encoding="utf-8")
+            r2 = self.all_route("帮我看下当前进度")
+            self.assertEqual(self.replied(r2), ["coder"], r2)
+            # 切主后明确 @ 原主角色，由原主角色回复，新主角色不抢答
+            r3 = {b: gate.route({"content": "看下这个" if b == "" else f"<@{IDS['']}> 看下这个",
+                                 "mentioned": b == "", "session_key": CHAT}, b)[0]
+                  for b in gate.lead.KEYS}
+            self.assertEqual(self.replied(r3), [""], r3)
+            self.assertEqual(self.calls, [])
+        finally:
+            if state.exists():
+                state.unlink()
+
+    def test_calling_teammate_keeps_lead_silent(self):
+        for builder in (
+            lambda b: ("帮我看看" if b == "coder" else f"<@{IDS['coder']}> 帮我看看", b == "coder"),
+            lambda b: ("码农，帮我看看", False),
+            lambda b: ("[replying to 码农: 上一条]\n继续", False),
+        ):
+            r = {b: gate.route({"content": builder(b)[0], "mentioned": builder(b)[1], "session_key": CHAT}, b)[0]
+                 for b in gate.lead.KEYS}
+            self.assertEqual(self.replied(r), ["coder"], r)
+        # 句中仅提及队友姓名而非行首点名，由主角色兜底
+        r_mid = self.all_route("码农刚才写的逻辑有点怪")
+        self.assertEqual(self.replied(r_mid), [""], r_mid)
+        self.assertEqual(self.calls, [])
+
+    def test_busy_lead_unaddressed_stop_and_insert(self):
+        for stop_text in ("暂停", "先别做这个，改做日志检查"):
+            a, why, _ = gate.route({"content": stop_text, "busy": True, "session_key": CHAT}, "")
+            self.assertEqual(a, "abort", (stop_text, why))
+        a2, why2, _ = gate.route({"content": "顺便多记一行日志", "busy": True, "session_key": CHAT}, "")
+        self.assertEqual(a2, "reply", why2)
+        self.assertEqual(self.calls, [])
+
+    def test_channel_isolation_and_burst_from_bot_guard(self):
+        old_denied = gate.datadir.is_chat_denied
+        try:
+            gate.datadir.is_chat_denied = lambda bot, key: key == "discord:isolated"
+            self.assertEqual(gate.route({"content": "在吗", "session_key": "discord:isolated"}, "")[0], "context")
+            self.assertEqual(gate.route({"content": "在吗", "session_key": CHAT}, "")[0], "reply")
+        finally:
+            gate.datadir.is_chat_denied = old_denied
+        # 连发键片来自机器人且未叫成员时，主角色同样不兜底
+        r_burst_bot = gate.route({"content": "收到", "parts": [{"content": "收到", "from_bot": True}],
+                                  "session_key": CHAT}, "")
+        self.assertEqual(r_burst_bot[0], "context", r_burst_bot)
 
 class DiscordProxyAndTimeout(unittest.TestCase):
     """_discord_get_sync 应读取 Discord 代理或环境代理，并在重连时受剩余 DISCORD_DEADLINE 约束。"""

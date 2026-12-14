@@ -884,20 +884,12 @@ def _talking(chat, now, msgs=()):
 def route(req, bot=""):
     if datadir.is_chat_denied(bot, req.get("session_key") or ""):
         return "context", "rule: channel isolated", None
-    action, reason, sc, addr = _route_decision(req, bot)
+    action, reason, sc = _route_decision(req, bot)
     p = _key_part(req)
-    chat = _chat(req.get("session_key"))
-    # 只记「用户在跟她说」的：@ / 回复 / 点名她，或 jev 判给她；外部 AI 对话同样写回状态，避免后续历史失败时回退到旧团队成员
-    if action in ("reply", "abort", "insert") and not p["from_bot"] and (user_addressed(p, bot) or ": 判给我；" in reason):
-        _talk[chat] = (bot, time.time())
-    elif addr is ADDR_EXTERNAL and not p["from_bot"]:
-        _talk[chat] = (ADDR_EXTERNAL, time.time())
+    # 只记「用户在跟她说」的：@ / 回复 / 点名她
+    if action in ("reply", "abort", "insert") and not p["from_bot"] and user_addressed(p, bot):
+        _talk[_chat(req.get("session_key"))] = (bot, time.time())
     return action, reason, sc
-
-
-def _route(req, bot=""):
-    """用户切换主角色的那句先处理（lead.py）；再判没 @ 的消息归谁（addressee）；其余按当前主角色分流：主角色走主的规则，其他成员走 sub 的规则。"""
-    return _route_decision(req, bot)[:3]
 
 
 def _route_decision(req, bot=""):
@@ -906,47 +898,27 @@ def _route_decision(req, bot=""):
     if target is not None:
         lead.set_lead(target)
         if bot == target:
-            return "reply", f"rule: 用户把主角色切到{lead.NAME[target]}", None, None
-        return "context", f"rule: 用户把主角色切到{lead.NAME[target]}，不是我", None, None
-    # #2677 用户 2026-12-10「到现在没人艾特的模型，基本上就不会有人回…感觉没啥卵用」：判谁来回不再调 jev。
-    # 被 @、真人私聊、开头点名她、回复她的消息才回；其余只收作上下文（下面 addressee 那段不再走到）。
+            return "reply", f"rule: 用户把主角色切到{lead.NAME[target]}", None
+        return "context", f"rule: 用户把主角色切到{lead.NAME[target]}，不是我", None
+    # 判谁来回不再调 jev：未点名/未回复/未 @ 时，非主角色只收上下文，仅当前主角色兜底接话（机器人/外指消息除外）。
     if not addressed(req, bot):
-        return "context", "rule: 没@没点名，只收", None, None
-    addr, why, asc = None, "", None
-    called = addr is not None and bot != addr and _called_in_burst(req, bot)
-    if called:  # 连发前面有条叫的是她：按她自己的规则
-        target_name = "外部AI或他人" if addr is ADDR_EXTERNAL else lead.NAME[addr]
-        addr, why = None, f"{why}: 判给{target_name}，但连发里叫了我"
-    if addr is ADDR_EXTERNAL:
-        return "context", why, asc, ADDR_EXTERNAL
-    # #827 用户 2026-11-16 23:4x「一个新的话题默认主bot。接着聊就是和你聊的那个bot接」：没 @ 的话 jev 没判给谁
-    # （看不出 / 新话题 / 收件人不在线 / 超时又没人在对话）就归主角色，其他成员只收；以前忙着的 sub 会按 SUB_PROMPT 插话
-    if why and addr is None and not called and bot != lead.current(bot):
-        return "context", f"{why}；新话题归主角色", asc, None
-    if addr is not None:
-        if bot != addr:
-            return "context", f"{why}: 判给{lead.NAME[addr]}", asc, addr
-        _set_task(req, bot, own)
-        if req.get("busy") and STOP_WORDS.fullmatch(own):  # 判给她且她正忙、整句是停止词：直接打断，不调模型（下面 model=False 会回 reply，打断不了）
-            return "abort", f"{why}: 判给我；rule: 停止词", asc, addr
-        # 收件人只跑主角色那套的规则部分，不再串一次 judge：jev 已判给她，再打分要多等一次模型，
-        # 加上拉历史和 jev 会超过 cc-connect 的 gate_timeout_ms（默认 3000ms），兜底成 context 就没人回了
-        action, reason, sc = _decide_lead(req, bot, model=False)
-        if action == "reply" and req.get("busy") and own:  # 忙时判给她：同 decide_sub 按意思定打断/插话（多一次打分，只在忙时）
-            action, bwhy, sc = busy_action(req, bot, own, addressed=True)
-            reason = f"{reason}；{bwhy}"
-        return action, f"{why}: 判给我；{reason}", sc or asc, addr
-    action, reason, sc = decide(req, bot) if bot == lead.current(bot) else decide_sub(req, bot)
-    return action, (f"{why}；{reason}" if why else reason), sc or asc, None
+        if bot != lead.current(bot):
+            return "context", "rule: 没@没点名，只收", None
+        p = _key_part(req)
+        if req.get("from_bot") or p.get("from_bot"):
+            return "context", "rule: 机器人消息不兜底", None
+        if req.get("addressed_other"):
+            return "context", "rule: 叫别人，只收", None
+        return decide(req, bot)
+    return decide(req, bot) if bot == lead.current(bot) else decide_sub(req, bot)
 
 
 def decide(req, me=""):
-    action, reason, sc = _decide_lead(req, me, model=False)  # 只在叫她时走到（_route_decision），叫她就回，不再调 jev 判（#2677）
-    if action == "reply" and req.get("busy"):  # @主角色/叫她名字且她正忙：是不是叫停，同 decide_sub（用户原话「艾特她的时候，不要只有insert插入，而是还有abort插入」）
-        content = split_reply((req.get("content") or "").strip())[1]
-        if req.get("mentioned") or any(n in content for n in NAMES[me]):
-            action, why, sc2 = busy_action(req, me, content, addressed=True)
-            return action, f"{reason}；{why}", sc2
+    action, reason, sc = _decide_lead(req, me, model=False)
+    if action == "reply" and req.get("busy"):
+        content = split_reply((req.get("content") or "").strip(), me)[1]
+        action, why, sc2 = busy_action(req, me, content, addressed=True)
+        return action, f"{reason}；{why}", sc2
     return action, reason, sc
 
 
@@ -978,7 +950,9 @@ def _decide_lead(req, me="", model=True):
     if links and not URL.sub("", content).strip():
         return "silent", "rule: 只有链接，等待明确请求", None
     if not content:
-        return "insert", "rule: 只有附件", None
+        if req.get("has_images") or req.get("has_files"):
+            return "insert", "rule: 只有附件", None
+        return "context", "rule: 空消息", None
     if not model:  # 已判给我（addressee）：规则没拦下就回，同上面「叫我/提问」那几条规则（忙时也是 reply，由 cc-connect 投递）
         return "reply", "rule: 在叫我", None
     try:
@@ -1100,7 +1074,7 @@ class H(BaseHTTPRequestHandler):
             action = "reply" if bot == target else "context"
             reason = f"rule: 用户把主角色切到{lead.NAME[target]}" + ("" if bot == target else "，不是我")
             p = _key_part(req)
-            if action == "reply" and not p["from_bot"] and (user_addressed(p, bot) or ": 判给我；" in reason):
+            if action == "reply" and not p["from_bot"] and user_addressed(p, bot):
                 _talk[_chat(req.get("session_key"))] = (bot, time.time())
             return self._json({"action": action, "reason": reason})
         if not any(k != bot and k in NAMES for k in lead.mates(bot)):  # 单角色（向导写的 gate-team.json 没有 subs）：没有队友可让，不打分；忙时叫停/改做照 core/gate_local.go applyLocalGate
@@ -1117,7 +1091,7 @@ class H(BaseHTTPRequestHandler):
         tier = tier_reason = tier_probs = None
         if action in ("reply", "insert", "abort"):  # abort 在 cc-connect 里按 reply 投递
             try:
-                tier, tier_reason, tsc = tier_of(req, model=": 判给我；" not in reason)
+                tier, tier_reason, tsc = tier_of(req)
                 tier_probs = tsc.probs if tsc else None
             except ValueError as e:  # 输入超过 scorer 上限
                 tier, tier_reason = "task", f"tier error: {e}"
