@@ -82,14 +82,15 @@ def _rec_time(r):
 
 
 def _goal_of(where, cache):
-    """（交接全文, 标题 + 总目标开头）。"""
+    """（交接全文, 标题及各代交接的目标）。"""
     if where not in cache:
         try:
             txt = Path(where).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             txt = ""
         title = next((ln.lstrip("# ").strip() for ln in txt.splitlines() if ln.startswith("# ")), "")
-        cache[where] = (txt, title + "\n" + _sections(txt, ("总目标",))[:300])
+        goals = [_sections(txt, (section,))[:300] for section in ("总目标", "验收标准", "用户原话")]
+        cache[where] = (txt, "\n".join([title, *goals]))
     return cache[where]
 
 
@@ -172,7 +173,7 @@ def _allow_record(r, bot="", key="", self_where="", iso=None):
 
 def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key=""):
     """开工要看的现成东西，一行一样；没有返回 []。before（秒）给了只看那时已有的（回放用）。"""
-    q_text = task + "\n" + _written(notes)
+    q_text = re.sub(r"https?://[^\s，。！？]+", " ", task + "\n" + _written(notes))
     q = terms(q_text)
     cited = set(_NUM.findall(q_text))
     if records is None:
@@ -185,25 +186,39 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
         iso = datadir.isolator()
     except ImportError:
         iso = None
-    recs = [r for r in records if r.get("where") and os.path.realpath(r["where"]) != me
+    recs = [r for r in records if not r.get("paused") and not r.get("probe")
+            and (not me or not r.get("where") or os.path.realpath(r["where"]) != me)
             and _allow_record(r, viewer, cur_key, self_where, iso=iso)
             and (before is None or 0 < _rec_time(r) < before)]
     cache = {}
-    docs = [terms((r.get("what") or "") + " " + (r.get("short") or "") + " " + _goal_of(r["where"], cache)[1]) for r in recs]
+    titles = [terms((rec.get("what") or "") + " " + (rec.get("short") or "")) for rec in recs]
+    docs = [title | terms(_goal_of(rec.get("where") or "", cache)[1]) for title, rec in zip(titles, recs)]
     picked = [r for r in recs if str(r.get("id")) in cited]  # 交接里点名的编号直接算上一棒
-    ranked = sorted(zip(_score(q, docs), range(len(recs))), key=lambda x: (-x[0][0], -_rec_time(recs[x[1]])))
-    for (s, k), i in ranked:
-        if len(picked) >= MAX_TASKS:
-            break
-        if k >= 2 and s >= TASK_MIN and recs[i] not in picked:
-            picked.append(recs[i])
+    candidates = []
+    for rec, title, doc, (score, count) in zip(recs, titles, docs, _score(q, docs)):
+        overlap = len(q & doc)
+        if rec in picked or not ((count >= 2 and score >= TASK_MIN) or overlap >= 3):
+            continue
+        candidates.append(((overlap, len(q & title), score, _rec_time(rec)), rec))
+    ranked = [rec for _, rec in sorted(candidates, key=lambda pair: pair[0], reverse=True)]
+    if not picked and ranked:
+        picked.append(ranked.pop(0))
+    if len(picked) == 1:
+        done = bool(picked[0].get("done_at"))
+        ranked.sort(key=lambda rec: bool(rec.get("done_at")) == done)
+    picked.extend(ranked[:max(0, MAX_TASKS - len(picked))])
     lines = []
     for r in picked[:MAX_TASKS]:
-        files = existing_files(_goal_of(r["where"], cache)[0], os.path.realpath(r["where"]))
+        where = r.get("where") or ""
+        body = _goal_of(where, cache)[0]
+        files = existing_files(body, os.path.realpath(where))
         when = r.get("done_at") or r.get("at") or ""
         state = r.get("status") or ""
-        line = (f"- 上一棒 #{r.get('id')}「{r.get('short') or (r.get('what') or '')[:16]}」"
-                f"（{'，'.join(x for x in (state, when) if x)}）：交接 {r['where']}")
+        label = "上一棒" if r.get("done_at") else "任务板"
+        line = (f"- {label} #{r.get('id')}「{r.get('short') or (r.get('what') or '')[:48]}」"
+                f"（{'，'.join(x for x in (state, when) if x)}）")
+        if where:
+            line += f"：{where}"
         if files:
             line += "；里面写到、现在还在：" + "、".join(files)
         lines.append(line)
@@ -225,6 +240,8 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
 # 主角色在聊天频道要加东西、改机制时，同一份清单也给它：系统自带的能力（`bothouse about`「能做什么」节，产品说明本身）
 # + 做过的同类活和现成做法（同 listing）。只在用户这句是在要方案、要加或改机制时列（PROPOSAL），平时不列。
 PROPOSAL = re.compile(r"架构|机制|方案|怎么搞|怎么弄|怎么设计|设计一|加个|加一个|新做|新增|做一套|搞一套|重构|改革|改造|下一代|能力边界|有没有现成")
+COMPARE = re.compile(r"对比|比起|相比|差在哪|差别|区别|差距|比一比|跟我们比|和我们比|比我们|我们.{0,12}比[？?]|已有.{0,8}覆盖")
+DISPATCH = re.compile(r"派活|派工|派给|交给工作区|安排.{0,12}(?:开发|实现|改造|接入|做)|让.{0,10}(?:开发|实现|接入)")
 ABOUT_TTL = 3600  # 产品说明随发版才变，一小时重读一次够
 _about = [0.0, []]
 
@@ -249,16 +266,23 @@ def about_caps(cmd=None):
     return caps
 
 
+def needs_inventory(text):
+    return any(pattern.search(text or "") for pattern in (PROPOSAL, COMPARE, DISPATCH))
+
+
 def proposal_listing(text, records=None, cmd=None, bot="", key=""):
     """用户这句在要方案、要加或改机制 → 提方案前要看的现成东西（系统自带能力 + 做过的同类活 + 现成做法），一行一样；否则 []。"""
-    if not PROPOSAL.search(text or ""):
+    if not needs_inventory(text):
         return []
-    rows = [f"- 系统自带：{c}" for c in about_caps(cmd)]
-    rows += [r for r in listing("", text, records=records, bot=bot, key=key)[1:] if not r.startswith("- 定案：")]
+    goal = COMPARE.sub(" ", DISPATCH.sub(" ", PROPOSAL.sub(" ", text)))
+    rows = listing("", goal, records=records, bot=bot, key=key)[1:]
+    keywords = terms(goal)
+    caps = sorted(about_caps(cmd), key=lambda cap: len(keywords & terms(cap)), reverse=True)
+    rows += [f"- 系统自带：{cap}" for cap in caps if keywords & terms(cap) or not rows][:3]
     if not rows:
-        return []
-    return ["你要加东西、改机制：先对一遍系统里现成有的（下面是自带能力和做过的同类活），提方案只写现成的哪样不够、差在哪；"
-            "别把现成的说成要新做"] + rows
+        rows.append("- 暂未查到同类记录，能力未核实。")
+    return ["比较、提方案或派工前，先核对现有实现、在做事项和历次取舍。区分已实现、已启用和实测，"
+            "只派确认缺的部分。查不到写未核实，不据此重做。"] + rows
 
 
 def _board_records():
