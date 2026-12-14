@@ -8,7 +8,7 @@ import SessionChat from './SessionChat';
 let receive: (frame: BridgeIncoming) => void;
 let socketOptions: UseBridgeSocketOptions;
 const ack = vi.fn();
-const send = vi.fn();
+const send = vi.fn((_content: string) => 'web-1' as string | undefined);
 const cardAction = vi.fn();
 vi.mock('@/hooks/useBridgeSocket', () => ({
   fetchBridgeConfig: async () => ({ port: 1, path: '/bridge/ws', token: 'fixture' }),

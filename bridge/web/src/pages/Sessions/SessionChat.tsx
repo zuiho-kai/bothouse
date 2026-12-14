@@ -1,3 +1,4 @@
+import { HistoricalSessionNotice, useSessionTarget } from '@/components/HistoricalSessionNotice';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
@@ -329,6 +330,14 @@ export default function SessionChat() {
   const sessionKeyRef = useRef('');
   sessionKeyRef.current = sessionKey;
   const sessionModel = useSessionModel(project, webMode || session?.id === id ? sessionKey : '', session?.id || id);
+  // The storage session this page shows. A send carries its ID so the Bridge refuses it when the
+  // key has moved on to another session (another tab ran /new or switched) instead of writing there.
+  // The role's Web page with no session yet learns its ID from the first send (session_bound).
+  const [bound, setBound] = useState<{ key: string; id: string }>();
+  const loaded = session && (webMode || session.id === id) ? session : null;
+  const displayed = webMode && bound?.key === webKey
+    ? { id: bound.id, session_key: webKey, active: true } : loaded;
+  const target = useSessionTarget(project, displayed);
 
   // Load session data + bridge config + this role's other sessions (for the drawer)
   const loadVersion = useRef(0);
@@ -369,6 +378,7 @@ export default function SessionChat() {
 
   useEffect(() => {
     setSession(null);
+    setBound(undefined);
     setMessages([]);
     setCmdResult(null);
     pendingCmdRef.current = null;
@@ -379,6 +389,21 @@ export default function SessionChat() {
 
   // Handle bridge incoming messages — only the ones for this conversation
   const handleBridgeMessage = useCallback((msg: BridgeIncoming) => {
+    if (msg.type === 'session_bound') {
+      if (webMode && msg.project === project && msg.session_key === webKey) {
+        setBound({ key: webKey, id: msg.active_session_id });
+      } else if (msg.expected_session_id && msg.active_session_id !== msg.expected_session_id) {
+        target.reject({ ...msg, type: 'session_changed' });
+      }
+      return;
+    }
+    if (msg.type === 'session_changed') {
+      if (target.reject(msg)) {
+        setMessages(prev => prev.filter(m => m.id !== msg.msg_id));
+        if (msg.draft) setInput(prev => prev ? `${msg.draft}\n${prev}` : msg.draft);
+      }
+      return;
+    }
     const msgKey = (msg as { session_key?: string }).session_key;
     if (msgKey && sessionKeyRef.current && msgKey !== sessionKeyRef.current) return;
 
@@ -474,10 +499,11 @@ export default function SessionChat() {
       if (!deleted.preview_handle) return;
       setMessages(prev => prev.filter(m => m.previewHandle !== deleted.preview_handle));
     }
-  }, []);
+  }, [target.reject, webMode, project, webKey]);
 
   const { status: bridgeStatus, sendMessage: bridgeSend, sendCardAction, sendPreviewAck, resetSession } = useBridgeSocket({
-    bridgeCfg: sessionKey ? bridgeCfg : null,
+    bridgeCfg: sessionKey && !target.readOnly && (webMode || loaded) ? bridgeCfg : null,
+    expectedSessionId: displayed?.id ?? '',
     sessionKey,
     projectName: project,
     onMessage: handleBridgeMessage,
@@ -491,8 +517,10 @@ export default function SessionChat() {
   }, [messages, typing, readingEarlier]);
 
   const handleSend = useCallback(() => {
-    if (!input.trim() || bridgeStatus !== 'connected') return;
+    if (target.readOnly || !input.trim() || bridgeStatus !== 'connected') return;
     const content = input.trim();
+    const msgId = bridgeSend(input);
+    if (!msgId) return;
     setInput('');
     setSending(true);
     const cmdToken = content.split(' ')[0];
@@ -500,14 +528,13 @@ export default function SessionChat() {
       pendingCmdRef.current = cmdToken;
     } else {
       setMessages(prev => [...prev, {
-        id: `user-${Date.now()}`,
+        id: msgId,
         role: 'user',
         content,
       }]);
     }
-    bridgeSend(content);
     setTimeout(() => setSending(false), 300);
-  }, [input, bridgeStatus, bridgeSend]);
+  }, [input, bridgeStatus, bridgeSend, target.readOnly]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -522,20 +549,21 @@ export default function SessionChat() {
 
   const handleCmdSelect = useCallback((cmd: SlashCommand) => {
     setCmdOpen(false);
-    if (bridgeStatus !== 'connected') return;
+    if (target.readOnly || bridgeStatus !== 'connected') return;
+    const msgId = bridgeSend(cmd.cmd);
+    if (!msgId) return;
     if (CHAT_COMMANDS.has(cmd.cmd)) {
-      setMessages(prev => [...prev, { id: `user-${Date.now()}`, role: 'user', content: cmd.cmd }]);
+      setMessages(prev => [...prev, { id: msgId, role: 'user', content: cmd.cmd }]);
     } else {
       pendingCmdRef.current = cmd.cmd;
     }
-    bridgeSend(cmd.cmd);
-  }, [bridgeStatus, bridgeSend]);
+  }, [bridgeStatus, bridgeSend, target.readOnly]);
 
   const handleCardAction = useCallback((value: string) => {
-    if (bridgeStatus !== 'connected') return;
+    if (target.readOnly || bridgeStatus !== 'connected') return;
     if (cmdPanelRef.current) pendingCmdRef.current = cmdPanelRef.current;
     sendCardAction(value);
-  }, [bridgeStatus, sendCardAction]);
+  }, [bridgeStatus, sendCardAction, target.readOnly]);
 
   // Opens a confirmation naming the session /new would clear; the reset itself is bound to it (confirmed_new_session).
   const handleNewSession = useCallback(() => {
@@ -668,7 +696,9 @@ export default function SessionChat() {
 
       {/* Input */}
       <div data-ui="chat-composer-rule" className="border-t border-gray-200 dark:border-gray-800 pt-3 pb-1 shrink-0">
-        {canSend ? (
+        {target.readOnly ? (
+          <HistoricalSessionNotice draft={input} href={target.activeId ? `/sessions/${encodeURIComponent(project)}/${encodeURIComponent(target.activeId)}` : undefined} />
+        ) : canSend ? (
           <div className="flex gap-3">
             {/* Slash command palette trigger */}
             <div className="relative">
