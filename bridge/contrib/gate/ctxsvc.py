@@ -723,6 +723,8 @@ CE_POOL = 30  # 来源：同上实验的候选数（PowerContext --top-k 30、#2
 CE_WAIT = 1.5  # 秒：bge 30 行实测约 0.2 秒（Mac MPS 热模型）；冷加载约 3 秒，超了这轮照关键词顺序，下一轮模型已热
 
 
+CE_LEAD = 3  # 搜到（关键词+向量）名单的前几名精排后不管排第几都交 4B 判（#3046）：241 题里 51 题答案在搜到前 5、
+# 精排排到 12 名外轮不到 4B 判，多数排第 1（定时外出那类问句，精排给日程行打低分）。只是加进判的行，判不过照样不推。
 CE_JUDGE = 12  # 开精排时按话搜的 4B 判精排分最高的 12 行（经验、定案两块仍只判 enough 行）。#2449 定 8 行是因为 4B 逐行判太慢；
 # #2515 起本机 4B 服务一批一起算，12 行和原来逐行 8 行差不多快。小题库「被 4B 砍掉」的 6 题有 5 题其实排第 9、10，没轮到判。
 _ce_memo = collections.OrderedDict()  # (问句, 行) → 精排分：排序和判相关共用，同一轮不重算
@@ -863,7 +865,7 @@ def _cold(name):
     return name in (getattr(_deadline, "cold", None) or ())
 
 
-def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
+def relevant(need, hits, topic, line_of, enough, judge=0, ensure=(), lead=()):
     """按 hits 的顺序一批 RERANK_CHUNK 行地判相关，留下相关的；攒够 enough 行就不再往下判。
     开了精排：先按精排分排，4B 只判前 judge（不给 = enough）行，一次问完（#2449：4B 一次只判一批，几个角色同时取同一条消息
     就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
@@ -872,7 +874,7 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
     if judge and need and CE_URL and RERANK_URL:
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
-            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))]
+            hits = full = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))]
             if judge and ensure:  # 页→段召回的代表行必判：整页在讲这件事、但这一行没有题面词，精排分可能排到 12 名外（#2542）
                 ens = [h for h in hits if (h[0], h[1]) in ensure]
                 ids = {(h[0], h[1]) for h in ens}
@@ -881,6 +883,10 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
                 chunk = max(chunk, len(pick))  # 代表行和精排前几名同一批判完，不能判够 8 行就停（#2542）
             else:
                 hits = hits[:judge or enough]
+            if lead:  # 搜到名单前几名（CE_LEAD）补进同一批判（#3046）
+                ids = {(h[0], h[1]) for h in hits}
+                hits = hits + [h for h in full if (h[0], h[1]) in lead and (h[0], h[1]) not in ids]
+                chunk = max(chunk, len(hits))
             chunk = max(chunk, judge)  # 一次问完再按分挑：分两批问，前 8 行够数就轮不到后面更对题的
     keep, rejected = [], []
     seen = set()
@@ -989,6 +995,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     # 精排一轮只问主库一次（判相关用同一批分，_ce_memo 共用）；角色库、经验、定案不问，走关键词顺序 + 4B（#2662：
     # 12-10 241 题逐块关，这三块各关一块对话都还是 40/51、全套 176–178，命中不降；一轮少问 2–3 次精排，不再和主库抢 9931 的锁）
     main = _same(root, WIKI)
+    lead = {(h[0], h[1]) for h in hits[:CE_LEAD]} if main and CE_URL else set()  # 精排前的前几名（#3046）
     if main:
         hits = ce_sort(q, hits, ctx_line)
     _step("ce", hits, root)
@@ -1007,7 +1014,9 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         for rel, i in fresh.items():  # 这页还有 7 天前的旧行在名单里：新结果行也得判，不然换不到页首
             if any(h[0] == rel and (search.lead_age(h[2]) or 0) > search.GRACE for h in hits):
                 ensure.add((idx.lines[i][0], idx.lines[i][1]))
-        if ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
+        if lead:  # 开了精排的主库才传（#3046）；没开精排的调用方（和测试里的假 relevant）签名不变
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE, ensure, lead)
+        elif ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
             hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0, ensure)
         else:
             hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0)
@@ -1472,9 +1481,12 @@ def _context(req):
     def wiki_hits():  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
         found = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need, part=part)
         part["found"] = copy.deepcopy(found)  # with_lessons 会就地改 found
+        # 经验先于角色库并（#3046）：原来排在这个线程最后，整块到点只送已做完的段时经验整块没了
+        # （12-11–12-14 线上 471 轮搜索块里 90 轮只送了一部分、31 轮整块丢）。先并经验再存一份，到点送出的主库段带着经验。
+        found = _timed("lesson", lambda: with_lessons(found, tq, skip, prepared=True, need=need))
+        part["found"] = copy.deepcopy(found)
         mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=focus, need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
         part["mine"] = mine
-        found = with_lessons(found, tq, skip, prepared=True, need=need)
         # 主库、角色库、经验、定案块全都推不出才补（#2657/#2658）：主库判掉的行只拿这一行重判一次；定案块同时在算，最多等到这块截止
         if BARE_RETRY and need and not any(not r.get("weak") for w in found + mine if _hit_page(w) for r in w["rows"]) \
                 and not (decided.wait(max(0.0, (_deadline.at or time.time() + CONTEXT_BUDGET) - time.time())) and part["dec"]):
