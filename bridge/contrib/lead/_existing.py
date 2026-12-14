@@ -28,7 +28,7 @@ _NUM = re.compile(r"#(\d{3,5})")
 _PATH = re.compile(r"(?<![\w.:/])(?:~/|/)[\w.~-][^\s`'\"，。；、）)」：*<>|]*")  # 绝对路径和 ~/ 路径；列之前查它在不在
 STOP = set("用户 交接 工作区 任务 一下 什么 这个 那个 我们 你们 现在 已经 没有 就是 可以 时候 然后 还是 不是 因为 所以 一个 这件 这次 "
            "主角 角色 做成 改成 做完 交回 开工 汇报 问题 东西 需要 要求 程序 原话 总目 目标 范围 参照 实现 验收 设定 现成 "
-           "the and for with from this that into".split())
+           "外部 系统 现有 开发 安排 效果 功能 做法 如何 the and for with from this that into".split())
 # 不当「现成的」列：记忆库、派活工具本身、程序附的原话导出、会话记录、系统和装好的程序
 SKIP_PATH = re.compile(r"/wiki/|/\.bothouse/collaboration/|CLAUDE\.md$|\.原话\.md$|/notes/handoff-|/\.claude/projects/"
                        r"|^/(Applications|usr|bin|sbin|System|Library|etc|dev|private|opt/homebrew)(/|$)|/\.local/bin/|^/$|^/tmp/?$")
@@ -175,7 +175,7 @@ def _allow_record(r, bot="", key="", self_where="", iso=None):
 
 def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key=""):
     """开工要看的现成东西，一行一样；没有返回 []。before（秒）给了只看那时已有的（回放用）。"""
-    q_text = re.sub(r"https?://[^\s，。！？]+", " ", task + "\n" + _written(notes))
+    q_text = _URL.sub(" ", task + "\n" + _written(notes))
     q = _goal_terms(q_text)
     cited = set(_NUM.findall(q_text))
     if records is None:
@@ -265,7 +265,8 @@ def about_caps(cmd=None):
     return caps
 
 
-COMPARE = re.compile(r"对比|比起|相比|差在哪|差别|区别|差距|有何不同|有什么不同|比一比|跟我们比|和我们比|比我们|和咱们比|跟咱们比|差多少|差什么|还差啥")
+_URL = re.compile(r"https?://[^\s，。！？]+")
+COMPARE = re.compile(r"对比|比起|相比|差在哪|差别|区别|差距|有何不同|有什么不同|比一比|跟我们比|和我们比|比我们|和咱们比|跟咱们比|差多少|差什么|还差啥|和我们.{0,8}怎么比")
 DISPATCH = re.compile(r"派活|派工|派给|交给工作区|安排(?=.{0,12}(?:开发|实现|改造|接入|做))|让(?=.{0,10}(?:开发|实现|接入))")
 
 
@@ -274,7 +275,7 @@ def needs_inventory(text):
 
 
 def _goal_terms(text):
-    for pattern in (COMPARE, DISPATCH, PROPOSAL):
+    for pattern in (_URL, COMPARE, DISPATCH, PROPOSAL):
         text = pattern.sub(" ", text)
     return terms(text)
 
@@ -295,7 +296,7 @@ def proposal_listing(text, records=None, cmd=None, bot="", key=""):
         rows.extend(caps[:3])
     if not rows:
         rows.append("- 暂未查到同类记录，能力未核实。")
-    return ["比较、提方案或派工前，先核对现成实现、在做事项和历次取舍。区分已实现、已启用和实测，"
+    return ["比较、提方案或派工前，先核对现成实现、在做事项和历次取舍。区分已实现、已启用和实测，核对触发时机和覆盖范围。"
             "只派确认缺的部分。查不到写未核实，不据此重做。"] + rows
 
 

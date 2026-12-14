@@ -24,6 +24,7 @@ class ProposalInventory(unittest.TestCase):
             dict(id=103, what="定制推荐按兴趣选帖", probe=True),
             dict(id=104, what="外部系统对比，方案差别与新功能派工"),
             dict(id=105, what="推荐旅游路线"),
+            dict(id=106, what="生成式推荐科普片投放", done_at="12-02"),
         ]
         for target, attrs in [(ctxsvc, dict(EXISTING=_existing, WIKI=self.root, EXP=self.root, board=None,
                                             FORUM=None, RERANK_URL="", _idx={}, _idx_at={})),
@@ -33,14 +34,21 @@ class ProposalInventory(unittest.TestCase):
             self.addCleanup(patches.stop)
 
     def test_comparison_and_delegation(self):
-        for question in ("外部系统的定制推荐跟我们有何不同？", "对比一下按兴趣选帖的效果", "安排开发按兴趣选帖"):
+        for question in ("外部系统的定制推荐跟我们有何不同？", "对比一下按兴趣选帖的效果", "安排开发按兴趣选帖",
+                         "按兴趣选帖的定制推荐，召回比起我们现有的怎么样？https://example.org/post"):
             with self.subTest(question=question):
                 block, = ctxsvc.proposal_items(question)
                 self.assertIn("#100", block["desc"])
                 self.assertIn("#101", block["desc"])
                 self.assertIn("在做", block["desc"])
-                for item in (102, 103, 104, 105):
+                for item in (102, 103, 104, 105, 106):
                     self.assertNotIn(f"#{item}", block["desc"])
+
+    def test_existing_capability_details_survive_catalog_folding(self):
+        caps = [{"desc": "说明\n- 画像按人选择\n- 会话开场推送\n- 引用反馈"}]
+        block, = ctxsvc.proposal_items("定制推荐跟我们有何不同？", caps=caps)
+        for detail in ("画像按人选择", "会话开场推送", "引用反馈"):
+            self.assertIn(detail, ctxsvc.as_doc(block)["desc"])
 
     def test_previously_rejected_direction(self):
         folder = self.root / "feed"
