@@ -123,7 +123,7 @@ const zh = {
   globalMemory: '记忆：每条消息附相关 wiki 页，会话结束整理进 wiki，空闲整理也读终端会话',
   globalGuards: '守门：bot 角色用的守门 hook 和规则，外加 long-task 子 agent',
   memberWS: '成员个人目录（推荐团队开）：每个进群的人一个自己的目录，GitHub 各用各的授权，别人用不了',
-  memberWSNote: '有人进群，桥给他建目录，主角色问他要不要配自己的 GitHub；他同意才发设备码，设备码只发给他本人。之后也能对主角色说「开成员个人目录」。',
+  memberWSNote: '新成员进群后，Bothouse 会为他创建个人目录。主角色会询问是否连接他自己的 GitHub，同意后只向本人发送设备码。之后也能对主角色说「开成员个人目录」。',
   stepNames: { config: '配置', 'project name': '项目名', team: '组队', jev: '自动选人模型', fallback_role: '默认负责人', 'gate team': '群聊分流组队', state: '向导状态',
     discord: 'Discord', persona: '人设', provider: '第三方 API', cloud_web: '自建平台', wiki: '记忆 wiki 模型', 'wiki cron': '记忆 wiki 定时整理',
     'global memory hooks': '全局记忆 hook', 'global guards hooks': '全局守门 hook' } as Record<string, string>,
