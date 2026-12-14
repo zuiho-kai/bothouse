@@ -140,6 +140,24 @@ func TestExplicitPrivateDocumentReceipt(t *testing.T) {
 	}
 }
 
+func TestApprovedDocumentWithAliasedWorkspaceRoot(t *testing.T) {
+	engine, _, path := holdDocument(t, true)
+	alias := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Symlink(filepath.Dir(path), alias); err != nil {
+		t.Skipf("cannot create workspace alias: %v", err)
+	}
+	report := engine.heldReportFor(46)
+	report.PrivateRoot = alias
+	report.Body = "Checked `" + filepath.Join(alias, filepath.Base(path)) + "`"
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.approvePrivateDocuments(report, []string{canonical}, []string{mediaSum([]byte(readableCard))}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPrivateDocumentBoundaries(t *testing.T) {
 	engine, receiver, path := holdDocument(t, false)
 	if response := verdictCall(t, engine, 46, "pass", "已核三种方式齐全"); response.Code != http.StatusOK || receiver.attempts != 0 {

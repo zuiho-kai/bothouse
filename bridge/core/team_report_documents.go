@@ -63,9 +63,16 @@ func (engine *Engine) approvePrivateDocuments(report *pendingReport, paths, sums
 	if err != nil || len(paths) != len(sums) || len(paths) > exitFileMax || !privateDocumentChat(engine, report) {
 		return errors.New("cannot verify private document handoff")
 	}
+	base, err := filepath.EvalSymlinks(report.PrivateRoot)
+	if err != nil {
+		return fmt.Errorf("resolve handoff directory: %w", err)
+	}
 	named := namedDocPaths(report.Body)
 	for index, path := range paths {
-		if !slices.Contains(named, path) {
+		local := reportDocumentName(report.PrivateRoot, base, path)
+		if local == "" || !slices.ContainsFunc(named, func(candidate string) bool {
+			return reportDocumentName(report.PrivateRoot, base, candidate) == local
+		}) {
 			return errors.New("document not named in this handoff")
 		}
 		file, err := readReportDocument(report.PrivateRoot, path, bound, report.CreatedAt)
@@ -95,17 +102,28 @@ func (engine *Engine) approvePrivateDocuments(report *pendingReport, paths, sums
 	return nil
 }
 
+func reportDocumentName(root, base, path string) string {
+	if name, ok := pathWithin(path, root); ok {
+		return name
+	}
+	name, _ := pathWithin(path, base)
+	return name
+}
+
 func readReportDocument(root, path string, bound, held time.Time) (FileAttachment, error) {
-	name, ok := pathWithin(path, root)
-	if root == "" || !ok || !filepath.IsLocal(name) || strings.HasPrefix(name, ".") || strings.Contains(name, string(filepath.Separator)+".") || strings.HasSuffix(name, ".原话.md") || strings.HasSuffix(name, ".主角色的话.md") {
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil || root == "" {
+		return FileAttachment{}, errors.New("无法核实成品所属工作目录")
+	}
+	name := reportDocumentName(root, base, path)
+	if !filepath.IsLocal(name) || strings.HasPrefix(name, ".") || strings.Contains(name, string(filepath.Separator)+".") || strings.HasSuffix(name, ".原话.md") || strings.HasSuffix(name, ".主角色的话.md") {
 		return FileAttachment{}, errors.New("成品不在本次工作目录的可交付范围内")
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return FileAttachment{}, err
 	}
-	base, err := filepath.EvalSymlinks(root)
-	if err != nil || resolved != filepath.Join(base, name) {
+	if resolved != filepath.Join(base, name) {
 		return FileAttachment{}, errors.New("成品路径含符号链接")
 	}
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {

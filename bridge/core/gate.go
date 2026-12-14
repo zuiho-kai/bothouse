@@ -496,6 +496,9 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 			}
 			e.teamNoteTurn(msg, session)
 			if g != nil {
+				if ownerDM && !msg.Guest && e.isDMOwner(msg.UserID) && directPlanningRequest.MatchString(userTextOf(msg)) {
+					msg.TurnCtx, msg.TurnCtxQuery, msg.TurnCtxSender = true, userTextOf(msg), personKey(msg)
+				}
 				// #1856/#2254: the owner-DM fast path with a gate installed also hands the message to
 				// a turn; mark it seen so restart catch-up does not answer it again.
 				if msg.MessageID != "" {
@@ -1151,6 +1154,8 @@ func (facts memoryComparison) answer(topic string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+var directPlanningRequest = regexp.MustCompile(`派活|派工|派给|交给工作区|(?:安排|让).{0,12}(?:开发|实现|改造|接入|做)|架构|机制|方案|怎么设计|新增|重构|改造|有没有现成|已有的复用`)
 
 func (e *Engine) directComparison(msg *Message) string {
 	gate := e.gate.Load()
