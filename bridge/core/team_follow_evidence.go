@@ -26,10 +26,10 @@ var (
 	followQuoted   = regexp.MustCompile(`「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'|(?ms)^\s*~~~.*?(?:^\s*~~~|\z)`)
 	followSkip     = regexp.MustCompile(`^(?:>|＞|引用|原话|示例|例如|比如|假设|如果|假如|请你|你说|他说|她说|用户说|不要|不用|不会|无需|别|并非|不是)|不承诺|不保证|没说|不能保证|[?？]|(?:吗|呢)$`)
 	followEmpty    = regexp.MustCompile(`(?i)^(?:无|暂无|没有|未定|待定|未知|无须|无需|不用|不需要|待确认|无进展|无变化|无结果|稍后|继续|等|等待|还在等|静默|NO_REPLY|none|n/a|tbd|[-…]+)$|^(?:等待|等外部|继续等|还在等|仍在等|正在等|还没|尚未|未完成|没完成|暂无|没有|先等|静默|待命|<)`)
-	followPromise  = regexp.MustCompile(`(做完|弄好|搞定|完成后|处理完|跑完|查完|修好|验证完|有结果|有进展|出结果|合并后|结束后|稍后|回头|一会儿?|晚点|分钟[内后]|小时[内后]|\d:\d\d[前后]?|我会|我再|本龙会)(?:之后|以后|了|后)?(?:我|本龙)?(?:就|马上|立刻|会|再|主动|第一时间)*(?:告诉你|通知你|回复你|回你|向你汇报|给你(?:发|回|反馈|汇报|结果|答复|消息|交付)|跟你(?:说|汇报|同步)|汇报|反馈)`)
+	followPromise  = regexp.MustCompile(`(登录|做完|弄好|搞定|完成后|处理完|跑完|查完|修好|验证完|有结果|有进展|出结果|合并后|结束后|稍后|回头|一会儿?|晚点|分钟[内后]|小时[内后]|\d:\d\d[前后]?|我会|我再|本龙会)(?:之后|以后|了|后)?(?:我|本龙)?(?:就|马上|立刻|会|再|主动|第一时间)*(?:告诉你|通知你|回复你|回你|向你汇报|给你(?:发|回|反馈|汇报|结果|答复|消息|交付)|跟你(?:说|汇报|同步)|汇报|报告|反馈)`)
 	followFailed   = regexp.MustCompile(`失败|报错|超时|卡住|未通过|没通过|被拒绝|无法完成|(?i:\b(?:timeout|failed|oom)\b)`)
 	followDone     = regexp.MustCompile(`^(?:我|本龙)?(?:已(?:经)?(?:完成|交付|修复|提交|生成|上传|合并|通过|发出|解决|验证)|测试通过|验证通过|修好了|做完了|跑通了)|(?:测试|用例|检查)全部通过`)
-	followNext     = regexp.MustCompile(`^(?:下一步|接下来)?(?:由)?([\p{Han}a-zA-Z0-9_@-]{1,16}?)(?:来负责|负责|来)(.+)$`)
+	followNext     = regexp.MustCompile(`^(?:下一步|接下来)?(?:由)?(?:([\p{Han}a-zA-Z0-9_@-]{1,16}?)负责|(我|本龙)来)(.+)$`)
 	followDenied   = regexp.MustCompile(`(?:不|没|未|无)(?:会|要|再|是|能|有|曾|发生|出现|打算|需要|代表|意味着|说过|说|承诺|答应|让我|让我说)*(?:做完|告诉你|通知你|失败|报错|超时|卡住|完成|通过了|发现风险)|(?:不|没|未)(?:承诺|答应|保证)|(?:还在|仍在|正在|继续)(?:跑|处理|执行|进行|处理中)|^(?:等结果|等通知|等回复|等消息|稍等|再等等|待检查|待执行|处理中|进行中|待补充|未产出|无须处理|无风险|无遗漏|无失败|无异常|一切正常)$`)
 	followPrivate  = regexp.MustCompile(`(?i)https?://\S+|(?:token|secret|password|passwd|api[_ -]?key|bearer|cookie|authorization|密钥|密码|口令|令牌|私钥|凭据|验证码|sk-|gh[pousr]_|github_pat_).*|[\w.+-]+@[\w.-]+|[a-z0-9_/-]{24,}|\d{10,}`)
 	followVariable = regexp.MustCompile(`(?:第?\d+次|第?[一二三四五六七八九十两]+次|再次|又|仍然|依然|重复|连续|还是|仍|再度|\d+|[\s\p{P}]+)`)
@@ -118,8 +118,8 @@ func parseFollowEvidence(text string, now time.Time) followEvidence {
 				due = followTime(value, now)
 			case "下一步", "计划", "下一步行动":
 				evidence.Plan = value
-				if match := followNext.FindStringSubmatch(value); match != nil {
-					evidence.Actor = match[1]
+				if match := followNext.FindStringSubmatch(value); match != nil && evidence.Actor == "" {
+					evidence.Actor = match[1] + match[2]
 				}
 			case "执行人", "负责人", "执行者":
 				evidence.Actor = value
@@ -173,8 +173,8 @@ func (evidence *followEvidence) readFollowStatement(label, value string, now tim
 	case strings.HasPrefix(value, "需要你拍板"), strings.HasPrefix(value, "请你决定"), strings.HasPrefix(value, "我决定"):
 		evidence.Decision = value
 	default:
-		if match := followNext.FindStringSubmatch(value); match != nil && !followEmpty.MatchString(match[2]) {
-			evidence.Actor, evidence.Plan = match[1], match[2]
+		if match := followNext.FindStringSubmatch(value); match != nil && !followEmpty.MatchString(match[3]) {
+			evidence.Actor, evidence.Plan = match[1]+match[2], match[3]
 		}
 	}
 }

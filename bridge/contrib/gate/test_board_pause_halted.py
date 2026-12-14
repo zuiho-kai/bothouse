@@ -35,6 +35,42 @@ class PauseHalted(unittest.TestCase):
             if json.loads(l)["id"] == nid:
                 return json.loads(l)
 
+    def test_goal_owner_and_stop_survive_dispatch_and_handoff(self):
+        def run(*args):
+            result = self.cli(*args)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        run('goal', '持续跟进', '--short', '跟进')
+        self.assertEqual(self.row(9)['goal_owner'], 'maomao')
+        run('pause', '9', '能定：先停；还缺：新消息；下一棒：负责人')
+        run('goal-handoff', '9', 'other', '用户指定')
+        run('update', '9', '收到进度', '-', '临时帮手')
+        goal = self.row(9)
+        self.assertTrue(goal['user_paused'])
+        self.assertEqual(goal['goal_handoffs'][0]['from'], 'maomao')
+        self.assertEqual(goal['goal_owner'], 'other')
+        self.assertEqual(goal['goal_version'], 3)
+        run('resume', '9')
+        self.assertFalse(self.row(9)['user_paused'])
+        self.assertEqual(self.row(9)['goal_version'], 4)
+
+    def test_goal_new_step_retires_stale_question(self):
+        """#3044：目标换了步骤，旧步骤待答的问题撤出待答，原文进 ask_history。"""
+        rows = [json.loads(l) for l in (self.state / "board.jsonl").read_text().splitlines()]
+        rows[0].update(paused="12-14 12:08", ask={"title": "要不要换机", "to": "user", "at": "2026-12-14T12:08:00+09:00"})
+        rows.append({"id": 9, "what": "长程目标", "short": "目标", "who": "主角色", "status": "长程目标", "at": "12-14 12:00",
+                     "where": "-", "chat": CHAT, "sk": CHAT, "dispatcher": "maomao", "goal": True, "goal_owner": "maomao",
+                     "goal_version": 1, "depends_on": [7], "goal_steps": [7]})
+        (self.state / "board.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        r = self.cli("depends", "9", "8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        old = self.row(7)
+        self.assertNotIn("ask", old)
+        self.assertTrue(old["halted"])
+        self.assertEqual(old["ask_history"][0]["title"], "要不要换机")
+        self.assertIn("已换步骤", old["ask_history"][0]["reason"])
+        self.assertEqual(self.row(9)["goal_steps"], [7, 8])
+
     def test_board_pause_marks_halted(self):
         p = self.cli("pause", "7", "等负责人看：先别做，等他看一下。能定：先停；还缺：他的看法；下一棒：负责人")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

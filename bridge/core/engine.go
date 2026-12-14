@@ -1545,6 +1545,13 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		// A reply to a task card or a workspace report: its quote stays whole and the turn gets
 		// that work's background (reply_task.go). Replies to an open [ask] were taken above.
 		e.noteReplyTaskOf(msg)
+		if e.team != nil && e.isTeamLead() && msg.steersWork() && msg.timerJobID == "" && msg.MessageID != "" {
+			board := 0
+			if msg.Reference != nil && msg.Reference.task != nil && !msg.Reference.task.unsure {
+				board = msg.Reference.task.board
+			}
+			e.followEvent(msg.SessionKey, msg.MessageID, msg.Content, board, true, nil)
+		}
 		// A reply to work still running in a workspace is handed there at once, marked as an interrupt.
 		e.forwardReplyToWorkspace(p, msg)
 	}
