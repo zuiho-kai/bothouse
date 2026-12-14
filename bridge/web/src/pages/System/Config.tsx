@@ -10,6 +10,7 @@ import { shownName } from '@/api/projects';
 import { versionTag } from '@/lib/utils';
 import api from '@/api/client';
 import GlobalSettings from './GlobalSettings';
+import SettingsHomeCards from './SettingsHomeCards';
 
 export default function SystemConfig() {
   const { t } = useTranslation();
@@ -160,7 +161,9 @@ export default function SystemConfig() {
         </div>
       )}
 
-      {/* 版本号单一归宿（去掉每页页脚常驻版本号噪音；外观主题由下方 GlobalSettings 唯一「外观」卡片统一控制） */}
+      <SettingsHomeCards isEmbed={isEmbed} />
+
+      {/* 版本号单一归宿（去掉每页页脚常驻版本号噪音；外观主题已在上方 SettingsHomeCards 置顶呈现） */}
       <Card className="px-5 py-3.5" data-testid="settings-version-home">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -180,7 +183,7 @@ export default function SystemConfig() {
       )}
 
       {/* Settings body keeps its own cards; the page title already names the section. */}
-      <GlobalSettings hideHeader />
+      <GlobalSettings hideHeader hideAppearance />
 
       {/* Raw config stays collapsed by default: it is a diagnostic view, not a daily action. */}
       <Card>
