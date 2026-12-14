@@ -6,7 +6,7 @@
 只做字面匹配，不调模型；出任何错只少这一节，不拦交活。行数有上限：清单列得太长等于没列。
 阈值和条数在被骂回放上调过（#1362，~/.bothouse/roles/maomao/notes/indep1362/eval.md）。
 命令行：_existing.py <交接文件> ["<任务>"] [--before <ISO 时间>]  → 打出那一节（不改文件）。"""
-import math, os, re, sys, time
+import http.client, importlib.util, json, math, os, re, shlex, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -67,7 +67,8 @@ def terms(text):
 
 def _ts(s):
     try:
-        return datetime.fromisoformat(s).timestamp()
+        normalized = re.sub(r"\.\d+", lambda match: match[0][:7].ljust(7, "0"), s)
+        return datetime.fromisoformat(normalized.replace("Z", "+00:00")).timestamp()
     except (TypeError, ValueError):
         return None
 
@@ -215,7 +216,7 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
         body = _goal_of(where, cache)[0]
         files = existing_files(body, os.path.realpath(where))
         when = r.get("done_at") or r.get("at") or ""
-        state = r.get("status") or ""
+        state = _task_state(r) if before is None else r.get("status") or ""
         line = (f"- 上一棒 #{r.get('id')}「{r.get('short') or (r.get('what') or '')[:16]}」"
                 f"（{'，'.join(x for x in (state, when) if x)}）")
         if where:
@@ -241,27 +242,61 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
 # 主角色在聊天频道要加东西、改机制时，同一份清单也给它：系统自带的能力（`bothouse about`「能做什么」节，产品说明本身）
 # + 做过的同类活和现成做法（同 listing）。只在用户这句是在要方案、要加或改机制时列（PROPOSAL），平时不列。
 PROPOSAL = re.compile(r"架构|机制|方案|怎么搞|怎么弄|怎么设计|设计一|加个|加一个|新做|新增|做一套|搞一套|重构|改革|改造|下一代|能力边界|有没有现成")
-ABOUT_TTL = 3600  # 产品说明随发版才变，一小时重读一次够
-_about = [0.0, []]
 
 
-def about_caps(cmd=None):
-    """`bothouse about`「能做什么」节 → ["能力名：一句话", …]（粗体标题 + 第一句）；跑不了返回 []。"""
-    import subprocess  # noqa: PLC0415
-    if time.time() - _about[0] < ABOUT_TTL and _about[1]:
-        return _about[1]
-    exe = (cmd or os.environ.get("BOTHOUSE_CTX_CMD") or "bothouse ctx").split()[0]
+def _features():
+    import datadir
+    spec = importlib.util.spec_from_file_location("_bridge", Path(__file__).with_name("_bridge.py"))
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    client = bridge.UnixHTTP(datadir.data_dir() / "run" / "api.sock", timeout=0.5)
     try:
-        out = subprocess.run([exe, "about"], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
+        client.request("GET", "/features")
+        response = client.getresponse()
+        return json.loads(response.read()) if response.status == 200 else {}
+    finally:
+        client.close()
+
+
+def _switch_caps(snapshot, bot):
+    rows = []
+    for switch in snapshot.get("features") or []:
+        project = switch.get("project") or ""
+        if project and project != bot:
+            continue
+        running = switch.get("running")
+        state = "已启用" if running is True else "已停用" if running is False else "启用未核实"
+        if switch.get("pending_restart"):
+            state += "，配置已改待重启"
+        if switch.get("unconfigured"):
+            state += "，服务未配置"
+        service = (snapshot.get("services") or {}).get(switch["key"]) or {}
+        if service.get("state"):
+            state += f"，服务 {service['state']}"
+        rows.append(f"{switch['name']}（已实现，{state}，实测未核实，/features {project or '全局'}/{switch['key']}）")
+    return rows
+
+
+def about_caps(cmd=None, *, bot=""):
+    """按本轮的桥和角色取产品说明与运行值。显式指定替代命令时不混入本机开关。"""
+    try:
+        command = (cmd or os.environ.get("BOTHOUSE_CTX_CMD") or "bothouse ctx").removesuffix(" ctx")
+        exe = shlex.split(command)[0] if command.startswith(("'", '"')) else command
+        out = subprocess.run([exe, "about"], capture_output=True, text=True, encoding="utf-8", timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        out = ""
     body = _sections(out, ("能做什么",))
     caps = []
     for ln in body.splitlines():
         m = re.match(r"^- \*\*(.+?)\*\*[：:]\s*(.+)$", ln.strip())
         if m:
-            caps.append(f"{m.group(1)}：{m.group(2)}")
-    _about[:] = [time.time(), caps]
+            caps.append(f"{m.group(1)}（about 已列，启用和实测未核实）：{m.group(2)}")
+    if cmd is None:
+        try:
+            switches = _switch_caps(_features(), bot or os.environ.get("CC_PROJECT", ""))
+        except (ImportError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
+            switches = []
+        caps.extend(switches or ["运行开关未核实（/features 不可用）"])
     return caps
 
 
@@ -284,7 +319,7 @@ def proposal_listing(text, records=None, cmd=None, bot="", key=""):
     """用户这句在要方案、要加或改机制 → 提方案前要看的现成东西（系统自带能力 + 做过的同类活 + 现成做法），一行一样；否则 []。"""
     if not needs_inventory(text):
         return []
-    rows = [f"- 系统自带：{c}" for c in about_caps(cmd)]
+    rows = [f"- 系统自带：{c}" for c in about_caps(cmd, bot=bot)]
     rows += [r for r in listing("", text, records=records, bot=bot, key=key)[1:] if not r.startswith("- 定案：")]
     keywords = _goal_terms(text)
     caps = [row for row in rows if row.startswith("- 系统自带：")]
@@ -300,14 +335,73 @@ def proposal_listing(text, records=None, cmd=None, bot="", key=""):
             "只派确认缺的部分。查不到写未核实，不据此重做。"] + rows
 
 
+def _task_state(record):
+    state = [record.get("status") or ""]
+    if record.get("pr_merge"):
+        state.append("已合并")
+    if record.get("deployed"):
+        state.append("已部署")
+    verdict = record.get("_verdict") or {}
+    since = max(_ts(record.get(field)) or 0 for field in ("bound", "returned_at"))
+    if since and (_ts(verdict.get("at")) or 0) >= since and verdict.get("action") in ("pass", "reject"):
+        result = "通过" if verdict["action"] == "pass" else "退回"
+        state.append(f"验收{result} {verdict['at']}（verdicts.json #{record['id']}）")
+    elif record.get("review_rejected"):
+        state.append("验收退回")
+    elif _ts(record.get("review_accepted_at")) and _ts(record["review_accepted_at"]) >= since:
+        state.append(f"验收登记 {record['review_accepted_at']}")
+    elif record.get("returned_at"):
+        state.append("已交回待验收")
+    state.append("启用未核实" if record.get("pr_merge") or record.get("deployed") else "实现和启用未核实")
+    state.append(_test_evidence(record) or "实测未核实")
+    return "，".join(filter(None, state))
+
+
+def _test_evidence(record):
+    binding = record.get("pr_binding") or {}
+    if not isinstance(binding, dict) or not binding.get("bound") or binding["bound"] != record.get("bound"):
+        return None
+    match = re.fullmatch(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/([1-9]\d*)", binding.get("url") or "")
+    if not match:
+        return None
+    import datadir
+    root = datadir.guard(os.environ.get("MERGE_EVIDENCE_DIR") or datadir.data_dir() / "merge-evidence")
+    source = Path(root) / f"github-{match[1]}_{match[2]}-{match[3]}.json"
+    try:
+        entries = json.loads(source.read_text(encoding="utf-8"))
+        for entry in reversed(entries):
+            commit = entry.get("commit", "")
+            if not re.fullmatch(r"[0-9a-f]{7,40}", commit) or not entry.get("proof") or not entry.get("entry") or not entry.get("login"):
+                continue
+            if (_ts(entry.get("at")) or 0) < (_ts(binding["bound"]) or float("inf")):
+                continue
+            if all(Path(path).is_file() and Path(path).stat().st_size for path in entry["proof"]):
+                return f"历史入口实测仅限 {commit[:12]}（{source.name}），当前版本未核实"
+    except (OSError, TypeError, AttributeError, ValueError):
+        return None
+
+
 def _board_records():
     """任务板上做完的和进行中的活（../gate/board.py）。读不到返回 []。
     自动收起的暂停条目（auto_pruned）不是做完，是作废的暂停活，不当「上一棒」列（同 board.done_item）。"""
     try:
         import board  # noqa: PLC0415  调用方已把 gate 目录放进 sys.path
-        return [r for r in board.done_records() if not r.get("auto_pruned")] + list(board.items())
+        latest = {row["id"]: row for row in board.done_records()}
+        latest.update((row["id"], row) for row in board.items())
     except Exception:  # noqa: BLE001
         return []
+    try:
+        import datadir
+        verdicts = datadir.read_json("team-reports/verdicts.json", {})
+    except ImportError:
+        verdicts = {}
+    records = []
+    for row in latest.values():
+        if row.get("auto_pruned"):
+            continue
+        verdict = verdicts.get(str(row["id"])) if isinstance(verdicts, dict) else None
+        records.append(dict(row, _verdict=verdict) if isinstance(verdict, dict) else row)
+    return records
 
 
 if __name__ == "__main__":

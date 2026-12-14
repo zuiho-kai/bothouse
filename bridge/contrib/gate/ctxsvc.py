@@ -2740,6 +2740,12 @@ def only_new(out, req, own_paths=(), task=None):
         if managed:
             items = _changed_snapshots(items, seen)
         for w in items:
+            if w.get('path') == '【手里现成的（提方案前）】' and w.get('rows'):
+                inventory = hashlib.sha256(w['desc'].encode()).hexdigest()
+                if inventory != seen.get('inventory'):
+                    seen['inventory'] = inventory
+                    keep.append(w)
+                    continue
             if managed and (_snapshot_kind(w) or w['path'].endswith('已失效】')):
                 keep.append(_plain(w))
                 continue

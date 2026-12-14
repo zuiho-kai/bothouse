@@ -74,7 +74,6 @@ class ProposalTest(unittest.TestCase):
         fake.write_text("#!/bin/sh\nprintf '# x\\n## 能做什么\\n- **大家记得同一件事**：共用一份 Wiki；面板里的「记忆论坛」给每条记忆打分排序。\\n## 别的\\n- **不列**：x\\n'\n")
         fake.chmod(0o755)
         self.cmd = str(fake)
-        _existing._about[:] = [0.0, []]
 
     def test_lists_capabilities_when_proposing(self):
         rows = _existing.proposal_listing("你思考一下下一代更智能的架构，应该怎么搞", records=[], cmd=self.cmd)
