@@ -1630,7 +1630,7 @@ def memory_caps(roots, own):
         rows.append("- 每轮记忆推送：桥每轮按话题从 wiki 推相关页、定案和经验，只给标题和行尾 [#编号]，正文按页路径和行号读")
     else:  # #2243（12-08 改）：只开场和用户换话题时推，别让角色以为每轮都会推、不用自己搜
         rows.append("- 记忆推送：只在会话开场那一轮和用户换了话题那一轮按话题推相关页（标题和行尾 [#编号]），其余轮不推；"
-                    "上下文里没有的、用户提到以前的事，自己跑上面的查询命令，前 3 条命中直接带整节正文")
+                    "这是为当前会话选择资料，不能据此认定新内容发布时会实时分发。用户提到以前的事而上下文没有时，自己跑上面的查询命令，前 3 条命中直接带整节正文")
     if MEMVOTE.exists():
         night = "已配置每天 05:30 夜间结算" if FORUM_NIGHT else "夜间结算启用未核实"
         ranking = "按 Reddit best 排序，低分条折叠沉底、不删" if FORUM else "排序模块未加载"
@@ -2084,8 +2084,11 @@ def proposal_items(text, bot="", key="", caps=()):
     if not rows:
         return []
     if caps and exp_is_user(text):
-        for block in caps:
-            rows.extend(line for line in block["desc"].splitlines() if line.startswith("- ") and "llm wiki" not in line)
+        details = [line for block in caps for line in block["desc"].splitlines()
+                   if line.startswith("- ") and "llm wiki" not in line]
+        rows = [rows[0], *details, *rows[1:]]
+    if len(rows) == 1:
+        rows.append("- 系统目录和同类事项未匹配，未核实的能力不能判为缺失。")
     return [_render({"path": "【手里现成的（提方案前）】", "head": rows[0], "sep": "\n",
                      "rows": [{"id": "txt:" + hashlib.sha1(r.encode()).hexdigest()[:16], "text": r, "group": ""} for r in rows[1:]]})]
 

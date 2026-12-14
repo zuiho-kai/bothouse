@@ -2290,7 +2290,7 @@ def reject(nid, reason, user_change=False):
             hit["rework_cap"] = True
             hit.pop("review_rejected", None)
             title = "连着两轮交回没有实质改动" if stale else "两次打回同一个理由"
-            hit["ask"] = {"title": f"{title}：{_reason_gist(reason)}", "to": "user", "kind": "成品", "at": _bound_now()}
+            hit["ask"] = {"title": title, "to": "user", "kind": "成品", "at": _bound_now()}
             hit["pause_why"] = f"{ASK_WHY}：{title}"
         elif capped:
             # 理由不同、交的东西也变了：不锁、不问用户，th no 照常续做，换干净工作区
@@ -2370,28 +2370,9 @@ def same_reason(a, b):
     return len(ga & gb) / len(ga | gb) >= SAME_JACCARD
 
 
-def _reason_gist(reason, cap=60):
-    """给用户看的理由：引了原话就用那句，没引就取理由前 cap 字（去掉开头的「打回」）。"""
-    q = re.search(r"「([^」]+)」|“([^”]+)”|『([^』]+)』", reason or "")
-    if q:
-        return "「" + next(g for g in q.groups() if g) + "」"
-    s = re.sub(r"^\s*打回[^：:]{0,30}[：:]?\s*", "", reason or "").strip()
-    return s[:cap] + ("…" if len(s) > cap else "")
-
-
-def _handed_in(it, cap=80):
-    """工作区这次交的是什么：交回草稿（<交接>.report.md）第一行，去掉「[report] #N」，截到 cap 字；没有返回空。"""
-    try:
-        first = Path(it.get("where") or "").with_suffix(".report.md").read_text(encoding="utf-8").strip().splitlines()[0]
-    except (OSError, IndexError, ValueError):  # where 空时 with_suffix 报 ValueError
-        return ""
-    first = re.sub(r"^\s*\[report\]\s*(?:#\d+\s*)?", "", first).strip()
-    return first[:cap] + ("…" if len(first) > cap else "")
-
-
 def _ask_rework_cap(it, same=False, stale=False):
     """第二次退回：交接里记一笔，并在聊天频道发 [ask] 让用户定（失败只写 stderr，不拦退回）。
-    same：两次是同一个理由，用问用户通道（send --ask-user，@ 用户），说清理由和工作区交了什么。
+    same：两次是同一个理由，用问用户通道（send --ask-user，@ 用户），内部理由和草稿只留在交接里。
     返回 [ask] 真发出去没有。"""
     nid, rounds = it["id"], it.get("reject_reasons") or []
     # 用户只看一两句大白话：哪件活、卡在哪、回什么词（11-29「说人话呀」「那么长是根本不想看」#2138）。
@@ -2400,9 +2381,7 @@ def _ask_rework_cap(it, same=False, stale=False):
         text = (f"「{short(it)}」打回后换路重做，连着两轮交回没有实质改动，我先停下等你。\n"
                 "回「接着改」就接着做，回「就这样」按现在的收。")
     elif same:
-        got = _handed_in(it)
-        text = (f"「{short(it)}」两次打回同一个理由：{_reason_gist(rounds[-1])}，"
-                f"工作区交的是：{got or '（交回草稿没找到，见任务帖）'}。要你定：\n"
+        text = (f"「{short(it)}」同一个问题改了两次还没解决，我先停下等你。\n"
                 "回「接着改」就接着做，回「就这样」按现在的收。")
     else:
         text = (f"「{short(it)}」打回两次还没改好，我先停下等你。\n"

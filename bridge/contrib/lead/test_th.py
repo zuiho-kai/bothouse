@@ -442,6 +442,19 @@ class ThTest(unittest.TestCase):
             self.assertIn("升档", text)
             self.assertIn("验收打回 1 次", text)
 
+    def test_repeated_rejection_preserves_wait_without_redispatch(self):
+        _, result = self.give_one()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item, = self.board()
+        reason = "能定：已读文件。还缺：依据未提供。下一棒：原工作区。"
+        item.update(returned_at="2026-12-01T03:21:00+00:00", reject_reasons=[reason])
+        (self.root / "board" / "board.jsonl").write_text(json.dumps(item) + "\n")
+        before = self.timers()
+        result = self.th("no", str(item["id"]), reason)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.board()[0]["rework_cap"])
+        self.assertEqual(self.timers(), before)
+
     def test_a_task_the_watch_parked_is_redispatched_on_the_hard_tier(self):
         p, r = self.redo_after(self.watch_parked, "--tier", "普通")
         self.assertEqual(self.model_sets(), ["haiku-y", "opus-x"])

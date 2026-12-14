@@ -84,9 +84,10 @@ class SameReasonCli(unittest.TestCase):
         self.assertIn("--ask-user", sent)
         msg = sent[sent.index("--message") + 1:]
         text = "\n".join(msg)
-        self.assertIn("两次打回同一个理由：「三条修法都要上线」", text)
-        self.assertIn("工作区交的是：三条修法上了两条，第三条写进了文档", text)
-        self.assertIn("要你定", text)
+        self.assertIn("同一个问题", text)
+        self.assertNotIn("三条修法都要上线", text + it["ask"]["title"])
+        self.assertNotIn("第三条写进了文档", text)
+        self.assertIn("接着改", text)
 
     def test_different_second_reason_reroutes(self):
         # #2483（用户 12-07「自动搞，自动批，不要每次我说做」）：理由不同、交的东西也变了，不锁死、不问用户，换路接着做
