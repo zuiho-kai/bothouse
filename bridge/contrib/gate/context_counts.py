@@ -35,6 +35,7 @@ def summarize(pushes, logs, start, end):
                 counts[kind + '_repeated_refs'] += 1
         if scope[2]:
             seen[scope].update(entries)
+    last_task_state = {}
     for log in logs:
         for line in log:
             if 'msg="turn blocks injected"' not in line or not line.startswith('time='):
@@ -49,6 +50,13 @@ def summarize(pushes, logs, start, end):
                 if name in fields:
                     counts[name + '_turns'] += 1
                     counts[name + '_chars'] += int(fields[name])
+            if 'task_state' in fields:
+                # 日志只记长度：同会话相邻两轮等长按「没变」估，是增量注入能省下的上界。
+                size = int(fields['task_state'])
+                if last_task_state.get(fields.get('session')) == size:
+                    counts['task_state_same_size_turns'] += 1
+                    counts['task_state_same_size_chars'] += size
+                last_task_state[fields.get('session')] = size
     return dict(counts)
 
 

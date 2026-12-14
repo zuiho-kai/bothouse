@@ -93,7 +93,7 @@ def guard(directory, base, head):
         result = compare(root, base, head)
         (root / 'comparison.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
-        return f'记忆回归证据缺失或不可比，暂不合并。{error}'
+        return f'记忆回归证据缺失或不可比，暂不合并。{error}。出证据：~/work/gen-memory/rig3040/evidence.sh <仓库> {base} {head}，再由隔离桥补入口三项。'
     if result['blocked']:
         return f'记忆回归未通过 {result["blocked"]}，逐题差异见 {root / "comparison.json"}'
     return None
