@@ -1193,11 +1193,22 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	// bot: the gate_url's ?bot= (a sub); ctxsvc then searches her own wiki first (maomao fork, 2026-10-20)
 	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender, "trigger": trigger}
 	session.UpdateTurnCtx(func(t *TurnCtxSent) {
+		if t.delivery != nil {
+			req["delivery"] = "full"
+			if t.delivery.reuse {
+				req["delivery"] = "delta"
+			}
+		}
 		if t.Continued {
 			req["continued"] = "1"
 		}
 	})
 	if err := g.post(ctx, "/context", req, &out); err != nil {
+		session.UpdateTurnCtx(func(sent *TurnCtxSent) {
+			if sent.Epoch == req["epoch"] {
+				sent.Epoch = ""
+			}
+		})
 		slog.Warn("gate: context fetch failed", "session", sessionKey, "error", err)
 		return ""
 	}
@@ -1264,7 +1275,7 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	add("reply_task", e.replyTaskBlock(session, ref))
 	checkpoint := taskCheckpointBlock(e, session, sessionKey, query, ref)
 	add("task_checkpoint", checkpoint)
-	add("task_state", (workspaceStateChecker{e}).currentTaskStateBlock(sessionKey, query))
+	add("task_state", session.contextTaskState((workspaceStateChecker{e}).currentTaskStateBlock(sessionKey, query)))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
 	add("handoff", handoffForTurn(e, session, sessionKey, checkpoint != "", content))
