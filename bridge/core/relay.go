@@ -48,13 +48,14 @@ type RelayBinding struct {
 
 // RelayManager coordinates bot-to-bot message relay across engines.
 type RelayManager struct {
-	quotaMu    sync.Mutex // one quota takeover changes shared task/workspace ownership at a time
-	mu         sync.RWMutex
-	engines    map[string]*Engine       // project name → engine (runtime only)
-	bindings   map[string]*RelayBinding // chatID → binding
-	storePath  string                   // empty = no persistence
-	timeout    time.Duration
-	visibility string
+	discussions sync.Map
+	quotaMu     sync.Mutex // one quota takeover changes shared task/workspace ownership at a time
+	mu          sync.RWMutex
+	engines     map[string]*Engine       // project name → engine (runtime only)
+	bindings    map[string]*RelayBinding // chatID → binding
+	storePath   string                   // empty = no persistence
+	timeout     time.Duration
+	visibility  string
 	// team bindings from the wizard and configured team_status_dir (relay_team_bind.go)
 	dataDir    string
 	denied     map[string]map[string]bool // chatID → project (or "*") removed by /bind -x or /bind remove
@@ -238,13 +239,14 @@ func (rm *RelayManager) ListBoundBots(chatID, selfProject string) map[string]str
 
 // RelayRequest is the payload for a relay send.
 type RelayRequest struct {
-	TaskID     string `json:"task_id,omitempty"`
-	Mode       string `json:"mode,omitempty"`
-	RequestID  string `json:"request_id,omitempty"`
-	Scope      string `json:"scope,omitempty"`
-	From       string `json:"from"`        // source project name
-	To         string `json:"to"`          // target project name
-	SessionKey string `json:"session_key"` // source session key (contains platform + chatID)
+	adviceScope string
+	TaskID      string `json:"task_id,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	RequestID   string `json:"request_id,omitempty"`
+	Scope       string `json:"scope,omitempty"`
+	From        string `json:"from"`        // source project name
+	To          string `json:"to"`          // target project name
+	SessionKey  string `json:"session_key"` // source session key (contains platform + chatID)
 	// Workspace is the explicit execution channel for a task relay: a workspace
 	// of the source workspace's chat, or a workspace of the source chat channel
 	// itself. Empty keeps the target in the source session.
@@ -326,6 +328,9 @@ func (rm *RelayManager) Send(ctx context.Context, req RelayRequest) (*RelayRespo
 		targetKey = platform + ":" + req.Workspace
 	}
 	if until, dead := quotaDeadFor(targetEngine, targetEngine.admissionQuotaScope(targetEngine.agent, req.SessionKey, targetKey), time.Now()); dead {
+		if req.adviceScope != "" {
+			return nil, fmt.Errorf("relay: %s unavailable", req.To)
+		}
 		// #1549：派给的队友在冷却，不再只报错让主角色干等：换同频道空着的队友，频道里说一句。
 		// #2868：额度耗尽但拿不到恢复时间（until 为零）同样算，见 quotaDeadFor。
 		who := targetEngine.DisplayName()
@@ -357,6 +362,10 @@ func (rm *RelayManager) Send(ctx context.Context, req RelayRequest) (*RelayRespo
 	}
 	if req.TaskID != "" {
 		return rm.sendTask(ctx, req, sourceEngine, targetEngine, toName)
+	}
+	if req.adviceScope != "" {
+		answer, err := targetEngine.handleRelay(ctx, req.From, req.SessionKey, "", req.Message, req.adviceScope, ctx.Done(), nil, nil)
+		return &RelayResponse{Response: answer, Status: RelayStatusDone}, err
 	}
 
 	// Post the forwarded message to the group chat for visibility.  The
