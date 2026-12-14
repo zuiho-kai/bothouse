@@ -114,7 +114,19 @@ export default function ImageGenPage() {
           </p>
           {state.status === 'error' && state.message && <p className="mt-2 font-mono text-xs text-ink-mute">{state.message}</p>}
           <p className="mt-3 text-[13px] text-ink-mute">{T.providersHint}</p>
+          <details className="my-3 text-sm">
+            <summary className="cursor-pointer text-accent-text">{T.sample}</summary>
+            <pre className="mt-2 overflow-x-auto rounded-control bg-surface-sunken p-3 select-text">{`[image_gen]
+enabled = true
+provider = "openai"
+
+[image_gen.openai]
+api_key = ""
+base_url = ""
+model = "gpt-image-1"`}</pre>
+          </details>
           <p className="mt-1 text-[13px] text-ink-mute">{T.restartNote}</p>
+          <a href={withBase('/system')} className="mt-2 inline-block text-sm font-medium text-accent-text underline">{T.openSystem}</a>
         </Card>
       )}
 

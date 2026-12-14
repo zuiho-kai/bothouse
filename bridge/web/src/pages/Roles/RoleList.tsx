@@ -514,6 +514,10 @@ export default function RoleList() {
       ) : roles.length === 0 ? (
         <div className="rounded-card bg-surface p-8 shadow-ui-1">
           <EmptyState icon={Bot} message={t('roles.noRoles', '暂无角色配置')} />
+          <div className="flex flex-wrap justify-center gap-4 text-sm text-accent-text underline">
+            <Link to="/setup?add=1">{t('nav.addRole')}</Link>
+            <Link to="/providers">{t('globalProviders.add')}</Link>
+          </div>
         </div>
       ) : shownRoles.length === 0 ? (
         <div className="rounded-card bg-surface p-8 shadow-ui-1">
@@ -588,6 +592,7 @@ export default function RoleList() {
                             className="inline-flex min-w-0 items-center gap-1 rounded-control text-accent-text hover:underline focus-visible:ring-2 focus-visible:ring-accent/50"
                           >
                             <span className="truncate font-mono text-[11px]">{model || t('projects.modelDefault')}</span>
+                            <span className="shrink-0">{t('projects.changeModel')}</span>
                             <ChevronDown aria-hidden className="h-3 w-3 shrink-0" />
                           </button>
                         ) : <span className="truncate font-mono text-[11px]">{model}</span>}
