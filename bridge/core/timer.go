@@ -819,7 +819,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		ts.store.MarkFired(jobID, fmt.Errorf("project %q not found", job.Project))
 		return
 	}
-	if engine.followSuperseded(job, false) {
+	if followSuperseded(engine, job, false) {
 		ts.store.MarkFired(jobID, fmt.Errorf("goal follow-up superseded"))
 		return
 	}

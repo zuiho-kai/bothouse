@@ -240,7 +240,7 @@ func followMatch(items []teamTaskBoardItem, chat, text string, board int) (teamT
 	return candidate, candidate.ID > 0
 }
 
-func (e *Engine) followEvent(chat, source, text string, board int, input bool, job *TimerJob) bool {
+func followEvent(e *Engine, chat, source, text string, board int, input bool, job *TimerJob) bool {
 	if e.team == nil || e.team.dir == "" || chat == "" {
 		return false
 	}
@@ -353,7 +353,7 @@ func (record *followRecord) reviewPrompt(item teamTaskBoardItem) string {
 	return prompt.String()
 }
 
-func (e *Engine) queueFollow(item teamTaskBoardItem, record *followRecord, now time.Time) bool {
+func queueFollow(e *Engine, item teamTaskBoardItem, record *followRecord, now time.Time) bool {
 	chat := firstNonEmpty(item.Chat, item.SK)
 	platform, _, ok := strings.Cut(chat, ":")
 	if !ok {
@@ -387,7 +387,7 @@ func (e *Engine) queueFollow(item teamTaskBoardItem, record *followRecord, now t
 	return true
 }
 
-func (e *Engine) followSuperseded(job *TimerJob, claim bool) bool {
+func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 	if e.team == nil || e.team.dir == "" {
 		return job.FollowVersion != ""
 	}
@@ -437,7 +437,7 @@ func (e *Engine) followSuperseded(job *TimerJob, claim bool) bool {
 	return !valid
 }
 
-func (e *Engine) followPass(items []teamTaskBoardItem, now time.Time) {
+func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 	roots := followRoots(items)
 	blocked := followBlocked(items)
 	err := followTransaction(e.team.dir, func(book followBook) bool {
@@ -493,7 +493,7 @@ func (e *Engine) followPass(items []teamTaskBoardItem, now time.Time) {
 				continue
 			}
 			before := *record
-			if record.dueNow(item, now) && !e.queueFollow(item, record, now) {
+			if record.dueNow(item, now) && !queueFollow(e, item, record, now) {
 				record.Due = now.Add(time.Minute)
 				slog.Warn("goal review has no available recipient", "board", id)
 			}
@@ -508,7 +508,7 @@ func (e *Engine) followPass(items []teamTaskBoardItem, now time.Time) {
 	}
 }
 
-func (e *Engine) followStep(item teamTaskBoardItem, now time.Time) bool {
+func followStep(e *Engine, item teamTaskBoardItem, now time.Time) bool {
 	queued := false
 	err := followTransaction(e.team.dir, func(book followBook) bool {
 		record := book.bind(item, e.name, now)
@@ -523,7 +523,7 @@ func (e *Engine) followStep(item teamTaskBoardItem, now time.Time) bool {
 			return true
 		}
 		record.request("当前步骤已交回，核实结果并安排下一步", now)
-		queued = e.queueFollow(item, record, now)
+		queued = queueFollow(e, item, record, now)
 		return queued
 	})
 	if err != nil {
@@ -533,7 +533,7 @@ func (e *Engine) followStep(item teamTaskBoardItem, now time.Time) bool {
 	return queued
 }
 
-func (e *Engine) followWork(h TeamHandoff, key, text, stuck string, background bool, now time.Time) {
+func followWork(e *Engine, h TeamHandoff, key, text, stuck string, background bool, now time.Time) {
 	if e.team == nil || h.Board == 0 {
 		return
 	}
