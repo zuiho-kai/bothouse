@@ -536,6 +536,9 @@ func KeepChannelPage(configPath string) func() {
 
 // keepChannelPageOnce is one KeepChannelPage check: nil when there is nothing to do or the page runs.
 func keepChannelPageOnce(ctx context.Context, configPath string, missSince *time.Time) error {
+	if UserQuit(configPath) {
+		return nil // #3061: a tray 退出 stopped the page; the bridge is on its way out, do not start it again
+	}
 	restoreChannelPage()
 	if !ChannelPageWanted() {
 		return nil

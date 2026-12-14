@@ -16,6 +16,8 @@ import { dialHost } from './panel.mjs';
 import { CollabError } from './store.mjs';
 
 // 来源：仓库根 README / docs/GETTING_STARTED.md 第 1 步的一行安装命令。
+/** core/user_quit.go UserQuitMarker: a tray 退出 leaves it beside the bridge config; revive leaves that bridge stopped. */
+export const USER_QUIT_MARKER = 'quit-by-user';
 export const INSTALL_SH = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh';
 export const INSTALL_PS1 = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.ps1';
 /** Member cli → bridge agent type (bridge config [projects.agent] type). No cli = a DSH member. */
@@ -532,6 +534,12 @@ export class Bridge {
     this.reviving = (async () => {
       await new Promise(resolve => setTimeout(resolve, this.reviveWait).unref?.());
       if (this.closed || (await this.api('GET', 'status'))?.ok === true) return;
+      // #3061: the user quit Bothouse from the tray (core/user_quit.go writes this marker next to the config):
+      // that bridge stays stopped. Its next start removes the marker.
+      if (this.userQuit()) {
+        this.logger?.info?.('conest-collab: bothouse was quit by the user; not starting it again');
+        return;
+      }
       const bin = bridgeBinary(this.env);
       if (bin === undefined) return;
       this.logger?.warn?.('conest-collab: bothouse stopped answering; starting it again');
@@ -556,6 +564,9 @@ export class Bridge {
       .finally(() => { this.reviving = undefined; });
     return this.reviving;
   }
+
+  /** #3061: the bridge was quit from the tray (marker USER_QUIT_MARKER beside its config, core/user_quit.go). */
+  userQuit() { return existsSync(join(dirname(this.configFile), USER_QUIT_MARKER)); }
 
   /**
    * #1797: the key is saved in DSH (Settings → Models writes $DSH_HOME/.credentials.yaml; a key can also be
