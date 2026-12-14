@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 // sign-in held by the bridge; the browser never receives the resulting tokens.
 type WizardTwitch struct {
 	ClientID         string `json:"client_id,omitempty"`
+	ClientSecret     string `json:"client_secret,omitempty"`
 	ClientSecretName string `json:"client_secret_name,omitempty"`
 	AccessTokenName  string `json:"access_token_name,omitempty"`
 	OAuthID          string `json:"oauth_id,omitempty"`
@@ -56,6 +59,7 @@ func (m *ManagementServer) handleSetupTwitchBegin(w http.ResponseWriter, r *http
 	var body struct {
 		Role             string `json:"role"`
 		ClientID         string `json:"client_id"`
+		ClientSecret     string `json:"client_secret"`
 		ClientSecretName string `json:"client_secret_name"`
 	}
 	if !decodeBody(w, r, &body) {
@@ -77,7 +81,7 @@ func (m *ManagementServer) handleSetupTwitchBegin(w http.ResponseWriter, r *http
 		return
 	}
 	credentials, err := twitchCredentials(m.wizardDataDir, WizardTwitch{
-		ClientID: body.ClientID, ClientSecretName: body.ClientSecretName,
+		ClientID: body.ClientID, ClientSecret: strings.TrimSpace(body.ClientSecret), ClientSecretName: body.ClientSecretName,
 	}, project.Platforms["twitch"], false)
 	if err != nil {
 		mgmtError(w, http.StatusBadRequest, err.Error())
@@ -119,11 +123,18 @@ func twitchCredentials(dataDir string, req WizardTwitch, previous map[string]any
 			savedAccess, _ = previous["access_token"].(string)
 		}
 	}
-	clientSecret, clientRef, err := resolveTwitchCredential(dataDir, req.ClientSecretName, savedClient)
-	if err != nil {
-		return TwitchSetupCredentials{}, fmt.Errorf("Twitch client secret: %w", err)
+	if req.ClientSecret != "" {
+		if strings.TrimSpace(req.ClientSecretName) != "" {
+			return TwitchSetupCredentials{}, fmt.Errorf("provide either the Twitch client secret or its saved name")
+		}
+		credentials.ClientSecret = req.ClientSecret
+	} else {
+		clientSecret, clientRef, err := resolveTwitchCredential(dataDir, req.ClientSecretName, savedClient)
+		if err != nil {
+			return TwitchSetupCredentials{}, fmt.Errorf("Twitch client secret: %w", err)
+		}
+		credentials.ClientSecret, credentials.ClientSecretRef = clientSecret, clientRef
 	}
-	credentials.ClientSecret, credentials.ClientSecretRef = clientSecret, clientRef
 	if includeAccess && req.OAuthID == "" {
 		accessToken, tokenRef, err := resolveTwitchCredential(dataDir, req.AccessTokenName, savedAccess)
 		if err != nil {
@@ -175,7 +186,12 @@ func applyTwitchSetup(ctx context.Context, env WizardEnv, req WizardRequest, res
 	if req.Twitch == nil || len(req.Roles) != 1 || strings.TrimSpace(req.Roles[0].ReuseProject) == "" {
 		return fail("twitch", fmt.Errorf("Twitch setup needs one existing role in roles[].reuse_project"))
 	}
-	if req.Twitch.OAuthID != "" && req.Twitch.AccessTokenName != "" {
+	settings := *req.Twitch
+	settings.ClientSecret = strings.TrimSpace(settings.ClientSecret)
+	if settings.ClientSecret != "" && settings.OAuthID == "" {
+		return fail("twitch", fmt.Errorf("sign in with Twitch to use a new client secret"))
+	}
+	if settings.OAuthID != "" && settings.AccessTokenName != "" {
 		return fail("twitch", fmt.Errorf("choose a Twitch sign-in or a stored access token"))
 	}
 	role := strings.TrimSpace(req.Roles[0].ReuseProject)
@@ -188,13 +204,13 @@ func applyTwitchSetup(ctx context.Context, env WizardEnv, req WizardRequest, res
 		return fail("roles", fmt.Errorf("role %q was not found; choose an existing role", role))
 	}
 	previous := project.Platforms["twitch"]
-	credentials, err := twitchCredentials(env.DataDir, *req.Twitch, previous, true)
+	credentials, err := twitchCredentials(env.DataDir, settings, previous, true)
 	if err != nil {
 		return fail("twitch", err)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	status, options := twitchSetup.Check(probeCtx, role, *req.Twitch, credentials, previous)
+	status, options := twitchSetup.Check(probeCtx, role, settings, credentials, previous)
 	res.Twitch = &status
 	switch status.Code {
 	case "ready", "already_connected", "settings_ready":
@@ -210,6 +226,7 @@ func applyTwitchSetup(ctx context.Context, env WizardEnv, req WizardRequest, res
 		res.OK = true
 		return res
 	}
+	var undo func() error
 	res.ConfigBackup, err = env.Store.ApplyProjects(func(current WizardSnapshot) ([]WizardProjectWrite, error) {
 		roleNow, found := current.project(role)
 		if !found {
@@ -218,13 +235,29 @@ func applyTwitchSetup(ctx context.Context, env WizardEnv, req WizardRequest, res
 		if !reflect.DeepEqual(previous, roleNow.Platforms["twitch"]) {
 			return nil, fmt.Errorf("Twitch settings changed during the connection check; try again")
 		}
+		if settings.ClientSecret != "" {
+			name := "twitch-client-secret-" + strings.ToLower(rand.Text())
+			var err error
+			undo, err = PutSecret(SecretStorePath(env.DataDir), name, SecretEntry{
+				Value: credentials.ClientSecret, Desc: "Twitch client secret", Project: role, SavedAt: time.Now(),
+			})
+			if err != nil {
+				return nil, fmt.Errorf("store Twitch client secret: %w", err)
+			}
+			options["client_secret"] = SecretRef(name)
+		}
 		return []WizardProjectWrite{{Name: role, PlatformType: "twitch", Options: options, EnablePlatform: true}}, nil
 	})
 	if err != nil {
+		if undo != nil {
+			if undoErr := undo(); undoErr != nil {
+				err = errors.Join(err, fmt.Errorf("roll back Twitch client secret: %w", undoErr))
+			}
+		}
 		return fail("config", err)
 	}
-	if req.Twitch.OAuthID != "" {
-		twitchSetup.Finish(role, req.Twitch.OAuthID)
+	if settings.OAuthID != "" {
+		twitchSetup.Finish(role, settings.OAuthID)
 	}
 	res.OK, res.Saved, res.RestartRequired = true, true, true
 	return res

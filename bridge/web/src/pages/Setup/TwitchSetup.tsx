@@ -17,7 +17,7 @@ export default function TwitchSetup({ lang, projects, onBack }: {
   const zh = isZhLang(lang);
   const [chosenRole, setRole] = useState('');
   const [clientID, setClientID] = useState('');
-  const [clientSecretName, setClientSecretName] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
   const [channel, setChannel] = useState('');
   const [allowFrom, setAllowFrom] = useState('');
   const [oauth, setOAuth] = useState<TwitchSetupStatus>();
@@ -31,6 +31,7 @@ export default function TwitchSetup({ lang, projects, onBack }: {
   const authorizeURL = oauth?.code === 'pending' ? oauth.authorize_url : undefined;
   const pending = oauth?.code === 'pending' || oauth?.code === 'checking';
   const ready = oauth?.code === 'authorized';
+  const needsSignIn = !!clientSecret.trim() && !ready;
   const status = result?.twitch;
 
   useEffect(() => {
@@ -68,7 +69,7 @@ export default function TwitchSetup({ lang, projects, onBack }: {
     setResult(undefined);
     setError('');
     try {
-      setOAuth(await beginTwitchSignIn(clientID.trim(), role, clientSecretName.trim() || undefined));
+      setOAuth(await beginTwitchSignIn(clientID.trim(), role, clientSecret.trim() || undefined));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -85,7 +86,7 @@ export default function TwitchSetup({ lang, projects, onBack }: {
         platform: 'twitch', language: lang, roles: [{ reuse_project: role }],
         twitch: {
           client_id: clientID.trim() || undefined,
-          client_secret_name: clientSecretName.trim() || undefined,
+          client_secret: clientSecret.trim() || undefined,
           oauth_id: ready ? oauthID : undefined,
           channel: channel.trim() || undefined,
           allow_from: allowFrom.trim() || undefined,
@@ -93,7 +94,10 @@ export default function TwitchSetup({ lang, projects, onBack }: {
         dry_run: dryRun,
       });
       setResult(response);
-      if (response.saved) setOAuth(undefined);
+      if (response.saved) {
+        setClientSecret('');
+        setOAuth(undefined);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -143,19 +147,15 @@ export default function TwitchSetup({ lang, projects, onBack }: {
           </label>
           <Input label="Twitch Client ID" value={clientID} onChange={e => editConnection(setClientID, e.target.value)}
             placeholder={zh ? '留空使用已保存的客户端 ID 或 TWITCH_CLIENT_ID' : 'Blank uses the saved Client ID or TWITCH_CLIENT_ID'} />
-          <p className="text-xs text-ink-mute">
-            {zh ? 'Public 应用只需客户端 ID。Confidential 应用还需要同一应用的客户端密钥。'
-              : 'Public apps only need the Client ID. Confidential apps also need the client secret from that same app.'}
-          </p>
-          <details className="space-y-2 text-sm">
-            <summary className="cursor-pointer">{zh ? 'Confidential 应用' : 'Confidential app'}</summary>
-            <Input label={zh ? '客户端密钥名称' : 'Client secret name'} value={clientSecretName}
-              onChange={e => editConnection(setClientSecretName, e.target.value)} />
-            <p className="text-gray-500">
-              {zh ? '通过 bothouse secret ask 保存密钥，然后在此输入它的名称。'
-                : 'Save the client secret with bothouse secret ask, then enter its name here.'}
-            </p>
-          </details>
+          <label className="block space-y-1.5 text-sm">
+            <span>{zh ? 'Twitch 客户端密钥' : 'Twitch Client Secret'}</span>
+            <Input type="password" autoComplete="off" value={clientSecret} aria-describedby="twitch-client-secret-hint"
+              onChange={e => editConnection(setClientSecret, e.target.value)} />
+            <span id="twitch-client-secret-hint" className="block text-xs text-ink-mute">
+              {zh ? 'Confidential 应用请粘贴对应的客户端密钥，然后登录 Twitch。Public 应用或沿用已保存的密钥时留空。'
+                : 'For a Confidential app, paste its Client Secret, then sign in. Leave blank for a Public app or to reuse a saved secret.'}
+            </span>
+          </label>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" disabled={!role} loading={busy === 'signin'} onClick={() => void signIn()}>
               {ready || pending ? (zh ? '重新登录' : 'Sign in again') : (zh ? '登录 Twitch' : 'Sign in with Twitch')}
@@ -208,8 +208,12 @@ export default function TwitchSetup({ lang, projects, onBack }: {
                 : 'Enter comma-separated Twitch logins or numeric user IDs. Enter all to allow everyone or broadcaster for the channel owner only. Leave blank to keep this channel’s list or default to the broadcaster.'}
             </span>
           </label>
+          <p className="rounded-control border border-hairline p-3 text-sm">
+            {zh ? '观众可以通过聊天请求角色使用已配置的工具。填写 all 后，频道里所有能发言的人都可以这样做。建议直播使用专用角色，关闭工具，不提供密钥，并设置为只读访问。'
+              : 'Viewers can ask the role to use its configured tools. Entering all lets anyone who can post in Twitch chat do that. Use a dedicated livestream role with tools disabled, no access to secrets, and read-only workspace access.'}
+          </p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" loading={busy === 'check'} disabled={!role || pending}
+            <Button variant="secondary" loading={busy === 'check'} disabled={!role || pending || needsSignIn}
               onClick={() => void submit(true)}>{zh ? '测试连接' : 'Test connection'}</Button>
             <Button loading={busy === 'save'} disabled={!result?.ok || !result.dry_run}
               onClick={() => void submit(false)}>{T.save}</Button>

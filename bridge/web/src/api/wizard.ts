@@ -57,7 +57,7 @@ export interface WizardRequest {
    * http_url = file sending, optional; share_session_in_channel is only sent when ticked, so a
    * rerun leaves an existing value as it is (#710 件 5). */
   twitch?: {
-    client_id?: string; client_secret_name?: string; access_token_name?: string;
+    client_id?: string; client_secret?: string; client_secret_name?: string; access_token_name?: string;
     oauth_id?: string; channel?: string; allow_from?: string;
   };
   qq?: { ws_url: string; token?: string; clear_token?: boolean; allow_from: string; http_url?: string; share_session_in_channel?: boolean };
@@ -96,8 +96,8 @@ export interface TwitchSetupStatus {
   code: string; message: string; fix?: string; account?: string; channel?: string;
   oauth_id?: string; authorize_url?: string;
 }
-export const beginTwitchSignIn = (clientID: string, role: string, secretName?: string) =>
-  api.post<TwitchSetupStatus>('/setup/twitch/begin', { client_id: clientID, role, client_secret_name: secretName });
+export const beginTwitchSignIn = (clientID: string, role: string, clientSecret?: string) =>
+  api.post<TwitchSetupStatus>('/setup/twitch/begin', { client_id: clientID, role, client_secret: clientSecret });
 export const getTwitchSignIn = (oauthID: string) =>
   api.post<TwitchSetupStatus>('/setup/twitch/status', { oauth_id: oauthID });
 

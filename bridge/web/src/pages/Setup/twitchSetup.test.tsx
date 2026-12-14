@@ -60,14 +60,17 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     await click(host.querySelector<HTMLButtonElement>('[data-testid="next"]')!);
     expect(host.textContent).toContain('fixed callback URL for every Twitch app');
     expect(host.textContent).toContain('http://localhost:17563/twitch/callback');
-    expect(host.textContent).toContain('Public apps only need the Client ID');
-    expect(host.textContent).toContain('Confidential apps also need the client secret');
-    const [clientID, clientSecretName, channel, viewers] = Array.from(host.querySelectorAll('input'));
+    expect(host.textContent).toContain('For a Confidential app, paste its Client Secret, then sign in.');
+    expect(host.textContent).toContain('Viewers can ask the role to use its configured tools.');
+    expect(host.textContent).toContain('Leave blank for a Public app or to reuse a saved secret.');
+    const [clientID, clientSecret, channel, viewers] = Array.from(host.querySelectorAll('input'));
+    expect(clientSecret.type).toBe('password');
     expect(viewers.placeholder).toBe('@yourhandle, @cohost');
     await type(clientID, 'fixtureclient');
-    await type(clientSecretName, 'twitch-app');
+    await type(clientSecret, 'pasted-twitch-test-secret');
+    expect(button('Test connection').disabled).toBe(true);
     await click(button('Sign in with Twitch'));
-    expect(beginTwitchSignIn).toHaveBeenCalledWith('fixtureclient', 'pet-role', 'twitch-app');
+    expect(beginTwitchSignIn).toHaveBeenCalledWith('fixtureclient', 'pet-role', 'pasted-twitch-test-secret');
     expect(host.querySelector('a[href^="https://id.twitch.tv"]')).toBeTruthy();
     await click(button('Copy authorization link'));
     expect(copyText).toHaveBeenCalledWith('https://id.twitch.tv/oauth2/authorize?fixture=1');
@@ -86,7 +89,7 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     const request = {
       platform: 'twitch', roles: [{ reuse_project: 'pet-role' }],
       twitch: {
-        client_id: 'fixtureclient', client_secret_name: 'twitch-app', oauth_id: 'auth-ref',
+        client_id: 'fixtureclient', client_secret: 'pasted-twitch-test-secret', oauth_id: 'auth-ref',
         channel: 'https://www.twitch.tv/streamer', allow_from: '@streamer, @cohost',
       },
     };
