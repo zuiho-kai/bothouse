@@ -268,6 +268,18 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	}
 
 	isSilent := isSilentReply(baseResponse)
+	if !isSilent && turn.input == nil && event.Error == nil {
+		turn.state.mu.Lock()
+		scheduled, jobID := turn.state.turnScheduled, turn.state.currentJobID
+		turn.state.mu.Unlock()
+		if scheduled && jobID != "" && e.timerScheduler != nil && e.timerScheduler.store != nil {
+			job := e.timerScheduler.store.Get(jobID)
+			if holdScheduledRecap(e, job, baseResponse) {
+				slog.Info("team: scheduled recap kept internal", "job", jobID, "session", turn.sessionKey)
+				isSilent = true
+			}
+		}
+	}
 	// A reply that is nothing but a receipt note the agent wrote to
 	// itself ("(Already replied above with text + sticker.)") is not
 	// chat content; treat it as a silent turn instead of posting it.

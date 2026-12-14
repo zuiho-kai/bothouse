@@ -139,7 +139,6 @@ func wakeNamed(e *Engine, chat, desc, prompt string, board int) bool {
 		ScheduledAt:   time.Now(),
 		Prompt:        prompt,
 		Description:   desc,
-		Mute:          internalRecoveryWake(prompt),
 		Silent:        &silent,
 		WaitUserQuiet: true,
 		ReplyBoard:    board,
@@ -150,10 +149,6 @@ func wakeNamed(e *Engine, chat, desc, prompt string, board int) bool {
 		return false
 	}
 	return true
-}
-
-func internalRecoveryWake(prompt string) bool {
-	return strings.HasPrefix(prompt, "[停摆唤醒] 原事项 #") || strings.HasPrefix(prompt, "[卡住唤醒]")
 }
 
 func stopDispatcherPrompt(it teamTaskBoardItem, text, note string) string {
@@ -364,7 +359,7 @@ func leadRoundPrompt(rows []leadRow, waiting []string) string {
 	if len(waiting) > 0 {
 		b.WriteString("- 等你定的：先核它等的事是不是已经发生；不用用户的就 th again <编号> \"<接着做什么>\" 接着做；真要用户定的在本频道用大白话问用户，带推荐；不要的先问用户再收。\n")
 	}
-	b.WriteString("用户叫停的、要花钱部署重启的先问用户。处理完合成一段说清每件怎么办的；确实都不用动就回 NO_REPLY。")
+	b.WriteString("用户叫停的、要花钱部署重启的先问用户。内部进展只记原事项。有需要拍板的事或无法自行解决的异常才发，其他回 NO_REPLY。")
 	return b.String()
 }
 
