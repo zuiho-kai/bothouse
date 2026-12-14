@@ -382,7 +382,9 @@ export class Roster {
     if (nameCustomized !== undefined && typeof nameCustomized !== 'boolean') throw new CollabError('invalid', 'nameCustomized must be boolean');
     const cli = input?.cli ?? existing?.cli;
     const backend = CLI_NAMES[cli] ?? 'DSH';
-    const used = new Set(this.hub.memberList().filter(m => m.id !== selfId).map(m => m.name.toLowerCase()));
+    // #3184: the clash check below refuses a name equal to another member's id as well (a Codex renamed to Coder
+    // keeps the id codex), so the automatic name skips ids too, or a second Codex is refused instead of named Codex-2.
+    const used = new Set(this.hub.memberList().filter(m => m.id !== selfId).flatMap(m => [m.name.toLowerCase(), m.id.toLowerCase()]));
     const isNew = existing === undefined;
     if (!name || (nameCustomized === false && (isNew ? used.has(name.toLowerCase()) : existing.cli !== cli))) {
       if (isNew && name) {

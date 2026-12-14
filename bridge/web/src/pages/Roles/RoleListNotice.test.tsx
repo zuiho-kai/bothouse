@@ -29,7 +29,6 @@ vi.mock('@/api/dsh', () => ({
   connectedSources: () => [],
   listDSHMembers: mocks.members,
   getDSHModelRoutes: vi.fn().mockResolvedValue({ routes: [] }),
-  getDSHCliOptions: vi.fn().mockResolvedValue({ supported: false }),
   createDSHMember: vi.fn(),
   updateDSHMember: vi.fn(),
   deleteDSHMember: vi.fn(),

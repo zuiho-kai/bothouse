@@ -4,22 +4,21 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import RoleList from './RoleList';
 import DSHAdd from '@/pages/Setup/DSHAdd';
-import type { DSHCliOptions, DSHManagedMember, DSHModelRoute } from '@/api/dsh';
+import type { DSHManagedMember, DSHModelRoute } from '@/api/dsh';
 // @ts-expect-error The project intentionally does not depend on Node type declarations.
 import { readFileSync } from 'node:fs';
 declare const process: { env: Record<string, string | undefined> };
 
-const mocks = vi.hoisted(() => ({ roles: vi.fn(), members: vi.fn(), routes: vi.fn(), options: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), status: vi.fn() }));
+const mocks = vi.hoisted(() => ({ roles: vi.fn(), members: vi.fn(), routes: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), status: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }) }));
 vi.mock('@/api/roles', () => ({ listRoles: mocks.roles, restartRole: vi.fn(), setRolePaused: vi.fn() }));
-vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, getDSHModelRoutes: mocks.routes, getDSHCliOptions: mocks.options, createDSHMember: mocks.create, updateDSHMember: mocks.update, deleteDSHMember: mocks.remove, getDSHSummary: vi.fn(async () => { throw new Error('x'); }), dshStatus: () => 'running', connectedSources: () => [] }));
+vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, getDSHModelRoutes: mocks.routes, createDSHMember: mocks.create, updateDSHMember: mocks.update, deleteDSHMember: mocks.remove, getDSHSummary: vi.fn(async () => { throw new Error('x'); }), dshStatus: () => 'running', connectedSources: () => [] }));
 vi.mock('@/api/wizard', async original => ({ ...await original<object>(), getDSHStatus: mocks.status }));
 vi.mock('@/pages/Setup/DSHSetup', () => ({ default: () => <div>INSTALL WIZARD</div> }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let container: HTMLDivElement;
 const role = (id: string) => ({ name: `dsh:${id}`, display_name: id, agent_type: 'dsh', model: '', online: true, busy: false, current_task: '', paused: false, platforms: [], sessions_count: 0, source: 'dsh' });
 const member = (id: string, source: 'ui' | 'external' = 'ui') => ({ id, name: id, source, can_edit: source === 'ui', can_delete: source === 'ui', persona: '', cli: null, model: null, cliConfig: null, apply: { timing: 'next_turn', status: 'not_configured' } });
-const options = (effort = 'high') => ({ supported: true, model: { current: 'm1', options: [{ value: 'm1', name: 'Model 1' }, { value: 'm2', name: 'Model 2' }] }, reasoningEffort: { current: effort, options: [{ value: effort, name: effort }] } });
 const flush = async () => { await act(async () => {}); };
 async function render(node: React.ReactNode) { container = document.createElement('div'); document.body.append(container); root = createRoot(container); await act(async () => root.render(<MemoryRouter>{node}</MemoryRouter>)); await flush(); }
 async function clickText(text: string, within: ParentNode = document) { const el = [...within.querySelectorAll('button')].find(e => e.textContent === text); expect(el, text).toBeTruthy(); await act(async () => el!.click()); }
@@ -30,26 +29,23 @@ beforeEach(() => {
   mocks.roles.mockResolvedValue({ roles: [role('managed'), role('external')], dsh: { status: 'running' } });
   mocks.members.mockResolvedValue({ members: [member('managed'), member('external', 'external')] });
   mocks.routes.mockResolvedValue({ routes: [{ provider: 'relay', name: 'Relay', models: [{ id: 'native', name: 'Native' }] }] });
-  mocks.options.mockResolvedValue(options()); mocks.create.mockResolvedValue({ member: member('new') }); mocks.update.mockResolvedValue({ member: member('managed') }); mocks.remove.mockResolvedValue({ id: 'managed' });
+  mocks.create.mockResolvedValue({ member: member('new') }); mocks.update.mockResolvedValue({ member: member('managed') }); mocks.remove.mockResolvedValue({ id: 'managed' });
   mocks.status.mockResolvedValue({ found: true, plugin_installed: true });
 });
 
 const contractPath = process.env.BOTHOUSE_MEMBER_CONTRACT_IN;
 const contractTest = contractPath ? it : it.skip;
-contractTest('uses Go member, route and CLI capability fixture in the role forms', async () => {
+contractTest('uses Go member and route fixtures while a Codex member keeps its local configuration', async () => {
   const fixture = JSON.parse(readFileSync(contractPath!, 'utf8')) as {
-    members: { members: DSHManagedMember[] }; routes: { routes: DSHModelRoute[] }; cliOptions: DSHCliOptions;
+    members: { members: DSHManagedMember[] }; routes: { routes: DSHModelRoute[] };
   };
   const editable = fixture.members.members.find(m => m.source === 'ui' && m.can_edit);
   const route = fixture.routes.routes.find(r => !r.error && r.models.length);
   expect(editable, 'fixture needs an editable member').toBeTruthy();
   expect(route, 'fixture needs an available native model').toBeTruthy();
-  expect(fixture.cliOptions.supported, 'fixture needs supported Codex options').toBe(true);
-  expect(fixture.cliOptions.model?.options.length).toBeGreaterThan(0);
   mocks.members.mockResolvedValue(fixture.members);
   mocks.roles.mockResolvedValue({ roles: fixture.members.members.map(m => role(m.id)), dsh: { status: 'running' } });
   mocks.routes.mockResolvedValue(fixture.routes);
-  mocks.options.mockResolvedValue(fixture.cliOptions);
   await render(<RoleList />);
   const card = [...container.querySelectorAll('article')].find(c => c.textContent?.includes(editable!.id));
   expect(card).toBeTruthy(); await clickText('dshManage.edit', card!);
@@ -62,12 +58,8 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
   await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="roles-add-dsh"]')!.click());
   await change(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!, 'contract-codex');
   await change(select('dshManage.type'), 'codex'); await flush();
-  const cliModel = fixture.cliOptions.model!.options[0];
-  await change(select('dshManage.model'), cliModel.value); await flush();
-  const effort = fixture.cliOptions.reasoningEffort?.options[0];
-  if (effort) await change(select('dshManage.effort'), effort.value);
   await clickText('common.save');
-  expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ cli: 'codex', cliConfig: { model: cliModel.value, reasoningEffort: effort?.value ?? null } }));
+  expect(mocks.create).toHaveBeenCalledWith({ name: 'contract-codex', persona: '', cli: 'codex' });
 });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.useRealTimers(); });
 
@@ -80,7 +72,7 @@ describe('DSH member management', () => {
     await clickText('common.save');
     expect(mocks.update).toHaveBeenCalledWith('managed', expect.objectContaining({ cli }));
   });
-  it('offers antigravity and dsh choices while keeping Codex capability probing', async () => {
+  it('offers antigravity and dsh choices', async () => {
     await render(<DSHAdd lang="en" onBack={() => {}} />);
     const typeSelect = select('dshManage.type');
     expect([...typeSelect.options].map(o => o.value)).toEqual(['', 'dsh', 'codex', 'claude', 'antigravity']);
@@ -126,16 +118,25 @@ describe('DSH member management', () => {
     await clickText('common.save');
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'new', cli: null, model: { provider: 'relay', model: 'native' } }));
   });
-  it('probes Codex after model changes and persists model and effort separately from native routes', async () => {
-    mocks.options.mockImplementation(async (input: { model?: string }) => options(input.model === 'm2' ? 'low' : 'high'));
+  // #2846: the Codex model and effort probe (/dsh/cli-options) is retired; Codex runs with its own local
+  // configuration, so the form offers no selectors that always fail and sends no cliConfig.
+  it('adds Codex with its local configuration and no model or effort selectors', async () => {
     await render(<DSHAdd lang="en" onBack={() => {}} />);
     await change(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!, 'coder');
     await change(select('dshManage.type'), 'codex'); await flush();
-    await change(select('dshManage.model'), 'm2'); await flush();
-    expect(mocks.options).toHaveBeenLastCalledWith({ cli: 'codex', model: 'm2' });
-    await change(select('dshManage.effort'), 'low'); await clickText('common.save');
-    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ cli: 'codex', cliConfig: { model: 'm2', reasoningEffort: 'low' } }));
-    expect(mocks.create.mock.calls[0][0]).not.toHaveProperty('model');
+    expect(document.querySelectorAll('select')).toHaveLength(1);
+    expect(document.body.textContent).toContain('dshManage.cliHint');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    await clickText('common.save');
+    expect(mocks.create).toHaveBeenCalledWith({ name: 'coder', persona: '', cli: 'codex' });
+  });
+  it('keeps the saved Codex configuration when only the persona changes', async () => {
+    mocks.members.mockResolvedValue({ members: [{ ...member('managed'), cli: 'codex', cliConfig: { model: 'saved-model', reasoningEffort: 'high' } }] });
+    await render(<RoleList />);
+    await clickText('dshManage.edit');
+    await change(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="dshManage.persona"]')!, 'Updated persona');
+    await clickText('common.save');
+    expect(mocks.update).toHaveBeenCalledWith('managed', { name: 'managed', persona: 'Updated persona', cli: 'codex' });
   });
   it('shows route and duplicate-name errors without closing the draft', async () => {
     mocks.routes.mockResolvedValue({ routes: [{ provider: 'broken', name: 'Broken', models: [], error: 'route failed' }] });
@@ -145,14 +146,6 @@ describe('DSH member management', () => {
     const input = document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!;
     await change(input, 'duplicate'); await clickText('common.save');
     expect(document.body.textContent).toContain('name conflict'); expect(input.value).toBe('duplicate');
-  });
-  it('shows unsupported Codex options without offering invented values', async () => {
-    mocks.options.mockResolvedValue({ supported: false, model: null, reasoningEffort: null });
-    await render(<DSHAdd lang="en" onBack={() => {}} />);
-    await change(select('dshManage.type'), 'codex');
-    expect(document.body.textContent).toContain('dshManage.unsupported');
-    expect(select('dshManage.model').disabled).toBe(true);
-    expect(select('dshManage.model').options).toHaveLength(1);
   });
   it('keeps the draft through background refresh and ignores an older role response', async () => {
     await render(<RoleList />); await clickText('dshManage.edit');
