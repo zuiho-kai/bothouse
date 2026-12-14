@@ -20,11 +20,34 @@ type deployReport struct {
 	Sent                  string `json:",omitempty"`
 }
 
+type deployNotePoster interface {
+	PostDeployNote(context.Context, string, string) (string, error)
+}
+
+func (entry deployReport) included(changes map[string]string) bool {
+	if len(entry.Merges) == 0 && len(entry.PRs) != 1 {
+		return false
+	}
+	for _, prefix := range entry.Merges {
+		if !deployCommitRE.MatchString(prefix) || !slices.ContainsFunc(entry.PRs, func(number string) bool {
+			merge := changes[number]
+			return len(merge) == 40 && deployCommitRE.MatchString(merge) && strings.HasPrefix(merge, prefix)
+		}) {
+			return false
+		}
+	}
+	if len(entry.Merges) != 0 {
+		return true
+	}
+	merge := changes[entry.PRs[0]]
+	return len(merge) == 40 && deployCommitRE.MatchString(merge)
+}
+
 var bridgePull = regexp.MustCompile(`^https://github\.com/zuiho-kai/bothouse/pull/([1-9][0-9]*)$`)
 var reportedMerge = regexp.MustCompile("(?i)(?:合入提交|合并提交|mergeCommit|merge commit)[ ：:=`]*([0-9a-f]{7,40})\\b")
 
 func (e *Engine) trackDeployReport(item *teamTaskBoardItem, report pendingReport) {
-	if item == nil || item.Probe || report.Batch || report.Waiting || report.Rejected || report.Board <= 0 ||
+	if item == nil || item.Probe || report.Batch || report.Waiting || report.Rejected || report.Failed || report.Board <= 0 || item.ID != report.Board ||
 		item.Bound == "" || item.Bound != report.HeldBound || item.Chat != report.Platform+":"+report.Chat ||
 		e.dataDir == "" || !deployCommitRE.MatchString(CurrentCommit) {
 		return
@@ -104,22 +127,14 @@ func (e *Engine) announceDeployReports(commit string) {
 			continue
 		}
 		for path, entry := range pending {
-			if entry.Previous != previous {
-				continue
-			}
-			for _, number := range entry.PRs {
-				merge := included[number]
-				if len(merge) != 40 || !deployCommitRE.MatchString(merge) || len(entry.Merges) > 0 && !slices.ContainsFunc(entry.Merges, func(prefix string) bool { return strings.HasPrefix(merge, prefix) }) {
-					continue
-				}
+			if entry.Previous == previous && entry.included(included) {
 				groups[entry.Chat] = append(groups[entry.Chat], path)
-				break
 			}
 		}
 	}
 	for chat, batch := range groups {
 		platform, _, ok := strings.Cut(chat, ":")
-		poster, ready := e.lookupReadyPlatform(platform).(ChatNotePoster)
+		poster, ready := e.lookupReadyPlatform(platform).(deployNotePoster)
 		if !ok || !ready || chatOf(chat) != chat || e.teamBoardKindOf(chat) != teamBoardSummary {
 			continue
 		}
@@ -131,6 +146,14 @@ func (e *Engine) announceDeployReports(commit string) {
 			if item == nil || item.Chat != chat || item.Bound != entry.Bound || item.Probe || item.AutoPruned != "" || reportExecutionBlock(e, entry.Board, item, entry.Bound) != "" {
 				continue
 			}
+			if binding := item.PRBinding; binding != nil {
+				match := bridgePull.FindStringSubmatch(binding.URL)
+				if binding.NoDeploy || binding.Bound != entry.Bound || match == nil || len(entry.PRs) != 1 || entry.PRs[0] != match[1] {
+					continue
+				}
+			} else if len(entry.Merges) == 0 {
+				continue
+			}
 			lines = append(lines, fmt.Sprintf("#%d %s", entry.Board, teamTaskBoardShort(*item)))
 			delivered = append(delivered, path)
 		}
@@ -138,7 +161,7 @@ func (e *Engine) announceDeployReports(commit string) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
-		_, err := poster.PostChatNote(ctx, chat, "", e.i18n.Tf(MsgDeployReports, commit, strings.Join(lines, "\n")), false)
+		_, err := poster.PostDeployNote(ctx, chat, e.i18n.Tf(MsgDeployReports, commit, strings.Join(lines, "\n")))
 		cancel()
 		if err != nil {
 			slog.Warn("release: deployment notice failed", "chat", chat, "error", err)

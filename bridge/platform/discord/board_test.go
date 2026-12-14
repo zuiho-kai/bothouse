@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,26 @@ import (
 
 	"github.com/chenhg5/cc-connect/core"
 )
+
+func TestDeployNoteUsesOriginalChannel(t *testing.T) {
+	session, err := discordgo.New("Bot test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform := &Platform{session: session}
+	session.Client = &http.Client{Transport: forumRoundTrip(func(request *http.Request) (*http.Response, error) {
+		var message discordgo.MessageSend
+		if !strings.HasSuffix(request.URL.Path, "/channels/123/messages") || json.NewDecoder(request.Body).Decode(&message) != nil ||
+			message.Content != "已上线" || message.AllowedMentions == nil || len(message.AllowedMentions.Parse) > 0 {
+			t.Fatalf("unexpected delivery: %s %+v", request.URL.Path, message)
+		}
+		t.Logf("%s received %s", request.URL.Path, message.Content)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"message"}`)), Request: request}, nil
+	})}
+	if id, err := platform.PostDeployNote(context.Background(), "discord:123", "已上线"); err != nil || id != "message" {
+		t.Fatalf("deployment message = %q, %v", id, err)
+	}
+}
 
 func TestBoardBeforeConnectionAndAfterStop(t *testing.T) {
 	for _, stopped := range []bool{false, true} {

@@ -63,6 +63,7 @@
   board main-red                        # 主线红了：找弄红它的合并对应的活，打印要叫醒的（桥每 2 分钟调，见 _main_red.py）
   board pr-events                       # 查一遍暂停在「等外部」的条目盯的合并请求（桥每 2 分钟调）；有新动静才改「再看」时间并打印，没有就不出声
   board merged                          # 核对绑定 PR：已合并且不部署转待收口（不代替验收）；要部署的转「等发布」（不算卡住）
+  board deployed-changes <旧版本> <运行版本> <PR号...>  # 只读，返回新版本新增且已合并的 PR 号与提交，供原频道合并补报
   board deployed <提交> [编号...]         # 桥以 <提交> 版本起来后（桥自己会跑）：等发布的条目已含在这次部署里的转「待上线验收」，
                                          #   桥自动派非作者去做上线验收；查不到（gh 失败）的先不动，下次再核
   board link <编号> <卡片链接>             # 给这件事挂一张公开任务卡（Discord 消息链接），board 列表那行末尾出「卡 链接」
@@ -1915,7 +1916,7 @@ def _deploy_contains(repo, merge, deployed):
         return None
     if result.returncode != 0:
         return None
-    return result.stdout.strip() in ("ahead", "identical")
+    return {"ahead": True, "identical": True, "behind": False, "diverged": False}.get(result.stdout.strip())
 
 
 def deployed_changes(previous, current, numbers):
@@ -1926,8 +1927,10 @@ def deployed_changes(previous, current, numbers):
             raw = subprocess.run(["gh", "pr", "view", number, "--repo", repo, "--json", "state,mergeCommit"],
                                  capture_output=True, text=True, check=True, timeout=GH_TIMEOUT)
             pr = json.loads(raw.stdout)
-            merge = (pr.get("mergeCommit") or {}).get("oid", "")
-            if pr.get("state") != "MERGED" or not re.fullmatch(r"[0-9a-f]{40}", merge):
+            if not isinstance(pr, dict) or pr.get("state") != "MERGED" or not isinstance(pr.get("mergeCommit"), dict):
+                continue
+            merge = pr["mergeCommit"].get("oid")
+            if not isinstance(merge, str) or not re.fullmatch(r"[0-9a-f]{40}", merge):
                 continue
             if _deploy_contains(repo, merge, current) and _deploy_contains(repo, merge, previous) is False:
                 result[number] = merge

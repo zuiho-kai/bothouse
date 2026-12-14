@@ -315,12 +315,26 @@ esac
         import board
         from unittest.mock import patch
         from subprocess import CompletedProcess
-        for status,want in [("ahead",True),("identical",True),("behind",False),("diverged",False)]:
+        for status,want in [("ahead",True),("identical",True),("behind",False),("diverged",False),("unknown",None)]:
             with patch.object(board.subprocess,"run",return_value=CompletedProcess([],0,status+"\n",'')) as run:
                 self.assertEqual(board._deploy_contains("o/r","aaa1111","bbb2222"),want)
                 self.assertIn("repos/o/r/compare/aaa1111...bbb2222",run.call_args[0][0])
         with patch.object(board.subprocess,"run",return_value=CompletedProcess([],1,"","boom")):
             self.assertIsNone(board._deploy_contains("o/r","a","b"))
+
+    def test_deployed_changes_requires_a_confirmed_new_merge(self):
+        import board
+        from unittest.mock import patch
+        merge = "a" * 40
+        for state, current, previous, expected in [
+            ("MERGED", True, False, {"42": merge}), ("OPEN", True, False, {}),
+            ("MERGED", False, False, {}), ("MERGED", True, True, {}),
+            ("MERGED", None, False, {}), ("MERGED", True, None, {}),
+        ]:
+            record = json.dumps({"state": state, "mergeCommit": {"oid": merge}})
+            with patch.object(board.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, record)), \
+                    patch.object(board, "_deploy_contains", side_effect=[current, previous]):
+                self.assertEqual(board.deployed_changes("bbbbbbb", "ccccccc", ["42"]), expected)
 
 
 class RelayGeneration(unittest.TestCase):
