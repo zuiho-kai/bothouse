@@ -637,6 +637,11 @@ test('a phone on a home network with global IPv6 is on-link; the same prefix fro
   assert.equal(isOnLink('not an ip', ifaces), false);
 });
 
+test('#3061 PairClient claims under the computer name, not the raw hostname', () => {
+  assert.equal(new PairClient({ file: '/nonexistent/pair-links.json' }).name, computerName());
+  assert.equal(new PairClient({ file: '/nonexistent/pair-links.json', name: 'macbook' }).name, 'macbook');
+});
+
 test('LAN phone: QR opens the page; #2902 the number, cookie and credential are refused in plain http on the Wi-Fi', async t => {
   const ip = lanAddress();
   if (ip === undefined) return t.skip('no private IPv4 on this machine');

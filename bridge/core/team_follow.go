@@ -448,7 +448,9 @@ func queueEscalation(e *Engine, item teamTaskBoardItem, record *followRecord, no
 	if target == nil {
 		return false
 	}
-	id := "goal-escalate-" + followKey(item.ID, record.Version, record.Attempts)
+	// now is in the key: a re-armed escalation of the same version must not reuse a fired job's ID,
+	// which the timer store would silently skip.
+	id := "goal-escalate-" + followKey(item.ID, record.Version, record.Attempts, now.UnixNano())
 	silent := true
 	job := &TimerJob{ID: id, Project: target.name, SessionKey: chat, SessionMode: "new_per_run", ScheduledAt: now, CreatedAt: now, Silent: &silent, OwnerOnly: true, Prompt: escalationPrompt(item, record), Description: fmt.Sprintf("%s%d", goalEscalateDesc, item.ID), ReplyBoard: item.ID, FollowVersion: record.Version}
 	if err := target.timerScheduler.addJob(job, true); err != nil {

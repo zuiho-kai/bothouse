@@ -631,7 +631,14 @@ func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
 	if len(args) > 0 {
 		name = strings.Join(args, " ")
 	}
-	e.startFreshSession(sessions, interactiveKey, msg.SessionKey, name, "用户发了 /new")
+	const reason = "用户发了 /new"
+	if rc, ok := msg.ReplyCtx.(*bridgeReplyCtx); ok && rc.confirmedReset != nil {
+		if !rc.confirmedReset.apply(e, sessions, interactiveKey, msg.SessionKey, name, reason) {
+			return
+		}
+	} else {
+		e.startFreshSession(sessions, interactiveKey, msg.SessionKey, name, reason)
+	}
 	if name != "" {
 		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgNewSessionCreatedName), name))
 	} else {
@@ -650,27 +657,41 @@ func (e *Engine) startFreshSession(sessions *SessionManager, interactiveKey, ses
 	e.cleanupInteractiveState(interactiveKey)
 	slog.Info("cmdNew: cleanup done, creating new session", "session_key", sessionKey)
 
-	// Clear old session's agent session ID so it cannot be resumed
-	old := sessions.GetOrCreateActive(sessionKey)
+	sessions.mu.Lock()
+	fresh, sealFrom := sessions.finishNewSessionLocked(e.agent, sessionKey, name, handoffReason)
+	sessions.mu.Unlock()
+	if sealFrom != "" {
+		go e.sealWriteAhead(sessionKey, sealFrom, fresh)
+	}
+}
+
+// finishNewSessionLocked retires the active conversation of sessionKey and opens
+// a fresh one. sealFrom is the old agent session whose write-ahead the caller
+// seals into fresh after releasing sm.mu (empty when there is none).
+func (sessions *SessionManager) finishNewSessionLocked(agent Agent, sessionKey, name, handoffReason string) (fresh *Session, sealFrom string) {
+	old := sessions.sessions[sessions.activeSession[sessionKey]]
+	if old == nil {
+		old = sessions.createLocked(sessionKey, "default")
+	}
 	oldAgentID := old.GetAgentSessionID()
 	pendingFrom, pendingReason := old.TakeHandoffFrom() // /new twice before a turn
 	old.SetAgentSessionID("", "")
 	old.ClearHistory()
-	sessions.Save()
 
-	fresh := sessions.NewSession(sessionKey, name)
+	fresh = sessions.createLocked(sessionKey, name)
 	// maomao fork: the fresh context inherits the old transcript's tail. The
 	// channel backfill keeps its own window: a message marked seen may never
 	// have reached the old context (dropped from the queue by this /new).
-	if _, ok := e.agent.(SessionHandoffReader); ok {
+	if _, ok := agent.(SessionHandoffReader); ok {
 		if oldAgentID != "" && oldAgentID != ContinueSession {
 			fresh.SetHandoffFrom(oldAgentID, handoffReason)
-			go e.sealWriteAhead(sessionKey, oldAgentID, fresh)
+			sealFrom = oldAgentID
 		} else if pendingFrom != "" {
 			fresh.SetHandoffFrom(pendingFrom, pendingReason)
 		}
-		sessions.Save()
 	}
+	sessions.saveLocked()
+	return fresh, sealFrom
 }
 
 // applySessionFilter conditionally filters agent sessions based on the

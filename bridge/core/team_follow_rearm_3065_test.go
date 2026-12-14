@@ -110,3 +110,31 @@ func TestGoalEscalationVoidOnStop3065(t *testing.T) {
 		t.Fatalf("stopped goal escalated again: %d", n)
 	}
 }
+
+// a, same version) A drop that does not change the version (here: the record was paused while
+// queued) must re-arm with a new job ID; the timer store skips an ID it already holds.
+func TestGoalEscalationRearmsSameVersion3065(t *testing.T) {
+	r, _, _, _ := rearmRig(t)
+	old := r.escalations()[0]
+	setPaused := func(paused bool) {
+		if err := followTransaction(r.dir, func(book followBook) bool { book[2496].Paused = paused; return true }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPaused(true)
+	if !followSuperseded(r.roles[old.Project], old, false) {
+		t.Fatal("escalation must be dropped while the record is paused")
+	}
+	setPaused(false)
+	r.pass(310)
+	esc := r.escalations()
+	if len(esc) != 2 || esc[1].ID == old.ID {
+		t.Fatalf("same-version re-arm: want a second escalation with a new ID, got %d", len(esc))
+	}
+	if rec := r.record(2496); rec.Version != old.FollowVersion || rec.EscalationID != esc[1].ID {
+		t.Fatalf("re-arm must stay on the same version and point at the new job, got version=%q id=%q", rec.Version, rec.EscalationID)
+	}
+	if followSuperseded(r.roles[esc[1].Project], esc[1], true) || !followSuperseded(r.roles[esc[1].Project], esc[1], true) {
+		t.Fatal("the re-armed escalation must be delivered exactly once")
+	}
+}
