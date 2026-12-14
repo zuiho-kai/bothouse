@@ -4,7 +4,8 @@ const zh = {
   welcomeEyebrow: '给 AI 伙伴一个家', welcomeTitle: '从这里，成为一支队伍。',
   welcomeIntro: '接上你常用的聊天软件，让有名字、有记忆的 AI 伙伴住进来。',
   teamCliNames: 'Claude、Codex、DSH（DeepSeek Harness）、MiniMax',
-  lightStyle: '浅色风格', yellowStyle: '黄白明亮', darkStyle: '深色风格', switchStyle: '切换向导风格',
+  lightStyle: '浅色', yellowStyle: '暖橙浅色', darkStyle: '深色', switchStyle: '切换向导风格',
+  qqAddressHint: '从 NapCat 网络配置复制，例如 ws://127.0.0.1:3001',
   title: 'bothouse 安装向导',
   subtitle: '平台 → 机器人 → 本机工具 → 人设 → 谁来接话 → 自动选人。其余全部用默认值。',
   steps: ['平台', '机器人', '本机工具', '人设', '谁来接话', '自动选人', '完成'],
@@ -89,7 +90,7 @@ const zh = {
   participation: '群聊参与方式',
   addressedMode: '仅被点名时回复（推荐，不用装模型）',
   legacyMode: '关闭分流（沿用各机器人设置）',
-  addressedHint: '群聊里 @ 谁谁回（Discord 也可回复它的消息）；没点名的话没人回。私聊和交接照常。什么都不用另装，以后想让角色自己判断该谁回，再到管理面板「闸门」页选「智能判断」。',
+  addressedHint: '群聊里点名谁就由谁回复，Discord 也可以直接回复它的消息。私聊和交接照常。以后需要自动选择角色时，在「接话设置」中选「智能判断」。',
   gateEnabled: '智能判断：没点名的话也由自动选人模型挑一个角色回（要本机跑一个小模型）',
   gateOnHint: '下一页填自动选人模型，推荐一键填我们在用的 Qwen3.5-4B（本机跑，免费）。先跳过也行：没填时没点名的话都由默认负责人回。',
   gateOffHint: '关闭后沿用各机器人的回复设置，可能多个角色同时回话；这不是安静模式。自定义 gate URL 保留。',
@@ -134,7 +135,8 @@ const en: Texts = {
   welcomeEyebrow: 'A HOME FOR YOUR AIs', welcomeTitle: 'Your team starts here.',
   welcomeIntro: 'Connect your favorite chat app. Give your AI teammates a name, a memory, and a home.',
   teamCliNames: 'Claude, Codex, DSH (DeepSeek Harness), MiniMax',
-  lightStyle: 'Light style', yellowStyle: 'Bright yellow-white', darkStyle: 'Dark style', switchStyle: 'Switch wizard style',
+  lightStyle: 'Light', yellowStyle: 'Warm orange', darkStyle: 'Dark', switchStyle: 'Switch wizard style',
+  qqAddressHint: 'Copy from NapCat network settings, e.g. ws://127.0.0.1:3001',
   title: 'bothouse setup wizard',
   subtitle: 'Platform → bots → local CLI → persona → who replies → auto-router. Everything else uses defaults.',
   steps: ['Platform', 'Bots', 'Local CLI', 'Persona', 'Who replies', 'Auto-router', 'Done'],
@@ -261,7 +263,8 @@ const ja: Texts = {
   welcomeEyebrow: 'AI 仲間のための家', welcomeTitle: 'ここから、ひとつのチームに。',
   welcomeIntro: 'いつものチャットに、名前と記憶を持つ AI 仲間を迎えましょう。',
   teamCliNames: 'Claude、Codex、DSH（DeepSeek Harness）、MiniMax',
-  lightStyle: 'ライトスタイル', yellowStyle: 'イエローホワイト', darkStyle: 'ダークスタイル', switchStyle: 'ウィザードのスタイルを切り替え',
+  lightStyle: 'ライト', yellowStyle: 'ウォームオレンジ', darkStyle: 'ダーク', switchStyle: 'ウィザードのスタイルを切り替え',
+  qqAddressHint: 'NapCat のネットワーク設定からコピー（例 ws://127.0.0.1:3001）',
   title: 'bothouse セットアップウィザード',
   subtitle: 'プラットフォーム → ボット → ロールごとのローカル CLI → ペルソナ → 誰が答えるか → 自動振り分け。それ以外はすべて既定値です。',
   steps: ['プラットフォーム', 'ボット', 'ローカル CLI', 'ペルソナ', '誰が答えるか', '自動振り分け', '完了'],
@@ -421,7 +424,8 @@ export const keptLangLabel = (T: Texts, p: { reply_language?: string; reply_lang
 
 // Persona / avatar library and packs (components/library, pages/Library) — shared by the wizard's persona step and the Library page.
 const libZh = {
-  title: '角色库', subtitle: '人设和头像按「包」组织：默认包、你装的包、「我的」。同名时「我的」优先。',
+  title: '角色库', subtitle: '选择角色的说话方式和头像，也可以复制一份再改。',
+  sourceLabel: '来源', trustHint: '只从信任的作者下载。加密连接不保证内容可信，安装前请核对来源、许可和人设里的指令。',
   tabPersonas: '人设', tabAvatars: '头像', tabPacks: '包',
   newPersona: '新建人设', edit: '编辑', copy: '复制', remove: '删除', hide: '隐藏', show: '重新显示', reset: '恢复默认',
   showHidden: '显示已隐藏的', hiddenTag: '已隐藏', editedTag: '已改', inUse: '在用：', packTag: '来自 {pack}',
@@ -445,7 +449,8 @@ const libZh = {
 };
 type LibTexts = Record<keyof typeof libZh, string>;
 const libEn: LibTexts = {
-  title: 'Library', subtitle: 'Personas and avatars come in packs: the default pack, packs you installed, and "Mine". "Mine" wins on the same name.',
+  title: 'Library', subtitle: 'Choose a persona and avatar, or make a copy to edit.',
+  sourceLabel: 'Source', trustHint: 'Download only from trusted authors. HTTPS does not verify content. Check the source, license and persona instructions before installing.',
   tabPersonas: 'Personas', tabAvatars: 'Avatars', tabPacks: 'Packs',
   newPersona: 'New persona', edit: 'Edit', copy: 'Copy', remove: 'Delete', hide: 'Hide', show: 'Show again', reset: 'Restore default',
   showHidden: 'Show hidden', hiddenTag: 'hidden', editedTag: 'edited', inUse: 'In use: ', packTag: 'from {pack}',
@@ -468,7 +473,8 @@ const libEn: LibTexts = {
   personaCount: '{n} personas', avatarCount: '{n} avatars', loading: 'Loading…', loadFailed: 'Could not load: {error}',
 };
 const libJa: LibTexts = {
-  title: 'ライブラリ', subtitle: 'ペルソナとアイコンは「パック」単位：既定パック、入れたパック、「マイ」。同名なら「マイ」が優先。',
+  title: 'ライブラリ', subtitle: '話し方やアイコンを選び、コピーして編集できます。',
+  sourceLabel: '入手元', trustHint: '信頼できる作者のものだけを入手してください。HTTPS は内容を保証しません。導入前に配布元、ライセンス、指示を確認してください。',
   tabPersonas: 'ペルソナ', tabAvatars: 'アイコン', tabPacks: 'パック',
   newPersona: '新規ペルソナ', edit: '編集', copy: '複製', remove: '削除', hide: '非表示', show: '再表示', reset: '既定に戻す',
   showHidden: '非表示も表示', hiddenTag: '非表示', editedTag: '編集済み', inUse: '使用中：', packTag: '{pack} から',

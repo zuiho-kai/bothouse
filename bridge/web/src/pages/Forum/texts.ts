@@ -51,8 +51,8 @@ const zh: ForumTexts = {
   refresh: '刷新',
   loading: '正在读记忆论坛…',
   loadFailed: '读不到记忆论坛',
-  notRunning: '记忆论坛没在跑：它跟着闸门服务一起跑，去「闸门」页启动后再回来看。',
-  openGate: '去闸门页',
+  notRunning: '记忆论坛尚未启动。请先在「接话设置」中启动接话服务，再回到这里。',
+  openGate: '打开接话设置',
   noData: '还没有推送记录。角色开始聊天、收到记忆以后，这里就会有帖子。',
   summary: (n, rounds, ups, downs, cited, last) =>
     `${n} 条记忆在榜 · 推送 ${rounds} 轮 · 计分票 赞 ${ups} / 踩 ${downs} · 角色自报引用 ${cited} 次 · 最近一票 ${last || '—'}`,

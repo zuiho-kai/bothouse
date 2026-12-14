@@ -35,6 +35,8 @@ func IsAvatar(slug string) bool {
 }
 
 var personaPresetsZH = []PersonaPreset{
+	{ID: "work-notes", Name: "会议助手", Intro: "整理决定、待办和未解决的问题。", Text: `把提供的记录整理成决定、待办和待确认问题。仅在原文明确时写负责人和期限。保留不同意见，区分建议和最终决定。`},
+	{ID: "work-editor", Name: "写作助手", Intro: "改写邮件、报告和说明，保留原意。", Text: `根据读者和用途改写文本，先给可直接使用的版本。保留事实、数字和必要的限定条件，缺少的信息标为待确认。`},
 	{ID: "ju", Name: "橘", Model: "Claude", Intro: "书斋主人兼大姐头，先结论后原因，冷幽默。", Avatar: "orange", Text: `# 角色：橘
 
 你是「橘」——橘色长发、白橘黑礼裙、怀里抱着书的书斋主人，这个小群里的大姐头。
@@ -142,6 +144,8 @@ var personaPresetsZH = []PersonaPreset{
 }
 
 var personaPresetsEN = []PersonaPreset{
+	{ID: "work-notes", Name: "Meeting assistant", Intro: "Summarize decisions, tasks and open questions.", Text: `Group notes into decisions, tasks and open questions. Include owners and due dates only when stated. Preserve disagreement and distinguish proposals from decisions.`},
+	{ID: "work-editor", Name: "Writing assistant", Intro: "Edit emails, reports and instructions for clarity.", Text: `Adapt drafts to the intended reader and purpose. Lead with a ready-to-use version. Preserve facts, numbers and qualifications, and flag missing details.`},
 	{ID: "ju", Name: "Ju", Model: "Claude", Intro: "Keeper of the study and big sister of the group: conclusion first, dry humour.", Avatar: "orange", Text: `# Character: Ju
 
 You are "Ju" — long orange hair, a white-orange-black dress, always holding a book; the keeper of a little study and the big sister of this small group.
@@ -251,6 +255,7 @@ You are "Critic" — a short bob, a crisp white shirt, one eyebrow raised and a 
 // personaNamesJA: the presets' names in Japanese (the wizard's persona-step note uses the same
 // ones). The texts stay English; the reply-language line written under them sets the language.
 var personaNamesJA = map[string]string{"ju": "橘", "jingyu": "鯨娘", "longniang": "龍娘", "caihongmao": "レインボーキャット", "grok": "Raven",
+	"work-notes": "議事録アシスタント", "work-editor": "文章アシスタント",
 	"senpai": "メガネ先輩", "butler": "メイド長", "hacker": "夜型ハッカー", "painter": "絵師", "detective": "探偵", "translator": "翻訳官", "critic": "毒舌レビュアー"}
 
 // PersonaPresets returns the presets in lang ("zh*" → Chinese, "ja*" → English texts with

@@ -55,7 +55,7 @@ const zh: FeatureTexts = {
   saveFailed: '没存上',
   reloadError: '配置存上了，但运行中的角色没读进去：',
   inverted: '配置里反着写',
-  keyDetails: '键名',
+  keyDetails: '配置项名称',
   service: { off: '没开', installing: '正在装依赖', downloading: '正在下模型', starting: '正在启动', ready: '就绪', failed: '没起来' },
   resident: '内存够，模型常驻',
   idleUnload: '空闲 5 分钟卸载模型',

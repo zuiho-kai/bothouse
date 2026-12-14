@@ -12,6 +12,9 @@ import { LibraryAvatar } from './LibraryAvatar';
 export function PackManager({ lib, lang, T, reload }: { lib: Library; lang: string; T: LibraryTexts; reload: () => void }) {
   const [preview, setPreview] = useState<PackPreview | null>(null);
   const [url, setURL] = useState('');
+  const [source, setSource] = useState('');
+  const address = URL.canParse(url) ? new URL(url) : null;
+  const origin = address?.protocol === 'https:' && !address.username && !address.password ? address.origin : '';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
@@ -53,12 +56,14 @@ export function PackManager({ lib, lang, T, reload }: { lib: Library; lang: stri
 
       <section className="space-y-2">
         <h3 className="text-sm font-semibold">{T.install}</h3>
+        <p className="text-xs text-ink-soft">{T.trustHint}</p>
+        {origin && <p className="break-all text-sm" role="status">{T.sourceLabel} · {origin}</p>}
         <div className="flex flex-wrap items-end gap-2">
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => file.current?.click()} data-testid="pack-file-btn"><PackagePlus size={14} />{T.installFile}</Button>
           <input ref={file} type="file" accept=".zip,application/zip" className="hidden" data-testid="pack-file"
-            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(async () => setPreview(await previewPackFile(lang, f))); }} />
+            onChange={(e) => { const fileToOpen = e.target.files?.[0]; e.target.value = ''; if (fileToOpen) run(async () => { setSource(fileToOpen.name); setPreview(await previewPackFile(lang, fileToOpen)); }); }} />
           <div className="flex-1 min-w-[16rem]"><Input placeholder={T.installURL} value={url} onChange={(e) => setURL(e.target.value)} data-testid="pack-url" /></div>
-          <Button size="sm" variant="secondary" disabled={busy || !/^https:\/\//.test(url)} onClick={() => run(async () => setPreview(await previewPackURL(lang, url)))} data-testid="pack-url-preview">{T.previewBtn}</Button>
+          <Button size="sm" variant="secondary" disabled={busy || !origin} onClick={() => run(async () => { setSource(origin); setPreview(await previewPackURL(lang, url.trim())); })} data-testid="pack-url-preview">{T.previewBtn}</Button>
           <Button size="sm" variant="secondary" onClick={() => setExporting(true)} data-testid="pack-export-btn"><Download size={14} />{T.exportBtn}</Button>
         </div>
         {note && <p className="text-sm text-green-600" role="status">{note}</p>}
@@ -68,6 +73,8 @@ export function PackManager({ lib, lang, T, reload }: { lib: Library; lang: stri
       <Modal open={!!preview} onClose={() => setPreview(null)} title={preview ? fmt(T.previewTitle, { name: preview.manifest.name }) : ''} className="max-w-2xl">
         {preview && (
           <div className="space-y-3 max-h-[70vh] overflow-y-auto" data-testid="pack-preview">
+            <p className="break-all text-sm">{T.sourceLabel} · {source}</p>
+            <p className="text-xs text-ink-soft">{T.trustHint}</p>
             <p className="text-xs text-gray-500">{[preview.manifest.id, preview.manifest.version && `v${preview.manifest.version}`, preview.manifest.author, preview.manifest.license, preview.manifest.description].filter(Boolean).join(' · ')}</p>
             {preview.replaces !== undefined && preview.replaces !== '' && <p className="text-sm text-amber-600">{fmt(T.replaces, { version: preview.replaces })}</p>}
             {!!preview.conflicts?.length && <p className="text-sm text-amber-600">{T.conflicts}{preview.conflicts.join('、')}</p>}
