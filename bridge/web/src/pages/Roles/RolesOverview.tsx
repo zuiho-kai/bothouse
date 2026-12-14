@@ -147,7 +147,7 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
         {dshLine && <span>{dshStatus(summary!) === 'running' ? summary!.standalone ? t('dsh.channelsConnected', '本机频道已接入') : t('dsh.connected', 'DSH 已接入') : t('dsh.installed', 'DSH 已安装')}</span>}
         {projectsKnown && !adminError && projects.length === 0 && (
           <span className="inline-flex items-center gap-1 text-ink-mute" data-testid="roles-no-bridge-projects">
-            <FolderKanban size={12} /><span>{t('dsh.noBridgeProjects', '暂无桥接项目')}</span><span aria-hidden>·</span><span>{t('dsh.addBridgeProjectHint', '可使用右上角按钮添加桥接项目。')}</span>
+            <FolderKanban size={12} /><span>{t('dsh.noBridgeProjects', '暂无角色')}</span><span aria-hidden>·</span><span>{t('dsh.addBridgeProjectHint', '可使用右上角按钮添加角色。')}</span>
           </span>
         )}
       </div>

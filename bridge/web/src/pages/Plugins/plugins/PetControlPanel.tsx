@@ -338,7 +338,7 @@ export function PetControlPanel({
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <span className="text-xs font-medium text-ink">{pack.name}</span>
-                        <span className="ml-2 text-[10px] text-ink-mute">约 {Math.round(pack.bytes / 1e6)} MB · {pack.license}</span>
+                        <span className="ml-2 text-[10px] text-ink-mute">约 {Math.round(pack.bytes / 1e6)} MB</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <button

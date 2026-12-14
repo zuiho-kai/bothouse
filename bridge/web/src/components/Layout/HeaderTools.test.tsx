@@ -34,6 +34,13 @@ const addLink = (c: HTMLElement) => c.querySelector('a[href="/setup?add=1"][titl
 const refresh = (c: HTMLElement) => c.querySelector('header > button[aria-label="common.refresh"]');
 
 describe('top bar page tools', () => {
+  it('shows the primary navigation and launcher from the small tablet breakpoint', async () => {
+    const header = await renderHeader('/sessions');
+    expect(header.querySelector('nav')?.classList.contains('sm:flex')).toBe(true);
+    expect(header.querySelector('[data-testid=launcher-button]')?.parentElement?.classList.contains('sm:block')).toBe(true);
+    expect(header.querySelector('[data-testid=header-page-title]')?.classList.contains('sm:hidden')).toBe(true);
+  });
+
   it('drops the add shortcut and refresh icon on the roles page', async () => {
     const c = await renderHeader('/roles');
     expect(addLink(c)).toBeNull();

@@ -1,5 +1,6 @@
 {
   "qq": {
+    "nameExample": "Elige un nombre como qq-helper, distinto del número de QQ y del AppID.",
     "fillAboveFirst": "Primero escribe arriba el ID del nuevo rol y elige un tipo de agente; después podrás añadir la plataforma.",
     "setupTitle": "Conectar QQ",
     "setupHint": "Usa una conexión OneBot / NapCat existente o credenciales del bot oficial. Guardar no verifica la conexión.",
@@ -671,9 +672,9 @@
     "language": "Idioma de los avisos del bot",
     "languageAuto": "Detección automática",
     "languageHint": "Solo cambia los avisos de inicio, progreso y error que el bot envía al chat. El idioma del panel web se cambia arriba a la derecha; vacío significa detección automática.",
-    "instantGroupTitle": "Se guarda al instante",
+    "instantGroupTitle": "Apariencia e inicio · Guardado automático",
     "instantGroupHint": "Los cambios de este grupo se guardan al pulsarlos; no hace falta el botón de abajo.",
-    "batchGroupTitle": "Se guarda junto",
+    "batchGroupTitle": "Respuestas, límites, revisiones y registros · Guardar juntos",
     "batchGroupHint": "Los cambios siguientes no se aplican hasta usar el botón de guardar al final.",
     "title": "Ajustes globales",
     "general": "General",
@@ -713,6 +714,7 @@
     "avatarStyleChibi": "Set chibi"
   },
   "globalProviders": {
+    "switchModel": "Cambiar modelo en Roles",
     "title": "Gestión de proveedores",
     "subtitle": "Administra proveedores de API compartidos globalmente entre todos los proyectos",
     "add": "Agregar proveedor",
@@ -868,6 +870,7 @@
     "openPlugins": "Abrir Plugins"
   },
   "usage": {
+    "firstUse": "Sin registros. Actualiza tras recibir la primera respuesta de un rol.",
     "quickFilters": "Filtros rápidos",
     "presetToday": "Hoy",
     "presetThisWeek": "Esta semana",

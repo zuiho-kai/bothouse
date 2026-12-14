@@ -118,7 +118,7 @@ export default function SetupWizard() {
     readDSHDraft() ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' ? platformParam : addMode ? '' : 'discord');
   // QQ: NapCat's forward WebSocket; the test is a dry run of the request (nothing written)
   // http_url / share_session_in_channel are the two fields the step did not send before (#710 件 5)
-  const [qq, setQQ] = useState({ ws_url: 'ws://127.0.0.1:3001', token: '', clear_token: false, allow_from: '', http_url: '', share_session_in_channel: false });
+  const [qq, setQQ] = useState({ ws_url: '', token: '', clear_token: false, allow_from: '', http_url: '', share_session_in_channel: false });
   const [qqTest, setQQTest] = useState<{ running: boolean; key?: string; ok?: boolean; message?: string; fix?: string; nickname?: string; note?: string }>({ running: false });
   const qqKey = JSON.stringify(qq);
   const latestQQKey = useRef(qqKey);
@@ -869,7 +869,7 @@ export default function SetupWizard() {
                 「QQ 官方机器人」, read as the page title. The official bot (AppID from q.qq.com) is the switch at the bottom. */}
             <h3 className="font-semibold" data-testid="qq-title">{T.qqTitle}</h3>
             <p className="text-xs text-gray-500">{T.qqNote}</p>
-            <Input label={T.qqWSURL} value={qq.ws_url} data-testid="qq-ws-url" onChange={(e) => {
+            <Input label={T.qqWSURL} placeholder={T.qqAddressHint} value={qq.ws_url} data-testid="qq-ws-url" onChange={(e) => {
               setQQ({ ...qq, ws_url: e.target.value });
               patchRole(roles[0].key, { reuse_project: undefined, existingWorkDir: undefined, existingPersona: undefined, editPersona: false });
             }} />
@@ -878,10 +878,10 @@ export default function SetupWizard() {
               <input type="checkbox" data-testid="qq-clear-token" checked={qq.clear_token}
                 onChange={(e) => setQQ({ ...qq, clear_token: e.target.checked, token: '' })} />{T.qqClearToken}
             </label>
-            <Input label={T.qqAllowFrom} placeholder="12345678" value={qq.allow_from} data-testid="qq-allow-from" onChange={(e) => setQQ({ ...qq, allow_from: e.target.value })} />
+            <Input label={T.qqAllowFrom} value={qq.allow_from} data-testid="qq-allow-from" onChange={(e) => setQQ({ ...qq, allow_from: e.target.value })} />
             {/* the two keys the panel (PATCH /projects/{name}/qq/settings) used to be the only
                 way in; both optional, so an empty field keeps what is already saved (#710 件 5) */}
-            <Input label={`${T.qqHTTPURL} (${T.qqOptional})`} placeholder="http://127.0.0.1:3000" value={qq.http_url} data-testid="qq-http-url" onChange={(e) => setQQ({ ...qq, http_url: e.target.value })} />
+            <Input label={`${T.qqHTTPURL} (${T.qqOptional})`} value={qq.http_url} data-testid="qq-http-url" onChange={(e) => setQQ({ ...qq, http_url: e.target.value })} />
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={qq.share_session_in_channel} data-testid="qq-share-session"
                 onChange={(e) => setQQ({ ...qq, share_session_in_channel: e.target.checked })} />{T.qqShareSession}

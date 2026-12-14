@@ -152,7 +152,10 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
   };
 
   const jumpTo = (id: string) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const target = document.getElementById(id);
+    const group = target?.closest('details');
+    if (group) group.open = true;
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const entryCls = 'flex items-center gap-2.5 rounded-card bg-surface px-3.5 py-2.5 text-left ring-1 ring-hairline transition-colors hover:ring-accent/50';

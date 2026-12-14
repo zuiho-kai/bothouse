@@ -540,7 +540,8 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
       )}
 
       {/* 4. Image Pack Adapters & Upstream Repositories Catalog Section */}
-      <div className="mt-8 pt-6 border-t border-hairline space-y-4" data-testid="pet-packs-catalog-section">
+      <details className="mt-4 pt-4 border-t border-hairline space-y-4" data-testid="pet-packs-catalog-section">
+        <summary className="cursor-pointer text-sm font-semibold text-ink">管理形象包 · 已安装 {installedPacks.length} 个</summary>
         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h4 className="text-sm font-bold text-ink flex items-center gap-2">
@@ -604,7 +605,7 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
         </div>
 
         <PetPackSources showcase={petShowcase} onChanged={onPetPacksChanged} disabled={bindingsDisabled} />
-      </div>
+      </details>
 
       {/* 5. Plugin Footer Specification */}
       <div className="mt-4 rounded-lg border border-hairline bg-surface-sunken/40 p-3.5 text-xs text-ink-soft flex flex-col gap-1.5">

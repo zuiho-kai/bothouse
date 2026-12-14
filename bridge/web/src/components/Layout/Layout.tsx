@@ -49,7 +49,7 @@ function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string
         { label: '桌宠与插件', to: '/plugins' },
         { label: '技能', to: '/skills' },
         ...(imageGenReady ? [{ label: '生图', to: '/image-gen' }] : []),
-        { label: '接话（闸门）', to: '/gate' },
+        { label: '接话设置', to: '/gate' },
         { label: '频道隔离', to: '/isolation' },
       ],
     };
