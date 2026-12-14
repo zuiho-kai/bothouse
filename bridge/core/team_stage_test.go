@@ -13,6 +13,9 @@ func TestWorkspaceStageEvidence3106(t *testing.T) {
 	for input, want := range map[string]MsgKey{
 		"甲组已查完清单，正在核对原始记录。":       MsgStagePrepared,
 		"乙组已整理完样本，正在比对数量。":        MsgStagePrepared,
+		"资料已整理完，等待交叉核对。":          MsgStagePrepared,
+		"资料已整理完了吗？":               "",
+		"正在确认资料是否已整理完":            "",
 		"推了分支 debug：构建失败":         "",
 		"后台在跑 构建失败复现":             "",
 		"编译通过，检查通过":               "",
