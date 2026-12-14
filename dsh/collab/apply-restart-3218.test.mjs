@@ -3,16 +3,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { Bridge } from './bridge.mjs';
 
+const WINDOWS = process.platform === 'win32';
+
+/**
+ * Windows runs no shebang script, and Node refuses to spawn a .cmd without a shell. There the bridge still finds
+ * bothouse.exe on PATH (a placeholder file), and the spawn of it is turned into node running the same stand-in script,
+ * so the apply goes through a real child process on every platform.
+ */
+function onWindowsRunScript(script) {
+  if (!WINDOWS) return () => {};
+  const real = childProcess.spawn;
+  childProcess.spawn = (cmd, args, opts) => basename(String(cmd)).toLowerCase() === 'bothouse.exe'
+    ? real(process.execPath, [script, ...args], opts)
+    : real(cmd, args, opts);
+  syncBuiltinESMExports();
+  return () => { childProcess.spawn = real; syncBuiltinESMExports(); };
+}
+
 /** A stand-in bothouse: reads the apply request, then writes the change the real one would. */
-function fakeBinary(dir, mode) {
-  const bin = join(dir, 'bothouse');
-  writeFileSync(bin, `#!${process.execPath}
-const fs = require('fs');
+function fakeBinary(dir) {
+  const script = join(dir, 'fake-bothouse.cjs');
+  writeFileSync(script, `const fs = require('fs');
 let input = '';
 process.stdin.on('data', c => { input += c; });
 process.stdin.on('end', () => {
@@ -23,8 +41,10 @@ process.stdin.on('end', () => {
   fs.writeFileSync(file, text);
   process.stdout.write(JSON.stringify({ saved: true, steps: [], warnings: [] }));
 });
-`, { mode: 0o755 });
-  return bin;
+`);
+  if (WINDOWS) writeFileSync(join(dir, 'bothouse.exe'), '');
+  else writeFileSync(join(dir, 'bothouse'), `#!${process.execPath}\nrequire(${JSON.stringify(script)});\n`, { mode: 0o755 });
+  return script;
 }
 
 /** A stand-in management API; records every POST, answers status. */
@@ -45,7 +65,7 @@ async function applyWith(mode) {
   const api = await fakeManagement();
   const port = new URL(api.url).port;
   writeFileSync(configFile, `[management]\nenabled = true\nhost = "127.0.0.1"\nport = ${port}\ntoken = "t"\n\n[[projects]]\n  name = "m-old"\n`);
-  fakeBinary(dir, mode);
+  const restoreSpawn = onWindowsRunScript(fakeBinary(dir));
   const b = new Bridge({
     dataDir: dir, configFile, origin: () => api.url, token: 't',
     members: () => [{ id: 'm-old', name: 'Old' }, { id: 'm-new', name: 'New' }],
@@ -58,6 +78,7 @@ async function applyWith(mode) {
   try {
     await b.apply();
   } finally {
+    restoreSpawn();
     api.close();
   }
   return { calls: api.calls, started, config: readFileSync(configFile, 'utf8') };
