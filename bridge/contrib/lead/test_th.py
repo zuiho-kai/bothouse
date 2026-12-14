@@ -369,7 +369,16 @@ class ThTest(unittest.TestCase):
     def test_give_separates_the_decision_source_from_proposed_allocations(self):
         path = self.root / 'allocation.md'
         words = '给我做一个活动计划，只有一小时，讲解和练习的时间你定。'
-        self.request(path, words, '讲解25分钟，练习35分钟')
+        for acceptance, short, title in [('讲解25分钟，练习35分钟', '计划', '做一个活动计划'),
+                                         ('总计60分钟', '10/40/10', '做一个活动计划'),
+                                         ('讲解和练习', '计划', '做一个活动计划，00–25分钟讲解')]:
+            self.request(path, words, acceptance)
+            result = self.th('give', '--notes', str(path), '--short', short, title)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('先咨询再定分配', result.stderr)
+            self.assertFalse(self.board())
+            self.assertFalse(self.bridge_calls())
+        self.request(path, words, '讲解和练习合计60分钟')
         result = self.th('give', '--notes', str(path), '做一个活动计划')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('不承诺尚待取舍的方案', result.stdout)
@@ -379,7 +388,14 @@ class ThTest(unittest.TestCase):
         self.assertIn('【决策依据·用户原话】\n' + words, before)
         self.assertIn('先咨询再定分配', before)
         self.assertNotIn('25分钟', before)
-        self.assertIn('讲解25分钟，练习35分钟', after)
+        self.assertIn('讲解和练习合计60分钟', after)
+
+    def test_give_preserves_existing_time_limits_and_unrelated_numbers(self):
+        path = self.root / 'limits.md'
+        words = '给我做一个活动计划，二十分钟，讲解五分钟，余下时间你定。'
+        self.request(path, words, '讲解5分钟，总时长20分钟，手机宽度390，音量32')
+        result = self.th('give', '--notes', str(path), '做一个活动计划')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_give_still_wakes_the_workspace_when_the_export_fails(self):
         p, r = self.give_one()  # 没有会话记录文件，导出不出东西

@@ -146,10 +146,10 @@ def verified_turns(chat, text):
         die(f"无法核对频道真人消息（{type(error).__name__}），未派活", EXIT_CONFIG)
 
 
-def approve_or_die(path, text, chat, task):
+def approve_or_die(path, text, chat, task, short=None):
     turns = verified_turns(chat, text)
     try:
-        mode, source = _dispatch.check(text, task, turns, _grams)
+        mode, source = _dispatch.check(text, task, turns, _grams, short)
     except ValueError as error:
         die(f"任务文件 {path} 不收：{error}", EXIT_CONFIG)
     why = _approve.check(text, [turns[-1][1]])
@@ -464,7 +464,7 @@ def give(argv):
     # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
-    boundary = approve_or_die(path, raw_task, chat, task)
+    boundary = approve_or_die(path, raw_task, chat, task, short)
     gid, auto_goal = pick_goal(goal, chat)
     same = clash(chat, task, Path(path).read_text(encoding="utf-8"))
     if same:

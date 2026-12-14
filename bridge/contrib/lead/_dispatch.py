@@ -105,7 +105,32 @@ def same_subject(source, task, grams):
     return source == task or bool(common and (min(len(left), len(right)) == 1 or len(common) >= 2))
 
 
-def check(text, task, turns, grams):
+DELEGATED_TIME = re.compile(r'(?:时间|时长|节奏|分配|取舍|安排).{0,10}?你(?:来|自己|自行|看着)?(?:决?定|分配|安排|取舍|拍板)')
+DURATION = re.compile(r'(\d+(?:\.\d+)?|[一二两三四五六七八九十]+)\s*(小时|分钟|秒钟?)')
+SPLIT = re.compile(r'\d+(?:\s*[/+：:]\s*\d+){2,}|\d+\s*[-–—至~]\s*\d+\s*(?:分钟|秒|小时)')
+
+
+def durations(text):
+    values = set()
+    for number, unit in DURATION.findall(text):
+        if not number[0].isdigit():
+            digits = number.translate(str.maketrans('一二两三四五六七八九', '1223456789'))
+            tens, separator, ones = digits.partition('十')
+            if '十' in ones:
+                continue
+            number = (tens or '1') + (ones or '0') if separator else digits
+        values.add(float(number) * {'小时': 3600, '分钟': 60, '秒': 1, '秒钟': 1}[unit])
+    return values
+
+
+def check_allocation(source, draft):
+    if not DELEGATED_TIME.search(source) or not DURATION.search(source):
+        return
+    if durations(draft) - durations(source) or set(SPLIT.findall(draft)) - set(SPLIT.findall(source)):
+        raise ValueError('用户把时间取舍交给执行方。标题、简称和验收稿只写原话的限制与目标，去掉新增分段，先咨询再定分配。未建单，可修正后重交')
+
+
+def check(text, task, turns, grams, short=''):
     if not turns or not _source.is_user('用户', turns[-1][0]):
         raise ValueError('没有可核实的本轮真人正文，图片、点名和内部建议不能派活')
     latest, reply, project = turns[-1]
@@ -139,6 +164,7 @@ def check(text, task, turns, grams):
     mode = scope(source, approved)
     if not mode or not same_subject(source, task, grams):
         raise ValueError('真人请求或被回复提议与派活内容不符，不能借用其他事项的同意')
+    check_allocation(source, '\n'.join((task, short or '', _approve.section(text, '验收标准'))))
     if mode == 'read':
         request = task + '\n' + text.replace(quote, '', 1)
         if not READ.search(task) or ACTION.search(NEGATIVE.sub('', request)):
