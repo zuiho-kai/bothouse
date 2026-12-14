@@ -16,23 +16,26 @@ import (
 	"github.com/chenhg5/cc-connect/core/team"
 )
 
-const followInterval = 30 * time.Minute
+const (
+	followInterval   = 30 * time.Minute
+	goalEscalateDesc = "目标升级 #"
+)
 
 // followNow is the clock for goal events (tests replay an incident on a fixed timeline).
 var followNow = time.Now
 
 type followRecord struct {
-	StepKey, WorkKey                              string
-	IdleRounds                                    int
-	Snapshots                                     map[int]string
-	Owner, Version, Snapshot, Pending, LastNotice string
-	Reason, Result, Failure, Risk, Decision       string
-	Plan, Actor                                   string
-	Due, Checked, LastProgress, Started           time.Time
-	Attempts, Failures                            int
-	Paused, Escalated                             bool
-	Promises                                      []followPromiseRecord
-	Seen                                          []string
+	StepKey, WorkKey                                            string
+	IdleRounds                                                  int
+	Snapshots                                                   map[int]string
+	Owner, Version, Snapshot, Pending, EscalationID, LastNotice string
+	Reason, Result, Failure, Risk, Decision                     string
+	Plan, Actor                                                 string
+	Due, Checked, LastProgress, Started                         time.Time
+	Attempts, Failures                                          int
+	Paused, Escalated                                           bool
+	Promises                                                    []followPromiseRecord
+	Seen                                                        []string
 }
 
 type followPromiseRecord struct {
@@ -139,6 +142,7 @@ func (record *followRecord) request(reason string, when time.Time) {
 		return
 	}
 	record.Reason, record.Due, record.Attempts, record.Escalated = reason, when, 0, false
+	record.EscalationID, record.Started = "", time.Time{}
 }
 
 func (record *followRecord) remember(key string) bool {
@@ -198,6 +202,23 @@ func (record *followRecord) observe(evidence followEvidence, author string, now 
 
 var followNumber = regexp.MustCompile(`#([0-9]+)\b`)
 var followReply = regexp.MustCompile(`登录|验证|恢复|答复|反馈|结果|进展|报错|失败|完成|好了|可以了|已处理|继续|下一步|权限|通过|重试|再试|[能可]用了|^([好行是对]|可以|同意|不行|不许|不用了|[AaBbCc])([。！!]|$)`)
+
+// followWaitWord / followOnlyWaits: a wake answered with an acknowledgement or a wait alone
+// (「收到，已登记，等答复」) carries nothing a reviewer can act on.
+var followWaitWord = regexp.MustCompile(`^(?:收到|好的|好|行|可以|已登记|登记了|已记录|记录了|等答复|等结果|等通知|等回复|等消息|还在等|等待|继续等|等外部|暂无|没有|无|静默|待命|稍等|稍后)$`)
+
+func followOnlyWaits(text string) bool {
+	parts := strings.FieldsFunc(text, func(char rune) bool { return strings.ContainsRune("。；;！!，,、 \t\n", char) })
+	if len(parts) == 0 {
+		return false
+	}
+	for _, part := range parts {
+		if !followWaitWord.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
 
 func followMatch(items []teamTaskBoardItem, chat, text string, board int) (teamTaskBoardItem, bool) {
 	roots := followRoots(items)
@@ -283,6 +304,11 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 		}
 		if !internal && job != nil && (strings.HasPrefix(job.Description, goalWakeDesc) || strings.HasPrefix(job.Description, "停摆唤醒")) && evidence.Result == "" && (evidence.Plan == "" || evidence.Actor == "" || evidence.Check.IsZero()) {
 			record.request("上轮只登记了等待，缺少可核实的安排", now.Add(10*time.Minute))
+			// A wake answered with nothing but 「收到，等答复」 is not progress; keep it
+			// out of the user's chat and let the queued review do the talking.
+			if followOnlyWaits(text) {
+				quiet = true
+			}
 		}
 		if internal {
 			notice := followKey(evidence.Result, evidence.Risk, evidence.Failure, evidence.Decision)
@@ -309,13 +335,11 @@ func (record *followRecord) dueNow(item teamTaskBoardItem, now time.Time) bool {
 		}
 		record.Pending = ""
 		if record.Attempts >= 3 {
-			record.Escalated = true
-			slog.Error("goal review unresolved after escalation", "board", item.ID, "owner", record.Owner)
 			return false
 		}
 		record.Reason = "上轮没有成果或完整安排，查明原因并接续"
 	}
-	if record.Escalated {
+	if record.Escalated || record.Attempts >= 3 {
 		return false
 	}
 	for _, promise := range record.Promises {
@@ -327,6 +351,12 @@ func (record *followRecord) dueNow(item teamTaskBoardItem, now time.Time) bool {
 		return false
 	}
 	return !now.Before(record.Due)
+}
+
+// escalateNow: this round used its three reviews without a result, and the lead has not been
+// woken for it yet. The caller queues exactly one visible escalation, then sets Escalated.
+func (record *followRecord) escalateNow() bool {
+	return !record.Paused && !record.Escalated && record.EscalationID == "" && record.Pending == "" && record.Attempts >= 3
 }
 
 func (record *followRecord) reviewPrompt(item teamTaskBoardItem) string {
@@ -387,6 +417,49 @@ func queueFollow(e *Engine, item teamTaskBoardItem, record *followRecord, now ti
 	return true
 }
 
+func escalationPrompt(item teamTaskBoardItem, record *followRecord) string {
+	return fmt.Sprintf("[目标升级] 本频道任务板 #%d【%s】第 %d 次内部复查仍没有结果；负责人 %s 上一轮只写了等待，没有执行人和检查时间。\n"+
+		"你是主角色，这一轮就接手：核实事实，自己继续或交给可用的人，并在任务板写下执行人和检查时间。\n"+
+		"不要向用户频道发消息，除非有实质成果或必须由用户拍板。最近一次复查原因：%s。",
+		item.ID, teamTaskBoardShort(item), record.Attempts, record.Owner, record.Reason)
+}
+
+// queueEscalation wakes the lead once when the third review of a round got no result. Before
+// #3044 this only wrote a slog line, so the chain stopped where nobody could see it.
+func queueEscalation(e *Engine, item teamTaskBoardItem, record *followRecord, now time.Time) bool {
+	chat := firstNonEmpty(item.Chat, item.SK)
+	platform, _, ok := strings.Cut(chat, ":")
+	if !ok {
+		return false
+	}
+	usable := func(target *Engine) bool {
+		return target != nil && target.timerScheduler != nil && target.lookupReadyPlatform(platform) != nil && !target.IsPaused() && target.quotaCoolingFor(target.admissionQuotaScope(target.agent, chat)).IsZero() && !target.isChatDenied(chat, nil)
+	}
+	target := e.reportLead(platform)
+	if !usable(target) {
+		target = nil
+		for _, candidate := range e.watchEngines() {
+			if candidate.name != record.Owner && usable(candidate) {
+				target = candidate
+				break
+			}
+		}
+	}
+	if target == nil {
+		return false
+	}
+	id := "goal-escalate-" + followKey(item.ID, record.Version, record.Attempts)
+	silent := true
+	job := &TimerJob{ID: id, Project: target.name, SessionKey: chat, SessionMode: "new_per_run", ScheduledAt: now, CreatedAt: now, Silent: &silent, OwnerOnly: true, Prompt: escalationPrompt(item, record), Description: fmt.Sprintf("%s%d", goalEscalateDesc, item.ID), ReplyBoard: item.ID, FollowVersion: record.Version}
+	if err := target.timerScheduler.addJob(job, true); err != nil {
+		slog.Warn("goal escalation queue failed", "board", item.ID, "error", err)
+		return false
+	}
+	record.EscalationID, record.Escalated = id, true
+	slog.Info("goal escalated to lead", "board", item.ID, "project", target.name, "id", id)
+	return true
+}
+
 func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 	if e.team == nil || e.team.dir == "" {
 		return job.FollowVersion != ""
@@ -401,6 +474,26 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 		if task, ok := e.taskOfTimer(job); ok {
 			board = task.ID
 		}
+	}
+	if strings.HasPrefix(job.Description, goalEscalateDesc) {
+		if board <= 0 {
+			return true
+		}
+		valid := false
+		err := followTransaction(e.team.dir, func(book followBook) bool {
+			record := book[board]
+			valid = record != nil && !record.Paused && record.Escalated && record.Version == job.FollowVersion && record.EscalationID == job.ID && record.Started.IsZero()
+			if valid && claim {
+				record.Started = followNow()
+				return true
+			}
+			return false
+		})
+		if err != nil {
+			slog.Warn("goal escalation cannot be verified", "error", err)
+			return true
+		}
+		return !valid
 	}
 	if board <= 0 {
 		return false
@@ -493,11 +586,18 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 				continue
 			}
 			before := *record
-			if record.dueNow(item, now) && !queueFollow(e, item, record, now) {
-				record.Due = now.Add(time.Minute)
-				slog.Warn("goal review has no available recipient", "board", id)
+			switch {
+			case record.dueNow(item, now):
+				if !queueFollow(e, item, record, now) {
+					record.Due = now.Add(time.Minute)
+					slog.Warn("goal review has no available recipient", "board", id)
+				}
+			case record.escalateNow():
+				if !queueEscalation(e, item, record, now) {
+					slog.Error("goal escalation has no available recipient", "board", id, "owner", record.Owner)
+				}
 			}
-			if before.Pending != record.Pending || before.Due != record.Due || before.Escalated != record.Escalated {
+			if before.Pending != record.Pending || before.Due != record.Due || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID {
 				changed = true
 			}
 		}

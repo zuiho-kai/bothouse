@@ -22,6 +22,7 @@ type followRig struct {
 	lead  string
 	base  time.Time
 	now   time.Time
+	sent  int // answers that would be posted to the user's chat
 }
 
 func newFollowRig(t *testing.T, dir, storeDir string, base time.Time, lead string, names ...string) *followRig {
@@ -69,7 +70,18 @@ func (r *followRig) pass(minutes int) {
 func (r *followRig) reviews() []*TimerJob {
 	var out []*TimerJob
 	for _, job := range r.store.List() {
-		if job.FollowVersion != "" {
+		if job.FollowVersion != "" && !strings.HasPrefix(job.Description, goalEscalateDesc) {
+			out = append(out, job)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}
+
+func (r *followRig) escalations() []*TimerJob {
+	var out []*TimerJob
+	for _, job := range r.store.List() {
+		if strings.HasPrefix(job.Description, goalEscalateDesc) {
 			out = append(out, job)
 		}
 	}
@@ -78,8 +90,13 @@ func (r *followRig) reviews() []*TimerJob {
 }
 
 // answer is the reviewed role's turn result on review job: true when it stays out of the user's chat.
+// sent counts the turns that would actually be posted, so metrics come from the event stream.
 func (r *followRig) answer(job *TimerJob, text string) bool {
-	return followEvent(r.roles[job.Project], job.SessionKey, job.ID, text, 0, false, job)
+	quiet := followEvent(r.roles[job.Project], job.SessionKey, job.ID, text, 0, false, job)
+	if !quiet {
+		r.sent++
+	}
+	return quiet
 }
 
 func (r *followRig) record(id int) followRecord {
@@ -141,7 +158,6 @@ func TestGoalFollowReplays1214ChainBreak3044(t *testing.T) {
 	}
 	// The user asks again in a new message (sent twice), a teammate promises a report after login.
 	r.at(16)
-	userPings := 0
 	for range 2 {
 		followEvent(r.roles["jingyu"], "room:main", "user-1", "彩虹猫登录了吗？结果呢", 0, true, nil)
 	}
@@ -172,7 +188,6 @@ func TestGoalFollowReplays1214ChainBreak3044(t *testing.T) {
 	if r.answer(jobs[2], "成果：彩虹猫已登录，报告见 #3013 帖子第 2 楼") {
 		t.Fatal("a checked result is worth one message to the user")
 	}
-	userPings++
 	resultAfterPause := r.now.Sub(r.base.Add(15 * time.Minute))
 	rec := r.record(2496)
 	if !rec.Due.IsZero() || rec.Pending != "" || rec.Promises[0].Resolved.IsZero() {
@@ -184,8 +199,20 @@ func TestGoalFollowReplays1214ChainBreak3044(t *testing.T) {
 	if n := len(r.reviews()); n != 3 {
 		t.Fatalf("no new facts after the result: want no more reviews, got %d", n)
 	}
-	t.Logf("#3044 replay: reviews=%d (bounded at 3), user messages=%d, time without owner=0, pause→first review=%s, pause→checked result=%s (12-14: 12:08→16:03 unchecked)",
-		len(r.reviews()), userPings, firstAfterPause, resultAfterPause)
+	// Counts come from the replay itself: one checked result is the only message that would post.
+	if r.sent != 1 {
+		t.Fatalf("want exactly one message to the user (the checked result), got %d", r.sent)
+	}
+	for _, job := range r.reviews() {
+		if job.Project == "" || r.roles[job.Project] == nil {
+			t.Fatalf("review queued with no named recipient: %+v", job)
+		}
+	}
+	if firstAfterPause > followInterval || resultAfterPause > followInterval {
+		t.Fatalf("pause left unchecked past the half-hour bound: first=%s result=%s", firstAfterPause, resultAfterPause)
+	}
+	t.Logf("#3044 replay: reviews=%d (bounded at 3), user messages=%d (counted from answers that would post; asserted 1), every review has a named recipient (asserted), pause→first review and pause→checked result both within the %s bound (asserted from event times; 12-14: 12:08→16:03 unchecked)",
+		len(r.reviews()), r.sent, followInterval)
 }
 
 // Unanswered reviews stop after three attempts and are escalated, not retried without end.
@@ -210,12 +237,120 @@ func TestGoalFollowEscalatesWithoutResult3044(t *testing.T) {
 	if n := len(r.reviews()); n != 3 || !rec.Escalated {
 		t.Fatalf("unanswered: want 3 reviews then escalation, got %d escalated=%v", n, rec.Escalated)
 	}
+	// The third unanswered review wakes the lead once, silently, instead of only writing a log line.
+	esc := r.escalations()
+	if len(esc) != 1 || esc[0].Project != "jingyu" || esc[0].Silent == nil || !*esc[0].Silent || !strings.Contains(esc[0].Prompt, "目标升级") {
+		t.Fatalf("unanswered: want one silent escalation to the lead, got %+v", esc)
+	}
+	if r.sent != 0 {
+		t.Fatalf("escalation must not message the user, sent=%d", r.sent)
+	}
+	runner := r.roles[esc[0].Project]
+	if followSuperseded(runner, esc[0], true) {
+		t.Fatal("the queued escalation must run once")
+	}
+	if !followSuperseded(runner, esc[0], true) {
+		t.Fatal("the same escalation fired twice (restart replay or race) must not run again")
+	}
 	// A new related message starts one fresh round.
 	r.at(310)
 	followEvent(r.roles["jingyu"], "room:main", "user-2", "彩虹猫登录了吗", 0, true, nil)
 	r.pass(311)
 	if n := len(r.reviews()); n != 4 {
 		t.Fatalf("new message after escalation: want one more review, got %d", n)
+	}
+}
+
+// While a goal stands still, the escalation is not repeated. Checked before the new round starts.
+func TestGoalFollowEscalatesOnce3044(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "jingyu", "jingyu", "caihongmao")
+	goal, step, other := followIncidentItems()
+	step.WS, step.SK, step.Paused, step.PausedAt = "", "room:main", "12-14 12:08", r.base.Format(time.RFC3339Nano)
+	r.board(goal, step, other)
+	r.pass(0)
+	for minutes := 30; minutes <= 300; minutes += 10 {
+		r.pass(minutes)
+	}
+	if n := len(r.escalations()); n != 1 {
+		t.Fatalf("want one escalation, got %d", n)
+	}
+	for _, minutes := range []int{310, 360, 480, 720} {
+		r.pass(minutes)
+	}
+	if n := len(r.escalations()); n != 1 {
+		t.Fatalf("escalation repeated while the goal stood still: %d", n)
+	}
+}
+
+// The incident's 5283/5304 branch: a goal or stall wake answered with only 「等答复」 is not
+// handled; it queues a review ten minutes later, posts nothing to the user and does not nag.
+func TestGoalFollowWaitingWake3044(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "jingyu", "jingyu", "caihongmao")
+	goal, step, other := followIncidentItems()
+	r.board(goal, step, other)
+	r.pass(0)
+	wake := &TimerJob{ID: "wake-3013", Project: "caihongmao", SessionKey: "room:main", ReplyBoard: 2496, Description: goalWakeDesc + "2496"}
+	r.at(5)
+	if !r.answer(wake, "收到，已登记，等答复") {
+		t.Fatal("a waiting-only wake answer must stay out of the user's chat")
+	}
+	rec := r.record(2496)
+	if rec.Pending != "" || !rec.Due.Equal(r.base.Add(15*time.Minute)) || !strings.Contains(rec.Reason, "上轮只登记了等待") {
+		t.Fatalf("waiting-only wake not judged unhandled: %+v", rec)
+	}
+	if r.sent != 0 {
+		t.Fatalf("waiting-only wake posted to the user: %d", r.sent)
+	}
+	r.pass(14)
+	if n := len(r.reviews()); n != 0 {
+		t.Fatalf("rescheduled too early: %d reviews", n)
+	}
+	r.pass(15)
+	jobs := r.reviews()
+	if len(jobs) != 1 || jobs[0].Project != "caihongmao" || !strings.Contains(jobs[0].Prompt, "上轮只登记了等待") || jobs[0].Silent == nil || !*jobs[0].Silent {
+		t.Fatalf("want one silent review ten minutes after the wake, got %+v", jobs)
+	}
+	// A second waiting answer while that review is pending does not queue another one.
+	if !r.answer(jobs[0], "还在等") {
+		t.Fatal("a waiting review answer must stay out of the user's chat")
+	}
+	r.pass(24)
+	if n := len(r.reviews()); n != 1 {
+		t.Fatalf("nagged again before the review was checked: %d", n)
+	}
+	if r.sent != 0 {
+		t.Fatalf("waiting answers leaked to the user: %d", r.sent)
+	}
+}
+
+// A closed goal step is handed back: it queues the owner's review once and closes on a checked result.
+func TestGoalFollowStepHandback3044(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "jingyu", "jingyu", "caihongmao")
+	goal, step, other := followIncidentItems()
+	r.board(goal, step, other)
+	r.pass(0)
+	if !followStep(r.roles["jingyu"], goal, r.now) {
+		t.Fatal("a closed step must queue the owner's review")
+	}
+	jobs := r.reviews()
+	if len(jobs) != 1 || jobs[0].Project != "caihongmao" || !strings.Contains(jobs[0].Prompt, "当前步骤已交回") {
+		t.Fatalf("step handback: want one review for the owner, got %+v", jobs)
+	}
+	if rec := r.record(2496); rec.Pending == "" || rec.Attempts != 1 {
+		t.Fatalf("step handback not recorded: %+v", rec)
+	}
+	// The same step event again must not queue a second review.
+	if !followStep(r.roles["jingyu"], goal, r.now) {
+		t.Fatal("the duplicate step event should reuse the queued review")
+	}
+	if n := len(r.reviews()); n != 1 {
+		t.Fatalf("duplicate step event queued another review: %d", n)
+	}
+	if r.answer(jobs[0], "成果：新版净退步已定位并复现，报告见 #3013") {
+		t.Fatal("a checked step result is worth one message to the user")
+	}
+	if rec := r.record(2496); rec.Pending != "" || !rec.Due.IsZero() {
+		t.Fatalf("step result did not close the review: %+v", rec)
 	}
 }
 
