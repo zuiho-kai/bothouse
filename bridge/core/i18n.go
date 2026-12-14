@@ -706,6 +706,8 @@ const (
 	MsgStageReview            MsgKey = "MsgStageReview"
 	MsgStageRework            MsgKey = "MsgStageRework"
 	MsgStageQuiet             MsgKey = "MsgStageQuiet"
+	MsgStageReproduced        MsgKey = "MsgStageReproduced"
+	MsgStageCompared          MsgKey = "MsgStageCompared"
 	MsgStagePrepared          MsgKey = "MsgStagePrepared"
 	MsgStageRecheck           MsgKey = "MsgStageRecheck"
 	MsgStageCompare           MsgKey = "MsgStageCompare"
@@ -1463,7 +1465,9 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageBlocked:       {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
 	MsgStageReview:        {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
 	MsgStageRework:        {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
-	MsgStageQuiet:         {LangEnglish: "Work has continued since the last update.", LangChinese: "这段时间仍在推进。"},
+	MsgStageQuiet:         {LangEnglish: "At least 20 minutes have passed without a new confirmed result.", LangChinese: "已过 20 分钟，暂时没有可确认的新结果。"},
+	MsgStageReproduced:    {LangEnglish: "The problem was reproduced.", LangChinese: "已复现问题。"},
+	MsgStageCompared:      {LangEnglish: "The before-and-after comparison is complete.", LangChinese: "已完成改前改后的对照。"},
 	MsgStagePrepared:      {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},
 	MsgStageRecheck:       {LangEnglish: "Returned for more verification before review.", LangChinese: "验收已退回，需补实测证据后再交。"},
 	MsgStageCompare:       {LangEnglish: "Returned for missing comparison material.", LangChinese: "验收已退回，需补对照材料后再交。"},

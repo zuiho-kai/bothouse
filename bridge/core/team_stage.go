@@ -25,13 +25,15 @@ var stageRules = []struct {
 	{regexp.MustCompile(`(?:已(?:经)?合(?:入|并|进|到| PR)|合并已完成|合并成功)`), MsgStageMerged},
 	{regexp.MustCompile(`(?:初稿|草稿|对比稿)(?:已(?:经)?)?(?:保存|交付|写完|写好|完成|生成)|已(?:写好|交付|生成)(?:初稿|草稿|对比稿)`), MsgStageDraft},
 	{regexp.MustCompile(`已(?:经)?(?:查完|整理完|汇总完|收齐)(?:了)?(?:清单|样本|资料|材料|数据|证据)`), MsgStagePrepared},
+	{regexp.MustCompile(`(?:问题|故障|异常)已(?:经)?复现|已(?:经)?复现(?:了)?(?:问题|故障|异常)`), MsgStageReproduced},
+	{regexp.MustCompile(`(?:新旧版本|改前改后|前后结果)(?:的)?(?:对比|对照)已完成|已完成(?:了)?(?:新旧版本|改前改后|前后结果)(?:的)?(?:对比|对照)`), MsgStageCompared},
 }
 
 var uncertainStage = regexp.MustCompile(`不会|尚未|没有|还没|未能|并非|不是|如果|假如|计划|预计|准备|等到|能否|是否|[?？]|^(?:在做：|Bash |Read |Exec |\[report\]|\[ask\])`)
 
 func workspaceStage(text string) MsgKey {
 	text = followQuoted.ReplaceAllString(StripCode(text), " ")
-	if strings.HasPrefix(text, "推了分支 ") || strings.HasPrefix(text, "后台在跑 ") {
+	if strings.HasPrefix(text, "推了分支 ") || strings.HasPrefix(text, "后台在跑 ") || strings.HasPrefix(text, "在做：") || strings.HasPrefix(text, "Bash ") {
 		return ""
 	}
 	for _, part := range strings.FieldsFunc(text, func(ch rune) bool { return strings.ContainsRune("。；！\n", ch) }) {
@@ -188,6 +190,7 @@ func flushStages(group stageGroup) {
 	sort.Ints(boards)
 	var lines []string
 	var sent []stageEvent
+	quiet := make(map[int]TeamHandoff)
 	for _, board := range boards {
 		event := batch[board]
 		engine := event.engine
@@ -197,9 +200,11 @@ func flushStages(group stageGroup) {
 			continue
 		}
 		if event.stage == MsgStageQuiet {
-			if postedWithin(engine, "stage:last", board, owner, stageQuietAfter) {
+			handoff, found := engine.workspaceHandoffByID(event.workspace, event.claim)
+			if !found || handoff.QuietSent || postedWithin(engine, "stage:last", board, owner, stageQuietAfter) {
 				continue
 			}
+			quiet[board] = handoff
 		} else if postedWithin(engine, "stage:"+owner, board, event.claim+string(event.stage), exitHeadlineDedup) {
 			continue
 		}
@@ -223,6 +228,12 @@ func flushStages(group stageGroup) {
 		return
 	}
 	for _, event := range sent {
+		if handoff, ok := quiet[event.board]; ok {
+			watch := newHandoffWatch(event.engine)
+			if _, err := watch.updateHandoff(event.workspace, handoff, func(current *TeamHandoff) { current.QuietSent = true }); err != nil {
+				slog.Warn("stage: quiet receipt not saved", "board", event.board, "error", err)
+			}
+		}
 		event.engine.exitMarkPosted("stage:"+group.chat, event.board, event.claim+string(event.stage))
 		event.engine.exitMarkPosted("stage:last", event.board, group.chat)
 		slog.Info("stage: delivered", "chat", group.chat, "board", event.board, "stage", event.stage, "batch", len(sent))

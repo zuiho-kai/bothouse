@@ -387,6 +387,7 @@ type TeamHandoff struct {
 	Name        string    `json:"name,omitempty"`
 	Due         time.Time `json:"due,omitzero"`
 	Renewed     int       `json:"renewed,omitempty"`
+	QuietSent   bool      `json:"quiet_sent,omitempty"`
 	BusyRenewed int       `json:"busy_renewed,omitempty"` // renewals given only because a session was busy
 	BgRenewed   int       `json:"bg_renewed,omitempty"`   // renewals running given only because native background work was live
 	Nudged      bool      `json:"nudged,omitempty"`
