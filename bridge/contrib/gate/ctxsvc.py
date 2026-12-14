@@ -1515,9 +1515,10 @@ def _context(req):
     sfut = _search_start(wiki_search) if hits else None
     notices = []
     # 几毫秒就好的块先算（方案清单、任务板、身份段），按话搜的那块超时只丢它自己（#2255）
-    head = ([x for x in (who, pb, dm) if x] + _timed("caps", memory_caps, roots, own) + _timed("standing", standing_items, roots)
+    caps = _timed("caps", memory_caps, roots, own)
+    head = ([x for x in (who, pb, dm) if x] + caps + _timed("standing", standing_items, roots)
             + _timed("profile", profile_items, roots, req.get("sender"), bot) + _timed("corrected", corrected_items, bot, key)
-            + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key))
+            + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key, caps))
     dec = part["dec"] = _timed("decision", decision_items, text, key, notices)
     decided.set()
     found, mine = _search_wait(sfut, part) if sfut else ([], [])
@@ -1746,7 +1747,8 @@ def decision_items(text, key="", notices=None):
     """开工那一轮按话题附一块定案（is_start）；同一 key 累计过 DEC_KEY_CHARS 照发，往 notices 里放一条提醒（每次清零后只报一次）。
     path 带话题页的指纹：同一话题一个会话只推一次（gate.go turnContext）。"""
     try:
-        if not is_start(text):
+        if not is_start(text) and not (exp_is_user(text) and getattr(EXISTING, "needs_inventory", None)
+                                       and EXISTING.needs_inventory(query(text)) and ws_task(key) is None):
             return []
         if _handoff_named(query(text)):
             _dec_used[key] = 0
@@ -2056,21 +2058,34 @@ def _existing_mod():
     return None
 
 
-def proposal_items(text, bot="", key=""):
-    """回话的角色在聊天频道、用户这句在要方案或要加/改机制（#1436，#2255 起不看谁当主，用户 11-11「对我们整个系统这个边界能力……不清晰」）：
-    附「手里现成的」——系统自带能力和做过的同类活（_existing.proposal_listing），平时不附；工作区里不附（开工时交接已带）。
+def proposal_items(text, bot="", key="", caps=()):
+    """聊天中比较、提方案或派工时附现有能力和同类活。工作区只在正式开工时按交接目标匹配。
     每行一个编号，同一会话推过的行 PUSH_GAP 轮内不重推；不算 wiki 命中条数。"""
-    if EXISTING is None or not exp_is_user(text) or ws_task(key) is not None:
+    if EXISTING is None:
         return []
     if datadir and datadir.is_chat_denied(bot, key):
         return []
     # 12-02 不再只给主角色：方案是谁回话谁写，lead.json 记了鲸鱼娘当主后橘从 11-22 起一直收不到这块（#2255 根因）
     try:
-        rows = EXISTING.proposal_listing(query(text), bot=bot, key=key)
+        if ws_task(key) is not None:
+            handoff = _kick_file(query(text))
+            if not handoff:
+                return []
+            goal = kickoff_query(text)
+            if not goal:
+                return []
+            rows = EXISTING.listing("", goal, str(handoff), bot=bot, key=key)
+        elif exp_is_user(text):
+            rows = EXISTING.proposal_listing(query(text), bot=bot, key=key)
+        else:
+            return []
     except Exception:  # 清单出错只少这一块
         return []
     if not rows:
         return []
+    if caps and exp_is_user(text):
+        for block in caps:
+            rows.extend(line for line in block["desc"].splitlines() if line.startswith("- ") and "llm wiki" not in line)
     return [_render({"path": "【手里现成的（提方案前）】", "head": rows[0], "sep": "\n",
                      "rows": [{"id": "txt:" + hashlib.sha1(r.encode()).hexdigest()[:16], "text": r, "group": ""} for r in rows[1:]]})]
 
