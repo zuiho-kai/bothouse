@@ -502,11 +502,10 @@ type queuedMessage struct {
 
 // interactiveState tracks a running interactive agent session and its permission state.
 type interactiveState struct {
-	contextGeneration *contextGeneration
-	modelSettings     SessionSettings // immutable startup selection; effort-only changes also recycle
-	accountHome       string          // immutable: the login directory the process was started with (#2230)
-	handoffID         string          // immutable: the workspace task the process was started for (CC_HANDOFF), "" when none
-	quotaScope        quotaScope      // immutable attribution captured at session creation
+	modelSettings SessionSettings // immutable startup selection; effort-only changes also recycle
+	accountHome   string          // immutable: the login directory the process was started with (#2230)
+	handoffID     string          // immutable: the workspace task the process was started for (CC_HANDOFF), "" when none
+	quotaScope    quotaScope      // immutable attribution captured at session creation
 	// #2868: user ID of the bot whose @ started the turn now running, nil when a person, a timer
 	// or a queued message did. Read when the turn dies on a quota refusal (quotaDiedOnCall).
 	botCaller     atomic.Pointer[string]

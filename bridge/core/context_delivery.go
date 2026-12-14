@@ -5,12 +5,9 @@ import (
 	"strings"
 )
 
-type contextGeneration struct{ live bool }
-
 type contextScope struct {
 	TeamRuntimeScope
 	member, sender, directory, role string
-	generation                      *contextGeneration
 }
 
 type contextDelivery struct {
@@ -21,13 +18,13 @@ type contextDelivery struct {
 }
 
 func (engine *Engine) beginContextDelivery(session *Session, state *interactiveState, agent Agent, key, member, sender, directory string) {
+	// Reuse follows the confirmed conversation id, not the process: resumable agents close their
+	// process after every turn and --resume the same conversation, history intact. Lost history
+	// shows as a new id; compaction and /new reset TurnCtx (and with it this delivery).
 	state.mu.Lock()
-	if state.contextGeneration == nil {
-		state.contextGeneration = &contextGeneration{live: true}
-	}
-	generation, process := state.contextGeneration, state.agentSession
+	process := state.agentSession
 	state.mu.Unlock()
-	scope := contextScope{engine.TeamRuntimeScope(key), member, sender, directory, engine.agentIdentityText(), generation}
+	scope := contextScope{engine.TeamRuntimeScope(key), member, sender, directory, engine.agentIdentityText()}
 	currentID := ""
 	if reporter, ok := agent.(ContextCompactionReporter); ok && reporter.ReportsContextCompaction() && process != nil && process.Alive() {
 		currentID = process.CurrentSessionID()
@@ -56,13 +53,10 @@ func (session *Session) confirmContextDelivery(state *interactiveState, process 
 	if session == nil || process == nil || state == nil {
 		return
 	}
-	state.mu.Lock()
-	generation := state.contextGeneration
-	state.mu.Unlock()
 	currentID := process.CurrentSessionID()
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	if sent := session.TurnCtx; sent != nil && sent.delivery != nil && sent.delivery.scope.generation == generation {
+	if sent := session.TurnCtx; sent != nil && sent.delivery != nil {
 		sent.delivery.confirmedID = currentID
 	}
 }

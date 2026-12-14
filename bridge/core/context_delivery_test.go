@@ -33,7 +33,13 @@ func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 	session.ResetTurnCtx()
 	prepare("two", changed, false)
 	session.confirmContextDelivery(state, process)
+	// Resumable agents close the process every turn: a new state resuming the confirmed
+	// conversation keeps its history, so only the change is sent (#3043 entry check).
 	state = &interactiveState{agentSession: process}
+	prepare("two", changed, true)
+	session.confirmContextDelivery(state, process)
+	process.id = "lost-history"
+	session.AgentSessionID = process.id
 	prepare("two", changed, false)
 	session.confirmContextDelivery(state, process)
 	engine.beginContextDelivery(session, state, agent.inputTestAgent, "test:room", "two", "two", "work")
