@@ -755,6 +755,7 @@ var staleBlocks = []struct{ head, end string }{
 	{bridgeInstructionsHead, bridgeInstructionsEnd}, // contextRules, CLIs without a system prompt
 	{channelReplyGuidanceHead, "\n\n"},              // formatting advice belongs to the current output channel
 	{"[Task lifecycle]", "\n\n"},                    // antigravity taskLifecycleInstructions
+	{taskStateHead, "\n\n"},                         // task_state (team_workspace_check.go): re-read every turn
 }
 
 // stripStaleBlocks drops the stale blocks from a user turn, keeping the

@@ -19,7 +19,8 @@ os.environ.setdefault("BOARD_DIR", TMP)
 # #699 D：board done/pause/wait 先问桥改状态；测试里的「没有桥」只回 transition（known=false），别的命令都失败
 NOBRIDGE = os.path.join(tempfile.mkdtemp(), "nobridge")
 with open(NOBRIDGE, "w") as _f:
-    _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\nexit 1\n')
+    _f.write('#!/bin/sh\n[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\n'
+             '[ "$2" = check ] && { echo \'{"allowed":true,"message":"current task verified"}\'; exit 0; }\nexit 1\n')
 os.chmod(NOBRIDGE, 0o755)
 import board  # noqa: E402
 
@@ -240,7 +241,7 @@ class Timers(unittest.TestCase):
         self.log = Path(TMP) / "cc.log"
         self.log.write_text("")
         fake = Path(TMP) / "fakecc"
-        fake.write_text(f"#!{sys.executable}\nimport json, sys\nif sys.argv[2:3] == ['transition']:\n    print('{{\"known\": false}}'); sys.exit(0)\nopen({str(self.log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
+        fake.write_text(f"#!{sys.executable}\nimport json, sys\nif sys.argv[2:3] == ['transition']:\n    print('{{\"known\": false}}'); sys.exit(0)\nif sys.argv[2:3] == ['check']:\n    print('{{\"allowed\": true, \"message\": \"current task verified\"}}'); sys.exit(0)\nopen({str(self.log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
         fake.chmod(0o755)
         os.environ["CC_BIN"] = str(fake)
 

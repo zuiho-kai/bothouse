@@ -151,7 +151,8 @@ func TestReplyTaskBlockOncePerContext(t *testing.T) {
 	if strings.Contains(got, "不该出现的进度") || !strings.HasSuffix(got, "继续") {
 		t.Fatalf("block = %q", got)
 	}
-	if again := e.withTurnBlocksRef(s, "discord:chat1", "", "", "", "再说", false, ref); again != "再说" {
+	// task_state is per turn (inject.go injectEveryTurn); the reply_task background is not.
+	if again := e.withTurnBlocksRef(s, "discord:chat1", "", "", "", "再说", false, ref); strings.Contains(again, "任务板 #7「修登录」") || !strings.HasSuffix(again, "再说") {
 		t.Fatalf("same work injected twice: %q", again)
 	}
 	s.ResetTurnCtx()
