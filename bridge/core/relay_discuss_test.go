@@ -49,7 +49,9 @@ func TestDiscussionExchangeOnlyOnDisagreement(t *testing.T) {
 			views := collectDiscussion(context.Background(), peers, "A 快讲，B 详讲", func(ctx context.Context, project, angle string) (string, error) {
 				calls.Add(1)
 				if strings.Contains(angle, "最后一轮") {
-					if strings.Contains(angle, "evidence-"+project) || !strings.Contains(angle, "evidence-") {
+					own, counterpart, found := strings.Cut(angle, "\n另一位的意见：")
+					peer := map[string]string{"first": "second", "second": "first"}[project]
+					if !found || !strings.HasSuffix(own, "evidence-"+project) || !strings.HasSuffix(counterpart, "evidence-"+peer) {
 						t.Errorf("missing counterpart evidence in %q", angle)
 					}
 					return "follow-up", nil
