@@ -418,9 +418,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			// voiceMarked: a merged queue batch already carries its per-part marks, so this
 			// turn must not mark the whole text again (#215).
 			content = withVoiceNote(content, msg.FromVoice && !msg.voiceMarked)
-			promptContent = e.buildSenderPrompt(content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-			promptContent = e.withSharedMemoryHint(promptContent, agent, msg, workspaceDir)
-			promptContent = e.withChannelAgentInstructions(promptContent, msg.UserID, msg.FromBot, p, msg.SessionKey, session, agent)
+			promptContent = e.teamRuntimePrompt(content, msg, p, session, agent, workspaceDir)
 		}
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
