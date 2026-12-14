@@ -20,6 +20,7 @@ type FakeElement = {
   textContent: string;
   dataset: Record<string, string>;
   children: unknown[];
+  querySelectorAll: (selector: string) => FakeElement[];
   listeners: Record<string, (event?: unknown) => Promise<void> | void>;
   addEventListener: (name: string, fn: (event?: unknown) => Promise<void> | void) => void;
   append: (...kids: unknown[]) => void;
@@ -96,6 +97,13 @@ async function setupPage(search = '', language = 'zh'): Promise<Page> {
         textContent: '',
         dataset: {},
         children: [],
+        querySelectorAll: (selector) => selector === '[data-cue]' && id === 'live-controls'
+          ? ['start', 'say', 'transition', 'interrupt', 'stop'].map((cue) => {
+              const button = element('live-' + cue);
+              button.dataset.cue = cue;
+              return button;
+            })
+          : [],
         listeners: {},
         addEventListener(name, fn) {
           this.listeners[name] = fn;
