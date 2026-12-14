@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { applyWizard, type WizardResult } from '@/api/wizard';
+import type { WizardResult } from '@/api/wizard';
+import { applyYouTubeConnection } from '@/api/youtube';
 import { restartSystem } from '@/api/status';
 import { Button, Card, Input, LoadingState } from '@/components/ui';
 import { isZhLang, wizardTexts } from './texts';
@@ -35,11 +36,7 @@ export default function YouTubeSetup({ lang, projects, onBack }: {
     setResult(undefined);
     setError('');
     try {
-      const response = await applyWizard({
-        platform: 'youtube', language: lang, roles: [{ reuse_project: project }],
-        youtube: { broadcast: broadcast.trim(), api_key: apiKey.trim() || undefined, allow_from: allowFrom.trim() || undefined },
-        dry_run: dryRun,
-      });
+      const response = await applyYouTubeConnection({ project, language: lang, target: broadcast, apiKey, allowFrom, dryRun });
       setResult(response);
       if (response.saved) setAPIKey('');
     } catch (e) {
