@@ -49,6 +49,8 @@ Each user gets an independent session with full conversation context. Manage ses
 | `/stop` | Stop current execution |
 | `/help` | Show available commands |
 
+In the web Chat view, open the session drawer and select **+**. Check the active session name and ID before confirming. Starting a new session clears that session’s message history in the management panel. Cancel to keep the draft. A historical view can open the active session in a new tab. If the active session changes, review it again before starting a new one.
+
 During a session, the agent may request tool permissions. Reply **allow** / **deny** / **allow all**.
 
 Set a project's `reset_on_idle_mins` to start a fresh session after a period of user inactivity.

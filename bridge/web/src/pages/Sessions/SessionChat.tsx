@@ -21,6 +21,7 @@ import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
 import CommandPalette, { type SlashCommand, slashCommands } from './CommandPalette';
 import CommandResultPanel, { type CommandResult } from './CommandResultPanel';
+import NewSessionDialog from './NewSessionDialog';
 import RoleSessionDrawer from './RoleSessionDrawer';
 import { webSessionKey } from './sessionListModel';
 
@@ -311,6 +312,8 @@ export default function SessionChat() {
   // Command palette / result panel / session drawer
   const [cmdOpen, setCmdOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // The new-session confirmation, bound to the view that opened it (project, viewed session, routing key).
+  const [newSessionView, setNewSessionView] = useState<{ project: string; viewedId: string; key: string }>();
   const [cmdResult, setCmdResult] = useState<CommandResult | null>(null);
   const cmdBtnRef = useRef<HTMLButtonElement>(null);
   // A slash command waiting for its first reply, which goes to the result panel instead of the stream.
@@ -369,6 +372,7 @@ export default function SessionChat() {
     setMessages([]);
     setCmdResult(null);
     pendingCmdRef.current = null;
+    setNewSessionView(undefined);
     void fetchSession();
     return () => { loadVersion.current++; };
   }, [fetchSession]);
@@ -472,7 +476,7 @@ export default function SessionChat() {
     }
   }, []);
 
-  const { status: bridgeStatus, sendMessage: bridgeSend, sendCardAction, sendPreviewAck } = useBridgeSocket({
+  const { status: bridgeStatus, sendMessage: bridgeSend, sendCardAction, sendPreviewAck, resetSession } = useBridgeSocket({
     bridgeCfg: sessionKey ? bridgeCfg : null,
     sessionKey,
     projectName: project,
@@ -533,14 +537,14 @@ export default function SessionChat() {
     sendCardAction(value);
   }, [bridgeStatus, sendCardAction]);
 
+  // Opens a confirmation naming the session /new would clear; the reset itself is bound to it (confirmed_new_session).
   const handleNewSession = useCallback(() => {
-    if (bridgeStatus !== 'connected') return;
-    setMessages(prev => [...prev, { id: `user-${Date.now()}`, role: 'user', content: '/new' }]);
-    bridgeSend('/new');
+    if (!project || !sessionKey || loading) return;
+    setNewSessionView({ project, viewedId: session?.id || '', key: sessionKey });
     setDrawerOpen(false);
-  }, [bridgeStatus, bridgeSend]);
+  }, [project, sessionKey, loading, session?.id]);
 
-  const switchToSession = useCallback((s: Session) => {
+  const switchToSession = useCallback((s: Pick<Session, 'id'>) => {
     setDrawerOpen(false);
     navigate({ pathname: `/sessions/${project}/${s.id}`, search });
   }, [navigate, project, search]);
@@ -742,6 +746,17 @@ export default function SessionChat() {
         onNewSession={handleNewSession}
         onOpenWebSession={webMode ? undefined : openWebSession}
       />
+
+      {newSessionView && newSessionView.project === project && newSessionView.key === sessionKey &&
+        newSessionView.viewedId === (session?.id || '') &&
+        <NewSessionDialog project={newSessionView.project} sessionKey={newSessionView.key} viewedId={newSessionView.viewedId}
+          activeHref={sid => `/sessions/${encodeURIComponent(project)}/${encodeURIComponent(sid)}${search}`}
+          send={resetSession} onClose={() => setNewSessionView(undefined)}
+          onCreated={newId => {
+            setNewSessionView(undefined);
+            if (webMode) void fetchSession();
+            else switchToSession({ id: newId });
+          }} />}
 
       {/* Slash command result panel */}
       <CommandResultPanel
