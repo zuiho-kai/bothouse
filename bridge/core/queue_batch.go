@@ -156,6 +156,7 @@ func mergeQueuedChat(parts []queuedMessage) queuedMessage {
 	// come from the reply part.
 	all := mergeQueued(parts)
 	out := parts[reply]
+	out.background = all.background
 	out.human = all.human
 	out.ambientChat, out.reference, out.boardDesc = all.ambientChat, all.reference, all.boardDesc
 	// The quote of the messages holding a place (at most one, takeGroupBatchLocked) is the turn's;
@@ -313,7 +314,9 @@ func batchReference(parts []queuedMessage) *MessageReference {
 func mergeQueued(parts []queuedMessage) queuedMessage {
 	reply := batchReplyIndex(parts)
 	out := parts[reply]
+	out.background = nil
 	for _, p := range parts {
+		out.background = append(out.background, p.background...)
 		out.human = out.human && p.human // the batch's text is everyone's: a person's only when every part is
 	}
 	out.ambientChat = parts[0].ambientChat

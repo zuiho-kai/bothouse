@@ -472,6 +472,7 @@ type Message struct {
 	BackfillFrom string
 	AmbientChat  string // Background merged once, excluded from the silent buffer.
 	BackfillRan  bool
+	background   []string
 	// burstDone: the gate collected this message's burst and its window has passed; the next
 	// applyGate judges it instead of holding it again (set by the burst timer, cleared when read).
 	burstDone        bool

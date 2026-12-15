@@ -28,7 +28,7 @@ func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 	session.confirmContextDelivery(state, process)
 	prepare("one", changed, false)
 	session.confirmContextDelivery(state, process)
-	prepare("two", changed, false)
+	prepare("two", changed, true)
 	session.confirmContextDelivery(state, process)
 	session.ResetTurnCtx()
 	prepare("two", changed, false)

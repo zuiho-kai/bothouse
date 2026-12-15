@@ -900,9 +900,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		queued.content = turn.session.renderReference(queued.content, queued.reference)
 		queuedPrompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			beginContextDelivery(e, turn.session, turn.state, turn.replyAgent, queued.msgSessionKey, queued.userID, queued.turnCtxSender, turn.workspaceDir)
-			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
-			queuedPrompt = e.queuedRuntimePrompt(queued, turn.session, turn.replyAgent, turn.workspaceDir)
+			queuedPrompt = e.prepareQueuedTurn(&queued, turn.session, turn.state, turn.replyAgent, turn.workspaceDir)
 		}
 		e.noteCallerTurn(queued.msgSessionKey, queued.msgPlatform, queued.userID, queued.userName, queued.channelKey, queued.fromBot, queued.timerJobID != "" || queued.cronJobID != "", false, false)
 		if !queued.nativeCommand {

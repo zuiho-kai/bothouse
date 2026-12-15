@@ -59,8 +59,22 @@ func (engine *Engine) teamRuntimePrompt(content string, message *Message, platfo
 	return engine.withChannelAgentInstructions(prompt, message.UserID, message.FromBot, platform, message.SessionKey, session, agent)
 }
 
-func (engine *Engine) queuedRuntimePrompt(queued queuedMessage, session *Session, agent Agent, workspaceDir string) string {
-	message := queuedToMessage(queued)
-	content := withVoiceNote(queued.content, queued.fromVoice && !queued.voiceMarked)
-	return engine.teamRuntimePrompt(content, &message, queued.platform, session, agent, workspaceDir)
+func (engine *Engine) prepareTurn(content string, message *Message, platform Platform, session *Session, state *interactiveState, agent Agent, workspaceDir, trigger string) (string, string) {
+	engine.checkRulesContext(session, agent)
+	beginContextDelivery(engine, session, state, agent, message.SessionKey, message.UserID, message.TurnCtxSender, workspaceDir)
+	prefix := engine.teamRuntimePrompt("", message, platform, session, agent, workspaceDir)
+	envelope := turnEnvelope{standing: prefix, background: message.background}
+	query := message.TurnCtxQuery
+	if query == "" && !message.TurnCtx {
+		query = userTextOf(message)
+	}
+	content = engine.withTurnBlocksRef(session, message.SessionKey, query, message.TurnCtxSender, trigger, content, message.TurnCtx, message.Reference, envelope)
+	return content, prefix + withVoiceNote(content, message.FromVoice && !message.voiceMarked)
+}
+
+func (engine *Engine) prepareQueuedTurn(queued *queuedMessage, session *Session, state *interactiveState, agent Agent, workspaceDir string) string {
+	message := queuedToMessage(*queued)
+	content, prompt := engine.prepareTurn(queued.content, &message, queued.platform, session, state, agent, workspaceDir, queuedTurnTrigger(queued))
+	queued.content = content
+	return prompt
 }

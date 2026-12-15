@@ -34,7 +34,6 @@ func (e *Engine) SetAgentIdentityEnabled(on bool) { e.skipAgentIdentity.Store(!o
 // withChannelAgentInstructions builds a channel turn: every standing block goes once per agent
 // context through injectBlock (nil session = every delivery).
 func (e *Engine) withChannelAgentInstructions(prompt, userID string, fromBot bool, p Platform, sessionKey string, session *Session, agent Agent) string {
-	e.checkRulesContext(session, agent)
 	rules := e.contextRules(e.teamLayer().WithRoleDuty(e.rulesForSession(e.channelDispatchMode(p, sessionKey), sessionKey), sessionKey), sessionKey, session, agent)
 	e.noticeHouseRulesOver(sessionKey, fromBot)
 	prompt = e.withStandingBlocks(rules, prompt, userID, fromBot, session, agent)

@@ -222,6 +222,7 @@ func (e *Engine) cronChannelBackfill(p Platform, sessionKey string, session *Ses
 		markSeen(p, session, &Message{MessageID: newest})
 	}
 	if back != "" {
+		msg.background = append(msg.background, back)
 		msg.Content = back + "\n\n" + withScheduledMark(msg.Content)
 	}
 	msg.Images = append(images, msg.Images...)

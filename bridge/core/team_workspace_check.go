@@ -307,12 +307,48 @@ var taskStateReference = regexp.MustCompile(`#([0-9]+)`)
 // taskStateHead opens the per-turn task_state block; a handoff drops the old snapshot (stripStaleBlocks).
 const taskStateHead = "【当前任务权威状态】"
 
+func taskStateIndex(line string) string {
+	var row struct {
+		Board       int
+		State, Goal string
+		Stop        string `json:"停点"`
+	}
+	if json.Unmarshal([]byte(line), &row) != nil || row.Board == 0 {
+		return line
+	}
+	return fmt.Sprintf("#%d %s %s %s", row.Board, row.State, taskIndexLabel(row.Goal, 40), taskIndexLabel(row.Stop, 40))
+}
+
 func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries ...string) string {
-	if e.Engine == nil || e.dataDir == "" || e.team == nil {
+	return e.taskSnapshot(nil, sessionKey, queries...)
+}
+
+func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string, queries ...string) string {
+	if e.Engine == nil || e.dataDir == "" || e.team == nil || e.isChatDenied(sessionKey, nil) {
 		return ""
 	}
 	key := teamChatKey(sessionKey)
+	var previous map[int]string
+	reuse := false
+	if session != nil {
+		session.UpdateTurnCtx(func(sent *TurnCtxSent) {
+			if sent.delivery != nil {
+				previous, reuse = sent.delivery.previousTasks, sent.delivery.reuse
+			}
+		})
+	}
+	wanted := map[int]bool{}
+	for _, query := range queries {
+		for _, match := range taskStateReference.FindAllStringSubmatch(query, -1) {
+			var id int
+			if _, err := fmt.Sscan(match[1], &id); err == nil {
+				wanted[id] = true
+			}
+		}
+	}
+	iso := e.loadChannelIsolator()
 	ids := map[int]bool{}
+	visible := map[int]bool{}
 	teamWorkspaceStore.mu.Lock()
 	st, err := readTeamWorkspaceCheckState(teamWorkspacePath(e.dataDir))
 	if err == nil {
@@ -321,36 +357,30 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 			if task.Chat != key && task.WS != key && task.SessionWS != key {
 				continue
 			}
-			if task.State != TeamTaskClosed {
+			if task.Chat != "" && iso.IsDenied(e.name, task.Chat, nil) {
+				continue
+			}
+			visible[id] = true
+			if teamTaskInWork(task.State) || task.State == TeamTaskAsking || task.State == TeamTaskReturned || wanted[id] || previous[id] != "" {
 				ids[id] = true
 			}
-			if latest.ID == 0 || task.Since.After(latest.Since) {
+			if latest.ID == 0 || task.Since.After(latest.Since) || task.Since.Equal(latest.Since) && id > latest.ID {
 				latest = task
 			}
 		}
-		if latest.ID > 0 {
+		if latest.ID > 0 && (len(ids) == 0 || latest.State == TeamTaskFailed) {
 			ids[latest.ID] = true
 		}
 		var latestHandoff *TeamHandoff
 		for _, handoff := range st.Handoffs[key] {
-			if handoff.Board > 0 && (latestHandoff == nil || handoff.At.After(latestHandoff.At)) {
+			if handoff.Board > 0 && !iso.IsDenied(e.name, handoff.Chat, nil) && (latestHandoff == nil || handoff.At.After(latestHandoff.At)) {
 				copy := handoff
 				latestHandoff = &copy
 			}
 		}
-		if latestHandoff != nil {
+		if latestHandoff != nil && (len(ids) == 0 || wanted[latestHandoff.Board]) {
 			ids[latestHandoff.Board] = true
-		}
-		for _, query := range queries {
-			for _, match := range taskStateReference.FindAllStringSubmatch(query, -1) {
-				var id int
-				if _, err := fmt.Sscan(match[1], &id); err != nil {
-					continue
-				}
-				if task, exists := st.Tasks[id]; exists && (task.Chat == key || task.WS == key || task.SessionWS == key) {
-					ids[id] = true
-				}
-			}
+			visible[latestHandoff.Board] = true
 		}
 	}
 	teamWorkspaceStore.mu.Unlock()
@@ -362,9 +392,20 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 		return taskStateHead + "unknown，任务板读取失败 " + err.Error()
 	}
 	for _, item := range items {
-		if item.Chat == key || item.SK == key || item.WS == key {
+		if item.Chat != key && item.SK != key && item.WS != key {
+			continue
+		}
+		if item.Probe || iso.IsDenied(e.name, item.Chat, nil) {
+			delete(ids, item.ID)
+			continue
+		}
+		if _, exists := st.Tasks[item.ID]; exists && !visible[item.ID] {
+			continue
+		}
+		if wanted[item.ID] || previous[item.ID] != "" || !visible[item.ID] && item.Status != "" && !item.Halted && item.Paused == "" && item.Backlog == "" && !item.statusClosed() {
 			ids[item.ID] = true
 		}
+		visible[item.ID] = true
 	}
 	ordered := make([]int, 0, len(ids))
 	for id := range ids {
@@ -372,24 +413,63 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 	}
 	sort.Ints(ordered)
 	var lines []string
+	next := map[int]string{}
 	hasWork := false
 	for _, id := range ordered {
 		res := e.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: id, Action: "resume", Project: e.name, SessionKey: sessionKey})
-		row := map[string]any{"board": id, "state": res.State, "verdict": res.Verdict, "remaining": res.Remaining, "message": res.Message}
+		if chat, _ := res.Board["chat"].(string); chat != "" && iso.IsDenied(e.name, chat, nil) {
+			continue
+		}
+		row := map[string]any{"board": id, "state": res.State}
+		if res.Board["status"] != nil {
+			row["停点"] = res.Board["status"]
+		}
+		if res.Verdict["recorded"] == true || res.Verdict["read_error"] != nil {
+			row["验收"] = res.Verdict
+		}
+		if remaining, ok := res.Remaining.(map[string]any); ok && remaining["recorded"] == true {
+			row["未完成项"] = remaining
+		}
+		if res.Task == nil && res.Board["active"] == true {
+			row["goal"] = res.Board["what"]
+		}
 		if res.Allowed && res.Task != nil && teamTaskInWork(res.Task.State) && res.Task.Chat == key && res.Board["active"] == true && res.Board["chat"] == key && res.Board["probe"] != true {
 			goal, _ := res.Board["what"].(string)
 			row["goal"] = taskIndexLabel(goal, 180)
 			row["owner"] = res.Board["who"]
 			row["post"] = res.Board["post"]
-			hasWork = true
 		}
 		data, _ := json.Marshal(row)
-		lines = append(lines, string(data))
+		line := string(data)
+		next[id] = sealAheadHash(line)
+		if reuse && next[id] == previous[id] && !wanted[id] {
+			continue
+		}
+		if row["goal"] != nil && res.Task != nil {
+			hasWork = true
+		}
+		lines = append(lines, line)
+	}
+	for id := range previous {
+		if !visible[id] {
+			lines = append(lines, fmt.Sprintf("#%d 状态未记录或不再可见，不按旧状态操作。", id))
+		}
+	}
+	if session != nil {
+		session.UpdateTurnCtx(func(sent *TurnCtxSent) {
+			if sent.delivery != nil {
+				sent.delivery.tasks = next
+			}
+		})
 	}
 	if len(lines) == 0 {
-		return taskStateHead + "unknown，当前聊天或工作区无任务状态记录。旧交接不构成接手、恢复或交回授权。"
+		if reuse {
+			return ""
+		}
+		return taskStateHead + "unknown，未记录。旧交接不授权；操作前调用 workspace check，交回须带本进程 CC_HANDOFF。"
 	}
-	header := taskStateHead + "以下为本轮只读快照，状态 unknown 表示未记录。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。\n"
+	sort.Strings(lines)
+	header := taskStateHead + "只读；unknown 或缺少验收、未完成项表示未记录。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。\n"
 	if hasWork {
 		header += "goal、owner、post 是本频道在办事项的目标、负责人和原卡链接，仅供识别。只问进度时按已核实的状态回答，不中断、不转交。用户改要求或叫停时按上下文匹配，明确属于一件时用 th say --user <编号> \"<用户原话>\" 转给原工作区，成功后再确认。该命令会中断原轮，不能用来查进度。歧义时问区别，不要求报编号。闲聊直接答，不建卡、不转交。\n"
 	}

@@ -839,6 +839,7 @@ func queuedToMessage(q queuedMessage) Message {
 		UserName:      q.userName,
 		TurnCtx:       q.turnCtx,
 		TurnCtxQuery:  q.turnCtxQuery,
+		background:    q.background,
 		TurnCtxSender: q.turnCtxSender,
 		Platform:      q.msgPlatform,
 		SessionKey:    q.msgSessionKey,

@@ -442,12 +442,8 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				content = note + "\n\n" + content
 				images = append(imgs, images...)
 			}
-			beginContextDelivery(e, session, state, agent, msg.SessionKey, msg.UserID, msg.TurnCtxSender, workspaceDir)
-			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, turnTriggerOf(msg), content, msg.TurnCtx, msg.Reference)
-			// voiceMarked: a merged queue batch already carries its per-part marks, so this
-			// turn must not mark the whole text again (#215).
+			content, promptContent = e.prepareTurn(content, msg, p, session, state, agent, workspaceDir, turnTriggerOf(msg))
 			content = withVoiceNote(content, msg.FromVoice && !msg.voiceMarked)
-			promptContent = e.teamRuntimePrompt(content, msg, p, session, agent, workspaceDir)
 		}
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
