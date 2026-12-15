@@ -68,9 +68,22 @@ QUESTION = re.compile(r'为什么|为啥|怎[么样]|如何|是否|是不是|能
 QUOTED = re.compile(r'```.*?```|`[^`]*`|「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|^\s*>.*?$', re.S | re.M)
 NEGATIVE = re.compile(r'(?:不要|无需|不用|禁止|不许|不得|别|不|勿|不能)(?:再|去|直接|自动|擅自|动手|做任何|进行)?(?:' + ACTION.pattern + r')[^，。；\n]*', re.I)
 REUSE_PREFIX = re.compile(r'^(?:沿用|复用|参照|参考|按照|照着)[^，,：:；;！？!?]+[，,]\s*')
+REMINDER = re.compile(r'[，,]\s*(?:为什么|为啥|怎么)还(?:要|得|需要)我(?:再)?(?:说|催|提醒|确认)(?:一遍|一次)?[啊呀呢吗？?！!。\s]*$')
+BARE_REQUEST = re.compile(r'(?:请)?(?:你们?)?(?:直接|自动|赶紧|自己|现在|去)*(?:改|修|做|修改|修复|处理)(?:一下|好)?[呀啊吧！!]*')
 DELIVERABLE = re.compile(
     r'^(?:请|你|帮我|给我|麻烦你|直接|\s)*(?:(?:帮|给|为)(?P<recipient>[\w· -]{1,24}?))?'
     r'(?:制作|生成|写|做)[^，,讨论]+(?:[，,]|$)')
+
+
+def imperative(words):
+    tail = REMINDER.search(words)
+    if not tail:
+        return ''
+    head = re.sub(r'^那(?=你)', '', words[:tail.start()].strip())
+    if re.search(r'[，,。；;\n]|了|没|呢|不|别|勿|禁止|请问|可以|能否|可否|能改|会改|想改', head) or QUESTION.search(head):
+        return ''
+    verb = re.sub(r'^(?:请|你们?|帮我|直接|赶紧|现在|给我|继续|自动|自己|去)*', '', head)
+    return head if ACTION.match(verb) or verb.startswith(('把', '将')) else ''
 
 
 def scope(words, approved=False):
@@ -79,7 +92,7 @@ def scope(words, approved=False):
         return 'read' if READ.search(own) else ''
     if re.search(r'^(?:转|摘录|引用|讨论|原文|对话|命令)[：:]|^[^\n：:]{1,24}[说问][：:，,]', own):
         return ''
-    for clause in reversed(re.split(r'[。；\n]', own)):
+    for clause in reversed(re.split(r'[。；\n]', imperative(own) or own)):
         clause = clause.strip()
         if QUESTION.search(clause) or (not approved and NEGATIVE.search(clause)):
             continue
@@ -104,7 +117,7 @@ def scope(words, approved=False):
 def proposal(reply):
     body = re.sub(r'^\[(?:replying to [^:\n]+:|回复 [^：\n]+：)\s*', '', reply).removesuffix(']')
     parts = [part.strip() for part in re.split(r'[。！？\n]', body) if part.strip()]
-    suggested = [part for part in parts if re.search(r'建议|提议|可以帮你|我来|我会|要不要我|我可以|I (?:can|suggest)', part, re.I)]
+    suggested = [part for part in parts if re.search(r'建议|提议|应该改成|可以帮你|我来|我会|要不要我|我可以|I (?:can|suggest)', part, re.I)]
     if suggested:
         return suggested[-1] if len(suggested) == 1 or re.search(r'建议|提议', suggested[-1]) else ''
     return parts[0] if len(parts) == 1 else ''
@@ -150,8 +163,9 @@ def check(text, task, turns, grams, short=''):
     if project != os.environ.get('CC_PROJECT'):
         raise ValueError('最新真人消息属于另一个接话角色')
     quote = _approve.section(text, _approve.QUOTE_SEC)
-    approved = bool(APPROVAL.fullmatch(latest) or _approve.approval_only(latest))
-    source = proposal(reply) if approved else latest
+    head = imperative(latest)
+    approved = bool(APPROVAL.fullmatch(latest) or _approve.approval_only(latest) or BARE_REQUEST.fullmatch(head))
+    source = proposal(reply) if approved else (head or latest)
     if approved and not source:
         raise ValueError('短答没有指向可核实的具体提议')
     if len(re.findall(r'^#+\s*用户原话\s*$', text, re.M)) != 1:
