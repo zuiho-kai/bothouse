@@ -671,7 +671,8 @@ export default function RoleList() {
                     </div>
                   ) : (
                     <p className="text-sm leading-6 text-ink-mute">
-                      {state === 'login' ? t('roles.state.login') : role.current_task || (state === 'idle' ? t('roles.idleNote', '待命中，等新消息') : state === 'paused' ? t('roles.pausedNote', '已暂停，恢复后继续接消息') : t('roles.offlineNote', '离线'))}
+                      {/* Not busy: the server's task text is only a Chinese placeholder, so say the state in the UI language. */}
+                      {state === 'login' ? t('roles.state.login') : (state === 'idle' ? t('roles.idleNote', '待命中，等新消息') : state === 'paused' ? t('roles.pausedNote', '已暂停，恢复后继续接消息') : t('roles.offlineNote', '离线'))}
                     </p>
                   )}
 
