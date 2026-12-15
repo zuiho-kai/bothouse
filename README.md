@@ -74,6 +74,8 @@ If you use the DeepSeek desktop app (DSH), say "install bothouse-dsh for me" in 
 
 Before creating a workspace task, `th give` checks the request against human messages in the originating chat. A short approval such as `go` needs a specific proposal in the reply. A request to investigate stays read-only when work resumes. If the original message cannot be verified, the handoff stops before creating a card.
 
+Use `th give --long` for a standalone long-running task. New hard-tier handoffs and `board goal` already protect the original scope. The acceptance turn uses a different model and supplies `th ok` with `--closure` JSON. A `stage` decision records verified results and continues the work. A `final` decision requires evidence for every numbered requirement and applicable stage. A local sample needs only the agreed local evidence. Use `th say --user` or `th again --user` to record a verified change to the request.
+
 With three or four terminals open on different AIs, you copy plans and errors between windows by hand. Put several bots in one group instead, and you hit four problems: tool logs flood the chat, AIs grab the same task, long jobs stall or run out of quota halfway, and an AI says "fixed" when nothing was verified. This is how BotHouse handles them:
 
 <picture>

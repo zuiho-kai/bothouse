@@ -98,6 +98,12 @@ func TestGoalWakesLeadEachStep2475(t *testing.T) {
 	if len(*calls) != 3 {
 		t.Fatalf("reopened step accepted again: want a third goal wake, got %+v", *calls)
 	}
+	root := boardItemOf(t, boardDir, 65)
+	if err := saveGoalReceipt(boardDir, goalReceipt{Board: 65, Original: goal, Version: root.GoalVersion, Bound: root.Bound, Deps: root.DependsOn,
+		Worker: "developer", Reviewer: "judge", Report: "sample", Coverage: "核实完成",
+		goalDecision: goalDecision{Result: "final", Required: []string{"目标"}, Stages: map[string]string{"目标": "实测达成"}}}); err != nil {
+		t.Fatal(err)
+	}
 	run("done", "65", "0")
 	e.updateTeamChatStates(time.Now())
 	if len(*calls) != 3 {

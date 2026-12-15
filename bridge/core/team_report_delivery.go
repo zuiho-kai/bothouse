@@ -39,6 +39,9 @@ const (
 
 // pendingReport owns an undelivered handback or an accepted ask's pending lead wake.
 type pendingReport struct {
+	Closure       *goalReceipt `json:"closure,omitempty"`
+	GoalPending   bool         `json:"goal_pending,omitempty"`
+	finishingGoal bool
 	// A posted ask still owes a lead wake. Keep its stable timer ID and prompt
 	// on the source engine until the timer store durably accepts it.
 	Wake *TimerJob `json:"wake,omitempty"`
@@ -127,7 +130,7 @@ func (e *Engine) loadReportsLocked() map[string]*pendingReport {
 	_ = json.Unmarshal(b, &e.teamExit.reports)
 	now := time.Now()
 	for k, rec := range e.teamExit.reports {
-		if rec == nil || (rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec)) {
+		if rec == nil || (rec.delivered() && !rec.GoalPending && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec)) {
 			delete(e.teamExit.reports, k)
 		}
 	}
@@ -143,7 +146,7 @@ func (e *Engine) saveReportsLocked() error {
 	}
 	now := time.Now()
 	for k, rec := range e.teamExit.reports {
-		if rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec) {
+		if rec.delivered() && !rec.GoalPending && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec) {
 			delete(e.teamExit.reports, k)
 		}
 	}
@@ -525,6 +528,13 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 	for _, k := range keys {
 		e.teamExit.mu.Lock()
 		rec := e.teamExit.reports[k]
+		if rec != nil && rec.GoalPending && rec.delivered() {
+			e.teamExit.mu.Unlock()
+			if err := finishGoalReport(e, k); err != nil {
+				slog.Warn("pending goal transition", "key", k, "error", err)
+			}
+			continue
+		}
 		if rec == nil || rec.delivered() {
 			e.teamExit.mu.Unlock()
 			continue
@@ -533,6 +543,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 		createdAt := rec.CreatedAt
 		wakePending := rec.Posted && rec.Wake != nil
 		held := rec.Held
+		goal := rec.Closure != nil
 		e.teamExit.mu.Unlock()
 		if held {
 			// The lead closed the item, or the work went on in a new handoff: nothing is left to accept (#1378).
@@ -542,6 +553,9 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			}
 			// The lead passed or rejected this task after the hold, whichever way the call came (#1405).
 			if e.settleFromTaskVerdict(k) {
+				continue
+			}
+			if goal {
 				continue
 			}
 			// No verdict from the lead in time: post it as written, marked unchecked (11-09). A

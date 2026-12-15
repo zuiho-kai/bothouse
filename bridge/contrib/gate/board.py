@@ -140,7 +140,7 @@ def _read_locked(name="board.jsonl"):
             item = json.loads(ln)
             if item.get("goal"):
                 item.setdefault("goal_owner", item.get("dispatcher") or "")
-                item.setdefault("goal_version", 1)
+                item.setdefault("goal_version", 0)
                 item.setdefault("user_paused", bool(item.get("halted")))
             out.append(item)
         except ValueError:
@@ -662,7 +662,7 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None):
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None, closure_original=None):
     """ws：th give 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
     assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，th give 取自
@@ -680,6 +680,9 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
             if not _viewer():
                 sys.exit("board goal 需要 CC_PROJECT 指明负责人")
             it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []))
+            closure_original = what
+        if closure_original:
+            it.update(closure_original=closure_original, goal_version=1)
         if assigner:
             it["assigner"] = assigner
         if dispatch_scope:
@@ -784,6 +787,24 @@ def goal_of_step(sid):
     return next((g for g in open_goals() if sid in (g.get("goal_steps") or [])), None)
 
 
+def record_closure(nid, original=None, change=None):
+    with _locked():
+        cur = _read_locked()
+        hit = next((row for row in cur if row['id'] == nid), None)
+        if not hit or hit.get('user_paused') or hit.get('halted'):
+            sys.exit(f'#{nid} 已叫停或不在任务板上，未更改目标')
+        if not hit.get('closure_original'):
+            hit['closure_original'] = hit['what'] if hit.get('goal') else original
+            if not hit['closure_original']:
+                sys.exit(f'#{nid} 缺少原始目标，未重新交接')
+            hit['goal_version'] = hit.get('goal_version', 0) + 1
+        if change:
+            hit.setdefault('closure_changes', []).append(change)
+            hit['goal_version'] = hit.get('goal_version', 0) + 1
+        _write(cur)
+        return hit
+
+
 def goal_step(gid, sid):
     """把 #sid 记成目标 #gid 的当前一步（前置换成它）。返回 False = 板上没有这个目标。"""
     with _locked():
@@ -791,6 +812,7 @@ def goal_step(gid, sid):
         g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
         if g is None or g.get("user_paused"):
             return False
+        g.setdefault('closure_original', g['what'])
         if sid not in (g.get("goal_steps") or []):
             g.setdefault("goal_steps", []).append(sid)
         _retire_step_questions(cur, g, [sid])
@@ -1139,9 +1161,9 @@ def _pause(nid, why, ordered=False, fill=None, expected=None):
             return False
         if hit.get("user_paused") and not ordered:
             return False
-        if ordered and hit.get("goal"):
+        if ordered and _protected(hit):
             hit["user_paused"] = True
-            hit["goal_version"] += 1
+            hit["goal_version"] = hit.get('goal_version', 0) + 1
         if ordered or fill:
             _retire_ask(hit, why or "暂停")
         hit["paused"] = hit["at"] = _now()
@@ -1888,7 +1910,7 @@ def reconcile_merged_prs():
         # 只对不部署（no_deploy）的绑定生效：要部署的活合并后还要上线，先等发布、部署后转
         # 「待上线验收」再走这一遍自动收口，合并就关会把它整个跳过、await_deploy 永远挂着
         # （用户 2026-11-04 17:07「已合待部署的活单列等发布，部署后转待上线验收并自动派非作者验」）。
-        if binding.get("no_deploy") and simple and checks_green(pr.get("statusCheckRollup")):
+        if binding.get("no_deploy") and simple and not _protected(hit) and checks_green(pr.get("statusCheckRollup")):
             ended = done(item["id"], 0)
             if ended:
                 _park_done(ended)
@@ -2549,6 +2571,8 @@ def resume(nid, checked=False, automatic=False):
         hit.pop("backlog", None)
         hit.pop("backlog_why", None)
         # Resuming continues work, not the deployment or handback from an earlier round.
+        for key in ('wait_event', 'wait_until', 'wait_task'):
+            hit.pop(key, None)
         # Keep review_rejected until rebind() advances bound, so reconcileTaskReviews cannot
         # replay an older delivered-report receipt during the resume-to-rebind window.
         hit.pop("returned_at", None)
@@ -2599,12 +2623,62 @@ def backlog(nid, why=None):
 # #699 D：状态文字不再结束一件活（删了收尾词 CLOSED_RE，和桥 watchBoardClosed、drift-check 同一组）；结束只有 board done / accepted。
 
 
-def done(nid, rework=None, why=None, cross_channel_why=None):
+def _protected(item):
+    return bool(item.get('goal') or 'closure_original' in item)
+
+
+def _check_closure_locked(hit, cur):
+    if not _protected(hit):
+        return
+    nid = hit['id']
+    if any(hit.get(key) for key in ('paused', 'halted', 'user_paused', 'backlog', 'pause_req', 'ask',
+                                    'release_hold', 'await_deploy', 'wait_kind', 'wait_event', 'wait_until',
+                                    'wait_task', 'review_rejected')) or wait_kind_of(hit):
+        sys.exit(f'#{nid} 暂停、等待或已退回，不能收口')
+    deps = hit.get('depends_on') or []
+    if deps:
+        completed = {row['id']: not row.get('auto_pruned') for row in _read_locked('board-done.jsonl')}
+        if any(row['id'] in deps for row in cur) or not all(completed.get(dep) for dep in deps):
+            sys.exit(f'#{nid} 前置任务尚未全部完成，不能收口')
+    try:
+        proof = json.loads(_path(f'closures/{nid}.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        sys.exit(f'#{nid} 缺少有效的异模型终验凭据，不能收口')
+
+    def nonempty(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    if not isinstance(proof, dict):
+        sys.exit(f'#{nid} 终验凭据格式错误')
+    stages = proof.get('stages')
+    required = proof.get('required')
+    recorded = proof.get('deps')
+    if not (type(proof.get('board')) is int and proof['board'] == nid
+            and type(proof.get('version')) is int and proof['version'] == hit.get('goal_version', 0)
+            and proof.get('bound', '') == (hit.get('bound') or '')
+            and proof.get('original') == (hit.get('closure_original') or hit.get('what'))
+            and proof.get('changes', []) == hit.get('closure_changes', [])
+            and (recorded is None or isinstance(recorded, list) and all(type(dep) is int for dep in recorded))
+            and (recorded or []) == deps and proof.get('result') == 'final' and proof.get('posted') is True
+            and all(nonempty(proof.get(key)) for key in ('worker', 'reviewer', 'report', 'coverage'))
+            and proof['worker'].strip().casefold() != proof['reviewer'].strip().casefold()
+            and isinstance(stages, dict) and stages and all(nonempty(stage) and nonempty(value) for stage, value in stages.items())
+            and isinstance(required, list) and all(nonempty(name) for name in required) and set(required) == set(stages)
+            and proof.get('remaining') == ''):
+        sys.exit(f'#{nid} 终验凭据与当前交接不符、未独立验收、未播报或仍有缺项，不能收口')
+
+
+def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
+        _check_closure_locked(hit, cur)
+        if transition is not None:
+            if unreturned_in_workspace(hit):
+                sys.exit(NO_SILENT_DONE.format(nid=nid))
+            task_state(nid, 'closed', transition)
         rest = [i for i in cur if i["id"] != nid]
         if hit.get('goal'):
             _retire_step_questions(rest, hit, [])
@@ -2872,7 +2946,7 @@ def pr_final(numbers, now=None, repo=None):
 
 def prune_why(i, its, now, prs, idle_after=None):
     """暂停条目该自动收起返回原因；不收返回 None。prs = pr_final 的结果（{} = 不按 PR 判）。"""
-    if i.get('user_paused') or i.get("returned_at") or i.get("review_rejected") or not i.get("paused") or _asking(i) or queued(i.get("id")):
+    if _protected(i) or i.get('user_paused') or i.get("returned_at") or i.get("review_rejected") or not i.get("paused") or _asking(i) or queued(i.get("id")):
         return None  # 提问等答复的一律不收
     if i.get("unpruned"):
         prs, its = {}, []  # 手动找回过（resume 被拒仍暂停）：①② 的事实不会变，不再按它们收；③从找回时刻重新计，再暂停时清掉
@@ -2890,8 +2964,6 @@ def prune_why(i, its, now, prs, idle_after=None):
         return None  # 只等事件（#2052）：没排到点，等的那件交回/收口或合并请求有动静才叫醒；空闲也别自动收起
     if (i.get("wait_until") or 0) > now:
         return None  # 等外部、约好的时间还没到：不是闲着（#1993：等到 11-27 的被 24 小时截短重派）
-    if i.get("goal"):
-        return None  # 长程目标只由 board done 收口：闲多久都不按③收（#2809：#2496 被收走后每一步收口都没人接）
     if _waiting_user(i) or "主线" in (i.get("what") or ""):
         return None  # 等用户：只免③（PR 已合/已并入时等的事已过，照①②收）；主线条目闲着也不收
     idle_after = prune_idle_after() if idle_after is None else idle_after
@@ -2968,6 +3040,8 @@ def unprune(nid):
         rec["at"] = _now()
         rec["unpruned"] = True
         if completed:
+            if _protected(rec):
+                rec['goal_version'] = rec.get('goal_version', 0) + 1
             # #779：完成后的返工仍是原任务；上一轮的完成/交回状态不能带进本轮。
             for key in ("review_accepted_at", "returned_at", "reviewer", "review_rejected"):
                 rec.pop(key, None)
@@ -3125,7 +3199,7 @@ def main(argv):
     cross_why = None
     if cmd == "done":
         argv, cross_why = _split_cross_channel(argv)
-    if cmd not in ("refresh", "prune"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
+    if cmd not in ("refresh", "prune", "done", "accepted"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
         ids = {int(x.lstrip("#")) for x in argv[1:] if x.lstrip("#").isdigit()}
         _say_pruned(auto_prune(check_pr=False, skip=ids))
@@ -3276,8 +3350,7 @@ def main(argv):
                 sys.exit(NO_SILENT_DONE.format(nid=nid))
             else:
                 rounds = hit.get("reject_reasons") or []
-                task_state(nid, "closed", "accepted")
-                ended = done(nid, len(rounds), ("；".join(rounds)[:200] or None))
+                ended = done(nid, len(rounds), ("；".join(rounds)[:200] or None), transition='accepted')
                 print("已验收收口" if ended else "不在板上（已收口），不用再收")
                 if ended:
                     _park_done(ended)
@@ -3298,8 +3371,7 @@ def main(argv):
             if unreturned_in_workspace(hit):
                 sys.exit(NO_SILENT_DONE.format(nid=nid))
             state_why = (f"{why}（跨频道：{cross_why}）" if why else f"跨频道：{cross_why}") if cross_why else why
-            task_state(nid, "closed", state_why)
-            ended = done(nid, rework, why or None, cross_channel_why=cross_why)
+            ended = done(nid, rework, why or None, cross_channel_why=cross_why, transition=state_why)
             if not ended:
                 sys.exit(f"没有 #{argv[1].lstrip('#')}，先跑 board 看编号")
             print("已结束")

@@ -26,6 +26,7 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	noVideo := fs.Bool("no-video", false, "pass: explicitly declare this task delivers no video")
 	scopeChecked := fs.Bool("scope-checked", false, "pass: explicitly declare all assigned expectations were verified")
 	unverified := fs.String("unverified", "", "pass: out-of-scope items disclosed as unverified")
+	closure := fs.String("closure", "", "independent goal decision as JSON (result, required, stages, remaining)")
 	var sums []string
 	var paths []string
 	fs.Func("carries", "pass: a file the caller sends with this pass; the report does not post its own copy (repeatable)", func(path string) error {
@@ -54,7 +55,14 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	if !*privateDocuments {
 		paths = nil
 	}
+	var decision map[string]any
+	if *closure != "" && json.Unmarshal([]byte(*closure), &decision) != nil {
+		fmt.Fprintln(stderr, "invalid --closure JSON")
+		return 2
+	}
 	body, _ := json.Marshal(map[string]any{
+		"closure":        decision,
+		"session":        os.Getenv("CC_SESSION_KEY"),
 		"document_paths": paths,
 		"board":          *id,
 		"action":         action,

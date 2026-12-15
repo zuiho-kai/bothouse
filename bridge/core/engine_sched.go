@@ -727,7 +727,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	if !session.TryLock() {
 		// #2371: an acceptance wake waits for the turn to end instead of queuing behind it: queued, it
 		// would run in the light model's process; idle, the session is switched first.
-		if acceptNeedsSwitch(e, job, sessionKey, agent) {
+		if acceptNeedsSwitch(e, job, sessionKey, agent) || goalReviewJob(e, job) {
 			return errTimerSessionBusy
 		}
 		// inject_if_busy: fold the prompt into the running turn, the same way a gate mid-turn
