@@ -16,6 +16,22 @@ func sampleMilestonePlan(now time.Time) *milestonePlan {
 	}}
 }
 
+func TestAutoMilestoneUsesOnlyEvidence(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	plan := sampleMilestonePlan(start)
+	plan.ConfirmedBy = ""
+	plan.Items[0].Current = 5
+	if plan.count() != 0 {
+		tester.Fatal("unverified initial value counted")
+	}
+	value := 5.0
+	receipt := goalReceipt{Board: 2, MilestoneGoal: 1, MilestoneVersion: 1, Report: "proof"}
+	receipt.Milestones = []milestoneChange{{ID: 1, Before: &value, After: &value, Evidence: "receipt"}}
+	if err := plan.update(receipt, start); err != nil || plan.Achieved != 1 || plan.ConfirmedBy != "" {
+		tester.Fatalf("automatic evidence: %+v, error: %v", plan, err)
+	}
+}
+
 func TestMilestoneEvidenceAndRework(tester *testing.T) {
 	start := time.Unix(1000, 0)
 	plan := sampleMilestonePlan(start)

@@ -58,7 +58,7 @@ func readMilestoneCards(dir string) (map[int]milestoneCardState, error) {
 }
 
 func hasMilestoneCard(dir string, goal *teamTaskBoardItem, chat string) bool {
-	if goal == nil || goal.Milestones == nil || goal.Milestones.ConfirmedBy == "" || goal.Chat != chat {
+	if goal == nil || goal.Milestones == nil || goal.Chat != chat {
 		return false
 	}
 	states, err := readMilestoneCards(dir)
@@ -97,7 +97,10 @@ func (state *milestoneCardState) stall(plan *milestonePlan, paused bool, now tim
 	}
 	state.Paused = paused
 	since := max(plan.ProgressAt, state.ResumeAt)
-	if paused || plan.ConfirmedBy == "" || plan.Achieved == len(plan.Items) || since <= 0 || now.Sub(time.Unix(0, since)) < milestoneStallAfter {
+	if since == 0 && plan.ConfirmedBy == "" {
+		since = plan.Version
+	}
+	if paused || plan.Achieved == len(plan.Items) || since <= 0 || now.Sub(time.Unix(0, since)) < milestoneStallAfter {
 		return 0
 	}
 	return since
@@ -139,8 +142,6 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 		status = words[5]
 	case paused:
 		status = words[2]
-	case plan.ConfirmedBy == "":
-		status = words[0]
 	case plan.Achieved == len(plan.Items):
 		status = words[4]
 	case episode != 0:
@@ -150,12 +151,23 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 	title = fmt.Sprintf("%s #%d · %s · %s", words[18], goal.ID, milestoneText(goal.Short, 45), status)
 	var text strings.Builder
 	fmt.Fprintln(&text, milestoneText(strings.TrimPrefix(goal.What, "长程目标："), 500))
+	auto := strings.Split(lang.T(MsgGoalAuto), "|")
+	if plan.ConfirmedBy == "" {
+		fmt.Fprintf(&text, "**%s** · %s %d %s\n", auto[0], words[11], len(plan.Items)-plan.count(), words[17])
+	}
 	if plan.ConfirmedBy != "" {
 		fmt.Fprintf(&text, "**%s%s %d/%d** · %s %d %s\n", strings.Repeat("▰", plan.Achieved), strings.Repeat("▱", len(plan.Items)-plan.Achieved), plan.Achieved, len(plan.Items), words[11], len(plan.Items)-plan.Achieved, words[17])
 	}
 	for _, item := range plan.Items {
 		mark := "○"
-		if plan.ConfirmedBy != "" && item.met() {
+		if plan.ConfirmedBy == "" && strings.TrimSpace(item.Evidence) == "" {
+			fmt.Fprintf(&text, "○ %s · %s\n", milestoneText(item.Name, 60), auto[1])
+			if next == "" {
+				next = words[14] + " · " + item.Name
+			}
+			continue
+		}
+		if item.met() {
 			mark = "✓"
 		} else if next == "" && !item.met() {
 			next = words[14] + " · " + item.Name
@@ -179,7 +191,11 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 	reason = milestoneText(firstNonEmpty(reason, words[10]), 120)
 	fmt.Fprintf(&text, "%s %d · %s %s\n%s · %s\n%s · %s", words[6], len(active), words[7], firstNonEmpty(milestoneText(strings.Join(names, "、"), 160), words[10]), words[8], reason, words[9], next)
 	if episode != 0 {
-		alert = lang.Tf(MsgGoalStalled, "<@"+plan.ConfirmedBy+">", milestoneText(goal.Short, 45), reason, next)
+		mention := ""
+		if plan.ConfirmedBy != "" {
+			mention = "<@" + plan.ConfirmedBy + ">"
+		}
+		alert = lang.Tf(MsgGoalStalled, mention, milestoneText(goal.Short, 45), reason, next)
 	}
 	return title, text.String(), alert, episode
 }
@@ -271,15 +287,14 @@ func syncMilestoneCard(ctx context.Context, poster milestonePoster, engine *Engi
 		}
 		state.Message, state.Digest, state.Version = message, digest, plan.Version
 	}
+	var pinErr error
 	if !state.Pinned {
-		if err := poster.PinChannelBoard(ctx, channel, state.Message); err != nil {
-			return err
-		}
-		state.Pinned = true
+		pinErr = poster.PinChannelBoard(ctx, channel, state.Message)
+		state.Pinned = pinErr == nil
 	}
 	state.Closed = goal.DoneAt != ""
 	if episode == 0 || state.Alerted == episode || engine.holdProgress(goal.Chat) != "" {
-		return nil
+		return pinErr
 	}
 	key := fmt.Sprintf("stage:milestone:%d:%d", goal.ID, episode)
 	message, err := poster.SendTaskTextPart(WithAllowHumanMentions(ctx, plan.ConfirmedBy), goal.Chat, key, alert)
@@ -290,5 +305,5 @@ func syncMilestoneCard(ctx context.Context, poster milestonePoster, engine *Engi
 		return errors.New("missing milestone alert receipt")
 	}
 	state.Alerted = episode
-	return nil
+	return pinErr
 }

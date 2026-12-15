@@ -701,6 +701,7 @@ const (
 	MsgGoalCardLabels         MsgKey = "MsgGoalCardLabels"
 	MsgGoalStalled            MsgKey = "MsgGoalStalled"
 	MsgGoalConfirm            MsgKey = "MsgGoalConfirm"
+	MsgGoalAuto               MsgKey = "MsgGoalAuto"
 	MsgStageInstalled         MsgKey = "MsgStageInstalled"
 	MsgStageEffective         MsgKey = "MsgStageEffective"
 	MsgStageRegression        MsgKey = "MsgStageRegression"
@@ -1493,6 +1494,7 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "確認待ち|進行中|一時停止・待機|停滞|達成|終了|並行|作業中|障害|次|なし|残り|はい|いいえ|次の項目を確認|検証待ち|3 時間進展なし|件|目標",
 		LangSpanish:            "Por confirmar|En curso|En pausa o espera|Bloqueado|Metas alcanzadas|Cerrado|En paralelo|En curso|Bloqueo|Siguiente|Ninguno|Faltan|Sí|No|Verificar la siguiente meta|En revisión|Sin avances durante tres horas|hitos|Objetivo",
 	},
+	MsgGoalAuto:             {LangChinese: "自动整理，可直接回复纠正|待核实", LangTraditionalChinese: "自動整理，可直接回覆更正|待核實", LangEnglish: "Automatic · reply to correct|Unverified", LangJapanese: "自動集計・返信で訂正|未検証", LangSpanish: "Automático · responde para corregir|Sin verificar"},
 	MsgGoalStalled:          {LangChinese: "%s 目标「%s」卡住了。%s。下一步：%s", LangTraditionalChinese: "%s 目標「%s」卡住了。%s。下一步：%s", LangEnglish: "%s Goal “%s” stalled. %s. Next: %s", LangJapanese: "%s 目標「%s」が停滞。%s。次：%s", LangSpanish: "%s Objetivo «%s» bloqueado. %s. Siguiente: %s"},
 	MsgGoalConfirm:          {LangChinese: "确认里程碑", LangTraditionalChinese: "確認里程碑", LangEnglish: "Confirm milestones", LangJapanese: "マイルストーンを確認", LangSpanish: "Confirmar hitos"},
 	MsgStageInstalled:       {LangEnglish: "Installed locally.", LangChinese: "已安装到本机。"},

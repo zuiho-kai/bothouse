@@ -60,7 +60,7 @@ USAGE = {
              "聊天频道里的原话和讨论自动附在任务文件末尾；同一次真人请求派第二项时自动归组，跨请求补派用 --goal 编号，"
              "无关的活写 --goal none，有几个目标要写编号；--tier：接活角色配了多档模型时必写，普通走干活档、难走难活档（被打回或看门判没进展后重派自动升到难活档）；"
              "--long 和难档锁定原始目标，新目标下的难档子项独立终验。--model 手动指定工作区做这件活用的模型，以它为准"),
-    "goal": ('th goal [--short <名>] [--milestones <JSON>] "<用户原话>"', '主角色开目标时拟 3 到 6 项，原频道用户点按钮确认。每项 {"name":"名称","op":"gte","current":0,"target":1}，op 为 gte、lte 或 bool（0/1）'),
+    "goal": ('th goal [--short <名>] [--milestones <JSON>] "<用户原话>"', '主角色开目标时拟 3 到 6 项，自动整理，可纠正。每项 {"name":"名称","op":"gte","current":0,"target":1}，op 为 gte、lte 或 bool（0/1），已核实的初值附 evidence'),
     "milestones": ('th milestones <目标编号> <JSON>', '给已有目标拟定里程碑或修订未确认草案，格式同 goal'),
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
@@ -569,7 +569,7 @@ def milestones(argv):
         bad_args('milestones')
     milestone_lead()
     board.propose_milestones(int(argv[0]), argv[1], here_chat())
-    print('里程碑草案已登记，待用户在原频道确认。')
+    print('里程碑已登记，自动汇总有证据的进展，可在原频道纠正。')
 
 
 def goal(argv):
@@ -584,7 +584,7 @@ def goal(argv):
                          milestones=draft, assigner=asked_by_bot(include_human=True) if draft is not None else None)
     print(f"th: 长程目标 #{gid}。派每一步：th give --goal {gid} --notes <任务文件> \"<这一步>\"")
     if here_chat().startswith('discord:'):
-        print('待用户在置顶卡确认。' if draft is not None else f'里程碑待定。主角色用 th milestones {gid} <JSON> 拟定 3 到 6 项，未确认不计进度。')
+        print('自动汇总有证据的进展，可在原频道纠正。' if draft is not None else f'里程碑待定。主角色用 th milestones {gid} <JSON> 拟定 3 到 6 项。')
 
 
 def back(argv):
