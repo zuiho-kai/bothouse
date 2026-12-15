@@ -1595,10 +1595,11 @@ export function createChannelSource(transport: ChannelTransport): {
       await request(`collab/api/pair/joins/${encodeURIComponent(id)}`, json('POST', { approve }))
     },
     async inboxCount() {
-      // The old page's pollInbox (dsh/collab/page.html): the management inbox's items; anything else reads as none.
+      // The management inbox's badge count (unseen asks, permissions and exceptions; accepted results never count).
       try {
-        const body = await request<{ data?: { items?: unknown[] } }>('collab/panel/api/v1/team/inbox', { headers: { accept: 'application/json' } })
-        return body.data?.items?.length ?? 0
+        const body = await request<{ data?: { badge_count?: unknown; items?: { kind?: unknown }[] } }>('collab/panel/api/v1/team/inbox', { headers: { accept: 'application/json' } })
+        if (typeof body.data?.badge_count === 'number') return body.data.badge_count
+        return (body.data?.items ?? []).filter(item => item?.kind !== 'result').length
       } catch (error) {
         void error
         return 0

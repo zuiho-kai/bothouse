@@ -10,6 +10,9 @@ export interface InboxTexts {
   kindQuestion: string;
   kindResult: string;
   kindException: string;
+  resultsGroup: (count: number) => string;
+  showResults: string;
+  hideResults: string;
   pending: (count: number) => string;
   owner: (who: string) => string;
   openTask: string;
@@ -35,6 +38,9 @@ const zh: InboxTexts = {
   kindQuestion: '选择',
   kindResult: '已验收成果',
   kindException: '无法自行恢复的异常',
+  resultsGroup: (count) => `已验收成果 ${count} 项`,
+  showResults: '展开看历史',
+  hideResults: '收起',
   pending: (count) => `待你回答或批准的问题共 ${count} 项`,
   owner: (who) => `负责人 ${who}`,
   openTask: '回到事项',
@@ -60,6 +66,9 @@ const en: InboxTexts = {
   kindQuestion: 'Choice',
   kindResult: 'Accepted result',
   kindException: 'Unrecoverable exception',
+  resultsGroup: (count) => `Accepted results (${count})`,
+  showResults: 'Show history',
+  hideResults: 'Collapse',
   pending: (count) => `${count} awaiting your answer or approval`,
   owner: (who) => `Owner ${who}`,
   openTask: 'Back to task',

@@ -299,3 +299,65 @@ func TestInboxChannelNameWaitsForAsyncPlatformReady(t *testing.T) {
 		t.Fatalf("resolver calls after ready = %d, want 1", p.resolveCalls)
 	}
 }
+
+func TestInboxBadgeCountsOnlyActionableAndSeenPersists(t *testing.T) {
+	f := newInboxFixture(t)
+	f.askRow(81, "等用户", "问题：等用户", "discord:chat1")
+	f.permission("discord:chat2:u1", "appr81")
+	now := time.Now()
+	for _, rec := range []*pendingReport{
+		{Key: "result81", Held: true, Board: 81, Platform: "discord", Chat: "chat1", Body: "成果", Verdict: "通过", CreatedAt: now, DeliveredAt: now},
+		{Key: "exc81", Held: true, Board: 81, Platform: "discord", Chat: "chat1", Exception: "acceptance_timeout", CreatedAt: now},
+	} {
+		if retained, err := f.e.rememberReportErr(rec); err != nil || !retained {
+			t.Fatalf("report %s not saved: %v", rec.Key, err)
+		}
+	}
+	type inboxEnvelope struct {
+		Data struct {
+			Items          []inboxItem `json:"items"`
+			PendingCount   int         `json:"pending_count"`
+			ExceptionCount int         `json:"exception_count"`
+			BadgeCount     int         `json:"badge_count"`
+		}
+	}
+	read := func(h http.Handler) inboxEnvelope {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/team/inbox", nil)
+		req.Header.Set("Authorization", "Bearer inbox-test-token")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET inbox: %d %s", rec.Code, rec.Body.String())
+		}
+		var env inboxEnvelope
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	env := read(f.handler)
+	if len(env.Data.Items) != 4 || env.Data.PendingCount != 2 || env.Data.ExceptionCount != 1 || env.Data.BadgeCount != 3 {
+		t.Fatalf("initial inbox counts = items %d, pending %d, exceptions %d, badge %d; want 4/2/1/3",
+			len(env.Data.Items), env.Data.PendingCount, env.Data.ExceptionCount, env.Data.BadgeCount)
+	}
+	if seen := f.do(http.MethodPost, "/api/v1/team/inbox/seen", `{}`); seen.Code != http.StatusOK {
+		t.Fatalf("mark seen: %d %s", seen.Code, seen.Body.String())
+	}
+	env = read(f.handler)
+	if env.Data.BadgeCount != 0 || env.Data.PendingCount != 2 || env.Data.ExceptionCount != 1 {
+		t.Fatalf("after seeing: pending %d, exceptions %d, badge %d; want 2/1/0",
+			env.Data.PendingCount, env.Data.ExceptionCount, env.Data.BadgeCount)
+	}
+	// A restarted management server still reads the saved marks from the team directory.
+	restarted := NewManagementServer(0, "inbox-test-token", nil)
+	restarted.RegisterEngine("maomao", f.e)
+	restartedHandler := restarted.buildHandler(http.NewServeMux())
+	if env = read(restartedHandler); env.Data.BadgeCount != 0 {
+		t.Fatalf("badge came back after restart: %d", env.Data.BadgeCount)
+	}
+	f.askRow(82, "又来一个", "问题：再来", "discord:chat1")
+	if env = read(restartedHandler); env.Data.BadgeCount != 1 || env.Data.PendingCount != 3 {
+		t.Fatalf("new ask did not raise badge: pending %d, badge %d", env.Data.PendingCount, env.Data.BadgeCount)
+	}
+}

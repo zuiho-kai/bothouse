@@ -130,10 +130,10 @@ export default function DesktopShell() {
   const refreshShellState = useCallback(async () => {
     try {
       const [ib, rl] = await Promise.all([
-        listInbox().catch(() => ({ items: [] })),
+        listInbox().catch(() => ({ items: [], badge_count: 0 })),
         listRoles().catch(() => ({ roles: [], dsh: undefined })),
       ]);
-      setInboxCount(ib.items?.length ?? 0);
+      setInboxCount(ib.badge_count ?? (ib.items ?? []).filter(item => item.kind !== 'result').length);
       const rawRows = rl.roles ?? [];
       const bridgeFiltered = dshOnlyRows(
         rawRows,
@@ -192,6 +192,9 @@ export default function DesktopShell() {
       if (t === 'yellow' || t === 'light' || t === 'dark' || t === 'system') {
         useThemeStore.getState().setTheme(t);
       }
+      if (e.data?.type === 'bothouse:inbox-seen') {
+        refreshShellState();
+      }
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('message', onMessage);
@@ -199,7 +202,17 @@ export default function DesktopShell() {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('message', onMessage);
     };
-  }, []);
+  }, [refreshShellState]);
+
+  // Tell a panel when it becomes the visible frame again, so viewing the inbox can mark items read.
+  useEffect(() => {
+    const frame = frameRefs.current[active];
+    try {
+      frame?.contentWindow?.postMessage({ type: 'bothouse:page-active' }, window.location.origin);
+    } catch {
+      // frame not loaded yet; its own first load marks read while visible
+    }
+  }, [active, opened]);
 
   // Broadcast Warm Stone / Obsidian Dark scheme changes immediately to every mounted frame.
   useEffect(() => {
