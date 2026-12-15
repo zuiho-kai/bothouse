@@ -421,7 +421,7 @@ func (e *Engine) handleTurnEvent(turn *interactiveTurn, event Event) turnFlow {
 	case EventText:
 		return e.onTurnText(turn, p, rv, event)
 	case EventRetractText:
-		return e.onTurnRetractText(turn, p, rv, event)
+		return onTurnRetractText(e, turn, p, rv, event)
 	case EventPermissionRequest:
 		return e.onTurnPermissionRequest(turn, p, rv, event)
 	case EventResult:
@@ -815,7 +815,7 @@ func retractOpenReplySegment(turn *interactiveTurn) string {
 
 // onTurnRetractText applies an adapter-owned lifecycle rejection to the open
 // reply segment and immediately removes it from any live card that showed it.
-func (e *Engine) onTurnRetractText(turn *interactiveTurn, p Platform, rv richCardView, event Event) turnFlow {
+func onTurnRetractText(e *Engine, turn *interactiveTurn, p Platform, rv richCardView, event Event) turnFlow {
 	segment := retractOpenReplySegment(turn)
 	if segment == "" {
 		return turnFlowContinue
