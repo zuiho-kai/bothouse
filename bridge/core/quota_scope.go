@@ -132,20 +132,35 @@ func (s quotaScope) key() string {
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
+// Provider guards cover all accounts at one endpoint. Determining the
+// endpoint must not itself run an account query.
+func quotaProvider(agent Agent, model string) (string, *ProviderConfig) {
+	if agent == nil {
+		return "unconfigured", nil
+	}
+	if sw, ok := agent.(ProviderSwitcher); ok {
+		if p := sw.GetActiveProvider(); p != nil {
+			return agent.Name() + "/" + p.BaseURL, p
+		}
+	}
+	var parts []string
+	if json.Unmarshal([]byte(model), &parts) == nil && len(parts) == 2 {
+		return agent.Name() + "/" + parts[0], nil
+	}
+	return agent.Name(), nil
+}
+
 func (e *Engine) quotaScopeFor(agent Agent, model string) quotaScope {
 	if agent == nil {
 		agent = e.agent
 	}
+	provider, p := quotaProvider(agent, model)
+	return resolveQuotaScope(agent, model, provider, p)
+}
+
+func resolveQuotaScope(agent Agent, model, provider string, p *ProviderConfig) quotaScope {
 	home, _ := os.UserHomeDir()
-	provider := "unconfigured"
-	if agent != nil {
-		provider = agent.Name()
-	}
 	s := quotaScope{Provider: provider, Account: home, Group: "account"}
-	var parts []string
-	if json.Unmarshal([]byte(model), &parts) == nil && len(parts) == 2 {
-		s.Provider += "/" + parts[0]
-	}
 	if resolver, ok := agent.(QuotaScopeProvider); ok {
 		account, group := resolver.QuotaScope(model)
 		if account != "" {
@@ -155,27 +170,17 @@ func (e *Engine) quotaScopeFor(agent Agent, model string) quotaScope {
 			s.Group = group
 		}
 	}
-	if sw, ok := agent.(ProviderSwitcher); ok {
-		if p := sw.GetActiveProvider(); p != nil {
-			// Provider aliases using the same endpoint/key share the same allowance.
-			s.Provider = agent.Name() + "/" + p.BaseURL
-			if p.APIKey == "" && p.BaseURL == "" && len(p.Env) == 0 && len(p.CodexHTTPHeaders) == 0 {
-				// No credential of its own: the CLI runs on its own login, so the
-				// account is whoever is logged in (the resolver above), not this
-				// config entry. Hashing the empty entry gave every login the same
-				// key, and a new account inherited the old one's cooldown
-				// (2026-11-11 用户「我更换了c酱的账号 还是被锁了」).
-				return s
-			}
-			identity, _ := json.Marshal(struct {
-				Key     string
-				Env     map[string]string
-				Headers map[string]string
-			}{p.APIKey, p.Env, p.CodexHTTPHeaders})
-			s.Account = string(identity)
-			// A native-login model pool says nothing about a third-party API key.
-			s.Group = "account"
-		}
+	// A config with no credentials uses the CLI login above. Hashing an
+	// empty entry would give every login the previous account's cooldown.
+	if p != nil && (p.APIKey != "" || p.BaseURL != "" || len(p.Env) != 0 || len(p.CodexHTTPHeaders) != 0) {
+		identity, _ := json.Marshal(struct {
+			Key     string
+			Env     map[string]string
+			Headers map[string]string
+		}{p.APIKey, p.Env, p.CodexHTTPHeaders})
+		s.Account = string(identity)
+		// A native-login model pool says nothing about a third-party API key.
+		s.Group = "account"
 	}
 	return s
 }
@@ -185,11 +190,16 @@ func (e *Engine) quotaScopeFor(agent Agent, model string) quotaScope {
 var quotaDomainsMu sync.Mutex
 
 func (e *Engine) domainUntilLocked(key string) time.Time {
-	until := e.quotaDomains[key]
-	if e.dataDir == "" {
-		return until
+	until, _ := domainRecordLocked(e.dataDir, e.quotaDomains, key)
+	return until
+}
+
+func domainRecordLocked(dir string, domains map[string]time.Time, key string) (time.Time, bool) {
+	until, found := domains[key]
+	if dir == "" {
+		return until, found
 	}
-	b, err := os.ReadFile(filepath.Join(e.dataDir, "quota-domains", key+".json"))
+	b, err := os.ReadFile(filepath.Join(dir, "quota-domains", key+".json"))
 	if err == nil {
 		var saved time.Time
 		if err = json.Unmarshal(b, &saved); err == nil {
@@ -199,7 +209,7 @@ func (e *Engine) domainUntilLocked(key string) time.Time {
 	if err != nil && !os.IsNotExist(err) {
 		slog.Error("quota domain: read failed", "error", err)
 	}
-	return until
+	return until, found || !os.IsNotExist(err)
 }
 
 func (e *Engine) saveDomainLocked(key string, until time.Time) {
@@ -502,6 +512,29 @@ func (e *Engine) recordQuotaProbeFor(scope quotaScope, status string) {
 	})
 }
 
+// #3495: launching a CLI to identify an account cannot change the team
+// status without a probe, a legacy hold or a possible shared cooldown.
+// extendDomainLocked raises the provider guard on every extension, including
+// a peer's. A cleared guard (zero) can still hide a known account's hold
+// after an unresolved login answered, so only skip absent or expired guards.
+func teamQuotaAvailability(e *Engine, now, capacity, legacy time.Time) (time.Time, string) {
+	e.quotaMu.Lock()
+	status := e.quotaState.ProbeStatus
+	e.quotaMu.Unlock()
+	model := modelOf(e.agent)
+	provider, p := quotaProvider(e.agent, model)
+	quotaDomainsMu.Lock()
+	guard, found := domainRecordLocked(e.dataDir, e.quotaDomains, quotaScope{Provider: provider}.key())
+	quotaDomainsMu.Unlock()
+	if legacy.After(now) || status == "available" || status == "exhausted" || (found && (guard.IsZero() || guard.After(now))) {
+		return e.quotaAvailabilityFor(resolveQuotaScope(e.agent, model, provider, p), now)
+	}
+	if capacity.After(now) {
+		return capacity, "exhausted"
+	}
+	return unprobedQuotaAvailability(e.agent)
+}
+
 // quotaAvailabilityFor is the shared dispatch predicate for team publication
 // and automatic selection. Passing a reset deadline does not prove recovery.
 func (e *Engine) quotaAvailabilityFor(scope quotaScope, now time.Time) (time.Time, string) {
@@ -523,9 +556,13 @@ func (e *Engine) quotaAvailabilityFor(scope quotaScope, now time.Time) (time.Tim
 	if evidence == scope.key() && (status == "available" || status == "exhausted") {
 		return time.Time{}, status
 	}
+	return unprobedQuotaAvailability(e.agent)
+}
+
+func unprobedQuotaAvailability(agent Agent) (time.Time, string) {
 	// A backend that says it cannot report usage (DSH and other ACP agents) never gets a probe, so "unknown"
 	// would stay forever and no lead would hand it work (#1662). Only a real failure (cooling above) says otherwise.
-	if c, ok := e.agent.(UsageCapability); ok && !c.SupportsUsageReporting() {
+	if c, ok := agent.(UsageCapability); ok && !c.SupportsUsageReporting() {
 		return time.Time{}, "available"
 	}
 	return time.Time{}, "unknown"

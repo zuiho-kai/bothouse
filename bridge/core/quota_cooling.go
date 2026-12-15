@@ -631,12 +631,16 @@ func (e *Engine) quotaTick(now time.Time) {
 	if rm == nil {
 		return
 	}
-	currentUntil := e.quotaCooling()
 	rm.quotaMu.Lock()
 	defer rm.quotaMu.Unlock()
 	e.quotaMu.Lock()
 	defer e.quotaMu.Unlock()
 	st := &e.quotaState
+	// #3495: resolving a CLI account can launch a process. With no deadline,
+	// undated exhaustion or pending handoff, this tick has nothing to do.
+	if st.Until.IsZero() && st.ProbeStatus != "exhausted" && st.Lead == nil {
+		return
+	}
 	scope := e.quotaScopeFor(e.agent, modelOf(e.agent))
 	targetScope := scope
 	// A new target cannot recover or take over work for an old quota pool.
@@ -645,7 +649,7 @@ func (e *Engine) quotaTick(now time.Time) {
 		scope = scope.accountScope()
 	}
 	if st.Scope != "" && st.Scope != scope.key() {
-		if currentUntil.IsZero() && st.Lead != nil {
+		if st.Lead != nil && e.quotaCoolingForAt(targetScope, now).IsZero() {
 			sel, ok := readLeadSelectionFull(e.dataDir)
 			if ok && sel.Lead == st.Lead.To && sel.At == st.Lead.At {
 				if _, err := e.quotaSwitchLead(e, now); err != nil {
