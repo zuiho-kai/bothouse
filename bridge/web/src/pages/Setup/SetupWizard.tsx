@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { withBase } from '@/lib/basePath';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Bot, Check, CheckCircle2, Copy, ExternalLink, Globe, House, Loader2, Puzzle, MessageCircle, MessageSquare, MessagesSquare, Plus, RefreshCw, Smartphone, Trash2, XCircle } from 'lucide-react';
+import { Bot, Check, CheckCircle2, Copy, ExternalLink, Globe, Loader2, Puzzle, MessageCircle, MessageSquare, MessagesSquare, Plus, RefreshCw, Smartphone, Trash2, XCircle } from 'lucide-react';
 import { useThemeStore, DEFAULT_THEME } from '@/store/theme';
 import './setup.css';
 import { Badge, Button, Card, Input, Textarea } from '@/components/ui';
@@ -737,25 +736,6 @@ export default function SetupWizard() {
           {t('setup.unconfiguredRedirect')}
         </p>
       )}
-      {!choosing && !addMode && step > 0 && <div className="setup-welcome">
-        <span className="setup-home" aria-hidden="true"><House size={26} strokeWidth={1.7} /></span>
-        <p className="setup-eyebrow">{T.welcomeEyebrow}</p>
-        <h1>{T.welcomeTitle}</h1>
-        <p className="setup-intro">{T.welcomeIntro}</p>
-        <div className="setup-team" aria-label={T.teamCliNames}>
-          {[
-            { src: withBase('/avatars/orange.png'), name: 'Claude' },
-            { src: withBase('/avatars/dragon.png'), name: 'Codex' },
-            { src: withBase('/avatars/whale.png'), name: 'DSH (DeepSeek Harness)' },
-            { src: withBase('/avatars/lanxi.png'), name: 'MiniMax' },
-          ].map(({ src, name }) => (
-            <span key={name} title={name}>
-              <img src={src} alt={name} width={42} height={42} />
-              <small>{name.startsWith('DSH') ? 'DSH' : name}</small>
-            </span>
-          ))}
-        </div>
-      </div>}
       {!choosing && <div className="flex items-start justify-between gap-4">
         <div>
           {(step === 0 || addMode) && (
@@ -765,12 +745,13 @@ export default function SetupWizard() {
           )}
           {addMode && <p className="text-sm text-ink-soft" data-testid="add-mode-progress">{T.appendNote} {pos + 1}/{visibleSteps.length} · {T.steps[step]}</p>}
           {step > 0 && !addMode && <h2 className="text-lg font-bold text-gray-900 dark:text-white">{T.title}</h2>}
-          <p className="text-sm text-gray-500 dark:text-gray-400" data-testid="setup-subtitle">{picked === 'dsh' ? (zh ? '检测 dsh → 安装插件 → 打开 DSH 网页。角色、CLI 和人设在 DSH 页面上配置。' : 'Detect dsh → install plugins → open DSH web. Configure roles, CLIs and personas in DSH.') : visibleSteps.map(s => T.steps[s]).join(' → ')}</p>
+          {(step === 0 || picked === 'dsh') && <p className="text-sm text-gray-500 dark:text-gray-400" data-testid="setup-subtitle">{picked === 'dsh' ? (zh ? '检测 dsh → 安装插件 → 打开 DSH 网页。角色、CLI 和人设在 DSH 页面上配置。' : 'Detect dsh → install plugins → open DSH web. Configure roles, CLIs and personas in DSH.') : visibleSteps.map(s => T.steps[s]).join(' → ')}</p>}
           {addMode && (state?.projects?.length ?? 0) > 0 && (
             <p className="text-xs text-gray-500 mt-1" data-testid="add-mode-existing">{zh ? '已有角色：' : 'Existing roles: '}<b>{(state!.project_display_names || state!.projects!).join(zh ? '、' : ', ')}</b></p>
           )}
           {picked !== 'dsh' && picked !== 'youtube' && roles.some((r) => !keptLang(r)) && (
-            <p className="text-sm text-gray-700 dark:text-gray-300 mt-1" data-testid="reply-lang-line">{T.replyLangLine}<b>{langLabel(lang)}</b><span className="text-xs text-gray-500">{T.replyLangHow}</span></p>
+            <div className="text-sm text-gray-700 dark:text-gray-300 mt-1" data-testid="reply-lang-line">{T.replyLangLine}<b>{langLabel(lang)}</b>
+              <details className="text-xs text-gray-500" data-testid="reply-lang-how"><summary className="cursor-pointer">{T.replyLangHowSummary}</summary><ul className="mt-1 list-disc pl-5 space-y-0.5">{T.replyLangHow.map((line) => <li key={line}>{line}</li>)}</ul></details></div>
           )}
           {keptRoles.length > 0 && (
             <p className="text-sm text-gray-700 dark:text-gray-300 mt-1" data-testid="reply-lang-kept">{T.replyLangKeptLine}
