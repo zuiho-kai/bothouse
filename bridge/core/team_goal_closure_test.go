@@ -6,6 +6,24 @@ import (
 	"time"
 )
 
+func TestGoalLostReviewKeepsPendingException(t *testing.T) {
+	engine, platform, _, item := heldFixture(t)
+	item.ClosureOriginal = "目标需在真实入口验收"
+	item.GoalVersion = 1
+	writeReviewBoard(t, engine, *item)
+	report := &pendingReport{Key: "missing-review", JobID: "lost", Board: item.ID, Held: true, Platform: "discord", Chat: "chat1", CreatedAt: time.Now().Add(-2 * leadAcceptTimeout)}
+	report.Closure = newGoalReceipt(engine, item, report)
+	if ok, err := engine.rememberReportErr(report); !ok || err != nil {
+		t.Fatal(err)
+	}
+	engine.recoverPendingReports(true)
+	engine.recoverPendingReports(true)
+	assertHeldReportException(t, engine, item.ID, "acceptance_timeout")
+	if len(platform.sentTo("discord:chat1")) != 0 || len(inboxReports([]*Engine{engine})) != 1 {
+		t.Fatal("lost review must raise one exception without publishing a result")
+	}
+}
+
 func TestGoalIndependentAcceptance(t *testing.T) {
 	engine := NewEngine("lead", &acceptRestoreAgent{defaultModel: "judge"}, reviewTestPlatforms(), "", LangChinese)
 	t.Cleanup(engine.cancel)

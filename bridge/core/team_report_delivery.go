@@ -553,6 +553,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 		wakePending := rec.Posted && rec.Wake != nil
 		held := rec.Held
 		goal := rec.Closure != nil
+		hasException := rec.Exception != ""
 		e.teamExit.mu.Unlock()
 		if held {
 			// The lead closed the item, or the work went on in a new handoff: nothing is left to accept (#1378).
@@ -565,6 +566,9 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 				continue
 			}
 			if goal {
+				if !hasException && time.Since(createdAt) >= leadAcceptTimeout && !e.reportWakeLive(jobID) {
+					reportAcceptanceException(e, k, "acceptance_timeout")
+				}
 				continue
 			}
 			// No verdict from the lead in time: post it as written, marked unchecked (11-09). A
