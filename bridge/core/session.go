@@ -109,7 +109,8 @@ type Session struct {
 // to another conversation, or the agent compacts. A --resume that only forks a
 // new id keeps it.
 type TurnCtxSent struct {
-	delivery *contextDelivery
+	delivery    *contextDelivery
+	TaskReceipt *taskReceipt `json:"task_receipt,omitempty"`
 	// Epoch names this agent context to the gate (POST /context "epoch"); the gate keeps what it
 	// already pushed per (key, bot, epoch) and returns only new entries. A new context gets a new
 	// epoch because TurnCtx is dropped with it (11-03: the gate alone decides what was pushed).

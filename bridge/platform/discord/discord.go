@@ -1037,6 +1037,13 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		BackfillOnCall: bareMention && m.GuildID != "",
 	}
 	msg.PrivateRoom = !fromBot && p.privateRoom(s, m.GuildID, m.ChannelID, m.Author.ID)
+	if ref := msg.Reference; ref != nil && ref.ChannelID == m.ChannelID && ref.ChannelID != "" && m.ReferencedMessage.Author != nil && m.ReferencedMessage.Author.ID != "" && m.ReferencedMessage.Author.ID == p.selfID() {
+		guild := m.GuildID
+		if guild == "" {
+			guild = "@me"
+		}
+		ref.OwnMessageURL = "https://discord.com/channels/" + guild + "/" + ref.ChannelID + "/" + ref.ID
+	}
 	msg.AddressedOther = !msg.Mentioned && otherCalled
 	msg.StopAll = bareStop && !msg.Mentioned && !msg.AddressedOther
 	// Consume explicit approvals before bot labels, batching or the gate.
@@ -2524,11 +2531,12 @@ func (p *Platform) messageReference(ref *discordgo.Message) *core.MessageReferen
 	}
 	prefix := "[replying to " + author + ": "
 	out := &core.MessageReference{
-		ID:     ref.ID,
-		Full:   prefix + ref.Content + "]\n",
-		Author: author,
-		Text:   ref.Content,
-		SentAt: ref.Timestamp,
+		ID:        ref.ID,
+		ChannelID: ref.ChannelID,
+		Full:      prefix + ref.Content + "]\n",
+		Author:    author,
+		Text:      ref.Content,
+		SentAt:    ref.Timestamp,
 	}
 	if ref.Author == nil || p.selfID() == "" || ref.Author.ID != p.selfID() || !p.turnSent.has(ref.ID) || ref.Timestamp.IsZero() {
 		return out

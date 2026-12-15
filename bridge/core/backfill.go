@@ -199,7 +199,11 @@ func (e *Engine) channelBackfill(p Platform, msg *Message, session *Session) (st
 		return "", nil, false
 	}
 	from := session.GetLastSeenMsgID()
-	back, images, _, ok := e.channelBackfillBefore(p, msg.ChannelID, msg.MessageID, session, msg.Images)
+	quotedID := ""
+	if ref := msg.Reference; ref != nil && ref.ChannelID == msg.ChannelID && ref.Full != "" && strings.Contains(msg.Content, ref.Full) {
+		quotedID = ref.ID
+	}
+	back, images, _, ok := e.channelBackfillBefore(p, msg.ChannelID, msg.MessageID, session, msg.Images, quotedID)
 	if ok {
 		msg.BackfillFrom, msg.BackfillRan = from, true
 	}
@@ -216,7 +220,7 @@ func (e *Engine) cronChannelBackfill(p Platform, sessionKey string, session *Ses
 	session.backfillMu.Lock() // see Session.backfillMu
 	defer session.backfillMu.Unlock()
 	from := session.GetLastSeenMsgID()
-	back, images, newest, ok := e.channelBackfillBefore(p, extractChannelID(sessionKey), "", session, msg.Images)
+	back, images, newest, ok := e.channelBackfillBefore(p, extractChannelID(sessionKey), "", session, msg.Images, "")
 	if !ok {
 		return
 	}
@@ -255,7 +259,7 @@ func withScheduledMark(content string) string {
 // channelBackfillBefore formats the messages before beforeID ("" = up to the newest) that the
 // session has not seen, with the images of the messages it shows (together with own, the
 // turn's own images, kept under imageContextBudget); newest is the ID of the newest message read.
-func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, session *Session, own []ImageAttachment) (back string, images []ImageAttachment, newest string, ok bool) {
+func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, session *Session, own []ImageAttachment, quotedID string) (back string, images []ImageAttachment, newest string, ok bool) {
 	r, ok := p.(ChannelHistoryReader)
 	if !ok || channelID == "" {
 		return "", nil, "", false
@@ -290,6 +294,19 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 			continue
 		}
 		text := strings.TrimSpace(m.Content)
+		if quotedID != "" && m.ID == quotedID {
+			text = ""
+			var files []ChannelHistoryAttachment
+			for _, attachment := range m.Attachments {
+				if !attachment.isImage() {
+					files = append(files, attachment)
+				}
+			}
+			m.Attachments = files
+			if len(files) == 0 && e.mediaNoteFor(m.ID) == "" {
+				continue
+			}
+		}
 		if text == "" && len(m.Attachments) == 0 {
 			text = "（空消息或只有附件）"
 		}

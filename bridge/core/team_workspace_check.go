@@ -306,6 +306,7 @@ var taskStateReference = regexp.MustCompile(`#([0-9]+)`)
 
 // taskStateHead opens the per-turn task_state block; a handoff drops the old snapshot (stripStaleBlocks).
 const taskStateHead = "【当前任务权威状态】"
+const taskStateUnchanged = taskStateHead + "无变化"
 
 func taskStateIndex(line string) string {
 	var row struct {
@@ -333,7 +334,7 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 	if session != nil {
 		session.UpdateTurnCtx(func(sent *TurnCtxSent) {
 			if sent.delivery != nil {
-				previous, reuse = sent.delivery.previousTasks, sent.delivery.reuse
+				previous, reuse = sent.delivery.previousTasks, sent.delivery.reuse || sent.delivery.restoredTasks
 			}
 		})
 	}
@@ -474,6 +475,9 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 		})
 	}
 	if len(lines) == 0 {
+		if reuse && len(delta.tasks) > 0 {
+			return taskStateUnchanged
+		}
 		if reuse {
 			return ""
 		}
