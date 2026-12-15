@@ -800,7 +800,7 @@ def split_waiting_step(snapshot, asked_at, original, parts):
             else:
                 deps = [ids[name] for name in after]
                 ids[key] = next_id
-                item = {field: current[field] for field in ('dispatcher', 'work_tier', 'model', 'effort', 'assigner', 'dispatch_scope') if field in current}
+                item = {field: current[field] for field in ('dispatcher', 'executor', 'work_tier', 'model', 'effort', 'assigner', 'dispatch_scope') if field in current}
                 item.update(id=next_id, at=_now(), chat=chat, sk=chat, who='待接手', step_pending=True,
                             depends_on=deps, status='待空位' if not deps else '等待验收 ' + '、'.join(f'#{dep}' for dep in deps))
                 next_id += 1
@@ -1361,7 +1361,7 @@ def _pause(nid, why, ordered=False, fill=None, expected=None):
         if expected is not None and (hit.get('halted') or hit.get('paused') or
                                      any(hit.get(key) != expected.get(key) for key in ('bound', 'ws', 'chat'))):
             return False
-        if hit.get("user_paused") and not ordered:
+        if not ordered and (hit.get("user_paused") or (fill and (hit.get('halted') or asking(hit)))):
             return False
         if ordered and _protected(hit):
             hit["user_paused"] = True
@@ -1395,7 +1395,7 @@ def _pause(nid, why, ordered=False, fill=None, expected=None):
         if fill:
             fill(hit, cur)
         _write(cur)
-        event(nid, "paused", hit, why)
+        event(nid, "paused", hit, hit.get('pause_why') or why)
     _del_timer(tid)
     return {**hit, "ws": ws} if ws else hit
 
@@ -1422,6 +1422,23 @@ def _wake_dependents(cur, nid, how):
             it.pop("wait_event", None)  # 事件到了：从「只等事件」变回可到点重试一次
             woke.append(it["id"])
     return woke
+
+
+def _wait_cycle(rows, nid, refs, chat):
+    pending = list(refs)
+    seen = set()
+    by_id = {row['id']: row for row in rows if row.get('chat') == chat}
+    while pending:
+        ref = pending.pop()
+        if ref == nid:
+            return True
+        if ref in seen:
+            continue
+        seen.add(ref)
+        row = by_id.get(ref, {})
+        if not row.get('halted') and wait_kind_of(row) == 'external':
+            pending.extend(row.get('wait_task') or [])
+    return False
 
 
 # ---- 工作区提问只存一份 ----
@@ -1518,6 +1535,9 @@ def ask_to_user(nid, plain=""):
     return hit
 
 
+INTERNAL_WAIT = re.compile(r'^(?:请|需(?:要)?|等(?:待)?|由|待|卡在|还需|先|\s)*(?:原)?(?:派出方|派活人|派出人|主角色|工作区负责人|负责人|本工作区|自己)(?:先|来|再|负责|\s)*(?:确认|提供|核对|安排|决定|协调|答复|处理|接手|补齐|开通|指定|批准|定)')
+
+
 def wait_external(nid, why, minutes, prs=(), event_only=False):
     """外部条件卡住：照 ask 暂停（放回工作区、撤兜底），原因写「等外部：<why>」，wait_until 记到点时刻（epoch）。
     prs：交回正文里的合并请求链接，记进 watch_pr，暂停期间 pr_events 盯它们。
@@ -1537,16 +1557,41 @@ def wait_external(nid, why, minutes, prs=(), event_only=False):
                 it["watch_pr"].append(url)
         it.pop("wait_news", None)
         on_board = {i["id"] for i in cur}
-        deps = [int(n) for n in dict.fromkeys(TASK_REF.findall(why or "")) if int(n) != nid]
+        refs = [int(ref) for ref in dict.fromkeys(TASK_REF.findall(why or ""))]
+        deps = [ref for ref in refs if ref != nid]
         it["wait_task"] = [d for d in deps if d in on_board]
-        for d in deps:  # 等的那件已经收口：不用等，当场到点
-            if d not in on_board and d in done_ids:
-                it.setdefault("wait_news", []).append(f"#{d} 等外部时已收口")
-                it["wait_until"] = until = int(time.time())
+        completed = sorted(ref for ref in deps if ref in done_ids and ref not in on_board)
+        for ref in completed:
+            if ref not in (it.get('wait_done_seen') or []):
+                it.setdefault('wait_news', []).append(f'#{ref} 等外部时已收口')
+        if completed:
+            it['wait_done_seen'] = completed
+        else:
+            it.pop('wait_done_seen', None)
         if not it["wait_task"]:
             it.pop("wait_task")
-        # 有事件源（等另一件活 / 盯合并请求 / 那件已收口）就只等事件；写了个板上没有也查不到的 #编号，退回 1 小时再看，免得空转。
-        has_event = bool(it.get("wait_task")) or bool(it.get("watch_pr")) or bool(it.get("wait_news"))
+        self_wait = re.search(rf'(?:等(?:待)?|依赖)[：:\s]*#{nid}(?!\d)', why or '')
+        cycle = _wait_cycle(cur, nid, refs if self_wait else deps, it.get('chat'))
+        signature = sorted(refs)
+        if cycle and it.get('wait_cycle') != signature:
+            it['wait_cycle'] = signature
+            it.setdefault('wait_news', []).append('内部任务互相等待；请先推进不依赖对方的部分，确实要原派出人决定就交工作区提问，不要再用外部等待。')
+        elif not cycle:
+            it.pop('wait_cycle', None)
+        has_event = bool(it.get('wait_task') or it.get('watch_pr'))
+        if INTERNAL_WAIT.match(why or '') or (cycle and not it.get('wait_news')) or (
+                event_only and not has_event and not it.get('wait_news')):
+            until = it['wait_until'] = 0
+            for key in ('wait_task', 'wait_event', 'wait_news'):
+                it.pop(key, None)
+            it['pause_why'] = f'能定：当前等待不能自动推进；还缺：{why}；下一棒：原派出人核对并接续'
+            it['status'] = '内部等待，需原派出人处理'
+            return
+        if it.get('wait_news'):
+            until = it['wait_until'] = int(time.time())
+            it.pop('wait_event', None)
+            it['status'] = '等待条件已更新，正在接续'
+            return
         if event_only and has_event:
             it["wait_event"] = True
             until = 0
@@ -1554,9 +1599,6 @@ def wait_external(nid, why, minutes, prs=(), event_only=False):
             is_event = True
         else:
             it.pop("wait_event", None)
-            if event_only:  # 写了 #编号/链接却没有事件源：按 1 小时再看一次，不每分钟空转
-                until = int(time.time()) + 3600
-                it["wait_until"] = until
         on = "、".join(f"#{d}" for d in it.get("wait_task") or [])
         if on:
             it["status"] = (f"等外部（{on} 交回或收口就叫醒）：{why}")[:120]
@@ -1569,10 +1611,15 @@ def wait_external(nid, why, minutes, prs=(), event_only=False):
     if not hit:
         return hit
     hit["wait_until"] = until
-    _pr_baseline(nid, hit.get("paused_at"))
+    internal = wait_kind_of(hit) != 'external'
+    if not internal:
+        _pr_baseline(nid, hit.get("paused_at"))
     if os.path.isfile(hit.get("where") or ""):
-        nxt = ("那件交回/收口或合并请求有动静会当场叫醒，不再排到点重试。" if is_event else
-               f"{time.strftime('%m-%d %H:%M', time.localtime(until))} 桥会另交一个空工作区接着做。")
+        if internal:
+            nxt = '内部等待，由原派出人处理，不排到点重试。'
+        else:
+            nxt = ("那件交回/收口或合并请求有动静会当场叫醒，不再排到点重试。" if is_event else
+                   f"{time.strftime('%m-%d %H:%M', time.localtime(until))} 桥会另交一个空工作区接着做。")
         append_forward(hit["where"], f"{_now()} 等外部（#{nid}）：{why}。工作区已放回，" + nxt)
     return hit
 
@@ -3733,7 +3780,12 @@ def main(argv):
             hit = wait_external(nid, argv[2].strip(), minutes, argv[4:], event_only=event_only)
             if not hit:
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
-            print("已记等外部，只等事件叫醒（不排到点重试）" if event_only else f"已记等外部，{minutes} 分钟后接着做")
+            if wait_kind_of(hit) != 'external':
+                print('已记内部暂停，待原派出人接续')
+            elif hit.get('wait_news'):
+                print('等待条件已更新，已排入接续')
+            else:
+                print("已记等外部，只等事件叫醒（不排到点重试）" if event_only else f"已记等外部，{minutes} 分钟后接着做")
             freed = park_workspace(hit)
             if freed is not None:
                 print("工作区已放回池子，会话已清" if freed else "工作区里还有别的活，先不放回")

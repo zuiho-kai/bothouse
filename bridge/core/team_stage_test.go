@@ -23,6 +23,7 @@ func TestWorkspaceStageEvidence3106(t *testing.T) {
 		"连接失败，正在自动重试":             "",
 		"上次验证失败，已修复":              "",
 		"等待外部授权":                  MsgStageAuthorization,
+		"原派出方确认授权来源":              "",
 		"测试失败":                    MsgStageCheckFailed,
 		"合并已完成，下一步做隔离验收":          MsgStageMerged,
 		"初稿已保存到 /tmp/private":     MsgStageDraft,

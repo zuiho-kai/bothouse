@@ -164,7 +164,7 @@ func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 		}
 		if report.Waiting {
 			stage = MsgStageBlocked
-			if why, _, ok := team.WaitExternalOf(report.Body); ok && strings.Contains(why, "授权") {
+			if why, _, ok := team.WaitExternalOf(report.Body); ok && workspaceStage(why) == MsgStageAuthorization {
 				stage = MsgStageAuthorization
 			}
 		}
