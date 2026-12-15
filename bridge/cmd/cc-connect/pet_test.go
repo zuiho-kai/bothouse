@@ -75,6 +75,30 @@ func TestPetRelayTurnEndIsNotDelivery(t *testing.T) {
 	}
 }
 
+func TestPetRelayDeliveryDuringAcceptance(t *testing.T) {
+	for _, idle := range []string{"snapshot", "celebrate", "idle"} {
+		t.Run(idle, func(t *testing.T) {
+			var states []string
+			relay := newPetRelay(nil)
+			relay.logf = func(string, ...any) {}
+			relay.out = func(pet, kind, text string) { states = append(states, kind) }
+			relay.bound["bridge:cat"] = ""
+			relay.handle("celebrate", []byte(`{"role_key":"bridge:cat","category":"delivery","role":{"status":"thinking"}}`))
+			relay.handle("celebrate", []byte(`{"role_key":"bridge:cat","role":{"status":"working"}}`))
+			relay.handle("snapshot", []byte(`{"roles":[{"role_key":"bridge:cat","status":"idle","waiting_on_task_board":true}]}`))
+			if idle == "snapshot" {
+				relay.handle(idle, []byte(`{"roles":[{"role_key":"bridge:cat","status":"idle"}]}`))
+			} else {
+				relay.handle(idle, []byte(`{"role_key":"bridge:cat","role":{"status":"idle"}}`))
+			}
+			relay.handle("idle", []byte(`{"role_key":"bridge:cat","role":{"status":"idle"}}`))
+			if got := strings.Join(states, ","); got != "thinking,working,waiting,success" {
+				t.Fatalf("unexpected delivery sequence: %q", got)
+			}
+		})
+	}
+}
+
 func TestPetRelayWorkActivityMapping(t *testing.T) {
 	var got []string
 	r := newPetRelay(nil)
