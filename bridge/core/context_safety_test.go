@@ -36,6 +36,11 @@ func TestContextSafetyAccountSwitch(t *testing.T) {
 
 func TestContextSafetyManagedSources(t *testing.T) {
 	data := t.TempDir()
+	long := strings.Repeat("说明", 100)
+	skill := parseSkillMD("fixture", "---\ndescription: "+long+"\n---\n"+long, data)
+	if skill == nil || len([]rune(skill.Description)) > 83 || skill.Prompt != long {
+		t.Fatal("skill index must be brief without losing the body")
+	}
 	writeHouseFile(t, data, "common", "- must ask\n- shared")
 	writeHouseFile(t, data, HouseAudienceLead, "- shared\n- lead only")
 	writeHouseFile(t, data, HouseAudienceMember, "- member only")
@@ -75,6 +80,12 @@ func TestContextSafetyManagedSources(t *testing.T) {
 
 func TestContextSafetyBackfillAndRetrieval(t *testing.T) {
 	engine := &Engine{name: "fixture", dataDir: t.TempDir()}
+	long := "[12:00，2 分钟前] someone: " + strings.Repeat("正文", 500) + "\nnot a separate request"
+	latest := "[12:01，1 分钟前] user: line one\nline two"
+	fitted := (turnBlock{name: "backfill", text: "old\n" + long + "\n" + latest}).fit(engine, "discord:200", 180)
+	if !strings.Contains(fitted, latest) || strings.Contains(fitted, "not a separate request") {
+		t.Fatal("multiline history was split", fitted)
+	}
 	back := "（频道旧消息）\n" + strings.Repeat("old material\n", 2200) + "last old message"
 	current := "[replying to A: quoted text]\n" + strings.Repeat("用户原文", 2500)
 	envelope := turnEnvelope{background: []string{back}, standing: "must-ask"}

@@ -63,15 +63,13 @@ func handoffDialogue(hist []HistoryEntry, cutoff time.Time, budget int) string {
 	}
 	keep := make([]bool, len(all))
 	left := budget
-	i := len(all) - 1
-	for ; i >= 0 && all[i].n <= left; i-- { // newest first, everything, until one does not fit
-		keep[i] = true
-		left -= all[i].n
-	}
-	for ; i >= 0; i-- { // the rest: a person's words only, as many as fit
-		if all[i].user && all[i].n <= left {
-			keep[i] = true
-			left -= all[i].n
+	for _, user := range []bool{true, false} {
+		for index := len(all) - 1; index >= 0; index-- {
+			entry := all[index]
+			if entry.user == user && entry.n <= left {
+				keep[index] = true
+				left -= entry.n
+			}
 		}
 	}
 	var b strings.Builder

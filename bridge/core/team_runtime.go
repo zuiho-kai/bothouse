@@ -67,6 +67,9 @@ func (engine *Engine) teamRuntimePrompt(content string, message *Message, platfo
 }
 
 func prepareContextTurn(engine *Engine, content string, message *Message, platform Platform, session *Session, state *interactiveState, agent Agent, workspaceDir, trigger string) (string, string) {
+	if agent == nil {
+		agent = engine.agent
+	}
 	engine.checkRulesContext(session, agent)
 	beginContextDelivery(engine, session, state, agent, message.SessionKey, message.UserID, message.TurnCtxSender, workspaceDir)
 	prefix := engine.teamRuntimePrompt("", message, platform, session, agent, workspaceDir)
@@ -80,9 +83,6 @@ func prepareContextTurn(engine *Engine, content string, message *Message, platfo
 }
 
 func prepareQueuedTurn(engine *Engine, queued *queuedMessage, session *Session, state *interactiveState, agent Agent, workspaceDir string) string {
-	if agent == nil {
-		agent = engine.agent
-	}
 	message := queuedToMessage(*queued)
 	content, prompt := prepareContextTurn(engine, queued.content, &message, queued.platform, session, state, agent, workspaceDir, queuedTurnTrigger(queued))
 	queued.content = content

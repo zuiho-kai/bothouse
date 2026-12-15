@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -100,6 +101,9 @@ func (envelope *turnEnvelope) render(engine *Engine, session *Session, key, cont
 	return prefix.String() + content
 }
 
+var dialogueEntryStart = regexp.MustCompile(`^\[(?:\?|\d\d-\d\d \d\d:\d\d) (消息|你)\] `)
+var historyEntryStart = regexp.MustCompile(`^\[\d\d:\d\d，`)
+
 func (block turnBlock) fit(engine *Engine, key string, left int) string {
 	if block.name == "memory" {
 		head, _, _ := strings.Cut(block.text, "\n")
@@ -115,6 +119,23 @@ func (block turnBlock) fit(engine *Engine, key string, left int) string {
 	}
 	note := fmt.Sprintf("全文 [#%s]，按需运行 `%s %s`。", id, ctxCmd(), id)
 	lines := strings.Split(block.text, "\n")
+	if block.name == "handoff" || block.name == "backfill" {
+		entries := lines[:1]
+		inMessage := false
+		for _, line := range lines[1:] {
+			switch {
+			case dialogueEntryStart.MatchString(line), historyEntryStart.MatchString(line):
+				inMessage = true
+			case line == handoffEnd, strings.HasPrefix(line, "## "), strings.HasPrefix(line, "（这里略去"):
+				inMessage = false
+			case inMessage:
+				entries[len(entries)-1] += "\n" + line
+				continue
+			}
+			entries = append(entries, line)
+		}
+		lines = entries
+	}
 	head := lines[0]
 	if block.name == "backfill" {
 		head = "（频道旧消息，非本轮要求）"
@@ -136,7 +157,7 @@ func (block turnBlock) fit(engine *Engine, key string, left int) string {
 		if block.name == "task_state" && sealTokens(line) > left {
 			line = taskStateIndex(line)
 		}
-		required := block.name == "task_state" || line == handoffEnd || line == taskCheckpointEnd || strings.Contains(line, "消息] ") && sealTokens(line) < 100
+		required := block.name == "task_state" || line == handoffEnd || line == taskCheckpointEnd || dialogueEntryStart.MatchString(line) && strings.Contains(line, "消息] ") && sealTokens(line) < 100
 		if sealTokens(line)+1 > left && !required {
 			continue
 		}
