@@ -582,8 +582,13 @@ func teamWorkspaceRollbackLocked(path string) {
 }
 
 // teamChatKey normalizes "<platform>:123", "<platform>:123:user" to "<platform>:123" and a
-// bare Discord "123" to "discord:123".
+// bare Discord "123" to "discord:123". Scheduled cron/timer side turns carry a
+// "#cron:<id>"/"#timer:<id>" suffix, possibly after a workspace path prefix; drop both so
+// goal-review replies match the task board chat (the same key turns run under).
 func teamChatKey(channel string) string {
+	channel = sessionOfInteractiveKey(channel)
+	channel, _, _ = strings.Cut(channel, "#cron:")
+	channel, _, _ = strings.Cut(channel, "#timer:")
 	if !strings.Contains(channel, ":") {
 		return teamWorkspaceBarePlat + ":" + channel
 	}
