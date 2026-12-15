@@ -22,13 +22,10 @@ import (
 // (+2 net after workspaceOpenHandoffs replaced workspaceOpenHandoffIDs), and #3253 added bindBoardRow
 // (+1). They read Engine state directly, so they stay Engine methods for now; moving the team-runtime
 // helpers onto their own type lets this go back down.
-// Raised 1187 -> 1188 on 12-15: #3531 (#3160) added emitQueuedHumanMessageEvent in engine_turn.go,
-// called from the queue admission in engine.go. Turning it into a package function means editing both
-// files, which an open context-unification PR is rewriting; do that after it lands and lower this back.
 const (
 	maxEngineGoLines  = 3000 // engine.go is a 2234-line core; topics live in engine_<topic>.go
 	wantEngineFields  = 202
-	wantEngineMethods = 1188
+	wantEngineMethods = 1187
 	wantEngineSetters = 101
 )
 
