@@ -680,7 +680,7 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
         if goal:
             if not _viewer():
                 sys.exit("board goal 需要 CC_PROJECT 指明负责人")
-            it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []), whole_capable=True)
+            it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []), whole_capable=not depends_on)
             closure_original = what
         if closure_original:
             it.update(closure_original=closure_original, goal_version=1)
@@ -801,13 +801,14 @@ def set_depends(nid, deps):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
-        if hit.get('whole_task') or hit.get('whole_capable'):
+        if hit.get('whole_task') or (hit.get('whole_capable') and hit.get('whole_key')):
             steps = list(dict.fromkeys(hit['goal_steps'] + list(deps or [])))
             if steps != hit['goal_steps']:
                 _whole_steps(hit, _check_depends(nid, steps, cur + _read_locked('board-done.jsonl')))
                 _write(cur)
             return True
         if hit.get('goal'):
+            hit.pop('whole_capable', None)
             _retire_step_questions(cur, hit, deps)
         if deps:
             hit["depends_on"] = _check_depends(nid, deps, cur + _read_locked("board-done.jsonl"))
