@@ -5,7 +5,7 @@
 // What the plugin does here: hand the member list to the bridge's own setup (`bothouse setup apply`,
 // the same entry the wizard and AI agents use), which writes the roles and the team around them; take
 // out the roles of removed members (`remove_projects`); and keep the bridge running. With no bothouse
-// on the machine it runs the official installer first (install.sh / install.ps1, the README's one line).
+// on the machine only the DSH plugin bootstraps it. A standalone page belongs to an existing install.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -299,8 +299,8 @@ export class Bridge {
    * @param opts.members - () => the stored members (roster rows as members).
    * @param opts.lead - () => the selected primary role id, if any.
    */
-  constructor({ dataDir, origin, token, members, lead = () => undefined, online = () => false, logger, env = process.env, configFile = defaultBridgeConfig(env), checkWait = CHECK_WAIT_MS, checkPoll = CHECK_POLL_MS, reviveWait = REVIVE_WAIT_MS, pendingWait = PENDING_WAIT_MS }) {
-    Object.assign(this, { dataDir, origin, token, members, lead, online, logger, env, configFile, checkWait, checkPoll, reviveWait, pendingWait });
+  constructor({ dataDir, origin, token, members, standalone = false, lead = () => undefined, online = () => false, logger, env = process.env, configFile = defaultBridgeConfig(env), checkWait = CHECK_WAIT_MS, checkPoll = CHECK_POLL_MS, reviveWait = REVIVE_WAIT_MS, pendingWait = PENDING_WAIT_MS }) {
+    Object.assign(this, { dataDir, origin, token, members, standalone, lead, online, logger, env, configFile, checkWait, checkPoll, reviveWait, pendingWait });
     // #1997: the bridge picks ./config.toml from its working directory before the data directory, so a
     // bridge started from DSH's directory could load another config than the one this plugin reads and
     // writes. Every bridge command names the plugin's file, and agents it starts get the same data dir.
@@ -334,10 +334,10 @@ export class Bridge {
     this.closed = false;
   }
 
-  /** The bothouse binary, installing it once when the machine has none. */
+  /** #3495: a standalone page can outlive its owner. Neither apply nor personas may reinstall it. */
   binary() {
     const bin = bridgeBinary(this.env);
-    if (bin !== undefined) return Promise.resolve(bin);
+    if (bin !== undefined || this.standalone) return Promise.resolve(bin);
     this.installing ??= this.install().finally(() => { this.installing = undefined; });
     return this.installing;
   }
@@ -653,9 +653,13 @@ export class Bridge {
       this.preparing = true;
       this.prepStarted = Date.now();
     }
-    if (bridgeBinary(this.env) === undefined) this.progress({ stage: 'install' });
+    if (!this.standalone && bridgeBinary(this.env) === undefined) this.progress({ stage: 'install' });
     const bin = await this.binary();
-    if (bin === undefined) return;
+    if (bin === undefined) {
+      this.endPrep({ stage: 'stopped' });
+      this.onCheck?.({ ok: false, items: [{ key: 'service', ok: false, why: '未找到 bothouse，已暂停成员同步。' }], members: [] });
+      return;
+    }
     const remove = [...this.removed];
     const members = this.members();
     if (members.length === 0 && remove.length === 0) { this.endPrep({ stage: 'stopped' }); return; }

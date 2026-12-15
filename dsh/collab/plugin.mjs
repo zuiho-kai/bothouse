@@ -242,7 +242,7 @@ export async function apply(ctx, rawConfig) {
   // #1662: every member is a bothouse role dialling in here, so the gateway is always on.
   const token = botToken(config.botToken, config.dataDir);
   const gateway = r.gateway = new CloudWebGateway(hub, { token, logger: ctx.logger, files });
-  const bridge = r.bridge = new Bridge({ dataDir: config.dataDir, token, logger: ctx.logger,
+  const bridge = r.bridge = new Bridge({ dataDir: config.dataDir, standalone: config.standalone, token, logger: ctx.logger,
     origin: () => ctx.webServer.getOrigin(), members: () => store.members().map(rowToMember), lead: () => leadState.selected(),
     online: id => gateway.bots.has(id) });
   // #1798: after each apply the bridge checks what a member needs (bridge, gate, memory wiki, members online) and

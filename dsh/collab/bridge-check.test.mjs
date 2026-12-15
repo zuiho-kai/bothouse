@@ -251,3 +251,32 @@ test('#2380: a restart before the 「还在后台准备」 message was done edit
   assert.deepEqual(edits.map(e => e[0]), [9]);
   assert.doesNotMatch(edits[0][1], /还在后台准备/);
 });
+
+test('#3495 standalone never reinstalls a missing owner during sync or persona loading', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-standalone-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const own = join(dir, 'bothouse');
+  const b = new Bridge({ standalone: true, dataDir: dir, configFile: join(dir, 'none.toml'),
+    env: { HOME: dir, PATH: dir, BOTHOUSE_BIN: own }, members: () => members, origin: () => 'http://localhost' });
+  let installs = 0;
+  b.install = async () => { installs++; };
+  const stages = [];
+  b.onProgress = p => stages.push(p.stage);
+  await b.apply();
+  assert.deepEqual(await b.personas(), []);
+  assert.equal(installs, 0);
+  assert.ok(!stages.includes('install'));
+  assert.equal(b.preparing, false);
+  writeFileSync(own, '');
+  assert.equal(await b.binary(), own);
+});
+
+test('#3495 DSH still shares a first install across callers', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-dsh-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const b = new Bridge({ dataDir: dir, env: { HOME: dir, PATH: dir } });
+  let installs = 0;
+  b.install = async () => { installs++; return 'installed'; };
+  assert.deepEqual(await Promise.all([b.binary(), b.binary()]), ['installed', 'installed']);
+  assert.equal(installs, 1);
+});
