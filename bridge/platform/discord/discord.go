@@ -145,6 +145,7 @@ type Platform struct {
 	stopping         bool
 	everConnected    bool
 	lifecycleHandler core.PlatformLifecycleHandler
+	milestoneConfirm core.MilestoneConfirm
 }
 
 const (
@@ -1281,6 +1282,10 @@ func reconstructCommand(data discordgo.ApplicationCommandInteractionData) string
 
 func (p *Platform) handleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCreate, userID, userName string) {
 	data := i.MessageComponentData()
+	if strings.HasPrefix(data.CustomID, "cc-goal:") {
+		p.handleMilestoneConfirmation(s, i, userID, data.CustomID)
+		return
+	}
 	if view, ok := parseCardViewCustomID(data.CustomID); ok {
 		p.handleCardViewInteraction(s, i, view)
 		return

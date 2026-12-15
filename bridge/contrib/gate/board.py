@@ -95,7 +95,7 @@
   --idle <小时> 写它；所有角色的命令和桥跑的定时都只读它。文件没有 = 开、24 小时；文件坏了 = 不收并警告一行。
   返工汇总和团队板「今天做完」都不算自动收起的记录。
 """
-import difflib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import difflib, json, math, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -662,7 +662,7 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None, closure_original=None, whole_key=None, whole_original=None, parent_id=None):
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None, closure_original=None, whole_key=None, whole_original=None, parent_id=None, milestones=None):
     """ws：th give 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
     assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，th give 取自
@@ -681,6 +681,8 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
             if not _viewer():
                 sys.exit("board goal 需要 CC_PROJECT 指明负责人")
             it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []), whole_capable=not depends_on)
+            if milestones is not None:
+                it['milestones'] = milestone_draft(milestones)
             closure_original = what
         if closure_original:
             it.update(closure_original=closure_original, goal_version=1)
@@ -994,10 +996,46 @@ def goal_tier(gid, rec, line=""):
     return True
 
 
-def add_goal(what, short_name, chat=None, step=None):
+def milestone_draft(raw):
+    try:
+        rows = json.loads(raw)
+    except ValueError:
+        sys.exit('里程碑需要 JSON 数组')
+    if not isinstance(rows, list) or not 3 <= len(rows) <= 6:
+        sys.exit('需要 3 到 6 个可核对的里程碑')
+    items = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {'name', 'current', 'op', 'target'}:
+            sys.exit('每项写 name、current、op、target')
+        name, op = row['name'], row['op']
+        if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or not name.isprintable()
+                or any(item['name'] == name.strip() for item in items)):
+            sys.exit('里程碑名称须唯一、单行、1 到 60 字')
+        values = (row['current'], row['target'])
+        if op not in ('gte', 'lte', 'bool') or any(type(value) not in (int, float) or abs(value) > 2**53-1
+                or not math.isfinite(value) for value in values) or (op == 'bool' and any(value not in (0, 1) for value in values)):
+            sys.exit('op 用 gte（至少）、lte（至多）或 bool（否 0、是 1），当前值和目标值须为有效数字')
+        items.append(dict(row, name=name.strip(), id=len(items) + 1))
+    return {'version': time.time_ns(), 'items': items}
+
+
+def propose_milestones(gid, raw, chat):
+    draft = milestone_draft(raw)
+    with _locked():
+        rows = _read_locked()
+        goal = next((row for row in rows if row['id'] == gid and row.get('goal') and row.get('chat') == chat), None)
+        if not goal or not _viewer() or goal.get('goal_owner') != _viewer():
+            sys.exit('只有原频道目标负责人能拟定里程碑')
+        if (goal.get('milestones') or {}).get('confirmed_by'):
+            sys.exit('里程碑已经由用户确认，不能覆盖')
+        goal['milestones'] = draft
+        _write(rows)
+
+
+def add_goal(what, short_name, chat=None, step=None, milestones=None, assigner=None):
     """上一条目标条目，返回编号；给了 step 就把它记成第一步。"""
     return add(what, "-", GOAL_STATUS, "主角色", chat=chat, short_name=short_name,
-               depends_on=[step] if step else None, goal=True)
+               depends_on=[step] if step else None, goal=True, milestones=milestones, assigner=assigner)
 
 
 def goal_handoff(gid, target, why):
@@ -2814,6 +2852,9 @@ def _protected(item):
 
 
 def _check_closure_locked(hit, cur):
+    plan = hit.get('milestones')
+    if plan and (not plan.get('confirmed_by') or plan.get('achieved') != len(plan['items'])):
+        sys.exit('目标里程碑尚未确认或未全部达标，不能收口')
     if hit.get('step_pending'):
         sys.exit('排队步骤还没有执行，不能收口')
     if not _protected(hit):

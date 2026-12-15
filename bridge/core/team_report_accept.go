@@ -583,12 +583,15 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);
 	// the task thread and forum keep the text without it.
 	chatKey := cp.Platform + ":" + cp.Chat
+	cardOnly := cp.Closure != nil && cp.Closure.MilestoneGoal != 0 && (cp.Closure.Result == "stage" || cp.Closure.Board != cp.Closure.MilestoneGoal) && len(cp.ApprovedPaths) == 0 && refNote == "" && len(carried) == 0 && hasMilestoneCard(taskBoardDir(e), e.boardItemByID(cp.Closure.MilestoneGoal), chatKey)
 	addressed, mentionUser := e.prepareAssignerMention(p, chatKey, item, chatText)
 	sendCtx := ctx
 	if mentionUser != "" {
 		sendCtx = WithAllowHumanMentions(ctx, mentionUser)
 	}
-	if linked && cp.Authorization == nil && !cp.Waiting && !cp.Batch && refNote == "" && len(carried) == 0 {
+	if cardOnly {
+		mentionUser = ""
+	} else if linked && cp.Authorization == nil && !cp.Waiting && !cp.Batch && refNote == "" && len(carried) == 0 {
 		err = acceptedResults.post(sendCtx, p, rc, resultDestination{e, chatKey, mentionUser}, cp.Board, chatText)
 	} else {
 		err = e.sendRenderedWithContext(sendCtx, p, rc, addressed)
@@ -607,7 +610,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.recordHumanMention(chatKey, mentionUser, cp.Board)
 	}
 	// The 「材料逐条：」 block follows an accepted result in the channel.
-	if !linked && len(cp.ApprovedPaths) == 0 {
+	if !cardOnly && !linked && len(cp.ApprovedPaths) == 0 {
 		e.postChatItems(sendCtx, p, rc, cp.Body)
 	}
 	heldReportImages.mu.Lock()

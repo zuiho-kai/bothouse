@@ -365,6 +365,7 @@ func (e *Engine) updateTeamBoards(files []teamFile, boards map[string]*boardChat
 	if e.team != nil {
 		place := e.teamTaskBoardPlacer()
 		items = e.dropGoneTeamTaskBoard(placeTeamTaskBoard(place, readTeamTaskBoard(e.team.dir)))
+		syncMilestoneCards(e, items, now)
 	}
 	var links []teamTaskLink
 	for _, f := range files {

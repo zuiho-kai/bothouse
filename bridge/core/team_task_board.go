@@ -76,18 +76,19 @@ type teamTaskBoardItem struct {
 	// Goal: a long-running goal (board goal / th give --goal, #2475). What holds the user's words,
 	// DependsOn the current step, GoalSteps every step so far. When the step closes, wakeDepsReady
 	// wakes the lead with goalStepPrompt to hand out the next step; board done ends the goal.
-	Goal            bool     `json:"goal,omitempty"`
-	WholeTask       bool     `json:"whole_task,omitempty"`
-	ReviewAccepted  string   `json:"review_accepted_at,omitempty"`
-	ClosureOriginal string   `json:"closure_original,omitempty"`
-	ClosureChanges  []string `json:"closure_changes,omitempty"`
-	GoalOwner       string   `json:"goal_owner,omitempty"`
-	GoalVersion     int      `json:"goal_version,omitempty"`
-	UserPaused      bool     `json:"user_paused,omitempty"`
-	GoalSteps       []int    `json:"goal_steps,omitempty"`
-	StepGoal        int      `json:"step_goal,omitempty"`
-	StepPending     bool     `json:"step_pending,omitempty"`
-	SplitAnchor     int      `json:"split_anchor,omitempty"`
+	Goal            bool           `json:"goal,omitempty"`
+	Milestones      *milestonePlan `json:"milestones,omitempty"`
+	WholeTask       bool           `json:"whole_task,omitempty"`
+	ReviewAccepted  string         `json:"review_accepted_at,omitempty"`
+	ClosureOriginal string         `json:"closure_original,omitempty"`
+	ClosureChanges  []string       `json:"closure_changes,omitempty"`
+	GoalOwner       string         `json:"goal_owner,omitempty"`
+	GoalVersion     int            `json:"goal_version,omitempty"`
+	UserPaused      bool           `json:"user_paused,omitempty"`
+	GoalSteps       []int          `json:"goal_steps,omitempty"`
+	StepGoal        int            `json:"step_goal,omitempty"`
+	StepPending     bool           `json:"step_pending,omitempty"`
+	SplitAnchor     int            `json:"split_anchor,omitempty"`
 	// PauseReq: the workspace ran `board pause` on its own task inside its own turn (board.py
 	// self_pause). Nothing was paused or parked; the turn owes a [report] (workspace_report.go).
 	PauseReq string `json:"pause_req"`
@@ -166,7 +167,8 @@ type teamTaskBoardItem struct {
 	wsName string // that workspace's name
 	// wsEnded: WS has stopped working on the item's handoff (finished or paused there,
 	// TeamHandoffEnded); the item waits for the lead (board done / resume) and is not live work.
-	wsEnded bool
+	wsEnded  bool
+	wsActive bool
 	// wsParkedByWatch: wsEnded because the ten-minute watch nudged it, resumed it and then paused it.
 	wsParkedByWatch bool
 	// wsStuckWhy: watchdog/retry-exhaustion stuck reason from an open TeamHandoff; "" = none.
@@ -468,6 +470,7 @@ func (p teamTaskBoardPlacer) place(it *teamTaskBoardItem) {
 					it.wsEnded = true
 					it.wsParkedByWatch = !h.Parked.IsZero() && h.Nudged && h.AutoResumed
 				} else {
+					it.wsActive = true
 					it.wsStuckWhy = teamHandoffStuckReason(h, it.ProgressAt)
 				}
 			}

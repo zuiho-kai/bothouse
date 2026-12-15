@@ -151,7 +151,7 @@ func wakeWholeOwner(owner *Engine, report pendingReport) {
 		reportAcceptanceException(owner, report.Key, "acceptance_unavailable")
 		return
 	}
-	job.Prompt = wholeReviewPrompt(report)
+	job.Prompt = wholeReviewPrompt(report) + milestonePrompt(owner, report.Closure)
 	if err := owner.timerScheduler.addJob(job, true); err != nil {
 		slog.Warn("queue whole task review", "board", report.Board, "error", err)
 		reportAcceptanceException(owner, report.Key, "acceptance_unavailable")
