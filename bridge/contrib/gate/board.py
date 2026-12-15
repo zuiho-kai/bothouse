@@ -760,6 +760,89 @@ def _invalidate_whole(cur, sid):
             parent['goal_version'] += 1
 
 
+def split_waiting_step(snapshot, asked_at, original, parts):
+    with _locked():
+        rows = _read_locked()
+        archived = _read_locked('board-done.jsonl')
+        current = next((row for row in rows if row['id'] == snapshot['id']), None)
+        if current != snapshot or not current.get('paused') or current.get('ws') or current.get('goal') or (
+                current.get('ask') or {}).get('at') != asked_at or wait_kind_of(current) not in ('lead', 'user'):
+            sys.exit('提问已变化或不再等待，未拆分')
+        if current.get('split_at') == asked_at:
+            return current['step_goal']
+        parent = next((row for row in rows if current['id'] in row.get('goal_steps', [])), None)
+        next_id = max(row['id'] for row in rows + archived) + 1
+        chat = current['chat']
+        if parent:
+            if not (parent.get('whole_task') or parent.get('whole_capable')) or parent.get('chat') != chat or any(
+                    parent.get(key) for key in ('paused', 'user_paused', 'halted', 'backlog', 'ask', 'pause_req')):
+                sys.exit('所属目标不允许追加并行项')
+        else:
+            parent = dict(id=next_id, what=current['what'], short=current['short'], where=current['where'],
+                          status=GOAL_STATUS, who='主角色', at=_now(), dispatcher=_viewer(), chat=chat, sk=chat,
+                          goal=True, goal_owner=_viewer(), goal_version=0, user_paused=False, goal_steps=[current['id']],
+                          closure_original=original, closure_changes=current.get('closure_changes', []), split_anchor=current['id'])
+            if current.get('whole_key'):
+                parent.update(whole_key=current['whole_key'], whole_auto=True)
+            rows.append(parent)
+            next_id += 1
+        ids = {'blocked': current['id']}
+        created = []
+        folder = DIR / 'steps'
+        folder.mkdir(exist_ok=True)
+        for key, what, after, notes in parts:
+            if key == 'blocked':
+                item = current
+                item.update(split_at=asked_at, goal_version=item.get('goal_version', 0) + 1)
+            else:
+                deps = [ids[name] for name in after]
+                ids[key] = next_id
+                item = {field: current[field] for field in ('dispatcher', 'work_tier', 'model', 'effort', 'assigner', 'dispatch_scope') if field in current}
+                item.update(id=next_id, at=_now(), chat=chat, sk=chat, who='待接手', step_pending=True,
+                            depends_on=deps, status='待空位' if not deps else '等待验收 ' + '、'.join(f'#{dep}' for dep in deps))
+                next_id += 1
+                rows.append(item)
+                created.append(item)
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, prefix=f"{item['id']}-", suffix='.md', delete=False) as task:
+                task.write(notes)
+            item.update(what=what, short=short_of(what), where=task.name, step_goal=parent['id'])
+            if item.get('closure_original') or item.get('work_tier') == 'hard':
+                item.update(closure_original=notes, goal_version=item.get('goal_version', 1))
+        _whole_steps(parent, parent['goal_steps'] + [item['id'] for item in created])
+        _write(rows)
+        for item in created:
+            event(item['id'], 'created', item)
+        return parent['id']
+
+
+def _step_ready(rows, archived, item, version):
+    live = {row['id']: row for row in rows}
+    parent = live.get(item.get('step_goal'))
+    if not parent or not parent.get('whole_task') or parent.get('goal_version') != version or (
+            item['id'] not in parent['goal_steps'] or parent['chat'] != item['chat'] or not item.get('step_pending')):
+        return False
+    anchor = live.get(parent.get('split_anchor'), {})
+    if anchor.get('halted') or anchor.get('user_paused'):
+        return False
+    if any(row.get(key) for row in (parent, item) for key in ('ws', 'paused', 'halted', 'user_paused', 'pause_req',
+            'ask', 'backlog', 'returned_at', 'review_rejected', 'release_hold', 'await_deploy', 'wait_kind')):
+        return False
+    deps = item.get('depends_on')
+    done = {row['id']: row for row in archived}
+    return not item.get('bound') and isinstance(deps, list) and all(dep in parent['goal_steps'] and dep not in live and dep in done and
+        done[dep].get('chat') == item['chat'] and done[dep].get('done_at') and done[dep].get('review_accepted_at') and
+        not done[dep].get('review_rejected') and not done[dep].get('auto_pruned') for dep in deps)
+
+
+def ready_steps(chat):
+    with _locked():
+        rows = _read_locked()
+        archived = _read_locked('board-done.jsonl')
+        versions = {row['id']: row['goal_version'] for row in rows if row.get('whole_task')}
+        return [(item, versions[item['step_goal']]) for item in rows if item.get('step_pending') and item.get('chat') == chat
+                and _step_ready(rows, archived, item, versions.get(item.get('step_goal')))]
+
+
 # ---- 前置依赖（#2619）----
 # 「等 A、B 都验收了马上合稿 C」：C 记 depends_on=[A, B]。A、B 都 done / accepted（移进 board-done.jsonl，不算自动收起的）后，
 # 桥（core/team_lead_autowake.go wakeDepsReady）在下一次任务板文件变动的同一秒里叫一次本频道主角色接 C，
@@ -801,6 +884,8 @@ def set_depends(nid, deps):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
+        if hit.get('step_pending'):
+            sys.exit('不能清除排队步骤的已核依赖')
         if hit.get('whole_task') or (hit.get('whole_capable') and hit.get('whole_key')):
             steps = list(dict.fromkeys(hit['goal_steps'] + list(deps or [])))
             if steps != hit['goal_steps']:
@@ -2528,12 +2613,19 @@ def _retire_prior_wait(item):
         item.pop('wait_until')
 
 
-def rebind(nid, ws, chat=None):
+def rebind(nid, ws, chat=None, step=None):
     """reoccupy 收回后，条目重新绑上工作区（之后 pause / 改走会再放回）。
     chat：交活的聊天频道，同 add(ws=…, chat=…)；th give 先上板拿编号再 claim（#699）时由这里补上，pause 按它放工作区。"""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
+        if step:
+            snapshot, version = step
+            if hit != snapshot or not _step_ready(cur, _read_locked('board-done.jsonl'), hit, version):
+                sys.exit('步骤或所属目标已变化，放回工位')
+            hit.pop('step_pending')
+        elif hit and hit.get('step_pending'):
+            sys.exit('排队步骤须核对前置验收后自动认领')
         if hit is not None:
             if hit.get('bound'):
                 _invalidate_whole(cur, nid)
@@ -2710,6 +2802,8 @@ def _protected(item):
 
 
 def _check_closure_locked(hit, cur):
+    if hit.get('step_pending'):
+        sys.exit('排队步骤还没有执行，不能收口')
     if not _protected(hit):
         return
     nid = hit['id']
