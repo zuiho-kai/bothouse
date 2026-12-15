@@ -112,3 +112,52 @@ func TestTeamQuotaFollowsSharedCooldownAndLoginSwitch(t *testing.T) {
 		}
 	})
 }
+
+type cachedCountingQuotaAgent struct {
+	countingQuotaAgent
+	refreshes atomic.Int32
+}
+
+func (agent *cachedCountingQuotaAgent) RefreshQuotaAccount() {
+	agent.refreshes.Add(1)
+}
+
+func TestQuotaErrorRefreshDoesNotMovePreviousAccountHold(t *testing.T) {
+	agent := &cachedCountingQuotaAgent{}
+	agent.account.Store("first")
+	engine := NewEngine("switch", agent, nil, "", LangEnglish)
+	engine.dataDir = t.TempDir()
+	t.Cleanup(engine.cancel)
+	t.Cleanup(engine.waitQuotaUpdates)
+	first := engine.quotaScopeFor(agent, "")
+	agent.account.Store("second")
+	engine.observeQuotaEventFor(Event{Type: EventError, Metadata: WithQuotaExhausted(nil, time.Now().Add(time.Hour).Format(time.RFC3339))}, "discord:one", nil, first)
+	engine.waitQuotaUpdates()
+	if agent.refreshes.Load() != 1 || engine.quotaCoolingFor(first).IsZero() || !engine.quotaCooling().IsZero() {
+		t.Fatalf("refreshes=%d old=%v current=%v", agent.refreshes.Load(), engine.quotaCoolingFor(first), engine.quotaCooling())
+	}
+}
+
+func (a *cachedCountingQuotaAgent) CachedQuotaScope(string) (string, string) {
+	return a.account.Load().(string), "account"
+}
+
+func TestQuotaHeartbeatReusesKnownScopeWithoutQuery(t *testing.T) {
+	now := time.Now()
+	agent := &cachedCountingQuotaAgent{}
+	agent.account.Store("known")
+	engine := NewEngine("known", agent, nil, "", LangEnglish)
+	defer engine.cancel()
+	engine.SetRelayManager(&RelayManager{})
+	scope := engine.quotaScopeFor(agent, "")
+	engine.quotaState.ProbeStatus, engine.quotaState.ProbeScope = "available", scope.key()
+	for range 30 {
+		if _, status := teamQuotaAvailability(engine, now, time.Time{}, time.Time{}); status != "available" {
+			t.Fatalf("heartbeat lost the cached observation: %s", status)
+		}
+		engine.quotaTick(now)
+	}
+	if got := agent.calls.Load(); got != 1 {
+		t.Fatalf("idle ticks performed %d extra account lookups", got-1)
+	}
+}

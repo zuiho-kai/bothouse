@@ -14,6 +14,7 @@ import (
 
 func TestCLILoginManagerSucceedsWhenDetected(t *testing.T) {
 	var logged atomic.Bool
+	var refreshes atomic.Int32
 	m := newCLILoginManager()
 	m.poll = 10 * time.Millisecond
 	m.findBin = func(context.Context, string) string { return "/usr/local/bin/codex" }
@@ -27,7 +28,7 @@ func TestCLILoginManagerSucceedsWhenDetected(t *testing.T) {
 		return ctx.Err()
 	}
 
-	v := m.start("codex")
+	v := m.start("codex", func() { refreshes.Add(1) })
 	if v.State != "running" {
 		t.Fatalf("start = %+v, want running", v)
 	}
@@ -41,6 +42,9 @@ func TestCLILoginManagerSucceedsWhenDetected(t *testing.T) {
 	if v.State != "logged_in" {
 		t.Fatalf("final view = %+v, want logged_in", v)
 	}
+	if got := refreshes.Load(); got != 1 {
+		t.Fatalf("login refreshes = %d, want 1", got)
+	}
 }
 
 func TestCLILoginManagerReportsFailureAndTypedFallback(t *testing.T) {
@@ -53,7 +57,7 @@ func TestCLILoginManagerReportsFailureAndTypedFallback(t *testing.T) {
 		return errors.New("exit status 1")
 	}
 
-	m.start("claudecode")
+	m.start("claudecode", func() { t.Error("failed login triggered refresh") })
 	var v cliLoginView
 	for i := 0; i < 50; i++ {
 		v = m.view("claudecode")

@@ -33,7 +33,8 @@ type quotaCoolingState struct {
 	// CronTrialAt is when a prompt cron job was last let through as the trial of
 	// an exhausted verdict that nothing can probe (cronQuotaTrial). Persisted so
 	// a restart does not release a trial at once.
-	CronTrialAt time.Time `json:"cron_trial_at,omitempty"`
+	CronTrialAt       time.Time `json:"cron_trial_at,omitempty"`
+	accountProbeAfter time.Time
 }
 
 // quotaProbeBackoffBase: 沿用 capacity_retry.go 冷却退避策略基线
@@ -201,6 +202,12 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 	// Cached usage can predate this result. It may extend an exhausted
 	// window, but cannot contradict the provider's current quota error.
 	e.observeQuotaUsageAfterResult(report, session, scope, !quotaError)
+	if quotaError {
+		agent, _ := e.sessionContextForKey(session)
+		if refresher, ok := agent.(quotaAccountRefresher); ok {
+			refresher.RefreshQuotaAccount()
+		}
+	}
 }
 
 func (e *Engine) observeQuotaUsageFor(report *UsageReport, session string, scope quotaScope) {
@@ -566,7 +573,7 @@ func (e *Engine) notifyGateLead(who string) error {
 }
 
 // probeQuota performs a silent low-overhead quota probe without waking the conversation model.
-func (e *Engine) probeQuota(ctx context.Context) (bool, time.Duration, error) {
+func (e *Engine) probeQuota(ctx context.Context, expected quotaScope) (bool, time.Duration, error) {
 	if e.quotaProbeFn != nil {
 		return e.quotaProbeFn(ctx)
 	}
@@ -578,6 +585,9 @@ func (e *Engine) probeQuota(ctx context.Context) (bool, time.Duration, error) {
 	defer cancel()
 	model := modelOf(e.agent)
 	scope := e.quotaScopeFor(e.agent, model)
+	if scope != expected && scope.accountScope() != expected {
+		return false, 0, fmt.Errorf("quota target changed before probe")
+	}
 	var report *UsageReport
 	var err error
 	if r, ok := e.agent.(ModelUsageReporter); ok {
@@ -641,7 +651,17 @@ func (e *Engine) quotaTick(now time.Time) {
 	if st.Until.IsZero() && st.ProbeStatus != "exhausted" && st.Lead == nil {
 		return
 	}
-	scope := e.quotaScopeFor(e.agent, modelOf(e.agent))
+	model := modelOf(e.agent)
+	provider, config := quotaProvider(e.agent, model)
+	probeAt := st.NextProbeAt
+	if probeAt.IsZero() {
+		probeAt = st.Until
+	}
+	probeDue := !probeAt.After(now) && !st.accountProbeAfter.After(now)
+	if probeDue {
+		st.accountProbeAfter = now.Add(quotaProbeBackoffBase)
+	}
+	scope := resolveQuotaScope(e.agent, model, provider, config, !probeDue)
 	targetScope := scope
 	// A new target cannot recover or take over work for an old quota pool.
 	if st.Scope == scope.accountScope().key() {
@@ -649,6 +669,9 @@ func (e *Engine) quotaTick(now time.Time) {
 		scope = scope.accountScope()
 	}
 	if st.Scope != "" && st.Scope != scope.key() {
+		if targetScope.Account == "unknown" && st.Until.After(now) {
+			return
+		}
 		if st.Lead != nil && e.quotaCoolingForAt(targetScope, now).IsZero() {
 			sel, ok := readLeadSelectionFull(e.dataDir)
 			if ok && sel.Lead == st.Lead.To && sel.At == st.Lead.At {
@@ -751,7 +774,7 @@ func (e *Engine) quotaTick(now time.Time) {
 			e.saveQuotaLocked()
 			return
 		}
-		usable, nextWait, err := e.probeQuota(e.ctx)
+		usable, nextWait, err := e.probeQuota(e.ctx, scope)
 		// Another role can report exhaustion while this network probe runs.
 		// Its newer deadline wins over both recovery and probe backoff.
 		quotaDomainsMu.Lock()
@@ -897,7 +920,7 @@ func quotaEarlyProbeLocked(e *Engine, now time.Time, scope quotaScope) bool {
 	quotaDomainsMu.Lock()
 	observedUntil := e.domainUntilLocked(st.Scope)
 	quotaDomainsMu.Unlock()
-	usable, _, err := e.probeQuota(e.ctx)
+	usable, _, err := e.probeQuota(e.ctx, scope)
 	quotaDomainsMu.Lock()
 	if st.Scope != "" && !e.domainUntilLocked(st.Scope).Equal(observedUntil) {
 		// Another role reported exhaustion during the probe: newer evidence.

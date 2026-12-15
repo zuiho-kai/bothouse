@@ -403,6 +403,33 @@ CLI 的登录目录可以指向别处（Claude Code 的 CLAUDE_CONFIG_DIR、Code
 - acp, antigravity, claudecode, codex, devin, dsh: 有
 - copilot, cursor, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
 
+## cachedQuotaScopeProvider
+
+团队心跳只读取已确认的额度归属，凭据变动后按未知处理，不启动账号查询进程。
+
+退路：其余适配器使用原有 QuotaScopeProvider 或默认归属。
+
+- claudecode: 有
+- acp, antigravity, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：不使用 Claude 登录状态缓存
+
+## quotaAccountRefresher
+
+切换登录目录或遇到额度错误后，重新确认当前账号。旧会话的错误仍记在原额度池。
+
+退路：没有此缓存的适配器在下次取额度归属时按原路径解析。
+
+- claudecode: 有
+- acp, antigravity, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：没有待更新的 Claude 账号快照
+
+## loginRefresher
+
+向导登录成功后只更新使用对应登录目录的角色，多个角色共用同一份快照。
+
+退路：没有匹配的角色时不预取，实际使用时再解析账号。
+
+- claudecode: 有
+- acp, antigravity, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：不使用 Claude 向导登录缓存
+
 ## ReasoningEffortSwitcher
 
 运行时读/切推理强度（thinking effort），并列出该 CLI 可选档位。

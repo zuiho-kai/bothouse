@@ -108,6 +108,14 @@ type QuotaScopeProvider interface {
 	QuotaScope(model string) (account, group string)
 }
 
+type cachedQuotaScopeProvider interface {
+	CachedQuotaScope(model string) (account, group string)
+}
+
+type quotaAccountRefresher interface {
+	RefreshQuotaAccount()
+}
+
 // quotaScope is captured before a turn/probe; a later switch must not attribute
 // its delayed result to the new provider. Only its digest is persisted.
 type quotaScope struct {
@@ -155,20 +163,23 @@ func (e *Engine) quotaScopeFor(agent Agent, model string) quotaScope {
 		agent = e.agent
 	}
 	provider, p := quotaProvider(agent, model)
-	return resolveQuotaScope(agent, model, provider, p)
+	return resolveQuotaScope(agent, model, provider, p, false)
 }
 
-func resolveQuotaScope(agent Agent, model, provider string, p *ProviderConfig) quotaScope {
+func resolveQuotaScope(agent Agent, model, provider string, p *ProviderConfig, cached bool) quotaScope {
 	home, _ := os.UserHomeDir()
 	s := quotaScope{Provider: provider, Account: home, Group: "account"}
-	if resolver, ok := agent.(QuotaScopeProvider); ok {
-		account, group := resolver.QuotaScope(model)
-		if account != "" {
-			s.Account = account
-		}
-		if group != "" {
-			s.Group = group
-		}
+	var account, group string
+	if resolver, ok := agent.(cachedQuotaScopeProvider); ok && cached {
+		account, group = resolver.CachedQuotaScope(model)
+	} else if resolver, ok := agent.(QuotaScopeProvider); ok {
+		account, group = resolver.QuotaScope(model)
+	}
+	if account != "" {
+		s.Account = account
+	}
+	if group != "" {
+		s.Group = group
 	}
 	// A config with no credentials uses the CLI login above. Hashing an
 	// empty entry would give every login the previous account's cooldown.
@@ -527,7 +538,7 @@ func teamQuotaAvailability(e *Engine, now, capacity, legacy time.Time) (time.Tim
 	guard, found := domainRecordLocked(e.dataDir, e.quotaDomains, quotaScope{Provider: provider}.key())
 	quotaDomainsMu.Unlock()
 	if legacy.After(now) || status == "available" || status == "exhausted" || (found && (guard.IsZero() || guard.After(now))) {
-		return e.quotaAvailabilityFor(resolveQuotaScope(e.agent, model, provider, p), now)
+		return e.quotaAvailabilityFor(resolveQuotaScope(e.agent, model, provider, p, true), now)
 	}
 	if capacity.After(now) {
 		return capacity, "exhausted"

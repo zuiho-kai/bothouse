@@ -118,7 +118,7 @@ func (m *cliLoginManager) viewLocked(agentType string) cliLoginView {
 	return v
 }
 
-func (m *cliLoginManager) start(agentType string) cliLoginView {
+func (m *cliLoginManager) start(agentType string, onLoggedIn func()) cliLoginView {
 	args, ok := cliLoginArgs[agentType]
 	if !ok {
 		return cliLoginView{State: "failed", Error: "该工具暂不支持一键登录，请按提示在终端登录", Typed: cliLoginCmd[agentType]}
@@ -134,6 +134,7 @@ func (m *cliLoginManager) start(agentType string) cliLoginView {
 	m.mu.Unlock()
 
 	if m.isIn(context.Background(), agentType) {
+		onLoggedIn()
 		m.mu.Lock()
 		job.state, job.ended = "logged_in", m.now()
 		v := m.viewLocked(agentType)
@@ -160,6 +161,9 @@ func (m *cliLoginManager) start(agentType string) cliLoginView {
 		defer ticker.Stop()
 
 		finish := func(state, errMsg string) {
+			if state == "logged_in" {
+				onLoggedIn()
+			}
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			job.ended = m.now()
@@ -223,5 +227,22 @@ func (m *ManagementServer) handleSetupCLILogin(w http.ResponseWriter, r *http.Re
 		mgmtJSON(w, http.StatusOK, cliLogins.view(req.AgentType))
 		return
 	}
-	mgmtJSON(w, http.StatusOK, cliLogins.start(req.AgentType))
+	mgmtJSON(w, http.StatusOK, cliLogins.start(req.AgentType, func() {
+		type loginRefresher interface{ RefreshQuotaAccountAfterLogin() bool }
+		m.mu.RLock()
+		var agents []loginRefresher
+		for _, engine := range m.engines {
+			if engine.agent.Name() == req.AgentType {
+				if agent, ok := engine.agent.(loginRefresher); ok {
+					agents = append(agents, agent)
+				}
+			}
+		}
+		m.mu.RUnlock()
+		for _, agent := range agents {
+			if agent.RefreshQuotaAccountAfterLogin() {
+				break
+			}
+		}
+	}))
 }
