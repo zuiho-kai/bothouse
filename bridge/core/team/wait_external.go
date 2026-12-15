@@ -114,6 +114,24 @@ func WaitExternalOf(body string) (why string, after time.Duration, ok bool) {
 	return why, after, ok
 }
 
+func HasWaitSchedule(body, why string, now time.Time) bool {
+	if at, valid := parseWaitClock(why, now); valid && at.After(now) {
+		return true
+	}
+	match := waitAgainLine.FindStringSubmatch(body)
+	if match == nil {
+		match = waitAgainInline.FindStringSubmatch(why)
+	}
+	if match == nil {
+		return false
+	}
+	if at, valid := parseWaitClock(match[1], now); valid {
+		return at.After(now)
+	}
+	duration, valid := parseWaitDuration(match[1])
+	return valid && duration > 0
+}
+
 // WaitExternalFor is WaitExternalOf for parking board item hid at now: a 「再看：」 line it reads neither as a
 // duration nor as a clock time is logged, so a 1h default is not silent (#1815, #1836 both fell to it unseen).
 func WaitExternalFor(hid int, body string, now time.Time) (why string, after time.Duration, ok bool) {

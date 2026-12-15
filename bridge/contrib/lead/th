@@ -708,7 +708,10 @@ def isolated(project, chat):
 def workers(it, chat):
     """活由谁接（新活、续做都按它），按先后：本机指定的固定执行者（_local.pick_project）、原来派的人、跑这条命令的人。排前面的额度冷却才轮到下一个。
     频道对谁隔离就不交给谁。返回（名单，固定执行者或 ""）。"""
-    fixed = str(_local.call("pick_project", str(it.get("where") or ""), str(it.get("what") or "")) or "").strip()
+    if it.get('dispatcher') and (it.get('step_goal') or it.get('paused')) and _team.project() != it['dispatcher']:
+        fixed = it.get('executor') or ''
+    else:
+        fixed = str(_local.call("pick_project", str(it.get("where") or ""), str(it.get("what") or "")) or "").strip()
     names = [p for p in dict.fromkeys((fixed, it.get("dispatcher"), _team.project())) if p and not isolated(p, chat)]
     return names, fixed
 
@@ -785,6 +788,8 @@ def hand_over(it, chat, to, model, path, text, again=""):
     caller = _team.project()
     # 固定执行者只跑活，验收、提问找派活的人：跑这条命令的，或（就是执行者自己在跑时）原来派的
     boss = project if not fixed else it.get("dispatcher") or caller if caller == project else caller
+    if fixed and it.get('dispatcher') and project == it.get('executor'):
+        boss = it['dispatcher']
     if model:
         board.set_model(nid, model)
         board.set_work_tier(nid, None)
@@ -1065,10 +1070,15 @@ def steps(argv):
 def ready(argv):
     chat = here_chat()
     failed = False
-    for item, version in board.ready_steps(chat):
+    attempted = set()
+    pending = board.ready_steps(chat)
+    while pending:
+        item, version = pending.pop(0)
+        attempted.add(item['id'])
         try:
             if not start_step(chat, item, version):
                 break
+            pending = [entry for entry in board.ready_steps(chat) if entry[0]['id'] not in attempted]
         except SystemExit as error:
             failed = True
             print(f"#{item['id']} 暂未接手：{error}", file=sys.stderr)
