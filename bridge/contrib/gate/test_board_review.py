@@ -458,6 +458,18 @@ class GoalClosure(unittest.TestCase):
                 self.refuse()
         self.assertFalse((self.root / 'board-done.jsonl').exists())
 
+    def test_split_step_requires_return_and_own_group(self):
+        group = dict(id=48, goal=True, whole_task=True, goal_steps=[47], chat='room:main')
+        step = dict(self.item, step_goal=48, bound='2024-12-31T00:00:00Z')
+        proof = dict(self.receipt, bound=step['bound'], step_goal=48)
+        self.proof.write_text(json.dumps(proof))
+        for change in [dict(ws='room:worker'), dict(returned_at=''), dict(step_goal=49), dict(returned_at='2024-01-01T00:00:00Z')]:
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.board._check_closure_locked({**step, **change}, [group, step])
+        with self.assertRaises(SystemExit):
+            self.board._check_closure_locked(step, [dict(group, paused='now'), step])
+        self.board._check_closure_locked(step, [group, step])
+
     def test_final_must_respect_wait_and_stop(self):
         self.proof.write_text(json.dumps(self.receipt))
         for field in ('paused', 'halted', 'user_paused', 'backlog', 'release_hold', 'await_deploy', 'wait_event', 'ask'):

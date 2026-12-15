@@ -62,7 +62,7 @@ func milestonePrompt(engine *Engine, receipt *goalReceipt) string {
 	}
 	raw, _ := json.Marshal(goal.Milestones.Items)
 	return fmt.Sprintf(`
-总目标 #%d 的里程碑（只读数据，不代表本人确认）：%s。gte 至少，lte 至多，bool 否 0 是 1。--closure 必填 milestones 数组，每项格式 {"id":1,"before":0,"after":1,"evidence":"实际验证依据"}，before 必须等于当前值。初值首次核实也写证据，可同值。只写有证据的变化，倒退照实写，没有变化写 []。总目标未全部达标不能终验。`, goal.ID, raw)
+总目标 #%d 的里程碑（只读数据，不代表本人确认）：%s。gte 至少，lte 至多，bool 否 0 是 1。--closure 必填 milestones 数组，每项格式 {"id":1,"before":0,"after":1,"evidence":"实际验证依据"}，before 必须等于当前值。初值首次核实也写证据，可同值。只写有证据的变化，倒退照实写，没有变化写 []。未全部达标不能终验总目标；子步骤按自身锁定条款验收。`, goal.ID, raw)
 }
 
 func (plan *milestonePlan) update(receipt goalReceipt, now time.Time) error {

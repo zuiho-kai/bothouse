@@ -46,6 +46,7 @@ type pendingReport struct {
 	ReviewRetryAt time.Time    `json:"review_retry_at,omitzero"`
 	ReviewCheck   string       `json:"review_check,omitempty"`
 	GoalPending   bool         `json:"goal_pending,omitempty"`
+	StageReport   string       `json:"stage_report,omitempty"`
 	finishingGoal bool
 	// A posted ask still owes a lead wake. Keep its stable timer ID and prompt
 	// on the source engine until the timer store durably accepts it.
@@ -568,6 +569,15 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			}
 			if report.Closure != nil {
 				e.recoverGoalReview(report, onlyFailed)
+				if report.Closure.StepGoal > 0 && report.Closure.Reviewer == "" {
+					if pending := e.heldReportFor(report.Board); pending != nil && pending.Key == report.Key && !e.reportWakeLive(pending.JobID) {
+						if pending.Exception != "" {
+							notifyStepBlock(e, pending, "独立验收未完成："+pending.Exception)
+						} else if pending.StageReport != "" && !e.goalReviewCurrent(*pending) {
+							notifyStepBlock(e, pending, "补验所需的分组、交接或阶段存档不再有效")
+						}
+					}
+				}
 				continue
 			}
 			// No verdict from the lead in time: post it as written, marked unchecked (11-09). A

@@ -2934,6 +2934,14 @@ def _check_closure_locked(hit, cur):
 
     if not isinstance(proof, dict):
         sys.exit(f'#{nid} 终验凭据格式错误')
+    if hit.get('step_goal'):
+        group = next((row for row in cur if row['id'] == hit['step_goal']), None)
+        if (proof.get('step_goal') != hit['step_goal'] or not group or not group.get('whole_task') or
+                group.get('chat') != hit.get('chat') or nid not in group.get('goal_steps', []) or
+                not _iso_ts(hit.get('returned_at')) or not _iso_ts(hit.get('bound')) or hit.get('ws') or
+                _ts_before(hit['returned_at'], hit['bound']) or
+                any(group.get(key) for key in ('paused', 'halted', 'user_paused', 'pause_req', 'backlog', 'ask', 'wait_kind'))):
+            sys.exit(f'#{nid} 子步骤分组或交回已失效，不能收口')
     if hit.get('whole_task'):
         if not (nonempty(proof.get('whole_receipt')) and nonempty(hit.get('chat')) and proof.get('whole_chat') == hit['chat']):
             sys.exit(f'#{nid} 缺少原频道整件汇报送达回执')
