@@ -6,10 +6,10 @@ const labels = {
   deny: 'accessDeny', cliDefault: 'accessCliDefault',
 } as const;
 
-export function permissionModes(permissions: AgentPermissions | undefined, language: string) {
+export function permissionModes(permissions: AgentPermissions | undefined, language: string, modeKey?: string) {
   const chinese = language.startsWith('zh');
   const text = chinese ? zh : en;
-  return (permissions?.modes ?? []).map(mode => {
+  const options = (permissions?.modes ?? []).map(mode => {
     const label = labels[mode.access as keyof typeof labels];
     return {
       key: mode.key,
@@ -17,4 +17,7 @@ export function permissionModes(permissions: AgentPermissions | undefined, langu
       hint: label ? text[`${label}Hint`] : (chinese && mode.desc_zh) || mode.desc,
     };
   });
+  const selected = options.find(mode => mode.key === modeKey)
+    ?? options.find(mode => mode.key === permissions?.default_mode);
+  return { options, selected, unknown: text.accessUnknown };
 }
