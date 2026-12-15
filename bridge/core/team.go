@@ -346,7 +346,7 @@ func (e *Engine) runTeamWriter() {
 		e.capMu.Lock()
 		f.CapacityUntil, f.LegacyQuotaUntil = e.capUntil, e.quotaUntil
 		e.capMu.Unlock()
-		f.CoolingUntil, f.QuotaStatus = e.quotaAvailabilityFor(e.quotaScopeFor(e.agent, modelOf(e.agent)), now)
+		f.CoolingUntil, f.QuotaStatus = e.teamQuotaAvailability(now, f.CapacityUntil, f.LegacyQuotaUntil)
 		f.CoolingUntil = f.CoolingUntil.Truncate(time.Second) // whole seconds: outing-tick parses it with Python fromisoformat
 		f.CoolingWhy = ""
 		if relayLowActive(e) {
