@@ -2,9 +2,7 @@ package core
 
 import (
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -357,25 +355,8 @@ func historyPrefix(m ChannelHistoryMessage, now time.Time) string {
 }
 
 // backfillDownload fetches one attachment of a backfilled message (maomao fork). A variable so
-// tests can count calls; it uses the shared HTTPClient and the per-attachment size limit of /send.
-var backfillDownload = func(u string) ([]byte, error) {
-	resp, err := HTTPClient.Get(u)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, DefaultMaxAttachmentSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > DefaultMaxAttachmentSize {
-		return nil, fmt.Errorf("larger than %d MB", DefaultMaxAttachmentSize>>20)
-	}
-	return data, nil
-}
+// tests can count calls; it uses the per-attachment size limit of /send.
+var backfillDownload = func(u string) ([]byte, error) { return Download(u, DefaultMaxAttachmentSize) }
 
 // backfillAttachments handles the attachments of the backfilled messages ms (maomao fork,
 // 2026-10-17: a bot that was not called never saw the photos posted before it was @-ed) and
