@@ -51,7 +51,7 @@ func (e workspaceStateChecker) taskBoardSnapshot(id int) (map[string]any, error)
 			return nil, err
 		}
 		scanner := bufio.NewScanner(file)
-		scanner.Buffer(nil, 16<<20)
+		scanner.Buffer(nil, teamBoardMaxRowBytes)
 		var found map[string]any
 		for scanner.Scan() {
 			var row map[string]any

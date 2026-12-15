@@ -92,7 +92,7 @@ func recoverStepStage(owner *Engine, source *pendingReport, step *teamTaskBoardI
 	copy := *review
 	owner.teamExit.mu.Unlock()
 	if err == nil {
-		owner.recoverGoalReview(copy, false)
+		recoverGoalReview(owner, copy, false)
 	}
 	return err
 }

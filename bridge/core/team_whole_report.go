@@ -199,7 +199,7 @@ func recoverWholeReport(owner *Engine, report pendingReport, periodic bool) {
 		owner.settleFromTaskVerdict(report.Key)
 		return
 	}
-	owner.recoverGoalReview(report, periodic)
+	recoverGoalReview(owner, report, periodic)
 }
 
 func deliverWholeReport(owner *Engine, saved *pendingReport, report pendingReport) error {

@@ -286,7 +286,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		freshPrompt, resumeFallback = resumeFallback, ""
 		slog.Info("turn resume: saved session not resumable at start, sending the original message in full", "session", interactiveKey)
 	}
-	if answer := e.directComparison(msg); answer != "" && !state.isStopped() {
+	if answer := directComparison(e, msg); answer != "" && !state.isStopped() {
 		session.mu.Lock()
 		standalone := len(session.preTurn.items) == 0
 		session.mu.Unlock()

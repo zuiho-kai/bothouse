@@ -90,10 +90,10 @@ func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	agent.models = append(agent.models, ModelOption{Name: "judge"})
 	item.UserPaused = true
 	writeReviewBoard(t, engine, *item)
-	engine.recoverGoalReview(*report, false)
+	recoverGoalReview(engine, *report, false)
 	item.UserPaused, item.Bound = false, "round-2"
 	writeReviewBoard(t, engine, *item)
-	engine.recoverGoalReview(*report, false)
+	recoverGoalReview(engine, *report, false)
 	if len(store.List()) != 0 {
 		t.Fatal("paused or replaced handoff was awakened")
 	}
@@ -107,7 +107,7 @@ func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	sweeps.Wait()
 	engine.recoverPendingReports(true)
 	jobs := store.List()
-	if len(jobs) != 1 || jobs[0].ID != report.JobID || jobs[0].ReportID != report.Key || jobs[0].Model != "judge" || !jobs[0].OwnerOnly || engine.staleGoalReview(jobs[0]) {
+	if len(jobs) != 1 || jobs[0].ID != report.JobID || jobs[0].ReportID != report.Key || jobs[0].Model != "judge" || !jobs[0].OwnerOnly || staleGoalReview(engine, jobs[0]) {
 		t.Fatalf("expected one bound independent review: %+v", jobs)
 	}
 	if saved := engine.heldReportFor(item.ID); saved.Exception != "" || saved.ReviewRetryAt.IsZero() || saved.Closure.Reviewer != "" || len(platform.sentTo(item.Chat)) != 0 {
@@ -115,7 +115,7 @@ func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	}
 	item.UserPaused = true
 	writeReviewBoard(t, engine, *item)
-	if !engine.staleGoalReview(jobs[0]) {
+	if !staleGoalReview(engine, jobs[0]) {
 		t.Fatal("queued review survived a user pause")
 	}
 }
@@ -143,10 +143,10 @@ func TestGoalReviewHandoverAfterRecovery(t *testing.T) {
 	engine.recoverPendingReports(false)
 	current := engine.heldReportFor(item.ID)
 	fresh := store.Get(current.JobID)
-	if fresh == nil || fresh.ID == prior.ID || fresh.Model != "judge" || !engine.staleGoalReview(prior) || engine.staleGoalReview(fresh) {
+	if fresh == nil || fresh.ID == prior.ID || fresh.Model != "judge" || !staleGoalReview(engine, prior) || staleGoalReview(engine, fresh) {
 		t.Fatalf("missing fresh independent review: %+v", fresh)
 	}
-	engine.finishGoalReviewTurn(prior)
+	finishGoalReviewTurn(engine, prior)
 	if storeGoalDecision(engine, before) == nil || engine.heldReportFor(item.ID).Exception != "" {
 		t.Fatal("old turn affected the replacement")
 	}
@@ -166,7 +166,7 @@ func TestGoalReviewHandoverAfterRecovery(t *testing.T) {
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}
-	engine.finishGoalReviewTurn(fresh)
+	finishGoalReviewTurn(engine, fresh)
 	store.MarkFired(fresh.ID, nil)
 	engine.recoverPendingReports(true)
 	assertHeldReportException(t, engine, item.ID, "acceptance_no_verdict")
