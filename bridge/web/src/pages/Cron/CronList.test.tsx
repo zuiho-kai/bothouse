@@ -289,22 +289,26 @@ describe('CronList — session target picker keeps manual entry for new chats', 
     expect(details!.querySelector('summary')?.textContent).toContain('查看命令');
   });
 
-  it('marks disabled jobs in words and keeps the enable button visible', async () => {
+  it('marks disabled jobs in words and keeps the enable switch visible', async () => {
     state.jobs = [job({ enabled: false })];
     await render();
     expect(document.body.textContent).toContain('已停用');
-    const enable = button('启用');
-    expect(enable).toBeTruthy();
-    expect(enable.className).not.toContain('opacity-0');
+    const toggle = document.querySelector('[role="switch"]') as HTMLButtonElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.className).not.toContain('opacity-0');
     expect(document.body.textContent).toContain('已停用，暂不运行');
   });
 
-  it('spells out the enabled state so the 停用 action is not read as a status', async () => {
-    state.jobs = [job({ enabled: true })];
+  it('shows one state for an enabled job: switch on, 已启用, and no 停用 text beside it', async () => {
+    state.jobs = [job({ enabled: true, system: true })];
     await render();
     expect(document.body.textContent).toContain('已启用');
     expect(document.body.textContent).not.toContain('已停用');
-    expect(button('停用')).toBeTruthy();
+    // A visible 「停用」 next to 「已启用」 read as two contradicting states.
+    expect(document.body.textContent).not.toContain('停用');
+    expect(buttons('停用')).toHaveLength(0);
+    expect(document.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
   });
 });
 

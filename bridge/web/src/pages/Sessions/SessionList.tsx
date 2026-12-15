@@ -45,7 +45,6 @@ function initialView(fromUrl: string | null): SessionView {
 
 export default function SessionList() {
   const { t } = useTranslation();
-  const scope = useEntrance<HTMLDivElement>();
   const [data, setData] = useState<{ project: string; sessions: Session[] }[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -176,6 +175,9 @@ export default function SessionList() {
       setNote(t('sessions.deleteFailed', '{{count}} 条没删掉。', { count: failed.length }));
     }
   };
+
+  // The animated list exists once loading is over, and only in the card and row views (the by-role view has none).
+  const scope = useEntrance<HTMLDivElement>(!(loading && all.length === 0) && view !== 'role');
 
   if (loading && all.length === 0) {
     return (

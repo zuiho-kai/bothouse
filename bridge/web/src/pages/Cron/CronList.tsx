@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Clock, Play, Plus, Trash2, Terminal, MessageSquare, Power,
+  Clock, Play, Plus, Trash2, Terminal, MessageSquare,
   ChevronDown,
 } from 'lucide-react';
 import { Button, Badge, Modal, Input, Textarea, EmptyState, PageHeader, LoadingState, Switch } from '@/components/ui';
@@ -545,18 +545,11 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
                   >
                     <Play size={14} />
                   </button>
-                  <button
-                    onClick={() => handleToggleEnabled(job)}
-                    className={cn(
-                      'inline-flex h-8 items-center gap-1 rounded-control px-2 text-[11px] font-medium transition-colors duration-base',
-                      'text-ink-soft ring-1 ring-hairline hover:bg-surface-sunken hover:text-ink',
-                    )}
-                    title={job.enabled ? t('cron.disable') : t('cron.enable')}
-                    aria-label={job.enabled ? t('cron.disable') : t('cron.enable')}
-                  >
-                    <Power size={12} />
-                    {job.enabled ? t('cron.disable') : t('cron.enable')}
-                  </button>
+                  {/* An on/off switch, not a text button: a button reading 「停用」 next to the 已启用 badge read as two
+                      contradicting states (#3090 r-bug4, again in the round-2 walk). The badge below is the state. */}
+                  <span className="grid h-8 place-items-center px-1" title={job.enabled ? t('cron.disable') : t('cron.enable')}>
+                    <Switch size="sm" on={job.enabled} label={t('cron.enable')} onClick={() => handleToggleEnabled(job)} />
+                  </span>
                   <button
                     onClick={() => handleDelete(job.id)}
                     className="grid h-8 w-8 place-items-center rounded-control text-red-500 transition-colors duration-base hover:bg-red-500/10 dark:text-red-400"
@@ -575,8 +568,7 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
                   {describeCron(job.cron_expr, t)}
                 </span>
                 {job.system && <Badge variant="info" className="px-1.5 py-0 text-[10px]">{t('cron.system')}</Badge>}
-                {/* State is always spelled out as a badge; the Power button beside the title is the action.
-                    A green "停用" button alone read as "this job is disabled" (#3090 r-bug4). */}
+                {/* State is always spelled out as a badge; the switch beside the title is the action. */}
                 {job.enabled
                   ? <Badge variant="success" className="px-1.5 py-0 text-[10px]">{t('cron.enabled')}</Badge>
                   : <Badge variant="warning" className="px-1.5 py-0 text-[10px]">{t('cron.disabled')}</Badge>}
