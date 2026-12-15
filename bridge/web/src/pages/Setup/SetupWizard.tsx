@@ -868,11 +868,12 @@ export default function SetupWizard() {
               setQQ({ ...qq, ws_url: e.target.value });
               patchRole(roles[0].key, { reuse_project: undefined, existingWorkDir: undefined, existingPersona: undefined, editPersona: false });
             }} />
-            <Input type="password" label={T.qqToken} placeholder={T.qqTokenHint} disabled={qq.clear_token} value={qq.token} data-testid="qq-token" onChange={(e) => setQQ({ ...qq, token: e.target.value.trim() })} />
-            <label className="flex items-center gap-2 text-sm">
+            {/* Keep-or-clear a saved token only makes sense once a QQ token can have been saved. */}
+            <Input type="password" label={T.qqToken} placeholder={state?.configured_platforms?.qq ? T.qqTokenHint : T.qqTokenHintNew} disabled={qq.clear_token} value={qq.token} data-testid="qq-token" onChange={(e) => setQQ({ ...qq, token: e.target.value.trim() })} />
+            {state?.configured_platforms?.qq && <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" data-testid="qq-clear-token" checked={qq.clear_token}
                 onChange={(e) => setQQ({ ...qq, clear_token: e.target.checked, token: '' })} />{T.qqClearToken}
-            </label>
+            </label>}
             <Input label={T.qqAllowFrom} value={qq.allow_from} data-testid="qq-allow-from" onChange={(e) => setQQ({ ...qq, allow_from: e.target.value })} />
             {/* the two keys the panel (PATCH /projects/{name}/qq/settings) used to be the only
                 way in; both optional, so an empty field keeps what is already saved (#710 件 5) */}
@@ -908,6 +909,12 @@ export default function SetupWizard() {
                 }}>
                 {qqTest.running ? <Loader2 size={12} className="animate-spin" /> : null}{qqTest.running ? T.cwTesting : T.cwTest}
               </Button>
+              {/* A disabled test button says which fields it is waiting for. */}
+              {!qqTest.running && (!qq.ws_url.trim() || !qq.allow_from.trim()) && (
+                <p className="text-xs text-gray-500" data-testid="qq-test-needs">
+                  {T.qqTestNeeds}{[!qq.ws_url.trim() && T.qqWSURL, !qq.allow_from.trim() && T.qqAllowFrom.split(/[（(]/)[0].trim()].filter(Boolean).join(zh ? '、' : ', ')}
+                </p>
+              )}
               {!qqTest.running && qqTest.key === qqKey && qqTest.message && (qqTest.ok
                 ? <div><p className="text-emerald-600 flex items-center gap-1" data-testid="qq-test-ok"><CheckCircle2 size={13} />{qqTest.message}</p>
                   {qqTest.note && <p className="text-xs text-amber-600" data-testid="qq-test-note">{qqTest.note}</p>}</div>
