@@ -156,7 +156,7 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 	names := []string{}
 	blocked, steps, reviewing := 0, 0, 0
 	reason, action := milestoneWait(goal, lang)
-	next := firstNonEmpty(milestoneRemaining(plan), goal.Next, action)
+	next := firstNonEmpty(milestoneRemaining(plan), action)
 	for _, step := range items {
 		if step.Probe || step.Chat != goal.Chat || !slices.Contains(goal.GoalSteps, step.ID) || step.DoneAt != "" {
 			continue
