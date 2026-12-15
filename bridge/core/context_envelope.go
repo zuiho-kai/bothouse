@@ -101,9 +101,6 @@ func (envelope *turnEnvelope) render(engine *Engine, session *Session, key, cont
 }
 
 func (block turnBlock) fit(engine *Engine, key string, left int) string {
-	if block.name == "turn_ctx" && strings.Contains(block.text, "【懂你 ") {
-		return block.text
-	}
 	if block.name == "memory" {
 		head, _, _ := strings.Cut(block.text, "\n")
 		return head + "\n目录过长，按需读原文件。"

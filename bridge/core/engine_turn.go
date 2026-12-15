@@ -442,7 +442,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				content = note + "\n\n" + content
 				images = append(imgs, images...)
 			}
-			content, promptContent = e.prepareTurn(content, msg, p, session, state, agent, workspaceDir, turnTriggerOf(msg))
+			content, promptContent = prepareContextTurn(e, content, msg, p, session, state, agent, workspaceDir, turnTriggerOf(msg))
 			content = withVoiceNote(content, msg.FromVoice && !msg.voiceMarked)
 		}
 		// The public-progress run is minted per attempt (beginAttempt): a capacity

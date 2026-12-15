@@ -1,9 +1,6 @@
 package core
 
-import (
-	"crypto/sha256"
-	"strings"
-)
+import "crypto/sha256"
 
 type contextScope struct {
 	TeamRuntimeScope
@@ -13,12 +10,12 @@ type contextScope struct {
 type contextDelivery struct {
 	scope                contextScope
 	member, sender       string
+	privateReuse         bool
 	confirmedID          string
 	reuse                bool
 	continuous           bool
 	previousTasks, tasks map[int]string
 	memoryDigest         [sha256.Size]byte
-	taskDigest           [sha256.Size]byte
 }
 
 // beginContextDelivery decides whether this turn sends the four snapshot contexts (role directory,
@@ -53,9 +50,9 @@ func beginContextDelivery(engine *Engine, session *Session, state *interactiveSt
 		currentID == previous.confirmedID && currentID == session.AgentSessionID {
 		next.continuous = true
 		next.reuse = reports && reporter.ReportsContextCompaction()
+		next.privateReuse = next.reuse && previous.member == member && previous.sender == sender && sender != ""
 		next.previousTasks = previous.tasks
 		if next.reuse {
-			next.taskDigest = previous.taskDigest
 			next.memoryDigest = previous.memoryDigest
 		}
 	} else {
@@ -66,7 +63,7 @@ func beginContextDelivery(engine *Engine, session *Session, state *interactiveSt
 			sent.Once = nil
 		}
 	}
-	if !next.reuse || previous.member != member || previous.sender != sender {
+	if !next.reuse {
 		sent.Epoch = ""
 	}
 	session.memCtx = true
@@ -85,20 +82,11 @@ func (session *Session) confirmContextDelivery(state *interactiveState, process 
 	}
 }
 
-func (session *Session) contextTaskState(snapshot string) string {
-	if session == nil || snapshot == "" {
-		return snapshot
+func (delivery *contextDelivery) contextTaskState(id int, snapshot string) bool {
+	if delivery.tasks == nil {
+		delivery.tasks = make(map[int]string)
 	}
-	session.UpdateTurnCtx(func(sent *TurnCtxSent) {
-		delivery := sent.delivery
-		if delivery == nil {
-			return
-		}
-		digest := sha256.Sum256([]byte(snapshot))
-		if delivery.reuse && delivery.taskDigest == digest && !strings.Contains(snapshot, "读取失败") {
-			snapshot = taskStateHead + "本轮重新核对无变化。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。"
-		}
-		delivery.taskDigest = digest
-	})
-	return snapshot
+	digest := sealAheadHash(snapshot)
+	delivery.tasks[id] = digest
+	return !delivery.reuse || delivery.previousTasks[id] != digest
 }

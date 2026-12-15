@@ -59,7 +59,7 @@ func (engine *Engine) teamRuntimePrompt(content string, message *Message, platfo
 	return engine.withChannelAgentInstructions(prompt, message.UserID, message.FromBot, platform, message.SessionKey, session, agent)
 }
 
-func (engine *Engine) prepareTurn(content string, message *Message, platform Platform, session *Session, state *interactiveState, agent Agent, workspaceDir, trigger string) (string, string) {
+func prepareContextTurn(engine *Engine, content string, message *Message, platform Platform, session *Session, state *interactiveState, agent Agent, workspaceDir, trigger string) (string, string) {
 	engine.checkRulesContext(session, agent)
 	beginContextDelivery(engine, session, state, agent, message.SessionKey, message.UserID, message.TurnCtxSender, workspaceDir)
 	prefix := engine.teamRuntimePrompt("", message, platform, session, agent, workspaceDir)
@@ -74,7 +74,7 @@ func (engine *Engine) prepareTurn(content string, message *Message, platform Pla
 
 func (engine *Engine) prepareQueuedTurn(queued *queuedMessage, session *Session, state *interactiveState, agent Agent, workspaceDir string) string {
 	message := queuedToMessage(*queued)
-	content, prompt := engine.prepareTurn(queued.content, &message, queued.platform, session, state, agent, workspaceDir, queuedTurnTrigger(queued))
+	content, prompt := prepareContextTurn(engine, queued.content, &message, queued.platform, session, state, agent, workspaceDir, queuedTurnTrigger(queued))
 	queued.content = content
 	return prompt
 }

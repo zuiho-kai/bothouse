@@ -413,7 +413,7 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 	}
 	sort.Ints(ordered)
 	var lines []string
-	next := map[int]string{}
+	delta := contextDelivery{previousTasks: previous, reuse: reuse}
 	hasWork := false
 	for _, id := range ordered {
 		res := e.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: id, Action: "resume", Project: e.name, SessionKey: sessionKey})
@@ -441,8 +441,7 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 		}
 		data, _ := json.Marshal(row)
 		line := string(data)
-		next[id] = sealAheadHash(line)
-		if reuse && next[id] == previous[id] && !wanted[id] {
+		if !delta.contextTaskState(id, line) && !wanted[id] {
 			continue
 		}
 		if row["goal"] != nil && res.Task != nil {
@@ -458,7 +457,7 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 	if session != nil {
 		session.UpdateTurnCtx(func(sent *TurnCtxSent) {
 			if sent.delivery != nil {
-				sent.delivery.tasks = next
+				sent.delivery.tasks = delta.tasks
 			}
 		})
 	}

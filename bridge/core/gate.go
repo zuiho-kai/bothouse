@@ -1264,7 +1264,7 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // trigger: what started this turn (turnTriggerOf: user, cron, timer, heartbeat, workspace, relay). ctxsvc skips the
 // by-the-words wiki search on cron/timer/heartbeat turns that carry no task (2026-12-08); sender "" alone cannot say
 // that, it is also empty for handoffs, relays and system messages.
-func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string) string {
+func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string, envelopes ...*turnEnvelope) string {
 	if e.isChatDenied(sessionKey, nil) {
 		return ""
 	}
@@ -1281,6 +1281,13 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender, "trigger": trigger}
 	session.UpdateTurnCtx(func(t *TurnCtxSent) {
 		if t.delivery != nil {
+			req["private_delivery"] = "full"
+			if t.delivery.privateReuse {
+				req["private_delivery"] = "delta"
+			}
+			if e.team != nil && e.dataDir != "" {
+				req["task_source"] = "workspace"
+			}
 			req["delivery"] = "full"
 			if t.delivery.reuse {
 				req["delivery"] = "delta"
@@ -1309,6 +1316,15 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	}
 	var wiki []string
 	for _, w := range out.Wiki {
+		if req["task_source"] == "workspace" && strings.HasPrefix(w.Path, "【任务板 ") {
+			continue
+		}
+		if strings.HasPrefix(w.Path, "【懂你 ") || strings.HasPrefix(w.Path, "【个人资料已失效】") {
+			if len(envelopes) > 0 && (sender != "" || strings.HasPrefix(w.Path, "【个人资料已失效】")) {
+				envelopes[0].add("profile", w.Path+" — "+w.Desc)
+			}
+			continue
+		}
 		wiki = append(wiki, "\n- "+w.Path+" — "+w.Desc)
 	}
 	if len(wiki) == 0 {
@@ -1378,7 +1394,7 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	// Every role, a workspace too: who has no quota right now (team_quota_block.go, #2868).
 	add(teamQuotaBlockName, teamQuotaBlock(e, session))
 	if turnCtx {
-		add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger))
+		add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger, &envelope))
 		if !ws {
 			add("team", e.teamBlock(session, sessionKey))
 		}

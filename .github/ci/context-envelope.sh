@@ -5,7 +5,9 @@ measure() {
   (cd "$1/bridge" && go test -tags no_web -count=1 -timeout 90s -v ./core -run "$2") | tee "$3"
 }
 measure .policy '^TestContextEnvelopeBaseline$' "$RUNNER_TEMP/context-base"
-measure . '^Test(ContextEnvelopeContract|ContextSafety.*|ContextDelivery.*|TaskStateFollowupInFreshChat|TeamWorkspaceCheck.*|TeamRulesOncePerContext|WithHookRules)$' "$RUNNER_TEMP/context-head"
+measure . '^Test(ContextEnvelopeContract|ContextSafety.*|ContextDelivery.*|TaskStateFollowupInFreshChat|TeamWorkspaceCheck.*|TeamRulesOnce.*|WithHookRules|RefreshAgentHookRulesRewritesStaleBlock|HouseRules.*|TaskCheckpointSwitch3038|HandoffDialogue.*|EngineShapeRatchet)$' "$RUNNER_TEMP/context-head"
+(cd bridge && go test -tags no_web -count=1 -v ./agent/claudecode ./agent/codex -run '^Test(CompactionEventsCarryMarker|AgentNativeCompactBothBackends|AgentNativeCompactUsesSessionInstructionsAndPermissionProfile)$')
+python3 -I bridge/contrib/gate/test_ctxsvc.py T.test_scoped_profile_keeps_shared_snapshot T.test_confirmed_snapshot_reversion_removal_and_recovery
 python3 - "$RUNNER_TEMP/context-base" "$RUNNER_TEMP/context-head" <<'PY'
 import pathlib, re, sys
 def costs(path):

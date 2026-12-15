@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -253,6 +254,28 @@ var houseRulesOver = struct {
 // over HouseRulesWarnBytes is still returned whole.
 func readHouseRules(dataDir, audience string) string {
 	path, b := houseRulesFile(dataDir, audience)
+	if dataDir != "" {
+		shared := filepath.Join(dataDir, "rules", "house.common.md")
+		if common, err := os.ReadFile(shared); err == nil && len(bytes.TrimSpace(common)) > 0 {
+			if path == "" {
+				path = shared
+			}
+			base := strings.TrimSpace(string(common))
+			seen := map[string]bool{}
+			for _, line := range strings.Split(base, "\n") {
+				seen[strings.TrimSpace(line)] = true
+			}
+			parts := []string{base}
+			for _, line := range strings.Split(string(b), "\n") {
+				if !seen[strings.TrimSpace(line)] {
+					parts = append(parts, line)
+				}
+			}
+			b = []byte(strings.Join(parts, "\n"))
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("shared rules unavailable", "error", err)
+		}
+	}
 	if path == "" {
 		return ""
 	}
