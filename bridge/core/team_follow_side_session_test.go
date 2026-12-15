@@ -59,14 +59,14 @@ func TestGoalReviewFollowEventSavesPlanFromTimerSideSession(t *testing.T) {
 }
 
 func TestGoalReviewFollowEventResultFromTimerSideSessionIsNotSilent(t *testing.T) {
-	text := "成果：核对完成，CI 全绿\n执行人：龙娘"
+	text := "成果：核对全部通过\n执行人：龙娘"
 	r, job, _ := sideSessionGoalReviewRig(t, text)
 	quiet := followEvent(r.roles["longniang"], "discord:123#timer:s1", job.ID, text, 0, false, job)
 	if quiet {
 		t.Fatal("a goal review reply with a result must not be swallowed as silent")
 	}
 	record := r.record(3148)
-	if record.Result != "核对完成，CI 全绿" {
+	if record.Result != "核对全部通过" {
 		t.Fatalf("Result = %q, want the parsed result", record.Result)
 	}
 }
