@@ -158,7 +158,8 @@ const (
 	backfillFetchLimit   = 50
 	backfillFirstWindow  = 3 * time.Hour // no last-seen mark yet: how far back to look
 	backfillMaxMsgRunes  = 2000          // a Discord post at most: a cron digest must not lose its second half
-	backfillMaxTotalRune = 8000
+	// Source: caps cold-turn scrollback context to recent messages (~4k runes instead of 8k).
+	backfillMaxTotalRune = 4000
 )
 
 // SnowflakeAfter is snowflakeAfter for platforms.
@@ -312,7 +313,7 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 		start--
 	}
 	// maomao fork: only the lines that are shown bring their attachments.
-	notes, images := e.backfillAttachments(shown[start:], e.imageContextBudget()-imagesBase64(own), DefaultMaxContextImages-len(own))
+	notes, images := e.backfillAttachments(p, shown[start:], e.imageContextBudget()-imagesBase64(own), DefaultMaxContextImages-len(own))
 	for i, n := range notes {
 		lines[start+i] += n
 	}
@@ -375,11 +376,32 @@ var backfillDownload = func(u string) ([]byte, error) {
 // #1097 (11-24): this bot's own posts are skipped. The lead sent a draft with `bothouse send
 // --file`, its next turn read 「附件 … 正在后台下载到 …」 for that post, and it took the draft for
 // one not yet in the channel. Its own attachments are named as already posted, not downloaded.
-func (e *Engine) backfillAttachments(ms []ChannelHistoryMessage, budget, maxCount int) ([]string, []ImageAttachment) {
+func (e *Engine) backfillAttachments(p Platform, ms []ChannelHistoryMessage, budget, maxCount int) ([]string, []ImageAttachment) {
+	selfID := ""
+	if sm, ok := p.(SelfMentioner); ok {
+		selfID = watchOwnerID(sm.SelfMention())
+	}
+	skipUnmentioned := func(m ChannelHistoryMessage) bool {
+		if selfID == "" || len(m.MentionIDs) == 0 {
+			return false
+		}
+		for _, id := range m.MentionIDs {
+			if watchOwnerID(id) == selfID {
+				return false
+			}
+		}
+		return true
+	}
 	others := make([]ChannelHistoryMessage, len(ms))
+	unmentioned := make([]bool, len(ms))
 	for i, m := range ms {
 		others[i] = m
 		if m.IsSelf {
+			others[i].Attachments = nil
+			continue
+		}
+		if skipUnmentioned(m) {
+			unmentioned[i] = true
 			others[i].Attachments = nil
 		}
 	}
@@ -396,6 +418,12 @@ func (e *Engine) backfillAttachments(ms []ChannelHistoryMessage, budget, maxCoun
 					names[j] = a.FileName
 				}
 				notes[i] = "（你自己发的附件 " + strings.Join(names, "、") + "，已在频道里，没有再下载）"
+			}
+			continue
+		}
+		if unmentioned[i] {
+			if len(m.Attachments) > 0 {
+				notes[i] = fmt.Sprintf("（附图/附件 %d 个已略，未 @ 本角色）", len(m.Attachments))
 			}
 			continue
 		}

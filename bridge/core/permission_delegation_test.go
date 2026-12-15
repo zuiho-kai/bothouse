@@ -219,3 +219,40 @@ func TestDelegatedPermission_FailureThenSecondApprover(t *testing.T) {
 		t.Fatalf("receipts=%d sent=%v", receipts, p.getSent())
 	}
 }
+
+func TestDelegatedPermission_AuthorityInjectedOnDemand(t *testing.T) {
+	p := &delegatedTestPlatform{}
+	e := NewEngine("delegate", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+
+	session := e.sessions.GetOrCreateActive("discord:c1")
+	idlePrompt := e.withPermissionDelegateAuthority("hello", session)
+	if strings.Contains(idlePrompt, "[Bridge permission delegation") {
+		t.Fatalf("unexpected delegation block without pending requests:\n%s", idlePrompt)
+	}
+
+	permitPrompt := e.withPermissionDelegateAuthority("@worker /permit abc123 allow", session)
+	if !strings.Contains(permitPrompt, "[Bridge permission delegation") {
+		t.Fatalf("missing delegation block when /permit request is present:\n%s", permitPrompt)
+	}
+
+	peer := NewEngine("worker", &stubAgent{}, []Platform{&stubPlatformEngine{}}, "", LangEnglish)
+	defer peer.Stop()
+	peer.interactiveStates["discord:c2"] = &interactiveState{
+		pending: &pendingPermission{ApprovalID: "req-42", RequestID: "r1", Resolved: make(chan struct{})},
+	}
+	rm := NewRelayManager(t.TempDir())
+	rm.RegisterEngine("delegate", e)
+	rm.RegisterEngine("worker", peer)
+	e.SetRelayManager(rm)
+
+	freshSession := e.sessions.GetOrCreateActive("discord:c3")
+	peerPrompt := e.withPermissionDelegateAuthority("check status", freshSession)
+	if !strings.Contains(peerPrompt, "[Bridge permission delegation") {
+		t.Fatalf("missing delegation block when peer has active pending approval:\n%s", peerPrompt)
+	}
+	secondTurn := e.withPermissionDelegateAuthority("follow up", freshSession)
+	if strings.Contains(secondTurn, "[Bridge permission delegation") {
+		t.Fatalf("delegation block re-injected on second turn:\n%s", secondTurn)
+	}
+}

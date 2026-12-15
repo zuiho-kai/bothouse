@@ -18,6 +18,8 @@ import (
 
 const (
 	followInterval   = 30 * time.Minute
+	// Source: bounded defer matching short turn checks while skipping redundant goal-review wakes on active workspaces.
+	followBusyDefer  = 10 * time.Minute
 	goalEscalateDesc = "目标升级 #"
 )
 
@@ -603,7 +605,11 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 			before := *record
 			switch {
 			case record.dueNow(item, now):
-				if !queueFollow(e, item, record, now) {
+				if followWorkActive(e, items, roots, id) {
+					record.Due = now.Add(followBusyDefer)
+					changed = true
+					slog.Info("goal review deferred while workspace is active", "board", id)
+				} else if !queueFollow(e, item, record, now) {
 					record.Due = now.Add(time.Minute)
 					slog.Warn("goal review has no available recipient", "board", id)
 				}
@@ -681,4 +687,22 @@ func followWork(e *Engine, h TeamHandoff, key, text, stuck string, background bo
 	if err != nil {
 		slog.Warn("goal progress not saved", "board", h.Board, "error", err)
 	}
+}
+
+func followWorkActive(e *Engine, items []teamTaskBoardItem, roots map[int]teamTaskBoardItem, rootID int) bool {
+	if e == nil {
+		return false
+	}
+	for _, row := range items {
+		if row.WS == "" || row.Paused != "" {
+			continue
+		}
+		if root, ok := roots[row.ID]; !ok || root.ID != rootID {
+			continue
+		}
+		if e.watchBusy(row.WS) || watchSessionBusy(e, row.WS) || e.watchBackgroundRun(row.WS) != "" {
+			return true
+		}
+	}
+	return false
 }
