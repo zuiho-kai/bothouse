@@ -94,12 +94,27 @@ class DispatchTest(unittest.TestCase):
         words = '缓存能不能赶紧修一下，尽快，，接着跑'
         reply = '[replying to bot: 用 12 道题：\n\n- 性能对照\n- 正确率对照\n\n要跑吗？]'
         title = '修复缓存，再跑12题性能对照和正确率对照'
-        mode, _ = _dispatch.check(task_text(words), title, [(words, reply, 'longniang', '', True)], grams)
+        mode, _ = _dispatch.check(task_text(words).replace('四组各跑一遍', title), title, [(words, reply, 'longniang', '', True)], grams)
         self.assertEqual(mode, 'execute')
         for refusal in ('缓存能不能赶紧修一下？', '缓存能不能修一下，不要执行，接着跑',
                         '「缓存能不能赶紧修一下，接着跑」', '缓存能不能修一下，接着跑？'):
             with self.subTest(refusal=refusal), self.assertRaises(ValueError):
                 _dispatch.check(task_text(refusal), title, [(refusal, reply, 'longniang', '', True)], grams)
+
+    def test_compact_group_title_uses_only_the_verified_list(self):
+        words = '缓存能不能赶紧修一下，接着跑'
+        reply = '[replying to bot: 用 12 道题：\n\n- 性能对照\n- 正确率对照\n\n一起测吗？]'
+        title = '修复缓存误判，然后跑两组12题'
+        turn = (words, reply, 'longniang', '', True)
+        text = task_text(words).replace('四组各跑一遍', title)
+        mode, source = _dispatch.check(text, title, [turn], grams)
+        self.assertEqual(mode, 'execute')
+        self.assertIn('性能对照', source)
+        for bad in (title.replace('两组', '三组'), title + '并删除文件', title.replace('12题', '13题')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                _dispatch.check(text, bad, [turn], grams)
+        with self.assertRaises(ValueError):
+            _dispatch.check(text, title, [(*turn[:-1], False)], grams)
 
     def test_a_later_progress_question_keeps_the_approval(self):
         turns = [('可以', REPLY, 'longniang', ''), ('回放结果怎么样', '', 'longniang', '')]

@@ -390,6 +390,13 @@ SEQUENCE = re.compile(r'^(?P<head>[^，,。；;\n]+?)(?:[，,][^，,。；;\n]*)
 POLITE_ACTION = re.compile(r'^(?P<object>[^，,。；;?!？!\n]*?)(?:能不能|可不可以)\s*(?P<action>(?:' + _URGE + r')?\s*(?:修复|修|改|修改|调整|补上|更新|处理)[^，,。；;?!？!\n]*?)$')
 
 
+GROUP_NUMBER = re.compile(r'([1-9]\d*|[一二两三四五六七八九十])\s*组')
+
+
+def group_number(value):
+    return int(value) if value.isdigit() else '零一二三四五六七八九十'.index(value.replace('两', '二'))
+
+
 def bound_reply_request(words, reply, task, draft, grams):
     own = re.sub(r'能不能|可不可以', '', words)
     if not reply or QUOTED.search(words) or REPORT.search(words) or CANCEL.search(words) or NEGATIVE.search(own):
@@ -406,8 +413,15 @@ def bound_reply_request(words, reply, task, draft, grams):
         start = body.rfind('\n', 0, sizes[0].start()) + 1
         end = body.find('\n', sizes[0].end())
         line = body[start:end if end >= 0 else len(body)]
-        if scope(line.replace('**', '')) != 'execute' or not same_subject(line, task, grams):
+        proposal_line = re.sub(r'^\s*(?:我的)?建议[：:]\s*', '', line.replace('**', ''))
+        clause = next((part for part in re.split(r'[。；;]', proposal_line)
+                       if any(match['unit'] == sample['unit'] for match in re.finditer(COUNT, part))), '')
+        if (scope(clause) != 'execute' or REPORT.search(proposal_line) or NEGATIVE.search(proposal_line)
+                or not same_subject(proposal_line, task, grams)):
             return ''
+        for part in re.split(r'并且|顺便|同时|以及|然后|再|并|[，,；;。]', task):
+            if ACTION.search(part) and not same_subject(proposal_line, part, grams):
+                raise ValueError('派活包含本次评测以外的动作')
         counts = {int(size['count']) for size in re.finditer(COUNT, draft) if size['unit'] == sample['unit']}
         if counts != {requested}:
             raise ValueError('派活标题或验收的题量与这次真人指定的题量不一致')
@@ -419,9 +433,28 @@ def bound_reply_request(words, reply, task, draft, grams):
     if not polite or QUESTION.search(polite['object'] + polite['action']):
         return ''
     first = polite['object'] + re.sub(r'^' + _URGE, '', polite['action'].strip())
-    bullets = [line for line in body.splitlines() if re.match(r'^\s*[-*•]\s', line)]
-    plan = '\n'.join((body.split('\n\n', 1)[0], *bullets))
-    if not bullets or not re.search(COUNT, plan) or not same_subject(first, task, grams) or not same_subject(plan, task, grams):
+    intro, _, rest = body.partition('\n')
+    bullets = rest.strip().split('\n\n', 1)[0].splitlines()
+    if not bullets or not all(re.match(r'^\s*[-*•]\s+\S', line) for line in bullets):
+        return ''
+    plan = '\n'.join((intro, *bullets))
+    if not re.search(COUNT, plan) or not same_subject(first, task, grams):
+        return ''
+    if any(group_number(value) != len(bullets) for value in GROUP_NUMBER.findall(draft)):
+        raise ValueError('派活组数与回复清单不一致')
+    if not same_subject(plan, task, grams):
+        summary = re.fullmatch(r'([^，,；;。]+)[，,；;。]\s*(?:然后|接着|再)?(?:跑|测|运行|执行)\s*'
+                               + GROUP_NUMBER.pattern + r'\s*(?:各)?' + COUNT + r'[。！!]*', task)
+        if not summary or not same_subject(first, summary[1], grams) or not re.search(COUNT, intro):
+            return ''
+        if len(ACTION.findall(summary[1])) != 1 or re.search(r'顺便|同时|以及|并|再', summary[1]):
+            return ''
+    for part in re.split(r'并且|顺便|同时|以及|并|[，,；;。\n]', draft):
+        if ACTION.search(part) and not (same_subject(first, part, grams) or same_subject(plan, part, grams)
+                                       or re.fullmatch(r'\s*(?:然后|接着|再)?(?:跑|测|运行|执行)\s*'
+                                                       + GROUP_NUMBER.pattern + r'\s*各?' + COUNT + r'\s*', part)):
+            raise ValueError('派活包含已回复清单以外的动作')
+    if re.search(r'先别|不要|仅讨论|只读|暂缓|禁止|仅供参考|```', plan):
         return ''
     expected = {(size['unit'], int(size['count'])) for size in re.finditer(COUNT, plan)}
     actual = {(size['unit'], int(size['count'])) for size in re.finditer(COUNT, draft)}
