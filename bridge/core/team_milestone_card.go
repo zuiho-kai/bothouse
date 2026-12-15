@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,8 +112,23 @@ func (state *milestoneCardState) stall(plan *milestonePlan, paused bool, now tim
 	return since
 }
 
+var milestoneLocalPath = regexp.MustCompile(`(?:~/|/(?:Users|home|var|private|tmp|opt|etc)/|[A-Za-z]:\\)[^\s，。；、]+`)
+
 func milestoneText(text string, limit int) string {
+	text = milestoneLocalPath.ReplaceAllString(RedactDiagnosticSecrets(text), "…")
 	return quietText(truncateRunes(strings.Join(strings.Fields(text), " "), limit))
+}
+
+func milestoneWait(item teamTaskBoardItem, lang *I18n) (string, string) {
+	if len(item.WaitTask) == 0 || !item.waitsOn(teamWaitExternal) {
+		return item.PauseWhy, ""
+	}
+	refs := make([]string, len(item.WaitTask))
+	for index, id := range item.WaitTask {
+		refs[index] = "#" + strconv.Itoa(id)
+	}
+	owner := firstNonEmpty(item.dispatcherName, item.Dispatcher, item.GoalOwner, teamTaskBoardOwner(item.Who))
+	return lang.Tf(MsgGoalAwaitTasks, strings.Join(refs, ", ")), lang.Tf(MsgGoalResumeTask, owner, item.ID)
 }
 
 func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *milestoneCardState, lang *I18n, now time.Time) (title, body, alert string, episode int64) {
@@ -123,9 +139,9 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 	}
 	active := map[string]bool{}
 	names := []string{}
-	blocked, steps := 0, 0
-	reason := goal.PauseWhy
-	next := firstNonEmpty(plan.Remaining, goal.Next)
+	blocked, steps, reviewing := 0, 0, 0
+	reason, action := milestoneWait(goal, lang)
+	next := firstNonEmpty(plan.Remaining, goal.Next, action)
 	for _, step := range items {
 		if step.Probe || step.Chat != goal.Chat || !slices.Contains(goal.GoalSteps, step.ID) || step.DoneAt != "" {
 			continue
@@ -133,8 +149,11 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 		steps++
 		if goalBlocked(&step) {
 			blocked++
-			reason = firstNonEmpty(reason, step.PauseWhy, step.Short)
+			why, resume := milestoneWait(step, lang)
+			reason = firstNonEmpty(reason, why, step.Short)
+			next = firstNonEmpty(next, resume)
 		} else if !step.ReturnedAt.IsZero() {
+			reviewing++
 			names = append(names, words[15]+" · "+milestoneText(step.Short, 32))
 		} else if step.WS != "" && step.wsActive && !step.StepPending && !active[step.WS] {
 			active[step.WS] = true
@@ -152,6 +171,8 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 		status = words[5]
 	case paused:
 		status = words[2]
+	case reviewing > 0 && reviewing+blocked == steps:
+		status = words[15]
 	case len(plan.Items) != 0 && plan.Achieved == len(plan.Items):
 		status = words[4]
 	case episode != 0:
@@ -160,7 +181,9 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 	}
 	title = fmt.Sprintf("%s #%d · %s · %s", words[18], goal.ID, milestoneText(goal.Short, 45), status)
 	var text strings.Builder
-	fmt.Fprintln(&text, milestoneText(strings.TrimPrefix(goal.What, "长程目标："), 500))
+	if goal.Milestones != nil || goal.Short == "" {
+		fmt.Fprintln(&text, milestoneText(strings.TrimPrefix(goal.What, "长程目标："), 500))
+	}
 	auto := strings.Split(lang.T(MsgGoalAuto), "|")
 	if goal.Milestones == nil {
 		fmt.Fprintf(&text, "%s · %s %d\n", lang.T(MsgGoalUnmeasured), words[11], steps)
