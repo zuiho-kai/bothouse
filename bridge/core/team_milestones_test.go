@@ -68,6 +68,7 @@ func TestMilestoneEvidenceAndRework(tester *testing.T) {
 type milestoneTestPoster struct {
 	posts, edits, pins, alerts, summaries int
 	body                                  string
+	missingReceipt                        bool
 }
 
 func (poster *milestoneTestPoster) SetMilestoneConfirm(MilestoneConfirm) {}
@@ -81,6 +82,9 @@ func (poster *milestoneTestPoster) SendTaskTextPart(_ context.Context, chat, key
 		return "", nil
 	}
 	poster.alerts++
+	if poster.missingReceipt {
+		return "", nil
+	}
 	return "alert", nil
 }
 
@@ -99,7 +103,7 @@ func TestMilestoneSummaryUsesWaitBinding(tester *testing.T) {
 
 func TestMilestoneSummaryCadenceAndBlocker(tester *testing.T) {
 	start := time.Unix(1000, 0)
-	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "目标", GoalSteps: []int{2}, Milestones: sampleMilestonePlan(start)}
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "目标", GoalSteps: []int{2}}
 	items := []teamTaskBoardItem{{ID: 2, Chat: goal.Chat}}
 	engine := &Engine{i18n: NewI18n(LangChinese)}
 	engine.progressOn.Store(true)
@@ -120,6 +124,82 @@ func TestMilestoneSummaryCadenceAndBlocker(tester *testing.T) {
 	goal.UserPaused = true
 	refresh(time.Hour, 2)
 }
+
+func TestMilestoneCardAndCoveredGroupStayQuiet(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", GoalSteps: []int{2, 3, 4, 5}, DependsOn: []int{3}, Milestones: sampleMilestonePlan(start)}
+	goal.Milestones.ConfirmedBy = ""
+	group := teamTaskBoardItem{ID: 2, Goal: true, WholeTask: true, Chat: goal.Chat, GoalSteps: []int{3, 4, 5}}
+	items := []teamTaskBoardItem{goal, group, {ID: 3, Chat: goal.Chat}, {ID: 5, Chat: goal.Chat}}
+	engine := &Engine{i18n: NewI18n(LangChinese)}
+	engine.progressOn.Store(true)
+	poster := &milestoneTestPoster{}
+	card := milestoneCardState{Chat: goal.Chat, SummaryAt: start.UnixNano(), SummaryEvent: "old"}
+	subgroup := card
+	refresh := func(elapsed time.Duration) {
+		tester.Helper()
+		for index, saved := range []*milestoneCardState{&card, &subgroup} {
+			if err := syncMilestoneCard(context.Background(), poster, engine, "room", items[index], items, saved, start.Add(elapsed)); err != nil {
+				tester.Fatal(err)
+			}
+		}
+		if poster.summaries != 0 || poster.alerts != 0 || poster.posts != 1 || card.SummaryAt != 0 || subgroup.SummaryAt != 0 {
+			tester.Fatalf("unexpected deliveries at %v: %+v", elapsed, poster)
+		}
+	}
+	refresh(10 * time.Minute)
+	step := &items[3]
+	kind := teamWaitUser
+	step.WaitKind, step.Paused, step.PauseWhy = &kind, "now", "等用户定"
+	step.Ask = &teamTaskAsk{To: teamWaitUser}
+	refresh(11 * time.Minute)
+	if !strings.Contains(poster.body, "等用户定") {
+		tester.Fatal(poster.body)
+	}
+	step.Ask.To = teamWaitLead
+	refresh(11*time.Minute + 4*time.Second)
+	if strings.Contains(poster.body, "等用户定") || !strings.Contains(poster.body, "等待负责人处理") {
+		tester.Fatal(poster.body)
+	}
+	step.Ask, step.WaitKind, step.Paused, step.StepPending = nil, nil, "", true
+	goal.Milestones.ProgressAt = start.Add(12 * time.Minute).UnixNano()
+	goal.Milestones.Items[0].Current, goal.Milestones.Items[0].Evidence, goal.Milestones.Achieved = 5, "verified", 1
+	refresh(12 * time.Minute)
+	if strings.Contains(poster.body, "等用户定") || !strings.Contains(poster.body, "✓ 命中") {
+		tester.Fatal(poster.body)
+	}
+	refresh(time.Hour)
+	for _, independent := range []teamTaskBoardItem{
+		{WholeTask: true, Chat: goal.Chat, GoalSteps: []int{3, 6}},
+		{WholeTask: true, Chat: "discord:other", GoalSteps: group.GoalSteps},
+		{WholeTask: true, Chat: goal.Chat},
+		{Chat: goal.Chat, GoalSteps: group.GoalSteps},
+	} {
+		if coveredMilestoneGroup(independent, items) {
+			tester.Fatal("suppressed independent goal", independent)
+		}
+	}
+}
+
+func TestMilestoneAlertRequiresReceipt(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Milestones: sampleMilestonePlan(start)}
+	engine := &Engine{i18n: NewI18n(LangChinese)}
+	engine.progressOn.Store(true)
+	poster := &milestoneTestPoster{missingReceipt: true}
+	state := milestoneCardState{Chat: goal.Chat}
+	refresh := func() error {
+		return syncMilestoneCard(context.Background(), poster, engine, "room", goal, nil, &state, start.Add(milestoneStallAfter))
+	}
+	if refresh() == nil || state.Alerted != 0 {
+		tester.Fatal("missing receipt counted as delivery")
+	}
+	poster.missingReceipt = false
+	if refresh() != nil || refresh() != nil || poster.alerts != 2 || state.Alerted != start.UnixNano() {
+		tester.Fatal("expected one retry and no repeat after receipt")
+	}
+}
+
 func (poster *milestoneTestPoster) PinChannelBoard(context.Context, string, string) error {
 	poster.pins++
 	return nil
@@ -184,7 +264,7 @@ func TestMilestoneOneCardAndStallEpisodes(tester *testing.T) {
 	refresh(13 * time.Hour)
 	goal.DoneAt = "closed"
 	refresh(17 * time.Hour)
-	if poster.alerts != 2 || poster.posts != 1 || !state.Closed {
+	if poster.alerts != 2 || poster.posts != 1 || poster.summaries != 0 || !state.Closed {
 		tester.Fatal("incorrect recovery or closure")
 	}
 }

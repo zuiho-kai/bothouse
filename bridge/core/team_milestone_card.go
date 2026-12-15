@@ -120,6 +120,12 @@ func milestoneText(text string, limit int) string {
 }
 
 func milestoneWait(item teamTaskBoardItem, lang *I18n) (string, string) {
+	if !goalBlocked(&item) {
+		return "", ""
+	}
+	if item.waitsOn(teamWaitLead) || item.waitsOn(teamWaitUser) && item.Ask == nil {
+		return lang.T(MsgGoalAwaitLead), ""
+	}
 	if len(item.WaitTask) == 0 || !item.waitsOn(teamWaitExternal) {
 		return item.PauseWhy, ""
 	}
@@ -297,11 +303,31 @@ func syncMilestoneCards(engine *Engine, items []teamTaskBoardItem, now time.Time
 	}
 }
 
+func coveredMilestoneGroup(group teamTaskBoardItem, items []teamTaskBoardItem) bool {
+	if !group.WholeTask || len(group.GoalSteps) == 0 {
+		return false
+	}
+	for _, parent := range items {
+		if !parent.Goal || parent.Probe || parent.DoneAt != "" || parent.Chat != group.Chat || parent.ID == group.ID || parent.Milestones == nil {
+			continue
+		}
+		if !slices.ContainsFunc(group.GoalSteps, func(step int) bool { return !slices.Contains(parent.GoalSteps, step) }) {
+			return true
+		}
+	}
+	return false
+}
+
 func syncMilestoneCard(ctx context.Context, poster milestonePoster, engine *Engine, channel string, goal teamTaskBoardItem, items []teamTaskBoardItem, state *milestoneCardState, now time.Time) error {
 	plan := goal.Milestones
 	if plan == nil {
+		state.Closed = goal.DoneAt != ""
+		if state.Closed || goal.UserPaused || goal.Halted || coveredMilestoneGroup(goal, items) {
+			state.SummaryAt, state.SummaryEvent = 0, ""
+			return nil
+		}
 		title, body, _, _ := milestoneDetails(goal, items, state, engine.i18n, now)
-		return sendGoalSummary(ctx, poster, engine, goal, items, state, title+"\n"+body, "", 0, now)
+		return sendGoalSummary(ctx, poster, engine, goal, items, state, title+"\n"+body, now)
 	}
 	if len(plan.Items) < 3 || len(plan.Items) > 6 || plan.Achieved < 0 || plan.Achieved > len(plan.Items) {
 		return errors.New("invalid milestone plan")
@@ -331,15 +357,21 @@ func syncMilestoneCard(ctx context.Context, poster milestonePoster, engine *Engi
 		pinErr = poster.PinChannelBoard(ctx, channel, state.Message)
 		state.Pinned = pinErr == nil
 	}
-	return errors.Join(pinErr, sendGoalSummary(ctx, poster, engine, goal, items, state, title+"\n"+body, alert, episode, now))
+	state.Closed = goal.DoneAt != ""
+	state.SummaryAt, state.SummaryEvent = 0, ""
+	if state.Closed || episode == 0 || state.Alerted == episode || engine.holdProgress(goal.Chat) != "" {
+		return pinErr
+	}
+	key := fmt.Sprintf("stage:milestone:%d:%d", goal.ID, episode)
+	ctx = WithAllowHumanMentions(ctx, plan.ConfirmedBy)
+	if err := sendGoalNotice(ctx, poster, goal.Chat, key, strings.TrimSpace(alert)+"\n"+title+"\n"+body); err != nil {
+		return errors.Join(pinErr, err)
+	}
+	state.Alerted = episode
+	return pinErr
 }
 
-func sendGoalSummary(ctx context.Context, poster milestonePoster, engine *Engine, goal teamTaskBoardItem, items []teamTaskBoardItem, state *milestoneCardState, text, alert string, episode int64, now time.Time) error {
-	state.Closed = goal.DoneAt != ""
-	if state.Closed || goal.UserPaused || goal.Halted {
-		state.SummaryAt, state.SummaryEvent = 0, ""
-		return nil
-	}
+func sendGoalSummary(ctx context.Context, poster milestonePoster, engine *Engine, goal teamTaskBoardItem, items []teamTaskBoardItem, state *milestoneCardState, text string, now time.Time) error {
 	blocked := []string{}
 	if goalBlocked(&goal) {
 		blocked = append(blocked, goal.PauseWhy)
@@ -350,42 +382,35 @@ func sendGoalSummary(ctx context.Context, poster milestonePoster, engine *Engine
 		}
 	}
 	slices.Sort(blocked)
-	var version, progressAt int64
-	var achieved int
-	var confirmer string
-	if plan := goal.Milestones; plan != nil {
-		version, progressAt, achieved, confirmer = plan.Version, plan.ProgressAt, plan.Achieved, plan.ConfirmedBy
-	}
-	event := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%q", version, achieved, progressAt, blocked))))
+	event := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("0:0:0:%q", blocked))))
 	if state.SummaryAt == 0 && len(blocked) == 0 {
 		state.SummaryAt, state.SummaryEvent = now.UnixNano(), event
 	}
-	stalled := episode != 0 && state.Alerted != episode
 	changed := state.SummaryEvent != event
-	if !stalled && !changed && now.Sub(time.Unix(0, state.SummaryAt)) < milestoneSummaryEvery {
+	if !changed && now.Sub(time.Unix(0, state.SummaryAt)) < milestoneSummaryEvery {
 		return nil
 	}
 	if engine.holdProgress(goal.Chat) != "" {
 		return nil
 	}
 	key := fmt.Sprintf("stage:goal-summary:%d:%d:%s", goal.ID, state.SummaryAt, event)
-	if stalled {
-		key = fmt.Sprintf("stage:milestone:%d:%d", goal.ID, episode)
-		text = strings.TrimSpace(alert) + "\n" + text
-		ctx = WithAllowHumanMentions(ctx, confirmer)
-	} else if !changed && progressAt <= state.SummaryAt {
+	if !changed {
 		text += "\n" + engine.i18n.T(MsgGoalNoProgress)
 	}
-	message, err := poster.SendTaskTextPart(ctx, goal.Chat, key, text)
+	if err := sendGoalNotice(ctx, poster, goal.Chat, key, text); err != nil {
+		return err
+	}
+	state.SummaryAt, state.SummaryEvent = now.UnixNano(), event
+	return nil
+}
+
+func sendGoalNotice(ctx context.Context, poster milestonePoster, chat, key, text string) error {
+	message, err := poster.SendTaskTextPart(ctx, chat, key, text)
 	if err != nil {
 		return err
 	}
 	if message == "" {
 		return errors.New("missing milestone summary receipt")
-	}
-	state.SummaryAt, state.SummaryEvent = now.UnixNano(), event
-	if stalled {
-		state.Alerted = episode
 	}
 	return nil
 }
