@@ -2,8 +2,12 @@ package youtube
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -66,20 +70,20 @@ func TestChannelDiscoveryWaitsAndRoutesSuccessiveBroadcasts(t *testing.T) {
 		}
 		return ctx.Err()
 	}
-	room := client.room("", channel, livestream.Options{
-		Viewers: map[string]struct{}{viewer: {}},
-		Queue:   livestream.Config{Capacity: 4, ViewerCooldown: time.Hour},
-	})
-	delivered := make(chan *core.Message, 4)
-	if err := room.Start(func(_ core.Platform, msg *core.Message) { delivered <- msg }); err != nil {
+	delivered := make(chan string, 4)
+	options := publicReplyOptions(t, delivered)
+	options.Viewers = map[string]struct{}{viewer: {}}
+	options.Queue = livestream.Config{Capacity: 4, ViewerCooldown: time.Hour}
+	room := client.room("", channel, options)
+	if err := room.Start(func(core.Platform, *core.Message) { t.Error("viewer message reached a project agent") }); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = room.Stop() })
 	for _, want := range []struct{ id, text string }{{first, "first"}, {second, "second"}} {
 		select {
 		case got := <-delivered:
-			if got.SessionKey != "youtube:"+want.id || got.ChannelID != want.id || got.Content != want.text || !got.Guest {
-				t.Fatalf("got %+v, want guest message %q in video %s", got, want.text, want.id)
+			if got != want.text {
+				t.Fatalf("got %q, want public reply %q from video %s", got, want.text, want.id)
 			}
 		case <-time.After(4 * time.Second):
 			t.Fatalf("no message from broadcast %s", want.id)
@@ -103,21 +107,53 @@ func TestExplicitVideoSkipsChannelDiscovery(t *testing.T) {
 		youtubeResponse{path: "/liveChat/messages", body: `{"nextPageToken":"next"}`},
 		youtubeResponse{path: "/liveChat/messages", token: "next", body: `{"offlineAt":"ended","items":[{"id":"new","authorDetails":{"channelId":"viewer"},"snippet":{"type":"textMessageEvent","textMessageDetails":{"messageText":"explicit"}}}]}`},
 	)
-	room := client.room("test-video", "UCcccccccccccccccccccccc", livestream.Options{
-		AllowAll: true,
-		Queue:    livestream.Config{Capacity: 1},
-	})
-	delivered := make(chan *core.Message, 1)
-	if err := room.Start(func(_ core.Platform, msg *core.Message) { delivered <- msg }); err != nil {
+	delivered := make(chan string, 1)
+	options := publicReplyOptions(t, delivered)
+	options.AllowAll = true
+	options.Queue = livestream.Config{Capacity: 1}
+	room := client.room("test-video", "UCcccccccccccccccccccccc", options)
+	if err := room.Start(func(core.Platform, *core.Message) { t.Error("viewer message reached a project agent") }); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = room.Stop() })
 	select {
 	case got := <-delivered:
-		if got.SessionKey != "youtube:test-video" || got.Content != "explicit" {
-			t.Fatalf("got %+v, want the explicit video's message", got)
+		if got != "explicit" {
+			t.Fatalf("got %q, want the explicit video's public reply", got)
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("no message from the explicit video")
+	}
+}
+
+func publicReplyOptions(t *testing.T, delivered chan<- string) livestream.Options {
+	t.Helper()
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var turn struct {
+			ToolChoice string `json:"tool_choice"`
+			Messages   []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&turn); err != nil || turn.ToolChoice != "none" || len(turn.Messages) != 2 {
+			t.Errorf("unexpected local model request: %v", err)
+			http.Error(w, "bad public request", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}]}`, turn.Messages[1].Content)
+	}))
+	t.Cleanup(model.Close)
+	port, err := strconv.Atoi(model.URL[len("http://127.0.0.1:"):])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return livestream.Options{
+		Model: livestream.LocalModel{Name: "fixture", Port: port},
+		Broadcast: func(ctx context.Context, reply livestream.PublicReply) error {
+			select {
+			case delivered <- reply.Text:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
 	}
 }

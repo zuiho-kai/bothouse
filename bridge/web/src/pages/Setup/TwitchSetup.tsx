@@ -230,8 +230,8 @@ export default function TwitchSetup({ lang, projects, onBack }: {
         <p role="alert" className="text-sm text-red-500">{error || result?.error}</p>}
       {result?.saved && (
         <div className="space-y-2 text-sm" role="status">
-          <p>{zh ? '已保存。请在插件页绑定桌宠，再使用允许的账号在 Twitch 聊天中发一条消息。'
-            : 'Saved. Bind this role’s desktop pet in Plugins, then send a line in Twitch chat from an allowed account.'}</p>
+          <p>{zh ? '连接已保存。在 config.toml 中为此直播间配置本地公开聊天模型和桌宠舞台，然后重启。'
+            : 'Connection saved. Set a local public-chat model and pet stage for this room in config.toml, then restart.'}</p>
           {restartRequested ? <p>{zh ? '已请求重启。' : 'Restart requested.'}</p>
             : result.restart_required && <Button loading={busy === 'restart'} onClick={() => void restart()}>{T.restart}</Button>}
         </div>

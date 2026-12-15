@@ -127,8 +127,8 @@ export default function YouTubeSetup({ lang, projects, onBack }: {
         <p role="alert" className="text-sm text-red-500">{error || result?.error}</p>}
       {result?.saved && (
         <div className="space-y-2 text-sm" role="status">
-          <p>{zh ? '已保存。请在插件页绑定这个角色的桌宠。直播开始后，用可信观众账号发一条聊天消息，确认桌宠显示回复。'
-            : 'Saved. Bind the desktop pet to this role in Plugins. Once live, send one chat message from a trusted account and look for the pet’s reply.'}</p>
+          <p>{zh ? '连接已保存。在 config.toml 中为此直播间配置本地公开聊天模型和桌宠舞台，然后重启。'
+            : 'Connection saved. Set a local public-chat model and pet stage for this room in config.toml, then restart.'}</p>
           {restartRequested ? <p>{zh ? '已请求重启。' : 'Restart requested.'}</p>
             : result.restart_required && <Button loading={busy === 'restart'} onClick={() => void restart()}>{T.restart}</Button>}
         </div>
