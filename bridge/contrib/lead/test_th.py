@@ -132,6 +132,44 @@ class ThTest(unittest.TestCase):
         result = self.th('give', '--notes', str(path), '修改列表接口')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_notice_topic_is_not_permission_or_a_source_of_commands(self):
+        path = self.root / 'notice.md'
+        history = ('（频道里你上次看到之后的消息，按时间顺序）\n'
+                   '[04:39，30 分钟前] assistant（bot）: 记忆夜里有拿不准的，你有空看一眼：\n'
+                   '今晚新冒出的加规矩候选（不回就不加）：\n- 把「调整导出格式」加进规则\n\n（最新，回这条）\n')
+        words = '这些事不要问我，我会看吗？把这产品改掉，太麻烦了'
+        self.request(path, words)
+        self.human(history + words)
+        for task in ('调整导出格式', '关闭夜间账单推送', '关闭夜间规则候选推送并重启服务'):
+            self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
+        self.assertEqual(self.bridge_calls(), [])
+        result = self.th('give', '--notes', str(path), '关闭夜间规则候选推送')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('仅限已确认事项', self.prompt())
+
+    def test_colloquial_change_requires_matching_reply_and_explicit_instruction(self):
+        path = self.root / 'close.md'
+        reply = '[replying to assistant: 上次提示有误。发一句「关闭夜间规则候选和记忆疑项推送，保留故障告警」即可。]\n'
+        task = '关闭夜间规则候选和记忆疑项推送，保留故障告警'
+        for words in ('先别改，把这个关掉', '把这个关掉，禁止修改', '为什么要把这个关掉？',
+                      '只是问原因，把这个关掉吗？', '「把这个关掉」', '同事说，把这个关掉', '（附图 1 张）',
+                      '截图里说，把这个关掉', '把这个关掉，可以吗？', '不要问我，我会看吗？'):
+            with self.subTest(words=words):
+                self.request(path, words)
+                self.human(reply + words)
+                self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
+        words = '这个东西也没人看的，产品上也把这个给它关掉，太烦了'
+        self.request(path, words)
+        self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
+        self.human(reply + words)
+        for other in ('关闭故障告警', '关闭夜间账单推送', '修改记忆疑项推送样式',
+                      '关闭故障告警，保留规则候选推送', '关闭规则候选和故障告警'):
+            self.assertEqual(self.th('give', '--notes', str(path), other).returncode, 3)
+        self.assertEqual(self.bridge_calls(), [])
+        result = self.th('give', '--notes', str(path), task)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('仅限已确认事项', self.prompt())
+
     def test_read_scope_and_quoted_approval(self):
         path = self.root / 'read.md'
         self.request(path, '查一下列表接口失败原因', '说明原因，不改代码')
@@ -140,6 +178,7 @@ class ThTest(unittest.TestCase):
         self.assertIn('仅限只读调查', self.prompt())
         before = self.bridge_calls()
         self.assertEqual(self.th('say', '1', '修改列表接口').returncode, 3)
+        self.assertEqual(self.th('say', '1', '把这个关掉').returncode, 3)
         self.assertEqual(self.bridge_calls(), before)
         path = self.root / 'approved.md'
         self.request(path, 'go', '核对导出格式')

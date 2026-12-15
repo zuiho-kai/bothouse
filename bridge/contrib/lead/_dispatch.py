@@ -55,14 +55,14 @@ def human_turns(chat, start, *, with_identity=False):
                     reply, words = '', ''
                 else:
                     reply, words = _source.reply_parts(body.strip())
-                turns.append((words.strip(), reply, event.get('project')))
+                turns.append((words.strip(), reply, event.get('project'), notice_topic(body) if not reply else ''))
                 identity = (chat, event.get('project'), event['time'], meta.get('user'), event.get('request_digest'))
     return (turns, identity) if with_identity else turns
 
 
 APPROVAL = re.compile(r'(?:go|ok|做吧?|可以|行|好|上|搞|开工|继续|都做|就这么做)[。！! ]*', re.I)
 READ = re.compile(r'查|看|找|分析|调查|解释|评估|对比|比较|核对|排查|研究|复盘|为什么|怎么回事|原因|方案|只读|读日志|inspect|investigate|explain', re.I)
-ACTION = re.compile(r'安排开发|(?:另交|交付)(?:一份|一个)?新文件|修改|改成|改为|改下|改一下|修复|修好|修正|解决|修补|堵住|更新|写入|写进|添加|新增|补上|实现|调整|安装|重建|重启|部署|上线|删除|替换|优化|执行|创建|制作|生成|发布|提交|运行|启动|开机|下线|关闭|换上|压低|清理?|改|修|写|做|加|跑|\b(?:fix|change|update|implement|deploy|create|remove)\b', re.I)
+ACTION = re.compile(r'安排开发|(?:另交|交付)(?:一份|一个)?新文件|修改|改成|改为|改下|改一下|修复|修好|修正|解决|修补|堵住|更新|写入|写进|添加|新增|补上|实现|调整|安装|重建|重启|部署|上线|删除|替换|优化|执行|创建|制作|生成|发布|提交|运行|启动|开机|下线|关闭|关掉|换上|压低|清理?|改|修|写|做|加|跑|\b(?:fix|change|update|implement|deploy|create|remove)\b', re.I)
 REPORT = re.compile(r'转述|转发|原话|(?:他|她|别人|对方|同事|有人|助手|机器人)(?:们)?(?:说|让|叫|要求|建议)|(?:他说|她说|据说)|(?:说|建议|要求)[：:]|\b(?:said|told me|suggested)\b', re.I)
 QUESTION = re.compile(r'为什么|为啥|怎[么样]|如何|是否|是不是|能不能|要不要|可不可以|该不该|什么原因|[?？吗么]|\b(?:why|how|should)\b', re.I)
 QUOTED = re.compile(r'```.*?```|`[^`]*`|「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|^\s*>.*?$', re.S | re.M)
@@ -129,8 +129,12 @@ def scope(words, approved=False):
     return 'read' if READ.search(own) else ''
 
 
+def reply_body(reply):
+    return re.sub(r'^\[(?:replying to [^:\n]+:|回复 [^：\n]+：)\s*', '', reply).removesuffix(']')
+
+
 def proposal(reply):
-    body = re.sub(r'^\[(?:replying to [^:\n]+:|回复 [^：\n]+：)\s*', '', reply).removesuffix(']')
+    body = reply_body(reply)
     parts = [part.strip() for part in re.split(r'[。！？\n]', body) if part.strip()]
     suggested = [part for part in parts if re.search(r'建议|提议|应该改成|可以帮你|我来|我会|要不要我|我可以|I (?:can|suggest)', part, re.I)]
     if suggested:
@@ -144,6 +148,72 @@ def same_subject(source, task, grams):
     left, right = topics(source), topics(task)
     common = left & right
     return source == task or bool(common and (min(len(left), len(right)) == 1 or len(common) >= 2))
+
+
+def notice_topic(body):
+    """Only a typed bot notice can supply a topic, never a task or an approval."""
+    if not body.startswith(_source._CTX_HEAD) or len(_source._LATEST.findall(body)) != 1:
+        return ''
+    context = body[:_source._LATEST.search(body).start()].strip()
+    rows = list(_source._CTX_LINE.finditer(context))
+    if not rows or not rows[-1][3].endswith('（bot）') or any('（bot）' not in row[3] for row in rows):
+        return ''
+    notice = context[rows[-1].end():]
+    if not notice.startswith('记忆夜里有拿不准的，'):
+        return ''
+    topics = []
+    if '\n今晚新冒出的加规矩候选（' in notice:
+        topics.append('规则候选')
+    if '\n新旧打架、系统定不下来（' in notice:
+        topics.append('记忆疑项')
+    return '和'.join(topics) if topics else ''
+
+
+REFERENT = re.compile(r'(?:请|你|直接|也|产品上|在产品上|给我|现在|就)*把(?:这|那)(?:个|些|条)?(?:产品|东西|功能|通知|提醒|推送)?(?:给它|给我)?(改掉|关掉|关闭)[吧啊呀！!。]*')
+NO_ASK = re.compile(r'(?:不要|不用|无需|别)(?:再)?问我(?=[，,。；;！!\n]|$)')
+CHANGE_LIMIT = re.compile(r'不|禁止|别|勿|无需|暂缓|只[读查看问]|仅[查问]|截图|附图|如果|假如|建议|考虑|能否|可否|能不能|要不要|是否|为什么|怎么|如何|原文|引用|转达|讨论|说[，,:：]')
+
+
+def referenced_change(words, reply, notice, task, grams):
+    clauses = re.split(r'[，,。；;！!\n]|(?<=[？?])', words)
+    requests = [part.strip() for part in clauses if REFERENT.fullmatch(part.strip())]
+    if not requests:
+        return None
+    rest = NO_ASK.sub('', words)
+    if (len(requests) != 1 or REPORT.search(words) or QUOTED.search(words) or CHANGE_LIMIT.search(rest)
+            or QUESTION.search(words.split(requests[0], 1)[1]) or re.search(r'[，,]\s*(?:可以|行吗|好吗)', rest)):
+        return ''
+    if reply:
+        body = reply_body(reply)
+        choices = re.findall(r'(?:发一句|回复|回一句)「([^」]+)」', body)
+        if len(choices) > 1:
+            return ''
+        target = choices[0] if choices else proposal(reply)
+    elif notice and NO_ASK.search(words):
+        target = notice
+    else:
+        return ''
+    subject = re.split(r'[，,。；;\n]', target)[0]
+    if not subject or REPORT.search(subject) or NEGATIVE.search(subject) or QUESTION.search(subject):
+        return ''
+
+    def topic(value):
+        return re.sub(r'夜间|夜里|推送|通知|提醒|产品|自动|关掉|关闭|停发|停止|取消', ' ', value.replace('规则草稿', '规则候选'))
+
+    if not grams(topic(subject)):
+        return ''
+    if re.search(r'关掉|关闭', requests[0]) or notice or NO_ASK.search(words):
+        close = re.search(r'关闭|关掉|停发|停止|取消|不再(?:发送|推送|通知)', task)
+        if not close or ACTION.search(re.sub('关闭|关掉', '', task)):
+            return ''
+        affected = re.split(r'[，,。；;\n]|保留', task[close.end():])[0]
+        if not affected:
+            affected = task[:close.start()]
+        if not all(same_subject(topic(subject), topic(item), grams) for item in re.split(r'和|以及|、|及|与', affected)):
+            return ''
+    elif not same_subject(topic(subject), topic(task), grams) or not re.search(r'改|修|调整', task):
+        return ''
+    return subject
 
 
 DELEGATED_TIME = re.compile(r'(?:时间|时长|节奏|分配|取舍|安排).{0,10}?' + DECIDER)
@@ -174,7 +244,7 @@ def check_allocation(source, draft):
 def check(text, task, turns, grams, short=''):
     if not turns or not _source.is_user('用户', turns[-1][0]):
         raise ValueError('没有可核实的本轮真人正文，图片、点名和内部建议不能派活')
-    latest, reply, project = turns[-1]
+    latest, reply, project, *context = turns[-1]
     if project != os.environ.get('CC_PROJECT'):
         raise ValueError('最新真人消息属于另一个接话角色')
     quote = _approve.section(text, _approve.QUOTE_SEC)
@@ -185,7 +255,7 @@ def check(text, task, turns, grams, short=''):
         raise ValueError('短答没有指向可核实的具体提议')
     if len(re.findall(r'^#+\s*用户原话\s*$', text, re.M)) != 1:
         raise ValueError('需要唯一的用户原话节')
-    known = {words for words, _, _ in turns if words}
+    known = {turn[0] for turn in turns if turn[0]}
     cited = []
     for line in ([quote.strip()] if quote.strip() in known else quote.splitlines()):
         if line not in known:
@@ -204,7 +274,10 @@ def check(text, task, turns, grams, short=''):
     if not cited or cited[-1] != latest:
         raise ValueError('原话末条与所属频道最新真人正文不一致')
     mode = scope(source, approved)
-    if not mode or not same_subject(source, task, grams):
+    target = referenced_change(latest, reply, context[0] if context else '', task, grams) if not approved else None
+    if target and not re.match(r'^(?:只读|调查|查明|核对|分析|看看)', task):
+        mode, source = 'execute', latest + '\n指代对象：' + target
+    elif (target is not None and mode == 'execute') or not mode or not same_subject(source, task, grams):
         raise ValueError('真人请求或被回复提议与派活内容不符，不能借用其他事项的同意')
     check_allocation(source, '\n'.join((task, short or '', _approve.section(text, '验收标准'))))
     if mode == 'read':
