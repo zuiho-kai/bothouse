@@ -85,6 +85,26 @@ func TestMilestoneCardHidesStaleRemainingAfterTargetsMet(tester *testing.T) {
 	}
 }
 
+func TestMilestoneCardIgnoresBoardNextCheckTime(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	plan := sampleMilestonePlan(start)
+	for index := range plan.Items {
+		plan.Items[index].Current = plan.Items[index].Target
+		plan.Items[index].Evidence = "verified"
+	}
+	plan.Achieved = plan.count()
+	plan.ProgressAt = start.Add(time.Hour).UnixNano()
+	plan.Remaining = "旧待办：读回、重启、停滞恢复"
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "整体进度可见", Next: "01:16", NextTS: 1797351360, Milestones: plan}
+	title, body, _, _ := milestoneDetails(goal, nil, &milestoneCardState{}, NewI18n(LangChinese), start.Add(2*time.Hour))
+	if !strings.Contains(title, "已达标") || strings.Contains(title, "已结束") {
+		tester.Fatal(title)
+	}
+	if strings.Contains(body, "01:16") || !strings.Contains(body, "下一步 · 暂无") {
+		tester.Fatal(body)
+	}
+}
+
 func TestMilestoneCardKeepsRemainingWhileUnmet(tester *testing.T) {
 	start := time.Unix(1000, 0)
 	plan := sampleMilestonePlan(start)
