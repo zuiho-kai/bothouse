@@ -4,10 +4,52 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestReadyStepsOnlyWakeForExplicitLiveGoal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a shell fixture")
+	}
+	engine := NewEngine("lead", &stubAgent{}, reviewTestPlatforms(), "", LangChinese)
+	t.Cleanup(engine.cancel)
+	engine.SetDataDir(t.TempDir())
+	engine.SetTeam(t.TempDir(), "lead", true)
+	bin := filepath.Join(engine.dataDir, "collaboration", "runtime", "lead")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "th"), []byte("#!/bin/sh\necho \"$CC_SESSION_KEY $1\" >> calls\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := teamTaskBoardItem{ID: 2, Goal: true, WholeTask: true, Chat: "room:main", GoalSteps: []int{1, 3, 4}, SplitAnchor: 1}
+	wait := teamTaskBoardItem{ID: 1, Paused: "now", Chat: root.Chat, PauseWhy: "待答复"}
+	step := teamTaskBoardItem{ID: 3, StepPending: true, StepGoal: 2, Chat: root.Chat}
+	check := func(want bool) {
+		t.Helper()
+		if dispatchReadySteps(engine, []teamTaskBoardItem{root, wait, step}) != want {
+			t.Fatalf("root=%+v wait=%+v step=%+v", root, wait, step)
+		}
+	}
+	check(false)
+	step.DependsOn = []int{1}
+	check(false)
+	step.DependsOn = []int{}
+	root.UserPaused = true
+	check(false)
+	root.UserPaused, wait.Halted = false, true
+	check(false)
+	wait.Halted = false
+	check(true)
+	step.StepPending = false
+	check(false)
+	if body, err := os.ReadFile(filepath.Join(engine.dataDir, "calls")); err != nil || string(body) != "room:main ready\n" {
+		t.Fatalf("expected one ready pass, got %q (%v)", body, err)
+	}
+}
 
 // #2475 long-running goal, isolated instance (real engine + real contrib/gate/board.py on a temp
 // board): the goal item waits on its current step; that step accepted wakes the lead at once with

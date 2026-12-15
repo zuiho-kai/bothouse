@@ -883,6 +883,80 @@ class ThTest(unittest.TestCase):
         self.assertNotEqual(again.returncode, 0)
         self.assertEqual(self.th("again", str(nid), "用 20").returncode, 0)
 
+    def test_local_steps_wait_for_answer_accepted_dependencies_and_idle_capacity(self):
+        path, nid = self.asked()
+        stamp = self.board()[0]['ask']['at']
+        command = ('steps', '--id', nid, '--at', stamp, '--file', '-')
+        self.assertIn(f'th steps --id {nid} --at {stamp}', self.prompt())
+        plan = {'blocked': '确定列表接口分页大小', 'steps': [
+            {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []},
+            {'key': 'check', 'what': '验证列表接口分页结果', 'after': ['blocked', 'prep']}]}
+        for invalid in (None, ['unknown'], ['check']):
+            plan['steps'][0]['after'] = invalid
+            self.assertNotEqual(self.th(*command, stdin=json.dumps(plan)).returncode, 0)
+            self.assertEqual(len(self.board()), 1)
+        plan['steps'][0]['after'] = []
+        for _ in range(2):
+            result = self.th(*command, stdin=json.dumps(plan))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.board()), 4)
+        self.assertEqual(self.goal_row(2)['depends_on'], [1, 3, 4])
+        self.assertEqual(self.goal_row(2)['where'], str(path))
+        self.assertEqual(self.goal_row(4)['depends_on'], [1, 3])
+        self.assertNotEqual(self.board_cmd('done', '2', '0').returncode, 0)
+        self.assertNotEqual(self.th('again', '4', '提前执行').returncode, 0)
+        pool = self.root / 'pool.json'
+        pool.write_text(json.dumps({'pool': [{'id': '901', 'open': 1}]}))
+        initial = len(self.timers())
+        self.th('ready')
+        self.assertEqual(len(self.timers()), initial)
+        self.assertFalse(any(call['argv'][:2] == ['workspace', 'new'] for call in self.bridge_calls()))
+        pool.write_text(json.dumps({'pool': [{'id': '901', 'open': 0}]}))
+        for _ in range(2):
+            result = self.th('ready')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.goal_row(3).get('ws'), 'test:901', result.stderr)
+        self.assertTrue(self.goal_row(1)['paused'])
+        self.assertTrue(self.goal_row(4)['step_pending'])
+        self.assertEqual(len(self.timers()), initial + 1)
+        result = self.th('again', nid, '分页大小 20')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.goal_row(1)['step_pending'])
+        self.assertEqual(self.th('ready').returncode, 0)
+        self.assertIn('分页大小 20', self.prompt())
+        self.assertEqual(self.goal_row(1)['ws'], 'test:901')
+        for number in ('1', '3'):
+            self.assertTrue(self.goal_row(4)['step_pending'])
+            result = self.board_cmd('returned', number, 'lead-proj')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.th('ready')
+            self.assertTrue(self.goal_row(4)['step_pending'])
+            result = self.board_cmd('accepted', number)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.th('ready')
+        self.assertEqual(self.goal_row(4).get('ws'), 'test:901')
+        self.assertEqual(len(self.timers()), initial + 3)
+
+    def test_local_steps_stop_and_unknown_dependencies_survive_rescan(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]['ask']['at']
+        command = ('steps', '--id', nid, '--at', stamp, '--file', '-')
+        plan = json.dumps({'blocked': '确定列表接口分页大小', 'steps': [
+            {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]})
+        self.assertEqual(self.th(*command, stdin=plan).returncode, 0)
+        initial = len(self.timers())
+        rows = self.board()
+        for field in ('user_paused', 'halted'):
+            rows[1][field] = True
+            (self.root / 'board' / 'board.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            self.th('ready')
+            self.assertEqual(len(self.timers()), initial)
+            rows[1][field] = False
+        rows[2].pop('depends_on')
+        (self.root / 'board' / 'board.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.th('ready')
+        self.assertEqual(len(self.timers()), initial)
+
     def test_ask_from_the_chat_passes_the_pending_question_to_the_user(self):
         p, nid = self.asked()
         self.assertEqual(self.board()[0]["ask"]["to"], "lead")
