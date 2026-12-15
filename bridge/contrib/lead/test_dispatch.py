@@ -114,6 +114,15 @@ class DispatchTest(unittest.TestCase):
             with self.subTest(other=other), self.assertRaises(ValueError):
                 _dispatch.check(task_text(other), '修复排班系统', [(other, '', 'longniang')], grams)
 
+    def test_retry_after_fix_keeps_approval_and_plan_executes(self):
+        plan = '[replying to bot: 更好的方案是空闲时不查。登录、切换账号、额度异常时才刷新，平时直接复用已有结果。]'
+        turns = [('做', plan, 'longniang'), ('修好了，你再试试', '', 'longniang')]
+        text = task_text('用户：「做」', '用户：「修好了，你再试试」')
+        mode, _ = _dispatch.check(text, '把账号查询改成空闲不查', turns, grams)
+        self.assertEqual(mode, 'execute')
+        with self.assertRaises(ValueError):
+            _dispatch.check(text, '把账号查询改成空闲不查', [('修好了，你再试试', '', 'longniang')], grams)
+
     def test_progress_only_preserves_the_original_task_file(self):
         turns = [('可以', REPLY, 'longniang'), ('进度怎么样了？', '', 'longniang')]
         self.assertEqual(_dispatch.check(task_text('可以'), TASK, turns, grams)[0], 'execute')
