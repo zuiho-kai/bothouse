@@ -17,6 +17,8 @@ const tooManyImagesErrText = `json-rpc -32603: Internal error: turn failed: 400:
 
 const scrubbedInvalidReqErrText = `json-rpc -32603: Internal error: turn failed: 原模型请求失败：上游拒绝请求参数；已完成的工具操作可能已生效，请先核对成果。`
 
+const scrubbedTooManyImagesErrText = `json-rpc -32603: Internal error: turn failed: 原模型请求失败：请求图片数量超出模型单次上限；已完成的工具操作可能已生效，请先核对成果。`
+
 const scrubbedOverflowErrText = `json-rpc -32603: Internal error: turn failed: 原模型请求失败：上下文超出模型容量；已完成的工具操作可能已生效，请先核对成果。`
 
 // tooLongAgent starts a new session (ID s1, s2, …) on every StartSession and
@@ -78,12 +80,19 @@ func (s *tooLongSession) Send(prompt string, _ string, images []ImageAttachment,
 	}
 	a.mu.Unlock()
 	emit := func(next string) {
+		if step, ok := strings.CutPrefix(next, "aftertool:"); ok {
+			s.events <- Event{Type: EventToolUse, ToolName: "Bash", ToolInput: "touch effect"}
+			s.events <- Event{Type: EventToolResult, ToolName: "Bash", Content: "ok"}
+			next = step
+		}
 		if next == "long" {
 			s.events <- Event{Type: EventError, Error: errors.New(tooLongErrText)}
 		} else if next == "toomany" {
 			s.events <- Event{Type: EventError, Error: errors.New(tooManyImagesErrText)}
 		} else if next == "scrubbed_invalid" {
 			s.events <- Event{Type: EventError, Error: errors.New(scrubbedInvalidReqErrText)}
+		} else if next == "scrubbed_toomany" {
+			s.events <- Event{Type: EventError, Error: errors.New(scrubbedTooManyImagesErrText)}
 		} else if next == "scrubbed_overflow" {
 			s.events <- Event{Type: EventError, Error: errors.New(scrubbedOverflowErrText)}
 		} else if next == "toolarge" { // #1562: the CLI's text for the provider proxy's 413
@@ -315,9 +324,9 @@ func TestTooManyImages_RerunFailsAgain_KeptOutOfQuietGroup(t *testing.T) {
 	}
 }
 
-// Scrubbed ACP/provider INVALID_REQUEST rotates to a fresh session, drops old
+// Scrubbed ACP/provider image-limit error rotates to a fresh session, drops old
 // channel backfill images, and preserves any image attached to the current turn.
-func TestScrubbedInvalidRequest_FreshSessionPreservesCurrentImageSkipsOldImages(t *testing.T) {
+func TestScrubbedTooManyImages_FreshSessionPreservesCurrentImageSkipsOldImages(t *testing.T) {
 	srv := attachmentServer(t, map[string][]byte{"old.png": []byte("OLDIMG")})
 	now := time.Now()
 	p := &historyPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}, history: []ChannelHistoryMessage{
@@ -326,7 +335,7 @@ func TestScrubbedInvalidRequest_FreshSessionPreservesCurrentImageSkipsOldImages(
 		}},
 		{ID: "101", Author: "u", Content: "earlier", Time: now},
 	}}
-	e, a := newTooLongEngine(t, p, "ok", "scrubbed_invalid", "recovered")
+	e, a := newTooLongEngine(t, p, "ok", "scrubbed_toomany", "recovered")
 	e.SetGate(replyWhenMentioned(t).URL, 2000, "reply")
 	s := e.sessions.GetOrCreateActive("discord:c1")
 	s.SetLastSeenMsgID("101")
@@ -376,11 +385,11 @@ func TestScrubbedInvalidRequest_FreshSessionPreservesCurrentImageSkipsOldImages(
 	}
 }
 
-// Scrubbed INVALID_REQUEST on a scheduled heartbeat rotates the poisoned session
-// automatically and never loops if the fresh session also fails.
-func TestScrubbedInvalidRequest_HeartbeatRotatesAndStopsLoop(t *testing.T) {
+// Scrubbed image-limit rejection on a scheduled heartbeat rotates the poisoned
+// session automatically and never loops if the fresh session also fails.
+func TestScrubbedTooManyImages_HeartbeatRotatesAndStopsLoop(t *testing.T) {
 	p := &cronHistoryPlatform{historyPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}}}
-	e, a := newTooLongEngine(t, p, "ok", "scrubbed_invalid", "hb", "scrubbed_invalid", "scrubbed_invalid", "never")
+	e, a := newTooLongEngine(t, p, "ok", "scrubbed_toomany", "hb", "scrubbed_toomany", "scrubbed_toomany", "never")
 
 	e.handleMessage(p, &Message{SessionKey: "discord:c1", Platform: "discord", UserID: "u", UserName: "u", Content: "hi", ReplyCtx: "ctx"})
 	waitFor(t, "first reply", func() bool { return strings.Contains(strings.Join(p.getSent(), "\n"), "reply:ok") })
@@ -420,5 +429,60 @@ func TestScrubbedOverflow_FreshSessionRerunsOnce(t *testing.T) {
 	sent, by, starts := a.snapshot()
 	if len(sent) != 2 || by[0] != "s1" || by[1] != "s2" || len(starts) != 2 || starts[1] != "" {
 		t.Fatalf("sends=%q by=%q starts=%q, want s1 -> fresh s2", sent, by, starts)
+	}
+}
+
+// Generic scrubbed INVALID_REQUEST ("上游拒绝请求参数") must stay on the normal
+// error path without resetting the session or resending the prompt.
+func TestScrubbedGenericInvalidRequest_NoRotateNoResend(t *testing.T) {
+	p := &stubPlatformEngine{n: "test"}
+	e, a := newTooLongEngine(t, p, "scrubbed_invalid", "unexpected_retry")
+
+	e.handleMessage(p, &Message{SessionKey: "test:c1", Platform: "test", UserID: "u", UserName: "u", Content: "hello", ReplyCtx: "ctx"})
+	waitFor(t, "error delivered", func() bool { return strings.Contains(joined(p), "上游拒绝请求参数") })
+	waitFor(t, "session released", func() bool { return !e.sessions.GetOrCreateActive("test:c1").Busy() })
+
+	sent, by, starts := a.snapshot()
+	if len(sent) != 1 || len(by) != 1 || by[0] != "s1" || len(starts) != 1 {
+		t.Fatalf("sends=%q by=%q starts=%q, want single attempt on s1 without rotation or retry", sent, by, starts)
+	}
+	if out := joined(p); strings.Contains(out, "♻️") || strings.Contains(out, "reply:unexpected_retry") {
+		t.Fatalf("unexpected recovery or retry in output:\n%s", out)
+	}
+	if id := e.sessions.GetOrCreateActive("test:c1").GetAgentSessionID(); id != "s1" {
+		t.Fatalf("agent session = %q, want s1 preserved", id)
+	}
+}
+
+// Context/image overflow after a tool step already ran in this turn must not
+// automatically replay the whole user turn on a fresh session.
+func TestPromptTooLong_PostToolDoesNotReplayTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		step      string
+		wantError string
+	}{
+		{name: "scrubbed_toomany", step: "aftertool:scrubbed_toomany", wantError: "请求图片数量超出模型单次上限"},
+		{name: "long", step: "aftertool:long", wantError: "prompt is too long"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &stubPlatformEngine{n: "test"}
+			e, a := newTooLongEngine(t, p, tc.step, "unexpected_replay")
+
+			e.handleMessage(p, &Message{SessionKey: "test:c1", Platform: "test", UserID: "u", UserName: "u", Content: "run once", ReplyCtx: "ctx"})
+			waitFor(t, "error delivered", func() bool { return strings.Contains(joined(p), tc.wantError) })
+			waitFor(t, "session released", func() bool { return !e.sessions.GetOrCreateActive("test:c1").Busy() })
+
+			sent, by, starts := a.snapshot()
+			if len(sent) != 1 || len(by) != 1 || by[0] != "s1" || len(starts) != 1 {
+				t.Fatalf("sends=%q by=%q starts=%q, want no turn replay after tool execution", sent, by, starts)
+			}
+			if out := joined(p); strings.Contains(out, "♻️") || strings.Contains(out, "reply:unexpected_replay") {
+				t.Fatalf("unexpected fresh-session replay after tool execution:\n%s", out)
+			}
+			if id := e.sessions.GetOrCreateActive("test:c1").GetAgentSessionID(); id != "s1" {
+				t.Fatalf("agent session = %q, want s1 preserved", id)
+			}
+		})
 	}
 }
