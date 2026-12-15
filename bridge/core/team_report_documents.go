@@ -58,7 +58,7 @@ func privateReportPaths(engine *Engine, report *pendingReport) []string {
 	return declaredDocuments(report.Body)
 }
 
-func (engine *Engine) approvePrivateDocuments(report *pendingReport, paths, sums []string) error {
+func approvePrivateDocuments(engine *Engine, report *pendingReport, paths, sums []string) error {
 	bound, err := time.Parse(time.RFC3339Nano, report.HeldBound)
 	if err != nil || len(paths) != len(sums) || len(paths) > exitFileMax || !privateDocumentChat(engine, report) {
 		return errors.New("cannot verify private document handoff")

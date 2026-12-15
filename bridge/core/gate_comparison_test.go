@@ -23,7 +23,7 @@ func TestDirectComparisonRequiresStandaloneOwnerDM(t *testing.T) {
 	message := Message{SessionKey: "chat:42", UserID: "owner", Direct: true, Content: "其他平台按偏好给读者选文章，跟我们比有什么不同？"}
 	keepUserText(&message)
 	message.Content = withLatestMark(message.Content)
-	answer := engine.directComparison(&message)
+	answer := directComparison(engine, &message)
 	for _, fact := range []string{"按偏好给读者选文章", "未知", "给助手选资料", "按发言人", "下一句是否纠正", "后续排序", "#52 调研/核查已结束", "#53 调研/核查在办"} {
 		if !strings.Contains(answer, fact) || strings.Contains(answer, "private") {
 			t.Fatalf("bad comparison for %q: %q", fact, answer)
@@ -40,7 +40,7 @@ func TestDirectComparisonRequiresStandaloneOwnerDM(t *testing.T) {
 	} {
 		other := message
 		change(&other)
-		if engine.directComparison(&other) != "" {
+		if directComparison(engine, &other) != "" {
 			t.Fatal("intercepted non-standalone input")
 		}
 	}

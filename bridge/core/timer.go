@@ -955,7 +955,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		return
 	}
 
-	engine.finishGoalReviewTurn(job)
+	finishGoalReviewTurn(engine, job)
 	ts.store.MarkFired(jobID, err)
 	boardTouchJob(engine, job.SessionKey) // maomao fork: off the channel task board's queue
 

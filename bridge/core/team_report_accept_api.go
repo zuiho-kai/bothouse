@@ -112,14 +112,14 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		if req.Carried && len(req.DocumentPaths) > 0 {
 			if rec == nil {
 				for _, engine := range engines {
-					if engine.alreadyDeliveredDocuments(req.Board, req.DocumentPaths, req.CarriedSums) {
+					if alreadyDeliveredDocuments(engine, req.Board, req.DocumentPaths, req.CarriedSums) {
 						w.Header().Set("Content-Type", "application/json")
 						_ = json.NewEncoder(w).Encode(TeamReportVerdictResult{Board: req.Board, Action: req.Action, Posted: true, DocumentsDelivered: true})
 						return
 					}
 				}
 			} else if rec.PrivateRoot != "" || (privateDocumentChat(owner, rec) && !refGated(owner.boardItemByID(req.Board))) {
-				if err := owner.approvePrivateDocuments(rec, req.DocumentPaths, req.CarriedSums); err != nil {
+				if err := approvePrivateDocuments(owner, rec, req.DocumentPaths, req.CarriedSums); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
 				}
@@ -219,7 +219,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	_ = json.NewEncoder(w).Encode(res)
 }
 
-func (engine *Engine) alreadyDeliveredDocuments(board int, paths, sums []string) bool {
+func alreadyDeliveredDocuments(engine *Engine, board int, paths, sums []string) bool {
 	engine.teamExit.mu.Lock()
 	defer engine.teamExit.mu.Unlock()
 	for _, report := range engine.loadReportsLocked() {

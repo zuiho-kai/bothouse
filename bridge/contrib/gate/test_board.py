@@ -110,6 +110,31 @@ class Board(unittest.TestCase):
         self.assertNotIn("wait_task", it)
         self.assertIn("#2060 已收口", it["wait_news"][1])
 
+    def test_internal_wait_cycle_queues_one_retry(self):
+        board._write([{'id': 2050, 'chat': TEST_CHAT}, {'id': 2051, 'chat': TEST_CHAT}])
+        board.wait_external(2050, '等 #2051 交回', 0, event_only=True)
+        first = board.wait_external(2051, '等 #2050 交回', 0, event_only=True)
+        self.assertGreater(first['wait_until'], 0)
+        self.assertIn('互相等待', first['wait_news'][0])
+        self.assertNotIn('wait_event', first)
+        board.resume(2051, checked=True, automatic=True)
+        second = board.wait_external(2051, '等 #2050 交回', 0, event_only=True)
+        self.assertEqual(second['wait_until'], 0)
+        self.assertNotIn('wait_news', second)
+        self.assertIn('原派出人', second['status'])
+        self.assertEqual(board.wait_kind_of(second), '')
+        self.assertNotIn('wait_task', second)
+
+    def test_unowned_wait_routes_to_dispatcher(self):
+        for reason, minutes in [('原派出方确认真实授权来源', 60), ('没有可核实事件', 0), ('等 #9999', 0)]:
+            board._write([{'id': 2050, 'chat': TEST_CHAT, 'dispatcher': 'owner'}])
+            item = board.wait_external(2050, reason, minutes, event_only=not minutes)
+            self.assertEqual(board.wait_kind_of(item), '')
+            self.assertIn(reason, item['pause_why'])
+            self.assertEqual(item['wait_until'], 0)
+            self.assertNotIn('wait_event', item)
+            self.assertEqual(item['dispatcher'], 'owner')
+
     def test_wait_on_task_event_only(self):
         # #2052：写了 #编号、没约时间就传 0 = 只等事件，不排到点重试；那件交回就当场到点，wait_event 清掉
         for _ in range(2):
