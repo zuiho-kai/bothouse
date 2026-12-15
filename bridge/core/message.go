@@ -421,7 +421,10 @@ type Message struct {
 	postTurnRestore func()                 // runs once after the turn finishes before queued turns drain (acceptance model restore)
 	inputTurn       *inputTurn             // local API only; never inherited by queued/platform messages
 	externalInput   *externalInputDelivery // durable existing-task inbox, never set by a platform payload
-	ChannelKey      string                 // platform-provided channel identifier for workspace binding (optional)
+	// eventEmitted: this message is already on the event stream from when it was queued (#3160),
+	// so a later turn start (a capacity re-delivery) must not write it a second time.
+	eventEmitted bool
+	ChannelKey   string // platform-provided channel identifier for workspace binding (optional)
 	// Folder (#2751): what this message says the channel's folder is right now. Only a chat
 	// message from a gateway that binds channels to folders sets it (dsh/collab cloud_web
 	// frames work_dir / add_dirs), and an empty WorkDir there means the channel has no folder.
