@@ -870,6 +870,8 @@
     "openPlugins": "Abrir Plugins"
   },
   "usage": {
+    "quotaWhere": "La cuota no está en esta página: la cuota restante de cada rol aparece en su tarjeta, en Equipo y roles. Solo hay cifras cuando el rol inicia sesión en su CLI y el proveedor informa la cuota; si no hay datos, normalmente aún no ha iniciado sesión.",
+    "quotaWhereLink": "Ir a Equipo y roles",
     "firstUse": "Sin registros. Actualiza tras recibir la primera respuesta de un rol.",
     "quickFilters": "Filtros rápidos",
     "presetToday": "Hoy",

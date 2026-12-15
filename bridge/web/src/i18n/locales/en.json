@@ -876,6 +876,8 @@
     }
   },
   "usage": {
+    "quotaWhere": "Quota is not on this page: each role's remaining quota shows on its card under Team & roles. A card shows numbers only after the role signs in to its CLI and the provider reports quota; \"This connection has no available quota data\" usually means it has not signed in yet.",
+    "quotaWhereLink": "Go to Team & roles",
     "firstUse": "No usage yet. Chat with a role and refresh after its first reply.",
     "title": "Usage",
     "subtitle": "Daily consumption and hourly activity.",
