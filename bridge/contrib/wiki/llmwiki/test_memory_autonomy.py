@@ -186,7 +186,7 @@ class ExceptionsOnly(unittest.TestCase):
                           + "- 是否把「派活附用户原话」加进 house-rules.toml：派活附原话：出现 2 次\n", encoding="utf-8")
             return "changed", ""
 
-        with patch.multiple(I, WIKI=d, STATE=d / "state.sqlite", DISCORD_SOURCE=False,
+        with patch.multiple(I, WIKI=d, REPO=d, HOME=d, STATE=d / "state.sqlite", DISCORD_SOURCE=False,
                             DREAM_NOTIFY="owner isolated", transcripts=lambda **kw: {}, log=logs.append,
                             reflect_once=reflect, profiles_pass=lambda *args: None,
                             alert=lambda db, kinds, text: sent.extend(kinds)), patch.object(I, "notify_dream") as owner:
