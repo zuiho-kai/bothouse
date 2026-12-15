@@ -388,6 +388,8 @@ def model_for_engine(engine):
         return (CODEX_CHAIN[0] if CODEX_CHAIN and CODEX_CHAIN[0] else MODELS["codex"])
     if base in CLAUDE_MODELS:
         return CLAUDE_MODELS[base]
+    if base == "devin":
+        return sub or MODELS["devin"]
     if base in MODELS:
         return CLAUDE_MODELS.get(MODELS[base], MODELS[base])
     return spec or "unknown"
@@ -2281,8 +2283,12 @@ def _dsh_stream(cmd, task, timeout=3600):
             while time.monotonic() < until:
                 if sig == signal.SIGTERM and p.poll() is not None:
                     break
-                if sig == signal.SIGKILL and not any(pgid == p.pid for _, _, pgid in budget.processes()):
-                    break  # the signal was sent; wait for descendants to actually release their files/locks
+                if sig == signal.SIGKILL:
+                    try:
+                        if not any(pgid == p.pid for _, _, pgid in budget.processes()):
+                            break  # the signal was sent; wait for descendants to actually release their files/locks
+                    except (OSError, subprocess.SubprocessError):
+                        break  # SIGKILL was already sent; ps failure must not crash the timer thread
                 time.sleep(0.05)
     timer = threading.Timer(timeout, stop)
     timer.daemon = True
@@ -2579,6 +2585,9 @@ def runner(name):
     """The single-call function for a non-codex engine name."""
     if name.startswith("api-"):  # Claude API credits: official Agent SDK with the API key (not claude -p)
         return lambda *a, **k: claude(*a, **k, model=name[4:], api=True)
+    if name == "devin" or name.startswith("devin:"):
+        _, _, model = name.partition(":")
+        return lambda *a, **k: devin(*a, **k, model=model or MODELS["devin"])
     return {"gemini": gemini, "agy": agy, "dsh": dsh}.get(name) or (lambda *a, **k: claude(*a, **k, model=None if name == "claude" else name))
 
 
@@ -2721,6 +2730,8 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
             model = execution.get("model") or CODEX_CHAIN[0]
             return [f"codex:{m}" for m in CODEX_CHAIN[CODEX_CHAIN.index(model):]] + list(filter(None, AFTER_CODEX))
         first = execution["engine"]
+        if first == "devin" and effort:
+            first = f"devin:{effort}"
         return ([first] + AFTER_CODEX[AFTER_CODEX.index(first) + 1:]
                 if first in AFTER_CODEX else [first])
 
@@ -2738,14 +2749,16 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                     _notify_cost_gate(label, candidate, why)
                     return False, codex_retry.Failure(why, "cancelled", started=False), 0, None
             provider, _, model = candidate.partition(":")
-            execution = dict(engine=provider, model=model if provider == "codex" else MODELS.get(provider),
+            execution = dict(engine=provider,
+                             model=(model or MODELS.get(provider)) if provider in ("codex", "devin") else MODELS.get(provider),
                              effort=(effort or EFFORT) if provider == "codex" else None)
             LAST_ENGINE = candidate
             if provider == "codex":
                 ok, out, spent, tid = codex(prompt, stdin, label=label, context=context,
                                              effort=execution["effort"], model=model)
             else:
-                ok, out, spent = runner(provider)(prompt, stdin, label=label, context=context)
+                spec = f"{provider}:{model}" if provider == "devin" and model else provider
+                ok, out, spent = runner(spec)(prompt, stdin, label=label, context=context)
                 tid = None
             return finished(ok, out, last), out, spent, tid
         # Source: #848/#791 measured admission time; every engine now shares the user's retry policy.
@@ -3986,19 +3999,17 @@ def devin_reply(stdout):
     return None if best is None else best[1]
 
 
-def devin_json(prompt, schema, label, model):
-    """One tool-less call through the local Devin CLI (`devin -p`, its own process, not the shared daemon), the reply
-    checked against `schema`. Returns (ok, dict or Failure). An account-wide rate limit is waited out once when the
-    run has room for the wait plus one call, else it stops the round uncounted (provider_down) like an outage."""
-    ask = (prompt + "\n\n不要调用任何工具，也不要读写文件。只输出一个 JSON 对象，必须符合下面的 JSON Schema，"
-           "不要代码块、不要解释：\n" + json.dumps(schema, ensure_ascii=False))
+def _devin_run(prompt, label, model, run_cwd=None):
+    """One `devin -p` CLI execution (in-process, not shared daemon) with usage logging and refusal classification."""
     for attempt in (1, 2):
-        with tempfile.TemporaryDirectory(prefix="wiki-devin-") as cwd:
-            (Path(cwd) / "prompt.txt").write_text(ask)
+        with tempfile.TemporaryDirectory(prefix="wiki-devin-") as tmp:
+            prompt_file = Path(tmp) / "prompt.txt"
+            prompt_file.write_text(prompt)
+            prompt_arg = "prompt.txt" if run_cwd is None else str(prompt_file)
             start = time.monotonic()
             r = engine_run([DEVIN, "--process-model", "in-process", "--respect-workspace-trust", "false",
-                            "--permission-mode", "auto", "--model", model, "--prompt-file", "prompt.txt", "-p"],
-                           cwd=cwd, capture_output=True, text=True, timeout=3600,
+                            "--permission-mode", "auto", "--model", model, "--prompt-file", prompt_arg, "-p"],
+                           cwd=tmp if run_cwd is None else run_cwd, capture_output=True, text=True, timeout=3600,
                            env={**os.environ, "WIKI_INGEST": "1"})
         out = (r.stdout or "") + (r.stderr or "")
         with USAGE_LOCK:
@@ -4013,19 +4024,48 @@ def devin_json(prompt, schema, label, model):
                 log(f"{label}: devin rate limit, waiting {wait}s as the refusal says")
                 time.sleep(wait)
                 continue
-            return False, codex_retry.Failure(f"devin rate limit: {limit[0][:200]}", "rate_limited", provider_down=True)
+            return False, codex_retry.Failure(f"devin rate limit: {limit[0][:200]}", "rate_limited", provider_down=True), out
         if any(word in out for word in DEVIN_DOWN):
-            return False, codex_retry.Failure(f"devin refused: {out.strip()[-300:]}", "provider", provider_down=True)
+            return False, codex_retry.Failure(f"devin refused: {out.strip()[-300:]}", "provider", provider_down=True), out
         if r.returncode == 124 and budget.exhausted():
-            return False, codex_retry.Failure(out.strip()[-300:], "budget_exhausted", started=True)
-        value = devin_reply(r.stdout or "")
-        if r.returncode != 0 or value is None:
-            return False, codex_retry.Failure(f"devin rc={r.returncode}: {out.strip()[-300:]}", "model")
-        try:
-            return True, propose.validate(value, schema)
-        except ValueError as e:
-            return False, codex_retry.Failure(f"devin reply does not match the schema: {e}", "model")
-    return False, codex_retry.Failure("devin rate limit", "rate_limited", provider_down=True)
+            return False, codex_retry.Failure(out.strip()[-300:], "budget_exhausted", started=True), out
+        if r.returncode != 0:
+            return False, codex_retry.Failure(f"devin rc={r.returncode}: {out.strip()[-300:]}", "model"), out
+        return True, r.stdout or "", out
+    return False, codex_retry.Failure("devin rate limit", "rate_limited", provider_down=True), ""
+
+
+def devin(instruction, stdin="", label="?", context=None, model=None):
+    """Run one Devin CLI pass in `WIKI` for `runner('devin')` callers (split, review, lint, dream, etc.)."""
+    model = model or MODELS["devin"]
+    task = ((CONTEXT.format(text=context) + "\n\n" if context else "")
+            + instruction.replace("at the end of your system prompt", "at the start of your input")
+            + ("\n\n" + stdin if stdin else ""))
+    ok, res, _ = _devin_run(task, label, model, run_cwd=WIKI)
+    if not ok:
+        return False, res, 0
+    out = res.strip()
+    if not out:
+        return False, codex_retry.Failure("devin empty output", "model"), 0
+    return True, out, 0
+
+
+def devin_json(prompt, schema, label, model):
+    """One tool-less call through the local Devin CLI (`devin -p`, its own process, not the shared daemon), the reply
+    checked against `schema`. Returns (ok, dict or Failure). An account-wide rate limit is waited out once when the
+    run has room for the wait plus one call, else it stops the round uncounted (provider_down) like an outage."""
+    ask = (prompt + "\n\n不要调用任何工具，也不要读写文件。只输出一个 JSON 对象，必须符合下面的 JSON Schema，"
+           "不要代码块、不要解释：\n" + json.dumps(schema, ensure_ascii=False))
+    ok, res, combined = _devin_run(ask, label, model)
+    if not ok:
+        return False, res
+    value = devin_reply(res)
+    if value is None:
+        return False, codex_retry.Failure(f"devin rc=0: {combined.strip()[-300:]}", "model")
+    try:
+        return True, propose.validate(value, schema)
+    except ValueError as e:
+        return False, codex_retry.Failure(f"devin reply does not match the schema: {e}", "model")
 
 
 def role_rules(sources, text=""):
