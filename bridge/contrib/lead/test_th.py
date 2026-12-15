@@ -71,6 +71,22 @@ class ThTest(unittest.TestCase):
         result = self.th('give', '--notes', str(path), words)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_reuse_preface_before_a_direct_deliverable_request(self):
+        path = self.root / 'reuse.md'
+        for words in ('沿用旧版样式，先讨论要做什么', '参考旧版，帮团队分析制作议程卡的成本',
+                      '复用旧版，帮我确认团队是否制作议程卡', '按照旧版，帮团队判断制作议程卡的成本',
+                      '参考旧版，帮团队先别做议程卡', '沿用旧版，帮团队讨论制作议程卡的成本',
+                      '复用旧版，帮团队做一张议程卡可以吗？', '参照旧版，不要帮团队做议程卡',
+                      '同事说，沿用旧版，帮团队做议程卡', '如果沿用旧版，帮团队做议程卡，留时间讨论计划'):
+            with self.subTest(words=words):
+                self.request(path, words, '制作议程卡')
+                self.assertEqual(self.th('give', '--notes', str(path), '制作议程卡').returncode, 3)
+        self.assertEqual(self.bridge_calls(), [])
+        words = '沿用旧版样式，帮设计组做一张议程卡，留时间讨论计划。'
+        self.request(path, words, '制作议程卡')
+        result = self.th('give', '--notes', str(path), words)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_read_scope_and_quoted_approval(self):
         path = self.root / 'read.md'
         self.request(path, '查一下列表接口失败原因', '说明原因，不改代码')

@@ -545,11 +545,15 @@ func (role petRole) workState() string {
 	if role.WaitingOnTaskBoard && (role.Status == "idle" || role.Status == "celebrate") {
 		return string(core.RoleActivityWaiting)
 	}
+	if role.Status == "celebrate" && strings.HasPrefix(role.RoleKey, "bridge:") {
+		return ""
+	}
 	return petWorkState(role.Status, role.Activity)
 }
 
 type petEvent struct {
 	Type         string  `json:"type"`
+	Category     string  `json:"category"`
 	RoleKey      string  `json:"role_key"`
 	Text         string  `json:"text"`
 	ReplyDetails string  `json:"reply_details"`
@@ -740,6 +744,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 	if ev.Type == "" {
 		ev.Type = kind
 	}
+	ev.Role.RoleKey = ev.RoleKey
 	r.mu.Lock()
 	_, bound := r.bound[ev.RoleKey]
 	r.names[ev.RoleKey] = petRoleName(ev.Role)
@@ -759,7 +764,9 @@ func (r *petRelay) handle(kind string, data []byte) {
 			r.say(ev.RoleKey, ev.Text)
 		}
 	case "celebrate", "error":
-		if ev.Type == "celebrate" && ev.Role.WaitingOnTaskBoard {
+		if ev.Type == "celebrate" && (ev.Role.WaitingOnTaskBoard || ev.Role.Status == "working" ||
+			ev.Role.Status == "thinking" || ev.Role.Status == "error" ||
+			(strings.HasPrefix(ev.RoleKey, "bridge:") && ev.Category != "delivery")) {
 			r.apply()
 			return
 		}

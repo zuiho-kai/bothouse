@@ -10,7 +10,8 @@ GET /api/v1/roles/events 返回 SSE，沿用管理 API 的 Bearer token；浏览
 - 角色：role_key、source、name、display_name、online、status、busy_count、sessions。角色键固定为 bridge:项目名 或 dsh:成员ID；显示名字不能当键。
 - sessions：每项含 session_key、status、busy。桥接用现有会话键；DSH 用房间 ID，只有 presence 时沿用其 busy_chat 标签（缺失时为空），不能当作稳定会话 ID。
 - 增量：{type, role_key, session_key, status, time, role}；speech 另带 text，DSH 实际消息还带 message_id、revision、category，未定稿的流式回复带 draft，改写本连接已发过的那条带 update。time 为 RFC3339 UTC。status 是此次会话状态，role.status 才是多开合并后的角色状态；仅聚合变化时 session_key 为空，详情看 role.sessions。
-- idle 空闲，working 干活，thinking 思考，celebrate 完成，error 出错，speech 角色说的话（桥接为最终回复，DSH 为房间里的消息，流式期间先发未定稿版本，还会更新）。思考正文不外发，桥接 NO_REPLY 不转成气泡；这些事件不承诺消息已在外部平台送达。界面卡片不算说话，见下条。
+- idle 空闲，working 干活，thinking 思考，celebrate 单轮结束，error 出错，speech 角色说的话（桥接为最终回复，DSH 为房间里的消息，流式期间先发未定稿版本，还会更新）。思考正文不外发，桥接 NO_REPLY 不转成气泡。界面卡片不算说话，见下条。
+- 桥接角色普通的 celebrate 不代表任务成功。经放行的私聊文件和确认消息均投递成功后，另发不带正文的 celebrate，category 为 delivery。它只确认这次投递，不代表用户已读或全部任务完成。桌宠仍优先显示其他会话的忙碌或等待状态。
 - An optional `activity` field on bridge events, roles, and sessions provides a display hint for `working`. Values are `research`, `edit`, `command`, and `waiting`. Reconnect snapshots include the current hint for busy sessions. Hints carry no tool arguments or question text.
 - The optional bridge role field `waiting_on_task_board` is true when a task dispatched by the role is waiting for the user's answer. The team lead gets the flag for tasks without a configured dispatcher. The flag arrives in snapshots and role updates with no question text or new busy session. The desktop pet shows Waiting for you when the role would otherwise be idle or celebrating.
 - DSH 一条消息从草稿、逐段改写到提交始终是同一个 message_id，revision 随正文改变（以秒为单位的浮点时间戳、含毫秒精度，只能比大小、不能当序号，也不能按毫秒解析），category 为 draft 表示还在流式生成、reply 表示已定稿，draft 字段同时标出未定稿。消费方按 message_id 替换同一条气泡，不要按事件条数追加；update 为 true 表示这是本连接已发过的那条消息的改写。同一连接里 revision、正文和定稿状态都没变的重复帧才丢弃；草稿转定稿即使 revision 与正文都没变（上游同毫秒提交）也照发，并带 update。这份「本连接已发过什么」的记录按连接生命周期只增不减、重连即清空。

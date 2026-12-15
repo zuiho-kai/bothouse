@@ -649,6 +649,10 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
 	}
 	if !cp.Waiting && cp.Closure == nil {
+		if broker := e.roleEvents.Load(); broker != nil && !cp.Failed && !ref && len(paths) > 0 {
+			broker.publish(RoleEvent{Type: "celebrate", Status: "celebrate", Category: "delivery",
+				RoleKey: "bridge:" + e.name, SessionKey: chatKey, Time: time.Now().UTC()})
+		}
 		passer := reportPasser(e, cp.Platform, cp.PassedBy, item)
 		wakeAssignerOnPass(e, passer, chatKey, cp.Board, item, verdict, cp.Body, false, !cp.Batch)
 	}

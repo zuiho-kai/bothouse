@@ -63,6 +63,10 @@ func holdDocument(t *testing.T, direct bool) (*Engine, *documentReceiver, string
 
 func TestPrivateDocumentDelivery(t *testing.T) {
 	engine, receiver, _ := holdDocument(t, true)
+	broker := newRoleEventBroker()
+	engine.roleEvents.Store(broker)
+	events, unsubscribe := broker.subscribe()
+	defer unsubscribe()
 	receiver.failure = errors.New("gateway rejected file")
 	pass := func(want int) {
 		t.Helper()
@@ -79,8 +83,17 @@ func TestPrivateDocumentDelivery(t *testing.T) {
 	receiver.failure = nil
 	receiver.failSends = 1
 	pass(http.StatusBadGateway)
+	if len(events) != 0 {
+		t.Fatal("announced delivery before the receipt was sent")
+	}
 	pass(http.StatusOK)
 	pass(http.StatusNotFound)
+	if len(events) != 1 {
+		t.Fatalf("got %d events, want one delivery", len(events))
+	}
+	if event := <-events; event.Category != "delivery" || event.Type != "celebrate" || event.Text != "" || event.SessionKey != "discord:chat1" {
+		t.Fatalf("unexpected delivery event: %+v", event)
+	}
 	data, err := os.ReadFile(filepath.Join(receiver.dir, "card.html"))
 	if err != nil || string(data) != readableCard || receiver.attempts != 2 || len(receiver.sentTo("discord:chat1")) != 1 {
 		t.Fatalf("received %q, attempts %d, read error %v", data, receiver.attempts, err)

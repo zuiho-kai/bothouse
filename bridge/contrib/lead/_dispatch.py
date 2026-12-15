@@ -67,6 +67,10 @@ REPORT = re.compile(r'转述|转发|原话|(?:他|她|别人|对方|同事|有�
 QUESTION = re.compile(r'为什么|为啥|怎[么样]|如何|是否|是不是|能不能|要不要|可不可以|该不该|什么原因|[?？吗么]|\b(?:why|how|should)\b', re.I)
 QUOTED = re.compile(r'```.*?```|`[^`]*`|「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|^\s*>.*?$', re.S | re.M)
 NEGATIVE = re.compile(r'(?:不要|无需|不用|禁止|不许|不得|别|不|勿|不能)(?:再|去|直接|自动|擅自|动手|做任何|进行)?(?:' + ACTION.pattern + r')[^，。；\n]*', re.I)
+REUSE_PREFIX = re.compile(r'^(?:沿用|复用|参照|参考|按照|照着)[^，,：:；;！？!?]+[，,]\s*')
+DELIVERABLE = re.compile(
+    r'^(?:请|你|帮我|给我|麻烦你|直接|\s)*(?:(?:帮|给|为)(?P<recipient>[\w· -]{1,24}?))?'
+    r'(?:制作|生成|写|做)[^，,讨论]+(?:[，,]|$)')
 
 
 def scope(words, approved=False):
@@ -83,7 +87,14 @@ def scope(words, approved=False):
             continue
         if not approved and re.search(r'建议|考虑|如果|假如|想知道|能否|要是|好像|好奇|打算|已经|之前|昨天|刚才|想问|可否|过了|了[，,]|了$', clause):
             continue
-        if not approved and '讨论' in clause and not re.match(r'^(?:请|你|帮我|给我|麻烦你|直接|\s)*(?:制作|生成|写|做)[^，,讨论]+[，,]', clause):
+        request = REUSE_PREFIX.sub('', clause)
+        delivery = DELIVERABLE.match(request)
+        if delivery:
+            recipient = delivery['recipient'] or ''
+            if READ.search(recipient) or re.search(r'不|别|勿|禁止|讨论|建议|能否|确认|判断|询问|想|是否', recipient):
+                continue
+            return 'execute'
+        if not approved and '讨论' in clause:
             continue
         if ACTION.search(NEGATIVE.sub('', clause)) and (approved or re.match(r'^(?:请|你|帮我|麻烦|先|直接|赶紧|现在|去|把|给|将|继续|接着|再|照|按|please\b)', clause, re.I) or ACTION.match(clause) or re.search(r'(?:一下|一轮.*|起来|掉|好|成.+|吧)$', clause)):
             return 'execute'
