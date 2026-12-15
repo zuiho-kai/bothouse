@@ -112,3 +112,31 @@ func TestTeamQuotaFollowsSharedCooldownAndLoginSwitch(t *testing.T) {
 		}
 	})
 }
+
+type cachedCountingQuotaAgent struct {
+	countingQuotaAgent
+}
+
+func (a *cachedCountingQuotaAgent) CachedQuotaScope(string) (string, string) {
+	return a.account.Load().(string), "account"
+}
+
+func TestQuotaHeartbeatReusesKnownScopeWithoutQuery(t *testing.T) {
+	now := time.Now()
+	agent := &cachedCountingQuotaAgent{}
+	agent.account.Store("known")
+	engine := NewEngine("known", agent, nil, "", LangEnglish)
+	defer engine.cancel()
+	engine.SetRelayManager(&RelayManager{})
+	scope := engine.quotaScopeFor(agent, "")
+	engine.quotaState.ProbeStatus, engine.quotaState.ProbeScope = "available", scope.key()
+	for range 30 {
+		if _, status := teamQuotaAvailability(engine, now, time.Time{}, time.Time{}); status != "available" {
+			t.Fatalf("heartbeat lost the cached observation: %s", status)
+		}
+		engine.quotaTick(now)
+	}
+	if got := agent.calls.Load(); got != 1 {
+		t.Fatalf("idle ticks performed %d extra account lookups", got-1)
+	}
+}

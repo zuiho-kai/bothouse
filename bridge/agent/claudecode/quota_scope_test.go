@@ -147,6 +147,44 @@ func TestQuotaScope_UnknownStampIsNotCached(t *testing.T) {
 	}
 }
 
+func TestCachedQuotaScopeDoesNotProbeAndFollowsConfirmedLogin(t *testing.T) {
+	quotaFixture(t)
+	credentialStamp = func(string) int64 { return 0 }
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	a := &Agent{activeIdx: -1}
+	status := authStatus{LoggedIn: true, Email: "a@example.com", OrgID: "org-a"}
+	queries := 0
+	readAuthStatus = func([]string, string) (authStatus, error) {
+		queries++
+		return status, nil
+	}
+	if account, _ := a.CachedQuotaScope("opus"); account != "unknown" || queries != 0 {
+		t.Fatalf("cold lookup: account %q, queries %d", account, queries)
+	}
+	first, _ := a.QuotaScope("sonnet")
+	for range 30 {
+		if account, group := a.CachedQuotaScope("opus"); account != first || group != "model:opus" {
+			t.Fatalf("snapshot: account %q, group %q", account, group)
+		}
+	}
+	if queries != 1 {
+		t.Fatalf("idle lookups ran %d queries, want 1 total", queries)
+	}
+	status.Email = "b@example.com"
+	a.RefreshQuotaAccount()
+	if account, _ := a.CachedQuotaScope("opus"); account == first || account == "unknown" || queries != 2 {
+		t.Fatalf("after refresh: account %q, queries %d", account, queries)
+	}
+	status.LoggedIn = false
+	if account, _ := a.QuotaScope("opus"); account != "unknown" {
+		t.Fatalf("active scope retained logged-out account %q", account)
+	}
+	if account, _ := a.CachedQuotaScope("opus"); account != "unknown" || queries != 3 {
+		t.Fatalf("after logout: account %q, queries %d", account, queries)
+	}
+}
+
 // TestQuotaScope_AuthQueryFailureDoesNotFabricateIdentity keeps a failed query
 // conservative: it must not mint a new bucket that would bypass a cooldown.
 func TestQuotaScope_AuthQueryFailureDoesNotFabricateIdentity(t *testing.T) {

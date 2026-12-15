@@ -59,5 +59,8 @@ func switchAccountHome(e *Engine, dir string, save func(option, dir string) erro
 			ws.mu.Unlock()
 		}
 	}
+	if account, ok := e.agent.(quotaAccountRefresher); ok {
+		account.RefreshQuotaAccount()
+	}
 	return true, nil
 }

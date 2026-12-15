@@ -63,13 +63,20 @@ var readAuthStatus = func(env []string, configDir string) (authStatus, error) {
 var credentialStamp = defaultCredentialStamp
 
 func defaultCredentialStamp(configDir string) int64 {
-	if info, err := os.Stat(filepath.Join(configDir, ".credentials.json")); err == nil {
-		return info.ModTime().UnixNano()
+	if stamp := credentialFileStamp(configDir); stamp != 0 {
+		return stamp
 	}
 	if !isDefaultConfigDir(configDir) {
 		return 0
 	}
 	return keychainStamp()
+}
+
+func credentialFileStamp(configDir string) int64 {
+	if info, err := os.Stat(filepath.Join(configDir, ".credentials.json")); err == nil {
+		return info.ModTime().UnixNano()
+	}
+	return 0
 }
 
 // keychainStamp reads the login-keychain item's modification date. It is a seam
@@ -102,6 +109,7 @@ func isDefaultConfigDir(dir string) bool {
 type cachedAccount struct {
 	identity string
 	stamp    int64
+	file     int64
 }
 
 // accountCache is keyed by config directory and invalidated by the stamp, so a
@@ -118,6 +126,11 @@ func currentAccountIdentity(env []string, configDir string) string {
 			}
 		}
 	}
+	return queryAccountIdentity(env, configDir, stamp)
+}
+
+func queryAccountIdentity(env []string, configDir string, stamp int64) string {
+	file := credentialFileStamp(configDir)
 	st, err := readAuthStatus(env, configDir)
 	identity := "unknown"
 	if err == nil && st.LoggedIn {
@@ -125,12 +138,23 @@ func currentAccountIdentity(env []string, configDir string) string {
 			identity = key
 		}
 	}
-	// A failed or unattributed query is never cached: a transient failure must
-	// be retried, not frozen for as long as the credential stamp holds.
-	if stamp != 0 && identity != "unknown" {
-		accountCache.Store(configDir, cachedAccount{identity: identity, stamp: stamp})
+	if identity == "unknown" {
+		accountCache.Delete(configDir)
+	} else {
+		accountCache.Store(configDir, cachedAccount{identity: identity, stamp: stamp, file: file})
 	}
 	return identity
+}
+
+func cachedAccountIdentity(_ []string, configDir string) string {
+	if hit, ok := accountCache.Load(configDir); ok {
+		entry := hit.(cachedAccount)
+		if entry.file == credentialFileStamp(configDir) {
+			return entry.identity
+		}
+		accountCache.CompareAndDelete(configDir, entry)
+	}
+	return "unknown"
 }
 
 // accountKey hashes the account's non-secret identifiers. Hashing keeps the
@@ -158,6 +182,20 @@ func accountKey(st authStatus) string {
 // StartSession. Model windows use the provider's family key; account-wide
 // windows remain a parent hold on every family. API credentials still share.
 func (a *Agent) QuotaScope(model string) (string, string) {
+	return a.quotaScopeWithIdentity(model, currentAccountIdentity)
+}
+
+func (a *Agent) CachedQuotaScope(model string) (string, string) {
+	return a.quotaScopeWithIdentity(model, cachedAccountIdentity)
+}
+
+func (a *Agent) RefreshQuotaAccount() {
+	a.quotaScopeWithIdentity("", func(env []string, root string) string {
+		return queryAccountIdentity(env, root, credentialStamp(root))
+	})
+}
+
+func (a *Agent) quotaScopeWithIdentity(model string, identify func([]string, string) string) (string, string) {
 	a.mu.RLock()
 	runAs := a.spawnOpts.RunAsUser
 	env := core.MergeEnv(os.Environ(), a.runtimeEnvLocked())
@@ -187,7 +225,7 @@ func (a *Agent) QuotaScope(model string) (string, string) {
 		}
 		// The directory only locates the credentials; it does not name the
 		// account stored in them.
-		return currentAccountIdentity(env, root), claudeModelQuotaGroup(model)
+		return identify(env, root), claudeModelQuotaGroup(model)
 	}
 	b, _ := json.Marshal(identity)
 	return string(b), "account"
