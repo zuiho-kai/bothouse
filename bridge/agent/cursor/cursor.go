@@ -136,7 +136,11 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 // Output format: "model-id - Display Name  (current)" or "model-id - Display Name"
 func fetchModelsFromAgentCLI(ctx context.Context, cmd string, extraEnv []string) []core.ModelOption {
 	c := exec.CommandContext(ctx, cmd, "models")
-	c.Env = append(os.Environ(), extraEnv...)
+	env := core.MergeEnv(os.Environ(), []string{"CURSOR_AGENT_CLI_ASSUME_SSH=0", "CI=1"})
+	if len(extraEnv) > 0 {
+		env = core.MergeEnv(env, extraEnv)
+	}
+	c.Env = env
 	out, err := c.Output()
 	if err != nil {
 		slog.Debug("cursor: agent models failed", "error", err)

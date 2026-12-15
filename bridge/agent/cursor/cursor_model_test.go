@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -121,5 +123,38 @@ func TestAvailableModels_FetchFromAgent(t *testing.T) {
 	if !hasCodex {
 		t.Logf("models: %v", models)
 		t.Log("agent models returned models but none of the expected ones (gpt-5.3-codex, opus-4.6-thinking, auto) - may be OK if CLI output format changed")
+	}
+}
+
+func TestFetchModelsFromAgentCLI_DisablesSSHProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell script fixture")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "models.log")
+	bin := filepath.Join(dir, "agent")
+	script := "#!/bin/sh\n" +
+		`printf 'SSH=%s|CI=%s|EXTRA=%s\n' "${CURSOR_AGENT_CLI_ASSUME_SSH:-}" "${CI:-}" "${CUSTOM_TEST_ENV:-}" > "` + logPath + "\"\n" +
+		`echo 'auto - Auto (default)'` + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSH_CONNECTION", "10.0.0.1 12345 10.0.0.2 22")
+	t.Setenv("CURSOR_AGENT_CLI_ASSUME_SSH", "1")
+	t.Setenv("CI", "")
+
+	ctx, cancel := shortTestContext(t)
+	defer cancel()
+	models := fetchModelsFromAgentCLI(ctx, bin, []string{"CUSTOM_TEST_ENV=ok"})
+	if len(models) != 1 || models[0].Name != "auto" {
+		t.Fatalf("models = %+v", models)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.TrimSpace(string(b))
+	if got != "SSH=0|CI=1|EXTRA=ok" {
+		t.Fatalf("recorded env = %q, want SSH=0|CI=1|EXTRA=ok", got)
 	}
 }
