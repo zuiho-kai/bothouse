@@ -50,7 +50,7 @@ const (
 
 var (
 	cuaDriverInstallMu sync.Mutex
-	cuaDownloadFn      = downloadFile
+	cuaDownloadFn      = func(url string) ([]byte, error) { return Download(url, 0) }
 	cuaVerifyVendorFn  = verifyCuaVendorSignature
 	cuaSpecFor         = defaultCuaDriverSpec
 

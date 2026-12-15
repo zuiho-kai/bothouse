@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -2279,7 +2278,7 @@ func (p *Platform) resolveBotRoleIDForGuild(s *discordgo.Session, guildID string
 func classifyAttachments(atts []*discordgo.MessageAttachment, download func(string) ([]byte, error)) (images []core.ImageAttachment, files []core.FileAttachment, audio *core.AudioAttachment, missed []string) {
 	miss := func(att *discordgo.MessageAttachment, err error) {
 		name := att.Filename
-		if errors.Is(err, errDownloadTooLarge) {
+		if errors.Is(err, core.ErrDownloadTooLarge) {
 			name += "（超过 50 MiB）"
 		}
 		missed = append(missed, name)
@@ -2325,24 +2324,11 @@ func classifyAttachments(atts []*discordgo.MessageAttachment, download func(stri
 
 const maxDownloadBytes = 50 << 20 // 50 MiB
 
-var errDownloadTooLarge = errors.New("larger than the 50 MiB download limit")
-
 func downloadURL(u string) ([]byte, error) {
-	resp, err := core.HTTPClient.Get(u)
+	data, err := core.Download(u, maxDownloadBytes)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: status %d", u, resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxDownloadBytes {
-		// A cut-off file is not the file: refuse it instead of handing on the first 50 MiB.
-		return nil, fmt.Errorf("download %s: %w", u, errDownloadTooLarge)
+		// A cut-off file is not the file: a body over the limit is refused, not truncated.
+		return nil, fmt.Errorf("download %s: %w", u, err)
 	}
 	return data, nil
 }
