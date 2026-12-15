@@ -400,10 +400,14 @@ export default function IsolationPage() {
                 {saveState.err}
               </p>
             )}
+            {/* The file path is for troubleshooting only, so it stays folded. */}
             {data.rules_path && (
-              <p className="mt-2 break-all text-[11px] text-ink-mute">
-                {T.rulesFileLabel}: <code className="rounded bg-surface-sunken px-1.5 py-0.5 break-all">{data.rules_path}</code>
-              </p>
+              <details className="mt-2 text-[11px] text-ink-mute" data-testid="isolation-rules-file">
+                <summary className="cursor-pointer">{T.rulesFileSummary}</summary>
+                <p className="mt-1 break-all">
+                  {T.rulesFileLabel}: <code className="rounded bg-surface-sunken px-1.5 py-0.5 break-all">{data.rules_path}</code>
+                </p>
+              </details>
             )}
           </Section>
 
