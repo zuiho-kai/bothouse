@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { getRoleBalance, type RoleInfo, type RoleQuota } from '@/api/roles';
 import { shownName } from '@/api/projects';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
 import { cn } from '@/lib/utils';
 import { QuotaBar } from '../../../../../dsh/packages/client-ui-discord/src/shared/QuotaBar.tsx';
 import { quotaLeft, tightestWindow } from '../../../../../dsh/packages/client-ui-discord/src/shared/quota.ts';
-import { zh, type ChannelsKey } from '../../../../../dsh/packages/client-ui-discord/src/client/locales.ts';
 
 function avatarTone(name: string, agentType: string): string {
   const key = `${name} ${agentType}`.toLowerCase();
@@ -50,11 +50,8 @@ function RoleQuotaAvatar({ role, label, avatarStyle, sizeClass }: {
   );
 }
 
-function translate(key: ChannelsKey, values?: Record<string, unknown>): string {
-  return Object.entries(values ?? {}).reduce((text, [name, value]) => text.split('{' + name + '}').join(String(value)), String(zh[key]));
-}
-
 export function DesktopQuotaBar({ roles }: { roles: RoleInfo[] }) {
+  const { t } = useTranslation();
   const avatarStyle = useAvatarStyle();
   const [balances, setBalances] = useState<{ source: RoleInfo[]; quotas: Record<string, RoleQuota> }>({ source: roles, quotas: {} });
   useEffect(() => {
@@ -67,7 +64,7 @@ export function DesktopQuotaBar({ roles }: { roles: RoleInfo[] }) {
     }
     return () => { cancelled = true; };
   }, [roles]);
-  return <QuotaBar t={translate} testId="desktop-quota-bar" entries={roles.map(role => {
+  return <QuotaBar t={(key, values) => t('desktopQuota.' + key, values)} testId="desktop-quota-bar" entries={roles.map(role => {
     const label = shownName(role);
     const quota = (balances.source === roles && balances.quotas[role.name]) || role.quota;
     const tightest = tightestWindow(quota);

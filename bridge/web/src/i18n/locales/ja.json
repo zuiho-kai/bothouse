@@ -111,6 +111,9 @@
     "dshError": "DSH の活動は取得できません。ブリッジの活動は引き続き表示されます。"
   },
   "nav": {
+    "models": "モデル",
+    "roles": "チームとロール",
+    "usage": "使用量",
     "taskTracker": "タスクトラッカー",
     "addPlatform": "プラットフォーム追加",
     "addRole": "ロールを追加",
@@ -140,7 +143,40 @@
     "clientUiNote": "DSH が提供するもので、このパネルからは切り替えられません。",
     "petDownloadNote": "初回起動時に GitHub からデスクトップペットのコンポーネント（約 120MB）をダウンロードします"
   },
+  "desktopQuota": {
+    "quotaTitle": "利用枠",
+    "quotaOf": "{{name}} の利用枠",
+    "quotaAfterUse": "初回利用後に表示",
+    "quotaNeedLogin": "ログイン後に表示",
+    "quotaNone": "利用枠のデータは初回利用後に表示されます",
+    "quotaNoneLogin": "ログインして利用枠を確認",
+    "balanceTitle": "残高",
+    "balanceUnknown": "残高不明",
+    "quotaMore": "他 {{count}} 件",
+    "quotaLeft": "残り {{left}}%",
+    "quotaReset": " · {{when}}後にリセット",
+    "quotaResetShort": " · {{when}}後にリセット",
+    "quotaMinutes": "{{m}}分",
+    "quotaHours": "{{h}}時間",
+    "quotaHoursMinutes": "{{h}}時間{{m}}分",
+    "quotaDays": "{{d}}日",
+    "quotaDaysHours": "{{d}}日{{h}}時間",
+    "quotaMinutesShort": "{{m}}分",
+    "quotaHoursShort": "{{h}}時間",
+    "quotaDaysShort": "{{d}}日"
+  },
+  "autostart": {
+    "title": "ログイン時に起動",
+    "hint": "ログイン時に bothouse を自動で起動します。切り替えても実行中のサービスは停止しません。",
+    "external": "外部で管理",
+    "externalHint": "別のサービス（{{label}}）で実行されています。自動起動はそちらで設定してください。",
+    "none": "サービスとして実行されていません",
+    "noneHint": "まず `bothouse daemon install` を実行し、ここで切り替えてください。",
+    "error": "変更できませんでした：{{msg}}"
+  },
   "desktop": {
+    "memoryTitle": "共有メモリ",
+    "channelsFailed": "チャットページを開けませんでした：",
     "channels": "チャット",
     "inbox": "受信トレイ",
     "tasks": "全体タスクとスケジュール",
@@ -160,6 +196,7 @@
     "open": "デバイスと外部端末を開く"
   },
   "roles": {
+    "settings": "ロール設定",
     "title": "ロール管理",
     "all": "All",    "subtitle": "すべてのロールの状態、現在の作業、モデル設定、使用量をまとめて確認できます",
     "noRoles": "ロールが設定されていません",
@@ -669,6 +706,54 @@
     "upgrade": "アップグレード"
   },
   "settings": {
+    "home": {
+      "entriesLabel": "設定ショートカット",
+      "language": "言語",
+      "notifications": "通知",
+      "modelsDesc": "プロバイダーとモデル",
+      "appsDesc": "Discord / QQ / Feishu",
+      "panelLangTitle": "表示言語",
+      "panelLangHint": "設定・管理ページの表示言語をすぐに切り替えます。",
+      "botLangLink": "ボットのチャット通知言語は下の「一般」で設定できます ↗",
+      "notifyHint": "定期タスクの開始通知、即時返信、自動メッセージの頻度を設定します。",
+      "notifyLoading": "通知設定を読み込み中…",
+      "notifyAll": "すべてのスイッチ",
+      "notifyRestart": "保存しました。再起動後に反映されます。",
+      "features": {
+        "cron": {
+          "title": "定期タスクの開始時に通知する",
+          "description": "定期タスクが始まるとチャットに通知を送ります。"
+        },
+        "instantReply": {
+          "title": "即時返信",
+          "description": "作業を始める前に「処理中」と返信します。"
+        },
+        "proactive": {
+          "title": "自動メッセージの制限",
+          "description": "同時刻のメッセージをまとめ、チャットごとに回数を制限し、返信がなければ頻度を下げます。"
+        },
+        "minGap": {
+          "title": "自動メッセージの最短間隔",
+          "description": "返信がなければ、同じチャットへの次の自動メッセージは2時間後以降になります。"
+        },
+        "progress": {
+          "title": "作業スペースの進捗通知",
+          "description": "確認時に進捗があれば、依頼元のチャットに送ります。自動メッセージが「オフ」または「少なめ」のチャットには送りません。"
+        }
+      }
+    },
+    "review": "レビューモデル",
+    "reviewAuto": "自動（作業担当者以外の空いているロール）",
+    "reviewComplex": "複雑なレビュー",
+    "reviewComplexHint": "レビュアーが board tier <id> complex を実行した後に使用します。",
+    "reviewComplexModel": "複雑なレビュー用モデル",
+    "reviewModelHint": "このモデルを使って新しいセッションでレビューします。",
+    "reviewModelNoSwitch": "このロールではモデルを切り替えられないため、ロール自身のモデルでレビューします。",
+    "reviewModelNotice": "指定モデルが適用されなかった直近のレビュー：#{{board}}（{{tier}}）、{{role}} · {{model}}：{{reason}}",
+    "reviewModelRole": "ロール自身のモデル",
+    "reviewSimple": "簡易レビュー",
+    "reviewSimpleHint": "複雑に分類されていない成果物は、まずここで確認します。低コストなモデルを選べます。",
+    "reviewSimpleModel": "簡易レビュー用モデル",
     "language": "ボットのシステム案内言語",
     "languageAuto": "自動検出",
     "languageHint": "チャットに送られる開始・進行・エラー案内だけを変えます。Web パネルの言語は右上で切り替えます。空なら自動検出です。",

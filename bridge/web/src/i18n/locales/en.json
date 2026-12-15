@@ -139,7 +139,39 @@
     "isolation": "Channel isolation",
     "pet": "Pet Plugin"
   },
+  "desktopQuota": {
+    "quotaTitle": "Quota",
+    "quotaOf": "Quota of {{name}}",
+    "quotaAfterUse": "After first use",
+    "quotaNeedLogin": "After sign-in",
+    "quotaNone": "No quota data yet; it appears after the first use",
+    "quotaNoneLogin": "Sign in to see the quota",
+    "balanceTitle": "Balance",
+    "balanceUnknown": "Balance unknown",
+    "quotaMore": "+{{count}} more",
+    "quotaLeft": "{{left}}% left",
+    "quotaReset": " · resets in {{when}}",
+    "quotaResetShort": " · resets in {{when}}",
+    "quotaMinutes": "{{m}} min",
+    "quotaHours": "{{h}} h",
+    "quotaHoursMinutes": "{{h}} h {{m}} min",
+    "quotaDays": "{{d}} d",
+    "quotaDaysHours": "{{d}} d {{h}} h",
+    "quotaMinutesShort": "{{m}}m",
+    "quotaHoursShort": "{{h}}h",
+    "quotaDaysShort": "{{d}}d"
+  },
+  "autostart": {
+    "title": "Start at login",
+    "hint": "Start bothouse automatically when you log in. Switching it does not stop the running service.",
+    "external": "Managed externally",
+    "externalHint": "This bridge is run by another service entry ({{label}}); its start at login is set there.",
+    "none": "Not running as a service",
+    "noneHint": "Run `bothouse daemon install` first, then switch it here.",
+    "error": "Could not change it: {{msg}}"
+  },
   "desktop": {
+    "memoryTitle": "Shared memory",
     "channelsFailed": "Could not open the chat page: ",
     "channels": "Chat",
     "inbox": "Inbox",
@@ -698,6 +730,42 @@
     "upgrade": "Upgrade"
   },
   "settings": {
+    "home": {
+      "entriesLabel": "Settings shortcuts",
+      "language": "Language",
+      "notifications": "Notifications",
+      "modelsDesc": "Providers and models",
+      "appsDesc": "Discord / QQ / Feishu",
+      "panelLangTitle": "Interface language",
+      "panelLangHint": "Applies immediately across settings and management pages.",
+      "botLangLink": "Bot chat notice language is in General below ↗",
+      "notifyHint": "Controls scheduled-task start notices, instant replies, and proactive messages.",
+      "notifyLoading": "Loading notification switches…",
+      "notifyAll": "All switches",
+      "notifyRestart": "Saved, takes effect after restart",
+      "features": {
+        "cron": {
+          "title": "Notify when scheduled tasks start",
+          "description": "Send a start notice in chat when a scheduled task begins."
+        },
+        "instantReply": {
+          "title": "Instant reply",
+          "description": "Reply “Processing” immediately before starting work."
+        },
+        "proactive": {
+          "title": "Proactive message control",
+          "description": "Group messages due together, limit them per chat, and send fewer when nobody answers."
+        },
+        "minGap": {
+          "title": "Minimum gap between proactive messages",
+          "description": "If nobody responds, wait two hours before sending another proactive message in the same chat."
+        },
+        "progress": {
+          "title": "Workspace progress posts",
+          "description": "During each check, send progress to the task chat when available. Chats with proactive messages set to Off or Low receive no progress posts."
+        }
+      }
+    },
     "language": "Bot system-message language",
     "languageAuto": "Auto-detect",
     "languageHint": "Only the bot's start, progress and error notices in chat. The web panel language is in the top-right corner; empty means auto-detect.",
