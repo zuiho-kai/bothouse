@@ -136,6 +136,16 @@ func milestoneWait(item teamTaskBoardItem, lang *I18n) (string, string) {
 	return lang.Tf(MsgGoalAwaitTasks, strings.Join(refs, ", ")), lang.Tf(MsgGoalResumeTask, owner, item.ID)
 }
 
+func milestoneRemaining(plan *milestonePlan) string {
+	if plan == nil || strings.TrimSpace(plan.Remaining) == "" {
+		return ""
+	}
+	if len(plan.Items) != 0 && plan.Achieved == len(plan.Items) && (plan.RemainingAt == 0 || plan.RemainingAt < plan.ProgressAt) {
+		return ""
+	}
+	return plan.Remaining
+}
+
 func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *milestoneCardState, lang *I18n, now time.Time) (title, body, alert string, episode int64) {
 	words := strings.Split(lang.T(MsgGoalCardLabels), "|")
 	plan := goal.Milestones
@@ -146,7 +156,7 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 	names := []string{}
 	blocked, steps, reviewing := 0, 0, 0
 	reason, action := milestoneWait(goal, lang)
-	next := firstNonEmpty(plan.Remaining, goal.Next, action)
+	next := firstNonEmpty(milestoneRemaining(plan), goal.Next, action)
 	for _, step := range items {
 		if step.Probe || step.Chat != goal.Chat || !slices.Contains(goal.GoalSteps, step.ID) || step.DoneAt != "" {
 			continue
@@ -182,7 +192,7 @@ func milestoneDetails(goal teamTaskBoardItem, items []teamTaskBoardItem, state *
 		status = words[4]
 	case episode != 0:
 		status = words[3]
-		reason = firstNonEmpty(reason, plan.Remaining, words[16])
+		reason = firstNonEmpty(reason, milestoneRemaining(plan), words[16])
 	}
 	title = fmt.Sprintf("%s #%d · %s · %s", words[18], goal.ID, milestoneText(goal.Short, 45), status)
 	var text strings.Builder

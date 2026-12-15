@@ -65,6 +65,81 @@ func TestMilestoneEvidenceAndRework(tester *testing.T) {
 	}
 }
 
+func TestMilestoneCardHidesStaleRemainingAfterTargetsMet(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	plan := sampleMilestonePlan(start)
+	for index := range plan.Items {
+		plan.Items[index].Current = plan.Items[index].Target
+		plan.Items[index].Evidence = "verified"
+	}
+	plan.Achieved = plan.count()
+	plan.ProgressAt = start.Add(time.Hour).UnixNano()
+	plan.Remaining = "旧待办：读回、重启、停滞恢复"
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "整体进度可见", Milestones: plan}
+	title, body, _, _ := milestoneDetails(goal, nil, &milestoneCardState{}, NewI18n(LangChinese), start.Add(2*time.Hour))
+	if !strings.Contains(title, "已达标") || strings.Contains(title, "已结束") {
+		tester.Fatal(title)
+	}
+	if strings.Contains(body, "旧待办") || !strings.Contains(body, "下一步 · 暂无") {
+		tester.Fatal(body)
+	}
+}
+
+func TestMilestoneCardKeepsRemainingWhileUnmet(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	plan := sampleMilestonePlan(start)
+	plan.Remaining = "还需要核对真实入口"
+	plan.RemainingAt = start.Add(time.Minute).UnixNano()
+	plan.Items[0].Current, plan.Items[0].Evidence = 5, "verified"
+	plan.Achieved = plan.count()
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "整体进度可见", Milestones: plan}
+	title, body, _, _ := milestoneDetails(goal, nil, &milestoneCardState{}, NewI18n(LangChinese), start.Add(2*time.Hour))
+	if strings.Contains(title, "已达标") || !strings.Contains(body, "下一步 · 还需要核对真实入口") {
+		tester.Fatal(title, body)
+	}
+}
+
+func TestMilestoneChildReceiptRemaining(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	plan := sampleMilestonePlan(start)
+	plan.Remaining = "旧步骤"
+	plan.RemainingAt = start.Add(time.Minute).UnixNano()
+	before, after := 3.0, 5.0
+	receipt := goalReceipt{Board: 2, MilestoneGoal: 1, MilestoneVersion: 1, Report: "partial"}
+	receipt.Milestones = []milestoneChange{{ID: 1, Before: &before, After: &after, Evidence: "progress"}}
+	if err := plan.update(receipt, start.Add(2*time.Minute)); err != nil || plan.Achieved != 1 || plan.Remaining != "旧步骤" {
+		tester.Fatalf("unmet milestone dropped remaining: %+v, %v", plan, err)
+	}
+	before, after = 2.0, 1.0
+	receipt = goalReceipt{Board: 2, MilestoneGoal: 1, MilestoneVersion: 1, Report: "second"}
+	receipt.Milestones = []milestoneChange{{ID: 2, Before: &before, After: &after, Evidence: "progress"}}
+	if err := plan.update(receipt, start.Add(3*time.Minute)); err != nil {
+		tester.Fatal(err)
+	}
+	before, after = 0.0, 1.0
+	receipt = goalReceipt{Board: 2, MilestoneGoal: 1, MilestoneVersion: 1, Report: "done"}
+	receipt.Milestones = []milestoneChange{{ID: 3, Before: &before, After: &after, Evidence: "done"}}
+	if err := plan.update(receipt, start.Add(4*time.Minute)); err != nil || plan.Achieved != 3 || plan.Remaining != "" || plan.RemainingAt != 0 {
+		tester.Fatalf("child completion kept stale remaining: %+v, %v", plan, err)
+	}
+}
+
+func TestMilestoneCardClosedRemainsClosed(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	plan := sampleMilestonePlan(start)
+	for index := range plan.Items {
+		plan.Items[index].Current = plan.Items[index].Target
+		plan.Items[index].Evidence = "verified"
+	}
+	plan.Achieved = plan.count()
+	plan.Remaining = "旧待办"
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "整体进度可见", DoneAt: start.Add(2 * time.Hour).Format(time.RFC3339Nano), Milestones: plan}
+	title, body, _, _ := milestoneDetails(goal, nil, &milestoneCardState{}, NewI18n(LangChinese), start.Add(3*time.Hour))
+	if !strings.Contains(title, "已结束") || strings.Contains(body, "旧待办") || !strings.Contains(body, "下一步 · 暂无") {
+		tester.Fatal(title, body)
+	}
+}
+
 type milestoneTestPoster struct {
 	posts, edits, pins, alerts, summaries int
 	body                                  string
