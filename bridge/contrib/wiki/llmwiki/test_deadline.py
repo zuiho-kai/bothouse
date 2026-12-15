@@ -703,6 +703,27 @@ else:
         self.assertEqual(run(["--lint"], False), [I.NIGHT_BUDGET])
         self.assertEqual(run(["--nightly"], True), [I.budget.FALLBACK_NIGHT_WINDOW])
 
+    @unittest.skipIf(os.name == "nt", "the dsh stream uses a POSIX process group")
+    def test_dsh_stop_handles_process_snapshot_error_on_sigkill(self):
+        import threading
+        child = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(10)"
+        )
+        for err in (subprocess.TimeoutExpired(["ps"], 1), OSError("ps unavailable")):
+            with self.subTest(err=type(err).__name__):
+                thread_errors = []
+                old_hook = threading.excepthook
+                threading.excepthook = lambda args: thread_errors.append(args.exc_value)
+                try:
+                    with patch.object(I.budget, "CLEANUP_TIMEOUT", 0.1), \
+                            patch.object(I.budget, "processes", side_effect=err):
+                        r = I._dsh_stream([sys.executable, "-c", child], "task", timeout=0.2)
+                finally:
+                    threading.excepthook = old_hook
+                self.assertEqual(r["rc"], 124)
+                self.assertEqual(thread_errors, [])
+
 
 if __name__ == "__main__":
     print(f"Isolated artifacts: {ROOT}", flush=True)
