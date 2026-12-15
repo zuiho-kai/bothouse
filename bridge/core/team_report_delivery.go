@@ -568,12 +568,12 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 				continue
 			}
 			if report.Closure != nil {
-				e.recoverGoalReview(report, onlyFailed)
+				recoverGoalReview(e, report, onlyFailed)
 				if report.Closure.StepGoal > 0 && report.Closure.Reviewer == "" {
 					if pending := e.heldReportFor(report.Board); pending != nil && pending.Key == report.Key && !e.reportWakeLive(pending.JobID) {
 						if pending.Exception != "" {
 							notifyStepBlock(e, pending, "独立验收未完成："+pending.Exception)
-						} else if pending.StageReport != "" && !e.goalReviewCurrent(*pending) {
+						} else if pending.StageReport != "" && !goalReviewCurrent(e, *pending) {
 							notifyStepBlock(e, pending, "补验所需的分组、交接或阶段存档不再有效")
 						}
 					}

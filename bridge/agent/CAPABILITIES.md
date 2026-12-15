@@ -798,6 +798,15 @@ Codex 的子任务做完后，结果只写进父会话线程、不会自己开�
 - codex: 有
 - acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
 
+## anon:CloseIdle
+
+空闲回收时，Codex 的 app-server 会话先关闭输入、等进程退出，再收尾事件流。见 core/engine_agent_session.go 和 agent/codex/appserver_session.go。
+
+退路：其余会话走普通关闭流程，桥等关闭完成后再处理排队消息。
+
+- codex: 有
+- acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器使用通用关闭流程，没有单独的空闲关闭入口
+
 ## UpstreamPinger
 
 中转站以余额/额度拒绝时（预扣费不足、用户剩余额度），让适配器向上游单独发一个极小请求探活；答了就提前结束等待、重发被扣下的消息，连续失败超过 30 分钟在聊天频道报一次。

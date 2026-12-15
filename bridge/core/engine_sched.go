@@ -495,7 +495,7 @@ func (e *Engine) sessionKeyPlatform(sessionKey string) (Platform, string, string
 }
 
 func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
-	if followSuperseded(e, job, true) || e.staleGoalReview(job) {
+	if followSuperseded(e, job, true) || staleGoalReview(e, job) {
 		return nil
 	}
 	if job.OwnerOnly && job.ReportID != "" && peerBusyOn(e, job.SessionKey) {

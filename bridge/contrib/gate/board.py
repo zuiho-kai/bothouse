@@ -2198,7 +2198,8 @@ def deployed_changes(previous, current, numbers):
     for number in numbers:
         try:
             raw = subprocess.run(["gh", "pr", "view", number, "--repo", repo, "--json", "state,mergeCommit"],
-                                 capture_output=True, text=True, check=True, timeout=GH_TIMEOUT)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 check=True, timeout=GH_TIMEOUT)
             pr = json.loads(raw.stdout)
             if not isinstance(pr, dict) or pr.get("state") != "MERGED" or not isinstance(pr.get("mergeCommit"), dict):
                 continue

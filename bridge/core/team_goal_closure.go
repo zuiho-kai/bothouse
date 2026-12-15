@@ -91,7 +91,7 @@ func independentGoalModel(lead *Engine, job *TimerJob, worker string) string {
 	return ""
 }
 
-func (engine *Engine) goalReviewCurrent(report pendingReport) bool {
+func goalReviewCurrent(engine *Engine, report pendingReport) bool {
 	if !report.Held || report.delivered() || report.sending || report.Failed || report.Posted || report.Closure == nil || report.Closure.Reviewer != "" || report.Closure.Report != report.Key || !report.Closure.current(engine) {
 		return false
 	}
@@ -109,7 +109,7 @@ func (engine *Engine) goalReviewCurrent(report pendingReport) bool {
 	return report.Closure.Board == item.ID || slices.Contains(report.Closure.Deps, item.ID)
 }
 
-func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
+func recoverGoalReview(engine *Engine, report pendingReport, periodic bool) {
 	session := report.Platform + ":" + report.Chat
 	if ProcessRetiring() || engine.timerScheduler == nil || engine.IsPaused() || engine.isChatDenied(session, nil) || engine.lookupReadyPlatform(report.Platform) == nil || engine.reportWakeLive(report.JobID) {
 		return
@@ -132,7 +132,7 @@ func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
 	if !interrupted && (retried && (prior != nil || expired) || !expired && (prior != nil || periodic && report.Exception == "" && report.StageReport == "")) {
 		return
 	}
-	if !engine.goalReviewCurrent(report) {
+	if !goalReviewCurrent(engine, report) {
 		return
 	}
 	if !report.Whole {
@@ -188,7 +188,7 @@ func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
 	slog.Info("goal acceptance recovered", "board", report.Board, "report", report.Key, "job", job.ID, "model", job.Model)
 }
 
-func (engine *Engine) finishGoalReviewTurn(job *TimerJob) {
+func finishGoalReviewTurn(engine *Engine, job *TimerJob) {
 	if !job.OwnerOnly || job.ReportID == "" || ProcessRetiring() {
 		return
 	}
@@ -219,7 +219,7 @@ func goalReviewJob(engine *Engine, job *TimerJob) bool {
 	return report != nil && report.Closure != nil
 }
 
-func (engine *Engine) staleGoalReview(job *TimerJob) bool {
+func staleGoalReview(engine *Engine, job *TimerJob) bool {
 	if job.ReportID == "" {
 		return false
 	}
@@ -231,7 +231,7 @@ func (engine *Engine) staleGoalReview(job *TimerJob) bool {
 	}
 	report := *saved
 	engine.teamExit.mu.Unlock()
-	return report.JobID != job.ID || report.Platform+":"+report.Chat != job.SessionKey || !engine.goalReviewCurrent(report)
+	return report.JobID != job.ID || report.Platform+":"+report.Chat != job.SessionKey || !goalReviewCurrent(engine, report)
 }
 
 func goalBlocked(item *teamTaskBoardItem) bool {

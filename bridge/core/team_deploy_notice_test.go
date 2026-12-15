@@ -63,8 +63,8 @@ echo '{"7":"7777777777777777777777777777777777777777","8":"888888888888888888888
 			body += " 前置 https://github.com/zuiho-kai/bothouse/pull/7 合入提交 777777777"
 		}
 		report := pendingReport{Board: id, HeldBound: item.Bound, Platform: "discord", Chat: chat, Headline: "已合入，未上线", Body: body}
-		engine.trackDeployReport(&item, report)
-		engine.trackDeployReport(&item, report)
+		trackDeployReport(engine, &item, report)
+		trackDeployReport(engine, &item, report)
 		items = append(items, item)
 	}
 	writeReviewBoard(t, engine, items[:4]...)

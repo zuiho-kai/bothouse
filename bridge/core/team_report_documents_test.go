@@ -166,7 +166,7 @@ func TestApprovedDocumentWithAliasedWorkspaceRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.approvePrivateDocuments(report, []string{canonical}, []string{mediaSum([]byte(readableCard))}); err != nil {
+	if err := approvePrivateDocuments(engine, report, []string{canonical}, []string{mediaSum([]byte(readableCard))}); err != nil {
 		t.Fatal(err)
 	}
 }
