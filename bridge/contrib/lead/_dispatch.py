@@ -133,13 +133,23 @@ def reply_body(reply):
     return re.sub(r'^\[(?:replying to [^:\n]+:|回复 [^：\n]+：)\s*', '', reply).removesuffix(']')
 
 
+BADGE = re.compile(r'^\*[^*\n]*·[^*\n]*\*$')
+
+
 def proposal(reply):
     body = reply_body(reply)
+    # 桥存的是整条被回复消息，模型尾注和代码围栏不是提议正文（#3141）。
+    body = '\n'.join(line for line in body.splitlines()
+                     if line.strip() not in ('```', '```text') and not BADGE.match(line.strip())).strip()
     parts = [part.strip() for part in re.split(r'[。！？\n]', body) if part.strip()]
+    if not parts:
+        return ''
     suggested = [part for part in parts if re.search(r'建议|提议|应该改成|可以帮你|我来|我会|要不要我|我可以|I (?:can|suggest)', part, re.I)]
     if suggested:
         return suggested[-1] if len(suggested) == 1 or re.search(r'建议|提议', suggested[-1]) else ''
-    return parts[0] if len(parts) == 1 else ''
+    # #3141：用户在长消息下只回「可以」时，被回复的整条消息就是被批的原话。
+    # 旧写法多句就返回空，长方案永远派不出去；是不是同一件事仍由 same_subject 核。
+    return body
 
 
 def same_subject(source, task, grams):
@@ -250,6 +260,23 @@ def check_allocation(source, draft):
         raise ValueError('用户把时间取舍交给执行方。标题、简称和验收稿只写原话的限制与目标，去掉新增分段，先咨询再定分配。未建单，可修正后重交')
 
 
+CANCEL = re.compile(r'(?:取消|作废|算了|不做了|别做了|先别做|先不做了|暂停|停一下|等等再说|不改了|停止|放弃)')
+
+
+def is_approval(words):
+    return bool(APPROVAL.fullmatch(words) or _approve.approval_only(words)
+                or BARE_REQUEST.fullmatch(imperative(words)))
+
+
+def last_approval(turns):
+    """最近一次「真人只回了句批准」的下标；更早的批准不再算（#3141）。"""
+    for index in range(len(turns) - 1, -1, -1):
+        words = turns[index][0] or ''
+        if words and is_approval(words):
+            return index
+    return -1
+
+
 def check(text, task, turns, grams, short=''):
     if not turns or not _source.is_user('用户', turns[-1][0]):
         raise ValueError('没有可核实的本轮真人正文，图片、点名和内部建议不能派活')
@@ -258,8 +285,15 @@ def check(text, task, turns, grams, short=''):
         raise ValueError('最新真人消息属于另一个接话角色')
     quote = _approve.section(text, _approve.QUOTE_SEC)
     head = imperative(latest)
-    approved = bool(APPROVAL.fullmatch(latest) or _approve.approval_only(latest) or BARE_REQUEST.fullmatch(head))
-    source = proposal(reply) if approved else (head or latest)
+    # #3141：批准之后常还有一句进度追问（「回放结果怎么样」），批准不该因此作废。
+    # 只认最近一次批准；它之后有人喊停就不算。
+    at = last_approval(turns)
+    approval = turns[at] if at >= 0 else None
+    if approval is not None and at != len(turns) - 1 and any(
+            CANCEL.search(turn[0] or '') for turn in turns[at + 1:]):
+        approval = None
+    approved = approval is not None
+    source = proposal(approval[1]) if approved else (head or latest)
     if approved and not source:
         raise ValueError('短答没有指向可核实的具体提议')
     if len(re.findall(r'^#+\s*用户原话\s*$', text, re.M)) != 1:
@@ -272,7 +306,7 @@ def check(text, task, turns, grams, short=''):
         if not line:
             continue
         if approved and _approve.ITEM.match(line):
-            if _approve.body_of(_approve.ITEM.match(line).group(2)) not in reply:
+            if _approve.body_of(_approve.ITEM.match(line).group(2)) not in approval[1]:
                 raise ValueError('提议不在这次回复引用的消息里')
             continue
         if line not in known and line.startswith('「') and line.endswith('」'):
@@ -282,6 +316,8 @@ def check(text, task, turns, grams, short=''):
         cited.append(line)
     if not cited or cited[-1] != latest:
         raise ValueError('原话末条与所属频道最新真人正文不一致')
+    if approved and approval[0] not in cited:
+        raise ValueError('被批准的那句话不在用户原话里，请照抄')
     mode = scope(source, approved)
     target = referenced_change(latest, reply, context[0] if context else '', task, grams) if not approved else None
     if target and not re.match(r'^(?:只读|调查|查明|核对|分析|看看)', task):

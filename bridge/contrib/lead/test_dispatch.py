@@ -1,0 +1,93 @@
+"""_dispatch.py：批准后跟一句进度追问，批准仍然有效；多句被回复长消息整条当提议（#3141）。"""
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+# 先隔离再导入：_team 一载就按环境解析数据目录，会话里带着的变量指着线上。
+_ISO = tempfile.mkdtemp(prefix='dispatch-test-')
+for _key in ('BOTHOUSE_DATA_DIR', 'GATE_SETUP_DIR', 'CC_DATA_DIR'):
+    os.environ[_key] = _ISO
+os.environ['BOARD_DIR'] = os.path.join(_ISO, 'team')
+os.environ['BOTHOUSE_TEST'] = '1'
+os.environ.pop('GATE_TEAM', None)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _dispatch  # noqa: E402
+
+PLAN = """| 加入板块相对强弱 | 能否抓到电力这种逆势行情 |
+| 再加入二次入场 | 能否减少过早平仓造成的损失 |
+| 加入成本模型 | 能否把滑点和手续费算进净收益 |
+四组分别是：双向扫描、板块相对强弱、二次入场、再加一层成本模型。
+同一批历史、同样的手续费和滑点，跑完把四组的曲线和回撤摆在一起看。
+除了净收益，还要看最大回撤、交易成本、误报率。
+以上是我核过现状后的优化方案，还没有改线上。
+*gpt-6.3-astra · effort:high · out 1.5k*"""
+REPLY = '[replying to 龙娘: ' + PLAN + ']'
+TASK = '四组回放：双向扫描、板块相对强弱、二次入场，同批历史比净收益和回撤'
+
+
+def grams(value):
+    value = re.sub(r'[\s，。：；、,.:;（）()「」“”/#]+', ' ', (value or '').lower())
+    out = set()
+    for word in value.split():
+        if re.fullmatch(r'[a-z0-9_\-]+', word):
+            out.add(word)
+        else:
+            out |= {word[i:i + 2] for i in range(len(word) - 1)}
+    return out
+
+
+def task_text(*lines):
+    return ('## 用户原话\n' + '\n'.join(lines)
+            + '\n\n## 验收标准\n1. 四组各跑一遍\n2. 交回结果\n\n## 停止条件\n不动线上\n')
+
+
+class DispatchTest(unittest.TestCase):
+    def setUp(self):
+        self._project = os.environ.get('CC_PROJECT')
+        os.environ['CC_PROJECT'] = 'longniang'
+
+    def tearDown(self):
+        if self._project is None:
+            os.environ.pop('CC_PROJECT', None)
+        else:
+            os.environ['CC_PROJECT'] = self._project
+
+    def test_a_multi_sentence_reply_is_the_whole_proposal(self):
+        got = _dispatch.proposal(REPLY)
+        self.assertTrue(got)
+        self.assertIn('板块相对强弱', got)
+        self.assertNotIn('gpt-6.3-astra', got)
+
+    def test_a_later_progress_question_keeps_the_approval(self):
+        turns = [('可以', REPLY, 'longniang', ''), ('回放结果怎么样', '', 'longniang', '')]
+        mode, source = _dispatch.check(task_text('可以', '回放结果怎么样'), TASK, turns, grams)
+        self.assertEqual(mode, 'execute')
+        self.assertIn('板块相对强弱', source)
+
+    def test_an_explicit_stop_after_the_approval_voids_it(self):
+        turns = [('可以', REPLY, 'longniang', ''),
+                 ('回放结果怎么样', '', 'longniang', ''),
+                 ('别做了', '', 'longniang', '')]
+        with self.assertRaises(ValueError):
+            _dispatch.check(task_text('可以', '回放结果怎么样', '别做了'), TASK, turns, grams)
+
+    def test_an_approval_of_another_proposal_cannot_be_borrowed(self):
+        turns = [('可以', '[replying to 龙娘: 把首页那个按钮改成大红色，字号加两号]', 'longniang', '')]
+        with self.assertRaises(ValueError):
+            _dispatch.check(task_text('可以'), TASK, turns, grams)
+
+    def test_you_do_it_yourself_is_not_a_stop(self):
+        turns = [('可以', REPLY, 'longniang', ''),
+                 ('为什么你排，你自己做啊，这种事情别让他做', '', 'longniang', '')]
+        mode, source = _dispatch.check(
+            task_text('可以', '为什么你排，你自己做啊，这种事情别让他做'), TASK, turns, grams)
+        self.assertEqual(mode, 'execute')
+        self.assertIn('板块相对强弱', source)
+
+
+if __name__ == '__main__':
+    unittest.main()
