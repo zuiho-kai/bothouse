@@ -381,23 +381,46 @@ function PresetGrid({
       {error && <PresetLoadError message={t('globalProviders.presetsUpdateFailed')} error={error} updating={updating} onRetry={onRefresh} t={t} />}
       <Input type="search" aria-label={t('common.search')} placeholder={t('common.search')} value={query} onChange={event => setQuery(event.target.value)} />
       {!matches.length && <p role="status">{t('common.noData')}</p>}
-      <div className="divide-y divide-hairline rounded-card bg-surface px-4">
-        {matches.map(preset => {
-          const added = existingNames.has(preset.name);
-          return (
-            <div key={preset.name} className="flex flex-wrap items-center justify-between gap-3 py-3">
-              <div className="min-w-0 flex-1 break-words">
-                <h3 className="text-sm font-medium text-ink">{preset.display_name || preset.name}</h3>
-                <p className="text-xs text-ink-mute">{Object.keys(preset.agents || {}).join(' · ')}</p>
-              </div>
-              {preset.invite_url?.startsWith('https://') && <a href={preset.invite_url} target="_blank" rel="noopener noreferrer" className="text-xs text-ink-soft hover:underline">{t('globalProviders.register')}</a>}
-              <Button size="sm" variant="secondary" disabled={added} onClick={() => onAdd(preset)}>
-                {added ? t('globalProviders.added') : t('globalProviders.addPreset')}
-              </Button>
-            </div>
-          );
-        })}
-      </div>
+      {/* 模型官方和中转站分两组，注册链接放到名字下面，不和「添加」并排（ux4）。 */}
+      {([
+        ['official', matches.filter(p => p.tier === 1)],
+        ['relay', matches.filter(p => p.tier !== 1)],
+      ] as const).filter(([, list]) => list.length > 0).map(([group, list]) => (
+        <section key={group} data-testid={`preset-group-${group}`} className="space-y-1.5">
+          <div className="px-1">
+            <h3 className="text-sm font-semibold text-ink">
+              {group === 'official' ? t('globalProviders.presetGroupOfficial') : t('globalProviders.presetGroupRelay')}
+            </h3>
+            <p className="text-xs text-ink-mute">
+              {group === 'official' ? t('globalProviders.presetGroupOfficialHint') : t('globalProviders.presetGroupRelayHint')}
+            </p>
+          </div>
+          <div className="divide-y divide-hairline rounded-card bg-surface px-4">
+            {list.map(preset => {
+              const added = existingNames.has(preset.name);
+              return (
+                <div key={preset.name} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="min-w-0 flex-1 break-words">
+                    <h4 className="text-sm font-medium text-ink">{preset.display_name || preset.name}</h4>
+                    <p className="text-xs text-ink-mute">
+                      {Object.keys(preset.agents || {}).join(' · ')}
+                      {preset.invite_url?.startsWith('https://') && <>
+                        {' · '}
+                        <a href={preset.invite_url} target="_blank" rel="noopener noreferrer" className="text-ink-soft underline-offset-2 hover:underline" data-testid={`preset-register-${preset.name}`}>
+                          {t('globalProviders.registerLink')}
+                        </a>
+                      </>}
+                    </p>
+                  </div>
+                  <Button size="sm" variant="secondary" disabled={added} onClick={() => onAdd(preset)}>
+                    {added ? t('globalProviders.added') : t('globalProviders.addPreset')}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }
