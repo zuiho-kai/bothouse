@@ -190,16 +190,16 @@ func resolveQuotaScope(agent Agent, model, provider string, p *ProviderConfig) q
 var quotaDomainsMu sync.Mutex
 
 func (e *Engine) domainUntilLocked(key string) time.Time {
-	until, _ := e.domainRecordLocked(key)
+	until, _ := domainRecordLocked(e.dataDir, e.quotaDomains, key)
 	return until
 }
 
-func (e *Engine) domainRecordLocked(key string) (time.Time, bool) {
-	until, found := e.quotaDomains[key]
-	if e.dataDir == "" {
+func domainRecordLocked(dir string, domains map[string]time.Time, key string) (time.Time, bool) {
+	until, found := domains[key]
+	if dir == "" {
 		return until, found
 	}
-	b, err := os.ReadFile(filepath.Join(e.dataDir, "quota-domains", key+".json"))
+	b, err := os.ReadFile(filepath.Join(dir, "quota-domains", key+".json"))
 	if err == nil {
 		var saved time.Time
 		if err = json.Unmarshal(b, &saved); err == nil {
@@ -517,14 +517,14 @@ func (e *Engine) recordQuotaProbeFor(scope quotaScope, status string) {
 // extendDomainLocked raises the provider guard on every extension, including
 // a peer's. A cleared guard (zero) can still hide a known account's hold
 // after an unresolved login answered, so only skip absent or expired guards.
-func (e *Engine) teamQuotaAvailability(now, capacity, legacy time.Time) (time.Time, string) {
+func teamQuotaAvailability(e *Engine, now, capacity, legacy time.Time) (time.Time, string) {
 	e.quotaMu.Lock()
 	status := e.quotaState.ProbeStatus
 	e.quotaMu.Unlock()
 	model := modelOf(e.agent)
 	provider, p := quotaProvider(e.agent, model)
 	quotaDomainsMu.Lock()
-	guard, found := e.domainRecordLocked(quotaScope{Provider: provider}.key())
+	guard, found := domainRecordLocked(e.dataDir, e.quotaDomains, quotaScope{Provider: provider}.key())
 	quotaDomainsMu.Unlock()
 	if legacy.After(now) || status == "available" || status == "exhausted" || (found && (guard.IsZero() || guard.After(now))) {
 		return e.quotaAvailabilityFor(resolveQuotaScope(e.agent, model, provider, p), now)
@@ -532,7 +532,7 @@ func (e *Engine) teamQuotaAvailability(now, capacity, legacy time.Time) (time.Ti
 	if capacity.After(now) {
 		return capacity, "exhausted"
 	}
-	return e.unprobedQuotaAvailability()
+	return unprobedQuotaAvailability(e.agent)
 }
 
 // quotaAvailabilityFor is the shared dispatch predicate for team publication
@@ -556,13 +556,13 @@ func (e *Engine) quotaAvailabilityFor(scope quotaScope, now time.Time) (time.Tim
 	if evidence == scope.key() && (status == "available" || status == "exhausted") {
 		return time.Time{}, status
 	}
-	return e.unprobedQuotaAvailability()
+	return unprobedQuotaAvailability(e.agent)
 }
 
-func (e *Engine) unprobedQuotaAvailability() (time.Time, string) {
+func unprobedQuotaAvailability(agent Agent) (time.Time, string) {
 	// A backend that says it cannot report usage (DSH and other ACP agents) never gets a probe, so "unknown"
 	// would stay forever and no lead would hand it work (#1662). Only a real failure (cooling above) says otherwise.
-	if c, ok := e.agent.(UsageCapability); ok && !c.SupportsUsageReporting() {
+	if c, ok := agent.(UsageCapability); ok && !c.SupportsUsageReporting() {
 		return time.Time{}, "available"
 	}
 	return time.Time{}, "unknown"
