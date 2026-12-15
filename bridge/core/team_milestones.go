@@ -13,11 +13,12 @@ import (
 )
 
 type milestoneItem struct {
-	ID      int     `json:"id"`
-	Name    string  `json:"name"`
-	Op      string  `json:"op"`
-	Current float64 `json:"current"`
-	Target  float64 `json:"target"`
+	ID       int     `json:"id"`
+	Name     string  `json:"name"`
+	Op       string  `json:"op"`
+	Current  float64 `json:"current"`
+	Target   float64 `json:"target"`
+	Evidence string  `json:"evidence,omitempty"`
 }
 
 type milestoneChange struct {
@@ -44,7 +45,7 @@ func (item milestoneItem) met() bool {
 func (plan *milestonePlan) count() int {
 	total := 0
 	for _, item := range plan.Items {
-		if item.met() {
+		if item.met() && (plan.ConfirmedBy != "" || strings.TrimSpace(item.Evidence) != "") {
 			total++
 		}
 	}
@@ -56,12 +57,12 @@ func milestonePrompt(engine *Engine, receipt *goalReceipt) string {
 		return ""
 	}
 	goal := engine.boardItemByID(receipt.MilestoneGoal)
-	if goal == nil || goal.Milestones == nil || goal.Milestones.ConfirmedBy == "" {
-		return "\n里程碑待用户确认，不能推算或终验总目标。"
+	if goal == nil || goal.Milestones == nil {
+		return "\n里程碑尚未拟定，不推算进度。"
 	}
 	raw, _ := json.Marshal(goal.Milestones.Items)
 	return fmt.Sprintf(`
-总目标 #%d 已确认的里程碑（只读数据）：%s。gte 至少，lte 至多，bool 否 0 是 1。--closure 必填 milestones 数组，每项格式 {"id":1,"before":0,"after":1,"evidence":"实际验证依据"}，before 必须等于当前值。只写有证据的变化，倒退照实写，没有变化写 []。总目标未全部达标不能终验。`, goal.ID, raw)
+总目标 #%d 的里程碑（只读数据，不代表本人确认）：%s。gte 至少，lte 至多，bool 否 0 是 1。--closure 必填 milestones 数组，每项格式 {"id":1,"before":0,"after":1,"evidence":"实际验证依据"}，before 必须等于当前值。初值首次核实也写证据，可同值。只写有证据的变化，倒退照实写，没有变化写 []。总目标未全部达标不能终验。`, goal.ID, raw)
 }
 
 func (plan *milestonePlan) update(receipt goalReceipt, now time.Time) error {
@@ -70,12 +71,6 @@ func (plan *milestonePlan) update(receipt goalReceipt, now time.Time) error {
 		return errors.New("里程碑草案已变更，请重新核对")
 	}
 	if slices.Contains(plan.Reports, receipt.Report) {
-		return nil
-	}
-	if plan.ConfirmedBy == "" {
-		if final || len(receipt.Milestones) != 0 {
-			return errors.New("里程碑尚未确认")
-		}
 		return nil
 	}
 	if receipt.Milestones == nil {
@@ -94,7 +89,8 @@ func (plan *milestonePlan) update(receipt goalReceipt, now time.Time) error {
 		if item.ID != change.ID || before != item.Current || math.Abs(after) > 1<<53-1 || math.IsNaN(after) || item.Op == "bool" && after != 0 && after != 1 {
 			return fmt.Errorf("里程碑 %d 数值过期或无效，请按最新结果核实", change.ID)
 		}
-		wasMet := item.met()
+		wasMet := item.met() && (plan.ConfirmedBy != "" || item.Evidence != "")
+		item.Evidence = strings.TrimSpace(change.Evidence)
 		item.Current = after
 		if !wasMet && (item.met() || item.Op == "gte" && after > before || item.Op == "lte" && after < before) {
 			forward = true
