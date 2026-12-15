@@ -19,8 +19,7 @@ import (
 )
 
 const (
-	milestoneStallAfter   = 3 * teamTaskBoardStuckAfter
-	milestoneSummaryEvery = 10 * time.Minute
+	milestoneStallAfter = 3 * teamTaskBoardStuckAfter
 )
 
 type MilestoneConfirm func(channel, message, user string, id int, version int64) bool
@@ -383,20 +382,13 @@ func sendGoalSummary(ctx context.Context, poster milestonePoster, engine *Engine
 	}
 	slices.Sort(blocked)
 	event := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("0:0:0:%q", blocked))))
-	if state.SummaryAt == 0 && len(blocked) == 0 {
-		state.SummaryAt, state.SummaryEvent = now.UnixNano(), event
-	}
-	changed := state.SummaryEvent != event
-	if !changed && now.Sub(time.Unix(0, state.SummaryAt)) < milestoneSummaryEvery {
+	if state.SummaryEvent == event {
 		return nil
 	}
 	if engine.holdProgress(goal.Chat) != "" {
 		return nil
 	}
 	key := fmt.Sprintf("stage:goal-summary:%d:%d:%s", goal.ID, state.SummaryAt, event)
-	if !changed {
-		text += "\n" + engine.i18n.T(MsgGoalNoProgress)
-	}
 	if err := sendGoalNotice(ctx, poster, goal.Chat, key, text); err != nil {
 		return err
 	}
