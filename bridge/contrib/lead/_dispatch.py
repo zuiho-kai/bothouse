@@ -161,17 +161,31 @@ def notice_topic(body):
     notice = context[rows[-1].end():]
     if not notice.startswith('记忆夜里有拿不准的，'):
         return ''
-    topics = []
-    if '\n今晚新冒出的加规矩候选（' in notice:
-        topics.append('规则候选')
-    if '\n新旧打架、系统定不下来（' in notice:
-        topics.append('记忆疑项')
-    return '和'.join(topics) if topics else ''
+    if re.search(r'^今晚新冒出的加规矩候选（|^新旧打架、系统定不下来（', notice, re.M):
+        return '夜间规则候选和记忆疑项推送'
+    return ''
 
 
 REFERENT = re.compile(r'(?:请|你|直接|也|产品上|在产品上|给我|现在|就)*把(?:这|那)(?:个|些|条)?(?:产品|东西|功能|通知|提醒|推送)?(?:给它|给我)?(改掉|关掉|关闭)[吧啊呀！!。]*')
 NO_ASK = re.compile(r'(?:不要|不用|无需|别)(?:再)?问我(?=[，,。；;！!\n]|$)')
 CHANGE_LIMIT = re.compile(r'不|禁止|别|勿|无需|暂缓|只[读查看问]|仅[查问]|截图|附图|如果|假如|建议|考虑|能否|可否|能不能|要不要|是否|为什么|怎么|如何|原文|引用|转达|讨论|说[，,:：]')
+
+
+def disabled_objects(task):
+    task = re.sub(r'^修改(?:夜间)?(?:记忆整理的?)?(?:推送|通知|提醒)(?:机制|方式)?[，,]', '', task)
+    task = task.replace('加规矩候选', '规则候选').replace('内部疑项', '记忆疑项')
+    if ACTION.search(re.sub('关闭|关掉', '', task)):
+        return []
+    clause = re.split(r'[，,。；;\n]|保留', task)[0].split('：')[-1]
+    prefix = re.search(r'关闭|关掉|停发|停止|取消', clause)
+    if prefix:
+        affected = clause[prefix.end():] or clause[:prefix.start()]
+    else:
+        suffix = re.search(r'不再(?:发送|推送|推给|通知|发给)', clause)
+        if not suffix:
+            return []
+        affected = clause[:suffix.start()]
+    return re.split(r'和|以及|、|及|与', affected)
 
 
 def referenced_change(words, reply, notice, task, grams):
@@ -203,13 +217,8 @@ def referenced_change(words, reply, notice, task, grams):
     if not grams(topic(subject)):
         return ''
     if re.search(r'关掉|关闭', requests[0]) or notice or NO_ASK.search(words):
-        close = re.search(r'关闭|关掉|停发|停止|取消|不再(?:发送|推送|通知)', task)
-        if not close or ACTION.search(re.sub('关闭|关掉', '', task)):
-            return ''
-        affected = re.split(r'[，,。；;\n]|保留', task[close.end():])[0]
-        if not affected:
-            affected = task[:close.start()]
-        if not all(same_subject(topic(subject), topic(item), grams) for item in re.split(r'和|以及|、|及|与', affected)):
+        objects = disabled_objects(task)
+        if not objects or not all(same_subject(topic(subject), topic(item), grams) for item in objects):
             return ''
     elif not same_subject(topic(subject), topic(task), grams) or not re.search(r'改|修|调整', task):
         return ''
