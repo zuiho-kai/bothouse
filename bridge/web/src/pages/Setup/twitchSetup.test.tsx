@@ -95,7 +95,7 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     };
     expect(applyWizard).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...request, dry_run: true }));
     expect(applyWizard).toHaveBeenNthCalledWith(2, expect.objectContaining({ ...request, dry_run: false }));
-    expect(host.textContent).toContain('Bind this role’s desktop pet');
+    expect(host.textContent).toContain('Connection saved. Set a local public-chat model and pet stage for this room in config.toml, then restart.');
   } finally {
     act(() => root.unmount());
     host.remove();

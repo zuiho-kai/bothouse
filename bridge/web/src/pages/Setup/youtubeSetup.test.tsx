@@ -67,7 +67,7 @@ it.each([
     };
     expect(applyWizard).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...configuration, dry_run: true }));
     expect(applyWizard).toHaveBeenNthCalledWith(2, expect.objectContaining({ ...configuration, dry_run: false }));
-    expect(host.textContent).toContain('Bind the desktop pet');
+    expect(host.textContent).toContain('Connection saved. Set a local public-chat model and pet stage for this room in config.toml, then restart.');
   } finally {
     act(() => root.unmount());
     host.remove();

@@ -1,6 +1,6 @@
 # YouTube Live chat setup
 
-Connect a public livestream's chat to an existing role. Its replies appear on the desktop pet bound to that role.
+Connect a public livestream's chat to an existing role. A separate local public-chat model sends replies to the selected desktop pet stage.
 
 ## Set up in Bothouse
 
@@ -14,7 +14,7 @@ In channel mode, Bothouse checks immediately at startup and after each broadcast
 
 A role that stays offline can use about 72 discovery searches per day. Roles using the same Google Cloud project share its search and chat quotas. If either quota is exhausted, the adapter stops until you restart the bridge with quota available. A fixed video ID uses the chat quota and skips discovery searches. [YouTube Data API quotas](https://developers.google.com/youtube/v3/determine_quota_cost)
 
-Bind the role's pet on the **Plugins** page. When the broadcast goes live and Bothouse reports the platform ready, send a line from an allowed account to verify the reply on the pet. [Viewer access, queues, and the desktop pet](livestream.md)
+Before restarting, set `public_model`, `public_model_port` and `public_pet_port` in the room's `[projects.platforms.options]` in `config.toml`. Set `public_pet` if the stage uses a pet other than `main`. With the stage running and the broadcast live, send a line from an allowed account to verify the reply on the pet. [Viewer access, queues, and the desktop pet](livestream.md)
 
 ## Terminal setup
 

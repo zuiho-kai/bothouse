@@ -5,7 +5,7 @@
 >
 > Use a dedicated livestream role with its tools disabled, no access to secrets, and read-only workspace permissions. For a trusted audience, list their numeric Twitch account IDs in `allow_from`.
 
-BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel. It queues messages from allowed viewers for the selected role and sends the role’s replies to its bound desktop pet. Twitch chat can run while the broadcast is offline.
+BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel. It queues messages from allowed viewers and sends replies from a dedicated local public-chat model to the desktop pet stage. Twitch chat can run while the broadcast is offline.
 
 ## Connect from the management panel
 
@@ -21,7 +21,7 @@ BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel
 
 BotHouse saves the Client Secret to the local secret store when you save the connection. The Twitch entry in `config.toml` holds its reference. Leave the Client Secret field blank to reuse a secret saved for the selected app.
 
-To finish, bind a desktop pet to the role in **Plugins**. Look for `platform ready` with `platform=twitch` in the bridge log. A message from an allowed account should produce a pet reply in the role’s `twitch:<broadcaster_id>` session. See the [shared room guide](livestream.md) for queue settings and pet binding.
+Before restarting, set `public_model`, `public_model_port` and `public_pet_port` in the room's `[projects.platforms.options]` in `config.toml`. Set `public_pet` if the stage uses a pet other than `main`. With the stage running, look for `platform ready` with `platform=twitch` in the bridge log and verify a pet reply from an allowed account. See the [shared room guide](livestream.md) for queue settings and viewer access.
 
 ## Command-line setup
 
