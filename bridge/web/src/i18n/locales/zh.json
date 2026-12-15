@@ -950,7 +950,7 @@
     "hint": "地址可能拼错了，或者这个页面已经挪走。",
     "home": "回首页"
   },
-  "platformName": { "dsh": "聊天频道", "cloud_web": "自建平台", "feishu": "飞书", "weixin": "微信", "wecom": "企业微信", "qq": "QQ", "qqbot": "QQ 机器人" },
+  "platformName": { "dsh": "聊天频道", "cloud_web": "本机频道（cloud_web）", "feishu": "飞书", "weixin": "微信", "wecom": "企业微信", "qq": "QQ", "qqbot": "QQ 机器人" },
   "dsh": {
     "channels": "频道",
     "readError": "DSH 读取失败",

@@ -23,7 +23,7 @@ import { cn } from '@/lib/utils';
 import { getRoleQuotas, listRoles, restartRole, setRolePaused, type RoleInfo, type RoleQuotas } from '@/api/roles';
 import { DSHNotice } from '@/components/DSHNotice';
 import { backendLabel } from '@/lib/roleIdentity';
-import { platformMeta } from '@/lib/platformMeta';
+import { platformMeta, platformDisplayName } from '@/lib/platformMeta';
 import { dshMemberId, dshOnlyRows } from '@/lib/dshMerge';
 import { deleteProject, listAgentTypes, listProjects, shownName, type AgentPermissions, type ProjectSummary } from '@/api/projects';
 import { getStatus, type SystemStatus } from '@/api/status';
@@ -715,7 +715,7 @@ export default function RoleList() {
                       return (
                         <span key={p.name} className="inline-flex items-center gap-1.5" title={p.ready ? t('projects.connected', '已连接') : t('projects.disconnected', '未连接')}>
                           <span className={cn('h-1.5 w-1.5 rounded-full', p.ready ? 'bg-emerald-500' : 'bg-ink-mute/60')} />
-                          <span>{platformMeta[p.name]?.label ?? p.name}</span>
+                          <span>{platformDisplayName(p.name, t)}</span>
                           {isIntentNotice && (
                             <span className="group relative inline-flex items-center">
                               <button

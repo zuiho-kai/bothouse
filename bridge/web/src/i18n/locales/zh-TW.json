@@ -831,7 +831,7 @@
     "hint": "位址可能拼錯了，或這個頁面已經移走。",
     "home": "回首頁"
   },
-  "platformName": { "dsh": "聊天頻道", "cloud_web": "自建平台", "feishu": "飛書", "weixin": "微信", "wecom": "企業微信", "qq": "QQ", "qqbot": "QQ 機器人" },
+  "platformName": { "dsh": "聊天頻道", "cloud_web": "本機頻道（cloud_web）", "feishu": "飛書", "weixin": "微信", "wecom": "企業微信", "qq": "QQ", "qqbot": "QQ 機器人" },
   "dsh": {
     "channels": "頻道",
     "readError": "DSH 讀取失敗",

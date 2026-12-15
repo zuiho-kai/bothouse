@@ -953,7 +953,7 @@
     "hint": "The address may be mistyped, or the page has moved.",
     "home": "Back to dashboard"
   },
-  "platformName": { "dsh": "DSH chat", "cloud_web": "Self-hosted", "feishu": "Feishu", "weixin": "WeChat", "wecom": "WeChat Work", "qq": "QQ", "qqbot": "QQ Bot" },
+  "platformName": { "dsh": "DSH chat", "cloud_web": "Local channels (cloud_web)", "feishu": "Feishu", "weixin": "WeChat", "wecom": "WeChat Work", "qq": "QQ", "qqbot": "QQ Bot" },
   "dsh": {
     "channels": "Channels",
     "readError": "DSH read failed",
