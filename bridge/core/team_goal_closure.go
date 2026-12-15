@@ -104,24 +104,25 @@ func (engine *Engine) goalReviewCurrent(report pendingReport) bool {
 
 func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
 	session := report.Platform + ":" + report.Chat
-	if engine.timerScheduler == nil || engine.IsPaused() || engine.isChatDenied(session, nil) || engine.lookupReadyPlatform(report.Platform) == nil || engine.reportWakeLive(report.JobID) {
+	if ProcessRetiring() || engine.timerScheduler == nil || engine.IsPaused() || engine.isChatDenied(session, nil) || engine.lookupReadyPlatform(report.Platform) == nil || engine.reportWakeLive(report.JobID) {
 		return
 	}
-	if report.Exception != "" && report.Exception != "acceptance_unavailable" && report.Exception != "acceptance_timeout" {
+	if report.Exception != "" && report.Exception != "acceptance_unavailable" && report.Exception != "acceptance_timeout" && report.Exception != "acceptance_no_verdict" {
 		return
 	}
 	prior := engine.timerScheduler.Store().Get(report.JobID)
+	interrupted := prior != nil && prior.Fired && prior.LastError == "" && prior.OwnerOnly && prior.ReportID == report.Key && prior.SessionKey == session && (report.Exception == "" || report.Exception == "acceptance_unavailable")
 	retried := !report.ReviewRetryAt.IsZero()
 	last := report.CreatedAt
 	if retried {
 		last = report.ReviewRetryAt
 	}
 	expired := time.Since(last) >= leadAcceptTimeout
-	if report.Exception == "" && expired {
+	if !interrupted && report.Exception == "" && expired {
 		report.Exception = "acceptance_timeout"
 		reportAcceptanceException(engine, report.Key, report.Exception)
 	}
-	if retried && (prior != nil || expired) || !expired && (prior != nil || periodic && report.Exception == "") {
+	if !interrupted && (retried && (prior != nil || expired) || !expired && (prior != nil || periodic && report.Exception == "")) {
 		return
 	}
 	if !engine.goalReviewCurrent(report) {
@@ -159,7 +160,7 @@ func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
 	}
 	engine.teamExit.mu.Lock()
 	saved := engine.loadReportsLocked()[report.Key]
-	if saved == nil || saved.JobID != report.JobID || saved.Closure != report.Closure || saved.sending || saved.delivered() || saved.ReviewRetryAt != report.ReviewRetryAt || engine.timerScheduler.Store().Get(job.ID) != nil {
+	if saved == nil || saved.JobID != report.JobID || saved.Closure != report.Closure || saved.sending || saved.delivered() || saved.Exception != report.Exception || saved.ReviewRetryAt != report.ReviewRetryAt || engine.timerScheduler.Store().Get(job.ID) != nil {
 		engine.teamExit.mu.Unlock()
 		return
 	}
@@ -178,6 +179,23 @@ func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
 		return
 	}
 	slog.Info("goal acceptance recovered", "board", report.Board, "report", report.Key, "job", job.ID, "model", job.Model)
+}
+
+func (engine *Engine) finishGoalReviewTurn(job *TimerJob) {
+	if !job.OwnerOnly || job.ReportID == "" || ProcessRetiring() {
+		return
+	}
+	engine.teamExit.mu.Lock()
+	defer engine.teamExit.mu.Unlock()
+	report := engine.loadReportsLocked()[job.ReportID]
+	if report == nil || report.JobID != job.ID || !report.Held || report.delivered() || report.sending || report.Closure == nil || report.Closure.Reviewer != "" || report.Exception != "" {
+		return
+	}
+	report.Exception = "acceptance_no_verdict"
+	slog.Warn("goal review ended without a verdict; report remains held", "board", report.Board, "job", job.ID)
+	if err := engine.saveReportsLocked(); err != nil {
+		slog.Error("cannot persist missing goal verdict", "board", report.Board, "error", err)
+	}
 }
 
 func protectedGoal(item *teamTaskBoardItem) bool {
@@ -338,7 +356,7 @@ func checkGoalDecision(owner *Engine, report *pendingReport, by, caller, verdict
 	scheduledTurnsMu.Lock()
 	session := owner.scheduledTurns[report.JobID]
 	scheduledTurnsMu.Unlock()
-	if by != owner.name || report.JobID == "" || caller != report.Platform+":"+report.Chat || session != caller && !strings.HasSuffix(session, ":"+caller) {
+	if ProcessRetiring() || by != owner.name || report.JobID == "" || caller != report.Platform+":"+report.Chat || session != caller && !strings.HasSuffix(session, ":"+caller) {
 		return errors.New("仅本次独立验收会话可放行")
 	}
 	reviewer := goalModelID(firstNonEmpty(owner.turnModelFor(session), owner.currentSessionModel(session, owner.agent)))
@@ -377,7 +395,7 @@ func storeGoalDecision(owner *Engine, report *pendingReport) error {
 	owner.teamExit.mu.Lock()
 	defer owner.teamExit.mu.Unlock()
 	saved := owner.loadReportsLocked()[report.Key]
-	if saved == nil || saved.delivered() || saved.sending || saved.Closure == nil || saved.Closure.Reviewer != "" {
+	if saved == nil || saved.JobID != report.JobID || saved.delivered() || saved.sending || saved.Closure == nil || saved.Closure.Reviewer != "" {
 		return errors.New("交回已处理或不再待验")
 	}
 	previous := saved.Closure

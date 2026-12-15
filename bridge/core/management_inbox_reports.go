@@ -95,6 +95,9 @@ func inboxReports(engines []*Engine) []inboxItem {
 			if rec.Exception != "" && !rec.delivered() {
 				kind, at = "exception", rec.CreatedAt
 				text = engine.i18n.T(MsgInboxAcceptanceException)
+				if rec.Exception == "acceptance_no_verdict" {
+					text = engine.i18n.T(MsgInboxMissingGoalVerdict)
+				}
 			}
 			out = append(out, inboxItem{
 				ID: kind + ":" + rec.Key, Kind: kind, Project: engine.name,
