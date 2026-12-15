@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // maomao fork: channel backfill. The agent only ever sees the messages cc-connect
@@ -303,10 +304,11 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 		return "", nil, newest, true
 	}
 	// Keep the newest messages when over budget.
-	total := 0
+	const shortHead = "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；更早的还有，没列出来，需要时去翻）"
+	total := utf8.RuneCountInString(shortHead) + 1
 	start := len(lines)
 	for start > 0 {
-		n := len([]rune(lines[start-1]))
+		n := utf8.RuneCountInString(lines[start-1])
 		if start < len(lines) {
 			n++ // count the newline that joins this message to the newer suffix
 		}
@@ -319,14 +321,20 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 	}
 	// maomao fork: only the lines that are shown bring their attachments.
 	notes, images := e.backfillAttachments(p, shown[start:], e.imageContextBudget()-imagesBase64(own), DefaultMaxContextImages-len(own))
-	for i, n := range notes {
-		lines[start+i] += n
+	for index := len(notes) - 1; index >= 0; index-- {
+		size := utf8.RuneCountInString(notes[index])
+		if total+size > backfillMaxTotalRune {
+			truncated = true
+			continue
+		}
+		total += size
+		lines[start+index] += notes[index]
 	}
 	// The head and each line's age say these all came before the current message (issue #182:
 	// 橘 took 龙娘's「391」from 80 minutes earlier for her answer to the message that had just @-ed them).
 	head := "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）"
 	if truncated {
-		head = "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；更早的还有，没列出来，需要时去翻）"
+		head = shortHead
 	}
 	return head + "\n" + strings.Join(lines[start:], "\n"), images, newest, true
 }

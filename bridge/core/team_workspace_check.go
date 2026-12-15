@@ -347,6 +347,16 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 		}
 	}
 	iso := e.loadChannelIsolator()
+	items, err := readTeamTaskBoardStrict(taskBoardDir(e.Engine))
+	if err != nil {
+		return taskStateHead + "unknown，任务板读取失败 " + err.Error()
+	}
+	excluded := map[int]bool{}
+	for _, item := range items {
+		if item.Chat == key || item.SK == key || item.WS == key {
+			excluded[item.ID] = item.Probe || iso.IsDenied(e.name, item.Chat, nil) || (item.Backlog != "" && !wanted[item.ID] && previous[item.ID] == "")
+		}
+	}
 	ids := map[int]bool{}
 	visible := map[int]bool{}
 	teamWorkspaceStore.mu.Lock()
@@ -357,14 +367,14 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 			if task.Chat != key && task.WS != key && task.SessionWS != key {
 				continue
 			}
-			if task.Chat != "" && iso.IsDenied(e.name, task.Chat, nil) {
+			if excluded[id] || task.Chat != "" && iso.IsDenied(e.name, task.Chat, nil) {
 				continue
 			}
 			visible[id] = true
 			if teamTaskInWork(task.State) || task.State == TeamTaskAsking || task.State == TeamTaskReturned || wanted[id] || previous[id] != "" {
 				ids[id] = true
 			}
-			if latest.ID == 0 || task.Since.After(latest.Since) || task.Since.Equal(latest.Since) && id > latest.ID {
+			if task.State != TeamTaskPaused && (latest.ID == 0 || task.Since.After(latest.Since) || task.Since.Equal(latest.Since) && id > latest.ID) {
 				latest = task
 			}
 		}
@@ -373,7 +383,7 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 		}
 		var latestHandoff *TeamHandoff
 		for _, handoff := range st.Handoffs[key] {
-			if handoff.Board > 0 && !iso.IsDenied(e.name, handoff.Chat, nil) && (latestHandoff == nil || handoff.At.After(latestHandoff.At)) {
+			if handoff.Board > 0 && !excluded[handoff.Board] && !iso.IsDenied(e.name, handoff.Chat, nil) && (latestHandoff == nil || handoff.At.After(latestHandoff.At)) {
 				copy := handoff
 				latestHandoff = &copy
 			}
@@ -387,20 +397,11 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 	if err != nil {
 		return taskStateHead + "unknown，读取失败 " + err.Error()
 	}
-	items, err := readTeamTaskBoardStrict(taskBoardDir(e.Engine))
-	if err != nil {
-		return taskStateHead + "unknown，任务板读取失败 " + err.Error()
-	}
 	for _, item := range items {
 		if item.Chat != key && item.SK != key && item.WS != key {
 			continue
 		}
-		if item.Probe || iso.IsDenied(e.name, item.Chat, nil) {
-			delete(ids, item.ID)
-			continue
-		}
-		if item.Backlog != "" && !wanted[item.ID] {
-			delete(ids, item.ID)
+		if excluded[item.ID] {
 			continue
 		}
 		if _, exists := st.Tasks[item.ID]; exists && !visible[item.ID] {
@@ -429,6 +430,13 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 			row["停点"] = res.Board["status"]
 		}
 		if res.Verdict["recorded"] == true || res.Verdict["read_error"] != nil {
+			if text, ok := res.Verdict["verdict"].(string); ok && text != "" {
+				if reasons, ok := res.Verdict["reject_reasons"].([]any); ok && len(reasons) == 1 && reasons[0] == text {
+					delete(res.Verdict, "reject_reasons")
+				}
+				res.Verdict["结论"] = text
+				delete(res.Verdict, "verdict")
+			}
 			row["验收"] = res.Verdict
 		}
 		if remaining, ok := res.Remaining.(map[string]any); ok && remaining["recorded"] == true {

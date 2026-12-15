@@ -458,7 +458,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		state.mu.Unlock()
 		prompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			prompt = e.prepareQueuedTurn(&queued, session, state, queuedAgent, queuedWorkspace)
+			prompt = prepareQueuedTurn(e, &queued, session, state, queuedAgent, queuedWorkspace)
 		}
 
 		state.mu.Lock()

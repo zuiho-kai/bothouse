@@ -333,8 +333,8 @@ func TestChannelBackfillCapsHistoryAt4000Runes(t *testing.T) {
 		t.Fatal("backfill should succeed")
 	}
 	parts := strings.SplitN(got, "\n", 2)
-	if len(parts) != 2 || utf8.RuneCountInString(parts[1]) > backfillMaxTotalRune {
-		t.Fatalf("backfill exceeded %d runes: %d", backfillMaxTotalRune, utf8.RuneCountInString(parts[len(parts)-1]))
+	if len(parts) != 2 || utf8.RuneCountInString(got) > backfillMaxTotalRune {
+		t.Fatalf("backfill exceeded %d runes: %d", backfillMaxTotalRune, utf8.RuneCountInString(got))
 	}
 	if !strings.Contains(parts[1], "message-8") || strings.Contains(parts[1], "message-1") {
 		t.Fatalf("backfill should retain the newest suffix and omit older messages:\n%s", got)

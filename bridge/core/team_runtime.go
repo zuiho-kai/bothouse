@@ -72,7 +72,7 @@ func prepareContextTurn(engine *Engine, content string, message *Message, platfo
 	return content, prefix + withVoiceNote(content, message.FromVoice && !message.voiceMarked)
 }
 
-func (engine *Engine) prepareQueuedTurn(queued *queuedMessage, session *Session, state *interactiveState, agent Agent, workspaceDir string) string {
+func prepareQueuedTurn(engine *Engine, queued *queuedMessage, session *Session, state *interactiveState, agent Agent, workspaceDir string) string {
 	message := queuedToMessage(*queued)
 	content, prompt := prepareContextTurn(engine, queued.content, &message, queued.platform, session, state, agent, workspaceDir, queuedTurnTrigger(queued))
 	queued.content = content
