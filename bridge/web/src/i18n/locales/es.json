@@ -118,6 +118,7 @@
     "imageGen": "Imágenes",
     "dashboard": "Panel",
     "inbox": "Bandeja",
+    "livestreams": "Directos",
     "apps": "Apps",
     "projects": "Proyectos",
     "providers": "Proveedores",
@@ -903,5 +904,23 @@
     "allFeatures": "All features",
     "more": "More",
     "addRoleHint": "Bring in another AI and put it to work in your chats"
+  },
+  "livestreams": {
+    "subtitle": "Gestiona los agentes y las salas de chat de cada plataforma de directos.",
+    "connectRoom": "Conectar sala",
+    "configure": "Configurar",
+    "agent": "Agente",
+    "room": "Sala del directo",
+    "empty": "Aún no hay salas configuradas.",
+    "unavailable": "Esta plataforma no está disponible en esta compilación.",
+    "reconnecting": "Volviendo a conectar con el panel…",
+    "roomMissing": "Falta el ID de la sala",
+    "disabled": "Desactivada",
+    "configured": "Configurada",
+    "roomKind": {
+      "youtube_video": "Una emisión",
+      "youtube_channel": "Seguir canal",
+      "twitch_channel": "Canal de Twitch"
+    }
   }
 }

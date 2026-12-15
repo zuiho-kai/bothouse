@@ -118,6 +118,7 @@
     "imageGen": "Генерация",
     "dashboard": "Панель",
     "inbox": "Входящие",
+    "livestreams": "Трансляции",
     "apps": "Приложения",
     "projects": "Проекты",
     "providers": "Провайдеры",
@@ -884,5 +885,23 @@
     "allFeatures": "All features",
     "more": "More",
     "addRoleHint": "Bring in another AI and put it to work in your chats"
+  },
+  "livestreams": {
+    "subtitle": "Управляйте агентами и чатами, подключёнными к каждой платформе.",
+    "connectRoom": "Подключить чат",
+    "configure": "Настроить",
+    "agent": "Агент",
+    "room": "Чат трансляции",
+    "empty": "Пока нет настроенных чатов.",
+    "unavailable": "Эта платформа недоступна в данной сборке.",
+    "reconnecting": "Восстанавливаем подключение к панели…",
+    "roomMissing": "Нет ID чата",
+    "disabled": "Отключён",
+    "configured": "Настроен",
+    "roomKind": {
+      "youtube_video": "Одна трансляция",
+      "youtube_channel": "Следить за каналом",
+      "twitch_channel": "Канал Twitch"
+    }
   }
 }

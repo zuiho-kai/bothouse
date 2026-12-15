@@ -8,9 +8,10 @@ import { isZhLang, wizardTexts } from './texts';
 
 const redirectURL = 'http://localhost:17563/twitch/callback';
 
-export default function TwitchSetup({ lang, projects, onBack }: {
+export default function TwitchSetup({ lang, projects, initialProject, onBack }: {
   lang: string;
   projects: { name: string; label: string }[] | null;
+  initialProject?: string;
   onBack: () => void;
 }) {
   const T = wizardTexts(lang);
@@ -26,7 +27,8 @@ export default function TwitchSetup({ lang, projects, onBack }: {
   const [busy, setBusy] = useState<'signin' | 'check' | 'save' | 'restart' | ''>('');
   const [error, setError] = useState('');
   const [restartRequested, setRestartRequested] = useState(false);
-  const role = chosenRole || (projects?.length === 1 ? projects[0].name : '');
+  const defaultProject = projects?.find(({ name }) => name === initialProject)?.name ?? (projects?.length === 1 ? projects[0].name : '');
+  const role = chosenRole || defaultProject;
   const oauthID = oauth?.oauth_id;
   const authorizeURL = oauth?.code === 'pending' ? oauth.authorize_url : undefined;
   const pending = oauth?.code === 'pending' || oauth?.code === 'checking';

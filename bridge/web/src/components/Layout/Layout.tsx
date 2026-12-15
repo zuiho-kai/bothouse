@@ -6,6 +6,7 @@ import MobileNav from './MobileNav';
 import { getImageGen } from '@/api/imagegen';
 import { cn } from '@/lib/utils';
 import { KeyRequestPrompt } from '@/pages/KeyRequest/KeyRequestPrompt';
+import { useTranslation } from 'react-i18next';
 
 const EMBED_STORAGE_KEY = 'bothouse_desktop_embed';
 
@@ -16,7 +17,7 @@ interface SubTab {
 
 // #2739: the desktop rail's pages and their tabs. One name per page, the same name the page
 // shows and the management nav uses; each page under exactly one rail entry.
-function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string; tabs: SubTab[] } | null {
+function subHeaderFor(pathname: string, imageGenReady: boolean, livestreamLabel: string): { title: string; tabs: SubTab[] } | null {
   const under = (...paths: string[]) => paths.some((p) => pathname === p || pathname.startsWith(`${p}/`));
   if (under('/roles', '/library', '/sessions', '/usage')) {
     return {
@@ -38,13 +39,14 @@ function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string
       ],
     };
   }
-  if (under('/system', '/features', '/apps', '/providers', '/models', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
+  if (under('/system', '/features', '/apps', '/livestreams', '/providers', '/models', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
     return {
       title: '设置',
       tabs: [
         { label: '系统', to: '/system' },
         { label: '功能开关', to: '/features' },
         { label: '聊天平台', to: '/apps' },
+        { label: livestreamLabel, to: '/livestreams' },
         { label: '模型', to: '/models' },
         { label: '服务商', to: '/providers' },
         { label: '桌宠与插件', to: '/plugins' },
@@ -59,6 +61,7 @@ function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string
 }
 
 export default function Layout() {
+  const { t } = useTranslation();
   const { pathname } = useLocation();
   const [params] = useSearchParams();
   const isSetup = pathname === '/setup';
@@ -87,7 +90,7 @@ export default function Layout() {
     if (isDesktopEmbed) getImageGen().then((s) => setImageGenReady(s.status === 'ready')).catch(() => {});
   }, [isDesktopEmbed]);
 
-  const subHeader = isDesktopEmbed ? subHeaderFor(pathname, imageGenReady) : null;
+  const subHeader = isDesktopEmbed ? subHeaderFor(pathname, imageGenReady, t('nav.livestreams')) : null;
   // Page transitions replay per section, not per param: keying by the full pathname would
   // remount /chat/:name-style pages on every in-section switch and drop drafts.
   const section = pathname.split('/')[1];

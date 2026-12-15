@@ -18,7 +18,7 @@ import ConnectedPlatforms from './ConnectedPlatforms';
  * Twitch can also be configured and enabled from its setup page.
  */
 export default function AppList() {
-  const { i18n } = useTranslation();
+  const { i18n, t } = useTranslation();
   const T = appTexts(i18n.language || 'en');
   const [modules, setModules] = useState<PlatformModule[]>([]);
   const [configured, setConfigured] = useState(0);
@@ -70,6 +70,7 @@ export default function AppList() {
         description={T.subtitle}
         actions={
           <>
+            <Link to="/livestreams" className="rounded-control px-3 py-2 text-sm font-medium text-accent-text hover:underline focus-visible:outline-none focus-visible:shadow-ui-ring">{t('nav.livestreams')}</Link>
             {configured > 0 && <Badge variant="outline">{T.configuredCount(configured)}</Badge>}
             <Button variant="secondary" size="sm" onClick={() => { setRefreshKey((n) => n + 1); fetchData(); }} disabled={loading}>
               <RotateCw size={14} className={loading ? 'animate-spin' : ''} />
