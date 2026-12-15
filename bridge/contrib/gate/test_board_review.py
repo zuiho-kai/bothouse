@@ -538,6 +538,16 @@ class GoalClosure(unittest.TestCase):
         self.assertEqual(self.board.item_by_id(47)['depends_on'], [9])
         self.assertNotIn('whole_task', self.board.item_by_id(47))
 
+    def test_manual_dependency_chain_is_not_a_dispatch_group(self):
+        self.board._write([dict(id=8), dict(id=9)])
+        goal = self.board.add('长期推进', '-', '在做', 'lead', chat='room:main', goal=True)
+        self.board.set_depends(goal, [8])
+        self.board.set_depends(goal, [9])
+        item = self.board.item_by_id(goal)
+        self.assertEqual(item['goal_steps'], [8, 9])
+        self.assertEqual(item['depends_on'], [9])
+        self.assertFalse(item.get('whole_task'))
+
 
 class AutoCloseSimple(unittest.TestCase):
     """用户 2026-11-04 23:2x「小活交回时，只要检查都过了就自动收口，大活才需要人看」。"""
