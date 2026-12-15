@@ -43,6 +43,8 @@ type pendingReport struct {
 	WorkModel     string       `json:"work_model,omitempty"`
 	WholeAttempt  time.Time    `json:"whole_attempt,omitempty"`
 	Closure       *goalReceipt `json:"closure,omitempty"`
+	ReviewRetryAt time.Time    `json:"review_retry_at,omitzero"`
+	ReviewCheck   string       `json:"review_check,omitempty"`
 	GoalPending   bool         `json:"goal_pending,omitempty"`
 	finishingGoal bool
 	// A posted ask still owes a lead wake. Keep its stable timer ID and prompt
@@ -552,8 +554,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 		createdAt := rec.CreatedAt
 		wakePending := rec.Posted && rec.Wake != nil
 		held := rec.Held
-		goal := rec.Closure != nil
-		hasException := rec.Exception != ""
+		report := *rec
 		e.teamExit.mu.Unlock()
 		if held {
 			// The lead closed the item, or the work went on in a new handoff: nothing is left to accept (#1378).
@@ -565,10 +566,8 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			if e.settleFromTaskVerdict(k) {
 				continue
 			}
-			if goal {
-				if !hasException && time.Since(createdAt) >= leadAcceptTimeout && !e.reportWakeLive(jobID) {
-					reportAcceptanceException(e, k, "acceptance_timeout")
-				}
+			if report.Closure != nil {
+				e.recoverGoalReview(report, onlyFailed)
 				continue
 			}
 			// No verdict from the lead in time: post it as written, marked unchecked (11-09). A

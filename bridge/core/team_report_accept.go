@@ -93,6 +93,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		rec.Closure = newGoalReceipt(e, item, rec)
 		if rec.Closure != nil {
 			rec.JobID = GenerateTimerID()
+			rec.ReviewCheck = check
 		}
 	}
 	if execution, ok := ctx.Value(proactiveExecutionKey{}).(proactiveExecution); ok {
@@ -127,11 +128,14 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		}
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
 		// that did not do the work (ExecuteTimerJob switches the session before the turn).
-		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
 		if rec.Closure != nil {
+			job.OwnerOnly = true
+			job.Model = taskReviewTierModelID(*item)
 			job.Model = independentGoalModel(lead, job, rec.Closure.Worker)
 			job.ID = rec.JobID
 			job.Prompt = goalReviewPrompt(owner, rec, check)
+		} else {
+			job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
 		}
 		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
 		if refGated(item) {
@@ -144,7 +148,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		}
 		if rec.Closure != nil && job.Model == "" {
 			slog.Warn("goal acceptance needs a different model", "board", hid)
-		} else if err := lead.timerScheduler.AddJob(job); err != nil {
+		} else if err := lead.timerScheduler.addJob(job, rec.Closure != nil); err != nil {
 			slog.Error("report accept: waking the lead failed", "board_item", hid, "error", err)
 		} else {
 			queued = true

@@ -495,7 +495,7 @@ func (e *Engine) sessionKeyPlatform(sessionKey string) (Platform, string, string
 }
 
 func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
-	if followSuperseded(e, job, true) {
+	if followSuperseded(e, job, true) || e.staleGoalReview(job) {
 		return nil
 	}
 	if job.TaskReview != nil {

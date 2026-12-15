@@ -76,7 +76,7 @@ func (e *Engine) SetModelTiers(chatModel, taskModel, chatEffort, taskEffort stri
 
 // dispatchTiers are the models `th give` picks from for this role's workspace tasks: lead is the
 // role's own model (chatting, dispatching, accepting), work the ordinary-task model, hard the
-// hard-task model. They are only reported (model list); the lead scripts do the picking.
+// hard-task model. Independent goal reviews can reuse these configured choices.
 type dispatchTiers struct{ lead, work, hard string }
 
 // SetDispatchTiers records the role's dispatch tiers. work falls back to taskModel (a role that
@@ -254,7 +254,7 @@ func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey strin
 	if job.ReportID == "" || job.Model == "" {
 		return
 	}
-	if t == nil {
+	if t == nil || goalReviewJob(e, job) {
 		return acceptTurnModel(e, job, sessionKey, interactiveKey, agent)
 	}
 	now := time.Now()
