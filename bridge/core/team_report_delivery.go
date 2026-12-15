@@ -39,6 +39,7 @@ const (
 
 // pendingReport owns an undelivered handback or an accepted ask's pending lead wake.
 type pendingReport struct {
+	Closure *goalReceipt `json:"closure,omitempty"`
 	// A posted ask still owes a lead wake. Keep its stable timer ID and prompt
 	// on the source engine until the timer store durably accepts it.
 	Wake *TimerJob `json:"wake,omitempty"`

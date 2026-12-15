@@ -88,6 +88,9 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 			rec.DocumentRoot = rec.PrivateRoot
 		}
 	}
+	if !rec.Waiting && !batch && !rec.Failed {
+		rec.Closure = newGoalReceipt(e, item, rec)
+	}
 	if execution, ok := ctx.Value(proactiveExecutionKey{}).(proactiveExecution); ok {
 		rec.Authorization = &AuthorizationTurn{Project: execution.source.name, TaskID: execution.taskID, DecisionID: execution.decisionID}
 	}
@@ -121,6 +124,10 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
 		// that did not do the work (ExecuteTimerJob switches the session before the turn).
 		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
+		if rec.Closure != nil {
+			job.Model = independentGoalModel(lead, job, rec.Closure.Worker)
+			job.Prompt = goalReviewPrompt(rec, job.Prompt)
+		}
 		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
 		if refGated(item) {
 			// attachments of a task done after an original are withheld on a plain pass
@@ -130,7 +137,9 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		if batch {
 			job.Prompt += "\n这是分批交回：只验本批交付，放行不会关卡；任务和工作区保留，最终交回后才结束整件活。\n"
 		}
-		if err := lead.timerScheduler.AddJob(job); err != nil {
+		if rec.Closure != nil && job.Model == "" {
+			slog.Warn("goal acceptance needs a different model", "board", hid)
+		} else if err := lead.timerScheduler.AddJob(job); err != nil {
 			slog.Error("report accept: waking the lead failed", "board_item", hid, "error", err)
 		} else {
 			queued = true
@@ -450,6 +459,14 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if why := reportExecutionBlock(e, cp.Board, e.boardItemByID(cp.Board), cp.HeldBound); why != "" {
 		return errors.New(why)
 	}
+	if cp.Closure != nil {
+		if cp.Closure.Reviewer == "" || !cp.Closure.current(e) {
+			return errors.New("goal review is missing or superseded")
+		}
+		if cp.Closure.Result == "stage" {
+			cp.Batch = true
+		}
+	}
 	ctx, err := e.turnOutputContext(cp.Authorization)
 	if err != nil {
 		return fmt.Errorf("restore report authority: %w", err)
@@ -614,7 +631,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.taskPoster().post(ctx, p, cp.Session, taskPostStage, text)
 		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
 	}
-	if !cp.Waiting {
+	if !cp.Waiting && cp.Closure == nil {
 		passer := reportPasser(e, cp.Platform, cp.PassedBy, item)
 		wakeAssignerOnPass(e, passer, chatKey, cp.Board, item, verdict, cp.Body, false, !cp.Batch)
 	}

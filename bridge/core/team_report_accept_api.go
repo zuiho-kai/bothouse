@@ -27,6 +27,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
+		Closure *goalDecision `json:"closure"`
 		Board        int    `json:"board"`
 		Action       string `json:"action"`
 		Verdict      string `json:"verdict"`
@@ -93,7 +94,12 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		// #2032: a verdict that admits it did not check the work, says the user's goal was not met,
 		// or hands the decision to someone else cannot close the task. Refuse before the verdict is
 		// recorded, so the lead's turn must finish the check, ask the question or send the work back.
-		if why := verdictGateProblemWithScope(rec, req.Verdict, req.ScopeChecked, req.Unverified); why != "" {
+		if rec != nil && rec.Closure != nil {
+			if err := checkGoalDecision(owner, rec, req.By, req.Verdict, req.Unverified, req.Closure); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+		} else if why := verdictGateProblemWithScope(rec, req.Verdict, req.ScopeChecked, req.Unverified); why != "" {
 			http.Error(w, why, http.StatusConflict)
 			return
 		}
@@ -117,7 +123,13 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	}
 	// The verdict is the task's, not one record's (#1405): kept first, so a report of this task held
 	// now or found again later (a withdrawn record put back, a second copy) settles from it too.
-	if len(engines) > 0 {
+	if rec != nil && req.Action == "pass" && rec.Closure != nil {
+		if err := storeGoalDecision(owner, rec); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
+	if len(engines) > 0 && (rec != nil || req.Action != "pass") {
 		recordTaskVerdict(engines[0].dataDir, req.Board, req.Action, storedVerdict, time.Now())
 	}
 	if rec == nil {
@@ -150,7 +162,9 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				// nudge hours later had the lead accept it again against the PR's newer head and send work the
 				// user already had back for rework (agentm #35 11-10 07:16; contrib/gate/board.py accepted).
 				// A progress report on a task waiting outside (#1378) leaves the item parked: it comes back by itself.
-				if rc.Waiting || rc.Batch {
+				if rc.Closure != nil {
+					err = finishGoalReport(owner, rc)
+				} else if rc.Waiting || rc.Batch {
 					slog.Info("report accept: progress posted; task remains open", "board_item", rc.Board, "batch", rc.Batch)
 				} else if out, cerr := owner.runLeadScript(rc.Platform+":"+rc.Chat, "board", "accepted", strconv.Itoa(rc.Board)); cerr != nil {
 					slog.Warn("report accept: closing the board item failed", "board_item", rc.Board, "error", cerr, "output", strings.TrimSpace(string(out)))
