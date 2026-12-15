@@ -1,6 +1,6 @@
 """th 回归：任务文件缺节不派；派活上板、认领工作区、开工提示只给任务文件和一条交回命令；
 交回首行自动带任务号。桥是假脚本，任务板和数据目录都在临时目录里。"""
-import datetime, hashlib, json, subprocess, sys, tempfile, unittest
+import datetime, hashlib, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1388,6 +1388,69 @@ class ThTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("机器@几点必关", r.stderr)
         self.assertEqual(self.board(), [])
+
+
+class DispatchUrgencyTest(unittest.TestCase):
+    """_dispatch：批准后的纯催办仍认批准；没批准、纯提问都不放宽（#3147）。"""
+
+    PLAN = ('[replying to 龙娘: 应该改成：\n'
+            '- 每 10 分钟主动汇总整体进度。\n'
+            '- 外部等待自动接续。]')
+    TASK = '实现整体进度每10分钟主动汇总和外部等待自动接续'
+    PUSH = '什么傻逼玩意，快速做啊，我10分钟内要看到做完'
+
+    @classmethod
+    def setUpClass(cls):
+        cls._saved = {key: os.environ.get(key) for key in
+                      ('BOTHOUSE_DATA_DIR', 'GATE_SETUP_DIR', 'CC_DATA_DIR', 'BOARD_DIR', 'CC_PROJECT')}
+        root = tempfile.mkdtemp(prefix='dispatch-urgency-')
+        for key in ('BOTHOUSE_DATA_DIR', 'GATE_SETUP_DIR', 'CC_DATA_DIR'):
+            os.environ[key] = root
+        os.environ['BOARD_DIR'] = os.path.join(root, 'team')
+        os.environ['CC_PROJECT'] = 'longniang'
+        sys.path.insert(0, str(HERE))
+        import _dispatch
+        cls.dispatcher = _dispatch
+
+    @classmethod
+    def tearDownClass(cls):
+        for key, value in cls._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    @staticmethod
+    def grams(value):
+        value = ''.join(ch for ch in value if ch.isalnum())
+        return {value[i:i + 2] for i in range(len(value) - 1)} if value else set()
+
+    @staticmethod
+    def task_text(*lines):
+        return ('## 用户原话\n' + '\n'.join(lines)
+                + '\n\n## 验收标准\n1. 做完\n\n## 停止条件\n交回\n')
+
+    def test_urgency_after_quick_approval_keeps_the_approved_plan(self):
+        words = '可以，快速去做'
+        self.assertTrue(self.dispatcher.is_approval(words))
+        turns = [(words, self.PLAN, 'longniang', ''), (self.PUSH, '', 'longniang', '')]
+        mode, source = self.dispatcher.check(
+            self.task_text(words, self.PUSH), self.TASK, turns, self.grams)
+        self.assertEqual(mode, 'execute')
+        self.assertIn('每 10 分钟主动汇总整体进度', source)
+
+    def test_urgency_without_an_approval_is_not_execution(self):
+        turns = [(self.PUSH, '', 'longniang', '')]
+        self.assertEqual(self.dispatcher.request_index(turns), 0)
+        with self.assertRaises(ValueError):
+            self.dispatcher.check(self.task_text(self.PUSH), self.TASK, turns, self.grams)
+
+    def test_a_pure_question_stays_read_only(self):
+        words = '你为什么还没改好'
+        self.assertFalse(self.dispatcher.is_approval(words))
+        self.assertEqual(self.dispatcher.scope(words), 'read')
+        self.assertEqual(self.dispatcher.request_index([(words, '', 'longniang', '')]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

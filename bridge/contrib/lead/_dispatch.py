@@ -70,6 +70,9 @@ def human_turns(chat, start, *, with_identity=False):
 
 
 APPROVAL = re.compile(r'(?:go|ok|做吧?|可以|行|好|上|搞|开工|继续|都做|就这么做)[。！! ]*', re.I)
+# 「可以，快速去做」是批准加催办，旧 APPROVAL 只认全句「可以」（#3147）。
+APPROVAL_QUICK = re.compile(
+    r'^(?:可以|行|好|ok|go)[，,]\s*(?:快速|赶快|马上|赶紧|尽快)?(?:去)?(?:做|办|搞|执行|开始)[啊吧。！!\s]*$', re.I)
 READ = re.compile(r'查|看|找|分析|调查|解释|评估|对比|比较|核对|排查|研究|复盘|为什么|怎么回事|原因|方案|只读|读日志|inspect|investigate|explain', re.I)
 ACTION = re.compile(r'安排开发|(?:另交|交付)(?:一份|一个)?新文件|合并|合入|修改|改成|改为|改下|改一下|修复|修好|修正|解决|修补|堵住|更新|写入|写进|添加|新增|补上|实现|调整|安装|重建|重启|部署|上线|删除|替换|优化|执行|创建|制作|生成|发布|提交|运行|启动|开机|下线|关闭|关掉|换上|压低|清理?|改|修|写|做|加|跑|\b(?:fix|change|update|implement|deploy|create|remove|merge)\b', re.I)
 # 用户批的是一份要落地的方案（「做」）：方案里写「复用已有结果」「合入」这类改动，就是执行；
@@ -311,7 +314,8 @@ CANCEL = re.compile(r'(?:取消|作废|算了|不做了|别做了|先别做|先�
 
 
 def is_approval(words):
-    return bool(APPROVAL.fullmatch(words) or _approve.approval_only(words)
+    return bool(APPROVAL.fullmatch(words) or APPROVAL_QUICK.fullmatch(words)
+                or _approve.approval_only(words)
                 or BARE_REQUEST.fullmatch(imperative(words)))
 
 
@@ -321,16 +325,35 @@ PROGRESS = re.compile(
 SELF_ASSIGNMENT = re.compile(r'(?:为什么你(?:排|派)[，,])?你(?:自己|亲自)做[啊吧]?(?:[，,](?:这种事情)?别让[他她]做)?[。！!]*')
 # 「修好了，你再试试」是让人重试同一件事，不改批准内容，也不该把之前的批准作废。
 RETRY = re.compile(r'(?:已)?(?:修好|改好|弄好|好)?了?[，,。！!\s]*(?:你)?(?:再|重)(?:试|试试|试一次|派|派一次|发|发一次|跑|跑一下)(?:吧|啊)?[。！!\s]*')
+# 纯催办/要结果的短句：整句匹配才跳过，带新要求的长句不能被吞（#3147）。
+_URGE = r'(?:快速|赶紧|赶快|马上|立刻|尽快|快点|抓紧)'
+_PUSH_DONE = r'(?:做完|看到|完成|搞定)'
+PUSH = re.compile(
+    r'(?:[^，,。；;！？!?\n]{0,12}[，,]\s*)?'  # 前面可以带一句骂/感叹
+    r'(?:'
+    + _URGE + r'(?:点|点儿)?(?:去|开始)?(?:做|干|搞|办|修|完成)(?:一下|一遍)?(?:啊|吧|呀|了|没)?'
+    r'(?:[，,]\s*(?:我)?\d+\s*分钟内?[^，,。；;！？!?\n]*' + _PUSH_DONE + r')?'
+    r'|(?:我)?\d+\s*分钟内?[^，,。；;！？!?\n]*' + _PUSH_DONE +
+    r'|(?:做完|搞定|完成)(?:啊|吧|了|没)?[。！!]*'
+    r')'
+    r'(?:[，,]\s*(?:我)?\d+\s*分钟内?[^，,。；;！？!?\n]*' + _PUSH_DONE + r')?'
+    r'[。！!，,\s]*')
 
 
 def request_index(turns):
+    # 最新一句是纯催办时，它只表示「快点」，本身不是派活来源：往回找到最近一次批准。
+    # 其它消息仍按老规矩，遇到新要求就停，避免借用别的事项的同意。
+    pushed = bool(turns and PUSH.fullmatch(turns[-1][0] or ''))
     for index in range(len(turns) - 1, -1, -1):
         words, _, project = turns[index][:3]
         if not words or project != turns[-1][2] or CANCEL.search(words) or NEGATIVE.search(words):
             break
         if is_approval(words):
             return index
-        if not (PROGRESS.fullmatch(words) or SELF_ASSIGNMENT.fullmatch(words) or RETRY.fullmatch(words)):
+        if pushed:
+            continue
+        if not (PROGRESS.fullmatch(words) or SELF_ASSIGNMENT.fullmatch(words) or RETRY.fullmatch(words)
+                or PUSH.fullmatch(words)):
             break
     return len(turns) - 1
 
