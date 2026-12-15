@@ -1370,8 +1370,12 @@ func emitMessageEvent(e *Engine, msg *Message) {
 		return
 	}
 	trig := turnTriggerOf(msg)
-	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": trig,
-		"human": msg.steersWork() && trig == TurnTriggerUser})
+	human := msg.steersWork() && trig == TurnTriggerUser
+	data := map[string]any{"user": msg.UserName, "trigger": trig, "human": human}
+	if human && msg.Reference != nil && msg.Reference.ID != "" && msg.Reference.Full != "" {
+		data["reply_digest"] = taskRequestDigest(msg.Reference.Full)
+	}
+	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, data)
 }
 
 // emitQueuedHumanMessageEvent puts a person's message on the event stream when the busy session
@@ -1396,6 +1400,9 @@ func (e *Engine) emitQueuedHumanMessageEvent(q *queuedMessage) {
 	}
 	data := map[string]any{"user": q.userName, "trigger": TurnTriggerUser, "human": true, "queued": true,
 		"request_digest": taskRequestDigest(q.content)}
+	if q.reference != nil && q.reference.ID != "" && q.reference.Full != "" {
+		data["reply_digest"] = taskRequestDigest(q.reference.Full)
+	}
 	if q.messageID != "" {
 		data["msg_id"] = q.messageID
 	}
