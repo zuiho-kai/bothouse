@@ -76,6 +76,31 @@ class DispatchTest(unittest.TestCase):
         self.assertIn('板块相对强弱', got)
         self.assertNotIn('gpt-6.3-astra', got)
 
+    def test_numeric_reply_narrows_one_verified_plan(self):
+        words = '尽快12题'
+        reply = '[replying to bot: **我的建议：拿缓存方案做对照。** 直接拿缓存方案跑 200 道题，比最终准确率。]'
+        title = '跑缓存方案对照12题，比最终准确率'
+        turn = (words, reply, 'longniang', '', True)
+        mode, source = _dispatch.check(task_text(words), title, [turn], grams)
+        self.assertEqual(mode, 'execute')
+        self.assertIn('12 道题', source)
+        self.assertNotIn('200', source)
+        with self.assertRaises(ValueError):
+            _dispatch.check(task_text(words), title.replace('12', '200'), [turn], grams)
+        with self.assertRaises(ValueError):
+            _dispatch.check(task_text(words), title, [(*turn[:-1], False)], grams)
+
+    def test_polite_repair_then_run_the_verified_plan(self):
+        words = '缓存能不能赶紧修一下，尽快，，接着跑'
+        reply = '[replying to bot: 用 12 道题：\n\n- 性能对照\n- 正确率对照\n\n要跑吗？]'
+        title = '修复缓存，再跑12题性能对照和正确率对照'
+        mode, _ = _dispatch.check(task_text(words), title, [(words, reply, 'longniang', '', True)], grams)
+        self.assertEqual(mode, 'execute')
+        for refusal in ('缓存能不能赶紧修一下？', '缓存能不能修一下，不要执行，接着跑',
+                        '「缓存能不能赶紧修一下，接着跑」', '缓存能不能修一下，接着跑？'):
+            with self.subTest(refusal=refusal), self.assertRaises(ValueError):
+                _dispatch.check(task_text(refusal), title, [(refusal, reply, 'longniang', '', True)], grams)
+
     def test_a_later_progress_question_keeps_the_approval(self):
         turns = [('可以', REPLY, 'longniang', ''), ('回放结果怎么样', '', 'longniang', '')]
         mode, source = _dispatch.check(task_text('可以', '回放结果怎么样'), TASK, turns, grams)

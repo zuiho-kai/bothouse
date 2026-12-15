@@ -60,7 +60,8 @@ def human_turns(chat, start, *, with_identity=False):
                     reply, words = '', ''
                 else:
                     reply, words = _source.reply_parts(body.strip())
-                turns.append((words.strip(), reply, event.get('project'), notice_topic(body) if not reply else ''))
+                verified_reply = bool(reply and digest(reply) == meta.get('reply_digest'))
+                turns.append((words.strip(), reply, event.get('project'), notice_topic(body) if not reply else '', verified_reply))
                 if with_identity:
                     identities.append((chat, event.get('project'), event['time'], meta.get('user'), event.get('request_digest')))
     if not with_identity:
@@ -210,7 +211,7 @@ def proposal(reply):
 def same_subject(source, task, grams):
     def topics(value):
         return grams(re.sub(r'建议|帮我|请你|一下|直接|只读|问题|这个|那个|要求|然后|先把|不要|不能|用户|一个|把|将|给|请|你', ' ', ACTION.sub(' ', READ.sub(' ', value))))
-    left, right = topics(source), topics(task)
+    left, right = topics(source.replace('排单', '派单')), topics(task.replace('排单', '派单'))
     common = left & right
     return source == task or bool(common and (min(len(left), len(right)) == 1 or len(common) >= 2))
 
@@ -383,6 +384,52 @@ def request_index(turns):
     return len(turns) - 1
 
 
+COUNT = r'(?P<count>[1-9]\d*)\s*(?:道|个|条)?\s*(?P<unit>题|样本|案例|用例)'
+SAMPLE_REQUEST = re.compile(r'(?:' + _URGE + r'\s*(?:跑|测|做)?|跑|测|做)\s*' + COUNT + r'[。！!]*')
+SEQUENCE = re.compile(r'^(?P<head>[^，,。；;\n]+?)(?:[，,][^，,。；;\n]*)*[，,。；;]\s*(?:然后|接着|再)\s*(?P<tail>跑|测|运行|执行)[一下吧啊。！!\s]*$')
+POLITE_ACTION = re.compile(r'^(?P<object>[^，,。；;?!？!\n]*?)(?:能不能|可不可以)\s*(?P<action>(?:' + _URGE + r')?\s*(?:修复|修|改|修改|调整|补上|更新|处理)[^，,。；;?!？!\n]*?)$')
+
+
+def bound_reply_request(words, reply, task, draft, grams):
+    own = re.sub(r'能不能|可不可以', '', words)
+    if not reply or QUOTED.search(words) or REPORT.search(words) or CANCEL.search(words) or NEGATIVE.search(own):
+        return ''
+    body = reply_body(reply)
+    if ALTERNATIVES.search(body) or body.endswith(('…', '（你自己的上一条，已在上文）')):
+        return ''
+    sample = SAMPLE_REQUEST.fullmatch(words)
+    if sample:
+        requested = int(sample['count'])
+        sizes = [size for size in re.finditer(COUNT, body) if size['unit'] == sample['unit']]
+        if len(sizes) != 1 or requested > int(sizes[0]['count']):
+            return ''
+        start = body.rfind('\n', 0, sizes[0].start()) + 1
+        end = body.find('\n', sizes[0].end())
+        line = body[start:end if end >= 0 else len(body)]
+        if scope(line.replace('**', '')) != 'execute' or not same_subject(line, task, grams):
+            return ''
+        counts = {int(size['count']) for size in re.finditer(COUNT, draft) if size['unit'] == sample['unit']}
+        if counts != {requested}:
+            raise ValueError('派活标题或验收的题量与这次真人指定的题量不一致')
+        return line[:sizes[0].start('count') - start] + sample['count'] + line[sizes[0].end('count') - start:]
+    sequence = SEQUENCE.fullmatch(words)
+    if not sequence or re.search(r'[?？]|为什么|怎么|如果|假如|要是|先别|不要|仅讨论|只问', words):
+        return ''
+    polite = POLITE_ACTION.fullmatch(sequence['head'])
+    if not polite or QUESTION.search(polite['object'] + polite['action']):
+        return ''
+    first = polite['object'] + re.sub(r'^' + _URGE, '', polite['action'].strip())
+    bullets = [line for line in body.splitlines() if re.match(r'^\s*[-*•]\s', line)]
+    plan = '\n'.join((body.split('\n\n', 1)[0], *bullets))
+    if not bullets or not re.search(COUNT, plan) or not same_subject(first, task, grams) or not same_subject(plan, task, grams):
+        return ''
+    expected = {(size['unit'], int(size['count'])) for size in re.finditer(COUNT, plan)}
+    actual = {(size['unit'], int(size['count'])) for size in re.finditer(COUNT, draft)}
+    if expected != actual:
+        raise ValueError('派活标题或验收的题量与这次真人回复的计划不一致')
+    return first + '\n' + sequence['tail'] + '已回复的计划：\n' + plan.strip()
+
+
 def check(text, task, turns, grams, short=''):
     if not turns or not _source.is_user('用户', turns[-1][0]):
         raise ValueError('没有可核实的本轮真人正文，图片、点名和内部建议不能派活')
@@ -393,11 +440,14 @@ def check(text, task, turns, grams, short=''):
     head = imperative(latest)
     request = turns[request_index(turns)]
     approved = is_approval(request[0])
-    if not approved and scope(latest) != 'execute' and not REDIRECT.match(latest):
+    draft = '\n'.join((task, short or '', _approve.section(text, '验收标准')))
+    verified_reply = len(context) > 1 and context[1] is True
+    bound = bound_reply_request(latest, reply, task, draft, grams) if not approved and verified_reply else ''
+    if not approved and not bound and scope(latest) != 'execute' and not REDIRECT.match(latest):
         found = approval_by_subject(turns, task, grams)
         if found is not None:
             request, approved = turns[found], True
-    source = proposal(request[1]) if approved else (head or latest)
+    source = proposal(request[1]) if approved else (bound or head or latest)
     if approved and not source:
         raise ValueError('短答没有指向可核实的具体提议')
     if len(re.findall(r'^#+\s*用户原话\s*$', text, re.M)) != 1:
@@ -422,7 +472,7 @@ def check(text, task, turns, grams, short=''):
         raise ValueError('原话末条与所属频道最新真人正文不一致')
     if approved and request[0] not in cited:
         raise ValueError('被批准的那句话不在用户原话里，请照抄')
-    mode = scope(source, approved)
+    mode = 'execute' if bound else scope(source, approved)
     target = referenced_change(latest, reply, context[0] if context else '', task, grams) if not approved else None
     if target and not re.match(r'^(?:只读|调查|查明|核对|分析|看看)', task):
         mode, source = 'execute', latest + '\n指代对象：' + target
@@ -434,7 +484,7 @@ def check(text, task, turns, grams, short=''):
         clauses = re.split(r'(?:[，,；;。\n]|并且|并|顺便|同时|以及)\s*(?=' + ACTION.pattern + ')', task)
         if any(not same_subject(source, clause, grams) for clause in clauses):
             raise ValueError('派活包含未匹配到已批准清单的动作，请分开核对')
-    check_allocation(source, '\n'.join((task, short or '', _approve.section(text, '验收标准'))))
+    check_allocation(source, draft)
     if mode == 'read':
         draft = task + '\n' + text.replace(quote, '', 1)
         if not READ.search(task) or ACTION.search(NEGATIVE.sub('', draft)):
