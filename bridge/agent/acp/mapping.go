@@ -114,6 +114,41 @@ func mapAgentMessageChunk(sessionID string, update json.RawMessage) []core.Event
 	return nil
 }
 
+type acpHookExecution struct {
+	phase    string
+	decision string
+}
+
+func (h acpHookExecution) stopBlock() bool {
+	return strings.EqualFold(h.phase, "stop") && strings.EqualFold(h.decision, "block")
+}
+
+// parseACPHookExecution recognizes lifecycle-hook telemetry. It is not a tool
+// call: a Stop hook runs after the assistant's candidate reply and can reject
+// that draft without any tool boundary in the conversation.
+func parseACPHookExecution(params json.RawMessage) (acpHookExecution, bool) {
+	var wrap struct {
+		Update json.RawMessage `json:"update"`
+	}
+	if json.Unmarshal(params, &wrap) != nil || len(wrap.Update) == 0 {
+		return acpHookExecution{}, false
+	}
+	var u struct {
+		SessionUpdate string         `json:"sessionUpdate"`
+		Meta          map[string]any `json:"_meta"`
+	}
+	if json.Unmarshal(wrap.Update, &u) != nil || (u.SessionUpdate != "tool_call" && u.SessionUpdate != "tool_call_update") {
+		return acpHookExecution{}, false
+	}
+	eventType, _ := u.Meta["cognition.ai/eventType"].(string)
+	if eventType != "hook_execution" {
+		return acpHookExecution{}, false
+	}
+	phase, _ := u.Meta["cognition.ai/phase"].(string)
+	decision, _ := u.Meta["cognition.ai/decision"].(string)
+	return acpHookExecution{phase: phase, decision: decision}, true
+}
+
 func mapToolCall(sessionID string, update json.RawMessage) []core.Event {
 	var u struct {
 		ToolCallID string          `json:"toolCallId"`
