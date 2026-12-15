@@ -1028,6 +1028,42 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.goal_row(4).get('ws'), 'test:901')
         self.assertEqual(len(self.timers()), initial + 3)
 
+    def test_ready_keeps_original_routing_and_refreshes_sibling_version(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]['ask']['at']
+        plan = {'blocked': '确定列表接口分页大小', 'steps': [
+            {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]}
+        result = self.th('steps', '--id', nid, '--at', stamp, '--file', '-', stdin=json.dumps(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.th('again', nid, '分页大小 20').returncode, 0)
+        self.hooks("def pick_project(path, task):\n    return 'second'\n")
+        self.env['CC_PROJECT'] = 'other'
+        (self.root / 'pool.json').write_text(json.dumps({'pool': [{'id': '901', 'open': 0}]}))
+        result = self.th('ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for number in (1, 3):
+            step = self.goal_row(number)
+            self.assertEqual(step['dispatcher'], 'lead-proj')
+            self.assertFalse(step.get('executor'))
+            self.assertFalse(step.get('step_pending'))
+            self.assertTrue(step.get('ws'))
+
+    def test_automatic_step_inherits_fixed_worker_without_reassigning_owner(self):
+        self.hooks("def pick_project(path, task):\n    return 'second'\n")
+        _, nid = self.asked()
+        stamp = self.board()[0]['ask']['at']
+        plan = {'blocked': '确定列表接口分页大小', 'steps': [
+            {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]}
+        result = self.th('steps', '--id', nid, '--at', stamp, '--file', '-', stdin=json.dumps(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.env['CC_PROJECT'] = 'other'
+        (self.root / 'pool.json').write_text(json.dumps({'pool': [{'id': '901', 'open': 0}]}))
+        result = self.th('ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item = self.goal_row(3)
+        self.assertEqual((item['executor'], item['dispatcher']), ('second', 'lead-proj'))
+        self.assertTrue(item.get('ws'))
+
     def test_local_steps_stop_and_unknown_dependencies_survive_rescan(self):
         _, nid = self.asked()
         stamp = self.board()[0]['ask']['at']

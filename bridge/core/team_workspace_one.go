@@ -173,7 +173,11 @@ func (e *Engine) endWorkspaceTask(chat, sessionKey, kind string, hid int, body s
 	}
 	switch kind {
 	case team.ExitKindReport:
-		if why, after, ok := team.WaitExternalFor(hid, body, time.Now()); ok {
+		now := time.Now()
+		if why, after, ok := team.WaitExternalFor(hid, body, now); ok {
+			if !team.HasWaitSchedule(body, why, now) && !waitsBridgeRestart.MatchString(why) {
+				after = 0
+			}
 			// blocked outside: paused as 「等外部」 with a retry time instead of 「已交回待验收」; the
 			// workspace is freed and nothing wakes it before then (team_wait_external.go)
 			runner.parkWaitingExternal(chat, hid, why, after, team.PullRequestLinks(body))
