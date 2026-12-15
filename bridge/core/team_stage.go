@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,12 @@ var stageRules = []struct {
 	{regexp.MustCompile(`(?:测试|验证)失败`), MsgStageCheckFailed},
 	{regexp.MustCompile(`连接失败|暂时连不上`), MsgStageConnection},
 	{regexp.MustCompile(`(?:已(?:经)?合(?:入|并|进|到| PR)|合并已完成|合并成功)`), MsgStageMerged},
+	{regexp.MustCompile(`新版(?:本)?已(?:经)?(?:接管|生效|启用)|(?:本机|本地|安装|装机|部署)(?:已(?:经)?)?(?:安装)?生效|已(?:经)?在本机生效`), MsgStageEffective},
+	{regexp.MustCompile(`已(?:经)?(?:安装|装好|装到本机)|安装(?:已)?完成`), MsgStageInstalled},
+	{regexp.MustCompile(`(?:回归(?:测试|检查)?|隔离测试)(?:已)?(?:全(?:部)?|均|都)?通过`), MsgStageRegression},
+	{regexp.MustCompile(`(?:独立|非作者)(?:隔离)?(?:实测|走查|验证)(?:已)?(?:全部|均)?通过`), MsgStageIndependentPass},
+	{regexp.MustCompile(`(?:实测|实际入口走查)(?:已)?(?:全部|均)?通过`), MsgStageVerified},
+	{regexp.MustCompile(`已恢复(?:处理|运行|连接|正常)|(?:连接|授权|服务)已恢复`), MsgStageResumed},
 	{regexp.MustCompile(`(?:初稿|草稿|对比稿)(?:已(?:经)?)?(?:保存|交付|写完|写好|完成|生成)|已(?:写好|交付|生成)(?:初稿|草稿|对比稿)`), MsgStageDraft},
 	{regexp.MustCompile(`已(?:经)?(?:查完|整理完|汇总完|收齐)(?:了)?(?:清单|样本|资料|材料|数据|证据)|(?:清单|样本|资料|材料|数据|证据)已(?:经)?(?:查完|整理完|汇总完|收齐)`), MsgStagePrepared},
 	{regexp.MustCompile(`(?:问题|故障|异常)已(?:经)?复现|已(?:经)?复现(?:了)?(?:问题|故障|异常)`), MsgStageReproduced},
@@ -31,20 +38,53 @@ var stageRules = []struct {
 
 var uncertainStage = regexp.MustCompile(`不会|尚未|没有|还没|未能|并非|不是|如果|假如|计划|预计|准备|等到|能否|是否|[?？]|^(?:在做：|Bash |Read |Exec |\[report\]|\[ask\])`)
 
-func workspaceStage(text string) MsgKey {
+type stageFact struct {
+	Stage MsgKey `json:"stage"`
+	Count int    `json:"count,omitempty"`
+}
+
+var stageCount = regexp.MustCompile(`(?:^|[^0-9/])([1-9][0-9]{0,5})项(?:隔离)?(?:回归(?:测试|检查)?|测试|用例|检查)(?:已)?(?:全(?:部)?|均|都)?通过`)
+var stageNonFact = regexp.MustCompile(`(?:通过|生效|合入|合并)(?:之后|后|前|时|才|的话)|(?:待确认|将要|即将|等到|确认是否|并未|还未|尚不|未曾|未确认|要是|假设|打算|预期|争取|希望|仅当|不能算|不代表)`)
+var stageInternal = regexp.MustCompile(`^(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做：|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞)`)
+
+func workspaceFacts(text string) []stageFact {
 	text = followQuoted.ReplaceAllString(StripCode(text), " ")
-	if strings.HasPrefix(text, "推了分支 ") || strings.HasPrefix(text, "后台在跑 ") || strings.HasPrefix(text, "在做：") || strings.HasPrefix(text, "Bash ") {
-		return ""
+	if stageInternal.MatchString(firstPlainLine(text)) {
+		return nil
 	}
+	var facts []stageFact
 	for _, part := range strings.FieldsFunc(text, func(ch rune) bool { return strings.ContainsRune("。；！\n", ch) }) {
-		if uncertainStage.MatchString(part) || stageRetry.MatchString(part) {
+		part = strings.TrimSpace(part)
+		if followSkip.MatchString(part) || stageInternal.MatchString(part) {
 			continue
 		}
-		for _, rule := range stageRules {
-			if rule.pattern.MatchString(part) {
-				return rule.stage
+		for _, clause := range strings.FieldsFunc(part, func(ch rune) bool { return ch == '，' || ch == ',' }) {
+			clause = strings.Join(strings.Fields(clause), "")
+			if uncertainStage.MatchString(clause) || stageNonFact.MatchString(clause) || strings.Contains(clause, "之前") || strings.Contains(clause, "此前") || strings.Contains(clause, "曾经") {
+				continue
+			}
+			count := 0
+			if match := stageCount.FindStringSubmatch(clause); match != nil {
+				count, _ = strconv.Atoi(match[1])
+				facts = append(facts, stageFact{MsgStageCounted, count})
+			}
+			for _, rule := range stageRules {
+				if !rule.pattern.MatchString(clause) || rule.stage != MsgStageResumed && stageRetry.MatchString(part) || rule.stage == MsgStageRegression && count != 0 {
+					continue
+				}
+				if rule.stage == MsgStageInstalled && strings.Contains(clause, "生效") || rule.stage == MsgStageVerified && (strings.Contains(clause, "独立") || strings.Contains(clause, "非作者")) {
+					continue
+				}
+				facts = append(facts, stageFact{Stage: rule.stage})
 			}
 		}
+	}
+	return facts
+}
+
+func workspaceStage(text string) MsgKey {
+	if facts := workspaceFacts(text); len(facts) != 0 {
+		return facts[0].Stage
 	}
 	return ""
 }
