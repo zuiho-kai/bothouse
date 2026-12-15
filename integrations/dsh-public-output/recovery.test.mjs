@@ -42,6 +42,35 @@ test('unknown original failure is distinct from finalization and cannot copy arb
   }
 });
 
+test('INVALID_REQUEST preserves scrubbed distinction between image/payload overflow and general parameter rejections',async()=>{
+  const tooMany=finish(await collect(guard(options,()=>failed('INVALID_REQUEST',{
+    status:400,
+    message:'400 Too many images in a single chat request (17 provided, maximum 16 allowed). (request id: PRIVATE_REQ_1)',
+  }),noFinalizer))).failure;
+  assert.equal(tooMany.code,'INVALID_REQUEST');
+  assert.equal(tooMany.status,400);
+  assert.match(tooMany.message,/请求图片数量超出模型单次上限/);
+  assert.equal(JSON.stringify(tooMany).includes('PRIVATE'),false);
+  assert.equal(JSON.stringify(tooMany).includes('Too many images'),false);
+
+  const payload=finish(await collect(guard(options,()=>failed('INVALID_REQUEST',{
+    status:413,
+    message:'PRIVATE payload too large body',
+  }),noFinalizer))).failure;
+  assert.equal(payload.code,'INVALID_REQUEST');
+  assert.equal(payload.status,413);
+  assert.match(payload.message,/请求体超出模型容量上限/);
+  assert.equal(JSON.stringify(payload).includes('PRIVATE'),false);
+
+  for (const raw of ['400 Unsupported temperature parameter (PRIVATE_TEMP)', '400 Invalid tool schema (PRIVATE_SCHEMA)']) {
+    const general=finish(await collect(guard(options,()=>failed('INVALID_REQUEST',{status:400,message:raw}),noFinalizer))).failure;
+    assert.equal(general.code,'INVALID_REQUEST');
+    assert.match(general.message,/上游拒绝请求参数/);
+    assert.doesNotMatch(general.message,/图片数量|请求体超出|上下文超出/);
+    assert.equal(JSON.stringify(general).includes('PRIVATE'),false);
+  }
+});
+
 test('typed thrown errors retain retry fields but never their cause or message',async()=>{
   const err=Object.assign(new Error('PRIVATE'),{code:'RATE_LIMIT',failure:{code:'RATE_LIMIT',message:'PRIVATE',providerRetryAfterMs:99},cause:Error('PRIVATE')});
   const chunks=await collect(guard(options,async function*(){throw err;},noFinalizer));

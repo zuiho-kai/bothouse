@@ -1266,9 +1266,9 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 				turn.keepLeadHandoffForRetry = true
 			}
 			turn.state.mu.Unlock()
-		} else if turn.input == nil && isPromptTooLongError(errMsg) {
-			// maomao fork: the caller of runTurnWithCapacityRetry re-runs it on a fresh
-			// session (retryFreshOnPromptTooLong), or reports the error if it cannot.
+		} else if turn.input == nil && turn.toolCount == 0 && !turn.mediaAttempted && isPromptTooLongError(errMsg) {
+			// maomao fork: only before any tool/media side effect can the caller of
+			// runTurnWithCapacityRetry safely re-run the whole turn on a fresh session.
 			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonPromptTooLong, errClass, time.Time{}, ""))
 			turn.state.mu.Lock()
 			turn.state.promptTooLong, turn.state.promptTooLongQueued = errMsg, nil
