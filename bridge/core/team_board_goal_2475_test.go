@@ -10,6 +10,21 @@ import (
 	"time"
 )
 
+func TestReadyStepKeepsSnapshotUntilGuardedBind(t *testing.T) {
+	engine := NewEngine("lead", &stubAgent{}, reviewTestPlatforms(), "", LangChinese)
+	t.Cleanup(engine.cancel)
+	engine.SetDataDir(t.TempDir())
+	engine.SetTeam(t.TempDir(), "lead", true)
+	step := teamTaskBoardItem{ID: 3, Chat: "room:main", StepGoal: 2, StepPending: true, Status: "待空位"}
+	writeReviewBoard(t, engine, step)
+	if err := engine.ClaimTeamWorkspaceTask(step.Chat, "ws1", "工作区1", "lead", "prepare", step.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.boardItemByID(step.ID); got == nil || got.WS != "" || got.Bound != "" || got.Status != step.Status || !got.StepPending {
+		t.Fatalf("claim consumed pending step before dependency check: %+v", got)
+	}
+}
+
 func TestReadyStepsOnlyWakeForExplicitLiveGoal(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a shell fixture")
