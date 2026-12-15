@@ -251,19 +251,34 @@ type handoffWatchRun struct {
 // engine now, the old watch is stopped and waited for first, so one handoff is never checked by
 // two watchers.
 func (s *APIServer) startHandoffWatch() {
-	e := s.teamWorkspaceEngine()
+	s.watch.mu.Lock()
+	s.watch.serving = true
+	s.watch.mu.Unlock()
+	s.rewatchIfServing()
+}
+
+func (run *handoffWatchRun) stopLocked() {
+	if run.e == nil {
+		return
+	}
+	run.stop()
+	<-run.done
+	run.e.handoffWatchOn.Store(false)
+	run.e, run.stop, run.done = nil, nil, nil
+}
+
+func (s *APIServer) rewatchIfServing() {
 	r := &s.watch
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !r.serving {
+		return
+	}
+	e := s.teamWorkspaceEngine()
 	if e == r.e {
 		return // already running there (or no engine, none before)
 	}
-	if r.e != nil {
-		r.stop()
-		<-r.done
-		r.e.handoffWatchOn.Store(false)
-		r.e, r.stop, r.done = nil, nil, nil
-	}
+	r.stopLocked()
 	if e == nil {
 		return
 	}
@@ -312,24 +327,15 @@ func (s *APIServer) watchPark(e *Engine) func(key, chat string, at time.Time) (b
 	}
 }
 
-// rewatchIfServing re-picks the watch engine after the engine set changed (hot load, removal);
-// before Start the call in Start does it once.
-func (s *APIServer) rewatchIfServing() {
-	s.watch.mu.Lock()
-	serving := s.watch.serving
-	s.watch.mu.Unlock()
-	if serving {
-		s.startHandoffWatch()
-	}
-}
-
 func (w *handoffWatch) run(ctx context.Context) {
 	w.started = w.now()
-	go w.sweepLoop(ctx)
-	go w.idleDeleteLoop(ctx)
-	go w.stallLoop(ctx)
-	go w.autostartLoop(ctx)
-	go w.prEventLoop(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer cancel()
+	for _, loop := range []func(context.Context){w.sweepLoop, w.idleDeleteLoop, w.stallLoop, w.autostartLoop, w.prEventLoop} {
+		workers.Go(func() { loop(ctx) })
+	}
 	var recovered, reviewHour time.Time
 	for {
 		if ProcessRetiring() { // the new process keeps the watch (handover.go); two would post each round twice (#2510)

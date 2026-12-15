@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,79 @@ func TestStopBlockedDraftIsWithdrawn(t *testing.T) {
 		t.Fatalf("rewrite not delivered: %s", out)
 	}
 	t.Logf("commits=%q deleted=%v msgs=%q sent=%q", commits, deleted, p.getMessages(), p.sent)
+}
+
+func TestRetractTextEventRemovesDraftFromStreamingCard(t *testing.T) {
+	draft := "RETRACT_STREAM_DRAFT"
+	rewrite := "stream rewrite"
+	card := &recordingStreamCard{}
+	p := &recordingStreamCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "slack"}, card: card}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	e.SetDisplayConfig(DisplayCfg{Mode: "compact"})
+	key := "slack:retract-stream"
+	session := e.sessions.GetOrCreateActive(key)
+	agent := newControllableSession("retract-stream")
+	state := &interactiveState{agentSession: agent, platform: p, replyCtx: "ctx"}
+	e.interactiveStates[key] = state
+	agent.events <- Event{Type: EventText, Content: draft}
+	agent.events <- Event{Type: EventRetractText, Content: draft}
+	agent.events <- Event{Type: EventText, Content: rewrite}
+	agent.events <- Event{Type: EventResult, Done: true}
+	e.processInteractiveEvents(state, session, e.sessions, key, "m", time.Now(), nil, nil, nil)
+
+	updates := card.updateContents()
+	if len(updates) < 3 {
+		t.Fatalf("retraction did not update the live streaming card: %q", updates)
+	}
+	if !strings.Contains(updates[0], draft) {
+		t.Fatalf("test setup expected the draft to stream first: %q", updates)
+	}
+	if strings.Contains(updates[1], draft) {
+		t.Fatalf("retraction update kept the rejected draft: %q", updates)
+	}
+	if strings.Contains(card.finalContent(), draft) || !strings.Contains(card.finalContent(), rewrite) {
+		t.Fatalf("final streaming card = %q, want only the rewrite", card.finalContent())
+	}
+}
+
+type richDeleteRecordingPlatform struct {
+	*stubRichCardSilentPlatform
+	deleted []any
+}
+
+func (p *richDeleteRecordingPlatform) DeletePreviewMessage(ctx context.Context, handle any) error {
+	p.deleted = append(p.deleted, handle)
+	return p.stubRichCardSilentPlatform.DeletePreviewMessage(ctx, handle)
+}
+
+func TestRetractTextEventDeletesEmptyRichCardDraft(t *testing.T) {
+	draft := "RETRACT_RICH_DRAFT long enough to stream"
+	rewrite := "rich rewrite"
+	p := &richDeleteRecordingPlatform{stubRichCardSilentPlatform: &stubRichCardSilentPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	e.SetDisplayConfig(DisplayCfg{Mode: "compact", CardMode: "rich"})
+	key := "feishu:retract-rich"
+	session := e.sessions.GetOrCreateActive(key)
+	agent := newControllableSession("retract-rich")
+	state := &interactiveState{agentSession: agent, platform: p, replyCtx: "ctx"}
+	e.interactiveStates[key] = state
+	agent.events <- Event{Type: EventText, Content: draft}
+	agent.events <- Event{Type: EventRetractText, Content: draft}
+	agent.events <- Event{Type: EventText, Content: rewrite}
+	agent.events <- Event{Type: EventResult, Done: true}
+	e.processInteractiveEvents(state, session, e.sessions, key, "m", time.Now(), nil, nil, nil)
+
+	starts, _, updates, deletes := p.snapshot()
+	if len(starts) < 2 {
+		t.Fatalf("replacement rich card was not created, starts=%q", starts)
+	}
+	if deletes != 1 || len(p.deleted) != 1 || p.deleted[0] != "handle-1" {
+		t.Fatalf("rejected rich card deleted %d times %v, want handle-1 once; updates=%q", deletes, p.deleted, updates)
+	}
+	final := updates[len(updates)-1]
+	if strings.Contains(final, draft) || !strings.Contains(final, rewrite) {
+		t.Fatalf("final rich card update = %q, want only the rewrite", final)
+	}
 }
 
 func TestMergeStopBlockedReplyAddendum(t *testing.T) {
