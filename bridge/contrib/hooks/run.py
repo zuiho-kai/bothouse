@@ -928,7 +928,15 @@ def side_check(script, payload):
         d = {}
     if stop_blocked(proc) or (isinstance(d, dict) and
                               (d.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"):
-        return proc
+        name = script[:-3]
+        gt = gate_trials()
+        if name == "public-text-guard" or gt.may_block(name):
+            return proc
+        # not measured yet: log the would-be block and let the host hook run as usual this turn
+        _, _, why = gt.block_of(proc.returncode, proc.stdout, proc.stderr)
+        gt.log(name, "observe", payload.get("session_id"), why,
+               last_reply(payload.get("transcript_path") or "") or json.dumps(payload.get("tool_input") or {}, ensure_ascii=False))
+        return None
     if proc.stderr:
         sys.stderr.write(proc.stderr)
     return None

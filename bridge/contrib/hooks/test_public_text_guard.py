@@ -14,7 +14,8 @@ spec = importlib.util.spec_from_file_location("ptg", os.path.join(HERE, "public-
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
-USER_SAID = "这个登录页太丑了，按钮挤在一起根本点不到，赶紧给我改掉"
+USER_SAID = "登录页的按钮全都挤在一起根本点不到，赶紧给我改掉"
+PIECE = "登录页的按钮全都挤在一起根本点不到"
 USER_EN = "the sidebar keeps jumping around whenever I resize the window, please make it stop"
 
 
@@ -49,13 +50,13 @@ class Guard(unittest.TestCase):
     def test_quote_in_body_file_and_heredoc_denied(self):
         body = os.path.join(self.d, "body.md")
         with open(body, "w", encoding="utf-8") as f:
-            f.write("## Why\n按钮挤在一起根本点不到\n")
+            f.write(f"## Why\n{PIECE}\n")
         self.assertIn("quote", self.hits(f"gh release edit v1 --notes-file {body}"))
         self.assertIn("quote", self.hits(f"gh pr create --body-file - <<'EOF'\n{USER_SAID}\nEOF"))
         self.assertIn("quote", self.hits(f"gh api repos/o/r/issues/3/comments -f body=@{body}"))
 
     def test_marker_and_home_path_denied(self):
-        self.assertEqual(self.hits('gh pr edit 5 --body "用户原话：别动"'), {"marker": 1})
+        self.assertEqual(self.hits('gh pr edit 5 --body "用户原话：别动"'), {})  # the product ships no markers
         home = os.path.expanduser("~")
         self.assertIn("path", self.hits(f'gh issue create --title t --body "log at {home}/proj/run.log"'))
 
@@ -73,13 +74,43 @@ class Guard(unittest.TestCase):
                     'gh pr create --body "Fix retry when the release list fetch fails with connection refused"',
                     "gh release create v1.2.3 --notes 'See CHANGELOG'",
                     'gh pr view 12', 'git status', 'git log --oneline -3',
-                    'echo "这个登录页太丑了，按钮挤在一起根本点不到，赶紧给我改掉" > /tmp/note.txt'):
+                    f'echo "{USER_SAID}" > /tmp/note.txt',
+                    f'cd {self.d} && python3 - <<\'EOF\'\nprint("{USER_SAID}")\nEOF\ngit status'):
             self.assertEqual(self.hits(cmd), {}, cmd)
+
+    def test_only_published_text_is_checked(self):
+        # the cd path and a script heredoc in the same command are not published
+        home = os.path.expanduser("~")
+        self.assertEqual(self.hits(f'cd {home}/proj && gh pr create --title "Widen button spacing" --body ok'), {})
+        # a body file written by the same command is read from the heredoc
+        self.assertIn("quote", self.hits(f"cat > {self.d}/new-body.md <<'EOF'\n{PIECE}\nEOF\n"
+                                         f"gh pr create --title t --body-file {self.d}/new-body.md"))
+        self.assertIn("quote", self.hits(f'gh pr create --title t --body "$(cat <<\'EOF\'\n{PIECE}\nEOF\n)"'))
+
+    def test_what_counts_as_the_users_words(self):
+        t = os.path.join(self.d, "b.jsonl")
+        msgs = [
+            "[bothouse sender_id=timer sender_name=\"timer\" platform=discord ]\n定时任务：检查登录页按钮挤在一起点不到的问题",
+            "<task-notification>\nsubagent: the sidebar fix keeps jumping around whenever the window resizes now</task-notification>",
+            "[bothouse sender_id=handoff sender_name=\"handoff\" platform=discord ]\n任务：把设置页面的保存按钮挪到页面最顶部去\n"
+            "## 用户原话\n\n设置页那个按钮太难找了真的受不了\n\n## 验收标准\n1. 保存按钮位置调整完成并截图确认\n",
+            "call resolveModelAlias when model_not_found_on_upstream_provider_retry happens",
+        ]
+        with open(t, "w", encoding="utf-8") as f:
+            for m in msgs:
+                f.write(json.dumps({"type": "user", "message": {"content": m}}, ensure_ascii=False) + "\n")
+        hit = lambda body: dict(g.check(f'gh pr create --title t --body "{body}"', self.d, t, self.d))
+        self.assertEqual(hit("定时任务：检查登录页按钮挤在一起点不到的问题"), {})       # timer prompt
+        self.assertEqual(hit("the sidebar fix keeps jumping around whenever the window resizes now"), {})  # subagent
+        self.assertEqual(hit("任务：把设置页面的保存按钮挪到页面最顶部去"), {})          # lead-written task line
+        self.assertEqual(hit("保存按钮位置调整完成并截图确认"), {})                      # acceptance line
+        self.assertIn("quote", hit("设置页那个按钮太难找了真的受不了"))                   # the user's own words
+        self.assertEqual(hit("Retry: call resolveModelAlias when model_not_found_on_upstream_provider_retry happens"), {})
 
     def test_git_commit_checked_only_with_remote(self):
         repo = os.path.join(self.d, "repo")
         subprocess.run(["git", "init", "-q", repo], check=True)
-        cmd = f'git -C {repo} commit -m "{USER_SAID}"'
+        cmd = f'git -C {repo} commit -qam "{USER_SAID}"'
         self.assertEqual(self.hits(cmd), {})  # local-only repository: nothing is published
         subprocess.run(["git", "-C", repo, "remote", "add", "origin", "https://example.invalid/r.git"], check=True)
         self.assertIn("quote", self.hits(cmd))
