@@ -210,6 +210,41 @@ func TestQuotaScope_AuthQueryFailureDoesNotFabricateIdentity(t *testing.T) {
 	}
 }
 
+func TestQuotaExternalLoginChangeInvalidatesSnapshot(t *testing.T) {
+	quotaFixture(t)
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	agent := &Agent{activeIdx: -1}
+	status := authStatus{LoggedIn: true, Email: "first@example.invalid", OrgID: "team"}
+	queries := 0
+	readAuthStatus = func([]string, string) (authStatus, error) {
+		queries++
+		return status, nil
+	}
+	first, _ := agent.QuotaScope("")
+	profile := filepath.Join(root, ".claude.json")
+	if err := os.WriteFile(profile, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status.Email = "second@example.invalid"
+	if account, _ := agent.CachedQuotaScope(""); account != "unknown" || queries != 1 {
+		t.Fatalf("external switch: account=%s queries=%d", account, queries)
+	}
+	if second, _ := agent.QuotaScope(""); second == first || second == "unknown" || queries != 2 {
+		t.Fatalf("new account=%s queries=%d", second, queries)
+	}
+	status.LoggedIn = false
+	if err := os.Rename(profile, profile+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if account, _ := agent.CachedQuotaScope(""); account != "unknown" || queries != 2 {
+		t.Fatalf("external logout: account=%s queries=%d", account, queries)
+	}
+	if account, _ := agent.QuotaScope(""); account != "unknown" || queries != 3 {
+		t.Fatalf("admission after logout: account=%s queries=%d", account, queries)
+	}
+}
+
 func TestQuotaScope_WizardLoginRefreshesOnlyMatchingDirectory(t *testing.T) {
 	quotaFixture(t)
 	loginDir := t.TempDir()
