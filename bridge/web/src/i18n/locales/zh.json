@@ -315,6 +315,8 @@
     }
   },
   "sessions": {
+    "statRoles": "{{count}} 个角色有会话",
+    "statChannels": "{{count}} 个频道（含系统消息，不算会话）",
     "historyReadOnly": "这段会话已转为只读。要继续发送，请打开当前活动会话。",
     "unsentDraft": "未发送的草稿",
     "openActiveSession": "在新标签页打开当前活动会话",

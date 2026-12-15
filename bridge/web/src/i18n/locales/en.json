@@ -315,6 +315,10 @@
     }
   },
   "sessions": {
+    "statRoles_one": "{{count}} role with sessions",
+    "statRoles_other": "{{count}} roles with sessions",
+    "statChannels_one": "{{count}} channel (system messages, not counted as sessions)",
+    "statChannels_other": "{{count}} channels (system messages, not counted as sessions)",
     "historyReadOnly": "This conversation is read-only. New messages go to the active conversation.",
     "unsentDraft": "Unsent draft",
     "openActiveSession": "Open active conversation in a new tab",
