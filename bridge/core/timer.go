@@ -1079,6 +1079,9 @@ func (ts *TimerScheduler) noticeMissed(job *TimerJob) {
 		return
 	}
 	desc := job.Description
+	if boardID := job.followUpBoard(); boardID != "" {
+		desc = "#" + boardID
+	}
 	if desc == "" {
 		desc = truncateStr(job.Prompt, 40)
 		if job.IsShellJob() {
