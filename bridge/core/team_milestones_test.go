@@ -116,13 +116,25 @@ func TestMilestoneSummaryCadenceAndBlocker(tester *testing.T) {
 		}
 	}
 	refresh(0, 0)
+	if state.SummaryAt != start.UnixNano() || state.SummaryEvent == "" {
+		tester.Fatal("first unblocked observation did not establish a summary baseline")
+	}
 	refresh(9*time.Minute, 0)
-	refresh(10*time.Minute, 1)
+	refresh(10*time.Minute, 0)
 	items[0].Paused, items[0].PauseWhy = "now", "等构建完成"
-	refresh(11*time.Minute, 2)
-	refresh(12*time.Minute, 2)
+	refresh(11*time.Minute, 1)
+	refresh(21*time.Minute, 1)
+	items[0].Paused, items[0].PauseWhy = "", ""
+	refresh(22*time.Minute, 2)
+	refresh(32*time.Minute, 2)
+	items[0].Paused, items[0].PauseWhy = "now", "等构建完成"
 	goal.UserPaused = true
 	refresh(time.Hour, 2)
+
+	state = milestoneCardState{Chat: goal.Chat}
+	goal.UserPaused = false
+	refresh(time.Hour+time.Minute, 3)
+	refresh(time.Hour+11*time.Minute, 3)
 }
 
 func TestMilestoneCardAndCoveredGroupStayQuiet(tester *testing.T) {

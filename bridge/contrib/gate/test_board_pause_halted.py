@@ -57,7 +57,9 @@ class PauseHalted(unittest.TestCase):
     def test_goal_new_step_retires_stale_question(self):
         """#3044：目标换了步骤，旧步骤待答的问题撤出待答，原文进 ask_history。"""
         rows = [json.loads(l) for l in (self.state / "board.jsonl").read_text().splitlines()]
-        rows[0].update(paused="12-14 12:08", ask={"title": "要不要换机", "to": "user", "at": "2026-12-14T12:08:00+09:00"})
+        # 照 th ask 真写的样子：暂停原因以「等待用户答复」开头。缺了它，这条就是普通暂停，
+        # 每个 board 命令顺带跑的自动收起会在暂停满 24 小时后把它收走，测试随当前时间变红。
+        rows[0].update(paused="12-14 12:08", pause_why="等待用户答复：要不要换机", ask={"title": "要不要换机", "to": "user", "at": "2026-12-14T12:08:00+09:00"})
         rows.append({"id": 9, "what": "长程目标", "short": "目标", "who": "主角色", "status": "长程目标", "at": "12-14 12:00",
                      "where": "-", "chat": CHAT, "sk": CHAT, "dispatcher": "maomao", "goal": True, "goal_owner": "maomao",
                      "goal_version": 1, "depends_on": [7], "goal_steps": [7]})

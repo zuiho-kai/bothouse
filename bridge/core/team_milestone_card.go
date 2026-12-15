@@ -382,6 +382,10 @@ func sendGoalSummary(ctx context.Context, poster milestonePoster, engine *Engine
 	}
 	slices.Sort(blocked)
 	event := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("0:0:0:%q", blocked))))
+	if state.SummaryAt == 0 && len(blocked) == 0 {
+		state.SummaryAt, state.SummaryEvent = now.UnixNano(), event
+		return nil
+	}
 	if state.SummaryEvent == event {
 		return nil
 	}
