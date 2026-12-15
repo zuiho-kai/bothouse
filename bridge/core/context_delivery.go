@@ -1,10 +1,23 @@
 package core
 
-import "crypto/sha256"
+import (
+	"crypto/sha256"
+	"encoding/json"
+)
 
 type contextScope struct {
 	TeamRuntimeScope
 	directory, role, backend, audience, account string
+}
+
+type taskReceipt struct {
+	Scope string         `json:"scope"`
+	Tasks map[int]string `json:"tasks"`
+}
+
+func (scope contextScope) taskKey(conversation string) string {
+	encoded, _ := json.Marshal([]any{scope.TeamRuntimeScope, scope.directory, scope.role, scope.backend, scope.audience, scope.account, conversation})
+	return sealAheadHash(string(encoded))
 }
 
 type contextDelivery struct {
@@ -13,6 +26,7 @@ type contextDelivery struct {
 	privateReuse         bool
 	confirmedID          string
 	reuse                bool
+	restoredTasks        bool
 	continuous           bool
 	previousTasks, tasks map[int]string
 	memoryDigest         [sha256.Size]byte
@@ -45,9 +59,14 @@ func beginContextDelivery(engine *Engine, session *Session, state *interactiveSt
 	}
 	sent := session.TurnCtx
 	previous := sent.delivery
+	receipt := sent.TaskReceipt
+	sent.TaskReceipt = nil
 	next := &contextDelivery{scope: scope, member: member, sender: sender}
-	if previous != nil && previous.scope == scope && currentID != "" && currentID != ContinueSession &&
-		currentID == previous.confirmedID && currentID == session.AgentSessionID {
+	confirmed := currentID != "" && currentID != ContinueSession && currentID == session.AgentSessionID
+	if confirmed && previous == nil && receipt != nil && reports && reporter.ReportsContextCompaction() && receipt.Scope == scope.taskKey(currentID) {
+		next.previousTasks = receipt.Tasks
+		next.restoredTasks = true
+	} else if confirmed && previous != nil && previous.scope == scope && currentID == previous.confirmedID {
 		next.continuous = true
 		next.reuse = reports && reporter.ReportsContextCompaction()
 		next.privateReuse = next.reuse && previous.member == member && previous.sender == sender && sender != ""
@@ -79,6 +98,9 @@ func (session *Session) confirmContextDelivery(state *interactiveState, process 
 	defer session.mu.Unlock()
 	if sent := session.TurnCtx; sent != nil && sent.delivery != nil {
 		sent.delivery.confirmedID = currentID
+		if currentID != "" && currentID != ContinueSession && len(sent.delivery.tasks) > 0 {
+			sent.TaskReceipt = &taskReceipt{Scope: sent.delivery.scope.taskKey(currentID), Tasks: sent.delivery.tasks}
+		}
 	}
 }
 

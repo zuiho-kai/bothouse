@@ -1373,7 +1373,11 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	}
 	checkpoint := taskCheckpointBlock(e, session, sessionKey, query, ref)
 	add("task_checkpoint", checkpoint)
-	add("task_state", (workspaceStateChecker{e}).taskSnapshot(session, sessionKey, query))
+	taskQuery := query
+	if ref != nil && ref.OwnMessageURL != "" {
+		taskQuery = strings.TrimPrefix(taskQuery, ref.Full)
+	}
+	add("task_state", (workspaceStateChecker{e}).taskSnapshot(session, sessionKey, taskQuery))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
 	add("handoff", handoffWithBudget(e, session, sessionKey, checkpoint != "", envelope.remaining(session), content))

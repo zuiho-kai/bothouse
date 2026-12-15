@@ -105,6 +105,9 @@ var dialogueEntryStart = regexp.MustCompile(`^\[(?:\?|\d\d-\d\d \d\d:\d\d) (消�
 var historyEntryStart = regexp.MustCompile(`^\[\d\d:\d\d，`)
 
 func (block turnBlock) fit(engine *Engine, key string, left int) string {
+	if block.name == "task_state" && block.text == taskStateUnchanged {
+		return block.text
+	}
 	if block.name == "memory" {
 		head, _, _ := strings.Cut(block.text, "\n")
 		return head + "\n目录过长，按需读原文件。"

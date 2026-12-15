@@ -136,7 +136,7 @@ func TestContextSafetyTaskTransitions(t *testing.T) {
 		}
 		return got
 	}
-	if !strings.Contains(turn(TeamTaskWorking, "a", "#18", true), "stop here") || turn(TeamTaskWorking, "b", "", true) != "" {
+	if !strings.Contains(turn(TeamTaskWorking, "a", "#18", true), "stop here") || turn(TeamTaskWorking, "b", "", true) != taskStateHead+"无变化" {
 		t.Fatal("unchanged shared task repeated or missing")
 	}
 	for _, status := range []TeamTaskState{TeamTaskFailed, TeamTaskClosed, ""} {
