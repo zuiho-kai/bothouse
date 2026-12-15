@@ -702,6 +702,7 @@ const (
 	MsgGoalStalled            MsgKey = "MsgGoalStalled"
 	MsgGoalNoProgress         MsgKey = "MsgGoalNoProgress"
 	MsgGoalAwaitTasks         MsgKey = "MsgGoalAwaitTasks"
+	MsgGoalAwaitLead          MsgKey = "MsgGoalAwaitLead"
 	MsgGoalResumeTask         MsgKey = "MsgGoalResumeTask"
 	MsgGoalUnmeasured         MsgKey = "MsgGoalUnmeasured"
 	MsgGoalConfirm            MsgKey = "MsgGoalConfirm"
@@ -759,6 +760,8 @@ const (
 	MsgWatchChatHandoff             MsgKey = "watch_chat_handoff"
 	MsgWatchAutoResumed             MsgKey = "watch_auto_resumed"
 	MsgTimerMissedNotice            MsgKey = "timer_missed_notice"
+	MsgFollowUpFailed               MsgKey = "follow_up_failed"
+	MsgFollowUpTooFrequent          MsgKey = "follow_up_too_frequent"
 	MsgTurnSpendCapCron             MsgKey = "turn_spend_cap_cron"
 	MsgHouseRulesOver               MsgKey = "house_rules_over"
 	MsgTurnSpendCapTimer            MsgKey = "turn_spend_cap_timer"
@@ -1267,6 +1270,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "引き継ぎファイル：%s（まず最後のチェックポイントを読んでください）",
 		LangSpanish:            "Archivo de traspaso: %s (lee primero el último punto de control)",
 	},
+	MsgFollowUpTooFrequent: {
+		LangEnglish:            "Task #%s: too many reminders were scheduled close together. The task owner needs to reschedule this check.",
+		LangChinese:            "任务 #%s 的复查排得太密，这次没排上。需要任务负责人重新安排。",
+		LangTraditionalChinese: "任務 #%s 的複查排得太密，這次沒排上。需要任務負責人重新安排。",
+		LangJapanese:           "タスク #%s の確認が短時間に集中し、今回は予約できませんでした。担当者は再設定してください。",
+		LangSpanish:            "Tarea #%s: hay demasiados avisos seguidos. La persona responsable debe volver a programar esta revisión.",
+	},
+	MsgFollowUpFailed: {
+		LangEnglish:            "Task #%s: the automatic follow-up could not be confirmed. The task owner needs to check the schedule.",
+		LangChinese:            "任务 #%s 可能错过这次复查。请任务负责人检查提醒是否排上。",
+		LangTraditionalChinese: "任務 #%s 的自動複查未能確認，需要負責人核對複查安排。",
+		LangJapanese:           "タスク #%s の自動確認を予約できたか確認できませんでした。担当者は予定を確認してください。",
+		LangSpanish:            "No se pudo confirmar el seguimiento automático de la tarea #%s. La persona responsable debe revisar la programación.",
+	},
 	MsgTimerMissedNotice: {
 		LangEnglish:            "⏰ Timer \"%s\" was due at %s while the bridge was not running; it was missed and did not run. Say so if you want it done now.",
 		LangChinese:            "⏰ 定时「%s」原定 %s，那时桥没在运行，错过了，这次没有执行。要补做请再说一声。",
@@ -1492,6 +1509,7 @@ var messages = map[MsgKey]map[Language]string{
 	},
 	MsgStageMerged:    {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
 	MsgGoalAwaitTasks: {LangChinese: "等待任务交回：%s", LangTraditionalChinese: "等待任務交回：%s", LangEnglish: "Waiting for results: %s", LangJapanese: "結果待ち：%s", LangSpanish: "Resultados pendientes: %s"},
+	MsgGoalAwaitLead:  {LangChinese: "等待负责人处理", LangTraditionalChinese: "等待負責人處理", LangEnglish: "Waiting for the task lead", LangJapanese: "担当者の対応待ち", LangSpanish: "Pendiente del responsable"},
 	MsgGoalResumeTask: {LangChinese: "收到结果后由 %s 继续处理 #%d", LangTraditionalChinese: "收到結果後由 %s 繼續處理 #%d", LangEnglish: "%s resumes #%d when results arrive", LangJapanese: "結果受領後に %s が #%d を再開", LangSpanish: "%s retomará #%d al recibir los resultados"},
 	MsgGoalCardLabels: {
 		LangChinese:            "待确认|推进中|暂停或等待|卡住|已达标|已结束|并行|在做|阻碍|下一步|暂无|还差|是|否|核实下一项|等待验收|连续三小时没有里程碑推进|项|目标",

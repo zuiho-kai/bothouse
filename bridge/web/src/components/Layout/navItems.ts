@@ -4,6 +4,7 @@ import {
   MessagesSquare,
   Settings,
   Plug,
+  Cpu,
   Puzzle,
   Library,
   Image as ImageIcon,
@@ -61,6 +62,7 @@ export const navGroups: NavGroup[] = [
     key: 'connect',
     items: [
       { key: 'apps', path: '/apps', icon: Smartphone },
+      { key: 'models', path: '/models', icon: Cpu },
       { key: 'providers', path: '/providers', icon: Plug },
       // #3110: the one 设备与外接端 page (DevicesRedirect opens it); a browser has no desktop rail to reach it.
       { key: 'devices', path: '/devices', icon: MonitorSmartphone },

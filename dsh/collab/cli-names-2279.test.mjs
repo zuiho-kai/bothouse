@@ -146,3 +146,26 @@ test('#3016 memberRole preserves agent_type for dsh and non-4 CLIs; hub exposes 
     assert.deepEqual(quota, { windows: [{ name: '5h', used_percent: 25 }] });
   } finally { srv.close(); }
 });
+
+test('member quota snapshot reads roles once and shares an account lookup across aliases', async () => {
+  const { Bridge } = await import('./bridge.mjs');
+  const bridge = new Bridge({ configFile: join(tmpdir(), 'unused-quota-fixture.toml') });
+  const calls = [];
+  const window = { name: 'weekly', used_percent: 25 };
+  const balance = { kind: 'api', balance: { amount: 0, currency: 'USD' } };
+  bridge.api = async (_, path) => {
+    calls.push(path);
+    if (path === 'roles') return { ok: true, data: { roles: [
+      { name: 'relay', quota: { kind: 'api' } },
+      { name: 'plan', quota: { windows: [window] } },
+    ] } };
+    if (path === 'roles/relay/balance') return { ok: true, data: { quota: balance } };
+  };
+  assert.deepEqual(await bridge.roleQuotas([
+    { id: 'relay' },
+    { id: 'also-relay', voter: 'relay' },
+    { id: 'plan' },
+    { id: 'unmeasured' },
+  ]), { relay: balance, 'also-relay': balance, plan: { windows: [window] }, unmeasured: null });
+  assert.deepEqual(calls, ['roles', 'roles/relay/balance']);
+});

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -594,7 +595,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	}
 
 	// Notify user unless muted or silent; a check job posts no start notice (core/test_noise.go)
-	if !job.Mute && job.resume == nil && !check { // #624 K4: a resume posts its own notice
+	if !job.Mute && job.resume == nil && !check && job.followUpBoard() == "" { // #624 K4: a resume posts its own notice
 		silent := false
 		if e.timerScheduler != nil {
 			silent = e.timerScheduler.IsSilent(job)
@@ -933,6 +934,17 @@ func scheduledShellContext(parent context.Context, timeout time.Duration) (conte
 // Production leaves it nil and uses the job's configured timeout unchanged.
 var testHookScheduledShellTimeout func(time.Duration) time.Duration
 
+var followUpTitle = regexp.MustCompile(`^到点回来看 #([0-9]+)( |$)`)
+
+func (job *TimerJob) followUpBoard() string {
+	if strings.Contains(job.Exec, "/later-fire") {
+		if match := followUpTitle.FindStringSubmatch(job.Description); match != nil {
+			return match[1]
+		}
+	}
+	return ""
+}
+
 // executeTimerShell runs a shell command for a timer job and sends the output.
 func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) error {
 	workDir := job.WorkDir
@@ -959,6 +971,23 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 	shellCmd.Dir = workDir
 	ownScheduledShell(shellCmd)
 	scheduledShellDeadline(shellCmd, ctx)
+	if boardID := job.followUpBoard(); boardID != "" {
+		output, err := shellCmd.CombinedOutput()
+		if err == nil && len(bytes.TrimSpace(output)) == 0 {
+			return nil
+		}
+		if err == nil {
+			err = errors.New("unexpected follow-up scheduler output")
+		}
+		notice := MsgFollowUpFailed
+		var exitErr *exec.ExitError
+		if (errors.As(err, &exitErr) && exitErr.ExitCode() == 75) || bytes.Contains(output, []byte("anti-spin guard:")) {
+			notice = MsgFollowUpTooFrequent
+		}
+		slog.Error("timer: follow-up not confirmed", "job", job.ID, "board", boardID, "error", err, "reason", notice)
+		e.sendSystemNotice(p, replyCtx, fmt.Sprintf(e.i18n.TPrompt(notice), boardID))
+		return fmt.Errorf("follow-up #%s: %w", boardID, err)
+	}
 
 	stdout, err := shellCmd.StdoutPipe()
 	if err != nil {

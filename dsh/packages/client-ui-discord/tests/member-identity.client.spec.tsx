@@ -16,7 +16,7 @@ it('fills Codex-2 and saves without a persona or avatar when only the role is pi
  fireEvent.click(screen.getByRole('button',{name:zh.memberAddConfirm}))
  await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({name:'Codex-2', nameCustomized:false, persona:'', avatar:'', cli:'codex'})))
 })
-it('skips another member\'s id: a renamed Codex keeps the id codex, so the new one is Codex-2 (#3184)', async () => {
+it('#3184 skips the id of a Codex renamed to Coder, so the second Codex is not refused as taken', async () => {
  const submit = vi.fn(async () => {})
  render(<MemberDialog members={[{id:'codex',name:'Coder',kind:'dsh',online:true,cli:'codex'}]} listClis={clis} onSubmit={submit} onClose={() => {}} t={t} />)
  await waitFor(() => expect((screen.getByRole('radio',{name:'Codex'}) as HTMLInputElement).disabled).toBe(false))

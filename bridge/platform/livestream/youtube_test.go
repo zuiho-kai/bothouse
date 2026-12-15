@@ -61,7 +61,7 @@ func TestYouTubeRoomSkipsHistoryAndAdmitsByChannel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := NewRoom(source, options).runSource(t.Context(), queue); err != nil {
+		if err := NewRoom(source, options).runSource(t.Context(), source, queue); err != nil {
 			t.Fatal(err)
 		}
 		entry, ok := queue.Pop()
