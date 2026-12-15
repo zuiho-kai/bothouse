@@ -153,7 +153,7 @@ export function RolesOverview({ roles, projects, projectsKnown, status, statusEr
       </div>
 
       {(issues.length > 0 || recentChannels.length > 0 || projectRows.length > 0 || dshMembers.length > 0) && (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           {issues.length > 0 && (
             <section>
               {cardHead(t('dashboard.attention', '需要注意'))}
