@@ -47,6 +47,11 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.hits(f'gh pr create --title "fix login" --body "{USER_SAID}"'), {"quote": 1})
         self.assertIn("quote", self.hits(f"gh issue comment 12 --body 'Reported: {USER_EN}'"))
 
+    def test_passage_cut_from_a_longer_sentence_denied(self):
+        self.assertIn("quote", self.hits('gh pr create --title t --body "本次变更：按钮全都挤在一起根本点不到的问题已处理"'))
+        self.assertIn("quote", self.hits('gh pr comment 3 --body "Fixed: keeps jumping around whenever I resize the window."'))
+        self.assertEqual(self.hits('gh pr create --title t --body "按钮挤在一起，已修"'), {})  # under 12 characters
+
     def test_quote_in_body_file_and_heredoc_denied(self):
         body = os.path.join(self.d, "body.md")
         with open(body, "w", encoding="utf-8") as f:
