@@ -325,30 +325,52 @@ func isTooManyImagesError(msg string) bool {
 	return strings.Contains(strings.ToLower(msg), "too many images")
 }
 
-// isPromptTooLongError matches the provider's context-overflow turn failure, e.g.
-// new-api/DeepSeek's 400 {"code":11115,"msg":"prompt is too long: 1227574 tokens > 1048576 maximum"}
-// (jingyu, 2026-10-19), Claude Code's "Prompt is too long", or an upstream
-// "Too many images" limit error. Resuming that session can only fail the same way.
+// isUpstreamInvalidRequestError matches scrubbed ACP/provider invalid-request
+// errors whose raw upstream prose was stripped (e.g. accumulated image-count or
+// payload-shape rejections returning INVALID_REQUEST).
+func isUpstreamInvalidRequestError(msg string) bool {
+	return strings.Contains(msg, "上游拒绝请求参数")
+}
+
+// isPromptTooLongError matches the provider's context-overflow or poisoned-session
+// turn failure, e.g. DeepSeek's "prompt is too long", Claude Code's "Prompt is too long",
+// upstream "Too many images" limit errors, or scrubbed ACP/provider Chinese overflow
+// and invalid-request messages. Resuming that session fails the same way.
 func isPromptTooLongError(msg string) bool {
-	return strings.Contains(strings.ToLower(msg), "prompt is too long") || isTooManyImagesError(msg)
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "prompt is too long") ||
+		strings.Contains(msg, "上下文超出模型容量") ||
+		isTooManyImagesError(msg) ||
+		isUpstreamInvalidRequestError(msg)
 }
 
 // freshOnPromptTooLong clears the session's agent ID after the provider refused
-// its prompt as too long (or over the per-request image limit), and records the
-// old session as the handoff source. Returns the notice for the channel ("" when
-// there is no session to replace).
+// its prompt as too long (or rejected the accumulated request/images), and records
+// the old session as the handoff source. Returns the notice for the channel
+// ("" when there is no session to replace).
 func (e *Engine) freshOnPromptTooLong(agent Agent, session *Session, errMsg ...string) string {
 	id := session.GetAgentSessionID()
 	if id == "" || id == ContinueSession {
 		return ""
 	}
-	tooManyImages := len(errMsg) > 0 && isTooManyImagesError(errMsg[0])
+	rawErr := ""
+	if len(errMsg) > 0 {
+		rawErr = errMsg[0]
+	}
+	tooManyImages := isTooManyImagesError(rawErr)
+	invalidRequest := !tooManyImages && isUpstreamInvalidRequestError(rawErr)
 	reason := "上下文超过模型上限（prompt is too long）"
-	if tooManyImages {
+	switch {
+	case tooManyImages:
 		reason = "上下文里的图片数量超过模型上限"
+	case invalidRequest:
+		reason = "请求参数被上游拒绝（可能因历史图片过多或会话状态异常）"
+	}
+	if tooManyImages || invalidRequest {
 		session.SkipFreshContextImages()
 	}
-	slog.Info("prompt too long: starting fresh with handoff", "old_agent_session", id, "too_many_images", tooManyImages)
+	slog.Info("prompt too long: starting fresh with handoff",
+		"old_agent_session", id, "too_many_images", tooManyImages, "invalid_request", invalidRequest)
 	session.SetAgentSessionID("", agent.Name())
 	if _, ok := agent.(SessionHandoffReader); !ok {
 		return "♻️ " + reason + "：开新会话重跑这条，之前的上下文靠频道记录补回"
