@@ -313,6 +313,15 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 	}
 	key := teamChatKey(sessionKey)
 	ids := map[int]bool{}
+	referencedIDs := map[int]bool{}
+	for _, query := range queries {
+		for _, match := range taskStateReference.FindAllStringSubmatch(query, -1) {
+			var id int
+			if _, scanErr := fmt.Sscan(match[1], &id); scanErr == nil {
+				referencedIDs[id] = true
+			}
+		}
+	}
 	teamWorkspaceStore.mu.Lock()
 	st, err := readTeamWorkspaceCheckState(teamWorkspacePath(e.dataDir))
 	if err == nil {
@@ -341,15 +350,9 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 		if latestHandoff != nil {
 			ids[latestHandoff.Board] = true
 		}
-		for _, query := range queries {
-			for _, match := range taskStateReference.FindAllStringSubmatch(query, -1) {
-				var id int
-				if _, err := fmt.Sscan(match[1], &id); err != nil {
-					continue
-				}
-				if task, exists := st.Tasks[id]; exists && (task.Chat == key || task.WS == key || task.SessionWS == key) {
-					ids[id] = true
-				}
+		for id := range referencedIDs {
+			if task, exists := st.Tasks[id]; exists && (task.Chat == key || task.WS == key || task.SessionWS == key) {
+				ids[id] = true
 			}
 		}
 	}
@@ -362,6 +365,10 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 		return taskStateHead + "unknown，任务板读取失败 " + err.Error()
 	}
 	for _, item := range items {
+		if item.Backlog != "" && !referencedIDs[item.ID] {
+			delete(ids, item.ID)
+			continue
+		}
 		if item.Chat == key || item.SK == key || item.WS == key {
 			ids[item.ID] = true
 		}
@@ -375,7 +382,8 @@ func (e workspaceStateChecker) currentTaskStateBlock(sessionKey string, queries 
 	hasWork := false
 	for _, id := range ordered {
 		res := e.CheckTeamWorkspace(TeamWorkspaceCheckRequest{Board: id, Action: "resume", Project: e.name, SessionKey: sessionKey})
-		row := map[string]any{"board": id, "state": res.State, "verdict": res.Verdict, "remaining": res.Remaining, "message": res.Message}
+		// Omit verdict and remaining here because res.Message already renders both.
+		row := map[string]any{"board": id, "state": res.State, "message": res.Message}
 		if res.Allowed && res.Task != nil && teamTaskInWork(res.Task.State) && res.Task.Chat == key && res.Board["active"] == true && res.Board["chat"] == key && res.Board["probe"] != true {
 			goal, _ := res.Board["what"].(string)
 			row["goal"] = taskIndexLabel(goal, 180)

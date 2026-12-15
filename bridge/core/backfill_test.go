@@ -416,3 +416,50 @@ func TestWithCallContext_StripsAmbientChatWhenBackfillSucceeds(t *testing.T) {
 		t.Fatalf("ambient chat should stay as fallback when backfill did not run:\n%s", fallbackGot)
 	}
 }
+
+type historyMentionPlatform struct {
+	historyPlatform
+	self string
+}
+
+func (p *historyMentionPlatform) SelfMention() string { return p.self }
+
+func TestChannelBackfill_SkipsUnmentionedAttachments(t *testing.T) {
+	var hits sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Store(r.URL.Path, true)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("pngdata"))
+	}))
+	defer srv.Close()
+	now := time.Now()
+	att := func(name string) []ChannelHistoryAttachment {
+		return []ChannelHistoryAttachment{{URL: srv.URL + "/" + name, FileName: name, ContentType: "image/png"}}
+	}
+	p := &historyMentionPlatform{
+		self: "<@1001>",
+		historyPlatform: historyPlatform{history: []ChannelHistoryMessage{
+			{ID: "100", Author: "user", Content: "old", Time: now},
+			{ID: "101", Author: "user", Content: "@other look", MentionIDs: []string{"2002"}, Time: now, Attachments: att("other.png")},
+			{ID: "102", Author: "user", Content: "@me look", MentionIDs: []string{"1001"}, Time: now, Attachments: att("mine.png")},
+			{ID: "103", Author: "user", Content: "general img", Time: now, Attachments: att("open.png")},
+		}},
+	}
+	e := NewEngine("test", &workDirAgent{dir: t.TempDir()}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	session := e.sessions.GetOrCreateActive("discord:c1")
+	session.SetLastSeenMsgID("100")
+	got, imgs, ok := e.channelBackfill(p, &Message{ChannelID: "c1", MessageID: "104", Content: "ping"}, session)
+	if !ok {
+		t.Fatal("backfill should succeed")
+	}
+	if len(imgs) != 2 {
+		t.Fatalf("want 2 images (self-mentioned + unmentioned broadcast), got %d", len(imgs))
+	}
+	if !strings.Contains(got, "附图/附件 1 个已略，未 @ 本角色") {
+		t.Fatalf("missing omitted attachment note:\n%s", got)
+	}
+	if _, hit := hits.Load("/other.png"); hit {
+		t.Fatal("attachment mentioning only another bot was downloaded")
+	}
+}
