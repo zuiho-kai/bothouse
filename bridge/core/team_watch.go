@@ -481,6 +481,7 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 	}
 	path := teamWorkspacePath(e.dataDir)
 	var due, soon []watchDue
+	var pending []watchDue
 	var next time.Time
 	teamWorkspaceStore.mu.Lock()
 	st, err := loadTeamWorkspacesLocked(path)
@@ -493,6 +494,9 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 		for _, h := range list {
 			if !teamHandoffOpen(h) || h.Due.IsZero() || h.Idle.Returned {
 				continue
+			}
+			if h.Stages != nil && len(h.Stages.Pending) != 0 {
+				pending = append(pending, watchDue{key, h})
 			}
 			if !now.Before(h.Due) {
 				due = append(due, watchDue{key, h})
@@ -518,6 +522,14 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 		}
 	}
 	teamWorkspaceStore.mu.Unlock()
+	for _, work := range pending {
+		platform, _, _ := strings.Cut(work.key, ":")
+		if sender := e.watchTarget(work.key, work.h.Owner); sender != nil {
+			queueWorkspaceFacts(sender, sender.lookupReadyPlatform(platform), work.key, work.h, nil, now)
+		} else {
+			slog.Warn("stage: original sender unavailable; keeping pending facts", "board", work.h.Board)
+		}
+	}
 	if w.rearmIdleWakes(idle) {
 		next = now.Add(watchRearmRetry) // a platform is not connected yet: look again soon
 	}

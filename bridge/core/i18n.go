@@ -702,6 +702,7 @@ const (
 	MsgStageEffective         MsgKey = "MsgStageEffective"
 	MsgStageRegression        MsgKey = "MsgStageRegression"
 	MsgStageCounted           MsgKey = "MsgStageCounted"
+	MsgStageIsolated          MsgKey = "MsgStageIsolated"
 	MsgStageVerified          MsgKey = "MsgStageVerified"
 	MsgStageIndependentPass   MsgKey = "MsgStageIndependentPass"
 	MsgStageStalled           MsgKey = "MsgStageStalled"
@@ -723,7 +724,6 @@ const (
 	MsgStageDraftNavigation   MsgKey = "MsgStageDraftNavigation"
 	MsgStageNavigation        MsgKey = "MsgStageNavigation"
 	MsgDeployReports          MsgKey = "MsgDeployReports"
-	MsgStageQuiet             MsgKey = "MsgStageQuiet"
 	MsgStageReproduced        MsgKey = "MsgStageReproduced"
 	MsgStageCompared          MsgKey = "MsgStageCompared"
 	MsgStagePrepared          MsgKey = "MsgStagePrepared"
@@ -1538,7 +1538,7 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "稼働中のバージョン %s に反映済み\n%s\n変更の反映のみ確認しました。動作は別途検証が必要です。",
 		LangSpanish:            "Desplegado en la versión activa %s\n%s\nSolo se confirma la inclusión. El funcionamiento requiere una verificación aparte.",
 	},
-	MsgStageQuiet:      {LangEnglish: "At least 20 minutes have passed without a new confirmed result.", LangChinese: "已过 20 分钟，暂时没有可确认的新结果。"},
+	MsgStageIsolated:   {LangEnglish: "%d isolated regression checks passed.", LangChinese: "%d 项隔离回归通过。"},
 	MsgStageReproduced: {LangEnglish: "The problem was reproduced.", LangChinese: "已复现问题。"},
 	MsgStageCompared:   {LangEnglish: "The before-and-after comparison is complete.", LangChinese: "已完成改前改后的对照。"},
 	MsgStagePrepared:   {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},

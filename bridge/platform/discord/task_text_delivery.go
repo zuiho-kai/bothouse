@@ -35,8 +35,8 @@ func (p *Platform) SendTaskTextPart(ctx context.Context, target, key, text strin
 	// No interaction fallback, routing rewrite or SDK rate-limit retry: this
 	// part belongs to its persisted target and has exactly one sending owner.
 	ch := rc.targetChannelID()
-	whole := strings.HasPrefix(key, "whole:")
-	if whole {
+	receipted := strings.HasPrefix(key, "whole:") || strings.HasPrefix(key, "stage:")
+	if receipted {
 		digest := sha256.Sum256([]byte(ch + "\x00" + key))
 		ctx = context.WithValue(ctx, messageNonceKey{}, hex.EncodeToString(digest[:12]))
 	}
@@ -65,7 +65,7 @@ func (p *Platform) SendTaskTextPart(ctx context.Context, target, key, text strin
 		}
 		return "", err
 	}
-	if whole {
+	if receipted {
 		if msg == nil || msg.ChannelID == "" || msg.ChannelID != ch {
 			return "", errors.New("discord: whole task receipt missing or from a different channel")
 		}

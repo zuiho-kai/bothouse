@@ -384,14 +384,15 @@ type TeamHandoff struct {
 	Title  string         `json:"title,omitempty"`
 	// Name: the workspace's name at the claim (「工作区n」). The Parents record goes at the release,
 	// this stays, so the task board still names the workspace of a finished task (TeamWorkspaceName).
-	Name        string    `json:"name,omitempty"`
-	Due         time.Time `json:"due,omitzero"`
-	Renewed     int       `json:"renewed,omitempty"`
-	QuietSent   bool      `json:"quiet_sent,omitempty"`
-	BusyRenewed int       `json:"busy_renewed,omitempty"` // renewals given only because a session was busy
-	BgRenewed   int       `json:"bg_renewed,omitempty"`   // renewals running given only because native background work was live
-	Nudged      bool      `json:"nudged,omitempty"`
-	ParkFails   int       `json:"park_fails,omitempty"`
+	Name        string           `json:"name,omitempty"`
+	Due         time.Time        `json:"due,omitzero"`
+	Renewed     int              `json:"renewed,omitempty"`
+	QuietSent   bool             `json:"quiet_sent,omitempty"`
+	Stages      *workspaceStages `json:"stages,omitempty"`
+	BusyRenewed int              `json:"busy_renewed,omitempty"` // renewals given only because a session was busy
+	BgRenewed   int              `json:"bg_renewed,omitempty"`   // renewals running given only because native background work was live
+	Nudged      bool             `json:"nudged,omitempty"`
+	ParkFails   int              `json:"park_fails,omitempty"`
 	// AutoResumed: a check found no progress once and, instead of parking, stopped the stuck turn
 	// and woke the workspace to continue; the next no-progress check parks.
 	AutoResumed bool `json:"auto_resumed,omitempty"`
@@ -681,6 +682,7 @@ func (e *Engine) workspaceOpenHandoffs(sessionKey string) []TeamHandoff {
 	defer teamWorkspaceStore.mu.Unlock()
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
 	if err != nil {
+		slog.Error("workspace: cannot read active handoffs", "workspace", key, "error", err)
 		return nil
 	}
 	var claims []TeamHandoff

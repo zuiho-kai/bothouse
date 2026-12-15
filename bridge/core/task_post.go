@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 )
 
 // taskPoster is the one way into a task's post (its card's thread, or its board item's forum
@@ -47,14 +48,17 @@ func (tp taskPoster) post(ctx context.Context, p Platform, session string, kind 
 		return
 	}
 	claim, bound := ctx.Value(workspaceTurnClaimKey{}).(string)
-	stage := workspaceStage(firstPlainLine(text))
-	if bound || stage != "" && e.progressOn.Load() {
+	var facts []stageFact
+	if e.progressOn.Load() {
+		facts = workspaceFacts(text)
+	}
+	if bound || len(facts) != 0 {
 		claims := e.workspaceOpenHandoffs(session)
 		if bound && len(claims) > 0 && (len(claims) != 1 || teamHandoffID(claims[0]) != claim) {
 			return
 		}
-		if len(claims) == 1 && stage != "" && e.progressOn.Load() {
-			queueWorkspaceStage(e, p, teamChatKey(session), claims[0], stage)
+		if len(claims) == 1 && len(facts) != 0 {
+			queueWorkspaceFacts(e, p, teamChatKey(session), claims[0], facts, time.Now())
 		}
 	}
 	target, ok := p.(TaskThreadTarget)
