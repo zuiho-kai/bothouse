@@ -87,6 +87,32 @@ class ThTest(unittest.TestCase):
         result = self.th('give', '--notes', str(path), words)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_reminder_requires_an_imperative_and_matching_subject(self):
+        path = self.root / 'reminder.md'
+        reply = '[replying to bot: 当前导出缺字段。应该改成导出完整列表。]\n'
+        for prefix in ('你改了吗', '你能不能改', '为什么没修好', '你不要改', '他说你直接改呀', '「你直接改呀」', '你可以改吗'):
+            with self.subTest(prefix=prefix):
+                words = prefix + '，为什么还要我说'
+                self.request(path, words)
+                self.human(reply + words)
+                self.assertEqual(self.th('give', '--notes', str(path), '修改导出完整列表').returncode, 3)
+        words = '那你自动改呀，为什么还要我提醒？'
+        self.request(path, words)
+        self.assertEqual(self.th('give', '--notes', str(path), '修改导出完整列表').returncode, 3)
+        self.human(reply + words)
+        self.assertEqual(self.th('give', '--notes', str(path), '修改通知配色').returncode, 3)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.bridge_calls(), [])
+        result = self.th('give', '--notes', str(path), '修改导出完整列表')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('应该改成导出完整列表', self.prompt())
+
+    def test_reminder_after_explicit_subject(self):
+        path = self.root / 'subject.md'
+        self.request(path, '请修改列表接口，怎么还要我催？')
+        result = self.th('give', '--notes', str(path), '修改列表接口')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_read_scope_and_quoted_approval(self):
         path = self.root / 'read.md'
         self.request(path, '查一下列表接口失败原因', '说明原因，不改代码')
