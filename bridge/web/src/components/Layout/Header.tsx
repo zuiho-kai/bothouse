@@ -104,11 +104,11 @@ export default function Header() {
       ) : (
         <>
           {/* Phone: the page name; the tabs live in the bottom bar */}
-          <span className="mr-auto min-w-0 truncate text-[15px] font-semibold text-ink sm:hidden" data-testid="header-page-title">
+          <span className="mr-auto min-w-0 truncate text-[15px] font-semibold text-ink md:hidden" data-testid="header-page-title">
             {pageKey ? t(`nav.${pageKey}`) : ''}
           </span>
 
-          <nav aria-label="bothouse" className="hidden min-w-0 items-center gap-0.5 rounded-[12px] bg-ink/[0.04] p-1 dark:bg-white/[0.05] sm:flex">
+          <nav aria-label="bothouse" className="hidden min-w-0 items-center gap-0.5 rounded-[12px] bg-ink/[0.04] p-1 dark:bg-white/[0.05] md:flex">
             {primaryNav.map(({ key, path, icon: Icon }) => (
               <NavLink
                 key={key}
@@ -124,14 +124,14 @@ export default function Header() {
                 {({ isActive }) => (
                   <>
                     <Icon size={15} strokeWidth={isActive ? 2.1 : 1.8} className={cn('shrink-0', isActive ? 'text-accent-text' : 'text-ink-mute')} />
-                    <span className={cn('sr-only lg:not-sr-only', isActive && 'sm:not-sr-only')}>{t(`nav.${key}`)}</span>
+                    <span className={'sr-only md:not-sr-only'}>{t(`nav.${key}`)}</span>
                   </>
                 )}
               </NavLink>
             ))}
           </nav>
 
-          <div className="hidden sm:block" ref={launcherRef}>
+          <div className="hidden md:block" ref={launcherRef}>
             <button
               type="button"
               onClick={() => setLauncherOpen((v) => !v)}
@@ -159,10 +159,10 @@ export default function Header() {
               </div>
             )}
           </div>
-          <span className="hidden flex-1 sm:block" />
+          <span className="hidden flex-1 md:block" />
           {!hasPageTools && <NavLink
             to="/setup?add=1"
-            className={cn('hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-accent px-3 text-[13px] font-semibold text-white shadow-ui-gloss-1 transition-colors duration-base hover:bg-accent-dim dark:text-black yellow:text-gray-900 sm:flex', ring)}
+            className={cn('hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-accent px-3 text-[13px] font-semibold text-white shadow-ui-gloss-1 transition-colors duration-base hover:bg-accent-dim dark:text-black yellow:text-gray-900 md:flex', ring)}
             title={t('nav.addRole')}
           >
             <Plus size={15} strokeWidth={2.2} />
@@ -209,7 +209,7 @@ export default function Header() {
       <button
         type="button"
         onClick={logout}
-        className={cn(iconBtn, 'hidden text-ink-mute hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 sm:grid')}
+        className={cn(iconBtn, 'hidden text-ink-mute hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 md:grid')}
         aria-label={t('login.logout')}
         title={t('login.logout')}
       >
