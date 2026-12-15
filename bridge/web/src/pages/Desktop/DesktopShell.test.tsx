@@ -157,6 +157,20 @@ describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
     expect(channelsFrame?.getAttribute('src')).toContain('embed=desktop');
   });
 
+  it('shows only the server badge count and hides the badge when accepted results are all there is', async () => {
+    mocks.inbox.mockResolvedValue({ items: [{ id: 'result:1', kind: 'result' }], badge_count: 0 });
+    await renderShell('/desktop');
+    expect(container.querySelector('[data-testid="desktop-inbox-badge"]')).toBeNull();
+    act(() => root.unmount());
+    container.remove();
+    mocks.inbox.mockResolvedValue({
+      items: [{ id: 'ask:1', kind: 'ask' }, { id: 'result:1', kind: 'result' }],
+      badge_count: 1,
+    });
+    await renderShell('/desktop');
+    expect(container.querySelector('[data-testid="desktop-inbox-badge"]')?.textContent).toBe('1');
+  });
+
   it('opens the page and panel route a frame asks for (bothouse:open-page with panel)', async () => {
     await renderShell('/desktop');
     await act(async () => {
