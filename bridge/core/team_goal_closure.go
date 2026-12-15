@@ -1,9 +1,11 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,27 +51,130 @@ func goalModelID(model string) string {
 }
 
 func independentGoalModel(lead *Engine, job *TimerJob, worker string) string {
+	worker = goalModelID(worker)
 	if worker == "" {
 		return ""
 	}
-	if switcher, ok := lead.agent.(ModelSwitcher); ok {
-		choices := append([]string{job.Model}, acceptModels()...)
+	agent, _ := lead.sessionContextForKey(job.SessionKey)
+	current := lead.currentSessionModel(job.SessionKey, agent)
+	if switcher, ok := agent.(ModelSwitcher); ok {
+		ctx, cancel := context.WithTimeout(lead.ctx, reviewModelListTimeout)
+		defer cancel()
+		models := switcher.AvailableModels(ctx)
+		worker = goalModelID(resolveModelAlias(models, worker))
+		current = resolveModelAlias(models, current)
+		choices := append(slices.Clone(acceptModels()), job.Model)
 		if lead.tiers != nil {
 			choices = append(choices, lead.tiers.taskModel)
 		}
+		tiers := lead.dispatchMode.tiers
+		choices = append(choices, tiers.hard, tiers.work, tiers.lead)
 		for _, choice := range choices {
-			if id := goalModelID(choice); id != "" && id != worker {
-				if offered, _ := agentModelOffer(switcher, choice); offered {
-					return choice
+			id := goalModelID(resolveModelAlias(models, goalModelID(choice)))
+			if id == "" || id == worker {
+				continue
+			}
+			for _, model := range models {
+				if strings.EqualFold(model.Name, id) {
+					return model.Name
 				}
 			}
 		}
 	}
-	current := lead.currentSessionModel(job.SessionKey, lead.agent)
 	if id := goalModelID(current); id != "" && id != worker {
 		return current
 	}
 	return ""
+}
+
+func (engine *Engine) goalReviewCurrent(report pendingReport) bool {
+	if !report.Held || report.delivered() || report.sending || report.Failed || report.Posted || report.Closure == nil || report.Closure.Reviewer != "" || report.Closure.Report != report.Key || !report.Closure.current(engine) {
+		return false
+	}
+	item := engine.boardItemByID(report.Board)
+	if goalBlocked(item) || item.Bound != report.HeldBound || item.Chat != report.Platform+":"+report.Chat {
+		return false
+	}
+	if report.Whole {
+		_, ready := wholeSteps(taskBoardDir(engine), item)
+		return ready && item.GoalOwner == engine.name
+	}
+	return report.Closure.Board == item.ID || slices.Contains(report.Closure.Deps, item.ID)
+}
+
+func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
+	session := report.Platform + ":" + report.Chat
+	if engine.timerScheduler == nil || engine.IsPaused() || engine.isChatDenied(session, nil) || engine.lookupReadyPlatform(report.Platform) == nil || engine.reportWakeLive(report.JobID) {
+		return
+	}
+	last := report.CreatedAt
+	if !report.ReviewRetryAt.IsZero() {
+		last = report.ReviewRetryAt
+	}
+	prior := engine.timerScheduler.Store().Get(report.JobID)
+	if prior != nil || periodic && report.Exception == "" || !report.ReviewRetryAt.IsZero() && time.Since(last) >= leadAcceptTimeout {
+		if time.Since(last) < leadAcceptTimeout {
+			return
+		}
+		if report.Exception == "" {
+			reportAcceptanceException(engine, report.Key, "acceptance_timeout")
+		}
+		if !report.ReviewRetryAt.IsZero() {
+			return
+		}
+	}
+	if report.Exception != "" && report.Exception != "acceptance_unavailable" && report.Exception != "acceptance_timeout" || !engine.goalReviewCurrent(report) {
+		return
+	}
+	if !report.Whole {
+		task, found, err := engine.TeamTask(report.Board)
+		if err != nil || found && task.State != TeamTaskReturned {
+			return
+		}
+	}
+	now := time.Now()
+	silent := true
+	job := &TimerJob{ID: report.JobID, ReportID: report.Key, Project: engine.name, SessionKey: session, ReplyBoard: report.Board, ScheduledAt: now, CreatedAt: now, Silent: &silent, OwnerOnly: true, Description: fmt.Sprintf("恢复独立验收 #%d", report.Board)}
+	if item := engine.boardItemByID(report.Board); item != nil {
+		job.Model = taskReviewTierModelID(*item)
+	}
+	job.Model = independentGoalModel(engine, job, report.Closure.Worker)
+	if job.Model == "" {
+		reportAcceptanceException(engine, report.Key, "acceptance_unavailable")
+		return
+	}
+	if prior != nil || job.ID == "" {
+		job.ID = GenerateTimerID()
+	}
+	if report.Whole {
+		job.Prompt = wholeReviewPrompt(report)
+	} else {
+		job.Prompt = goalReviewPrompt(engine, &report, report.ReviewCheck)
+		if refGated(engine.boardItemByID(report.Board)) {
+			job.Prompt += refLeadPrompt(report.Board)
+		}
+	}
+	engine.teamExit.mu.Lock()
+	saved := engine.loadReportsLocked()[report.Key]
+	if saved == nil || saved.JobID != report.JobID || saved.Closure != report.Closure || saved.sending || saved.delivered() || saved.ReviewRetryAt != report.ReviewRetryAt || engine.timerScheduler.Store().Get(job.ID) != nil {
+		engine.teamExit.mu.Unlock()
+		return
+	}
+	saved.JobID, saved.ReviewRetryAt, saved.Exception = job.ID, now, ""
+	err := engine.saveReportsLocked()
+	if err != nil {
+		saved.JobID, saved.ReviewRetryAt, saved.Exception = report.JobID, report.ReviewRetryAt, report.Exception
+	}
+	engine.teamExit.mu.Unlock()
+	if err == nil {
+		err = engine.timerScheduler.addJob(job, true)
+	}
+	if err != nil {
+		slog.Warn("cannot recover goal review", "board", report.Board, "error", err)
+		reportAcceptanceException(engine, report.Key, "acceptance_unavailable")
+		return
+	}
+	slog.Info("goal acceptance recovered", "board", report.Board, "report", report.Key, "job", job.ID, "model", job.Model)
 }
 
 func protectedGoal(item *teamTaskBoardItem) bool {
@@ -84,6 +189,21 @@ func goalReviewJob(engine *Engine, job *TimerJob) bool {
 	defer engine.teamExit.mu.Unlock()
 	report := engine.loadReportsLocked()[job.ReportID]
 	return report != nil && report.Closure != nil
+}
+
+func (engine *Engine) staleGoalReview(job *TimerJob) bool {
+	if job.ReportID == "" {
+		return false
+	}
+	engine.teamExit.mu.Lock()
+	saved := engine.loadReportsLocked()[job.ReportID]
+	if saved == nil || saved.Closure == nil {
+		engine.teamExit.mu.Unlock()
+		return job.OwnerOnly
+	}
+	report := *saved
+	engine.teamExit.mu.Unlock()
+	return report.JobID != job.ID || report.Platform+":"+report.Chat != job.SessionKey || !engine.goalReviewCurrent(report)
 }
 
 func goalBlocked(item *teamTaskBoardItem) bool {

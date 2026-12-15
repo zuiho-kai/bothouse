@@ -2,9 +2,56 @@ package core
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestGoalDispatchTierReviewRecovery(t *testing.T) {
+	engine, platform, store, item := heldFixture(t)
+	agent := &acceptRestoreAgent{defaultModel: "worker", models: []ModelOption{{Name: "worker", Alias: "same"}, {Name: "unconfigured"}}}
+	engine.agent = agent
+	SetDispatchTiers(engine, "worker", "judge", "", "same")
+	item.ClosureOriginal, item.GoalVersion, item.Bound = "原始要求", 1, "round-1"
+	writeReviewBoard(t, engine, *item)
+	holdForTest(t, engine, platform, item, "")
+	assertHeldReportException(t, engine, item.ID, "acceptance_unavailable")
+	report := engine.heldReportFor(item.ID)
+	if report == nil || report.Closure == nil || len(store.List()) != 0 {
+		t.Fatal("an alias or an unconfigured model accepted the work")
+	}
+	agent.models = append(agent.models, ModelOption{Name: "judge"})
+	item.UserPaused = true
+	writeReviewBoard(t, engine, *item)
+	engine.recoverGoalReview(*report, false)
+	item.UserPaused, item.Bound = false, "round-2"
+	writeReviewBoard(t, engine, *item)
+	engine.recoverGoalReview(*report, false)
+	if len(store.List()) != 0 {
+		t.Fatal("paused or replaced handoff was awakened")
+	}
+	item.Bound = report.HeldBound
+	writeReviewBoard(t, engine, *item)
+	var sweeps sync.WaitGroup
+	for range 4 {
+		sweeps.Add(1)
+		go func() { defer sweeps.Done(); engine.recoverPendingReports(false) }()
+	}
+	sweeps.Wait()
+	engine.recoverPendingReports(true)
+	jobs := store.List()
+	if len(jobs) != 1 || jobs[0].ID != report.JobID || jobs[0].ReportID != report.Key || jobs[0].Model != "judge" || !jobs[0].OwnerOnly || engine.staleGoalReview(jobs[0]) {
+		t.Fatalf("expected one bound independent review: %+v", jobs)
+	}
+	if saved := engine.heldReportFor(item.ID); saved.Exception != "" || saved.ReviewRetryAt.IsZero() || saved.Closure.Reviewer != "" || len(platform.sentTo(item.Chat)) != 0 {
+		t.Fatal("recovery published a result, signed a receipt or failed to record the retry")
+	}
+	item.UserPaused = true
+	writeReviewBoard(t, engine, *item)
+	if !engine.staleGoalReview(jobs[0]) {
+		t.Fatal("queued review survived a user pause")
+	}
+}
 
 func TestGoalLostReviewKeepsPendingException(t *testing.T) {
 	engine, platform, _, item := heldFixture(t)
