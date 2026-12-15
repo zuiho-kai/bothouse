@@ -116,7 +116,7 @@ def quote_pieces(messages, min_len):
             p = norm(p)
             if len(p.replace(" ", "")) < min_len:
                 continue
-            if len(CJK.findall(p)) >= MIN_CJK or len(re.findall(r"[a-z]+", p)) >= MIN_WORDS:
+            if len(CJK.findall(p)) >= MIN_CJK or sum(1 for w in p.split() if w.isalpha()) >= MIN_WORDS:
                 pieces.add(p)
     return pieces
 
