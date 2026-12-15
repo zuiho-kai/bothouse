@@ -71,7 +71,11 @@ def human_turns(chat, start, *, with_identity=False):
 
 APPROVAL = re.compile(r'(?:go|ok|做吧?|可以|行|好|上|搞|开工|继续|都做|就这么做)[。！! ]*', re.I)
 READ = re.compile(r'查|看|找|分析|调查|解释|评估|对比|比较|核对|排查|研究|复盘|为什么|怎么回事|原因|方案|只读|读日志|inspect|investigate|explain', re.I)
-ACTION = re.compile(r'安排开发|(?:另交|交付)(?:一份|一个)?新文件|修改|改成|改为|改下|改一下|修复|修好|修正|解决|修补|堵住|更新|写入|写进|添加|新增|补上|实现|调整|安装|重建|重启|部署|上线|删除|替换|优化|执行|创建|制作|生成|发布|提交|运行|启动|开机|下线|关闭|关掉|换上|压低|清理?|改|修|写|做|加|跑|\b(?:fix|change|update|implement|deploy|create|remove)\b', re.I)
+ACTION = re.compile(r'安排开发|(?:另交|交付)(?:一份|一个)?新文件|合并|合入|修改|改成|改为|改下|改一下|修复|修好|修正|解决|修补|堵住|更新|写入|写进|添加|新增|补上|实现|调整|安装|重建|重启|部署|上线|删除|替换|优化|执行|创建|制作|生成|发布|提交|运行|启动|开机|下线|关闭|关掉|换上|压低|清理?|改|修|写|做|加|跑|\b(?:fix|change|update|implement|deploy|create|remove|merge)\b', re.I)
+# 用户批的是一份要落地的方案（「做」）：方案里写「复用已有结果」「合入」这类改动，就是执行；
+# 方案本身只让查、或还在问要不要做时，仍按只读（12-15 合入+空闲不查被误判）。
+CHANGE = re.compile(r'改成|改为|换成|替换|复用|刷新|不再|不查|去掉|删掉|加上|补上|实现|合入|合并|修复|装上|上线|优化|调整|清理', re.I)
+ONLY_READ = re.compile(r'只读|仅调查|只调查|只查|只看|先查|先调查|先分析|评估|复盘|研究|看看|分析|调查|查明|要不要|是否|能否|能不能|建议先|先别', re.I)
 REPORT = re.compile(r'转述|转发|原话|(?:他|她|别人|对方|同事|有人|助手|机器人)(?:们)?(?:说|让|叫|要求|建议)|(?:他说|她说|据说)|(?:说|建议|要求)[：:]|\b(?:said|told me|suggested)\b', re.I)
 QUESTION = re.compile(r'为什么|为啥|怎[么样]|如何|是否|是不是|能不能|要不要|可不可以|该不该|什么原因|[?？吗么]|\b(?:why|how|should)\b', re.I)
 QUOTED = re.compile(r'```.*?```|`[^`]*`|「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|^\s*>.*?$', re.S | re.M)
@@ -119,6 +123,8 @@ def scope(words, approved=False):
     if command and not QUESTION.search(own) and not re.search(
             r'不|别|没|勿|禁止|暂|只|假如|如果|要是|建议|考虑|想|问|说|让|叫|等到|能否|可否|可以|已经|曾经|还是|或者',
             command['subject']):
+        return 'execute'
+    if approved and CHANGE.search(own) and not ONLY_READ.search(own):
         return 'execute'
     for clause in reversed(re.split(r'[。；\n]', imperative(own) or own)):
         clause = clause.strip()
@@ -313,6 +319,8 @@ PROGRESS = re.compile(
     r'(?:现在|目前|最新|整体|总体|这件事|这个|[^，,。？！!?\n]+结果)?(?:进度|进展|什么情况|怎么样了?|到哪了|好了没|做完了吗|做完没|有结果了吗)'
     r'(?:呢|如何|怎么样了?|到哪了|了没)?[？?。！!\s]*')
 SELF_ASSIGNMENT = re.compile(r'(?:为什么你(?:排|派)[，,])?你(?:自己|亲自)做[啊吧]?(?:[，,](?:这种事情)?别让[他她]做)?[。！!]*')
+# 「修好了，你再试试」是让人重试同一件事，不改批准内容，也不该把之前的批准作废。
+RETRY = re.compile(r'(?:已)?(?:修好|改好|弄好|好)?了?[，,。！!\s]*(?:你)?(?:再|重)(?:试|试试|试一次|派|派一次|发|发一次|跑|跑一下)(?:吧|啊)?[。！!\s]*')
 
 
 def request_index(turns):
@@ -322,7 +330,7 @@ def request_index(turns):
             break
         if is_approval(words):
             return index
-        if not (PROGRESS.fullmatch(words) or SELF_ASSIGNMENT.fullmatch(words)):
+        if not (PROGRESS.fullmatch(words) or SELF_ASSIGNMENT.fullmatch(words) or RETRY.fullmatch(words)):
             break
     return len(turns) - 1
 
