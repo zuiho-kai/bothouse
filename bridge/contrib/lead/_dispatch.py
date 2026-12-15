@@ -9,6 +9,9 @@ from pathlib import Path
 import _approve
 import _source
 
+# 桥自己注入的定时/重启/cron 消息也带 human=true、trigger=user，但不是真人原话（#3147）。
+SYSTEM_SENDERS = {'timer', 'cron', 'system', 'bridge'}
+
 
 def digest(body):
     return hashlib.sha256(body.rsplit('（最新，回这条）', 1)[-1].strip().encode()).hexdigest()
@@ -34,6 +37,8 @@ def human_turns(chat, start, *, with_identity=False):
                     continue
                 meta = event.get('data') or {}
                 if meta.get('human') is not True or meta.get('trigger') != 'user':
+                    continue
+                if str(meta.get('user') or '').strip().lower() in SYSTEM_SENDERS:
                     continue
                 normalized = re.sub(r'\.\d+', lambda match: match[0][:7].ljust(7, '0'), event['time'])
                 stamp = datetime.datetime.fromisoformat(normalized.replace('Z', '+00:00'))
@@ -340,6 +345,26 @@ PUSH = re.compile(
     r'[。！!，,\s]*')
 
 
+# 最新一句若是在改方向/缩小范围，不能拿旧批准来套（#3147 回归）。
+REDIRECT = re.compile(r'^(?:只|仅|就先|先|改成|换成|改为|不要|别|暂缓|分[两三四五六七八九十\d]|第[一二三四五六七八九十\d])')
+
+
+def approval_by_subject(turns, task, grams, limit=12):
+    """批准后隔了几句追问/催办：按主题往回找最近一条匹配这次任务的批准。"""
+    for index in range(len(turns) - 1, max(-1, len(turns) - limit - 1), -1):
+        words, reply, project = turns[index][:3]
+        if project != turns[-1][2]:
+            break
+        if CANCEL.search(words) or NEGATIVE.search(words):
+            return None
+        if not is_approval(words):
+            continue
+        plan = proposal(reply)
+        if plan and same_subject(plan, task, grams):
+            return index
+    return None
+
+
 def request_index(turns):
     # 最新一句是纯催办时，它只表示「快点」，本身不是派活来源：往回找到最近一次批准。
     # 其它消息仍按老规矩，遇到新要求就停，避免借用别的事项的同意。
@@ -368,6 +393,10 @@ def check(text, task, turns, grams, short=''):
     head = imperative(latest)
     request = turns[request_index(turns)]
     approved = is_approval(request[0])
+    if not approved and scope(latest) != 'execute' and not REDIRECT.match(latest):
+        found = approval_by_subject(turns, task, grams)
+        if found is not None:
+            request, approved = turns[found], True
     source = proposal(request[1]) if approved else (head or latest)
     if approved and not source:
         raise ValueError('短答没有指向可核实的具体提议')
@@ -389,7 +418,7 @@ def check(text, task, turns, grams, short=''):
         if line not in known:
             raise ValueError('用户原话含未核实的内容，请逐条照抄真人正文，内部建议另列')
         cited.append(line)
-    if not cited or (cited[-1] != latest and not (approved and cited[-1] == request[0])):
+    if not cited or (cited[-1] != latest and not approved):
         raise ValueError('原话末条与所属频道最新真人正文不一致')
     if approved and request[0] not in cited:
         raise ValueError('被批准的那句话不在用户原话里，请照抄')

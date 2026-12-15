@@ -1481,11 +1481,50 @@ class DispatchUrgencyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.dispatcher.check(self.task_text(self.PUSH), self.TASK, turns, self.grams)
 
-    def test_a_pure_question_stays_read_only(self):
-        words = '你为什么还没改好'
-        self.assertFalse(self.dispatcher.is_approval(words))
-        self.assertEqual(self.dispatcher.scope(words), 'read')
-        self.assertEqual(self.dispatcher.request_index([(words, '', 'longniang', '')]), 0)
+    def test_system_injected_messages_are_not_human_turns(self):
+        data = Path(os.environ['CC_DATA_DIR'])
+        now = datetime.datetime.now().astimezone()
+
+        def event(text, user):
+            return dict(source='bridge', type='message', project='longniang', session_key='discord:1',
+                        time=now.isoformat(), text=text,
+                        data={'human': True, 'trigger': 'user', 'user': user})
+
+        events = [event('可以，快速去做', 'zuiho_kai')]
+        events += [event(f'（{user} 注入）重启前在做：上一轮', user)
+                   for user in ('timer', 'cron', 'system', 'bridge')]
+        (data / 'events.jsonl').write_text(
+            ''.join(json.dumps(item, ensure_ascii=False) + '\n' for item in events), encoding='utf-8')
+        turns = self.dispatcher.human_turns('discord:1', now - datetime.timedelta(minutes=5))
+        self.assertEqual([turn[0] for turn in turns], ['可以，快速去做'])
+
+    def test_approval_survives_several_followup_questions(self):
+        words = '可以，快速去做'
+        turns = [(words, self.PLAN, 'longniang', ''),
+                 ('做好没，在做没', '', 'longniang', ''),
+                 ('什么情况', '', 'longniang', ''),
+                 ('为什么，怎么避免，继续干', '', 'longniang', '')]
+        mode, source = self.dispatcher.check(
+            self.task_text(words, '做好没，在做没'), self.TASK, turns, self.grams)
+        self.assertEqual(mode, 'execute')
+        self.assertIn('每 10 分钟主动汇总整体进度', source)
+
+    def test_an_unrelated_old_approval_is_not_borrowed(self):
+        other = '[replying to 龙娘: 应该改成：把首页按钮改成大红色，字号加两号。]'
+        turns = [('可以', other, 'longniang', ''),
+                 ('为什么，怎么避免，继续干', '', 'longniang', '')]
+        with self.assertRaises(ValueError):
+            self.dispatcher.check(
+                self.task_text('可以', '为什么，怎么避免，继续干'), self.TASK, turns, self.grams)
+
+    def test_pure_questions_stay_read_only(self):
+        for words in ('你改了吗', '为什么还要我说'):
+            with self.subTest(words=words):
+                self.assertFalse(self.dispatcher.is_approval(words))
+                self.assertNotEqual(self.dispatcher.scope(words), 'execute')
+        self.assertEqual(self.dispatcher.scope('为什么还要我说'), 'read')
+        self.assertEqual(self.dispatcher.scope('你为什么还没改好'), 'read')
+        self.assertEqual(self.dispatcher.request_index([('你为什么还没改好', '', 'longniang', '')]), 0)
 
 
 if __name__ == "__main__":
