@@ -17,7 +17,7 @@ func TestReadyStepKeepsSnapshotUntilGuardedBind(t *testing.T) {
 	engine.SetTeam(t.TempDir(), "lead", true)
 	step := teamTaskBoardItem{ID: 3, Chat: "room:main", StepGoal: 2, StepPending: true, Status: "待空位"}
 	writeReviewBoard(t, engine, step)
-	if err := engine.ClaimTeamWorkspaceTask(step.Chat, "ws1", "工作区1", "lead", "prepare", step.ID); err != nil {
+	if err := engine.ClaimTeamWorkspaceTask(step.Chat, "ws1", "工作区1", "", "prepare", step.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := engine.boardItemByID(step.ID); got == nil || got.WS != "" || got.Bound != "" || got.Status != step.Status || !got.StepPending {
