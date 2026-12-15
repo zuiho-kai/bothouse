@@ -210,6 +210,31 @@ func TestQuotaScope_AuthQueryFailureDoesNotFabricateIdentity(t *testing.T) {
 	}
 }
 
+func TestQuotaScope_WizardLoginRefreshesOnlyMatchingDirectory(t *testing.T) {
+	quotaFixture(t)
+	loginDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", loginDir)
+	queries := 0
+	readAuthStatus = func(_ []string, dir string) (authStatus, error) {
+		queries++
+		if dir != loginDir {
+			t.Errorf("queried directory %q, want %q", dir, loginDir)
+		}
+		return authStatus{LoggedIn: true, Email: "a@example.com", OrgID: "org-a"}, nil
+	}
+	other := &Agent{activeIdx: -1, accountHome: t.TempDir()}
+	if other.RefreshQuotaAccountAfterLogin() || queries != 0 {
+		t.Fatalf("wizard login refreshed a different account: %d queries", queries)
+	}
+	matching := &Agent{activeIdx: -1}
+	if !matching.RefreshQuotaAccountAfterLogin() {
+		t.Fatal("wizard login did not refresh the matching account")
+	}
+	if account, _ := matching.CachedQuotaScope(""); account == "unknown" || queries != 1 {
+		t.Fatalf("after wizard login: account %q, queries %d", account, queries)
+	}
+}
+
 // TestQuotaScope_AuthQueryUsesAgentEnv covers the wrong-account query: the CLI
 // must be asked in the agent's own environment, not the supervisor's.
 func TestQuotaScope_AuthQueryUsesAgentEnv(t *testing.T) {

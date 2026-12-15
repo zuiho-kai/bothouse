@@ -195,6 +195,22 @@ func (a *Agent) RefreshQuotaAccount() {
 	})
 }
 
+func (a *Agent) RefreshQuotaAccountAfterLogin() bool {
+	loginDir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if loginDir == "" {
+		loginDir = filepath.Join(os.Getenv("HOME"), ".claude")
+	}
+	refreshed := false
+	a.quotaScopeWithIdentity("", func(env []string, root string) string {
+		if filepath.Clean(root) != filepath.Clean(loginDir) {
+			return "unknown"
+		}
+		refreshed = true
+		return queryAccountIdentity(env, root, credentialStamp(root))
+	})
+	return refreshed
+}
+
 func (a *Agent) quotaScopeWithIdentity(model string, identify func([]string, string) string) (string, string) {
 	a.mu.RLock()
 	runAs := a.spawnOpts.RunAsUser
