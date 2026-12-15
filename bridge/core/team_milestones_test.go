@@ -84,6 +84,19 @@ func (poster *milestoneTestPoster) SendTaskTextPart(_ context.Context, chat, key
 	return "alert", nil
 }
 
+func TestMilestoneSummaryUsesWaitBinding(tester *testing.T) {
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Short: "目标", GoalSteps: []int{2, 3}}
+	kind := teamWaitExternal
+	items := []teamTaskBoardItem{
+		{ID: 2, Paused: "now", PauseWhy: "内部说明 ~/.private/file", WaitKind: &kind, WaitTask: []int{4, 5}, Dispatcher: "owner"},
+		{ID: 3, ReturnedAt: time.Now(), Short: "验收 /tmp/private"},
+	}
+	title, body, _, _ := milestoneDetails(goal, items, &milestoneCardState{}, NewI18n(LangChinese), time.Now())
+	if !strings.Contains(title, "等待验收") || strings.Contains(body, "private") || strings.Contains(body, "内部说明") || !strings.Contains(body, "#4, #5") || !strings.Contains(body, "owner 继续处理 #2") {
+		tester.Fatal(title, body)
+	}
+}
+
 func TestMilestoneSummaryCadenceAndBlocker(tester *testing.T) {
 	start := time.Unix(1000, 0)
 	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "目标", GoalSteps: []int{2}, Milestones: sampleMilestonePlan(start)}

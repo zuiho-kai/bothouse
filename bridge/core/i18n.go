@@ -701,6 +701,8 @@ const (
 	MsgGoalCardLabels         MsgKey = "MsgGoalCardLabels"
 	MsgGoalStalled            MsgKey = "MsgGoalStalled"
 	MsgGoalNoProgress         MsgKey = "MsgGoalNoProgress"
+	MsgGoalAwaitTasks         MsgKey = "MsgGoalAwaitTasks"
+	MsgGoalResumeTask         MsgKey = "MsgGoalResumeTask"
 	MsgGoalUnmeasured         MsgKey = "MsgGoalUnmeasured"
 	MsgGoalConfirm            MsgKey = "MsgGoalConfirm"
 	MsgGoalAuto               MsgKey = "MsgGoalAuto"
@@ -1488,7 +1490,9 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "ターンは終了しました。最終回答を確認してください。検収は未確認です。",
 		LangSpanish:            "Turno terminado; consulte la respuesta final. Aceptación pendiente.",
 	},
-	MsgStageMerged: {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
+	MsgStageMerged:    {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
+	MsgGoalAwaitTasks: {LangChinese: "等待任务交回：%s", LangTraditionalChinese: "等待任務交回：%s", LangEnglish: "Waiting for results: %s", LangJapanese: "結果待ち：%s", LangSpanish: "Resultados pendientes: %s"},
+	MsgGoalResumeTask: {LangChinese: "收到结果后由 %s 继续处理 #%d", LangTraditionalChinese: "收到結果後由 %s 繼續處理 #%d", LangEnglish: "%s resumes #%d when results arrive", LangJapanese: "結果受領後に %s が #%d を再開", LangSpanish: "%s retomará #%d al recibir los resultados"},
 	MsgGoalCardLabels: {
 		LangChinese:            "待确认|推进中|暂停或等待|卡住|已达标|已结束|并行|在做|阻碍|下一步|暂无|还差|是|否|核实下一项|等待验收|连续三小时没有里程碑推进|项|目标",
 		LangTraditionalChinese: "待確認|推進中|暫停或等待|卡住|已達標|已結束|並行|進行中|阻礙|下一步|暫無|還差|是|否|核實下一項|等待驗收|連續三小時沒有里程碑推進|項|目標",
