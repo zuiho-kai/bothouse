@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import api from '@/api/client';
 import { updateDSHMember, type DSHManagedMember } from '@/api/dsh';
 import { Button, Card, Textarea } from '@/components/ui';
 import { errorMessage } from '@/components/DSHNotice';
@@ -12,7 +11,7 @@ export function DSHPersonaLink() {
   const { t } = useTranslation();
   const [query] = useSearchParams();
   const desktop = query.get('embed') === 'desktop';
-  return <a className="text-sm text-accent-text underline" href={desktop ? withBase('/desktop?page=channels') : dshChannelsUrl(undefined, api.getToken())} target="_top">
+  return <a className="text-sm text-accent-text underline" href={desktop ? withBase('/desktop?page=channels') : dshChannelsUrl()} target="_top">
     {t('roles.openChatPersona', '打开对话查看成员人设')}
   </a>;
 }

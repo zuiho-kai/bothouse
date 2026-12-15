@@ -195,7 +195,6 @@
     "idleNote": "Standing by for new messages",
     "pausedNote": "Paused; takes messages again once resumed",
     "offlineNote": "Offline",
-    "quota": "Model quota:",
     "remaining": "Left",
     "quotaUsed": "{{pct}}% used",
     "quotaLeft": "{{pct}}% left",

@@ -388,8 +388,12 @@ function ProjectDetailView({ name, backTo, preferDSHPersona = false }: ProjectDe
                     : t('projects.currentModelUnknown', 'Not reported yet'))}
                 </p>
               </div>
-              <Button size="sm" variant="secondary" onClick={() => setTab('providers')}>{t('projects.changeModel', 'Change')}</Button>
+              <Button size="sm" variant="secondary" onClick={() => setTab('settings')}>{t('projects.changeModel', '换模型')}</Button>
             </div>
+            <p className="mt-2 text-sm text-gray-700 dark:text-gray-300 break-all">
+              {t('projects.model', '模型')}: <span data-testid="project-current-model">{modelSummary}</span>
+            </p>
+            {activeProvider && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('providers.title', '服务商')}: {activeProvider}</p>}
           </Card>
           {currentModeOptions.length > 0 && <Card>
             <label className="grid max-w-sm gap-1 text-sm font-medium text-ink">
@@ -417,14 +421,6 @@ function ProjectDetailView({ name, backTo, preferDSHPersona = false }: ProjectDe
                 </Badge>
               ))}
             </div>
-          </Card>
-          <Card>
-            <div className="flex items-center justify-between gap-3 mb-2">
-              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.model', '模型')}</h3>
-              <Button size="sm" variant="secondary" onClick={() => setTab('settings')}>{t('projects.changeModel', '换模型')}</Button>
-            </div>
-            <p className="text-sm text-gray-700 dark:text-gray-300 break-all" data-testid="project-current-model">{modelSummary}</p>
-            {activeProvider && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('providers.title', '服务商')}: {activeProvider}</p>}
           </Card>
           <Card>
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">{t('sessions.title')}</h3>
