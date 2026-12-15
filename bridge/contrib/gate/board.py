@@ -2520,6 +2520,13 @@ def unbind(nid, previous, why):
     return True
 
 
+def _retire_prior_wait(item):
+    if (item.get('wait_until') and not item.get('paused') and not item.get('wait_kind')
+            and not item.get('user_paused') and not item.get('halted')
+            and _ts_before(item.get('paused_at'), item.get('bound'))):
+        item.pop('wait_until')
+
+
 def rebind(nid, ws, chat=None):
     """reoccupy 收回后，条目重新绑上工作区（之后 pause / 改走会再放回）。
     chat：交活的聊天频道，同 add(ws=…, chat=…)；th give 先上板拿编号再 claim（#699）时由这里补上，pause 按它放工作区。"""
@@ -2543,6 +2550,7 @@ def rebind(nid, ws, chat=None):
             hit.pop("await_deploy", None)
             hit.pop("deployed", None)
             hit["bound"] = _bound_now()  # reoccupy 刚 claim 了一件新交接
+            _retire_prior_wait(hit)
             hit.pop("ws_was", None)
             if ws.startswith("discord:"):
                 hit["ch"] = ws.split(":", 1)[1]
@@ -2704,6 +2712,7 @@ def _check_closure_locked(hit, cur):
     if not _protected(hit):
         return
     nid = hit['id']
+    _retire_prior_wait(hit)
     if any(hit.get(key) for key in ('paused', 'halted', 'user_paused', 'backlog', 'pause_req', 'ask',
                                     'release_hold', 'await_deploy', 'wait_kind', 'wait_event', 'wait_until',
                                     'wait_task', 'review_rejected')) or wait_kind_of(hit):

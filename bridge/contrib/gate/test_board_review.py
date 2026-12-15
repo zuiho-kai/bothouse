@@ -464,6 +464,20 @@ class GoalClosure(unittest.TestCase):
             with self.subTest(field=field):
                 self.refuse(**{field: True})
 
+    def test_only_a_provably_older_wait_expires_on_rebind(self):
+        self.item.update(bound='2026-01-03T00:00:01Z', wait_until=1900000000)
+        self.proof.write_text(json.dumps(dict(self.receipt, bound=self.item['bound'])))
+        for stamp in ('', 'unknown', self.item['bound'], '2026-01-03T00:00:02Z'):
+            self.refuse(paused_at=stamp)
+        self.item['paused_at'] = '2026-01-03T00:00:00Z'
+        self.refuse(user_paused=True)
+        self.board._write([self.item])
+        self.board.rebind(47, 'room:new')
+        self.assertNotIn('wait_until', self.board.items()[0])
+        self.board._write([self.item])
+        self.board.main(['accepted', '47'])
+        self.assertEqual(self.board.items(), [])
+
     def test_parent_requires_completed_non_pruned_dependency(self):
         self.item = dict(id=47, what='总目标', goal=True, chat='room:main', depends_on=[9])
         self.proof.write_text(json.dumps(dict(self.receipt, original='总目标', bound='', version=0, deps=[9])))

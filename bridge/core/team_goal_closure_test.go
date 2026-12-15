@@ -53,6 +53,24 @@ func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	}
 }
 
+func TestGoalPriorWaitDoesNotBlockNewBinding(t *testing.T) {
+	item := teamTaskBoardItem{Bound: "2026-01-03T00:00:01Z", PausedAt: "2026-01-03T00:00:00Z", WaitUntil: 1900000000}
+	if goalBlocked(&item) {
+		t.Fatal("a previous pause still blocks the new review")
+	}
+	item.UserPaused = true
+	if !goalBlocked(&item) {
+		t.Fatal("explicit user pause ignored")
+	}
+	item.UserPaused = false
+	for _, stamp := range []string{"", "unknown", item.Bound, "2026-01-03T00:00:02Z"} {
+		item.PausedAt = stamp
+		if !goalBlocked(&item) {
+			t.Fatalf("current or ambiguous wait ignored: %q", stamp)
+		}
+	}
+}
+
 func TestGoalLostReviewKeepsPendingException(t *testing.T) {
 	engine, platform, _, item := heldFixture(t)
 	item.ClosureOriginal = "目标需在真实入口验收"

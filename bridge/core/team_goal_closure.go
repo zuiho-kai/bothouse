@@ -210,7 +210,14 @@ func (engine *Engine) staleGoalReview(job *TimerJob) bool {
 }
 
 func goalBlocked(item *teamTaskBoardItem) bool {
-	return item == nil || item.DoneAt != "" || item.ReviewRejected != "" || item.UserPaused || item.Halted || item.Paused != "" || item.PauseReq != "" || item.Backlog != "" || item.Ask != nil || item.ReleaseHold != nil || item.AwaitDeploy != nil || item.WaitEvent || item.WaitUntil != 0 || len(item.WaitTask) != 0 || item.WaitKind != nil && *item.WaitKind != ""
+	if item == nil || item.DoneAt != "" || item.ReviewRejected != "" || item.UserPaused || item.Halted || item.Paused != "" || item.PauseReq != "" || item.Backlog != "" || item.Ask != nil || item.ReleaseHold != nil || item.AwaitDeploy != nil || item.WaitEvent || len(item.WaitTask) != 0 || item.WaitKind != nil && *item.WaitKind != "" {
+		return true
+	}
+	if item.WaitUntil == 0 {
+		return false
+	}
+	paused, err := time.Parse(time.RFC3339Nano, item.PausedAt)
+	return err != nil || !paused.Before(boundTime(item))
 }
 
 func newGoalReceipt(engine *Engine, item *teamTaskBoardItem, report *pendingReport) *goalReceipt {
