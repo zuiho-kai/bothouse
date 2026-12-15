@@ -35,6 +35,7 @@ type milestonePlan struct {
 	Achieved    int             `json:"achieved"`
 	ProgressAt  int64           `json:"progress_at,omitempty"`
 	Remaining   string          `json:"remaining,omitempty"`
+	RemainingAt int64           `json:"remaining_at,omitempty"`
 	Reports     []string        `json:"reports,omitempty"`
 }
 
@@ -107,6 +108,14 @@ func (plan *milestonePlan) update(receipt goalReceipt, now time.Time) error {
 	}
 	if receipt.Board == receipt.MilestoneGoal {
 		updated.Remaining = strings.TrimSpace(receipt.Remaining)
+		if updated.Remaining != "" {
+			updated.RemainingAt = now.UnixNano()
+		} else {
+			updated.RemainingAt = 0
+		}
+	} else if updated.Achieved == len(items) {
+		// 子步骤回执只推进里程碑，旧 remaining 不能冒充达标后的下一步。
+		updated.Remaining, updated.RemainingAt = "", 0
 	}
 	updated.Reports = append(slices.Clone(plan.Reports), receipt.Report)
 	*plan = updated
