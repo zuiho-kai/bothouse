@@ -578,6 +578,8 @@ def goal(argv):
     if len(argv) != 1 or not argv[0].strip():
         bad_args("goal")
     said = argv[0].strip()
+    if said.startswith("-"):
+        bad_args("goal")
     if draft is not None:
         milestone_lead()
     gid = board.add_goal("长程目标：" + said, ("目标·" + (short or board.short_of(said)))[:board.SHORT_RUNES], chat=here_chat(),
