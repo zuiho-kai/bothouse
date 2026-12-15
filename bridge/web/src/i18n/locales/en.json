@@ -753,7 +753,7 @@
     "logLevel": "Log level",
     "appearance": "Appearance",
     "theme": "Theme",
-    "themeHint": "Default is warm orange light. Saved in this browser only; no need to press Save.",
+    "themeHint": "Default is warm orange light. Light and Dark use a purple accent; only Warm orange keeps orange. Saved in this browser only; no need to press Save.",
     "avatarStyle": "Role avatars",
     "avatarStyleHint": "Applies to the web panel and the DSH plugin; saved right away.",
     "avatarStyleBrand": "Vendor icons",

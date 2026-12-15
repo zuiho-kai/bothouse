@@ -723,7 +723,7 @@
     "logLevel": "記錄層級",
     "appearance": "外觀",
     "theme": "主題",
-    "themeHint": "預設是暖橙淺色。只儲存在這個瀏覽器裡，不用按儲存。",
+    "themeHint": "預設是暖橙淺色。淺色和深色的主題色是紫色，只有暖橙淺色用橙色。只儲存在這個瀏覽器裡，不用按儲存。",
     "avatarStyle": "角色頭像",
     "avatarStyleHint": "網頁面板和 DSH 外掛一起換，點了就儲存。",
     "avatarStyleBrand": "各家原圖示",
