@@ -150,7 +150,13 @@ def run(cmd, **kw):
     # reparenting it; the shell, orchestrator and existing processes stay protected.
     # Only a scheduler deadline proves the group is the job's own; the fallback window only bounds time.
     group = os.getpgrp() if os.name != "nt" and scheduler_deadline() else None
-    before = {pid for pid, _, pgid in processes() if pgid == group} if group is not None else set()
+    before = None
+    if group is not None:
+        try:
+            before = {pid for pid, _, pgid in processes() if pgid == group}
+        except (OSError, subprocess.SubprocessError):
+            # Snapshot is best-effort; without it, timeout cleanup avoids sweeping the shared group.
+            pass
     left = remaining()
     if left is not None:
         if left <= 0:
@@ -177,7 +183,8 @@ def run(cmd, **kw):
                     owned = [proc.pid]
                     for pid in owned:
                         owned.extend(children.get(pid, []))
-                    owned.extend(pid for pid, _, pgid in rows if pgid == group and pid not in before and pid not in owned)
+                    if before is not None:
+                        owned.extend(pid for pid, _, pgid in rows if pgid == group and pid not in before and pid not in owned)
                     for pid in reversed(owned):
                         try:
                             guarded_kill(pid, signal.SIGKILL)
