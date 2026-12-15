@@ -87,6 +87,25 @@ class ThTest(unittest.TestCase):
         result = self.th('give', '--notes', str(path), words)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_embedded_topic_is_not_a_question_about_production(self):
+        path = self.root / 'topic.md'
+        for words in ('参考模板，帮小组做一份讲义可以吗，讨论水为什么结冰',
+                      '先讨论为什么要做讲义', '做一份讲义，讨论水为什么结冰，可以吗？',
+                      '做一份讲义，讨论水为什么结冰，先别做', '做一份讲义，怎么分配时间？',
+                      '做一份讲义，能不能改成讨论水为什么结冰'):
+            with self.subTest(words=words):
+                self.request(path, words, '制作讲义')
+                self.assertEqual(self.th('give', '--notes', str(path), '制作讲义').returncode, 3)
+        self.assertFalse(self.bridge_calls())
+        words = '参考模板，帮小组做一份讲义，共三十分钟，回顾实验并讨论水为什么结冰，怎么取舍交给负责人定。'
+        self.request(path, words, '制作讲义，回顾十分钟')
+        result = self.th('give', '--notes', str(path), '制作讲义')
+        self.assertIn('先咨询再定分配', result.stderr)
+        self.assertFalse(self.board())
+        self.request(path, words, '制作讲义，回顾实验并讨论结冰')
+        result = self.th('give', '--notes', str(path), '制作讲义')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_reminder_requires_an_imperative_and_matching_subject(self):
         path = self.root / 'reminder.md'
         reply = '[replying to bot: 当前导出缺字段。应该改成导出完整列表。]\n'

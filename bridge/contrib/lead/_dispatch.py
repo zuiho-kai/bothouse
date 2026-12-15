@@ -73,6 +73,17 @@ BARE_REQUEST = re.compile(r'(?:请)?(?:你们?)?(?:直接|自动|赶紧|自己|�
 DELIVERABLE = re.compile(
     r'^(?:请|你|帮我|给我|麻烦你|直接|\s)*(?:(?:帮|给|为)(?P<recipient>[\w· -]{1,24}?))?'
     r'(?:制作|生成|写|做)[^，,讨论]+(?:[，,]|$)')
+DECIDER = r'(?:交给|由)?(?:你|秘书|执行方|负责人)(?:来|自己|自行|看着)?(?:决?定|分配|安排|取舍|拍板)'
+TOPIC = re.compile(r'(?:讨论|分析|说明|解释|探讨|研究|议题[是：:])[^？?吗]*(?:为什么|为啥|怎么|如何|是否)[^？?吗]*$')
+CHOICE = re.compile(r'(?:怎么|如何)(?:取舍|安排|分配|划分)(?:就)?' + DECIDER)
+
+
+def embedded_question(detail):
+    question = QUESTION.search(detail)
+    if not question or CHOICE.fullmatch(detail.strip()):
+        return True
+    topic = TOPIC.search(detail)
+    return topic is not None and topic.start() < question.start()
 
 
 def imperative(words):
@@ -94,7 +105,7 @@ def scope(words, approved=False):
         return ''
     for clause in reversed(re.split(r'[。；\n]', imperative(own) or own)):
         clause = clause.strip()
-        if QUESTION.search(clause) or (not approved and NEGATIVE.search(clause)):
+        if not approved and NEGATIVE.search(clause):
             continue
         if re.search(r'^(?:请|你|帮我|麻烦你|先|只|给我|你帮我|\s)*(?:查|看|找|分析|解释|讨论|评估|研究|调查|说说|给.*方案)', clause):
             continue
@@ -102,6 +113,10 @@ def scope(words, approved=False):
             continue
         request = REUSE_PREFIX.sub('', clause)
         delivery = DELIVERABLE.match(request)
+        if QUESTION.search(clause):
+            head, *details = re.split(r'[，,]', request)
+            if not delivery or QUESTION.search(clause.removesuffix(request) + head) or not all(map(embedded_question, details)):
+                continue
         if delivery:
             recipient = delivery['recipient'] or ''
             if READ.search(recipient) or re.search(r'不|别|勿|禁止|讨论|建议|能否|确认|判断|询问|想|是否', recipient):
@@ -131,7 +146,7 @@ def same_subject(source, task, grams):
     return source == task or bool(common and (min(len(left), len(right)) == 1 or len(common) >= 2))
 
 
-DELEGATED_TIME = re.compile(r'(?:时间|时长|节奏|分配|取舍|安排).{0,10}?你(?:来|自己|自行|看着)?(?:决?定|分配|安排|取舍|拍板)')
+DELEGATED_TIME = re.compile(r'(?:时间|时长|节奏|分配|取舍|安排).{0,10}?' + DECIDER)
 DURATION = re.compile(r'(\d+(?:\.\d+)?|[一二两三四五六七八九十]+)\s*(小时|分钟|秒钟?)')
 SPLIT = re.compile(r'\d+(?:\s*[/+：:]\s*\d+){2,}|\d+\s*[-–—至~]\s*\d+\s*(?:分钟|秒|小时)')
 
