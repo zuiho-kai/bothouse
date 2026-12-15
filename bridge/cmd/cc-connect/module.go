@@ -295,6 +295,7 @@ func moduleAddRequest(mod string, f moduleFlags, dataDir string) (core.WizardReq
 	case "twitch":
 		req.AppendOnly = false // Twitch setup attaches to the selected existing role.
 		need(f.project, "roles[0].reuse_project", "--project", "existing role that will receive Twitch chat")
+		req.Roles = []core.WizardRole{{ReuseProject: f.project}}
 		req.Twitch = &core.WizardTwitch{
 			ClientID: f.clientID, ClientSecretName: f.clientSecretName, AccessTokenName: f.accessTokenName,
 			Channel: f.channel, AllowFrom: f.allowFrom,
