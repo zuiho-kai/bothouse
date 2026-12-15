@@ -788,6 +788,13 @@ def main():
                 (name == "choice-ask-guard" and stop)):  # 聊天回复正文的文案检查（#1907）走 Stop，先于 choice-ask-guard
             proc = deliver_check(payload, None if stop else path)
             checked_by = "deliver-check"
+        if proc is None and "public-text-guard" not in off and name == "bash-guard" and \
+                payload.get("hook_event_name") == "PreToolUse":  # public text keeps out the user's words (#3169)
+            proc = side_check("public-text-guard.py", payload)
+            checked_by = "public-text-guard"
+        if proc is None and "rule-check" not in off and stop and reply_check_host(name, "Stop"):
+            proc = side_check("rule-check.py", payload)  # configurable report rules (#3169)
+            checked_by = "rule-check"
         if proc is None:
             checked_by = name
             proc = subprocess.run([sys.executable, "-I", target], input=json.dumps(payload, ensure_ascii=False),
@@ -873,8 +880,9 @@ def trial_gate(proc, check, session, excerpt):
     """#1924: a hook may block (block / deny / exit 2) only if its check is an old one (gate-trials.json legacy)
     or its replay on real replies passed (gate_trials.measured). Otherwise the would-be block is logged to
     gate-trials.tsv and the call passes. The check is the hook's bothouse_check, else the hook's name."""
-    if check == "fence-guard":
-        # a path check against the channel's folder list, not a judgement on reply text: nothing to replay, always enforced
+    if check in ("fence-guard", "public-text-guard"):
+        # a path check against the channel's folder list / a literal leak check on text about to be published,
+        # not a judgement on reply text: nothing to replay, always enforced
         return proc
     gt = gate_trials()
     kind, named, why = gt.block_of(proc.returncode, proc.stdout, proc.stderr)
@@ -903,6 +911,27 @@ def reply_check(payload):
     if proc.stderr:
         sys.stderr.write(proc.stderr)
     return proc if stop_blocked(proc) else None
+
+
+def side_check(script, payload):
+    """Run a check that rides on an installed hook (#3169: public-text-guard before bash-guard, rule-check at Stop).
+    Returns its result only when it blocks or denies (then the host hook is skipped this time); otherwise None."""
+    target = os.path.join(HERE, script)
+    if not os.path.isfile(target):
+        return None
+    p = dict(payload, bothouse_role=role_dir(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or None))
+    proc = subprocess.run([sys.executable, "-I", target], input=json.dumps(p, ensure_ascii=False),
+                          capture_output=True, text=True)
+    try:
+        d = json.loads(proc.stdout or "{}")
+    except ValueError:
+        d = {}
+    if stop_blocked(proc) or (isinstance(d, dict) and
+                              (d.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"):
+        return proc
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return None
 
 
 def deliver_check(payload, dsh_log):
