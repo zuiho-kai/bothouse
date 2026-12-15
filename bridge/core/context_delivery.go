@@ -4,7 +4,7 @@ import "crypto/sha256"
 
 type contextScope struct {
 	TeamRuntimeScope
-	directory, role, backend, audience string
+	directory, role, backend, audience, account string
 }
 
 type contextDelivery struct {
@@ -32,7 +32,7 @@ func beginContextDelivery(engine *Engine, session *Session, state *interactiveSt
 	state.mu.Lock()
 	process := state.agentSession
 	state.mu.Unlock()
-	scope := contextScope{engine.TeamRuntimeScope(key), directory, engine.agentIdentityText(), agent.Name(), houseRulesAudience(engine, key)}
+	scope := contextScope{TeamRuntimeScope: engine.TeamRuntimeScope(key), directory: directory, role: engine.agentIdentityText(), backend: agent.Name(), audience: houseRulesAudience(engine, key), account: accountHomeOf(agent)}
 	currentID := ""
 	reporter, reports := agent.(ContextCompactionReporter)
 	if process != nil && process.Alive() {

@@ -9,6 +9,31 @@ import (
 	"testing"
 )
 
+type contextAccountAgent struct{ *accountAgent }
+
+func (contextAccountAgent) ReportsContextCompaction() bool { return true }
+
+func TestContextSafetyAccountSwitch(t *testing.T) {
+	agent := contextAccountAgent{&accountAgent{home: t.TempDir()}}
+	engine := &Engine{name: "fixture"}
+	process := &inputTestSession{id: "same-id"}
+	state := &interactiveState{agentSession: process}
+	session := &Session{AgentSessionID: process.id}
+	for _, change := range []bool{false, true} {
+		beginContextDelivery(engine, session, state, agent, "test:room", "member", "sender", "work")
+		session.takeOnce("rules", "first")
+		session.confirmContextDelivery(state, process)
+		if change {
+			agent.SetAccountHome(t.TempDir())
+		}
+		beginContextDelivery(engine, session, state, agent, "test:room", "member", "sender", "work")
+		if session.TurnCtx.delivery.privateReuse == change || session.TurnCtx.delivery.reuse == change || session.takeOnce("rules", "first") != change {
+			t.Fatalf("wrong delivery scope after account switch=%v", change)
+		}
+		session.confirmContextDelivery(state, process)
+	}
+}
+
 func TestContextSafetyManagedSources(t *testing.T) {
 	data := t.TempDir()
 	writeHouseFile(t, data, "common", "- must ask\n- shared")
