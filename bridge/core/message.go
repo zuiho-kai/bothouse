@@ -572,6 +572,10 @@ const (
 	EventPermissionRequest EventType = "permission_request" // agent requests permission via stdio protocol
 	EventThinking          EventType = "thinking"           // thinking/processing status
 	EventActivity          EventType = "activity"           // status-only thinking, or tool activity when ToolName is set
+	// EventRetractText revokes the currently open assistant text segment. The
+	// adapter emits it only when the agent lifecycle itself rejects that draft;
+	// the engine does not infer meaning from titles or vendor metadata.
+	EventRetractText EventType = "retract_text"
 )
 
 // UserQuestion represents a structured question from AskUserQuestion.

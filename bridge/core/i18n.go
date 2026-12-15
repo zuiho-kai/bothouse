@@ -760,6 +760,8 @@ const (
 	MsgWatchChatHandoff             MsgKey = "watch_chat_handoff"
 	MsgWatchAutoResumed             MsgKey = "watch_auto_resumed"
 	MsgTimerMissedNotice            MsgKey = "timer_missed_notice"
+	MsgFollowUpFailed               MsgKey = "follow_up_failed"
+	MsgFollowUpTooFrequent          MsgKey = "follow_up_too_frequent"
 	MsgTurnSpendCapCron             MsgKey = "turn_spend_cap_cron"
 	MsgHouseRulesOver               MsgKey = "house_rules_over"
 	MsgTurnSpendCapTimer            MsgKey = "turn_spend_cap_timer"
@@ -1267,6 +1269,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "交接檔案：%s（先讀最後的檢查點）",
 		LangJapanese:           "引き継ぎファイル：%s（まず最後のチェックポイントを読んでください）",
 		LangSpanish:            "Archivo de traspaso: %s (lee primero el último punto de control)",
+	},
+	MsgFollowUpTooFrequent: {
+		LangEnglish:            "Task #%s: too many reminders were scheduled close together. The task owner needs to reschedule this check.",
+		LangChinese:            "任务 #%s 的复查排得太密，这次没排上。需要任务负责人重新安排。",
+		LangTraditionalChinese: "任務 #%s 的複查排得太密，這次沒排上。需要任務負責人重新安排。",
+		LangJapanese:           "タスク #%s の確認が短時間に集中し、今回は予約できませんでした。担当者は再設定してください。",
+		LangSpanish:            "Tarea #%s: hay demasiados avisos seguidos. La persona responsable debe volver a programar esta revisión.",
+	},
+	MsgFollowUpFailed: {
+		LangEnglish:            "Task #%s: the automatic follow-up could not be confirmed. The task owner needs to check the schedule.",
+		LangChinese:            "任务 #%s 可能错过这次复查。请任务负责人检查提醒是否排上。",
+		LangTraditionalChinese: "任務 #%s 的自動複查未能確認，需要負責人核對複查安排。",
+		LangJapanese:           "タスク #%s の自動確認を予約できたか確認できませんでした。担当者は予定を確認してください。",
+		LangSpanish:            "No se pudo confirmar el seguimiento automático de la tarea #%s. La persona responsable debe revisar la programación.",
 	},
 	MsgTimerMissedNotice: {
 		LangEnglish:            "⏰ Timer \"%s\" was due at %s while the bridge was not running; it was missed and did not run. Say so if you want it done now.",

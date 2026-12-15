@@ -353,7 +353,9 @@ func cursorLogin(ctx context.Context, path string) string {
 	}
 	tctx, cancel := context.WithTimeout(ctx, 5*time.Second) // 来源：沿用本文件 --version 探测的 5 秒；实测未登录时 0.4 秒
 	defer cancel()
-	b, _ := probeCmd(tctx, path, "status", "--format", "json").Output()
+	cmd := probeCmd(tctx, path, "status", "--format", "json")
+	cmd.Env = MergeEnv(cmd.Env, []string{"CI=1"})
+	b, _ := cmd.Output()
 	var st struct {
 		IsAuthenticated *bool `json:"isAuthenticated"`
 	}
@@ -813,12 +815,19 @@ func ResolveWizardProvider(vendorID, agentType, baseURL, apiKey, model string) P
 	return p
 }
 
+// nonInteractiveProbeEnv disables Cursor CLI's startup SSH keychain-write probe
+// during non-interactive CLI detection without changing credentialStoreKind, so real
+// macOS Keychain logins remain detectable while isolated HOME or SSH environments
+// never trigger SecurityAgent prompts.
+var nonInteractiveProbeEnv = []string{"CURSOR_AGENT_CLI_ASSUME_SSH=0"}
+
 // probeCmd: a CLI probe whose timeout really ends it. On Windows an npm CLI is a .cmd shim: the
 // timeout kills cmd.exe but its node.exe keeps the output pipe, and Output() waited for it forever,
 // so `setup apply` never printed and DSH said 「成员没写进后台：没有输出」 (#1914). WaitDelay stops waiting.
 func probeCmd(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = MergeEnv(os.Environ(), nonInteractiveProbeEnv)
 	return cmd
 }
 

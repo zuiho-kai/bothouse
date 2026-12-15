@@ -99,7 +99,7 @@ func (configWizardStore) ApplyProjects(plan func(core.WizardSnapshot) ([]core.Wi
 				AgentArgs: w.AgentArgs, AgentEnv: w.AgentEnv, AgentOptions: w.AgentOptions,
 				PlatformType: w.PlatformType, Options: w.Options, GateURL: w.GateURL, GateFallback: w.GateFallback,
 				OwnerOpenID: w.FeishuOwnerOpenID, DisplayName: w.DisplayName, NameCustomized: w.NameCustomized, AdminFrom: w.AdminFrom, MemberWorkspaces: w.MemberWorkspaces,
-				AllPlatformsOfType: w.AllPlatformsOfType}
+				AllPlatformsOfType: w.AllPlatformsOfType, EnablePlatform: w.EnablePlatform}
 			if w.Provider != nil {
 				p := config.ProviderConfig{Name: w.Provider.Name, APIKey: w.Provider.APIKey, BaseURL: w.Provider.BaseURL,
 					Model: w.Provider.Model, Thinking: w.Provider.Thinking, APIFormat: w.Provider.APIFormat}

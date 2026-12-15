@@ -274,7 +274,19 @@ func TestBoardProgressIsolatedInstance(t *testing.T) {
 	e.teamWS = newTeamWorkspaces()
 	s := &APIServer{engines: map[string]*Engine{"orange": e}}
 	s.startHandoffWatch()
-	t.Cleanup(func() { s.Stop() })
+	done := s.watch.done
+	t.Cleanup(func() {
+		s.Stop()
+		select {
+		case <-done:
+		default:
+			t.Error("watch still writing after API shutdown")
+		}
+		s.rewatchIfServing()
+		if e.handoffWatchOn.Load() {
+			t.Error("watch still owns the engine after API shutdown")
+		}
+	})
 	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "<@"+k5aOwner+">", "隔离实例", 11); err != nil {
 		t.Fatal(err)
 	}
