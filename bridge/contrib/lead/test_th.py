@@ -140,10 +140,11 @@ class ThTest(unittest.TestCase):
         words = '这些事不要问我，我会看吗？把这产品改掉，太麻烦了'
         self.request(path, words)
         self.human(history + words)
-        for task in ('调整导出格式', '关闭夜间账单推送', '关闭夜间规则候选推送并重启服务'):
+        for task in ('调整导出格式', '关闭夜间账单推送', '关闭夜间规则候选推送并重启服务',
+                     '修改通知机制，故障告警和规则候选不再推给用户'):
             self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
         self.assertEqual(self.bridge_calls(), [])
-        result = self.th('give', '--notes', str(path), '关闭夜间规则候选推送')
+        result = self.th('give', '--notes', str(path), '修改通知机制，内部疑项和加规矩候选不再推给用户，保留故障告警')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('仅限已确认事项', self.prompt())
 
