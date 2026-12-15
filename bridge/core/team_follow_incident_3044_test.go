@@ -443,3 +443,29 @@ func TestGoalFollowUserStopAndResume3044(t *testing.T) {
 		t.Fatalf("resumed: want exactly one new review from the latest facts, got %+v", jobs)
 	}
 }
+
+func TestGoalFollowDefersWhileWorkspaceActive(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "jingyu", "jingyu", "caihongmao")
+	goal, step, other := followIncidentItems()
+	r.board(goal, step, other)
+	r.pass(0)
+
+	goal.GoalOwner, goal.GoalVersion = "jingyu", 2
+	r.board(goal, step, other)
+	endTurn := beginTeamTurn(teamTurnFact{Chat: step.WS})
+	defer endTurn()
+	r.pass(30)
+	if n := len(r.reviews()); n != 0 {
+		t.Fatalf("want no review queued while workspace turn is active, got %d", n)
+	}
+
+	endTurn()
+	r.pass(35)
+	if n := len(r.reviews()); n != 0 {
+		t.Fatalf("want review still deferred until defer window elapses, got %d", n)
+	}
+	r.pass(40)
+	if n := len(r.reviews()); n != 1 {
+		t.Fatalf("want review queued once workspace is idle and defer elapses, got %d", n)
+	}
+}

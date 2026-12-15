@@ -399,6 +399,10 @@ func (e workspaceStateChecker) taskSnapshot(session *Session, sessionKey string,
 			delete(ids, item.ID)
 			continue
 		}
+		if item.Backlog != "" && !wanted[item.ID] {
+			delete(ids, item.ID)
+			continue
+		}
 		if _, exists := st.Tasks[item.ID]; exists && !visible[item.ID] {
 			continue
 		}
