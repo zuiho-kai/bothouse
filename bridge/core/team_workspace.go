@@ -1801,6 +1801,9 @@ func (e *Engine) bindBoardRow(id int, ws, who string) {
 		return
 	}
 	_, err := team.UpdateBoardRow(e.team.dir, id, func(row map[string]json.RawMessage) (bool, error) {
+		if string(row["step_pending"]) == "true" {
+			return false, nil
+		}
 		if team.BoardRowString(row, "ws") != ws {
 			row["status"] = team.RawJSON(boardHandedOff)
 		}

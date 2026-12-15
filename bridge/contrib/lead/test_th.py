@@ -959,7 +959,7 @@ class ThTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.board()), 4)
         self.assertEqual(self.goal_row(2)['depends_on'], [1, 3, 4])
-        self.assertEqual(self.goal_row(2)['where'], str(path))
+        self.assertEqual(Path(self.goal_row(2)['where']), path.resolve())
         self.assertEqual(self.goal_row(4)['depends_on'], [1, 3])
         self.assertNotEqual(self.board_cmd('done', '2', '0').returncode, 0)
         self.assertNotEqual(self.th('again', '4', '提前执行').returncode, 0)
