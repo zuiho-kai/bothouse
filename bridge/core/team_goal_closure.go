@@ -107,23 +107,24 @@ func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
 	if engine.timerScheduler == nil || engine.IsPaused() || engine.isChatDenied(session, nil) || engine.lookupReadyPlatform(report.Platform) == nil || engine.reportWakeLive(report.JobID) {
 		return
 	}
-	last := report.CreatedAt
-	if !report.ReviewRetryAt.IsZero() {
-		last = report.ReviewRetryAt
+	if report.Exception != "" && report.Exception != "acceptance_unavailable" && report.Exception != "acceptance_timeout" {
+		return
 	}
 	prior := engine.timerScheduler.Store().Get(report.JobID)
-	if prior != nil || periodic && report.Exception == "" || !report.ReviewRetryAt.IsZero() && time.Since(last) >= leadAcceptTimeout {
-		if time.Since(last) < leadAcceptTimeout {
-			return
-		}
-		if report.Exception == "" {
-			reportAcceptanceException(engine, report.Key, "acceptance_timeout")
-		}
-		if !report.ReviewRetryAt.IsZero() {
-			return
-		}
+	retried := !report.ReviewRetryAt.IsZero()
+	last := report.CreatedAt
+	if retried {
+		last = report.ReviewRetryAt
 	}
-	if report.Exception != "" && report.Exception != "acceptance_unavailable" && report.Exception != "acceptance_timeout" || !engine.goalReviewCurrent(report) {
+	expired := time.Since(last) >= leadAcceptTimeout
+	if report.Exception == "" && expired {
+		report.Exception = "acceptance_timeout"
+		reportAcceptanceException(engine, report.Key, report.Exception)
+	}
+	if retried && (prior != nil || expired) || !expired && (prior != nil || periodic && report.Exception == "") {
+		return
+	}
+	if !engine.goalReviewCurrent(report) {
 		return
 	}
 	if !report.Whole {
@@ -140,7 +141,9 @@ func (engine *Engine) recoverGoalReview(report pendingReport, periodic bool) {
 	}
 	job.Model = independentGoalModel(engine, job, report.Closure.Worker)
 	if job.Model == "" {
-		reportAcceptanceException(engine, report.Key, "acceptance_unavailable")
+		if report.Exception == "" {
+			reportAcceptanceException(engine, report.Key, "acceptance_unavailable")
+		}
 		return
 	}
 	if prior != nil || job.ID == "" {
