@@ -76,12 +76,13 @@ type teamTaskBoardItem struct {
 	// Goal: a long-running goal (board goal / th give --goal, #2475). What holds the user's words,
 	// DependsOn the current step, GoalSteps every step so far. When the step closes, wakeDepsReady
 	// wakes the lead with goalStepPrompt to hand out the next step; board done ends the goal.
-	Goal        bool   `json:"goal,omitempty"`
-	ClosureOriginal string `json:"closure_original,omitempty"`
-	GoalOwner   string `json:"goal_owner,omitempty"`
-	GoalVersion int    `json:"goal_version,omitempty"`
-	UserPaused  bool   `json:"user_paused,omitempty"`
-	GoalSteps   []int  `json:"goal_steps,omitempty"`
+	Goal            bool     `json:"goal,omitempty"`
+	ClosureOriginal string   `json:"closure_original,omitempty"`
+	ClosureChanges  []string `json:"closure_changes,omitempty"`
+	GoalOwner       string   `json:"goal_owner,omitempty"`
+	GoalVersion     int      `json:"goal_version,omitempty"`
+	UserPaused      bool     `json:"user_paused,omitempty"`
+	GoalSteps       []int    `json:"goal_steps,omitempty"`
 	// PauseReq: the workspace ran `board pause` on its own task inside its own turn (board.py
 	// self_pause). Nothing was paused or parked; the turn owes a [report] (workspace_report.go).
 	PauseReq string `json:"pause_req"`
@@ -216,7 +217,7 @@ func readTeamTaskBoardFileStrict(dir, name string) ([]teamTaskBoardItem, error) 
 	defer f.Close()
 	var items []teamTaskBoardItem
 	sc := bufio.NewScanner(f)
-	sc.Buffer(nil, backfillMaxTotalRune*4) // a line is one item; same bound as the backfill text
+	sc.Buffer(nil, 16<<20)
 	for sc.Scan() {
 		var it teamTaskBoardItem
 		if json.Unmarshal(sc.Bytes(), &it) == nil && it.ID > 0 {

@@ -51,7 +51,7 @@ func (e workspaceStateChecker) taskBoardSnapshot(id int) (map[string]any, error)
 			return nil, err
 		}
 		scanner := bufio.NewScanner(file)
-		scanner.Buffer(nil, backfillMaxTotalRune*4)
+		scanner.Buffer(nil, 16<<20)
 		var found map[string]any
 		for scanner.Scan() {
 			var row map[string]any
@@ -70,6 +70,8 @@ func (e workspaceStateChecker) taskBoardSnapshot(id int) (map[string]any, error)
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		if found != nil {
+			delete(found, "closure_original")
+			delete(found, "closure_changes")
 			found["source"] = filepath.Join(dir, name)
 			found["active"] = name == team.TaskBoardFile
 			return found, nil

@@ -27,15 +27,15 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		Closure *goalDecision `json:"closure"`
-		Board        int    `json:"board"`
-		Action       string `json:"action"`
-		Verdict      string `json:"verdict"`
-		Carried      bool   `json:"carried"`       // pass: the lead sends files with this pass itself (th ok <files>)
-		NoVideo      bool   `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (th ok --no-video)
-		ScopeChecked bool   `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (th ok --scope-checked)
-		Unverified   string `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (th ok --unverified)
-		By           string `json:"by"`            // pass: the project that passes it ($CC_PROJECT)
+		Closure      *goalDecision `json:"closure"`
+		Board        int           `json:"board"`
+		Action       string        `json:"action"`
+		Verdict      string        `json:"verdict"`
+		Carried      bool          `json:"carried"`       // pass: the lead sends files with this pass itself (th ok <files>)
+		NoVideo      bool          `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (th ok --no-video)
+		ScopeChecked bool          `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (th ok --scope-checked)
+		Unverified   string        `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (th ok --unverified)
+		By           string        `json:"by"`            // pass: the project that passes it ($CC_PROJECT)
 		// CarriedSums: content hashes of those files; the report leaves its copies of them out
 		CarriedSums   []string `json:"carried_sums"`
 		DocumentPaths []string `json:"document_paths"`
@@ -124,12 +124,18 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	// The verdict is the task's, not one record's (#1405): kept first, so a report of this task held
 	// now or found again later (a withdrawn record put back, a second copy) settles from it too.
 	if rec != nil && req.Action == "pass" && rec.Closure != nil {
+		if !req.Carried {
+			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
+				http.Error(w, why, http.StatusConflict)
+				return
+			}
+		}
 		if err := storeGoalDecision(owner, rec); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
 	}
-	if len(engines) > 0 && (rec != nil || req.Action != "pass") {
+	if len(engines) > 0 {
 		recordTaskVerdict(engines[0].dataDir, req.Board, req.Action, storedVerdict, time.Now())
 	}
 	if rec == nil {
@@ -141,7 +147,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		owner.rejectHeldReport(rec.Key, req.Verdict)
 	} else {
 		setReportPasser(owner, rec.Key, strings.TrimSpace(req.By))
-		if !req.Carried {
+		if !req.Carried && rec.Closure == nil {
 			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
 				http.Error(w, why, http.StatusConflict)
 				return

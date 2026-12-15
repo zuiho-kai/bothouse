@@ -525,7 +525,7 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 	if job.FollowVersion == "" {
 		return ok && root.GoalOwner != "" && strings.HasPrefix(job.Description, goalWakeDesc) && root.GoalOwner != job.Project && e.watchTarget(job.SessionKey, root.GoalOwner) != nil
 	}
-	if !ok || followVersionOf(root) != job.FollowVersion {
+	if !ok || followVersionOf(root) != job.FollowVersion || protectedGoal(&root) && goalBlocked(&root) {
 		return true
 	}
 	valid := false
@@ -597,7 +597,7 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 		}
 		for id, record := range book {
 			item, ok := roots[id]
-			if !ok || item.ID != id || blocked[id] {
+			if !ok || item.ID != id || blocked[id] || protectedGoal(&item) && goalBlocked(&item) {
 				continue
 			}
 			before := *record
@@ -638,6 +638,9 @@ func followStep(e *Engine, item teamTaskBoardItem, now time.Time) bool {
 			return true
 		}
 		record.request("当前步骤已交回，核实结果并安排下一步", now)
+		if receipt, err := readGoalReceipt(e.team.dir, item.ID); err == nil && receipt != nil && receipt.matches(&item) && receipt.Result == "stage" {
+			record.Reason = fmt.Sprintf("本阶段通过，按原目标补齐 %q", receipt.Remaining)
+		}
 		queued = queueFollow(e, item, record, now)
 		return queued
 	})

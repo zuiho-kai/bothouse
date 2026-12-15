@@ -88,8 +88,11 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 			rec.DocumentRoot = rec.PrivateRoot
 		}
 	}
-	if !rec.Waiting && !batch && !rec.Failed {
+	if !rec.Waiting && !batch {
 		rec.Closure = newGoalReceipt(e, item, rec)
+		if rec.Closure != nil {
+			rec.JobID = GenerateTimerID()
+		}
 	}
 	if execution, ok := ctx.Value(proactiveExecutionKey{}).(proactiveExecution); ok {
 		rec.Authorization = &AuthorizationTurn{Project: execution.source.name, TaskID: execution.taskID, DecisionID: execution.decisionID}
@@ -126,7 +129,8 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
 		if rec.Closure != nil {
 			job.Model = independentGoalModel(lead, job, rec.Closure.Worker)
-			job.Prompt = goalReviewPrompt(rec, job.Prompt)
+			job.ID = rec.JobID
+			job.Prompt = goalReviewPrompt(owner, rec, check)
 		}
 		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
 		if refGated(item) {
@@ -517,6 +521,9 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		name = teamTaskBoardShort(*item)
 	}
 	text := spaceExitLines(heldHeadlineText(name, cp.Headline, unchecked))
+	if cp.Closure != nil && cp.Closure.Result == "stage" {
+		text = fmt.Sprintf("%s 阶段通过，仍缺 %s", name, cp.Closure.Remaining)
+	}
 	// #1897: a reference task's attachments go out only through th ok's judge against the original.
 	withhold := ref
 	refNote := ""
@@ -741,6 +748,9 @@ func heldMediaPrompt(paths []string, body string) string {
 }
 
 func (report pendingReport) releaseText(text, verdict string) string {
+	if report.Closure != nil && report.Closure.Result == "stage" {
+		return text
+	}
 	label := "验收通过"
 	switch {
 	case report.Failed:

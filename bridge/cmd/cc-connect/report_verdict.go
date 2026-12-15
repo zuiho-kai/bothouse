@@ -61,7 +61,7 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		return 2
 	}
 	body, _ := json.Marshal(map[string]any{
-		"closure": decision,
+		"closure":        decision,
 		"document_paths": paths,
 		"board":          *id,
 		"action":         action,
