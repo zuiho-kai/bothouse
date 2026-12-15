@@ -53,6 +53,61 @@ func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	}
 }
 
+func TestGoalReviewHandoverAfterRecovery(t *testing.T) {
+	engine, platform, store, item := heldFixture(t)
+	engine.agent = &acceptRestoreAgent{defaultModel: "worker", models: []ModelOption{{Name: "worker"}, {Name: "judge"}}}
+	SetDispatchTiers(engine, "worker", "judge", "", "worker")
+	item.ClosureOriginal, item.GoalVersion, item.Bound = "原始要求", 1, "binding"
+	writeReviewBoard(t, engine, *item)
+	old := &pendingReport{Key: "handover", JobID: "retired", Board: item.ID, Held: true, HeldBound: item.Bound, Platform: "discord", Chat: "chat1", CreatedAt: time.Now(), ReviewRetryAt: time.Now()}
+	old.Closure = newGoalReceipt(engine, item, old)
+	if added, err := engine.rememberReportErr(old); err != nil || !added {
+		t.Fatal(err)
+	}
+	prior := &TimerJob{ID: old.JobID, Project: engine.name, ReportID: old.Key, SessionKey: item.Chat, OwnerOnly: true, ReplyBoard: item.ID}
+	if err := store.Add(prior); err != nil {
+		t.Fatal(err)
+	}
+	store.MarkFired(prior.ID, nil)
+	if !engine.timerWillRerun(prior.ID) {
+		t.Fatal("journal would replay the retiring review as an ordinary turn")
+	}
+	before := engine.heldReportFor(item.ID)
+	engine.recoverPendingReports(false)
+	current := engine.heldReportFor(item.ID)
+	fresh := store.Get(current.JobID)
+	if fresh == nil || fresh.ID == prior.ID || fresh.Model != "judge" || !engine.staleGoalReview(prior) || engine.staleGoalReview(fresh) {
+		t.Fatalf("missing fresh independent review: %+v", fresh)
+	}
+	engine.finishGoalReviewTurn(prior)
+	if storeGoalDecision(engine, before) == nil || engine.heldReportFor(item.ID).Exception != "" {
+		t.Fatal("old turn affected the replacement")
+	}
+	engine.noteScheduledTurn(prior.ID, item.Chat)
+	decision := &goalDecision{Result: "final", Required: []string{"R1"}, Stages: map[string]string{"R1": "实测"}}
+	check := func() error {
+		return checkGoalDecision(engine, current, engine.name, item.Chat, "实测", "", decision)
+	}
+	if check() == nil {
+		t.Fatal("retired job approved the handback")
+	}
+	engine.noteScheduledTurn(fresh.ID, item.Chat)
+	if check() == nil {
+		t.Fatal("worker approved the handback")
+	}
+	engine.setTurnModel(item.Chat, fresh.Model)
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	engine.finishGoalReviewTurn(fresh)
+	store.MarkFired(fresh.ID, nil)
+	engine.recoverPendingReports(true)
+	assertHeldReportException(t, engine, item.ID, "acceptance_no_verdict")
+	if len(inboxReports([]*Engine{engine})) != 1 || len(store.List()) != 2 || len(platform.sentTo(item.Chat)) != 0 {
+		t.Fatal("missing verdict must be visible, without a retry loop or result post")
+	}
+}
+
 func TestGoalPriorWaitDoesNotBlockNewBinding(t *testing.T) {
 	item := teamTaskBoardItem{Bound: "2026-01-03T00:00:01Z", PausedAt: "2026-01-03T00:00:00Z", WaitUntil: 1900000000}
 	if goalBlocked(&item) {

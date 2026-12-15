@@ -498,6 +498,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	if followSuperseded(e, job, true) || e.staleGoalReview(job) {
 		return nil
 	}
+	if job.OwnerOnly && job.ReportID != "" && peerBusyOn(e, job.SessionKey) {
+		return errTimerSessionBusy
+	}
 	if job.TaskReview != nil {
 		prepared, err := e.prepareTaskReview(job, time.Now())
 		if err != nil {

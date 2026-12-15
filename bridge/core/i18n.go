@@ -784,6 +784,7 @@ const (
 	MsgAuthorizationRecheck     MsgKey = "MsgAuthorizationRecheck"
 	MsgPublicAccepted           MsgKey = "MsgPublicAccepted"
 	MsgInboxAcceptanceException MsgKey = "MsgInboxAcceptanceException"
+	MsgInboxMissingGoalVerdict  MsgKey = "MsgInboxMissingGoalVerdict"
 	MsgInboxOwnerException      MsgKey = "MsgInboxOwnerException"
 )
 
@@ -1031,6 +1032,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "成果核實或交付未能完成，請開啟原事項查看並決定如何繼續。",
 		LangJapanese:           "成果の確認または配信を完了できませんでした。タスクを開いて続行方法を決めてください。",
 		LangSpanish:            "No se pudo completar la verificación o entrega del resultado. Abra la tarea para decidir cómo continuar.",
+	},
+	MsgInboxMissingGoalVerdict: {
+		LangEnglish:            "The independent review ended without a verdict. The task remains open for review.",
+		LangChinese:            "独立验收结束时没有提交结论，任务仍保留待验。",
+		LangTraditionalChinese: "獨立驗收結束時沒有提交結論，任務仍保留待驗。",
+		LangJapanese:           "独立検収が結論の提出なしに終了しました。タスクは検収待ちのままです。",
+		LangSpanish:            "La revisión independiente terminó sin un veredicto. La tarea sigue pendiente de revisión.",
 	},
 	MsgInboxOwnerException: {
 		LangEnglish:            "The team could not wake the task owner. Please open the task to arrange continuation.",
