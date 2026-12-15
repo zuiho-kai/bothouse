@@ -17,6 +17,9 @@ TAG = re.compile(r"\[P(\d+)\]")
 ITEM = re.compile(r"^\s*(?:[-*•]\s*)?\[P(\d+)\]\s*(.*)$")
 _USER_SAID = re.compile(r"用户[^「」\n]{0,12}「([^」]*)」")
 _MENTION = re.compile(r"<@!?\d+>|@\S+")
+_EXPEDITED = re.compile(
+    r"(?:可以|好的?|行|同意|就这么办|都做|照做|ok)[，,。！!\s]*"
+    r"(?:快速|尽快|马上|立刻|赶紧|抓紧)(?:去|开始)?(?:做|办|执行|落实|处理|推进)(?:吧|一下)?[。！!\s]*", re.I)
 # 只批准时会说的词，和随口带上的分工、语气词
 _APPROVE = re.compile(
     r"都做|全做|全都做|都要|都搞|都上|照做|就这么(办|做|定)|按(你|你们)(说|的)(的)?(做|办|来)?|就这样|同意|没问题|可以|行|好的?|嗯+|对|做吧|做|搞吧|搞|上吧|批了?|ok|OK|Ok|okay"
@@ -41,9 +44,11 @@ def last_user_words(quote_body):
 
 
 def approval_only(said):
-    if said is None:
+    if said is None or re.search(r'[?？]', said):
         return False
     rest = _MENTION.sub("", said)
+    if _EXPEDITED.fullmatch(rest.strip()):
+        return True
     rest = _APPROVE.sub("", rest)
     rest = _PUNCT.sub("", rest)
     return said.strip() != "" and len(rest) == 0

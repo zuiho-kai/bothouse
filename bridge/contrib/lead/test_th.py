@@ -601,6 +601,38 @@ class ThTest(unittest.TestCase):
         self.assertEqual(updated['depends_on'], updated['goal_steps'])
         self.assertGreater(updated['goal_version'], parent['goal_version'])
 
+    def test_two_approved_steps_share_the_original_event_after_progress_question(self):
+        words = '可以，尽快做'
+        path = self.root / 'first.md'
+        self.request(path, words)
+        self.human('[replying to bot: 应该改成：\n- 汇总项目进度。\n- 修复预约提醒。]\n' + words, user='owner')
+        first = self.th('give', '--notes', str(path), '实现项目进度汇总')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        events = self.root / 'data' / 'events.jsonl'
+        followup = json.loads(events.read_text())
+        followup.update(time=datetime.datetime.now().astimezone().isoformat(), text='现在进度怎么样了？')
+        with events.open('a') as stream:
+            stream.write(json.dumps(followup) + '\n')
+        second_path = self.root / 'second.md'
+        second_path.write_text(TASK.replace('把列表接口改成分页', words))
+        second = self.th('give', '--notes', str(second_path), '修复预约提醒')
+        self.assertEqual(second.returncode, 0, second.stderr)
+        parent, = [row for row in self.board() if row.get('whole_task')]
+        self.assertEqual(parent['depends_on'], [1, 2])
+
+    def test_another_sender_cannot_continue_a_short_approval(self):
+        path = self.root / 'cross-user.md'
+        self.request(path, '可以，尽快做')
+        self.human('[replying to bot: 建议修改采购列表。]\n可以，尽快做', user='first')
+        events = self.root / 'data' / 'events.jsonl'
+        first = events.read_text()
+        self.human('进度怎么样了？', user='second')
+        events.write_text(first + events.read_text())
+        result = self.th('give', '--notes', str(path), '修改采购列表')
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.bridge_calls(), [])
+
     def test_new_explicit_goal_promotes_on_second_step_only(self):
         gid = self.new_goal('一直压缩全链耗时')
         for count in (1, 2, 3):
