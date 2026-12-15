@@ -698,6 +698,9 @@ const (
 const (
 	MsgPublicAutoTitle        MsgKey = "MsgPublicAutoTitle"
 	MsgStageMerged            MsgKey = "MsgStageMerged"
+	MsgGoalCardLabels         MsgKey = "MsgGoalCardLabels"
+	MsgGoalStalled            MsgKey = "MsgGoalStalled"
+	MsgGoalConfirm            MsgKey = "MsgGoalConfirm"
 	MsgStageInstalled         MsgKey = "MsgStageInstalled"
 	MsgStageEffective         MsgKey = "MsgStageEffective"
 	MsgStageRegression        MsgKey = "MsgStageRegression"
@@ -1482,7 +1485,16 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "ターンは終了しました。最終回答を確認してください。検収は未確認です。",
 		LangSpanish:            "Turno terminado; consulte la respuesta final. Aceptación pendiente.",
 	},
-	MsgStageMerged:          {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
+	MsgStageMerged: {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
+	MsgGoalCardLabels: {
+		LangChinese:            "待确认|推进中|暂停或等待|卡住|已达标|已结束|并行|在做|阻碍|下一步|暂无|还差|是|否|核实下一项|等待验收|连续三小时没有里程碑推进|项|目标",
+		LangTraditionalChinese: "待確認|推進中|暫停或等待|卡住|已達標|已結束|並行|進行中|阻礙|下一步|暫無|還差|是|否|核實下一項|等待驗收|連續三小時沒有里程碑推進|項|目標",
+		LangEnglish:            "Awaiting confirmation|Active|Paused or waiting|Stalled|Targets met|Closed|Parallel|Working on|Blocker|Next|None|Remaining|Yes|No|Verify next target|Awaiting review|No milestone progress for three hours|milestones|Goal",
+		LangJapanese:           "確認待ち|進行中|一時停止・待機|停滞|達成|終了|並行|作業中|障害|次|なし|残り|はい|いいえ|次の項目を確認|検証待ち|3 時間進展なし|件|目標",
+		LangSpanish:            "Por confirmar|En curso|En pausa o espera|Bloqueado|Metas alcanzadas|Cerrado|En paralelo|En curso|Bloqueo|Siguiente|Ninguno|Faltan|Sí|No|Verificar la siguiente meta|En revisión|Sin avances durante tres horas|hitos|Objetivo",
+	},
+	MsgGoalStalled:          {LangChinese: "%s 目标「%s」卡住了。%s。下一步：%s", LangTraditionalChinese: "%s 目標「%s」卡住了。%s。下一步：%s", LangEnglish: "%s Goal “%s” stalled. %s. Next: %s", LangJapanese: "%s 目標「%s」が停滞。%s。次：%s", LangSpanish: "%s Objetivo «%s» bloqueado. %s. Siguiente: %s"},
+	MsgGoalConfirm:          {LangChinese: "确认里程碑", LangTraditionalChinese: "確認里程碑", LangEnglish: "Confirm milestones", LangJapanese: "マイルストーンを確認", LangSpanish: "Confirmar hitos"},
 	MsgStageInstalled:       {LangEnglish: "Installed locally.", LangChinese: "已安装到本机。"},
 	MsgStageEffective:       {LangEnglish: "The new version is active locally.", LangChinese: "新版已在本机生效。"},
 	MsgStageRegression:      {LangEnglish: "Regression checks passed.", LangChinese: "回归检查已通过。"},

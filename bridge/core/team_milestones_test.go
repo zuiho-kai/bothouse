@@ -1,0 +1,133 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func sampleMilestonePlan(now time.Time) *milestonePlan {
+	return &milestonePlan{Version: 1, ConfirmedBy: "123", ProgressAt: now.UnixNano(), Items: []milestoneItem{
+		{ID: 1, Name: "命中", Op: "gte", Current: 3, Target: 5},
+		{ID: 2, Name: "错误", Op: "lte", Current: 2, Target: 1},
+		{ID: 3, Name: "上线", Op: "bool", Current: 0, Target: 1},
+	}}
+}
+
+func TestMilestoneEvidenceAndRework(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	plan := sampleMilestonePlan(start)
+	apply := func(key string, id int, before, after float64, proof string) error {
+		receipt := goalReceipt{Board: 2, MilestoneGoal: 1, MilestoneVersion: 1, Report: key}
+		receipt.Result = "final"
+		receipt.Milestones = []milestoneChange{{ID: id, Before: &before, After: &after, Evidence: proof}}
+		return plan.update(receipt, start.Add(time.Hour))
+	}
+	if apply("a", 1, 3, 5, "") == nil || apply("b", 3, 0, 2, "invalid") == nil || plan.Achieved != 0 {
+		tester.Fatal("unverified change counted")
+	}
+	if apply("c", 1, 3, 5, "result") != nil || apply("c", 1, 3, 5, "result") != nil || apply("d", 1, 3, 6, "old") == nil || plan.Achieved != 1 {
+		tester.Fatal("stale or duplicate update")
+	}
+	if apply("e", 2, 2, 1, "result") != nil || apply("f", 3, 0, 1, "actual") != nil || plan.Achieved != 3 {
+		tester.Fatal("three different criteria should be met")
+	}
+	if apply("g", 3, 1, 0, "rollback") != nil || plan.Achieved != 2 {
+		tester.Fatal("regression not shown")
+	}
+	receipt := goalReceipt{Board: 1, MilestoneGoal: 1, MilestoneVersion: 1, Report: "last"}
+	receipt.Result, receipt.Milestones = "final", []milestoneChange{}
+	if plan.update(receipt, start) == nil {
+		tester.Fatal("closed with missing milestone")
+	}
+	receipt.Result = "stage"
+	previous := plan.ProgressAt
+	if err := plan.update(receipt, start.Add(5*time.Hour)); err != nil || plan.ProgressAt != previous {
+		tester.Fatal("activity reset progress clock")
+	}
+}
+
+type milestoneTestPoster struct {
+	posts, edits, pins, alerts int
+	body                       string
+}
+
+func (poster *milestoneTestPoster) SetMilestoneConfirm(MilestoneConfirm) {}
+func (poster *milestoneTestPoster) PrepareTaskText(text string) []string { return []string{text} }
+func (poster *milestoneTestPoster) SendTaskTextPart(_ context.Context, chat, key, text string) (string, error) {
+	if chat != "discord:room" || !strings.Contains(text, "<@123>") || !strings.HasPrefix(key, "stage:milestone:") {
+		return "", nil
+	}
+	poster.alerts++
+	return "alert", nil
+}
+func (poster *milestoneTestPoster) PinChannelBoard(context.Context, string, string) error {
+	poster.pins++
+	return nil
+}
+func (poster *milestoneTestPoster) UpsertMilestoneCard(_ context.Context, channel, message, marker, title, body, label, action string) (string, error) {
+	if message == "" {
+		poster.posts++
+	} else if message == "same" {
+		poster.edits++
+	} else {
+		return "", nil
+	}
+	poster.body = body
+	return "same", nil
+}
+
+func TestMilestoneOneCardAndStallEpisodes(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "记忆", GoalSteps: []int{2, 3, 4, 5}, Milestones: sampleMilestonePlan(start)}
+	items := []teamTaskBoardItem{{ID: 2, Chat: goal.Chat, WS: "first", wsActive: true}, {ID: 3, Chat: goal.Chat, WS: "second", wsActive: true}, {ID: 4, Chat: "discord:elsewhere", WS: "private", wsActive: true, Short: "private"}, {ID: 5, Chat: goal.Chat, WS: "inactive"}}
+	engine := &Engine{i18n: NewI18n(LangChinese)}
+	engine.progressOn.Store(true)
+	poster := &milestoneTestPoster{}
+	state := milestoneCardState{Chat: goal.Chat}
+	refresh := func(elapsed time.Duration) {
+		tester.Helper()
+		if err := syncMilestoneCard(context.Background(), poster, engine, "room", goal, items, &state, start.Add(elapsed)); err != nil {
+			tester.Fatal(err)
+		}
+	}
+	refresh(0)
+	refresh(milestoneStallAfter - time.Second)
+	if poster.alerts != 0 || !strings.Contains(poster.body, "并行 2") || strings.Contains(poster.body, "private") {
+		tester.Fatal(poster.body)
+	}
+	refresh(milestoneStallAfter)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		tester.Fatal(err)
+	}
+	state = milestoneCardState{}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		tester.Fatal(err)
+	}
+	refresh(4 * time.Hour)
+	if poster.alerts != 1 || poster.posts != 1 || poster.pins != 1 || poster.edits != 1 {
+		tester.Fatalf("unexpected deliveries: %+v", poster)
+	}
+	goal.Milestones.ProgressAt = start.Add(4 * time.Hour).UnixNano()
+	goal.Milestones.Items[0].Current, goal.Milestones.Achieved = 5, 1
+	refresh(4 * time.Hour)
+	if !strings.Contains(poster.body, "1/3") || strings.Contains(poster.body, "连续三小时") {
+		tester.Fatal(poster.body)
+	}
+	goal.UserPaused = true
+	refresh(9 * time.Hour)
+	goal.UserPaused = false
+	refresh(10 * time.Hour)
+	if poster.alerts != 1 {
+		tester.Fatal("paused time counted")
+	}
+	refresh(13 * time.Hour)
+	goal.DoneAt = "closed"
+	refresh(17 * time.Hour)
+	if poster.alerts != 2 || poster.posts != 1 || !state.Closed {
+		tester.Fatal("incorrect recovery or closure")
+	}
+}

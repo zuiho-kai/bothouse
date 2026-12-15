@@ -278,6 +278,17 @@ func flushStages(group stageGroup) {
 		if owner != group.chat || item.Probe || item.DoneAt != "" || followBlocked(items)[board] || !event.current(owner) {
 			continue
 		}
+		if hasMilestoneCard(taskBoardDir(engine), goalOfStepIn(items, board), owner) {
+			if event.report == "" {
+				if handoff, found := engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == owner && handoff.Stages != nil {
+					event.facts = handoff.Stages.Pending
+					event.settle(handoff, false)
+				}
+			} else {
+				engine.exitMarkPosted("stage:"+owner, board, event.claim+string(event.stage))
+			}
+			continue
+		}
 		var text string
 		if event.report == "" {
 			handoff, found := engine.workspaceHandoffByID(event.workspace, event.claim)

@@ -48,6 +48,19 @@ def cli(*args):
 
 
 class Board(unittest.TestCase):
+    def test_milestone_draft_cannot_set_approval_or_progress(self):
+        rows = [dict(name='命中数', current=2, op='gte', target=5),
+                dict(name='误差', current=3, op='lte', target=1),
+                dict(name='生效', current=0, op='bool', target=1)]
+        draft = board.milestone_draft(json.dumps(rows))
+        self.assertEqual([item['id'] for item in draft['items']], [1, 2, 3])
+        self.assertNotIn('confirmed_by', draft)
+        self.assertNotIn('achieved', draft)
+        for invalid in [rows[:2], rows + rows, rows * 3, rows[:2] + [dict(rows[2], current=2)],
+                        rows[:2] + [dict(rows[2], confirmed_by='user')], rows[:2] + [dict(rows[2], current=float('nan'))]]:
+            with self.assertRaises(SystemExit):
+                board.milestone_draft(json.dumps(invalid))
+
     def setUp(self):
         for f in Path(TMP).glob("board*"):
             f.unlink()

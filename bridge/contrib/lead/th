@@ -60,7 +60,8 @@ USAGE = {
              "聊天频道里的原话和讨论自动附在任务文件末尾；同一次真人请求派第二项时自动归组，跨请求补派用 --goal 编号，"
              "无关的活写 --goal none，有几个目标要写编号；--tier：接活角色配了多档模型时必写，普通走干活档、难走难活档（被打回或看门判没进展后重派自动升到难活档）；"
              "--long 和难档锁定原始目标，新目标下的难档子项独立终验。--model 手动指定工作区做这件活用的模型，以它为准"),
-    "goal": ('th goal [--short <名>] "<用户原话>"', "上一条长程目标，回编号"),
+    "goal": ('th goal [--short <名>] [--milestones <JSON>] "<用户原话>"', '主角色开目标时拟 3 到 6 项，原频道用户点按钮确认。每项 {"name":"名称","op":"gte","current":0,"target":1}，op 为 gte、lte 或 bool（0/1）'),
+    "milestones": ('th milestones <目标编号> <JSON>', '给已有目标拟定里程碑或修订未确认草案，格式同 goal'),
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
            "主角色放行，交回贴给用户\n带成品路径：先把成品和原件并排判过，过了连成品一起发给用户（照原件做的活，成品只能这样发）"),
@@ -340,7 +341,7 @@ def clash(chat, task, text):
     return hits
 
 
-def asked_by_bot():
+def asked_by_bot(include_human=False):
     """这一轮是别的 bot 叫起来的（主角色让队友替它派活）：记下是谁，放行后桥叫它定下一步（core/team_pass_wake.go）。
     别的情况返回 None：下一步归派活的人。"""
     try:
@@ -348,9 +349,9 @@ def asked_by_bot():
         c = (json.loads(r.stdout).get("claims") or {}) if r.returncode == 0 else {}
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
-    if not isinstance(c, dict) or c.get("kind") != "bot":
+    if not isinstance(c, dict) or c.get("kind") not in (('bot', 'human') if include_human else ('bot',)):
         return None
-    return {"id": str(c.get("user_id") or ""), "name": str(c.get("user_name") or ""), "kind": "bot"}
+    return {"id": str(c.get("user_id") or ""), "name": str(c.get("user_name") or ""), "kind": c['kind']}
 
 
 def pick_goal(goal, chat, key):
@@ -517,7 +518,8 @@ def give(argv):
     if not text.startswith(raw_task.rstrip()):
         die('附原文时任务范围已变化，未派活', EXIT_CONFIG)
     independent = not gid or grouped and parent.get('goal_steps')
-    original = closure_original(path, text, boundary) if independent and (long_task or tier == 'hard') else None
+    protect = (parent or {}).get('milestones') or independent and (long_task or tier == 'hard')
+    original = closure_original(path, text, boundary) if protect else None
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task),
                     assigner=asked_by_bot(), dispatch_scope=boundary, closure_original=original,
                     whole_key=key_id if (not goal or gid) and (not gid or grouped) else None, whole_original=source,
@@ -552,13 +554,37 @@ def give(argv):
           + "。本轮到此结束，交回后系统叫你验收。此时只能确认已接，不承诺尚待取舍的方案，收到送达回执前不要报完成或请用户查收。")
 
 
+def milestone_lead():
+    if not here_chat().startswith('discord:'):
+        die('里程碑确认需要在原 Discord 频道发起')
+    project = _team.project()
+    if _team.team():
+        key = _team.lead.resolve(project)
+        if key is None or _team.lead.current(key) != key:
+            die('请由主角色拟定里程碑')
+
+
+def milestones(argv):
+    if len(argv) != 2 or not argv[0].isdigit():
+        bad_args('milestones')
+    milestone_lead()
+    board.propose_milestones(int(argv[0]), argv[1], here_chat())
+    print('里程碑草案已登记，待用户在原频道确认。')
+
+
 def goal(argv):
     short, argv = opt(argv, "--short")
+    draft, argv = opt(argv, '--milestones')
     if len(argv) != 1 or not argv[0].strip():
         bad_args("goal")
     said = argv[0].strip()
-    gid = board.add_goal("长程目标：" + said, ("目标·" + (short or board.short_of(said)))[:board.SHORT_RUNES], chat=here_chat())
+    if draft is not None:
+        milestone_lead()
+    gid = board.add_goal("长程目标：" + said, ("目标·" + (short or board.short_of(said)))[:board.SHORT_RUNES], chat=here_chat(),
+                         milestones=draft, assigner=asked_by_bot(include_human=True) if draft is not None else None)
     print(f"th: 长程目标 #{gid}。派每一步：th give --goal {gid} --notes <任务文件> \"<这一步>\"")
+    if here_chat().startswith('discord:'):
+        print('待用户在置顶卡确认。' if draft is not None else f'里程碑待定。主角色用 th milestones {gid} <JSON> 拟定 3 到 6 项，未确认不计进度。')
 
 
 def back(argv):
@@ -1115,7 +1141,7 @@ def ask(argv):
     print(f"th: #{nid} 的提问已交给主角色，工作区已让出；先停手，答复到了会重新叫你。")
 
 
-CMDS = {"give": give, "goal": goal, "back": back, "ok": ok, "no": no, "again": again, "say": say, "ask": ask, 'steps': steps, 'ready': ready}
+CMDS = {"give": give, "goal": goal, "milestones": milestones, "back": back, "ok": ok, "no": no, "again": again, "say": say, "ask": ask, 'steps': steps, 'ready': ready}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CMDS:
