@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -251,6 +252,34 @@ var houseRulesOver = struct {
 // readHouseRules returns the house rules for audience with their heading, or "" when the data dir
 // is unset or no file has text. The audience file is used when it has text, else house.md. A file
 // over HouseRulesWarnBytes is still returned whole.
+func houseRulesFile(dataDir, audience string) (string, []byte) {
+	path, b := audienceRulesFile(dataDir, audience)
+	if dataDir != "" {
+		shared := HouseRulesPathFor(dataDir, "common")
+		if common, err := os.ReadFile(shared); err == nil && len(bytes.TrimSpace(common)) > 0 {
+			if path == "" {
+				path = shared
+			}
+			base := strings.TrimSpace(string(common))
+			seen := map[string]bool{}
+			for _, line := range strings.Split(base, "\n") {
+				seen[strings.TrimSpace(line)] = true
+			}
+			parts := []string{base}
+			for _, line := range strings.Split(string(b), "\n") {
+				if key := strings.TrimSpace(line); !seen[key] {
+					parts = append(parts, line)
+					seen[key] = true
+				}
+			}
+			b = []byte(strings.Join(parts, "\n"))
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("shared rules unavailable", "error", err)
+		}
+	}
+	return path, b
+}
+
 func readHouseRules(dataDir, audience string) string {
 	path, b := houseRulesFile(dataDir, audience)
 	if path == "" {
@@ -268,7 +297,7 @@ func readHouseRules(dataDir, audience string) string {
 
 // houseRulesFile picks the file readHouseRules sends: the audience file when it has text, else
 // house.md; ("", nil) when neither has.
-func houseRulesFile(dataDir, audience string) (string, []byte) {
+func audienceRulesFile(dataDir, audience string) (string, []byte) {
 	if dataDir == "" {
 		return "", nil
 	}

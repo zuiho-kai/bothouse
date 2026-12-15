@@ -2758,6 +2758,16 @@ def only_new(out, req, own_paths=(), task=None):
         tseen = _pushed.setdefault(tk, {}) if tk else {}
         pending = set()
         if managed:
+            sender = req.get('sender') or ''
+            profile = [item for item in items if item['path'].startswith(PROFILE_HEAD)]
+            items = [item for item in items if not item['path'].startswith(PROFILE_HEAD)]
+            identity = (sender, tuple(item['path'] for item in profile))
+            if identity != seen.get('profile') or req.get('private_delivery') == 'full':
+                if sender and profile:
+                    keep.extend(_plain(item) for item in profile)
+                elif seen.get('profile', ('', ()))[1]:
+                    keep.append({'path': '【个人资料已失效】', 'desc': '当前发送人没有可用资料，不沿用前一人的资料。'})
+                seen['profile'] = identity
             items = _changed_snapshots(items, seen)
         for w in items:
             if w.get('path') == '【手里现成的（提方案前）】' and w.get('rows'):

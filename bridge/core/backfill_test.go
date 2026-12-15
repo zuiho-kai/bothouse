@@ -2,12 +2,15 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type historyPlatform struct {
@@ -312,6 +315,32 @@ func TestChannelBackfill_MarksAgeOfOldMessages(t *testing.T) {
 	}
 }
 
+func TestChannelBackfillCapsHistoryAt4000Runes(t *testing.T) {
+	now := time.Now()
+	history := []ChannelHistoryMessage{{ID: "100", Author: "zuiho", Content: "seen", Time: now}}
+	for index := 1; index <= 8; index++ {
+		history = append(history, ChannelHistoryMessage{
+			ID: strconv.Itoa(100 + index), Author: "zuiho", Content: fmt.Sprintf("message-%d %s", index, strings.Repeat("x", 1000)), Time: now,
+		})
+	}
+	p := &historyPlatform{history: history}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	session := e.sessions.GetOrCreateActive("discord:c1")
+	session.SetLastSeenMsgID("100")
+	got, _, ok := e.channelBackfill(p, &Message{ChannelID: "c1", MessageID: "200"}, session)
+	if !ok {
+		t.Fatal("backfill should succeed")
+	}
+	parts := strings.SplitN(got, "\n", 2)
+	if len(parts) != 2 || utf8.RuneCountInString(got) > backfillMaxTotalRune {
+		t.Fatalf("backfill exceeded %d runes: %d", backfillMaxTotalRune, utf8.RuneCountInString(got))
+	}
+	if !strings.Contains(parts[1], "message-8") || strings.Contains(parts[1], "message-1") {
+		t.Fatalf("backfill should retain the newest suffix and omit older messages:\n%s", got)
+	}
+}
+
 // #1097 (11-24): a file this bot posted (bothouse send --file) is not downloaded again as if it had
 // come in; the note says it is already in the channel. Another member's file still is.
 func TestChannelBackfill_SkipsOwnAttachments(t *testing.T) {
@@ -414,5 +443,56 @@ func TestWithCallContext_StripsAmbientChatWhenBackfillSucceeds(t *testing.T) {
 	fallbackGot := e.withCallContext(p, failMsg, session, failMsg.Content, nil)
 	if !strings.Contains(fallbackGot, ambient) {
 		t.Fatalf("ambient chat should stay as fallback when backfill did not run:\n%s", fallbackGot)
+	}
+}
+
+type historyMentionPlatform struct {
+	historyPlatform
+	self string
+}
+
+func (p *historyMentionPlatform) SelfMention() string { return p.self }
+
+func TestChannelBackfill_SkipsUnmentionedAttachments(t *testing.T) {
+	var hits sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Store(r.URL.Path, true)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("pngdata"))
+	}))
+	defer srv.Close()
+	now := time.Now()
+	att := func(name string) []ChannelHistoryAttachment {
+		return []ChannelHistoryAttachment{{URL: srv.URL + "/" + name, FileName: name, ContentType: "image/png"}}
+	}
+	p := &historyMentionPlatform{
+		self: "<@1001>",
+		historyPlatform: historyPlatform{history: []ChannelHistoryMessage{
+			{ID: "100", Author: "user", Content: "old", Time: now},
+			{ID: "101", Author: "user", Content: "@other look", MentionIDs: []string{"2002"}, Time: now, Attachments: att("other.png")},
+			{ID: "102", Author: "user", Content: "@me look", MentionIDs: []string{"1001"}, Time: now, Attachments: att("mine.png")},
+			{ID: "103", Author: "user", Content: "reply to me and @other", MentionIDs: []string{"2002"}, ReplyToSelf: true, Time: now, Attachments: att("reply.png")},
+			{ID: "104", Author: "user", Content: "general img", Time: now, Attachments: att("open.png")},
+		}},
+	}
+	e := NewEngine("test", &workDirAgent{dir: t.TempDir()}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	session := e.sessions.GetOrCreateActive("discord:c1")
+	session.SetLastSeenMsgID("100")
+	got, imgs, ok := e.channelBackfill(p, &Message{ChannelID: "c1", MessageID: "105", Content: "ping"}, session)
+	if !ok {
+		t.Fatal("backfill should succeed")
+	}
+	if len(imgs) != 3 {
+		t.Fatalf("want 3 images (self-mentioned, reply-to-self, and unmentioned), got %d", len(imgs))
+	}
+	if !strings.Contains(got, "附图/附件 1 个已略，未 @ 本角色") {
+		t.Fatalf("missing omitted attachment note:\n%s", got)
+	}
+	if _, hit := hits.Load("/other.png"); hit {
+		t.Fatal("attachment mentioning only another bot was downloaded")
+	}
+	if _, hit := hits.Load("/reply.png"); !hit {
+		t.Fatal("attachment on a reply to this bot was skipped when it also mentioned another user")
 	}
 }

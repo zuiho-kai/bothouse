@@ -2036,7 +2036,7 @@ func (p *Platform) ChannelHistory(channelID, beforeID string, limit int) ([]core
 		}
 		out = append(out, core.ChannelHistoryMessage{
 			ID: m.ID, Author: m.Author.Username, AuthorID: m.Author.ID, IsBot: m.Author.Bot,
-			IsSelf: m.Author.ID == p.selfID(), FromTurn: p.turnSent.has(m.ID), Content: text, Time: m.Timestamp,
+			IsSelf: m.Author.ID == p.selfID(), ReplyToSelf: m.ReferencedMessage != nil && m.ReferencedMessage.Author != nil && m.ReferencedMessage.Author.ID == p.selfID(), FromTurn: p.turnSent.has(m.ID), Content: text, Time: m.Timestamp,
 			Attachments: historyAttachments(m.Attachments), MentionIDs: mentionIDs(m.Content, m.Mentions),
 		})
 	}

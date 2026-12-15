@@ -461,6 +461,10 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...st
 }
 
 func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint bool, current ...string) string {
+	return handoffWithBudget(e, session, sessionKey, checkpoint, handoffDialogueTokens, current...)
+}
+
+func handoffWithBudget(e *Engine, session *Session, sessionKey string, checkpoint bool, budget int, current ...string) string {
 	id, reason := session.TakeHandoffFrom()
 	if id == "" {
 		return ""
@@ -477,10 +481,18 @@ func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint b
 	if len(current) > 0 {
 		hist = dropCurrentTurn(hist, current[0])
 	}
-	dialogue := handoffDialogue(hist, handoffDialogueCutoff(hist, h), handoffDialogueTokens)
+	cutoff := handoffDialogueCutoff(hist, h)
+	if len(current) > 0 && len(hist) > 0 && hist[len(hist)-1].Role == "user" && hist[len(hist)-1].Timestamp.After(cutoff) {
+		cutoff = hist[len(hist)-1].Timestamp
+	}
+	dialogue := handoffDialogue(hist, cutoff, handoffDialogueTokens)
 	if dialogue == "" && len(h.Tail) > 0 {
 		// the bridge's history holds none of it (cleared, or kept elsewhere): the agent's own transcript
-		dialogue = handoffDialogue(h.Tail, time.Time{}, handoffDialogueTokens)
+		hist, cutoff = h.Tail, time.Time{}
+		if len(current) > 0 {
+			hist = dropCurrentTurn(hist, current[0])
+		}
+		dialogue = handoffDialogue(hist, cutoff, handoffDialogueTokens)
 	}
 	var task *teamTaskBoardItem
 	if sessionKey != "" && e.isTeamWorkspaceChat(sessionKey) {
@@ -496,6 +508,9 @@ func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint b
 	}
 	seal := sealContextForTurn(e, sessionKey, h, checkpoint)
 	full := formatHandoff(id, reason, h, parts.Tasks)
+	if dialogue != "" {
+		full = strings.TrimSuffix(full, handoffEnd) + dialogue + handoffEnd
+	}
 	if parts.Owed != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + parts.Owed + handoffEnd
 	}
@@ -508,6 +523,17 @@ func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint b
 	cid := StashCtxForChat(e.dataDir, full, sessionKey)
 	if seal.Late != nil && cid != "" {
 		go sealLate(e.dataDir, cid, sessionKey, seal.Late, time.Now())
+	}
+	if cid != "" && budget < handoffDialogueTokens {
+		if e.team != nil && e.dataDir != "" {
+			parts.Tasks = ""
+		}
+		if checkpoint {
+			parts.Workspace = ""
+		}
+		parts.Dialogue = ""
+		base := formatHandoffIndex(id, reason, h, parts, cid, seal)
+		parts.Dialogue = handoffDialogue(hist, cutoff, max(128, budget-sealTokens(base)-100))
 	}
 	return formatHandoffIndex(id, reason, h, parts, cid, seal)
 }

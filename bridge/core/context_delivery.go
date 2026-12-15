@@ -1,20 +1,21 @@
 package core
 
-import (
-	"crypto/sha256"
-	"strings"
-)
+import "crypto/sha256"
 
 type contextScope struct {
 	TeamRuntimeScope
-	member, sender, directory, role string
+	directory, role, backend, audience, account string
 }
 
 type contextDelivery struct {
-	scope       contextScope
-	confirmedID string
-	reuse       bool
-	taskDigest  [sha256.Size]byte
+	scope                contextScope
+	member, sender       string
+	privateReuse         bool
+	confirmedID          string
+	reuse                bool
+	continuous           bool
+	previousTasks, tasks map[int]string
+	memoryDigest         [sha256.Size]byte
 }
 
 // beginContextDelivery decides whether this turn sends the four snapshot contexts (role directory,
@@ -31,9 +32,10 @@ func beginContextDelivery(engine *Engine, session *Session, state *interactiveSt
 	state.mu.Lock()
 	process := state.agentSession
 	state.mu.Unlock()
-	scope := contextScope{engine.TeamRuntimeScope(key), member, sender, directory, engine.agentIdentityText()}
+	scope := contextScope{TeamRuntimeScope: engine.TeamRuntimeScope(key), directory: directory, role: engine.agentIdentityText(), backend: agent.Name(), audience: houseRulesAudience(engine, key), account: accountHomeOf(agent)}
 	currentID := ""
-	if reporter, ok := agent.(ContextCompactionReporter); ok && reporter.ReportsContextCompaction() && process != nil && process.Alive() {
+	reporter, reports := agent.(ContextCompactionReporter)
+	if process != nil && process.Alive() {
 		currentID = process.CurrentSessionID()
 	}
 	session.mu.Lock()
@@ -43,21 +45,28 @@ func beginContextDelivery(engine *Engine, session *Session, state *interactiveSt
 	}
 	sent := session.TurnCtx
 	previous := sent.delivery
-	next := &contextDelivery{scope: scope}
+	next := &contextDelivery{scope: scope, member: member, sender: sender}
 	if previous != nil && previous.scope == scope && currentID != "" && currentID != ContinueSession &&
 		currentID == previous.confirmedID && currentID == session.AgentSessionID {
-		next.reuse = true
-		next.taskDigest = previous.taskDigest
+		next.continuous = true
+		next.reuse = reports && reporter.ReportsContextCompaction()
+		next.privateReuse = next.reuse && previous.member == member && previous.sender == sender && sender != ""
+		next.previousTasks = previous.tasks
+		if next.reuse {
+			next.memoryDigest = previous.memoryDigest
+		}
 	} else {
-		if previous != nil && previous.confirmedID != "" && currentID != "" && currentID != ContinueSession &&
-			currentID != previous.confirmedID {
+		if previous != nil && (previous.scope != scope || previous.confirmedID != "" && currentID != "" && currentID != ContinueSession &&
+			currentID != previous.confirmedID) {
 			// The confirmed conversation was replaced by one without its history (a lost or failed
 			// resume): nothing sent to the old one is there, so the once-per-context blocks go again.
 			sent.Once = nil
 		}
-		sent.Epoch = ""
-		session.memCtx = true
 	}
+	if !next.reuse {
+		sent.Epoch = ""
+	}
+	session.memCtx = true
 	sent.delivery = next
 }
 
@@ -73,20 +82,11 @@ func (session *Session) confirmContextDelivery(state *interactiveState, process 
 	}
 }
 
-func (session *Session) contextTaskState(snapshot string) string {
-	if session == nil || snapshot == "" {
-		return snapshot
+func (delivery *contextDelivery) contextTaskState(id int, snapshot string) bool {
+	if delivery.tasks == nil {
+		delivery.tasks = make(map[int]string)
 	}
-	session.UpdateTurnCtx(func(sent *TurnCtxSent) {
-		delivery := sent.delivery
-		if delivery == nil {
-			return
-		}
-		digest := sha256.Sum256([]byte(snapshot))
-		if delivery.reuse && delivery.taskDigest == digest && !strings.HasPrefix(snapshot, taskStateHead+"unknown") {
-			snapshot = taskStateHead + "本轮重新核对无变化。操作前调用 workspace check，交回必须携带本进程 CC_HANDOFF。"
-		}
-		delivery.taskDigest = digest
-	})
-	return snapshot
+	digest := sealAheadHash(snapshot)
+	delivery.tasks[id] = digest
+	return !delivery.reuse || delivery.previousTasks[id] != digest
 }

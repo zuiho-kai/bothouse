@@ -467,6 +467,9 @@ type queuedMessage struct {
 	replyCtx         any
 	content          string
 	ambientChat      string // background to include once when queued messages are batched
+	background       []string
+	requestText      string
+	requestTextSet   bool
 	reference        *MessageReference
 	images           []ImageAttachment
 	files            []FileAttachment
@@ -2105,6 +2108,9 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		replyCtx:            msg.ReplyCtx,
 		content:             msg.Content,
 		ambientChat:         msg.AmbientChat,
+		background:          msg.background,
+		requestText:         userTextOf(msg),
+		requestTextSet:      true,
 		reference:           msg.Reference,
 		images:              msg.Images,
 		files:               msg.Files,

@@ -803,6 +803,7 @@ func (e *Engine) startScheduledQueuedTurn(q *queuedMessage, session *Session) {
 	m := queuedToMessage(*q)
 	e.startScheduledTurn(&m, session)
 	q.content, q.images, q.scheduledBackfilled = m.Content, m.Images, m.scheduledBackfilled
+	q.background = m.background
 }
 
 // startScheduledTurn is startScheduledQueuedTurn for a Message (a cron/timer turn re-delivered

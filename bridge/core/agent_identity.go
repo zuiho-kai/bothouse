@@ -24,7 +24,7 @@ func (e *Engine) withAgentIdentity(prompt string, session *Session) string {
 func (e *Engine) withAgentInstructions(prompt, userID string, fromBot bool, session *Session, agent Agent) string {
 	e.checkRulesContext(session, agent)
 	rules := e.contextRules(e.teamLayer().WithRoleDuty(teamModeRulesFor(e.DispatchMode()), ""), "", session, agent)
-	return e.withStandingBlocks(rules, prompt, userID, fromBot, session, agent)
+	return e.withStandingBlocks(rules, prompt, userID, fromBot, session, agent, prompt)
 }
 
 // SetAgentIdentityEnabled controls identity injection
@@ -33,11 +33,14 @@ func (e *Engine) SetAgentIdentityEnabled(on bool) { e.skipAgentIdentity.Store(!o
 
 // withChannelAgentInstructions builds a channel turn: every standing block goes once per agent
 // context through injectBlock (nil session = every delivery).
-func (e *Engine) withChannelAgentInstructions(prompt, userID string, fromBot bool, p Platform, sessionKey string, session *Session, agent Agent) string {
-	e.checkRulesContext(session, agent)
+func (e *Engine) withChannelAgentInstructions(prompt, userID string, fromBot bool, p Platform, sessionKey string, session *Session, agent Agent, currentRequest ...string) string {
 	rules := e.contextRules(e.teamLayer().WithRoleDuty(e.rulesForSession(e.channelDispatchMode(p, sessionKey), sessionKey), sessionKey), sessionKey, session, agent)
 	e.noticeHouseRulesOver(sessionKey, fromBot)
-	prompt = e.withStandingBlocks(rules, prompt, userID, fromBot, session, agent)
+	request := ""
+	if len(currentRequest) > 0 {
+		request = currentRequest[0]
+	}
+	prompt = e.withStandingBlocks(rules, prompt, userID, fromBot, session, agent, request)
 	if provider, ok := p.(ChannelReplyGuidanceProvider); ok {
 		if guidance := e.injectBlock(session, "channel_reply_guidance", provider.ChannelReplyGuidance()); guidance != "" {
 			return channelReplyGuidanceHead + "\n" + guidance + "\n\n" + prompt
@@ -48,10 +51,10 @@ func (e *Engine) withChannelAgentInstructions(prompt, userID string, fromBot boo
 
 // withStandingBlocks: identity, rules, permission delegation, delegation policy and the agent's
 // own preamble, each once per agent context; then the prompt.
-func (e *Engine) withStandingBlocks(rules, prompt, userID string, fromBot bool, session *Session, agent Agent) string {
+func (e *Engine) withStandingBlocks(rules, prompt, userID string, fromBot bool, session *Session, agent Agent, currentRequest string) string {
 	prompt = prefixRules(e.injectBlock(session, "agent_preamble", agentPreamble(agent)), prompt)
 	prompt = e.withSubagentPolicy(prompt, userID, fromBot, session)
-	prompt = e.withPermissionDelegateAuthority(prompt, session)
+	prompt = e.withPermissionDelegateAuthority(prompt, session, currentRequest)
 	return e.withAgentIdentity(prefixRules(rules, prompt), session)
 }
 

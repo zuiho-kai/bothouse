@@ -1,9 +1,6 @@
 package core
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 	engine := &Engine{name: "project"}
@@ -16,9 +13,8 @@ func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 	prepare := func(member, snapshot string, reuse bool) {
 		t.Helper()
 		beginContextDelivery(engine, session, state, agent, "test:room", member, member, "work")
-		got := session.contextTaskState(snapshot)
-		if (got != snapshot) != reuse || !strings.HasPrefix(got, taskStateHead) {
-			t.Fatalf("member=%s reuse=%v snapshot=%q got=%q", member, reuse, snapshot, got)
+		if session.TurnCtx.delivery.contextTaskState(1, snapshot) == reuse {
+			t.Fatalf("member=%s reuse=%v snapshot=%q", member, reuse, snapshot)
 		}
 	}
 	prepare("one", first, false)
@@ -28,7 +24,7 @@ func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 	session.confirmContextDelivery(state, process)
 	prepare("one", changed, false)
 	session.confirmContextDelivery(state, process)
-	prepare("two", changed, false)
+	prepare("two", changed, true)
 	session.confirmContextDelivery(state, process)
 	session.ResetTurnCtx()
 	prepare("two", changed, false)
@@ -43,7 +39,7 @@ func TestContextDeliveryRequiresConfirmedHistory(t *testing.T) {
 	prepare("two", changed, false)
 	session.confirmContextDelivery(state, process)
 	beginContextDelivery(engine, session, state, agent.inputTestAgent, "test:room", "two", "two", "work")
-	if session.contextTaskState(changed) != changed {
+	if !session.TurnCtx.delivery.contextTaskState(1, changed) {
 		t.Fatal("unconfirmed backend omitted state")
 	}
 }

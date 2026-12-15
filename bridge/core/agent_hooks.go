@@ -1049,12 +1049,15 @@ func WithHookRules(persona, block string) string {
 	if strings.Contains(persona, "\r\n") {
 		eol = "\r\n"
 	}
-	if i := strings.Index(persona, hookRulesBegin); i >= 0 {
+	original := persona
+	for strings.Contains(persona, hookRulesBegin) {
+		i := strings.Index(persona, hookRulesBegin)
 		rest := persona[i:]
-		end := len(rest)
-		if j := strings.Index(rest, hookRulesEnd); j >= 0 {
-			end = j + len(hookRulesEnd)
+		j := strings.Index(rest, hookRulesEnd)
+		if j < len(hookRulesBegin) || strings.Contains(rest[len(hookRulesBegin):j], hookRulesBegin) {
+			return original
 		}
+		end := j + len(hookRulesEnd)
 		after := strings.TrimLeft(rest[end:], "\r\n")
 		before := strings.TrimRight(persona[:i], "\r\n")
 		persona = before
@@ -1142,7 +1145,29 @@ func writeHookRules(persona, lang string, enabled []string, python, dir, workDir
 	if err := os.MkdirAll(filepath.Dir(persona), 0o755); err != nil {
 		return err
 	}
-	return AtomicWriteFile(persona, []byte(out), 0o644)
+	return syncHookInstructions(persona, dir, b, out)
+}
+
+func syncHookInstructions(persona, hooksDir string, before []byte, out string) error {
+	mode := fs.FileMode(0600)
+	if info, err := os.Lstat(persona); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("not a managed regular file: %s", persona)
+		}
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if bytes.Contains(before, []byte(hookRulesBegin)) {
+		archive := filepath.Join(hooksDir, "history", sealAheadHash(persona), filepath.Base(persona)+"."+sealAheadHash(string(before))+".bak")
+		if err := os.MkdirAll(filepath.Dir(archive), 0700); err != nil {
+			return err
+		}
+		if err := AtomicWriteFile(archive, before, 0600); err != nil {
+			return err
+		}
+	}
+	return AtomicWriteFile(persona, []byte(out), mode)
 }
 
 // ── long-task subagent type ────────────────────────────────────

@@ -33,7 +33,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 const insertNote = "（以下是补充信息，不是提问。若它不改变你之前的结论、也无需动作，只回复 NO_REPLY；否则简短回应。）"
@@ -1265,7 +1264,7 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // trigger: what started this turn (turnTriggerOf: user, cron, timer, heartbeat, workspace, relay). ctxsvc skips the
 // by-the-words wiki search on cron/timer/heartbeat turns that carry no task (2026-12-08); sender "" alone cannot say
 // that, it is also empty for handoffs, relays and system messages.
-func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string) string {
+func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string, envelopes ...*turnEnvelope) string {
 	if e.isChatDenied(sessionKey, nil) {
 		return ""
 	}
@@ -1282,6 +1281,13 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender, "trigger": trigger}
 	session.UpdateTurnCtx(func(t *TurnCtxSent) {
 		if t.delivery != nil {
+			req["private_delivery"] = "full"
+			if t.delivery.privateReuse {
+				req["private_delivery"] = "delta"
+			}
+			if e.team != nil && e.dataDir != "" {
+				req["task_source"] = "workspace"
+			}
 			req["delivery"] = "full"
 			if t.delivery.reuse {
 				req["delivery"] = "delta"
@@ -1310,6 +1316,15 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	}
 	var wiki []string
 	for _, w := range out.Wiki {
+		if req["task_source"] == "workspace" && strings.HasPrefix(w.Path, "【任务板 ") {
+			continue
+		}
+		if strings.HasPrefix(w.Path, "【懂你 ") || strings.HasPrefix(w.Path, "【个人资料已失效】") {
+			if len(envelopes) > 0 && (sender != "" || strings.HasPrefix(w.Path, "【个人资料已失效】")) {
+				envelopes[0].add("profile", w.Path+" — "+w.Desc)
+			}
+			continue
+		}
 		wiki = append(wiki, "\n- "+w.Path+" — "+w.Desc)
 	}
 	if len(wiki) == 0 {
@@ -1336,11 +1351,11 @@ func turnEpoch(session *Session) string {
 
 // withTurnBlocksRef also puts the background of the work a reply quotes (ref, reply_task.go)
 // right before the message, once per agent context.
-func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, trigger, content string, turnCtx bool, ref *MessageReference) string {
-	// Record how many characters each block adds every turn (11-02 reflection: a turn read 7k more and nobody
-	// could say what was injected). One log line per turn that injected anything: "turn blocks injected".
-	var sizes []any
-	total := 0
+func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, trigger, content string, turnCtx bool, ref *MessageReference, inputs ...turnEnvelope) string {
+	var envelope turnEnvelope
+	if len(inputs) > 0 {
+		envelope = inputs[0]
+	}
 	// Every block goes through here: events pass (injectEvents), everything else is once per agent
 	// context or in the short per-turn list (injectBlock, inject.go).
 	add := func(name, c string) {
@@ -1350,23 +1365,18 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 		if c == "" {
 			return
 		}
-		n := utf8.RuneCountInString(c)
-		sizes = append(sizes, name, n)
-		total += n
-		content = c + "\n\n" + content
+		envelope.add(name, c)
 	}
-	defer func() {
-		if total > 0 {
-			slog.Info("turn blocks injected", append([]any{"session", sessionKey, "chars", total}, sizes...)...)
-		}
-	}()
 	add("reply_task", e.replyTaskBlock(session, ref))
+	if ref != nil && ref.task != nil && !ref.task.unsure && ref.task.board > 0 {
+		query += fmt.Sprintf(" #%d", ref.task.board)
+	}
 	checkpoint := taskCheckpointBlock(e, session, sessionKey, query, ref)
 	add("task_checkpoint", checkpoint)
-	add("task_state", session.contextTaskState((workspaceStateChecker{e}).currentTaskStateBlock(sessionKey, query)))
+	add("task_state", (workspaceStateChecker{e}).taskSnapshot(session, sessionKey, query))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
-	add("handoff", handoffForTurn(e, session, sessionKey, checkpoint != "", content))
+	add("handoff", handoffWithBudget(e, session, sessionKey, checkpoint != "", envelope.remaining(session), content))
 	add("memory", e.memoryBlock(session)) // before the handoff: the index, then what the old context did
 	// A workspace chat does one handed-over job by itself (#1625): the life page, the member-directory note and
 	// the teammate status are written for the lead chatting in its channel, so a workspace turn skips them.
@@ -1383,15 +1393,14 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	add("handoff_note", handoffNotePrompt(session, e.i18n))
 	// Every role, a workspace too: who has no quota right now (team_quota_block.go, #2868).
 	add(teamQuotaBlockName, teamQuotaBlock(e, session))
-	if !turnCtx {
-		return content
+	if turnCtx {
+		add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger, &envelope))
+		if !ws {
+			add("team", e.teamBlock(session, sessionKey))
+		}
+		add("interrupted", session.takeInterrupted())
 	}
-	add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger))
-	if !ws {
-		add("team", e.teamBlock(session, sessionKey))
-	}
-	add("interrupted", session.takeInterrupted()) // last, right above the message (#1514)
-	return content
+	return envelope.render(e, session, sessionKey, content)
 }
 
 // teamBlock returns the teammate status once per agent context (maomao fork; #1903: not again

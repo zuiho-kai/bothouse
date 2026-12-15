@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // maomao fork: channel backfill. The agent only ever sees the messages cc-connect
@@ -23,9 +24,10 @@ type ChannelHistoryMessage struct {
 	ID     string
 	Author string
 	// AuthorID: the author's platform id (the ten-minute watch matches a task's owner by it).
-	AuthorID string
-	IsBot    bool
-	IsSelf   bool // sent by this bot
+	AuthorID    string
+	IsBot       bool
+	IsSelf      bool // sent by this bot
+	ReplyToSelf bool
 	// FromTurn: carries the agent's own text (maomao fork, AgentReplyMarker).
 	// The agent has these in its session; any other post under this bot's
 	// name (cron --exec output, relay answers, status lines) never went through it.
@@ -155,10 +157,11 @@ type ChannelHistoryReader interface {
 }
 
 const (
-	backfillFetchLimit   = 50
-	backfillFirstWindow  = 3 * time.Hour // no last-seen mark yet: how far back to look
-	backfillMaxMsgRunes  = 2000          // a Discord post at most: a cron digest must not lose its second half
-	backfillMaxTotalRune = 8000
+	backfillFetchLimit  = 50
+	backfillFirstWindow = 3 * time.Hour // no last-seen mark yet: how far back to look
+	backfillMaxMsgRunes = 2000          // a Discord post at most: a cron digest must not lose its second half
+	// Source: caps cold-turn scrollback context to recent messages (~4k runes instead of 8k).
+	backfillMaxTotalRune = 4000
 )
 
 // SnowflakeAfter is snowflakeAfter for platforms.
@@ -222,6 +225,7 @@ func (e *Engine) cronChannelBackfill(p Platform, sessionKey string, session *Ses
 		markSeen(p, session, &Message{MessageID: newest})
 	}
 	if back != "" {
+		msg.background = append(msg.background, back)
 		msg.Content = back + "\n\n" + withScheduledMark(msg.Content)
 	}
 	msg.Images = append(images, msg.Images...)
@@ -300,10 +304,14 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 		return "", nil, newest, true
 	}
 	// Keep the newest messages when over budget.
-	total := 0
+	const shortHead = "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；更早的还有，没列出来，需要时去翻）"
+	total := utf8.RuneCountInString(shortHead) + 1
 	start := len(lines)
 	for start > 0 {
-		n := len([]rune(lines[start-1]))
+		n := utf8.RuneCountInString(lines[start-1])
+		if start < len(lines) {
+			n++ // count the newline that joins this message to the newer suffix
+		}
 		if total+n > backfillMaxTotalRune {
 			truncated = true
 			break
@@ -312,15 +320,21 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 		start--
 	}
 	// maomao fork: only the lines that are shown bring their attachments.
-	notes, images := e.backfillAttachments(shown[start:], e.imageContextBudget()-imagesBase64(own), DefaultMaxContextImages-len(own))
-	for i, n := range notes {
-		lines[start+i] += n
+	notes, images := e.backfillAttachments(p, shown[start:], e.imageContextBudget()-imagesBase64(own), DefaultMaxContextImages-len(own))
+	for index := len(notes) - 1; index >= 0; index-- {
+		size := utf8.RuneCountInString(notes[index])
+		if total+size > backfillMaxTotalRune {
+			truncated = true
+			continue
+		}
+		total += size
+		lines[start+index] += notes[index]
 	}
 	// The head and each line's age say these all came before the current message (issue #182:
 	// 橘 took 龙娘's「391」from 80 minutes earlier for her answer to the message that had just @-ed them).
 	head := "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）"
 	if truncated {
-		head = "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；更早的还有，没列出来，需要时去翻）"
+		head = shortHead
 	}
 	return head + "\n" + strings.Join(lines[start:], "\n"), images, newest, true
 }
@@ -375,11 +389,32 @@ var backfillDownload = func(u string) ([]byte, error) {
 // #1097 (11-24): this bot's own posts are skipped. The lead sent a draft with `bothouse send
 // --file`, its next turn read 「附件 … 正在后台下载到 …」 for that post, and it took the draft for
 // one not yet in the channel. Its own attachments are named as already posted, not downloaded.
-func (e *Engine) backfillAttachments(ms []ChannelHistoryMessage, budget, maxCount int) ([]string, []ImageAttachment) {
+func (e *Engine) backfillAttachments(p Platform, ms []ChannelHistoryMessage, budget, maxCount int) ([]string, []ImageAttachment) {
+	selfID := ""
+	if sm, ok := p.(SelfMentioner); ok {
+		selfID = watchOwnerID(sm.SelfMention())
+	}
+	skipUnmentioned := func(m ChannelHistoryMessage) bool {
+		if selfID == "" || len(m.MentionIDs) == 0 || m.ReplyToSelf {
+			return false
+		}
+		for _, id := range m.MentionIDs {
+			if watchOwnerID(id) == selfID {
+				return false
+			}
+		}
+		return true
+	}
 	others := make([]ChannelHistoryMessage, len(ms))
+	unmentioned := make([]bool, len(ms))
 	for i, m := range ms {
 		others[i] = m
 		if m.IsSelf {
+			others[i].Attachments = nil
+			continue
+		}
+		if skipUnmentioned(m) {
+			unmentioned[i] = true
 			others[i].Attachments = nil
 		}
 	}
@@ -396,6 +431,12 @@ func (e *Engine) backfillAttachments(ms []ChannelHistoryMessage, budget, maxCoun
 					names[j] = a.FileName
 				}
 				notes[i] = "（你自己发的附件 " + strings.Join(names, "、") + "，已在频道里，没有再下载）"
+			}
+			continue
+		}
+		if unmentioned[i] {
+			if len(m.Attachments) > 0 {
+				notes[i] = fmt.Sprintf("（附图/附件 %d 个已略，未 @ 本角色）", len(m.Attachments))
 			}
 			continue
 		}
