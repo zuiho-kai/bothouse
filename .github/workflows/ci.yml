@@ -48,6 +48,14 @@ jobs:
           path: .policy
           persist-credentials: false
       - run: node --test .github/ci/*.test.cjs
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: github.event_name == 'pull_request'
+        with:
+          go-version-file: bridge/go.mod
+          cache-dependency-path: bridge/go.sum
+      - name: Compare isolated final prompts and check continuity
+        if: github.event_name == 'pull_request'
+        run: bash .github/ci/context-envelope.sh
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         id: paths
         with:
