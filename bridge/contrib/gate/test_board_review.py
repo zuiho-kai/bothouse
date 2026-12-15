@@ -483,6 +483,47 @@ class GoalClosure(unittest.TestCase):
         self.assertEqual(self.board.items(), [])
         self.assertEqual(self.board.done_records()[0]['closure_original'], '只要本地样品')
 
+    def test_whole_needs_original_chat_delivery_and_all_acceptances(self):
+        self.item.update(goal=True, whole_task=True, depends_on=[8, 9], goal_steps=[8, 9])
+        proof = dict(self.receipt, deps=[8, 9], whole_receipt='message-1', whole_chat='room:main')
+        children = [dict(id=sid, chat='room:main', done_at='01-01 00:00', review_accepted_at='2026-01-01T00:00:00Z')
+                    for sid in (8, 9)]
+        self.board._write(children, 'board-done.jsonl')
+        for update in (dict(whole_receipt=' '), dict(whole_chat='room:other'), dict(version=1)):
+            self.proof.write_text(json.dumps({**proof, **update}))
+            self.refuse()
+        self.proof.write_text(json.dumps(proof))
+        self.refuse(goal_steps=[8, 9, 10])
+        self.board._write([children[0], dict(children[1], review_accepted_at='')], 'board-done.jsonl')
+        self.refuse()
+        self.board._write(children, 'board-done.jsonl')
+        self.board.main(['done', '47', '0'])
+        self.assertEqual(self.board.items(), [])
+
+    def test_whole_parallel_dispatch_and_rollback(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def dispatch(index):
+            return self.board.add(str(index), '-', '排队', '待接手', chat='room:main',
+                                  whole_key='same-event', whole_original='交付完整功能')
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            children = sorted(pool.map(dispatch, range(5)))
+        parent, = [row for row in self.board.items() if row.get('whole_task')]
+        self.assertEqual(parent['depends_on'], children)
+        self.board.unadd(children[1])
+        after = self.board.item_by_id(parent['id'])
+        self.assertEqual(after['goal_steps'], children[:1] + children[2:])
+        self.assertGreater(after['goal_version'], parent['goal_version'])
+        for sid in children[2:]:
+            self.board.unadd(sid)
+        self.assertEqual([row['id'] for row in self.board.items()], children[:1])
+
+    def test_old_explicit_goal_keeps_single_current_step(self):
+        self.board._write([dict(id=47, goal=True, what='旧目标', chat='room:main', goal_steps=[8], depends_on=[8]),
+                           dict(id=8), dict(id=9)])
+        self.board.goal_step(47, 9)
+        self.assertEqual(self.board.item_by_id(47)['depends_on'], [9])
+        self.assertNotIn('whole_task', self.board.item_by_id(47))
+
 
 class AutoCloseSimple(unittest.TestCase):
     """用户 2026-11-04 23:2x「小活交回时，只要检查都过了就自动收口，大活才需要人看」。"""

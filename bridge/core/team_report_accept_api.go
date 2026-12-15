@@ -69,6 +69,10 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			owner, rec = e, got
 		}
 	}
+	if rec != nil && rec.Whole && (req.Action != "pass" || req.Carried) {
+		http.Error(w, "整件核验仅接受阶段或最终结论，返工请沿原子项接续", http.StatusConflict)
+		return
+	}
 	if req.Action == "pass" {
 		// #1527 (user 11-12 「还后面还有什么可以删的吗？一起搞了吧」): a doubt no longer needs a quoted user line
 		// and the verdict has no length floor; only an empty verdict is refused. A real block stays a block upstream.

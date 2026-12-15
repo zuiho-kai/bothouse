@@ -13,25 +13,28 @@ import (
 )
 
 type goalDecision struct {
-	Result    string            `json:"result"`
-	Required  []string          `json:"required"`
-	Stages    map[string]string `json:"stages"`
-	Remaining string            `json:"remaining"`
+	WholeSummary *wholeSummary     `json:"summary,omitempty"`
+	Result       string            `json:"result"`
+	Required     []string          `json:"required"`
+	Stages       map[string]string `json:"stages"`
+	Remaining    string            `json:"remaining"`
 }
 
 type goalReceipt struct {
 	goalDecision
-	Board    int      `json:"board"`
-	Bound    string   `json:"bound"`
-	Version  int      `json:"version"`
-	Deps     []int    `json:"deps"`
-	Original string   `json:"original"`
-	Changes  []string `json:"changes,omitempty"`
-	Worker   string   `json:"worker"`
-	Reviewer string   `json:"reviewer"`
-	Report   string   `json:"report"`
-	Coverage string   `json:"coverage"`
-	Posted   bool     `json:"posted"`
+	WholeReceipt string   `json:"whole_receipt,omitempty"`
+	WholeChat    string   `json:"whole_chat,omitempty"`
+	Board        int      `json:"board"`
+	Bound        string   `json:"bound"`
+	Version      int      `json:"version"`
+	Deps         []int    `json:"deps"`
+	Original     string   `json:"original"`
+	Changes      []string `json:"changes,omitempty"`
+	Worker       string   `json:"worker"`
+	Reviewer     string   `json:"reviewer"`
+	Report       string   `json:"report"`
+	Coverage     string   `json:"coverage"`
+	Posted       bool     `json:"posted"`
 }
 
 func goalModelID(model string) string {
@@ -89,7 +92,7 @@ func goalBlocked(item *teamTaskBoardItem) bool {
 
 func newGoalReceipt(engine *Engine, item *teamTaskBoardItem, report *pendingReport) *goalReceipt {
 	root := item
-	if parent := goalOfStep(engine, item.ID); parent != nil {
+	if parent := goalOfStep(engine, item.ID); parent != nil && !parent.WholeTask {
 		root = parent
 	}
 	if !protectedGoal(root) {
@@ -227,6 +230,11 @@ func checkGoalDecision(owner *Engine, report *pendingReport, by, caller, verdict
 	if err := decision.validate(previous); err != nil {
 		return err
 	}
+	if report.Whole {
+		if err := checkWholeDecision(owner, report, decision); err != nil {
+			return err
+		}
+	}
 	if decision.Result == "final" && (unverified != "" || !boardDepsClosed(receipt.Deps, closedBoardIDs(taskBoardDir(owner)), report.Board)) {
 		return errors.New("仍有未核实项或未完成的前置任务")
 	}
@@ -270,6 +278,9 @@ func saveGoalReceipt(dir string, receipt goalReceipt) error {
 
 func finalGoalReady(dir string, item *teamTaskBoardItem) bool {
 	receipt, err := readGoalReceipt(dir, item.ID)
+	if item.WholeTask && (receipt == nil || receipt.WholeReceipt == "" || receipt.WholeChat != item.Chat) {
+		return false
+	}
 	return err == nil && receipt != nil && receipt.matches(item) && !goalBlocked(item) && receipt.Posted && receipt.Result == "final" && receipt.Worker != "" && receipt.Reviewer != "" && receipt.Reviewer != receipt.Worker && receipt.Coverage != "" && receipt.Report != "" && receipt.validate(nil) == nil
 }
 
@@ -335,6 +346,9 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 		return nil
 	}
 	if receipt.Result == "final" {
+		if report.Whole {
+			return closeBoard("done", receipt.Board, "0")
+		}
 		return closeBoard("accepted", report.Board)
 	}
 	now := time.Now()
@@ -344,7 +358,11 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 			return false
 		}
 		record.Pending = ""
-		record.request(fmt.Sprintf("阶段已通过，仍缺 %q。核实尚未续办后，用 th again %d \"补齐未达项的具体要求\" 沿原单继续，勿另开单。", receipt.Remaining, receipt.Board), now)
+		if report.Whole {
+			record.request(fmt.Sprintf("整件仍缺 %q，核实后用 th give --goal %d 补派或沿原子项返工，勿重复派活。", receipt.Remaining, receipt.Board), now)
+		} else {
+			record.request(fmt.Sprintf("阶段已通过，仍缺 %q。核实尚未续办后，用 th again %d \"补齐未达项的具体要求\" 沿原单继续，勿另开单。", receipt.Remaining, receipt.Board), now)
+		}
 		return true
 	})
 }

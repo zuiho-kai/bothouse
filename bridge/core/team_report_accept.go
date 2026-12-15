@@ -89,6 +89,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		}
 	}
 	if !rec.Waiting && !batch {
+		rec.WorkModel = goalModelID(firstNonEmpty(e.currentSessionModel(sessionKey, e.agent), item.Model))
 		rec.Closure = newGoalReceipt(e, item, rec)
 		if rec.Closure != nil {
 			rec.JobID = GenerateTimerID()
@@ -470,6 +471,9 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		if cp.Closure.Result == "stage" {
 			cp.Batch = true
 		}
+	}
+	if cp.Whole {
+		return deliverWholeReport(e, rec, cp)
 	}
 	ctx, err := e.turnOutputContext(cp.Authorization)
 	if err != nil {

@@ -7,7 +7,7 @@
 不然不派；一件活换了工作区，上一棒留下的文件和最后几步由程序附进任务文件（_prev_leg.py）。别的不查：交回的成品在不在盘上、PR 检查绿没绿由桥在交回时核
 （core/team_report_precheck.go），其余交给主角色验收那一次（core/team_thin.go）。
 """
-import json, os, re, subprocess, sys, time, unicodedata
+import hashlib, json, os, re, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -55,9 +55,9 @@ REWORK_REASON = '能定：<已核实的事实>；还缺：<哪条没过、要补
 USAGE = {
     "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--long] [--short <活名>] [--tier 普通|难] [--model <id>] [--hold <机器>@<几点必关>] "<一句话任务>"',
              "主角色派活\n任务文件要有「停止条件」一节，没有不收；--hold：这件活要开计费机器，登记占用到几点必关，别的活占着同一台就拒（board occupy）；任务里点了板上登记过的机器、又没 --hold 也没写「不占 <机器>」也拒；"
-             "聊天频道里的原话和讨论自动附在任务文件末尾；不写 --goal：本频道只有一个开着的长程目标就自动挂上，"
+             "聊天频道里的原话和讨论自动附在任务文件末尾；同一次真人请求派第二项时自动归组，跨请求补派用 --goal 编号，"
              "无关的活写 --goal none，有几个目标要写编号；--tier：接活角色配了多档模型时必写，普通走干活档、难走难活档（被打回或看门判没进展后重派自动升到难活档）；"
-             "--long 和难档独立任务锁定原始目标，挂到目标的步骤由父目标终验。--model 手动指定工作区做这件活用的模型，以它为准"),
+             "--long 和难档锁定原始目标，新目标下的难档子项独立终验。--model 手动指定工作区做这件活用的模型，以它为准"),
     "goal": ('th goal [--short <名>] "<用户原话>"', "上一条长程目标，回编号"),
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
@@ -138,16 +138,16 @@ def refs_or_die(path, text):
         die(_refs.complaint(path, bad), EXIT_CONFIG)
 
 
-def verified_turns(chat, text):
+def verified_turns(chat, text, *, with_identity=False):
     start = _source._window_start(text)
     try:
-        return _dispatch.human_turns(chat, start)
+        return _dispatch.human_turns(chat, start, with_identity=with_identity)
     except (OSError, ValueError, KeyError, TypeError) as error:
         die(f"无法核对频道真人消息（{type(error).__name__}），未派活", EXIT_CONFIG)
 
 
 def approve_or_die(path, text, chat, task, short=None):
-    turns = verified_turns(chat, text)
+    turns, identity = verified_turns(chat, text, with_identity=True)
     try:
         mode, source = _dispatch.check(text, task, turns, _grams, short)
     except ValueError as error:
@@ -155,7 +155,8 @@ def approve_or_die(path, text, chat, task, short=None):
     why = _approve.check(text, [turns[-1][1]])
     if why:
         die(f"任务文件 {path} 不收：{why}", EXIT_CONFIG)
-    return ("仅限只读调查，不得执行修改。" if mode == 'read' else "仅限已确认事项。") + "本次依据：" + source
+    boundary = ("仅限只读调查，不得执行修改。" if mode == 'read' else "仅限已确认事项。") + "本次依据：" + source
+    return boundary, source, hashlib.sha256(json.dumps([identity, source]).encode()).hexdigest()
 
 
 def verify_forward(it, words):
@@ -325,7 +326,7 @@ def clash(chat, task, text):
     """本频道还在做（没交回、没暂停、不在待办）的活里，和这件标题相近、任务文件又没写「和 #N 不重」的。"""
     hits = []
     for it in board.items():
-        if it.get("paused") or it.get("backlog") or it.get("returned_at") or not board.in_chat(it, chat):
+        if it.get('whole_task') or it.get("paused") or it.get("backlog") or it.get("returned_at") or not board.in_chat(it, chat):
             continue
         if re.search(rf"和\s*#{it['id']}\b[^\n]*不重", text):
             continue
@@ -347,7 +348,7 @@ def asked_by_bot():
     return {"id": str(c.get("user_id") or ""), "name": str(c.get("user_name") or ""), "kind": "bot"}
 
 
-def pick_goal(goal, chat):
+def pick_goal(goal, chat, key):
     """这件活挂哪个长程目标：返回（目标编号，是不是程序自己挂的）；0 = 不挂。
     写了编号照编号，写 none 不挂。没写：本频道正好一个在推进的目标（没暂停）就挂它，这样不靠派活的人记得带 --goal，
     哪个 CLI、哪个模型派都一样（#2837）；有几个不猜，报错让派活的人选；一个都没有照旧不挂。"""
@@ -362,7 +363,11 @@ def pick_goal(goal, chat):
         if selected.get('user_paused'):
             die(f"目标 #{goal} 已叫停，先 board resume {goal}")
         return int(goal), False
-    live = [g for g in board.open_goals(chat) if not (g.get("paused") or g.get("halted"))]
+    goals = board.open_goals(chat)
+    matched = [row for row in goals if row.get('whole_key') == key]
+    if matched and matched[0].get('whole_auto'):
+        return 0, False
+    live = matched or [g for g in goals if not (g.get('whole_key') or g.get('whole_task') or g.get("paused") or g.get("halted"))]
     if len(live) > 1:
         die("本频道有几个开着的长程目标，这件活挂哪个要写明：\n"
             + "\n".join(f"  --goal {g['id']}　{str(g.get('what') or '')[:80]}" for g in live)
@@ -483,8 +488,10 @@ def give(argv):
     # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
-    boundary = approve_or_die(path, raw_task, chat, task, short)
-    gid, auto_goal = pick_goal(goal, chat)
+    boundary, source, key_id = approve_or_die(path, raw_task, chat, task, short)
+    gid, auto_goal = pick_goal(goal, chat, key_id)
+    parent = board.item_by_id(gid) if gid else None
+    grouped = bool(parent and (parent.get('whole_task') or parent.get('whole_capable')))
     same = clash(chat, task, Path(path).read_text(encoding="utf-8"))
     if same:
         die("本频道有相近的活还在做，先别重复派：\n"
@@ -504,24 +511,29 @@ def give(argv):
     text = Path(path).read_text(encoding="utf-8")
     if not text.startswith(raw_task.rstrip()):
         die('附原文时任务范围已变化，未派活', EXIT_CONFIG)
-    original = closure_original(path, text, boundary) if not gid and (long_task or tier == 'hard') else None
+    independent = not gid or grouped and parent.get('goal_steps')
+    original = closure_original(path, text, boundary) if independent and (long_task or tier == 'hard') else None
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task),
-                    assigner=asked_by_bot(), dispatch_scope=boundary, closure_original=original)
+                    assigner=asked_by_bot(), dispatch_scope=boundary, closure_original=original,
+                    whole_key=key_id if (not goal or gid) and (not gid or grouped) else None, whole_original=source,
+                    parent_id=gid if grouped else None)
     it = {"id": nid, "what": task, "where": path, "goal_id": gid}
     try:
         board.check_task(nid, "take")
         to = take(it, chat, model, tier, must=True)
-    except SystemExit:
+    except BaseException:
         board.unadd(nid)
         raise
     key, name = to[:2]
     try:
         hand_over(it, chat, to, model, path, boundary + '\n\n' + text)
     except BaseException:
-        board._park_once(_bridge.cc(), key, chat)
-        board.unadd(nid)
+        try:
+            board._park_once(_bridge.cc(), key, chat)
+        finally:
+            board.unadd(nid)
         raise
-    if gid and not board.goal_step(gid, nid):
+    if gid and not grouped and not board.goal_step(gid, nid):
         print(f"目标 #{gid} 已叫停或收口，已派出的 #{nid} 未挂到目标。", file=sys.stderr)
         gid, auto_goal = 0, False
     if machine:
@@ -821,6 +833,8 @@ def redo(nid, head, why, user=False, model=None):
     parent = board.goal_of_step(nid)
     if parent and user:
         board.record_closure(parent['id'], change=why)
+        if it.get('closure_original'):
+            it = board.record_closure(nid, change=why)
     elif not parent and (it.get('goal') or it.get('closure_original') or it.get('work_tier') == 'hard'):
         original = None
         if not it.get('closure_original') and not it.get('goal'):

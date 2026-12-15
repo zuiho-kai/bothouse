@@ -705,6 +705,7 @@ const (
 	MsgStageDraft             MsgKey = "MsgStageDraft"
 	MsgStageBlocked           MsgKey = "MsgStageBlocked"
 	MsgStageReview            MsgKey = "MsgStageReview"
+	MsgWholeReport            MsgKey = "MsgWholeReport"
 	MsgStageRework            MsgKey = "MsgStageRework"
 	MsgStageProgressDetail    MsgKey = "MsgStageProgressDetail"
 	MsgStageDraftNavigation   MsgKey = "MsgStageDraftNavigation"
@@ -1469,7 +1470,14 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageDraft:         {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
 	MsgStageBlocked:       {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
 	MsgStageReview:        {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
-	MsgStageRework:        {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
+	MsgWholeReport: {
+		LangChinese:            "整件任务已完成。%s\n之前：%s\n现在：%s\n验收：%s\n生效范围：%s",
+		LangEnglish:            "Task complete. %s\nBefore: %s\nNow: %s\nVerified: %s\nRollout: %s",
+		LangTraditionalChinese: "整項任務已完成。%s\n之前：%s\n現在：%s\n驗收：%s\n生效範圍：%s",
+		LangJapanese:           "全作業が完了しました。%s\n変更前：%s\n変更後：%s\n検証：%s\n反映範囲：%s",
+		LangSpanish:            "Tarea completa. %s\nAntes: %s\nAhora: %s\nVerificación: %s\nDespliegue: %s",
+	},
+	MsgStageRework: {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
 	MsgStageProgressDetail: {
 		LangEnglish:            "Returned for corrections. Progress updates need to say what changed and where the work stands.",
 		LangChinese:            "验收已退回，进度通知还要说清这次有什么变化、具体做到了哪一步。",

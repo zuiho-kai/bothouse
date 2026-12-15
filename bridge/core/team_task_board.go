@@ -77,6 +77,8 @@ type teamTaskBoardItem struct {
 	// DependsOn the current step, GoalSteps every step so far. When the step closes, wakeDepsReady
 	// wakes the lead with goalStepPrompt to hand out the next step; board done ends the goal.
 	Goal            bool     `json:"goal,omitempty"`
+	WholeTask       bool     `json:"whole_task,omitempty"`
+	ReviewAccepted  string   `json:"review_accepted_at,omitempty"`
 	ClosureOriginal string   `json:"closure_original,omitempty"`
 	ClosureChanges  []string `json:"closure_changes,omitempty"`
 	GoalOwner       string   `json:"goal_owner,omitempty"`

@@ -14,10 +14,11 @@ def digest(body):
     return hashlib.sha256(body.rsplit('（最新，回这条）', 1)[-1].strip().encode()).hexdigest()
 
 
-def human_turns(chat, start):
+def human_turns(chat, start, *, with_identity=False):
     data = Path(os.environ.get('CC_DATA_DIR') or Path.home() / '.bothouse')
     bodies = {}
     turns = []
+    identity = None
     for filename in ('events.jsonl.1', 'events.jsonl'):
         try:
             stream = (data / filename).open(encoding='utf-8')
@@ -55,7 +56,8 @@ def human_turns(chat, start):
                 else:
                     reply, words = _source.reply_parts(body.strip())
                 turns.append((words.strip(), reply, event.get('project')))
-    return turns
+                identity = (chat, event.get('project'), event['time'], meta.get('user'), event.get('request_digest'))
+    return (turns, identity) if with_identity else turns
 
 
 APPROVAL = re.compile(r'(?:go|ok|做吧?|可以|行|好|上|搞|开工|继续|都做|就这么做)[。！! ]*', re.I)
