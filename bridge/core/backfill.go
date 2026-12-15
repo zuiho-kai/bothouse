@@ -23,9 +23,10 @@ type ChannelHistoryMessage struct {
 	ID     string
 	Author string
 	// AuthorID: the author's platform id (the ten-minute watch matches a task's owner by it).
-	AuthorID string
-	IsBot    bool
-	IsSelf   bool // sent by this bot
+	AuthorID    string
+	IsBot       bool
+	IsSelf      bool // sent by this bot
+	ReplyToSelf bool
 	// FromTurn: carries the agent's own text (maomao fork, AgentReplyMarker).
 	// The agent has these in its session; any other post under this bot's
 	// name (cron --exec output, relay answers, status lines) never went through it.
@@ -155,9 +156,9 @@ type ChannelHistoryReader interface {
 }
 
 const (
-	backfillFetchLimit   = 50
-	backfillFirstWindow  = 3 * time.Hour // no last-seen mark yet: how far back to look
-	backfillMaxMsgRunes  = 2000          // a Discord post at most: a cron digest must not lose its second half
+	backfillFetchLimit  = 50
+	backfillFirstWindow = 3 * time.Hour // no last-seen mark yet: how far back to look
+	backfillMaxMsgRunes = 2000          // a Discord post at most: a cron digest must not lose its second half
 	// Source: caps cold-turn scrollback context to recent messages (~4k runes instead of 8k).
 	backfillMaxTotalRune = 4000
 )
@@ -306,6 +307,9 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 	start := len(lines)
 	for start > 0 {
 		n := len([]rune(lines[start-1]))
+		if start < len(lines) {
+			n++ // count the newline that joins this message to the newer suffix
+		}
 		if total+n > backfillMaxTotalRune {
 			truncated = true
 			break
@@ -383,7 +387,7 @@ func (e *Engine) backfillAttachments(p Platform, ms []ChannelHistoryMessage, bud
 		selfID = watchOwnerID(sm.SelfMention())
 	}
 	skipUnmentioned := func(m ChannelHistoryMessage) bool {
-		if selfID == "" || len(m.MentionIDs) == 0 {
+		if selfID == "" || len(m.MentionIDs) == 0 || m.ReplyToSelf {
 			return false
 		}
 		for _, id := range m.MentionIDs {

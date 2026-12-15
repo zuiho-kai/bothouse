@@ -469,3 +469,20 @@ func TestGoalFollowDefersWhileWorkspaceActive(t *testing.T) {
 		t.Fatalf("want review queued once workspace is idle and defer elapses, got %d", n)
 	}
 }
+
+func TestGoalFollowBusyDeferralHasBoundedFallback(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "jingyu", "jingyu", "caihongmao")
+	goal, step, other := followIncidentItems()
+	r.board(goal, step, other)
+	r.pass(0)
+	goal.GoalOwner, goal.GoalVersion = "jingyu", 2
+	r.board(goal, step, other)
+	endTurn := beginTeamTurn(teamTurnFact{Chat: step.WS})
+	defer endTurn()
+	for _, minute := range []int{30, 40, 50, 60} {
+		r.pass(minute)
+	}
+	if n := len(r.reviews()); n != 1 {
+		t.Fatalf("want bounded fallback to queue one review despite a stale busy signal, got %d", n)
+	}
+}

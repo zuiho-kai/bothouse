@@ -56,7 +56,7 @@ func (scope TeamRuntimeScope) environment() []string {
 func (engine *Engine) teamRuntimePrompt(content string, message *Message, platform Platform, session *Session, agent Agent, workspaceDir string) string {
 	prompt := engine.buildSenderPrompt(content, message.UserID, message.UserName, message.Platform, message.SessionKey, message.ChannelKey)
 	prompt = engine.withSharedMemoryHint(prompt, agent, message, workspaceDir)
-	return engine.withChannelAgentInstructions(prompt, message.UserID, message.FromBot, platform, message.SessionKey, session, agent)
+	return engine.withChannelAgentInstructions(prompt, message.UserID, message.FromBot, platform, message.SessionKey, session, agent, userTextOf(message))
 }
 
 func prepareContextTurn(engine *Engine, content string, message *Message, platform Platform, session *Session, state *interactiveState, agent Agent, workspaceDir, trigger string) (string, string) {

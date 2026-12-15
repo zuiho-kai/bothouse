@@ -226,12 +226,16 @@ func TestDelegatedPermission_AuthorityInjectedOnDemand(t *testing.T) {
 	defer e.Stop()
 
 	session := e.sessions.GetOrCreateActive("discord:c1")
-	idlePrompt := e.withPermissionDelegateAuthority("hello", session)
+	idlePrompt := e.withPermissionDelegateAuthority("hello", session, "hello")
 	if strings.Contains(idlePrompt, "[Bridge permission delegation") {
 		t.Fatalf("unexpected delegation block without pending requests:\n%s", idlePrompt)
 	}
 
-	permitPrompt := e.withPermissionDelegateAuthority("@worker /permit abc123 allow", session)
+	quotedPrompt := e.withPermissionDelegateAuthority("old transcript: @worker /permit abc123 allow", session, "summarize that quote")
+	if strings.Contains(quotedPrompt, "[Bridge permission delegation") {
+		t.Fatalf("quoted historical command enabled delegation:\n%s", quotedPrompt)
+	}
+	permitPrompt := e.withPermissionDelegateAuthority("@worker /permit abc123 allow", session, "@worker /permit abc123 allow")
 	if !strings.Contains(permitPrompt, "[Bridge permission delegation") {
 		t.Fatalf("missing delegation block when /permit request is present:\n%s", permitPrompt)
 	}
@@ -247,11 +251,11 @@ func TestDelegatedPermission_AuthorityInjectedOnDemand(t *testing.T) {
 	e.SetRelayManager(rm)
 
 	freshSession := e.sessions.GetOrCreateActive("discord:c3")
-	peerPrompt := e.withPermissionDelegateAuthority("check status", freshSession)
+	peerPrompt := e.withPermissionDelegateAuthority("check status", freshSession, "check status")
 	if !strings.Contains(peerPrompt, "[Bridge permission delegation") {
 		t.Fatalf("missing delegation block when peer has active pending approval:\n%s", peerPrompt)
 	}
-	secondTurn := e.withPermissionDelegateAuthority("follow up", freshSession)
+	secondTurn := e.withPermissionDelegateAuthority("follow up", freshSession, "follow up")
 	if strings.Contains(secondTurn, "[Bridge permission delegation") {
 		t.Fatalf("delegation block re-injected on second turn:\n%s", secondTurn)
 	}
