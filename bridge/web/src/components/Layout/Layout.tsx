@@ -38,13 +38,14 @@ function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string
       ],
     };
   }
-  if (under('/system', '/features', '/apps', '/providers', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
+  if (under('/system', '/features', '/apps', '/providers', '/models', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
     return {
       title: '设置',
       tabs: [
         { label: '系统', to: '/system' },
         { label: '功能开关', to: '/features' },
         { label: '聊天平台', to: '/apps' },
+        { label: '模型', to: '/models' },
         { label: '服务商', to: '/providers' },
         { label: '桌宠与插件', to: '/plugins' },
         { label: '技能', to: '/skills' },
