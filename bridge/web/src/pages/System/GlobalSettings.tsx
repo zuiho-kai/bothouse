@@ -186,14 +186,14 @@ export default function GlobalSettings({ hideHeader, hideAppearance }: { hideHea
   return (
     <div className="space-y-5">
       {!hideHeader && <PageHeader icon={Save} title={t('settings.title', '全局设置')} />}
-      <details className="space-y-4">
+      <details id="settings-instant" className="space-y-4">
       <summary data-testid="settings-instant-group" className="cursor-pointer text-sm font-medium text-ink">{t('settings.instantGroupTitle')}</summary>
       {!hideAppearance && <ThemeSettingCard />}
       <AvatarStyleSettingCard />
       <AutostartSettingCard />
       </details>
 
-      <details className="space-y-4">
+      <details id="settings-batch" className="space-y-4">
       <summary data-testid="settings-batch-group" className="cursor-pointer text-sm font-medium text-ink">{t('settings.batchGroupTitle')}</summary>
       {/* General */}
       <Card>

@@ -211,6 +211,7 @@ export default function SystemConfig() {
       <GlobalSettings hideHeader hideAppearance />
 
       {/* Raw config stays collapsed by default: it is a diagnostic view, not a daily action. */}
+      <div id="settings-raw">
       <Card>
         <button
           type="button"
@@ -241,6 +242,7 @@ export default function SystemConfig() {
           </div>
         )}
       </Card>
+      </div>
     </div>
   );
 }
