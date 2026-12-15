@@ -14,8 +14,8 @@ import ConnectedPlatforms from './ConnectedPlatforms';
  *
  * The rows are read-only. Adding a platform (and adding one more role on a platform already in
  * use) is the setup wizard's add mode, which appends without touching existing roles. Turning a
- * disabled module back on is `bothouse module add <platform>` with no flags (#812), so that row
- * shows the command instead of a button this page cannot honestly perform.
+ * disabled module back on can use `bothouse module add <platform>` with no flags (#812).
+ * Twitch can also be configured and enabled from its setup page.
  */
 export default function AppList() {
   const { i18n } = useTranslation();
@@ -60,7 +60,7 @@ export default function AppList() {
   };
 
   const wizard = wizardTexts(i18n.language);
-  const hints = { qq: wizard.qqDesc, discord: wizard.discordDesc, feishu: wizard.feishuDesc, dsh: wizard.dshDesc };
+  const hints = { qq: wizard.qqDesc, discord: wizard.discordDesc, feishu: wizard.feishuDesc, dsh: wizard.dshDesc, twitch: T.twitchHint };
 
   return (
     <div className="space-y-5 animate-fade-in" data-testid="apps-page">
@@ -117,7 +117,7 @@ export default function AppList() {
                       </p>
                     </div>
                   </div>
-                  {m.state === 'disabled' ? null : (
+                  {m.state === 'disabled' && m.name !== 'twitch' ? null : (
                     <Link
                       to={m.add_path}
                       data-testid={`app-${m.name}-add`}
@@ -125,7 +125,7 @@ export default function AppList() {
                         ? 'shrink-0 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white transition-colors duration-base hover:bg-accent-dim dark:text-black yellow:text-gray-900'
                         : 'shrink-0 rounded-control bg-surface-sunken px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors duration-base hover:bg-accent-wash hover:text-ink'}
                     >
-                      {m.state === 'not_configured' ? T.add : m.name === 'dsh' ? T.dshConfigure : T.addAnother}
+                      {m.state === 'not_configured' ? T.add : (m.name === 'dsh' || m.name === 'twitch') ? T.dshConfigure : T.addAnother}
                     </Link>
                   )}
                 </div>

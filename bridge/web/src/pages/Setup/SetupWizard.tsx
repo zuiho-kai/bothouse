@@ -23,6 +23,7 @@ import { wizardGate } from './wizardGate';
 import DSHSetup, { clearDSHDraft, readDSHDraft } from './DSHSetup';
 import DSHAdd from './DSHAdd';
 import QQSetup from './QQSetup';
+import TwitchSetup from './TwitchSetup';
 import CLIInstallButton from './CLIInstallButton';
 import CLILoginAction from './CLILoginAction';
 import { cliDisplay } from '@/lib/supportedCLIs';
@@ -115,8 +116,8 @@ export default function SetupWizard() {
   const addMode = entry !== 'initial';
   const [resumeDSH] = useState(() => !addMode && (!platformParam || platformParam === 'dsh') && !!readDSHDraft());
   const [step, setStep] = useState(resumeDSH ? 1 : 0);
-  const [picked, setPlatform] = useState<'' | 'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh'>(
-    resumeDSH ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' ? platformParam : addMode ? '' : 'discord');
+  const [picked, setPlatform] = useState<'' | 'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh' | 'twitch'>(
+    resumeDSH ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' || platformParam === 'twitch' ? platformParam : addMode ? '' : 'discord');
   // QQ: NapCat's forward WebSocket; the test is a dry run of the request (nothing written)
   // http_url / share_session_in_channel are the two fields the step did not send before (#710 件 5)
   const [qq, setQQ] = useState({ ws_url: '', token: '', clear_token: false, allow_from: '', http_url: '', share_session_in_channel: false });
@@ -608,6 +609,10 @@ export default function SetupWizard() {
 
   if (picked === 'dsh' && step > 0) return addMode ? <DSHAdd lang={lang} onBack={() => { clearDSHDraft(); setStep(0); }} /> : <DSHSetup lang={lang} onBack={() => { clearDSHDraft(); setStep(0); }} />;
 
+  if (picked === 'twitch' && step > 0) return <TwitchSetup lang={lang}
+    projects={state ? (state.projects || []).map(name => ({ name, label: shownProject(name) })) : null}
+    onBack={() => setStep(0)} />;
+
   if (picked === 'qq' && step > 0 && officialQQ) return <QQSetup clis={clis} projects={state?.projects || []} onBack={() => setOfficialQQ(false)} />;
 
   const needsTool = cliError || (clis !== null && !clis.some(tool => tool.supported && tool.login === 'logged_in' && (picked !== 'dsh' || tool.agent_type === 'dsh')));
@@ -656,7 +661,8 @@ export default function SetupWizard() {
     </>
   );
   const platformCards = [['qq', 'QQ', T.qqDesc, MessageCircle], ['discord', 'Discord', T.discordDesc, MessageSquare], ['feishu', zh ? '飞书 / Lark' : 'Feishu / Lark', T.feishuDesc, Smartphone],
-          ['dsh', 'DSH', T.dshDesc, Puzzle] /* 自建平台入口停用（用户 11-05 定不再维护）：, ['cloud_web', T.cloudWebLabel, T.cloudWebDesc, Globe] */] as const;
+          ['dsh', 'DSH', T.dshDesc, Puzzle],
+          ['twitch', 'Twitch', zh ? '把 Twitch 频道聊天接到桌宠' : 'Connect Twitch channel chat to your desktop pet', MessageCircle] /* 自建平台入口停用（用户 11-05 定不再维护）：, ['cloud_web', T.cloudWebLabel, T.cloudWebDesc, Globe] */] as const;
   const platformCard = ([k, label, desc, Icon]: (typeof platformCards)[number]) => (
     <button key={k} disabled={hereBusy} aria-pressed={!hereFirst && picked === k} data-testid={`platform-${k}`} onClick={() => {
       setPlatform(k);

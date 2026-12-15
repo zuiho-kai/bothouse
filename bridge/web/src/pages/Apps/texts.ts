@@ -18,6 +18,7 @@ export interface AppTexts {
   noProjects: string
   dshOwner: string
   resumeWith: string
+  twitchHint: string
 }
 
 const zh: AppTexts = {
@@ -37,6 +38,7 @@ const zh: AppTexts = {
   noProjects: '没有角色在用',
   dshOwner: '这里显示 DSH 插件的启用状态',
   resumeWith: '重新打开：',
+  twitchHint: '把 Twitch 频道聊天接入角色的桌宠。',
 }
 
 const en: AppTexts = {
@@ -56,6 +58,7 @@ const en: AppTexts = {
   noProjects: 'no role uses it',
   dshOwner: 'Shows whether the DSH plugin is enabled',
   resumeWith: 'Turn it back on with',
+  twitchHint: 'Connect Twitch channel chat to a role’s desktop pet.',
 }
 
 const ja: AppTexts = {
@@ -75,6 +78,7 @@ const ja: AppTexts = {
   noProjects: '利用中のロールなし',
   dshOwner: 'DSH プラグインの有効状態を表示します',
   resumeWith: '再開するには',
+  twitchHint: 'Twitch のチャンネルチャットをロールのデスクトップペットに接続します。',
 }
 
 const all: Record<string, AppTexts> = { zh, en, ja }
