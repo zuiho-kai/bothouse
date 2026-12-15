@@ -14,8 +14,11 @@ import (
 
 type Broadcast func(context.Context, PublicReply) error
 
+// Room queues admitted livestream messages for public replies.
 type Room struct {
+	name      string
 	source    Source
+	next      func(context.Context, string) (Source, error)
 	options   Options
 	busy      func(string) bool
 	lifecycle core.PlatformLifecycleHandler
@@ -26,10 +29,15 @@ type Room struct {
 }
 
 func NewRoom(src Source, o Options) *Room {
-	return &Room{source: src, options: o}
+	return &Room{name: src.Name(), source: src, options: o}
 }
 
-func (r *Room) Name() string { return r.source.Name() }
+// NewFollowingRoom discovers successive broadcasts, passing the last completed room ID to next.
+func NewFollowingRoom(name string, next func(context.Context, string) (Source, error), o Options) *Room {
+	return &Room{name: name, next: next, options: o}
+}
+
+func (r *Room) Name() string { return r.name }
 
 func (r *Room) SetRoomSessionBusy(busy func(string) bool) { r.busy = busy }
 
@@ -82,27 +90,47 @@ func (r *Room) start(parent context.Context, broadcast Broadcast) (<-chan error,
 }
 
 func (r *Room) run(ctx context.Context, queue *Queue, broadcast Broadcast) error {
+	if r.next == nil {
+		return r.runBroadcast(ctx, r.source, queue, broadcast)
+	}
+	var previous string
+	for ctx.Err() == nil {
+		src, err := r.next(ctx, previous)
+		if err != nil {
+			r.unavailable(ctx, previous, err)
+			return err
+		}
+		if err := r.runBroadcast(ctx, src, queue, broadcast); err != nil {
+			return err
+		}
+		previous = src.Room()
+		queue = newQueue(queue.config)
+	}
+	return ctx.Err()
+}
+
+func (r *Room) runBroadcast(ctx context.Context, src Source, queue *Queue, broadcast Broadcast) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	inputDone := make(chan struct{})
 	outputDone := make(chan error, 1)
 	go func() {
-		err := r.dispatch(ctx, queue, broadcast, inputDone)
+		err := r.dispatch(ctx, src.Room(), queue, broadcast, inputDone)
 		if err != nil {
 			cancel()
 		}
 		outputDone <- err
 	}()
-	err := r.runSource(ctx, queue)
+	err := r.runSource(ctx, src, queue)
 	if err != nil && r.options.Reconnect {
-		r.unavailable(ctx, err)
+		r.unavailable(ctx, src.Room(), err)
 		cancel()
 	}
 	close(inputDone)
 	if outputErr := <-outputDone; outputErr != nil {
 		return outputErr
 	}
-	r.unavailable(ctx, err)
+	r.unavailable(ctx, src.Room(), err)
 	return err
 }
 
@@ -118,11 +146,11 @@ func (r *Room) Stop() error {
 	return nil
 }
 
-func (r *Room) runSource(ctx context.Context, queue *Queue) error {
+func (r *Room) runSource(ctx context.Context, src Source, queue *Queue) error {
 	const initialBackoff = 5 * time.Second
 	backoff := initialBackoff
 	for ctx.Err() == nil {
-		err := r.source.Run(ctx, func() {
+		err := src.Run(ctx, func() {
 			backoff = initialBackoff
 			if r.lifecycle != nil {
 				r.lifecycle.OnPlatformReady(r)
@@ -136,13 +164,13 @@ func (r *Room) runSource(ctx context.Context, queue *Queue) error {
 		if ctx.Err() != nil || err == nil || !r.options.Reconnect || errors.As(err, &permanent) {
 			return err
 		}
-		r.unavailable(ctx, err)
+		r.unavailable(ctx, src.Room(), err)
 		delay := backoff
 		var retry retryError
 		if errors.As(err, &retry) {
 			delay = max(delay, retry.delay)
 		}
-		slog.Warn("livestream reconnecting", "platform", r.Name(), "room", r.source.Room(), "delay", delay)
+		slog.Warn("livestream reconnecting", "platform", r.Name(), "room", src.Room(), "delay", delay)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -155,20 +183,20 @@ func (r *Room) runSource(ctx context.Context, queue *Queue) error {
 	return ctx.Err()
 }
 
-func (r *Room) unavailable(ctx context.Context, err error) {
+func (r *Room) unavailable(ctx context.Context, room string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	if err != nil {
-		slog.Warn("livestream source unavailable", "platform", r.Name(), "room", r.source.Room(), "error", err)
+		slog.Warn("livestream source unavailable", "platform", r.Name(), "room", room, "error", err)
 	}
 	if r.lifecycle != nil {
 		r.lifecycle.OnPlatformUnavailable(r, err)
 	}
 }
 
-func (r *Room) dispatch(ctx context.Context, queue *Queue, broadcast Broadcast, inputDone <-chan struct{}) error {
-	sessionKey := r.Name() + ":" + r.source.Room()
+func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcast Broadcast, inputDone <-chan struct{}) error {
+	sessionKey := r.Name() + ":" + room
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -205,7 +233,7 @@ func (r *Room) dispatch(ctx context.Context, queue *Queue, broadcast Broadcast, 
 				slog.Warn("livestream skipped a non-public turn", "platform", r.Name(), "error", err)
 				continue
 			}
-			r.unavailable(ctx, err)
+			r.unavailable(ctx, room, err)
 			return err
 		}
 	}

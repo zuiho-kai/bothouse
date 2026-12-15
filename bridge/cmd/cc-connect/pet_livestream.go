@@ -60,10 +60,6 @@ func runLivestreamPreview(args []string) {
 	output := json.NewEncoder(os.Stdout)
 	send := func(_ context.Context, cue livestream.SayCue) error { return output.Encode(cue) }
 	if *port > 0 {
-		client := newDshPetClient(*port)
-		client.http.Transport = &http.Transport{}
-		client.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client.http.Timeout = 20 * time.Second
 		stage, stop, err := livestage.Follow(ctx, *port, options.Pet, options.Model.Topic)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -74,13 +70,42 @@ func runLivestreamPreview(args []string) {
 		}
 		defer stop()
 		ctx = stage
-		send = client.sayLive
+		send = newLivePetClient(*port).sayLive
 		fmt.Fprintln(os.Stderr, "livestream-preview: following stage transitions")
 	}
 	if err := livestream.Preview(ctx, os.Stdin, options, send); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func configuredLivestreamBroadcast(opts map[string]any) livestream.Broadcast {
+	var port int64
+	switch value := opts["public_pet_port"].(type) {
+	case int64:
+		port = value
+	case int:
+		port = int64(value)
+	}
+	if port < 1 || port > 65535 {
+		return nil
+	}
+	pet, _ := opts["public_pet"].(string)
+	if pet == "" {
+		pet = "main"
+	}
+	client := newLivePetClient(int(port))
+	return func(ctx context.Context, reply livestream.PublicReply) error {
+		return client.sayLive(ctx, livestream.SayCue{Type: "say", Pet: pet, Text: reply.Text})
+	}
+}
+
+func newLivePetClient(port int) *dshPetClient {
+	client := newDshPetClient(port)
+	client.http.Transport = &http.Transport{}
+	client.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.http.Timeout = 20 * time.Second
+	return client
 }
 
 func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) error {

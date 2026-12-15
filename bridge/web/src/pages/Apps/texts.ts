@@ -13,11 +13,14 @@ export interface AppTexts {
   stateMissing: string
   add: string
   addAnother: string
+  changeBroadcast: string
+  youtubeHint: string
   dshConfigure: string
   usedBy: string
   noProjects: string
   dshOwner: string
   resumeWith: string
+  twitchHint: string
 }
 
 const zh: AppTexts = {
@@ -32,11 +35,14 @@ const zh: AppTexts = {
   stateMissing: '未接入',
   add: '添加',
   addAnother: '再加一个角色',
+  changeBroadcast: '更换直播',
+  youtubeHint: '将公开直播的聊天接到现有角色的桌宠。',
   dshConfigure: '去配置',
   usedBy: '用在',
   noProjects: '没有角色在用',
   dshOwner: '这里显示 DSH 插件的启用状态',
   resumeWith: '重新打开：',
+  twitchHint: '把 Twitch 频道聊天接入角色的桌宠。',
 }
 
 const en: AppTexts = {
@@ -51,11 +57,14 @@ const en: AppTexts = {
   stateMissing: 'Not connected',
   add: 'Add',
   addAnother: 'Add another role',
+  changeBroadcast: 'Change broadcast',
+  youtubeHint: 'Connect public livestream chat to a role and its desktop pet.',
   dshConfigure: 'Configure',
   usedBy: 'Used by',
   noProjects: 'no role uses it',
   dshOwner: 'Shows whether the DSH plugin is enabled',
   resumeWith: 'Turn it back on with',
+  twitchHint: 'Connect Twitch channel chat to a role’s desktop pet.',
 }
 
 const ja: AppTexts = {
@@ -70,11 +79,14 @@ const ja: AppTexts = {
   stateMissing: '未接続',
   add: '追加',
   addAnother: 'ロールを追加',
+  changeBroadcast: '配信を変更',
+  youtubeHint: '公開ライブ配信のチャットを既存のロールとデスクトップペットに接続します。',
   dshConfigure: '設定へ',
   usedBy: '利用',
   noProjects: '利用中のロールなし',
   dshOwner: 'DSH プラグインの有効状態を表示します',
   resumeWith: '再開するには',
+  twitchHint: 'Twitch のチャンネルチャットをロールのデスクトップペットに接続します。',
 }
 
 const all: Record<string, AppTexts> = { zh, en, ja }
