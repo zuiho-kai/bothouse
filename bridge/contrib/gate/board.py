@@ -794,6 +794,7 @@ def split_waiting_step(snapshot, asked_at, original, parts):
             if key == 'blocked':
                 item = current
                 item.update(split_at=asked_at, goal_version=item.get('goal_version', 0) + 1)
+                item.setdefault('depends_on', [])
             else:
                 deps = [ids[name] for name in after]
                 ids[key] = next_id
@@ -829,7 +830,7 @@ def _step_ready(rows, archived, item, version):
         return False
     deps = item.get('depends_on')
     done = {row['id']: row for row in archived}
-    return not item.get('bound') and isinstance(deps, list) and all(dep in parent['goal_steps'] and dep not in live and dep in done and
+    return (not item.get('bound') or item.get('step_answer')) and isinstance(deps, list) and all(dep in parent['goal_steps'] and dep not in live and dep in done and
         done[dep].get('chat') == item['chat'] and done[dep].get('done_at') and done[dep].get('review_accepted_at') and
         not done[dep].get('review_rejected') and not done[dep].get('auto_pruned') for dep in deps)
 
@@ -2624,6 +2625,7 @@ def rebind(nid, ws, chat=None, step=None):
             if hit != snapshot or not _step_ready(cur, _read_locked('board-done.jsonl'), hit, version):
                 sys.exit('步骤或所属目标已变化，放回工位')
             hit.pop('step_pending')
+            hit.pop('step_answer', None)
         elif hit and hit.get('step_pending'):
             sys.exit('排队步骤须核对前置验收后自动认领')
         if hit is not None:
@@ -2723,7 +2725,7 @@ def unhold(nids, at=None, landed=None):
     return cleared
 
 
-def resume(nid, checked=False, automatic=False):
+def resume(nid, checked=False, automatic=False, step_answer=None):
     """None：没有这条；False：它没在暂停也没在待办；True：已恢复。"""
     if not checked:
         check_task(nid, "resume")
@@ -2734,6 +2736,16 @@ def resume(nid, checked=False, automatic=False):
             return None if hit is None else False
         if automatic and (hit.get('user_paused') or hit.get('halted')):
             sys.exit(f'目标 #{nid} 已叫停，先 board resume {nid}')
+        if step_answer:
+            stamp, answer, model = step_answer
+            parent = next((row for row in cur if row['id'] == hit.get('step_goal')), None)
+            if not parent or parent.get('paused') or parent.get('halted') or parent.get('user_paused') or (
+                    hit.get('ask') or {}).get('at') != stamp:
+                sys.exit('目标已停或提问已变化，未接续')
+            hit.update(step_pending=True, step_answer=answer, status='已答复，待空位', who='待接手')
+            if model:
+                hit['model'] = model
+                hit.pop('work_tier', None)
         hit.pop("paused", None)
         hit.pop("pause_why", None)
         hit.pop("halted", None)

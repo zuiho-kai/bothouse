@@ -613,7 +613,7 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 	var waiting []teamTaskBoardItem
 	for _, it := range items {
 		open[it.ID] = true
-		if len(it.DependsOn) > 0 {
+		if len(it.DependsOn) > 0 && it.StepGoal == 0 {
 			waiting = append(waiting, it)
 		}
 	}

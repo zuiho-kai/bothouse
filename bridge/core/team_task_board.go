@@ -85,6 +85,9 @@ type teamTaskBoardItem struct {
 	GoalVersion     int      `json:"goal_version,omitempty"`
 	UserPaused      bool     `json:"user_paused,omitempty"`
 	GoalSteps       []int    `json:"goal_steps,omitempty"`
+	StepGoal        int      `json:"step_goal,omitempty"`
+	StepPending     bool     `json:"step_pending,omitempty"`
+	SplitAnchor     int      `json:"split_anchor,omitempty"`
 	// PauseReq: the workspace ran `board pause` on its own task inside its own turn (board.py
 	// self_pause). Nothing was paused or parked; the turn owes a [report] (workspace_report.go).
 	PauseReq string `json:"pause_req"`
@@ -868,6 +871,8 @@ func teamTaskBoardStateOf(it teamTaskBoardItem, now time.Time) (teamTaskBoardSta
 			return state, note
 		}
 		return teamTaskPaused, ""
+	case it.StepPending:
+		return teamTaskOnHold, it.Status
 	case !it.ReturnedAt.IsZero():
 		return teamTaskReview, taskReviewNote(it, now)
 	// A closing status wins over the release wording: 「已完成，等发布」/「完成后等发布」 say the item

@@ -239,7 +239,8 @@ def pick(chat, task, nid, project, own="", leave=False, idle_only=False):
     mine = lambda w: f"{plat}:{w['id']}" == own  # noqa: E731
     pool = [w for w in r.get("pool") or [] if isinstance(w, dict) and w.get("id")
             and str(w.get("owner") or "") in ("", parent) and str(w.get("home") or "") in ("", parent)
-            and (int(w.get("open") or 0) < 1 or mine(w) and int(w.get("running_task") or 0) == nid)]
+            and (not idle_only or not w.get('running_task'))
+            and (int(w.get("open") or 0) < 1 or not idle_only and mine(w) and int(w.get("running_task") or 0) == nid)]
     for w in sorted(pool, key=lambda w: mine(w) if leave else not mine(w)):
         err = claim(chat, w["id"], task, nid, project)
         if not err:
@@ -853,11 +854,15 @@ def redo(nid, head, why, user=False, model=None):
             original = closure_original(path, read_task(path), it.get('dispatch_scope'))
         if original or user or not it.get('closure_original'):
             it = board.record_closure(nid, original, why if user else None)
+    asked = board.wait_kind_of(it) in ("user", "lead")
+    line = ("主频道带来的话（不是用户说的）：" if not user else _source.USER_ANSWER if asked else "用户原话：") + why
+    if asked and it.get('step_goal') and it.get('ask'):
+        if not board.resume(nid, checked=True, automatic=True, step_answer=(it['ask']['at'], line, model)):
+            die('提问已处理，未重复接续')
+        return '原目标排队（答复已保存，有空位自动接手）'
     to = take(it, chat, model, "hard" if up else None)
     key, name = to[:2]
     up = up if to[6] == "hard" else ""  # 接活角色没配难活档、或这件活手带了模型：不升
-    asked = board.wait_kind_of(it) in ("user", "lead")
-    line = ("主频道带来的话（不是用户说的）：" if not user else _source.USER_ANSWER if asked else "用户原话：") + why
     try:
         text = ""
         if has_file:
@@ -1033,26 +1038,41 @@ def steps(argv):
 
 def ready(argv):
     chat = here_chat()
+    failed = False
     for item, version in board.ready_steps(chat):
-        nid, path = item['id'], item['where']
-        board.check_task(nid, 'take')
-        text = read_task(path)
-        refs_or_die(path, text)
-        occupied_or_die(text)
-        to = take(item, chat, None)
-        if not to:
-            return
-        bound = False
         try:
-            board.rebind(nid, to[0], chat=chat, step=(item, version))
-            bound = True
-            hand_over(item, chat, to, None, path, item['dispatch_scope'] + '\n\n' + text)
-        except BaseException:
-            board._park_once(_bridge.cc(), to[0], chat)
-            if bound:
-                board.restore(item)
-            raise
-        print(f"th: 目标 #{item['step_goal']} 的 #{nid} 已交给 {to[1]}")
+            if not start_step(chat, item, version):
+                break
+        except SystemExit as error:
+            failed = True
+            print(f"#{item['id']} 暂未接手：{error}", file=sys.stderr)
+    if failed:
+        sys.exit(EXIT_FAIL)
+
+
+def start_step(chat, item, version):
+    nid, path = item['id'], item['where']
+    board.check_task(nid, 'take')
+    text = read_task(path)
+    if item['depends_on']:
+        text += '\n\n## 已验收前置（按编号查交回证据）\n' + '、'.join(f'#{dep}' for dep in item['depends_on'])
+    refs_or_die(path, text)
+    occupied_or_die(text)
+    to = take(item, chat, None)
+    if not to:
+        return False
+    bound = False
+    try:
+        board.rebind(nid, to[0], chat=chat, step=(item, version))
+        bound = True
+        hand_over(item, chat, to, None, path, item['dispatch_scope'] + '\n\n' + text, again=item.get('step_answer', ''))
+    except BaseException:
+        board._park_once(_bridge.cc(), to[0], chat)
+        if bound:
+            board.restore(item)
+        raise
+    print(f"th: 目标 #{item['step_goal']} 的 #{nid} 已交给 {to[1]}")
+    return True
 
 
 def ask(argv):
