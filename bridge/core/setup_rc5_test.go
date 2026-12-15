@@ -190,16 +190,21 @@ func TestSetupDiscordCheckErrorFollowsLang(t *testing.T) {
 }
 
 func TestPersonaPresetsJapaneseNames(t *testing.T) {
-	ja := PersonaPresets("ja")
-	names := map[string]string{}
-	for _, p := range ja {
-		names[p.ID] = p.Name
+	namesByID := func(lang string) map[string]string {
+		names := map[string]string{}
+		for _, preset := range PersonaPresets(lang) {
+			names[preset.ID] = preset.Name
+		}
+		return names
 	}
-	if names["jingyu"] != "鯨娘" || names["caihongmao"] != "レインボーキャット" || names["ju"] != "橘" {
-		t.Errorf("ja names = %v", names)
+	ja := namesByID("ja")
+	if ja["jingyu"] != "鯨娘" || ja["caihongmao"] != "レインボーキャット" || ja["ju"] != "橘" ||
+		ja["work-notes"] != "議事録アシスタント" || ja["work-editor"] != "文章アシスタント" {
+		t.Errorf("ja names = %v", ja)
 	}
-	if PersonaPresets("en")[1].Name != "Whale Girl" {
-		t.Error("ja names leaked into the English presets")
+	en := namesByID("en")
+	if en["jingyu"] != "Whale Girl" || en["work-notes"] != "Meeting assistant" || en["work-editor"] != "Writing assistant" {
+		t.Errorf("English names after loading Japanese presets = %v", en)
 	}
 }
 

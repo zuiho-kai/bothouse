@@ -700,6 +700,10 @@ const (
 	MsgStageMerged            MsgKey = "MsgStageMerged"
 	MsgGoalCardLabels         MsgKey = "MsgGoalCardLabels"
 	MsgGoalStalled            MsgKey = "MsgGoalStalled"
+	MsgGoalNoProgress         MsgKey = "MsgGoalNoProgress"
+	MsgGoalAwaitTasks         MsgKey = "MsgGoalAwaitTasks"
+	MsgGoalResumeTask         MsgKey = "MsgGoalResumeTask"
+	MsgGoalUnmeasured         MsgKey = "MsgGoalUnmeasured"
 	MsgGoalConfirm            MsgKey = "MsgGoalConfirm"
 	MsgGoalAuto               MsgKey = "MsgGoalAuto"
 	MsgStageInstalled         MsgKey = "MsgStageInstalled"
@@ -1486,7 +1490,9 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "ターンは終了しました。最終回答を確認してください。検収は未確認です。",
 		LangSpanish:            "Turno terminado; consulte la respuesta final. Aceptación pendiente.",
 	},
-	MsgStageMerged: {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
+	MsgStageMerged:    {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
+	MsgGoalAwaitTasks: {LangChinese: "等待任务交回：%s", LangTraditionalChinese: "等待任務交回：%s", LangEnglish: "Waiting for results: %s", LangJapanese: "結果待ち：%s", LangSpanish: "Resultados pendientes: %s"},
+	MsgGoalResumeTask: {LangChinese: "收到结果后由 %s 继续处理 #%d", LangTraditionalChinese: "收到結果後由 %s 繼續處理 #%d", LangEnglish: "%s resumes #%d when results arrive", LangJapanese: "結果受領後に %s が #%d を再開", LangSpanish: "%s retomará #%d al recibir los resultados"},
 	MsgGoalCardLabels: {
 		LangChinese:            "待确认|推进中|暂停或等待|卡住|已达标|已结束|并行|在做|阻碍|下一步|暂无|还差|是|否|核实下一项|等待验收|连续三小时没有里程碑推进|项|目标",
 		LangTraditionalChinese: "待確認|推進中|暫停或等待|卡住|已達標|已結束|並行|進行中|阻礙|下一步|暫無|還差|是|否|核實下一項|等待驗收|連續三小時沒有里程碑推進|項|目標",
@@ -1496,6 +1502,8 @@ var messages = map[MsgKey]map[Language]string{
 	},
 	MsgGoalAuto:             {LangChinese: "自动整理，可直接回复纠正|待核实", LangTraditionalChinese: "自動整理，可直接回覆更正|待核實", LangEnglish: "Automatic · reply to correct|Unverified", LangJapanese: "自動集計・返信で訂正|未検証", LangSpanish: "Automático · responde para corregir|Sin verificar"},
 	MsgGoalStalled:          {LangChinese: "%s 目标「%s」卡住了。%s。下一步：%s", LangTraditionalChinese: "%s 目標「%s」卡住了。%s。下一步：%s", LangEnglish: "%s Goal “%s” stalled. %s. Next: %s", LangJapanese: "%s 目標「%s」が停滞。%s。次：%s", LangSpanish: "%s Objetivo «%s» bloqueado. %s. Siguiente: %s"},
+	MsgGoalNoProgress:       {LangChinese: "这段时间没有新的已核实成果；没有列出的卡点尚未确认。", LangTraditionalChinese: "這段時間沒有新的已核實成果；沒有列出的卡點尚未確認。", LangEnglish: "No new verified results in this period. Any unlisted blockers are unconfirmed.", LangJapanese: "この間に新しく確認できた成果はありません。記載のない障害は未確認です。", LangSpanish: "No hay resultados nuevos verificados. Los bloqueos no indicados aún no están confirmados."},
+	MsgGoalUnmeasured:       {LangChinese: "未定义可核对的里程碑，不估算完成比例", LangTraditionalChinese: "未定義可核對的里程碑，不估算完成比例", LangEnglish: "No verifiable milestones defined; no completion estimate", LangJapanese: "検証可能なマイルストーンが未定義のため、完了率は未算出", LangSpanish: "Sin hitos verificables; no se estima el porcentaje completado"},
 	MsgGoalConfirm:          {LangChinese: "确认里程碑", LangTraditionalChinese: "確認里程碑", LangEnglish: "Confirm milestones", LangJapanese: "マイルストーンを確認", LangSpanish: "Confirmar hitos"},
 	MsgStageInstalled:       {LangEnglish: "Installed locally.", LangChinese: "已安装到本机。"},
 	MsgStageEffective:       {LangEnglish: "The new version is active locally.", LangChinese: "新版已在本机生效。"},

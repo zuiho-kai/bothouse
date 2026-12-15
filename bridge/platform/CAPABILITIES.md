@@ -348,6 +348,38 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - discord: 不支持：问题是桥发的按钮消息，答完桥照常发下一题或结果，没有宿主侧的卡要改
 - feishu: 不支持：问题是桥发的卡片消息，答完桥照常发下一题或结果，没有宿主侧的卡要改
 
+## anon:FileReceiptsAvailable
+
+发送成品文件前检查当前网关是否协商了文件回执（core/team_report_documents.go）。
+
+- cloud-web: 已接
+- discord: 不支持：走平台文件发送接口，不经过网关回执协商
+- feishu: 不支持：走飞书文件接口，不经过网关回执协商
+
+## anon:TaskTextDeduplicated
+
+整单总结重试时能否只凭固定投递键去重（core/team_whole_report.go）。
+
+- cloud-web: 已接
+- discord: 不支持：请求带 nonce，但未承诺跨重启长期去重；重试前须核对频道历史
+- feishu: 不支持：发送时传 UUID，未声明长期去重；无法核实上次投递时不重发
+
+## deployNotePoster
+
+版本切换后，向原频道集中发送已上线任务的通知（core/team_deploy_notice.go）。
+
+- discord: 已接
+- cloud-web: 不支持：没有按原频道投递上线通知的 PostDeployNote 实现
+- feishu: 不支持：未将上线通知接入飞书频道发送接口
+
+## milestonePoster
+
+更新目标进度卡并处理确认按钮（core/team_milestone_card.go）。
+
+- discord: 已接
+- cloud-web: 不支持：进度卡目前只绑定 Discord 频道和确认交互，不走网页网关
+- feishu: 不支持：已有看板置顶，但未接目标卡更新和确认回调
+
 ## anon:RichCardsAvailable
 
 发结构化提问前，按网关协商的能力决定发卡片还是发文字（#3252，core/engine_outbound.go）：自建网页的网关有的只报了按钮、不画卡片，要按连上时报的能力分开。

@@ -479,6 +479,21 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if cp.Whole {
 		return deliverWholeReport(e, rec, cp)
 	}
+	if cp.StageReport != "" {
+		if cp.Closure == nil || !stepSourceCurrent(e, &cp, e.boardItemByID(cp.Board)) {
+			return errors.New("已送达的阶段材料与子步骤交接不符")
+		}
+		e.teamExit.mu.Lock()
+		defer e.teamExit.mu.Unlock()
+		before := *rec
+		rec.Verdict, rec.Batch, rec.DeliveredAt = verdict, cp.Batch, e.teamExit.reports[cp.StageReport].DeliveredAt
+		rec.GoalPending, rec.LastError, rec.Exception = true, "", ""
+		if err := e.saveReportsLocked(); err != nil {
+			*rec = before
+			return err
+		}
+		return nil
+	}
 	ctx, err := e.turnOutputContext(cp.Authorization)
 	if err != nil {
 		return fmt.Errorf("restore report authority: %w", err)
@@ -605,7 +620,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		return err
 	}
 	recordTeamTaskInterruption(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), time.Now())
-	e.trackDeployReport(item, cp)
+	trackDeployReport(e, item, cp)
 	if mentionUser != "" {
 		e.recordHumanMention(chatKey, mentionUser, cp.Board)
 	}
