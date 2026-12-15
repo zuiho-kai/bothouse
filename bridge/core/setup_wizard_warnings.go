@@ -501,13 +501,13 @@ func GateHint(lang, status, fallbackName string) string {
 	case isZH(lang):
 		switch status {
 		case GateStatusOff:
-			return "没开分流：不用 gate，各机器人按自己的设置回话。"
+			return "没开分流：不用接话服务，各机器人按自己的设置回话。"
 		case GateStatusRunning:
-			return "分流已生效：gate 在运行，每条消息由它判断该哪个角色回。"
+			return "分流已生效：接话服务在运行，每条消息由它判断该哪个角色回。"
 		case GateStatusJevMissing:
-			return "分流已生效：没填 jev，gate 不判断谁回。只有被 @ 的角色回话，没 @ 任何人的消息主 bot「" + fallbackName + "」也只听不回；填好 jev 后会自动启用判断。"
+			return "分流已生效：没填判断用的小模型（jev），接话服务不判断谁回。只有被 @ 的角色回话，没 @ 任何人的消息主 bot「" + fallbackName + "」也只听不回；填好小模型后会自动启用判断。"
 		case GateStatusStarting:
-			return "分流已生效：主 bot「" + fallbackName + "」统一回话；gate 由 bothouse 自动拉起（服务在跑就马上起，没在跑就下次启动时起），之后会智能判断该谁回。"
+			return "分流已生效：主 bot「" + fallbackName + "」统一回话；接话服务由 bothouse 自动拉起（服务在跑就马上起，没在跑就下次启动时起），之后会智能判断该谁回。"
 		}
 		return "分流已生效：主 bot「" + fallbackName + "」统一回话，被 @ 的角色照常回；装好 python/jev 后会自动启用智能判断。"
 	}

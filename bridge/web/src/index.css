@@ -231,7 +231,7 @@ body {
 .ui-safe-main {
   padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
 }
-@media (min-width: 640px) {
+@media (min-width: 768px) {
   .ui-safe-main {
     padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
   }

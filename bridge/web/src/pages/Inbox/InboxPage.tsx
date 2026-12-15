@@ -150,6 +150,8 @@ export default function InboxPage() {
       ) : items.length === 0 ? (
         !error && <div className="flex flex-col items-center pb-16">
           <EmptyState icon={Inbox} message={T.empty} hint={T.subtitle} className="pb-0" />
+          {/* Say what kind of thing arrives here and that chat lives elsewhere. */}
+          <p className="mt-2 max-w-md text-center text-xs text-ink-mute" data-testid="inbox-empty-vs-chat">{T.emptyVsChat}</p>
         </div>
       ) : (
         <ul className="space-y-2" data-testid="inbox-list">

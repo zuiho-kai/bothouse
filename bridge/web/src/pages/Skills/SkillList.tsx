@@ -14,6 +14,7 @@ import { listProjects, shownNames, type ProjectSummary } from '@/api/projects';
 import { listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { cn } from '@/lib/utils';
 import { withBase } from '@/lib/basePath';
+import { descForLang } from './skillDescLang';
 
 type Tab = 'local' | 'recommended';
 
@@ -172,6 +173,7 @@ function LocalSkills({
   pending: ManagedSkill[];
   refresh: () => void;
 }) {
+  const { i18n } = useTranslation();
   if (loading) {
     // 骨架而不是转圈：先摆出侧栏 + 三行卡的位置，数据回来不跳。
     return (
@@ -239,16 +241,6 @@ function LocalSkills({
               </span>
             </div>
 
-            {current.dirs && current.dirs.length > 0 && (
-              <div className="mb-4 rounded-card border border-hairline bg-surface-sunken px-3 py-2">
-                <p className="mb-1 text-[11px] font-medium text-ink-mute">{t('skills.scanDirs')}</p>
-                {current.dirs.map(d => (
-                  // 绝对路径是标识符，mono 是它的正确排法（房规：正文不用等宽字体）
-                  <p key={d} className="truncate font-mono text-[11px] text-ink-soft">{d}</p>
-                ))}
-              </div>
-            )}
-
             {(!current.skills || current.skills.length === 0) ? (
               <div className="space-y-2">
                 <p className="text-sm text-ink-mute">{t('skills.emptyProject')}</p>
@@ -264,7 +256,7 @@ function LocalSkills({
                       <div className="min-w-0 flex-1">
                         <h3 className="text-sm font-medium text-ink">{s.display_name || s.name}</h3>
                         {s.description && (
-                          <p className="mt-0.5 line-clamp-2 text-[13px] text-ink-soft">{s.description}</p>
+                          <p className="mt-0.5 line-clamp-2 text-[13px] text-ink-soft">{descForLang(s.description, i18n.language || 'en')}</p>
                         )}
                         <p className="mt-1 truncate font-mono text-xs text-ink-mute">{s.source}</p>
                         {s.global && <Badge variant="outline">{t('skills.global', '全局，所有角色可见')}</Badge>}
@@ -273,6 +265,19 @@ function LocalSkills({
                   </Card>
                 ))}
               </div>
+            )}
+
+            {/* Scan directories are for diagnosing a missing skill, so they sit folded under the list. */}
+            {current.dirs && current.dirs.length > 0 && (
+              <details className="mt-4 rounded-card border border-hairline bg-surface-sunken px-3 py-2" data-testid="skills-scan-dirs">
+                <summary className="cursor-pointer text-[11px] font-medium text-ink-mute">{t('skills.scanDirs')} ({current.dirs.length})</summary>
+                <div className="mt-1">
+                  {current.dirs.map(d => (
+                    // 绝对路径是标识符，mono 是它的正确排法（房规：正文不用等宽字体）
+                    <p key={d} className="truncate font-mono text-[11px] text-ink-soft">{d}</p>
+                  ))}
+                </div>
+              </details>
             )}
             {managed.length > 0 && (
               <section className="mt-6 space-y-2" aria-label={t('skills.managed', '托管技能')}>
@@ -298,6 +303,7 @@ function LocalSkills({
 function ManagedSkillCard({ skill, project, pending = false, refresh, t }: {
   skill: ManagedSkill; project: string; pending?: boolean; refresh: () => void; t: (k: string, fallback?: string) => string;
 }) {
+  const { i18n } = useTranslation();
   const [body, setBody] = useState('');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -325,7 +331,7 @@ function ManagedSkillCard({ skill, project, pending = false, refresh, t }: {
         <Puzzle size={15} className="mt-1 shrink-0 text-ink-mute" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2"><h4 className="text-sm font-medium">{skill.name}</h4>{pending ? <Badge variant="warning">{t('skills.awaiting', '待确认')}</Badge> : skill.learned && <Badge variant="success">{t('skills.learned', '自己学会的')}</Badge>}</div>
-          {skill.description && <p className="mt-1 text-[13px] text-ink-soft">{skill.description}</p>}
+          {skill.description && <p className="mt-1 text-[13px] text-ink-soft">{descForLang(skill.description, i18n.language || 'en')}</p>}
           {!pending && <p className="mt-1 text-xs text-ink-mute">{t('skills.uses', '使用次数')}: {useCount == null ? t('skills.unknown', '无法统计') : useCount}</p>}
         </div>
         {pending ? <Button size="sm" disabled={busy} onClick={async () => {
@@ -460,7 +466,7 @@ function SkillPresetCard({
           </div>
           {(s.description || s.description_zh) && (
             <p className="mt-1.5 line-clamp-2 text-sm text-ink-soft">
-              {lang.startsWith('zh') && s.description_zh ? s.description_zh : s.description}
+              {lang.startsWith('zh') && s.description_zh ? s.description_zh : descForLang(s.description || '', lang)}
             </p>
           )}
         </div>

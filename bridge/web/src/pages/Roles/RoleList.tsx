@@ -23,7 +23,7 @@ import { cn } from '@/lib/utils';
 import { getRoleQuotas, listRoles, restartRole, setRolePaused, type RoleInfo, type RoleQuotas } from '@/api/roles';
 import { DSHNotice } from '@/components/DSHNotice';
 import { backendLabel } from '@/lib/roleIdentity';
-import { platformMeta } from '@/lib/platformMeta';
+import { platformMeta, platformDisplayName } from '@/lib/platformMeta';
 import { dshMemberId, dshOnlyRows } from '@/lib/dshMerge';
 import { deleteProject, listAgentTypes, listProjects, shownName, type AgentPermissions, type ProjectSummary } from '@/api/projects';
 import { getStatus, type SystemStatus } from '@/api/status';
@@ -421,7 +421,7 @@ export default function RoleList() {
 
       {roles.length > 0 && viewMode === 'cards' && (
         // 这一屏的「一个发现」：谁在忙、谁掉线，做成可点的筛选，而不是埋在标题下的一行小字。
-        <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1" role="tablist" aria-label={t('roles.title', '团队与角色')}>
+        <div className="flex flex-wrap gap-1 pb-1" data-testid="roles-state-filters" role="tablist" aria-label={t('roles.title', '团队与角色')}>
           {filters.map(({ key, n }) => (
             <button
               key={key}
@@ -671,7 +671,8 @@ export default function RoleList() {
                     </div>
                   ) : (
                     <p className="text-sm leading-6 text-ink-mute">
-                      {state === 'login' ? t('roles.state.login') : role.current_task || (state === 'idle' ? t('roles.idleNote', '待命中，等新消息') : state === 'paused' ? t('roles.pausedNote', '已暂停，恢复后继续接消息') : t('roles.offlineNote', '离线'))}
+                      {/* Not busy: the server's task text is only a Chinese placeholder, so say the state in the UI language. */}
+                      {state === 'login' ? t('roles.state.login') : (state === 'idle' ? t('roles.idleNote', '待命中，等新消息') : state === 'paused' ? t('roles.pausedNote', '已暂停，恢复后继续接消息') : t('roles.offlineNote', '离线'))}
                     </p>
                   )}
 
@@ -714,7 +715,7 @@ export default function RoleList() {
                       return (
                         <span key={p.name} className="inline-flex items-center gap-1.5" title={p.ready ? t('projects.connected', '已连接') : t('projects.disconnected', '未连接')}>
                           <span className={cn('h-1.5 w-1.5 rounded-full', p.ready ? 'bg-emerald-500' : 'bg-ink-mute/60')} />
-                          <span>{platformMeta[p.name]?.label ?? p.name}</span>
+                          <span>{platformDisplayName(p.name, t)}</span>
                           {isIntentNotice && (
                             <span className="group relative inline-flex items-center">
                               <button

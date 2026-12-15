@@ -5,6 +5,7 @@ import { Badge, Button, EmptyState, LoadingState, Section } from '@/components/u
 import { getStatus, type SystemStatus } from '@/api/status';
 import { connectedSources, dshStatus, getDSHSummary, type DSHSummary } from '@/api/dsh';
 import { DSHNotice, errorMessage } from '@/components/DSHNotice';
+import { platformDisplayName } from '@/lib/platformMeta';
 
 /**
  * 已连接平台 (#2739): what the roles are connected to right now, from /status plus a running DSH.
@@ -75,7 +76,7 @@ export default function ConnectedPlatforms({ refreshKey = 0 }: { refreshKey?: nu
                 className="inline-flex items-center gap-2 rounded-control bg-surface-sunken px-3 py-1.5 text-sm text-ink ring-1 ring-hairline"
               >
                 <Plug size={14} strokeWidth={1.6} className="text-ink-mute" />
-                {p}
+                {platformDisplayName(p, t)}
               </span>
             ))}
           </div>

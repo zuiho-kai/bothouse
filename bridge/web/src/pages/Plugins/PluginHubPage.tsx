@@ -35,6 +35,8 @@ import { dshOnlyRows } from '@/lib/dshMerge';
 import api from '@/api/client';
 
 const STREAM_RETRY_MS = 5000;
+// 刚打开页面还在连时不算断线；这么久还没收到第一份状态才提示（#13）。
+const STREAM_SLOW_MS = 8000;
 
 function streamRole(state: RoleState, previous?: ExtendedRoleInfo): ExtendedRoleInfo {
   return {
@@ -65,7 +67,7 @@ export default function PluginHubPage() {
   const [petPacks, setPetPacks] = useState<InstalledPetPack[]>([]);
   const [petShowcase, setPetShowcase] = useState<PetShowcasePack[]>([]);
   const [packsError, setPacksError] = useState('');
-  const [streamError, setStreamError] = useState(true);
+  const [streamError, setStreamError] = useState(false);
   const [streamEpoch, setStreamEpoch] = useState(0);
   const hasSnapshot = useRef(false);
   const bindingsDisabled = !bindingsReady || saving || !api.getToken();
@@ -214,6 +216,7 @@ export default function PluginHubPage() {
       roleDisplayName: state.display_name, type: state.status, timestamp: time,
     });
     let retry: ReturnType<typeof setTimeout> | undefined;
+    const slow = hasSnapshot.current ? undefined : setTimeout(() => { if (!hasSnapshot.current) setStreamError(true); }, STREAM_SLOW_MS);
     const unsubscribe = subscribeRoleEvents({
       snapshot(snapshot) {
         hasSnapshot.current = true;
@@ -247,7 +250,7 @@ export default function PluginHubPage() {
         if (closed && !retry) retry = setTimeout(() => setStreamEpoch(epoch => epoch + 1), STREAM_RETRY_MS);
       },
     });
-    return () => { if (retry) clearTimeout(retry); unsubscribe(); };
+    return () => { if (retry) clearTimeout(retry); if (slow) clearTimeout(slow); unsubscribe(); };
   }, [streamEpoch]);
 
   useEffect(() => {
@@ -367,7 +370,9 @@ export default function PluginHubPage() {
       </div>
 
       {(apiError || streamError) && <div role="status" data-testid="roles-api-error-alert" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs">
-        {streamError ? '角色状态连接中或已断开，正在重连；当前显示最后已知状态。' : '成员列表读取失败。'}
+        {streamError
+          ? (api.getToken() ? '实时状态连接断开了，正在自动重连；当前显示最后已知状态。' : '还没登录，看不到实时状态；当前显示最后已知状态，登录后自动更新。')
+          : '成员列表读取失败。'}
       </div>}
       {bindingsError && <div role="alert" className="text-sm text-red-600">{bindingsError}</div>}
       {packsError && <div role="alert" className="text-sm text-amber-700">{packsError}</div>}

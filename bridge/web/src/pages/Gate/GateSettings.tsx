@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, CheckCircle2, Loader2, Play, RotateCw, ShieldCheck, XCircle, Zap } from 'lucide-react';
 import { Badge, Button, Input, LoadingState, PageHeader, Section } from '@/components/ui';
 import { cn } from '@/lib/utils';
+import { platformDisplayName } from '@/lib/platformMeta';
 import { getGateSettings, saveGate, startGate, type GateBot, type GateMode, type GateStatus } from '@/api/gate';
 import { saveJev, testJev } from '@/api/wizard';
 import { JevPreset, JEV_PRESET } from '@/pages/Setup/JevPreset';
@@ -190,6 +191,7 @@ function ModeCard({ id, icon: Icon, title, hint, active, onClick }: {
 }
 
 function BotRow({ b, T, lead, on, onToggle }: { b: GateBot; T: GateTexts; lead: string; on: boolean; onToggle: () => void }) {
+  const { t } = useTranslation();
   const now = b.mode === 'smart' ? T.nowSmart : b.mode === 'addressed' ? T.nowAddressed : T.nowOff;
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 py-3" data-testid={`gate-bot-${b.project}`}>
@@ -209,7 +211,7 @@ function BotRow({ b, T, lead, on, onToggle }: { b: GateBot; T: GateTexts; lead: 
             {b.custom_gate && <Badge variant="warning">{T.customGate}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-ink-mute">
-            <code className="text-[11px]">{b.project}</code> · {b.platforms.join(' / ')} · {b.listens ? T.hearsAll : T.hearsAddressed}
+            <code className="text-[11px]">{b.project}</code> · {b.platforms.map(p => platformDisplayName(p, t)).join(' / ')} · {b.listens ? T.hearsAll : T.hearsAddressed}
           </p>
         </div>
       </div>
@@ -261,10 +263,12 @@ function GateServiceCard({ T, lang, gate, onRefresh }: { T: GateTexts; lang: str
       actions={<span data-testid="gate-service-status"><Badge variant={statusVariant(gate.status)}>{statusText(T, gate.status)}</Badge></span>}
     >
       <p className="text-xs leading-relaxed text-ink-soft">{gate.hint}</p>
-      <p className="mt-1 text-[11px] text-ink-mute">
+      {/* 地址只在排查时有用，默认收起（ux3）。 */}
+      <details className="mt-1 text-[11px] text-ink-mute" data-testid="gate-service-addr">
+        <summary className="cursor-pointer">{T.serviceAddr}</summary>
         <code>{gate.addr}</code>
         {gate.url && <> · <code className="break-all">{gate.url}</code></>}
-      </p>
+      </details>
       {!gate.running && gate.wanted && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <Button size="sm" variant="secondary" onClick={start} disabled={busy} data-testid="gate-service-start">

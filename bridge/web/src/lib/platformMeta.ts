@@ -159,3 +159,10 @@ export const platformMeta: Record<string, PlatformMeta> = {
     ],
   },
 };
+
+/** The name a user reads for a platform key: the translated name when there is one, so the
+ * built-in local channel shows as 「本机频道（cloud_web）」 and not just its internal key. */
+export function platformDisplayName(name: string, t: (key: string, fallback: string) => string): string {
+  const key = name.toLowerCase();
+  return t(`platformName.${key}`, platformMeta[key]?.label ?? name);
+}

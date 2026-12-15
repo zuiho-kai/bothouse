@@ -5,6 +5,7 @@ export interface InboxTexts {
   refresh: string;
   loadFailed: string;
   empty: string;
+  emptyVsChat: string;
   kindAsk: string;
   kindPermission: string;
   kindQuestion: string;
@@ -30,6 +31,7 @@ const zh: InboxTexts = {
   refresh: '刷新',
   loadFailed: '读取失败',
   empty: '收件箱暂无内容。',
+  emptyVsChat: '例如：角色问你要不要继续、任务做完等你验收、出错后自己恢复不了。和角色聊天不在这里，点右上角「对话」。',
   kindAsk: '提问',
   kindPermission: '权限',
   kindQuestion: '选择',
@@ -55,6 +57,7 @@ const en: InboxTexts = {
   refresh: 'Refresh',
   loadFailed: 'Could not load',
   empty: 'Your inbox is empty.',
+  emptyVsChat: 'For example: a role asks whether to go on, a task waits for your review, or an error it could not recover from. Chatting with roles is not here; use Chat at the top right.',
   kindAsk: 'Question',
   kindPermission: 'Permission',
   kindQuestion: 'Choice',

@@ -80,7 +80,9 @@ describe('locale files stay in step', () => {
   });
 
   it.each(Object.keys(dicts))('%s has no key that en.json does not have', lang => {
-    const english = new Set(flatten(dicts.en));
+    // English splits counted strings into i18next plural forms (key_one / key_other); the bare key
+    // other languages carry is the same string.
+    const english = new Set(flatten(dicts.en).flatMap(k => [k, k.replace(/_(one|other)$/, '')]));
     expect(flatten(dicts[lang]).filter(k => !english.has(k))).toEqual([]);
   });
 

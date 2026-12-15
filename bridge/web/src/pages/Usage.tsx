@@ -1,6 +1,7 @@
 import UsageMembers from './UsageMembers';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { Activity, RefreshCw, Calendar } from 'lucide-react';
 import { getUsage, type UsageResult, type UsageRow } from '@/api/usage';
 import { listProjects, shownNames, type ProjectSummary } from '@/api/projects';
@@ -497,7 +498,13 @@ export default function Usage() {
       {error && <div role="alert" className="p-4 rounded-card bg-red-500/10 text-red-500 text-sm font-medium">{error}</div>}
 
       {!daily || firstUse ? !error && <section className={panel} role="status">
-        {!daily || loading ? t('common.loading') : t('usage.firstUse')}
+        {!daily || loading ? t('common.loading') : <>
+          <p>{t('usage.firstUse')}</p>
+          {/* Where quota lives and why it can be empty, so the user does not have to match the role card's wording. */}
+          <p className="mt-2 text-sm text-ink-mute" data-testid="usage-quota-where">
+            {t('usage.quotaWhere')} <Link to="/roles" className="text-accent-text underline-offset-2 hover:underline">{t('usage.quotaWhereLink')}</Link>
+          </p>
+        </>}
       </section> : <>
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
         {/* Card 1: Today Tokens */}
