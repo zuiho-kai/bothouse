@@ -112,6 +112,8 @@ export default function App() {
         <Route path="roles/:source/:name" element={<RoleSettings />} />
         <Route path="devices" element={<DevicesRedirect />} />
         <Route path="wiki-galaxy" element={<WikiGalaxyPage />} />
+        {/* the page used to live at /wiki: old links and bookmarks land on its new path */}
+        <Route path="wiki" element={<KeepQueryRedirect to="/wiki-galaxy" />} />
         <Route path="apps" element={<AppList />} />
         {/* 闸门设置 (#217): 装好以后改谁在什么时候接话，不用重装 */}
         <Route path="gate" element={<GateSettingsPage />} />
