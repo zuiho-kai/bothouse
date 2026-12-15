@@ -662,14 +662,15 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None, closure_original=None):
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None, closure_original=None, whole_key=None, whole_original=None, parent_id=None):
     """ws：th give 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
     assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，th give 取自
     bothouse identity show）；桥贴最终汇报、叫人拍板时 @ 他，不是真人就 @ 主人（#988 用户 11-22「谁布置的任务 需要拍板或者做完了要@他」）。"""
     with _locked():
         cur = _read_locked()
-        nid = max([i["id"] for i in cur + _read_locked("board-done.jsonl")] + [0]) + 1
+        archived = _read_locked('board-done.jsonl')
+        nid = max([i["id"] for i in cur + archived] + [0]) + 1
         it = {"id": nid, "what": what, "short": (short_name or "").strip()[:SHORT_RUNES] or short_of(what),
               "where": where, "status": status, "who": who, "at": _now(), "dispatcher": os.environ.get("CC_PROJECT", "")}
         if probe:
@@ -679,7 +680,7 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
         if goal:
             if not _viewer():
                 sys.exit("board goal 需要 CC_PROJECT 指明负责人")
-            it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []))
+            it.update(goal=True, goal_owner=_viewer(), goal_version=1, user_paused=False, goal_steps=list(depends_on or []), whole_capable=True)
             closure_original = what
         if closure_original:
             it.update(closure_original=closure_original, goal_version=1)
@@ -707,10 +708,56 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
             it.pop("ch", None)
             if ws.startswith("discord:"):
                 it["ch"] = ws.split(":", 1)[1]
+        if whole_key or parent_id:
+            _group_dispatch(cur, archived, it, parent_id, whole_key, whole_original)
         cur.append(it)
         _write(cur)
         event(nid, "created", it)
     return nid
+
+
+def _whole_steps(parent, steps):
+    parent['goal_steps'] = parent['depends_on'] = steps
+    parent['goal_version'] += 1
+    if len(steps) > 1:
+        parent['whole_task'] = True
+    else:
+        parent.pop('whole_task', None)
+
+
+def _group_dispatch(cur, archived, child, parent_id, key, original):
+    chat, sid = child['chat'], child['id']
+    if parent_id:
+        parent = next((row for row in cur if row['id'] == parent_id and row.get('goal') and row.get('chat') == chat), None)
+        if not parent:
+            sys.exit(f'目标 #{parent_id} 已收口或已移走，未派活')
+    else:
+        matches = [row for row in cur + archived if row.get('whole_key') == key and row.get('chat') == chat]
+        parent = next((row for row in matches if row.get('goal')), None)
+        if parent and parent not in cur:
+            sys.exit(f"整件目标 #{parent['id']} 已关闭，补派先恢复原目标")
+        if not parent and matches:
+            parent = dict(id=sid + 1, what=original, short=short_of(original), where='-', status=GOAL_STATUS,
+                          who='主角色', at=_now(), dispatcher=_viewer(), chat=chat, sk=chat, goal=True,
+                          whole_key=key, whole_auto=True, goal_owner=_viewer(), goal_version=0, user_paused=False,
+                          closure_original=original, goal_steps=sorted(row['id'] for row in matches))
+            if child.get('ch'):
+                parent['ch'] = child['ch']
+            cur.append(parent)
+    if parent:
+        if parent.get('user_paused') or parent.get('halted') or parent.get('paused'):
+            sys.exit(f"目标 #{parent['id']} 已暂停，先恢复再派活")
+        if key:
+            parent.setdefault('whole_key', key)
+        _whole_steps(parent, parent['goal_steps'] + [sid])
+    if key and (not parent or parent.get('whole_auto') and parent.get('whole_key') == key):
+        child['whole_key'] = key
+
+
+def _invalidate_whole(cur, sid):
+    for parent in cur:
+        if parent.get('whole_task') and sid in parent['goal_steps']:
+            parent['goal_version'] += 1
 
 
 # ---- 前置依赖（#2619）----
@@ -754,6 +801,12 @@ def set_depends(nid, deps):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
+        if hit.get('whole_task') or hit.get('whole_capable'):
+            steps = list(dict.fromkeys(hit['goal_steps'] + list(deps or [])))
+            if steps != hit['goal_steps']:
+                _whole_steps(hit, _check_depends(nid, steps, cur + _read_locked('board-done.jsonl')))
+                _write(cur)
+            return True
         if hit.get('goal'):
             _retire_step_questions(cur, hit, deps)
         if deps:
@@ -812,6 +865,12 @@ def goal_step(gid, sid):
         g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
         if g is None or g.get("user_paused"):
             return False
+        if g.get('whole_task') or g.get('whole_capable'):
+            if sid not in g['goal_steps']:
+                steps = _check_depends(gid, g['goal_steps'] + [sid], cur + _read_locked('board-done.jsonl'))
+                _whole_steps(g, steps)
+                _write(cur)
+            return True
         g.setdefault('closure_original', g['what'])
         if sid not in (g.get("goal_steps") or []):
             g.setdefault("goal_steps", []).append(sid)
@@ -887,7 +946,18 @@ def unadd(nid):
     with _locked():
         cur = _read_locked()
         tid = next((i.get("guard") for i in cur if i.get("id") == nid), None)
-        _write([i for i in cur if i.get("id") != nid])
+        rest = [row for row in cur if row['id'] != nid]
+        for parent in cur:
+            if not (parent.get('whole_task') or parent.get('whole_capable')) or nid not in parent['goal_steps']:
+                continue
+            steps = [sid for sid in parent['goal_steps'] if sid != nid]
+            if parent.get('whole_auto') and len(steps) < 2:
+                rest.remove(parent)
+            else:
+                _whole_steps(parent, steps)
+                if not steps:
+                    parent.pop('whole_key', None)
+        _write(rest)
     _del_timer(tid)
 
 
@@ -2275,6 +2345,7 @@ def reject(nid, reason, user_change=False):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None or not hit.get("returned_at"):
             return False
+        _invalidate_whole(cur, nid)
         hit.pop("returned_at", None)
         hit.pop("reviewer", None)
         for k in ("backlog", "backlog_why", "backlog_at", "backlog_by"):
@@ -2456,6 +2527,8 @@ def rebind(nid, ws, chat=None):
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is not None:
+            if hit.get('bound'):
+                _invalidate_whole(cur, nid)
             hit["ws"] = hit["sk"] = ws
             if chat and ":" in chat and not owner_chat(hit):  # 归属只补不改；改归属走 board move（#2010）
                 hit["chat"] = _norm_chat(chat)
@@ -2637,8 +2710,8 @@ def _check_closure_locked(hit, cur):
         sys.exit(f'#{nid} 暂停、等待或已退回，不能收口')
     deps = hit.get('depends_on') or []
     if deps:
-        completed = {row['id']: not row.get('auto_pruned') for row in _read_locked('board-done.jsonl')}
-        if any(row['id'] in deps for row in cur) or not all(completed.get(dep) for dep in deps):
+        completed = {row['id']: row for row in _read_locked('board-done.jsonl')}
+        if any(row['id'] in deps for row in cur) or not all(dep in completed and not completed[dep].get('auto_pruned') for dep in deps):
             sys.exit(f'#{nid} 前置任务尚未全部完成，不能收口')
     try:
         proof = json.loads(_path(f'closures/{nid}.json').read_text(encoding='utf-8'))
@@ -2650,6 +2723,13 @@ def _check_closure_locked(hit, cur):
 
     if not isinstance(proof, dict):
         sys.exit(f'#{nid} 终验凭据格式错误')
+    if hit.get('whole_task'):
+        if not (nonempty(proof.get('whole_receipt')) and nonempty(hit.get('chat')) and proof.get('whole_chat') == hit['chat']):
+            sys.exit(f'#{nid} 缺少原频道整件汇报送达回执')
+        if not deps or deps != hit.get('goal_steps') or not all(
+                nonempty(completed[dep].get('review_accepted_at')) and not completed[dep].get('review_rejected')
+                and completed[dep].get('chat') == hit['chat'] for dep in deps):
+            sys.exit(f'#{nid} 子项未全部验收，不能收口')
     stages = proof.get('stages')
     required = proof.get('required')
     recorded = proof.get('deps')
@@ -3028,7 +3108,8 @@ def unprune(nid):
     """resume 从完成记录找回这个编号最后一条（含已验收完成），先拿回暂停态，再沿原流程恢复。
     保留原编号、帖子和交接信息。返回放回的条目，没有返回 None。"""
     with _locked():
-        if any(i.get("id") == nid for i in _read_locked()):
+        cur = _read_locked()
+        if any(i.get("id") == nid for i in cur):
             return None
         recs = _read_locked("board-done.jsonl")
         k = next((k for k in range(len(recs) - 1, -1, -1) if recs[k].get("id") == nid), None)
@@ -3048,7 +3129,8 @@ def unprune(nid):
             rec["status"] = "待接续"
             rec["paused"] = rec["at"]
         _write(recs, "board-done.jsonl")  # 同样的唯一临时名 + 重试（#257；原来所有进程共抢 .tmp）
-        _write(_read_locked() + [rec])
+        _invalidate_whole(cur, nid)
+        _write(cur + [rec])
     return rec
 
 

@@ -461,22 +461,54 @@ class ThTest(unittest.TestCase):
             self.assertEqual(self.model_sets()[-1], model)
         self.assertNotEqual(self.give_one("--tier", "中")[1].returncode, 0)
 
-    def test_hard_step_only_protects_parent_and_verified_change_versions_parent(self):
+    def test_hard_step_keeps_independent_review_and_versions_both_on_change(self):
         self.tiered()
         parent = self.new_goal('一直压缩全链耗时')
-        before = self.goal_row(parent)
         _, result = self.give_one('--tier', '难', '--goal', str(parent))
         self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.goal_row(parent)
         child = self.goal_row(parent)['depends_on'][0]
-        self.assertNotIn('closure_original', self.goal_row(child))
+        original = self.goal_row(child)['closure_original']
         self.human('验收改成不显示按钮')
         result = self.th('say', '--user', str(child), '验收改成不显示按钮')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('closure_original', self.goal_row(child))
+        self.assertEqual(self.goal_row(child)['closure_original'], original)
+        self.assertEqual(self.goal_row(child)['closure_changes'], ['验收改成不显示按钮'])
         after = self.goal_row(parent)
         self.assertEqual(after['closure_original'], before['closure_original'])
         self.assertEqual(after['goal_version'], before['goal_version'] + 1)
         self.assertEqual(after['closure_changes'], ['验收改成不显示按钮'])
+
+    def test_whole_groups_one_event_only_and_explicit_supplements(self):
+        _, result = self.give_one()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, = self.board()
+        self.assertNotIn('goal', first)
+        self.assertNotIn('closure_original', first)
+        _, result = self.give_one()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parent, = [row for row in self.board() if row.get('whole_task')]
+        self.assertEqual(parent['depends_on'], [1, 2])
+        self.human('把列表接口改成分页')
+        _, result = self.give_one()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(first['whole_key'], self.board()[-1]['whole_key'])
+        self.assertEqual(self.goal_row(parent['id'])['depends_on'], [1, 2])
+        _, result = self.give_one('--goal', str(parent['id']))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = self.goal_row(parent['id'])
+        self.assertEqual(updated['goal_steps'], [1, 2, 5])
+        self.assertEqual(updated['depends_on'], updated['goal_steps'])
+        self.assertGreater(updated['goal_version'], parent['goal_version'])
+
+    def test_new_explicit_goal_promotes_on_second_step_only(self):
+        gid = self.new_goal('一直压缩全链耗时')
+        for count in (1, 2, 3):
+            _, result = self.give_one('--goal', str(gid))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            parent = self.goal_row(gid)
+            self.assertEqual(bool(parent.get('whole_task')), count > 1)
+            self.assertEqual(parent['depends_on'], list(range(2, count + 2)))
 
     def test_long_stores_private_original_once_and_versions_verified_changes(self):
         path, result = self.give_one('--long')
