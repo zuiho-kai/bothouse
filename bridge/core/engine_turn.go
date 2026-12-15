@@ -1366,15 +1366,63 @@ func scheduledRunEnv(env []string, sessionKey string) []string {
 // corrections the person wrote).
 // human: a person sent it (not a teammate bot, guest, timer or cron).
 func emitMessageEvent(e *Engine, msg *Message) {
+	if msg.eventEmitted { // #3160: a queued message is on the stream from admission already
+		return
+	}
 	trig := turnTriggerOf(msg)
 	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": trig,
 		"human": msg.steersWork() && trig == TurnTriggerUser})
+}
+
+// emitQueuedHumanMessageEvent puts a person's message on the event stream when the busy session
+// accepts it into the queue (#3160). Waiting behind a turn is not a turn: queued messages used to
+// reach the stream only when a turn took them in (emitQueuedMessageEvent), so a bridge restarted
+// first folded them into the resume prompt and no message event ever named the person or their
+// words — th give could not find the real request (#3160, 12-15 18:48).
+//
+// The event names the chat it came in on and its project, marks it human with the sender, and
+// carries request_digest for this message under data (an identity for the same message). The
+// top-level RequestDigest is deliberately left empty: contrib/lead/_dispatch.py substitutes that
+// field with the same words looked up in the session history, and a message that never started a
+// turn has no such history after a restart — setting it would empty exactly the words this event
+// exists to keep. The text is cut to streamEventMaxText like every other message event.
+func (e *Engine) emitQueuedHumanMessageEvent(q *queuedMessage) {
+	if e == nil || e.dataDir == "" || q == nil || !q.human || q.fromBot {
+		return
+	}
+	sessionKey := q.msgSessionKey
+	if sessionKey == "" {
+		sessionKey = q.channelKey
+	}
+	data := map[string]any{"user": q.userName, "trigger": TurnTriggerUser, "human": true, "queued": true,
+		"request_digest": taskRequestDigest(q.content)}
+	if q.messageID != "" {
+		data["msg_id"] = q.messageID
+	}
+	ev := StreamEvent{Type: StreamEventMessage, Project: e.name, SessionKey: sessionKey, Source: "bridge",
+		Text: q.content, Data: data}
+	var err error
+	if q.messageID == "" { // no stable identity: every message is its own
+		err = AppendStreamEvent(e.dataDir, ev)
+	} else {
+		key := strings.Join([]string{e.dataDir, e.name, sessionKey, q.messageID}, "\x00")
+		_, err = appendStreamEventOnce(key, e.dataDir, ev)
+	}
+	if err != nil {
+		slog.Debug("event stream: queued message append failed", "project", e.name, "error", err)
+		return
+	}
+	// Written now, or by an earlier delivery of this same message: either way the stream has it.
+	q.eventEmitted = true
 }
 
 // emitQueuedMessageEvent is emitMessageEvent for a queued message when the running session takes it in
 // (its content final: a timer's backfill is added at dequeue). The role status is left as the turn set it.
 func emitQueuedMessageEvent(e *Engine, sessionKey string, q *queuedMessage) {
 	if e == nil || e.dataDir == "" {
+		return
+	}
+	if q.eventEmitted { // #3160: a person's message already landed when it was queued
 		return
 	}
 	if q.msgSessionKey != "" { // the key the message came in on, as emitMessageEvent uses

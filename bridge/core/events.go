@@ -45,6 +45,43 @@ type StreamEvent struct {
 
 var eventStreamMu sync.Mutex
 
+// A person's queued message is written to the stream when the queue takes it (#3160): the same
+// platform message must not land twice when the platform redelivers it inside the window in
+// which MessageDedup already treats a repeated id as one delivery (source: dedup.go dedupTTL).
+// Keys carry dataDir/project/chat/message id; an empty id is never deduplicated.
+const streamEventDedupWindow = dedupTTL
+
+var (
+	streamEventDedupMu sync.Mutex
+	streamEventDedupAt = map[string]time.Time{}
+)
+
+// appendStreamEventOnce writes ev unless key was written within streamEventDedupWindow. A failed
+// append forgets the key so a retry can still write it. Callers treat a skipped write as "already
+// on the stream": the earlier delivery wrote this message.
+func appendStreamEventOnce(key string, dataDir string, ev StreamEvent) (bool, error) {
+	now := time.Now()
+	streamEventDedupMu.Lock()
+	for k, at := range streamEventDedupAt {
+		if now.Sub(at) > streamEventDedupWindow {
+			delete(streamEventDedupAt, k)
+		}
+	}
+	if at, ok := streamEventDedupAt[key]; ok && now.Sub(at) <= streamEventDedupWindow {
+		streamEventDedupMu.Unlock()
+		return false, nil
+	}
+	streamEventDedupAt[key] = now
+	streamEventDedupMu.Unlock()
+	if err := AppendStreamEvent(dataDir, ev); err != nil {
+		streamEventDedupMu.Lock()
+		delete(streamEventDedupAt, key)
+		streamEventDedupMu.Unlock()
+		return false, err
+	}
+	return true, nil
+}
+
 // EventStreamPath is the shared events.jsonl under dataDir.
 func EventStreamPath(dataDir string) string {
 	return filepath.Join(dataDir, "events.jsonl")

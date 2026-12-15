@@ -158,6 +158,7 @@ func mergeQueuedChat(parts []queuedMessage) queuedMessage {
 	out := parts[reply]
 	out.background = all.background
 	out.human = all.human
+	out.eventEmitted = all.eventEmitted // #3160: the batch needs its own event only if some part lacks one
 	out.ambientChat, out.reference, out.boardDesc = all.ambientChat, all.reference, all.boardDesc
 	// The quote of the messages holding a place (at most one, takeGroupBatchLocked) is the turn's;
 	// a context-only message's quote stays in its own text and is used only when none quotes.
@@ -315,9 +316,12 @@ func mergeQueued(parts []queuedMessage) queuedMessage {
 	reply := batchReplyIndex(parts)
 	out := parts[reply]
 	out.background = nil
+	out.eventEmitted = true
 	for _, p := range parts {
 		out.background = append(out.background, p.background...)
 		out.human = out.human && p.human // the batch's text is everyone's: a person's only when every part is
+		// #3160: the merged text re-says every part, so it is on the stream already only when each one is.
+		out.eventEmitted = out.eventEmitted && p.eventEmitted
 	}
 	out.ambientChat = parts[0].ambientChat
 	out.reference = batchReference(parts)
