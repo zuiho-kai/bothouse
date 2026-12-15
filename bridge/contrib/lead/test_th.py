@@ -162,7 +162,8 @@ class ThTest(unittest.TestCase):
         self.request(path, words)
         self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
         self.human(reply + words)
-        for other in ('关闭故障告警', '关闭夜间账单推送', '修改记忆疑项推送样式'):
+        for other in ('关闭故障告警', '关闭夜间账单推送', '修改记忆疑项推送样式',
+                      '关闭故障告警，保留规则候选推送', '关闭规则候选和故障告警'):
             self.assertEqual(self.th('give', '--notes', str(path), other).returncode, 3)
         self.assertEqual(self.bridge_calls(), [])
         result = self.th('give', '--notes', str(path), task)

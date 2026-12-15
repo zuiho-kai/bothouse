@@ -200,11 +200,19 @@ def referenced_change(words, reply, notice, task, grams):
     def topic(value):
         return re.sub(r'夜间|夜里|推送|通知|提醒|产品|自动|关掉|关闭|停发|停止|取消', ' ', value.replace('规则草稿', '规则候选'))
 
-    if not same_subject(topic(subject), topic(task), grams) or not grams(topic(subject)):
+    if not grams(topic(subject)):
         return ''
-    if re.search(r'关掉|关闭', requests[0]) or notice:
-        if not re.search(r'关闭|关掉|停发|停止|取消|不再(?:发送|推送|通知)', task) or ACTION.search(re.sub('关闭|关掉', '', task)):
+    if re.search(r'关掉|关闭', requests[0]) or notice or NO_ASK.search(words):
+        close = re.search(r'关闭|关掉|停发|停止|取消|不再(?:发送|推送|通知)', task)
+        if not close or ACTION.search(re.sub('关闭|关掉', '', task)):
             return ''
+        affected = re.split(r'[，,。；;\n]|保留', task[close.end():])[0]
+        if not affected:
+            affected = task[:close.start()]
+        if not all(same_subject(topic(subject), topic(item), grams) for item in re.split(r'和|以及|、|及|与', affected)):
+            return ''
+    elif not same_subject(topic(subject), topic(task), grams) or not re.search(r'改|修|调整', task):
+        return ''
     return subject
 
 
