@@ -511,7 +511,8 @@ def give(argv):
     text = Path(path).read_text(encoding="utf-8")
     if not text.startswith(raw_task.rstrip()):
         die('附原文时任务范围已变化，未派活', EXIT_CONFIG)
-    original = closure_original(path, text, boundary) if (not gid or grouped) and (long_task or tier == 'hard') else None
+    independent = not gid or grouped and parent.get('goal_steps')
+    original = closure_original(path, text, boundary) if independent and (long_task or tier == 'hard') else None
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task),
                     assigner=asked_by_bot(), dispatch_scope=boundary, closure_original=original,
                     whole_key=key_id if (not goal or gid) and (not gid or grouped) else None, whole_original=source,

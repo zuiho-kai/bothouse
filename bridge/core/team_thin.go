@@ -95,7 +95,9 @@ func thinAcceptPrompt(dataDir, wsLabel, bot, body, check string, item *teamTaskB
 	if waiting {
 		b.WriteString("这是中间进度：工作区写了「等外部」，活没做完也不用做完。只看它说的进度属不属实；th ok 后活不关，到点系统接着做。\n")
 	}
-	if goal != nil {
+	if goal != nil && goal.WholeTask {
+		fmt.Fprintf(&b, "这是整件任务 #%d 的一个子项，只验本项。系统会在全部子项放行后另请负责人核实原目标并汇报，不要自行关总单或重复汇报。\n", goal.ID)
+	} else if goal != nil {
 		fmt.Fprintf(&b, "这件是长程目标 #%d 的一步，目标原话：%s\n放行后这一轮接着派下一步：对着目标原话挑下一项，写任务文件，th give --goal %d。"+
 			"不按步数设上限；连着两步量不出进展、要花钱、撤不回、换方向才停下找用户。目标原话说到的都做到了就 board done %d 0，在频道说一句目标收了。\n",
 			goal.ID, truncateRunes(goal.What, 600), goal.ID, goal.ID)

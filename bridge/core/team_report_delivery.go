@@ -39,6 +39,9 @@ const (
 
 // pendingReport owns an undelivered handback or an accepted ask's pending lead wake.
 type pendingReport struct {
+	Whole         bool         `json:"whole,omitempty"`
+	WorkModel     string       `json:"work_model,omitempty"`
+	WholeAttempt  time.Time    `json:"whole_attempt,omitempty"`
 	Closure       *goalReceipt `json:"closure,omitempty"`
 	GoalPending   bool         `json:"goal_pending,omitempty"`
 	finishingGoal bool
@@ -528,6 +531,12 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 	for _, k := range keys {
 		e.teamExit.mu.Lock()
 		rec := e.teamExit.reports[k]
+		if rec != nil && rec.Whole && !rec.delivered() {
+			copy := *rec
+			e.teamExit.mu.Unlock()
+			recoverWholeReport(e, copy, onlyFailed)
+			continue
+		}
 		if rec != nil && rec.GoalPending && rec.delivered() {
 			e.teamExit.mu.Unlock()
 			if err := finishGoalReport(e, k); err != nil {

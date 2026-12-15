@@ -461,19 +461,18 @@ class ThTest(unittest.TestCase):
             self.assertEqual(self.model_sets()[-1], model)
         self.assertNotEqual(self.give_one("--tier", "中")[1].returncode, 0)
 
-    def test_hard_step_keeps_independent_review_and_versions_both_on_change(self):
+    def test_hard_step_versions_parent_on_change(self):
         self.tiered()
         parent = self.new_goal('一直压缩全链耗时')
         _, result = self.give_one('--tier', '难', '--goal', str(parent))
         self.assertEqual(result.returncode, 0, result.stderr)
         before = self.goal_row(parent)
         child = self.goal_row(parent)['depends_on'][0]
-        original = self.goal_row(child)['closure_original']
+        self.assertNotIn('closure_original', self.goal_row(child))
         self.human('验收改成不显示按钮')
         result = self.th('say', '--user', str(child), '验收改成不显示按钮')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.goal_row(child)['closure_original'], original)
-        self.assertEqual(self.goal_row(child)['closure_changes'], ['验收改成不显示按钮'])
+        self.assertNotIn('closure_original', self.goal_row(child))
         after = self.goal_row(parent)
         self.assertEqual(after['closure_original'], before['closure_original'])
         self.assertEqual(after['goal_version'], before['goal_version'] + 1)
