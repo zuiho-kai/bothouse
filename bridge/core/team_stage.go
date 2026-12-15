@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,12 @@ var stageRules = []struct {
 	{regexp.MustCompile(`(?:测试|验证)失败`), MsgStageCheckFailed},
 	{regexp.MustCompile(`连接失败|暂时连不上`), MsgStageConnection},
 	{regexp.MustCompile(`(?:已(?:经)?合(?:入|并|进|到| PR)|合并已完成|合并成功)`), MsgStageMerged},
+	{regexp.MustCompile(`新版(?:本)?已(?:经)?(?:接管|生效|启用)|(?:本机|本地|安装|装机|部署)(?:已(?:经)?)?(?:安装)?生效|已(?:经)?在本机生效`), MsgStageEffective},
+	{regexp.MustCompile(`已(?:经)?(?:安装|装好|装到本机)|安装(?:已)?完成`), MsgStageInstalled},
+	{regexp.MustCompile(`(?:回归(?:测试|检查)?|隔离测试)(?:已)?(?:全(?:部)?|均|都)?通过`), MsgStageRegression},
+	{regexp.MustCompile(`(?:独立|非作者)(?:隔离)?(?:实测|走查|验证)(?:已)?(?:全部|均)?通过`), MsgStageIndependentPass},
+	{regexp.MustCompile(`(?:实测|实际入口走查)(?:已)?(?:全部|均)?通过`), MsgStageVerified},
+	{regexp.MustCompile(`已恢复(?:处理|运行|连接|正常)|(?:连接|授权|服务|后台)已恢复`), MsgStageResumed},
 	{regexp.MustCompile(`(?:初稿|草稿|对比稿)(?:已(?:经)?)?(?:保存|交付|写完|写好|完成|生成)|已(?:写好|交付|生成)(?:初稿|草稿|对比稿)`), MsgStageDraft},
 	{regexp.MustCompile(`已(?:经)?(?:查完|整理完|汇总完|收齐)(?:了)?(?:清单|样本|资料|材料|数据|证据)|(?:清单|样本|资料|材料|数据|证据)已(?:经)?(?:查完|整理完|汇总完|收齐)`), MsgStagePrepared},
 	{regexp.MustCompile(`(?:问题|故障|异常)已(?:经)?复现|已(?:经)?复现(?:了)?(?:问题|故障|异常)`), MsgStageReproduced},
@@ -31,20 +38,57 @@ var stageRules = []struct {
 
 var uncertainStage = regexp.MustCompile(`不会|尚未|没有|还没|未能|并非|不是|如果|假如|计划|预计|准备|等到|能否|是否|[?？]|^(?:在做：|Bash |Read |Exec |\[report\]|\[ask\])`)
 
-func workspaceStage(text string) MsgKey {
+type stageFact struct {
+	Stage MsgKey `json:"stage"`
+	Count int    `json:"count,omitempty"`
+}
+
+var stageCount = regexp.MustCompile(`(?:^|[^0-9/])([1-9][0-9]{0,5})项(?:隔离)?(?:回归(?:测试|检查)?|测试|用例|检查)(?:已)?(?:全(?:部)?|均|都)?通过`)
+var stageNonFact = regexp.MustCompile(`(?:通过|生效|合入|合并)(?:之后|后|前|时|才|的话)|(?:待确认|将要|即将|等到|确认是否|并未|还未|尚不|未曾|未确认|要是|假设|打算|预期|争取|希望|仅当|不能算|不代表)`)
+var stageInternal = regexp.MustCompile(`^(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做：|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞)`)
+
+func workspaceFacts(text string) []stageFact {
 	text = followQuoted.ReplaceAllString(StripCode(text), " ")
-	if strings.HasPrefix(text, "推了分支 ") || strings.HasPrefix(text, "后台在跑 ") || strings.HasPrefix(text, "在做：") || strings.HasPrefix(text, "Bash ") {
-		return ""
+	if stageInternal.MatchString(firstPlainLine(text)) {
+		return nil
 	}
+	var facts []stageFact
 	for _, part := range strings.FieldsFunc(text, func(ch rune) bool { return strings.ContainsRune("。；！\n", ch) }) {
-		if uncertainStage.MatchString(part) || stageRetry.MatchString(part) {
+		part = strings.TrimSpace(part)
+		if followSkip.MatchString(part) || stageInternal.MatchString(part) {
 			continue
 		}
-		for _, rule := range stageRules {
-			if rule.pattern.MatchString(part) {
-				return rule.stage
+		for _, clause := range strings.FieldsFunc(part, func(ch rune) bool { return ch == '，' || ch == ',' }) {
+			clause = strings.Join(strings.Fields(clause), "")
+			if uncertainStage.MatchString(clause) || stageNonFact.MatchString(clause) || strings.Contains(clause, "之前") || strings.Contains(clause, "此前") || strings.Contains(clause, "曾经") {
+				continue
+			}
+			count := 0
+			if match := stageCount.FindStringSubmatch(clause); match != nil {
+				count, _ = strconv.Atoi(match[1])
+				stage := MsgStageCounted
+				if strings.Contains(match[0], "隔离回归") {
+					stage = MsgStageIsolated
+				}
+				facts = append(facts, stageFact{stage, count})
+			}
+			for _, rule := range stageRules {
+				if !rule.pattern.MatchString(clause) || rule.stage != MsgStageResumed && stageRetry.MatchString(part) || rule.stage == MsgStageRegression && count != 0 {
+					continue
+				}
+				if rule.stage == MsgStageInstalled && strings.Contains(clause, "生效") || rule.stage == MsgStageVerified && (strings.Contains(clause, "独立") || strings.Contains(clause, "非作者")) {
+					continue
+				}
+				facts = append(facts, stageFact{Stage: rule.stage})
 			}
 		}
+	}
+	return facts
+}
+
+func workspaceStage(text string) MsgKey {
+	if facts := workspaceFacts(text); len(facts) != 0 {
+		return facts[0].Stage
 	}
 	return ""
 }
@@ -98,22 +142,17 @@ type stageEvent struct {
 	board                    int
 	stage                    MsgKey
 	workspace, claim, report string
+	facts                    []stageFact
+	retried                  bool
 }
 
 type stageGroup struct{ dir, chat string }
 
 var stageQueue = struct {
 	sync.Mutex
-	groups map[stageGroup]map[int]stageEvent
-}{groups: make(map[stageGroup]map[int]stageEvent)}
-
-func queueWorkspaceStage(e *Engine, platform Platform, workspace string, handoff TeamHandoff, stage MsgKey) {
-	if platform == nil || handoff.Board <= 0 || handoff.At.IsZero() || !teamHandoffOpen(handoff) {
-		return
-	}
-	event := stageEvent{engine: e, platform: platform, board: handoff.Board, stage: stage, workspace: workspace, claim: teamHandoffID(handoff)}
-	event.queue(handoff.Chat)
-}
+	groups  map[stageGroup]map[int]stageEvent
+	sending map[stageGroup]bool
+}{groups: make(map[stageGroup]map[int]stageEvent), sending: make(map[stageGroup]bool)}
 
 func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 	if report.Authorization != nil || report.Board <= 0 || !e.progressOn.Load() {
@@ -152,7 +191,7 @@ func (event stageEvent) queue(chat string) {
 		stageQueue.groups[group] = batch
 		time.AfterFunc(5*time.Second, func() { flushStages(group) })
 	}
-	if prev, exists := batch[event.board]; exists && (event.stage == MsgStageQuiet || prev.report != "" && event.report == "") {
+	if prev, exists := batch[event.board]; exists && prev.report != "" && event.report == "" {
 		return
 	}
 	batch[event.board] = event
@@ -164,11 +203,15 @@ func (event stageEvent) current(chat string) bool {
 		return false
 	}
 	state, ok, err := engine.TeamTask(event.board)
+	if err != nil {
+		slog.Error("stage: cannot read task state", "board", event.board, "error", err)
+	}
 	if err != nil || !ok || state.State == TeamTaskClosed || state.Chat != "" && state.Chat != chat {
 		return false
 	}
 	if event.report == "" {
-		return teamTaskInWork(state.State) && state.WS == event.workspace && engine.workspaceHandoffID(event.workspace) == event.claim
+		claims := engine.workspaceOpenHandoffs(event.workspace)
+		return teamTaskInWork(state.State) && state.WS == event.workspace && len(claims) == 1 && claims[0].Board == event.board && claims[0].Chat == chat && !claims[0].Idle.Returned && teamHandoffID(claims[0]) == event.claim
 	}
 	engine.teamExit.mu.Lock()
 	defer engine.teamExit.mu.Unlock()
@@ -188,6 +231,19 @@ func (event stageEvent) current(chat string) bool {
 
 func flushStages(group stageGroup) {
 	stageQueue.Lock()
+	if stageQueue.sending[group] {
+		stageQueue.Unlock()
+		return
+	}
+	stageQueue.sending[group] = true
+	defer func() {
+		stageQueue.Lock()
+		delete(stageQueue.sending, group)
+		if len(stageQueue.groups[group]) != 0 {
+			time.AfterFunc(5*time.Second, func() { flushStages(group) })
+		}
+		stageQueue.Unlock()
+	}()
 	batch := stageQueue.groups[group]
 	delete(stageQueue.groups, group)
 	stageQueue.Unlock()
@@ -198,29 +254,53 @@ func flushStages(group stageGroup) {
 	sort.Ints(boards)
 	var lines []string
 	var sent []stageEvent
-	quiet := make(map[int]TeamHandoff)
+	var keys []string
 	for _, board := range boards {
 		event := batch[board]
 		engine := event.engine
-		item := engine.boardItemByID(board)
-		owner, err := engine.taskOwnerChat(item)
-		if err != nil || owner != group.chat || item.Probe || item.DoneAt != "" || !event.current(owner) {
+		items, err := readTeamTaskBoardStrict(taskBoardDir(engine))
+		if err != nil {
+			slog.Error("stage: original board unreadable", "board", board, "error", err)
 			continue
 		}
-		if event.stage == MsgStageQuiet {
+		var item *teamTaskBoardItem
+		for index := range items {
+			if items[index].ID == board {
+				item = &items[index]
+				break
+			}
+		}
+		owner, err := engine.taskOwnerChat(item)
+		if err != nil {
+			slog.Warn("stage: cannot resolve original chat", "board", board, "error", err)
+			continue
+		}
+		if owner != group.chat || item.Probe || item.DoneAt != "" || followBlocked(items)[board] || !event.current(owner) {
+			continue
+		}
+		var text string
+		if event.report == "" {
 			handoff, found := engine.workspaceHandoffByID(event.workspace, event.claim)
-			if !found || handoff.QuietSent || postedWithin(engine, "stage:last", board, owner, stageQuietAfter) {
+			if !found || handoff.Stages == nil || len(handoff.Stages.Pending) == 0 {
 				continue
 			}
-			quiet[board] = handoff
+			event.facts = handoff.Stages.Pending
+			if event.facts[0].quiet() && !event.blocked(handoff) {
+				event.settle(handoff, false)
+				continue
+			}
+			text = handoff.Stages.message(engine)
 		} else if postedWithin(engine, "stage:"+owner, board, event.claim+string(event.stage), exitHeadlineDedup) {
 			continue
+		} else {
+			text = engine.i18n.T(event.stage)
 		}
 		name := fmt.Sprintf("#%d", board)
-		if short := firstPlainLine(item.Short); short != "" && !followPrivate.MatchString(short) {
+		if short := firstPlainLine(item.Short); short != "" && !followPrivate.MatchString(short) && !stageInternal.MatchString(short) && !strings.ContainsAny(short, "`/$@\\") {
 			name = quietText(truncateRunes(short, 28))
 		}
-		lines = append(lines, fmt.Sprintf("【%s】%s", name, engine.i18n.T(event.stage)))
+		lines = append(lines, fmt.Sprintf("【%s】%s", name, text))
+		keys = append(keys, followKey(board, event.claim, event.stage, event.facts))
 		sent = append(sent, event)
 	}
 	if len(sent) == 0 {
@@ -231,19 +311,26 @@ func flushStages(group stageGroup) {
 		slog.Info("stage: held", "chat", group.chat, "why", why)
 		return
 	}
-	if err := newHandoffWatch(sender.engine).send(sender.platform, group.chat, strings.Join(lines, "\n")); err != nil {
+	if err := sender.deliver(group.chat, "stage:"+followKey(group.chat, keys), strings.Join(lines, "\n")); err != nil {
 		slog.Warn("stage: delivery failed", "chat", group.chat, "error", err)
+		for _, event := range sent {
+			if !event.retried {
+				event.retried = true
+				event.queue(group.chat)
+			}
+		}
 		return
 	}
 	for _, event := range sent {
-		if handoff, ok := quiet[event.board]; ok {
-			watch := newHandoffWatch(event.engine)
-			if _, err := watch.updateHandoff(event.workspace, handoff, func(current *TeamHandoff) { current.QuietSent = true }); err != nil {
-				slog.Warn("stage: quiet receipt not saved", "board", event.board, "error", err)
+		if event.report == "" {
+			if handoff, found := event.engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == group.chat {
+				event.settle(handoff, true)
+			} else {
+				slog.Warn("stage: handoff unavailable for receipt", "board", event.board)
 			}
+		} else {
+			event.engine.exitMarkPosted("stage:"+group.chat, event.board, event.claim+string(event.stage))
 		}
-		event.engine.exitMarkPosted("stage:"+group.chat, event.board, event.claim+string(event.stage))
-		event.engine.exitMarkPosted("stage:last", event.board, group.chat)
-		slog.Info("stage: delivered", "chat", group.chat, "board", event.board, "stage", event.stage, "batch", len(sent))
+		slog.Info("stage: delivered", "chat", group.chat, "board", event.board, "stage", event.stage, "facts", event.facts, "batch", len(sent))
 	}
 }

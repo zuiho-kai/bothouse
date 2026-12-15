@@ -31,6 +31,12 @@ func TestWorkspaceStageEvidence3106(t *testing.T) {
 		"正在检查是否已复现问题":             "",
 		"在做：Bash echo '检查。问题已复现'": "",
 		"还没完成新旧版本对比":              "",
+		"新版已接管，11 项隔离回归通过。":       MsgStageEffective,
+		"独立实测通过后再交回。":             "",
+		"正在核对本机是否已安装":             "",
+		"「指纹变化已对上另一项安装记录。新版已接管」":  "",
+		"Bash echo 新版已接管，实测通过":    "",
+		"`本机已安装生效`":               "",
 	} {
 		if got := workspaceStage(input); got != want {
 			t.Errorf("%q: got %q, want %q", input, got, want)
@@ -151,29 +157,38 @@ func TestQuietNoticeOncePerHandoff3106(t *testing.T) {
 	}
 	handoff := engine.workspaceOpenHandoffs(workspace)[0]
 	watch := newHandoffWatch(engine)
-	check := func(elapsed time.Duration) {
+	check := func(elapsed time.Duration, background bool) {
 		now := handoff.At.Add(elapsed)
-		watch.postChatProgress(platform, workspace, handoff, watchProgressReal, false, now.Add(-time.Minute), now)
+		watch.postChatProgress(platform, workspace, handoff, watchProgressReal, background, now.Add(-time.Minute), now)
 		flushStages(group)
 	}
-	check(stageQuietAfter - time.Second)
+	check(stageQuietAfter, false)
+	dir := filepath.Join(engine.backgroundRunsDir(), "1215-130000-private-123")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeRunArtifact(t, dir, "session", workspace, time.Time{})
+	writeRunArtifact(t, dir, "pid", fmt.Sprint(os.Getpid()), time.Time{})
+	writeRunArtifact(t, dir, "cmd", "private", handoff.At.Add(time.Second))
+	writeRunArtifact(t, dir, "log", "疑似卡住：已跑 25 分钟，最近 21 分钟日志一点没长", time.Time{})
+	check(stageQuietAfter-time.Second, true)
 	platform.failSends = 1
-	check(stageQuietAfter)
+	check(stageQuietAfter, true)
 	if len(platform.sentTo(chat)) != 0 {
 		t.Fatal("early or failed notice reached chat")
 	}
-	check(2 * stageQuietAfter)
+	flushStages(group)
 	if !engine.workspaceOpenHandoffs(workspace)[0].QuietSent {
 		t.Fatal("missing handoff receipt after retry")
 	}
 	if err := os.WriteFile(filepath.Join(engine.dataDir, exitPostedFile), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	check(2 * time.Hour)
+	check(2*time.Hour, true)
 	engine.taskPoster().post(engine.ctx, platform, workspace, taskPostStage, "已完成新旧版本对照，/tmp/private")
 	flushStages(group)
 	posts := platform.sentTo(chat)
-	if len(posts) != 2 || !strings.Contains(posts[0], engine.i18n.T(MsgStageQuiet)) || !strings.Contains(posts[1], engine.i18n.T(MsgStageCompared)) || strings.Contains(strings.Join(posts, ""), "private") {
+	if len(posts) != 2 || !strings.Contains(posts[0], engine.i18n.T(MsgStageStalled)) || !strings.Contains(posts[1], engine.i18n.T(MsgStageCompared)) || strings.Contains(strings.Join(posts, ""), "private") {
 		t.Fatalf("quiet notice and new fact = %q", posts)
 	}
 }
@@ -191,8 +206,8 @@ func TestWorkspaceStageReview3106(t *testing.T) {
 	now := handoff.At.Add(stageQuietAfter)
 	watch.postChatProgress(platform, "discord:ws1", handoff, watchProgressReal, false, now.Add(-time.Minute), now)
 	flushStages(group)
-	if len(platform.sentTo(chat)) != 1 {
-		t.Fatal("missing quiet interval update")
+	if len(platform.sentTo(chat)) != 0 {
+		t.Fatal("routine work must not trigger an empty update")
 	}
 	exitByCommand(t, engine, exitWSKey, acceptBody)
 	flushStages(group)
@@ -202,7 +217,38 @@ func TestWorkspaceStageReview3106(t *testing.T) {
 	}
 	flushStages(group)
 	posts := platform.sentTo(chat)
-	if len(posts) != 3 || !strings.Contains(posts[1], engine.i18n.T(MsgStageReview)) || !strings.Contains(posts[2], engine.i18n.T(MsgStageRework)) || strings.Contains(strings.Join(posts, ""), "private") || strings.Contains(strings.Join(posts, ""), "已上线") {
+	if len(posts) != 2 || !strings.Contains(posts[0], engine.i18n.T(MsgStageReview)) || !strings.Contains(posts[1], engine.i18n.T(MsgStageRework)) || strings.Contains(strings.Join(posts, ""), "private") || strings.Contains(strings.Join(posts, ""), "已上线") {
 		t.Fatalf("review = %q", posts)
+	}
+}
+
+func TestWorkspaceStageMultipleFacts(t *testing.T) {
+	engine, platform, _, _ := heldFixture(t)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	group := stageGroup{engine.dataDir, chat}
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "test", 46); err != nil {
+		t.Fatal(err)
+	}
+	post := func(text string) {
+		engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, text)
+	}
+	post("修复已合并，现在装机并跑回归。")
+	post("指纹变化已对上另一项安装记录。\n新版已接管，11 项隔离回归通过。")
+	post("独立实测通过。\nBash cat /tmp/private")
+	flushStages(group)
+	post("修复已合并。已安装。回归通过了。实测通过。")
+	flushStages(group)
+	posts := platform.sentTo(chat)
+	if len(posts) != 1 {
+		t.Fatalf("expected one combined message: %q", posts)
+	}
+	for _, expected := range []MsgKey{MsgStageMerged, MsgStageEffective, MsgStageIndependentPass, MsgStageNeedReturn} {
+		if !strings.Contains(posts[0], engine.i18n.T(expected)) {
+			t.Fatalf("missing %s: %q", expected, posts)
+		}
+	}
+	if !strings.Contains(posts[0], "11") || strings.Contains(posts[0], "private") || strings.Contains(posts[0], engine.i18n.T(MsgStageReview)) {
+		t.Fatalf("wrong milestone: %q", posts)
 	}
 }

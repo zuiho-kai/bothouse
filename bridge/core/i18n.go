@@ -698,6 +698,19 @@ const (
 const (
 	MsgPublicAutoTitle        MsgKey = "MsgPublicAutoTitle"
 	MsgStageMerged            MsgKey = "MsgStageMerged"
+	MsgStageInstalled         MsgKey = "MsgStageInstalled"
+	MsgStageEffective         MsgKey = "MsgStageEffective"
+	MsgStageRegression        MsgKey = "MsgStageRegression"
+	MsgStageCounted           MsgKey = "MsgStageCounted"
+	MsgStageIsolated          MsgKey = "MsgStageIsolated"
+	MsgStageVerified          MsgKey = "MsgStageVerified"
+	MsgStageIndependentPass   MsgKey = "MsgStageIndependentPass"
+	MsgStageStalled           MsgKey = "MsgStageStalled"
+	MsgStageQueued            MsgKey = "MsgStageQueued"
+	MsgStageResumed           MsgKey = "MsgStageResumed"
+	MsgStageNeedEffect        MsgKey = "MsgStageNeedEffect"
+	MsgStageNeedCheck         MsgKey = "MsgStageNeedCheck"
+	MsgStageNeedReturn        MsgKey = "MsgStageNeedReturn"
 	MsgStageBuildFailed       MsgKey = "MsgStageBuildFailed"
 	MsgStageCheckFailed       MsgKey = "MsgStageCheckFailed"
 	MsgStageAuthorization     MsgKey = "MsgStageAuthorization"
@@ -711,7 +724,6 @@ const (
 	MsgStageDraftNavigation   MsgKey = "MsgStageDraftNavigation"
 	MsgStageNavigation        MsgKey = "MsgStageNavigation"
 	MsgDeployReports          MsgKey = "MsgDeployReports"
-	MsgStageQuiet             MsgKey = "MsgStageQuiet"
 	MsgStageReproduced        MsgKey = "MsgStageReproduced"
 	MsgStageCompared          MsgKey = "MsgStageCompared"
 	MsgStagePrepared          MsgKey = "MsgStagePrepared"
@@ -1470,14 +1482,26 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "ターンは終了しました。最終回答を確認してください。検収は未確認です。",
 		LangSpanish:            "Turno terminado; consulte la respuesta final. Aceptación pendiente.",
 	},
-	MsgStageMerged:        {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
-	MsgStageBuildFailed:   {LangEnglish: "Build failed. The build error needs fixing before another build.", LangChinese: "构建失败，需要修正报错后重新编译。"},
-	MsgStageCheckFailed:   {LangEnglish: "A check failed. The failing case needs fixing and another run.", LangChinese: "实测没通过，需要修正失败项再复测。"},
-	MsgStageAuthorization: {LangEnglish: "Access is required. Work can continue once access is granted.", LangChinese: "还缺登录授权，授权后才能继续。"},
-	MsgStageConnection:    {LangEnglish: "Connection failed. Work can continue once connectivity is restored.", LangChinese: "暂时连不上服务，恢复连接后才能继续。"},
-	MsgStageDraft:         {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
-	MsgStageBlocked:       {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
-	MsgStageReview:        {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
+	MsgStageMerged:          {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
+	MsgStageInstalled:       {LangEnglish: "Installed locally.", LangChinese: "已安装到本机。"},
+	MsgStageEffective:       {LangEnglish: "The new version is active locally.", LangChinese: "新版已在本机生效。"},
+	MsgStageRegression:      {LangEnglish: "Regression checks passed.", LangChinese: "回归检查已通过。"},
+	MsgStageCounted:         {LangEnglish: "%d checks passed.", LangChinese: "%d 项检查通过。"},
+	MsgStageVerified:        {LangEnglish: "The hands-on check passed.", LangChinese: "实测已通过。"},
+	MsgStageIndependentPass: {LangEnglish: "Independent hands-on verification passed.", LangChinese: "独立实测已通过。"},
+	MsgStageStalled:         {LangEnglish: "The background job has stopped producing output. Check its status before continuing.", LangChinese: "后台任务长时间没有新输出，需核对运行状态再继续。"},
+	MsgStageQueued:          {LangEnglish: "A new message is waiting for the previous session to release the channel. It will resume after release.", LangChinese: "新消息还在等上一轮释放频道，释放后会接着处理。"},
+	MsgStageResumed:         {LangEnglish: "Work has resumed. The next result is still pending.", LangChinese: "已恢复处理，下一步核对结果。"},
+	MsgStageNeedEffect:      {LangEnglish: "Local activation is not yet confirmed.", LangChinese: "还需确认本机是否生效。"},
+	MsgStageNeedCheck:       {LangEnglish: "Hands-on verification is still needed.", LangChinese: "还需核对实际使用效果。"},
+	MsgStageNeedReturn:      {LangEnglish: "The task still needs to be handed back.", LangChinese: "还需交回整项结果。"},
+	MsgStageBuildFailed:     {LangEnglish: "Build failed. The build error needs fixing before another build.", LangChinese: "构建失败，需要修正报错后重新编译。"},
+	MsgStageCheckFailed:     {LangEnglish: "A check failed. The failing case needs fixing and another run.", LangChinese: "实测没通过，需要修正失败项再复测。"},
+	MsgStageAuthorization:   {LangEnglish: "Access is required. Work can continue once access is granted.", LangChinese: "还缺登录授权，授权后才能继续。"},
+	MsgStageConnection:      {LangEnglish: "Connection failed. Work can continue once connectivity is restored.", LangChinese: "暂时连不上服务，恢复连接后才能继续。"},
+	MsgStageDraft:           {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
+	MsgStageBlocked:         {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
+	MsgStageReview:          {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
 	MsgWholeReport: {
 		LangChinese:            "整件任务已完成。%s\n之前：%s\n现在：%s\n验收：%s\n生效范围：%s",
 		LangEnglish:            "Task complete. %s\nBefore: %s\nNow: %s\nVerified: %s\nRollout: %s",
@@ -1514,7 +1538,7 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "稼働中のバージョン %s に反映済み\n%s\n変更の反映のみ確認しました。動作は別途検証が必要です。",
 		LangSpanish:            "Desplegado en la versión activa %s\n%s\nSolo se confirma la inclusión. El funcionamiento requiere una verificación aparte.",
 	},
-	MsgStageQuiet:      {LangEnglish: "At least 20 minutes have passed without a new confirmed result.", LangChinese: "已过 20 分钟，暂时没有可确认的新结果。"},
+	MsgStageIsolated:   {LangEnglish: "%d isolated regression checks passed.", LangChinese: "%d 项隔离回归通过。"},
 	MsgStageReproduced: {LangEnglish: "The problem was reproduced.", LangChinese: "已复现问题。"},
 	MsgStageCompared:   {LangEnglish: "The before-and-after comparison is complete.", LangChinese: "已完成改前改后的对照。"},
 	MsgStagePrepared:   {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},
