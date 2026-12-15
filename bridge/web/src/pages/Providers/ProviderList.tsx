@@ -630,6 +630,7 @@ function AgentConfigEditor({
           placeholder="model-name"
           baseUrl={config.base_url}
           apiKey={apiKey}
+          noFetch
         />
       </div>
       <div>
@@ -828,6 +829,7 @@ function ProviderFormModal({
                   baseUrl={form.base_url}
                   apiKey={form.api_key}
                   testid="gp-model"
+                  noFetch
                 />
                 <p className="mt-1 text-xs text-ink-mute">{t('globalProviders.form.modelHint')}</p>
               </div>
@@ -887,7 +889,7 @@ function ProviderFormModal({
           {/* Thinking */}
           <div>
             <label className="block text-sm font-medium text-ink-soft mb-1">
-              Thinking
+              {t('globalProviders.form.thinking')}
             </label>
             <select
               value={form.thinking || ''}
@@ -899,8 +901,8 @@ function ProviderFormModal({
               )}
             >
               <option value="">{t('globalProviders.form.thinkingDefault')}</option>
-              <option value="enabled">enabled</option>
-              <option value="disabled">disabled</option>
+              <option value="enabled">{t('globalProviders.form.thinkingEnabled')}</option>
+              <option value="disabled">{t('globalProviders.form.thinkingDisabled')}</option>
             </select>
           </div>
         </div>

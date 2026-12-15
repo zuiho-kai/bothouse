@@ -741,10 +741,13 @@
       "modelsHint": "/model コマンドで切り替え可能なモデル一覧",
       "agentTypes": "対応エージェント",
       "agentTypesHint": "空の場合はすべてのエージェントに対応",
+      "thinking": "思考モード",
+      "thinkingEnabled": "有効",
+      "thinkingDisabled": "無効",
       "thinkingDefault": "デフォルト（自動）",
       "perAgentHint": "エージェントごとに異なる Base URL やモデルを設定できます。",
       "defaultConfig": "デフォルト",
-      "baseUrl": "Base URL",
+      "baseUrl": "API アドレス（Base URL）",
       "codexWireApi": "Wire API"
     },
     "ccSwitch": {
