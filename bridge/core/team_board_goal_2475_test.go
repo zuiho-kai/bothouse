@@ -45,7 +45,8 @@ func TestReadyStepsOnlyWakeForExplicitLiveGoal(t *testing.T) {
 	step := teamTaskBoardItem{ID: 3, StepPending: true, StepGoal: 2, Chat: root.Chat}
 	check := func(want bool) {
 		t.Helper()
-		if dispatchReadySteps(engine, []teamTaskBoardItem{root, wait, step}) != want {
+		outer := teamTaskBoardItem{ID: 5, Goal: true, Chat: root.Chat, GoalSteps: []int{2, 3}}
+		if dispatchReadySteps(engine, []teamTaskBoardItem{outer, root, wait, step}) != want {
 			t.Fatalf("root=%+v wait=%+v step=%+v", root, wait, step)
 		}
 	}

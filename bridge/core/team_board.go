@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -156,6 +157,16 @@ func (e *Engine) runTeamBoard(gen uint64) {
 	}
 }
 
+func stepGroup(items []teamTaskBoardItem, step *teamTaskBoardItem) *teamTaskBoardItem {
+	for index := range items {
+		group := &items[index]
+		if group.ID == step.StepGoal && group.Goal && group.WholeTask && group.Chat == step.Chat && slices.Contains(group.GoalSteps, step.ID) {
+			return group
+		}
+	}
+	return nil
+}
+
 func dispatchReadySteps(lead *Engine, items []teamTaskBoardItem) bool {
 	var closed map[int]bool
 	var blocked map[int]bool
@@ -171,8 +182,8 @@ func dispatchReadySteps(lead *Engine, items []teamTaskBoardItem) bool {
 				delete(closed, active.ID)
 			}
 		}
-		parent := goalOfStepIn(items, item.ID)
-		if blocked[item.ID] || goalBlocked(parent) || parent.ID != item.StepGoal || !parent.WholeTask || parent.Chat != item.Chat ||
+		parent := stepGroup(items, &item)
+		if blocked[item.ID] || goalBlocked(parent) ||
 			blocked[parent.SplitAnchor] || !boardDepsClosed(item.DependsOn, closed, 0) || chatConnecting(lead, item.Chat) {
 			continue
 		}
