@@ -66,18 +66,59 @@ func TestMilestoneEvidenceAndRework(tester *testing.T) {
 }
 
 type milestoneTestPoster struct {
-	posts, edits, pins, alerts int
-	body                       string
+	posts, edits, pins, alerts, summaries int
+	body                                  string
 }
 
 func (poster *milestoneTestPoster) SetMilestoneConfirm(MilestoneConfirm) {}
 func (poster *milestoneTestPoster) PrepareTaskText(text string) []string { return []string{text} }
 func (poster *milestoneTestPoster) SendTaskTextPart(_ context.Context, chat, key, text string) (string, error) {
+	if chat == "discord:room" && strings.HasPrefix(key, "stage:goal-summary:") {
+		poster.summaries++
+		return "summary", nil
+	}
 	if chat != "discord:room" || !strings.Contains(text, "<@123>") || !strings.HasPrefix(key, "stage:milestone:") {
 		return "", nil
 	}
 	poster.alerts++
 	return "alert", nil
+}
+
+func TestMilestoneSummaryUsesWaitBinding(tester *testing.T) {
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Short: "目标", GoalSteps: []int{2, 3}}
+	kind := teamWaitExternal
+	items := []teamTaskBoardItem{
+		{ID: 2, Paused: "now", PauseWhy: "内部说明 ~/.private/file", WaitKind: &kind, WaitTask: []int{4, 5}, Dispatcher: "owner"},
+		{ID: 3, ReturnedAt: time.Now(), Short: "验收 /tmp/private"},
+	}
+	title, body, _, _ := milestoneDetails(goal, items, &milestoneCardState{}, NewI18n(LangChinese), time.Now())
+	if !strings.Contains(title, "等待验收") || strings.Contains(body, "private") || strings.Contains(body, "内部说明") || !strings.Contains(body, "#4, #5") || !strings.Contains(body, "owner 继续处理 #2") {
+		tester.Fatal(title, body)
+	}
+}
+
+func TestMilestoneSummaryCadenceAndBlocker(tester *testing.T) {
+	start := time.Unix(1000, 0)
+	goal := teamTaskBoardItem{ID: 1, Goal: true, Chat: "discord:room", Short: "目标", GoalSteps: []int{2}, Milestones: sampleMilestonePlan(start)}
+	items := []teamTaskBoardItem{{ID: 2, Chat: goal.Chat}}
+	engine := &Engine{i18n: NewI18n(LangChinese)}
+	engine.progressOn.Store(true)
+	poster := &milestoneTestPoster{}
+	state := milestoneCardState{Chat: goal.Chat}
+	refresh := func(elapsed time.Duration, expected int) {
+		tester.Helper()
+		if err := syncMilestoneCard(context.Background(), poster, engine, "room", goal, items, &state, start.Add(elapsed)); err != nil || poster.summaries != expected {
+			tester.Fatalf("at %v got %d summaries, want %d: %v", elapsed, poster.summaries, expected, err)
+		}
+	}
+	refresh(0, 0)
+	refresh(9*time.Minute, 0)
+	refresh(10*time.Minute, 1)
+	items[0].Paused, items[0].PauseWhy = "now", "等构建完成"
+	refresh(11*time.Minute, 2)
+	refresh(12*time.Minute, 2)
+	goal.UserPaused = true
+	refresh(time.Hour, 2)
 }
 func (poster *milestoneTestPoster) PinChannelBoard(context.Context, string, string) error {
 	poster.pins++

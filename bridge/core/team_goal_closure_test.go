@@ -7,6 +7,73 @@ import (
 	"time"
 )
 
+func TestGoalSplitStepStageRecovery(t *testing.T) {
+	engine, platform, store, step := heldFixture(t)
+	engine.agent = &acceptRestoreAgent{defaultModel: "worker", models: []ModelOption{{Name: "worker"}, {Name: "judge"}}}
+	SetDispatchTiers(engine, "worker", "judge", "", "worker")
+	now := time.Now()
+	step.StepGoal, step.GoalVersion, step.ClosureOriginal = 2, 1, "## 验收标准\n取证\n未验边界"
+	step.WS, step.WSWas, step.Reviewer = "", "discord:ws1", engine.name
+	step.Bound, step.ReturnedAt = now.Add(-time.Minute).Format(time.RFC3339Nano), now
+	group := teamTaskBoardItem{ID: 2, Goal: true, WholeTask: true, Chat: step.Chat, GoalSteps: []int{46, 47}, DependsOn: []int{46, 47}, ClosureOriginal: "整件核验"}
+	root := teamTaskBoardItem{ID: 1, Goal: true, Chat: step.Chat, GoalSteps: []int{2, 46, 47}, DependsOn: []int{2, 46, 47}, ClosureOriginal: "总目标", GoalVersion: 2}
+	stage := &pendingReport{Board: step.ID, Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: step.WSWas, Held: true, Batch: true, HeldBound: step.Bound, Kind: "report", Body: acceptBody, WorkModel: "worker", PassedBy: engine.name, Verdict: "已核实阶段", CreatedAt: now.Add(-time.Second), DeliveredAt: now, GoalPending: true}
+	stage.Key = reportKey(stage.Platform, stage.Chat, stage.Workspace, stage.Kind+"\x00"+step.Bound, step.ID, stage.Body)
+	root.Milestones = &milestonePlan{Version: 5, Reports: []string{stage.Key}, Items: []milestoneItem{{ID: 1, Target: 1, Op: "bool"}}}
+	writeReviewBoard(t, engine, root, group, *step)
+	stage.Closure = newGoalReceipt(engine, &root, stage)
+	stage.Closure.goalDecision = goalDecision{Result: "stage", Required: []string{"R1", "整体"}, Stages: map[string]string{"R1": "已有证据"}, Remaining: "整体"}
+	stage.Closure.Reviewer, stage.Closure.Coverage = "judge", stage.Verdict
+	if postedStepStage(engine, stage, step) {
+		t.Fatal("missing posted archive accepted")
+	}
+	if err := saveGoalReceipt(engine.team.dir, *stage.Closure); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := engine.rememberReportErr(stage); !added || err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*teamTaskBoardItem){func(item *teamTaskBoardItem) { item.GoalVersion++ }, func(item *teamTaskBoardItem) { item.Bound = "old" }, func(item *teamTaskBoardItem) { item.ReturnedAt = time.Time{} }, func(item *teamTaskBoardItem) { item.UserPaused = true }} {
+		stale := *step
+		change(&stale)
+		if postedStepStage(engine, stage, &stale) {
+			t.Fatal("stale stage reused")
+		}
+	}
+	for _, rows := range [][]teamTaskBoardItem{{root, group, *step}, {group, root, *step}} {
+		writeReviewBoard(t, engine, rows...)
+		own := newGoalReceipt(engine, step, stage)
+		if own.Board != step.ID || own.MilestoneGoal != root.ID || own.Original != step.ClosureOriginal || newGoalReceipt(engine, &group, stage).Board != group.ID {
+			t.Fatalf("step and whole review scopes conflated: %+v", own)
+		}
+	}
+	engine.recoverPendingReports(false)
+	engine.recoverPendingReports(true)
+	review := engine.heldReportFor(step.ID)
+	if review == nil || review.StageReport != stage.Key || review.Closure.Reviewer != "" || review.Closure.MilestoneGoal != 0 || len(store.List()) != 1 || finalGoalReady(engine.team.dir, step) {
+		t.Fatalf("expected exactly one unsigned step review: %+v", review)
+	}
+	engine.noteScheduledTurn(review.JobID, step.Chat)
+	engine.setTurnModel(step.Chat, "judge")
+	decision := &goalDecision{Result: "final", Required: []string{"R1", "R2"}, Stages: map[string]string{"R1": "取证完成"}}
+	if checkGoalDecision(engine, review, engine.name, step.Chat, "已核实", "", decision) == nil {
+		t.Fatal("partial stage counted as final")
+	}
+	decision.Stages["R2"] = "未验范围已核实"
+	if err := checkGoalDecision(engine, review, engine.name, step.Chat, "已核实", "", decision); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeGoalDecision(engine, review); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.deliverHeldReport(review.Key, "已核实", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(platform.sentTo(step.Chat)) != 0 || len(engine.boardItemByID(root.ID).Milestones.Reports) != 1 || finalGoalReady(engine.team.dir, &root) {
+		t.Fatal("supplement replayed the post, counted progress again or closed the parent")
+	}
+}
+
 func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	engine, platform, store, item := heldFixture(t)
 	agent := &acceptRestoreAgent{defaultModel: "worker", models: []ModelOption{{Name: "worker", Alias: "same"}, {Name: "unconfigured"}}}
@@ -23,10 +90,10 @@ func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	agent.models = append(agent.models, ModelOption{Name: "judge"})
 	item.UserPaused = true
 	writeReviewBoard(t, engine, *item)
-	engine.recoverGoalReview(*report, false)
+	recoverGoalReview(engine, *report, false)
 	item.UserPaused, item.Bound = false, "round-2"
 	writeReviewBoard(t, engine, *item)
-	engine.recoverGoalReview(*report, false)
+	recoverGoalReview(engine, *report, false)
 	if len(store.List()) != 0 {
 		t.Fatal("paused or replaced handoff was awakened")
 	}
@@ -40,7 +107,7 @@ func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	sweeps.Wait()
 	engine.recoverPendingReports(true)
 	jobs := store.List()
-	if len(jobs) != 1 || jobs[0].ID != report.JobID || jobs[0].ReportID != report.Key || jobs[0].Model != "judge" || !jobs[0].OwnerOnly || engine.staleGoalReview(jobs[0]) {
+	if len(jobs) != 1 || jobs[0].ID != report.JobID || jobs[0].ReportID != report.Key || jobs[0].Model != "judge" || !jobs[0].OwnerOnly || staleGoalReview(engine, jobs[0]) {
 		t.Fatalf("expected one bound independent review: %+v", jobs)
 	}
 	if saved := engine.heldReportFor(item.ID); saved.Exception != "" || saved.ReviewRetryAt.IsZero() || saved.Closure.Reviewer != "" || len(platform.sentTo(item.Chat)) != 0 {
@@ -48,7 +115,7 @@ func TestGoalDispatchTierReviewRecovery(t *testing.T) {
 	}
 	item.UserPaused = true
 	writeReviewBoard(t, engine, *item)
-	if !engine.staleGoalReview(jobs[0]) {
+	if !staleGoalReview(engine, jobs[0]) {
 		t.Fatal("queued review survived a user pause")
 	}
 }
@@ -76,10 +143,10 @@ func TestGoalReviewHandoverAfterRecovery(t *testing.T) {
 	engine.recoverPendingReports(false)
 	current := engine.heldReportFor(item.ID)
 	fresh := store.Get(current.JobID)
-	if fresh == nil || fresh.ID == prior.ID || fresh.Model != "judge" || !engine.staleGoalReview(prior) || engine.staleGoalReview(fresh) {
+	if fresh == nil || fresh.ID == prior.ID || fresh.Model != "judge" || !staleGoalReview(engine, prior) || staleGoalReview(engine, fresh) {
 		t.Fatalf("missing fresh independent review: %+v", fresh)
 	}
-	engine.finishGoalReviewTurn(prior)
+	finishGoalReviewTurn(engine, prior)
 	if storeGoalDecision(engine, before) == nil || engine.heldReportFor(item.ID).Exception != "" {
 		t.Fatal("old turn affected the replacement")
 	}
@@ -99,7 +166,7 @@ func TestGoalReviewHandoverAfterRecovery(t *testing.T) {
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}
-	engine.finishGoalReviewTurn(fresh)
+	finishGoalReviewTurn(engine, fresh)
 	store.MarkFired(fresh.ID, nil)
 	engine.recoverPendingReports(true)
 	assertHeldReportException(t, engine, item.ID, "acceptance_no_verdict")

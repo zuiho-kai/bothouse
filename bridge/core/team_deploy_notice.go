@@ -46,7 +46,7 @@ func (entry deployReport) included(changes map[string]string) bool {
 var bridgePull = regexp.MustCompile(`^https://github\.com/zuiho-kai/bothouse/pull/([1-9][0-9]*)$`)
 var reportedMerge = regexp.MustCompile("(?i)(?:合入提交|合并提交|mergeCommit|merge commit)[ ：:=`]*([0-9a-f]{7,40})\\b")
 
-func (e *Engine) trackDeployReport(item *teamTaskBoardItem, report pendingReport) {
+func trackDeployReport(e *Engine, item *teamTaskBoardItem, report pendingReport) {
 	if item == nil || item.Probe || report.Batch || report.Waiting || report.Rejected || report.Failed || report.Board <= 0 || item.ID != report.Board ||
 		item.Bound == "" || item.Bound != report.HeldBound || item.Chat != report.Platform+":"+report.Chat ||
 		e.dataDir == "" || !deployCommitRE.MatchString(CurrentCommit) {
@@ -88,7 +88,7 @@ func (e *Engine) trackDeployReport(item *teamTaskBoardItem, report pendingReport
 	}
 }
 
-func (e *Engine) announceDeployReports(commit string) {
+func announceDeployReports(e *Engine, commit string) {
 	if e.dataDir == "" || ProcessRetiring() {
 		return
 	}

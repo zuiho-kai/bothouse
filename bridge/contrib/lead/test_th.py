@@ -1,6 +1,6 @@
 """th 回归：任务文件缺节不派；派活上板、认领工作区、开工提示只给任务文件和一条交回命令；
 交回首行自动带任务号。桥是假脚本，任务板和数据目录都在临时目录里。"""
-import datetime, hashlib, json, subprocess, sys, tempfile, unittest
+import datetime, hashlib, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1028,6 +1028,42 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.goal_row(4).get('ws'), 'test:901')
         self.assertEqual(len(self.timers()), initial + 3)
 
+    def test_ready_keeps_original_routing_and_refreshes_sibling_version(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]['ask']['at']
+        plan = {'blocked': '确定列表接口分页大小', 'steps': [
+            {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]}
+        result = self.th('steps', '--id', nid, '--at', stamp, '--file', '-', stdin=json.dumps(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.th('again', nid, '分页大小 20').returncode, 0)
+        self.hooks("def pick_project(path, task):\n    return 'second'\n")
+        self.env['CC_PROJECT'] = 'other'
+        (self.root / 'pool.json').write_text(json.dumps({'pool': [{'id': '901', 'open': 0}]}))
+        result = self.th('ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for number in (1, 3):
+            step = self.goal_row(number)
+            self.assertEqual(step['dispatcher'], 'lead-proj')
+            self.assertFalse(step.get('executor'))
+            self.assertFalse(step.get('step_pending'))
+            self.assertTrue(step.get('ws'))
+
+    def test_automatic_step_inherits_fixed_worker_without_reassigning_owner(self):
+        self.hooks("def pick_project(path, task):\n    return 'second'\n")
+        _, nid = self.asked()
+        stamp = self.board()[0]['ask']['at']
+        plan = {'blocked': '确定列表接口分页大小', 'steps': [
+            {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]}
+        result = self.th('steps', '--id', nid, '--at', stamp, '--file', '-', stdin=json.dumps(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.env['CC_PROJECT'] = 'other'
+        (self.root / 'pool.json').write_text(json.dumps({'pool': [{'id': '901', 'open': 0}]}))
+        result = self.th('ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item = self.goal_row(3)
+        self.assertEqual((item['executor'], item['dispatcher']), ('second', 'lead-proj'))
+        self.assertTrue(item.get('ws'))
+
     def test_local_steps_stop_and_unknown_dependencies_survive_rescan(self):
         _, nid = self.asked()
         stamp = self.board()[0]['ask']['at']
@@ -1388,6 +1424,108 @@ class ThTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("机器@几点必关", r.stderr)
         self.assertEqual(self.board(), [])
+
+
+class DispatchUrgencyTest(unittest.TestCase):
+    """_dispatch：批准后的纯催办仍认批准；没批准、纯提问都不放宽（#3147）。"""
+
+    PLAN = ('[replying to 龙娘: 应该改成：\n'
+            '- 每 10 分钟主动汇总整体进度。\n'
+            '- 外部等待自动接续。]')
+    TASK = '实现整体进度每10分钟主动汇总和外部等待自动接续'
+    PUSH = '什么傻逼玩意，快速做啊，我10分钟内要看到做完'
+
+    @classmethod
+    def setUpClass(cls):
+        cls._saved = {key: os.environ.get(key) for key in
+                      ('BOTHOUSE_DATA_DIR', 'GATE_SETUP_DIR', 'CC_DATA_DIR', 'BOARD_DIR', 'CC_PROJECT')}
+        root = tempfile.mkdtemp(prefix='dispatch-urgency-')
+        for key in ('BOTHOUSE_DATA_DIR', 'GATE_SETUP_DIR', 'CC_DATA_DIR'):
+            os.environ[key] = root
+        os.environ['BOARD_DIR'] = os.path.join(root, 'team')
+        os.environ['CC_PROJECT'] = 'longniang'
+        sys.path.insert(0, str(HERE))
+        import _dispatch
+        cls.dispatcher = _dispatch
+
+    @classmethod
+    def tearDownClass(cls):
+        for key, value in cls._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    @staticmethod
+    def grams(value):
+        value = ''.join(ch for ch in value if ch.isalnum())
+        return {value[i:i + 2] for i in range(len(value) - 1)} if value else set()
+
+    @staticmethod
+    def task_text(*lines):
+        return ('## 用户原话\n' + '\n'.join(lines)
+                + '\n\n## 验收标准\n1. 做完\n\n## 停止条件\n交回\n')
+
+    def test_urgency_after_quick_approval_keeps_the_approved_plan(self):
+        words = '可以，快速去做'
+        self.assertTrue(self.dispatcher.is_approval(words))
+        turns = [(words, self.PLAN, 'longniang', ''), (self.PUSH, '', 'longniang', '')]
+        mode, source = self.dispatcher.check(
+            self.task_text(words, self.PUSH), self.TASK, turns, self.grams)
+        self.assertEqual(mode, 'execute')
+        self.assertIn('每 10 分钟主动汇总整体进度', source)
+
+    def test_urgency_without_an_approval_is_not_execution(self):
+        turns = [(self.PUSH, '', 'longniang', '')]
+        self.assertEqual(self.dispatcher.request_index(turns), 0)
+        with self.assertRaises(ValueError):
+            self.dispatcher.check(self.task_text(self.PUSH), self.TASK, turns, self.grams)
+
+    def test_system_injected_messages_are_not_human_turns(self):
+        data = Path(os.environ['CC_DATA_DIR'])
+        now = datetime.datetime.now().astimezone()
+
+        def event(text, user):
+            return dict(source='bridge', type='message', project='longniang', session_key='discord:1',
+                        time=now.isoformat(), text=text,
+                        data={'human': True, 'trigger': 'user', 'user': user})
+
+        events = [event('可以，快速去做', 'zuiho_kai')]
+        events += [event(f'（{user} 注入）重启前在做：上一轮', user)
+                   for user in ('timer', 'cron', 'system', 'bridge')]
+        (data / 'events.jsonl').write_text(
+            ''.join(json.dumps(item, ensure_ascii=False) + '\n' for item in events), encoding='utf-8')
+        turns = self.dispatcher.human_turns('discord:1', now - datetime.timedelta(minutes=5))
+        self.assertEqual([turn[0] for turn in turns], ['可以，快速去做'])
+
+    def test_approval_survives_several_followup_questions(self):
+        words = '可以，快速去做'
+        turns = [(words, self.PLAN, 'longniang', ''),
+                 ('做好没，在做没', '', 'longniang', ''),
+                 ('什么情况', '', 'longniang', ''),
+                 ('为什么，怎么避免，继续干', '', 'longniang', '')]
+        mode, source = self.dispatcher.check(
+            self.task_text(words, '做好没，在做没'), self.TASK, turns, self.grams)
+        self.assertEqual(mode, 'execute')
+        self.assertIn('每 10 分钟主动汇总整体进度', source)
+
+    def test_an_unrelated_old_approval_is_not_borrowed(self):
+        other = '[replying to 龙娘: 应该改成：把首页按钮改成大红色，字号加两号。]'
+        turns = [('可以', other, 'longniang', ''),
+                 ('为什么，怎么避免，继续干', '', 'longniang', '')]
+        with self.assertRaises(ValueError):
+            self.dispatcher.check(
+                self.task_text('可以', '为什么，怎么避免，继续干'), self.TASK, turns, self.grams)
+
+    def test_pure_questions_stay_read_only(self):
+        for words in ('你改了吗', '为什么还要我说'):
+            with self.subTest(words=words):
+                self.assertFalse(self.dispatcher.is_approval(words))
+                self.assertNotEqual(self.dispatcher.scope(words), 'execute')
+        self.assertEqual(self.dispatcher.scope('为什么还要我说'), 'read')
+        self.assertEqual(self.dispatcher.scope('你为什么还没改好'), 'read')
+        self.assertEqual(self.dispatcher.request_index([('你为什么还没改好', '', 'longniang', '')]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

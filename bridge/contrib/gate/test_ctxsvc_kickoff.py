@@ -1,6 +1,7 @@
 """开工那一轮按活本身匹配（kickoff_query / kickoff_boiler / in_prompt）：python3 -I contrib/gate/test_ctxsvc_kickoff.py"""
-import sys, tempfile, unittest
+import os, runpy, sys, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ctxsvc
@@ -38,14 +39,15 @@ class T(unittest.TestCase):
 
     def test_kickoff_of_th(self):
         # 提示照 contrib/lead/th 的 kickoff() 生成，那边改了措辞这里会红
-        src = (Path(__file__).resolve().parent.parent / "lead" / "th").read_text(encoding="utf-8")
-        ns = {}
-        exec(src[src.index("def kickoff("):src.index("def wake(")], ns)
+        gate = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as d:
+            env = dict(GATE_DIR=str(gate), GATE_SETUP_DIR=d, BOTHOUSE_DATA_DIR=d, BOARD_DIR=d)
+            with patch.dict(os.environ, env), patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
+                kickoff = runpy.run_path(str(gate.parent / "lead" / "th"))["kickoff"]
             f = Path(d) / "task.md"
             f.write_text(HANDOFF, encoding="utf-8")
             for again in ("", "字再大一点"):
-                q = ctxsvc.kickoff_query(ns["kickoff"]("石头短片返工", 7, str(f), HANDOFF, again))
+                q = ctxsvc.kickoff_query(kickoff("石头短片返工", 7, str(f), HANDOFF, again))
                 self.assertIsNotNone(q)
                 self.assertIn("石头短片返工", q)
                 self.assertIn("第一帧要能当封面", q)

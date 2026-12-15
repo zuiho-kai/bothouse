@@ -209,6 +209,8 @@ func readTeamTaskBoardFile(dir, name string) []teamTaskBoardItem {
 	return items
 }
 
+const teamBoardMaxRowBytes = 16 << 20
+
 // readTeamTaskBoardFileStrict loads <dir>/<name>; missing files yield nil, nil, while read/scan errors are returned.
 func readTeamTaskBoardFileStrict(dir, name string) ([]teamTaskBoardItem, error) {
 	if dir == "" {
@@ -224,7 +226,7 @@ func readTeamTaskBoardFileStrict(dir, name string) ([]teamTaskBoardItem, error) 
 	defer f.Close()
 	var items []teamTaskBoardItem
 	sc := bufio.NewScanner(f)
-	sc.Buffer(nil, 16<<20)
+	sc.Buffer(nil, teamBoardMaxRowBytes)
 	for sc.Scan() {
 		var it teamTaskBoardItem
 		if json.Unmarshal(sc.Bytes(), &it) == nil && it.ID > 0 {
