@@ -18,7 +18,7 @@ def human_turns(chat, start, *, with_identity=False):
     data = Path(os.environ.get('CC_DATA_DIR') or Path.home() / '.bothouse')
     bodies = {}
     turns = []
-    identity = None
+    identities = []
     for filename in ('events.jsonl.1', 'events.jsonl'):
         try:
             stream = (data / filename).open(encoding='utf-8')
@@ -56,8 +56,17 @@ def human_turns(chat, start, *, with_identity=False):
                 else:
                     reply, words = _source.reply_parts(body.strip())
                 turns.append((words.strip(), reply, event.get('project'), notice_topic(body) if not reply else ''))
-                identity = (chat, event.get('project'), event['time'], meta.get('user'), event.get('request_digest'))
-    return (turns, identity) if with_identity else turns
+                if with_identity:
+                    identities.append((chat, event.get('project'), event['time'], meta.get('user'), event.get('request_digest')))
+    if not with_identity:
+        return turns
+    if not turns:
+        return turns, None
+    index = request_index(turns)
+    identity = identities[index]
+    if any(entry[3] != identity[3] for entry in identities[index + 1:]):
+        raise ValueError('后续消息与批准人不同，不能沿用之前的批准')
+    return turns, identity
 
 
 APPROVAL = re.compile(r'(?:go|ok|做吧?|可以|行|好|上|搞|开工|继续|都做|就这么做)[。！! ]*', re.I)
@@ -70,6 +79,9 @@ NEGATIVE = re.compile(r'(?:不要|无需|不用|禁止|不许|不得|别|不|勿
 REUSE_PREFIX = re.compile(r'^(?:沿用|复用|参照|参考|按照|照着)[^，,：:；;！？!?]+[，,]\s*')
 REMINDER = re.compile(r'[，,]\s*(?:为什么|为啥|怎么)还(?:要|得|需要)我(?:再)?(?:说|催|提醒|确认)(?:一遍|一次)?[啊呀呢吗？?！!。\s]*$')
 BARE_REQUEST = re.compile(r'(?:请)?(?:你们?)?(?:直接|自动|赶紧|自己|现在|去)*(?:改|修|做|修改|修复|处理)(?:一下|好)?[呀啊吧！!]*')
+OBJECT_FIRST = re.compile(
+    r'(?P<subject>[\w./-]+?)[，,\s]*请?你们?(?:马上|现在|立刻|尽快|赶紧|直接|自己|亲自)+'
+    r'(?:去|来)?(?:修复|修改|修好|修|改|处理)(?:一下|好)?[。！!]*')
 DELIVERABLE = re.compile(
     r'^(?:请|你|帮我|给我|麻烦你|直接|\s)*(?:(?:帮|给|为)(?P<recipient>[\w· -]{1,24}?))?'
     r'(?:制作|生成|写|做)[^，,讨论]+(?:[，,]|$)')
@@ -103,6 +115,11 @@ def scope(words, approved=False):
         return 'read' if READ.search(own) else ''
     if re.search(r'^(?:转|摘录|引用|讨论|原文|对话|命令)[：:]|^[^\n：:]{1,24}[说问][：:，,]', own):
         return ''
+    command = OBJECT_FIRST.fullmatch(own) if own == words.strip() else None
+    if command and not QUESTION.search(own) and not re.search(
+            r'不|别|没|勿|禁止|暂|只|假如|如果|要是|建议|考虑|想|问|说|让|叫|等到|能否|可否|可以|已经|曾经|还是|或者',
+            command['subject']):
+        return 'execute'
     for clause in reversed(re.split(r'[。；\n]', imperative(own) or own)):
         clause = clause.strip()
         if not approved and NEGATIVE.search(clause):
@@ -134,10 +151,34 @@ def reply_body(reply):
 
 
 BADGE = re.compile(r'^\*[^*\n]*·[^*\n]*\*$')
+LIST_INTRO = re.compile(r'(?:^|[。！\n])\s*(应该改成|建议改成|建议如下|提议如下)[：:][ \t]*\n')
+ALTERNATIVES = re.compile(r'二选一|任选其一|选一个|选哪|互斥|或者|(?:^|\n)\s*(?:[-*•]\s*)?(?:选项|方案)?[ABＡＢ][.、．：:）)\s]')
+NUMBERED_HEADING = re.compile(r'^[*# \t]*[①-⑳]', re.M)
+
+
+def listed_proposal(body, intro):
+    if ALTERNATIVES.search(body) or re.search(r'先别|暂缓|不要执行|只讨论|仅供参考|```', body):
+        return ''
+    sections = NUMBERED_HEADING.split(body[intro.end():])
+    if not NUMBERED_HEADING.search(body[:intro.start()]):
+        sections = sections[:1]
+    bullets = []
+    for section in sections:
+        started = False
+        for line in section.splitlines():
+            if re.match(r'^\s*[-*•]\s+', line):
+                bullets.append(line.strip())
+                started = True
+            elif started and line.strip():
+                break
+    return '\n'.join([intro[1] + '：', *bullets]) if bullets else ''
 
 
 def proposal(reply):
     body = reply_body(reply)
+    intro = LIST_INTRO.search(body)
+    if intro:
+        return listed_proposal(body, intro)
     # 桥存的是整条被回复消息，模型尾注和代码围栏不是提议正文（#3141）。
     body = '\n'.join(line for line in body.splitlines()
                      if line.strip() not in ('```', '```text') and not BADGE.match(line.strip())).strip()
@@ -268,13 +309,22 @@ def is_approval(words):
                 or BARE_REQUEST.fullmatch(imperative(words)))
 
 
-def last_approval(turns):
-    """最近一次「真人只回了句批准」的下标；更早的批准不再算（#3141）。"""
+PROGRESS = re.compile(
+    r'(?:现在|目前|最新|整体|总体|这件事|这个|[^，,。？！!?\n]+结果)?(?:进度|进展|什么情况|怎么样了?|到哪了|好了没|做完了吗|做完没|有结果了吗)'
+    r'(?:呢|如何|怎么样了?|到哪了|了没)?[？?。！!\s]*')
+SELF_ASSIGNMENT = re.compile(r'(?:为什么你(?:排|派)[，,])?你(?:自己|亲自)做[啊吧]?(?:[，,](?:这种事情)?别让[他她]做)?[。！!]*')
+
+
+def request_index(turns):
     for index in range(len(turns) - 1, -1, -1):
-        words = turns[index][0] or ''
-        if words and is_approval(words):
+        words, _, project = turns[index][:3]
+        if not words or project != turns[-1][2] or CANCEL.search(words) or NEGATIVE.search(words):
+            break
+        if is_approval(words):
             return index
-    return -1
+        if not (PROGRESS.fullmatch(words) or SELF_ASSIGNMENT.fullmatch(words)):
+            break
+    return len(turns) - 1
 
 
 def check(text, task, turns, grams, short=''):
@@ -285,15 +335,9 @@ def check(text, task, turns, grams, short=''):
         raise ValueError('最新真人消息属于另一个接话角色')
     quote = _approve.section(text, _approve.QUOTE_SEC)
     head = imperative(latest)
-    # #3141：批准之后常还有一句进度追问（「回放结果怎么样」），批准不该因此作废。
-    # 只认最近一次批准；它之后有人喊停就不算。
-    at = last_approval(turns)
-    approval = turns[at] if at >= 0 else None
-    if approval is not None and at != len(turns) - 1 and any(
-            CANCEL.search(turn[0] or '') for turn in turns[at + 1:]):
-        approval = None
-    approved = approval is not None
-    source = proposal(approval[1]) if approved else (head or latest)
+    request = turns[request_index(turns)]
+    approved = is_approval(request[0])
+    source = proposal(request[1]) if approved else (head or latest)
     if approved and not source:
         raise ValueError('短答没有指向可核实的具体提议')
     if len(re.findall(r'^#+\s*用户原话\s*$', text, re.M)) != 1:
@@ -306,7 +350,7 @@ def check(text, task, turns, grams, short=''):
         if not line:
             continue
         if approved and _approve.ITEM.match(line):
-            if _approve.body_of(_approve.ITEM.match(line).group(2)) not in approval[1]:
+            if _approve.body_of(_approve.ITEM.match(line).group(2)) not in request[1]:
                 raise ValueError('提议不在这次回复引用的消息里')
             continue
         if line not in known and line.startswith('「') and line.endswith('」'):
@@ -314,19 +358,25 @@ def check(text, task, turns, grams, short=''):
         if line not in known:
             raise ValueError('用户原话含未核实的内容，请逐条照抄真人正文，内部建议另列')
         cited.append(line)
-    if not cited or cited[-1] != latest:
+    if not cited or (cited[-1] != latest and not (approved and cited[-1] == request[0])):
         raise ValueError('原话末条与所属频道最新真人正文不一致')
-    if approved and approval[0] not in cited:
+    if approved and request[0] not in cited:
         raise ValueError('被批准的那句话不在用户原话里，请照抄')
     mode = scope(source, approved)
     target = referenced_change(latest, reply, context[0] if context else '', task, grams) if not approved else None
     if target and not re.match(r'^(?:只读|调查|查明|核对|分析|看看)', task):
         mode, source = 'execute', latest + '\n指代对象：' + target
-    elif (target is not None and mode == 'execute') or not mode or not same_subject(source, task, grams):
+    elif not mode:
+        raise ValueError('没有识别到明确的执行或调查指令，请核对原话和被回复的提议')
+    elif (target is not None and mode == 'execute') or not same_subject(source, task, grams):
         raise ValueError('真人请求或被回复提议与派活内容不符，不能借用其他事项的同意')
+    if approved and LIST_INTRO.match(source):
+        clauses = re.split(r'(?:[，,；;。\n]|并且|并|顺便|同时|以及)\s*(?=' + ACTION.pattern + ')', task)
+        if any(not same_subject(source, clause, grams) for clause in clauses):
+            raise ValueError('派活包含未匹配到已批准清单的动作，请分开核对')
     check_allocation(source, '\n'.join((task, short or '', _approve.section(text, '验收标准'))))
     if mode == 'read':
-        request = task + '\n' + text.replace(quote, '', 1)
-        if not READ.search(task) or ACTION.search(NEGATIVE.sub('', request)):
+        draft = task + '\n' + text.replace(quote, '', 1)
+        if not READ.search(task) or ACTION.search(NEGATIVE.sub('', draft)):
             raise ValueError('只获准调查，任务标题和验收均不得要求修改')
     return mode, source

@@ -29,6 +29,20 @@ REPLY = '[replying to 龙娘: ' + PLAN + ']'
 TASK = '四组回放：双向扫描、板块相对强弱、二次入场，同批历史比净收益和回撤'
 
 
+LIST_REPLY = '''[replying to bot: 分两组处理。
+**① 怎么看进度？**
+现在只能查看单项。应该改成：
+- 每十分钟汇总项目进度。
+- 阻塞时通知负责人。
+
+**② 怎么继续？**
+现在需要人工接手。
+- 外部等待绑定唤醒条件。
+- 自动解除相互等待。
+
+旧的库存报表已经上线。]'''
+
+
 def grams(value):
     value = re.sub(r'[\s，。：；、,.:;（）()「」“”/#]+', ' ', (value or '').lower())
     out = set()
@@ -67,6 +81,47 @@ class DispatchTest(unittest.TestCase):
         mode, source = _dispatch.check(task_text('可以', '回放结果怎么样'), TASK, turns, grams)
         self.assertEqual(mode, 'execute')
         self.assertIn('板块相对强弱', source)
+
+    def test_expedited_approval_covers_both_lists_not_surrounding_prose(self):
+        words = '可以，快速去做'
+        turns = [(words, LIST_REPLY, 'longniang', '')]
+        for task in ('实现项目进度汇总', '修复外部等待，绑定唤醒条件'):
+            with self.subTest(task=task):
+                mode, source = _dispatch.check(task_text(words), task, turns, grams)
+                self.assertEqual(mode, 'execute')
+                self.assertIn('汇总项目进度', source)
+                self.assertIn('自动解除相互等待', source)
+                self.assertNotIn('库存报表', source)
+        for task in ('修改库存报表', '实现项目进度汇总并删除库存报表'):
+            with self.subTest(task=task), self.assertRaises(ValueError):
+                _dispatch.check(task_text(words), task, turns, grams)
+
+    def test_approval_does_not_choose_between_alternatives(self):
+        choices = '[replying to bot: 应该改成：\n- A. 实现项目进度汇总\n- B. 实现库存报表]'
+        for words, reply in [('可以，马上做', choices), ('可以，马上做？', LIST_REPLY),
+                             ('可以，先别做', LIST_REPLY), ('可以，快速去做', '')]:
+            with self.subTest(words=words), self.assertRaises(ValueError):
+                _dispatch.check(task_text(words), '实现项目进度汇总', [(words, reply, 'longniang')], grams)
+
+    def test_object_before_imperative_is_a_new_request(self):
+        words = '排班系统你马上自己去修'
+        turns = [('可以', REPLY, 'longniang'), (words, '', 'longniang')]
+        self.assertEqual(_dispatch.check(task_text(words), '修复排班系统', turns, grams), ('execute', words))
+        with self.assertRaises(ValueError):
+            _dispatch.check(task_text('可以', words), TASK, turns, grams)
+        for other in ('排班系统你能不能修', '排班系统你马上自己去修吗？', '排班系统你先别修',
+                      '如果排班系统你马上自己去修', '同事说排班系统你马上自己去修', '「排班系统你马上自己去修」'):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                _dispatch.check(task_text(other), '修复排班系统', [(other, '', 'longniang')], grams)
+
+    def test_progress_only_preserves_the_original_task_file(self):
+        turns = [('可以', REPLY, 'longniang'), ('进度怎么样了？', '', 'longniang')]
+        self.assertEqual(_dispatch.check(task_text('可以'), TASK, turns, grams)[0], 'execute')
+        for followup in ('先别做', '只做第一组', '修改库存报表', '先停一下，进度怎么样'):
+            with self.subTest(followup=followup), self.assertRaises(ValueError):
+                _dispatch.check(task_text('可以'), TASK, turns + [(followup, '', 'longniang')], grams)
+        with self.assertRaises(ValueError):
+            _dispatch.check(task_text('可以'), TASK, [('可以', REPLY, 'other'), turns[-1]], grams)
 
     def test_an_explicit_stop_after_the_approval_voids_it(self):
         turns = [('可以', REPLY, 'longniang', ''),

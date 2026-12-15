@@ -155,7 +155,7 @@ def approve_or_die(path, text, chat, task, short=None):
         mode, source = _dispatch.check(text, task, turns, _grams, short)
     except ValueError as error:
         die(f"任务文件 {path} 不收：{error}", EXIT_CONFIG)
-    why = _approve.check(text, [turns[-1][1]])
+    why = _approve.check(text, [turns[_dispatch.request_index(turns)][1]])
     if why:
         die(f"任务文件 {path} 不收：{why}", EXIT_CONFIG)
     boundary = ("仅限只读调查，不得执行修改。" if mode == 'read' else "仅限已确认事项。") + "本次依据：" + source
