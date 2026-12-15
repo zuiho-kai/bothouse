@@ -2,8 +2,12 @@ package discord
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/chenhg5/cc-connect/core"
@@ -31,6 +35,11 @@ func (p *Platform) SendTaskTextPart(ctx context.Context, target, key, text strin
 	// No interaction fallback, routing rewrite or SDK rate-limit retry: this
 	// part belongs to its persisted target and has exactly one sending owner.
 	ch := rc.targetChannelID()
+	whole := strings.HasPrefix(key, "whole:")
+	if whole {
+		digest := sha256.Sum256([]byte(ch + "\x00" + key))
+		ctx = context.WithValue(ctx, messageNonceKey{}, hex.EncodeToString(digest[:12]))
+	}
 	msg, err := p.session.ChannelMessageSendComplex(ch, &discordgo.MessageSend{
 		Content:         text,
 		AllowedMentions: p.outboundAllowedMentions(ctx, ch, true),
@@ -55,6 +64,15 @@ func (p *Platform) SendTaskTextPart(ctx context.Context, target, key, text strin
 			return "", core.ErrTaskTextRejected
 		}
 		return "", err
+	}
+	if whole {
+		if msg == nil || msg.ChannelID == "" || msg.ChannelID != ch {
+			return "", errors.New("discord: whole task receipt missing or from a different channel")
+		}
+		id, err := strconv.ParseUint(msg.ID, 10, 64)
+		if err != nil || id == 0 {
+			return "", errors.New("discord: invalid whole task message ID")
+		}
 	}
 	if msg == nil {
 		return "", nil
