@@ -1005,8 +1005,10 @@ def milestone_draft(raw):
         sys.exit('需要 3 到 6 个可核对的里程碑')
     items = []
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {'name', 'current', 'op', 'target'}:
+        if not isinstance(row, dict) or set(row) - {'evidence'} != {'name', 'current', 'op', 'target'}:
             sys.exit('每项写 name、current、op、target')
+        if 'evidence' in row and (not isinstance(row['evidence'], str) or not row['evidence'].strip()):
+            sys.exit('已有成果须附实际核验依据')
         name, op = row['name'], row['op']
         if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or not name.isprintable()
                 or any(item['name'] == name.strip() for item in items)):
@@ -1016,7 +1018,12 @@ def milestone_draft(raw):
                 or not math.isfinite(value) for value in values) or (op == 'bool' and any(value not in (0, 1) for value in values)):
             sys.exit('op 用 gte（至少）、lte（至多）或 bool（否 0、是 1），当前值和目标值须为有效数字')
         items.append(dict(row, name=name.strip(), id=len(items) + 1))
-    return {'version': time.time_ns(), 'items': items}
+    draft = {'version': time.time_ns(), 'items': items}
+    if any(item.get('evidence') for item in items):
+        draft['achieved'] = sum(1 for item in items if item.get('evidence') and
+                                {'gte': item['current'] >= item['target'], 'lte': item['current'] <= item['target'],
+                                 'bool': item['current'] == item['target']}[item['op']])
+    return draft
 
 
 def propose_milestones(gid, raw, chat):
@@ -2853,8 +2860,8 @@ def _protected(item):
 
 def _check_closure_locked(hit, cur):
     plan = hit.get('milestones')
-    if plan and (not plan.get('confirmed_by') or plan.get('achieved') != len(plan['items'])):
-        sys.exit('目标里程碑尚未确认或未全部达标，不能收口')
+    if plan and (plan.get('achieved') != len(plan['items']) or not plan.get('confirmed_by') and not all(item.get('evidence') for item in plan['items'])):
+        sys.exit('目标里程碑尚未全部核实达标，不能收口')
     if hit.get('step_pending'):
         sys.exit('排队步骤还没有执行，不能收口')
     if not _protected(hit):
