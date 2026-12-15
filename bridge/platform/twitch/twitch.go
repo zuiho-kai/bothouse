@@ -52,6 +52,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		}
 	}
 	room.Reconnect = true
+	room.Broadcast, _ = opts["cc_livestream_broadcast"].(livestream.Broadcast)
 	return livestream.NewRoom(src, room), nil
 }
 

@@ -105,6 +105,12 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 
 详细说明：[docs/connect-discord-feishu.md](docs/connect-discord-feishu.md) 第 3 节；人用浏览器向导时直接运行 `bothouse`。
 
+## Set up YouTube Live
+
+Use **Connected apps → YouTube Live** to attach a broadcast to an existing role. The user can enter the YouTube Data API key in the setup form. For terminal setup, run `bothouse secret ask --name youtube-live --desc "YouTube Data API key for livestream chat"` and reference the name with `--api-key-secret youtube-live`. Ask for the role, the broadcast link, and which viewers to admit.
+
+Run `bothouse module add youtube --project <role> --broadcast <link> --allow-from <viewers> --api-key-secret youtube-live --dry-run`. On `ok: true`, repeat without `--dry-run` and restart Bothouse. `youtube.code: waiting_for_stream` means the scheduled broadcast passed validation. [YouTube Live setup guide](docs/platforms/youtube.md)
+
 ## 用户说「装进 DSH」「在 DSH 频道里 @ 成员」
 
 DSH 桌面版或网页版用户，**两条命令就是全部**：不用 clone、不用读别的文档、不用 Discord token、不用起 bothouse 服务（频道跑在 DSH 进程里）。

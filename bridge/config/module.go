@@ -28,6 +28,7 @@ var ModulePlatformTypes = map[string][]string{
 	"feishu":    {"feishu", "lark"},
 	"cloud_web": {"cloud_web"},
 	"twitch":    {"twitch"},
+	"youtube":   {"youtube"},
 }
 
 // ModuleState is one module as config.toml has it.

@@ -41,7 +41,7 @@ Guide: docs/connect-discord-feishu.md in the bothouse repo.
 
 const setupApplyFields = `
 Request JSON (only the fields marked REQUIRED must be given; everything else has a default):
-  platform           "discord" (default) | "feishu" | "lark" | "cloud_web" | "qq" (NapCat / OneBot 11) | "twitch"
+  platform           "discord" (default) | "feishu" | "lark" | "cloud_web" | "qq" (NapCat / OneBot 11) | "twitch" | "youtube"
                      "cloud_web" is a self-hosted platform (e.g. the role-household hub).
   twitch.client_id   App Client ID (or saved ID or TWITCH_CLIENT_ID).
   twitch.channel     Twitch login or channel URL. Blank keeps the saved channel or uses your own.
@@ -49,6 +49,11 @@ Request JSON (only the fields marked REQUIRED must be given; everything else has
   twitch.oauth_id    Browser sign-in reference. Select one existing role via roles[].reuse_project.
   twitch.client_secret_name  Name stored with bothouse secret ask for a Confidential app.
   twitch.access_token_name   Name of a stored user token with user:read:chat. TWITCH_ACCESS_TOKEN also works.
+  youtube.channel_id broadcaster channel ID for automatic discovery.
+  youtube.broadcast  livestream link or video ID, which takes precedence over channel_id.
+                     Use one roles[].reuse_project and omit append_only.
+  youtube.api_key_secret  name of a key saved with bothouse secret ask. If omitted, uses the saved key or YOUTUBE_API_KEY.
+  youtube.allow_from comma-separated @handles, channel IDs, or "all". Blank keeps the saved allowlist.
   language           reply language of the bots: "zh" | "en" | "ja" (any language code works) — ask the user.
                      Not given: this machine's locale (LANG); the
                      result says which (roles[].reply_language / reply_language_from + a

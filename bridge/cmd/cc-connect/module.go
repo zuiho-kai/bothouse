@@ -24,10 +24,10 @@ import (
 
 // moduleOrder is the order `module list` shows; "dsh" is not a config.toml platform but a plugin
 // installed into DSH (core/setup_dsh_platform.go).
-var moduleOrder = []string{"qq", "discord", "feishu", "dsh", "cloud_web", "twitch"}
+var moduleOrder = []string{"qq", "discord", "feishu", "dsh", "cloud_web", "twitch", "youtube"}
 
 var moduleLabels = map[string]string{
-	"qq": "QQ", "discord": "Discord", "feishu": "飞书 / Lark", "dsh": "DSH", "cloud_web": "自建平台", "twitch": "Twitch",
+	"qq": "QQ", "discord": "Discord", "feishu": "飞书 / Lark", "dsh": "DSH", "cloud_web": "自建平台", "twitch": "Twitch", "youtube": "YouTube Live",
 }
 
 // moduleFlags are what `module add` takes; each platform reads its own.
@@ -45,6 +45,9 @@ type moduleFlags struct {
 	clientID         string
 	clientSecretName string
 	accessTokenName  string
+	broadcast        string
+	channelID        string
+	apiKeySecret     string
 	lang             string
 	dryRun           bool
 }
@@ -54,7 +57,7 @@ type moduleFlags struct {
 func (f moduleFlags) given() bool {
 	return f.wsURL != "" || f.token != "" || f.allowFrom != "" || f.guild != "" || f.channel != "" ||
 		f.appID != "" || f.appSecret != "" || f.url != "" || f.name != "" || f.project != "" || f.clientID != "" ||
-		f.clientSecretName != "" || f.accessTokenName != "" || f.dryRun
+		f.clientSecretName != "" || f.accessTokenName != "" || f.broadcast != "" || f.channelID != "" || f.apiKeySecret != "" || f.dryRun
 }
 
 func printModuleUsage() {
@@ -68,7 +71,7 @@ Platforms are optional modules: only the ones in config.toml start.
   disable <platform>    Stop a platform; its settings stay in config.toml (add turns it back on).
                         Takes no parameters and no --dry-run: it only marks the section disabled
 
-Platforms: qq, discord, feishu, dsh, cloud_web (自建平台), twitch.
+Platforms: qq, discord, feishu, dsh, cloud_web (自建平台), twitch, youtube.
 
 Parameters of add (non-interactive: missing ones are printed as JSON, nothing is written, exit code 1):
   qq        --ws-url <ws://…> --token <token> --allow-from <QQ numbers|*>
@@ -78,6 +81,9 @@ Parameters of add (non-interactive: missing ones are printed as JSON, nothing is
   twitch    --project <existing role> [--client-id <app ID>] [--channel <Twitch login or URL>]
             [--allow-from <viewer logins, IDs, broadcaster, or all>] [--client-secret-name <name>]
             [--access-token-name <name>]. Names refer to values stored with bothouse secret ask.
+  youtube   --project <existing role> (--channel-id <broadcaster ID> | --broadcast <YouTube URL or video ID>)
+            [--allow-from <@handles, channel IDs, or all>]
+            [--api-key-secret <name from bothouse secret ask>]; otherwise uses the saved key or YOUTUBE_API_KEY.
   dsh       install or enable the DSH plugin in profile web; --lang and --dry-run are supported
   All of them: [--lang <zh|en|ja|…>] [--dry-run] (writes nothing). The result is the same JSON
   as ` + "`bothouse setup apply`" + `.
@@ -98,7 +104,7 @@ func runModule(args []string) {
 	var f moduleFlags
 	fs.StringVar(&f.wsURL, "ws-url", "", "qq: NapCat / OneBot forward WebSocket (default "+core.QQDefaultWSURL+")")
 	fs.StringVar(&f.token, "token", "", "qq, discord, cloud_web: access / bot token")
-	fs.StringVar(&f.allowFrom, "allow-from", "", "qq: QQ numbers (* = anyone); discord: user IDs; twitch: audience")
+	fs.StringVar(&f.allowFrom, "allow-from", "", "qq: QQ numbers (* = anyone); discord: user IDs; twitch and youtube: viewer allowlist")
 	fs.StringVar(&f.guild, "guild", "", "discord: server ID")
 	fs.StringVar(&f.channel, "channel", "", "discord: default chat channel ID; twitch: channel login or URL")
 	fs.StringVar(&f.appID, "app-id", "", "feishu: app ID (from `bothouse feishu setup`)")
@@ -109,6 +115,9 @@ func runModule(args []string) {
 	fs.StringVar(&f.clientID, "client-id", "", "twitch: app Client ID (or TWITCH_CLIENT_ID)")
 	fs.StringVar(&f.clientSecretName, "client-secret-name", "", "twitch: client secret name from bothouse secret ask")
 	fs.StringVar(&f.accessTokenName, "access-token-name", "", "twitch: user access token name from bothouse secret ask")
+	fs.StringVar(&f.broadcast, "broadcast", "", "youtube: livestream URL or video ID")
+	fs.StringVar(&f.channelID, "channel-id", "", "youtube: broadcaster channel ID for automatic discovery")
+	fs.StringVar(&f.apiKeySecret, "api-key-secret", "", "youtube: name of a key saved with bothouse secret ask")
 	fs.StringVar(&f.lang, "lang", "", "reply language of the bots (zh|en|ja|…; default: system locale)")
 	fs.BoolVar(&f.dryRun, "dry-run", false, "validate and print the plan without writing")
 	_ = fs.Parse(args[1:])
@@ -290,6 +299,13 @@ func moduleAddRequest(mod string, f moduleFlags, dataDir string) (core.WizardReq
 			ClientID: f.clientID, ClientSecretName: f.clientSecretName, AccessTokenName: f.accessTokenName,
 			Channel: f.channel, AllowFrom: f.allowFrom,
 		}
+	case "youtube":
+		if f.channelID == "" {
+			need(f.broadcast, "youtube.broadcast", "--broadcast", "YouTube livestream link or video ID, or use --channel-id")
+		}
+		need(f.project, "roles[0].reuse_project", "--project", "existing role to connect to this broadcast")
+		req.AppendOnly = false
+		req.YouTube = &core.WizardYouTube{Broadcast: f.broadcast, ChannelID: f.channelID, APIKeySecret: f.apiKeySecret, AllowFrom: f.allowFrom}
 		req.Roles = []core.WizardRole{{ReuseProject: f.project}}
 	case "qq":
 		// ws_url has a default and the NapCat token may be unset; allow_from has none: an empty

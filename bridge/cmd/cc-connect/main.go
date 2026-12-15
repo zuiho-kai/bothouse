@@ -1263,6 +1263,9 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		}
 		opts["cc_data_dir"] = cfg.DataDir
 		opts["cc_project"] = proj.Name
+		if pc.Type == "twitch" || pc.Type == "youtube" {
+			opts["cc_livestream_broadcast"] = configuredLivestreamBroadcast(opts)
+		}
 		if pc.Type == "twitch" {
 			opts["cc_save_twitch_refresh_token"] = func(previous, next string) error {
 				return config.SaveTwitchRefreshToken(proj.Name, previous, next)
@@ -1958,7 +1961,7 @@ Commands:
   web                Open the web admin (with no bots configured yet: the setup wizard)
   pet                Desktop pet on/off: dsh-pet's always-on-top window, driven by role events
 
-  module             Platforms as optional modules (qq, discord, feishu, dsh, cloud_web)
+  module             Platforms as optional modules (qq, discord, feishu, dsh, cloud_web, twitch, youtube)
     list             Which platforms are enabled / disabled / not configured
     add <platform>   Turn a platform back on, or show how to add it
     disable <platform>  Stop a platform, keeping its settings

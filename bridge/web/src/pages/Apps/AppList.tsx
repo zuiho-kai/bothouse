@@ -60,7 +60,7 @@ export default function AppList() {
   };
 
   const wizard = wizardTexts(i18n.language);
-  const hints = { qq: wizard.qqDesc, discord: wizard.discordDesc, feishu: wizard.feishuDesc, dsh: wizard.dshDesc, twitch: T.twitchHint };
+  const hints = { qq: wizard.qqDesc, discord: wizard.discordDesc, feishu: wizard.feishuDesc, dsh: wizard.dshDesc, twitch: T.twitchHint, youtube: T.youtubeHint };
 
   return (
     <div className="space-y-5 animate-fade-in" data-testid="apps-page">
@@ -117,7 +117,7 @@ export default function AppList() {
                       </p>
                     </div>
                   </div>
-                  {m.state === 'disabled' && m.name !== 'twitch' ? null : (
+                  {m.state === 'disabled' && m.name !== 'twitch' && m.name !== 'youtube' ? null : (
                     <Link
                       to={m.add_path}
                       data-testid={`app-${m.name}-add`}
@@ -125,7 +125,7 @@ export default function AppList() {
                         ? 'shrink-0 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white transition-colors duration-base hover:bg-accent-dim dark:text-black yellow:text-gray-900'
                         : 'shrink-0 rounded-control bg-surface-sunken px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors duration-base hover:bg-accent-wash hover:text-ink'}
                     >
-                      {m.state === 'not_configured' ? T.add : (m.name === 'dsh' || m.name === 'twitch') ? T.dshConfigure : T.addAnother}
+                      {m.state === 'not_configured' ? T.add : (m.name === 'dsh' || m.name === 'twitch') ? T.dshConfigure : m.name === 'youtube' ? T.changeBroadcast : T.addAnother}
                     </Link>
                   )}
                 </div>
