@@ -28,6 +28,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	}
 	var req struct {
 		Closure      *goalDecision `json:"closure"`
+		Session      string        `json:"session"`
 		Board        int           `json:"board"`
 		Action       string        `json:"action"`
 		Verdict      string        `json:"verdict"`
@@ -95,7 +96,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		// or hands the decision to someone else cannot close the task. Refuse before the verdict is
 		// recorded, so the lead's turn must finish the check, ask the question or send the work back.
 		if rec != nil && rec.Closure != nil {
-			if err := checkGoalDecision(owner, rec, req.By, req.Verdict, req.Unverified, req.Closure); err != nil {
+			if err := checkGoalDecision(owner, rec, req.By, req.Session, req.Verdict, req.Unverified, req.Closure); err != nil {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
 			}
@@ -136,7 +137,11 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if len(engines) > 0 {
-		recordTaskVerdict(engines[0].dataDir, req.Board, req.Action, storedVerdict, time.Now())
+		action := req.Action
+		if action == "pass" && rec != nil && rec.Closure != nil && rec.Closure.Result == "stage" {
+			action = "stage"
+		}
+		recordTaskVerdict(engines[0].dataDir, req.Board, action, storedVerdict, time.Now())
 	}
 	if rec == nil {
 		http.Error(w, "no text report of this board item is waiting for the lead's acceptance", http.StatusNotFound)
@@ -169,7 +174,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				// user already had back for rework (agentm #35 11-10 07:16; contrib/gate/board.py accepted).
 				// A progress report on a task waiting outside (#1378) leaves the item parked: it comes back by itself.
 				if rc.Closure != nil {
-					err = finishGoalReport(owner, rc)
+					err = finishGoalReport(owner, rk)
 				} else if rc.Waiting || rc.Batch {
 					slog.Info("report accept: progress posted; task remains open", "board_item", rc.Board, "batch", rc.Batch)
 				} else if out, cerr := owner.runLeadScript(rc.Platform+":"+rc.Chat, "board", "accepted", strconv.Itoa(rc.Board)); cerr != nil {

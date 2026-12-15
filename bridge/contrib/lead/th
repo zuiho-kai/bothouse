@@ -435,7 +435,7 @@ def fuse(nid, cmd, words, user):
 
 def closure_original(path, text, boundary):
     notes = text.split('## ' + _source.SOURCE, 1)[0].rstrip()
-    if any(not section(notes, heading) for heading in NEED):
+    if any(not re.search(rf'(?ms)^##[ \t]+{re.escape(heading)}[ \t]*\n(.*?)(?=^##[ \t]|\Z)', notes) for heading in NEED):
         die('无法锁定目标，原交接缺少用户原话或验收标准', EXIT_CONFIG)
     parts = [notes, '## 授权边界\n' + (boundary or '原交接未单列授权，按用户原话执行')]
     attachment = Path(_source.dump_path(path))

@@ -84,7 +84,7 @@ func goalReviewJob(engine *Engine, job *TimerJob) bool {
 }
 
 func goalBlocked(item *teamTaskBoardItem) bool {
-	return item == nil || item.DoneAt != "" || item.UserPaused || item.Halted || item.Paused != "" || item.PauseReq != "" || item.Backlog != "" || item.Ask != nil || item.ReleaseHold != nil || item.AwaitDeploy != nil || item.WaitEvent || item.WaitUntil != 0 || len(item.WaitTask) != 0 || item.WaitKind != nil && *item.WaitKind != ""
+	return item == nil || item.DoneAt != "" || item.ReviewRejected != "" || item.UserPaused || item.Halted || item.Paused != "" || item.PauseReq != "" || item.Backlog != "" || item.Ask != nil || item.ReleaseHold != nil || item.AwaitDeploy != nil || item.WaitEvent || item.WaitUntil != 0 || len(item.WaitTask) != 0 || item.WaitKind != nil && *item.WaitKind != ""
 }
 
 func newGoalReceipt(engine *Engine, item *teamTaskBoardItem, report *pendingReport) *goalReceipt {
@@ -127,8 +127,31 @@ func readGoalReceipt(dir string, board int) (*goalReceipt, error) {
 	return &receipt, nil
 }
 
+func goalClauses(original string) map[string]string {
+	clauses := map[string]string{}
+	inside := false
+	for _, line := range strings.Split(original, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "## ") {
+			if inside {
+				break
+			}
+			inside = strings.TrimSpace(line[3:]) == "验收标准"
+			continue
+		}
+		if inside && line != "" && !strings.HasPrefix(line, "###") {
+			clauses[fmt.Sprintf("R%d", len(clauses)+1)] = line
+		}
+	}
+	if len(clauses) == 0 {
+		clauses["R1"] = original
+	}
+	return clauses
+}
+
 func goalReviewPrompt(engine *Engine, report *pendingReport, check string) string {
 	receipt := report.Closure
+	clauses, _ := json.Marshal(goalClauses(receipt.Original))
 	previous, _ := readGoalReceipt(taskBoardDir(engine), receipt.Board)
 	var history string
 	if previous != nil {
@@ -139,10 +162,12 @@ func goalReviewPrompt(engine *Engine, report *pendingReport, check string) strin
 锁定的原始要求和授权边界：%q
 经核实的用户后续改口（依时间顺序）：%q
 前次阶段记录：%s
+原始条款编号：%s
+required 必须包含每一个原始条款编号（如 R1）及适用阶段。终验时 stages 按相同编号给证据。仅用户明确改口可改变要求，仍须逐条写清改口原话及对应成果。一般补充不豁免旧要求。
 交回材料：%q
 程序核到：%q
 逐项核对用户原话和真实入口证据。工作区本次范围、验收人声明不能豁免必达结果。按原话列出全部适用阶段（如开发、合入、上线、实际可用），仅要方案或本地样品时只列对应阶段。required 写全部必达项，stages 只写已核实的逐项证据，remaining 写缺口。缺证据不算通过。
-阶段通过用 th ok %d "逐条覆盖情况及证据" --closure '{"result":"stage","required":["阶段名","必达项"],"stages":{"阶段名":"证据"},"remaining":"未达项"}'。仅当全部必达项均有证据时用 final 且 remaining 为空字符串。交付不实或需返工用 th no %d "具体缺口"。系统负责投递、续办和关单，不要自行再派或关单。`, leadAcceptMark, receipt.Board, report.Board, receipt.Original, receipt.Changes, history, truncateRelayMore(engine.dataDir, "workspace-report", report.Body, chatLeadWakeLimit), check, report.Board, report.Board)
+阶段通过用 th ok %d "逐条覆盖情况及证据" --closure '{"result":"stage","required":["R1","阶段名","必达项"],"stages":{"阶段名":"证据"},"remaining":"未达项"}'。仅当全部必达项均有证据时用 final 且 remaining 为空字符串。交付不实或需返工用 `+reworkCommand+`。系统负责投递、续办和关单，不要自行再派或关单。`, leadAcceptMark, receipt.Board, report.Board, receipt.Original, receipt.Changes, history, clauses, truncateRelayMore(engine.dataDir, "workspace-report", report.Body, chatLeadWakeLimit), check, report.Board, report.Board)
 }
 
 func (decision goalDecision) validate(previous *goalReceipt) error {
@@ -172,7 +197,7 @@ func (decision goalDecision) validate(previous *goalReceipt) error {
 	return errors.New("阶段验收须写未达项，最终验收不能有未达项")
 }
 
-func checkGoalDecision(owner *Engine, report *pendingReport, by, verdict, unverified string, decision *goalDecision) error {
+func checkGoalDecision(owner *Engine, report *pendingReport, by, caller, verdict, unverified string, decision *goalDecision) error {
 	receipt := *report.Closure
 	if decision == nil || report.Failed || !receipt.current(owner) || receipt.Board != report.Board && !slices.Contains(receipt.Deps, report.Board) {
 		return errors.New("需要当前总目标的独立验收记录，失败、暂停或过期交接不能放行")
@@ -180,10 +205,13 @@ func checkGoalDecision(owner *Engine, report *pendingReport, by, verdict, unveri
 	scheduledTurnsMu.Lock()
 	session := owner.scheduledTurns[report.JobID]
 	scheduledTurnsMu.Unlock()
-	if by != owner.name || report.JobID == "" || session == "" {
+	if by != owner.name || report.JobID == "" || caller != report.Platform+":"+report.Chat || session != caller && !strings.HasSuffix(session, ":"+caller) {
 		return errors.New("仅本次独立验收会话可放行")
 	}
-	reviewer := goalModelID(owner.currentSessionModel(report.Platform+":"+report.Chat, owner.agent))
+	reviewer := goalModelID(firstNonEmpty(owner.turnModelFor(session), owner.currentSessionModel(session, owner.agent)))
+	if live, ok := owner.liveModelSession(session).(interface{ GetModel() string }); ok && live.GetModel() != "" {
+		reviewer = goalModelID(live.GetModel())
+	}
 	if reviewer == "" || receipt.Worker == "" || reviewer == receipt.Worker {
 		return errors.New("无法确认异模型验收，保留待验")
 	}
@@ -191,8 +219,10 @@ func checkGoalDecision(owner *Engine, report *pendingReport, by, verdict, unveri
 	if err != nil {
 		return err
 	}
-	if previous != nil && !slices.Equal(previous.Changes, receipt.Changes) {
-		previous = nil
+	for name := range goalClauses(receipt.Original) {
+		if !slices.Contains(decision.Required, name) {
+			return fmt.Errorf("漏列原始条款 %s", name)
+		}
 	}
 	if err := decision.validate(previous); err != nil {
 		return err
@@ -243,7 +273,29 @@ func finalGoalReady(dir string, item *teamTaskBoardItem) bool {
 	return err == nil && receipt != nil && receipt.matches(item) && !goalBlocked(item) && receipt.Posted && receipt.Result == "final" && receipt.Worker != "" && receipt.Reviewer != "" && receipt.Reviewer != receipt.Worker && receipt.Coverage != "" && receipt.Report != "" && receipt.validate(nil) == nil
 }
 
-func finishGoalReport(owner *Engine, report *pendingReport) error {
+func finishGoalReport(owner *Engine, key string) error {
+	owner.teamExit.mu.Lock()
+	current := owner.loadReportsLocked()[key]
+	if current == nil || !current.GoalPending || !current.delivered() || current.Closure == nil || current.finishingGoal {
+		owner.teamExit.mu.Unlock()
+		return nil
+	}
+	current.finishingGoal = true
+	report := *current
+	owner.teamExit.mu.Unlock()
+	err := applyGoalReport(owner, &report)
+	owner.teamExit.mu.Lock()
+	defer owner.teamExit.mu.Unlock()
+	current.finishingGoal = false
+	if err != nil {
+		current.LastError = err.Error()
+		return err
+	}
+	current.GoalPending, current.LastError = false, ""
+	return owner.saveReportsLocked()
+}
+
+func applyGoalReport(owner *Engine, report *pendingReport) error {
 	receipt := report.Closure
 	dir := taskBoardDir(owner)
 	root := owner.boardItemByID(receipt.Board)
@@ -252,6 +304,13 @@ func finishGoalReport(owner *Engine, report *pendingReport) error {
 	}
 	if goalBlocked(root) {
 		return errors.New("目标暂停或等待中，保留交回")
+	}
+	step := owner.boardItemByID(report.Board)
+	if step == nil || step.Bound != report.HeldBound {
+		return nil
+	}
+	if step.DoneAt == "" && goalBlocked(step) {
+		return errors.New("子项暂停或等待中，保留交回")
 	}
 	if err := saveGoalReceipt(dir, *receipt); err != nil {
 		return err
@@ -265,10 +324,6 @@ func finishGoalReport(owner *Engine, report *pendingReport) error {
 		return nil
 	}
 	if receipt.Board != report.Board {
-		step := owner.boardItemByID(report.Board)
-		if step == nil || step.Bound != report.HeldBound {
-			return errors.New("子项交接已变化")
-		}
 		if step.DoneAt == "" {
 			if err := closeBoard("accepted", report.Board); err != nil {
 				return err
@@ -288,7 +343,8 @@ func finishGoalReport(owner *Engine, report *pendingReport) error {
 		if !record.remember("stage:" + receipt.Report) {
 			return false
 		}
-		record.request(fmt.Sprintf("阶段已通过，仍缺 %q。核实尚未续办后，用 th again %d 沿原单继续，勿另开单。", receipt.Remaining, receipt.Board), now)
+		record.Pending = ""
+		record.request(fmt.Sprintf("阶段已通过，仍缺 %q。核实尚未续办后，用 th again %d \"补齐未达项的具体要求\" 沿原单继续，勿另开单。", receipt.Remaining, receipt.Board), now)
 		return true
 	})
 }

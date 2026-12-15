@@ -133,6 +133,12 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		return false
 	}
 	v, ok := taskVerdictSince(e.dataDir, cp.Board, cp.CreatedAt)
+	if cp.Closure != nil && v.Action != "reject" {
+		if cp.Closure.Reviewer == "" || cp.Closure.Coverage == "" {
+			return false
+		}
+		v.Action, v.Verdict, ok = "pass", cp.Closure.Coverage, true
+	}
 	if !ok {
 		return false
 	}
@@ -158,7 +164,7 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		// board item closes, except a progress report on a task waiting outside (#1378), which
 		// stays parked and comes back by itself.
 		if cp.Closure != nil {
-			if err := finishGoalReport(e, &cp); err != nil {
+			if err := finishGoalReport(e, key); err != nil {
 				slog.Error("goal receipt pending", "board", cp.Board, "error", err)
 			}
 		} else if cp.Waiting || cp.Batch {

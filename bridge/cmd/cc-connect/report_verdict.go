@@ -62,6 +62,7 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	}
 	body, _ := json.Marshal(map[string]any{
 		"closure":        decision,
+		"session":        os.Getenv("CC_SESSION_KEY"),
 		"document_paths": paths,
 		"board":          *id,
 		"action":         action,

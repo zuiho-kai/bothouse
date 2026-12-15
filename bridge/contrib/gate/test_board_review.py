@@ -414,9 +414,79 @@ class ReviewTier(unittest.TestCase):
             self.assertNotEqual(cli("tier", "7", "hard").returncode, 0)  # unknown tier: usage
 
 
+class GoalClosure(unittest.TestCase):
+    def setUp(self):
+        import board
+        from unittest.mock import patch
+        self.board = board
+        self.root = Path(tempfile.mkdtemp())
+        self.proof = self.root / 'closures' / '47.json'
+        self.proof.parent.mkdir()
+        for change in (patch.object(board, 'DIR', self.root), patch.object(board, '_park_done'),
+                       patch.object(board, 'task_state'), patch.object(board, 'open_pr_hint', return_value=''),
+                       patch.dict(os.environ, {'CC_PROJECT': 'lead', 'CC_SESSION_KEY': 'room:main'})):
+            change.start()
+            self.addCleanup(change.stop)
+        self.item = dict(id=47, what='日历', chat='room:main', dispatcher='lead', bound='current',
+                         closure_original='需要实际可用', goal_version=2, returned_at='2025-01-01T00:00:00Z')
+        self.receipt = dict(board=47, version=2, bound='current', deps=None, result='final', posted=True,
+                            original='需要实际可用', required=['实际可用'],
+                            worker='worker', reviewer='judge', report='已交付', coverage='原要求逐项核实',
+                            stages={'实际可用': '真实入口已验证'}, remaining='')
+
+    def refuse(self, **fields):
+        self.board._write([{**self.item, **fields}])
+        before = (self.root / 'board.jsonl').read_bytes()
+        for command in (['done', '47', '0'], ['accepted', '47']):
+            with self.assertRaises(SystemExit):
+                self.board.main(command)
+            self.board.task_state.assert_not_called()
+            self.board._park_done.assert_not_called()
+            self.assertEqual((self.root / 'board.jsonl').read_bytes(), before)
+            self.assertFalse((self.root / 'board-events.jsonl').exists())
+
+    def test_invalid_final_never_transitions_or_closes(self):
+        self.refuse()
+        self.proof.write_text('{')
+        self.refuse()
+        for field, value in [('board', 1), ('version', 1), ('bound', 'old'), ('deps', [1]), ('result', 'stage'),
+                             ('posted', False), ('reviewer', ' WORKER '), ('worker', ''), ('report', ' '),
+                             ('original', '只需开发'), ('changes', ['改口']), ('required', ['上线', '实际可用']),
+                             ('coverage', ''), ('stages', {}), ('stages', {'上线': ''}), ('remaining', '仅隔离版通过')]:
+            with self.subTest(field=field):
+                self.proof.write_text(json.dumps({**self.receipt, field: value}))
+                self.refuse()
+        self.assertFalse((self.root / 'board-done.jsonl').exists())
+
+    def test_final_must_respect_wait_and_stop(self):
+        self.proof.write_text(json.dumps(self.receipt))
+        for field in ('paused', 'halted', 'user_paused', 'backlog', 'release_hold', 'await_deploy', 'wait_event', 'ask'):
+            with self.subTest(field=field):
+                self.refuse(**{field: True})
+
+    def test_parent_requires_completed_non_pruned_dependency(self):
+        self.item = dict(id=47, what='总目标', goal=True, chat='room:main', depends_on=[9])
+        self.proof.write_text(json.dumps(dict(self.receipt, original='总目标', bound='', version=0, deps=[9])))
+        self.refuse()
+        self.board._write([dict(id=9, auto_pruned='闲置')], 'board-done.jsonl')
+        self.refuse()
+        self.board._write([dict(id=9, done_at='01-01 00:00')], 'board-done.jsonl')
+        self.board.main(['done', '47', '0'])
+        self.assertEqual(self.board.items(), [])
+        self.board.task_state.assert_called_once()
+
+    def test_local_only_final_does_not_require_deployment(self):
+        self.board._write([dict(self.item, closure_original='只要本地样品', depends_on=[])])
+        self.proof.write_text(json.dumps(dict(self.receipt, original='只要本地样品', required=['样品'], stages={'样品': '本地可打开'})))
+        self.board.main(['accepted', '47'])
+        self.board.task_state.assert_called_once_with(47, 'closed', 'accepted')
+        self.assertEqual(self.board.items(), [])
+        self.assertEqual(self.board.done_records()[0]['closure_original'], '只要本地样品')
+
+
 class AutoCloseSimple(unittest.TestCase):
     """用户 2026-11-04 23:2x「小活交回时，只要检查都过了就自动收口，大活才需要人看」。"""
-    def _run(self, tier, rollup, no_deploy=True):
+    def _run(self, tier, rollup, no_deploy=True, **fields):
         import board
         from unittest.mock import patch
         from subprocess import CompletedProcess
@@ -426,6 +496,7 @@ class AutoCloseSimple(unittest.TestCase):
                 patch.object(board.subprocess, "run", return_value=CompletedProcess([], 0, json.dumps(pr), '')), \
                 patch.object(board, "_park_done", lambda hit: None):
             it = {"id": 90, "what": "t", "chat": "room:main", "dispatcher": "lead", "bound": "g1"}
+            it.update(fields)
             if tier:
                 it["review_tier"] = tier
             board._write([it])
@@ -438,6 +509,11 @@ class AutoCloseSimple(unittest.TestCase):
         items, done = self._run(None, [{"conclusion": "SUCCESS"}, {"conclusion": "SKIPPED"}])
         self.assertEqual(items, [])
         self.assertEqual(json.loads(done)["rework"], 0)
+
+    def test_protected_green_stays_open(self):
+        items, done = self._run(None, [{'conclusion': 'SUCCESS'}], closure_original='实际可用')
+        self.assertEqual(len(items), 1)
+        self.assertEqual(done, '')
 
     def test_simple_red_or_pending_or_empty_waits(self):
         for rollup in ([{"conclusion": "FAILURE"}], [{"state": "PENDING"}], [], None):

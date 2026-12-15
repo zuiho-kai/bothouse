@@ -2651,15 +2651,19 @@ def _check_closure_locked(hit, cur):
     if not isinstance(proof, dict):
         sys.exit(f'#{nid} 终验凭据格式错误')
     stages = proof.get('stages')
+    required = proof.get('required')
     recorded = proof.get('deps')
     if not (type(proof.get('board')) is int and proof['board'] == nid
             and type(proof.get('version')) is int and proof['version'] == hit.get('goal_version', 0)
             and proof.get('bound', '') == (hit.get('bound') or '')
+            and proof.get('original') == (hit.get('closure_original') or hit.get('what'))
+            and proof.get('changes', []) == hit.get('closure_changes', [])
             and (recorded is None or isinstance(recorded, list) and all(type(dep) is int for dep in recorded))
             and (recorded or []) == deps and proof.get('result') == 'final' and proof.get('posted') is True
             and all(nonempty(proof.get(key)) for key in ('worker', 'reviewer', 'report', 'coverage'))
             and proof['worker'].strip().casefold() != proof['reviewer'].strip().casefold()
             and isinstance(stages, dict) and stages and all(nonempty(stage) and nonempty(value) for stage, value in stages.items())
+            and isinstance(required, list) and all(nonempty(name) for name in required) and set(required) == set(stages)
             and proof.get('remaining') == ''):
         sys.exit(f'#{nid} 终验凭据与当前交接不符、未独立验收、未播报或仍有缺项，不能收口')
 

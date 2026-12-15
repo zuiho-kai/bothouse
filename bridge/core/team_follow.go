@@ -588,7 +588,7 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 					if record.Due.IsZero() || deadline.Before(record.Due) {
 						record.request("等待已满半小时，内部核实进展", deadline)
 					}
-				} else if item.WS != "" && previous != "" {
+				} else if item.WS != "" && previous != "" && !(protectedGoal(&item) && !item.ReturnedAt.IsZero()) {
 					record.LastProgress, record.Pending, record.Due, record.Attempts = now, "", time.Time{}, 0
 				} else if item.Goal && len(item.DependsOn) == 0 && record.Due.IsZero() {
 					record.request("目标没有下一步", now.Add(followInterval))

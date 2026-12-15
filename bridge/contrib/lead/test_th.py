@@ -306,6 +306,7 @@ class ThTest(unittest.TestCase):
 
     def test_give_hangs_on_the_only_open_goal_of_this_channel(self):
         gid = self.new_goal("一直压缩全链耗时")
+        self.assertIn('一直压缩全链耗时', self.goal_row(gid)['closure_original'])
         _, r = self.give_one()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"已挂到本频道的长程目标 #{gid}", r.stdout)
@@ -456,8 +457,60 @@ class ThTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             row = self.board()[-1]
             self.assertEqual((row["work_tier"], row["model"]), (tier, model))
+            self.assertEqual('closure_original' in row, tier == 'hard')
             self.assertEqual(self.model_sets()[-1], model)
         self.assertNotEqual(self.give_one("--tier", "中")[1].returncode, 0)
+
+    def test_hard_step_only_protects_parent_and_verified_change_versions_parent(self):
+        self.tiered()
+        parent = self.new_goal('一直压缩全链耗时')
+        before = self.goal_row(parent)
+        _, result = self.give_one('--tier', '难', '--goal', str(parent))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        child = self.goal_row(parent)['depends_on'][0]
+        self.assertNotIn('closure_original', self.goal_row(child))
+        self.human('验收改成不显示按钮')
+        result = self.th('say', '--user', str(child), '验收改成不显示按钮')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('closure_original', self.goal_row(child))
+        after = self.goal_row(parent)
+        self.assertEqual(after['closure_original'], before['closure_original'])
+        self.assertEqual(after['goal_version'], before['goal_version'] + 1)
+        self.assertEqual(after['closure_changes'], ['验收改成不显示按钮'])
+
+    def test_long_stores_private_original_once_and_versions_verified_changes(self):
+        path, result = self.give_one('--long')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before, = self.board()
+        original = before['closure_original']
+        self.assertIn(TASK.strip(), original)
+        self.assertIn(before['dispatch_scope'], original)
+        self.assertIn(path.with_suffix('.原话.md').read_text(encoding='utf-8'), original)
+        self.assertNotIn('curl 返回 page 字段', self.board_cmd('list').stdout)
+        self.assertNotIn('curl 返回 page 字段', (self.root / 'board' / 'board-events.jsonl').read_text())
+        path.write_text(TASK.replace('page 字段', '任意内容'))
+        self.human('验收改成不显示按钮')
+        result = self.th('say', '--user', str(before['id']), '验收改成不显示按钮')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after, = self.board()
+        self.assertEqual(after['closure_original'], original)
+        self.assertEqual(after['closure_changes'], ['验收改成不显示按钮'])
+        self.assertEqual(after['goal_version'], before['goal_version'] + 1)
+
+    def test_legacy_hard_snapshots_before_redispatch_only(self):
+        path = self.root / 'old.md'
+        path.write_text(TASK)
+        path.with_suffix('.原话.md').write_text('原始约定只交本地样品')
+        stopped = self.board_row(path, work_tier='hard', halted=True)
+        active = self.board_row(path, work_tier='hard', dispatch_scope='仅限已确认事项。')
+        self.assertNotEqual(self.th('again', str(stopped), '接着做').returncode, 0)
+        result = self.th('again', str(active), '接着做')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('closure_original', self.goal_row(stopped))
+        original = self.goal_row(active)['closure_original']
+        self.assertIn('原始约定只交本地样品', original)
+        self.assertIn('仅限已确认事项。', original)
+        self.assertNotIn('接着做', original)
 
     def test_give_with_model_to_a_tiered_role_keeps_the_hand_picked_model(self):
         self.tiered()

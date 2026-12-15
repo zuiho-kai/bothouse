@@ -630,6 +630,8 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	e.teamExit.mu.Lock()
 	rec.Verdict = verdict
 	rec.DeliveredAt = time.Now()
+	rec.GoalPending = rec.Closure != nil
+	rec.Batch = cp.Batch
 	rec.LastError = ""
 	rec.Exception = ""
 	e.saveReportsLocked()
