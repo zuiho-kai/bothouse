@@ -121,6 +121,28 @@ def quote_pieces(messages, min_len):
     return pieces
 
 
+def windows(piece, min_len):
+    """Every run of the piece long enough to count as a quote on its own: 12-character runs with 8+ CJK characters,
+    and runs of 8 consecutive English words. A passage cut out of a longer sentence is caught too."""
+    out = set()
+    if len(CJK.findall(piece)) >= MIN_CJK:
+        for i in range(len(piece) - min_len + 1):
+            w = piece[i:i + min_len].strip()
+            if len(w) == min_len and len(CJK.findall(w)) >= MIN_CJK:
+                out.add(w)
+    words = piece.split()
+    for i in range(len(words) - MIN_WORDS + 1):
+        run = words[i:i + MIN_WORDS]
+        if all(w.isalpha() for w in run):
+            out.add(" ".join(run))
+    return out
+
+
+def copied(pieces, text, min_len):
+    """How many of the user's sentences have a quote-length run copied into the text."""
+    return sum(1 for p in pieces if p in text or any(w in text for w in windows(p, min_len)))
+
+
 def read(path, cwd):
     p = os.path.expanduser(path)
     if not os.path.isabs(p):
@@ -217,7 +239,8 @@ def check(cmd, cwd=None, transcript=None, role=None):
     cfg = load_cfg(cwd, role)
     text = norm(pub)
     hits = []
-    n = sum(1 for q in quote_pieces(user_messages(transcript or ""), cfg.get("min_quote") or MIN_QUOTE) if q in text)
+    min_len = cfg.get("min_quote") or MIN_QUOTE
+    n = copied(quote_pieces(user_messages(transcript or ""), min_len), text, min_len)
     if n:
         hits.append(("quote", n))
     n = sum(1 for mk in DEFAULT_MARKERS + cfg.get("markers", []) if norm(mk) in text)
