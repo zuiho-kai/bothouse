@@ -1,6 +1,7 @@
 function job(row) {
   if (!row) return null
-  return { ...row, input: JSON.parse(row.input), source: JSON.parse(row.source), result: JSON.parse(row.result) }
+  const { delivered, input, source, result, ...fields } = row
+  return { ...fields, input: JSON.parse(input), source: JSON.parse(source), result: JSON.parse(result) }
 }
 
 export function createQueue(db, now = Date.now) {
@@ -10,15 +11,26 @@ export function createQueue(db, now = Date.now) {
       device TEXT NOT NULL, kind TEXT NOT NULL, input TEXT NOT NULL, model TEXT NOT NULL,
       source TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'queued',
       result TEXT, error TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, readyAt INTEGER NOT NULL,
+      delivered INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (owner, id)
     );
     CREATE INDEX IF NOT EXISTS work_claim ON work_jobs(owner, device, updatedAt) WHERE status = 'queued';
+    CREATE INDEX IF NOT EXISTS work_recent ON work_jobs(owner, updatedAt);
+    CREATE INDEX IF NOT EXISTS work_running ON work_jobs(updatedAt) WHERE status = 'running';
+    CREATE INDEX IF NOT EXISTS work_clock ON work_jobs(readyAt, owner) WHERE device = 'clock' AND status = 'queued';
     CREATE TABLE IF NOT EXISTS work_events (
       seq INTEGER PRIMARY KEY, owner TEXT NOT NULL, jobId TEXT NOT NULL,
       revision INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS work_cursor ON work_events(owner, seq);
   `)
+
+  // Older databases reconcile once against the inbox's unique receipt references.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('work_jobs') WHERE name = 'delivered'").get()) {
+    db.exec('ALTER TABLE work_jobs ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0')
+  }
+  const pending = "status IN ('done', 'failed', 'interrupted') AND delivered < revision"
+  db.exec(`CREATE INDEX IF NOT EXISTS work_pending ON work_jobs(owner, updatedAt) WHERE ${pending}`)
 
   // The event commits with the transition. A heartbeat only changes updatedAt.
   for (const [name, action] of [['created', 'INSERT'], ['transition', 'UPDATE OF status']]) {
@@ -36,7 +48,16 @@ export function createQueue(db, now = Date.now) {
     INSERT INTO work_jobs(owner, id, role, title, device, kind, input, model, source, createdAt, updatedAt, readyAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING RETURNING *
   `)
-  const list = db.prepare('SELECT * FROM work_jobs WHERE owner = ? ORDER BY updatedAt DESC, rowid DESC')
+  const list = db.prepare('SELECT * FROM work_jobs WHERE owner = ? ORDER BY updatedAt DESC, rowid DESC LIMIT ?')
+  const prefixIds = db.prepare('SELECT id FROM work_jobs WHERE owner = ? AND id >= ? ORDER BY id LIMIT 2')
+  const due = db.prepare(`
+    SELECT DISTINCT owner FROM work_jobs INDEXED BY work_clock
+    WHERE device = 'clock' AND status = 'queued' AND readyAt <= ?
+  `)
+  const receipt = db.prepare(`
+    SELECT * FROM work_jobs WHERE owner = ? AND ${pending} ORDER BY updatedAt, rowid LIMIT 1
+  `)
+  const delivered = db.prepare('UPDATE work_jobs SET delivered = revision WHERE owner = ? AND id = ? AND revision = ?')
   const claim = db.prepare(`
     UPDATE work_jobs SET status = 'running', updatedAt = ?
     WHERE rowid = (
@@ -64,6 +85,7 @@ export function createQueue(db, now = Date.now) {
   const events = db.prepare(`
     SELECT seq, jobId, revision, status, at FROM work_events WHERE owner = ? AND seq > ? ORDER BY seq
   `)
+  const cursor = db.prepare('SELECT max(seq) AS seq FROM work_events WHERE owner = ?')
 
   return {
     create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0 }) {
@@ -73,7 +95,16 @@ export function createQueue(db, now = Date.now) {
       return row ? job(row) : get(owner, id)
     },
     get,
-    list: owner => list.all(owner).map(job),
+    list: (owner, limit = -1) => list.all(owner, limit).map(job),
+    findByPrefix(owner, prefix) {
+      // Literal prefix matches are contiguous in the (owner, id) index.
+      const [first, second] = prefixIds.all(owner, prefix)
+      if (!first?.id.startsWith(prefix) || second?.id.startsWith(prefix)) return null
+      return get(owner, first.id)
+    },
+    dueOwners: () => due.all(now()).map(row => row.owner),
+    nextReceipt: owner => job(receipt.get(owner)),
+    markDelivered: ({ owner, id, revision }) => delivered.run(owner, id, revision),
     claim: (owner, device) => job(claim.get(now(), owner, device, now())),
     heartbeat: (owner, id, revision) => job(heartbeat.get(now(), owner, id, revision)),
     finish(owner, id, revision, { result = null, error = null }) {
@@ -88,5 +119,6 @@ export function createQueue(db, now = Date.now) {
       return stale.all(at, at - maxAgeMs).map(job)
     },
     events: (owner, after = 0) => events.all(owner, after).map(row => ({ ...row })),
+    cursor: owner => cursor.get(owner).seq ?? 0,
   }
 }

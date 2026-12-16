@@ -45,7 +45,7 @@ export async function execute(job, config, signal) {
 }
 
 // The receiver rejects oversized receipts. Do not split a surrogate pair at the boundary.
-function receiptText(text, limit) {
+export function receiptText(text, limit) {
   if (text.length <= limit) return text
   const suffix = '\n（已截断）'
   return text.slice(0, limit - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix

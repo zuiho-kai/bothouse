@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
+import { receiptText } from './worker.mjs'
 
 // The device registry is supplied by the operator. Client messages name a device,
 // never a command line, filesystem path, token, or another person's account.
@@ -29,9 +30,15 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
   const active = new Map()
   let timer
 
+  function notify(job) {
+    deliver(job)
+    // The local inbox is durable now. External delivery is tracked separately.
+    queue.markDelivered(job)
+  }
+
   function finish(owner, job, outcome) {
     const saved = queue.finish(owner, job.id, job.revision, outcome)
-    if (saved) deliver(saved)
+    if (saved) notify(saved)
     return saved
   }
 
@@ -39,9 +46,9 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
     let outcome
     try {
       const result = await run(job, profiles.get(job.owner), controller.signal)
-      outcome = { result: result.slice(0, 32000) }
+      outcome = { result: receiptText(result, 32000) }
     } catch (error) {
-      outcome = { error: error.message || '执行中断' }
+      outcome = { error: receiptText(error.message || '执行中断', 4000) }
     }
     active.delete(job)
     if (!controller.signal.aborted) finish(job.owner, job, outcome)
@@ -63,12 +70,13 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
 
   // Timed work has its own queue. A long model call cannot delay a reminder.
   function tick() {
-    for (const owner of profiles.keys()) {
+    for (const owner of queue.dueOwners()) {
+      if (!profiles.has(owner)) continue
       let reminder
       while ((reminder = queue.claim(owner, 'clock'))) finish(owner, reminder, { result: reminder.input.text })
     }
     for (const job of active.keys()) queue.heartbeat(job.owner, job.id, job.revision)
-    for (const job of queue.stale(30_000)) deliver(job)
+    for (const job of queue.stale(30_000)) notify(job)
   }
 
   function get(owner, id) {
@@ -113,14 +121,12 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
   }
 
   return {
-    change, get, accept, tick, list: queue.list,
+    change, get, accept, tick, list: queue.list, findByPrefix: queue.findByPrefix,
     start() {
       timer = setInterval(tick, 1000)
       for (const owner of profiles.keys()) {
-        // The unique inbox reference makes re-delivery after a restart harmless.
-        for (const job of queue.list(owner)) {
-          if (['done', 'failed', 'interrupted'].includes(job.status)) deliver(job)
-        }
+        let pending
+        while ((pending = queue.nextReceipt(owner))) notify(pending)
         pump(owner)
       }
       tick()
