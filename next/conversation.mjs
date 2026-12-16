@@ -2,9 +2,10 @@ import { field, UserError } from './input.mjs'
 import { pendingFacts } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
-import { citations } from './knowledge/lookup.mjs'
+import { citations, transforming } from './knowledge/lookup.mjs'
 
 export function createConversation({ home, memory, work, lookup, generate, now = Date.now }) {
+  const localTopics = new Map()
   function remember(owner, role, input, source) {
     home.role(owner, role)
     const saved = memory.put(owner, role, {
@@ -35,6 +36,9 @@ export function createConversation({ home, memory, work, lookup, generate, now =
     const channel = direct ? 'direct' : source.platform
     const message = home.say(owner, role, 'user', text, { ref: id, channel, context: false })
     if (!message) return ''
+    const thread = JSON.stringify([owner, role])
+    const priorTopic = localTopics.get(thread)
+    localTopics.delete(thread)
     let used = []
     const answer = (reply, context = false) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
@@ -64,9 +68,11 @@ export function createConversation({ home, memory, work, lookup, generate, now =
       }
 
       const persona = '你是' + actor.name + '。' + actor.description + ' 现实任务进度以执行回执为准，缺乏依据时请明确说明。'
-      const search = lookup(owner, text, signal)
+      const rewrite = transforming.test(text)
+      const search = !rewrite && lookup(owner, text, signal, priorTopic)
       if (search) {
-        const { items, raw, label } = await search
+        const { items, raw, label, focus } = await search
+        if (focus) localTopics.set(thread, focus)
         if (!items.length) return answer(label + '中没有匹配内容，我暂时无法核实。')
         // Each current-state answer uses one fresh snapshot. Never replay a stale
         // snippet through conversation history or promote it to a lasting fact.
@@ -78,7 +84,7 @@ export function createConversation({ home, memory, work, lookup, generate, now =
       const explicit = text.startsWith('/查 ')
       const query = explicit ? text.slice(3).trim() : text
       const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
-      const drink = /喝什么|喝点什么|喝啥|喝哪种/.test(query)
+      const drink = !rewrite && /喝什么|喝点什么|喝啥|喝哪种/.test(query)
       if (followUp) {
         used = memory.recall(owner, role, '', { keys: home.lastKeys(owner, role) })
       } else if (explicit) {
@@ -87,7 +93,7 @@ export function createConversation({ home, memory, work, lookup, generate, now =
         const key = /早上|早晨|明早/.test(query) ? '早上饮品' : /晚上|今晚/.test(query) ? '晚上饮品' : /下午/.test(query) ? '下午饮品' : drinkKey(now())
         const pref = drinkFor(memory, owner, role, key)
         used = pref ? [pref] : []
-      } else {
+      } else if (!rewrite) {
         used = memory.recall(owner, role, query)
       }
       const factText = () => used.map(f => f.key + ' · ' + f.value).join('\n')

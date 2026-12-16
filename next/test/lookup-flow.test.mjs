@@ -70,9 +70,32 @@ test('private topic checks read changed files first and send no stale answer, pr
   assert.match(await chat('把星湖现在的版本告诉我'), /没有匹配/)
   for (const edit of ['把星湖端口翻译成英文后发给我', '请将星湖最新版本转为大写', '把最新版本改成大写']) {
     assert.equal(await chat(edit), '回答 [1]')
-    assert.doesNotMatch(calls.at(-1)[0].content, /参数.md/)
+    assert.doesNotMatch(calls.at(-1)[0].content, /参数.md|8123/)
   }
   assert.deepEqual(queries, [])
+})
+
+test('a short follow-up reopens the last local topic for this resident without forwarding it or replaying old text', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'bothouse-followup-'))
+  const file = join(directory, '参数.md')
+  await writeFile(file, '# 星湖\n端口是 8123\n# 远山\n端口是 2222')
+  const { chat, calls, queries } = await open(t, {
+    ...defaultModel, knowledge:{ directory, topics:['星湖','远山'] },
+    search:{ baseUrl:'http://example.test', auto:true },
+  })
+  await chat('星湖端口是多少？')
+  await chat('远山端口是多少？', { role:'xia' })
+  await writeFile(file, '# 星湖\n端口是 9345\n# 远山\n端口是 2222')
+  assert.match(await chat('那现在端口是多少？'), /参数.md 第 2 行/)
+  assert.match(calls.at(-1)[0].content, /9345/)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /8123|2222/)
+  assert.match(await chat('那现在呢？', { role:'xia' }), /参数.md 第 4 行/)
+  assert.match(calls.at(-1)[0].content, /2222/)
+  assert.match(await chat('那现在的版本呢？'), /没有匹配/)
+  assert.deepEqual(queries, [])
+  await chat('聊点别的')
+  await chat('那现在端口是多少？')
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /参数.md|9345|2222|8123/)
 })
 
 test('a request for current information checks the search service before generation, without leaking previous turns', async t => {

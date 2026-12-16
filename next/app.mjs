@@ -48,7 +48,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   const turns = deviceTurns()
   const runModel = generate ?? (async (...args) => (await import('./adapters/models.mjs')).generate(...args))
   const conversation = createConversation({
-    home, memory, work, now, lookup: (owner, text, signal) => lookups.get(owner)(text, signal),
+    home, memory, work, now, lookup: (owner, text, signal, focus) => lookups.get(owner)(text, signal, focus),
     generate: (model, input) => model.type === 'device' ? turns.generate(model, input) : runModel(model, input),
   })
   function chat(owner, body, source, id, signal) {
