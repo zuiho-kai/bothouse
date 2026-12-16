@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/chenhg5/cc-connect/core/team"
 )
@@ -26,6 +28,10 @@ const (
 	leadAcceptTimeout = 10 * time.Minute
 	leadAcceptMark    = "【待主角色验收】"
 	leadUncheckedMark = "主角色未验收"
+	// source: matches acceptedResults 1850 UTF-16 digest ceiling in team_result_digest.go:50.
+	linkedReportDigestMaxUTF16 = 1850
+	// source: "\n\n" separator added per notice in team_result_digest.go:49.
+	linkedReportDigestSepUTF16 = 2
 )
 
 // heldReportImages keeps the images a workspace sent with a held report until it is released
@@ -583,8 +589,19 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	}
 	inForum := forumRC != nil
 	linked := inForum && strings.Contains(forumSuffix, "](https://") && strings.HasSuffix(chatText, forumSuffix)
+	chatKey := cp.Platform + ":" + cp.Chat
+	cardOnly := cp.Closure != nil && cp.Closure.MilestoneGoal != 0 && (cp.Closure.Result == "stage" || cp.Closure.Board != cp.Closure.MilestoneGoal) && len(cp.ApprovedPaths) == 0 && refNote == "" && len(carried) == 0 && hasMilestoneCard(taskBoardDir(e), e.boardItemByID(cp.Closure.MilestoneGoal), chatKey)
+	// The result reaches the person who set the task: the chat post opens with their mention (#988);
+	// the task thread and forum keep the text without it.
+	mentionPrefix, mentionUser := e.prepareAssignerMention(p, chatKey, item, "")
+	if cardOnly {
+		mentionUser = ""
+		mentionPrefix = ""
+	}
 	if linked && refNote == "" {
-		chatText = truncateRunes(strings.TrimSuffix(chatText, forumSuffix), 180) + forumSuffix
+		summary := strings.TrimSuffix(chatText, forumSuffix)
+		budget := linkedReportSummaryBudget(p, cp, summary, forumSuffix, mentionPrefix, verdict)
+		chatText = truncateLinkedSummary(summary, budget) + forumSuffix
 	}
 	chatText = cp.releaseText(chatText, verdict)
 	if len(cp.ApprovedPaths) > 0 {
@@ -595,17 +612,12 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		chatText = e.i18n.Tf(MsgPrivateDocumentsDelivered, strings.Join(files, ", "))
 		linked = false
 	}
-	// The result reaches the person who set the task: the chat post opens with their mention (#988);
-	// the task thread and forum keep the text without it.
-	chatKey := cp.Platform + ":" + cp.Chat
-	cardOnly := cp.Closure != nil && cp.Closure.MilestoneGoal != 0 && (cp.Closure.Result == "stage" || cp.Closure.Board != cp.Closure.MilestoneGoal) && len(cp.ApprovedPaths) == 0 && refNote == "" && len(carried) == 0 && hasMilestoneCard(taskBoardDir(e), e.boardItemByID(cp.Closure.MilestoneGoal), chatKey)
-	addressed, mentionUser := e.prepareAssignerMention(p, chatKey, item, chatText)
+	addressed := mentionPrefix + chatText
 	sendCtx := ctx
 	if mentionUser != "" {
 		sendCtx = WithAllowHumanMentions(ctx, mentionUser)
 	}
 	if cardOnly {
-		mentionUser = ""
 	} else if linked && cp.Authorization == nil && !cp.Waiting && !cp.Batch && refNote == "" && len(carried) == 0 {
 		err = acceptedResults.post(sendCtx, p, rc, resultDestination{e, chatKey, mentionUser}, cp.Board, chatText)
 	} else {
@@ -897,4 +909,308 @@ func goalOfStepIn(items []teamTaskBoardItem, hid int) *teamTaskBoardItem {
 		}
 	}
 	return nil
+}
+
+func utf16Len(s string) int {
+	return len(utf16.Encode([]rune(s)))
+}
+
+func runeUTF16Prefix(runes []rune) []int {
+	prefix := make([]int, len(runes)+1)
+	for i, r := range runes {
+		units := 1
+		if utf16.RuneLen(r) == 2 {
+			units = 2
+		}
+		prefix[i+1] = prefix[i] + units
+	}
+	return prefix
+}
+
+func linkedReportSummaryBudget(p Platform, cp pendingReport, summary, forumSuffix, mentionPrefix, verdict string) int {
+	ceiling := linkedReportDigestMaxUTF16
+	if poster, ok := p.(interface{ TaskPostLimit() int }); ok {
+		if limit := poster.TaskPostLimit(); limit > 0 && limit < ceiling {
+			ceiling = limit
+		}
+	}
+	probe := "x"
+	if strings.HasPrefix(summary, "③做了一半") {
+		probe = "③做了一半"
+	}
+	releaseDelta := max(0, utf16Len(cp.releaseText(probe, verdict))-utf16Len(probe))
+	return ceiling - linkedReportDigestSepUTF16 - utf16Len(mentionPrefix) - utf16Len(forumSuffix) - releaseDelta
+}
+
+// truncateLinkedSummary caps a forum-linked handback summary at maxUTF16 UTF-16 code units
+// without cutting inside Markdown links, bare URLs, inline code spans, or mid-sentence text.
+func truncateLinkedSummary(s string, maxUTF16 int) string {
+	if maxUTF16 <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	u16 := runeUTF16Prefix(runes)
+	if u16[len(runes)] <= maxUTF16 {
+		return s
+	}
+	if maxUTF16 < 2 {
+		return "…"
+	}
+	limitUTF16 := maxUTF16 - 1 // reserve 1 UTF-16 unit for trailing "…"
+	cut := sort.Search(len(runes), func(i int) bool { return u16[i+1] > limitUTF16 })
+	spans := protectedSummarySpans(runes)
+
+	for _, sp := range spans {
+		if sp[0] < cut && cut < sp[1] {
+			cut = sp[0]
+			break
+		}
+	}
+
+	minCut := summaryBodyStart(runes, cut)
+	if best, keepTrail := bestSummaryBoundary(runes, spans, minCut, cut); best > minCut {
+		if prefix := trimSummaryPrefix(runes, spans, best, keepTrail); prefix != "" {
+			return prefix + "…"
+		}
+	}
+
+	fallback := trimFallbackBoundary(runes, spans, minCut, cut)
+	return trimSummaryPrefix(runes, spans, fallback, false) + "…"
+}
+
+func inSummarySpans(spans [][2]int, pos int) bool {
+	return slices.ContainsFunc(spans, func(sp [2]int) bool { return sp[0] <= pos && pos < sp[1] })
+}
+
+func trimSummaryPrefix(runes []rune, spans [][2]int, end int, keepTrail bool) string {
+	for end > 0 && strings.ContainsRune(" \t\r\n", runes[end-1]) {
+		end--
+	}
+	if !keepTrail {
+		for end > 0 && strings.ContainsRune(" \t\r\n，；：、,;:-", runes[end-1]) && !inSummarySpans(spans, end-1) {
+			end--
+		}
+	}
+	return string(runes[:end])
+}
+
+func summaryBodyStart(runes []rune, cut int) int {
+	for i := 0; i+1 < cut; i++ {
+		if runes[i] == '\n' && runes[i+1] == '\n' {
+			return i + 2
+		}
+	}
+	return 0
+}
+
+func protectedSummarySpans(runes []rune) [][2]int {
+	var spans [][2]int
+	for i := 0; i < len(runes); {
+		switch {
+		case runes[i] == '`':
+			if end := scanInlineCodeSpan(runes, i); end > i {
+				spans = append(spans, [2]int{i, end})
+				i = end
+				continue
+			}
+		case runes[i] == '[':
+			if end := scanMarkdownLinkSpan(runes, i); end > i {
+				spans = append(spans, [2]int{i, end})
+				i = end
+				continue
+			}
+		case hasRunePrefix(runes[i:], "https://") || hasRunePrefix(runes[i:], "http://"):
+			end := scanBareURLSpan(runes, i)
+			spans = append(spans, [2]int{i, end})
+			i = end
+			continue
+		}
+		i++
+	}
+	return spans
+}
+
+func scanInlineCodeSpan(runes []rune, start int) int {
+	ticks := 0
+	for start+ticks < len(runes) && runes[start+ticks] == '`' {
+		ticks++
+	}
+	for i := start + ticks; i < len(runes) && runes[i] != '\n'; {
+		if runes[i] != '`' {
+			i++
+			continue
+		}
+		run := 0
+		for i+run < len(runes) && runes[i+run] == '`' {
+			run++
+		}
+		if run == ticks {
+			return i + run
+		}
+		i += run
+	}
+	return 0
+}
+
+func scanMarkdownLinkSpan(runes []rune, start int) int {
+	closeBracket := -1
+	for i := start + 1; i < len(runes) && runes[i] != '\n'; i++ {
+		if runes[i] == ']' {
+			closeBracket = i
+			break
+		}
+	}
+	if closeBracket < 0 || closeBracket+1 >= len(runes) || runes[closeBracket+1] != '(' {
+		return 0
+	}
+	depth := 1
+	for i := closeBracket + 2; i < len(runes) && !unicode.IsSpace(runes[i]); i++ {
+		switch runes[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
+func scanBareURLSpan(runes []rune, start int) int {
+	end := start
+	parens := 0
+	for end < len(runes) && !unicode.IsSpace(runes[end]) && !strings.ContainsRune("<>\"'，。；：！？（）【】「」、》《“”‘’", runes[end]) {
+		if runes[end] == '(' {
+			parens++
+		} else if runes[end] == ')' {
+			if parens == 0 {
+				break
+			}
+			parens--
+		}
+		end++
+	}
+	for end > start {
+		switch runes[end-1] {
+		case '.', ',', ';', ':', '!', '?', ']':
+			end--
+		default:
+			return end
+		}
+	}
+	return end
+}
+
+func bestSummaryBoundary(runes []rune, spans [][2]int, minCut, cut int) (int, bool) {
+	// Pass 1: prefer the latest newline or sentence terminator.
+	for i := cut - 1; i > minCut; i-- {
+		if inSummarySpans(spans, i) {
+			continue
+		}
+		if runes[i] == '\n' {
+			return i, false
+		}
+		if isSentenceEndAt(runes, i) {
+			end := i + 1
+			for end < cut && strings.ContainsRune("”’））」】)\"'", runes[end]) {
+				end++
+			}
+			return end, true
+		}
+	}
+	// Pass 2: fall back to the latest clause boundary or space.
+	for i := cut - 1; i > minCut; i-- {
+		if inSummarySpans(spans, i) {
+			continue
+		}
+		if isClauseOrSpaceBoundary(runes, i) {
+			return i, false
+		}
+	}
+	return 0, false
+}
+
+func trimFallbackBoundary(runes []rune, spans [][2]int, minCut, cut int) int {
+	if cut <= minCut || cut >= len(runes) {
+		return cut
+	}
+	if !inSummarySpans(spans, cut) && continuesASCIITokenAt(runes, cut) {
+		hasJoiner := false
+		for k := cut - 1; k > minCut; k-- {
+			if isASCIITokenJoiner(runes[k]) {
+				hasJoiner = true
+			}
+			if !continuesASCIITokenAt(runes, k) {
+				return k
+			}
+		}
+		if hasJoiner || isASCIITokenJoiner(runes[cut]) || isASCIITokenJoiner(runes[cut-1]) {
+			return minCut
+		}
+	}
+	return cut
+}
+
+func isASCIITokenJoiner(r rune) bool {
+	return r == '.' || r == ':' || r == '/' || r == '-'
+}
+
+func continuesASCIITokenAt(runes []rune, pos int) bool {
+	if pos <= 0 || pos >= len(runes) {
+		return false
+	}
+	prev, cur := runes[pos-1], runes[pos]
+	if isASCIIWord(prev) && isASCIIWord(cur) {
+		return true
+	}
+	if isASCIIWord(prev) && isASCIITokenJoiner(cur) && pos+1 < len(runes) && isASCIIWord(runes[pos+1]) {
+		return true
+	}
+	return isASCIITokenJoiner(prev) && pos >= 2 && isASCIIWord(runes[pos-2]) && isASCIIWord(cur)
+}
+
+func hasRunePrefix(runes []rune, prefix string) bool {
+	if len(runes) < len(prefix) {
+		return false
+	}
+	for i, r := range prefix {
+		if runes[i] != r {
+			return false
+		}
+	}
+	return true
+}
+
+func isSentenceEndAt(runes []rune, i int) bool {
+	switch runes[i] {
+	case '。', '！', '？':
+		return true
+	case '.', '!', '?':
+		if i+1 >= len(runes) {
+			return true
+		}
+		next := runes[i+1]
+		return !isASCIIWord(next) && next != '/' && next != '_'
+	default:
+		return false
+	}
+}
+
+func isClauseOrSpaceBoundary(runes []rune, i int) bool {
+	switch runes[i] {
+	case '；', '，', '：', '、', ' ', '\t':
+		return true
+	case ';':
+		return true
+	case ',', ':':
+		return i+1 >= len(runes) || !isASCIIWord(runes[i+1])
+	default:
+		return false
+	}
+}
+
+func isASCIIWord(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
 }
