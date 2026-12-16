@@ -18,16 +18,15 @@ export const instructions = [
 export function workCommand(work, { owner, role, source, text }, now) {
   if (text === '/帮助') return instructions
   if (text === '/进度' || /^(任务进度|进度呢|后台怎么样了)[？?]?$/.test(text)) {
-    const jobs = work.list(owner).slice(0, 6)
+    const jobs = work.list(owner, 6)
     return jobs.map(j => [j.id.slice(0, 8), states[j.status], j.title].join(' · ')).join('\n') || '目前没有委托。'
   }
   if (!text.startsWith('/')) return
   const [cmd, arg, ...tail] = text.split(/\s+/)
   const body = tail.join(' ')
   if (['/取消', '/改口', '/结果'].includes(cmd)) {
-    const hits = work.list(owner).filter(j => arg?.length >= 8 && j.id.startsWith(arg))
-    if (hits.length !== 1) throw new UserError('请从 /进度 复制要修改的任务编号。')
-    const job = hits[0]
+    const job = arg?.length >= 8 && work.findByPrefix(owner, arg)
+    if (!job) throw new UserError('请从 /进度 复制要操作的任务编号。')
     if (cmd === '/结果') return ['done', 'failed', 'interrupted'].includes(job.status) ? report(job) : states[job.status]
     if (cmd === '/取消') {
       work.change(owner, job.id, 'cancel')

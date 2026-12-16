@@ -28,7 +28,7 @@ export function createConversation({ home, memory, work, generate, now = Date.no
   }
 
   async function receive({ owner, role, text: raw, source, id, model, signal, direct }) {
-    const text = field(raw, '消息')
+    const text = field(raw, '消息', source.platform === 'telegram' ? 4096 : 4000)
     const actor = home.role(owner, role)
     const channel = direct ? 'direct' : source.platform
     const message = home.say(owner, role, 'user', text, { ref: id, channel, context: false })

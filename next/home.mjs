@@ -8,6 +8,8 @@ const residents = [
 
 export function createHome(db, now = Date.now) {
   const epochs = new Map()
+  const versions = new Map()
+  const changed = owner => versions.set(owner, randomUUID())
   const epoch = (owner, id) => epochs.get(JSON.stringify([owner, id])) || 0
   db.exec(`
     CREATE TABLE IF NOT EXISTS residents (
@@ -22,6 +24,7 @@ export function createHome(db, now = Date.now) {
       UNIQUE(owner,ref)
     );
     CREATE INDEX IF NOT EXISTS recent_chat ON conversations(owner,role,id);
+    CREATE INDEX IF NOT EXISTS chat_history ON conversations(owner,role,id) WHERE context=1;
     CREATE TABLE IF NOT EXISTS house_events (
       id INTEGER PRIMARY KEY, owner TEXT NOT NULL, role TEXT NOT NULL,
       kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL
@@ -57,6 +60,7 @@ export function createHome(db, now = Date.now) {
       INSERT INTO conversations(owner,role,sender,text,at,channel,context,ref,evidence)
       VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,ref) DO NOTHING RETURNING id
     `).get(owner, id, from, text, now(), channel, Number(context), ref, JSON.stringify(evidence))
+    if (row) changed(owner)
     return row?.id
   }
   const byRole = db.prepare(`SELECT id,role,sender AS "from",text,at,channel,evidence FROM conversations
@@ -68,6 +72,7 @@ export function createHome(db, now = Date.now) {
   }
 
   function record(owner, id, kind, text) {
+    changed(owner)
     return db.prepare(`INSERT INTO house_events(owner,role,kind,text,at)
       VALUES(?,?,?,?,?) RETURNING id,role,kind,text,at`).get(owner, id, kind, text, now())
   }
@@ -76,12 +81,13 @@ export function createHome(db, now = Date.now) {
   ).all(owner)
 
   return {
-    roles, role, moveIn, say, messages, record, events, epoch,
+    roles, role, moveIn, say, messages, record, events, epoch, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
     actedSince(owner, id, start) {
       return !!db.prepare("SELECT 1 FROM house_events WHERE owner=? AND role=? AND kind IN ('routine','tea') AND at>=? LIMIT 1").get(owner, id, start)
     },
     init(owner) {
+      changed(owner)
       if (roles(owner).length) return
       for (const r of residents) add.run(owner, r.id, r.name, r.description, r.avatar, r.hobby)
       record(owner, 'xia', 'album', '小夏和小雨在窗边一起翻开了第一本相册。')
@@ -89,7 +95,8 @@ export function createHome(db, now = Date.now) {
     history(owner, id) {
       const pairs = db.prepare(`SELECT u.text AS prompt,a.text AS reply,a.evidence
         FROM conversations a JOIN conversations u ON u.id=cast(substr(a.ref,7) AS INTEGER)
-        WHERE a.owner=? AND a.role=? AND a.context=1 ORDER BY a.id DESC LIMIT 4`)
+        WHERE a.owner=? AND a.role=? AND a.context=1 AND u.owner=a.owner AND u.role=a.role
+          AND a.ref='reply:' || u.id ORDER BY a.id DESC LIMIT 4`)
       const history = []
       let budget = 8192
       for (const { prompt, reply, evidence } of pairs.all(owner, id)) {
@@ -101,6 +108,7 @@ export function createHome(db, now = Date.now) {
       return history
     },
     clearContext(owner, id) {
+      changed(owner)
       epochs.set(JSON.stringify([owner, id]), epoch(owner, id) + 1)
       // A corrected or forgotten fact must not re-enter through an older assistant reply.
       db.prepare('UPDATE conversations SET context=0 WHERE owner=? AND role=? AND context=1').run(owner, id)

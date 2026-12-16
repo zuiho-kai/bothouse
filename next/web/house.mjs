@@ -1,5 +1,7 @@
 import { $, el, button, options, request, form, login, roleForm, factForm, assignment, revise, stage } from './forms.mjs'
+import { createStatePoll } from './state.mjs'
 
+const pollState = createStatePoll()
 const status = { queued: '等待中', running: '进行中', done: '已完成', interrupted: '设备失联', failed: '未完成', cancelled: '已取消' }
 const channels = { telegram:'Telegram', onebot:'QQ', web:'小屋', pet:'桌宠', job:'委托回执', direct:'直达模型' }
 const drafts = new Map(), pending = new Map(), unread = new Set()
@@ -152,10 +154,10 @@ function render(force = false) {
 }
 async function refresh() {
   const current = ++version
-  const next = await request('state')
-  if (current !== version) return
+  const { status, data: next } = await pollState()
+  if (current !== version || status === 304) return
+  if (!next) throw Object.assign(new Error('未能读取小屋状态'), { status })
   if (state && state.owner !== next.owner) return location.reload()
-  if (state && JSON.stringify(next) === JSON.stringify(state)) return
   const first = !state
   if (first) {
     options($('#model'),[['','本地体验'], ...next.devices[0].models.map(m => [m,m])])

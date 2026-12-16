@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createReader, createStatePoll, newDeliveries } from '../web/pet.mjs'
+import { createReader, newDeliveries } from '../web/pet.mjs'
+import { createStatePoll } from '../web/state.mjs'
 
 test('state polls reuse a validated ETag and skip empty 304 responses', async () => {
   const first = { owner: 'a', messages: [] }

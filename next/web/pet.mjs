@@ -1,14 +1,4 @@
-export function createStatePoll(request = fetch) {
-  let etag
-  return async () => {
-    const headers = etag ? { 'If-None-Match': etag } : {}
-    const response = await request('/api/state', { cache: 'no-store', headers })
-    if (!response.ok) return { status: response.status }
-    const data = await response.json()
-    etag = response.headers.get('ETag')
-    return { status: response.status, data }
-  }
-}
+import { createStatePoll } from './state.mjs'
 
 // The first snapshot is history, including messages that arrived while closed.
 export function newDeliveries(previous, messages) {

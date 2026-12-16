@@ -37,7 +37,16 @@ export function createHttp(app, { publicOrigin } = {}) {
         throw new UserError('请从本机页面或已配置的入口访问', 403)
       if (req.method === 'GET') {
         if (route === '/stage') return json(app.readStage(new URL(req.url, 'http://localhost').searchParams.get('stage')))
-        if (route === '/api/state') return json(app.state(app.auth.identify(req)))
+        if (route === '/api/state') {
+          const owner = app.auth.identify(req)
+          const tag = app.tag(owner)
+          res.setHeader('ETag', tag)
+          if (req.headers['if-none-match'] === tag) {
+            res.statusCode = 304
+            return res.end()
+          }
+          return json(app.state(owner))
+        }
         const path = aliases.get(route) || route.slice(1)
         if (!/^(art\/)?[a-z0-9-]+\.(html|css|mjs|svg)$/.test(path)) throw new UserError('没有这个页面', 404)
         const data = await readFile(new URL('./web/' + path, import.meta.url))

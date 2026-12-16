@@ -60,7 +60,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   function state(owner) {
     const profile = profiles.get(owner)
     const roles = home.roles(owner)
-    const jobs = work.list(owner).slice(0, 80).map(({ source, owner, ...j }) => j)
+    const jobs = work.list(owner, 80).map(({ source, owner, ...j }) => j)
     return {
       owner, roles, jobs, messages: home.messages(owner), events: home.events(owner),
       devices: capabilities(profile), defaultModel: profile.defaultModel || '',
@@ -107,6 +107,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   }
   return {
     auth, state, handle, accept: work.accept, readStage: stage.read,
+    tag: owner => '"' + home.version(owner) + '-' + queue.cursor(owner) + '"',
     onebot: event => im.onebot(event),
     start() {
       if (config.life !== false) stopLife = startLife({ owners: [...profiles.keys()], home, memory, now })
