@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { personalCodex } from '../adapters/codex.mjs'
+import { launch } from '../start.mjs'
+
+const temporary = () => mkdtemp(join(tmpdir(), 'bothouse 小屋 '))
+const state = async house => (await fetch(house.url + '/api/state')).json()
+
+test('double launching only opens the existing local preview, with no models', async t => {
+  const data = await temporary()
+  const opened = []
+  const open = url => opened.push(url)
+  const args = ['--open', '--data', data, '--port']
+  const house = await launch([...args, '0'], open)
+  t.after(() => house.close())
+  assert.equal((await state(house)).defaultModel, '')
+  assert.deepEqual((await state(house)).devices[0].models, [])
+  assert.equal(await launch([...args, new URL(house.url).port], open), undefined)
+  assert.deepEqual(opened, [house.url, house.url])
+})
+
+test('Codex is opt-in, uses a native executable and never overrides a config file', async t => {
+  const data = await temporary()
+  const args = ['--codex', '--data', data, '--port', '0']
+  const path = process.env.PATH
+  process.env.PATH = data
+  t.after(() => { process.env.PATH = path })
+  await assert.rejects(launch([...args, '--config', 'missing.json']), /--codex 与 --config/)
+  await assert.rejects(launch(args), /PATH/)
+
+  // This fixture only checks discovery. No installed CLI or account is used.
+  const file = join(data, process.platform === 'win32' ? 'codex.exe' : 'codex')
+  await writeFile(file, '', { mode: 0o700 })
+  const { codex } = (await personalCodex(data)).users.me.models
+  assert.equal(codex.command, file)
+  assert.equal(codex.cwd, join(data, 'codex-work'))
+  assert.deepEqual(codex.args, [
+    'exec', '--disable', 'plugins', '--disable', 'multi_agent', '--disable', 'shell_tool',
+    '--disable', 'goals', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '-',
+  ])
+  const house = await launch(args)
+  t.after(() => house.close())
+  const snapshot = await state(house)
+  assert.equal(snapshot.defaultModel, 'codex')
+  assert.deepEqual(snapshot.devices[0].models, ['codex'])
+  await assert.rejects(launch(['--open', '--data', data, '--port', new URL(house.url).port], assert.fail), /已被占用/)
+})
+
+test('an explicit UTF-8 config still drives a direct HTTP turn through the CLI adapter', async t => {
+  const data = await temporary()
+  const file = join(data, '模型 配置.json')
+  const fixture = {
+    type: 'cli', command: process.execPath, cwd: data,
+    args: ['-e', 'process.stdout.write("收到 " + require("node:fs").readFileSync(0, "utf8"))'],
+  }
+  const me = { defaultModel: 'fixture', models: { fixture } }
+  await writeFile(file, '\uFEFF' + JSON.stringify({ users: { me } }))
+  const house = await launch(['--config', file, '--data', data, '--port', '0'])
+  t.after(() => house.close())
+  const res = await fetch(house.url + '/api/chat', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'xia', direct: true, text: '周末见' }),
+  })
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), { reply: '收到 周末见' })
+})
+
+test('Start.cmd handles a Windows directory with spaces and Chinese characters', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const cwd = await temporary()
+  const script = await readFile(new URL('../Start.cmd', import.meta.url), 'utf8')
+  await writeFile(join(cwd, 'start.mjs'), 'console.log("本地预览", JSON.stringify(process.argv.slice(2)))')
+  // Source archives ship LF, a Windows Git checkout normally uses CRLF.
+  for (const eol of ['\n', '\r\n']) {
+    await writeFile(join(cwd, 'Start.cmd'), script.replace(/\r?\n/g, eol))
+    const result = spawnSync('cmd.exe', ['/d', '/c', 'Start.cmd'], {
+      cwd, windowsHide: true, encoding: 'utf8', input: '', timeout: 8000,
+    })
+    assert.equal(result.status, 0, result.stderr + result.stdout)
+    assert.match(result.stdout, /本地预览 \["--open"\]/)
+  }
+  const { SystemRoot, ComSpec } = process.env
+  const missing = spawnSync(ComSpec, ['/d', '/c', 'Start.cmd'], {
+    cwd, windowsHide: true, encoding: 'utf8', input: '\n', timeout: 8000,
+    env: { SystemRoot, ComSpec, PATH: join(SystemRoot, 'System32') },
+  })
+  assert.equal(missing.status, 1)
+  assert.match(missing.stdout, /Node\.js 24\.5/)
+})
