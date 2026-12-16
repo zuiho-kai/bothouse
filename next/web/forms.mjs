@@ -246,7 +246,11 @@ export function revise(job, done) {
     await request('change', { id: job.id, revision: job.revision, op: 'revise', patch })
     await done()
   })
-  const text = field('新内容', 'textarea', job.input.text)
+  const text = job.group ? field('本次分工', 'textarea', job.title) : field('新内容', 'textarea', job.input.text)
+  if (job.group) {
+    text.maxLength = 250
+    fields.append(el('p','只调整这份分工，保留共同目标和其他人的要求。'))
+  }
   const when = job.kind === 'reminder' ? field('提醒时间','datetime-local',localDate(job.readyAt)) : null
   if (when) when.step = 1
   fields.append(el('p','会创建新的版本。之前的执行结果不会覆盖新要求。已发生的操作无法撤销。'))

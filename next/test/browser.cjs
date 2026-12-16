@@ -95,6 +95,35 @@ test('15 queued tasks stay scrollable and can be opened and cancelled from a nar
   await inViewport(page, button(page, '发送'))
 })
 
+test('editing a queued member from the desk changes only the duty and keeps one copy of the shared brief', async t => {
+  const me = { devices:{ desk:{ models:['draft','check'], token:'synthetic-desk-browser' } } }
+  const { page, url } = await workspace(t, 1360, { me })
+  await page.goto(url)
+  await button(page, '多模型分工').click()
+  const dialog = page.getByRole('dialog')
+  const goal = '周六 19:00 在一楼大厅试映。答一句话。'
+  await dialog.getByLabel('内容', { exact:true }).fill(goal)
+  await dialog.getByLabel('desk/draft 的分工').fill('只写时间')
+  await dialog.getByLabel('desk/check 的分工').fill('只写地点')
+  await button(dialog,'开始 · 3 次调用').click()
+  await dialog.waitFor({state:'hidden'})
+  await navigate(page,'jobs')
+  await button(page,/只写时间/).click()
+  await button(page,'修改要求').click()
+  const duty = dialog.getByLabel('本次分工')
+  assert.equal(await duty.inputValue(),'只写时间')
+  await duty.fill('只写几点')
+  await button(dialog,'重新安排').click()
+  const detail = page.getByRole('article')
+  await detail.getByRole('heading',{name:'只写几点'}).waitFor()
+  const task = await detail.locator('pre').innerText()
+  assert.equal(task.split(goal).length,2)
+  assert.ok(task.endsWith('只写几点'))
+  assert.doesNotMatch(task,/只写时间|只写地点/)
+  await button(page,/只写地点/).click()
+  assert.ok((await detail.locator('pre').innerText()).endsWith('只写地点'))
+})
+
 test('a saved note is cited in chat and its citation returns to the source', async t => {
   const { page, url } = await workspace(t)
   await page.goto(url)

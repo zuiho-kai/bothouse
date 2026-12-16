@@ -18,6 +18,62 @@ const open = async (db, options = {}) => {
   return app
 }
 
+test('revising a member changes only that duty and never adds a competing output format', async () => {
+  using db = new DatabaseSync(':memory:')
+  const app = await open(db)
+  const goal = '周六 19:00 在一楼大厅试映。汇总答一句话。'
+  const claim = () => app.accept(device, 'claim', {}).job
+  const finish = (job, result) => app.accept(device, 'finish', { ...job, result }).accepted
+  try {
+    await app.handle('me','jobs',{ ...plan, text:goal, members:[
+      { model:'a', focus:'只写时间' }, { model:'b', focus:'只写地点' },
+    ] })
+    const first = claim(), location = claim()
+    assert.ok(first.input.text.endsWith('只写时间'))
+    assert.ok(!first.input.text.includes('只写地点'))
+    const correction = '/改口 ' + first.id + ' 只写几点，省略星期'
+    const { reply } = await app.handle('me','chat',{role:'xia',text:correction})
+    assert.match(reply, /第 2 版/)
+    assert.equal(finish(first,'周六'), false)
+    const revised = claim()
+    assert.equal(revised.title,'只写几点，省略星期')
+    assert.equal(revised.input.text, first.input.text.replace('只写时间',revised.title))
+    assert.ok(revised.input.text.includes(goal))
+    finish(revised,'19:00')
+    finish(location,'一楼大厅')
+    const summary = claim()
+    assert.equal(summary.input.text.split(goal).length,2)
+    assert.match(summary.input.text, /只写几点，省略星期/)
+    assert.doesNotMatch(summary.input.text, /只写时间|用编号标出依据|列出可核验依据/)
+    assert.equal(claim(),null)
+  } finally { await app.stop() }
+})
+
+test('a long summary keeps each full assignment and truncates the answers within the input limit', async () => {
+  using db = new DatabaseSync(':memory:')
+  const models = ['a','b','editor','d']
+  const app = await compose(db, {users:{me:{devices:{pc:{models,token:'synthetic-device-token'}}}}})
+  app.start()
+  try {
+    const members = models.map((model,i) => ({model,focus:'参'.repeat(245)+'只核对第'+i}))
+    await app.handle('me','jobs',{...plan,text:'题'.repeat(600),members})
+    const claim = () => app.accept(device,'claim',{}).job
+    for (const model of models) {
+      const part = claim()
+      assert.equal(part.model,model)
+      app.accept(device,'finish',{...part,result:'起初同意'+'返回'.repeat(3000)+'最终建议取消'+model})
+    }
+    const text = claim().input.text
+    assert.ok(text.length <= 4000)
+    for (const { model, focus } of members) {
+      assert.ok(text.includes(focus))
+      assert.ok(text.includes('最终建议取消'+model))
+    }
+    assert.equal(text.match(/起初同意/g).length,4)
+    assert.equal(text.match(/已截断/g).length,4)
+  } finally { await app.stop() }
+})
+
 test('a private command can split the same brief across personal devices and return to the first lead', async () => {
   using db = new DatabaseSync(':memory:')
   const me = { devices: {
@@ -31,9 +87,14 @@ test('a private command can split the same brief across personal devices and ret
   try {
     const command = text => app.handle('me', 'chat', { role:'yu',text })
     assert.match((await command('/协作 desk/draft+lab/draft 做出行计划')).reply, /汇总/)
+    const original = claim('desk')
+    await app.handle('me','change',{id:original.id, revision:1, op:'revise',
+      patch:{text:'给出清晨出发的方案',device:'lab',model:'draft'}})
     const map = claim('desk'), schedule = claim('lab')
     assert.ok(map && schedule)
-    assert.match(map.input.text, /方案/)
+    assert.equal(map.revision,2)
+    assert.match(map.input.text, /清晨出发的方案/)
+    assert.equal(claim('lab'), null)
     assert.match(schedule.input.text, /核对/)
     finish('lab',schedule,'晚上有雨')
     assert.equal(claim('desk'), null)

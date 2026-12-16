@@ -6,6 +6,8 @@
 
 这是原仓库里的独立预览。使用 Node.js **24.5 或更高版本**，无需安装 npm 包。原版安装器、Go 桥、历史数据和线上服务都不变。
 
+[产品目标、旧版取舍与验收方法](docs/design.md) · [本机双模型演示](LOCAL-AI.md) · [比较普通聊天和直达](benchmark/portable.md)
+
 ## 选择启动方式
 
 | 想体验什么 | Windows x64 双击 | 首次下载 |
@@ -79,7 +81,7 @@ node next/start.mjs --config "$HOME/bothouse-local/house.json"
 - `--config` 与 `--codex` 二选一。Chat Completions 对接 `baseUrl/chat/completions`，需要密钥时在该模型配置 `"apiKeyEnv": "MY_MODEL_KEY"`，仅从服务进程环境读取对应值。CLI 使用固定命令和参数，从标准输入读取问题，标准输出返回答案。不要给不可信的命令或账号配置执行权限。
 - 普通模型对话使用当前人设、最多 4 个完整问答对，历史正文预算 8 KiB，最多取 3 条命中的个人约定。可见历史中已经出现的同版本事实会去重。修改或忘记会清除该角色后续模型输入中的旧对话上下文，保留用户可见的历史。
 - 在模型菜单选择「直达」，BotHouse 只转发这条原文，跳过人设、记忆、搜索和任务指令。对话和直达都不会自动开分工会。模型服务和原生 CLI 的内部消耗由它们决定。
-- 在「交给后台」中多选模型，可以分别拿到结果。选「多模型分工与汇总」可给 2 至 4 个模型不同职责，再指定 1 个模型汇总分歧。提交前显示预计调用数。每份结果只截取有限片段给汇总模型，原始结果在各自委托里，单份最多 32,000 个字符并标注截断。
+- 在「交给后台」中多选模型，可以分别拿到结果。选「多模型分工与汇总」可给 2 至 4 个模型不同职责，再指定 1 个模型汇总分歧。提交前显示预计调用数。进入汇总前，修改某一份分工只改该成员的职责，保留共同目标。汇总模型收到完整职责，较长的回执只给首尾并标出省略处。可在各自委托里查原始回执，单份最多保留 32,000 个字符，超长会标注截断。
 - 默认可在「后台任务」运行内置自检。用 `node next/start.mjs --workspace "D:/Projects/Example"` 指定已有目录可以盘点它，另有「Git 工作区状态」和「Git 最近提交」两个只读动作。自检始终针对 BotHouse。使用 `--config` 时请在配置内指定目录与动作。
 
 ## 记忆和查证
@@ -94,7 +96,7 @@ node next/start.mjs --config "$HOME/bothouse-local/house.json"
 
 资料目录只读顶层可见的 Markdown 和文本文件。每次最多扫描 256 个目录项、64 个文件，每个文件不超过 128 KiB。最多返回 3 个片段，每段最多 520 字。当前使用词项匹配和少量明确的时效规则，不能涵盖所有问法。外部搜索需要启用 JSON 的 [SearXNG](https://docs.searxng.org/dev/search_api.html)，可能向第三方引擎发送查询。返回最多 3 个主机的摘要和链接，原文、日期和事实需另行核实。查询没有依据时报告缺口。默认关闭外部搜索。
 
-[Inferact Agent V 原文](https://inferact.ai/news/agent-v-connecting-people-and-agents-for-autonomous-inference) 将团队长期记忆、Inferact Overflow 问答和一次实验内的 Agent Forum 分开。这版借用了信息分开的做法。个人约定、资料片段和任务结果分别处理。主动查证规则与确认保存是 BotHouse 的选择，本版没有自建论坛。
+[Inferact Agent V 原文](https://inferact.ai/news/agent-v-connecting-people-and-agents-for-autonomous-inference) 将团队长期记忆、Inferact Overflow 问答和单次协作任务内的 Agent Forum 分开。这版借用了信息分开的做法。个人约定、资料片段和任务结果分别处理。主动查证规则与确认保存是 BotHouse 的选择，本版没有自建论坛。
 
 ## 另一台电脑和多用户
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
 import { receiptText } from './receipt.mjs'
-import { assignments, combine } from './collaboration.mjs'
+import { assignments, combine, memberBrief } from './collaboration.mjs'
 
 // The device registry is supplied by the operator. Client messages name a device,
 // never a command line, filesystem path, token, or another person's account.
@@ -128,11 +128,15 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
         throw new UserError('这轮分工已经进入汇总，请另开一轮委托', 409)
       if (job.source.references && Object.keys(patch).length)
         throw new UserError('汇总保留原始分工和依据，请另开一轮委托', 409)
-      const { title, input, readyAt, model, device } = authorize(profiles.get(owner), {
+      const group = job.source.group
+      const brief = group && memberBrief(group.goal, patch.text ?? job.title)
+      const request = authorize(profiles.get(owner), {
         ...job.input, model: job.model, device: job.device === 'clock' ? 'local' : job.device,
-        readyAt: job.readyAt, ...patch, kind: job.kind,
+        readyAt: job.readyAt, ...(brief ?? patch), kind: job.kind,
       })
-      next = queue.revise(owner, id, { title: job.source.references ? job.title : title, input, device, model, readyAt })
+      if (brief) request.title = brief.title
+      if (job.source.references) request.title = job.title
+      next = queue.revise(owner, id, request)
     }
     if (!next) throw new UserError('任务状态已变化，请查看最新结果', 409)
     for (const [running, ctrl] of active) {
