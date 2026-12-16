@@ -67,19 +67,20 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     })
   }
 
-  function state(owner) {
+  function state(owner, role) {
     const profile = profiles.get(owner)
-    const roles = home.roles(owner)
+    const roles = home.roles(owner, role != null)
     const jobs = work.list(owner, 80).map(({ source, owner, ...j }) => ({
       ...j, group: source.group?.summaryId, references: source.references,
     }))
     return {
-      owner, roles, jobs, messages: home.messages(owner), events: home.events(owner),
+      owner, roles, jobs, messages: home.messages(owner, role), alerts: home.alerts(owner), events: home.events(owner),
       devices: capabilities(profile), defaultModel: profile.defaultModel || '',
       chatModels: [...profile.chatModels.keys()],
       knowledge: { local: !!profile.knowledge?.directory, topics: profile.knowledge?.topics || [],
         search: profile.search?.baseUrl ? (profile.search.auto ? 'auto' : 'manual') : 'off' },
-      facts: Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)])),
+      facts: role == null ? Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)]))
+        : { [role]: memory.list(owner, role) },
       requiresLogin: auth.requiresLogin, stageId: stage.id(owner),
     }
   }
@@ -121,9 +122,12 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     }
   }
   return {
-    auth, state, handle, readStage: stage.read,
+    auth, state, handle, readStage: stage.read, avatar: home.avatar,
     accept: (binding, op, body) => body.foreground ? turns.accept(binding, op, body) : work.accept(binding, op, body),
-    tag: owner => '"' + home.version(owner) + '-' + queue.cursor(owner) + '"',
+    tag(owner, role) {
+      if (role != null) home.role(owner, role)
+      return '"' + home.version(owner) + '-' + queue.cursor(owner) + '-' + (role ?? '') + '"'
+    },
     onebot: event => im.onebot(event),
     start() {
       if (config.life !== false) stopLife = startLife({ owners: [...profiles.keys()], home, memory, now })

@@ -39,13 +39,21 @@ export function createHttp(app, { publicOrigin } = {}) {
         if (route === '/stage') return json(app.readStage(new URL(req.url, 'http://localhost').searchParams.get('stage')))
         if (route === '/api/state') {
           const owner = app.auth.identify(req)
-          const tag = app.tag(owner)
+          const role = new URL(req.url, 'http://localhost').searchParams.get('role')
+          const tag = app.tag(owner, role)
           res.setHeader('ETag', tag)
           if (req.headers['if-none-match'] === tag) {
             res.statusCode = 304
             return res.end()
           }
-          return json(app.state(owner))
+          return json(app.state(owner, role))
+        }
+        if (route.startsWith('/api/avatar/')) {
+          const image = app.avatar(app.auth.identify(req), route.slice('/api/avatar/'.length))
+          res.setHeader('Content-Type', image.type)
+          res.setHeader('Cache-Control', 'private, max-age=86400')
+          res.setHeader('Vary', 'Cookie, Authorization')
+          return res.end(image.bytes)
         }
         const path = aliases.get(route) || route.slice(1)
         if (!/^(art\/)?[a-z0-9-]+\.(html|css|mjs|svg)$/.test(path)) throw new UserError('没有这个页面', 404)

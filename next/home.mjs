@@ -24,6 +24,7 @@ export function createHome(db, now = Date.now) {
       UNIQUE(owner,ref)
     );
     CREATE INDEX IF NOT EXISTS recent_chat ON conversations(owner,role,id);
+    CREATE INDEX IF NOT EXISTS recent_alerts ON conversations(owner,id) WHERE sender<>'user';
     CREATE INDEX IF NOT EXISTS chat_history ON conversations(owner,role,id) WHERE context=1;
     CREATE TABLE IF NOT EXISTS house_events (
       id INTEGER PRIMARY KEY, owner TEXT NOT NULL, role TEXT NOT NULL,
@@ -43,9 +44,17 @@ export function createHome(db, now = Date.now) {
   }
 
   const add = db.prepare('INSERT INTO residents VALUES (?,?,?,?,?,?)')
-  const roles = owner => db.prepare(
-    'SELECT id,name,description,avatar,hobby FROM residents WHERE owner=? ORDER BY rowid'
-  ).all(owner)
+  const roles = (owner, linkAvatars = false) => db.prepare(`
+    SELECT id,name,description,
+      CASE WHEN ? AND substr(avatar,1,5)='data:' THEN '/api/avatar/' || id ELSE avatar END AS avatar,hobby
+    FROM residents WHERE owner=? ORDER BY rowid
+  `).all(Number(linkAvatars), owner)
+  function avatar(owner, id) {
+    const row = db.prepare('SELECT avatar FROM residents WHERE owner=? AND id=?').get(owner, id)
+    if (!row?.avatar.startsWith('data:')) throw new UserError('没有找到头像', 404)
+    const [type, data] = row.avatar.slice(5).split(';base64,')
+    return { type, bytes: Buffer.from(data, 'base64') }
+  }
   function role(owner, id) {
     const actor = db.prepare('SELECT id,name,description,hobby FROM residents WHERE owner=? AND id=?').get(owner, id)
     if (!actor) throw new UserError('没有找到这位住户', 404)
@@ -75,11 +84,16 @@ export function createHome(db, now = Date.now) {
   }
   const byRole = db.prepare(`SELECT id,role,sender AS "from",text,at,channel,evidence FROM conversations
     WHERE owner=? AND role=? ORDER BY id DESC LIMIT 50`)
-  function messages(owner) {
-    return db.prepare('SELECT id FROM residents WHERE owner=?').all(owner)
-      .flatMap(({ id }) => byRole.all(owner, id))
-      .map(row => ({ ...row, evidence: JSON.parse(row.evidence) })).sort((a, b) => a.id - b.id)
+  function messages(owner, role) {
+    const rows = role == null
+      ? db.prepare('SELECT id FROM residents WHERE owner=?').all(owner).flatMap(({ id }) => byRole.all(owner, id))
+      : byRole.all(owner, role)
+    return rows.map(row => ({ ...row, evidence: JSON.parse(row.evidence) })).sort((a, b) => a.id - b.id)
   }
+  const alerts = owner => db.prepare(`
+    SELECT id,role,sender AS "from",CASE WHEN sender='notice' THEN substr(text,1,100) ELSE '' END AS text
+    FROM conversations WHERE owner=? AND sender<>'user' ORDER BY id DESC LIMIT 50
+  `).all(owner).reverse()
 
   const eventFields = 'id,role,kind,text,at,participants'
   const event = row => ({ ...row, participants: JSON.parse(row.participants) })
@@ -113,7 +127,7 @@ export function createHome(db, now = Date.now) {
   }
 
   return {
-    roles, role, moveIn, say, messages, record, album, events, eventsFor, epoch, version: owner => versions.get(owner),
+    roles, role, avatar, moveIn, say, messages, alerts, record, album, events, eventsFor, epoch, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
     lastKeys(owner, id, { immediate = false } = {}) {
       const row = db.prepare(`SELECT evidence FROM conversations
