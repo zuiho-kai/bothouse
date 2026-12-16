@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { lstat, mkdir, mkdtemp, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { createLibrary } from '../knowledge/library.mjs'
+import { citations, createLookup } from '../knowledge/lookup.mjs'
 import { createSources } from '../knowledge/sources.mjs'
 
 async function removeSample(t, path) {
@@ -79,4 +82,20 @@ test('at most three distinct snippets keep the match in view without splitting e
   assert.deepEqual(hits.map(h => h.line), [1, 3, 4])
   assert.ok(hits.every(h => h.text.includes('柠檬茶') && h.text.isWellFormed()))
   assert.ok(hits.reduce((sum, h) => sum + h.text.length, 0) <= 1600)
+})
+
+test('folder and imported matches share a ranking and distinguish same-name citations', async t => {
+  using db = new DatabaseSync(':memory:')
+  const directory = await mkdtemp(join(tmpdir(), 'bothouse-sources-'))
+  const name = '星湖.md'
+  await sample(t, directory, name, '星湖端口 9345\n端口变更记录\n端口备注')
+  const library = createLibrary(db, () => 1000)
+  const doc = library.put('alice', { name, text: '星湖端口 9345\n端口约定' })
+  const lookup = createLookup({ knowledge: { directory } }, undefined, { library, owner: 'alice' })
+  for (const query of ['星湖端口是多少？', '/资料 星湖端口']) {
+    const { items, raw } = await lookup(query)
+    assert.equal(raw, query.startsWith('/'))
+    assert.deepEqual(items.map(h => [h.id, h.line]), [[undefined, 1], [doc.id, 1], [undefined, 2]])
+    assert.match(citations(items), /^\[1\] 星湖\.md 第 1 行 .*\n\[2\] 个人资料 · 星湖\.md 第 1 行/)
+  }
 })
