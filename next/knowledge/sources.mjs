@@ -6,7 +6,8 @@ export const normalize = text => text.normalize('NFKC').toLowerCase()
 
 function terms(query) {
   const words = normalize(query)
-    .replace(/请问|帮我|查一下|有哪些|有什么|什么|多少|哪里|怎么|如何|是否|现在|当前|[的是吗呢]/g, ' ')
+    .replace(/^(?:请问|麻烦你?|请你?)?[, ]*(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:告诉我|说一下|查查|查下|查一下|查询|看看|核对|我想知道)(?:一下)?/, '')
+    .replace(/请问|帮我|查一下|有哪些|有什么|什么|多少|哪里|怎么|如何|是否|现在|目前|当前|最新|[的是吗呢]/g, ' ')
     .match(/\p{Script=Han}+|[a-z0-9]{2,}/gu) ?? []
   if (words.length === 1 && /^\p{Script=Han}$/u.test(words[0])) return [[new RegExp(words[0], 'u')]]
   return [...new Set(words)].filter(word => word.length > 1 && !stop.has(word)).map(word => {
@@ -66,8 +67,14 @@ export function createSources(directory) {
         if (!hit || (!hit.score && !firstLine)) continue
         const start = hit.score ? Math.max(0, hit.first - 120) : 0
         const text = raw.slice(start, start + 520).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '')
-        if (best.some(h => h.id === id && h.file === file && h.text === text)) continue
-        const item = { file, line: i + 1, updatedAt, text, score: hit.score }
+        // Repeated copies must not crowd a different claim out of the three snippets.
+        const key = normalize(text).replace(/\s+/g, ' ')
+        const copy = best.findIndex(h => h.key === key)
+        if (copy !== -1) {
+          if (best[copy].updatedAt >= updatedAt) continue
+          best.splice(copy, 1)
+        }
+        const item = { file, line: i + 1, updatedAt, text, key, score: hit.score }
         best.push(id ? { ...item, source: 'library', id } : item)
         best.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt || a.file.localeCompare(b.file) || a.line - b.line)
         if (best.length > 3) best.pop()
@@ -88,6 +95,6 @@ export function createSources(directory) {
         scan({ file, updatedAt: mtimeMs, text: await handle.readFile('utf8') })
       }
     }
-    return best.map(({ score, ...hit }) => hit)
+    return best.map(({ score, key, ...hit }) => hit)
   }
 }
