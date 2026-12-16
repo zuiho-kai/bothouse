@@ -15,7 +15,7 @@ export function drinkQuestion(text, now) {
 
 // Only a complete instruction can edit memory. Never act on a recognisable
 // fragment inside a question, a quotation, or a request to transform text.
-export function editFromText(text, previousKeys) {
+export function editFromText(text, previousKeys, getFact) {
   const explicit = text.match(/^\/记住\s+([^=＝\n]{1,64})[=＝](.+)$/u)
   if (explicit) return { edits: [{ key: explicit[1].trim(), value: explicit[2].trim() }] }
   if (text.startsWith('/忘记 ')) return { forget: text.slice(4) }
@@ -26,9 +26,16 @@ export function editFromText(text, previousKeys) {
   if (forget) return { forget: forget[1] }
   const save = statement.match(/^请?记住(?:我的)?([\p{L}\p{N}]{1,64}?)是([\p{L}\p{N}]+)$/u)
   if (save && !save[2].endsWith('吧')) return { edits: [{ key: save[1], value: save[2] }] }
-  const change = statement.match(/^请?把(?:我的)?([\p{L}\p{N}]{1,64}?)改成([\p{L}\p{N}]+)吧$/u)
-  if (change && !/(?:[语文]|[大小]写|格式|语气|风格)$/u.test(change[2]))
-    return { edits: [{ key: change[1], value: change[2], existing: true }] }
+  const change = statement.match(/^请?把(?:我的)?([\p{L}\p{N}]{1,64}?)改成([\p{L}\p{N}]+?)(吧)?$/u)
+  if (change) {
+    const [, key, value, particle] = change
+    if (/(?:[语文]|[大小]写|格式|语气|风格|[长短]句)(?:版|表达)?(?:后?发给我)?$/u.test(value)) return
+    if (particle) return { edits: [{ key, value, existing: true }] }
+    // A plain 把…改成… can also be a rewrite. Only resolve a known, exact subject.
+    const prior = getFact(key)
+    if (prior) return { edits: [{ key, value, existing: true, prior }] }
+    return
+  }
 
   const parts = statement.split(/[，,；;]/u)
   const edits = []

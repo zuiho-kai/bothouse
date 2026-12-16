@@ -15,6 +15,23 @@ function matches(query, term) {
   return !/^\w+$/.test(word) || new RegExp(`\\b${word}\\b`).test(query)
 }
 
+// Expand only the question about a key. Aliases, values and delivered evidence
+// keep their literal spelling, and a derived place must match the whole key.
+function keyQuery(query) {
+  const compact = query.replace(/(?<=[\p{L}\p{N}])(?: *的 *| +)(?=\p{Script=Han})/gu, '')
+  const forms = compact === query ? query : query + '\n' + compact
+  const where = compact.match(/在(?:哪里|哪儿|何处|什么地方|哪)(\p{Script=Han}{2,12}?)(?:呢|呀|啊|来着)?[?。]?$/u)
+  const place = where && where[1] + '地点'
+  return {
+    candidates: place ? forms + '\n' + place : forms,
+    mentions: key => matches(forms, key) || (place !== null && normalize(key) === place),
+  }
+}
+
+export function mentionsKey(query, key) {
+  return keyQuery(normalize(query)).mentions(key)
+}
+
 // A retrieved record is reusable only when its value made it into the visible reply.
 export function pendingFacts(facts, history) {
   if (!facts.length) return []
@@ -63,10 +80,11 @@ export function createMemory(db, now = Date.now) {
   `)
   const scoped = 'FROM memory_facts WHERE owner = ? AND role = ?'
   const recent = db.prepare(`SELECT ${fields} ${scoped} ORDER BY version DESC`)
-  // Filter before bringing JSON into JS. A legacy writer can still leave words NULL.
+  // Only the first word (the key) uses the expanded query. A legacy writer
+  // can still leave words NULL.
   const candidates = db.prepare(`
     SELECT ${fields} ${scoped} AND (words IS NULL OR EXISTS (
-      SELECT 1 FROM json_each(words) AS word WHERE instr(?, word.value)
+      SELECT 1 FROM json_each(words) AS word WHERE instr(CASE word.key WHEN 0 THEN ? ELSE ? END, word.value)
     )) ORDER BY version DESC
   `)
   const byKey = db.prepare(`SELECT ${fields} ${scoped} AND key = ?`)
@@ -107,10 +125,11 @@ export function createMemory(db, now = Date.now) {
       }
       const query = normalize(text)
       if (query && hits.size < limit) {
-        for (const row of candidates.iterate(owner, role, query)) {
+        const question = keyQuery(query)
+        for (const row of candidates.iterate(owner, role, question.candidates, query)) {
           if (hits.has(row.key)) continue
           const fact = decode(row)
-          if (matches(query, fact.key) || matches(query, fact.value) ||
+          if (question.mentions(fact.key) || matches(query, fact.value) ||
               fact.terms.some(term => term !== ignoreAlias && matches(query, term))) {
             hits.set(fact.key, fact)
             if (hits.size >= limit) break

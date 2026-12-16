@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { compose } from '../app.mjs'
-import { createMemory } from '../knowledge/memory.mjs'
+import { createMemory, mentionsKey } from '../knowledge/memory.mjs'
+import { editFromText } from '../knowledge/preferences.mjs'
 
 async function setup(t, online = true) {
   const db = new DatabaseSync(':memory:')
@@ -89,4 +90,48 @@ test('a short correction cannot create a preference without a unique recent drin
   assert.match(await chat('改成红茶吧'), /哪一杯/)
   assert.deepEqual(facts(), [])
   assert.equal(calls.length, 0)
+})
+
+test('a plain change resolves the exact local key once and leaves rewrite requests alone', t => {
+  const prior = { key: '集合地点', value: '北门', version: 1 }
+  const get = t.mock.fn(key => key === prior.key ? prior : undefined)
+  const edit = text => editFromText(text, assert.fail, get)
+  for (const text of ['把集合地点改成英文。', '把集合地点改成大写', '把集合地点改成英文版发给我',
+    '把下文改成短句', '把集合地点改成东门吗？', '把“集合地点”改成东门。']) {
+    assert.equal(edit(text), undefined)
+  }
+  assert.equal(get.mock.callCount(), 0)
+  assert.deepEqual(edit('把集合地点改成东门。')?.edits, [
+    { key: '集合地点', value: '东门', existing: true, prior },
+  ])
+  assert.equal(get.mock.callCount(), 1)
+  assert.equal(edit('把别的主题改成东门'), undefined)
+})
+
+test('where questions identify the activity, not a different place or time', async t => {
+  const { chat, calls } = await setup(t)
+  for (const pair of ['集合地点=北门', '见面地点=西门', '集合时间=三点', '地点=杭州']) await chat('/记住 ' + pair)
+  for (const prompt of ['我们在哪里集合？', '明天在哪儿见面呢？', '请问在什么地方集合？', '我们在哪里演出？']) await chat(prompt)
+  assert.deepEqual(calls.map(c => c.facts.map(f => f.value)), [['北门'], ['西门'], ['北门'], []])
+})
+
+test('structural particles expand key queries while values, aliases and isolated words remain literal', async t => {
+  const { chat, calls, db } = await setup(t)
+  const memory = createMemory(db)
+  memory.put('me', 'yu', { key: '星湖端口', value: '8123' })
+  memory.put('me', 'yu', { key: '其他端口', value: '星湖端口', terms: ['星湖端口'] })
+  memory.put('me', 'yu', { key: '书店营业时间', value: '上午九点' })
+  memory.put('me', 'yu', { key: 'Go', value: '编程语言' })
+  for (const query of ['星湖的端口是多少？', '书店的营业时间呢？', '星湖 端口', '星湖的调试端口呢？', 'good morning']) await chat(query)
+  assert.deepEqual(calls.map(c => c.facts.map(f => f.value)), [['8123'], ['上午九点'], ['8123'], [], []])
+})
+
+test('source comparisons use the same complete keys, preserving English and number boundaries', () => {
+  assert.ok(mentionsKey('能告诉我星湖的端口是多少吗？', '星湖端口'))
+  assert.ok(mentionsKey('明天在哪儿彩排？', '彩排地点'))
+  assert.ok(mentionsKey('ＳＱＬ 的版本呢', 'sql版本'))
+  assert.equal(mentionsKey('星湖的备用端口是多少？', '星湖端口'), false)
+  assert.equal(mentionsKey('在哪里彩排？', '地点'), false)
+  assert.equal(mentionsKey('good morning', 'Go'), false)
+  assert.equal(mentionsKey('端口8123', '812'), false)
 })
