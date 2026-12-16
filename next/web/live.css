@@ -1,0 +1,115 @@
+html, body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+#stage {
+  --accent: #ad4935;
+  --rim: #ffac81;
+  --tint: #ffe1c8;
+  --paper: #fffaf0;
+  --edge: #653b35;
+  position: fixed;
+  inset: auto 3vw min(6vh, 4vw) 3vw;
+  color: #39272a;
+  font: 650 clamp(19px, 2.35vw, 54px)/1.42 "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  pointer-events: none;
+}
+
+#stage:not([hidden]) {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: .86em;
+}
+
+#stage[data-role="yu"] {
+  --accent: #206861;
+  --rim: #8ed5c2;
+  --tint: #d8f3e7;
+  --paper: #f6fffa;
+  --edge: #244548;
+  color: #20363b;
+}
+
+.portrait, .bubble {
+  background: var(--paper);
+  border: .075em solid var(--edge);
+  box-shadow: 0 .11em 0 var(--edge), 0 .28em .4em #20172433;
+  position: relative;
+}
+
+.portrait {
+  flex: none;
+  width: min(3.25em, 19vw, 52vh);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  padding: .12em;
+}
+
+.portrait img {
+  display: block;
+  width: 100%;
+  border-radius: 50%;
+  background: var(--tint);
+  outline: .055em solid var(--rim);
+}
+
+.portrait svg {
+  position: absolute;
+  width: 35%;
+  right: -7%;
+  bottom: -3%;
+  filter: drop-shadow(0 .04em .02em #39272a66);
+}
+
+.bubble {
+  max-width: 27em;
+  min-width: 0;
+  border-radius: .88em;
+  padding: .4em .94em .52em;
+}
+
+.bubble::before {
+  content: "";
+  position: absolute;
+  left: -.36em;
+  top: 50%;
+  width: .59em;
+  height: .59em;
+  background: var(--paper);
+  border: solid var(--edge);
+  border-width: 0 0 .075em .075em;
+  border-bottom-left-radius: .14em;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+#speaker {
+  display: inline-block;
+  vertical-align: top;
+  padding: .08em .66em;
+  font-size: max(.62em, 13px);
+  border-radius: 1em;
+  background: var(--tint);
+  color: var(--accent);
+  letter-spacing: .05em;
+}
+
+#subtitle {
+  margin: -.13em 0 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+@media (max-width: 500px), (max-height: 180px) {
+  .bubble { padding: .28em .72em .42em; }
+  #stage { font-size: clamp(15px, min(4.7vw, 14vh), 20px); }
+}
+
+#stage.compact {
+  font-size: clamp(11px, min(3.4vw, 7vh + .62vw, 12vh), 40px);
+  line-height: 1.3;
+}
+
+#stage.compact .bubble { max-width: 42em; }
