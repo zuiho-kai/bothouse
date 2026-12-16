@@ -72,7 +72,14 @@ export function createMemory(db, now = Date.now) {
   const byKey = db.prepare(`SELECT ${fields} ${scoped} AND key = ?`)
   const remove = db.prepare(`DELETE ${scoped} AND key = ?`)
 
+  function get(owner, role, key) {
+    const row = byKey.get(owner, role, key)
+    return row && decode(row)
+  }
+
   return {
+    get,
+
     put(owner, role, { key, value, source = null, terms = [] }) {
       if (!Array.isArray(terms) || !terms.every(term => typeof term === 'string')) {
         throw new TypeError('terms must be an array of strings')
@@ -91,19 +98,20 @@ export function createMemory(db, now = Date.now) {
       return remove.run(owner, role, key).changes > 0
     },
 
-    recall(owner, role, text, { keys = [], limit = 3 } = {}) {
+    recall(owner, role, text, { keys = [], limit = 3, ignoreAlias } = {}) {
       const hits = new Map()
       for (const key of keys) {
         if (hits.size >= limit) break
-        const row = byKey.get(owner, role, key)
-        if (row) hits.set(row.key, decode(row))
+        const fact = get(owner, role, key)
+        if (fact) hits.set(fact.key, fact)
       }
       const query = normalize(text)
       if (query && hits.size < limit) {
         for (const row of candidates.iterate(owner, role, query)) {
           if (hits.has(row.key)) continue
           const fact = decode(row)
-          if ([fact.key, fact.value, ...fact.terms].some(term => matches(query, term))) {
+          if (matches(query, fact.key) || matches(query, fact.value) ||
+              fact.terms.some(term => term !== ignoreAlias && matches(query, term))) {
             hits.set(fact.key, fact)
             if (hits.size >= limit) break
           }

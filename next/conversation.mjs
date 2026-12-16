@@ -1,6 +1,6 @@
 import { field, UserError } from './input.mjs'
 import { pendingFacts } from './knowledge/memory.mjs'
-import { drinkFor, drinkKey, editFromText } from './knowledge/preferences.mjs'
+import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
 import { citations, transforming } from './knowledge/lookup.mjs'
 
@@ -51,12 +51,17 @@ export function createConversation({ home, memory, work, lookup, generate, now =
       const task = workCommand(work, { owner, role, source, text }, now)
       if (task) return answer(task)
 
-      const edits = editFromText(text, () => home.lastKeys(owner, role, { immediate: true }))
-      if (edits.length) {
-        used = edits.map(edit => remember(owner, role, edit, { channel, message }))
-        return answer('记住了。' + used.map(f => f.key + '选' + f.value).join('，') + '。')
+      const intent = editFromText(text, () => home.lastKeys(owner, role, { immediate: true }))
+      if (intent?.forget) return answer(forget(owner, role, intent.forget) ? '已经移除这条约定。' : '没找到这条约定。')
+      if (intent?.edits) {
+        used = intent.edits.map(edit => {
+          const prior = memory.get(owner, role, edit.key)
+          if (edit.existing && !prior) throw new UserError('没找到这条约定。')
+          if (prior?.value === edit.value) return prior
+          return remember(owner, role, { ...edit, terms: edit.terms ?? prior?.terms }, { channel, message })
+        })
+        return answer('记住了。' + used.map(f => f.key + (f.key.endsWith('饮品') ? '选' : '是') + f.value).join('，') + '。')
       }
-      if (text.startsWith('/忘记 ')) return answer(forget(owner, role, text.slice(4)) ? '已经移除这条约定。' : '没找到这条约定。')
       if (text === '泡一杯' || text === '/泡茶') return answer(tea(owner, role).text)
       const activity = /^最近(?:我们|你们?)?(?:一起)?(?:做了什么|有(?:哪些|什么)共同记录)[？?]?$/.test(text) || text === '/小屋'
       if (activity || /^(?:昨天|昨晚)你们?(?:俩)?(?:后来)?(?:做了什么|干嘛了|在干嘛)[？?]?$/.test(text)) {
@@ -85,17 +90,19 @@ export function createConversation({ home, memory, work, lookup, generate, now =
       const explicit = text.startsWith('/查 ')
       const query = explicit ? text.slice(3).trim() : text
       const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
-      const drink = !rewrite && /喝什么|喝点什么|喝啥|喝哪种/.test(query)
+      const drink = drinkQuestion(text, now)
       if (followUp) {
         used = memory.recall(owner, role, '', { keys: home.lastKeys(owner, role) })
       } else if (explicit) {
-        used = memory.recall(owner, role, '', { keys: [query], limit: 1 })
+        const fact = memory.get(owner, role, query)
+        used = fact ? [fact] : []
       } else if (drink) {
-        const key = /早上|早晨|明早/.test(query) ? '早上饮品' : /晚上|今晚/.test(query) ? '晚上饮品' : /下午/.test(query) ? '下午饮品' : drinkKey(now())
-        const pref = drinkFor(memory, owner, role, key)
+        const pref = drinkFor(memory, owner, role, drink)
         used = pref ? [pref] : []
       } else if (!rewrite) {
-        used = memory.recall(owner, role, query)
+        // Older drink records used this broad alias. Only a complete preference
+        // question above should match it, never a general request for advice.
+        used = memory.recall(owner, role, query, { ignoreAlias: '喝什么' })
       }
       const factText = () => used.map(f => f.key + ' · ' + f.value).join('\n')
       if (explicit || drink || followUp) return answer(factText() || '我没有找到相关约定。你可以告诉我“/记住 主题=内容”。')

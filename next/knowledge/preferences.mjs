@@ -1,25 +1,57 @@
 import { UserError } from '../input.mjs'
 
-// Supported offline edits are deliberately small. Unrecognised prose is chat,
-// never a way to schedule a command or to grant a capability.
+const beverages = new Set(['绿茶', '咖啡', '牛奶', '热水', '红茶', '乌龙茶', '奶茶', '柠檬水', '可可', '花茶'])
+
+function periodKey(period = '') {
+  if (period === '早晨' || period === '明早') return '早上饮品'
+  if (period === '今晚') return '晚上饮品'
+  return period + '饮品'
+}
+
+export function drinkQuestion(text, now) {
+  const ask = text.match(/^我?(早上|早晨|明早|下午|晚上|今晚)?(?:喝什么|喝点什么|喝啥|喝哪种)(?:呢)?[？?。]?$/u)
+  if (ask) return ask[1] ? periodKey(ask[1]) : drinkKey(now())
+}
+
+// Only a complete instruction can edit memory. Never act on a recognisable
+// fragment inside a question, a quotation, or a request to transform text.
 export function editFromText(text, previousKeys) {
   const explicit = text.match(/^\/记住\s+([^=＝\n]{1,64})[=＝](.+)$/u)
-  if (explicit) return [{ key: explicit[1].trim(), value: explicit[2].trim() }]
+  if (explicit) return { edits: [{ key: explicit[1].trim(), value: explicit[2].trim() }] }
+  if (text.startsWith('/忘记 ')) return { forget: text.slice(4) }
+
+  const statement = text.replace(/[。！!]$/u, '')
+  if (/是不是|是否|多少|什么|哪|几|(?:吗|呢|对吧|好不好|行不行)$/u.test(statement)) return
+  const forget = statement.match(/^请?忘记(?:我的)?([\p{L}\p{N}]{1,64}?)吧?$/u)
+  if (forget) return { forget: forget[1] }
+  const save = statement.match(/^请?记住(?:我的)?([\p{L}\p{N}]{1,64}?)是([\p{L}\p{N}]+)$/u)
+  if (save && !save[2].endsWith('吧')) return { edits: [{ key: save[1], value: save[2] }] }
+  const change = statement.match(/^请?把(?:我的)?([\p{L}\p{N}]{1,64}?)改成([\p{L}\p{N}]+)吧$/u)
+  if (change && !/(?:[语文]|[大小]写|格式|语气|风格)$/u.test(change[2]))
+    return { edits: [{ key: change[1], value: change[2], existing: true }] }
+
+  const parts = statement.split(/[，,；;]/u)
   const edits = []
-  for (const part of text.split(/[，,。；！]/u)) {
-    if (!/喝|改成|换成|留到早上|喜欢/.test(part)) continue
-    const drink = part.match(/^(?:请记住|记住|以后|从现在起|我|想|要|就|晚上|早上|早晨|下午|只|改|喜欢|换成|喝|改成|再|平时|\s)*(绿茶|咖啡|牛奶|热水|红茶|乌龙茶|奶茶|柠檬水|可可|花茶)(?:留到早上|吧|了|就好|哦)?$/u)
-    if (!drink) continue
-    const period = /早上|早晨/.test(part) ? '早上' : part.match(/晚上|下午/)?.[0] ?? ''
-    let key = period + '饮品'
-    if (!period && /改成|换成|改喝/.test(part)) {
+  for (const raw of parts) {
+    const part = raw.trim()
+    const drink = part.match(/^(请记住|记住|以后|从现在起|我以后|我平时)?我?(早上|早晨|下午|晚上)?(喜欢喝?|只喝|改喝|改成|换成|喝)(\p{L}+?)(?:吧|就好)?$/u)
+    const later = edits.length && part.match(/^(\p{L}+)留到(早上|早晨|下午|晚上)$/u)
+    if (!drink && !later) return
+    const value = later ? later[1] : drink[4]
+    if (!beverages.has(value)) return
+    const period = later ? later[2] : drink[2]
+    const key = periodKey(period)
+    if (drink && /^(改成|换成|改喝)$/u.test(drink[3]) && !period) {
+      if (parts.length !== 1) return
       const prior = previousKeys().filter(k => /^(早上|下午|晚上)?饮品$/.test(k))
-      if (prior.length > 1) throw new UserError('刚才提到了几个时段。请说清想改哪一杯，比如“晚上改喝红茶”。')
-      if (prior.length) key = prior[0]
+      if (prior.length !== 1) throw new UserError('请说清想改哪一杯，比如“晚上改喝红茶”。')
+      return { edits: [{ key: prior[0], value, existing: true }] }
     }
-    edits.push({ key, value: drink[1], terms: ['饮品', '偏好', '喝什么'] })
+    if (!edits.length && !drink[1] && drink[3] === '喝') return
+    if (edits.some(edit => edit.key === key)) return
+    edits.push({ key, value, terms: ['饮品', '偏好'] })
   }
-  return edits
+  return { edits }
 }
 
 export function drinkKey(when) {
