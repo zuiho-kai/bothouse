@@ -1,0 +1,68 @@
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { UserError } from './input.mjs'
+
+export function access(config) {
+  const sessions = new Map()
+  const profiles = new Map()
+  const workers = new Map()
+  const tokens = new Map()
+  const users = Object.entries(config.users ?? { me: {} })
+  if (!users.length) throw new Error('请配置至少一位用户')
+  const secrets = new Set()
+  function unique(token) {
+    if (typeof token !== 'string' || token.length < 16 || secrets.has(token))
+      throw new Error('每位成员和设备请配置独立的至少 16 位令牌')
+    secrets.add(token)
+    return token
+  }
+  for (const [owner, user] of users) {
+    if (users.length > 1 || user.webToken) tokens.set(unique(user.webToken), owner)
+    const profile = { workspace: fileURLToPath(new URL('./examples/', import.meta.url)), models: {}, devices: {}, ...user }
+    if (profile.defaultModel && !Object.hasOwn(profile.models, profile.defaultModel))
+      throw new Error('defaultModel 未在该用户的 models 中配置')
+    if (users.length > 1 && (user.workspace || Object.keys(user.actions || {}).length ||
+        Object.values(profile.models).some(m => m.type === 'cli')))
+      throw new Error('多人共用服务时，个人工作目录、CLI 和动作请配置在各自的 worker 上')
+    profiles.set(owner, profile)
+    for (const [device, settings] of Object.entries(profile.devices)) {
+      if (['local','clock'].includes(device)) throw new Error('设备名 local 与 clock 已保留')
+      workers.set(unique(settings.token), { owner, device })
+    }
+  }
+  if (config.im?.onebot) unique(config.im.onebot.inboundToken)
+  for (const im of Object.values(config.im ?? {})) {
+    for (const b of Object.values(im.bindings || {})) {
+      if (!profiles.has(b.owner)) throw new Error('IM 绑定引用了不存在的用户')
+    }
+  }
+  const bearer = req => req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
+  const session = req => req.headers.cookie?.match(/(?:^|; *)bh_session=([a-f0-9-]+)/)?.[1]
+  return {
+    profiles,
+    login(token) {
+      const owner = tokens.get(token)
+      if (!owner) throw new UserError('访问码无效', 401)
+      const id = randomUUID()
+      sessions.set(id, owner)
+      return id
+    },
+    logout(req) { sessions.delete(session(req)) },
+    identify(req) {
+      if (tokens.size === 0) return users[0][0]
+      const owner = tokens.get(bearer(req)) ?? sessions.get(session(req))
+      if (!owner) throw new UserError('请使用个人访问码进入小屋', 401)
+      return owner
+    },
+    worker(req) {
+      const binding = workers.get(bearer(req))
+      if (!binding) throw new UserError('设备尚未绑定', 401)
+      return binding
+    },
+    checkOnebot(req) {
+      const token = config.im?.onebot?.inboundToken
+      if (!token || bearer(req) !== token) throw new UserError('需要绑定的网关', 401)
+    },
+    requiresLogin: tokens.size > 0,
+  }
+}

@@ -9,7 +9,7 @@ function matches(query, term) {
   return !/^\w+$/.test(word) || new RegExp(`\\b${word}\\b`).test(query)
 }
 
-export function createMemory(db) {
+export function createMemory(db, now = Date.now) {
   // Replace the whole fact atomically. AUTOINCREMENT keeps versions distinct even
   // when the latest fact is forgotten and its key is later used again.
   db.exec(`
@@ -41,7 +41,7 @@ export function createMemory(db) {
         throw new TypeError('terms must be an array of strings')
       }
       return decode(save.get(
-        owner, role, key, value, JSON.stringify(source), JSON.stringify(terms), new Date().toISOString(),
+        owner, role, key, value, JSON.stringify(source), JSON.stringify(terms), new Date(now()).toISOString(),
       ))
     },
 

@@ -1,0 +1,88 @@
+import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { field, UserError } from './input.mjs'
+
+const aliases = new Map([['/', 'index.html'], ['/pet', 'pet.html'], ['/live', 'live.html'], ['/favicon.ico', 'art/yu.svg']])
+const mime = { html: 'text/html', mjs: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' }
+
+async function readJson(req) {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new UserError('请输入 JSON', 415)
+  let bytes = 0
+  const chunks = []
+  for await (const chunk of req) {
+    bytes += chunk.length
+    if (bytes > 400000) throw new UserError('内容太长', 413)
+    chunks.push(chunk)
+  }
+  let data
+  try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new UserError('JSON 格式错误') }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new UserError('请提供 JSON 对象')
+  return data
+}
+
+export function createHttp(app, { publicOrigin } = {}) {
+  let cue
+  return createServer(async (req, res) => {
+    const route = req.url.split('?')[0]
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+    const json = value => res.end(JSON.stringify(value))
+    try {
+      const host = req.headers.host
+      const origin = req.headers.origin
+      const local = /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host)
+      const proxied = publicOrigin && host === new URL(publicOrigin).host
+      if ((!local && !proxied) || (origin && origin !== 'http://' + host && origin !== publicOrigin))
+        throw new UserError('请从本机页面或已配置的入口访问', 403)
+      if (req.method === 'GET') {
+        if (route === '/stage') return json({ cue: cue?.expiresAt > Date.now() ? cue : null })
+        if (route === '/api/state') return json(app.state(app.auth.identify(req)))
+        const path = aliases.get(route) || route.slice(1)
+        if (!/^(art\/)?[a-z0-9-]+\.(html|css|mjs|svg)$/.test(path)) throw new UserError('没有这个页面', 404)
+        const data = await readFile(new URL('./web/' + path, import.meta.url))
+        res.setHeader('Content-Type', mime[path.split('.').at(-1)] + '; charset=utf-8')
+        return res.end(data)
+      }
+      if (req.method !== 'POST') throw new UserError('仅支持 GET 和 POST', 405)
+      if (route.startsWith('/worker/')) return json(app.accept(app.auth.worker(req), route.slice(8), await readJson(req)))
+      if (route === '/im/onebot') {
+        app.auth.checkOnebot(req)
+        return json({ accepted: await app.onebot(await readJson(req)) })
+      }
+      if (route === '/api/login') {
+        const session = app.auth.login((await readJson(req)).token)
+        res.setHeader('Set-Cookie', 'bh_session=' + session + '; Path=/api; HttpOnly; SameSite=Strict')
+        return json({ ok: true })
+      }
+      if (route === '/api/logout') {
+        app.auth.logout(req)
+        res.setHeader('Set-Cookie', 'bh_session=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0')
+        return json({ ok: true })
+      }
+      if (!route.startsWith('/api/')) throw new UserError('没有这个入口', 404)
+      const owner = app.auth.identify(req)
+      const body = await readJson(req)
+      if (route === '/api/stage') {
+        // Deliberate publication only. No conversation, task or credential enters the overlay.
+        if (body.clear) cue = null
+        else {
+          if (!['xia','yu'].includes(body.role)) throw new UserError('请选择公开角色')
+          cue = { id: randomUUID(), role: body.role, text: field(body.text, '公开台词', 120), expiresAt: Date.now() + 20000 }
+        }
+        return json({ ok: true })
+      }
+      const controller = new AbortController()
+      res.once('close', () => { if (!res.writableFinished) controller.abort() })
+      json(await app.handle(owner, route.slice(5), body, controller.signal))
+    } catch (error) {
+      if (res.destroyed) return
+      if (error.code === 'ENOENT') error = new UserError('页面不存在', 404)
+      res.statusCode = error instanceof UserError ? error.status : 500
+      if (res.statusCode === 500) console.error('处理请求失败', error.name, error.code || '')
+      json({ error: res.statusCode === 500 ? '服务没有完成这次操作' : error.message })
+    }
+  })
+}

@@ -1,0 +1,147 @@
+import { randomUUID } from 'node:crypto'
+import { field, UserError } from '../input.mjs'
+
+// The device registry is supplied by the operator. Client messages name a device,
+// never a command line, filesystem path, token, or another person's account.
+export function capabilities(profile) {
+  const devices = [{ id: 'local', name: '这台电脑', models: Object.keys(profile.models || {}), actions: Object.keys(profile.actions || {}) }]
+  for (const [id, device] of Object.entries(profile.devices || {})) {
+    devices.push({ id, name: device.name || id, models: device.models || [], actions: device.actions || [] })
+  }
+  return devices
+}
+
+function authorize(profile, { device = 'local', kind, text, action, model = '', readyAt }) {
+  const target = capabilities(profile).find(d => d.id === device)
+  if (!target) throw new UserError('这台设备未绑定到你的账号', 403)
+  if (kind === 'inventory') return { kind, device, input: {}, title: target.name + ' · 盘点工作目录' }
+  if (kind === 'action' && target.actions.includes(action))
+    return { kind, device, input: { action }, title: target.name + ' · ' + action }
+  if (kind === 'reminder' && Number.isSafeInteger(readyAt) && readyAt > 0) {
+    return { kind, device: 'clock', readyAt, input: { text: field(text, '提醒内容', 400) }, title: '提醒 · ' + text.trim().slice(0, 42) }
+  }
+  if (kind === 'model' && target.models.includes(model))
+    return { kind, device, model, input: { text: field(text, '任务') }, title: text.trim().slice(0, 80) }
+  throw new UserError('请选择设备已开放的动作或模型，并检查提醒时间')
+}
+
+export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
+  const active = new Map()
+  let timer
+
+  function finish(owner, job, outcome) {
+    const saved = queue.finish(owner, job.id, job.revision, outcome)
+    if (saved) deliver(saved)
+    return saved
+  }
+
+  async function execute(job, controller) {
+    let outcome
+    try {
+      const result = await run(job, profiles.get(job.owner), controller.signal)
+      outcome = { result: result.slice(0, 32000) }
+    } catch (error) {
+      outcome = { error: error.message || '执行中断' }
+    }
+    active.delete(job)
+    if (!controller.signal.aborted) finish(job.owner, job, outcome)
+    pump(job.owner)
+  }
+
+  function pump(owner) {
+    if (!timer) return
+    let n = [...active.keys()].filter(j => j.owner === owner).length
+    while (n < (profiles.get(owner).parallel || 3)) {
+      const job = queue.claim(owner, 'local')
+      if (!job) break
+      const controller = new AbortController()
+      active.set(job, controller)
+      n++
+      void execute(job, controller)
+    }
+  }
+
+  // Timed work has its own queue. A long model call cannot delay a reminder.
+  function tick() {
+    for (const owner of profiles.keys()) {
+      let reminder
+      while ((reminder = queue.claim(owner, 'clock'))) finish(owner, reminder, { result: reminder.input.text })
+    }
+    for (const job of active.keys()) queue.heartbeat(job.owner, job.id, job.revision)
+    for (const job of queue.stale(30_000)) deliver(job)
+  }
+
+  function get(owner, id) {
+    const job = queue.get(owner, id)
+    if (!job) throw new UserError('找不到这项任务', 404)
+    return job
+  }
+
+  function change(owner, id, op, patch = {}) {
+    const job = get(owner, id)
+    let next
+    if (op === 'cancel') next = queue.cancel(owner, id)
+    else if (op === 'revise') {
+      const { title, input, readyAt, model, device } = authorize(profiles.get(owner), {
+        ...job.input, model: job.model, device: job.device === 'clock' ? 'local' : job.device,
+        readyAt: job.readyAt, ...patch, kind: job.kind,
+      })
+      next = queue.revise(owner, id, { title, input, device, model, readyAt })
+    }
+    if (!next) throw new UserError('任务状态已变化，请查看最新结果', 409)
+    for (const [running, ctrl] of active) {
+      if (running.id === id && running.owner === owner) ctrl.abort()
+    }
+    if (op === 'revise') pump(owner)
+    return next
+  }
+
+  function accept({ owner, device }, op, body) {
+    if (op === 'claim') {
+      const job = queue.claim(owner, device)
+      if (!job) return { job: null }
+      const { id, revision, kind, input, model, title } = job
+      return { job: { id, revision, kind, input, model, title } }
+    }
+    const { id, revision } = body
+    const current = queue.get(owner, field(id, '任务编号', 100))
+    if (!current || current.device !== device || current.revision !== revision) return { accepted: false }
+    if (op === 'heartbeat') return { accepted: !!queue.heartbeat(owner, id, revision) }
+    if (op !== 'finish') throw new UserError('未知操作', 404)
+    const outcome = body.error ? { error: field(body.error, '错误信息') } : { result: field(body.result, '结果', 32000) }
+    return { accepted: !!finish(owner, current, outcome) }
+  }
+
+  return {
+    change, get, accept, tick, list: queue.list,
+    start() {
+      timer = setInterval(tick, 1000)
+      for (const owner of profiles.keys()) {
+        // The unique inbox reference makes re-delivery after a restart harmless.
+        for (const job of queue.list(owner)) {
+          if (['done', 'failed', 'interrupted'].includes(job.status)) deliver(job)
+        }
+        pump(owner)
+      }
+      tick()
+    },
+    stop() {
+      clearInterval(timer)
+      timer = null
+      for (const controller of active.values()) controller.abort()
+    },
+    submit(owner, role, body, source, id = randomUUID()) {
+      const request = authorize(profiles.get(owner), body)
+      const job = queue.create(owner, { ...request, id, role, source })
+      if (request.device === 'local') setImmediate(() => pump(owner))
+      return job
+    },
+  }
+}
+
+export function report(job) {
+  if (job.status === 'interrupted') return '“' + job.title + '”的设备失联了。我没收到结果，请核对后决定是否重试。'
+  if (job.status === 'failed') return job.title + ' 未完成。' + job.error
+  if (job.kind === 'reminder') return '到时间了，' + job.result
+  return (job.model ? job.model + ' · ' : '') + job.title + ' 已完成\n' + job.result
+}

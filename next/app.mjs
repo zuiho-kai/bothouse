@@ -1,0 +1,120 @@
+import { createHome } from './home.mjs'
+import { createMemory } from './knowledge/memory.mjs'
+import { createConversation } from './conversation.mjs'
+import { createQueue } from './work/queue.mjs'
+import { createWork, capabilities, report } from './work/service.mjs'
+import { access } from './access.mjs'
+import { field, UserError } from './input.mjs'
+import { startLife } from './life.mjs'
+
+// Composition root. Adapters get the one operation they need, never the database.
+export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now } = {}) {
+  const auth = access(config)
+  const { profiles } = auth
+  const home = createHome(db, now)
+  const memory = createMemory(db, now)
+  const queue = createQueue(db, now)
+  for (const owner of profiles.keys()) home.init(owner)
+  let im, stopLife
+  const deliveries = new Set()
+
+  function deliver(job) {
+    const text = report(job)
+    const first = home.say(job.owner, job.role, 'notice', text, {
+      channel: 'job', ref: 'receipt:' + job.id + ':' + job.revision,
+    })
+    if (first && job.source.chatId && im) {
+      const delivery = im.send(job.source, text)
+        .catch(() => home.say(job.owner, job.role, 'notice', '私聊投递未确认，结果已保存在小屋。', { channel: 'job' }))
+        .finally(() => deliveries.delete(delivery))
+      deliveries.add(delivery)
+    }
+  }
+
+  const work = createWork({
+    profiles, queue, deliver,
+    run: execute ?? (async (...args) => (await import('./work/worker.mjs')).execute(...args)),
+  })
+  const conversation = createConversation({
+    home, memory, work, now,
+    generate: generate ?? (async (...args) => (await import('./adapters/models.mjs')).generate(...args)),
+  })
+  function chat(owner, body, source, id, signal) {
+    const profile = profiles.get(owner)
+    const name = body.model ?? profile.defaultModel
+    if (name && !Object.hasOwn(profile.models, name)) throw new UserError('模型不属于当前账号')
+    if (body.direct && !name) throw new UserError('请先选择模型')
+    return conversation.receive({ owner, role: body.role, text: body.text, source, id, signal, direct: body.direct, model: name ? profile.models[name] : null })
+  }
+
+  if (config.im) {
+    const { createIM } = await import('./adapters/im.mjs')
+    im = createIM(config.im, {
+      fetchImpl,
+      receive: ({ owner, role, text, source, id }) => chat(owner, { role, text }, source, id),
+    })
+  }
+
+  function state(owner) {
+    const profile = profiles.get(owner)
+    const roles = home.roles(owner)
+    const jobs = work.list(owner).slice(0, 80).map(({ source, owner, ...j }) => j)
+    return {
+      owner, roles, jobs, messages: home.messages(owner), events: home.events(owner),
+      devices: capabilities(profile), defaultModel: profile.defaultModel || '',
+      facts: Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)])),
+      requiresLogin: auth.requiresLogin,
+    }
+  }
+
+  async function handle(owner, action, body, signal) {
+    if (action === 'roles') return home.moveIn(owner, body)
+    if (action === 'change') {
+      const job = work.get(owner, field(body.id, '编号', 100))
+      if (job.revision !== body.revision) throw new UserError('委托已更新，请按最新要求操作', 409)
+      return work.change(owner, job.id, body.op, body.patch)
+    }
+    const role = field(body.role, '角色', 64)
+    home.role(owner, role)
+    const source = { platform: body.source === 'pet' ? 'pet' : 'web' }
+    switch (action) {
+      case 'chat':
+        return { reply: await chat(owner, body, source, undefined, signal) }
+      case 'jobs':
+        return work.submit(owner, role, body, source,
+          body.requestId === undefined ? undefined : field(body.requestId, '请求编号', 100))
+      case 'remember':
+        return conversation.remember(owner, role, { key: body.key, value: body.value }, { channel: 'web' })
+      case 'save-result': {
+        const job = work.get(owner, field(body.id, '编号', 100))
+        if (job.status !== 'done' || job.revision !== body.revision || job.role !== role)
+          throw new UserError('任务版本已变化，请重新查看结果', 409)
+        return conversation.remember(owner, role, { key: body.key, value: body.value },
+          { channel: 'job', jobId: job.id, revision: job.revision, title: job.title })
+      }
+      case 'forget':
+        return { removed: conversation.forget(owner, role, body.key) }
+      case 'tea':
+        return conversation.tea(owner, role)
+      case 'album':
+        return home.record(owner, role, 'album', '小夏和小雨一起在相册里写下了今天的日期。')
+      default:
+        throw new UserError('未找到操作', 404)
+    }
+  }
+  return {
+    auth, state, handle, accept: work.accept,
+    onebot: event => im.onebot(event),
+    start() {
+      if (config.life !== false) stopLife = startLife({ owners: [...profiles.keys()], home, memory, now })
+      work.start()
+      im?.start()
+    },
+    async stop() {
+      work.stop()
+      stopLife?.()
+      await im?.stop()
+      await Promise.allSettled(deliveries)
+    },
+  }
+}

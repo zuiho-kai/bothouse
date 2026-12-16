@@ -9,7 +9,7 @@ export function createQueue(db, now = Date.now) {
       owner TEXT NOT NULL, id TEXT NOT NULL, role TEXT NOT NULL, title TEXT NOT NULL,
       device TEXT NOT NULL, kind TEXT NOT NULL, input TEXT NOT NULL, model TEXT NOT NULL,
       source TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'queued',
-      result TEXT, error TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+      result TEXT, error TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, readyAt INTEGER NOT NULL,
       PRIMARY KEY (owner, id)
     );
     CREATE INDEX IF NOT EXISTS work_claim ON work_jobs(owner, device, updatedAt) WHERE status = 'queued';
@@ -33,14 +33,14 @@ export function createQueue(db, now = Date.now) {
   const find = db.prepare('SELECT * FROM work_jobs WHERE owner = ? AND id = ?')
   const get = (owner, id) => job(find.get(owner, id))
   const insert = db.prepare(`
-    INSERT INTO work_jobs(owner, id, role, title, device, kind, input, model, source, createdAt, updatedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING RETURNING *
+    INSERT INTO work_jobs(owner, id, role, title, device, kind, input, model, source, createdAt, updatedAt, readyAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING RETURNING *
   `)
   const list = db.prepare('SELECT * FROM work_jobs WHERE owner = ? ORDER BY updatedAt DESC, rowid DESC')
   const claim = db.prepare(`
     UPDATE work_jobs SET status = 'running', updatedAt = ?
     WHERE rowid = (
-      SELECT rowid FROM work_jobs WHERE owner = ? AND device = ? AND status = 'queued'
+      SELECT rowid FROM work_jobs WHERE owner = ? AND device = ? AND status = 'queued' AND readyAt <= ?
       ORDER BY updatedAt, rowid LIMIT 1
     ) RETURNING *
   `)
@@ -54,7 +54,7 @@ export function createQueue(db, now = Date.now) {
   const revise = db.prepare(`
     UPDATE work_jobs SET revision = revision + 1, status = 'queued', result = NULL, error = NULL,
       title = coalesce(?, title), input = coalesce(?, input), device = coalesce(?, device),
-      model = coalesce(?, model), updatedAt = ?
+      model = coalesce(?, model), readyAt = coalesce(?, readyAt), updatedAt = ?
     WHERE owner = ? AND id = ? RETURNING *
   `)
   const stale = db.prepare(`
@@ -66,22 +66,22 @@ export function createQueue(db, now = Date.now) {
   `)
 
   return {
-    create(owner, { id, role, title, device, kind, input = null, model = '', source = '' }) {
+    create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0 }) {
       const at = now()
       const row = insert.get(owner, id, role, title, device, kind, JSON.stringify(input),
-        model, JSON.stringify(source), at, at)
+        model, JSON.stringify(source), at, at, readyAt)
       return row ? job(row) : get(owner, id)
     },
     get,
     list: owner => list.all(owner).map(job),
-    claim: (owner, device) => job(claim.get(now(), owner, device)),
+    claim: (owner, device) => job(claim.get(now(), owner, device, now())),
     heartbeat: (owner, id, revision) => job(heartbeat.get(now(), owner, id, revision)),
     finish(owner, id, revision, { result = null, error = null }) {
       return job(finish.get(error ? 'failed' : 'done', JSON.stringify(result), error, now(), owner, id, revision))
     },
     cancel: (owner, id) => job(cancel.get(now(), owner, id)),
-    revise(owner, id, { title = null, input, device = null, model = null } = {}) {
-      return job(revise.get(title, JSON.stringify(input) ?? null, device, model, now(), owner, id))
+    revise(owner, id, { title = null, input, device = null, model = null, readyAt = null } = {}) {
+      return job(revise.get(title, JSON.stringify(input) ?? null, device, model, readyAt, now(), owner, id))
     },
     stale(maxAgeMs) {
       const at = now()

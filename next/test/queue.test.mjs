@@ -14,7 +14,7 @@ test('creation is idempotent per owner, including after completion', () => {
   const first = q.create('alice', task)
   assert.deepEqual(first, {
     ...task, owner: 'alice', revision: 1, status: 'queued',
-    result: null, error: null, createdAt: 10, updatedAt: 10,
+    result: null, error: null, createdAt: 10, updatedAt: 10, readyAt: 0,
   })
   assert.deepEqual(q.create('alice', { ...task, device: 'other' }), first)
   assert.equal(q.finish('alice', 'a', 1, { result: 'early' }), null)
