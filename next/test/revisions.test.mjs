@@ -14,6 +14,40 @@ const task = {
   input: { text: '核对展览时间' }, model: 'editor', source: { chatId: 'private-chat' },
 }
 
+test('a branch correction from the desktop assistant changes the pending model brief, not the device or the rest of the request', async t => {
+  const me = { devices:{ desk:{ models:['reader'],token:'fixture-branch-remote-device' } } }
+  const house = await start({ port:0,config:{life:false,users:{me}} })
+  t.after(()=>house.close())
+  async function post(path, body) {
+    const headers = {'Content-Type':'application/json'}
+    if (path.startsWith('/worker')) headers.Authorization = 'Bearer ' + me.devices.desk.token
+    const res = await fetch(house.url+path, {method:'POST',headers,body:JSON.stringify(body)})
+    assert.equal(res.status,200)
+    return res.json()
+  }
+  const chat = async (text,role='yu') => (await post('/api/chat',{text,role,source:'pet'})).reply
+  const brief = '在家中电脑上测试 main 分支，只回复结果，保留 main 的记录'
+  await post('/api/chat',{role:'yu',text:'/后台 desk/reader '+brief})
+  const original = (await post('/worker/claim',{})).job
+  await chat('测试换成 develop','xia')
+  await chat('测试换成 develop 吗？')
+  await chat('测试换成 develop，等我确认')
+  assert.match(await chat('测试换成 develop'),/第 2 版.*测试 develop 分支/)
+  assert.match(await chat('测试换成 develop'),/未重复安排/)
+  const next = (await post('/worker/claim',{})).job
+  assert.equal(next.id,original.id)
+  assert.equal(next.revision,2)
+  assert.equal(next.model,'reader')
+  assert.equal(next.input.text,brief.replace('main','develop'))
+  const { accepted } = await post('/worker/finish',{id:original.id,revision:1,result:'旧回复'})
+  assert.equal(accepted,false)
+  await chat('/后台 desk/reader 测试 release 分支')
+  assert.match(await chat('测试换成 prod'), /有多项/)
+  const snapshot = await (await fetch(house.url+'/api/state')).json()
+  assert.deepEqual(snapshot.jobs.map(j=>j.revision).sort(),[1,2])
+  assert.equal(snapshot.messages.some(m=>m.text.includes('旧回复')),false)
+})
+
 test('a saved fact still resolves to its exact receipt after the task is revised and reopened', async t => {
   const data = await mkdtemp(join(tmpdir(), 'bothouse-revisions-'))
   const file = join(data, 'house.sqlite')

@@ -12,6 +12,7 @@ export const instructions = [
   '/结果 编号  读取最近一次实际回执',
   '/改口 编号 新内容  修改模型任务或提醒，也可写“10分钟后提醒我回电话”',
   '只有一项进行中的委托时，也可以说“刚才的任务改为…”或“取消刚才的任务”',
+  '单项测试写明了分支时，可说“测试换成 develop”，其余要求保留',
   '/取消 编号  停下指定工作',
   '/记住 主题=内容  保存一条约定',
   '/查 主题  查看有效约定',
@@ -47,6 +48,24 @@ export function workCommand(work, { owner, role, source, text }, now) {
     const updated = work.change(owner, job.id, 'revise', patch)
     if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
     return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
+  }
+  const branch = text.match(/^(?:请|把|请把)?(?:测试(?:的?分支)?|分支)(?:换成|改成|改为|改用)\s*([\w][\w.\/-]*)\s*(?:分支)?[。！!]?$/u)
+  if (branch) {
+    // Replace one named operand in one live brief. Never synthesize an
+    // executable command or change the selected device, model or recipients.
+    const targets = work.activeTargets(owner,role,'model')
+    if (!targets.length) return '没有找到进行中的模型任务，未修改测试分支。'
+    if (targets.length>1) return '有多项模型任务，请用 /改口 指定编号和完整要求。\n' +
+      targets.map(j=>j.id.slice(0,8) + ' · ' + j.title).join('\n')
+    const job = work.get(owner,targets[0].id)
+    const brief = job.input.text
+    const named = brief.match(/([\w][\w.\/-]*)\s*分支/u)
+    if (job.source.round || job.source.group || job.source.references || !named ||
+        !/测试|跑(?:一下)?(?:单测|回归)/u.test(brief) || brief.split('分支').length!==2)
+      return '无法确定唯一的测试分支，原任务未修改。可在后台任务中查看并调整完整要求。'
+    const original = named[1]
+    if (branch[1]===original) return '当前测试已指定 ' + original + ' 分支，未重复安排。'
+    return change(job,'/改口',brief.slice(0,named.index) + branch[1] + brief.slice(named.index+original.length))
   }
   const cancel = text.match(/^请?取消(?:刚才的?|这条|这个|上一个)([\p{L}\p{N} ]{0,64}?)(提醒|任务)[。！!]?$/u)
   const edit = text.match(/^把?刚才的(提醒|任务)改[成为]\s*(.+)$/u)
