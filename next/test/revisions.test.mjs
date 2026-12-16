@@ -14,6 +14,24 @@ const task = {
   input: { text: '核对展览时间' }, model: 'editor', source: { chatId: 'private-chat' },
 }
 
+test('a restriction, quote, negated test or secondary branch is never rewritten as a test target', () => {
+  using db = new DatabaseSync(':memory:')
+  const queue = createQueue(db)
+  const profile = { devices: { pc: { models: ['editor'] } } }
+  const work = createWork({ queue, profiles: new Map([['me',profile]]) })
+  const command = text => workCommand(work,{owner:'me',role:'yu',text},Date.now)
+  const samples = ['在 feature/login 上运行测试，禁止修改 main 分支。', '禁止测试 main 分支。',
+    '请解释“测试 main 分支”的含义。', '测试 feature/x 分支，禁止改动 main 分支。', '测试 main 分支和 release 模块']
+  for (const [i,brief] of samples.entries()) {
+    const id = 'test-case-' + i
+    queue.create('me',{ ...task,id,input:{text:brief} })
+    assert.match(command('测试换成 develop'), /原任务未修改/)
+    assert.equal(work.get('me',id).revision,1)
+    assert.equal(work.get('me',id).input.text,brief)
+    queue.cancel('me',id)
+  }
+})
+
 test('a branch correction from the desktop assistant changes the pending model brief, not the device or the rest of the request', async t => {
   const me = { devices:{ desk:{ models:['reader'],token:'fixture-branch-remote-device' } } }
   const house = await start({ port:0,config:{life:false,users:{me}} })

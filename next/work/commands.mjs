@@ -59,13 +59,14 @@ export function workCommand(work, { owner, role, source, text }, now) {
       targets.map(j=>j.id.slice(0,8) + ' · ' + j.title).join('\n')
     const job = work.get(owner,targets[0].id)
     const brief = job.input.text
-    const named = brief.match(/([\w][\w.\/-]*)\s*分支/u)
-    if (job.source.round || job.source.group || job.source.references || !named ||
-        !/测试|跑(?:一下)?(?:单测|回归)/u.test(brief) || brief.split('分支').length!==2)
+    // Only the direct object of an affirmative test request is editable. A
+    // branch mentioned later can be a restriction, e.g. “禁止修改 main 分支”.
+    const target = brief.match(/^(?:请?(?:帮我)?\s*)(?:在[\p{L}\p{N} ._-]{1,36}上\s*)?测试\s*([\w][\w.\/-]*)\s*分支(?=$|[，,。；;！!])/du)
+    if (job.source.round || job.source.group || job.source.references || !target || brief.split('分支').length!==2)
       return '无法确定唯一的测试分支，原任务未修改。可在后台任务中查看并调整完整要求。'
-    const original = named[1]
-    if (branch[1]===original) return '当前测试已指定 ' + original + ' 分支，未重复安排。'
-    return change(job,'/改口',brief.slice(0,named.index) + branch[1] + brief.slice(named.index+original.length))
+    if (branch[1]===target[1]) return '当前测试已指定 ' + target[1] + ' 分支，未重复安排。'
+    const [from,to] = target.indices[1]
+    return change(job,'/改口',brief.slice(0,from) + branch[1] + brief.slice(to))
   }
   const cancel = text.match(/^请?取消(?:刚才的?|这条|这个|上一个)([\p{L}\p{N} ]{0,64}?)(提醒|任务)[。！!]?$/u)
   const edit = text.match(/^把?刚才的(提醒|任务)改[成为]\s*(.+)$/u)
