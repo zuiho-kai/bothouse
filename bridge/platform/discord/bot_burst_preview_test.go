@@ -825,3 +825,379 @@ func TestBotBurst_StopCancelsPendingBurstTimers(t *testing.T) {
 		t.Fatalf("delivered %d message(s) after Stop(), want 0", n)
 	}
 }
+
+func TestBotBurst_ConcurrentCreateAndUpdateDeduplicated(t *testing.T) {
+	withFastBotBurstTimings(t, 40*time.Millisecond, 120*time.Millisecond)
+
+	t.Run("concurrent_create_and_update", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		downloadStarted := make(chan struct{})
+		releaseDownload := make(chan struct{})
+		var downloadOnce sync.Once
+		var downloads atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/att.png" {
+				downloads.Add(1)
+				downloadOnce.Do(func() { close(downloadStarted) })
+				<-releaseDownload
+				w.Header().Set("Content-Type", "image/png")
+				_, _ = w.Write([]byte("png-bytes"))
+				return
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		att := &discordgo.MessageAttachment{
+			ID:          "att-1",
+			URL:         srv.URL + "/att.png",
+			Filename:    "att.png",
+			ContentType: "image/png",
+			Width:       16,
+			Height:      16,
+		}
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+		created := botMessageEvent("race-1", "<@200> initial", mention200)
+		created.Attachments = []*discordgo.MessageAttachment{att}
+		store.put(created.Message)
+
+		createDone := make(chan struct{})
+		go func() {
+			defer close(createDone)
+			receiver.handleMessageCreate(sess, created)
+		}()
+
+		<-downloadStarted
+
+		updated := botMessageEvent("race-1", "<@200> updated", mention200)
+		updated.Attachments = []*discordgo.MessageAttachment{att}
+		store.put(updated.Message)
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: updated.Message})
+
+		if got := downloads.Load(); got != 1 {
+			close(releaseDownload)
+			t.Fatalf("attachment downloads while CREATE in flight = %d, want 1", got)
+		}
+
+		close(releaseDownload)
+		<-createDone
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		time.Sleep(80 * time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】updated" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】updated")
+		}
+		if len(delivered[0].Images) != 1 || delivered[0].Images[0].FileName != "att.png" {
+			t.Fatalf("Images = %#v, want single att.png", delivered[0].Images)
+		}
+		if got := downloads.Load(); got != 1 {
+			t.Fatalf("total attachment downloads = %d, want 1", got)
+		}
+	})
+
+	t.Run("concurrent_updates", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		downloadStarted := make(chan struct{})
+		releaseDownload := make(chan struct{})
+		var downloadOnce sync.Once
+		var downloads atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/att.png" {
+				downloads.Add(1)
+				downloadOnce.Do(func() { close(downloadStarted) })
+				<-releaseDownload
+				w.Header().Set("Content-Type", "image/png")
+				_, _ = w.Write([]byte("png-bytes"))
+				return
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		initial := botMessageEvent("race-upd-1", "initial without mention")
+		store.put(initial.Message)
+		receiver.handleMessageCreate(sess, initial)
+
+		att := &discordgo.MessageAttachment{
+			ID:          "att-1",
+			URL:         srv.URL + "/att.png",
+			Filename:    "att.png",
+			ContentType: "image/png",
+			Width:       16,
+			Height:      16,
+		}
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+		u1 := botMessageEvent("race-upd-1", "<@200> first edit", mention200)
+		u1.Attachments = []*discordgo.MessageAttachment{att}
+		store.put(u1.Message)
+
+		u1Done := make(chan struct{})
+		go func() {
+			defer close(u1Done)
+			receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: u1.Message})
+		}()
+
+		<-downloadStarted
+
+		u2 := botMessageEvent("race-upd-1", "<@200> second edit", mention200)
+		u2.Attachments = []*discordgo.MessageAttachment{att}
+		store.put(u2.Message)
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: u2.Message})
+
+		close(releaseDownload)
+		<-u1Done
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		time.Sleep(80 * time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】second edit" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】second edit")
+		}
+		if len(delivered[0].Images) != 1 || delivered[0].Images[0].FileName != "att.png" {
+			t.Fatalf("Images = %#v, want single att.png", delivered[0].Images)
+		}
+	})
+
+	t.Run("hold_bot_message_replaces_same_id", func(t *testing.T) {
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, nil, &delivered, &mu)
+
+		ev := botMessageEvent("same-id", "<@200> first", &discordgo.User{ID: "200", Bot: true})
+		meta := botBurstMeta{prefix: "【sender】", rawContent: ev.Content, guildID: "guild", botRoleID: "role-200", authorID: "100", explicitMention: true}
+		msg1 := &core.Message{
+			MessageID: "same-id",
+			Content:   "【sender】first",
+			Mentioned: true,
+			Images:    []core.ImageAttachment{{MimeType: "image/png", FileName: "one.png", Data: []byte("1")}},
+			ReplyCtx:  replyContext{channelID: "ch1", messageID: "same-id"},
+		}
+		msg2 := &core.Message{
+			MessageID: "same-id",
+			Content:   "【sender】second",
+			Mentioned: true,
+			Images:    []core.ImageAttachment{{MimeType: "image/png", FileName: "one.png", Data: []byte("1")}},
+			ReplyCtx:  replyContext{channelID: "ch1", messageID: "same-id"},
+		}
+		receiver.holdBotMessage(nil, ev, msg1, meta, nil)
+		receiver.holdBotMessage(nil, ev, msg2, meta, nil)
+
+		receiver.botBurstMu.Lock()
+		b := receiver.botBursts["ch1:100"]
+		itemCount := len(b.items)
+		imgCount := len(b.msg.Images)
+		receiver.botBurstMu.Unlock()
+		if itemCount != 1 {
+			t.Fatalf("burst items = %d, want 1", itemCount)
+		}
+		if imgCount != 1 {
+			t.Fatalf("burst msg images = %d, want 1", imgCount)
+		}
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		mu.Lock()
+		defer mu.Unlock()
+		if delivered[0].Content != "【sender】second" || len(delivered[0].Images) != 1 {
+			t.Fatalf("got Content=%q len(Images)=%d, want 【sender】second and 1 image", delivered[0].Content, len(delivered[0].Images))
+		}
+	})
+}
+
+func TestBotBurst_UpdateDuringFlushFetchReevaluatesInsteadOfDispatchingStale(t *testing.T) {
+	withFastBotBurstTimings(t, 40*time.Millisecond, 120*time.Millisecond)
+
+	t.Run("mention_revoked_during_fetch", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		fetchStarted := make(chan struct{})
+		releaseFetch := make(chan struct{})
+		var getCalls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/fetch-revoke-1" && getCalls.Add(1) == 1 {
+				store.mu.Lock()
+				snapshot := *store.msgs["fetch-revoke-1"]
+				store.mu.Unlock()
+				close(fetchStarted)
+				<-releaseFetch
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(&snapshot)
+				return
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+		initial := botMessageEvent("fetch-revoke-1", "<@200> initial draft", mention200)
+		store.put(initial.Message)
+		receiver.handleMessageCreate(sess, initial)
+
+		<-fetchStarted
+
+		revoked := botMessageEvent("fetch-revoke-1", "mention removed")
+		store.put(revoked.Message)
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: revoked.Message})
+
+		close(releaseFetch)
+
+		time.Sleep(150 * time.Millisecond)
+		mu.Lock()
+		n := len(delivered)
+		mu.Unlock()
+		if n != 0 {
+			t.Fatalf("delivered %d message(s) after mention was revoked during fetch, want 0", n)
+		}
+
+		// Since the message was not dispatched, a subsequent edit adding the mention must still succeed.
+		restored := botMessageEvent("fetch-revoke-1", "<@200> restored mention", mention200)
+		store.put(restored.Message)
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: restored.Message})
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		mu.Lock()
+		defer mu.Unlock()
+		if delivered[0].Content != "【sender】restored mention" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】restored mention")
+		}
+	})
+
+	t.Run("content_modified_during_fetch", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		fetchStarted := make(chan struct{})
+		releaseFetch := make(chan struct{})
+		var getCalls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/fetch-edit-1" && getCalls.Add(1) == 1 {
+				store.mu.Lock()
+				snapshot := *store.msgs["fetch-edit-1"]
+				store.mu.Unlock()
+				close(fetchStarted)
+				<-releaseFetch
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(&snapshot)
+				return
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+		initial := botMessageEvent("fetch-edit-1", "<@200> stale body", mention200)
+		store.put(initial.Message)
+		receiver.handleMessageCreate(sess, initial)
+
+		<-fetchStarted
+
+		edited := botMessageEvent("fetch-edit-1", "<@200> fresh body", mention200)
+		store.put(edited.Message)
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: edited.Message})
+
+		close(releaseFetch)
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		time.Sleep(80 * time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】fresh body" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】fresh body")
+		}
+	})
+}
+
+func TestBotBurst_StopDuringFlushFetchAbortsDispatch(t *testing.T) {
+	withFastBotBurstTimings(t, 40*time.Millisecond, 120*time.Millisecond)
+
+	store := newFakeDiscordMessageStore()
+	base := store.handler(t, "100")
+
+	recentFetchStarted := make(chan struct{})
+	releaseRecentFetch := make(chan struct{})
+	var listOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages" {
+			listOnce.Do(func() { close(recentFetchStarted) })
+			<-releaseRecentFetch
+		}
+		base.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	sess := newTestDiscordSession(t, srv)
+
+	var mu sync.Mutex
+	var delivered []*core.Message
+	receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+	msg := botMessageEvent("stop-fetch-1", "<@200> pending dispatch", &discordgo.User{ID: "200", Bot: true})
+	store.put(msg.Message)
+	receiver.handleMessageCreate(sess, msg)
+
+	<-recentFetchStarted
+
+	if err := receiver.Stop(); err != nil {
+		close(releaseRecentFetch)
+		t.Fatalf("Stop() error = %v", err)
+	}
+	close(releaseRecentFetch)
+
+	time.Sleep(120 * time.Millisecond)
+	mu.Lock()
+	n := len(delivered)
+	mu.Unlock()
+	if n != 0 {
+		t.Fatalf("delivered %d message(s) after Stop() during flush network fetch, want 0", n)
+	}
+
+	receiver.botBurstMu.Lock()
+	_, marked := receiver.dispatchedBotMsgs["stop-fetch-1"]
+	receiver.botBurstMu.Unlock()
+	if marked {
+		t.Fatal("dispatchedBotMsgs recorded stop-fetch-1 despite Stop() during fetch")
+	}
+}
