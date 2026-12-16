@@ -65,7 +65,7 @@ test('two blocked executors leave foreground chat and direct execution available
   const state = () => fetch(url + '/api/state').then(r => r.json())
   assert.deepEqual((await state()).jobs.map(j => j.status), ['running','running'])
   release.resolve()
-  await t.waitFor(async () => (await state()).jobs.every(j => j.status === 'done'))
+  await t.waitFor(async () => assert.ok((await state()).jobs.every(j => j.status === 'done')))
   const after = await state()
   assert.equal(after.messages.filter(m => m.from === 'notice').length, 2)
   assert.equal(after.facts.xia.length, 1, 'results do not silently become long-term facts')

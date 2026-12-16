@@ -20,12 +20,14 @@ export function createLibrary(db, now = Date.now) {
     INSERT INTO library_documents (id, owner, name, topic, topic_key, text, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(owner, name) DO UPDATE SET
-      topic = excluded.topic, topic_key = excluded.topic_key, text = excluded.text, updated_at = excluded.updated_at
+      topic = excluded.topic, topic_key = excluded.topic_key, text = excluded.text,
+      updated_at = max(updated_at + 1, excluded.updated_at)
     RETURNING ${fields}
   `)
   const scoped = 'FROM library_documents WHERE owner = ?'
   const list = db.prepare(`SELECT ${fields} ${scoped} ORDER BY updated_at DESC, name`)
   const one = db.prepare(`SELECT ${fields}, text ${scoped} AND id = ?`)
+  const version = db.prepare(`SELECT updated_at ${scoped} AND id = ?`)
   const remove = db.prepare(`DELETE ${scoped} AND id = ?`)
   const topic = db.prepare(`
     SELECT topic ${scoped} AND instr(?, topic_key) ORDER BY length(topic_key) DESC LIMIT 1
@@ -54,6 +56,9 @@ export function createLibrary(db, now = Date.now) {
     },
     list(owner) {
       return list.all(owner).map(row => ({ ...row }))
+    },
+    isCurrent(owner, { id, updatedAt }) {
+      return version.get(owner, id)?.updated_at === updatedAt
     },
     get(owner, id) {
       const row = one.get(owner, field(id, '资料编号', 64))

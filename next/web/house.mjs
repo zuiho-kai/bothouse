@@ -1,10 +1,11 @@
-import { $, button, el, request, options, login, assignment, roleForm, stage, factForm } from './forms.mjs'
+import { $, button, el, request, options, login, assignment, stage, factForm } from './forms.mjs'
+import { roleForm } from './resident-form.mjs'
 import { action, avatar, icon, toast } from './ui.mjs'
 import { createStatePoll } from './state.mjs'
 import { greeting, renderChat } from './chat-view.mjs'
 import { ongoing, recentTasks, showTasks } from './work-view.mjs'
 import { documentForm, recentDocuments, showLibrary } from './library-view.mjs'
-import { connectionPanel, showSpace } from './space-view.mjs'
+import { connectionPanel, showSpace, showCompanions } from './space-view.mjs'
 
 const pollState = createStatePoll()
 const pages = { home:'工作台', jobs:'任务', library:'知识库', memory:'角色记忆', space:'共居空间', chat:'对话' }
@@ -13,7 +14,7 @@ const editor = $('#text'), model = $('#model'), actor = $('#actor')
 let selected = 'xia', screen = 'home', state, serial = 0, locked = false
 const person = () => state.roles.find(r=>r.id===selected)
 function context() {
-  return {state, person:person(), select, navigate, createTask, refresh, pending, send,
+  return {state, person:person(), select, navigate, createTask, refresh, pending, send, editRole,
     id:location.hash.split('/')[1]}
 }
 function navigate(name,id) {
@@ -27,6 +28,7 @@ function openRoute() {
   if (name === 'chat' && id && id !== selected && state.roles.some(r=>r.id===id))
     return select(id, 'chat', false)
   screen = Object.hasOwn(pages,name) ? name : 'home'
+  $('#page').replaceChildren()
   if (screen === 'chat') unread.delete(selected)
   $('#main').classList.remove('show-menu')
   $('#surface').scrollTop = 0
@@ -108,7 +110,8 @@ function render(force=false,previous) {
   if (zone) {
     const slot = screen==='home' ? $('#deskEntry') : $('#chatEntry')
     if ($('#composer').parentElement !== slot) slot.append($('#composer'))
-    if (state.roles.length !== actor.length) options(actor,state.roles.map(r=>[r.id,r.name]))
+    if (!previous || state.roles.some((r,i)=>r.name!==previous.roles[i]?.name))
+      options(actor,state.roles.map(r=>[r.id,r.name]))
     actor.value = who.id
     $('#currentAvatar').src = who.avatar
     inputState()
@@ -121,10 +124,15 @@ function render(force=false,previous) {
         action('bookmark','记住一件事',()=>factForm(who.id,null,null,async()=>select(who.id,'memory'))),
       ]
       if (state.chatModels.length > 1) controls.push(action('share','多模型分工',()=>createTask('group')))
-      else controls.push(action('settings','连接模型',()=>connectionPanel(ctx)))
+      else if (state.defaultModel) controls.push(action('queue','新建任务',()=>createTask()))
+      else controls.push(action('settings','选择模型',()=>connectionPanel(ctx)))
       $('#shortcuts').replaceChildren(...controls)
-      recentTasks($('#recentJobs'),ctx)
-      recentDocuments($('#recentDocs'),ctx)
+      showCompanions($('#companions'),ctx)
+      $('#recentJobs').parentElement.hidden = !state.jobs.length
+      $('#recentDocs').parentElement.hidden = !state.documents.length
+      $('.overview').hidden = !state.jobs.length && !state.documents.length
+      if (state.jobs.length) recentTasks($('#recentJobs'),ctx)
+      if (state.documents.length) recentDocuments($('#recentDocs'),ctx)
     }
   } else if (screen==='jobs') showTasks($('#page'),ctx)
   else if (screen==='space') showSpace($('#page'),ctx)
@@ -194,16 +202,31 @@ async function send(text,local=false) {
     await refresh()
   }
 }
-function createTask(kind,actionName) {
+async function createTask(kind,actionName) {
   const target = model.value
-  const [device,key] = target.includes('/') ? target.split('/') : ['local',target]
-  kind ||= target ? 'model' : 'reminder'
-  const text = ['chat','home'].includes(screen) ? editor.value : ''
-  assignment(state,selected,async () => {
-    if (text && editor.value===text) editor.value=''
+  const role = selected
+  const local = state.devices.find(d=>d.id==='local')
+  const [device,key] = target && !local.models.includes(target) ? target.split('/') : ['local',target]
+  const draft = ['chat','home'].includes(screen) ? editor.value : ''
+  const text = draft.trim()
+  let reminder = {}
+  if ((!kind || kind==='reminder') && text.includes('提醒')) {
+    try { reminder = await request('reminder-preview',{text}) }
+    catch(error) { reminder.notice=error.message }
+    if (selected !== role || editor.value !== draft) return
+    if (reminder.readyAt || reminder.notice) kind = 'reminder'
+  }
+  if (!kind && ['盘点工作目录','/盘点'].includes(text)) kind = 'inventory'
+  if (!kind && local.actions.includes(text)) {
+    kind = 'action'
+    actionName = text
+  }
+  kind ||= target && !text.includes('提醒') ? 'model' : ''
+  assignment(state,role,async () => {
+    if (text && editor.value===draft) editor.value=''
     await refresh()
     navigate('jobs')
-  },{kind,action:actionName,text,device:kind==='model'?device:'local',model:key})
+  },{kind,action:actionName,text,device:kind==='model'?device:'local',model:key,...reminder})
 }
 
 $('#composer').onsubmit = e => { e.preventDefault();send(editor.value) }
@@ -220,7 +243,15 @@ model.onchange = () => {
 }
 $('#assign').onclick=()=>createTask()
 $('#attach').onclick=()=>documentForm(context(),null,true)
-$('#addRole').onclick=()=>roleForm(async r=>{await refresh();await select(r.id)})
+function editRole(resident) {
+  const inSpace = screen==='space'
+  roleForm(async r=>{
+    await refresh()
+    await select(r.id,inSpace?'space':'chat')
+    toast(r.name + (resident ? '的设定已更新' : '已加入共居空间'))
+  },resident,inSpace)
+}
+$('#addRole').onclick=()=>editRole()
 $('#findRole').onclick=()=>{
   const input=$('#roleSearch')
   input.hidden=!input.hidden

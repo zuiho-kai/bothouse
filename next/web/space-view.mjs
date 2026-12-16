@@ -2,51 +2,82 @@ import { $, el, button, form, invite, request } from './forms.mjs'
 import { action, avatar, copy, heading, icon, row, stamp, toast } from './ui.mjs'
 import { ongoing, taskRow } from './work-view.mjs'
 
+function activeJobs(state) {
+  return state.jobs.filter(j => ongoing(j) && j.kind!=='reminder')
+    .sort((a,b)=>Number(b.status==='running')-Number(a.status==='running'))
+}
+function headline(job) {
+  return job.status === 'running' ? '执行中' : '等待领取'
+}
+export function showCompanions(host,{state,select,navigate}) {
+  const busy = activeJobs(state)
+  const compact = state.jobs.length || state.documents.length
+  const roster = el('div',undefined,compact?'companion-list compact':'companion-list')
+  const codes = new Set([...busy.map(j=>j.role), ...state.alerts.toReversed().map(a=>a.role),
+    ...state.events.flatMap(e=>e.participants), ...state.roles.map(r=>r.id)])
+  for (const id of [...codes].slice(0,compact?4:3)) {
+    const r = state.roles.find(person => person.id===id)
+    const job = busy.find(t=>t.role===id)
+    const label = job ? headline(job) + ' · ' + job.title : compact ? r.hobby : r.description
+    const item = row(r.name,label,avatar(r),()=>select(r.id))
+    item.append(icon('chat'))
+    roster.append(item)
+  }
+  host.replaceChildren(heading('家里的伙伴',action('house','共居空间',()=>navigate('space'),'ghost')),roster)
+}
+
 export function showSpace(page, ctx) {
   const { state, person, navigate, select, refresh } = ctx
-  const busy = state.jobs.filter(j => ongoing(j) && j.kind !== 'reminder')
+  const busy = activeJobs(state)
   const notes = () => invite(state,person.id,async () => { await refresh(); toast('已加入共同记录') })
   const occupants = el('div',undefined,'residents')
   for (const r of state.roles) {
-    const tasks = busy.filter(job=>job.role===r.id)
+    const task = busy.find(job=>job.role===r.id)
     const latest = state.events.find(e=>e.participants.includes(r.id))
-    const what = tasks.length ? (tasks.some(t=>t.status === 'running') ? '执行中 · ' : '等待领取 · ') + tasks[0].title
-      : latest ? '上次 · ' + latest.text : '尚无活动'
-    const item = row(r.name,what,avatar(r),()=>select(r.id))
-    item.append(icon('chat'))
+    const what = task ? headline(task) + ' · ' + task.title
+      : latest ? '上次 · ' + latest.text : '日常 · ' + r.hobby
+    const item = row(r.name,what,avatar(r),()=>select(r.id,'space'))
+    item.setAttribute('aria-pressed',String(person.id===r.id))
+    item.append(icon('chevron'))
     occupants.append(item)
   }
   const desk = () => {
     if (!state.jobs.length) return ctx.createTask()
     navigate('jobs', (busy[0] || state.jobs[0]).id)
   }
-  function windowSeat() {
-    const box = form('窗边 · ' + person.name,'回到对话',()=>select(person.id))
-    box.append(el('p',person.description))
-    for (const e of state.events.filter(e=>e.participants.includes(person.id)).slice(0,3)) {
-      box.append(el('small',stamp(e.at)),el('p',e.text))
-    }
-    box.append(button('留一杯饮品',async ()=>{
-      const event = await request('tea',{role:person.id})
-      $('#sheet').close()
-      await refresh()
-      toast(event.text)
-    }))
-  }
   const scene = el('div',undefined,'studio')
   const art = el('img')
   art.src = '/art/studio.webp'
   art.alt = '夜晚的书房连着客厅和窗边的休息区'
   scene.append(art)
-  const places = [
-    ['desk','laptop',busy.length ? '工作中 · ' + busy.length : '书桌',desk],
-    ['lounge','bookmark','共同记录',notes],
-    ['rest','cup','窗边',windowSeat],
-  ]
-  for (const [place,key,label,click] of places) scene.append(action(key,label,click,'hotspot ' + place))
+  const guest = state.roles.find(r=>r.id===person.id && !['xia','yu'].includes(r.id)) ??
+    state.roles.findLast(r=>!['xia','yu'].includes(r.id))
+  for (const r of [state.roles.find(r=>r.id==='xia'),state.roles.find(r=>r.id==='yu'),guest].filter(Boolean)) {
+    const id = r===guest ? 'sofa' : r.id
+    const spot = button('',()=>select(r.id),'hotspot seat ' + id)
+    spot.setAttribute('aria-label','和' + r.name + '对话')
+    spot.append(avatar(r),el('span',r.name))
+    scene.append(spot)
+  }
+  const cup = state.events.find(e=>e.kind==='tea' || e.kind==='routine')
+  if (cup) scene.append(action('cup','饮品',()=>{
+    form('留在桌上的饮品','关闭').append(el('p',cup.text),el('small',stamp(cup.at)))
+  },'hotspot cup'))
+  const place = busy[0] ? headline(busy[0]) : state.jobs.length ? '任务记录' : '安排任务'
+  scene.append(action('laptop',place,desk,'hotspot desk'))
   const aside = el('aside',undefined,'people-list')
-  aside.append(heading('角色',action('plus','添加角色',()=>$('#addRole').click(),'ghost')),occupants)
-  if (busy.length) aside.append(heading('后台进行中'),taskRow(busy[0],desk))
+  const portrait = el('div',undefined,'profile')
+  const buttons = el('div',undefined,'controls')
+  buttons.append(action('chat','对话',()=>select(person.id),'primary'),
+    action('edit','编辑',()=>ctx.editRole(person)),
+    action('cup','留一杯饮品',async ()=>{
+      const event = await request('tea',{role:person.id})
+      await refresh()
+      toast(event.text)
+    }))
+  portrait.append(heading(person.name),el('p',person.description),buttons)
+  aside.append(heading('角色',action('plus','添加角色',()=>ctx.editRole(),'ghost')),occupants,portrait)
+  if (busy.length) aside.append(taskRow(busy[0],desk))
   const design = el('div',undefined,'space-layout')
   design.append(scene,aside)
   const log = el('div',undefined,'activity')
@@ -55,7 +86,7 @@ export function showSpace(page, ctx) {
     ...state.events.map(e=>({at:e.at,event:e})),
     ...state.jobs.map(job=>({at:job.updatedAt,job})),
   ].sort((a,b)=>b.at-a.at).slice(0,24)
-  if (!entries.length) log.append(el('p','还没有活动。点击书桌安排工作，或在客厅给几位角色留下一段共同记录。','subtle'))
+  if (!entries.length) log.append(el('p','选择几位角色留下一段共同记录。以后问起这段经历，只有在场的角色能查到。','subtle'))
   for (const {event,job} of entries) {
     if (job) { log.append(taskRow(job,()=>navigate('jobs',job.id))); continue }
     const people = event.participants.map(id=>state.roles.find(r=>r.id===id))

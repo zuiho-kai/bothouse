@@ -4,7 +4,7 @@ import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/pre
 import { workCommand } from './work/commands.mjs'
 import { citations, transforming } from './knowledge/lookup.mjs'
 
-export function createConversation({ home, memory, work, lookup, generate, now = Date.now }) {
+export function createConversation({ home, memory, work, lookup, library, generate, now = Date.now }) {
   const localTopics = new Map()
   function remember(owner, role, input, source) {
     home.role(owner, role)
@@ -40,8 +40,11 @@ export function createConversation({ home, memory, work, lookup, generate, now =
     const priorTopic = localTopics.get(thread)
     localTopics.delete(thread)
     let used = []
-    const answer = (reply, context = false) => {
+    const answer = (reply, context = false, sources = []) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
+      sources.forEach(({ id, line, updatedAt, source }, index) => {
+        if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
+      })
       home.say(owner, role, 'assistant', reply, { channel, context, evidence, ref: 'reply:' + message })
       return reply
     }
@@ -84,7 +87,15 @@ export function createConversation({ home, memory, work, lookup, generate, now =
         // snippet through conversation history or promote it to a lasting fact.
         const result = raw || !model ? items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
           : await generate(model, { text, persona, sources: items, signal })
-        return answer(result + '\n\n' + label + '\n' + citations(items))
+        if (items.some(item=>item.source==='library' && !library.isCurrent(owner,item)))
+          return answer('刚才查到的资料已更新或移除。我已丢弃旧回答，请重新查询。')
+        // A private agreement is a distinct source. Never re-inject an old value
+        // into the source-only model call or quietly overwrite the agreement.
+        const notes = focus && !raw ? memory.recall(owner,role,focus.query)
+          .filter(f=>focus.query.includes(f.key) && !items.every(item=>item.text.includes(f.value))) : []
+        const extra = notes.length ? '\n\n另有个人约定，请对照核实。\n' +
+          notes.map(f=>f.key + ' · ' + f.value + '（v' + f.version + '）').join('\n') : ''
+        return answer(result + extra + '\n\n' + label + '\n' + citations(items), false, items)
       }
 
       const explicit = text.startsWith('/查 ')

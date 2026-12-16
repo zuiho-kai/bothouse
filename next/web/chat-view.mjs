@@ -1,5 +1,6 @@
 import { $, el, button } from './forms.mjs'
 import { action, avatar, copy, icon, time } from './ui.mjs'
+import { openReceipt } from './work-view.mjs'
 
 const channels = { onebot:'QQ', telegram:'Telegram', pet:'桌面助手', job:'任务回执', direct:'直达' }
 
@@ -10,9 +11,12 @@ function messageBody(message, context) {
   if (message.from === 'assistant' && split > 0) {
     text.textContent = message.text.slice(0,split)
     body.append(text)
-    for (const ref of message.text.slice(split).trim().split('\n').slice(1)) {
-      const doc = context.state.documents.find(d => ref.includes('个人资料 · ' + d.name + ' 第 '))
-      const source = doc ? action('file',ref,()=>context.navigate('library',doc.id),'citation') : el('small',ref,'citation')
+    for (const [i,ref] of message.text.slice(split).trim().split('\n').slice(1).entries()) {
+      const link = message.documents?.find(d => d.index === i)
+      const doc = link && context.state.documents.find(d => d.id===link.docId)
+      const changed = doc && doc.updatedAt !== link.updatedAt
+      const suffix = changed ? ' · 已更新，查看新版' : link && !doc ? ' · 已移除' : ''
+      const source = doc ? action('file',ref+suffix,()=>context.navigate('library',doc.id + (changed ? '' : '/' + link.line)),'citation') : el('small',ref+suffix,'citation')
       body.append(source)
     }
     return body
@@ -32,7 +36,7 @@ function messageBody(message, context) {
     const label = message.evidence.map(f=>f.key + ' v' + f.version).join(' · ')
     body.append(action('bookmark',label,()=>context.navigate('memory'),'citation'))
   }
-  if (message.from === 'notice') body.append(action('tasks','查看任务',()=>context.navigate('jobs'),'citation'))
+  if (message.task) body.append(action('tasks','查看任务 · v' + message.task.revision,()=>openReceipt(context,message.task),'citation'))
   return body
 }
 

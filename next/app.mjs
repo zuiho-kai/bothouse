@@ -10,6 +10,7 @@ import { field, UserError } from './input.mjs'
 import { startLife } from './life.mjs'
 import { createStage } from './stage.mjs'
 import { deviceTurns } from './work/turns.mjs'
+import { parseReminder } from './work/reminders.mjs'
 
 // Composition root. Adapters get the one operation they need, never the database.
 export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now } = {}) {
@@ -50,7 +51,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   const turns = deviceTurns()
   const runModel = generate ?? (async (...args) => (await import('./adapters/models.mjs')).generate(...args))
   const conversation = createConversation({
-    home, memory, work, now, lookup: (owner, text, signal, focus) => lookups.get(owner)(text, signal, focus),
+    home, memory, work, now, library, lookup: (owner, text, signal, focus) => lookups.get(owner)(text, signal, focus),
     generate: (model, input) => model.type === 'device' ? turns.generate(model, input) : runModel(model, input),
   })
   function chat(owner, body, source, id, signal) {
@@ -91,6 +92,9 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   }
 
   async function handle(owner, action, body, signal) {
+    if (action === 'reminder-preview') return parseReminder(field(body.text, '提醒'), now) ?? {}
+    if (action === 'revisions') return work.listRevisions(owner, field(body.id, '任务编号', 100))
+    if (action === 'revision') return work.getRevision(owner, field(body.id, '任务编号', 100), body.revision)
     if (action === 'stage') return stage.publish(owner, body)
     if (action === 'roles') return home.moveIn(owner, body)
     if (action === 'document') return library.get(owner, body.id)
@@ -109,6 +113,8 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     home.role(owner, role)
     const source = { platform: body.source === 'pet' ? 'pet' : 'web' }
     switch (action) {
+      case 'edit-role':
+        return home.edit(owner, role, body)
       case 'chat':
         return { reply: await chat(owner, body, source, undefined, signal) }
       case 'jobs':

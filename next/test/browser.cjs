@@ -124,7 +124,7 @@ test('a newly added role recalls a shared record while a nonparticipant cannot',
   await button(dialog, '添加并开始对话').click()
   await page.getByRole('log').getByText('负责展览设计').waitFor()
   await navigate(page, 'space')
-  await button(page, '共同记录').click()
+  await button(page, '新建共同记录').click()
   const note = '秋季展览的主色确定为雾蓝。'
   await dialog.getByRole('textbox').fill(note)
   await dialog.getByRole('checkbox', { name: '小夏' }).uncheck()

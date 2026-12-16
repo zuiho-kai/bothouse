@@ -1,5 +1,6 @@
 import { $, button, el, field, form, factForm, request } from './forms.mjs'
 import { action, avatar, copy, download, heading, icon, row, stamp, toast } from './ui.mjs'
+import { showRevision } from './work-view.mjs'
 
 function size(bytes) {
   return bytes < 1024 ? bytes + ' B' : (bytes / 1024).toFixed(1) + ' KB'
@@ -76,17 +77,6 @@ function documentRow(doc, click) {
 export function recentDocuments(host,ctx) {
   host.replaceChildren()
   for (const doc of ctx.state.documents.slice(0,3)) host.append(documentRow(doc,()=>ctx.navigate('library',doc.id)))
-  if (!ctx.state.documents.length) {
-    const entries = [
-      ['file','导入资料','选择本机的 Markdown 或 TXT 文档',()=>documentForm(ctx, null, true)],
-      ['bookmark','记下约定','只让当前角色记住这件事',()=>saveFact(ctx)],
-    ]
-    for (const [key,name,detail,click] of entries) {
-      const line = row(name,detail,icon(key),click)
-      line.append(icon('chevron'))
-      host.append(line)
-    }
-  }
 }
 
 function saveFact(ctx,fact) {
@@ -117,6 +107,7 @@ function memoryList(page,ctx) {
     },'danger'))
     entry.append(heading(fact.key,actions),el('pre',fact.value),
       el('small',stamp(fact.updatedAt) + ' · v' + fact.version + (source?.jobId ? ' · 任务 ' + source.jobId.slice(0,8) + ' v' + source.revision : source?.message ? ' · 消息 ' + source.message : ' · 手动保存')))
+    if (source?.jobId) entry.append(action('tasks','查看原始回执',()=>showRevision(source.jobId, source.revision),'ghost'))
     page.append(entry)
   }
 }
@@ -205,7 +196,8 @@ export function showLibrary(page,ctx,memories) {
       return
     }
     const wanted = filtered.find(d=>d.id===id) || filtered[0]
-    await activate(wanted.id,hits.find(h=>h.id===wanted.id)?.line)
+    const cited = id === wanted.id && !query ? Number(location.hash.split('/')[2]) : null
+    await activate(wanted.id,cited || hits.find(h=>h.id===wanted.id)?.line)
   }
   search.maxLength = 256
   search.oninput = fill

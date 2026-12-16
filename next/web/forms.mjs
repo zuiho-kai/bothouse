@@ -72,52 +72,6 @@ export function login() {
   token.focus()
 }
 
-export function roleForm(done) {
-  form('添加角色', '添加并开始对话', async () => {
-    const resident = await request('roles', { name: name.value, description: info.value, avatar, hobby: hobby.value })
-    await done(resident)
-  })
-  let avatar
-  const file = field('从角色卡导入（可选）', 'file')
-  file.accept = 'application/json,.json'
-  const name = field('名字')
-  name.required = true
-  name.maxLength = 24
-  const info = field('角色设定', 'textarea')
-  info.placeholder = '她的性格、语气和喜欢的事…'
-  info.required = true
-  const hobby = field('平时喜欢做什么')
-  hobby.placeholder = '在窗边休息'
-  const picture = field('头像（可选）', 'file')
-  picture.accept = 'image/png,image/jpeg,image/webp'
-  file.onchange = async () => {
-    if (!file.files.length) return
-    try {
-      const data = JSON.parse(await file.files[0].text())
-      const card = data.data || data
-      name.value = card.name || ''
-      info.value = card.description || card.persona || ''
-      hobby.value = card.hobby || ''
-      avatar = card.avatar?.startsWith('data:image/') ? card.avatar : undefined
-      $('#formError').textContent = ''
-    } catch { $('#formError').textContent = '无法读取角色卡，请选择 JSON 文件。' }
-  }
-  picture.onchange = async () => {
-    if (!picture.files.length) return
-    try {
-      const bitmap = await createImageBitmap(picture.files[0])
-      const canvas = el('canvas')
-      canvas.width = canvas.height = 256
-      const side = Math.min(bitmap.width, bitmap.height)
-      canvas.getContext('2d').drawImage(bitmap, (bitmap.width-side)/2, (bitmap.height-side)/2, side, side, 0, 0, 256, 256)
-      bitmap.close()
-      avatar = canvas.toDataURL('image/webp', .9)
-      $('#formError').textContent = ''
-    } catch { $('#formError').textContent = '图片无法读取' }
-  }
-  fields.append(el('p','每个角色都有独立的对话和记忆。导入角色卡不会授予工具权限。'))
-}
-
 export function factForm(role, fact, job, done) {
   form(job ? '把核实过的结果记下来' : fact ? '修改约定' : '记一条新约定', '保存', async () => {
     await request(job ? 'save-result' : 'remember', { role, key: key.value, value: value.value, id: job?.id, revision: job?.revision })
@@ -196,7 +150,7 @@ export function assignment(state, role, done, initial = {}) {
   const duties = el('div', undefined, 'duties')
   fields.append(duties)
   const lead = field('最后由谁汇总', 'select')
-  const when = field('提醒时间', 'datetime-local', localDate(Date.now()+60000))
+  const when = field('提醒时间', 'datetime-local', initial.readyAt ? localDate(initial.readyAt) : '')
   when.step = 1
   const info = el('p')
   fields.append(info)
@@ -208,13 +162,15 @@ export function assignment(state, role, done, initial = {}) {
     text.parentElement.hidden = !['model','reminder','group'].includes(k)
     duties.hidden = lead.parentElement.hidden = k !== 'group'
     when.parentElement.hidden = !reminder
+    when.required = reminder
     checks.hidden = k !== 'model'
     action.parentElement.hidden = k !== 'action'
     text.required = ['model','reminder','group'].includes(k)
+    text.maxLength = k === 'group' ? 600 : reminder ? 400 : 4000
     text.placeholder = k === 'group' ? '共同目标，如评估这个改动的可行性' : reminder ? '要提醒你的事' : '写下任务、已有信息和期望的交付结果'
     info.textContent = {
       inventory: '统计已授权目录顶层的普通文件和文件夹，不读取文件内容。',
-      reminder: '服务运行时会按时通知你。重启后会补上到期提醒。',
+      reminder: '按这台设备显示的时间提醒。服务重启后会补上已到期的提醒。',
       action: '只运行设备事先开放的固定动作。',
       model: '所选模型会分别收到这段内容，使用对应账号的模型额度。不会附加聊天记录。',
       group: '为 2 至 4 个模型填写分工，留空表示不参与。最后由指定模型汇总结果和分歧。会使用模型额度。',
@@ -225,13 +181,14 @@ export function assignment(state, role, done, initial = {}) {
     const count = [...tasks.values()].filter(i => i.value.trim()).length
     const k = kindField.value
     const n = k === 'group' ? count + 1 : checks.querySelectorAll('input:checked').length
+    $('#confirm').disabled = !k
     $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + n + ' 次调用' : '开始执行'
   }
   duties.oninput = cost
   checks.onchange = cost
   function changeDevice() {
     const d = state.devices.find(entry => entry.id === device.value)
-    const kinds = [['inventory','盘点工作目录']]
+    const kinds = [['','请选择任务类型'],['inventory','盘点工作目录']]
     if (d.id === 'local') kinds.push(['reminder','定时提醒'])
     if (d.actions.length) kinds.push(['action','运行已配置的动作'])
     if (d.models.length) kinds.push(['model','交给模型处理'])
@@ -264,9 +221,11 @@ export function assignment(state, role, done, initial = {}) {
     chooseKind()
   }
   device.onchange = changeDevice
+  kindField.required = true
   kindField.onchange = chooseKind
   if (initial.device) device.value = initial.device
   changeDevice()
+  if (initial.notice) fields.append(el('small',initial.notice,'warning'))
 }
 
 export function revise(job, done) {

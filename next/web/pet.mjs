@@ -270,7 +270,7 @@ function mount() {
   }
 
   function applyState(next) {
-    const selected = role || next.roles.find(entry => entry.id === requested) || next.roles[0]
+    const selected = next.roles.find(entry => entry.id === (role?.id ?? requested)) || next.roles[0]
     const incoming = deliveriesFor(state, next, selected.id, switching)
     state = next
     model.textContent = state.defaultModel ? '默认模型 · ' + state.defaultModel : '默认本地工具'
@@ -281,9 +281,6 @@ function mount() {
         button = document.querySelector('#roleOption').content.firstElementChild.cloneNode(true)
         button.dataset.role = member.id
         button.ariaPressed = 'false'
-        button.querySelector('img').src = member.avatar
-        button.querySelector('span').textContent = member.name
-        button.title = member.name
         nav.append(button)
         buttons.set(member.id, button)
         button.onclick = () => {
@@ -291,17 +288,23 @@ function mount() {
           switcher.focus()
           if (member.id === role.id) return
           window.history.replaceState(null, '', '?role=' + encodeURIComponent(member.id))
-          showRole(member)
+          showRole(state.roles.find(item => item.id===member.id))
           // The new conversation needs a body even if the server still uses one account-wide ETag.
           pollState = createStatePoll()
           refresh()
         }
       }
+      button.querySelector('img').src = member.avatar
+      button.querySelector('span').textContent = member.name
+      button.title = member.name
       if (member.id === selected.id) button.classList.remove('unread')
       else if (incoming.unread.has(member.id)) button.classList.add('unread')
       updateBadge(button)
     }
-    if (!role) showRole(selected)
+    if (!role || role.name !== selected.name || role.avatar !== selected.avatar) {
+      if (role) drafts.set(role.id, draft.value)
+      showRole(selected)
+    }
     unread.hidden = !nav.querySelector('.unread')
     unread.textContent = unread.hidden ? '' : '其他助手有新消息'
     switching = false

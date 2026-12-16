@@ -43,10 +43,13 @@ export function createHome(db, now = Date.now) {
     `)
   }
 
-  const add = db.prepare('INSERT INTO residents VALUES (?,?,?,?,?,?)')
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('residents') WHERE name='picture_version'").get())
+    db.exec('ALTER TABLE residents ADD COLUMN picture_version INTEGER NOT NULL DEFAULT 0')
+  const add = db.prepare('INSERT INTO residents(owner,id,name,description,avatar,hobby) VALUES (?,?,?,?,?,?)')
   const roles = (owner, linkAvatars = false) => db.prepare(`
     SELECT id,name,description,
-      CASE WHEN ? AND substr(avatar,1,5)='data:' THEN '/api/avatar/' || id ELSE avatar END AS avatar,hobby
+      CASE WHEN ? AND substr(avatar,1,5)='data:' THEN '/api/avatar/' || id ||
+        CASE WHEN picture_version>0 THEN '?v=' || picture_version ELSE '' END ELSE avatar END AS avatar,hobby
     FROM residents WHERE owner=? ORDER BY rowid
   `).all(Number(linkAvatars), owner)
   function avatar(owner, id) {
@@ -60,17 +63,29 @@ export function createHome(db, now = Date.now) {
     if (!actor) throw new UserError('没有找到这位住户', 404)
     return actor
   }
-  function moveIn(owner, card) {
-    const name = field(card.name, '角色名', 24)
-    if (db.prepare('SELECT 1 FROM residents WHERE owner=? AND name=?').get(owner, name))
+  function saveResident(owner, card, editing) {
+    const id = editing || randomUUID()
+    const original = editing && role(owner, id)
+    const builtIn = residents.some(r => r.id === id)
+    const name = builtIn ? original.name : field(card.name, '角色名', 24)
+    if (db.prepare('SELECT 1 FROM residents WHERE owner=? AND name=? AND id<>?').get(owner, name, id))
       throw new UserError('已经有同名的住户了')
-    const id = randomUUID()
     const avatar = card.avatar || '/art/guest.svg'
     if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(avatar) &&
         !['/art/yu.svg', '/art/xia.svg', '/art/guest.svg'].includes(avatar)) throw new UserError('头像请用 PNG、JPEG 或 WebP')
     if (avatar.length > 300000) throw new UserError('头像过大，请先缩小图片')
-    add.run(owner, id, name, field(card.description, '角色设定', 3000), avatar, field(card.hobby || '在窗边休息', '日常活动', 24))
-    record(owner, id, 'arrival', name + ' 搬进了小屋。')
+    const description = field(card.description, '角色设定', 3000)
+    const hobby = field(card.hobby || '在窗边休息', '日常活动', 24)
+    if (editing) {
+      const picture = !builtIn && card.avatar ? avatar : null
+      db.prepare(`UPDATE residents SET name=?,description=?,hobby=?,avatar=coalesce(?,avatar),
+        picture_version=picture_version+? WHERE owner=? AND id=?`)
+        .run(name, description, hobby, picture, Number(!!picture), owner, id)
+      changed(owner)
+    } else {
+      add.run(owner, id, name, description, avatar, hobby)
+      record(owner, id, 'arrival', name + ' 搬进了小屋。')
+    }
     return role(owner, id)
   }
 
@@ -82,13 +97,22 @@ export function createHome(db, now = Date.now) {
     if (row) changed(owner)
     return row?.id
   }
-  const byRole = db.prepare(`SELECT id,role,sender AS "from",text,at,channel,evidence FROM conversations
+  const byRole = db.prepare(`SELECT id,role,sender AS "from",text,at,channel,evidence,
+    CASE WHEN channel='job' AND sender='notice' THEN ref END AS receipt FROM conversations
     WHERE owner=? AND role=? ORDER BY id DESC LIMIT 50`)
   function messages(owner, role) {
     const rows = role == null
       ? db.prepare('SELECT id FROM residents WHERE owner=?').all(owner).flatMap(({ id }) => byRole.all(owner, id))
       : byRole.all(owner, role)
-    return rows.map(row => ({ ...row, evidence: JSON.parse(row.evidence) })).sort((a, b) => a.id - b.id)
+    return rows.map(({ receipt, ...row }) => {
+      const ref = receipt?.match(/^(?:receipt|waiting):(.+):(\d+)$/)
+      if (ref) row.task = { id: ref[1], revision: Number(ref[2]) }
+      const evidence = JSON.parse(row.evidence)
+      row.evidence = evidence.filter(item => item.key)
+      const docs = evidence.filter(item => item.docId)
+      if (docs.length) row.documents = docs
+      return row
+    }).sort((a, b) => a.id - b.id)
   }
   const alerts = owner => db.prepare(`
     SELECT id,role,sender AS "from",CASE WHEN sender='notice' THEN substr(text,1,100) ELSE '' END AS text
@@ -128,13 +152,15 @@ export function createHome(db, now = Date.now) {
   }
 
   return {
-    roles, role, avatar, moveIn, say, messages, alerts, record, album, events, eventsFor, epoch, changed, version: owner => versions.get(owner),
+    roles, role, avatar, moveIn: (owner, card) => saveResident(owner,card),
+    edit: (owner,id,card) => saveResident(owner,card,id),
+    say, messages, alerts, record, album, events, eventsFor, epoch, changed, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
     lastKeys(owner, id, { immediate = false } = {}) {
       const row = db.prepare(`SELECT evidence FROM conversations
-        WHERE owner=? AND role=? AND sender='assistant' AND (? OR evidence<>'[]')
+        WHERE owner=? AND role=? AND sender='assistant' AND (? OR json_extract(evidence,'$[0].key') IS NOT NULL)
         ORDER BY id DESC LIMIT 1`).get(owner, id, Number(immediate))
-      return row ? JSON.parse(row.evidence).map(item => item.key) : []
+      return row ? JSON.parse(row.evidence).map(item => item.key).filter(Boolean) : []
     },
     actedSince(owner, id, start) {
       return !!db.prepare("SELECT 1 FROM house_events WHERE owner=? AND role=? AND kind IN ('routine','tea') AND at>=? LIMIT 1").get(owner, id, start)

@@ -3,7 +3,11 @@ import { action, avatar, download, copy, heading, icon, row, stamp } from './ui.
 
 const states = { queued:'待领取', running:'执行中', done:'已完成', cancelled:'已取消', interrupted:'设备失联', failed:'失败' }
 export const ongoing = job => ['running','queued'].includes(job.status)
-const stateOf = job => job.kind === 'reminder' && job.status === 'queued' ? '等待提醒' : states[job.status]
+function stateOf(job) {
+  if (job.kind === 'reminder' && job.status === 'queued') return '等待提醒'
+  if (job.kind === 'model' && job.status === 'done') return '已返回'
+  return states[job.status]
+}
 const symbol = { model:'layers', reminder:'alarm', inventory:'file', action:'laptop' }
 const badge = job => el('span', stateOf(job), 'badge ' + job.status)
 
@@ -31,6 +35,22 @@ export function recentTasks(host, { state, createTask, navigate }) {
   }
 }
 
+// Open exactly the revision a receipt or a saved fact referred to, even after a rerun.
+export async function showRevision(id,revision) {
+  const j = await request('revision',{id,revision})
+  const box = form('任务记录 · v' + j.revision, '关闭')
+  box.append(el('h3',j.title),el('small',[j.model || j.device, stamp(j.updatedAt), stateOf(j)].join(' · ')))
+  if (j.input.text && j.kind !== 'reminder') box.append(el('p', j.input.text))
+  if (j.error || j.result) box.append(el('pre',j.error || j.result))
+  else box.append(el('p','这一版没有执行结果。'))
+}
+
+export function openReceipt(ctx,task) {
+  const current = ctx.state.jobs.find(j=>j.id===task.id)
+  if (current?.revision===task.revision) ctx.navigate('jobs',task.id)
+  else return showRevision(task.id, task.revision)
+}
+
 async function update(job,op,refresh) {
   await request('change', {id:job.id, revision:job.revision, op})
   await refresh()
@@ -43,6 +63,14 @@ function taskDetail(job,ctx) {
   const device = state.devices.find(d => d.id === job.device)?.name
   const bar = el('div',undefined,'meta')
   bar.append(badge(job), el('span','v' + job.revision + ' · ' + job.id.slice(0,8)))
+  if (job.revision>1) bar.append(button('历史版本', async () => {
+    const versions = await request('revisions',{id:job.id})
+    const box = form('任务的历史版本','关闭')
+    for (const v of versions) {
+      const title = 'v' + v.revision + ' · ' + stamp(v.updatedAt) + ' · ' + v.title
+      box.append(button(title, () => showRevision(v.id,v.revision)))
+    }
+  },'ghost'))
   const by = button('', () => select(job.role),'by')
   by.append(avatar(person),el('span',person.name),icon('chevron'))
   const info = el('div',undefined,'meta')
@@ -63,7 +91,8 @@ function taskDetail(job,ctx) {
   const buttons = el('div',undefined,'controls')
   if (job.result || job.error) {
     const result = job.error || job.result
-    pane.append(heading(job.error ? '执行反馈' : '执行结果', action('copy','复制',()=>copy(result),'ghost')),el('pre',result,'deliverable'))
+    const label = job.error ? '执行反馈' : job.kind === 'model' ? '模型回答 · 请核实' : '执行结果'
+    pane.append(heading(label, action('copy','复制',()=>copy(result),'ghost')),el('pre',result,'deliverable'))
     buttons.append(action('download','导出文本',()=>download('BotHouse-' + job.id.slice(0,8) + '-v' + job.revision + '.txt',result)))
     if (job.status === 'done') buttons.append(action('bookmark','确认为记忆',() =>
       factForm(job.role, null, job, async () => { await select(job.role,'memory') })))
@@ -87,14 +116,19 @@ export function showTasks(page,ctx) {
   const layout = el('div',undefined,'split')
   const title = heading('后台任务',action('plus','新建任务',() => createTask(),'primary'))
   const tabs = el('div',undefined,'filters')
-  const chosen = state.jobs.find(j=>j.id===id) || state.jobs[0]
+  const prior = page.querySelector('.filters [aria-pressed=true]')?.textContent
+  const position = page.querySelector('.list')?.scrollTop
+  let chosen = state.jobs.find(j=>j.id===id) || state.jobs[0]
   function filter(name,match) {
     const jobs = state.jobs.filter(match)
     list.replaceChildren()
     for (const item of tabs.children) item.setAttribute('aria-pressed',String(item.textContent===name))
     const shown = jobs.find(j=>j.id===chosen?.id) || jobs[0]
     function open(job) {
-      if (job) history.replaceState(null,'','#jobs/' + job.id)
+      if (job) {
+        chosen = job
+        history.replaceState(null,'','#jobs/' + job.id)
+      }
       for (const line of list.children) line.setAttribute('aria-pressed',String(line.dataset.id === job?.id))
       layout.replaceChildren(list,job ? taskDetail(job,ctx) : el('p','选择一项任务查看执行结果。','quiet'))
     }
@@ -109,7 +143,7 @@ export function showTasks(page,ctx) {
     if (!jobs.length) list.append(el('p','没有符合条件的任务','quiet'))
     open(shown)
   }
-  const groups = [['全部',()=>true],['进行中',ongoing],['已完成',j=>j.status==='done'],
+  const groups = [['全部',()=>true],['进行中',ongoing],['有结果',j=>j.status==='done'],
     ['需处理',j=>['failed','interrupted'].includes(j.status)]]
   for (const [name,fn] of groups) tabs.append(button(name,() => filter(name,fn)))
   page.replaceChildren(title)
@@ -124,5 +158,6 @@ export function showTasks(page,ctx) {
   }
   if (id && !state.jobs.some(j => j.id === id)) page.append(el('p','这项任务不在最近 80 条记录中。','warning'))
   page.append(tabs,layout)
-  filter('全部',()=>true)
+  filter(...(groups.find(([label])=>label===prior) ?? groups[0]))
+  if (position) list.scrollTop = position
 }
