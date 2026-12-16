@@ -46,11 +46,11 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
           const request = authorize(profiles.get(owner), summary)
           const { id, title, source } = summary
           queue.create(owner, { ...request, role, id, title, source })
-          deliver(job, '分工已完成，' + summary.model + ' 正在汇总。各项原始结果可在委托中查看。')
+          deliver(job, '各项回复已返回，待核实。' + summary.model + ' 正在汇总。各项原始结果可在委托中查看。')
           if (request.device === 'local') setImmediate(() => pump(owner))
         } catch (error) {
           if (!(error instanceof UserError)) throw error
-          deliver(job, '分工已完成，原汇总模型不再可用。请查看各项结果。')
+          deliver(job, '各项回复已返回，待核实。原汇总模型不再可用，请查看各项结果。')
         }
       }
     } else deliver(job)
@@ -157,7 +157,17 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
   }
 
   return {
-    change, get, accept, tick, list: queue.list, findByPrefix: queue.findByPrefix,
+    change, get, accept, tick, list: queue.list, findByPrefix: queue.findByPrefix, activeTargets: queue.activeTargets,
+    getRevision(owner, id, revision) {
+      const job = queue.getRevision(owner, id, revision)
+      if (!job) throw new UserError('找不到这版任务', 404)
+      return job
+    },
+    listRevisions(owner, id) {
+      const versions = queue.listRevisions(owner, id)
+      if (!versions.length) throw new UserError('找不到这项任务', 404)
+      return versions
+    },
     start() {
       timer = setInterval(tick, 1000)
       for (const owner of profiles.keys()) {
@@ -193,10 +203,16 @@ function taskForDevice({ id, revision, kind, input, model, title }) {
   return { id, revision, kind, input, model, title }
 }
 
+const states = { queued: '等待中', running: '正在执行', cancelled: '已取消', interrupted: '设备失联', done: '已完成', failed: '未完成' }
+
+export function statusText(job) {
+  return job.kind === 'model' && job.status === 'done' ? '已返回，待核实' : states[job.status]
+}
+
 export function report(job) {
   if (job.status === 'interrupted') return '“' + job.title + '”的设备失联了。我没收到结果，请核对后决定是否重试。'
   if (job.status === 'failed') return job.title + ' 未完成。' + job.error
   if (job.kind === 'reminder') return '到时间了，' + job.result
-  if (job.source.references) return job.model + ' 汇总了 ' + job.source.references.length + ' 份结果。\n' + job.result
-  return (job.model ? job.model + ' · ' : '') + job.title + ' 已完成\n' + job.result
+  if (job.source?.references) return job.model + ' 汇总了 ' + job.source.references.length + ' 份结果，内容待核实。\n' + job.result
+  return (job.model ? job.model + ' · ' : '') + job.title + ' ' + statusText(job) + '\n' + job.result
 }

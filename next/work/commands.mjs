@@ -1,8 +1,7 @@
 import { UserError } from '../input.mjs'
-import { report } from './service.mjs'
+import { report, statusText } from './service.mjs'
 import { confirmation, parseReminder } from './reminders.mjs'
 
-const states = { queued: '等待中', running: '正在执行', cancelled: '已取消', interrupted: '设备失联', done: '已完成', failed: '未完成' }
 export const instructions = [
   '/盘点 [设备名]  查看获准目录的文件清单',
   '/后台 模型名 任务内容  也可以用 设备名/模型名',
@@ -11,7 +10,8 @@ export const instructions = [
   '/提醒 10分钟 回电话',
   '/进度  查看任务编号和进展',
   '/结果 编号  读取最近一次实际回执',
-  '/改口 编号 新内容  修改模型任务或提醒',
+  '/改口 编号 新内容  修改模型任务或提醒，也可写“10分钟后提醒我回电话”',
+  '只有一项进行中的委托时，也可以说“刚才的任务改为…”或“取消刚才的任务”',
   '/取消 编号  停下指定工作',
   '/记住 主题=内容  保存一条约定',
   '/查 主题  查看有效约定',
@@ -26,7 +26,35 @@ export function workCommand(work, { owner, role, source, text }, now) {
   if (text === '/帮助') return instructions
   if (text === '/进度' || /^(任务进度|进度呢|后台怎么样了|刚才的任务怎么样了|任务做完了吗|查一下进度|做完了吗|现在进度如何)[？?]?$/.test(text)) {
     const jobs = work.list(owner, 6)
-    return jobs.map(j => [j.id.slice(0, 8), states[j.status], j.title].join(' · ')).join('\n') || '目前没有委托。'
+    return jobs.map(j => [j.id.slice(0, 8), statusText(j), j.title].join(' · ')).join('\n') || '目前没有委托。'
+  }
+  function change(job, cmd, body) {
+    if (cmd === '/取消') {
+      work.change(owner, job.id, 'cancel')
+      return '已取消“' + job.title + '”。'
+    }
+    if (!['model', 'reminder'].includes(job.kind)) throw new UserError('这项工作没有可修改的文本。')
+    let patch = { text: body }
+    if (job.kind === 'reminder' && (body.includes('提醒我') || body.startsWith('/提醒'))) {
+      patch = parseReminder(body, now)
+      if (!patch) throw new UserError('请写明新的提醒时间，例如“10分钟后提醒我回电话”。原提醒未修改。')
+    }
+    const updated = work.change(owner, job.id, 'revise', patch)
+    if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
+    return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
+  }
+  const cancel = text.match(/^取消刚才的(提醒|任务)[。！!]?$/u)
+  const edit = text.match(/^把?刚才的(提醒|任务)改[成为]\s*(.+)$/u)
+  if (cancel || edit) {
+    if (edit && /[\n?？“”‘’「」『』"'\x60]|(?:吗|呢|么|好不好|行不行)[。！!]*$/u.test(text)) return
+    if (edit && /不要|不用|不必|先别|先不|暂不|等我确认|请勿|是否|是不是|能不能|会不会|怎么|如何/u.test(text)) return
+    const target = (cancel || edit)[1]
+    const matches = work.activeTargets(owner, role, target === '提醒' ? 'reminder' : null)
+    const command = cancel ? '/取消' : '/改口'
+    if (!matches.length) return '这位住户没有进行中的' + target + '。输入 /进度 可查看任务编号。'
+    if (matches.length > 1) return '有多项' + target + '，请用 ' + command + ' 指定编号。\n' +
+      matches.map(j => j.id.slice(0, 8) + ' · ' + j.title).join('\n')
+    return change(matches[0], command, edit?.[2])
   }
   const reminder = parseReminder(text, now)
   if (reminder) return confirmation(work.submit(owner, role, { kind: 'reminder', ...reminder }, source))
@@ -36,15 +64,8 @@ export function workCommand(work, { owner, role, source, text }, now) {
   if (['/取消', '/改口', '/结果'].includes(cmd)) {
     const job = arg?.length >= 8 && work.findByPrefix(owner, arg)
     if (!job) throw new UserError('请从 /进度 复制要操作的任务编号。')
-    if (cmd === '/结果') return ['done', 'failed', 'interrupted'].includes(job.status) ? report(job) : states[job.status]
-    if (cmd === '/取消') {
-      work.change(owner, job.id, 'cancel')
-      return '已取消“' + job.title + '”。'
-    }
-    if (!['model', 'reminder'].includes(job.kind)) throw new UserError('这项工作没有可修改的文本。')
-    const updated = work.change(owner, job.id, 'revise', { text: body })
-    if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
-    return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
+    if (cmd === '/结果') return ['done', 'failed', 'interrupted'].includes(job.status) ? report(job) : statusText(job)
+    return change(job, cmd, body)
   }
 
   let request

@@ -1,10 +1,13 @@
 function job(row) {
   if (!row) return null
   const { delivered, input, source, result, ...fields } = row
-  return { ...fields, input: JSON.parse(input), source: JSON.parse(source), result: JSON.parse(result) }
+  if (source !== undefined) fields.source = JSON.parse(source)
+  return { ...fields, input: JSON.parse(input), result: JSON.parse(result) }
 }
 
 export function createQueue(db, now = Date.now) {
+  // Both live and archived versions expose only the task itself, never its IM delivery address.
+  const fields = 'id, role, title, device, kind, input, model, revision, status, result, error, createdAt, updatedAt, readyAt'
   db.exec(`
     CREATE TABLE IF NOT EXISTS work_jobs (
       owner TEXT NOT NULL, id TEXT NOT NULL, role TEXT NOT NULL, title TEXT NOT NULL,
@@ -23,6 +26,13 @@ export function createQueue(db, now = Date.now) {
       revision INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS work_cursor ON work_events(owner, seq);
+    CREATE TABLE IF NOT EXISTS work_revisions AS SELECT owner, ${fields} FROM work_jobs WHERE 0;
+    CREATE UNIQUE INDEX IF NOT EXISTS work_revision ON work_revisions(owner, id, revision);
+    CREATE TRIGGER IF NOT EXISTS work_archive BEFORE UPDATE OF revision ON work_jobs
+    WHEN NEW.revision <> OLD.revision BEGIN
+      INSERT INTO work_revisions(owner, ${fields})
+        SELECT owner, ${fields} FROM work_jobs WHERE rowid = OLD.rowid;
+    END;
   `)
 
   // Older databases reconcile once against the inbox's unique receipt references.
@@ -44,11 +54,23 @@ export function createQueue(db, now = Date.now) {
 
   const find = db.prepare('SELECT * FROM work_jobs WHERE owner = ? AND id = ?')
   const get = (owner, id) => job(find.get(owner, id))
+  const history = `
+    SELECT ${fields} FROM work_jobs WHERE owner = $owner AND id = $id
+    UNION ALL
+    SELECT ${fields} FROM work_revisions WHERE owner = $owner AND id = $id
+  `
+  const version = db.prepare(`SELECT * FROM (${history}) WHERE revision = $revision`)
+  const versions = db.prepare(`${history} ORDER BY revision DESC`)
   const insert = db.prepare(`
     INSERT INTO work_jobs(owner, id, role, title, device, kind, input, model, source, createdAt, updatedAt, readyAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING RETURNING *
   `)
   const list = db.prepare('SELECT * FROM work_jobs WHERE owner = ? ORDER BY updatedAt DESC, rowid DESC LIMIT ?')
+  const targets = db.prepare(`
+    SELECT id, kind, title FROM work_jobs WHERE owner = $owner AND role = $role
+      AND status IN ('queued', 'running') AND ($kind IS NULL OR kind = $kind)
+    ORDER BY updatedAt DESC, rowid DESC LIMIT 6
+  `)
   const prefixIds = db.prepare('SELECT id FROM work_jobs WHERE owner = ? AND id >= ? ORDER BY id LIMIT 2')
   const due = db.prepare(`
     SELECT DISTINCT owner FROM work_jobs INDEXED BY work_clock
@@ -97,6 +119,8 @@ export function createQueue(db, now = Date.now) {
       return row ? job(row) : get(owner, id)
     },
     get,
+    getRevision: (owner, id, revision) => job(version.get({ owner, id, revision })),
+    listRevisions: (owner, id) => versions.all({ owner, id }).map(job),
     createBatch(owner, requests) {
       db.exec('BEGIN')
       try {
@@ -109,6 +133,7 @@ export function createQueue(db, now = Date.now) {
       }
     },
     list: (owner, limit = -1) => list.all(owner, limit).map(job),
+    activeTargets: (owner, role, kind) => targets.all({ owner, role, kind }),
     findByPrefix(owner, prefix) {
       // Literal prefix matches are contiguous in the (owner, id) index.
       const [first, second] = prefixIds.all(owner, prefix)
