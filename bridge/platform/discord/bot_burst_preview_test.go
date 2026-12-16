@@ -1201,3 +1201,357 @@ func TestBotBurst_StopDuringFlushFetchAbortsDispatch(t *testing.T) {
 		t.Fatal("dispatchedBotMsgs recorded stop-fetch-1 despite Stop() during fetch")
 	}
 }
+
+func TestBotBurst_DeletedChunkAfterUpdateIsNeverRevived(t *testing.T) {
+	withFastBotBurstTimings(t, 40*time.Millisecond, 120*time.Millisecond)
+
+	t.Run("updated_then_deleted_404_before_refetch", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		recentStarted := make(chan struct{})
+		releaseRecent := make(chan struct{})
+		var recentOnce sync.Once
+		var getBCalls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/chunk-b" {
+				getBCalls.Add(1)
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages" {
+				var pause bool
+				recentOnce.Do(func() {
+					close(recentStarted)
+					pause = true
+				})
+				if pause {
+					<-releaseRecent
+				}
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+		receiver.groupReplyAllGuilds = []string{"*"}
+
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+		chunkA := botMessageEvent("chunk-a", "<@200> surviving A", mention200)
+		chunkB := botMessageEvent("chunk-b", "<@200> initial B", mention200)
+		store.put(chunkA.Message)
+		store.put(chunkB.Message)
+		receiver.handleMessageCreate(sess, chunkA)
+		receiver.handleMessageCreate(sess, chunkB)
+
+		<-recentStarted
+
+		tEdit := time.Now().Add(100 * time.Millisecond)
+		updatedB := botMessageEvent("chunk-b", "<@200> updated B before delete", mention200)
+		updatedB.EditedTimestamp = &tEdit
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: updatedB.Message})
+
+		store.mu.Lock()
+		delete(store.msgs, "chunk-b")
+		store.mu.Unlock()
+
+		close(releaseRecent)
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		time.Sleep(80 * time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】surviving A" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】surviving A")
+		}
+		if got := getBCalls.Load(); got < 2 {
+			t.Fatalf("GET chunk-b calls = %d, want >= 2 (refetch must hit 404)", got)
+		}
+	})
+
+	t.Run("get_returns_404_while_pending_update_queued", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		fetchAStarted := make(chan struct{})
+		releaseFetchA := make(chan struct{})
+		var fetchAOnce sync.Once
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/chunk-a-404" {
+				var pause bool
+				fetchAOnce.Do(func() {
+					close(fetchAStarted)
+					pause = true
+				})
+				if pause {
+					<-releaseFetchA
+				}
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+		receiver.groupReplyAllGuilds = []string{"*"}
+
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+		chunkA := botMessageEvent("chunk-a-404", "<@200> surviving A", mention200)
+		chunkB := botMessageEvent("chunk-b-404", "<@200> initial B", mention200)
+		store.put(chunkA.Message)
+		store.put(chunkB.Message)
+		receiver.handleMessageCreate(sess, chunkA)
+		receiver.handleMessageCreate(sess, chunkB)
+
+		<-fetchAStarted
+
+		tEdit := time.Now().Add(100 * time.Millisecond)
+		updatedB := botMessageEvent("chunk-b-404", "<@200> updated B", mention200)
+		updatedB.EditedTimestamp = &tEdit
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: updatedB.Message})
+
+		store.mu.Lock()
+		delete(store.msgs, "chunk-b-404")
+		store.mu.Unlock()
+
+		close(releaseFetchA)
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		time.Sleep(80 * time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】surviving A" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】surviving A")
+		}
+	})
+}
+
+func TestBotBurst_StaleEditedTimestampUpdateDoesNotOverrideNewerState(t *testing.T) {
+	withFastBotBurstTimings(t, 40*time.Millisecond, 120*time.Millisecond)
+
+	t.Run("stale_update_does_not_retrigger_revoked_mention", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		fetchKeepStarted := make(chan struct{})
+		releaseFetchKeep := make(chan struct{})
+		var keepOnce sync.Once
+		var getRevokeCalls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/ts-revoke-1" {
+				getRevokeCalls.Add(1)
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/ts-keep-1" {
+				var pause bool
+				keepOnce.Do(func() {
+					close(fetchKeepStarted)
+					pause = true
+				})
+				if pause {
+					<-releaseFetchKeep
+				}
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		t1 := time.Now().Add(100 * time.Millisecond)
+		t2 := time.Now().Add(200 * time.Millisecond)
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+
+		revokeInitial := botMessageEvent("ts-revoke-1", "<@200> draft with mention", mention200)
+		store.put(revokeInitial.Message)
+		receiver.handleMessageCreate(sess, revokeInitial)
+
+		keepMsg := botMessageEvent("ts-keep-1", "<@200> surviving chunk", mention200)
+		store.put(keepMsg.Message)
+		receiver.handleMessageCreate(sess, keepMsg)
+
+		// Newer edit on REST revokes the mention before flush fetches ts-revoke-1.
+		revokedAtT2 := botMessageEvent("ts-revoke-1", "mention removed at t2")
+		revokedAtT2.EditedTimestamp = &t2
+		store.put(revokedAtT2.Message)
+
+		<-fetchKeepStarted
+
+		// Delayed older UPDATE with an earlier EditedTimestamp arrives during flush.
+		staleAtT1 := botMessageEvent("ts-revoke-1", "<@200> stale mention at t1", mention200)
+		staleAtT1.EditedTimestamp = &t1
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: staleAtT1.Message})
+
+		close(releaseFetchKeep)
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		time.Sleep(80 * time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】surviving chunk" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】surviving chunk")
+		}
+		if got := getRevokeCalls.Load(); got != 1 {
+			t.Fatalf("GET ts-revoke-1 calls = %d, want 1 (stale update must not re-fetch)", got)
+		}
+	})
+
+	t.Run("stale_update_does_not_overwrite_newer_rest_body", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		recentStarted := make(chan struct{})
+		releaseRecent := make(chan struct{})
+		var recentOnce sync.Once
+		var getCalls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/ts-body-1" {
+				getCalls.Add(1)
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages" {
+				var pause bool
+				recentOnce.Do(func() {
+					close(recentStarted)
+					pause = true
+				})
+				if pause {
+					<-releaseRecent
+				}
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		t1 := time.Now().Add(100 * time.Millisecond)
+		t2 := time.Now().Add(200 * time.Millisecond)
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+
+		initial := botMessageEvent("ts-body-1", "<@200> initial body", mention200)
+		store.put(initial.Message)
+		receiver.handleMessageCreate(sess, initial)
+
+		fresh := botMessageEvent("ts-body-1", "<@200> fresh body at t2", mention200)
+		fresh.EditedTimestamp = &t2
+		store.put(fresh.Message)
+
+		<-recentStarted
+
+		stale := botMessageEvent("ts-body-1", "<@200> stale body at t1", mention200)
+		stale.EditedTimestamp = &t1
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: stale.Message})
+
+		close(releaseRecent)
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		time.Sleep(80 * time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】fresh body at t2" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】fresh body at t2")
+		}
+		if got := getCalls.Load(); got != 1 {
+			t.Fatalf("GET ts-body-1 calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("pending_update_and_non404_fallback_keep_newer_edited_timestamp", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+
+		recentStarted := make(chan struct{})
+		releaseRecent := make(chan struct{})
+		var recentOnce sync.Once
+		var getCalls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/ts-fallback-1" {
+				if getCalls.Add(1) >= 2 {
+					http.Error(w, "transient error", http.StatusInternalServerError)
+					return
+				}
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages" {
+				var pause bool
+				recentOnce.Do(func() {
+					close(recentStarted)
+					pause = true
+				})
+				if pause {
+					<-releaseRecent
+				}
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		t1 := time.Now().Add(100 * time.Millisecond)
+		t2 := time.Now().Add(200 * time.Millisecond)
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+
+		initial := botMessageEvent("ts-fallback-1", "<@200> initial body", mention200)
+		store.put(initial.Message)
+		receiver.handleMessageCreate(sess, initial)
+
+		<-recentStarted
+
+		newer := botMessageEvent("ts-fallback-1", "<@200> newer body at t2", mention200)
+		newer.EditedTimestamp = &t2
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: newer.Message})
+
+		older := botMessageEvent("ts-fallback-1", "<@200> older body at t1", mention200)
+		older.EditedTimestamp = &t1
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: older.Message})
+
+		close(releaseRecent)
+
+		waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+		time.Sleep(80 * time.Millisecond)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】newer body at t2" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】newer body at t2")
+		}
+		if got := getCalls.Load(); got < 2 {
+			t.Fatalf("GET ts-fallback-1 calls = %d, want >= 2", got)
+		}
+	})
+}
