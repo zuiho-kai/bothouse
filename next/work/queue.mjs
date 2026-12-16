@@ -95,6 +95,17 @@ export function createQueue(db, now = Date.now) {
       return row ? job(row) : get(owner, id)
     },
     get,
+    createBatch(owner, requests) {
+      db.exec('BEGIN')
+      try {
+        const jobs = requests.map(request => this.create(owner, request))
+        db.exec('COMMIT')
+        return jobs
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    },
     list: (owner, limit = -1) => list.all(owner, limit).map(job),
     findByPrefix(owner, prefix) {
       // Literal prefix matches are contiguous in the (owner, id) index.

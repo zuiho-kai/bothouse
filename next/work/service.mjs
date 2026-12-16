@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
-import { receiptText } from './worker.mjs'
+import { receiptText } from './receipt.mjs'
+import { assignments, combine } from './collaboration.mjs'
 
 // The device registry is supplied by the operator. Client messages name a device,
 // never a command line, filesystem path, token, or another person's account.
@@ -26,12 +27,27 @@ function authorize(profile, { device = 'local', kind, text, action, model = '', 
   throw new UserError('请选择设备已开放的动作或模型，并检查提醒时间')
 }
 
-export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
+export function createWork({ profiles, queue, run, deliver }) {
   const active = new Map()
   let timer
 
   function notify(job) {
-    deliver(job)
+    if (job.source?.group && job.status === 'done') {
+      const summary = combine(job, id => get(job.owner, id))
+      if (summary && !queue.get(job.owner, summary.id)) {
+        const { owner, role } = job
+        try {
+          const request = authorize(profiles.get(owner), summary)
+          const { id, title, source } = summary
+          queue.create(owner, { ...request, role, id, title, source })
+          deliver(job, '分工已完成，' + summary.model + ' 正在汇总。各项原始结果可在委托中查看。')
+          if (request.device === 'local') setImmediate(() => pump(owner))
+        } catch (error) {
+          if (!(error instanceof UserError)) throw error
+          deliver(job, '分工已完成，原汇总模型不再可用。请查看各项结果。')
+        }
+      }
+    } else deliver(job)
     // The local inbox is durable now. External delivery is tracked separately.
     queue.markDelivered(job)
   }
@@ -90,11 +106,15 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
     let next
     if (op === 'cancel') next = queue.cancel(owner, id)
     else if (op === 'revise') {
+      if (job.source.group && queue.get(owner, job.source.group.summaryId))
+        throw new UserError('这轮分工已经进入汇总，请另开一轮委托', 409)
+      if (job.source.references && Object.keys(patch).length)
+        throw new UserError('汇总保留原始分工和依据，请另开一轮委托', 409)
       const { title, input, readyAt, model, device } = authorize(profiles.get(owner), {
         ...job.input, model: job.model, device: job.device === 'clock' ? 'local' : job.device,
         readyAt: job.readyAt, ...patch, kind: job.kind,
       })
-      next = queue.revise(owner, id, { title, input, device, model, readyAt })
+      next = queue.revise(owner, id, { title: job.source.references ? job.title : title, input, device, model, readyAt })
     }
     if (!next) throw new UserError('任务状态已变化，请查看最新结果', 409)
     for (const [running, ctrl] of active) {
@@ -137,6 +157,14 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
       for (const controller of active.values()) controller.abort()
     },
     submit(owner, role, body, source, id = randomUUID()) {
+      if (body.kind === 'group') {
+        const existing = queue.get(owner, id)
+        if (existing) return existing
+        const parts = assignments(body, id, source, request => authorize(profiles.get(owner), request))
+        const jobs = queue.createBatch(owner, parts.map(part => ({ ...part, role })))
+        if (jobs[0].device === 'local') setImmediate(() => pump(owner))
+        return jobs[0]
+      }
       const request = authorize(profiles.get(owner), body)
       const job = queue.create(owner, { ...request, id, role, source })
       if (request.device === 'local') setImmediate(() => pump(owner))

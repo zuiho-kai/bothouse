@@ -86,7 +86,7 @@ dialog{border:0;box-shadow:0 20px 80px #172d2966;border-radius:23px;width:min(43
 dialog::backdrop{background:#152b2580;backdrop-filter:blur(3px)}
 .bar{margin-bottom:15px}.bar h2{font-size:21px}
 #dismiss{padding:6px}
-#fields{display:grid;gap:14px;overflow-wrap:anywhere}
+#fields,.duties{display:grid;gap:14px;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
 #fields p{color:#576960;font-size:14px;white-space:pre-wrap}
 #fields label{display:grid;gap:5px;font-weight:550;font-size:14px}
 #fields input:not([type=checkbox]),#fields select,#fields textarea{min-width:0;max-width:100%;width:100%;font-weight:400;font-size:15px;background:white;padding:10px;border:1px solid #ced9d1;border-radius:10px}

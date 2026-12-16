@@ -141,18 +141,26 @@ function localDate(at) {
 
 export function assignment(state, role, done) {
   const ids = new Map()
+  const tasks = new Map()
+  function submit(args) {
+    const key = JSON.stringify(args)
+    if (!ids.has(key)) ids.set(key, crypto.randomUUID())
+    return request('jobs', { ...args, requestId: ids.get(key) })
+  }
   form('委托一件事', '开始', async () => {
     const kind = kindField.value
     const selected = kind === 'model' ? [...checks.querySelectorAll('input:checked')].map(i => i.value) : ['']
     if (!selected.length) throw new Error('请选择执行模型')
     const readyAt = new Date(when.value).getTime()
     if (kind === 'reminder' && !(readyAt > Date.now())) throw new Error('请选未来的时间')
-    await Promise.all(selected.map(model => {
-      const args = { role, kind, device: device.value, model, text: text.value, readyAt, action: action.value }
-      const key = JSON.stringify(args)
-      if (!ids.has(key)) ids.set(key, crypto.randomUUID())
-      return request('jobs', { ...args, requestId: ids.get(key) })
-    }))
+    if (kind === 'group') {
+      const members = [...tasks].filter(([, input]) => input.value.trim())
+        .map(([model, input]) => ({ model, focus: input.value }))
+      await submit({ role, kind, device: device.value, members, lead: lead.value, text: text.value })
+    } else {
+      await Promise.all(selected.map(model =>
+        submit({ role, kind, device: device.value, model, text: text.value, readyAt, action: action.value })))
+    }
     await done()
   })
   const device = field('执行设备', 'select')
@@ -162,6 +170,9 @@ export function assignment(state, role, done) {
   const checks = el('div')
   fields.append(checks)
   const text = field('内容', 'textarea', '记得起来活动一下')
+  const duties = el('div', undefined, 'duties')
+  fields.append(duties)
+  const lead = field('最后由谁汇总', 'select')
   const when = field('提醒时间', 'datetime-local', localDate(Date.now()+60000))
   when.step = 1
   const info = el('p')
@@ -170,26 +181,48 @@ export function assignment(state, role, done) {
   function chooseKind() {
     const k = kindField.value
     const reminder = k === 'reminder'
-    text.parentElement.hidden = !['model','reminder'].includes(k)
+    text.parentElement.hidden = !['model','reminder','group'].includes(k)
+    duties.hidden = lead.parentElement.hidden = k !== 'group'
     when.parentElement.hidden = !reminder
     checks.hidden = k !== 'model'
     action.parentElement.hidden = k !== 'action'
-    if (k === 'model' && text.value === '记得起来活动一下') text.value = ''
+    if ((k === 'model' || k === 'group') && text.value === '记得起来活动一下') text.value = ''
+    text.placeholder = k === 'group' ? '共同目标，如评估这个改动的可行性' : ''
     info.textContent = {
       inventory: '统计已授权目录顶层的普通文件和文件夹，不读取文件内容。',
       reminder: '小屋服务运行时会按时通知你。重启后会补上到期提醒。',
       action: '只运行设备事先开放的固定动作。',
       model: '多选会并行处理相同委托。每个模型只拿到这段内容，各自返回结果。',
+      group: '为 2 至 4 个模型填写分工，留空表示不参与。每人只拿到共同目标和自己的部分。全部完成后，由指定模型再调用一次汇总结果和分歧。',
     }[k]
+    cost()
   }
+  function cost() {
+    const count = [...tasks.values()].filter(i => i.value.trim()).length
+    $('#confirm').textContent = kindField.value === 'group' ? '开始 · ' + (count+1) + ' 次调用' : '开始'
+  }
+  duties.oninput = cost
   function changeDevice() {
     const d = state.devices.find(entry => entry.id === device.value)
     const kinds = [['inventory','盘点工作目录']]
     if (d.id === 'local') kinds.push(['reminder','定时提醒'])
     if (d.actions.length) kinds.push(['action','运行已配置的动作'])
     if (d.models.length) kinds.push(['model','交给模型处理'])
+    if (d.models.length >= 2) kinds.push(['group','多模型分工与汇总'])
     options(kindField, kinds)
     options(action, d.actions.map(a => [a,a]))
+    options(lead, d.models.map(m => [m,m]))
+    tasks.clear()
+    duties.replaceChildren(...d.models.map((m, i) => {
+      const label = el('label', m + ' 的分工')
+      const input = el('input')
+      input.maxLength = 250
+      input.value = ['提出可执行方案和取舍','独立核对约束，查找反例与验证办法'][i] || ''
+      input.placeholder = '留空跳过'
+      tasks.set(m, input)
+      label.append(input)
+      return label
+    }))
     checks.replaceChildren(...d.models.map((m, i) => {
       const label = el('label', undefined, 'pair')
       const input = el('input')

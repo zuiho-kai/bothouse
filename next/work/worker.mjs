@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import { receiptText } from './receipt.mjs'
 
 export async function execute(job, config, signal) {
   signal?.throwIfAborted()
@@ -42,13 +43,6 @@ export async function execute(job, config, signal) {
     return generate({ cwd: workspace, ...models[job.model] }, { text, signal })
   }
   throw new Error('不支持此类任务')
-}
-
-// The receiver rejects oversized receipts. Do not split a surrogate pair at the boundary.
-export function receiptText(text, limit) {
-  if (text.length <= limit) return text
-  const suffix = '\n（已截断）'
-  return text.slice(0, limit - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix
 }
 
 async function work(url, config, signal) {

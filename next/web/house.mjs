@@ -115,11 +115,14 @@ function jobs() {
     const section = logEntry(job.title,detail.length > 150 ? detail.slice(0,150) + '…' : detail,job.updatedAt,job.role)
     const source = state.devices.find(d => d.id === job.device)?.name || '小屋'
     section.append(el('small',[status[job.status],resident(job.role).name,job.model || source,'v' + job.revision,job.id.slice(0,8)].join(' · ')))
+    if (job.group) section.append(el('p','分工 · ' + job.group.slice(0,8)))
+    if (job.references) section.append(el('p','汇总依据　' + job.references.map(r => r.model + ' ' + r.id.slice(0,8) + ' v' + r.revision).join('、')))
     const actions = el('div',undefined,'actions')
     if (ongoing(job)) actions.append(button('取消',()=>change(job,'cancel'),'danger'))
-    if (['model','reminder'].includes(job.kind))
-      actions.append(button(ongoing(job)?'改口':'重新安排',()=>revise(job, refresh)))
-    else if (!ongoing(job)) actions.append(button('再做一次',()=>{
+    const compiled = job.group && state.jobs.some(j => j.id === job.group)
+    if (['model','reminder'].includes(job.kind) && !job.references) {
+      if (!compiled) actions.append(button(ongoing(job)?'改口':'重新安排',()=>revise(job, refresh)))
+    } else if (!ongoing(job)) actions.append(button('再做一次',()=>{
       form('重新执行？','执行',()=>change(job,'revise')).append(el('p','会在已授权设备上重新执行。这将产生一次新的操作。'))
     }))
     if (detail.length>150) actions.append(button('全文',()=>{

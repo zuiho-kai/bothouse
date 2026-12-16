@@ -20,8 +20,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   let im, stopLife
   const deliveries = new Set()
 
-  function deliver(job) {
-    const text = report(job)
+  function deliver(job, text = report(job)) {
     const first = home.say(job.owner, job.role, 'notice', text, {
       channel: 'job', ref: 'receipt:' + job.id + ':' + job.revision,
     })
@@ -60,7 +59,9 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   function state(owner) {
     const profile = profiles.get(owner)
     const roles = home.roles(owner)
-    const jobs = work.list(owner, 80).map(({ source, owner, ...j }) => j)
+    const jobs = work.list(owner, 80).map(({ source, owner, ...j }) => ({
+      ...j, group: source.group?.summaryId, references: source.references,
+    }))
     return {
       owner, roles, jobs, messages: home.messages(owner), events: home.events(owner),
       devices: capabilities(profile), defaultModel: profile.defaultModel || '',
