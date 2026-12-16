@@ -44,6 +44,13 @@ export async function execute(job, config, signal) {
   throw new Error('不支持此类任务')
 }
 
+// The receiver rejects oversized receipts. Do not split a surrogate pair at the boundary.
+function receiptText(text, limit) {
+  if (text.length <= limit) return text
+  const suffix = '\n（已截断）'
+  return text.slice(0, limit - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix
+}
+
 async function work(url, config, signal) {
   async function post(route, body, active = signal) {
     const response = await fetch(new URL('/worker/' + route, url), {
@@ -78,9 +85,9 @@ async function work(url, config, signal) {
     }, 5000)
     let outcome
     try {
-      outcome = { result: await execute(job, config, active) }
+      outcome = { result: receiptText(await execute(job, config, active), 32000) }
     } catch (error) {
-      outcome = { error: error.message }
+      outcome = { error: receiptText(error.message || '执行中断', 4000) }
     } finally {
       clearInterval(timer)
     }

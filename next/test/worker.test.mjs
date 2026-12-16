@@ -12,6 +12,7 @@ import { execute } from '../work/worker.mjs'
 const workspace = join(import.meta.dirname, '../work')
 const actions = {
   check: { command: process.execPath, args: ['-e', 'console.log("checked")'] },
+  large: { command: process.execPath, args: ['-e', 'console.log("x" + "🙂".repeat(16001))'] },
   fail: { command: process.execPath, args: ['-e', 'console.error("private");process.exit(3)'] },
   wait: { command: process.execPath, args: ['-e', 'setTimeout(() => {}, 30000)'] },
 }
@@ -48,6 +49,7 @@ test('CLI claims, reports success and failure, stops on a refused heartbeat and 
       { id: 'a', revision: 1, kind: 'action', input: { action: 'check' } },
       { id: 'b', revision: 2, kind: 'action', input: { action: 'missing' } },
       { id: 'c', revision: 3, kind: 'action', input: { action: 'wait' } },
+      { id: 'long', revision: 1, kind: 'action', input: { action: 'large' } },
       { id: 'd', revision: 4, kind: 'inventory' },
     ]
     const calls = []
@@ -89,8 +91,15 @@ test('CLI claims, reports success and failure, stops on a refused heartbeat and 
       ['/worker/finish', { id: 'b', revision: 2, error: '本机未配置此动作' }],
       ['/worker/heartbeat', { id: 'c', revision: 3 }],
     ])
-    assert.equal(reports.length, 4)
+    assert.equal(reports.length, 5)
     assert.equal(reports[3][0], '/worker/finish')
-    assert.equal(reports[3][1].id, 'd')
-    assert.match(reports[3][1].result, /worker\.mjs/)
+    assert.equal(reports[3][1].id, 'long')
+    const output = reports[3][1].result
+    assert.ok(output.length <= 32000, `worker reported ${output.length} characters`)
+    assert.ok(output.length >= 31999)
+    assert.ok(output.isWellFormed())
+    assert.match(output, /已截断/)
+    assert.equal(reports[4][0], '/worker/finish')
+    assert.equal(reports[4][1].id, 'd')
+    assert.match(reports[4][1].result, /worker\.mjs/)
   })
