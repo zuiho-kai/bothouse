@@ -20,6 +20,8 @@
 
 </div>
 
+**Personal assistant preview** · Run `node next/start.mjs` with Node.js 24.5+ to try [the new house](next/README.md). It uses a separate database. The release and installation steps below still run the existing bridge.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-en-night.jpg" />
   <img src="docs/assets/readme/hero/pillars-en-day.jpg" width="960" alt="Why BotHouse: stays on task (nobody grades their own work — a second AI checks every line); talks like a human (logs stay in the workspace, your chat only gets the answer); no babysitting (long jobs run on their own and wake up when done); remembers (correct it once, and the whole team keeps it locally)" />

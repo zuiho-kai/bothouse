@@ -260,12 +260,15 @@ $('#settingsButton').onclick = () => {
   if(!state) return
   const box = form('连接与设置','完成')
   box.append(el('p','当前用户 · ' + state.owner),el('p','本地体验支持约定、提醒、目录盘点和小屋互动。自由对话需在服务配置中接入模型。'))
+  box.append(el('pre', '当前住户　' + resident(selected).name + '\nIM 绑定 ID　' + selected))
   const k = state.knowledge
   if (k) box.append(el('p','资料查询　' + (k.local ? '/资料 关键词' : '关闭') +
     (k.topics.length ? '\n自动查本地　' + k.topics.join('、') : '') +
     '\n联网搜索　' + ({ off: '关闭', manual: '仅 /搜索', auto: '时效问题会将本条问题发到搜索服务' })[k.search]))
   for(const d of state.devices) box.append(el('pre',d.name + '  /  '+d.id+'\n模型　'+(d.models.join('、')||'未配置')+'\n动作　'+(d.actions.join('、')||'仅盘点')))
-  box.append(el('p','启动时指定 --config house.json 可绑定个人模型、QQ、Telegram 和其他设备。使用说明见 next/README.md。'))
+  box.append(el('p','已登录本机 Codex CLI 时，停止预览后可运行下方命令。使用 CLI 会消耗你的额度。'),
+    el('pre','node next/start.mjs --codex --open'),
+    el('p','指定 --config house.json 可绑定个人模型、QQ、Telegram 和其他设备。使用说明见 next/README.md。'))
   if(state.requiresLogin) box.append(button('退出当前账号',async()=>{await request('logout',{});location.reload()}))
 }
 window.addEventListener('unhandledrejection', e=>toast(e.reason.message))

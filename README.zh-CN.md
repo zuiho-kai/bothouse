@@ -20,6 +20,8 @@
 
 </div>
 
+**个人助手预览**　用 Node.js 24.5+ 运行 `node next/start.mjs`，或在 Windows 双击 `next/Start.cmd`。[体验小屋、桌宠和后台委托](next/README.md)。预览版单独保存数据，下面的安装方式仍使用原版。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-zh-night.jpg" />
   <img src="docs/assets/readme/hero/pillars-zh-day.jpg" width="960" alt="为什么是 BotHouse：不跑偏（写代码的不验自己的活，换一个 AI 对照原话核对）；说人话（代码与日志留在独立工作区，主频道只回结论）；不用盯（长任务后台跑完自动续推，卡住会自己醒）；长记性（纠正一次全队记住，本地笔记跨会话不丢）" />
