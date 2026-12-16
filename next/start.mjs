@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process'
 import { compose } from './app.mjs'
 import { createHttp } from './http.mjs'
 import { personalCodex } from './adapters/codex.mjs'
+import { localWorkspace } from './adapters/workspace.mjs'
 
 export async function start({ config = {}, data, port = 4876, preview = false, ...options }) {
   if (data) await mkdir(data, { recursive: true })
@@ -53,16 +54,24 @@ export async function launch(args, open = openBrowser) {
     port: { type: 'string', default: '4876' },
     data: { type: 'string', default: resolve(homedir(), '.bothouse-next') },
     config: { type: 'string' },
+    workspace: { type: 'string' },
     codex: { type: 'boolean' },
     open: { type: 'boolean' },
   } })
   if (values.codex && values.config !== undefined) throw new Error('--codex 与 --config 不能同时使用')
+  if (values.workspace !== undefined && values.config !== undefined)
+    throw new Error('--workspace 与 --config 不能同时使用，请在配置文件中设置用户的 workspace')
   const data = resolve(values.data)
   const port = Number(values.port)
-  const preview = !values.codex && values.config === undefined
-  let config = {}
-  if (values.codex) config = await personalCodex(data)
-  if (values.config !== undefined) config = JSON.parse((await readFile(values.config, 'utf8')).replace(/^\uFEFF/, ''))
+  const preview = !values.codex && values.config === undefined && values.workspace === undefined
+  let config
+  if (values.config !== undefined) {
+    config = JSON.parse((await readFile(values.config, 'utf8')).replace(/^\uFEFF/, ''))
+  } else {
+    const local = localWorkspace(values.workspace)
+    config = await personalCodex(data, !!values.codex)
+    Object.assign(config.users.me, local)
+  }
   let house
   try {
     house = await start({ config, data, port, preview })
