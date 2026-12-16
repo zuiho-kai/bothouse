@@ -15,6 +15,21 @@ function matches(query, term) {
   return !/^\w+$/.test(word) || new RegExp(`\\b${word}\\b`).test(query)
 }
 
+// A retrieved record is reusable only when its value made it into the visible reply.
+export function pendingFacts(facts, history) {
+  if (!facts.length) return []
+  const seen = Object.create(null)
+  for (const turn of history) {
+    if (turn.role !== 'assistant') continue
+    const text = normalize(turn.content)
+    for (const fact of facts) {
+      if (turn.evidence.some(e => e.key === fact.key && e.version === fact.version) && matches(text, fact.value))
+        seen[fact.key] = fact.version
+    }
+  }
+  return delta(facts, seen)
+}
+
 export function createMemory(db, now = Date.now) {
   // Replace the whole fact atomically. AUTOINCREMENT keeps versions distinct even
   // when the latest fact is forgotten and its key is later used again.

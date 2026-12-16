@@ -60,6 +60,48 @@ test('an explicit lookup of 饮品预算 takes precedence over a drink preferenc
   assert.equal(calls.length, 0)
 })
 
+test('a short correction applies to the drink just discussed and an exact lookup never substitutes another period', async t => {
+  const { chat, calls } = await setup(t)
+  await chat('以后晚上喝绿茶，咖啡留到早上')
+  assert.match(await chat('我晚上喝什么？'), /绿茶/)
+  assert.match(await chat('改成红茶吧'), /晚上饮品选红茶/)
+  assert.match(await chat('我晚上喝什么？'), /红茶/)
+  assert.match(await chat('我早上喝什么？'), /咖啡/)
+  await chat('/忘记 晚上饮品')
+  assert.match(await chat('/查 晚上饮品'), /没有找到/)
+  assert.match(await chat('我晚上喝什么？'), /没有找到/)
+  assert.equal(calls.length, 0)
+})
+
+test('forgetting a key does not let a broader keyword stand in for its value', async t => {
+  const { chat } = await setup(t)
+  await chat('以后晚上喝绿茶，咖啡留到早上')
+  await chat('/忘记 晚上饮品')
+  assert.match(await chat('/查 晚上饮品'), /没有找到/)
+})
+
+test('a correction with two possible periods changes neither, and an explicit new period is independent', async t => {
+  const { chat } = await setup(t)
+  await chat('以后晚上喝绿茶，咖啡留到早上')
+  assert.match(await chat('改成红茶吧'), /哪一杯/)
+  assert.match(await chat('我早上喝什么？'), /咖啡/)
+  assert.match(await chat('我晚上喝什么？'), /绿茶/)
+  assert.match(await chat('下午改喝牛奶'), /下午饮品选牛奶/)
+  assert.match(await chat('我下午喝什么？'), /牛奶/)
+  assert.match(await chat('我晚上喝什么？'), /绿茶/)
+})
+
+test('a longer number in a previous answer does not count as the shorter fact being visible', async t => {
+  const { chat, calls } = await setup(t, () => '正式端口是8123。')
+  await chat('/记住 测试端口=812')
+  await chat('/记住 正式端口=8123')
+  await chat('正式端口和测试端口分别是多少？')
+  await chat('测试端口呢？')
+  assert.deepEqual(calls[1].facts.map(f => f.value), ['812'])
+  await chat('正式端口呢？')
+  assert.deepEqual(calls[2].facts, [])
+})
+
 test('history keeps whole recent pairs within 8 KiB and evicted evidence is sent again', async t => {
   const report = '文'.repeat(1500)
   const { chat, calls } = await setup(t, ({ facts }) => (facts[0]?.value ?? '') + report)

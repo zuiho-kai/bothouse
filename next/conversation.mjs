@@ -1,5 +1,5 @@
 import { field, UserError } from './input.mjs'
-import { delta } from './knowledge/memory.mjs'
+import { pendingFacts } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
 import { citations } from './knowledge/lookup.mjs'
@@ -47,7 +47,7 @@ export function createConversation({ home, memory, work, lookup, generate, now =
       const task = workCommand(work, { owner, role, source, text }, now)
       if (task) return answer(task)
 
-      const edits = editFromText(text)
+      const edits = editFromText(text, () => home.lastKeys(owner, role, { immediate: true }))
       if (edits.length) {
         used = edits.map(edit => remember(owner, role, edit, { channel, message }))
         return answer('记住了。' + used.map(f => f.key + '选' + f.value).join('，') + '。')
@@ -83,7 +83,6 @@ export function createConversation({ home, memory, work, lookup, generate, now =
         used = memory.recall(owner, role, '', { keys: home.lastKeys(owner, role) })
       } else if (explicit) {
         used = memory.recall(owner, role, '', { keys: [query], limit: 1 })
-        if (!used.length) used = memory.recall(owner, role, query)
       } else if (drink) {
         const key = /早上|早晨|明早/.test(query) ? '早上饮品' : /晚上|今晚/.test(query) ? '晚上饮品' : /下午/.test(query) ? '下午饮品' : drinkKey(now())
         const pref = drinkFor(memory, owner, role, key)
@@ -103,15 +102,8 @@ export function createConversation({ home, memory, work, lookup, generate, now =
 
       // Only evidence still visible inside the bounded history counts as delivered.
       const previous = home.history(owner, role)
-      const seen = Object.create(null)
-      for (const turn of previous) {
-        if (turn.role !== 'assistant') continue
-        for (const f of used) {
-          if (turn.content.includes(f.value) && turn.evidence.some(e => e.key === f.key && e.version === f.version)) seen[f.key] = f.version
-        }
-      }
       const epoch = home.epoch(owner, role)
-      const reply = await generate(model, { persona, text, history: previous, facts: delta(used, seen), signal })
+      const reply = await generate(model, { persona, text, history: previous, facts: pendingFacts(used, previous), signal })
       if (home.epoch(owner, role) !== epoch) {
         used = []
         return answer('刚才的约定已经变了，我已丢弃基于旧约定生成的回复。')

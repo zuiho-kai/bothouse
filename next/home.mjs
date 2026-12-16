@@ -115,9 +115,10 @@ export function createHome(db, now = Date.now) {
   return {
     roles, role, moveIn, say, messages, record, album, events, eventsFor, epoch, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
-    lastKeys(owner, id) {
+    lastKeys(owner, id, { immediate = false } = {}) {
       const row = db.prepare(`SELECT evidence FROM conversations
-        WHERE owner=? AND role=? AND evidence<>'[]' ORDER BY id DESC LIMIT 1`).get(owner, id)
+        WHERE owner=? AND role=? AND sender='assistant' AND (? OR evidence<>'[]')
+        ORDER BY id DESC LIMIT 1`).get(owner, id, Number(immediate))
       return row ? JSON.parse(row.evidence).map(item => item.key) : []
     },
     actedSince(owner, id, start) {
