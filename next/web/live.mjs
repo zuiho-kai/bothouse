@@ -1,4 +1,6 @@
 const query = new URLSearchParams(location.search)
+const stageId = query.get('stage')
+const feed = stageId === null ? '/stage' : '/stage?' + new URLSearchParams({ stage: stageId })
 const stage = document.querySelector('#stage')
 const avatar = document.querySelector('#avatar')
 const speaker = document.querySelector('#speaker')
@@ -68,7 +70,7 @@ window.addEventListener('resize', fit)
 async function poll() {
   let payload
   try {
-    const response = await fetch('/stage', {
+    const response = await fetch(feed, {
       credentials: 'omit',
       cache: 'no-store',
       redirect: 'error',
