@@ -1,82 +1,80 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BotHouse · 小屋</title>
-<link rel="stylesheet" href="/house.css">
-<link rel="icon" href="/art/yu.svg">
-<script type="module" src="/house.mjs"></script>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f6f6fa">
+  <title>BotHouse · 个人工作台</title>
+  <link rel="icon" href="/art/mark.svg">
+  <link rel="stylesheet" href="/house.css">
+  <link rel="stylesheet" href="/pages.css">
+  <script type="module" src="/house.mjs"></script>
 </head>
 <body>
-<svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-<symbol id="house" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v10H3Z"/><path d="M9 20v-7h6v7"/></symbol>
-<symbol id="tea" viewBox="0 0 24 24"><path d="M3 9h14v4a7 7 0 0 1-14 0ZM17 9h1a3 3 0 1 1 0 6h-1M7 3v3m4-3v3m4-3v3M3 21h15"/></symbol>
-<symbol id="tasks" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><rect x="8" y="2" width="8" height="5" rx="2" fill="var(--paper)"/><path d="m8 14 3 3 5-6"/></symbol>
-<symbol id="book" viewBox="0 0 24 24"><path d="M3 5q4-3 9 0 5-3 9 0v15q-4-3-9 0-5-3-9 0ZM12 5v15"/></symbol>
-<symbol id="pet" viewBox="0 0 24 24"><path d="M3 11V4l6 3q3-1 6 0l6-3v7q3 10-9 10T3 11Zm5 1v2m8-2v2m-5 3h2"/></symbol>
-<symbol id="send" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
-<symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
-<symbol id="stage" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="15" rx="4"/><path d="m8 2 4 4 4-4m-6 8 5 3-5 3Z"/></symbol>
-<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
-<symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h10m4 0h4M3 17h4m4 0h10"/><circle cx="15" cy="7" r="2.5"/><circle cx="9" cy="17" r="2.5"/></symbol>
-<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
-</svg>
-<header>
-  <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#166156" d="M3 16 20 2l17 14v17a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><rect x="9" y="18" width="22" height="13" rx="6.5" fill="#ffebc5"/><path d="M15 23v3m10-3v3" stroke="#155248" stroke-width="3" stroke-linecap="round"/></svg>BotHouse <small>小屋</small></div>
-  <nav>
-    <button id="openPet"><svg><use href="#pet"/></svg>桌宠</button>
-    <button id="openStage"><svg><use href="#stage"/></svg>直播台</button>
-    <button id="settingsButton" aria-label="连接与设置" title="连接与设置"><svg><use href="#settings"/></svg></button>
-  </nav>
-</header>
 <main id="main" hidden>
-  <div class="left">
-    <section class="scene" aria-label="小屋客厅">
-      <img class="room" src="/art/room.svg" alt="两位室友在月光下的小屋一起翻看相册，窗边暖灯亮着">
-      <div class="scene-tag"><i></i> 月光客厅</div>
-      <button class="place xia" data-resident="xia" aria-label="和小夏聊天"></button>
-      <button class="place yu" data-resident="yu" aria-label="和小雨聊天"></button>
-      <button class="cup" data-cup="xia" aria-label="查看小夏留下的茶" hidden></button>
-      <button class="cup" data-cup="yu" aria-label="查看小雨留下的茶" hidden></button>
-      <button class="visitor" id="visitor" hidden></button>
-      <button class="brew" id="brew"><svg><use href="#tea"/></svg>泡一杯</button>
+  <button id="scrim" aria-label="关闭菜单"></button>
+  <aside id="sidebar">
+    <a href="#home" class="brand"><img src="/art/mark.svg" alt="">BotHouse</a>
+    <nav id="navigation" aria-label="主导航">
+      <a href="#home" data-icon="grid">工作台</a>
+      <a href="#jobs" data-icon="tasks">后台任务<span id="active"></span></a>
+      <a href="#library" data-icon="library">知识库</a>
+      <a href="#space" data-icon="house">共居空间</a>
+    </nav>
+    <div class="railhead"><span>我的角色</span><button id="findRole" data-icon="search" title="查找角色" aria-label="查找角色"></button><button id="addRole" data-icon="plus" title="添加角色" aria-label="添加角色"></button></div>
+    <input id="roleSearch" hidden type="search" placeholder="按名称查找" aria-label="搜索角色">
+    <nav id="roles" aria-label="角色会话"></nav>
+    <section class="railfoot">
+      <button id="settingsButton"><span class="initial" id="userInitial"></span><span id="identity"></span><span data-icon="settings"></span></button>
     </section>
-    <section class="notebook" aria-label="小屋记录">
-      <div class="tabs" id="tabs">
-        <button data-page="life" aria-pressed="true"><svg><use href="#house"/></svg>日常</button>
-        <button data-page="jobs" aria-pressed="false"><svg><use href="#tasks"/></svg>委托<span id="active"></span></button>
-        <button data-page="facts" aria-pressed="false"><svg><use href="#book"/></svg>记忆</button>
-        <button class="small" id="addEntry">一起翻相册</button>
-      </div>
-      <div id="notices" class="notices"></div>
-    </section>
-  </div>
-  <section class="talk">
-    <div class="people"><div id="roles"></div><button class="round" id="addRole" title="添加住户" aria-label="添加住户"><svg><use href="#plus"/></svg></button></div>
-    <div class="thread" id="messages" role="log" aria-label="私聊消息"></div>
-    <div id="tips" class="tips">
-      <button data-text="以后晚上改喝绿茶，咖啡留到早上。">记住偏好</button>
-      <button data-text="/提醒 10秒 起来喝口水吧。">10 秒提醒</button>
-      <button data-text="/盘点">盘点目录</button>
-      <button id="menuTip" data-text="小屋茶单有什么？">查茶单</button>
+  </aside>
+  <section id="panel">
+    <header id="toolbar">
+      <button id="openMenu" data-icon="menu" title="主菜单" aria-label="主菜单"></button>
+      <div class="crumb"><span id="screenTitle"></span><span id="subtitle"></span></div>
+      <span id="connection" role="status"></span>
+      <button id="openPet" data-icon="window" title="桌面助手" aria-label="打开桌面助手"><span>桌面助手</span></button>
+      <button id="openStage" data-icon="radio" title="直播字幕" aria-label="直播字幕"><span>直播字幕</span></button>
+    </header>
+    <div id="surface">
+      <section id="home" class="content" hidden>
+        <div class="banner">
+          <div class="greeting"><span id="today"></span><h1 id="hello"></h1><span id="orientation"></span></div>
+          <a href="#space" id="spaceLink">进入空间 <span data-icon="upRight"></span></a>
+        </div>
+        <div id="deskEntry"></div>
+        <div id="shortcuts"></div>
+        <div class="overview">
+          <section><div class="sectionhead"><h2>最近任务</h2><a href="#jobs">查看全部 <span data-icon="chevron"></span></a></div><div id="recentJobs"></div></section>
+          <section><div class="sectionhead"><h2>知识库</h2><a href="#library">管理资料 <span data-icon="chevron"></span></a></div><div id="recentDocs"></div></section>
+        </div>
+      </section>
+      <section id="chat" hidden>
+        <div class="thread" id="messages" aria-label="私聊消息" role="log"></div>
+        <div id="chatEntry"></div>
+      </section>
+      <section id="page" class="content" hidden></section>
     </div>
-    <form id="composer" class="composer">
-      <textarea id="text" rows="2" maxlength="4000" required placeholder="说点什么，或输入 /帮助" aria-label="消息"></textarea>
-      <div class="tools">
-        <button type="button" id="assign"><svg><use href="#plus"/></svg>交给后台</button>
-        <label><select id="model" aria-label="聊天模型"></select></label>
-        <button class="submit" aria-label="发送" title="发送"><svg><use href="#send"/></svg></button>
-      </div>
-    </form>
   </section>
+  <form id="composer" class="composer">
+    <textarea id="text" rows="2" maxlength="4000" required placeholder="发消息，或输入 / 查看操作" aria-label="消息"></textarea>
+    <div id="suggest" hidden></div>
+    <div class="tools">
+      <button type="button" id="attach" data-icon="clip" title="导入文档到知识库" aria-label="导入文档到知识库"></button>
+      <div class="choice"><img id="currentAvatar" alt=""><select id="actor" aria-label="对话角色"></select><i data-icon="down"></i></div>
+      <div class="choice model"><i data-icon="layers"></i><select id="model" aria-label="聊天模型"></select><i data-icon="down"></i></div>
+      <button type="button" id="assign" data-icon="queue" aria-label="交给后台" title="交给后台"><span>交给后台</span></button>
+      <button class="submit" data-icon="send" aria-label="发送" title="发送" disabled></button>
+    </div>
+  </form>
 </main>
+<div id="startup" role="status"><img src="/art/mark.svg" alt="">正在连接 BotHouse…</div>
 <dialog id="sheet">
   <form id="form">
-    <div class="bar"><h2 id="sheetTitle"></h2><button id="dismiss" type="button" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
+    <div class="bar"><h2 id="sheetTitle"></h2><button id="dismiss" type="button" data-icon="close" aria-label="关闭"></button></div>
     <div id="fields"></div>
     <div class="actions"><span id="formError" role="alert"></span><button class="primary" id="confirm">确定</button></div>
   </form>
 </dialog>
 <aside id="toast" role="status" hidden></aside>
-<noscript>请启用 JavaScript 来使用小屋。</noscript>
+<noscript>使用 BotHouse 需要启用 JavaScript。</noscript>
 </body></html>

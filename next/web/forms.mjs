@@ -51,7 +51,7 @@ export function form(title, confirm, submit, locked = false) {
   return fields
 }
 
-function field(label, type = 'text', value = '') {
+export function field(label, type = 'text', value = '') {
   const wrap = el('label', label)
   const input = el(['textarea', 'select'].includes(type) ? type : 'input')
   if (input.tagName === 'INPUT') input.type = type
@@ -63,7 +63,7 @@ function field(label, type = 'text', value = '') {
 }
 
 export function login() {
-  form('进入小屋', '进入', async () => {
+  form('登录个人空间', '登录', async () => {
     await request('login', { token: token.value })
     location.reload()
   }, true)
@@ -73,7 +73,7 @@ export function login() {
 }
 
 export function roleForm(done) {
-  form('邀请新住户', '搬进小屋', async () => {
+  form('添加角色', '添加并开始对话', async () => {
     const resident = await request('roles', { name: name.value, description: info.value, avatar, hobby: hobby.value })
     await done(resident)
   })
@@ -115,7 +115,7 @@ export function roleForm(done) {
       $('#formError').textContent = ''
     } catch { $('#formError').textContent = '图片无法读取' }
   }
-  fields.append(el('p','住户拥有独立记忆。角色卡只导入设定、名字、日常和头像，不携带任何工具权限。'))
+  fields.append(el('p','每个角色都有独立的对话和记忆。导入角色卡不会授予工具权限。'))
 }
 
 export function factForm(role, fact, job, done) {
@@ -135,12 +135,16 @@ export function factForm(role, fact, job, done) {
 }
 
 export function invite(state, selected, done) {
-  const list = form('一起翻相册', '翻开相册', async () => {
+  const list = form('新建共同记录', '保存记录', async () => {
     const participants = [...list.querySelectorAll('input:checked')].map(i => i.value)
-    await request('album', { role: selected, participants })
+    await request('album', { role: selected, participants, note: note.value.trim() })
     await done()
   })
-  list.append(el('p','选 2 至 6 位住户，只有在场的人能回忆这次经历。'))
+  const note = field('发生了什么？','textarea')
+  note.placeholder = '写下这次共同经历，或一起做出的决定'
+  note.required = true
+  note.maxLength = 800
+  list.append(el('p','选择 2 至 6 位角色。只有参与者能从对话中回忆这条记录。'))
   for (const r of state.roles) {
     const label = el('label', undefined, 'pair')
     const box = el('input')
@@ -157,7 +161,7 @@ function localDate(at) {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
 }
 
-export function assignment(state, role, done) {
+export function assignment(state, role, done, initial = {}) {
   const ids = new Map()
   const tasks = new Map()
   function submit(args) {
@@ -165,7 +169,7 @@ export function assignment(state, role, done) {
     if (!ids.has(key)) ids.set(key, crypto.randomUUID())
     return request('jobs', { ...args, requestId: ids.get(key) })
   }
-  form('委托一件事', '开始', async () => {
+  form('新建后台任务', '开始', async () => {
     const kind = kindField.value
     const selected = kind === 'model' ? [...checks.querySelectorAll('input:checked')].map(i => i.value) : ['']
     if (!selected.length) throw new Error('请选择执行模型')
@@ -174,6 +178,7 @@ export function assignment(state, role, done) {
     if (kind === 'group') {
       const members = [...tasks].filter(([, input]) => input.value.trim())
         .map(([model, input]) => ({ model, focus: input.value }))
+      if (members.length < 2 || members.length > 4) throw new Error('请为 2 到 4 个模型填写分工')
       await submit({ role, kind, members, lead: lead.value, text: text.value })
     } else {
       await Promise.all(selected.map(model =>
@@ -187,7 +192,7 @@ export function assignment(state, role, done) {
   const action = field('设备允许的动作', 'select')
   const checks = el('div')
   fields.append(checks)
-  const text = field('内容', 'textarea', '记得起来活动一下')
+  const text = field('内容', 'textarea', initial.text || '')
   const duties = el('div', undefined, 'duties')
   fields.append(duties)
   const lead = field('最后由谁汇总', 'select')
@@ -205,22 +210,25 @@ export function assignment(state, role, done) {
     when.parentElement.hidden = !reminder
     checks.hidden = k !== 'model'
     action.parentElement.hidden = k !== 'action'
-    if ((k === 'model' || k === 'group') && text.value === '记得起来活动一下') text.value = ''
-    text.placeholder = k === 'group' ? '共同目标，如评估这个改动的可行性' : ''
+    text.required = ['model','reminder','group'].includes(k)
+    text.placeholder = k === 'group' ? '共同目标，如评估这个改动的可行性' : reminder ? '要提醒你的事' : '写下任务、已有信息和期望的交付结果'
     info.textContent = {
       inventory: '统计已授权目录顶层的普通文件和文件夹，不读取文件内容。',
-      reminder: '小屋服务运行时会按时通知你。重启后会补上到期提醒。',
+      reminder: '服务运行时会按时通知你。重启后会补上到期提醒。',
       action: '只运行设备事先开放的固定动作。',
-      model: '多选会分别处理相同委托。每个模型只拿到这段内容，各自返回结果。',
-      group: '为 2 至 4 个模型填写分工，留空表示不参与。每人只拿到共同目标和自己的部分。全部完成后，由指定模型再调用一次汇总结果和分歧。',
+      model: '所选模型会分别收到这段内容，使用对应账号的模型额度。不会附加聊天记录。',
+      group: '为 2 至 4 个模型填写分工，留空表示不参与。最后由指定模型汇总结果和分歧。会使用模型额度。',
     }[k]
     cost()
   }
   function cost() {
     const count = [...tasks.values()].filter(i => i.value.trim()).length
-    $('#confirm').textContent = kindField.value === 'group' ? '开始 · ' + (count+1) + ' 次调用' : '开始'
+    const k = kindField.value
+    const n = k === 'group' ? count + 1 : checks.querySelectorAll('input:checked').length
+    $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + n + ' 次调用' : '开始执行'
   }
   duties.oninput = cost
+  checks.onchange = cost
   function changeDevice() {
     const d = state.devices.find(entry => entry.id === device.value)
     const kinds = [['inventory','盘点工作目录']]
@@ -229,7 +237,9 @@ export function assignment(state, role, done) {
     if (d.models.length) kinds.push(['model','交给模型处理'])
     if (state.chatModels.length >= 2) kinds.push(['group','多模型分工与汇总'])
     options(kindField, kinds)
+    if (kinds.some(([id]) => id === initial.kind)) kindField.value = initial.kind
     options(action, d.actions.map(a => [a,a]))
+    if (d.actions.includes(initial.action)) action.value = initial.action
     options(lead, state.chatModels.map(m => [m,m]))
     tasks.clear()
     duties.replaceChildren(...state.chatModels.map((m, i) => {
@@ -247,7 +257,7 @@ export function assignment(state, role, done) {
       const input = el('input')
       input.type = 'checkbox'
       input.value = m
-      input.checked = i === 0
+      input.checked = d.models.includes(initial.model) ? m === initial.model : i === 0
       label.append(input, m)
       return label
     }))
@@ -255,11 +265,12 @@ export function assignment(state, role, done) {
   }
   device.onchange = changeDevice
   kindField.onchange = chooseKind
+  if (initial.device) device.value = initial.device
   changeDevice()
 }
 
 export function revise(job, done) {
-  form('更新委托', '重新安排', async () => {
+  form('调整任务', '重新安排', async () => {
     const patch = { text: text.value }
     if (when) {
       patch.readyAt = new Date(when.value).getTime()
@@ -274,8 +285,8 @@ export function revise(job, done) {
   fields.append(el('p','会创建新的版本。之前的执行结果不会覆盖新要求。已发生的操作无法撤销。'))
 }
 
-export function stage(stageId) {
-  form('公开直播台', '公开 20 秒', async () => {
+export function stage(stageId, roles, selected) {
+  form('直播字幕', '发布 20 秒', async () => {
     await request('stage', { role: role.value, text: text.value })
   })
   const link = el('a','预览 OBS 字幕页 ↗')
@@ -283,9 +294,14 @@ export function stage(stageId) {
   link.href = url + '&preview=1'
   link.target = '_blank'
   link.rel = 'noopener'
-  fields.append(link, el('p','在 OBS 浏览器源填入你的舞台地址。只有手动发布的台词会出现在画面中，默认透明。'), el('pre',url))
+  fields.append(link, el('p','在 OBS 浏览器源填入下方地址。只会公开选中的角色名和输入的台词，默认透明。'), el('pre',url))
+  fields.append(button('复制浏览器源地址', async e => {
+    await navigator.clipboard.writeText(url)
+    e.target.textContent = '地址已复制'
+  }))
   const role = field('公开角色', 'select')
-  options(role, [['xia','小夏'], ['yu','小雨']])
+  options(role, roles.map(r => [r.id, r.name]))
+  role.value = selected
   const text = field('只写可以公开的内容','textarea')
   text.maxLength = 120
   text.required = true

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { compose } from '../app.mjs'
 import { buildMessages } from '../adapters/models.mjs'
 
@@ -29,7 +30,9 @@ async function open(t, profile, results = []) {
 }
 
 test('the sample house can cite its menu offline and report a gap without invented current facts', async t => {
-  const { chat, calls, queries } = await open(t, {})
+  const { chat, calls, queries } = await open(t, { knowledge: {
+    directory: fileURLToPath(new URL('../examples/', import.meta.url)), topics: ['小屋茶单'],
+  } })
   const result = await chat('小屋茶单有什么？')
   assert.match(result, /乌龙茶/)
   assert.match(result, /茶单.md 第 3 行/)

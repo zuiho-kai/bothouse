@@ -21,7 +21,7 @@ export function access(config) {
   for (const [owner, user] of users) {
     if (users.length > 1 || user.webToken) tokens.set(unique(user.webToken), owner)
     const profile = {
-      workspace: examples, knowledge: { directory: examples, topics: ['小屋茶单'] },
+      workspace: examples, knowledge: {},
       models: {}, devices: {}, ...user,
     }
     if (users.length > 1 && (user.workspace || Object.keys(user.actions || {}).length ||

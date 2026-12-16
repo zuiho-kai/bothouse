@@ -57,6 +57,8 @@ test('personal events use the requested time range and limit before the home fee
   let now = 50
   const home = createHome(db, () => now)
   home.init('alice')
+  assert.deepEqual(home.events('alice'), [], 'a new household should not have fabricated activities')
+  assert.match(home.album('alice', ['xia', 'yu']).text, /第一次/)
   for (now = 100; now <= 104; now++) home.record('alice', 'xia', 'tea', '小夏泡茶')
   for (let i = 0; i < 30; i++) home.record('alice', 'yu', 'routine', '小雨读书')
   assert.equal(home.events('alice').length, 24)

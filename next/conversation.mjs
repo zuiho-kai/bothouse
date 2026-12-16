@@ -58,12 +58,13 @@ export function createConversation({ home, memory, work, lookup, generate, now =
       }
       if (text.startsWith('/忘记 ')) return answer(forget(owner, role, text.slice(4)) ? '已经移除这条约定。' : '没找到这条约定。')
       if (text === '泡一杯' || text === '/泡茶') return answer(tea(owner, role).text)
-      if (/^(?:昨天|昨晚)你们?(?:俩)?(?:后来)?(?:做了什么|干嘛了|在干嘛)[？?]?$/.test(text) || text === '/小屋') {
+      const activity = /^最近(?:我们|你们?)?(?:一起)?(?:做了什么|有(?:哪些|什么)共同记录)[？?]?$/.test(text) || text === '/小屋'
+      if (activity || /^(?:昨天|昨晚)你们?(?:俩)?(?:后来)?(?:做了什么|干嘛了|在干嘛)[？?]?$/.test(text)) {
         const day = new Date(now())
         const before = day.setHours(0,0,0,0)
         day.setDate(day.getDate()-1)
         const since = day.setHours(text.startsWith('昨晚') ? 17 : 0)
-        const events = home.eventsFor(owner, role, text === '/小屋' ? {} : { since, before })
+        const events = home.eventsFor(owner, role, activity ? {} : { since, before })
         return answer(events.map(e => new Date(e.at).toLocaleString('zh-CN') + '　' + e.text).join('\n') || '还没有我的活动记录。')
       }
 
@@ -101,9 +102,8 @@ export function createConversation({ home, memory, work, lookup, generate, now =
       if (!model) {
         if (used.length) return answer('我记得我们有这个约定。\n' + factText())
         if (/^(你好|嗨|晚上好|早上好|在吗)[呀啊嘛吗！!？?。]*$/u.test(text))
-          return answer(actor.name + ' 在呢，刚才在' + actor.hobby + '。想一起看看相册，还是要我帮你记件事？')
-        if (/相册|窗边|在做什么/.test(text)) return answer('我在' + actor.hobby + '。' + (['xia','yu'].includes(role) ? '我和' + (role === 'yu' ? '小夏' : '小雨') + '一起翻过第一本相册。' : ''))
-        return answer('现在是本地体验模式。我可以记住约定、设提醒、盘点目录。输入 /帮助 查看用法，接入模型后就能自由聊天。')
+          return answer('你好，我是' + actor.name + '。本地工具可以查资料、设提醒和跟进任务。选好模型就能自由聊天。')
+        return answer('当前只使用本地工具。可以说“半小时后提醒我回电话”，或输入 /帮助 查看指令。自由聊天请先选择模型。')
       }
 
       // Only evidence still visible inside the bounded history counts as delivered.

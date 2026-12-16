@@ -1,0 +1,128 @@
+import { el, button, form, request, revise, factForm } from './forms.mjs'
+import { action, avatar, download, copy, heading, icon, row, stamp } from './ui.mjs'
+
+const states = { queued:'待领取', running:'执行中', done:'已完成', cancelled:'已取消', interrupted:'设备失联', failed:'失败' }
+export const ongoing = job => ['running','queued'].includes(job.status)
+const stateOf = job => job.kind === 'reminder' && job.status === 'queued' ? '等待提醒' : states[job.status]
+const symbol = { model:'layers', reminder:'alarm', inventory:'file', action:'laptop' }
+const badge = job => el('span', stateOf(job), 'badge ' + job.status)
+
+export function taskRow(job, open) {
+  const kind = job.references ? 'share' : symbol[job.kind]
+  const line = row(job.title, stamp(job.readyAt || job.updatedAt) + (job.model ? '   ·   ' + job.model : ''), icon(kind), open)
+  line.append(badge(job))
+  return line
+}
+
+export function recentTasks(host, { state, createTask, navigate }) {
+  host.replaceChildren()
+  for (const job of state.jobs.slice(0,3)) host.append(taskRow(job, () => navigate('jobs', job.id)))
+  if (!state.jobs.length) {
+    const start = row('设个提醒', '指定时间，到点后回到对话通知你', icon('alarm'), () => createTask('reminder'))
+    start.append(icon('chevron'))
+    host.append(start)
+    const local = state.devices[0].actions
+    const check = local.includes('运行自检')
+    const run = row(check ? '检查 BotHouse 运行环境' : '查看工作目录',
+      check ? '执行内置测试，生成真实回执' : '读取授权目录的文件清单',icon('laptop'),
+      () => createTask(check ? 'action' : 'inventory', '运行自检'))
+    run.append(icon('chevron'))
+    host.append(run)
+  }
+}
+
+async function update(job,op,refresh) {
+  await request('change', {id:job.id, revision:job.revision, op})
+  await refresh()
+}
+
+function taskDetail(job,ctx) {
+  const { state, navigate, refresh, select } = ctx
+  const pane = el('article',undefined,'detail')
+  const person = state.roles.find(r => r.id === job.role)
+  const device = state.devices.find(d => d.id === job.device)?.name
+  const bar = el('div',undefined,'meta')
+  bar.append(badge(job), el('span','v' + job.revision + ' · ' + job.id.slice(0,8)))
+  const by = button('', () => select(job.role),'by')
+  by.append(avatar(person),el('span',person.name),icon('chevron'))
+  const info = el('div',undefined,'meta')
+  info.append(by, el('span',[device, job.model, stamp(job.updatedAt)].filter(Boolean).join('   ·   ')))
+  pane.append(bar, el('h2',job.title),info)
+  if (job.readyAt) pane.append(el('h3','提醒时间'),el('p',stamp(job.readyAt)))
+  if (job.input.text && !job.references) pane.append(el('h3','任务内容'),el('pre',job.input.text))
+  if (job.group && state.jobs.some(j => j.id === job.group))
+    pane.append(action('share','查看这轮汇总', () => navigate('jobs', job.group),'ghost'))
+  if (job.references) {
+    pane.append(el('h3','汇总依据'))
+    for (const ref of job.references) {
+      const title = ref.model + ' · ' + ref.id.slice(0,8) + ' v' + ref.revision
+      pane.append(state.jobs.some(item => item.id === ref.id)
+        ? action('file',title, () => navigate('jobs',ref.id),'ghost') : el('p',title))
+    }
+  }
+  const buttons = el('div',undefined,'controls')
+  if (job.result || job.error) {
+    const result = job.error || job.result
+    pane.append(heading(job.error ? '执行反馈' : '执行结果', action('copy','复制',()=>copy(result),'ghost')),el('pre',result,'deliverable'))
+    buttons.append(action('download','导出文本',()=>download('BotHouse-' + job.id.slice(0,8) + '-v' + job.revision + '.txt',result)))
+    if (job.status === 'done') buttons.append(action('bookmark','确认为记忆',() =>
+      factForm(job.role, null, job, async () => { await select(job.role,'memory') })))
+  } else if (job.status === 'interrupted') pane.append(el('p','连接中断，无法确认外部操作是否生效。请核实后再安排。','warning'))
+  else if (job.status === 'queued' && job.device !== 'clock') pane.append(el('p','正在等待执行设备领取。你可以先离开这个页面。','subtle'))
+  else if (job.status === 'running') pane.append(el('p','已由设备领取，结束时会在对话中通知你。','subtle'))
+  const canRevise = ['model','reminder'].includes(job.kind) && !job.references && !(job.group && state.jobs.some(j=>j.id===job.group))
+  if (canRevise) buttons.append(action('edit',ongoing(job) ? '修改要求' : '重新安排', () => revise(job,refresh)))
+  else if (!ongoing(job) && job.kind !== 'model') buttons.append(action('run','再执行一次',() =>
+    form('再次执行任务？','执行', () => update(job,'revise',refresh)).append(el('p',job.title))))
+  if (ongoing(job)) buttons.append(button('取消任务', () =>
+    form('取消这项任务？','确认取消', () => update(job,'cancel',refresh))
+      .append(el('p','会停止后续处理。已经发生的外部操作无法撤回。')), 'danger'))
+  pane.append(buttons)
+  return pane
+}
+
+export function showTasks(page,ctx) {
+  const { state, id, createTask, navigate } = ctx
+  const list = el('div',undefined,'list')
+  const layout = el('div',undefined,'split')
+  const title = heading('后台任务',action('plus','新建任务',() => createTask(),'primary'))
+  const tabs = el('div',undefined,'filters')
+  const chosen = state.jobs.find(j=>j.id===id) || state.jobs[0]
+  function filter(name,match) {
+    const jobs = state.jobs.filter(match)
+    list.replaceChildren()
+    for (const item of tabs.children) item.setAttribute('aria-pressed',String(item.textContent===name))
+    const shown = jobs.find(j=>j.id===chosen?.id) || jobs[0]
+    function open(job) {
+      if (job) history.replaceState(null,'','#jobs/' + job.id)
+      for (const line of list.children) line.setAttribute('aria-pressed',String(line.dataset.id === job?.id))
+      layout.replaceChildren(list,job ? taskDetail(job,ctx) : el('p','选择一项任务查看执行结果。','quiet'))
+    }
+    for (const job of jobs) {
+      const line = taskRow(job, () => {
+        open(job)
+        if (matchMedia('(max-width:760px)').matches) layout.lastChild.scrollIntoView({block:'start'})
+      })
+      line.dataset.id = job.id
+      list.append(line)
+    }
+    if (!jobs.length) list.append(el('p','没有符合条件的任务','quiet'))
+    open(shown)
+  }
+  const groups = [['全部',()=>true],['进行中',ongoing],['已完成',j=>j.status==='done'],
+    ['需处理',j=>['failed','interrupted'].includes(j.status)]]
+  for (const [name,fn] of groups) tabs.append(button(name,() => filter(name,fn)))
+  page.replaceChildren(title)
+  if (!state.jobs.length) {
+    page.append(el('p','在本机或已绑定的个人设备上处理工作。关掉页面后，服务仍会继续执行。','subtle'))
+    const starters = el('div',undefined,'starters')
+    recentTasks(starters,ctx)
+    if (state.chatModels.length) starters.append(row('交给模型','提交一项后台任务',icon('layers'),()=>createTask('model')))
+    if (state.chatModels.length>1) starters.append(row('多模型分工','分别处理后，交由指定模型汇总',icon('share'),()=>createTask('group')))
+    page.append(starters)
+    return
+  }
+  if (id && !state.jobs.some(j => j.id === id)) page.append(el('p','这项任务不在最近 80 条记录中。','warning'))
+  page.append(tabs,layout)
+  filter('全部',()=>true)
+}

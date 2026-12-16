@@ -1,294 +1,251 @@
-import { $, el, button, options, request, form, login, roleForm, factForm, assignment, revise, stage, invite } from './forms.mjs'
+import { $, button, el, request, options, login, assignment, roleForm, stage, factForm } from './forms.mjs'
+import { action, avatar, icon, toast } from './ui.mjs'
 import { createStatePoll } from './state.mjs'
+import { greeting, renderChat } from './chat-view.mjs'
+import { ongoing, recentTasks, showTasks } from './work-view.mjs'
+import { documentForm, recentDocuments, showLibrary } from './library-view.mjs'
+import { connectionPanel, showSpace } from './space-view.mjs'
 
 const pollState = createStatePoll()
-const status = { queued: '等待中', running: '进行中', done: '已完成', interrupted: '设备失联', failed: '未完成', cancelled: '已取消' }
-const channels = { telegram:'Telegram', onebot:'QQ', web:'小屋', pet:'桌宠', job:'委托回执', direct:'直达模型' }
+const pages = { home:'工作台', jobs:'任务', library:'知识库', memory:'角色记忆', space:'共居空间', chat:'对话' }
 const drafts = new Map(), pending = new Map(), unread = new Set()
-let selected = 'xia', page = 'life', state, timer, version = 0, locked = false
-const resident = id => state.roles.find(r => r.id === id)
-const date = at => new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-const fullTime = at => new Date(at).toLocaleString('zh-CN')
-const ongoing = job => ['queued','running'].includes(job.status)
-
-function avatar(id) {
-  const img = el('img')
-  img.src = resident(id).avatar
-  img.alt = ''
-  return img
+const editor = $('#text'), model = $('#model'), actor = $('#actor')
+let selected = 'xia', screen = 'home', state, serial = 0, locked = false
+const person = () => state.roles.find(r=>r.id===selected)
+function context() {
+  return {state, person:person(), select, navigate, createTask, refresh, pending, send,
+    id:location.hash.split('/')[1]}
 }
-function toast(text) {
-  $('#toast').textContent = text
-  $('#toast').hidden = false
-  clearTimeout(timer)
-  timer = setTimeout(() => { $('#toast').hidden = true }, 3900)
+function navigate(name,id) {
+  const hash = '#' + name + (id ? '/' + id : '')
+  if (location.hash !== hash) history.pushState(null,'',hash)
+  openRoute()
 }
-function select(id) {
-  drafts.set(selected, $('#text').value)
-  selected = id
-  $('#text').value = drafts.get(id) || ''
-  unread.delete(id)
+function openRoute() {
+  if (!state) return
+  const [name,id] = location.hash.slice(1).split('/')
+  if (name === 'chat' && id && id !== selected && state.roles.some(r=>r.id===id))
+    return select(id, 'chat', false)
+  screen = Object.hasOwn(pages,name) ? name : 'home'
+  if (screen === 'chat') unread.delete(selected)
+  $('#main').classList.remove('show-menu')
+  $('#surface').scrollTop = 0
   render(true)
-  if (matchMedia('(max-width:820px)').matches) $('.talk').scrollIntoView({ block:'nearest' })
 }
-function roles() {
-  for (const cup of document.querySelectorAll('[data-cup]')) {
-    const tea = state.events.find(e => e.role === cup.dataset.cup && ['routine','tea'].includes(e.kind))
-    cup.hidden = !tea
-    if (!tea) continue
-    cup.title = fullTime(tea.at) + ' · ' + tea.text
-    cup.onclick = () => form('窗边留给你的茶','知道了').append(el('p',tea.text),el('small',fullTime(tea.at)))
+window.onhashchange = openRoute
+async function select(id,view='chat',changeLocation=true) {
+  if (!state || !state.roles.some(r=>r.id===id)) return
+  if (selected !== id) {
+    drafts.set(selected,editor.value)
+    selected = id
+    editor.value = drafts.get(id) || ''
+    await refresh(true)
+    if (selected !== id) return
+  } else if (view==='memory') await refresh(true)
+  if (changeLocation) navigate(view,view==='chat' ? id : undefined)
+  else openRoute()
+  if (view==='chat' && matchMedia('(min-width:800px)').matches) editor.focus()
+}
+function renderRoles() {
+  const list = $('#roles'), filter = $('#roleSearch').value.trim().toLowerCase()
+  const rows = []
+  for (const member of state.roles) {
+    if (!member.name.toLowerCase().includes(filter)) continue
+    const item = button('',()=>select(member.id))
+    const current = screen==='chat' && selected===member.id
+    item.setAttribute('aria-pressed',String(current))
+    item.classList.toggle('unread',unread.has(member.id))
+    item.title = member.name
+    item.append(avatar(member),el('span',member.name))
+    if (pending.has(member.id) || state.jobs.some(j=>j.role===member.id && j.status==='running'))
+      item.append(el('small','执行中'))
+    rows.push(item)
   }
-  const visitor = $('#visitor')
-  visitor.hidden = ['xia','yu'].includes(selected)
-  if (!visitor.hidden) {
-    visitor.replaceChildren(avatar(selected), el('span', resident(selected).name + ' · 一起翻相册'))
-    visitor.onclick = () => invite(state, selected, async () => { await refresh(); showPage('life',true) })
-  }
-  $('#roles').replaceChildren(...state.roles.map(r => {
-    const b = button('', () => select(r.id), unread.has(r.id) ? 'unread' : '')
-    b.setAttribute('aria-pressed', String(r.id === selected))
-    b.title = '和' + r.name + '聊天'
-    b.append(avatar(r.id), el('span', r.name))
-    return b
-  }))
-}
-function conversation(force) {
-  const thread = $('#messages')
-  const atBottom = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 60
-  const role = resident(selected)
-  const messages = state.messages.filter(m => m.role === selected)
-  thread.replaceChildren()
-  if (!messages.length) {
-    const greeting = el('div', undefined, 'welcome')
-    const desc = el('p', role.description.slice(0, 65))
-    greeting.append(avatar(selected), el('h2','你好，我是' + role.name), desc)
-    greeting.append(el('p', selected === 'xia'
-      ? '我和小雨正在翻相册。把想做的事交给我吧，你随时可以回来聊两句。'
-      : selected === 'yu' ? '想喝点什么？告诉我你的偏好，下次泡茶时我就记得了。'
-        : '今天是我搬来的第一天。我们从一件小事开始吧。', 'welcome-text'))
-    thread.append(greeting)
-  }
-  for (const msg of messages) {
-    const row = el('div', undefined, 'bubble ' + msg.from)
-    const body = el('div')
-    const user = msg.from === 'user'
-    if (!user) row.append(avatar(selected))
-    const meta = el('div', (user ? '你' : role.name) + ' · ' + (channels[msg.channel] || '小屋') + '　' + date(msg.at), 'meta')
-    meta.title = fullTime(msg.at)
-    const content = el('p', msg.text)
-    if (!user && msg.text.includes('\n搜索摘要\n')) {
-      const nodes = msg.text.split(/(https?:\/\/[^\s]+)/).map((part, n) => {
-        if (n % 2 === 0) return part
-        const a = el('a',part)
-        a.href = part
-        a.target = '_blank'
-        a.rel = 'noreferrer noopener'
-        return a
-      })
-      content.replaceChildren(...nodes)
-    }
-    body.append(meta, content)
-    if (msg.evidence.length) body.append(el('div','依据　' + msg.evidence.map(f => f.key + ' v' + f.version).join('、'), 'evidence'))
-    row.append(body)
-    thread.append(row)
-  }
-  if (pending.has(selected)) thread.append(el('small', role.name + ' 正在回复…', 'note'))
-  if (force || atBottom) thread.scrollTop = thread.scrollHeight
-  $('.submit').disabled = pending.has(selected)
-}
-function logEntry(label, detail, at, id) {
-  const line = el('article', undefined, 'log')
-  if (id) line.append(avatar(id))
-  const group = el('div')
-  const bar = el('div',undefined,'line')
-  const time = el('time', date(at))
-  time.title = fullTime(at)
-  bar.append(el('strong',label),time)
-  group.append(bar)
-  if (detail) group.append(el('p',detail))
-  line.append(group)
-  $('#notices').append(line)
-  return group
-}
-function empty(title, desc) {
-  const n = el('div',undefined,'empty')
-  n.append(el('strong',title),el('p',desc))
-  $('#notices').append(n)
-}
-function facts() {
-  const rows = state.facts[selected]
-  if (!rows.length) empty('和' + resident(selected).name + '有个约定', '试试“记住偏好”，或加一条约定。不同住户的私聊和记忆分开。')
-  for (const fact of rows) {
-    const section = logEntry(fact.key, fact.value, fact.updatedAt, selected)
-    const source = fact.source
-    const details = el('small', 'v' + fact.version + ' · ' + (source?.title || channels[source?.channel] || '本人确认') + (source?.message ? ' · 消息 ' + source.message : ''))
-    const actions = el('div',undefined,'actions')
-    actions.append(button('修改',()=>factForm(selected,fact,null,refresh)), button('忘记',()=>{
-      form('忘记这条约定？', '确认忘记', async () => {
-        await request('forget',{ role:selected, key:fact.key })
-        await refresh()
-      }).append(el('p',fact.key + '将从长期记忆和后续模型上下文移除。历史聊天和已经发生的小屋日常会保留。'))
-    },'danger'))
-    section.append(details,actions)
+  list.replaceChildren(...rows)
+  if (!rows.length) list.append(el('small','没有匹配的角色'))
+  for (const link of $('#navigation').children) {
+    if (link.hash==='#'+(screen==='memory'?'library':screen)) link.setAttribute('aria-current','page')
+    else link.removeAttribute('aria-current')
   }
 }
-function jobs() {
-  if (!state.jobs.length) empty('可以边聊边做', '交给后台一件事，完成或遇到问题时，负责的角色会主动告诉你。')
-  for (const job of state.jobs) {
-    const detail = job.error || job.result || (job.readyAt ? '提醒时间　' + fullTime(job.readyAt) : '')
-    const section = logEntry(job.title,detail.length > 150 ? detail.slice(0,150) + '…' : detail,job.updatedAt,job.role)
-    const source = state.devices.find(d => d.id === job.device)?.name || '小屋'
-    section.append(el('small',[status[job.status],resident(job.role).name,job.model || source,'v' + job.revision,job.id.slice(0,8)].join(' · ')))
-    if (job.group) section.append(el('p','分工 · ' + job.group.slice(0,8)))
-    if (job.references) section.append(el('p','汇总依据　' + job.references.map(r => r.model + ' ' + r.id.slice(0,8) + ' v' + r.revision).join('、')))
-    const actions = el('div',undefined,'actions')
-    if (ongoing(job)) actions.append(button('取消',()=>change(job,'cancel'),'danger'))
-    const compiled = job.group && state.jobs.some(j => j.id === job.group)
-    if (['model','reminder'].includes(job.kind) && !job.references) {
-      if (!compiled) actions.append(button(ongoing(job)?'改口':'重新安排',()=>revise(job, refresh)))
-    } else if (!ongoing(job)) actions.append(button('再做一次',()=>{
-      form('重新执行？','执行',()=>change(job,'revise')).append(el('p','会在已授权设备上重新执行。这将产生一次新的操作。'))
-    }))
-    if (detail.length>150) actions.append(button('全文',()=>{
-      form('交付结果','关闭').append(el('pre',detail))
-    }))
-    if (job.status === 'done') actions.append(button('确认为记忆',()=>{
-      factForm(job.role, null, job, async () => { select(job.role); showPage('facts'); await refresh() })
-    }))
-    section.append(actions)
+function availableModels() {
+  options(model,[['','本地工具'],...state.chatModels.map(m=>[m,m])])
+  for (const name of state.chatModels) {
+    const entry = new Option(name + ' · 直达', name)
+    entry.dataset.direct = 'true'
+    model.add(entry)
   }
+  model.value = state.defaultModel
 }
-async function change(job,op) {
-  await request('change',{ id:job.id, revision:job.revision, op })
-  await refresh()
-}
-function showPage(name, scroll = false) {
-  page = name
-  for (const b of document.querySelectorAll('[data-page]')) b.setAttribute('aria-pressed',String(page === b.dataset.page))
-  $('#addEntry').textContent = { life:'一起翻相册', jobs:'新委托', facts:'加一条' }[page]
-  $('#notices').replaceChildren()
-  if (page==='life') {
-    for (const e of state.events) logEntry(({tea:'窗边的茶',routine:'给你留了一杯',album:'小屋相册',arrival:'新住户'})[e.kind],e.text,e.at,e.role)
-  } else if (page==='jobs') jobs()
-  else facts()
-  if (scroll) $('.notebook').scrollIntoView({ block:'nearest' })
-}
-function render(force = false) {
-  roles()
-  conversation(force)
-  $('#active').textContent = state.jobs.filter(ongoing).length || ''
-  showPage(page)
-}
-async function refresh() {
-  const current = ++version
-  const { status, data: next } = await pollState()
-  if (current !== version || status === 304) return
-  if (!next) throw Object.assign(new Error('未能读取小屋状态'), { status })
-  if (state && state.owner !== next.owner) return location.reload()
-  const first = !state
-  if (first) {
-    $('#menuTip').hidden = !next.knowledge?.topics.includes('小屋茶单')
-    const names = next.chatModels ?? next.devices[0].models
-    options($('#model'),[['','本地体验'], ...names.map(m => [m,m])])
-    for (const name of names) {
-      const raw = new Option(name + ' · 直达', name)
-      raw.dataset.direct = 'true'
-      $('#model').add(raw)
-    }
-    $('#model').value = next.defaultModel
-  } else {
-    const last = state.messages.at(-1)?.id || 0
-    for (const m of next.messages) {
-      if (m.id<=last || m.from==='user') continue
-      if (m.role!==selected) unread.add(m.role)
-      if (m.from==='notice') toast(next.roles.find(r=>r.id===m.role).name + ' · ' + m.text.split('\n')[0].slice(0,70))
+function inputState() {
+  const direct = model.selectedOptions[0]?.dataset.direct
+  editor.placeholder = direct ? '直达模式，只把这条原文发给模型' : model.value
+    ? '发消息给' + person().name + '，或输入 / 查看操作'
+    : '试试“半小时后提醒我回电话”，或选择模型开始聊天'
+  $('.submit').disabled = !editor.value.trim() || pending.has(selected)
+  $('#suggest').hidden = editor.value !== '/' || direct
+  $('#suggest').replaceChildren()
+  if (!$('#suggest').hidden) {
+    for (const [cmd,label] of [['/进度','查看进度'],['/资料 ','查询原文'],['/记住 ','保存约定'],['/查 ','查找约定'],['/小屋','查看共同记录'],['/帮助','所有操作']]) {
+      $('#suggest').append(button(cmd+'  '+label,()=>{editor.value=cmd; inputState();editor.focus()}))
     }
   }
-  state = next
-  $('#main').hidden = false
-  render(first)
 }
-async function send(text) {
+function render(force=false,previous) {
+  const ctx = context(), who = ctx.person
+  const zone = screen==='home' || screen==='chat'
+  $('#home').hidden = screen!=='home'
+  $('#chat').hidden = screen!=='chat'
+  $('#page').hidden = zone
+  $('#composer').hidden = !zone
+  const title = screen==='chat'?who.name:pages[screen]
+  document.title = title + ' · BotHouse'
+  $('#screenTitle').textContent = title
+  $('#subtitle').textContent = screen==='chat' ? (model.value || '本地工具') : ''
+  const count = state.jobs.filter(ongoing).length
+  $('#active').textContent = count || ''
+  renderRoles()
+  if (zone) {
+    const slot = screen==='home' ? $('#deskEntry') : $('#chatEntry')
+    if ($('#composer').parentElement !== slot) slot.append($('#composer'))
+    if (state.roles.length !== actor.length) options(actor,state.roles.map(r=>[r.id,r.name]))
+    actor.value = who.id
+    $('#currentAvatar').src = who.avatar
+    inputState()
+    if (screen==='chat') renderChat(ctx,force)
+    else {
+      greeting(ctx)
+      const controls = [
+        action('alarm','设置提醒',()=>createTask('reminder')),
+        action('upload','导入资料',()=>documentForm(ctx,null,true)),
+        action('bookmark','记住一件事',()=>factForm(who.id,null,null,async()=>select(who.id,'memory'))),
+      ]
+      if (state.chatModels.length > 1) controls.push(action('share','多模型分工',()=>createTask('group')))
+      else controls.push(action('settings','连接模型',()=>connectionPanel(ctx)))
+      $('#shortcuts').replaceChildren(...controls)
+      recentTasks($('#recentJobs'),ctx)
+      recentDocuments($('#recentDocs'),ctx)
+    }
+  } else if (screen==='jobs') showTasks($('#page'),ctx)
+  else if (screen==='space') showSpace($('#page'),ctx)
+  else {
+    const key = screen==='memory' ? 'facts' : 'documents'
+    if (force || !previous || JSON.stringify(state[key]) !== JSON.stringify(previous[key]))
+      showLibrary($('#page'),ctx,screen==='memory')
+  }
+}
+
+function connection(online) {
+  const label = $('#connection')
+  label.classList.toggle('offline',!online)
+  label.textContent = online ? '服务已连接' : '正在重连'
+}
+async function refresh(force=false) {
+  const id = ++serial
+  const {status,data} = await pollState(selected)
+  if (id!==serial) return
+  if (status===404 && selected!=='xia') { selected='xia'; return refresh(true) }
+  if (status===401) {
+    locked=true
+    $('#main').hidden=true
+    $('#startup').hidden=true
+    login()
+    return
+  }
+  if (status!==304 && !data) throw new Error('未能连接服务')
+  connection(true)
+  if (status===304) return
+  const before = state
+  if (before && before.owner!==data.owner) return location.reload()
+  state=data
+  if (!before) {
+    availableModels()
+    $('#userInitial').textContent = state.owner==='me' ? '我' : state.owner.slice(0,1).toUpperCase()
+    $('#identity').append(el('strong',state.owner==='me'?'个人空间':state.owner),el('small','连接与设置'))
+    $('#main').hidden = false
+    $('#startup').hidden = true
+    return openRoute()
+  }
+  const last = before.alerts.at(-1)?.id || 0
+  for (const item of state.alerts) {
+    if (item.id <= last) continue
+    if (item.role!==selected || screen!=='chat') unread.add(item.role)
+    if (item.from==='notice') toast(state.roles.find(r=>r.id===item.role).name + ' · ' + item.text.split('\n')[0].slice(0,72))
+  }
+  render(force,before)
+}
+async function send(text,local=false) {
   const role = selected
   if (!text.trim() || pending.has(role)) return
-  pending.set(role, text)
-  $('#text').value = ''
-  conversation(true)
+  const target = local ? '' : model.value
+  const direct = !local && !!model.selectedOptions[0]?.dataset.direct
+  if (!local) editor.value=''
+  pending.set(role,{text,at:Date.now(),after:state.messages.at(-1)?.id || 0})
+  navigate('chat',role)
   try {
-    const model = $('#model')
-    await request('chat',{ role,text,model:model.value,direct:!!model.selectedOptions[0]?.dataset.direct })
+    await request('chat',{role,text,model:target,direct})
   } catch(error) {
-    if (role === selected && !$('#text').value) $('#text').value = text
-    throw error
+    if (role===selected && !editor.value) editor.value=text
+    else if (!drafts.get(role)) drafts.set(role,text)
+    toast('发送失败，已保留草稿。' + error.message)
   } finally {
     pending.delete(role)
-    if (role===selected) conversation(true)
+    if (role===selected && screen==='chat') render(true)
     await refresh()
   }
 }
-function assign() {
-  assignment(state, selected, async () => { await refresh(); showPage('jobs',true) })
+function createTask(kind,actionName) {
+  const target = model.value
+  const [device,key] = target.includes('/') ? target.split('/') : ['local',target]
+  kind ||= target ? 'model' : 'reminder'
+  const text = ['chat','home'].includes(screen) ? editor.value : ''
+  assignment(state,selected,async () => {
+    if (text && editor.value===text) editor.value=''
+    await refresh()
+    navigate('jobs')
+  },{kind,action:actionName,text,device:kind==='model'?device:'local',model:key})
 }
-$('#composer').onsubmit = e => { e.preventDefault(); send($('#text').value) }
-$('#text').onkeydown = e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault()
-    $('#composer').requestSubmit()
-  }
+
+$('#composer').onsubmit = e => { e.preventDefault();send(editor.value) }
+editor.oninput = inputState
+editor.onkeydown = e => {
+  if (e.key==='Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault();$('#composer').requestSubmit() }
+  if (e.key==='Escape') $('#suggest').hidden=true
 }
-for(const b of document.querySelectorAll('[data-text]')) b.onclick = () => send(b.dataset.text)
-for(const b of document.querySelectorAll('[data-resident]')) b.onclick = () => select(b.dataset.resident)
-for(const b of document.querySelectorAll('[data-page]')) b.onclick = () => showPage(b.dataset.page)
-$('#assign').onclick = assign
-$('#brew').onclick = async () => {
-  const event = await request('tea',{role:selected})
-  toast(event.text)
-  await refresh()
-  showPage('life')
+actor.onchange = () => select(actor.value,screen)
+model.onchange = () => {
+  inputState()
+  if (screen==='chat') $('#subtitle').textContent=model.value || '本地工具'
+  if (model.value) toast(model.value==='Qwen-local' ? '使用本机 Qwen' : '将使用所选模型，可能消耗账号额度。')
 }
-$('#addRole').onclick = () => roleForm(async r => { await refresh(); select(r.id) })
-$('#addEntry').onclick = async () => {
-  if (page==='jobs') return assign()
-  if (page==='facts') return factForm(selected, null, null, refresh)
-  if (state.roles.length > 2) return invite(state, selected, refresh)
-  await request('album',{role:selected})
-  await refresh()
+$('#assign').onclick=()=>createTask()
+$('#attach').onclick=()=>documentForm(context(),null,true)
+$('#addRole').onclick=()=>roleForm(async r=>{await refresh();await select(r.id)})
+$('#findRole').onclick=()=>{
+  const input=$('#roleSearch')
+  input.hidden=!input.hidden
+  input.value=''
+  renderRoles()
+  if (!input.hidden) input.focus()
 }
-$('#openPet').onclick = () => window.open('/pet?role='+selected,'bothouse-pet','popup,width=372,height=566')
-$('#openStage').onclick = () => { if (state) stage(state.stageId) }
-$('#model').onchange = () => {
-  const raw = $('#model').selectedOptions[0].dataset.direct
-  $('#text').placeholder = raw ? '只发本条原文，不附加人设、历史或记忆' : '说点什么，或输入 /帮助'
-  $('#tips').hidden = !!raw
-  if ($('#model').value) toast('将使用已配置模型，可能消耗你的模型额度。')
-}
-$('#settingsButton').onclick = () => {
-  if(!state) return
-  const box = form('连接与设置','完成')
-  box.append(el('p','当前用户 · ' + state.owner),el('p','本地体验支持约定、提醒、目录盘点和小屋互动。自由对话需在服务配置中接入模型。'))
-  box.append(el('pre', '当前住户　' + resident(selected).name + '\nIM 绑定 ID　' + selected))
-  const k = state.knowledge
-  if (k) box.append(el('p','资料查询　' + (k.local ? '/资料 关键词' : '关闭') +
-    (k.topics.length ? '\n自动查本地　' + k.topics.join('、') : '') +
-    '\n联网搜索　' + ({ off: '关闭', manual: '仅 /搜索', auto: '时效问题会将本条问题发到搜索服务' })[k.search]))
-  for(const d of state.devices) box.append(el('pre',d.name + '  /  '+d.id+'\n模型　'+(d.models.join('、')||'未配置')+'\n动作　'+(d.actions.join('、')||'仅盘点')))
-  box.append(el('p','已登录本机 Codex CLI 时，停止预览后可运行下方命令。使用 CLI 会消耗你的额度。'),
-    el('pre','node next/start.mjs --codex --open'),
-    el('p','指定 --config house.json 可绑定个人模型、QQ、Telegram 和其他设备。使用说明见 next/README.md。'))
-  if(state.requiresLogin) box.append(button('退出当前账号',async()=>{await request('logout',{});location.reload()}))
-}
-window.addEventListener('unhandledrejection', e=>toast(e.reason.message))
+$('#roleSearch').oninput=renderRoles
+$('#openPet').onclick=()=>window.open('/pet?role='+encodeURIComponent(selected),'bothouse-pet','popup,width=384,height=594')
+$('#openStage').onclick=()=>stage(state.stageId,state.roles,selected)
+$('#settingsButton').onclick=()=>connectionPanel(context())
+$('#openMenu').onclick=()=>$('#main').classList.add('show-menu')
+$('#scrim').onclick=()=>$('#main').classList.remove('show-menu')
+$('#sidebar').onclick=e=>{ if (e.target.closest('a')) $('#main').classList.remove('show-menu') }
+document.addEventListener('keydown',e=>{
+  if (e.key==='Escape') $('#main').classList.remove('show-menu')
+})
+window.addEventListener('unhandledrejection',e=>toast(e.reason.message))
 async function poll() {
   if (locked) return
   try { await refresh() }
-  catch(e) {
-    if (e.status===401) {
-      locked=true
-      $('#main').hidden = true
-      login()
-    } else toast('暂时连不上小屋，正在重试。')
+  catch {
+    connection(false)
+    if (!state) $('#startup').textContent='暂时连不上 BotHouse，正在重试…'
   }
-  if (!locked) setTimeout(poll, document.hidden ? 6000 : 1800)
+  if (!locked) setTimeout(poll,document.hidden?6000:1700)
 }
 poll()

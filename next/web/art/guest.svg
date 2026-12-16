@@ -1,0 +1,21 @@
+<svg viewBox="0 0 128 128" width="128" height="128" xmlns="http://www.w3.org/2000/svg">
+<defs>
+ <linearGradient id="base" x1=".28" y1="0" x2=".77" y2="1"><stop stop-color="#ffffff"/><stop offset=".21" stop-color="#d4d1f8"/><stop offset=".61" stop-color="#9f9de8"/><stop offset="1" stop-color="#5a419a"/></linearGradient>
+ <linearGradient id="loop" x1=".15" y1=".05" x2=".65" y2=".95"><stop stop-color="#7863d9"/><stop offset=".4" stop-color="#9f9de8"/><stop offset=".78" stop-color="#d4d1f8"/><stop offset="1" stop-color="#ffffff"/></linearGradient>
+ <radialGradient id="shade" cx=".45" cy=".4" r=".6"><stop offset=".57" stop-color="#533185" stop-opacity="0"/><stop offset=".87" stop-color="#533185" stop-opacity=".3"/><stop offset=".95" stop-color="#ffffff" stop-opacity=".08"/><stop offset="1" stop-color="#ffffff" stop-opacity=".82"/></radialGradient>
+ <linearGradient id="ribbon" x1="0" y1="0" x2="1" y2=".85"><stop stop-color="#5a419a"/><stop offset=".4" stop-color="#7863d9"/><stop offset=".68" stop-color="#9f9de8"/><stop offset="1" stop-color="#d4d1f8"/></linearGradient>
+ <linearGradient id="shine" x1=".2" y1="0" x2=".7" y2=".8"><stop stop-color="#fff" stop-opacity=".94"/><stop offset=".58" stop-color="#fff" stop-opacity=".01"/></linearGradient>
+ <clipPath id="orb"><circle cx="64" cy="64" r="64"/></clipPath>
+</defs>
+<g clip-path="url(#orb)" transform="rotate(-60 64 64)">
+ <circle fill="url(#base)" cx="64" cy="64" r="64"/>
+ <path fill="url(#loop)" d="M-5 101Q7 21 57 19C89 18 102 80 136 42V135H0"/>
+ <path fill="url(#ribbon)" d="M-12 52Q22 105 49 46C68 3 115 5 134 12C73 21 99 122 38 132H-5"/>
+ <path fill="url(#base)" d="M-5 68C39 151 72-25 139 37Q103 16 84 86Q69 149 6 126"/>
+ <path fill="url(#ribbon)" d="M-9 81Q38 125 68 66Q88 23 137 30L127 84C76 62 68 156 12 130"/>
+ <path fill="url(#loop)" d="M-5 90C52 145 65 27 136 63V133H0"/>
+ <path fill="url(#ribbon)" d="M2 100C39 125 76 43 134 74Q105 144 53 137"/>
+ <path d="M3 85C46 126 70 23 127 29M4 71Q25 84 50 42" stroke="#fff" stroke-opacity=".42" stroke-width="1.5" fill="none"/>
+ <circle fill="url(#shade)" cx="64" cy="64" r="64"/>
+ <ellipse cx="63" cy="35" rx="49" ry="30" fill="url(#shine)" transform="rotate(-18 63 35)"/>
+</g></svg>

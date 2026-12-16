@@ -2,8 +2,8 @@ import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { UserError } from './input.mjs'
 
-const aliases = new Map([['/', 'index.html'], ['/pet', 'pet.html'], ['/live', 'live.html'], ['/favicon.ico', 'art/yu.svg']])
-const mime = { html: 'text/html', mjs: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' }
+const aliases = new Map([['/', 'index.html'], ['/pet', 'pet.html'], ['/live', 'live.html'], ['/favicon.ico', 'art/mark.svg']])
+const mime = { html: 'text/html', mjs: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', webp: 'image/webp' }
 
 async function readJson(req) {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new UserError('请输入 JSON', 415)
@@ -56,7 +56,7 @@ export function createHttp(app, { publicOrigin } = {}) {
           return res.end(image.bytes)
         }
         const path = aliases.get(route) || route.slice(1)
-        if (!/^(art\/)?[a-z0-9-]+\.(html|css|mjs|svg)$/.test(path)) throw new UserError('没有这个页面', 404)
+        if (!/^(art\/)?[a-z0-9-]+\.(html|css|mjs|svg|webp)$/.test(path)) throw new UserError('没有这个页面', 404)
         const data = await readFile(new URL('./web/' + path, import.meta.url))
         res.setHeader('Content-Type', mime[path.split('.').at(-1)] + '; charset=utf-8')
         return res.end(data)

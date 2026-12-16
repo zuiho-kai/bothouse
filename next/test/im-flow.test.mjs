@@ -99,7 +99,9 @@ test('a QQ agreement reaches the same pet once and stays private', async t => {
   assert.deepEqual(facts.xia, [])
   assert.doesNotMatch((await alice('/api/chat', { ...question, role: 'xia' })).reply, /绿茶|咖啡/)
   assert.doesNotMatch((await bob('/api/chat', question)).reply, /绿茶|咖啡/)
-  assert.doesNotMatch(JSON.stringify(await bob('/api/state')), /绿茶|咖啡|onebot/)
+  const { channels, ...privateState } = await bob('/api/state')
+  assert.deepEqual(channels, ['onebot'], 'Bob can see his own binding')
+  assert.doesNotMatch(JSON.stringify(privateState), /绿茶|咖啡|onebot/)
   assert.deepEqual(await request('/stage'), { cue: null })
 })
 

@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
 import { parseArgs, promisify } from 'node:util'
 import { start } from './start.mjs'
+import { localWorkspace } from './adapters/workspace.mjs'
 
 const program = {
   url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13363/llama-b13363-bin-win-cpu-x64.zip',
@@ -169,7 +170,7 @@ export async function launchLocalAI(args, {
     await new Promise(resolve => probe.close(resolve))
     model = await runModel(await prepare(join(root, 'cache'), signal), signal)
     signal.throwIfAborted()
-    const me = { models: { 'Qwen-local': model.config }, defaultModel: 'Qwen-local' }
+    const me = { ...localWorkspace(), models: { 'Qwen-local': model.config }, defaultModel: 'Qwen-local' }
     house = await start({ config: { users: { me } }, data, port })
     signal.throwIfAborted()
     model.ended.then(code => {

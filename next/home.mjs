@@ -65,9 +65,9 @@ export function createHome(db, now = Date.now) {
     if (db.prepare('SELECT 1 FROM residents WHERE owner=? AND name=?').get(owner, name))
       throw new UserError('已经有同名的住户了')
     const id = randomUUID()
-    const avatar = card.avatar || '/art/yu.svg'
+    const avatar = card.avatar || '/art/guest.svg'
     if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(avatar) &&
-        !['/art/yu.svg', '/art/xia.svg'].includes(avatar)) throw new UserError('头像请用 PNG、JPEG 或 WebP')
+        !['/art/yu.svg', '/art/xia.svg', '/art/guest.svg'].includes(avatar)) throw new UserError('头像请用 PNG、JPEG 或 WebP')
     if (avatar.length > 300000) throw new UserError('头像过大，请先缩小图片')
     add.run(owner, id, name, field(card.description, '角色设定', 3000), avatar, field(card.hobby || '在窗边休息', '日常活动', 24))
     record(owner, id, 'arrival', name + ' 搬进了小屋。')
@@ -104,12 +104,13 @@ export function createHome(db, now = Date.now) {
     changed(owner)
     return event(row)
   }
-  function album(owner, ids) {
+  function album(owner, ids, note) {
     if (!Array.isArray(ids) || ids.length < 2 || ids.length > 6) throw new UserError('请选 2 至 6 位住户一起翻相册')
     const participants = ids.map(id => field(id, '住户编号', 64))
     if (new Set(participants).size !== participants.length) throw new UserError('请勿重复选择同一位住户')
     const names = participants.map(id => role(owner, id).name)
     const together = names.slice(0, -1).join('、') + '和' + names.at(-1)
+    if (note) return record(owner, participants[0], 'moment', field(note, '共同记录', 800), participants)
     // Preserve the invitation order for display, but match previous groups in any order.
     const previous = db.prepare(`SELECT 1 FROM house_events WHERE owner=? AND kind='album'
       AND (SELECT json_group_array(value ORDER BY value) FROM json_each(participants))=? LIMIT 1`)
@@ -127,7 +128,7 @@ export function createHome(db, now = Date.now) {
   }
 
   return {
-    roles, role, avatar, moveIn, say, messages, alerts, record, album, events, eventsFor, epoch, version: owner => versions.get(owner),
+    roles, role, avatar, moveIn, say, messages, alerts, record, album, events, eventsFor, epoch, changed, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
     lastKeys(owner, id, { immediate = false } = {}) {
       const row = db.prepare(`SELECT evidence FROM conversations
@@ -142,7 +143,6 @@ export function createHome(db, now = Date.now) {
       changed(owner)
       if (roles(owner).length) return
       for (const r of residents) add.run(owner, r.id, r.name, r.description, r.avatar, r.hobby)
-      record(owner, 'xia', 'album', '小夏和小雨在窗边一起翻开了第一本相册。')
     },
     history(owner, id) {
       const pairs = db.prepare(`SELECT u.text AS prompt,a.text AS reply,a.evidence

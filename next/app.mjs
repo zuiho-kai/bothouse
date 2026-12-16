@@ -1,6 +1,7 @@
 import { createHome } from './home.mjs'
 import { createMemory } from './knowledge/memory.mjs'
 import { createLookup } from './knowledge/lookup.mjs'
+import { createLibrary } from './knowledge/library.mjs'
 import { createConversation } from './conversation.mjs'
 import { createQueue } from './work/queue.mjs'
 import { createWork, capabilities, report } from './work/service.mjs'
@@ -16,15 +17,16 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   const { profiles } = auth
   const home = createHome(db, now)
   const memory = createMemory(db, now)
+  const library = createLibrary(db, now)
   const queue = createQueue(db, now)
-  const stage = createStage(db, profiles.keys(), now)
+  const stage = createStage(db, profiles.keys(), now, home.role)
   const lookups = new Map()
   for (const [owner, profile] of profiles) {
     home.init(owner)
     lookups.set(owner, createLookup(profile, async (base, query, signal) => {
       const { searchWeb } = await import('./adapters/search.mjs')
       return searchWeb(base, query, { fetchImpl, signal })
-    }))
+    }, { library, owner }))
   }
   let im, stopLife
   const deliveries = new Set()
@@ -77,6 +79,9 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       owner, roles, jobs, messages: home.messages(owner, role), alerts: home.alerts(owner), events: home.events(owner),
       devices: capabilities(profile), defaultModel: profile.defaultModel || '',
       chatModels: [...profile.chatModels.keys()],
+      documents: library.list(owner),
+      channels: Object.entries(config.im ?? {}).filter(([, im]) =>
+        Object.values(im.bindings ?? {}).some(binding => binding.owner === owner)).map(([name]) => name),
       knowledge: { local: !!profile.knowledge?.directory, topics: profile.knowledge?.topics || [],
         search: profile.search?.baseUrl ? (profile.search.auto ? 'auto' : 'manual') : 'off' },
       facts: role == null ? Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)]))
@@ -88,6 +93,13 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   async function handle(owner, action, body, signal) {
     if (action === 'stage') return stage.publish(owner, body)
     if (action === 'roles') return home.moveIn(owner, body)
+    if (action === 'document') return library.get(owner, body.id)
+    if (action === 'find') return library.search(owner, field(body.query, '搜索', 256))
+    if (action === 'save-document' || action === 'remove-document') {
+      const result = action === 'save-document' ? library.put(owner, body) : { removed: library.remove(owner, body.id) }
+      home.changed(owner)
+      return result
+    }
     if (action === 'change') {
       const job = work.get(owner, field(body.id, '编号', 100))
       if (job.revision !== body.revision) throw new UserError('委托已更新，请按最新要求操作', 409)
@@ -116,7 +128,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       case 'tea':
         return conversation.tea(owner, role)
       case 'album':
-        return home.album(owner, body.participants ?? ['xia','yu'])
+        return home.album(owner, body.participants ?? ['xia','yu'], body.note)
       default:
         throw new UserError('未找到操作', 404)
     }
