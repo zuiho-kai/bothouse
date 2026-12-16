@@ -2627,10 +2627,11 @@ type botBurstMeta struct {
 }
 
 type botBurstItem struct {
-	id   string
-	msg  *core.Message
-	part string
-	meta botBurstMeta
+	id        string
+	msg       *core.Message
+	part      string
+	meta      botBurstMeta
+	latestMsg *discordgo.Message
 }
 
 // botBurst collects one bot's @-messages to this bot for a few seconds (maomao fork). A bot's
@@ -2729,6 +2730,46 @@ func (p *Platform) hasBotBurstItemLocked(id string) bool {
 	return false
 }
 
+func cloneDiscordMessage(m *discordgo.Message) *discordgo.Message {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if m.EditedTimestamp != nil {
+		t := *m.EditedTimestamp
+		cp.EditedTimestamp = &t
+	}
+	cp.Mentions = append([]*discordgo.User(nil), m.Mentions...)
+	cp.MentionRoles = append([]string(nil), m.MentionRoles...)
+	cp.Attachments = append([]*discordgo.MessageAttachment(nil), m.Attachments...)
+	return &cp
+}
+
+func (p *Platform) updateBotBurstItemLocked(m *discordgo.Message) bool {
+	if m == nil || m.ID == "" {
+		return false
+	}
+	for _, b := range p.botBursts {
+		idx := findBotBurstItem(b.items, m.ID)
+		if idx < 0 {
+			continue
+		}
+		item := &b.items[idx]
+		current := item.latestMsg
+		if current == nil && item.meta.editedAt != nil {
+			current = &discordgo.Message{ID: item.id, EditedTimestamp: item.meta.editedAt}
+		}
+		if current != nil && isOlderBotMessage(m, current) {
+			return true
+		}
+		cp := cloneDiscordMessage(m)
+		item.latestMsg = cp
+		item.meta.editedAt = cp.EditedTimestamp
+		return true
+	}
+	return false
+}
+
 func (p *Platform) recordPendingBotUpdateLocked(m *discordgo.Message) {
 	if m == nil || m.ID == "" {
 		return
@@ -2739,15 +2780,7 @@ func (p *Platform) recordPendingBotUpdateLocked(m *discordgo.Message) {
 	if existing := p.pendingBotUpdates[m.ID]; existing != nil && isOlderBotMessage(m, existing) {
 		return
 	}
-	cp := *m
-	if m.EditedTimestamp != nil {
-		t := *m.EditedTimestamp
-		cp.EditedTimestamp = &t
-	}
-	cp.Mentions = append([]*discordgo.User(nil), m.Mentions...)
-	cp.MentionRoles = append([]string(nil), m.MentionRoles...)
-	cp.Attachments = append([]*discordgo.MessageAttachment(nil), m.Attachments...)
-	p.pendingBotUpdates[m.ID] = &cp
+	p.pendingBotUpdates[m.ID] = cloneDiscordMessage(m)
 }
 
 func (p *Platform) tryBeginBotMsg(m *discordgo.Message, isUpdate bool) bool {
@@ -2769,7 +2802,11 @@ func (p *Platform) tryBeginBotMsg(m *discordgo.Message, isUpdate bool) bool {
 		}
 		return false
 	}
-	if p.hasBotBurstItemLocked(m.ID) {
+	if isUpdate {
+		if p.updateBotBurstItemLocked(m) {
+			return false
+		}
+	} else if p.hasBotBurstItemLocked(m.ID) {
 		return false
 	}
 	if currentEditedAt, ok := p.inflightBotMsgs[m.ID]; ok {
@@ -2797,14 +2834,21 @@ func (p *Platform) finishBotMsg(s *discordgo.Session, id string) {
 	now := time.Now()
 	p.botBurstMu.Lock()
 	delete(p.inflightBotMsgs, id)
-	u := p.pendingBotUpdates[id]
-	if u != nil {
-		delete(p.pendingBotUpdates, id)
+	var retry *discordgo.Message
+	if u := p.pendingBotUpdates[id]; u != nil {
+		if p.isStopping() || p.isBotMsgDispatchedLocked(id, now) {
+			delete(p.pendingBotUpdates, id)
+		} else if p.hasBotBurstItemLocked(id) {
+			delete(p.pendingBotUpdates, id)
+			p.updateBotBurstItemLocked(u)
+		} else if p.flushingBotMsgs[id] == 0 {
+			delete(p.pendingBotUpdates, id)
+			retry = u
+		}
 	}
-	shouldRetry := u != nil && !p.isStopping() && !p.isBotMsgDispatchedLocked(id, now) && !p.hasBotBurstItemLocked(id) && p.flushingBotMsgs[id] == 0
 	p.botBurstMu.Unlock()
-	if shouldRetry {
-		p.processUpdatedBotMessage(s, u)
+	if retry != nil {
+		p.processUpdatedBotMessage(s, retry)
 	}
 }
 
@@ -2924,7 +2968,13 @@ func (p *Platform) flushBotBurst(s *discordgo.Session, m *discordgo.MessageCreat
 	latestKnown := map[string]*discordgo.Message{}
 	fallbackMsgs := map[string]*discordgo.Message{}
 	for _, item := range items {
-		if item.id != "" && item.meta.editedAt != nil {
+		if item.id == "" {
+			continue
+		}
+		if item.latestMsg != nil {
+			latestKnown[item.id] = item.latestMsg
+			fallbackMsgs[item.id] = item.latestMsg
+		} else if item.meta.editedAt != nil {
 			latestKnown[item.id] = &discordgo.Message{ID: item.id, EditedTimestamp: item.meta.editedAt}
 		}
 	}
@@ -3077,9 +3127,14 @@ func (p *Platform) flushBotBurst(s *discordgo.Session, m *discordgo.MessageCreat
 				hasPending = true
 			}
 		}
-		if hasPending && refetches < maxBotBurstRefetches {
+		if hasPending {
+			if refetches < maxBotBurstRefetches {
+				p.botBurstMu.Unlock()
+				continue
+			}
+			slog.Warn("discord: bot burst refetch limit reached with pending update, dropping", "channel", m.ChannelID)
 			p.botBurstMu.Unlock()
-			continue
+			return
 		}
 		if out == nil {
 			p.botBurstMu.Unlock()

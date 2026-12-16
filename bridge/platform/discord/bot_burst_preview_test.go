@@ -1555,3 +1555,204 @@ func TestBotBurst_StaleEditedTimestampUpdateDoesNotOverrideNewerState(t *testing
 		}
 	})
 }
+
+func TestBotBurst_RefetchLimitWithPendingUpdateDropsStaleBurst(t *testing.T) {
+	withFastBotBurstTimings(t, 40*time.Millisecond, 120*time.Millisecond)
+
+	store := newFakeDiscordMessageStore()
+	base := store.handler(t, "100")
+	mention200 := &discordgo.User{ID: "200", Bot: true}
+	t0 := time.Now().Add(100 * time.Millisecond)
+
+	var receiver *Platform
+	var getCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/refetch-cap-1" {
+			call := int(getCalls.Add(1))
+			prev := botMessageEvent("refetch-cap-1", "<@200> initial draft", mention200)
+			if call > 1 {
+				tPrev := t0.Add(time.Duration(call-1) * 10 * time.Millisecond)
+				prev = botMessageEvent("refetch-cap-1", fmt.Sprintf("<@200> draft v%d", call-1), mention200)
+				prev.EditedTimestamp = &tPrev
+			}
+			tNext := t0.Add(time.Duration(call) * 10 * time.Millisecond)
+			var next *discordgo.MessageCreate
+			if call <= maxBotBurstRefetches {
+				next = botMessageEvent("refetch-cap-1", fmt.Sprintf("<@200> draft v%d", call), mention200)
+			} else {
+				next = botMessageEvent("refetch-cap-1", "mention revoked at limit")
+			}
+			next.EditedTimestamp = &tNext
+			receiver.handleMessageUpdate(nil, &discordgo.MessageUpdate{Message: next.Message})
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(prev.Message)
+			return
+		}
+		base.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	sess := newTestDiscordSession(t, srv)
+
+	var mu sync.Mutex
+	var delivered []*core.Message
+	receiver = newTestBotReceiver(t, sess, &delivered, &mu)
+
+	initial := botMessageEvent("refetch-cap-1", "<@200> initial draft", mention200)
+	store.put(initial.Message)
+	receiver.handleMessageCreate(sess, initial)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		receiver.botBurstMu.Lock()
+		flushing := receiver.flushingBotMsgs["refetch-cap-1"]
+		receiver.botBurstMu.Unlock()
+		if getCalls.Load() == int32(maxBotBurstRefetches+1) && flushing == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	if got := getCalls.Load(); got != int32(maxBotBurstRefetches+1) {
+		t.Fatalf("GET refetch-cap-1 calls = %d, want %d", got, maxBotBurstRefetches+1)
+	}
+
+	mu.Lock()
+	n := len(delivered)
+	mu.Unlock()
+	if n != 0 {
+		t.Fatalf("delivered %d message(s) after hitting refetch cap with pending revoke, want 0", n)
+	}
+
+	receiver.botBurstMu.Lock()
+	_, marked := receiver.dispatchedBotMsgs["refetch-cap-1"]
+	pending := len(receiver.pendingBotUpdates)
+	receiver.botBurstMu.Unlock()
+	if marked {
+		t.Fatal("dispatchedBotMsgs recorded refetch-cap-1 despite dropping stale burst at refetch limit")
+	}
+	if pending != 0 {
+		t.Fatalf("pendingBotUpdates len = %d, want 0", pending)
+	}
+}
+
+func TestBotBurst_QueuedUpdateAppliedOnFirstFetch500Fallback(t *testing.T) {
+	withFastBotBurstTimings(t, 120*time.Millisecond, 200*time.Millisecond)
+
+	waitFlushed := func(t *testing.T, p *Platform, id string, getCalls *atomic.Int32) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			p.botBurstMu.Lock()
+			inBurst := p.hasBotBurstItemLocked(id)
+			flushing := p.flushingBotMsgs[id]
+			p.botBurstMu.Unlock()
+			if getCalls.Load() >= 1 && !inBurst && flushing == 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s to flush", id)
+	}
+
+	t.Run("revoked_mention_while_queued_not_dispatched_on_500", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+		var getCalls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/queued-revoke-1" {
+				getCalls.Add(1)
+				http.Error(w, "upstream error", http.StatusInternalServerError)
+				return
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+		initial := botMessageEvent("queued-revoke-1", "<@200> initial draft with mention", mention200)
+		receiver.handleMessageCreate(sess, initial)
+
+		receiver.botBurstMu.Lock()
+		queued := receiver.hasBotBurstItemLocked("queued-revoke-1")
+		receiver.botBurstMu.Unlock()
+		if !queued {
+			t.Fatal("expected queued-revoke-1 to be in botBursts before update")
+		}
+
+		tEdit := time.Now().Add(100 * time.Millisecond)
+		revoked := botMessageEvent("queued-revoke-1", "mention revoked while queued")
+		revoked.EditedTimestamp = &tEdit
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: revoked.Message})
+
+		waitFlushed(t, receiver, "queued-revoke-1", &getCalls)
+		time.Sleep(60 * time.Millisecond)
+
+		mu.Lock()
+		n := len(delivered)
+		mu.Unlock()
+		if n != 0 {
+			t.Fatalf("delivered %d message(s) after queued revoke + REST 500, want 0", n)
+		}
+		receiver.botBurstMu.Lock()
+		_, marked := receiver.dispatchedBotMsgs["queued-revoke-1"]
+		receiver.botBurstMu.Unlock()
+		if marked {
+			t.Fatal("dispatchedBotMsgs recorded queued-revoke-1 despite revoked mention")
+		}
+	})
+
+	t.Run("newer_queued_update_beats_older_and_initial_on_500", func(t *testing.T) {
+		store := newFakeDiscordMessageStore()
+		base := store.handler(t, "100")
+		var getCalls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v9/channels/ch1/messages/queued-update-1" {
+				getCalls.Add(1)
+				http.Error(w, "upstream error", http.StatusInternalServerError)
+				return
+			}
+			base.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		sess := newTestDiscordSession(t, srv)
+
+		var mu sync.Mutex
+		var delivered []*core.Message
+		receiver := newTestBotReceiver(t, sess, &delivered, &mu)
+
+		t1 := time.Now().Add(100 * time.Millisecond)
+		t2 := time.Now().Add(200 * time.Millisecond)
+		mention200 := &discordgo.User{ID: "200", Bot: true}
+
+		initial := botMessageEvent("queued-update-1", "<@200> initial draft", mention200)
+		receiver.handleMessageCreate(sess, initial)
+
+		newer := botMessageEvent("queued-update-1", "<@200> updated queued body", mention200)
+		newer.EditedTimestamp = &t2
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: newer.Message})
+
+		older := botMessageEvent("queued-update-1", "<@200> stale queued body", mention200)
+		older.EditedTimestamp = &t1
+		receiver.handleMessageUpdate(sess, &discordgo.MessageUpdate{Message: older.Message})
+
+		waitDeliveredCount(t, &mu, &delivered, 1, 2*time.Second)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(delivered))
+		}
+		if delivered[0].Content != "【sender】updated queued body" {
+			t.Fatalf("Content = %q, want %q", delivered[0].Content, "【sender】updated queued body")
+		}
+	})
+}
