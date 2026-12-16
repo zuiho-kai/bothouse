@@ -4,7 +4,9 @@
 
 ## 配置
 
-使用 Node.js 24。将下面的 `im` 合并到本机的 `house.json`，把示例 ID 换成自己的数字 ID，`owner` 和 `role` 填服务中已有的用户和角色标识。只用一个平台时删掉另一个平台的配置。令牌在本地填写，配置文件放在仓库外并限制为仅本人可读。
+使用 Node.js 24。将下面的 `im` 合并到本机的 `house.json`，把示例 ID 换成自己的数字 ID。示例使用个人版默认用户 `me` 和小夏 `xia`，想与小雨聊天可将 `role` 改为 `yu`。已配置多个用户时，`owner` 填对应的用户标识。
+
+只用一个平台时删掉另一个平台的配置。`inboundToken` 至少 16 个字符，与用户和设备的访问码分别设置。令牌在本地填写，配置文件放在仓库外并限制为仅本人可读。
 
 ```json
 {
@@ -14,13 +16,13 @@
       "token": "<网关 HTTP API 访问令牌>",
       "inboundToken": "<本地上报密钥>",
       "bindings": {
-        "12345678": { "owner": "alice", "role": "assistant" }
+        "12345678": { "owner": "me", "role": "xia" }
       }
     },
     "telegram": {
       "token": "<BotFather 提供的机器人令牌>",
       "bindings": {
-        "987654321": { "owner": "alice", "role": "assistant" }
+        "987654321": { "owner": "me", "role": "xia" }
       }
     }
   }
@@ -50,4 +52,4 @@ node next/start.mjs --config "$HOME/bothouse-local/house.json"
 - 每条消息按平台、私聊 ID 和消息 ID 生成稳定标识。去重由主服务负责，返回空字符串时不回发。
 - 延迟结果复用 `{ platform, chatId, owner }`。发送前会再查绑定，账号移除或改绑其他用户后拒绝投递。回发地址不含令牌。适配器只在内存中维护 Telegram 轮询位置，不写聊天记录。
 - Telegram 每段至多 4096 个 UTF-16 代码单元，QQ 每段至多 2000 个。任一段发送失败即停止，不自动重发已投递的部分。
-- 可运行 `node --test next/test/im.test.mjs` 离线验证收发与权限边界。测试使用模拟 HTTP 响应，不需要真实账号、令牌或网关。
+- 可运行 `node --test next/test/im.test.mjs next/test/im-flow.test.mjs` 离线验证收发、桌宠追问、后台任务回传与用户隔离。测试使用本机临时服务和模拟网关，不需要真实账号、令牌或网关。
