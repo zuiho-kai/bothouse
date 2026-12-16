@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f4ec">
+  <title>桌宠 · 共栖</title>
+  <link rel="stylesheet" href="/pet.css">
+  <script type="module" src="/pet.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <nav aria-label="切换角色">
+        <button type="button" data-role="xia" aria-pressed="false" disabled>
+          <img src="/art/xia.svg" alt=""><span>小夏</span>
+        </button>
+        <button type="button" data-role="yu" aria-pressed="false" disabled>
+          <img src="/art/yu.svg" alt=""><span>小雨</span>
+        </button>
+      </nav>
+      <button type="button" id="voice" aria-pressed="false" aria-label="自动朗读" title="自动朗读新消息">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M11 4 5.5 9H2v6h3.5L11 20Z"/>
+          <path class="muted" d="m16 10 5 5m0-5-5 5"/>
+          <path class="sound" d="M15 8a5 5 0 0 1 0 8m3-11a9 9 0 0 1 0 14"/>
+        </svg>
+        <span>朗读</span>
+      </button>
+    </header>
+
+    <section class="scene" aria-label="桌宠">
+      <svg class="landscape" preserveAspectRatio="none" viewBox="0 0 360 150" aria-hidden="true">
+        <circle cx="65" cy="50" r="23" fill="#ffd7a0"/>
+        <path fill="#fffaf1" d="M9 63q0-8 10-8 5-16 22-5 13-2 15 13zm242-26q2-8 12-8 7-14 21-4 12-4 16 12z"/>
+        <path fill="#f2dbbb" d="M0 90Q44 65 106 96T243 95Q309 62 360 74V150H0Z"/>
+        <path fill="#bfd4b9" d="M0 106Q54 77 122 113T275 109Q321 80 360 88V150H0Z"/>
+        <path fill="#90b6a0" d="M0 110Q51 101 125 129L248 141Q311 104 360 103V150H0Z"/>
+        <g stroke="#578578" stroke-width="2" fill="#699785" stroke-linecap="round">
+          <path d="M16 134q10-30 5-55m0 20Q2 91 5 76q17 8 16 23m0 13q6-20 21-21-1 12-21 21"/>
+          <path d="M337 134q-2-31 4-65m-4 33q2-19 17-21-2 15-17 21m0 10q-8-21-21-21 3 14 21 21"/>
+        </g>
+        <path fill="#fff9da" d="M105 47q1 7 6 8-5 1-6 8-1-7-6-8 5-1 6-8m146 11q1 10 8 11-7 1-8 11-1-10-8-11 7-1 8-11"/>
+      </svg>
+      <img id="portrait" alt="" hidden>
+      <div class="status">
+        <span id="activity" role="status">正在连接…</span>
+        <button type="button" id="stop" title="停止朗读（Esc）" hidden>停止朗读</button>
+      </div>
+    </section>
+
+    <div class="conversation">
+      <div id="history" role="log" aria-label="聊天记录" aria-live="polite" tabindex="0"></div>
+      <button type="button" id="latest" hidden>查看新消息 ↓</button>
+    </div>
+    <p id="feedback" role="alert" hidden></p>
+    <form>
+      <textarea id="draft" aria-label="消息" placeholder="说点什么…" rows="1" disabled></textarea>
+      <button type="submit" id="send" aria-label="发送" title="发送（Enter）" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+      </button>
+    </form>
+  </main>
+</body>
+</html>
