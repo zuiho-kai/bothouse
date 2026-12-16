@@ -44,10 +44,7 @@ export function workCommand(work, { owner, role, source, text }, now) {
 
   let request
   if (cmd === '/盘点') request = { kind: 'inventory', device: arg || 'local' }
-  if (cmd === '/后台') {
-    const [device, model] = arg?.includes('/') ? arg.split(/\/(.*)/) : ['local', arg]
-    request = { kind: 'model', device, model, text: body }
-  }
+  if (cmd === '/后台') request = { kind: 'model', model: arg, text: body }
   if (cmd === '/协作') {
     const models = arg?.split('+') || []
     if (models.length !== 2 || !body) throw new UserError('试试“/协作 甲+乙 评估这个方案”。会使用三次模型调用。')

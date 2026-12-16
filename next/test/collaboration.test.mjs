@@ -18,6 +18,35 @@ const open = async (db, options = {}) => {
   return app
 }
 
+test('a private command can split the same brief across personal devices and return to the first lead', async () => {
+  using db = new DatabaseSync(':memory:')
+  const me = { devices: {
+    desk: { models:['draft'], token:'synthetic-desk-token' },
+    lab: { models:['draft'], token:'synthetic-lab-token' },
+  }}
+  const app = await compose(db, { users:{me} })
+  app.start()
+  const claim = device => app.accept({ owner:'me', device }, 'claim', {}).job
+  const finish = (device, job, result) => app.accept({owner:'me',device},'finish',{ ...job, result })
+  try {
+    const command = text => app.handle('me', 'chat', { role:'yu',text })
+    assert.match((await command('/协作 desk/draft+lab/draft 做出行计划')).reply, /汇总/)
+    const map = claim('desk'), schedule = claim('lab')
+    assert.ok(map && schedule)
+    assert.match(map.input.text, /方案/)
+    assert.match(schedule.input.text, /核对/)
+    finish('lab',schedule,'晚上有雨')
+    assert.equal(claim('desk'), null)
+    finish('desk',map,'沿湖骑车')
+    const lead = claim('desk')
+    assert.match(lead.input.text, /晚上有雨/)
+    assert.match(lead.input.text, /沿湖骑车/)
+    assert.equal(claim('lab'), null)
+    finish('desk',lead,'上午骑车')
+    assert.match(app.state('me').messages.at(-1).text,/上午骑车/)
+  } finally { await app.stop() }
+})
+
 test('a split brief hands off only the latest results to one lead, including across restarts', async t => {
   const db = new DatabaseSync(':memory:')
   let app = await open(db)

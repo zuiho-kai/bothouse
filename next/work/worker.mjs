@@ -99,7 +99,9 @@ if (import.meta.main) {
     const config = JSON.parse((await readFile(values.config, 'utf8')).replace(/^\uFEFF/, ''))
     if (!config.token || !config.workspace) throw new Error('请在 worker 配置中填写 token 和 workspace')
     config.configFile = resolve(values.config)
-    const lanes = [work(values.url, config, stop.signal)]
+    const parallel = config.parallel ?? 1
+    if (!Number.isSafeInteger(parallel) || parallel < 1 || parallel > 16) throw new Error('parallel 需要设置为 1 至 16 的整数')
+    const lanes = Array.from({ length: parallel }, () => work(values.url, config, stop.signal))
     if (Object.keys(config.models ?? {}).length) lanes.push(work(values.url, config, stop.signal, true))
     await Promise.all(lanes)
   } catch (error) {

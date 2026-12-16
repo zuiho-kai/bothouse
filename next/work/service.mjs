@@ -13,7 +13,12 @@ export function capabilities(profile) {
   return devices
 }
 
-function authorize(profile, { device = 'local', kind, text, action, model = '', readyAt }) {
+function authorize(profile, { device, kind, text, action, model = '', readyAt }) {
+  if (!device && kind === 'model') {
+    const remote = profile.chatModels.get(model)
+    if (remote?.type === 'device') ({ device, model } = remote)
+  }
+  device ??= 'local'
   const target = capabilities(profile).find(d => d.id === device)
   if (!target) throw new UserError('这台设备未绑定到你的账号', 403)
   if (kind === 'inventory') return { kind, device, input: {}, title: target.name + ' · 盘点工作目录' }
@@ -162,7 +167,7 @@ export function createWork({ profiles, queue, run, deliver }) {
         if (existing) return existing
         const parts = assignments(body, id, source, request => authorize(profiles.get(owner), request))
         const jobs = queue.createBatch(owner, parts.map(part => ({ ...part, role })))
-        if (jobs[0].device === 'local') setImmediate(() => pump(owner))
+        if (jobs.some(j => j.device === 'local')) setImmediate(() => pump(owner))
         return jobs[0]
       }
       const request = authorize(profiles.get(owner), body)

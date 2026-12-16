@@ -174,7 +174,7 @@ export function assignment(state, role, done) {
     if (kind === 'group') {
       const members = [...tasks].filter(([, input]) => input.value.trim())
         .map(([model, input]) => ({ model, focus: input.value }))
-      await submit({ role, kind, device: device.value, members, lead: lead.value, text: text.value })
+      await submit({ role, kind, members, lead: lead.value, text: text.value })
     } else {
       await Promise.all(selected.map(model =>
         submit({ role, kind, device: device.value, model, text: text.value, readyAt, action: action.value })))
@@ -199,6 +199,7 @@ export function assignment(state, role, done) {
   function chooseKind() {
     const k = kindField.value
     const reminder = k === 'reminder'
+    device.parentElement.hidden = k === 'group'
     text.parentElement.hidden = !['model','reminder','group'].includes(k)
     duties.hidden = lead.parentElement.hidden = k !== 'group'
     when.parentElement.hidden = !reminder
@@ -210,7 +211,7 @@ export function assignment(state, role, done) {
       inventory: '统计已授权目录顶层的普通文件和文件夹，不读取文件内容。',
       reminder: '小屋服务运行时会按时通知你。重启后会补上到期提醒。',
       action: '只运行设备事先开放的固定动作。',
-      model: '多选会并行处理相同委托。每个模型只拿到这段内容，各自返回结果。',
+      model: '多选会分别处理相同委托。每个模型只拿到这段内容，各自返回结果。',
       group: '为 2 至 4 个模型填写分工，留空表示不参与。每人只拿到共同目标和自己的部分。全部完成后，由指定模型再调用一次汇总结果和分歧。',
     }[k]
     cost()
@@ -226,12 +227,12 @@ export function assignment(state, role, done) {
     if (d.id === 'local') kinds.push(['reminder','定时提醒'])
     if (d.actions.length) kinds.push(['action','运行已配置的动作'])
     if (d.models.length) kinds.push(['model','交给模型处理'])
-    if (d.models.length >= 2) kinds.push(['group','多模型分工与汇总'])
+    if (state.chatModels.length >= 2) kinds.push(['group','多模型分工与汇总'])
     options(kindField, kinds)
     options(action, d.actions.map(a => [a,a]))
-    options(lead, d.models.map(m => [m,m]))
+    options(lead, state.chatModels.map(m => [m,m]))
     tasks.clear()
-    duties.replaceChildren(...d.models.map((m, i) => {
+    duties.replaceChildren(...state.chatModels.map((m, i) => {
       const label = el('label', m + ' 的分工')
       const input = el('input')
       input.maxLength = 250
