@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict'
+import { lstat, mkdtemp, unlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { start } from '../start.mjs'
+
+async function chat(house, text) {
+  const response = await fetch(house.url + '/api/chat', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'yu', text }),
+  })
+  assert.equal(response.status, 200)
+  return (await response.json()).reply
+}
+const state = async house => (await fetch(house.url + '/api/state')).json()
+
+test('explicit local reminders use the clock queue, confirm the date and make no model calls', async t => {
+  const local = (day, hour, minute, second = 0) => +new Date(2026, 11, day, hour, minute, second)
+  const config = { life: false, users: { me: { models: { fixture: {} }, defaultModel: 'fixture' } } }
+  let calls = 0
+  const house = await start({ port: 0, config, now: () => local(31, 12, 5), generate: () => { calls++; return 'chat' } })
+  t.after(() => house.close())
+  for (const [message, content, due, display] of [
+    ['10分钟后提醒我回电话', '回电话', local(31, 12, 15), '2026年12月31日 12:15'],
+    ['提醒我明天上午九点半开例会', '开例会', local(32, 9, 30), '2027年1月1日 09:30'],
+    ['今晚 20:30 提醒我发周报', '发周报', local(31, 20, 30), '2026年12月31日 20:30'],
+    ['2 小时后提醒我看邮件', '看邮件', local(31, 14, 5), '2026年12月31日 14:05'],
+    ['明天下午三点提醒我核对账单', '核对账单', local(32, 15, 0), '2027年1月1日 15:00'],
+    ['/提醒 10秒 保存文档', '保存文档', local(31, 12, 5, 10), '2026年12月31日 12:05:10'],
+  ]) {
+    const reply = await chat(house, message)
+    const [job] = (await state(house)).jobs
+    assert.equal(job?.device, 'clock', message)
+    assert.equal(job.input.text, content)
+    assert.equal(job.readyAt, due)
+    assert.ok(reply.includes(display) && reply.includes(content) && reply.includes(job.id.slice(0, 8)), reply)
+  }
+  for (const text of ['0分钟后提醒我出发', '-1秒后提醒我起床', '今天上午九点提醒我出发', '明天25:00提醒我开会',
+    '提醒我明天上午9:61开会', '提醒我明天上午9:30:60开会', '今晚 20:30 提醒我', '/提醒 0秒 工作']) {
+    assert.doesNotMatch(await chat(house, text), /编号|chat/)
+  }
+  const { jobs } = await state(house)
+  assert.equal(jobs.length, 6)
+  const phone = jobs.find(j => j.input.text === '回电话')
+  const code = phone.id.slice(0, 8)
+  const edit = await chat(house, '/改口 ' + code + ' 给客户回电话')
+  assert.match(edit, /12:15.*给客户回电话/)
+  assert.ok(edit.includes(code))
+  await chat(house, '/取消 ' + code)
+  assert.equal((await state(house)).jobs.find(j => j.id === phone.id).status, 'cancelled')
+  assert.equal(calls, 0)
+})
+
+test('quotes, questions, negations and requests for a plan cannot enqueue work', async t => {
+  const house = await start({ port: 0, config: { life: false } })
+  t.after(() => house.close())
+  for (const text of [
+    '“10分钟后提醒我回电话”', '> 10分钟后提醒我回电话', '翻译这句话：提醒我明天上午九点半开会',
+    '可以10分钟后提醒我回电话吗？', '10分钟后提醒我回电话可以吗', '提醒我明天上午九点半开会？',
+    '不要提醒我明天上午九点半开会', '10分钟后不要提醒我回电话', '10分钟后提醒我回电话，先别做',
+    '先给方案，10分钟后提醒我回电话', '提醒我明天上午九点开会，先给我一个方案',
+    '提醒我明天九点半开会的英文怎么说', '10分钟后提醒我回电话是不是太晚了',
+    '10分钟后提醒我看邮件，等我确认', '10分钟后提醒我回电话，先不执行',
+    '明天上午九点给我发邮件', '10分钟后帮我安排两个人汇总',
+  ]) {
+    await chat(house, text)
+    assert.deepEqual((await state(house)).jobs, [], text)
+  }
+})
+
+test('a persisted reminder fires once on the timer after restart, never before its deadline', async t => {
+  const data = await mkdtemp(join(tmpdir(), 'bothouse-reminder-'))
+  let now = +new Date(2026, 11, 16, 23, 58)
+  const open = () => start({ data, port: 0, config: { life: false }, now: () => now })
+  let house = await open()
+  t.after(async () => {
+    await house.close()
+    const file = join(data, 'house.sqlite')
+    assert.ok((await lstat(file)).isFile())
+    t.diagnostic('Removing temporary reminder database ' + file)
+    await unlink(file)
+  })
+  const reply = await chat(house, '2分钟后提醒我核对合同')
+  assert.match(reply, /2026年12月17日 00:00/)
+  await house.close()
+  now += 119999
+  house = await open()
+  assert.equal((await state(house)).jobs[0].status, 'queued')
+  now++
+  await t.waitFor(async () => assert.equal((await state(house)).jobs[0].status, 'done'), { timeout: 4000 })
+  await house.close()
+  house = await open()
+  const notices = (await state(house)).messages.filter(m => m.from === 'notice')
+  assert.deepEqual(notices.map(m => m.text), ['到时间了，核对合同'])
+})

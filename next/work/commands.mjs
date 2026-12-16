@@ -1,12 +1,14 @@
 import { UserError } from '../input.mjs'
 import { report } from './service.mjs'
+import { confirmation, parseReminder } from './reminders.mjs'
 
 const states = { queued: '等待中', running: '正在执行', cancelled: '已取消', interrupted: '设备失联', done: '已完成', failed: '未完成' }
 export const instructions = [
   '/盘点 [设备名]  查看获准目录的文件清单',
   '/后台 模型名 任务内容  也可以用 设备名/模型名',
   '/协作 模型甲+模型乙 任务内容  分头给方案和复核，甲再汇总',
-  '/提醒 10分钟 休息一下',
+  '提醒我明天上午九点半开例会',
+  '/提醒 10分钟 回电话',
   '/进度  查看任务编号和进展',
   '/结果 编号  读取最近一次实际回执',
   '/改口 编号 新内容  修改模型任务或提醒',
@@ -19,13 +21,15 @@ export const instructions = [
   '/忘记 主题  移除约定',
 ].join('\n')
 
-// Only explicit commands can change a job. A quoted message is not authority.
+// Only explicit reminders can create a job without a slash command.
 export function workCommand(work, { owner, role, source, text }, now) {
   if (text === '/帮助') return instructions
   if (text === '/进度' || /^(任务进度|进度呢|后台怎么样了|刚才的任务怎么样了|任务做完了吗|查一下进度|做完了吗|现在进度如何)[？?]?$/.test(text)) {
     const jobs = work.list(owner, 6)
     return jobs.map(j => [j.id.slice(0, 8), states[j.status], j.title].join(' · ')).join('\n') || '目前没有委托。'
   }
+  const reminder = parseReminder(text, now)
+  if (reminder) return confirmation(work.submit(owner, role, { kind: 'reminder', ...reminder }, source))
   if (!text.startsWith('/')) return
   const [cmd, arg, ...tail] = text.split(/\s+/)
   const body = tail.join(' ')
@@ -39,6 +43,7 @@ export function workCommand(work, { owner, role, source, text }, now) {
     }
     if (!['model', 'reminder'].includes(job.kind)) throw new UserError('这项工作没有可修改的文本。')
     const updated = work.change(owner, job.id, 'revise', { text: body })
+    if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
     return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
   }
 
@@ -52,12 +57,6 @@ export function workCommand(work, { owner, role, source, text }, now) {
       { model: models[0], focus: '提出可执行方案和取舍' },
       { model: models[1], focus: '独立核对约束，查找反例与验证办法' },
     ] }
-  }
-  if (cmd === '/提醒') {
-    const match = arg?.match(/^([1-9]\d{0,5})(秒|分钟|小时)$/u)
-    if (!match || !body) throw new UserError('试试“/提醒 10分钟 休息一下”。')
-    const delay = Number(match[1]) * ({ '秒': 1000, '分钟': 60000, '小时': 3600000 })[match[2]]
-    request = { kind: 'reminder', readyAt: now() + delay, text: body }
   }
   if (!request) return
   const job = work.submit(owner, role, request, source)
