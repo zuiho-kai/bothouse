@@ -5,10 +5,11 @@ const { chromium } = require('playwright')
 
 test('a crowded notebook cannot push chat off screen or prevent a shared memory', async t => {
   const { start } = await import('../start.mjs')
+  const browser = await chromium.launch({ channel:'chrome', headless:true })
+  // Close the polling tab and Chrome's preconnected sockets before draining HTTP.
+  t.after(() => browser.close())
   const house = await start({ port:0 })
   t.after(() => house.close())
-  const browser = await chromium.launch({ channel:'chrome', headless:true })
-  t.after(() => browser.close())
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
