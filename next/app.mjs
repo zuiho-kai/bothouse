@@ -33,6 +33,8 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   const deliveries = new Set()
 
   function deliver(job, text = report(job), kind = 'receipt') {
+    // Replies already live in the room. Do not copy them into each private chat.
+    if (job.source.round) return
     const first = home.say(job.owner, job.role, 'notice', text, {
       channel: 'job', ref: kind + ':' + job.id + ':' + job.revision,
     })
@@ -70,15 +72,16 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     })
   }
 
-  function state(owner, role) {
+  function state(owner, role, view) {
     const profile = profiles.get(owner)
     const roles = home.roles(owner, role != null)
+    const chat = { owner, messages:home.messages(owner,role), alerts:home.alerts(owner), defaultModel:profile.defaultModel || '' }
+    if (view==='pet') return { ...chat, roles:roles.map(({id,name,avatar})=>({id,name,avatar})) }
     const jobs = work.list(owner, 80).map(({ source, owner, ...j }) => ({
-      ...j, group: source.group?.summaryId, references: source.references, round: source.round,
+      ...j, group: source.group?.summaryId, references: source.references, round: source.round, topic: source.topic,
     }))
     return {
-      owner, roles, jobs, messages: home.messages(owner, role), alerts: home.alerts(owner), events: home.events(owner),
-      devices: capabilities(profile), defaultModel: profile.defaultModel || '',
+      ...chat, roles, jobs, events: home.events(owner), devices: capabilities(profile),
       chatModels: [...profile.chatModels.keys()], localAI,
       documents: library.list(owner),
       channels: Object.entries(config.im ?? {}).filter(([, im]) =>
@@ -146,8 +149,9 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   return {
     auth, state, handle, readStage: stage.read, avatar: home.avatar,
     accept: (binding, op, body) => body.foreground ? turns.accept(binding, op, body) : work.accept(binding, op, body),
-    tag(owner, role) {
+    tag(owner, role, view) {
       if (role != null) home.role(owner, role)
+      if (view==='pet') return '"pet-' + home.version(owner) + '-' + role + '"'
       return '"' + home.version(owner) + '-' + queue.cursor(owner) + '-' + (role ?? '') + '"'
     },
     onebot: event => im.onebot(event),

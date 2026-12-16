@@ -22,6 +22,8 @@ export function editFromText(text, previousKeys, getFact) {
 
   const statement = text.replace(/[。！!]$/u, '')
   if (/是不是|是否|多少|什么|哪|几|(?:吗|呢|对吧|好不好|行不行)$/u.test(statement)) return
+  // A request to send a rewrite or ask for approval is not itself a decision.
+  if (/发给?我|发给他|转发|请先|先问|先确认|等我|问过|再决定|别改|不要改/u.test(statement)) return
   const forget = statement.match(/^请?忘记(?:我的)?([\p{L}\p{N}]{1,64}?)吧?$/u)
   if (forget) return { forget: forget[1] }
   const save = statement.match(/^请?记住(?:我的)?([\p{L}\p{N}]{1,64}?)是([\p{L}\p{N}]+)$/u)
@@ -29,7 +31,7 @@ export function editFromText(text, previousKeys, getFact) {
   const change = statement.match(/^请?把(?:我的)?([\p{L}\p{N}]{1,64}?)改成([\p{L}\p{N}]+?)(吧)?$/u)
   if (change) {
     const [, key, value, particle] = change
-    if (/(?:[语文]|[大小]写|格式|语气|风格|[长短]句)(?:版|表达)?(?:后?发给我)?$/u.test(value)) return
+    if (/(?:[语文]|[大小]写|格式|语气|风格|[长短]句)(?:版|表达)?$/u.test(value)) return
     if (particle) return { edits: [{ key, value, existing: true }] }
     // A plain 把…改成… can also be a rewrite. Only resolve a known, exact subject.
     const prior = getFact(key)

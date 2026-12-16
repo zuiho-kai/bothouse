@@ -4,7 +4,7 @@ import { action, avatar, heading, stamp, toast } from './ui.mjs'
 // Share the complete conversation when it fits. For long replies keep both
 // the premise and the conclusion, redistributing spare space from short ones.
 function excerpt(state, jobs, limit) {
-  const parts = [jobs[0].input.text, ...jobs.map(j=>state.roles.find(r=>r.id===j.role).name + '：' + j.result)]
+  const parts = [jobs[0].topic ?? jobs[0].input.text, ...jobs.map(j=>state.roles.find(r=>r.id===j.role).name + '：' + j.result)]
   let budget = limit - parts.length + 1
   const order = parts.map((_,i)=>i).sort((a,b)=>parts[a].length-parts[b].length)
   let shortened = false
@@ -28,7 +28,7 @@ export function gatherForm(ctx, earlier = []) {
   const speakers = () => [...selected].filter(([,choice])=>choice.value).map(([role,choice])=>({role,model:choice.value}))
   const requestId = crypto.randomUUID()
   const box = form('一起聊', '邀请', async () => {
-    await request('gather',{requestId,text:prompt.value,speakers:speakers()})
+    await request('gather',{requestId,text:prompt.value,previous:previous?.value.trim(),speakers:speakers()})
     await refresh()
     $('.discussion')?.scrollIntoView({block:'nearest'})
   })
@@ -37,13 +37,16 @@ export function gatherForm(ctx, earlier = []) {
   prompt.maxLength = 1200
   prompt.rows = 4
   prompt.placeholder = '比如，周六一起去海边，你们各想带什么？'
+  let previous
   if (earlier.length) {
     const prior = excerpt(state,earlier,1200)
-    prompt.value = prior.note
+    prompt.placeholder = '接下来想问大家什么？'
+    previous = field('上一轮内容（可删改）','textarea',prior.note)
+    previous.maxLength = 1200
+    previous.rows = 5
     if (prior.shortened) box.append(el('small','上一轮超过 1200 字，已标出节选。请核对或改写后再邀请。','warning'))
-    box.append(el('small','这里是上一轮的内容。可删改或追加这一轮的问题。'))
   }
-  box.append(el('p','邀请 2 到 4 位角色，每位回复一次。各自的模型只收到上面的话题和本人的角色设定。私聊和私人记忆不会带入。'))
+  box.append(el('p','邀请 2 到 4 位角色，每位回复一次。模型只收到上面填写的内容和各自的角色设定。私聊和私人记忆不会带入。'))
   const choices = el('div',undefined,'invite-list')
   const roles = [person,...state.roles.filter(r=>r.id!==person.id)]
   for (const [i,r] of roles.entries()) {
@@ -75,7 +78,7 @@ export function discussion(ctx, jobs) {
   const start = jobs[0]
   const actions = el('div',undefined,'controls')
   const people = jobs.map(j=>state.roles.find(r=>r.id===j.role))
-  box.append(heading(start.input.text,el('small',stamp(start.createdAt))))
+  box.append(heading(start.topic ?? start.input.text,el('small',stamp(start.createdAt))))
   for (const [i,j] of jobs.entries()) {
     const line = button('',()=>navigate('jobs',j.id),'room-answer')
     const block = el('div')

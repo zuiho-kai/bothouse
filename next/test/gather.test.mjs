@@ -40,7 +40,7 @@ test('one explicit room question makes one call per speaker, with no private con
   const { jobs, facts, messages } = app.state('a')
   assert.equal(jobs.length,2)
   assert.ok(jobs.every(j=>j.round==='spring'))
-  assert.equal(messages.filter(m=>m.from==='notice').length,2)
+  assert.equal(messages.filter(m=>m.from==='notice').length,0, 'room replies stay out of private chats')
   assert.equal(facts.yu.length,0)
   assert.equal(facts.xia.length,1)
 })

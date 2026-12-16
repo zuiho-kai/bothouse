@@ -1,7 +1,18 @@
-import { $, el, button, field, form, invite, request } from './forms.mjs'
+import { $, el, button, field, form, invite, options, request } from './forms.mjs'
 import { action, avatar, copy, heading, icon, row, stamp, toast } from './ui.mjs'
 import { ongoing, taskRow } from './work-view.mjs'
 import { discussion, gatherForm } from './gather-view.mjs'
+
+let light = 'auto'
+export function lightStudio(scene) {
+  const hour = new Date().getHours()
+  const day = light==='auto' ? hour>=6 && hour<18 : light==='day'
+  const image = scene.querySelector('img')
+  const source = day ? '/art/day.webp' : '/art/studio.webp'
+  if (image.getAttribute('src')===source) return
+  image.src = source
+  image.alt = (day ? '白天' : '夜晚') + '的书房连着客厅和窗边的休息区'
+}
 
 function activeJobs(state) {
   return state.jobs.filter(j => ongoing(j) && j.kind!=='reminder')
@@ -29,6 +40,9 @@ export function showCompanions(host,{state,select,navigate}) {
 
 export function showSpace(page, ctx) {
   const { state, person, navigate, select, refresh } = ctx
+  const last = page.querySelector('.residents')
+  const position = last?.scrollTop || 0
+  const prior = last?.querySelector('[aria-pressed="true"]')?.dataset.role
   const busy = activeJobs(state)
   const notes = () => invite(state,person.id,async () => { await refresh(); toast('已加入共同记录') })
   const occupants = el('div',undefined,'residents')
@@ -38,6 +52,7 @@ export function showSpace(page, ctx) {
     const what = task ? headline(task) + ' · ' + task.title
       : latest ? '上次 · ' + latest.text : '日常 · ' + r.hobby
     const item = row(r.name,what,avatar(r),()=>select(r.id,'space'))
+    item.dataset.role = r.id
     item.setAttribute('aria-pressed',String(person.id===r.id))
     item.append(icon('chevron'))
     occupants.append(item)
@@ -47,19 +62,28 @@ export function showSpace(page, ctx) {
     navigate('jobs', (busy[0] || state.jobs[0]).id)
   }
   const scene = el('div',undefined,'studio')
-  const art = el('img')
-  art.src = '/art/studio.webp'
-  art.alt = '夜晚的书房连着客厅和窗边的休息区'
-  scene.append(art)
-  const guest = state.roles.find(r=>r.id===person.id && !['xia','yu'].includes(r.id)) ??
-    state.roles.findLast(r=>!['xia','yu'].includes(r.id))
-  for (const r of [state.roles.find(r=>r.id==='xia'),state.roles.find(r=>r.id==='yu'),guest].filter(Boolean)) {
-    const id = r===guest ? 'sofa' : r.id
-    const spot = button('',()=>select(r.id),'hotspot seat ' + id)
+  const mode = el('select',undefined,'room-light')
+  mode.setAttribute('aria-label','房间光线')
+  options(mode,[['auto','随时间'],['day','日景'],['night','夜景']])
+  mode.value = light
+  mode.onchange = () => { light = mode.value; lightStudio(scene) }
+  scene.append(el('img'),mode)
+  lightStudio(scene)
+  const { builtIn, guests = [] } = Object.groupBy(state.roles,r=>['xia','yu'].includes(r.id)?'builtIn':'guests')
+  const seats = guests.slice(-2)
+  if (guests.includes(person) && !seats.includes(person)) seats[0] = person
+  const sofa = el('div',undefined,'sofa-seats')
+  for (const r of [...builtIn,...seats]) {
+    const guest = seats.includes(r)
+    const spot = button('',()=>select(r.id),'hotspot seat ' + (guest?'sofa':r.id))
     spot.setAttribute('aria-label','和' + r.name + '对话')
+    spot.title = r.name
     spot.append(avatar(r),el('span',r.name))
-    scene.append(spot)
+    if (busy.some(j=>j.role===r.id)) spot.classList.add('busy')
+    if (guest) sofa.append(spot)
+    else scene.append(spot)
   }
+  if (seats.length) scene.append(sofa)
   const cup = state.events.find(e=>e.kind==='tea' || e.kind==='routine')
   if (cup) scene.append(action('cup','饮品',()=>{
     form('留在桌上的饮品','关闭').append(el('p',cup.text),el('small',stamp(cup.at)))
@@ -109,6 +133,13 @@ export function showSpace(page, ctx) {
     log.append(entry)
   }
   page.replaceChildren(design,log)
+  occupants.scrollTop = position
+  if (person.id!==prior) {
+    const current = occupants.querySelector('[aria-pressed="true"]')
+    const top = current.getBoundingClientRect().top - occupants.getBoundingClientRect().top
+    if (top<0 || top+current.offsetHeight>occupants.clientHeight)
+      occupants.scrollTop += top - (occupants.clientHeight-current.offsetHeight)/2
+  }
 }
 
 export function connectionPanel(ctx) {

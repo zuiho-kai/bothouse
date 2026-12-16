@@ -32,6 +32,10 @@ export function mentionsKey(query, key) {
   return keyQuery(normalize(query)).mentions(key)
 }
 
+export function mentionsValue(text, value) {
+  return matches(normalize(text), value)
+}
+
 // A retrieved record is reusable only when its value made it into the visible reply.
 export function pendingFacts(facts, history) {
   if (!facts.length) return []

@@ -39,14 +39,16 @@ export function createHttp(app, { publicOrigin } = {}) {
         if (route === '/stage') return json(app.readStage(new URL(req.url, 'http://localhost').searchParams.get('stage')))
         if (route === '/api/state') {
           const owner = app.auth.identify(req)
-          const role = new URL(req.url, 'http://localhost').searchParams.get('role')
-          const tag = app.tag(owner, role)
+          const params = new URL(req.url, 'http://localhost').searchParams
+          const view = params.get('view')
+          const role = params.get('role') ?? (view==='pet' ? 'xia' : null)
+          const tag = app.tag(owner, role, view)
           res.setHeader('ETag', tag)
           if (req.headers['if-none-match'] === tag) {
             res.statusCode = 304
             return res.end()
           }
-          return json(app.state(owner, role))
+          return json(app.state(owner, role, view))
         }
         if (route.startsWith('/api/avatar/')) {
           const image = app.avatar(app.auth.identify(req), route.slice('/api/avatar/'.length))
@@ -58,6 +60,7 @@ export function createHttp(app, { publicOrigin } = {}) {
         const path = aliases.get(route) || route.slice(1)
         if (!/^(art\/)?[a-z0-9-]+\.(html|css|mjs|svg|webp)$/.test(path)) throw new UserError('没有这个页面', 404)
         const data = await readFile(new URL('./web/' + path, import.meta.url))
+        if (path.startsWith('art/')) res.setHeader('Cache-Control', 'public, max-age=3600')
         res.setHeader('Content-Type', mime[path.split('.').at(-1)] + '; charset=utf-8')
         return res.end(data)
       }

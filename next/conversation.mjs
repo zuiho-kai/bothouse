@@ -1,5 +1,5 @@
 import { field, UserError } from './input.mjs'
-import { pendingFacts, mentionsKey } from './knowledge/memory.mjs'
+import { pendingFacts, mentionsKey, mentionsValue } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
 import { citations, transforming } from './knowledge/lookup.mjs'
@@ -92,7 +92,7 @@ export function createConversation({ home, memory, work, lookup, library, genera
         // A private agreement is a distinct source. Never re-inject an old value
         // into the source-only model call or quietly overwrite the agreement.
         const notes = focus && !raw ? memory.recall(owner,role,focus.query)
-          .filter(f=>mentionsKey(focus.query,f.key) && !items.every(item=>item.text.includes(f.value))) : []
+          .filter(f=>mentionsKey(focus.query,f.key) && !items.every(item=>mentionsValue(item.text,f.value))) : []
         const extra = notes.length ? '\n\n另有个人约定，请对照核实。\n' +
           notes.map(f=>f.key + ' · ' + f.value + '（v' + f.version + '）').join('\n') : ''
         return answer(result + extra + '\n\n' + label + '\n' + citations(items), false, items)

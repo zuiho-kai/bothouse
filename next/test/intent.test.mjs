@@ -97,6 +97,7 @@ test('a plain change resolves the exact local key once and leaves rewrite reques
   const get = t.mock.fn(key => key === prior.key ? prior : undefined)
   const edit = text => editFromText(text, assert.fail, get)
   for (const text of ['把集合地点改成英文。', '把集合地点改成大写', '把集合地点改成英文版发给我',
+    '把集合地点改成英文发我。', '把集合地点改成东门前先问我。', '把集合地点改成南门等我确认',
     '把下文改成短句', '把集合地点改成东门吗？', '把“集合地点”改成东门。']) {
     assert.equal(edit(text), undefined)
   }

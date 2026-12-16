@@ -66,7 +66,7 @@ function mount() {
   const sending = new Set()
   const errors = new Map()
   let requested = new URLSearchParams(location.search).get('role') || 'xia'
-  let pollState = createStatePoll()
+  let pollState = createStatePoll(fetch, 'pet')
   let state
   let role
   let displayed = []
@@ -290,7 +290,7 @@ function mount() {
           window.history.replaceState(null, '', '?role=' + encodeURIComponent(member.id))
           showRole(state.roles.find(item => item.id===member.id))
           // The new conversation needs a body even if the server still uses one account-wide ETag.
-          pollState = createStatePoll()
+          pollState = createStatePoll(fetch, 'pet')
           refresh()
         }
       }

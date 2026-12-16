@@ -6,6 +6,27 @@ import { createHome } from '../home.mjs'
 import { start } from '../start.mjs'
 import { createStatePoll } from '../web/state.mjs'
 
+test('the desktop assistant never pulls the work queue, gallery, model configuration or knowledge library', async t => {
+  const house = await start({ port:0, config:{life:false} })
+  t.after(()=>house.close())
+  const fetchState = (url,opts)=>fetch(house.url+url,opts)
+  const pet = createStatePoll(fetchState,'pet')
+  const send = (path,body)=>fetch(house.url+'/api/'+path, {
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:'xia',...body}),
+  })
+  await send('save-document',{name:'项目.md',text:'不在小窗返回的正文'})
+  await send('remember',{key:'编号',value:'不在小窗返回的约定'})
+  const initial = await pet('xia')
+  assert.deepEqual(Object.keys(initial.data).sort(),['alerts','defaultModel','messages','owner','roles'])
+  assert.deepEqual(Object.keys(initial.data.roles[0]).sort(), ['avatar','id','name'])
+  const task = await (await send('jobs',{kind:'reminder',text:'开窗',readyAt:Date.now()+600_000})).json()
+  assert.equal((await pet('xia')).status,304)
+  const full = await (await fetchState('/api/state?role=xia')).json()
+  assert.equal(full.jobs[0].id,task.id)
+  await send('chat',{text:'你好'})
+  assert.match((await pet('xia')).data.messages.at(-1).text,/小夏/)
+})
+
 test('polls revalidate only the current owner and react to work and memory without chat traffic', async t => {
   const a = 'synthetic-key-for-alice', b = 'synthetic-key-for-bob', pc = 'synthetic-key-for-worker'
   const house = await start({ port: 0, config: {

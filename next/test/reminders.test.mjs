@@ -73,6 +73,27 @@ test('short edits reschedule one reminder and a named cancellation never stops a
   assert.equal(jobs.find(j=>j.input.text==='带钥匙').status,'cancelled')
 })
 
+test('changing just the time keeps the subject, original identity and a single delivery', async t => {
+  let now = +new Date(2026, 11, 16, 18)
+  const house = await start({ port:0, now:()=>now, config:{ life:false } })
+  t.after(()=>house.close())
+  await chat(house,'2分钟后提醒我开窗')
+  const [first] = (await state(house)).jobs
+  assert.match(await chat(house,'改成一分钟后'),/第 2 版.*18:01.*「开窗」/)
+  assert.match(await chat(house,'把刚才的提醒改成明早九点吧。'),/第 3 版.*09:00.*「开窗」/)
+  assert.match(await chat(house,'/改口 ' + first.id.slice(0,8) + ' 一分钟后'),/第 4 版.*18:01.*「开窗」/)
+  await chat(house,'改成半小时后吗？')
+  await chat(house,'30秒后提醒我拿快递')
+  assert.match(await chat(house,'改成半小时后'),/有多项提醒/)
+  const jobs = (await state(house)).jobs
+  assert.equal(jobs.length,2)
+  assert.equal(jobs.find(j=>j.id===first.id).readyAt,now+60_000)
+  now += 120_000
+  await t.waitFor(async () => assert.equal((await state(house)).jobs.filter(j=>j.status==='done').length,2), { timeout:4000 })
+  const inbox = (await state(house)).messages.filter(m=>m.from==='notice')
+  assert.equal(inbox.filter(m=>m.text.includes('开窗')).length,1)
+})
+
 test('quotes, questions, negations and requests for a plan cannot enqueue work', async t => {
   const house = await start({ port: 0, config: { life: false } })
   t.after(() => house.close())

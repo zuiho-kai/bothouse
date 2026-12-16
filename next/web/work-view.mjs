@@ -85,8 +85,7 @@ function taskDetail(job,ctx) {
     pane.append(el('h3','汇总依据'))
     for (const ref of job.references) {
       const title = ref.model + ' · ' + ref.id.slice(0,8) + ' v' + ref.revision
-      pane.append(state.jobs.some(item => item.id === ref.id)
-        ? action('file',title, () => navigate('jobs',ref.id),'ghost') : el('p',title))
+      pane.append(action('file',title, () => openReceipt(ctx,ref),'ghost'))
     }
   }
   const buttons = el('div',undefined,'controls')

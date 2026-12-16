@@ -30,9 +30,12 @@ test('short follow-ups reuse the private subject and reread the current document
   assert.match(await chat('版本呢？'), /版本是 3\.1/)
   assert.match(await chat('那端口呢？'), /8123/)
   assert.match(await chat('那现在用哪个版本？'), /版本是 3\.1/)
+  assert.match(await chat('现在用哪个版本？'), /版本是 3\.1/)
   assert.match(await chat('最新版本呢？'), /版本是 3\.1/)
   assert.match(await chat('最新价格呢？'), /没有匹配/)
   assert.deepEqual(queries, [])
+  assert.match(await chat('那今天美元汇率是多少？'), /模拟摘要/)
+  assert.deepEqual(queries, ['那今天美元汇率是多少？'])
 })
 
 test('polite questions keep subject and attribute while missing private facts stay local', async t => {

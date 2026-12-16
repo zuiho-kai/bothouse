@@ -5,7 +5,7 @@ import { createStatePoll } from './state.mjs'
 import { greeting, renderChat } from './chat-view.mjs'
 import { ongoing, recentTasks, showTasks } from './work-view.mjs'
 import { documentForm, recentDocuments, showLibrary } from './library-view.mjs'
-import { connectionPanel, showSpace, showCompanions } from './space-view.mjs'
+import { connectionPanel, lightStudio, showSpace, showCompanions } from './space-view.mjs'
 
 const pollState = createStatePoll()
 const pages = { home:'工作台', jobs:'任务', library:'知识库', memory:'角色记忆', space:'共居空间', chat:'对话' }
@@ -162,7 +162,10 @@ async function refresh(force=false) {
   }
   if (status!==304 && !data) throw new Error('未能连接服务')
   connection(true)
-  if (status===304) return
+  if (status===304) {
+    if (screen==='space') lightStudio($('.studio'))
+    return
+  }
   const before = state
   if (before && before.owner!==data.owner) return location.reload()
   state=data
@@ -175,6 +178,12 @@ async function refresh(force=false) {
     return openRoute()
   }
   const last = before.alerts.at(-1)?.id || 0
+  if (screen!=='space') {
+    const completed = state.jobs.find(j=>j.round && j.status==='done' &&
+      !before.jobs.some(prev=>prev.id===j.id && prev.status==='done'))
+    if (completed && !state.jobs.some(j=>j.round===completed.round && ongoing(j)))
+      toast('共居空间有新回复，点「共居空间」查看。')
+  }
   for (const item of state.alerts) {
     if (item.id <= last) continue
     if (item.role!==selected || screen!=='chat') unread.add(item.role)

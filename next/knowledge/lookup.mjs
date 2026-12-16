@@ -15,6 +15,19 @@ function fresh(text) {
 }
 export const transforming = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[把将].*)?(?:翻译|润色|改写|写一句|改成|转成|转为|转大写|转小写|复述|校对|(?:please\s+)?(?:translate|rewrite))/is
 
+function followsLocalTopic(text) {
+  if (text.length > 48 || weather.test(text)) return false
+  // Only attribute-only questions inherit a private subject when the alternative
+  // is a fresh public search. A named subject (e.g. 美元汇率) starts a new query.
+  if (changing.test(text)) {
+    const attribute = text.replace(/^(?:那(?:么)?)?它?(?:现在|目前|当前|最新)?的?/, '')
+      .replace(/^(?:在?用的?|是)?(?:什么|哪一?个|多少)?/, '')
+      .replace(/(?:是?多少|是?什么|如何|怎么样|呢|吗)?[？?]?$/, '')
+    return /^(版本|价格|报价|进展|动态|公告|发布|变动)$/.test(attribute)
+  }
+  return /^那/.test(text) && /呢|多少|什么|哪|[？?]$/u.test(text) || /^[\p{Script=Han}a-zA-Z]{1,12}呢[？?]?$/u.test(text)
+}
+
 // The operator opts each person into folders and search separately. A failed private
 // lookup never becomes a web query. Neither path receives a transcript or a persona.
 export function createLookup({ knowledge, search }, searchWeb, { library, owner } = {}) {
@@ -28,8 +41,7 @@ export function createLookup({ knowledge, search }, searchWeb, { library, owner 
     let topic = library?.matchTopic(owner, normalized) ?? topics.find(name => normalized.includes(name))
     // Follow a local subject for one immediate question. Never reuse the answer
     // or turn a private follow-up into a web search.
-    if (previous && !topic && !ask && !weather.test(text) && text.length <= 48 &&
-        (/^那/.test(text) && /呢|多少|什么|哪|[？?]$/u.test(text) || /^[\p{Script=Han}a-zA-Z]{1,12}呢[？?]?$/u.test(text))) {
+    if (previous && !topic && !ask && followsLocalTopic(text)) {
       topic = previous.topic
       const follow = text.replace(/^那(?:么)?/, '').replace(/呢[？?]?$/, '')
       query = /^(?:现在|目前|当前)?$/.test(follow) ? previous.query : topic + ' ' + follow

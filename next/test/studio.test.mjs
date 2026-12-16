@@ -43,6 +43,8 @@ test('a private agreement and a conflicting current source are visible without s
   await app.handle('me','save-document',{name:'星湖.md',text:'端口是 8123'})
   const ask = async role => (await app.handle('me','chat',{ role, text:'星湖的端口是多少？' })).reply
   assert.match(await ask('yu'), /8123[\s\S]*约定[\s\S]*9345/)
+  await app.handle('me','remember',{role:'yu', key:'星湖端口', value:'812'})
+  assert.match(await ask('yu'), /8123[\s\S]*约定[\s\S]*812（v/)
   assert.doesNotMatch(await ask('xia'), /9345/)
 })
 

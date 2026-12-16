@@ -45,20 +45,32 @@ export function parseReminder(message, now) {
   const [before, after, extra] = message.replace(/^(?:请|麻烦你)\s*/u, '').split('提醒我')
   if (extra !== undefined) return
   const prefix = before.trim().replace(/[,，]$/u, '').trim()
-  const when = (prefix || after.trim()).replace(/^(今|明)(早|晚)/u, '$1天$2上')
+  const parsed = readTime(prefix || after.trim(), now)
+  if (!parsed) return
+  const { readyAt, rest } = parsed
+  if (prefix && rest) return
+  const text = prefix ? after.trim().replace(/^[,，]\s*/u, '') : rest
+  if (!text) throw new UserError('请补充要提醒你的内容。')
+  return { readyAt, text }
+}
+
+export function rescheduleAt(text, now) {
+  const parsed = readTime(text.replace(/吧?[。！!]?$/u, ''), now)
+  if (parsed && !parsed.rest) return parsed.readyAt
+}
+
+function readTime(raw, now) {
+  const when = raw.replace(/^(今|明)(早|晚)/u, '$1天$2上')
   const duration = when.match(/^(-?[\d零一二两三四五六七八九十半]+)\s*(秒|分钟|个?小时)\s*后/u)
   const time = duration || when.match(/^(今天|明天|后天)?\s*(凌晨|早上|上午|中午|下午|晚上)?\s*([\d零一二两三四五六七八九十]+)\s*(?:[:：](\d+)|点(?:钟|(半|一刻|三刻|\d+分?|[零一二两三四五六七八九十]+分))?)/u)
   if (!time) return
   const rest = when.slice(time[0].length).trim().replace(/^[,，]\s*/u, '')
   if (/^[:：]/u.test(rest)) throw new UserError(invalid)
-  if (prefix && rest) return
-  const text = prefix ? after.trim().replace(/^[,，]\s*/u, '') : rest
-  if (!text) throw new UserError('请补充要提醒你的内容。')
-  if (!duration) return { readyAt: localTime(time, now()), text }
+  if (!duration) return { readyAt: localTime(time, now()), rest }
   const unit = duration[2].replace('个', '')
   const amount = duration[1] === '半' && unit === '小时' ? 0.5 : number(duration[1])
   if (!(amount > 0 && amount <= 999999)) throw new UserError(invalid)
-  return { readyAt: now() + amount * units[unit], text }
+  return { readyAt: now() + amount * units[unit], rest }
 }
 
 export function confirmation(job) {
