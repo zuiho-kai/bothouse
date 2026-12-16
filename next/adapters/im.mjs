@@ -1,4 +1,4 @@
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 
 function privateBindings(platform, settings) {
   const entries = Object.entries(settings.bindings ?? {});
@@ -113,6 +113,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
   }
 
   let offset = 0;
+  const pending = new Map();
   async function poll(signal) {
     while (!signal.aborted) {
       let updates;
@@ -138,12 +139,17 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
         const message = update.message;
         if (message?.chat?.type !== 'private' || !Number.isSafeInteger(message.chat.id) || message.from?.is_bot ||
             message.from?.id !== message.chat.id) continue;
-        try {
-          await dispatch('telegram', String(message.chat.id), message.message_id, message.text);
-        } catch {
-          log('telegram 私聊处理或回发失败');
-        }
+        const chatId = String(message.chat.id);
+        const task = (pending.get(chatId) ?? Promise.resolve())
+          .then(() => dispatch('telegram', chatId, message.message_id, message.text))
+          .catch(() => log('telegram 私聊处理或回发失败'))
+          .finally(() => {
+            if (pending.get(chatId) === task) pending.delete(chatId);
+          });
+        pending.set(chatId, task);
       }
+      // Let queued replies start before polling again, without waiting for slow devices.
+      await setImmediate();
     }
   }
 
@@ -158,6 +164,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
     if (!running) return;
     running.controller.abort();
     await running.task;
+    await Promise.all(pending.values());
     running = undefined;
   }
 

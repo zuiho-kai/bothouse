@@ -1,7 +1,103 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { createIM } from '../adapters/im.mjs'
 import { compose } from '../app.mjs'
+
+function update(id, chat, text) {
+  return { update_id: id, message: {
+    chat: { id: chat, type: 'private' }, from: { id: chat, is_bot: false }, message_id: id, text,
+  } }
+}
+
+test('a Telegram device turn does not delay another chat in the same or next poll', async t => {
+  using db = new DatabaseSync(':memory:')
+  const config = {
+    life: false,
+    users: {
+      alice: { webToken: 'test-telegram-alice', defaultModel: 'desk/draft',
+        devices: { desk: { token: 'test-telegram-device', models: ['draft'] } } },
+      bob: { webToken: 'test-telegram-bob' },
+    },
+    im: { telegram: { token: 'fixture', bindings: {
+      41: { owner: 'alice', role: 'yu' }, 42: { owner: 'bob', role: 'yu' },
+    } } },
+  }
+  const sent = [], offsets = []
+  const batches = [
+    [update(10, 41, '请设备帮我看一下'), update(11, 42, '/进度')],
+    [update(12, 41, '/进度'), update(13, 42, '/记住 饮品=绿茶')],
+  ]
+  const app = await compose(db, config, {
+    async fetchImpl(url, { body, signal }) {
+      const data = JSON.parse(body)
+      if (url.endsWith('/sendMessage')) {
+        sent.push(data)
+        return Response.json({ ok: true })
+      }
+      offsets.push(data.offset)
+      if (batches.length) return Response.json({ ok: true, result: batches.shift() })
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    },
+  })
+  app.start()
+  try {
+    await t.waitFor(() => assert.equal(sent[0]?.chat_id, 42), { timeout: 1500 })
+    await t.waitFor(() => assert.ok(offsets.length === 3 && sent.length === 2))
+    assert.deepEqual(offsets, [0, 12, 14])
+    assert.deepEqual(sent.map(m => m.chat_id), [42, 42])
+    assert.match(sent[0].text, /委托/)
+    assert.match(sent[1].text, /绿茶/)
+    assert.deepEqual(app.state('alice').messages.map(m => m.text), ['请设备帮我看一下'])
+
+    const device = { owner: 'alice', device: 'desk' }
+    const { job } = app.accept(device, 'claim', { foreground: true })
+    app.accept(device, 'finish', { foreground: true, id: job.id, result: '设备答复' })
+    await t.waitFor(() => assert.equal(sent.length, 4))
+    assert.deepEqual(sent.slice(2).map(m => m.chat_id), [41, 41])
+    assert.equal(sent[2].text, '设备答复')
+    assert.match(sent[3].text, /委托/)
+  } finally {
+    await app.stop()
+  }
+})
+
+test('Telegram stop cancels polling and drains queued replies even after an earlier send fails', async t => {
+  const first = Promise.withResolvers()
+  const sent = [], logs = []
+  let polling
+  const telegram = { token: 'fixture', bindings: { 41: { owner: 'alice', role: 'yu' } } }
+  const im = createIM({ telegram }, {
+    receive: async ({ text }) => text,
+    log: line => logs.push(line),
+    async fetchImpl(url, { body, signal }) {
+      const data = JSON.parse(body)
+      if (url.endsWith('/sendMessage')) {
+        sent.push(data.text)
+        return sent.length === 1 ? first.promise : Response.json({ ok: true })
+      }
+      if (!data.offset) return Response.json({ ok: true, result: [update(7, 41, '甲'), update(8, 41, '乙')] })
+      polling = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    },
+  })
+  im.start()
+  try {
+    await t.waitFor(() => assert.ok(polling && sent.length === 1), { timeout: 1500 })
+    const stopping = im.stop()
+    assert.ok(polling.aborted)
+    assert.equal(await Promise.race([stopping.then(() => 'stopped'), setImmediate('pending')]), 'pending')
+    assert.deepEqual(sent, ['甲'])
+    first.resolve(Response.json({ ok: false }))
+    await stopping
+    assert.deepEqual(sent, ['甲', '乙'])
+    assert.equal(logs.length, 1)
+  } finally {
+    first.resolve(Response.json({ ok: true }))
+    await im.stop()
+  }
+})
 
 // Recompose against the same database at each simulated restart.
 async function session(t, db, { text, now = 100_000, owner = 'alice', execute, send }) {
@@ -23,8 +119,7 @@ async function session(t, db, { text, now = 100_000, owner = 'alice', execute, s
         return send?.(data.text, sent.length) ?? Response.json({ ok: true })
       }
       if (text && data.offset === 0) {
-        const message = { chat: { id: 42, type: 'private' }, from: { id: 42, is_bot: false }, message_id: 81, text }
-        return Response.json({ ok: true, result: [{ update_id: 123, message }] })
+        return Response.json({ ok: true, result: [update(123, 42, text)] })
       }
       polling = signal
       return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))

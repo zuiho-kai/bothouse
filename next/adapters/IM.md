@@ -47,6 +47,8 @@ node next/start.mjs --config "$HOME/bothouse-local/house.json"
 
 服务通过 Telegram Bot API 的 `getUpdates` 长轮询收取文字，用 `sendMessage` 回复。无需开放公网回调端口。一个机器人只运行一个轮询客户端，已配置 webhook 时须先自行停用该 webhook。HTTP 401 通常需要核对机器人令牌，409 需检查 webhook 或其他轮询实例。
 
+同一私聊的消息依次处理。某位用户等待设备回复时，其他私聊仍可查询进度。正常关停会停止轮询并等待已接收的消息处理完毕。待处理消息只在内存中排队，若进程异常退出，Telegram 已确认的消息可能需要重新发送。
+
 ## 投递边界与验证
 
 - 每条消息按平台、私聊 ID 和消息 ID 生成稳定标识。去重由主服务负责，返回空字符串时不回发。
