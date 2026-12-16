@@ -55,3 +55,20 @@ test('HTTP state, public captions and owner configuration cannot become implicit
     assert.equal(app.state('me').jobs.length,0)
   } finally { await app.stop() }
 })
+
+test('a local inventory receives its workspace without inheriting web, IM or worker credentials', async t => {
+  const { compose } = await import('../app.mjs')
+  using db = new DatabaseSync(':memory:')
+  let execution
+  const me = { webToken:'fake-personal-token', devices:{ desk:{token:'fake-local-worker-token'} } }
+  const app = await compose(db, { users:{me} }, {
+    execute(job, config) { execution = { job, config }; return 'ok' },
+  })
+  app.start()
+  try {
+    await app.handle('me','jobs',{ role:'xia',kind:'inventory' })
+    await t.waitFor(() => assert.ok(execution))
+    assert.ok(execution.config.workspace)
+    assert.doesNotMatch(JSON.stringify(execution), /fake-personal|fake-local|webToken|devices|chatId/)
+  } finally { await app.stop() }
+})

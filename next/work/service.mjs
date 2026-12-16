@@ -32,9 +32,10 @@ function authorize(profile, { device, kind, text, action, model = '', readyAt })
   throw new UserError('请选择设备已开放的动作或模型，并检查提醒时间')
 }
 
-export function createWork({ profiles, queue, run, deliver }) {
+export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
   const active = new Map()
   let timer
+  let nextCheck = 0
 
   function notify(job) {
     if (job.source?.group && job.status === 'done') {
@@ -66,7 +67,11 @@ export function createWork({ profiles, queue, run, deliver }) {
   async function execute(job, controller) {
     let outcome
     try {
-      const result = await run(job, profiles.get(job.owner), controller.signal)
+      const profile = profiles.get(job.owner)
+      const config = { workspace: profile.workspace }
+      if (job.kind === 'model') config.models = { [job.model]: profile.models[job.model] }
+      if (job.kind === 'action') config.actions = { [job.input.action]: profile.actions[job.input.action] }
+      const result = await run(taskForDevice(job), config, controller.signal)
       outcome = { result: receiptText(result, 32000) }
     } catch (error) {
       outcome = { error: receiptText(error.message || '执行中断', 4000) }
@@ -98,6 +103,13 @@ export function createWork({ profiles, queue, run, deliver }) {
     }
     for (const job of active.keys()) queue.heartbeat(job.owner, job.id, job.revision)
     for (const job of queue.stale(30_000)) notify(job)
+    if (now() >= nextCheck) {
+      nextCheck = now() + 30_000
+      for (const job of queue.unclaimed(60_000)) {
+        if (!profiles.has(job.owner)) continue
+        deliver(job, job.device + ' 还没接单。“' + job.title + '”仍在排队，接到结果后我会告诉你。', 'waiting')
+      }
+    }
   }
 
   function get(owner, id) {
@@ -133,8 +145,7 @@ export function createWork({ profiles, queue, run, deliver }) {
     if (op === 'claim') {
       const job = queue.claim(owner, device)
       if (!job) return { job: null }
-      const { id, revision, kind, input, model, title } = job
-      return { job: { id, revision, kind, input, model, title } }
+      return { job: taskForDevice(job) }
     }
     const { id, revision } = body
     const current = queue.get(owner, field(id, '任务编号', 100))
@@ -178,9 +189,14 @@ export function createWork({ profiles, queue, run, deliver }) {
   }
 }
 
+function taskForDevice({ id, revision, kind, input, model, title }) {
+  return { id, revision, kind, input, model, title }
+}
+
 export function report(job) {
   if (job.status === 'interrupted') return '“' + job.title + '”的设备失联了。我没收到结果，请核对后决定是否重试。'
   if (job.status === 'failed') return job.title + ' 未完成。' + job.error
   if (job.kind === 'reminder') return '到时间了，' + job.result
+  if (job.source.references) return job.model + ' 汇总了 ' + job.source.references.length + ' 份结果。\n' + job.result
   return (job.model ? job.model + ' · ' : '') + job.title + ' 已完成\n' + job.result
 }

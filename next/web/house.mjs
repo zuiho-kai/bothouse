@@ -32,6 +32,13 @@ function select(id) {
   if (matchMedia('(max-width:820px)').matches) $('.talk').scrollIntoView({ block:'nearest' })
 }
 function roles() {
+  for (const cup of document.querySelectorAll('[data-cup]')) {
+    const tea = state.events.find(e => e.role === cup.dataset.cup && ['routine','tea'].includes(e.kind))
+    cup.hidden = !tea
+    if (!tea) continue
+    cup.title = fullTime(tea.at) + ' · ' + tea.text
+    cup.onclick = () => form('窗边留给你的茶','知道了').append(el('p',tea.text),el('small',fullTime(tea.at)))
+  }
   const visitor = $('#visitor')
   visitor.hidden = ['xia','yu'].includes(selected)
   if (!visitor.hidden) {
@@ -111,7 +118,7 @@ function empty(title, desc) {
 }
 function facts() {
   const rows = state.facts[selected]
-  if (!rows.length) empty('和' + resident(selected).name + '有个约定', '试试“记住我的喜好”，或加一条约定。不同住户的私聊和记忆分开。')
+  if (!rows.length) empty('和' + resident(selected).name + '有个约定', '试试“记住偏好”，或加一条约定。不同住户的私聊和记忆分开。')
   for (const fact of rows) {
     const section = logEntry(fact.key, fact.value, fact.updatedAt, selected)
     const source = fact.source

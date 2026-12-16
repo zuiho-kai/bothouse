@@ -36,6 +36,8 @@
       <div class="scene-tag"><i></i> 月光客厅</div>
       <button class="place xia" data-resident="xia" aria-label="和小夏聊天"></button>
       <button class="place yu" data-resident="yu" aria-label="和小雨聊天"></button>
+      <button class="cup" data-cup="xia" aria-label="查看小夏留下的茶" hidden></button>
+      <button class="cup" data-cup="yu" aria-label="查看小雨留下的茶" hidden></button>
       <button class="visitor" id="visitor" hidden></button>
       <button class="brew" id="brew"><svg><use href="#tea"/></svg>泡一杯</button>
     </section>
@@ -53,9 +55,9 @@
     <div class="people"><div id="roles"></div><button class="round" id="addRole" title="添加住户" aria-label="添加住户"><svg><use href="#plus"/></svg></button></div>
     <div class="thread" id="messages" role="log" aria-label="私聊消息"></div>
     <div id="tips" class="tips">
-      <button data-text="以后晚上改喝绿茶，咖啡留到早上。">记住我的喜好</button>
-      <button data-text="/提醒 10秒 起来喝口水吧。">10 秒后提醒我</button>
-      <button data-text="/盘点">盘点工作目录</button>
+      <button data-text="以后晚上改喝绿茶，咖啡留到早上。">记住偏好</button>
+      <button data-text="/提醒 10秒 起来喝口水吧。">10 秒提醒</button>
+      <button data-text="/盘点">盘点目录</button>
       <button id="menuTip" data-text="小屋茶单有什么？">查茶单</button>
     </div>
     <form id="composer" class="composer">

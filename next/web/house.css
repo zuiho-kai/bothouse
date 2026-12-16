@@ -31,6 +31,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.03fr);gap:22px;
 .brew{bottom:15px;right:16px;background:#fff9e9f2;color:#583923;box-shadow:0 1px 5px #53341c26}
 .place{position:absolute;top:22%;width:24%;height:47%;border-radius:45%}
 .place.xia{left:23%}.place.yu{left:53%}
+.cup{position:absolute;top:73%;width:11%;height:15%;border:1px solid #fff5bbac;box-shadow:0 0 10px #fff49d8f;border-radius:50%}
+.cup[data-cup=xia]{left:22%}.cup[data-cup=yu]{left:67%}
+.cup::before{content:"";position:absolute;right:1px;top:0;width:8px;height:8px;border-radius:50%;background:#fff6b6;box-shadow:0 0 7px #ffeb93}
+.scene .cup:hover:not(:disabled){background:#fff4be38}
 .scene .place:hover:not(:disabled){background:#fceaba20;box-shadow:inset 0 0 0 2px #fff8dc80}
 .notebook{display:flex;flex-direction:column}
 .tabs{border-bottom:1px solid var(--border);padding:11px 17px;gap:3px}
@@ -96,13 +100,17 @@ dialog::backdrop{background:#152b2580;backdrop-filter:blur(3px)}
 #fields pre{white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:14px;background:#eef2e9;border-radius:10px;padding:12px;margin:0}
 #fields button{background:var(--soft)}.actions{gap:10px;justify-content:flex-end;margin-top:22px}
 #formError{margin-right:auto;color:var(--rust);font-size:13px}
-#toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);padding:12px 20px;box-shadow:0 8px 25px #223e3833;border-radius:14px;color:white;background:#234c44;max-width:90vw;width:max-content;z-index:9;overflow-wrap:anywhere}
+dialog:has(.duties:not([hidden])){width:min(515px,calc(100vw - 26px))}
+#fields:has(.duties:not([hidden])),.duties{gap:10px}
+#fields:has(.duties:not([hidden])) textarea{height:80px}
+#form>.actions{position:sticky;bottom:-24px;padding:12px 0 16px;margin:4px 0 -16px;background:var(--paper)}
+#toast{pointer-events:none;position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:12px 20px;box-shadow:0 8px 25px #223e3833;border-radius:14px;color:white;background:#234c44;max-width:90vw;width:max-content;z-index:9;overflow-wrap:anywhere}
 @media(min-width:1500px){body{padding-inline:38px}}
 @media(max-width:1080px){body{padding-inline:2.5vw}main{gap:14px}.tabs{padding:10px}.tabs button{padding:7px}.people{padding:11px 15px}.tips{padding:10px;gap:5px}.tips button{padding:6px 8px}.composer{margin:2px 10px 11px}}
 @media(max-width:820px){
  body{max-width:630px;padding:0 15px 22px}header{height:68px}.brand{font-size:23px;gap:6px}.brand svg{width:32px}.brand small{display:none}nav{gap:2px}nav button{font-size:13px;padding:8px}
  main{display:flex;flex-direction:column;height:auto;gap:14px}.left{display:contents}
- .scene{order:0}.talk{order:1;height:clamp(465px,68dvh,685px)}.notebook{order:2;max-height:450px;min-height:175px}
+ .scene{order:0}.talk{order:1;height:clamp(455px,65dvh,685px)}.notebook{order:2;max-height:450px;min-height:175px}
  .thread{padding:17px 15px}.welcome{margin:8px auto}.welcome img{width:63px;height:63px}.welcome h2{font-size:20px;margin:6px 0}.welcome .welcome-text{margin:10px 0;padding:11px 14px}
  #text{font-size:16px}.tabs button{gap:4px;padding:6px 8px}.tabs{padding:9px 12px}
  .scene-tag,.brew{font-size:12px;padding:5px 10px}.scene-tag{top:10px;left:10px}.brew{bottom:10px;right:10px}

@@ -77,8 +77,11 @@ export function createConversation({ home, memory, work, lookup, generate, now =
 
       const explicit = text.startsWith('/查 ')
       const query = explicit ? text.slice(3).trim() : text
+      const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
       const drink = /喝什么|喝点什么|喝啥|喝哪种/.test(query)
-      if (explicit) {
+      if (followUp) {
+        used = memory.recall(owner, role, '', { keys: home.lastKeys(owner, role) })
+      } else if (explicit) {
         used = memory.recall(owner, role, '', { keys: [query], limit: 1 })
         if (!used.length) used = memory.recall(owner, role, query)
       } else if (drink) {
@@ -89,7 +92,7 @@ export function createConversation({ home, memory, work, lookup, generate, now =
         used = memory.recall(owner, role, query)
       }
       const factText = () => used.map(f => f.key + ' · ' + f.value).join('\n')
-      if (explicit || drink) return answer(factText() || '我没有找到相关约定。你可以告诉我“/记住 主题=内容”。')
+      if (explicit || drink || followUp) return answer(factText() || '我没有找到相关约定。你可以告诉我“/记住 主题=内容”。')
       if (!model) {
         if (used.length) return answer('我记得我们有这个约定。\n' + factText())
         if (/^(你好|嗨|晚上好|早上好|在吗)[呀啊嘛吗！!？?。]*$/u.test(text))

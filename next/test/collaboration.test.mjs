@@ -121,7 +121,7 @@ test('an explicit collaboration uses exactly two independent calls and one bound
   const inputs = []
   const app = await open(db, { async execute(job) {
     inputs.push(job.input.text)
-    return job.source.references ? '汇总结果' : '简报'.repeat(4000)
+    return job.input.text.includes('请汇总下面') ? '汇总结果' : '简报'.repeat(4000)
   } })
   try {
     const chat = text => app.handle('me','chat',{ role:'yu',text })

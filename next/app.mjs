@@ -29,9 +29,9 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   let im, stopLife
   const deliveries = new Set()
 
-  function deliver(job, text = report(job)) {
+  function deliver(job, text = report(job), kind = 'receipt') {
     const first = home.say(job.owner, job.role, 'notice', text, {
-      channel: 'job', ref: 'receipt:' + job.id + ':' + job.revision,
+      channel: 'job', ref: kind + ':' + job.id + ':' + job.revision,
     })
     if (first && job.source.chatId && im) {
       const delivery = im.send(job.source, text)
@@ -42,7 +42,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   }
 
   const work = createWork({
-    profiles, queue, deliver,
+    profiles, queue, deliver, now,
     run: execute ?? (async (...args) => (await import('./work/worker.mjs')).execute(...args)),
   })
   const turns = deviceTurns()

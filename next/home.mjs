@@ -115,6 +115,11 @@ export function createHome(db, now = Date.now) {
   return {
     roles, role, moveIn, say, messages, record, album, events, eventsFor, epoch, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
+    lastKeys(owner, id) {
+      const row = db.prepare(`SELECT evidence FROM conversations
+        WHERE owner=? AND role=? AND evidence<>'[]' ORDER BY id DESC LIMIT 1`).get(owner, id)
+      return row ? JSON.parse(row.evidence).map(item => item.key) : []
+    },
     actedSince(owner, id, start) {
       return !!db.prepare("SELECT 1 FROM house_events WHERE owner=? AND role=? AND kind IN ('routine','tea') AND at>=? LIMIT 1").get(owner, id, start)
     },

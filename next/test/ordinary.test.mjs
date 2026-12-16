@@ -118,3 +118,33 @@ test('a future tea uses the corrected preference, once per period, even after re
     } finally { await app.stop() }
   }
 })
+
+test('an unclaimed device job prompts once, survives restart and still delivers its final receipt', async () => {
+  using db = new DatabaseSync(':memory:')
+  let now = 1000
+  const config = { users: { me: { devices: { desk: { token:'synthetic-offline-worker' } } } } }
+  const boot = async () => {
+    const app = await compose(db, config, { now: () => now, generate: assert.fail })
+    app.start()
+    return app
+  }
+  let app = await boot()
+  try {
+    await app.handle('me', 'jobs', { role:'yu', device:'desk', kind:'inventory' })
+    assert.deepEqual(app.state('me').messages, [])
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await app.stop()
+      now += 70000
+      app = await boot()
+      const { messages, jobs } = app.state('me')
+      assert.equal(messages.length, 1)
+      assert.match(messages[0].text, /还没接单/)
+      assert.equal(jobs[0].status, 'queued')
+    }
+    const client = { owner:'me', device:'desk' }
+    const { job } = app.accept(client,'claim',{})
+    assert.ok(app.accept(client,'finish',{ ...job,result:'已恢复' }).accepted)
+    assert.equal(app.state('me').messages.length, 2)
+    assert.match(app.state('me').messages.at(-1).text, /已恢复/)
+  } finally { await app.stop() }
+})

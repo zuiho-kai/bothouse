@@ -58,6 +58,8 @@ export function createQueue(db, now = Date.now) {
     SELECT * FROM work_jobs WHERE owner = ? AND ${pending} ORDER BY updatedAt, rowid LIMIT 1
   `)
   const delivered = db.prepare('UPDATE work_jobs SET delivered = revision WHERE owner = ? AND id = ? AND revision = ?')
+  const waiting = db.prepare(`SELECT * FROM work_jobs WHERE status = 'queued'
+    AND device NOT IN ('clock', 'local') AND updatedAt <= ?`)
   const claim = db.prepare(`
     UPDATE work_jobs SET status = 'running', updatedAt = ?
     WHERE rowid = (
@@ -114,6 +116,7 @@ export function createQueue(db, now = Date.now) {
       return get(owner, first.id)
     },
     dueOwners: () => due.all(now()).map(row => row.owner),
+    unclaimed: age => waiting.all(now() - age).map(job),
     nextReceipt: owner => job(receipt.get(owner)),
     markDelivered: ({ owner, id, revision }) => delivered.run(owner, id, revision),
     claim: (owner, device) => job(claim.get(now(), owner, device, now())),

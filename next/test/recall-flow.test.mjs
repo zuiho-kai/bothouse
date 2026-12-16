@@ -102,3 +102,17 @@ test('two residents have independent facts and chat histories', async t => {
   assert.match(await chat('/查 星湖端口', 'xia'), /9345/)
   assert.match(await chat('/查 星湖端口', 'yu'), /8123/)
 })
+
+test('a short follow-up resolves the last discussed fact, not an unrelated newer note', async t => {
+  const { chat, calls } = await setup(t)
+  await chat('/记住 集合地点=南门')
+  await chat('/记住 见面时间=下午四点')
+  await chat('/查 集合地点')
+  assert.match(await chat('照上次说的来'), /南门/)
+  assert.doesNotMatch(await chat('按上次说的来','xia'), /南门|下午四点/)
+  await chat('/记住 集合地点=北门')
+  assert.match(await chat('还记得上次的约定吗？'), /北门/)
+  await chat('/忘记 集合地点')
+  assert.doesNotMatch(await chat('上次的约定呢？'), /南门|北门|下午四点/)
+  assert.equal(calls.length,0)
+})
