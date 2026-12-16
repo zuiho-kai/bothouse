@@ -6,10 +6,11 @@ import { join, relative, resolve } from 'node:path'
 import test from 'node:test'
 import { localWorkspace } from '../adapters/workspace.mjs'
 import { launch } from '../start.mjs'
+import { execute } from '../work/worker.mjs'
 
 const temporary = () => mkdtemp(join(tmpdir(), '小屋 工作区 '))
 
-async function job(t, house, body) {
+async function job(t, house, body, expected = 'done') {
   const res = await fetch(house.url + '/api/jobs', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ role: 'xia', ...body }),
@@ -22,9 +23,49 @@ async function job(t, house, body) {
     current = state.jobs.find(item => item.id === id)
     assert.ok(['done', 'failed'].includes(current.status))
   }, { timeout: 10000 })
-  assert.equal(current.status, 'done', current.error)
-  return current.result
+  assert.equal(current.status, expected, current.error)
+  return current.status === 'failed' ? current.error : current.result
 }
+
+test('a Git action outside a repository produces a failed job and a failure receipt', async t => {
+  const root = await temporary()
+  const house = await launch(['--data', join(root, 'data'), '--workspace', root, '--port', '0'])
+  t.after(() => house.close())
+  for (const action of ['Git 工作区状态', 'Git 最近提交']) {
+    const reason = await job(t, house, { kind: 'action', action }, 'failed')
+    assert.match(reason, /Git 仓库|安装 Git/)
+    const { messages } = await (await fetch(house.url + '/api/state')).json()
+    const receipt = messages.find(m => m.text.includes(action))
+    assert.match(receipt.text, /未完成/)
+    assert.doesNotMatch(receipt.text, /已完成|fatal:|工作区 [a-zA-Z0-9]{6}/)
+  }
+})
+
+test('a failed built-in check reports test counts without logs or exception text', async t => {
+  const workspace = await temporary()
+  const config = localWorkspace(workspace)
+  const file = join(workspace, 'broken.test.mjs')
+  await writeFile(file, 'console.error("private output"); throw Error("private failure")')
+  config.actions.运行自检.args[2] = file
+  // Only run this failing fixture, not the suite containing this test.
+  const context = process.env.NODE_TEST_CONTEXT
+  delete process.env.NODE_TEST_CONTEXT
+  t.after(() => { if (context) process.env.NODE_TEST_CONTEXT = context })
+  const request = { kind: 'action', input: { action: '运行自检' } }
+  await assert.rejects(execute(request, config), {
+    message: '小屋自检共 1 项，通过 0 项，失败 1 项，跳过 0 项，取消 0 项，待办 0 项。',
+  })
+})
+
+test('a custom command with the same name cannot expose failure output', async () => {
+  const workspace = await temporary()
+  const command = process.execPath
+  const args = ['-e', 'console.log("private result"); console.error("private error"); process.exitCode = 3']
+  const actions = { 运行自检: { command, args } }
+  await assert.rejects(execute({ kind: 'action', input: { action: '运行自检' } }, { workspace, actions }), {
+    message: '动作执行失败（3）',
+  })
+})
 
 test('the default inventory uses the house root and a workspace must already exist', async t => {
   const data = await temporary()

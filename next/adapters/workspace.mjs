@@ -14,11 +14,23 @@ export function localWorkspace(directory) {
     运行自检: {
       command: process.execPath,
       args: ['--test', '--test-reporter=' + import.meta.url, root.replaceAll('\\', '/') + '/test/*.test.mjs'],
+      failure: (_, stdout) => stdout.match(/^小屋自检共 \d+ 项，通过 \d+ 项，失败 \d+ 项，跳过 \d+ 项，取消 \d+ 项，待办 \d+ 项。$/m)?.[0]
+        ?? '小屋自检未能完成，请检查 Node.js 版本和自检文件。',
     },
   }
   if (directory !== undefined) {
-    actions['Git 工作区状态'] = { command: process.execPath, args: [import.meta.filename, 'status'] }
-    actions['Git 最近提交'] = { command: process.execPath, args: [import.meta.filename, 'log'] }
+    const gitAction = command => ({
+      command: process.execPath,
+      args: [import.meta.filename, command],
+      failure(code) {
+        if (code === 2) return '请先在本机安装 Git。'
+        return command === 'status'
+          ? '无法读取工作区状态，请确认选定目录属于本机 Git 仓库。'
+          : '无法读取最近提交，请确认选定目录属于本机 Git 仓库且已有提交。'
+      },
+    })
+    actions['Git 工作区状态'] = gitAction('status')
+    actions['Git 最近提交'] = gitAction('log')
   }
   return { workspace, actions }
 }
@@ -48,10 +60,8 @@ if (import.meta.main) {
       GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0',
     },
   })
-  if (result.error?.code === 'ENOENT') {
-    console.log('请先在本机安装 Git。')
-  } else if (result.status !== 0) {
-    console.log('无法读取 Git 信息，请确认选定目录属于本机 Git 仓库并已有提交。')
+  if (result.status !== 0) {
+    process.exitCode = result.error?.code === 'ENOENT' ? 2 : 1
   } else if (status) {
     const lines = result.stdout.split('\0')
     const branch = lines.find(line => line.startsWith('# branch.head ')).slice(14)

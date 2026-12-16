@@ -22,14 +22,19 @@ export async function execute(job, config, signal) {
   if (job.kind === 'action') {
     const name = job.input?.action
     if (typeof name !== 'string' || !Object.hasOwn(actions, name)) throw new Error('本机未配置此动作')
-    const { command, args = [] } = actions[name]
+    const { command, args = [], failure } = actions[name]
     // Never forward a job's command line, stdin or shell options to the child.
     return new Promise((accept, reject) => {
       const child = execFile(command, args, {
         cwd: workspace, signal, shell: false, windowsHide: true, killSignal: 'SIGKILL',
       }, (error, stdout) => {
         if (signal?.aborted) return reject(signal.reason)
-        if (error) return reject(new Error(`动作执行失败（${error.code ?? error.signal}）`))
+        if (error) {
+          // Only built-ins can supply a formatter. Never persist child stderr or argv.
+          const code = error.code ?? error.signal
+          const reason = typeof failure === 'function' ? failure(code, stdout) : `动作执行失败（${code}）`
+          return reject(new Error(reason))
+        }
         accept(stdout.trim() || '动作已完成')
       })
       child.stdin.end()
