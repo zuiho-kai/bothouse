@@ -1,6 +1,55 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createReader, newDeliveries } from '../web/pet.mjs'
+import { createReader, createStatePoll, newDeliveries } from '../web/pet.mjs'
+
+test('state polls reuse a validated ETag and skip empty 304 responses', async () => {
+  const first = { owner: 'a', messages: [] }
+  const notice = { id: 1, from: 'notice', role: 'yu' }
+  const updated = { owner: 'a', messages: [notice] }
+  const responses = [
+    Response.json(first, { headers: { ETag: '"first"' } }),
+    new Response(null, { status: 304 }),
+    new Response(null, { status: 503 }),
+    new Response(null, { status: 304 }),
+    Response.json(updated, { headers: { ETag: 'W/"next"' } }),
+    new Response(null, { status: 401 }),
+  ]
+  const sent = []
+  const poll = createStatePoll(async (url, options) => {
+    assert.equal(url, '/api/state')
+    assert.equal(options.cache, 'no-store')
+    sent.push(new Headers(options.headers).get('If-None-Match'))
+    return responses.shift()
+  })
+  const history = await poll()
+  assert.deepEqual(history.data, first)
+  assert.deepEqual(await poll(), { status: 304 })
+  assert.deepEqual(await poll(), { status: 503 })
+  assert.deepEqual(await poll(), { status: 304 })
+  const changed = await poll()
+  assert.deepEqual(newDeliveries(history.data.messages, changed.data.messages), [notice])
+  assert.deepEqual(await poll(), { status: 401 })
+  assert.deepEqual(sent, [null, '"first"', '"first"', '"first"', '"first"', 'W/"next"'])
+})
+
+test('invalid JSON does not advance the validator and a successful untagged response clears it', async () => {
+  const responses = [
+    Response.json({}, { headers: { ETag: '"valid"' } }),
+    new Response('{', { headers: { ETag: '"invalid"' } }),
+    Response.json({}),
+    Response.json({}),
+  ]
+  const sent = []
+  const poll = createStatePoll(async (_, { headers }) => {
+    sent.push(new Headers(headers).get('If-None-Match'))
+    return responses.shift()
+  })
+  await poll()
+  await assert.rejects(poll(), SyntaxError)
+  await poll()
+  await poll()
+  assert.deepEqual(sent, [null, '"valid"', '"valid"', null])
+})
 
 test('opening, reopening and polling the pet do not read back old messages', () => {
   const history = [

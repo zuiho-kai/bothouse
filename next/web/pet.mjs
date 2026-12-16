@@ -1,3 +1,15 @@
+export function createStatePoll(request = fetch) {
+  let etag
+  return async () => {
+    const headers = etag ? { 'If-None-Match': etag } : {}
+    const response = await request('/api/state', { cache: 'no-store', headers })
+    if (!response.ok) return { status: response.status }
+    const data = await response.json()
+    etag = response.headers.get('ETag')
+    return { status: response.status, data }
+  }
+}
+
 // The first snapshot is history, including messages that arrived while closed.
 export function newDeliveries(previous, messages) {
   if (!previous) return []
@@ -48,6 +60,7 @@ function mount() {
   const sending = new Set()
   const errors = new Map()
   const requested = new URLSearchParams(location.search).get('role')
+  const pollState = createStatePoll()
   let state
   let role
   let displayed = []
@@ -242,9 +255,12 @@ function mount() {
     clearTimeout(timer)
     let data
     try {
-      const response = await fetch('/api/state', { cache: 'no-store' })
-      if (response.ok) {
-        data = await response.json()
+      const response = await pollState()
+      if (response.status === 304 && state) {
+        if (!connection) return
+        connection = ''
+      } else if (response.data) {
+        data = response.data
         connection = ''
       } else {
         if (state && response.status === 401) return location.reload()
