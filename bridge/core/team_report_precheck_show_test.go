@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/chenhg5/cc-connect/core/team"
 )
@@ -452,11 +453,11 @@ func deliveredChatTexts(p *heldMediaPlatform) []string {
 
 func TestHeldReportForumSummaryPreservesMultiSentenceConclusion(t *testing.T) {
 	const pr = "https://github.com/example/bothouse-demo/pull/42"
-	e, p, item := heldForumTestFixture(t, 1150, "attachment-download-timeout")
+	e, p, item := heldForumTestFixture(t, 1150, "cache-refresh-worker")
 
-	conclusion := "已修复并提交 PR " + pr + "（Issue #41）：根因是直收和回补下载附件时复用了全局 HTTPClient，它 30s 的总时限连读取响应体也一起算在内，大图还没传完就会在传输阶段被强行中断。现改为仅对建链与响应头设短超时，正文流式读取放宽为独立超时，并已通过连接层慢响应单元测试与本地隔离验证。"
+	conclusion := "已更新导出流水线并提交 PR " + pr + "：第一句说明了配置解析与缓存键生成的边界调整，第二句说明了并发请求合并与重试退避策略的修改细节，第三句说明了分页游标对齐与空结果集处理方式，并附带了完整的单元测试与本地回归记录。"
 	body := "[report] #1150 " + conclusion + "\n细节：已通过定向单元测试。"
-	if !e.holdReportForLead(e.ctx, p, "111", "222", "橘", body, "discord:222", 1150, conclusion, "", "", item) {
+	if !e.holdReportForLead(e.ctx, p, "111", "222", "worker", body, "discord:222", 1150, conclusion, "", "", item) {
 		t.Fatal("report was not held")
 	}
 	rec := e.heldReportFor(1150)
@@ -506,16 +507,29 @@ func TestTruncateLinkedSummary(t *testing.T) {
 	})
 
 	t.Run("never_breaks_markdown_link", func(t *testing.T) {
-		in := "📬「task」\n\n根因已定位，详见 [修复提交说明与回归验证日志](https://github.com/example/repo/pull/3543) 后续跟进。"
+		in := "📬「task」\n\n根因已定位，详见 [修复提交说明与回归验证日志](https://github.com/example/repo/pull/123) 后续跟进。"
 		got := truncateLinkedSummary(in, 45)
-		if len([]rune(got)) > 45 {
-			t.Fatalf("rune len %d > 45: %q", len([]rune(got)), got)
+		if utf16Len(got) > 45 {
+			t.Fatalf("utf16 len %d > 45: %q", utf16Len(got), got)
 		}
-		if strings.Contains(got, "[修复") || strings.Contains(got, "https://github.com/example/repo/pull/354") && !strings.Contains(got, "3543)") {
+		if strings.Contains(got, "[修复") || strings.Contains(got, "https://github.com/example/repo/pull/12") && !strings.Contains(got, "123)") {
 			t.Fatalf("markdown link was broken: %q", got)
 		}
 		if !strings.HasSuffix(got, "…") {
 			t.Fatalf("expected ellipsis suffix, got %q", got)
+		}
+	})
+
+	t.Run("never_breaks_span_at_index_zero", func(t *testing.T) {
+		for _, in := range []string{
+			"[超长的链接说明文本内容](https://github.com/example/repo/pull/123) 后续内容",
+			"https://github.com/example/very/long/repository/pull/123456789 后续内容",
+			"`veryLongIdentifierNameForBoundaryTesting` 后续内容",
+		} {
+			got := truncateLinkedSummary(in, 24)
+			if got != "…" {
+				t.Fatalf("got %q for %q, want %q", got, in, "…")
+			}
 		}
 	})
 
@@ -531,11 +545,39 @@ func TestTruncateLinkedSummary(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves_trailing_hyphen_in_bare_url", func(t *testing.T) {
+		in := "📬「task」\n\n参考 https://example.com/item-，后面还有很长很长的说明文本超出上限。"
+		got := truncateLinkedSummary(in, 40)
+		want := "📬「task」\n\n参考 https://example.com/item-…"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
 	t.Run("does_not_split_version_or_file_line", func(t *testing.T) {
-		in := "📬「task」\n\n根因是 team_report_accept.go:587 处阈值 v1.25 过低导致截断，继续补充详细说明超出长度上限。"
+		in := "📬「task」\n\n根因是 worker_pool.go:128 处阈值 v1.25 过低导致截断，继续补充详细说明超出长度上限。"
 		got := truncateLinkedSummary(in, 46)
-		if strings.HasSuffix(got, "team_report_accept.go:…") || strings.HasSuffix(got, "v1.…") {
+		if strings.HasSuffix(got, "worker_pool.go:…") || strings.HasSuffix(got, "v1.…") {
 			t.Fatalf("split inside file:line or version number: %q", got)
+		}
+		// Hard-fallback without spaces or punctuation must not split "1.25" into "1.…"
+		noSpace := "📬「task」\n\n当前阈值调整为1.25并继续"
+		for limit := 18; limit <= 22; limit++ {
+			out := truncateLinkedSummary(noSpace, limit)
+			if strings.Contains(out, "1.…") || strings.Contains(out, "1.2…") {
+				t.Fatalf("limit=%d split decimal into %q", limit, out)
+			}
+		}
+	})
+
+	t.Run("caps_by_utf16_for_surrogate_pairs", func(t *testing.T) {
+		in := "📬「task」\n\n" + strings.Repeat("😀", 100)
+		got := truncateLinkedSummary(in, 40)
+		if n := len(utf16.Encode([]rune(got))); n > 40 {
+			t.Fatalf("utf16 len %d > 40: %q", n, got)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("expected ellipsis suffix, got %q", got)
 		}
 	})
 
@@ -551,10 +593,10 @@ func TestTruncateLinkedSummary(t *testing.T) {
 func TestHeldReportForumSummaryTruncatesOverLimitGracefully(t *testing.T) {
 	e, p, item := heldForumTestFixture(t, 1151, "长总结优雅截断验证")
 
-	sentence := "已完成该模块根因排查并补充完整回归测试，修改位置在 `deliverHeldReport`（[查看 PR](https://github.com/example/repo/pull/888)）。"
-	conclusion := strings.Repeat(sentence, 16) // >1200 runes
+	sentence := "已完成该模块逻辑更新并补充完整回归测试，修改位置在 `deliverHeldReport`（[查看 PR](https://github.com/example/repo/pull/888)）。"
+	conclusion := strings.Repeat(sentence, 22) // >1850 UTF-16 code units
 	body := "[report] #1151 " + conclusion + "\n细节：完整内容保留在帖子。"
-	if !e.holdReportForLead(e.ctx, p, "111", "222", "橘", body, "discord:222", 1151, conclusion, "", "", item) {
+	if !e.holdReportForLead(e.ctx, p, "111", "222", "worker", body, "discord:222", 1151, conclusion, "", "", item) {
 		t.Fatal("report was not held")
 	}
 	rec := e.heldReportFor(1151)
@@ -579,7 +621,42 @@ func TestHeldReportForumSummaryTruncatesOverLimitGracefully(t *testing.T) {
 	if strings.Count(post, "`")%2 != 0 {
 		t.Fatalf("unbalanced inline code in truncated post: %q", post)
 	}
-	if len([]rune(post)) >= 1850 {
-		t.Fatalf("truncated post rune length %d approaches digest ceiling", len([]rune(post)))
+	if n := len(utf16.Encode([]rune(post))); n >= 1850 {
+		t.Fatalf("truncated post UTF-16 length %d approaches digest ceiling", n)
+	}
+}
+
+func TestHeldReportForumSummaryEmojiUTF16Budget(t *testing.T) {
+	e, p, _ := heldForumTestFixture(t, 1152, "代理对预算截断")
+	e.SetMentionAssigner(true)
+	writeTaskBoard(t, e.team.dir, team.TaskBoardFile, `{"id":1152,"what":"代理对预算截断","status":"在做","chat":"discord:111","ws":"discord:222","assigner":{"id":"123456789012345678","name":"owner","kind":"human"}}`+"\n")
+	item := e.boardItemByID(1152)
+
+	conclusion := strings.Repeat("😀", 1000) // 1000 runes, 2000 UTF-16 units
+	body := "[report] #1152 " + conclusion + "\n细节：完整内容保留在帖子。"
+	if !e.holdReportForLead(e.ctx, p, "111", "222", "worker", body, "discord:222", 1152, conclusion, "", "", item) {
+		t.Fatal("report was not held")
+	}
+	rec := e.heldReportFor(1152)
+	if rec == nil {
+		t.Fatal("expected held report")
+	}
+	if err := e.deliverHeldReport(rec.Key, "逐条：已核 UTF-16 预算", false); err != nil {
+		t.Fatalf("deliverHeldReport: %v", err)
+	}
+
+	chatPosts := deliveredChatTexts(p)
+	if len(chatPosts) != 1 {
+		t.Fatalf("chatPosts count = %d (%q), want 1", len(chatPosts), chatPosts)
+	}
+	post := chatPosts[0]
+	if !strings.HasPrefix(post, "<@123456789012345678> ") {
+		t.Fatalf("missing assigner mention: %q", post)
+	}
+	if !strings.Contains(post, "（验收通过）") || !strings.Contains(post, "📌 [") {
+		t.Fatalf("missing release label or forum link: %q", post)
+	}
+	if n := len(utf16.Encode([]rune(post))); n >= 1850 {
+		t.Fatalf("post UTF-16 length %d >= 1850 digest ceiling", n)
 	}
 }
