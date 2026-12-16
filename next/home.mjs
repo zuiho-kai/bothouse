@@ -27,10 +27,20 @@ export function createHome(db, now = Date.now) {
     CREATE INDEX IF NOT EXISTS chat_history ON conversations(owner,role,id) WHERE context=1;
     CREATE TABLE IF NOT EXISTS house_events (
       id INTEGER PRIMARY KEY, owner TEXT NOT NULL, role TEXT NOT NULL,
-      kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL
+      kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, participants TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS recent_events ON house_events(owner,id);
+    CREATE INDEX IF NOT EXISTS dated_events ON house_events(owner,at,id);
   `)
+  // Before resident selection, every album featured Xia and Yu regardless of its single role field.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('house_events') WHERE name='participants'").get()) {
+    db.exec(`
+      BEGIN;
+      ALTER TABLE house_events ADD COLUMN participants TEXT NOT NULL DEFAULT '[]';
+      UPDATE house_events SET participants = CASE WHEN kind='album' THEN '["xia","yu"]' ELSE json_array(role) END;
+      COMMIT;
+    `)
+  }
 
   const add = db.prepare('INSERT INTO residents VALUES (?,?,?,?,?,?)')
   const roles = owner => db.prepare(
@@ -71,17 +81,39 @@ export function createHome(db, now = Date.now) {
       .map(row => ({ ...row, evidence: JSON.parse(row.evidence) })).sort((a, b) => a.id - b.id)
   }
 
-  function record(owner, id, kind, text) {
+  const eventFields = 'id,role,kind,text,at,participants'
+  const event = row => ({ ...row, participants: JSON.parse(row.participants) })
+  const insertEvent = db.prepare(`INSERT INTO house_events(owner,role,kind,text,at,participants)
+    VALUES(?,?,?,?,?,?) RETURNING ${eventFields}`)
+  function record(owner, id, kind, text, participants = kind === 'album' ? ['xia', 'yu'] : [id]) {
+    const row = insertEvent.get(owner, id, kind, text, now(), JSON.stringify(participants))
     changed(owner)
-    return db.prepare(`INSERT INTO house_events(owner,role,kind,text,at)
-      VALUES(?,?,?,?,?) RETURNING id,role,kind,text,at`).get(owner, id, kind, text, now())
+    return event(row)
+  }
+  function album(owner, ids) {
+    if (!Array.isArray(ids) || ids.length < 2 || ids.length > 6) throw new UserError('请选 2 至 6 位住户一起翻相册')
+    const participants = ids.map(id => field(id, '住户编号', 64))
+    if (new Set(participants).size !== participants.length) throw new UserError('请勿重复选择同一位住户')
+    const names = participants.map(id => role(owner, id).name)
+    const together = names.slice(0, -1).join('、') + '和' + names.at(-1)
+    // Preserve the invitation order for display, but match previous groups in any order.
+    const previous = db.prepare(`SELECT 1 FROM house_events WHERE owner=? AND kind='album'
+      AND (SELECT json_group_array(value ORDER BY value) FROM json_each(participants))=? LIMIT 1`)
+      .get(owner, JSON.stringify(participants.toSorted()))
+    const text = together + (previous ? '再次翻开相册，一起看了下一页。' : '第一次坐在窗边一起翻相册。')
+    return record(owner, participants[0], 'album', text, participants)
   }
   const events = owner => db.prepare(
-    'SELECT id,role,kind,text,at FROM house_events WHERE owner=? ORDER BY id DESC LIMIT 24'
-  ).all(owner)
+    `SELECT ${eventFields} FROM house_events WHERE owner=? ORDER BY id DESC LIMIT 24`
+  ).all(owner).map(event)
+  function eventsFor(owner, id, { since = 0, before = Infinity, limit = 3 } = {}) {
+    return db.prepare(`SELECT ${eventFields} FROM house_events WHERE owner=? AND at>=? AND at<?
+      AND ? IN (SELECT value FROM json_each(participants))
+      ORDER BY at DESC,id DESC LIMIT ?`).all(owner, since, before, id, limit).map(event)
+  }
 
   return {
-    roles, role, moveIn, say, messages, record, events, epoch, version: owner => versions.get(owner),
+    roles, role, moveIn, say, messages, record, album, events, eventsFor, epoch, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
     actedSince(owner, id, start) {
       return !!db.prepare("SELECT 1 FROM house_events WHERE owner=? AND role=? AND kind IN ('routine','tea') AND at>=? LIMIT 1").get(owner, id, start)
