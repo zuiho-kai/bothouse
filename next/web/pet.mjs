@@ -7,6 +7,16 @@ export function newDeliveries(previous, messages) {
   return messages.filter(message => message.from !== 'user' && !seen.has(message.id))
 }
 
+export function deliveriesFor(previous, next, role, switching) {
+  // Scoped snapshots include short alerts for the entire account. Older servers send all messages.
+  const alerts = newDeliveries(previous?.alerts ?? previous?.messages, next.alerts ?? next.messages)
+  const unread = new Set(alerts.map(message => message.role))
+  unread.delete(role)
+  const speech = switching ? [] : newDeliveries(previous?.messages, next.messages)
+    .filter(message => message.role === role).map(message => message.text)
+  return { unread, speech }
+}
+
 export function createReader(synth, Utterance, update) {
   let current
   function stop() {
@@ -36,7 +46,11 @@ export function createReader(synth, Utterance, update) {
 function mount() {
   const main = document.querySelector('main')
   const nav = document.querySelector('nav')
-  const buttons = new Map([...nav.children].map(button => [button.dataset.role, button]))
+  const buttons = new Map()
+  const switcher = document.querySelector('#switcher')
+  const name = document.querySelector('#name')
+  const model = document.querySelector('#model')
+  const unread = document.querySelector('#unread')
   const portrait = document.querySelector('#portrait')
   const activity = document.querySelector('#activity')
   const voice = document.querySelector('#voice')
@@ -46,11 +60,13 @@ function mount() {
   const feedback = document.querySelector('#feedback')
   const draft = document.querySelector('#draft')
   const send = document.querySelector('#send')
+  const tools = document.querySelector('#tools')
+  const hint = document.querySelector('#hint')
   const drafts = new Map()
   const sending = new Set()
   const errors = new Map()
-  const requested = new URLSearchParams(location.search).get('role')
-  const pollState = createStatePoll()
+  let requested = new URLSearchParams(location.search).get('role') || 'xia'
+  let pollState = createStatePoll()
   let state
   let role
   let displayed = []
@@ -59,10 +75,10 @@ function mount() {
   let connection = '正在连接…'
   let voiceError = ''
   let timer
-  let loading = false
+  let serial = 0
+  let switching = true
 
   const reader = createReader(window.speechSynthesis, window.SpeechSynthesisUtterance, (speaking, failed) => {
-    main.toggleAttribute('data-speaking', speaking)
     stop.hidden = !speaking
     if (failed) {
       voice.ariaPressed = 'false'
@@ -84,16 +100,33 @@ function mount() {
   stop.onclick = reader.stop
   window.addEventListener('pagehide', reader.stop)
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') reader.stop()
+    if (event.key !== 'Escape') return
+    reader.stop()
+    if (!nav.hidden) {
+      showMenu(false)
+      switcher.focus()
+    }
   })
 
-  function updateStatus() {
-    main.toggleAttribute('data-offline', Boolean(connection))
-    let status = connection
-    if (!status) {
-      const action = !stop.hidden ? '在朗读' : sending.has(role.id) ? '正在回复…' : '在这里'
-      status = role.name + action
+  function showMenu(open) {
+    nav.hidden = !open
+    switcher.ariaExpanded = String(open)
+    if (open) {
+      for (const button of buttons.values()) updateBadge(button)
+      buttons.get(role.id).focus()
     }
+  }
+  switcher.onclick = () => showMenu(nav.hidden)
+  function dismissMenu(event) {
+    if (!nav.hidden && !nav.contains(event.target) && !switcher.contains(event.target)) showMenu(false)
+  }
+  document.addEventListener('pointerdown', dismissMenu)
+  document.addEventListener('focusin', dismissMenu)
+
+  function updateStatus() {
+    main.toggleAttribute('data-offline', Boolean(connection && !switching))
+    const status = connection || (!stop.hidden ? '正在朗读' : sending.has(role?.id) ? '正在等待回复…' : '')
+    activity.parentElement.hidden = !status
     if (activity.textContent !== status) activity.textContent = status
     const problem = errors.get(role?.id) || voiceError
     if (feedback.textContent !== problem) feedback.textContent = problem
@@ -101,6 +134,8 @@ function mount() {
     draft.disabled = !role
     draft.readOnly = sending.has(role?.id)
     send.disabled = Boolean(connection) || draft.readOnly || !draft.value.trim()
+    tools.hidden = !role || !!draft.value
+    hint.hidden = !role || !draft.value
   }
 
   function resizeDraft() {
@@ -110,26 +145,35 @@ function mount() {
 
   function showRole(next) {
     reader.stop()
+    switching = true
     role = next
+    connection = '正在加载对话…'
     for (const button of buttons.values()) {
       const selected = button.dataset.role === role.id
       button.ariaPressed = String(selected)
-      if (!selected) continue
-      button.classList.remove('unread')
-      button.removeAttribute('aria-label')
-      button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-      portrait.src = button.querySelector('img').src
-      portrait.hidden = false
+      updateBadge(button)
     }
-    main.dataset.role = role.id
-    document.title = role.name + ' · 共栖桌宠'
+    switcher.disabled = false
+    portrait.src = role.avatar
+    portrait.hidden = false
+    name.textContent = role.name
+    document.title = role.name + ' · 共栖桌面助手'
     draft.value = drafts.get(role.id) || ''
-    draft.placeholder = role.name.length > 8 ? '说点什么…' : '和' + role.name + '说点什么…'
+    draft.placeholder = role.name.length > 8 ? '输入消息…' : '给' + role.name + '发消息…'
     resizeDraft()
     updateStatus()
     log.replaceChildren()
     displayed = []
-    renderHistory()
+    pinned = true
+    latest.hidden = true
+  }
+
+  function updateBadge(button) {
+    const id = button.dataset.role
+    const badge = button.querySelector('small')
+    if (button.classList.contains('unread')) badge.textContent = '新消息'
+    else if (sending.has(id)) badge.textContent = '等待回复'
+    else badge.textContent = drafts.get(id) ? '草稿' : ''
   }
 
   function scrollToEnd() {
@@ -160,8 +204,15 @@ function mount() {
         const empty = document.createElement('div')
         empty.className = 'empty'
         const intro = document.createElement('strong')
-        intro.textContent = '你好，我是' + role.name
-        empty.append(intro, role.description)
+        intro.textContent = '和' + role.name + '开始对话'
+        const description = document.createElement('p')
+        description.textContent = state.defaultModel
+          ? '可以直接提问，也可以用下方的指令\n设置提醒、查看任务进度。'
+          : '可以设提醒、查进度或记下约定。\n自由对话需要先配置模型。'
+        const avatar = document.createElement('img')
+        avatar.src = role.avatar
+        avatar.alt = ''
+        empty.append(avatar, intro, description)
         log.replaceChildren(empty)
       }
       displayed = []
@@ -179,18 +230,38 @@ function mount() {
       const item = document.createElement('article')
       item.className = message.from
       const text = document.createElement('p')
-      if (message.from === 'notice') {
-        const label = document.createElement('strong')
-        label.textContent = '主动消息'
-        text.append(label)
-      }
-      text.append(message.text)
+      text.textContent = message.text
       const date = new Date(message.at)
       const time = document.createElement('time')
       time.dateTime = date.toISOString()
       time.textContent = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
       time.title = date.toLocaleString('zh-CN')
-      item.append(text, time)
+      if (message.from === 'user') {
+        item.append(text, time)
+      } else {
+        const byline = document.createElement('div')
+        byline.className = 'byline'
+        const label = document.createElement('strong')
+        if (message.from === 'notice') {
+          label.textContent = message.channel === 'job' ? '任务通知' : '通知'
+        } else {
+          const avatar = document.createElement('img')
+          avatar.src = role.avatar
+          avatar.alt = ''
+          byline.append(avatar)
+          label.textContent = role.name
+        }
+        byline.append(label, time)
+        if (!voice.disabled) {
+          const play = document.querySelector('#readMessage').content.firstElementChild.cloneNode(true)
+          play.onclick = () => {
+            voiceError = ''
+            reader.speak(message.text)
+          }
+          byline.append(play)
+        }
+        item.append(byline, text)
+      }
       log.append(item)
       displayed.push(message.id)
     }
@@ -199,75 +270,88 @@ function mount() {
   }
 
   function applyState(next) {
-    const incoming = newDeliveries(state?.messages, next.messages)
+    const selected = role || next.roles.find(entry => entry.id === requested) || next.roles[0]
+    const incoming = deliveriesFor(state, next, selected.id, switching)
     state = next
+    model.textContent = state.defaultModel ? '默认模型 · ' + state.defaultModel : '默认本地工具'
+    model.title = model.textContent
     for (const member of state.roles) {
       let button = buttons.get(member.id)
       if (!button) {
-        button = document.createElement('button')
-        button.type = 'button'
+        button = document.querySelector('#roleOption').content.firstElementChild.cloneNode(true)
         button.dataset.role = member.id
         button.ariaPressed = 'false'
-        const image = document.createElement('img')
-        image.alt = ''
-        image.src = member.avatar
-        button.append(image, document.createElement('span'))
+        button.querySelector('img').src = member.avatar
+        button.querySelector('span').textContent = member.name
+        button.title = member.name
         nav.append(button)
         buttons.set(member.id, button)
-      }
-      if (!button.onclick) {
-        button.disabled = false
-        button.title = member.name
-        button.querySelector('span').textContent = member.name
         button.onclick = () => {
+          showMenu(false)
+          switcher.focus()
           if (member.id === role.id) return
-          window.history.replaceState(null, '', '?role=' + member.id)
+          window.history.replaceState(null, '', '?role=' + encodeURIComponent(member.id))
           showRole(member)
+          // The new conversation needs a body even if the server still uses one account-wide ETag.
+          pollState = createStatePoll()
+          refresh()
         }
       }
-      if (member.id !== role?.id && incoming.some(message => message.role === member.id)) {
-        button.classList.add('unread')
-        button.setAttribute('aria-label', member.name + '，有新消息')
-      }
+      if (member.id === selected.id) button.classList.remove('unread')
+      else if (incoming.unread.has(member.id)) button.classList.add('unread')
+      updateBadge(button)
     }
-
-    if (!role) showRole(state.roles.find(entry => entry.id === requested) || state.roles[0])
-    else renderHistory()
-    const arrivals = incoming.filter(message => message.role === role.id)
-    if (voice.ariaPressed === 'true' && arrivals.length) {
-      reader.speak(arrivals.map(message => message.text).join('\n'))
+    if (!role) showRole(selected)
+    unread.hidden = !nav.querySelector('.unread')
+    unread.textContent = unread.hidden ? '' : '其他助手有新消息'
+    switching = false
+    connection = ''
+    renderHistory()
+    if (voice.ariaPressed === 'true' && incoming.speech.length) {
+      reader.speak(incoming.speech.join('\n'))
     }
   }
 
   async function refresh() {
-    if (loading) return
-    loading = true
+    const request = ++serial
     clearTimeout(timer)
-    let data
+    let response
     try {
-      const response = await pollState()
-      if (response.status === 304 && state) {
-        if (!connection) return
-        connection = ''
-      } else if (response.data) {
-        data = response.data
-        connection = ''
-      } else {
-        if (state && response.status === 401) return location.reload()
-        connection = response.status === 401 ? '请先在主窗口登录' : '连接失败，正在重试…'
-      }
+      response = await pollState(role?.id ?? requested)
     } catch {
-      connection = '连接中断，正在重试…'
-    } finally {
-      loading = false
-      timer = setTimeout(refresh, 2000)
+      response = { status: 0 }
     }
-    // A main-window account switch also resets this window's drafts and audio.
-    if (state && data && state.owner !== data.owner) return location.reload()
-    if (data) applyState(data)
+    if (request !== serial) return
+    const { status, data } = response
+    if (status === 404 && !role && requested !== 'xia') {
+      requested = 'xia'
+      window.history.replaceState(null, '', location.pathname)
+      return refresh()
+    }
+    // A changed account may no longer have the selected custom role.
+    if (state && (status === 401 || status === 404 || (data && state.owner !== data.owner))) {
+      return location.reload()
+    }
+    timer = setTimeout(refresh, 2000)
+    if (status === 304 && state) {
+      if (!connection) return
+      connection = ''
+    } else if (data) {
+      applyState(data)
+    } else {
+      connection = status === 401 ? '请先在主窗口登录' : '连接中断，正在重试…'
+    }
     updateStatus()
   }
 
+  for (const button of tools.querySelectorAll('button')) {
+    button.onclick = () => {
+      draft.value = button.dataset.command
+      draft.dispatchEvent(new Event('input'))
+      draft.focus()
+      if (draft.value.startsWith('/提醒 ')) draft.setSelectionRange(4, draft.value.length)
+    }
+  }
   draft.oninput = () => {
     reader.stop()
     drafts.set(role.id, draft.value)
