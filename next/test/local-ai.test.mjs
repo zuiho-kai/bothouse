@@ -60,17 +60,36 @@ test('an occupied port leaves the listener and cache alone', { skip: !windows },
   assert.deepEqual(await readdir(root), [])
 })
 
+test('only the explicit duo entry selects the extra download', { skip: !windows }, async t => {
+  const output = []
+  t.mock.method(console, 'log', line => output.push(line))
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }))
+  for (const duo of [false, true]) {
+    output.length = 0
+    const args = ['--port', '0']
+    if (duo) args.push('--duo')
+    const root = await temporary()
+    await assert.rejects(launchLocalAI(args, { root }), /HTTP 503/)
+    assert.match(output[0], duo ? /784 MB/ : /519 MB/)
+    assert.equal(output[1].includes('huggingface.co/openbmb/MiniCPM4'), duo)
+  }
+})
+
 test('the optional Windows launcher handles spaces, Unicode, LF and CRLF', { skip: !windows }, async () => {
   const cwd = await temporary()
   const script = await readFile(new URL('../Start-Local-AI.cmd', import.meta.url), 'utf8')
+  const duo = await readFile(new URL('../Start-Duo.cmd', import.meta.url), 'utf8')
   await writeFile(join(cwd, 'local-ai.mjs'), 'console.log(JSON.stringify(process.argv.slice(2)))')
   for (const eol of ['\n', '\r\n']) {
     await writeFile(join(cwd, 'Start-Local-AI.cmd'), script.replace(/\r?\n/g, eol))
-    const result = spawnSync('cmd.exe', ['/d', '/c', 'Start-Local-AI.cmd', '--port', '0'], {
-      cwd, windowsHide: true, encoding: 'utf8', input: '', timeout: 8000,
-    })
-    assert.equal(result.status, 0, result.stderr + result.stdout)
-    assert.deepEqual(JSON.parse(result.stdout.trim()), ['--open', '--port', '0'])
+    await writeFile(join(cwd, 'Start-Duo.cmd'), duo.replace(/\r?\n/g, eol))
+    for (const [entry, flags] of [['Start-Local-AI.cmd', []], ['Start-Duo.cmd', ['--duo']]]) {
+      const result = spawnSync('cmd.exe', ['/d', '/c', entry, '--port', '0'], {
+        cwd, windowsHide: true, encoding: 'utf8', input: '', timeout: 8000,
+      })
+      assert.equal(result.status, 0, result.stderr + result.stdout)
+      assert.deepEqual(JSON.parse(result.stdout.trim()), ['--open', ...flags, '--port', '0'])
+    }
   }
 })
 
@@ -111,4 +130,54 @@ test('offline Qwen handles an edited fact through the house and stops with it', 
   await house.close()
   await assert.rejects(fetch(house.url + '/api/state'))
   assert.throws(() => process.kill(house.modelPid, 0), { code: 'ESRCH' })
+})
+
+test('offline duo uses one model for chat and two workers plus a lead for explicit collaboration', {
+  skip: !windows || !root || process.env.BOTHOUSE_LOCAL_AI_TEST_DUO !== '1',
+}, async t => {
+  t.mock.method(console, 'log', () => {})
+  const request = globalThis.fetch
+  const calls = []
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const target = new URL(url)
+    assert.equal(target.hostname, '127.0.0.1')
+    if (target.pathname === '/v1/chat/completions')
+      calls.push({ port: target.port, model: JSON.parse(options.body).model })
+    return request(url, options)
+  })
+  const house = await launchLocalAI(['--duo', '--port', '0', '--data', await temporary()], { root })
+  t.after(() => house.close())
+  assert.equal(new Set(house.modelPids).size, 2)
+  const state = async () => (await fetch(house.url + '/api/state')).json()
+  const send = async (action, body) => {
+    const response = await fetch(house.url + '/api/' + action, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'yu', ...body }),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  const { chatModels, defaultModel } = await state()
+  assert.deepEqual(chatModels, ['Qwen-local', 'MiniCPM-local'])
+  assert.equal(defaultModel, 'Qwen-local')
+  const { reply } = await send('chat', { text: '小屋的新端口是 4287。请只回答端口数字。' })
+  assert.match(reply, /4287/)
+  assert.deepEqual(calls.map(c => c.model), ['qwen2.5-0.5b-instruct'])
+  await send('jobs', {
+    kind: 'group', lead: 'Qwen-local',
+    text: '星海试映时间是周六 19:00，地点在一楼大厅。请按分工提取信息，答一句话。',
+    members: [{ model: 'Qwen-local', focus: '只写时间' }, { model: 'MiniCPM-local', focus: '只写地点' }],
+  })
+  await t.waitFor(async () => {
+    const { jobs } = await state()
+    assert.equal(jobs.length, 3)
+    assert.ok(jobs.every(j => j.status === 'done' && j.result.trim()))
+    assert.deepEqual(jobs.find(j => j.references)?.references.map(ref => ref.model), chatModels)
+  }, { timeout: 150_000, interval: 200 })
+  assert.equal(calls.length, 4)
+  assert.equal(new Set(calls.map(c => c.port)).size, 2)
+  assert.deepEqual(calls.slice(1, 3).map(c => c.model).sort(), ['MiniCPM4-0.5B-QAT-Int4', 'qwen2.5-0.5b-instruct'])
+  assert.deepEqual(calls[3], calls[0])
+  await house.close()
+  for (const pid of house.modelPids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
 })

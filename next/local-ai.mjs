@@ -17,12 +17,19 @@ const program = {
   bytes: 27445877,
   sha256: '438b81210d0672c125bbe039350db7fc54b83bdfad95c5579111e29637a20d6b',
 }
-const weights = {
+const qwen = {
+  name: 'Qwen-local', alias: 'qwen2.5-0.5b-instruct',
   url: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf',
   bytes: 491400032,
   sha256: '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db',
 }
-const alias = 'qwen2.5-0.5b-instruct'
+const mini = {
+  name: 'MiniCPM-local', alias: 'MiniCPM4-0.5B-QAT-Int4',
+  url: 'https://huggingface.co/openbmb/MiniCPM4-0.5B-QAT-Int4-GGUF/resolve/4d70679dbea99c0dfa7bef0c6fa1bffc25997246/MiniCPM4-0.5B-QAT-Int4_gptq_aware_q4_0.gguf',
+  bytes: 265307040,
+  sha256: 'fa4ad3f448355578ce5e4021204be319e5a3cb665fb173607f92bc139c96a290',
+  args: ['--chat-template', 'chatml'],
+}
 const host = '127.0.0.1'
 
 export async function cacheFile(cache, asset, signal, request = fetch) {
@@ -69,28 +76,30 @@ export async function cacheFile(cache, asset, signal, request = fetch) {
   return file
 }
 
-async function prepare(cache, signal) {
-  console.log('本机 AI · 首次下载约 519 MB。以后只使用通过 SHA-256 校验的缓存。')
-  console.log('llama.cpp  ' + program.url + '\nQwen  ' + weights.url)
+async function prepare(cache, selected, signal) {
+  const bytes = selected.reduce((n, asset) => n + asset.bytes, program.bytes)
+  console.log('本机 AI · 首次下载约 ' + Math.round(bytes / 1e6) + ' MB。已有文件通过 SHA-256 校验后直接复用。')
+  console.log(['llama.cpp  ' + program.url, ...selected.map(m => m.name + '  ' + m.url)].join('\n'))
   await mkdir(cache, { recursive: true })
   const zip = await cacheFile(cache, program, signal)
-  const model = await cacheFile(cache, weights, signal)
-  console.log('文件校验通过，正在解压推理程序并加载 Qwen。')
+  const models = []
+  for (const asset of selected) models.push({ ...asset, file: await cacheFile(cache, asset, signal) })
+  console.log('文件校验通过，正在解压推理程序并加载模型。')
   // Always restore the executable and its DLLs from the verified archive.
   const bin = join(cache, 'llama-b13363')
   await mkdir(bin, { recursive: true })
   const tar = join(process.env.SystemRoot, 'System32', 'tar.exe')
   await promisify(execFile)(tar, ['-xf', zip, '-C', bin], { windowsHide: true, signal })
-  return { bin, model }
+  return { bin, models }
 }
 
-async function runModel({ bin, model }, signal) {
+async function runModel(bin, { name, alias, file, args = [] }, signal) {
   signal.throwIfAborted()
   const apiKeyEnv = 'BOTHOUSE_LOCAL_' + randomUUID()
   const key = randomUUID()
   const { SystemRoot, TEMP } = process.env
   const child = spawn(join(bin, 'llama-server.exe'), [
-    '-m', model, '--alias', alias, '--host', host, '--port', '0',
+    '-m', file, '--alias', alias, '--host', host, '--port', '0', ...args,
     '--offline', '--no-ui', '--no-agent', '--no-slots', '--cors-origins', 'localhost',
     '-ngl', '0', '-t', '4', '-c', '8192', '-np', '1', '--cache-ram', '0', '--temp', '0',
   ], {
@@ -106,7 +115,7 @@ async function runModel({ bin, model }, signal) {
   })
   child.once('error', ready.reject)
   const ended = new Promise(resolve => child.once('close', code => {
-    ready.reject(new Error('本地模型未能启动，退出码 ' + code))
+    ready.reject(new Error(name + ' 未能启动，退出码 ' + code))
     resolve(code)
   }))
   const stop = () => { child.kill() }
@@ -126,9 +135,9 @@ async function runModel({ bin, model }, signal) {
       headers: { Authorization: 'Bearer ' + key }, signal: loading, redirect: 'error',
     })
     if (!response.ok || !(await response.json()).data.some(m => m.id === alias))
-      throw new Error('模型服务未返回预期的 Qwen 模型。')
+      throw new Error('模型服务未返回预期的 ' + name + ' 模型。')
     process.env[apiKeyEnv] = key
-    return { config: { type: 'chat', model: alias, baseUrl, apiKeyEnv }, close, ended, pid: child.pid }
+    return { name, config: { type: 'chat', model: alias, baseUrl, apiKeyEnv }, close, ended, pid: child.pid }
   } catch (error) {
     await close()
     throw error
@@ -151,6 +160,7 @@ export async function launchLocalAI(args, {
     port: { type: 'string', default: '4876' },
     data: { type: 'string', default: join(root, 'house') },
     open: { type: 'boolean' },
+    duo: { type: 'boolean' },
   } })
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535)
     throw new Error('请用 --port 指定 0 到 65535 的整数端口。')
@@ -158,9 +168,10 @@ export async function launchLocalAI(args, {
     throw new Error('本机 AI 快捷入口需要 Windows x64 和 64 位 Node.js。')
   const port = Number(values.port)
   const data = resolve(values.data)
-  let house, model, closing
+  const running = []
+  let house, closing
   function close() {
-    return closing ??= Promise.all([model?.close(), house?.close()])
+    return closing ??= Promise.all([...running.map(model => model.close()), house?.close()])
   }
   try {
     // Detect an occupied web port before touching the cache or starting the model.
@@ -168,25 +179,28 @@ export async function launchLocalAI(args, {
     probe.listen(port, host)
     await once(probe, 'listening')
     await new Promise(resolve => probe.close(resolve))
-    model = await runModel(await prepare(join(root, 'cache'), signal), signal)
+    const { bin, models } = await prepare(join(root, 'cache'), values.duo ? [qwen, mini] : [qwen], signal)
+    for (const model of models) running.push(await runModel(bin, model, signal))
     signal.throwIfAborted()
-    const me = { ...localWorkspace(), models: { 'Qwen-local': model.config }, defaultModel: 'Qwen-local' }
+    const me = { ...localWorkspace(), defaultModel: qwen.name, models: Object.fromEntries(running.map(m => [m.name, m.config])) }
     house = await start({ config: { users: { me } }, data, port })
     signal.throwIfAborted()
-    model.ended.then(code => {
+    for (const model of running) model.ended.then(code => {
       if (!closing) {
-        console.error('本地模型意外退出（' + code + '），小屋已停止，请重新启动。')
+        console.error(model.name + ' 意外退出（' + code + '），小屋已停止，请重新启动。')
         process.exitCode = 1
         return close()
       }
     })
-    console.log('BotHouse · Qwen-local  ' + house.url + '\n小屋数据  ' + data)
+    console.log('BotHouse · ' + Object.keys(me.models).join(' + ') + '  ' + house.url + '\n小屋数据  ' + data)
+    if (values.duo) console.log('普通聊天默认用 Qwen。可在「多模型分工」分派任务。两个小模型都可能答错，请核对原文。')
     if (values.open) open(house.url)
-    return { url: house.url, modelPid: model.pid, close }
+    return { url: house.url, modelPid: running[0].pid, modelPids: running.map(m => m.pid), close }
   } catch (error) {
     await close()
     if (error.code === 'EADDRINUSE')
-      throw new Error('端口 ' + port + ' 已被占用。请先退出原服务，或运行 node next/local-ai.mjs --port 0 --open 自动选端口。')
+      throw new Error('端口 ' + port + ' 已被占用。请先退出原服务，或运行 node next/local-ai.mjs ' +
+        (values.duo ? '--duo ' : '') + '--port 0 --open 自动选端口。')
     throw error
   }
 }
