@@ -85,7 +85,8 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
       const part = text.slice(start, end);
       if (platform === 'onebot') {
         await request(platform, 'send_private_msg', { user_id: Number(chatId), message: part, auto_escape: true });
-      } else {
+      } else if (part.trim()) {
+        // Telegram rejects whitespace-only messages. Keep sending subsequent sections.
         await request(platform, 'sendMessage', { chat_id: Number(chatId), text: part });
       }
       start = end;

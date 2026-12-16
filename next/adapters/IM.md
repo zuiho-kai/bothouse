@@ -51,5 +51,5 @@ node next/start.mjs --config "$HOME/bothouse-local/house.json"
 
 - 每条消息按平台、私聊 ID 和消息 ID 生成稳定标识。去重由主服务负责，返回空字符串时不回发。
 - 延迟结果复用 `{ platform, chatId, owner }`。发送前会再查绑定，账号移除或改绑其他用户后拒绝投递。回发地址不含令牌。适配器只在内存中维护 Telegram 轮询位置，不写聊天记录。
-- Telegram 每段至多 4096 个 UTF-16 代码单元，QQ 每段至多 2000 个。任一段发送失败即停止，不自动重发已投递的部分。
-- 可运行 `node --test next/test/im.test.mjs next/test/im-flow.test.mjs` 离线验证收发、桌宠追问、后台任务回传与用户隔离。测试使用本机临时服务和模拟网关，不需要真实账号、令牌或网关。
+- Telegram 每段至多 4096 个 UTF-16 代码单元，跳过纯空白分段。QQ 每段至多 2000 个。任一段发送失败即停止，不自动重发已投递的部分。后台任务回执仍可在小屋中查看。
+- 可运行 `node --test next/test/im.test.mjs next/test/im-flow.test.mjs next/test/telegram-flow.test.mjs` 离线验证私聊收发、桌宠追问、提醒恢复、后台结果回传与用户隔离。测试使用本机临时服务和模拟网关，不需要真实账号、令牌或网关。
