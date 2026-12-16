@@ -2,8 +2,14 @@ function decode(row) {
   return { ...row, source: JSON.parse(row.source), terms: JSON.parse(row.terms) }
 }
 
+const normalize = text => text.trim().normalize('NFKC').toLowerCase()
+
+function searchWords(key, value, terms) {
+  return JSON.stringify([key, value, ...terms].map(normalize).filter(Boolean))
+}
+
 function matches(query, term) {
-  const word = term.trim().normalize('NFKC').toLowerCase()
+  const word = normalize(term)
   if (!word || !query.includes(word)) return false
   // Chinese terms can be adjacent. Keep short English words like "Go" out of "good".
   return !/^\w+$/.test(word) || new RegExp(`\\b${word}\\b`).test(query)
@@ -22,16 +28,32 @@ export function createMemory(db, now = Date.now) {
       source TEXT NOT NULL,
       terms TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      words TEXT,
       UNIQUE (owner, role, key)
     ) STRICT
   `)
+  // Backfill pre-existing facts without replacing their versions or original spelling.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('memory_facts') WHERE name = 'words'").get()) {
+    db.function('memory_words', { directOnly: true }, (key, value, terms) =>
+      searchWords(key, value, JSON.parse(terms)))
+    db.exec(`
+      ALTER TABLE memory_facts ADD COLUMN words TEXT;
+      UPDATE memory_facts SET words = memory_words(key, value, terms)
+    `)
+  }
   const fields = 'key, value, source, terms, version, updated_at AS updatedAt'
   const save = db.prepare(`
-    INSERT OR REPLACE INTO memory_facts (owner, role, key, value, source, terms, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING ${fields}
+    INSERT OR REPLACE INTO memory_facts (owner, role, key, value, source, terms, updated_at, words)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${fields}
   `)
   const scoped = 'FROM memory_facts WHERE owner = ? AND role = ?'
   const recent = db.prepare(`SELECT ${fields} ${scoped} ORDER BY version DESC`)
+  // Filter before bringing JSON into JS. A legacy writer can still leave words NULL.
+  const candidates = db.prepare(`
+    SELECT ${fields} ${scoped} AND (words IS NULL OR EXISTS (
+      SELECT 1 FROM json_each(words) AS word WHERE instr(?, word.value)
+    )) ORDER BY version DESC
+  `)
   const byKey = db.prepare(`SELECT ${fields} ${scoped} AND key = ?`)
   const remove = db.prepare(`DELETE ${scoped} AND key = ?`)
 
@@ -42,6 +64,7 @@ export function createMemory(db, now = Date.now) {
       }
       return decode(save.get(
         owner, role, key, value, JSON.stringify(source), JSON.stringify(terms), new Date(now()).toISOString(),
+        searchWords(key, value, terms),
       ))
     },
 
@@ -60,9 +83,9 @@ export function createMemory(db, now = Date.now) {
         const row = byKey.get(owner, role, key)
         if (row) hits.set(row.key, decode(row))
       }
-      const query = text.trim().normalize('NFKC').toLowerCase()
+      const query = normalize(text)
       if (query && hits.size < limit) {
-        for (const row of recent.iterate(owner, role)) {
+        for (const row of candidates.iterate(owner, role, query)) {
           if (hits.has(row.key)) continue
           const fact = decode(row)
           if ([fact.key, fact.value, ...fact.terms].some(term => matches(query, term))) {

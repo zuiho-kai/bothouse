@@ -103,3 +103,50 @@ test('malformed terms cannot overwrite a fact or its structured source', t => {
   }
   assert.deepEqual(memory.list('amy', 'mai'), [fact])
 })
+
+test('an unrelated request does not decode every stored source and alias list', t => {
+  const { memory } = setup(t)
+  for (let i = 0; i < 100; i++) {
+    memory.put('me', 'yu', {
+      key: '小屋计划' + i, value: '今天开始计划' + i,
+      source: { message: i }, terms: ['私人安排第' + i + '次'],
+    })
+  }
+  const parse = t.mock.method(JSON, 'parse')
+  assert.deepEqual(memory.recall('me', 'yu', '帮我改个错字'), [])
+  assert.equal(parse.mock.callCount(), 0)
+  const [hit] = memory.recall('me', 'yu', '看看私人安排第42次的细节')
+  assert.deepEqual(hit.source, { message: 42 })
+})
+
+test('normalization and English word boundaries survive migration, edits and deletion', t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE memory_facts (
+      version INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, role TEXT, key TEXT,
+      value TEXT, source TEXT, terms TEXT, updated_at TEXT, UNIQUE (owner, role, key)
+    ) STRICT
+  `)
+  const oldSave = db.prepare(`
+    INSERT OR REPLACE INTO memory_facts (owner, role, key, value, source, terms, updated_at)
+    VALUES ('me', 'yu', '开发语言', ?, 'null', '["  ＳＱＬ  "]', '2026-01-01T00:00:00.000Z')
+  `)
+  oldSave.run('Ｇｏ')
+  const reader = createMemory(db)
+  const writer = createMemory(db)
+  const [original] = reader.list('me', 'yu')
+  assert.equal(original.version, 1)
+  assert.equal(original.value, 'Ｇｏ')
+  assert.deepEqual(reader.recall('me', 'yu', '用sql试试'), [original])
+  assert.deepEqual(reader.recall('me', 'yu', 'GO'), [original])
+  assert.deepEqual(reader.recall('me', 'yu', 'good'), [])
+  const updated = writer.put('me', 'yu', { key: '开发语言', value: 'Ｐｙｔｈｏｎ', terms: ['  ＪＳ  '] })
+  assert.deepEqual(reader.recall('me', 'yu', '今天用js'), [updated])
+  assert.deepEqual(reader.recall('me', 'yu', 'Python'), [updated])
+  assert.deepEqual(reader.recall('me', 'yu', 'go sql'), [])
+  oldSave.run('Ｒｕｓｔ')
+  assert.equal(reader.recall('me', 'yu', 'rust')[0].value, 'Ｒｕｓｔ')
+  writer.forget('me', 'yu', '开发语言')
+  assert.deepEqual(reader.recall('me', 'yu', 'js go sql rust python'), [])
+})
