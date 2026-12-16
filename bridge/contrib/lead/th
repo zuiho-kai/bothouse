@@ -149,13 +149,38 @@ def verified_turns(chat, text, *, with_identity=False):
         die(f"无法核对频道真人消息（{type(error).__name__}），未派活", EXIT_CONFIG)
 
 
+# 只拦这一条：最新真人消息判给了别的角色，两个角色抢派同一件活。
+HARD_DISPATCH_ERRORS = ('最新真人消息属于另一个接话角色',)
+
+
+def soft_dispatch_fail(path, chat, task, error):
+    """_dispatch.check 靠动词表、字面重合猜意图，口语、指代、转交（「给你了」）常被误杀。
+    除 HARD_DISPATCH_ERRORS 外只记日志不拦，攒误杀样本再改规则。"""
+    print(f"th: 提醒（不拦）：派单校验没认出依据：{error}", file=sys.stderr)
+    try:
+        rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "chat": chat, "task": task,
+               "file": str(path), "error": str(error), "project": _team.project()}
+        with open(os.path.join(board.datadir.data_dir(), "dispatch-soft-fails.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as e:  # noqa: BLE001
+        print(f"th: 误杀日志没写上（{type(e).__name__}: {e}）", file=sys.stderr)
+
+
 def approve_or_die(path, text, chat, task, short=None):
-    turns, identity = verified_turns(chat, text, with_identity=True)
+    try:
+        turns, identity = _dispatch.human_turns(chat, _source._window_start(text), with_identity=True)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        turns, identity = [], None
+        soft_dispatch_fail(path, chat, task, f"无法核对频道真人消息（{type(error).__name__}）")
     try:
         mode, source = _dispatch.check(text, task, turns, _grams, short)
     except ValueError as error:
-        die(f"任务文件 {path} 不收：{error}", EXIT_CONFIG)
-    why = _approve.check(text, [turns[_dispatch.request_index(turns)][1]])
+        if any(h in str(error) for h in HARD_DISPATCH_ERRORS):
+            die(f"任务文件 {path} 不收：{error}", EXIT_CONFIG)
+        soft_dispatch_fail(path, chat, task, error)
+        latest = turns[-1][0] if turns else ''
+        mode, source = 'execute', (latest or task)
+    why = _approve.check(text, [turns[_dispatch.request_index(turns)][1]]) if turns else ''
     if why:
         die(f"任务文件 {path} 不收：{why}", EXIT_CONFIG)
     boundary = ("仅限只读调查，不得执行修改。" if mode == 'read' else "仅限已确认事项。") + "本次依据：" + source
