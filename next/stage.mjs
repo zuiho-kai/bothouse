@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { field, UserError } from './input.mjs'
+import { field } from './input.mjs'
 
 // Only the OBS address survives a restart. The public feed is never a chat transcript.
-export function createStage(db, owners, now = Date.now) {
+export function createStage(db, owners, now = Date.now, getRole) {
   db.exec('CREATE TABLE IF NOT EXISTS stages (owner TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)')
   const register = db.prepare('INSERT OR IGNORE INTO stages VALUES (?,?)')
   const find = db.prepare('SELECT id FROM stages WHERE owner=?')
@@ -23,8 +23,10 @@ export function createStage(db, owners, now = Date.now) {
       const id = ids.get(owner)
       if (body.clear) cues.delete(id)
       else {
-        if (!['xia', 'yu'].includes(body.role)) throw new UserError('请选择公开角色')
-        cues.set(id, { id: randomUUID(), role: body.role, text: field(body.text, '公开台词', 120), expiresAt: now() + 20000 })
+        const role = field(body.role, '角色', 64)
+        // Keep private resident IDs, portraits and persona fields off the public feed.
+        const speaker = ['xia', 'yu'].includes(role) ? { role } : { role: 'custom', name: getRole(owner, role).name }
+        cues.set(id, { id: randomUUID(), ...speaker, text: field(body.text, '公开台词', 120), expiresAt: now() + 20000 })
       }
       return { ok: true }
     },

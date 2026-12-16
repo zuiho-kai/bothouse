@@ -7,17 +7,17 @@ const users = {
   bob: { webToken: 'synthetic-live-bob' },
 }
 
-async function setup(t, config = {}) {
-  const { url, close } = await start({ port: 0, config })
+async function setup(t, config = {}, now) {
+  const { url, close } = await start({ port: 0, config, now })
   t.after(close)
 
-  async function request(path, { body, cookie } = {}) {
+  async function request(path, { body, cookie } = {}, status = 200) {
     const response = await fetch(url + path, {
       method: body ? 'POST' : 'GET',
       headers: { 'Content-Type': 'application/json', ...(cookie && { cookie }) },
       body: JSON.stringify(body),
     })
-    assert.equal(response.status, 200, path)
+    assert.equal(response.status, status, path)
     return { data: await response.json(), headers: response.headers }
   }
 
@@ -28,7 +28,7 @@ async function setup(t, config = {}) {
   }
 
   return {
-    login,
+    login, request,
     async stageId(cookie) {
       const { data } = await request('/api/state', { cookie })
       return data.stageId
@@ -45,11 +45,36 @@ async function setup(t, config = {}) {
 }
 
 test('the personal house still publishes and withdraws on /stage', async t => {
-  const { publish, read } = await setup(t)
-  await publish({ role: 'xia', text: '欢迎入座' })
-  assert.equal((await read()).cue.text, '欢迎入座')
+  const { publish, read } = await setup(t, {}, () => 1000)
+  for (const role of ['xia', 'yu']) {
+    await publish({ role, text: '欢迎入座', name: '自定义' })
+    const { cue } = await read()
+    assert.deepEqual(cue, { id: cue.id, role, text: '欢迎入座', expiresAt: 21000 })
+  }
   await publish({ clear: true })
   assert.deepEqual(await read(), { cue: null })
+})
+
+test('only the presenter can publish a private resident and only the name appears with its public line', async t => {
+  let now = 1000
+  const { request, login, stageId, publish, read } = await setup(t, { users, life: false }, () => now)
+  const alice = await login('alice')
+  const bob = await login('bob')
+  const a = await stageId(alice)
+  const b = await stageId(bob)
+  const { data: actor } = await request('/api/roles', { cookie: alice, body: {
+    name: '林音', description: '私人设定', hobby: '私人爱好', avatar: 'data:image/png;base64,QUJD',
+  } })
+  const body = { role: actor.id, text: '本周发布会现在开始。', name: '忽略客户端名字' }
+  await publish(body, alice)
+  const { cue } = await read(a)
+  assert.deepEqual(cue, { id: cue.id, role: 'custom', name: '林音', text: body.text, expiresAt: 21000 })
+  assert.notEqual(cue.id, actor.id)
+  await request('/api/stage', { cookie: bob, body }, 404)
+  assert.deepEqual(await read(b), { cue: null })
+  assert.deepEqual(await read(a), { cue })
+  now = cue.expiresAt
+  assert.deepEqual(await read(a), { cue: null })
 })
 
 test('a shared house keeps the default stage empty after a member publishes', async t => {

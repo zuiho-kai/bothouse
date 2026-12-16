@@ -3,7 +3,9 @@ const stageId = query.get('stage')
 const feed = stageId === null ? '/stage' : '/stage?' + new URLSearchParams({ stage: stageId })
 const stage = document.querySelector('#stage')
 const avatar = document.querySelector('#avatar')
+const initial = document.querySelector('#initial')
 const speaker = document.querySelector('#speaker')
+const names = { xia: '小夏', yu: '小雨' }
 const subtitle = document.querySelector('#subtitle')
 const synth = query.get('voice') === '1' && window.speechSynthesis
 let current
@@ -42,6 +44,8 @@ function clear() {
   current = null
   waitingFor = null
   stage.hidden = true
+  initial.textContent = ''
+  speaker.textContent = ''
   subtitle.textContent = ''
   if (synth) synth.cancel()
 }
@@ -51,8 +55,14 @@ function show(cue) {
   clear()
   current = cue
   stage.dataset.role = cue.role
-  avatar.src = `./art/${cue.role}.svg`
-  speaker.textContent = cue.role === 'xia' ? '小夏' : '小雨'
+  if (cue.role === 'custom') {
+    avatar.removeAttribute('src')
+    initial.textContent = [...cue.name][0]
+    speaker.textContent = cue.name
+  } else {
+    avatar.src = `./art/${cue.role}.svg`
+    speaker.textContent = names[cue.role]
+  }
   subtitle.textContent = cue.text
   stage.hidden = false
   fit()
@@ -83,7 +93,10 @@ async function poll() {
     return clear()
   }
   const cue = payload?.cue
-  if (!cue || cue.id == null || !['xia', 'yu'].includes(cue.role) ||
+  const hasSpeaker = cue?.role === 'custom'
+    ? typeof cue.name === 'string' && cue.name.trim()
+    : Object.hasOwn(names, cue?.role)
+  if (!hasSpeaker || cue.id == null ||
       typeof cue.text !== 'string' || !cue.text.trim() ||
       !Number.isFinite(cue.expiresAt) || cue.expiresAt <= Date.now()) {
     return clear()
@@ -92,7 +105,8 @@ async function poll() {
 }
 
 if (query.get('preview') === '1') {
-  show({ id: 'preview', role: 'xia', text: '小雨，你看！那晚的月亮，刚好落在我们手心里。' })
+  document.querySelector('#mode').textContent = 'PREVIEW'
+  show({ id: 'preview', role: 'xia', text: '今天我们聊聊，如何让不同设备上的助手一起工作。' })
 } else {
   poll()
   setInterval(poll, 1800)

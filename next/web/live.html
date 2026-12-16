@@ -11,13 +11,18 @@
   <main id="stage" role="status" aria-atomic="true" hidden>
     <div class="portrait" aria-hidden="true">
       <img id="avatar" alt="">
-      <svg viewBox="0 0 48 48" fill="#ffce64" stroke="#fff7e7" stroke-width="3" stroke-linejoin="round">
-        <path d="M28 2Q30 20 45 21Q30 24 28 41Q25 24 11 21Q25 20 28 2Z"/>
-        <path d="M9 27Q10 36 18 37Q10 39 9 46Q8 39 1 37Q8 36 9 27Z"/>
-      </svg>
+      <span id="initial"></span>
     </div>
-    <div class="bubble">
-      <strong id="speaker"></strong>
+    <div class="caption">
+      <div class="byline">
+        <strong id="speaker"></strong>
+        <span class="indicator" aria-hidden="true">
+          <svg viewBox="0 0 30 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M1 7v2m4-5v8m4-11v14m4-9v4m4-7v10m4-8v6m4-9v12m4-8v4"/>
+          </svg>
+          <span id="mode">ON AIR</span>
+        </span>
+      </div>
       <p id="subtitle"></p>
     </div>
   </main>
