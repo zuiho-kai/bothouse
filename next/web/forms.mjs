@@ -35,18 +35,20 @@ export function form(title, confirm, submit, locked = false) {
   $('#dismiss').hidden = locked
   sheet.oncancel = e => { if (locked) e.preventDefault() }
   fields.replaceChildren()
-  $('#form').onsubmit = async e => {
+  const onSubmit = async e => {
     e.preventDefault()
     $('#confirm').disabled = true
     try {
       await submit?.()
-      sheet.close()
+      if ($('#form').onsubmit === onSubmit) sheet.close()
     } catch (error) {
-      $('#formError').textContent = error.message
+      if ($('#form').onsubmit === onSubmit) $('#formError').textContent = error.message
     } finally {
-      $('#confirm').disabled = false
+      if ($('#form').onsubmit === onSubmit) $('#confirm').disabled = false
     }
   }
+  $('#form').onsubmit = onSubmit
+  sheet.scrollTop = 0
   if (!sheet.open) sheet.showModal()
   return fields
 }
@@ -88,7 +90,7 @@ export function factForm(role, fact, job, done) {
   ;(fact ? value : key).focus()
 }
 
-export function invite(state, selected, done) {
+export function invite(state, selected, done, initial = {}) {
   const list = form('新建共同记录', '保存记录', async () => {
     const participants = [...list.querySelectorAll('input:checked')].map(i => i.value)
     await request('album', { role: selected, participants, note: note.value.trim() })
@@ -98,13 +100,17 @@ export function invite(state, selected, done) {
   note.placeholder = '写下这次共同经历，或一起做出的决定'
   note.required = true
   note.maxLength = 800
+  note.value = initial.note || ''
+  if (initial.note) note.rows = 6
+  if (initial.shortened) list.append(el('small','这轮讨论超过 800 字，已标出节选。请核对后再保存，完整回复仍在原讨论中。','warning'))
   list.append(el('p','选择 2 至 6 位角色。只有参与者能从对话中回忆这条记录。'))
   for (const r of state.roles) {
     const label = el('label', undefined, 'pair')
     const box = el('input')
     box.type = 'checkbox'
     box.value = r.id
-    box.checked = r.id === selected || r.id === (selected === 'xia' ? 'yu' : 'xia')
+    box.checked = initial.participants ? initial.participants.includes(r.id)
+      : r.id === selected || r.id === (selected === 'xia' ? 'yu' : 'xia')
     label.append(box, r.name)
     list.append(label)
   }
@@ -172,9 +178,11 @@ export function assignment(state, role, done, initial = {}) {
       inventory: '统计已授权目录顶层的普通文件和文件夹，不读取文件内容。',
       reminder: '按这台设备显示的时间提醒。服务重启后会补上已到期的提醒。',
       action: '只运行设备事先开放的固定动作。',
-      model: '所选模型会分别收到这段内容，使用对应账号的模型额度。不会附加聊天记录。',
-      group: '为 2 至 4 个模型填写分工，留空表示不参与。最后由指定模型汇总结果和分歧。会使用模型额度。',
+      model: '所选模型会分别收到这段内容，不会附加聊天记录。',
+      group: '为 2 至 4 个模型填写分工，留空表示不参与。最后由指定模型汇总结果和分歧。',
     }[k]
+    if (['group','model'].includes(k))
+      info.textContent += state.localAI ? '使用本机 CPU，无需账号。' : '可能消耗对应账号的模型额度。'
     cost()
   }
   function cost() {

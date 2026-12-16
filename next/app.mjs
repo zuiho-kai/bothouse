@@ -13,7 +13,7 @@ import { deviceTurns } from './work/turns.mjs'
 import { parseReminder } from './work/reminders.mjs'
 
 // Composition root. Adapters get the one operation they need, never the database.
-export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now } = {}) {
+export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now, localAI = false } = {}) {
   const auth = access(config)
   const { profiles } = auth
   const home = createHome(db, now)
@@ -74,12 +74,12 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     const profile = profiles.get(owner)
     const roles = home.roles(owner, role != null)
     const jobs = work.list(owner, 80).map(({ source, owner, ...j }) => ({
-      ...j, group: source.group?.summaryId, references: source.references,
+      ...j, group: source.group?.summaryId, references: source.references, round: source.round,
     }))
     return {
       owner, roles, jobs, messages: home.messages(owner, role), alerts: home.alerts(owner), events: home.events(owner),
       devices: capabilities(profile), defaultModel: profile.defaultModel || '',
-      chatModels: [...profile.chatModels.keys()],
+      chatModels: [...profile.chatModels.keys()], localAI,
       documents: library.list(owner),
       channels: Object.entries(config.im ?? {}).filter(([, im]) =>
         Object.values(im.bindings ?? {}).some(binding => binding.owner === owner)).map(([name]) => name),
@@ -92,6 +92,10 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   }
 
   async function handle(owner, action, body, signal) {
+    if (action === 'gather') {
+      const { gather } = await import('./gather.mjs')
+      return gather(owner,body,home,work)
+    }
     if (action === 'reminder-preview') return parseReminder(field(body.text, '提醒'), now) ?? {}
     if (action === 'revisions') return work.listRevisions(owner, field(body.id, '任务编号', 100))
     if (action === 'revision') return work.getRevision(owner, field(body.id, '任务编号', 100), body.revision)

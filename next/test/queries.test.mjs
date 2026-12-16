@@ -29,6 +29,7 @@ test('short follow-ups reuse the private subject and reread the current document
   await save('3.1')
   assert.match(await chat('版本呢？'), /版本是 3\.1/)
   assert.match(await chat('那端口呢？'), /8123/)
+  assert.match(await chat('那现在用哪个版本？'), /版本是 3\.1/)
   assert.match(await chat('最新版本呢？'), /版本是 3\.1/)
   assert.match(await chat('最新价格呢？'), /没有匹配/)
   assert.deepEqual(queries, [])

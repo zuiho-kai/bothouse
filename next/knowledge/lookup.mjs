@@ -28,8 +28,8 @@ export function createLookup({ knowledge, search }, searchWeb, { library, owner 
     let topic = library?.matchTopic(owner, normalized) ?? topics.find(name => normalized.includes(name))
     // Follow a local subject for one immediate question. Never reuse the answer
     // or turn a private follow-up into a web search.
-    if (previous && !topic && !ask && !weather.test(text) &&
-        /^(?:那.{0,40}(?:呢|多少|什么|哪[里个])|[\p{Script=Han}a-zA-Z]{1,12}呢)[？?]?$/u.test(text)) {
+    if (previous && !topic && !ask && !weather.test(text) && text.length <= 48 &&
+        (/^那/.test(text) && /呢|多少|什么|哪|[？?]$/u.test(text) || /^[\p{Script=Han}a-zA-Z]{1,12}呢[？?]?$/u.test(text))) {
       topic = previous.topic
       const follow = text.replace(/^那(?:么)?/, '').replace(/呢[？?]?$/, '')
       query = /^(?:现在|目前|当前)?$/.test(follow) ? previous.query : topic + ' ' + follow

@@ -123,6 +123,7 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
     let next
     if (op === 'cancel') next = queue.cancel(owner, id)
     else if (op === 'revise') {
+      if (job.source.round) throw new UserError('请在共居空间另开话题，原讨论会保留。', 409)
       if (job.source.group && queue.get(owner, job.source.group.summaryId))
         throw new UserError('这轮分工已经进入汇总，请另开一轮委托', 409)
       if (job.source.references && Object.keys(patch).length)
@@ -156,6 +157,12 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
     return { accepted: !!finish(owner, current, outcome) }
   }
 
+  function enqueueBatch(owner, items) {
+    const jobs = queue.createBatch(owner, items)
+    if (jobs.some(j => j.device === 'local')) setImmediate(() => pump(owner))
+    return jobs
+  }
+
   return {
     change, get, accept, tick, list: queue.list, findByPrefix: queue.findByPrefix, activeTargets: queue.activeTargets,
     getRevision(owner, id, revision) {
@@ -182,14 +189,20 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
       timer = null
       for (const controller of active.values()) controller.abort()
     },
+    // Authorize every participant before creating any work. No automatic lead or follow-up.
+    submitPrompts(owner, items) {
+      const requests = items.map(({id,role,model,text,persona,source,title}) => {
+        const request = authorize(profiles.get(owner), { kind:'model', model, text })
+        return { ...request, id, role, title, source, input: { ...request.input, persona } }
+      })
+      return enqueueBatch(owner, requests)
+    },
     submit(owner, role, body, source, id = randomUUID()) {
       if (body.kind === 'group') {
         const existing = queue.get(owner, id)
         if (existing) return existing
         const parts = assignments(body, id, source, request => authorize(profiles.get(owner), request))
-        const jobs = queue.createBatch(owner, parts.map(part => ({ ...part, role })))
-        if (jobs.some(j => j.device === 'local')) setImmediate(() => pump(owner))
-        return jobs[0]
+        return enqueueBatch(owner, parts.map(part => ({ ...part, role })))[0]
       }
       const request = authorize(profiles.get(owner), body)
       const job = queue.create(owner, { ...request, id, role, source })
@@ -213,6 +226,7 @@ export function report(job) {
   if (job.status === 'interrupted') return '“' + job.title + '”的设备失联了。我没收到结果，请核对后决定是否重试。'
   if (job.status === 'failed') return job.title + ' 未完成。' + job.error
   if (job.kind === 'reminder') return '到时间了，' + job.result
+  if (job.source?.round) return '在共居空间回复了你。\n' + job.result
   if (job.source?.references) return job.model + ' 汇总了 ' + job.source.references.length + ' 份结果，内容待核实。\n' + job.result
   return (job.model ? job.model + ' · ' : '') + job.title + ' ' + statusText(job) + '\n' + job.result
 }

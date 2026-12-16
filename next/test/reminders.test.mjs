@@ -52,6 +52,27 @@ test('explicit local reminders use the clock queue, confirm the date and make no
   assert.equal(calls, 0)
 })
 
+test('short edits reschedule one reminder and a named cancellation never stops another', async t => {
+  const house = await start({ port:0, now:()=>100000, config:{ life:false } })
+  t.after(()=>house.close())
+  await chat(house, '半小时后提醒我开窗')
+  for (const [input,time] of [['改成10秒后提醒我开窗',110000],['改成一分钟后提醒我开窗',160000]]) {
+    await chat(house,input)
+    const { jobs } = await state(house)
+    assert.equal(jobs.length,1)
+    assert.equal(jobs[0].readyAt,time)
+    assert.equal(jobs[0].input.text,'开窗')
+  }
+  await chat(house,'30秒后提醒我带钥匙')
+  assert.match(await chat(house,'改成20秒后提醒我关窗'),/有多项/)
+  await chat(house,'取消刚才的带钥匙提醒')
+  await chat(house,'取消刚才的买书提醒')
+  await chat(house,'取消这个开窗提醒？')
+  const { jobs } = await state(house)
+  assert.equal(jobs.find(j=>j.input.text==='开窗').status,'queued')
+  assert.equal(jobs.find(j=>j.input.text==='带钥匙').status,'cancelled')
+})
+
 test('quotes, questions, negations and requests for a plan cannot enqueue work', async t => {
   const house = await start({ port: 0, config: { life: false } })
   t.after(() => house.close())

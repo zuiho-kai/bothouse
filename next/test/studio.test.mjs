@@ -41,9 +41,18 @@ test('a private agreement and a conflicting current source are visible without s
   })
   await app.handle('me','remember',{role:'yu', key:'星湖端口', value:'9345'})
   await app.handle('me','save-document',{name:'星湖.md',text:'端口是 8123'})
-  const ask = async role => (await app.handle('me','chat',{ role, text:'星湖端口是多少？' })).reply
+  const ask = async role => (await app.handle('me','chat',{ role, text:'星湖的端口是多少？' })).reply
   assert.match(await ask('yu'), /8123[\s\S]*约定[\s\S]*9345/)
   assert.doesNotMatch(await ask('xia'), /9345/)
+})
+
+test('a precise edit without a sentence-final particle updates the next natural question', async () => {
+  using db = new DatabaseSync(':memory:')
+  const app = await compose(db)
+  const ask = async text => (await app.handle('me','chat',{ role:'xia',text })).reply
+  await ask('/记住 集合地点=北门')
+  await ask('把集合地点改成东门。')
+  assert.match(await ask('我们在哪里集合？'),/东门/)
 })
 
 test('the task form can preview the same date as chat without scheduling anything', async () => {

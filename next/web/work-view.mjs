@@ -76,6 +76,7 @@ function taskDetail(job,ctx) {
   const info = el('div',undefined,'meta')
   info.append(by, el('span',[device, job.model, stamp(job.updatedAt)].filter(Boolean).join('   ·   ')))
   pane.append(bar, el('h2',job.title),info)
+  if (job.round) pane.append(action('house','回到共居空间',()=>navigate('space'),'ghost'))
   if (job.readyAt) pane.append(el('h3','提醒时间'),el('p',stamp(job.readyAt)))
   if (job.input.text && !job.references) pane.append(el('h3','任务内容'),el('pre',job.input.text))
   if (job.group && state.jobs.some(j => j.id === job.group))
@@ -99,7 +100,7 @@ function taskDetail(job,ctx) {
   } else if (job.status === 'interrupted') pane.append(el('p','连接中断，无法确认外部操作是否生效。请核实后再安排。','warning'))
   else if (job.status === 'queued' && job.device !== 'clock') pane.append(el('p','正在等待执行设备领取。你可以先离开这个页面。','subtle'))
   else if (job.status === 'running') pane.append(el('p','已由设备领取，结束时会在对话中通知你。','subtle'))
-  const canRevise = ['model','reminder'].includes(job.kind) && !job.references && !(job.group && state.jobs.some(j=>j.id===job.group))
+  const canRevise = ['model','reminder'].includes(job.kind) && !job.round && !job.references && !(job.group && state.jobs.some(j=>j.id===job.group))
   if (canRevise) buttons.append(action('edit',ongoing(job) ? '修改要求' : '重新安排', () => revise(job,refresh)))
   else if (!ongoing(job) && job.kind !== 'model') buttons.append(action('run','再执行一次',() =>
     form('再次执行任务？','执行', () => update(job,'revise',refresh)).append(el('p',job.title))))

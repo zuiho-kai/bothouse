@@ -77,6 +77,18 @@ pre,.warning{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;line-heigh
 .profile .controls button{font-size:12px;padding:8px}
 .profile .controls button svg{width:14px}
 .activity{margin-top:30px}
+.activity .sectionhead{flex-wrap:wrap}
+.discussion{padding:20px;border:1px solid var(--border);border-radius:14px;margin-block:14px;overflow-wrap:anywhere}
+.discussion .sectionhead h2{font-size:16px;white-space:pre-wrap;max-height:9em;overflow:auto;min-width:0}
+.discussion .sectionhead small{white-space:nowrap}
+.room-answer>div{min-width:0}
+.room-answer{display:flex;align-items:flex-start;gap:12px;width:100%;text-align:left;justify-content:flex-start;padding:12px 4px}
+.room-answer small{margin-left:12px}
+.room-answer p{line-height:1.8;margin-top:4px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden;white-space:pre-wrap}
+.discussion .controls{margin-top:13px}
+.invite-list{max-height:28dvh;overflow:auto}
+#fields .invite-list label{display:grid;grid-template-columns:auto minmax(50px,1fr) minmax(90px,52%);align-items:center;margin:7px 0}
+#fields .invite-list span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .activity>.list-row{border-top:1px solid var(--border);border-radius:0}
 dialog{border:1px solid var(--border);border-radius:20px;width:min(480px,95vw);max-height:91dvh;color:var(--ink);padding:0;box-shadow:0 20px 90px #1b16412e}
 dialog::backdrop{background:#1b1c304d;backdrop-filter:blur(5px)}

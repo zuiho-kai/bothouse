@@ -43,18 +43,19 @@ export function workCommand(work, { owner, role, source, text }, now) {
     if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
     return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
   }
-  const cancel = text.match(/^取消刚才的(提醒|任务)[。！!]?$/u)
+  const cancel = text.match(/^请?取消(?:刚才的?|这条|这个|上一个)([\p{L}\p{N} ]{0,64}?)(提醒|任务)[。！!]?$/u)
   const edit = text.match(/^把?刚才的(提醒|任务)改[成为]\s*(.+)$/u)
-  if (cancel || edit) {
-    if (edit && /[\n?？“”‘’「」『』"'\x60]|(?:吗|呢|么|好不好|行不行)[。！!]*$/u.test(text)) return
-    if (edit && /不要|不用|不必|先别|先不|暂不|等我确认|请勿|是否|是不是|能不能|会不会|怎么|如何/u.test(text)) return
-    const target = (cancel || edit)[1]
-    const matches = work.activeTargets(owner, role, target === '提醒' ? 'reminder' : null)
+  const correction = edit?.[2] ?? text.match(/^改[成为]\s*(.+提醒我.+)$/u)?.[1]
+  if (cancel || correction) {
+    if (/[\n?？“”‘’「」『』"'\x60]|(?:吗|呢|么|好不好|行不行)[。！!]*$/u.test(text)) return
+    if (/不要|不用|不必|先别|先不|暂不|等我确认|请勿|是否|是不是|能不能|会不会|怎么|如何/u.test(text)) return
+    const target = cancel?.[2] ?? edit?.[1] ?? '提醒'
+    const matches = work.activeTargets(owner, role, target === '提醒' ? 'reminder' : null, cancel?.[1]?.trim())
     const command = cancel ? '/取消' : '/改口'
-    if (!matches.length) return '这位住户没有进行中的' + target + '。输入 /进度 可查看任务编号。'
+    if (!matches.length) return '没有找到匹配的' + target + '，未改动其他任务。输入 /进度 可查看任务编号。'
     if (matches.length > 1) return '有多项' + target + '，请用 ' + command + ' 指定编号。\n' +
       matches.map(j => j.id.slice(0, 8) + ' · ' + j.title).join('\n')
-    return change(matches[0], command, edit?.[2])
+    return change(matches[0], command, correction)
   }
   const reminder = parseReminder(text, now)
   if (reminder) return confirmation(work.submit(owner, role, { kind: 'reminder', ...reminder }, source))

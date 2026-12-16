@@ -1,5 +1,5 @@
 import { field, UserError } from './input.mjs'
-import { pendingFacts } from './knowledge/memory.mjs'
+import { pendingFacts, mentionsKey } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
 import { citations, transforming } from './knowledge/lookup.mjs'
@@ -54,11 +54,11 @@ export function createConversation({ home, memory, work, lookup, library, genera
       const task = workCommand(work, { owner, role, source, text }, now)
       if (task) return answer(task)
 
-      const intent = editFromText(text, () => home.lastKeys(owner, role, { immediate: true }))
+      const intent = editFromText(text, () => home.lastKeys(owner, role, { immediate: true }), key=>memory.get(owner,role,key))
       if (intent?.forget) return answer(forget(owner, role, intent.forget) ? '已经移除这条约定。' : '没找到这条约定。')
       if (intent?.edits) {
         used = intent.edits.map(edit => {
-          const prior = memory.get(owner, role, edit.key)
+          const prior = edit.prior ?? memory.get(owner, role, edit.key)
           if (edit.existing && !prior) throw new UserError('没找到这条约定。')
           if (prior?.value === edit.value) return prior
           return remember(owner, role, { ...edit, terms: edit.terms ?? prior?.terms }, { channel, message })
@@ -92,7 +92,7 @@ export function createConversation({ home, memory, work, lookup, library, genera
         // A private agreement is a distinct source. Never re-inject an old value
         // into the source-only model call or quietly overwrite the agreement.
         const notes = focus && !raw ? memory.recall(owner,role,focus.query)
-          .filter(f=>focus.query.includes(f.key) && !items.every(item=>item.text.includes(f.value))) : []
+          .filter(f=>mentionsKey(focus.query,f.key) && !items.every(item=>item.text.includes(f.value))) : []
         const extra = notes.length ? '\n\n另有个人约定，请对照核实。\n' +
           notes.map(f=>f.key + ' · ' + f.value + '（v' + f.version + '）').join('\n') : ''
         return answer(result + extra + '\n\n' + label + '\n' + citations(items), false, items)

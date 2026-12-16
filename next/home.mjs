@@ -129,7 +129,7 @@ export function createHome(db, now = Date.now) {
     return event(row)
   }
   function album(owner, ids, note) {
-    if (!Array.isArray(ids) || ids.length < 2 || ids.length > 6) throw new UserError('请选 2 至 6 位住户一起翻相册')
+    if (!Array.isArray(ids) || ids.length < 2 || ids.length > 6) throw new UserError('请选 2 至 6 位参与者')
     const participants = ids.map(id => field(id, '住户编号', 64))
     if (new Set(participants).size !== participants.length) throw new UserError('请勿重复选择同一位住户')
     const names = participants.map(id => role(owner, id).name)

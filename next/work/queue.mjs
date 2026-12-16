@@ -69,6 +69,7 @@ export function createQueue(db, now = Date.now) {
   const targets = db.prepare(`
     SELECT id, kind, title FROM work_jobs WHERE owner = $owner AND role = $role
       AND status IN ('queued', 'running') AND ($kind IS NULL OR kind = $kind)
+      AND ($label = '' OR json_extract(input,'$.text') = $label OR title = $label)
     ORDER BY updatedAt DESC, rowid DESC LIMIT 6
   `)
   const prefixIds = db.prepare('SELECT id FROM work_jobs WHERE owner = ? AND id >= ? ORDER BY id LIMIT 2')
@@ -133,7 +134,7 @@ export function createQueue(db, now = Date.now) {
       }
     },
     list: (owner, limit = -1) => list.all(owner, limit).map(job),
-    activeTargets: (owner, role, kind) => targets.all({ owner, role, kind }),
+    activeTargets: (owner, role, kind, label = '') => targets.all({ owner, role, kind, label }),
     findByPrefix(owner, prefix) {
       // Literal prefix matches are contiguous in the (owner, id) index.
       const [first, second] = prefixIds.all(owner, prefix)

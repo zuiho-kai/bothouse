@@ -114,6 +114,7 @@ test('offline Qwen handles an edited fact through the house and stops with it', 
   assert.deepEqual(opened, [house.url])
   const state = await (await fetch(house.url + '/api/state')).json()
   assert.equal(state.defaultModel, 'Qwen-local')
+  assert.equal(state.localAI, true)
   assert.deepEqual(state.chatModels, ['Qwen-local'])
   async function chat(text) {
     const response = await fetch(house.url + '/api/chat', {

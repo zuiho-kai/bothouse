@@ -183,7 +183,7 @@ export async function launchLocalAI(args, {
     for (const model of models) running.push(await runModel(bin, model, signal))
     signal.throwIfAborted()
     const me = { ...localWorkspace(), defaultModel: qwen.name, models: Object.fromEntries(running.map(m => [m.name, m.config])) }
-    house = await start({ config: { users: { me } }, data, port })
+    house = await start({ config: { users: { me } }, data, port, localAI: true })
     signal.throwIfAborted()
     for (const model of running) model.ended.then(code => {
       if (!closing) {

@@ -1,6 +1,7 @@
-import { $, el, button, form, invite, request } from './forms.mjs'
+import { $, el, button, field, form, invite, request } from './forms.mjs'
 import { action, avatar, copy, heading, icon, row, stamp, toast } from './ui.mjs'
 import { ongoing, taskRow } from './work-view.mjs'
+import { discussion, gatherForm } from './gather-view.mjs'
 
 function activeJobs(state) {
   return state.jobs.filter(j => ongoing(j) && j.kind!=='reminder')
@@ -81,13 +82,19 @@ export function showSpace(page, ctx) {
   const design = el('div',undefined,'space-layout')
   design.append(scene,aside)
   const log = el('div',undefined,'activity')
-  log.append(heading('活动记录', action('plus','新建共同记录',notes)))
+  const actions = el('div',undefined,'controls')
+  actions.append(action('plus','新建共同记录',notes))
+  if (state.chatModels.length) actions.append(action('chat','一起聊',()=>gatherForm(ctx),'primary'))
+  log.append(heading('活动记录',actions))
+  const rounds = Map.groupBy(state.jobs.filter(j=>j.round),j=>j.round)
   const entries = [
     ...state.events.map(e=>({at:e.at,event:e})),
-    ...state.jobs.map(job=>({at:job.updatedAt,job})),
+    ...state.jobs.filter(j=>!j.round).map(job=>({at:job.updatedAt,job})),
+    ...[...rounds.values()].map(jobs=>({at:jobs[0].updatedAt,round:jobs})),
   ].sort((a,b)=>b.at-a.at).slice(0,24)
   if (!entries.length) log.append(el('p','选择几位角色留下一段共同记录。以后问起这段经历，只有在场的角色能查到。','subtle'))
-  for (const {event,job} of entries) {
+  for (const {event,job,round} of entries) {
+    if (round) { log.append(discussion(ctx,round)); continue }
     if (job) { log.append(taskRow(job,()=>navigate('jobs',job.id))); continue }
     const people = event.participants.map(id=>state.roles.find(r=>r.id===id))
     const names = people.map(p=>p.name).join('、')
@@ -105,8 +112,23 @@ export function showSpace(page, ctx) {
 }
 
 export function connectionPanel(ctx) {
-  const {state,person} = ctx
-  const box = form('连接与设置','完成')
+  const {state,person,model} = ctx
+  const box = form('连接与设置','完成',()=>{
+    if (choice && choice.selectedIndex !== model.selectedIndex) {
+      model.selectedIndex = choice.selectedIndex
+      model.onchange()
+    }
+  })
+  let choice
+  if (state.chatModels.length) {
+    choice = field('当前页面的聊天模型','select')
+    choice.replaceChildren(...[...model.options].map(entry=>entry.cloneNode(true)))
+    choice.selectedIndex = model.selectedIndex
+    box.append(el('p','本地工具可设置提醒和查资料。直达只发送本条原文，不带人设或记忆。刷新页面会恢复默认选择。'))
+    if (state.localAI) box.append(el('p','当前使用本机 CPU，无需账号。小模型可能答错，请核对来源。'))
+    else box.append(el('p','发送到模型或分派任务可能使用相应账号的额度。'))
+  } else box.append(el('p','目前只能使用本地工具。要自由聊天或邀请多位角色一起聊，请先接入模型。'))
+  if (!state.localAI) box.append(el('h3','接入本机 AI'),el('p','Windows x64 可在停止当前服务后双击 next/Start-Duo.cmd（双模型，首次约 784 MB）或 Start-Local-AI.cmd（单模型，首次约 519 MB）。两者共用一个独立的个人资料库。'))
   box.append(el('h3','个人空间 · ' + state.owner))
   const line = (name,info) => {
     const p = el('div',undefined,'setting')
@@ -125,7 +147,6 @@ export function connectionPanel(ctx) {
   }
   box.append(el('p','这里列的是配置。设备实际领取任务后，任务页才会显示执行中。'))
   if (state.chatModels.includes('codex')) box.append(el('p','本机有 Codex。选择后发送消息会使用当前 CLI 账号额度，登录状态以首次回复为准。'))
-  box.append(el('h3','接入本地模型'), el('p','Windows x64 可在关闭当前服务后运行 next/Start-Local-AI.cmd。首次下载约 520 MB，使用独立的本机资料库。'))
   const launch = 'node next/start.mjs --config house.json'
   box.append(el('h3','更多模型、私聊和设备'),el('p','在 next/README.md 查看配置示例。使用自己的配置文件重新启动服务。'),el('pre',launch),action('copy','复制启动命令',()=>copy(launch)))
   if (state.requiresLogin) box.append(button('退出账号',async()=>{await request('logout',{});location.reload()},'danger'))

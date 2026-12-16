@@ -175,4 +175,4 @@ nav{display:flex;flex-direction:column;gap:5px}
 .bubble:hover .copy,.copy:focus-visible{opacity:1}
 .citation{font-size:12px;line-height:1.6;display:flex;align-items:center;gap:6px;margin-top:6px;padding:3px 0;color:var(--violet);text-align:left}
 .citation svg{width:14px;height:14px}
-#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:12px 19px;z-index:11;color:white;font-size:13px;background:#262737;border-radius:12px;box-shadow:var(--shadow);width:max-content;max-width:min(91vw,540px);overflow-wrap:anywhere}
+#toast{position:fixed;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);padding:10px 17px;z-index:11;color:white;font-size:13px;background:#262737;border-radius:12px;box-shadow:var(--shadow);width:max-content;max-width:min(91vw,480px);overflow-wrap:anywhere;pointer-events:none}

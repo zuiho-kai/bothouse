@@ -14,7 +14,7 @@ const editor = $('#text'), model = $('#model'), actor = $('#actor')
 let selected = 'xia', screen = 'home', state, serial = 0, locked = false
 const person = () => state.roles.find(r=>r.id===selected)
 function context() {
-  return {state, person:person(), select, navigate, createTask, refresh, pending, send, editRole,
+  return {state, person:person(), select, navigate, createTask, refresh, pending, send, editRole, model,
     id:location.hash.split('/')[1]}
 }
 function navigate(name,id) {
@@ -125,7 +125,7 @@ function render(force=false,previous) {
       ]
       if (state.chatModels.length > 1) controls.push(action('share','多模型分工',()=>createTask('group')))
       else if (state.defaultModel) controls.push(action('queue','新建任务',()=>createTask()))
-      else controls.push(action('settings','选择模型',()=>connectionPanel(ctx)))
+      else controls.push(action('settings',state.chatModels.length ? '选择模型' : '接入模型',()=>connectionPanel(ctx)))
       $('#shortcuts').replaceChildren(...controls)
       showCompanions($('#companions'),ctx)
       $('#recentJobs').parentElement.hidden = !state.jobs.length
@@ -178,7 +178,10 @@ async function refresh(force=false) {
   for (const item of state.alerts) {
     if (item.id <= last) continue
     if (item.role!==selected || screen!=='chat') unread.add(item.role)
-    if (item.from==='notice') toast(state.roles.find(r=>r.id===item.role).name + ' · ' + item.text.split('\n')[0].slice(0,72))
+    if (item.from==='notice' && (screen!=='chat' || item.role!==selected)) {
+      const name = state.roles.find(r=>r.id===item.role).name
+      toast(name + ' · ' + item.text.split('\n')[0].slice(0,56))
+    }
   }
   render(force,before)
 }
@@ -239,7 +242,7 @@ actor.onchange = () => select(actor.value,screen)
 model.onchange = () => {
   inputState()
   if (screen==='chat') $('#subtitle').textContent=model.value || '本地工具'
-  if (model.value) toast(model.value==='Qwen-local' ? '使用本机 Qwen' : '将使用所选模型，可能消耗账号额度。')
+  if (model.value) toast(state.localAI ? model.value + ' 在本机运行，不使用账号额度。' : '将使用所选模型，可能消耗账号额度。')
 }
 $('#assign').onclick=()=>createTask()
 $('#attach').onclick=()=>documentForm(context(),null,true)
