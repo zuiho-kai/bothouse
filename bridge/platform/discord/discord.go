@@ -918,6 +918,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	// A human's message in a private chat is marked Direct. Core decides whether it bypasses
 	// the gate: only the owner's DMs do (see Engine.isDMOwner); other DMs are gated normally.
 	direct := !fromBot && m.GuildID == ""
+	rawBotContent := ""
 	if fromBot {
 		// Bot messages must be addressed by an explicit mention in their body. Discord may
 		// include the replied-to author in m.Mentions, which would turn ordinary bot replies
@@ -926,6 +927,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		if isBotNotice(m.Content) {
 			return
 		}
+		rawBotContent = m.Content
 		m.ReferencedMessage = nil // its quote is already in the channel history
 	}
 	if mentioned && cu == nil && p.handleMeetingCommand(s, m, botRoleID) {
@@ -1066,8 +1068,16 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		// 模型可以持续对话，没有限制」). A name mid-sentence does not (mentions.go nameCalled).
 		// Turns that only confirm each other with no tool are held by core (bot_loop_pause.go).
 		msg.Mentioned = msg.Mentioned || nameCalled(text, p.botName, teamBotNames(p.selfID())...)
-		msg.Content = "【" + discordDisplayName(m) + "】" + text
-		p.holdBotMessage(s, m, msg, downloadURL)
+		prefix := "【" + discordDisplayName(m) + "】"
+		msg.Content = prefix + text
+		p.holdBotMessage(s, m, msg, botBurstMeta{
+			prefix:     prefix,
+			rawContent: rawBotContent,
+			guildID:    m.GuildID,
+			botRoleID:  botRoleID,
+			replyAll:   replyAll,
+			authorID:   m.Author.ID,
+		}, downloadURL)
 		return
 	}
 	if cu != nil {
@@ -1910,6 +1920,7 @@ func (p *Platform) SendPreviewStart(ctx context.Context, rctx any, content strin
 		p.noteInteractionSent(rc, sent)
 	}
 	p.rememberPreview(origin, channelID, sent.ID, content)
+	markLivePreview(sent.ID)
 	return &discordPreviewHandle{channelID: channelID, messageID: sent.ID, origin: origin}, nil
 }
 
@@ -1928,6 +1939,7 @@ func (p *Platform) UpdateMessage(ctx context.Context, previewHandle any, content
 	if err != nil {
 		return fmt.Errorf("discord: edit message: %w", err)
 	}
+	touchLivePreview(h.messageID)
 	return nil
 }
 
@@ -1953,6 +1965,7 @@ func (p *Platform) DeletePreviewMessage(ctx context.Context, previewHandle any) 
 		return fmt.Errorf("discord: invalid preview handle type %T", previewHandle)
 	}
 	p.cardViews.forget(h.messageID)
+	clearLivePreview(h.messageID)
 	return p.session.ChannelMessageDelete(h.channelID, h.messageID)
 }
 
@@ -2387,6 +2400,98 @@ func recentHumanImages(s *discordgo.Session, m *discordgo.MessageCreate, downloa
 	return images
 }
 
+type livePreviewEntry struct {
+	mu        sync.Mutex
+	startedAt time.Time
+	touchedAt time.Time
+}
+
+// livePreviews tracks active SendPreviewStart message IDs across same-process bots
+// until DeletePreviewMessage removes them or the idle grace expires.
+var livePreviews sync.Map // messageID string → *livePreviewEntry
+
+var (
+	// source: derived from 10x DefaultStreamPreviewCfg().IntervalMs (1500ms) so active streaming stays protected without wedging frozen segments.
+	livePreviewIdleGrace = 15 * time.Second
+	// source: upper ceiling above normal generation turns so orphaned previews cannot hold a burst forever.
+	livePreviewMaxHold = 3 * time.Minute
+	// source: mirrors botBurstWindow (4s) while allowing focused tests to speed up burst timers.
+	botBurstWait = botBurstWindow
+)
+
+func markLivePreview(id string) {
+	if id == "" {
+		return
+	}
+	now := time.Now()
+	livePreviews.Store(id, &livePreviewEntry{startedAt: now, touchedAt: now})
+}
+
+func touchLivePreview(id string) {
+	if id == "" {
+		return
+	}
+	v, ok := livePreviews.Load(id)
+	if !ok {
+		return
+	}
+	e := v.(*livePreviewEntry)
+	e.mu.Lock()
+	e.touchedAt = time.Now()
+	e.mu.Unlock()
+}
+
+func clearLivePreview(id string) {
+	if id != "" {
+		livePreviews.Delete(id)
+	}
+}
+
+func hasActiveLivePreview(ids []string, now time.Time) bool {
+	for _, id := range ids {
+		v, ok := livePreviews.Load(id)
+		if !ok {
+			continue
+		}
+		e := v.(*livePreviewEntry)
+		e.mu.Lock()
+		active := now.Sub(e.touchedAt) < livePreviewIdleGrace && now.Sub(e.startedAt) < livePreviewMaxHold
+		e.mu.Unlock()
+		if active {
+			return true
+		}
+		livePreviews.Delete(id)
+	}
+	return false
+}
+
+func (p *Platform) normalizeBotContent(rawContent string, mentions []*discordgo.User, guildID, botRoleID string, replyAll bool) (text string, mentioned bool) {
+	mentioned = hasExplicitDiscordBotMention(rawContent, p.selfID(), botRoleID)
+	content := teamRoleMentions(rawContent, guildID, p.selfID())
+	if mentioned && (replyAll || guildID != "") {
+		content = markSelfMention(content, p.selfID(), botRoleID, p.botName)
+	}
+	text = cleanBotText(content, mentions)
+	mentioned = mentioned || nameCalled(text, p.botName, teamBotNames(p.selfID())...)
+	return text, mentioned
+}
+
+type botBurstMeta struct {
+	prefix     string
+	rawContent string
+	guildID    string
+	botRoleID  string
+	replyAll   bool
+	authorID   string
+}
+
+type botBurstItem struct {
+	id   string
+	msg  *core.Message
+	part string
+	meta botBurstMeta
+}
+
 // botBurst collects one bot's @-messages to this bot for a few seconds (maomao fork). A bot's
 // answer often arrives as several messages (progress card, then one or more replies); handled
 // one by one they start a turn each and the rest get "queued" notices.
@@ -2394,14 +2499,16 @@ type botBurst struct {
 	msg   *core.Message
 	ids   []string
 	parts []string
+	items []botBurstItem
 	first *discordgo.MessageCreate
 	timer *time.Timer
 }
 
 const botBurstWindow = 4 * time.Second
 
-func (p *Platform) holdBotMessage(s *discordgo.Session, m *discordgo.MessageCreate, msg *core.Message, download func(string) ([]byte, error)) {
+func (p *Platform) holdBotMessage(s *discordgo.Session, m *discordgo.MessageCreate, msg *core.Message, meta botBurstMeta, download func(string) ([]byte, error)) {
 	key := m.ChannelID + ":" + m.Author.ID
+	item := botBurstItem{id: m.ID, msg: msg, part: msg.Content, meta: meta}
 	p.botBurstMu.Lock()
 	defer p.botBurstMu.Unlock()
 	if p.botBursts == nil {
@@ -2410,35 +2517,96 @@ func (p *Platform) holdBotMessage(s *discordgo.Session, m *discordgo.MessageCrea
 	if b := p.botBursts[key]; b != nil {
 		b.ids = append(b.ids, m.ID)
 		b.parts = append(b.parts, msg.Content)
+		b.items = append(b.items, item)
 		b.msg.Images = append(b.msg.Images, msg.Images...)
 		b.msg.ReplyCtx = keepLead(b.msg.ReplyCtx, msg.ReplyCtx)
 		b.msg.Mentioned = b.msg.Mentioned || msg.Mentioned
-		b.timer.Reset(botBurstWindow)
+		b.timer.Reset(botBurstWait)
 		return
 	}
-	b := &botBurst{msg: msg, ids: []string{m.ID}, parts: []string{msg.Content}, first: m}
-	b.timer = time.AfterFunc(botBurstWindow, func() {
-		p.botBurstMu.Lock()
-		delete(p.botBursts, key)
-		p.botBurstMu.Unlock()
-		// Drop messages the sender deleted meanwhile (e.g. a progress card replaced by the answer).
-		var kept []string
-		for i, id := range b.ids {
-			if _, err := s.ChannelMessage(m.ChannelID, id); err == nil {
-				kept = append(kept, b.parts[i])
-			}
-		}
-		if len(kept) == 0 {
-			return
-		}
-		b.msg.Content = strings.Join(kept, "\n\n")
-		if b.msg.Mentioned {
-			// The sender's text doesn't carry the user's images; pick up the recent ones.
-			b.msg.Images = append(recentHumanImages(s, b.first, download), b.msg.Images...)
-		}
-		p.dispatchMessage(b.msg)
+	b := &botBurst{msg: msg, ids: []string{m.ID}, parts: []string{msg.Content}, items: []botBurstItem{item}, first: m}
+	b.timer = time.AfterFunc(botBurstWait, func() {
+		p.flushBotBurst(s, m, key, b, download)
 	})
 	p.botBursts[key] = b
+}
+
+func (p *Platform) flushBotBurst(s *discordgo.Session, m *discordgo.MessageCreate, key string, b *botBurst, download func(string) ([]byte, error)) {
+	p.botBurstMu.Lock()
+	if p.botBursts[key] != b {
+		p.botBurstMu.Unlock()
+		return
+	}
+	if hasActiveLivePreview(b.ids, time.Now()) {
+		b.timer.Reset(botBurstWait)
+		p.botBurstMu.Unlock()
+		return
+	}
+	delete(p.botBursts, key)
+	items := append([]botBurstItem(nil), b.items...)
+	ids := append([]string(nil), b.ids...)
+	parts := append([]string(nil), b.parts...)
+	p.botBurstMu.Unlock()
+
+	var keptParts []string
+	var keptMsgs []*core.Message
+	senderPrefix := ""
+	for i, id := range ids {
+		var liveMsg *discordgo.Message
+		if s != nil {
+			var err error
+			liveMsg, err = s.ChannelMessage(m.ChannelID, id)
+			if err != nil {
+				continue
+			}
+		}
+		part := parts[i]
+		itemMsg := b.msg
+		var meta botBurstMeta
+		if i < len(items) {
+			itemMsg = items[i].msg
+			meta = items[i].meta
+		}
+		if liveMsg != nil && liveMsg.Content != "" && meta.rawContent != "" && liveMsg.Content != meta.rawContent {
+			text, mentioned := p.normalizeBotContent(liveMsg.Content, liveMsg.Mentions, meta.guildID, meta.botRoleID, meta.replyAll)
+			if text == "" && len(itemMsg.Images) == 0 && len(itemMsg.Files) == 0 {
+				continue
+			}
+			part = meta.prefix + text
+			updated := *itemMsg
+			updated.Mentioned = mentioned
+			if rc, ok := updated.ReplyCtx.(replyContext); ok {
+				rc.lead = p.dispatchedBy(true, mentioned, meta.authorID, text)
+				updated.ReplyCtx = rc
+			}
+			itemMsg = &updated
+		}
+		if senderPrefix == "" && meta.prefix != "" {
+			senderPrefix = meta.prefix
+		}
+		keptParts = append(keptParts, part)
+		keptMsgs = append(keptMsgs, itemMsg)
+	}
+	if len(keptParts) == 0 {
+		return
+	}
+	for i := 1; i < len(keptParts); i++ {
+		if senderPrefix != "" && strings.HasPrefix(keptParts[i], senderPrefix) && keptParts[i] != senderPrefix {
+			keptParts[i] = strings.TrimPrefix(keptParts[i], senderPrefix)
+		}
+	}
+	out := *keptMsgs[0]
+	for _, km := range keptMsgs[1:] {
+		out.Images = append(out.Images, km.Images...)
+		out.ReplyCtx = keepLead(out.ReplyCtx, km.ReplyCtx)
+		out.Mentioned = out.Mentioned || km.Mentioned
+	}
+	out.Content = strings.Join(keptParts, "\n\n")
+	if out.Mentioned {
+		// The sender's text doesn't carry the user's images; pick up the recent ones.
+		out.Images = append(recentHumanImages(s, b.first, download), out.Images...)
+	}
+	p.dispatchMessage(&out)
 }
 
 // teamPlatforms: botID → *Platform for every bot in this process (maomao fork), so a bot can
