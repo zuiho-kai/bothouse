@@ -31,6 +31,30 @@ function GalleryImage({ picture, authenticated, alt, className }: {
   return <img src={authenticated ? src : withBase(picture.url)} alt={alt} className={className} />;
 }
 
+function GalleryImage({ picture, authenticated, alt, className }: {
+  picture: ImageGenResult;
+  authenticated: boolean;
+  alt: string;
+  className: string;
+}) {
+  const [src, setSrc] = useState<string>();
+  useEffect(() => {
+    if (!authenticated) return;
+    const request = new AbortController();
+    let objectURL: string | undefined;
+    getSavedImage(picture.url, request.signal).then(blob => {
+      if (request.signal.aborted) return;
+      objectURL = URL.createObjectURL(blob);
+      setSrc(objectURL);
+    }).catch(() => { /* the file may have been removed since listing */ });
+    return () => {
+      request.abort();
+      if (objectURL) URL.revokeObjectURL(objectURL);
+    };
+  }, [authenticated, picture.url]);
+  return <img src={authenticated ? src : withBase(picture.url)} alt={alt} className={className} />;
+}
+
 /**
  * 生图 (#150 第 c 项): draws one picture from the configured [image_gen] service and
  * shows where the file landed.
