@@ -35,16 +35,42 @@ test('inventory lists top-level names only and omits the private config', async 
   assert.doesNotMatch(result, /worker\.mjs|queue\.test\.mjs|export function/)
 })
 
+async function launch(t, server) {
+  const file = join(tmpdir(), `bothouse-worker-${randomUUID()}.json`)
+  await writeFile(file, JSON.stringify({ token: 'fake', workspace, actions }), { flag: 'wx', mode: 0o600 })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const url = `http://127.0.0.1:${server.address().port}`
+  const child = spawn(process.execPath, [join(workspace, 'worker.mjs'), '--url', url, '--config', file],
+    { windowsHide: true })
+  t.after(async () => {
+    child.kill()
+    server.close()
+    assert.ok((await lstat(file)).isFile())
+    t.diagnostic(`Removing temporary test configuration ${file}`)
+    await unlink(file)
+  })
+  return child
+}
+
+test('CLI resumes polling after a dropped connection and HTTP 503 but exits on HTTP 401', { timeout: 10000 }, async t => {
+  const routes = []
+  const child = await launch(t, createServer((req, res) => {
+    req.resume()
+    routes.push(req.url)
+    if (routes.length === 1) return res.destroy()
+    res.writeHead(routes.length === 2 ? 503 : 401).end()
+  }))
+  let stderr = ''
+  child.stderr.on('data', data => { stderr += data })
+  const [code] = await once(child, 'close')
+  assert.equal(code, 1)
+  assert.deepEqual(routes, ['/worker/claim', '/worker/claim', '/worker/claim'])
+  assert.match(stderr, /HTTP 401/)
+})
+
 test('CLI claims, reports success and failure, stops on a refused heartbeat and keeps polling',
   { timeout: 20000 }, async t => {
-    const file = join(tmpdir(), `bothouse-worker-${randomUUID()}.json`)
-    await writeFile(file, JSON.stringify({ token: 'fake', workspace, actions }), { flag: 'wx', mode: 0o600 })
-    t.after(async () => {
-      assert.ok((await lstat(file)).isFile())
-      t.diagnostic(`Removing temporary test configuration ${file}`)
-      await unlink(file)
-    })
-
     const jobs = [
       { id: 'a', revision: 1, kind: 'action', input: { action: 'check' } },
       { id: 'b', revision: 2, kind: 'action', input: { action: 'missing' } },
@@ -67,13 +93,7 @@ test('CLI claims, reports success and failure, stops on a refused heartbeat and 
         res.end(JSON.stringify({ accepted: req.url === '/worker/finish' }))
       }
     })
-    server.listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    t.after(() => server.close())
-    const url = `http://127.0.0.1:${server.address().port}`
-    const child = spawn(process.execPath, [join(workspace, 'worker.mjs'), '--url', url, '--config', file],
-      { windowsHide: true })
-    t.after(() => child.kill())
+    const child = await launch(t, server)
     let stderr = ''
     child.stderr.on('data', data => { stderr += data })
     child.once('error', done.reject)

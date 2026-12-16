@@ -45,35 +45,55 @@ export async function execute(job, config, signal) {
   throw new Error('不支持此类任务')
 }
 
-async function work(url, config, signal, foreground = false) {
-  async function post(route, body, active = signal) {
-    const response = await fetch(new URL('/worker/' + route, url), {
-      method: 'POST', redirect: 'error', signal: AbortSignal.any([active, AbortSignal.timeout(4500)]),
-      headers: { Authorization: 'Bearer ' + config.token, 'Content-Type': 'application/json' },
-      body: JSON.stringify(foreground ? { ...body, foreground: true } : body),
-    })
-    if (!response.ok) {
+function connect(url, token) {
+  let offline = false
+  const networkErrors = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH',
+    'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_SOCKET'])
+  return async function post(route, body, signal) {
+    try {
+      const response = await fetch(new URL('/worker/' + route, url), {
+        method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(4500)]),
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (response.ok) {
+        const data = await response.json()
+        if (offline) console.error('已重新连接小屋。')
+        offline = false
+        return data
+      }
       await response.body?.cancel()
-      throw new Error(`worker ${route} HTTP ${response.status}`)
+      if (response.status < 500 && ![408, 429].includes(response.status))
+        throw new Error(`worker ${route} HTTP ${response.status}`)
+    } catch (error) {
+      if (signal.aborted || (error.name !== 'TimeoutError' && !networkErrors.has(error.cause?.code))) throw error
     }
-    return response.json()
+    // Resume polling only. A missing response cannot tell us whether a job already ran.
+    if (!offline) console.error('暂时无法连接小屋，稍后继续领取任务。')
+    offline = true
+    return null
   }
+}
 
+async function work(post, config, signal, foreground = false) {
+  const mode = foreground ? { foreground: true } : {}
   while (!signal.aborted) {
-    const { job } = await post('claim', {})
-    if (!job) {
-      await delay(foreground ? 350 : 1000, undefined, { signal })
+    const poll = await post('claim', mode, signal)
+    if (!poll?.job) {
+      await delay(poll && foreground ? 350 : 1000, undefined, { signal })
       continue
     }
-    const receipt = { id: job.id, revision: job.revision }
+    const { job } = poll
+    const receipt = { ...mode, id: job.id, revision: job.revision }
     const task = new AbortController()
     const active = AbortSignal.any([signal, task.signal])
+    let fatal
     const timer = setInterval(async () => {
       try {
-        const { accepted } = await post('heartbeat', receipt, active)
-        if (!accepted) task.abort()
+        const status = await post('heartbeat', receipt, active)
+        if (!status?.accepted) task.abort()
       } catch (error) {
-        if (!active.aborted) console.error(error.message)
+        fatal = error
         task.abort()
       }
     }, 5000)
@@ -85,7 +105,8 @@ async function work(url, config, signal, foreground = false) {
     } finally {
       clearInterval(timer)
     }
-    if (!active.aborted) await post('finish', { ...receipt, ...outcome })
+    if (fatal) throw fatal
+    if (!active.aborted) await post('finish', { ...receipt, ...outcome }, signal)
   }
 }
 
@@ -101,8 +122,9 @@ if (import.meta.main) {
     config.configFile = resolve(values.config)
     const parallel = config.parallel ?? 1
     if (!Number.isSafeInteger(parallel) || parallel < 1 || parallel > 16) throw new Error('parallel 需要设置为 1 至 16 的整数')
-    const lanes = Array.from({ length: parallel }, () => work(values.url, config, stop.signal))
-    if (Object.keys(config.models ?? {}).length) lanes.push(work(values.url, config, stop.signal, true))
+    const post = connect(values.url, config.token)
+    const lanes = Array.from({ length: parallel }, () => work(post, config, stop.signal))
+    if (Object.keys(config.models ?? {}).length) lanes.push(work(post, config, stop.signal, true))
     await Promise.all(lanes)
   } catch (error) {
     if (!stop.signal.aborted) {

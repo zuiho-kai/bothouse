@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { start } from '../start.mjs'
 
-test('a restarted hub and worker do not repeat a completed action or one awaiting a receipt',
+test('the same two-lane worker reconnects after hub restart without repeating uncertain work',
   { timeout: 20000 }, async t => {
     const data = await mkdtemp(join(tmpdir(), 'bothouse-machine-'))
     const local = join(data, 'local')
@@ -20,7 +20,7 @@ test('a restarted hub and worker do not repeat a completed action or one awaitin
     await writeFile(join(local, 'local.txt'), 'local')
     await writeFile(runs, '')
 
-    // The second command records its side effect, then waits until the hub is offline.
+    // Both paused commands must record their side effects before the hub goes offline.
     const command = script => ({ command: process.execPath, args: ['-e', 'const fs=require("node:fs");' + script] })
     const actions = {
       stamp: command('fs.appendFileSync("runs.txt", "A"); console.log("stamp accepted")'),
@@ -31,20 +31,14 @@ test('a restarted hub and worker do not repeat a completed action or one awaitin
       `),
     }
     const token = randomUUID()
-    await writeFile(file, JSON.stringify({ token, workspace: machine, actions }), { mode: 0o600 })
+    await writeFile(file, JSON.stringify({ token, workspace: machine, actions, parallel: 2 }), { mode: 0o600 })
     const devices = { desk: { token, actions: ['stamp', 'pause', 'removed'] } }
     const config = { users: { me: { workspace: local, devices } } }
     let now = Date.now()
-    const open = () => start({ data, config, port: 0, now: () => now })
+    const open = (port = 0) => start({ data, config, port, now: () => now })
     let hub = await open()
+    const port = Number(new URL(hub.url).port)
     let child, closed
-    function connect() {
-      child = spawn(process.execPath, [join(import.meta.dirname, '../work/worker.mjs'), '--url', hub.url, '--config', file], {
-        cwd: data, windowsHide: true, stdio: 'ignore',
-        env: { HOME: data, USERPROFILE: data, TEMP: data, TMP: data, TMPDIR: data, SystemRoot: process.env.SystemRoot },
-      })
-      closed = once(child, 'close')
-    }
     async function clean(path) {
       assert.ok((await lstat(path)).isFile())
       t.diagnostic(`Removing temporary test file ${path}`)
@@ -73,25 +67,36 @@ test('a restarted hub and worker do not repeat a completed action or one awaitin
     await submit('not-allowed', 'other', 'desk', 400)
     await submit('not-installed', 'removed')
     await submit('stamp-once', 'stamp')
+    child = spawn(process.execPath, [join(import.meta.dirname, '../work/worker.mjs'), '--url', hub.url, '--config', file], {
+      cwd: data, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+      env: { HOME: data, USERPROFILE: data, TEMP: data, TMP: data, TMPDIR: data, SystemRoot: process.env.SystemRoot },
+    })
+    closed = once(child, 'close')
+    let stderr = ''
+    child.stderr.on('data', data => { stderr += data })
+    await t.waitFor(async () => assert.equal(await readFile(runs, 'utf8'), 'A'), { timeout: 6000 })
     await submit('in-flight', 'pause')
-    connect()
     await t.waitFor(async () => assert.equal(await readFile(runs, 'utf8'), 'AB'), { timeout: 6000 })
+    await submit('in-parallel', 'pause')
+    await t.waitFor(async () => assert.equal(await readFile(runs, 'utf8'), 'ABB'), { timeout: 6000 })
     await hub.close()
     hub = null
     await appendFile(runs, '!')
-    await closed
+    await t.waitFor(() => assert.match(stderr, /暂时无法连接/), { timeout: 3000 })
+    assert.equal(child.exitCode, null, stderr)
 
     now += 31000
-    hub = await open()
+    hub = await open(port)
     assert.equal((await submit('stamp-once', 'stamp')).status, 'done')
     const remote = await submit('machine-list')
-    connect()
-    // A fresh inventory proves the new worker has drained the queue.
+    // A fresh inventory requires the original worker to resume polling.
     await t.waitFor(async () => {
       assert.equal((await state()).jobs.find(j => j.id === remote.id).status, 'done')
     }, { timeout: 6000 })
     const { jobs, messages } = await state()
-    assert.equal(jobs.length, 5)
+    assert.equal(child.exitCode, null, stderr)
+    assert.match(stderr, /已重新连接/)
+    assert.equal(jobs.length, 6)
     const here = jobs.find(j => j.device === 'local').result
     const there = jobs.find(j => j.id === remote.id).result
     assert.match(here, /local\.txt/)
@@ -99,9 +104,9 @@ test('a restarted hub and worker do not repeat a completed action or one awaitin
     assert.match(there, /runs\.txt/)
     assert.doesNotMatch(there, /local\.txt/)
     assert.match(jobs.find(j => j.input.action === 'removed').error, /未配置/)
-    assert.equal(jobs.find(j => j.input.action === 'pause').status, 'interrupted')
-    assert.equal(await readFile(runs, 'utf8'), 'AB!')
-    assert.equal(messages.filter(m => m.from === 'notice').length, 5)
+    assert.equal(jobs.filter(j => j.input.action === 'pause' && j.status === 'interrupted').length, 2)
+    assert.equal(await readFile(runs, 'utf8'), 'ABB!')
+    assert.equal(messages.filter(m => m.from === 'notice').length, 6)
     assert.equal(messages.filter(m => m.text.includes('stamp accepted')).length, 1)
-    assert.equal(messages.filter(m => m.text.includes('失联')).length, 1)
+    assert.equal(messages.filter(m => m.text.includes('失联')).length, 2)
   })
