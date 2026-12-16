@@ -1,5 +1,6 @@
 import { createHome } from './home.mjs'
 import { createMemory } from './knowledge/memory.mjs'
+import { createLookup } from './knowledge/lookup.mjs'
 import { createConversation } from './conversation.mjs'
 import { createQueue } from './work/queue.mjs'
 import { createWork, capabilities, report } from './work/service.mjs'
@@ -16,7 +17,14 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   const memory = createMemory(db, now)
   const queue = createQueue(db, now)
   const stage = createStage(db, profiles.keys(), now)
-  for (const owner of profiles.keys()) home.init(owner)
+  const lookups = new Map()
+  for (const [owner, profile] of profiles) {
+    home.init(owner)
+    lookups.set(owner, createLookup(profile, async (base, query, signal) => {
+      const { searchWeb } = await import('./adapters/search.mjs')
+      return searchWeb(base, query, { fetchImpl, signal })
+    }))
+  }
   let im, stopLife
   const deliveries = new Set()
 
@@ -37,7 +45,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     run: execute ?? (async (...args) => (await import('./work/worker.mjs')).execute(...args)),
   })
   const conversation = createConversation({
-    home, memory, work, now,
+    home, memory, work, now, lookup: (owner, text, signal) => lookups.get(owner)(text, signal),
     generate: generate ?? (async (...args) => (await import('./adapters/models.mjs')).generate(...args)),
   })
   function chat(owner, body, source, id, signal) {
@@ -65,6 +73,8 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     return {
       owner, roles, jobs, messages: home.messages(owner), events: home.events(owner),
       devices: capabilities(profile), defaultModel: profile.defaultModel || '',
+      knowledge: { local: !!profile.knowledge?.directory, topics: profile.knowledge?.topics || [],
+        search: profile.search?.baseUrl ? (profile.search.auto ? 'auto' : 'manual') : 'off' },
       facts: Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)])),
       requiresLogin: auth.requiresLogin, stageId: stage.id(owner),
     }
@@ -101,7 +111,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       case 'tea':
         return conversation.tea(owner, role)
       case 'album':
-        return home.record(owner, role, 'album', '小夏和小雨一起在相册里写下了今天的日期。')
+        return home.album(owner, body.participants ?? ['xia','yu'])
       default:
         throw new UserError('未找到操作', 404)
     }

@@ -134,6 +134,24 @@ export function factForm(role, fact, job, done) {
   ;(fact ? value : key).focus()
 }
 
+export function invite(state, selected, done) {
+  const list = form('一起翻相册', '翻开相册', async () => {
+    const participants = [...list.querySelectorAll('input:checked')].map(i => i.value)
+    await request('album', { role: selected, participants })
+    await done()
+  })
+  list.append(el('p','选 2 至 6 位住户，只有在场的人能回忆这次经历。'))
+  for (const r of state.roles) {
+    const label = el('label', undefined, 'pair')
+    const box = el('input')
+    box.type = 'checkbox'
+    box.value = r.id
+    box.checked = r.id === selected || r.id === (selected === 'xia' ? 'yu' : 'xia')
+    label.append(box, r.name)
+    list.append(label)
+  }
+}
+
 function localDate(at) {
   const d = new Date(at)
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19)

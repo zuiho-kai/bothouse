@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { UserError } from './input.mjs'
 
+const examples = fileURLToPath(new URL('./examples/', import.meta.url))
+
 export function access(config) {
   const sessions = new Map()
   const profiles = new Map()
@@ -18,7 +20,10 @@ export function access(config) {
   }
   for (const [owner, user] of users) {
     if (users.length > 1 || user.webToken) tokens.set(unique(user.webToken), owner)
-    const profile = { workspace: fileURLToPath(new URL('./examples/', import.meta.url)), models: {}, devices: {}, ...user }
+    const profile = {
+      workspace: examples, knowledge: { directory: examples, topics: ['小屋茶单'] },
+      models: {}, devices: {}, ...user,
+    }
     if (profile.defaultModel && !Object.hasOwn(profile.models, profile.defaultModel))
       throw new Error('defaultModel 未在该用户的 models 中配置')
     if (users.length > 1 && (user.workspace || Object.keys(user.actions || {}).length ||

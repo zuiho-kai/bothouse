@@ -36,6 +36,7 @@
       <div class="scene-tag"><i></i> 月光客厅</div>
       <button class="place xia" data-resident="xia" aria-label="和小夏聊天"></button>
       <button class="place yu" data-resident="yu" aria-label="和小雨聊天"></button>
+      <button class="visitor" id="visitor" hidden></button>
       <button class="brew" id="brew"><svg><use href="#tea"/></svg>泡一杯</button>
     </section>
     <section class="notebook" aria-label="小屋记录">
@@ -55,6 +56,7 @@
       <button data-text="以后晚上改喝绿茶，咖啡留到早上。">记住我的喜好</button>
       <button data-text="/提醒 10秒 起来喝口水吧。">10 秒后提醒我</button>
       <button data-text="/盘点">盘点工作目录</button>
+      <button id="menuTip" data-text="小屋茶单有什么？">查茶单</button>
     </div>
     <form id="composer" class="composer">
       <textarea id="text" rows="2" maxlength="4000" required placeholder="说点什么，或输入 /帮助" aria-label="消息"></textarea>

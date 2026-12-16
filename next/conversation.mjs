@@ -2,8 +2,9 @@ import { field, UserError } from './input.mjs'
 import { delta } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
+import { citations } from './knowledge/lookup.mjs'
 
-export function createConversation({ home, memory, work, generate, now = Date.now }) {
+export function createConversation({ home, memory, work, lookup, generate, now = Date.now }) {
   function remember(owner, role, input, source) {
     home.role(owner, role)
     const saved = memory.put(owner, role, {
@@ -28,7 +29,8 @@ export function createConversation({ home, memory, work, generate, now = Date.no
   }
 
   async function receive({ owner, role, text: raw, source, id, model, signal, direct }) {
-    const text = field(raw, '消息', source.platform === 'telegram' ? 4096 : 4000)
+    const trimmed = field(raw, '消息', source.platform === 'telegram' ? 4096 : 4000)
+    const text = direct ? raw : trimmed
     const actor = home.role(owner, role)
     const channel = direct ? 'direct' : source.platform
     const message = home.say(owner, role, 'user', text, { ref: id, channel, context: false })
@@ -52,13 +54,25 @@ export function createConversation({ home, memory, work, generate, now = Date.no
       }
       if (text.startsWith('/忘记 ')) return answer(forget(owner, role, text.slice(4)) ? '已经移除这条约定。' : '没找到这条约定。')
       if (text === '泡一杯' || text === '/泡茶') return answer(tea(owner, role).text)
-      if (/^昨天你们做了什么[？?]?$/.test(text) || text === '/小屋') {
+      if (/^(?:昨天|昨晚)你们?(?:俩)?(?:后来)?(?:做了什么|干嘛了|在干嘛)[？?]?$/.test(text) || text === '/小屋') {
         const day = new Date(now())
-        day.setDate(day.getDate() - 1)
-        const events = home.events(owner).filter(e =>
-          (e.role === role || (e.kind === 'album' && ['yu','xia'].includes(role))) &&
-          (text === '/小屋' || new Date(e.at).toDateString() === day.toDateString()))
-        return answer(events.slice(0, 3).map(e => new Date(e.at).toLocaleString('zh-CN') + '　' + e.text).join('\n') || '还没有我的活动记录。')
+        const before = day.setHours(0,0,0,0)
+        day.setDate(day.getDate()-1)
+        const since = day.setHours(text.startsWith('昨晚') ? 17 : 0)
+        const events = home.eventsFor(owner, role, text === '/小屋' ? {} : { since, before })
+        return answer(events.map(e => new Date(e.at).toLocaleString('zh-CN') + '　' + e.text).join('\n') || '还没有我的活动记录。')
+      }
+
+      const persona = '你是' + actor.name + '。' + actor.description + ' 现实任务进度以执行回执为准，缺乏依据时请明确说明。'
+      const search = lookup(owner, text, signal)
+      if (search) {
+        const { items, raw, label } = await search
+        if (!items.length) return answer(label + '中没有匹配内容，我暂时无法核实。')
+        // Each current-state answer uses one fresh snapshot. Never replay a stale
+        // snippet through conversation history or promote it to a lasting fact.
+        const result = raw || !model ? items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
+          : await generate(model, { text, persona, sources: items, signal })
+        return answer(result + '\n\n' + label + '\n' + citations(items))
       }
 
       const explicit = text.startsWith('/查 ')
@@ -93,7 +107,6 @@ export function createConversation({ home, memory, work, generate, now = Date.no
           if (turn.content.includes(f.value) && turn.evidence.some(e => e.key === f.key && e.version === f.version)) seen[f.key] = f.version
         }
       }
-      const persona = '你是' + actor.name + '。' + actor.description + ' 现实任务进度以执行回执为准，缺乏依据时请明确说明。'
       const epoch = home.epoch(owner, role)
       const reply = await generate(model, { persona, text, history: previous, facts: delta(used, seen), signal })
       if (home.epoch(owner, role) !== epoch) {

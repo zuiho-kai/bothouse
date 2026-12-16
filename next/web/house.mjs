@@ -1,4 +1,4 @@
-import { $, el, button, options, request, form, login, roleForm, factForm, assignment, revise, stage } from './forms.mjs'
+import { $, el, button, options, request, form, login, roleForm, factForm, assignment, revise, stage, invite } from './forms.mjs'
 import { createStatePoll } from './state.mjs'
 
 const pollState = createStatePoll()
@@ -32,6 +32,12 @@ function select(id) {
   if (matchMedia('(max-width:820px)').matches) $('.talk').scrollIntoView({ block:'nearest' })
 }
 function roles() {
+  const visitor = $('#visitor')
+  visitor.hidden = ['xia','yu'].includes(selected)
+  if (!visitor.hidden) {
+    visitor.replaceChildren(avatar(selected), el('span', resident(selected).name + ' · 一起翻相册'))
+    visitor.onclick = () => invite(state, selected, async () => { await refresh(); showPage('life',true) })
+  }
   $('#roles').replaceChildren(...state.roles.map(r => {
     const b = button('', () => select(r.id), unread.has(r.id) ? 'unread' : '')
     b.setAttribute('aria-pressed', String(r.id === selected))
@@ -63,7 +69,19 @@ function conversation(force) {
     if (!user) row.append(avatar(selected))
     const meta = el('div', (user ? '你' : role.name) + ' · ' + (channels[msg.channel] || '小屋') + '　' + date(msg.at), 'meta')
     meta.title = fullTime(msg.at)
-    body.append(meta, el('p', msg.text))
+    const content = el('p', msg.text)
+    if (!user && msg.text.includes('\n搜索摘要\n')) {
+      const nodes = msg.text.split(/(https?:\/\/[^\s]+)/).map((part, n) => {
+        if (n % 2 === 0) return part
+        const a = el('a',part)
+        a.href = part
+        a.target = '_blank'
+        a.rel = 'noreferrer noopener'
+        return a
+      })
+      content.replaceChildren(...nodes)
+    }
+    body.append(meta, content)
     if (msg.evidence.length) body.append(el('div','依据　' + msg.evidence.map(f => f.key + ' v' + f.version).join('、'), 'evidence'))
     row.append(body)
     thread.append(row)
@@ -163,6 +181,7 @@ async function refresh() {
   if (state && state.owner !== next.owner) return location.reload()
   const first = !state
   if (first) {
+    $('#menuTip').hidden = !next.knowledge?.topics.includes('小屋茶单')
     options($('#model'),[['','本地体验'], ...next.devices[0].models.map(m => [m,m])])
     for (const name of next.devices[0].models) {
       const raw = new Option(name + ' · 直达', name)
@@ -224,7 +243,8 @@ $('#addRole').onclick = () => roleForm(async r => { await refresh(); select(r.id
 $('#addEntry').onclick = async () => {
   if (page==='jobs') return assign()
   if (page==='facts') return factForm(selected, null, null, refresh)
-  await request('album',{role:'xia'})
+  if (state.roles.length > 2) return invite(state, selected, refresh)
+  await request('album',{role:selected})
   await refresh()
 }
 $('#openPet').onclick = () => window.open('/pet?role='+selected,'bothouse-pet','popup,width=372,height=566')
@@ -239,6 +259,10 @@ $('#settingsButton').onclick = () => {
   if(!state) return
   const box = form('连接与设置','完成')
   box.append(el('p','当前用户 · ' + state.owner),el('p','本地体验支持约定、提醒、目录盘点和小屋互动。自由对话需在服务配置中接入模型。'))
+  const k = state.knowledge
+  if (k) box.append(el('p','资料查询　' + (k.local ? '/资料 关键词' : '关闭') +
+    (k.topics.length ? '\n自动查本地　' + k.topics.join('、') : '') +
+    '\n联网搜索　' + ({ off: '关闭', manual: '仅 /搜索', auto: '时效问题会将本条问题发到搜索服务' })[k.search]))
   for(const d of state.devices) box.append(el('pre',d.name + '  /  '+d.id+'\n模型　'+(d.models.join('、')||'未配置')+'\n动作　'+(d.actions.join('、')||'仅盘点')))
   box.append(el('p','启动时指定 --config house.json 可绑定个人模型、QQ、Telegram 和其他设备。使用说明见 next/README.md。'))
   if(state.requiresLogin) box.append(button('退出当前账号',async()=>{await request('logout',{});location.reload()}))
