@@ -24,16 +24,22 @@ export function access(config) {
       workspace: examples, knowledge: { directory: examples, topics: ['小屋茶单'] },
       models: {}, devices: {}, ...user,
     }
-    if (profile.defaultModel && !Object.hasOwn(profile.models, profile.defaultModel))
-      throw new Error('defaultModel 未在该用户的 models 中配置')
     if (users.length > 1 && (user.workspace || Object.keys(user.actions || {}).length ||
         Object.values(profile.models).some(m => m.type === 'cli')))
       throw new Error('多人共用服务时，个人工作目录、CLI 和动作请配置在各自的 worker 上')
     profiles.set(owner, profile)
+    profile.chatModels = new Map(Object.entries(profile.models))
     for (const [device, settings] of Object.entries(profile.devices)) {
       if (['local','clock'].includes(device)) throw new Error('设备名 local 与 clock 已保留')
       workers.set(unique(settings.token), { owner, device })
+      for (const model of settings.models ?? []) {
+        const key = device + '/' + model
+        if (profile.chatModels.has(key)) throw new Error('模型名称重复，请调整设备名或模型名')
+        profile.chatModels.set(key, { type: 'device', device, model, owner })
+      }
     }
+    if (profile.defaultModel && !profile.chatModels.has(profile.defaultModel))
+      throw new Error('defaultModel 未在个人模型或设备中配置')
   }
   if (config.im?.onebot) unique(config.im.onebot.inboundToken)
   for (const im of Object.values(config.im ?? {})) {

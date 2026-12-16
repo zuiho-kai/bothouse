@@ -40,17 +40,17 @@ export async function execute(job, config, signal) {
     const text = job.input?.text
     if (typeof text !== 'string' || !text.trim()) throw new Error('请提供模型输入')
     const { generate } = await import('../adapters/models.mjs')
-    return generate({ cwd: workspace, ...models[job.model] }, { text, signal })
+    return generate({ cwd: workspace, ...models[job.model] }, { ...job.input, text, signal })
   }
   throw new Error('不支持此类任务')
 }
 
-async function work(url, config, signal) {
+async function work(url, config, signal, foreground = false) {
   async function post(route, body, active = signal) {
     const response = await fetch(new URL('/worker/' + route, url), {
       method: 'POST', redirect: 'error', signal: AbortSignal.any([active, AbortSignal.timeout(4500)]),
       headers: { Authorization: 'Bearer ' + config.token, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(foreground ? { ...body, foreground: true } : body),
     })
     if (!response.ok) {
       await response.body?.cancel()
@@ -62,7 +62,7 @@ async function work(url, config, signal) {
   while (!signal.aborted) {
     const { job } = await post('claim', {})
     if (!job) {
-      await delay(1000, undefined, { signal })
+      await delay(foreground ? 350 : 1000, undefined, { signal })
       continue
     }
     const receipt = { id: job.id, revision: job.revision }
@@ -96,14 +96,17 @@ if (import.meta.main) {
   try {
     const { values } = parseArgs({ options: { url: { type: 'string' }, config: { type: 'string' } } })
     if (!values.url || !values.config) throw new Error('用法：node next/work/worker.mjs --url URL --config FILE')
-    const config = JSON.parse(await readFile(values.config, 'utf8'))
+    const config = JSON.parse((await readFile(values.config, 'utf8')).replace(/^\uFEFF/, ''))
     if (!config.token || !config.workspace) throw new Error('请在 worker 配置中填写 token 和 workspace')
     config.configFile = resolve(values.config)
-    await work(values.url, config, stop.signal)
+    const lanes = [work(values.url, config, stop.signal)]
+    if (Object.keys(config.models ?? {}).length) lanes.push(work(values.url, config, stop.signal, true))
+    await Promise.all(lanes)
   } catch (error) {
     if (!stop.signal.aborted) {
       console.error(error instanceof SyntaxError ? 'worker 配置或服务响应不是有效 JSON' : error.message)
       process.exitCode = 1
+      stop.abort()
     }
   }
 }

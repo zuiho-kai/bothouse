@@ -182,8 +182,9 @@ async function refresh() {
   const first = !state
   if (first) {
     $('#menuTip').hidden = !next.knowledge?.topics.includes('小屋茶单')
-    options($('#model'),[['','本地体验'], ...next.devices[0].models.map(m => [m,m])])
-    for (const name of next.devices[0].models) {
+    const names = next.chatModels ?? next.devices[0].models
+    options($('#model'),[['','本地体验'], ...names.map(m => [m,m])])
+    for (const name of names) {
       const raw = new Option(name + ' · 直达', name)
       raw.dataset.direct = 'true'
       $('#model').add(raw)

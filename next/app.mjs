@@ -8,6 +8,7 @@ import { access } from './access.mjs'
 import { field, UserError } from './input.mjs'
 import { startLife } from './life.mjs'
 import { createStage } from './stage.mjs'
+import { deviceTurns } from './work/turns.mjs'
 
 // Composition root. Adapters get the one operation they need, never the database.
 export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now } = {}) {
@@ -44,16 +45,18 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     profiles, queue, deliver,
     run: execute ?? (async (...args) => (await import('./work/worker.mjs')).execute(...args)),
   })
+  const turns = deviceTurns()
+  const runModel = generate ?? (async (...args) => (await import('./adapters/models.mjs')).generate(...args))
   const conversation = createConversation({
     home, memory, work, now, lookup: (owner, text, signal) => lookups.get(owner)(text, signal),
-    generate: generate ?? (async (...args) => (await import('./adapters/models.mjs')).generate(...args)),
+    generate: (model, input) => model.type === 'device' ? turns.generate(model, input) : runModel(model, input),
   })
   function chat(owner, body, source, id, signal) {
     const profile = profiles.get(owner)
     const name = body.model ?? profile.defaultModel
-    if (name && !Object.hasOwn(profile.models, name)) throw new UserError('模型不属于当前账号')
+    if (name && !profile.chatModels.has(name)) throw new UserError('模型不属于当前账号')
     if (body.direct && !name) throw new UserError('请先选择模型')
-    return conversation.receive({ owner, role: body.role, text: body.text, source, id, signal, direct: body.direct, model: name ? profile.models[name] : null })
+    return conversation.receive({ owner, role: body.role, text: body.text, source, id, signal, direct: body.direct, model: name ? profile.chatModels.get(name) : null })
   }
 
   if (config.im) {
@@ -73,6 +76,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     return {
       owner, roles, jobs, messages: home.messages(owner), events: home.events(owner),
       devices: capabilities(profile), defaultModel: profile.defaultModel || '',
+      chatModels: [...profile.chatModels.keys()],
       knowledge: { local: !!profile.knowledge?.directory, topics: profile.knowledge?.topics || [],
         search: profile.search?.baseUrl ? (profile.search.auto ? 'auto' : 'manual') : 'off' },
       facts: Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)])),
@@ -117,7 +121,8 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     }
   }
   return {
-    auth, state, handle, accept: work.accept, readStage: stage.read,
+    auth, state, handle, readStage: stage.read,
+    accept: (binding, op, body) => body.foreground ? turns.accept(binding, op, body) : work.accept(binding, op, body),
     tag: owner => '"' + home.version(owner) + '-' + queue.cursor(owner) + '"',
     onebot: event => im.onebot(event),
     start() {
@@ -126,6 +131,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       im?.start()
     },
     async stop() {
+      turns.stop()
       work.stop()
       stopLife?.()
       await im?.stop()
