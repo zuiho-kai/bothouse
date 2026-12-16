@@ -137,3 +137,5 @@ node --test --test-concurrency=4 next/test/*.test.mjs
 ```
 
 测试使用本机临时目录、SQLite、模拟网关和 CLI 子进程，无需真实机器人或付费模型。Windows 和 Ubuntu 的检查配置在 `.github/workflows/next.yml`。
+
+已安装 Playwright 和 Chrome 的开发机还可运行 `node --test next/test/browser.cjs`，检查 15 项委托下的输入框、五种屏宽、查资料、茶杯和新住户相册。浏览器测试不属于运行时依赖。

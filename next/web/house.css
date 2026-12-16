@@ -18,7 +18,7 @@ header{height:82px}
 .brand svg{width:38px;height:38px}
 .brand small{font:500 14px "Microsoft YaHei",sans-serif;color:#507165;letter-spacing:2px;border-left:1px solid #c8d1c6;padding-left:14px;margin-left:4px}
 nav{gap:6px;font-weight:500;color:#38564c}
-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.03fr);gap:22px;height:clamp(675px,calc(100dvh - 110px),980px)}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.03fr);grid-template-rows:minmax(0,1fr);gap:22px;height:clamp(675px,calc(100dvh - 110px),980px)}
 .left{display:grid;grid-template-rows:auto minmax(0,1fr);gap:18px;min-width:0}
 .scene,.talk,.notebook{border:1px solid #dedfd4;box-shadow:0 3px 12px #273a2310;border-radius:24px;background:var(--paper);overflow:hidden;min-width:0}
 .scene{position:relative;isolation:isolate;aspect-ratio:16/9;width:100%;background:#e8cf9e;border-color:#5746281c}
