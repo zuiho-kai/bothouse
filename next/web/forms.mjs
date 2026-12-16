@@ -222,15 +222,16 @@ export function revise(job, done) {
   fields.append(el('p','会创建新的版本。之前的执行结果不会覆盖新要求。已发生的操作无法撤销。'))
 }
 
-export function stage() {
+export function stage(stageId) {
   form('公开直播台', '公开 20 秒', async () => {
     await request('stage', { role: role.value, text: text.value })
   })
   const link = el('a','预览 OBS 字幕页 ↗')
-  link.href = '/live?preview=1'
+  const url = location.origin + '/live?stage=' + encodeURIComponent(stageId)
+  link.href = url + '&preview=1'
   link.target = '_blank'
   link.rel = 'noopener'
-  fields.append(link, el('p','在 OBS 浏览器源填入下方地址。只有手动发布的台词会出现在画面中，默认透明。'), el('pre',location.origin + '/live'))
+  fields.append(link, el('p','在 OBS 浏览器源填入你的舞台地址。只有手动发布的台词会出现在画面中，默认透明。'), el('pre',url))
   const role = field('公开角色', 'select')
   options(role, [['xia','小夏'], ['yu','小雨']])
   const text = field('只写可以公开的内容','textarea')

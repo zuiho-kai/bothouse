@@ -223,7 +223,7 @@ $('#addEntry').onclick = async () => {
   await refresh()
 }
 $('#openPet').onclick = () => window.open('/pet?role='+selected,'bothouse-pet','popup,width=372,height=566')
-$('#openStage').onclick = stage
+$('#openStage').onclick = () => { if (state) stage(state.stageId) }
 $('#model').onchange = () => {
   const raw = $('#model').selectedOptions[0].dataset.direct
   $('#text').placeholder = raw ? '只发本条原文，不附加人设、历史或记忆' : '说点什么，或输入 /帮助'

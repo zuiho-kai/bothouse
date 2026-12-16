@@ -106,7 +106,8 @@ test('a QQ agreement reaches the same pet once and stays private', async t => {
 test('concurrent QQ retries create one inventory and deliver its receipt only to the originating chat', async t => {
   const { request, sent, qq, alice, bob } = await setup(t)
   await alice('/api/stage', { role: 'xia', text: '欢迎来到小屋' })
-  const { cue } = await request('/stage')
+  const stage = '/stage?stage=' + (await alice('/api/state')).stageId
+  const { cue } = await request(stage)
   assert.equal(cue.text, '欢迎来到小屋')
   const submit = () => qq(73, '/盘点', { user_id: 102 })
   await Promise.all([submit(), submit()])
@@ -130,7 +131,8 @@ test('concurrent QQ retries create one inventory and deliver its receipt only to
   const other = await bob('/api/state')
   assert.deepEqual(other.jobs, [])
   assert.deepEqual(other.messages, [])
-  assert.deepEqual(await request('/stage'), { cue })
+  assert.deepEqual(await request(stage), { cue })
+  assert.deepEqual(await request('/stage'), { cue: null })
 })
 
 test('a rejected QQ delivery leaves the finished result and warning in the original account', async t => {

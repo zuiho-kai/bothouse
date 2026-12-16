@@ -6,6 +6,7 @@ import { createWork, capabilities, report } from './work/service.mjs'
 import { access } from './access.mjs'
 import { field, UserError } from './input.mjs'
 import { startLife } from './life.mjs'
+import { createStage } from './stage.mjs'
 
 // Composition root. Adapters get the one operation they need, never the database.
 export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now } = {}) {
@@ -14,6 +15,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   const home = createHome(db, now)
   const memory = createMemory(db, now)
   const queue = createQueue(db, now)
+  const stage = createStage(db, profiles.keys(), now)
   for (const owner of profiles.keys()) home.init(owner)
   let im, stopLife
   const deliveries = new Set()
@@ -63,11 +65,12 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       owner, roles, jobs, messages: home.messages(owner), events: home.events(owner),
       devices: capabilities(profile), defaultModel: profile.defaultModel || '',
       facts: Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)])),
-      requiresLogin: auth.requiresLogin,
+      requiresLogin: auth.requiresLogin, stageId: stage.id(owner),
     }
   }
 
   async function handle(owner, action, body, signal) {
+    if (action === 'stage') return stage.publish(owner, body)
     if (action === 'roles') return home.moveIn(owner, body)
     if (action === 'change') {
       const job = work.get(owner, field(body.id, '编号', 100))
@@ -103,7 +106,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     }
   }
   return {
-    auth, state, handle, accept: work.accept,
+    auth, state, handle, accept: work.accept, readStage: stage.read,
     onebot: event => im.onebot(event),
     start() {
       if (config.life !== false) stopLife = startLife({ owners: [...profiles.keys()], home, memory, now })

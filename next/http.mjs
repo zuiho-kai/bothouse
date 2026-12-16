@@ -1,7 +1,6 @@
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
-import { field, UserError } from './input.mjs'
+import { UserError } from './input.mjs'
 
 const aliases = new Map([['/', 'index.html'], ['/pet', 'pet.html'], ['/live', 'live.html'], ['/favicon.ico', 'art/yu.svg']])
 const mime = { html: 'text/html', mjs: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' }
@@ -22,7 +21,6 @@ async function readJson(req) {
 }
 
 export function createHttp(app, { publicOrigin } = {}) {
-  let cue
   return createServer(async (req, res) => {
     const route = req.url.split('?')[0]
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -38,7 +36,7 @@ export function createHttp(app, { publicOrigin } = {}) {
       if ((!local && !proxied) || (origin && origin !== 'http://' + host && origin !== publicOrigin))
         throw new UserError('请从本机页面或已配置的入口访问', 403)
       if (req.method === 'GET') {
-        if (route === '/stage') return json({ cue: cue?.expiresAt > Date.now() ? cue : null })
+        if (route === '/stage') return json(app.readStage(new URL(req.url, 'http://localhost').searchParams.get('stage')))
         if (route === '/api/state') return json(app.state(app.auth.identify(req)))
         const path = aliases.get(route) || route.slice(1)
         if (!/^(art\/)?[a-z0-9-]+\.(html|css|mjs|svg)$/.test(path)) throw new UserError('没有这个页面', 404)
@@ -65,15 +63,6 @@ export function createHttp(app, { publicOrigin } = {}) {
       if (!route.startsWith('/api/')) throw new UserError('没有这个入口', 404)
       const owner = app.auth.identify(req)
       const body = await readJson(req)
-      if (route === '/api/stage') {
-        // Deliberate publication only. No conversation, task or credential enters the overlay.
-        if (body.clear) cue = null
-        else {
-          if (!['xia','yu'].includes(body.role)) throw new UserError('请选择公开角色')
-          cue = { id: randomUUID(), role: body.role, text: field(body.text, '公开台词', 120), expiresAt: Date.now() + 20000 }
-        }
-        return json({ ok: true })
-      }
       const controller = new AbortController()
       res.once('close', () => { if (!res.writableFinished) controller.abort() })
       json(await app.handle(owner, route.slice(5), body, controller.signal))
