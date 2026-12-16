@@ -30,6 +30,7 @@ test('Chinese terms can span a heading and a line, with stronger direct matches 
     { file: '环境.md', line: 3, updatedAt, text: '端口：9345' },
   ])
   assert.deepEqual(await search('北海预览端口是多少？'), [])
+  assert.deepEqual((await search('星湖现在的端口是多少？')).map(h => h.line), [4, 3])
   assert.deepEqual(await search('把 abc 转为大写'), [])
   assert.deepEqual(await search('请问是什么？'), [])
   assert.deepEqual(await search('md'), [])

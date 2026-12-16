@@ -6,7 +6,7 @@ const normalize = text => text.normalize('NFKC').toLowerCase()
 
 function terms(query) {
   const words = normalize(query)
-    .replace(/请问|帮我|查一下|有哪些|有什么|什么|多少|哪里|怎么|如何|是否|[的是吗呢]/g, ' ')
+    .replace(/请问|帮我|查一下|有哪些|有什么|什么|多少|哪里|怎么|如何|是否|现在|当前|[的是吗呢]/g, ' ')
     .match(/\p{Script=Han}{2,}|[a-z0-9]{2,}/gu) ?? []
   return [...new Set(words)].filter(word => !stop.has(word)).map(word => {
     if (/^[a-z0-9]/.test(word)) return [new RegExp('(?<![a-z0-9])' + word + '(?![a-z0-9])')]

@@ -48,6 +48,7 @@ test('private topic checks read changed files first and send no stale answer, pr
     ...defaultModel, knowledge: { directory, topics: ['星湖'] },
     search: { baseUrl:'http://example.test', auto:true },
   })
+  await chat('/记住 星湖端口=8123')
   await chat('前一轮普通聊天')
   assert.match(await chat('星湖端口是多少？'), /参数.md 第 2 行/)
   assert.equal(calls[1].length, 2)
@@ -60,6 +61,17 @@ test('private topic checks read changed files first and send no stale answer, pr
   assert.equal(calls.length, 3)
   await chat('一般聊天')
   assert.doesNotMatch(JSON.stringify(calls[3]), /星湖|9345|8123/)
+
+  for (const question of ['把星湖端口告诉我', '星湖现在的端口是多少？', '请把星湖当前的端口发给我']) {
+    assert.match(await chat(question), /参数.md 第 2 行/)
+    assert.match(calls.at(-1)[0].content, /9345/)
+    assert.doesNotMatch(calls.at(-1)[0].content, /"value":"8123"|端口是 8123/)
+  }
+  assert.match(await chat('把星湖现在的版本告诉我'), /没有匹配/)
+  for (const edit of ['把星湖端口翻译成英文后发给我', '请将星湖最新版本转为大写', '把最新版本改成大写']) {
+    assert.equal(await chat(edit), '回答 [1]')
+    assert.doesNotMatch(calls.at(-1)[0].content, /参数.md/)
+  }
   assert.deepEqual(queries, [])
 })
 

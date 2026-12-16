@@ -2,7 +2,7 @@ import { field, UserError } from '../input.mjs'
 import { createSources } from './sources.mjs'
 
 const fresh = /最新(?:版|进展|消息|价格|汇率|发布|论文|动态|公告|变动)|(?:今天|今日|实时|当前|现在).{0,20}(?:天气|股价|版本|汇率|行情|新闻|报价|发布了什么)|\b(?:latest (?:release|version|news)|current (?:price|weather|exchange rate))\b/i
-const transforming = /^(?:请|帮我)?(?:翻译|润色|改写|把|将|写一句|改成|转成|复述|校对|translate|rewrite)/i
+const transforming = /^(?:请|帮我)?(?:[把将].*)?(?:翻译|润色|改写|写一句|改成|转成|转为|转大写|转小写|复述|校对|translate|rewrite)/is
 
 // The operator opts each person into folders and search separately. A failed private
 // lookup never becomes a web query. Neither path receives a transcript or a persona.
@@ -12,8 +12,15 @@ export function createLookup({ knowledge, search }, searchWeb) {
   return function lookup(text, signal) {
     const ask = text.match(/^\/(资料|搜索)(?:\s+(.+))?$/su)
     if (!ask && (text.startsWith('/') || transforming.test(text))) return
-    const query = ask ? field(ask[2], '查询内容', 256) : text
     const notes = ask ? ask[1] === '资料' : topics.some(topic => text.toLowerCase().includes(topic))
+    let query = ask ? field(ask[2], '查询内容', 256) : text
+    // Only explicit requests for a configured topic override the 把/将 edit shortcut.
+    const fronted = text.match(/^(?:请|帮我)?[把将](.*)$/s)
+    if (fronted) {
+      const request = notes && fronted[1].match(/^(.+?)(?:告诉我|发给我)[吧吗。！？!?]*$/u)
+      if (!request) return
+      query = request[1].trim()
+    }
     if (notes) {
       if (!knowledge?.directory) throw new UserError('还没有配置本地资料目录。')
       if (query.length > 256) throw new UserError('请用 /资料 加上 256 字以内的关键词查询。')
