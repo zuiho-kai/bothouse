@@ -13,13 +13,13 @@ test('local search uses the signed-in owner, keeps chats and agreements role-spe
     home.init(owner)
     const prefix = owner === 'a' ? '春天' : '私人内容'
     library.put(owner, { name: prefix + '.md', text: '开头'.repeat(300) + '山茶花展' })
-    for (const role of ['xia', 'yu']) {
-      const text = (role === 'xia' ? prefix : '私人内容') + '山茶'
+    for (const role of ['claude', 'gpt']) {
+      const text = (role === 'claude' ? prefix : '私人内容') + '山茶'
       memory.put(owner, role, { key: '花期', value: text, source: { note: '私人内容' } })
       home.say(owner, role, 'user', text)
     }
   }
-  home.say('a', 'xia', 'notice', '山茶重复回执')
+  home.say('a', 'claude', 'notice', '山茶重复回执')
   const forum = { search(owner, query) {
     assert.equal(owner, 'a')
     assert.equal(query, '山茶')
@@ -28,8 +28,8 @@ test('local search uses the signed-in owner, keeps chats and agreements role-spe
   } }
   const town = { snapshot(owner, residents) {
     assert.equal(owner, 'a')
-    assert.equal(residents[0].id, 'xia')
-    return { journal: [{ id: 2, resident: 'xia', text: '去看山茶花', at: 200 }] }
+    assert.equal(residents[0].id, 'claude')
+    return { journal: [{ id: 2, resident: 'claude', text: '去看山茶花', at: 200 }] }
   } }
   const work = { list(owner, limit) {
     assert.deepEqual([owner, limit], ['a', 80])
@@ -37,7 +37,7 @@ test('local search uses the signed-in owner, keeps chats and agreements role-spe
       input: { text: '私人内容' }, source: { chatId: '私人内容' } }]
   } }
   const explore = createExplore({ home, library, memory, town, work, forum, searchWeb: assert.fail })
-  const result = await explore('a', { role: 'xia', query: '  山茶  ', scope: 'local', owner: 'b' })
+  const result = await explore('a', { role: 'claude', query: '  山茶  ', scope: 'local', owner: 'b' })
   assert.equal(result.query, '山茶')
   assert.deepEqual(result.items.map(hit => hit.kind).sort(), ['chat','forum','jobs','library','memory','town'])
   assert.equal(result.items[0].id, 'job')
@@ -58,7 +58,7 @@ test('only an explicit web request reaches the provider and gets no private sear
     calls.push(args)
     return [{ title: '示例', text: '摘要', publishedAt: null, url: 'https://example.org/', debug: 'private' }]
   } })
-  const data = { query: '光合作用', role: 'yu', scope: 'web', previous: '私人内容' }
+  const data = { query: '光合作用', role: 'gpt', scope: 'web', previous: '私人内容' }
   await assert.rejects(explore('a', { ...data, role: 'unknown' }), /住户/)
   await assert.rejects(explore('a', { ...data, query: ' ' }), /搜索词/)
   await assert.rejects(explore('a', { ...data, scope: 'other' }), /联网/)

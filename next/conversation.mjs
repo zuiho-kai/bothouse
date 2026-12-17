@@ -4,7 +4,7 @@ import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/pre
 import { workCommand } from './work/commands.mjs'
 import { citations, transforming } from './knowledge/lookup.mjs'
 
-export function createConversation({ home, memory, work, lookup, library, generate, now = Date.now }) {
+export function createConversation({ home, memory, work, lookup, library, forum, town, hive, generate, now = Date.now }) {
   const localTopics = new Map()
   function remember(owner, role, input, source) {
     home.role(owner, role)
@@ -29,7 +29,7 @@ export function createConversation({ home, memory, work, lookup, library, genera
     return home.record(owner, role, 'tea', text)
   }
 
-  async function receive({ owner, role, text: raw, source, id, model, signal, direct }) {
+  async function receive({ owner, role, text: raw, source, id, model, signal, direct, engine }) {
     const trimmed = field(raw, '消息', source.platform === 'telegram' ? 4096 : 4000)
     const text = direct ? raw : trimmed
     const actor = home.role(owner, role)
@@ -39,18 +39,27 @@ export function createConversation({ home, memory, work, lookup, library, genera
     const thread = JSON.stringify([owner, role])
     const priorTopic = localTopics.get(thread)
     localTopics.delete(thread)
-    let used = []
+    let used = [], trace, group
     const answer = (reply, context = false, sources = []) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
       sources.forEach(({ id, line, updatedAt, source }, index) => {
         if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
       })
+      if (trace || group) evidence.push({trace,group})
       home.say(owner, role, 'assistant', reply, { channel, context, evidence, ref: 'reply:' + message })
       return reply
     }
 
     try {
       if (direct) return answer(await generate(model, { text, signal }))
+      const rewrite = transforming.test(text)
+      if (!rewrite && !text.startsWith('/')) {
+        const routed = await hive.speak(owner,role,text,source)
+        if (routed) {
+          group = routed.groupId
+          return answer(routed.reply)
+        }
+      }
       const task = workCommand(work, { owner, role, source, text }, now)
       if (task) return answer(task)
 
@@ -66,6 +75,13 @@ export function createConversation({ home, memory, work, lookup, library, genera
         return answer('记住了。' + used.map(f => f.key + (f.key.endsWith('饮品') ? '选' : '是') + f.value).join('，') + '。')
       }
       if (text === '泡一杯' || text === '/泡茶') return answer(tea(owner, role).text)
+      if (!rewrite && /小镇|钓|竿|鱼篓|鱼塘|收获|菜|种地|播种|采摘|背包|手记|日记|心愿|旅游|旅行|串门|咖啡|在哪|回家|回来|回小屋/u.test(text)) {
+        const event = town.speak(owner, home.residents(owner),role,text,id)
+        if (event) {
+          trace = {mode:'town',pieces:[{source:'town',text:event}]}
+          return answer(event)
+        }
+      }
       const activity = /^最近(?:我们|你们?)?(?:一起)?(?:做了什么|有(?:哪些|什么)共同记录)[？?]?$/.test(text) || text === '/小屋'
       if (activity || /^(?:昨天|昨晚)你们?(?:俩)?(?:后来)?(?:做了什么|干嘛了|在干嘛)[？?]?$/.test(text)) {
         const day = new Date(now())
@@ -76,19 +92,30 @@ export function createConversation({ home, memory, work, lookup, library, genera
         return answer(events.map(e => new Date(e.at).toLocaleString('zh-CN') + '　' + e.text).join('\n') || '还没有我的活动记录。')
       }
 
-      const persona = '你是' + actor.name + '。' + actor.description + ' 现实任务进度以执行回执为准，缺乏依据时请明确说明。'
-      const rewrite = transforming.test(text)
-      const search = !rewrite && lookup(owner, text, signal, priorTopic)
+      const persona = '你在小屋里扮演' + actor.name + '。' + actor.description + ' 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。'
+      const search = !rewrite && await lookup(owner, text, signal, priorTopic)
       if (search) {
-        const { items, raw, label, focus } = await search
+        const { items, raw, label, focus } = search
         if (focus) localTopics.set(thread, focus)
-        if (!items.length) return answer(label + '中没有匹配内容，我暂时无法核实。')
+        if (!items.length) {
+          trace = {mode:'miss',label,pieces:[]}
+          return answer(label + '中没有匹配内容，我暂时无法核实。')
+        }
         // Each current-state answer uses one fresh snapshot. Never replay a stale
         // snippet through conversation history or promote it to a lasting fact.
-        const result = raw || !model ? items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
-          : await generate(model, { text, persona, sources: items, signal })
+        const sent = !raw && !!model
+        const signature = focus && sent && JSON.stringify([engine, actor.description, text, items])
+        const reuse = signature && priorTopic?.signature===signature
+        const result = !sent ? items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
+          : reuse ? priorTopic.result : await generate(model, { text, persona, sources: items, signal })
         if (items.some(item=>item.source==='library' && !library.isCurrent(owner,item)))
           return answer('刚才查到的资料已更新或移除。我已丢弃旧回答，请重新查询。')
+        if (items.some(item=>item.source==='forum' && !forum.isCurrent(owner,item)))
+          return answer('刚才引用的论坛结论已更新或过期。我已丢弃旧回答，请重新查询。')
+        if (signature) localTopics.set(thread,{...focus,signature,result})
+        trace = {label,mode:reuse?'reuse':sent?'model':'local',engine:sent?engine:undefined,
+          pieces:items.map((item,i)=>({...item,index:i,sent:!!(sent && !reuse),
+            cited:!!(sent && result.includes('['+(i+1)+']'))}))}
         // A private agreement is a distinct source. Never re-inject an old value
         // into the source-only model call or quietly overwrite the agreement.
         const notes = focus && !raw ? memory.recall(owner,role,focus.query)
@@ -127,11 +154,15 @@ export function createConversation({ home, memory, work, lookup, library, genera
       // Only evidence still visible inside the bounded history counts as delivered.
       const previous = home.history(owner, role)
       const epoch = home.epoch(owner, role)
-      const reply = await generate(model, { persona, text, history: previous, facts: pendingFacts(used, previous), signal })
+      const facts = pendingFacts(used,previous)
+      const reply = await generate(model, { persona, text, history: previous, facts, signal })
       if (home.epoch(owner, role) !== epoch) {
         used = []
         return answer('刚才的约定已经变了，我已丢弃基于旧约定生成的回复。')
       }
+      if (used.length) trace = {mode:'model',engine,pieces:used.map(f=>({
+        source:'fact',fact:f.key,version:f.version,sent:facts.includes(f),reused:!facts.includes(f),
+      }))}
       return answer(reply, true)
     } catch (error) {
       if (signal?.aborted) throw error

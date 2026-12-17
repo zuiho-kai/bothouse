@@ -1,9 +1,12 @@
 // A poll that races a newer manual refresh must not advance its validator.
 export function createStatePoll(request = fetch, view = '') {
   let etag, current, serial = 0
-  return async role => {
+  return async (role,screen=view) => {
     const id = ++serial
-    const url = role ? '/api/state?role=' + encodeURIComponent(role) + (view ? '&view=' + view : '') : '/api/state'
+    const params = new URLSearchParams()
+    if (role) params.set('role',role)
+    if (screen) params.set('view',screen)
+    const url = '/api/state' + (params.size?'?'+params:'')
     if (url !== current) {
       current = url
       etag = undefined

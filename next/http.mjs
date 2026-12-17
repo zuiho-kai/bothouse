@@ -41,7 +41,7 @@ export function createHttp(app, { publicOrigin } = {}) {
           const owner = app.auth.identify(req)
           const params = new URL(req.url, 'http://localhost').searchParams
           const view = params.get('view')
-          const role = params.get('role') ?? (view==='pet' ? 'xia' : null)
+          const role = params.get('role') ?? (view ? app.defaultRole(owner) : null)
           const tag = app.tag(owner, role, view)
           res.setHeader('ETag', tag)
           if (req.headers['if-none-match'] === tag) {
@@ -65,6 +65,8 @@ export function createHttp(app, { publicOrigin } = {}) {
         return res.end(data)
       }
       if (req.method !== 'POST') throw new UserError('仅支持 GET 和 POST', 405)
+      if (route === '/hive/pair') return json(app.pair(await readJson(req)))
+      if (route === '/hive/mcp') return json(await app.mcp(req,await readJson(req)))
       if (route.startsWith('/worker/')) return json(app.accept(app.auth.worker(req), route.slice(8), await readJson(req)))
       if (route === '/im/onebot') {
         app.auth.checkOnebot(req)

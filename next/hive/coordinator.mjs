@@ -1,0 +1,214 @@
+import { randomUUID } from 'node:crypto'
+import { UserError } from '../input.mjs'
+import { plan, messagePrompt, taskPrompt, replyTo } from './briefs.mjs'
+import { companion } from './companion.mjs'
+import { createGroups } from './groups.mjs'
+import { createRegistry } from './registry.mjs'
+import { createStreams } from './stream.mjs'
+import { receiptText } from '../work/receipt.mjs'
+
+// A group owns the shared brief and receipts. Queue rows are execution attempts.
+// Routes back to a private room, including the one-off write grant, never sync.
+export function createHive(db, { profiles, links, work, queue, home, now, notify }) {
+  const registry = createRegistry(db, { profiles, links, now })
+  const streams = createStreams(db, {now})
+  const groups = createGroups(streams,{now})
+  db.exec( `
+    CREATE TABLE IF NOT EXISTS hive_routes (
+      owner TEXT NOT NULL, id TEXT NOT NULL, role TEXT NOT NULL,
+      source TEXT NOT NULL, writer TEXT, PRIMARY KEY(owner,id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS hive_focus (
+      owner TEXT NOT NULL, role TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(owner,role)
+    ) STRICT;
+  `)
+  const bind = db.prepare('INSERT OR IGNORE INTO hive_routes VALUES (?,?,?,?,?)')
+  const destination = db.prepare('SELECT role,source,writer FROM hive_routes WHERE owner=? AND id=?')
+  const focused = db.prepare('SELECT id FROM hive_focus WHERE owner=? AND role=?')
+  const focus = db.prepare('INSERT OR REPLACE INTO hive_focus VALUES (?,?,?)')
+  const routeIds = db.prepare('SELECT id FROM hive_routes WHERE owner=?')
+  const roster = owner => new Map(registry.agents(owner).agents.map(a=>[a.id,a]))
+  const names = registry => new Map([...registry].map(([id,a])=>[id,a.name]))
+
+  function snapshot(owner) {
+    const { agents,devices } = registry.agents(owner)
+    const all = groups.list(owner)
+    const events = all.flatMap(g=>g.messages.map(m=>({...m, groupId:g.id})))
+      .sort((a,b)=>b.at-a.at)
+    const jobs = queue.list(owner,100).filter(j=>j.status==='running')
+    for (const agent of agents) {
+      const tasks = all.flatMap(g=>g.tasks.filter(t=>t.assignee===agent.id))
+      if (agent.status!=='offline') {
+        if (tasks.some(t=>t.status==='running') || jobs.some(j=>j.source.hive?.agent===agent.id ||
+            j.device===agent.device && j.kind===agent.kind && (j.model===agent.model || j.kind==='inventory')))
+          agent.status = 'busy'
+        else if (tasks.some(t=>t.status==='waiting')) agent.status = 'waiting'
+      }
+    }
+    return {agents,devices,groups:all,events:events.slice(0,300)}
+  }
+
+  function report(owner, group, route, key, text) {
+    notify({owner, role:route.role, source:JSON.parse(route.source), group:group.id,
+      ref:'hive:' + group.id + ':' + key, text:'「' + group.title + '」' + text})
+  }
+
+  function announce(owner, group, route) {
+    const latest = group.messages.at(-1)
+    if (!latest) return
+    if (['block','fail'].includes(latest.type)) {
+      const agent = roster(owner).get(latest.from)
+      return report(owner,group,route,latest.id,'需要你处理 · ' + (agent?.name ?? latest.from) + '\n' + latest.text)
+    }
+    if (latest.type==='message' && latest.from!=='user' && latest.to==='user')
+      return report(owner,group,route,latest.id,latest.text)
+    if (latest.type==='message' && latest.from!=='user' && latest.to!=='all' && !latest.wake.length)
+      return report(owner,group,route,latest.id,'转达已记录。为避免循环，没有再次唤起成员。\n' + latest.text)
+    if (latest.type==='deliver' && group.mode==='chat')
+      return report(owner,group,route,latest.id,(roster(owner).get(latest.from)?.name || latest.from) +
+        ' 已交付。\n' + receiptText(latest.text,3000))
+    if (latest.type!=='deliver' || !group.tasks.every(t=>t.status==='done')) return
+    const results = group.tasks.flatMap(t=>t.results.filter(r=>r.revision===t.revision))
+    const team = roster(owner)
+    const final = group.tasks.at(-1).id==='summary' ? results.slice(-1) : results
+    const digest = final.map(r=>(team.get(r.from)?.name ?? r.from) + ' · ' + receiptText(r.text,1000)).join('\n')
+    report(owner,group,route,'done:' + latest.id,group.tasks.length + ' 项已交付，待你核对。\n' + receiptText(digest,3000))
+  }
+
+  // One transition may release several independent jobs. Never run a job merely
+  // because a replica supplied an event or a background poll read the board.
+  function schedule(owner, group) {
+    const route = destination.get(owner,group.id)
+    if (!route) return
+    const active = queue.activeGroup(owner,group.id)
+    const byTask = new Map(group.tasks.map(t=>[t.id,t]))
+    const answered = new Set(group.messages.filter(m=>m.replyTo && m.from!=='user').map(m=>m.replyTo+'|'+m.from))
+    const pending = new Set()
+    for (const j of active) {
+      const h = j.source.hive, task = byTask.get(h.task)
+      if (group.paused || (h.task && (task?.revision!==h.revision ||
+          !['open','running'].includes(task.status) || task.assignee!==h.agent)) ||
+          (h.message && answered.has(h.message+'|'+h.agent))) {
+        work.cancelGroupJob(owner,j.id)
+      } else pending.add(h.task ? 't:'+h.task : 'm:'+h.message)
+    }
+    if (group.paused) return
+    const agents = roster(owner)
+    const labels = names(agents)
+    function enqueue(h, text, edit=false) {
+      const agent = agents.get(h.agent)
+      if (!agent || agent.kind==='mcp') return
+      work.schedule(owner,route.role,{
+        id:randomUUID(), source:{hive:{group:group.id,...h}}, model:agent.kind==='model' ? agent.model : undefined,
+        device:agent.device, workspace:group.workspace, text:receiptText(text,32000), edit,
+      })
+    }
+    for (const task of group.tasks) {
+      if (!task.assignee || task.status!=='open' || pending.has('t:'+task.id)) continue
+      if (task.dependsOn.some(key=>byTask.get(key).status!=='done')) continue
+      const edit = task.id==='draft' && route.writer===task.assignee && task.revision===1
+      enqueue({agent:task.assignee, task:task.id, revision:task.revision}, taskPrompt(group,task,labels),edit)
+    }
+    for (const m of group.messages) {
+      if (!m.wake.length || pending.has('m:'+m.id) || answered.has(m.id+'|'+m.to)) continue
+      enqueue({agent:m.to,message:m.id},messagePrompt(group,m,labels))
+    }
+  }
+
+  function change(owner, input, actor='user', role=home.defaultRole(owner), via={platform:'web'}) {
+    // An owner chooses the executor. Only the executor can acknowledge pickup.
+    if (actor==='user' && input.op==='claim') {
+      const task = groups.get(owner,input.id).tasks.find(t=>t.id===input.taskId)
+      if (task?.status!=='open') throw new UserError('任务已被认领',409)
+      input = {...input,op:'assign',assignee:input.assignee || task.assignee}
+    }
+    const creating = input.op==='create'
+    let writer = null
+    if (creating || input.op==='join') {
+      const agents = roster(owner)
+      if (!Array.isArray(input.members) || !input.members.length || input.members.length>16 ||
+          input.members.some(id=>!agents.has(id))) throw new UserError('请选择本人设备上 1 到 16 位可用成员')
+      if (creating && input.mode && input.mode!=='chat') {
+        if (new Set(input.members).size<2) throw new UserError('分工需要至少两位不同的成员')
+        if (!input.goal?.trim()) throw new UserError('请填写协作目标')
+      }
+      if (creating && input.edit) {
+        const author = agents.get(input.members[0])
+        if (actor!=='user' || input.mode!=='review' || author.kind!=='model' ||
+            !links.list(owner).some(d=>d.id===author.device && d.editable))
+          throw new UserError('只有明确授权的执行电脑可以写入，审阅人只读。',403)
+        writer = author.id
+      }
+    }
+    let group = groups.change(owner,input,actor)
+    const id = group.id
+    if (creating) {
+      const fresh = bind.run(owner,id,role,JSON.stringify(via),writer).changes
+      if (fresh) {
+        for (const part of plan(group,names(roster(owner)))) {
+          group = groups.change(owner,{op:'task',id,...part})
+        }
+      }
+    }
+    const full = actor==='user' ? group : groups.get(owner,id)
+    if (actor==='user') focus.run(owner,role,id)
+    const route = destination.get(owner,id)
+    if (route && actor!=='user') announce(owner,full,route)
+    schedule(owner,full)
+    return group
+  }
+
+  function started(job) {
+    const h = job.source.hive
+    if (!h.task) return
+    const current = groups.get(job.owner,h.group).tasks.find(t=>t.id===h.task)
+    if (current.status==='open') groups.change(job.owner,{ op:'claim',id:h.group, taskId:h.task,
+      revision:h.revision, requestId:'claim-'+job.id },h.agent)
+  }
+
+  function finish(job, kind) {
+    const h = job.source.hive, owner=job.owner
+    const group = groups.get(owner,h.group)
+    const route = destination.get(owner,h.group)
+    const task = group.tasks.find(t=>t.id===h.task)
+    if (group.paused || (h.task && task?.revision!==h.revision)) return
+    if (kind==='waiting') {
+      report(owner,group,route,'waiting:'+job.id,job.device + ' 还没接单，可以等它上线或转给别人。')
+      return
+    }
+    const ok = job.status==='done'
+    const text = ok ? job.result : (job.error || '设备失联，未收到完整结果，请核对后决定是否重试。')
+    const requestId = 'receipt-'+job.id
+    if (task) {
+      const op = !ok ? 'fail' : /^(?:需要决定|等你决定|待确认)[：:]/u.test(text) ? 'block' : 'deliver'
+      change(owner,{op,id:h.group,taskId:h.task,text,revision:h.revision,requestId},h.agent)
+    } else {
+      const parent = group.messages.find(m=>m.id===h.message)
+      const reply = replyTo(group,parent,names(roster(owner)),text)
+      change(owner,{...reply,requestId},h.agent)
+    }
+  }
+
+  return {
+    snapshot, change, finish, started, cursor:streams.cursor, sync:streams.sync, registry,
+    start() {
+      for (const owner of profiles.keys()) {
+        for (const {id} of routeIds.all(owner)) schedule(owner,groups.get(owner,id))
+      }
+    },
+    async mcp(req, body) {
+      const {owner,id:agent} = registry.authorize(req)
+      const { dispatchMcp } = await import('./mcp.mjs')
+      return dispatchMcp({owner,agent,groups:{...groups,change}},body)
+    },
+    async speak(owner,role,text,source) {
+      if (!/群|蜂巢|成员|设备|伙伴|智能体|进展|谁在|谁有|谁空|卡在|进度|复核|审阅|审查|评审|汇总|方案|分工|分头|传话|说一声|发消息|转告|通知|补一句|告诉|发到|发给|打个招呼|决定|私信|暂停|喊停|继续|恢复|工作目录|文件夹|负责|review/iu.test(text)) return null
+      const context = snapshot(owner)
+      if (!context.groups.length && !/群|蜂巢|成员|设备|复核|审阅|审查|评审|汇总|方案|分工|分头|谁在|谁有|谁空|负责|review/iu.test(text)) return null
+      const result = await companion(text,{ ...context, focus:focused.get(owner,role)?.id,
+        act:payload=>change(owner,payload,'user',role,source) })
+      if (result?.groupId) focus.run(owner,role,result.groupId)
+      return result
+    },
+  }
+}

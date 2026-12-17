@@ -19,7 +19,7 @@ export function gather(owner, { requestId, text, speakers, previous }, home, wor
       id: createHash('sha256').update(round+':'+i).digest('hex').slice(0,32),
       role: actor.id, model: field(item.model, '模型', 80),
       source, title: actor.name + ' · ' + prompt.split('\n')[0].slice(0,48), text: input,
-      persona: '你是' + actor.name + '。' + actor.description + ' 在客厅一起聊天。只说自己的看法，简短回答，不替其他人发言。',
+      persona: '你在小屋里扮演' + actor.name + '。' + actor.description + ' 在客厅一起聊天。角色名与引擎无关。只说自己的看法，简短回答，不替其他人发言。',
     }
   })
   return work.submitPrompts(owner,prompts).map(j=>j.id)

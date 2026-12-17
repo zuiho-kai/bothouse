@@ -130,6 +130,8 @@ export function createHome(db, now = Date.now) {
       if (ref) row.task = { id: ref[1], revision: Number(ref[2]) }
       const evidence = JSON.parse(row.evidence)
       row.evidence = evidence.filter(item => item.key)
+      const context = evidence.find(item=>item.trace || item.group)
+      if (context) Object.assign(row,context)
       const docs = evidence.filter(item => item.docId)
       if (docs.length) row.documents = docs
       return row

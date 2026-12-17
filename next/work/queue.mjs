@@ -68,6 +68,7 @@ export function createQueue(db, now = Date.now) {
   const list = db.prepare('SELECT * FROM work_jobs WHERE owner = ? ORDER BY updatedAt DESC, rowid DESC LIMIT ?')
   const targets = db.prepare(`
     SELECT id, kind, title FROM work_jobs WHERE owner = $owner AND role = $role
+      AND json_extract(source,'$.hive') IS NULL
       AND status IN ('queued', 'running') AND ($kind IS NULL OR kind = $kind)
       AND ($label = '' OR json_extract(input,'$.text') = $label OR title = $label)
     ORDER BY updatedAt DESC, rowid DESC LIMIT 6
@@ -111,6 +112,8 @@ export function createQueue(db, now = Date.now) {
     SELECT seq, jobId, revision, status, at FROM work_events WHERE owner = ? AND seq > ? ORDER BY seq
   `)
   const cursor = db.prepare('SELECT max(seq) AS seq FROM work_events WHERE owner = ?')
+  const activeGroup = db.prepare(`SELECT * FROM work_jobs
+    WHERE owner=? AND status IN ('queued','running') AND json_extract(source,'$.hive.group')=?`)
 
   return {
     create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0 }) {
@@ -120,6 +123,7 @@ export function createQueue(db, now = Date.now) {
       return row ? job(row) : get(owner, id)
     },
     get,
+    activeGroup: (owner, id) => activeGroup.all(owner, id).map(job),
     getRevision: (owner, id, revision) => job(version.get({ owner, id, revision })),
     listRevisions: (owner, id) => versions.all({ owner, id }).map(job),
     createBatch(owner, requests) {

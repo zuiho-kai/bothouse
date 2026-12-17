@@ -13,7 +13,7 @@ export function capabilities(profile) {
   return devices
 }
 
-function authorize(profile, { device, kind, text, action, model = '', readyAt }) {
+function authorize(profile, { device, kind, text, action, model = '', readyAt }, maxLength = 4000) {
   if (!device && kind === 'model') {
     const remote = profile.chatModels.get(model)
     if (remote?.type === 'device') ({ device, model } = remote)
@@ -28,11 +28,11 @@ function authorize(profile, { device, kind, text, action, model = '', readyAt })
     return { kind, device: 'clock', readyAt, input: { text: field(text, '提醒内容', 400) }, title: '提醒 · ' + text.trim().slice(0, 42) }
   }
   if (kind === 'model' && target.models.includes(model))
-    return { kind, device, model, input: { text: field(text, '任务') }, title: text.trim().slice(0, 80) }
+    return { kind, device, model, input: { text: field(text, '任务', maxLength) }, title: text.trim().slice(0, 80) }
   throw new UserError('请选择设备已开放的动作或模型，并检查提醒时间')
 }
 
-export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
+export function createWork({ profiles, queue, run, deliver, started, now = Date.now }) {
   const active = new Map()
   let timer
   let nextCheck = 0
@@ -87,6 +87,7 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
     while (n < (profiles.get(owner).parallel || 3)) {
       const job = queue.claim(owner, 'local')
       if (!job) break
+      if (job.source.hive) started(job)
       const controller = new AbortController()
       active.set(job, controller)
       n++
@@ -118,8 +119,9 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
     return job
   }
 
-  function change(owner, id, op, patch = {}) {
+  function change(owner, id, op, patch = {}, internal = false) {
     const job = get(owner, id)
+    if (job.source.hive && !internal) throw new UserError('请在蜂巢群里修改要求或喊停。', 409)
     let next
     if (op === 'cancel') next = queue.cancel(owner, id)
     else if (op === 'revise') {
@@ -150,6 +152,7 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
     if (op === 'claim') {
       const job = queue.claim(owner, device)
       if (!job) return { job: null }
+      if (job.source.hive) started(job)
       return { job: taskForDevice(job) }
     }
     const { id, revision } = body
@@ -169,6 +172,18 @@ export function createWork({ profiles, queue, run, deliver, now = Date.now }) {
 
   return {
     change, get, accept, tick, list: queue.list, findByPrefix: queue.findByPrefix, activeTargets: queue.activeTargets,
+    // Group routing supplies a deterministic execution ID and bounded worker scope.
+    // The regular /jobs endpoint cannot set either the scope or a write grant.
+    schedule(owner, role, { id, source, model, text, workspace, edit, device }) {
+      const spec = model ? { kind:'model', model, text } : { kind:'inventory', device }
+      const request = authorize(profiles.get(owner), spec, 32000)
+      if (workspace) request.input.workspace = workspace
+      if (edit) request.input.edit = true
+      const job = queue.create(owner, { ...request, role, id, source })
+      if (request.device === 'local') setImmediate(() => pump(owner))
+      return job
+    },
+    cancelGroupJob: (owner, id) => change(owner, id, 'cancel', {}, true),
     getRevision(owner, id, revision) {
       const job = queue.getRevision(owner, id, revision)
       if (!job) throw new UserError('找不到这版任务', 404)

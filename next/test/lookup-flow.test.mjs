@@ -38,7 +38,7 @@ test('the sample house can cite its menu offline and report a gap without invent
   assert.match(result, /茶单.md 第 3 行/)
   assert.match(await chat('/资料 小屋茶单'), /乌龙茶/)
   assert.match(await chat('/资料 月球车项目'), /没有匹配/)
-  assert.match(await chat('vLLM 最新版本是多少？'), /没有配置联网搜索/)
+  assert.match(await chat('vLLM 最新版本是多少？'), /最新来源.*\/搜索.*公开关键词/)
   assert.deepEqual(calls, [])
   assert.deepEqual(queries, [])
 })

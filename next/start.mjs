@@ -9,12 +9,13 @@ import { compose } from './app.mjs'
 import { createHttp } from './http.mjs'
 import { personalCodex } from './adapters/codex.mjs'
 import { localWorkspace } from './adapters/workspace.mjs'
+import { createEngines } from './adapters/engines.mjs'
 
 export async function start({ config = {}, data, port = 4876, preview = false, ...options }) {
   if (data) await mkdir(data, { recursive: true })
   const db = new DatabaseSync(data ? resolve(data, 'house.sqlite') : ':memory:', { timeout: 2000 })
   db.exec('PRAGMA journal_mode=WAL')
-  const app = await compose(db, config, options)
+  const app = await compose(db, config, { ...options, createEngines, data })
   if (config.publicOrigin && !app.auth.requiresLogin) throw new Error('反向代理入口需要为每位用户配置 webToken')
   const server = createHttp(app, config)
   if (preview) server.prependListener('request', (_, res) => res.setHeader('X-BotHouse-Preview', '1'))

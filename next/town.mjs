@@ -314,7 +314,7 @@ function parse(raw, residents, id) {
     return { query: 'wish' }
   if (/^(?:你)?(?:现在)?(?:在小镇哪里|在小镇哪儿|在哪儿|在哪里)$/.test(query))
     return { query: 'place' }
-  const queryText = query.replace(/^(?:看看|查看|查查|查一下|查)?(?:我的?|你的?)?(?:今天的?)?(?:小镇)?/, '')
+  const queryText = query.replace(/^(?:看看|查看|查查|查一下|查)?(?:刚才|刚刚)?(?:我的?|你的?)?(?:今天的?|刚才|刚刚)?(?:小镇)?/, '')
   if (/^(?:收获|收获了什么|收获有哪些|有什么收获|有哪些收获|有什么收获了|收获有什么|收获怎么样|背包)$/.test(queryText))
     return { query: 'all' }
   if (/^(?:鱼篓(?:里)?(?:有什么|有哪些鱼|有多少鱼)?|钓到了?什么鱼?|钓了什么鱼?|钓了几条鱼)$/.test(queryText))
