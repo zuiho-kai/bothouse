@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createInterface } from 'node:readline'
 
 // The caller supplies earlier turns only. A repeated user question is a new turn.
 export function buildMessages({ text, persona = '', facts = [], history = [], sources = [] }) {
@@ -19,21 +20,65 @@ export function buildMessages({ text, persona = '', facts = [], history = [], so
   return messages
 }
 
-function runCli({ command, args = [], cwd }, messages, signal) {
+// Only tool names from documented events leave this parser. Paths, command
+// lines, tool output and model diagnostics are never a response or a label.
+function cliEvents(format, report) {
+  const running = new Map()
+  let reply
+  function tool(id, code) {
+    if (typeof id !== 'string' || !id) return
+    if (code) running.set(id, code)
+    else if (!running.delete(id)) return
+    report([...running.values()].at(-1) ?? format)
+  }
+  const codex = new Map([['file_change','patch'], ['command_execution','command'], ['web_search','search']])
+  const claude = new Map([['Read','read'], ['Edit','edit'], ['Write','write']])
+  function line(raw) {
+    let event
+    try { event = JSON.parse(raw) } catch { return }
+    if (format === 'codex') {
+      const item = event?.item
+      if (event?.type === 'item.started' && codex.has(item?.type)) tool(item.id, codex.get(item.type))
+      if (event?.type === 'item.completed') {
+        tool(item?.id)
+        if (item?.type === 'agent_message' && item.phase !== 'commentary') reply = item.text
+      }
+      if (event?.type === 'turn.failed') reply = undefined
+    } else if (event?.type === 'result') {
+      reply = event.is_error ? undefined : event.result
+    } else if (Array.isArray(event?.message?.content)) {
+      for (const part of event.message.content) {
+        if (event.type === 'assistant' && part?.type === 'tool_use' && claude.has(part.name))
+          tool(part.id, claude.get(part.name))
+        if (event.type === 'user' && part?.type === 'tool_result') tool(part.tool_use_id)
+      }
+    }
+  }
+  return { line, text: () => reply }
+}
+
+function runCli({ command, args = [], cwd, activityName, activityFormat }, messages, signal, onActivity) {
   const prompt = messages.length === 1
     ? messages[0].content
     : '请按以下对话中的角色和顺序，只回复最后一条用户消息。\n' + JSON.stringify(messages)
 
+  const format = onActivity && activityFormat
+  const events = format && cliEvents(format, onActivity)
+  if (format === 'codex') args = ['exec', '--json', ...args.slice(1)]
+  if (format === 'claude') args = [...args, '--output-format', 'stream-json', '--verbose']
   // Only trusted local configuration supplies argv, e.g. codex exec --sandbox read-only -.
   // execFile errors include stderr and argv, so report only the exit code.
   return new Promise((resolve, reject) => {
     const child = execFile(command, args, {
       cwd, signal, killSignal: 'SIGKILL', windowsHide: true, shell: false,
+      ...(events && { maxBuffer: 8 * 1024 * 1024 }),
     }, (error, stdout) => {
       if (signal.aborted) return reject(signal.reason)
       if (error) return reject(new Error(`模型 CLI 执行失败（${error.code ?? error.signal}）`))
-      resolve(stdout)
+      resolve(events ? events.text() : stdout)
     })
+    child.once('spawn', () => onActivity?.(activityName || 'cli'))
+    if (events && child.stdout) createInterface({ input:child.stdout, crlfDelay:Infinity }).on('line', events.line)
     child.stdin.on('error', () => {
       child.kill('SIGKILL')
       reject(signal.aborted ? signal.reason : new Error('无法写入模型 CLI 的标准输入'))
@@ -42,7 +87,7 @@ function runCli({ command, args = [], cwd }, messages, signal) {
   })
 }
 
-async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey }, messages, signal) {
+async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey }, messages, signal, onActivity) {
   if (!baseUrl || !model) throw new Error('请设置模型的 baseUrl 和 model')
   const key = sessionKey ? sessionKey() : apiKeyEnv && process.env[apiKeyEnv]
   if (apiKeyEnv && !key) throw new Error('模型密钥环境变量未设置')
@@ -62,10 +107,12 @@ async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey }, messages, s
 
   let response
   try {
-    response = await fetch(baseUrl.replace(/\/+$/, '') + (anthropic ? '/messages' : '/chat/completions'), {
+    const pending = fetch(baseUrl.replace(/\/+$/, '') + (anthropic ? '/messages' : '/chat/completions'), {
       method: 'POST', headers, signal, redirect: 'error',
       body: JSON.stringify(payload),
     })
+    onActivity?.(type)
+    response = await pending
   } catch {
     signal.throwIfAborted()
     throw new Error('无法连接到模型服务')
@@ -87,14 +134,14 @@ async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey }, messages, s
   return key && typeof content === 'string' ? content.replaceAll(key, '[已隐藏]') : content
 }
 
-export async function generate(config, input) {
+export async function generate(config, input, onActivity) {
   const timeout = AbortSignal.timeout(config.timeoutMs ?? 120_000)
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
   signal.throwIfAborted()
   const messages = buildMessages(input)
   let reply
-  if (config.type === 'cli') reply = await runCli(config, messages, signal)
-  else if (config.type === 'chat' || config.type === 'anthropic') reply = await chat(config, messages, signal)
+  if (config.type === 'cli') reply = await runCli(config, messages, signal, onActivity)
+  else if (config.type === 'chat' || config.type === 'anthropic') reply = await chat(config, messages, signal, onActivity)
   else throw new Error('不支持的模型类型')
   if (typeof reply !== 'string' || !reply.trim()) throw new Error('模型未返回文本')
   return reply.trim()

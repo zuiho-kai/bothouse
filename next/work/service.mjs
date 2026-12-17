@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
 import { receiptText } from './receipt.mjs'
 import { assignments, combine, memberBrief } from './collaboration.mjs'
+import { createActivity } from './activity.mjs'
 
 // The device registry is supplied by the operator. Client messages name a device,
 // never a command line, filesystem path, token, or another person's account.
@@ -34,6 +35,7 @@ function authorize(profile, { device, kind, text, action, model = '', readyAt },
 
 export function createWork({ profiles, queue, run, deliver, started, now = Date.now }) {
   const active = new Map()
+  const activity = createActivity(now)
   let timer
   let nextCheck = 0
 
@@ -60,7 +62,10 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
 
   function finish(owner, job, outcome) {
     const saved = queue.finish(owner, job.id, job.revision, outcome)
-    if (saved) notify(saved)
+    if (saved) {
+      activity.end(saved)
+      notify(saved)
+    }
     return saved
   }
 
@@ -71,7 +76,7 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
       const config = { workspace: profile.workspace }
       if (job.kind === 'model') config.models = { [job.model]: profile.models[job.model] }
       if (job.kind === 'action') config.actions = { [job.input.action]: profile.actions[job.input.action] }
-      const result = await run(taskForDevice(job), config, controller.signal)
+      const result = await run(taskForDevice(job), config, controller.signal, code => activity.report(job, code))
       outcome = { result: receiptText(result, 32000) }
     } catch (error) {
       outcome = { error: receiptText(error.message || '执行中断', 4000) }
@@ -87,6 +92,7 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
     while (n < (profiles.get(owner).parallel || 3)) {
       const job = queue.claim(owner, 'local')
       if (!job) break
+      activity.claim(job)
       if (job.source.hive) started(job)
       const controller = new AbortController()
       active.set(job, controller)
@@ -103,7 +109,10 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
       while ((reminder = queue.claim(owner, 'clock'))) finish(owner, reminder, { result: reminder.input.text })
     }
     for (const job of active.keys()) queue.heartbeat(job.owner, job.id, job.revision)
-    for (const job of queue.stale(30_000)) notify(job)
+    for (const job of queue.stale(30_000)) {
+      activity.end(job)
+      notify(job)
+    }
     if (now() >= nextCheck) {
       nextCheck = now() + 30_000
       for (const job of queue.unclaimed(60_000)) {
@@ -141,6 +150,7 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
       next = queue.revise(owner, id, request)
     }
     if (!next) throw new UserError('任务状态已变化，请查看最新结果', 409)
+    activity.end(job)
     for (const [running, ctrl] of active) {
       if (running.id === id && running.owner === owner) ctrl.abort()
     }
@@ -152,13 +162,23 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
     if (op === 'claim') {
       const job = queue.claim(owner, device)
       if (!job) return { job: null }
+      activity.claim(job)
       if (job.source.hive) started(job)
-      return { job: taskForDevice(job) }
+      return { job: taskForDevice(job), reportActivity: true }
     }
     const { id, revision } = body
     const current = queue.get(owner, field(id, '任务编号', 100))
     if (!current || current.device !== device || current.revision !== revision) return { accepted: false }
-    if (op === 'heartbeat') return { accepted: !!queue.heartbeat(owner, id, revision) }
+    if (op === 'heartbeat') {
+      const accepted = !!queue.heartbeat(owner, id, revision)
+      if (accepted) {
+        // A paired worker can outlive a hub restart. An accepted heartbeat
+        // proves the queue still owns this exact running revision.
+        if (timer) activity.claim(current)
+        if (body.activity) activity.report(current, body.activity)
+      }
+      return { accepted }
+    }
     if (op !== 'finish') throw new UserError('未知操作', 404)
     const outcome = body.error ? { error: field(body.error, '错误信息') } : { result: field(body.result, '结果', 32000) }
     return { accepted: !!finish(owner, current, outcome) }
@@ -171,6 +191,7 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
   }
 
   return {
+    activity: activity.list, activityCursor: activity.cursor,
     change, get, accept, tick, list: queue.personalList, findByPrefix: queue.findByPrefix,
     activeTargets: queue.activeTargets, resultTargets: queue.resultTargets,
     // Group routing supplies a deterministic execution ID and bounded worker scope.
@@ -207,6 +228,7 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
     stop() {
       clearInterval(timer)
       timer = null
+      activity.clear()
       for (const controller of active.values()) controller.abort()
     },
     // Authorize every participant before creating any work. No automatic lead or follow-up.

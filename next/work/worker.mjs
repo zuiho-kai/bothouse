@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process'
 import { readdir, readFile, realpath } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { pairedArgs, workingDirectory } from './worker-workspace.mjs'
 import { receiptText } from './receipt.mjs'
 
-export async function execute(job, config, signal) {
+export async function execute(job, config, signal, onActivity) {
   signal?.throwIfAborted()
   const { actions = {}, models = {} } = config
   const edit = job.input?.edit === true
@@ -18,6 +18,7 @@ export async function execute(job, config, signal) {
   const specified = job.input?.workspace !== undefined
   const workspace = specified ? await workingDirectory(config.workspace, job.input.workspace) : config.workspace
   if (job.kind === 'inventory') {
+    onActivity?.('inventory')
     const files = []
     let folders = 0
     const privateName = /^\.|^worker\.json$|^id_(rsa|ed25519|ecdsa)|(?:^|[._-])(secrets?|credentials?|token|auth|env|key|pem|pfx|p12)(?:[._-]|$)/i
@@ -46,6 +47,10 @@ export async function execute(job, config, signal) {
         }
         accept(stdout.trim() || '动作已完成')
       })
+      child.once('spawn', () => {
+        const name = basename(command).replace(/\.exe$/i, '').toLowerCase()
+        onActivity?.(['git','node'].includes(name) ? name : 'action')
+      })
       child.stdin.end()
     })
   }
@@ -60,7 +65,17 @@ export async function execute(job, config, signal) {
       if (model.type !== 'cli') throw new Error('这项模型不支持工作区编辑。')
       model.args = pairedArgs(job.model, true)
     }
-    return generate(model, { ...job.input, text, signal })
+    // Only opt native executables with our exact paired arguments into a stream.
+    // User-configured CLIs keep their command line and plain text output.
+    if (onActivity && model.type === 'cli') {
+      const name = basename(model.command).replace(/\.exe$/i, '').toLowerCase()
+      const native = name === 'codex' && job.model === 'codex' ||
+        name === 'claude' && ['claude','claude-code'].includes(job.model)
+      model.activityName = native ? name : 'cli'
+      model.activityFormat = native && JSON.stringify(model.args) === JSON.stringify(pairedArgs(name, edit))
+        ? name : undefined
+    }
+    return generate(model, { ...job.input, text, signal }, onActivity)
   }
   throw new Error('不支持此类任务')
 }
@@ -115,22 +130,37 @@ async function work(post, config, signal, foreground = false) {
     const receipt = { ...mode, id: job.id, revision: job.revision }
     const task = new AbortController()
     const active = AbortSignal.any([signal, task.signal])
-    let fatal
-    const timer = setInterval(async () => {
+    let fatal, reporting, latest, done
+    async function heartbeat(progress = false) {
+      if (reporting || done || active.aborted) return
+      const code = latest
+      reporting = true
       try {
-        const status = await post('heartbeat', receipt, active)
-        if (!status?.accepted) task.abort()
+        const status = await post('heartbeat', code ? { ...receipt, activity: code } : receipt, active)
+        // Observations are optional. A dropped progress update must not discard
+        // useful work. Explicit revocations still stop it immediately.
+        if (status ? !status.accepted : !progress) task.abort()
       } catch (error) {
         fatal = error
         task.abort()
+      } finally {
+        reporting = false
+        if (latest !== code) void heartbeat(true)
       }
-    }, 5000)
+    }
+    const timer = setInterval(heartbeat, 5000)
+    const report = poll.reportActivity ? code => {
+      if (active.aborted || code === latest) return
+      latest = code
+      void heartbeat(true)
+    } : undefined
     let outcome
     try {
-      outcome = { result: receiptText(await execute(job, config, active), 32000) }
+      outcome = { result: receiptText(await execute(job, config, active, report), 32000) }
     } catch (error) {
       outcome = { error: receiptText(error.message || '执行中断', 4000) }
     } finally {
+      done = true
       clearInterval(timer)
     }
     if (fatal) throw fatal
