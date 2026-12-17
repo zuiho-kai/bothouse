@@ -41,14 +41,51 @@ export function taskPrompt(group, task, names) {
   return parts.join('\n')
 }
 
-export function messagePrompt(group, message, names) {
-  const previous = group.messages.find(m=>m.id===message.replyTo)
+export function messagePrompt(group, message, names, session) {
+  if (session) {
+    // Never turn a cancelled question into an instruction in the next call.
+    // Retain only answered pairs from this member's own private thread.
+    const questions = new Map()
+    const pairs = []
+    for (const m of group.messages) {
+      if (m.id===message.id) break
+      if (!m.private) continue
+      if (m.from==='user' && m.to===session.agentId) questions.set(m.id,m.text)
+      if (m.from===session.agentId && m.to==='user' && questions.has(m.replyTo))
+        pairs.push([questions.get(m.replyTo),m.text])
+    }
+    const current = '你是' + names.get(message.to) + '。\n用户：' + message.text
+    if (current.length>32000) return message.text
+    const history = []
+    let available = 32000-current.length
+    for (const [question,answer] of pairs.slice(-4).reverse()) {
+      const pair = '用户：' + receiptText(question,500) + '\n你：' + receiptText(answer,500) + '\n'
+      if (pair.length>available) break
+      available -= pair.length
+      history.unshift(pair)
+    }
+    return history.join('') + current
+  }
+  const prior = group.messages.slice(0,group.messages.findIndex(m=>m.id===message.id))
+  const previous = prior.find(m=>m.id===message.replyTo && !m.private &&
+    (group.mode!=='proposals' || m.type==='message' && m.from==='user'))
   const members = group.members.filter(id=>id!==message.to).map(id=>names.get(id))
   const options = !message.private && members.length && message.budget > 1
     ? '如确实需要向另一人提问或传话，可只输出一行“@姓名：内容”，可联系 ' + members.join('、') + '。' : ''
-  const context = previous && '引用：' + receiptText(previous.text,800)
-  return ['你是' + names.get(message.to) + '。' + options, context,
-    (names.get(message.from) || '用户') + '：' + message.text].filter(Boolean).join('\n')
+  const identity = '你是' + names.get(message.to) + '。' + options
+  const current = (names.get(message.from) || '用户') + '：' + message.text
+  const available = 32000 - identity.length - current.length - 2
+  if (available<0) return message.text
+  // Ambient context is only what the user told the entire group. Other
+  // proposals, tool results and private instructions are never ambient.
+  const broadcasts = prior.filter(m=>m.type==='message' && m.from==='user' && m.to==='all' &&
+    !m.private && m!==previous).slice(-4)
+  const context = [
+    group.goal && '群目标：' + receiptText(group.goal,1200),
+    ...broadcasts.map(m=>'群主通知：' + receiptText(m.text,400)),
+    previous && '引用：' + receiptText(previous.text,800),
+  ].filter(Boolean).join('\n')
+  return [identity,available>=10 && receiptText(context,available),current].filter(Boolean).join('\n')
 }
 
 export function replyTo(group, parent, names, answer) {

@@ -17,6 +17,7 @@ export function createRegistry(db, { profiles, links, now }) {
   const visit = db.prepare('UPDATE hive_agents SET last_seen=? WHERE digest=? RETURNING owner,id')
   const add = db.prepare('INSERT INTO hive_agents(id,owner,name,digest) VALUES(?,?,?,?)')
   const remove = db.prepare('DELETE FROM hive_agents WHERE owner=? AND id=?')
+  const online = a => a.lastSeen!==null && now()-a.lastSeen<90000
 
   function agents(owner) {
     const profile = profiles.get(owner)
@@ -39,19 +40,20 @@ export function createRegistry(db, { profiles, links, now }) {
     }
     const connected = list.all(owner)
     if (connected.length) devices.push({
-      id:'mcp', name:'外部客户端', online:connected.some(a=>a.lastSeen && now()-a.lastSeen<90000),
+      id:'mcp', name:'外部客户端', online:connected.some(online),
       latency:null, lastSeen:Math.max(...connected.map(a=>a.lastSeen)) || null,
     })
     for (const a of connected) candidates.push({...a, device:'mcp', model:'MCP', kind:'mcp'})
     for (const a of candidates) {
-      const online = a.kind==='mcp' ? a.lastSeen && now()-a.lastSeen<90000 : devices.find(d=>d.id===a.device)?.online
-      a.status = online ? 'idle' : 'offline'
+      const present = a.kind==='mcp' ? online(a) : devices.find(d=>d.id===a.device)?.online
+      a.status = present ? 'idle' : 'offline'
     }
     return { agents:candidates, devices }
   }
 
   return {
     agents,
+    cursor:owner=>list.all(owner).map(a=>Number(online(a))).join(''),
     authorize(req) {
       const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
       const entry = token && visit.get(now(), digest(token))

@@ -1,17 +1,22 @@
 import { randomUUID } from 'node:crypto'
-import { UserError } from '../input.mjs'
+import { field, UserError } from '../input.mjs'
 import { plan, messagePrompt, taskPrompt, replyTo } from './briefs.mjs'
 import { companion, progressFollowUp } from './companion.mjs'
 import { createGroups } from './groups.mjs'
 import { createRegistry } from './registry.mjs'
+import { createSessions } from './sessions.mjs'
 import { createStreams } from './stream.mjs'
 import { receiptText } from '../work/receipt.mjs'
+
+const inventoryLimit = '文件清单只能盘点工作目录，不能代替模型参与分工、提案或复核'
 
 // A group owns the shared brief and receipts. Queue rows are execution attempts.
 // Routes back to a private room, including the one-off write grant, never sync.
 export function createHive(db, { profiles, links, work, queue, home, now, notify }) {
   const registry = createRegistry(db, { profiles, links, now })
-  const streams = createStreams(db, {now})
+  const sessions = createSessions(db,{work,queue,now})
+  const streams = createStreams(db,{now,authenticated:owner=>!!profiles.get(owner).webToken,
+    isSession:(owner,id)=>!!sessions.get(owner,id)})
   const groups = createGroups(streams,{now})
   db.exec( `
     CREATE TABLE IF NOT EXISTS hive_routes (
@@ -42,17 +47,23 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const all = groups.list(owner)
     const events = all.flatMap(g=>g.messages.map(m=>({...m, groupId:g.id})))
       .sort((a,b)=>b.at-a.at)
-    const jobs = queue.list(owner,100).filter(j=>j.status==='running')
+    const threads = sessions.list(owner)
+    for (const group of all) group.session = threads.find(s=>s.id===group.id)
+    const activity = work.activity?.(owner) ?? []
     for (const agent of agents) {
-      const tasks = all.flatMap(g=>g.tasks.filter(t=>t.assignee===agent.id))
+      agent.session = threads.find(s=>s.agentId===agent.id)
+      agent.activity = activity.find(j=>j.agent===agent.id) ?? activity.find(j=>!j.agent &&
+        j.device===agent.device && j.kind===agent.kind && (j.kind==='inventory' || j.model===agent.model ||
+        j.device+'/'+j.model===agent.model)) ?? null
+      const tasks = all.flatMap(g=>g.mirror ? [] : g.tasks.filter(t=>t.assignee===agent.id))
       if (agent.status!=='offline') {
-        if (tasks.some(t=>t.status==='running') || jobs.some(j=>j.source.hive?.agent===agent.id ||
-            j.device===agent.device && j.kind===agent.kind && (j.model===agent.model || j.kind==='inventory')))
+        if (tasks.some(t=>t.status==='running') || agent.activity)
           agent.status = 'busy'
         else if (tasks.some(t=>t.status==='waiting')) agent.status = 'waiting'
       }
     }
-    return {agents,devices,groups:all,events:events.slice(0,300)}
+    return {agents,devices,groups:all,events:events.slice(0,300),
+      sessions:threads,idleMinutes:sessions.options(owner).idleMinutes}
   }
 
   function report(owner, group, route, key, text) {
@@ -103,11 +114,14 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
 
   // One transition may release several independent jobs. Never run a job merely
   // because a replica supplied an event or a background poll read the board.
-  function schedule(owner, group) {
+  function schedule(owner, group, sent) {
     const route = destination.get(owner,group.id)
-    if (!route) return
-    const active = queue.activeGroup(owner,group.id)
+    if (!route || group.mirror) return
     const agents = roster(owner)
+    const session = sessions.get(owner,group.id)
+    if (session && !agents.has(session.agentId)) return sessions.end(owner,group.id)
+    if (session && !sent) return
+    const active = queue.activeGroup(owner,group.id)
     const byTask = new Map(group.tasks.map(t=>[t.id,t]))
     const answered = new Set(group.messages.filter(m=>m.replyTo && m.from!=='user').map(m=>m.replyTo+'|'+m.from))
     const pending = new Set()
@@ -142,12 +156,51 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       enqueue({agent:task.assignee, task:task.id, revision:task.revision}, taskPrompt(group,task,labels),edit)
     }
     for (const m of group.messages) {
+      if (session && m.id!==sent) continue
       if (!m.wake.length || pending.has('m:'+m.id) || answered.has(m.id+'|'+m.to)) continue
-      enqueue({agent:m.to,message:m.id},messagePrompt(group,m,labels))
+      enqueue({agent:m.to,message:m.id},messagePrompt(group,m,labels,session))
     }
   }
 
+  function openSession(owner,agentId,role,via) {
+    const member = roster(owner).get(agentId)
+    if (!member) throw new UserError('成员已移除，请重新选择',409)
+    if (member.kind==='inventory') throw new UserError('文件清单只能盘点工作目录，无法进行单独会话')
+    const current = sessions.thread(owner,agentId)
+    let group
+    if (current) group = groups.get(owner,current)
+    else {
+      const title = member.name + ' · 单独会话'
+      group = groups.list(owner).find(g=>g.members.length===1 && g.members[0]===agentId &&
+        !g.mirror && g.mode==='chat' && !g.paused && !g.tasks.length && !g.goal && !g.workspace &&
+        (g.messages.length || g.title===title) && g.messages.every(m=>m.private) &&
+        destination.get(owner,g.id)) ?? change(owner,{op:'create',title,members:[agentId]},'user',role,via)
+      sessions.bind(owner,group.id,agentId)
+    }
+    return { ...group, session:sessions.view(owner,group.id) }
+  }
+
   function change(owner, input, actor='user', role=home.defaultRole(owner), via={platform:'web'}) {
+    if (actor==='user') {
+      if (input.op==='session') return openSession(owner,input.agentId,role,via)
+      if (input.op==='end-all') return sessions.endAll(owner)
+      if (input.op==='session-timeout') return sessions.timeout(owner,input.idleMinutes)
+      if (input.op==='end-session') {
+        const group = groups.get(owner,input.id)
+        if (!sessions.get(owner,group.id)) throw new UserError('普通群请使用暂停操作',409)
+        sessions.end(owner,group.id)
+        return { ...group, session:sessions.view(owner,group.id) }
+      }
+    }
+    const creating = input.op==='create'
+    const session = !creating && sessions.get(owner,field(input.id,'编号',256))
+    if (session) {
+      if (input.op!=='message') throw new UserError('单独会话只支持收发消息，请另建群进行协作',409)
+      if (actor!=='user' && session.endedAt!==null) throw new UserError('会话已结束',409)
+      const to = actor==='user' ? session.agentId : 'user'
+      if (input.to && input.to!==to) throw new UserError('单独会话只能向对方发消息',409)
+      input = {...input,to,private:true}
+    }
     // An owner chooses the executor. Only the executor can acknowledge pickup.
     if (actor==='user' && input.op==='claim') {
       const current = groups.get(owner,input.id)
@@ -162,15 +215,21 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       input = {...input,op:'assign'}
     }
     const recipient = input.op==='message' ? input.to : input.assignee
-    if (recipient && recipient!=='all' && recipient!=='user' && !roster(owner).has(recipient))
-      throw new UserError('成员已移除，请重新选择',409)
-    const creating = input.op==='create'
+    if (recipient && recipient!=='all' && recipient!=='user') {
+      const member = roster(owner).get(recipient)
+      if (!member) throw new UserError('成员已移除，请重新选择',409)
+      if (input.op!=='message' && member.kind==='inventory' && groups.get(owner,input.id).mode!=='chat')
+        throw new UserError(inventoryLimit)
+    }
     let writer = null
     if (creating || input.op==='join') {
       const agents = roster(owner)
       if (!Array.isArray(input.members) || !input.members.length || input.members.length>16 ||
           input.members.some(id=>!agents.has(id))) throw new UserError('请选择本人设备上 1 到 16 位可用成员')
-      if (creating && input.mode && input.mode!=='chat') {
+      const mode = creating ? input.mode ?? 'chat' : groups.get(owner,input.id).mode
+      if (mode!=='chat' && input.members.some(id=>agents.get(id).kind==='inventory'))
+        throw new UserError(inventoryLimit)
+      if (creating && mode!=='chat') {
         if (new Set(input.members).size<2) throw new UserError('分工需要至少两位不同的成员')
         if (!input.goal?.trim()) throw new UserError('请填写协作目标')
       }
@@ -186,10 +245,12 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     if (local && !input.requestId) input = {...input,requestId:randomUUID()}
     let group = groups.change(owner,input,actor)
     const id = group.id
+    let sent
     if (local) {
       const key = input.op==='task' ? input.taskId ?? input.requestId : input.requestId
-      remember.run(owner,id,input.op,key.trim(),role,JSON.stringify(via))
+      if (remember.run(owner,id,input.op,key.trim(),role,JSON.stringify(via)).changes) sent = key.trim()
     }
+    if (session && (sent || actor!=='user')) sessions.touch(owner,id)
     if (creating) {
       const fresh = bind.run(owner,id,role,JSON.stringify(via),writer).changes
       if (fresh) {
@@ -202,8 +263,8 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     if (actor==='user') focus.run(owner,role,id)
     const route = destination.get(owner,id)
     if (route && actor!=='user') announce(owner,full,route)
-    schedule(owner,full)
-    return group
+    schedule(owner,full,sent)
+    return session ? { ...group, session:sessions.view(owner,id) } : group
   }
 
   function started(job) {
@@ -243,8 +304,14 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   }
 
   return {
-    snapshot, change, finish, started, reconcile, cursor:streams.cursor, sync:streams.sync, registry,
-    start() { for (const owner of profiles.keys()) reconcile(owner) },
+    snapshot, change, finish, started, reconcile, sync:streams.sync, registry,
+    cursor:owner=>[streams.cursor(owner),sessions.options(owner).revision,registry.cursor(owner),
+      work.activityCursor?.(owner) ?? 0].join('.'),
+    start() {
+      sessions.start()
+      for (const owner of profiles.keys()) reconcile(owner)
+    },
+    stop:sessions.stop,
     async mcp(req, body) {
       const {owner,id:agent} = registry.authorize(req)
       const { dispatchMcp } = await import('./mcp.mjs')
