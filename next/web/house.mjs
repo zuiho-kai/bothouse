@@ -44,8 +44,10 @@ async function openChat(id,text) {
 }
 async function openAgent(id,text) {
   const agent = state.hive.agents.find(a=>a.id===id)
-  const single = state.hive.groups.find(g=>g.members.length===1 && g.members[0]===id && g.mode==='chat')
-  const group = single || await updateGroup({op:'create',members:[id],title:agent.name+' · 单独会话'})
+  const group = agent.kind==='inventory'
+    ? state.hive.groups.find(g=>g.members.length===1 && g.members[0]===id && g.mode==='chat' && !g.session)
+      || await updateGroup({op:'create',members:[id],title:agent.name+' · '+state.hive.devices.find(d=>d.id===agent.device).name})
+    : await updateGroup({op:'session',agentId:id})
   if (text) await updateGroup({op:'message',id:group.id,to:id,private:true,text})
   navigate('group',group.id)
 }
@@ -170,8 +172,7 @@ function render(force=false,previous) {
     const common = {data:state,selected,openChat,navigate,share}
     if (screen==='town') renderTown(root,{...common,act:payload=>mutate('town',{...payload,requestId:crypto.randomUUID()})})
     if (screen==='forum') {
-      renderForum(root,{...common,postId:arriving && ctx.id,draft,act:payload=>mutate('forum',payload),
-        invite:(id,role)=>mutate('forum',{op:'invite',id,role,model:model.value})})
+      renderForum(root,{...common,postId:arriving && ctx.id,draft,act:payload=>mutate('forum',payload)})
       draft=undefined
     }
     if (screen==='search') {
@@ -180,7 +181,8 @@ function render(force=false,previous) {
       if (arriving) root.querySelector('input[type=search]')?.focus()
     }
     if (screen==='hive') renderHive(root,{...common,act:updateGroup,openGroup:id=>navigate('group',id),openAgent,connect:()=>navigate('links')})
-    if (screen==='group') renderGroup(root,{...common,groupId:ctx.id,act:updateGroup,back:()=>navigate('hive')})
+    if (screen==='group') renderGroup(root,{...common,groupId:ctx.id,act:updateGroup,back:()=>navigate('hive'),
+      sync:payload=>mutate('sync',payload)})
     if (['engines','links','external'].includes(screen)) renderSettings(root,screen,{...common,mutate,arriving,
       account:()=>connectionPanel(ctx)})
   }

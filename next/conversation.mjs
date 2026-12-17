@@ -79,7 +79,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         return answer('记住了。' + used.map(f => f.key + (f.key.endsWith('饮品') ? '选' : '是') + f.value).join('，') + '。')
       }
       if (text === '泡一杯' || text === '/泡茶') return answer(tea(owner, role).text)
-      if (!rewrite && /小镇|钓|竿|鱼篓|鱼塘|收获|菜|种地|播种|采摘|背包|手记|日记|心愿|旅游|旅行|串门|咖啡|在哪|回家|回来|回小屋/u.test(text)) {
+      if (!rewrite) {
         const event = town.speak(owner, home.residents(owner),role,text,id)
         if (event) {
           trace = {mode:'town',pieces:[{source:'town',text:event}]}

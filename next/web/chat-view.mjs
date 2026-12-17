@@ -2,11 +2,16 @@ import { $, el, button } from './forms.mjs'
 import { action, avatar, copy, icon, time } from './ui.mjs'
 import { openReceipt } from './work-view.mjs'
 
-const channels = { onebot:'QQ', telegram:'Telegram', pet:'桌面助手', job:'任务回执', hive:'蜂巢', direct:'直达' }
+export const channelNames = { onebot:'QQ', telegram:'Telegram', discord:'Discord', feishu:'飞书', pet:'桌面助手', job:'任务回执', hive:'蜂巢', direct:'直达' }
 
 function sources(message,ctx) {
   const {trace} = message
   const details = el('details',undefined,'proof')
+  details.ontoggle = () => {
+    if (details.open && details.closest('article') === $('#messages article:last-of-type')) {
+      details.scrollIntoView({block:'nearest'})
+    }
+  }
   const sent = trace.pieces.filter(p=>p.sent).length
   const summary = trace.mode==='town' ? '来自小镇手记' :
     trace.mode==='miss' ? trace.label+' · 未找到依据' :
@@ -126,7 +131,7 @@ export function renderChat(ctx, force) {
     const meta = el('div',undefined,'meta')
     const by = el('strong',name)
     meta.append(by)
-    if (channels[message.channel]) meta.append(el('span',channels[message.channel]))
+    if (channelNames[message.channel]) meta.append(el('span',channelNames[message.channel]))
     meta.append(el('time',time(message.at)))
     const duplicate = button('',()=>copy(message.text),'copy')
     duplicate.append(icon('copy'))
@@ -151,18 +156,4 @@ export function renderChat(ctx, force) {
   }
   host.replaceChildren(...nodes)
   if (force || atEnd) host.scrollTop = host.scrollHeight
-}
-
-export function greeting(ctx) {
-  const date = new Date()
-  $('#today').textContent = date.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})
-  const h = date.getHours()
-  const period = h<5 ? '夜深了' : h<12 ? '早上好' : h<14 ? '中午好' : h<18 ? '下午好' : '晚上好'
-  $('#hello').textContent = period + '，我是' + ctx.person.name
-  const running = ctx.state.jobs.filter(j=>j.status==='running').length
-  const scheduled = ctx.state.jobs.filter(j=>j.kind==='reminder' && j.status==='queued').length
-  const parts = []
-  if (running) parts.push(running + ' 项任务正在执行')
-  if (scheduled) parts.push(scheduled + ' 条提醒已安排')
-  $('#orientation').textContent = parts.join('，') || '今天想从哪件事开始？'
 }

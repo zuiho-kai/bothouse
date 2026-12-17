@@ -5,7 +5,7 @@ import { UserError } from './input.mjs'
 const aliases = new Map([['/', 'index.html'], ['/pet', 'pet.html'], ['/live', 'live.html'], ['/favicon.ico', 'art/mark.svg']])
 const mime = { html: 'text/html', mjs: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', webp: 'image/webp' }
 
-async function readJson(req) {
+async function readBody(req) {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new UserError('请输入 JSON', 415)
   let bytes = 0
   const chunks = []
@@ -14,8 +14,13 @@ async function readJson(req) {
     if (bytes > 400000) throw new UserError('内容太长', 413)
     chunks.push(chunk)
   }
+  return Buffer.concat(chunks)
+}
+
+async function readJson(req) {
+  const body = await readBody(req)
   let data
-  try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new UserError('JSON 格式错误') }
+  try { data = JSON.parse(body.toString('utf8')) } catch { throw new UserError('JSON 格式错误') }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new UserError('请提供 JSON 对象')
   return data
 }
@@ -72,6 +77,7 @@ export function createHttp(app, { publicOrigin } = {}) {
         app.auth.checkOnebot(req)
         return json({ accepted: await app.onebot(await readJson(req)) })
       }
+      if (route === '/im/feishu' && app.feishu) return json(app.feishu(await readBody(req),req.headers))
       if (route === '/api/login') {
         const session = app.auth.login((await readJson(req)).token)
         res.setHeader('Set-Cookie', 'bh_session=' + session + '; Path=/api; HttpOnly; SameSite=Strict')

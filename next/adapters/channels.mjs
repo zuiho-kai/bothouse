@@ -1,0 +1,20 @@
+import { createIM } from './im.mjs'
+import { createFeishu } from './feishu.mjs'
+
+// Each transport validates its own sender. A receipt can only return through
+// the original transport, even if two platforms use the same numeric chat ID.
+export function channels(config, options) {
+  const im = createIM(config, options)
+  const feishu = config.feishu && createFeishu(config.feishu, options)
+  return {
+    onebot: im.onebot,
+    feishu: feishu?.event,
+    start: im.start,
+    send(source, text) {
+      return source.platform === 'feishu' && feishu ? feishu.send(source, text) : im.send(source, text)
+    },
+    async stop() {
+      await Promise.all([im.stop(),feishu?.stop()])
+    },
+  }
+}

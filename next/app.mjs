@@ -69,10 +69,13 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   }
 
   if (config.im) {
-    const { createIM } = await import('./adapters/im.mjs')
-    im = createIM(config.im, {
+    const { channels } = await import('./adapters/channels.mjs')
+    for (const gateway of Object.values(config.im)) {
+      for (const {owner,role} of Object.values(gateway.bindings ?? {})) home.role(owner, role)
+    }
+    im = channels(config.im, {
       fetchImpl,
-      receive: ({ owner, role, text, source, id }) => chat(owner, { role, text }, source, id),
+      receive: ({ owner, role, text, source, id, signal }) => chat(owner, { role, text }, source, id, signal),
     })
   }
 
@@ -189,7 +192,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       return '"' + [home.version(owner),queue.cursor(owner),role,view,online,townVersion,
         knowledge.cursor(owner),hive.cursor(owner)].join('-') + '"'
     },
-    onebot: event => im.onebot(event),
+    onebot: im?.onebot, feishu: im?.feishu,
     start() {
       if (config.life !== false) stopLife = startLife({ owners: [...profiles.keys()], home, memory, now })
       work.start()
@@ -198,6 +201,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     },
     async stop() {
       turns.stop()
+      hive.stop()
       work.stop()
       stopLife?.()
       await im?.stop()
