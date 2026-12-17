@@ -1,0 +1,150 @@
+import { randomUUID } from 'node:crypto'
+import { field, UserError } from '../input.mjs'
+import { createSources, normalize } from './sources.mjs'
+
+export function createForum(db, now = Date.now) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS forum_posts (
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL,
+      topic TEXT NOT NULL, topic_key TEXT NOT NULL, text TEXT NOT NULL,
+      source TEXT NOT NULL, created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS forum_topics ON forum_posts(owner, topic_key);
+    CREATE TABLE IF NOT EXISTS forum_replies (
+      id TEXT PRIMARY KEY, post_id TEXT NOT NULL REFERENCES forum_posts(id),
+      kind TEXT NOT NULL, author TEXT, text TEXT NOT NULL,
+      source TEXT NOT NULL, created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS forum_thread ON forum_replies(post_id);
+    CREATE TABLE IF NOT EXISTS forum_conclusions (
+      post_id TEXT NOT NULL REFERENCES forum_posts(id), revision INTEGER NOT NULL,
+      owner TEXT NOT NULL, topic_key TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL,
+      created_at INTEGER NOT NULL, expires_at INTEGER, superseded_at INTEGER,
+      PRIMARY KEY(post_id, revision)
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS forum_current ON forum_conclusions(owner, topic_key)
+      WHERE superseded_at IS NULL;
+    -- Retirement and publication are one statement. A failed insert keeps the previous answer.
+    CREATE TRIGGER IF NOT EXISTS forum_replace BEFORE INSERT ON forum_conclusions BEGIN
+      UPDATE forum_conclusions SET superseded_at = NEW.created_at
+        WHERE owner = NEW.owner AND topic_key = NEW.topic_key AND superseded_at IS NULL;
+    END;
+  `)
+  // Assemble only the selected threads, with a single SQLite snapshot for all floors and versions.
+  const thread = `
+    SELECT id, title, topic, text, source, created_at AS createdAt,
+      (SELECT json_group_array(json_object(
+        'id', id, 'kind', kind, 'author', json(author), 'text', text, 'source', source, 'createdAt', created_at
+      ) ORDER BY rowid) FROM forum_replies WHERE post_id = p.id) AS replies,
+      (SELECT json_group_array(json_object(
+        'revision', revision, 'text', text, 'source', source, 'createdAt', created_at, 'expiresAt', expires_at,
+        'status', CASE WHEN expires_at <= coalesce(superseded_at, ?) THEN 'expired'
+          WHEN superseded_at IS NOT NULL THEN 'superseded' ELSE 'confirmed' END
+      ) ORDER BY revision) FROM forum_conclusions WHERE post_id = p.id) AS history
+    FROM forum_posts p WHERE owner = ?`
+  const one = db.prepare(thread + ' AND id = ?')
+  const posts = db.prepare(thread + ' ORDER BY rowid DESC')
+  db.function('forum_normalize', { deterministic: true, directOnly: true }, normalize)
+  const search = db.prepare(thread + ` AND (
+    instr(forum_normalize(title || char(10) || topic || char(10) || text || char(10) || source), ?)
+    OR EXISTS (SELECT 1 FROM forum_replies WHERE post_id = p.id AND instr(forum_normalize(text || char(10) || source), ?))
+    OR EXISTS (SELECT 1 FROM forum_conclusions WHERE post_id = p.id AND instr(forum_normalize(text || char(10) || source), ?))
+  ) ORDER BY rowid DESC`)
+  const active = ` FROM forum_conclusions c JOIN forum_posts p ON p.id = c.post_id
+    WHERE c.owner = ? AND c.superseded_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)`
+  const current = db.prepare('SELECT revision' + active + ' AND post_id = ?')
+  const confirmed = db.prepare('SELECT c.post_id AS id, p.topic, c.text, c.revision, c.created_at AS updatedAt' + active)
+  const topicMatch = db.prepare(`
+    SELECT topic FROM forum_posts WHERE owner = ? AND instr(?, topic_key) ORDER BY length(topic_key) DESC LIMIT 1
+  `)
+  const publish = db.prepare('INSERT INTO forum_posts VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  const reply = db.prepare('INSERT INTO forum_replies VALUES (?, ?, ?, ?, ?, ?, ?)')
+  const conclude = db.prepare('INSERT INTO forum_conclusions VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)')
+  const expire = db.prepare('UPDATE forum_conclusions SET expires_at = ? WHERE owner = ? AND post_id = ? AND revision = ?')
+  const lookup = createSources()
+
+  function decode(row) {
+    const replies = JSON.parse(row.replies)
+    const history = JSON.parse(row.history)
+    const conclusion = history.at(-1) ?? null
+    const updatedAt = Math.max(row.createdAt, replies.at(-1)?.createdAt ?? 0,
+      conclusion?.status === 'expired' ? conclusion.expiresAt : conclusion?.createdAt ?? 0)
+    return { ...row, updatedAt, replies, history, conclusion, revision: conclusion?.revision ?? 0 }
+  }
+
+  function get(owner, id) {
+    const post = one.get(now(), owner, field(id, '帖子编号', 64))
+    if (!post) throw new UserError('找不到这个帖子', 404)
+    return decode(post)
+  }
+
+  function recent(rows) {
+    return rows.map(decode).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  // Only the model adapter can supply an invited resident. The request body
+  // cannot choose an author or grant a resident the right to confirm a claim.
+  function change(owner, input, author = null) {
+    const { op, source = '' } = input
+    if (author && op !== 'reply') throw new UserError('受邀角色只能回帖', 403)
+    if (typeof source !== 'string' || source.length > 500) throw new UserError('来源请填写 500 字以内的说明')
+    const time = now()
+    if (op === 'post') {
+      const id = randomUUID()
+      const title = field(input.title, '标题', 120)
+      const topic = field(input.topic, '主题', 64)
+      if (/[\p{Cc}]/u.test(title + topic)) throw new UserError('标题和主题请使用单行文字')
+      publish.run(id, owner, title, topic, normalize(topic), field(input.text, '正文'), source.trim(), time)
+      return get(owner, id)
+    }
+
+    const { id, topic, revision, conclusion } = get(owner, input.id)
+    if (op === 'reply' || op === 'counterexample') {
+      const identity = author && JSON.stringify({ id: author.id, name: author.name })
+      reply.run(randomUUID(), id, op, identity, field(input.text, '回帖'), source.trim(), time)
+    } else {
+      if (!['confirm', 'correct', 'expire'].includes(op)) throw new UserError('未知的论坛操作')
+      const valid = conclusion?.status === 'confirmed'
+      const stale = input.revision !== undefined && input.revision !== revision
+      if (stale || (op === 'confirm' ? valid : !valid))
+        throw new UserError('结论状态已改变，请刷新后核对', 409)
+      if (op === 'expire') {
+        expire.run(time, owner, id, revision)
+      } else {
+        const { expiresAt = null } = input
+        if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= time))
+          throw new UserError('有效期请选未来的时间')
+        conclude.run(id, revision + 1, owner, normalize(topic), field(input.text, '结论', 500), source.trim(), time, expiresAt)
+      }
+    }
+    return get(owner, id)
+  }
+
+  return {
+    get, change,
+    list(owner) {
+      return recent(posts.all(now(), owner))
+    },
+    search(owner, query) {
+      const term = normalize(field(query, '关键词', 256))
+      return recent(search.all(now(), owner, term, term, term))
+    },
+    matchTopic(owner, normalizedQuery) {
+      return topicMatch.get(owner, normalizedQuery)?.topic
+    },
+    isCurrent(owner, { postId, revision }) {
+      return current.get(owner, now(), postId)?.revision === revision
+    },
+    async evidence(owner, query) {
+      // The search corpus contains no titles, drafts, replies or retired versions.
+      const docs = confirmed.all(owner, now()).map(row => ({
+        ...row, file: row.topic + '.txt', text: row.text.replace(/\s+/g, ' '),
+      }))
+      const hits = await lookup(query, docs)
+      return hits.map(({ id, line, text, updatedAt }) => {
+        const { topic, revision } = docs.find(doc => doc.id === id)
+        return { source: 'forum', postId: id, revision, file: '论坛 · ' + topic, line, text, updatedAt }
+      })
+    },
+  }
+}
