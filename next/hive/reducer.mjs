@@ -1,0 +1,106 @@
+// Rebuild from the store's causal order. Only edit-like operations advance the
+// brief version. Progress and concurrent answers belong to the same version.
+function reopen(task) {
+  task.revision++
+  task.status = 'open'
+  task.progress = 0
+  task.blocker = task.error = task.update = ''
+}
+
+function applyTask(group, tasks, event) {
+  const { type, id, taskId, at, from, text, revision } = event
+  if (type === 'task') {
+    if (tasks.has(taskId)) return
+    const { title, detail, assignee, dependsOn } = event
+    const task = {
+      id: taskId, title, detail, assignee, dependsOn, revision: 1, status: 'open', progress: 0,
+      results: [], decision: '', blocker: '', error: '', update: '', updatedAt: at,
+    }
+    tasks.set(taskId, task)
+    group.tasks.push(task)
+    return
+  }
+
+  const task = tasks.get(taskId)
+  // A delayed replica may contribute an older answer after a reassignment.
+  // It stays in the record but cannot close the new assignment.
+  if (type === 'deliver') task.results.push({ id, from, text, revision, at })
+  if (revision !== task.revision) return
+  task.updatedAt = at
+  switch (type) {
+    case 'claim':
+      if (task.status === 'open') {
+        task.status = 'running'
+        task.assignee = event.assignee
+      }
+      break
+    case 'progress':
+      if (task.status !== 'running') break
+      task.progress = event.progress
+      if (event.detail) task.update = event.detail
+      break
+    case 'deliver':
+      task.status = 'done'
+      task.progress = 100
+      task.error = task.blocker = ''
+      break
+    case 'fail':
+    case 'block':
+      if (task.status === 'done') break
+      task.status = type === 'fail' ? 'failed' : 'waiting'
+      if (type === 'fail') task.error = text
+      else task.blocker = text
+      break
+    case 'edit':
+    case 'assign':
+    case 'supplement':
+    case 'decide': {
+      if (type === 'edit') {
+        task.title = event.title
+        task.detail = event.detail
+      }
+      if (type === 'assign') task.assignee = event.assignee
+      if (type === 'supplement') task.detail = [task.detail, text].filter(Boolean).join('\n')
+      if (type === 'decide') task.decision = text
+      // A dependency must already exist at creation, so one forward pass is
+      // enough even when a final review depends on several changed branches.
+      const affected = new Set([taskId])
+      for (const t of group.tasks) {
+        if (t === task || t.dependsOn.some(dep => affected.has(dep))) {
+          affected.add(t.id)
+          reopen(t)
+          t.updatedAt = at
+        }
+      }
+    }
+  }
+}
+
+export function project(id, events) {
+  const tasks = new Map()
+  const group = { id, paused: false, tasks: [], messages: [], updatedAt: 0 }
+  for (const e of events) {
+    group.updatedAt = Math.max(group.updatedAt, e.at)
+    if (e.type === 'create') {
+      const { title, members, workspace, mode, goal } = e
+      Object.assign(group, { title, members, workspace, mode, goal })
+    } else if (e.type === 'join') group.members = [...new Set([...group.members, ...e.members])]
+    else if (e.type === 'workspace') group.workspace = e.workspace
+    else if (e.type === 'pause' || e.type === 'resume') {
+      group.paused = e.type === 'pause'
+      if (group.paused) for (const task of group.tasks) {
+        if (task.status === 'running') {
+          reopen(task)
+          task.updatedAt = e.at
+        }
+      }
+    } else if (e.type !== 'message') applyTask(group, tasks, e)
+    if (!e.text) continue
+    const { type, from, to = 'all', text, at, replyTo = '', wake = [], budget = 0 } = e
+    const message = { id: e.id, type, from, to, text, at, replyTo, private: !!e.private, wake, budget }
+    if (e.taskId) message.taskId = e.taskId
+    if (e.revision) message.revision = e.revision
+    group.messages.push(message)
+  }
+  return group
+}
