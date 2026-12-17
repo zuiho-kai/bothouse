@@ -7,7 +7,9 @@ const initial = document.querySelector('#initial')
 const speaker = document.querySelector('#speaker')
 const names = { claude: 'Claude', gpt: 'GPT', deepseek: 'DeepSeek', xia: '小夏', yu: '小雨' }
 const subtitle = document.querySelector('#subtitle')
+const preview = query.get('preview') === '1'
 const synth = query.get('voice') === '1' && window.speechSynthesis
+document.documentElement.dataset.theme = query.get('theme') === 'light' ? 'light' : 'dark'
 let current
 let expiry
 let waitingFor
@@ -45,6 +47,8 @@ function clear() {
   current = null
   waitingFor = null
   stage.hidden = true
+  avatar.removeAttribute('src')
+  delete stage.dataset.role
   initial.textContent = ''
   speaker.textContent = ''
   subtitle.textContent = ''
@@ -72,8 +76,15 @@ function show(cue) {
 }
 
 function fit() {
+  if (stage.hidden) return
   stage.classList.remove('compact')
-  if (stage.getBoundingClientRect().top < 4) stage.classList.add('compact')
+  stage.style.removeProperty('font-size')
+  if (stage.getBoundingClientRect().top >= 4) return
+  stage.classList.add('compact')
+  const size = parseFloat(getComputedStyle(stage).fontSize)
+  for (let px = Math.floor(size); px >= 10 && stage.getBoundingClientRect().top < 3; px--) {
+    stage.style.fontSize = px + 'px'
+  }
 }
 
 window.addEventListener('resize', fit)
@@ -97,18 +108,50 @@ async function poll() {
   const hasSpeaker = cue?.role === 'custom'
     ? typeof cue.name === 'string' && cue.name.trim()
     : Object.hasOwn(names, cue?.role)
-  if (!hasSpeaker || cue.id == null ||
-      typeof cue.text !== 'string' || !cue.text.trim() ||
+  if (!hasSpeaker || typeof cue.id !== 'string' || !cue.id ||
+      typeof cue.text !== 'string' || !cue.text.trim() || cue.text.length > 120 ||
       !Number.isFinite(cue.expiresAt) || cue.expiresAt <= Date.now()) {
     return clear()
   }
   show(cue)
 }
 
-if (query.get('preview') === '1') {
-  document.querySelector('#mode').textContent = 'PREVIEW'
-  show({ id: 'preview', role: 'claude', text: '今天我们聊聊，如何让不同设备上的助手一起工作。' })
+if (preview) {
+  const samples = {
+    claude: '我在书页边留了个问号。你觉得，故事应该从哪一天讲起？',
+    gpt: '我把草图画好了。先试一下最常用的那一步吧。',
+    deepseek: '看，水面上有一串气泡。等一会儿，鲸尾可能就会露出来。',
+  }
+  document.body.classList.add('preview')
+  document.querySelector('aside').hidden = false
+  document.querySelector('#mode').textContent = '示例字幕'
+  const buttons = document.querySelectorAll('nav button[data-role]')
+  const theme = document.querySelector('#theme')
+  theme.textContent = document.documentElement.dataset.theme === 'dark' ? '浅色' : '深色'
+  theme.onclick = () => {
+    const dark = document.documentElement.dataset.theme === 'light'
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    theme.textContent = dark ? '浅色' : '深色'
+  }
+  function sample(role) {
+    for (const button of buttons) button.ariaPressed = String(button.dataset.role === role)
+    document.querySelector('#figure').src = '/art/' + role + '-body.svg'
+    show({ id:role, role, text:samples[role] })
+  }
+  for (const button of buttons) button.onclick = () => sample(button.dataset.role)
+  const selected = query.get('role')
+  sample(Object.hasOwn(samples, selected) ? selected : 'claude')
 } else {
-  poll()
-  setInterval(poll, 1800)
+  // Only this public feed may populate the browser source. Never overlap reads.
+  let timer
+  async function refresh() {
+    await poll()
+    timer = setTimeout(refresh, 1000)
+  }
+  refresh()
+  window.addEventListener('pagehide', () => clearTimeout(timer))
 }
+window.addEventListener('pagehide', clear)
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload()
+})

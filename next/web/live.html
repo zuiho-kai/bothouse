@@ -3,11 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>共栖 · 直播字幕</title>
+  <title>共栖 · 公开字幕</title>
+  <link rel="icon" href="/art/mark.svg">
+  <meta name="referrer" content="no-referrer">
   <link rel="stylesheet" href="./live.css">
   <script type="module" src="./live.mjs"></script>
 </head>
 <body>
+  <aside hidden>
+    <div class="preview-label"><strong>字幕预览</strong><small>仅演示，不会公开或推流</small></div>
+    <nav aria-label="预览角色">
+      <button type="button" data-role="claude"><img src="/art/claude.svg" alt="" loading="lazy">Claude</button>
+      <button type="button" data-role="gpt"><img src="/art/gpt.svg" alt="" loading="lazy">GPT</button>
+      <button type="button" data-role="deepseek"><img src="/art/deepseek.svg" alt="" loading="lazy">DeepSeek</button>
+      <button type="button" id="theme">浅色</button>
+    </nav>
+    <img id="figure" alt="">
+  </aside>
   <main id="stage" role="status" aria-atomic="true" hidden>
     <div class="portrait" aria-hidden="true">
       <img id="avatar" alt="">
@@ -20,7 +32,7 @@
           <svg viewBox="0 0 30 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
             <path d="M1 7v2m4-5v8m4-11v14m4-9v4m4-7v10m4-8v6m4-9v12m4-8v4"/>
           </svg>
-          <span id="mode">ON AIR</span>
+          <span id="mode">公开字幕</span>
         </span>
       </div>
       <p id="subtitle"></p>

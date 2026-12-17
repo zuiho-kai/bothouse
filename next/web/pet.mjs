@@ -29,7 +29,12 @@ export function createReader(synth, Utterance, update) {
   function speak(text) {
     stop()
     const line = new Utterance(text)
-    line.lang = 'zh-CN'
+    // Private conversations must stay on the device. Never fall back to a cloud voice.
+    if (synth.getVoices) {
+      line.voice = synth.getVoices().find(v => v.localService && /^zh(?:-|$)/i.test(v.lang)) ?? null
+      if (!line.voice) return update(false, true)
+    }
+    line.lang = line.voice?.lang || 'zh-CN'
     line.onend = line.onerror = event => {
       if (current !== line) return
       current = null
@@ -41,6 +46,12 @@ export function createReader(synth, Utterance, update) {
   }
 
   return { stop, speak }
+}
+
+const greetings = {
+  claude: '如果想聊聊今天读到的好句子，我在听。',
+  gpt: '有个点子？我们一起把它画清楚。',
+  deepseek: '今天发现什么有趣的事了吗？',
 }
 
 function mount() {
@@ -62,6 +73,16 @@ function mount() {
   const send = document.querySelector('#send')
   const tools = document.querySelector('#tools')
   const hint = document.querySelector('#hint')
+  const scene = document.querySelector('#scene')
+  const figure = document.querySelector('#figure')
+  const greeting = document.querySelector('#greeting')
+  const invitation = document.querySelector('#invitation')
+  const conversation = document.querySelector('.conversation')
+  const mode = document.querySelector('#mode')
+  const resume = document.querySelector('#resume')
+  const theme = document.querySelector('#theme')
+  const pin = document.querySelector('#pin')
+  const away = document.querySelector('aside')
   const drafts = new Map()
   const sending = new Set()
   const errors = new Map()
@@ -74,22 +95,105 @@ function mount() {
   let logHeight = log.clientHeight
   let connection = '正在连接…'
   let voiceError = ''
+  let pinError = ''
   let timer
   let serial = 0
   let switching = true
+  let companion = false
+  let floating
+
+  function applyTheme(value) {
+    const dark = value === 'dark'
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    if (floating) floating.document.documentElement.dataset.theme = document.documentElement.dataset.theme
+    theme.ariaLabel = theme.title = dark ? '浅色模式' : '深色模式'
+  }
+  applyTheme(localStorage.getItem('bh-theme'))
+  window.addEventListener('storage', event => {
+    if (event.key === 'bh-theme') applyTheme(event.newValue)
+  })
+  theme.onclick = () => {
+    const value = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+    applyTheme(value)
+    localStorage.setItem('bh-theme', value)
+  }
+
+  // Move the existing conversation into PiP so it keeps its drafts and a single poll.
+  pin.hidden = !window.documentPictureInPicture
+  pin.onclick = async () => {
+    if (floating) return floating.close()
+    pinError = ''
+    updateStatus()
+    try {
+      floating = await window.documentPictureInPicture.requestWindow({ width: 340, height: 512 })
+    } catch {
+      pinError = '浏览器未能置顶，请继续使用当前窗口。'
+      updateStatus()
+      return
+    }
+    const view = floating.document
+    view.documentElement.lang = 'zh-CN'
+    view.documentElement.dataset.theme = document.documentElement.dataset.theme
+    view.title = document.title
+    const style = view.createElement('link')
+    style.rel = 'stylesheet'
+    style.href = new URL('/pet.css', location.href).href
+    view.head.append(style)
+    away.hidden = false
+    pin.ariaLabel = pin.title = '返回原窗口'
+    view.body.append(main)
+    bindMenu(view)
+    floating.addEventListener('pagehide', () => {
+      floating = null
+      document.body.append(main)
+      pin.ariaLabel = pin.title = '打开置顶悬浮窗'
+      away.hidden = true
+      resizeDraft()
+    }, { once:true })
+  }
+  away.querySelector('button').onclick = () => floating?.close()
+
+  function showScene() {
+    scene.hidden = !role || (!companion && (displayed.length > 0 || switching))
+    conversation.hidden = !scene.hidden
+    send.form.hidden = companion
+    resume.hidden = !companion
+    mode.disabled = !role
+    mode.ariaPressed = String(companion)
+    mode.title = companion ? '返回对话' : '切换到陪伴模式'
+    mode.querySelector('span').textContent = companion ? '对话' : '陪伴'
+    main.toggleAttribute('data-companion', companion)
+    if (scene.hidden) return
+    greeting.textContent = companion ? '安静陪伴' : '你好，\n我是 ' + role.name
+    invitation.textContent = companion ? '聊天记录和草稿已隐藏' : greetings[role.id] || '今天想聊点什么？'
+  }
+
+  mode.onclick = () => {
+    reader.stop()
+    companion = !companion
+    showScene()
+    updateStatus()
+    if (!companion) {
+      resume.textContent = '打开对话'
+      resizeDraft()
+      if (pinned) scrollToEnd()
+      draft.focus()
+    }
+  }
+  resume.onclick = () => mode.click()
 
   const reader = createReader(window.speechSynthesis, window.SpeechSynthesisUtterance, (speaking, failed) => {
     stop.hidden = !speaking
     if (failed) {
       voice.ariaPressed = 'false'
-      voiceError = '浏览器无法朗读，请检查系统语音设置。'
+      voiceError = '请检查设备是否支持本地中文朗读。'
     }
     updateStatus()
   })
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
     voice.disabled = true
     voice.title = '当前浏览器不支持语音朗读'
-    voice.querySelector('span').textContent = '朗读不可用'
+    voice.ariaLabel = '朗读不可用'
   }
   voice.onclick = () => {
     reader.stop()
@@ -99,14 +203,14 @@ function mount() {
   }
   stop.onclick = reader.stop
   window.addEventListener('pagehide', reader.stop)
-  document.addEventListener('keydown', event => {
+  function escape(event) {
     if (event.key !== 'Escape') return
     reader.stop()
     if (!nav.hidden) {
       showMenu(false)
       switcher.focus()
     }
-  })
+  }
 
   function showMenu(open) {
     nav.hidden = !open
@@ -120,17 +224,22 @@ function mount() {
   function dismissMenu(event) {
     if (!nav.hidden && !nav.contains(event.target) && !switcher.contains(event.target)) showMenu(false)
   }
-  document.addEventListener('pointerdown', dismissMenu)
-  document.addEventListener('focusin', dismissMenu)
+  function bindMenu(view) {
+    view.addEventListener('pointerdown', dismissMenu)
+    view.addEventListener('focusin', dismissMenu)
+    view.addEventListener('keydown', escape)
+  }
+  bindMenu(document)
 
   function updateStatus() {
     main.toggleAttribute('data-offline', Boolean(connection && !switching))
     const status = connection || (!stop.hidden ? '正在朗读' : sending.has(role?.id) ? '正在等待回复…' : '')
     activity.parentElement.hidden = !status
     if (activity.textContent !== status) activity.textContent = status
-    const problem = errors.get(role?.id) || voiceError
+    const problem = pinError || (companion ? '' : errors.get(role?.id) || voiceError)
     if (feedback.textContent !== problem) feedback.textContent = problem
     feedback.hidden = !problem
+    if (!voice.disabled) voice.title = voice.ariaPressed === 'true' ? '关闭自动朗读' : '自动朗读新消息'
     draft.disabled = !role
     draft.readOnly = sending.has(role?.id)
     send.disabled = Boolean(connection) || draft.readOnly || !draft.value.trim()
@@ -154,16 +263,23 @@ function mount() {
       updateBadge(button)
     }
     switcher.disabled = false
+    const builtin = Object.hasOwn(greetings, role.id)
+    figure.src = builtin ? '/art/' + role.id + '-body.svg' : role.avatar
+    figure.alt = role.name
+    figure.classList.toggle('custom', !builtin)
     portrait.src = role.avatar
     portrait.hidden = false
     name.textContent = role.name
     document.title = role.name + ' · 共栖桌面助手'
+    if (floating) floating.document.title = document.title
+    resume.textContent = '打开对话'
     draft.value = drafts.get(role.id) || ''
     draft.placeholder = role.name.length > 8 ? '输入消息…' : '给' + role.name + '发消息…'
     resizeDraft()
     updateStatus()
     log.replaceChildren()
     displayed = []
+    showScene()
     pinned = true
     latest.hidden = true
   }
@@ -200,21 +316,7 @@ function mount() {
   function renderHistory() {
     const messages = state.messages.filter(message => message.role === role.id)
     if (!messages.length) {
-      if (!log.querySelector('.empty')) {
-        const empty = document.createElement('div')
-        empty.className = 'empty'
-        const intro = document.createElement('strong')
-        intro.textContent = '和' + role.name + '开始对话'
-        const description = document.createElement('p')
-        description.textContent = state.defaultModel
-          ? '可以直接提问，也可以用下方的指令\n设置提醒、查看任务进度。'
-          : '可以设提醒、查进度或记下约定。\n自由对话需要先配置模型。'
-        const avatar = document.createElement('img')
-        avatar.src = role.avatar
-        avatar.alt = ''
-        empty.append(avatar, intro, description)
-        log.replaceChildren(empty)
-      }
+      log.replaceChildren()
       displayed = []
       latest.hidden = true
       return
@@ -273,7 +375,7 @@ function mount() {
     const selected = next.roles.find(entry => entry.id === (role?.id ?? requested)) || next.roles[0]
     const incoming = deliveriesFor(state, next, selected.id, switching)
     state = next
-    model.textContent = state.defaultModel ? '默认模型 · ' + state.defaultModel : '默认本地工具'
+    model.textContent = state.defaultModel ? '引擎 · ' + state.defaultModel : '本地工具'
     model.title = model.textContent
     for (const member of state.roles) {
       let button = buttons.get(member.id)
@@ -301,7 +403,7 @@ function mount() {
       else if (incoming.unread.has(member.id)) button.classList.add('unread')
       updateBadge(button)
     }
-    if (!role || role.name !== selected.name || role.avatar !== selected.avatar) {
+    if (!role || role.id !== selected.id || role.name !== selected.name || role.avatar !== selected.avatar) {
       if (role) drafts.set(role.id, draft.value)
       showRole(selected)
     }
@@ -310,7 +412,9 @@ function mount() {
     switching = false
     connection = ''
     renderHistory()
-    if (voice.ariaPressed === 'true' && incoming.speech.length) {
+    showScene()
+    if (companion && incoming.speech.length) resume.textContent = '查看新消息'
+    if (!companion && voice.ariaPressed === 'true' && incoming.speech.length) {
       reader.speak(incoming.speech.join('\n'))
     }
   }
@@ -333,6 +437,8 @@ function mount() {
     }
     // A changed account may no longer have the selected custom role.
     if (state && (status === 401 || status === 404 || (data && state.owner !== data.owner))) {
+      reader.stop()
+      floating?.close()
       return location.reload()
     }
     timer = setTimeout(refresh, 2000)
@@ -359,6 +465,7 @@ function mount() {
     reader.stop()
     drafts.set(role.id, draft.value)
     errors.delete(role.id)
+    pinError = ''
     resizeDraft()
     updateStatus()
   }
@@ -382,12 +489,16 @@ function mount() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role: id, text, source: 'pet' })
       })
-      if (!response.ok) throw new Error('Chat request failed')
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({}))
+        errors.set(id, detail.error ? detail.error + '，草稿已保留。' : '消息发送失败，草稿已保留。')
+        return
+      }
       drafts.delete(id)
       if (role.id === id) {
         draft.value = ''
         resizeDraft()
-        draft.focus()
+        if (!companion) draft.focus()
       }
       await refresh()
     } catch {
