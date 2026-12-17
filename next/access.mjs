@@ -86,7 +86,14 @@ export function access(config) {
     unlinkWorker(owner, device, digest) {
       const profile = profiles.get(owner)
       workers.delete(digest)
-      for (const model of profile.devices[device].models) profile.chatModels.delete(device + '/' + model)
+      for (const model of profile.devices[device].models) {
+        const name = device + '/' + model
+        profile.chatModels.delete(name)
+        if (profile.defaultModel === name) {
+          profile.defaultModel = ''
+          profile.clearSavedDefault?.()
+        }
+      }
       delete profile.devices[device]
     },
     checkOnebot(req) {

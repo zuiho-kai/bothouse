@@ -113,15 +113,15 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
     }
   }
 
-  function get(owner, id) {
-    const job = queue.get(owner, id)
-    if (!job) throw new UserError('找不到这项任务', 404)
+  function personal(job) {
+    if (!job || job.source.hive) throw new UserError('找不到这项任务', 404)
     return job
   }
 
+  const get = (owner, id) => personal(queue.get(owner, id))
+
   function change(owner, id, op, patch = {}, internal = false) {
-    const job = get(owner, id)
-    if (job.source.hive && !internal) throw new UserError('请在蜂巢群里修改要求或喊停。', 409)
+    const job = internal ? queue.get(owner, id) : get(owner, id)
     let next
     if (op === 'cancel') next = queue.cancel(owner, id)
     else if (op === 'revise') {
@@ -171,7 +171,7 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
   }
 
   return {
-    change, get, accept, tick, list: queue.list, findByPrefix: queue.findByPrefix, activeTargets: queue.activeTargets,
+    change, get, accept, tick, list: queue.personalList, findByPrefix: queue.findByPrefix, activeTargets: queue.activeTargets,
     // Group routing supplies a deterministic execution ID and bounded worker scope.
     // The regular /jobs endpoint cannot set either the scope or a write grant.
     schedule(owner, role, { id, source, model, text, workspace, edit, device }) {
@@ -185,14 +185,14 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
     },
     cancelGroupJob: (owner, id) => change(owner, id, 'cancel', {}, true),
     getRevision(owner, id, revision) {
+      get(owner, id)
       const job = queue.getRevision(owner, id, revision)
       if (!job) throw new UserError('找不到这版任务', 404)
       return job
     },
     listRevisions(owner, id) {
-      const versions = queue.listRevisions(owner, id)
-      if (!versions.length) throw new UserError('找不到这项任务', 404)
-      return versions
+      get(owner, id)
+      return queue.listRevisions(owner, id)
     },
     start() {
       timer = setInterval(tick, 1000)
@@ -219,12 +219,12 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
     submit(owner, role, body, source, id = randomUUID()) {
       if (body.kind === 'group') {
         const existing = queue.get(owner, id)
-        if (existing) return existing
+        if (existing) return personal(existing)
         const parts = assignments(body, id, source, request => authorize(profiles.get(owner), request))
         return enqueueBatch(owner, parts.map(part => ({ ...part, role })))[0]
       }
       const request = authorize(profiles.get(owner), body)
-      const job = queue.create(owner, { ...request, id, role, source })
+      const job = personal(queue.create(owner, { ...request, id, role, source }))
       if (request.device === 'local') setImmediate(() => pump(owner))
       return job
     },

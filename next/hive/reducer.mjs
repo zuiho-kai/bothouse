@@ -59,7 +59,10 @@ function applyTask(group, tasks, event) {
         task.title = event.title
         task.detail = event.detail
       }
-      if (type === 'assign') task.assignee = event.assignee
+      if (type === 'assign' && task.assignee !== event.assignee) {
+        task.assignee = event.assignee
+        task.decision = ''
+      }
       if (type === 'supplement') task.detail = [task.detail, text].filter(Boolean).join('\n')
       if (type === 'decide') task.decision = text
       // A dependency must already exist at creation, so one forward pass is
@@ -80,6 +83,7 @@ export function project(id, events) {
   const tasks = new Map()
   const group = { id, paused: false, tasks: [], messages: [], updatedAt: 0 }
   for (const e of events) {
+    let to = e.to ?? 'all'
     group.updatedAt = Math.max(group.updatedAt, e.at)
     if (e.type === 'create') {
       const { title, members, workspace, mode, goal } = e
@@ -94,10 +98,19 @@ export function project(id, events) {
           task.updatedAt = e.at
         }
       }
-    } else if (e.type !== 'message') applyTask(group, tasks, e)
+    } else if (e.type !== 'message') {
+      // Older decision events omitted the recipient. Resolve it before the
+      // version changes, never against a later assignee.
+      if (e.type === 'decide' && !e.to) {
+        const task = tasks.get(e.taskId)
+        to = task.revision === e.revision ? task.assignee : 'user'
+      }
+      applyTask(group, tasks, e)
+    }
     if (!e.text) continue
-    const { type, from, to = 'all', text, at, replyTo = '', wake = [], budget = 0 } = e
-    const message = { id: e.id, type, from, to, text, at, replyTo, private: !!e.private, wake, budget }
+    const { type, from, text, at, replyTo = '', wake = [], budget = 0 } = e
+    const privateMessage = !!e.private || type === 'block' || type === 'decide'
+    const message = { id: e.id, type, from, to, text, at, replyTo, private: privateMessage, wake, budget }
     if (e.taskId) message.taskId = e.taskId
     if (e.revision) message.revision = e.revision
     group.messages.push(message)

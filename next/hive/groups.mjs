@@ -23,7 +23,13 @@ function member(group, id) {
 function visible(group, viewer) {
   if (viewer === 'user') return group
   if (!group.members.includes(viewer)) forbidden()
-  return { ...group, messages: group.messages.filter(m => !m.private || m.from === viewer || m.to === viewer) }
+  const messages = group.messages.filter(m => !m.private || m.from === viewer || m.to === viewer)
+  const tasks = group.tasks.map(task => {
+    if (task.assignee === viewer) return task
+    const { blocker, decision, ...shared } = task
+    return shared
+  })
+  return { ...group, messages, tasks }
 }
 
 // Only a user starts a tree. Each agent can spend at most half the remaining
@@ -96,7 +102,10 @@ function taskChange(group, data, from, id) {
   }
   if (['edit', 'supplement', 'decide'].includes(op)) {
     if (!user) forbidden()
-    if (op === 'decide' && task.status !== 'waiting') conflict()
+    if (op === 'decide') {
+      if (task.status !== 'waiting') conflict()
+      return { ...base, text: content(data.text), to: task.assignee }
+    }
     if (op === 'edit') {
       const title = field(data.title ?? task.title, '任务名称')
       const detail = data.detail === undefined ? task.detail : optional(data.detail)
@@ -152,7 +161,11 @@ export function createGroups(streams, { now = Date.now } = {}) {
       else if (['join', 'workspace', 'pause', 'resume'].includes(type)) {
         if (from !== 'user') forbidden()
         if (type === 'join') event.members = members(data.members)
-        if (type === 'workspace') event.workspace = optional(data.workspace)
+        if (type === 'workspace') {
+          event.workspace = optional(data.workspace)
+          if (group.tasks.length && event.workspace !== group.workspace)
+            throw new UserError('群里已有任务，不能更改工作目录。请新建群并重新确认目录和写入授权。', 409)
+        }
       } else Object.assign(event, taskChange(group, data, from, requestId))
     }
     streams.append(owner, 'group', id, event)

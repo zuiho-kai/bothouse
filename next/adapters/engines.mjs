@@ -127,6 +127,7 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
     if (profile.defaultModel === name) profile.defaultModel = ''
   }
   for (const [owner, profile] of profiles) {
+    profile.clearSavedDefault = () => choose.run(owner, '')
     profile.models = { ...profile.models }
     const initial = new Map(profile.chatModels)
     const custom = new Map()
@@ -194,7 +195,7 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       choose.run(owner, name)
       profile.defaultModel = name
     } else if (op === 'disconnect' && (custom.has(name) || initial.has(name))) {
-      if (chosen.get(owner)?.name === name || profile.defaultModel === name) choose.run(owner, '')
+      if (chosen.get(owner)?.name === name || profile.defaultModel === name) profile.clearSavedDefault()
       if (initial.has(name)) save.run(owner, name, 'disabled', '', '', '')
       else remove.run(owner, name)
       tested.delete(name)
