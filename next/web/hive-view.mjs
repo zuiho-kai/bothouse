@@ -1,0 +1,482 @@
+const states = { busy:'忙碌', waiting:'等待中', idle:'空闲', offline:'离线' }
+const modes = {
+  chat:['群聊','点名后由成员回应'],
+  review:['写作与审阅','第一位起草，第二位独立审阅'],
+  proposals:['独立提案','各自提交方案，再汇总'],
+  split:['分工协作','按目标拆分任务'],
+}
+const icons = {
+  hive:'M12 1 17 4V10L12 13 7 10V4ZM7 10 2 13V19L7 22 12 19V13M17 10 22 13V19L17 22 12 19',
+  add:'M12 4v16M4 12h16', close:'M6 6l12 12M6 18 18 6',
+  device:'M4 4h16v12H4zM2 20h20', next:'m9 5 7 7-7 7', arrow:'M4 12h16m-6-6 6 6-6 6',
+  pulse:'M2 12h5l3-8 4 16 3-8h5',
+  person:'M5 20a7 7 0 0 1 14 0M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+  group:'M3 20a6 6 0 0 1 12 0M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 5a3 3 0 0 1 0 6m1 3q4 1 4 6',
+  send:'M3 4l18 8-18 8 3-8zM6 12h15', alert:'M12 8v5m0 3v.1M12 2 1 21h22z',
+  chat:'M3 5h18v13H9l-6 4zM8 10h8M8 14h5', check:'M5 12l4 4L19 6',
+  review:'M4 4h13v6M4 4v16h7M8 8h5M8 12h2M14 17l3 3 5-7',
+  proposals:'M2 6 12 2l10 4-10 4zM2 11l10 4 10-4M2 16l10 4 10-4',
+  split:'M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9M9 7h9v7',
+}
+
+function node(tag, cls, ...children) {
+  const item = document.createElement(tag)
+  if (cls) item.className = cls
+  item.append(...children)
+  return item
+}
+function svg(tag, attrs, ...children) {
+  const item = document.createElementNS('http://www.w3.org/2000/svg',tag)
+  for (const [key,value] of Object.entries(attrs)) item.setAttribute(key,value)
+  item.append(...children)
+  return item
+}
+const icon = key => svg('svg',{class:'hv-icon',viewBox:'0 0 24 24','aria-hidden':true},svg('path',{d:icons[key]}))
+function button(cls, click, ...children) {
+  const item = node('button',cls,...children)
+  item.type = 'button'
+  item.onclick = click
+  return item
+}
+const time = at => new Date(at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
+const nameOf = (ctx,id) => id==='user' ? '我' : id==='all' ? '全体' : ctx.people.get(id)?.name || id || '系统'
+function portrait(ctx,id) {
+  const agent = ctx.people.get(id)
+  const face = node('span','hv-face',id==='user' ? icon('person') : [...nameOf(ctx,id)][0])
+  face.setAttribute('aria-hidden','true')
+  if (agent?.avatar) {
+    const image = node('img')
+    image.alt = ''
+    image.onerror = () => image.remove()
+    image.src = agent.avatar
+    face.append(image)
+  }
+  return face
+}
+
+// Point-up hexagons on a triangular lattice. The drawing uses the same pitch
+// as the background, including when a narrow viewport wraps the devices.
+const hex = 'M0 -32 27.7 -16V16L0 32 -27.7 16V-16Z'
+function positions(count,width) {
+  const n = Math.max(2,Math.min(Math.ceil(Math.sqrt(count)),1+Math.floor((width-80)/60)))
+  const rows = []
+  for (let left=count; left>0;) {
+    const length = Math.min(left, n - Number(rows.length%2===1 && n>2))
+    rows.push(length)
+    left -= length
+  }
+  if (count===7) rows.splice(0,rows.length,2,3,2)
+  return rows.flatMap((length,j)=>Array.from({length},(_,i)=>({
+    x: (i-(length-1)/2)*60 + ((rows[0]+j-length)%2 ? 30 : 0),
+    y: j*52,
+  })))
+}
+
+function cell(ctx, agent, x, y, open) {
+  const user = agent.id==='user'
+  const status = agent.status
+  const group = svg('g',{transform:'translate('+x+' '+y+')',class:'hv-cell hv-'+status})
+  const title = user ? '我' : agent.name+' · '+(states[status] || status)
+  const tile = user ? node('span','hv-tile',icon('person'),'我')
+    : button('hv-tile',()=>open(agent.id),portrait(ctx,agent.id),node('span','hv-name',agent.name))
+  tile.title = title
+  if (!user) {
+    tile.dataset.agent = agent.id
+    tile.setAttribute('aria-label',title)
+    tile.setAttribute('aria-pressed',String(ctx.selected===agent.id))
+  }
+  group.append(svg('path',{d:hex,class:'hv-frame'}),
+    svg('foreignObject',{x:-27,y:-29,width:54,height:58},tile))
+  if (status==='busy') group.append(svg('path',{d:hex,pathLength:100,class:'hv-ring'}))
+  if (!user) group.append(svg('circle',{cx:17,cy:-19,r:4.4,class:'hv-signal'}))
+  if (status==='waiting') group.append(svg('text',{x:17,y:-16.3,class:'hv-question'},'?'))
+  return group
+}
+
+function topology(ctx, open, width) {
+  const {devices,agents,events} = ctx.hive
+  const clusters = devices.map(device=>{
+    const members = agents.filter(a=>a.device===device.id)
+    if (device.id==='local') members.unshift({id:'user',name:'我',status:'self'})
+    const points = positions(members.length || 1,width)
+    return {device,members,points}
+  })
+  const widest = Math.max(...clusters.flatMap(c=>c.points.map(p=>Math.abs(p.x))))
+  const tallest = Math.max(...clusters.map(c=>c.points.at(-1).y))
+  const min = Math.max(166,2*widest+80)
+  const cols = Math.min(clusters.length,Math.max(1,Math.floor(width/min)))
+  const rows = Math.ceil(clusters.length/cols)
+  const scale = clusters.length===1 && agents.length<4 ? width>480 ? 1.42 : 1.16 : 1
+  const span = Math.max(min,width/cols/scale)
+  const w = Math.round(span*cols)
+  const step = Math.max(tallest+156, rows===1 ? 278/scale : 210)
+  const h = rows*step
+  const board = svg('svg',{class:'hv-board',width:w,height:h,viewBox:'0 0 '+w+' '+h,role:'group','aria-label':'按设备查看成员'})
+  const coords = clusters.map(({points},i)=>{
+    const row = Math.floor(i/cols)
+    const count = Math.min(cols,clusters.length-row*cols)
+    return {x:w/2+(i%cols-(count-1)/2)*span, y:step*(row+.5)-points.at(-1).y/2-7}
+  })
+  const startX = coords[0].x+clusters[0].points[0].x
+  let grid = ''
+  for (let j=-Math.ceil(coords[0].y/52); j*52<h; j++) {
+    const y = coords[0].y+j*52
+    for (let x=(startX+Math.abs(j%2)*30)%60-60; x<w+60; x+=60) grid += 'M'+x+' '+(y-32)+'l27.7 16v32l-27.7 16-27.7-16v-32Z'
+  }
+  const links = svg('g',{class:'hv-links'})
+  board.append(svg('path',{class:'hv-grid',d:grid}),links)
+  const local = clusters.findIndex(c=>c.device.id==='local' && c.device.online)
+  for (const [i,{device,members,points}] of clusters.entries()) {
+    const {x,y} = coords[i]
+    if (device.online && local>=0 && i!==local) {
+      const start = coords[local]
+      const mid = (x+start.x)/2
+      const d = 'M'+start.x+' '+start.y+' C'+mid+' '+(start.y+56)+' '+mid+' '+(y-56)+' '+x+' '+y
+      links.append(svg('path',{d}))
+      if (members.some(a=>a.status==='busy')) links.append(svg('path',{class:'hv-travel',d,pathLength:100}))
+    }
+    const cluster = svg('g',{transform:'translate('+x+' '+y+')'})
+    if (!members.length) {
+      const add = button('hv-tile',()=>ctx.connect(),icon('add'),'接入')
+      add.setAttribute('aria-label','在'+device.name+'接入成员')
+      cluster.append(svg('path',{class:'hv-vacant',d:hex}),svg('foreignObject',{x:-27,y:-29,width:54,height:58},add))
+    }
+    for (const [j,m] of members.entries()) cluster.append(cell(ctx,m,points[j].x,points[j].y,open))
+    const label = node('div','hv-device',node('strong','',device.name),
+      node('span',device.online?'hv-on':'',device.online?'在线':'离线',
+        device.online && Number.isFinite(device.latency)?' · '+Math.round(device.latency)+' ms':''))
+    label.title = device.name + (device.lastSeen ? ' · 最近连接 '+new Date(device.lastSeen).toLocaleString('zh-CN') : '')
+    cluster.append(svg('foreignObject',{x:-span/2+5,y:points.at(-1).y+40,width:span-10,height:44},label))
+    const latest = events.find(e=>e.text && e.from!=='user' && Date.now()-e.at < 60_000 && members.some(a=>a.id===e.from))
+    if (latest) {
+      const bubble = node('span','hv-bubble',nameOf(ctx,latest.from)+' · '+latest.text)
+      bubble.title = latest.text
+      cluster.append(svg('foreignObject',{x:-span/2+6,y:-68,width:span-12,height:34},bubble))
+    }
+    board.append(cluster)
+  }
+  return board
+}
+
+function historyChart(events) {
+  const now = Date.now()
+  const bins = Array(60).fill(0)
+  for (const e of events) {
+    const index = 59-Math.floor((now-e.at)/60000)
+    if (index>=0 && index<60) bins[index]++
+  }
+  const peak = Math.max(1,...bins)
+  const chart = svg('svg',{viewBox:'0 0 600 36',preserveAspectRatio:'none',class:'hv-bars','aria-hidden':true})
+  for (const [i,count] of bins.entries()) {
+    const height = count ? 6+30*count/peak : 2
+    const tip = time(now-(59-i)*60000)+' 前一分钟 · '+count+' 条'
+    chart.append(svg('rect',{x:i*10+1,y:36-height,width:7,rx:2,height,class:count?'hv-hit':'hv-zero'},svg('title',{},tip)))
+  }
+  const count = bins.reduce((sum,n)=>sum+n,0)
+  return node('div','hv-chart',chart,node('span','', '近 1 小时 · ',node('strong','',count+' 条')))
+}
+
+function groupCard(ctx,g) {
+  const tasks = g.tasks
+  const done = tasks.filter(t=>t.status==='done').length
+  const task = tasks.find(t=>t.status==='waiting') || tasks.find(t=>t.status==='failed') ||
+    tasks.find(t=>t.status==='running') || tasks.find(t=>t.status==='open')
+  const users = node('span','hv-stack',...g.members.slice(0,4).map(id=>portrait(ctx,id)))
+  if (g.members.length>4) users.append(node('small','','+'+(g.members.length-4)))
+  const label = g.paused ? '已暂停' : !tasks.length ? modes[g.mode][0] : !task ? '已完成'
+    : ({waiting:'等你决定',failed:'执行失败',running:'正在做',open:task.assignee?'待执行':'等人认领'})[task.status]
+  const note = task?.blocker || task?.detail || task?.title || g.goal || g.messages.at(-1)?.text
+  const card = button('hv-group',()=>ctx.openGroup(g.id),
+    node('span','hv-card-head',node('strong','',g.title),users))
+  if (tasks.length) {
+    const progress = node('span','hv-progress')
+    for (const item of tasks) {
+      const bar = node('progress','hv-'+item.status)
+      bar.max = 100
+      bar.value = item.status==='done' ? 100 : item.progress
+      bar.title = item.title+' · '+bar.value+'%'
+      bar.setAttribute('aria-label',item.title)
+      progress.append(bar)
+    }
+    card.append(node('span','hv-meters',progress,done+'/'+tasks.length))
+  }
+  card.append(node('span','hv-caption',node('b','hv-'+task?.status,label),node('span','',note || '进入群聊')))
+  return card
+}
+
+function eventRow(ctx,event) {
+  const {at,from,to,text,type,groupId} = event
+  const group = ctx.groups.get(groupId)
+  const agent = ctx.people.get(from) || ctx.people.get(to)
+  const open = group ? ()=>ctx.openGroup(groupId) : agent ? ()=>ctx.openAgent(agent.id) : null
+  const people = node('span','hv-route')
+  if (ctx.people.has(from) || from==='user') people.append(portrait(ctx,from))
+  else people.append(icon('pulse'))
+  if (to && to!=='all' && from!==to) people.append(icon('next'),portrait(ctx,to))
+  const labels = {claim:'认领',deliver:'完成',block:'待决定',fail:'失败',error:'错误',progress:'进展',decide:'已决定'}
+  const headline = [nameOf(ctx,from),to && to!=='all' && from!==to?'→ '+nameOf(ctx,to):'',labels[type],group?.title].filter(Boolean)
+  const when = node('time','',Date.now()-at<60000?'刚刚':new Date(at).toDateString()===new Date().toDateString()?time(at):new Date(at).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'})+' '+time(at))
+  when.title = new Date(at).toLocaleString('zh-CN')
+  const detail = node('span','hv-event-content',node('small','',headline.join(' · ')),node('span','',text))
+  const row = open ? button('hv-event',open) : node('div','hv-event')
+  row.dataset.type = type
+  row.append(people,detail,when)
+  return row
+}
+
+function showDialog(ctx,title) {
+  const dialog = node('dialog','hv-dialog')
+  const close = button('hv-icon-btn',()=>dialog.close(),icon('close'))
+  close.setAttribute('aria-label','关闭')
+  dialog.setAttribute('aria-label',title)
+  dialog.append(node('div','hv-dialog-head',node('h2','',title),close))
+  dialog.onclose = () => {
+    dialog.remove()
+    ctx.selected = null
+    ctx.map.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false')
+    ctx.refreshDetails = null
+  }
+  dialog.onclick = e => {
+    if (e.target!==dialog) return
+    const {left,right,top,bottom} = dialog.getBoundingClientRect()
+    if (e.clientX<left || e.clientX>right || e.clientY<top || e.clientY>bottom) dialog.close()
+  }
+  ctx.shell.append(dialog)
+  return dialog
+}
+
+function showMember(ctx,id) {
+  const dialog = showDialog(ctx,'成员详情')
+  const header = node('div','hv-profile')
+  const messages = node('div','hv-history')
+  const chat = button('hv-secondary',()=>{dialog.close();ctx.openAgent(id)},icon('chat'),'打开会话')
+  const input = node('input','hv-input')
+  input.type = 'text'
+  input.required = true
+  input.maxLength = 4000
+  input.value = ctx.drafts.get(id) || ''
+  input.oninput = () => ctx.drafts.set(id,input.value)
+  const send = node('button','hv-primary',icon('send'),'传话')
+  const compose = node('form','hv-quick',input,send)
+  compose.onsubmit = event => {
+    event.preventDefault()
+    if (!input.value.trim()) return input.focus()
+    ctx.drafts.delete(id)
+    dialog.close()
+    ctx.openAgent(id,input.value.trim())
+  }
+  ctx.selected = id
+  for (const tile of ctx.map.querySelectorAll('[data-agent]')) tile.setAttribute('aria-pressed',String(tile.dataset.agent===id))
+  ctx.refreshDetails = () => {
+    const person = ctx.people.get(id)
+    if (!person) return dialog.close()
+    const device = ctx.hive.devices.find(d=>d.id===person.device)
+    const recent = ctx.hive.events.filter(e=>e.from===id || e.to===id)
+    header.replaceChildren(portrait(ctx,id),node('div','',node('strong','',person.name),
+      node('small','',[device?.name,states[person.status],person.model].filter(Boolean).join(' · '))),chat)
+    messages.replaceChildren(node('h3','','最近往来 · '+recent.length+' 条'),
+      ...recent.slice(0,3).map(e=>eventRow(ctx,e)))
+    if (!recent.length) messages.append(node('p','hv-muted','暂无往来记录'))
+    input.placeholder = '对'+person.name+'说…'
+    input.setAttribute('aria-label','对'+person.name+'说')
+  }
+  dialog.append(header,messages,compose)
+  ctx.refreshDetails()
+  dialog.showModal()
+}
+
+function createGroup(ctx,initial='chat') {
+  const dialog = showDialog(ctx,'新建协作群')
+  const form = node('form','hv-create')
+  const modeList = node('div','hv-mode-list')
+  const roster = node('div','hv-members')
+  const caption = node('small','hv-muted')
+  const order = []
+  const goal = node('textarea','hv-input')
+  goal.rows = 3
+  goal.maxLength = 2000
+  const title = node('input','hv-input')
+  title.placeholder = '可选，留空时根据目标命名'
+  title.maxLength = 64
+  const workspace = node('input','hv-input')
+  workspace.placeholder = '留空使用执行端授权目录，也可以填相对子目录'
+  const edit = node('input')
+  edit.type = 'checkbox'
+  const permission = node('label','hv-edit',edit,node('span','','允许首位成员写入工作目录',
+    node('small','','仅限本次首位成员的写作任务，后续审阅只读。')))
+  let writer, writerDevice
+  function updatePermission() {
+    const first = ctx.people.get(order[0])
+    const device = first && ctx.hive.devices.find(d=>d.id===first.device)
+    const allowed = mode==='review' && device?.editable===true
+    if (!allowed || writer!==first?.id || writerDevice!==device?.id) edit.checked = false
+    writer = first?.id
+    writerDevice = device?.id
+    permission.hidden = !allowed
+  }
+  const error = node('p','hv-error')
+  error.setAttribute('role','alert')
+  const submit = node('button','hv-primary')
+  const connect = button('hv-link',()=>{dialog.close();ctx.connect()},icon('add'),'接入成员')
+  const groupLabel = node('span','')
+  let mode = initial
+  function update() {
+    const chat = mode==='chat'
+    updatePermission()
+    goal.required = !chat
+    goal.placeholder = chat ? '可选，写下想一起讨论的事情' : '希望大家完成什么？写清交付要求。'
+    groupLabel.textContent = chat?'讨论目标':'工作目标'
+    submit.textContent = chat?'创建群聊':'创建并开始'
+    caption.textContent = order.length+'/16 · '+(chat?'至少选一位':mode==='review'?'按选择顺序，第一位写，第二位审':'至少选两位')
+    for (const option of modeList.children) option.setAttribute('aria-pressed',String(option.dataset.mode===mode))
+    error.textContent = ''
+  }
+  for (const [key,[name,detail]] of Object.entries(modes)) {
+    const option = button('hv-mode',()=>{mode=key;update()},icon(key),node('span','',node('b','',name),node('small','',detail)))
+    option.dataset.mode = key
+    modeList.append(option)
+  }
+  for (const agent of ctx.hive.agents) {
+    const option = button('hv-member',()=>{
+      const i = order.indexOf(agent.id)
+      if (i!==-1) order.splice(i,1)
+      else if (order.length<16) order.push(agent.id)
+      else {error.textContent = '每个群最多选择 16 位成员。';return}
+      for (const item of roster.children) {
+        const index = order.indexOf(item.dataset.id)
+        item.setAttribute('aria-pressed',String(index>=0))
+        item.lastElementChild.textContent = index>=0 ? String(index+1) : ''
+      }
+      update()
+    },portrait(ctx,agent.id),node('span','',node('strong','',agent.name),node('small','',
+      [ctx.hive.devices.find(d=>d.id===agent.device)?.name,agent.model,states[agent.status]].filter(Boolean).join(' · '))),node('b','hv-index'))
+    option.dataset.id = agent.id
+    option.setAttribute('aria-pressed','false')
+    roster.append(option)
+  }
+  ctx.refreshDetails = updatePermission
+  update()
+  const fields = node('div','hv-form-body',modeList,node('label','',groupLabel,goal),
+    node('div','hv-members-heading',node('strong','','成员'),caption,connect),roster,
+    node('label','','群名称',title),node('label','','工作目录',workspace),permission)
+  const requestId = crypto.randomUUID()
+  form.onsubmit = async event => {
+    event.preventDefault()
+    if (submit.disabled) return
+    if (order.length<(mode==='chat'?1:2)) {
+      error.textContent = mode==='chat'?'请选择至少一位成员。':'请按分工顺序选择至少两位成员。'
+      return
+    }
+    if (mode!=='chat' && !goal.value.trim()) return goal.focus()
+    submit.disabled = true
+    error.textContent = ''
+    try {
+      const group = await ctx.act({op:'create',requestId,title:title.value.trim(),goal:goal.value.trim(),
+        members:[...order],mode,workspace:workspace.value.trim(),...(edit.checked?{edit:true}:{})})
+      if (dialog.open) {dialog.close();ctx.openGroup(group.id)}
+    } catch (e) {
+      error.textContent = e.message
+    } finally {submit.disabled=false}
+  }
+  form.append(fields,node('div','hv-form-footer',error,submit))
+  dialog.append(form)
+  dialog.showModal()
+}
+
+function showTimeline(ctx) {
+  const {events,groups} = ctx.hive
+  const issues = groups.flatMap(g=>g.tasks.filter(t=>t.status==='waiting' || t.status==='failed').map(t=>({
+    at:t.updatedAt,from:t.assignee,to:'user',text:t.blocker || t.detail || t.title,
+    groupId:g.id,type:t.status==='waiting'?'block':'fail',
+  }))).sort((a,b)=>b.at-a.at)
+  const list = ctx.filter ? issues : events
+  const filter = button('hv-filter',()=>{ctx.filter=!ctx.filter;ctx.pageSize=12;showTimeline(ctx)},icon('alert'),'卡点 '+issues.length)
+  filter.setAttribute('aria-pressed',String(ctx.filter))
+  const header = node('div','hv-section-head',node('h2','',icon('pulse'),'活动记录'),filter)
+  const rows = list.slice(0,ctx.pageSize).map(event=>eventRow(ctx,event))
+  if (!rows.length) rows.push(node('div','hv-quiet',icon(ctx.filter?'check':'chat'),
+    node('strong','',ctx.filter?'没有待处理的卡点':'还没有活动'),
+    node('p','',ctx.filter?'任务遇到问题时会出现在这里。':'点蜂格给成员传话，或发起一次协作。')))
+  if (list.length>ctx.pageSize) rows.push(button('hv-link hv-more',()=>{ctx.pageSize+=12;showTimeline(ctx)},'查看更多'))
+  ctx.timeline.replaceChildren(header,...rows)
+}
+
+function refresh(ctx) {
+  const {agents,devices,events,groups} = ctx.hive
+  const busy = agents.filter(a=>a.status==='busy').length
+  ctx.counts.textContent = devices.length+' 台设备 · '+agents.length+' 位成员 · '+busy+' 位忙碌'
+  ctx.chart.replaceChildren(historyChart(events))
+  const left = ctx.cards.scrollLeft
+  ctx.cards.replaceChildren(...groups.map(group=>groupCard(ctx,group)))
+  if (!groups.length) {
+    for (const [mode,[label,detail]] of Object.entries(modes)) {
+      ctx.cards.append(button('hv-starter',()=>agents.length?createGroup(ctx,mode):ctx.connect(),
+        icon(mode),node('strong','',label),node('small','',detail)))
+    }
+  }
+  ctx.cards.scrollLeft = left
+  ctx.cards.classList.toggle('hv-empty',!groups.length)
+  showTimeline(ctx)
+  ctx.refreshDetails?.()
+}
+
+function mount(root) {
+  const ctx = { drafts:new Map(),pageSize:12,filter:false }
+  const join = button('hv-secondary',()=>ctx.connect(),icon('device'),'接入')
+  join.title = '接入设备或成员'
+  const add = button('hv-primary',()=>ctx.hive.agents.length?createGroup(ctx):ctx.connect(),icon('add'),'新建群')
+  ctx.counts = node('p','hv-muted')
+  const head = node('div','hv-head',node('div','',node('h1','',icon('hive'),'蜂巢'),ctx.counts),join,add)
+  ctx.map = node('div','hv-map')
+  ctx.chart = node('div')
+  ctx.cards = node('div','hv-cards')
+  ctx.timeline = node('section','hv-feed')
+  const status = node('div','hv-legend',...Object.entries(states).map(([key,text])=>node('span','hv-'+key,text)))
+  const screen = node('div','hv-screen',status,ctx.map,ctx.chart)
+  const label = node('div','hv-section-head',node('h2','',icon('group'),'协作群'),
+    button('hv-link',()=>add.click(),icon('add'),'发起协作'))
+  const stage = node('section','hv-stage',screen,label,ctx.cards)
+  ctx.shell = node('div','bh-hive',node('div','hv-body',head,node('div','hv-content',stage,ctx.timeline)))
+  root.replaceChildren(ctx.shell)
+  ctx.draw = () => {
+    const width = ctx.map.clientWidth
+    if (width===0) return
+    const active = document.activeElement?.dataset.agent
+    const {scrollTop,scrollLeft} = ctx.map
+    ctx.map.replaceChildren(ctx.hive.devices.length ? topology(ctx,id=>showMember(ctx,id),width)
+      :button('hv-blank',()=>ctx.connect(),icon('add'),'接入第一台设备'))
+    ctx.map.scrollTo(scrollLeft,scrollTop)
+    if (active) [...ctx.map.querySelectorAll('[data-agent]')].find(b=>b.dataset.agent===active)?.focus({preventScroll:true})
+  }
+  const resize = new ResizeObserver(([entry])=>{
+    if (!ctx.shell.isConnected) return resize.disconnect()
+    if (entry.contentRect.width!==ctx.width) {ctx.width=entry.contentRect.width;ctx.draw()}
+  })
+  resize.observe(ctx.map)
+  return ctx
+}
+
+const views = new WeakMap()
+export function renderHive(root,{ data, act, openGroup, openAgent, connect }) {
+  let ctx = views.get(root)
+  if (!ctx || ctx.shell.parentNode!==root || ctx.owner!==data.owner) {
+    ctx = mount(root)
+    views.set(root,ctx)
+  }
+  const hive = data.hive
+  const events = hive.events.toSorted((a,b)=>b.at-a.at)
+  Object.assign(ctx,{ owner:data.owner,act,openGroup,openAgent,connect,hive:{...hive,events},
+    people:new Map(hive.agents.map(a=>[a.id,a])),groups:new Map(hive.groups.map(g=>[g.id,g])) })
+  const key = JSON.stringify([hive.devices.map(d=>[d.id,d.name,d.online,d.latency,d.editable,Math.floor(d.lastSeen/60000)]),
+    hive.agents,events.filter(e=>Date.now()-e.at<60000)])
+  if (key!==ctx.key) {
+    ctx.key = key
+    ctx.draw()
+  }
+  const summary = JSON.stringify([key,hive.groups.map(g=>[g.id,g.updatedAt,g.paused,g.tasks]),
+    events,Math.floor(Date.now()/60000)])
+  if (summary!==ctx.summary) {
+    ctx.summary = summary
+    refresh(ctx)
+  }
+}
