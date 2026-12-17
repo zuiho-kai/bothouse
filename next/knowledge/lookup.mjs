@@ -13,7 +13,9 @@ function fresh(text) {
   return /[吗呢?？]$|什么|多少|哪些|如何|怎么|是否|会不会|要不要|请问|帮我|查一?下|告诉我/.test(text) ||
     (text.length <= 32 && text.endsWith(subject[0]) && !/[我你他她，。！]/.test(text))
 }
-export const transforming = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[把将].*)?(?:翻译|润色|改写|写一(?:句|段|首|篇|封)|写个|写作|扩写|缩写|改成|转成|转为|转大写|转小写|复述|校对|(?:please\s+)?(?:translate|rewrite|rephrase))/is
+export const transforming = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[把将].*)?(?:翻译|润色|改写|写一(?:句|段|首|篇|封)|写个|写作|扩写|缩写|改成|转成|转为|转大写|转小写|复述|校对|(?:please\s+)?(?:translate|rewrite|rephrase))(?!群的?(?:进度|进展|状态|结果|怎么样))|[？?，,。]\s*(?:请|帮我)?(?:翻译|改写|润色)/is
+
+export const refersToReply = /^(?!.*[“「"：:]).*(?:刚才|上面|上一条|上一句|上次回答|上文|这段话|这句话)/s
 
 function followsLocalTopic(text) {
   if (text.length > 48 || weather.test(text)) return false
@@ -42,21 +44,26 @@ function fieldQuestion(text) {
   if (fieldName.test(key)) return key
 }
 
-const privateText = /(?:不要|别|不许|禁止)(?:联网|上网|外搜)|仅限?本地|只查本地|内网|内部|私有|私密|私人|我们(?:的|公司)|我(?:家|公司|的)|密[钥码]|口令|验证码|凭据|账号|[^\s@]+@[^\s@]+|api[ _-]?key|\b(?:token|password|secret)\b|[\r\n]/i
+const offline = /(?:不|别|禁止|勿|无需|拒绝).{0,12}(?:联网|上网|网上|搜索|检索|网搜|外搜|外发|发送|上传|查询)|(?:只|仅|限).{0,5}本地|离线|offline|(?:do not|don't) (?:search|browse)/i
+const privateText = /内网|内部|私有|私密|私人|保密|我|住址|手机号|密[钥码]|口令|验证码|凭据|账号|[^\s@]+@[^\s@]+|api[ _-]?key|\b(?:token|password|secret)\b|\d{7,}|[\r\n，,。；;：:“”"]/i
 
 // A private miss never becomes an external query. Public search receives only
 // this turn's query; opting into a configured server does not authorize a public one.
-export function createLookup(profile, searchWeb, { library, owner, forum, publicSearch } = {}) {
+export function createLookup(profile, searchWeb, { library, owner, forum, publicSearch, memory } = {}) {
   const { knowledge } = profile
   const local = createSources(knowledge?.directory)
   const topics = (knowledge?.topics || []).map(normalize).filter(Boolean)
 
-  function online(query, signal, raw) {
+  function online(query, signal, raw, role) {
     const { search } = profile
     const base = search?.baseUrl
     if (!base && !publicSearch) throw new UserError('这需要最新来源。当前没有配置联网搜索，我无法核实。')
     const auto = base ? search.auto : search?.publicAuto
-    if (!raw && (auto !== true || query.length > 256 || privateText.test(query)))
+    // Automatic search accepts a standalone public question, never a personal
+    // statement or a term from this resident's agreements. Manual search is explicit.
+    if (!raw && (auto !== true || query.length > 256 || offline.test(query) ||
+        privateText.test(query.replace(/帮我|给我|告诉我/g, '')) ||
+        memory?.recall(owner, role, query + '\n' + query.replace(time, ''), { limit: 1 }).length))
       throw new UserError('这需要最新来源。可以用 /搜索 加公开关键词查询，不会带上对话历史。')
     return (base ? searchWeb(base, query, signal) : publicSearch('public', query, signal))
       .then(items => ({ items, raw, label: '搜索摘要' }))
@@ -67,8 +74,12 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     const raw = !!command
     if (command !== '资料' && forum) {
       const items = await forum.evidence(owner, query)
-      if (items.length || command === '论坛') {
+      if (items.length) {
         return { items, raw, label: '论坛已确认结论', focus: focus(topic, query, items) }
+      }
+      const expired = await forum.expiredTopic?.(owner, query)
+      if (expired || command === '论坛') return {
+        items, raw, label: '论坛已确认结论', expired: !!expired, focus: focus(topic ?? expired, query, items),
       }
     }
     if (command === '论坛') throw new UserError('当前没有可查的论坛。')
@@ -91,7 +102,7 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     if (topic) return { topic, query: topic + ' ' + query }
   }
 
-  return function lookup(text, signal, previous) {
+  return function lookup(text, signal, previous, role) {
     const ask = text.match(/^\/(资料|论坛|搜索)(?:\s+(.+))?$/su)
     if (ask) {
       const query = field(ask[2], '查询内容', 256)
@@ -101,15 +112,28 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
         : library?.matchTopic(owner, normalized) ?? topics.find(name => normalized.includes(name))
       return privateLookup(query, topic, ask[1])
     }
-    if (text.startsWith('/') || transforming.test(text)) return
+    if (text.startsWith('/')) return
+    if (transforming.test(text)) {
+      if (previous && refersToReply.test(text))
+        return privateLookup(previous.query, previous.topic)
+      return
+    }
     const normalized = normalize(text)
-    const topic = forum?.matchTopic(owner, normalized) ?? library?.matchTopic(owner, normalized) ??
-      topics.find(name => normalized.includes(name))
+    const subject = normalized + '\n' + normalized.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '')
+    const topic = forum?.matchTopic(owner, subject) ?? library?.matchTopic(owner, subject) ??
+      topics.find(name => subject.includes(name))
     const fronted = text.match(/^(?:请|帮我)?[把将](.*)$/s)
     if (fronted) {
       const request = fronted[1].match(/^(.+?)(?:告诉我|发给我)[吧吗。！？!?]*$/u)
       if (!request) return
       text = request[1].trim()
+    }
+    const rest = topic && normalized.startsWith(normalize(topic)) ? normalized.slice(topic.length) : normalized
+    const meeting = rest.match(/^(?:那(?:么)?)?(?:我们|咱们)?(在?哪[里儿]?|在何处|几点|什么时候)(?:集合|见面|见|碰头)(?:呢|吗)?\??$/u)
+    if (meeting) {
+      const key = /几点|什么时候/.test(meeting[1]) ? '集合时间' : '集合地点'
+      const name = topic ?? previous?.topic
+      return privateLookup(name ? name + ' ' + key : key, name)
     }
     if (topic) {
       const name = normalize(topic)
@@ -118,12 +142,14 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
         return privateLookup(fieldQuestion(text) ?? text, topic)
       return
     }
+    if (previous && /^(?:那)?(?:改到哪[里儿]?了?|刚才说的是哪个门|几点)(?:呢)?[？?]?$/.test(text))
+      return privateLookup(text.includes('几点') ? previous.topic + ' 集合时间' : previous.query, previous.topic)
     if (previous && followsLocalTopic(text)) {
       const follow = text.replace(/^那(?:么)?/, '').replace(/呢[？?]?$/, '')
       const query = /^(?:现在|目前|当前)?$/.test(follow) ? previous.query : previous.topic + ' ' + follow
       return privateLookup(query, previous.topic)
     }
-    if (!fronted && fresh(text)) return online(text, signal, false)
+    if (!fronted && fresh(text)) return online(text, signal, false, role)
     const key = fieldQuestion(text)
     if (key && (knowledge?.directory || forum || library?.list(owner).length)) return privateLookup(key)
   }

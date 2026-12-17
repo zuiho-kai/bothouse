@@ -2,7 +2,11 @@ import { field, UserError } from './input.mjs'
 import { pendingFacts, mentionsKey, mentionsValue } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
-import { citations, transforming } from './knowledge/lookup.mjs'
+import { citations, refersToReply, transforming } from './knowledge/lookup.mjs'
+
+function localFact(fact) {
+  return { source:'fact', fact:fact.key, version:fact.version, sent:false, reused:false }
+}
 
 export function createConversation({ home, memory, work, lookup, library, forum, town, hive, generate, now = Date.now }) {
   const localTopics = new Map()
@@ -93,42 +97,50 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       }
 
       const persona = '你在小屋里扮演' + actor.name + '。' + actor.description + ' 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。'
-      const search = !rewrite && await lookup(owner, text, signal, priorTopic)
+      const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
+      const drink = drinkQuestion(text, now)
+      const snapshot = home.version(owner)
+      const search = !followUp && !drink && await lookup(owner, text, signal, priorTopic, role)
       if (search) {
         const { items, raw, label, focus } = search
         if (focus) localTopics.set(thread, focus)
-        if (!items.length) {
-          trace = {mode:'miss',label,pieces:[]}
-          return answer(label + '中没有匹配内容，我暂时无法核实。')
-        }
         // Each current-state answer uses one fresh snapshot. Never replay a stale
         // snippet through conversation history or promote it to a lasting fact.
-        const sent = !raw && !!model
-        const signature = focus && sent && JSON.stringify([engine, actor.description, text, items])
+        const sent = items.length > 0 && !raw && !!model
+        const signature = focus && sent && JSON.stringify([engine, persona, text, items])
         const reuse = signature && priorTopic?.signature===signature
-        const result = !sent ? items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
-          : reuse ? priorTopic.result : await generate(model, { text, persona, sources: items, signal })
+        let result
+        if (!items.length) result = search.expired ? '这条论坛结论已过期，请重新核实。'
+          : label + '中没有匹配内容，我暂时无法核实。'
+        else if (!sent) result = items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
+        else result = reuse ? priorTopic.result : await generate(model, { text, persona, sources: items, signal })
+        // A confirmation can supersede an in-flight answer without changing the source file.
+        if (focus && sent && items[0].source !== 'forum' && home.version(owner) !== snapshot &&
+            (await forum.evidence(owner, focus.query)).length)
+          return answer('论坛刚确认了新的结论。我已丢弃旧回答，请重新查询。')
         if (items.some(item=>item.source==='library' && !library.isCurrent(owner,item)))
           return answer('刚才查到的资料已更新或移除。我已丢弃旧回答，请重新查询。')
         if (items.some(item=>item.source==='forum' && !forum.isCurrent(owner,item)))
           return answer('刚才引用的论坛结论已更新或过期。我已丢弃旧回答，请重新查询。')
         if (signature) localTopics.set(thread,{...focus,signature,result})
-        trace = {label,mode:reuse?'reuse':sent?'model':'local',engine:sent?engine:undefined,
+        trace = {label,mode:!items.length?'miss':reuse?'reuse':sent?'model':'local',engine:sent?engine:undefined,
           pieces:items.map((item,i)=>({...item,index:i,sent:!!(sent && !reuse),
             cited:!!(sent && result.includes('['+(i+1)+']'))}))}
         // A private agreement is a distinct source. Never re-inject an old value
         // into the source-only model call or quietly overwrite the agreement.
-        const notes = focus && !raw ? memory.recall(owner,role,focus.query)
-          .filter(f=>mentionsKey(focus.query,f.key) && !items.every(item=>mentionsValue(item.text,f.value))) : []
-        const extra = notes.length ? '\n\n另有个人约定，请对照核实。\n' +
-          notes.map(f=>f.key + ' · ' + f.value + '（v' + f.version + '）').join('\n') : ''
-        return answer(result + extra + '\n\n' + label + '\n' + citations(items), false, items)
+        if (focus && !raw && !rewrite) {
+          used = memory.recall(owner,role,focus.query)
+            .filter(f=>mentionsKey(focus.query,f.key) && (!items.length || !items.every(item=>mentionsValue(item.text,f.value))))
+          trace.pieces.push(...used.map(localFact))
+        }
+        const extra = used.length ? '\n\n另有个人约定，请对照核实。\n' +
+          used.map(f=>f.key + ' · ' + f.value + '（v' + f.version + '）').join('\n') : ''
+        const references = items.length ? '\n\n' + label + '\n' + citations(items) : ''
+        return answer(result + extra + references, false, items)
       }
 
       const explicit = text.startsWith('/查 ')
       const query = explicit ? text.slice(3).trim() : text
-      const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
-      const drink = drinkQuestion(text, now)
       if (followUp) {
         used = memory.recall(owner, role, '', { keys: home.lastKeys(owner, role) })
       } else if (explicit) {
@@ -143,6 +155,8 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         used = memory.recall(owner, role, query, { ignoreAlias: '喝什么' })
       }
       const factText = () => used.map(f => f.key + ' · ' + f.value).join('\n')
+      if (used.length && (explicit || drink || followUp || !model))
+        trace = {mode:'local',label:'个人约定',pieces:used.map(localFact)}
       if (explicit || drink || followUp) return answer(factText() || '我没有找到相关约定。你可以告诉我“/记住 主题=内容”。')
       if (!model) {
         if (used.length) return answer('我记得我们有这个约定。\n' + factText())
@@ -152,7 +166,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       }
 
       // Only evidence still visible inside the bounded history counts as delivered.
-      const previous = home.history(owner, role)
+      const previous = rewrite && !refersToReply.test(text) ? [] : home.history(owner, role)
       const epoch = home.epoch(owner, role)
       const facts = pendingFacts(used,previous)
       const reply = await generate(model, { persona, text, history: previous, facts, signal })

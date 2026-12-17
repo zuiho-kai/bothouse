@@ -30,7 +30,7 @@ export function createKnowledge(db, { now, profiles, home, work, memory, town, f
     profile.search = {...profile.search}
     const choice = choices.get(owner)
     if (choice) select(owner,!!choice.automatic)
-    lookups.set(owner,createLookup(profile,web,{library,forum,owner,publicSearch}))
+    lookups.set(owner,createLookup(profile,web,{library,forum,owner,publicSearch,memory}))
   }
   const explore = createExplore({home,work,memory,town,library,forum,
     searchWeb(owner,query,signal) {

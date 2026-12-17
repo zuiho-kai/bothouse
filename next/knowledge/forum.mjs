@@ -54,6 +54,9 @@ export function createForum(db, now = Date.now) {
     WHERE c.owner = ? AND c.superseded_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)`
   const current = db.prepare('SELECT revision' + active + ' AND post_id = ?')
   const confirmed = db.prepare('SELECT c.post_id AS id, p.topic, c.text, c.revision, c.created_at AS updatedAt' + active)
+  const expired = db.prepare(`SELECT p.topic AS id, p.topic || '.txt' AS file, c.text, c.expires_at AS updatedAt
+    FROM forum_conclusions c JOIN forum_posts p ON p.id = c.post_id
+    WHERE c.owner = ? AND c.superseded_at IS NULL AND c.expires_at <= ?`)
   const topicMatch = db.prepare(`
     SELECT topic FROM forum_posts WHERE owner = ? AND instr(?, topic_key) ORDER BY length(topic_key) DESC LIMIT 1
   `)
@@ -134,6 +137,13 @@ export function createForum(db, now = Date.now) {
     },
     isCurrent(owner, { postId, revision }) {
       return current.get(owner, now(), postId)?.revision === revision
+    },
+    // Check the same field, not just the topic. Expired text never becomes evidence.
+    async expiredTopic(owner, query) {
+      const [hit] = await lookup(query, expired.all(owner, now()).map(row => ({
+        ...row, text: row.text.replace(/\s+/g, ' '),
+      })))
+      return hit?.id
     },
     async evidence(owner, query) {
       // The search corpus contains no titles, drafts, replies or retired versions.

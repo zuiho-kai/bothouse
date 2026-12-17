@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import test from 'node:test'
+import { compose } from '../app.mjs'
+import { buildMessages } from '../adapters/models.mjs'
+
+const place = '海风影展的集合地点是什么？'
+
+async function house(t, beforeReply) {
+  const db = new DatabaseSync(':memory:')
+  const calls = [], queries = []
+  const profile = id => ({ webToken: 'synthetic-test-owner-' + id, defaultModel: 'stub',
+    models: { stub: {} }, search: { baseUrl: 'https://search.invalid', auto: true } })
+  const app = await compose(db, { life: false, users: { a: profile('a'), b: profile('b') } }, {
+    async generate(_, input) {
+      calls.push(buildMessages(input))
+      if (beforeReply) await beforeReply()
+      if (input.sources) return input.sources[0].text + ' [1]'
+      return input.facts?.[0]?.value ?? '普通回答'
+    },
+    async fetchImpl(url) {
+      queries.push(new URL(url).searchParams.get('q'))
+      return Response.json({ results: [{ title: '公开资料', url: 'https://example.invalid/', content: '搜索摘要' }] })
+    },
+  })
+  t.after(async () => { await app.stop(); db.close() })
+  const ask = async (text, role = 'gpt', owner = 'a', direct = false) => {
+    await app.handle(owner, 'chat', { text, role, direct })
+    return app.state(owner, role).messages.at(-1)
+  }
+  const save = (location = '东门售票处') => app.handle('a', 'save-document', {
+    name: '出行.md', topic: '海风影展', text: '# 海风影展\n集合地点是' + location + '。\n集合时间是九点。',
+  })
+  const forum = body => app.handle('a', 'forum', body)
+  return { app, ask, save, forum, calls, queries }
+}
+
+test('automatic search keeps refusal, private terms and personal clauses local, including a time inside a key', async t => {
+  const { app, ask, calls, queries, save } = await house(t)
+  await save()
+  await ask('/记住 青鹭计划价格=3900元')
+  await ask('/记住 住址=蓝杉苑8栋')
+  for (const text of ['只在本地查今天美元汇率是多少？', '不要搜索今天美元汇率是多少？', '不联网查今天美元汇率是多少？',
+    '请不要在网上查青鹭计划最新价格是多少？', '青鹭计划今天的价格是多少？', '青鹭计划的最新价格是多少？',
+    '蓝杉苑8栋明天会下雨吗？', '我住在蓝杉苑8栋，明天会下雨吗？', '海风 影展的最新价格是多少？']) {
+    await ask(text)
+    assert.deepEqual(queries, [], text)
+  }
+  assert.equal(calls.length, 0)
+  const q = '今天美元汇率是多少？'
+  await ask(q)
+  assert.deepEqual(queries, [q])
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /青鹭|海风|蓝杉/)
+  await app.handle('a', 'search-auto', { enabled: false })
+  await ask('今天美元汇率是多少？')
+  await ask('/搜索 公开关键词')
+  assert.deepEqual(queries, [q, '公开关键词'])
+  assert.equal(calls.length, 1)
+})
+
+test('the next question reopens the right field, and only identical current evidence reuses the answer', async t => {
+  const { ask, save, calls } = await house(t)
+  await save()
+  const first = await ask(place)
+  assert.equal(first.trace.mode, 'model')
+  assert.equal(first.trace.pieces[0].line, 2)
+  assert.equal(first.trace.pieces[0].cited, true)
+  assert.equal(first.trace.pieces[0].sent, true)
+  const second = await ask(place)
+  assert.equal(second.trace.mode, 'reuse')
+  assert.equal(second.trace.pieces[0].sent, false)
+  assert.equal(second.trace.pieces[0].cited, true)
+  assert.equal(calls.length, 1)
+  await save('南门')
+  assert.match((await ask(place)).text, /南门/)
+  assert.equal(calls.length, 2)
+  for (const q of ['海风影展在哪里集合？', '我们在哪集合？', '改到哪里了？'])
+    assert.match((await ask(q)).text, /南门/, q)
+  for (const q of ['那几点见？', '海风影展几点集合？', '我们什么时候集合？'])
+    assert.match((await ask(q)).text, /九点/, q)
+  assert.doesNotMatch(JSON.stringify(calls.slice(1)), /东门/)
+})
+
+test('a missing field still shows the current personal version locally and does not cross residents or owners', async t => {
+  const { ask, save, calls } = await house(t)
+  await save()
+  await ask('/记住 海风影展联系人=小甲')
+  const q = '海风影展的联系人是谁？'
+  const original = await ask(q)
+  assert.match(original.text, /个人约定.*\n海风影展联系人.*小甲/)
+  assert.deepEqual(original.evidence, [{ key: '海风影展联系人', version: 1 }])
+  assert.deepEqual(original.trace.pieces, [
+    { source: 'fact', fact: '海风影展联系人', version: 1, sent: false, reused: false },
+  ])
+  assert.match((await ask('上次的约定呢？')).text, /小甲/)
+  await ask('把海风影展联系人改成小乙')
+  const updated = await ask(q)
+  assert.match(updated.text, /小乙（v2）/)
+  assert.doesNotMatch(updated.text, /小甲/)
+  assert.doesNotMatch((await ask(q, 'claude')).text, /小甲|小乙/)
+  await ask('/忘记 海风影展联系人')
+  assert.equal((await ask(q)).trace.pieces.length, 0)
+  assert.equal(calls.length, 0)
+  await ask(q, 'gpt', 'b')
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /小甲|小乙|东门/)
+})
+
+test('confirmed corrections are shared, an expired field cannot silently bring back an older note', async t => {
+  const { ask, save, calls, forum } = await house(t)
+  await ask('/记住 海风影展集合地点=西门')
+  await ask(place)
+  assert.match(JSON.stringify(calls.at(-1)), /西门/)
+  await save()
+  const { id } = await forum({ op: 'post', title: '新安排', topic: '海风影展', text: '未核实的中庭' })
+  await forum({ op: 'confirm', id, text: '集合地点是北门大厅。' })
+  const confirmed = await ask(place)
+  assert.match(confirmed.text, /北门大厅[\s\S]*西门/)
+  assert.deepEqual(confirmed.trace.pieces.map(p => [p.source, p.sent]), [['forum', true], ['fact', false]])
+  assert.equal(confirmed.trace.pieces[0].revision, 1)
+  await ask('把刚才的集合地点翻译成英文')
+  assert.match(JSON.stringify(calls.at(-1)), /北门大厅/)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /西门|中庭|东门/)
+  await forum({ op: 'correct', id, text: '集合地点是南门。' })
+  const revised = await ask(place, 'claude')
+  assert.equal(revised.trace.pieces[0].revision, 2)
+  assert.doesNotMatch(revised.text, /西门|北门|东门/)
+  assert.match(revised.text, /南门/)
+  await forum({ op: 'expire', id })
+  const count = calls.length
+  for (const q of [place, '我们在哪里集合？', '/论坛 海风影展 集合地点']) {
+    const expired = await ask(q, 'claude')
+    assert.match(expired.text, /过期/)
+    assert.doesNotMatch(expired.text, /西门|东门|南门|北门|中庭/)
+    assert.deepEqual(expired.trace.pieces, [])
+  }
+  assert.match((await ask('/资料 海风影展 集合地点')).text, /东门/)
+  assert.equal(calls.length, count)
+  assert.match((await ask('海风影展的集合时间是几点？')).text, /九点/)
+})
+
+test('a group name can begin with an editing verb, while a quoted rewrite and direct input stay single turns', async t => {
+  const { ask, calls, queries, save } = await house(t)
+  await save()
+  await ask('开个校对群，让 stub 讨论海风影展')
+  const status = await ask('校对群进度如何？')
+  assert.match(status.text, /校对/)
+  assert.ok(status.group)
+  assert.equal(calls.length, 0)
+  await ask('/记住 安静约定=合成门卡号')
+  await ask('安静约定是什么？')
+  assert.match(JSON.stringify(calls.at(-1)), /合成门卡号/)
+  for (const q of ['翻译“校对群进度如何？”', '把海风影展的集合地点翻译成英文', '今天美元汇率是多少？请翻译成英文。']) {
+    const before = calls.length
+    await ask(q)
+    assert.equal(calls.length, before + 1)
+    assert.doesNotMatch(JSON.stringify(calls.at(-1)), /东门|九点|搜索摘要|合成门卡号/)
+  }
+  const text = '  海风影展的集合地点是什么？\n'
+  await ask(text, 'gpt', 'a', true)
+  assert.deepEqual(calls.at(-1), [{ role: 'user', content: text }])
+  assert.deepEqual(queries, [])
+})
+
+test('new, corrected and expired conclusions invalidate the source answer already in flight', async t => {
+  let change
+  const { ask, save, forum, calls } = await house(t, () => forum(change))
+  await save()
+  const { id } = await forum({ op: 'post', title: '新安排', topic: '海风影展', text: '等待核实' })
+  for (change of [{ op: 'confirm', id, text: '集合地点是北门。' },
+    { op: 'correct', id, text: '集合地点是南门。' }, { op: 'expire', id }]) {
+    const response = await ask(place)
+    assert.match(response.text, /丢弃旧回答/)
+    assert.doesNotMatch(response.text, /东门|北门|南门/)
+    assert.equal(response.trace, undefined)
+  }
+  assert.equal(calls.length, 3)
+})
