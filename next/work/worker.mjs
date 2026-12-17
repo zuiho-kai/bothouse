@@ -1,13 +1,22 @@
 import { execFile } from 'node:child_process'
-import { readdir, readFile } from 'node:fs/promises'
+import { readdir, readFile, realpath } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import { pairedArgs, workingDirectory } from './worker-workspace.mjs'
 import { receiptText } from './receipt.mjs'
 
 export async function execute(job, config, signal) {
   signal?.throwIfAborted()
-  const { workspace, actions = {}, models = {} } = config
+  const { actions = {}, models = {} } = config
+  const edit = job.input?.edit === true
+  if (edit && (job.kind !== 'model' || !config.paired || !config.editable))
+    throw new Error('这台电脑没有授权编辑。请在执行端使用 --allow-edits 重新配对并选择 CLI。')
+  // Pairing records a canonical root. A replacement link cannot change that grant.
+  if (config.paired && await realpath(config.workspace).catch(() => null) !== config.workspace)
+    throw new Error('本机授权目录已变化，请核对后重新配对')
+  const specified = job.input?.workspace !== undefined
+  const workspace = specified ? await workingDirectory(config.workspace, job.input.workspace) : config.workspace
   if (job.kind === 'inventory') {
     const files = []
     let folders = 0
@@ -45,32 +54,46 @@ export async function execute(job, config, signal) {
     const text = job.input?.text
     if (typeof text !== 'string' || !text.trim()) throw new Error('请提供模型输入')
     const { generate } = await import('../adapters/models.mjs')
-    return generate({ cwd: workspace, ...models[job.model] }, { ...job.input, text, signal })
+    const model = { cwd: workspace, ...models[job.model] }
+    if (specified && model.type === 'cli') model.cwd = workspace
+    if (edit) {
+      if (model.type !== 'cli') throw new Error('这项模型不支持工作区编辑。')
+      model.args = pairedArgs(job.model, true)
+    }
+    return generate(model, { ...job.input, text, signal })
   }
   throw new Error('不支持此类任务')
 }
 
-function connect(url, token) {
+function connect(url, token, measure) {
+  let latencyMs
   let offline = false
   const networkErrors = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH',
     'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_SOCKET'])
   return async function post(route, body, signal) {
     try {
+      const started = performance.now()
       const response = await fetch(new URL('/worker/' + route, url), {
         method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(4500)]),
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(measure && latencyMs != null ? { ...body, latencyMs } : body),
       })
       if (response.ok) {
         const data = await response.json()
+        // New paired workers report the previous complete round trip. Legacy hubs
+        // see precisely the original request unless they opt in on a claim.
+        if (data.measureLatency) measure = true
+        latencyMs = Math.round(performance.now() - started)
         if (offline) console.error('已重新连接小屋。')
         offline = false
         return data
       }
+      latencyMs = undefined
       await response.body?.cancel()
       if (response.status < 500 && ![408, 429].includes(response.status))
         throw new Error(`worker ${route} HTTP ${response.status}`)
     } catch (error) {
+      latencyMs = undefined
       if (signal.aborted || (error.name !== 'TimeoutError' && !networkErrors.has(error.cause?.code))) throw error
     }
     // Resume polling only. A missing response cannot tell us whether a job already ran.
@@ -115,27 +138,40 @@ async function work(post, config, signal, foreground = false) {
   }
 }
 
-if (import.meta.main) {
+export async function runWorker(file, url) {
+  const config = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''))
+  if (!config.token || !config.workspace) throw new Error('请在 worker 配置中填写 token 和 workspace')
+  if (config.paired && url && url !== config.url) throw new Error('已配对的电脑请使用原服务地址')
+  url ??= config.url
+  if (!url) throw new Error('请通过 --url 指定小屋地址')
+  config.configFile = resolve(file)
+  const parallel = config.parallel ?? 1
+  if (!Number.isSafeInteger(parallel) || parallel < 1 || parallel > 16) throw new Error('parallel 需要设置为 1 至 16 的整数')
   const stop = new AbortController()
-  process.once('SIGINT', () => stop.abort())
-  process.once('SIGTERM', () => stop.abort())
+  const close = () => stop.abort()
+  process.once('SIGINT', close)
+  process.once('SIGTERM', close)
   try {
-    const { values } = parseArgs({ options: { url: { type: 'string' }, config: { type: 'string' } } })
-    if (!values.url || !values.config) throw new Error('用法：node next/work/worker.mjs --url URL --config FILE')
-    const config = JSON.parse((await readFile(values.config, 'utf8')).replace(/^\uFEFF/, ''))
-    if (!config.token || !config.workspace) throw new Error('请在 worker 配置中填写 token 和 workspace')
-    config.configFile = resolve(values.config)
-    const parallel = config.parallel ?? 1
-    if (!Number.isSafeInteger(parallel) || parallel < 1 || parallel > 16) throw new Error('parallel 需要设置为 1 至 16 的整数')
-    const post = connect(values.url, config.token)
+    const post = connect(url, config.token, !!config.paired)
     const lanes = Array.from({ length: parallel }, () => work(post, config, stop.signal))
     if (Object.keys(config.models ?? {}).length) lanes.push(work(post, config, stop.signal, true))
     await Promise.all(lanes)
   } catch (error) {
-    if (!stop.signal.aborted) {
-      console.error(error instanceof SyntaxError ? 'worker 配置或服务响应不是有效 JSON' : error.message)
-      process.exitCode = 1
-      stop.abort()
-    }
+    if (!stop.signal.aborted) throw error
+  } finally {
+    stop.abort()
+    process.off('SIGINT', close)
+    process.off('SIGTERM', close)
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const { values } = parseArgs({ options: { url: { type: 'string' }, config: { type: 'string' } } })
+    if (!values.config) throw new Error('用法：node next/work/worker.mjs [--url URL] --config FILE')
+    await runWorker(values.config, values.url)
+  } catch (error) {
+    console.error(error instanceof SyntaxError ? 'worker 配置或服务响应不是有效 JSON' : error.message)
+    process.exitCode = 1
   }
 }

@@ -1,8 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { UserError } from './input.mjs'
 
 const examples = fileURLToPath(new URL('./examples/', import.meta.url))
+
+export const workerDigest = token => createHash('sha256').update(token).digest('hex')
 
 export function access(config) {
   const sessions = new Map()
@@ -27,11 +29,12 @@ export function access(config) {
     if (users.length > 1 && (user.workspace || Object.keys(user.actions || {}).length ||
         Object.values(profile.models).some(m => m.type === 'cli')))
       throw new Error('多人共用服务时，个人工作目录、CLI 和动作请配置在各自的 worker 上')
+    profile.devices = { ...profile.devices }
     profiles.set(owner, profile)
     profile.chatModels = new Map(Object.entries(profile.models))
     for (const [device, settings] of Object.entries(profile.devices)) {
       if (['local','clock'].includes(device)) throw new Error('设备名 local 与 clock 已保留')
-      workers.set(unique(settings.token), { owner, device })
+      workers.set(workerDigest(unique(settings.token)), { owner, device })
       for (const model of settings.models ?? []) {
         const key = device + '/' + model
         if (profile.chatModels.has(key)) throw new Error('模型名称重复，请调整设备名或模型名')
@@ -66,9 +69,25 @@ export function access(config) {
       return owner
     },
     worker(req) {
-      const binding = workers.get(bearer(req))
+      const binding = workers.get(workerDigest(bearer(req) ?? ''))
       if (!binding) throw new UserError('设备尚未绑定', 401)
       return binding
+    },
+    linkWorker(owner, device, digest, settings) {
+      const profile = profiles.get(owner)
+      if (!profile || Object.hasOwn(profile.devices, device) || workers.has(digest) ||
+          settings.models.some(m => profile.chatModels.has(device + '/' + m)))
+        throw new UserError('设备或模型名称冲突，请重新配对', 409)
+      workers.set(digest, { owner, device })
+      profile.devices[device] = settings
+      for (const model of settings.models)
+        profile.chatModels.set(device + '/' + model, { type: 'device', device, model, owner })
+    },
+    unlinkWorker(owner, device, digest) {
+      const profile = profiles.get(owner)
+      workers.delete(digest)
+      for (const model of profile.devices[device].models) profile.chatModels.delete(device + '/' + model)
+      delete profile.devices[device]
     },
     checkOnebot(req) {
       const token = config.im?.onebot?.inboundToken
