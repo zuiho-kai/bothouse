@@ -42,18 +42,29 @@ function runCli({ command, args = [], cwd }, messages, signal) {
   })
 }
 
-async function chat({ baseUrl, model, apiKeyEnv }, messages, signal) {
+async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey }, messages, signal) {
   if (!baseUrl || !model) throw new Error('请设置模型的 baseUrl 和 model')
-  const key = apiKeyEnv && process.env[apiKeyEnv]
+  const key = sessionKey ? sessionKey() : apiKeyEnv && process.env[apiKeyEnv]
   if (apiKeyEnv && !key) throw new Error('模型密钥环境变量未设置')
   const headers = { 'Content-Type': 'application/json' }
-  if (key) headers.Authorization = `Bearer ${key}`
+  const anthropic = type === 'anthropic'
+  const payload = { model, messages }
+  if (anthropic) {
+    if (!key) throw new Error('Claude 需要 API 密钥')
+    headers['anthropic-version'] = '2023-06-01'
+    headers['x-api-key'] = key
+    payload.max_tokens = 2048
+    if (messages[0].role === 'system') {
+      payload.system = messages[0].content
+      payload.messages = messages.slice(1)
+    }
+  } else if (key) headers.Authorization = `Bearer ${key}`
 
   let response
   try {
-    response = await fetch(baseUrl.replace(/\/+$/, '') + '/chat/completions', {
+    response = await fetch(baseUrl.replace(/\/+$/, '') + (anthropic ? '/messages' : '/chat/completions'), {
       method: 'POST', headers, signal, redirect: 'error',
-      body: JSON.stringify({ model, messages }),
+      body: JSON.stringify(payload),
     })
   } catch {
     signal.throwIfAborted()
@@ -70,7 +81,9 @@ async function chat({ baseUrl, model, apiKeyEnv }, messages, signal) {
     signal.throwIfAborted()
     throw new Error('模型服务未返回有效 JSON')
   }
-  const content = data?.choices?.[0]?.message?.content
+  const content = anthropic
+    ? Array.isArray(data?.content) && data.content.filter(part => part?.type === 'text').map(part => part.text).join('\n')
+    : data?.choices?.[0]?.message?.content
   return key && typeof content === 'string' ? content.replaceAll(key, '[已隐藏]') : content
 }
 
@@ -81,7 +94,7 @@ export async function generate(config, input) {
   const messages = buildMessages(input)
   let reply
   if (config.type === 'cli') reply = await runCli(config, messages, signal)
-  else if (config.type === 'chat') reply = await chat(config, messages, signal)
+  else if (config.type === 'chat' || config.type === 'anthropic') reply = await chat(config, messages, signal)
   else throw new Error('不支持的模型类型')
   if (typeof reply !== 'string' || !reply.trim()) throw new Error('模型未返回文本')
   return reply.trim()

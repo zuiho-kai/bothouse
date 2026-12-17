@@ -1,0 +1,83 @@
+.eng-scroll {
+  --eng-ink:#163e34; --eng-text:#506961; --eng-line:#dcded4; --eng-amber:#84530c;
+  width:100%; height:100%; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain;
+  color:var(--eng-ink); background:#f8f7f1; container-type:inline-size;
+  font:14px/1.58 "Segoe UI","Microsoft YaHei",sans-serif;
+}
+.eng-scroll *, .eng-scroll *::before, .eng-scroll *::after { box-sizing:border-box; min-width:0 }
+.eng-scroll [hidden] { display:none!important }
+.eng-layout {
+  display:grid; grid-template-columns:minmax(0,1.2fr) minmax(320px,1fr); align-items:start;
+  gap:20px; max-width:1160px; margin:auto; padding:clamp(20px,4cqw,48px);
+}
+.eng-layout :is(h1,h2,p,small) { margin:0; color:inherit; overflow-wrap:anywhere }
+.eng-layout h1 { font-size:clamp(24px,3cqw,33px); line-height:1.25; font-weight:680 }
+.eng-layout h2 { font-size:18px; line-height:1.35; font-weight:650; margin-right:94px }
+.eng-layout :is(header,.eng-active,.eng-status) { grid-column:1/-1 }
+.eng-layout header { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px 16px }
+.eng-layout p,.eng-layout small { color:var(--eng-text); font-size:13px }
+.eng-layout button {
+  display:inline-flex; align-items:center; justify-content:center; font:inherit; font-size:13px; line-height:1.45;
+  border-radius:9px; min-height:36px; padding:7px 12px; border:1px solid #cdd9d0; background:#fffefa;
+  white-space:normal; cursor:pointer; color:var(--eng-ink); text-align:center;
+}
+.eng-layout button:hover { background:#edf3eb }
+.eng-layout :is(input,select,button):focus-visible { outline:3px solid #aa731c; outline-offset:3px }
+.eng-layout button:disabled,.eng-scroll[aria-busy=true] button { opacity:.57; pointer-events:none }
+.eng-active {
+  display:flex; align-items:center; gap:10px 16px; flex-wrap:wrap; padding:18px 24px; border-radius:16px;
+  color:#fcfcf5; background:#18483c;
+}
+.eng-active small { display:inline-flex; align-items:center; gap:10px; color:#e3eee7; font-size:13px }
+.eng-active small::before { content:""; width:8px; height:8px; background:#f0b94b; border-radius:50% }
+.eng-active strong { overflow-wrap:anywhere; font-size:17px; font-weight:600 }
+.eng-active :is(button,span) { margin-left:auto; color:#fbfcf6; font-size:13px }
+.eng-active button { background:transparent; border-color:#72998d }
+.eng-active button:hover { background:#275c4e }
+.eng-stack { display:grid; gap:20px }
+.eng-panel { background:#fffefa; border:1px solid var(--eng-line); border-radius:16px; padding:23px; position:relative }
+.eng-panel h2+p { margin-top:8px; padding-bottom:18px; border-bottom:1px solid #e7e9e0 }
+.eng-panel .eng-empty { padding-top:18px }
+.eng-panel .eng-rescan { position:absolute; top:17px; right:21px }
+.eng-row { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; padding:19px 0 }
+.eng-row + .eng-row { border-top:1px solid #e8ebe2 }
+.eng-row:last-child { padding-bottom:0 }
+.eng-text { flex:1 1 178px; overflow-wrap:anywhere }
+.eng-text strong { font-size:15px; font-weight:630 }
+.eng-text small { display:block; margin-top:5px }
+.eng-badge { display:inline-block; font-size:11px; background:#f9efd9; color:var(--eng-amber); border-radius:6px; padding:2px 7px; margin-left:8px }
+.eng-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px }
+.eng-actions .eng-remove { color:#934533; border-color:transparent; padding-inline:6px }
+.eng-actions .eng-remove:hover { background:#fbefe9 }
+.eng-panel form { display:grid; gap:15px; margin-top:19px }
+.eng-panel label { display:flex; flex-direction:column; align-items:stretch; gap:6px; font-size:13px; font-weight:550; color:var(--eng-ink) }
+.eng-panel :is(input:not([type=checkbox]),select) {
+  display:block; width:100%; background:white; color:var(--eng-ink); font:400 14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;
+  padding:10px 12px; border:1px solid #cdd5ca; border-radius:9px; min-height:43px;
+}
+.eng-panel input::placeholder { color:#74837d }
+.eng-panel .eng-check { flex-direction:row-reverse; justify-content:flex-end; align-items:center; gap:9px; cursor:pointer }
+.eng-check input { margin:0; width:17px; height:17px; accent-color:var(--eng-ink) }
+.eng-panel button.eng-submit { color:white; background:#18483c; border-color:#18483c; min-height:45px; font-size:15px }
+.eng-panel button.eng-submit:hover { background:#256451 }
+.eng-panel .eng-note { color:var(--eng-amber); padding:11px 13px; background:#fbf3df; border-radius:9px; font-size:12px }
+.eng-layout .eng-status:empty { display:none }
+.eng-layout .eng-status { padding:10px 14px; background:#e9f0e4; color:#205544; border-radius:9px }
+.eng-layout .eng-error { color:#913a24; background:#fbebe2 }
+@container (max-width:760px) {
+  .eng-layout { grid-template-columns:minmax(0,1fr); padding:18px; gap:14px }
+  .eng-panel { padding:18px }
+  .eng-panel .eng-rescan { top:12px; right:15px }
+  .eng-stack { gap:14px }
+  .eng-active { padding:15px 18px; gap:7px 10px }
+  .eng-active :is(button,span) { margin-left:0 }
+  .eng-actions button { min-height:40px }
+  .eng-panel :is(input:not([type=checkbox]),select) { font-size:16px }
+}
+@container (max-width:380px) {
+  .eng-layout { padding:12px }
+  .eng-panel { padding:15px }
+  .eng-active { align-items:start; flex-direction:column }
+  .eng-actions { gap:5px }
+  .eng-actions button { padding-inline:8px }
+}
