@@ -171,7 +171,8 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
   }
 
   return {
-    change, get, accept, tick, list: queue.personalList, findByPrefix: queue.findByPrefix, activeTargets: queue.activeTargets,
+    change, get, accept, tick, list: queue.personalList, findByPrefix: queue.findByPrefix,
+    activeTargets: queue.activeTargets, resultTargets: queue.resultTargets,
     // Group routing supplies a deterministic execution ID and bounded worker scope.
     // The regular /jobs endpoint cannot set either the scope or a write grant.
     schedule(owner, role, { id, source, model, text, workspace, edit, device }) {

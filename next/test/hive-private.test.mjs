@@ -192,3 +192,33 @@ test('unlink clears a paired default without changing another owner or moving ol
   assert.notEqual(replacement.device, first.device)
   assert.equal(await replacement.claim(), null)
 })
+
+test('a natural receipt question selects one ordinary task in the current role or asks for its number', async t => {
+  const { a, b } = await house(t)
+  const submit = (client, role, text) => client.api('jobs', { role, text, kind: 'model', model: 'desk/writer' })
+  assert.match(await a.chat('任务结果呢？'), /没有后台任务/)
+  const first = await submit(a, 'claude', '核对路程')
+  assert.match(await a.chat('刚才的任务结果是什么？'), /等待中/)
+  await a.finish(await a.claim(), '甲路线回执')
+  await submit(a, 'gpt', '其他角色的任务')
+  await a.finish(await a.claim(), '其他角色回执')
+  await submit(b, 'claude', '另一人的任务')
+  await b.finish(await b.claim(), '乙路线回执')
+  const writer = (await a.state()).hive.agents.find(agent => agent.name === 'writer').id
+  const { id } = await a.hive('create', { members: [writer] })
+  await a.hive('message', { id, to: writer, private: true, text: '单独传话' })
+  await a.finish(await a.claim(), '蜂巢私信答复')
+  await a.api('jobs', { role: 'claude', kind: 'reminder', text: '休息', readyAt: Date.now() + 60000 })
+  for (const question of ['刚才的任务结果是什么？', '任务结果呢？', '刚才任务的回执是什么？', '刚才的任务回执呢？']) {
+    const answer = await a.chat(question)
+    assert.match(answer, /已返回，待核实[\s\S]*甲路线回执/)
+    assert.doesNotMatch(answer, /蜂巢私信|其他角色|乙路线|休息/)
+  }
+  assert.doesNotMatch(await a.chat('翻译“任务结果呢？”'), /甲路线回执/)
+  const second = await submit(a, 'claude', '核对车次')
+  await a.finish(await a.claim(), '车次回执')
+  const ambiguous = await a.chat('任务结果呢？')
+  assert.match(ambiguous, /\/结果/)
+  for (const task of [first, second]) assert.ok(ambiguous.includes(task.id.slice(0, 8)))
+  assert.doesNotMatch(ambiguous, /甲路线回执|车次回执|其他角色|单独传话/)
+})

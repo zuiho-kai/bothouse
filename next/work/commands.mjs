@@ -9,7 +9,7 @@ export const instructions = [
   '提醒我明天上午九点半开例会',
   '/提醒 10分钟 回电话',
   '/进度  查看任务编号和进展',
-  '/结果 编号  读取最近一次实际回执',
+  '/结果 编号  读取最近一次实际回执。只有一项时也可以问“刚才的任务结果是什么？”',
   '/改口 编号 新内容  修改模型任务或提醒，也可写“10分钟后提醒我回电话”',
   '只有一项进行中的委托时，也可以说“刚才的任务改为…”或“取消刚才的任务”',
   '单项测试写明了分支时，可说“测试换成 develop”，其余要求保留',
@@ -27,9 +27,16 @@ export const instructions = [
 // Only explicit reminders can create a job without a slash command.
 export function workCommand(work, { owner, role, source, text }, now) {
   if (text === '/帮助') return instructions
+  const progress = jobs => jobs.map(j => [j.id.slice(0, 8), statusText(j), j.title].join(' · ')).join('\n')
   if (text === '/进度' || /^(任务进度|进度呢|后台怎么样了|刚才的任务怎么样了|任务做完了吗|查一下进度|做完了吗|现在进度如何)[？?]?$/.test(text)) {
-    const jobs = work.list(owner, 6)
-    return jobs.map(j => [j.id.slice(0, 8), statusText(j), j.title].join(' · ')).join('\n') || '目前没有委托。'
+    return progress(work.list(owner, 6)) || '目前没有委托。'
+  }
+  const result = job => ['done', 'failed', 'interrupted'].includes(job.status) ? report(job) : statusText(job)
+  if (/^(?:刚才的?)?(?:后台)?(?:任务|委托)的?(?:结果|回执)(?:呢|是什么|出来了吗)?[？?。]?$/u.test(text)) {
+    const jobs = work.resultTargets(owner, role)
+    if (!jobs.length) return '这段对话里还没有后台任务。'
+    if (jobs.length > 1) return '有多项后台任务，请用 /结果 指定编号。\n' + progress(jobs)
+    return result(work.get(owner, jobs[0].id))
   }
   function change(job, cmd, body, revisedTime) {
     if (cmd === '/取消') {
@@ -94,7 +101,7 @@ export function workCommand(work, { owner, role, source, text }, now) {
   if (['/取消', '/改口', '/结果'].includes(cmd)) {
     const job = arg?.length >= 8 && work.findByPrefix(owner, arg)
     if (!job) throw new UserError('请从 /进度 复制要操作的任务编号。')
-    if (cmd === '/结果') return ['done', 'failed', 'interrupted'].includes(job.status) ? report(job) : statusText(job)
+    if (cmd === '/结果') return result(job)
     return change(job, cmd, body)
   }
 
