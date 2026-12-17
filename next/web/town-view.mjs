@@ -1,5 +1,5 @@
-import { button, el } from './forms.mjs'
-import { action, avatar, icon, stamp } from './ui.mjs'
+import { button, el, field, form, options } from './forms.mjs'
+import { action, avatar, icon, stamp, time } from './ui.mjs'
 
 const places = {
   home: { name: '家', x: 46, y: 51, action: 'home', label: '回家', path: 'M3 11 12 3l9 8m-16-2v12h14V9m-9 12v-7h4v7' },
@@ -9,8 +9,25 @@ const places = {
   fish: { name: '钓鱼台', x: 78, y: 68, action: 'fish', label: '开始钓鱼', path: 'M3 12Q10 2 18 12 10 22 3 12Zm15 0 4-5v10zM8 11v.5m3-5 3-3 1 5' },
 }
 const destinations = Object.keys(places)
-const markers = { home: [46, 17], cafe: [11, 28], station: [86, 23], garden: [10, 64], fish: [91, 60] }
+const markers = { home: [46, 15], cafe: [11, 30], station: [88, 26], garden: [10, 64], fish: [91, 56] }
 const sessions = new WeakMap()
+let lighting = localStorage.getItem('bh-town-light') || 'auto'
+
+function lightMap(map) {
+  const hour = new Date().getHours()
+  const night = lighting === 'auto' ? hour < 6 || hour >= 18 : lighting === 'night'
+  const control = map.querySelector('.town-light')
+  control.querySelector('select').value = lighting
+  if (map.dataset.light === (night ? 'night' : 'day')) return
+  map.dataset.light = night ? 'night' : 'day'
+  map.querySelector('.town-land').src = night ? '/art/town-night.webp' : '/art/town.webp'
+  control.firstElementChild.replaceWith(icon(night ? 'moon' : 'sun'))
+}
+
+// The server may have nothing to report at sunrise or sunset.
+setInterval(() => {
+  if (lighting === 'auto') document.querySelectorAll('.town-map').forEach(lightMap)
+}, 60_000)
 
 function wishPlace(wish) {
   return destinations.find(key => places[key].action === wish.action)
@@ -35,9 +52,19 @@ function positioned(node, x, y) {
 function scene({ data, selected, onPerson, onPlace }) {
   const map = el('div', undefined, 'town-map')
   const image = el('img', undefined, 'town-land')
-  image.src = '/art/town.webp'
   image.alt = '小镇地图，家在中央，西边是咖啡馆和花园，东边是车站和钓鱼台'
-  map.append(image)
+  const light = el('label', undefined, 'town-light')
+  const mode = el('select')
+  mode.setAttribute('aria-label', '小镇光景')
+  options(mode, [['auto', '随时间'], ['day', '白天'], ['night', '夜景']])
+  mode.onchange = () => {
+    lighting = mode.value
+    localStorage.setItem('bh-town-light', lighting)
+    document.querySelectorAll('.town-map').forEach(lightMap)
+  }
+  light.append(icon('sun'), mode, icon('down'))
+  map.append(image, light)
+  lightMap(map)
   const active = data.town.residents.find(r => r.id === selected)
   const people = new Map(data.residents.map(person => [person.id, person]))
   for (const place of destinations) {
@@ -46,21 +73,18 @@ function scene({ data, selected, onPerson, onPlace }) {
     if (onPlace) {
       const point = button('', () => onPlace(place), 'town-point')
       point.dataset.place = place
-      point.append(symbol(place), el('span', name))
+      const traveling = place === 'station' && active.activity?.action === 'travel'
+      point.append(symbol(place), el('span', traveling ? '去' + active.activity.destination : name))
       point.setAttribute('aria-label', '查看' + name)
       if (place === 'garden' && active.plant) point.append(el('b', active.plant.ready ? '可收获' : '生长中'))
-      const [px, py] = group.length ? markers[place] : [x, y]
+      const [px, py] = group.length ? markers[place] : place === 'cafe' ? [23, y] : [x, y]
       map.append(positioned(point, px, py))
     }
     if (!group.length) continue
     const first = group.findIndex(r => r.id === selected)
-    const visible = first > 0 && group.length >= 3
+    const visible = first > 0 && group.length > 3
       ? [...group.slice(first), ...group.slice(0, first)] : group
     const slots = visible.slice(0, 3)
-    // Keep the selected figure in the middle of a three-person group.
-    if (first !== -1 && slots.length === 3) {
-      [slots[0], slots[1]] = [slots[1], slots[0]]
-    }
     for (const [index, resident] of slots.entries()) {
       const person = people.get(resident.id)
       const actor = button('', () => onPerson(person.id), 'town-actor')
@@ -75,15 +99,18 @@ function scene({ data, selected, onPerson, onPlace }) {
       actor.title = person.name + ' · ' + caption(resident)
       actor.setAttribute('aria-label', actor.title)
       actor.setAttribute('aria-pressed', String(person.id === selected))
-      const offset = (index - (slots.length - 1) / 2) * (place === 'cafe' ? 6.5 : 8)
-      // Keep even a three-person fishing group on the wooden part of the pier.
+      // Spread people around the front garden. Other groups stay on the
+      // café terrace, platform or pier, clear of the point labels.
+      const offset = (index - (slots.length - 1) / 2) * 8
       const left = place === 'fish' && slots.length === 3 ? 74 : x
-      map.append(positioned(actor, left + offset, y - Math.abs(offset) * .2))
+      const [px, py] = place === 'home' ? [[46, 51], [59, 55], [36, 48]][index]
+        : [left + offset, y - Math.abs(offset) * .2]
+      map.append(positioned(actor, px, py))
     }
     if (visible.length > 3) {
       const more = button('+' + (visible.length - 3), () => onPerson(visible[3].id), 'town-more')
       more.title = visible.slice(3).map(r => r.name).join('、')
-      map.append(positioned(more, x + 14, y + 2))
+      map.append(positioned(more, place === 'home' ? 51 : x + 14, place === 'home' ? 62 : y + 5))
     }
     if (place === 'fish' && group.some(r => r.activity?.action === 'fish'))
       map.append(positioned(el('span', undefined, 'town-ripple'), 83, 77))
@@ -100,7 +127,8 @@ export function renderVista(root, { data, selected, openTown, openChat }) {
   expand.setAttribute('aria-label', '进入小镇')
   map.prepend(expand)
   const link = action('upRight', '进入小镇', () => openTown(active.id), 'town-link')
-  const chat = action('chat', active.name + ' · ' + caption(active), () => openChat(active.id), 'town-vista-chat')
+  const status = !active.activity && active.plant?.ready ? active.plant.name + '可收获' : caption(active)
+  const chat = action('chat', active.name + ' · ' + status, () => openChat(active.id), 'town-vista-chat')
   view.append(map, link, chat)
   root.replaceChildren(view)
 }
@@ -130,8 +158,95 @@ function countdown(end) {
   return clock
 }
 
-function collection(resident) {
+function kitchen({ resident, choose, perform, busy }) {
+  const box = el('div', undefined, 'town-kitchen')
+  const { meal, fish, crops, activity } = resident
+  if (meal) {
+    const last = el('section', undefined, 'town-meal')
+    last.append(el('strong', '上一餐 · ' + meal.name),
+      el('p', stamp(meal.at) + ' · ' + (meal.full ? '饱腹到 ' + time(meal.until) : '又可以吃点东西了')))
+    box.append(last)
+  }
+  if (!fish.length && !crops.length) {
+    box.append(el('p', '厨房里还没有食材。去钓几条鱼，或从花园带点新鲜蔬果回来。'))
+    const links = el('div', undefined, 'town-links')
+    links.append(button('去钓鱼', () => choose('fish')), button('去花园', () => choose('garden')))
+    box.append(links)
+    return box
+  }
+  box.append(el('p', activity ? '等这次活动结束，就能回家做饭或去咖啡馆出售食材。'
+    : '每次用一份食材。回家做饭能饱腹 4 小时，去咖啡馆出售能攒小镇币。'))
+  for (const [items, price] of [[fish, 6], [crops, 4]]) {
+    for (const { name, count } of items) {
+      const row = el('div', undefined, 'town-food')
+      const cook = button('烹饪', () => perform('cook', { item: name }))
+      const sell = button('出售 +' + price, () => perform('sell', { item: name }))
+      cook.setAttribute('aria-label', '烹饪' + name)
+      sell.setAttribute('aria-label', '出售' + name + '，获得 ' + price + ' 小镇币')
+      cook.disabled = sell.disabled = busy || !!activity
+      row.append(el('strong', name + ' × ' + count), cook, sell)
+      box.append(row)
+    }
+  }
+  return box
+}
+
+function savings({ resident, perform, busy, show }) {
+  const { coins, goal, lastRedeemed } = resident
+  const box = el('div', undefined, 'town-savings')
+  if (goal) {
+    const progress = el('progress')
+    progress.max = goal.target
+    progress.value = coins
+    progress.setAttribute('aria-label', '心愿储蓄')
+    box.append(el('strong', goal.name), progress,
+      el('p', coins + ' / ' + goal.target + ' 小镇币 · ' + (goal.done ? '可以兑换了' : '还差 ' + (goal.target - coins) + ' 枚')))
+    const redeem = button('花 ' + goal.target + ' 小镇币兑换', () => perform('redeem'), 'town-go')
+    redeem.disabled = busy
+    const clear = button('放弃心愿', () => {
+      form('放弃心愿', '放弃心愿', () => perform('clear-goal', {}, true))
+        .append(el('p', '不再为「' + goal.name + '」攒钱，已有小镇币会保留。'))
+    })
+    clear.disabled = busy
+    box.append(goal.done ? redeem : button('去厨房出售食材', () => show('厨房'), 'town-go'), clear)
+  } else {
+    const add = button('许个心愿', () => {
+      form('给' + resident.name + '许个心愿', '记下心愿', () =>
+        perform('goal', { name: name.value.trim(), target: target.valueAsNumber }, true))
+      const name = field('想攒钱换什么？')
+      name.placeholder = '比如一支新画笔'
+      name.required = true
+      name.maxLength = 24
+      const target = field('需要多少小镇币？', 'number', '10')
+      target.required = true
+      target.min = 1
+      target.max = 9999
+      name.focus()
+    }, 'town-go')
+    add.disabled = busy
+    box.append(el('p', '在厨房出售鱼和蔬果，攒够小镇币后就能兑换心愿，写进手记。'), add)
+  }
+  if (lastRedeemed) box.append(el('small', stamp(lastRedeemed.at) + ' · 换到了' + lastRedeemed.name))
+  return box
+}
+
+function collection({ resident, share }) {
   const box = el('div', undefined, 'town-collection')
+  if (resident.cards.length) {
+    const album = el('section', undefined, 'town-cards')
+    album.append(el('h3', '旅行明信片'))
+    for (const card of resident.cards) {
+      const note = el('details')
+      note.open = card === resident.cards[0]
+      const title = '来自' + card.destination + '的明信片'
+      const post = action('upRight', '论坛草稿', () => share({
+        title, body: card.text, source: resident.name + ' · ' + title + ' · ' + new Date(card.at).toLocaleDateString('zh-CN'),
+      }))
+      note.append(el('summary', title), el('p', card.text), el('small', stamp(card.at) + ' · ' + card.gift), post)
+      album.append(note)
+    }
+    box.append(album)
+  }
   for (const [key, title] of [['fish', '鱼获'], ['crops', '收成'], ['souvenirs', '旅行纪念品'], ['friends', '见过的朋友']]) {
     const group = el('section')
     group.append(el('h3', title))
@@ -201,7 +316,7 @@ function itinerary({ data, resident, ui, choose, perform }) {
   let note = {
     fish: '10 秒后可提前收竿，等满 1 分钟会自动收获两条鱼。',
     garden: '播种后约 2 分钟成熟，记得回来收获。等待时可以去其他地方。',
-    station: '旅行需要 3 分钟，回来时会带上一件纪念品。',
+    station: '旅行需要 3 分钟，回来后可以在收藏里看明信片和纪念品。',
     cafe: '约一位有空的朋友喝咖啡，1 分钟后会记下这次相聚。',
     home: '回家休息，已种下的植物会继续生长。',
   }[ui.place]
@@ -225,7 +340,7 @@ function itinerary({ data, resident, ui, choose, perform }) {
     label = '收获' + plant.name
     verb = 'harvest'
     disabled = !plant.ready
-    note = plant.ready ? plant.name + '已经成熟，可以收进收藏了。' : plant.name + '还在生长，成熟后再来收获。'
+    note = plant.ready ? plant.name + '已经成熟，收获后可以去厨房烹饪或出售。' : plant.name + '还在生长，成熟后再来收获。'
   } else if (ui.place === 'cafe') {
     const select = el('select')
     select.setAttribute('aria-label', '邀请哪位朋友')
@@ -291,26 +406,36 @@ function paintTown(root, ui) {
     ui.message = ''
     redraw()
     const target = root.querySelector('.town-itinerary')
-    if (target.getBoundingClientRect().bottom > window.innerHeight) target.scrollIntoView({ block: 'nearest' })
+    if (target.getBoundingClientRect().bottom > root.getBoundingClientRect().bottom)
+      target.scrollIntoView({ block: 'nearest' })
   }
-  async function perform(verb) {
+  function show(tab) {
+    ui.tab = tab
+    ui.message = ''
+    redraw()
+  }
+  async function perform(verb, payload = {}, dialog = false) {
     ui.busy = true
     ui.message = ''
     redraw()
     try {
       const result = await ui.context.act({
-        resident: resident.id, action: verb, requestId: crypto.randomUUID(),
+        resident: resident.id, action: verb, ...payload,
         ...(verb === 'visit' && { partner: ui.partner }),
       })
       ui.message = result.message
       ui.failed = false
     } catch (error) {
+      if (dialog) throw error
       ui.message = error.message
       ui.failed = true
     } finally {
       ui.busy = false
       if (ui.id !== resident.id) ui.message = ''
-      if (sessions.get(root) === ui && root.querySelector('.town-page')) redraw()
+      if (sessions.get(root) === ui && root.querySelector('.town-page')) {
+        redraw()
+        root.querySelector('.town-feedback')?.scrollIntoView({ block: 'nearest' })
+      }
     }
   }
 
@@ -323,19 +448,20 @@ function paintTown(root, ui) {
   const profile = el('div', undefined, 'town-profile')
   const title = el('div')
   title.append(el('h2', person.name), el('small', caption(resident)))
-  profile.append(avatar(person), title, action('chat', '聊天', () => context.openChat(person.id)))
+  const coins = button(resident.coins + ' 币', () => show('心愿'), 'town-coins')
+  coins.title = resident.coins + ' 小镇币 · 查看心愿'
+  profile.append(avatar(person), title, coins, action('chat', '聊天', () => context.openChat(person.id)))
   const tabs = el('div', undefined, 'town-tabs')
-  for (const label of ['行动', '收藏']) {
-    const tab = button(label, () => {
-      ui.tab = label
-      redraw()
-    })
+  for (const label of ['行动', '厨房', '心愿', '收藏']) {
+    const tab = button(label, () => show(label))
     tab.setAttribute('aria-pressed', String(ui.tab === label))
     tabs.append(tab)
   }
   panel.append(profile, tabs)
   if (ui.tab === '行动') panel.append(itinerary({ data, resident, ui, choose, perform }))
-  else panel.append(collection(resident))
+  if (ui.tab === '厨房') panel.append(kitchen({ resident, choose, perform, busy: ui.busy }))
+  if (ui.tab === '心愿') panel.append(savings({ resident, show, perform, busy: ui.busy }))
+  if (ui.tab === '收藏') panel.append(collection({ resident, share: context.share }))
   if (ui.message) {
     const feedback = el('p', ui.message, 'town-feedback')
     feedback.setAttribute('role', ui.failed ? 'alert' : 'status')
