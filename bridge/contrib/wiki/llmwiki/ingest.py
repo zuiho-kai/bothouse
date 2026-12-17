@@ -7914,8 +7914,10 @@ def main():
         db = state()
         ready_ids = {p.stem for p in ready(db)}
         done = dict(db.execute("select id, offset from ingested"))
+        dd = _iso_datadir()
+        iso = dd.isolator() if dd else None
         for p in transcripts(live=True).values():
-            if p.stat().st_size > done.get(p.stem, 0):
+            if p.stat().st_size > done.get(p.stem, 0) and not _is_isolated_transcript(p, dd, iso=iso):
                 print("ready  " if p.stem in ready_ids else "active ", p.stem)
         return
     if a.selffix_done:
