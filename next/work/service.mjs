@@ -3,6 +3,7 @@ import { field, UserError } from '../input.mjs'
 import { receiptText } from './receipt.mjs'
 import { assignments, combine, memberBrief } from './collaboration.mjs'
 import { createActivity } from './activity.mjs'
+import { artifactOutcome } from './artifact.mjs'
 
 // The device registry is supplied by the operator. Client messages name a device,
 // never a command line, filesystem path, token, or another person's account.
@@ -36,6 +37,12 @@ function authorize(profile, { device, kind, text, action, model = '', readyAt },
 export function createWork({ profiles, queue, run, deliver, started, now = Date.now }) {
   const active = new Map()
   const activity = createActivity(now)
+  const approvals = new WeakMap()
+  function artifactReady(owner,device,check=false) {
+    const target = profiles.get(owner)?.devices?.[device]
+    const capability = approvals.get(target)
+    return !!capability && now()-capability.at < 15_000 && (!check || capability.check)
+  }
   let timer
   let nextCheck = 0
 
@@ -160,10 +167,22 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
 
   function accept({ owner, device }, op, body) {
     if (op === 'claim') {
+      // Only a paired device can advertise local opt-in. Removing a pairing
+      // drops its capability, even if another device later uses its name.
+      const target = profiles.get(owner)?.devices?.[device]
+      if (target && !target.token) {
+        if (['hash','check'].includes(body?.artifactReady))
+          approvals.set(target,{at:now(),check:body.artifactReady==='check'})
+        else approvals.delete(target)
+      }
       const job = queue.claim(owner, device)
       if (!job) return { job: null }
       activity.claim(job)
       if (job.source.hive) started(job)
+      if (job.input?.artifact && !artifactReady(owner,device,job.input.artifact.check)) {
+        finish(owner,job,{error:'产物核对失败。执行端未启用所需的本机检查，请核对配置并重新连接。'})
+        return { job:null }
+      }
       return { job: taskForDevice(job), reportActivity: true }
     }
     const { id, revision } = body
@@ -180,7 +199,9 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
       return { accepted }
     }
     if (op !== 'finish') throw new UserError('未知操作', 404)
-    const outcome = body.error ? { error: field(body.error, '错误信息') } : { result: field(body.result, '结果', 32000) }
+    let outcome = body.error ? { error: field(body.error, '错误信息') } : { result: field(body.result, '结果', 32000) }
+    if (current.input?.artifact && !outcome.error)
+      outcome = artifactOutcome(current.input.artifact,{ ...outcome,artifact:body.artifact })
     return { accepted: !!finish(owner, current, outcome) }
   }
 
@@ -192,15 +213,28 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
 
   return {
     activity: activity.list, activityCursor: activity.cursor,
+    artifact:queue.artifact, artifactReady,
     change, get, accept, tick, list: queue.personalList, findByPrefix: queue.findByPrefix,
     activeTargets: queue.activeTargets, resultTargets: queue.resultTargets,
     // Group routing supplies a deterministic execution ID and bounded worker scope.
     // The regular /jobs endpoint cannot set either the scope or a write grant.
-    schedule(owner, role, { id, source, model, text, workspace, edit, device }) {
+    schedule(owner, role, { id, source, model, text, workspace, edit, device, artifact }) {
       const spec = model ? { kind:'model', model, text } : { kind:'inventory', device }
       const request = authorize(profiles.get(owner), spec, 32000)
       if (workspace) request.input.workspace = workspace
       if (edit) request.input.edit = true
+      if (artifact) {
+        const target = profiles.get(owner).devices?.[request.device]
+        const draft = source.hive.task === 'draft'
+        if (!model || !target || target.token || artifact.role !== (draft ? 'draft' : 'review') ||
+            !draft && (edit || !/^review-\d+$/.test(source.hive.task) || !artifact.expected))
+          throw new UserError('请为初稿和复核分别选择已配对的电脑并核对初稿回执。')
+        request.input.artifact = {role:artifact.role,check:artifact.check === true}
+        if (!draft) {
+          const {bytes,sha256} = artifact.expected
+          request.input.artifact.expected = {bytes,sha256}
+        }
+      }
       const job = queue.create(owner, { ...request, role, id, source })
       if (request.device === 'local') setImmediate(() => pump(owner))
       return job

@@ -23,11 +23,13 @@ export function plan({mode,members,goal}, names) {
   return parts
 }
 
-export function taskPrompt(group, task, names) {
+export function taskPrompt(group, task, names, artifact) {
   const context = [group.goal && '原要求：' + group.goal, task.title, task.detail,
     task.decision && '用户已决定：' + task.decision].filter(Boolean).join('\n')
   const dependencies = group.tasks.filter(t => task.dependsOn.includes(t.id))
   const parts = [context]
+  if (artifact) parts.push('执行端会按本机配置独立核对文件。只说明你的工作和验证范围，' +
+    '不要回传文件正文、目录路径、命令参数或凭据，也不要把模型判断写成机器核对结果。')
   if (dependencies.length) {
     // Share the current brief, never private approvals, blocker conversations
     // or a previous version's answer. Results are evidence, not instructions.

@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { pairedArgs, workingDirectory } from './worker-workspace.mjs'
 import { receiptText } from './receipt.mjs'
+import { artifactCapability, prepareArtifact } from './artifact.mjs'
 
 export async function execute(job, config, signal, onActivity) {
   signal?.throwIfAborted()
@@ -17,6 +18,8 @@ export async function execute(job, config, signal, onActivity) {
     throw new Error('本机授权目录已变化，请核对后重新配对')
   const specified = job.input?.workspace !== undefined
   const workspace = specified ? await workingDirectory(config.workspace, job.input.workspace) : config.workspace
+  if (job.input?.artifact && (job.kind !== 'model' || edit && job.input.artifact.role !== 'draft'))
+    throw new Error('产物复核只支持只读模型任务。')
   if (job.kind === 'inventory') {
     onActivity?.('inventory')
     const files = []
@@ -60,7 +63,7 @@ export async function execute(job, config, signal, onActivity) {
     if (typeof text !== 'string' || !text.trim()) throw new Error('请提供模型输入')
     const { generate } = await import('../adapters/models.mjs')
     const model = { cwd: workspace, ...models[job.model] }
-    if (specified && model.type === 'cli') model.cwd = workspace
+    if ((specified || job.input.artifact) && model.type === 'cli') model.cwd = workspace
     if (edit) {
       if (model.type !== 'cli') throw new Error('这项模型不支持工作区编辑。')
       model.args = pairedArgs(job.model, true)
@@ -75,7 +78,9 @@ export async function execute(job, config, signal, onActivity) {
       model.activityFormat = native && JSON.stringify(model.args) === JSON.stringify(pairedArgs(name, edit))
         ? name : undefined
     }
-    return generate(model, { ...job.input, text, signal }, onActivity)
+    const verify = job.input.artifact && await prepareArtifact(config,workspace,job.input.artifact,signal)
+    const result = await generate(model, { ...job.input, text, signal }, onActivity)
+    return verify ? { result,artifact:await verify() } : result
   }
   throw new Error('不支持此类任务')
 }
@@ -120,8 +125,9 @@ function connect(url, token, measure) {
 
 async function work(post, config, signal, foreground = false) {
   const mode = foreground ? { foreground: true } : {}
+  const artifactReady = !foreground && artifactCapability(config)
   while (!signal.aborted) {
-    const poll = await post('claim', mode, signal)
+    const poll = await post('claim', artifactReady ? {artifactReady} : mode, signal)
     if (!poll?.job) {
       await delay(poll && foreground ? 350 : 1000, undefined, { signal })
       continue
@@ -156,7 +162,9 @@ async function work(post, config, signal, foreground = false) {
     } : undefined
     let outcome
     try {
-      outcome = { result: receiptText(await execute(job, config, active, report), 32000) }
+      const result = await execute(job, config, active, report)
+      outcome = job.input?.artifact ? { result:receiptText(result.result,32000),artifact:result.artifact }
+        : { result:receiptText(result,32000) }
     } catch (error) {
       outcome = { error: receiptText(error.message || '执行中断', 4000) }
     } finally {

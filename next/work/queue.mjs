@@ -26,6 +26,10 @@ export function createQueue(db, now = Date.now) {
       revision INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS work_cursor ON work_events(owner, seq);
+    CREATE TABLE IF NOT EXISTS work_artifacts (
+      owner TEXT NOT NULL, groupId TEXT NOT NULL, taskId TEXT NOT NULL, revision INTEGER NOT NULL,
+      proof TEXT NOT NULL, PRIMARY KEY(owner,groupId,taskId,revision)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS work_revisions AS SELECT owner, ${fields} FROM work_jobs WHERE 0;
     CREATE UNIQUE INDEX IF NOT EXISTS work_revision ON work_revisions(owner, id, revision);
     CREATE TRIGGER IF NOT EXISTS work_archive BEFORE UPDATE OF revision ON work_jobs
@@ -102,6 +106,8 @@ export function createQueue(db, now = Date.now) {
   const active = "WHERE owner = ? AND id = ? AND revision = ? AND status = 'running' RETURNING *"
   const heartbeat = db.prepare(`UPDATE work_jobs SET updatedAt = ? ${active}`)
   const finish = db.prepare(`UPDATE work_jobs SET status = ?, result = ?, error = ?, updatedAt = ? ${active}`)
+  const saveProof = db.prepare('INSERT OR REPLACE INTO work_artifacts VALUES (?,?,?,?,?)')
+  const proof = db.prepare('SELECT proof FROM work_artifacts WHERE owner=? AND groupId=? AND taskId=? AND revision=?')
   const cancel = db.prepare(`
     UPDATE work_jobs SET status = 'cancelled', updatedAt = ?
     WHERE owner = ? AND id = ? AND status IN ('queued', 'running') RETURNING *
@@ -161,8 +167,28 @@ export function createQueue(db, now = Date.now) {
     markDelivered: ({ owner, id, revision }) => delivered.run(owner, id, revision),
     claim: (owner, device) => job(claim.get(now(), owner, device, now())),
     heartbeat: (owner, id, revision) => job(heartbeat.get(now(), owner, id, revision)),
-    finish(owner, id, revision, { result = null, error = null }) {
-      return job(finish.get(error ? 'failed' : 'done', JSON.stringify(result), error, now(), owner, id, revision))
+    artifact(owner, groupId, taskId, revision) {
+      const record = proof.get(owner,groupId,taskId,revision)
+      return record ? JSON.parse(record.proof) : null
+    },
+    finish(owner, id, revision, { result = null, error = null, artifact }) {
+      const save = () => job(finish.get(error ? 'failed' : 'done', JSON.stringify(result), error, now(), owner, id, revision))
+      if (!artifact || error) return save()
+      // A stale or cancelled attempt can never publish evidence for another
+      // revision. Commit the successful receipt before releasing dependants.
+      db.exec('BEGIN')
+      try {
+        const saved = save()
+        if (saved) {
+          const h = saved.source.hive
+          saveProof.run(owner,h.group,h.task,h.revision,JSON.stringify(artifact))
+        }
+        db.exec('COMMIT')
+        return saved
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
     },
     cancel: (owner, id) => job(cancel.get(now(), owner, id)),
     revise(owner, id, { title = null, input, device = null, model = null, readyAt = null } = {}) {
