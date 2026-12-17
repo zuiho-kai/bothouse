@@ -22,7 +22,7 @@ function member(group, id) {
 
 function visible(group, viewer) {
   if (viewer === 'user') return group
-  if (!group.members.includes(viewer)) forbidden()
+  if (group.mirror || !group.members.includes(viewer)) forbidden()
   const messages = group.messages.filter(m => !m.private || m.from === viewer || m.to === viewer)
   const tasks = group.tasks.map(task => {
     if (task.assignee === viewer) return task
@@ -35,9 +35,9 @@ function visible(group, viewer) {
 // Only a user starts a tree. Each agent can spend at most half the remaining
 // allowance on a child. A reply to an ancestor is delivered but never wakes it.
 function allowance(group, from, to, parent) {
-  if (group.paused || to === 'all' || to === 'user') return 0
+  if (to === 'all' || to === 'user') return 0
   if (from === 'user') return 8
-  if (!parent?.wake.includes(from)) return 0
+  if (group.paused || !parent?.wake.includes(from)) return 0
   const byId = new Map(group.messages.map(m => [m.id, m]))
   for (let m = parent; m; m = byId.get(m.replyTo)) {
     if (m.to === to) return 0
@@ -127,7 +127,10 @@ function taskChange(group, data, from, id) {
 export function createGroups(streams, { now = Date.now } = {}) {
   function read(owner, id) {
     const events = streams.read(owner, 'group', id)
-    return events.length ? project(id, events) : null
+    if (!events.length) return null
+    const group = project(id, events)
+    if (streams.isMirror(owner, id)) group.mirror = true
+    return group
   }
   function get(owner, id, viewer = 'user') {
     const group = read(owner, key(id))
@@ -138,6 +141,7 @@ export function createGroups(streams, { now = Date.now } = {}) {
     const type = field(data?.op, '操作', 32)
     const requestId = key(data.requestId ?? randomUUID())
     const id = key(data.id ?? (type === 'create' ? requestId : undefined))
+    if (streams.isMirror(owner, id)) throw new UserError('同步镜像仅供回看，请在原节点操作。', 409)
     const events = streams.read(owner, 'group', id)
     const group = events.length ? project(id, events) : null
     if (from !== 'user' && !group?.members.includes(from)) forbidden()
@@ -173,7 +177,7 @@ export function createGroups(streams, { now = Date.now } = {}) {
   }
   function list(owner, viewer = 'user') {
     return streams.list(owner, 'group').map(id => read(owner, id))
-      .filter(group => group && (viewer === 'user' || group.members.includes(viewer)))
+      .filter(group => group && (viewer === 'user' || (!group.mirror && group.members.includes(viewer))))
       .map(group => visible(group, viewer)).sort((a, b) => b.updatedAt - a.updatedAt)
   }
   return { list, get, change }

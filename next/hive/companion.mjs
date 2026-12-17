@@ -2,7 +2,7 @@ const state = { idle: '空闲', busy: '忙碌', offline: '离线', waiting: '等
 const phase = { open: '待接单', running: '执行中', waiting: '待决定', failed: '失败', done: '完成' }
 const modes = { chat: '讨论', review: '编写与独立审阅', proposals: '分别出方案再汇总', split: '分工' }
 export const progressFollowUp = /^(?:现在|目前)?(?:(?:进度|进展|结果|卡点|谁负责|卡在哪|汇报一下)(?:呢|如何|怎么样|了)?|有结果了吗|到哪一步了)[。！!？?]*$/u
-const help = '我可以查看蜂巢成员、设备和进度，也能开群、传话、喊停和继续。\n试试“开群，让 Claude Code 写登录页，再让 Codex 审阅”或“给协议群说：先别动接口”。群通知不唤醒成员，点名才会请对方回答。'
+const help = '我可以查看蜂巢成员、设备和进度，也能开群、传话、喊停和继续。\n试试“开群，让 Claude Code 写登录页，再让 Codex 审阅”或“给协议群说：先别动接口”。群通知不唤醒成员。暂停后点名传话会继续工作。'
 
 function clean(text) {
   return text.trim().replace(/^[「“『"']|[」”』"']$/gu, '').trim()
@@ -93,6 +93,7 @@ async function create(command, agents, act) {
 }
 
 export async function companion(text, { groups, agents, devices, act, focus }) {
+  groups = groups.filter(group => !group.session)
   const command = text.trim().replace(/^(?:请你|请|麻烦你|麻烦)?(?:帮我|替我)?\s*/u, '')
   const name = id => id === 'user' ? '你' : !id ? '未认领' : agents.find(a => a.id === id)?.name || id
   if (/蜂巢/u.test(command) && /如何.*管理|怎么用|能做什么|能帮我|功能/u.test(command)) return { reply: help }
@@ -180,13 +181,14 @@ export async function companion(text, { groups, agents, devices, act, focus }) {
     if (privateMessage && to === 'all') return { groupId: id, reply: '请指定一个私信收件人。' }
     await act({ op: 'message', id, to, text: message, ...(privateMessage && { private: true }) })
     return { groupId: id, reply: '已转达给「' + group.title + '」' + (to === 'all' ? '全群' : '里的' + name(to)) + '。' +
-      (group.paused ? '群仍暂停，明确说“继续”才会恢复。' : '') }
+      (!group.paused ? '' : to === 'all' ? '群仍暂停，点名传话或说“继续”即可恢复。' : '已恢复群内工作。') }
   }
   if (control) {
     if (target) return null
     const op = /继续|恢复/u.test(control[2]) ? 'resume' : 'pause'
     await act({ op, id })
-    return { groupId: id, reply: '「' + group.title + '」已' + (op === 'pause' ? '暂停。' : '恢复。') }
+    return { groupId: id, reply: '「' + group.title + '」已' +
+      (op === 'pause' ? '暂停。点名传话给成员时会继续，群发通知不会恢复工作。' : '恢复。') }
   }
   return { groupId: id, reply: report(group) }
 }

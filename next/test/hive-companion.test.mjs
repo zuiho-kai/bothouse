@@ -98,7 +98,7 @@ test('a broadcast never wakes someone merely named inside its text, directed rep
 
 test('pause and resume use the explicit group or the remembered focus, with one action per message', async () => {
   const { ask, calls } = fixture({ focus: group.id })
-  await ask('把协议群喊停')
+  assert.match((await ask('把协议群喊停')).reply, /暂停.*点名.*继续/)
   await ask('继续发布群')
   await ask('补一句，输出 Markdown')
   await ask('跟 Claude 打个招呼 快速')
@@ -108,6 +108,13 @@ test('pause and resume use the explicit group or the remembered focus, with one 
   assert.equal(calls[2].to, 'all')
   assert.equal(calls[3].to, 'writer')
   assert.match(calls[3].text, /招呼|你好/)
+})
+
+test('directing a message resumes a paused group and broadcasts remain quiet', async () => {
+  const { ask, calls } = fixture({ focus: other.id })
+  assert.match((await ask('给发布群说：收到')).reply, /仍暂停/)
+  assert.match((await ask('告诉发布群里的 Codex：按新版做')).reply, /已恢复/)
+  assert.deepEqual(calls.map(p => [p.op, p.to]), [['message', 'all'], ['message', 'code']])
 })
 
 test('ambiguous or unknown targets ask for clarification without doing anything', async () => {

@@ -98,7 +98,11 @@ export function project(id, events) {
           task.updatedAt = e.at
         }
       }
-    } else if (e.type !== 'message') {
+    } else if (e.type === 'message') {
+      // Only an explicit user address issues a new wake. Old paused messages
+      // have no wake, so replaying an existing log cannot restart a group.
+      if (e.from === 'user' && e.wake?.includes(e.to)) group.paused = false
+    } else {
       // Older decision events omitted the recipient. Resolve it before the
       // version changes, never against a later assignee.
       if (e.type === 'decide' && !e.to) {

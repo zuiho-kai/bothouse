@@ -109,13 +109,30 @@ test('claim, progress, decision, reassignment, pause and failure respect ownersh
   assert.equal(paused.paused, true)
   assert.equal(paused.tasks[0].status, 'open')
   assert.throws(() => step('claim', {}, 'b'), { status: 409 })
-  assert.deepEqual(act('message', { to: 'a', text: '先暂停' }).messages.at(-1).wake, [])
+  assert.deepEqual(act('message', { to: 'all', text: '先暂停' }).messages.at(-1).wake, [])
   assert.equal(act('resume').paused, false)
   step('claim', {}, 'b')
   assert.throws(() => step('deliver', { text: '中止前的结果', revision: started.revision }, 'b'), { status: 409 })
   assert.equal(step('fail', { text: '缺少车次表' }, 'b').status, 'failed')
   assert.equal(step('edit', { title: '只查直达车' }).status, 'open')
   assert.match(step('supplement', { text: '追加夜班车' }).detail, /追加夜班车/)
+})
+
+test('a paused group resumes once on a user address, not a broadcast, an agent relay or a replay', t => {
+  const { act, streams } = setup(t)
+  act('message', { requestId: 'start', to: 'a', text: '检查' })
+  act('pause')
+  assert.equal(act('message', { to: 'all', text: '通知 a' }).paused, true)
+  const relay = act('message', { to: 'b', text: '补充', replyTo: 'start' }, 'a')
+  assert.equal(relay.paused, true)
+  assert.deepEqual(relay.messages.at(-1).wake, [])
+  const send = { requestId: 'again', to: 'b', text: '核对新版' }
+  const active = act('message', send)
+  assert.equal(active.paused, false)
+  assert.deepEqual(active.messages.at(-1).wake, ['b'])
+  assert.deepEqual(createGroups(streams).get('me', 'room'), active)
+  act('pause')
+  assert.equal(act('message', send).paused, true)
 })
 
 test('the full review chain reopens on a new brief, retaining each previous receipt and rejecting late replies', t => {
