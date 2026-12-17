@@ -7,6 +7,13 @@ const destinations = [
 ]
 const fish = ['银鲦', '花鲫鱼', '赤眼鳟', '镜鲤', '金鳞鲈']
 const seeds = ['小番茄', '胡萝卜', '甜豌豆', '草莓']
+const postcardNotes = {
+  白沙湾: '退潮后，细沙上留下了一串小小的鸟脚印。挑了块海玻璃，隔着它看，海水也变成了浅绿。',
+  云杉岭: '山顶的云比站台还低。松果滚到鞋边，刚好赶上第一束阳光穿过树枝。',
+  晴川镇: '在老照相馆晒了一张蓝色的桥。等它晾干的工夫，桥下又过了两艘小船。',
+  桃溪: '把风铃挂在溪边的桃枝上，坐了好一阵。风一来，载着花瓣的水都响了。',
+}
+const dishes = { 小番茄: '番茄浓汤', 胡萝卜: '胡萝卜焖饭', 甜豌豆: '豌豆烩饭', 草莓: '草莓松饼' }
 const wishes = [
   ['fish', '想从湖里钓一条鱼'], ['plant', '想亲手种下一颗种子'],
   ['travel', '想坐车去远方带回纪念品'], ['visit', '想和朋友在咖啡馆坐一会儿'],
@@ -50,6 +57,8 @@ export function createTown(db, now = Date.now) {
       participants TEXT NOT NULL, action TEXT NOT NULL, trigger TEXT NOT NULL, text TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS town_by_date ON town_journal(owner,at,id);
+    CREATE INDEX IF NOT EXISTS town_loot ON town_journal(owner,resident,at,id)
+      WHERE action IN ('reel','harvest','return');
     CREATE TABLE IF NOT EXISTS town_requests (
       owner TEXT NOT NULL, request TEXT NOT NULL, payload TEXT NOT NULL, message TEXT NOT NULL,
       PRIMARY KEY (owner,request)
@@ -62,6 +71,11 @@ export function createTown(db, now = Date.now) {
     VALUES(?,?,?,?,?,?,?)`)
   const journal = db.prepare(`SELECT id,at,resident,participants,action,trigger,text FROM town_journal
     WHERE owner=? AND at>=? AND at<=? ORDER BY at DESC,id DESC`)
+  // Inventory can be sold or cooked. Questions about the last catch need the
+  // original event, even after midnight or after an empty reel.
+  const latest = db.prepare(`SELECT at,text FROM town_journal WHERE owner=? AND resident=?
+    AND action IN ('reel','harvest','return') AND (? IS NULL OR action=?) AND at<=?
+    ORDER BY at DESC,id DESC LIMIT 1`)
   const receipt = db.prepare('SELECT payload,message FROM town_requests WHERE owner=? AND request=?')
   const remember = db.prepare('INSERT INTO town_requests(owner,request,payload,message) VALUES(?,?,?,?)')
 
@@ -110,8 +124,11 @@ export function createTown(db, now = Date.now) {
       actor.wishes[action] = dateOf(dueAt)
       const name = names.get(actor.id)
       if (action === 'travel') {
-        collect(actor.souvenirs, activity.gift)
-        return record(dueAt, actor, 'return', trigger, name + '从' + activity.destination + '回来，带回了' + activity.gift + '。')
+        const { destination, gift } = activity
+        collect(actor.souvenirs, gift)
+        actor.cards.unshift({ destination, gift, text: postcardNotes[destination], at: dueAt })
+        actor.cards.length = Math.min(actor.cards.length, 12)
+        return record(dueAt, actor, 'return', trigger, name + '从' + destination + '回来，带回了' + gift + '和一张手写明信片。')
       }
       const other = people.get(activity.partner)
       other.activity = null
@@ -131,6 +148,16 @@ export function createTown(db, now = Date.now) {
     // slots after move-in may move an idle resident, never a busy one.
     const due = []
     for (const actor of people.values()) {
+      // Previous saves did not include a kitchen, a purse or postcards.
+      actor.coins ??= 0
+      actor.cards ??= []
+      actor.goal ??= null
+      actor.lastRedeemed ??= null
+      actor.meal ??= null
+      if (actor.meal?.full && at >= actor.meal.until) {
+        actor.meal.full = false
+        changed = true
+      }
       const { activity, plant } = actor
       if (activity && activity.dueAt <= at && activity.lead === actor.id)
         due.push({ time: activity.dueAt, finish: () => complete(actor, activity) })
@@ -163,6 +190,26 @@ export function createTown(db, now = Date.now) {
     function dispatch(actor, action, partner) {
       const name = names.get(actor.id)
       const note = (text, friend) => record(at, actor, action, source, text, friend)
+      if (action === 'goal') {
+        const title = field(input.name, '攒钱心愿', 24)
+        if (!Number.isInteger(input.target) || input.target < 1 || input.target > 9999)
+          throw new UserError('目标需要 1 至 9999 枚小镇币，请输入整数。')
+        actor.goal = { name: title, target: input.target }
+        return note(name + '开始为「' + title + '」攒钱，目标是' + input.target + '枚小镇币。')
+      }
+      if (action === 'clear-goal' || action === 'redeem') {
+        if (!actor.goal) throw new UserError('还没有设定攒钱心愿。')
+        const { name: title, target } = actor.goal
+        if (action === 'clear-goal') {
+          actor.goal = null
+          return note(name + '放下了「' + title + '」的心愿，存下的小镇币都还在。')
+        }
+        if (actor.coins < target) throw new UserError('还差' + (target - actor.coins) + '枚小镇币。', 409)
+        actor.coins -= target
+        actor.lastRedeemed = { name: title, target, at }
+        actor.goal = null
+        return note(name + '花了' + target + '枚小镇币，实现了小镇心愿「' + title + '」。还剩' + actor.coins + '枚。')
+      }
       if (action === 'home') {
         const other = people.get(actor.activity?.partner)
         if (other) {
@@ -179,6 +226,29 @@ export function createTown(db, now = Date.now) {
         return catchFish(actor, at, source)
       }
       if (actor.activity) throw new UserError(name + '正在' + actor.activity.label + '，请等结束或先回家。', 409)
+      if (action === 'cook' || action === 'sell') {
+        const items = [...actor.fish, ...actor.crops]
+        if (!items.length) throw new UserError('还没有食材，先去钓鱼或收菜吧。')
+        if (input.item === undefined && items.length > 1)
+          throw new UserError('请选择一种食材，有' + items.map(i => i.name).join('、') + '。可以说“' +
+            (action === 'cook' ? '用' + items[0].name + '做饭' : '卖掉' + items[0].name) + '”。')
+        const ingredient = input.item === undefined ? items[0].name : field(input.item, '食材', 24)
+        const isFish = actor.fish.some(i => i.name === ingredient)
+        const bag = isFish ? actor.fish : actor.crops
+        const index = bag.findIndex(i => i.name === ingredient)
+        if (index < 0) throw new UserError('没有这份食材，请重新查看库存。', 409)
+        if (--bag[index].count === 0) bag.splice(index, 1)
+        if (action === 'sell') {
+          const price = isFish ? 6 : 4
+          actor.coins += price
+          actor.place = 'cafe'
+          return note(name + '在咖啡馆卖出一份' + ingredient + '，收到' + price + '枚小镇币，现在有' + actor.coins + '枚。')
+        }
+        const dish = isFish ? '香煎' + ingredient : dishes[ingredient]
+        actor.place = 'home'
+        actor.meal = { name: dish, ingredient, at, until: at + 240 * minute, full: true }
+        return note(name + '用一份' + ingredient + '做了' + dish + '，吃得饱饱的。')
+      }
       if (action === 'plant') {
         if (actor.plant) throw new UserError('花圃里已经有' + actor.plant.name + '了，收获后才能再种。', 409)
         const seed = seeds[Math.floor(at / 1000) % seeds.length]
@@ -226,7 +296,9 @@ export function createTown(db, now = Date.now) {
       const { resident, action, partner, requestId } = input
       if (!names.has(resident)) throw new UserError('没有找到这位住户。', 404)
       const request = requestId === undefined ? null : field(requestId, '请求编号', 160)
-      const payload = JSON.stringify([resident, action, partner, source])
+      const parameters = action === 'goal' ? [input.name, input.target]
+        : action === 'sell' || action === 'cook' ? [input.item] : []
+      const payload = JSON.stringify([resident, action, partner, source, ...parameters])
       const previous = request && receipt.get(owner, request)
       if (previous) {
         if (previous.payload !== payload) throw new UserError('请求编号已用于其他活动。', 409)
@@ -240,7 +312,8 @@ export function createTown(db, now = Date.now) {
     const roster = residents.map(({ id, name }) => {
       const { wishes, friends, joinedAt, ...actor } = people.get(id)
       const wish = dailyWish(id, at, names.size > 1)
-      return { ...actor, name, wish: { ...wish, done: wishes[wish.action] === date },
+      const goal = actor.goal && { ...actor.goal, done: actor.coins >= actor.goal.target }
+      return { ...actor, name, goal, wish: { ...wish, done: wishes[wish.action] === date },
         friends: friends.filter(f => names.has(f.id)).map(f => ({ ...f, name: names.get(f.id) })) }
     })
     const version = date + '-' + revision + '-' + createHash('sha256').update(JSON.stringify([...names])).digest('hex').slice(0, 16)
@@ -285,6 +358,23 @@ export function createTown(db, now = Date.now) {
     const state = snapshot(owner, residents)
     const actor = state.residents.find(r => r.id === resident)
     if (!actor) throw new UserError('没有找到这位住户。', 404)
+    if (intent.query === 'recent') {
+      const filter = intent.kind ?? null
+      const row = latest.get(owner, resident, filter, filter, now())
+      if (!row) return actor.name + '还没有相应的收获记录。'
+      const time = new Date(row.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+      return (dateOf(row.at) === state.date ? '今天' : dateOf(row.at) + ' ') + time + '，' + row.text
+    }
+    if (intent.query === 'card') {
+      const card = actor.cards[0]
+      return card ? dateOf(card.at) + ' · ' + card.destination + '。' + card.text + '带回了' + card.gift + '。' : '还没收到旅行明信片。'
+    }
+    if (intent.query === 'meal') return actor.meal
+      ? '上次吃的是' + actor.meal.name + (actor.meal.full ? '，现在还很饱。' : '，现在可以再来一份。')
+      : '还没做过饭，钓到鱼或收了菜就能下厨。'
+    if (intent.query === 'coins') return '有' + actor.coins + '枚小镇币。' + (actor.goal
+      ? '心愿「' + actor.goal.name + '」' + (actor.goal.done ? '已经攒够了，可以在小镇里兑换。' : '还差' + (actor.goal.target - actor.coins) + '枚。')
+      : '还没有设定攒钱心愿。')
     if (intent.query === 'journal') {
       const notes = state.journal.filter(e => e.participants.includes(resident))
       return notes.slice(0, 10).map(e => e.text).join('\n') || '今天还没有我的小镇手记。'
@@ -314,7 +404,20 @@ function parse(raw, residents, id) {
     return { query: 'wish' }
   if (/^(?:你)?(?:现在)?(?:在小镇哪里|在小镇哪儿|在哪儿|在哪里)$/.test(query))
     return { query: 'place' }
-  const queryText = query.replace(/^(?:看看|查看|查查|查一下|查)?(?:刚才|刚刚)?(?:我的?|你的?)?(?:今天的?|刚才|刚刚)?(?:小镇)?/, '')
+  const queryText = query.replace(/^(?:看看|查看|查查|查一下|查)?(?:刚才|刚刚)?(?:我的?|你的?)?(?:今天的?|刚才|刚刚)?(?:小镇(?!币))?/, '')
+  if (/(刚才|刚刚|上次|最近一次)/.test(query)) {
+    const recent = queryText.replace(/^(?:上次|最近一次)(?:的)?|^的/, '').replace(/[呀呢啊嘛]$/, '').replace('啥', '什么')
+    if (/^(?:收获|收获了?什么|有(?:哪些|什么)收获了?|收获有(?:哪些|什么)|收获怎么样|收了什么|拿到了什么)$/.test(recent))
+      return { query: 'recent' }
+    if (/^(?:鱼获|钓到了?什么鱼?|钓了什么鱼?|钓了几条鱼|钓到了几条鱼|钓到鱼了吗)$/.test(recent))
+      return { query: 'recent', kind: 'reel' }
+    if (/^(?:收成|收了什么菜|收获了什么菜|摘了什么)$/.test(recent)) return { query: 'recent', kind: 'harvest' }
+    if (/^(?:(?:旅行)?带回了?什么(?:纪念品)?|旅行有什么收获)$/.test(recent)) return { query: 'recent', kind: 'return' }
+  }
+  if (/^(?:旅行)?明信片$/.test(queryText)) return { query: 'card' }
+  if (/^(?:吃饱了吗|吃了什么|上次吃了什么|刚才吃了什么|饱了吗|上一餐)$/.test(queryText)) return { query: 'meal' }
+  if (/^(?:还有多少小镇币|有多少小镇币|小镇币|攒钱心愿|攒了多少钱|钱包)$/.test(queryText))
+    return { query: 'coins' }
   if (/^(?:收获|收获了什么|收获有哪些|有什么收获|有哪些收获|有什么收获了|收获有什么|收获怎么样|背包)$/.test(queryText))
     return { query: 'all' }
   if (/^(?:鱼篓(?:里)?(?:有什么|有哪些鱼|有多少鱼)?|钓到了?什么鱼?|钓了什么鱼?|钓了几条鱼)$/.test(queryText))
@@ -323,6 +426,11 @@ function parse(raw, residents, id) {
   if (/^(?:旅行纪念品|纪念品|旅行带回了什么|旅行有什么收获)$/.test(queryText)) return { query: 'souvenirs' }
   if (query === '小镇') return { query: 'place' }
   const command = text.replace(/^(?:请|麻烦)?(?:你)?(?:帮我)?/, '').replace(/吧?[！!。]?$/, '')
+  if (/^(?:做饭|做顿饭|做一顿饭|下厨)$/.test(command)) return { action: 'cook' }
+  const cook = command.match(/^用(.{1,12})做(?:顿)?饭$/u)
+  if (cook && (fish.includes(cook[1]) || seeds.includes(cook[1]))) return { action: 'cook', item: cook[1] }
+  const sell = command.match(/^卖(?:掉|出)?(?:一份|一条)?(.{1,12})$/u)
+  if (sell && (fish.includes(sell[1]) || seeds.includes(sell[1]))) return { action: 'sell', item: sell[1] }
   if (/^(?:去|去湖边|到湖边|去河边|去小镇)?(?:钓鱼|垂钓|钓会儿鱼|钓一会儿鱼|下竿)$/.test(command))
     return { action: 'fish' }
   if (/^(?:提前)?(?:收竿|收杆)$/.test(command)) return { action: 'reel' }
