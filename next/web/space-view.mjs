@@ -69,13 +69,14 @@ export function showSpace(page, ctx) {
   mode.onchange = () => { light = mode.value; lightStudio(scene) }
   scene.append(el('img'),mode)
   lightStudio(scene)
-  const { builtIn, guests = [] } = Object.groupBy(state.roles,r=>['xia','yu'].includes(r.id)?'builtIn':'guests')
+  const builtIn = state.roles.slice(0,2)
+  const guests = state.roles.slice(2)
   const seats = guests.slice(-2)
   if (guests.includes(person) && !seats.includes(person)) seats[0] = person
   const sofa = el('div',undefined,'sofa-seats')
   for (const r of [...builtIn,...seats]) {
     const guest = seats.includes(r)
-    const spot = button('',()=>select(r.id),'hotspot seat ' + (guest?'sofa':r.id))
+    const spot = button('',()=>select(r.id),'hotspot seat ' + (guest?'sofa':builtIn.indexOf(r)===0?'xia':'yu'))
     spot.setAttribute('aria-label','和' + r.name + '对话')
     spot.title = r.name
     spot.append(avatar(r),el('span',r.name))
@@ -102,6 +103,11 @@ export function showSpace(page, ctx) {
     }))
   portrait.append(heading(person.name),el('p',person.description),buttons)
   aside.append(heading('角色',action('plus','添加角色',()=>ctx.editRole(),'ghost')),occupants,portrait)
+  if (!state.roles.some(r=>r.id==='claude')) aside.append(action('plus','添加三位预设伙伴',async()=>{
+    const added = await request('presets',{})
+    await refresh()
+    toast(added.length?'已加入 '+added.map(r=>r.name).join('、'):'已跳过同名住户')
+  }))
   if (busy.length) aside.append(taskRow(busy[0],desk))
   const design = el('div',undefined,'space-layout')
   design.append(scene,aside)

@@ -115,6 +115,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       const service = {link:links,external:hive.registry,engine:engines}[action]
       if (!service) throw new UserError('当前服务未启用引擎管理')
       const result = await service.change(owner,body)
+      if (['unlink','revoke','disconnect'].includes(body.op)) hive.reconcile(owner)
       home.changed(owner)
       return result
     }

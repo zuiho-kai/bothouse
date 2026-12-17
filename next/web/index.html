@@ -2,27 +2,40 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#f6f6fa">
-  <title>BotHouse · 个人工作台</title>
+  <meta name="theme-color" content="#f8f9f6">
+  <title>BotHouse · 共栖</title>
   <link rel="icon" href="/art/mark.svg">
   <link rel="stylesheet" href="/house.css">
   <link rel="stylesheet" href="/pages.css">
+  <link rel="stylesheet" href="/hive.css">
+  <link rel="stylesheet" href="/group.css">
+  <link rel="stylesheet" href="/town.css">
+  <link rel="stylesheet" href="/forum.css">
+  <link rel="stylesheet" href="/search.css">
+  <link rel="stylesheet" href="/links.css">
+  <link rel="stylesheet" href="/engines.css">
+  <link rel="stylesheet" href="/welcome.css">
   <script type="module" src="/house.mjs"></script>
 </head>
 <body>
 <main id="main" hidden>
   <button id="scrim" aria-label="关闭菜单"></button>
   <aside id="sidebar">
-    <a href="#home" class="brand"><img src="/art/mark.svg" alt="">BotHouse</a>
+    <a href="#home" class="brand"><img src="/art/mark.svg" alt="">BotHouse <small>共栖</small></a>
+    <a href="#search" id="globalSearch" data-icon="search">搜索小屋与网络<kbd>Ctrl K</kbd></a>
     <nav id="navigation" aria-label="主导航">
-      <a href="#home" data-icon="grid">工作台</a>
+      <a href="#home" data-icon="house">回家</a>
+      <a href="#hive" data-icon="hive">蜂巢<span id="busy"></span></a>
       <a href="#jobs" data-icon="tasks">后台任务<span id="active"></span></a>
-      <a href="#library" data-icon="library">知识库</a>
-      <a href="#space" data-icon="house">共居空间</a>
+      <a href="#forum" data-icon="forum">知识论坛</a>
+      <a href="#library" data-icon="library">资料与记忆</a>
+      <a href="#town" data-icon="town">小镇</a>
+      <a href="#space" data-icon="cup">共居空间</a>
     </nav>
     <div class="railhead"><span>我的角色</span><button id="findRole" data-icon="search" title="查找角色" aria-label="查找角色"></button><button id="addRole" data-icon="plus" title="添加角色" aria-label="添加角色"></button></div>
     <input id="roleSearch" hidden type="search" placeholder="按名称查找" aria-label="搜索角色">
     <nav id="roles" aria-label="角色会话"></nav>
+    <a href="#engines" class="setting-link" data-icon="layers">模型与设备</a>
     <section class="railfoot">
       <button id="settingsButton"><span class="initial" id="userInitial"></span><span id="identity"></span><span data-icon="settings"></span></button>
     </section>
@@ -31,23 +44,28 @@
     <header id="toolbar">
       <button id="openMenu" data-icon="menu" title="主菜单" aria-label="主菜单"></button>
       <div class="crumb"><span id="screenTitle"></span><span id="subtitle"></span></div>
+      <button id="topSearch" data-icon="search" aria-label="搜索" title="搜索"></button>
       <span id="connection" role="status"></span>
+      <button id="theme" data-icon="moon" title="深色模式" aria-label="深色模式"></button>
       <button id="openPet" data-icon="window" title="桌面助手" aria-label="打开桌面助手"><span>桌面助手</span></button>
       <button id="openStage" data-icon="radio" title="直播字幕" aria-label="直播字幕"><span>直播字幕</span></button>
     </header>
     <div id="surface">
-      <section id="home" class="content" hidden>
-        <div class="banner">
-          <div class="greeting"><span id="today"></span><h1 id="hello"></h1><span id="orientation"></span></div>
-          <a href="#space" id="spaceLink">进入空间 <span data-icon="upRight"></span></a>
+      <section id="home" hidden>
+        <div class="home-talk">
+          <div class="salute">
+            <button id="meet" title="打开角色对话"><img id="hostFace" alt=""></button>
+            <div><span id="today"></span><h1 id="hello"></h1></div>
+          </div>
+          <div id="deskEntry"></div>
+          <div id="shortcuts"></div>
+          <div id="continuation"></div>
         </div>
-        <div id="deskEntry"></div>
-        <div id="shortcuts"></div>
-        <div id="companions"></div>
-        <div class="overview">
-          <section><div class="sectionhead"><h2>最近任务</h2><a href="#jobs">查看全部 <span data-icon="chevron"></span></a></div><div id="recentJobs"></div></section>
-          <section><div class="sectionhead"><h2>知识库</h2><a href="#library">管理资料 <span data-icon="chevron"></span></a></div><div id="recentDocs"></div></section>
-        </div>
+        <aside class="home-life">
+          <div class="sectionhead"><h2><a href="#town">我的小镇</a></h2><a href="#space">家与角色 <span data-icon="chevron"></span></a></div>
+          <div id="vista"></div>
+          <div id="companions"></div>
+        </aside>
       </section>
       <section id="chat" hidden>
         <div class="thread" id="messages" aria-label="私聊消息" role="log"></div>
@@ -55,6 +73,13 @@
       </section>
       <section id="page" class="content" hidden></section>
     </div>
+    <nav id="dock" aria-label="快捷导航">
+      <a href="#home" data-icon="house">回家</a>
+      <a href="#hive" data-icon="hive">蜂巢</a>
+      <a href="#forum" data-icon="forum">知识论坛</a>
+      <a href="#town" data-icon="town">小镇</a>
+      <a href="#jobs" data-icon="tasks">任务</a>
+    </nav>
   </section>
   <form id="composer" class="composer">
     <textarea id="text" rows="2" maxlength="4000" required placeholder="发消息，或输入 / 查看操作" aria-label="消息"></textarea>

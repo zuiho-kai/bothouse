@@ -427,6 +427,10 @@ function createView(root, groupId) {
     else if (log.lastElementChild !== last) recent.hidden = false
   }
   function update(ctx, fresh) {
+    if (!group && fresh.members.length===1) {
+      recipient=fresh.members[0]
+      privacy.checked=true
+    }
     context = ctx
     const hive = ctx.data.hive
     const next = JSON.stringify([fresh.updatedAt, fresh.paused, fresh.members, fresh.tasks,

@@ -122,6 +122,7 @@ function showDoc(host, doc, ctx) {
     navigate('library')
   }).append(el('p','将从个人资料库移除「' + doc.name + '」。你的原文件和历史聊天会保留。'))
   controls.append(action('search','查原文',()=>send('/资料 ' + doc.topic, true),'primary'),
+    action('forum','发到论坛',()=>ctx.share({title:doc.topic,body:doc.text,source:doc.name+' · '+stamp(doc.updatedAt)})),
     action('edit','编辑',()=>documentForm(ctx,doc)),action('download','导出',()=>download(doc.name,doc.text)),button('移除',remove,'danger'))
   body.append(el('h2',doc.name),el('small','自动查证 · ' + doc.topic + '   /   ' + stamp(doc.updatedAt)),controls)
   const lines = el('div',undefined,'lines')
@@ -151,6 +152,7 @@ export function showLibrary(page,ctx,memories) {
   if (!docs.length) {
     const empty = el('div',undefined,'empty-docs')
     empty.append(icon('library'), el('h2','让回答能追溯到原文'),el('p','导入会议记录、项目说明或旅行计划。以后问到指定主题，先读最新内容，再标明文件和行号。'),action('plus','写下第一份资料',()=>documentForm(ctx),'primary'))
+    empty.append(action('search','搜索小屋与网络',()=>navigate('search')))
     page.append(empty)
     return
   }

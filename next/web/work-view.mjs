@@ -96,6 +96,9 @@ function taskDetail(job,ctx) {
     buttons.append(action('download','导出文本',()=>download('BotHouse-' + job.id.slice(0,8) + '-v' + job.revision + '.txt',result)))
     if (job.status === 'done') buttons.append(action('bookmark','确认为记忆',() =>
       factForm(job.role, null, job, async () => { await select(job.role,'memory') })))
+    if (job.status === 'done') buttons.append(action('forum','发到论坛讨论',()=>ctx.share({
+      title:job.title,body:job.result,source:'委托 '+job.id.slice(0,8)+' · v'+job.revision+' · '+stamp(job.updatedAt),
+    })))
   } else if (job.status === 'interrupted') pane.append(el('p','连接中断，无法确认外部操作是否生效。请核实后再安排。','warning'))
   else if (job.status === 'queued' && job.device !== 'clock') pane.append(el('p','正在等待执行设备领取。你可以先离开这个页面。','subtle'))
   else if (job.status === 'running') pane.append(el('p','已由设备领取，结束时会在对话中通知你。','subtle'))

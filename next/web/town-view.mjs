@@ -67,7 +67,7 @@ function scene({ data, selected, onPerson, onPlace }) {
       actor.dataset.resident = person.id
       actor.dataset.place = place
       const figure = avatar(person)
-      if (person.builtin) {
+      if (['claude','gpt','deepseek'].includes(person.builtin)) {
         figure.src = '/art/' + person.builtin + '-body.svg'
         figure.className = 'town-body'
       }

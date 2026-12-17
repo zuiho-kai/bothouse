@@ -2,7 +2,56 @@ import { $, el, button } from './forms.mjs'
 import { action, avatar, copy, icon, time } from './ui.mjs'
 import { openReceipt } from './work-view.mjs'
 
-const channels = { onebot:'QQ', telegram:'Telegram', pet:'桌面助手', job:'任务回执', direct:'直达' }
+const channels = { onebot:'QQ', telegram:'Telegram', pet:'桌面助手', job:'任务回执', hive:'蜂巢', direct:'直达' }
+
+function sources(message,ctx) {
+  const {trace} = message
+  const details = el('details',undefined,'proof')
+  const sent = trace.pieces.filter(p=>p.sent).length
+  const summary = trace.mode==='town' ? '来自小镇手记' :
+    trace.mode==='miss' ? trace.label+' · 未找到依据' :
+    trace.mode==='reuse' ? '本轮使用的知识 · 沿用上次回答' :
+    trace.mode==='model' ? '本轮使用的知识 · 送入模型 '+sent+' 条' : '本轮使用的知识 · 本地查证'
+  details.append(el('summary',summary))
+  if (trace.engine) details.append(el('small','实际引擎 · '+trace.engine))
+  for (const piece of trace.pieces) {
+    const box=el('div',undefined,'proof-item')
+    const {source,file,revision,postId,version,fact,url,line,updatedAt}=piece
+    let text=piece.text, label=piece.title || file, go
+    if (source==='fact') {
+      const current=ctx.state.facts[ctx.person.id]?.find(f=>f.key===fact)
+      label='私人约定 · '+fact+' v'+version
+      text=current?.version===version ? current.value : '这版约定已更新或移除。'
+      go=()=>ctx.navigate('memory')
+    } else if (source==='forum') {
+      const post=ctx.state.forum.find(p=>p.id===postId)
+      const current=post?.conclusion?.status==='confirmed' && post.revision===revision
+      label=file+' · v'+revision+(current?' · 已确认':' · 旧版或已失效')
+      go=()=>ctx.navigate('forum',postId)
+    } else if (source==='town') {
+      label='我的小镇'
+      go=()=>ctx.navigate('town')
+    } else if (file) {
+      label=file+' · 第 '+line+' 行'
+      const doc=ctx.state.documents.find(d=>d.id===piece.id)
+      if (doc) go=()=>ctx.navigate('library',piece.id+(doc.updatedAt===updatedAt?'/'+line:''))
+    }
+    if (go) box.append(action('upRight',label,go,'citation'))
+    else if (url) {
+      const a=el('a',label,'citation')
+      a.href=url
+      a.target='_blank'
+      a.rel='noreferrer noopener'
+      box.append(a)
+    } else box.append(el('strong',label))
+    if (text) box.append(el('p',text))
+    const status=piece.sent?'本轮已送入':piece.reused?'已在上下文中，未重复送入':
+      trace.mode==='reuse'?'版本相同，本轮没有调用模型':'仅本地展示'
+    box.append(el('small',[status,piece.cited?'回答标记了 ['+(piece.index+1)+']':'',piece.publishedAt].filter(Boolean).join(' · ')))
+    details.append(box)
+  }
+  return details
+}
 
 function messageBody(message, context) {
   const body = el('div',undefined,'body')
@@ -19,6 +68,7 @@ function messageBody(message, context) {
       const source = doc ? action('file',ref+suffix,()=>context.navigate('library',doc.id + (changed ? '' : '/' + link.line)),'citation') : el('small',ref+suffix,'citation')
       body.append(source)
     }
+    if (message.trace) body.append(sources(message,context))
     return body
   }
   if (message.from === 'assistant' && message.text.includes('\n搜索摘要\n')) {
@@ -31,7 +81,14 @@ function messageBody(message, context) {
       return link
     }))
   }
+  if (message.trace?.label==='论坛已确认结论') text.textContent=message.text.split('\n\n论坛已确认结论\n')[0]
   body.append(text)
+  if (message.trace?.label==='论坛已确认结论') {
+    for (const p of message.trace.pieces.filter(p=>p.postId))
+      body.append(action('forum',p.file+' · v'+p.revision,()=>context.navigate('forum',p.postId),'citation'))
+  }
+  if (message.trace) body.append(sources(message,context))
+  if (message.group) body.append(action('hive','打开协作群',()=>context.navigate('group',message.group),'citation'))
   if (message.evidence?.length) {
     const label = message.evidence.map(f=>f.key + ' v' + f.version).join(' · ')
     body.append(action('bookmark',label,()=>context.navigate('memory'),'citation'))
@@ -43,6 +100,7 @@ function messageBody(message, context) {
 export function renderChat(ctx, force) {
   const { state, person, pending } = ctx
   const host = $('#messages')
+  const expanded = new Set([...host.querySelectorAll('details[open]')].map(d=>d.closest('article')?.dataset.id))
   const atEnd = host.scrollHeight - host.clientHeight - host.scrollTop < 60
   const list = state.messages.filter(m => m.role === person.id)
   const waiting = pending.get(person.id)
@@ -62,6 +120,7 @@ export function renderChat(ctx, force) {
       nodes.push(el('div',day === new Date().toDateString() ? '今天' : new Date(message.at).toLocaleDateString('zh-CN'),'day'))
     }
     const line = el('article',undefined,'bubble ' + message.from)
+    line.dataset.id = message.id
     const user = message.from==='user'
     const name = user ? '你' : person.name
     const meta = el('div',undefined,'meta')
@@ -74,9 +133,14 @@ export function renderChat(ctx, force) {
     duplicate.title = '复制消息'
     duplicate.setAttribute('aria-label','复制消息')
     meta.append(duplicate)
+    const save = action('forum','发到论坛',()=>ctx.share({
+      title:name+'的消息', body:message.text, source:name+' · 私聊消息 #'+message.id,
+    }),'send-post')
+    if (message.id) meta.append(save)
     if (!user) line.append(avatar(person))
     const group = el('div')
     group.append(meta,messageBody(message,ctx))
+    if (expanded.has(String(message.id))) group.querySelector('details')?.setAttribute('open','')
     line.append(group)
     nodes.push(line)
   }

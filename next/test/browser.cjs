@@ -59,7 +59,7 @@ test('15 queued tasks stay scrollable and can be opened and cancelled from a nar
   const readyAt = Date.now() + 3_600_000
   for (let i = 1; i <= 15; i++) {
     const response = await page.request.post(url + '/api/jobs', {
-      data: { role: 'yu', kind: 'reminder', text: '校对第 ' + i + ' 页', readyAt },
+      data: { role: 'gpt', kind: 'reminder', text: '校对第 ' + i + ' 页', readyAt },
     })
     assert.ok(response.ok(), 'scheduling task ' + i + ' returned ' + response.status())
   }
@@ -91,7 +91,7 @@ test('15 queued tasks stay scrollable and can be opened and cancelled from a nar
   await editor(page).waitFor()
   await inViewport(page, editor(page))
   await inViewport(page, button(page, '发送'))
-  await send(page, '你好', /小夏/)
+  await send(page, '你好', /Claude/)
   await inViewport(page, button(page, '发送'))
 })
 
@@ -138,10 +138,10 @@ test('a saved note is cited in chat and its citation returns to the source', asy
   await button(dialog, '保存到知识库').click()
   await button(page, '查原文').click()
   const reply = replies(page).last()
-  await reply.getByText(line).waitFor()
+  await reply.locator('.body > p').filter({ hasText: line }).waitFor()
   await button(reply, /交付手册\.md 第 2 行/).click()
   await page.getByRole('heading', { name: '交付手册.md' }).waitFor()
-  await page.getByText(line, { exact: true }).waitFor()
+  assert.equal(await page.locator('#page [data-line="2"].hit').innerText(), line)
 })
 
 test('a newly added role recalls a shared record while a nonparticipant cannot', async t => {
@@ -157,8 +157,8 @@ test('a newly added role recalls a shared record while a nonparticipant cannot',
   await button(page, '新建共同记录').click()
   const note = '秋季展览的主色确定为雾蓝。'
   await dialog.getByRole('textbox').fill(note)
-  await dialog.getByRole('checkbox', { name: '小夏' }).uncheck()
-  await dialog.getByRole('checkbox', { name: '小雨' }).check()
+  await dialog.getByRole('checkbox', { name: 'Claude' }).uncheck()
+  await dialog.getByRole('checkbox', { name: 'GPT' }).check()
   assert.ok(await dialog.getByRole('checkbox', { name: '青禾' }).isChecked())
   await button(dialog, '保存记录').click()
   await page.locator('.activity').getByText(note, { exact: true }).click()
@@ -166,11 +166,11 @@ test('a newly added role recalls a shared record while a nonparticipant cannot',
   const roles = page.getByRole('navigation', { name: '角色会话' })
   await roles.getByRole('button', { name: '青禾', pressed: true }).waitFor()
   await send(page, '最近我们有什么共同记录？', note)
-  await button(roles, '小雨').click()
-  await roles.getByRole('button', { name: '小雨', pressed: true }).waitFor()
+  await button(roles, 'GPT').click()
+  await roles.getByRole('button', { name: 'GPT', pressed: true }).waitFor()
   await send(page, '/小屋', note)
-  await button(roles, '小夏').click()
-  await roles.getByRole('button', { name: '小夏', pressed: true }).waitFor()
+  await button(roles, 'Claude').click()
+  await roles.getByRole('button', { name: 'Claude', pressed: true }).waitFor()
   const reply = await send(page, '/小屋', '还没有我的活动记录')
   assert.equal((await reply.innerText()).includes(note), false)
 })
@@ -225,7 +225,7 @@ test('a person can click either figure and import a PNG resident without losing 
   assert.ok(await selected.evaluate(item => item.getBoundingClientRect().bottom <= item.parentElement.getBoundingClientRect().bottom + 1))
   await page.locator('.residents').getByText('遥川', { exact: true }).click()
   await button(studio, '和遥川对话').waitFor()
-  for (const [width, name, x, y] of [[320,'小夏',.26,.49],[910,'小雨',.71,.58],[1440,'小夏',.26,.49]]) {
+  for (const [width, name, x, y] of [[320,'Claude',.26,.49],[910,'GPT',.71,.58],[1440,'Claude',.26,.49]]) {
     await page.setViewportSize({ width, height: 820 })
     const seats = await studio.locator('.seat').evaluateAll(nodes => nodes.map(node=>node.getBoundingClientRect().toJSON()))
     assert.equal(seats.length, 4)
@@ -293,7 +293,7 @@ test('an explicit page model choice can send unmodified text and can revert to l
     generate(_, input) { calls.push(input); return '只接收了原文' },
   })
   await page.goto(url)
-  await button(page,'选择模型').click()
+  await page.locator('#settingsButton').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('当前页面的聊天模型').selectOption({ label: 'writer · 直达' })
   await button(dialog, '完成').click()
