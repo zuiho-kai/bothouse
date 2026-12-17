@@ -1,10 +1,12 @@
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
+import { createDiscord, snowflake } from './discord.mjs';
 
 function privateBindings(platform, settings) {
   const entries = Object.entries(settings.bindings ?? {});
   if (!entries.length) throw new Error('im.' + platform + '.bindings 缺少私聊绑定');
   for (const [chatId, binding] of entries) {
-    if (!/^[1-9]\d*$/.test(chatId) || !Number.isSafeInteger(Number(chatId)) ||
+    const valid = platform === 'discord' ? snowflake(chatId) : /^[1-9]\d*$/.test(chatId) && Number.isSafeInteger(Number(chatId));
+    if (!valid ||
         typeof binding?.owner !== 'string' || !binding.owner.trim() ||
         typeof binding.role !== 'string' || !binding.role.trim()) {
       throw new Error('im.' + platform + '.bindings 需要数字 ID、owner 和 role');
@@ -29,9 +31,14 @@ function onebotId(value) {
   return typeof value === 'number' ? value : NaN;
 }
 
-export function createIM(config = {}, { receive, fetchImpl = fetch, log = console.warn }) {
+export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, log = console.warn }) {
   const { onebot: qq, telegram } = config;
   const bindings = new Map();
+  let discord;
+  if (config.discord) {
+    bindings.set('discord', privateBindings('discord', config.discord));
+    discord = createDiscord(config.discord.token, { fetchImpl, openSocket, log, enqueue });
+  }
   let gateway;
   if (qq) {
     const url = URL.parse(qq.url);
@@ -76,7 +83,9 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
   async function send(source, text) {
     const { platform, chatId, owner } = source;
     const binding = bindings.get(platform)?.get(chatId);
-    if (!binding || binding.owner !== owner) throw new Error('私聊绑定不存在或已变更');
+    if (!binding || binding.owner !== owner || (platform === 'discord' && binding.role !== source.role))
+      throw new Error('私聊绑定不存在或已变更');
+    if (platform === 'discord') await discord.verify(chatId, source.channelId);
     // Cut on code point boundaries, including when an emoji straddles a Telegram limit.
     const limit = platform === 'telegram' ? 4096 : 2000;
     for (let start = 0; start < text.length;) {
@@ -85,19 +94,24 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
       const part = text.slice(start, end);
       if (platform === 'onebot') {
         await request(platform, 'send_private_msg', { user_id: Number(chatId), message: part, auto_escape: true });
+      } else if (platform === 'discord') {
+        if (part.trim()) await discord.send(source.channelId, part);
       } else if (part.trim()) {
-        // Telegram rejects whitespace-only messages. Keep sending subsequent sections.
         await request(platform, 'sendMessage', { chat_id: Number(chatId), text: part });
       }
       start = end;
     }
   }
 
-  async function dispatch(platform, chatId, messageId, text) {
+  async function dispatch(platform, chatId, messageId, text, channelId) {
     const binding = bindings.get(platform)?.get(chatId);
-    if (!binding || !Number.isSafeInteger(messageId) || typeof text !== 'string' || !text.trim()) return false;
+    if (!binding || typeof text !== 'string' || !text.trim()) return false;
     const { owner, role } = binding;
     const source = { platform, chatId, owner };
+    if (platform === 'discord') {
+      await discord.verify(chatId, channelId);
+      Object.assign(source, { role, channelId });
+    } else if (!Number.isSafeInteger(messageId)) return false;
     const id = [platform, chatId, messageId].join(':');
     const reply = await receive({ owner, role, source, text, id });
     if (reply) await send(source, reply);
@@ -114,6 +128,17 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
 
   let offset = 0;
   const pending = new Map();
+  function enqueue(platform, chatId, messageId, text, channelId) {
+    const key = platform + ':' + chatId;
+    const task = (pending.get(key) ?? Promise.resolve())
+      .then(() => dispatch(platform, chatId, messageId, text, channelId))
+      .catch(() => log(platform + ' 私聊处理或回发失败'))
+      .finally(() => {
+        if (pending.get(key) === task) pending.delete(key);
+      });
+    pending.set(key, task);
+  }
+
   async function poll(signal) {
     while (!signal.aborted) {
       let updates;
@@ -139,14 +164,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
         const message = update.message;
         if (message?.chat?.type !== 'private' || !Number.isSafeInteger(message.chat.id) || message.from?.is_bot ||
             message.from?.id !== message.chat.id) continue;
-        const chatId = String(message.chat.id);
-        const task = (pending.get(chatId) ?? Promise.resolve())
-          .then(() => dispatch('telegram', chatId, message.message_id, message.text))
-          .catch(() => log('telegram 私聊处理或回发失败'))
-          .finally(() => {
-            if (pending.get(chatId) === task) pending.delete(chatId);
-          });
-        pending.set(chatId, task);
+        enqueue('telegram', String(message.chat.id), message.message_id, message.text);
       }
       // Let queued replies start before polling again, without waiting for slow devices.
       await setImmediate();
@@ -155,9 +173,11 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, log = consol
 
   let running;
   function start() {
-    if (!telegram || running) return;
+    if ((!telegram && !discord) || running) return;
     const controller = new AbortController();
-    running = { controller, task: poll(controller.signal) };
+    running = { controller, task: Promise.all([
+      telegram && poll(controller.signal), discord?.run(controller.signal),
+    ]) };
   }
 
   async function stop() {

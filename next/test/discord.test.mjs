@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createIM } from '../adapters/im.mjs'
+
+const chatId = '1234567890123456789'
+const channelId = '9123456789012345678'
+const source = { platform: 'discord', chatId, channelId, owner: 'alice', role: 'claude' }
+const discord = { token: 'fake-secret', bindings: { [chatId]: { owner: 'alice', role: 'claude' } } }
+const channel = { id: channelId, type: 1, recipients: [{ id: chatId }] }
+
+test('missing Discord configuration never connects, and malformed bindings fail before transport starts', async () => {
+  const deps = { receive: assert.fail, fetchImpl: assert.fail, openSocket: assert.fail }
+  const absent = createIM({}, deps)
+  absent.start()
+  await absent.stop()
+  await assert.rejects(absent.send(source, 'test'), /绑定/)
+  for (const key of ['*', '00', '-1', '1e17', '18446744073709551616']) {
+    const bindings = { [key]: discord.bindings[chatId] }
+    assert.throws(() => createIM({ discord: { ...discord, bindings } }, deps), /bindings/)
+  }
+  assert.throws(() => createIM({ discord: { bindings: discord.bindings } }, deps), /token/)
+  assert.throws(() => createIM({ discord: { token: discord.token } }, deps), /bindings/)
+})
+
+test('a persisted address cannot send across a changed user, owner, role or DM channel', async () => {
+  const calls = []
+  const im = createIM({ discord }, {
+    receive: assert.fail,
+    async fetchImpl(url, options) {
+      calls.push([url, options.method])
+      return Response.json(channel)
+    },
+  })
+  for (const patch of [{ owner: 'bob' }, { role: 'gpt' }, { role: undefined }, { chatId: '1' },
+    { chatId: Number(chatId) }, { channelId: '../other' }, { channelId: Number(channelId) }]) {
+    await assert.rejects(im.send({ ...source, ...patch }, 'private'), /绑定|地址/)
+  }
+  assert.deepEqual(calls, [])
+  const invalid = { ...source, channelId: '100' }
+  await assert.rejects(im.send(invalid, 'private'), /收件人/)
+  assert.deepEqual(calls, [['https://discord.com/api/v10/channels/100', 'GET']])
+  for (const patch of [{ type: 3 }, { recipients: [] }, { recipients: [{ id: '200' }] },
+    { recipients: [{ id: chatId }, { id: '200' }] }]) {
+    const changed = createIM({ discord }, {
+      receive: assert.fail, fetchImpl: async () => Response.json({ ...channel, ...patch }),
+    })
+    await assert.rejects(changed.send(source, 'private'), /收件人/)
+  }
+})
+
+test('a restored Discord receipt rechecks its one-to-one channel and stops after a rejected API response', async () => {
+  const calls = []
+  const im = createIM({ discord }, {
+    receive: assert.fail,
+    async fetchImpl(url, options) {
+      calls.push({ url, ...options })
+      if (options.method === 'GET') return Response.json(channel)
+      return Response.json({ message: 'fake-secret' }, { status: 403 })
+    },
+  })
+  await assert.rejects(im.send(JSON.parse(JSON.stringify(source)), 'private'.repeat(400)),
+    { message: 'Discord 请求失败（HTTP 403）' })
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'POST'])
+  assert.ok(calls.every(c => c.redirect === 'error'))
+  assert.equal(JSON.parse(calls[1].body).content.length, 2000)
+  const refused = createIM({ discord }, {
+    receive: assert.fail, fetchImpl: async () => { throw new Error('fake-secret') },
+  })
+  await assert.rejects(refused.send(source, 'private'), { message: 'Discord 请求失败，请检查连接。' })
+  const wrongReply = createIM({ discord }, {
+    receive: assert.fail, fetchImpl: async (_, { method }) => Response.json(
+      method === 'GET' ? channel : { id: '1', channel_id: '99', content: 'private' }),
+  })
+  await assert.rejects(wrongReply.send(source, 'private'), { message: 'Discord 投递未确认' })
+})
+
+test('Discord gateway authentication failures do not open sockets or log secrets', async t => {
+  const logs = []
+  let sockets = 0
+  const im = createIM({ discord }, {
+    receive: assert.fail, log: text => logs.push(text), openSocket: () => sockets++,
+    fetchImpl: async () => Response.json({ message: 'fake-secret' }, { status: 401 }),
+  })
+  im.start()
+  await t.waitFor(() => assert.equal(logs.length, 1))
+  await im.stop()
+  assert.equal(sockets, 0)
+  assert.match(logs[0], /授权失败/)
+  assert.doesNotMatch(logs[0], /fake-secret/)
+})
+
+test('shutdown interrupts pending gateway discovery without a reconnect or a misleading error', async () => {
+  const logs = []
+  let active
+  const im = createIM({ discord }, { receive: assert.fail, log: text => logs.push(text),
+    fetchImpl(_, { signal }) {
+      active = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    },
+  })
+  im.start()
+  await im.stop()
+  assert.equal(active.aborted, true)
+  assert.deepEqual(logs, [])
+})
+
+test('Discord stop closes the socket and finishes the accepted reply before returning', async t => {
+  const reply = Promise.withResolvers()
+  let received = false
+  const calls = []
+  const ws = { readyState: 1, send() {}, close(code) { calls.push(code) } }
+  const im = createIM({ discord }, {
+    receive() { received = true; return reply.promise },
+    openSocket: () => ws, log: () => {},
+    async fetchImpl(url, { method, body }) {
+      if (url.endsWith('/gateway/bot')) return Response.json({ url: 'wss://gateway.discord.gg' })
+      if (method === 'GET') return Response.json(channel)
+      calls.push(JSON.parse(body).content)
+      return Response.json({ id: '88', channel_id: channelId })
+    },
+  })
+  im.start()
+  try {
+    await t.waitFor(() => assert.equal(typeof ws.onmessage, 'function'))
+    const push = frame => ws.onmessage({ data: JSON.stringify(frame) })
+    push({ op: 10, d: { heartbeat_interval: 45000 } })
+    push({ op: 0, t: 'READY', s: 1, d: { session_id: 'demo', user: { id: '7' } } })
+    push({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: {
+      author: { id: chatId }, channel_id: channelId, id: '8', type: 0, content: '你好',
+    } })
+    await t.waitFor(() => assert.ok(received))
+    const stop = im.stop()
+    assert.deepEqual(calls, [1000])
+    reply.resolve('已收到')
+    await stop
+    assert.deepEqual(calls, [1000, '已收到'])
+  } finally {
+    reply.resolve('')
+    await im.stop()
+  }
+})
