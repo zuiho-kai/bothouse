@@ -1,0 +1,147 @@
+import { UserError } from '../input.mjs'
+
+export const publicSearchInfo = {
+  name: '公开来源',
+  description: '仅查询中英文百科、GitHub 最新发布和城市天气。公开关键词会发给对应服务，不附带对话或本地资料。',
+  sources: ['维基百科', 'GitHub Releases', 'Open-Meteo'],
+}
+
+const wiki = '维基百科'
+const github = 'GitHub'
+const weather = 'Open-Meteo'
+const repoName = /^[a-z0-9][a-z0-9-]*\/[a-z0-9_][a-z0-9_.-]*$/i
+// Some common project names differ from the name of their upstream repository.
+const upstream = new Map([['node.js', 'nodejs/node'], ['nodejs', 'nodejs/node'], ['vllm', 'vllm-project/vllm']])
+const invalid = name => new UserError(name + ' 返回的数据不完整，暂时无法核实。')
+
+async function encyclopedia(get, term) {
+  const chinese = /\p{Script=Han}/u.test(term)
+  const origin = chinese ? 'https://zh.wikipedia.org' : 'https://en.wikipedia.org'
+  const response = await get(wiki, origin + '/w/api.php', {
+    action: 'query', format: 'json', formatversion: 2, generator: 'search',
+    gsrsearch: term, gsrlimit: 3, prop: 'extracts', exintro: 1, explaintext: 1,
+    exlimit: 3, exchars: 380, ...(chinese && { variant: 'zh-cn' }),
+  })
+  if (response.error) throw invalid(wiki)
+  if (!response.query && response.batchcomplete) return []
+  const pages = response.query?.pages
+  if (!Array.isArray(pages)) throw invalid(wiki)
+  return pages.filter(page => typeof page?.title === 'string' && typeof page.extract === 'string' && page.extract.trim())
+    .sort((a, b) => a.index - b.index).slice(0, 3)
+    .map(page => ({
+      url: origin + '/wiki/' + encodeURIComponent(page.title.replaceAll(' ', '_')),
+      title: page.title + ' · ' + wiki, text: page.extract.trim().slice(0, 400).toWellFormed(), publishedAt: null,
+    }))
+}
+
+async function latestRelease(get, project) {
+  // An unqualified name can be ambiguous. Only consider exact name matches,
+  // and always show the full owner/repo in the citation and the answer.
+  let repo = upstream.get(project.toLowerCase()) ?? project
+  if (!repoName.test(repo)) {
+    if (!/^[a-z0-9][a-z0-9_.-]*$/i.test(project))
+      throw new UserError('请提供 GitHub 的组织名和仓库名，例如 nodejs/node 最新版本。')
+    const search = await get(github, 'https://api.github.com/search/repositories', {
+      q: project + ' in:name', per_page: 5, sort: 'stars',
+    })
+    if (!Array.isArray(search.items)) throw invalid(github)
+    repo = search.items.find(item => typeof item?.name === 'string' && item.name.toLowerCase() === project.toLowerCase())?.full_name
+    if (!repo || !repoName.test(repo)) throw new UserError('未找到同名公开仓库，请用“组织名/仓库名”查询。')
+  }
+  const release = await get(github, 'https://api.github.com/repos/' + repo + '/releases/latest')
+  const tag = release.tag_name
+  if (typeof tag !== 'string' || !tag || !Number.isFinite(Date.parse(release.published_at)) || release.draft || release.prerelease)
+    throw invalid(github)
+  return [{
+    url: 'https://github.com/' + repo + '/releases/tag/' + encodeURIComponent(tag),
+    title: repo + ' · GitHub Releases', publishedAt: release.published_at,
+    text: repo + ' 在 GitHub 上标记的最新发布为 ' + tag + '，发布于 ' + release.published_at + '。',
+  }]
+}
+
+async function forecast(get, query) {
+  const city = query.replace(/今天|今日|明天|后天|当前|现在|实时|天气(?:预报)?|气温|怎么样|如何|多少度|会不会|下雨|下雪|要不要|带雨?伞|[的吗呢]/g, '')
+    .replace(/\b(?:the|current|weather|forecast|in|for|today|tomorrow|now)\b/gi, '').trim()
+  if (!/^[\p{L} .'-]{2,40}$/u.test(city) || /这里|附近|本地|我|周末|下周|本周|\b(?:my|near|me)\b/i.test(city))
+    throw new UserError('请提供城市名，可查今天、明天或后天的天气，例如“北京明天天气”。')
+  const geo = await get(weather, 'https://geocoding-api.open-meteo.com/v1/search', {
+    name: city, count: 1, language: 'zh', format: 'json',
+  })
+  if (geo.results !== undefined && !Array.isArray(geo.results)) throw invalid(weather)
+  const place = geo.results?.[0]
+  if (!place) return []
+  const { latitude, longitude } = place
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !place.name) throw invalid(weather)
+  const url = new URL('https://api.open-meteo.com/v1/forecast')
+  url.search = new URLSearchParams({
+    latitude, longitude, current: 'temperature_2m',
+    daily: 'temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+    timezone: 'auto', forecast_days: 3,
+  })
+  const { current, daily, timezone } = await get(weather, url.href)
+  if (!Number.isFinite(current?.temperature_2m) || !current.time || !timezone || !Array.isArray(daily?.time) || !daily.time.length)
+    throw invalid(weather)
+  const location = [...new Set([place.country, place.admin1, place.name].filter(Boolean))].join(' · ')
+  const lines = [location + '（' + timezone + '）' + current.time + ' 气温 ' + current.temperature_2m + '°C。']
+  for (const [i, date] of daily.time.slice(0, 3).entries()) {
+    const low = daily.temperature_2m_min?.[i], high = daily.temperature_2m_max?.[i]
+    const rain = daily.precipitation_probability_max?.[i]
+    if (!Number.isFinite(low) || !Number.isFinite(high)) throw invalid(weather)
+    lines.push(date + ' ' + low + ' 至 ' + high + '°C' + (Number.isFinite(rain) ? '，最高降水概率 ' + rain + '%' : ''))
+  }
+  return [{ url: url.href, title: location + ' 天气 · Open-Meteo', text: lines.join('\n'), publishedAt: null }]
+}
+
+// Same callback contract as createLookup's SearXNG adapter. Never use the
+// supplied base as an endpoint or include anything beyond the explicit query.
+export function createPublicSearch({ fetchImpl = fetch } = {}) {
+  return async function searchWeb(_base, query, signal) {
+    if (typeof query !== 'string' || !query.trim()) throw new UserError('请输入公开搜索词。')
+    const privateInput = /[\r\n@\\=]|:\/\/|\b(?:localhost|bearer|password|api[_ -]?key|token)\b|密钥|口令|密码|私钥|身份证|手机号|(?:\d{1,3}\.){3}\d{1,3}|\d{11}/i
+    if (query.length > 256 || privateInput.test(query))
+      throw new UserError('请只输入公开关键词，去掉链接、私人信息和凭据后再查。')
+    const timeout = AbortSignal.timeout(8000)
+    const active = signal ? AbortSignal.any([signal, timeout]) : timeout
+    async function get(name, address, params) {
+      const url = new URL(address)
+      if (params) url.search = new URLSearchParams(params)
+      try {
+        active.throwIfAborted()
+        const response = await fetchImpl(url.href, {
+          method: 'GET', signal: active, credentials: 'omit', redirect: 'error',
+          headers: { Accept: 'application/json', 'User-Agent': 'BotHouse/0.1 (https://github.com/zuiho-kai/bothouse; public lookup)' },
+        })
+        if (!response.ok) {
+          await response.body?.cancel()
+          if (name === github && response.status === 404)
+            throw new UserError('GitHub 没有找到该公开仓库的发布记录，请核对仓库名。')
+          if (name === github && [403, 429].includes(response.status))
+            throw new UserError('GitHub 限制了匿名查询（HTTP ' + response.status + '），请稍后再试。')
+          throw new UserError(name + ' 查询失败（HTTP ' + response.status + '），请稍后再试。')
+        }
+        const data = await response.json()
+        if (!data || typeof data !== 'object') throw invalid(name)
+        return data
+      } catch (error) {
+        if (signal?.aborted) throw new DOMException('搜索已取消', 'AbortError')
+        if (timeout.aborted) throw new DOMException('搜索超时', 'TimeoutError')
+        if (error instanceof UserError) throw error
+        if (error instanceof SyntaxError) throw invalid(name)
+        throw new UserError('无法连接到 ' + name + '，请检查网络后重试。')
+      }
+    }
+    const term = query.trim().replace(/^(?:请问|请|帮我)?(?:查一下|搜一下|什么是|谁是|介绍一下|what (?:is|are) |who is )?\s*/i, '')
+      .replace(/(?:是什么|是谁|[？?。！!])+$/u, '').trim()
+    if (!term) throw new UserError('请输入公开搜索词。')
+    if (/天气|气温|下雨|下雪|带雨?伞|\bweather\b/i.test(term)) return forecast(get, term)
+    const project = term.replace(/^github\s+/i, '')
+      .replace(/^(?:the\s+)?latest (?:release|version) (?:of|for) /i, '')
+      .replace(/(?:\s+(?:latest\s+)?(?:release|version)|的?(?:最新版(?:本)?|当前版本|版本|最新发布)(?:是多少|是哪个)?)$/i, '').trim()
+    if (repoName.test(project) || (project !== term && /最新版|版本|最新发布|\b(?:release|version)\b/i.test(term)))
+      return latestRelease(get, project)
+    if (term.includes('/')) throw new UserError('请勿提交本地路径，仓库请使用 组织名/仓库名 查询。')
+    if (/股价|汇率|最新消息|最新新闻|实时价格|\b(?:latest news|current price)\b/i.test(term))
+      throw new UserError('公开来源暂不提供实时行情或新闻。')
+    return encyclopedia(get, term)
+  }
+}
