@@ -71,7 +71,7 @@ const forms = {
   post:['新建帖子', '发布帖子'],
   reply:['跟帖', '发表回复'],
   counterexample:['补充反例', '发表反例'],
-  invite:['邀请角色讨论', '邀请回复'],
+  invite:['邀请角色讨论', '邀请回复 · 1 次调用'],
   confirm:['确认结论', '确认并启用'],
   correct:['修正结论', '保存修正'],
   expire:['将结论标为过期？', '确认过期'],
@@ -87,7 +87,8 @@ function compose(view, op, post, seed = {}) {
   error.setAttribute('role','alert')
   const submit = button(submitText, null, op === 'expire' ? 'danger' : 'primary')
   submit.type = 'submit'
-  const footer = el('div','actions',button('取消', () => dialog.close()), submit)
+  const cancel = button('取消', () => dialog.close())
+  const footer = el('div','actions',cancel, submit)
   const heading = el('h2','', title)
   dialog.setAttribute('aria-label', title)
   form.append(el('div','line',heading,close),fields,error,footer)
@@ -110,15 +111,33 @@ function compose(view, op, post, seed = {}) {
   if (op === 'post') {
     field('title','帖子标题',120,seed.title,'例如，周末影展在哪里集合？')
     field('topic','主题词',64,seed.topic,'例如，海风影展')
-    fields.append(el('p','hint','在聊天中提到主题词时，会查找已确认的结论。'))
+    fields.append(el('p','hint','选一个容易在对话里提到的名称。同一主题只保留一条当前结论。'))
   }
   if (op === 'invite') {
+    if (!options.data.chatModels.length) {
+      fields.append(el('p','body','还没有可用的回复模型。你可以先手动跟帖，或接入模型后再邀请角色。'))
+      footer.replaceChildren(cancel, button('前往模型与设备', () => {
+        dialog.close()
+        options.navigate('engines')
+      },'primary'))
+      dialog.oncancel = null
+      dialog.showModal()
+      return
+    }
     const select = el('select')
     select.name = 'role'
     for (const resident of options.data.residents)
       select.add(new Option(resident.name,resident.id,false,resident.id === options.selected))
-    fields.append(el('label','field','选择角色',select),
-      el('p','hint','角色会阅读本帖并回复一次。回复需经你确认，才会作为结论用于聊天。'))
+    const model = el('select')
+    model.name = 'model'
+    model.required = true
+    model.add(new Option('请选择本次使用的模型',''))
+    for (const key of options.data.chatModels) model.add(new Option(key,key))
+    submit.disabled = true
+    model.onchange = () => { submit.disabled = !model.value }
+    fields.append(el('label','field','选择角色',select),el('label','field','回复模型',model),
+      el('p','hint','仅用于这次回复，不改变聊天模型。外部模型可能消耗服务商额度。'),
+      el('p','notice','将发送角色设定、帖子主题与正文、来源、最近 4 条回复的节选和当前有效结论。不会额外读取私聊或个人约定。'))
   } else if (op === 'expire') {
     fields.append(el('p','body', post.conclusion.text),
       el('p','hint','过期后，聊天将停止自动使用这条结论。原帖、回复和历史版本都会保留。'))
@@ -150,12 +169,13 @@ function compose(view, op, post, seed = {}) {
     }
   }
 
-  dialog.oncancel = e => { if (submit.disabled) e.preventDefault() }
+  dialog.oncancel = e => { if (cancel.disabled) e.preventDefault() }
   form.onsubmit = async event => {
     event.preventDefault()
     if (submit.disabled) return
     const values = Object.fromEntries([...new FormData(form)].map(([k,v]) => [k,v.trim()]))
     const action = { op, ...(post && {id:post.id}) }
+    if (op === 'invite') Object.assign(action, { role:values.role, model:values.model })
     if (['confirm','correct','expire'].includes(op)) action.revision = post.revision
     for (const input of form.querySelectorAll('input,textarea')) {
       const value = values[input.name]
@@ -177,7 +197,7 @@ function compose(view, op, post, seed = {}) {
     submit.textContent = op === 'invite' ? '正在邀请…' : '保存中…'
     for (const node of form.elements) node.disabled = true
     try {
-      const saved = op === 'invite' ? await view.options.invite(post.id,values.role) : await view.options.act(action)
+      const saved = await view.options.act(action)
       if (saved?.id && saved.replies) {
         const list = view.options.data.forum
         view.posts = [saved,...list.filter(p => p.id !== saved.id)]
@@ -232,13 +252,22 @@ function conclusionPanel(view, post, hits) {
       el('span','', current.expiresAt ? stamp(current.expiresAt) + ' 到期' : '长期有效'))
     box.append(meta,el('p','claim',current.text))
     if (current.source) box.append(sourceLine(current.source))
+    const { data, selected } = view.options
+    const last = data.messages.findLast(m => m.role === selected && m.trace?.pieces.some(p =>
+      p.postId === post.id && p.revision === current.revision))
+    const piece = last?.trace.pieces.find(p => p.postId === post.id && p.revision === current.revision)
+    const name = data.residents.find(r => r.id === selected).name
+    const status = piece?.sent ? '已送入 ' + last.trace.engine :
+      last?.trace.mode === 'reuse' ? '沿用上次回答，未重复调用模型' : '本地查证，未调用模型'
+    box.append(el('p','usage',icon('spark'),last ? name + ' · ' + stamp(last.at) + ' · ' + status :
+      '在普通聊天中提到「' + post.topic + '」，展开回答下方的「本轮使用的知识」查看依据。'))
     box.append(el('div','tools',
       button('修正结论', () => compose(view,'correct',post,{body:current.text,source:current.source}), 'link','edit'),
       button('标为过期', () => compose(view,'expire',post),'link','time')))
     if (hits?.revisions.has(current.revision)) box.classList.add('kf-hit')
   } else {
-    const note = {pending:'核实内容后再确认。讨论和反例不会自动用于聊天。',
-      expired:'已停止自动注入。重新核实后可再次确认。', superseded:'同主题已有新结论，本帖不再自动注入。'}
+    const note = {pending:'先核实来源。可直接填写，也可从下方回复中选一条结论。',
+      expired:'聊天已停用这条结论。重新核实后可再次确认。', superseded:'同主题已有新结论，聊天已停用本帖结论。'}
     const explanation = el('div','',el('strong','',current ? '结论' + labels[current.status] : '等待确认结论'),
       el('p','hint',note[stateOf(post)]))
     box.append(el('div','line',explanation,button('确认结论',() => compose(view,'confirm',post,
@@ -266,13 +295,15 @@ function detail(view, post, hits) {
   const { residents } = view.options.data
   const active = stateOf(post) === 'confirmed'
   const head = el('div','topic',pill(stateOf(post)),el('span','','# ' + post.topic))
+  const recipient = el('select')
+  recipient.setAttribute('aria-label','提问对象')
+  for (const r of residents) recipient.add(new Option(r.name,r.id,false,r.id === view.options.selected))
   const ask = button('带到聊天',() => {
-    const { selected, openChat } = view.options
-    const prompt = post.conclusion ? post.topic + '？' : post.title
-    openChat(selected,prompt)
+    const prompt = post.title.includes(post.topic) ? post.title : post.topic + '？'
+    view.options.openChat(recipient.value,prompt)
   },'btn','chat')
   ask.title = '将问题填入聊天框，由你决定是否发送'
-  const children = [el('div','line',head,ask),el('h2','title',post.title),conclusionPanel(view,post,hits)]
+  const children = [el('div','line',head,el('div','ask',recipient,ask)),el('h2','title',post.title),conclusionPanel(view,post,hits)]
   const invite = button('邀请角色',() => compose(view,'invite',post),'btn','invite')
   invite.disabled = !residents.length
   const controls = el('div','tools', invite,
@@ -388,8 +419,8 @@ function mount(root) {
     list.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest'})
   },'back','back')
   const header = el('div','heading',el('div','',el('h1','','知识论坛'),count),write)
-  const rule = el('div','rule',icon('spark'),el('span','',el('strong','','主动注入'),
-    '普通聊天提到主题词时，角色会查找已确认的结论。讨论、反例、旧版本和过期结论不会自动带入。'))
+  const rule = el('div','rule',icon('spark'),el('span','',el('strong','','角色如何使用论坛'),
+    '确认结论后，所有角色都能在相关对话中查到它。讨论、反例和失效的旧版留在帖子里。'))
   query.oninput = () => { view.reading = false; paint(view) }
   for (const [value,label] of [['all','全部'],['pending','待确认'],['confirmed','已确认'],['expired','已过期']]) {
     const option = button(label,() => {
@@ -409,10 +440,11 @@ function mount(root) {
 
 export function renderForum(root, options) {
   let view = views.get(root)
+  const returning = view && !root.contains(view.section)
   if (!view) {
     view = mount(root)
     views.set(root,view)
-  } else if (!root.contains(view.section)) root.replaceChildren(view.section)
+  } else if (returning) root.replaceChildren(view.section)
   const { data, draft, postId } = options
   view.options = options
   const posts = data.forum
@@ -422,7 +454,7 @@ export function renderForum(root, options) {
     view.query.value = ''
     view.filter = 'all'
     view.open(postId)
-  } else if (!previous || previous.length !== posts.length ||
+  } else if (returning || !previous || previous.length !== posts.length ||
     posts.some((p,i) => p.id !== previous[i].id || p.updatedAt !== previous[i].updatedAt ||
       p.revision !== previous[i].revision || stateOf(p) !== stateOf(previous[i]) ||
       p.replies.length !== previous[i].replies.length)) {

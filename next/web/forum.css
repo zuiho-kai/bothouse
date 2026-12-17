@@ -1,13 +1,13 @@
 /* The forum can share the app's scrolling surface with other pages. */
 .kf-forum {
-  --kf-ink:#222a25;
-  --kf-muted:#647068;
-  --kf-green:#1c5544;
-  --kf-soft:#e9f2eb;
+  --kf-ink:var(--ink);
+  --kf-muted:var(--muted);
+  --kf-green:var(--accent);
+  --kf-soft:var(--soft);
   --kf-warm:#fcf1e4;
   --kf-orange:#994914;
-  --kf-line:#e3e4db;
-  --kf-paper:#fffefa;
+  --kf-line:var(--line);
+  --kf-paper:var(--paper);
   color:var(--kf-ink);
   width:min(100%,1250px);
   padding:clamp(20px,3.6vw,46px) clamp(16px,3.5vw,48px) 54px;
@@ -15,6 +15,9 @@
   font:14px/1.6 "Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
   overflow-wrap:anywhere;
   container:forum / inline-size;
+}
+html[data-theme=dark] .kf-forum {
+  --kf-warm:#382d22;--kf-orange:#f5bc8e;
 }
 .kf-forum,
 .kf-forum * {box-sizing:border-box; min-width:0}
@@ -34,11 +37,11 @@
   color:var(--kf-ink);background:transparent;
   transition:background .12s,color .12s,border-color .12s;
 }
-.kf-forum button:hover {background:#f1f3ec}
+.kf-forum button:hover {background:var(--shade)}
 .kf-forum :is(button,a,summary):focus-visible {outline:2px solid var(--kf-green);outline-offset:2px}
 .kf-forum button:disabled {cursor:default;opacity:.6}
 .kf-forum .kf-btn {border-color:var(--kf-line);background:var(--kf-paper)}
-.kf-forum :is(.kf-primary,.kf-danger) {background:var(--kf-green);color:white;padding-inline:15px}
+.kf-forum :is(.kf-primary,.kf-danger) {background:#146550;color:white;padding-inline:15px}
 .kf-forum .kf-primary:hover {background:#0f4032}
 .kf-forum .kf-danger {background:#923e22}
 .kf-forum .kf-danger:hover {background:#713113}
@@ -56,17 +59,21 @@
 .kf-forum .kf-heading .kf-primary {padding:10px 19px;font-size:14px}
 .kf-rule {
   display:flex;align-items:baseline;gap:10px;margin-block:22px;
-  color:#4d6256;background:#eef3ec;border-radius:11px;
+  color:var(--kf-ink);background:var(--kf-soft);border-radius:11px;
   line-height:1.8;font-size:13px;padding:13px 16px;
 }
 .kf-rule strong {color:var(--kf-green);margin-right:12px}
 .kf-rule svg {align-self:flex-start;margin-top:3px;color:var(--kf-green)}
 .kf-forum :is(input,textarea,select) {
-  border:1px solid #d9ddd3;border-radius:9px;padding:10px 12px;
-  background:#fff;width:100%;font:inherit;color:var(--kf-ink);outline:none
+  border:1px solid var(--kf-line);border-radius:9px;padding:10px 12px;
+  background:var(--kf-paper);width:100%;font:inherit;color:var(--kf-ink);outline:none
 }
-.kf-forum :is(input,textarea,select):focus {border-color:#44735f;box-shadow:0 0 0 3px #1d674412}
-.kf-forum :is(input,textarea)::placeholder {color:#7e8580}
+.kf-forum :is(input,textarea,select):focus {border-color:var(--kf-green);box-shadow:0 0 0 3px var(--light)}
+.kf-forum :is(input,textarea)::placeholder {color:var(--kf-muted)}
+.kf-ask,.kf-usage {display:flex;align-items:center;gap:8px}
+.kf-ask {max-width:100%}
+.kf-forum .kf-ask select {max-width:130px;height:36px;padding:5px 9px;font-size:13px}
+.kf-forum .kf-usage {color:var(--kf-green);padding-top:12px;font-size:13px}
 .kf-forum textarea {display:block;resize:vertical}
 .kf-toolbar {gap:16px;margin-bottom:18px}
 .kf-search {position:relative;flex:1;min-width:215px}
@@ -74,7 +81,7 @@
 .kf-search input {padding-left:41px;line-height:1.5}
 .kf-filters {gap:3px}
 .kf-forum .kf-tab {color:var(--kf-muted);padding-inline:13px;border-radius:18px}
-.kf-forum .kf-tab[aria-pressed=true] {color:var(--kf-green);background:#e2ede4}
+.kf-forum .kf-tab[aria-pressed=true] {color:var(--kf-green);background:var(--light)}
 .kf-grid {display:grid;grid-template-columns:minmax(245px,31%) minmax(0,1fr);gap:18px;align-items:start}
 .kf-list {display:grid;align-content:start;gap:9px}
 .kf-forum .kf-row {
@@ -82,8 +89,8 @@
   font-weight:400;line-height:1.55;padding:16px 17px;
   border-radius:13px;background:var(--kf-paper);border-color:var(--kf-line)
 }
-.kf-forum .kf-row:hover {background:#f9fbf6;border-color:#bdcfc4}
-.kf-forum .kf-row[aria-pressed=true] {background:#f2f7f1;border-color:#749881;box-shadow:inset 3px 0 #2b644d}
+.kf-forum .kf-row:hover {background:var(--shade);border-color:var(--kf-muted)}
+.kf-forum .kf-row[aria-pressed=true] {background:var(--kf-soft);border-color:var(--kf-green);box-shadow:inset 3px 0 var(--kf-green)}
 .kf-row strong {font-size:15px}
 .kf-meta,.kf-topic,.kf-source {font-size:12px;color:var(--kf-muted)}
 .kf-meta strong {font-size:13px;color:var(--kf-ink)}
@@ -98,12 +105,12 @@
   background:var(--kf-warm);color:var(--kf-orange);border-radius:6px;font-size:12px;
   padding:2px 7px;line-height:1.55;flex:none;font-weight:550
 }
-.kf-pill[data-status=confirmed],.kf-author {color:var(--kf-green);background:#dfefe3}
-.kf-pill[data-status=expired],.kf-pill[data-status=superseded] {background:#edede8;color:#65685e}
+.kf-pill[data-status=confirmed],.kf-author {color:var(--kf-green);background:var(--light)}
+.kf-pill[data-status=expired],.kf-pill[data-status=superseded] {background:var(--shade);color:var(--kf-muted)}
 .kf-topic {flex:1;font-size:13px}
 .kf-panel {padding:clamp(18px,2.5vw,32px);border-radius:16px;border:1px solid var(--kf-line);background:var(--kf-paper)}
 .kf-forum .kf-title {font-size:clamp(20px,2vw,26px);margin:16px 0 20px}
-.kf-decision {background:#fbf5eb;border-radius:12px;padding:18px 20px}
+.kf-decision {background:var(--kf-warm);border-radius:12px;padding:18px 20px}
 .kf-decision .kf-hint {margin:4px 0}
 .kf-decision[data-active=true] {background:var(--kf-soft)}
 .kf-decision .kf-meta {color:var(--kf-green)}
@@ -114,15 +121,15 @@
 .kf-source {display:flex;align-items:flex-start;gap:7px;margin-top:9px}
 .kf-source svg {width:14px;height:14px;margin-top:3px}
 .kf-source a {color:var(--kf-green);text-decoration:underline;text-underline-offset:3px}
-.kf-history {margin-top:14px;padding-top:11px;border-top:1px solid #213e2b1c}
-.kf-history summary {cursor:pointer;color:#58665e;font-size:13px}
+.kf-history {margin-top:14px;padding-top:11px;border-top:1px solid var(--kf-line)}
+.kf-history summary {cursor:pointer;color:var(--kf-ink);font-size:13px}
 .kf-revision {padding:12px 0 4px}
-.kf-revision .kf-body {margin-top:5px;color:#5c615a}
+.kf-revision .kf-body {margin-top:5px;color:var(--kf-muted)}
 .kf-discussion {margin:24px 0 15px;gap:12px}
 .kf-discussion strong {font-size:16px}
 .kf-floor {padding:18px 0;border-top:1px solid var(--kf-line)}
 .kf-floor:last-child {padding-bottom:0}
-.kf-avatar {width:30px;height:30px;border-radius:50%;display:inline-grid;place-items:center;color:var(--kf-green);background:#e8eee7;object-fit:cover}
+.kf-avatar {width:30px;height:30px;border-radius:50%;display:inline-grid;place-items:center;color:var(--kf-green);background:var(--light);object-fit:cover}
 .kf-floor .kf-body {margin-top:10px}
 .kf-floor .kf-link {margin:12px 0 -3px -6px}
 .kf-hit {box-shadow:inset 3px 0 #ce7742;padding-left:15px;scroll-margin-top:12px}
@@ -132,7 +139,7 @@
 .kf-empty {display:grid;justify-items:center;align-content:center;min-height:270px;gap:11px;text-align:center}
 .kf-empty .kf-hint {font-size:14px;max-width:380px;line-height:1.8}
 .kf-empty button {margin-top:8px}
-.kf-art {position:relative;width:68px;height:62px;margin-bottom:9px;display:grid;place-items:center;background:#f9eddd;border-radius:45% 55% 58% 42%;color:#245744}
+.kf-art {position:relative;width:68px;height:62px;margin-bottom:9px;display:grid;place-items:center;background:var(--kf-warm);border-radius:45% 55% 58% 42%;color:var(--kf-green)}
 .kf-art:before,.kf-art:after {content:"";position:absolute;width:7px;height:7px;border-radius:50%;background:#d87e48;right:0;top:5px}
 .kf-art:after {right:auto;left:1px;top:auto;bottom:7px;width:5px;height:5px;background:#79a289}
 .kf-art svg {width:34px;height:34px;stroke-width:1.5}
@@ -151,7 +158,7 @@
 .kf-field+.kf-hint {margin-top:-10px}
 .kf-subject {font-size:14px;color:var(--kf-muted)}
 .kf-notice {padding:10px;background:var(--kf-warm);color:var(--kf-orange);border-radius:8px}
-.kf-error:not(:empty) {margin-top:12px;color:#a24125}
+.kf-error:not(:empty) {margin-top:12px;color:var(--kf-orange)}
 .kf-actions {justify-content:flex-end;padding-top:21px}
 @container forum (min-width:760px) {
   .kf-list {position:sticky;top:14px;max-height:calc(100dvh - 120px);overflow:auto;scrollbar-width:thin}
