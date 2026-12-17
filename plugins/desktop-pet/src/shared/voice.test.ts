@@ -28,12 +28,14 @@ import {
 /** 假的合成端点：记录每次请求，响应默认是一个假音频；`ok: false` 模拟宿主返回失败。 */
 function stubFetch(options: { ok?: boolean; hold?: boolean } = {}): {
   calls: Array<{ text: string }>;
+  requests: Array<{ url: string; voice: string | undefined }>;
   pending: Array<{ resolve: () => void; reject: () => void }>;
   restore: () => void;
 } {
   const ok = options.ok ?? true;
   const hold = options.hold === true;
   const calls: Array<{ text: string }> = [];
+  const requests: Array<{ url: string; voice: string | undefined }> = [];
   const pending: Array<{ resolve: () => void; reject: () => void }> = [];
   const previous = globalThis.fetch;
   const respond = () => ({
@@ -41,8 +43,10 @@ function stubFetch(options: { ok?: boolean; hold?: boolean } = {}): {
     headers: { get: () => (ok ? 'audio/mpeg' : 'application/json') },
     blob: async () => ({ size: 1 }),
   });
-  (globalThis as { fetch: unknown }).fetch = (_url: string, init?: { body?: string }) => {
-    calls.push({ text: String((JSON.parse(init?.body ?? '{}') as { text?: unknown }).text ?? '') });
+  (globalThis as { fetch: unknown }).fetch = (url: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? '{}') as { text?: string; voice?: string };
+    calls.push({ text: body.text ?? '' });
+    requests.push({ url, voice: body.voice });
     if (!hold) return Promise.resolve(respond());
     return new Promise((resolve, reject) => {
       pending.push({ resolve: () => resolve(respond()), reject: () => reject(new Error('合成失败')) });
@@ -50,6 +54,7 @@ function stubFetch(options: { ok?: boolean; hold?: boolean } = {}): {
   };
   return {
     calls,
+    requests,
     pending,
     restore: () => {
       (globalThis as { fetch: unknown }).fetch = previous;
@@ -144,36 +149,61 @@ async function microtasks(): Promise<void> {
 }
 
 describe('按住说话', () => {
-  test('打断系统朗读后仅新回复可以接话', async () => {
-    const spoken: string[] = [];
-    const browser = globalThis as { speechSynthesis?: unknown; SpeechSynthesisUtterance?: unknown };
-    const previous = [browser.speechSynthesis, browser.SpeechSynthesisUtterance];
-    browser.SpeechSynthesisUtterance = class {
-      readonly text: string;
-      constructor(text: string) {
-        this.text = text;
-      }
-    };
-    browser.speechSynthesis = {
-      getVoices: () => [{ localService: true, lang: 'zh-CN' }],
-      speak: (utterance: SpeechSynthesisUtterance) => spoken.push(utterance.text),
-      cancel: () => spoken.push('停'),
-    };
+  test('desktop replies use the configured voice endpoint and suspend playback during recording', async () => {
+    const fetchStub = stubFetch();
+    const browser = stubBrowser({ autoEnd: false });
+    try {
+      setSurface('desktop');
+      setVoiceConfig('zh-CN-XiaoxiaoNeural', 0.6);
+      const reply = (text: string) => {
+        const cue = { text, voiceTo: 'desktop' as const, chatReply: true };
+        playSayVoice(cue);
+      };
+
+      reply('First reply');
+      await microtasks();
+      assert.deepEqual(fetchStub.requests, [{ url: '/dsh-pet-7340/voice/speak', voice: 'zh-CN-XiaoxiaoNeural' }]);
+      assert.equal(browser.audios[0].volume, 0.6);
+      assert.equal(getVoiceState(), 'ready');
+
+      const release = beginVoiceInput();
+      assert.equal(browser.audios[0].paused, true);
+      reply('Reply during dictation');
+      release();
+      reply('Next reply');
+      await microtasks();
+      assert.deepEqual(fetchStub.calls, [{ text: 'First reply' }, { text: 'Next reply' }]);
+      browser.audios[1].fire('ended');
+    } finally {
+      beginVoiceInput()();
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+
+  test('long desktop replies speak a preview without truncating the bubble text', async () => {
+    const fetchStub = stubFetch();
+    const browser = stubBrowser();
+    const events: VoiceUtteranceEvent[] = [];
+    const unsubscribe = subscribeVoiceUtterance((event) => events.push(event));
     try {
       setSurface('desktop');
       setVoiceConfig('', 1);
-      const reply = (text: string) => playSayVoice({ text, voiceTo: 'desktop', chatReply: true });
-      reply('你好');
-      await microtasks();
-      const release = beginVoiceInput();
-      reply('旧语音');
-      release();
-      reply('新回复');
-      await microtasks();
-      assert.deepEqual(spoken, ['你好', '停', '新回复']);
+      const prefix = 'a'.repeat(499);
+      const cue = { text: prefix + '🙂 Over the limit.', voiceTo: 'desktop' as const, chatReply: true };
+      playSayVoice(cue);
+      await flush();
+
+      assert.deepEqual(fetchStub.calls, [{ text: prefix }]);
+      assert.deepEqual(events.map(({ kind, text }) => ({ kind, text })), [
+        { kind: 'start', text: cue.text },
+        { kind: 'end', text: cue.text },
+      ]);
     } finally {
       beginVoiceInput()();
-      [browser.speechSynthesis, browser.SpeechSynthesisUtterance] = previous;
+      unsubscribe();
+      browser.restore();
+      fetchStub.restore();
     }
   });
 

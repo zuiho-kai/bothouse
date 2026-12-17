@@ -69,3 +69,51 @@ test('the desktop pet shows its chat reply ahead of the completion bubble', () =
   pet.renderBubble();
   assert.deepEqual(displayed, [{ className: 'pet-bub-text', textContent: 'Task complete' }]);
 });
+
+test('automatic chat speech animates this desktop pet and releases the talking clip', () => {
+  class PetSprite {}
+  const calls = [];
+  let notify;
+  const pet = Object.assign(new PetSprite(), {
+    pet: { id: 'main' },
+    animations: { idle: ['idle'], events: { whisper: ['talk'] } },
+    dragState: { active: false },
+    anim: 'idle',
+    showWhisper() {},
+    stopMove() {},
+    switchTo(name, once) {
+      calls.push([name, once]);
+      this.anim = name;
+    },
+    playOnce(name) {
+      this.switchTo(name, true);
+    },
+    resumeWorkStatusAnim: () => false,
+  });
+  const renderer = new URL('../../runtime/electron-helper/events.js', import.meta.url);
+  const apply = runInNewContext(readFileSync(renderer, 'utf8') + '\napplySayLeaf;', {
+    PetSprite,
+    sprites: [pet],
+    S: {
+      pick: (values) => values[0],
+      pickSlot: (slot) => slot,
+      readSay: (leaf) => leaf,
+      playSayVoice(_cue, onSpeech) {
+        notify = onSpeech;
+      },
+    },
+  });
+  apply('main', { kind: 'say', text: 'Hello', chatReply: true, voiceTo: 'desktop', anim: false });
+  assert.deepEqual(calls, []);
+  assert.equal(typeof notify, 'function');
+  notify(true);
+  notify(false);
+  notify(true);
+  assert.deepEqual(calls, [['talk', false], ['idle', true], ['talk', false]]);
+  pet.anim = 'user-action';
+  notify(false);
+  assert.equal(pet.anim, 'user-action');
+  pet.dragState.active = true;
+  notify(true);
+  assert.equal(pet.anim, 'user-action');
+});
