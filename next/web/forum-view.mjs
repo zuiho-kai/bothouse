@@ -111,7 +111,7 @@ function compose(view, op, post, seed = {}) {
   if (op === 'post') {
     field('title','帖子标题',120,seed.title,'例如，周末影展在哪里集合？')
     field('topic','主题词',64,seed.topic,'例如，海风影展')
-    fields.append(el('p','hint','选一个容易在对话里提到的名称。同一主题只保留一条当前结论。'))
+    fields.append(el('p','hint','选一个容易在对话里提到的名称。同一主题的地点、时间等可以分帖确认。'))
   }
   if (op === 'invite') {
     if (!options.data.chatModels.length) {
@@ -162,10 +162,27 @@ function compose(view, op, post, seed = {}) {
       }
       date.setAttribute('aria-label','有效期至')
       fields.append(el('label','field','有效期至（留空表示长期有效）',date))
-      const other = options.data.forum.find(p => p.id !== post.id && fold(p.topic) === fold(post.topic) && stateOf(p) === 'confirmed')
-      fields.append(el('p',other ? 'notice' : 'hint', other
-        ? '这将替代同主题帖子《' + other.title + '》的现有结论。'
-        : '确认后，本账号的所有角色都能在相关聊天中使用。'))
+      const others = options.data.forum.filter(p => p.id !== post.id && fold(p.topic) === fold(post.topic) && stateOf(p) === 'confirmed')
+      if (op === 'confirm' && others.length) {
+        const replace = el('select')
+        replace.name = 'replace'
+        replace.required = true
+        replace.add(new Option('请选择如何处理已有结论',''))
+        replace.add(new Option('讨论不同问题，保留已有结论','keep'))
+        for (const other of others)
+          replace.add(new Option('替代《' + other.title + '》v' + other.revision + ' · ' + other.conclusion.text, other.id))
+        const preview = el('p','notice')
+        preview.setAttribute('aria-live','polite')
+        replace.onchange = () => {
+          const target = others.find(p => p.id === replace.value)
+          preview.textContent = target ? '将停用《' + target.title + '》v' + target.revision + ' 的结论「' + target.conclusion.text + '」。'
+            : '主题「' + post.topic + '」已有 ' + others.length + ' 条结论。地点和时间可以并列。若地点变更，请替代原地点，避免同时引用两个答案。'
+          submit.disabled = !replace.value
+        }
+        replace.onchange()
+        fields.append(el('label','field','已有结论',replace),preview)
+      } else fields.append(el('p','hint',op === 'correct' ? '只修正本帖结论，其他帖子不受影响。' :
+        '确认后，本账号的所有角色都能在相关聊天中使用。'))
     }
   }
 
@@ -176,6 +193,10 @@ function compose(view, op, post, seed = {}) {
     const values = Object.fromEntries([...new FormData(form)].map(([k,v]) => [k,v.trim()]))
     const action = { op, ...(post && {id:post.id}) }
     if (op === 'invite') Object.assign(action, { role:values.role, model:values.model })
+    if (op === 'confirm') {
+      const target = options.data.forum.find(p => p.id === values.replace)
+      action.replace = target ? { id:target.id, revision:target.revision } : null
+    }
     if (['confirm','correct','expire'].includes(op)) action.revision = post.revision
     for (const input of form.querySelectorAll('input,textarea')) {
       const value = values[input.name]
@@ -267,7 +288,7 @@ function conclusionPanel(view, post, hits) {
     if (hits?.revisions.has(current.revision)) box.classList.add('kf-hit')
   } else {
     const note = {pending:'先核实来源。可直接填写，也可从下方回复中选一条结论。',
-      expired:'聊天已停用这条结论。重新核实后可再次确认。', superseded:'同主题已有新结论，聊天已停用本帖结论。'}
+      expired:'聊天已停用这条结论。重新核实后可再次确认。', superseded:'另一帖替代了这条结论，聊天已停用旧版。'}
     const explanation = el('div','',el('strong','',current ? '结论' + labels[current.status] : '等待确认结论'),
       el('p','hint',note[stateOf(post)]))
     box.append(el('div','line',explanation,button('确认结论',() => compose(view,'confirm',post,

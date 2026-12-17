@@ -2,6 +2,15 @@ import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
 import { createSources, normalize } from './sources.mjs'
 
+// Legacy callers do not name a replacement. Only infer one unambiguous, explicit
+// field at the start of the conclusion. Titles and drafts are not evidence.
+function focus(topic, text) {
+  const value = normalize(text)
+  const body = value.startsWith(topic) ? value.slice(topic.length).replace(/^[的:,\s]+/, '') : value
+  const fields = body.match(/(?:集合)?(?:地点|时间)|地址|日期|负责人|联系人|电话|编号|票价|费用|预算|人数|端口|域名|链接|入口|会议室|报名方式|代号/g)
+  if (fields?.length === 1 && body.startsWith(fields[0])) return fields[0].replace(/^集合/, '')
+}
+
 export function createForum(db, now = Date.now) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS forum_posts (
@@ -29,7 +38,15 @@ export function createForum(db, now = Date.now) {
       UPDATE forum_conclusions SET superseded_at = NEW.created_at
         WHERE owner = NEW.owner AND topic_key = NEW.topic_key AND superseded_at IS NULL;
     END;
+    -- A reopened, expired post can now replace a different answer.
+    CREATE TRIGGER IF NOT EXISTS forum_reopen BEFORE INSERT ON forum_conclusions
+    WHEN NEW.revision > 1 BEGIN
+      UPDATE forum_conclusions SET superseded_at = NEW.created_at
+        WHERE post_id = NEW.post_id AND superseded_at IS NULL AND topic_key <> NEW.topic_key;
+    END;
   `)
+  const status = `CASE WHEN expires_at <= coalesce(superseded_at, ?) THEN 'expired'
+    WHEN superseded_at IS NOT NULL THEN 'superseded' ELSE 'confirmed' END`
   // Assemble only the selected threads, with a single SQLite snapshot for all floors and versions.
   const thread = `
     SELECT id, title, topic, text, source, created_at AS createdAt,
@@ -38,12 +55,24 @@ export function createForum(db, now = Date.now) {
       ) ORDER BY rowid) FROM forum_replies WHERE post_id = p.id) AS replies,
       (SELECT json_group_array(json_object(
         'revision', revision, 'text', text, 'source', source, 'createdAt', created_at, 'expiresAt', expires_at,
-        'status', CASE WHEN expires_at <= coalesce(superseded_at, ?) THEN 'expired'
-          WHEN superseded_at IS NOT NULL THEN 'superseded' ELSE 'confirmed' END
+        'status', ${status}
       ) ORDER BY revision) FROM forum_conclusions WHERE post_id = p.id) AS history
     FROM forum_posts p WHERE owner = ?`
   const one = db.prepare(thread + ' AND id = ?')
   const posts = db.prepare(thread + ' ORDER BY rowid DESC')
+  const briefs = db.prepare(`
+    SELECT id, title, topic, revision, replyCount, status, text,
+      max(createdAt, coalesce(replyAt, 0), coalesce(CASE WHEN status = 'expired' THEN expires_at ELSE confirmedAt END, 0)) AS updatedAt
+    FROM (
+      SELECT p.id, p.title, p.topic, p.rowid AS seq, p.created_at AS createdAt,
+        (SELECT count(*) FROM forum_replies WHERE post_id = p.id) AS replyCount,
+        (SELECT created_at FROM forum_replies WHERE post_id = p.id ORDER BY rowid DESC LIMIT 1) AS replyAt,
+        coalesce(c.revision, 0) AS revision, c.created_at AS confirmedAt, c.expires_at,
+        CASE WHEN c.revision IS NOT NULL THEN ${status} END AS status, substr(c.text, 1, 100) AS text
+      FROM forum_posts p LEFT JOIN forum_conclusions c ON c.rowid = (
+        SELECT rowid FROM forum_conclusions WHERE post_id = p.id ORDER BY revision DESC LIMIT 1
+      ) WHERE p.owner = ?
+    ) ORDER BY updatedAt DESC, seq DESC`)
   db.function('forum_normalize', { deterministic: true, directOnly: true }, normalize)
   const search = db.prepare(thread + ` AND (
     instr(forum_normalize(title || char(10) || topic || char(10) || text || char(10) || source), ?)
@@ -64,7 +93,30 @@ export function createForum(db, now = Date.now) {
   const reply = db.prepare('INSERT INTO forum_replies VALUES (?, ?, ?, ?, ?, ?, ?)')
   const conclude = db.prepare('INSERT INTO forum_conclusions VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)')
   const expire = db.prepare('UPDATE forum_conclusions SET expires_at = ? WHERE owner = ? AND post_id = ? AND revision = ?')
+  const answers = db.prepare('SELECT c.post_id AS id, c.revision, c.text, c.topic_key AS key' + active + ' AND p.topic_key = ?')
   const lookup = createSources()
+
+  // The post key groups a topic. The conclusion key groups versions of one answer,
+  // including existing databases where the first answer used the plain topic key.
+  function answerKey(owner, topic, id, revision, text, replace, time) {
+    const rows = answers.all(owner, time, topic)
+    const own = rows.find(row => row.id === id)
+    if (own) return own.key
+    if (replace != null) {
+      const target = rows.find(row => row.id === replace.id && row.revision === replace.revision)
+      if (!target) throw new UserError('要替代的结论已改变，请重新打开确认窗口。', 409)
+      return target.key
+    }
+    if (replace === undefined && rows.length) {
+      const name = focus(topic, text)
+      const fields = rows.map(row => focus(topic, row.text))
+      if (!name || fields.includes(undefined) || fields.filter(f => f === name).length > 1)
+        throw new UserError('该主题已有结论，请选择并列保留或指定要替代的结论。', 409)
+      const match = rows[fields.indexOf(name)]
+      if (match) return match.key
+    }
+    return topic + '\n' + id + ':' + revision
+  }
 
   function decode(row) {
     const replies = JSON.parse(row.replies)
@@ -117,7 +169,9 @@ export function createForum(db, now = Date.now) {
         const { expiresAt = null } = input
         if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= time))
           throw new UserError('有效期请选未来的时间')
-        conclude.run(id, revision + 1, owner, normalize(topic), field(input.text, '结论', 500), source.trim(), time, expiresAt)
+        const text = field(input.text, '结论', 500)
+        const key = answerKey(owner, normalize(topic), id, revision + 1, text, input.replace, time)
+        conclude.run(id, revision + 1, owner, key, text, source.trim(), time, expiresAt)
       }
     }
     return get(owner, id)
@@ -125,6 +179,11 @@ export function createForum(db, now = Date.now) {
 
   return {
     get, change,
+    briefs(owner) {
+      return briefs.all(now(), owner).map(({ status, text, ...row }) => ({
+        ...row, conclusion: status && { status, text },
+      }))
+    },
     list(owner) {
       return recent(posts.all(now(), owner))
     },
