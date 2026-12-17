@@ -61,9 +61,10 @@ async function openHive(t, webToken) {
     call.resolve(text)
   }
   async function group() {
-    const response = await page.request.get(house.url + '/api/state?view=desk')
+    const view = new URL(page.url()).hash.slice(1)
+    const response = await page.request.get(house.url + '/api/state', { params: { view } })
     assert.ok(response.ok(), await response.text())
-    return (await response.json()).hive.groups.find(g => page.url().endsWith('/' + g.id))
+    return (await response.json()).hive.groups.find(g => view === 'group/' + g.id)
   }
   return { page, view, dialog, input, log, send, run, reply, calls, group, url: house.url }
 }
