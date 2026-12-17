@@ -10,6 +10,9 @@ const icons = {
   add:'M12 4v16M4 12h16', close:'M6 6l12 12M6 18 18 6',
   device:'M4 4h16v12H4zM2 20h20', next:'m9 5 7 7-7 7', arrow:'M4 12h16m-6-6 6 6-6 6',
   pulse:'M2 12h5l3-8 4 16 3-8h5',
+  timer:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
+  stop:'M5 5h14v14H5z',
+  engine:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3',
   person:'M5 20a7 7 0 0 1 14 0M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   group:'M3 20a6 6 0 0 1 12 0M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 5a3 3 0 0 1 0 6m1 3q4 1 4 6',
   send:'M3 4l18 8-18 8 3-8zM6 12h15', alert:'M12 8v5m0 3v.1M12 2 1 21h22z',
@@ -39,6 +42,27 @@ function button(cls, click, ...children) {
   return item
 }
 const time = at => new Date(at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
+const capable = agent => agent.kind!=='inventory'
+const tools = {read:'读取文件',edit:'写入文件',inventory:'列目录',api:'接口调用',action:'执行操作',cli:'命令行'}
+function activityLabel(agent,includeName=false) {
+  const {tool,mode} = agent.activity
+  return [includeName && agent.name!==tool && agent.name,tool,tools[mode]].filter(Boolean).join(' · ')
+}
+
+function activityTime(agent) {
+  const clock = node('span','hv-elapsed')
+  clock.dataset.id = agent.id
+  return clock
+}
+
+function updateClocks(ctx) {
+  for (const clock of ctx.shell.querySelectorAll('.hv-elapsed')) {
+    const activity = ctx.people.get(clock.dataset.id)?.activity
+    if (!activity) continue
+    const seconds = Math.floor((activity.elapsedMs+performance.now()-ctx.sampledAt)/1000)
+    clock.textContent = seconds<60 ? seconds+' 秒' : Math.floor(seconds/60)+' 分 '+seconds%60+' 秒'
+  }
+}
 const nameOf = (ctx,id) => id==='user' ? '我' : id==='all' ? '全体' : ctx.people.get(id)?.name || id || '系统'
 function portrait(ctx,id) {
   const agent = ctx.people.get(id)
@@ -76,7 +100,7 @@ function cell(ctx, agent, x, y, open) {
   const user = agent.id==='user'
   const status = agent.status
   const group = svg('g',{transform:'translate('+x+' '+y+')',class:'hv-cell hv-'+status})
-  const title = user ? '我' : agent.name+' · '+(states[status] || status)
+  const title = user ? '我' : agent.activity ? activityLabel(agent,true) : agent.name+' · '+(states[status] || status)
   const tile = user ? node('span','hv-tile',icon('person'),'我')
     : button('hv-tile',()=>open(agent.id),portrait(ctx,agent.id),node('span','hv-name',agent.name))
   tile.title = title
@@ -148,9 +172,11 @@ function topology(ctx, open, width) {
     label.title = device.name + (device.lastSeen ? ' · 最近连接 '+new Date(device.lastSeen).toLocaleString('zh-CN') : '')
     cluster.append(svg('foreignObject',{x:-span/2+5,y:points.at(-1).y+40,width:span-10,height:44},label))
     const latest = events.find(e=>e.text && e.from!=='user' && Date.now()-e.at < 60_000 && members.some(a=>a.id===e.from))
-    if (latest) {
-      const bubble = node('span','hv-bubble',nameOf(ctx,latest.from)+' · '+latest.text)
-      bubble.title = latest.text
+    const working = members.find(a=>a.activity)
+    if (working || latest) {
+      const message = working ? activityLabel(working,true) : nameOf(ctx,latest.from)+' · '+latest.text
+      const bubble = node('span','hv-bubble',message)
+      bubble.title = message
       cluster.append(svg('foreignObject',{x:-span/2+6,y:-68,width:span-12,height:34},bubble))
     }
     board.append(cluster)
@@ -185,7 +211,7 @@ function groupCard(ctx,g) {
   if (g.members.length>4) users.append(node('small','','+'+(g.members.length-4)))
   const label = g.paused ? '已暂停' : !tasks.length ? modes[g.mode][0] : !task ? '已完成'
     : ({waiting:'等你决定',failed:'执行失败',running:'正在做',open:task.assignee?'待执行':'等人认领'})[task.status]
-  const note = task?.blocker || task?.detail || task?.title || g.goal || g.messages.at(-1)?.text
+  const note = task?.blocker || task?.error || task?.update || task?.detail || task?.title || g.goal || g.messages.at(-1)?.text
   const card = button('hv-group',()=>ctx.openGroup(g.id),
     node('span','hv-card-head',node('strong','',g.title),users))
   if (tasks.length) {
@@ -249,7 +275,10 @@ function showMember(ctx,id) {
   const dialog = showDialog(ctx,'成员详情')
   const header = node('div','hv-profile')
   const messages = node('div','hv-history')
-  const chat = button('hv-secondary',()=>{dialog.close();ctx.openAgent(id)},icon('chat'),'打开会话')
+  const chat = button('hv-secondary',()=>open(),icon('chat'),capable(ctx.people.get(id))?'打开会话':'打开群聊')
+  const activity = node('div','hv-report')
+  const error = node('p','hv-error')
+  error.setAttribute('role','alert')
   const input = node('input','hv-input')
   input.type = 'text'
   input.required = true
@@ -258,12 +287,23 @@ function showMember(ctx,id) {
   input.oninput = () => ctx.drafts.set(id,input.value)
   const send = node('button','hv-primary',icon('send'),'传话')
   const compose = node('form','hv-quick',input,send)
+  async function open(text) {
+    chat.disabled = send.disabled = true
+    error.textContent = ''
+    try {
+      await ctx.openAgent(id,text)
+      if (text) ctx.drafts.delete(id)
+      dialog.close()
+    } catch (e) {
+      error.textContent = e.message
+    } finally {
+      chat.disabled = send.disabled = false
+    }
+  }
   compose.onsubmit = event => {
     event.preventDefault()
     if (!input.value.trim()) return input.focus()
-    ctx.drafts.delete(id)
-    dialog.close()
-    ctx.openAgent(id,input.value.trim())
+    open(input.value.trim())
   }
   ctx.selected = id
   for (const tile of ctx.map.querySelectorAll('[data-agent]')) tile.setAttribute('aria-pressed',String(tile.dataset.agent===id))
@@ -274,14 +314,19 @@ function showMember(ctx,id) {
     const recent = ctx.hive.events.filter(e=>e.from===id || e.to===id)
     header.replaceChildren(portrait(ctx,id),node('div','',node('strong','',person.name),
       node('small','',[device?.name,states[person.status],person.model].filter(Boolean).join(' · '))),chat)
+    activity.replaceChildren()
+    if (person.activity) activity.append(icon('pulse'),activityLabel(person),activityTime(person))
+    else if (person.session?.status==='ended') activity.append('会话已结束，发送消息即可继续。')
+    else if (!capable(person)) activity.append('文件清单可以列出授权目录里的文件，不能参与写作、提案或分工。')
     messages.replaceChildren(node('h3','','最近往来 · '+recent.length+' 条'),
       ...recent.slice(0,3).map(e=>eventRow(ctx,e)))
     if (!recent.length) messages.append(node('p','hv-muted','暂无往来记录'))
     input.placeholder = '对'+person.name+'说…'
     input.setAttribute('aria-label','对'+person.name+'说')
   }
-  dialog.append(header,messages,compose)
+  dialog.append(header,activity,messages,error,compose)
   ctx.refreshDetails()
+  updateClocks(ctx)
   dialog.showModal()
 }
 
@@ -317,11 +362,25 @@ function createGroup(ctx,initial='chat') {
   const error = node('p','hv-error')
   error.setAttribute('role','alert')
   const submit = node('button','hv-primary')
-  const connect = button('hv-link',()=>{dialog.close();ctx.connect()},icon('add'),'接入成员')
+  const connect = button('hv-link',()=>{dialog.close();ctx.navigate('engines')},icon('add'),'接入模型')
+  const hint = node('p','hv-muted')
   const groupLabel = node('span','')
   let mode = initial
   function update() {
     const chat = mode==='chat'
+    for (const item of roster.children) {
+      const agent = ctx.people.get(item.dataset.id)
+      item.hidden = !agent || (!chat && !capable(agent))
+      const index = order.indexOf(item.dataset.id)
+      if (item.hidden && index>=0) order.splice(index,1)
+    }
+    for (const item of roster.children) {
+      const index = order.indexOf(item.dataset.id)
+      item.setAttribute('aria-pressed',String(index>=0))
+      item.lastElementChild.textContent = index>=0 ? String(index+1) : ''
+    }
+    hint.hidden = chat
+    hint.textContent = ctx.hive.agents.filter(capable).length<2 ? '至少需要两位模型或外部成员。请先接入模型。' : '文件清单仅限群聊使用。'
     updatePermission()
     goal.required = !chat
     goal.placeholder = chat ? '可选，写下想一起讨论的事情' : '希望大家完成什么？写清交付要求。'
@@ -342,11 +401,6 @@ function createGroup(ctx,initial='chat') {
       if (i!==-1) order.splice(i,1)
       else if (order.length<16) order.push(agent.id)
       else {error.textContent = '每个群最多选择 16 位成员。';return}
-      for (const item of roster.children) {
-        const index = order.indexOf(item.dataset.id)
-        item.setAttribute('aria-pressed',String(index>=0))
-        item.lastElementChild.textContent = index>=0 ? String(index+1) : ''
-      }
       update()
     },portrait(ctx,agent.id),node('span','',node('strong','',agent.name),node('small','',
       [ctx.hive.devices.find(d=>d.id===agent.device)?.name,agent.model,states[agent.status]].filter(Boolean).join(' · '))),node('b','hv-index'))
@@ -357,7 +411,7 @@ function createGroup(ctx,initial='chat') {
   ctx.refreshDetails = updatePermission
   update()
   const fields = node('div','hv-form-body',modeList,node('label','',groupLabel,goal),
-    node('div','hv-members-heading',node('strong','','成员'),caption,connect),roster,
+    node('div','hv-members-heading',node('strong','','成员'),caption,connect),roster,hint,
     node('label','','群名称',title),node('label','','工作目录',workspace),permission)
   const requestId = crypto.randomUUID()
   form.onsubmit = async event => {
@@ -383,10 +437,98 @@ function createGroup(ctx,initial='chat') {
   dialog.showModal()
 }
 
+function sessionSettings(ctx,operation,session) {
+  const timeout = operation==='session-timeout'
+  const title = timeout ? '空闲自动结束' : session ? '结束与'+nameOf(ctx,session.agentId)+'的会话？' : '结束全部单独会话？'
+  const dialog = showDialog(ctx,title)
+  const form = node('form','hv-settings')
+  const minutes = node('input','hv-input')
+  const error = node('p','hv-error')
+  error.setAttribute('role','alert')
+  if (timeout) {
+    minutes.type = 'number'
+    minutes.min = 0
+    minutes.max = 1440
+    minutes.required = true
+    minutes.value = String(ctx.hive.idleMinutes)
+    form.append(node('label','','空闲时长（分钟）',minutes),
+      node('small','','适用于全部单独会话。填 1 至 1440 分钟，填 0 关闭。工作中的会话不会因空闲结束。'))
+  } else {
+    form.append(node('p','',session ? '只停止这次单独会话中尚未完成的工作。其他会话和协作群不受影响。' : '将停止所有单独会话中尚未完成的工作，协作群不受影响。'))
+  }
+  form.append(node('p','hv-muted','结束后保留记录。回到原会话发送消息即可继续。'))
+  const save = node('button',timeout?'hv-primary':'hv-danger',timeout?'保存设置':'确认结束')
+  const cancel = button('hv-secondary',()=>dialog.close(),'取消')
+  form.append(error,node('div','hv-choices',cancel,save))
+  form.onsubmit = async event => {
+    event.preventDefault()
+    save.disabled = true
+    error.textContent = ''
+    try {
+      await ctx.act({op:operation,...(timeout ? {idleMinutes:minutes.valueAsNumber} : session ? {id:session.id} : {})})
+      dialog.close()
+    } catch (e) {
+      error.textContent = e.message
+      save.disabled = false
+    }
+  }
+  dialog.append(form)
+  dialog.showModal()
+}
+
+function showSessions(ctx) {
+  const {sessions,idleMinutes,agents,devices} = ctx.hive
+  const active = sessions.filter(s=>s.status!=='ended')
+  const ended = sessions.filter(s=>s.status==='ended')
+  const timeout = button('hv-link',()=>sessionSettings(ctx,'session-timeout'),icon('timer'),
+    idleMinutes ? '空闲 '+idleMinutes+' 分钟结束' : '自动结束已关闭')
+  timeout.title = '设置空闲自动结束时间'
+  const header = node('div','hv-section-head',node('h2','',icon('chat'),'单独会话',node('small','',active.length+' 个活跃')),timeout)
+  if (active.length) header.append(button('hv-link hv-stop',()=>sessionSettings(ctx,'end-all'),'全部结束'))
+  const rows = node('div','hv-session-list')
+  for (const session of ctx.history ? [...active,...ended] : active) {
+    const agent = ctx.people.get(session.agentId)
+    const name = agent?.name || ctx.groups.get(session.id)?.title || '已移除的成员'
+    const device = devices.find(d=>d.id===agent?.device)
+    const label = session.queued ? '等待领取' : {running:'工作中',idle:'空闲',ended:'已结束'}[session.status]
+    const status = node('span','hv-state hv-'+session.status,label)
+    const detail = node('small','')
+    if (agent?.activity?.group===session.id) detail.append(activityLabel(agent),' · ',activityTime(agent))
+    else {
+      const last = ctx.groups.get(session.id)?.messages.at(-1)
+      detail.textContent = [device?.name,last?.text || (session.status==='ended'?'发消息继续':'打开会话，发消息开始')].filter(Boolean).join(' · ')
+    }
+    const text = node('span','hv-session-text',node('span','',node('strong','',name),status),detail)
+    const open = button('hv-open-session',()=>ctx.openGroup(session.id),portrait(ctx,session.agentId),text,icon('next'))
+    open.setAttribute('aria-label','打开与'+name+'的会话')
+    const row = node('div','hv-session',open)
+    if (session.status!=='ended') {
+      const stop = button('hv-link hv-stop',()=>sessionSettings(ctx,'end-session',session),icon('stop'),'结束')
+      stop.setAttribute('aria-label','结束与'+name+'的会话')
+      row.append(stop)
+    }
+    rows.append(row)
+  }
+  if (!active.length && !(ctx.history && ended.length)) {
+    const choices = node('div','hv-start-chat',node('small','',ended.length?'当前没有活跃会话':'选择成员开始单聊'))
+    for (const agent of agents.filter(capable).slice(0,4)) {
+      choices.append(button('hv-link',()=>showMember(ctx,agent.id),portrait(ctx,agent.id),node('span','',agent.name)))
+    }
+    rows.append(choices)
+  }
+  if (ended.length) {
+    const toggle = button('hv-link hv-more',()=>{ctx.history=!ctx.history;showSessions(ctx);updateClocks(ctx)},
+      ctx.history?'收起已结束会话':'查看已结束会话（'+ended.length+'）')
+    toggle.setAttribute('aria-expanded',String(ctx.history))
+    rows.append(toggle)
+  }
+  ctx.sessions.replaceChildren(header,rows)
+}
+
 function showTimeline(ctx) {
   const {events,groups} = ctx.hive
   const issues = groups.flatMap(g=>g.tasks.filter(t=>t.status==='waiting' || t.status==='failed').map(t=>({
-    at:t.updatedAt,from:t.assignee,to:'user',text:t.blocker || t.detail || t.title,
+    at:t.updatedAt,from:t.assignee,to:'user',text:t.blocker || t.error || t.detail || t.title,
     groupId:g.id,type:t.status==='waiting'?'block':'fail',
   }))).sort((a,b)=>b.at-a.at)
   const list = ctx.filter ? issues : events
@@ -402,7 +544,13 @@ function showTimeline(ctx) {
 }
 
 function refresh(ctx) {
-  const {agents,devices,events,groups} = ctx.hive
+  const {agents,devices,events,sessions} = ctx.hive
+  const groups = ctx.hive.groups.filter(g=>!g.session)
+  ctx.setup.hidden = agents.some(capable)
+  ctx.sessions.hidden = !ctx.setup.hidden && !sessions.length
+  if (!ctx.sessions.hidden) showSessions(ctx)
+  ctx.activity.replaceChildren(...agents.filter(a=>a.activity).map(agent=>
+    button('hv-tool',()=>showMember(ctx,agent.id),icon('pulse'),node('span','',activityLabel(agent,true)),activityTime(agent))))
   const busy = agents.filter(a=>a.status==='busy').length
   ctx.counts.textContent = devices.length+' 台设备 · '+agents.length+' 位成员 · '+busy+' 位忙碌'
   ctx.chart.replaceChildren(historyChart(events))
@@ -410,7 +558,7 @@ function refresh(ctx) {
   ctx.cards.replaceChildren(...groups.map(group=>groupCard(ctx,group)))
   if (!groups.length) {
     for (const [mode,[label,detail]] of Object.entries(modes)) {
-      ctx.cards.append(button('hv-starter',()=>agents.length?createGroup(ctx,mode):ctx.connect(),
+      ctx.cards.append(button('hv-starter',()=>agents.length?createGroup(ctx,mode):ctx.navigate('engines'),
         icon(mode),node('strong','',label),node('small','',detail)))
     }
   }
@@ -427,16 +575,22 @@ function mount(root) {
   const add = button('hv-primary',()=>ctx.hive.agents.length?createGroup(ctx):ctx.connect(),icon('add'),'新建群')
   ctx.counts = node('p','hv-muted')
   const head = node('div','hv-head',node('div','',node('h1','',icon('hive'),'蜂巢'),ctx.counts),join,add)
+  ctx.setup = node('div','hv-setup',icon('engine'),
+    node('div','',node('strong','','接入第一个模型'),node('small','','文件清单可列出目录。接入模型后就能单聊，两位成员就能分工。')),
+    button('hv-primary',()=>ctx.navigate('engines'),'接入模型',icon('arrow')))
   ctx.map = node('div','hv-map')
   ctx.chart = node('div')
+  ctx.activity = node('div','hv-activity')
+  ctx.sessions = node('section','hv-sessions')
   ctx.cards = node('div','hv-cards')
   ctx.timeline = node('section','hv-feed')
   const status = node('div','hv-legend',...Object.entries(states).map(([key,text])=>node('span','hv-'+key,text)))
-  const screen = node('div','hv-screen',status,ctx.map,ctx.chart)
+  const screen = node('div','hv-screen',status,ctx.map,ctx.activity,ctx.chart)
   const label = node('div','hv-section-head',node('h2','',icon('group'),'协作群'),
     button('hv-link',()=>add.click(),icon('add'),'发起协作'))
-  const stage = node('section','hv-stage',screen,label,ctx.cards)
-  ctx.shell = node('div','bh-hive',node('div','hv-body',head,node('div','hv-content',stage,ctx.timeline)))
+  const stage = node('section','hv-stage',node('div','',ctx.setup,screen),node('div','hv-rooms',label,ctx.cards))
+  const rail = node('div','hv-rail',ctx.sessions,ctx.timeline)
+  ctx.shell = node('div','bh-hive',node('div','hv-body',head,node('div','hv-content',stage,rail)))
   root.replaceChildren(ctx.shell)
   ctx.draw = () => {
     const width = ctx.map.clientWidth
@@ -457,26 +611,32 @@ function mount(root) {
 }
 
 const views = new WeakMap()
-export function renderHive(root,{ data, act, openGroup, openAgent, connect }) {
+export function renderHive(root,{ data, act, openGroup, openAgent, connect, navigate }) {
   let ctx = views.get(root)
   if (!ctx || ctx.shell.parentNode!==root || ctx.owner!==data.owner) {
     ctx = mount(root)
     views.set(root,ctx)
   }
   const hive = data.hive
+  if (ctx.sample!==hive) {
+    ctx.sample = hive
+    ctx.sampledAt = performance.now()
+  }
   const events = hive.events.toSorted((a,b)=>b.at-a.at)
-  Object.assign(ctx,{ owner:data.owner,act,openGroup,openAgent,connect,hive:{...hive,events},
+  Object.assign(ctx,{ owner:data.owner,act,openGroup,openAgent,connect,navigate,hive:{...hive,events},
     people:new Map(hive.agents.map(a=>[a.id,a])),groups:new Map(hive.groups.map(g=>[g.id,g])) })
   const key = JSON.stringify([hive.devices.map(d=>[d.id,d.name,d.online,d.latency,d.editable,Math.floor(d.lastSeen/60000)]),
-    hive.agents,events.filter(e=>Date.now()-e.at<60000)])
+    hive.agents.map(a=>[a.id,a.name,a.status,a.device,a.model,a.avatar,a.activity?.tool,a.activity?.mode,a.activity?.group]),
+    events.filter(e=>Date.now()-e.at<60000)])
   if (key!==ctx.key) {
     ctx.key = key
     ctx.draw()
   }
-  const summary = JSON.stringify([key,hive.groups.map(g=>[g.id,g.updatedAt,g.paused,g.tasks]),
+  const summary = JSON.stringify([key,hive.sessions,hive.idleMinutes,hive.groups.map(g=>[g.id,g.updatedAt,g.paused,g.tasks]),
     events,Math.floor(Date.now()/60000)])
   if (summary!==ctx.summary) {
     ctx.summary = summary
     refresh(ctx)
   }
+  updateClocks(ctx)
 }
