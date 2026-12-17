@@ -109,7 +109,11 @@ test('automatic chat speech animates this desktop pet and releases the talking c
   notify(true);
   notify(false);
   notify(true);
-  assert.deepEqual(calls, [['talk', false], ['idle', true], ['talk', false]]);
+  assert.deepEqual(calls, [
+    ['talk', false],
+    ['idle', true],
+    ['talk', false],
+  ]);
   pet.anim = 'user-action';
   notify(false);
   assert.equal(pet.anim, 'user-action');

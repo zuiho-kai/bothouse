@@ -195,10 +195,13 @@ describe('按住说话', () => {
       await flush();
 
       assert.deepEqual(fetchStub.calls, [{ text: prefix }]);
-      assert.deepEqual(events.map(({ kind, text }) => ({ kind, text })), [
-        { kind: 'start', text: cue.text },
-        { kind: 'end', text: cue.text },
-      ]);
+      assert.deepEqual(
+        events.map(({ kind, text }) => ({ kind, text })),
+        [
+          { kind: 'start', text: cue.text },
+          { kind: 'end', text: cue.text },
+        ],
+      );
     } finally {
       beginVoiceInput()();
       unsubscribe();

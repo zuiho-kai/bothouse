@@ -59,7 +59,11 @@ export function monitorSpeechAudio(audio: HTMLAudioElement, onSpeech: (speaking:
   };
 
   if (output.state === 'running') start();
-  else void output.resume().then(start).catch(() => {});
+  else
+    void output
+      .resume()
+      .then(start)
+      .catch(() => {});
   return () => {
     stopped = true;
     disconnect?.();

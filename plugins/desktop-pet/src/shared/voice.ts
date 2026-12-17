@@ -336,11 +336,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
  * @param canPlayHidden - 页面隐藏时是否继续播；缺省 `false`。
  * @param onSpeech - 音频检测到开口或停顿时通知动画播放器。
  */
-async function speak(
-  text: string,
-  canPlayHidden = false,
-  onSpeech?: (speaking: boolean) => void,
-): Promise<void> {
+async function speak(text: string, canPlayHidden = false, onSpeech?: (speaking: boolean) => void): Promise<void> {
   const token = ++autoSeq;
   stopAutoAudio();
   try {
