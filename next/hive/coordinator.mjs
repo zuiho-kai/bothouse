@@ -10,6 +10,14 @@ import { receiptText } from '../work/receipt.mjs'
 
 const inventoryLimit = '文件清单只能盘点工作目录，不能代替模型参与分工、提案或复核'
 
+function groupHeader({ id, title, mode, members, updatedAt, paused, mirror, tasks }) {
+  return { id, title, mode, members, updatedAt, paused, mirror,
+    tasks: tasks.map(({ id, status, assignee, progress, blocker, error }) => ({
+      id, status, assignee, progress, blocker:receiptText(blocker,100), error:receiptText(error,100),
+    })),
+  }
+}
+
 // A group owns the shared brief and receipts. Queue rows are execution attempts.
 // Routes back to a private room, including the one-off write grant, never sync.
 export function createHive(db, { profiles, links, work, queue, home, now, notify }) {
@@ -42,28 +50,50 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   const roster = owner => new Map(registry.agents(owner).agents.map(a=>[a.id,a]))
   const names = registry => new Map([...registry].map(([id,a])=>[id,a.name]))
 
-  function snapshot(owner) {
+  // Only the owner's board is cached. MCP reads still go through groups.get/list
+  // with a member identity. Online state, activity and sessions change separately.
+  const boards = new Map()
+  function snapshot(owner, view) {
+    const revision = streams.cursor(owner)
+    let board = boards.get(owner)
+    if (board?.revision !== revision) {
+      const all = groups.list(owner)
+      const busy = new Set(), waiting = new Set()
+      for (const group of all) {
+        if (group.mirror) continue
+        for (const task of group.tasks) {
+          if (task.status==='running') busy.add(task.assignee)
+          if (task.status==='waiting') waiting.add(task.assignee)
+        }
+      }
+      board = { revision, all, headers:all.map(groupHeader), busy, waiting }
+      boards.set(owner,board)
+    }
     const { agents,devices } = registry.agents(owner)
-    const all = groups.list(owner)
-    const events = all.flatMap(g=>g.messages.map(m=>({...m, groupId:g.id})))
-      .sort((a,b)=>b.at-a.at)
     const threads = sessions.list(owner)
-    for (const group of all) group.session = threads.find(s=>s.id===group.id)
+    const byGroup = new Map(threads.map(s=>[s.id,s]))
+    const byAgent = new Map(threads.map(s=>[s.agentId,s]))
+    const complete = !view || view==='hive'
+    const selected = board.headers.map((header,i) => {
+      const group = complete || view==='group/'+header.id ? board.all[i] : header
+      return { ...group, session:byGroup.get(header.id) }
+    })
     const activity = work.activity?.(owner) ?? []
     for (const agent of agents) {
-      agent.session = threads.find(s=>s.agentId===agent.id)
+      agent.session = byAgent.get(agent.id)
       agent.activity = activity.find(j=>j.agent===agent.id) ?? activity.find(j=>!j.agent &&
         j.device===agent.device && j.kind===agent.kind && (j.kind==='inventory' || j.model===agent.model ||
         j.device+'/'+j.model===agent.model)) ?? null
-      const tasks = all.flatMap(g=>g.mirror ? [] : g.tasks.filter(t=>t.assignee===agent.id))
       if (agent.status!=='offline') {
-        if (tasks.some(t=>t.status==='running') || agent.activity)
-          agent.status = 'busy'
-        else if (tasks.some(t=>t.status==='waiting')) agent.status = 'waiting'
+        if (board.busy.has(agent.id) || agent.activity) agent.status = 'busy'
+        else if (board.waiting.has(agent.id)) agent.status = 'waiting'
       }
     }
-    return {agents,devices,groups:all,events:events.slice(0,300),
+    const result = {agents,devices,groups:selected,
       sessions:threads,idleMinutes:sessions.options(owner).idleMinutes}
+    if (!view) result.events = selected.flatMap(g=>g.messages.map(m=>({...m,groupId:g.id})))
+      .sort((a,b)=>b.at-a.at).slice(0,300)
+    return result
   }
 
   function report(owner, group, route, key, text) {
@@ -319,7 +349,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     },
     async speak(owner,role,text,source) {
       if (!progressFollowUp.test(text) && !/群|蜂巢|成员|设备|伙伴|智能体|进展|谁在|谁有|谁空|卡在|进度|复核|审阅|审查|评审|汇总|方案|分工|分头|传话|说一声|发消息|转告|通知|补一句|告诉|发到|发给|打个招呼|决定|私信|暂停|喊停|继续|恢复|工作目录|文件夹|负责|review/iu.test(text)) return null
-      const context = snapshot(owner)
+      const context = snapshot(owner,'hive')
       if (!context.groups.length && !/群|蜂巢|成员|设备|复核|审阅|审查|评审|汇总|方案|分工|分头|谁在|谁有|谁空|负责|review/iu.test(text)) return null
       const result = await companion(text,{ ...context, focus:focused.get(owner,role)?.id,
         act:payload=>change(owner,payload,'user',role,source) })
