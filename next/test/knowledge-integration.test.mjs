@@ -40,22 +40,82 @@ test('automatic search keeps refusal, private terms and personal clauses local, 
   await save()
   await ask('/记住 青鹭计划价格=3900元')
   await ask('/记住 住址=蓝杉苑8栋')
+  await ask('/记住 Bluebird price=synthetic')
   for (const text of ['只在本地查今天美元汇率是多少？', '不要搜索今天美元汇率是多少？', '不联网查今天美元汇率是多少？',
     '请不要在网上查青鹭计划最新价格是多少？', '青鹭计划今天的价格是多少？', '青鹭计划的最新价格是多少？',
+    '青鹭计划今天的最新价格是多少？', '青鹭计划今天最新的价格是多少？', '青鹭计划现在的报价是多少？',
+    'Please use only local notes for the latest version of ProjectBlue.', 'Latest version of ProjectBlue, offline only.',
+    'What is the current price of Bluebird?', 'Bluebird current price', "What's Bluebird's current price?",
+    'Please check the current price of Bluebird.',
+    'What is our latest release?',
     '蓝杉苑8栋明天会下雨吗？', '我住在蓝杉苑8栋，明天会下雨吗？', '海风 影展的最新价格是多少？']) {
     await ask(text)
     assert.deepEqual(queries, [], text)
   }
   assert.equal(calls.length, 0)
   const q = '今天美元汇率是多少？'
+  const english = 'What is the latest version of Node.js?'
   await ask(q)
-  assert.deepEqual(queries, [q])
+  await ask(english)
+  assert.deepEqual(queries, [q, english])
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /青鹭|海风|蓝杉/)
   await app.handle('a', 'search-auto', { enabled: false })
   await ask('今天美元汇率是多少？')
   await ask('/搜索 公开关键词')
-  assert.deepEqual(queries, [q, '公开关键词'])
-  assert.equal(calls.length, 1)
+  assert.deepEqual(queries, [q, english, '公开关键词'])
+  assert.equal(calls.length, 2)
+})
+
+test('drafting with a named field reopens only that evidence, without extra model calls or public searches', async t => {
+  const { ask, save, forum, calls, queries } = await house(t)
+  await save()
+  const { id } = await forum({ op: 'post', title: '校正', topic: '海风影展', text: '未确认的西门' })
+  await forum({ op: 'confirm', id, text: '集合地点是北门。' })
+  await ask('/记住 海风影展集合地点=旧私约')
+  for (const text of ['请给参加海风影展的人写一句包含集合地点的提醒。', '把海风影展的集合地点写进给同事的提醒里。',
+    '给海风影展负责人写一句包含集合地点的提醒。', '把海风影展集合地点写进给联系人的短信。',
+    '能不能帮我写一句带上海风影展集合地点的提醒？', '写一封包含海风影展集合地点的邮件。']) {
+    const before = calls.length
+    const reply = await ask(text)
+    assert.equal(calls.length, before + 1)
+    assert.equal(reply.trace?.pieces[0]?.source, 'forum', text)
+    assert.match(calls.at(-1)[0].content, /北门/)
+    assert.equal(calls.at(-1).at(-1).content, text)
+    assert.doesNotMatch(JSON.stringify(calls.at(-1)), /东门|西门|九点|旧私约/)
+  }
+  await forum({ op: 'correct', id, text: '集合地点是南门。' })
+  await ask('写一封包含海风影展集合地点的邮件。', 'claude')
+  assert.match(calls.at(-1)[0].content, /南门/)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /北门|东门|旧私约/)
+  await ask('请写一封不包含海风影展集合地点的通知。')
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /南门|北门|东门|旧私约/)
+  const before = calls.length
+  await forum({ op: 'expire', id })
+  assert.match((await ask('写一封包含海风影展集合地点的邮件。', 'claude')).text, /过期/)
+  assert.equal(calls.length, before)
+  assert.deepEqual(queries, [])
+})
+
+test('a draft can request an English field, while quoted edits and direct text stay untouched', async t => {
+  const { ask, app, calls, queries } = await house(t)
+  await app.handle('a', 'save-document', {
+    name: 'note.md', topic: 'FilmFest', text: 'Meeting point: Main gate\nMeeting time: 10 am',
+  })
+  const draft = 'Write a reminder to the FilmFest contact including the meeting point.'
+  await ask(draft)
+  assert.match(calls.at(-1)[0].content, /Main gate/)
+  assert.doesNotMatch(calls.at(-1)[0].content, /10 am/)
+  for (const text of ['Rewrite "Write a reminder including the meeting point for FilmFest."',
+    'Translate the FilmFest meeting point into English.', '写一首关于 FilmFest 的诗。',
+    '请润色“把 FilmFest meeting point 写进通知”。', 'Write a FilmFest reminder without the meeting point.']) {
+    const before = calls.length
+    await ask(text)
+    assert.equal(calls.length, before + 1)
+    assert.doesNotMatch(JSON.stringify(calls.at(-1)), /Main gate|10 am/)
+  }
+  await ask(draft, 'gpt', 'a', true)
+  assert.deepEqual(calls.at(-1), [{ role: 'user', content: draft }])
+  assert.deepEqual(queries, [])
 })
 
 test('the next question reopens the right field, and only identical current evidence reuses the answer', async t => {
@@ -145,6 +205,8 @@ test('a group name can begin with an editing verb, while a quoted rewrite and di
   const status = await ask('校对群进度如何？')
   assert.match(status.text, /校对/)
   assert.ok(status.group)
+  await ask('开个写作群，让 stub 讨论海风影展')
+  assert.ok((await ask('写作群进度如何？')).group)
   assert.equal(calls.length, 0)
   await ask('/记住 安静约定=合成门卡号')
   await ask('安静约定是什么？')

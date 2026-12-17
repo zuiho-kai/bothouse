@@ -13,7 +13,9 @@ function fresh(text) {
   return /[吗呢?？]$|什么|多少|哪些|如何|怎么|是否|会不会|要不要|请问|帮我|查一?下|告诉我/.test(text) ||
     (text.length <= 32 && text.endsWith(subject[0]) && !/[我你他她，。！]/.test(text))
 }
-export const transforming = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[把将].*)?(?:翻译|润色|改写|写一(?:句|段|首|篇|封)|写个|写作|扩写|缩写|改成|转成|转为|转大写|转小写|复述|校对|(?:please\s+)?(?:translate|rewrite|rephrase))(?!群的?(?:进度|进展|状态|结果|怎么样))|[？?，,。]\s*(?:请|帮我)?(?:翻译|改写|润色)/is
+const editing = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[把将].*)?(?:翻译|润色|改写|扩写|缩写|改成|转成|转为|转大写|转小写|复述|校对|(?:please\s+)?(?:translate|rewrite|rephrase))(?!群的?(?:进度|进展|状态|结果|怎么样))|[？?，,。]\s*(?:请|帮我)?(?:翻译|改写|润色)/is
+const drafting = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[给为把将][^。！？\n]{0,96})?(?:写一[句段首篇封]|写个|写作|写进|写入|起草|草拟)(?!群的?(?:进度|进展|状态|结果|怎么样))|^(?:(?:can you|could you)\s+)?(?:please\s+)?(?:write|compose|draft)\b/i
+export const transforming = new RegExp(editing.source + '|' + drafting.source, 'is')
 
 export const refersToReply = /^(?!.*[“「"：:]).*(?:刚才|上面|上一条|上一句|上次回答|上文|这段话|这句话)/s
 
@@ -30,8 +32,20 @@ function followsLocalTopic(text) {
   return /^那/.test(text) && /呢|多少|什么|哪|[？?]$/u.test(text) || /^[\p{Script=Han}a-zA-Z]{1,12}呢[？?]?$/u.test(text)
 }
 
-const fieldName = /(?:地点|地址|时间|日期|负责人|联系人|电话|编号|票价|费用|预算|人数|端口|域名|链接|入口|截止|日程|安排|会议室|开放日|报名方式|集合点|交付物|代号)$/
+const fields = /集合地点|集合时间|地点|地址|时间|日期|负责人|联系人|电话|编号|票价|费用|预算|人数|端口|域名|链接|入口|截止|日程|安排|会议室|开放日|报名方式|集合点|交付物|代号|\b(?:meeting (?:point|location|time)|deadline|address|venue|contact|port)\b/i
+const fieldName = new RegExp('(?:' + fields.source + ')$', 'i')
 const question = /[吗呢?？]$|什么|多少|哪|几[点号]|谁|何时|如何|怎么|是否|请问|查[询查下一]|告诉我|核对/
+
+// In “给负责人写一句包含集合地点的提醒”, 负责人 is the recipient.
+// Only the object of the inclusion request selects evidence.
+function draftField(text) {
+  if (editing.test(text) || /[“「"]|不要|不用|不含|不包|无需|别写|\b(?:without|exclude|omit|not)\b/i.test(text)) return
+  const verb = text.match(/写进|写入|写明|包含|带上|注明|附上|\b(?:include|including|mention|with)\b/i)
+  if (!verb) return
+  const object = ['写进', '写入'].includes(verb[0])
+    ? text.slice(0, verb.index) : text.slice(verb.index + verb[0].length)
+  return object.match(fields)?.[0]
+}
 
 // Without a named topic only look inside bodies for a concrete field question.
 // Keep the subject ("天文馆的集合地点") intact so a different event cannot match.
@@ -44,8 +58,18 @@ function fieldQuestion(text) {
   if (fieldName.test(key)) return key
 }
 
-const offline = /(?:不|别|禁止|勿|无需|拒绝).{0,12}(?:联网|上网|网上|搜索|检索|网搜|外搜|外发|发送|上传|查询)|(?:只|仅|限).{0,5}本地|离线|offline|(?:do not|don't) (?:search|browse)/i
-const privateText = /内网|内部|私有|私密|私人|保密|我|住址|手机号|密[钥码]|口令|验证码|凭据|账号|[^\s@]+@[^\s@]+|api[ _-]?key|\b(?:token|password|secret)\b|\d{7,}|[\r\n，,。；;：:“”"]/i
+const offline = /(?:不|别|禁止|勿|无需|拒绝).{0,12}(?:联网|上网|网上|搜索|检索|网搜|外搜|外发|发送|上传|查询)|(?:只|仅|限).{0,5}本地|离线|\b(?:offline|local|locally|do not|don['’]t|without|never)\b/i
+const privateText = /内网|内部|私有|私密|私人|保密|我|住址|手机号|密[钥码]|口令|验证码|凭据|账号|[^\s@]+@[^\s@]+|api[ _-]?key|\b(?:my|our|private|internal|personal|confidential|token|password|secret)\b|\d{7,}|[\r\n，,。；;：:“”"]/i
+
+// Compare both the literal query and the underlying subject + attribute to local
+// agreements. These alternate forms must never become the outbound search text.
+function agreementQuery(query) {
+  const plain = normalize(query).split(time).join('').replace(/\b(?:latest|current|today|tomorrow)\b/g, '')
+    .replace(/['’]s\b/g, '').replace(/\s+/g, ' ').replace(/[?.! ]+$/, '')
+  const subjectFirst = plain.replace(/\b(price|release|version) (?:of|for) (.+)$/, '$2 $1')
+  const alternate = plain.replace(/报价|价格/g, word => word === '报价' ? '价格' : '报价')
+  return [...new Set([query, plain, subjectFirst, alternate])].join('\n')
+}
 
 // A private miss never becomes an external query. Public search receives only
 // this turn's query; opting into a configured server does not authorize a public one.
@@ -63,7 +87,7 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     // statement or a term from this resident's agreements. Manual search is explicit.
     if (!raw && (auto !== true || query.length > 256 || offline.test(query) ||
         privateText.test(query.replace(/帮我|给我|告诉我/g, '')) ||
-        memory?.recall(owner, role, query + '\n' + query.replace(time, ''), { limit: 1 }).length))
+        memory?.recall(owner, role, agreementQuery(query), { limit: 1 }).length))
       throw new UserError('这需要最新来源。可以用 /搜索 加公开关键词查询，不会带上对话历史。')
     return (base ? searchWeb(base, query, signal) : publicSearch('public', query, signal))
       .then(items => ({ items, raw, label: '搜索摘要' }))
@@ -113,15 +137,24 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       return privateLookup(query, topic, ask[1])
     }
     if (text.startsWith('/')) return
+    // A request to write *with* a field needs its current value. Quoted edits
+    // and plain writing tasks take the cheap path without looking up any topic.
+    let requestedField
     if (transforming.test(text)) {
-      if (previous && refersToReply.test(text))
-        return privateLookup(previous.query, previous.topic)
-      return
+      requestedField = draftField(text)
+      if (!requestedField) {
+        if (previous && refersToReply.test(text)) return privateLookup(previous.query, previous.topic)
+        return
+      }
     }
     const normalized = normalize(text)
     const subject = normalized + '\n' + normalized.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '')
     const topic = forum?.matchTopic(owner, subject) ?? library?.matchTopic(owner, subject) ??
       topics.find(name => subject.includes(name))
+    if (requestedField) {
+      if (topic) return privateLookup(topic + ' ' + requestedField, topic)
+      return
+    }
     const fronted = text.match(/^(?:请|帮我)?[把将](.*)$/s)
     if (fronted) {
       const request = fronted[1].match(/^(.+?)(?:告诉我|发给我)[吧吗。！？!?]*$/u)
