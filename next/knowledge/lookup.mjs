@@ -13,7 +13,7 @@ function fresh(text) {
   return /[吗呢?？]$|什么|多少|哪些|如何|怎么|是否|会不会|要不要|请问|帮我|查一?下|告诉我/.test(text) ||
     (text.length <= 32 && text.endsWith(subject[0]) && !/[我你他她，。！]/.test(text))
 }
-export const transforming = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[把将].*)?(?:翻译|润色|改写|写一句|改成|转成|转为|转大写|转小写|复述|校对|(?:please\s+)?(?:translate|rewrite))/is
+export const transforming = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[把将].*)?(?:翻译|润色|改写|写一(?:句|段|首|篇|封)|写个|写作|扩写|缩写|改成|转成|转为|转大写|转小写|复述|校对|(?:please\s+)?(?:translate|rewrite|rephrase))/is
 
 function followsLocalTopic(text) {
   if (text.length > 48 || weather.test(text)) return false
@@ -28,52 +28,112 @@ function followsLocalTopic(text) {
   return /^那/.test(text) && /呢|多少|什么|哪|[？?]$/u.test(text) || /^[\p{Script=Han}a-zA-Z]{1,12}呢[？?]?$/u.test(text)
 }
 
-// The operator opts each person into folders and search separately. A failed private
-// lookup never becomes a web query. Neither path receives a transcript or a persona.
-export function createLookup({ knowledge, search }, searchWeb, { library, owner } = {}) {
+const fieldName = /(?:地点|地址|时间|日期|负责人|联系人|电话|编号|票价|费用|预算|人数|端口|域名|链接|入口|截止|日程|安排|会议室|开放日|报名方式|集合点|交付物|代号)$/
+const question = /[吗呢?？]$|什么|多少|哪|几[点号]|谁|何时|如何|怎么|是否|请问|查[询查下一]|告诉我|核对/
+
+// Without a named topic only look inside bodies for a concrete field question.
+// Keep the subject ("天文馆的集合地点") intact so a different event cannot match.
+function fieldQuestion(text) {
+  if (text.length > 96 || /^(?:那|它|刚才|之前)/.test(text)) return
+  const place = text.match(/^(?:我们|咱们)?在(?:哪里|哪儿|何处|什么地方)(\p{Script=Han}{2,8}?)(?:呢)?[?？]?$/u)
+  if (place) return place[1] + '地点'
+  if (!question.test(text)) return
+  const key = text.replace(/(?:是|在)?(?:什么(?:时候)?|多少|谁|几[点号]|哪[里儿]?|何时)?[呢吗]?[?？]?$/, '')
+  if (fieldName.test(key)) return key
+}
+
+const privateText = /(?:不要|别|不许|禁止)(?:联网|上网|外搜)|仅限?本地|只查本地|内网|内部|私有|私密|私人|我们(?:的|公司)|我(?:家|公司|的)|密[钥码]|口令|验证码|凭据|账号|[^\s@]+@[^\s@]+|api[ _-]?key|\b(?:token|password|secret)\b|[\r\n]/i
+
+// A private miss never becomes an external query. Public search receives only
+// this turn's query; opting into a configured server does not authorize a public one.
+export function createLookup(profile, searchWeb, { library, owner, forum, publicSearch } = {}) {
+  const { knowledge } = profile
   const local = createSources(knowledge?.directory)
   const topics = (knowledge?.topics || []).map(normalize).filter(Boolean)
-  return function lookup(text, signal, previous) {
-    const ask = text.match(/^\/(资料|搜索)(?:\s+(.+))?$/su)
-    if (!ask && text.startsWith('/')) return
-    let query = ask ? field(ask[2], '查询内容', 256) : text
-    const normalized = normalize(query)
-    let topic = library?.matchTopic(owner, normalized) ?? topics.find(name => normalized.includes(name))
-    // Follow a local subject for one immediate question. Never reuse the answer
-    // or turn a private follow-up into a web search.
-    if (previous && !topic && !ask && followsLocalTopic(text)) {
-      topic = previous.topic
-      const follow = text.replace(/^那(?:么)?/, '').replace(/呢[？?]?$/, '')
-      query = /^(?:现在|目前|当前)?$/.test(follow) ? previous.query : topic + ' ' + follow
+
+  function online(query, signal, raw) {
+    const { search } = profile
+    const base = search?.baseUrl
+    if (!base && !publicSearch) throw new UserError('这需要最新来源。当前没有配置联网搜索，我无法核实。')
+    const auto = base ? search.auto : search?.publicAuto
+    if (!raw && (auto !== true || query.length > 256 || privateText.test(query)))
+      throw new UserError('这需要最新来源。可以用 /搜索 加公开关键词查询，不会带上对话历史。')
+    return (base ? searchWeb(base, query, signal) : publicSearch('public', query, signal))
+      .then(items => ({ items, raw, label: '搜索摘要' }))
+  }
+
+  async function privateLookup(query, topic, command) {
+    if (query.length > 256) throw new UserError('请用 /资料 加上 256 字以内的关键词查询。')
+    const raw = !!command
+    if (command !== '资料' && forum) {
+      const items = await forum.evidence(owner, query)
+      if (items.length || command === '论坛') {
+        return { items, raw, label: '论坛已确认结论', focus: focus(topic, query, items) }
+      }
     }
-    const notes = ask ? ask[1] === '资料' : !!topic
-    // Only explicit requests for a configured topic override the 把/将 edit shortcut.
+    if (command === '论坛') throw new UserError('当前没有可查的论坛。')
+    if (command === '资料' && !knowledge?.directory && !library) throw new UserError('还没有配置本地资料目录。')
+    const items = await local(query, library?.documents(owner))
+      .catch(() => { throw new UserError('暂时读不到资料目录，无法核实这条信息。') })
+    if (!items.length && !topic && !command) return
+    return { items, raw, label: '本地资料', focus: focus(topic, query, items) }
+  }
+
+  // An inferred subject must survive edits and deletion. Keep only the search
+  // terms for the next turn, never the retrieved line or the prior answer.
+  function focus(topic, query, items) {
+    if (topic) return { topic, query }
+    const first = items[0]
+    if (!first || items.some(item => item.file !== first.file)) return
+    if (first.source === 'forum') topic = first.file.replace(/^论坛 · /, '')
+    else if (first.source === 'library') topic = library.list(owner).find(d => d.id === first.id)?.topic
+    else topic = first.file.replace(/\.[^.]+$/, '')
+    if (topic) return { topic, query: topic + ' ' + query }
+  }
+
+  return function lookup(text, signal, previous) {
+    const ask = text.match(/^\/(资料|论坛|搜索)(?:\s+(.+))?$/su)
+    if (ask) {
+      const query = field(ask[2], '查询内容', 256)
+      if (ask[1] === '搜索') return online(query, signal, true)
+      const normalized = normalize(query)
+      const topic = ask[1] === '论坛' ? forum?.matchTopic(owner, normalized)
+        : library?.matchTopic(owner, normalized) ?? topics.find(name => normalized.includes(name))
+      return privateLookup(query, topic, ask[1])
+    }
+    if (text.startsWith('/') || transforming.test(text)) return
+    const normalized = normalize(text)
+    const topic = forum?.matchTopic(owner, normalized) ?? library?.matchTopic(owner, normalized) ??
+      topics.find(name => normalized.includes(name))
     const fronted = text.match(/^(?:请|帮我)?[把将](.*)$/s)
     if (fronted) {
-      const request = notes && fronted[1].match(/^(.+?)(?:告诉我|发给我)[吧吗。！？!?]*$/u)
+      const request = fronted[1].match(/^(.+?)(?:告诉我|发给我)[吧吗。！？!?]*$/u)
       if (!request) return
-      query = request[1].trim()
+      text = request[1].trim()
     }
-    if (notes) {
-      if (!knowledge?.directory && !library) throw new UserError('还没有配置本地资料目录。')
-      if (query.length > 256) throw new UserError('请用 /资料 加上 256 字以内的关键词查询。')
-      return local(query, library?.documents(owner))
-        .then(items => ({ items, raw: !!ask, label: '本地资料', focus: topic && { topic, query } }))
-        .catch(() => { throw new UserError('暂时读不到资料目录，无法核实这条信息。') })
+    if (topic) {
+      const name = normalize(topic)
+      const shortName = normalized.startsWith(name) && text.length <= name.length + 8 && fieldName.test(text)
+      if (fronted || normalized === name || shortName || question.test(text) || fresh(text))
+        return privateLookup(fieldQuestion(text) ?? text, topic)
+      return
     }
-    if (!ask && !fresh(query)) return
-    if (!search?.baseUrl) throw new UserError('这需要最新来源。当前没有配置联网搜索，我无法核实。')
-    if (!ask && (!search.auto || query.length > 256))
-      throw new UserError('这需要最新来源。可以用 /搜索 加公开关键词查询，不会带上对话历史。')
-    return searchWeb(search.baseUrl, query, signal)
-      .then(items => ({ items, raw: !!ask, label: '搜索摘要' }))
+    if (previous && followsLocalTopic(text)) {
+      const follow = text.replace(/^那(?:么)?/, '').replace(/呢[？?]?$/, '')
+      const query = /^(?:现在|目前|当前)?$/.test(follow) ? previous.query : previous.topic + ' ' + follow
+      return privateLookup(query, previous.topic)
+    }
+    if (!fronted && fresh(text)) return online(text, signal, false)
+    const key = fieldQuestion(text)
+    if (key && (knowledge?.directory || forum || library?.list(owner).length)) return privateLookup(key)
   }
 }
 
 export function citations(items) {
   return items.map((item, i) => {
     const source = item.file
-      ? item.file + ' 第 ' + item.line + ' 行 · ' + new Date(item.updatedAt).toLocaleString('zh-CN')
+      ? item.file + (item.source === 'forum' ? ' · v' + item.revision : ' 第 ' + item.line + ' 行') +
+        ' · ' + new Date(item.updatedAt).toLocaleString('zh-CN')
       : item.title + (item.publishedAt ? ' · ' + item.publishedAt : ' · 日期未知') + '\n' + item.url
     return '[' + (i + 1) + '] ' + (item.source === 'library' ? '个人资料 · ' : '') + source
   }).join('\n')
