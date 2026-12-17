@@ -22,8 +22,8 @@ test('ordinary chat starts without the old bridge, worker processes, IM or model
     app.start()
     try {
       const before = app.state('me').jobs
-      const { reply } = await app.handle('me','chat',{ role:'yu', text:'你好' })
-      assert.match(reply, /小雨/)
+      const { reply } = await app.handle('me','chat',{ role:'gpt', text:'你好' })
+      assert.match(reply, /GPT/)
       assert.deepEqual(app.state('me').jobs, before)
     } finally { await app.stop() }
     assert.ok(imports.length)
@@ -48,8 +48,8 @@ test('HTTP state, public captions and owner configuration cannot become implicit
   })
   app.start()
   try {
-    await app.handle('me','stage',{role:'xia', text:'只发给直播间'})
-    await app.handle('me','chat',{role:'yu', text:'把 abc 转大写'})
+    await app.handle('me','stage',{role:'claude', text:'只发给直播间'})
+    await app.handle('me','chat',{role:'gpt', text:'把 abc 转大写'})
     assert.equal(inputs.length,1)
     assert.doesNotMatch(JSON.stringify(inputs), /只发给直播间|neverImplicit|synthetic-personal-device|stageId/)
     assert.equal(app.state('me').jobs.length,0)
@@ -66,7 +66,7 @@ test('a local inventory receives its workspace without inheriting web, IM or wor
   })
   app.start()
   try {
-    await app.handle('me','jobs',{ role:'xia',kind:'inventory' })
+    await app.handle('me','jobs',{ role:'claude',kind:'inventory' })
     await t.waitFor(() => assert.ok(execution))
     assert.ok(execution.config.workspace)
     assert.doesNotMatch(JSON.stringify(execution), /fake-personal|fake-local|webToken|devices|chatId/)

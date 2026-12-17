@@ -104,13 +104,13 @@ export function invite(state, selected, done, initial = {}) {
   if (initial.note) note.rows = 6
   if (initial.shortened) list.append(el('small','这轮讨论超过 800 字，已标出节选。请核对后再保存，完整回复仍在原讨论中。','warning'))
   list.append(el('p','选择 2 至 6 位角色。只有参与者能从对话中回忆这条记录。'))
+  const invited = initial.participants ?? [selected, state.roles.find(r => r.id !== selected)?.id]
   for (const r of state.roles) {
     const label = el('label', undefined, 'pair')
     const box = el('input')
     box.type = 'checkbox'
     box.value = r.id
-    box.checked = initial.participants ? initial.participants.includes(r.id)
-      : r.id === selected || r.id === (selected === 'xia' ? 'yu' : 'xia')
+    box.checked = invited.includes(r.id)
     label.append(box, r.name)
     list.append(label)
   }

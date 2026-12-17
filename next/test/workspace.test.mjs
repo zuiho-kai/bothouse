@@ -13,7 +13,7 @@ const temporary = () => mkdtemp(join(tmpdir(), '小屋 工作区 '))
 async function job(t, house, body, expected = 'done') {
   const res = await fetch(house.url + '/api/jobs', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ role: 'xia', ...body }),
+    body: JSON.stringify({ role: 'claude', ...body }),
   })
   assert.equal(res.status, 200)
   const { id } = await res.json()

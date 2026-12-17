@@ -46,7 +46,7 @@ async function setup(t, config = {}, now) {
 
 test('the personal house still publishes and withdraws on /stage', async t => {
   const { publish, read } = await setup(t, {}, () => 1000)
-  for (const role of ['xia', 'yu']) {
+  for (const role of ['claude', 'gpt', 'deepseek']) {
     await publish({ role, text: '欢迎入座', name: '自定义' })
     const { cue } = await read()
     assert.deepEqual(cue, { id: cue.id, role, text: '欢迎入座', expiresAt: 21000 })
@@ -79,7 +79,7 @@ test('only the presenter can publish a private resident and only the name appear
 
 test('a shared house keeps the default stage empty after a member publishes', async t => {
   const { login, publish, read } = await setup(t, { users })
-  await publish({ role: 'xia', text: '窗前看月亮' }, await login('alice'))
+  await publish({ role: 'claude', text: '窗前看月亮' }, await login('alice'))
   assert.deepEqual(await read(), { cue: null })
 })
 
@@ -92,12 +92,12 @@ test('two signed-in presenters publish and withdraw independently for anonymous 
   assert.ok(a && b && a !== b, 'each presenter needs a distinct public stage ID')
   assert.equal(await stageId(await login('alice')), a)
 
-  await publish({ role: 'xia', text: '第一场' }, alice)
+  await publish({ role: 'claude', text: '第一场' }, alice)
   const first = await read(a)
   assert.equal(first.cue.text, '第一场')
   assert.deepEqual(await read(b), { cue: null })
 
-  await publish({ role: 'yu', text: '第二场' }, bob)
+  await publish({ role: 'gpt', text: '第二场' }, bob)
   const second = await read(b)
   assert.equal(second.cue.text, '第二场')
   assert.deepEqual(await read(a), first)

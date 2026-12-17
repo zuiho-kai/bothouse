@@ -1,7 +1,7 @@
 import { $, el, field, form, request } from './forms.mjs'
 
 export function roleForm(done, person, inSpace = false) {
-  const builtIn = ['xia','yu'].includes(person?.id)
+  const builtIn = !!person?.builtin
   const title = person ? '编辑角色' : '添加角色'
   const submit = person ? '保存修改' : inSpace ? '加入共居空间' : '添加并开始对话'
   const fields = form(title, submit, async () => {
@@ -59,7 +59,7 @@ export function roleForm(done, person, inSpace = false) {
   const hobby = field('平时喜欢做什么','text',person?.hobby)
   hobby.placeholder = '在窗边休息'
   hobby.maxLength = 24
-  fields.append(el('p','每个角色都有独立的对话和记忆。角色卡只提供人设和头像，不会授予工具权限。'))
+  fields.append(el('p','每个角色都有独立的对话和记忆。角色名与所用模型相互独立，实际回复由你选择的模型生成。角色卡只提供人设和头像。'))
   $('#sheet').addEventListener('close', () => picture?.close(), {once:true})
 
   async function read(input, use) {

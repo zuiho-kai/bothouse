@@ -65,7 +65,7 @@ function mount() {
   const drafts = new Map()
   const sending = new Set()
   const errors = new Map()
-  let requested = new URLSearchParams(location.search).get('role') || 'xia'
+  let requested = new URLSearchParams(location.search).get('role')
   let pollState = createStatePoll(fetch, 'pet')
   let state
   let role
@@ -326,8 +326,8 @@ function mount() {
     }
     if (request !== serial) return
     const { status, data } = response
-    if (status === 404 && !role && requested !== 'xia') {
-      requested = 'xia'
+    if (status === 404 && !role && requested) {
+      requested = null
       window.history.replaceState(null, '', location.pathname)
       return refresh()
     }

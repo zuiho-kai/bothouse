@@ -4,7 +4,7 @@ import test from 'node:test'
 import { compose } from '../app.mjs'
 
 const plan = {
-  role: 'xia', requestId: 'unique-test-brief', kind: 'group', device: 'pc', text: '核对周末的行程',
+  role: 'claude', requestId: 'unique-test-brief', kind: 'group', device: 'pc', text: '核对周末的行程',
   lead: 'editor', members: [{ model: 'a', focus: '规划路线' }, { model: 'b', focus: '核对车次' }],
 }
 const me = {
@@ -32,7 +32,7 @@ test('revising a member changes only that duty and never adds a competing output
     assert.ok(first.input.text.endsWith('只写时间'))
     assert.ok(!first.input.text.includes('只写地点'))
     const correction = '/改口 ' + first.id + ' 只写几点，省略星期'
-    const { reply } = await app.handle('me','chat',{role:'xia',text:correction})
+    const { reply } = await app.handle('me','chat',{role:'claude',text:correction})
     assert.match(reply, /第 2 版/)
     assert.equal(finish(first,'周六'), false)
     const revised = claim()
@@ -85,7 +85,7 @@ test('a private command can split the same brief across personal devices and ret
   const claim = device => app.accept({ owner:'me', device }, 'claim', {}).job
   const finish = (device, job, result) => app.accept({owner:'me',device},'finish',{ ...job, result })
   try {
-    const command = text => app.handle('me', 'chat', { role:'yu',text })
+    const command = text => app.handle('me', 'chat', { role:'gpt',text })
     assert.match((await command('/协作 desk/draft+lab/draft 做出行计划')).reply, /汇总/)
     const original = claim('desk')
     await app.handle('me','change',{id:original.id, revision:1, op:'revise',
@@ -115,7 +115,7 @@ test('a split brief hands off only the latest results to one lead, including acr
   const send = (op, body) => app.handle('me', op, body)
   const claim = () => app.accept(device, 'claim', {}).job
   const finish = (job, result) => app.accept(device, 'finish', { ...job, result }).accepted
-  await send('remember', { role:'xia',key:'私人偏好',value:'不能带到后台' })
+  await send('remember', { role:'claude',key:'私人偏好',value:'不能带到后台' })
   await send('jobs', plan)
   await send('jobs', plan)
   const first = claim(), old = claim()
@@ -149,7 +149,7 @@ test('a split brief hands off only the latest results to one lead, including acr
   const state = app.state('me')
   assert.equal(state.jobs.length, 3)
   assert.deepEqual(state.jobs.find(j => j.id === summary.id).references.map(r => r.revision), [1, 2])
-  assert.equal(state.facts.xia.length, 1)
+  assert.equal(state.facts.claude.length, 1)
   assert.equal(state.messages.length, 2)
   assert.match(state.messages[0].text, /汇总/)
   assert.match(state.messages[1].text, /20 点前/)
@@ -185,12 +185,12 @@ test('an explicit collaboration uses exactly two independent calls and one bound
     return job.input.text.includes('请汇总下面') ? '汇总结果' : '简报'.repeat(4000)
   } })
   try {
-    const chat = text => app.handle('me','chat',{ role:'yu',text })
+    const chat = text => app.handle('me','chat',{ role:'gpt',text })
     assert.match((await chat('/协作 a+b 花园维护')).reply, /汇总/)
     await t.waitFor(() => assert.ok(app.state('me').messages.some(m => m.text.includes('汇总结果'))))
     assert.equal(inputs.length, 3)
     assert.ok(inputs[2].length < 4000)
     assert.match(inputs[2], /已截断/)
-    assert.equal(app.state('me').facts.yu.length, 0)
+    assert.equal(app.state('me').facts.gpt.length, 0)
   } finally { await app.stop() }
 })

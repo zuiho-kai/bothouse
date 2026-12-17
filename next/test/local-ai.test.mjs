@@ -119,7 +119,7 @@ test('offline Qwen handles an edited fact through the house and stops with it', 
   async function chat(text) {
     const response = await fetch(house.url + '/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: 'yu', text }),
+      body: JSON.stringify({ role: 'gpt', text }),
     })
     assert.equal(response.status, 200)
     return (await response.json()).reply
@@ -153,7 +153,7 @@ test('offline duo uses one model for chat and two workers plus a lead for explic
   const send = async (action, body) => {
     const response = await fetch(house.url + '/api/' + action, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: 'yu', ...body }),
+      body: JSON.stringify({ role: 'gpt', ...body }),
     })
     assert.equal(response.status, 200)
     return response.json()

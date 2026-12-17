@@ -15,7 +15,7 @@ async function setup(t, respond = ({ facts }) => facts[0]?.value ?? '收到') {
   })
   t.after(() => house.close())
 
-  async function chat(text, role = 'yu') {
+  async function chat(text, role = 'gpt') {
     const res = await fetch(house.url + '/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -135,14 +135,14 @@ test('same-version evidence is sent once, corrected evidence replaces it, and fo
 
 test('two residents have independent facts and chat histories', async t => {
   const { chat, calls } = await setup(t)
-  await chat('/记住 星湖端口=8123', 'yu')
-  await chat('核对星湖端口', 'yu')
-  await chat('核对星湖端口', 'xia')
+  await chat('/记住 星湖端口=8123', 'gpt')
+  await chat('核对星湖端口', 'gpt')
+  await chat('核对星湖端口', 'claude')
   assert.deepEqual(calls[1].facts, [])
   assert.deepEqual(calls[1].history, [])
-  await chat('/记住 星湖端口=9345', 'xia')
-  assert.match(await chat('/查 星湖端口', 'xia'), /9345/)
-  assert.match(await chat('/查 星湖端口', 'yu'), /8123/)
+  await chat('/记住 星湖端口=9345', 'claude')
+  assert.match(await chat('/查 星湖端口', 'claude'), /9345/)
+  assert.match(await chat('/查 星湖端口', 'gpt'), /8123/)
 })
 
 test('a short follow-up resolves the last discussed fact, not an unrelated newer note', async t => {
@@ -151,7 +151,7 @@ test('a short follow-up resolves the last discussed fact, not an unrelated newer
   await chat('/记住 见面时间=下午四点')
   await chat('/查 集合地点')
   assert.match(await chat('照上次说的来'), /南门/)
-  assert.doesNotMatch(await chat('按上次说的来','xia'), /南门|下午四点/)
+  assert.doesNotMatch(await chat('按上次说的来','claude'), /南门|下午四点/)
   await chat('/记住 集合地点=北门')
   assert.match(await chat('还记得上次的约定吗？'), /北门/)
   await chat('/忘记 集合地点')

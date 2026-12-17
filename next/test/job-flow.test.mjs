@@ -38,7 +38,7 @@ async function house(t) {
 
 test('repeated submissions dispatch one action per owner, even if the response was lost', async t => {
   const { request, claim, finish } = await house(t)
-  const body = { role: 'yu', requestId: randomUUID(), kind: 'action', device: 'pc', action: 'check' }
+  const body = { role: 'gpt', requestId: randomUUID(), kind: 'action', device: 'pc', action: 'check' }
   const first = await request('a', '/api/jobs', body)
   const retry = await request('a', '/api/jobs', body)
   assert.equal(retry.id, first.id)
@@ -57,7 +57,7 @@ test('repeated submissions dispatch one action per owner, even if the response w
 test('an older tab cannot cancel or replace a newer instruction', async t => {
   const { request, claim, finish } = await house(t)
   const task = await request('a', '/api/jobs', {
-    role: 'yu', requestId: randomUUID(), kind: 'model', device: 'pc', model: 'draft', text: 'first',
+    role: 'gpt', requestId: randomUUID(), kind: 'model', device: 'pc', model: 'draft', text: 'first',
   })
   const old = await claim()
   const before = { id: task.id, revision: task.revision }
@@ -75,7 +75,7 @@ test('an older tab cannot cancel or replace a newer instruction', async t => {
 test('disconnect notifies the owner once and only an explicit revision restarts work', async t => {
   const { request, claim, finish, advance, state } = await house(t)
   const task = await request('a', '/api/jobs', {
-    role: 'yu', requestId: randomUUID(), kind: 'model', device: 'pc', model: 'draft', text: 'first',
+    role: 'gpt', requestId: randomUUID(), kind: 'model', device: 'pc', model: 'draft', text: 'first',
   })
   const receipt = { id: task.id, revision: task.revision }
   assert.equal(await claim('b-pc'), null)

@@ -92,7 +92,7 @@ try {
     const text = prompts[i], before = calls.length, t = performance.now()
     const reply = arm === 'api'
       ? (await post(endpoint, { model, messages: [{ role: 'user', content: text }] }, auth)).choices[0].message.content
-      : (await post(house.url + '/api/chat', { role: 'xia', text, direct: arm === 'direct' })).reply
+      : (await post(house.url + '/api/chat', { role: 'claude', text, direct: arm === 'direct' })).reply
     const ms = +(performance.now() - t).toFixed(2)
     assert.equal(calls.length - before, 1, 'Expected one model request for ' + arm)
     rows.push({ arm, i, position, ms, reply, ...calls.at(-1) })
@@ -105,14 +105,14 @@ try {
     }
   } finally { await house.close() }
 
-  for (const i of prompts.keys()) for (const n of [2, 100]) {
+  for (const i of prompts.keys()) for (const n of [3, 100]) {
     const app = await open()
     try {
-      for (let j = 2; j < n; j++) await post(app.url + '/api/roles', { name: '住户' + j, description: '独立角色' })
-      const state = await (await fetch(app.url + '/api/state?role=xia')).json()
+      for (let j = 3; j < n; j++) await post(app.url + '/api/roles', { name: '住户' + j, description: '独立角色' })
+      const state = await (await fetch(app.url + '/api/state?role=claude')).json()
       assert.equal(state.roles.length, n)
       assert.equal(state.messages.length, 0)
-      await run(app, 'ordinary' + n, i, n === 2 ? 1 : 2)
+      await run(app, 'ordinary' + n, i, n === 3 ? 1 : 2)
     } finally { await app.close() }
   }
 } finally {
@@ -132,7 +132,7 @@ function summarize(label, batch) {
   summary[label] = { calls: batch.length, prompt: sum('prompt_tokens'), completion: sum('completion_tokens'),
     p50ms: times[Math.floor(times.length / 2)] }
 }
-for (const arm of ['api', 'direct', 'ordinary2', 'ordinary100']) summarize(arm, rows.filter(r => r.arm === arm))
+for (const arm of ['api', 'direct', 'ordinary3', 'ordinary100']) summarize(arm, rows.filter(r => r.arm === arm))
 // The same 18 measurements regrouped by position show the effect of the warm slot.
 for (const position of [1, 2]) summarize('position' + position, rows.slice(0, 18).filter(r => r.position === position))
 const pairs = rows.filter((_, j) => j % 2 === 0).map((a, i) => {

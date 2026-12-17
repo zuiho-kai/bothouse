@@ -1,10 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from './input.mjs'
 
-const residents = [
+const presets = [
+  { id: 'claude', name: 'Claude', avatar: '/art/claude.svg', hobby: '在书页旁写短评',
+    description: '橙色卷发的编辑，读书时习惯用铅笔做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。' },
+  { id: 'gpt', name: 'GPT', avatar: '/art/gpt.svg', hobby: '画交互草图',
+    description: '喜欢黑白线条和薄荷绿的产品设计师。表达利落，偶尔有点冷幽默。遇到复杂的想法，喜欢先画出最小可用的样子，再和你推敲。' },
+  { id: 'deepseek', name: 'DeepSeek', avatar: '/art/deepseek.svg', hobby: '翻看海图和鲸类图鉴',
+    description: '爱追踪鲸群迁徙的海洋研究员，随身带着钴蓝色的野外笔记本。沉静、好奇，习惯把亲眼所见和猜想分开，也乐于听你讲新发现。' },
+]
+const legacyPresets = [
   { id: 'xia', name: '小夏', avatar: '/art/xia.svg', description: '热爱摄影和手帐，说话明快，办事喜欢给你看结果。', hobby: '整理相册' },
   { id: 'yu', name: '小雨', avatar: '/art/yu.svg', description: '喜欢读书和泡茶，说话轻柔，擅长记住生活里的细节。', hobby: '翻阅绘本' },
 ]
+const allPresets = [...presets, ...legacyPresets]
+const builtinIds = new Set(allPresets.map(r => r.id))
+const withIdentity = r => ({ ...r, builtin: builtinIds.has(r.id) ? r.id : '' })
 
 export function createHome(db, now = Date.now) {
   const epochs = new Map()
@@ -46,12 +57,22 @@ export function createHome(db, now = Date.now) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('residents') WHERE name='picture_version'").get())
     db.exec('ALTER TABLE residents ADD COLUMN picture_version INTEGER NOT NULL DEFAULT 0')
   const add = db.prepare('INSERT INTO residents(owner,id,name,description,avatar,hobby) VALUES (?,?,?,?,?,?)')
+  const first = db.prepare('SELECT id FROM residents WHERE owner=? ORDER BY rowid LIMIT 2')
+  const defaultRole = owner => first.get(owner)?.id
+  const defaultPair = owner => first.all(owner).map(r => r.id)
+  // Existing names and conversations belong to the person who created them.
+  function install(owner, cards) {
+    const present = db.prepare('SELECT id, name FROM residents WHERE owner=?').all(owner)
+    const added = cards.filter(r => !present.some(p => p.id === r.id || p.name === r.name))
+    for (const r of added) add.run(owner, r.id, r.name, r.description, r.avatar, r.hobby)
+    return added.map(withIdentity)
+  }
   const roles = (owner, linkAvatars = false) => db.prepare(`
     SELECT id,name,description,
       CASE WHEN ? AND substr(avatar,1,5)='data:' THEN '/api/avatar/' || id ||
         CASE WHEN picture_version>0 THEN '?v=' || picture_version ELSE '' END ELSE avatar END AS avatar,hobby
     FROM residents WHERE owner=? ORDER BY rowid
-  `).all(Number(linkAvatars), owner)
+  `).all(Number(linkAvatars), owner).map(withIdentity)
   function avatar(owner, id) {
     const row = db.prepare('SELECT avatar FROM residents WHERE owner=? AND id=?').get(owner, id)
     if (!row?.avatar.startsWith('data:')) throw new UserError('没有找到头像', 404)
@@ -61,21 +82,21 @@ export function createHome(db, now = Date.now) {
   function role(owner, id) {
     const actor = db.prepare('SELECT id,name,description,hobby FROM residents WHERE owner=? AND id=?').get(owner, id)
     if (!actor) throw new UserError('没有找到这位住户', 404)
-    return actor
+    return withIdentity(actor)
   }
   function saveResident(owner, card, editing) {
     const id = editing || randomUUID()
     const original = editing && role(owner, id)
-    const builtIn = residents.some(r => r.id === id)
+    const builtIn = original?.builtin
     const name = builtIn ? original.name : field(card.name, '角色名', 24)
     if (db.prepare('SELECT 1 FROM residents WHERE owner=? AND name=? AND id<>?').get(owner, name, id))
       throw new UserError('已经有同名的住户了')
     const avatar = card.avatar || '/art/guest.svg'
     if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(avatar) &&
-        !['/art/yu.svg', '/art/xia.svg', '/art/guest.svg'].includes(avatar)) throw new UserError('头像请用 PNG、JPEG 或 WebP')
+        avatar !== '/art/guest.svg' && !allPresets.some(r => r.avatar === avatar)) throw new UserError('头像请用 PNG、JPEG 或 WebP')
     if (avatar.length > 300000) throw new UserError('头像过大，请先缩小图片')
     const description = field(card.description, '角色设定', 3000)
-    const hobby = field(card.hobby || '在窗边休息', '日常活动', 24)
+    const hobby = field(card.hobby || original?.hobby || '在窗边休息', '日常活动', 24)
     if (editing) {
       const picture = !builtIn && card.avatar ? avatar : null
       db.prepare(`UPDATE residents SET name=?,description=?,hobby=?,avatar=coalesce(?,avatar),
@@ -123,12 +144,12 @@ export function createHome(db, now = Date.now) {
   const event = row => ({ ...row, participants: JSON.parse(row.participants) })
   const insertEvent = db.prepare(`INSERT INTO house_events(owner,role,kind,text,at,participants)
     VALUES(?,?,?,?,?,?) RETURNING ${eventFields}`)
-  function record(owner, id, kind, text, participants = kind === 'album' ? ['xia', 'yu'] : [id]) {
+  function record(owner, id, kind, text, participants = kind === 'album' ? defaultPair(owner) : [id]) {
     const row = insertEvent.get(owner, id, kind, text, now(), JSON.stringify(participants))
     changed(owner)
     return event(row)
   }
-  function album(owner, ids, note) {
+  function album(owner, ids = defaultPair(owner), note) {
     if (!Array.isArray(ids) || ids.length < 2 || ids.length > 6) throw new UserError('请选 2 至 6 位参与者')
     const participants = ids.map(id => field(id, '住户编号', 64))
     if (new Set(participants).size !== participants.length) throw new UserError('请勿重复选择同一位住户')
@@ -152,7 +173,13 @@ export function createHome(db, now = Date.now) {
   }
 
   return {
-    roles, role, avatar, moveIn: (owner, card) => saveResident(owner,card),
+    roles, role, avatar, defaultRole,
+    addPresets(owner) {
+      const added = install(owner, presets)
+      if (added.length) changed(owner)
+      return added
+    },
+    moveIn: (owner, card) => saveResident(owner,card),
     edit: (owner,id,card) => saveResident(owner,card,id),
     say, messages, alerts, record, album, events, eventsFor, epoch, changed, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
@@ -165,10 +192,10 @@ export function createHome(db, now = Date.now) {
     actedSince(owner, id, start) {
       return !!db.prepare("SELECT 1 FROM house_events WHERE owner=? AND role=? AND kind IN ('routine','tea') AND at>=? LIMIT 1").get(owner, id, start)
     },
-    init(owner) {
+    init(owner, { legacy = false } = {}) {
       changed(owner)
-      if (roles(owner).length) return
-      for (const r of residents) add.run(owner, r.id, r.name, r.description, r.avatar, r.hobby)
+      if (legacy) install(owner, legacyPresets)
+      else if (!defaultRole(owner)) install(owner, presets)
     },
     history(owner, id) {
       const pairs = db.prepare(`SELECT u.text AS prompt,a.text AS reply,a.evidence

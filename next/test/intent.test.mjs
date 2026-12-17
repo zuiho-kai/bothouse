@@ -15,8 +15,8 @@ async function setup(t, online = true) {
   t.after(async () => { await app.stop(); db.close() })
   return {
     db, calls,
-    chat: async (text, role = 'yu') => (await app.handle('me', 'chat', { role, text })).reply,
-    facts: (role = 'yu') => app.state('me').facts[role],
+    chat: async (text, role = 'gpt') => (await app.handle('me', 'chat', { role, text })).reply,
+    facts: (role = 'gpt') => app.state('me').facts[role],
   }
 }
 
@@ -46,7 +46,7 @@ for (const text of [
 
 test('a legacy drink alias cannot turn advice into a preference answer without a model', async t => {
   const { chat, db } = await setup(t, false)
-  createMemory(db).put('me', 'yu', { key: '晚上饮品', value: '绿茶', terms: ['饮品', '偏好', '喝什么'] })
+  createMemory(db).put('me', 'gpt', { key: '晚上饮品', value: '绿茶', terms: ['饮品', '偏好', '喝什么'] })
   assert.doesNotMatch(await chat('运动后喝什么比较好？'), /绿茶|晚上饮品/)
   assert.match(await chat('我晚上喝什么？'), /绿茶/)
 })
@@ -55,7 +55,7 @@ test('explicit facts, exact named edits and forgetting use real scoped records w
   const { chat, calls, facts } = await setup(t)
   await chat('记住我的生日是五月十日。')
   assert.match(await chat('/查 生日'), /五月十日/)
-  await chat('/记住 集合地点=南门', 'xia')
+  await chat('/记住 集合地点=南门', 'claude')
   await chat('/记住 集合地点=北门')
   await chat('/记住 集合地点备选=西门')
   assert.match(await chat('把集合地点改成东门吧。'), /集合地点.*东门/)
@@ -65,7 +65,7 @@ test('explicit facts, exact named edits and forgetting use real scoped records w
   assert.match(await chat('把集合地点改成南门吧。'), /没找到/)
   assert.match(await chat('忘记集合地点吧。'), /没找到/)
   assert.deepEqual(facts().map(f => f.value), ['西门', '五月十日'])
-  assert.deepEqual(facts('xia').map(f => f.value), ['南门'])
+  assert.deepEqual(facts('claude').map(f => f.value), ['南门'])
   assert.equal(calls.length, 0)
 })
 
@@ -119,10 +119,10 @@ test('where questions identify the activity, not a different place or time', asy
 test('structural particles expand key queries while values, aliases and isolated words remain literal', async t => {
   const { chat, calls, db } = await setup(t)
   const memory = createMemory(db)
-  memory.put('me', 'yu', { key: '星湖端口', value: '8123' })
-  memory.put('me', 'yu', { key: '其他端口', value: '星湖端口', terms: ['星湖端口'] })
-  memory.put('me', 'yu', { key: '书店营业时间', value: '上午九点' })
-  memory.put('me', 'yu', { key: 'Go', value: '编程语言' })
+  memory.put('me', 'gpt', { key: '星湖端口', value: '8123' })
+  memory.put('me', 'gpt', { key: '其他端口', value: '星湖端口', terms: ['星湖端口'] })
+  memory.put('me', 'gpt', { key: '书店营业时间', value: '上午九点' })
+  memory.put('me', 'gpt', { key: 'Go', value: '编程语言' })
   for (const query of ['星湖的端口是多少？', '书店的营业时间呢？', '星湖 端口', '星湖的调试端口呢？', 'good morning']) await chat(query)
   assert.deepEqual(calls.map(c => c.facts.map(f => f.value)), [['8123'], ['上午九点'], ['8123'], [], []])
 })

@@ -12,10 +12,10 @@ test('a citation keeps its own file identity and an in-flight answer cannot outl
     generate: (_,input) => { entered.resolve(input); return finish.promise },
   })
   const note = text => app.handle('me','save-document',{name:'星湖.md',text})
-  const chat = text => app.handle('me','chat',{role:'yu',text})
+  const chat = text => app.handle('me','chat',{role:'gpt',text})
   const original = await note('# 发布\n端口是 8123')
   await chat('/资料 星湖端口')
-  const citation = app.state('me','yu').messages.at(-1).documents[0]
+  const citation = app.state('me','gpt').messages.at(-1).documents[0]
   assert.deepEqual(citation, { docId: original.id, index:0, line:2, updatedAt:100 })
   const pending = chat('星湖端口是多少？')
   assert.match((await entered.promise).sources[0].text, /8123/)
@@ -39,19 +39,19 @@ test('a private agreement and a conflicting current source are visible without s
       return '资料记录为 8123'
     },
   })
-  await app.handle('me','remember',{role:'yu', key:'星湖端口', value:'9345'})
+  await app.handle('me','remember',{role:'gpt', key:'星湖端口', value:'9345'})
   await app.handle('me','save-document',{name:'星湖.md',text:'端口是 8123'})
   const ask = async role => (await app.handle('me','chat',{ role, text:'星湖的端口是多少？' })).reply
-  assert.match(await ask('yu'), /8123[\s\S]*约定[\s\S]*9345/)
-  await app.handle('me','remember',{role:'yu', key:'星湖端口', value:'812'})
-  assert.match(await ask('yu'), /8123[\s\S]*约定[\s\S]*812（v/)
-  assert.doesNotMatch(await ask('xia'), /9345/)
+  assert.match(await ask('gpt'), /8123[\s\S]*约定[\s\S]*9345/)
+  await app.handle('me','remember',{role:'gpt', key:'星湖端口', value:'812'})
+  assert.match(await ask('gpt'), /8123[\s\S]*约定[\s\S]*812（v/)
+  assert.doesNotMatch(await ask('claude'), /9345/)
 })
 
 test('a precise edit without a sentence-final particle updates the next natural question', async () => {
   using db = new DatabaseSync(':memory:')
   const app = await compose(db)
-  const ask = async text => (await app.handle('me','chat',{ role:'xia',text })).reply
+  const ask = async text => (await app.handle('me','chat',{ role:'claude',text })).reply
   await ask('/记住 集合地点=北门')
   await ask('把集合地点改成东门。')
   assert.match(await ask('我们在哪里集合？'),/东门/)
@@ -65,7 +65,7 @@ test('the task form can preview the same date as chat without scheduling anythin
   assert.deepEqual(preview,{readyAt:123456+1800000,text:'回电话'})
   assert.deepEqual(await app.handle('me','reminder-preview',{text:'盘点工作目录'}),{})
   assert.deepEqual(app.state('me').jobs,[])
-  await app.handle('me','chat',{text,role:'yu'})
+  await app.handle('me','chat',{text,role:'gpt'})
   const job = app.state('me').jobs[0]
   assert.equal(job.readyAt,preview.readyAt)
   assert.equal(job.input.text,preview.text)
@@ -89,7 +89,7 @@ test('an edited portrait refreshes across views without moving the conversation 
   await app.handle('a','edit-role',{...edit,avatar:undefined})
   assert.equal(app.avatar('a',id).bytes.toString(),'b')
   assert.equal(app.state('a',id).roles.at(-1).name,'阿禾')
-  await assert.rejects(app.handle('a','edit-role',{...edit,name:'小雨'}),/同名/)
+  await assert.rejects(app.handle('a','edit-role',{...edit,name:'GPT'}),/同名/)
 })
 
 test('the notice and a saved fact lead back to the precise revision, scoped to its owner', async t => {
@@ -98,11 +98,11 @@ test('the notice and a saved fact lead back to the precise revision, scoped to i
   const app = await compose(db,{users},{execute:job=>'结果 ' + job.revision})
   app.start()
   t.after(async()=>{await app.stop();db.close()})
-  const {id} = await app.handle('a','jobs',{role:'yu',kind:'inventory'})
-  await t.waitFor(()=>assert.equal(app.state('a','yu').messages.length,1))
-  const {task} = app.state('a','yu').messages[0]
+  const {id} = await app.handle('a','jobs',{role:'gpt',kind:'inventory'})
+  await t.waitFor(()=>assert.equal(app.state('a','gpt').messages.length,1))
+  const {task} = app.state('a','gpt').messages[0]
   assert.deepEqual(task,{id,revision:1})
-  await app.handle('a','save-result',{...task,role:'yu',key:'清单',value:'结果 1'})
+  await app.handle('a','save-result',{...task,role:'gpt',key:'清单',value:'结果 1'})
   await app.handle('a','change',{...task,op:'revise'})
   assert.equal((await app.handle('a','revision',task)).result,'结果 1')
   assert.deepEqual((await app.handle('a','revisions',{id})).map(v=>v.revision),[2,1])

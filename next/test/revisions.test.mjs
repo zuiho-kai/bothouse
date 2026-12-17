@@ -10,7 +10,7 @@ import { createQueue } from '../work/queue.mjs'
 import { createWork, report } from '../work/service.mjs'
 
 const task = {
-  id: 'dispatch-001', role: 'yu', title: '核对展览时间', device: 'pc', kind: 'model',
+  id: 'dispatch-001', role: 'gpt', title: '核对展览时间', device: 'pc', kind: 'model',
   input: { text: '核对展览时间' }, model: 'editor', source: { chatId: 'private-chat' },
 }
 
@@ -19,7 +19,7 @@ test('a restriction, quote, negated test or secondary branch is never rewritten 
   const queue = createQueue(db)
   const profile = { devices: { pc: { models: ['editor'] } } }
   const work = createWork({ queue, profiles: new Map([['me',profile]]) })
-  const command = text => workCommand(work,{owner:'me',role:'yu',text},Date.now)
+  const command = text => workCommand(work,{owner:'me',role:'gpt',text},Date.now)
   const samples = ['在 feature/login 上运行测试，禁止修改 main 分支。', '禁止测试 main 分支。',
     '请解释“测试 main 分支”的含义。', '测试 feature/x 分支，禁止改动 main 分支。', '测试 main 分支和 release 模块']
   for (const [i,brief] of samples.entries()) {
@@ -43,11 +43,11 @@ test('a branch correction from the desktop assistant changes the pending model b
     assert.equal(res.status,200)
     return res.json()
   }
-  const chat = async (text,role='yu') => (await post('/api/chat',{text,role,source:'pet'})).reply
+  const chat = async (text,role='gpt') => (await post('/api/chat',{text,role,source:'pet'})).reply
   const brief = '在家中电脑上测试 main 分支，只回复结果，保留 main 的记录'
-  await post('/api/chat',{role:'yu',text:'/后台 desk/reader '+brief})
+  await post('/api/chat',{role:'gpt',text:'/后台 desk/reader '+brief})
   const original = (await post('/worker/claim',{})).job
-  await chat('测试换成 develop','xia')
+  await chat('测试换成 develop','claude')
   await chat('测试换成 develop 吗？')
   await chat('测试换成 develop，等我确认')
   assert.match(await chat('测试换成 develop'),/第 2 版.*测试 develop 分支/)
@@ -81,7 +81,7 @@ test('a saved fact still resolves to its exact receipt after the task is revised
     const headers = { 'Content-Type': 'application/json' }
     if (path.startsWith('/worker/')) headers.Authorization = 'Bearer ' + token
     const response = await fetch(house.url + path, body && {
-      method: 'POST', headers, body: JSON.stringify({ role: 'yu', ...body }),
+      method: 'POST', headers, body: JSON.stringify({ role: 'gpt', ...body }),
     })
     const value = await response.json()
     assert.equal(response.status, 200, value.error)
@@ -102,7 +102,7 @@ test('a saved fact still resolves to its exact receipt after the task is revised
     assert.equal(jobs.length, 1)
     assert.equal(jobs[0].revision, 2)
     assert.equal(jobs[0].result, null)
-    source = facts.yu[0].source
+    source = facts.gpt[0].source
     assert.match(await chat('取消刚才的任务'), /已取消/)
     await chat('5分钟后提醒我喝水')
     assert.match(await chat('把刚才的提醒改成10分钟后提醒我回电话'), /第 2 版.*「回电话」/)
@@ -143,7 +143,7 @@ test('revision reads isolate owners and omit delivery details for both current a
   assert.equal(versions[1].model, 'review')
   assert.equal(versions[1].device, 'desk')
   assert.deepEqual(versions[2], {
-    id, role: 'yu', title: task.title, device: 'pc', kind: 'model', model: 'editor', input: task.input,
+    id, role: 'gpt', title: task.title, device: 'pc', kind: 'model', model: 'editor', input: task.input,
     revision: 1, status: 'done', result: { author: 'me' }, error: null, readyAt: 0, createdAt: 10, updatedAt: 10,
   })
   for (const v of versions) {
@@ -198,7 +198,7 @@ test('a reminder edit reschedules the same job, preserves plain text edits and f
   const work = createWork({
     queue: createQueue(db, now), profiles: new Map([['me', {}]]), now, deliver: job => receipts.push(job.result),
   })
-  const command = text => workCommand(work, { owner: 'me', role: 'yu', text }, now)
+  const command = text => workCommand(work, { owner: 'me', role: 'gpt', text }, now)
   command('5分钟后提醒我喝水')
   const [original] = work.list('me')
   const edit = '/改口 ' + original.id.slice(0, 8) + ' '
@@ -225,9 +225,9 @@ test('a direct correction or cancellation requires a single active target for th
   const queue = createQueue(db)
   const profile = { devices: { pc: { models: ['editor'] } } }
   const work = createWork({ queue, profiles: new Map([['me', profile]]) })
-  const command = text => workCommand(work, { owner: 'me', role: 'yu', text }, Date.now)
+  const command = text => workCommand(work, { owner: 'me', role: 'gpt', text }, Date.now)
   queue.create('other', task)
-  queue.create('me', { ...task, role: 'xia', id: 'separate', device: 'desk' })
+  queue.create('me', { ...task, role: 'claude', id: 'separate', device: 'desk' })
   assert.match(command('取消刚才的任务'), /\/进度/)
   queue.create('me', task)
   queue.create('me', { ...task, id: 'second-job' })

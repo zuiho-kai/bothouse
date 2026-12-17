@@ -17,13 +17,13 @@ async function turn(extra) {
   app.start()
   try {
     if (extra) {
-      for (let i = 0; i < 98; i++) await app.handle('me', 'roles', { name: '室友' + i, description: '独立角色' })
-      await app.handle('me', 'remember', { role: 'yu', key: '历史项目', value: '无关背景' })
-      await app.handle('me', 'jobs', { role: 'yu', device: 'desk', kind: 'inventory' })
+      for (let i = 0; i < 97; i++) await app.handle('me', 'roles', { name: '室友' + i, description: '独立角色' })
+      await app.handle('me', 'remember', { role: 'gpt', key: '历史项目', value: '无关背景' })
+      await app.handle('me', 'jobs', { role: 'gpt', device: 'desk', kind: 'inventory' })
       assert.equal(app.state('me').roles.length, 100)
     }
     const before = app.state('me').jobs.length
-    await app.handle('me', 'chat', { role: 'xia', text: '看看这句话' })
+    await app.handle('me', 'chat', { role: 'claude', text: '看看这句话' })
     assert.equal(app.state('me').jobs.length, before)
     assert.equal(requests.length, 1)
     return requests[0]
@@ -49,7 +49,7 @@ test('two blocked executors leave foreground chat and direct execution available
   t.after(async () => { release.resolve(); await close() })
   async function post(op, body) {
     const res = await fetch(url + '/api/' + op, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'xia', ...body }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'claude', ...body }),
     })
     assert.equal(res.status, 200)
     return res.json()
@@ -68,10 +68,10 @@ test('two blocked executors leave foreground chat and direct execution available
   await t.waitFor(async () => assert.ok((await state()).jobs.every(j => j.status === 'done')))
   const after = await state()
   assert.equal(after.messages.filter(m => m.from === 'notice').length, 2)
-  assert.equal(after.facts.xia.length, 1, 'results do not silently become long-term facts')
+  assert.equal(after.facts.claude.length, 1, 'results do not silently become long-term facts')
   const j = after.jobs[0]
   await post('save-result', { id: j.id, revision:j.revision, key: '实验结论', value:j.result })
-  const saved = (await state()).facts.xia.find(f => f.key === '实验结论')
+  const saved = (await state()).facts.claude.find(f => f.key === '实验结论')
   assert.equal(saved.source.jobId, j.id)
   assert.equal(saved.source.revision, 1)
   assert.equal(requests.length, 2)
@@ -83,7 +83,7 @@ test('scheduled reminders stay quiet until due and a revised time replaces the e
   const app = await compose(db, {}, { now: () => now })
   app.start()
   try {
-    const job = await app.handle('me', 'jobs', { role: 'yu', kind: 'reminder', text: '待办', readyAt: 3000 })
+    const job = await app.handle('me', 'jobs', { role: 'gpt', kind: 'reminder', text: '待办', readyAt: 3000 })
     await app.handle('me', 'change', { id:job.id, revision:job.revision, op:'revise', patch:{ readyAt:5000, text:'新约定' } })
     const q = createQueue(db, () => now)
     now = 3001
@@ -105,8 +105,8 @@ test('a future tea uses the corrected preference, once per period, even after re
     return app
   }
   let app = await open()
-  await app.handle('me','chat',{ role:'yu',text:'以后晚上喝咖啡' })
-  await app.handle('me','chat',{ role:'yu',text:'以后晚上改喝绿茶' })
+  await app.handle('me','chat',{ role:'gpt',text:'以后晚上喝咖啡' })
+  await app.handle('me','chat',{ role:'gpt',text:'以后晚上改喝绿茶' })
   await app.stop()
   now += 10 * 3600000
   for (let n = 0; n < 2; n++) {
@@ -114,7 +114,7 @@ test('a future tea uses the corrected preference, once per period, even after re
     try {
       const records = app.state('me').events.filter(e => e.kind === 'routine')
       assert.equal(records.length,1)
-      assert.match(records[0].text,/小雨.*绿茶/)
+      assert.match(records[0].text,/GPT.*绿茶/)
     } finally { await app.stop() }
   }
 })
@@ -130,7 +130,7 @@ test('an unclaimed device job prompts once, survives restart and still delivers 
   }
   let app = await boot()
   try {
-    await app.handle('me', 'jobs', { role:'yu', device:'desk', kind:'inventory' })
+    await app.handle('me', 'jobs', { role:'gpt', device:'desk', kind:'inventory' })
     assert.deepEqual(app.state('me').messages, [])
     for (let attempt = 0; attempt < 2; attempt++) {
       await app.stop()

@@ -57,7 +57,7 @@ test('the same two-lane worker reconnects after hub restart without repeating un
     async function submit(requestId, action, device = 'desk', expected = 200) {
       const response = await fetch(hub.url + '/api/jobs', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId, role: 'yu', kind: action ? 'action' : 'inventory', device, action }),
+        body: JSON.stringify({ requestId, role: 'gpt', kind: action ? 'action' : 'inventory', device, action }),
       })
       assert.equal(response.status, expected)
       return response.json()

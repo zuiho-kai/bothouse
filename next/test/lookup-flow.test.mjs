@@ -26,7 +26,7 @@ async function open(t, profile, results = []) {
   app.start()
   t.after(async () => { await app.stop(); db.close() })
   return { calls, queries, app, chat: async (text, extra) =>
-    (await app.handle('me', 'chat', { role: 'yu', text, ...extra })).reply }
+    (await app.handle('me', 'chat', { role: 'gpt', text, ...extra })).reply }
 }
 
 test('the sample house can cite its menu offline and report a gap without invented current facts', async t => {
@@ -87,12 +87,12 @@ test('a short follow-up reopens the last local topic for this resident without f
     search:{ baseUrl:'http://example.test', auto:true },
   })
   await chat('星湖端口是多少？')
-  await chat('远山端口是多少？', { role:'xia' })
+  await chat('远山端口是多少？', { role:'claude' })
   await writeFile(file, '# 星湖\n端口是 9345\n# 远山\n端口是 2222')
   assert.match(await chat('那现在端口是多少？'), /参数.md 第 2 行/)
   assert.match(calls.at(-1)[0].content, /9345/)
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /8123|2222/)
-  assert.match(await chat('那现在呢？', { role:'xia' }), /参数.md 第 4 行/)
+  assert.match(await chat('那现在呢？', { role:'claude' }), /参数.md 第 4 行/)
   assert.match(calls.at(-1)[0].content, /2222/)
   assert.match(await chat('那现在的版本呢？'), /没有匹配/)
   assert.deepEqual(queries, [])
@@ -135,9 +135,9 @@ test('manual search is opt-in and empty results never trigger a speculative mode
 test('a new resident only recalls shared moments they attended through the same chat endpoint', async t => {
   const { app, chat, calls } = await open(t, defaultModel)
   const {id} = await app.handle('me', 'roles', { name:'来客', description:'喜爱布丁' })
-  await app.handle('me', 'album', { role:'yu', participants:['yu',id] })
-  assert.match(await chat('/小屋'), /小雨和来客/)
-  assert.match(await chat('/小屋',{ role:id }), /小雨和来客/)
-  assert.doesNotMatch(await chat('/小屋',{role:'xia'}), /来客/)
+  await app.handle('me', 'album', { role:'gpt', participants:['gpt',id] })
+  assert.match(await chat('/小屋'), /GPT和来客/)
+  assert.match(await chat('/小屋',{ role:id }), /GPT和来客/)
+  assert.doesNotMatch(await chat('/小屋',{role:'claude'}), /来客/)
   assert.deepEqual(calls, [])
 })

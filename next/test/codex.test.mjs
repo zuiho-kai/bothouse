@@ -44,9 +44,9 @@ test('default launch discovers Codex without starting it or routing ordinary cha
   assert.deepEqual(snapshot.jobs, [])
   const res = await fetch(house.url + '/api/chat', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ role: 'yu', text: '你好' }),
+    body: JSON.stringify({ role: 'gpt', text: '你好' }),
   })
-  assert.match((await res.json()).reply, /小雨/)
+  assert.match((await res.json()).reply, /GPT/)
   assert.equal(spawn.mock.callCount(), 0)
 })
 
@@ -92,7 +92,7 @@ test('an explicit UTF-8 config still drives a direct HTTP turn through the CLI a
   assert.deepEqual(snapshot.devices[0].actions, [])
   const res = await fetch(house.url + '/api/chat', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ role: 'xia', direct: true, text: '周末见' }),
+    body: JSON.stringify({ role: 'claude', direct: true, text: '周末见' }),
   })
   assert.equal(res.status, 200)
   assert.deepEqual(await res.json(), { reply: '收到 周末见' })

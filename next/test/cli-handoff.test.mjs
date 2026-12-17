@@ -48,7 +48,7 @@ test('two configured CLIs hand their results to the lead, and only a confirmed s
     async function api(path, body) {
       const response = await fetch(house.url + '/api/' + path, body && {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: 'yu', ...body }),
+        body: JSON.stringify({ role: 'gpt', ...body }),
       })
       const data = await response.json()
       assert.equal(response.status, 200, data.error)
@@ -72,17 +72,17 @@ test('two configured CLIs hand their results to the lead, and only a confirmed s
     const lead = before.jobs.find(j => j.model === 'lead')
     assert.equal(lead.result, '下午三点在北门集合')
     assert.deepEqual(lead.references.map(r => r.model), ['map', 'hours'])
-    assert.deepEqual(before.facts.yu, [])
+    assert.deepEqual(before.facts.gpt, [])
     assert.doesNotMatch(before.messages.map(m => m.text).join('\n'), /北门离车站最近|闭馆前半小时停止入场/)
     assert.equal(before.messages.filter(m => m.text.includes(lead.result)).length, 1)
     await api('save-result', { id: lead.id, revision: lead.revision, key: '集合安排', value: lead.result })
     assert.match((await api('chat', { text: '/查 集合安排' })).reply, /下午三点在北门集合/)
     const { facts } = await api('state')
-    assert.equal(facts.yu.length, 1)
-    assert.deepEqual(facts.xia, [])
-    assert.equal(facts.yu[0].value, lead.result)
-    assert.equal(facts.yu[0].source.jobId, lead.id)
-    assert.equal(facts.yu[0].source.revision, lead.revision)
+    assert.equal(facts.gpt.length, 1)
+    assert.deepEqual(facts.claude, [])
+    assert.equal(facts.gpt[0].value, lead.result)
+    assert.equal(facts.gpt[0].source.jobId, lead.id)
+    assert.equal(facts.gpt[0].source.revision, lead.revision)
 
     const trace = await calls()
     assert.equal(trace.length, 3)

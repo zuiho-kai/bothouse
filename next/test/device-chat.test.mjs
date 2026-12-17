@@ -50,7 +50,7 @@ test('each person can use their own identically named device model, even while i
     const res = await fetch(house.url + '/api/' + action, {
       method: input ? 'POST' : 'GET',
       headers: { Authorization:'Bearer ' + users[owner].webToken, 'Content-Type':'application/json' },
-      body: input ? JSON.stringify({ role:'yu', ...input }) : undefined, signal:AbortSignal.timeout(8000),
+      body: input ? JSON.stringify({ role:'gpt', ...input }) : undefined, signal:AbortSignal.timeout(8000),
     })
     assert.ok(res.ok, String(res.status))
     return res.json()

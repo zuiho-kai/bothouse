@@ -12,19 +12,19 @@ test('the desktop assistant never pulls the work queue, gallery, model configura
   const fetchState = (url,opts)=>fetch(house.url+url,opts)
   const pet = createStatePoll(fetchState,'pet')
   const send = (path,body)=>fetch(house.url+'/api/'+path, {
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:'xia',...body}),
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:'claude',...body}),
   })
   await send('save-document',{name:'项目.md',text:'不在小窗返回的正文'})
   await send('remember',{key:'编号',value:'不在小窗返回的约定'})
-  const initial = await pet('xia')
+  const initial = await pet('claude')
   assert.deepEqual(Object.keys(initial.data).sort(),['alerts','defaultModel','messages','owner','roles'])
   assert.deepEqual(Object.keys(initial.data.roles[0]).sort(), ['avatar','id','name'])
   const task = await (await send('jobs',{kind:'reminder',text:'开窗',readyAt:Date.now()+600_000})).json()
-  assert.equal((await pet('xia')).status,304)
-  const full = await (await fetchState('/api/state?role=xia')).json()
+  assert.equal((await pet('claude')).status,304)
+  const full = await (await fetchState('/api/state?role=claude')).json()
   assert.equal(full.jobs[0].id,task.id)
   await send('chat',{text:'你好'})
-  assert.match((await pet('xia')).data.messages.at(-1).text,/小夏/)
+  assert.match((await pet('claude')).data.messages.at(-1).text,/Claude/)
 })
 
 test('polls revalidate only the current owner and react to work and memory without chat traffic', async t => {
@@ -52,7 +52,7 @@ test('polls revalidate only the current owner and react to work and memory witho
   async function post(key, route, body) {
     const res = await fetch(house.url + route, { method: 'POST',
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: 'yu', ...body }),
+      body: JSON.stringify({ role: 'gpt', ...body }),
     })
     assert.ok(res.ok)
     return res.json()
@@ -87,29 +87,29 @@ test('a focused snapshot keeps one history and its facts plus the latest 50 hous
   home.init('me')
   const replies = []
   for (let i = 0; i < 52; i++) {
-    replies.push({ id: home.say('me', 'xia', 'assistant', '今日记录' + i), role: 'xia' })
-    home.say('me', 'yu', 'user', '小雨的问题')
-    replies.push({ id: home.say('me', 'yu', 'assistant', '小雨的回答'), role: 'yu' })
+    replies.push({ id: home.say('me', 'claude', 'assistant', '今日记录' + i), role: 'claude' })
+    home.say('me', 'gpt', 'user', 'GPT的问题')
+    replies.push({ id: home.say('me', 'gpt', 'assistant', 'GPT的回答'), role: 'gpt' })
   }
-  const notice = home.say('me', 'yu', 'notice', '🌱'.repeat(101))
-  home.say('other', 'yu', 'notice', '别人的提醒')
+  const notice = home.say('me', 'gpt', 'notice', '🌱'.repeat(101))
+  home.say('other', 'gpt', 'notice', '别人的提醒')
   const app = await compose(db)
-  for (const role of ['xia', 'yu'])
-    await app.handle('me', 'remember', { role, key: '颜色', value: role === 'xia' ? '绿' : '蓝' })
+  for (const role of ['claude', 'gpt'])
+    await app.handle('me', 'remember', { role, key: '颜色', value: role === 'claude' ? '绿' : '蓝' })
 
   const full = structuredClone(app.state('me'))
-  const focused = structuredClone(app.state('me', 'xia'))
+  const focused = structuredClone(app.state('me', 'claude'))
   assert.equal(full.messages.length, 100)
   assert.equal(focused.messages.length, 50)
-  assert.deepEqual(focused.messages, full.messages.filter(m => m.role === 'xia'))
+  assert.deepEqual(focused.messages, full.messages.filter(m => m.role === 'claude'))
   assert.equal(focused.messages[0].text, '今日记录2')
-  assert.deepEqual(focused.facts, { xia: full.facts.xia })
-  assert.equal(full.facts.yu[0].value, '蓝')
+  assert.deepEqual(focused.facts, { claude: full.facts.claude })
+  assert.equal(full.facts.gpt[0].value, '蓝')
   assert.deepEqual(focused.roles, full.roles)
   assert.equal(focused.alerts.length, 50)
-  assert.deepEqual(focused.alerts.at(-1), { id: notice, role: 'yu', from: 'notice', text: '🌱'.repeat(100) })
+  assert.deepEqual(focused.alerts.at(-1), { id: notice, role: 'gpt', from: 'notice', text: '🌱'.repeat(100) })
   assert.deepEqual(focused.alerts.slice(0, -1), replies.slice(-49).map(item => ({ ...item, from: 'assistant', text: '' })))
-  assert.doesNotMatch(JSON.stringify(focused), /小雨的回答|小雨的问题|别人的提醒/)
+  assert.doesNotMatch(JSON.stringify(focused), /GPT的回答|GPT的问题|别人的提醒/)
 })
 
 test('roles have distinct validators and uploaded avatars stay private across account changes', async t => {
@@ -126,11 +126,11 @@ test('roles have distinct validators and uploaded avatars stay private across ac
   })
   const { id } = await created.json()
   const get = (path, headers) => fetch(house.url + path, { headers })
-  const first = await get('/api/state?role=xia', alice)
+  const first = await get('/api/state?role=claude', alice)
   const cached = { ...alice, 'If-None-Match': first.headers.get('etag') }
-  assert.equal((await get('/api/state?role=xia', cached)).status, 304)
-  assert.equal((await get('/api/state?role=yu', cached)).status, 200)
-  assert.equal((await get('/api/state?role=xia', { ...cached, ...bob })).status, 200)
+  assert.equal((await get('/api/state?role=claude', cached)).status, 304)
+  assert.equal((await get('/api/state?role=gpt', cached)).status, 200)
+  assert.equal((await get('/api/state?role=claude', { ...cached, ...bob })).status, 200)
   assert.equal((await get('/api/state?role=' + id, bob)).status, 404)
   const full = await get('/api/state', cached)
   assert.equal(full.status, 200)
@@ -155,16 +155,16 @@ test('polling a different role clears the validator even when an older request a
     if (sent.length === 2) await late.promise
     return Response.json({}, { headers: { ETag: '"' + url + '"' } })
   })
-  await poll('xia')
-  const pending = poll('yu')
-  await poll('xia')
+  await poll('claude')
+  const pending = poll('gpt')
+  await poll('claude')
   late.resolve()
   await pending
-  await poll('xia')
+  await poll('claude')
   await poll()
   assert.deepEqual(sent, [
-    ['/api/state?role=xia', undefined], ['/api/state?role=yu', undefined],
-    ['/api/state?role=xia', undefined], ['/api/state?role=xia', '"/api/state?role=xia"'],
+    ['/api/state?role=claude', undefined], ['/api/state?role=gpt', undefined],
+    ['/api/state?role=claude', undefined], ['/api/state?role=claude', '"/api/state?role=claude"'],
     ['/api/state', undefined],
   ])
 })

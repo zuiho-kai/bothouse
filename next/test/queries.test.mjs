@@ -19,7 +19,7 @@ async function house(t, auto = true) {
     name: '设置.md', topic: '星湖', text: '# 星湖\n端口是 8123\n版本是 ' + version,
   })
   await save('3.0')
-  const chat = async text => (await app.handle('me', 'chat', { role: 'yu', text })).reply
+  const chat = async text => (await app.handle('me', 'chat', { role: 'gpt', text })).reply
   return { chat, save, queries }
 }
 

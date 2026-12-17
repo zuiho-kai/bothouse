@@ -23,9 +23,9 @@ export function createStage(db, owners, now = Date.now, getRole) {
       const id = ids.get(owner)
       if (body.clear) cues.delete(id)
       else {
-        const role = field(body.role, '角色', 64)
+        const actor = getRole(owner, field(body.role, '角色', 64))
         // Keep private resident IDs, portraits and persona fields off the public feed.
-        const speaker = ['xia', 'yu'].includes(role) ? { role } : { role: 'custom', name: getRole(owner, role).name }
+        const speaker = actor.builtin ? { role: actor.builtin } : { role: 'custom', name: actor.name }
         cues.set(id, { id: randomUUID(), ...speaker, text: field(body.text, '公开台词', 120), expiresAt: now() + 20000 })
       }
       return { ok: true }

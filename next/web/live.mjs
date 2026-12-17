@@ -5,7 +5,7 @@ const stage = document.querySelector('#stage')
 const avatar = document.querySelector('#avatar')
 const initial = document.querySelector('#initial')
 const speaker = document.querySelector('#speaker')
-const names = { xia: '小夏', yu: '小雨' }
+const names = { claude: 'Claude', gpt: 'GPT', deepseek: 'DeepSeek', xia: '小夏', yu: '小雨' }
 const subtitle = document.querySelector('#subtitle')
 const synth = query.get('voice') === '1' && window.speechSynthesis
 let current
@@ -21,7 +21,8 @@ function speak() {
   waitingFor = null
   const cue = current
   const speech = new SpeechSynthesisUtterance(cue.text)
-  speech.voice = (cue.role === 'yu' && voices[1]) || voices[0]
+  const voice = { gpt: 1, deepseek: 2, yu: 1 }[cue.role] ?? 0
+  speech.voice = voices[voice] || voices[0]
   speech.lang = speech.voice.lang
   speech.onerror = event => {
     if (event.error === 'not-allowed' && cue === current) waitingFor = 'interaction'
@@ -106,7 +107,7 @@ async function poll() {
 
 if (query.get('preview') === '1') {
   document.querySelector('#mode').textContent = 'PREVIEW'
-  show({ id: 'preview', role: 'xia', text: '今天我们聊聊，如何让不同设备上的助手一起工作。' })
+  show({ id: 'preview', role: 'claude', text: '今天我们聊聊，如何让不同设备上的助手一起工作。' })
 } else {
   poll()
   setInterval(poll, 1800)

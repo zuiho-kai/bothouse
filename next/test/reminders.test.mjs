@@ -8,7 +8,7 @@ import { start } from '../start.mjs'
 async function chat(house, text) {
   const response = await fetch(house.url + '/api/chat', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ role: 'yu', text }),
+    body: JSON.stringify({ role: 'gpt', text }),
   })
   assert.equal(response.status, 200)
   return (await response.json()).reply
