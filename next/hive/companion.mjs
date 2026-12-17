@@ -1,6 +1,7 @@
 const state = { idle: '空闲', busy: '忙碌', offline: '离线', waiting: '等待中' }
 const phase = { open: '待接单', running: '执行中', waiting: '待决定', failed: '失败', done: '完成' }
 const modes = { chat: '讨论', review: '编写与独立审阅', proposals: '分别出方案再汇总', split: '分工' }
+export const progressFollowUp = /^(?:现在|目前)?(?:(?:进度|进展|结果|卡点|谁负责|卡在哪|汇报一下)(?:呢|如何|怎么样|了)?|有结果了吗|到哪一步了)[。！!？?]*$/u
 const help = '我可以查看蜂巢成员、设备和进度，也能开群、传话、喊停和继续。\n试试“开群，让 Claude Code 写登录页，再让 Codex 审阅”或“给协议群说：先别动接口”。群通知不唤醒成员，点名才会请对方回答。'
 
 function clean(text) {
@@ -82,7 +83,7 @@ async function create(command, agents, act) {
   if (!agents.length) return { reply: '还没有可用成员。请先在蜂巢添加成员。' }
   if (!explicit || (!explicit.length && /^(?:请|让|叫|交给|拉|邀请)|@/u.test(goal)))
     return { reply: '请明确要邀请的成员。可选 ' + choices }
-  const members = explicit.length ? explicit : agents.filter(a => a.device === 'local')
+  const members = explicit.length ? explicit : agents.filter(a => a.device === 'local' && a.kind !== 'inventory')
   if (members.length < (mode === 'chat' ? 1 : 2)) return { reply: '请指定' + (mode === 'chat' ? '' : '至少两位') + '成员。可选 ' + choices }
   const payload = { op: 'create', mode, goal, members: members.map(a => a.id), workspace }
   if (title) payload.title = title
@@ -121,7 +122,8 @@ export async function companion(text, { groups, agents, devices, act, focus }) {
   const folder = command.match(/^(?:把|将)?(.*?)的?(?:工作目录|文件夹)(?:改为|换成|设为|设置为)\s*(.+)$/u)
   const control = line.match(/^(?:把|让)?(.*?)(?:先|都|全员)?(喊停|叫停|暂停|停一下|继续|恢复)(?:一下|工作)?$/u)
     || line.match(/^()(喊停|叫停|暂停|继续|恢复)(.+?群)$/u)
-  const status = /(?:蜂巢|群).*(?:进度|进展|卡|负责|谁|做什么|干什么|情况|汇报|结果|状态|怎么样|有啥|有哪些|多少)|(?:看看|看下|查看|汇报|盯一下|盯住|总结|列出|有哪些).*?(?:蜂巢|群)|^(?:进度|群进展|谁负责|卡在哪|汇报一下)(?:呢|如何|里|了)?$/u.test(line)
+  const status = /(?:蜂巢|群).*(?:进度|进展|卡|负责|谁|做什么|干什么|情况|汇报|结果|状态|怎么样|有啥|有哪些|多少)|(?:看看|看下|查看|汇报|盯一下|盯住|总结|列出|有哪些).*?(?:蜂巢|群)/u.test(line) ||
+    (focus && progressFollowUp.test(line))
   const action = relay || folder || decision || control
   if (!action && !status) return null
   const scope = action ? action[1] || action[3] || '' : line

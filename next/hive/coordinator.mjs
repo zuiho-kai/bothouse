@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { UserError } from '../input.mjs'
 import { plan, messagePrompt, taskPrompt, replyTo } from './briefs.mjs'
-import { companion } from './companion.mjs'
+import { companion, progressFollowUp } from './companion.mjs'
 import { createGroups } from './groups.mjs'
 import { createRegistry } from './registry.mjs'
 import { createStreams } from './stream.mjs'
@@ -21,9 +21,16 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     CREATE TABLE IF NOT EXISTS hive_focus (
       owner TEXT NOT NULL, role TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(owner,role)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS hive_origins (
+      owner TEXT NOT NULL, group_id TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
+      role TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(owner,group_id,kind,id)
+    ) STRICT;
   `)
   const bind = db.prepare('INSERT OR IGNORE INTO hive_routes VALUES (?,?,?,?,?)')
   const destination = db.prepare('SELECT role,source,writer FROM hive_routes WHERE owner=? AND id=?')
+  const remember = db.prepare('INSERT OR IGNORE INTO hive_origins VALUES (?,?,?,?,?,?)')
+  const origin = db.prepare('SELECT role,source FROM hive_origins WHERE owner=? AND group_id=? AND kind=? AND id=?')
+  const addedTasks = db.prepare("SELECT id FROM hive_origins WHERE owner=? AND group_id=? AND kind='task'")
   const focused = db.prepare('SELECT id FROM hive_focus WHERE owner=? AND role=?')
   const focus = db.prepare('INSERT OR REPLACE INTO hive_focus VALUES (?,?,?)')
   const routeIds = db.prepare('SELECT id FROM hive_routes WHERE owner=?')
@@ -53,9 +60,25 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       ref:'hive:' + group.id + ':' + key, text:'「' + group.title + '」' + text})
   }
 
+  // Backtrack to the most recent user turn, even if several agents relayed it.
+  // A synced or legacy message with no local origin must never go to an old IM.
+  function target(owner, group, route, {message,task}) {
+    if (task) return origin.get(owner,group.id,'task',task) ?? route
+    for (let i = group.messages.length - 1; i >= 0; i--) {
+      const m = group.messages[i]
+      if (m.id !== message) continue
+      if (m.from === 'user') return origin.get(owner,group.id,'message',message) ?? {role:route.role,source:'{}'}
+      message = m.replyTo
+    }
+    return {role:route.role,source:'{}'}
+  }
+
   function announce(owner, group, route) {
     const latest = group.messages.at(-1)
     if (!latest) return
+    const manual = latest.taskId && origin.get(owner,group.id,'task',latest.taskId)
+    if (latest.type==='message') route = target(owner,group,route,{message:latest.id})
+    else if (manual) route = manual
     if (['block','fail'].includes(latest.type)) {
       const agent = roster(owner).get(latest.from)
       return report(owner,group,route,latest.id,'需要你处理 · ' + (agent?.name ?? latest.from) + '\n' + latest.text)
@@ -64,15 +87,18 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       return report(owner,group,route,latest.id,latest.text)
     if (latest.type==='message' && latest.from!=='user' && latest.to!=='all' && !latest.wake.length)
       return report(owner,group,route,latest.id,'转达已记录。为避免循环，没有再次唤起成员。\n' + latest.text)
-    if (latest.type==='deliver' && group.mode==='chat')
+    if (latest.type==='deliver' && (manual || group.mode==='chat'))
       return report(owner,group,route,latest.id,(roster(owner).get(latest.from)?.name || latest.from) +
         ' 已交付。\n' + receiptText(latest.text,3000))
-    if (latest.type!=='deliver' || !group.tasks.every(t=>t.status==='done')) return
-    const results = group.tasks.flatMap(t=>t.results.filter(r=>r.revision===t.revision))
+    if (latest.type!=='deliver') return
+    const added = new Set(addedTasks.all(owner,group.id).map(t=>t.id))
+    const planned = group.tasks.filter(t=>!added.has(t.id))
+    if (!planned.every(t=>t.status==='done')) return
+    const results = planned.flatMap(t=>t.results.filter(r=>r.revision===t.revision))
     const team = roster(owner)
-    const final = group.tasks.at(-1).id==='summary' ? results.slice(-1) : results
+    const final = planned.at(-1).id==='summary' ? results.slice(-1) : results
     const digest = final.map(r=>(team.get(r.from)?.name ?? r.from) + ' · ' + receiptText(r.text,1000)).join('\n')
-    report(owner,group,route,'done:' + latest.id,group.tasks.length + ' 项已交付，待你核对。\n' + receiptText(digest,3000))
+    report(owner,group,route,'done:' + latest.id,planned.length + ' 项已交付，待你核对。\n' + receiptText(digest,3000))
   }
 
   // One transition may release several independent jobs. Never run a job merely
@@ -81,30 +107,36 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const route = destination.get(owner,group.id)
     if (!route) return
     const active = queue.activeGroup(owner,group.id)
+    const agents = roster(owner)
     const byTask = new Map(group.tasks.map(t=>[t.id,t]))
     const answered = new Set(group.messages.filter(m=>m.replyTo && m.from!=='user').map(m=>m.replyTo+'|'+m.from))
     const pending = new Set()
     for (const j of active) {
       const h = j.source.hive, task = byTask.get(h.task)
-      if (group.paused || (h.task && (task?.revision!==h.revision ||
+      if (group.paused || !agents.has(h.agent) || (h.task && (task?.revision!==h.revision ||
           !['open','running'].includes(task.status) || task.assignee!==h.agent)) ||
           (h.message && answered.has(h.message+'|'+h.agent))) {
         work.cancelGroupJob(owner,j.id)
       } else pending.add(h.task ? 't:'+h.task : 'm:'+h.message)
     }
     if (group.paused) return
-    const agents = roster(owner)
     const labels = names(agents)
     function enqueue(h, text, edit=false) {
       const agent = agents.get(h.agent)
-      if (!agent || agent.kind==='mcp') return
-      work.schedule(owner,route.role,{
+      const via = target(owner,group,route,h)
+      if (!agent) {
+        const key = h.task ? 'task:' + h.task + ':' + h.revision : 'message:' + h.message
+        return report(owner,group,via,'unavailable:'+key,'执行成员已移除，请转派给其他成员。')
+      }
+      if (agent.kind==='mcp') return
+      work.schedule(owner,via.role,{
         id:randomUUID(), source:{hive:{group:group.id,...h}}, model:agent.kind==='model' ? agent.model : undefined,
         device:agent.device, workspace:group.workspace, text:receiptText(text,32000), edit,
       })
     }
     for (const task of group.tasks) {
-      if (!task.assignee || task.status!=='open' || pending.has('t:'+task.id)) continue
+      const removed = task.status==='running' && !agents.has(task.assignee)
+      if (!task.assignee || (!removed && task.status!=='open') || pending.has('t:'+task.id)) continue
       if (task.dependsOn.some(key=>byTask.get(key).status!=='done')) continue
       const edit = task.id==='draft' && route.writer===task.assignee && task.revision===1
       enqueue({agent:task.assignee, task:task.id, revision:task.revision}, taskPrompt(group,task,labels),edit)
@@ -118,10 +150,20 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   function change(owner, input, actor='user', role=home.defaultRole(owner), via={platform:'web'}) {
     // An owner chooses the executor. Only the executor can acknowledge pickup.
     if (actor==='user' && input.op==='claim') {
-      const task = groups.get(owner,input.id).tasks.find(t=>t.id===input.taskId)
+      const current = groups.get(owner,input.id)
+      if (current.messages.some(m=>m.id===input.requestId && m.type==='assign' && m.from==='user')) return current
+      const task = current.tasks.find(t=>t.id===input.taskId)
       if (task?.status!=='open') throw new UserError('任务已被认领',409)
-      input = {...input,op:'assign',assignee:input.assignee || task.assignee}
+      if (task.assignee) {
+        if (input.assignee && task.assignee!==input.assignee) throw new UserError('请使用转派更换执行成员',409)
+        // The device has not picked this up yet. Keep the pending attempt and its original grant.
+        return current
+      }
+      input = {...input,op:'assign'}
     }
+    const recipient = input.op==='message' ? input.to : input.assignee
+    if (recipient && recipient!=='all' && recipient!=='user' && !roster(owner).has(recipient))
+      throw new UserError('成员已移除，请重新选择',409)
     const creating = input.op==='create'
     let writer = null
     if (creating || input.op==='join') {
@@ -140,8 +182,14 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
         writer = author.id
       }
     }
+    const local = actor==='user' && (input.op==='task' || input.op==='message')
+    if (local && !input.requestId) input = {...input,requestId:randomUUID()}
     let group = groups.change(owner,input,actor)
     const id = group.id
+    if (local) {
+      const key = input.op==='task' ? input.taskId ?? input.requestId : input.requestId
+      remember.run(owner,id,input.op,key.trim(),role,JSON.stringify(via))
+    }
     if (creating) {
       const fresh = bind.run(owner,id,role,JSON.stringify(via),writer).changes
       if (fresh) {
@@ -173,7 +221,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const task = group.tasks.find(t=>t.id===h.task)
     if (group.paused || (h.task && task?.revision!==h.revision)) return
     if (kind==='waiting') {
-      report(owner,group,route,'waiting:'+job.id,job.device + ' 还没接单，可以等它上线或转给别人。')
+      report(owner,group,target(owner,group,route,h),'waiting:'+job.id,job.device + ' 还没接单，可以等它上线或转给别人。')
       return
     }
     const ok = job.status==='done'
@@ -184,25 +232,26 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       change(owner,{op,id:h.group,taskId:h.task,text,revision:h.revision,requestId},h.agent)
     } else {
       const parent = group.messages.find(m=>m.id===h.message)
-      const reply = replyTo(group,parent,names(roster(owner)),text)
+      const reply = ok ? replyTo(group,parent,names(roster(owner)),text)
+        : {op:'message',id:h.group,to:'user',replyTo:parent.id,private:parent.private,text:'执行未完成。'+text}
       change(owner,{...reply,requestId},h.agent)
     }
   }
 
+  function reconcile(owner) {
+    for (const {id} of routeIds.all(owner)) schedule(owner,groups.get(owner,id))
+  }
+
   return {
-    snapshot, change, finish, started, cursor:streams.cursor, sync:streams.sync, registry,
-    start() {
-      for (const owner of profiles.keys()) {
-        for (const {id} of routeIds.all(owner)) schedule(owner,groups.get(owner,id))
-      }
-    },
+    snapshot, change, finish, started, reconcile, cursor:streams.cursor, sync:streams.sync, registry,
+    start() { for (const owner of profiles.keys()) reconcile(owner) },
     async mcp(req, body) {
       const {owner,id:agent} = registry.authorize(req)
       const { dispatchMcp } = await import('./mcp.mjs')
       return dispatchMcp({owner,agent,groups:{...groups,change}},body)
     },
     async speak(owner,role,text,source) {
-      if (!/群|蜂巢|成员|设备|伙伴|智能体|进展|谁在|谁有|谁空|卡在|进度|复核|审阅|审查|评审|汇总|方案|分工|分头|传话|说一声|发消息|转告|通知|补一句|告诉|发到|发给|打个招呼|决定|私信|暂停|喊停|继续|恢复|工作目录|文件夹|负责|review/iu.test(text)) return null
+      if (!progressFollowUp.test(text) && !/群|蜂巢|成员|设备|伙伴|智能体|进展|谁在|谁有|谁空|卡在|进度|复核|审阅|审查|评审|汇总|方案|分工|分头|传话|说一声|发消息|转告|通知|补一句|告诉|发到|发给|打个招呼|决定|私信|暂停|喊停|继续|恢复|工作目录|文件夹|负责|review/iu.test(text)) return null
       const context = snapshot(owner)
       if (!context.groups.length && !/群|蜂巢|成员|设备|复核|审阅|审查|评审|汇总|方案|分工|分头|谁在|谁有|谁空|负责|review/iu.test(text)) return null
       const result = await companion(text,{ ...context, focus:focused.get(owner,role)?.id,
