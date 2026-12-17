@@ -28,6 +28,9 @@ export const PET_REF_WIDTH = 462;
  */
 export const ROUTE_SEGMENT = '/dsh-pet-7340';
 
+/** 语音合成单次请求的文本上限，按 UTF-16 码元计算。 */
+export const MAX_VOICE_TEXT_CHARS = 500;
+
 /**
  * 从文档基准地址取出挂载前缀（baseURI 的目录部分）。
  *
