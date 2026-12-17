@@ -12,6 +12,7 @@ const paths = {
   share: 'M14 4h6v6M20 4 10 14M9 5H4v15h15v-5', lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3',
   device: 'M3 4h18v13H3zM8 21h8m-4-4v4', edit: 'm15 5 4 4M4 20l5-1L21 7l-4-4L5 15Z',
   work: 'M2 5h8l2 3h10v12H2z', task: 'M3 6h3m4 0h11M3 12h3m4 0h11M3 18h3m4 0h11',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5', stop: 'M5 5h14v14H5z',
 }
 function el(tag, cls, ...children) {
   const node = document.createElement(tag)
@@ -45,23 +46,46 @@ function stamp(value) {
   const day = date.toDateString() === new Date().toDateString() ? '' : (date.getMonth() + 1) + '/' + date.getDate() + ' '
   return day + date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 }
-function avatar(name, id) {
+function avatar(name, id, src) {
   const initial = el('span', 'g-avatar', Array.from(name)[0]?.toUpperCase() || '?')
   initial.dataset.tone = String(Array.from(id).reduce((n, c) => n + c.codePointAt(0), 0) % 5)
   initial.setAttribute('aria-hidden', 'true')
+  if (src) {
+    const image = el('img')
+    image.alt = ''
+    image.onload = () => initial.replaceChildren(image)
+    image.src = src
+  }
   return initial
 }
+function download(task, result) {
+  const link = el('a')
+  link.href = URL.createObjectURL(new Blob([result.text], { type: 'text/plain;charset=utf-8' }))
+  link.download = task.title.replace(/[<>:"/\\|?*]/g, '_') + '-v' + result.revision + '.txt'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
 function createView(root, groupId) {
-  let context, group, agents, devices, members, messages
+  let context, group, agents, devices, members, messages, session, inspecting
   let recipient = 'all', quote, busy = false, timer, signature, pinned = true
   const name = id => id === 'user' ? '你' : agents.get(id)?.name || id
-  const device = id => devices.get(agents.get(id)?.device)?.name || agents.get(id)?.device || ''
-  const face = id => avatar(name(id), id)
+  const device = id => group.mirror ? '' : devices.get(agents.get(id)?.device)?.name || agents.get(id)?.device || ''
+  const face = id => avatar(name(id), id, agents.get(id)?.avatar)
+  const eligible = a => group.mode === 'chat' || a.kind !== 'inventory'
+  const activity = id => {
+    const run = agents.get(id)?.activity
+    return run?.group === group.id && !group.paused && !group.mirror ? run : null
+  }
   const page = el('div', 'bh-group')
   const heading = el('h1')
   const meta = el('div', 'g-caption')
   const roster = button('群成员', () => showMembers(), 'g-roster')
-  const pause = button('暂停', () => change({ op: group.paused ? 'resume' : 'pause' }), 'g-quiet')
+  const pause = button('暂停', () => {
+    if (!session) return change({ op: group.paused ? 'resume' : 'pause' })
+    if (session.status === 'ended') return input.focus()
+    form('结束会话？', '确认结束', [el('p', '', '会停止当前工作并保留聊天记录。下次发送消息即可继续。')],
+      () => ({ op: 'end-session' }))
+  }, 'g-quiet')
   const header = el('header', 'g-header', button('返回蜂巢', () => context.back(), 'g-icon', 'back'),
     el('div', 'g-title', heading, meta), roster, pause)
   const count = el('span', 'g-count')
@@ -74,8 +98,8 @@ function createView(root, groupId) {
   }, 'g-fold', 'down')
   fold.setAttribute('aria-expanded', 'true')
   fold.append(count)
-  const board = el('section', 'g-board', el('div', 'g-boardbar', fold, segments,
-    button('加一件事', () => taskForm('task'), 'g-quiet', 'add')), tasks)
+  const add = button('加一件事', () => taskForm('task'), 'g-quiet', 'add')
+  const board = el('section', 'g-board', el('div', 'g-boardbar', fold, segments, add), tasks)
   const people = el('aside', 'g-people')
   const log = el('div', 'g-log')
   log.setAttribute('role', 'log')
@@ -92,6 +116,13 @@ function createView(root, groupId) {
     log.scrollTop = log.scrollHeight
     recent.hidden = true
   }
+  const resize = new ResizeObserver(() => {
+    if (!page.isConnected) {
+      dialog.close()
+      return resize.disconnect()
+    }
+    if (pinned) scrollEnd()
+  })
   const targets = el('div', 'g-targets')
   const quoted = el('div', 'g-quoted')
   const input = el('textarea')
@@ -110,8 +141,11 @@ function createView(root, groupId) {
   const privateLabel = el('label', 'g-private', privacy, '单独传话')
   const submit = button('发送', send, 'g-send', 'send')
   input.oninput = () => { submit.disabled = busy || !input.value.trim() }
-  const composer = el('div', 'g-compose', targets, el('div', 'g-box', quoted, input,
-    el('div', 'g-foot', hint, privateLabel, submit)))
+  const working = el('div', 'g-working')
+  working.setAttribute('role', 'status')
+  const box = el('div', 'g-box', quoted, input, el('div', 'g-foot', hint, privateLabel, submit))
+  const mirror = el('p', 'g-readonly', icon('lock'), '镜像群仅供查看，请回到原设备发送消息和管理任务。')
+  const composer = el('div', 'g-compose', working, targets, box, mirror)
   const chat = el('section', 'g-chat', log, recent)
   const dialog = el('dialog', 'g-dialog')
   const notice = el('div', 'g-toast')
@@ -150,20 +184,30 @@ function createView(root, groupId) {
     }
   }
   function target(id) {
-    if (quote?.private && recipient !== id) quote = null
+    if (recipient !== id) {
+      if (quote?.private) quote = null
+      privacy.checked = false
+    }
     recipient = id
-    privacy.checked = false
     updateComposer()
     input.focus({ preventScroll: true })
     targets.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
   function updateComposer() {
-    if (!group.members.includes(recipient)) recipient = 'all'
+    if (session) recipient = session.agentId
+    else if (!group.members.includes(recipient)) recipient = 'all'
+    if (session || quote?.private) privacy.checked = true
     for (const b of targets.children) b.setAttribute('aria-pressed', String(b.value === recipient))
     const all = recipient === 'all'
     input.placeholder = all ? '对大家说…' : '对 ' + name(recipient) + ' 说…'
-    hint.textContent = group.paused ? '已暂停，仅记录消息' : all ? '群内留言，不唤起模型' : '只唤起 ' + name(recipient)
-    privateLabel.hidden = all
+    const resume = group.paused && !all
+    const label = resume ? '发送并继续' : '发送'
+    submit.replaceChildren(icon('send'), label)
+    submit.setAttribute('aria-label', label)
+    hint.textContent = session ? (session.status === 'ended' ? '发消息继续私聊' : '仅你和 ' + name(recipient) + ' 可见')
+      : group.paused ? (all ? '已暂停，仅记录消息' : '将恢复群任务并唤起 ' + name(recipient))
+        : all ? '群内留言，不唤起模型' : '只唤起 ' + name(recipient)
+    privateLabel.hidden = all || !!session
     privacy.disabled = !!quote?.private
     quoted.hidden = !quote
     if (quote) quoted.replaceChildren(el('span', '', '引用 ' + name(quote.from) + ' · ' + quote.text),
@@ -172,7 +216,7 @@ function createView(root, groupId) {
   }
   async function send() {
     const text = input.value
-    if (!text.trim() || busy) return
+    if (!text.trim() || busy || group.mirror) return
     const payload = { op: 'message', text, to: recipient, private: recipient !== 'all' && privacy.checked }
     if (quote) payload.replyTo = quote.id
     if (!await change(payload)) return
@@ -183,6 +227,7 @@ function createView(root, groupId) {
     input.focus({ preventScroll: true })
   }
   function show(title, ...content) {
+    inspecting = null
     const top = el('div', 'g-modal-title', el('h2', '', title), button('关闭', () => dialog.close(), 'g-icon', 'close'))
     const error = el('p', 'g-error')
     error.setAttribute('role', 'alert')
@@ -205,23 +250,83 @@ function createView(root, groupId) {
     form.querySelector('input,textarea,select')?.focus()
   }
   function showMembers() {
-    show('群成员', memberList())
+    show('群成员', memberList(), ...syncControls())
+  }
+  function syncRestriction() {
+    if (!context.data.requiresLogin) return '同步前，请在两间小屋设置个人访问码并登录同一账号。'
+    if (group.members.length < 2) return '单人聊天不能同步。'
+    if (group.messages.some(m => m.private)) return '群内含有私聊、待决定事项或私密决定，不能同步。'
+    return ''
+  }
+  function syncControls() {
+    if (session || group.mirror) return []
+    const reason = syncRestriction()
+    return [reason ? el('small', 'g-policy', reason) :
+      button('同步到另一间小屋', syncForm, 'g-quiet', 'device')]
+  }
+  function syncForm() {
+    const address = el('input')
+    address.type = 'url'
+    address.placeholder = 'http://127.0.0.1:4877'
+    const code = el('input')
+    code.type = 'password'
+    code.autocomplete = 'off'
+    code.maxLength = 256
+    const send = button('确认同步', async () => {
+      const error = dialog.querySelector('.g-error')
+      const warn = message => { error.textContent = message }
+      const url = address.value.trim()
+      const token = code.value
+      code.value = ''
+      const reason = syncRestriction()
+      if (reason) return warn(reason)
+      if (!/^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}\/?$/i.test(url) || !URL.parse(url)?.port)
+        return warn('仅支持本机地址，例如 http://127.0.0.1:4877。')
+      if (!token.trim()) return warn('请输入对端个人访问码。')
+      send.disabled = address.disabled = code.disabled = true
+      error.textContent = ''
+      try {
+        const { sent } = await context.sync({ kind: 'group', op: 'exchange', ids: [groupId], url, token })
+        if (send.isConnected && dialog.open) show('群同步完成',
+          el('p', 'g-policy', '「' + group.title + '」已同步 ' + sent + ' 条记录。对端可在蜂巢中查看只读镜像。'))
+      } catch (err) {
+        error.textContent = err.message
+        send.disabled = address.disabled = code.disabled = false
+      }
+    }, 'g-primary')
+    const scope = el('div', 'g-receipt', el('strong', '', '「' + group.title + '」'),
+      el('p', '', group.members.length + ' 位成员 · ' + group.tasks.length + ' 项任务 · ' + group.messages.length + ' 条动态'))
+    show('同步到另一间小屋', el('div', 'g-form', scope,
+      el('p', '', '只同步此群的公开记录和交付内容。接收端须登录你的同一账号，镜像只读。含私聊、卡点或私密决定的群无法同步。'),
+      el('label', '', '目标小屋地址', address),
+      el('small', '', '只支持本机地址，或已转发到本机端口的本人小屋。'),
+      el('label', '', '对端个人访问码', code), el('small', '', '访问码仅供本次同步使用，不会保存。'),
+      el('div', 'g-buttons', send)))
+    dialog.addEventListener('close', () => { code.value = '' }, { once: true })
+    address.focus()
   }
   function memberList() {
     const list = el('div', 'g-list')
     for (const agent of members) {
+      if (group.mirror) {
+        list.append(el('div', 'g-person', face(agent.id), el('strong', '', agent.name)))
+        continue
+      }
       const b = button('点名 ' + agent.name, () => {
         dialog.close()
         target(agent.id)
       }, 'g-person')
       b.append(face(agent.id), el('span', 'g-grow', el('strong', '', agent.name),
         el('small', '', [device(agent.id), agent.model].filter(Boolean).join(' · '))))
-      const status = { online: '在线', idle: '空闲', busy: '忙碌', offline: '离线', running: '执行中' }[agent.status]
+      const status = { online: '在线', idle: '空闲', busy: '忙碌', offline: '离线', running: '执行中', waiting: '待决定' }[agent.status]
+      const tool = activity(agent.id)?.tool
+      if (tool) b.querySelector('.g-grow').append(el('small', 'g-tool', tool))
       if (status) b.append(el('small', 'g-status g-' + agent.status, status))
       b.title = [agent.name, device(agent.id), agent.model].filter(Boolean).join(' · ')
       list.append(b)
     }
-    const others = [...agents.values()].filter(a => !group.members.includes(a.id))
+    if (group.mirror || session || members.length >= 16) return list
+    const others = [...agents.values()].filter(a => !group.members.includes(a.id) && eligible(a))
     if (others.length) list.append(button('添加成员', () => {
       const select = el('select')
       for (const a of others) select.add(new Option(a.name + ' · ' + device(a.id), a.id))
@@ -247,11 +352,12 @@ function createView(root, groupId) {
     if (adding || editing) fields.push(el('label', '', '任务名称', title), el('label', '', '具体要求', detail))
     const who = el('select')
     if (adding) who.add(new Option('先不指派，等待认领', ''))
-    for (const a of members) who.add(new Option(a.name + ' · ' + device(a.id), a.id))
+    const options = members.filter(a => agents.has(a.id) && eligible(a))
+    for (const a of options) who.add(new Option(a.name + ' · ' + device(a.id), a.id))
     if (task?.assignee) {
       if (op === 'assign') {
         for (const option of who.options) option.disabled = option.value === task.assignee
-        who.value = members.find(a => a.id !== task.assignee)?.id || ''
+        who.value = options.find(a => a.id !== task.assignee)?.id || ''
       } else who.value = task.assignee
       who.disabled = op === 'claim'
     }
@@ -273,12 +379,28 @@ function createView(root, groupId) {
     })
   }
   function claimable(task) {
-    return !group.paused && task.status === 'open' && members.length &&
+    return !group.mirror && !group.paused && !task.assignee && task.status === 'open' && members.some(a => agents.has(a.id) && eligible(a)) &&
       task.dependsOn.every(id => group.tasks.some(t => t.id === id && t.status === 'done'))
   }
-  function share(title, body) {
+  function share(title, body, source) {
     dialog.close()
-    context.share({ title, body, source: '蜂巢 · ' + group.title })
+    context.share({ title, body, source: ['蜂巢', group.title, source].filter(Boolean).join(' · ') })
+  }
+  function taskActivity(task) {
+    const run = activity(task.assignee)
+    if (task.status !== 'running' || run?.task !== task.id) return ''
+    return run.mode === 'edit' ? '正在编辑 · ' + run.tool : run.tool
+  }
+  function eventText(m, task) {
+    if (!task) return m.text
+    if (m.type === 'deliver') return '完成了「' + task.title + '」'
+    if (m.type === 'claim') return '认领了「' + task.title + '」'
+    if (m.type === 'assign') {
+      for (const id of group.members) {
+        if (m.text.startsWith('转派给 ' + id + ' · ')) return m.text.replace(id, () => name(id))
+      }
+    }
+    return m.text
   }
   function details(task) {
     const actions = el('div', 'g-buttons')
@@ -293,35 +415,40 @@ function createView(root, groupId) {
     if (claimable(task)) actions.append(button('认领', () => taskForm('claim', task), 'g-primary'))
     actions.append(button('补一句', () => comment('supplement', '补充要求'), 'g-quiet', 'reply'),
       button('修改要求', () => taskForm('edit', task), 'g-quiet', 'edit'))
-    if (members.some(a => a.id !== task.assignee)) actions.append(button('转派', () => taskForm('assign', task), 'g-quiet'))
+    if (task.assignee && members.some(a => agents.has(a.id) && eligible(a) && a.id !== task.assignee))
+      actions.append(button('转派', () => taskForm('assign', task), 'g-quiet'))
     const view = el('div', 'g-detail', el('div', 'g-taskmeta', badge(task), 'v' + task.revision,
-      name(task.assignee) || '未指派', stamp(task.updatedAt)), el('p', '', task.detail))
+      el('span', '', name(task.assignee) || '未指派'), el('time', '', stamp(task.updatedAt))), el('p', '', task.detail))
     if (task.blocker) view.append(el('div', 'g-alert', '卡点 · ' + task.blocker))
     if (task.error) view.append(el('div', 'g-error', '未完成 · ' + task.error))
+    if (taskActivity(task)) view.append(el('p', 'g-tool', '当前工具 · ' + taskActivity(task)))
     if (task.update) view.append(el('p', '', '进度 · ' + task.update))
     if (task.decision) view.append(el('p', '', '决定 · ' + task.decision))
     for (const id of task.dependsOn) {
       const source = group.tasks.find(t => t.id === id)
       if (source) view.append(button('前置 · ' + source.title + ' · ' + states[source.status], () => details(source), 'g-quiet'))
     }
-    view.append(actions)
+    if (!group.mirror) view.append(actions)
     for (const result of task.results.toReversed()) {
-      const copyReceipt = button('复制原文', () => copy(result.text), 'g-quiet', 'copy')
+      const source = [name(result.from), device(result.from), 'v' + result.revision, stamp(result.at)].filter(Boolean).join(' · ')
+      const tools = el('div', 'g-buttons', button('复制原文', () => copy(result.text), 'g-quiet', 'copy'),
+        button('下载文字回执', () => download(task, result), 'g-quiet', 'download'))
+      if (!group.mirror) tools.append(button('转为论坛草稿', () => share(task.title, result.text, source), 'g-quiet', 'share'))
       view.append(el('div', 'g-receipt',
         el('h3', '', (result.revision === task.revision ? '交付回执' : '历史回执') + ' · v' + result.revision),
-        el('small', '', name(result.from) + ' · ' + stamp(result.at)),
-        el('p', '', result.text), el('div', 'g-buttons', copyReceipt,
-          button('转为论坛草稿', () => share(task.title, result.text), 'g-quiet', 'share'))))
+        el('small', '', '来源 · ' + source),
+        el('p', '', result.text), tools))
     }
     const events = group.messages.filter(m => m.taskId === task.id)
     if (events.length) view.append(el('h3', '', '进度记录'))
     for (const m of events.toReversed()) if (m.type !== 'deliver') view.append(el('div', 'g-event', el('small', '', stamp(m.at) + ' · ' + name(m.from)),
-      el('p', '', m.text)))
+      el('p', '', eventText(m, task))))
     show(task.title, view)
+    inspecting = task.id
   }
   function badge(task) {
-    const status = task.status === 'open' && task.assignee ? '待开始' : states[task.status]
-    return el('span', 'g-badge g-' + task.status, task.status === 'running' ? task.progress + '%' : status)
+    const status = task.status === 'open' && task.assignee ? (group.paused ? '已暂停' : '待开始') : states[task.status]
+    return el('span', 'g-badge g-' + task.status, task.status === 'running' && task.progress ? task.progress + '%' : status)
   }
   function renderBoard() {
     const done = group.tasks.filter(t => t.status === 'done').length
@@ -334,7 +461,7 @@ function createView(root, groupId) {
       const open = button(task.title, () => details(task), 'g-task-open')
       open.replaceChildren(el('span', 'g-dot g-' + task.status, ...(task.status === 'done' ? [icon('check')] : [])),
         el('span', 'g-grow', el('strong', '', task.title)), badge(task))
-      const sub = task.blocker || task.error || task.update || task.detail
+      const sub = taskActivity(task) || task.blocker || task.error || task.update || task.detail
       if (sub) open.querySelector('.g-grow').append(el('small', '', sub))
       const owner = el('span', 'g-owner')
       if (task.assignee) owner.append(face(task.assignee), el('span', '', name(task.assignee)))
@@ -342,7 +469,7 @@ function createView(root, groupId) {
       open.append(owner, el('time', '', stamp(task.updatedAt)))
       row.append(open)
       const claim = claimable(task)
-      if (task.status === 'waiting') row.append(button('决定', () => details(task), 'g-choose'))
+      if (task.status === 'waiting' && !group.mirror) row.append(button('决定', () => details(task), 'g-choose'))
       else if (claim) row.append(button('认领', () => taskForm('claim', task), 'g-quiet'))
       else row.append(button('查看任务 · ' + task.title, () => details(task), 'g-icon', 'right'))
       rows.push(row)
@@ -368,7 +495,7 @@ function createView(root, groupId) {
     if (m.type !== 'message') {
       line.className = 'g-update' + (['block', 'fail'].includes(m.type) ? ' g-issue' : '')
       const task = group.tasks.find(t => t.id === m.taskId)
-      const text = m.type === 'deliver' && task ? '完成了「' + task.title + '」' : m.text
+      const text = eventText(m, task)
       const brief = [name(m.from), text].filter(Boolean).join(' · ')
       line.append(el('time', '', stamp(m.at)), task
         ? button(brief, () => details(group.tasks.find(t => t.id === m.taskId)), 'g-activity') : el('span', '', brief))
@@ -389,20 +516,22 @@ function createView(root, groupId) {
       const more = button(label, () => {
         const short = body.classList.toggle('g-short')
         more.textContent = short ? label : '收起原文'
+        more.setAttribute('aria-label', more.textContent)
         more.setAttribute('aria-expanded', String(!short))
       }, 'g-more')
       more.setAttribute('aria-expanded', 'false')
       box.append(more)
     }
-    const tools = el('div', 'g-tools',
-      button('引用回复', () => {
-        target(mine ? m.to : m.from)
-        quote = m
-        privacy.checked = m.private
-        updateComposer()
-      }, 'g-icon', 'reply'),
-      button('复制原文', () => copy(m.text), 'g-icon', 'copy'))
-    if (!m.private) tools.append(button('转为论坛草稿', () => share(group.title + ' · ' + name(m.from), m.text), 'g-icon', 'share'))
+    const tools = el('div', 'g-tools')
+    if (!group.mirror) tools.append(button('引用回复', () => {
+      target(mine ? m.to : m.from)
+      quote = m
+      privacy.checked = m.private
+      updateComposer()
+    }, 'g-icon', 'reply'))
+    tools.append(button('复制原文', () => copy(m.text), 'g-icon', 'copy'))
+    if (!group.mirror && !session && !m.private)
+      tools.append(button('转为论坛草稿', () => share(group.title + ' · ' + name(m.from), m.text), 'g-icon', 'share'))
     if (!mine) line.append(face(m.from))
     line.append(el('div', 'g-content', from, el('div', 'g-textrow', box, tools)))
     return line
@@ -410,8 +539,11 @@ function createView(root, groupId) {
   function renderMessages() {
     const atEnd = pinned
     const last = log.lastElementChild
-    const empty = el('div', 'g-empty-chat', icon('users'), el('strong', '', '一起开始吧'),
-      el('p', '', '发给大家只在群里留言，点选一位成员才会唤起它。'))
+    const empty = session
+      ? el('div', 'g-empty-chat', face(session.agentId), el('strong', '', name(session.agentId)),
+        el('p', '', '这是你们的单独会话。发消息开始聊天。'))
+      : el('div', 'g-empty-chat', icon('users'), el('strong', '', group.mirror ? '暂无消息' : '一起开始吧'),
+        el('p', '', group.mirror ? '等待原设备同步。' : '发给大家只在群里留言，点选一位成员才会唤起它。'))
     for (const [id, node] of bubbles) if (!messages.has(id)) {
       node.remove()
       bubbles.delete(id)
@@ -427,33 +559,53 @@ function createView(root, groupId) {
     else if (log.lastElementChild !== last) recent.hidden = false
   }
   function update(ctx, fresh) {
-    if (!group && fresh.members.length===1) {
-      recipient=fresh.members[0]
-      privacy.checked=true
-    }
     context = ctx
     const hive = ctx.data.hive
-    const next = JSON.stringify([fresh.updatedAt, fresh.paused, fresh.members, fresh.tasks,
-      fresh.messages.length, fresh.messages.at(-1)?.id, hive.agents, hive.devices])
+    const thread = fresh.session || hive.sessions?.find(item => item.id === fresh.id)
+    const next = JSON.stringify([fresh.updatedAt, fresh.paused, fresh.mirror, thread, fresh.members, fresh.tasks,
+      fresh.messages.length, fresh.messages.at(-1)?.id, hive.agents, hive.devices],
+      (key, value) => key === 'elapsedMs' || key === 'lastSeen' ? undefined : value)
+    resize.observe(log)
     if (next === signature) return
+    if (!group && fresh.members.length === 1 && !fresh.mirror) {
+      recipient = fresh.members[0]
+      privacy.checked = true
+    }
     signature = next
     group = fresh
+    session = thread
     agents = new Map(hive.agents.map(a => [a.id, a]))
     devices = new Map(hive.devices.map(d => [d.id, d]))
     members = group.members.map(id => agents.get(id) || { id, name: id })
     messages = new Map(group.messages.map(m => [m.id, m]))
-    heading.textContent = group.title
+    heading.textContent = session ? name(session.agentId) : group.title
     const count = new Set(members.map(a => a.device).filter(Boolean)).size
-    meta.textContent = modes[group.mode] + ' · ' + members.length + ' 位成员和你 · ' + count + ' 台设备'
+    const ended = session?.status === 'ended'
+    const state = ended ? '已结束' : session?.queued ? '待接单' : session?.status === 'running' ? '工作中' : '空闲'
+    meta.textContent = session ? ['私聊', state, device(session.agentId)].filter(Boolean).join(' · ')
+      : group.mirror ? '只读镜像 · ' + members.length + ' 位成员和你'
+        : modes[group.mode] + ' · ' + members.length + ' 位成员和你 · ' + count + ' 台设备'
+    page.classList.toggle('g-session', !!session)
+    roster.hidden = people.hidden = board.hidden = !!session
+    targets.hidden = !!session || !!group.mirror
+    pause.hidden = add.hidden = box.hidden = !!group.mirror
+    mirror.hidden = !group.mirror
+    const channel = session ? '私聊消息' : '群聊消息'
+    log.setAttribute('aria-label', channel)
+    input.setAttribute('aria-label', channel)
     roster.replaceChildren(...members.slice(0, 4).map(a => face(a.id)), icon('users'))
-    const action = group.paused ? '恢复' : '暂停'
-    pause.replaceChildren(icon(group.paused ? 'resume' : 'pause'), action)
+    const action = session ? (ended ? '继续聊' : '结束会话') : (group.paused ? '恢复' : '暂停')
+    pause.replaceChildren(icon(session ? (ended ? 'reply' : 'stop') : (group.paused ? 'resume' : 'pause')), action)
     pause.setAttribute('aria-label', action)
     page.classList.toggle('g-paused', group.paused)
+    const active = members.filter(a => activity(a.id))
+    working.replaceChildren(...active.map(a => el('span', '', name(a.id) + ' · ' + activity(a.id).tool)))
+    working.hidden = !active.length
     const info = el('section', 'g-info', el('h3', '', modes[group.mode]))
+    info.hidden = !group.goal && !group.workspace
     if (group.goal) info.append(el('p', '', group.goal))
     if (group.workspace) info.append(el('div', 'g-workspace', icon('work'), group.workspace))
-    people.replaceChildren(el('h2', '', '群成员', el('small', '', members.length)), memberList(), info)
+    people.replaceChildren(el('h2', '', '群成员', el('small', '', members.length)), memberList(), info, ...syncControls())
     const left = targets.scrollLeft
     targets.replaceChildren(...[{ id: 'all', name: '大家' }, ...members].map(a => {
       const b = button(a.name, () => target(a.id), 'g-target')
@@ -463,6 +615,14 @@ function createView(root, groupId) {
     }))
     targets.scrollLeft = left
     renderBoard()
+    if (dialog.open && inspecting) {
+      const current = group.tasks.find(t => t.id === inspecting)
+      const top = dialog.scrollTop
+      const label = dialog.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
+      if (current) details(current)
+      if (label) [...dialog.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === label)?.focus({ preventScroll: true })
+      dialog.scrollTop = top
+    }
     renderMessages()
     updateComposer()
   }
@@ -477,8 +637,9 @@ export function renderGroup(root, context) {
     mounted.delete(root)
     return
   }
-  if (view?.groupId !== group.id) {
+  if (view?.groupId !== group.id || view.owner !== context.data.owner) {
     view = createView(root, group.id)
+    view.owner = context.data.owner
     mounted.set(root, view)
   } else if (view.page.parentNode !== root) root.replaceChildren(view.page)
   view.update(context, group)
