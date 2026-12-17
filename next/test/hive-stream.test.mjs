@@ -97,6 +97,20 @@ test('offline deliveries survive reverse causal replay, duplicate packets and a 
   assert.deepEqual(fresh.read('bob','group','garden'),[])
 })
 
+test('a local append does not decode the whole group again and notices an intervening writer', t => {
+  using db = new DatabaseSync(':memory:')
+  const a = make(db), b = make(db)
+  for (let i=0; i<60; i++) a.append(...room,{id:'step'+i,type:'message'})
+  const parse = t.mock.method(JSON,'parse')
+  const latest = a.append(...room,{id:'latest',type:'message'})
+  assert.ok(parse.mock.callCount() <= 1, 'previous message bodies were decoded again')
+  assert.deepEqual(latest.parents,['step59'])
+  b.append(...room,{id:'between',type:'message'})
+  const after = a.append(...room,{id:'after',type:'message'})
+  assert.deepEqual(after.parents,['between'])
+  assert.equal(after.clock,63)
+})
+
 test('a truncated page rolls back both partial inserts and the receiver cursor', () => {
   using src = new DatabaseSync(':memory:')
   using dest = new DatabaseSync(':memory:')

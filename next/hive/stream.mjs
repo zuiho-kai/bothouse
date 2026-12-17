@@ -95,8 +95,25 @@ export function createStreams(db, { now = Date.now } = {}) {
     return JSON.parse(body)
   }
 
+  // A local append joins every visible branch, so its own ID is the only
+  // remaining parent. After a merge or another writer, rebuild from the log.
+  const heads = new Map()
+  function frontier(args,stream) {
+    if (!stream) return { clock:0,parents:[] }
+    const last = heads.get(stream.epoch)
+    if (last && last.tip === atSeq.get(...args,stream.seq)?.tip)
+      return { clock:last.clock,parents:[last.id] }
+    const parents = new Set()
+    const prior = read(...args)
+    for (const item of prior) {
+      for (const parent of item.parents) parents.delete(parent)
+      parents.add(item.id)
+    }
+    return { clock:prior.at(-1)?.clock ?? 0,parents:[...parents] }
+  }
+
   function add(args, event, imported = false) {
-    const [owner,kind,id] = args
+    const [owner,kind] = args
     const existing = byId.get(...args,event.id)
     if (existing) {
       const stored = JSON.parse(existing.body)
@@ -105,23 +122,22 @@ export function createStreams(db, { now = Date.now } = {}) {
     }
     const writer = node(owner)
     const stream = log.get(...args)
-    if (!stream) open.run(...args, writer, randomUUID())
+    const epoch = stream?.epoch ?? randomUUID()
+    if (!stream) open.run(...args, writer, epoch)
     else if (stream.writer !== writer) throw new UserError('只允许原写入者追加到这条流', 409)
     if (kind === 'group') {
       if (!imported) {
-        const prior = read(owner,kind,id)
-        const heads = new Set()
-        for (const item of prior) {
-          for (const parent of item.parents) heads.delete(parent)
-          heads.add(item.id)
-        }
-        event.clock = (prior.at(-1)?.clock ?? 0) + 1
-        event.parents = [...heads]
+        const head = frontier(args,stream)
+        event.clock = head.clock + 1
+        event.parents = head.parents
       }
       if (!position(event.clock) || !event.clock || !Array.isArray(event.parents) ||
           !event.parents.every(p => typeof p === 'string' && p !== event.id)) invalid()
     }
-    return save(args,event,(stream?.seq ?? 0)+1)
+    const tip = randomUUID()
+    const stored = save(args,event,(stream?.seq ?? 0)+1,tip)
+    if (kind === 'group' && !imported) heads.set(epoch,{tip,id:event.id,clock:event.clock})
+    return stored
   }
 
   function append(owner,kind,id,event) {
