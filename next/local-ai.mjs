@@ -158,16 +158,19 @@ export async function launchLocalAI(args, {
 } = {}) {
   const { values } = parseArgs({ args, options: {
     port: { type: 'string', default: '4876' },
-    data: { type: 'string', default: join(root, 'house') },
+    data: { type: 'string' },
     open: { type: 'boolean' },
     duo: { type: 'boolean' },
+    tour: { type: 'boolean' },
   } })
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535)
     throw new Error('请用 --port 指定 0 到 65535 的整数端口。')
   if (process.platform !== 'win32' || process.arch !== 'x64')
     throw new Error('本机 AI 快捷入口需要 Windows x64 和 64 位 Node.js。')
   const port = Number(values.port)
-  const data = resolve(values.data)
+  if (values.tour && (!values.duo || values.data !== undefined))
+    throw new Error('示例空间仅使用双模型和临时数据，不能指定已有的资料库。')
+  const data = values.tour ? undefined : resolve(values.data ?? join(root, 'house'))
   const running = []
   let house, closing
   function close() {
@@ -183,7 +186,7 @@ export async function launchLocalAI(args, {
     for (const model of models) running.push(await runModel(bin, model, signal))
     signal.throwIfAborted()
     const me = { ...localWorkspace(), defaultModel: qwen.name, models: Object.fromEntries(running.map(m => [m.name, m.config])) }
-    house = await start({ config: { users: { me } }, data, port, localAI: true })
+    house = await start({ config: { users: { me } }, data, port, localAI: true, tour:values.tour })
     signal.throwIfAborted()
     for (const model of running) model.ended.then(code => {
       if (!closing) {
@@ -192,7 +195,12 @@ export async function launchLocalAI(args, {
         return close()
       }
     })
-    console.log('BotHouse · ' + Object.keys(me.models).join(' + ') + '  ' + house.url + '\n小屋数据  ' + data)
+    if (values.tour) {
+      console.log('正在用本机模型处理海风影展示例。关闭服务后，本次空间的所有内容都会清空。')
+      const { openTour } = await import('./examples/tour.mjs')
+      await openTour(house.url)
+    }
+    console.log('BotHouse · ' + Object.keys(me.models).join(' + ') + '  ' + house.url + '\n小屋数据  ' + (data ?? '临时示例空间'))
     if (values.duo) console.log('普通聊天默认用 Qwen。可在「多模型分工」分派任务。两个小模型都可能答错，请核对原文。')
     if (values.open) open(house.url)
     return { url: house.url, modelPid: running[0].pid, modelPids: running.map(m => m.pid), close }

@@ -15,7 +15,7 @@ import { deviceTurns } from './work/turns.mjs'
 import { parseReminder } from './work/reminders.mjs'
 
 // Composition root. Adapters get the one operation they need, never the database.
-export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now, localAI = false, createEngines, data } = {}) {
+export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now, localAI = false, tour = false, createEngines, data } = {}) {
   const auth = access(config)
   const { profiles } = auth
   const home = createHome(db, now)
@@ -89,11 +89,11 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     }))
     return {
       ...chat, roles, jobs, events: home.events(owner), devices: capabilities(profile),
-      hive:hive.snapshot(owner), links:links.list(owner), publicOrigin:config.publicOrigin,
+      hive:hive.snapshot(owner,view), links:links.list(owner), publicOrigin:config.publicOrigin,
       engines:engines?.list(owner),
       town:town.snapshot(owner,home.residents(owner)),
-      forum:forum.list(owner),
-      chatModels: [...profile.chatModels.keys()], localAI,
+      forum:!view || view==='forum' ? forum.list(owner) : forum.briefs(owner),
+      chatModels: [...profile.chatModels.keys()], localAI, tour,
       documents: library.list(owner),
       channels: Object.entries(config.im ?? {}).filter(([, im]) =>
         Object.values(im.bindings ?? {}).some(binding => binding.owner === owner)).map(([name]) => name),
@@ -187,9 +187,12 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     tag(owner, role, view) {
       if (role != null) home.role(owner, role)
       if (view==='pet') return '"pet-' + home.version(owner) + '-' + role + '"'
-      const online = links.list(owner).map(d=>Number(d.online)).join('')
+      const devices = links.list(owner)
+      const online = devices.map(d=>Number(d.online)).join('')
+      const seen = view==='hive' || view==='links'
+        ? devices.map(d=>Math.floor(d.lastSeen/5000)).join('.') : ''
       const townVersion = town.snapshot(owner,home.residents(owner)).version
-      return '"' + [home.version(owner),queue.cursor(owner),role,view,online,townVersion,
+      return '"' + [home.version(owner),queue.cursor(owner),role,view,online,seen,townVersion,
         knowledge.cursor(owner),hive.cursor(owner)].join('-') + '"'
     },
     onebot: im?.onebot, feishu: im?.feishu,

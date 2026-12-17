@@ -11,7 +11,9 @@
 }
 #main{background:var(--bg)}
 #sidebar{background:var(--soft);padding:0 13px;border-color:var(--line);overflow:auto}
-.brand{font-size:21px;height:75px;gap:9px;color:var(--ink)}
+.brand{font-size:21px;height:75px;gap:9px;color:var(--ink);white-space:nowrap}
+.sample-label{display:none}
+.tour .sample-label{display:block;color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent);font-size:12px;padding:4px 9px;border-radius:7px;white-space:nowrap}
 .brand small{font-size:12px;color:var(--muted);font-weight:500;letter-spacing:1px;margin-left:2px}
 .brand img{width:33px;height:33px}
 #globalSearch,.setting-link{display:flex;align-items:center;gap:9px;font-size:13px;flex:none}
@@ -136,6 +138,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
   .tools .choice #actor{max-width:21cqw}
 }
 @media(min-width:941px) and (max-width:1150px){
+  .brand{padding-inline:6px;gap:6px;font-size:19px}
   :root{--rail:193px}
   #sidebar{padding-inline:9px}
   #globalSearch kbd{display:none}
@@ -180,6 +183,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
   #toolbar #subtitle{display:none}
 }
 @media(max-width:390px){
+  .tour .sample-label{font-size:10px;padding:3px 5px}
   #home{padding:21px 14px 34px}
   #shortcuts{gap:5px}
   #shortcuts button{padding:7px;gap:4px}

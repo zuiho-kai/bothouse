@@ -26,7 +26,7 @@ async function workspace(t, me = {}, execute) {
   page.setDefaultTimeout(15000)
   await page.goto(service.url + '/#hive')
   await page.locator('.hv-board').waitFor()
-  const state = async () => (await (await page.request.get(service.url + '/api/state?view=desk')).json()).hive
+  const state = async () => (await (await page.request.get(service.url + '/api/state?view=hive')).json()).hive
   return { page, state }
 }
 

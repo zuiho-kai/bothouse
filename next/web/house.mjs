@@ -19,7 +19,12 @@ const pages = {home:'我的小屋',jobs:'后台任务',library:'资料与记忆'
   hive:'蜂巢',group:'协作群',town:'小镇',forum:'知识论坛',search:'搜索',engines:'模型与设备',links:'模型与设备',external:'模型与设备'}
 const drafts = new Map(), pending = new Map(), unread = new Set()
 const editor = $('#text'), model = $('#model'), actor = $('#actor')
-let selected, screen = 'home', state, serial = 0, locked = false, draft, arriving
+let selected, screen = 'home', state, serial = 0, locked = false, draft, arriving, loadedView
+function requestedView() {
+  const [name,id] = location.hash.slice(1).split('/')
+  if (name==='group' && /^[\w.-]{1,256}$/.test(id || '')) return 'group/'+id
+  return ['forum','hive','links'].includes(name) ? name : 'desk'
+}
 const person = () => state.roles.find(r=>r.id===selected)
 function context() {
   return {state, person:person(), select, navigate, createTask, refresh, pending, send, editRole, model, share, openChat,
@@ -61,6 +66,7 @@ function navigate(name,id) {
 }
 function openRoute() {
   if (!state) return
+  if (loadedView!==requestedView()) return refresh(true)
   const [name,id] = location.hash.slice(1).split('/')
   if (name === 'chat' && id && id !== selected && state.roles.some(r=>r.id===id))
     return select(id, 'chat', false)
@@ -195,8 +201,9 @@ function connection(online) {
 }
 async function refresh(force=false) {
   const id = ++serial
-  const {status,data} = await pollState(selected,'desk')
-  if (id!==serial) return
+  const view = requestedView()
+  const {status,data} = await pollState(selected,view)
+  if (id!==serial || view!==requestedView()) return
   if (status===404 && selected) { selected=undefined; return refresh(true) }
   if (status===401) {
     locked=true
@@ -213,15 +220,19 @@ async function refresh(force=false) {
     return
   }
   const before = state
+  const switchView=loadedView!==view
+  loadedView=view
   if (before && before.owner!==data.owner) return location.reload()
   data.residents = data.roles
+  if (view==='hive') data.hive.events = data.hive.groups.flatMap(g=>g.messages.map(m=>({...m,groupId:g.id})))
   state=data
   selected ||= state.roles[0].id
   if (!before || before.defaultModel!==state.defaultModel || JSON.stringify(before.chatModels)!==JSON.stringify(state.chatModels))
     availableModels()
   if (!before) {
     $('#userInitial').textContent = state.owner==='me' ? '我' : state.owner.slice(0,1).toUpperCase()
-    $('#identity').append(el('strong',state.owner==='me'?'个人空间':state.owner),el('small','账号与设置'))
+    $('#identity').append(el('strong',state.tour?'示例空间':state.owner==='me'?'个人空间':state.owner),el('small','账号与设置'))
+    if (state.tour) $('#toolbar').classList.add('tour')
     $('#main').hidden = false
     $('#startup').hidden = true
     return openRoute()
@@ -241,6 +252,7 @@ async function refresh(force=false) {
       toast(name + ' · ' + item.text.split('\n')[0].slice(0,56))
     }
   }
+  if (switchView) return openRoute()
   render(force,before)
 }
 async function send(text,local=false) {

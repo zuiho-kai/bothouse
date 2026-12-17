@@ -35,6 +35,18 @@ async function house(t, beforeReply) {
   return { app, ask, save, forum, calls, queries }
 }
 
+test('answer format requests do not change the search query or lose the original prompt', async t => {
+  const {ask, save, forum, calls} = await house(t)
+  await save()
+  const {id} = await forum({op:'post',topic:'海风影展',title:'新入口',text:'维护中'})
+  await forum({op:'confirm',id,text:'集合地点是北门大厅。'})
+  const question = place+'请用一句话回答。'
+  const reply = await ask(question)
+  assert.equal(reply.trace.pieces[0].postId,id)
+  assert.equal(calls.at(-1).at(-1).content,question)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /东门/)
+})
+
 test('automatic search keeps refusal, private terms and personal clauses local, including a time inside a key', async t => {
   const { app, ask, calls, queries, save } = await house(t)
   await save()

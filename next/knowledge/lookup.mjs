@@ -137,6 +137,10 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       return privateLookup(query, topic, ask[1])
     }
     if (text.startsWith('/')) return
+    // Drop a trailing presentation request from retrieval, never from the
+    // prompt itself. Keep privacy restrictions attached to the question.
+    if (!offline.test(text)) text = text.replace(/[，,。？?！!]\s*(?:请)?(?:只需?|直接|简要|简短)?(?:用)?(?:一两?句(?:话)?|\d+字以?内|中文|英文|数字|表格)?(?:回答|回复|说明|告诉我|作答|概括)(?:即可|就好|就行)?[。！!]*$/u,
+      match => /[？?]/.test(match[0]) ? match[0] : '')
     // A request to write *with* a field needs its current value. Quoted edits
     // and plain writing tasks take the cheap path without looking up any topic.
     let requestedField

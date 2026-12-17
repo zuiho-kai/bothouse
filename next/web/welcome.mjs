@@ -29,7 +29,7 @@ function nextSteps({state,person,select,navigate,createTask,openChat,model}) {
     ()=>navigate('jobs',active.id),'lavender'))
   const post = state.forum[0]
   if (post) items.push(quick('forum',post.title,post.conclusion?.status==='confirmed'
-    ? '已确认 · '+post.conclusion.text : '知识论坛 · '+post.replies.length+' 条回复',()=>navigate('forum',post.id),'amber'))
+    ? '已确认 · '+post.conclusion.text : '知识论坛 · '+post.replyCount+' 条回复',()=>navigate('forum',post.id),'amber'))
   else items.push(quick('forum','把讨论变成大家能用的知识',
     '在知识论坛确认结论，下次聊天自动查证',()=>navigate('forum'),'amber'))
   if (!active) {
