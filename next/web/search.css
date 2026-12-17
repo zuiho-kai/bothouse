@@ -1,0 +1,107 @@
+.house-search {
+  --find-ink: #213f36;
+  --find-dim: #60716a;
+  --find-green: #22644f;
+  --find-rule: #e3e5da;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #fcfbf6;
+  color: var(--find-ink);
+  font-size: 16px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+}
+.house-search * { box-sizing: border-box }
+.house-search :where(p, h3) { margin: 0 }
+.house-search button, .house-search input { font: inherit; color: inherit }
+.house-search button {
+  border: 0; border-radius: 8px; cursor: pointer;
+  background: transparent; padding: 8px 12px;
+}
+.house-search button:hover, .house-search a:hover { background: #edf2e9 }
+.house-search :is(button, a, input):focus-visible { outline: 3px solid #c56b32; outline-offset: 3px }
+.house-search .find-page { width: min(100%, 866px); margin: auto; padding: clamp(32px, 8vh, 90px) 28px 72px }
+.house-search .find-tabs { display: flex; gap: 32px; margin-bottom: 22px }
+.house-search .find-tabs button {
+  position: relative; padding: 4px 0 8px;
+  font-weight: 600; font-size: 21px; color: var(--find-dim); background: transparent;
+}
+.house-search .find-tabs button[aria-pressed=true] { color: var(--find-ink) }
+.house-search .find-tabs button[aria-pressed=true]::after {
+  content: ''; position: absolute; inset: auto 0 0; height: 3px; background: #cd7139; border-radius: 8px;
+}
+.house-search .find-form {
+  display: flex; align-items: center; gap: 16px; padding: 8px 8px 8px 22px;
+  border: 1px solid #bdcbbf; border-radius: 15px; background: #fff;
+  box-shadow: 0 3px 9px #2e412d08;
+}
+.house-search .find-form:focus-within { border-color: var(--find-green); box-shadow: 0 0 0 3px #23634d18 }
+.house-search .find-icon {
+  width: 19px; height: 19px; flex: none; position: relative;
+  border-radius: 50%; border: 2px solid var(--find-dim); margin: 0 2px 3px 0;
+}
+.house-search .find-icon::after {
+  content: ''; position: absolute; left: 13px; top: 13px; width: 9px; height: 2px;
+  background: var(--find-dim); transform: rotate(45deg); transform-origin: left;
+}
+.house-search .find-form input {
+  flex: 1; min-width: 0; padding: 8px 0; background: none; font-size: 18px;
+  border: none; box-shadow: none; outline: none;
+}
+.house-search .find-form input::placeholder { color: #7a857f }
+.house-search .find-submit {
+  padding: 10px 24px; background: var(--find-green); border-radius: 10px; color: white; font-weight: 600; flex: none;
+}
+.house-search .find-submit:hover { background: #174c3c }
+.house-search .find-note, .house-search .find-error, .house-search .find-settings p {
+  font-size: 15px; color: var(--find-dim); margin: 13px 0 0;
+}
+.house-search .find-error:not(:empty) { color: #a14423 }
+.house-search .find-error:empty { display: none }
+.house-search .find-settings {
+  padding: 20px 0; margin-top: 8px; border-bottom: 1px solid var(--find-rule);
+}
+.house-search .find-settings label {
+  display: inline-flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer;
+}
+.house-search .find-settings input { accent-color: var(--find-green); width: 18px; height: 18px; margin: 0 }
+.house-search .find-settings p { margin-top: 5px }
+.house-search .find-results { margin-top: 32px }
+.house-search .find-prompt, .house-search .find-none { font-size: 18px; margin: 30px 0 12px; font-weight: 600 }
+.house-search .find-examples, .house-search .find-filters, .house-search .find-actions,
+.house-search .find-meta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center }
+.house-search .find-examples button {
+  border: 1px solid #dce3d8; background: #fffefa; padding: 9px 17px; border-radius: 24px;
+  max-width: 100%; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.house-search .find-examples button:hover { border-color: var(--find-green); color: var(--find-green) }
+.house-search .find-filters { gap: 5px; margin: 0 0 4px; font-size: 15px; color: var(--find-dim) }
+.house-search .find-filters button[aria-pressed=true] { background: #e4eee4; color: #1d5944; font-weight: 600 }
+.house-search .find-hit { padding: 24px 0 16px; border-bottom: 1px solid var(--find-rule) }
+.house-search .find-hit h3 { font-size: 21px; line-height: 1.45; margin: 9px 0; font-weight: 600 }
+.house-search .find-meta { color: var(--find-dim); font-size: 14px }
+.house-search .find-type { color: var(--find-green); font-weight: 600 }
+.house-search .find-meta time { margin-left: auto }
+.house-search .find-snippet { white-space: pre-wrap; font-size: 17px; color: #344b43 }
+.house-search mark { color: inherit; background: #ffe3ba; border-radius: 3px }
+.house-search .find-actions { margin: 12px 0 0 -10px; gap: 4px; font-size: 15px; color: var(--find-green) }
+.house-search .find-actions :is(a,button) {
+  padding: 7px 10px; text-decoration: none; border-radius: 8px; font-weight: 550; line-height: 1.6;
+}
+@media (max-width: 650px) {
+  .house-search .find-page { padding: 22px 17px 52px }
+  .house-search .find-form { padding: 6px; gap: 8px; border-radius: 12px }
+  .house-search .find-icon { display: none }
+  .house-search .find-form input { font-size: 16px; padding-left: 6px }
+  .house-search .find-submit { padding: 10px 13px }
+  .house-search .find-tabs { margin-bottom: 16px; gap: 24px }
+  .house-search .find-tabs button, .house-search .find-hit h3 { font-size: 19px }
+  .house-search .find-actions { gap: 0; font-size: 14px }
+  .house-search .find-actions :is(a,button) { padding: 10px 8px }
+  .house-search .find-results { margin-top: 22px }
+  .house-search .find-hit { padding: 18px 0 10px }
+}
