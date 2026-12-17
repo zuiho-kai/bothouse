@@ -1,0 +1,190 @@
+const state = { idle: '空闲', busy: '忙碌', offline: '离线', waiting: '等待中' }
+const phase = { open: '待接单', running: '执行中', waiting: '待决定', failed: '失败', done: '完成' }
+const modes = { chat: '讨论', review: '编写与独立审阅', proposals: '分别出方案再汇总', split: '分工' }
+const help = '我可以查看蜂巢成员、设备和进度，也能开群、传话、喊停和继续。\n试试“开群，让 Claude Code 写登录页，再让 Codex 审阅”或“给协议群说：先别动接口”。群通知不唤醒成员，点名才会请对方回答。'
+
+function clean(text) {
+  return text.trim().replace(/^[「“『"']|[」”』"']$/gu, '').trim()
+}
+
+function names(agent) {
+  const labels = [agent.name, agent.model, agent.id]
+  if (labels.some(label => /^claude\s*code$/i.test(label))) labels.push('Claude')
+  return [...new Set(labels.filter(Boolean).map(label => label.toLowerCase()))]
+}
+
+function groupReport(group, name) {
+  const done = group.tasks.filter(t => t.status === 'done').length
+  const header = '「' + group.title + '」' + (group.paused ? '已暂停' : '') +
+    (group.tasks.length ? ' · ' + done + '/' + group.tasks.length + ' 已完成' : ' · 暂无任务')
+  const lines = [header + ' · #' + group.id.slice(0, 8), group.members.map(name).join('、')]
+  if (group.goal && group.goal !== group.title) lines.push(group.goal)
+  for (const task of group.tasks) {
+    const evidence = task.results.findLast(r => r.revision === task.revision)
+    const note = evidence ? name(evidence.from) + ' 交回“' + evidence.text.slice(0, 180).toWellFormed() + '” #' + evidence.id.slice(0, 8)
+      : task.error || task.blocker || task.update || task.decision || task.detail
+    const progress = task.status === 'running' ? ' ' + task.progress + '%' : ''
+    lines.push([task.title, name(task.assignee), phase[task.status] + progress, note?.slice(0, 220).toWellFormed(),
+      '#' + task.id.slice(0, 8) + ' v' + task.revision].filter(Boolean).join(' · '))
+  }
+  if (!group.tasks.length) {
+    const last = group.messages.findLast(m => !m.private)
+    if (last) lines.push(name(last.from) + ' 说“' + last.text.slice(0, 160).toWellFormed() + '” · #' + last.id.slice(0, 8))
+  }
+  return lines.join('\n')
+}
+
+// Resolve mentions in the instruction only. A name in quoted message text never adds a recipient.
+function roster(text, agents) {
+  const matches = []
+  for (const agent of agents) {
+    for (const alias of names(agent)) {
+      const start = text.toLowerCase().indexOf(alias)
+      if (start < 0) continue
+      const end = start + alias.length
+      if (/^\w/.test(alias) && /\w/.test(text[start - 1] || '')) continue
+      if (/\w$/.test(alias) && /\w/.test(text[end] || '')) continue
+      matches.push({ start, end, agent })
+    }
+  }
+  matches.sort((a,b) => a.start - b.start || b.end - a.end)
+  const selected = []
+  for (const item of matches) {
+    const previous = selected.at(-1)
+    if (previous && item.start < previous.end) {
+      if (item.start === previous.start && item.end === previous.end && item.agent !== previous.agent) return null
+      continue
+    }
+    selected.push(item)
+  }
+  return [...new Set(selected.map(item => item.agent))]
+}
+
+async function create(command, agents, act) {
+  if (/[？?]|(?:吗|么|行不行)[。！!]?$/u.test(command)) return null
+  const folder = command.match(/(?:工作目录|目录|文件夹|在)\s*(?:设为|设置为|是|用|为|[：:])?\s*(?:[“「"]([^”」"]+)[”」"]|((?:[A-Za-z]:[\\/]|\/|~\/|\.\.?\/)[^，,；;\s]+))\s*(?:目录下|文件夹下|下)?/u)
+  const workspace = folder?.[1] || folder?.[2] || ''
+  const request = (folder ? command.replace(folder[0], '') : command).replace(/^[，,\s]+/, '')
+  const start = request.match(/^(?:新建|创建|组建|拉|建|开)(?:一?个)?(?:叫做?|名为)?(?:蜂巢)?([^，,。；:：]{0,60}?)群(?:聊|组)?(?:叫做?|名为|名字是)?/u)
+  if (start && /^(?:我|我们|他|他们|她|你|大家)进/u.test(start[1])) return null
+  const rest = request.slice(start?.[0].length ?? 0)
+  const after = /(?:叫做?|名为|名字是)$/u.test(start?.[0]) ? rest.split(/[，,。；:：]/u)[0] : ''
+  const title = clean(start?.[1]?.replace(/的$/u, '') || after)
+  const goal = rest.slice(after.length).replace(/^[，,：:\s]+/, '')
+  const mode = /背靠背|(?:审阅|审查|复核|评审|review)/iu.test(goal) ? 'review'
+    : /(?:分别|各自|独立|各出|各给|并行).*(?:方案|汇总)|方案.*汇总/u.test(goal) ? 'proposals'
+    : /分工|分头|各自负责|负责.+负责/u.test(goal) ? 'split' : 'chat'
+  if (!start && (mode === 'chat' || !/^(?:让|请|交给|叫|安排|用|由)/u.test(request))) return null
+
+  const explicit = roster(goal, agents)
+  if (!start && !explicit?.length && explicit !== null) return null
+  const choices = agents.map(a => a.name + ' (' + a.id + ')').join('、')
+  if (!agents.length) return { reply: '还没有可用成员。请先在蜂巢添加成员。' }
+  if (!explicit || (!explicit.length && /^(?:请|让|叫|交给|拉|邀请)|@/u.test(goal)))
+    return { reply: '请明确要邀请的成员。可选 ' + choices }
+  const members = explicit.length ? explicit : agents.filter(a => a.device === 'local')
+  if (members.length < (mode === 'chat' ? 1 : 2)) return { reply: '请指定' + (mode === 'chat' ? '' : '至少两位') + '成员。可选 ' + choices }
+  const payload = { op: 'create', mode, goal, members: members.map(a => a.id), workspace }
+  if (title) payload.title = title
+  const group = await act(payload)
+  return { groupId: group.id, reply: '已建群「' + group.title + '」。' + modes[mode] + ' · ' +
+    members.map(a => a.name).join('、') + (workspace ? '\n工作目录 ' + workspace : '') }
+}
+
+export async function companion(text, { groups, agents, devices, act, focus }) {
+  const command = text.trim().replace(/^(?:请你|请|麻烦你|麻烦)?(?:帮我|替我)?\s*/u, '')
+  const name = id => id === 'user' ? '你' : !id ? '未认领' : agents.find(a => a.id === id)?.name || id
+  if (/蜂巢/u.test(command) && /如何.*管理|怎么用|能做什么|能帮我|功能/u.test(command)) return { reply: help }
+  if (/^(?:不要|不用|别|先别|先不|暂不|请勿|怎么|如何|能不能|是否|假如|如果|[「“『"'])/u.test(command)) return null
+  const line = command.replace(/[。！!？?]+$/u, '').trim()
+  const device = id => devices.find(d => d.id === id)
+  const place = id => id === 'local' ? '本机' : device(id)?.name || id
+  const member = a => [a.name, place(a.device), state[a.status], a.model].filter(Boolean).join(' · ')
+  const list = entries => entries.map(member).join('\n') || '还没有可用成员。'
+  if (/^(?:蜂巢里?的?)?(?:现在|目前)?(?:谁在忙|谁有空|谁空闲|谁在工作|谁在干活)(?:呢|吗)?$/u.test(line)) {
+    const busy = !/空/u.test(line)
+    const selected = agents.filter(a => a.status === (busy ? 'busy' : 'idle'))
+    return { reply: selected.length ? list(selected) : busy ? '目前没有忙碌的成员。' : '目前没有空闲的成员。' }
+  }
+  if (/^(?:看看|查看)?(?:蜂巢(?:里|中)?的?)?设备(?:状态|在线情况|有哪些|在线吗)$/u.test(line)) {
+    return { reply: devices.map(d => d.name + ' · ' + (d.online ? '在线' + (d.latency != null ? ' ' + d.latency + ' ms' : '') : '离线')).join('\n') || '还没有绑定设备。' }
+  }
+  if (/^(?:(?:看看|查看|列出|看下)?蜂巢(?:里|中)?的?)?(?:成员|伙伴|智能体|都有谁|有谁)(?:名单|列表|有哪些|都有谁|有谁|在吗)?$/u.test(line)) return { reply: list(agents) }
+
+  const created = await create(command, agents, act)
+  if (created) return created
+  const relay = command.match(/^(?:给|跟|对|向|和)(.+?)(?:说一声|说(?!了)|传话|捎句话|补一句|发消息|打个招呼)\s*[，,：:]?\s*([\s\S]*)$/u)
+    || command.match(/^(?:传话给|转告|告诉|发给|发到|通知|私信)(.+?)[，,：:]\s*([\s\S]+)$/u)
+    || command.match(/^(?:传话给|转告|告诉|发给|发到|通知|私信)(.+?)\s+([\s\S]+)$/u)
+    || command.match(/^()补一句\s*[，,：:]?\s*([\s\S]+)$/u)
+  const decision = command.match(/^(?:给)?(.*?)(?:我的决定是|我决定|决定用|决定是)\s*[，,：:]?\s*([\s\S]+)$/u)
+  const folder = command.match(/^(?:把|将)?(.*?)的?(?:工作目录|文件夹)(?:改为|换成|设为|设置为)\s*(.+)$/u)
+  const control = line.match(/^(?:把|让)?(.*?)(?:先|都|全员)?(喊停|叫停|暂停|停一下|继续|恢复)(?:一下|工作)?$/u)
+    || line.match(/^()(喊停|叫停|暂停|继续|恢复)(.+?群)$/u)
+  const status = /(?:蜂巢|群).*(?:进度|进展|卡|负责|谁|做什么|干什么|情况|汇报|结果|状态|怎么样|有啥|有哪些|多少)|(?:看看|看下|查看|汇报|盯一下|盯住|总结|列出|有哪些).*?(?:蜂巢|群)|^(?:进度|群进展|谁负责|卡在哪|汇报一下)(?:呢|如何|里|了)?$/u.test(line)
+  const action = relay || folder || decision || control
+  if (!action && !status) return null
+  const scope = action ? action[1] || action[3] || '' : line
+  if (action && /不要|别|不必|先不|如果|能否|可以吗/u.test(scope)) return null
+  if (!relay && !folder && !decision && control && /[?？]/u.test(command)) return null
+  const matched = groups.filter(g => scope.includes(g.title) || scope.includes('#' + g.id.slice(0,8)))
+  const clarify = choices => ({ reply: '请指定哪个群。' + choices.map(g => '「' + g.title + '」#' + g.id.slice(0,8)).join('、') })
+  if (matched.length > 1) return clarify(matched)
+  const report = g => groupReport(g, name)
+  if (!action && !matched.length && /蜂巢|所有群|各群|哪些群/u.test(line))
+    return { reply: [list(agents), ...groups.map(report)].join('\n\n') }
+  if (!action && !matched.length && /群/u.test(scope) && !/这个群|那个群|刚才的群|^群/u.test(scope))
+    return clarify(groups)
+  if (!focus && !matched.length && !scope && /^(?:继续|恢复|暂停|停一下)$/u.test(line)) return null
+
+  let target = clean(scope)
+  if (matched.length) target = target.replace(matched[0].title, '').replace('#' + matched[0].id.slice(0,8), '')
+  target = target.replace(/^[“”「」\s]*(?:这个|那个|刚才的|全|大家|全员)?(?:群聊|群)?(?:里|中)?的?\s*@?/u, '').trim()
+  let choices = matched.length ? matched : groups
+  let to = 'all'
+  const supplement = relay && scope.endsWith('任务') && command.includes('补一句')
+  if (relay && target && !supplement) {
+    const candidates = agents.filter(a => names(a).includes(target.toLowerCase()) && choices.some(g => g.members.includes(a.id)))
+    if (candidates.length !== 1) return { reply: '无法确定“' + target + '”对应的群或成员，请写清群名和成员名。' }
+    to = candidates[0].id
+    choices = choices.filter(g => g.members.includes(to))
+  } else if (!matched.length && control && target) return target.includes('群') ? clarify(groups) : null
+  if ((decision || folder) && !matched.length && !focus) return null
+  const group = choices.length === 1 ? choices[0] : choices.find(g => g.id === focus)
+  if (!group) return groups.length ? clarify(choices) : { reply: '还没有群。可以说“开个群，聊聊本周安排”。' }
+
+  const id = group.id
+  if (folder) {
+    if (target) return clarify(groups)
+    const workspace = clean(folder[2])
+    await act({ op: 'workspace', id, workspace })
+    return { groupId: id, reply: '「' + group.title + '」的工作目录已改为 ' + workspace }
+  }
+  if (supplement || (decision && !relay)) {
+    const label = target.replace(/任务$/u, '').trim()
+    const tasks = group.tasks.filter(task => (supplement || task.status === 'waiting') &&
+      (!label || label === task.title || label === name(task.assignee) || label === '#' + task.id.slice(0,8)))
+    if (tasks.length !== 1) return { groupId: id, reply: '请明确是哪项任务。' +
+      (tasks.length ? tasks : group.tasks).map(task => task.title + ' #' + task.id.slice(0,8)).join('、') }
+    const task = tasks[0]
+    await act({ op: supplement ? 'supplement' : 'decide', id, taskId: task.id, revision: task.revision, text: action[2] })
+    return { groupId: id, reply: '已把' + (supplement ? '补充要求' : '决定') + '交给「' + group.title + '」的' + name(task.assignee) + '。' }
+  }
+  if (relay) {
+    const greeting = command.startsWith('和' + scope + '打个招呼') || command.startsWith('跟' + scope + '打个招呼')
+    const message = greeting ? '你好！' : relay[2].trim()
+    if (!message) return { reply: '想转达哪句话？', groupId: id }
+    const privateMessage = command.startsWith('私信')
+    if (privateMessage && to === 'all') return { groupId: id, reply: '请指定一个私信收件人。' }
+    await act({ op: 'message', id, to, text: message, ...(privateMessage && { private: true }) })
+    return { groupId: id, reply: '已转达给「' + group.title + '」' + (to === 'all' ? '全群' : '里的' + name(to)) + '。' +
+      (group.paused ? '群仍暂停，明确说“继续”才会恢复。' : '') }
+  }
+  if (control) {
+    if (target) return null
+    const op = /继续|恢复/u.test(control[2]) ? 'resume' : 'pause'
+    await act({ op, id })
+    return { groupId: id, reply: '「' + group.title + '」已' + (op === 'pause' ? '暂停。' : '恢复。') }
+  }
+  return { groupId: id, reply: report(group) }
+}
