@@ -297,7 +297,7 @@ function createView(root, groupId) {
     async function evaluate(status, note) {
       if (await change({ op:'evaluate', revision, status, note })) dialog.close()
     }
-    show('目标验收', reviewPanel(group,{ el, button, member, extend, evaluate }))
+    show('目标验收', reviewPanel(group,{ el, button, member, extend, evaluate, openTask }))
   }
   function syncRestriction() {
     if (!context.data.requiresLogin) return '同步前，请在两间小屋设置个人访问码并登录同一账号。'

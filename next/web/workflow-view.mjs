@@ -19,8 +19,14 @@ function reference(id) {
   return match ? ' #'+match[1] : ''
 }
 
-function handoff(group) {
+function handoff(group, includeNotes) {
   const { workflow, tasks } = group
+  const notes = []
+  // Indent user-supplied text as literal Markdown, even when it contains links.
+  if (includeNotes) {
+    for (const [label,text] of [['工作目标',group.goal],['验收标准',workflow.criteria],['验收说明',workflow.verdict?.note]])
+      if (text) notes.push('## '+label,'',...text.split(/\r\n?|\n/).map(line=>'    '+line),'')
+  }
   return [
     '# BotHouse · 阶段简报'+reference(group.id), '',
     '- 当前状态 · '+workflowStatus(group),
@@ -31,7 +37,7 @@ function handoff(group) {
       const result = receipt(t)
       return '- 任务 '+(i+1)+' · v'+t.revision+' · '+(result ? '回执'+reference(result.id) : '尚无回执')
     }),
-    '', '## 交接说明', '', '- 目标与范围', '- 核对方法和结论', '- 下一步', '',
+    '', ...notes, '## 交接说明', '', ...(includeNotes ? [] : ['- 目标与范围', '- 核对方法和结论']), '- 下一步', '',
   ].join('\n')
 }
 
@@ -43,7 +49,7 @@ function download(text) {
   setTimeout(()=>URL.revokeObjectURL(link.href),1000)
 }
 
-export function reviewPanel(group,{ el, button, member, extend, evaluate }) {
+export function reviewPanel(group,{ el, button, member, extend, evaluate, openTask }) {
   const { workflow:w, tasks } = group
   const panel = el('div','g-detail g-workflow')
   const controls = el('div','g-buttons',
@@ -64,11 +70,14 @@ export function reviewPanel(group,{ el, button, member, extend, evaluate }) {
   for (const task of tasks) {
     const result = receipt(task)
     const source = result ? '回执'+reference(result.id) : '尚无回执'
-    receipts.append(el('div','g-proof',
+    const proof = el('div','g-proof',
       el('strong','',task.title),
       el('small','',[member(task.assignee), 'v'+task.revision, source].join(' · ')),
       el('p','g-policy',task.detail),
-      el('p','',result?.text || task.error || task.blocker || '')))
+      el('p','',result?.text || task.error || task.blocker || ''))
+    if (!group.mirror && w.verdict?.status==='rejected')
+      proof.append(button('打开任务',()=>openTask(task),'g-quiet'))
+    receipts.append(proof)
   }
   panel.append(receipts)
   if (w.review?.conflict) {
@@ -93,16 +102,20 @@ export function reviewPanel(group,{ el, button, member, extend, evaluate }) {
       el('small','','请对照标准检查实际产物。点击退回只会记录原因。'),actions))
   } else if (!group.mirror) panel.append(el('small','','收齐每项任务当前版本的回执后，才能记录验收结论。'))
 
+  const include = el('input')
+  include.type = 'checkbox'
+  const options = el('div','g-export',el('label','',include,'简报包含目标、标准和人工结论'))
   const preview = button('预览阶段简报',()=>{
     const draft = el('textarea')
     draft.rows = 10
-    draft.value = handoff(group)
+    draft.value = handoff(group,include.checked)
     const editor = el('div','g-form',el('label','','简报内容',draft),
-      el('small','','默认只带状态、次数和回执编号。请补写交接说明并检查隐私。仅下载到本机，不会自动上传。'),
+      el('small','','请补写交接说明并检查隐私。仅下载到本机，不会自动上传。'),
       el('div','g-buttons',button('下载简报',()=>download(draft.value),'g-quiet','download')))
-    preview.replaceWith(editor)
+    options.replaceWith(editor)
     draft.focus()
   },'g-quiet','download')
-  panel.append(preview)
+  options.append(el('small','','默认只带状态、次数和回执编号。勾选后请核对原文，删除私密内容。'),preview)
+  panel.append(options)
   return panel
 }

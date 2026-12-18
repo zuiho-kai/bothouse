@@ -22,7 +22,10 @@
 .bh-group .g-proof { display:grid;gap:4px;padding-block:10px;border-bottom:1px solid var(--g-line) }
 .bh-group .g-proof p { overflow:auto;max-height:24dvh }
 .bh-group .g-workflow label textarea { padding:10px;font-size:14px }
-.bh-group .g-workflow>.g-quiet { justify-self:start;padding-left:0 }
+.bh-group .g-export { display:grid;gap:6px }
+.bh-group .g-export label { display:flex;align-items:center;gap:7px;font-size:13px }
+.bh-group .g-export input { width:16px;height:16px;accent-color:var(--g-green) }
+.bh-group :is(.g-export,.g-proof)>.g-quiet { justify-self:start;padding-left:0 }
 @container group (max-width:420px) {
   .bh-group .g-review { padding:6px;gap:4px;font-size:12px }
   .bh-group .g-workflow label textarea { font-size:16px }
