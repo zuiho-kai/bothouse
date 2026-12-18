@@ -121,16 +121,21 @@ export function showTasks(page,ctx) {
   const tabs = el('div',undefined,'filters')
   const prior = page.querySelector('.filters [aria-pressed=true]')?.textContent
   const position = page.querySelector('.list')?.scrollTop
-  let chosen = state.jobs.find(j=>j.id===id) || state.jobs[0]
+  let chosen = id ? state.jobs.find(j=>j.id===id) : state.jobs[0]
+  const missing = id && !chosen ? el('p','这项任务不在最近 80 条记录中。','warning') : null
+  function reveal() {
+    if (matchMedia('(max-width:760px)').matches) layout.lastChild.scrollIntoView({block:'start'})
+  }
   function filter(name,match) {
     const jobs = state.jobs.filter(match)
     list.replaceChildren()
     for (const item of tabs.children) item.setAttribute('aria-pressed',String(item.textContent===name))
-    const shown = jobs.find(j=>j.id===chosen?.id) || jobs[0]
+    const shown = chosen && (jobs.find(j=>j.id===chosen.id) || jobs[0])
     function open(job) {
       if (job) {
+        missing?.remove()
         chosen = job
-        history.replaceState(null,'','#jobs/' + job.id)
+        history.replaceState(history.state,'','#jobs/' + job.id)
       }
       for (const line of list.children) line.setAttribute('aria-pressed',String(line.dataset.id === job?.id))
       layout.replaceChildren(list,job ? taskDetail(job,ctx) : el('p','选择一项任务查看执行结果。','quiet'))
@@ -138,7 +143,7 @@ export function showTasks(page,ctx) {
     for (const job of jobs) {
       const line = taskRow(job, () => {
         open(job)
-        if (matchMedia('(max-width:760px)').matches) layout.lastChild.scrollIntoView({block:'start'})
+        reveal()
       })
       line.dataset.id = job.id
       list.append(line)
@@ -150,6 +155,7 @@ export function showTasks(page,ctx) {
     ['需处理',j=>['failed','interrupted'].includes(j.status)]]
   for (const [name,fn] of groups) tabs.append(button(name,() => filter(name,fn)))
   page.replaceChildren(title)
+  if (missing) page.append(missing)
   if (!state.jobs.length) {
     page.append(el('p','在本机或已绑定的个人设备上处理工作。关掉页面后，服务仍会继续执行。','subtle'))
     const starters = el('div',undefined,'starters')
@@ -159,8 +165,8 @@ export function showTasks(page,ctx) {
     page.append(starters)
     return
   }
-  if (id && !state.jobs.some(j => j.id === id)) page.append(el('p','这项任务不在最近 80 条记录中。','warning'))
   page.append(tabs,layout)
   filter(...(groups.find(([label])=>label===prior) ?? groups[0]))
   if (position) list.scrollTop = position
+  if (!prior && id && chosen) reveal()
 }

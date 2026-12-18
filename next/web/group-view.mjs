@@ -159,6 +159,12 @@ function createView(root, groupId) {
   const composer = el('div', 'g-compose', working, targets, box, mirror)
   const chat = el('section', 'g-chat', log, recent)
   const dialog = el('dialog', 'g-dialog')
+  const groupHash = '#group/' + groupId
+  dialog.onclose = () => {
+    // A close event may arrive after another task has already opened.
+    if (!dialog.open && page.isConnected && location.hash.startsWith(groupHash + '/'))
+      history.replaceState(history.state, '', groupHash)
+  }
   const notice = el('div', 'g-toast')
   notice.setAttribute('role', 'status')
   page.append(header, el('div', 'g-body', el('main', 'g-stream', board, chat, composer), people), dialog, notice)
@@ -498,6 +504,8 @@ function createView(root, groupId) {
       el('p', '', eventText(m, task))))
     show(task.title, view)
     inspecting = task.id
+    const hash = groupHash + '/' + encodeURIComponent(task.id)
+    if (location.hash !== hash) history.replaceState(history.state, '', hash)
   }
   function badge(task) {
     const status = task.status === 'open' && task.assignee ? (group.paused ? '已暂停' : '待开始') : states[task.status]
@@ -717,7 +725,7 @@ function createView(root, groupId) {
     }))
     targets.scrollLeft = left
     renderBoard()
-    if (dialog.open && (inspecting || dialog.querySelector('.g-list, .g-pending'))) {
+    if (!context.arriving && dialog.open && (inspecting || dialog.querySelector('.g-list, .g-pending'))) {
       const current = group.tasks.find(t => t.id === inspecting)
       const top = dialog.scrollTop
       const label = dialog.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
