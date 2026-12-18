@@ -1,8 +1,9 @@
 import { $, el, button } from './forms.mjs'
 import { action, avatar, copy, icon, time } from './ui.mjs'
 import { openReceipt } from './work-view.mjs'
+import { receiptGroups, renderReceiptBundle } from './receipt-bundle.mjs'
 
-export const channelNames = { onebot:'QQ', telegram:'Telegram', discord:'Discord', feishu:'飞书', pet:'桌面助手', job:'任务回执', hive:'蜂巢', direct:'直达' }
+export const channelNames = { web:'客户端', onebot:'QQ', telegram:'Telegram', discord:'Discord', feishu:'飞书', pet:'桌面助手', job:'任务回执', hive:'蜂巢', direct:'直达' }
 
 function sources(message,ctx) {
   const {trace} = message
@@ -103,27 +104,22 @@ function messageBody(message, context) {
 }
 
 export function renderChat(ctx, force) {
-  const { state, person, pending } = ctx
+  const { state, person, pending, failed } = ctx
   const host = $('#messages')
   const expanded = new Set([...host.querySelectorAll('details[open]')].map(d=>d.closest('article')?.dataset.id))
   const atEnd = host.scrollHeight - host.clientHeight - host.scrollTop < 60
   const list = state.messages.filter(m => m.role === person.id)
   const waiting = pending.get(person.id)
   const nodes = []
-  if (!list.length && !waiting) {
+  const retained = failed.get(person.id) || []
+  if (!list.length && !waiting && !retained.length) {
     const welcome = el('div',undefined,'intro')
     welcome.append(avatar(person),el('h2',person.name),el('p',person.description),action('bookmark','查看角色记忆',()=>ctx.navigate('memory')))
     nodes.push(welcome)
   }
   if (waiting && !list.some(m => m.id > waiting.after && m.from === 'user' && m.text === waiting.text.trim()))
     list.push({from:'user',text:waiting.text,at:waiting.at})
-  let day
-  for (const message of list) {
-    const current = new Date(message.at).toDateString()
-    if (current !== day) {
-      day = current
-      nodes.push(el('div',day === new Date().toDateString() ? '今天' : new Date(message.at).toLocaleDateString('zh-CN'),'day'))
-    }
+  function bubble(message) {
     const line = el('article',undefined,'bubble ' + message.from)
     line.dataset.id = message.id
     const user = message.from==='user'
@@ -147,7 +143,26 @@ export function renderChat(ctx, force) {
     group.append(meta,messageBody(message,ctx))
     if (expanded.has(String(message.id))) group.querySelector('details')?.setAttribute('open','')
     line.append(group)
-    nodes.push(line)
+    return line
+  }
+  let day
+  for (const rows of receiptGroups(list)) {
+    const date = new Date(rows[0].at)
+    if (date.toDateString() !== day) {
+      day = date.toDateString()
+      nodes.push(el('div',day === new Date().toDateString() ? '今天' : date.toLocaleDateString('zh-CN'),'day'))
+    }
+    nodes.push(renderReceiptBundle(rows,state.hive.groups,host,bubble))
+  }
+  for (const [index,text] of retained.entries()) {
+    const item = el('article',undefined,'failed-message')
+    item.append(el('strong','未确认送达'),el('p',text),
+      action('copy','复制原文',()=>copy(text)),
+      action('close','移除',()=>{
+        retained.splice(index,1)
+        renderChat(ctx,false)
+      }))
+    nodes.push(item)
   }
   if (waiting) {
     const status = el('div',undefined,'typing')

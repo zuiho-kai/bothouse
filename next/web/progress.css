@@ -1,0 +1,40 @@
+#progressButton{position:relative}
+#progressButton b{background:var(--light);color:var(--accent);border-radius:14px;min-width:20px;font-size:12px;padding:1px 5px;line-height:18px}
+#progressButton b.attention{background:#bf421d;color:#fff}
+#progressButton[aria-pressed=true]{color:var(--accent);background:var(--light)}
+#toast:has(button){display:flex;align-items:center;gap:10px;pointer-events:auto;padding-block:7px}
+#toast button{font-size:13px;padding:5px 10px;border-radius:7px;color:white;background:#ffffff27}
+.progress-center{width:min(100%,938px);margin-inline:auto;padding:clamp(26px,4vw,56px) clamp(18px,4vw,56px) 56px}
+.progress-center header{display:flex;gap:10px;align-items:center;margin-bottom:35px}
+.progress-center header div{flex:1}
+.progress-center h1{font-size:28px;letter-spacing:-.03em}
+.progress-center header button{background:var(--soft)}
+.progress-center header button:hover,.progress-entry:hover{background:var(--light)}
+.progress-center h2{font-size:17px;margin-bottom:8px}
+.progress-center h2 span{margin-left:10px;color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+.progress-center p{font-size:13px;color:var(--muted);margin-bottom:8px}
+.progress-center section+section{margin-top:32px}
+.progress-entry{padding:15px 8px;width:100%;display:flex;align-items:center;gap:14px;text-align:left;border-top:1px solid var(--line);border-radius:0}
+.progress-entry>svg:first-child{width:32px;height:32px;padding:7px;border-radius:50%;background:var(--soft);color:var(--muted)}
+.progress-entry>svg:last-child{color:var(--faint);width:15px}
+.progress-entry[data-group="0"]>svg:first-child,.progress-entry[data-group="0"] .progress-state{color:var(--amber)}
+.progress-entry[data-group="1"]>svg:first-child,.progress-entry[data-group="1"] .progress-state{color:var(--accent)}
+.progress-body{min-width:0;flex:1}
+.progress-body>*{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.progress-body strong{font-size:15px}
+.progress-body small{font-size:12px;margin-top:6px}
+.progress-state{color:var(--muted);font-size:13px}
+@media(max-width:1150px){
+  #progressButton b{position:absolute;top:-4px;right:-3px;font-size:10px;line-height:14px;min-width:15px;padding-inline:3px}
+}
+@media(max-width:570px){
+  .progress-center{padding:21px 14px 44px}
+  .progress-center h1{font-size:22px}
+  .progress-center header{gap:6px;flex-wrap:wrap;margin-bottom:24px}
+  .progress-center header div{flex-basis:100%}
+  .progress-center header button{font-size:13px}
+  .progress-entry{gap:7px;padding:13px 0}
+  .progress-entry>svg:first-child{width:26px;height:26px;padding:5px}
+  .progress-body strong{font-size:14px;white-space:normal;overflow-wrap:anywhere}
+  .progress-state{font-size:12px}
+}

@@ -51,7 +51,7 @@ test('appearance follows both tabs without switching residents, sending drafts o
     assert.equal(await editor(chat).inputValue(), 'GPT 的草稿')
     assert.equal(chat.url(), house.url + '/#chat/gpt')
     assert.equal(await reply.count(), 1)
-    assert.equal(await home.locator('#portrait img').isVisible(), skin !== 'plain', 'portrait for ' + skin)
+    assert.equal(await home.locator('#portrait .talk-to-resident img').isVisible(), skin !== 'plain', 'portrait for ' + skin)
     if (skin !== 'plain') {
       const background = await home.locator('.landscape').evaluate(el => getComputedStyle(el).backgroundImage)
       assert.ok(background.includes('/art/' + skin + '.webp'), 'scene for ' + skin)
@@ -63,7 +63,7 @@ test('appearance follows both tabs without switching residents, sending drafts o
   }
 
   await check('coast', 'light')
-  await home.locator('#portrait img').evaluate(image => image.decode())
+  await home.locator('#portrait .talk-to-resident img').evaluate(image => image.decode())
   await button(chat, '切换外观').click()
   const picker = chat.getByRole('dialog', { name: '外观' })
   for (const skin of ['coast', 'signal', 'plain'])

@@ -14,17 +14,23 @@
   <link rel="stylesheet" href="/search.css">
   <link rel="stylesheet" href="/links.css">
   <link rel="stylesheet" href="/engines.css">
+  <link rel="stylesheet" href="/channels.css">
+  <link rel="stylesheet" href="/room.css">
   <link rel="stylesheet" href="/welcome.css">
+  <link rel="stylesheet" href="/lobby.css">
+  <link rel="stylesheet" href="/progress.css">
+  <link rel="stylesheet" href="/receipt-bundle.css">
   <script type="module" src="/house.mjs"></script>
 </head>
 <body>
 <main id="main" hidden>
   <button id="scrim" aria-label="关闭菜单"></button>
   <aside id="sidebar">
-    <a href="#home" class="brand"><img src="/art/mark.svg" alt="">BotHouse <small>共栖</small></a>
+    <a href="#home" class="brand"><img src="/art/mark.svg" alt="">BotHouse</a>
     <a href="#search" id="globalSearch" data-icon="search">搜索小屋与网络<kbd>Ctrl K</kbd></a>
     <nav id="navigation" aria-label="主导航">
       <a href="#home" data-icon="house">回家</a>
+      <a href="#channels" data-icon="channels">消息入口<span id="boundCount"></span></a>
       <a href="#hive" data-icon="hive">蜂巢<span id="busy"></span></a>
       <a href="#jobs" data-icon="tasks">后台任务<span id="active"></span></a>
       <a href="#forum" data-icon="forum">知识论坛</a>
@@ -44,33 +50,38 @@
     <header id="toolbar">
       <button id="openMenu" data-icon="menu" title="主菜单" aria-label="主菜单"></button>
       <div class="crumb"><span id="screenTitle"></span><span id="subtitle"></span></div>
-      <span class="sample-label" title="本机双模型 · 停止服务后清空">示例空间</span>
+      <span class="sample-label" title="本机双模型 · 停止服务后清空">示例<span>空间</span></span>
       <button id="topSearch" data-icon="search" aria-label="搜索" title="搜索"></button>
       <span id="connection" role="status"></span>
+      <button id="progressButton" data-icon="pulse" aria-label="任务进度" title="任务进度"><span>进度</span><b hidden></b></button>
+      <button id="styles" data-icon="palette" aria-label="切换外观" title="切换外观" aria-haspopup="dialog"><span>外观</span></button>
       <button id="theme" data-icon="moon" title="深色模式" aria-label="深色模式"></button>
       <button id="openPet" data-icon="window" title="桌面助手" aria-label="打开桌面助手"><span>桌面助手</span></button>
       <button id="openStage" data-icon="radio" title="直播字幕" aria-label="直播字幕"><span>直播字幕</span></button>
     </header>
     <div id="surface">
       <section id="home" hidden>
+        <div class="landscape" aria-hidden="true"></div>
+        <div id="portrait"></div>
         <div class="home-talk">
           <div class="salute">
-            <button id="meet" title="打开角色对话"><img id="hostFace" alt=""></button>
-            <div><span id="today"></span><h1 id="hello"></h1></div>
+            <div id="today"></div>
+            <h1 id="hello"></h1>
+            <button id="meet"><img id="hostFace" alt=""><span id="hostLine"></span><i data-icon="chevron"></i></button>
           </div>
           <div id="deskEntry"></div>
           <div id="shortcuts"></div>
           <div id="continuation"></div>
         </div>
-        <aside class="home-life">
-          <div class="sectionhead"><h2><a href="#town">我的小镇</a></h2><a href="#space">家与角色 <span data-icon="chevron"></span></a></div>
-          <div id="vista"></div>
-          <div id="companions"></div>
-        </aside>
+        <div class="roster"><div id="companions" aria-label="切换陪伴角色"></div></div>
+        <a class="visit" href="#town" data-icon="town">去小镇<span data-icon="upRight"></span></a>
       </section>
       <section id="chat" hidden>
+        <div class="chat-body">
         <div class="thread" id="messages" aria-label="私聊消息" role="log"></div>
         <div id="chatEntry"></div>
+        </div>
+        <aside id="chatSide" aria-label="会话详情"></aside>
       </section>
       <section id="page" class="content" hidden></section>
     </div>
@@ -94,6 +105,23 @@
     </div>
   </form>
 </main>
+<dialog id="appearance" aria-labelledby="appearanceTitle">
+  <div class="bar"><h2 id="appearanceTitle">外观</h2><button type="button" data-icon="close" aria-label="关闭外观"></button></div>
+  <div class="swatches">
+    <button data-skin-choice="coast"><i></i><strong>晴空海岸</strong><small>日光、海风与陪伴</small></button>
+    <button data-skin-choice="signal"><i></i><strong>夜航信号</strong><small>城市夜景与高对比线条</small></button>
+    <button data-skin-choice="plain"><i></i><strong>专注工作</strong><small>隐藏场景，专注内容</small></button>
+  </div>
+  <div class="illustration-label"><h3>人物画风</h3><small>预设角色共用，可与任意场景组合</small></div>
+  <div id="illustrations"></div>
+  <div class="personal-portrait">
+    <select id="artRole" aria-label="替换哪位角色的图片"></select>
+    <label>使用自己的图<input id="artUpload" type="file" aria-label="选择本机角色图片"></label>
+    <button id="restoreArt" type="button">恢复默认</button>
+    <small id="artResult" role="status"></small>
+  </div>
+  <div class="modes"><span>界面明暗</span><button data-mode="light" data-icon="sun">浅色</button><button data-mode="dark" data-icon="moon">深色</button></div>
+</dialog>
 <div id="startup" role="status"><img src="/art/mark.svg" alt="">正在连接 BotHouse…</div>
 <dialog id="sheet">
   <form id="form">

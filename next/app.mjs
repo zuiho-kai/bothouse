@@ -44,8 +44,8 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   let im, stopLife
   const deliveries = new Set()
 
-  function notify({owner, role, text, ref, source, group}) {
-    const first = home.say(owner, role, 'notice', text, {channel:group?'hive':'job',ref,evidence:group?[{group}]:[]})
+  function notify({owner, role, text, ref, source, group, delivered}) {
+    const first = home.say(owner, role, 'notice', text, {channel:group?'hive':'job',ref,evidence:group?[{group,delivered}]:[]})
     if (first && source.chatId && im) {
       const delivery = im.send(source, text, role)
         .catch(() => home.say(owner, role, 'notice', '私聊投递未确认，结果已保存在小屋。', { channel: 'job' }))

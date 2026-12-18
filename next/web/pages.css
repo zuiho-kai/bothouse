@@ -138,7 +138,7 @@ dialog::backdrop{background:#1b1c304d;backdrop-filter:blur(5px)}
  :root{--rail:206px}
  #sidebar{padding-inline:10px}
  .content{padding-inline:28px}
- .banner{height:240px}
+
  .space-layout{grid-template-columns:minmax(0,1fr) 200px;gap:18px}
 }
 @media(max-width:940px){
@@ -152,20 +152,10 @@ dialog::backdrop{background:#1b1c304d;backdrop-filter:blur(5px)}
  .list-row{gap:11px}
 }
 @media(max-width:760px){
- .split,.overview,.space-layout{grid-template-columns:minmax(0,1fr);gap:20px}
+ .split,.space-layout{grid-template-columns:minmax(0,1fr);gap:20px}
  .list{max-height:32vh}
  .detail{padding:18px}
  #connection:not(.offline){display:none}
- .overview{margin-top:29px;gap:25px}
- .overview .list-row{padding-block:13px}
- #shortcuts{margin-inline:0;gap:6px}
- #shortcuts button{font-size:12px;padding:8px 11px}
- #deskEntry{margin-inline:3%}
- .banner{height:219px;min-height:0;background-position:66% 50%}
- .banner:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#13153390,transparent);z-index:-1}
- .greeting{max-width:85%;padding-bottom:32px}
- .greeting h1{font-size:25px}
- #spaceLink{top:13px;right:14px;font-size:11px}
  #page>.sectionhead>h2{font-size:22px}
  .residents{max-height:240px}
  #chatEntry{padding:2px 15px max(14px,env(safe-area-inset-bottom))}
@@ -183,12 +173,6 @@ dialog::backdrop{background:#1b1c304d;backdrop-filter:blur(5px)}
  #subtitle:not(:empty){max-width:106px;font-size:11px;padding-left:9px}
  #connection.offline{font-size:10px;padding-right:6px}
  .content{padding:15px 15px 30px}
- #home{padding-top:8px}
- .banner{height:198px;background-position:63% 50%;border-radius:16px}
- .greeting{padding-left:6%;max-width:100%}
- .greeting h1{font-size:23px;max-width:80vw}
- #today,#orientation{font-size:12px}
- #deskEntry{margin-top:-39px}
  .composer{padding:12px 10px 10px;border-radius:14px}
  .tools{gap:1px}
  #text{font-size:16px;line-height:1.5;min-height:67px}
@@ -201,8 +185,6 @@ dialog::backdrop{background:#1b1c304d;backdrop-filter:blur(5px)}
  .choice #actor{max-width:71px}
  .choice #currentAvatar{width:18px;height:18px}
  .submit{width:32px;height:32px;margin-left:4px}
- #shortcuts{display:grid;grid-template-columns:1fr 1fr;gap:6px 9px;margin-top:14px}
- #shortcuts button{border-radius:10px}
  .sectionhead{gap:6px}
  .sectionhead h2{font-size:16px}
  #page>.sectionhead{flex-wrap:wrap;gap:12px}
@@ -223,9 +205,9 @@ dialog::backdrop{background:#1b1c304d;backdrop-filter:blur(5px)}
  .meta{font-size:11px}
 }
 @media(max-width:365px){
- #deskEntry{margin-inline:1.5%}
+
  .choice #currentAvatar{display:none}
- #shortcuts button{padding-inline:5px}
+
  .list-row{gap:9px}
  .filters{gap:12px}
  #subtitle:not(:empty){max-width:76px}

@@ -113,8 +113,8 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     return result
   }
 
-  function report(owner, group, route, key, text) {
-    notify({owner, role:route.role, source:JSON.parse(route.source), group:group.id,
+  function report(owner, group, route, key, text, delivered) {
+    notify({owner, role:route.role, source:JSON.parse(route.source), group:group.id, delivered,
       ref:'hive:' + group.id + ':' + key, text:'「' + group.title + '」' + text})
   }
 
@@ -155,7 +155,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     if (manual || group.mode==='chat') {
       const task = group.tasks.find(t=>t.id===latest.taskId)
       return report(owner,group,route,latest.id,'已收到 ' + (team.get(latest.from)?.label ?? latest.from) +
-        ' 的回复，待你核对。\n' + taskLabel(task) + ' · ' + receiptNumber(latest.id) + '\n' + receiptText(latest.text,3000))
+        ' 的回复，待你核对。\n' + taskLabel(task) + ' · ' + receiptNumber(latest.id) + '\n' + receiptText(latest.text,3000),true)
     }
     const added = new Set(addedTasks.all(owner,group.id).map(t=>t.id))
     const planned = group.tasks.filter(t=>!added.has(t.id))
@@ -169,7 +169,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       taskLabel(task) + ' · ' + (team.get(r.from)?.label ?? r.from) + ' · ' + receiptNumber(r.id) +
         '\n' + receiptText(r.text,1000))).join('\n')
     report(owner,group,route,'done:' + latest.id,'已收到 ' + planned.length + '/' + planned.length +
-      ' 项回复，待你核对。\n' + receiptText(digest,3000))
+      ' 项回复，待你核对。\n' + receiptText(digest,3000),true)
   }
 
   // One transition may release several independent jobs. Never run a job merely

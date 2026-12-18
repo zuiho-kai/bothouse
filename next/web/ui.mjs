@@ -1,6 +1,9 @@
 import { $, button, el } from './forms.mjs'
 
 const paths = {
+  pulse:'M2 12h4l3-8 5 16 3-8h5',
+  palette:'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 2 2 0 0 1 1-3.8h3A3 3 0 0 0 21 10c-.6-4-4.4-7-9-7ZM7 12h.2M10 8h.2M15 8h.2',
+  channels:'M4 13V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3M4 11h7l4 4h6v5H3v-9M9 15h1',
   hive:'m12 2 8.5 5v10L12 22l-8.5-5V7zM3.5 7l8.5 5 8.5-5M12 12v10M8 9.5v-5m8 5V4.5M8 14.5l-4.5 2.6m12.5-2.6 4.5 2.6',
   town:'M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2ZM9 3v16m6-14v16',
   forum:'M14 13H8l-4 3V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2ZM8 16v.5a2 2 0 0 0 2 2h6l4 3V10a2 2 0 0 0-1-1.7M8 8h4',
@@ -76,9 +79,11 @@ export function heading(title, link) {
   return bar
 }
 let timer
-export function toast(text) {
-  $('#toast').textContent = text
-  $('#toast').hidden = false
+export function toast(text, open) {
+  const notice = $('#toast')
+  notice.textContent = text
+  if (open) notice.append(button('看进度',()=>{ notice.hidden=true;open() }))
+  notice.hidden = false
   clearTimeout(timer)
   timer = setTimeout(() => { $('#toast').hidden = true }, 3700)
 }

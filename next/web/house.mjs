@@ -1,34 +1,48 @@
 import { $, button, el, request, options, login, assignment, stage } from './forms.mjs'
 import { roleForm } from './resident-form.mjs'
-import { avatar, icon, toast } from './ui.mjs'
+import { avatar, toast } from './ui.mjs'
 import { createStatePoll } from './state.mjs'
 import { renderChat } from './chat-view.mjs'
 import { ongoing, showTasks } from './work-view.mjs'
 import { documentForm, showLibrary } from './library-view.mjs'
 import { connectionPanel, lightStudio, showSpace } from './space-view.mjs'
-import { renderWelcome } from './welcome.mjs'
+import { renderWelcome, renderChatSide } from './welcome.mjs'
+import { renderChannels } from './channels-view.mjs'
+import { setupAppearance } from './appearance.mjs'
+import { createPortraits } from './portraits.mjs'
 import { renderTown } from './town-view.mjs'
 import { renderSearch } from './search-view.mjs'
 import { renderForum } from './forum-view.mjs'
 import { renderHive } from './hive-view.mjs'
 import { renderGroup } from './group-view.mjs'
+import { renderProgress, progressBadge } from './progress-view.mjs'
 import { renderSettings } from './settings.mjs'
 
 const pollState = createStatePoll()
-const pages = {home:'我的小屋',jobs:'后台任务',library:'资料与记忆',memory:'角色记忆',space:'共居空间',chat:'对话',
+const pages = {home:'我的小屋',channels:'消息入口',progress:'进度',jobs:'后台任务',library:'资料与记忆',memory:'角色记忆',space:'共居空间',chat:'对话',
   hive:'蜂巢',group:'协作群',town:'小镇',forum:'知识论坛',search:'搜索',engines:'模型与设备',links:'模型与设备',external:'模型与设备'}
-const drafts = new Map(), pending = new Map(), unread = new Set()
+const drafts = new Map(), pending = new Map(), failed = new Map(), unread = new Set()
 const editor = $('#text'), model = $('#model'), actor = $('#actor')
-let selected, screen = 'home', state, serial = 0, locked = false, draft, arriving, loadedView
+let selected, switching, screen = 'home', state, serial = 0, locked = false, draft, arriving, loadedView
+const portraits = createPortraits(()=>{
+  if (!state) return
+  state.roles = state.residents = portraits.apply(state.roles)
+  render()
+})
 function requestedView() {
   const [name,id] = location.hash.slice(1).split('/')
   if (name==='group' && /^[\w.-]{1,256}$/.test(id || '')) return 'group/'+id
-  return ['forum','hive','links'].includes(name) ? name : 'desk'
+  return ['forum','hive','links','progress'].includes(name) ? name : 'desk'
 }
 const person = () => state.roles.find(r=>r.id===selected)
 function context() {
-  return {state, person:person(), select, navigate, createTask, refresh, pending, send, editRole, model, share, openChat,
-    id:location.hash.split('/')[1]}
+  const [,id,task] = location.hash.split('/')
+  let taskId
+  if (task && location.hash.startsWith('#group/')) {
+    try { taskId = decodeURIComponent(task) } catch { if(arriving) toast('任务链接不完整，已打开协作群。') }
+  }
+  return {state, person:person(), select, navigate, createTask, refresh, pending, failed, send, editRole, model, share, openChat,
+    id, taskId}
 }
 async function mutate(action, payload) {
   const result = await request(action,payload)
@@ -40,7 +54,7 @@ function share({title='',body='',source=''}) {
   navigate('forum')
 }
 async function openChat(id,text) {
-  await select(id)
+  if (!await select(id) || id!==selected || screen!=='chat') return
   if (text) {
     editor.value = editor.value ? editor.value+'\n'+text : text
     inputState()
@@ -59,18 +73,39 @@ async function openAgent(id,text) {
 function updateGroup(payload) {
   return mutate('hive',{role:selected,requestId:crypto.randomUUID(),...payload})
 }
-function navigate(name,id) {
-  const hash = '#' + name + (id ? '/' + id : '')
+function navigate(name,id,taskId) {
+  const hash = '#' + name + (id ? '/' + id : '') + (taskId ? '/' + encodeURIComponent(taskId) : '')
   if (location.hash !== hash) history.pushState(null,'',hash)
-  openRoute()
+  return openRoute()
 }
 function openRoute() {
   if (!state) return
-  if (loadedView!==requestedView()) return refresh(true)
+  if (switching) {
+    serial++
+    switching = undefined
+    inputState()
+  }
+  if (loadedView!==requestedView()) {
+    const target = location.hash
+    const page = $('#page')
+    page.hidden=false
+    $('#chat').hidden=$('#home').hidden=true
+    const loading = el('p','正在打开…','route-state')
+    loading.setAttribute('role','status')
+    page.replaceChildren(loading)
+    return refresh(true).catch(error=>{
+      if (target!==location.hash || !loading.isConnected) return
+      connection(false)
+      loading.textContent='暂时无法打开，正在重连。'
+      loading.title=error.message
+      loading.append(button('重试',openRoute))
+    })
+  }
   const [name,id] = location.hash.slice(1).split('/')
   if (name === 'chat' && id && id !== selected && state.roles.some(r=>r.id===id))
     return select(id, 'chat', false)
   screen = Object.hasOwn(pages,name) ? name : 'home'
+  if (screen==='progress') $('#toast').hidden=true
   arriving=true
   $('#main').dataset.page=screen
   $('#page').replaceChildren()
@@ -83,17 +118,33 @@ function openRoute() {
 }
 window.onhashchange = openRoute
 async function select(id,view='chat',changeLocation=true) {
-  if (!state || !state.roles.some(r=>r.id===id)) return
+  if (!state || !state.roles.some(r=>r.id===id)) return false
   if (selected !== id) {
-    drafts.set(selected,editor.value)
-    selected = id
-    editor.value = drafts.get(id) || ''
-    await refresh(true)
-    if (selected !== id) return
+    const choice = switching = {id}
+    actor.value = selected
+    inputState()
+    try {
+      if (!await refresh(true,choice)) return false
+    } catch (error) {
+      if (choice!==switching) return false
+      toast('切换角色失败，仍在和 '+person().name+' 对话。'+error.message)
+      if (!changeLocation) {
+        history.replaceState(null,'','#chat/'+selected)
+        openRoute()
+      }
+      return false
+    } finally {
+      if (switching===choice) {
+        switching = undefined
+        inputState()
+      }
+    }
   } else if (view==='memory') await refresh(true)
-  if (changeLocation) navigate(view,view==='chat' ? id : undefined)
-  else openRoute()
+  if (changeLocation) await navigate(view,view==='chat' ? id : undefined)
+  else await openRoute()
+  if (selected!==id || screen!==view || switching) return false
   if (view==='chat' && matchMedia('(min-width:800px)').matches) editor.focus()
+  return true
 }
 function renderRoles() {
   const list = $('#roles'), filter = $('#roleSearch').value.trim().toLowerCase()
@@ -132,8 +183,10 @@ function inputState() {
   editor.placeholder = direct ? '直达模式，只把这条原文发给模型' : model.value
     ? '和 ' + person().name + ' 聊聊，或交代一件事…'
     : '试试“半小时后提醒我回电话”，或选择模型自由聊天'
-  $('.submit').disabled = !editor.value.trim() || pending.has(selected)
-  $('#suggest').hidden = editor.value !== '/' || direct
+  editor.disabled = $('#assign').disabled = !!switching
+  $('#composer').ariaBusy = String(!!switching)
+  $('.submit').disabled = !!switching || !editor.value.trim() || pending.has(selected)
+  $('#suggest').hidden = !!switching || editor.value !== '/' || direct
   $('#suggest').replaceChildren()
   if (!$('#suggest').hidden) {
     for (const [cmd,label] of [['/进度','查看进度'],['/论坛 ','已确认的结论'],['/搜索 ','搜索公开资料'],['/资料 ','查询原文'],['/记住 ','保存约定'],['/查 ','查找约定'],['/小镇','查看角色位置'],['/帮助','所有操作']]) {
@@ -155,7 +208,9 @@ function render(force=false,previous) {
   $('#subtitle').textContent = screen==='chat' ? (model.value || '本地工具') : ''
   const count = state.jobs.filter(ongoing).length
   $('#active').textContent = count || ''
+  $('#boundCount').textContent = state.channels.length || ''
   $('#busy').textContent = state.hive.agents.filter(a=>a.status==='busy').length || ''
+  progressBadge(state,screen)
   renderRoles()
   if (zone) {
     const slot = screen==='home' ? $('#deskEntry') : $('#chatEntry')
@@ -165,7 +220,10 @@ function render(force=false,previous) {
     actor.value = who.id
     $('#currentAvatar').src = who.avatar
     inputState()
-    if (screen==='chat') renderChat(ctx,force)
+    if (screen==='chat') {
+      renderChat(ctx,force)
+      renderChatSide(ctx)
+    }
     else renderWelcome(ctx)
   } else if (screen==='jobs') showTasks($('#page'),ctx)
   else if (screen==='space') showSpace($('#page'),ctx)
@@ -176,6 +234,8 @@ function render(force=false,previous) {
   } else {
     const root = $('#page')
     const common = {data:state,selected,openChat,navigate,share}
+    if (screen==='progress') renderProgress(root,state,navigate)
+    if (screen==='channels') renderChannels(root,common)
     if (screen==='town') renderTown(root,{...common,act:payload=>mutate('town',{...payload,requestId:crypto.randomUUID()})})
     if (screen==='forum') {
       renderForum(root,{...common,postId:arriving && ctx.id,draft,act:payload=>mutate('forum',payload)})
@@ -186,8 +246,8 @@ function render(force=false,previous) {
         auto:enabled=>mutate('search-auto',{enabled})})
       if (arriving) root.querySelector('input[type=search]')?.focus()
     }
-    if (screen==='hive') renderHive(root,{...common,act:updateGroup,openGroup:id=>navigate('group',id),openAgent,connect:()=>navigate('links')})
-    if (screen==='group') renderGroup(root,{...common,groupId:ctx.id,act:updateGroup,back:()=>navigate('hive'),
+    if (screen==='hive') renderHive(root,{...common,act:updateGroup,openGroup:(id,task)=>navigate('group',id,task),openAgent,connect:()=>navigate('links')})
+    if (screen==='group') renderGroup(root,{...common,groupId:ctx.id,taskId:ctx.taskId,arriving,act:updateGroup,back:()=>navigate('hive'),
       sync:payload=>mutate('sync',payload)})
     if (['engines','links','external'].includes(screen)) renderSettings(root,screen,{...common,mutate,arriving,
       account:()=>connectionPanel(ctx)})
@@ -197,14 +257,16 @@ function render(force=false,previous) {
 function connection(online) {
   const label = $('#connection')
   label.classList.toggle('offline',!online)
-  label.textContent = online ? '服务已连接' : '正在重连'
+  label.textContent = online ? '小屋已连接' : '正在重连'
 }
-async function refresh(force=false) {
+async function refresh(force=false,choice) {
+  if (switching && choice!==switching) return
   const id = ++serial
-  const view = requestedView()
-  const {status,data} = await pollState(selected,view)
-  if (id!==serial || view!==requestedView()) return
-  if (status===404 && selected) { selected=undefined; return refresh(true) }
+  const view = choice ? 'desk' : requestedView()
+  const {status,data} = await pollState(choice ? choice.id : selected,view)
+  if (!state && data) await portraits.start(data.owner)
+  if (id!==serial || (!choice && view!==requestedView())) return
+  if (status===404 && selected && !choice) { selected=undefined; return refresh(true) }
   if (status===401) {
     locked=true
     $('#main').hidden=true
@@ -223,7 +285,13 @@ async function refresh(force=false) {
   const switchView=loadedView!==view
   loadedView=view
   if (before && before.owner!==data.owner) return location.reload()
-  data.residents = data.roles
+  // Commit a role and its conversation together. The old draft stays visible until then.
+  if (choice) {
+    drafts.set(selected,editor.value)
+    selected = choice.id
+    editor.value = drafts.get(selected) || ''
+  }
+  data.roles = data.residents = portraits.apply(data.roles)
   if (view==='hive') data.hive.events = data.hive.groups.flatMap(g=>g.messages.map(m=>({...m,groupId:g.id})))
   state=data
   selected ||= state.roles[0].id
@@ -244,20 +312,24 @@ async function refresh(force=false) {
     if (completed && !state.jobs.some(j=>j.round===completed.round && ongoing(j)))
       toast('共居空间有新回复，点「共居空间」查看。')
   }
+  const receipts = []
   for (const item of state.alerts) {
     if (item.id <= last) continue
     if (item.role!==selected || screen!=='chat') unread.add(item.role)
-    if (item.from==='notice' && (screen!=='chat' || item.role!==selected)) {
-      const name = state.roles.find(r=>r.id===item.role).name
-      toast(name + ' · ' + item.text.split('\n')[0].slice(0,56))
-    }
+    if (item.from==='notice' && (screen!=='chat' || item.role!==selected)) receipts.push(item.role)
   }
+  if (receipts.length) {
+    const names = state.roles.filter(r=>receipts.includes(r.id)).map(r=>r.name)
+    const who = names.length>2 ? names[0]+' 等 '+names.length+' 位角色' : names.join('、')
+    toast(who+' 有 '+receipts.length+' 条新进展',screen==='progress' ? null : ()=>navigate('progress'))
+  }
+  if (choice) return true
   if (switchView) return openRoute()
   render(force,before)
 }
 async function send(text,local=false) {
   const role = selected
-  if (!text.trim() || pending.has(role)) return
+  if (switching || !text.trim() || pending.has(role)) return
   const target = local ? '' : model.value
   const direct = !local && !!model.selectedOptions[0]?.dataset.direct
   if (!local) editor.value=''
@@ -267,8 +339,9 @@ async function send(text,local=false) {
     await request('chat',{role,text,model:target,direct})
   } catch(error) {
     if (role===selected && !editor.value) editor.value=text
-    else if (!drafts.get(role)) drafts.set(role,text)
-    toast('发送失败，已保留草稿。' + error.message)
+    else if (role!==selected && !drafts.get(role)) drafts.set(role,text)
+    else failed.set(role,[...(failed.get(role) || []),text])
+    toast('未确认送达，原文已保留在本次会话。' + error.message)
   } finally {
     pending.delete(role)
     if (role===selected && screen==='chat') render(true)
@@ -276,6 +349,7 @@ async function send(text,local=false) {
   }
 }
 async function createTask(kind,actionName) {
+  if (switching) return
   const target = model.value
   const role = selected
   const local = state.devices.find(d=>d.id==='local')
@@ -334,23 +408,20 @@ $('#findRole').onclick=()=>{
   if (!input.hidden) input.focus()
 }
 $('#roleSearch').oninput=renderRoles
-$('#openPet').onclick=()=>window.open('/pet?role='+encodeURIComponent(selected),'bothouse-pet','popup,width=384,height=594')
+let petWindow
+$('#openPet').onclick=()=>{
+  if (petWindow && !petWindow.closed) {
+    petWindow.postMessage({type:'bothouse:pet-role',role:selected,owner:state.owner},location.origin)
+    petWindow.focus()
+    return
+  }
+  petWindow=window.open('/pet?role='+encodeURIComponent(selected),'bothouse-pet','popup,width=384,height=594')
+}
 $('#openStage').onclick=()=>stage(state.stageId,state.roles,selected)
 $('#settingsButton').onclick=()=>connectionPanel(context())
 $('#topSearch').onclick=()=>navigate('search')
-function theme(dark) {
-  document.documentElement.dataset.theme=dark?'dark':'light'
-  const label=dark?'浅色模式':'深色模式'
-  $('#theme').title=label
-  $('#theme').setAttribute('aria-label',label)
-  $('#theme').replaceChildren(icon(dark?'sun':'moon'))
-}
-theme(localStorage.getItem('bh-theme')==='dark')
-$('#theme').onclick=()=>{
-  const dark = document.documentElement.dataset.theme!=='dark'
-  theme(dark)
-  localStorage.setItem('bh-theme',dark?'dark':'light')
-}
+$('#progressButton').onclick=()=>navigate('progress')
+setupAppearance(portraits,()=>({owner:state.owner,selected,roles:state.roles}))
 $('#openMenu').onclick=()=>$('#main').classList.add('show-menu')
 $('#scrim').onclick=()=>$('#main').classList.remove('show-menu')
 $('#sidebar').onclick=e=>{ if (e.target.closest('a')) $('#main').classList.remove('show-menu') }
