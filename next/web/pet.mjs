@@ -415,8 +415,17 @@ function mount() {
     pollState = createStatePoll(fetch, 'pet')
     refresh()
   }
-  window.addEventListener('message', ({ origin, data }) => {
-    if (origin !== location.origin || data?.type !== 'bothouse:pet-role' || !state || data.owner !== state.owner) return
+  function resetSession(id) {
+    // Hide the old conversation while the new page loads, including when it lives in PiP.
+    main.hidden = true
+    reader.stop()
+    floating?.close()
+    location.replace('?role=' + encodeURIComponent(id))
+  }
+  window.addEventListener('message', ({ origin, data, isTrusted }) => {
+    if (!isTrusted || origin !== location.origin || data?.type !== 'bothouse:pet-role' || !state) return
+    // Only the server can establish which account is logged in.
+    if (data.owner !== state.owner) return resetSession(data.role)
     selectRole(data.role)
   })
 
@@ -480,9 +489,7 @@ function mount() {
     }
     // A changed account may no longer have the selected custom role.
     if (state && (status === 401 || status === 404 || (data && state.owner !== data.owner))) {
-      reader.stop()
-      floating?.close()
-      return location.reload()
+      return resetSession(role.id)
     }
     timer = setTimeout(refresh, 2000)
     if (status === 304 && state) {
