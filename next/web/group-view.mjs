@@ -163,10 +163,12 @@ function createView(root, groupId) {
   const chat = el('section', 'g-chat', log, recent)
   const dialog = el('dialog', 'g-dialog')
   const groupHash = '#group/' + groupId
+  let taskHash
   dialog.onclose = () => {
-    // A close event may arrive after another task has already opened.
-    if (!dialog.open && page.isConnected && location.hash.startsWith(groupHash + '/'))
-      history.replaceState(history.state, '', groupHash)
+    // A new destination may already be in the address bar before hashchange.
+    if (dialog.open || !page.isConnected) return
+    if (location.hash === taskHash) history.replaceState(history.state, '', groupHash)
+    taskHash = undefined
   }
   const notice = el('div', 'g-toast')
   notice.setAttribute('role', 'status')
@@ -535,8 +537,8 @@ function createView(root, groupId) {
       el('p', '', eventText(m, task))))
     show(task.title, view)
     inspecting = task.id
-    const hash = groupHash + '/' + encodeURIComponent(task.id)
-    if (location.hash !== hash) history.replaceState(history.state, '', hash)
+    taskHash = groupHash + '/' + encodeURIComponent(task.id)
+    if (location.hash !== taskHash) history.replaceState(history.state, '', taskHash)
   }
   function badge(task) {
     if (task.status === 'done') return el('span', 'g-badge g-done', states.done,

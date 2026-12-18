@@ -88,7 +88,15 @@ test('group links find the requested task once, keep history and surface pending
   await opened(titles.at(-1))
   await page.goForward()
   await opened(titles[0])
-  await button('关闭').click()
+  // Navigate before the browser delivers the asynchronous close event.
+  // A late close must not rewrite the destination selected by the user.
+  const nextLink = url + '/next'
+  await dialog.evaluate((node,link)=>new Promise(resolve=>{
+    node.addEventListener('close',()=>resolve(),{once:true})
+    node.close()
+    history.pushState(null,'',link)
+  }),nextLink)
+  assert.equal(page.url(),nextLink)
   await visibleRow(titles[0])
   await page.goto(url + '/missing')
   await view.getByText(/找不到这项任务/).waitFor()
