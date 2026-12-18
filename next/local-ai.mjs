@@ -189,11 +189,11 @@ export async function launchLocalAI(args, {
   } })
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535)
     throw new Error('请用 --port 指定 0 到 65535 的整数端口。')
-  if (process.platform !== 'win32' || process.arch !== 'x64')
-    throw new Error('本机 AI 快捷入口需要 Windows x64 和 64 位 Node.js。')
   const port = Number(values.port)
   if (values.tour && (!values.duo || values.data !== undefined))
     throw new Error('示例空间仅使用双模型和临时数据，不能指定已有的资料库。')
+  if (process.platform !== 'win32' || process.arch !== 'x64')
+    throw new Error('本机 AI 快捷入口需要 Windows x64 和 64 位 Node.js。')
   const data = values.tour ? undefined : resolve(values.data ?? join(root, 'house'))
   const running = []
   let house, closing
