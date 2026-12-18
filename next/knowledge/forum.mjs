@@ -241,6 +241,22 @@ export function createForum(db, now = Date.now) {
       for (const { body } of privateRows.iterate(owner, owner, owner)) if (matches(body)) return true
       return false
     },
+    // “白沙湾集合在哪” and “白沙湾碰头地点在哪” can name the same
+    // meeting. An explicit field in this topic's history is required before
+    // treating a different label as a synonym. Never return the old value.
+    meetingTopic(owner, question, context) {
+      if (!/哪|何处|什么|[吗呢?]$/.test(question)) return
+      const place = question.match(/^(?:请问\s*)?(.{0,64}?)的?(集合地?点|集合地址|碰头地点|集合)((?:是|在|改到)?(?:哪[里儿]?|何处|什么(?:地方)?)?了?|(?:还是|还在|是不是).{1,48})[吗呢]?\??$/)
+      if (!place || (place[2] === '集合' && !place[3])) return
+      const subject = place[1].trim()
+      const topic = subject ? this.matchTopic(owner, subject + '集合') : context
+      if (!topic) return
+      const name = normalize(topic)
+      if (subject && name !== subject && name !== subject + '集合') return
+      for (const row of byTopic.iterate(owner, name, '集合地点')) {
+        if (labelled(name, row.text)?.name === '集合地点') return topic
+      }
+    },
     // Resolve a place check by intent. Only a named topic can use a bare
     // former value as a field hint, never as evidence for the model.
     claimField(owner, topic, question) {
@@ -252,9 +268,6 @@ export function createForum(db, now = Date.now) {
       const named = subject.startsWith(name)
       const rest = named ? subject.slice(name.length).trim().replace(/^的/, '') : subject
       if (/^(?:我们|咱们)?(?:还?是|是不是|还|确定|约)?在.{1,48}(?:集合|碰头|见面|见)$/.test(rest)) return '集合地点'
-      // Without a forum label, keep the document's literal field (e.g. 集合点).
-      if (/^(?:集合地?点|集合地址|碰头地点)(?:是|在|改到)?(?:哪[里儿]?|何处)?了?$/.test(rest) &&
-          byTopic.get(owner, name, '集合地点')) return '集合地点'
       const value = rest.replace(/^(?:还?是)?在/, '').trim()
       if (!named || !value || fieldPattern.test(value) || /^(?:还?是|是不是|还在)/.test(value)) return
       return this.fieldForValue(owner, name, value)

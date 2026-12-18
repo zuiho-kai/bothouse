@@ -248,6 +248,8 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       return privateLookup(name ? name + ' ' + key : key, name)
     }
     const subjectName = topic ?? previous?.topic
+    const venue = forum?.meetingTopic?.(owner, normalized, subjectName)
+    if (venue) return privateLookup(venue + ' 集合地点', venue)
     const claimField = subjectName && forum?.claimField?.(owner, subjectName, normalized)
     if (claimField) return privateLookup(subjectName + ' ' + claimField, subjectName)
     if (topic) {
