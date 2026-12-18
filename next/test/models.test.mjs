@@ -120,6 +120,18 @@ test('chat allows a local model without a key and keeps provider errors private'
   assert.deepEqual(auth, [undefined, undefined, undefined])
 })
 
+test('a capped answer reports its partial text without passing it off as a complete receipt', async t => {
+  let request
+  const config = await localChat(t, async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    request = JSON.parse(body)
+    res.end(JSON.stringify({ choices: [{ finish_reason:'length', message:{content:'只写到第一段'} }] }))
+  })
+  await assert.rejects(generate({...config, maxTokens:384}, turn), /长度上限.*片段[\s\S]*只写到第一段/)
+  assert.equal(request.max_tokens, 384)
+})
+
 test('chat timeout also covers the response body', async t => {
   const config = await localChat(t, (req, res) => res.write('{'))
   await assert.rejects(generate({ ...config, timeoutMs: 100 }, turn), { name: 'TimeoutError' })

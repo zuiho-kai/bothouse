@@ -90,13 +90,13 @@ function runCli({ command, args = [], cwd, activityName, activityFormat }, messa
   })
 }
 
-async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey }, messages, signal, onActivity) {
+async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey, maxTokens }, messages, signal, onActivity) {
   if (!baseUrl || !model) throw new Error('请设置模型的 baseUrl 和 model')
   const key = sessionKey ? sessionKey() : apiKeyEnv && process.env[apiKeyEnv]
   if (apiKeyEnv && !key) throw new Error('模型密钥环境变量未设置')
   const headers = { 'Content-Type': 'application/json' }
   const anthropic = type === 'anthropic'
-  const payload = { model, messages }
+  const payload = { model, messages, max_tokens:maxTokens }
   if (anthropic) {
     if (!key) throw new Error('Claude 需要 API 密钥')
     headers['anthropic-version'] = '2023-06-01'
@@ -134,7 +134,10 @@ async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey }, messages, s
   const content = anthropic
     ? Array.isArray(data?.content) && data.content.filter(part => part?.type === 'text').map(part => part.text).join('\n')
     : data?.choices?.[0]?.message?.content
-  return key && typeof content === 'string' ? content.replaceAll(key, '[已隐藏]') : content
+  const text = key && typeof content === 'string' ? content.replaceAll(key, '[已隐藏]') : content
+  if (anthropic ? data?.stop_reason === 'max_tokens' : data?.choices?.[0]?.finish_reason === 'length')
+    throw new Error('模型回复达到长度上限，仅收到以下片段。\n' + (text || ''))
+  return text
 }
 
 export async function generate(config, input, onActivity) {

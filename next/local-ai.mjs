@@ -160,7 +160,8 @@ async function runModel(bin, { name, alias, file, args = [] }, signal) {
     if (!response.ok || !(await response.json()).data.some(m => m.id === alias))
       throw new Error('模型服务未返回预期的 ' + name + ' 模型。')
     process.env[apiKeyEnv] = key
-    return { name, config: { type: 'chat', model: alias, baseUrl, apiKeyEnv }, close, ended, pid: child.pid }
+    // Both bundled CPU models can otherwise repeat an answer up to the full context window.
+    return { name, config: { type: 'chat', model: alias, baseUrl, apiKeyEnv, maxTokens:384 }, close, ended, pid: child.pid }
   } catch (error) {
     await close()
     throw error
