@@ -161,6 +161,29 @@ func TestWorkspaceDelegatedPermissionWireChain(t *testing.T) {
 					notice = strings.ReplaceAll(notice, "<@102>", "<@&role-102>")
 					notice = strings.ReplaceAll(notice, "<@103>", "<@&role-103> <@&role-104>")
 				}
+				// In this in-process fixture a mistaken wake reaches the fake session in well under
+				// 150ms; the wait is not modelling a Discord or network timing guarantee.
+				const quietWait = 150 * time.Millisecond
+				mentionPrefix := "<@102> <@103>"
+				if roleMention {
+					mentionPrefix = "<@&role-102> <@&role-103>"
+				}
+				fencedNotice := mentionPrefix + " ````text\n" + notice + "\n````"
+				for _, delegate := range []string{"102", "103"} {
+					receivePermissionWireMessage(platforms[delegate].wire, "fenced-notice-"+delegate, "101", fencedNotice)
+					hint := false
+					deadline := time.After(2 * time.Second)
+					for !hint {
+						select {
+						case prompt := <-sessions[delegate].prompts:
+							t.Fatalf("fenced permission copy woke %s: %s", delegate, prompt)
+						case text := <-platforms[delegate].out:
+							hint = strings.Contains(text, "listen-only")
+						case <-deadline:
+							t.Fatal("fenced permission copy erased the ordinary non-owner hint")
+						}
+					}
+				}
 				for _, delegate := range []string{"102", "103"} {
 					receivePermissionWireMessage(platforms[delegate].wire, "notice-"+delegate, "101", notice)
 					arrived := false
@@ -181,9 +204,6 @@ func TestWorkspaceDelegatedPermissionWireChain(t *testing.T) {
 						}
 					}
 				}
-				// In this in-process fixture a mistaken wake reaches the fake session in well under
-				// 150ms; the wait is not modelling a Discord or network timing guarantee.
-				const quietWait = 150 * time.Millisecond
 				assertQuiet := func(target, stage string) {
 					t.Helper()
 					select {

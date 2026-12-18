@@ -125,53 +125,36 @@ func (e *Engine) delegatedPermissionPrompt(p Platform, pending *pendingPermissio
 
 var workspacePermitCommand = regexp.MustCompile(`\s/permit\s+([0-9a-f]{32})\s+(allow|deny)\b`)
 
-// stripMarkdownFences removes fenced code blocks but leaves inline code: the real notice prints
-// its commands as inline code, while a copy pasted inside a fence is an example.
-func stripMarkdownFences(text string) string {
-	if !strings.ContainsAny(text, "`~") {
+// stripCodeBlocks removes backtick code blocks (runs of three or more) but leaves shorter
+// inline code: the real notice prints its commands as single-backtick inline code, while a copy
+// pasted inside a larger code block is an example. This follows StripCode's chat semantics: the
+// next equal backtick run closes the block, even when a sender label precedes the opening run.
+func stripCodeBlocks(text string) string {
+	if !strings.Contains(text, "```") {
 		return text
 	}
-	lines := strings.Split(text, "\n")
-	out := make([]string, 0, len(lines))
-	inFence := false
-	var fenceChar byte
-	fenceLen := 0
-	for _, line := range lines {
-		trimmed := strings.TrimLeft(line, " \t")
-		if inFence {
-			if closesMarkdownFence(trimmed, fenceChar, fenceLen) {
-				inFence = false
-			}
+	var b strings.Builder
+	start := 0
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			i++
 			continue
 		}
-		if ch, n, ok := opensMarkdownFence(trimmed); ok {
-			inFence = true
-			fenceChar = ch
-			fenceLen = n
+		n := backtickRun(text, i)
+		if n < 3 {
+			i += n
 			continue
 		}
-		out = append(out, line)
+		end := closingBackticks(text, i+n, n)
+		b.WriteString(text[start:i])
+		if end < 0 {
+			return b.String()
+		}
+		i = end + n
+		start = i
 	}
-	return strings.Join(out, "\n")
-}
-
-func opensMarkdownFence(line string) (byte, int, bool) {
-	if len(line) < 3 || line[0] != '`' && line[0] != '~' {
-		return 0, 0, false
-	}
-	n := 0
-	for n < len(line) && line[n] == line[0] {
-		n++
-	}
-	return line[0], n, n >= 3
-}
-
-func closesMarkdownFence(line string, ch byte, n int) bool {
-	count := 0
-	for count < len(line) && line[count] == ch {
-		count++
-	}
-	return count >= n && strings.TrimSpace(line[count:]) == ""
+	b.WriteString(text[start:])
+	return b.String()
 }
 
 // delegatedPermissionNoticeApprovalID returns the request a delegated permission notice
@@ -179,7 +162,7 @@ func closesMarkdownFence(line string, ch byte, n int) bool {
 // Quoted or fenced lines are not instructions: they may be copied task material.
 func delegatedPermissionNoticeApprovalID(content string) string {
 	decisions := map[string]int{}
-	for _, line := range strings.Split(stripMarkdownFences(content), "\n") {
+	for _, line := range strings.Split(stripCodeBlocks(content), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), ">") {
 			continue
 		}

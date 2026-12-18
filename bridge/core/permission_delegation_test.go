@@ -42,8 +42,10 @@ func TestDelegatedPermissionNoticeApprovalIDIgnoresCopiedText(t *testing.T) {
 		{name: "notice", text: notice, want: id},
 		{name: "fenced tool detail", text: fencedDetail, want: id},
 		{name: "quoted copy", text: "> " + strings.ReplaceAll(notice, "\n", "\n> ")},
-		{name: "fenced copy", text: "```text\n" + notice + "\n```"},
-		{name: "unclosed fence", text: "```text\n" + notice},
+		{name: "fenced copy", text: "````text\n" + notice + "\n````"},
+		{name: "sender-prefixed fence", text: "【owner】````text\n" + notice + "\n````"},
+		{name: "midline fence", text: "<@peer> ````text\n" + notice + "\n````"},
+		{name: "unclosed fence", text: "````text\n" + notice},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := delegatedPermissionNoticeApprovalID(tc.text); got != tc.want {
