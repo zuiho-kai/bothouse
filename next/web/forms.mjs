@@ -166,7 +166,9 @@ export function assignment(state, role, done, initial = {}) {
   const kindField = field('想做什么', 'select')
   const action = field('设备允许的动作', 'select')
   const checks = el('div')
-  fields.append(checks)
+  const capability = el('p')
+  capability.setAttribute('role', 'status')
+  fields.append(checks, capability)
   const text = field('内容', 'textarea', initial.text || '')
   const duties = el('div', undefined, 'duties')
   fields.append(duties)
@@ -198,20 +200,25 @@ export function assignment(state, role, done, initial = {}) {
       model: '所选模型会分别收到这段内容，不会附加聊天记录。',
       group: '为 2 至 4 个模型填写分工，留空表示不参与。最后由指定模型汇总结果和分歧。',
     }[k]
-    cost()
+    preview()
   }
-  function cost() {
+  function preview() {
     const k = kindField.value
     const calls = k === 'group' ? [...assigned().map(([name]) => name), lead.value]
       : k === 'model' ? checked().map(name => device.value === 'local' ? name : device.value + '/' + name) : []
+    // Presets report a protocol, user connections report their API provider.
+    const textOnly = (state.engines?.models ?? []).filter(m => calls.includes(m.name) &&
+      (m.local || m.provider === 'chat' || state.engines.providers?.some(p => p.id === m.provider)))
+    capability.textContent = textOnly.length ? textOnly.map(m => m.name).join('、') + ' 仅返回文本，无法操作本机文件或运行测试。' : ''
+    capability.hidden = !textOnly.length
     price.textContent = modelCost(state, calls)
     price.hidden = !calls.length
     $('#confirm').disabled = !k
     $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + calls.length + ' 次调用' : '开始执行'
   }
-  duties.oninput = cost
-  lead.onchange = cost
-  checks.onchange = cost
+  duties.oninput = preview
+  lead.onchange = preview
+  checks.onchange = preview
   function changeDevice() {
     const d = state.devices.find(entry => entry.id === device.value)
     const kinds = [['','请选择任务类型'],['inventory','盘点工作目录']]
