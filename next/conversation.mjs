@@ -1,5 +1,6 @@
 import { field, UserError } from './input.mjs'
 import { briefReply } from './home.mjs'
+import { createDelegation, delegationTools } from './delegation.mjs'
 import { compactFactHistory, pendingFacts } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { progressQuestion, workCommand } from './work/commands.mjs'
@@ -11,6 +12,7 @@ import { meetingFollowUp, refersToReply, transforming } from './knowledge/lookup
 
 export function createConversation({ home, memory, work, answerLookup, town, hive, generate, now = Date.now }) {
   const localTopics = new Map()
+  const delegation = createDelegation({work,hive,now})
   function remember(owner, role, input, source) {
     home.role(owner, role)
     const saved = memory.put(owner, role, {
@@ -34,7 +36,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
     return home.record(owner, role, 'tea', text)
   }
 
-  async function receive({ owner, role, text: raw, source, id, model, signal, direct, engine, devices }) {
+  async function receive({ owner, role, text: raw, source, id, model, signal, direct, engine, devices, models }) {
     const trimmed = field(raw, '消息', source.platform === 'telegram' ? 4096 : 4000)
     const text = direct ? raw : trimmed
     const actor = home.role(owner, role)
@@ -66,11 +68,21 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
 
     try {
       if (direct) return answer(await generate(model, { text, signal }), { engine })
+      const turn = {owner,role,source,engine,models}
+      function dispatch(result) {
+        trace = result.trace
+        group = result.group
+        task = result.task
+        return answer(result.reply)
+      }
+      const decision = delegation.decide(turn,text)
+      if (decision) return dispatch(decision)
+      const smart = !text.startsWith('/') && model?.supportsTools===true && ['chat','anthropic'].includes(model.type)
       const rewrite = transforming.test(text)
-      const question = progressQuestion(text)
-      const assignments = question ? hiveProgress(hive.snapshot(owner,'hive')) : ''
-      const stop = /^(?:先)?别继续了[。！!]?$/u.test(text)
-      if (!rewrite && !text.startsWith('/')) {
+      const progress = ()=>hiveProgress(hive.snapshot(owner,'hive'))
+      const assignments = !smart && progressQuestion(text) ? progress() : ''
+      const stop = !smart && /^(?:先)?别继续了[。！!]?$/u.test(text)
+      if (!smart && !rewrite && !text.startsWith('/')) {
         const query = stop ? '暂停' : question==='done' && !assignments ? '有结果了吗？' : text
         const routed = await hive.speak(owner,role,query,source)
         if (routed) {
@@ -78,7 +90,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
           return answer(routed.reply)
         }
       }
-      const response = workCommand(work, { owner, role, source, text, assignments, stop, engine, devices,
+      const response = !smart && workCommand(work, { owner, role, source, text, assignments, stop, engine, devices,
         previous:()=>home.messages(owner,role).filter(m=>m.id<message && m.from!=='notice').slice(-2),
         onTask:({id,revision})=>{ task={id,revision} },
         onUnassigned:()=>{ trace={mode:'unassigned', questionId:message, pieces:[]} },
@@ -159,15 +171,29 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       const previous = standalone ? [] : compactFactHistory(home.history(owner, role))
       const epoch = home.epoch(owner, role)
       const facts = pendingFacts(used,previous)
-      const reply = await generate(model, { persona, text, history: previous, facts, signal })
+      const offered = smart && new Map(models)
+      const tools = smart ? delegationTools(engine,[...offered.keys()]) : undefined
+      const reply = await generate(model, { persona, text, history: previous, facts, signal, ...(smart && {tools}) })
       if (home.epoch(owner, role) !== epoch) {
         used = []
         return answer('刚才的约定已经变了，我已丢弃基于旧约定生成的回复。')
       }
+      if (smart && typeof reply!=='string') {
+        if (reply?.tool==='get_progress') return answer(workCommand(work,{
+          owner,role,source,text:'/进度',assignments:progress(),
+        },now))
+        if (reply?.tool!=='propose_work') return answer('模型未提供可用的提议。本轮未派工。')
+        try {
+          return dispatch(delegation.suggest({...turn,models:offered},reply.args))
+        } catch (error) {
+          if (!(error instanceof UserError)) throw error
+          return answer('本轮未派工。'+error.message)
+        }
+      }
       if (used.length) trace = {mode:'model',engine,pieces:used.map(f=>({
         source:'fact',fact:f.key,version:f.version,sent:facts.includes(f),reused:!facts.includes(f),
       }))}
-      return answer(reply, { context: true, engine })
+      return answer(smart ? reply+'\n\n本轮未派工。' : reply, { context: true, engine })
     } catch (error) {
       if (signal?.aborted) throw error
       return answer(error instanceof UserError ? error.message : '这次没有拿到回复。' + error.message)

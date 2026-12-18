@@ -86,7 +86,7 @@ export async function compose(db, config = {}, {
     if (body.direct && !name) throw new UserError('请先选择模型')
     return conversation.receive({
       owner, role:body.role, text:body.text, source, id, signal, direct:body.direct,
-      engine:name, model:name ? profile.chatModels.get(name) : null, devices:()=>capabilities(profile),
+      engine:name, model:name ? profile.chatModels.get(name) : null, models:profile.chatModels, devices:()=>capabilities(profile),
     })
   }
 

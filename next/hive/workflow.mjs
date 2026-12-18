@@ -8,7 +8,7 @@ export function assignment(input, agents) {
   const { lead = members[0], duties } = workflow ?? input
   if (!members.includes(lead)) throw new UserError('负责人必须是本群成员。')
   const spec = { lead }
-  if (mode === 'split' && (duties !== undefined || workflow)) {
+  if (mode === 'split' && (duties !== undefined || workflow) || mode === 'proposals' && duties !== undefined) {
     if (!duties || Array.isArray(duties) || typeof duties !== 'object' ||
         Object.keys(duties).some(id=>!members.includes(id)) ||
         members.some(id=>id!==lead && !Object.hasOwn(duties,id)) || Object.keys(duties).length < 2)
@@ -20,7 +20,7 @@ export function assignment(input, agents) {
     throw new UserError('按目标验收只支持模型成员的分工、独立方案或审阅。')
   const count = mode==='review' ? members.length : Object.keys(spec.duties ?? members).length + 1
   const limit = executionLimit(workflow.limit,count)
-  return { ...input, ...spec, workflow:{ ...spec, criteria:field(workflow.criteria,'验收标准',2000), limit } }
+  return { ...input, duties:undefined, ...spec, workflow:{ ...spec, criteria:field(workflow.criteria,'验收标准',2000), limit } }
 }
 
 function executionLimit(value,min) {

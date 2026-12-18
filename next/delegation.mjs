@@ -1,0 +1,111 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { field, UserError } from './input.mjs'
+import { assignment } from './hive/workflow.mjs'
+
+export function delegationTools(engine, names) {
+  const model = { type:'string', enum:names }
+  return [{
+    name:'propose_work',
+    description:'仅当用户本轮明确要求后台执行、稍后回报或多位模型协作时提议。直接问答、引用、举例、翻译指令、讨论、取消或否定不派工。缺少明确的成员或职责时直接询问。提议需本人确认，不表示已执行。',
+    parameters:{type:'object',additionalProperties:false,required:['mode','goal','lead'],properties:{
+      mode:{type:'string',enum:['single','review','split','proposals'],description:'单人后台、先写后审、分别分工再汇总、各自提案再汇总。普通后台任务用 single。'},
+      goal:{type:'string',description:'完整交付要求，保留用户提供的数据、格式和限制。'},
+      lead:{...model,description:'单人执行者（未指定时用 '+engine+'）、初稿作者或汇总者。点名的模型不存在时不要另选。'},
+      assignments:{type:'array',description:'single 省略。review 只列复核者。split 列每名分项执行者和具体职责，纯汇总者不列。proposals 列独立提案者。',
+        items:{type:'object',additionalProperties:false,required:['model'],properties:{model,duty:{type:'string'}}}},
+      criteria:{type:'string',description:'多人协作必填。根据用户要求写可核验的交付标准。'},
+      limit:{type:'integer',minimum:1,description:'仅在用户指定执行次数上限时填入，含复核和汇总。'},
+    }},
+  },{
+    name:'get_progress',description:'查询本人实际任务进度，不能创建、取消或修改任务。',
+    parameters:{type:'object',properties:{},additionalProperties:false},
+  }]
+}
+
+function prepare(args, agents) {
+  const {mode,lead,assignments=[],criteria,limit}=args
+  const goal=field(args.goal,'目标')
+  const available=new Map(agents.filter(a=>a.kind==='model').map(a=>[a.model,a]))
+  if (!['single','review','split','proposals'].includes(mode) || !Array.isArray(assignments) ||
+      Object.keys(args).some(k=>!['mode','lead','goal','assignments','criteria','limit'].includes(k)))
+    throw new UserError('请重新说明工作方式、目标和执行人。')
+  const selected=[lead,...assignments.map(a=>a?.model)]
+  if (selected.some(name=>!available.has(name))) throw new UserError('请指定已连接的模型或设备上的模型全名。')
+  const lines=['目标 · '+goal]
+  if (mode==='single') {
+    if (assignments.length || limit!==undefined && (!Number.isInteger(limit) || limit<1))
+      throw new UserError('单人任务需要一位执行者和一次派发额度。')
+    lines.push('执行 · '+lead)
+    if (criteria!==undefined) lines.push('验收 · '+field(criteria,'验收标准',2000))
+    const text=field(criteria ? goal+'\n验收标准：'+criteria : goal,'任务')
+    return { lines, count:1, selected, request:{kind:'model',model:lead,text} }
+  }
+  const participants=assignments.map(a=>a.model)
+  if (participants.length < (mode==='review'?1:2) || new Set(participants).size!==participants.length ||
+      new Set(selected).size>16 || mode==='review' && participants.includes(lead))
+    throw new UserError('请分别指定不同的执行人。审阅需另选复核者，分工或提案至少需要两位贡献者。')
+  const ids=new Map(selected.map(name=>[name,available.get(name).id]))
+  const count=participants.length+1
+  const workflow={lead:ids.get(lead),criteria,limit:limit??count}
+  if (mode==='split' || mode==='proposals') workflow.duties={}
+  for (const item of assignments) {
+    const duty = mode==='review' ? '独立复核' : mode==='proposals' ? '独立提案' : field(item.duty,'具体分工',1000)
+    if (workflow.duties) workflow.duties[ids.get(item.model)]=duty
+    lines.push(item.model+' · '+duty)
+  }
+  if (mode==='review') lines.splice(1,0,lead+' · 完成初稿')
+  else lines.push(lead+' · 汇总交付')
+  const request=assignment({op:'create',goal,mode,members:[...ids.values()],workflow},
+    new Map(agents.map(a=>[a.id,a])))
+  lines.push('验收 · '+request.workflow.criteria)
+  return { lines, count, selected, request }
+}
+
+function route({owner,role,source:{platform,chatId,channelId,appId,botId}}) {
+  return JSON.stringify([owner,role,platform,chatId,channelId,appId,botId])
+}
+
+// Only the last proposal in the original conversation is actionable. A restart
+// deliberately forgets it. No binding, credentials or private route enter the tool schema.
+export function createDelegation({work,hive,now}) {
+  const pending=new Map()
+  function suggest(turn,args) {
+    const {owner,engine,models}=turn
+    const key=route(turn)
+    pending.delete(key)
+    const {lines,count,selected,request}=prepare(args,hive.registry.agents(owner).agents)
+    const bindings=new Map([engine,...selected].map(name=>[name,models.get(name)]))
+    const code=randomBytes(4).toString('hex')
+    const limit=request.workflow?.limit ?? 1
+    const reply=['待你确认，本轮未派工。',...lines,'本轮预计 '+count+' 次派发，上限 '+limit+' 次。',
+      '10 分钟内在这里回复 /确认 '+code+' 或 /放弃 '+code+'。'].join('\n')
+    pending.set(key,{code,expires:now()+600_000,bindings,request})
+    return {reply,trace:{mode:'proposal',code,pieces:[]}}
+  }
+  function decide(turn,text) {
+    const choice=text.match(/^\/(确认|放弃)(?:\s+([a-f0-9]{8}))?$/u)
+    if (!choice) return
+    const {owner,role,source,models}=turn
+    const [,action,code]=choice
+    if (!code) return {reply:'请在原对话中带上提议里的 8 位编号。本轮未派工。'}
+    const key=route(turn)
+    const item=pending.get(key)
+    const trace={mode:'expired',code,pieces:[]}
+    if (!item || item.code!==code)
+      return {trace,reply:'没有匹配的待确认提议。请核对原对话和最新编号。本轮未派工。'}
+    pending.delete(key)
+    if (item.expires<=now() || [...item.bindings].some(([name,model])=>models.get(name)!==model))
+      return {trace,reply:'提议已过期或模型连接已变更。请重新提出要求。本轮未派工。'}
+    trace.mode='resolved'
+    if (action==='放弃') return {trace,reply:'已放弃这份提议，本轮未派工。'}
+    const request=item.request
+    if (request.kind==='model') {
+      const {id,revision}=work.submit(owner,role,request,source,randomUUID())
+      return {trace,task:{id,revision},reply:request.model+' 已排队。编号 '+id.slice(0,8)+'。有结果会在这里告诉你。'}
+    }
+    const group=hive.change(owner,request,'user',role,source,true)
+    return {trace,group:group.id,reply:'已创建「'+group.title+'」，已派发 '+group.workflow.used+
+      ' 次，上限 '+group.workflow.limit+' 次。输入 /进度 查看进展，回执收齐后请在蜂巢验收。'}
+  }
+  return {suggest,decide}
+}

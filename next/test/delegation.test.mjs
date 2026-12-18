@@ -1,0 +1,189 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { compose } from '../app.mjs'
+import { createEngines } from '../adapters/engines.mjs'
+
+const propose = args => ({tool:'propose_work',args})
+const solo = propose({mode:'single',lead:'desk/blue',goal:'Sort 7, 3, 5.'})
+
+async function open(t) {
+  const db = new DatabaseSync(':memory:')
+  const outputs = [], turns = [], sent = []
+  const models = { music:{type:'chat',supportsTools:true}, story:{type:'anthropic',supportsTools:true} }
+  const devices = { desk:{token:crypto.randomUUID(),models:['blue','orange','green']} }
+  const users = { me:{models,defaultModel:'music',devices} }
+  const onebot = {url:'http://127.0.0.1',inboundToken:crypto.randomUUID(),
+    bindings:{1001:{owner:'me',role:'gpt'},1002:{owner:'me',role:'gpt'}}}
+  let at=Date.now(), n=0
+  const start = ()=>compose(db,{life:false,users,im:{onebot}},{
+    createEngines, now:()=>at,
+    generate(model,input){turns.push(input);return outputs.shift() ?? '模型说已完成'},
+    execute:assert.fail,
+    fetchImpl:async(url,{body})=>{
+      sent.push(JSON.parse(body))
+      return Response.json({status:'ok',retcode:0})
+    },
+  })
+  let app = await start()
+  t.after(async()=>{await app.stop();db.close()})
+  const chat=async(text,opts={})=>{
+    const body={role:'gpt',text,...opts}
+    await app.handle('me','chat',body)
+    return app.state('me',body.role).messages.at(-1)
+  }
+  const qq=async(text,user_id=1001,self_id=99)=>{
+    await app.onebot({post_type:'message',message_type:'private',message_id:++n,user_id,self_id,message:text})
+    return sent.at(-1).message
+  }
+  return { outputs, turns, chat, qq, sent, advance:ms=>{at+=ms}, restart:async()=>{await app.stop();app=await start()},
+    tools:supportsTools=>app.handle('me','engine',{op:'tools',name:'music',supportsTools}),
+    jobs:()=>db.prepare('SELECT model,id FROM work_jobs ORDER BY rowid').all(),
+    groups:()=>app.state('me','gpt','hive').hive.groups,
+    claim:()=>app.accept({owner:'me',device:'desk'},'claim',{}).job,
+    finish:(job,result)=>app.accept({owner:'me',device:'desk'},'finish',{id:job.id,revision:job.revision,result}) }
+}
+
+test('a single model turn can suggest work in any language but only its owner can release it once',async t=>{
+  const {outputs,turns,chat,jobs,claim}=await open(t)
+  outputs.push(solo)
+  const plan=await chat('Offload sorting 7, 3, 5 to blue on desk and let me know later.')
+  assert.equal(plan.trace?.mode,'proposal')
+  const {code}=plan.trace
+  assert.match(code,/^[a-f0-9]{8}$/)
+  assert.match(plan.text,/desk\/blue/)
+  assert.match(plan.text,/Sort 7, 3, 5/)
+  assert.ok(plan.text.includes('/确认 '+code))
+  assert.equal(turns.length,1)
+  assert.equal(turns[0].tools.filter(t=>t.name==='propose_work').length,1)
+  assert.doesNotMatch(JSON.stringify(turns),/token|inboundToken|workspace|1001/)
+  const command='/确认 '+code
+  assert.equal((await chat(command,{role:'claude'})).trace.mode,'expired')
+  assert.equal((await chat(command,{source:'pet'})).trace.mode,'expired')
+  assert.deepEqual(jobs(),[])
+  const ok=await chat(command,{model:''})
+  assert.equal(ok.trace.mode,'resolved')
+  assert.equal(ok.task.id,jobs()[0].id)
+  assert.match(ok.text,/已排队/)
+  await chat(command)
+  assert.equal(jobs().length,1)
+  assert.equal(turns.length,1)
+  const job=claim()
+  assert.equal(job.model,'blue')
+  assert.deepEqual(job.input,{text:'Sort 7, 3, 5.'})
+})
+
+test('a quoted order, negation and untrusted model prose cannot run work, direct and commands stay separate',async t=>{
+  const {outputs,turns,chat,groups,jobs}=await open(t)
+  for (const text of ['请在后台把这份清单整理好。','开群，让 blue 写登录页，再让 orange 审阅','请把“做好了叫我”翻译成英文']) {
+    const reply=await chat(text)
+    assert.match(reply.text,/本轮未派工/)
+    assert.ok(turns.at(-1).tools)
+  }
+  assert.equal(turns.length,3)
+  assert.deepEqual(groups(),[])
+  assert.deepEqual(jobs(),[])
+  outputs.push('直达回复')
+  assert.equal((await chat('  /确认 12345678 ',{direct:true})).text,'直达回复')
+  assert.equal(turns.at(-1).text,'  /确认 12345678 ')
+  assert.equal(turns.at(-1).tools,undefined)
+  await chat('/后台 desk/blue 只做这一次')
+  assert.equal(jobs().length,1)
+  outputs.push({tool:'get_progress',args:{}})
+  const progress=await chat('Where are we?')
+  assert.ok(progress.text.includes(jobs()[0].id.slice(0,8)))
+  assert.equal(turns.length,5)
+})
+
+test('discard, timeout, replacement, model changes and process restart invalidate a pending offer',async t=>{
+  const {outputs,chat,jobs,advance,restart,tools}=await open(t)
+  async function offer(){
+    outputs.push(solo)
+    return (await chat('请在后台排序')).trace.code
+  }
+  const old=await offer(), current=await offer()
+  assert.equal((await chat('/确认 '+old)).trace.mode,'expired')
+  assert.equal((await chat('/放弃 '+current)).trace.mode,'resolved')
+  assert.equal((await chat('/确认 '+current)).trace.mode,'expired')
+  const expired=await offer()
+  advance(11*60*1000)
+  assert.equal((await chat('/确认 '+expired)).trace.mode,'expired')
+  const removed=await offer()
+  await tools(false)
+  await tools(true)
+  assert.equal((await chat('/确认 '+removed)).trace.mode,'expired')
+  const lost=await offer()
+  await restart()
+  assert.equal((await chat('/确认 '+lost)).trace.mode,'expired')
+  assert.deepEqual(jobs(),[])
+})
+
+test('a proposal belongs to one original IM peer and bot and only their receipt goes back',async t=>{
+  const {outputs,qq,chat,jobs,claim,finish,sent}=await open(t)
+  outputs.push(solo)
+  const plan=await qq('Please offload the sort.')
+  const command=plan.match(/\/确认 [a-f0-9]{8}/)?.[0]
+  assert.ok(command)
+  assert.equal((await chat(command)).trace.mode,'expired')
+  await qq(command,1002)
+  await qq(command,1001,88)
+  assert.deepEqual(jobs(),[])
+  await qq(command)
+  assert.equal(jobs().length,1)
+  finish(claim(),'3 5 7')
+  assert.equal(sent.at(-1).user_id,1001)
+  assert.match(sent.at(-1).message,/3 5 7/)
+  assert.equal(sent.filter(s=>s.message.includes('3 5 7')).length,1)
+})
+
+test('review and split pass explicit responsibility, criteria and limit to the existing queue',async t=>{
+  const {outputs,chat,groups,claim,finish,jobs}=await open(t)
+  const preview=async(args,text)=>{
+    outputs.push(propose(args))
+    const plan=await chat(text,{model:'story'})
+    assert.equal(plan.trace?.mode,'proposal',plan.text)
+    const created=await chat('/确认 '+plan.trace.code)
+    assert.ok(groups().some(g=>g.id===created.group))
+    return plan.text
+  }
+  const review=await preview({mode:'review',goal:'交付通知',criteria:'含闭店时间',limit:2,
+    lead:'desk/blue',assignments:[{model:'desk/orange'}]},'先说审稿人 orange，再说作者 blue。两人协作。')
+  assert.match(review,/desk\/blue/)
+  assert.match(review,/desk\/orange/)
+  assert.match(review,/含闭店时间/)
+  assert.match(review,/2 次/)
+  const draft=claim()
+  assert.equal(draft.model,'blue')
+  assert.equal(claim(),null)
+  finish(draft,'周五 17 点闭店')
+  const check=claim()
+  assert.equal(check.model,'orange')
+  finish(check,'收到')
+  assert.equal(groups()[0].workflow.used,2)
+  assert.equal(groups()[0].workflow.verdict,undefined)
+  await preview({mode:'split',goal:'报告',lead:'desk/green',criteria:'包含两项数据',
+    assignments:[{model:'desk/blue',duty:'核对票价'},{model:'desk/orange',duty:'核对车次'}]},'分头比对，最后交给 green 汇总')
+  const a=claim(),b=claim()
+  assert.equal(claim(),null)
+  assert.match(a.input.text,/核对票价/)
+  assert.match(b.input.text,/核对车次/)
+  finish(a,'60 元')
+  finish(b,'D82')
+  assert.equal(claim().model,'green')
+  assert.equal(jobs().length,5)
+})
+
+test('unavailable models, missing roles, over-budget plans and grants cannot become offers',async t=>{
+  const {outputs,chat,groups,jobs}=await open(t)
+  const base={mode:'split',goal:'整理行程',lead:'desk/green',criteria:'给出依据',
+    assignments:[{model:'desk/blue',duty:'查票价'},{model:'desk/orange',duty:'查车次'}]}
+  for (const patch of [{limit:2},{lead:'ghost'},{lead:undefined},{assignments:[]},{criteria:''},{edit:true},
+    {workspace:'any'},{assignments:[base.assignments[0],base.assignments[0]]},{assignments:[{},{}]}]){
+    outputs.push(propose({...base,...patch}))
+    const response=await chat('整理行程')
+    assert.notEqual(response.trace?.mode,'proposal')
+    assert.match(response.text,/未派工/)
+  }
+  assert.deepEqual(groups(),[])
+  assert.deepEqual(jobs(),[])
+})
