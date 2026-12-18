@@ -46,6 +46,19 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
   let timer
   let nextCheck = 0
 
+  // The same model can be available locally and on several of this user's computers.
+  function modelLabel({owner,device,model,id,source}, numbered = false) {
+    if (!model || source?.hive || source?.round) return ''
+    const profile = profiles?.get(owner)
+    if (!profile) return ''
+    const devices = capabilities(profile)
+    if (!devices.some(d=>d.id!==device && d.models.includes(model))) return ''
+    const name = devices.find(d=>d.id===device)?.name || device
+    return model + '（' + name + '）' + (numbered ? ' #' + id.slice(0,8) : '')
+  }
+
+  const receipt = job => report(job, modelLabel(job,true))
+
   function notify(job) {
     if (job.source?.group && job.status === 'done') {
       const summary = combine(job, id => get(job.owner, id))
@@ -54,15 +67,16 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         try {
           const request = authorize(profiles.get(owner), summary)
           const { id, title, source } = summary
-          queue.create(owner, { ...request, role, id, title, source })
-          deliver(job, '各项回复已返回，待核实。' + summary.model + ' 正在汇总。各项原始结果可在委托中查看。')
+          const task = queue.create(owner, { ...request, role, id, title, source })
+          const lead = modelLabel(task) || task.model
+          deliver(job, '各项回复已返回，待核实。' + lead + ' 正在汇总。各项原始结果可在委托中查看。')
           if (request.device === 'local') setImmediate(() => pump(owner))
         } catch (error) {
           if (!(error instanceof UserError)) throw error
           deliver(job, '各项回复已返回，待核实。原汇总模型不再可用，请查看各项结果。')
         }
       }
-    } else deliver(job)
+    } else deliver(job, receipt(job))
     // The local inbox is durable now. External delivery is tracked separately.
     queue.markDelivered(job)
   }
@@ -127,13 +141,13 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
       if (job.source.group) {
         const {ids,goal} = job.source.group
         const parts = ids.map(id=>get(owner,id))
-        const names = parts.filter(p=>p.status==='running').map(p=>p.model)
+        const names = parts.filter(p=>p.status==='running').map(p=>modelLabel(p,true) || p.model)
         // The first part is the original submission, even after one worker returns.
         deliver(parts[0],'“' + receiptText(goal,80) + '” · 分工接单已满 1 分钟。' +
           names.join('、') + ' · 等待回复。','progress')
         continue
       }
-      const executor = job.model || job.device
+      const executor = modelLabel(job,true) || job.model || job.device
       const detail = mode==='claimed' ? '' : ' · 最近活动 ' + tool
       deliver(job,'“' + job.title + '” · ' + executor + ' 接单已满 1 分钟，仍在等待回复。' + detail,'progress')
     }
@@ -141,7 +155,8 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
       nextCheck = now() + 30_000
       for (const job of queue.unclaimed(60_000)) {
         if (!profiles.has(job.owner)) continue
-        deliver(job, job.device + ' 还没接单。“' + job.title + '”仍在排队，接到结果后我会告诉你。', 'waiting')
+        const executor = modelLabel(job,true) || job.device
+        deliver(job, executor + ' 还没接单。“' + job.title + '”仍在排队，接到结果后我会告诉你。', 'waiting')
       }
     }
   }
@@ -231,7 +246,7 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
   return {
     activity: activity.list, activityCursor: activity.cursor,
     artifact:queue.artifact, artifactReady,
-    change, get, accept, tick, list: queue.personalList, findByPrefix: queue.findByPrefix,
+    change, get, accept, tick, modelLabel, receipt, list: queue.personalList, findByPrefix: queue.findByPrefix,
     activeTargets: queue.activeTargets, resultTargets: queue.resultTargets,
     // Group routing supplies a deterministic execution ID and bounded worker scope.
     // The regular /jobs endpoint cannot set either the scope or a write grant.
@@ -315,11 +330,13 @@ export function statusText(job) {
   return job.kind === 'model' && job.status === 'done' ? '已返回，待核实' : states[job.status]
 }
 
-export function report(job) {
-  if (job.status === 'interrupted') return '“' + job.title + '”的设备失联了。我没收到结果，请核对后决定是否重试。'
-  if (job.status === 'failed') return job.title + ' 未完成。' + job.error
+export function report(job, label = '') {
+  const prefix = label ? label + ' · ' : ''
+  if (job.status === 'interrupted') return prefix + '“' + job.title + '”的设备失联了。我没收到结果，请核对后决定是否重试。'
+  if (job.status === 'failed') return prefix + job.title + ' 未完成。' + job.error
   if (job.kind === 'reminder') return '到时间了，' + job.result
   if (job.source?.round) return '在共居空间回复了你。\n' + job.result
-  if (job.source?.references) return job.model + ' 汇总了 ' + job.source.references.length + ' 份结果，内容待核实。\n' + job.result
-  return (job.model ? job.model + ' · ' : '') + job.title + ' ' + statusText(job) + '\n' + job.result
+  const model = label || job.model
+  if (job.source?.references) return model + ' 汇总了 ' + job.source.references.length + ' 份结果，内容待核实。\n' + job.result
+  return (model ? model + ' · ' : '') + job.title + ' ' + statusText(job) + '\n' + job.result
 }

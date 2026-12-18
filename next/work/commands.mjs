@@ -1,5 +1,5 @@
 import { UserError } from '../input.mjs'
-import { report, statusText } from './service.mjs'
+import { statusText } from './service.mjs'
 import { confirmation, parseReminder, rescheduleAt } from './reminders.mjs'
 
 export const instructions = [
@@ -27,13 +27,14 @@ export const instructions = [
 // Only explicit reminders can create a job without a slash command.
 export function workCommand(work, { owner, role, source, text, assignments }, now) {
   if (text === '/帮助') return instructions
-  const progress = jobs => jobs.map(j => [j.id.slice(0, 8), statusText(j), j.title].join(' · ')).join('\n')
+  const progress = jobs => jobs.map(j =>
+    [j.id.slice(0, 8), statusText(j), work.modelLabel(j), j.title].filter(Boolean).join(' · ')).join('\n')
   if (text === '/进度' || /^(任务进度|进度呢|后台怎么样了|刚才的任务怎么样了|任务做完了吗|查一下进度|做完了吗|现在进度如何)[？?]?$/.test(text)) {
     const jobs = progress(work.list(owner, 6))
     if (assignments) return jobs ? assignments + '\n\n后台任务\n' + jobs : assignments
     return jobs || '目前没有委托。'
   }
-  const result = job => ['done', 'failed', 'interrupted'].includes(job.status) ? report(job) : statusText(job)
+  const result = job => ['done', 'failed', 'interrupted'].includes(job.status) ? work.receipt(job) : statusText(job)
   if (/^(?:刚才的?)?(?:后台)?(?:任务|委托)的?(?:结果|回执)(?:呢|是什么|出来了吗)?[？?。]?$/u.test(text)) {
     const jobs = work.resultTargets(owner, role)
     if (!jobs.length) return '这段对话里还没有后台任务。'

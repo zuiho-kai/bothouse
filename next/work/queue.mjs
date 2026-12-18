@@ -74,7 +74,7 @@ export function createQueue(db, now = Date.now) {
   const personal = "json_extract(source,'$.hive') IS NULL"
   const personalList = db.prepare(`SELECT * FROM work_jobs WHERE owner = ? AND ${personal}
     ORDER BY updatedAt DESC, rowid DESC LIMIT ?`)
-  const resultTargets = db.prepare(`SELECT id, kind, title, status FROM work_jobs
+  const resultTargets = db.prepare(`SELECT id, kind, title, status, owner, device, model FROM work_jobs
     WHERE owner = ? AND role = ? AND ${personal}
       AND kind <> 'reminder' AND json_extract(source,'$.round') IS NULL
     ORDER BY updatedAt DESC, rowid DESC LIMIT 6`)
