@@ -38,7 +38,7 @@ li span{display:block;color:var(--sub);font-size:14px}
 .fine{font-size:12px}
 .guide .fine{margin-top:14px}
 .peer{
-  display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;
+  display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;overflow:hidden;
   height:clamp(555px,80dvh,745px);background:var(--paper);
   border-radius:26px;box-shadow:0 24px 80px #17325412,0 2px 6px #17325408;
   border:1px solid var(--line)
@@ -50,6 +50,8 @@ h2{font-size:17px;line-height:1.45}
 #client{font-size:13px;font-weight:600;gap:4px;margin-left:auto;min-height:40px}
 #client:hover{text-decoration:underline;text-underline-offset:4px}
 #client svg{width:14px}
+.engine{padding:9px 18px;font-size:12px;line-height:1.55;border-bottom:1px solid var(--line);text-wrap:pretty}
+.engine strong{font-weight:600;color:var(--ink)}
 #thread{padding:20px 19px;overflow:auto;scrollbar-width:thin;background:var(--soft)}
 #empty{height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px}
 #empty svg{color:var(--accent);margin-bottom:8px}
@@ -88,6 +90,7 @@ body.popup .peer{width:100%;height:100dvh;border:0;border-radius:0}
   .face{width:36px;height:36px;border-radius:12px}
   #client{font-size:12px}
   #status{font-size:11px}
+  .engine{padding:8px 12px}
   .quick{gap:5px}
   .quick button{font-size:12px;padding:6px 8px}
   form{padding:10px 12px max(11px,env(safe-area-inset-bottom))}

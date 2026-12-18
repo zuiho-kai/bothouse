@@ -148,6 +148,7 @@ export async function runDemo({ open, input = process.stdin, output = process.st
   print('① 在此输入「以后晚上喝绿茶」  ② 在网页问「今晚喝什么？」  ③ 回到这里输入 /盘点')
   try {
     if (open) {
+      print('若浏览器未弹出，请复制上方「双入口演练」网址到浏览器打开。')
       print('点击模拟 QQ 右上角「在客户端接着聊 · Claude」。关掉小窗后仍可在客户端继续。')
       open(room.demoUrl + '#popup')
     }

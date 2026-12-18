@@ -27,13 +27,19 @@ test('a simulated OneBot popup can hand off to Claude and receive a real task re
   const qq = await opened
   await qq.getByText('Claude · 本机演练').waitFor()
   assert.equal(await qq.getByRole('heading', { name:'模拟 QQ' }).count(), 1)
-  await qq.setViewportSize({ width:320, height:680 })
-  assert.ok(await qq.locator('header').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await qq.setViewportSize({ width:320, height:560 })
+  await qq.getByText('未连接真实 QQ。', { exact:true }).waitFor()
+  await qq.getByText(/关小窗保留记录.*结束演练后清空/).waitFor()
   await button(qq,'以后晚上喝绿茶').click()
   assert.ok(await button(qq,'/盘点').isDisabled(), 'a shortcut must not overwrite a draft')
   await button(qq,'发送').click()
   await log(qq).locator('article.claude').getByText(/绿茶/).waitFor()
   await log(lab).locator('article.claude').getByText(/绿茶/).waitFor()
+  const engine = qq.locator('.engine')
+  assert.match(await engine.innerText(), /Claude 用账号默认引擎。无聊天模型时只用本地工具/)
+  assert.match(await engine.innerText(), /网页临时选择的模型只在该页生效/)
+  assert.ok(await qq.locator('header,.engine,form').evaluateAll(parts => parts.every(el =>
+    el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight)))
 
   const chatWindow = qq.waitForEvent('popup')
   const resume = qq.getByRole('link', { name:'在客户端接着聊' })
@@ -131,7 +137,9 @@ async function openLauncher(t) {
 
 test('the open launcher accepts Enter to finish the exercise', { timeout: 15_000 }, async t => {
   const { input, output, running, url } = await openLauncher(t)
-  assert.match(output.read().toString(), /回车.*Ctrl\+C/)
+  const instructions = output.read().toString()
+  assert.match(instructions, /回车.*Ctrl\+C/)
+  assert.match(instructions, /若浏览器未弹出，请复制上方「双入口演练」网址/)
   input.write('\n')
   await running
   await assert.rejects(fetch(url), /fetch failed/)
