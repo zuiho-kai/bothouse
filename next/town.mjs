@@ -98,6 +98,11 @@ export function createTown(db, now = Date.now) {
     VALUES(?,?,?,?,?,?,?)`)
   const journal = db.prepare(`SELECT id,at,resident,participants,action,trigger,text FROM town_journal
     WHERE owner=? AND at>=? AND at<=? ORDER BY at DESC,id DESC`)
+  const meetings = db.prepare(`SELECT id,at,participants,action,text FROM town_journal
+    WHERE owner=? AND action='meet' AND at>=? AND at<?
+      AND ? IN (SELECT value FROM json_each(participants))
+      AND (? IS NULL OR ? IN (SELECT value FROM json_each(participants)))
+    ORDER BY at DESC,id DESC LIMIT ?`)
   // Inventory can be sold or cooked. Questions about the last catch need the
   // original event, even after midnight or after an empty reel.
   const latest = db.prepare(`SELECT at,text FROM town_journal WHERE owner=? AND resident=?
@@ -358,6 +363,13 @@ export function createTown(db, now = Date.now) {
 
   const snapshot = (owner, residents) => transact(owner, residents)
   const act = (owner, residents, input) => transact(owner, residents, input, 'user')
+  function eventsFor(owner, residents, resident, { since = 0, before = Infinity, partner = null, limit = 3 } = {}) {
+    // A visit may have ended offline. Settle it before reading its original completion time.
+    snapshot(owner, residents)
+    return meetings.all(owner, since, Math.min(before, now() + 1), resident, partner, partner, limit)
+      .map(row => ({ ...row, participants: JSON.parse(row.participants) }))
+  }
+
   function speak(owner, residents, resident, text, requestId) {
     const direct = text.match(/^(?:请)?(?:让|派|叫)(.{1,24}?)(去钓鱼|去湖边钓鱼|去旅行|去种菜|去花园种菜|收菜|收竿|回家)吧?[！!。]?$/u)
     if (direct) {
@@ -377,6 +389,17 @@ export function createTown(db, now = Date.now) {
       }
     }
     const at = now()
+    if (intent.query === 'meet') {
+      const options = { partner: intent.partner, limit: intent.ever ? 3 : 1 }
+      if (intent.day) {
+        const date = new Date(at)
+        if (intent.day !== '今天') date.setDate(date.getDate() - 1)
+        options.since = date.setHours(intent.day === '昨晚' ? 17 : 0, 0, 0, 0)
+        options.before = date.setHours(24, 0, 0, 0)
+      }
+      const entries = eventsFor(owner, residents, resident, options)
+      return entries.map(e => clock(e.at, dateOf(at)) + ' 的手记　' + e.text).join('\n') || '我的手记里没有这次小聚的记录。'
+    }
     const state = snapshot(owner, residents)
     const actor = state.residents.find(r => r.id === resident)
     if (!actor) throw new UserError('没有找到这位住户。', 404)
@@ -416,7 +439,35 @@ export function createTown(db, now = Date.now) {
       .map(([key, label]) => label + '里' + (actor[key].length ? '有' + actor[key].map(i => i.name + ' × ' + i.count).join('、') : '还没有东西') + '。')
       .join('\n')
   }
-  return { snapshot, act, speak }
+  return { snapshot, act, speak, eventsFor }
+}
+
+// Resolve a named friend against the current roster, then read the original
+// journal by participant ID. Never match names (or a particular dish) in prose.
+function meetingQuestion(query, residents, id) {
+  const question = query.match(/^(.*?)(吃|喝|点|做|干|聊|发生|交换)(了|过|的)(?:点|些)?(?:什么|啥)[呀呢啊]?$/u)
+  if (!question) return
+  const [, subject, verb, aspect] = question
+  const prefix = subject.match(/^(?:你(?:们俩?)?)?(今天|昨天|昨晚|上次|刚才|刚刚|最近)/u)?.[1]
+  const people = prefix ? subject.replace(prefix, '') : subject
+  const [, pronoun, withFriend, rest] = people.match(/^(你们俩?|你)?(和|跟|与)?\s*(.*)$/u)
+  let partner, scene = rest
+  if (withFriend) {
+    // Prefer the longest literal name before parsing trailing words such as 昨天.
+    const friend = residents.filter(r => rest.startsWith(r.name)).sort((a, b) => b.name.length - a.name.length)[0]
+    const name = friend?.name ?? '朋友'
+    if (!rest.startsWith(name) || friend?.id === id) return
+    partner = friend?.id
+    scene = rest.slice(name.length).trimStart()
+  }
+  const context = scene.match(/^(今天|昨天|昨晚|上次|刚才|刚刚|最近)?(?:一起|一块儿?)?(在咖啡馆里?|喝咖啡时|小聚时|见面时)?$/u)
+  if (!context) return
+  const [, suffix, place] = context
+  // General questions about yesterday also cover albums and other house events.
+  if (!withFriend && !place && !(pronoun?.startsWith('你们') && /吃|喝|点/.test(verb))) return
+  const time = prefix || suffix
+  const day = ['今天', '昨天', '昨晚'].includes(time) ? time : undefined
+  return { query: 'meet', partner, day, ever: aspect === '过' && !time }
 }
 
 // Match complete requests only. A quoted line, a plan or a reminder about
@@ -459,6 +510,8 @@ function parse(raw, residents, id) {
   if (/^(?:菜篮(?:里有什么)?|种了什么菜)$/.test(queryText)) return { query: 'crops' }
   if (/^(?:旅行纪念品|纪念品|旅行带回了什么|旅行有什么收获)$/.test(queryText)) return { query: 'souvenirs' }
   if (query === '小镇') return { query: 'place' }
+  const meeting = meetingQuestion(query, residents, id)
+  if (meeting) return meeting
   const command = text.replace(/^(?:请|麻烦)?(?:你)?(?:帮我)?/, '').replace(/吧?[！!。]?$/, '')
   if (/^(?:做饭|做顿饭|做一顿饭|下厨)$/.test(command)) return { action: 'cook' }
   const cook = command.match(/^用(.{1,12})做(?:顿)?饭$/u)
