@@ -151,6 +151,14 @@ function messageBody(message, context) {
     }
   }
   if (message.trace && !decision) body.append(sources(message,context))
+  if (message.chatOnly) {
+    const prompt = context.state.messages.find(m=>m.id===message.chatOnly && m.role===message.role && m.from==='user')
+    const note = el('div',undefined,'resume-chat')
+    note.append(el('small','对话回复 · 本轮未派工'))
+    if (message.channel==='web' && prompt) note.append(action('laptop','改为后台任务',()=>
+      context.createTask('model',undefined,prompt.text)))
+    body.append(note)
+  }
   if (message.group) body.append(action('hive','打开协作群',()=>context.navigate('group',message.group),'citation'))
   if (message.evidence?.length) {
     const label = message.evidence.map(f=>f.key + ' v' + f.version).join(' · ')

@@ -92,7 +92,9 @@ function taskDetail(job,ctx) {
   if (job.result || job.error) {
     const result = job.error || job.result
     const label = job.error ? '执行反馈' : job.kind === 'model' ? '模型回答 · 请核实' : '执行结果'
-    pane.append(heading(label, action('copy','复制',()=>copy(result),'ghost')),el('pre',result,'deliverable'))
+    pane.append(heading(label, action('copy','复制',()=>copy(result),'ghost')))
+    if (job.textOnly && !job.error) pane.append(el('small','仅收到模型文本，未核验文件或测试结果。'))
+    pane.append(el('pre',result,'deliverable'))
     buttons.append(action('download','导出文本',()=>download('BotHouse-' + job.id.slice(0,8) + '-v' + job.revision + '.txt',result)))
     if (job.status === 'done') buttons.append(action('bookmark','确认为记忆',() =>
       factForm(job.role, null, job, async () => { await select(job.role,'memory') })))

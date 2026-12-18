@@ -4,12 +4,14 @@ import { assignment } from './hive/workflow.mjs'
 
 export function delegationTools(engine, names) {
   const model = { type:'string', enum:names }
+  const single = names.length===1
   return [{
     name:'propose_work',
     description:'仅当用户本轮明确要求后台执行、稍后回报或多位模型协作时提议。直接问答、引用、举例、翻译指令、讨论、取消或否定不派工。缺少明确的成员或职责时直接询问。提议需本人确认，不表示已执行。',
-    parameters:{type:'object',additionalProperties:false,required:['mode','goal','lead'],properties:{
+    parameters:{type:'object',additionalProperties:false,required:['mode','lead'],properties:single ? {
+      mode:{type:'string',enum:['single']},lead:model,
+    } : {
       mode:{type:'string',enum:['single','review','split','proposals'],description:'单人后台、先写后审、分别分工再汇总、各自提案再汇总。普通后台任务用 single。'},
-      goal:{type:'string',description:'完整交付要求，保留用户提供的数据、格式和限制。'},
       lead:{...model,description:'单人执行者（未指定时用 '+engine+'）、初稿作者或汇总者。点名的模型不存在时不要另选。'},
       assignments:{type:'array',description:'single 省略。review 只列复核者。split 列每名分项执行者和具体职责，纯汇总者不列。proposals 列独立提案者。',
         items:{type:'object',additionalProperties:false,required:['model'],properties:{model,duty:{type:'string'}}}},
@@ -22,23 +24,23 @@ export function delegationTools(engine, names) {
   }]
 }
 
-function prepare(args, agents) {
+function prepare(args, agents, original) {
   const {mode,lead,assignments=[],criteria,limit}=args
-  const goal=field(args.goal,'目标')
+  // Keep names, quantities and constraints verbatim. The model selects a route,
+  // never a substitute for the user's brief.
+  const goal=field(original,'原要求')
   const available=new Map(agents.filter(a=>a.kind==='model').map(a=>[a.model,a]))
   if (!['single','review','split','proposals'].includes(mode) || !Array.isArray(assignments) ||
-      Object.keys(args).some(k=>!['mode','lead','goal','assignments','criteria','limit'].includes(k)))
+      Object.keys(args).some(k=>!['mode','lead','assignments','criteria','limit'].includes(k)))
     throw new UserError('请重新说明工作方式、目标和执行人。')
   const selected=[lead,...assignments.map(a=>a?.model)]
   if (selected.some(name=>!available.has(name))) throw new UserError('请指定已连接的模型或设备上的模型全名。')
-  const lines=['目标 · '+goal]
+  const lines=['原要求 · '+goal]
   if (mode==='single') {
     if (assignments.length || limit!==undefined && (!Number.isInteger(limit) || limit<1))
       throw new UserError('单人任务需要一位执行者和一次派发额度。')
     lines.push('执行 · '+lead)
-    if (criteria!==undefined) lines.push('验收 · '+field(criteria,'验收标准',2000))
-    const text=field(criteria ? goal+'\n验收标准：'+criteria : goal,'任务')
-    return { lines, count:1, selected, request:{kind:'model',model:lead,text} }
+    return { lines, count:1, selected, request:{kind:'model',model:lead,text:goal} }
   }
   const participants=assignments.map(a=>a.model)
   if (participants.length < (mode==='review'?1:2) || new Set(participants).size!==participants.length ||
@@ -73,11 +75,13 @@ export function createDelegation({work,hive,now}) {
     const {owner,engine,models}=turn
     const key=route(turn)
     pending.delete(key)
-    const {lines,count,selected,request}=prepare(args,hive.registry.agents(owner).agents)
+    const {lines,count,selected,request}=prepare(args,hive.registry.agents(owner).agents,turn.text)
     const bindings=new Map([engine,...selected].map(name=>[name,models.get(name)]))
+    const textOnly=[...new Set(selected)].filter(name=>['chat','anthropic'].includes(bindings.get(name)?.type))
+    if (textOnly.length) lines.push(textOnly.join('、')+' 仅返回文本，无法操作本机文件或运行测试。')
     const code=randomBytes(4).toString('hex')
     const limit=request.workflow?.limit ?? 1
-    const reply=['待你确认，本轮未派工。',...lines,'本轮预计 '+count+' 次派发，上限 '+limit+' 次。',
+    const reply=['待你确认，本轮未派工。',...lines,'前台已请求 1 次。确认后预计派发 '+count+' 次，上限 '+limit+' 次。',
       '10 分钟内在这里回复 /确认 '+code+' 或 /放弃 '+code+'。'].join('\n')
     pending.set(key,{code,expires:now()+600_000,bindings,request})
     return {reply,trace:{mode:'proposal',code,pieces:[]}}

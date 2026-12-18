@@ -342,6 +342,9 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         return enqueueBatch(owner, parts.map(part => ({ ...part, role })))[0]
       }
       const request = authorize(profiles.get(owner), body)
+      if (request.kind==='model' && request.device==='local' &&
+          ['chat','anthropic'].includes(profiles.get(owner).models[request.model].type))
+        source = {...source,textOnly:true}
       const job = personal(queue.create(owner, { ...request, id, role, source }))
       if (request.device === 'local') setImmediate(() => pump(owner))
       return job
@@ -367,5 +370,6 @@ export function report(job, label = '') {
   if (job.source?.round) return '在共居空间回复了你。\n' + job.result
   const model = label || job.model
   if (job.source?.references) return model + ' 汇总了 ' + job.source.references.length + ' 份结果，内容待核实。\n' + job.result
-  return (model ? model + ' · ' : '') + job.title + ' ' + statusText(job) + '\n' + job.result
+  const evidence = job.source?.textOnly ? '。仅收到模型文本，未核验文件或测试结果。' : ''
+  return (model ? model + ' · ' : '') + job.title + ' ' + statusText(job) + evidence + '\n' + job.result
 }

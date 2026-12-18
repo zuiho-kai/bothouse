@@ -5,7 +5,7 @@ import { compose } from '../app.mjs'
 import { createEngines } from '../adapters/engines.mjs'
 
 const propose = args => ({tool:'propose_work',args})
-const solo = propose({mode:'single',lead:'desk/blue',goal:'Sort 7, 3, 5.'})
+const solo = propose({mode:'single',lead:'desk/blue'})
 
 async function open(t) {
   const db = new DatabaseSync(':memory:')
@@ -47,12 +47,13 @@ async function open(t) {
 test('a single model turn can suggest work in any language but only its owner can release it once',async t=>{
   const {outputs,turns,chat,jobs,claim}=await open(t)
   outputs.push(solo)
-  const plan=await chat('Offload sorting 7, 3, 5 to blue on desk and let me know later.')
+  const original='Offload sorting 7, 3, 5 to blue on desk and let me know later.'
+  const plan=await chat(original)
   assert.equal(plan.trace?.mode,'proposal')
   const {code}=plan.trace
   assert.match(code,/^[a-f0-9]{8}$/)
   assert.match(plan.text,/desk\/blue/)
-  assert.match(plan.text,/Sort 7, 3, 5/)
+  assert.ok(plan.text.includes(original))
   assert.ok(plan.text.includes('/确认 '+code))
   assert.equal(turns.length,1)
   assert.equal(turns[0].tools.filter(t=>t.name==='propose_work').length,1)
@@ -70,14 +71,14 @@ test('a single model turn can suggest work in any language but only its owner ca
   assert.equal(turns.length,1)
   const job=claim()
   assert.equal(job.model,'blue')
-  assert.deepEqual(job.input,{text:'Sort 7, 3, 5.'})
+  assert.deepEqual(job.input,{text:original})
 })
 
 test('a quoted order, negation and untrusted model prose cannot run work, direct and commands stay separate',async t=>{
   const {outputs,turns,chat,groups,jobs}=await open(t)
   for (const text of ['请在后台把这份清单整理好。','开群，让 blue 写登录页，再让 orange 审阅','请把“做好了叫我”翻译成英文']) {
     const reply=await chat(text)
-    assert.match(reply.text,/本轮未派工/)
+    assert.ok(reply.chatOnly)
     assert.ok(turns.at(-1).tools)
   }
   assert.equal(turns.length,3)
@@ -146,7 +147,7 @@ test('review and split pass explicit responsibility, criteria and limit to the e
     assert.ok(groups().some(g=>g.id===created.group))
     return plan.text
   }
-  const review=await preview({mode:'review',goal:'交付通知',criteria:'含闭店时间',limit:2,
+  const review=await preview({mode:'review',criteria:'含闭店时间',limit:2,
     lead:'desk/blue',assignments:[{model:'desk/orange'}]},'先说审稿人 orange，再说作者 blue。两人协作。')
   assert.match(review,/desk\/blue/)
   assert.match(review,/desk\/orange/)
@@ -161,7 +162,7 @@ test('review and split pass explicit responsibility, criteria and limit to the e
   finish(check,'收到')
   assert.equal(groups()[0].workflow.used,2)
   assert.equal(groups()[0].workflow.verdict,undefined)
-  await preview({mode:'split',goal:'报告',lead:'desk/green',criteria:'包含两项数据',
+  await preview({mode:'split',lead:'desk/green',criteria:'包含两项数据',
     assignments:[{model:'desk/blue',duty:'核对票价'},{model:'desk/orange',duty:'核对车次'}]},'分头比对，最后交给 green 汇总')
   const a=claim(),b=claim()
   assert.equal(claim(),null)
@@ -175,7 +176,7 @@ test('review and split pass explicit responsibility, criteria and limit to the e
 
 test('unavailable models, missing roles, over-budget plans and grants cannot become offers',async t=>{
   const {outputs,chat,groups,jobs}=await open(t)
-  const base={mode:'split',goal:'整理行程',lead:'desk/green',criteria:'给出依据',
+  const base={mode:'split',lead:'desk/green',criteria:'给出依据',
     assignments:[{model:'desk/blue',duty:'查票价'},{model:'desk/orange',duty:'查车次'}]}
   for (const patch of [{limit:2},{lead:'ghost'},{lead:undefined},{assignments:[]},{criteria:''},{edit:true},
     {workspace:'any'},{assignments:[base.assignments[0],base.assignments[0]]},{assignments:[{},{}]}]){
@@ -198,7 +199,47 @@ test('ordinary API chat, local tools and the pet cannot dispatch on a Chinese ph
     assert.deepEqual(groups(),[])
   }
   await qq('请让 music 在后台整理报告')
+  assert.match(await qq('测试通过了吗？'),/本轮未派工/)
   assert.deepEqual(jobs(),[])
   await qq('/后台 desk/blue 整理报告')
   assert.deepEqual(jobs().map(j=>j.model),['blue'])
+})
+
+test('tool-capable chat keeps reminder operations local and does not believe model acknowledgements',async t=>{
+  const {qq,turns,chat}=await open(t)
+  await qq('/提醒 15分钟 关灯')
+  assert.match(await qq('取消刚才的提醒'),/已取消/)
+  assert.match(await qq('15分钟后提醒我关窗'),/关窗/)
+  const report=await chat('/进度')
+  assert.match(report.text,/已取消.*关灯/)
+  assert.match(report.text,/等待中.*关窗/)
+  assert.deepEqual(turns,[])
+})
+
+test('a text-only executor cannot pass off its own assertion as a file check',async t=>{
+  using db=new DatabaseSync(':memory:')
+  const me={models:{writer:{type:'chat',supportsTools:true}},defaultModel:'writer'}
+  const input='请在后台将两行文本写入计划文件，报告测试结果。'
+  const app=await compose(db,{life:false,users:{me}},{
+    generate(_,turn) {
+      const spec=turn.tools.find(t=>t.name==='propose_work').parameters.properties
+      assert.deepEqual(spec.mode.enum,['single'])
+      assert.equal(spec.assignments,undefined)
+      assert.equal(spec.goal,undefined)
+      return propose({mode:'single',lead:'writer'})
+    },
+    execute(job){assert.equal(job.input.text,input);return '文件已写好，测试通过。'},
+  })
+  app.start()
+  try {
+    const chat=async text=>(await app.handle('me','chat',{role:'gpt',text})).reply
+    const plan=await chat(input)
+    assert.match(plan,/仅.*文本/)
+    assert.match(plan,/前台.*1 次/)
+    const code=app.state('me','gpt').messages.at(-1).trace.code
+    await chat('/确认 '+code)
+    await t.waitFor(()=>assert.equal(app.state('me').jobs[0].status,'done'))
+    assert.match(app.state('me','gpt').messages.at(-1).text,/未核验文件.*测试/)
+    assert.equal(app.state('me').jobs[0].textOnly,true)
+  } finally {await app.stop()}
 })

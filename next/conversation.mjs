@@ -49,12 +49,12 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
     const priorTopic = priorTown ? undefined : focus
     localTopics.set(thread, undefined)
     let used = [], trace, group, task, nextTopic
-    const answer = (reply, { context = false, sources = [], engine } = {}) => {
+    const answer = (reply, { context = false, sources = [], engine, chatOnly } = {}) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
       sources.forEach(({ id, line, updatedAt, source }, index) => {
         if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
       })
-      if (trace || group || task || engine) evidence.push({trace,group,task,engine:trace ? undefined : engine})
+      if (trace || group || task || engine) evidence.push({trace,group,task,engine:trace ? undefined : engine,chatOnly})
       if (nextTopic) {
         const {signature,result,...focus} = nextTopic
         evidence.push({focus})
@@ -68,7 +68,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
 
     try {
       if (direct) return answer(await generate(model, { text, signal }), { engine })
-      const turn = {owner,role,source,engine,models}
+      const turn = {owner,role,source,engine,models,text}
       function dispatch(result) {
         trace = result.trace
         group = result.group
@@ -80,9 +80,9 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       const smart = !text.startsWith('/') && model?.supportsTools===true && ['chat','anthropic'].includes(model.type)
       const rewrite = transforming.test(text)
       const progress = ()=>hiveProgress(hive.snapshot(owner,'hive'))
-      const question = !smart && progressQuestion(text)
+      const question = progressQuestion(text)
       const assignments = question ? progress() : ''
-      const stop = !smart && /^(?:先)?别继续了[。！!]?$/u.test(text)
+      const stop = /^(?:先)?别继续了[。！!]?$/u.test(text)
       if (!smart && !rewrite && !text.startsWith('/')) {
         const query = stop ? '暂停' : question==='done' && !assignments ? '有结果了吗？' : text
         const routed = await hive.speak(owner,role,query,source)
@@ -91,7 +91,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
           return answer(routed.reply)
         }
       }
-      const response = !smart && workCommand(work, { owner, role, source, text, assignments, stop, engine, devices, legacyIntake,
+      const response = workCommand(work, { owner, role, source, text, assignments, stop, engine, devices, legacyIntake:legacyIntake && !smart,
         previous:()=>home.messages(owner,role).filter(m=>m.id<message && m.from!=='notice').slice(-2),
         onTask:({id,revision})=>{ task={id,revision} },
         onUnassigned:()=>{ trace={mode:'unassigned', questionId:message, pieces:[]} },
@@ -194,7 +194,8 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       if (used.length) trace = {mode:'model',engine,pieces:used.map(f=>({
         source:'fact',fact:f.key,version:f.version,sent:facts.includes(f),reused:!facts.includes(f),
       }))}
-      return answer(smart ? reply+'\n\n本轮未派工。' : reply, { context: true, engine })
+      const textReply = answer(reply, { context:true, engine, chatOnly:message })
+      return source.chatId && (smart || !legacyIntake) ? textReply+'\n\n对话回复 · 本轮未派工。' : textReply
     } catch (error) {
       if (signal?.aborted) throw error
       return answer(error instanceof UserError ? error.message : '这次没有拿到回复。' + error.message)

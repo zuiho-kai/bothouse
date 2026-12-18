@@ -66,7 +66,7 @@ export function renderEngines(root, { data, act }) {
     : '可在「我的电脑」查看设备状态或解除绑定。'
   const connections = models.length ? section('我的模型', detail) : section('我的模型', hint, 'eng-empty')
   const setup = section('添加 API 模型', '用于对话和后台分工，费用由服务商结算。')
-  const toolHelp = el('p', '开启智能接单后，聊天时会向模型发送工具定义。模型可以提议任务，须由你本人确认后才执行。「直达」跳过智能接单。', 'eng-tools-help')
+  const toolHelp = el('p', '开启智能接单后，聊天时会向模型发送工具定义和可选模型名称。模型可以提议任务，须由你本人确认后才执行。「直达」跳过智能接单。', 'eng-tools-help')
   toolHelp.id = 'eng-tools-help'
   left.append(connections)
   content.append(head, current, toolHelp, status, left, setup)

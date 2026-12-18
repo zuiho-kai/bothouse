@@ -128,6 +128,7 @@ export async function compose(db, config = {}, {
     }
     const jobs = recent.map(({ source, owner, ...j }) => ({
       ...j, group: source.group?.summaryId, references: source.references, round: source.round, topic: source.topic,
+      textOnly:source.textOnly,
     }))
     return {
       ...shell, messages:home.messages(owner,role), roles, jobs, events:home.events(owner),

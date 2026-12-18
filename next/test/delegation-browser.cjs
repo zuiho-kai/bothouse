@@ -21,7 +21,7 @@ async function setup(t) {
     generate(_,input) {
       calls.push(input.text)
       if (input.text==='example') return '仅提议，未派出。/确认 12345678 或 /放弃 12345678'
-      return { tool:'propose_work', args:{mode:'single',goal,lead:'test'} }
+      return { tool:'propose_work', args:{mode:'single',lead:'test'} }
     },
     execute(job) { executed.push(job.id); return 'X1, X9' },
     async fetchImpl(url) {
@@ -64,7 +64,8 @@ test('only a web proposal can be accepted or discarded, independently of the dir
     assert.equal(proposal.trace?.mode,'proposal',proposal.text)
     const code = proposal.trace.code
     const row = replies.last()
-    assert.ok((await row.innerText()).includes(goal))
+    assert.ok((await row.innerText()).includes(request))
+    assert.match(await row.innerText(),/仅.*文本/)
     assert.match(proposal.text,/未派工|未派出/)
     assert.equal(await button(original,'确认派出').count(),0)
     assert.equal(await button(replies,'确认派出').count(),1)
@@ -112,4 +113,26 @@ test('the client can read an IM proposal but only the original private chat can 
   assert.equal(await button(replies,'确认派出').count(),0)
   assert.equal(await button(replies,'放弃').count(),0)
   assert.deepEqual((await state()).jobs,[])
+})
+
+test('a missed request can go to the existing task form without copying a model answer or submitting twice',async t=>{
+  const {page,url,editor,replies,state,send,executed,calls}=await setup(t)
+  await page.goto(url+'/#chat/claude')
+  await send('example')
+  const reply=replies.last()
+  assert.match(await reply.innerText(),/本轮未派工/)
+  await editor.fill(draft)
+  await button(reply,'改为后台任务').click()
+  const dialog=page.getByRole('dialog')
+  assert.equal(await dialog.getByLabel('内容',{exact:true}).inputValue(),'example')
+  assert.deepEqual((await state()).jobs,[])
+  await button(dialog,'开始 · 1 次调用').click()
+  await page.locator('article.detail').getByText('X1, X9',{exact:true}).waitFor()
+  await page.locator('article.detail').getByText(/未核验文件或测试结果/).waitFor()
+  assert.deepEqual(calls,['example'])
+  assert.equal(executed.length,1)
+  assert.equal((await state()).jobs[0].input.text,'example')
+  await page.goBack()
+  await editor.waitFor()
+  assert.equal(await editor.inputValue(),draft)
 })
