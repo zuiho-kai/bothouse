@@ -121,9 +121,25 @@ function localDate(at) {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
 }
 
+// Only the launcher's verified CPU models have a known zero account cost.
+// Other connections can share their names on a different device.
+export function modelCost(state, names) {
+  if (!names.length) return ''
+  const other = names.map(name => state.engines?.models.find(m => m.name === name)).filter(m => !m?.local)
+  if (!other.length) return '使用本机 CPU，不消耗账号额度。'
+  const part = names.length > other.length ? '其中 ' + other.length + ' 次调用' : ''
+  if (other.every(m => m?.provider === 'device'))
+    return part + '由已连接的电脑执行，可能消耗该电脑上的账号额度。'
+  if (other.every(m => m?.provider === 'cli' || m?.auth === 'cli'))
+    return part + '使用命令行工具，可能消耗已登录账号的额度。'
+  return part + '可能消耗账号额度或产生费用，具体以服务商为准。'
+}
+
 export function assignment(state, role, done, initial = {}) {
   const ids = new Map()
   const tasks = new Map()
+  const checked = () => [...checks.querySelectorAll('input:checked')].map(i => i.value)
+  const assigned = () => [...tasks].filter(([, input]) => input.value.trim())
   function submit(args) {
     const key = JSON.stringify(args)
     if (!ids.has(key)) ids.set(key, crypto.randomUUID())
@@ -131,13 +147,12 @@ export function assignment(state, role, done, initial = {}) {
   }
   form('新建后台任务', '开始', async () => {
     const kind = kindField.value
-    const selected = kind === 'model' ? [...checks.querySelectorAll('input:checked')].map(i => i.value) : ['']
+    const selected = kind === 'model' ? checked() : ['']
     if (!selected.length) throw new Error('请选择执行模型')
     const readyAt = new Date(when.value).getTime()
     if (kind === 'reminder' && !(readyAt > Date.now())) throw new Error('请选未来的时间')
     if (kind === 'group') {
-      const members = [...tasks].filter(([, input]) => input.value.trim())
-        .map(([model, input]) => ({ model, focus: input.value }))
+      const members = assigned().map(([model, input]) => ({ model, focus: input.value }))
       if (members.length < 2 || members.length > 4) throw new Error('请为 2 到 4 个模型填写分工')
       await submit({ role, kind, members, lead: lead.value, text: text.value })
     } else {
@@ -159,7 +174,9 @@ export function assignment(state, role, done, initial = {}) {
   const when = field('提醒时间', 'datetime-local', initial.readyAt ? localDate(initial.readyAt) : '')
   when.step = 1
   const info = el('p')
-  fields.append(info)
+  const price = el('p')
+  price.setAttribute('role', 'status')
+  fields.append(info, price)
 
   function chooseKind() {
     const k = kindField.value
@@ -181,18 +198,19 @@ export function assignment(state, role, done, initial = {}) {
       model: '所选模型会分别收到这段内容，不会附加聊天记录。',
       group: '为 2 至 4 个模型填写分工，留空表示不参与。最后由指定模型汇总结果和分歧。',
     }[k]
-    if (['group','model'].includes(k))
-      info.textContent += state.localAI ? '使用本机 CPU，无需账号。' : '可能消耗对应账号的模型额度。'
     cost()
   }
   function cost() {
-    const count = [...tasks.values()].filter(i => i.value.trim()).length
     const k = kindField.value
-    const n = k === 'group' ? count + 1 : checks.querySelectorAll('input:checked').length
+    const calls = k === 'group' ? [...assigned().map(([name]) => name), lead.value]
+      : k === 'model' ? checked().map(name => device.value === 'local' ? name : device.value + '/' + name) : []
+    price.textContent = modelCost(state, calls)
+    price.hidden = !calls.length
     $('#confirm').disabled = !k
-    $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + n + ' 次调用' : '开始执行'
+    $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + calls.length + ' 次调用' : '开始执行'
   }
   duties.oninput = cost
+  lead.onchange = cost
   checks.onchange = cost
   function changeDevice() {
     const d = state.devices.find(entry => entry.id === device.value)

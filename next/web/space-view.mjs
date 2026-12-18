@@ -1,4 +1,4 @@
-import { $, el, button, field, form, invite, options, request } from './forms.mjs'
+import { $, el, button, field, form, invite, modelCost, options, request } from './forms.mjs'
 import { action, avatar, copy, heading, icon, row, stamp, toast } from './ui.mjs'
 import { ongoing, taskRow } from './work-view.mjs'
 import { discussion, gatherForm } from './gather-view.mjs'
@@ -197,8 +197,13 @@ export function connectionPanel(ctx) {
     choice.replaceChildren(...[...model.options].map(entry=>entry.cloneNode(true)))
     choice.selectedIndex = model.selectedIndex
     box.append(el('p','本地工具可设置提醒和查资料。直达只发送本条原文，不带人设或记忆。刷新页面会恢复默认选择。'))
-    if (state.localAI) box.append(el('p','当前使用本机 CPU，无需账号。小模型可能答错，请核对来源。'))
-    else box.append(el('p','发送到模型或分派任务可能使用相应账号的额度。'))
+    const price = el('p')
+    price.setAttribute('role','status')
+    box.append(price)
+    choice.onchange = () => {
+      price.textContent = choice.value ? modelCost(state,[choice.value]) : '本地工具不调用聊天模型。'
+    }
+    choice.onchange()
   } else box.append(el('p','目前只能使用本地工具。要自由聊天或邀请多位角色一起聊，请先接入模型。'))
   if (!state.localAI) box.append(el('h3','接入本机 AI'),el('p','Windows x64 可在停止当前服务后双击 next/Start-Duo.cmd（双模型，首次约 784 MB）或 Start-Local-AI.cmd（单模型，首次约 519 MB）。两者共用一个独立的个人资料库。'))
   box.append(el('h3','个人空间 · ' + state.owner))
@@ -223,7 +228,6 @@ export function connectionPanel(ctx) {
     line('可用操作',['查看目录',...device.actions].join('、'))
   }
   box.append(el('p','这里列的是配置。设备实际领取任务后，任务页才会显示执行中。'))
-  if (state.chatModels.includes('codex')) box.append(el('p','本机有 Codex。选择后发送消息会使用当前 CLI 账号额度，登录状态以首次回复为准。'))
   const launch = 'node next/start.mjs --config house.json'
   box.append(el('h3','更多模型、私聊和设备'),el('p','在 next/README.md 查看配置示例。使用自己的配置文件重新启动服务。'),el('pre',launch),action('copy','复制启动命令',()=>copy(launch)))
   if (state.requiresLogin) box.append(button('退出账号',async()=>{await request('logout',{});location.reload()},'danger'))
