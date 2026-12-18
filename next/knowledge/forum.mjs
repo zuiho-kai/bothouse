@@ -6,13 +6,27 @@ const fieldPattern = /(?:集合)?(?:地点|时间)|地址|日期|负责人|联�
 
 // Only an explicit field at the start of a confirmed answer identifies it.
 // Titles, drafts and replies never supply a field or a value.
-function labelled(topic, text) {
+function answerBody(topic, text) {
   const value = normalize(text)
-  const body = value.startsWith(topic) ? value.slice(topic.length).replace(/^[的:,\s]+/, '') : value
+  return value.startsWith(topic) ? value.slice(topic.length).replace(/^[的:,\s]+/, '') : value
+}
+
+function labelled(topic, text) {
+  const body = answerBody(topic, text)
   const field = body.match(fieldPattern)
   if (field?.index !== 0) return
   const rest = body.slice(field[0].length)
   if (!fieldPattern.test(rest)) return { name: field[0], value: rest.replace(/^[\s:是在]+|[。.!？?\s]+$/g, '') }
+}
+
+// An explicit "label: value" or "label 是 value" also works outside the
+// predefined fields. Use it for retrieval only, never to replace a post.
+function searchLabel(topic, text) {
+  const body = answerBody(topic, text)
+  const pair = body.match(/^(\p{L}[\p{L} _-]{1,31}?)\s*[是:=]\s*(.+)$/su)
+  if (pair && !fieldPattern.test(pair[2]) && !/[,;。!?\n]\s*\S/.test(pair[2])) return pair[1]
+  // An ambiguous field stops inheritance. Only a missing label can look back.
+  if (pair || fieldPattern.test(body)) return labelled(topic, text)?.name ?? ''
 }
 
 function focus(topic, text) {
@@ -124,15 +138,15 @@ export function createForum(db, now = Date.now) {
     const text = row.text.replace(/\s+/g, ' ')
     let alias = ''
     const topic = normalize(row.topic)
-    const requested = normalize(query).replace(topic, '').match(fieldPattern)?.[0]
+    const question = normalize(query).replace(topic, '').trim()
+    const requested = question.match(fieldPattern)?.[0]
     const short = requested?.replace(/^集合/, '')
-    if (requested && !text.includes(requested) &&
-        (!fieldPattern.test(text) || labelled(topic, text)?.name === short)) {
+    const current = searchLabel(topic, text)
+    if (question && (current === undefined || requested !== short && current === short)) {
       for (const previous of history.iterate(owner, row.key)) {
-        if (!fieldPattern.test(previous.text)) continue
-        const name = labelled(topic, previous.text)?.name
-        if (name === short && name !== requested) continue
-        if (name?.endsWith(requested)) alias = name
+        const name = searchLabel(topic, previous.text)
+        if (name === undefined || name === short && name !== requested) continue
+        if (requested ? name.endsWith(requested) : question.includes(name)) alias = name
         break
       }
     }

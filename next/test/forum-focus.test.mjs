@@ -149,7 +149,7 @@ test('home briefs match the full forum order and statuses but omit discussions, 
   check()
 })
 
-test('a second field in the same forum topic never revives an old library answer', async t => {
+async function chatSetup(t) {
   const db = new DatabaseSync(':memory:')
   const calls = []
   const app = await compose(db, { life: false, users: { a: { models: { test: {} }, defaultModel: 'test' } } }, {
@@ -157,15 +157,75 @@ test('a second field in the same forum topic never revives an old library answer
     fetchImpl: assert.fail,
   })
   t.after(async () => { await app.stop(); db.close() })
+  const forum = body => app.handle('a', 'forum', body)
+  const ask = async text => {
+    await app.handle('a', 'chat', { role: 'gpt', text })
+    return app.state('a', 'gpt').messages.at(-1)
+  }
+  return { app, forum, ask, calls }
+}
+
+test('a second field in the same forum topic never revives an old library answer', async t => {
+  const { app, forum, ask, calls } = await chatSetup(t)
   const topic = '海风影展'
   await app.handle('a', 'save-document', { name: '旧资料.md', topic, text: '集合地点是东门。\n集合时间是八点。' })
-  const forum = body => app.handle('a', 'forum', body)
+  const ids = []
   for (const text of ['集合地点是北门。', '集合时间是九点。']) {
     const { id } = await forum({ op: 'post', topic, title: text, text })
     await forum({ op: 'confirm', id, text })
+    ids.push(id)
   }
-  for (const text of ['海风影展在哪里集合？', '那几点见？']) await app.handle('a', 'chat', { role: 'gpt', text })
+  const questions = ['海风影展在哪里集合？', '那几点见？']
+  for (const [i, text] of questions.entries()) {
+    const { trace } = await ask(text)
+    assert.equal(trace.mode, 'local')
+    assert.deepEqual(trace.pieces.map(p => [p.source, p.postId, p.revision, p.sent]), [['forum', ids[i], 1, false]])
+  }
+  assert.equal(calls.length, 0)
+  for (const text of questions) await ask(text + '请用一句话回答。')
   assert.deepEqual(calls.map(items => items.map(item => [item.source, item.text])), [
     [['forum', '集合地点是北门。']], [['forum', '集合时间是九点。']],
   ])
+})
+
+test('a terse correction keeps an open-ended field ahead of the old document until expiry', async t => {
+  const { app, forum, ask, calls } = await chatSetup(t)
+  const topic = '松灯渡轮', question = '松灯渡轮末班船？'
+  await app.handle('a', 'save-document', { name: '旧时刻表.md', topic, text: '末班船是20:40。' })
+  const { id } = await forum({ op: 'post', topic, title: '冬季调班', text: '以新安排为准' })
+  await forum({ op: 'confirm', id, text: '末班船是19:30。' })
+  assert.match((await ask(question)).text, /19:30/)
+  await forum({ op: 'correct', id, text: '改到18:50。' })
+  const { trace } = await ask(question)
+  assert.deepEqual(trace.pieces.map(p => [p.source, p.postId, p.revision, p.text, p.sent]),
+    [['forum', id, 2, '改到18:50。', false]])
+  assert.equal(calls.length, 0)
+  await ask(question + '请用一句话回答。')
+  assert.deepEqual(calls.map(items => items.map(p => [p.postId, p.revision, p.text])), [[[id, 2, '改到18:50。']]])
+  await forum({ op: 'expire', id })
+  assert.match((await ask(question)).text, /过期/)
+  assert.equal(calls.length, 1)
+})
+
+test('an inherited label stays in its legacy owner and answer chain, never copying a retired value', async t => {
+  const { db, forum, create, reopen } = setup(t)
+  const id = create('修订'), other = create('另一个账号', 'b')
+  const insert = db.prepare(`INSERT INTO forum_conclusions VALUES (?, 1, ?, '海风影展', ?, '', 1000, NULL, NULL)`)
+  insert.run(id, 'a', '海风影展的底片规格：旧规格。')
+  insert.run(other, 'b', '银幕材质：旧材质。')
+  forum.change('a', { op: 'correct', id, text: '改用中画幅。' })
+  forum.change('a', { op: 'correct', id, text: '改用大画幅。' })
+  forum.change('b', { op: 'correct', id: other, text: '换成白幕。' })
+  const reader = reopen()
+  const query = '海风影展 底片规格'
+  assert.deepEqual((await reader.evidence('a', query)).map(p => [p.revision, p.text]), [[3, '改用大画幅。']])
+  assert.deepEqual(await reader.evidence('b', query), [])
+  for (const q of ['旧规格', '中画幅', '银幕材质']) assert.deepEqual(await reader.evidence('a', q), [])
+  forum.change('a', { op: 'correct', id, text: '放映制式是数字。' })
+  forum.change('a', { op: 'correct', id, text: '改成胶片。' })
+  assert.deepEqual(await reader.evidence('a', query), [])
+  assert.deepEqual((await reader.evidence('a', '放映制式')).map(p => p.text), ['改成胶片。'])
+  forum.change('a', { op: 'correct', id, text: '音轨是单声道，画幅是宽屏。' })
+  forum.change('a', { op: 'correct', id, text: '以现场为准。' })
+  for (const q of ['音轨', '画幅', '放映制式']) assert.deepEqual(await reader.evidence('a', q), [])
 })
