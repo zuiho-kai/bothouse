@@ -210,6 +210,55 @@ test('confirmed corrections are shared, an expired field cannot silently bring b
   assert.match((await ask('海风影展的集合时间是几点？')).text, /九点/)
 })
 
+test('corrections can omit the original field without sending an obsolete note or swallowing a different field', async t => {
+  const { ask, save, forum, calls, queries } = await house(t)
+  await save()
+  const { id } = await forum({ op: 'post', title: '新安排', topic: '海风影展', text: '讨论中的南门' })
+  await forum({ op: 'confirm', id, text: '集合地点是东门售票处。' })
+  await ask(place)
+  const verify = '海风影展的集合地点是东门售票处吗？'
+  for (const text of ['集合地点改为北门大厅。', '改在北门大厅碰头。', '地点改为北门大厅。', '北门大厅。']) {
+    const post = await forum({ op: 'correct', id, text })
+    for (const q of [place, '海风影展在哪里集合？', verify, '海风影展还是东门售票处吗？']) {
+      const reply = await ask(q, 'claude')
+      assert.equal(reply.trace?.pieces[0]?.revision, post.revision, q)
+      assert.match(reply.text, /北门大厅/)
+      assert.equal(calls.at(-1).at(-1).content, q)
+      assert.doesNotMatch(calls.at(-1)[0].content, /东门|南门|九点/)
+    }
+    assert.match((await ask('那几点见？', 'claude')).text, /九点/)
+  }
+  await forum({ op: 'expire', id })
+  const count = calls.length
+  for (const q of [place, verify, '海风影展是东门售票处吗？']) assert.match((await ask(q)).text, /过期/, q)
+  assert.equal(calls.length, count)
+  assert.match((await ask('/资料 海风影展 集合地点')).text, /东门/)
+  assert.deepEqual(queries, [])
+})
+
+test('an old value is a question, not a constraint on the answer, and only in its own topic', async t => {
+  const { ask, forum, app, calls } = await house(t)
+  const { id } = await forum({ op: 'post', title: '换端口', topic: '星湖', text: '测试 7000' })
+  await forum({ op: 'confirm', id, text: '端口是 8311。' })
+  await forum({ op: 'correct', id, text: '换成 9001 了。' })
+  await app.handle('a', 'save-document', { name: '月湖.md', topic: '月湖', text: '端口是 8311。' })
+  assert.match((await ask('星湖的端口现在是 8311 吗？')).text, /9001/)
+  assert.match((await ask('月湖的端口现在是 8311 吗？')).text, /8311/)
+  assert.doesNotMatch(calls.at(-1)[0].content, /9001/)
+  await ask('星湖的预算是 8311 吗？')
+  assert.equal(calls.length, 2)
+  assert.match((await ask('/论坛 8311')).text, /没有匹配/)
+  for (const q of ['用星湖的端口写一个请求示例', '请按星湖的端口生成一条启动命令']) {
+    assert.match((await ask(q)).text, /9001/)
+    assert.equal(calls.at(-1).at(-1).content, q)
+    assert.doesNotMatch(calls.at(-1)[0].content, /8311|7000/)
+  }
+  for (const q of ['用星湖的端口写一个请求示例，不要用之前的记录', '翻译“用星湖的端口写一个请求示例”']) {
+    await ask(q)
+    assert.doesNotMatch(JSON.stringify(calls.at(-1)), /9001|8311|7000/)
+  }
+})
+
 test('a group name can begin with an editing verb, while a quoted rewrite and direct input stay single turns', async t => {
   const { ask, calls, queries, save } = await house(t)
   await save()

@@ -88,6 +88,25 @@ test('legacy topic keys, expired posts and a failed replacement keep their origi
   assert.equal(await reader.expiredTopic('a', '海风影展 集合地点'), undefined)
 })
 
+test('a replaced post keeps its field after reopening, without using old values as search terms', async t => {
+  const { forum, create, confirm, reopen } = setup(t)
+  const first = create('初版'), second = create('场地调整'), third = create('同值另一个字段')
+  confirm(first, '集合地点是中庭。')
+  confirm(second, '改在大堂碰头。', { replace: { id: first, revision: 1 } })
+  const reader = reopen()
+  const [hit] = await reader.evidence('a', '海风影展 集合地点')
+  assert.equal(hit.postId, second)
+  assert.equal(hit.text, '改在大堂碰头。')
+  assert.equal(reader.fieldForValue('a', '海风影展', '中庭'), '集合地点')
+  assert.equal(reader.fieldForValue('b', '海风影展', '中庭'), undefined)
+  assert.deepEqual(await reader.evidence('a', '中庭'), [])
+  assert.deepEqual(await reader.evidence('a', '海风影展 集合时间'), [])
+  confirm(third, '会议室是中庭。', { replace: null })
+  assert.equal(reader.fieldForValue('a', '海风影展', '中庭'), undefined)
+  forum.change('a', { op: 'correct', id: second, text: '集合时间是下午四点。' })
+  assert.deepEqual(await reader.evidence('a', '海风影展 集合地点'), [])
+})
+
 test('home briefs match the full forum order and statuses but omit discussions, history and long text', t => {
   const { forum, create, confirm, at } = setup(t)
   const check = () => {

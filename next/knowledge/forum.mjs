@@ -2,13 +2,21 @@ import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
 import { createSources, normalize } from './sources.mjs'
 
-// Legacy callers do not name a replacement. Only infer one unambiguous, explicit
-// field at the start of the conclusion. Titles and drafts are not evidence.
-function focus(topic, text) {
+const fieldPattern = /(?:集合)?(?:地点|时间)|地址|日期|负责人|联系人|电话|编号|票价|费用|预算|人数|端口|域名|链接|入口|会议室|报名方式|代号/
+
+// Only an explicit field at the start of a confirmed answer identifies it.
+// Titles, drafts and replies never supply a field or a value.
+function labelled(topic, text) {
   const value = normalize(text)
   const body = value.startsWith(topic) ? value.slice(topic.length).replace(/^[的:,\s]+/, '') : value
-  const fields = body.match(/(?:集合)?(?:地点|时间)|地址|日期|负责人|联系人|电话|编号|票价|费用|预算|人数|端口|域名|链接|入口|会议室|报名方式|代号/g)
-  if (fields?.length === 1 && body.startsWith(fields[0])) return fields[0].replace(/^集合/, '')
+  const field = body.match(fieldPattern)
+  if (field?.index !== 0) return
+  const rest = body.slice(field[0].length)
+  if (!fieldPattern.test(rest)) return { name: field[0], value: rest.replace(/^[\s:是在]+|[。.!？?\s]+$/g, '') }
+}
+
+function focus(topic, text) {
+  return labelled(topic, text)?.name.replace(/^集合/, '')
 }
 
 export function createForum(db, now = Date.now) {
@@ -33,6 +41,8 @@ export function createForum(db, now = Date.now) {
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS forum_current ON forum_conclusions(owner, topic_key)
       WHERE superseded_at IS NULL;
+    CREATE INDEX IF NOT EXISTS forum_previous ON forum_conclusions(owner, topic_key)
+      WHERE superseded_at IS NOT NULL;
     -- Retirement and publication are one statement. A failed insert keeps the previous answer.
     CREATE TRIGGER IF NOT EXISTS forum_replace BEFORE INSERT ON forum_conclusions BEGIN
       UPDATE forum_conclusions SET superseded_at = NEW.created_at
@@ -82,10 +92,14 @@ export function createForum(db, now = Date.now) {
   const active = ` FROM forum_conclusions c JOIN forum_posts p ON p.id = c.post_id
     WHERE c.owner = ? AND c.superseded_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)`
   const current = db.prepare('SELECT revision' + active + ' AND post_id = ?')
-  const confirmed = db.prepare('SELECT c.post_id AS id, p.topic, c.text, c.revision, c.created_at AS updatedAt' + active)
-  const expired = db.prepare(`SELECT p.topic AS id, p.topic || '.txt' AS file, c.text, c.expires_at AS updatedAt
+  const confirmed = db.prepare('SELECT c.post_id AS id, p.topic, c.topic_key AS key, c.text, c.revision, c.created_at AS updatedAt' + active)
+  const expired = db.prepare(`SELECT p.topic AS id, p.topic, c.topic_key AS key, c.text, c.expires_at AS updatedAt
     FROM forum_conclusions c JOIN forum_posts p ON p.id = c.post_id
     WHERE c.owner = ? AND c.superseded_at IS NULL AND c.expires_at <= ?`)
+  const history = db.prepare(`SELECT text FROM forum_conclusions
+    WHERE owner=? AND topic_key=? AND superseded_at IS NOT NULL ORDER BY rowid DESC`)
+  const byTopic = db.prepare(`SELECT c.text FROM forum_conclusions c JOIN forum_posts p ON c.post_id=p.id
+    WHERE c.owner=? AND p.topic_key=? AND instr(forum_normalize(c.text),?)`)
   const topicMatch = db.prepare(`
     SELECT topic FROM forum_posts WHERE owner = ? AND instr(?, topic_key) ORDER BY length(topic_key) DESC LIMIT 1
   `)
@@ -95,6 +109,27 @@ export function createForum(db, now = Date.now) {
   const expire = db.prepare('UPDATE forum_conclusions SET expires_at = ? WHERE owner = ? AND post_id = ? AND revision = ?')
   const answers = db.prepare('SELECT c.post_id AS id, c.revision, c.text, c.topic_key AS key' + active + ' AND p.topic_key = ?')
   const lookup = createSources()
+
+  // A correction may say only “改到北门了”. A previous revision in the same
+  // answer chain supplies a search label, never text for the model.
+  function document(owner, row, query) {
+    const text = row.text.replace(/\s+/g, ' ')
+    let alias = ''
+    const topic = normalize(row.topic)
+    const requested = normalize(query).replace(topic, '').match(fieldPattern)?.[0]
+    const short = requested?.replace(/^集合/, '')
+    if (requested && !text.includes(requested) &&
+        (!fieldPattern.test(text) || labelled(topic, text)?.name === short)) {
+      for (const previous of history.iterate(owner, row.key)) {
+        if (!fieldPattern.test(previous.text)) continue
+        const name = labelled(topic, previous.text)?.name
+        if (name === short && name !== requested) continue
+        if (name?.endsWith(requested)) alias = name
+        break
+      }
+    }
+    return { id: row.id, file: row.topic + '.txt', topic: alias, text, updatedAt: row.updatedAt }
+  }
 
   // The post key groups a topic. The conclusion key groups versions of one answer,
   // including existing databases where the first answer used the plain topic key.
@@ -194,22 +229,27 @@ export function createForum(db, now = Date.now) {
     matchTopic(owner, normalizedQuery) {
       return topicMatch.get(owner, normalizedQuery)?.topic
     },
+    // “还是 X 吗？” can identify a field only if its exact value is unambiguous.
+    fieldForValue(owner, topic, value) {
+      const names = new Set()
+      for (const row of byTopic.iterate(owner, topic, value)) {
+        const answer = labelled(topic, row.text)
+        if (answer?.value === value) names.add(answer.name)
+      }
+      if (names.size === 1) return names.values().next().value
+    },
     isCurrent(owner, { postId, revision }) {
       return current.get(owner, now(), postId)?.revision === revision
     },
     // Check the same field, not just the topic. Expired text never becomes evidence.
     async expiredTopic(owner, query) {
-      const [hit] = await lookup(query, expired.all(owner, now()).map(row => ({
-        ...row, text: row.text.replace(/\s+/g, ' '),
-      })))
+      const [hit] = await lookup(query, expired.all(owner, now()).map(row => document(owner, row, query)))
       return hit?.id
     },
     async evidence(owner, query) {
       // The search corpus contains no titles, drafts, replies or retired versions.
-      const docs = confirmed.all(owner, now()).map(row => ({
-        ...row, file: row.topic + '.txt', text: row.text.replace(/\s+/g, ' '),
-      }))
-      const hits = await lookup(query, docs)
+      const docs = confirmed.all(owner, now())
+      const hits = await lookup(query, docs.map(row => document(owner, row, query)))
       return hits.map(({ id, line, text, updatedAt }) => {
         const { topic, revision } = docs.find(doc => doc.id === id)
         return { source: 'forum', postId: id, revision, file: '论坛 · ' + topic, line, text, updatedAt }

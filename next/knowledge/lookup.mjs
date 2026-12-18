@@ -34,6 +34,8 @@ function followsLocalTopic(text) {
 
 const fields = /集合地点|集合时间|地点|地址|时间|日期|负责人|联系人|电话|编号|票价|费用|预算|人数|端口|域名|链接|入口|截止|日程|安排|会议室|开放日|报名方式|集合点|交付物|代号|\b(?:meeting (?:point|location|time)|deadline|address|venue|contact|port)\b/i
 const fieldName = new RegExp('(?:' + fields.source + ')$', 'i')
+const assertion = new RegExp('^的?\\s*(' + fields.source + ')?\\s*(?:现在|目前|当前)?(?:是不是|还?是|还?在)\\s*([^,。?!]{1,48}?)(?:[吗呢]\\??|\\?)$', 'i')
+const instruction = new RegExp('^的?\\s*(' + fields.source + ')\\s*(?:写|生成|创建|制作|起草|发送|整理)', 'i')
 const question = /[吗呢?？]$|什么|多少|哪|几[点号]|谁|何时|如何|怎么|是否|请问|查[询查下一]|告诉我|核对/
 
 // In “给负责人写一句包含集合地点的提醒”, 负责人 is the recipient.
@@ -174,6 +176,18 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     }
     if (topic) {
       const name = normalize(topic)
+      const request = normalized.match(/^(?:请)?(?:帮我)?(?:按(?:照)?|用|根据)\s*(.+)$/)
+      if (request?.[1].startsWith(name) && !/不要|不用|不含|[“「"]/.test(text)) {
+        const key = request[1].slice(name.length).trim().match(instruction)?.[1]
+        if (key) return privateLookup(topic + ' ' + key, topic)
+      }
+      // When checking a proposed value, retrieve the field, not evidence that
+      // happens to agree with the proposal. Keep the question intact for the model.
+      const claim = normalized.startsWith(name) && rest.trim().match(assertion)
+      if (claim && !fields.test(claim[2])) {
+        const key = claim[1] || forum?.fieldForValue?.(owner, name, claim[2].trim())
+        if (key) return privateLookup(topic + ' ' + key, topic)
+      }
       const shortName = normalized.startsWith(name) && text.length <= name.length + 8 && fieldName.test(text)
       if (fronted || normalized === name || shortName || question.test(text) || fresh(text))
         return privateLookup(fieldQuestion(text) ?? text, topic)
