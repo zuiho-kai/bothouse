@@ -57,7 +57,7 @@ flowchart LR
 
 ## 阶段 4 · 只重做没通过的分项
 
-- 用同一份双模型影展通知，在「目标验收」退回后从地点回执点「打开任务」。派发 2 / 2 时无法改稿。本人将上限调到 3 后，只重做地点。时间任务编号和版本未变，地点第 2 版仍抄了整段通知。再次退回，停止投入。默认简报省略目标、标准和人工结论，可勾选带出并在下载前修改。回执正文始终留在小屋。
+- 用同一份双模型影展通知，在「目标验收」退回后从地点回执点「打开任务」。派发 2 / 2 时无法改稿。本人将上限调到 3 后，只重做地点。时间任务编号和版本未变，地点第 2 版仍抄了整段通知。再次退回，停止投入。默认简报省略目标、标准和人工结论，可勾选带出并在下载前修改。下载简报不会自动附带回执正文。原私聊通知和主动同步的公开群仍可能带出回执。
 - Ubuntu Chrome 发现从任务对话框切换到下一份回执时，旧窗口可能清掉新地址。按相同操作复现后，让关闭事件只清理本任务地址。重放 `node --test --test-concurrency=1 next/test/group-link-browser.cjs next/test/task-navigation-browser.cjs next/test/workflow-browser.cjs`。
 - [真实本机模型验收](../benchmark/delegation.md)分开统计提议、派发、回执和内容。32 条里确认前均未派工，15 次确认有 10 份完整回执。交付质量仍差，增加提示也没减少误提议。保留显式入口，智能接单按连接自选。不要用一次回执替代人工判断。
 - 旧版 Go 桥在 Windows 独立全量跑了 53 包，26 包通过、19 包失败、8 包无测试，含 2 包超时。补齐工具与调整路径只解释了部分失败。桥代码与起点相同。本阶段只在独立 Next 预览验收，不能据此替换原有真实频道。
@@ -68,3 +68,16 @@ flowchart LR
 - 独立模拟 QQ 对 `b42e39ad` 重放 88 次。两种接单模式下都没复现误改、误取消或过期执行。4 种表述仍会在两种模式下各误提议一次，包括不带标点的翻译请求。不会直接执行。用 `node --test next/test/delegation.test.mjs next/test/revisions.test.mjs next/test/reminders.test.mjs` 重放核心反例。
 - 一名执行者也能验收。在 Chrome 里退回漏项的 60 元报销单，手动补交才产生第二次派发。核对 140 元后通过，旧页面判定被拒。重启后两版说明都在，记忆未改变。此处使用受控模型。独立的[迁入演练](transition.md)使用真实本机命令，晓树查到茶单第 3 行，只收到一份含两款茶的回执。重启后能看到通过依据。
 - Windows 临时端口曾抽到浏览器禁止访问的 4045，服务可监听但页面打不开。自动选号现在跳过受限端口，固定端口报错时保留原选择。运行 `node --test next/test/preview-port.test.mjs`。安装 Playwright 和 Chrome 后运行 `node --test --test-concurrency=1 next/test/transition-journey-browser.cjs next/test/personal-verdict-browser.cjs`。
+
+## 阶段 6 · 从干净副本启动，按确认过的连接交付
+
+- 用 Git 源码包的 LF 换行在含空格的中文目录双击时，Windows 曾把脚本里的中文提示当成命令。改后迁入和模拟 QQ 两个入口的 LF、CRLF 版本都能启动。解压包内用独立试用数据启动两次，核对角色、资料、唯一回执和验收说明。无模型的演练只读取固定菜单文件。
+- 代码片段里的缩进和双空格曾被斜杠命令拆掉。现在只切分命令和目标。在本机兼容接口核对 5 份实际出站请求，单项、改口、两个分项和汇总都保留了原文内部空白。
+- 一位成员尚在起草时断开复核连接，改用同名的新连接。修复前新连接实际收到初稿。现在原群只用一次初稿额度，新连接收到 0 次请求。排队单项和自动汇总也不能跟着名称换人。重启后保留原判定，只有明确新建的一轮能使用替代者。这里的连接指从网页添加的连接。手工更换静态配置前先核对在途任务。
+- 复验 `node --test next/test/preview-launchers.test.mjs next/test/delegation.test.mjs next/test/connection-identity.test.mjs`。仓库根目录可用下方命令从当前提交生成预览副本。它只取跟踪文件，不复制本机环境。换机开发请从 [PR #3573](https://github.com/zuiho-kai/bothouse/pull/3573) 取完整分支，先核对提交号，再打开[迁入演练](transition.md)。
+
+```sh
+git archive --format=zip --output=../BotHouse-Next.zip HEAD next LICENSE LICENSES LICENSING.md NOTICE SOURCE_ORIGINS.md THIRD-PARTY-LICENSES.md
+```
+
+当前只验证独立预览。公开群、真实 IM 账号、原生 CLI 登录和实体跨机收件仍需在各自入口核验。没有自动迁移旧权限或在途任务。不要给同一个机器人同时启用两套收件服务。
