@@ -2,7 +2,7 @@ import { spawn, execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, rename, stat } from 'node:fs/promises'
+import { mkdir, readdir, rename, stat } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -15,6 +15,7 @@ import { localWorkspace } from './adapters/workspace.mjs'
 const program = {
   url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13363/llama-b13363-bin-win-cpu-x64.zip',
   bytes: 27445877,
+  runtimeSha256: 'd39266121c45a4341f3e14d608b96eb07c7022c25519de8c203731c0326738c4',
   sha256: '438b81210d0672c125bbe039350db7fc54b83bdfad95c5579111e29637a20d6b',
 }
 const qwen = {
@@ -84,13 +85,29 @@ async function prepare(cache, selected, signal) {
   const zip = await cacheFile(cache, program, signal)
   const models = []
   for (const asset of selected) models.push({ ...asset, file: await cacheFile(cache, asset, signal) })
-  console.log('文件校验通过，正在解压推理程序并加载模型。')
-  // Always restore the executable and its DLLs from the verified archive.
   const bin = join(cache, 'llama-b13363')
+  await prepareRuntime(bin, zip, program.runtimeSha256, signal)
+  console.log('文件校验通过，正在加载模型。')
+  return { bin, models }
+}
+
+// Match benchmark/portable.mjs: the sorted filenames and bytes of the server and all DLLs.
+export async function prepareRuntime(bin, zip, expected, signal) {
+  async function verified() {
+    const hash = createHash('sha256')
+    for (const name of (await readdir(bin)).sort()) {
+      if (name !== 'llama-server.exe' && !/\.dll$/i.test(name)) continue
+      hash.update(name)
+      for await (const chunk of createReadStream(join(bin, name), { signal })) hash.update(chunk)
+    }
+    return hash.digest('hex') === expected
+  }
   await mkdir(bin, { recursive: true })
+  // Windows locks these files while another local AI window is open.
+  if (await verified()) return
   const tar = join(process.env.SystemRoot, 'System32', 'tar.exe')
   await promisify(execFile)(tar, ['-xf', zip, '-C', bin], { windowsHide: true, signal })
-  return { bin, models }
+  if (!await verified()) throw new Error('推理程序 SHA-256 校验失败，请移走该目录后重试。' + bin)
 }
 
 async function runModel(bin, { name, alias, file, args = [] }, signal) {

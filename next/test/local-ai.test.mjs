@@ -7,7 +7,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { cacheFile, launchLocalAI } from '../local-ai.mjs'
+import { cacheFile, launchLocalAI, prepareRuntime } from '../local-ai.mjs'
 
 const temporary = () => mkdtemp(join(tmpdir(), 'BotHouse 本机 AI '))
 const windows = process.platform === 'win32' && process.arch === 'x64'
@@ -42,6 +42,33 @@ test('failed, truncated, oversized and wrong-digest responses never publish the 
     await assert.rejects(cacheFile(cache, asset, undefined, async () => response), /HTTP 503|文件大小|SHA-256/)
     assert.equal((await readdir(cache)).includes('model.gguf'), false)
   }
+})
+
+test('a complete runtime stays untouched and an interrupted or damaged copy is restored', { skip: !windows }, async () => {
+  const src = await temporary(), bin = await temporary()
+  const zip = join(src, 'runtime.zip')
+  const server = join(bin, 'llama-server.exe'), dll = join(bin, 'ggml.dll')
+  const expected = createHash('sha256').update('ggml.dll').update('lib').update('llama-server.exe').update('app').digest('hex')
+  await writeFile(join(src, 'llama-server.exe'), 'app')
+  await writeFile(join(src, 'ggml.dll'), 'lib')
+  const packed = spawnSync(join(process.env.SystemRoot, 'System32', 'tar.exe'),
+    ['-acf', zip, 'llama-server.exe', 'ggml.dll'], { cwd: src, windowsHide: true, encoding: 'utf8' })
+  assert.equal(packed.status, 0, packed.stderr)
+
+  await writeFile(server, 'app')
+  const missing = join(src, 'missing.zip')
+  await assert.rejects(prepareRuntime(bin, missing, expected), /tar\.exe/)
+  await prepareRuntime(bin, zip, expected)
+  assert.equal(await readFile(dll, 'utf8'), 'lib')
+  await prepareRuntime(bin, missing, expected) // A warm launch must not invoke tar.
+  await writeFile(dll, 'bad')
+  await prepareRuntime(bin, zip, expected)
+  assert.equal(await readFile(dll, 'utf8'), 'lib')
+  await writeFile(server, 'bad')
+  await prepareRuntime(bin, zip, expected)
+  assert.equal(await readFile(server, 'utf8'), 'app')
+  await writeFile(join(bin, 'extra.DLL'), 'unexpected')
+  await assert.rejects(prepareRuntime(bin, zip, expected), /推理程序 SHA-256/)
 })
 
 test('the dedicated entry rejects unrelated account options and invalid ports', async () => {
@@ -181,4 +208,27 @@ test('offline duo uses one model for chat and two workers plus a lead for explic
   assert.deepEqual(calls[3], calls[0])
   await house.close()
   for (const pid of house.modelPids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})
+
+test('two offline duo tours share verified runtime files and close independently', {
+  skip: !windows || !root || process.env.BOTHOUSE_LOCAL_AI_TEST_DUO !== '1',
+}, async t => {
+  const request = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    assert.equal(new URL(url).hostname, '127.0.0.1')
+    return request(url, options)
+  })
+  const args = ['--duo', '--tour', '--port', '0']
+  const first = await launchLocalAI(args, { root })
+  t.after(() => first.close())
+  const second = await launchLocalAI(args, { root })
+  t.after(() => second.close())
+  assert.notEqual(first.url, second.url)
+  assert.equal(new Set([...first.modelPids, ...second.modelPids]).size, 4)
+  const state = async house => (await fetch(house.url + '/api/state?view=desk')).json()
+  assert.equal((await state(second)).tour, true)
+  await second.close()
+  assert.equal((await state(first)).tour, true)
+  for (const pid of second.modelPids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  for (const pid of first.modelPids) assert.equal(process.kill(pid, 0), true)
 })
