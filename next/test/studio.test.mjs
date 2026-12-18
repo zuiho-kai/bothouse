@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { compose } from '../app.mjs'
+import { buildMessages } from '../adapters/models.mjs'
 
 test('a citation keeps its own file identity and an in-flight answer cannot outlive an edit', async () => {
   using db = new DatabaseSync(':memory:')
@@ -34,8 +35,10 @@ test('a citation keeps its own file identity and an in-flight answer cannot outl
 test('a private agreement and a conflicting current source are visible without sending the old value again', async () => {
   using db = new DatabaseSync(':memory:')
   const app = await compose(db, { users:{ me:{ defaultModel:'writer',models:{writer:{}} } } }, {
+    // The local revision timestamp contains the same digits as the private port.
+    now: () => 1797579345703,
     generate: (_,input) => {
-      assert.doesNotMatch(JSON.stringify(input), /9345/)
+      assert.doesNotMatch(JSON.stringify(buildMessages(input)), /9345/)
       return '资料记录为 8123'
     },
   })

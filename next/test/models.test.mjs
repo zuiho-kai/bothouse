@@ -23,6 +23,21 @@ test('each request includes one copy of the persona, facts, previous turns and c
   assert.deepEqual(buildMessages({ text: '你好' }), [{ role: 'user', content: '你好' }])
 })
 
+test('model evidence keeps citations and publication dates without sending local record metadata', () => {
+  const sources = [
+    { source:'library', file:'星湖.md', line:2, text:'端口是 8123', id:'local-note', updatedAt:1797579345703 },
+    { source:'forum', file:'论坛 · 影展', revision:2, text:'北门', postId:'local-post', updatedAt:1797579345703 },
+    { title:'发布说明', url:'https://example.org/news', publishedAt:'2026-03-01', text:'第一版' },
+  ]
+  const [system] = buildMessages({ text:'核对一下', sources })
+  const records = JSON.parse(system.content.split('\n').at(-1))
+  assert.deepEqual(records, [
+    { n:1, file:'星湖.md', line:2, text:'端口是 8123' },
+    { n:2, file:'论坛 · 影展', revision:2, text:'北门' },
+    { n:3, ...sources[2] },
+  ])
+})
+
 const cli = { type: 'cli', command: process.execPath, cwd: resolve(import.meta.dirname, '..') }
 
 test('CLI receives the turn on stdin and only the configured read-only flags on argv', async () => {
