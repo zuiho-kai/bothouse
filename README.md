@@ -148,7 +148,7 @@ The built-in web page is enough for everyday use. To hand out work straight from
 
 ## Desktop pet, pixel office and cross-computer teams
 
-Workspace owners can consult available teammates about trade-offs in parallel. The pet has a [local broadcast stage](docs/platforms/livestream.md) for viewer chat. Device operators can opt into [owner-bound volume controls](docs/secretary.md).
+Workspace owners can consult available teammates about trade-offs in parallel. The pet has a [local broadcast stage](docs/platforms/livestream.md) for viewer chat with sequential reply playback. Device operators can opt into [owner-bound volume controls](docs/secretary.md).
 
 - **Desktop pet**: run `bothouse pet start` and a role sits in the corner of your desktop, its animation following what it is really doing (thinking, browsing, editing files, running commands, waiting for you). Click it to chat one-on-one. Replies can quote a short preview of your message, which you can turn off in pet settings. You can also use the pet as a browser source in OBS ([desktop pet guide](docs/plugins/desktop-pet.md)).
 - **Twitch chat** lets viewers prompt a role and see its reply on the bound pet, with optional OAuth token renewal. [Connect Twitch from Connected apps](docs/platforms/twitch.md)

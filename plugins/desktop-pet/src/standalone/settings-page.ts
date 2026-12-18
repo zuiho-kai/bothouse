@@ -93,6 +93,7 @@ if (liveControls) {
         if (data.error === 'no-output' || (data.ok && type === 'start' && !data.receivers)) {
           status.textContent = english ? 'Open the OBS source to hear the next line.' : '请先打开 OBS 画面，再点击说话。';
         } else if (!result.ok) status.textContent = data.error;
+        else if (data.status === 'queued') status.textContent = english ? 'Reply queued' : '回复已排队';
         else status.textContent = button.textContent + (english ? ' · Outputs ' : ' · 已连接画面 ') + data.receivers;
       } catch {
         if (current === revision) status.textContent = t('localRequestFailed');

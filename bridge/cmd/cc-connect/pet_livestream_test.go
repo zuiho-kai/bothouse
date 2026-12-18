@@ -43,7 +43,7 @@ func TestLivestreamChatReachesBoundPet(t *testing.T) {
 			strings.Contains(cue["text"], "/status") || strings.Contains(cue["text"], "viewer-42") {
 			t.Errorf("unexpected public cue %+v", cue)
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"pet":"main","type":"say","receivers":2}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"pet":"main","type":"say","receivers":1,"status":"queued"}`))}, nil
 	})
 	input := io.NopCloser(strings.NewReader(`{"viewer_id":"viewer-42","text":"/status"}`))
 	options := livestream.PreviewOptions{AllowFrom: "viewer-42", Model: livestream.LocalModel{
@@ -63,7 +63,7 @@ func TestLivestreamCannotControlStageOrFallback(t *testing.T) {
 	var calls int
 	client.http.Transport = petTestTransport(func(request *http.Request) (*http.Response, error) {
 		calls++
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"pet":"main","type":"say","receivers":1}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"pet":"main","type":"say","receivers":0}`))}, nil
 	})
 	for _, action := range []string{"start", "stop", "interrupt", "transition", "say"} {
 		if err := client.sayLive(context.Background(), livestream.SayCue{Type: action, Pet: "main", Text: "hello"}); err == nil {

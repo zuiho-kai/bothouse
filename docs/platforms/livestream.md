@@ -14,7 +14,7 @@ printf '%s\n' '{"viewer_id":"guest1","text":"收容所里的猫也会挑室友�
 
 `bothouse livestream-preview` accepts the same flags. Open the local stage and run the command with `--pet-port PORT --pet main`. Keep stdin open for successive JSON lines. After the operator starts the show, wait for `following stage transitions` on stderr before selecting a topic. `--topic` sets the initial topic. Each subsequent **Transition** replaces it for the next admitted chat and cancels the previous turn. Use a single line of up to 72 characters. An empty transition clears the topic. The stage does not replay past transitions to late subscribers.
 
-The host listens to `/live/events` for the selected pet and only posts `say` to `/live/cue`. Its subscription adds one to the displayed receiver count. Delivery still requires another receiver. Stopping the show ends the preview. Restart the command after a disconnected event stream.
+The host listens to `/live/events` for the selected pet and only posts `say` to `/live/cue`. One connected playback screen is sufficient. The host's observer subscription does not count as a playback screen. Stopping the show ends the preview. Restart the command after a disconnected event stream.
 
 The input accepts only `viewer_id` and `text` (up to 300 characters, under 4096 bytes per line). IDs in this local fixture are self-reported. Never expose stdin as an authenticated public adapter. Each request contains the operator's current public topic and one viewer turn. No identity, chat history, project session, agent, tools, or device commands are passed to the model. Missing model settings, unavailable inference and tool-call responses fail explicitly. There is no fallback to a role or canned reply.
 
@@ -49,3 +49,25 @@ Set `allow_from` in the platform's `[projects.platforms.options]`. Use comma-sep
 | `duplicate_window` | `"2s"` | Merge matching ordinary chat from the same viewer while the first message is still pending. Use `"0s"` to disable. |
 
 The room processes one public turn at a time. Paid chat and gifts have priority. Within a priority level, the oldest message goes first.
+
+## Reply playback queue API
+
+Twitch, YouTube and local preview replies can submit public text to the same pet host. The active stage processes one reply at a time, in submission order, and keeps its audio available until all participating playback screens finish or disconnect.
+
+The authenticated `POST /live/cue` request uses the existing `X-DSH-Pet-Token` header:
+
+```json
+{"type":"say","pet":"main","text":"Thanks for joining!"}
+```
+
+A successful request returns HTTP 200 with a queue receipt.
+
+```json
+{"ok":true,"type":"say","pet":"main","receivers":1,"id":"<reply-id>","status":"queued"}
+```
+
+`receivers` counts playback screens. A receipt acknowledges acceptance into the queue, and the observer event stream at `/live/events?pet=main` reports the eventual outcome as a `reply-status` event with the same `id` and a status of `played`, `failed`, `expired` or `interrupted`. Failure events include a reason.
+
+The host accepts up to 10 waiting replies in addition to the active reply. Waiting replies expire after 60 seconds. If the queue is full, the API returns HTTP 429 with `reply-queue-full`. A stopped stage or a stage without a playback screen returns HTTP 409. An explicit interrupt, transition, stop, or loss of the last playback screen clears active and pending replies.
+
+Playback screens subscribe with `/live/events?pet=main&playback=1`. Each `say` event includes an audio URL and a receipt capability unique to that screen and reply. The screen posts `{"ack":"<capability>","played":true}` to `/live/played` after the audio ends, or `played:false` on a playback error. The host disconnects screens that fail to complete within 120 seconds. This capability only authorizes the associated playback receipt; stage controls still require the pet token. A late subscriber begins with the current stage actor and receives subsequent replies.

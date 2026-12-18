@@ -8,6 +8,7 @@ export interface LiveActor {
 
 export type LiveEvent =
   | { type: 'start'; actor: LiveActor }
-  | { type: 'say'; text: string; audio: string }
+  | { type: 'say'; id: string; text: string; audio: string; ack: string }
+  | { type: 'reply-status'; id: string; status: 'played' | 'failed' | 'expired' | 'interrupted'; reason?: string }
   | { type: 'transition'; text: string }
   | { type: 'interrupt' | 'stop' };

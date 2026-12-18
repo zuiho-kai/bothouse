@@ -40,7 +40,7 @@
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
-Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects. Core exposes idle session status and routes queued guest messages to the project agent. The role event stream delivers the reply to the bound pet. See [livestream chat](platforms/livestream.md).
+Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects, and invokes the dedicated public-chat model. The pet host accepts public text through the stage cue API, queues replies in submission order and advances after the active playback completes or its receivers disconnect. See [livestream chat](platforms/livestream.md).
 
 单文件最大（不含测试）：`platform/feishu/feishu.go` 6704 行、`contrib/wiki/llmwiki/ingest.py` 6274、`core/i18n.go` 5164、`config/config.go` 4400、`core/setup_wizard.go` 3068、`contrib/gate/board.py` 2830、`core/team_workspace.go` 2586、`cmd/cc-connect/main.go` 2504。
 

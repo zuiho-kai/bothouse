@@ -131,8 +131,8 @@ func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) 
 	if err := client.sendJSON(request, &receipt); err != nil {
 		return errors.New("local live cue failed: check the active preview, pet and voice service")
 	}
-	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 2 {
-		return errors.New("local preview did not confirm delivery to the selected pet")
+	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 1 {
+		return errors.New("local preview did not accept the reply for the selected pet")
 	}
 	return nil
 }
