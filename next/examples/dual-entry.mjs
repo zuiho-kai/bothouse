@@ -20,17 +20,16 @@ async function readJson(req) {
   return JSON.parse(text)
 }
 
-export function dualEntry(deliver, users, onLastWindowClosed) {
-  return startDualEntry({ deliver, users, onLastWindowClosed })
+export function dualEntry(deliver, users) {
+  return startDualEntry({ deliver, users })
 }
 
-export async function startDualEntry({ users, port = 0, tour = false, deliver, onLastWindowClosed }) {
+export async function startDualEntry({ users, port = 0, tour = false, deliver }) {
   const base = '/' + randomUUID() + '/'
   const html = await readFile(new URL('./dual/index.html', import.meta.url), 'utf8')
   const css = await readFile(new URL('./dual/chat.css', import.meta.url))
   const script = await readFile(new URL('./dual/chat.mjs', import.meta.url))
   const stream = new Set(), history = []
-  let exitTimer
   function publish(from, text) {
     const event = 'id: ' + (history.length + 1) + '\ndata: ' + JSON.stringify({ from, text, at: Date.now() }) + '\n\n'
     history.push(event)
@@ -53,13 +52,8 @@ export async function startDualEntry({ users, port = 0, tour = false, deliver, o
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         res.write(': connected\n\n')
         for (const event of history.slice(Number(req.headers['last-event-id'] || 0))) res.write(event)
-        clearTimeout(exitTimer)
         stream.add(res)
-        res.on('close', () => {
-          stream.delete(res)
-          // Give a reloaded page time to reconnect before closing the demo.
-          if (onLastWindowClosed && !stream.size) exitTimer = setTimeout(onLastWindowClosed, 5000).unref()
-        })
+        res.on('close', () => stream.delete(res))
         return
       }
     }
@@ -144,21 +138,22 @@ function openWindow(url) {
 
 export async function runDemo({ open, input = process.stdin, output = process.stdout } = {}) {
   const print = text => output.write(text + '\n')
-  const room = await dualEntry(({ message }) => print('\nClaude · 模拟 QQ\n' + message),
-    undefined, open && (() => lines.close()))
+  const room = await dualEntry(({ message }) => print('\nClaude · 模拟 QQ\n' + message))
   const lines = createInterface({ input, output, prompt: '模拟 QQ › ' })
   print('双入口演练  ' + room.demoUrl)
   print('客户端      ' + room.url + '/#chat/claude')
-  print('这里模拟 QQ 私聊，只用本机工具。输入 /退出 后服务不保留演练数据。')
+  print('这里只用本机工具模拟 QQ 私聊。演练结束后不保留记录。')
+  print(open ? '请保持这个启动窗口开启。结束演练时按回车或 Ctrl+C，也可以输入 /退出 后回车。'
+    : '输入 /退出 后回车或按 Ctrl+C 结束演练。')
   print('① 在此输入「以后晚上喝绿茶」  ② 在网页问「今晚喝什么？」  ③ 回到这里输入 /盘点')
   try {
     if (open) {
-      print('点击模拟 QQ 右上角「在客户端接着聊」。关闭所有模拟 QQ 窗口 5 秒后自动退出。')
+      print('点击模拟 QQ 右上角「在客户端接着聊 · Claude」。关掉小窗后仍可在客户端继续。')
       open(room.demoUrl + '#popup')
     }
     if (lines.terminal) lines.prompt()
     for await (const text of lines) {
-      if (text.trim() === '/退出') break
+      if (text.trim() === '/退出' || (open && text === '')) break
       if (text.trim()) await room.send(text).catch(error => console.error(error.message))
       if (lines.terminal && !lines.closed) lines.prompt()
     }

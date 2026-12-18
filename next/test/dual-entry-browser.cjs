@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const test = require('node:test')
 const { spawnSync } = require('node:child_process')
 const { PassThrough } = require('node:stream')
+const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright')
 
 test('a simulated OneBot popup can hand off to Claude and receive a real task result', async t => {
@@ -26,6 +27,8 @@ test('a simulated OneBot popup can hand off to Claude and receive a real task re
   const qq = await opened
   await qq.getByText('Claude · 本机演练').waitFor()
   assert.equal(await qq.getByRole('heading', { name:'模拟 QQ' }).count(), 1)
+  await qq.setViewportSize({ width:320, height:680 })
+  assert.ok(await qq.locator('header').evaluate(el => el.scrollWidth <= el.clientWidth))
   await button(qq,'以后晚上喝绿茶').click()
   assert.ok(await button(qq,'/盘点').isDisabled(), 'a shortcut must not overwrite a draft')
   await button(qq,'发送').click()
@@ -33,15 +36,39 @@ test('a simulated OneBot popup can hand off to Claude and receive a real task re
   await log(lab).locator('article.claude').getByText(/绿茶/).waitFor()
 
   const chatWindow = qq.waitForEvent('popup')
-  await qq.getByRole('link', { name:'在客户端接着聊' }).click()
+  const resume = qq.getByRole('link', { name:'在客户端接着聊' })
+  assert.match(await resume.innerText(), /Claude/)
+  await resume.click()
   const chat = await chatWindow
   await chat.waitForURL(room.url + '/#chat/claude')
-  await log(chat).locator('article.user').getByText('QQ', { exact:true }).waitFor()
-  await chat.getByRole('textbox',{name:'消息', exact:true}).fill('今晚喝什么？')
+  const fromQQ = log(chat).locator('article.user').getByText(/^(模拟 )?QQ$/)
+  await fromQQ.waitFor()
+  const editor = chat.getByRole('textbox',{name:'消息', exact:true})
+  const actor = chat.locator('#actor')
+  const draft = '留给 GPT 的行程草稿'
+  await editor.fill('今晚喝什么？')
+  await actor.selectOption('gpt')
+  await chat.waitForURL(room.url + '/#chat/gpt')
+  await editor.fill(draft)
+  await resume.click()
+  await chat.waitForURL(room.url + '/#chat/claude')
+  await fromQQ.waitFor()
+  assert.equal(await actor.inputValue(), 'claude')
+  assert.equal(await editor.inputValue(), '今晚喝什么？')
+  assert.equal(qq.context().pages().length, 3, 'handoff should reuse the existing client')
   await button(chat,'发送').click()
   await log(chat).locator('article.assistant').nth(1).getByText(/绿茶/).first().waitFor()
   assert.equal(delivered.length, 1)
   assert.equal(await log(qq).locator('article').count(), 2)
+
+  await actor.selectOption('gpt')
+  await chat.waitForURL(room.url + '/#chat/gpt')
+  assert.equal(await editor.inputValue(), draft)
+  assert.doesNotMatch(await log(chat).innerText(), /今晚喝什么|绿茶/)
+  await chat.locator('#progressButton').click()
+  await chat.waitForURL(room.url + '/#progress')
+  await resume.click()
+  await log(chat).locator('article.user').getByText('今晚喝什么？', { exact:true }).waitFor()
 
   await button(qq,'/盘点').click()
   await qq.getByRole('textbox',{name:'模拟私聊输入'}).press('Enter')
@@ -91,7 +118,7 @@ test('terminal mode drains queued messages even when stdin closes during a reply
   assert.match(replies[1], /绿茶/)
 })
 
-test('the launcher opens the simulated QQ window and exits after the last window closes', async t => {
+async function openLauncher(t) {
   const { runDemo } = await import('../examples/dual-entry.mjs')
   const input = new PassThrough(), output = new PassThrough()
   const launch = Promise.withResolvers()
@@ -99,24 +126,49 @@ test('the launcher opens the simulated QQ window and exits after the last window
   t.after(async () => { input.end(); await running })
   const url = await Promise.race([launch.promise,running])
   assert.ok(url.endsWith('/#popup'))
+  return { input, output, running, url }
+}
+
+test('the open launcher accepts Enter to finish the exercise', { timeout: 15_000 }, async t => {
+  const { input, output, running, url } = await openLauncher(t)
+  assert.match(output.read().toString(), /回车.*Ctrl\+C/)
+  input.write('\n')
+  await running
+  await assert.rejects(fetch(url), /fetch failed/)
+})
+
+test('closing simulated QQ keeps the client and draft alive until the launcher exits', async t => {
+  const { input, running, url } = await openLauncher(t)
   const browser = await chromium.launch({ channel:'chrome', headless:true })
   t.after(() => browser.close())
-  const qq = await browser.newPage({ viewport:{width:420,height:720} })
-  qq.setDefaultTimeout(15_000)
+  // A page created directly by browser.newPage owns its whole context, including popups.
+  const context = await browser.newContext({ viewport:{width:420,height:720} })
+  context.setDefaultTimeout(15_000)
+  const qq = await context.newPage()
   await qq.goto(url)
   await qq.getByText('Claude · 本机演练').waitFor()
+  await qq.getByRole('button', { name:'以后晚上喝绿茶' }).click()
+  await qq.getByRole('button', { name:'发送', exact:true }).click()
+  await qq.locator('article.claude').getByText(/绿茶/).waitFor()
   const link = qq.getByRole('link', { name:'在客户端接着聊' })
   const client = await link.getAttribute('href')
   const clicked = qq.waitForEvent('popup')
   await link.click()
   const chat = await clicked
   await chat.waitForURL(client)
+  const editor = chat.getByRole('textbox', { name:'消息', exact:true })
+  await editor.fill('今晚喝什么？')
   await qq.reload()
   await qq.getByText('Claude · 本机演练').waitFor()
   await qq.close()
-  let stopped = false
-  running.then(() => { stopped = true })
-  await t.waitFor(() => assert.ok(stopped), { timeout:15_000, interval:200 })
+  // The old launcher killed both endpoints five seconds after the last QQ stream closed.
+  await delay(5500)
+  assert.equal((await fetch(url)).status, 200)
+  assert.equal(await editor.inputValue(), '今晚喝什么？')
+  await chat.getByRole('button', { name:'发送', exact:true }).click()
+  await chat.locator('article.assistant').nth(1).getByText(/绿茶/).first().waitFor()
+  input.write('/退出\n')
+  await running
   await assert.rejects(fetch(url),/fetch failed/)
   await assert.rejects(fetch(client),/fetch failed/)
 })

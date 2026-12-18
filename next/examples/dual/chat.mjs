@@ -14,7 +14,9 @@ get('popup').onclick = () => {
 let client
 get('client').onclick = event => {
   event.preventDefault()
-  if (!client || client.closed) client = window.open(event.currentTarget.href, '_blank')
+  const href = event.currentTarget.href
+  if (!client || client.closed) client = window.open(href, '_blank')
+  else client.location.href = href
   if (client) client.focus()
   else error.textContent = '请允许弹窗，或在终端打开客户端地址。'
 }
