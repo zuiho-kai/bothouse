@@ -1,10 +1,13 @@
 import { field, UserError } from '../input.mjs'
 import { createSources, normalize } from './sources.mjs'
+import { recentPaper, releaseQuestion } from './public.mjs'
 
 const time = /今[天日早晚]|明[天日早晚]|后天|周末|本周|下周|最近|近期|实时|当前|现在|目前|最新/
 const weather = /天气|气温|[下降][雨雪]|带雨?伞|台风/
 const changing = /股价|价格|报价|行情|汇率|版本|最新版(?:本)?|新闻|新消息|发布|进展|公告|动态|变动|论文/
 function fresh(text) {
+  if (releaseQuestion.test(text)) return true
+  if (recentPaper(text) && /[吗呢?？]$|什么|哪些|哪篇|查询|搜索|[查搜找]一?下|(?:本地|请)[查搜]|请问|帮我|叫啥|\b(?:find|what|latest)\b/i.test(text)) return true
   if (/\b(?:latest (?:release|version|news)|current (?:price|weather|exchange rate))\b/i.test(text)) return true
   if (!time.test(text)) return false
   const subject = text.match(weather) ?? text.match(changing)
@@ -21,6 +24,7 @@ export const refersToReply = /^(?!.*[“「"：:]).*(?:刚才|上面|上一条|�
 
 function followsLocalTopic(text) {
   if (text.length > 48 || weather.test(text)) return false
+  if (releaseQuestion.test(text) && /^(?:那(?:么)?)?它?$/.test(text.replace(releaseQuestion, '').trim())) return true
   // Only attribute-only questions inherit a private subject when the alternative
   // is a fresh public search. A named subject (e.g. 美元汇率) starts a new query.
   if (changing.test(text)) {
@@ -30,6 +34,57 @@ function followsLocalTopic(text) {
     return /^(版本|价格|报价|进展|动态|公告|发布|变动)$/.test(attribute)
   }
   return /^那/.test(text) && /呢|多少|什么|哪|[？?]$/u.test(text) || /^[\p{Script=Han}a-zA-Z]{1,12}呢[？?]?$/u.test(text)
+}
+
+// A release or paper needs dated evidence for the requested period. Treat
+// date-only metadata as a local calendar date, including across DST changes.
+function datedEvidence(query, items, configured) {
+  const paper = recentPaper(query)
+  if (!paper && !releaseQuestion.test(query)) return items
+  // The upstream latest-release endpoint is authoritative even for a slow
+  // project. A generic web snippet cannot establish that an old tag is latest.
+  if (!paper && !configured && !/最近|近期|刚刚|今天|昨天|昨日|前天|这周|本周|上周|本月|上月|今年/.test(query)) return items
+  const end = new Date()
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate())
+  const day = /昨天|昨日|\byesterday\b/i.test(query) ? 1 : /前天/.test(query) ? 2 : 0
+  if (day || /今天|今日|\btoday\b/i.test(query)) {
+    start.setDate(start.getDate() - day)
+    if (day) end.setTime(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime() - 1)
+  } else if (/本周|这周|上周/.test(query)) {
+    start.setDate(start.getDate() - (start.getDay() + 6) % 7)
+    if (query.includes('上周')) {
+      end.setTime(start.getTime() - 1)
+      start.setDate(start.getDate() - 7)
+    }
+  } else if (/本月|上月/.test(query)) {
+    start.setDate(1)
+    if (query.includes('上月')) {
+      end.setTime(start.getTime() - 1)
+      start.setMonth(start.getMonth() - 1)
+    }
+  } else if (query.includes('今年')) start.setMonth(0, 1)
+  else start.setDate(start.getDate() - 30)
+
+  const words = text => normalize(text).match(/[a-z0-9]+|\p{Script=Han}+/gu) || []
+  const subject = query.replace(releaseQuestion, '')
+    .replace(/今天|今日|昨天|昨日|前天|最新|最近|近期|刚刚?|本周|这周|上周|本月|上月|今年/g, ' ')
+    .replace(/请问|请|帮我|[查搜找]一?下|查询|搜索|关于|发表|发布|公开|的|论文|预印本|叫什么|叫啥|是什么|有哪些|有没有|标题|名字|哪篇|吗|呢/g, ' ')
+    .replace(/\b(?:a|the|of|on|about|what|was|is|are|which|find|please|today|yesterday|latest|recent|published|released|papers?|preprints?)\b/gi, ' ')
+  const names = words(subject)
+  return items.filter(hit => {
+    const date = hit.publishedAt
+    if (!/^\d{4}-\d\d-\d\d(?:[T ]|$)/.test(date)) return false
+    const at = Date.parse(/^\d{4}-\d\d-\d\d$/.test(date) ? date + 'T00:00:00' : date)
+    if (!(at >= start && at <= end)) return false
+    if (!configured) return true
+    const text = hit.title + ' ' + hit.text
+    if (paper) {
+      if (!/论文|预印本|\b(?:paper|preprint|abstract|arxiv)\b/i.test(text) &&
+          !/(^|\.)(?:arxiv\.org|openreview\.net|doi\.org|aclanthology\.org)$/.test(new URL(hit.url).hostname)) return false
+    } else if (!/发版|发布|版本|\breleases?\b|\bv?\d+\.\d+/i.test(text)) return false
+    const terms = words(text)
+    return names.every(name => /^\p{Script=Han}/u.test(name) ? text.includes(name) : terms.includes(name))
+  })
 }
 
 const fields = /集合地点|集合时间|地点|地址|时间|日期|负责人|联系人|电话|编号|票价|费用|预算|人数|端口|域名|链接|入口|截止|日程|安排|会议室|开放日|报名方式|集合点|交付物|代号|\b(?:meeting (?:point|location|time)|deadline|address|venue|contact|port)\b/i
@@ -67,10 +122,12 @@ const privateText = /内网|内部|私有|私密|私人|保密|我|住址|手机
 // agreements. These alternate forms must never become the outbound search text.
 function agreementQuery(query) {
   const plain = normalize(query).split(time).join('').replace(/\b(?:latest|current|today|tomorrow)\b/g, '')
+    .replace(/昨天|昨日|前天|上周|本月|上月|今年|\byesterday\b/g, '')
     .replace(/['’]s\b/g, '').replace(/\s+/g, ' ').replace(/[?.! ]+$/, '')
   const subjectFirst = plain.replace(/\b(price|release|version) (?:of|for) (.+)$/, '$2 $1')
   const alternate = plain.replace(/报价|价格/g, word => word === '报价' ? '价格' : '报价')
-  return [...new Set([query, plain, subjectFirst, alternate])].join('\n')
+  const release = plain.replace(releaseQuestion, '版本')
+  return [...new Set([query, plain, subjectFirst, alternate, release])].join('\n')
 }
 
 // A private miss never becomes an external query. Public search receives only
@@ -92,7 +149,7 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
         memory?.recall(owner, role, agreementQuery(query), { limit: 1 }).length))
       throw new UserError('这需要最新来源。可以用 /搜索 加公开关键词查询，不会带上对话历史。')
     return (base ? searchWeb(base, query, signal) : publicSearch('public', query, signal))
-      .then(items => ({ items, raw, label: '搜索摘要' }))
+      .then(items => ({ items:datedEvidence(query, items, !!base), raw, label: '搜索摘要' }))
   }
 
   async function privateLookup(query, topic, command) {

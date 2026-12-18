@@ -14,6 +14,14 @@ const repoName = /^[a-z0-9][a-z0-9-]*\/[a-z0-9_][a-z0-9_.-]*$/i
 const upstream = new Map([['node.js', 'nodejs/node'], ['nodejs', 'nodejs/node'], ['vllm', 'vllm-project/vllm']])
 const invalid = name => new UserError(name + ' 返回的数据不完整，暂时无法核实。')
 
+// Keep the detection and the project extracted for GitHub in sync. A bare
+// statement like “今天发版了” is not a request for a public lookup.
+export const releaseQuestion = /(?:最近|近期|刚刚|今天|昨天|昨日|前天|这周|本周|上周|本月|上月|今年)?\s*(?:(?:发版|发布(?:了?新版本?)?|[发出有]新版本?)(?:了)?(?:没(?:有)?|吗|嘛)|有没有(?:发版|发布新版本?|新版本?))[？?]?$/u
+export function recentPaper(text) {
+  return /论文|预印本|\b(?:papers?|preprints?)\b/i.test(text) &&
+    /今天|今日|昨天|昨日|前天|最新|最近|近期|刚(?:刚)?发|本周|这周|上周|本月|上月|今年|\b(?:today|yesterday|latest|recent)\b/i.test(text)
+}
+
 async function encyclopedia(get, term) {
   const chinese = /\p{Script=Han}/u.test(term)
   const origin = chinese ? 'https://zh.wikipedia.org' : 'https://en.wikipedia.org'
@@ -133,7 +141,11 @@ export function createPublicSearch({ fetchImpl = fetch } = {}) {
     const term = query.trim().replace(/^(?:请问|请|帮我)?(?:查一下|搜一下|什么是|谁是|介绍一下|what (?:is|are) |who is )?\s*/i, '')
       .replace(/(?:是什么|是谁|[？?。！!])+$/u, '').trim()
     if (!term) throw new UserError('请输入公开搜索词。')
+    if (recentPaper(term))
+      throw new UserError('内置来源无法核实近期论文。可配置 SearXNG 搜索带日期的论文来源。')
     if (/天气|气温|下雨|下雪|带雨?伞|\bweather\b/i.test(term)) return forecast(get, term)
+    if (releaseQuestion.test(term))
+      return latestRelease(get, term.replace(releaseQuestion, '').replace(/^github\s+/i, '').trim())
     const project = term.replace(/^github\s+/i, '')
       .replace(/^(?:the\s+)?latest (?:release|version) (?:of|for) /i, '')
       .replace(/(?:\s+(?:latest\s+)?(?:release|version)|的?(?:最新版(?:本)?|当前版本|版本|最新发布)(?:是多少|是哪个)?)$/i, '').trim()
