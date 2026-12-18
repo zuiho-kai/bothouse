@@ -1,4 +1,28 @@
 /* Positions are measured from the upper left of the 2160 × 1350 apartment. */
+.room-stage { min-width:0 }
+.room-stage h3 { margin:18px 0 8px;color:var(--ink) }
+.room-outings {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));
+  gap:8px;
+}
+.room-outing {
+  display:flex;
+  align-items:center;
+  padding-right:6px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--paper);
+}
+.room-outing .list-row { flex:1;padding-block:9px;gap:10px }
+.room-outing .rowtext { gap:2px }
+.room-outing button:last-child {
+  color:var(--accent);
+  padding:8px;
+  font-size:12px;
+  gap:4px;
+}
+.room-outing button:last-child svg { width:15px;height:15px }
 .studio .room-seat {
   position:absolute;
   transform:translate(-50%,-100%);

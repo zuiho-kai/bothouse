@@ -3,6 +3,7 @@ import { action, avatar, copy, heading, icon, row, stamp, toast } from './ui.mjs
 import { ongoing, taskRow } from './work-view.mjs'
 import { discussion, gatherForm } from './gather-view.mjs'
 import { channelNames } from './chat-view.mjs'
+import { caption } from './town-view.mjs'
 
 let light = 'auto'
 export function lightStudio(scene) {
@@ -48,16 +49,32 @@ export function showSpace(page, ctx) {
   const busy = activeJobs(state)
   const notes = () => invite(state,person.id,async () => { await refresh(); toast('已加入共同记录') })
   const occupants = el('div',undefined,'residents')
+  const town = new Map(state.town.residents.map(r=>[r.id,r]))
+  const outings = el('div',undefined,'room-outings')
   for (const r of state.roles) {
+    const resident = town.get(r.id)
+    const location = caption(resident)
     const task = busy.find(job=>job.role===r.id)
     const latest = state.events.find(e=>e.participants.includes(r.id))
-    const what = task ? headline(task) + ' · ' + task.title
-      : latest ? '上次 · ' + latest.text : '日常 · ' + r.hobby
-    const item = row(r.name,what,avatar(r),()=>select(r.id,'space'))
+    let detail = location
+    if (task) detail += ' · ' + headline(task) + ' · ' + task.title
+    else if (resident.place==='home') detail += latest ? ' · 上次 · ' + latest.text : ' · 日常 · ' + r.hobby
+    const item = row(r.name,detail,avatar(r),()=>select(r.id,'space'))
     item.dataset.role = r.id
     item.setAttribute('aria-pressed',String(person.id===r.id))
     item.append(icon('chevron'))
     occupants.append(item)
+    if (resident.place!=='home') {
+      const entry = el('div',undefined,'room-outing')
+      const chat = row(r.name,location,avatar(r),()=>select(r.id))
+      chat.setAttribute('aria-label','和' + r.name + '对话')
+      chat.title = r.name + ' · ' + location
+      chat.append(icon('chat'))
+      const visit = action('town','前往小镇',()=>select(r.id,'town'))
+      visit.setAttribute('aria-label','前往小镇查看' + r.name)
+      entry.append(chat,visit)
+      outings.append(entry)
+    }
   }
   const desk = () => {
     if (!state.jobs.length) return ctx.createTask()
@@ -74,10 +91,11 @@ export function showSpace(page, ctx) {
   // Keep the three illustrated residents in their places, including in older households.
   const figures = ['claude','gpt','deepseek']
   const seats = figures.map(id=>state.roles.find(r=>r.id===id)).filter(Boolean)
-  const guests = state.roles.filter(r=>!figures.includes(r.id))
+  const guests = state.roles.filter(r=>!figures.includes(r.id) && town.get(r.id).place==='home')
   const visible = guests.slice(seats.length-4)
   if (guests.includes(person) && !visible.includes(person)) visible[0] = person
   for (const [i,r] of [...seats,...visible].entries()) {
+    if (town.get(r.id).place!=='home') continue
     const spot = button('',()=>select(r.id),'seat room-seat place-'+i)
     spot.setAttribute('aria-label','和' + r.name + '对话')
     spot.title = r.name
@@ -124,7 +142,10 @@ export function showSpace(page, ctx) {
   }))
   if (busy.length) aside.append(taskRow(busy[0],desk))
   const design = el('div',undefined,'space-layout')
-  design.append(scene,aside)
+  const room = el('div',undefined,'room-stage')
+  room.append(scene)
+  if (outings.childElementCount) room.append(el('h3','外出中'),outings)
+  design.append(room,aside)
   const log = el('div',undefined,'activity')
   const actions = el('div',undefined,'controls')
   actions.append(action('plus','新建共同记录',notes))
@@ -136,7 +157,7 @@ export function showSpace(page, ctx) {
     ...state.jobs.filter(j=>!j.round).map(job=>({at:job.updatedAt,job})),
     ...[...rounds.values()].map(jobs=>({at:jobs[0].updatedAt,round:jobs})),
   ].sort((a,b)=>b.at-a.at).slice(0,24)
-  if (!entries.length) log.append(el('p','选择几位角色留下一段共同记录。以后问起这段经历，只有在场的角色能查到。','subtle'))
+  if (!entries.length) log.append(el('p','选择几位角色留下一段共同记录。以后问起这段经历，只有参与记录的角色能查到。','subtle'))
   for (const {event,job,round} of entries) {
     if (round) { log.append(discussion(ctx,round)); continue }
     if (job) { log.append(taskRow(job,()=>navigate('jobs',job.id))); continue }

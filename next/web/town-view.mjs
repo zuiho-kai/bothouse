@@ -40,7 +40,7 @@ function symbol(place) {
   return mark
 }
 
-function caption(resident) {
+export function caption(resident) {
   return resident.activity?.label || (resident.place === 'home' ? '在家' : '在' + places[resident.place].name)
 }
 
