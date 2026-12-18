@@ -61,9 +61,14 @@ async function setup(t) {
     await home.locator('#identity strong').filter({ hasText: owner }).waitFor()
     await home.locator('#actor').waitFor()
   }
+  async function switchAccount(owner) {
+    await home.locator('#settingsButton').click()
+    await button(home, '退出账号').click()
+    await login(owner)
+  }
   await home.goto(url)
   await login('alice')
-  return { home, login, context, calls, posts, errors, url }
+  return { home, switchAccount, context, calls, posts, errors, url }
 }
 
 test('selecting a resident and changing all three illustrations keeps the chosen model, drafts and conversation', async t => {
@@ -118,7 +123,7 @@ test('selecting a resident and changing all three illustrations keeps the chosen
 })
 
 test('private art syncs across tabs, survives reload and stays out of the public stage and another account', async t => {
-  const { home, context, errors, posts, url, login } = await setup(t)
+  const { home, context, errors, posts, url, switchAccount } = await setup(t)
   await button(home, '选择GPT').click()
   await image(home, mainArt, original)
   const other = await context.newPage()
@@ -181,9 +186,7 @@ test('private art syncs across tabs, survives reload and stays out of the public
 
   // Keep the browser profile and origin, changing only the signed-in account.
   for (const owner of ['bob', 'alice']) {
-    await home.locator('#settingsButton').click()
-    await button(home, '退出账号').click()
-    await login(owner)
+    await switchAccount(owner)
     await button(home, '切换到 GPT').click()
     await home.locator('#portrait[data-role=gpt]').waitFor()
     if (owner === 'bob') await publicImage(home, mainArt)
@@ -207,5 +210,86 @@ test('private art syncs across tabs, survives reload and stays out of the public
   await home.reload()
   await button(home, '切换到 GPT').click()
   await image(home, mainArt, '/art/gpt-hero.webp')
+  assert.deepEqual(errors, [])
+})
+
+test('each account can mix three resident styles across tabs without changing the model or drafts', async t => {
+  const { home, context, calls, posts, errors, url, switchAccount } = await setup(t)
+  const claude = await context.newPage()
+  const deepseek = await context.newPage()
+  await Promise.all([claude.goto(url), deepseek.goto(url + '/#chat/deepseek')])
+  const claudeDaily = '/art/claude-walk.webp'
+  const deepseekPaint = '/art/deepseek-hero.webp'
+  const chatArt = '#chatSide .companion-photo img'
+  await image(claude, mainArt, '/art/claude-original-hero.webp')
+  await image(deepseek, chatArt, '/art/deepseek-talk.webp')
+  await editor(claude).fill('另一页的 Claude 草稿')
+  await editor(deepseek).fill('另一页的 DeepSeek 草稿')
+
+  await home.selectOption('#model', { label: 'second' })
+  await editor(home).fill('留给 Claude')
+  await button(home, '切换到 GPT').click()
+  await image(home, mainArt, original)
+  await editor(home).fill('留给 GPT')
+  await button(home, '切换外观').click()
+  assert.equal(await home.inputValue('#artRole'), 'gpt')
+  await home.selectOption('#artRole', 'claude')
+  await home.locator('[data-art=daily]').click()
+  await image(claude, mainArt, claudeDaily)
+  await home.selectOption('#artRole', 'deepseek')
+  await home.locator('[data-art=paint]').click()
+  await image(deepseek, chatArt, deepseekPaint)
+  await image(deepseek, '#currentAvatar', '/art/deepseek-face.webp')
+  await home.selectOption('#artRole', 'gpt')
+  await home.locator('[data-art=original][aria-pressed=true]').waitFor()
+  await button(home, '关闭外观').click()
+
+  // All three portraits are visible in their own tabs at the same time.
+  await image(claude, mainArt, claudeDaily)
+  await image(home, mainArt, original)
+  await image(deepseek, chatArt, deepseekPaint)
+  assert.equal(await editor(claude).inputValue(), '另一页的 Claude 草稿')
+  assert.equal(await editor(deepseek).inputValue(), '另一页的 DeepSeek 草稿')
+  await claude.close()
+  await deepseek.close()
+
+  async function checkResident(name, id, portrait, draft) {
+    await button(home, '切换到 ' + name).click()
+    await image(home, mainArt, portrait)
+    assert.equal(await home.inputValue('#actor'), id)
+    assert.equal(await home.inputValue('#model'), 'second')
+    assert.equal(await editor(home).inputValue(), draft)
+  }
+  await checkResident('GPT', 'gpt', original, '留给 GPT')
+  await checkResident('DeepSeek', 'deepseek', deepseekPaint, '')
+  await editor(home).fill('留给 DeepSeek')
+  await checkResident('Claude', 'claude', claudeDaily, '留给 Claude')
+  await checkResident('GPT', 'gpt', original, '留给 GPT')
+  await checkResident('DeepSeek', 'deepseek', deepseekPaint, '留给 DeepSeek')
+  assert.deepEqual(posts, ['/api/login'])
+
+  async function checkStyles(expected) {
+    await button(home, '切换外观').click()
+    for (const [id, mode] of Object.entries(expected)) {
+      await home.selectOption('#artRole', id)
+      assert.equal(await home.locator('[data-art][aria-pressed=true]').getAttribute('data-art'), mode, id)
+    }
+  }
+  await switchAccount('bob')
+  await checkStyles({ claude: 'original', gpt: 'original', deepseek: 'original' })
+  await home.selectOption('#artRole', 'gpt')
+  await home.locator('[data-art=daily]').click()
+  await button(home, '关闭外观').click()
+  await button(home, '切换到 GPT').click()
+  await image(home, mainArt, '/art/gpt-walk.webp')
+  await switchAccount('alice')
+  await checkStyles({ claude: 'daily', gpt: 'original', deepseek: 'paint' })
+  await button(home, '关闭外观').click()
+  await image(home, mainArt, claudeDaily)
+  await button(home, '切换到 GPT').click()
+  await image(home, mainArt, original)
+  await button(home, '切换到 DeepSeek').click()
+  await image(home, mainArt, deepseekPaint)
+  assert.equal(calls.length, 0)
   assert.deepEqual(errors, [])
 })
