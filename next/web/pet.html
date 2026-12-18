@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#f3f6f1">
+  <meta name="theme-color" content="#f3f8fb">
   <title>桌面助手 · 共栖</title>
   <link rel="icon" href="/art/mark.svg">
   <link rel="stylesheet" href="/pet.css">
@@ -43,7 +43,14 @@
       </button>
     </div>
     <section id="scene" aria-label="桌面陪伴" hidden>
-      <div class="intro"><strong id="greeting"></strong><p id="invitation"></p></div>
+      <div class="intro">
+        <svg class="spark" viewBox="0 0 42 26" aria-hidden="true">
+          <path d="M12 0C13 10 15 12 24 13C15 14 13 16 12 26C11 16 9 14 0 13C9 12 11 10 12 0ZM29 1L31 6L36 8L31 10L29 15L27 10L22 8L27 6Z"/>
+        </svg>
+        <span class="salute">你好，我是</span>
+        <strong id="greeting"></strong>
+        <p id="invitation"></p>
+      </div>
       <div class="actor"><img id="figure" alt=""></div>
       <button type="button" id="resume" hidden>打开对话</button>
     </section>
@@ -59,7 +66,11 @@
       <textarea id="draft" aria-label="消息" placeholder="输入消息…" rows="1" maxlength="4000" disabled></textarea>
       <div class="toolbar">
         <button type="button" id="voice" aria-pressed="false" aria-label="自动朗读" title="自动朗读新消息">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4 5 9H2v6h3L11 20ZM15 8a5 5 0 0 1 0 8m3-11a9 9 0 0 1 0 14"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M11 4 5 9H2v6h3L11 20Z"/>
+            <path d="M15 8a5 5 0 0 1 0 8m3-11a9 9 0 0 1 0 14"/>
+            <path d="M16 10l5 5m0-5-5 5"/>
+          </svg>
         </button>
         <div id="tools" aria-label="常用指令" hidden>
           <button type="button" data-command="/提醒 10分钟 休息一下" title="填写一条提醒，发送前可修改">

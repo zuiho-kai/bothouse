@@ -55,13 +55,17 @@ test('pet keeps a private draft per resident and hides messages during quiet com
   await page.goto(url + '/pet?role=deepseek')
   const input = page.getByRole('textbox', { name:'消息' })
   await page.locator('#figure').waitFor()
-  assert.equal(await page.locator('#figure').getAttribute('src'), '/art/deepseek-body.svg')
+  assert.equal(await page.locator('#figure').getAttribute('src'), '/art/deepseek-hero.webp')
+  await page.locator('#figure').evaluate(img => img.decode())
   await shot(page, 'pet-day')
   await input.fill('还没发送的草稿')
   await page.locator('#switcher').click()
+  await page.locator('#roles img').evaluateAll(images => Promise.all(images.map(img => img.decode())))
   await shot(page,'pet-menu')
   await page.keyboard.press('Escape')
   await choose(page, 'GPT')
+  assert.equal(await page.locator('#figure').getAttribute('src'), '/art/gpt-hero.webp')
+  await page.locator('#figure').evaluate(img => img.decode())
   assert.equal(await input.inputValue(), '')
   await input.fill('你好')
   await input.press('Enter')
@@ -77,6 +81,8 @@ test('pet keeps a private draft per resident and hides messages during quiet com
   await page.getByRole('button', { name:'查看新消息' }).waitFor()
   assert.doesNotMatch(await page.locator('body').innerText(), /会议记录/)
   await choose(page, 'Claude')
+  assert.equal(await page.locator('#figure').getAttribute('src'), '/art/claude-hero.webp')
+  await page.locator('#figure').evaluate(img => img.decode())
   await page.setViewportSize({ width:268, height:334 })
   for (const target of ['#mode','#resume','#switcher','#figure']) await fits(page, target)
   await shot(page, 'pet-compact')
@@ -90,6 +96,7 @@ test('pet keeps a private draft per resident and hides messages during quiet com
   assert.match(await input.inputValue(), /^\/提醒 /)
   await page.getByRole('button', { name:'发送', exact:true }).click()
   await page.locator('article.assistant').waitFor()
+  await page.locator('#status').waitFor({state:'hidden'})
   await shot(page, 'pet-compact-conversation')
   assert.ok(urls.every(u => u.pathname !== '/api/state' || u.searchParams.get('view') === 'pet'))
   assert.ok(!urls.some(u => ['/stage','/api/stage'].includes(u.pathname)))
@@ -100,19 +107,72 @@ test('picture-in-picture keeps the same draft and restores the chat when closed'
   await page.goto(url + '/pet?role=claude')
   await page.locator('#figure').waitFor()
   if (!await page.locator('#pin').isVisible()) return t.skip('Document Picture-in-Picture unavailable')
+  const settings = await page.context().newPage()
+  await settings.goto(url)
+  await settings.evaluate(() => localStorage.setItem('bh-skin', 'signal'))
+  await page.locator('html[data-skin=signal]').waitFor()
   await page.locator('#draft').fill('同一份草稿')
   await page.locator('#pin').click()
   await page.getByText('返回此窗口').waitFor()
   await page.waitForFunction(() => window.documentPictureInPicture.window.document.styleSheets.length > 0)
   const contents = await page.evaluate(() => {
     const view = window.documentPictureInPicture.window.document
-    return [view.querySelector('#draft').value, view.querySelector('#name').textContent,
+    return [view.documentElement.dataset.skin, view.querySelector('#draft').value, view.querySelector('#name').textContent,
       view.defaultView.getComputedStyle(view.querySelector('main')).display]
   })
-  assert.deepEqual(contents, ['同一份草稿','Claude','flex'])
+  assert.deepEqual(contents, ['signal','同一份草稿','Claude','flex'])
+  await settings.evaluate(() => {
+    localStorage.setItem('bh-skin', 'plain')
+    localStorage.setItem('bh-theme', 'dark')
+  })
+  await page.waitForFunction(() => window.documentPictureInPicture.window.document
+    .querySelector('html[data-skin=plain][data-theme=dark]'))
+  await page.evaluate(() => window.documentPictureInPicture.window.document.querySelector('#theme').click())
+  assert.equal(await settings.evaluate(() => localStorage.getItem('bh-theme')), 'light')
   await page.getByText('返回此窗口').click()
   await page.locator('#draft').waitFor()
   assert.equal(await page.locator('#draft').inputValue(), '同一份草稿')
+  assert.equal(await page.locator('html').getAttribute('data-skin'), 'plain')
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
+})
+
+test('appearance follows the house without clearing drafts or exposing quiet conversations', async t => {
+  const { page, url } = await workspace(t)
+  const settings = await page.context().newPage()
+  await settings.goto(url)
+  await page.goto(url + '/pet?role=deepseek')
+  await page.locator('#figure').waitFor()
+  assert.equal(await page.locator('html').getAttribute('data-skin'), 'coast')
+  await page.locator('#draft').fill('还需要确认')
+  for (const [width,height] of [[384,594],[268,334],[300,634]]) {
+    await page.setViewportSize({width,height})
+    assert.ok(await page.locator('.intro').evaluate(intro => {
+      const text = intro.getBoundingClientRect()
+      const figure = document.querySelector('#figure').getBoundingClientRect()
+      return text.right <= figure.left || text.bottom <= figure.top
+    }), 'greeting overlaps the illustration at ' + width)
+  }
+  await page.setViewportSize({width:384,height:594})
+  await page.locator('#mode').click()
+  for (const skin of ['coast', 'signal', 'plain']) {
+    for (const theme of ['light','dark']) {
+      await settings.evaluate(([skin,theme]) => {
+        localStorage.setItem('bh-skin',skin)
+        localStorage.setItem('bh-theme',theme)
+      }, [skin,theme])
+      await page.locator('html[data-skin=' + skin + '][data-theme=' + theme + ']').waitFor()
+      assert.equal(await page.locator('#draft').isVisible(), false)
+      assert.equal(await page.getByRole('log').count(), 0)
+      for (const target of ['#resume','#mode','#figure']) await fits(page,target)
+      await shot(page,'quiet-' + skin + '-' + theme)
+    }
+  }
+  await page.locator('#resume').click()
+  assert.equal(await page.locator('#draft').inputValue(), '还需要确认')
+  await page.reload()
+  await page.locator('#figure').waitFor()
+  assert.equal(await page.locator('html').getAttribute('data-skin'), 'plain')
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
 })
 
 test('preview uses only local examples and the transparent source follows explicit publication and withdrawal', async t => {

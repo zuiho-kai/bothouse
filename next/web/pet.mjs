@@ -48,10 +48,10 @@ export function createReader(synth, Utterance, update) {
   return { stop, speak }
 }
 
-const greetings = {
-  claude: '如果想聊聊今天读到的好句子，我在听。',
-  gpt: '有个点子？我们一起把它画清楚。',
-  deepseek: '今天发现什么有趣的事了吗？',
+const characters = {
+  claude: { art:'/art/claude-hero.webp', greeting:'今天读到了什么好句子？' },
+  gpt: { art:'/art/gpt-hero.webp', greeting:'有个点子？一起把它画出来吧。' },
+  deepseek: { art:'/art/deepseek-hero.webp', greeting:'今天发现了什么有趣的事？' },
 }
 
 function mount() {
@@ -102,20 +102,28 @@ function mount() {
   let companion = false
   let floating
 
-  function applyTheme(value) {
-    const dark = value === 'dark'
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-    if (floating) floating.document.documentElement.dataset.theme = document.documentElement.dataset.theme
+  function applyAppearance() {
+    const dark = localStorage.getItem('bh-theme') === 'dark'
+    const style = localStorage.getItem('bh-skin')
+    const skin = ['signal','plain'].includes(style) ? style : 'coast'
+    const root = document.documentElement
+    root.dataset.theme = dark ? 'dark' : 'light'
+    root.dataset.skin = skin
+    if (floating) {
+      const pip = floating.document.documentElement
+      pip.dataset.theme = root.dataset.theme
+      pip.dataset.skin = skin
+    }
     theme.ariaLabel = theme.title = dark ? '浅色模式' : '深色模式'
   }
-  applyTheme(localStorage.getItem('bh-theme'))
+  applyAppearance()
   window.addEventListener('storage', event => {
-    if (event.key === 'bh-theme') applyTheme(event.newValue)
+    if (event.key === 'bh-theme' || event.key === 'bh-skin' || !event.key) applyAppearance()
   })
   theme.onclick = () => {
     const value = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
-    applyTheme(value)
     localStorage.setItem('bh-theme', value)
+    applyAppearance()
   }
 
   // Move the existing conversation into PiP so it keeps its drafts and a single poll.
@@ -133,7 +141,7 @@ function mount() {
     }
     const view = floating.document
     view.documentElement.lang = 'zh-CN'
-    view.documentElement.dataset.theme = document.documentElement.dataset.theme
+    applyAppearance()
     view.title = document.title
     const style = view.createElement('link')
     style.rel = 'stylesheet'
@@ -164,8 +172,8 @@ function mount() {
     mode.querySelector('span').textContent = companion ? '对话' : '陪伴'
     main.toggleAttribute('data-companion', companion)
     if (scene.hidden) return
-    greeting.textContent = companion ? '安静陪伴' : '你好，\n我是 ' + role.name
-    invitation.textContent = companion ? '聊天记录和草稿已隐藏' : greetings[role.id] || '今天想聊点什么？'
+    greeting.textContent = companion ? '安静陪伴' : role.name
+    invitation.textContent = companion ? '聊天记录和草稿已隐藏' : characters[role.id]?.greeting || '今天想聊点什么？'
   }
 
   mode.onclick = () => {
@@ -263,10 +271,10 @@ function mount() {
       updateBadge(button)
     }
     switcher.disabled = false
-    const builtin = Object.hasOwn(greetings, role.id)
-    figure.src = builtin ? '/art/' + role.id + '-body.svg' : role.avatar
+    const art = characters[role.id]?.art
+    figure.src = art || role.avatar
     figure.alt = role.name
-    figure.classList.toggle('custom', !builtin)
+    figure.classList.toggle('custom', !art)
     portrait.src = role.avatar
     portrait.hidden = false
     name.textContent = role.name
