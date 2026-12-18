@@ -25,9 +25,20 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   const engines = createEngines?.(db,{profiles,data,publicOrigin:config.publicOrigin,localAI})
   const queue = createQueue(db, now)
   const stage = createStage(db, profiles.keys(), now, home.role)
+  // Bindings are static until restart. Keep chat IDs and credentials in the adapters.
+  const routes = new Map()
   for (const owner of profiles.keys()) {
-    const legacy = Object.values(config.im ?? {}).some(im=>Object.values(im.bindings ?? {})
-      .some(b=>b.owner===owner && ['xia','yu'].includes(b.role)))
+    const channels = [], channelBindings = []
+    for (const [platform, gateway] of Object.entries(config.im ?? {})) {
+      if (!['onebot','telegram','discord','feishu'].includes(platform)) continue
+      const roles = new Set()
+      for (const binding of Object.values(gateway.bindings ?? {}))
+        if (binding.owner === owner) roles.add(binding.role)
+      if (roles.size) channels.push(platform)
+      for (const role of roles) channelBindings.push({ platform, role })
+    }
+    routes.set(owner, { channels, channelBindings })
+    const legacy = channelBindings.some(b => ['xia','yu'].includes(b.role))
     home.init(owner,{legacy})
   }
   let im, stopLife
@@ -84,6 +95,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     const roles = home.roles(owner, role != null)
     const chat = { owner, messages:home.messages(owner,role), alerts:home.alerts(owner), defaultModel:profile.defaultModel || '' }
     if (view==='pet') return { ...chat, roles:roles.map(({id,name,avatar})=>({id,name,avatar})) }
+    const { channels, channelBindings } = routes.get(owner)
     const jobs = work.list(owner, 80).filter(j=>!j.source.hive).map(({ source, owner, ...j }) => ({
       ...j, group: source.group?.summaryId, references: source.references, round: source.round, topic: source.topic,
     }))
@@ -95,8 +107,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       forum:!view || view==='forum' ? forum.list(owner) : forum.briefs(owner),
       chatModels: [...profile.chatModels.keys()], localAI, tour,
       documents: library.list(owner),
-      channels: Object.entries(config.im ?? {}).filter(([, im]) =>
-        Object.values(im.bindings ?? {}).some(binding => binding.owner === owner)).map(([name]) => name),
+      channels, channelBindings: view ? channelBindings : undefined,
       knowledge:knowledge.settings(owner),
       facts: role == null ? Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)]))
         : { [role]: memory.list(owner, role) },
