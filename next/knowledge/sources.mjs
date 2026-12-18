@@ -5,7 +5,7 @@ const stop = new Set('a an the is are was were how what which where when do does
 export const normalize = text => text.normalize('NFKC').toLowerCase()
 
 function terms(query) {
-  const words = normalize(query)
+  const words = query
     .replace(/^(?:请问|麻烦你?|请你?)?[, ]*(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:告诉我|说一下|查查|查下|查一下|查询|看看|核对|我想知道)(?:一下)?/, '')
     .replace(/请问|帮我|查一下|有哪些|有什么|什么|多少|哪里|哪个|哪一?种|怎么|如何|是否|现在|目前|当前|最新|[的是吗呢]/g, ' ')
     .match(/\p{Script=Han}+|[a-z0-9]{2,}/gu) ?? []
@@ -40,7 +40,11 @@ function match(groups, context, line) {
 export function createSources(directory) {
   return async function search(query, documents = []) {
     if (query.length > 256) return []
-    const groups = terms(query)
+    const text = normalize(query)
+    // Keep topic and date qualifiers. “放映地点，集合时间” cannot answer “几点放映”.
+    const when = text.match(/(?:几点(?:钟)?|几时|何时|什么时候|什么时间)\s*(?:开始)?(\p{Script=Han}{2,6}?)(?:呢|呀|啊|吗)?[?。!]*$/u)
+    const groups = terms(when ? text.slice(0, when.index) : text)
+    if (when) groups.push([new RegExp(when[1] + '的?时间', 'u')])
     if (!groups.length) return []
     const best = []
 
