@@ -169,3 +169,26 @@ test('if a send fails after leaving Claude, its unsent draft returns only to Cla
   await role('gpt').click()
   await ready('gpt', '与前一条无关')
 })
+
+test('a late forum handoff cannot append a question to another role’s draft', async t => {
+  const { page, editor, role, ready, calls } = await setup(t)
+  const post = await page.request.post(new URL('/api/forum', page.url()).href, { data:{
+    op:'post', topic:'夏日庆典', title:'夏日庆典几点集合？', text:'需要确认出发时间。',
+  } })
+  assert.ok(post.ok())
+  await page.click('#navigation a[href="#forum"]')
+  await page.getByLabel('提问对象').selectOption('gpt')
+  const release = await hold(page, gptState)
+  const loading = page.waitForRequest(req => gptState(new URL(req.url())))
+  try {
+    await page.getByRole('button', { name:'带到聊天', exact:true }).click()
+    await loading
+    await role('deepseek').click()
+    await ready('deepseek', '')
+    await editor.fill('DeepSeek 仅此一行')
+  } finally { release() }
+  const late = await (await loading).response()
+  await late?.finished()
+  await ready('deepseek', 'DeepSeek 仅此一行')
+  assert.equal(calls.length, 0)
+})
