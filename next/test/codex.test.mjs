@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { ChildProcess, spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { personalCodex } from '../adapters/codex.mjs'
 import { launch } from '../start.mjs'
@@ -104,20 +104,21 @@ test('Start.cmd handles a Windows directory with spaces and Chinese characters',
   const cwd = await temporary()
   const script = await readFile(new URL('../Start.cmd', import.meta.url), 'utf8')
   await writeFile(join(cwd, 'start.mjs'), 'console.log("本地预览", JSON.stringify(process.argv.slice(2)))')
-  // Source archives ship LF, a Windows Git checkout normally uses CRLF.
-  for (const eol of ['\n', '\r\n']) {
-    await writeFile(join(cwd, 'Start.cmd'), script.replace(/\r?\n/g, eol))
-    const result = spawnSync('cmd.exe', ['/d', '/c', 'Start.cmd'], {
-      cwd, windowsHide: true, encoding: 'utf8', input: '', timeout: 8000,
-    })
-    assert.equal(result.status, 0, result.stderr + result.stdout)
-    assert.match(result.stdout, /本地预览 \["--open"\]/)
-  }
   const { SystemRoot, ComSpec } = process.env
-  const missing = spawnSync(ComSpec, ['/d', '/c', 'Start.cmd'], {
-    cwd, windowsHide: true, encoding: 'utf8', input: '\n', timeout: 8000,
-    env: { SystemRoot, ComSpec, PATH: join(SystemRoot, 'System32') },
-  })
-  assert.equal(missing.status, 1)
-  assert.match(missing.stdout, /Node\.js 24\.5/)
+  const system = join(SystemRoot, 'System32')
+  function run(label, path, status) {
+    const result = spawnSync(ComSpec, ['/d', '/c', 'Start.cmd'], {
+      cwd, windowsHide: true, encoding: 'utf8', input: '\n', timeout: 8000,
+      env: { SystemRoot, ComSpec, PATH: path },
+    })
+    assert.equal(result.status, status, [label, result.error?.message, result.stderr, result.stdout].join('\n'))
+    return result.stdout
+  }
+  // Source archives ship LF, a Windows Git checkout normally uses CRLF.
+  for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+    await writeFile(join(cwd, 'Start.cmd'), script.replace(/\r?\n/g, eol))
+    const output = run(label, dirname(process.execPath) + ';' + system, 0)
+    assert.match(output, /本地预览 \["--open"\]/, label)
+  }
+  assert.match(run('missing node', system, 1), /Node\.js 24\.5/)
 })
