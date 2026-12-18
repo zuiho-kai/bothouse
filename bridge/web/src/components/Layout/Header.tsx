@@ -7,7 +7,7 @@ import { usePresence } from '@/components/ui/usePresence';
 import { useThemeStore, NEXT_THEME, NEXT_WIZARD_THEME } from '@/store/theme';
 import { THEME_ICONS } from '@/components/Theme/themeIcons';
 import { useAuthStore } from '@/store/auth';
-import { wizardTexts } from '@/pages/Setup/texts';
+import { setupEntry, wizardTexts } from '@/pages/Setup/texts';
 import { navItemFor, navKeyFor, primaryNav, isPrimary } from './navItems';
 import { isFramed } from './Brand';
 import { Launcher } from './Launcher';
@@ -27,7 +27,7 @@ const ring = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring
 
 // Icon buttons: 44px on phones, 36px with a pointer (README 达标线：手机点按目标 ≥44px).
 const iconBtn = cn(
-  'grid h-11 w-11 shrink-0 place-items-center rounded-control text-ink-soft md:h-9 md:w-9',
+  'grid h-11 w-11 shrink-0 place-items-center rounded-control text-ink-soft sm:h-9 sm:w-9',
   'transition-colors duration-base ease-ui-out hover:bg-ink/[0.05] hover:text-ink dark:hover:bg-white/[0.06]',
   ring,
 );
@@ -42,6 +42,7 @@ export default function Header() {
   const { theme, resolved, setTheme } = useThemeStore();
   const { pathname, search } = useLocation();
   const isSetup = pathname === '/setup';
+  const entry = isSetup ? setupEntry(new URLSearchParams(search)) : 'initial';
   // The roles page carries its own add menu and refresh button next to the list, so the two
   // top-bar shortcuts would be a second copy of the same controls.
   const hasPageTools = pathname === '/roles';
@@ -87,31 +88,32 @@ export default function Header() {
   return (
     <header
       className={cn(
-        'ui-safe-bar relative z-30 flex shrink-0 items-center gap-1 px-3 md:gap-2 md:px-5',
+        'ui-safe-bar relative z-30 flex shrink-0 items-center gap-1 px-3 lg:gap-2 lg:px-5',
         'border-b border-hairline bg-canvas/80 backdrop-blur-md supports-[backdrop-filter]:bg-canvas/70',
       )}
     >
       {/* The original wordmark, as before the redesign; phones had no brand in the bar and still don't. */}
-      <NavLink to="/roles" className={cn('mr-3 hidden shrink-0 items-center rounded-control px-1 sm:flex', ring)} aria-label="bothouse">
+      <NavLink to="/roles" className={cn('mr-3 hidden shrink-0 items-center rounded-control px-1 lg:flex', ring)} aria-label="bothouse">
         <span className="text-base font-bold tracking-tight text-ink">
           bothouse<span className="text-accent">.</span>
         </span>
       </NavLink>
 
       {isSetup ? (
-        <span className="mr-auto truncate text-sm font-medium text-ink">{new URLSearchParams(search).get('add') === '1' ? t('nav.addRole') : T.title}</span>
+        <span className="mr-auto truncate text-sm font-medium text-ink">{entry === 'platform' ? T.addPlatformTitle : entry === 'role' ? t('nav.addRole') : T.title}</span>
       ) : (
         <>
           {/* Phone: the page name; the tabs live in the bottom bar */}
-          <span className="mr-auto min-w-0 truncate text-[15px] font-semibold text-ink md:hidden" data-testid="header-page-title">
+          <span className="mr-auto min-w-0 truncate text-[15px] font-semibold text-ink sm:hidden" data-testid="header-page-title">
             {pageKey ? t(`nav.${pageKey}`) : ''}
           </span>
 
-          <nav aria-label="bothouse" className="hidden min-w-0 items-center gap-0.5 rounded-[12px] bg-ink/[0.04] p-1 dark:bg-white/[0.05] md:flex">
+          <nav aria-label="bothouse" className="hidden min-w-0 items-center gap-0.5 rounded-[12px] bg-ink/[0.04] p-1 dark:bg-white/[0.05] sm:flex">
             {primaryNav.map(({ key, path, icon: Icon }) => (
               <NavLink
                 key={key}
                 to={path}
+                title={t(`nav.${key}`)}
                 end={path === '/'}
                 className={({ isActive }) => cn(
                   'flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 text-[13px] transition-[background-color,color,box-shadow,transform] duration-base ease-ui-out active:scale-[0.97] active:translate-y-px motion-reduce:active:scale-100 motion-reduce:active:translate-y-0',
@@ -122,14 +124,14 @@ export default function Header() {
                 {({ isActive }) => (
                   <>
                     <Icon size={15} strokeWidth={isActive ? 2.1 : 1.8} className={cn('shrink-0', isActive ? 'text-accent-text' : 'text-ink-mute')} />
-                    <span className={cn(key === 'usage' && 'hidden lg:inline')}>{t(`nav.${key}`)}</span>
+                    <span className={cn('sr-only lg:not-sr-only', isActive && 'sm:not-sr-only')}>{t(`nav.${key}`)}</span>
                   </>
                 )}
               </NavLink>
             ))}
           </nav>
 
-          <div className="relative hidden md:block" ref={launcherRef}>
+          <div className="hidden sm:block" ref={launcherRef}>
             <button
               type="button"
               onClick={() => setLauncherOpen((v) => !v)}
@@ -151,16 +153,16 @@ export default function Header() {
                 role="dialog"
                 aria-label={t('shell.allFeatures')}
                 data-state={launcherPresence.state}
-                className="bh-motion-popover bh-motion-popover-down absolute left-0 top-full z-50 mt-2 w-[min(720px,calc(100vw-6rem))] rounded-panel border border-hairline bg-surface p-4 shadow-ui-3"
+                className="bh-motion-popover bh-motion-popover-down absolute inset-x-0 mx-auto top-full z-50 mt-2 w-[min(720px,calc(100vw-6rem))] rounded-panel border border-hairline bg-surface p-4 shadow-ui-3"
               >
                 <Launcher onNavigate={() => setLauncherOpen(false)} />
               </div>
             )}
           </div>
-          <span className="hidden flex-1 md:block" />
+          <span className="hidden flex-1 sm:block" />
           {!hasPageTools && <NavLink
             to="/setup?add=1"
-            className={cn('hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-accent px-3 text-[13px] font-semibold text-white shadow-ui-gloss-1 transition-colors duration-base hover:bg-accent-dim dark:text-black yellow:text-gray-900 md:flex', ring)}
+            className={cn('hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-accent px-3 text-[13px] font-semibold text-white shadow-ui-gloss-1 transition-colors duration-base hover:bg-accent-dim dark:text-black yellow:text-gray-900 sm:flex', ring)}
             title={t('nav.addRole')}
           >
             <Plus size={15} strokeWidth={2.2} />
@@ -174,7 +176,7 @@ export default function Header() {
       </button>}
 
       <div className="relative" ref={langRef}>
-        <button type="button" onClick={() => setLangOpen(!langOpen)} className={cn(iconBtn, 'w-auto md:w-auto grid-flow-col auto-cols-max gap-1 whitespace-nowrap px-2')} aria-label="Language">
+        <button type="button" onClick={() => setLangOpen(!langOpen)} className={cn(iconBtn, 'w-auto sm:w-auto grid-flow-col auto-cols-max gap-1 whitespace-nowrap px-2')} aria-label="Language">
           <Languages size={16} />
           <span className="hidden text-xs lg:inline">{languages.find(l => l.code === i18n.language)?.label}</span>
         </button>
@@ -198,7 +200,7 @@ export default function Header() {
       </div>
 
       <button type="button" onClick={() => setTheme(isSetup ? nextWizard : NEXT_THEME[theme])}
-        className={cn(iconBtn, isSetup && 'w-auto md:w-auto grid-flow-col auto-cols-max shrink-0 whitespace-nowrap gap-2 px-2 text-xs ring-1 ring-hairline')}
+        className={cn(iconBtn, isSetup && 'w-auto sm:w-auto grid-flow-col auto-cols-max shrink-0 whitespace-nowrap gap-2 px-2 text-xs ring-1 ring-hairline')}
         aria-label={isSetup ? T.switchStyle : t('theme.toggle')} title={isSetup ? undefined : t(`theme.${theme}`)} data-testid="theme-toggle">
         <ThemeIcon size={16} />
         {isSetup && <span>{wizardStyleLabel[theme]}</span>}
@@ -207,7 +209,7 @@ export default function Header() {
       <button
         type="button"
         onClick={logout}
-        className={cn(iconBtn, 'hidden text-ink-mute hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 md:grid')}
+        className={cn(iconBtn, 'hidden text-ink-mute hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 sm:grid')}
         aria-label={t('login.logout')}
         title={t('login.logout')}
       >

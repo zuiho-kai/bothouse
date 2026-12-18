@@ -232,7 +232,7 @@ func TestTaskStateFollowupInFreshChat(t *testing.T) {
 	}, nil)
 	checker := workspaceStateChecker{engine}
 	prompt := checker.currentTaskStateBlock("discord:200:user", "刚才那份邀请再加一句")
-	for _, want := range []string{"读书会邀请", "主持人", "card-link", "th say --user"} {
+	for _, want := range []string{"读书会邀请", "主持人", "card-link", "th say --user", "只问进度", "改要求或叫停", "中断原轮"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("follow-up context lacks %q: %s", want, prompt)
 		}
@@ -296,5 +296,32 @@ func TestTeamWorkspaceCheckMessageAndPrompt2986(t *testing.T) {
 				t.Fatalf("HTTP check lost authoritative state: status=%d body=%s", recorder.Code, recorder.Body.String())
 			}
 		})
+	}
+}
+
+func TestCurrentTaskStateBlock_DeduplicatesFieldsAndSkipsUnreferencedBacklog(t *testing.T) {
+	rows := []map[string]any{
+		{"id": 2986, "chat": "discord:200", "review_result": "needs_regression", "remaining": []string{"follow_up_2986"}},
+		{"id": 2987, "chat": "discord:200", "backlog": "later"},
+	}
+	engine := workspaceCheckFixture2986(t, teamWorkspaceState{Tasks: map[int]TeamTask{
+		2986: {ID: 2986, State: TeamTaskClosed, Chat: "discord:200"},
+		2987: {ID: 2987, State: TeamTaskWorking, Chat: "discord:200"},
+	}}, rows, nil)
+
+	prompt := (workspaceStateChecker{engine}).currentTaskStateBlock("discord:200:user")
+	if strings.Contains(prompt, `"verdict":`) || strings.Contains(prompt, `"remaining":`) {
+		t.Fatalf("redundant verdict/remaining JSON fields present:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "needs_regression") || !strings.Contains(prompt, "follow_up_2986") {
+		t.Fatalf("message lost verdict/remaining details:\n%s", prompt)
+	}
+	if strings.Contains(prompt, `"board":2987`) {
+		t.Fatalf("unreferenced backlog board leaked into snapshot:\n%s", prompt)
+	}
+
+	withRef := (workspaceStateChecker{engine}).currentTaskStateBlock("discord:200:user", "check #2987")
+	if !strings.Contains(withRef, `"board":2987`) {
+		t.Fatalf("explicitly referenced backlog board missing:\n%s", withRef)
 	}
 }

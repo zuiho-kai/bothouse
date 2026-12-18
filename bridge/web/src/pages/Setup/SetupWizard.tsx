@@ -17,18 +17,21 @@ import {
   type SetupPersona, type SetupStateResp, type WizardRequest, type WizardResult, type WizardVendor, type WizardWiki,
 } from '@/api/wizard';
 import { getChannelPage, openChannelPage } from '@/api/channelPage';
+import { channelsPageUrl } from '@/lib/collabPages';
 import { backendLabel, nextRoleName, roleLabel, personaWithName } from '@/lib/roleIdentity';
 import { wizardGate } from './wizardGate';
 import DSHSetup, { clearDSHDraft, readDSHDraft } from './DSHSetup';
 import DSHAdd from './DSHAdd';
 import QQSetup from './QQSetup';
+import TwitchSetup from './TwitchSetup';
+import YouTubeSetup from './YouTubeSetup';
 import CLIInstallButton from './CLIInstallButton';
 import CLILoginAction from './CLILoginAction';
 import { cliDisplay } from '@/lib/supportedCLIs';
 import { PersonaLibrary, useLibrary } from '@/components/library';
 import type { LibraryPersona } from '@/api/library';
 import { ModelInput } from '@/components/ModelInput';
-import { fmt, isZhLang, keptLangLabel, langLabel, libraryTexts, replyLangOptions, stepLabel, wizardTexts } from './texts';
+import { fmt, isZhLang, keptLangLabel, langLabel, libraryTexts, replyLangOptions, setupEntry, stepLabel, wizardTexts } from './texts';
 import { copyText } from '@/lib/clipboard';
 
 interface RoleDraft {
@@ -106,18 +109,19 @@ export default function SetupWizard() {
   // default reply language = the UI language picked at the top right, as is (zh-TW, ko … too)
   const sysReply = lang;
 
-  // a DSH setup in progress in this tab comes back after a reload (#1173)
-  const [step, setStep] = useState(() => (readDSHDraft() ? 1 : 0));
   // /setup?add=1&platform=qq — `bothouse module add qq` points here; the platform comes preselected
   const [searchParams] = useSearchParams();
   const platformParam = searchParams.get('platform');
   // /setup?add=1 — the panel's "add role / model" entry: keeps every configured role, only adds
-  const addMode = searchParams.get('add') === '1';
-  const [picked, setPlatform] = useState<'' | 'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh'>(
-    readDSHDraft() ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' ? platformParam : addMode ? '' : 'discord');
+  const entry = setupEntry(searchParams);
+  const addMode = entry !== 'initial';
+  const [resumeDSH] = useState(() => !addMode && (!platformParam || platformParam === 'dsh') && !!readDSHDraft());
+  const [step, setStep] = useState(resumeDSH ? 1 : 0);
+  const [picked, setPlatform] = useState<'' | 'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh' | 'twitch' | 'youtube'>(
+    resumeDSH ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' || platformParam === 'twitch' || platformParam === 'youtube' ? platformParam : addMode ? '' : 'discord');
   // QQ: NapCat's forward WebSocket; the test is a dry run of the request (nothing written)
   // http_url / share_session_in_channel are the two fields the step did not send before (#710 件 5)
-  const [qq, setQQ] = useState({ ws_url: 'ws://127.0.0.1:3001', token: '', clear_token: false, allow_from: '', http_url: '', share_session_in_channel: false });
+  const [qq, setQQ] = useState({ ws_url: '', token: '', clear_token: false, allow_from: '', http_url: '', share_session_in_channel: false });
   const [qqTest, setQQTest] = useState<{ running: boolean; key?: string; ok?: boolean; message?: string; fix?: string; nickname?: string; note?: string }>({ running: false });
   const qqKey = JSON.stringify(qq);
   const latestQQKey = useRef(qqKey);
@@ -183,16 +187,18 @@ export default function SetupWizard() {
   const openHere = async () => {
     setHereBusy(true); setHereError('');
     try {
-      const { url } = await openChannelPage();
+      await openChannelPage();
       // the desktop window keeps to itself (its /desktop shell frames the page); a browser goes to the page
+      // through this panel's own /dsh/ mount (#3110): the page's own 127.0.0.1 port is another origin, which
+      // the panel's sign-in does not reach and a panel opened over a proxy or the LAN cannot reach at all.
       if (searchParams.get('desktop') === '1') navigate('/desktop', { replace: true });
-      else window.location.href = url;
+      else window.location.href = channelsPageUrl();
     } catch (e) {
       setHereError(e instanceof Error ? e.message : String(e));
       setHereBusy(false);
     }
   };
-  const addPlatformMode = addMode && (searchParams.get('pick') === 'platform' || !!platformParam);
+  const addPlatformMode = entry === 'platform';
   const newRole = useCallback((): RoleDraft => ({
     nameCustomized: false, keepPersonaName: true, key: keySeq++, token: '', agent_type: '', useProvider: false,
     provider: { vendor: 'deepseek', base_url: '', api_key: '', model: '', max_tokens: '' }, persona: '', reply_language: sysReply,
@@ -466,7 +472,7 @@ export default function SetupWizard() {
   // ── request ──
   const buildRequest = (maskSecrets = false, connectionTest = false): WizardRequest => {
     if (platform === '') throw new Error('No platform selected');
-    if (platform === 'dsh' || platform === 'here') throw new Error('This platform uses its own setup form');
+    if (platform === 'dsh' || platform === 'here' || platform === 'youtube') throw new Error('This platform uses its own setup form');
     const mask = (s: string, ph: string) => (maskSecrets && s ? ph : s);
     const req: WizardRequest = {
       platform: platform === 'feishu' ? ((feishu?.platform_type as 'feishu' | 'lark') || 'feishu') : platform,
@@ -592,7 +598,7 @@ export default function SetupWizard() {
     !jevTest.running && !jevSave.saving && (!jev.base_url ? true : !jev.model ? false : jevUnchanged || jevTest.usable === true), true,
   ];
   // Adding roles preserves participation; every initial install offers the choice.
-  const visibleSteps = (addMode ? [0, 1, 2, 3, 5, 6] : [0, 1, 2, 3, 4, 5, 6])
+  const visibleSteps = picked === 'youtube' ? [0, 1] : (addMode ? [0, 1, 2, 3, 5, 6] : [0, 1, 2, 3, 4, 5, 6])
     .filter((s) => s !== 5 || gateMode === 'smart') // the judge model page only matters for smart routing
     .filter((s) => platform !== 'qq' || (s !== 4 && s !== 5)); // QQ: one bot, gate and jev are optional extras
   const pos = visibleSteps.indexOf(step);
@@ -604,8 +610,17 @@ export default function SetupWizard() {
 
   if (picked === 'dsh' && step > 0) return addMode ? <DSHAdd lang={lang} onBack={() => { clearDSHDraft(); setStep(0); }} /> : <DSHSetup lang={lang} onBack={() => { clearDSHDraft(); setStep(0); }} />;
 
+  if (picked === 'twitch' && step > 0) return <TwitchSetup lang={lang}
+    projects={state ? (state.projects || []).map(name => ({ name, label: shownProject(name) })) : null}
+    onBack={() => setStep(0)} />;
+
+  if (picked === 'youtube' && step > 0) return <YouTubeSetup lang={lang}
+    projects={state ? (state.projects || []).map(name => ({ name, label: shownProject(name) })) : null}
+    onBack={() => setStep(0)} />;
+
   if (picked === 'qq' && step > 0 && officialQQ) return <QQSetup clis={clis} projects={state?.projects || []} onBack={() => setOfficialQQ(false)} />;
 
+  const needsTool = cliError || (clis !== null && !clis.some(tool => tool.supported && tool.login === 'logged_in' && (picked !== 'dsh' || tool.agent_type === 'dsh')));
   const cliPrereq = (
     <>
       {/* #1881: what the machine needs, before any bot is set up */}
@@ -651,7 +666,9 @@ export default function SetupWizard() {
     </>
   );
   const platformCards = [['qq', 'QQ', T.qqDesc, MessageCircle], ['discord', 'Discord', T.discordDesc, MessageSquare], ['feishu', zh ? '飞书 / Lark' : 'Feishu / Lark', T.feishuDesc, Smartphone],
-          ['dsh', 'DSH', T.dshDesc, Puzzle] /* 自建平台入口停用（用户 11-05 定不再维护）：, ['cloud_web', T.cloudWebLabel, T.cloudWebDesc, Globe] */] as const;
+          ['dsh', 'DSH', T.dshDesc, Puzzle],
+          ['twitch', 'Twitch', zh ? '把 Twitch 频道聊天接到桌宠' : 'Connect Twitch channel chat to your desktop pet', MessageCircle],
+          ['youtube', 'YouTube Live', zh ? '将直播聊天接到桌宠' : 'Connect livestream chat to your desktop pet', MessageCircle] /* 自建平台入口停用（用户 11-05 定不再维护）：, ['cloud_web', T.cloudWebLabel, T.cloudWebDesc, Globe] */] as const;
   const platformCard = ([k, label, desc, Icon]: (typeof platformCards)[number]) => (
     <button key={k} disabled={hereBusy} aria-pressed={!hereFirst && picked === k} data-testid={`platform-${k}`} onClick={() => {
       setPlatform(k);
@@ -677,11 +694,18 @@ export default function SetupWizard() {
       {hereError && <p role="alert" className="text-center text-sm text-red-500" data-testid="here-error">{T.hereFailed}{hereError}</p>}
     </>
   );
+  const toolCheck = (
+    <details className="pt-1 text-sm" data-testid="cli-prereq-details" open={needsTool}>
+      <summary className="cursor-pointer select-none font-medium text-ink">{T.prereqSummary}</summary>
+      <div className="pt-2">{cliPrereq}</div>
+    </details>
+  );
   const platformChoice = (
     <>
       {hereFirst ? <>
         <h1 className="pb-2 text-center text-2xl font-bold text-gray-900 dark:text-white">{T.hereQ}</h1>
         {hereBox}
+        {needsTool && toolCheck}
         <p className="pt-2 text-center text-sm text-gray-500 dark:text-gray-400">{T.hereOr}</p>
       </> : <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{T.platformQ}</p>}
       <div className={hereFirst ? 'setup-others grid grid-cols-1 sm:grid-cols-3 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
@@ -692,7 +716,8 @@ export default function SetupWizard() {
             <p className="text-xs text-gray-500 mt-1">{T.hereDesc}</p>
           </button>
         )}
-        {platformCards.filter(([k]) => k !== 'qq').map(platformCard)}
+        {platformCards.filter(([k]) => k !== 'qq' && (k !== 'youtube' || platformParam === 'youtube' ||
+          (state?.youtube_setup && !!state.projects?.length))).map(platformCard)}
       </div>
       {!picked && <p role="status" className="text-xs text-amber-700 dark:text-amber-400" data-testid="platform-required">{T.platformRequired}</p>}
       {/* NapCat is no longer maintained: QQ stays folded under Advanced across initial and revisit flows (#3092). */}
@@ -706,14 +731,17 @@ export default function SetupWizard() {
 
   return (
     <div ref={rootRef} className="setup-wizard animate-fade-in space-y-4 w-full max-w-4xl mx-auto" data-testid="setup-wizard">
-      {!choosing && step > 0 && <div className="setup-welcome">
+      {/* /roles and / send an unconfigured install here (RoleList); say so, or the logo looks dead (#3090 #3) */}
+      {searchParams.get('reason') === 'unconfigured' && (
+        <p role="status" className="rounded-control bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300" data-testid="setup-unconfigured">
+          {t('setup.unconfiguredRedirect')}
+        </p>
+      )}
+      {!choosing && !addMode && step > 0 && <div className="setup-welcome">
         <span className="setup-home" aria-hidden="true"><House size={26} strokeWidth={1.7} /></span>
         <p className="setup-eyebrow">{T.welcomeEyebrow}</p>
-        <h1>{addPlatformMode ? T.addPlatformTitle : addMode ? (zh ? '添加角色' : 'Add a role') : T.welcomeTitle}</h1>
-        <p className="setup-intro">{addMode ? (zh ? '在现有配置上追加，已有角色不会被改动或删除；重名会被拒绝。' : 'Added next to your current setup. Existing roles are not changed or removed; a taken name is refused.') : T.welcomeIntro}</p>
-        {addMode && (state?.projects?.length ?? 0) > 0 && (
-          <p className="setup-intro" data-testid="add-mode-existing">{zh ? '已有角色：' : 'Existing roles: '}<b>{(state!.project_display_names || state!.projects!).join(zh ? '、' : ', ')}</b></p>
-        )}
+        <h1>{T.welcomeTitle}</h1>
+        <p className="setup-intro">{T.welcomeIntro}</p>
         <div className="setup-team" aria-label={T.teamCliNames}>
           {[
             { src: withBase('/avatars/orange.png'), name: 'Claude' },
@@ -730,17 +758,18 @@ export default function SetupWizard() {
       </div>}
       {!choosing && <div className="flex items-start justify-between gap-4">
         <div>
-          {step === 0 && (
+          {(step === 0 || addMode) && (
             <h1 className="text-lg font-bold text-gray-900 dark:text-white">
-              {addPlatformMode || (!addMode && !hereFirst) ? T.addPlatformTitle : addMode ? (zh ? '添加角色' : 'Add a role') : T.title}
+              {addPlatformMode || (!addMode && !hereFirst) ? T.addPlatformTitle : addMode ? t('nav.addRole') : T.title}
             </h1>
           )}
-          {step > 0 && <h2 className="text-lg font-bold text-gray-900 dark:text-white">{T.title}</h2>}
+          {addMode && <p className="text-sm text-ink-soft" data-testid="add-mode-progress">{T.appendNote} {pos + 1}/{visibleSteps.length} · {T.steps[step]}</p>}
+          {step > 0 && !addMode && <h2 className="text-lg font-bold text-gray-900 dark:text-white">{T.title}</h2>}
           <p className="text-sm text-gray-500 dark:text-gray-400" data-testid="setup-subtitle">{picked === 'dsh' ? (zh ? '检测 dsh → 安装插件 → 打开 DSH 网页。角色、CLI 和人设在 DSH 页面上配置。' : 'Detect dsh → install plugins → open DSH web. Configure roles, CLIs and personas in DSH.') : visibleSteps.map(s => T.steps[s]).join(' → ')}</p>
-          {step === 0 && addMode && (state?.projects?.length ?? 0) > 0 && (
+          {addMode && (state?.projects?.length ?? 0) > 0 && (
             <p className="text-xs text-gray-500 mt-1" data-testid="add-mode-existing">{zh ? '已有角色：' : 'Existing roles: '}<b>{(state!.project_display_names || state!.projects!).join(zh ? '、' : ', ')}</b></p>
           )}
-          {picked !== 'dsh' && roles.some((r) => !keptLang(r)) && (
+          {picked !== 'dsh' && picked !== 'youtube' && roles.some((r) => !keptLang(r)) && (
             <p className="text-sm text-gray-700 dark:text-gray-300 mt-1" data-testid="reply-lang-line">{T.replyLangLine}<b>{langLabel(lang)}</b><span className="text-xs text-gray-500">{T.replyLangHow}</span></p>
           )}
           {keptRoles.length > 0 && (
@@ -765,11 +794,9 @@ export default function SetupWizard() {
         {/* 0 platform */}
         {step === 0 && (
           <div className="space-y-3">
+            {needsTool && !hereFirst && toolCheck}
             {platformChoice}
-            <details className="pt-1 text-sm" data-testid="cli-prereq-details">
-              <summary className="cursor-pointer select-none text-xs text-gray-500 dark:text-gray-400">{T.prereqSummary}</summary>
-              <div className="pt-2">{cliPrereq}</div>
-            </details>
+            {!needsTool && toolCheck}
           </div>
         )}
 
@@ -856,7 +883,7 @@ export default function SetupWizard() {
                 「QQ 官方机器人」, read as the page title. The official bot (AppID from q.qq.com) is the switch at the bottom. */}
             <h3 className="font-semibold" data-testid="qq-title">{T.qqTitle}</h3>
             <p className="text-xs text-gray-500">{T.qqNote}</p>
-            <Input label={T.qqWSURL} value={qq.ws_url} data-testid="qq-ws-url" onChange={(e) => {
+            <Input label={T.qqWSURL} placeholder={T.qqAddressHint} value={qq.ws_url} data-testid="qq-ws-url" onChange={(e) => {
               setQQ({ ...qq, ws_url: e.target.value });
               patchRole(roles[0].key, { reuse_project: undefined, existingWorkDir: undefined, existingPersona: undefined, editPersona: false });
             }} />
@@ -865,10 +892,10 @@ export default function SetupWizard() {
               <input type="checkbox" data-testid="qq-clear-token" checked={qq.clear_token}
                 onChange={(e) => setQQ({ ...qq, clear_token: e.target.checked, token: '' })} />{T.qqClearToken}
             </label>
-            <Input label={T.qqAllowFrom} placeholder="12345678" value={qq.allow_from} data-testid="qq-allow-from" onChange={(e) => setQQ({ ...qq, allow_from: e.target.value })} />
+            <Input label={T.qqAllowFrom} value={qq.allow_from} data-testid="qq-allow-from" onChange={(e) => setQQ({ ...qq, allow_from: e.target.value })} />
             {/* the two keys the panel (PATCH /projects/{name}/qq/settings) used to be the only
                 way in; both optional, so an empty field keeps what is already saved (#710 件 5) */}
-            <Input label={`${T.qqHTTPURL} (${T.qqOptional})`} placeholder="http://127.0.0.1:3000" value={qq.http_url} data-testid="qq-http-url" onChange={(e) => setQQ({ ...qq, http_url: e.target.value })} />
+            <Input label={`${T.qqHTTPURL} (${T.qqOptional})`} value={qq.http_url} data-testid="qq-http-url" onChange={(e) => setQQ({ ...qq, http_url: e.target.value })} />
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={qq.share_session_in_channel} data-testid="qq-share-session"
                 onChange={(e) => setQQ({ ...qq, share_session_in_channel: e.target.checked })} />{T.qqShareSession}

@@ -32,6 +32,41 @@ def vps_page(d):
 
 
 class T(unittest.TestCase):
+    def test_scoped_profile_keeps_shared_snapshot(self):
+        req = dict(key='test:shared', bot='one', epoch='conversation', delivery='delta')
+        def push(sender):
+            req['sender'] = sender
+            items = [{'path': '【任务板 123456】', 'desc': 'shared'}]
+            if sender:
+                items.append({'path': f'【懂你 {sender} abc123】', 'desc': sender})
+            return [item['desc'] for item in ctxsvc.only_new({'wiki': items}, req)['wiki']]
+        with patch.object(ctxsvc, '_pushed', __import__('collections').OrderedDict()):
+            self.assertCountEqual(push('alice'), ['shared', 'alice'])
+            self.assertEqual(push('alice'), [])
+            self.assertEqual(push('bob'), ['bob'])
+            self.assertEqual(push('alice'), ['alice'])
+            self.assertIn('不沿用', push('')[0])
+            req['epoch'] = 'restored'
+            self.assertCountEqual(push('bob'), ['shared', 'bob'])
+
+    def test_confirmed_snapshot_reversion_removal_and_recovery(self):
+        req = dict(key='test:delta', bot='one', epoch='first', delivery='full')
+        def push(text):
+            items = [{'path': '【任务板 123456】', 'desc': text}] if text else []
+            return [item['desc'] for item in ctxsvc.only_new({'wiki': items}, req)['wiki']]
+        with patch.object(ctxsvc, '_pushed', __import__('collections').OrderedDict()):
+            self.assertEqual(push('A'), ['A'])
+            req['delivery'] = 'delta'
+            self.assertEqual(push('A'), [])
+            self.assertEqual(push('B'), ['B'])
+            self.assertEqual(push('A'), ['A'])
+            self.assertIn('请勿沿用', push('')[0])
+            self.assertEqual(push('A'), ['A'])
+            req['bot'] = 'two'
+            self.assertEqual(push('A'), ['A'])
+            ctxsvc._pushed.clear()
+            self.assertEqual(push('A'), ['A'])
+
     def setUp(self):
         self.old = ctxsvc.WIKI
         # Windows temp directories may be inside the real home; keep path assertions independent.

@@ -22,6 +22,9 @@ func (fixtureModel) RoundTrip(request *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	text := "Public response"
+	if strings.Contains(string(body), `"content":"tool request"`) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"do not broadcast","tool_calls":[{}]}}]}`))}, nil
+	}
 	if strings.Contains(string(body), `"content":"hello"`) {
 		text = "Public greeting"
 	}
@@ -118,6 +121,30 @@ func TestRoomDrainsAdmittedMessagesToPublicBroadcast(t *testing.T) {
 		}
 		if len(lifecycle.unavailable) != 1 || <-lifecycle.unavailable != nil {
 			t.Fatal("normal stream end did not report unavailability")
+		}
+	})
+}
+
+func TestRoomKeepsListeningAfterRejectedToolCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		room := NewRoom(fixtureSource(func(_ context.Context, ready func(), emit func(Message)) error {
+			ready()
+			emit(Message{ViewerID: "first", Text: "tool request"})
+			emit(Message{ViewerID: "second", Text: "hello"})
+			return nil
+		}), Options{Queue: Config{Capacity: 2}, AllowAll: true})
+		var replies []string
+		if err := startFixture(t, room, func(_ context.Context, reply PublicReply) error {
+			replies = append(replies, reply.Text)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer room.Stop()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !slices.Equal(replies, []string{"Public greeting"}) {
+			t.Fatalf("public replies after rejected tool call: %q", replies)
 		}
 	})
 }

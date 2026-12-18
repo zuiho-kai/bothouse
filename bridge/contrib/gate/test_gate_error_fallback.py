@@ -1,4 +1,4 @@
-"""#2677: jev 出错（HTTP 404）时，被 @ 的消息仍 reply（忙时由 cc-connect 插入/排队），不被存成 context。"""
+"""jev 出错（HTTP 404）时，被 @ 与未点名主角色兜底均按规则决策，不依赖 jev。"""
 import json
 import os
 import sys
@@ -78,11 +78,26 @@ class JevErrorFallback(unittest.TestCase):
         self.assertEqual((got["action"], got.get("tier")), ("reply", "task"), got)
 
     def test_unmentioned_never_calls_model(self):
-        # 没 @：主角色和成员都只收，不调 jev（用户 12-10「没人艾特的模型…感觉没啥卵用」）
-        for bot in ("grok", ""):
-            for busy in (False, True):
-                got = self.post(bot, {"content": "这个怎么办？", "busy": busy, "session_key": "discord:1:2"})
-                self.assertEqual(got["action"], "context", (bot, busy, got))
+        # 没 @：主角色兜底回复、非主角色只收，均不调 jev
+        for busy in (False, True):
+            got_sub = self.post("grok", {"content": "这个怎么办？", "busy": busy, "session_key": "discord:1:2"})
+            self.assertEqual(got_sub["action"], "context", (busy, got_sub))
+            got_lead = self.post("", {"content": "这个怎么办？", "busy": busy, "session_key": "discord:1:2"})
+            self.assertEqual(got_lead["action"], "reply", (busy, got_lead))
+        self.g.judge.assert_not_called()
+        self.g.recent_messages.assert_not_called()
+
+    def test_unmentioned_switch_and_boundaries_over_http(self):
+        # 切换主角色后未点名跟随新主角色；from_bot / addressed_other 维持只收；忙时未点名停止词直接 abort
+        self.g.lead.set_lead("grok")
+        try:
+            self.assertEqual(self.post("grok", {"content": "这个怎么办？", "session_key": "discord:1:2"})["action"], "reply")
+            self.assertEqual(self.post("", {"content": "这个怎么办？", "session_key": "discord:1:2"})["action"], "context")
+            self.assertEqual(self.post("grok", {"content": "停", "busy": True, "session_key": "discord:1:2"})["action"], "abort")
+            self.assertEqual(self.post("grok", {"content": "我完了", "from_bot": True, "session_key": "discord:1:2"})["action"], "context")
+            self.assertEqual(self.post("grok", {"content": "问下别人", "addressed_other": True, "session_key": "discord:1:2"})["action"], "context")
+        finally:
+            self.g.lead.set_lead("")
         self.g.judge.assert_not_called()
         self.g.recent_messages.assert_not_called()
 

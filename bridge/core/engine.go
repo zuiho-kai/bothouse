@@ -447,7 +447,10 @@ type workspaceInitFlow struct {
 // The message is NOT sent to agent stdin at queue time; the event loop
 // sends it after the current turn completes to avoid mid-turn interference.
 type queuedMessage struct {
-	human         bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
+	human bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
+	// eventEmitted: its message event is already on the stream from admission (#3160), so the
+	// dequeue write and a batch that folds it in do not write it again.
+	eventEmitted  bool
 	panelTarget   *bridgeSessionTarget
 	authorization *AuthorizationTurn
 	taskForum     *TaskForumReply // keep post delivery separate within the source conversation
@@ -464,6 +467,9 @@ type queuedMessage struct {
 	replyCtx         any
 	content          string
 	ambientChat      string // background to include once when queued messages are batched
+	background       []string
+	requestText      string
+	requestTextSet   bool
 	reference        *MessageReference
 	images           []ImageAttachment
 	files            []FileAttachment
@@ -526,6 +532,7 @@ type interactiveState struct {
 	publicProgressRun        string
 	externalTaskInput        *externalInputDelivery
 	resetHandoff             bool            // session new --after-turn: queued messages move to the fresh session instead of being dropped; guarded by mu
+	retireAfterTurn          bool            // per-turn model restore pending: leave queued messages to hand off to the restored session; guarded by mu
 	abortCloseDone           <-chan struct{} // gate abort: actual Close completion before resuming the same session; guarded by mu
 	agentCloseDone           <-chan struct{} // turn/idle close: wait for durable close before resume; guarded by interactiveMu
 	agentStartDone           <-chan struct{} // startup: placeholder while StartSession runs outside interactiveMu; guarded by interactiveMu
@@ -2101,6 +2108,9 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		replyCtx:            msg.ReplyCtx,
 		content:             msg.Content,
 		ambientChat:         msg.AmbientChat,
+		background:          msg.background,
+		requestText:         userTextOf(msg),
+		requestTextSet:      true,
 		reference:           msg.Reference,
 		images:              msg.Images,
 		files:               msg.Files,
@@ -2147,6 +2157,12 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		// A busy group chat: the oldest queued message nobody @-ed becomes context for the next
 		// turn instead of a "queue full" notice (queue_batch.go).
 		q.overflow = e.makeRoomInGroupQueueLocked(state, msg, interactiveKey) && batchableQueued(&q)
+	}
+	// #3160: a person's message goes on the event stream now, not when a turn takes it in: a
+	// bridge restarted first folds the queue into the resume prompt, and the original message
+	// then never starts a turn of its own (its words are only inside that prompt).
+	if q.human {
+		e.emitQueuedHumanMessageEvent(&q)
 	}
 	q.queueOrder = e.queueOrder.Add(1)
 	if msg.abortFront {

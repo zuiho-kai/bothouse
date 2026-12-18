@@ -493,21 +493,22 @@ type petRelay struct {
 	pet    *dshPetClient
 	layout *petLayout // nil in tests: every role talks to "main"
 
-	mu     sync.Mutex
-	bound  map[string]string    // role_key → avatar pack ("" = none) of the roles bound to dsh-pet and enabled
-	status map[string]string    // role_key → pet update
-	names  map[string]string    // role_key → display name
-	assign map[string]petAssign // role_key → its pet (one role, one pet, #549)
-	sent   map[string]string    // pet id → last update sent ("" = cleared)
-	talk   *petTalk             // sessions, recent lines and pending 对话 of the bound roles (pet_api.go)
-	logf   func(string, ...any)
+	mu        sync.Mutex
+	bound     map[string]string    // role_key → avatar pack ("" = none) of the roles bound to dsh-pet and enabled
+	status    map[string]string    // role_key → pet update
+	names     map[string]string    // role_key → display name
+	assign    map[string]petAssign // role_key → its pet (one role, one pet, #549)
+	sent      map[string]string    // pet id → last update sent ("" = cleared)
+	delivered map[string]bool
+	talk      *petTalk // sessions, recent lines and pending 对话 of the bound roles (pet_api.go)
+	logf      func(string, ...any)
 	// out replaces the HTTP calls in tests: pet is the pet id, kind a work-status tier, "" (clear) or "speech".
 	out func(pet, kind, text string)
 }
 
 func newPetRelay(pet *dshPetClient) *petRelay {
 	return &petRelay{pet: pet, bound: map[string]string{}, status: map[string]string{}, names: map[string]string{},
-		assign: map[string]petAssign{}, sent: map[string]string{}, talk: newPetTalk(),
+		assign: map[string]petAssign{}, sent: map[string]string{}, delivered: map[string]bool{}, talk: newPetTalk(),
 		logf: func(f string, a ...any) { fmt.Printf("[pet] "+f+"\n", a...) }}
 }
 
@@ -545,11 +546,15 @@ func (role petRole) workState() string {
 	if role.WaitingOnTaskBoard && (role.Status == "idle" || role.Status == "celebrate") {
 		return string(core.RoleActivityWaiting)
 	}
+	if role.Status == "celebrate" && strings.HasPrefix(role.RoleKey, "bridge:") {
+		return ""
+	}
 	return petWorkState(role.Status, role.Activity)
 }
 
 type petEvent struct {
 	Type         string  `json:"type"`
+	Category     string  `json:"category"`
 	RoleKey      string  `json:"role_key"`
 	Text         string  `json:"text"`
 	ReplyDetails string  `json:"reply_details"`
@@ -600,6 +605,11 @@ func (r *petRelay) pollBindings(ctx context.Context, bridge, token string) {
 				r.logf("roles driving the pet: [%s]", s)
 			}
 			r.mu.Lock()
+			for role := range r.delivered {
+				if _, ok := bound[role]; !ok {
+					delete(r.delivered, role)
+				}
+			}
 			r.bound = bound
 			r.mu.Unlock()
 			if s != last && r.layout != nil {
@@ -740,9 +750,13 @@ func (r *petRelay) handle(kind string, data []byte) {
 	if ev.Type == "" {
 		ev.Type = kind
 	}
+	ev.Role.RoleKey = ev.RoleKey
 	r.mu.Lock()
 	_, bound := r.bound[ev.RoleKey]
 	r.names[ev.RoleKey] = petRoleName(ev.Role)
+	if bound && ev.Type == "celebrate" && ev.Category == "delivery" && strings.HasPrefix(ev.RoleKey, "bridge:") {
+		r.delivered[ev.RoleKey] = true
+	}
 	if ev.Role.Status != "" {
 		r.status[ev.RoleKey] = ev.Role.workState()
 	}
@@ -759,7 +773,9 @@ func (r *petRelay) handle(kind string, data []byte) {
 			r.say(ev.RoleKey, ev.Text)
 		}
 	case "celebrate", "error":
-		if ev.Type == "celebrate" && ev.Role.WaitingOnTaskBoard {
+		if ev.Type == "celebrate" && (ev.Role.WaitingOnTaskBoard || ev.Role.Status == "working" ||
+			ev.Role.Status == "thinking" || ev.Role.Status == "error" ||
+			strings.HasPrefix(ev.RoleKey, "bridge:")) {
 			r.apply()
 			return
 		}
@@ -789,7 +805,12 @@ func (r *petRelay) apply() {
 	r.mu.Lock()
 	var list []one
 	for role := range r.bound {
-		list = append(list, one{r.petOf(role), r.status[role]})
+		state, known := r.status[role]
+		if known && state == "" && r.delivered[role] {
+			state = "success"
+			delete(r.delivered, role)
+		}
+		list = append(list, one{r.petOf(role), state})
 	}
 	r.mu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].pet < list[j].pet })

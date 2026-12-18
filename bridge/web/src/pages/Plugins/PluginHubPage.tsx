@@ -34,6 +34,8 @@ import { subscribeRoleEvents, type RoleState } from '@/api/roleEvents';
 import { dshOnlyRows } from '@/lib/dshMerge';
 import api from '@/api/client';
 
+const STREAM_RETRY_MS = 5000;
+
 function streamRole(state: RoleState, previous?: ExtendedRoleInfo): ExtendedRoleInfo {
   return {
     agent_type: '', model: '', current_task: '', paused: false, platforms: [],
@@ -211,7 +213,8 @@ export default function PluginHubPage() {
       roleKey: state.role_key, roleName: state.name, source: state.source,
       roleDisplayName: state.display_name, type: state.status, timestamp: time,
     });
-    return subscribeRoleEvents({
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = subscribeRoleEvents({
       snapshot(snapshot) {
         hasSnapshot.current = true;
         setStreamError(false);
@@ -237,8 +240,14 @@ export default function PluginHubPage() {
           speechText: event.type === 'speech' ? event.text : previous[event.role_key]?.speechText,
         } }));
       },
-      error() { setStreamError(true); },
+      error(closed) {
+        setStreamError(true);
+        // EventSource only retries dropped connections; after a non-200 answer (bridge restarting,
+        // proxy 502) it stays closed for good, so the "正在重连" banner never went away. Retry here.
+        if (closed && !retry) retry = setTimeout(() => setStreamEpoch(epoch => epoch + 1), STREAM_RETRY_MS);
+      },
     });
+    return () => { if (retry) clearTimeout(retry); unsubscribe(); };
   }, [streamEpoch]);
 
   useEffect(() => {
@@ -393,7 +402,8 @@ export default function PluginHubPage() {
 
         <div className="space-y-8 border-t border-hairline px-5 py-5">
           {/* 1. 按成员细配（角色表） */}
-          <div className="space-y-3" data-testid="role-plugin-config-section">
+          <details className="space-y-3" data-testid="role-plugin-config-section">
+            <summary className="cursor-pointer font-medium text-ink">按成员设置插件和形象 · 自动保存</summary>
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-bold text-ink flex items-center gap-2">
@@ -460,10 +470,11 @@ export default function PluginHubPage() {
                 </table>
               </div>
             </div>
-          </div>
+          </details>
 
           {/* 2. 事件模拟：手动触发，看桌宠/展台怎么动 */}
-          <div className="rounded-card bg-surface p-4 shadow-ui-1 ring-1 ring-hairline" data-testid="unified-simulator">
+          <details className="space-y-3" data-testid="unified-simulator">
+            <summary className="cursor-pointer font-medium text-ink">模拟桌宠动作</summary>
             <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-ink flex items-center gap-1">
@@ -583,7 +594,7 @@ export default function PluginHubPage() {
                 )}
               </div>
             </div>
-          </div>
+          </details>
 
           {/* 3. 桌宠展台：实时动作预览与形象包目录（适配模式、包标识、许可原文都在这里） */}
           <div className="rounded-2xl border border-hairline bg-surface p-6 shadow-ui-1" data-testid="pet-showcase-viewport">

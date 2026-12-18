@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, ExternalLink, AlertCircle, Clock, Undo2 } from 'lucide-react';
-import { cn, versionTag } from '@/lib/utils';
+import { buildInfoTitle, cn, versionTag } from '@/lib/utils';
 import { getUpdate, getUpdateLocal, applyUpdate, ackUpdate, type UpdateInfo, type UpdateFailReason } from '@/api/update';
 import { getStatus } from '@/api/status';
 
@@ -37,7 +37,7 @@ export default function VersionBadge({ collapsed }: { collapsed: boolean }) {
 
   useEffect(() => {
     getUpdate().then(i => { setInfo(i); showLastResult(i); }).catch(() => {
-      getStatus().then(s => setInfo({ current: s.version, latest: '', has_update: false, dev: false, download_url: '', error: '' })).catch(() => {});
+      getStatus().then(s => setInfo({ current: s.version, commit: s.commit, build_time: s.build_time, latest: '', has_update: false, dev: false, download_url: '', error: '' })).catch(() => {});
     });
     return () => window.clearInterval(timer.current);
   }, []);
@@ -104,7 +104,7 @@ export default function VersionBadge({ collapsed }: { collapsed: boolean }) {
     setPhase('idle');
   };
 
-  const current = versionTag(info.current);
+  const current = versionTag(info.current, info.commit);
   const busy = phase === 'updating' || phase === 'restarting';
   const notice = phase === 'failed' || phase === 'timeout' || phase === 'rolledBack' || phase === 'rollbackFailed';
   const showUpdate = info.has_update && !notice;
@@ -113,7 +113,8 @@ export default function VersionBadge({ collapsed }: { collapsed: boolean }) {
     : phase === 'restarting'
       ? t('update.restarting')
       : t('update.button', { version: versionTag(info.latest) });
-  const title = info.dev ? t('update.dev') : info.self_built ? `${t('update.selfBuilt')}：${info.error}` : info.error ? `${t('update.checkFailed')}: ${info.error}` : undefined;
+  const buildTitle = buildInfoTitle(info.commit, info.build_time);
+  const title = info.dev ? [t('update.dev'), buildTitle].filter(Boolean).join('\n') : info.self_built ? `${t('update.selfBuilt')}：${info.error}` : info.error ? `${t('update.checkFailed')}: ${info.error}` : undefined;
 
   const noticeText = phase === 'failed'
     ? t(`update.reason.${reason}`)

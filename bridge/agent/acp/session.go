@@ -590,6 +590,21 @@ func (s *acpSession) onNotification(method string, params json.RawMessage) {
 	if s.absorbContextUsage(params) {
 		return
 	}
+	if hook, ok := parseACPHookExecution(params); ok {
+		if hook.stopBlock() && s.promptInFlight.Load() {
+			s.outputMu.Lock()
+			draft := s.outputTurn.last
+			s.outputTurn.stopBlocked = true
+			s.outputTurn.last = ""
+			s.outputTurn.lastDone = false
+			s.outputTurn.images = nil
+			s.outputFilter = privateOutput{}
+			s.outputMessageID = ""
+			s.outputMu.Unlock()
+			s.emit(core.Event{Type: core.EventRetractText, Content: draft})
+		}
+		return
+	}
 	s.cacheToolCallInput(params)
 	s.maybeAbsorbCurrentModeUpdate(params)
 	s.maybeAbsorbConfigOptionUpdate(params)
@@ -1043,6 +1058,12 @@ func (s *acpSession) sendLocked(prompt string, messageID string, images []core.I
 		s.emit(core.Event{Type: core.EventError, SessionID: sid, Error: output.err})
 		return nil
 	}
+	if output.stopBlocked && strings.TrimSpace(output.last) == "" && len(output.images) == 0 {
+		// A Stop hook rejected the only candidate reply and the agent never wrote
+		// a replacement. That draft is not a public answer the bridge may deliver.
+		s.emit(core.Event{Type: core.EventError, SessionID: sid, Error: core.ErrNoPublicAnswer})
+		return nil
+	}
 	if !output.public {
 		// The RPC completed; only the reply failed. Report one terminal event,
 		// not a competing Send error. Tools may have run: never replay this turn.
@@ -1057,8 +1078,16 @@ func (s *acpSession) sendLocked(prompt string, messageID string, images []core.I
 		Done:      true,
 		Images:    output.images,
 	}
+	if output.stopBlocked {
+		// The pre-block draft was rejected inside the agent lifecycle. The terminal
+		// result owns only the replacement written after that boundary.
+		evt.Content = output.last
+	}
 	if strings.TrimSpace(output.last) != "" {
 		evt.Metadata = map[string]any{core.MetaLastReply: output.last} // #1270: the [report] check reads this
+		if output.stopBlocked {
+			evt.Metadata[core.MetaStopBlockedReply] = true
+		}
 	}
 	s.absorbPromptUsage(sid, result.Usage, &evt)
 	s.emit(evt)

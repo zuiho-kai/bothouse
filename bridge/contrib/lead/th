@@ -7,7 +7,7 @@
 不然不派；一件活换了工作区，上一棒留下的文件和最后几步由程序附进任务文件（_prev_leg.py）。别的不查：交回的成品在不在盘上、PR 检查绿没绿由桥在交回时核
 （core/team_report_precheck.go），其余交给主角色验收那一次（core/team_thin.go）。
 """
-import json, os, re, subprocess, sys, time, unicodedata
+import hashlib, json, os, re, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -23,6 +23,7 @@ import _model  # noqa: E402  指定工作区模型
 import _tier  # noqa: E402  换人接手长程目标时的档位对照
 import _refs  # noqa: E402  派活前查任务文件里的参照路径（#2845）
 import _approve  # noqa: E402  用户只回「都做」时提议原文要整段进原话节（#3039）
+import _dispatch
 import _prev_leg  # noqa: E402  换工作区时附上一棒留下的文件和最后几步（#2845）
 
 QUOTE = _source.QUOTE_SEC  # 任务文件里用户原话那一节的节名
@@ -48,19 +49,23 @@ EXIT_FAIL, EXIT_CONFIG = 1, 3
 TIERS = {"普通": "work", "normal": "work", "难": "hard", "hard": "hard"}
 TIER_NAME = {"work": "干活档", "hard": "难活档"}
 WATCH_PARK_WHY = "watch: no progress"  # 桥 core/team_watch.go watchParkWhy：看门判没进展停下的
+REWORK_REASON = '能定：<已核实的事实>；还缺：<哪条没过、要补什么>；下一棒：原工作区'
 
 # 子命令 → （一行用法，说明）。说明只进总用法；说明里的第二行起是总用法里缩进的补充行。
 USAGE = {
-    "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--short <活名>] [--tier 普通|难] [--model <id>] [--hold <机器>@<几点必关>] "<一句话任务>"',
+    'steps': ('th steps --id <等答复的编号> --at <提问时间> --file <步骤 JSON 或 ->',
+              '所属聊天负责人按原验收拆剩余步骤。blocked 保留原号；steps 每项写 key、what、after，只有明确的 [] 可以先做。'),
+    "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--long] [--short <活名>] [--tier 普通|难] [--model <id>] [--hold <机器>@<几点必关>] "<一句话任务>"',
              "主角色派活\n任务文件要有「停止条件」一节，没有不收；--hold：这件活要开计费机器，登记占用到几点必关，别的活占着同一台就拒（board occupy）；任务里点了板上登记过的机器、又没 --hold 也没写「不占 <机器>」也拒；"
-             "聊天频道里的原话和讨论自动附在任务文件末尾；不写 --goal：本频道只有一个开着的长程目标就自动挂上，"
+             "聊天频道里的原话和讨论自动附在任务文件末尾；同一次真人请求派第二项时自动归组，跨请求补派用 --goal 编号，"
              "无关的活写 --goal none，有几个目标要写编号；--tier：接活角色配了多档模型时必写，普通走干活档、难走难活档（被打回或看门判没进展后重派自动升到难活档）；"
-             "--model 手动指定工作区做这件活用的模型，以它为准"),
-    "goal": ('th goal [--short <名>] "<用户原话>"', "上一条长程目标，回编号"),
+             "--long 和难档锁定原始目标，新目标下的难档子项独立终验。--model 手动指定工作区做这件活用的模型，以它为准"),
+    "goal": ('th goal [--short <名>] [--milestones <JSON>] "<用户原话>"', '主角色开目标时拟 3 到 6 项，自动整理，可纠正。每项 {"name":"名称","op":"gte","current":0,"target":1}，op 为 gte、lte 或 bool（0/1），已核实的初值附 evidence'),
+    "milestones": ('th milestones <目标编号> <JSON>', '给已有目标拟定里程碑或修订未确认草案，格式同 goal'),
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
            "主角色放行，交回贴给用户\n带成品路径：先把成品和原件并排判过，过了连成品一起发给用户（照原件做的活，成品只能这样发）"),
-    "no": ('th no <编号> "<哪条没过、要补什么>"', "主角色打回，活回工作区返工"),
+    "no": (f'th no <编号> "{REWORK_REASON}"', "主角色打回，活回工作区返工"),
     "again": ('th again [--user] [--model <id>] <编号> "<要补的话>"',
               "停下的活（暂停、等答复）或已收口的活，带着这句话重新交给工作区（编号、任务文件、归属不变）\n"
               "--user：这句是用户原话，原样记进任务文件；--model 换个模型接着做"),
@@ -136,18 +141,64 @@ def refs_or_die(path, text):
         die(_refs.complaint(path, bad), EXIT_CONFIG)
 
 
-def approve_or_die(path, text, chat):
-    """用户只回了「都做」「可以」、批的是我们的提议：提议原文要整段贴进原话节、每条一行验收（_approve.py，#3039）。
-    频道原文读得到就逐字核；读不到只做结构检查。"""
-    said = None
+def verified_turns(chat, text, *, with_identity=False):
+    start = _source._window_start(text)
     try:
-        msgs, _ = _source.session_history(chat, os.environ.get("CC_PROJECT", ""), _source._window_start(text))
-        said = [c if isinstance(c, str) else json.dumps(c, ensure_ascii=False) for _, _, c in msgs] or None
+        return _dispatch.human_turns(chat, start, with_identity=with_identity)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        die(f"无法核对频道真人消息（{type(error).__name__}），未派活", EXIT_CONFIG)
+
+
+# 只拦这一条：最新真人消息判给了别的角色，两个角色抢派同一件活。
+HARD_DISPATCH_ERRORS = ('最新真人消息属于另一个接话角色',)
+
+
+def soft_dispatch_fail(path, chat, task, error):
+    """_dispatch.check 靠动词表、字面重合猜意图，口语、指代、转交（「给你了」）常被误杀。
+    除 HARD_DISPATCH_ERRORS 外只记日志不拦，攒误杀样本再改规则。"""
+    print(f"th: 提醒（不拦）：派单校验没认出依据：{error}", file=sys.stderr)
+    try:
+        rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "chat": chat, "task": task,
+               "file": str(path), "error": str(error), "project": _team.project()}
+        with open(os.path.join(board.datadir.data_dir(), "dispatch-soft-fails.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception as e:  # noqa: BLE001
-        print(f"th: 频道原文没读到（{type(e).__name__}: {e}），提议原文只查格式、不逐字核", file=sys.stderr)
-    why = _approve.check(text, said)
+        print(f"th: 误杀日志没写上（{type(e).__name__}: {e}）", file=sys.stderr)
+
+
+def approve_or_die(path, text, chat, task, short=None):
+    try:
+        turns, identity = _dispatch.human_turns(chat, _source._window_start(text), with_identity=True)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        turns, identity = [], None
+        soft_dispatch_fail(path, chat, task, f"无法核对频道真人消息（{type(error).__name__}）")
+    try:
+        mode, source = _dispatch.check(text, task, turns, _grams, short)
+    except ValueError as error:
+        if any(h in str(error) for h in HARD_DISPATCH_ERRORS):
+            die(f"任务文件 {path} 不收：{error}", EXIT_CONFIG)
+        soft_dispatch_fail(path, chat, task, error)
+        latest = turns[-1][0] if turns else ''
+        mode, source = 'execute', (latest or task)
+    why = _approve.check(text, [turns[_dispatch.request_index(turns)][1]]) if turns else ''
     if why:
         die(f"任务文件 {path} 不收：{why}", EXIT_CONFIG)
+    boundary = ("仅限只读调查，不得执行修改。" if mode == 'read' else "仅限已确认事项。") + "本次依据：" + source
+    return boundary, source, hashlib.sha256(json.dumps([identity, source]).encode()).hexdigest()
+
+
+def verify_forward(it, words):
+    if not it:
+        die('找不到原任务，无法核对用户补话', EXIT_CONFIG)
+    turns = verified_turns(board.owner_chat(it), '')
+    if not turns or turns[-1][0] != words or turns[-1][2] != _team.project():
+        die('补话与所属频道最新真人正文不一致，不能标为用户原话', EXIT_CONFIG)
+
+
+def check_continuation(it, words):
+    boundary = (it or {}).get('dispatch_scope', '')
+    if boundary.startswith('仅限只读调查') and _dispatch.ACTION.search(_dispatch.NEGATIVE.sub('', words)):
+        die('原任务只获准调查，不能借续办派修改任务', EXIT_CONFIG)
 
 
 def ws_name(key):
@@ -205,7 +256,7 @@ def claim(chat, wid, task, nid, project):
         time.sleep(2)  # 这件活自己的上一轮还没结束，换哪个工作区都认领不了
 
 
-def pick(chat, task, nid, project, own="", leave=False):
+def pick(chat, task, nid, project, own="", leave=False, idle_only=False):
     """池里挑一个空的工作区认领；都占着就新建一个。返回（工作区会话 key，工作区名）。
     own：这件活自己的会话所在的工作区，排第一（桥只在那里接回原会话；它那一轮还没收尾也能认领）；leave：反过来排最后。"""
     plat = chat.split(":", 1)[0]
@@ -214,13 +265,16 @@ def pick(chat, task, nid, project, own="", leave=False):
     mine = lambda w: f"{plat}:{w['id']}" == own  # noqa: E731
     pool = [w for w in r.get("pool") or [] if isinstance(w, dict) and w.get("id")
             and str(w.get("owner") or "") in ("", parent) and str(w.get("home") or "") in ("", parent)
-            and (int(w.get("open") or 0) < 1 or mine(w) and int(w.get("running_task") or 0) == nid)]
+            and (not idle_only or not w.get('running_task'))
+            and (int(w.get("open") or 0) < 1 or not idle_only and mine(w) and int(w.get("running_task") or 0) == nid)]
     for w in sorted(pool, key=lambda w: mine(w) if leave else not mine(w)):
         err = claim(chat, w["id"], task, nid, project)
         if not err:
             return f"{plat}:{w['id']}", str(w.get("name") or w["id"])
         if not any(b in err for b in BUSY_ERRS):
             die(f"{w.get('name')} 空着但认领失败：{err}")
+    if idle_only:
+        return None
     w = ws_json(chat, "new").get("workspace") or {}
     if not w.get("id"):
         die("workspace new 没回工作区")
@@ -231,12 +285,22 @@ def pick(chat, task, nid, project, own="", leave=False):
 
 
 def kickoff(task, nid, path, text, again="", tier=""):
+    original = section(text, QUOTE)
+    decision = ""
+    if not again and original:
+        decision = (f"【决策依据·用户原话】\n{original}\n"
+                    "先从这段原话识别待决定的取舍。多个目标争用有限资源且由你分配时，先咨询再定分配。"
+                    "派活标题和验收稿中未经用户确认的分配只是备选，不能据此跳过咨询或要求照搬。\n")
     # 首句别改：contrib/gate/ctxsvc.py 的 _KICK_TASK 靠它认任务
     return (f"你是工作区频道里的主角色，从主频道接手一整块大活：{task}（任务板 #{nid}）。\n"
             + (f"这件活之前停下过，现在接着做。{again}\n" if again else "")
             + (f"{tier}\n" if tier else "")
-            + f"开工先按原话判断：明确的小事直接办。若有相互牵制的目标、跨领域取舍或选错代价大，不等用户点名，先找现成事实，再运行 bothouse relay discuss --board {nid} --focus 'A 做法一，B 做法二，原话限制与已查事实'，用 --prefer 项目名,项目名 优先找互补成员。只在允许团队协作且原话可与团队共享时调用，单人模式按授权用子任务。\n"
-            + "把意见当建议，逐项对照原话，排除跑偏和未授权动作，分歧查原件。意见不足就用已有证据继续，关键决定才问。记录取舍、优先级、负责人和依赖，并行做互不依赖的部分，直接执行到交付。原话变更重新对照，叫停立即停。交回附实际产物与核验依据，不转发内部讨论。\n"
+            + decision
+            + f"开工先按原话判断：明确的小事直接办。若有相互牵制的目标、跨领域取舍或选错代价大，不等用户点名，先找现成事实，再运行 bothouse relay discuss --board {nid} --focus 'A 优先哪个目标，B 优先哪个目标'，用 --prefer 项目名,项目名 优先找互补成员。咨询只引用原话中的目标，不预填结论或额外数量。只在允许团队协作且原话可与团队共享时调用，单人模式按授权用子任务。\n"
+            + "列备选方案前先分清硬性约束和可调目标。上限、必需内容、交付范围不能作为取舍选项。把意见逐项对照原话，违反约束的建议即使一致也不采纳，分歧查原件。意见不足就用已有证据继续，关键决定才问。记录取舍、优先级、负责人和依赖，并行做互不依赖的部分，直接执行到交付。原话变更重新对照，叫停立即停。交回附实际产物与核验依据，不转发内部讨论。\n"
+            + "咨询后只记录采纳的目标和理由。独立核算原话授权的分配，分项之和须符合总量。制作前先分清有出处的事实、自己决定的安排和未知项。事实和数字须有原话或已核实资料支撑。建议和自主安排写明用途。未知事实可省略、留空或标明待确认，不编造数据，不拿占位内容冒充已完成的要求。\n"
+            + "中断时在本单检查点记下失败步骤、具体错误和已核实结果。续办先核对原话和最近验收，原话未变就从失败步骤恢复。采集失败先查原执行记录，送达不明先查收件记录，不重复执行或发送。\n"
+            + ("返工时先区分原话、已通过部分和被否决的内容。退回理由里引用的错误不能当作新要求。重新制作时只传原话、核实过的取舍和要纠正的问题类型，不把被否决的例子或未经证实的旧稿传给制作方。\n" if "验收没过：" in again else "")
             + f"任务文件全文在下面（{path}）。只做这份文件里的事；用户原话是准绳，做到「验收标准」每一条都有证据为止；每一条都达到就当场交回，不再加做，原话外想到的改进写进交回，不当场做。开工先核验收数字与禁区是否冲突，冲突先 th ask 改线再跑。怎么做你定。\n"
             f"做完写一份交回文件：第一行一句话结论；然后逐条验收标准写做到没有、证据在哪（文件路径、命令输出、链接）；"
             f"最后写你偏离了什么、多做了什么、有什么担心，以及空行后细节末尾的剩余项表（项｜任务卡号/待开卡｜负责人｜检查时间或放弃原因；没有写「剩余项：无」，不写无卡号的「我自己收」）。卡住要人定的，也写进交回照样交。\n"
@@ -293,7 +357,7 @@ def clash(chat, task, text):
     """本频道还在做（没交回、没暂停、不在待办）的活里，和这件标题相近、任务文件又没写「和 #N 不重」的。"""
     hits = []
     for it in board.items():
-        if it.get("paused") or it.get("backlog") or it.get("returned_at") or not board.in_chat(it, chat):
+        if it.get('whole_task') or it.get("paused") or it.get("backlog") or it.get("returned_at") or not board.in_chat(it, chat):
             continue
         if re.search(rf"和\s*#{it['id']}\b[^\n]*不重", text):
             continue
@@ -302,7 +366,7 @@ def clash(chat, task, text):
     return hits
 
 
-def asked_by_bot():
+def asked_by_bot(include_human=False):
     """这一轮是别的 bot 叫起来的（主角色让队友替它派活）：记下是谁，放行后桥叫它定下一步（core/team_pass_wake.go）。
     别的情况返回 None：下一步归派活的人。"""
     try:
@@ -310,12 +374,12 @@ def asked_by_bot():
         c = (json.loads(r.stdout).get("claims") or {}) if r.returncode == 0 else {}
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
-    if not isinstance(c, dict) or c.get("kind") != "bot":
+    if not isinstance(c, dict) or c.get("kind") not in (('bot', 'human') if include_human else ('bot',)):
         return None
-    return {"id": str(c.get("user_id") or ""), "name": str(c.get("user_name") or ""), "kind": "bot"}
+    return {"id": str(c.get("user_id") or ""), "name": str(c.get("user_name") or ""), "kind": c['kind']}
 
 
-def pick_goal(goal, chat):
+def pick_goal(goal, chat, key):
     """这件活挂哪个长程目标：返回（目标编号，是不是程序自己挂的）；0 = 不挂。
     写了编号照编号，写 none 不挂。没写：本频道正好一个在推进的目标（没暂停）就挂它，这样不靠派活的人记得带 --goal，
     哪个 CLI、哪个模型派都一样（#2837）；有几个不猜，报错让派活的人选；一个都没有照旧不挂。"""
@@ -330,7 +394,11 @@ def pick_goal(goal, chat):
         if selected.get('user_paused'):
             die(f"目标 #{goal} 已叫停，先 board resume {goal}")
         return int(goal), False
-    live = [g for g in board.open_goals(chat) if not (g.get("paused") or g.get("halted"))]
+    goals = board.open_goals(chat)
+    matched = [row for row in goals if row.get('whole_key') == key]
+    if matched and matched[0].get('whole_auto'):
+        return 0, False
+    live = matched or [g for g in goals if not (g.get('whole_key') or g.get('whole_task') or g.get("paused") or g.get("halted"))]
     if len(live) > 1:
         die("本频道有几个开着的长程目标，这件活挂哪个要写明：\n"
             + "\n".join(f"  --goal {g['id']}　{str(g.get('what') or '')[:80]}" for g in live)
@@ -401,6 +469,22 @@ def fuse(nid, cmd, words, user):
         print(f"th: 补话计数没记上（{type(e).__name__}: {e}），照常补话", file=sys.stderr)
 
 
+def closure_original(path, text, boundary):
+    notes = text.split('## ' + _source.SOURCE, 1)[0].rstrip()
+    if any(not re.search(rf'(?ms)^##[ \t]+{re.escape(heading)}[ \t]*\n(.*?)(?=^##[ \t]|\Z)', notes) for heading in NEED):
+        die('无法锁定目标，原交接缺少用户原话或验收标准', EXIT_CONFIG)
+    parts = [notes, '## 授权边界\n' + (boundary or '原交接未单列授权，按用户原话执行')]
+    attachment = Path(_source.dump_path(path))
+    if attachment.is_symlink():
+        die('原话附件不能是符号链接，未锁定目标', EXIT_CONFIG)
+    if attachment.exists() or '讨论原文：' in text:
+        try:
+            parts.append('## 原话附件\n' + attachment.read_text(encoding='utf-8'))
+        except (OSError, UnicodeError) as error:
+            die(f'原话附件读取失败，未锁定目标：{error}', EXIT_CONFIG)
+    return '\n\n'.join(parts)
+
+
 def give(argv):
     path, argv = opt(argv, "--notes")
     model, argv = opt(argv, "--model")
@@ -411,6 +495,9 @@ def give(argv):
         die(f"--tier 后面写 普通 或 难，收到的是「{tier}」")
     tier = TIERS.get(tier)
     hold, argv = opt(argv, "--hold")
+    long_task = '--long' in argv
+    if long_task:
+        argv.remove('--long')
     if not path or len(argv) != 1 or not argv[0].strip():
         bad_args("give")
     task, path = argv[0].strip(), str(Path(path).expanduser().resolve())
@@ -432,14 +519,18 @@ def give(argv):
     # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
-    approve_or_die(path, raw_task, chat)
-    gid, auto_goal = pick_goal(goal, chat)
+    boundary, source, key_id = approve_or_die(path, raw_task, chat, task, short)
+    gid, auto_goal = pick_goal(goal, chat, key_id)
+    parent = board.item_by_id(gid) if gid else None
+    grouped = bool(parent and (parent.get('whole_task') or parent.get('whole_capable')))
     same = clash(chat, task, Path(path).read_text(encoding="utf-8"))
     if same:
         die("本频道有相近的活还在做，先别重复派：\n"
             + "\n".join(f"  #{i['id']}（{i.get('dispatcher') or '?'} 派，{i.get('who') or '?'}）{i.get('what', '')[:80]}" for i in same)
             + "\n是同一处：用 th say / th again 把要补的话交给那件，或等它交回再派。"
             + "\n确实不同：在任务文件里写一行「和 #<编号> 不重：<理由>」再交。")
+    if read_task(path) != raw_task:
+        die('核对期间任务文件已变，请按当前内容重新交活', EXIT_CONFIG)
     attach_source(path, chat)
     if machine:
         secs = int(until - time.time())
@@ -449,22 +540,32 @@ def give(argv):
                      + board.OCCUPY_RUN.format(secs=secs, run_secs=max(60, secs - board.OCCUPY_STOP_GRACE))
                      + "。机器关了跑 board occupy <编号> --off 撤占用。\n")
     text = Path(path).read_text(encoding="utf-8")
-    nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task), assigner=asked_by_bot())
+    if not text.startswith(raw_task.rstrip()):
+        die('附原文时任务范围已变化，未派活', EXIT_CONFIG)
+    independent = not gid or grouped and parent.get('goal_steps')
+    protect = (parent or {}).get('milestones') or independent and (long_task or tier == 'hard')
+    original = closure_original(path, text, boundary) if protect else None
+    nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task),
+                    assigner=asked_by_bot(), dispatch_scope=boundary, closure_original=original,
+                    whole_key=key_id if (not goal or gid) and (not gid or grouped) else None, whole_original=source,
+                    parent_id=gid if grouped else None)
     it = {"id": nid, "what": task, "where": path, "goal_id": gid}
     try:
         board.check_task(nid, "take")
         to = take(it, chat, model, tier, must=True)
-    except SystemExit:
+    except BaseException:
         board.unadd(nid)
         raise
     key, name = to[:2]
     try:
-        hand_over(it, chat, to, model, path, text)
+        hand_over(it, chat, to, model, path, boundary + '\n\n' + text)
     except BaseException:
-        board._park_once(_bridge.cc(), key, chat)
-        board.unadd(nid)
+        try:
+            board._park_once(_bridge.cc(), key, chat)
+        finally:
+            board.unadd(nid)
         raise
-    if gid and not board.goal_step(gid, nid):
+    if gid and not grouped and not board.goal_step(gid, nid):
         print(f"目标 #{gid} 已叫停或收口，已派出的 #{nid} 未挂到目标。", file=sys.stderr)
         gid, auto_goal = 0, False
     if machine:
@@ -475,16 +576,42 @@ def give(argv):
             print(f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
     print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else f"，{TIER_NAME[to[6]]} {to[4]}" if to[6] else "")
           + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
-          + "。本轮到此结束，交回后系统叫你验收。")
+          + "。本轮到此结束，交回后系统叫你验收。此时只能确认已接，不承诺尚待取舍的方案，收到送达回执前不要报完成或请用户查收。")
+
+
+def milestone_lead():
+    if not here_chat().startswith('discord:'):
+        die('里程碑确认需要在原 Discord 频道发起')
+    project = _team.project()
+    if _team.team():
+        key = _team.lead.resolve(project)
+        if key is None or _team.lead.current(key) != key:
+            die('请由主角色拟定里程碑')
+
+
+def milestones(argv):
+    if len(argv) != 2 or not argv[0].isdigit():
+        bad_args('milestones')
+    milestone_lead()
+    board.propose_milestones(int(argv[0]), argv[1], here_chat())
+    print('里程碑已登记，自动汇总有证据的进展，可在原频道纠正。')
 
 
 def goal(argv):
     short, argv = opt(argv, "--short")
+    draft, argv = opt(argv, '--milestones')
     if len(argv) != 1 or not argv[0].strip():
         bad_args("goal")
     said = argv[0].strip()
-    gid = board.add_goal("长程目标：" + said, ("目标·" + (short or board.short_of(said)))[:board.SHORT_RUNES], chat=here_chat())
+    if said.startswith("-"):
+        bad_args("goal")
+    if draft is not None:
+        milestone_lead()
+    gid = board.add_goal("长程目标：" + said, ("目标·" + (short or board.short_of(said)))[:board.SHORT_RUNES], chat=here_chat(),
+                         milestones=draft, assigner=asked_by_bot(include_human=True) if draft is not None else None)
     print(f"th: 长程目标 #{gid}。派每一步：th give --goal {gid} --notes <任务文件> \"<这一步>\"")
+    if here_chat().startswith('discord:'):
+        print('自动汇总有证据的进展，可在原频道纠正。' if draft is not None else f'里程碑待定。主角色用 th milestones {gid} <JSON> 拟定 3 到 6 项。')
 
 
 def back(argv):
@@ -536,7 +663,7 @@ def against_original(nid, it, chat, files):
         bad, passed = deliver.exit_check(files, "", nid)
         shots, said = [], "\n\n".join(one["text"] for one in passed)
     if bad:
-        die(f"#{nid} 成品对原件没过，没放行：\n  " + "\n  ".join(bad) + f"\n成品不对就打回：th no {nid} \"<哪里不对>\"")
+        die(f"#{nid} 成品对原件没过，没放行：\n  " + "\n  ".join(bad) + f'\n成品不对就打回：th no {nid} "{REWORK_REASON}"')
     return list(shots), said
 
 
@@ -553,11 +680,13 @@ def ok(argv):
         board.refuse_foreign([nid], "th")
         chat, it = board.owner_or_exit(nid, "th"), board.item_by_id(nid)
         shots, said = against_original(nid, it, chat, files)
-        flags += ["--with-files", *(x for f in files for x in ("--carries", f))]  # 成品由下面发，桥不再贴同一份
+        flags += ["--with-files", *(x for f in files for x in ("--carries", f))]
+        if not shots and not said and all(Path(path).suffix.lower() in {".md", ".markdown", ".txt", ".pdf", ".html", ".htm", ".csv", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"} for path in files):
+            flags.append("--private-documents")
     r = _bridge.run("report", "pass", "--id", str(nid), "--verdict", verdict, *flags, timeout=120)
     if r.returncode != 0 and not (files and r.returncode == NOT_HELD):  # 文字早已放行过的，照样补发成品
         die(f"#{nid} 没放行：{_bridge.why(r)}")
-    if files:
+    if files and r.stdout.strip() != "documents_delivered":
         tag = ["--mention-assigner", str(nid)] if r.returncode else []  # 刚贴出的交回已 @ 过布置人，不 @ 第二次
         put = [x for f in shots + files for x in ("--image" if f.lower().endswith(IMG) else "--file", f)]
         msg = f"「{board.short(it)}」的成品" + (f"\n\n{said}" if said else "")
@@ -606,7 +735,10 @@ def isolated(project, chat):
 def workers(it, chat):
     """活由谁接（新活、续做都按它），按先后：本机指定的固定执行者（_local.pick_project）、原来派的人、跑这条命令的人。排前面的额度冷却才轮到下一个。
     频道对谁隔离就不交给谁。返回（名单，固定执行者或 ""）。"""
-    fixed = str(_local.call("pick_project", str(it.get("where") or ""), str(it.get("what") or "")) or "").strip()
+    if it.get('dispatcher') and (it.get('step_goal') or it.get('paused')) and _team.project() != it['dispatcher']:
+        fixed = it.get('executor') or ''
+    else:
+        fixed = str(_local.call("pick_project", str(it.get("where") or ""), str(it.get("what") or "")) or "").strip()
     names = [p for p in dict.fromkeys((fixed, it.get("dispatcher"), _team.project())) if p and not isolated(p, chat)]
     return names, fixed
 
@@ -665,8 +797,11 @@ def take(it, chat, model, tier=None, must=False):
         want, effort, used = model_for(it, project, model, tier, must)
         same = project == (it.get("executor") or it.get("dispatcher"))  # 换了人接：原工作区没有他的会话，不优先
         try:
-            key, name = pick(chat, task, it["id"], project, own if same else "",
-                             leave=str(it.get("pause_why") or "").startswith(board.REROUTE_WHY))
+            picked = pick(chat, task, it["id"], project, own if same else "",
+                          leave=str(it.get("pause_why") or "").startswith(board.REROUTE_WHY), idle_only=it.get('step_pending'))
+            if not picked:
+                return None
+            key, name = picked
             return key, name, project, project == fixed, want, effort, used
         except Cooling as e:
             if k + 1 == len(names):
@@ -680,14 +815,17 @@ def hand_over(it, chat, to, model, path, text, again=""):
     caller = _team.project()
     # 固定执行者只跑活，验收、提问找派活的人：跑这条命令的，或（就是执行者自己在跑时）原来派的
     boss = project if not fixed else it.get("dispatcher") or caller if caller == project else caller
+    if fixed and it.get('dispatcher') and project == it.get('executor'):
+        boss = it['dispatcher']
     if model:
         board.set_model(nid, model)
         board.set_work_tier(nid, None)
     elif tier:
         board.set_model(nid, want)
         board.set_work_tier(nid, tier)
-    board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}", dispatcher=boss, executor=project if fixed else "")
-    board.rebind(nid, key, chat=chat)
+    board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}", dispatcher=boss, executor=project if fixed else "", same_ws=bool(it.get('step_pending')))
+    if not it.get('step_pending'):
+        board.rebind(nid, key, chat=chat)
     bad = _model.apply(key, want, effort, project, behind_turn=True)
     if bad:
         die(f"模型 {want} 没切成：{bad}", EXIT_CONFIG)
@@ -721,16 +859,31 @@ def tier_note(it, by, who, key, want=None, effort=None):
         return ""
 
 
+def refuse_stopped(nid, it):
+    for row in (it, board.goal_of_step(nid)):
+        if row and (row.get('user_paused') or row.get('halted')):
+            die(f"#{row['id']} 已叫停，先 board resume {row['id']}")
+
+
+def stop_if_requested(nid, words):
+    text = re.sub(r'@[^@\n]+?\(你\)', ' ', words).strip(' \t\n\r　。.!！~～、,，…').lower()
+    if text not in {'停', '暂停', '停一下', '先停', '先停一下', '别做了', '不做了', '取消', '取消任务', '撤回', 'stop', 'pause', 'cancel'}:
+        return False
+    board.check_task(nid, 'resume')
+    board.main(['pause', str(nid), f'用户叫停「{words}」。能定：停止本事项。还缺：无。下一棒：等用户明确恢复。'])
+    return True
+
+
 def redo(nid, head, why, user=False, model=None):
     """#nid 带着 why 重新交给工作区：先认领，认领成了才动任务文件和任务板；后面哪步没成，工作区放回、板上这条换回原样。
     聊天频道新说的原话和这句话写进任务文件（没有任务文件的旧活只放进开工提示）。已收口的活先拿回板上，编号不变
     （合并闸门、任务帖都按编号认这件活）。user：why 是用户原话。返回工作区名。"""
     board.check_task(nid, "resume")
     it = on_board(nid)
-    parent = board.goal_of_step(nid)
-    stopped = next((row for row in (it, parent) if row and row.get('user_paused')), None)
-    if stopped:
-        die(f"目标 #{stopped['id']} 已叫停，先 board resume {stopped['id']}")
+    if it and it.get('step_pending'):
+        die('等待自动接手的步骤不能绕过前置验收续派')
+    refuse_stopped(nid, it)
+    check_continuation(it or board.item_by_id(nid), why)
     if not it:
         it = board.take_back(nid, checked=True)
         if not it:
@@ -746,11 +899,28 @@ def redo(nid, head, why, user=False, model=None):
         refs_or_die(path, Path(path).read_text(encoding="utf-8") + "\n\n## 这次带的话\n" + why)
         occupied_or_die(Path(path).read_text(encoding="utf-8") + "\n" + why, skip=nid)
     up = "" if model else tier_up_why(it)
+    parent = board.goal_of_step(nid)
+    if parent and user:
+        board.record_closure(parent['id'], change=why)
+        if it.get('closure_original'):
+            it = board.record_closure(nid, change=why)
+    elif not parent and (it.get('goal') or it.get('closure_original') or it.get('work_tier') == 'hard'):
+        original = None
+        if not it.get('closure_original') and not it.get('goal'):
+            if not has_file:
+                die(f'#{nid} 原任务文件缺失，无法安全补录目标', EXIT_CONFIG)
+            original = closure_original(path, read_task(path), it.get('dispatch_scope'))
+        if original or user or not it.get('closure_original'):
+            it = board.record_closure(nid, original, why if user else None)
+    asked = board.wait_kind_of(it) in ("user", "lead")
+    line = ("主频道带来的话（不是用户说的）：" if not user else _source.USER_ANSWER if asked else "用户原话：") + why
+    if asked and it.get('step_goal') and it.get('ask'):
+        if not board.resume(nid, checked=True, automatic=True, step_answer=(it['ask']['at'], line, model)):
+            die('提问已处理，未重复接续')
+        return '原目标排队（答复已保存，有空位自动接手）'
     to = take(it, chat, model, "hard" if up else None)
     key, name = to[:2]
     up = up if to[6] == "hard" else ""  # 接活角色没配难活档、或这件活手带了模型：不升
-    asked = board.wait_kind_of(it) in ("user", "lead")
-    line = ("主频道带来的话（不是用户说的）：" if not user else _source.USER_ANSWER if asked else "用户原话：") + why
     try:
         text = ""
         if has_file:
@@ -762,7 +932,8 @@ def redo(nid, head, why, user=False, model=None):
                 fh.write(f"\n\n## {head} {time.strftime('%m-%d %H:%M')}\n{line if user else why}\n")
             text = Path(path).read_text(encoding="utf-8")
         board.resume(nid, checked=True, automatic=True)
-        hand_over(it, chat, to, model, path or "（没有任务文件）", text or str(it.get("what") or ""), again=line)
+        scope = it.get('dispatch_scope', '')
+        hand_over(it, chat, to, model, path or "（没有任务文件）", (scope + '\n\n' if scope else '') + (text or str(it.get("what") or "")), again=line)
     except BaseException:
         board._park_once(_bridge.cc(), key, chat)
         board.restore(it)
@@ -783,14 +954,21 @@ def no(argv):
         bad_args("no")
     nid, why = int(argv[0]), argv[1].strip()
     if not board.pause_conclusion_ok(why):
-        die(board.PAUSE_HINT)
+        die(f'退回要写一行结论，三件都要有：现在能定什么、还缺什么、下一棒是谁。请补全后重试：th no {nid} "{REWORK_REASON}"')
     it = on_board(nid) or board.item_by_id(nid) or {}
     if os.path.isfile(str(it.get("where") or "")):  # 返工也要过参照路径这一关：先查，免得撤了汇报却派不出去
         refs_or_die(it["where"], Path(it["where"]).read_text(encoding="utf-8") + "\n\n## 这次带的话\n" + why)
     r = _bridge.run("report", "reject", "--id", str(nid), "--reason", why, timeout=120)
     if r.returncode != 0:  # 没有挂着的汇报（超时已照原文贴出）：返工照做
         print(f"th: #{nid} 没有待验收的汇报可撤（{_bridge.why(r)[:120]}），照常返工", file=sys.stderr)
-    board.reject(nid, why)
+    outcome = board.reject(nid, why)
+    if outcome in ("same", "stale", "same_unsent", "stale_unsent"):
+        if outcome.endswith("_unsent"):
+            die(f"#{nid} 已暂停，提问未送达，请主角色转达。")
+        print(f"th: #{nid} 已暂停，等用户答复，未再次派工。")
+        return
+    if not outcome and it.get("rework_cap"):
+        die(f"#{nid} 已暂停，等用户答复，未再次派工。")
     name = redo(nid, "返工", "验收没过：" + why)
     print(f"th: #{nid} 已打回给{name}返工。本轮到此结束。")
 
@@ -800,6 +978,10 @@ def again(argv):
     model, argv = opt(argv, "--model")
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
         bad_args("again")
+    if user and stop_if_requested(int(argv[0]), argv[1].strip()):
+        return
+    if user:
+        verify_forward(board.item_by_id(int(argv[0])), argv[1].strip())
     name = redo(int(argv[0]), "接着做", argv[1].strip(), user, model)
     print(f"th: #{argv[0]} 已重新交给{name}。本轮到此结束。")
     fuse(int(argv[0]), "again", argv[1].strip(), user)
@@ -813,6 +995,11 @@ def say(argv):
     it = on_board(nid)
     if not it:
         die(f"#{nid} 不在任务板上（没有这条，或已经收口）；收口的活用 th again {nid} \"<话>\"")
+    if user and stop_if_requested(nid, words):
+        return
+    check_continuation(it, words)
+    if user:
+        verify_forward(it, words)
     if not working(it):
         die(f"#{nid} 现在不在工作区里做（暂停、等答复、已交回或被打回）；要让它接着做用 th again {nid} \"<话>\"")
     path, chat = str(it.get("where") or ""), board.owner_chat(it)
@@ -820,15 +1007,26 @@ def say(argv):
     project = (_team.project_of(owner) if owner else None) or it.get("executor") or _team.project()
     if isolated(project, chat):
         die(f"#{nid} 的来源频道已对 {project} 隔离，没转", EXIT_CONFIG)
-    said = _source.USER_REPLY + words if user else words
+    refuse_stopped(nid, it)
+    if user:
+        board.check_task(nid, "resume")
+        if not it.get('bound') or not it.get('chat'):
+            die(f"#{nid} 缺少本轮交接信息，未中断工作区")
+        try:
+            board.park_workspace(it, stop=True, raise_on_err=True)
+        except RuntimeError as error:
+            die(f"#{nid} 未能停止旧轮次，未重新派活：{error}")
+        if not board._pause(nid, '用户新要求：' + words, expected=it):
+            die(f"#{nid} 交接状态已变，未重新派活")
+        name = redo(nid, "用户改了要求", words, user=True)
+        print(f"th: #{nid} 已停止旧轮次，按新要求重新交给{name}。")
+        fuse(nid, "say", words, user)
+        return
+    said = words
     head = f"主频道转来一条话（已记进 {path or '任务文件'}「转交结果」节），用户原话是准绳，主角色的话只作参考："
     if path and Path(path).is_file():  # 聊天频道里用户新说的原话先列，主角色这句标「只作参考」
         fresh = _source.append_new(path, chat, project, cite=said)
         said = _source.relay_text(fresh, said) or said
-        if user:
-            keep_user_words(path, words)
-            head = (f"用户改了要求（已记进 {path}「{QUOTE}」节，和前面各句一起算）。先停下和新话冲突的部分，"
-                    f"把节里全部原话合起来改计划，再接着做：")
         board.append_forward(path, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {said}")
     r = _bridge.timer_add(project, str(it["ws"]), "工作区转交", f"{head}\n{said}", "--forward", "--inject-if-busy")
     if r.returncode != 0:
@@ -845,6 +1043,99 @@ def ask_user(nid, chat, text):
     board.event(nid, "question_sent", board.item_by_id(nid) or {})
     board.ask_to_user(nid, text)
     print(f"th: #{nid} 的问题已发给用户，任务帖标了「等你」，别再说一遍；用户答了用 th again --user {nid} \"<用户原话>\"。")
+
+
+def steps(argv):
+    number, argv = opt(argv, '--id')
+    stamp, argv = opt(argv, '--at')
+    source, argv = opt(argv, '--file')
+    if not number or not number.isdigit() or not stamp or not source or argv:
+        bad_args('steps')
+    nid = int(number)
+    board.check_task(nid, 'resume')
+    item = on_board(nid)
+    if not item or board.owner_chat(item) != here_chat() or not item.get('dispatch_scope'):
+        die('找不到当前频道已核准的原交接', EXIT_CONFIG)
+    refuse_stopped(nid, item)
+    if item.get('split_at') == stamp:
+        print(f"th: 已登记目标 #{item['step_goal']}，不重复拆分")
+        return
+    try:
+        plan = json.loads(read_input(source))
+    except ValueError:
+        die('步骤不是有效 JSON', EXIT_CONFIG)
+    if not isinstance(plan, dict) or not isinstance(plan.get('steps'), list) or not plan['steps']:
+        die('要列明受阻步骤和其他已核依赖的工作', EXIT_CONFIG)
+    path = item['where']
+    text = read_task(path)
+    original = item.get('closure_original') or closure_original(path, text, item['dispatch_scope'])
+    quote, stop = section(original, QUOTE), section(original, STOP)
+    if not quote or not stop:
+        die('原话或停止条件缺失，不能拆分', EXIT_CONFIG)
+    parts, names, tasks = [], set(), set()
+    for entry in [dict(key='blocked', what=plan.get('blocked'), after=[]), *plan['steps']]:
+        if not isinstance(entry, dict) or set(entry) != {'key', 'what', 'after'}:
+            die('每一步都要明确 key、what、after，未知依赖不能派', EXIT_CONFIG)
+        key, what, after = entry['key'], entry['what'], entry['after']
+        if not isinstance(key, str) or not key.strip() or key in names or not isinstance(after, list) or any(
+                not isinstance(dep, str) or dep not in names for dep in after):
+            die('步骤重名或依赖不明，after 只能引用 blocked 或排在前面的步骤', EXIT_CONFIG)
+        if not isinstance(what, str) or not what.strip() or '\n' in what or what.strip() in tasks or not _dispatch.same_subject(
+                item['what'] + ' ' + section(original, '验收标准'), what, _grams):
+            die('步骤重复或与已核事项不符', EXIT_CONFIG)
+        check_continuation(item, what)
+        unclaimed_or_die(what)
+        notes = (f'## 用户原话\n{quote}\n\n## 验收标准\n仅做这一项：{what}。交回这项的证据，不代做其他步骤。\n\n'
+                 f'## 停止条件\n{stop}\n\n## 授权边界\n{item["dispatch_scope"]}\n原交接（只作上下文，不扩大范围）：{path}\n')
+        parts.append((key, what, after, notes))
+        names.add(key)
+        tasks.add(what.strip())
+    goal = board.split_waiting_step(item, stamp, original, parts)
+    print(f'th: 整件目标 #{goal}，#{nid} 原号等答复，其余按前置验收和空位接手。')
+
+
+def ready(argv):
+    chat = here_chat()
+    failed = False
+    attempted = set()
+    pending = board.ready_steps(chat)
+    while pending:
+        item, version = pending.pop(0)
+        attempted.add(item['id'])
+        try:
+            if not start_step(chat, item, version):
+                break
+            pending = [entry for entry in board.ready_steps(chat) if entry[0]['id'] not in attempted]
+        except SystemExit as error:
+            failed = True
+            print(f"#{item['id']} 暂未接手：{error}", file=sys.stderr)
+    if failed:
+        sys.exit(EXIT_FAIL)
+
+
+def start_step(chat, item, version):
+    nid, path = item['id'], item['where']
+    board.check_task(nid, 'take')
+    text = read_task(path)
+    if item['depends_on']:
+        text += '\n\n## 已验收前置（按编号查交回证据）\n' + '、'.join(f'#{dep}' for dep in item['depends_on'])
+    refs_or_die(path, text)
+    occupied_or_die(text)
+    to = take(item, chat, None)
+    if not to:
+        return False
+    bound = False
+    try:
+        board.rebind(nid, to[0], chat=chat, step=(item, version))
+        bound = True
+        hand_over(item, chat, to, None, path, item['dispatch_scope'] + '\n\n' + text, again=item.get('step_answer', ''))
+    except BaseException:
+        board._park_once(_bridge.cc(), to[0], chat)
+        if bound:
+            board.restore(item)
+        raise
+    print(f"th: 目标 #{item['step_goal']} 的 #{nid} 已交给 {to[1]}")
+    return True
 
 
 def ask(argv):
@@ -866,11 +1157,16 @@ def ask(argv):
         die(f"#{nid} 上次的提问还没答（{old['at']}），不重发；答复到了会叫你，先停手等着")
     if not chat:
         die(f"#{nid} 没记归属频道，没发")
-    board.ask_save(nid, text, text.splitlines()[0].strip()[:60])
+    if not board.ask_save(nid, text, text.splitlines()[0].strip()[:60]):
+        die('任务已停止，未发提问')
+    stamp = on_board(nid)['ask']['at']
     project = it["dispatcher"] if it.get("executor") and it.get("dispatcher") else _team.project()  # 固定执行者在跑的活，问派活人
     path, task = str(it.get("where") or ""), str(it.get("what") or "")
     r = _bridge.timer_add(project, chat, "工作区提问",
              f"【工作区提问，先由你定】\n{text}\n\n这件活：{task}（#{nid}，任务文件 {path}）\n"
+             f"先按原验收盘点尚未拆卡的工作。若有其他步骤，等答复前立即执行 th steps --id {nid} --at {stamp} --file -，输入 JSON："
+             '{"blocked":"原号只做的受阻项","steps":[{"key":"prep","what":"不依赖答复的工作","after":[]},{"key":"verify","what":"后续验收","after":["blocked","prep"]}]}。'
+             '只列原授权内未做的实项，依赖不明先核实，不猜空数组。程序有空位自动派，勿再手派。\n'
              f"——这是工作区交上来的问题，不是用户说的。你能定的直接定；要用户定的写成大白话（卡在哪、有哪几个做法、推荐哪个）用 th ask --id {nid} --file - 问用户。"
              f"定了（或用户答了）用 th again {nid} \"<定案>\" 带回（用户答的就 th again --user {nid} \"<用户原话>\"）：工作区已让出，这句话会连同任务文件重新交给工作区。",
              "--inject-if-busy", "--silent", "--forward")
@@ -882,7 +1178,7 @@ def ask(argv):
     print(f"th: #{nid} 的提问已交给主角色，工作区已让出；先停手，答复到了会重新叫你。")
 
 
-CMDS = {"give": give, "goal": goal, "back": back, "ok": ok, "no": no, "again": again, "say": say, "ask": ask}
+CMDS = {"give": give, "goal": goal, "milestones": milestones, "back": back, "ok": ok, "no": no, "again": again, "say": say, "ask": ask, 'steps': steps, 'ready': ready}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CMDS:

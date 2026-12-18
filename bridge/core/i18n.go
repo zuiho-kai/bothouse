@@ -550,14 +550,15 @@ const (
 
 	MsgCommandTimeout MsgKey = "command_timeout"
 
-	MsgBannedWordBlocked MsgKey = "banned_word_blocked"
-	MsgCommandDisabled   MsgKey = "command_disabled"
-	MsgAdminRequired     MsgKey = "admin_required"
-	MsgRateLimited       MsgKey = "rate_limited"
-	MsgPsSent            MsgKey = "ps_sent"
-	MsgPsSendFailed      MsgKey = "ps_send_failed"
-	MsgPsEmpty           MsgKey = "ps_empty"
-	MsgPsNoSession       MsgKey = "ps_no_session"
+	MsgBannedWordBlocked         MsgKey = "banned_word_blocked"
+	MsgCommandDisabled           MsgKey = "command_disabled"
+	MsgAdminRequired             MsgKey = "admin_required"
+	MsgRateLimited               MsgKey = "rate_limited"
+	MsgPsSent                    MsgKey = "ps_sent"
+	MsgPrivateDocumentsDelivered MsgKey = "private_documents_delivered"
+	MsgPsSendFailed              MsgKey = "ps_send_failed"
+	MsgPsEmpty                   MsgKey = "ps_empty"
+	MsgPsNoSession               MsgKey = "ps_no_session"
 
 	MsgWhoamiTitle     MsgKey = "whoami_title"
 	MsgWhoamiCardTitle MsgKey = "whoami_card_title"
@@ -696,6 +697,52 @@ const (
 // Automatic task card (public_progress_auto.go).
 const (
 	MsgPublicAutoTitle        MsgKey = "MsgPublicAutoTitle"
+	MsgStageMerged            MsgKey = "MsgStageMerged"
+	MsgGoalCardLabels         MsgKey = "MsgGoalCardLabels"
+	MsgGoalStalled            MsgKey = "MsgGoalStalled"
+	MsgGoalNoProgress         MsgKey = "MsgGoalNoProgress"
+	MsgGoalAwaitTasks         MsgKey = "MsgGoalAwaitTasks"
+	MsgGoalAwaitLead          MsgKey = "MsgGoalAwaitLead"
+	MsgGoalResumeTask         MsgKey = "MsgGoalResumeTask"
+	MsgGoalUnmeasured         MsgKey = "MsgGoalUnmeasured"
+	MsgGoalConfirm            MsgKey = "MsgGoalConfirm"
+	MsgGoalAuto               MsgKey = "MsgGoalAuto"
+	MsgStageInstalled         MsgKey = "MsgStageInstalled"
+	MsgStageEffective         MsgKey = "MsgStageEffective"
+	MsgStageRegression        MsgKey = "MsgStageRegression"
+	MsgStageCounted           MsgKey = "MsgStageCounted"
+	MsgStageIsolated          MsgKey = "MsgStageIsolated"
+	MsgStageVerified          MsgKey = "MsgStageVerified"
+	MsgStageIndependentPass   MsgKey = "MsgStageIndependentPass"
+	MsgStageStalled           MsgKey = "MsgStageStalled"
+	MsgStageQueued            MsgKey = "MsgStageQueued"
+	MsgStageResumed           MsgKey = "MsgStageResumed"
+	MsgStageNeedEffect        MsgKey = "MsgStageNeedEffect"
+	MsgStageNeedCheck         MsgKey = "MsgStageNeedCheck"
+	MsgStageNeedReturn        MsgKey = "MsgStageNeedReturn"
+	MsgStageBuildFailed       MsgKey = "MsgStageBuildFailed"
+	MsgStageCheckFailed       MsgKey = "MsgStageCheckFailed"
+	MsgStageAuthorization     MsgKey = "MsgStageAuthorization"
+	MsgStageConnection        MsgKey = "MsgStageConnection"
+	MsgStageDraft             MsgKey = "MsgStageDraft"
+	MsgStageBlocked           MsgKey = "MsgStageBlocked"
+	MsgStageReview            MsgKey = "MsgStageReview"
+	MsgWholeReport            MsgKey = "MsgWholeReport"
+	MsgStageRework            MsgKey = "MsgStageRework"
+	MsgStageProgressDetail    MsgKey = "MsgStageProgressDetail"
+	MsgStageDraftNavigation   MsgKey = "MsgStageDraftNavigation"
+	MsgStageNavigation        MsgKey = "MsgStageNavigation"
+	MsgDeployReports          MsgKey = "MsgDeployReports"
+	MsgStageReproduced        MsgKey = "MsgStageReproduced"
+	MsgStageCompared          MsgKey = "MsgStageCompared"
+	MsgStagePrepared          MsgKey = "MsgStagePrepared"
+	MsgStageRecheck           MsgKey = "MsgStageRecheck"
+	MsgStageCompare           MsgKey = "MsgStageCompare"
+	MsgStageIndependent       MsgKey = "MsgStageIndependent"
+	MsgStageSignIn            MsgKey = "MsgStageSignIn"
+	MsgStageSignInSend        MsgKey = "MsgStageSignInSend"
+	MsgStageIndependentSignIn MsgKey = "MsgStageIndependentSignIn"
+	MsgStageIndependentSend   MsgKey = "MsgStageIndependentSend"
 	MsgProactiveTaskAdmitted  MsgKey = "MsgProactiveTaskAdmitted"
 	MsgPublicAutoStartedTools MsgKey = "MsgPublicAutoStartedTools"
 	MsgPublicAutoStartedTime  MsgKey = "MsgPublicAutoStartedTime"
@@ -713,6 +760,8 @@ const (
 	MsgWatchChatHandoff             MsgKey = "watch_chat_handoff"
 	MsgWatchAutoResumed             MsgKey = "watch_auto_resumed"
 	MsgTimerMissedNotice            MsgKey = "timer_missed_notice"
+	MsgFollowUpFailed               MsgKey = "follow_up_failed"
+	MsgFollowUpTooFrequent          MsgKey = "follow_up_too_frequent"
 	MsgTurnSpendCapCron             MsgKey = "turn_spend_cap_cron"
 	MsgHouseRulesOver               MsgKey = "house_rules_over"
 	MsgTurnSpendCapTimer            MsgKey = "turn_spend_cap_timer"
@@ -758,6 +807,7 @@ const (
 	MsgAuthorizationRecheck     MsgKey = "MsgAuthorizationRecheck"
 	MsgPublicAccepted           MsgKey = "MsgPublicAccepted"
 	MsgInboxAcceptanceException MsgKey = "MsgInboxAcceptanceException"
+	MsgInboxMissingGoalVerdict  MsgKey = "MsgInboxMissingGoalVerdict"
 	MsgInboxOwnerException      MsgKey = "MsgInboxOwnerException"
 )
 
@@ -1006,6 +1056,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "成果の確認または配信を完了できませんでした。タスクを開いて続行方法を決めてください。",
 		LangSpanish:            "No se pudo completar la verificación o entrega del resultado. Abra la tarea para decidir cómo continuar.",
 	},
+	MsgInboxMissingGoalVerdict: {
+		LangEnglish:            "The independent review ended without a verdict. The task remains open for review.",
+		LangChinese:            "独立验收结束时没有提交结论，任务仍保留待验。",
+		LangTraditionalChinese: "獨立驗收結束時沒有提交結論，任務仍保留待驗。",
+		LangJapanese:           "独立検収が結論の提出なしに終了しました。タスクは検収待ちのままです。",
+		LangSpanish:            "La revisión independiente terminó sin un veredicto. La tarea sigue pendiente de revisión.",
+	},
 	MsgInboxOwnerException: {
 		LangEnglish:            "The team could not wake the task owner. Please open the task to arrange continuation.",
 		LangChinese:            "团队无法唤醒事项负责人，请打开原事项安排接续。",
@@ -1212,6 +1269,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "交接檔案：%s（先讀最後的檢查點）",
 		LangJapanese:           "引き継ぎファイル：%s（まず最後のチェックポイントを読んでください）",
 		LangSpanish:            "Archivo de traspaso: %s (lee primero el último punto de control)",
+	},
+	MsgFollowUpTooFrequent: {
+		LangEnglish:            "Task #%s: too many reminders were scheduled close together. The task owner needs to reschedule this check.",
+		LangChinese:            "任务 #%s 的复查排得太密，这次没排上。需要任务负责人重新安排。",
+		LangTraditionalChinese: "任務 #%s 的複查排得太密，這次沒排上。需要任務負責人重新安排。",
+		LangJapanese:           "タスク #%s の確認が短時間に集中し、今回は予約できませんでした。担当者は再設定してください。",
+		LangSpanish:            "Tarea #%s: hay demasiados avisos seguidos. La persona responsable debe volver a programar esta revisión.",
+	},
+	MsgFollowUpFailed: {
+		LangEnglish:            "Task #%s: the automatic follow-up could not be confirmed. The task owner needs to check the schedule.",
+		LangChinese:            "任务 #%s 可能错过这次复查。请任务负责人检查提醒是否排上。",
+		LangTraditionalChinese: "任務 #%s 的自動複查未能確認，需要負責人核對複查安排。",
+		LangJapanese:           "タスク #%s の自動確認を予約できたか確認できませんでした。担当者は予定を確認してください。",
+		LangSpanish:            "No se pudo confirmar el seguimiento automático de la tarea #%s. La persona responsable debe revisar la programación.",
 	},
 	MsgTimerMissedNotice: {
 		LangEnglish:            "⏰ Timer \"%s\" was due at %s while the bridge was not running; it was missed and did not run. Say so if you want it done now.",
@@ -1435,6 +1506,118 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "本輪已結束，結果見最終答覆；驗收尚未確認。",
 		LangJapanese:           "ターンは終了しました。最終回答を確認してください。検収は未確認です。",
 		LangSpanish:            "Turno terminado; consulte la respuesta final. Aceptación pendiente.",
+	},
+	MsgStageMerged:    {LangEnglish: "Changes merged.", LangChinese: "改动已合入。"},
+	MsgGoalAwaitTasks: {LangChinese: "等待任务交回：%s", LangTraditionalChinese: "等待任務交回：%s", LangEnglish: "Waiting for results: %s", LangJapanese: "結果待ち：%s", LangSpanish: "Resultados pendientes: %s"},
+	MsgGoalAwaitLead:  {LangChinese: "等待负责人处理", LangTraditionalChinese: "等待負責人處理", LangEnglish: "Waiting for the task lead", LangJapanese: "担当者の対応待ち", LangSpanish: "Pendiente del responsable"},
+	MsgGoalResumeTask: {LangChinese: "收到结果后由 %s 继续处理 #%d", LangTraditionalChinese: "收到結果後由 %s 繼續處理 #%d", LangEnglish: "%s resumes #%d when results arrive", LangJapanese: "結果受領後に %s が #%d を再開", LangSpanish: "%s retomará #%d al recibir los resultados"},
+	MsgGoalCardLabels: {
+		LangChinese:            "待确认|推进中|暂停或等待|卡住|已达标|已结束|并行|在做|阻碍|下一步|暂无|还差|是|否|核实下一项|等待验收|连续三小时没有里程碑推进|项|目标",
+		LangTraditionalChinese: "待確認|推進中|暫停或等待|卡住|已達標|已結束|並行|進行中|阻礙|下一步|暫無|還差|是|否|核實下一項|等待驗收|連續三小時沒有里程碑推進|項|目標",
+		LangEnglish:            "Awaiting confirmation|Active|Paused or waiting|Stalled|Targets met|Closed|Parallel|Working on|Blocker|Next|None|Remaining|Yes|No|Verify next target|Awaiting review|No milestone progress for three hours|milestones|Goal",
+		LangJapanese:           "確認待ち|進行中|一時停止・待機|停滞|達成|終了|並行|作業中|障害|次|なし|残り|はい|いいえ|次の項目を確認|検証待ち|3 時間進展なし|件|目標",
+		LangSpanish:            "Por confirmar|En curso|En pausa o espera|Bloqueado|Metas alcanzadas|Cerrado|En paralelo|En curso|Bloqueo|Siguiente|Ninguno|Faltan|Sí|No|Verificar la siguiente meta|En revisión|Sin avances durante tres horas|hitos|Objetivo",
+	},
+	MsgGoalAuto:             {LangChinese: "自动整理，可直接回复纠正|待核实", LangTraditionalChinese: "自動整理，可直接回覆更正|待核實", LangEnglish: "Automatic · reply to correct|Unverified", LangJapanese: "自動集計・返信で訂正|未検証", LangSpanish: "Automático · responde para corregir|Sin verificar"},
+	MsgGoalStalled:          {LangChinese: "%s 目标「%s」卡住了。%s。下一步：%s", LangTraditionalChinese: "%s 目標「%s」卡住了。%s。下一步：%s", LangEnglish: "%s Goal “%s” stalled. %s. Next: %s", LangJapanese: "%s 目標「%s」が停滞。%s。次：%s", LangSpanish: "%s Objetivo «%s» bloqueado. %s. Siguiente: %s"},
+	MsgGoalNoProgress:       {LangChinese: "这段时间没有新的已核实成果；没有列出的卡点尚未确认。", LangTraditionalChinese: "這段時間沒有新的已核實成果；沒有列出的卡點尚未確認。", LangEnglish: "No new verified results in this period. Any unlisted blockers are unconfirmed.", LangJapanese: "この間に新しく確認できた成果はありません。記載のない障害は未確認です。", LangSpanish: "No hay resultados nuevos verificados. Los bloqueos no indicados aún no están confirmados."},
+	MsgGoalUnmeasured:       {LangChinese: "未定义可核对的里程碑，不估算完成比例", LangTraditionalChinese: "未定義可核對的里程碑，不估算完成比例", LangEnglish: "No verifiable milestones defined; no completion estimate", LangJapanese: "検証可能なマイルストーンが未定義のため、完了率は未算出", LangSpanish: "Sin hitos verificables; no se estima el porcentaje completado"},
+	MsgGoalConfirm:          {LangChinese: "确认里程碑", LangTraditionalChinese: "確認里程碑", LangEnglish: "Confirm milestones", LangJapanese: "マイルストーンを確認", LangSpanish: "Confirmar hitos"},
+	MsgStageInstalled:       {LangEnglish: "Installed locally.", LangChinese: "已安装到本机。"},
+	MsgStageEffective:       {LangEnglish: "The new version is active locally.", LangChinese: "新版已在本机生效。"},
+	MsgStageRegression:      {LangEnglish: "Regression checks passed.", LangChinese: "回归检查已通过。"},
+	MsgStageCounted:         {LangEnglish: "%d checks passed.", LangChinese: "%d 项检查通过。"},
+	MsgStageVerified:        {LangEnglish: "The hands-on check passed.", LangChinese: "实测已通过。"},
+	MsgStageIndependentPass: {LangEnglish: "Independent hands-on verification passed.", LangChinese: "独立实测已通过。"},
+	MsgStageStalled:         {LangEnglish: "The background job has stopped producing output. Check its status before continuing.", LangChinese: "后台任务长时间没有新输出，需核对运行状态再继续。"},
+	MsgStageQueued:          {LangEnglish: "A new message is waiting for the previous session to release the channel. It will resume after release.", LangChinese: "新消息还在等上一轮释放频道，释放后会接着处理。"},
+	MsgStageResumed:         {LangEnglish: "Work has resumed. The next result is still pending.", LangChinese: "已恢复处理，下一步核对结果。"},
+	MsgStageNeedEffect:      {LangEnglish: "Local activation is not yet confirmed.", LangChinese: "还需确认本机是否生效。"},
+	MsgStageNeedCheck:       {LangEnglish: "Hands-on verification is still needed.", LangChinese: "还需核对实际使用效果。"},
+	MsgStageNeedReturn:      {LangEnglish: "The task still needs to be handed back.", LangChinese: "还需交回整项结果。"},
+	MsgStageBuildFailed:     {LangEnglish: "Build failed. The build error needs fixing before another build.", LangChinese: "构建失败，需要修正报错后重新编译。"},
+	MsgStageCheckFailed:     {LangEnglish: "A check failed. The failing case needs fixing and another run.", LangChinese: "实测没通过，需要修正失败项再复测。"},
+	MsgStageAuthorization:   {LangEnglish: "Access is required. Work can continue once access is granted.", LangChinese: "还缺登录授权，授权后才能继续。"},
+	MsgStageConnection:      {LangEnglish: "Connection failed. Work can continue once connectivity is restored.", LangChinese: "暂时连不上服务，恢复连接后才能继续。"},
+	MsgStageDraft:           {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
+	MsgStageBlocked:         {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
+	MsgStageReview:          {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
+	MsgWholeReport: {
+		LangChinese:            "整件任务已完成。%s\n之前：%s\n现在：%s\n验收：%s\n生效范围：%s",
+		LangEnglish:            "Task complete. %s\nBefore: %s\nNow: %s\nVerified: %s\nRollout: %s",
+		LangTraditionalChinese: "整項任務已完成。%s\n之前：%s\n現在：%s\n驗收：%s\n生效範圍：%s",
+		LangJapanese:           "全作業が完了しました。%s\n変更前：%s\n変更後：%s\n検証：%s\n反映範囲：%s",
+		LangSpanish:            "Tarea completa. %s\nAntes: %s\nAhora: %s\nVerificación: %s\nDespliegue: %s",
+	},
+	MsgStageRework: {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
+	MsgStageProgressDetail: {
+		LangEnglish:            "Returned for corrections. Progress updates need to say what changed and where the work stands.",
+		LangChinese:            "验收已退回，进度通知还要说清这次有什么变化、具体做到了哪一步。",
+		LangTraditionalChinese: "驗收已退回，進度通知還要說清這次有什麼變化、具體做到了哪一步。",
+		LangJapanese:           "差し戻されました。進捗報告に今回の変更点と到達した段階を明記してください。",
+		LangSpanish:            "Se devolvió para indicar qué cambió y hasta dónde se avanzó en cada informe de progreso.",
+	},
+	MsgStageDraftNavigation: {
+		LangEnglish:            "Returned for corrections. Check that the right page opens with an existing draft and provide the walkthrough results.",
+		LangChinese:            "验收已退回，还要保留旧草稿实测能否打开正确页面，并补齐走查记录。",
+		LangTraditionalChinese: "驗收已退回，還要保留舊草稿實測能否開啟正確頁面，並補齊走查紀錄。",
+		LangJapanese:           "差し戻されました。既存の下書きを残したまま正しいページが開くか確認し、操作記録を補ってください。",
+		LangSpanish:            "Se devolvió para comprobar que se abre la página correcta con un borrador existente y documentar el recorrido.",
+	},
+	MsgStageNavigation: {
+		LangEnglish:            "Returned for corrections. Verify that the right page opens and provide the results.",
+		LangChinese:            "验收已退回，还要实测能否打开正确页面，并补上操作记录。",
+		LangTraditionalChinese: "驗收已退回，還要實測能否開啟正確頁面，並補上操作紀錄。",
+		LangJapanese:           "差し戻されました。正しいページが開くか確認し、操作記録を補ってください。",
+		LangSpanish:            "Se devolvió para comprobar que se abre la página correcta y documentar el resultado.",
+	},
+	MsgDeployReports: {
+		LangChinese:            "已上线（运行版本 %s）\n%s\n仅确认运行版本已包含这些改动，实际效果需另行验证。",
+		LangTraditionalChinese: "已上線（執行版本 %s）\n%s\n僅確認執行版本已包含這些變更，實際效果需另行驗證。",
+		LangEnglish:            "Deployed in running build %s\n%s\nThis confirms inclusion only. Behavior requires separate verification.",
+		LangJapanese:           "稼働中のバージョン %s に反映済み\n%s\n変更の反映のみ確認しました。動作は別途検証が必要です。",
+		LangSpanish:            "Desplegado en la versión activa %s\n%s\nSolo se confirma la inclusión. El funcionamiento requiere una verificación aparte.",
+	},
+	MsgStageIsolated:   {LangEnglish: "%d isolated regression checks passed.", LangChinese: "%d 项隔离回归通过。"},
+	MsgStageReproduced: {LangEnglish: "The problem was reproduced.", LangChinese: "已复现问题。"},
+	MsgStageCompared:   {LangEnglish: "The before-and-after comparison is complete.", LangChinese: "已完成改前改后的对照。"},
+	MsgStagePrepared:   {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},
+	MsgStageRecheck:    {LangEnglish: "Returned for more verification before review.", LangChinese: "验收已退回，需补实测证据后再交。"},
+	MsgStageCompare:    {LangEnglish: "Returned for missing comparison material.", LangChinese: "验收已退回，需补对照材料后再交。"},
+	MsgStageIndependent: {
+		LangEnglish:            "Returned for testing by someone who didn't make the change.",
+		LangChinese:            "验收已退回，还需要由未参与修改的人实测。",
+		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測。",
+		LangJapanese:           "差し戻されました。変更に関わっていない人による動作確認が必要です。",
+		LangSpanish:            "Se devolvió para que alguien ajeno al cambio lo pruebe.",
+	},
+	MsgStageSignIn: {
+		LangEnglish:            "Returned for testing whether the task can resume after sign-in.",
+		LangChinese:            "验收已退回，还要实测登录返回后能否继续原来的操作。",
+		LangTraditionalChinese: "驗收已退回，還要實測登入返回後能否繼續原來的操作。",
+		LangJapanese:           "差し戻されました。ログイン後に元の操作を続けられるか確認が必要です。",
+		LangSpanish:            "Se devolvió para comprobar si se puede continuar la tarea tras iniciar sesión.",
+	},
+	MsgStageSignInSend: {
+		LangEnglish:            "Returned for testing whether sending can resume after sign-in.",
+		LangChinese:            "验收已退回，还要实测登录返回后能否继续发送。",
+		LangTraditionalChinese: "驗收已退回，還要實測登入返回後能否繼續傳送。",
+		LangJapanese:           "差し戻されました。ログイン後に送信を再開できるか確認が必要です。",
+		LangSpanish:            "Se devolvió para comprobar si se puede reanudar el envío tras iniciar sesión.",
+	},
+	MsgStageIndependentSignIn: {
+		LangEnglish:            "Returned for someone who didn't make the change to test whether the task can resume after sign-in.",
+		LangChinese:            "验收已退回，还需要由未参与修改的人实测登录返回后能否继续原来的操作。",
+		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測登入返回後能否繼續原來的操作。",
+		LangJapanese:           "差し戻されました。変更に関わっていない人が、ログイン後に元の操作を続けられるか確認する必要があります。",
+		LangSpanish:            "Se devolvió para que alguien ajeno al cambio pruebe si se puede continuar la tarea tras iniciar sesión.",
+	},
+	MsgStageIndependentSend: {
+		LangEnglish:            "Returned for someone who didn't make the change to test whether sending can resume after sign-in.",
+		LangChinese:            "验收已退回，还需要由未参与修改的人实测登录返回后能否继续发送。",
+		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測登入返回後能否繼續傳送。",
+		LangJapanese:           "差し戻されました。変更に関わっていない人が、ログイン後に送信を再開できるか確認する必要があります。",
+		LangSpanish:            "Se devolvió para que alguien ajeno al cambio pruebe si se puede reanudar el envío tras iniciar sesión.",
 	},
 	MsgPublicAutoTitle: {
 		LangEnglish:            "Task in progress",
@@ -4490,6 +4673,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏳ 訊息發送過快，請稍後再試。",
 		LangJapanese:           "⏳ メッセージの送信が速すぎます。しばらくお待ちください。",
 		LangSpanish:            "⏳ Estás enviando mensajes demasiado rápido. Espera un momento.",
+	},
+	MsgPrivateDocumentsDelivered: {
+		LangEnglish:            "📬 %s — File delivery confirmed.",
+		LangChinese:            "📬「%s」成品已送达。",
+		LangTraditionalChinese: "📬「%s」成品已送達。",
+		LangJapanese:           "📬「%s」のファイルが届きました。",
+		LangSpanish:            "📬 «%s» Entrega de archivos confirmada.",
 	},
 	MsgPsSent: {
 		LangEnglish:            "✅ P.S. delivered.",

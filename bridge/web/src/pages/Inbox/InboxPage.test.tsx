@@ -2,11 +2,11 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import { answerInbox, listInbox } from '@/api/inbox';
+import { answerInbox, listInbox, markInboxSeen } from '@/api/inbox';
 import InboxPage from './InboxPage';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback: string) => fallback ?? key, i18n: { language: 'en' } }) }));
-vi.mock('@/api/inbox', () => ({ listInbox: vi.fn(), answerInbox: vi.fn() }));
+vi.mock('@/api/inbox', () => ({ listInbox: vi.fn(), answerInbox: vi.fn(), markInboxSeen: vi.fn() }));
 
 const item = {
   id: 'perm:q', kind: 'question' as const, project: 'qa', title: 'Which style?', text: 'Which style?\n1. Casual',
@@ -17,13 +17,22 @@ const item = {
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
 
-async function openQuestion() {
+async function renderPage() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => root.render(<MemoryRouter><InboxPage /></MemoryRouter>));
-  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="inbox-row"]')!.click());
+}
+
+async function openQuestion() {
+  await renderPage();
+  let row = container.querySelector<HTMLButtonElement>('[data-testid="inbox-row"]');
+  if (!row) {
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="inbox-results-toggle"]')?.click());
+    row = container.querySelector<HTMLButtonElement>('[data-testid="inbox-row"]');
+  }
+  await act(async () => row!.click());
 }
 
 const option = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(el => el.textContent === label);
@@ -44,7 +53,7 @@ it('answers a structured question and shows the next step when the inbox is empt
   expect(answerInbox).toHaveBeenCalledExactlyOnceWith('perm:q', { answer: 'askq:0:1', question_index: 0 });
   expect(container.querySelector('[data-testid="inbox-row"]')).toBeNull();
   expect(container.querySelector('[role="status"]')?.textContent).toBe('Answered · Which style?');
-  expect(container.querySelector('a[href="/chat"]')).not.toBeNull();
+  expect(container.querySelector('a[href="/dsh/collab"]')).not.toBeNull();
 });
 
 it('updates an open detail after the question is answered in the channel', async () => {
@@ -94,7 +103,7 @@ it.each([
   expect(answerInbox).not.toHaveBeenCalled();
 });
 
-it('counts only actionable items in a mixed inbox', async () => {
+it('folds accepted results by default and counts only answer-needed items in a mixed inbox', async () => {
   vi.mocked(listInbox).mockResolvedValue({ items: [
     item,
     { ...item, id: 'ask:3004', kind: 'ask' },
@@ -102,9 +111,32 @@ it('counts only actionable items in a mixed inbox', async () => {
     { ...item, id: 'result:3004', kind: 'result' },
     { ...item, id: 'exception:3004', kind: 'exception' },
   ] });
-  await openQuestion();
-  expect(container.querySelectorAll('[data-testid="inbox-row"]')).toHaveLength(5);
+  await renderPage();
+  expect(container.querySelectorAll('[data-testid="inbox-row"]')).toHaveLength(4);
+  const toggle = container.querySelector<HTMLButtonElement>('[data-testid="inbox-results-toggle"]')!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(toggle.textContent).toContain('Accepted results (1)');
   expect(container.querySelector('[data-testid="inbox-pending-count"]')?.textContent).toBe('3 awaiting your answer or approval');
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(container.querySelectorAll('[data-testid="inbox-row"]')).toHaveLength(5);
+  await act(async () => toggle.click());
+  expect(container.querySelectorAll('[data-testid="inbox-row"]')).toHaveLength(4);
+});
+
+it('marks unseen action items read only while the inbox is visible', async () => {
+  vi.mocked(listInbox).mockResolvedValue({ items: [item, { ...item, id: 'result:1', kind: 'result' }], badge_count: 1 });
+  vi.mocked(markInboxSeen).mockResolvedValue({});
+  await renderPage();
+  expect(markInboxSeen).toHaveBeenCalledTimes(1);
+});
+
+it('leaves a results-only inbox unread-free', async () => {
+  vi.mocked(listInbox).mockResolvedValue({ items: [{ ...item, id: 'result:1', kind: 'result' }], badge_count: 0 });
+  await renderPage();
+  expect(markInboxSeen).not.toHaveBeenCalled();
+  expect(container.querySelector('[data-testid="inbox-results-toggle"]')?.textContent).toContain('Accepted results (1)');
+  expect(container.querySelector('[data-testid="inbox-row"]')).toBeNull();
 });
 
 it.each(['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'java\nscript:alert(1)', 'data:text/html,test', 'file:///tmp/task', 'vbscript:msgbox(1)', 'http://[', ''])('does not render an unsafe or missing task URL %j', async (task_url) => {

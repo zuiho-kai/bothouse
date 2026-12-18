@@ -2,7 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/client';
-import { getChannelPage } from '@/api/channelPage';
+import { getChannelPage, openChannelPage } from '@/api/channelPage';
+import { readDSHDraft } from '@/pages/Setup/DSHSetup';
 import { listInbox } from '@/api/inbox';
 import { shownName } from '@/api/projects';
 import { listRoles, type RoleInfo } from '@/api/roles';
@@ -34,10 +35,11 @@ interface Entry {
   src: string;
 }
 
-function dshUrl(path: string, token: string, scheme: 'light' | 'dark'): string {
+// No ?token=: the frames render after the shell's first signed call (getChannelPage), which set the
+// proxy's /dsh/ cookie (#3110).
+function dshUrl(path: string, scheme: 'light' | 'dark'): string {
   const base = BASE_PATH.replace(/\/+$/, '');
   const q = new URLSearchParams();
-  if (token) q.set('token', token);
   q.set('embed', 'desktop');
   q.set('scheme', scheme);
   return `${base}/dsh${path}?${q.toString()}`;
@@ -46,11 +48,10 @@ function dshUrl(path: string, token: string, scheme: 'light' | 'dark'): string {
 function entrySrc(
   entry: DesktopRailEntrySpec,
   start: { page: DesktopPage; customPanel?: string },
-  token: string,
   scheme: 'light' | 'dark',
 ): string {
-  if (entry.kind === 'channels') return dshUrl('/collab', token, scheme);
-  if (entry.kind === 'devices') return dshUrl('/collab/devices', token, scheme);
+  if (entry.kind === 'channels') return dshUrl('/collab', scheme);
+  if (entry.kind === 'devices') return dshUrl('/collab/devices', scheme);
   const path = start.page === entry.key && start.customPanel ? start.customPanel : (entry.bridgePath ?? '/');
   return desktopPanelEmbedUrl(BASE_PATH, path);
 }
@@ -98,24 +99,41 @@ export default function DesktopShell() {
   const frameRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
   // A panel page another frame asked for (bothouse:open-page with `panel`), per rail entry.
   const [panelPaths, setPanelPaths] = useState<Partial<Record<DesktopPage, string>>>({});
-  const token = api.getToken();
-  // #2590: a fresh install picks where to use bothouse first (the wizard, in this same window)
-  const [firstRun, setFirstRun] = useState<boolean | null>(null);
+  const [entry, setEntry] = useState<'loading' | 'setup' | 'ready'>('loading');
   // #2703: no DSH and the chat page is not running (an old user): the channels page offers to start it
   const [needStart, setNeedStart] = useState(false);
   useEffect(() => {
-    getChannelPage()
-      .then((r) => { setFirstRun(!!r?.first_run); setNeedStart(!!r?.offered && r?.running === false); })
-      .catch(() => setFirstRun(false));
-  }, []);
+    let active = true;
+    getChannelPage().then(async (offer) => {
+      if (!active) return;
+      if (offer?.first_run && start.page === 'channels') {
+        if (readDSHDraft()) {
+          setEntry('setup');
+          return;
+        }
+        try {
+          await openChannelPage();
+        } catch {
+          if (active) setEntry('setup');
+          return;
+        }
+        if (!active) return;
+        setNeedStart(false);
+      } else {
+        setNeedStart(!!offer?.offered && offer.running === false);
+      }
+      setEntry('ready');
+    }, () => { if (active) setEntry('ready'); });
+    return () => { active = false; };
+  }, [start.page]);
 
   const refreshShellState = useCallback(async () => {
     try {
       const [ib, rl] = await Promise.all([
-        listInbox().catch(() => ({ items: [] })),
+        listInbox().catch(() => ({ items: [], badge_count: 0 })),
         listRoles().catch(() => ({ roles: [], dsh: undefined })),
       ]);
-      setInboxCount(ib.items?.length ?? 0);
+      setInboxCount(ib.badge_count ?? (ib.items ?? []).filter(item => item.kind !== 'result').length);
       const rawRows = rl.roles ?? [];
       const bridgeFiltered = dshOnlyRows(
         rawRows,
@@ -174,6 +192,9 @@ export default function DesktopShell() {
       if (t === 'yellow' || t === 'light' || t === 'dark' || t === 'system') {
         useThemeStore.getState().setTheme(t);
       }
+      if (e.data?.type === 'bothouse:inbox-seen') {
+        refreshShellState();
+      }
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('message', onMessage);
@@ -181,7 +202,17 @@ export default function DesktopShell() {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('message', onMessage);
     };
-  }, []);
+  }, [refreshShellState]);
+
+  // Tell a panel when it becomes the visible frame again, so viewing the inbox can mark items read.
+  useEffect(() => {
+    const frame = frameRefs.current[active];
+    try {
+      frame?.contentWindow?.postMessage({ type: 'bothouse:page-active' }, window.location.origin);
+    } catch {
+      // frame not loaded yet; its own first load marks read while visible
+    }
+  }, [active, opened]);
 
   // Broadcast Warm Stone / Obsidian Dark scheme changes immediately to every mounted frame.
   useEffect(() => {
@@ -205,7 +236,7 @@ export default function DesktopShell() {
     label: t(spec.i18nKey, spec.zhLabel),
     src: spec.kind === 'panel' && panelPaths[spec.key]
       ? desktopPanelEmbedUrl(BASE_PATH, panelPaths[spec.key] as string)
-      : entrySrc(spec, start, token, resolvedScheme),
+      : entrySrc(spec, start, resolvedScheme),
   }));
 
   const open = (key: DesktopPage) => {
@@ -243,8 +274,8 @@ export default function DesktopShell() {
   const topEntries = entries.filter((e) => e.group === 'top');
   const bottomEntries = entries.filter((e) => e.group === 'bottom');
 
-  if (firstRun) return <Navigate to="/setup?desktop=1" replace />;
-  if (firstRun === null) return <div className="h-screen w-screen bg-[#F3F1EC] dark:bg-[#0D0E12]" />;
+  if (entry === 'setup') return <Navigate to="/setup?desktop=1" replace />;
+  if (entry === 'loading') return <div role="status" className="grid h-screen w-screen place-items-center bg-[#F3F1EC] dark:bg-[#0D0E12]">{t('desktop.channels', '频道')}…</div>;
 
   return (
     <div className="bhDesktopShell h-screen w-screen" data-testid="desktop-shell">

@@ -274,9 +274,6 @@ func (s *APIServer) sendBodyLimit() int64 {
 
 func (s *APIServer) Start() {
 	// The platforms are added by now (main starts every engine first) and nothing is served yet.
-	s.watch.mu.Lock()
-	s.watch.serving = true
-	s.watch.mu.Unlock()
 	s.startHandoffWatch()
 	s.followStop = make(chan struct{})
 	go s.runLeadFollow(s.followStop)
@@ -295,6 +292,10 @@ func (s *APIServer) Stop() {
 	if s.followStop != nil {
 		s.followOnce.Do(func() { close(s.followStop) })
 	}
+	s.watch.mu.Lock()
+	s.watch.serving = false
+	s.watch.stopLocked()
+	s.watch.mu.Unlock()
 	if s.server != nil {
 		if err := s.server.Close(); err != nil && err != http.ErrServerClosed {
 			slog.Debug("api server close failed", "error", err)

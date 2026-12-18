@@ -5,7 +5,7 @@
 // What the plugin does here: hand the member list to the bridge's own setup (`bothouse setup apply`,
 // the same entry the wizard and AI agents use), which writes the roles and the team around them; take
 // out the roles of removed members (`remove_projects`); and keep the bridge running. With no bothouse
-// on the machine it runs the official installer first (install.sh / install.ps1, the README's one line).
+// on the machine only the DSH plugin bootstraps it. A standalone page belongs to an existing install.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -48,6 +48,11 @@ const SYNC_DEBOUNCE_MS = 1_000;
 // 来源：桥向频道主机发 team_workspace 帧等 ack 的上限是 10 秒（bridge/platform/cloud-web/workspaces.go），加命令启动的余量。
 const WORKSPACE_TIMEOUT_MS = 30_000;
 const TOKEN_FILE = 'bot-token';
+
+function findBridgeRole(roles, memberId, voter) {
+  const bridgeRoles = roles?.filter(role => role && role.source !== 'dsh');
+  return (voter && bridgeRoles?.find(role => role.name === voter)) || bridgeRoles?.find(role => role.name === memberId);
+}
 // 来源：装桥后首次起后台、gate 导入 scorer、各成员拨进频道，隔离 HOME 实测一分钟内（install-walk-1119）；给 90 秒。
 const CHECK_WAIT_MS = 90_000;
 export const CHECK_POLL_MS = 3_000;
@@ -294,8 +299,8 @@ export class Bridge {
    * @param opts.members - () => the stored members (roster rows as members).
    * @param opts.lead - () => the selected primary role id, if any.
    */
-  constructor({ dataDir, origin, token, members, lead = () => undefined, online = () => false, logger, env = process.env, configFile = defaultBridgeConfig(env), checkWait = CHECK_WAIT_MS, checkPoll = CHECK_POLL_MS, reviveWait = REVIVE_WAIT_MS, pendingWait = PENDING_WAIT_MS }) {
-    Object.assign(this, { dataDir, origin, token, members, lead, online, logger, env, configFile, checkWait, checkPoll, reviveWait, pendingWait });
+  constructor({ dataDir, origin, token, members, standalone = false, lead = () => undefined, online = () => false, logger, env = process.env, configFile = defaultBridgeConfig(env), checkWait = CHECK_WAIT_MS, checkPoll = CHECK_POLL_MS, reviveWait = REVIVE_WAIT_MS, pendingWait = PENDING_WAIT_MS }) {
+    Object.assign(this, { dataDir, origin, token, members, standalone, lead, online, logger, env, configFile, checkWait, checkPoll, reviveWait, pendingWait });
     // #1997: the bridge picks ./config.toml from its working directory before the data directory, so a
     // bridge started from DSH's directory could load another config than the one this plugin reads and
     // writes. Every bridge command names the plugin's file, and agents it starts get the same data dir.
@@ -329,10 +334,10 @@ export class Bridge {
     this.closed = false;
   }
 
-  /** The bothouse binary, installing it once when the machine has none. */
+  /** #3495: a standalone page can outlive its owner. Neither apply nor personas may reinstall it. */
   binary() {
     const bin = bridgeBinary(this.env);
-    if (bin !== undefined) return Promise.resolve(bin);
+    if (bin !== undefined || this.standalone) return Promise.resolve(bin);
     this.installing ??= this.install().finally(() => { this.installing = undefined; });
     return this.installing;
   }
@@ -390,15 +395,32 @@ export class Bridge {
     }
   }
 
+  /** The model shown on the team page, preferring the active conversation over the configured default. */
+  async roleModel(memberId, voter) {
+    const r = await this.api('GET', 'roles');
+    const role = r?.ok ? findBridgeRole(r.data?.roles, memberId, voter) : undefined;
+    return role?.conversation_model || role?.model || null;
+  }
+
   /** Subscription windows or the current API account balance; undefined when unavailable. */
   async roleQuota(memberId, voter) {
+    return (await this.roleQuotas([{ id: memberId, voter }]))?.[memberId] ?? undefined;
+  }
+
+  /** Read the role list once and share the balance lookup when members resolve to the same role. */
+  async roleQuotas(members) {
     const r = await this.api('GET', 'roles');
-    const role = r?.ok ? r.data?.roles?.find(x => x?.name === memberId || (voter && x?.name === voter)) : undefined;
-    if (role?.quota?.kind === 'api') {
-      const balance = await this.api('GET', 'roles/' + encodeURIComponent(role.name) + '/balance');
-      return balance?.ok ? balance.data?.quota : { kind: 'api' };
-    }
-    return role?.quota?.windows?.length ? role.quota : undefined;
+    if (!r?.ok) return undefined;
+    const balances = new Map();
+    return Object.fromEntries(await Promise.all(members.map(async ({ id, voter }) => {
+      const role = findBridgeRole(r.data?.roles, id, voter);
+      if (role?.quota?.kind !== 'api') return [id, role?.quota?.windows?.length ? role.quota : null];
+      if (!balances.has(role.name)) {
+        const path = 'roles/' + encodeURIComponent(role.name) + '/balance';
+        balances.set(role.name, this.api('GET', path).then(balance => balance?.ok ? balance.data?.quota ?? null : { kind: 'api' }));
+      }
+      return [id, await balances.get(role.name)];
+    })));
   }
 
   /**
@@ -631,9 +653,13 @@ export class Bridge {
       this.preparing = true;
       this.prepStarted = Date.now();
     }
-    if (bridgeBinary(this.env) === undefined) this.progress({ stage: 'install' });
+    if (!this.standalone && bridgeBinary(this.env) === undefined) this.progress({ stage: 'install' });
     const bin = await this.binary();
-    if (bin === undefined) return;
+    if (bin === undefined) {
+      this.endPrep({ stage: 'stopped' });
+      this.onCheck?.({ ok: false, items: [{ key: 'service', ok: false, why: '未找到 bothouse，已暂停成员同步。' }], members: [] });
+      return;
+    }
     const remove = [...this.removed];
     const members = this.members();
     if (members.length === 0 && remove.length === 0) { this.endPrep({ stage: 'stopped' }); return; }

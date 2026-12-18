@@ -35,7 +35,7 @@ export function Launcher({ onNavigate, className }: { onNavigate: () => void; cl
           <span className="block text-xs font-normal text-ink-soft">{t('shell.addRoleHint')}</span>
         </span>
       </NavLink>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3 lg:grid-cols-4">
         {groups.map((group) => (
           <div key={group.key} className="min-w-0">
             <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-mute">{t(`navGroup.${group.key}`)}</p>
@@ -47,7 +47,7 @@ export function Launcher({ onNavigate, className }: { onNavigate: () => void; cl
                   onClick={onNavigate}
                   className={({ isActive }) =>
                     cn(
-                      'group flex h-11 items-center gap-2.5 rounded-control px-2 text-sm sm:h-9',
+                      'group flex min-h-11 items-center gap-2.5 rounded-control px-2 text-sm sm:min-h-9',
                       'transition-colors duration-base ease-ui-out',
                       isActive ? 'bg-accent-wash font-medium text-accent-text' : 'text-ink-soft hover:bg-surface-sunken hover:text-ink',
                       focusRing,
@@ -60,7 +60,7 @@ export function Launcher({ onNavigate, className }: { onNavigate: () => void; cl
                         isActive ? 'bg-surface text-accent-text ring-accent/30' : 'bg-surface-sunken text-ink-mute ring-hairline group-hover:text-ink')}>
                         <Icon size={15} strokeWidth={1.8} />
                       </span>
-                      <span className="truncate">{t(`nav.${key}`)}</span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{t(`nav.${key}`)}</span>
                     </>
                   )}
                 </NavLink>

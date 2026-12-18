@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SystemConfig from './Config';
 import api from '@/api/client';
-import { getStatus } from '@/api/status';
+import { getStatus, reloadConfig } from '@/api/status';
 import { getUpdate } from '@/api/update';
 import { listRoles } from '@/api/roles';
 
@@ -25,6 +25,8 @@ const dict: Record<string, string> = {
   'system.versionDev': '开发构建',
   'system.versionCheckFailed': '暂时检查不到更新',
   'system.versionChecking': '正在检查更新…',
+  'system.reloadDone': '配置已重载（{{time}}）。',
+  'system.reloadPartial': '配置已重载（{{time}}），但有角色没加载上：{{detail}}',
 };
 
 vi.mock('react-i18next', () => ({
@@ -80,6 +82,36 @@ describe('SystemConfig version card copy', () => {
   it('shows an available update in user language', async () => {
     const { container, root } = await renderPage({ latest: '1.3.0', has_update: true });
     expect(container.textContent).toContain('可更新到 v1.3.0');
+    act(() => root.unmount());
+  });
+});
+
+describe('SystemConfig reload feedback', () => {
+  const clickReload = async (container: HTMLElement) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('重载配置'))!;
+    await act(async () => { button.click(); });
+    await act(async () => {});
+  };
+
+  it('says the reload finished, with a time, near the buttons', async () => {
+    const { container, root } = await renderPage({});
+    vi.mocked(reloadConfig).mockResolvedValue({ message: 'config reloaded', projects_added: [], projects_removed: [], projects_updated: ['a'] });
+    await clickReload(container);
+    const msg = container.querySelector('[data-testid="system-action-msg"]');
+    expect(msg?.getAttribute('role')).toBe('status');
+    expect(msg?.textContent).toMatch(/^配置已重载（.+）。$/);
+    act(() => root.unmount());
+  });
+
+  it('reports roles that failed to hot-load instead of a bare success', async () => {
+    const { container, root } = await renderPage({});
+    vi.mocked(reloadConfig).mockResolvedValue({ message: 'config reloaded', projects_added: [], projects_removed: [], projects_updated: [],
+      projects_failed: { qq: 'bad token' } });
+    await clickReload(container);
+    const msg = container.querySelector('[data-testid="system-action-msg"]');
+    expect(msg?.getAttribute('role')).toBe('alert');
+    expect(msg?.textContent).toContain('qq: bad token');
     act(() => root.unmount());
   });
 });

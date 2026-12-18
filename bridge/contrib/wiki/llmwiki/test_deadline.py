@@ -542,6 +542,77 @@ else:
         self.assertEqual(result.returncode, 124)
         self.assertLess(time.monotonic() - started, 1.5)
 
+    def test_prelaunch_snapshot_failure_runs_child_without_crashing(self):
+        env = {k: v for k, v in os.environ.items() if k != I.budget.FALLBACK_ENV}
+        env["CC_JOB_DEADLINE"] = str(time.time() + 10)
+        for err in (subprocess.TimeoutExpired("ps", 2), OSError("ps failed")):
+            with self.subTest(err=type(err).__name__):
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(I.budget, "processes", side_effect=err):
+                    result = I.budget.run([sys.executable, "-c", "print('ok')"],
+                                          capture_output=True, text=True, timeout=3)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.strip(), "ok")
+
+    @unittest.skipIf(os.name == "nt", "process groups are POSIX")
+    def test_prelaunch_snapshot_failure_timeout_reaps_descendants_only(self):
+        """A failed pre-launch group snapshot must not treat before as empty and sweep pre-existing group members."""
+        helper = ROOT / "snapshot-fail-tree.py"
+        helper.write_text('''import os, subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import filelock
+root = Path(sys.argv[2])
+if sys.argv[3] != 'child':
+    p = subprocess.Popen([sys.executable, __file__, sys.argv[1], sys.argv[2], 'child'])
+    p.wait()
+else:
+    with (root / 'model.lock').open('a') as lock:
+        filelock.lock(lock, False)
+        (root / 'ready').write_text(str(os.getpid()))
+        time.sleep(10)
+''')
+        real_processes = I.budget.processes
+        env = {k: v for k, v in os.environ.items() if k != I.budget.FALLBACK_ENV}
+        env["CC_JOB_DEADLINE"] = str(time.time() + 10)
+        for err in (subprocess.TimeoutExpired("ps", 2), OSError("ps failed")):
+            with self.subTest(err=type(err).__name__):
+                root = Path(tempfile.mkdtemp(prefix="snapfail-", dir=ROOT))
+                unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+                calls = 0
+
+                def fake_processes(e=err):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        raise e
+                    return real_processes()
+
+                try:
+                    with patch.dict(os.environ, env, clear=True), \
+                            patch.object(I.budget, "processes", side_effect=fake_processes):
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            I.budget.run([sys.executable, str(helper), str(Path(I.__file__).parent),
+                                          str(root), "parent"], timeout=2.5, capture_output=True, text=True)
+                    self.assertTrue((root / "ready").exists(), "child tree never started")
+                    grandchild_pid = int((root / "ready").read_text())
+                    with (root / "model.lock").open("a") as lock:
+                        I.filelock.lock(lock, False)
+                    until = time.monotonic() + 0.5
+                    while time.monotonic() < until:
+                        try:
+                            os.kill(grandchild_pid, 0)
+                        except ProcessLookupError:
+                            break
+                        time.sleep(0.01)
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(grandchild_pid, 0)
+                    self.assertIsNone(unrelated.poll(), "pre-existing group member was killed")
+                finally:
+                    if unrelated.poll() is None:
+                        unrelated.kill()
+                    unrelated.wait(timeout=3)
+
     def test_expired_batch_retains_checkpoint_and_does_not_count_failure(self):
         db = sqlite3.connect(":memory:")
         db.executescript("CREATE TABLE ingested(id TEXT PRIMARY KEY, offset INT, at REAL);"
@@ -631,6 +702,27 @@ else:
         self.assertEqual(run(["--nightly"], False), [I.NIGHT_BUDGET])
         self.assertEqual(run(["--lint"], False), [I.NIGHT_BUDGET])
         self.assertEqual(run(["--nightly"], True), [I.budget.FALLBACK_NIGHT_WINDOW])
+
+    @unittest.skipIf(os.name == "nt", "the dsh stream uses a POSIX process group")
+    def test_dsh_stop_handles_process_snapshot_error_on_sigkill(self):
+        import threading
+        child = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(10)"
+        )
+        for err in (subprocess.TimeoutExpired(["ps"], 1), OSError("ps unavailable")):
+            with self.subTest(err=type(err).__name__):
+                thread_errors = []
+                old_hook = threading.excepthook
+                threading.excepthook = lambda args: thread_errors.append(args.exc_value)
+                try:
+                    with patch.object(I.budget, "CLEANUP_TIMEOUT", 0.1), \
+                            patch.object(I.budget, "processes", side_effect=err):
+                        r = I._dsh_stream([sys.executable, "-c", child], "task", timeout=0.2)
+                finally:
+                    threading.excepthook = old_hook
+                self.assertEqual(r["rc"], 124)
+                self.assertEqual(thread_errors, [])
 
 
 if __name__ == "__main__":

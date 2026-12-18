@@ -17,7 +17,7 @@ const state: {
   saveRefsError: string;
 } = { project: {}, providers: [], globals: [], savedRefs: [], saveRefsError: '' };
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallbackOrOptions?: string | Record<string, unknown>) => typeof fallbackOrOptions === 'string' ? fallbackOrOptions : key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: string | { defaultValue?: string }) => typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
 vi.mock('@/api/projects', () => ({
   getProject: async () => state.project,
   updateProject: vi.fn(),
@@ -27,6 +27,7 @@ vi.mock('@/api/projects', () => ({
 }));
 vi.mock('@/api/providers', () => ({
   listProviders: async () => ({ providers: state.providers, active_provider: '' }),
+  listModels: async () => ({ models: ['gpt-5'], current: 'gpt-5' }),
   addProvider: vi.fn(), removeProvider: vi.fn(), activateProvider: vi.fn(),
   listGlobalProviders: async () => ({ providers: state.globals }),
   saveProviderRefs: async (_name: string, refs: string[]) => {
@@ -34,13 +35,14 @@ vi.mock('@/api/providers', () => ({
     if (state.saveRefsError) throw new Error(state.saveRefsError);
     return { message: 'ok' };
   },
-  listModels: async () => ({ models: [], current: '' }), setModel: vi.fn(),
+  setModel: vi.fn(),
 }));
 vi.mock('@/api/heartbeat', () => ({
   getHeartbeat: async () => null, pauseHeartbeat: vi.fn(), resumeHeartbeat: vi.fn(),
   triggerHeartbeat: vi.fn(), setHeartbeatInterval: vi.fn(),
 }));
 vi.mock('@/api/status', () => ({ restartSystem: vi.fn() }));
+vi.mock('@/api/roles', () => ({ listRoles: async () => ({ roles: [] }) }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const project = (agentType: string, providerRefs: string[]) => ({
@@ -88,7 +90,7 @@ const text = () => document.body.textContent || '';
 describe('project providers vs "link global" dialog (#636)', () => {
   it('says there are no global providers instead of claiming all are linked', async () => {
     await render();
-    await clickText('projects.tabs.providers');
+    await clickText('providers.model');
     expect(text()).toContain('No providers configured for this project.');
     await clickText('providers.add');
     expect(text()).toContain('No global providers yet. Create one on the Providers page first.');
@@ -101,7 +103,7 @@ describe('project providers vs "link global" dialog (#636)', () => {
     state.project = project('codex', ['gpt5']);
     state.globals = [{ name: 'gpt5', model: 'gpt-5', agent_types: ['claudecode'] }];
     await render();
-    await clickText('projects.tabs.providers');
+    await clickText('providers.model');
     expect(text()).toContain('Linked global providers do not match this project\'s agent type.');
     expect(text()).not.toContain('No providers configured for this project.');
     await clickText('providers.add');
@@ -114,7 +116,7 @@ describe('project providers vs "link global" dialog (#636)', () => {
     state.globals = [{ name: 'gpt5', model: 'gpt-5', agent_types: ['codex'] }];
     state.providers = [{ name: 'gpt5', active: true, model: 'gpt-5', base_url: '' }];
     await render();
-    await clickText('projects.tabs.providers');
+    await clickText('providers.model');
     expect(text()).toContain('gpt5');
     await clickText('providers.add');
     expect(text()).toContain('All global providers are already linked.');
@@ -124,7 +126,7 @@ describe('project providers vs "link global" dialog (#636)', () => {
   it('offers a compatible unlinked global provider and links it', async () => {
     state.globals = [{ name: 'gpt5', model: 'gpt-5', agent_types: ['codex'] }];
     await render();
-    await clickText('projects.tabs.providers');
+    await clickText('providers.model');
     await clickText('providers.add');
     expect(text()).not.toContain('No global providers yet.');
     await clickText('gpt5');
@@ -137,7 +139,7 @@ describe('project providers vs "link global" dialog (#636)', () => {
       incomplete: true, missing: ['api_key', 'base_url', 'model'],
     }];
     await render();
-    await clickText('projects.tabs.providers');
+    await clickText('providers.model');
     expect(text()).toContain('providers.incomplete');
     expect(text()).toContain('providers.missingFields');
     await clickText('providers.activate');
@@ -151,7 +153,7 @@ describe('project providers vs "link global" dialog (#636)', () => {
       incomplete: true, missing: ['api_key', 'base_url', 'model'],
     }];
     await render();
-    await clickText('projects.tabs.providers');
+    await clickText('providers.model');
     await clickText('providers.add');
     await clickText('empty');
     expect(state.savedRefs).toEqual([]);
@@ -162,7 +164,7 @@ describe('project providers vs "link global" dialog (#636)', () => {
 
   it('revalidates custom settings while keeping failed saves visible', async () => {
     await render();
-    await clickText('projects.tabs.providers');
+    await clickText('providers.model');
     await clickText('providers.add');
     await clickText('Add custom');
     const dialog = document.querySelector('[role="dialog"]')!;
@@ -185,7 +187,7 @@ describe('project providers vs "link global" dialog (#636)', () => {
     state.globals = [{ name: 'gpt5', model: 'gpt-5', agent_types: ['codex'] }];
     state.saveRefsError = 'disk full';
     await render();
-    await clickText('projects.tabs.providers');
+    await clickText('providers.model');
     await clickText('providers.add');
     await clickText('gpt5');
     expect(state.savedRefs).toEqual([['gpt5']]);

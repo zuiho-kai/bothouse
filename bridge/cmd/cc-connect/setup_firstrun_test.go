@@ -148,8 +148,9 @@ func TestSetupHelperProcess(t *testing.T) {
 		runSetup(args)
 	case "module":
 		runModule(args)
-	case "wizard", "page":
+	case "fresh", "page":
 		rec := os.Getenv("CONEST_TEST_OPENED")
+		startChannelPageFn = startChannelPageFirst
 		if mode == "page" { // the machine picked the channel page (a stand-in: no node here)
 			startChannelPageFn = func(string) (core.ChannelPage, error) {
 				return core.ChannelPage{URL: "http://127.0.0.1:9830/collab"}, nil
@@ -307,7 +308,7 @@ func TestChosenChannelPageOpensAgain(t *testing.T) {
 	}
 }
 
-func TestFirstRunServesWizardAndOpensBrowser(t *testing.T) {
+func TestFirstRunOpensChatAndKeepsWizardLink(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +326,7 @@ func TestFirstRunServesWizardAndOpensBrowser(t *testing.T) {
 	b = regexp.MustCompile(`(?m)^port = \d+`).ReplaceAll(b, []byte(fmt.Sprintf("port = %d", port)))
 	_ = os.WriteFile(cfg, b, 0o600)
 	rec := filepath.Join(dir, "opened.txt")
-	cmd := helper(t, "wizard", []string{"HOME=" + dir, "CONEST_TEST_OPENED=" + rec, "LANG=en_US.UTF-8", "SSH_CONNECTION=", "SSH_TTY="}, cfg)
+	cmd := helper(t, "fresh", []string{"HOME=" + dir, "CONEST_TEST_OPENED=" + rec, "LANG=en_US.UTF-8", "SSH_CONNECTION=", "SSH_TTY="}, cfg)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Start(); err != nil {
@@ -340,10 +341,14 @@ func TestFirstRunServesWizardAndOpensBrowser(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	if !strings.Contains(link, fmt.Sprintf("http://localhost:%d/login?token=", port)) || !strings.HasSuffix(link, "&next=/setup") {
+	if !strings.Contains(link, fmt.Sprintf("http://localhost:%d/login?token=", port)) || !strings.HasSuffix(link, "&next=/desktop") {
 		t.Fatalf("opened %q; stdout %s", link, stdout.String())
 	}
-	tok := strings.TrimSuffix(strings.SplitN(link, "token=", 2)[1], "&next=/setup")
+	saved, err := os.ReadFile(setupLinkFile(cfg))
+	if err != nil || strings.TrimSpace(string(saved)) != strings.TrimSuffix(link, "/desktop")+"/setup" {
+		t.Fatalf("manual platform setup link missing: %v", err)
+	}
+	tok := strings.TrimSuffix(strings.SplitN(link, "token=", 2)[1], "&next=/desktop")
 	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/v1/setup/state", port), nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := http.DefaultClient.Do(req)

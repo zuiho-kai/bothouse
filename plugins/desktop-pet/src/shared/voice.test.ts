@@ -14,11 +14,13 @@ import assert from 'node:assert/strict';
 
 import {
   PLAYBACK_WAIT_MAX_MS,
+  beginVoiceInput,
   getVoiceState,
   playSayVoice,
   setSurface,
   setVoiceConfig,
   speakNotice,
+  speakText,
   subscribeVoiceUtterance,
   type VoiceUtteranceEvent,
 } from './voice.ts';
@@ -140,6 +142,97 @@ async function flush(): Promise<void> {
 async function microtasks(): Promise<void> {
   for (let round = 0; round < 20; round++) await Promise.resolve();
 }
+
+describe('按住说话', () => {
+  test('打断系统朗读后仅新回复可以接话', async () => {
+    const spoken: string[] = [];
+    const browser = globalThis as { speechSynthesis?: unknown; SpeechSynthesisUtterance?: unknown };
+    const previous = [browser.speechSynthesis, browser.SpeechSynthesisUtterance];
+    browser.SpeechSynthesisUtterance = class {
+      readonly text: string;
+      constructor(text: string) {
+        this.text = text;
+      }
+    };
+    browser.speechSynthesis = {
+      getVoices: () => [{ localService: true, lang: 'zh-CN' }],
+      speak: (utterance: SpeechSynthesisUtterance) => spoken.push(utterance.text),
+      cancel: () => spoken.push('停'),
+    };
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      const reply = (text: string) => playSayVoice({ text, voiceTo: 'desktop', chatReply: true });
+      reply('你好');
+      await microtasks();
+      const release = beginVoiceInput();
+      reply('旧语音');
+      release();
+      reply('新回复');
+      await microtasks();
+      assert.deepEqual(spoken, ['你好', '停', '新回复']);
+    } finally {
+      beginVoiceInput()();
+      [browser.speechSynthesis, browser.SpeechSynthesisUtterance] = previous;
+    }
+  });
+
+  test('开录同时停掉点播和气泡，松手只播新回复', async () => {
+    const fetchStub = stubFetch();
+    const browser = stubBrowser({ autoEnd: false });
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      playSayVoice({ text: '上一句', voiceTo: 'desktop' });
+      speakText('点播');
+      await microtasks();
+      const release = beginVoiceInput();
+      try {
+        assert.deepEqual(
+          browser.audios.map((audio) => audio.paused),
+          [true, true],
+        );
+        assert.equal(getVoiceState(), 'idle');
+        speakNotice('录音时到达');
+        speakText('录音时点播');
+      } finally {
+        release();
+      }
+      playSayVoice({ text: '新回复', voiceTo: 'desktop' });
+      await microtasks();
+      assert.deepEqual(
+        browser.audios.map((audio) => audio.paused),
+        [true, true, false],
+      );
+      browser.audios[2].fire('ended');
+    } finally {
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+
+  test('松手后才合成完的旧语音不能复播', async () => {
+    const fetchStub = stubFetch({ hold: true });
+    const browser = stubBrowser();
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      playSayVoice({ text: '未完成', voiceTo: 'desktop' });
+      speakText('未完成的点播');
+      await microtasks();
+      const release = beginVoiceInput();
+      release();
+      assert.equal(fetchStub.pending.length, 2);
+      for (const request of fetchStub.pending) request.resolve();
+      await microtasks();
+      assert.equal(browser.audios.length, 0);
+      assert.equal(getVoiceState(), 'idle');
+    } finally {
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+});
 
 describe('playSayVoice —— 这一句该不该念', () => {
   test('叶子没点名（voiceTo 缺省）→ 不发请求，气泡照旧', async () => {

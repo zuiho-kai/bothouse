@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 // wizard and the management pages' provider forms.
 // vendor: the wizard's vendor id — the list is read from that vendor's own base when base_url is empty.
 export function ModelInput({
-  label, value, onChange, baseUrl, apiKey, vendor, placeholder, testid, onKeyDown, className,
+  label, value, onChange, baseUrl, apiKey, vendor, placeholder, testid, onKeyDown, className, fetchText,
 }: {
   label?: string;
   value: string;
@@ -22,6 +22,8 @@ export function ModelInput({
   testid?: string;
   onKeyDown?: (e: KeyboardEvent<HTMLInputElement>) => void;
   className?: string;
+  /** 同一表单里有两个本组件时，用来区分两个「获取」按钮各自填哪个框（#15）。 */
+  fetchText?: string;
 }) {
   const { t } = useTranslation();
   const [models, setModels] = useState<string[]>([]);
@@ -41,12 +43,14 @@ export function ModelInput({
     return () => document.removeEventListener('mousedown', close);
   }, [open]);
 
+  const hasBase = !!baseUrl?.trim() || (!!vendor && vendor !== 'custom');
+  const hasKey = !!apiKey?.trim();
+  // 缺地址或 Key 时按钮显示为不可用并在悬停/读屏里说缺什么；仍可点，点了在下方提示（#15）。
+  const missing = !hasBase || !hasKey ? (!hasBase && !hasKey ? t('modelInput.needConfig', '请先填写 API 地址和 API Key')
+    : !hasKey ? t('modelInput.needKey', '请先填写 API Key') : t('modelInput.needBase', '请先填写 API 地址')) : '';
   const fetchModels = () => {
-    const hasBase = !!baseUrl?.trim() || (!!vendor && vendor !== 'custom');
-    const hasKey = !!apiKey?.trim();
-    if (!hasBase || !hasKey) {
-      setMsg({ bad: true, text: !hasBase && !hasKey ? t('modelInput.needConfig', '请先填写 API 地址和 API Key')
-        : !hasKey ? t('modelInput.needKey', '请先填写 API Key') : t('modelInput.needBase', '请先填写 API 地址') });
+    if (missing) {
+      setMsg({ bad: true, text: missing });
       return;
     }
     setFetching(true);
@@ -75,9 +79,10 @@ export function ModelInput({
       <div className="flex items-center justify-between gap-2">
         {label ? <label className="block text-sm font-medium text-ink-soft">{label}</label> : <span />}
         <button type="button" onClick={fetchModels} disabled={fetching} data-testid={tid('fetch')}
-          className="inline-flex h-6 items-center gap-1 rounded-control border border-hairline px-2 text-xs text-ink-soft hover:border-hairline-strong disabled:opacity-60">
+          aria-disabled={missing ? true : undefined} title={missing || undefined}
+          className="inline-flex h-6 items-center gap-1 rounded-control border border-hairline px-2 text-xs text-ink-soft hover:border-hairline-strong disabled:opacity-60 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed">
           {fetching ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-          {fetching ? t('modelInput.fetching', '正在获取...') : t('modelInput.fetch', '获取模型列表')}
+          {fetching ? t('modelInput.fetching', '正在获取...') : fetchText || t('modelInput.fetch', '获取模型列表')}
         </button>
       </div>
       <div className="relative flex gap-1">

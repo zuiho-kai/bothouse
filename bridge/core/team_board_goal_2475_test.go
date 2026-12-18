@@ -4,10 +4,68 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestReadyStepKeepsSnapshotUntilGuardedBind(t *testing.T) {
+	engine := NewEngine("lead", &stubAgent{}, reviewTestPlatforms(), "", LangChinese)
+	t.Cleanup(engine.cancel)
+	engine.SetDataDir(t.TempDir())
+	engine.SetTeam(t.TempDir(), "lead", true)
+	step := teamTaskBoardItem{ID: 3, Chat: "room:main", StepGoal: 2, StepPending: true, Status: "待空位"}
+	writeReviewBoard(t, engine, step)
+	if err := engine.ClaimTeamWorkspaceTask(step.Chat, "ws1", "工作区1", "", "prepare", step.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.boardItemByID(step.ID); got == nil || got.WS != "" || got.Bound != "" || got.Status != step.Status || !got.StepPending {
+		t.Fatalf("claim consumed pending step before dependency check: %+v", got)
+	}
+}
+
+func TestReadyStepsOnlyWakeForExplicitLiveGoal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a shell fixture")
+	}
+	engine := NewEngine("lead", &stubAgent{}, reviewTestPlatforms(), "", LangChinese)
+	t.Cleanup(engine.cancel)
+	engine.SetDataDir(t.TempDir())
+	engine.SetTeam(t.TempDir(), "lead", true)
+	bin := filepath.Join(engine.dataDir, "collaboration", "runtime", "lead")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "th"), []byte("#!/bin/sh\necho \"$CC_SESSION_KEY $1\" >> calls\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := teamTaskBoardItem{ID: 2, Goal: true, WholeTask: true, Chat: "room:main", GoalSteps: []int{1, 3, 4}, SplitAnchor: 1}
+	wait := teamTaskBoardItem{ID: 1, Paused: "now", Chat: root.Chat, PauseWhy: "待答复"}
+	step := teamTaskBoardItem{ID: 3, StepPending: true, StepGoal: 2, Chat: root.Chat}
+	check := func(want bool) {
+		t.Helper()
+		outer := teamTaskBoardItem{ID: 5, Goal: true, Chat: root.Chat, GoalSteps: []int{2, 3}}
+		if dispatchReadySteps(engine, []teamTaskBoardItem{outer, root, wait, step}) != want {
+			t.Fatalf("root=%+v wait=%+v step=%+v", root, wait, step)
+		}
+	}
+	check(false)
+	step.DependsOn = []int{1}
+	check(false)
+	step.DependsOn = []int{}
+	root.UserPaused = true
+	check(false)
+	root.UserPaused, wait.Halted = false, true
+	check(false)
+	wait.Halted = false
+	check(true)
+	step.StepPending = false
+	check(false)
+	if body, err := os.ReadFile(filepath.Join(engine.dataDir, "calls")); err != nil || string(body) != "room:main ready\n" {
+		t.Fatalf("expected one ready pass, got %q (%v)", body, err)
+	}
+}
 
 // #2475 long-running goal, isolated instance (real engine + real contrib/gate/board.py on a temp
 // board): the goal item waits on its current step; that step accepted wakes the lead at once with
@@ -97,6 +155,12 @@ func TestGoalWakesLeadEachStep2475(t *testing.T) {
 	e.updateTeamChatStates(time.Now())
 	if len(*calls) != 3 {
 		t.Fatalf("reopened step accepted again: want a third goal wake, got %+v", *calls)
+	}
+	root := boardItemOf(t, boardDir, 65)
+	if err := saveGoalReceipt(boardDir, goalReceipt{Board: 65, Original: goal, Version: root.GoalVersion, Bound: root.Bound, Deps: root.DependsOn,
+		Worker: "developer", Reviewer: "judge", Report: "sample", Coverage: "核实完成",
+		goalDecision: goalDecision{Result: "final", Required: []string{"目标"}, Stages: map[string]string{"目标": "实测达成"}}}); err != nil {
+		t.Fatal(err)
 	}
 	run("done", "65", "0")
 	e.updateTeamChatStates(time.Now())

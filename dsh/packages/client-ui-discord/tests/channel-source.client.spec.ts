@@ -263,6 +263,49 @@ describe('channel source', () => {
     unsubscribe()
   })
 
+  it('keeps loading and reads again while the host restarts the channel page on first load (503 then ok)', async () => {
+    let down = 2
+    const { transport, streams } = fakeTransport((url) => {
+      if (url === '/collab/api/state' && down > 0) { down -= 1; return new Response('<html>restarting</html>', { status: 503, statusText: 'Service Unavailable' }) }
+      if (url === '/collab/api/state') return json(200, state)
+      return json(200, { messages: [message(1, 'ok')] })
+    })
+    const { source } = createChannelSource(transport)
+    const unsubscribe = source.subscribe(() => {})
+    await vi.waitFor(() => expect(source.getSnapshot().phase).toBe('ready'))
+    expect(down).toBe(0)
+    expect(streams).toHaveLength(1)
+    unsubscribe()
+  })
+
+  it('still shows a non-transient first-load failure as an error without retrying', async () => {
+    let reads = 0
+    const { transport } = fakeTransport((url) => {
+      if (url === '/collab/api/state') { reads += 1; return json(500, { error: 'boom' }) }
+      return json(200, { messages: [] })
+    })
+    const { source } = createChannelSource(transport)
+    const unsubscribe = source.subscribe(() => {})
+    await vi.waitFor(() => expect(source.getSnapshot().phase).toBe('error'))
+    await setImmediate()
+    expect(reads).toBe(1)
+    expect(source.getSnapshot().error).toBe('boom')
+    unsubscribe()
+  })
+
+  it('gives up after the bounded retries and shows the error when the host stays down', async () => {
+    let reads = 0
+    const { transport } = fakeTransport((url) => {
+      if (url === '/collab/api/state') { reads += 1; return new Response('down', { status: 503, statusText: 'Service Unavailable' }) }
+      return json(200, { messages: [] })
+    })
+    const { source } = createChannelSource(transport)
+    const unsubscribe = source.subscribe(() => {})
+    await vi.waitFor(() => expect(reads).toBe(7))
+    await vi.waitFor(() => expect(source.getSnapshot().phase).toBe('error'))
+    unsubscribe()
+  })
+
   it('recovers from a failed reconnect query on the next stream open', async () => {
     let failing = false
     const { transport, streams } = fakeTransport((url) => {
@@ -806,4 +849,19 @@ it('#2404 account, quota, join and inbox actions call the old page\'s endpoints'
   ]))
   const { actions: down } = createChannelSource(fakeTransport(() => json(401, { error: 'no' })).transport)
   expect(await down.inboxCount!()).toBe(0)
+})
+
+it('inbox badge count comes from the server and never counts accepted results', async () => {
+  const { transport } = fakeTransport((url) => {
+    if (url === '/collab/panel/api/v1/team/inbox') return json(200, { data: { badge_count: 1, items: [{ kind: 'ask' }, { kind: 'result' }] } })
+    return json(200, {})
+  })
+  const { actions } = createChannelSource(transport)
+  expect(await actions.inboxCount!()).toBe(1)
+  const { transport: legacy } = fakeTransport((url) => {
+    if (url === '/collab/panel/api/v1/team/inbox') return json(200, { data: { items: [{ kind: 'result' }, { kind: 'exception' }] } })
+    return json(200, {})
+  })
+  const { actions: legacyActions } = createChannelSource(legacy)
+  expect(await legacyActions.inboxCount!()).toBe(1)
 })

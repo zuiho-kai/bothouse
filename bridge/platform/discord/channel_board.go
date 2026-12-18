@@ -135,12 +135,16 @@ func (p *Platform) FindChannelBoard(ctx context.Context, channelID string) (stri
 }
 
 func (p *Platform) findBoardIn(msgs []*discordgo.Message) string {
+	return p.findMarkedBoard(msgs, channelBoardMarker)
+}
+
+func (p *Platform) findMarkedBoard(msgs []*discordgo.Message, marker string) string {
 	for _, m := range msgs {
 		if m == nil || m.Author == nil || m.Author.ID != p.selfID() {
 			continue
 		}
 		for _, e := range m.Embeds {
-			if e != nil && e.Footer != nil && e.Footer.Text == channelBoardMarker {
+			if e != nil && e.Footer != nil && e.Footer.Text == marker {
 				return m.ID
 			}
 		}

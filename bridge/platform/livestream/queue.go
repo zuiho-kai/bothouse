@@ -83,11 +83,15 @@ func NewQueue(cfg Config) (*Queue, error) {
 		}
 	}
 	cfg.BlockedTerms = terms
+	return newQueue(cfg), nil
+}
+
+func newQueue(cfg Config) *Queue {
 	return &Queue{
 		config:      cfg,
 		now:         time.Now,
 		cooldownEnd: make(map[string]time.Time),
-	}, nil
+	}
 }
 
 // Push filters all viewer events. Only ordinary chat is merged or subject to

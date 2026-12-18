@@ -97,6 +97,20 @@ describe('channels page', () => {
     expect(row(refreshed.container, 4).querySelector(`.${css.quoteAuthor}`)?.textContent).toBe('Original')
   })
 
+  it('displays the running model from the bridge on a DSH CLI member panel', async () => {
+    const fetchModel = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ model: 'deepseek-reported' }))
+    try {
+      render(<ChannelsPage {...props({ ...ready, members: [{ ...ready.members[0], model: 'dsh' }] })} />)
+      pickMember('橘')
+      const card = screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '橘') })
+      expect(fetchModel).toHaveBeenCalledWith('collab/api/members/ju/model', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+      expect(await within(card).findByText('deepseek-reported')).toBeTruthy()
+      expect(within(card).queryByText('dsh')).toBeNull()
+    } finally {
+      fetchModel.mockRestore()
+    }
+  })
+
   it('colors valid mentions while composing, preserves raw tags and sends the original text', async () => {
     const send = vi.fn(async () => {})
     const members = [{ id: 'ju', name: '橘', mentionId: '12345', kind: 'bot' as const, online: true }]

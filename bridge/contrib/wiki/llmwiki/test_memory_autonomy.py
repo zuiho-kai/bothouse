@@ -3,7 +3,7 @@
 - 留底：画像覆盖角色说明前存旧版，能恢复
 - ①：画像、经验写入前核原话，记录里找不到就不写
 - ②：被用后遭用户纠正两次（「没管住」）自动停推，开关默认关；页里原文还在、搜得到
-- ③：只有新旧打架定不下来、或新冒出加规矩候选才发消息；没有就不发
+- ③：规则草稿与记忆疑项只内部留存，故障照常通知
 """
 import json, os, sys, tempfile, time, unittest
 from pathlib import Path
@@ -168,19 +168,14 @@ class StopAfterTwoMisses(unittest.TestCase):
 
 
 class ExceptionsOnly(unittest.TestCase):
-    def test_quiet_night_sends_nothing_and_exceptions_send_one(self):
+    def test_dream_keeps_proposals_and_ambiguous_lessons_internal(self):
         d = Path(tempfile.mkdtemp(dir=ART))
         rc = d / "tooling/rule-candidates.md"
         rc.parent.mkdir(parents=True)
         rc.write_text("# 规则候选\n- 是否把「先查后说」加进 常驻规则：先查后说：出现 2 次\n- 新模式：只是观察：出现 1 次\n", encoding="utf-8")
         sent, logs = [], []
-        with patch.object(I, "WIKI", d), patch.object(I, "alert", lambda db, k, t: sent.append(t)), \
-                patch.object(I, "log", logs.append):
-            before = I.rule_lines()
-            I.MEM_EXCEPTIONS.clear()
-            I.notify_exceptions(None, before)
-            self.assertEqual(sent, [])
-            say("平常夜里：", logs[-1])
+
+        def reflect(db, deadline):
             lp = d / "lessons.md"
             lp.write_text("# 教训\n## 关键事实\n- 经验：先查后说（A）\n  - 12-01 x\n- 经验：先查后说（B）\n  - 12-02 y\n",
                           encoding="utf-8")
@@ -189,13 +184,23 @@ class ExceptionsOnly(unittest.TestCase):
             self.assertNotIn("12-04 新证据", lp.read_text(encoding="utf-8"))  # 定不下来：旧的不动
             rc.write_text(rc.read_text(encoding="utf-8").replace("出现 2 次", "出现 3 次")  # 计数变了不算新提议
                           + "- 是否把「派活附用户原话」加进 house-rules.toml：派活附原话：出现 2 次\n", encoding="utf-8")
-            I.notify_exceptions(None, before)
-        self.assertEqual(len(sent), 1)
-        self.assertIn("像 2 条旧经验", sent[0])
-        self.assertIn("把「派活附用户原话」加进house-rules.toml", sent[0])
-        self.assertNotIn("先查后说」加进", sent[0])
-        self.assertNotIn("只是观察", sent[0])
-        say("有例外的夜里只发这一条：\n" + sent[0])
+            return "changed", ""
+
+        with patch.multiple(I, WIKI=d, REPO=d, HOME=d, STATE=d / "state.sqlite", DISCORD_SOURCE=False,
+                            DREAM_NOTIFY="owner isolated", transcripts=lambda **kw: {}, log=logs.append,
+                            reflect_once=reflect, profiles_pass=lambda *args: None,
+                            alert=lambda db, kinds, text: sent.extend(kinds)), patch.object(I, "notify_dream") as owner:
+            db = I.state()
+            self.addCleanup(db.close)
+            I.dream(db, time.time() + 60)
+            self.assertEqual(sent, [])
+            self.assertTrue(any("matched 2 lines" in line for line in logs))
+            self.assertIn("派活附用户原话", rc.read_text(encoding="utf-8"))
+            owner.assert_called_once_with()
+            with patch.object(I, "reflect_once", return_value=(False, "write failed")), \
+                    patch.object(I, "profiles_pass", side_effect=reflect):
+                I.dream(db, time.time() + 60)
+            self.assertEqual(sent, ["reflect"])
 
 
 if __name__ == "__main__":

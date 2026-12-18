@@ -27,12 +27,12 @@ export default function ThemeSettingCard() {
               className={cn(
                 'flex items-center gap-2 px-3 py-2 rounded-lg border text-sm transition-colors',
                 active
-                  ? 'border-accent bg-accent/10 text-accent font-medium'
+                  ? 'border-accent bg-accent/10 text-accent-text font-medium'
                   : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/[0.06]',
               )}
             >
               <Icon size={16} className="shrink-0" />
-              <span className="truncate">{t(`theme.${value}`)}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{t(`theme.${value}`)}</span>
             </button>
           );
         })}

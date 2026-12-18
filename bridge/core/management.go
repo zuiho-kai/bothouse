@@ -55,6 +55,7 @@ type ManagementServer struct {
 	startedAt      time.Time
 	roleEvents     *roleEventBroker
 	roleBindingsMu sync.Mutex
+	inboxMu        sync.Mutex
 
 	mu      sync.RWMutex
 	engines map[string]*Engine // project name → engine
@@ -452,6 +453,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/team/board", m.wrap(m.handleTeamBoard)) // desktop pet 待办 (management_team_board.go)
 	mux.HandleFunc(prefix+"/team/inbox", m.wrap(m.handleInbox))     // panel inbox: questions and permission prompts (management_inbox.go)
 	mux.HandleFunc(prefix+"/team/inbox/answer", m.wrap(m.handleInboxAnswer))
+	mux.HandleFunc(prefix+"/team/inbox/seen", m.wrap(m.handleInboxSeen))
 	mux.HandleFunc(prefix+"/key-requests", m.wrap(m.handleKeyRequests)) // provider ask-key (management_key_request.go)
 	mux.HandleFunc(prefix+"/key-requests/", m.wrap(m.handleKeyRequestAction))
 
@@ -514,6 +516,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/setup/weixin/save", m.wrap(m.handleSetupWeixinSave))
 
 	// Setup wizard (conest): local CLIs, API×CLI matrix, Discord/Feishu pickers, 自建平台 (cloud_web) local hub + test, jev test, one-shot apply
+	mux.HandleFunc(prefix+"/setup/twitch/begin", m.wrap(m.handleSetupTwitchBegin))
+	mux.HandleFunc(prefix+"/setup/twitch/status", m.wrap(m.handleSetupTwitchStatus))
 	mux.HandleFunc(prefix+"/setup/dsh/status", m.wrap(m.handleSetupDSHStatus))
 	mux.HandleFunc(prefix+"/setup/dsh/install", m.wrap(m.handleSetupDSHInstall))
 	mux.HandleFunc(prefix+"/setup/dsh/configure", traceDSHRequest(m.wrap(m.handleSetupDSHConfigure)))
@@ -566,6 +570,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// Roles
 	mux.HandleFunc(prefix+"/roles", m.wrap(m.handleRoles))
 	mux.HandleFunc(prefix+"/access", m.wrap(m.handleAccess))
+	mux.HandleFunc(prefix+"/roles/quotas", m.wrap(m.handleRoleQuotas))
 	mux.HandleFunc(prefix+"/roles/events", m.wrap(m.handleRoleEvents))
 	mux.HandleFunc(prefix+"/roles/", m.wrap(m.handleRoleRoutes))
 	mux.HandleFunc(prefix+"/dsh/summary", m.wrap(m.handleDSHSummary))
@@ -674,6 +679,12 @@ func (m *ManagementServer) wrap(handler http.HandlerFunc) http.HandlerFunc {
 		if !m.authenticate(r) {
 			mgmtError(w, http.StatusUnauthorized, "unauthorized: missing or invalid token")
 			return
+		}
+		// #3110: the panel keeps its token in localStorage, which a link or a frame cannot carry. Every call
+		// it signs with that token also refreshes the /dsh/-only cookie, so the channels, devices and galaxy
+		// pages open from plain links and frames — no ?token= in the address bar, nothing left to hand over.
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			m.setDSHCookie(w, r)
 		}
 		handler(w, r)
 	}
@@ -860,6 +871,9 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"connected_platforms": platforms,
 		"projects_count":      len(m.engines),
 		"bridge_adapters":     adapters,
+	}
+	if commit, built := buildInfoFields(); commit != "" || built != "" {
+		resp["commit"], resp["build_time"] = commit, built
 	}
 	if m.bridgeServer != nil {
 		resp["bridge"] = map[string]any{

@@ -83,16 +83,21 @@ func thinAcceptPrompt(dataDir, wsLabel, bot, body, check string, item *teamTaskB
 	if check != "" {
 		b.WriteString("\n程序核到（只给你看）：" + check + "\n")
 	}
+	if !waiting && len(declaredDocuments(body)) > 0 {
+		b.WriteString("\n先打开交回中声明的成品。先从原话提取要求，再逐项对照成品，别把建议或成品里的内容当成用户要求。核对事实出处和数量，编造事实或用占位符代替所需内容要退回。用户要求的模板可留填写处。\n")
+	}
 	fmt.Fprintf(&b, "\n你只做一件事：对着任务文件的「用户原话」和「验收标准」逐条看成品，过没过；验收标准和原话对不上时信原话。看交回里给的证据，不重做。\n"+
-		"- 都过：th ok %d \"逐条：哪条过了、证据是什么\"，系统把交回贴给用户（有留尾/剩余项须先 board add/backlog 补卡号或写明放弃，不写无卡号的「我自己收」）。\n"+
-		"- 有没过的：th no %d \"哪条没过、要补什么\"，活回工作区返工。已由非作者在同一版本实际入口验过的项目直接用原证据，只补缺项和受改动影响的项。返工不另开事项，不叫用户代传。没有新的用户决定或异常就回复 NO_REPLY。\n", item.ID, item.ID)
+		"- 都过：th ok %d \"逐条：哪条过了、证据是什么\"，系统负责投递。送达未确认时先核收件记录，不报完成、不重复发送（有留尾/剩余项须先 board add/backlog 补卡号或写明放弃，不写无卡号的「我自己收」）。\n"+
+		"- 有没过的："+reworkCommand+"，活回工作区返工。已由非作者在同一版本实际入口验过的项目直接用原证据，只补缺项和受改动影响的项。返工不另开事项，不叫用户代传。没有新的用户决定或异常就回复 NO_REPLY。\n", item.ID, item.ID)
 	if !waiting {
 		fmt.Fprintf(&b, "%d 分钟内没有结论，系统保留交回并在收件箱列出验收异常，不向用户发布未验收成果。\n", int(leadAcceptTimeout/time.Minute))
 	}
 	if waiting {
 		b.WriteString("这是中间进度：工作区写了「等外部」，活没做完也不用做完。只看它说的进度属不属实；th ok 后活不关，到点系统接着做。\n")
 	}
-	if goal != nil {
+	if goal != nil && goal.WholeTask {
+		fmt.Fprintf(&b, "这是整件任务 #%d 的一个子项，只验本项。系统会在全部子项放行后另请负责人核实原目标并汇报，不要自行关总单或重复汇报。\n", goal.ID)
+	} else if goal != nil {
 		fmt.Fprintf(&b, "这件是长程目标 #%d 的一步，目标原话：%s\n放行后这一轮接着派下一步：对着目标原话挑下一项，写任务文件，th give --goal %d。"+
 			"不按步数设上限；连着两步量不出进展、要花钱、撤不回、换方向才停下找用户。目标原话说到的都做到了就 board done %d 0，在频道说一句目标收了。\n",
 			goal.ID, truncateRunes(goal.What, 600), goal.ID, goal.ID)

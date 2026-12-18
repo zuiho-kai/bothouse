@@ -92,6 +92,108 @@ class DevinEngine(unittest.TestCase):
         self.assertEqual(I.family("devin:swe-2-high"), "devin")
         self.assertFalse(I.is_claude("devin:swe-2-high"))
         self.assertFalse(I.openai_route(["devin:swe-2-high"]))
+        self.assertEqual(I.model_for_engine("devin"), I.MODELS["devin"])
+        self.assertEqual(I.model_for_engine("devin:swe-2-high"), "swe-2-high")
+
+    def _fake_devin_cwd_aware(self, replies):
+        state = ROOT / f"state-{len(list(ROOT.glob('state-*')))}"
+        state.mkdir()
+        for n, (out, rc) in enumerate(replies):
+            (state / f"{n}.out").write_text(out)
+            (state / f"{n}.rc").write_text(str(rc))
+        bin_ = state / "devin"
+        bin_.write_text(f"""#!/bin/sh
+n=$(ls {state}/*.argv 2>/dev/null | wc -l | tr -d ' ')
+echo "$@" > {state}/$n.argv
+pwd > {state}/$n.cwd
+pf=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--prompt-file" ]; then pf="$a"; break; fi
+  prev="$a"
+done
+echo "$pf" > {state}/$n.pfile
+cat "$pf" > {state}/$n.prompt
+cat {state}/$n.out
+exit $(cat {state}/$n.rc)
+""")
+        bin_.chmod(bin_.stat().st_mode | stat.S_IEXEC)
+        return state, str(bin_)
+
+    def test_runner_devin_runs_in_wiki_without_calling_claude(self):
+        wiki = ROOT / f"wiki-{len(list(ROOT.glob('wiki-*')))}"
+        wiki.mkdir()
+        state, bin_ = self._fake_devin_cwd_aware([("split output", 0), ("custom output", 0)])
+        with patch.object(I, "DEVIN", bin_), patch.object(I, "WIKI", wiki), \
+                patch.dict(I.MODELS, devin="swe-2-flash-high"), \
+                patch.object(I, "claude", side_effect=AssertionError("must not route devin to claude")):
+            ok, out, cost = I.runner("devin")("do split", stdin="extra", label="split-plan a.md", context="ctx")
+            ok2, out2, _ = I.runner("devin:swe-2-high")("do domain", label="split-domain d")
+        self.assertTrue(ok)
+        self.assertEqual(out, "split output")
+        self.assertEqual(cost, 0)
+        self.assertTrue(ok2)
+        self.assertEqual(out2, "custom output")
+        self.assertEqual(Path((state / "0.cwd").read_text().strip()).resolve(), wiki.resolve())
+        self.assertIn("--model swe-2-flash-high", (state / "0.argv").read_text())
+        self.assertIn("--model swe-2-high", (state / "1.argv").read_text())
+        pfile = Path((state / "0.pfile").read_text().strip())
+        self.assertFalse(pfile.is_relative_to(wiki))
+        self.assertFalse((wiki / "prompt.txt").exists())
+        prompt0 = (state / "0.prompt").read_text()
+        self.assertIn("=== TRANSCRIPT ===", prompt0)
+        self.assertIn("do split", prompt0)
+        self.assertIn("extra", prompt0)
+
+    def test_runner_devin_classifies_outage_and_empty_output(self):
+        _, bin_ = self._fake_devin_cwd_aware([
+            ("Quota exhausted\nPurchase on-demand usage", 1),
+            ("   \n", 0),
+        ])
+        with patch.object(I, "DEVIN", bin_), patch.object(I, "WIKI", ROOT):
+            ok1, out1, _ = I.runner("devin")("hi", label="split-plan p")
+            ok2, out2, _ = I.runner("devin")("hi", label="split-plan p")
+        self.assertFalse(ok1)
+        self.assertTrue(out1.provider_down)
+        self.assertFalse(ok2)
+        self.assertIsInstance(out2, I.codex_retry.Failure)
+        self.assertFalse(out2.provider_down)
+
+    def test_model_pass_split_engine_devin_avoids_claude_model_error(self):
+        import subprocess
+        n = len(list(ROOT.glob("wiki-*")))
+        wiki = ROOT / f"wiki-{n}"
+        work = ROOT / f"work-{n}"
+        wiki.mkdir()
+        (wiki / "README.md").write_text("# Wiki\n")
+        (wiki / "log.md").write_text("# Log\n")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull}
+        subprocess.run(["git", "init", "-q", str(wiki)], check=True, env=env)
+        subprocess.run(["git", "-C", str(wiki), "add", "README.md", "log.md"], check=True, env=env)
+        subprocess.run(["git", "-C", str(wiki), "commit", "-qm", "init"], check=True, env=env)
+        subprocess.run(["git", "-C", str(wiki), "worktree", "add", "-q", "--detach", str(work), "HEAD"],
+                       check=True, env=env)
+        state, bin_ = self._fake_devin_cwd_aware([("plan answer", 0), ("model answer", 0)])
+        applied = []
+        with patch.dict(os.environ, env), \
+                patch.object(I, "DEVIN", bin_), patch.object(I, "WORK", work), patch.object(I, "REPO", wiki), \
+                patch.object(I, "STATE", ROOT / "state.sqlite"), \
+                patch.dict(I.MODELS, devin="swe-2-flash-high"), \
+                patch.object(I, "round_ready", return_value=True), \
+                patch.object(I, "activate_block_candidate", return_value=None), \
+                patch.object(I, "home_state", return_value=None), \
+                patch.object(I, "acceptance", return_value=""), \
+                patch.object(I, "claude", side_effect=AssertionError("must not call claude")):
+            res1 = I.model_pass("split-plan p.md", "split it", engine="devin", kind="restructure",
+                                apply=lambda ans: applied.append(ans) or "")
+            res2 = I.model_pass("split-domain d", "split domain", engine="devin:swe-2-high", kind="restructure",
+                                apply=lambda ans: applied.append(ans) or "")
+        self.assertIs(res1, True)
+        self.assertIs(res2, True)
+        self.assertEqual(applied, ["plan answer", "model answer"])
+        self.assertIn("--model swe-2-flash-high", (state / "0.argv").read_text())
+        self.assertIn("--model swe-2-high", (state / "1.argv").read_text())
 
 
 if __name__ == "__main__":

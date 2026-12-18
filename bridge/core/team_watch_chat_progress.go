@@ -29,11 +29,18 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 	}
 	text, at, stuck := w.workspaceNews(key, h, since, now)
 	followWork(w.e, h, key, text, stuck, background, now)
-	if held, ok := w.heldBehindPeer(key); ok && now.Sub(held) >= peerHeldAfter {
-		// #2732: not 「后台任务还在跑」: the new work has not reached the model at all.
-		text, at = "排在旧进程后面没开工", time.Time{}
-		stuck = fmt.Sprintf("上一轮还挂在装新桥前的旧进程里没放手，新活排了 %s 没交给模型", watchSpan(now.Sub(held)))
-		slog.Warn("team watch: work held behind a retiring process", "workspace", key, "board", h.Board, "held_for", now.Sub(held).Round(time.Second))
+	held, queued := w.heldBehindPeer(key)
+	if !h.QuietSent && now.Sub(h.At) >= stageQuietAfter && !teamTurnOfOtherTask(key, h.Board) {
+		var stage MsgKey
+		switch {
+		case stuck != "" && background:
+			stage = MsgStageStalled
+		case queued && !held.Before(h.At) && now.Sub(held) >= peerHeldAfter && !background && !at.After(held) && !w.peerActiveSince(key, held) && progressed != watchProgressReal:
+			stage = MsgStageQueued
+		}
+		if stage != "" {
+			queueWorkspaceFacts(w.e, p, key, h, []stageFact{{Stage: stage}}, now)
+		}
 	}
 	if text == "" {
 		// No words, branch push or bgrun in this window, yet the check renewed it: it is at work. Saying
@@ -145,6 +152,9 @@ func (w *handoffWatch) workspaceNews(key string, h TeamHandoff, since, now time.
 
 // saidNews: the workspace's newest words not before from and not older than progressSaidMaxAge.
 func (w *handoffWatch) saidNews(key string, h TeamHandoff, from, now time.Time) (string, time.Time) {
+	if from.Before(h.At) {
+		from = h.At
+	}
 	if min := now.Add(-progressSaidMaxAge); from.Before(min) {
 		from = min
 	}

@@ -146,6 +146,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it('shows only guidance and refresh before the first reply', async () => {
+  vi.mocked(getUsage).mockResolvedValue({ ...mockDaily, items: [] });
+  const container = await renderUsage();
+  expect(container.textContent).toContain('usage.firstUse');
+  expect(container.querySelector('[aria-label="usage.refresh"]')).not.toBeNull();
+  expect(container.querySelector('table, [data-testid="usage-unit-selector"]')).toBeNull();
+});
+
 async function renderUsage() {
   const container = document.createElement('div');
   document.body.append(container);
@@ -305,6 +313,21 @@ describe('Usage page - token unit switching and custom date range', () => {
 
     expect(getUsage).toHaveBeenCalledWith('daily', { from, to });
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('heatmap is one tab stop and arrow keys move the selected day (#10)', async () => {
+    const container = await renderUsage();
+    const cells = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="usage-heatmap"] > button'));
+    expect(cells.length).toBeGreaterThan(1);
+    expect(cells.filter(c => c.tabIndex === 0)).toHaveLength(1);
+    const first = cells[0];
+    first.focus();
+    await act(async () => { first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+    const now = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="usage-heatmap"] > button'));
+    expect(document.activeElement).toBe(now[1]);
+    expect(now[1].tabIndex).toBe(0);
+    expect(now[1].getAttribute('aria-pressed')).toBe('true');
+    expect(now.filter(c => c.tabIndex === 0)).toHaveLength(1);
   });
 
   it('renders quick date preset buttons and defaults to past year', async () => {

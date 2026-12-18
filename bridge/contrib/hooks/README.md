@@ -79,9 +79,18 @@ bothouse setup hooks status --global memory
 | dispatch-review-guard | PreToolUse（Agent/Task/subagent/subagent_fork/workflow；主会话的 Edit/Write） | 【审稿】没引用户原话、【已审:…】指的文件不对；主会话直接改代码（没打标记的派活放行） | 【免审:调研/小改动/一次性脚本/代码审查】、【审稿】+逐字原话、【已审:<审稿文件>】；文档先跑 `doc-ok.py <文件>` |
 | choice-ask-guard | Stop | 回复里有要用户拍板的问题时，小模型（intent_judge.py，Haiku）对照产品意图卡（hooks/intent-cards.txt 列的路径）和最近 10 条用户消息判断：与用户定过的冲突（「能推出答案就不许问」这条 11-11 删了，和「先问用户」互相打架） | 拦回并指出冲突的那条；真是方向/花钱放行；超时出错放行；每轮只拦一次。th give 交接时调同一判断，但「两种读法」那条用交接专用的写法：只有换方向和花钱才退回让问用户，别的放行并在交接里记一行「这处主角色自己定了」 |
 | wiki-context | UserPromptSubmit | 终端会话里按消息附「可能相关的 wiki 页」（和 gate 同一套检索） | 只是附上下文；bothouse 起的 bot 跳过，因为 gate 已经推了 |
+| public-text-guard | PreToolUse（Bash，run.py 在 bash-guard 前调用，不改各角色设置） | 公开文本（`gh pr/issue/release` 的创建、编辑、评论，`gh api` 写 pulls/issues/comments/releases，有远端仓库里的 `git commit`、`git tag -m`）里出现：本会话用户亲手打的话里逐字照抄的 12 字以上片段、私有词表里的词、本机主目录路径 | 改成中性的技术描述再发；拒绝理由只说命中哪类、几处，不回显原文。是字面比对不是判断，不走 gate_trials 观察期 |
+| rule-check | Stop（run.py 挂在 reply-check 同一个宿主上） | 内置：回复说测试/CI 通过，但本轮没跑测试命令、工具输出里也没有测试结果，又没写「没跑」；可配：报告格式（段头、每段句数、数字个数、不许路径/代号/表格）和「说了 X 必须同时写 Y」 | 新检查，按 gate_trials 先只记录（只记录时宿主钩子照常跑），回放达标才拦 |
 | subagent-ctx-hook | PreToolUse（所有工具） | 子 agent 上下文到 15 万 token 后还在调工具 | 不放行：拒绝理由里要求写交接（做到哪、文件在哪、下一步）后收工；主会话不管 |
 
 choice-ask-guard 认的是中文措辞。
+
+### public-text-guard 和 rule-check 的配置（#3169）
+
+两条都不用改角色设置：`run.py` 在已装的 bash-guard（PreToolUse）和 Stop 宿主上顺带调用；某个角色不要就 `run.py --role <角色目录> off public-text-guard`（或 `rule-check`）。
+
+- `public-text-guard`：私有词表写在 `<数据目录>/hooks/public-text.json` 或角色的 `.bothouse/public-text.json`：`{"markers": ["内部代号", "某个称呼"], "min_quote": 12}`。产品不带任何词，人名、昵称、项目代号由各自机器配置，不进仓库。原话从会话记录里用户亲手打的消息取：工具结果、子 agent 回报、代码、标识符、网址、桥注入的系统块、定时任务提示不算；工作区交接只算其中写用户的话的那一节。只查真正发出去的文字（标题、正文、提交说明、正文文件、喂给它的 heredoc），命令里的 cd 路径和别的脚本不算。在本机近 4 天 268 条真实公开命令上回放：拦 1 条（交接里转述用户意思的任务标题）。 **没覆盖的出口**：浏览器里直接发、MCP 或别的 GitHub API 工具、`curl` 调 API、之前已提交只是现在推送的提交。
+- `rule-check`：规则写在 `<数据目录>/hooks/rule-check.json`，角色的 `.bothouse/rule-check.json` 按键覆盖。产品不带任何报告格式，格式完全由配置决定（字段见脚本开头说明）。内置的只有「说测试通过要有本轮测试证据」，配置 `"test_evidence": false` 可关。命令行自测：`rule-check.py --text <回复文件> [--transcript <会话>] [--config <规则>]`。
 
 ### long-task 子 agent 类型（Claude Code，跟 bash-guard 一起装）
 
@@ -135,6 +144,8 @@ python3 -I bridge/contrib/hooks/test_hooks.py            # 两种载荷走 run.p
 python3 -I bridge/contrib/hooks/test_dshlog.py           # DSH 记录：多帧 zstd、未压缩、两种混在一起、坏文件；export.py 和 peek.py 读两种结果一致
 python3 -I bridge/contrib/hooks/test_doc_ok.py           # doc-ok：Codex/Claude/DSH 会话登记、同会话放行、跨会话拒绝、路径归一化
 python3 -I bridge/contrib/hooks/test_subagent_ctx_hook.py  # subagent-ctx-hook：阈值上下、主会话不管、Codex/context_tokens、经 run.py 跑一次
+python3 -I bridge/contrib/hooks/test_public_text_guard.py  # public-text-guard：合成样例该拦的拦、正常文字放行、不回显原文、经 run.py 生效和关掉
+python3 -I bridge/contrib/hooks/test_rule_check.py         # rule-check：测试证据、可配报告格式和声明规则、经 run.py 先只记录
 cd bridge && go test -tags no_web ./core -run 'TestAgentHooks|TestWithHookRules|TestApplyWizardNewClaudeRoleGetsHooks'
 ```
 

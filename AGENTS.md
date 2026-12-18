@@ -105,6 +105,12 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 
 详细说明：[docs/connect-discord-feishu.md](docs/connect-discord-feishu.md) 第 3 节；人用浏览器向导时直接运行 `bothouse`。
 
+## Set up YouTube Live
+
+Use **Connected apps → YouTube Live** to attach a broadcast to an existing role. The user can enter the YouTube Data API key in the setup form. For terminal setup, run `bothouse secret ask --name youtube-live --desc "YouTube Data API key for livestream chat"` and reference the name with `--api-key-secret youtube-live`. Ask for the role, the broadcast link, and which viewers to admit.
+
+Run `bothouse module add youtube --project <role> --broadcast <link> --allow-from <viewers> --api-key-secret youtube-live --dry-run`. On `ok: true`, repeat without `--dry-run` and restart Bothouse. `youtube.code: waiting_for_stream` means the scheduled broadcast passed validation. [YouTube Live setup guide](docs/platforms/youtube.md)
+
 ## 用户说「装进 DSH」「在 DSH 频道里 @ 成员」
 
 DSH 桌面版或网页版用户，**两条命令就是全部**：不用 clone、不用读别的文档、不用 Discord token、不用起 bothouse 服务（频道跑在 DSH 进程里）。
@@ -162,6 +168,9 @@ bothouse module add feishu --app-id <app_id> --app-secret <app_secret>
 
 # 自建平台：url/token 省掉时用本机向导启动的那个 hub；名字是它在平台里显示的名字
 bothouse module add cloud_web --url <地址> --token '<机器人 token>' --name <名字>
+
+# Twitch：为已有角色接入直播聊天；浏览器授权或使用由 secret ask 保存的用户 token 名称
+bothouse module add twitch --project <角色项目名> --client-id <应用ID> --channel <频道名> --access-token-name <密钥名称> --dry-run
 
 # DSH：安装或恢复 web profile 插件，JSON 输出；可先加 --dry-run 只检查
 bothouse module add dsh

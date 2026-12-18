@@ -56,7 +56,10 @@ export function PetPackSources({
                       <ExternalLink size={10} />
                     </a>
                   </p>
-                  <p><span className="font-medium text-ink">许可：</span>{pack.license}</p>
+                  <details className="break-words">
+                    <summary className="cursor-pointer font-medium text-ink">查看许可</summary>
+                    <p className="whitespace-pre-wrap">{pack.license}</p>
+                  </details>
                 </div>
                 {err && (
                   <p className="text-[11px] text-red-600 flex items-start gap-1" data-testid={`showcase-error-${pack.id}`}>

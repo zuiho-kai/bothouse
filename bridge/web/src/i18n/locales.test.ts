@@ -41,7 +41,7 @@ const USAGE_KEYS = [
 
 // #1376: the plugins page's package-kind labels. They live in the locale files (the rest of that
 // page keeps its zh/en/ja table), so all seven must carry them or a user sees the key name.
-const PLUGIN_KEYS = ['plugins.stateClientUi', 'plugins.clientUiNote'];
+const PLUGIN_KEYS = ['plugins.stateClientUi', 'plugins.clientUiNote', 'plugins.petDownloadNote'];
 
 describe('locale files stay in step', () => {
   it.each(Object.keys(dicts))('%s has every usage quick-filter key', lang => {

@@ -352,6 +352,9 @@ export default function PluginList({ onState, reloadKey = 0 }: PluginListProps =
         <section className="rounded-card bg-surface p-5 ring-1 ring-hairline" data-testid="plugins-install">
           <h2 className="font-medium text-ink">{T.installTitle}</h2>
           <p className="mt-1 text-xs text-ink-mute">{T.installHint}</p>
+          {!inspection && /^https?:\/\//i.test(spec.trim()) && <p className="mt-2 break-all text-xs text-amber-700 dark:text-amber-400" role="status">
+            {T.sourceLabel} <code>{spec.trim()}</code> · {T.nonRegistryWarn}
+          </p>}
           <div className="mt-3 flex flex-wrap items-end gap-2">
             <div className="min-w-[16rem] flex-1">
               <Input

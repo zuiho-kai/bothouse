@@ -84,9 +84,13 @@ def _set_next(nid, epoch):
     board.set_next(nid, restore=rec)
 
 
-def absorb(proj, sk):
-    """同一会话里 INTERVAL_CAP 内也要到点的别的回看：撤掉它们的定时，并进这一次叫醒（#2510 用户 12-07「定时跟踪改成
-    整体跟踪，不要一个个跟踪，每个频道」）。返回 [(编号, 到点要做什么)]；读不到或撤不掉的照旧各自到点。"""
+def pending(item):
+    return (item is not None and not item.get('user_paused') and not item.get('halted')
+            and not board._RETURNED_RE.search(str(item.get('status', ''))))
+
+
+def nearby(proj, sk):
+    """同一会话内即将到期的回看，合并提醒登记成功后才撤原定时。"""
     try:
         jobs = json.loads((datadir.data_dir() / "timers" / "jobs.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -96,21 +100,21 @@ def absorb(proj, sk):
         cmd = j.get("exec") or ""
         if j.get("fired") or j.get("project") != proj or j.get("session_key") != sk or "later-fire" not in cmd:
             continue
+        if 'BOTHOUSE_LATER_RETRY=1' in cmd:
+            continue
         left = _epoch(j.get("scheduled_at")) - time.time()
         if not 0 < left <= _deadline.INTERVAL_CAP:
             continue
         try:
-            nid, _, _, todo = shlex.split(cmd)[-4:]
+            script, nid, _, _, todo = shlex.split(cmd)[-5:]
+            if Path(script).name != 'later-fire':
+                continue
             nid = int(nid)
         except ValueError:
             continue
         item = next((i for i in board.items() if i.get("id") == nid), None)
-        if item is None or board._RETURNED_RE.search(str(item.get("status", ""))):
-            continue  # 收口或交回了：它自己到点时不叫
-        r = subprocess.run([_cc(), "timer", "del", str(j.get("id"))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if r.returncode == 0:
-            _set_next(nid, 0)
-            out.append((nid, todo))
+        if pending(item) and j.get('id'):
+            out.append((str(j['id']), nid, todo))
     return out
 
 
@@ -122,34 +126,59 @@ def main(argv):
     item = next((i for i in board.items() if i.get("id") == nid), None)
     if item is None:
         return 0  # 已收口：不叫
-    if board._RETURNED_RE.search(str(item.get("status", ""))):
+    if not pending(item):
         _set_next(nid, 0)
         return 0  # 已交回：不叫
     last = max(since, last_event(nid, item))
     left = _deadline.wait_left(last, delay)
-    name = str(item.get("short") or item.get("what") or "").replace("\n", " ")[:40]
-    what = f"到点回来看 #{nid} {name}：{todo}"
-    if left:
+    what = f"到点回来看 #{nid}"
+    add = [_cc(), 'timer', 'add', '-p', proj, '-s', sk, '--silent']
+
+    def postpone(seconds, retry=False):
         cmd = " ".join(shlex.quote(x) for x in (str(Path(__file__).resolve()), str(nid), str(delay), str(int(last)), todo))
         envs = " ".join(f"{k}={shlex.quote(os.environ[k])}" for k in
                         ("CC_PROJECT", "CC_SESSION_KEY", "CC_BIN", "BOARD_DIR", "GATE_SETUP_DIR", "GATE_DIR")
                         if os.environ.get(k))
-        r = subprocess.run([_cc(), "timer", "add", "-p", proj, "-s", sk, "--delay", f"{left}s", "--silent",
-                            "--desc", what, "--exec", f"{envs} {cmd}"], capture_output=True, text=True)
-        if r.returncode == 0:
-            _set_next(nid, time.time() + left)
-            return 0
-        print(f"later：#{nid} 有新动静、想往后延但定时没挂上（{(r.stderr or r.stdout).strip()}），现在就叫")
+        if retry:
+            envs += ' BOTHOUSE_LATER_RETRY=1'
+        result = subprocess.run(add + ['--delay', f'{seconds}s', '--desc', what, '--exec', f'{envs} {cmd}'],
+                                capture_output=True, text=True)
+        if result.returncode:
+            _set_next(nid, 0)
+            print(f'复查 #{nid} 延期登记失败，返回码 {result.returncode}', file=sys.stderr)
+            return 1
+        _set_next(nid, time.time() + seconds)
+        return 0
+
+    if left:
+        return postpone(left, retry=bool(os.environ.get('BOTHOUSE_LATER_RETRY')))
     prompt = (f"【later 到点】任务板 #{nid}：{todo}；做完：在工作区里用 th back 交回（交回后系统自动标完成，"
               f"工作区里 board done 会被拒），在聊天频道收口才用 board done {nid} <返工次数> [原因]；"
               f"没做完 later {nid} <延时> \"<到点要做什么>\" 再挂。")
-    more = absorb(proj, sk)
-    if more:
-        what = f"到点一起看 {len(more) + 1} 件：" + "、".join(f"#{n}" for n in [nid] + [m for m, _ in more])
-        prompt += "\n这一次一起看完，下面几件的定时已并进来：\n" + "\n".join(f"- #{m}：{t}" for m, t in more)
-    subprocess.run([_cc(), "timer", "add", "-p", proj, "-s", sk, "--delay", "1s", "--desc", what, "--prompt", prompt],
-                   stdout=subprocess.DEVNULL)
-    return 0
+    more = nearby(proj, sk)
+    tasks = dict.fromkeys((other, task) for _, other, task in more if (other, task) != (nid, todo))
+    if tasks:
+        prompt += "\n这一次一起看完，下面几件的定时已并进来：\n" + "\n".join(
+            f"- #{other}：{task}" for other, task in tasks)
+    result = subprocess.run(add + ['--delay', '1s', '--desc', f'回看任务 #{nid}', '--prompt', prompt],
+                            capture_output=True, text=True)
+    if result.returncode:
+        blocked = 'anti-spin guard:' in result.stderr
+        if blocked and not os.environ.get('BOTHOUSE_LATER_RETRY'):
+            return postpone(_deadline.INTERVAL_CAP, retry=True)
+        _set_next(nid, 0)
+        reason = '复查过于频繁' if blocked else f'登记失败，返回码 {result.returncode}'
+        print(f'复查 #{nid}：{reason}', file=sys.stderr)
+        return 75 if blocked else 1
+    failed = False
+    for timer_id, other, _ in more:
+        removed = subprocess.run([_cc(), 'timer', 'del', timer_id], capture_output=True)
+        if removed.returncode:
+            print(f'复查 #{other} 旧提醒撤销未确认，返回码 {removed.returncode}', file=sys.stderr)
+            failed = True
+        else:
+            _set_next(other, 0)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

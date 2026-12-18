@@ -30,7 +30,7 @@ func TestDownloadFileSlowButSteadyNotCut(t *testing.T) {
 	}))
 	defer server.Close()
 	start := time.Now()
-	data, err := downloadFile(server.URL + "/slow")
+	data, err := Download(server.URL+"/slow", 0)
 	if err != nil {
 		t.Fatalf("slow download cut off after %s: %v", time.Since(start), err)
 	}
@@ -54,7 +54,7 @@ func TestDownloadFileStalledFails(t *testing.T) {
 	defer server.Close()
 	defer close(release)
 	start := time.Now()
-	_, err := downloadFile(server.URL + "/stall")
+	_, err := Download(server.URL+"/stall", 0)
 	if !errors.Is(err, errDownloadStalled) {
 		t.Fatalf("err = %v, want stalled", err)
 	}
@@ -105,5 +105,45 @@ func TestDownloadReleaseAssetFallsThroughToNextSource(t *testing.T) {
 	data, name, err := DownloadReleaseAsset([]string{missing.URL, good.URL}, "v0.1.1", "linux", "arm64")
 	if err != nil || name != "bothouse-linux-arm64" || string(data) != payload {
 		t.Fatalf("%q %q %v", data, name, err)
+	}
+}
+
+// slowImageServer sends img in 20 flushed chunks 50ms apart: about 1s in all, steady throughout.
+func slowImageServer(t *testing.T, img []byte) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		step := (len(img) + 19) / 20
+		for i := 0; i < len(img); i += step {
+			w.Write(img[i:min(i+step, len(img))])
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// A backfilled attachment arriving slowly but steadily is received whole even when the transfer
+// takes longer than HTTPClient's total timeout (it used to be cut off with "context deadline exceeded").
+func TestBackfillDownloadSlowButSteadyNotCut(t *testing.T) {
+	withIdleTimeout(t, 300*time.Millisecond)
+	old := HTTPClient.Timeout
+	HTTPClient.Timeout = 300 * time.Millisecond
+	t.Cleanup(func() { HTTPClient.Timeout = old })
+	img := []byte(strings.Repeat("\x89PNG-image-bytes", 4000))
+	data, err := backfillDownload(slowImageServer(t, img).URL + "/image.png")
+	if err != nil {
+		t.Fatalf("slow attachment cut off: %v", err)
+	}
+	if string(data) != string(img) {
+		t.Fatalf("got %d bytes, want %d", len(data), len(img))
+	}
+}
+
+// A body over the limit is refused, not truncated.
+func TestDownloadOverLimit(t *testing.T) {
+	_, err := Download(slowImageServer(t, make([]byte, 100)).URL, 50)
+	if !errors.Is(err, ErrDownloadTooLarge) {
+		t.Fatalf("err = %v, want ErrDownloadTooLarge", err)
 	}
 }

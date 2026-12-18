@@ -6,6 +6,7 @@ export interface ForumTexts {
   loading: string
   loadFailed: string
   notRunning: string
+  openGate: string
   noData: string
   summary: (n: number, rounds: number, ups: number, downs: number, cited: number, last: string) => string
   howRanked: string
@@ -50,7 +51,8 @@ const zh: ForumTexts = {
   refresh: '刷新',
   loading: '正在读记忆论坛…',
   loadFailed: '读不到记忆论坛',
-  notRunning: '记忆论坛没在跑：它跟着闸门服务一起跑，去「闸门」页启动后再回来看。',
+  notRunning: '记忆论坛尚未启动。请先在「接话设置」中启动接话服务，再回到这里。',
+  openGate: '打开接话设置',
   noData: '还没有推送记录。角色开始聊天、收到记忆以后，这里就会有帖子。',
   summary: (n, rounds, ups, downs, cited, last) =>
     `${n} 条记忆在榜 · 推送 ${rounds} 轮 · 计分票 赞 ${ups} / 踩 ${downs} · 角色自报引用 ${cited} 次 · 最近一票 ${last || '—'}`,
@@ -97,6 +99,7 @@ const en: ForumTexts = {
   loading: 'Reading the memory forum…',
   loadFailed: 'Could not read the memory forum',
   notRunning: 'The memory forum is not running: it runs with the gate service. Start it on the Gate page, then come back.',
+  openGate: 'Open the Gate page',
   noData: 'No pushes yet. Posts show up once your roles start chatting and receive memories.',
   summary: (n, rounds, ups, downs, cited, last) =>
     `${n} memories ranked · ${rounds} pushes · votes ▲${ups} / ▼${downs} · ${cited} self-reported uses · last vote ${last || '—'}`,
@@ -141,6 +144,7 @@ const ja: ForumTexts = {
   title: '記憶フォーラム',
   subtitle: 'ロールが毎ターン受け取る記憶。1 件 1 投稿、ユーザーの反応で並べ替え',
   refresh: '更新',
+  openGate: 'ゲートページを開く',
   search: '記憶を検索：キーワード・ページ名・番号',
   posts: '投稿',
   hits: (t, f) => `${t} スレッドがヒット（${f} 件の回答）`,

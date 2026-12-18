@@ -20,7 +20,19 @@ export interface InboxItem {
   question_index?: number;
 }
 
-export const listInbox = () => api.get<{ items: InboxItem[] }>('/team/inbox');
+export interface InboxResponse {
+  items: InboxItem[];
+  /** asks, permission prompts and choices waiting for an answer/approval */
+  pending_count?: number;
+  /** unrecoverable exceptions the user should look at */
+  exception_count?: number;
+  /** unseen action-needed items; drives the rail badge, accepted results never count */
+  badge_count?: number;
+}
+
+export const listInbox = () => api.get<InboxResponse>('/team/inbox');
+
+export const markInboxSeen = () => api.post('/team/inbox/seen', {});
 
 export const answerInbox = (id: string, body: { question_index?: number; answer?: string; decision?: 'allow' | 'deny' }) =>
   api.post('/team/inbox/answer', { id, ...body });

@@ -24,7 +24,8 @@ func TestPausedTaskExitNotForwarded(t *testing.T) {
 		{"in work", `{"id": 4, "what": "守卫", "chat": "discord:chat1", "ws": "discord:ws1", "bound": "2026-10-28T05:05:47+00:00"}`, true},
 		{"older stopped item, newer one in work", `{"id": 3, "what": "旧活", "chat": "discord:chat1", "ws_was": "discord:ws1", "bound": "2026-10-28T01:00:00+00:00", "paused": "10-28 10:12", "pause_why": "用户叫停"}` + "\n" +
 			`{"id": 4, "what": "守卫", "chat": "discord:chat1", "ws": "discord:ws1", "bound": "2026-10-28T05:05:47+00:00"}`, true},
-		{"another workspace's stopped item", `{"id": 4, "what": "守卫", "chat": "discord:chat1", "ws_was": "discord:ws2", "bound": "2026-10-28T05:05:47+00:00", "paused": "10-28 14:12", "pause_why": "用户叫停"}`, true},
+		{"another workspace's stopped item", `{"id": 3, "what": "旧活", "chat": "discord:chat1", "ws_was": "discord:ws2", "bound": "2026-10-28T06:05:47+00:00", "paused": "10-28 14:12", "pause_why": "用户叫停"}` + "\n" +
+			`{"id": 4, "what": "守卫", "chat": "discord:chat1", "ws": "discord:ws1", "bound": "2026-10-28T05:05:47+00:00"}`, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, _, p := exitFixture(t, mapParent{"ws1": "chat1"})
@@ -66,6 +67,21 @@ func TestPausedTaskExitNotForwarded(t *testing.T) {
 				t.Fatalf("stopped task still forwarded: %+v", p.out)
 			}
 		})
+	}
+}
+
+func TestStoppedTaskCannotBeReleasedFromAnotherWorkspace(t *testing.T) {
+	engine, _, platform := exitFixture(t, mapParent{"ws1": "chat1"})
+	dir := t.TempDir()
+	engine.SetTeam(dir, "橘", false)
+	row := `{"id":4,"what":"守卫","chat":"discord:chat1","ws_was":"discord:ws2","bound":"2026-10-28T05:05:47+00:00","paused":"10-28 14:12","pause_why":"用户叫停"}`
+	if err := os.WriteFile(filepath.Join(dir, team.TaskBoardFile), []byte(row+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engine.forwardWorkspaceExit(platform, exitWSKey, "[report] #4 背景：你让我做这件事。\n已停手\n要你做的：没有。\n给你的：无\n我加的：无")
+	response := verdictCall(t, engine, 4, "pass", "逐条：已核实停手结果")
+	if response.Code != 409 || !strings.Contains(response.Body.String(), "旧结果不能放行") || len(platform.sentTo("discord:chat1")) != 0 {
+		t.Fatalf("stopped task release: %d %s, sent: %+v", response.Code, response.Body.String(), platform.out)
 	}
 }
 

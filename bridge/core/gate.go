@@ -33,7 +33,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 const insertNote = "（以下是补充信息，不是提问。若它不改变你之前的结论、也无需动作，只回复 NO_REPLY；否则简短回应。）"
@@ -496,6 +495,9 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 			}
 			e.teamNoteTurn(msg, session)
 			if g != nil {
+				if ownerDM && !msg.Guest && e.isDMOwner(msg.UserID) && directPlanningRequest.MatchString(userTextOf(msg)) {
+					msg.TurnCtx, msg.TurnCtxQuery, msg.TurnCtxSender = true, userTextOf(msg), personKey(msg)
+				}
 				// #1856/#2254: the owner-DM fast path with a gate installed also hands the message to
 				// a turn; mark it seen so restart catch-up does not answer it again.
 				if msg.MessageID != "" {
@@ -1099,6 +1101,91 @@ func isBotErrorNotice(text string) bool {
 
 // ---- maomao fork: middle and long context layers (served by the gate process) ----
 
+var memoryComparisonQuestion = regexp.MustCompile(`^(?:外部(?:平台|系统|产品)|其他(?:平台|系统|产品)|别人?家|对方|他们|竞品)的?` +
+	`((?:个性化|定制|智能|精准|内容|记忆|资料|兴趣|用户|信息|偏好|文章|帖子|话题)*(?:推荐|推送|画像|记忆检索|记忆排序|记忆反馈)|` +
+	`(?:按|根据|基于)(?:用户|个人)?(?:兴趣|偏好|话题|喜好)(?:给(?:人|用户|读者|助手))?(?:选|挑|筛选|挑选|推荐|推送)(?:帖(?:子)?|文章|内容|资料|信息|记忆))` +
+	`[，,]?(?:跟|和|与|比起|相比)(?:我们|咱们|本方|我方)(?:这边)?(?:相?比)?[，,]?(?:(?:有啥|有什么|有何|有哪些)?(?:区别|差别|不同|不一样|差距)|(?:还)?差(?:啥|什么|多少|在哪(?:里)?))[呢啊吗]?[?？]?$`)
+
+var comparisonProgress = regexp.MustCompile(`^#[1-9][0-9]{0,17} (?:调研/核查|事项)(?:已结束|在办|已交回|待办)$`)
+
+type memoryComparison struct {
+	Source    string   `json:"source"`
+	EveryTurn *bool    `json:"every_turn"`
+	Profiles  bool     `json:"profiles"`
+	Votes     bool     `json:"votes"`
+	Night     bool     `json:"night"`
+	Ranking   bool     `json:"ranking"`
+	Progress  []string `json:"progress"`
+}
+
+func (facts memoryComparison) answer(topic string) string {
+	if facts.Source != "memory_runtime_v1" || facts.EveryTurn == nil || len(facts.Progress) > 2 ||
+		(strings.HasSuffix(topic, "画像") && !facts.Profiles) || (topic == "记忆排序" && !facts.Ranking) ||
+		(topic == "记忆反馈" && !facts.Votes) {
+		return ""
+	}
+	when := "会话开场或换话题时"
+	if *facts.EveryTurn {
+		when = "每轮对话中"
+	}
+	lines := []string{"对方（按你的描述）「" + topic + "」。未说明的对象、时机和反馈未知，实际实现未核实。",
+		"本方（当前记忆配置）" + when + "按话题给助手选资料。新内容发布时是否实时推给用户，尚未核实。"}
+	if facts.Profiles {
+		lines = append(lines, "画像按本人原话夜间重写，按发言人给助手参考，同一会话同版只推一次。")
+	}
+	if facts.Votes {
+		night := "夜间结算启用未核实。"
+		if facts.Night {
+			night = "已配置夜间结算。"
+		}
+		lines = append(lines, "按引用后用户下一句是否纠正给被引用的记忆计分，自报引用不算赞。"+night)
+	}
+	if facts.Ranking {
+		lines = append(lines, "得分影响后续排序，低分记忆折叠沉底、不删。")
+	}
+	if len(facts.Progress) > 0 {
+		for _, item := range facts.Progress {
+			if !comparisonProgress.MatchString(item) {
+				return ""
+			}
+		}
+		lines = append(lines, "本方任务板 "+strings.Join(facts.Progress, "，")+"。相关功能的实现、启用和实测仍待核实。")
+	}
+	return strings.Join(lines, "\n")
+}
+
+var directPlanningRequest = regexp.MustCompile(`派活|派工|派给|交给工作区|(?:安排|让).{0,12}(?:开发|实现|改造|接入|做)|架构|机制|方案|怎么设计|新增|重构|改造|有没有现成|已有的复用`)
+
+func directComparison(e *Engine, msg *Message) string {
+	gate := e.gate.Load()
+	if gate == nil || !msg.Direct || msg.SessionKey == "" || msg.GroupChat || msg.FromBot || msg.Guest || !e.isDMOwner(msg.UserID) ||
+		msg.AddressedElsewhere || msg.AddressedOther || msg.AutomatedNotice || msg.nativeCommand || msg.IsPermissionResponse ||
+		msg.inputTurn != nil || msg.externalInput != nil || msg.authorization != nil || msg.TaskForum != nil || msg.Reference != nil ||
+		msg.FromVoice || msg.Audio != nil || msg.Location != nil || len(msg.Images)+len(msg.Files)+len(msg.gateParts) != 0 ||
+		msg.ExtraContent != "" || msg.Recalled || msg.freshRetried || msg.resumedFrom != "" || turnTriggerOf(msg) != TurnTriggerUser {
+		return ""
+	}
+	text := userTextOf(msg)
+	if len(text) > 240 || (msg.Content != text && msg.Content != withLatestMark(text)) {
+		return ""
+	}
+	match := memoryComparisonQuestion.FindStringSubmatch(strings.Trim(text, " \t"))
+	if match == nil || e.isChatDenied(msg.SessionKey, nil) || e.isTeamWorkspaceChat(msg.SessionKey) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+	defer cancel()
+	var result struct {
+		Facts memoryComparison `json:"memory_comparison"`
+	}
+	req := map[string]string{"comparison_only": "1", "key": msg.SessionKey, "bot": gate.bot(), "trigger": TurnTriggerUser, "text": match[1]}
+	if err := gate.post(ctx, "/context", req, &result); err != nil {
+		slog.Warn("gate: comparison lookup failed", "error", err)
+		return ""
+	}
+	return result.Facts.answer(match[1])
+}
+
 type gateContextResponse struct {
 	Wiki []struct {
 		Path string `json:"path"`
@@ -1177,7 +1264,7 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // trigger: what started this turn (turnTriggerOf: user, cron, timer, heartbeat, workspace, relay). ctxsvc skips the
 // by-the-words wiki search on cron/timer/heartbeat turns that carry no task (2026-12-08); sender "" alone cannot say
 // that, it is also empty for handoffs, relays and system messages.
-func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string) string {
+func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string, envelopes ...*turnEnvelope) string {
 	if e.isChatDenied(sessionKey, nil) {
 		return ""
 	}
@@ -1193,11 +1280,29 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	// bot: the gate_url's ?bot= (a sub); ctxsvc then searches her own wiki first (maomao fork, 2026-10-20)
 	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender, "trigger": trigger}
 	session.UpdateTurnCtx(func(t *TurnCtxSent) {
+		if t.delivery != nil {
+			req["private_delivery"] = "full"
+			if t.delivery.privateReuse {
+				req["private_delivery"] = "delta"
+			}
+			if e.team != nil && e.dataDir != "" {
+				req["task_source"] = "workspace"
+			}
+			req["delivery"] = "full"
+			if t.delivery.reuse {
+				req["delivery"] = "delta"
+			}
+		}
 		if t.Continued {
 			req["continued"] = "1"
 		}
 	})
 	if err := g.post(ctx, "/context", req, &out); err != nil {
+		session.UpdateTurnCtx(func(sent *TurnCtxSent) {
+			if sent.Epoch == req["epoch"] {
+				sent.Epoch = ""
+			}
+		})
 		slog.Warn("gate: context fetch failed", "session", sessionKey, "error", err)
 		return ""
 	}
@@ -1211,6 +1316,15 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	}
 	var wiki []string
 	for _, w := range out.Wiki {
+		if req["task_source"] == "workspace" && strings.HasPrefix(w.Path, "【任务板 ") {
+			continue
+		}
+		if strings.HasPrefix(w.Path, "【懂你 ") || strings.HasPrefix(w.Path, "【个人资料已失效】") {
+			if len(envelopes) > 0 && (sender != "" || strings.HasPrefix(w.Path, "【个人资料已失效】")) {
+				envelopes[0].add("profile", w.Path+" — "+w.Desc)
+			}
+			continue
+		}
 		wiki = append(wiki, "\n- "+w.Path+" — "+w.Desc)
 	}
 	if len(wiki) == 0 {
@@ -1237,11 +1351,11 @@ func turnEpoch(session *Session) string {
 
 // withTurnBlocksRef also puts the background of the work a reply quotes (ref, reply_task.go)
 // right before the message, once per agent context.
-func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, trigger, content string, turnCtx bool, ref *MessageReference) string {
-	// Record how many characters each block adds every turn (11-02 reflection: a turn read 7k more and nobody
-	// could say what was injected). One log line per turn that injected anything: "turn blocks injected".
-	var sizes []any
-	total := 0
+func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, trigger, content string, turnCtx bool, ref *MessageReference, inputs ...turnEnvelope) string {
+	var envelope turnEnvelope
+	if len(inputs) > 0 {
+		envelope = inputs[0]
+	}
 	// Every block goes through here: events pass (injectEvents), everything else is once per agent
 	// context or in the short per-turn list (injectBlock, inject.go).
 	add := func(name, c string) {
@@ -1251,23 +1365,22 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 		if c == "" {
 			return
 		}
-		n := utf8.RuneCountInString(c)
-		sizes = append(sizes, name, n)
-		total += n
-		content = c + "\n\n" + content
+		envelope.add(name, c)
 	}
-	defer func() {
-		if total > 0 {
-			slog.Info("turn blocks injected", append([]any{"session", sessionKey, "chars", total}, sizes...)...)
-		}
-	}()
 	add("reply_task", e.replyTaskBlock(session, ref))
+	if ref != nil && ref.task != nil && !ref.task.unsure && ref.task.board > 0 {
+		query += fmt.Sprintf(" #%d", ref.task.board)
+	}
 	checkpoint := taskCheckpointBlock(e, session, sessionKey, query, ref)
 	add("task_checkpoint", checkpoint)
-	add("task_state", (workspaceStateChecker{e}).currentTaskStateBlock(sessionKey, query))
+	taskQuery := query
+	if ref != nil && ref.OwnMessageURL != "" {
+		taskQuery = strings.TrimPrefix(taskQuery, ref.Full)
+	}
+	add("task_state", (workspaceStateChecker{e}).taskSnapshot(session, sessionKey, taskQuery))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
-	add("handoff", handoffForTurn(e, session, sessionKey, checkpoint != "", content))
+	add("handoff", handoffWithBudget(e, session, sessionKey, checkpoint != "", envelope.remaining(session), content))
 	add("memory", e.memoryBlock(session)) // before the handoff: the index, then what the old context did
 	// A workspace chat does one handed-over job by itself (#1625): the life page, the member-directory note and
 	// the teammate status are written for the lead chatting in its channel, so a workspace turn skips them.
@@ -1284,15 +1397,14 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	add("handoff_note", handoffNotePrompt(session, e.i18n))
 	// Every role, a workspace too: who has no quota right now (team_quota_block.go, #2868).
 	add(teamQuotaBlockName, teamQuotaBlock(e, session))
-	if !turnCtx {
-		return content
+	if turnCtx {
+		add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger, &envelope))
+		if !ws {
+			add("team", e.teamBlock(session, sessionKey))
+		}
+		add("interrupted", session.takeInterrupted())
 	}
-	add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger))
-	if !ws {
-		add("team", e.teamBlock(session, sessionKey))
-	}
-	add("interrupted", session.takeInterrupted()) // last, right above the message (#1514)
-	return content
+	return envelope.render(e, session, sessionKey, content)
 }
 
 // teamBlock returns the teammate status once per agent context (maomao fork; #1903: not again

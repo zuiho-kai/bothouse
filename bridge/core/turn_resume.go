@@ -693,10 +693,13 @@ func (e *Engine) timerWillRerun(jobID string) bool {
 		return false
 	}
 	job := e.timerScheduler.store.Get(jobID)
-	if job == nil || job.Fired {
+	if job == nil {
 		return false
 	}
-	return !job.ScheduledAt.Before(StartTime.Add(-missedJobGracePeriod))
+	if job.OwnerOnly && job.ReportID != "" {
+		return true
+	}
+	return !job.Fired && !job.ScheduledAt.Before(StartTime.Add(-missedJobGracePeriod))
 }
 
 // repliedBetween: the entry's own session got an assistant reply in [from, to)

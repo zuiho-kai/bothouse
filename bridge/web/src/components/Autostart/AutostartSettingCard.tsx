@@ -20,7 +20,7 @@ const STRINGS: Record<string, Record<string, string>> = {
     title: '开机自动启动',
     hint: '登录电脑时自动启动 bothouse。切换不会停止正在运行的服务。',
     external: '由外部管理',
-    externalHint: '这个桥由其他服务项（{{label}}）运行，开机自启在那里设置。',
+    externalHint: 'Bothouse 由其他服务（{{label}}）启动，请在该服务中设置开机自启。',
     none: '未作为后台服务运行',
     noneHint: '先运行 `bothouse daemon install`，再在这里打开。',
     error: '切换失败：{{msg}}',

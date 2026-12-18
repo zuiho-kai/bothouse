@@ -315,12 +315,26 @@ esac
         import board
         from unittest.mock import patch
         from subprocess import CompletedProcess
-        for status,want in [("ahead",True),("identical",True),("behind",False),("diverged",False)]:
+        for status,want in [("ahead",True),("identical",True),("behind",False),("diverged",False),("unknown",None)]:
             with patch.object(board.subprocess,"run",return_value=CompletedProcess([],0,status+"\n",'')) as run:
                 self.assertEqual(board._deploy_contains("o/r","aaa1111","bbb2222"),want)
                 self.assertIn("repos/o/r/compare/aaa1111...bbb2222",run.call_args[0][0])
         with patch.object(board.subprocess,"run",return_value=CompletedProcess([],1,"","boom")):
             self.assertIsNone(board._deploy_contains("o/r","a","b"))
+
+    def test_deployed_changes_requires_a_confirmed_new_merge(self):
+        import board
+        from unittest.mock import patch
+        merge = "a" * 40
+        for state, current, previous, expected in [
+            ("MERGED", True, False, {"42": merge}), ("OPEN", True, False, {}),
+            ("MERGED", False, False, {}), ("MERGED", True, True, {}),
+            ("MERGED", None, False, {}), ("MERGED", True, None, {}),
+        ]:
+            record = json.dumps({"state": state, "mergeCommit": {"oid": merge}})
+            with patch.object(board.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, record)), \
+                    patch.object(board, "_deploy_contains", side_effect=[current, previous]):
+                self.assertEqual(board.deployed_changes("bbbbbbb", "ccccccc", ["42"]), expected)
 
 
 class RelayGeneration(unittest.TestCase):
@@ -400,9 +414,156 @@ class ReviewTier(unittest.TestCase):
             self.assertNotEqual(cli("tier", "7", "hard").returncode, 0)  # unknown tier: usage
 
 
+class GoalClosure(unittest.TestCase):
+    def setUp(self):
+        import board
+        from unittest.mock import patch
+        self.board = board
+        self.root = Path(tempfile.mkdtemp())
+        self.proof = self.root / 'closures' / '47.json'
+        self.proof.parent.mkdir()
+        for change in (patch.object(board, 'DIR', self.root), patch.object(board, '_park_done'),
+                       patch.object(board, 'task_state'), patch.object(board, 'open_pr_hint', return_value=''),
+                       patch.dict(os.environ, {'CC_PROJECT': 'lead', 'CC_SESSION_KEY': 'room:main'})):
+            change.start()
+            self.addCleanup(change.stop)
+        self.item = dict(id=47, what='日历', chat='room:main', dispatcher='lead', bound='current',
+                         closure_original='需要实际可用', goal_version=2, returned_at='2025-01-01T00:00:00Z')
+        self.receipt = dict(board=47, version=2, bound='current', deps=None, result='final', posted=True,
+                            original='需要实际可用', required=['实际可用'],
+                            worker='worker', reviewer='judge', report='已交付', coverage='原要求逐项核实',
+                            stages={'实际可用': '真实入口已验证'}, remaining='')
+
+    def refuse(self, **fields):
+        self.board._write([{**self.item, **fields}])
+        before = (self.root / 'board.jsonl').read_bytes()
+        for command in (['done', '47', '0'], ['accepted', '47']):
+            with self.assertRaises(SystemExit):
+                self.board.main(command)
+            self.board.task_state.assert_not_called()
+            self.board._park_done.assert_not_called()
+            self.assertEqual((self.root / 'board.jsonl').read_bytes(), before)
+            self.assertFalse((self.root / 'board-events.jsonl').exists())
+
+    def test_invalid_final_never_transitions_or_closes(self):
+        self.refuse()
+        self.proof.write_text('{')
+        self.refuse()
+        for field, value in [('board', 1), ('version', 1), ('bound', 'old'), ('deps', [1]), ('result', 'stage'),
+                             ('posted', False), ('reviewer', ' WORKER '), ('worker', ''), ('report', ' '),
+                             ('original', '只需开发'), ('changes', ['改口']), ('required', ['上线', '实际可用']),
+                             ('coverage', ''), ('stages', {}), ('stages', {'上线': ''}), ('remaining', '仅隔离版通过')]:
+            with self.subTest(field=field):
+                self.proof.write_text(json.dumps({**self.receipt, field: value}))
+                self.refuse()
+        self.assertFalse((self.root / 'board-done.jsonl').exists())
+
+    def test_split_step_requires_return_and_own_group(self):
+        group = dict(id=48, goal=True, whole_task=True, goal_steps=[47], chat='room:main')
+        step = dict(self.item, step_goal=48, bound='2024-12-31T00:00:00Z')
+        proof = dict(self.receipt, bound=step['bound'], step_goal=48)
+        self.proof.write_text(json.dumps(proof))
+        for change in [dict(ws='room:worker'), dict(returned_at=''), dict(step_goal=49), dict(returned_at='2024-01-01T00:00:00Z')]:
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.board._check_closure_locked({**step, **change}, [group, step])
+        with self.assertRaises(SystemExit):
+            self.board._check_closure_locked(step, [dict(group, paused='now'), step])
+        self.board._check_closure_locked(step, [group, step])
+
+    def test_final_must_respect_wait_and_stop(self):
+        self.proof.write_text(json.dumps(self.receipt))
+        for field in ('paused', 'halted', 'user_paused', 'backlog', 'release_hold', 'await_deploy', 'wait_event', 'ask'):
+            with self.subTest(field=field):
+                self.refuse(**{field: True})
+
+    def test_only_a_provably_older_wait_expires_on_rebind(self):
+        self.item.update(bound='2026-01-03T00:00:01Z', wait_until=1900000000)
+        self.proof.write_text(json.dumps(dict(self.receipt, bound=self.item['bound'])))
+        for stamp in ('', 'unknown', self.item['bound'], '2026-01-03T00:00:02Z'):
+            self.refuse(paused_at=stamp)
+        self.item['paused_at'] = '2026-01-03T00:00:00Z'
+        self.refuse(user_paused=True)
+        self.board._write([self.item])
+        self.board.rebind(47, 'room:new')
+        self.assertNotIn('wait_until', self.board.items()[0])
+        self.board._write([self.item])
+        self.board.main(['accepted', '47'])
+        self.assertEqual(self.board.items(), [])
+
+    def test_parent_requires_completed_non_pruned_dependency(self):
+        self.item = dict(id=47, what='总目标', goal=True, chat='room:main', depends_on=[9])
+        self.proof.write_text(json.dumps(dict(self.receipt, original='总目标', bound='', version=0, deps=[9])))
+        self.refuse()
+        self.board._write([dict(id=9, auto_pruned='闲置')], 'board-done.jsonl')
+        self.refuse()
+        self.board._write([dict(id=9, done_at='01-01 00:00')], 'board-done.jsonl')
+        self.board.main(['done', '47', '0'])
+        self.assertEqual(self.board.items(), [])
+        self.board.task_state.assert_called_once()
+
+    def test_local_only_final_does_not_require_deployment(self):
+        self.board._write([dict(self.item, closure_original='只要本地样品', depends_on=[])])
+        self.proof.write_text(json.dumps(dict(self.receipt, original='只要本地样品', required=['样品'], stages={'样品': '本地可打开'})))
+        self.board.main(['accepted', '47'])
+        self.board.task_state.assert_called_once_with(47, 'closed', 'accepted')
+        self.assertEqual(self.board.items(), [])
+        self.assertEqual(self.board.done_records()[0]['closure_original'], '只要本地样品')
+
+    def test_whole_needs_original_chat_delivery_and_all_acceptances(self):
+        self.item.update(goal=True, whole_task=True, depends_on=[8, 9], goal_steps=[8, 9])
+        proof = dict(self.receipt, deps=[8, 9], whole_receipt='message-1', whole_chat='room:main')
+        children = [dict(id=sid, chat='room:main', done_at='01-01 00:00', review_accepted_at='2026-01-01T00:00:00Z')
+                    for sid in (8, 9)]
+        self.board._write(children, 'board-done.jsonl')
+        for update in (dict(whole_receipt=' '), dict(whole_chat='room:other'), dict(version=1)):
+            self.proof.write_text(json.dumps({**proof, **update}))
+            self.refuse()
+        self.proof.write_text(json.dumps(proof))
+        self.refuse(goal_steps=[8, 9, 10])
+        self.board._write([children[0], dict(children[1], review_accepted_at='')], 'board-done.jsonl')
+        self.refuse()
+        self.board._write(children, 'board-done.jsonl')
+        self.board.main(['done', '47', '0'])
+        self.assertEqual(self.board.items(), [])
+
+    def test_whole_parallel_dispatch_and_rollback(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def dispatch(index):
+            return self.board.add(str(index), '-', '排队', '待接手', chat='room:main',
+                                  whole_key='same-event', whole_original='交付完整功能')
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            children = sorted(pool.map(dispatch, range(5)))
+        parent, = [row for row in self.board.items() if row.get('whole_task')]
+        self.assertEqual(parent['depends_on'], children)
+        self.board.unadd(children[1])
+        after = self.board.item_by_id(parent['id'])
+        self.assertEqual(after['goal_steps'], children[:1] + children[2:])
+        self.assertGreater(after['goal_version'], parent['goal_version'])
+        for sid in children[2:]:
+            self.board.unadd(sid)
+        self.assertEqual([row['id'] for row in self.board.items()], children[:1])
+
+    def test_old_explicit_goal_keeps_single_current_step(self):
+        self.board._write([dict(id=47, goal=True, what='旧目标', chat='room:main', goal_steps=[8], depends_on=[8]),
+                           dict(id=8), dict(id=9)])
+        self.board.goal_step(47, 9)
+        self.assertEqual(self.board.item_by_id(47)['depends_on'], [9])
+        self.assertNotIn('whole_task', self.board.item_by_id(47))
+
+    def test_manual_dependency_chain_is_not_a_dispatch_group(self):
+        self.board._write([dict(id=8), dict(id=9)])
+        goal = self.board.add('长期推进', '-', '在做', 'lead', chat='room:main', goal=True)
+        self.board.set_depends(goal, [8])
+        self.board.set_depends(goal, [9])
+        item = self.board.item_by_id(goal)
+        self.assertEqual(item['goal_steps'], [8, 9])
+        self.assertEqual(item['depends_on'], [9])
+        self.assertFalse(item.get('whole_task'))
+
+
 class AutoCloseSimple(unittest.TestCase):
     """用户 2026-11-04 23:2x「小活交回时，只要检查都过了就自动收口，大活才需要人看」。"""
-    def _run(self, tier, rollup, no_deploy=True):
+    def _run(self, tier, rollup, no_deploy=True, **fields):
         import board
         from unittest.mock import patch
         from subprocess import CompletedProcess
@@ -412,6 +573,7 @@ class AutoCloseSimple(unittest.TestCase):
                 patch.object(board.subprocess, "run", return_value=CompletedProcess([], 0, json.dumps(pr), '')), \
                 patch.object(board, "_park_done", lambda hit: None):
             it = {"id": 90, "what": "t", "chat": "room:main", "dispatcher": "lead", "bound": "g1"}
+            it.update(fields)
             if tier:
                 it["review_tier"] = tier
             board._write([it])
@@ -424,6 +586,11 @@ class AutoCloseSimple(unittest.TestCase):
         items, done = self._run(None, [{"conclusion": "SUCCESS"}, {"conclusion": "SKIPPED"}])
         self.assertEqual(items, [])
         self.assertEqual(json.loads(done)["rework"], 0)
+
+    def test_protected_green_stays_open(self):
+        items, done = self._run(None, [{'conclusion': 'SUCCESS'}], closure_original='实际可用')
+        self.assertEqual(len(items), 1)
+        self.assertEqual(done, '')
 
     def test_simple_red_or_pending_or_empty_waits(self):
         for rollup in ([{"conclusion": "FAILURE"}], [{"state": "PENDING"}], [], None):

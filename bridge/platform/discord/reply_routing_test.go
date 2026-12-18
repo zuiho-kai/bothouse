@@ -32,7 +32,7 @@ func TestReplyRouting_OtherBotDoesNotTriggerMain(t *testing.T) {
 					Author: &discordgo.User{ID: "human"}, Timestamp: time.Now(),
 					Type: discordgo.MessageTypeReply, Content: "继续修复这个问题",
 					MessageReference:  &discordgo.MessageReference{MessageID: "original"},
-					ReferencedMessage: &discordgo.Message{Author: &discordgo.User{ID: "200", Bot: true}, Content: "测试回答"},
+					ReferencedMessage: &discordgo.Message{ID: "original", ChannelID: "channel", Author: &discordgo.User{ID: "200", Bot: true}, Content: "测试回答"},
 				}}
 				if ping {
 					m.Mentions = []*discordgo.User{{ID: "200", Bot: true}}
@@ -47,6 +47,12 @@ func TestReplyRouting_OtherBotDoesNotTriggerMain(t *testing.T) {
 				}
 				if id == "200" && len(delivered) == 1 && !delivered[0].Mentioned {
 					t.Error("reply recipient must be addressed even with ping off")
+				}
+				if len(delivered) == 1 {
+					ref := delivered[0].Reference
+					if ref == nil || ref.OwnMessageURL != "https://discord.com/channels/guild/channel/original" || ref.Short != "" {
+						t.Fatal("lost the native self-reference or changed routing evidence")
+					}
 				}
 			}
 		})

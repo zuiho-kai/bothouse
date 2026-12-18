@@ -48,6 +48,14 @@ jobs:
           path: .policy
           persist-credentials: false
       - run: node --test .github/ci/*.test.cjs
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: github.event_name == 'pull_request'
+        with:
+          go-version-file: bridge/go.mod
+          cache-dependency-path: bridge/go.sum
+      - name: Compare isolated final prompts and check continuity
+        if: github.event_name == 'pull_request'
+        run: bash .github/ci/context-envelope.sh
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         id: paths
         with:
@@ -168,6 +176,11 @@ jobs:
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/hooks/test_codemap_fill.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      # public text keeps out the user's words; configurable report rules (#3169)
+      - run: python3 -I contrib/hooks/test_public_text_guard.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/hooks/test_rule_check.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       # dsh/scripts: the web host restart writes ~/.bothouse/dsh-web.json back (a stale pid/token
       # there is what made the panel answer 503); it runs on macOS with ps/lsof, so its own tests
       # use a fake host and skip on runners without them.
@@ -178,12 +191,16 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python3 -I ../.github/release-check/test_dashboard_build.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      # release gate: maintainer-machine capabilities are in the repo or registered as local-only (#3169)
+      - run: python3 -I ../.github/release-check/test_local_capabilities.py
+        if: ${{ !cancelled() }}
       - run: python3 -I contrib/wiki/test_rolewiki.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_claude_model.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_block_contract.py
       - run: python3 -I contrib/wiki/llmwiki/test_night_robust.py
+      - run: python3 -I contrib/wiki/llmwiki/test_manuals.py
       - run: python3 -I contrib/wiki/llmwiki/test_manuals_sweep.py
       - run: python3 -I contrib/wiki/llmwiki/test_consolidate_pinned.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
@@ -242,7 +259,9 @@ jobs:
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
           python3 -I contrib/lead/test_th.py
+          python3 -I contrib/lead/test_dispatch.py
           python3 -I contrib/lead/test_source.py
+          python3 -I contrib/lead/test_merge_gate.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
           python3 -I contrib/hooks/test_delivery_check.py

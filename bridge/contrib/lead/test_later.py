@@ -19,9 +19,11 @@ class LaterTest(unittest.TestCase):
     def rows(self):
         return [json.loads(l) for l in (self.tmp / "board" / "board.jsonl").read_text().splitlines()]
 
-    def fake_cc(self, code):
+    def fake_cc(self, code, error=''):
         self.cc.write_text(f"#!{sys.executable}\nimport json,os,sys\n"
-                           f"open(os.environ['CALLS'],'a').write(json.dumps({{'cc': sys.argv[1:]}})+'\\n')\nsys.exit({code})\n")
+                           f"open(os.environ['CALLS'],'a').write(json.dumps({{'cc': sys.argv[1:]}})+'\\n')\n"
+                           f"if '--prompt' in sys.argv and {error!r}:\n"
+                           f"    print({error!r},file=sys.stderr)\n    sys.exit(1)\nsys.exit({code})\n")
         self.cc.chmod(0o755)
 
     def later(self, *args):
@@ -45,8 +47,7 @@ class LaterTest(unittest.TestCase):
         self.assertIn("任务板 #1", r.stdout)
         argv = [c["cc"] for c in self.calls_() if c["cc"][:2] == ["timer", "add"]][0]
         self.assertEqual(argv[:7], ["timer", "add", "-p", "p", "-s", "test:1", "--delay"])
-        # 到点提醒写短名和这次回来做什么，不重复整条事情（#2231）
-        self.assertEqual(argv[argv.index("--desc") + 1], "到点回来看 #1 修登录页：看 CI")
+        self.assertEqual(argv[argv.index("--desc") + 1], "到点回来看 #1")
         self.assertIn("看 CI", argv[argv.index("--exec") + 1])  # 到点先由 later-fire 看动静（#2470）
         self.assertIn("--silent", argv)
         rows = self.rows()
@@ -101,13 +102,13 @@ class LaterTest(unittest.TestCase):
         self.assertEqual(self.later("1", "10m", "看 CI").returncode, 0)
         return [c["cc"] for c in self.calls_() if c["cc"][:2] == ["timer", "add"]][-1][-1]
 
-    def fire(self, cmd, shift=0):
+    def fire(self, cmd, shift=0, expected=0):
         # 模拟到点：把起算时刻往前挪 shift 秒，等于过了这么久
         import re
         cmd = re.sub(r" (\d{9,}) ", lambda m: f" {int(m.group(1)) - shift} ", cmd, count=1)
         self.calls.unlink(missing_ok=True)
         r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, expected, r.stderr)
         return r, [c["cc"] for c in self.calls_() if c["cc"][:2] == ["timer", "add"]]
 
     def test_fire_quiet_wakes_with_original_prompt(self):
@@ -116,6 +117,55 @@ class LaterTest(unittest.TestCase):
         self.assertEqual(r.stdout, "")
         self.assertEqual(len(adds), 1)
         self.assertIn("【later 到点】任务板 #1：看 CI", adds[0][adds[0].index("--prompt") + 1])
+        self.assertIn('--silent', adds[0])
+        self.assertNotIn('看 CI', adds[0][adds[0].index('--desc') + 1])
+
+    def test_rate_limit_defers_once_and_reports_failure(self):
+        cmd = self.fire_cmd()
+        self.fake_cc(0, 'Error: anti-spin guard: private details')
+        result, adds = self.fire(cmd, shift=600)
+        self.assertEqual((result.stdout, result.stderr), ('', ''))
+        self.assertEqual(len(adds), 2)
+        self.assertEqual(adds[1][adds[1].index('--delay') + 1], '600s')
+        self.assertIn('next', self.rows()[0])
+        retry = adds[1][adds[1].index('--exec') + 1]
+        result, adds = self.fire(retry, expected=75)
+        self.assertEqual(len(adds), 1)
+        self.assertNotIn('next', self.rows()[0])
+        self.assertNotIn('private details', result.stderr)
+
+    def nearby_timer(self, cmd):
+        jobs = Path(self.env['GATE_SETUP_DIR']) / 'timers' / 'jobs.json'
+        jobs.parent.mkdir(parents=True, exist_ok=True)
+        jobs.write_text(json.dumps([{'id': 'second', 'session_key': 'test:1', 'project': 'p',
+                                    'scheduled_at': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(time.time()+120)),
+                                    'exec': cmd}]))
+
+    def test_merge_same_check_once(self):
+        cmd = self.fire_cmd()
+        self.nearby_timer(cmd)
+        _, adds = self.fire(cmd, shift=600)
+        self.assertEqual(len(adds), 1)
+        self.assertEqual(adds[0][-1].count('看 CI'), 1)
+        self.assertEqual(self.calls_()[-1]['cc'], ['timer', 'del', 'second'])
+
+    def test_failed_merge_leaves_other_timer_intact(self):
+        cmd = self.fire_cmd()
+        self.nearby_timer(cmd.replace('看 CI', '看构建'))
+        self.fake_cc(0, 'Error: internal details')
+        result, adds = self.fire(cmd, shift=600, expected=1)
+        self.assertEqual(len(adds), 1)
+        self.assertIn('一起看完', adds[0][-1])
+        self.assertFalse(any(call['cc'][:2] == ['timer', 'del'] for call in self.calls_()))
+        self.assertNotIn('internal details', result.stderr)
+
+    def test_fire_after_user_pause_does_not_wake(self):
+        cmd = self.fire_cmd()
+        item = self.rows()[0]
+        item['user_paused'] = True
+        (self.tmp / 'board' / 'board.jsonl').write_text(json.dumps(item) + '\n')
+        _, adds = self.fire(cmd, shift=600)
+        self.assertEqual(adds, [])
 
     def test_fire_after_handback_does_not_wake(self):
         cmd = self.fire_cmd()

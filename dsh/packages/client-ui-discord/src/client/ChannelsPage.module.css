@@ -175,6 +175,20 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.firstTask {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin: 24px 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.firstTask strong {
+  color: var(--dsw-alias-label-primary);
+  font-size: 20px;
+  line-height: 1.4;
+}
+
 .empty {
   padding: 24px 16px;
   color: var(--dsw-alias-label-tertiary);

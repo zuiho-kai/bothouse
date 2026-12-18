@@ -184,20 +184,6 @@ func waitPosts(t *testing.T, rest *guildREST, id string, n int, within time.Dura
 	return rest.postsTo(id)
 }
 
-// stopBotBursts stops the 4s bot-burst timers a test left on p (holdBotMessage). A test that
-// feeds a bot message with no session must stop them, or the timer fires in a later, longer
-// test of this package and dereferences that nil session (found by the watch tests below).
-func stopBotBursts(p *Platform) {
-	p.botBurstMu.Lock()
-	defer p.botBurstMu.Unlock()
-	for k, b := range p.botBursts {
-		if b.timer != nil {
-			b.timer.Stop()
-		}
-		delete(p.botBursts, k)
-	}
-}
-
 // Create 「工作区1」 beside the chat channel on Discord, claim it with the watch on, and at the
 // check time (shortened to 1s by BOTHOUSE_WATCH_TEST_SECONDS, as the runbook does) the watch, without
 // reading the workspace's Discord history (#699 E), nudges, resumes once, then parks if there is still no
