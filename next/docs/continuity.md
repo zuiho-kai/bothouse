@@ -49,7 +49,7 @@ flowchart LR
 ## 阶段 3 · 迁入角色，核对实际交付
 
 - 在「共居空间 → 添加角色」选择旧版向导生成的 Markdown 人设副本。本机预览可取消，保存时只带表单里的字段。原账号、权限、模型、知识和在途任务都留在旧版。见[迁移和回退](transition.md)。
-- 智能提议不再让模型改写目标。后台收到原话。普通回复标明本轮未派工，网页可拿原话补交。手动和智能入口都会提示纯文本模型无法操作本机文件或运行测试。单句提醒仍可直接创建，带第二个分句的表达留在聊天里。多句提醒请用 `/提醒 15分钟 关窗，检查阳台。`。
+- 智能提议不再让模型改写目标。后台收到原话。普通回复标明本轮未派工，网页可拿原话补交。手动和智能入口都会提示纯文本模型无法操作本机文件或运行测试。多句提醒请用 `/提醒 15分钟 关窗，检查阳台。`。单句提醒的确认行为见阶段 5。
 - 独立重放同一批 12 条自然语言。基线创建 2 个个人任务、7 群，共发出 22 次模型请求。新版默认只发出 12 次前台请求，未自动派工。受控模型另提议 7 次，确认前零派工，确认后 3 个个人任务、4 群，共 12 次执行。两种语序均交给指定作者，重复确认未新增任务。这组对照只验证路由。
 - 真实本机双模型示例里，Qwen 给出时间，MiniCPM 把整段通知当地点返回。在 Chrome 中退回，刷新仍为已退回，派发维持 2 / 2。默认简报仅含状态、次数和编号。实际答案仍需核对。启动入口为 `node next/local-ai.mjs --duo --tour --port 0 --open`，首次下载见[本机模型说明](../LOCAL-AI.md)。
 - Ubuntu 回归中 Discord 曾先收到结果后收到编号。人为延迟第一条发送，复现后让答复和回执共用同一私聊的发送顺序。运行 `node --test next/test/discord*.test.mjs next/test/telegram*.test.mjs next/test/feishu*.test.mjs next/test/im*.test.mjs`。运行 `node next/examples/file-review.mjs` 可验证只改一字时复核端拒收。演练使用真实文件、固定检查和两个本机进程，模型回复为模拟。
@@ -61,3 +61,10 @@ flowchart LR
 - Ubuntu Chrome 发现从任务对话框切换到下一份回执时，旧窗口可能清掉新地址。按相同操作复现后，让关闭事件只清理本任务地址。重放 `node --test --test-concurrency=1 next/test/group-link-browser.cjs next/test/task-navigation-browser.cjs next/test/workflow-browser.cjs`。
 - [真实本机模型验收](../benchmark/delegation.md)分开统计提议、派发、回执和内容。32 条里确认前均未派工，15 次确认有 10 份完整回执。交付质量仍差，增加提示也没减少误提议。保留显式入口，智能接单按连接自选。不要用一次回执替代人工判断。
 - 旧版 Go 桥在 Windows 独立全量跑了 53 包，26 包通过、19 包失败、8 包无测试，含 2 包超时。补齐工具与调整路径只解释了部分失败。桥代码与起点相同。本阶段只在独立 Next 预览验收，不能据此替换原有真实频道。
+
+## 阶段 5 · 改对单，留下逐版验收
+
+- 先派 A 和 B，让 B 先结束。此时“取消刚才的任务”曾误伤 A。现在按最近一条指向的任务、入口和版本核对，不能确定时要求指定编号。默认自然语言新提醒、改口需先核对预览。明确的 `/提醒`、`/改口` 和 `/取消` 仍直接操作。超期、已结束或已换版的提议不会创建新任务。
+- 独立模拟 QQ 对 `b42e39ad` 重放 88 次。两种接单模式下都没复现误改、误取消或过期执行。4 种表述仍会在两种模式下各误提议一次，包括不带标点的翻译请求。不会直接执行。用 `node --test next/test/delegation.test.mjs next/test/revisions.test.mjs next/test/reminders.test.mjs` 重放核心反例。
+- 一名执行者也能验收。在 Chrome 里退回漏项的 60 元报销单，手动补交才产生第二次派发。核对 140 元后通过，旧页面判定被拒。重启后两版说明都在，记忆未改变。此处使用受控模型。独立的[迁入演练](transition.md)使用真实本机命令，晓树查到茶单第 3 行，只收到一份含两款茶的回执。重启后能看到通过依据。
+- Windows 临时端口曾抽到浏览器禁止访问的 4045，服务可监听但页面打不开。自动选号现在跳过受限端口，固定端口报错时保留原选择。运行 `node --test next/test/preview-port.test.mjs`。安装 Playwright 和 Chrome 后运行 `node --test --test-concurrency=1 next/test/transition-journey-browser.cjs next/test/personal-verdict-browser.cjs`。
