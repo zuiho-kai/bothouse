@@ -151,8 +151,13 @@ export function createHome(db, now = Date.now) {
       if (ref) row.task = { id: ref[1], revision: Number(ref[2]) }
       const evidence = JSON.parse(row.evidence)
       row.evidence = evidence.filter(item => item.key)
-      const context = evidence.find(item=>item.trace || item.group)
+      const context = evidence.find(item=>item.trace || item.group || item.engine)
       if (context) Object.assign(row,context)
+      // Older reuse traces held the engine that produced the previous answer.
+      if (row.trace?.engine) {
+        if (row.trace.mode === 'model') row.engine = row.trace.engine
+        else delete row.trace.engine
+      }
       const docs = evidence.filter(item => item.docId)
       if (docs.length) row.documents = docs
       return row
@@ -231,7 +236,7 @@ export function createHome(db, now = Date.now) {
         budget -= Buffer.byteLength(prompt) + Buffer.byteLength(reply)
         if (budget < 0) break
         history.unshift({ role: 'user', content: prompt },
-          { role: 'assistant', content: reply, evidence: JSON.parse(evidence) })
+          { role: 'assistant', content: reply, evidence: JSON.parse(evidence).filter(item => item.key) })
       }
       return history
     },

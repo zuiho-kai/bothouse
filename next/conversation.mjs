@@ -45,18 +45,19 @@ export function createConversation({ home, memory, work, lookup, library, forum,
     const priorTopic = localTopics.get(thread)
     localTopics.delete(thread)
     let used = [], trace, group
-    const answer = (reply, context = false, sources = []) => {
+    const answer = (reply, { context = false, sources = [], engine } = {}) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
       sources.forEach(({ id, line, updatedAt, source }, index) => {
         if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
       })
       if (trace || group) evidence.push({trace,group})
+      else if (engine) evidence.push({engine})
       home.say(owner, role, 'assistant', reply, { channel, context, evidence, ref: 'reply:' + message })
       return reply
     }
 
     try {
-      if (direct) return answer(await generate(model, { text, signal }))
+      if (direct) return answer(await generate(model, { text, signal }), { engine })
       const rewrite = transforming.test(text)
       if (!rewrite && !text.startsWith('/')) {
         const routed = await hive.speak(owner,role,text,source)
@@ -125,7 +126,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         if (items.some(item=>item.source==='forum' && !forum.isCurrent(owner,item)))
           return answer('刚才引用的论坛结论已更新或过期。我已丢弃旧回答，请重新查询。')
         if (signature) localTopics.set(thread,{...focus,signature,result})
-        trace = {label,mode:!items.length?'miss':reuse?'reuse':sent?'model':'local',engine:sent?engine:undefined,
+        trace = {label,mode:!items.length?'miss':reuse?'reuse':sent?'model':'local',engine:sent && !reuse?engine:undefined,
           pieces:items.map((item,i)=>({...item,index:i,sent:!!(sent && !reuse),
             cited:!!(sent && result.includes('['+(i+1)+']'))}))}
         // A private agreement is a distinct source. Never re-inject an old value
@@ -138,7 +139,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         const extra = used.length ? '\n\n另有个人约定，请对照核实。\n' +
           used.map(f=>f.key + ' · ' + f.value + '（v' + f.version + '）').join('\n') : ''
         const references = items.length ? '\n\n' + label + '\n' + citations(items) : ''
-        return answer(result + extra + references, false, items)
+        return answer(result + extra + references, { sources: items })
       }
 
       const explicit = text.startsWith('/查 ')
@@ -179,7 +180,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       if (used.length) trace = {mode:'model',engine,pieces:used.map(f=>({
         source:'fact',fact:f.key,version:f.version,sent:facts.includes(f),reused:!facts.includes(f),
       }))}
-      return answer(reply, true)
+      return answer(reply, { context: true, engine })
     } catch (error) {
       if (signal?.aborted) throw error
       return answer(error instanceof UserError ? error.message : '这次没有拿到回复。' + error.message)
