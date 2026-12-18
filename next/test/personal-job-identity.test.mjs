@@ -72,7 +72,7 @@ test('one collaboration update identifies each computer and the lead returns the
   app.start()
   t.after(async()=>{ await app.stop(); db.close() })
   const chat = text => app.handle('me','chat',{role:'gpt',text})
-  const notices = () => app.state('me','gpt').messages.filter(m=>m.from==='notice').map(m=>m.text)
+  const notices = () => app.state('me','gpt').messages.filter(m=>m.from==='notice')
   const worker = (device,op,body={}) => app.accept({owner:'me',device},op,body)
   await chat('/协作 desk/codex+office/codex 核对车次')
   const parts = Object.keys(devices).map(device=>({device,job:worker(device,'claim').job}))
@@ -83,12 +83,21 @@ test('one collaboration update identifies each computer and the lead returns the
   }
   assert.equal(notices().length,1)
   for (const {device,job} of parts) {
-    assert.ok(notices()[0].includes('codex（'+device+'） #'+job.id.slice(0,8)))
+    assert.ok(notices()[0].text.includes('codex（'+device+'） #'+job.id.slice(0,8)))
     assert.ok(worker(device,'finish',{...job,result:'时间一致'}).accepted)
   }
-  assert.match(notices()[1],/codex（desk） 正在汇总/)
+  const handoff = notices()[1]
+  assert.match(handoff.text,/已收到 2 份回复.*汇总已排队.*codex（desk）.*接单/)
+  assert.equal(app.state('me','gpt').jobs.find(j=>j.id===handoff.task.id).status,'queued')
   const lead = worker('desk','claim').job
+  assert.deepEqual(handoff.task,{id:lead.id,revision:lead.revision})
+  for (let i=0;i<3;i++) {
+    now+=20000
+    t.mock.timers.tick(1000)
+    assert.ok(worker('desk','heartbeat',lead).accepted)
+  }
+  assert.match(notices()[2].text,/接单已满 1 分钟/)
   assert.ok(worker('desk','finish',{...lead,result:'九点出发'}).accepted)
-  assert.ok(notices()[2].startsWith('codex（desk） #'+lead.id.slice(0,8)+' 汇总了 2 份结果'))
-  assert.equal(notices().length,3)
+  assert.ok(notices()[3].text.startsWith('codex（desk） #'+lead.id.slice(0,8)+' 汇总了 2 份结果'))
+  assert.deepEqual(notices().slice(1).map(m=>m.task),[handoff.task,handoff.task,handoff.task])
 })

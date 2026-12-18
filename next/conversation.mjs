@@ -1,7 +1,7 @@
 import { field, UserError } from './input.mjs'
 import { compactFactHistory, pendingFacts, mentionsKey, mentionsValue } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
-import { workCommand } from './work/commands.mjs'
+import { progressQuestion, workCommand } from './work/commands.mjs'
 import { hiveProgress } from './unified-status.mjs'
 import { citations, refersToReply, transforming } from './knowledge/lookup.mjs'
 
@@ -44,13 +44,13 @@ export function createConversation({ home, memory, work, lookup, library, forum,
     const thread = JSON.stringify([owner, role])
     const priorTopic = localTopics.get(thread)
     localTopics.delete(thread)
-    let used = [], trace, group
+    let used = [], trace, group, task
     const answer = (reply, { context = false, sources = [], engine } = {}) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
       sources.forEach(({ id, line, updatedAt, source }, index) => {
         if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
       })
-      if (trace || group) evidence.push({trace,group})
+      if (trace || group || task) evidence.push({trace,group,task})
       else if (engine) evidence.push({engine})
       home.say(owner, role, 'assistant', reply, { channel, context, evidence, ref: 'reply:' + message })
       return reply
@@ -59,16 +59,22 @@ export function createConversation({ home, memory, work, lookup, library, forum,
     try {
       if (direct) return answer(await generate(model, { text, signal }), { engine })
       const rewrite = transforming.test(text)
+      const question = progressQuestion(text)
+      const assignments = question ? hiveProgress(hive.snapshot(owner,'hive')) : ''
+      const stop = /^(?:先)?别继续了[。！!]?$/u.test(text)
       if (!rewrite && !text.startsWith('/')) {
-        const routed = await hive.speak(owner,role,text,source)
+        const query = stop ? '暂停' : question==='done' && !assignments ? '有结果了吗？' : text
+        const routed = await hive.speak(owner,role,query,source)
         if (routed) {
           group = routed.groupId
           return answer(routed.reply)
         }
       }
-      const assignments = text==='/进度' ? hiveProgress(hive.snapshot(owner,'hive')) : ''
-      const task = workCommand(work, { owner, role, source, text, assignments }, now)
-      if (task) return answer(task)
+      const response = workCommand(work, { owner, role, source, text, assignments, stop,
+        previous:()=>home.messages(owner,role).filter(m=>m.id<message && m.from!=='notice').slice(-2),
+        onTask:({id,revision})=>{ task={id,revision} },
+      }, now)
+      if (response) return answer(response)
 
       const intent = editFromText(text, () => home.lastKeys(owner, role, { immediate: true }), key=>memory.get(owner,role,key))
       if (intent?.forget) return answer(forget(owner, role, intent.forget) ? '已经移除这条约定。' : '没找到这条约定。')

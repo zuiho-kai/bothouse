@@ -147,11 +147,11 @@ export function createHome(db, now = Date.now) {
       ? db.prepare('SELECT id FROM residents WHERE owner=?').all(owner).flatMap(({ id }) => byRole.all(owner, id))
       : byRole.all(owner, role)
     return rows.map(({ receipt, ...row }) => {
-      const ref = receipt?.match(/^(?:receipt|waiting|progress):(.+):(\d+)$/)
+      const ref = receipt?.match(/^(?:receipt|waiting|progress|handoff):(.+):(\d+)$/)
       if (ref) row.task = { id: ref[1], revision: Number(ref[2]) }
       const evidence = JSON.parse(row.evidence)
       row.evidence = evidence.filter(item => item.key)
-      const context = evidence.find(item=>item.trace || item.group || item.engine)
+      const context = evidence.find(item=>item.trace || item.group || item.task || item.engine)
       if (context) Object.assign(row,context)
       // Older reuse traces held the engine that produced the previous answer.
       if (row.trace?.engine) {

@@ -24,15 +24,27 @@ export const instructions = [
   '/忘记 主题  移除约定',
 ].join('\n')
 
+export function progressQuestion(text) {
+  if (text === '/进度' || /^(任务进度|进度呢|后台怎么样了|刚才的任务怎么样了|查一下进度|现在进度如何)[？?]?$/.test(text)) return 'status'
+  if (/^(?:任务)?做完了吗[？?]?$/u.test(text)) return 'done'
+  if (/^(?:现在)?做到哪了[？?]?$/u.test(text)) return 'where'
+  if (/^什么时候能好[？?]?$/u.test(text)) return 'eta'
+}
+
 // Only explicit reminders can create a job without a slash command.
-export function workCommand(work, { owner, role, source, text, assignments }, now) {
+export function workCommand(work, { owner, role, source, text, assignments, previous, onTask, stop }, now) {
   if (text === '/帮助') return instructions
   const progress = jobs => jobs.map(j =>
     [j.id.slice(0, 8), statusText(j), work.modelLabel(j), j.title].filter(Boolean).join(' · ')).join('\n')
-  if (text === '/进度' || /^(任务进度|进度呢|后台怎么样了|刚才的任务怎么样了|任务做完了吗|查一下进度|做完了吗|现在进度如何)[？?]?$/.test(text)) {
-    const jobs = progress(work.list(owner, 6))
-    if (assignments) return jobs ? assignments + '\n\n后台任务\n' + jobs : assignments
-    return jobs || '目前没有委托。'
+  const question = progressQuestion(text)
+  if (question) {
+    const recent = work.list(owner, 6)
+    if ((question==='eta' || question==='where') && !assignments &&
+        !recent.some(j=>j.kind!=='reminder' && ['running','queued'].includes(j.status))) return
+    const jobs = progress(recent)
+    const status = assignments && jobs ? assignments + '\n\n后台任务\n' + jobs : assignments || jobs
+    if (question==='eta') return status + '\n目前无法预计完成时间。'
+    return status || '目前没有委托。'
   }
   const result = job => ['done', 'failed', 'interrupted'].includes(job.status) ? work.receipt(job) : statusText(job)
   if (/^(?:刚才的?)?(?:后台)?(?:任务|委托)的?(?:结果|回执)(?:呢|是什么|出来了吗)?[？?。]?$/u.test(text)) {
@@ -59,26 +71,46 @@ export function workCommand(work, { owner, role, source, text, assignments }, no
     }
     const updated = work.change(owner, job.id, 'revise', patch)
     if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
+    onTask?.(updated)
     return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
   }
-  const branch = text.match(/^(?:请|把|请把)?(?:测试(?:的?分支)?|分支)(?:换成|改成|改为|改用)\s*([\w][\w.\/-]*)\s*(?:分支)?[。！!]?$/u)
-  if (branch) {
-    // Replace one named operand in one live brief. Never synthesize an
-    // executable command or change the selected device, model or recipients.
-    const targets = work.activeTargets(owner,role,'model')
-    if (!targets.length) return '没有找到进行中的模型任务，未修改测试分支。'
-    if (targets.length>1) return '有多项模型任务，请用 /改口 指定编号和完整要求。\n' +
-      targets.map(j=>j.id.slice(0,8) + ' · ' + j.title).join('\n')
-    const job = work.get(owner,targets[0].id)
+  function changeBranch(job, name) {
     const brief = job.input.text
     // Only the direct object of an affirmative test request is editable. A
     // branch mentioned later can be a restriction, e.g. “禁止修改 main 分支”.
     const target = brief.match(/^(?:请?(?:帮我)?\s*)(?:在[\p{L}\p{N} ._-]{1,36}上\s*)?测试\s*([\w][\w.\/-]*)\s*分支(?=$|[，,。；;！!])/du)
     if (job.source.round || job.source.group || job.source.references || !target || brief.split('分支').length!==2)
       return '无法确定唯一的测试分支，原任务未修改。可在后台任务中查看并调整完整要求。'
-    if (branch[1]===target[1]) return '当前测试已指定 ' + target[1] + ' 分支，未重复安排。'
+    if (name===target[1]) {
+      onTask?.(job)
+      return '当前测试已指定 ' + name + ' 分支，未重复安排。'
+    }
     const [from,to] = target.indices[1]
-    return change(job,'/改口',brief.slice(0,from) + branch[1] + brief.slice(to))
+    return change(job,'/改口',brief.slice(0,from) + name + brief.slice(to))
+  }
+  const bare = text.match(/^换成\s*([\w][\w.\/-]*)\s*(?:分支)?[。！!]?$/u)
+  if (stop || bare) {
+    const [request, reply] = previous?.() ?? []
+    const ref = reply?.task
+    // A split request never identifies a single part, even after the other
+    // workers have replied. The last active part may still be a different job.
+    if (!ref && (request?.channel==='direct' || !/^\/协作\s/u.test(request?.text))) return
+    const cmd = stop ? '/取消' : '/改口'
+    const clarify = '未改动任何任务。请查看 /进度 并用 ' + cmd + ' 指定编号。'
+    const targets = work.activeTargets(owner,role,null)
+    if (targets.length !== 1 || targets[0].id !== ref?.id) return clarify
+    const job = work.get(owner,ref.id)
+    if (job.revision !== ref.revision || job.kind !== 'model' || job.source.group || job.source.round || job.source.references)
+      return clarify
+    return stop ? change(job,cmd) : changeBranch(job,bare[1])
+  }
+  const branch = text.match(/^(?:请|把|请把)?(?:测试(?:的?分支)?|分支)(?:换成|改成|改为|改用)\s*([\w][\w.\/-]*)\s*(?:分支)?[。！!]?$/u)
+  if (branch) {
+    const targets = work.activeTargets(owner,role,'model')
+    if (!targets.length) return '没有找到进行中的模型任务，未修改测试分支。'
+    if (targets.length>1) return '有多项模型任务，请用 /改口 指定编号和完整要求。\n' +
+      targets.map(j=>j.id.slice(0,8) + ' · ' + j.title).join('\n')
+    return changeBranch(work.get(owner,targets[0].id),branch[1])
   }
   const cancel = text.match(/^请?取消(?:刚才的?|这条|这个|上一个)([\p{L}\p{N} ]{0,64}?)(提醒|任务)[。！!]?$/u)
   const edit = text.match(/^把?刚才的(提醒|任务)改[成为]\s*(.+)$/u)
@@ -94,6 +126,11 @@ export function workCommand(work, { owner, role, source, text, assignments }, no
     if (!matches.length) return '没有找到匹配的' + target + '，未改动其他任务。输入 /进度 可查看任务编号。'
     if (matches.length > 1) return '有多项' + target + '，请用 ' + command + ' 指定编号。\n' +
       matches.map(j => j.id.slice(0, 8) + ' · ' + j.title).join('\n')
+    const name = edit?.[1]==='任务' && correction.match(/^([\w][\w.\/-]*)\s*(?:分支)?[。！!]?$/u)
+    if (name && matches[0].kind==='model') {
+      const job = work.get(owner,matches[0].id)
+      if (job.input.text.includes('分支')) return changeBranch(job,name[1])
+    }
     return change(matches[0], command, correction, revisedTime)
   }
   const reminder = parseReminder(text, now)
@@ -122,5 +159,6 @@ export function workCommand(work, { owner, role, source, text, assignments }, no
   if (!request) return
   const job = work.submit(owner, role, request, source)
   if (cmd === '/协作') return '已分给两位模型，完成后由 ' + request.lead + ' 汇总。输入 /进度 可查看分工。'
+  if (cmd === '/后台') onTask?.(job)
   return '记下了，' + job.title + '。有结果我会在这里告诉你。编号 ' + job.id.slice(0, 8)
 }

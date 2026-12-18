@@ -69,7 +69,8 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
           const { id, title, source } = summary
           const task = queue.create(owner, { ...request, role, id, title, source })
           const lead = modelLabel(task) || task.model
-          deliver(job, '各项回复已返回，待核实。' + lead + ' 正在汇总。各项原始结果可在委托中查看。')
+          deliver(task, '已收到 ' + source.references.length + ' 份回复，待核实。汇总已排队，等待 ' +
+            lead + ' 接单。编号 ' + task.id.slice(0,8) + '。各项原始结果可在委托中查看。', 'handoff')
           if (request.device === 'local') setImmediate(() => pump(owner))
         } catch (error) {
           if (!(error instanceof UserError)) throw error
