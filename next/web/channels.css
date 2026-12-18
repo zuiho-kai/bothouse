@@ -1,0 +1,83 @@
+.channel-icon{width:1em;height:1em;stroke:none;color:var(--accent)}
+.channel-page{
+  --edge:18px;
+  margin:auto;width:min(100%,1000px);padding:clamp(28px,5.5vh,72px) clamp(24px,4vw,64px) 24px;
+  color:var(--ink);container-type:inline-size;
+}
+.channel-page header,.channel-page footer,.channel-name h2,.channel-roles{
+  display:flex;align-items:center;gap:10px
+}
+.channel-page header{justify-content:space-between;gap:4px}
+.channel-page h1{font-size:clamp(23px,3vw,31px);letter-spacing:-.04em}
+.channel-page p{color:var(--muted);line-height:1.7;overflow-wrap:anywhere}
+.channel-page>p{margin-top:7px}
+.channel-page button{font-size:13px;min-height:40px}
+.channel-page header button,.channel-page footer button{color:var(--accent)}
+.channel-page button svg{width:16px;height:16px}
+.channel-list{margin-top:28px;border-block:1px solid var(--line)}
+.channel-row{
+  display:grid;grid-template-columns:58px minmax(0,1fr) minmax(0,.85fr) 122px;
+  align-items:center;gap:16px;padding:clamp(14px,calc(4vh - 16px),22px) 8px
+}
+.channel-row+.channel-row{border-top:1px solid var(--border)}
+.channel-row>.channel-icon{
+  width:54px;height:54px;padding:7px;background:var(--soft);border-radius:var(--edge)
+}
+.channel-row:first-child>.channel-icon{background:var(--light)}
+.channel-name h2{font-size:17px;letter-spacing:-.02em;flex-wrap:wrap;row-gap:4px}
+.channel-name h2 small{font-size:12px;color:var(--muted);font-weight:500;letter-spacing:0}
+.channel-name h2 small.mapped{color:var(--accent)}
+.channel-name p{font-size:13px;margin-top:4px}
+.channel-roles{gap:6px;justify-content:end;flex-wrap:wrap}
+.channel-chat{
+  gap:8px;border-radius:30px;padding:5px 10px 5px 5px;background:var(--soft);
+  border:1px solid transparent;max-width:100%
+}
+.channel-chat:hover,.channel-page .channel-entry:hover{color:var(--accent);background:var(--light)}
+.channel-chat img.avatar{width:27px;height:27px}
+.channel-chat span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.channel-chat svg{color:var(--muted)}
+.channel-page .channel-entry{
+  flex-direction:row-reverse;justify-self:end;color:var(--ink);padding:7px 11px;
+  border:1px solid var(--border);border-radius:calc(var(--edge)*.6);background:var(--paper)
+}
+.channel-entry svg{color:var(--muted)}
+.channel-page footer{
+  gap:12px;background:var(--soft);border-radius:var(--edge);margin-top:24px;padding:15px 18px
+}
+.channel-page footer p{font-size:13px}
+.channel-page footer>svg{color:var(--accent)}
+.channel-page footer button{margin-left:auto}
+.channel-steps{margin:0;padding:0 0 0 20px;font-size:13px;line-height:1.65;color:var(--muted)}
+.channel-steps li+li{margin-top:8px}
+.channel-steps li::marker{font-weight:600;color:var(--accent)}
+.channel-launch{font:13px/1.5 Consolas,monospace;color:var(--accent);user-select:all}
+#fields .channel-code{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;max-height:240px}
+[data-skin=signal] .channel-page{--edge:6px}
+[data-skin=signal] .channel-chat{border-radius:6px}
+[data-skin=plain] .channel-page{--edge:10px}
+[data-skin=plain] .channel-row>.channel-icon{background:transparent}
+@container(max-width:620px){
+  .channel-row{grid-template-columns:44px minmax(0,1fr) auto;gap:8px 12px;padding:18px 0}
+  .channel-row>.channel-icon{width:44px;height:44px;padding:6px}
+  .channel-page .channel-entry{grid-column:3;grid-row:1}
+  .channel-roles{grid-column:2/-1;grid-row:2;justify-content:start;max-width:100%}
+  .channel-roles:empty{display:none}
+  .channel-page footer{display:grid;grid-template-columns:auto minmax(0,1fr);row-gap:4px}
+  .channel-page footer>svg{align-self:start;margin-top:3px}
+  .channel-page footer button{margin:0;grid-column:2;justify-self:start;padding-inline:0}
+}
+@container(max-width:425px){
+  .channel-page header button{padding-inline:4px}
+  .channel-row{column-gap:10px}
+  .channel-name h2{font-size:16px;gap:4px 8px}
+  .channel-name p{text-wrap:pretty}
+  .channel-page .channel-entry{font-size:12px;padding:7px 9px}
+  .channel-entry svg{display:none}
+  .channel-page>p,.channel-name p{font-size:13px}
+  .channel-list{margin-top:20px}
+  .channel-page .channel-row{padding-block:15px}
+  .channel-page .channel-chat,.channel-page .channel-entry{min-height:44px}
+  .channel-page h1{letter-spacing:-.02em}
+}
+@media(max-width:480px){.channel-page{padding:25px 16px 40px}}
