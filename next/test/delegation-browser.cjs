@@ -51,6 +51,9 @@ test('only a web proposal can be accepted or discarded, independently of the dir
   await page.goto(url+'/#chat/claude')
   await send('example')
   assert.equal(await button(replies,'确认派出').count(),0)
+  await send('Start with the first proposal.')
+  const original = replies.nth(1)
+  assert.equal(await button(original,'确认派出').count(),1)
   for (const accept of [false,true]) {
     const request = accept ? 'Handle the sort in the background.' : 'Make a sorting plan.'
     await model.selectOption({label:'test'})
@@ -62,7 +65,10 @@ test('only a web proposal can be accepted or discarded, independently of the dir
     const code = proposal.trace.code
     const row = replies.last()
     assert.ok((await row.innerText()).includes(goal))
-    assert.match(await row.innerText(),/未派出/)
+    assert.match(proposal.text,/未派工|未派出/)
+    assert.equal(await button(original,'确认派出').count(),0)
+    assert.equal(await button(replies,'确认派出').count(),1)
+    assert.equal(await button(replies,'放弃').count(),1)
     assert.equal(await row.locator('details.proof').count(),0)
     await model.selectOption({label:'test · 直达'})
     await editor.fill(draft)
@@ -86,7 +92,7 @@ test('only a web proposal can be accepted or discarded, independently of the dir
       assert.deepEqual(executed,[])
     }
   }
-  assert.deepEqual(calls,['example','Make a sorting plan.','Handle the sort in the background.'])
+  assert.deepEqual(calls,['example','Start with the first proposal.','Make a sorting plan.','Handle the sort in the background.'])
   await page.reload()
   await replies.last().waitFor()
   assert.equal(await button(replies,'确认派出').count(),0)

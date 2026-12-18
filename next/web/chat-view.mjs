@@ -129,10 +129,17 @@ function messageBody(message, context) {
     }
   }
   if (decision && mode==='proposal' && code) {
+    // A newer web proposal replaces the old one. IM peers sharing this role
+    // can still have separate pending proposals on the same platform.
     const closed = context.state.messages.find(m=>m.id>message.id && m.role===message.role &&
-      m.channel===message.channel && m.from==='assistant' && m.trace?.code===code &&
-      (m.trace.mode==='resolved' || m.trace.mode==='expired'))
-    if (closed) body.append(el('small',closed.trace.mode==='expired'?'提议已过期':'提议已处理'))
+      m.channel===message.channel && m.from==='assistant' && (
+        m.channel==='web' && m.trace?.mode==='proposal' ||
+        m.trace?.code===code && (m.trace.mode==='resolved' || m.trace.mode==='expired')
+      ))
+    if (closed) {
+      const labels = {proposal:'已被新提议替换',resolved:'提议已处理',expired:'提议已过期'}
+      body.append(el('small',labels[closed.trace.mode]))
+    }
     else if (message.channel!=='web') body.append(el('small','请回原私聊确认或放弃。'))
     else {
       const actions = el('div',undefined,'resume-chat controls')
@@ -140,7 +147,7 @@ function messageBody(message, context) {
       const cancel = action('close','放弃',()=>context.send('/放弃 '+code,true,true))
       accept.disabled = cancel.disabled = context.pending.has(message.role)
       actions.append(accept,cancel)
-      body.append(el('small','仅提议 · 未派出'),actions)
+      body.append(actions)
     }
   }
   if (message.trace && !decision) body.append(sources(message,context))
