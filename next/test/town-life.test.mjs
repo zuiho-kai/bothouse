@@ -20,6 +20,75 @@ function house(t) {
   }
 }
 
+test('行程问答区分预计和实际到家时间，跨午夜也不把出发当成归来', t => {
+  const h = house(t)
+  h.say('去旅行')
+  assert.match(h.say('什么时候回来？'), /还有3分钟。/)
+  h.advance(30)
+  const before = h.read()
+  for (const question of ['你几点到家？', '你什么时候回来？', '还有多久回来？', '你回来了吗？', '你在做什么？'])
+    assert.match(h.say(question), /白沙湾.*预计.*2026-12-17 00:01:30.*2分钟30秒/, question)
+  assert.deepEqual(h.read(), before)
+  assert.equal(h.say('什么时候到家？', 'b'), '清风在家里。')
+  h.advance(150)
+  assert.match(h.say('你回来了吗？'), /00:01:30.*到家/)
+  assert.equal(h.read().residents[0].cards.length, 1)
+  h.act('travel')
+  h.advance(15)
+  h.say('回家')
+  assert.match(h.say('你什么时候回来的？'), /00:01:45.*到家/)
+  assert.equal(h.read().residents[0].cards.length, 1)
+})
+
+test('在湖边散步没有收竿计划，散步回家才有到家时刻', t => {
+  const h = house(t)
+  h.read()
+  h.advance(90 + 17 * 3600)
+  assert.match(h.say('你在哪里？'), /湖边.*没有安排/)
+  assert.match(h.say('什么时候能收竿？'), /没有在钓鱼/)
+  assert.equal(h.say('钓什么鱼？'), null)
+  h.advance(4 * 3600)
+  assert.match(h.say('你几点到家的？'), /21:00:00.*到家/)
+})
+
+test('手记按发生顺序讲完同一次小聚，两人都能查到回家时间', t => {
+  const h = house(t)
+  h.act('visit', { partner: 'b' })
+  assert.match(h.say('你在哪里？', 'b'), /和明月喝咖啡.*23:59:30/)
+  h.advance(60)
+  for (const id of ['a','b']) {
+    assert.match(h.say('今天的小镇手记', id), /^23:58:30 .*约了.*\n23:59:30 .*第1次小聚/)
+    assert.match(h.say('你到家了吗？', id), /23:59:30.*到家/)
+  }
+  assert.equal(h.read().journal[0].action, 'meet')
+})
+
+test('问钓到什么跟随这次收竿，卖掉或做饭后只有库存会清空', t => {
+  const h = house(t)
+  h.act('fish')
+  h.advance(4)
+  assert.match(h.say('什么时候能收竿？'), /6秒.*提前收竿/)
+  h.advance(6)
+  assert.match(h.say('钓到了吗？'), /还没收竿.*可以提前收竿/)
+  h.advance(50)
+  const [fish] = h.read().residents[0].fish
+  h.act('sell', { item: fish.name })
+  h.act('cook', { item: fish.name })
+  for (const q of ['钓了几条鱼？','你钓到了什么鱼？','刚才钓到了什么？'])
+    assert.ok(h.say(q).includes('2条' + fish.name), q)
+  assert.match(h.say('鱼篓里有什么？'), /没有/)
+  h.act('fish')
+  assert.match(h.say('钓到了什么鱼？'), /还没收竿/)
+  assert.ok(h.say('上次钓到了什么鱼？').includes('2条' + fish.name))
+  assert.equal(h.read().residents[0].activity.action, 'fish')
+  h.say('提前收竿')
+  assert.match(h.say('钓了几条鱼？'), /空手/)
+  assert.match(h.say('今天钓了几条鱼？'), /2条.*\n.*空手/)
+  h.advance(30)
+  assert.match(h.say('今天钓了几条鱼？'), /今天还没有收竿记录/)
+  assert.match(h.say('上次钓了几条鱼？'), /空手/)
+})
+
 test('刚才回答最近一次实际收获，跨天、吃掉、空竿和其他住户都不会混在一起', t => {
   const h = house(t)
   h.act('plant')
