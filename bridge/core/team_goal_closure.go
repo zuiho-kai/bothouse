@@ -73,6 +73,8 @@ func independentGoalModel(lead *Engine, job *TimerJob, worker string) string {
 		}
 		tiers := lead.dispatchMode.tiers
 		choices = append(choices, tiers.hard, tiers.work, tiers.lead)
+		// Session overrides can put both chat and workspace on the worker model.
+		choices = append(choices, current, switcher.GetModel())
 		for _, choice := range choices {
 			id := goalModelID(resolveModelAlias(models, goalModelID(choice)))
 			if id == "" || id == worker {
