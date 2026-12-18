@@ -52,7 +52,7 @@ The room processes one public turn at a time. Paid chat and gifts have priority.
 
 ## Reply playback queue API
 
-Twitch, YouTube and local preview replies can submit public text to the same pet host. The active stage processes one reply at a time, in submission order, and keeps its audio available until all participating playback screens finish or disconnect.
+Twitch, YouTube, local preview and private user-chat replies share one playback queue for each pet. Replies for a pet play one at a time, in submission order. Public replies use the active stage, which keeps its audio available until all participating playback screens finish or disconnect. Private replies use an authenticated desktop playback stream.
 
 The authenticated `POST /live/cue` request uses the existing `X-DSH-Pet-Token` header:
 
@@ -68,6 +68,22 @@ A successful request returns HTTP 200 with a queue receipt.
 
 `receivers` counts playback screens. A receipt acknowledges acceptance into the queue, and the observer event stream at `/live/events?pet=main` reports the eventual outcome as a `reply-status` event with the same `id` and a status of `played`, `failed`, `expired` or `interrupted`. Failure events include a reason.
 
-The host accepts up to 10 waiting replies in addition to the active reply. Waiting replies expire after 60 seconds. If the queue is full, the API returns HTTP 429 with `reply-queue-full`. A stopped stage or a stage without a playback screen returns HTTP 409. An explicit interrupt, transition, stop, or loss of the last playback screen clears active and pending replies.
+The host accepts up to 10 waiting replies per pet in addition to that pet's active reply. Waiting replies expire after 60 seconds. If the queue is full, the API returns HTTP 429 with `reply-queue-full`. A stopped stage or a destination without a playback screen returns HTTP 409. An explicit stage interrupt, transition, stop, or loss of the last public playback screen clears that pet's public replies. Private user replies continue in the same queue.
 
 Playback screens subscribe with `/live/events?pet=main&playback=1`. Each `say` event includes an audio URL and a receipt capability unique to that screen and reply. The screen posts `{"ack":"<capability>","played":true}` to `/live/played` after the audio ends, or `played:false` on a playback error. The host disconnects screens that fail to complete within 120 seconds. This capability only authorizes the associated playback receipt; stage controls still require the pet token. A late subscriber begins with the current stage actor and receives subsequent replies.
+
+### Private user reply API
+
+All private endpoints require the pet token, including event subscriptions and playback receipts. A desktop playback client subscribes to `GET /replies/events?pet=main&playback=1`. A private user reply can then be submitted independently of the public stage:
+
+```http
+POST /replies/queue
+X-DSH-Pet-Token: <token>
+Content-Type: application/json
+
+{"pet":"main","text":"Your task is complete."}
+```
+
+The response has the same queue receipt fields as public replies. The authenticated observer stream at `/replies/events?pet=main` receives only private reply outcomes. A private playback `say` event contains the full text and a receipt capability; the desktop player uses its own presentation and voice service. It posts `{"ack":"<capability>","played":true}` to `/replies/played` when finished, or `played:false` on failure. An authenticated `POST /replies/interrupt` with `{"pet":"main"}` clears that pet's private replies. Public stage subscriptions and public audio URLs never receive private reply content.
+
+The direct user-chat producer and desktop renderer can be connected to this API in the playback integration phase.

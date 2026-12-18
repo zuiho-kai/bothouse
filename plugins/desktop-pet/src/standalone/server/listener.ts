@@ -18,7 +18,7 @@ import type { StandaloneServer, StandaloneServerOptions } from './options.ts';
 import { balanceHandler, modelsHandler, settingsHandler, testHandler } from './handlers.ts';
 import { fail, matches, sendAsset, sendIcon, sendJson } from './respond.ts';
 import { serveOverlay } from '../../host/overlay.ts';
-import { createLiveStage } from './live.ts';
+import { createReplyPlaybackRoutes } from './live.ts';
 
 /** 组装请求分发器：先处理探针、设置页与停机，再交给插件路由。 */
 function dispatch(
@@ -31,18 +31,18 @@ function dispatch(
   const tester = testHandler(options.ai, readLanguage);
   const models = modelsHandler(options.ai, readLanguage);
   const balance = balanceHandler(options.ai, readLanguage);
-  const live = createLiveStage(options.liveActor);
+  const replies = createReplyPlaybackRoutes(options.liveActor);
   return (req, res, pathname) => {
     if (pathname === '/live') {
       serveOverlay(req, res, '/overlay');
       return;
     }
-    if (pathname.startsWith('/live/')) {
-      if (pathname === '/live/cue' && !shutdownSecurity) {
+    if (pathname.startsWith('/live/') || pathname.startsWith('/replies/')) {
+      if ((pathname === '/live/cue' || pathname.startsWith('/replies/')) && !shutdownSecurity) {
         rejectRequest(res, 403, '需要本机桌宠授权');
         return;
       }
-      void live(req, res, pathname).catch((error: unknown) => fail(res, error, options.logger));
+      void replies(req, res, pathname).catch((error: unknown) => fail(res, error, options.logger));
       return;
     }
     if (serveOverlay(req, res, pathname)) return;
