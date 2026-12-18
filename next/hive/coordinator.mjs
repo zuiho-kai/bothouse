@@ -78,12 +78,16 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       const group = complete || view==='group/'+header.id ? board.all[i] : header
       return { ...group, session:byGroup.get(header.id) }
     })
-    const activity = work.activity?.(owner) ?? []
+    // Explicit group assignments take precedence over ordinary work on the
+    // same executor. Both lists keep claim order and contain only live jobs.
+    const byAssignment = Map.groupBy(work.activity?.(owner) ?? [], job=>job.agent)
+    const personal = byAssignment.get(undefined) ?? []
     for (const agent of agents) {
       agent.session = byAgent.get(agent.id)
-      agent.activity = activity.find(j=>j.agent===agent.id) ?? activity.find(j=>!j.agent &&
-        j.device===agent.device && j.kind===agent.kind && (j.kind==='inventory' || j.model===agent.model ||
-        j.device+'/'+j.model===agent.model)) ?? null
+      const ordinary = personal.filter(job=>job.device===agent.device && job.kind===agent.kind &&
+        (job.kind==='inventory' || (job.device==='local' ? job.model : job.device+'/'+job.model)===agent.model))
+      agent.activities = (byAssignment.get(agent.id) ?? []).concat(ordinary)
+      agent.activity = agent.activities[0] ?? null
       if (agent.status!=='offline') {
         if (board.busy.has(agent.id) || agent.activity) agent.status = 'busy'
         else if (board.waiting.has(agent.id)) agent.status = 'waiting'
