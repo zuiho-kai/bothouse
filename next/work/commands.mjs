@@ -186,8 +186,8 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     onUnassigned()
     return handoff.prompt
   }
-  const [cmd, arg, ...tail] = text.split(/\s+/)
-  const body = tail.join(' ')
+  // Only the command and target are tokens. The brief can contain code or tables.
+  const [, cmd, arg, body = ''] = text.match(/^(\S+)(?:\s+(\S+))?(?:\s+(.+))?$/su)
   if (['/取消', '/改口', '/结果'].includes(cmd)) {
     const job = arg?.length >= 8 && work.findByPrefix(owner, arg)
     if (!job || cmd === '/结果' && !sameConversation(job,role,source))

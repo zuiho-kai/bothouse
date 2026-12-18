@@ -321,6 +321,28 @@ test('a second clause cannot schedule a reminder in either chat mode, explicit c
   assert.equal(jobs().length,2)
 })
 
+test('explicit assignment, correction, collaboration and summary keep embedded whitespace',async t=>{
+  const {chat,claim,finish}=await open(t)
+  const brief='逐行检查下方代码。\nif done:\n    print("A  B")\nelse:\n\tprint("C")'
+  await chat('/后台 desk/blue '+brief)
+  const assigned=claim()
+  assert.equal(assigned.input.text,brief)
+  const change=brief.replace('A  B','A   B')
+  await chat('/改口 '+assigned.id.slice(0,8)+' '+change)
+  const revised=claim()
+  assert.equal(revised.input.text,change)
+  assert.equal(finish(revised,'保留三个空格').accepted,true)
+  await chat('/协作 desk/orange+desk/blue '+brief)
+  for (let i=0;i<2;i++) {
+    const part=claim()
+    assert.ok(part.input.text.startsWith(brief+'\n\n'))
+    assert.equal(finish(part,'已逐行检查').accepted,true)
+  }
+  const lead=claim()
+  assert.equal(lead.model,'orange')
+  assert.ok(lead.input.text.endsWith(brief))
+})
+
 test('a text-only executor cannot pass off its own assertion as a file check',async t=>{
   using db=new DatabaseSync(':memory:')
   const me={models:{writer:{type:'chat',supportsTools:true}},defaultModel:'writer'}
