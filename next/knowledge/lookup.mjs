@@ -1,14 +1,22 @@
 import { field, UserError } from '../input.mjs'
+import { mentionsKey } from './memory.mjs'
 import { createSources, normalize } from './sources.mjs'
 import { recentPaper, releaseQuestion } from './public.mjs'
 
-const time = /今[天日早晚]|明[天日早晚]|后天|周末|本周|下周|最近|近期|实时|当前|现在|目前|最新/
+const time = /昨[天日]|前天|今[天日早晚]|明[天日早晚]|后天|周末|上周|本周|下周|最近|近期|实时|当前|现在|目前|最新/
 const weather = /天气|气温|[下降][雨雪]|带雨?伞|台风/
 const changing = /股价|价格|报价|行情|汇率|版本|最新版(?:本)?|新闻|新消息|发布|进展|公告|动态|变动|论文/
+const searchRequest = /^(?:请你?|麻烦你?)?(?:能否|可以|能不能)?(?:帮我|给我)?(?:联网|上网)?(?:(?:搜索|查询)(?:一下)?|[搜查]一?下)\s*/
+const concept = /是什么|什么是|是谁|谁是/
+const news = /消息|资讯/
 function fresh(text) {
   if (releaseQuestion.test(text)) return true
   if (recentPaper(text) && /[吗呢?？]$|什么|哪些|哪篇|查询|搜索|[查搜找]一?下|(?:本地|请)[查搜]|请问|帮我|叫啥|\b(?:find|what|latest)\b/i.test(text)) return true
   if (/\b(?:latest (?:release|version|news)|current (?:price|weather|exchange rate))\b/i.test(text)) return true
+  // A direct request can ask about a stable concept. Keep plain conversation
+  // and requests for local fields on their existing paths.
+  if (searchRequest.test(text) && !fields.test(text) && !replyReference.test(text) &&
+      (concept.test(text) || time.test(text) && news.test(text))) return true
   if (!time.test(text)) return false
   const subject = text.match(weather) ?? text.match(changing)
   if (!subject) return false
@@ -126,12 +134,26 @@ const privateText = /内网|内部|私有|私密|私人|保密|我|住址|手机
 // agreements. These alternate forms must never become the outbound search text.
 function agreementQuery(query) {
   const plain = normalize(query).split(time).join('').replace(/\b(?:latest|current|today|tomorrow)\b/g, '')
-    .replace(/昨天|昨日|前天|上周|本月|上月|今年|\byesterday\b/g, '')
+    .replace(/本月|上月|今年|\byesterday\b/g, '')
     .replace(/['’]s\b/g, '').replace(/\s+/g, ' ').replace(/[?.! ]+$/, '')
   const subjectFirst = plain.replace(/\b(price|release|version) (?:of|for) (.+)$/, '$2 $1')
   const alternate = plain.replace(/报价|价格/g, word => word === '报价' ? '价格' : '报价')
   const release = plain.replace(releaseQuestion, '版本')
   return [...new Set([query, plain, subjectFirst, alternate, release])].join('\n')
+}
+
+// A remembered name may have an attribute attached, while a forum name can
+// appear solely in the body of a post. Keep these comparisons local.
+const memoryField = new RegExp('(?:' + changing.source + '|' + fields.source + '|\\b(?:version|release|news|price))$', 'i')
+const attributes = new RegExp([time.source, changing.source, weather.source, concept.source, news.source,
+  '新版|发了什么|有什么|哪些|是多少|怎么样|如何|[吗呢]',
+  '\\b(?:what|is|the|latest|current|version|release|news|price|of|for)\\b'].join('|'))
+function searchSubject(query) {
+  return normalize(query).replace(searchRequest, '').replace(releaseQuestion, '')
+    .replace(/^(?:请问|告诉我|那(?:么)?)/, '').replace(/[?.! ]+$/, '')
+    .replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '')
+    .split(attributes).map(part => part.trim().replace(/^的\s*|\s*的$/g, ''))
+    .find(name => name.length >= 2)
 }
 
 // A private miss never becomes an external query. Public search receives only
@@ -140,6 +162,16 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
   const { knowledge } = profile
   const local = createSources(knowledge?.directory)
   const topics = (knowledge?.topics || []).map(normalize).filter(Boolean)
+
+  function privateSubject(query, role) {
+    if (memory?.recall(owner, role, agreementQuery(query), { limit: 1 }).length) return true
+    if (memory?.list(owner, role).some(({ key }) => {
+      const name = key.replace(memoryField, '').trim().replace(/的$/, '')
+      return name.length >= 2 && mentionsKey(query, name)
+    })) return true
+    const name = searchSubject(query)
+    return name && forum?.search?.(owner, name).length
+  }
 
   function online(query, signal, raw, role) {
     const { search } = profile
@@ -150,7 +182,7 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     // statement or a term from this resident's agreements. Manual search is explicit.
     if (!raw && (auto !== true || query.length > 256 || offline.test(query) ||
         privateText.test(query.replace(/帮我|给我|告诉我/g, '')) ||
-        memory?.recall(owner, role, agreementQuery(query), { limit: 1 }).length))
+        privateSubject(query, role)))
       throw new UserError('这需要最新来源。可以用 /搜索 加公开关键词查询，不会带上对话历史。')
     return (base ? searchWeb(base, query, signal) : publicSearch('public', query, signal))
       .then(items => ({ items:datedEvidence(query, items, !!base), raw, label: '搜索摘要' }))
@@ -235,6 +267,9 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       const name = topic ?? previous?.topic
       return privateLookup(name ? name + ' ' + key : key, name)
     }
+    const subjectName = topic ?? previous?.topic
+    const claimField = subjectName && forum?.claimField?.(owner, subjectName, normalized)
+    if (claimField) return privateLookup(subjectName + ' ' + claimField, subjectName)
     if (topic) {
       const name = normalize(topic)
       const request = normalized.match(/^(?:请)?(?:帮我)?(?:按(?:照)?|用|根据)\s*(.+)$/)
