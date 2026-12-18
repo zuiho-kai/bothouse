@@ -61,10 +61,12 @@ html[data-skin=plain] :is(.town-page, .town-vista) {
 }
 .town-land {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: var(--land-width);
+  height: var(--land-height);
+  max-width: none;
   pointer-events: none;
 }
 .town-map::after {
@@ -177,13 +179,19 @@ html[data-skin=plain] :is(.town-page, .town-vista) {
 }
 .town-point svg { width: 1.25em; height: 1.25em; }
 .town-map .town-point:hover { color: var(--navy); background: white; }
-.town-map .town-point[aria-pressed=true] {
+.town-map .town-point[aria-pressed=true]:not([aria-current]) {
+  color: var(--navy);
+  background: white;
+  box-shadow: 0 2px 9px #12293e47;
+  border: 1px dashed var(--navy);
+}
+.town-map .town-point[aria-current=location] {
   z-index: 3;
   color: var(--navy);
   background: var(--gold);
   box-shadow: 0 4px 18px #12293e59, 0 0 0 4px #ffffff4f;
 }
-.town-map .town-point[aria-pressed=true]::after { background: var(--gold); }
+.town-map .town-point[aria-current=location]::after { background: var(--gold); }
 .town-point b {
   position: absolute;
   left: 84%;
@@ -197,8 +205,8 @@ html[data-skin=plain] :is(.town-page, .town-vista) {
 .town-map .town-actor {
   z-index: 2;
   transform: translate(-50%, -100%);
-  width: min(9cqw, 12cqh);
-  height: min(19cqw, 20cqh);
+  width: min(8cqw, 10cqh);
+  height: min(12cqw, 14cqh);
   align-items: end;
   padding: 0;
   background: none;
@@ -222,6 +230,15 @@ html[data-skin=plain] :is(.town-page, .town-vista) {
   filter: drop-shadow(0 3px 3px #1e35182e);
 }
 .town-map[data-light=night] .town-body { filter: drop-shadow(0 0 6px #ffcb7890); }
+.town-actor .town-picture {
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  object-position: center top;
+  border-radius: 50%;
+  background: var(--paper);
+  border: 2px solid white;
+}
 .town-actor img.avatar {
   position: relative;
   background: white;
@@ -496,12 +513,15 @@ html[data-skin=plain] :is(.town-page, .town-vista) {
   .town-roster img.avatar { width: 32px; height: 32px; }
 }
 @container landscape (max-width: 560px) {
-  .town-light svg { left: 9px; width: 14px; height: 14px; }
-  .town-light svg:last-child { right: 7px; }
-  .town-map .town-light select { font-size: 12px; padding: 0 24px 0 27px; height: 32px; }
-  .town-map .town-point { --safe: 38px; font-size: 12px; padding: 6px 10px; }
+  .town-light { left: 6px; top: 6px; }
+  .town-light svg { left: 8px; width: 14px; height: 14px; }
+  .town-light svg:last-child { display: none; }
+  .town-map .town-light select { padding: 0; width: 30px; height: 30px; opacity: 0; }
+  .town-light:focus-within { outline: 2px solid white; }
+  .town-map .town-point { --safe: 38px; font-size: 12px; padding: 6px 10px; translate: 0 -15px; }
+  .town-map .town-point[data-place=cafe] { --safe: 78px; }
   .town-map .town-point svg, .town-actor span { display: none; }
-  .town-map .town-actor { width: 10cqw; height: 16cqw; }
+  .town-map .town-actor { width: min(10cqw, 12cqh); height: min(15cqw, 16cqh); }
   .town-map .town-roster { padding: 3px; gap: 2px; bottom: 9px; }
   .town-roster .town-person { padding: 3px 9px 3px 3px; font-size: 12px; gap: 5px; }
   .town-person span { max-width: 5em; }

@@ -2,14 +2,22 @@ import { button, el, field, form, options } from './forms.mjs'
 import { action, avatar, icon, stamp, time } from './ui.mjs'
 
 const places = {
-  home: { name: '家', x: 46, y: 51, action: 'home', label: '回家', path: 'M3 11 12 3l9 8m-16-2v12h14V9m-9 12v-7h4v7' },
-  cafe: { name: '咖啡馆', x: 27, y: 34, action: 'visit', label: '约朋友见面', path: 'M3 8h14v6a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6Zm14 1h2a3 3 0 0 1 0 6h-2M7 3v2m5-2v2' },
-  station: { name: '车站', x: 70, y: 31, action: 'travel', label: '出发旅行', path: 'M5 6q0-3 3-3h8q3 0 3 3v9q0 3-3 3H8q-3 0-3-3ZM5 11h14M12 3v8M8 14v.5m8-.5v.5M8 18l-3 3m11-3 3 3' },
-  garden: { name: '花园', x: 25, y: 64, action: 'plant', label: '播种', path: 'M12 21v-7Q3 14 3 6q9 0 9 8Zm0 2q0-11 9-13 0 10-9 10M7 21h10' },
-  fish: { name: '钓鱼台', x: 78, y: 68, action: 'fish', label: '开始钓鱼', path: 'M3 12Q10 2 18 12 10 22 3 12Zm15 0 4-5v10zM8 11v.5m3-5 3-3 1 5' },
+  home: { name: '家', action: 'home', label: '回家', path: 'M3 11 12 3l9 8m-16-2v12h14V9m-9 12v-7h4v7' },
+  cafe: { name: '咖啡馆', action: 'visit', label: '约朋友见面', path: 'M3 8h14v6a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6Zm14 1h2a3 3 0 0 1 0 6h-2M7 3v2m5-2v2' },
+  station: { name: '车站', action: 'travel', label: '出发旅行', path: 'M5 6q0-3 3-3h8q3 0 3 3v9q0 3-3 3H8q-3 0-3-3ZM5 11h14M12 3v8M8 14v.5m8-.5v.5M8 18l-3 3m11-3 3 3' },
+  garden: { name: '花园', action: 'plant', label: '播种', path: 'M12 21v-7Q3 14 3 6q9 0 9 8Zm0 2q0-11 9-13 0 10-9 10M7 21h10' },
+  fish: { name: '钓鱼台', action: 'fish', label: '开始钓鱼', path: 'M3 12Q10 2 18 12 10 22 3 12Zm15 0 4-5v10zM8 11v.5m3-5 3-3 1 5' },
 }
 const destinations = Object.keys(places)
-const markers = { home: [46, 21], cafe: [25, 42], station: [72, 40], garden: [24, 72], fish: [76, 75] }
+// Coordinates are percentages of the town artwork. Pins stay on the buildings
+// while residents stand on the pavement, terrace or pier below them.
+const positions = {
+  home: { pin: [46, 30], feet: [[46, 51], [53, 51], [39, 48]] },
+  cafe: { pin: [28, 16], feet: [[27, 34], [33, 35], [22, 34]] },
+  station: { pin: [70, 13], feet: [[70, 31], [76, 34], [64, 30]] },
+  garden: { pin: [24, 46], feet: [[25, 64], [31, 64], [37, 61]] },
+  fish: { pin: [73, 50], feet: [[72, 68], [78, 68], [66, 68]] },
+}
 const illustrated = new Set(['claude', 'gpt', 'deepseek'])
 const sessions = new WeakMap()
 let lighting = localStorage.getItem('bh-town-light') || 'auto'
@@ -51,7 +59,7 @@ function positioned(node, x, y) {
   return node
 }
 
-function scene({ data, selected, onPerson, onPlace }) {
+function scene({ data, selected, onPerson, onPlace, destination }) {
   const map = el('div', undefined, 'town-map')
   const image = el('img', undefined, 'town-land')
   image.alt = '小镇地图，家在中央，西边是咖啡馆和花园，东边是车站和钓鱼台'
@@ -70,17 +78,21 @@ function scene({ data, selected, onPerson, onPlace }) {
   const active = data.town.residents.find(r => r.id === selected)
   const people = new Map(data.residents.map(person => [person.id, person]))
   for (const place of destinations) {
-    const { name, x, y } = places[place]
+    const { name } = places[place]
+    const { pin, feet } = positions[place]
     const group = data.town.residents.filter(r => r.place === place)
     if (onPlace) {
       const point = button('', () => onPlace(place), 'town-point')
       point.dataset.place = place
-      const traveling = place === 'station' && active.activity?.action === 'travel'
-      point.append(symbol(place), el('span', traveling ? '去' + active.activity.destination : name))
+      const here = place === active.place
+      const going = place === destination && !here
+      if (here) point.setAttribute('aria-current', 'location')
+      point.setAttribute('aria-pressed', String(place === destination))
+      point.append(symbol(place), el('span', (here ? '在' : going ? '去' : '') + name))
       point.setAttribute('aria-label', '查看' + name)
+      if (here || going) point.setAttribute('aria-description', here ? active.name + '在' + name : '已选目的地')
       if (place === 'garden' && active.plant) point.append(el('b', active.plant.ready ? '可收获' : '生长中'))
-      const [px, py] = group.length ? markers[place] : place === 'cafe' ? [24, y] : [x, y]
-      map.append(positioned(point, px, py))
+      map.append(positioned(point, ...pin))
     }
     if (!group.length) continue
     const first = group.findIndex(r => r.id === selected)
@@ -94,26 +106,21 @@ function scene({ data, selected, onPerson, onPlace }) {
       actor.dataset.place = place
       const figure = avatar(person)
       if (illustrated.has(person.builtin)) {
-        figure.src = '/art/' + person.builtin + '-walk.webp'
-        figure.className = 'town-body'
+        const portrait = person.framing === 'personal' || person.framing === 'bust'
+        figure.src = portrait ? person.portrait : '/art/' + person.builtin + '-walk.webp'
+        figure.className = portrait ? 'town-body town-picture' : 'town-body'
       }
       actor.append(figure, el('span', person.name))
       actor.title = person.name + ' · ' + caption(resident)
       actor.setAttribute('aria-label', actor.title)
       actor.setAttribute('aria-pressed', String(person.id === selected))
-      // Spread people around the front garden. Other groups stay on the
-      // café terrace, platform or pier, clear of the point labels.
-      const offset = (index - (slots.length - 1) / 2) * 9
-      const left = place === 'fish' ? 70 : place === 'garden' ? 29 : x
-      const [px, py] = place === 'home' ? [[46, 51], [57, 55], [37, 51]][index]
-        : [left + offset, y - Math.abs(offset) * .15]
-      map.append(positioned(actor, px, py))
+      map.append(positioned(actor, ...feet[index]))
     }
     if (visible.length > 3) {
       const more = button('+' + (visible.length - 3), () => onPerson(visible[3].id), 'town-more')
       more.title = visible.slice(3).map(r => r.name).join('、')
-      map.append(positioned(more, place === 'home' ? 51 : x > 50 ? x - 16 : x + 16,
-        place === 'home' ? 62 : y - 2))
+      const [x, y] = feet[0]
+      map.append(positioned(more, x, y + 7))
     }
     if (place === 'fish' && group.some(r => r.activity?.action === 'fish'))
       map.append(positioned(el('span', undefined, 'town-ripple'), 83, 77))
@@ -400,9 +407,11 @@ export function renderTown(root, context) {
     sessions.set(root, ui)
   }
   const version = ui.context?.data.town.version
+  const pictures = data.residents.map(person => person.portrait || person.avatar)
   ui.context = context
   // A chat or task refresh must not close the partner picker or reset journal scrolling.
-  if (version && version === data.town.version) return
+  if (version && version === data.town.version && pictures.every((src, i) => src === ui.pictures[i])) return
+  ui.pictures = pictures
   ui.message = ''
   paintTown(root, ui)
 }
@@ -464,7 +473,7 @@ function paintTown(root, ui) {
 
   const layout = el('section', undefined, 'town-page')
   const people = roster({ data, selected: resident.id, select })
-  const map = scene({ data, selected: resident.id, onPerson: select, onPlace: choose })
+  const map = scene({ data, selected: resident.id, onPerson: select, onPlace: choose, destination: ui.place })
   const overview = button('', () => {
     ui.overview = !ui.overview
     redraw()
@@ -483,11 +492,9 @@ function paintTown(root, ui) {
   if (ui.overview) layout.onkeydown = event => {
     if (event.key === 'Escape') overview.click()
   }
-  const point = map.querySelector('[data-place="' + ui.place + '"]')
-  point.setAttribute('aria-pressed', 'true')
   const panel = el('section', undefined, 'town-panel')
   const profile = el('div', undefined, 'town-profile')
-  if (illustrated.has(person.builtin)) {
+  if (person.portrait) {
     const portrait = el('img', undefined, 'town-portrait')
     portrait.src = person.portrait
     portrait.classList.add(person.framing)

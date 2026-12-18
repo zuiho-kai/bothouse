@@ -64,6 +64,33 @@ test('the map remains interactive at mobile sizes and in expanded view', async t
   assert.equal(await page.locator('.town-actor[data-place=cafe]').count(), 0)
 })
 
+test('previewing a destination leaves feet, current location and all landmarks in place', async t => {
+  const { page } = await workspace(t)
+  const current = page.locator('.town-point[aria-current=location]')
+  const destination = page.locator('.town-point[aria-pressed=true]')
+  const marks = () => page.locator('.town-point').evaluateAll(points =>
+    points.map(p => [p.dataset.place, p.offsetLeft, p.offsetTop]))
+  await button(page, '查看家').click()
+  const before = await marks()
+  await button(page, '查看钓鱼台').click()
+  assert.equal(await current.getAttribute('data-place'), 'home')
+  assert.equal(await destination.getAttribute('data-place'), 'fish')
+  assert.deepEqual(await marks(), before)
+  await button(page, '开始钓鱼').click()
+  await page.locator('.town-feedback').waitFor()
+  assert.equal(await current.getAttribute('data-place'), 'fish')
+  assert.deepEqual(await marks(), before)
+  for (const [width, height] of [[1440, 900], [375, 800]]) {
+    await page.setViewportSize({ width, height })
+    const [x, y] = await page.locator('.town-actor[aria-pressed=true]').evaluate(actor => {
+      const art = document.querySelector('.town-land').getBoundingClientRect()
+      const r = actor.getBoundingClientRect()
+      return [(r.x + r.width/2 - art.x) / art.width, (r.bottom - art.y) / art.height]
+    })
+    assert.ok(x >= .64 && x <= .83 && y >= .66 && y <= .70, 'feet rest on the pier at ' + width)
+  }
+})
+
 test('fish, sell, cook and revisit the same resident’s journal in chat', async t => {
   const { page, advance } = await workspace(t)
   await page.getByLabel('小镇光景').selectOption('day')
