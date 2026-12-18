@@ -232,3 +232,29 @@ test('active group questions omit past work and distinguish progress from a retu
   assert.match((await ask('协议群进度呢？')).reply,/100%.*等待.*回复/)
   assert.deepEqual(calls,[])
 })
+
+test('progress qualifies duplicate members and their matching tasks only inside the affected group', async () => {
+  const members = ['study','office','writer']
+  const parts = members.slice(0,2).map((assignee,i)=>({
+    id:'part-'+i,title:'分工 · Codex',assignee,status:'running',revision:1,results:[],
+  }))
+  const trip = { id:'trip',title:'出行',members,tasks:[...parts,{
+    id:'summary',title:'汇总交付',assignee:'study',status:'open',revision:1,results:[],dependsOn:['part-0','part-1'],
+  }] }
+  const {ask,calls} = fixture({
+    groups:[trip,group], devices:[...devices,{id:'lab',name:'书房'}],
+    agents:[...agents,{id:'office',device:'desk',name:'Codex'},
+      {id:'study',device:'lab',name:'Codex',activities:[{group:'trip'}]}],
+  })
+  const {reply} = await ask('出行群进度如何？')
+  assert.match(reply,/Codex（书房）、Codex（办公室）、Claude Code\n/)
+  assert.match(reply,/分工 · Codex（书房） #part-0 v1 · 执行中/)
+  assert.match(reply,/分工 · Codex（办公室） #part-1 v1 · 执行中/)
+  assert.match(reply,/汇总交付 #summary v1 · Codex（书房） · 等待前置任务「分工 · Codex（书房）」「分工 · Codex（办公室）」/)
+  parts[0].status='done'
+  const active = (await ask('哪些群在工作？')).reply
+  assert.match(active,/等待前置任务「分工 · Codex（办公室）」/)
+  assert.match(active,/Codex（书房） 正在回复/)
+  assert.doesNotMatch((await ask('协议群进度呢？')).reply,/Codex（|Claude Code（/)
+  assert.deepEqual(calls,[])
+})

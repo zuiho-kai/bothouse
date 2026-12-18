@@ -19,14 +19,28 @@ const taskNumber = id => '#' + (/^[\da-f]{8}-[\da-f]{4}-/i.test(id) ? id.slice(0
 export const taskLabel = task => task.title + ' ' + taskNumber(task.id) + ' v' + task.revision
 export const receiptNumber = id => '#' + id.replace(/^receipt-(?=.)/u,'').slice(0,8)
 
-function groupReport(group, name, pendingOnly = false) {
+function groupReport(group, name, location, replying) {
+  const pendingOnly = !!replying
+  const members = Map.groupBy(group.members, name)
+  const member = id => {
+    const label = name(id)
+    return members.get(label)?.length > 1 ? label + '（' + location(id) + '）' : label
+  }
+  const titles = Map.groupBy(group.tasks, t=>t.title)
+  function title(task) {
+    if (titles.get(task.title).length === 1) return task.title
+    const label = name(task.assignee)
+    const assigned = member(task.assignee)
+    if (assigned === label) return task.title
+    return task.title.endsWith(' · ' + label) ? task.title.slice(0,-label.length) + assigned : task.title + ' · ' + assigned
+  }
   const done = group.tasks.filter(t => t.status === 'done').length
   const header = '「' + group.title + '」' + (group.paused ? '已暂停' : '') +
     (group.tasks.length ? ' · 已收到 ' + done + '/' + group.tasks.length + ' 项回复' +
       (done === group.tasks.length ? '，待你核对' : '') : pendingOnly ? '' : ' · 暂无任务')
   const lines = [header + ' · #' + group.id.slice(0, 8)]
   if (!pendingOnly) {
-    lines.push(group.members.map(name).join('、'))
+    lines.push(group.members.map(member).join('、'))
     if (group.goal && group.goal !== group.title) lines.push(group.goal)
   }
   const tasks = new Map(group.tasks.map(t=>[t.id,t]))
@@ -36,7 +50,7 @@ function groupReport(group, name, pendingOnly = false) {
     if (task.status === 'open') {
       const unmet = task.dependsOn.map(id=>tasks.get(id)).filter(t=>t.status!=='done')
       if (group.paused) status = '已暂停'
-      else if (unmet.length) status = '等待前置任务「' + unmet.map(t=>t.title).join('」「') + '」'
+      else if (unmet.length) status = '等待前置任务「' + unmet.map(title).join('」「') + '」'
       else if (!task.assignee) status = '等待认领'
     }
     if (task.status === 'running' && task.progress > 0) {
@@ -45,12 +59,15 @@ function groupReport(group, name, pendingOnly = false) {
     const evidence = task.results.findLast(r => r.revision === task.revision)
     const note = evidence ? receiptNumber(evidence.id) + ' “' + evidence.text.slice(0, 180).toWellFormed() + '”'
       : task.error || task.blocker || task.update
-    lines.push([taskLabel(task), name(task.assignee), status, note?.slice(0, 220).toWellFormed()].filter(Boolean).join(' · '))
+    const heading = title(task)
+    lines.push([taskLabel({...task,title:heading}), heading === task.title && member(task.assignee), status,
+      note?.slice(0, 220).toWellFormed()].filter(Boolean).join(' · '))
   }
   if (!pendingOnly && !group.tasks.length) {
     const last = group.messages.findLast(m => !m.private)
-    if (last) lines.push(name(last.from) + ' 说“' + last.text.slice(0, 160).toWellFormed() + '” · ' + receiptNumber(last.id))
+    if (last) lines.push(member(last.from) + ' 说“' + last.text.slice(0, 160).toWellFormed() + '” · ' + receiptNumber(last.id))
   }
+  if (replying?.length) lines.push(replying.map(a=>member(a.id)).join('、') + ' 正在回复')
   return lines.join('\n')
 }
 
@@ -169,16 +186,15 @@ export async function companion(text, { groups, agents, devices, act, recentGrou
   const matched = followUp ? [] : groups.filter(g => scope.includes(g.title) || scope.includes('#' + g.id.slice(0,8)))
   const clarify = choices => ({ reply: '请指定哪个群。' + choices.map(g => '「' + g.title + '」#' + g.id.slice(0,8)).join('、') })
   if (matched.length > 1) return clarify(matched)
-  const report = g => groupReport(g, name)
+  const location = id => place(agents.find(a=>a.id===id).device)
+  const report = g => groupReport(g, name, location)
   if (!action && !matched.length && activeGroups) {
     const pending = []
     for (const group of groups) {
       if (group.paused || group.mirror) continue
       const replying = agents.filter(a=>a.activities?.some(job=>job.group===group.id && !job.task))
       if (!replying.length && !group.tasks.some(t=>t.status!=='done')) continue
-      const lines = [groupReport(group,name,true)]
-      if (replying.length) lines.push(replying.map(a=>a.name).join('、') + ' 正在回复')
-      pending.push(lines.join('\n'))
+      pending.push(groupReport(group,name,location,replying))
     }
     return { reply:pending.join('\n\n') || '没有正在执行或等待处理的群任务。' }
   }
