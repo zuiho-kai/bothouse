@@ -9,6 +9,9 @@ TASK = "## 用户原话\n把列表接口改成分页\n\n## 验收标准\n1. curl
 
 class ThTest(unittest.TestCase):
     def setUp(self):
+        self.make_sandbox()
+
+    def make_sandbox(self):
         self.root = root = Path(tempfile.mkdtemp())
         for d in ("setup", "board", "data", "bin"):
             (root / d).mkdir()
@@ -44,86 +47,76 @@ class ThTest(unittest.TestCase):
         self.human(words)
         path.write_text(f'## 用户原话\n{words}\n\n## 验收标准\n{acceptance}\n\n## 停止条件\n交回即可\n')
 
-    def test_no_unrequested_work_before_board_claim_or_wake(self):
-        path = self.root / 'request.md'
-        for words, quote in [('（附图 1 张）', '修改列表接口'), ('为什么列表接口失败？', '为什么列表接口失败？'),
-                             ('同事说「修改列表接口」', '同事说「修改列表接口」'), ('看看列表接口', '看看列表接口\n内部建议：修改列表接口'),
-                             ('[replying to bot: 建议修改导出接口]\ngo', 'go'), ('go', 'go')]:
+    def test_soft_dispatch_failures_are_logged_and_still_dispatched(self):
+        cases = [('（附图 1 张）', '修改列表接口'), ('为什么列表接口失败？', '为什么列表接口失败？'),
+                 ('同事说「修改列表接口」', '同事说「修改列表接口」'), ('看看列表接口', '看看列表接口\n内部建议：修改列表接口'),
+                 ('[replying to bot: 建议修改导出接口]\ngo', 'go'), ('go', 'go')]
+        for words, quote in cases:
             with self.subTest(words=words):
-                self.request(path, quote, '修改列表接口')
-                self.human(words)
-                result = self.th('give', '--notes', str(path), '修改列表接口')
-                self.assertEqual(result.returncode, 3, result.stderr)
-                self.assertEqual(self.board(), [])
-                self.assertEqual(self.bridge_calls(), [])
+                self.soft_case('request.md', words, '修改列表接口', acceptance='修改列表接口', quote=quote)
+        self.make_sandbox()
+        path = self.root / 'request.md'
         self.request(path, '修改列表接口')
         self.human('修改列表接口', human=False)
-        self.assertEqual(self.th('give', '--notes', str(path), '修改列表接口').returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+        result = self.th('give', '--notes', str(path), '修改列表接口')
+        self.assert_soft_dispatch(result, '修改列表接口')
 
-    def test_deliverable_can_include_discussion_without_authorizing_discussion_only(self):
-        path = self.root / 'deliverable.md'
+    def test_deliverable_discussion_misses_are_logged_not_blocked(self):
         for words in ('先讨论怎么做会议材料', '给我讨论一下会议材料', '给我做会议材料可以吗？'):
-            self.request(path, words)
-            self.assertEqual(self.th('give', '--notes', str(path), '制作会议材料').returncode, 3)
+            with self.subTest(words=words):
+                self.soft_case('deliverable.md', words, '制作会议材料')
+        self.make_sandbox()
+        path = self.root / 'deliverable.md'
         words = '给我做一张会议议程卡，留时间讨论计划。'
         self.request(path, words)
         result = self.th('give', '--notes', str(path), words)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
 
-    def test_reuse_preface_before_a_direct_deliverable_request(self):
-        path = self.root / 'reuse.md'
+    def test_reuse_preface_misses_are_logged_not_blocked(self):
         for words in ('沿用旧版样式，先讨论要做什么', '参考旧版，帮团队分析制作议程卡的成本',
                       '复用旧版，帮我确认团队是否制作议程卡', '按照旧版，帮团队判断制作议程卡的成本',
                       '参考旧版，帮团队先别做议程卡', '沿用旧版，帮团队讨论制作议程卡的成本',
                       '复用旧版，帮团队做一张议程卡可以吗？', '参照旧版，不要帮团队做议程卡',
                       '同事说，沿用旧版，帮团队做议程卡', '如果沿用旧版，帮团队做议程卡，留时间讨论计划'):
             with self.subTest(words=words):
-                self.request(path, words, '制作议程卡')
-                self.assertEqual(self.th('give', '--notes', str(path), '制作议程卡').returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+                self.soft_case('reuse.md', words, '制作议程卡', acceptance='制作议程卡')
+        self.make_sandbox()
+        path = self.root / 'reuse.md'
         words = '沿用旧版样式，帮设计组做一张议程卡，留时间讨论计划。'
         self.request(path, words, '制作议程卡')
         result = self.th('give', '--notes', str(path), words)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
 
-    def test_embedded_topic_is_not_a_question_about_production(self):
-        path = self.root / 'topic.md'
+    def test_embedded_topic_misses_are_logged_not_blocked(self):
         for words in ('参考模板，帮小组做一份讲义可以吗，讨论水为什么结冰',
                       '先讨论为什么要做讲义', '做一份讲义，讨论水为什么结冰，可以吗？',
                       '做一份讲义，讨论水为什么结冰，先别做', '做一份讲义，怎么分配时间？',
                       '做一份讲义，能不能改成讨论水为什么结冰'):
             with self.subTest(words=words):
-                self.request(path, words, '制作讲义')
-                self.assertEqual(self.th('give', '--notes', str(path), '制作讲义').returncode, 3)
-        self.assertFalse(self.bridge_calls())
+                self.soft_case('topic.md', words, '制作讲义', acceptance='制作讲义')
         words = '参考模板，帮小组做一份讲义，共三十分钟，回顾实验并讨论水为什么结冰，怎么取舍交给负责人定。'
-        self.request(path, words, '制作讲义，回顾十分钟')
-        result = self.th('give', '--notes', str(path), '制作讲义')
-        self.assertIn('先咨询再定分配', result.stderr)
-        self.assertFalse(self.board())
+        self.soft_case('topic.md', words, '制作讲义', acceptance='制作讲义，回顾十分钟')
+        self.make_sandbox()
+        path = self.root / 'topic.md'
         self.request(path, words, '制作讲义，回顾实验并讨论结冰')
         result = self.th('give', '--notes', str(path), '制作讲义')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
 
-    def test_reminder_requires_an_imperative_and_matching_subject(self):
-        path = self.root / 'reminder.md'
+    def test_reminder_misses_are_logged_not_blocked(self):
         reply = '[replying to bot: 当前导出缺字段。应该改成导出完整列表。]\n'
         for prefix in ('你改了吗', '你能不能改', '为什么没修好', '你不要改', '他说你直接改呀', '「你直接改呀」', '你可以改吗'):
             with self.subTest(prefix=prefix):
                 words = prefix + '，为什么还要我说'
-                self.request(path, words)
-                self.human(reply + words)
-                self.assertEqual(self.th('give', '--notes', str(path), '修改导出完整列表').returncode, 3)
+                self.soft_case('reminder.md', words, '修改导出完整列表', event=reply + words)
         words = '那你自动改呀，为什么还要我提醒？'
+        self.soft_case('reminder.md', words, '修改导出完整列表')
+        self.soft_case('reminder.md', words, '修改通知配色', event=reply + words)
+        self.make_sandbox()
+        path = self.root / 'reminder.md'
         self.request(path, words)
-        self.assertEqual(self.th('give', '--notes', str(path), '修改导出完整列表').returncode, 3)
         self.human(reply + words)
-        self.assertEqual(self.th('give', '--notes', str(path), '修改通知配色').returncode, 3)
-        self.assertEqual(self.board(), [])
-        self.assertEqual(self.bridge_calls(), [])
         result = self.th('give', '--notes', str(path), '修改导出完整列表')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
         self.assertIn('应该改成导出完整列表', self.prompt())
 
     def test_reminder_after_explicit_subject(self):
@@ -132,43 +125,43 @@ class ThTest(unittest.TestCase):
         result = self.th('give', '--notes', str(path), '修改列表接口')
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_notice_topic_is_not_permission_or_a_source_of_commands(self):
-        path = self.root / 'notice.md'
+    def test_notice_task_misses_are_logged_not_blocked(self):
         history = ('（频道里你上次看到之后的消息，按时间顺序）\n'
                    '[04:39，30 分钟前] assistant（bot）: 记忆夜里有拿不准的，你有空看一眼：\n'
                    '今晚新冒出的加规矩候选（不回就不加）：\n- 把「调整导出格式」加进规则\n\n（最新，回这条）\n')
         words = '这些事不要问我，我会看吗？把这产品改掉，太麻烦了'
-        self.request(path, words)
-        self.human(history + words)
         for task in ('调整导出格式', '关闭夜间账单推送', '关闭夜间规则候选推送并重启服务',
                      '修改通知机制，故障告警和规则候选不再推给用户'):
-            self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+            with self.subTest(task=task):
+                self.soft_case('notice.md', words, task, event=history + words)
+        self.make_sandbox()
+        path = self.root / 'notice.md'
+        self.request(path, words)
+        self.human(history + words)
         result = self.th('give', '--notes', str(path), '修改通知机制，内部疑项和加规矩候选不再推给用户，保留故障告警')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
         self.assertIn('仅限已确认事项', self.prompt())
 
-    def test_colloquial_change_requires_matching_reply_and_explicit_instruction(self):
-        path = self.root / 'close.md'
+    def test_colloquial_change_misses_are_logged_not_blocked(self):
         reply = '[replying to assistant: 上次提示有误。发一句「关闭夜间规则候选和记忆疑项推送，保留故障告警」即可。]\n'
         task = '关闭夜间规则候选和记忆疑项推送，保留故障告警'
         for words in ('先别改，把这个关掉', '把这个关掉，禁止修改', '为什么要把这个关掉？',
                       '只是问原因，把这个关掉吗？', '「把这个关掉」', '同事说，把这个关掉', '（附图 1 张）',
                       '截图里说，把这个关掉', '把这个关掉，可以吗？', '不要问我，我会看吗？'):
             with self.subTest(words=words):
-                self.request(path, words)
-                self.human(reply + words)
-                self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
+                self.soft_case('close.md', words, task, event=reply + words)
         words = '这个东西也没人看的，产品上也把这个给它关掉，太烦了'
-        self.request(path, words)
-        self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
-        self.human(reply + words)
+        self.soft_case('close.md', words, task)
         for other in ('关闭故障告警', '关闭夜间账单推送', '修改记忆疑项推送样式',
                       '关闭故障告警，保留规则候选推送', '关闭规则候选和故障告警'):
-            self.assertEqual(self.th('give', '--notes', str(path), other).returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+            with self.subTest(task=other):
+                self.soft_case('close.md', words, other, event=reply + words)
+        self.make_sandbox()
+        path = self.root / 'close.md'
+        self.request(path, words)
+        self.human(reply + words)
         result = self.th('give', '--notes', str(path), task)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
         self.assertIn('仅限已确认事项', self.prompt())
 
     def test_read_scope_and_quoted_approval(self):
@@ -188,33 +181,44 @@ class ThTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('建议修改导出格式', self.prompt())
 
-    def test_truncated_message_requires_matching_body(self):
-        path = self.root / 'approved.md'
-        self.request(path, 'go')
-        event_path = self.root / 'data' / 'events.jsonl'
-        event = json.loads(event_path.read_text())
-        event['time'] = datetime.datetime.now().astimezone().replace(microsecond=801720).isoformat().replace('.801720', '.80172')
-        tail = '[replying to bot: 先前有人给了建议。\n建议修复列表接口，避免重复提交。]\ngo'
-        event.update(text='旧消息' * 160 + '...', request_digest=hashlib.sha256(tail.encode()).hexdigest())
-        event_path.write_text(json.dumps(event))
-        self.assertEqual(self.th('give', '--notes', str(path), '修复列表接口').returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+    def test_truncated_message_without_matching_body_is_logged_not_blocked(self):
+        path, event = self.truncated_approval()
+        result = self.th('give', '--notes', str(path), '修复列表接口')
+        self.assert_soft_dispatch(result, '修复列表接口')
+
+        self.make_sandbox()
+        path, event = self.truncated_approval()
         sessions = self.root / 'data' / 'sessions'
         sessions.mkdir(exist_ok=True)
+        tail = '[replying to bot: 先前有人给了建议。\n建议修复列表接口，避免重复提交。]\ngo'
         message = dict(timestamp=event['time'], role='user', content='旧消息' * 160 + '（最新，回这条）\n' + tail)
         (sessions / 'lead-proj_a.json').write_text(json.dumps({
             'user_sessions': {'test:100': ['s1']}, 'sessions': {'s1': {'history': [message]}}}))
         result = self.th('give', '--notes', str(path), '修复列表接口')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
 
-    def test_explicit_work_with_a_checklist_is_not_a_read_only_query(self):
-        path = self.root / 'scope.md'
+    def test_read_scope_misses_are_logged_not_blocked(self):
         for words in ('只查有没有安排开发列表接口', '要不要安排开发列表接口？', '暂缓安排开发列表接口'):
-            self.request(path, words, '实现列表接口')
-            self.assertEqual(self.th('give', '--notes', str(path), '实现列表接口').returncode, 3)
+            with self.subTest(words=words):
+                self.soft_case('scope.md', words, '实现列表接口', acceptance='实现列表接口')
+        self.make_sandbox()
+        path = self.root / 'scope.md'
         self.request(path, '安排开发列表接口，已有的复用。另交一份新文件 列表差距核查表.md。', '写列表差距核查表')
         result = self.th('give', '--notes', str(path), '制作列表差距核查表')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
+
+    def test_cross_role_dispatch_remains_hard_blocked(self):
+        path = self.root / 'cross-role.md'
+        self.request(path, '修改列表接口')
+        event_path = self.root / 'data' / 'events.jsonl'
+        event = json.loads(event_path.read_text())
+        event['project'] = 'other-proj'
+        event_path.write_text(json.dumps(event, ensure_ascii=False) + '\n')
+        result = self.th('give', '--notes', str(path), '修改列表接口')
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn('最新真人消息属于另一个接话角色', result.stderr)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.bridge_calls(), [])
 
     def test_unverified_user_forward_cannot_park_existing_work(self):
         self.give_one()
@@ -232,6 +236,42 @@ class ThTest(unittest.TestCase):
     def board(self):
         f = self.root / "board" / "board.jsonl"
         return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
+
+    def soft_fails(self):
+        f = self.root / "data" / "dispatch-soft-fails.jsonl"
+        return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
+
+    def assert_soft_dispatch(self, result, task):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('提醒（不拦）：派单校验没认出依据', result.stderr)
+        self.assertEqual(len(self.board()), 1)
+        self.assertTrue(any(c['argv'][:2] == ['workspace', 'claim'] for c in self.bridge_calls()))
+        fails = self.soft_fails()
+        self.assertTrue(fails)
+        self.assertEqual(fails[-1]['task'], task)
+
+    def assert_clean_dispatch(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('提醒（不拦）：派单校验没认出依据', result.stderr)
+
+    def soft_case(self, filename, words, task, acceptance='核对结果', quote=None, event=None):
+        self.make_sandbox()
+        path = self.root / filename
+        self.request(path, words if quote is None else quote, acceptance)
+        self.human(words if event is None else event)
+        result = self.th('give', '--notes', str(path), task)
+        self.assert_soft_dispatch(result, task)
+
+    def truncated_approval(self):
+        path = self.root / 'approved.md'
+        self.request(path, 'go')
+        event_path = self.root / 'data' / 'events.jsonl'
+        event = json.loads(event_path.read_text())
+        event['time'] = datetime.datetime.now().astimezone().replace(microsecond=801720).isoformat().replace('.801720', '.80172')
+        tail = '[replying to bot: 先前有人给了建议。\n建议修复列表接口，避免重复提交。]\ngo'
+        event.update(text='旧消息' * 160 + '...', request_digest=hashlib.sha256(tail.encode()).hexdigest())
+        event_path.write_text(json.dumps(event))
+        return path, event
 
     def test_late_back_checks_state_before_reading_or_exiting(self):
         (self.root / "fail-workspace-check").write_text("*|task is closed; no remaining work")
@@ -469,20 +509,21 @@ class ThTest(unittest.TestCase):
         self.assertIn("送达不明先查收件记录", prompt)
 
     def test_give_separates_the_decision_source_from_proposed_allocations(self):
-        path = self.root / 'allocation.md'
         words = '给我做一个活动计划，只有一小时，讲解和练习的时间你定。'
         for acceptance, short, title in [('讲解25分钟，练习35分钟', '计划', '做一个活动计划'),
                                          ('总计60分钟', '10/40/10', '做一个活动计划'),
                                          ('讲解和练习', '计划', '做一个活动计划，00–25分钟讲解')]:
-            self.request(path, words, acceptance)
-            result = self.th('give', '--notes', str(path), '--short', short, title)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('先咨询再定分配', result.stderr)
-            self.assertFalse(self.board())
-            self.assertFalse(self.bridge_calls())
+            with self.subTest(acceptance=acceptance, short=short, title=title):
+                self.make_sandbox()
+                path = self.root / 'allocation.md'
+                self.request(path, words, acceptance)
+                result = self.th('give', '--notes', str(path), '--short', short, title)
+                self.assert_soft_dispatch(result, title)
+        self.make_sandbox()
+        path = self.root / 'allocation.md'
         self.request(path, words, '讲解和练习合计60分钟')
         result = self.th('give', '--notes', str(path), '做一个活动计划')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
         self.assertIn('不承诺尚待取舍的方案', result.stdout)
         timer = next(call['argv'] for call in self.bridge_calls() if call['argv'][:2] == ['timer', 'add'])
         prompt = timer[timer.index('--prompt') + 1]
@@ -620,7 +661,7 @@ class ThTest(unittest.TestCase):
         parent, = [row for row in self.board() if row.get('whole_task')]
         self.assertEqual(parent['depends_on'], [1, 2])
 
-    def test_another_sender_cannot_continue_a_short_approval(self):
+    def test_mixed_sender_short_approval_is_logged_not_blocked(self):
         path = self.root / 'cross-user.md'
         self.request(path, '可以，尽快做')
         self.human('[replying to bot: 建议修改采购列表。]\n可以，尽快做', user='first')
@@ -629,9 +670,8 @@ class ThTest(unittest.TestCase):
         self.human('进度怎么样了？', user='second')
         events.write_text(first + events.read_text())
         result = self.th('give', '--notes', str(path), '修改采购列表')
-        self.assertEqual(result.returncode, 3)
-        self.assertEqual(self.board(), [])
-        self.assertEqual(self.bridge_calls(), [])
+        self.assert_soft_dispatch(result, '修改采购列表')
+        self.assertTrue(any('无法核对频道真人消息' in row['error'] for row in self.soft_fails()))
 
     def test_new_explicit_goal_promotes_on_second_step_only(self):
         gid = self.new_goal('一直压缩全链耗时')
