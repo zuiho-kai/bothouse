@@ -1,3 +1,5 @@
+import { groupMembers } from './hive/companion.mjs'
+
 const priority = { waiting:0, failed:1, running:2, open:3, unassigned:4, paused:5 }
 const labels = { waiting:'待决定', failed:'失败', running:'执行中', open:'待开始', unassigned:'待认领', paused:'已暂停' }
 const limit = 6
@@ -9,28 +11,38 @@ function short(value, limit) {
 
 // Report assignments, never the execution attempts, private messages, error
 // details or decisions that a full group view can contain.
-export function hiveProgress({groups,agents}) {
+export function hiveProgress(snapshot) {
   const tasks = []
-  for (const group of groups) {
+  for (const group of snapshot.groups) {
     if (group.session || group.mirror) continue
     for (const task of group.tasks) {
       if (task.status==='done') continue
       let status = task.status
       if (status==='open' && group.paused) status = 'paused'
       else if (status==='open' && !task.assignee) status = 'unassigned'
-      tasks.push({group:group.title,task,status})
+      tasks.push({group,task,status})
     }
   }
   if (!tasks.length) return ''
   tasks.sort((a,b)=>priority[a.status]-priority[b.status] || b.task.updatedAt-a.task.updatedAt)
-  const names = new Map(agents.map(a=>[a.id,a.name]))
+  const teams = new Map()
   const lines = ['蜂巢']
   for (const {group,task,status} of tasks.slice(0,limit)) {
     const percent = status==='running' && task.progress ? ' '+task.progress+'%' : ''
-    const name = names.get(task.assignee)
-    const title = short(task.title,36)
-    const member = name && !title.endsWith(' · '+name) ? ' · '+short(name,16) : ''
-    lines.push(labels[status]+percent+' · 「'+short(group,18)+'」'+title+member)
+    if (!teams.has(group)) teams.set(group,groupMembers(group,snapshot))
+    const member = teams.get(group).get(task.assignee)
+    let title = short(task.title,36)
+    if (member && member.label!==member.name) {
+      // The generated split title already ends in the unqualified member name.
+      const suffix = ' · '+member.name
+      const brief = task.title.endsWith(suffix) ? task.title.slice(0,-suffix.length) : task.title
+      // Share the original 36+16 character budget. Truncated devices can
+      // have identical prefixes, so keep the task number beside them.
+      const label = member.label.length<=24 ? short(member.label,24)
+        : short(member.name,8)+'（'+short(member.label.slice(member.name.length+1,-1),14)+'） #'+short(task.id,9)
+      title = short(brief,Math.min(36,52-label.length))+' · '+label
+    } else if (member && !title.endsWith(' · '+member.name)) title += ' · '+short(member.name,16)
+    lines.push(labels[status]+percent+' · 「'+short(group.title,18)+'」'+title)
   }
   if (tasks.length>limit) {
     const rest = Map.groupBy(tasks.slice(limit),entry=>entry.status)
