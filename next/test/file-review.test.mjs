@@ -25,7 +25,7 @@ test('paired workers review a matching file and reject an equal-size change befo
       assert.equal(task.error, '')
     }
   }
-  assert.match(match.notice, /2 项已交付[\s\S]*与初稿一致/)
+  assert.match(match.notice, /已收到 2\/2 项回复，待你核对[\s\S]*与初稿一致/)
   const failed = mismatch.tasks[1]
   assert.equal(failed.status, 'failed')
   assert.equal(failed.progress, 0)
@@ -33,7 +33,8 @@ test('paired workers review a matching file and reject an equal-size change befo
   assert.match(failed.error, /与初稿不一致/)
   for (const { sha256 } of mismatch.files) assert.ok(failed.error.includes(sha256))
   assert.ok(mismatch.notice.includes(failed.error))
-  assert.doesNotMatch(mismatch.notice, /已交付|检查通过/)
+  assert.match(mismatch.notice, /执行失败.*#review-0 v2/)
+  assert.doesNotMatch(mismatch.notice, /已收到 2\/2 项回复|已交付|检查通过/)
   assert.deepEqual(models, ['draft','review','draft'])
   assert.deepEqual(checks, [
     { file:'entry.js', code:0 }, { file:'copy.js', code:0 }, { file:'entry.js', code:0 },
