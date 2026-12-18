@@ -211,10 +211,23 @@ export function createHome(db, now = Date.now) {
     edit: (owner,id,card) => saveResident(owner,card,id),
     say, messages, alerts, record, album, events, eventsFor, epoch, changed, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
-    lastKeys(owner, id, { immediate = false } = {}) {
-      const row = db.prepare(`SELECT evidence FROM conversations
-        WHERE owner=? AND role=? AND sender='assistant' AND (? OR json_extract(evidence,'$[0].key') IS NOT NULL)
-        ORDER BY id DESC LIMIT 1`).get(owner, id, Number(immediate))
+    lastKeys(owner, id, { immediate = false, ref } = {}) {
+      let row
+      if (ref) {
+        // The client shows all replies, but an IM sees only its own. Strip
+        // just the message ID, keeping the sender and optional bot scope.
+        const peer = key => key.replace(/:[^:]+(:bot:\d+)?$/, '$1')
+        const current = peer(ref)
+        row = db.prepare(`SELECT u.ref,a.evidence FROM conversations a
+          JOIN conversations u ON u.id=cast(substr(a.ref,7) AS INTEGER)
+          WHERE a.owner=? AND a.role=? AND a.channel=? AND a.sender='assistant'
+            AND u.owner=a.owner AND u.role=a.role AND u.ref IS NOT NULL AND a.ref='reply:' || u.id
+          ORDER BY a.id DESC`).iterate(owner, id, ref.split(':', 1)[0]).find(u => peer(u.ref) === current)
+      } else {
+        row = db.prepare(`SELECT evidence FROM conversations
+          WHERE owner=? AND role=? AND sender='assistant' AND (? OR json_extract(evidence,'$[0].key') IS NOT NULL)
+          ORDER BY id DESC LIMIT 1`).get(owner, id, Number(immediate))
+      }
       return row ? JSON.parse(row.evidence).map(item => item.key).filter(Boolean) : []
     },
     actedSince(owner, id, start) {

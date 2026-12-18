@@ -76,7 +76,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       }, now)
       if (response) return answer(response)
 
-      const intent = editFromText(text, () => home.lastKeys(owner, role, { immediate: true }), key=>memory.get(owner,role,key))
+      const intent = editFromText(text, () => home.lastKeys(owner, role, { immediate: true, ref: id }), key=>memory.get(owner,role,key))
       if (intent?.forget) return answer(forget(owner, role, intent.forget) ? '已经移除这条约定。' : '没找到这条约定。')
       if (intent?.edits) {
         used = intent.edits.map(edit => {
