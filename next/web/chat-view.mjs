@@ -82,8 +82,11 @@ function messageBody(message, context) {
   const {mode,questionId} = message.trace || {}
   if (mode==='no-model' || mode==='unassigned') {
     const actions = el('div',undefined,'resume-chat')
-    if (mode==='no-model') actions.append(action('layers','模型与设备',()=>context.navigate('engines')))
     const question = context.state.messages.find(m=>m.id===questionId && m.role===message.role && m.from==='user')
+    if (mode==='no-model' || !context.state.chatModels.length)
+      actions.append(action('layers','模型与设备',()=>context.navigate('engines')))
+    else if (question)
+      actions.append(action('laptop','选择执行设备',()=>context.createTask('model',undefined,question.text)))
     if (question) actions.append(action('edit','放回输入框',()=>context.openChat(message.role,question.text)))
     body.append(text,actions)
     return body

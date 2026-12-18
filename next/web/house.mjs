@@ -393,14 +393,15 @@ async function send(text,local=false,keepDraft=false) {
     await refresh()
   }
 }
-async function createTask(kind,actionName) {
+async function createTask(kind,actionName,original) {
   if (switching) return
-  const target = model.value
+  const target = model.value || (original ? state.chatModels[0] : '')
   const role = selected
   const local = state.devices.find(d=>d.id==='local')
-  const [device,key] = target && !local.models.includes(target) ? target.split('/') : ['local',target]
+  const device = !target || local.models.includes(target) ? 'local' : target.split('/',1)[0]
+  const key = device==='local' ? target : target.slice(device.length+1)
   const draft = ['chat','home'].includes(screen) ? editor.value : ''
-  const text = draft.trim()
+  const text = original || draft.trim()
   let reminder = {}
   if ((!kind || kind==='reminder') && text.includes('提醒')) {
     try { reminder = await request('reminder-preview',{text}) }
@@ -415,7 +416,7 @@ async function createTask(kind,actionName) {
   }
   kind ||= target && !text.includes('提醒') ? 'model' : ''
   assignment(state,role,async () => {
-    if (text && editor.value===draft) editor.value=''
+    if (!original && text && editor.value===draft) editor.value=''
     await refresh()
     navigate('jobs')
   },{kind,action:actionName,text,device:kind==='model'?device:'local',model:key,...reminder})
