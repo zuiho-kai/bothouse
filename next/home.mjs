@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from './input.mjs'
 
+// A single word can carry trailing particles. Treat a second phrase or
+// question as a new subject without keeping a vocabulary of polite replies.
+const words = new Intl.Segmenter('und', { granularity:'word' })
+export function briefReply(text) {
+  if (/[?？\n]/.test(text)) return false
+  const [head, ...tail] = words.segment(text.replace(/[\s\p{P}\p{S}]+$/u, ''))
+  return head?.isWordLike && tail.every(part => part.isWordLike && part.segment.length === 1)
+}
+
 const presets = [
   { id: 'claude', name: 'Claude', avatar: '/art/claude-original-face.webp', hobby: '在书页旁写短评',
     description: '橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。' },
@@ -213,11 +222,19 @@ export function createHome(db, now = Date.now) {
     say, messages, alerts, record, album, events, eventsFor, epoch, changed, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
     lastFocus(owner, role, before) {
-      // A notice can interrupt a lookup. A new subject or an unanswered turn ends it.
-      const row = db.prepare(`SELECT json_extract(evidence,'$[#-1].focus') AS focus FROM conversations
-        WHERE owner=? AND role=? AND id<? AND sender<>'notice' ORDER BY id DESC LIMIT 1`)
-        .get(owner, role, before)
-      if (row?.focus) return JSON.parse(row.focus)
+      // Only a completed, unsourced chat turn may separate a follow-up from
+      // its evidence. Read the original lookup, never the previous answer.
+      const [last, prompt, prior] = db.prepare(`SELECT id, ref, context,
+        CASE WHEN sender='user' THEN text END AS text,
+        json_extract(evidence,'$[#-1].focus') AS focus,
+        json_extract(evidence,'$[#-1].trace.mode') AS mode,
+        json_type(evidence,'$[#-2].trace.pieces[0].file') AS sourced
+        FROM conversations WHERE owner=? AND role=? AND id<? AND sender<>'notice'
+        ORDER BY id DESC LIMIT 3`).all(owner, role, before)
+      if (last?.focus) return JSON.parse(last.focus)
+      if (!prior?.focus || !prior.sourced || !prompt.text || last.ref !== 'reply:' + prompt.id) return
+      const chat = last.context && !last.mode || last.mode === 'no-model'
+      if (chat && briefReply(prompt.text)) return JSON.parse(prior.focus)
     },
     lastKeys(owner, id, { immediate = false, ref } = {}) {
       let row

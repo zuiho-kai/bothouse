@@ -307,10 +307,10 @@ export function createForum(db, now = Date.now) {
       const [hit] = await lookup(query, docs.map(row => document(owner, row, query)))
       return hit?.id
     },
-    async evidence(owner, query, topic) {
+    async evidence(owner, query, topic, matchedFiles) {
       // The search corpus contains no titles, drafts, replies or retired versions.
       const docs = confirmed.all(owner, now()).filter(row => !topic || normalize(row.topic) === normalize(topic))
-      const hits = await lookup(query, docs.map(row => document(owner, row, query)))
+      const hits = await lookup(query, docs.map(row => document(owner, row, query)), matchedFiles)
       return hits.map(({ id, line, text, updatedAt }) => {
         const { topic, revision } = docs.find(doc => doc.id === id)
         return { source: 'forum', postId: id, revision, file: '论坛 · ' + topic, line, text, updatedAt }

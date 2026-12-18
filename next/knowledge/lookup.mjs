@@ -194,7 +194,9 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     if (query.length > 256) throw new UserError('请用 /资料 加上 256 字以内的关键词查询。')
     const raw = !!command
     if (command !== '资料' && forum) {
-      const items = await forum.evidence(owner, query, topic)
+      const matchedTopics = !topic && !raw ? new Set() : undefined
+      const items = await forum.evidence(owner, query, topic, matchedTopics)
+      if (matchedTopics?.size > 1) throw new UserError('多个主题都有这项资料，请说明你指的是哪个主题。')
       if (items.length) {
         return { items, raw, label: '论坛已确认结论', focus: focus(topic, query, items) }
       }

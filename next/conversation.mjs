@@ -1,4 +1,5 @@
 import { field, UserError } from './input.mjs'
+import { briefReply } from './home.mjs'
 import { compactFactHistory, pendingFacts } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { progressQuestion, workCommand } from './work/commands.mjs'
@@ -56,7 +57,9 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
         const {signature,result,...focus} = nextTopic
         evidence.push({focus})
       }
-      localTopics.set(thread, nextTopic)
+      // Check the recent exchange once if a chat turn interrupted a lookup.
+      if (priorTopic && !nextTopic) localTopics.delete(thread)
+      else localTopics.set(thread, nextTopic)
       home.say(owner, role, 'assistant', reply, { channel, context, evidence, ref: 'reply:' + message })
       return reply
     }
@@ -124,12 +127,6 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
         }
       }
 
-      // One short acknowledgement may separate a question and its follow-up.
-      // Carry only the lookup, never the answer, and keep earlier facts out
-      // of the acknowledgement itself.
-      const acknowledgement = priorTopic && /^(?:谢谢你?|多谢|好的?|收到|明白了|知道了|嗯嗯?)[啦了呀啊。!！]*$/.test(text)
-      if (acknowledgement && !priorTopic.acknowledged)
-        nextTopic = { topic: priorTopic.topic, query: priorTopic.query, acknowledged: true }
       const explicit = text.startsWith('/查 ')
       const query = explicit ? text.slice(3).trim() : text
       if (followUp) {
@@ -140,7 +137,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       } else if (drink) {
         const pref = drinkFor(memory, owner, role, drink)
         used = pref ? [pref] : []
-      } else if (!rewrite && !acknowledgement) {
+      } else if (!rewrite) {
         // Older drink records used this broad alias. Only a complete preference
         // question above should match it, never a general request for advice.
         used = memory.recall(owner, role, query, { ignoreAlias: '喝什么' })
@@ -158,7 +155,8 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       }
 
       // Only evidence still visible inside the bounded history counts as delivered.
-      const previous = acknowledgement || rewrite && !refersToReply.test(text) ? [] : compactFactHistory(home.history(owner, role))
+      const standalone = priorTopic && !used.length && briefReply(text) || rewrite && !refersToReply.test(text)
+      const previous = standalone ? [] : compactFactHistory(home.history(owner, role))
       const epoch = home.epoch(owner, role)
       const facts = pendingFacts(used,previous)
       const reply = await generate(model, { persona, text, history: previous, facts, signal })
