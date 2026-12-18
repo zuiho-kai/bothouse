@@ -7,6 +7,7 @@ const states = {
   open:['待领取',1], queued:['排队中',1], running:['执行中',1], paused:['已暂停',1],
   depends:['等待前置任务',1], reminder:['等待提醒',1], unassigned:['待认领',1],
   done:['已回执',2], cancelled:['已取消',2],
+  pending:['待验收',0], rejected:['已退回',0], blocked:['已达上限',0], accepted:['已通过',2],
 }
 
 function assignments(state) {
@@ -14,8 +15,8 @@ function assignments(state) {
 }
 
 export function progressBadge(state,screen) {
-  const active = [...state.jobs,...assignments(state).flatMap(g=>g.tasks)]
-    .filter(t=>t.status!=='done' && t.status!=='cancelled')
+  const active = [...state.jobs,...assignments(state).flatMap(g=>g.workflow ?? g.tasks)]
+    .filter(t=>states[t.status][1]!==2)
   const blocked = active.filter(t=>states[t.status][1]===0).length
   const control = $('#progressButton')
   const count = control.querySelector('b')
@@ -53,6 +54,11 @@ export function renderProgress(host,state,navigate) {
   }
   const members = new Map(state.hive.agents.map(a=>[a.id,a]))
   for (const g of assignments(state)) {
+    if (g.workflow) {
+      const {status,used,limit} = g.workflow
+      add(g,'已派发 '+used+' / '+limit+' 次',status,()=>navigate('group',g.id))
+      continue
+    }
     const byId = new Map(g.tasks.map(t=>[t.id,t]))
     for (const t of g.tasks) {
       const member = members.get(t.assignee)

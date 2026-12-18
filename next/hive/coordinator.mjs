@@ -10,6 +10,7 @@ import { createSessions } from './sessions.mjs'
 import { createStreams } from './stream.mjs'
 import { receiptPreview, receiptText } from '../work/receipt.mjs'
 import { assignment } from './workflow.mjs'
+import { workflowProgress } from '../unified-status.mjs'
 
 const inventoryLimit = '文件清单只能盘点工作目录，不能代替模型参与分工、提案或复核'
 
@@ -103,8 +104,9 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       agents:agents.map(({id,name,device,status})=>({id,name,device,status})),
       devices:devices.map(({id,name})=>({id,name})),
       groups:board.all.filter(g=>!g.mirror && g.tasks.length && !sessions.get(owner,g.id))
-        .map(({id,title,paused,tasks})=>({id,title,paused,
-          tasks:tasks.map(({id,title,status,assignee,progress,dependsOn,revision,updatedAt,results})=>({
+        .map(group=>group.workflow ? workflowProgress(withUsage(owner,group)) : ({
+          id:group.id,title:group.title,paused:group.paused,
+          tasks:group.tasks.map(({id,title,status,assignee,progress,dependsOn,revision,updatedAt,results})=>({
             id,title,status,assignee,progress,dependsOn,revision,updatedAt,
             preview:status==='done' ? receiptPreview(results.findLast(row=>row.revision===revision).text) : undefined,
           })),
@@ -113,8 +115,15 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const byGroup = new Map(threads.map(s=>[s.id,s]))
     const complete = !view || view==='hive'
     const selected = board.headers.map((header,i) => {
-      const group = complete || view==='group/'+header.id ? board.all[i] : header
-      return { ...withUsage(owner,group), ...board.grants.get(header.id), session:byGroup.get(header.id) }
+      const group = withUsage(owner,board.all[i])
+      const row = complete || view==='group/'+header.id ? group : header
+      const result = { ...row, ...board.grants.get(header.id), session:byGroup.get(header.id) }
+      if (group.workflow) {
+        const {title,workflow} = workflowProgress(group)
+        if (row===header) result.title = title
+        result.workflow = { ...row.workflow, ...workflow }
+      }
+      return result
     })
     const result = {agents,devices,groups:selected,
       sessions:threads,idleMinutes:sessions.options(owner).idleMinutes}
