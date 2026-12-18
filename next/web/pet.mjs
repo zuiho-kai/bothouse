@@ -404,6 +404,22 @@ function mount() {
     else latest.hidden = false
   }
 
+  function selectRole(id) {
+    const next = state.roles.find(member => member.id === id)
+    if (!next) return
+    showMenu(false)
+    if (next.id === role.id) return
+    window.history.replaceState(null, '', '?role=' + encodeURIComponent(id))
+    showRole(next)
+    // The new conversation needs a body even if the server still uses one account-wide ETag.
+    pollState = createStatePoll(fetch, 'pet')
+    refresh()
+  }
+  window.addEventListener('message', ({ origin, data }) => {
+    if (origin !== location.origin || data?.type !== 'bothouse:pet-role' || !state || data.owner !== state.owner) return
+    selectRole(data.role)
+  })
+
   function applyState(next) {
     const selected = next.roles.find(entry => entry.id === (role?.id ?? requested)) || next.roles[0]
     const incoming = deliveriesFor(state, next, selected.id, switching)
@@ -419,14 +435,8 @@ function mount() {
         nav.append(button)
         buttons.set(member.id, button)
         button.onclick = () => {
-          showMenu(false)
+          selectRole(member.id)
           switcher.focus()
-          if (member.id === role.id) return
-          window.history.replaceState(null, '', '?role=' + encodeURIComponent(member.id))
-          showRole(state.roles.find(item => item.id===member.id))
-          // The new conversation needs a body even if the server still uses one account-wide ETag.
-          pollState = createStatePoll(fetch, 'pet')
-          refresh()
         }
       }
       button.querySelector('img').src = member.avatar

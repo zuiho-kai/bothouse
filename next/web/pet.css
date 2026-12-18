@@ -109,10 +109,12 @@ aside button, #resume { background:var(--fill); color:var(--on-fill); border-rad
   opacity:.3;
 }
 .actor { position:absolute; height:89%; width:66%; right:-16%; bottom:0; }
+.actor:has(.full,.personal) { right:2%; width:50%; height:88%; bottom:5%; }
 #figure {
   display:block; border-radius:0; height:100%; width:100%; object-fit:cover; object-position:50% 0;
   filter:drop-shadow(0 7px 8px #13273c23); background:transparent;
 }
+#figure.full, #figure.personal { object-fit:contain; object-position:center bottom; }
 .actor:has(.custom) { width:min(40cqw,56cqh); height:auto; aspect-ratio:1; right:5%; bottom:10%; }
 #figure.custom { border-radius:50%; background:var(--light); box-shadow:0 0 0 4px #ffffff90; object-position:center; }
 .intro { position:absolute; top:12%; left:6%; width:40%; }
@@ -133,7 +135,7 @@ aside button, #resume { background:var(--fill); color:var(--on-fill); border-rad
   content:""; position:absolute; inset:66% 0 0; background:linear-gradient(transparent,#12263570);
 }
 [data-companion] .actor:has(.custom) { width:min(55cqw,45cqh); right:50%; bottom:50%; transform:translate(50%,50%); }
-[data-companion] .actor:has(.custom)::after { display:none; }
+[data-companion] .actor:has(.custom,.full,.personal)::after { display:none; }
 [data-companion] #figure.custom { object-fit:cover; object-position:center; }
 [data-companion] .intro { top:16px; width:92%; left:4%; text-align:center; }
 [data-companion] .intro strong { font-size:18px; }
@@ -144,6 +146,15 @@ aside button, #resume { background:var(--fill); color:var(--on-fill); border-rad
   box-shadow:0 6px 16px #0a1d2c22;
 }
 #resume:focus-visible { outline:2px solid var(--paper); outline-offset:-4px; }
+/* Give full-length artwork the space left by the caption and resume button. */
+[data-companion] #scene:has(.full,.personal) {
+  display:grid; grid-template-rows:auto minmax(0,1fr) auto; justify-items:center; gap:8px;
+}
+@container (height > 130px) {
+  [data-companion] #scene:has(.full,.personal) .intro { position:static; margin-top:clamp(8px,4cqh,16px); }
+  [data-companion] #scene .actor:has(.full,.personal) { position:static; width:92%; height:100%; min-height:0; }
+  [data-companion] #scene:has(.full,.personal) #resume { position:static; transform:none; margin-bottom:clamp(10px,4cqh,18px); }
+}
 :root[data-skin=plain] main { background:var(--paper); }
 :root[data-skin=plain] #scene .spark { display:none; }
 :root[data-skin=plain] main:not([data-companion]) .actor {
@@ -275,12 +286,8 @@ textarea::placeholder { color:var(--muted); }
 }
 @container (max-aspect-ratio:3/4) {
   main:not([data-companion]) .actor:not(:has(.custom)) { height:65%; width:93%; right:-3%; }
+  main:not([data-companion]) .actor:has(.full,.personal) { right:4%; width:92%; bottom:2%; height:69%; }
   main:not([data-companion]) .intro { width:87%; top:5%; }
   main:not([data-companion]) :is(.salute,#greeting) { display:inline; font-size:clamp(17px,5cqw,21px); }
   .intro .spark { display:none; }
 }
-
-.actor:has(#figure:is(.full,.personal)){right:2%;width:54%;height:88%;bottom:5%}
-[data-companion] .actor:has(#figure:is(.full,.personal)){width:92%;height:calc(100% - 95px);bottom:56px;right:4%}
-[data-companion] .actor:has(.full,.personal)::after{display:none}
-#figure.full,#figure.personal{object-fit:contain;object-position:center bottom}
