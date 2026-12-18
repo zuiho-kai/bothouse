@@ -3,8 +3,6 @@
 .brand{font-size:21px;height:75px;gap:9px;color:var(--ink);white-space:nowrap}
 .sample-label{display:none}
 .tour .sample-label{display:block;color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent);font-size:12px;padding:4px 9px;border-radius:7px;white-space:nowrap}
-.brand small{font-size:12px;color:var(--muted);font-weight:500;letter-spacing:1px;margin-left:2px}
-.brand img{width:33px;height:33px}
 #globalSearch,.setting-link{display:flex;align-items:center;gap:9px;font-size:13px;flex:none}
 #globalSearch{border:1px solid var(--border);padding:9px 10px;margin:0 2px 17px;background:var(--paper);color:var(--muted);border-radius:10px;box-shadow:0 1px 3px #173d2404}
 #globalSearch svg{width:16px;height:16px}
@@ -22,7 +20,6 @@
 #roles .avatar{width:31px;height:31px}
 .setting-link{border-radius:9px;gap:13px;margin:8px 0}
 .railfoot{padding:9px 0 13px}
-.initial{background:#1c5546;color:white}
 #toolbar{background:var(--paper);border-color:var(--border);gap:9px}
 #toolbar button{color:var(--muted)}
 #toolbar button:hover{color:var(--accent)}
@@ -39,9 +36,7 @@
 .external-list>.sectionhead{margin-top:22px}
 .external-list p{color:var(--muted)}
 .external-list pre{margin:12px 0;padding:16px;border-radius:12px;white-space:pre-wrap;background:var(--soft);font:13px/1.65 Consolas,monospace}
-.composer{background:var(--paper);border:1px solid #cddbd1;border-radius:19px;box-shadow:0 6px 20px #1f4c330a,0 2px 4px #19332905;padding:17px 15px 13px}
-.composer:focus-within{border-color:#5b9c85;box-shadow:0 8px 32px #3a67410e,0 0 0 3px #45ac8e12}
-#home #text{min-height:92px;padding:4px 6px;max-height:24vh}
+#home #text{max-height:24vh}
 #text{font-size:16px;line-height:1.7}
 #text::placeholder{color:var(--faint)}
 .tools{color:var(--muted);gap:4px;container-type:inline-size}
@@ -63,7 +58,6 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
 #handoff #sendQuestion{color:var(--accent);font-weight:600}
 .bubble.user .body{background:var(--light)}
 .reply-engine{max-width:min(26ch,35vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--accent)}
-.bubble .body p{line-height:1.8}
 .proof{font-size:12px;margin-top:10px;color:var(--muted);border:1px solid var(--border);border-radius:10px;background:var(--bg);padding:8px 12px;max-width:600px}
 .proof summary{cursor:pointer;color:var(--accent);font-weight:550;line-height:1.6}
 .proof>small{display:block;margin:5px 0}
@@ -81,20 +75,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
 #page .detail{background:var(--paper)}
 #page .list-row>svg:first-child,.empty-docs>svg,.badge.running,.badge.queued{color:var(--accent);background:var(--light)}
 #fields p,#fields pre,.setting{color:var(--muted)}
-@container(max-width:500px){
-  .tools #assign span,.choice.model>i:first-child{display:none}
-  .tools .choice select{max-width:26cqw}
-  .tools .choice #actor{max-width:20cqw}
-}
-@container(max-width:345px){
-  .tools #currentAvatar{display:none}
-  .tools .choice select{max-width:24cqw}
-  .tools .choice #actor{max-width:21cqw}
-}
 @media(min-width:941px) and (max-width:1150px){
-  .brand{padding-inline:6px;gap:6px;font-size:19px}
-  :root{--rail:193px}
-  #sidebar{padding-inline:9px}
   #globalSearch kbd{display:none}
 }
 @media(max-width:940px){
@@ -104,28 +85,17 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
   #dock a{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px;padding:8px 0 6px;font-size:11px;color:var(--muted)}
   #dock a[aria-current=page]{color:var(--accent);font-weight:600}
   #dock a[aria-current=page] svg{stroke-width:2.2}
-  #toolbar{gap:4px}
 }
 @media(max-width:760px){
-  .composer{padding:12px 10px 10px;border-radius:15px}
   .settings-bar{gap:4px;padding:8px 10px}
   .settings-bar button{font-size:12px;padding:8px}
-  #toolbar button{padding:8px}
   #toolbar #subtitle{display:none}
 }
 @media(max-width:390px){
   .tour .sample-label{font-size:10px;padding:3px 5px}
-  #toolbar button{padding:6px}
   .settings-bar button{padding:7px}
   .settings-bar svg{display:none}
 }
 @media(max-height:730px) and (min-width:941px){
-  .brand{height:55px}
-  #navigation{padding-bottom:10px}
-  #navigation a{min-height:35px;padding-block:6px}
-  #globalSearch{margin-bottom:10px}
-  .railhead{padding:9px 7px 6px 13px}
-  #roles button{min-height:35px;padding-block:4px}
   .setting-link{margin:4px 0;min-height:33px}
-  .railfoot{padding:4px 0}
 }

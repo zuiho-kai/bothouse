@@ -1,7 +1,5 @@
 :root {
-  --ink:#212331;--muted:#707485;--faint:#9498a9;--border:#e6e7ee;--soft:#f6f7fa;--light:#f0efff;--accent:#6359d9;--violet:#554cc0;
-  --paper:#fff;--rail:232px;--shadow:0 7px 25px rgba(34,34,70,.065),0 1px 4px rgba(21,22,48,.04);
-  color:var(--ink);background:white;font:14px/1.55 Inter,"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  font:14px/1.55 Inter,"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
   -webkit-font-smoothing:antialiased;font-synthesis:none;
 }
 *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#d8d9e3 transparent}
@@ -14,20 +12,17 @@ h3{font-size:15px}
 small,.subtle{font-size:13px;color:var(--muted)}
 input,textarea,select,button{font:inherit;color:inherit}
 input,textarea,select{width:100%;min-width:0;border:1px solid #dadce6;border-radius:9px;padding:10px 12px;outline:none;background:white}
-input:focus,textarea:focus,select:focus{border-color:#8f83fa;box-shadow:0 0 0 3px #8073e816}
 textarea{display:block;resize:vertical}
 input::placeholder,textarea::placeholder{color:#888d9e}
 input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0}
 a,button{cursor:pointer;color:inherit;-webkit-tap-highlight-color:transparent}
 a{text-decoration:none}
 button{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:none;background:none;padding:8px 11px;border-radius:9px;line-height:1.45;flex:none;transition:background .15s,color .15s}
-button:hover{background:#eff0f6}
 button:disabled{cursor:default;opacity:.52}
 button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 svg{display:block;flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 [data-icon]{flex-shrink:0}
 .primary,.submit{color:white;background:var(--accent);border-radius:10px;padding:10px 17px;font-weight:550}
-.primary:hover,.submit:not(:disabled):hover{background:var(--violet)}
 .danger{color:#b6394b}
 .danger:hover{background:#fff1f2}
 img.avatar,#currentAvatar{width:32px;height:32px;flex:none;display:block;object-fit:cover;border-radius:50%}
@@ -36,12 +31,10 @@ img.avatar,#currentAvatar{width:32px;height:32px;flex:none;display:block;object-
 #main{height:100dvh;display:grid;grid-template-columns:var(--rail) minmax(0,1fr)}
 #sidebar{background:#f6f7fb;border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0;padding:0 14px}
 .brand{display:flex;align-items:center;gap:10px;height:76px;flex:none;padding:0 12px;font-size:21px;letter-spacing:-.7px;font-weight:700}
-.brand img{width:32px;height:32px}
 nav{display:flex;flex-direction:column;gap:5px}
 #navigation{padding-bottom:22px;border-bottom:1px solid #e3e5ee}
 #navigation a,#roles button{display:flex;align-items:center;gap:13px;min-height:43px;padding:9px 14px;color:#555969;font-size:14px;border-radius:9px}
 #navigation a:hover,#roles button:hover,#settingsButton:hover{background:#eceef6;color:var(--ink)}
-#navigation a[aria-current=page],#roles button[aria-pressed=true]{background:#e9e8fc;color:#554dc2;font-weight:600}
 #navigation svg{width:19px;height:19px}
 #active:not(:empty){margin-left:auto;display:inline-grid;place-items:center;min-width:22px;font:600 12px/21px "Segoe UI",sans-serif;color:var(--accent);background:white;border-radius:6px}
 .railhead,.railfoot,#settingsButton,#toolbar,.crumb,.sectionhead,.tools,.choice,.bar,.actions,.controls,.meta,.filters{display:flex;align-items:center}
@@ -54,7 +47,6 @@ nav{display:flex;flex-direction:column;gap:5px}
 #roles button{position:relative;justify-content:flex-start;gap:11px;padding:7px 12px;color:var(--ink)}
 #roles button span,.rowtext>*,.crumb #screenTitle,#identity strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #roles button.unread:after{position:absolute;content:"";width:7px;height:7px;left:34px;top:7px;background:var(--accent);border:2px solid white;border-radius:50%}
-#roles .avatar{width:28px;height:28px}
 #roles small{font-size:11px;margin-left:auto;color:var(--violet)}
 .railfoot{padding:13px 0 16px;border-top:1px solid var(--border)}
 #settingsButton{padding:9px;text-align:left;width:100%;gap:11px}
@@ -91,7 +83,6 @@ nav{display:flex;flex-direction:column;gap:5px}
 #assign{margin-left:auto}
 .submit{height:36px;width:36px;padding:0;border-radius:11px;margin-left:5px}
 .submit svg{width:20px;height:20px;stroke-width:2.1}
-.submit:disabled{opacity:.72}
 #suggest{position:absolute;bottom:calc(100% + 6px);left:0;width:min(285px,100%);background:var(--paper);border-radius:14px;border:1px solid var(--border);box-shadow:var(--shadow);padding:6px;z-index:6}
 #suggest button{display:flex;width:100%;justify-content:flex-start;font-size:13px}
 .sectionhead{justify-content:space-between;gap:15px;margin-bottom:10px}
@@ -106,7 +97,7 @@ nav{display:flex;flex-direction:column;gap:5px}
 .rowtext{flex:1;display:flex;flex-direction:column;gap:5px;min-width:0}
 .rowtext strong{font-size:14px;font-weight:550}
 .rowtext small{font-size:12px;color:var(--muted)}
-#chat{height:100%;display:flex;flex-direction:column}
+#chat{height:100%}
 #messages{flex:1;min-height:0;overflow:auto;padding:24px max(24px,(100% - 824px)/2) 32px;scrollbar-gutter:stable both-edges}
 #chatEntry{flex:none;width:min(880px,100%);margin:auto;padding:4px 24px 25px}
 .day{text-align:center;font-size:12px;color:var(--muted);margin:4px 0 25px}
