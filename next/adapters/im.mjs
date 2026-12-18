@@ -1,5 +1,6 @@
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { createDiscord, snowflake } from './discord.mjs';
+import { privateTurns } from './private-turns.mjs';
 
 function privateBindings(platform, settings) {
   const entries = Object.entries(settings.bindings ?? {});
@@ -109,7 +110,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
 
   // Discord DMs are specific to the bot and recipient. QQ and Telegram
   // can share the same sender and message numbers across separate bots.
-  async function dispatch(platform, chatId, messageId, text, scope) {
+  async function dispatch(platform, chatId, messageId, text, scope, accept = receive) {
     const binding = bindings.get(platform)?.get(chatId);
     if (!binding || typeof text !== 'string' || !text.trim()) return false;
     const { owner, role } = binding;
@@ -119,7 +120,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
       source.channelId = scope;
     } else if (!Number.isSafeInteger(messageId)) return false;
     const id = [platform, chatId, messageId].join(':');
-    const reply = await receive({ owner, role, source, text, id }, scope);
+    const reply = await accept({ owner, role, source, text, id }, scope);
     if (reply) await send(source, reply);
     return true;
   }
@@ -135,16 +136,11 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
   }
 
   let offset = 0;
-  const pending = new Map();
+  const pending = privateTurns(receive);
   function enqueue(platform, chatId, messageId, text, scope) {
     const key = platform + ':' + chatId;
-    const task = (pending.get(key) ?? Promise.resolve())
-      .then(() => dispatch(platform, chatId, messageId, text, scope))
-      .catch(() => log(platform + ' 私聊处理或回发失败'))
-      .finally(() => {
-        if (pending.get(key) === task) pending.delete(key);
-      });
-    pending.set(key, task);
+    pending.enqueue(key, text, accept => dispatch(platform, chatId, messageId, text, scope, accept),
+      () => log(platform + ' 私聊处理或回发失败'));
   }
 
   async function poll(signal) {
@@ -192,7 +188,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     if (!running) return;
     running.controller.abort();
     await running.task;
-    await Promise.all(pending.values());
+    await pending.drain();
     running = undefined;
   }
 

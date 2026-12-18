@@ -130,6 +130,43 @@ test('Discord Gateway and REST deliver one bound owner’s immediate answer and 
   await t.waitFor(() => assert.ok(mock.sockets[0].destroyed))
 })
 
+test('Discord progress can pass a slow answer only in the verified DM and only once', async t => {
+  using db = new DatabaseSync(':memory:')
+  const mock = await localGateway(t)
+  const gate = Promise.withResolvers()
+  const prompts = []
+  const users = {
+    alice:{webToken:'fixture-discord-alice',models:{draft:{}},defaultModel:'draft'},
+    bob:{webToken:'fixture-discord-bob'},
+  }
+  const app = await compose(db,{life:false,users,im:{discord}},{
+    fetchImpl:mock.fetchImpl,
+    generate(_,input) { prompts.push(input.text); return gate.promise },
+  })
+  app.start()
+  try {
+    await t.waitFor(()=>assert.ok(mock.frames.some(f=>f.op===2)),{timeout:4000})
+    mock.ready()
+    let seq=1
+    const send=(id,content,patch)=>mock.push({op:0,t:'MESSAGE_CREATE',s:++seq,d:{...message,id,content,...patch}})
+    send('77','长对话')
+    send('78','/进度',{author:{id:bob}})
+    send('79','/进度',{guild_id:'301'})
+    send('80','/进度')
+    send('80','/进度')
+    send('81','/记住 地点=南门')
+    await t.waitFor(()=>assert.equal(mock.sent.length,1),{timeout:4000})
+    assert.match(mock.sent[0].content,/委托/)
+    assert.deepEqual(prompts,['长对话'])
+    assert.deepEqual(app.state('bob').messages,[])
+    assert.deepEqual(app.state('alice').facts.claude,[])
+    gate.resolve('已完成长对话')
+    await t.waitFor(()=>assert.equal(mock.sent.length,3),{timeout:4000})
+    assert.equal(mock.sent[1].content,'已完成长对话')
+    assert.match(mock.sent[2].content,/南门/)
+  } finally { gate.resolve('结束'); await app.stop() }
+})
+
 test('Discord resumes at the last sequence and keeps raw IDs, not numeric approximations', async t => {
   const mock = await localGateway(t)
   const received = []

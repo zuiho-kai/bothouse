@@ -11,7 +11,7 @@ function update(id, chat, text) {
   } }
 }
 
-test('a Telegram device turn does not delay another chat in the same or next poll', async t => {
+test('a Telegram device turn allows progress in both chats but keeps writes in order', async t => {
   using db = new DatabaseSync(':memory:')
   const config = {
     life: false,
@@ -27,7 +27,8 @@ test('a Telegram device turn does not delay another chat in the same or next pol
   const sent = [], offsets = []
   const batches = [
     [update(10, 41, '请设备帮我看一下'), update(11, 42, '/进度')],
-    [update(12, 41, '/进度'), update(13, 42, '/记住 饮品=绿茶')],
+    [update(12, 41, '/进度'), update(13, 42, '/记住 饮品=绿茶'),
+      {...update(12, 41, '/进度'),update_id:14}, update(15, 41, '/提醒 30分钟 开会'), update(16, 41, '/进度')],
   ]
   const app = await compose(db, config, {
     async fetchImpl(url, { body, signal }) {
@@ -44,22 +45,59 @@ test('a Telegram device turn does not delay another chat in the same or next pol
   app.start()
   try {
     await t.waitFor(() => assert.equal(sent[0]?.chat_id, 42), { timeout: 1500 })
-    await t.waitFor(() => assert.ok(offsets.length === 3 && sent.length === 2))
-    assert.deepEqual(offsets, [0, 12, 14])
-    assert.deepEqual(sent.map(m => m.chat_id), [42, 42])
+    await t.waitFor(() => assert.ok(offsets.length === 3 && sent.length === 3))
+    assert.deepEqual(offsets, [0, 12, 17])
+    assert.equal(sent.filter(m=>m.chat_id===42).length,2)
     assert.match(sent[0].text, /委托/)
-    assert.match(sent[1].text, /绿茶/)
-    assert.deepEqual(app.state('alice').messages.map(m => m.text), ['请设备帮我看一下'])
+    assert.match(sent.findLast(m=>m.chat_id===42).text, /绿茶/)
+    assert.match(sent.find(m=>m.chat_id===41).text,/委托/)
+    assert.deepEqual(app.state('alice').messages.map(m => m.text), ['请设备帮我看一下','/进度','目前没有委托。'])
+    assert.equal(app.state('alice').jobs.length,0)
 
     const device = { owner: 'alice', device: 'desk' }
     const { job } = app.accept(device, 'claim', { foreground: true })
     app.accept(device, 'finish', { foreground: true, id: job.id, result: '设备答复' })
-    await t.waitFor(() => assert.equal(sent.length, 4))
-    assert.deepEqual(sent.slice(2).map(m => m.chat_id), [41, 41])
-    assert.equal(sent[2].text, '设备答复')
-    assert.match(sent[3].text, /委托/)
+    await t.waitFor(() => assert.equal(sent.length, 6))
+    assert.deepEqual(sent.slice(3).map(m => m.chat_id), [41, 41, 41])
+    assert.equal(sent[3].text, '设备答复')
+    assert.match(sent[4].text, /开会/)
+    assert.match(sent[5].text, /等待中.*开会/)
   } finally {
     await app.stop()
+  }
+})
+
+test('Telegram does not insert a progress reply between parts of an answer already in transit', async t => {
+  const first = Promise.withResolvers(), progress = Promise.withResolvers()
+  const sent = []
+  let polled
+  const telegram = { token:'fixture', bindings:{41:{owner:'alice',role:'yu'}} }
+  const im = createIM({telegram}, {
+    receive:({text}) => text==='长回复' ? '甲'.repeat(4096)+'乙' : '当前进度',
+    async fetchImpl(url,{body,signal}) {
+      const data = JSON.parse(body)
+      if (url.endsWith('sendMessage')) {
+        sent.push(data.text[0])
+        return sent.length===1 ? first.promise : Response.json({ok:true})
+      }
+      if (!data.offset) return Response.json({ok:true,result:[update(1,41,'长回复')]})
+      if (data.offset===2) return progress.promise
+      polled = true
+      return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)))
+    },
+  })
+  im.start()
+  try {
+    await t.waitFor(()=>assert.equal(sent.length,1))
+    progress.resolve(Response.json({ok:true,result:[update(2,41,'/进度')]}))
+    await t.waitFor(()=>assert.ok(polled))
+    assert.deepEqual(sent,['甲'])
+    first.resolve(Response.json({ok:true}))
+    await t.waitFor(()=>assert.deepEqual(sent,['甲','乙','当']))
+  } finally {
+    first.resolve(Response.json({ok:true}))
+    progress.resolve(Response.json({ok:true,result:[]}))
+    await im.stop()
   }
 })
 

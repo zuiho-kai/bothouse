@@ -1,6 +1,7 @@
 import { createDecipheriv, createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { UserError } from '../input.mjs'
+import { privateTurns } from './private-turns.mjs'
 
 const tokenURL = 'https://accounts.feishu.cn/oauth/v3/token'
 const messagesURL = 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id'
@@ -71,7 +72,7 @@ export function createFeishu(config, { receive, fetchImpl = fetch, log = console
 
   const controller = new AbortController()
   const { signal } = controller
-  const incoming = new Map(), outgoing = new Map(), nextSend = new Map(), seen = new Set()
+  const incoming = privateTurns(receive), outgoing = new Map(), nextSend = new Map(), seen = new Set()
   let token, expires = 0, refreshing
 
   async function post(url, headers, body) {
@@ -149,12 +150,12 @@ export function createFeishu(config, { receive, fetchImpl = fetch, log = console
     if (seen.has(id)) return
     if (seen.size >= 10000) seen.delete(seen.values().next().value)
     seen.add(id)
-    enqueue(incoming, chatId, async () => {
+    incoming.enqueue(chatId, text, async accept => {
       if (signal.aborted) return
       const reply = text.length > 4000 ? '消息过长，请分成每条不超过 4000 个字符再发。' :
-        await receive({ owner, role, text, source, id, signal })
+        await accept({ owner, role, text, source, id, signal })
       if (reply && !signal.aborted) await send(source, reply)
-    }).catch(() => {
+    }, () => {
       if (!signal.aborted) log('飞书私聊处理或回发失败')
     })
   }
@@ -175,7 +176,7 @@ export function createFeishu(config, { receive, fetchImpl = fetch, log = console
 
   async function stop() {
     controller.abort()
-    await Promise.allSettled([...incoming.values(), ...outgoing.values()])
+    await Promise.allSettled([incoming.drain(), ...outgoing.values()])
   }
 
   return { event, send, stop }

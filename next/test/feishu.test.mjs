@@ -76,6 +76,38 @@ test('only bound human p2p texts enter chat; duplicate message IDs and replayed 
   assert.throws(()=>bot.event(raw(message('stopped'))),{status:503})
 })
 
+test('only an exact private Feishu progress command can pass a slow reply', async t => {
+  const gate = Promise.withResolvers()
+  const received = [], sent = []
+  const bot = createFeishu(settings,{
+    async receive({text}) {
+      received.push(text)
+      if (text==='慢回复') await gate.promise
+      return '答'+text.trim()
+    },
+    async fetchImpl(url,{body}) {
+      if (url.startsWith('https://accounts.feishu.cn/'))
+        return Response.json({code:0,access_token:'synthetic',expires_in:7200})
+      sent.push(JSON.parse(JSON.parse(body).content).text)
+      return Response.json({code:0,data:{message_id:'new'}})
+    },
+  })
+  t.after(async()=>{gate.resolve();await bot.stop()})
+  const send = (id,text,open='ou_alice') => bot.event(raw(message(id,open,text)))
+  send('1','慢回复')
+  send('2','/进度','ou_guest')
+  send('3',' /进度 ')
+  send('3',' /进度 ')
+  send('4','/进度 别的要求')
+  send('5','/取消 12345678')
+  assert.deepEqual(received,[])
+  await t.waitFor(()=>assert.equal(sent.length,1))
+  assert.deepEqual(received,['慢回复',' /进度 '])
+  gate.resolve()
+  await t.waitFor(()=>assert.equal(sent.length,4),{timeout:4000})
+  assert.deepEqual(sent,['答/进度','答慢回复','答/进度 别的要求','答/取消 12345678'])
+})
+
 test('ack precedes a blocked reply, processing is ordered by sender, and credentials are cached', async t => {
   const gate = Promise.withResolvers()
   const api = [], received = []

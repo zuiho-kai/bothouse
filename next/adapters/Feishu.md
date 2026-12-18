@@ -45,7 +45,8 @@ node next/start.mjs --config ../house-private.json
 ## 范围和故障处理
 
 - 仅支持一个中国大陆飞书自建应用的文字单聊。忽略未绑定用户、机器人、群聊、图片、富文本和文件。暂不支持长连接、国际版 Lark、商店应用、卡片交互或自动绑定。每条输入最多 4000 个字符，超长时提示分开发送。
-- 有效事件先确认接收，再按发送人依次处理。最近 10000 个消息标识在进程内去重，同一账号已写入小屋的消息还由数据库按应用、发送人和 `message_id` 去重。队列保存在内存里，已确认但尚未写入的消息可能在停机时丢失。停机会取消当前请求和排队的消息。
+- 有效事件先确认接收，再按发送人依次处理。等待模型或设备回复时，可单独发送 `/进度`，先看当前分工和后台任务。如果前面还有排队的委托，会等它进入处理。
+- 最近 10000 个消息标识在进程内去重。已写入小屋的消息按应用、发送人和 `message_id` 去重，更换账号绑定后重投也不会再次执行。队列保存在内存里，已确认但尚未写入的消息可能在停机时丢失。停机会取消当前请求和排队的消息。
 - 使用应用身份获取短期凭证，按同一 Open ID 依次发送文字，长回复会拆分。停用或改变绑定后重启服务，旧任务只会在应用、Open ID、账号与住户仍匹配时回发。投递失败不自动重发，任务结果仍可在小屋查看。收不到消息可先检查开发者后台的事件日志、应用权限、可用范围和代理转发。
 
 [地址验证](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-/choose-a-subscription-mode/send-notifications-to-developers-server) · [验签与解密](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-/encrypt-key-encryption-configuration-case) · [事件重试](https://open.feishu.cn/document/server-docs/event-subscription-guide/overview) · [应用凭证](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/authentication-management/access-token/tenant_access_token) · [发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create)
