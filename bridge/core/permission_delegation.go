@@ -125,12 +125,12 @@ func (e *Engine) delegatedPermissionPrompt(p Platform, pending *pendingPermissio
 
 var workspacePermitCommand = regexp.MustCompile(`\s/permit\s+([0-9a-f]{32})\s+(allow|deny)\b`)
 
-// stripCodeBlocks removes backtick code blocks (runs of three or more) but leaves shorter
-// inline code: the real notice prints its commands as single-backtick inline code, while a copy
+// stripCodeBlocks removes backtick code blocks/spans (runs of two or more) but leaves
+// single-backtick inline code: the real notice prints its commands as single-backtick inline code, while a copy
 // pasted inside a larger code block is an example. This follows StripCode's chat semantics: the
 // next equal backtick run closes the block, even when a sender label precedes the opening run.
 func stripCodeBlocks(text string) string {
-	if !strings.Contains(text, "```") {
+	if !strings.Contains(text, "`") {
 		return text
 	}
 	var b strings.Builder
@@ -141,7 +141,7 @@ func stripCodeBlocks(text string) string {
 			continue
 		}
 		n := backtickRun(text, i)
-		if n < 3 {
+		if n < 2 {
 			i += n
 			continue
 		}

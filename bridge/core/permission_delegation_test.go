@@ -45,6 +45,7 @@ func TestDelegatedPermissionNoticeApprovalIDIgnoresCopiedText(t *testing.T) {
 		{name: "fenced copy", text: "````text\n" + notice + "\n````"},
 		{name: "sender-prefixed fence", text: "【owner】````text\n" + notice + "\n````"},
 		{name: "midline fence", text: "<@peer> ````text\n" + notice + "\n````"},
+		{name: "double-backtick copy", text: "``\n" + notice + "\n``"},
 		{name: "unclosed fence", text: "````text\n" + notice},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
