@@ -93,6 +93,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       }
       const response = workCommand(work, { owner, role, source, text, assignments, stop, engine, devices, legacyIntake:legacyIntake && !smart,
         previous:()=>home.messages(owner,role).filter(m=>m.id<message && m.from!=='notice').slice(-2),
+        lastTask:()=>home.messages(owner,role).findLast(m=>m.id<message && m.from==='assistant' && m.channel===channel && m.task)?.task,
         onTask:({id,revision})=>{ task={id,revision} },
         onUnassigned:()=>{ trace={mode:'unassigned', questionId:message, pieces:[]} },
       }, now)

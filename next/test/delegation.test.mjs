@@ -205,6 +205,35 @@ test('ordinary API chat, local tools and the pet cannot dispatch on a Chinese ph
   assert.deepEqual(jobs().map(j=>j.model),['blue'])
 })
 
+for (const end of ['finished','cancelled']) {
+  test('a reference to the last '+end+' assignment never falls back to another worker',async t=>{
+    const {qq,claim,finish,turns}=await open(t)
+    await qq('/后台 desk/blue 核对两天的票价')
+    const earlier=claim()
+    await qq('/后台 desk/orange 校对欢迎牌的法语')
+    const latest=claim()
+    if (end==='finished') assert.equal(finish(latest,'Bonjour').accepted,true)
+    else await qq('/取消 '+latest.id.slice(0,8))
+    assert.match(await qq('取消刚才的任务。'),/未改动.*\/取消/)
+    assert.match(await qq('刚才的任务改为只校对欢迎牌的法语。'),/未改动.*\/改口/)
+    assert.equal(claim(),null)
+    assert.equal(finish(earlier,'周六 20 元、周日 25 元').accepted,true)
+    assert.equal(turns.length,0)
+  })
+}
+
+test('an implicit change needs the same peer and revision, even when only one job is active',async t=>{
+  const {qq,chat,claim,finish}=await open(t)
+  await qq('/后台 desk/blue 核对原句')
+  const original=claim()
+  assert.match(await qq('取消刚才的任务',1002),/未改动/)
+  await chat('/改口 '+original.id.slice(0,8)+' 只核对第一行')
+  const revised=claim()
+  assert.equal(revised.revision,2)
+  assert.match(await qq('取消刚才的任务'),/未改动/)
+  assert.equal(finish(revised,'第一行无误').accepted,true)
+})
+
 test('tool-capable chat keeps reminder operations local and does not believe model acknowledgements',async t=>{
   const {qq,turns,chat}=await open(t)
   await qq('/提醒 15分钟 关灯')

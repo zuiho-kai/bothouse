@@ -103,7 +103,8 @@ test('a saved fact still resolves to its exact receipt after the task is revised
     assert.equal(jobs[0].revision, 2)
     assert.equal(jobs[0].result, null)
     source = facts.gpt[0].source
-    assert.match(await chat('取消刚才的任务'), /已取消/)
+    assert.match(await chat('取消刚才的任务'), /未改动.*\/取消/)
+    assert.match(await chat('/取消 ' + id.slice(0,8)), /已取消/)
     await chat('5分钟后提醒我喝水')
     assert.match(await chat('把刚才的提醒改成10分钟后提醒我回电话'), /第 2 版.*「回电话」/)
   } finally { await house.close() }
