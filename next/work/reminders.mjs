@@ -51,6 +51,9 @@ export function parseReminder(message, now) {
   if (prefix && rest) return
   const text = prefix ? after.trim().replace(/^[,，]\s*/u, '') : rest
   if (!text) throw new UserError('请补充要提醒你的内容。')
+  // A second clause can change the meaning of the first. Keep the whole turn
+  // in chat. The explicit command above accepts arbitrary reminder text.
+  if (/[，,；;。！!]|\.\s/u.test(text.replace(/[。！!]+$/u, ''))) return
   return { readyAt, text }
 }
 

@@ -216,6 +216,20 @@ test('tool-capable chat keeps reminder operations local and does not believe mod
   assert.deepEqual(turns,[])
 })
 
+test('a second clause cannot schedule a reminder in either chat mode, explicit commands preserve punctuation',async t=>{
+  const {qq,jobs,turns,tools}=await open(t)
+  for (const enabled of [true,false]) {
+    if (!enabled) await tools(false)
+    await qq('15分钟后提醒我关窗，这只是个例子，先聊聊措辞。')
+    await qq('15分钟后提醒我关窗，这句话翻成法语。')
+    assert.deepEqual(jobs(),[])
+  }
+  assert.equal(turns.length,4)
+  assert.match(await qq('/提醒 15分钟 关窗，检查阳台。'),/关窗，检查阳台。/)
+  assert.match(await qq('15分钟后，提醒我关门。'),/关门/)
+  assert.equal(jobs().length,2)
+})
+
 test('a text-only executor cannot pass off its own assertion as a file check',async t=>{
   using db=new DatabaseSync(':memory:')
   const me={models:{writer:{type:'chat',supportsTools:true}},defaultModel:'writer'}
