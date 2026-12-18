@@ -13,8 +13,8 @@ export function delegationTools(engine, names) {
     parameters:{type:'object',additionalProperties:false,required:['mode','lead'],properties:single ? {
       mode:{type:'string',enum:['single']},lead:model,
     } : {
-      mode:{type:'string',enum:['single','review','split','proposals'],description:'单人后台、先写后审、分别分工再汇总、各自提案再汇总。普通后台任务用 single。'},
-      lead:{...model,description:'单人执行者（未指定时用 '+engine+'）、初稿作者或汇总者。点名的模型不存在时不要另选。'},
+      mode:{type:'string',enum:['single','review','split','proposals'],description:'单人后台、先写后审、分别分工、各自提案。普通后台任务用 single。'},
+      lead:{type:['string','null'],enum:[...names,null],description:'单人执行者（未指定时用 '+engine+'）、初稿作者或汇总者。split 或 proposals 由用户核对原答、无需模型汇总时填 null。点名的模型不存在时不要另选。'},
       assignments:{type:'array',description:'single 省略。review 只列复核者。split 列每名分项执行者和具体职责，纯汇总者不列。proposals 列独立提案者。',
         items:{type:'object',additionalProperties:false,required:['model'],properties:{model,duty:{type:'string'}}}},
       criteria:{type:'string',description:'多人协作必填。根据用户要求写可核验的交付标准。'},
@@ -35,7 +35,9 @@ function prepare(args, agents, original) {
   if (!['single','review','split','proposals'].includes(mode) || !Array.isArray(assignments) ||
       Object.keys(args).some(k=>!['mode','lead','assignments','criteria','limit'].includes(k)))
     throw new UserError('请重新说明工作方式、目标和执行人。')
-  const selected=[lead,...assignments.map(a=>a?.model)]
+  const manual=lead===null && (mode==='split' || mode==='proposals')
+  const participants=assignments.map(a=>a?.model)
+  const selected=manual ? participants : [lead,...participants]
   if (selected.some(name=>!available.has(name))) throw new UserError('请指定已连接的模型或设备上的模型全名。')
   const lines=['原要求 · '+goal]
   if (mode==='single') {
@@ -44,13 +46,12 @@ function prepare(args, agents, original) {
     lines.push('执行 · '+lead)
     return { lines, count:1, selected, request:{kind:'model',model:lead,text:goal} }
   }
-  const participants=assignments.map(a=>a.model)
   if (participants.length < (mode==='review'?1:2) || new Set(participants).size!==participants.length ||
       new Set(selected).size>16 || mode==='review' && participants.includes(lead))
     throw new UserError('请分别指定不同的执行人。审阅需另选复核者，分工或提案至少需要两位贡献者。')
   const ids=new Map(selected.map(name=>[name,available.get(name).id]))
-  const count=participants.length+1
-  const workflow={lead:ids.get(lead),criteria,limit:limit??count}
+  const count=selected.length
+  const workflow={lead:manual ? 'user' : ids.get(lead),criteria,limit:limit??count}
   if (mode==='split' || mode==='proposals') workflow.duties={}
   for (const item of assignments) {
     const duty = mode==='review' ? '独立复核' : mode==='proposals' ? '独立提案' : field(item.duty,'具体分工',1000)
@@ -58,7 +59,7 @@ function prepare(args, agents, original) {
     lines.push(item.model+' · '+duty)
   }
   if (mode==='review') lines.splice(1,0,lead+' · 完成初稿')
-  else lines.push(lead+' · 汇总交付')
+  else lines.push(manual ? '由你核对各份原答，无需模型汇总。' : lead+' · 汇总交付')
   const request=assignment({op:'create',goal,mode,members:[...ids.values()],workflow},
     new Map(agents.map(a=>[a.id,a])))
   lines.push('验收 · '+request.workflow.criteria)
@@ -110,10 +111,11 @@ export function createDelegation({work,hive,now}) {
     const choice=text.match(/^\/(确认|放弃)(?:\s+([a-f0-9]{8}))?$/u)
     if (!choice) return
     const {owner,role,source,models}=turn
-    const [,action,code]=choice
-    if (!code) return {reply:'请在原对话中带上提议里的 8 位编号。本轮未派工。'}
+    const [,action,number]=choice
     const key=route(turn)
     const item=pending.get(key)
+    if (!number && action==='确认') return {reply:'请在原对话中带上提议里的 8 位编号。本轮未派工。'}
+    const code=number ?? item?.code
     const trace={mode:'expired',code,pieces:[]}
     if (!item || item.code!==code)
       return {trace,reply:'没有匹配的待确认提议。请核对原对话和最新编号。本轮未派工。'}

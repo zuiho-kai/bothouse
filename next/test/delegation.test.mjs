@@ -119,6 +119,20 @@ test('discard, timeout, replacement, model changes and process restart invalidat
   assert.deepEqual(jobs(),[])
 })
 
+test('declining without a code dismisses only the current offer, approval still needs a code',async t=>{
+  const {outputs,qq,jobs,turns}=await open(t)
+  outputs.push(solo,solo)
+  const first=(await qq('Offload A')).match(/\/确认 [a-f0-9]{8}/)[0]
+  const other=(await qq('Offload B',1002)).match(/\/确认 [a-f0-9]{8}/)[0]
+  assert.match(await qq('/放弃'),/已放弃/)
+  assert.match(await qq(first),/没有匹配/)
+  assert.match(await qq('/确认',1002),/编号/)
+  assert.deepEqual(jobs(),[])
+  assert.match(await qq(other,1002),/已排队/)
+  assert.equal(jobs().length,1)
+  assert.equal(turns.length,2)
+})
+
 test('a proposal belongs to one original IM peer and bot and only their receipt goes back',async t=>{
   const {outputs,qq,chat,jobs,claim,finish,sent}=await open(t)
   outputs.push(solo)
@@ -174,11 +188,44 @@ test('review and split pass explicit responsibility, criteria and limit to the e
   assert.equal(jobs().length,5)
 })
 
+test('two IM contributors can return both originals to the user with no third dispatch',async t=>{
+  const {outputs,turns,qq,groups,claim,finish,jobs,sent}=await open(t)
+  for (const mode of ['split','proposals']) {
+    outputs.push(propose({mode,lead:null,criteria:'列出原文依据',limit:2,
+      assignments:[{model:'desk/blue',duty:'核对金额'},{model:'desk/orange',duty:'核对时间'}]}))
+    const count=jobs().length, start=sent.length
+    const plan=await qq('Send blue and orange one assignment each. Return both answers to me. Limit: two runs.')
+    assert.match(plan,/你.*核对/)
+    assert.match(plan,/派发 2 次，上限 2 次/)
+    assert.ok(turns.at(-1).tools[0].parameters.properties.lead.enum.includes(null))
+    assert.equal(jobs().length,count)
+    await qq(plan.match(/\/确认 [a-f0-9]{8}/)[0])
+    const first=claim(),second=claim()
+    assert.deepEqual([first.model,second.model],['blue','orange'])
+    if (mode==='split') {
+      assert.match(first.input.text,/核对金额/)
+      assert.match(second.input.text,/核对时间/)
+    }
+    finish(second,'报价在周三截止')
+    finish(first,'合同第 2 页为 59 元')
+    await t.waitFor(()=>assert.equal(sent.slice(start).filter(s=>s.user_id===1001 &&
+      s.message.includes('周三截止') && s.message.includes('59 元')).length,1))
+    assert.equal(claim(),null)
+    assert.equal(jobs().length,count+2)
+    const group=groups().find(g=>g.mode===mode)
+    assert.equal(group.workflow.lead,'user')
+    assert.equal(group.workflow.used,2)
+    assert.equal(group.workflow.verdict,undefined)
+  }
+  assert.equal(turns.length,2)
+})
+
 test('unavailable models, missing roles, over-budget plans and grants cannot become offers',async t=>{
   const {outputs,chat,groups,jobs}=await open(t)
   const base={mode:'split',lead:'desk/green',criteria:'给出依据',
     assignments:[{model:'desk/blue',duty:'查票价'},{model:'desk/orange',duty:'查车次'}]}
-  for (const patch of [{limit:2},{lead:'ghost'},{lead:undefined},{assignments:[]},{criteria:''},{edit:true},
+  for (const patch of [{limit:2},{lead:'ghost'},{lead:undefined},{lead:null,mode:'review'},{lead:null,limit:1},
+    {assignments:[]},{criteria:''},{edit:true},
     {workspace:'any'},{assignments:[base.assignments[0],base.assignments[0]]},{assignments:[{},{}]}]){
     outputs.push(propose({...base,...patch}))
     const response=await chat('整理行程')
