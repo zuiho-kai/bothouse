@@ -132,8 +132,8 @@ test('a proposal belongs to one original IM peer and bot and only their receipt 
   await qq(command)
   assert.equal(jobs().length,1)
   finish(claim(),'3 5 7')
+  await t.waitFor(()=>assert.match(sent.at(-1).message,/3 5 7/))
   assert.equal(sent.at(-1).user_id,1001)
-  assert.match(sent.at(-1).message,/3 5 7/)
   assert.equal(sent.filter(s=>s.message.includes('3 5 7')).length,1)
 })
 

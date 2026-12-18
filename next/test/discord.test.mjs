@@ -74,6 +74,31 @@ test('a restored Discord receipt rechecks its one-to-one channel and stops after
   await assert.rejects(wrongReply.send(source, 'private'), { message: 'Discord 投递未确认' })
 })
 
+test('a fast receipt cannot overtake an acknowledgement still being delivered in the same DM',async () => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  const received = []
+  const im = createIM({discord}, {
+    receive: assert.fail,
+    async fetchImpl(_, {method,body}) {
+      if (method === 'GET') return Response.json(channel)
+      const {content} = JSON.parse(body)
+      if (content === '编号') {
+        started.resolve()
+        await release.promise
+      }
+      received.push(content)
+      return Response.json({id:'1',channel_id:channelId})
+    },
+  })
+  const ack = im.send(source,'编号')
+  await started.promise
+  const receipt = im.send({...source},'结果')
+  await new Promise(resolve=>setImmediate(resolve))
+  release.resolve()
+  await Promise.all([ack,receipt])
+  assert.deepEqual(received,['编号','结果'])
+})
+
 test('Discord gateway authentication failures do not open sockets or log secrets', async t => {
   const logs = []
   let sockets = 0

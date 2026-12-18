@@ -1,6 +1,6 @@
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { createDiscord, snowflake } from './discord.mjs';
-import { privateTurns } from './private-turns.mjs';
+import { enqueueDelivery, privateTurns } from './private-turns.mjs';
 
 function privateBindings(platform, settings) {
   const entries = Object.entries(settings.bindings ?? {});
@@ -83,7 +83,12 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     return result.result;
   }
 
-  async function send(source, text, originalRole) {
+  const outgoing = new Map();
+  function send(source, text, originalRole) {
+    return enqueueDelivery(outgoing, source.platform + ':' + source.chatId, () => deliver(source, text, originalRole));
+  }
+
+  async function deliver(source, text, originalRole) {
     const { platform, chatId, owner } = source;
     const binding = bindings.get(platform)?.get(chatId);
     // Older OneBot/Telegram routes kept the role only on the job or group.

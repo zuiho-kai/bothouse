@@ -1,7 +1,7 @@
 import { createDecipheriv, createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { UserError } from '../input.mjs'
-import { privateTurns } from './private-turns.mjs'
+import { enqueueDelivery, privateTurns } from './private-turns.mjs'
 
 const tokenURL = 'https://accounts.feishu.cn/oauth/v3/token'
 const messagesURL = 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id'
@@ -46,15 +46,6 @@ function unpack(raw, headers, key) {
   }
   if (!signature && data?.type !== 'url_verification') unauthorized()
   return data
-}
-
-// Independent queues allow slow chat turns and worker receipts to share one outbound lane.
-function enqueue(queue, id, run) {
-  const task = (queue.get(id) ?? Promise.resolve()).catch(() => {}).then(run).finally(() => {
-    if (queue.get(id) === task) queue.delete(id)
-  })
-  queue.set(id, task)
-  return task
 }
 
 export function createFeishu(config, { receive, fetchImpl = fetch, log = console.warn }) {
@@ -106,7 +97,7 @@ export function createFeishu(config, { receive, fetchImpl = fetch, log = console
     if (source.platform !== 'feishu' || source.appId !== appId || !binding ||
         binding.owner !== owner || binding.role !== role) throw new Error('飞书私聊绑定不存在或已变更')
     signal.throwIfAborted()
-    return enqueue(outgoing, chatId, async () => {
+    return enqueueDelivery(outgoing, chatId, async () => {
       // Leave room for the nested JSON escaping and don't split surrogate pairs.
       for (let start = 0; start < text.length;) {
         let end = Math.min(start + 12000, text.length)
