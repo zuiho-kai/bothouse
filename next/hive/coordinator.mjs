@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
 import { plan, messagePrompt, taskPrompt, replyTo } from './briefs.mjs'
-import { companion, progressFollowUp, reviewIntent } from './companion.mjs'
+import { companion, progressFollowUp, receiptNumber, reviewIntent, taskLabel } from './companion.mjs'
 import { createGroups } from './groups.mjs'
 import { createArtifactReviews } from './artifact-reviews.mjs'
 import { createRegistry } from './registry.mjs'
@@ -124,24 +124,31 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     else if (manual) route = manual
     if (['block','fail'].includes(latest.type)) {
       const agent = roster(owner).get(latest.from)
-      return report(owner,group,route,latest.id,'需要你处理 · ' + (agent?.name ?? latest.from) + '\n' + latest.text)
+      const task = group.tasks.find(t=>t.id===latest.taskId)
+      const reason = latest.type==='block' ? '待你决定' : '执行失败'
+      return report(owner,group,route,latest.id,reason + ' · ' + taskLabel(task) + ' · ' +
+        (agent?.name ?? latest.from) + '\n' + latest.text)
     }
     if (latest.type==='message' && latest.from!=='user' && latest.to==='user')
       return report(owner,group,route,latest.id,latest.text)
     if (latest.type==='message' && latest.from!=='user' && latest.to!=='all' && !latest.wake.length)
       return report(owner,group,route,latest.id,'转达已记录。为避免循环，没有再次唤起成员。\n' + latest.text)
-    if (latest.type==='deliver' && (manual || group.mode==='chat'))
-      return report(owner,group,route,latest.id,(roster(owner).get(latest.from)?.name || latest.from) +
-        ' 已交付。\n' + receiptText(latest.text,3000))
     if (latest.type!=='deliver') return
+    const team = roster(owner)
+    if (manual || group.mode==='chat') {
+      const task = group.tasks.find(t=>t.id===latest.taskId)
+      return report(owner,group,route,latest.id,'已收到 ' + (team.get(latest.from)?.name ?? latest.from) +
+        ' 的回复，待你核对。\n' + taskLabel(task) + ' · ' + receiptNumber(latest.id) + '\n' + receiptText(latest.text,3000))
+    }
     const added = new Set(addedTasks.all(owner,group.id).map(t=>t.id))
     const planned = group.tasks.filter(t=>!added.has(t.id))
     if (!planned.every(t=>t.status==='done')) return
-    const results = planned.flatMap(t=>t.results.filter(r=>r.revision===t.revision))
-    const team = roster(owner)
-    const final = planned.at(-1).id==='summary' ? results.slice(-1) : results
-    const digest = final.map(r=>(team.get(r.from)?.name ?? r.from) + ' · ' + receiptText(r.text,1000)).join('\n')
-    report(owner,group,route,'done:' + latest.id,planned.length + ' 项已交付，待你核对。\n' + receiptText(digest,3000))
+    const final = planned.at(-1).id==='summary' ? planned.slice(-1) : planned
+    const digest = final.flatMap(task=>task.results.filter(r=>r.revision===task.revision).map(r=>
+      taskLabel(task) + ' · ' + (team.get(r.from)?.name ?? r.from) + ' · ' + receiptNumber(r.id) +
+        '\n' + receiptText(r.text,1000))).join('\n')
+    report(owner,group,route,'done:' + latest.id,'已收到 ' + planned.length + '/' + planned.length +
+      ' 项回复，待你核对。\n' + receiptText(digest,3000))
   }
 
   // One transition may release several independent jobs. Never run a job merely
@@ -320,7 +327,10 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const task = group.tasks.find(t=>t.id===h.task)
     if (group.paused || (h.task && task?.revision!==h.revision)) return
     if (kind==='waiting') {
-      report(owner,group,target(owner,group,route,h),'waiting:'+job.id,job.device + ' 还没接单，可以等它上线或转给别人。')
+      const device = links.list(owner).find(d=>d.id===job.device)
+      const subject = task ? taskLabel(task) : '消息 ' + receiptNumber(h.message)
+      report(owner,group,target(owner,group,route,h),'waiting:'+job.id,subject + ' · ' +
+        (device?.name ?? job.device) + ' 还没接单，可以等它上线或转给别人。')
       return
     }
     const ok = job.status==='done'

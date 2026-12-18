@@ -217,3 +217,18 @@ test('review wording respects explicit devices, duplicate names and missing exec
   assert.equal(await ask('让办公室的 Codex 写完，Claude 审一下吗？'),null)
   assert.equal(calls.length,5)
 })
+
+test('active group questions omit past work and distinguish progress from a returned result', async () => {
+  const finished = {...group,id:'done',title:'旧群',tasks:[group.tasks[0]]}
+  const current = {...group,tasks:[
+    {...group.tasks[1],status:'running',blocker:'',progress:75,update:'还差两段'},
+  ]}
+  const {ask,calls} = fixture({groups:[finished,current,other]})
+  const first = (await ask('还有哪些群在工作？')).reply
+  assert.equal((await ask('哪些群在工作？')).reply,first)
+  assert.match(first,/协议.*执行中 75%.*还差两段/s)
+  assert.doesNotMatch(first,/旧群|发布|办公室|docs\/protocol/)
+  current.tasks[0].progress=100
+  assert.match((await ask('协议群进度呢？')).reply,/100%.*等待.*回复/)
+  assert.deepEqual(calls,[])
+})
