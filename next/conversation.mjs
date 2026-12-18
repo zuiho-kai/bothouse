@@ -3,7 +3,7 @@ import { compactFactHistory, pendingFacts, mentionsKey, mentionsValue } from './
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { progressQuestion, workCommand } from './work/commands.mjs'
 import { hiveProgress } from './unified-status.mjs'
-import { citations, refersToReply, transforming } from './knowledge/lookup.mjs'
+import { citations, meetingFollowUp, refersToReply, transforming } from './knowledge/lookup.mjs'
 
 function localFact(fact) {
   return { source:'fact', fact:fact.key, version:fact.version, sent:false, reused:false }
@@ -88,7 +88,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         return answer('记住了。' + used.map(f => f.key + (f.key.endsWith('饮品') ? '选' : '是') + f.value).join('，') + '。')
       }
       if (text === '泡一杯' || text === '/泡茶') return answer(tea(owner, role).text)
-      if (!rewrite) {
+      if (!rewrite && !meetingFollowUp(text, priorTopic)) {
         const event = town.speak(owner, home.residents(owner),role,text,id)
         if (event) {
           trace = {mode:'town',pieces:[{source:'town',text:event}]}
@@ -135,11 +135,12 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         trace = {label,mode:!items.length?'miss':reuse?'reuse':sent?'model':'local',engine:sent && !reuse?engine:undefined,
           pieces:items.map((item,i)=>({...item,index:i,sent:!!(sent && !reuse),
             cited:!!(sent && result.includes('['+(i+1)+']'))}))}
-        // A private agreement is a distinct source. Never re-inject an old value
-        // into the source-only model call or quietly overwrite the agreement.
+        // A generic fact such as “集合地点” does not belong to every event.
+        // Show only agreements about this topic, and only on the client.
         if (focus && !raw && !rewrite) {
           used = memory.recall(owner,role,focus.query)
-            .filter(f=>mentionsKey(focus.query,f.key) && (!items.length || !items.every(item=>mentionsValue(item.text,f.value))))
+            .filter(f=>mentionsKey(f.key,focus.topic) && mentionsKey(focus.query,f.key) &&
+              (!items.length || !items.every(item=>mentionsValue(item.text,f.value))))
           trace.pieces.push(...used.map(localFact))
         }
         const extra = used.length ? '\n\n另有个人约定，请对照核实。\n' +
@@ -148,6 +149,12 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         return answer(result + extra + references, { sources: items })
       }
 
+      // One short acknowledgement may separate a question and its follow-up.
+      // Carry only the lookup, never the answer, and keep earlier facts out
+      // of the acknowledgement itself.
+      const acknowledgement = priorTopic && /^(?:谢谢你?|多谢|好的?|收到|明白了|知道了|嗯嗯?)[啦了呀啊。!！]*$/.test(text)
+      if (acknowledgement && !priorTopic.acknowledged)
+        localTopics.set(thread, { topic: priorTopic.topic, query: priorTopic.query, acknowledged: true })
       const explicit = text.startsWith('/查 ')
       const query = explicit ? text.slice(3).trim() : text
       if (followUp) {
@@ -158,7 +165,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       } else if (drink) {
         const pref = drinkFor(memory, owner, role, drink)
         used = pref ? [pref] : []
-      } else if (!rewrite) {
+      } else if (!rewrite && !acknowledgement) {
         // Older drink records used this broad alias. Only a complete preference
         // question above should match it, never a general request for advice.
         used = memory.recall(owner, role, query, { ignoreAlias: '喝什么' })
@@ -175,7 +182,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       }
 
       // Only evidence still visible inside the bounded history counts as delivered.
-      const previous = rewrite && !refersToReply.test(text) ? [] : compactFactHistory(home.history(owner, role))
+      const previous = acknowledgement || rewrite && !refersToReply.test(text) ? [] : compactFactHistory(home.history(owner, role))
       const epoch = home.epoch(owner, role)
       const facts = pendingFacts(used,previous)
       const reply = await generate(model, { persona, text, history: previous, facts, signal })

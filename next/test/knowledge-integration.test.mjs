@@ -219,6 +219,72 @@ async function movedMeeting(t) {
   return { ...h, id }
 }
 
+test('one acknowledgement keeps a recent lookup available without replaying unrelated fact history', async t => {
+  const { ask, calls, queries, forum } = await house(t)
+  await ask('/记住 集合地点=旧站台', 'claude')
+  assert.match((await ask('集合地点在哪？', 'claude')).text, /旧站台/)
+  const { id } = await forum({ op: 'post', topic: '海风影展', title: '集合', text: '待确认' })
+  await forum({ op: 'confirm', id, text: '集合地点是东门。' })
+  await ask(place, 'claude')
+  await forum({ op: 'correct', id, text: '集合地点是北门大厅。' })
+  assert.match((await ask('你刚才说的是哪个门？', 'claude')).text, /北门大厅/)
+  await ask('谢谢', 'claude')
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /旧站台|东门|北门大厅/)
+  const follow = await ask('那集合地点呢？', 'claude')
+  assert.match(follow.text, /^集合地点是北门大厅。 \[1\]/)
+  assert.doesNotMatch(follow.text, /旧站台|东门/)
+  assert.equal(follow.trace.pieces[0].revision, 2)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /旧站台|东门|谢谢/)
+  await ask('好的！', 'claude')
+  await forum({ op: 'expire', id })
+  const count = calls.length
+  const expired = await ask('那集合地点呢？', 'claude')
+  assert.match(expired.text, /过期/)
+  assert.doesNotMatch(expired.text, /旧站台|东门|北门/)
+  assert.equal(calls.length, count)
+  assert.match((await ask('/查 集合地点', 'claude')).text, /旧站台/)
+  assert.deepEqual(queries, [])
+})
+
+test('a change check, repeat or draft reopens the field even when the previous answer was corrected', async t => {
+  const { ask, calls, forum, id } = await movedMeeting(t)
+  const questions = ['集合地点有变吗？', '地点改哪儿了？', '把刚才的地点再说一遍', '能再说一遍吗？',
+    '海风影展的集合地点变了吗？', '帮我写一句带上刚才集合地点的提醒']
+  for (const text of questions) {
+    await ask(place)
+    const reply = await ask(text)
+    assert.match(reply.text, /北门大厅.*\[1\]/, text)
+    assert.equal(reply.trace.pieces[0].revision, 2)
+    assert.equal(calls.at(-1).at(-1).content, text)
+    assert.doesNotMatch(calls.at(-1)[0].content, /东门|九点/)
+  }
+  await ask('谢谢')
+  await forum({ op: 'correct', id, text: '改在南门大厅碰头。' })
+  assert.match((await ask('能再说一遍吗？')).text, /南门大厅/)
+  await forum({ op: 'expire', id })
+  const count = calls.length
+  for (const text of questions) assert.match((await ask(text)).text, /过期/, text)
+  assert.equal(calls.length, count)
+})
+
+test('a meeting follow-up wins over town location only while the meeting is in focus', async t => {
+  const { ask, calls } = await movedMeeting(t)
+  await ask(place)
+  assert.match((await ask('在哪？')).text, /北门大厅/)
+  assert.match((await ask('你在哪？')).text, /在家里/)
+  assert.match((await ask('在哪？')).text, /在家里/)
+  for (const turns of [['聊点别的'], ['谢谢，聊点别的'], ['谢谢', '好'], ['说个笑话吧']]) {
+    await ask(place)
+    for (const text of turns) await ask(text)
+    assert.doesNotMatch((await ask('那集合地点呢？')).text, /北门大厅|东门/)
+    assert.doesNotMatch(JSON.stringify(calls.at(-1)), /北门大厅|东门/)
+  }
+  await ask(place)
+  await ask('谢谢')
+  assert.doesNotMatch((await ask('那集合地点呢？', 'claude')).text, /北门大厅|东门/)
+  assert.match((await ask('那集合地点呢？')).text, /北门大厅/)
+})
+
 test('a proposed old address never selects the old note, even after expiry', async t => {
   const { ask, calls, forum, id } = await movedMeeting(t)
   const checks = ['海风影展的集合地点是东门售票处，对吗？', '海风影展东门？', '海风影展还在东门吗？',

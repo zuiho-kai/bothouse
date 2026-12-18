@@ -14,6 +14,12 @@ export const transforming = new RegExp(editing.source + '|' + drafting.source, '
 const replyReference = /刚才|上面|上一条|上一句|上次回答|上文|这段话|这句话/
 export const refersToReply = new RegExp('^(?!.*[“「"：:]).*(?:' + replyReference.source + ')', 's')
 
+// Only a subjectless location question about a recent meeting wins over
+// the resident's location. “你在哪？” still asks the town.
+export function meetingFollowUp(text, previous) {
+  return previous?.query.includes('集合') && /^(?:那)?在哪[里儿]?[?？]?$/.test(text)
+}
+
 function followsLocalTopic(text) {
   if (text.length > 48 || weather.test(text)) return false
   if (releaseQuestion.test(text) && /^(?:那(?:么)?)?它?$/.test(text.replace(releaseQuestion, '').trim())) return true
@@ -89,6 +95,9 @@ const localOnly = /^(?:请)?(?:(?:不要?|别|勿|无需)(?:联网|上网)|(?:�
 const replyQuestion = new RegExp(
   '^(?:那)?你?(?:' + replyReference.source + ')(?:你|的回答|的回复)?[里中]?(?:说|写|提到|回答)?的?(?:具体)?' +
   '(' + fields.source + ')?[是在]?(?:什么|哪[里儿]?|哪个门|几[点号]|多少|谁|何时)?[呢吗]?[？?]?$', 'i')
+const repeat = new RegExp('^(?:请|能|可以|能不能)?(?:把(?:' + replyReference.source + ')的?(' + fields.source +
+  ')?)?(?:再说|重复)(?:一遍|一下)[吗呢]?[?？。]?$', 'i')
+const changed = new RegExp('^(?:那)?的?(' + fields.source + ')(?:有(?:没有)?变(?:动|化)?|变了|改到?哪[儿里]?了?)[吗呢]?[?？]?$', 'i')
 
 // In “给负责人写一句包含集合地点的提醒”, 负责人 is the recipient.
 // Only the object of the inclusion request selects evidence.
@@ -237,8 +246,21 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     const topic = forum?.matchTopic(owner, subject) ?? library?.matchTopic(owner, subject) ??
       topics.find(name => subject.includes(name))
     if (requestedField) {
-      if (topic) return privateLookup(topic + ' ' + requestedField, topic)
+      const name = topic ?? (refersToReply.test(text) && previous?.topic)
+      if (name) return privateLookup(name + ' ' + requestedField, name)
       return
+    }
+    // Re-read the current field, including when the user asks to repeat it.
+    // Only a reference without a new topic can inherit the previous field.
+    const subjectName = topic ?? previous?.topic
+    const rest = topic && normalized.startsWith(normalize(topic)) ? normalized.slice(topic.length) : normalized
+    const reference = subjectName && (rest.match(changed) ||
+      (!topic && (text.match(repeat) || question.test(text) && text.match(replyQuestion))))
+    if (reference) {
+      const key = reference[1] ?? (text.includes('几点') ? '集合时间' : '')
+      const samePlace = !topic && /^(?:集合地点|地点|地址|集合点)$/.test(key) &&
+        /地点|地址|集合点/.test(previous.query.replace(previous.topic, ''))
+      return privateLookup(!key || samePlace ? previous.query : subjectName + ' ' + key, subjectName)
     }
     const fronted = text.match(/^(?:请|帮我)?[把将](.*)$/s)
     if (fronted) {
@@ -246,15 +268,13 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       if (!request) return
       text = request[1].trim()
     }
-    const rest = topic && normalized.startsWith(normalize(topic)) ? normalized.slice(topic.length) : normalized
     const meeting = rest.match(/^(?:那(?:么)?)?(?:我们|咱们)?(在?哪[里儿]?|在何处|几点|什么时候)(?:集合|见面|见|碰头)(?:呢|吗)?\??$/u)
-    const implicit = !topic && previous?.query.includes('集合') && /^(?:那)?在哪[里儿]?\??$/.test(rest)
+    const implicit = !topic && meetingFollowUp(rest, previous)
     if (meeting || implicit) {
       const key = meeting && /几点|什么时候/.test(meeting[1]) ? '集合时间' : '集合地点'
       const name = topic ?? previous?.topic
       return privateLookup(name ? name + ' ' + key : key, name)
     }
-    const subjectName = topic ?? previous?.topic
     const venue = forum?.meetingTopic?.(owner, normalized, subjectName)
     if (venue) return privateLookup(venue + ' 集合地点', venue)
     const claimField = subjectName && forum?.claimField?.(owner, subjectName, normalized)
@@ -281,15 +301,6 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       if (fronted || normalized === name || shortName || question.test(text) || fresh(text))
         return privateLookup(fieldQuestion(text) ?? text, topic)
       return
-    }
-    // Re-read the last source instead of falling back to older, unrelated chat.
-    // A different field still belongs to that topic, e.g. “刚才的集合时间呢？”
-    const reference = previous && question.test(text) && text.match(replyQuestion)
-    if (reference) {
-      const key = reference[1] ?? (text.includes('几点') ? '集合时间' : '')
-      const samePlace = /^(?:集合地点|地点|地址|集合点)$/.test(key) &&
-        /地点|地址|集合点/.test(previous.query.replace(previous.topic, ''))
-      return privateLookup(!key || samePlace ? previous.query : previous.topic + ' ' + key, previous.topic)
     }
     if (previous && /^(?:那)?(?:改到哪[里儿]?了?|几点)(?:呢)?[？?]?$/.test(text))
       return privateLookup(text.includes('几点') ? previous.topic + ' 集合时间' : previous.query, previous.topic)
