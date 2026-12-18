@@ -22,9 +22,9 @@ function field(parent, label, type = 'text') {
   parent.append(wrap)
   return input
 }
-function section(title, detail) {
+function section(title, detail, detailClass) {
   const panel = el('section', null, 'eng-panel')
-  panel.append(el('h2', title), el('p', detail))
+  panel.append(el('h2', title), el('p', detail, detailClass))
   return panel
 }
 function row(title, subtitle, badge) {
@@ -50,7 +50,7 @@ export function renderEngines(root, { data, act }) {
   const head = el('header')
   const title = el('h1', '模型连接')
   const count = models.filter(m => m.active).length
-  head.append(title, el('p', count ? '可选模型 ' + count + ' 个' : '添加一个模型开始对话'))
+  head.append(title, el('p', '可选模型 ' + count + ' 个'))
   const status = el('p', null, 'eng-status')
   status.setAttribute('role', 'status')
   const current = el('section', null, 'eng-active')
@@ -58,8 +58,11 @@ export function renderEngines(root, { data, act }) {
   if (defaultModel) current.append(button('改用本地工具', () => submit({ op: 'default', name: '' })))
   else current.append(el('span', '普通聊天不会调用模型'))
   const left = el('div', null, 'eng-stack')
-  const connections = section('我的模型', '测试连接会发出一次简短请求，可能计费。不会发送聊天记录。')
-  const setup = section('添加 API 模型', '连接后可用于对话和后台分工。调用费用按服务商的规则结算。')
+  const hint = personal ? '还没有模型。可启用本机命令行工具，或添加 API 模型。' : '还没有模型。添加 API 模型后就能开始对话。'
+  const connections = models.length
+    ? section('我的模型', '测试时只发送一条简短请求，不含聊天记录，可能产生费用。')
+    : section('我的模型', hint, 'eng-empty')
+  const setup = section('添加 API 模型', '用于对话和后台分工，费用由服务商结算。')
   left.append(connections)
   content.append(head, current, status, left, setup)
   page.append(content)
@@ -108,10 +111,9 @@ export function renderEngines(root, { data, act }) {
       actions.append(button(active ? '断开' : '移除', () => submit({ op: 'disconnect', name }), 'eng-remove'))
     connections.append(line)
   }
-  if (!models.length) connections.append(el('p', '还没有模型。可以使用已安装的命令行工具，或填写 API 设置。', 'eng-empty'))
 
   if (personal) {
-    const tools = section('本机命令行', '仅检查 PATH 中的程序，不启动应用或读取账号。请在终端中自行登录。')
+    const tools = section('本机命令行', '仅检查 PATH，不启动程序或读取账号。请在终端中登录。')
     tools.append(button('重新检测', () => submit({ op: 'refresh' }), 'eng-rescan'))
     for (const tool of cli) {
       const existing = models.find(m => m.name === tool.id)

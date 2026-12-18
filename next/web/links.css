@@ -1,75 +1,60 @@
-.bh-links {
-  --bl-ink: #123e34;
-  --bl-shade: #526b60;
-  --bl-edge: #dcded1;
-  --bl-flame: #f69b55;
-  width: 100%; height: 100%; min-height: 0; overflow: auto;
-  container-type: inline-size;
-  background: #f8f7ef; color: var(--bl-ink);
-  font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+.bl-wrap>header {
+  display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px 16px;
+  padding-bottom:19px;border-bottom:1px solid var(--line);margin-bottom:26px;
 }
-.bh-links *, .bh-links { box-sizing: border-box }
-.bh-links :is(h2,h3,p,form) { margin: 0; color: inherit; overflow-wrap: anywhere }
-.bh-links h2 { font-size: 25px; font-weight: 720; line-height: 1.4 }
-.bh-links h3 { font-size: 17px; line-height: 1.4 }
-.bh-links p, .bh-links small { font-size: 13px; color: var(--bl-shade) }
-.bh-links button, .bh-links input { font: inherit; min-height: 40px; border-radius: 10px; padding: 8px 13px }
-.bh-links button {
-  width: auto; background: transparent; color: inherit; border: 1px solid transparent;
-  font-size: 13px; font-weight: 650; cursor: pointer; white-space: nowrap;
+.bl-wrap>header>div { display:contents }
+.bl-wrap>header p { grid-column:1/-1 }
+.bl-count { grid-area:1/2;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums }
+.bl-devices,.bl-pair,.bl-guide,.bl-devices article { display:grid;gap:12px }
+.bl-devices { gap:0 }
+.bl-pair>h3+p { margin-top:-7px }
+.bl-pair form { margin-top:5px }
+.bl-line,.bl-confirm { display:flex;align-items:center;gap:12px;justify-content:space-between }
+.bl-pair .bl-line { flex-wrap:wrap;gap:5px 10px }
+.bl-pair code {
+  display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 14px;
+  background:var(--soft);border-radius:var(--field-radius);color:var(--ink);
+  font:13px/1.65 ui-monospace,Consolas,monospace;
 }
-.bh-links :is(button,input):focus-visible { outline: 3px solid #c66b25; outline-offset: 2px }
-.bh-links button:disabled { opacity: .56; cursor: wait }
-.bh-links button:hover { filter: brightness(.94); text-decoration: underline }
-.bl-wrap { max-width: 1080px; margin: auto; padding: clamp(16px, 4cqw, 44px) }
-.bl-wrap > header, .bl-line, .bl-confirm { display: flex; align-items: center; gap: 12px; justify-content: space-between }
-.bl-wrap > header { flex-wrap: wrap; margin-bottom: 24px }
-.bl-wrap > header p { margin-top: 6px }
-.bl-count { padding: 6px 13px; border-radius: 32px; background: #e0ebdf; font-weight: 650 }
-.bl-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(310px, 1fr); gap: 22px; align-items: start }
-.bl-devices, .bl-pair, .bl-devices article, .bl-guide, .bl-pair form { display: grid; gap: 14px; min-width: 0 }
-.bl-devices article,.bl-pair,.bl-empty {
-  margin: 0; border: 1px solid var(--bl-edge); border-radius: 20px;
-  padding: clamp(16px, 2.5cqw, 25px); background: #fffef9;
+.bl-pair .bl-code { padding:0;background:none;color:var(--accent);font-size:clamp(20px,2.1cqw,26px);letter-spacing:.04em }
+.bl-guide { margin-top:10px;padding-top:16px;border-top:1px solid var(--line);gap:10px }
+.bl-line strong { font-size:14px }
+.bl-line .bl-secondary,.bl-confirm .bl-secondary { padding:5px 9px;background:var(--soft) }
+.bh-links .bl-subtle { justify-self:start;padding:4px 0;min-height:30px;color:var(--muted) }
+.bh-links .bl-subtle:hover { color:var(--ink);background:none;text-decoration:underline;text-underline-offset:3px }
+.bl-confirm .bl-danger { color:var(--paper);background:var(--ink) }
+.bl-confirm .bl-danger:hover { color:var(--paper);background:color-mix(in srgb,var(--ink) 85%,var(--paper)) }
+.bl-empty { display:grid;justify-items:center;text-align:center;gap:8px;padding:36px 0 30px }
+.bl-empty p { max-width:24em }
+.bl-monitor { flex:none;display:inline-grid;place-items:center;color:var(--muted) }
+.bl-monitor svg { width:27px;height:27px;stroke-width:1.55 }
+.bl-empty .bl-monitor { color:var(--accent);margin-bottom:6px }
+.bl-empty svg { width:48px;height:48px;stroke-width:1.25 }
+.bl-devices article { padding:20px 0;gap:10px }
+.bl-devices article:first-child { padding-top:0 }
+.bl-devices article+article { border-top:1px solid var(--line) }
+.bl-id { flex:1 }
+.bl-id h3 { font-size:16px }
+.bl-id small { font:12px/1.5 ui-monospace,Consolas,monospace }
+.bl-badge { color:var(--muted);font-size:13px;white-space:nowrap }
+.bl-badge::before { content:'';display:inline-block;margin-right:6px;width:7px;height:7px;background:currentColor;border-radius:50%;vertical-align:middle }
+.bl-online :is(.bl-monitor,.bl-badge) { color:var(--accent) }
+.bl-metrics,.bl-tags { display:flex;gap:5px 15px;flex-wrap:wrap;color:var(--muted);font-size:13px }
+.bl-metrics { font-variant-numeric:tabular-nums }
+.bl-tags { gap:6px }
+.bl-tags span { padding:3px 8px;color:var(--ink);background:var(--soft);border-radius:var(--field-radius);font-size:12px }
+.bl-devices .bl-hint { border-top:1px solid var(--line);padding-top:15px;font-size:12px }
+.bh-links .bl-warn { color:var(--warning) }
+.bl-confirm { justify-content:flex-start;flex-wrap:wrap }
+@container (max-width:760px) {
+  .bl-wrap>header { margin-bottom:20px;padding-bottom:15px }
+  .bl-grid { row-gap:23px }
+  .bl-devices:has(.bl-empty) { order:2 }
+  .bl-devices:not(:has(.bl-empty))+.bl-pair,.bl-devices:has(.bl-empty) {
+    border-top:1px solid var(--line);padding-top:20px;
+  }
+  .bl-empty { padding:0 0 20px }
 }
-.bl-pair { background: #143e34; color: #fffcf2; border-color: transparent }
-.bl-pair :is(p,small) { color: #d4e1d8 }
-.bl-pair label { display: grid; gap: 6px; color: inherit }
-.bl-pair input { width: 100%; background: #fffef9; border: none; color: #19372e }
-.bl-pair .bl-primary { background: var(--bl-flame); color: #30271d; font-size: 14px }
-.bl-pair code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; background: #092f27; padding: 12px; border-radius: 10px; color: #faf6e7; font: 13px/1.65 ui-monospace,monospace; min-width: 0 }
-.bl-pair .bl-code { font-size: clamp(18px, 2cqw, 24px); letter-spacing: .04em; padding: 0; color: #ffbd88; background: none }
-.bl-guide { padding-top: 16px; margin-top: 5px; border-top: 1px solid #486b60 }
-.bl-guide .bl-warn { color: #ffc594 }
-.bl-line strong { font-size: 13px }
-.bl-line .bl-secondary, .bl-confirm .bl-secondary { border-color: currentColor; font-size: 12px; min-height: 36px; padding: 6px 10px }
-.bh-links .bl-subtle { justify-self: start; font-size: 12px; padding: 4px 0; min-height: 30px; text-decoration: underline; text-underline-offset: 3px }
-.bh-links .bl-danger { background: #953c25; color: white }
-.bh-links .bl-status:not(:empty) { padding: 10px 14px; border-radius: 12px; background: #ffead3; color: #6c3b22; margin-bottom: 16px }
-.bl-empty { text-align: center; display: grid; gap: 12px; justify-items: center; padding-block: 42px }
-.bl-empty p { max-width: 24em }
-.bl-monitor { display: inline-grid; place-items: center; flex: 0 0 46px; width: 46px; height: 46px; color: #51665c; background: #ededdf; border-radius: 14px }
-.bl-monitor::before { content: ''; width: 23px; height: 15px; border: 2px solid; border-radius: 4px; transform: translateY(-2px) }
-.bl-monitor::after { content: ''; width: 13px; height: 2px; position: absolute; background: currentColor; transform: translateY(11px); border-radius: 3px }
-.bl-id { min-width: 0; flex: 1 }
-.bl-id small,.bl-tags span,.bl-id h3 { overflow-wrap: anywhere; white-space: normal }
-.bl-id small { font-family: ui-monospace,monospace; font-size: 12px }
-.bl-badge { color: #666c63; font-weight: 650; white-space: nowrap }
-.bl-badge::before { content: ''; display: inline-block; margin-right: 6px; width: 7px; height: 7px; background: currentColor; border-radius: 50%; vertical-align: middle }
-.bl-online :is(.bl-monitor,.bl-badge) { color: #15724c }
-.bl-online .bl-monitor { background: #dfefe2 }
-.bl-metrics,.bl-tags { display: flex; gap: 6px 12px; flex-wrap: wrap; font-size: 12px; color: var(--bl-shade) }
-.bl-tags { gap: 6px }
-.bl-tags span { padding: 4px 10px; color: #325345; background: #f0f1e9; border-radius: 9px }
-.bl-devices .bl-hint { font-size: 12px }
-.bl-devices .bl-warn { color: #863a23 }
-.bl-confirm { justify-content: flex-start; flex-wrap: wrap }
-@container (max-width: 720px) {
-  .bl-grid { grid-template-columns: minmax(0,1fr); gap: 14px }
-  .bl-devices:has(.bl-empty) { order: 2 }
-  .bl-wrap > header { margin-bottom: 14px }
-}
-@container (max-width: 370px) {
-  .bl-pair .bl-line { flex-wrap: wrap; gap: 6px }
-  .bl-line { gap: 8px }
+@container (max-width:380px) {
+  .bl-line { gap:8px }
 }

@@ -1,3 +1,5 @@
+import { icon } from './ui.mjs'
+
 const views = new WeakMap()
 
 function el(tag, text, cls) {
@@ -12,6 +14,12 @@ function button(text, fn, cls = '') {
   item.type = 'button'
   item.onclick = fn
   return item
+}
+
+function monitor() {
+  const mark = el('span', '', 'bl-monitor')
+  mark.append(icon('laptop'))
+  return mark
 }
 
 function build(root, data) {
@@ -40,7 +48,10 @@ function build(root, data) {
   async function perform(payload) {
     status.textContent = ''
     try { return await act(payload) }
-    catch (error) { status.textContent = error.message }
+    catch (error) {
+      status.textContent = error.message
+      status.scrollIntoView({ block:'nearest' })
+    }
   }
   function copy(label, value) {
     return button(label, async event => {
@@ -80,14 +91,14 @@ function build(root, data) {
   function guide() {
     const section = el('div','','bl-guide')
     const line = el('div','','bl-line')
-    line.append(el('strong','在目标电脑的产品根目录运行'),copy('复制命令',command))
+    line.append(el('strong','在目标电脑的项目根目录运行'),copy('复制命令',command))
     section.append(line,el('code',command))
     if (!remote) {
-      section.append(el('p','跨电脑时，目标电脑需要能访问小屋的 HTTPS 地址。当前是本机入口，不能把 localhost 当作远程地址。','bl-warn'),
-        el('p','仅在这台电脑测试，可在提示时输入 ' + location.origin + '。'))
+      section.append(el('p','连接另一台电脑需要小屋的 HTTPS 地址。当前的 localhost 只适用于本机。','bl-warn'),
+        el('p','本机测试时，按提示输入 ' + location.origin + '。'))
     }
-    section.append(el('p','按提示指定允许盘点的文件夹，选择是否启用已安装的 Claude 或 Codex，再输入配对码。'),
-      el('p','默认只能盘点顶层文件名和使用自选 CLI。若要修改文件，在目标电脑的配对命令后加 --allow-edits，选择 Claude 或 Codex。任务只能指定授权目录及其子目录。'),
+    section.append(el('p','按提示选择允许盘点的文件夹，决定是否启用 Claude 或 Codex，再输入配对码。'),
+      el('p','默认只能盘点顶层文件名和调用所选 CLI。如需编辑，请在命令后加 --allow-edits 并选择 Claude 或 Codex。任务限于授权目录及其子目录。'),
       el('p','调用模型会用到目标电脑的账号与额度。请保持运行窗口开启。'))
     box.append(section)
   }
@@ -116,12 +127,10 @@ function build(root, data) {
 
   function card(device) {
     const tile = el('article', '', device.online ? 'bl-online' : '')
-    const icon = el('span','','bl-monitor')
-    icon.setAttribute('aria-hidden','true')
     const label = el('div','','bl-id')
     label.append(el('h3',device.name), el('small',device.id))
     const heading = el('div','','bl-line')
-    heading.append(icon,label,el('span',device.online ? '在线' : '离线','bl-badge'))
+    heading.append(monitor(),label,el('span',device.online ? '在线' : '离线','bl-badge'))
     const metrics = el('div','','bl-metrics')
     const seen = device.lastSeen == null ? '等待连接' : new Date(device.lastSeen).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})
     const delay = device.online && device.latencyMs != null ? device.latencyMs + ' ms' : '未测'
@@ -150,10 +159,10 @@ function build(root, data) {
     list.replaceChildren(...rows.map(card))
     if (!rows.length) {
       const empty = el('div','','bl-empty')
-      empty.append(el('span','','bl-monitor'),el('h3','还没有连接电脑'),el('p','生成一次性配对码，连接后可在「后台任务」中选择执行设备。'))
+      empty.append(monitor(),el('h3','还没有连接电脑'),el('p','生成一次性配对码，连接后可在「后台任务」中选择执行设备。'))
       list.append(empty)
     }
-    list.append(el('p','收到设备请求后显示在线。连续 15 秒没有心跳会转为离线，重新连接后自动恢复。','bl-hint'))
+    list.append(el('p','收到设备请求后显示在线，连续 15 秒无心跳转为离线，重连后自动恢复。','bl-hint'))
   }
   form()
   return {
