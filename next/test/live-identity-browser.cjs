@@ -1,0 +1,76 @@
+// Optional: node --test next/test/live-identity-browser.cjs with Playwright and local Chrome.
+const assert = require('node:assert/strict')
+const { test } = require('node:test')
+const { chromium } = require('playwright')
+
+test('preview follows the selected public identity without publishing or loading private portraits', async t => {
+  const { start } = await import('../start.mjs')
+  const house = await start({ port:0, config:{ life:false } })
+  const browser = await chromium.launch({ channel:'chrome' })
+  const context = await browser.newContext({ viewport:{ width:1280, height:800 }, locale:'zh-CN' })
+  t.after(async () => {
+    await context.close()
+    await browser.close()
+    await house.close()
+  })
+  const main = await context.newPage()
+  const guest = await (await main.request.post(house.url + '/api/roles', {
+    data:{ name:'星河', description:'私人设定' },
+  })).json()
+  await main.goto(house.url + '/#chat/gpt')
+  await main.locator('#screenTitle').getByText('GPT', { exact:true }).waitFor()
+  await main.evaluate(async () => {
+    localStorage.setItem('bh-illustration','paint')
+    const { savePersonalArt } = await import('/personal-art.mjs')
+    const image = await (await fetch('/art/claude-original-face.webp')).blob()
+    await savePersonalArt('me', 'gpt', new File([image], 'private.webp', { type:'image/webp' }))
+  })
+  await main.locator('#openStage').click()
+  const picker = main.locator('#fields select')
+  const link = main.locator('#fields a')
+  const source = await main.locator('#fields pre').innerText()
+  const requests = []
+  context.on('page', page => page.on('request', r => requests.push(new URL(r.url()).pathname)))
+  async function preview(name) {
+    const [sample] = await Promise.all([context.waitForEvent('page'), link.click()])
+    await sample.locator('#speaker').waitFor()
+    assert.equal(await sample.locator('#speaker').innerText(), name)
+    return sample
+  }
+  assert.equal(await picker.inputValue(), 'gpt')
+  const sample = await preview('GPT')
+  for (const id of ['gpt','claude','deepseek']) {
+    const button = sample.locator('button[data-role=' + id + ']')
+    await button.click()
+    const avatar = '/art/' + id + '-original-face.webp'
+    assert.equal(await button.locator('img').getAttribute('src'), avatar)
+    assert.equal(await sample.locator('#avatar').getAttribute('src'), avatar)
+    assert.equal(await sample.locator('#figure').getAttribute('src'), '/art/' + id + '-original-hero.webp')
+    await sample.locator('img:visible').evaluateAll(images => Promise.all(images.map(image => image.decode())))
+  }
+  await sample.close()
+  await picker.selectOption('deepseek')
+  const changed = await preview('DeepSeek')
+  await changed.close()
+  await picker.selectOption(guest.id)
+  const guestUrl = new URL(await link.getAttribute('href'), house.url)
+  assert.ok(!guestUrl.href.includes(guest.id) && !guestUrl.search.includes(encodeURIComponent(guest.name)))
+  const custom = await preview('星河')
+  assert.equal(await custom.locator('#initial').textContent(), '星')
+  assert.equal(await custom.locator('#avatar').getAttribute('src'), null)
+  assert.doesNotMatch(await custom.locator('body').innerText(), /私人设定/)
+  await custom.close()
+  assert.ok(!requests.includes('/stage'))
+  assert.equal(await main.locator('#fields pre').innerText(), source)
+  await picker.selectOption('gpt')
+  await main.locator('#fields textarea').fill('这是唯一允许公开的台词。')
+  await main.locator('#confirm').click()
+  await main.locator('#sheet').waitFor({state:'hidden'})
+  const live = await context.newPage()
+  await live.goto(source)
+  await live.getByText('这是唯一允许公开的台词。').waitFor()
+  assert.equal(await live.locator('#speaker').innerText(), 'GPT')
+  assert.equal(await live.locator('#avatar').getAttribute('src'), '/art/gpt-original-face.webp')
+  assert.ok(requests.includes('/stage'))
+  assert.ok(requests.every(path => !path.startsWith('/api/')))
+})

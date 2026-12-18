@@ -262,10 +262,9 @@ export function stage(stageId, roles, selected) {
   })
   const link = el('a','预览 OBS 字幕页 ↗')
   const url = location.origin + '/live?stage=' + encodeURIComponent(stageId)
-  link.href = url + '&preview=1'
   link.target = '_blank'
-  link.rel = 'noopener'
-  fields.append(link, el('p','在 OBS 浏览器源填入下方地址。只会公开选中的角色名和输入的台词，默认透明。'), el('pre',url))
+  link.rel = 'noopener noreferrer'
+  fields.append(link, el('p','在 OBS 浏览器源填入下方地址。公开字幕使用角色原版头像或名字首字，不展示本机图片。'), el('pre',url))
   fields.append(button('复制浏览器源地址', async e => {
     await navigator.clipboard.writeText(url)
     e.target.textContent = '地址已复制'
@@ -273,6 +272,14 @@ export function stage(stageId, roles, selected) {
   const role = field('公开角色', 'select')
   options(role, roles.map(r => [r.id, r.name]))
   role.value = selected
+  function updatePreview() {
+    const speaker = roles[role.selectedIndex]
+    // Keep an unpublished name in the local fragment. A preview needs no feed address or private ID.
+    const name = speaker.builtin ? '' : '#' + new URLSearchParams({ name:speaker.name })
+    link.href = '/live?preview=1&role=' + (speaker.builtin || 'custom') + name
+  }
+  role.onchange = updatePreview
+  updatePreview()
   const text = field('只写可以公开的内容','textarea')
   text.maxLength = 120
   text.required = true

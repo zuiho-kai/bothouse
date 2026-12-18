@@ -1,4 +1,3 @@
-import { illustration } from './portraits.mjs'
 const query = new URLSearchParams(location.search)
 const stageId = query.get('stage')
 const feed = stageId === null ? '/stage' : '/stage?' + new URLSearchParams({ stage: stageId })
@@ -66,8 +65,7 @@ function show(cue) {
     initial.textContent = [...cue.name][0]
     speaker.textContent = cue.name
   } else {
-    avatar.src = ['xia','yu'].includes(cue.role) ? '/art/'+cue.role+'.svg' :
-      illustration(cue.role,preview ? localStorage.getItem('bh-illustration') : 'original').avatar
+    avatar.src = '/art/' + cue.role + (['xia','yu'].includes(cue.role) ? '.svg' : '-original-face.webp')
     speaker.textContent = names[cue.role]
   }
   subtitle.textContent = cue.text
@@ -137,12 +135,15 @@ if (preview) {
   }
   function sample(role) {
     for (const button of buttons) button.ariaPressed = String(button.dataset.role === role)
-    document.querySelector('#figure').src = illustration(role,localStorage.getItem('bh-illustration')).portrait
-    show({ id:role, role, text:samples[role] })
+    const figure = document.querySelector('#figure')
+    figure.hidden = role === 'custom'
+    if (!figure.hidden) figure.src = '/art/' + role + (Object.hasOwn(samples, role) ? '-original-hero.webp' : '.svg')
+    const name = new URLSearchParams(location.hash.slice(1)).get('name') || '访客'
+    show({ id:role, role, name, text:samples[role] || '这是字幕预览。只有手动发布的台词才会出现在直播中。' })
   }
   for (const button of buttons) button.onclick = () => sample(button.dataset.role)
   const selected = query.get('role')
-  sample(Object.hasOwn(samples, selected) ? selected : 'claude')
+  sample(selected === 'custom' || Object.hasOwn(names, selected) ? selected : 'claude')
 } else {
   // Only this public feed may populate the browser source. Never overlap reads.
   let timer
