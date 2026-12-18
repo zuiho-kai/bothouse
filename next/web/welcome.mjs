@@ -83,8 +83,22 @@ function activity({state,person,navigate,pending,select},resident,last) {
   return {note:resident && caption(resident),open:()=>navigate('town')}
 }
 
+function modelChoice({model,state,navigate}) {
+  const choice = model.parentElement
+  let connect = $('#connect-model')
+  if (!connect) {
+    connect = action('layers','接入模型',()=>navigate('engines'))
+    connect.id = 'connect-model'
+    connect.title = '当前仅使用本地工具，前往模型与设备'
+    choice.after(connect)
+  }
+  choice.hidden = !state.chatModels.length
+  connect.hidden = !choice.hidden
+}
+
 export function renderWelcome(ctx) {
   const {state,person,select,navigate,createTask,model} = ctx
+  modelChoice(ctx)
   const now = new Date(), hour = now.getHours()
   const greeting = hour<5?'夜深了':hour<12?'早上好':hour<14?'中午好':hour<18?'下午好':'晚上好'
   const castMember = cast[person.builtin]
@@ -144,7 +158,7 @@ export function renderWelcome(ctx) {
     $('#deskEntry').append(details)
   }
   const engine = state.engines?.models.find(m=>m.name===model.value)
-  const display = !model.value ? (state.chatModels.length ? '本地工具 · 不调用聊天模型' : '接入模型，开始自由对话') : engine?.local ?
+  const display = !model.value ? '本地工具 · 不调用聊天模型' : engine?.local ?
     '角色 '+person.name+' · 由本机 '+model.value+' 回复' :
     engine?.provider==='device' ? '连接的设备回复，可能消耗额度' : '调用此模型可能消耗额度'
   details.title = model.value || '模型与设备'
@@ -170,6 +184,7 @@ export function renderWelcome(ctx) {
 
 export function renderChatSide(ctx) {
   const {person,state,navigate} = ctx
+  modelChoice(ctx)
   const box = $('#chatSide')
   const title = el('div',undefined,'companion-photo')
   const last = state.messages.findLast(m=>m.role===person.id)

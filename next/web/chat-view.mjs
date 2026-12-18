@@ -79,6 +79,15 @@ function sources(message,ctx) {
 function messageBody(message, context) {
   const body = el('div',undefined,'body')
   const text = el('p',message.text)
+  const {mode,questionId} = message.trace || {}
+  if (mode==='no-model' || mode==='unassigned') {
+    const actions = el('div',undefined,'resume-chat')
+    if (mode==='no-model') actions.append(action('layers','模型与设备',()=>context.navigate('engines')))
+    const question = context.state.messages.find(m=>m.id===questionId && m.role===message.role && m.from==='user')
+    if (question) actions.append(action('edit','放回输入框',()=>context.openChat(message.role,question.text)))
+    body.append(text,actions)
+    return body
+  }
   const split = message.text.lastIndexOf('\n\n本地资料\n')
   if (message.from === 'assistant' && split > 0) {
     text.textContent = message.text.slice(0,split)

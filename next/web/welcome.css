@@ -51,6 +51,11 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
 #active-engine span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #active-engine svg{width:14px;height:14px}
 #active-engine:hover{color:var(--accent);background:none}
+#composer #connect-model{color:var(--accent);white-space:nowrap}
+#connect-model svg,.resume-chat svg{width:15px;height:15px}
+@container(max-width:285px){
+  #connect-model svg{display:none}
+}
 #handoff{border-radius:11px;padding:10px 12px 6px;background:var(--soft);margin-bottom:12px}
 #handoff p{font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:15dvh;overflow:auto}
 #handoff div{display:flex;flex-wrap:wrap;gap:4px;margin:6px -4px 0}
@@ -70,6 +75,12 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
 .bubble .proof p{font-size:13px;margin:4px 0;color:var(--ink);white-space:pre-wrap}
 .send-post{font-size:11px;padding:3px 5px;gap:4px}
 .send-post svg{width:13px;height:13px}
+@media (hover:hover) and (pointer:fine) and (not (any-pointer:coarse)){
+  .bubble:not(:hover):not(:focus-within) .send-post{opacity:0}
+}
+.resume-chat{display:flex;flex-wrap:wrap;gap:8px}
+.resume-chat button{margin-top:8px;padding:7px 10px;font-size:13px;color:var(--accent);background:var(--light)}
+.resume-chat button:hover{background:var(--shade)}
 .bubble .meta .copy{opacity:1}
 #chatEntry .choice select{max-width:145px}
 #page .list-row{background:var(--paper)}
