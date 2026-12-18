@@ -220,6 +220,48 @@ test('two IM contributors can return both originals to the user with no third di
   assert.equal(turns.length,2)
 })
 
+test('private split uses the named duties without intake or a third model, even with smart intake enabled',async t=>{
+  const {qq,turns,claim,finish,groups,sent,jobs}=await open(t)
+  const brief='Saturday 16 + 22 tickets, 8 EUR each.'
+  const text=['/分工 '+brief,'Show calculation and units.','desk/orange  Gross revenue only','desk/blue 只算票数'].join('\r\n')
+  const plan=await qq(text)
+  assert.ok(plan.includes(brief))
+  assert.match(plan,/验收 · Show calculation and units\./)
+  assert.match(plan,/前台未请求模型.*派发 2 次，上限 2 次/)
+  const confirm=plan.match(/\/确认 [a-f0-9]{8}/)[0]
+  assert.match(await qq(confirm,1002),/没有匹配/)
+  assert.deepEqual(jobs(),[])
+  assert.match(await qq(confirm),/已派发 2 次/)
+  assert.match(await qq(confirm),/没有匹配/)
+  const a=claim(),b=claim()
+  assert.deepEqual([a.model,b.model],['orange','blue'])
+  assert.match(a.input.text,/Gross revenue only/)
+  assert.match(b.input.text,/只算票数/)
+  for (const job of [a,b]) {
+    assert.ok(job.input.text.includes(brief))
+    assert.doesNotMatch(job.input.text,/\/分工/)
+  }
+  finish(b,'16 + 22 = 38 张')
+  finish(a,'38 × 8 = 304 EUR')
+  await t.waitFor(()=>assert.equal(sent.filter(s=>s.user_id===1001 && s.message.includes('304 EUR') && s.message.includes('38 张')).length,1))
+  assert.equal(claim(),null)
+  assert.equal(groups()[0].workflow.lead,'user')
+  assert.equal(groups()[0].workflow.used,2)
+  assert.deepEqual(turns,[])
+})
+
+test('an incomplete split gives an example and never sends the command to a model',async t=>{
+  const {qq,turns,jobs,groups}=await open(t)
+  for (const command of ['/分工','/分工 目标\n标准\ndesk/blue 写作','/分工 目标\n标准\ndesk/blue 写作\ndesk/orange',
+    '/分工 目标\n标准\ndesk/blue 写作\ndesk/blue 配图','/分工 目标\n标准\ndesk/blue 写作\nwrong 配图']) {
+    const reply=await qq(command)
+    assert.doesNotMatch(reply,/\/确认 [a-f0-9]{8}/)
+    assert.match(reply,/每行|不同的执行人|模型全名/)
+    if (command==='/分工') assert.match(reply,/可用名称 .*desk\/blue/)
+  }
+  assert.deepEqual([turns,jobs(),groups()],[[],[],[]])
+})
+
 test('unavailable models, missing roles, over-budget plans and grants cannot become offers',async t=>{
   const {outputs,chat,groups,jobs}=await open(t)
   const base={mode:'split',lead:'desk/green',criteria:'给出依据',

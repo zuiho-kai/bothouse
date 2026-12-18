@@ -77,7 +77,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
         task = result.task
         return answer(result.reply)
       }
-      const decision = delegation.decide(turn,text)
+      const decision = delegation.command(turn)
       if (decision) return dispatch(decision)
       const smart = !text.startsWith('/') && model?.supportsTools===true && ['chat','anthropic'].includes(model.type)
       const rewrite = transforming.test(text)

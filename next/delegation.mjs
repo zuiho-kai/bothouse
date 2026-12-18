@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { field, UserError } from './input.mjs'
 import { assignment } from './hive/workflow.mjs'
 import { applyLocalWork } from './work/commands.mjs'
+import { receiptText } from './work/receipt.mjs'
 import { reminderTime } from './work/reminders.mjs'
 
 export function delegationTools(engine, names) {
@@ -97,21 +98,37 @@ export function createDelegation({work,hive,now}) {
     lines.push('改为 · '+request.patch.text,'确认后由 '+name+' 重做一次，原版回执将失效。')
     return stage(turn,request,lines,new Map([[name,turn.models.get(name)]]))
   }
-  function suggest(turn,args) {
-    const {owner,engine,models}=turn
+  function offer(turn,goal,args,engine) {
+    const {owner,models}=turn
     const key=route(turn)
     pending.delete(key)
-    const {lines,count,selected,request}=prepare(args,hive.registry.agents(owner).agents,turn.text)
-    const bindings=new Map([engine,...selected].map(name=>[name,models.get(name)]))
+    const {lines,count,selected,request}=prepare(args,hive.registry.agents(owner).agents,goal)
+    const bindings=new Map(selected.map(name=>[name,models.get(name)]))
+    if (engine) bindings.set(engine,models.get(engine))
     const textOnly=[...new Set(selected)].filter(name=>['chat','anthropic'].includes(bindings.get(name)?.type))
     if (textOnly.length) lines.push(textOnly.join('、')+' 仅返回文本，无法操作本机文件或运行测试。')
     if (selected.some(name=>['cli','device'].includes(bindings.get(name)?.type)))
       lines.push('使用命令行工具或其他电脑时，一次派发可能触发多次模型请求。')
     const limit=request.workflow?.limit ?? 1
+    const intake=engine ? '前台已请求 1 次。' : '前台未请求模型。'
     return stage(turn,request,['待你确认，本轮未派工。',...lines,
-      '前台已请求 1 次。确认后预计派发 '+count+' 次，上限 '+limit+' 次。'],bindings)
+      intake+'确认后预计派发 '+count+' 次，上限 '+limit+' 次。'],bindings)
   }
-  function decide(turn,text) {
+  function command(turn) {
+    const {text}=turn
+    if (/^\/分工(?:\s|$)/u.test(text)) {
+      const [goal,criteria,...rows]=text.slice('/分工'.length).trim().split(/\r?\n/u)
+      const duties=rows.map(row=>row.trim().match(/^(\S+)\s+(.+)$/u))
+      if (!goal || !criteria?.trim() || duties.length<2 || duties.some(row=>!row)) {
+        const names=[...turn.models.keys()]
+        return {reply:['请在一条消息里写目标、验收标准，再每行写一位模型和职责。确认后每人派一次，由你核对。',
+          names.length<2 ? '当前还需连接至少两位不同的模型才能分工。' : '可用名称 · '+receiptText(names.join('、'),800),
+          '把下面的模型甲和模型乙换成可用名称。尚未派工。','',
+          '/分工 上午售出 16 张票，下午 22 张，每张 8 元。','写出算式和单位。','模型甲 只算总票数','模型乙 只算总票款'].join('\n')}
+      }
+      const assignments=duties.map(([,model,duty])=>({model,duty}))
+      return offer(turn,goal,{mode:'split',lead:null,criteria,assignments})
+    }
     const choice=text.match(/^\/(确认|放弃)(?:\s+([a-f0-9]{8}))?$/u)
     if (!choice) return
     const {owner,role,source,models}=turn
@@ -146,5 +163,5 @@ export function createDelegation({work,hive,now}) {
     return {trace,group:group.id,reply:'已创建「'+group.title+'」，已派发 '+group.workflow.used+
       ' 次，上限 '+group.workflow.limit+' 次。输入 /进度 查看进展，回执收齐后请在蜂巢验收。'}
   }
-  return {suggest,preview,decide}
+  return {suggest:(turn,args)=>offer(turn,turn.text,args,turn.engine),preview,command}
 }

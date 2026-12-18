@@ -111,3 +111,9 @@ node --test next/test/personal-job-identity.test.mjs
 - 在 `46b7e65c` 上，原生 Codex 已经返回了整轮用量，小屋没有保留。现在本机原生入口取最终回复和已报计数。选择命令行工具或其他电脑时，派工前提醒一次派发可能触发多次请求。自定义命令参数保持原样。
 - [本机同题对照](../benchmark/delegation.md#一次派发有几次模型请求)中，直跑 Codex、模拟 QQ 后台、网页直达各发两次请求，各报 10,250 Token。只用本机小模型，均答错。原私聊能核对本版计数，Chrome 退回后不重派。直接请求同一模型和网页选该模型直达均答对，各报 51 Token。没有推算账单。
 - 复验 `node --test next/test/worker-activity-cli.test.mjs next/test/usage.test.mjs` 和 `node --test next/test/model-cost-browser.cjs`。Claude 的事件用合成数据检查，未登录真实账号。
+
+## 阶段 11 · 私聊指定分工，原处收件
+
+- 同一笔售票任务，旧 `/协作` 固定派三次，两条 `/后台` 没有共同验收，网页手工建群的回执留在网页。现在用 [`/分工`](experience.md#从私聊直接指定分工) 在同一条消息里定目标、标准和职责，沿用已有的确认、群额度与本人核对。保留旧命令的原来行为。
+- Chrome 的模拟 QQ 连接两个独立的本机 worker 进程，模型使用环回 HTTP 替身。未启用前台模型。确认前没有请求，确认后两人各接一次，原私聊收到 38 张、304 元的两份原答。重复确认无效，网页验收通过并刷新后没有重派。接口分别报告 91、109 Token，本次执行端还未传回计数。没有接入真实账号或物理异机。
+- 复验 `node --test next/test/delegation.test.mjs next/test/collaboration.test.mjs next/test/workflow.test.mjs`。换一组人名、设备、语种和顺序，核对原要求及每人的职责。
