@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { field, UserError } from './input.mjs'
 
 const presets = [
-  { id: 'claude', name: 'Claude', avatar: '/art/claude.svg', hobby: '在书页旁写短评',
-    description: '橙色卷发的编辑，读书时习惯用铅笔做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。' },
-  { id: 'gpt', name: 'GPT', avatar: '/art/gpt.svg', hobby: '画交互草图',
-    description: '喜欢黑白线条和薄荷绿的产品设计师。表达利落，偶尔有点冷幽默。遇到复杂的想法，喜欢先画出最小可用的样子，再和你推敲。' },
-  { id: 'deepseek', name: 'DeepSeek', avatar: '/art/deepseek.svg', hobby: '翻看海图和鲸类图鉴',
-    description: '爱追踪鲸群迁徙的海洋研究员，随身带着钴蓝色的野外笔记本。沉静、好奇，习惯把亲眼所见和猜想分开，也乐于听你讲新发现。' },
+  { id: 'claude', name: 'Claude', avatar: '/art/claude-face.webp', hobby: '在书页旁写短评',
+    description: '橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。' },
+  { id: 'gpt', name: 'GPT', avatar: '/art/gpt-face.webp', hobby: '画交互草图',
+    description: '银白色长发、头生双角的龙娘，喜欢设计和画草图。表达利落，偶尔有点冷幽默。遇到复杂的想法，喜欢先画出最小可用的样子，再和你推敲。' },
+  { id: 'deepseek', name: 'DeepSeek', avatar: '/art/deepseek-face.webp', hobby: '翻看海图和鲸类图鉴',
+    description: '蓝色长发、鲸鳍耳和鲸尾的鲸鱼娘，穿藏青女仆裙。爱吃白饭，嘴甜又爱吐槽，擅长润色和改写。' },
 ]
 const legacyPresets = [
   { id: 'xia', name: '小夏', avatar: '/art/xia.svg', description: '热爱摄影和手帐，说话明快，办事喜欢给你看结果。', hobby: '整理相册' },
@@ -15,7 +15,13 @@ const legacyPresets = [
 ]
 const allPresets = [...presets, ...legacyPresets]
 const builtinIds = new Set(allPresets.map(r => r.id))
-const withIdentity = r => ({ ...r, builtin: builtinIds.has(r.id) ? r.id : '' })
+const withIdentity = r => {
+  const builtin = builtinIds.has(r.id) ? r.id : ''
+  // Project updated artwork for old built-in rows without rewriting user data.
+  const preset = builtin && presets.find(p=>p.id===builtin)
+  if (preset && r.avatar==='/art/'+builtin+'.svg') r.avatar=preset.avatar
+  return { ...r, builtin }
+}
 
 export function createHome(db, now = Date.now) {
   const epochs = new Map()
