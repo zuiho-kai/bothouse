@@ -126,5 +126,18 @@ export function project(id, events) {
     if (e.revision) message.revision = e.revision
     group.messages.push(message)
   }
+  if (group.workflow) {
+    const lead = tasks.get(group.mode === 'review' ? 'draft' : 'summary')
+    if (lead) group.workflow.lead = lead.assignee
+    if (group.mode === 'review') {
+      // The initial plan has one role per member. Extra tasks are not review roles.
+      const roles = group.members.map((_, i) => i ? 'review-' + (i - 1) : 'draft')
+      const assigned = roles.map(id => tasks.get(id)?.assignee).filter(Boolean)
+      const occupied = new Set(assigned)
+      const conflict = occupied.size !== assigned.length
+      group.workflow.review = { roles, available: group.members.filter(id => !occupied.has(id)), conflict }
+      if (conflict) delete group.workflow.verdict
+    }
+  }
   return group
 }

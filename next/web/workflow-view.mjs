@@ -2,6 +2,7 @@ const receipt = task => task.results.findLast(r=>r.revision===task.revision && r
 
 export function workflowStatus(group) {
   const { workflow, tasks } = group
+  if (workflow.review?.conflict) return '分工冲突'
   if (workflow.verdict) return workflow.verdict.status==='accepted' ? '已通过' : '已退回'
   if (tasks.length && tasks.every(t=>t.status==='done')) return '待验收'
   if (workflow.blocked) return '已达上限'
@@ -68,7 +69,9 @@ export function reviewPanel(group,{ el, button, member, extend, evaluate }) {
       el('p','',result?.text || task.error || task.blocker || '')))
   }
   panel.append(receipts)
-  if (w.verdict) {
+  if (w.review?.conflict) {
+    panel.append(el('div','g-alert','初稿作者与各位复核者必须是不同成员。请打开重复分配的任务，转派后重新验收。'))
+  } else if (w.verdict) {
     panel.append(el('div','g-receipt',el('h3','','验收说明'),el('p','',w.verdict.note)))
     if (w.verdict.status==='rejected' && !group.mirror)
       panel.append(el('small','','退回后不会自动重跑。要重新执行，请打开对应任务，补充或修改要求。'))

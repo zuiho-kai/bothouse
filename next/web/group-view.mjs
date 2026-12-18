@@ -376,7 +376,7 @@ function createView(root, groupId) {
       b.title = [agent.name, device(agent.id), agent.model].filter(Boolean).join(' · ')
       list.append(b)
     }
-    if (group.mirror || session || members.length >= 16) return list
+    if (group.mirror || session || group.workflow || members.length >= 16) return list
     const others = [...agents.values()].filter(a => !group.members.includes(a.id) && eligible(a))
     if (others.length) list.append(button('添加成员', () => {
       const select = el('select')
@@ -387,6 +387,11 @@ function createView(root, groupId) {
   }
   function brief(task, op) {
     return { op, taskId: task.id, revision: task.revision }
+  }
+  function candidates(task) {
+    const review = group.workflow?.review
+    const independent = task && review?.roles.includes(task.id)
+    return members.filter(a => agents.has(a.id) && eligible(a) && (!independent || review.available.includes(a.id)))
   }
   function taskForm(op, task) {
     const adding = op === 'task', editing = op === 'edit'
@@ -403,7 +408,7 @@ function createView(root, groupId) {
     if (adding || editing) fields.push(el('label', '', '任务名称', title), el('label', '', '具体要求', detail))
     const who = el('select')
     if (adding) who.add(new Option('先不指派，等待认领', ''))
-    const options = members.filter(a => agents.has(a.id) && eligible(a))
+    const options = candidates(task)
     for (const a of options) who.add(new Option(a.name + ' · ' + device(a.id), a.id))
     if (task?.assignee) {
       if (op === 'assign') {
@@ -430,7 +435,7 @@ function createView(root, groupId) {
     })
   }
   function claimable(task) {
-    return !group.mirror && !group.paused && !task.assignee && task.status === 'open' && members.some(a => agents.has(a.id) && eligible(a)) &&
+    return !group.mirror && !group.paused && !task.assignee && task.status === 'open' && candidates(task).length > 0 &&
       task.dependsOn.every(id => group.tasks.some(t => t.id === id && t.status === 'done'))
   }
   function share(title, body, source) {
@@ -497,10 +502,12 @@ function createView(root, groupId) {
     if (claimable(task)) actions.append(button('认领', () => taskForm('claim', task), 'g-primary'))
     actions.append(button('补一句', () => comment('supplement', '补充要求'), 'g-quiet', 'reply'),
       button('修改要求', () => taskForm('edit', task), 'g-quiet', 'edit'))
-    if (task.assignee && members.some(a => agents.has(a.id) && eligible(a) && a.id !== task.assignee))
+    if (task.assignee && candidates(task).some(a => a.id !== task.assignee))
       actions.append(button('转派', () => taskForm('assign', task), 'g-quiet'))
     const view = el('div', 'g-detail', el('div', 'g-taskmeta', badge(task), 'v' + task.revision,
       el('span', '', name(task.assignee) || '未指派'), el('time', '', stamp(task.updatedAt))), el('p', '', task.detail))
+    if (group.workflow?.review?.roles.includes(task.id))
+      view.append(el('small', 'g-policy', '初稿作者与各位复核者必须是不同成员。只能转派给尚未承担这些职责的成员。'))
     if (task.blocker) view.append(el('div', 'g-alert', '卡点 · ' + task.blocker))
     if (task.error) view.append(el('div', 'g-error', '未完成 · ' + task.error))
     const tool = taskActivity(task)
