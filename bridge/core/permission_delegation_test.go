@@ -381,7 +381,7 @@ func TestWorkspaceDelegatedPermissionNoticeRoutesToDelegate(t *testing.T) {
 // quoted copies, and wrong senders keep the workspace non-owner rule.
 func TestWorkspaceDelegatedPermissionNoticeBoundaries(t *testing.T) {
 	for _, gate := range []bool{false, true} {
-		for _, scenario := range []string{"ordinary-mention", "quoted-notice", "ambiguous-notice", "forged-token", "wrong-sender", "stopped-request", "resolved-request", "wrong-channel", "human-question", "not-a-delegate", "referenced-notice"} {
+		for _, scenario := range []string{"ordinary-mention", "quoted-notice", "ambiguous-notice", "forged-token", "wrong-sender", "stopped-request", "resolved-request", "wrong-channel", "human-question", "not-a-delegate"} {
 			name := "gate-off/" + scenario
 			if gate {
 				name = "gate-on/" + scenario
@@ -413,11 +413,6 @@ func TestWorkspaceDelegatedPermissionNoticeBoundaries(t *testing.T) {
 					pending.Questions = []UserQuestion{{Question: "Choose?"}}
 				case "not-a-delegate":
 					wrapped["beta"].delegate = false
-				case "referenced-notice":
-					quoted := msg.Content
-					full := "[replying to Alpha: " + quoted + "]\n"
-					msg.Reference = &MessageReference{Full: full, Text: quoted, Author: "Alpha"}
-					msg.Content = full + "<@bot-beta> please review this"
 				}
 
 				receiver := engines["beta"]
@@ -432,7 +427,7 @@ func TestWorkspaceDelegatedPermissionNoticeBoundaries(t *testing.T) {
 				for _, text := range wrapped["beta"].sentTo("discord:ws-room") {
 					hint = hint || strings.Contains(text, "listen-only")
 				}
-				expectHint := scenario == "ordinary-mention" || scenario == "quoted-notice" || scenario == "ambiguous-notice" || scenario == "wrong-sender" || scenario == "referenced-notice"
+				expectHint := scenario == "ordinary-mention" || scenario == "quoted-notice" || scenario == "ambiguous-notice" || scenario == "wrong-sender"
 				if hint != expectHint {
 					t.Fatalf("%s non-owner warning=%v want %v", scenario, hint, expectHint)
 				}

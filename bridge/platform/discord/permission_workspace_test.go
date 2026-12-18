@@ -87,11 +87,7 @@ func (s *permissionWireSession) RespondPermission(id string, result core.Permiss
 }
 
 func receivePermissionWireMessage(p *Platform, id, actor, text string) {
-	receivePermissionWireMessageWithReference(p, id, actor, text, nil)
-}
-
-func receivePermissionWireMessageWithReference(p *Platform, id, actor, text string, ref *discordgo.Message) {
-	event := &discordgo.MessageCreate{Message: &discordgo.Message{ID: id, GuildID: "guild", ChannelID: "900", Author: &discordgo.User{ID: actor, Username: "fixture", Bot: true}, Content: text, Timestamp: time.Now(), ReferencedMessage: ref}}
+	event := &discordgo.MessageCreate{Message: &discordgo.Message{ID: id, GuildID: "guild", ChannelID: "900", Author: &discordgo.User{ID: actor, Username: "fixture", Bot: true}, Content: text, Timestamp: time.Now()}}
 	p.handleMessageCreate(nil, event)
 	key := "900:" + actor
 	p.botBurstMu.Lock()
@@ -249,11 +245,6 @@ func TestWorkspaceDelegatedPermissionWireChain(t *testing.T) {
 				for _, delegate := range []string{"102", "103"} {
 					receivePermissionWireMessage(platforms[delegate].wire, "singleline-quote-"+delegate, "101", quotedInstruction)
 					assertNoWakeAllowingHint(delegate, "quoted permission instruction excerpt")
-				}
-				referencedNotice := &discordgo.Message{ID: "notice-source", ChannelID: "900", Author: &discordgo.User{ID: "101", Username: "fixture", Bot: true}, Content: notice, Timestamp: time.Now()}
-				for _, delegate := range []string{"102", "103"} {
-					receivePermissionWireMessageWithReference(platforms[delegate].wire, "reply-reference-"+delegate, "101", "<@"+delegate+"> please review", referencedNotice)
-					assertNoWakeAllowingHint(delegate, "replied permission notice reference")
 				}
 				assertQuiet := func(target, stage string) {
 					t.Helper()

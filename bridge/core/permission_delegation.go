@@ -333,11 +333,7 @@ func ownerWorkspacePermissionNotice(e *Engine, p Platform, msg *Message) (*works
 	if !ok {
 		return nil, false
 	}
-	content := stripSenderLabel(msg.Content)
-	if msg.Reference != nil && msg.Reference.Full != "" {
-		content = strings.TrimPrefix(content, msg.Reference.Full)
-	}
-	approvalID := delegatedPermissionNoticeApprovalID(content)
+	approvalID := delegatedPermissionNoticeApprovalID(msg.Content)
 	if approvalID == "" {
 		return nil, false
 	}
