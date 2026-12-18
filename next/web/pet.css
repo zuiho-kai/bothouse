@@ -168,7 +168,7 @@ article { margin-bottom:20px; }
 article:last-child { margin-bottom:0; }
 article p { font-size:15px; line-height:1.68; white-space:pre-wrap; overflow-wrap:anywhere; }
 .byline { color:var(--muted); gap:7px; min-height:24px; margin-bottom:6px; }
-.byline img { width:26px; height:26px; }
+.byline img { width:24px; height:24px; }
 .byline strong { font-size:13px; font-weight:600; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .byline button { margin-left:auto; width:30px; height:27px; border-radius:var(--control); color:var(--muted); }
 .byline button svg { width:15px; }
@@ -178,7 +178,7 @@ time { flex:none; font-size:11px; color:var(--muted); font-variant-numeric:tabul
 .user time { display:block; text-align:right; margin:4px 4px 0; }
 .assistant p {
   border-radius:5px var(--radius) var(--radius); border:1px solid var(--line); padding:10px 13px;
-  background:var(--paper); width:fit-content; max-width:96%; box-shadow:var(--shadow);
+  background:var(--paper); width:fit-content; max-width:96%;
 }
 :root[data-skin=plain] .assistant p { border:none; padding:0; max-width:100%; }
 .notice { border:1px solid var(--line); padding:8px 12px 11px; background:var(--soft); border-radius:var(--radius); }
@@ -210,7 +210,11 @@ textarea::placeholder { color:var(--muted); }
 }
 @media (max-height:430px) {
   header { padding-block:5px; }
-  #history { padding-block:10px; }
+  #history { padding-block:8px; }
+  article { margin-bottom:12px; }
+  article p { font-size:14px; line-height:1.55; }
+  .assistant p, .user p { padding-block:6px; }
+  .byline { margin-bottom:4px; }
   #portrait { width:34px; height:34px; }
   #scene { margin-top:5px; }
   form { margin-block:4px 8px; padding-block:7px; }

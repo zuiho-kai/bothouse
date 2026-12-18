@@ -51,7 +51,7 @@ export function createReader(synth, Utterance, update) {
 const characters = {
   claude: { art:'/art/claude-hero.webp', greeting:'今天读到了什么好句子？' },
   gpt: { art:'/art/gpt-hero.webp', greeting:'有个点子？一起把它画出来吧。' },
-  deepseek: { art:'/art/deepseek-hero.webp', greeting:'今天发现了什么有趣的事？' },
+  deepseek: { art:'/art/deepseek-hero.webp', greeting:'今天有什么新发现？' },
 }
 
 function mount() {

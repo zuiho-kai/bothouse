@@ -31,6 +31,7 @@ async function workspace(t, width = 384, height = 594) {
 
 async function shot(page, file) {
   if (!process.env.BH_PET_SHOTS) return
+  await page.locator('img:visible').evaluateAll(images => Promise.all(images.map(image => image.decode())))
   await page.screenshot({ path:join(process.env.BH_PET_SHOTS, file + '.png'), omitBackground:true })
 }
 
@@ -60,7 +61,6 @@ test('pet keeps a private draft per resident and hides messages during quiet com
   await shot(page, 'pet-day')
   await input.fill('还没发送的草稿')
   await page.locator('#switcher').click()
-  await page.locator('#roles img').evaluateAll(images => Promise.all(images.map(img => img.decode())))
   await shot(page,'pet-menu')
   await page.keyboard.press('Escape')
   await choose(page, 'GPT')
