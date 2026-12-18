@@ -34,14 +34,14 @@ OBS 浏览器源使用弹窗里的[浏览器源地址](../web/forms.mjs)。点�
 
 在 [web/art](../web/art) 中，将角色前缀、下表动作后缀和 `.webp` 拼成文件名。`-original-hero` 是首批转码沿用的后缀，三人对应的动作各不相同。例如鲸鱼娘平时用 `deepseek-talk.webp`，开心时用 `deepseek-original-hero.webp`。
 
-| 文件前缀 | [旧头像](../../bridge/web/public/avatars/README.md) | [桌宠目录](../../plugins/desktop-pet/assets/roles) | 说话 | 思考 | 开心 |
+| 文件前缀 | [旧头像](https://github.com/zuiho-kai/bothouse/blob/b823ac4a08d20aa5cf651f20b8887d287761879f/bridge/web/public/avatars/README.md) | [桌宠目录](https://github.com/zuiho-kai/bothouse/tree/b823ac4a08d20aa5cf651f20b8887d287761879f/plugins/desktop-pet/assets/roles) | 说话 | 思考 | 开心 |
 | --- | --- | --- | --- | --- | --- |
 | `claude` | `orange.png` | `maomao/memes` | `-original-hero` | `-think` | `-happy` |
 | `gpt` | `dragon.png` | `longniang/memes` | `-talk` | `-original-hero` | `-happy` |
 | `deepseek` | `whale.png` | `jingyu/memes` | `-talk` | `-think` | `-original-hero` |
 
 - **原版**的 `-original-face.webp` 来自表中旧头像。旧版说明记录了参考 [hunmer/aboutme-pets](https://github.com/hunmer/aboutme-pets#来源与许可)、裁切 `B.png` 和制作圆形头像的过程。表中三种动作来自对应目录的 `说话.png`、`思考.png`、`开心.png`。逐张核对过 3 张头像与 9 张动作图，WebP 解码后的 RGBA 像素与仓库 PNG 一致。
-- **日常站姿**的 `-walk.webp` 取自各自目录的 `可爱.png`。三张图的尺寸和透明度通道保留，颜色经过有损压缩。桌宠和日常图的直接来源是 [Bothouse 内置角色](../../plugins/desktop-pet/BOTHOUSE.md)，与按需下载的上游动作包分开。
+- **日常站姿**的 `-walk.webp` 取自各自目录的 `可爱.png`。三张图的尺寸和透明度通道保留，颜色经过有损压缩。桌宠和日常图的直接来源是 [Bothouse 内置角色](https://github.com/zuiho-kai/bothouse/blob/b823ac4a08d20aa5cf651f20b8887d287761879f/plugins/desktop-pet/BOTHOUSE.md)，与按需下载的上游动作包分开。
 - **奇幻绘本**的 `-hero.webp`、`-face.webp` 及两张主题背景为本轮原型制作的生成图和裁切版本，随提交 `85e2596` 加入。再绘和转码均不能证明已获角色商业使用权。
 
 ## 署名与发布
