@@ -41,6 +41,7 @@
     <div class="railhead"><span>我的角色</span><button id="findRole" data-icon="search" title="查找角色" aria-label="查找角色"></button><button id="addRole" data-icon="plus" title="添加角色" aria-label="添加角色"></button></div>
     <input id="roleSearch" hidden type="search" placeholder="按名称查找" aria-label="搜索角色">
     <nav id="roles" aria-label="角色会话"></nav>
+    <div id="mobileTools"></div>
     <a href="#engines" class="setting-link" data-icon="layers">模型与设备</a>
     <section class="railfoot">
       <button id="settingsButton"><span class="initial" id="userInitial"></span><span id="identity"></span><span data-icon="settings"></span></button>
@@ -94,12 +95,20 @@
     </nav>
   </section>
   <form id="composer" class="composer">
+    <aside id="handoff" hidden aria-label="带入的问题">
+      <p></p>
+      <div>
+        <button id="sendQuestion" type="button">只发送这条</button>
+        <button id="addQuestion" type="button">加入草稿</button>
+        <button id="cancelQuestion" type="button">取消带入</button>
+      </div>
+    </aside>
     <textarea id="text" rows="2" maxlength="4000" required placeholder="发消息，或输入 / 查看操作" aria-label="消息"></textarea>
     <div id="suggest" hidden></div>
     <div class="tools">
       <button type="button" id="attach" data-icon="clip" title="导入文档到知识库" aria-label="导入文档到知识库"></button>
-      <div class="choice"><img id="currentAvatar" alt=""><select id="actor" aria-label="对话角色"></select><i data-icon="down"></i></div>
-      <div class="choice model"><i data-icon="layers"></i><select id="model" aria-label="聊天模型"></select><i data-icon="down"></i></div>
+      <label class="choice"><img id="currentAvatar" alt=""><select id="actor" aria-label="对话角色"></select><i data-icon="down"></i></label>
+      <div class="choice model"><span>模型</span><select id="model" aria-label="聊天模型"></select><i data-icon="down"></i></div>
       <button type="button" id="assign" data-icon="queue" aria-label="交给后台" title="交给后台"><span>交给后台</span></button>
       <button class="submit" data-icon="send" aria-label="发送" title="发送" disabled></button>
     </div>
@@ -112,14 +121,15 @@
     <button data-skin-choice="signal"><i></i><strong>夜航信号</strong><small>城市夜景与高对比线条</small></button>
     <button data-skin-choice="plain"><i></i><strong>专注工作</strong><small>隐藏场景，专注内容</small></button>
   </div>
-  <div class="illustration-label"><h3>人物画风</h3><small>预设角色共用，可与任意场景组合</small></div>
-  <div id="illustrations"></div>
-  <div class="personal-portrait">
-    <select id="artRole" aria-label="替换哪位角色的图片"></select>
-    <label>使用自己的图<input id="artUpload" type="file" aria-label="选择本机角色图片"></label>
-    <button id="restoreArt" type="button">恢复默认</button>
-    <small id="artResult" role="status"></small>
-  </div>
+  <section id="residentArt">
+    <div class="illustration-label"><h3>角色造型</h3><select id="artRole" aria-label="替换哪位角色的图片"></select></div>
+    <div id="illustrations"></div>
+    <div class="personal-portrait">
+      <label>使用自己的图<input id="artUpload" type="file" aria-label="选择本机角色图片"></label>
+      <button id="restoreArt" type="button">恢复默认</button>
+      <small id="artResult" role="status"></small>
+    </div>
+  </section>
   <div class="modes"><span>界面明暗</span><button data-mode="light" data-icon="sun">浅色</button><button data-mode="dark" data-icon="moon">深色</button></div>
 </dialog>
 <div id="startup" role="status"><img src="/art/mark.svg" alt="">正在连接 BotHouse…</div>

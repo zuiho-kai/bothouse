@@ -148,6 +148,8 @@ test('manual public search can retry and cite a source in two unsent drafts with
   assert.match(await source.getAttribute('rel'), /noreferrer/)
   await button(search, '带回聊天').click()
   await editor.waitFor()
+  assert.equal(await editor.inputValue(), '原有草稿')
+  await button(page, '加入草稿').click()
   assert.ok((await editor.inputValue()).startsWith('原有草稿\n'))
   assert.ok((await editor.inputValue()).endsWith('植物利用光能。\n' + href))
   await page.keyboard.press('Control+k')

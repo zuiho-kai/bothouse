@@ -47,7 +47,8 @@ export function renderProgress(host,state,navigate) {
   for (const j of state.jobs) {
     const owner = state.roles.find(r=>r.id===j.role)
     const device = state.devices.find(d=>d.id===j.device)
-    const label = [owner.name,j.kind==='reminder' ? '提醒' : (j.model || device?.name || j.device)].join(' · ')
+    const detail = j.kind==='reminder' ? ['提醒'] : [j.model,device?.name || j.device]
+    const label = [owner.name,...detail].filter(Boolean).join(' · ')
     add(j,label,j.status==='queued' && j.kind==='reminder' ? 'reminder' : j.status,()=>navigate('jobs',j.id))
   }
   const members = new Map(state.hive.agents.map(a=>[a.id,a]))

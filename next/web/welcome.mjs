@@ -1,20 +1,21 @@
 import { $, button, el } from './forms.mjs'
 import { action, avatar, icon, row, stamp } from './ui.mjs'
 import { channelNames } from './chat-view.mjs'
-import { channelIcon } from './channels-view.mjs'
+import { channelIcon, openDemoChat } from './channels-view.mjs'
 import { caption } from './town-view.mjs'
+import { expression } from './portraits.mjs'
 
 const cast = {
   claude:['橘','今天读到了什么好句子？'],
-  gpt:['龙娘','有新想法了？一起把它画出来吧。'],
-  deepseek:['鲸鱼娘','我浮上来啦，今天过得怎么样？'],
+  gpt:['龙娘','有什么想法想画下来？'],
+  deepseek:['鲸鱼娘','我浮上来啦，今天好吗？'],
 }
 
-function portrait(person) {
+function portrait(person,pose) {
   const img = el('img')
   img.alt = ''
   img.className = person.portrait ? 'standing '+person.framing : 'custom-face'
-  img.src = person.portrait || person.avatar
+  img.src = pose && person.expressive ? expression(person.id,pose) : person.portrait || person.avatar
   return img
 }
 
@@ -27,8 +28,21 @@ function privateChannels({ state, person, navigate }) {
     mark.setAttribute('aria-label',channelNames[platform])
     marks.append(mark)
   }
-  link.append(marks,el('span',bound.length ? '已绑定 '+bound.map(x=>channelNames[x]).join('、') : '接入即时通讯'),icon('chevron'))
+  const label = state.demoChatUrl && bound.includes('onebot') ? '模拟 QQ · 本机演练' :
+    bound.length ? '已绑定 '+bound.map(x=>channelNames[x]).join('、') : '接入即时通讯'
+  link.append(marks,el('span',label),icon('chevron'))
   return link
+}
+
+function homeChannels(ctx) {
+  const {state,navigate} = ctx
+  if (!state.demoChatUrl) return privateChannels(ctx)
+  const row=el('div',undefined,'demo-entries')
+  const chat=button('',()=>openDemoChat(state.demoChatUrl),'linked')
+  chat.ariaLabel='打开模拟 QQ'
+  chat.append(channelIcon('onebot'),el('span','打开模拟 QQ · Claude'),icon('upRight'))
+  row.append(chat,action('channels','消息入口',()=>navigate('channels'),'linked'))
+  return row
 }
 
 function resume({state,person,navigate,select}) {
@@ -42,9 +56,21 @@ function resume({state,person,navigate,select}) {
   }
   if (task) return row(task.title,task.kind==='reminder' ? stamp(task.readyAt) :
     task.status==='running' ? '正在执行' : '等待设备领取',icon('tasks'),()=>navigate('jobs',task.id))
-  if (last) return row('继续和 '+person.name+' 聊',last.text.split('\n')[0],icon('chat'),()=>select(person.id))
+  if (last) return row('继续和 '+person.name+' 聊',stamp(last.at)+' · '+last.text.split('\n')[0],icon('chat'),()=>select(person.id))
   if (post) return row(post.title,post.conclusion?.status==='confirmed' ?
     post.conclusion.text : '查看论坛讨论',icon('forum'),()=>navigate('forum',post.id))
+}
+
+// Only the latest conversation event can put a receipt next to a resident.
+// The note links to existing data and never starts a model or writes to chat.
+function activity({state,person,navigate,pending,select},resident,last) {
+  if (pending.has(person.id)) return {pose:'think',note:'正在回复你',open:()=>select(person.id)}
+  const task = state.jobs.find(j=>j.role===person.id && j.status==='running')
+  if (task) return {pose:'think',note:'正在处理 · '+task.title,open:()=>navigate('jobs',task.id)}
+  const result = last?.task && state.jobs.find(j=>j.id===last.task.id && j.revision===last.task.revision)
+  if (result?.status==='done') return {pose:'happy',note:'有回执了 · '+result.title,open:()=>navigate('jobs',result.id)}
+  if (last?.delivered) return {pose:'happy',note:'收到了协作回复，来核对一下？',open:()=>navigate('group',last.group)}
+  return {note:resident && caption(resident),open:()=>navigate('town')}
 }
 
 export function renderWelcome(ctx) {
@@ -54,19 +80,25 @@ export function renderWelcome(ctx) {
   const castMember = cast[person.builtin]
   const resident = state.town.residents.find(r=>r.id===person.id)
   const last = state.messages.findLast(m=>m.role===person.id)
+  const {pose,note,open} = activity(ctx,resident,last)
   const bound = state.channelBindings.find(x=>x.platform===last?.channel && x.role===person.id)
   $('#today').replaceChildren(icon(hour>=6&&hour<18?'sun':'moon'),now.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'}))
   $('#hello').replaceChildren(greeting+'，我是 ',el('span',person.name))
   $('#hostFace').src = person.avatar
   $('#hostLine').textContent = bound ? '接着聊 · 来自 '+channelNames[bound.platform] :
-    resident && (resident.activity || resident.place!=='home') ? caption(resident)+' · 和我聊聊' :
+    pose ? note :
       castMember?.[1] || person.hobby
-  $('#meet').onclick = ()=>select(person.id)
-  $('#meet').ariaLabel = '继续与'+person.name+'的对话'
+  $('#meet').onclick = pose ? open : ()=>select(person.id)
+  $('#meet').ariaLabel = pose ? note : '继续与'+person.name+'的对话'
+  const place = $('#home .visit')
+  const where = resident?.activity?.action==='travel' ? '正前往'+resident.activity.destination : resident && caption(resident)
+  place.replaceChildren(icon('town'),el('span',where?person.name+' · '+where:'去小镇'),icon('upRight'))
+  place.title='去小镇'
+  place.ariaLabel='去小镇'
   const art = $('#portrait')
-  const drawing = person.portrait || person.avatar
+  const drawing = pose && person.expressive ? expression(person.id,pose) : person.portrait || person.avatar
   if (art.dataset.role!==person.id || art.querySelector('img')?.getAttribute('src')!==drawing) {
-    const image = portrait(person)
+    const image = portrait(person,pose)
     const talk = button('',()=>select(person.id),'talk-to-resident')
     talk.ariaLabel = '和'+person.name+'聊聊'
     talk.append(image)
@@ -83,7 +115,9 @@ export function renderWelcome(ctx) {
     for (const r of others) {
       const nearby = button('',()=>select(r.id,'home'),'neighbor')
       nearby.title = nearby.ariaLabel = '选择'+r.name
-      nearby.append(portrait(r))
+      const bystander = portrait(r)
+      bystander.src='/art/'+r.id+'-walk.webp'
+      nearby.append(bystander)
       art.append(nearby)
     }
     art.dataset.group=group
@@ -101,11 +135,13 @@ export function renderWelcome(ctx) {
     $('#deskEntry').append(details)
   }
   const engine = state.engines?.models.find(m=>m.name===model.value)
-  const display = !model.value ? '接入模型，开始自由对话' : model.value +
-    (engine?.local ? ' · 本机运行' : engine?.provider==='device' ? ' · 已绑定设备' : ' · 可能消耗额度')
+  const display = !model.value ? '接入模型，开始自由对话' : engine?.local ?
+    '角色 '+person.name+' · 由本机 '+model.value+' 回复' :
+    engine?.provider==='device' ? '连接的设备回复，可能消耗额度' : '调用此模型可能消耗额度'
+  details.title = model.value || '模型与设备'
   details.replaceChildren(icon('layers'),el('span',display),icon('chevron'))
   const next = resume(ctx)
-  $('#continuation').replaceChildren(privateChannels(ctx),...[next].filter(Boolean))
+  $('#continuation').replaceChildren(homeChannels(ctx),...[next].filter(Boolean))
   const roster = $('#companions')
   const members = state.roles.slice(0,4)
   if (!members.includes(person)) members[members.length-1]=person
@@ -127,7 +163,9 @@ export function renderChatSide(ctx) {
   const {person,state,navigate} = ctx
   const box = $('#chatSide')
   const title = el('div',undefined,'companion-photo')
-  title.append(portrait(person))
+  const last = state.messages.findLast(m=>m.role===person.id)
+  const {pose} = activity(ctx,null,last)
+  title.append(portrait(person,pose))
   const intro = el('div',undefined,'companion-info')
   const label = cast[person.builtin]?.[0]
   intro.append(el('h2',person.name),el('p',label ? label+' · '+person.hobby : person.hobby))

@@ -50,6 +50,12 @@ test('reopening the named pet keeps each unsent draft inside the current account
   assert.deepEqual(await pet.evaluate(() => window.reopened), { type:'bothouse:pet-role', role:'gpt', owner:'me' })
   assert.equal(await draft.inputValue(), '给 GPT 的草稿')
   assert.equal(context.pages().length, 2)
+  await main.reload()
+  await selected('GPT')
+  await open.click()
+  await ready('GPT')
+  assert.equal(await draft.inputValue(), '给 GPT 的草稿')
+  assert.equal(context.pages().length, 2)
 
   await pet.evaluate(() => {
     const data = { type:'bothouse:pet-role', role:'claude', owner:'me' }

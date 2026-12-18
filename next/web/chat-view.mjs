@@ -127,6 +127,11 @@ export function renderChat(ctx, force) {
     const meta = el('div',undefined,'meta')
     const by = el('strong',name)
     meta.append(by)
+    if (message.engine) {
+      const engine=el('span',message.engine,'reply-engine')
+      engine.title=message.engine
+      meta.append(engine)
+    }
     if (channelNames[message.channel]) meta.append(el('span',channelNames[message.channel]))
     meta.append(el('time',time(message.at)))
     const duplicate = button('',()=>copy(message.text),'copy')

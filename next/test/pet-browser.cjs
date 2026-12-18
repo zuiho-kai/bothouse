@@ -56,7 +56,7 @@ test('pet keeps a private draft per resident and hides messages during quiet com
   await page.goto(url + '/pet?role=deepseek')
   const input = page.getByRole('textbox', { name:'消息' })
   await page.locator('#figure').waitFor()
-  assert.equal(await page.locator('#figure').getAttribute('src'), '/art/deepseek-original-hero.webp')
+  assert.equal(await page.locator('#figure').getAttribute('src'), '/art/deepseek-talk.webp')
   await page.locator('#figure').evaluate(img => img.decode())
   await shot(page, 'pet-day')
   await input.fill('还没发送的草稿')

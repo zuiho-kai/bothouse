@@ -15,21 +15,21 @@ export function setupAppearance(portraits,account) {
   const result = $('#artResult')
   files.accept = personalArtAccept
   function choices() {
-    for (const node of list.children) node.ariaPressed=String(node.dataset.art===portraits.style())
+    if (!resident.value) return
+    for (const node of list.children) {
+      node.ariaPressed=String(node.dataset.art===portraits.style(resident.value))
+      node.querySelector('img').src=illustration(resident.value,node.dataset.art).portrait
+    }
     revert.disabled = !portraits.has(resident.value)
-    result.textContent = revert.disabled ? '图片仅保存在此浏览器，不上传。' : '当前角色优先使用本机图片。'
+    result.textContent = revert.disabled ? '选择只影响这位角色。图片保存在本机，不上直播。' : '正在使用本机图片。恢复默认后显示所选造型。'
   }
-  for (const [id,name] of [['original','共栖原版'],['daily','日常表情'],['paint','奇幻绘本']]) {
-    const item = button('',()=>{ portraits.choose(id); choices() })
+  for (const [id,name] of [['original','共栖原版'],['daily','日常站姿'],['paint','奇幻绘本']]) {
+    const item = button('',()=>{ portraits.choose(resident.value,id); choices() })
     item.dataset.art=id
     const preview=el('span')
-    for (const role of residentIds) {
-      const image=el('img')
-      image.alt=''
-      image.loading='lazy'
-      image.src=illustration(role,id).portrait
-      preview.append(image)
-    }
+    const image=el('img')
+    image.alt=''
+    preview.append(image)
     item.append(preview,el('strong',name))
     list.append(item)
   }
@@ -74,7 +74,7 @@ export function setupAppearance(portraits,account) {
     const available=roles.filter(r=>residentIds.includes(r.id))
     options(resident,available.map(r=>[r.id,r.name]))
     if (available.some(r=>r.id===selected)) resident.value=selected
-    $('.personal-portrait').hidden=!available.length
+    $('#residentArt').hidden=!available.length
     choices()
     picker.showModal()
   }

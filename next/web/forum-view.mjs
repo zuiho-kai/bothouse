@@ -326,7 +326,7 @@ function detail(view, post, hits) {
   recipient.setAttribute('aria-label','提问对象')
   for (const r of residents) recipient.add(new Option(r.name,r.id,false,r.id === view.options.selected))
   const ask = button('带到聊天',() => {
-    const prompt = post.title.includes(post.topic) ? post.title : post.topic + '？'
+    const prompt = post.title.includes(post.topic) && /[?？]$/.test(post.title) ? post.title : '/论坛 '+post.topic
     view.options.openChat(recipient.value,prompt)
   },'btn','chat')
   ask.title = '将问题填入聊天框，由你决定是否发送'

@@ -23,6 +23,7 @@ const pages = {home:'我的小屋',channels:'消息入口',progress:'进度',job
   hive:'蜂巢',group:'协作群',town:'小镇',forum:'知识论坛',search:'搜索',engines:'模型与设备',links:'模型与设备',external:'模型与设备'}
 const drafts = new Map(), pending = new Map(), failed = new Map(), unread = new Set()
 const editor = $('#text'), model = $('#model'), actor = $('#actor')
+const questions = new Map()
 let selected, switching, screen = 'home', state, serial = 0, locked = false, draft, arriving, loadedView
 const portraits = createPortraits(()=>{
   if (!state) return
@@ -56,10 +57,29 @@ function share({title='',body='',source=''}) {
 async function openChat(id,text) {
   if (!await select(id) || id!==selected || screen!=='chat') return
   if (text) {
-    editor.value = editor.value ? editor.value+'\n'+text : text
+    if (editor.value.trim() && text!==editor.value.trim()) questions.set(id,text)
+    else {
+      questions.delete(id)
+      editor.value=text
+    }
     inputState()
     editor.focus()
   }
+}
+$('#cancelQuestion').onclick=()=>{
+  questions.delete(selected)
+  inputState()
+}
+$('#addQuestion').onclick=()=>{
+  editor.value=[editor.value,questions.get(selected)].filter(Boolean).join('\n')
+  questions.delete(selected)
+  inputState()
+  editor.focus()
+}
+$('#sendQuestion').onclick=()=>{
+  const text=questions.get(selected)
+  questions.delete(selected)
+  send(text,false,true)
 }
 async function openAgent(id,text) {
   const agent = state.hive.agents.find(a=>a.id===id)
@@ -75,7 +95,10 @@ function updateGroup(payload) {
 }
 function navigate(name,id,taskId) {
   const hash = '#' + name + (id ? '/' + id : '') + (taskId ? '/' + encodeURIComponent(taskId) : '')
-  if (location.hash !== hash) history.pushState(null,'',hash)
+  if (location.hash !== hash) {
+    if (location.hash==='#progress') history.replaceState({progressY:$('#page').scrollTop},'')
+    history.pushState(null,'',hash)
+  }
   return openRoute()
 }
 function openRoute() {
@@ -114,6 +137,7 @@ function openRoute() {
   $('#main').classList.remove('show-menu')
   $('#surface').scrollTop = 0
   render(true)
+  if (screen==='progress' && history.state?.progressY) $('#page').scrollTop=history.state.progressY
   arriving=false
 }
 window.onhashchange = openRoute
@@ -180,12 +204,21 @@ function availableModels() {
 }
 function inputState() {
   const direct = model.selectedOptions[0]?.dataset.direct
+  model.title = model.selectedOptions[0]?.text || '本地工具'
   editor.placeholder = direct ? '直达模式，只把这条原文发给模型' : model.value
     ? '和 ' + person().name + ' 聊聊，或交代一件事…'
     : '试试“半小时后提醒我回电话”，或选择模型自由聊天'
   editor.disabled = $('#assign').disabled = !!switching
   $('#composer').ariaBusy = String(!!switching)
-  $('.submit').disabled = !!switching || !editor.value.trim() || pending.has(selected)
+  const busy = !!switching || pending.has(selected)
+  $('.submit').disabled = busy || !editor.value.trim()
+  const question = screen==='chat' && questions.get(selected)
+  $('#handoff').hidden=!question
+  if (question) {
+    $('#handoff p').textContent=question
+    $('#sendQuestion').disabled=busy
+    $('#addQuestion').disabled=!!switching || editor.value.length+question.length+1>editor.maxLength
+  }
   $('#suggest').hidden = !!switching || editor.value !== '/' || direct
   $('#suggest').replaceChildren()
   if (!$('#suggest').hidden) {
@@ -193,6 +226,10 @@ function inputState() {
       $('#suggest').append(button(cmd+'  '+label,()=>{editor.value=cmd; inputState();editor.focus()}))
     }
   }
+}
+function renderHivePage() {
+  renderHive($('#page'),{data:state,navigate,act:updateGroup,openGroup:(id,task)=>navigate('group',id,task),
+    openAgent,connect:()=>navigate('links')})
 }
 function render(force=false,previous) {
   const ctx = context(), who = ctx.person
@@ -246,7 +283,7 @@ function render(force=false,previous) {
         auto:enabled=>mutate('search-auto',{enabled})})
       if (arriving) root.querySelector('input[type=search]')?.focus()
     }
-    if (screen==='hive') renderHive(root,{...common,act:updateGroup,openGroup:(id,task)=>navigate('group',id,task),openAgent,connect:()=>navigate('links')})
+    if (screen==='hive') renderHivePage()
     if (screen==='group') renderGroup(root,{...common,groupId:ctx.id,taskId:ctx.taskId,arriving,act:updateGroup,back:()=>navigate('hive'),
       sync:payload=>mutate('sync',payload)})
     if (['engines','links','external'].includes(screen)) renderSettings(root,screen,{...common,mutate,arriving,
@@ -278,7 +315,7 @@ async function refresh(force=false,choice) {
   connection(true)
   if (status===304) {
     if (screen==='space') lightStudio($('.studio'))
-    if (screen==='hive') render()
+    if (screen==='hive') renderHivePage()
     return
   }
   const before = state
@@ -327,12 +364,12 @@ async function refresh(force=false,choice) {
   if (switchView) return openRoute()
   render(force,before)
 }
-async function send(text,local=false) {
+async function send(text,local=false,keepDraft=false) {
   const role = selected
   if (switching || !text.trim() || pending.has(role)) return
   const target = local ? '' : model.value
   const direct = !local && !!model.selectedOptions[0]?.dataset.direct
-  if (!local) editor.value=''
+  if (!local && !keepDraft) editor.value=''
   pending.set(role,{text,at:Date.now(),after:state.messages.at(-1)?.id || 0})
   navigate('chat',role)
   try {
@@ -408,23 +445,27 @@ $('#findRole').onclick=()=>{
   if (!input.hidden) input.focus()
 }
 $('#roleSearch').oninput=renderRoles
-let petWindow
 $('#openPet').onclick=()=>{
-  if (petWindow && !petWindow.closed) {
-    petWindow.postMessage({type:'bothouse:pet-role',role:selected,owner:state.owner},location.origin)
-    petWindow.focus()
-    return
-  }
-  petWindow=window.open('/pet?role='+encodeURIComponent(selected),'bothouse-pet','popup,width=384,height=594')
+  const popup=window.open('','bothouse-pet-'+location.origin,'popup,width=384,height=594')
+  if (!popup) return toast('请允许此站点弹出桌面助手窗口。')
+  if (popup.location.href==='about:blank') popup.location.replace('/pet?role='+encodeURIComponent(selected))
+  else popup.postMessage({type:'bothouse:pet-role',role:selected,owner:state.owner},location.origin)
+  popup.focus()
 }
 $('#openStage').onclick=()=>stage(state.stageId,state.roles,selected)
+const narrow = matchMedia('(max-width:760px)')
+function placeTools() {
+  $(narrow.matches?'#mobileTools':'#toolbar').append($('#openPet'),$('#openStage'))
+}
+narrow.onchange=placeTools
+placeTools()
 $('#settingsButton').onclick=()=>connectionPanel(context())
 $('#topSearch').onclick=()=>navigate('search')
 $('#progressButton').onclick=()=>navigate('progress')
 setupAppearance(portraits,()=>({owner:state.owner,selected,roles:state.roles}))
 $('#openMenu').onclick=()=>$('#main').classList.add('show-menu')
 $('#scrim').onclick=()=>$('#main').classList.remove('show-menu')
-$('#sidebar').onclick=e=>{ if (e.target.closest('a')) $('#main').classList.remove('show-menu') }
+$('#sidebar').onclick=e=>{ if (e.target.closest('a,#mobileTools button')) $('#main').classList.remove('show-menu') }
 document.addEventListener('keydown',e=>{
   if (e.key==='Escape') $('#main').classList.remove('show-menu')
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k' && !document.querySelector('dialog[open]')) {

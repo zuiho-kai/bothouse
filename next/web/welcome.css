@@ -56,7 +56,13 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
 #active-engine span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #active-engine svg{width:14px;height:14px}
 #active-engine:hover{color:var(--accent);background:none}
+#handoff{border-radius:11px;padding:10px 12px 6px;background:var(--soft);margin-bottom:12px}
+#handoff p{font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:15dvh;overflow:auto}
+#handoff div{display:flex;flex-wrap:wrap;gap:4px;margin:6px -4px 0}
+#handoff button{padding:7px 5px;font-size:12px;color:var(--muted)}
+#handoff #sendQuestion{color:var(--accent);font-weight:600}
 .bubble.user .body{background:var(--light)}
+.reply-engine{max-width:min(26ch,35vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--accent)}
 .bubble .body p{line-height:1.8}
 .proof{font-size:12px;margin-top:10px;color:var(--muted);border:1px solid var(--border);border-radius:10px;background:var(--bg);padding:8px 12px;max-width:600px}
 .proof summary{cursor:pointer;color:var(--accent);font-weight:550;line-height:1.6}

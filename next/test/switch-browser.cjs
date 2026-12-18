@@ -179,13 +179,15 @@ async function openQuestion(page) {
   await page.getByLabel('提问对象').waitFor()
 }
 
-test('a forum handoff to the current role appends the question to the draft without sending', async t => {
+test('a forum handoff keeps the draft separate until the user chooses to combine them', async t => {
   const { page, editor, ready, calls } = await setup(t)
   await editor.fill('想先问一句')
   await openQuestion(page)
   assert.equal(await page.getByLabel('提问对象').inputValue(), 'claude')
   await page.getByRole('button', { name:'带到聊天', exact:true }).click()
   await page.locator('#messages').waitFor()
+  await ready('claude', '想先问一句')
+  await page.getByRole('button', { name:'加入草稿', exact:true }).click()
   await ready('claude', '想先问一句\n夏日庆典几点集合？')
   assert.equal(calls.length, 0)
 })

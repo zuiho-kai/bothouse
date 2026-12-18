@@ -15,7 +15,9 @@ import { deviceTurns } from './work/turns.mjs'
 import { parseReminder } from './work/reminders.mjs'
 
 // Composition root. Adapters get the one operation they need, never the database.
-export async function compose(db, config = {}, { generate, execute, fetchImpl, now = Date.now, localAI = false, tour = false, createEngines, data } = {}) {
+export async function compose(db, config = {}, {
+  generate, execute, fetchImpl, now = Date.now, localAI = false, tour = false, demoChatUrl, createEngines, data,
+} = {}) {
   const auth = access(config)
   const { profiles } = auth
   const home = createHome(db, now)
@@ -100,6 +102,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
     const shell = {
       ...base, devices:capabilities(profile), hive:hive.snapshot(owner,view),
       chatModels:[...profile.chatModels.keys()], localAI, tour,
+      demoChatUrl:owner==='me' && !auth.requiresLogin ? demoChatUrl : undefined,
       channels, channelBindings:view ? channelBindings : undefined,
       requiresLogin:auth.requiresLogin, stageId:stage.id(owner),
     }

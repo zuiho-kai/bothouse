@@ -179,6 +179,7 @@ test('a preference sent from the workbench can be corrected in the desktop assis
   const { page, url } = await workspace(t, 390)
   await page.goto(url)
   await send(page, '以后晚上喝咖啡', /晚上饮品选咖啡/)
+  await button(page, '主菜单').click()
   const opened = page.waitForEvent('popup')
   await button(page, '打开桌面助手').click()
   const pet = await opened
