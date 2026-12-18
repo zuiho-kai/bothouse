@@ -9,8 +9,11 @@ function periodKey(period = '') {
 }
 
 export function drinkQuestion(text, now) {
-  const ask = text.match(/^我?(早上|早晨|明早|下午|晚上|今晚)?(?:喝什么|喝点什么|喝啥|喝哪种)(?:呢)?[？?。]?$/u)
-  if (ask) return ask[1] ? periodKey(ask[1]) : drinkKey(now())
+  const [, period, rest] = text.match(/^我?(早上|早晨|明早|下午|晚上|今晚)?(.*)$/su)
+  // A proposed drink can be out of date. Look up the period, not the proposal.
+  const check = rest.match(/^(?:还是?喝|喝的还?是)(\p{L}+?)(?:吗[？?。]?|[？?])$/u)
+  if (/^(?:喝什么|喝点什么|喝啥|喝哪种)呢?[？?。]?$/.test(rest) || check && beverages.has(check[1]))
+    return period ? periodKey(period) : drinkKey(now())
 }
 
 // Only a complete instruction can edit memory. Never act on a recognisable

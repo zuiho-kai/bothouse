@@ -229,6 +229,24 @@ export function createForum(db, now = Date.now) {
     matchTopic(owner, normalizedQuery) {
       return topicMatch.get(owner, normalizedQuery)?.topic
     },
+    // Resolve a place check by intent. Only a named topic can use a bare
+    // former value as a field hint, never as evidence for the model.
+    claimField(owner, topic, question) {
+      const check = question.match(/^([^,。!?]{1,120}?)(?:[吗呢]\??|\?)$/)
+      if (!check) return
+      const name = normalize(topic)
+      const subject = check[1].startsWith(name) ? check[1]
+        : check[1].replace(/^(?:那(?:么)?)?(?:今天|明天|后天)?(?:我们|咱们)?/, '')
+      const named = subject.startsWith(name)
+      const rest = named ? subject.slice(name.length).trim().replace(/^的/, '') : subject
+      if (/^(?:我们|咱们)?(?:还?是|是不是|还|确定|约)?在.{1,48}(?:集合|碰头|见面|见)$/.test(rest)) return '集合地点'
+      // Without a forum label, keep the document's literal field (e.g. 集合点).
+      if (/^(?:集合地?点|集合地址|碰头地点)(?:是|在|改到)?(?:哪[里儿]?|何处)?了?$/.test(rest) &&
+          byTopic.get(owner, name, '集合地点')) return '集合地点'
+      const value = rest.replace(/^(?:还?是)?在/, '').trim()
+      if (!named || !value || fieldPattern.test(value) || /^(?:还?是|是不是|还在)/.test(value)) return
+      return this.fieldForValue(owner, name, value)
+    },
     // “还是 X 吗？” can identify a field only if its exact value is unambiguous.
     fieldForValue(owner, topic, value) {
       const names = new Set()
