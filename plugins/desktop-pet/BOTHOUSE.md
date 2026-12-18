@@ -86,6 +86,8 @@
 
 The public playback screen subscribes to `/live/events?pet=main&playback=1`, uses the existing character animations, and acknowledges completion of each `/live/audio` clip. On disconnection it clears the current playback and reconnects in the idle state. Keep `/overlay`, which displays ordinary desktop broadcasts and work information, for private use.
 
+Direct user replies in the Bothouse-managed desktop pet enter the per-pet reply queue through the existing private chat broadcast route. The helper receives each reply on its authenticated playback stream, displays its full text and configured preview, and acknowledges completion after speech or the text-only display interval. Starting voice input interrupts waiting and active private replies. See the [shared queue API](../../docs/platforms/livestream.md#reply-playback-queue-api).
+
 ## OBS overlay
 
 Add a **Browser Source** in OBS with the URL `http://127.0.0.1:3080/overlay?pet=main`. Use the port from `bothouse pet status` if it differs. Set the source dimensions to match the scene or the region you want the pet to occupy. The background is transparent. Omit `pet` to use the default pet. The DSH plugin serves the same page at `/dsh-pet-7340/overlay` under its host URL.

@@ -8,8 +8,10 @@ import type { StandaloneServerOptions } from './options.ts';
 import { createReplyPlaybackQueue } from './reply-playback.ts';
 import { sendJson } from './respond.ts';
 
-export function createReplyPlaybackRoutes(resolveActor: StandaloneServerOptions['liveActor'], synthesize = liveVoice) {
-  const queue = createReplyPlaybackQueue(synthesize);
+export function createReplyPlaybackRoutes(
+  resolveActor: StandaloneServerOptions['liveActor'],
+  queue = createReplyPlaybackQueue(liveVoice),
+) {
   let actor: LiveActor | undefined;
 
   return async (req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => {

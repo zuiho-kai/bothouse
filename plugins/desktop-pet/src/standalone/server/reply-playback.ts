@@ -3,6 +3,7 @@ import type { ServerResponse } from 'node:http';
 import type { LiveEvent } from '../../shared/live.ts';
 import type {
   DesktopReplyEvent,
+  DesktopReplyPresentation,
   ReplyDestination,
   ReplyPlaybackCue,
   ReplyPlaybackStatus,
@@ -18,6 +19,7 @@ interface Reply {
   destination: ReplyDestination;
   text: string;
   queuedAt: number;
+  presentation?: DesktopReplyPresentation;
 }
 
 interface ActiveReply extends Reply {
@@ -137,6 +139,7 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
         current.awaiting.set(ack, output);
         const cue: ReplyPlaybackCue = { type: 'say', id: current.id, text: current.text, ack };
         if (current.wav) cue.audio = `/live/audio?id=${current.id}`;
+        if (current.destination === 'desktop' && current.presentation) cue.presentation = current.presentation;
         writeEvent(output, cue);
       }
       if (!current.awaiting.size) return finish(queue, current, 'no-output');
@@ -150,7 +153,12 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     }
   }
 
-  function enqueue(pet: string, destination: ReplyDestination, text: string): EnqueueReceipt {
+  function enqueue(
+    pet: string,
+    destination: ReplyDestination,
+    text: string,
+    presentation?: DesktopReplyPresentation,
+  ): EnqueueReceipt {
     const receivers = players(pet, destination).length;
     if (!receivers) return { ok: false, error: 'no-output' };
     let queue = pets.get(pet);
@@ -160,7 +168,7 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     }
     expirePending(queue);
     if (queue.pending.length >= MAX_PENDING_REPLIES) return { ok: false, error: 'reply-queue-full' };
-    const reply = { id: randomUUID(), pet, destination, text, queuedAt: Date.now() };
+    const reply = { id: randomUUID(), pet, destination, text, queuedAt: Date.now(), presentation };
     queue.pending.push(reply);
     void advance(pet, queue);
     return { ok: true, id: reply.id, receivers, status: 'queued' };
@@ -223,3 +231,5 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
 
   return { enqueue, cut, broadcast, connect, acknowledge, liveAudio };
 }
+
+export type ReplyPlaybackQueue = ReturnType<typeof createReplyPlaybackQueue>;

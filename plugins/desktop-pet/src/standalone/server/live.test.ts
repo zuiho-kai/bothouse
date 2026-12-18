@@ -6,6 +6,7 @@ import type { LiveActor, LiveEvent } from '../../shared/live.ts';
 import type { DesktopReplyEvent, ReplyDestination } from '../../shared/reply-playback.ts';
 import { createRequestSecurity } from '../request-security.ts';
 import { createReplyPlaybackRoutes } from './live.ts';
+import { createReplyPlaybackQueue } from './reply-playback.ts';
 
 async function fixture(t: TestContext, synthesize?: (text: string, signal: AbortSignal) => Promise<Buffer>) {
   const generated: string[] = [];
@@ -13,10 +14,10 @@ async function fixture(t: TestContext, synthesize?: (text: string, signal: Abort
   const security = createRequestSecurity();
   const route = createReplyPlaybackRoutes(
     () => actor,
-    async (text, signal) => {
+    createReplyPlaybackQueue(async (text, signal) => {
       generated.push(text);
       return synthesize ? synthesize(text, signal) : Buffer.from(text);
-    },
+    }),
   );
   const server = createServer((req, res) => {
     if (!security.authorize(req, res)) return;

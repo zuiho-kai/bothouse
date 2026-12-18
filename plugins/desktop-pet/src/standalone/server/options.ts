@@ -9,6 +9,7 @@ import { type RegisteredRoute, type StandaloneLogger } from '../context.ts';
 import { type RequestSecurity } from '../request-security.ts';
 import { type StandaloneSettingsService } from '../settings.ts';
 import type { LiveActor } from '../../shared/live.ts';
+import type { ReplyPlaybackQueue } from './reply-playback.ts';
 
 /** 默认监听端口。 */
 export const DEFAULT_STANDALONE_PORT = 3080;
@@ -35,6 +36,7 @@ export interface StandaloneServerOptions {
   /** 读取用户保存的界面语言。 */
   readSettingsLocale?: () => unknown;
   liveActor?: (id: string) => LiveActor | undefined;
+  replyPlayback?: ReplyPlaybackQueue;
   /** 正文读取时限，仅供超时测试覆盖。 */
   bodyTimeoutMs?: number;
 }

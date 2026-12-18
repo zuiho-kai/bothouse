@@ -31,7 +31,7 @@ function dispatch(
   const tester = testHandler(options.ai, readLanguage);
   const models = modelsHandler(options.ai, readLanguage);
   const balance = balanceHandler(options.ai, readLanguage);
-  const replies = createReplyPlaybackRoutes(options.liveActor);
+  const replies = createReplyPlaybackRoutes(options.liveActor, options.replyPlayback);
   return (req, res, pathname) => {
     if (pathname === '/live') {
       serveOverlay(req, res, '/overlay');

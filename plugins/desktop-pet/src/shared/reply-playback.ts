@@ -1,11 +1,28 @@
 export type ReplyDestination = 'live' | 'desktop';
 
+export interface DesktopReplyPresentation {
+  voiceTo?: 'desktop' | 'web';
+  duration?: number;
+  anim?: boolean;
+  image?: string;
+  url?: string;
+  replyDetails?: string;
+  replyTo?: string;
+}
+
+export type DesktopReplyInput = { text: string } & DesktopReplyPresentation;
+export type DesktopReplyEnqueue = (
+  pet: string,
+  reply: DesktopReplyInput,
+) => { ok: true } | { ok: false; error: 'no-output' | 'reply-queue-full' };
+
 export interface ReplyPlaybackCue {
   type: 'say';
   id: string;
   text: string;
   ack: string;
   audio?: string;
+  presentation?: DesktopReplyPresentation;
 }
 
 export interface ReplyPlaybackStatus {
