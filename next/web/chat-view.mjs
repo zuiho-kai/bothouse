@@ -14,9 +14,11 @@ function sources(message,ctx) {
     }
   }
   const sent = trace.pieces.filter(p=>p.sent).length
+  const online = trace.label==='搜索摘要'
   const summary = trace.mode==='town' ? '来自小镇手记' :
-    trace.mode==='miss' ? trace.label+' · 未找到依据' :
+    trace.mode==='miss' ? (online?'联网查证':trace.label)+' · 未找到依据' :
     trace.mode==='reuse' ? '本轮使用的知识 · 沿用上次回答' :
+    online ? '联网查证 · '+(sent?'送入模型 '+sent+' 条':'未调用模型') :
     trace.mode==='model' ? '本轮使用的知识 · 送入模型 '+sent+' 条' : '本轮使用的知识 · 本地查证'
   details.append(el('summary',summary))
   if (trace.engine) details.append(el('small','实际引擎 · '+trace.engine))
@@ -52,7 +54,7 @@ function sources(message,ctx) {
     } else box.append(el('strong',label))
     if (text) box.append(el('p',text))
     const status=piece.sent?'本轮已送入':piece.reused?'已在上下文中，未重复送入':
-      trace.mode==='reuse'?'版本相同，本轮没有调用模型':'仅本地展示'
+      trace.mode==='reuse'?'版本相同，本轮没有调用模型':url?'联网结果，未送入模型':'仅本地展示'
     box.append(el('small',[status,piece.cited?'回答标记了 ['+(piece.index+1)+']':'',piece.publishedAt].filter(Boolean).join(' · ')))
     details.append(box)
   }

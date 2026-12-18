@@ -201,3 +201,20 @@ test('mobile dark mode keeps source controls visible and the chat opt-in indepen
   assert.ok(await toggle.isChecked())
   assert.equal(calls.length, 1)
 })
+
+test('a chat lookup identifies the network request separately from a model call', async t => {
+  const { page, calls } = await workspace(t, () => Response.json({
+    tag_name: 'v30.1.0', published_at: '2026-03-26T14:00:00Z',
+  }), { search: { publicAuto: true } })
+  const input = page.getByRole('textbox', { name: '消息', exact: true })
+  await input.fill('nodejs/node 最新版本是多少？')
+  await button(page, '发送').click()
+  const proof = page.locator('article.assistant .proof')
+  await proof.locator('summary').waitFor()
+  assert.deepEqual(calls.map(url => url.href), ['https://api.github.com/repos/nodejs/node/releases/latest'])
+  assert.match(await proof.locator('summary').innerText(), /联网查证/)
+  await proof.locator('summary').click()
+  assert.match(await proof.innerText(), /未送入模型/)
+  assert.doesNotMatch(await proof.innerText(), /本地查证|仅本地展示/)
+  assert.equal(await proof.getByRole('link').getAttribute('href'), 'https://github.com/nodejs/node/releases/tag/v30.1.0')
+})
