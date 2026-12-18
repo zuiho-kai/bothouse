@@ -1,7 +1,7 @@
 import { field, UserError } from '../input.mjs'
 import { mentionsKey, mentionsValue } from './memory.mjs'
-import { createSources, normalize } from './sources.mjs'
-import { recentPaper, releaseQuestion } from './public.mjs'
+import { clockQuestion, createSources, normalize } from './sources.mjs'
+import { recentPaper, releaseQuestion, serviceQuestion } from './public.mjs'
 import { calendar, changing, compact, datedRelease, offline, privateMatcher, time, wantsSearch, weather } from './search-intent.mjs'
 
 function fresh(text) {
@@ -34,11 +34,12 @@ function followsLocalTopic(text) {
   return /^那/.test(text) && /呢|多少|什么|哪|[？?]$/u.test(text) || /^[\p{Script=Han}a-zA-Z]{1,12}呢[？?]?$/u.test(text)
 }
 
-// A release or paper needs dated evidence for the requested period. Treat
+// A release, paper or service update needs dated evidence for the requested period. Treat
 // date-only metadata as a local calendar date, including across DST changes.
 function datedEvidence(query, items, configured) {
   const paper = recentPaper(query)
-  if (!paper && !datedRelease(query)) return items
+  const service = serviceQuestion(query)
+  if (!paper && !service && !datedRelease(query)) return items
   // The upstream latest-release endpoint is authoritative even for a slow
   // project. A generic web snippet cannot establish that an old tag is latest.
   if (!paper && !configured && !calendar.test(query) && !/最近|近期|刚刚/.test(query)) return items
@@ -75,8 +76,9 @@ function datedEvidence(query, items, configured) {
     if (!/^\d{4}-\d\d-\d\d(?:[T ]|$)/.test(date)) return false
     const at = Date.parse(/^\d{4}-\d\d-\d\d$/.test(date) ? date + 'T00:00:00' : date)
     if (!(at >= start && at <= end)) return false
-    if (!configured) return true
     const text = hit.title + ' ' + hit.text
+    if (service) return configured && text.includes(service.subject) && service.status.test(text)
+    if (!configured) return true
     if (paper) {
       if (!/论文|预印本|\b(?:paper|preprint|abstract|arxiv)\b/i.test(text) &&
           !/(^|\.)(?:arxiv\.org|openreview\.net|doi\.org|aclanthology\.org)$/.test(new URL(hit.url).hostname)) return false
@@ -126,6 +128,7 @@ function fieldQuestion(text) {
   const place = text.match(/^(?:我们|咱们)?在(?:哪里|哪儿|何处|什么地方)(\p{Script=Han}{2,8}?)(?:呢)?[?？]?$/u)
   if (place) return place[1] + '地点'
   if (!question.test(text)) return
+  if (text.search(clockQuestion) >= 2 && !/现在|目前|当前|[我你他她]/.test(text)) return text
   const key = text.replace(/(?:是|在)?(?:什么(?:时候)?|多少|谁|几[点号]|哪[里儿]?|何时)?[呢吗]?[?？]?$/, '')
   if (fieldName.test(key)) return key
 }
@@ -318,7 +321,8 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       const query = /^(?:现在|目前|当前)?$/.test(follow) ? previous.query : previous.topic + ' ' + follow
       return privateLookup(query, previous.topic)
     }
-    if (!fronted && fresh(searchText)) return online(searchText, signal, false, role)
+    if (!fronted && (fresh(searchText) || (text !== searchText && serviceQuestion(text))))
+      return online(searchText, signal, false, role)
     const key = fieldQuestion(text)
     if (key && (knowledge?.directory || forum || library?.list(owner).length)) return privateLookup(key)
   }

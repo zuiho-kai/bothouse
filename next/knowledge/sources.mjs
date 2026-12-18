@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 const stop = new Set('a an the is are was were how what which where when do does for of in on to my please find show me'.split(' '))
 export const normalize = text => text.normalize('NFKC').toLowerCase()
+export const clockQuestion = /是?几点钟?[呢吗]?[?？。!]*$/u
 
 function terms(query) {
   const words = query
@@ -42,10 +43,12 @@ export function createSources(directory) {
     if (query.length > 256) return []
     const text = normalize(query)
     // Keep topic and date qualifiers. “放映地点，集合时间” cannot answer “几点放映”.
-    const when = text.match(/(?:几点(?:钟)?|几时|何时|什么时候|什么时间)\s*(?:开始)?(\p{Script=Han}{2,6}?)(?:呢|呀|啊|吗)?[?。!]*$/u)
-    const groups = terms(when ? text.slice(0, when.index) : text)
+    const clock = text.match(clockQuestion)
+    const when = !clock && text.match(/(?:几点(?:钟)?|几时|何时|什么时候|什么时间)\s*(?:开始)?(\p{Script=Han}{2,6}?)(?:呢|呀|啊|吗)?[?。!]*$/u)
+    const groups = terms(text.slice(0, (clock || when)?.index))
     if (when) groups.push([new RegExp(when[1] + '的?时间', 'u')])
     if (!groups.length) return []
+    if (clock) groups.push([/\d{1,2}:\d\d|[一二三四五六七八九十两\d]+[点时]/u])
     const best = []
 
     function scan({ file, updatedAt, text: body, id, topic = '' }) {

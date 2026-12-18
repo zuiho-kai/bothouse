@@ -22,6 +22,20 @@ export function recentPaper(text) {
     /今天|今日|昨天|昨日|前天|最新|最近|近期|刚(?:刚)?发|本周|这周|上周|本月|上月|今年|\b(?:today|yesterday|latest|recent)\b/i.test(text)
 }
 
+// Require a named public place or service and a direct question about today's operations.
+const operations = [/[停复通开]航|发船/, /[停复]运|发车|通车/, /[开闭][馆园]|营业|开放/]
+export function serviceQuestion(text) {
+  const action = text.match(/(?:还|正常|是否|会不会)?(\p{Script=Han}{2})了?(?:吗[?？]?|[?？])$/u)
+  if (!action) return
+  const status = operations.find(pattern => pattern.test(action[1]))
+  if (!status) return
+  const prefix = text.slice(0, action.index).replace(/^(?:请问|(?:请)?(?:帮我)?[查搜]一下)\s*/, '')
+  const name = prefix.replace(/^(?:今天|今日)(?:从|在)?|(?:今天|今日)$/, '')
+  if (name === prefix || /[我你他她咱从去问说写]|朋友|家人/.test(name)) return
+  const place = name.match(/^(\p{Script=Han}{1,12}?(?:湾|港|站|馆|园|码头|机场|景区|地铁|公交|渡轮|轮渡))(?:渡轮|轮渡|公交|地铁)?$/u)
+  if (place) return { subject: place[1], status }
+}
+
 async function encyclopedia(get, term) {
   const chinese = /\p{Script=Han}/u.test(term)
   const origin = chinese ? 'https://zh.wikipedia.org' : 'https://en.wikipedia.org'
@@ -148,6 +162,8 @@ export function createPublicSearch({ fetchImpl = fetch } = {}) {
     const term = query.trim().replace(/^(?:请问|请|帮我)?(?:查一下|搜一下|什么是|谁是|介绍一下|what (?:is|are) |who is )?\s*/i, '')
       .replace(/(?:是什么|是谁|[？?。！!])+$/u, '').trim()
     if (!term) throw new UserError('请输入公开搜索词。')
+    if (serviceQuestion(query.trim()))
+      throw new UserError('内置来源无法核实今天的运营情况，请查看运营方的当日公告。')
     if (recentPaper(term))
       throw new UserError('内置来源无法核实近期论文。可配置 SearXNG 搜索带日期的论文来源。')
     if (/天气|气温|下雨|下雪|带雨?伞|\bweather\b/i.test(term)) return forecast(get, term)

@@ -1,4 +1,4 @@
-import { recentPaper, releaseQuestion } from './public.mjs'
+import { recentPaper, releaseQuestion, serviceQuestion } from './public.mjs'
 import { normalize } from './sources.mjs'
 
 export const time = /昨[天日]|前天|今[天日早晚]|明[天日早晚]|后天|周末|这周|上周|本周|下周|本月|上月|今年|最近|近期|实时|当前|现在|目前|最新/
@@ -29,6 +29,7 @@ export function wantsSearch(text, localField) {
   if (english.test(text))
     return offline.test(text) || /^(?:what|which|when|please|find|check|show)\b|[?？]$|\b(?:release|version|news|price|weather|exchange rate)$/i.test(text)
   if (!time.test(text)) return false
+  if (!localField && serviceQuestion(text)) return true
   const attribute = text.match(weather) ?? text.match(changing)
   if (!attribute) return false
   if (requested || offline.test(text)) return true
@@ -54,6 +55,8 @@ export function privateMatcher(query) {
   const text = compact(query)
   const parts = text.replace(request, '').replace(releaseQuestion, '').split(separators)
   const terms = new Set()
+  const service = serviceQuestion(query)
+  if (service) terms.add(service.subject)
   for (const part of parts) {
     for (const word of part.match(/\p{Script=Han}{2,}|[a-z][a-z0-9_-]+/gu) ?? []) {
       if (/^[a-z]/.test(word)) terms.add('\\b' + word + '\\b')
