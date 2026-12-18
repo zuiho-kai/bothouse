@@ -1,5 +1,5 @@
 import { button, el, field, form, options } from './forms.mjs'
-import { action, avatar, copy, icon, stamp } from './ui.mjs'
+import { action, avatar, copy, icon, stamp, toast } from './ui.mjs'
 import { channelNames } from './chat-view.mjs'
 
 const entries = {
@@ -104,6 +104,15 @@ function guide(platform, data, role) {
   fields.append(steps,el('code','node next/start.mjs --config ../house.json','channel-launch'),snippet)
 }
 
+let demoWindow
+export function openDemoChat(url) {
+  if (demoWindow?.url===url && !demoWindow.peer.closed) return demoWindow.peer.focus()
+  const peer=window.open(url+'#popup','qq-'+new URL(url).port,'popup,width=402,height=670')
+  if (!peer) return toast('浏览器阻止了模拟 QQ 小窗。请允许此站点弹出窗口后重试。')
+  demoWindow={url,peer}
+  peer.focus()
+}
+
 function resume(label, role, openChat) {
   const link = button('',()=>openChat(role.id),'channel-chat')
   link.setAttribute('aria-label','在客户端继续与 '+role.name+' 的对话 · '+label)
@@ -123,19 +132,24 @@ export function renderChannels(root,{data,selected,openChat,navigate}) {
   const list=el('div',undefined,'channel-list')
   for (const platform of ['web',...Object.keys(entries)]) {
     const web=platform==='web'
-    const members=web ? [current] : channelBindings.filter(b=>b.platform===platform).map(b=>byId.get(b.role))
+    const demo=platform==='onebot' && data.demoChatUrl
+    const members=web ? [current] : demo ? [byId.get('claude')]
+      : channelBindings.filter(b=>b.platform===platform).map(b=>byId.get(b.role))
     const row=el('section',undefined,'channel-row')
     const name=el('div',undefined,'channel-name')
     const label=web ? 'BotHouse' : channelNames[platform]
     const title=el('h2',label)
-    title.append(el('small',web ? '当前入口' : members.length ? '已绑定' : '未绑定',members.length ? 'mapped' : ''))
+    if (demo) title.append(el('small','本机模拟','demo-label'))
+    else title.append(el('small',web ? '当前入口' : members.length ? '已绑定' : '未绑定',members.length ? 'mapped' : ''))
     const last=messages.findLast(m=>m.role===selected && m.from==='user' && m.channel===platform)
     const bound=members.includes(current)
     let info=web ? '直接聊天或安排后台任务' : entries[platform].hint
-    if (last && bound) info=(members.length>1 ? current.name+' · ' : '')+stamp(last.at)+' 收到消息'
+    if (demo) info='和 Claude 聊天，不连接真实 QQ。'
+    else if (last && bound) info=(members.length>1 ? current.name+' · ' : '')+stamp(last.at)+' 收到消息'
     name.append(title,el('p',info))
     const links=el('div',undefined,'channel-roles')
     for (const member of members) links.append(resume(label,member,openChat))
+    if (demo) links.append(action('upRight','打开模拟 QQ',()=>openDemoChat(demo),'channel-demo primary'))
     row.append(channelIcon(platform),name,links)
     if (web) row.append(action('layers','模型与设备',()=>navigate('engines'),'channel-entry'))
     else {
@@ -147,7 +161,9 @@ export function renderChannels(root,{data,selected,openChat,navigate}) {
     list.append(row)
   }
   const note=el('footer')
-  note.append(icon('chat'),el('p','已绑定只代表保存了配置。用绑定账号私发 /帮助，收到回复即表示收发正常。'),action('copy','复制 /帮助',()=>copy('/帮助')))
+  const tip=data.demoChatUrl ? '想用自己的账号？按接入指南完成配置，再私发 /帮助 测试收发。'
+    : '已绑定只代表保存了配置。用绑定账号私发 /帮助，收到回复即表示收发正常。'
+  note.append(icon('chat'),el('p',tip),action('copy','复制 /帮助',()=>copy('/帮助')))
   panel.append(list,note)
   root.replaceChildren(panel)
 }
