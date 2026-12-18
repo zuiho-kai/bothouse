@@ -3,6 +3,7 @@ import { field, UserError } from '../input.mjs'
 import { plan, messagePrompt, taskPrompt, replyTo } from './briefs.mjs'
 import { companion, progressFollowUp, reviewIntent } from './companion.mjs'
 import { createGroups } from './groups.mjs'
+import { createArtifactReviews } from './artifact-reviews.mjs'
 import { createRegistry } from './registry.mjs'
 import { createSessions } from './sessions.mjs'
 import { createStreams } from './stream.mjs'
@@ -43,6 +44,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   const addedTasks = db.prepare("SELECT id FROM hive_origins WHERE owner=? AND group_id=? AND kind='task'")
   const routeIds = db.prepare('SELECT id FROM hive_routes WHERE owner=?')
   const roster = owner => new Map(registry.agents(owner).agents.map(a=>[a.id,a]))
+  const reviews = createArtifactReviews(db, work, groups, roster)
   const names = registry => new Map([...registry].map(([id,a])=>[id,a.name]))
 
   // Only the owner's board is cached. MCP reads still go through groups.get/list
@@ -61,7 +63,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
           if (task.status==='waiting') waiting.add(task.assignee)
         }
       }
-      board = { revision, all, headers:all.map(groupHeader), busy, waiting }
+      board = { revision, all, headers:all.map(groupHeader), busy, waiting, grants:reviews.flags(owner) }
       boards.set(owner,board)
     }
     const { agents,devices } = registry.agents(owner)
@@ -71,13 +73,14 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const complete = !view || view==='hive'
     const selected = board.headers.map((header,i) => {
       const group = complete || view==='group/'+header.id ? board.all[i] : header
-      return { ...group, session:byGroup.get(header.id) }
+      return { ...group, ...board.grants.get(header.id), session:byGroup.get(header.id) }
     })
     // Explicit group assignments take precedence over ordinary work on the
     // same executor. Both lists keep claim order and contain only live jobs.
     const byAssignment = Map.groupBy(work.activity?.(owner) ?? [], job=>job.agent)
     const personal = byAssignment.get(undefined) ?? []
     for (const agent of agents) {
+      agent.artifactReady = agent.kind === 'model' ? reviews.ready(owner,agent.device) : ''
       agent.session = byAgent.get(agent.id)
       const ordinary = personal.filter(job=>job.device===agent.device && job.kind===agent.kind &&
         (job.kind==='inventory' || (job.device==='local' ? job.model : job.device+'/'+job.model)===agent.model))
@@ -164,7 +167,8 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     }
     if (group.paused) return
     const labels = names(agents)
-    function enqueue(h, text, edit=false) {
+    const grant = reviews.get(owner,group.id)
+    function enqueue(h, text, edit=false, artifact) {
       const agent = agents.get(h.agent)
       const via = target(owner,group,route,h)
       if (!agent) {
@@ -174,7 +178,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       if (agent.kind==='mcp') return
       work.schedule(owner,via.role,{
         id:randomUUID(), source:{hive:{group:group.id,...h}}, model:agent.kind==='model' ? agent.model : undefined,
-        device:agent.device, workspace:group.workspace, text:receiptText(text,32000), edit,
+        device:agent.device, workspace:group.workspace, text:receiptText(text,32000), edit, artifact,
       })
     }
     for (const task of group.tasks) {
@@ -182,7 +186,8 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       if (!task.assignee || (!removed && task.status!=='open') || pending.has('t:'+task.id)) continue
       if (task.dependsOn.some(key=>byTask.get(key).status!=='done')) continue
       const edit = task.id==='draft' && route.writer===task.assignee && task.revision===1
-      enqueue({agent:task.assignee, task:task.id, revision:task.revision}, taskPrompt(group,task,labels),edit)
+      const artifact = reviews.request(owner,grant,group,task)
+      enqueue({agent:task.assignee, task:task.id, revision:task.revision}, taskPrompt(group,task,labels,artifact),edit,artifact)
     }
     for (const m of group.messages) {
       if (session && m.id!==sent) continue
@@ -209,7 +214,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     return { ...group, session:sessions.view(owner,group.id) }
   }
 
-  function change(owner, input, actor='user', role=home.defaultRole(owner), via={platform:'web'}) {
+  function change(owner, input, actor='user', role=home.defaultRole(owner), via={platform:'web'}, fromChat=false) {
     if (actor==='user') {
       if (input.op==='session') return openSession(owner,input.agentId,role,via)
       if (input.op==='end-all') return sessions.endAll(owner)
@@ -222,6 +227,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       }
     }
     const creating = input.op==='create'
+    const web = actor==='user' && via.platform==='web' && !fromChat
     const session = !creating && sessions.get(owner,field(input.id,'编号',256))
     if (session) {
       if (input.op!=='message') throw new UserError('单独会话只支持收发消息，请另建群进行协作',409)
@@ -262,6 +268,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
         if (new Set(input.members).size<2) throw new UserError('分工需要至少两位不同的成员')
         if (!input.goal?.trim()) throw new UserError('请填写协作目标')
       }
+      if (creating) reviews.authorize(owner,input,web,agents)
       if (creating && input.edit) {
         const author = agents.get(input.members[0])
         if (actor!=='user' || input.mode!=='review' || author.kind!=='model' ||
@@ -270,6 +277,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
         writer = author.id
       }
     }
+    if (!creating && actor==='user') reviews.guard(owner,input,web)
     const local = actor==='user' && (input.op==='task' || input.op==='message')
     if (local && !input.requestId) input = {...input,requestId:randomUUID()}
     let group = groups.change(owner,input,actor)
@@ -283,7 +291,9 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     if (creating) {
       const fresh = bind.run(owner,id,role,JSON.stringify(via),writer).changes
       if (fresh) {
-        for (const part of plan(group,names(roster(owner)))) {
+        const parts = plan(group,names(roster(owner)))
+        if (input.artifact === true) reviews.save(owner,id,parts,input.check)
+        for (const part of parts) {
           group = groups.change(owner,{op:'task',id,...part})
         }
       }
@@ -334,6 +344,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   return {
     snapshot, change, finish, started, reconcile, sync:streams.sync, registry,
     cursor:owner=>[streams.cursor(owner),sessions.options(owner).revision,registry.cursor(owner),
+      Object.keys(profiles.get(owner).devices).map(device=>reviews.ready(owner,device)).join(','),
       work.activityCursor?.(owner) ?? 0].join('.'),
     start() {
       sessions.start()
@@ -358,7 +369,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
           const last = includeReceipt ? prior.at(-1) : prior.findLast(m=>m.from!=='notice')
           return last?.group
         },
-        act:payload=>change(owner,payload,'user',role,source) })
+        act:payload=>change(owner,payload,'user',role,source,true) })
     },
   }
 }
