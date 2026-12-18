@@ -5,7 +5,7 @@ import { backgroundRequest } from '../work/intake.mjs'
 const local = { id:'local', name:'这台电脑', models:['small'], actions:['deploy'] }
 const home = { id:'home', name:'家里的电脑', models:['large'] }
 const devices = [local, home]
-const ask = (text, engine = 'small', available = devices) => backgroundRequest({ text, engine, devices:available })
+const ask = (text, engine = 'small', available = devices) => backgroundRequest({ text, engine, devices:()=>available })
 
 test('an explicit handoff keeps the complete brief and uses the current engine', () => {
   for (const text of [
@@ -34,6 +34,9 @@ test('a named computer or engine overrides the foreground selection, without gra
     '帮我用家里的电脑上的 large 在后台复核账目',
   ]) assert.deepEqual(ask(text), { request:{ kind:'model', device:'home', model:'large', text } }, text)
   assert.equal(ask('在这台电脑上后台检查部署记录', 'home/large').request.device, 'local')
+  const duo = [{...local, models:['small','large']}]
+  assert.equal(ask('在这台电脑上后台检查部署记录', 'large', duo).request.model, 'large')
+  assert.match(ask('在这台电脑上后台检查部署记录', '', duo).prompt, /尚未派出/)
 })
 
 test('an unknown, conflicting or ambiguous target cannot silently fall back to the current model', () => {
@@ -61,10 +64,11 @@ test('an unknown, conflicting or ambiguous target cannot silently fall back to t
   assert.match(ask(text, 'small', [...devices, {...home,id:'spare'}]).prompt, /尚未派出/u)
 })
 
-test('without an engine, use only a unique choice and explain how to resolve anything else', () => {
-  const text = '在后台核对账单'
-  assert.equal(ask(text, '', [home]).request.device, 'home')
-  assert.match(ask(text, '').prompt, /尚未派出.*\/后台/su)
+test('selecting local tools never infers permission to call the only model on the account', () => {
+  const text = '请在后台核对账单'
+  assert.match(ask(text, '', [home]).prompt, /尚未派出.*本地工具/u)
+  assert.match(ask('请在家里的电脑上后台核对账单', '', [home]).prompt, /尚未派出.*本地工具/u)
+  assert.match(ask(text, '').prompt, /尚未派出.*本地工具/u)
   assert.match(ask(text, '', []).prompt, /尚未派出.*模型/su)
 })
 
@@ -72,6 +76,7 @@ test('chat, questions, quoted requests, refusals and software terms stay out of 
   for (const text of [
     '帮我算一下这周的开销', '做完告诉我', '你在后台做什么', '上个任务还在后台跑吗？',
     '后台', '帮我在后台', '后台任务进度', '在后台运行的是哪个任务', '后台还有几个任务',
+    '后台处理账单太慢了，先聊聊原因。', '在后台跑任务挺费电的。',
     '后台做了多久了', '帮我翻译这句话，后台帮我审核账单', '帮我看看后台任务',
     '能不能帮我在后台检查这封信', '如何在后台执行程序', '你能在后台做事吗',
     '别在后台整理了', '先不用后台执行', '帮我核对账单，不要放到后台做',

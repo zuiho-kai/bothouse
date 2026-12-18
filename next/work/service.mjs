@@ -9,7 +9,7 @@ import { artifactOutcome } from './artifact.mjs'
 // to the role and peer that sent the brief, even across bot changes.
 export function sameConversation(job, role, source) {
   if (role && job.role !== role) return false
-  if (!source || !source.chatId && !job.source.chatId) return true
+  if (!source?.chatId) return true
   return ['platform','chatId','channelId','appId','botId'].every(key => job.source[key] === source[key])
 }
 

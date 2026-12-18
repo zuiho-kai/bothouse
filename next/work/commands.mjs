@@ -1,5 +1,6 @@
 import { UserError } from '../input.mjs'
 import { sameConversation, statusText } from './service.mjs'
+import { backgroundRequest } from './intake.mjs'
 import { confirmation, parseReminder, readReminderTime } from './reminders.mjs'
 
 export const instructions = [
@@ -31,8 +32,8 @@ export function progressQuestion(text) {
   if (/^什么时候能好[？?]?$/u.test(text)) return 'eta'
 }
 
-// Only explicit reminders can create a job without a slash command.
-export function workCommand(work, { owner, role, source, text, assignments, previous, onTask, stop }, now) {
+export function workCommand(work, { owner, role, source, text, assignments, previous, onTask, stop,
+  engine, devices, onUnassigned }, now) {
   if (text === '/帮助') return instructions
   const progress = jobs => jobs.map(j =>
     [j.id.slice(0, 8), statusText(j), work.modelLabel(j), j.title].filter(Boolean).join(' · ')).join('\n')
@@ -50,10 +51,13 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     if (job.status==='done') onTask?.(job)
     return ['done', 'failed', 'interrupted'].includes(job.status) ? work.receipt(job) : statusText(job)
   }
-  const subject = text.match(/^(?:[那这][个份张])?([\p{L}\p{N}_.-]{2,40}?)(?:的?总额(?:是?多少)?|(?:弄好|做完|完成)了[吗没])[？?。]?$/u)?.[1]
+  const inquiry = text.match(/^(?:[那这][个份张])?([\p{L}\p{N}_.-]{2,40}?)(?:的?总额(?:是?多少)?|((?:弄好|做好|做完|完成)了[吗没]))[？?。]?$/u)
+  const subject = inquiry?.[1]
   if (subject || /^(?:刚才的?)?(?:后台)?(?:任务|委托)的?(?:结果|回执)(?:呢|是什么|出来了吗)?[？?。]?$/u.test(text)) {
+    if (previous?.().at(-1)?.trace?.mode === 'unassigned') return '刚才的请求没有派出，暂时没有回执。'
     const jobs = work.resultTargets(owner, role, source, subject)
-    if (!jobs.length) return subject ? undefined : '这段对话里还没有后台任务。'
+    if (!jobs.length) return !subject ? '这段对话里还没有后台任务。'
+      : inquiry[2] ? '没有找到“' + subject + '”的后台任务，无法确认完成。' : undefined
     if (jobs.length > 1) return '有多项后台任务，请用 /结果 指定编号。\n' + progress(jobs)
     if (jobs[0].source.group) return '这轮分工尚未汇总。输入 /进度 可查看各项状态。'
     return result(work.get(owner, jobs[0].id))
@@ -150,7 +154,23 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     onTask?.(job)
     return confirmation(job)
   }
-  if (!text.startsWith('/')) return
+  function enqueue(request) {
+    const job = work.submit(owner, role, request, source)
+    if (request.kind === 'group') return '已分给两位模型，完成后由 ' + request.lead + ' 汇总。输入 /进度 可查看分工。'
+    if (request.kind === 'model') {
+      onTask?.(job)
+      const name = devices?.().find(d=>d.id===job.device)?.name || job.device
+      return name + ' · ' + job.model + ' 已排队。编号 ' + job.id.slice(0, 8) + '。有结果我会在这里告诉你。'
+    }
+    return '记下了，' + job.title + '。有结果我会在这里告诉你。编号 ' + job.id.slice(0, 8)
+  }
+  if (!text.startsWith('/')) {
+    const handoff = backgroundRequest({text,engine,devices})
+    if (!handoff) return
+    if (handoff.request) return enqueue(handoff.request)
+    onUnassigned()
+    return handoff.prompt
+  }
   const [cmd, arg, ...tail] = text.split(/\s+/)
   const body = tail.join(' ')
   if (['/取消', '/改口', '/结果'].includes(cmd)) {
@@ -172,9 +192,5 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
       { model: models[1], focus: '独立核对约束，查找反例与验证办法' },
     ] }
   }
-  if (!request) return
-  const job = work.submit(owner, role, request, source)
-  if (cmd === '/协作') return '已分给两位模型，完成后由 ' + request.lead + ' 汇总。输入 /进度 可查看分工。'
-  if (cmd === '/后台') onTask?.(job)
-  return '记下了，' + job.title + '。有结果我会在这里告诉你。编号 ' + job.id.slice(0, 8)
+  if (request) return enqueue(request)
 }

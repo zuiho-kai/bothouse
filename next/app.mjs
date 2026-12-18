@@ -84,7 +84,10 @@ export async function compose(db, config = {}, {
     const name = body.model ?? profile.defaultModel
     if (name && !profile.chatModels.has(name)) throw new UserError('模型不属于当前账号')
     if (body.direct && !name) throw new UserError('请先选择模型')
-    return conversation.receive({ owner, role: body.role, text: body.text, source, id, signal, direct: body.direct, engine:name, model: name ? profile.chatModels.get(name) : null })
+    return conversation.receive({
+      owner, role:body.role, text:body.text, source, id, signal, direct:body.direct,
+      engine:name, model:name ? profile.chatModels.get(name) : null, devices:()=>capabilities(profile),
+    })
   }
 
   if (config.im) {

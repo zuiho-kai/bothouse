@@ -2,6 +2,7 @@ import { field, UserError } from './input.mjs'
 import { compactFactHistory, pendingFacts, mentionsKey, mentionsValue } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { progressQuestion, workCommand } from './work/commands.mjs'
+import { receiptContext } from './work/receipt-context.mjs'
 import { hiveProgress } from './unified-status.mjs'
 import { citations, meetingFollowUp, quoteConclusion, refersToReply, transforming } from './knowledge/lookup.mjs'
 
@@ -34,7 +35,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
     return home.record(owner, role, 'tea', text)
   }
 
-  async function receive({ owner, role, text: raw, source, id, model, signal, direct, engine }) {
+  async function receive({ owner, role, text: raw, source, id, model, signal, direct, engine, devices }) {
     const trimmed = field(raw, '消息', source.platform === 'telegram' ? 4096 : 4000)
     const text = direct ? raw : trimmed
     const actor = home.role(owner, role)
@@ -42,16 +43,20 @@ export function createConversation({ home, memory, work, lookup, library, forum,
     const message = home.say(owner, role, 'user', text, { ref: id, channel, context: false })
     if (!message) return ''
     const thread = JSON.stringify([owner, role])
-    const priorTopic = localTopics.get(thread)
-    localTopics.delete(thread)
-    let used = [], trace, group, task
+    const priorTopic = direct || localTopics.has(thread) ? localTopics.get(thread) : home.lastFocus(owner,role,message)
+    localTopics.set(thread, undefined)
+    let used = [], trace, group, task, nextTopic
     const answer = (reply, { context = false, sources = [], engine } = {}) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
       sources.forEach(({ id, line, updatedAt, source }, index) => {
         if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
       })
-      if (trace || group || task) evidence.push({trace,group,task})
-      else if (engine) evidence.push({engine})
+      if (trace || group || task || engine) evidence.push({trace,group,task,engine})
+      if (nextTopic) {
+        const {topic,query,acknowledged} = nextTopic
+        evidence.push({focus:{topic,query,acknowledged}})
+      }
+      localTopics.set(thread, nextTopic)
       home.say(owner, role, 'assistant', reply, { channel, context, evidence, ref: 'reply:' + message })
       return reply
     }
@@ -70,12 +75,22 @@ export function createConversation({ home, memory, work, lookup, library, forum,
           return answer(routed.reply)
         }
       }
-      const response = workCommand(work, { owner, role, source, text, assignments, stop,
+      const response = workCommand(work, { owner, role, source, text, assignments, stop, engine, devices,
         previous:()=>home.messages(owner,role).filter(m=>m.id<message && m.from!=='notice').slice(-2),
         onTask:({id,revision})=>{ task={id,revision} },
+        onUnassigned:()=>{ trace={mode:'unassigned', questionId:message, pieces:[]} },
       }, now)
       if (response) return answer(response)
 
+      const persona = '你在小屋里扮演' + actor.name + '。' + actor.description + ' 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。'
+      const receipt = await receiptContext(work, { owner, role, source, text, rewrite,
+        previous:()=>home.messages(owner,role).findLast(m=>m.id<message),
+        generate:model ? sources=>generate(model,{persona,text,sources,signal}) : undefined,
+      })
+      if (receipt) {
+        task = receipt.task
+        return answer(receipt.reply, {engine:receipt.generated ? engine : undefined})
+      }
       const intent = editFromText(text, () => home.lastKeys(owner, role, { immediate: true, ref: id }), key=>memory.get(owner,role,key))
       if (intent?.forget) return answer(forget(owner, role, intent.forget) ? '已经移除这条约定。' : '没找到这条约定。')
       if (intent?.edits) {
@@ -95,24 +110,24 @@ export function createConversation({ home, memory, work, lookup, library, forum,
           return answer(event)
         }
       }
-      const activity = /^最近(?:我们|你们?)?(?:一起)?(?:做了什么|有(?:哪些|什么)共同记录)[？?]?$/.test(text) || text === '/小屋'
-      if (activity || /^(?:昨天|昨晚)你们?(?:俩)?(?:后来)?(?:做了什么|干嘛了|在干嘛)[？?]?$/.test(text)) {
+      const activity = /^最近(?:我们|你们?)?(?:俩)?(?:一起)?(?:[做干]了什么|有(?:哪些|什么)共同记录)[？?]?$/.test(text) || text === '/小屋'
+      if (activity || /^(?:昨天|昨晚)你们?(?:俩)?(?:后来)?(?:一起)?(?:[做干]了什么|干嘛了|在干嘛)[？?]?$/.test(text)) {
         const day = new Date(now())
         const before = day.setHours(0,0,0,0)
         day.setDate(day.getDate()-1)
         const since = day.setHours(text.startsWith('昨晚') ? 17 : 0)
-        const events = home.eventsFor(owner, role, activity ? {} : { since, before })
+        const range = activity ? {} : { since, before }
+        const events = home.eventsFor(owner, role, range)
+          .concat(town.eventsFor(owner,home.residents(owner),role,range)).sort((a,b)=>b.at-a.at).slice(0,3)
         return answer(events.map(e => new Date(e.at).toLocaleString('zh-CN') + '　' + e.text).join('\n') || '还没有我的活动记录。')
       }
 
-      const persona = '你在小屋里扮演' + actor.name + '。' + actor.description + ' 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。'
       const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
       const drink = drinkQuestion(text, now)
       const snapshot = home.version(owner)
       const search = !followUp && !drink && await lookup(owner, text, signal, priorTopic, role)
       if (search) {
         const { items, raw, label, focus } = search
-        if (focus) localTopics.set(thread, focus)
         // Each current-state answer uses one fresh snapshot. Never replay a stale
         // snippet through conversation history or promote it to a lasting fact.
         // A short confirmed fact is already an answer. Rewording it can turn a
@@ -136,7 +151,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
           return answer('刚才查到的资料已更新或移除。我已丢弃旧回答，请重新查询。')
         if (items.some(item=>item.source==='forum' && !forum.isCurrent(owner,item)))
           return answer('刚才引用的论坛结论已更新或过期。我已丢弃旧回答，请重新查询。')
-        if (signature) localTopics.set(thread,{...focus,signature,result})
+        nextTopic = signature ? {...focus,signature,result} : focus
         trace = {label,mode:!items.length?'miss':reuse?'reuse':sent?'model':'local',engine:sent && !reuse?engine:undefined,
           pieces:items.map((item,i)=>({...item,index:i,sent:!!(sent && !reuse),
             cited:!!(sent && result.includes('['+(i+1)+']'))}))}
@@ -159,7 +174,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       // of the acknowledgement itself.
       const acknowledgement = priorTopic && /^(?:谢谢你?|多谢|好的?|收到|明白了|知道了|嗯嗯?)[啦了呀啊。!！]*$/.test(text)
       if (acknowledgement && !priorTopic.acknowledged)
-        localTopics.set(thread, { topic: priorTopic.topic, query: priorTopic.query, acknowledged: true })
+        nextTopic = { topic: priorTopic.topic, query: priorTopic.query, acknowledged: true }
       const explicit = text.startsWith('/查 ')
       const query = explicit ? text.slice(3).trim() : text
       if (followUp) {
@@ -183,6 +198,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         if (used.length) return answer('我记得我们有这个约定。\n' + factText())
         if (/^(你好|嗨|晚上好|早上好|在吗)[呀啊嘛吗！!？?。]*$/u.test(text))
           return answer('你好，我是' + actor.name + '。本地工具可以查资料、设提醒和跟进任务。选好模型就能自由聊天。')
+        trace = {mode:'no-model',questionId:message,pieces:[]}
         return answer('当前只使用本地工具。可以说“半小时后提醒我回电话”，或输入 /帮助 查看指令。自由聊天请先选择模型。')
       }
 

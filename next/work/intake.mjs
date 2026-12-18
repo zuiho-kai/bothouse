@@ -37,26 +37,35 @@ export function backgroundRequest({ text, engine, devices }) {
       }
       rest = rest.slice((prefix || choice)[0].length).trimStart()
     }
-    if (index === 0 && (!rest || later.exec(rest)?.index === 0 || !asked && !names.length && !startsTask.test(rest))) return
+    // “后台跑任务挺费电的” describes a process. A bare verb requires
+    // an explicit hand-back instruction or a destination, not just 后台.
+    if (index === 0 && (!rest || later.exec(rest)?.index === 0 ||
+        !asked && !names.length && !(followUp && startsTask.test(rest)))) return
   }
   if (!explicit && !followUp) return
 
   // Resolve the entire target, never a substring of an unknown device name.
   // A foreground selection is a default only when no target was specified.
-  const options = devices.flatMap(({id, name, models}) => models.map(model => {
+  const options = devices().flatMap(({id, name, models}) => models.map(model => {
     const key = id === 'local' ? model : id + '/' + model
     const aliases = [id, name, ...(id === 'local' ? ['本机','本地'] : [])]
     return { device:id, model, key, aliases:[...aliases, ...aliases.map(a => a + '/' + model)] }
   }))
   const matches = options.filter(option => names.length
     ? names.every(({name,machine}) => option.aliases.includes(name) || !machine && option.model === name)
-    : !engine || option.key === engine)
-  if (matches.length !== 1) {
+    : option.key === engine)
+  // On one named computer the current model can break a tie. Never pick
+  // between two different computers that happen to share a display name.
+  const selected = matches.length === 1 ? matches[0] : matches.every(m=>m.device===matches[0].device)
+    && matches.find(m=>m.key===engine)
+  if (engine === '' && options.length)
+    return {prompt:'尚未派出。当前选择了本地工具。请先选择模型，再发送这条任务。'}
+  if (!selected) {
     const choices = options.map(o => o.key).join('、')
     return { prompt: choices
       ? '尚未派出。请指定一台设备和一个模型，用 /后台 模型名 任务内容 重新提交。可选 ' + choices + '。'
       : '尚未派出。请先连接可用的模型，再发一次任务。' }
   }
-  const [{device,model}] = matches
+  const {device,model} = selected
   return { request:{ kind:'model', device, model, text } }
 }

@@ -28,6 +28,9 @@ test('两位新住户都能从桌宠问起那次小聚，下一句普通聊天�
   clock += 14 * 3600_000
   assert.ok((await ask(a.id, '昨天和阿青一起吃了什么？')).includes(event.text))
   assert.ok((await ask(b.id, '你昨晚跟花+茶做了啥呀？')).includes(event.text))
+  assert.ok((await ask(a.id, '昨天你们俩一起做了什么？')).includes(event.text))
+  assert.ok((await ask(b.id, '最近你们一起干了什么？')).includes(event.text))
+  assert.ok(!(await ask(c.id, '昨天你们做了什么？')).includes(event.text))
   assert.match(await ask(a.id, '昨天和阿青山一起吃了什么？'), /没有/)
   assert.match(await ask(c.id, '昨天和阿青一起吃了什么？'), /没有/)
   assert.equal(calls.length, 0)

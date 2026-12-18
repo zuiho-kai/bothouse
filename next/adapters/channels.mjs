@@ -7,7 +7,10 @@ export function channels(config, options) {
   const im = createIM(config, {
     ...options,
     receive(message, scope) {
-      if (scope) message.id += ':bot:' + scope
+      if (scope) {
+        message.id += ':bot:' + scope
+        message.source.botId = String(scope)
+      }
       return options.receive(message)
     },
   })
