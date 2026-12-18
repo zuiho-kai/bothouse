@@ -81,3 +81,10 @@ git archive --format=zip --output=../BotHouse-Next.zip HEAD next LICENSE LICENSE
 ```
 
 当前只验证独立预览。公开群、真实 IM 账号、原生 CLI 登录和实体跨机收件仍需在各自入口核验。没有自动迁移旧权限或在途任务。不要给同一个机器人同时启用两套收件服务。
+
+## 阶段 7 · 两次分工，两份原答
+
+- 私聊此前无法提出“我来核对，最多派两次”的分工。现在工具提议可选本人核对。模拟 QQ 和本机 HTTP 替身中，先发 `/放弃`，旧编号不能再确认。重提后，松柏与溪流各接一次，原私聊各收到一次 45 张和 405 元。前台两次提议另计。确认仍须带原对话的编号。
+- 表单不再自动给前两人填入固定职责。网页建群由人选择初稿作者或汇总者。「用原话分工」沿用原要求并预选本人核对。若从客户端重新分派，回执在客户端。显式 `/协作` 仍是两人按既定方案分工、第一人再汇总的三次调用入口。
+- 按[售票演练](experience.md#把模型分错的工作接回来)复验。真实 0.5B 模型接单失败，改用原话手动分工，派发 2 / 2。总数正确，细节有误。重启后在 Chrome 退回，刷新后核对结论并下载简报，无额外模型调用。复验 `node --test next/test/delegation.test.mjs`，有 Chrome 和 Playwright 时运行 `node --test --test-concurrency=1 next/test/delegation-browser.cjs next/test/workflow-browser.cjs next/test/model-cost-browser.cjs`。
+- [直接运行与小屋的对照](../benchmark/delegation.md#什么时候值得经过小屋)保留固定输入和测量边界。一人能在终端完成、无需接续时可直接执行。多人分工有明确人选时，先用表单。只有需要理解新表达时才承担智能提议的前台开销。
