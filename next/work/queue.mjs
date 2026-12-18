@@ -1,7 +1,8 @@
 function job(row) {
   if (!row) return null
-  const { delivered, input, source, result, ...fields } = row
+  const { delivered, input, source, result, verdict, ...fields } = row
   if (source !== undefined) fields.source = JSON.parse(source)
+  if (verdict) fields.verdict = JSON.parse(verdict)
   return { ...fields, input: JSON.parse(input), result: JSON.parse(result) }
 }
 
@@ -30,6 +31,10 @@ export function createQueue(db, now = Date.now) {
       owner TEXT NOT NULL, groupId TEXT NOT NULL, taskId TEXT NOT NULL, revision INTEGER NOT NULL,
       proof TEXT NOT NULL, PRIMARY KEY(owner,groupId,taskId,revision)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS work_verdicts (
+      owner TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, verdict TEXT NOT NULL,
+      PRIMARY KEY(owner,id,revision)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS work_revisions AS SELECT owner, ${fields} FROM work_jobs WHERE 0;
     CREATE UNIQUE INDEX IF NOT EXISTS work_revision ON work_revisions(owner, id, revision);
     CREATE TRIGGER IF NOT EXISTS work_archive BEFORE UPDATE OF revision ON work_jobs
@@ -56,12 +61,15 @@ export function createQueue(db, now = Date.now) {
     `)
   }
 
-  const find = db.prepare('SELECT * FROM work_jobs WHERE owner = ? AND id = ?')
+  // Keep decisions attached to the same revision when the receipt moves to the archive.
+  const decisions = 'LEFT JOIN work_verdicts USING(owner,id,revision)'
+  const review = db.prepare('INSERT INTO work_verdicts VALUES (?,?,?,?)')
+  const find = db.prepare(`SELECT * FROM work_jobs ${decisions} WHERE owner = ? AND id = ?`)
   const get = (owner, id) => job(find.get(owner, id))
   const history = `
-    SELECT ${fields} FROM work_jobs WHERE owner = $owner AND id = $id
+    SELECT ${fields}, verdict FROM work_jobs ${decisions} WHERE owner = $owner AND id = $id
     UNION ALL
-    SELECT ${fields} FROM work_revisions WHERE owner = $owner AND id = $id
+    SELECT ${fields}, verdict FROM work_revisions ${decisions} WHERE owner = $owner AND id = $id
   `
   const version = db.prepare(`SELECT * FROM (${history}) WHERE revision = $revision`)
   const versions = db.prepare(`${history} ORDER BY revision DESC`)
@@ -69,11 +77,11 @@ export function createQueue(db, now = Date.now) {
     INSERT INTO work_jobs(owner, id, role, title, device, kind, input, model, source, createdAt, updatedAt, readyAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING RETURNING *
   `)
-  const list = db.prepare('SELECT * FROM work_jobs WHERE owner = ? ORDER BY updatedAt DESC, rowid DESC LIMIT ?')
+  const list = db.prepare(`SELECT * FROM work_jobs ${decisions} WHERE owner = ? ORDER BY updatedAt DESC, work_jobs.rowid DESC LIMIT ?`)
   // Group attempts share the scheduler, but never count toward personal task limits.
   const personal = "json_extract(source,'$.hive') IS NULL"
-  const personalList = db.prepare(`SELECT * FROM work_jobs WHERE owner = ? AND ${personal}
-    ORDER BY updatedAt DESC, rowid DESC LIMIT ?`)
+  const personalList = db.prepare(`SELECT * FROM work_jobs ${decisions} WHERE owner = ? AND ${personal}
+    ORDER BY updatedAt DESC, work_jobs.rowid DESC LIMIT ?`)
   // A split brief is one request. Until the lead receives it, keep one
   // placeholder for the whole goal without exposing an interim draft.
   const resultTargets = db.prepare(`SELECT id, kind, role, source, status, owner, device, model,
@@ -149,6 +157,11 @@ export function createQueue(db, now = Date.now) {
       return row ? job(row) : get(owner, id)
     },
     get,
+    evaluate(owner,id,revision,status,note) {
+      const verdict = {status,note,at:now()}
+      review.run(owner,id,revision,JSON.stringify(verdict))
+      return {id,revision,verdict}
+    },
     activeGroup: (owner, id) => activeGroup.all(owner, id).map(job),
     attempts: (owner, id) => attempts.get(owner,id).n,
     getRevision: (owner, id, revision) => job(version.get({ owner, id, revision })),

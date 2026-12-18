@@ -1,15 +1,16 @@
-import { el, button, form, request, revise, factForm } from './forms.mjs'
+import { el, button, field, form, request, revise, factForm } from './forms.mjs'
 import { action, avatar, download, copy, heading, icon, row, stamp } from './ui.mjs'
 
 const states = { queued:'待领取', running:'执行中', done:'已完成', cancelled:'已取消', interrupted:'设备失联', failed:'失败' }
 export const ongoing = job => ['running','queued'].includes(job.status)
 function stateOf(job) {
+  if (job.verdict) return job.verdict.status==='accepted' ? '已通过' : '已退回'
   if (job.kind === 'reminder' && job.status === 'queued') return '等待提醒'
   if (job.kind === 'model' && job.status === 'done') return '已返回'
   return states[job.status]
 }
 const symbol = { model:'layers', reminder:'alarm', inventory:'file', action:'laptop' }
-const badge = job => el('span', stateOf(job), 'badge ' + job.status)
+const badge = job => el('span', stateOf(job), 'badge ' + (job.verdict?.status==='rejected' ? 'failed' : job.status))
 
 export function taskRow(job, open) {
   const kind = job.references ? 'share' : symbol[job.kind]
@@ -43,6 +44,7 @@ export async function showRevision(id,revision) {
   if (j.input.text && j.kind !== 'reminder') box.append(el('p', j.input.text))
   if (j.error || j.result) box.append(el('pre',j.error || j.result))
   else box.append(el('p','这一版没有执行结果。'))
+  if (j.verdict) box.append(el('h3','验收说明'),el('pre',j.verdict.note))
 }
 
 export function openReceipt(ctx,task) {
@@ -54,6 +56,20 @@ export function openReceipt(ctx,task) {
 async function update(job,op,refresh) {
   await request('change', {id:job.id, revision:job.revision, op})
   await refresh()
+}
+
+function evaluate({id,revision},status,refresh) {
+  const label = status==='accepted' ? '通过' : '退回'
+  const fields = form(label+'这份回执 · v'+revision, '确认'+label, async()=>{
+    await request('change',{id,revision,op:'evaluate',patch:{status,note:note.value}})
+    await refresh()
+  })
+  const note = field('验收说明','textarea')
+  note.required = true
+  note.maxLength = 2000
+  note.placeholder = status==='accepted' ? '你核对了哪些内容？' : '还缺什么，哪里需要修改？'
+  fields.append(el('p','只记录本版结论，不会自动派工或写入记忆。'))
+  note.focus()
 }
 
 function taskDetail(job,ctx) {
@@ -68,7 +84,7 @@ function taskDetail(job,ctx) {
     const box = form('任务的历史版本','关闭')
     for (const v of versions) {
       const title = 'v' + v.revision + ' · ' + stamp(v.updatedAt) + ' · ' + v.title
-      box.append(button(title, () => showRevision(v.id,v.revision)))
+      box.append(button(title + ' · ' + stateOf(v), () => showRevision(v.id,v.revision)))
     }
   },'ghost'))
   const by = button('', () => select(job.role),'by')
@@ -91,10 +107,18 @@ function taskDetail(job,ctx) {
   const buttons = el('div',undefined,'controls')
   if (job.result || job.error) {
     const result = job.error || job.result
-    const label = job.error ? '执行反馈' : job.kind === 'model' ? '模型回答 · 请核实' : '执行结果'
+    const label = job.error ? '执行反馈' : job.verdict ? '模型回答' : job.kind === 'model' ? '模型回答 · 请核实' : '执行结果'
     pane.append(heading(label, action('copy','复制',()=>copy(result),'ghost')))
     if (job.textOnly && !job.error) pane.append(el('small','仅收到模型文本，未核验文件或测试结果。'))
     pane.append(el('pre',result,'deliverable'))
+    if (job.canEvaluate) buttons.append(
+      button('验收通过',()=>evaluate(job,'accepted',refresh),'primary'),
+      button('退回',()=>evaluate(job,'rejected',refresh)))
+    if (job.verdict) {
+      pane.append(el('h3','验收说明 · '+stamp(job.verdict.at)),el('pre',job.verdict.note))
+      if (job.verdict.status==='rejected')
+        pane.append(el('p','未自动派工。如需补交，请点「重新安排」，把修改要求写进新内容。','subtle'))
+    }
     buttons.append(action('download','导出文本',()=>download('BotHouse-' + job.id.slice(0,8) + '-v' + job.revision + '.txt',result)))
     if (job.status === 'done') buttons.append(action('bookmark','确认为记忆',() =>
       factForm(job.role, null, job, async () => { await select(job.role,'memory') })))
@@ -154,7 +178,7 @@ export function showTasks(page,ctx) {
     open(shown)
   }
   const groups = [['全部',()=>true],['进行中',ongoing],['有结果',j=>j.status==='done'],
-    ['需处理',j=>['failed','interrupted'].includes(j.status)]]
+    ['需处理',j=>j.verdict?.status==='rejected' || ['failed','interrupted'].includes(j.status)]]
   for (const [name,fn] of groups) tabs.append(button(name,() => filter(name,fn)))
   page.replaceChildren(title)
   if (missing) page.append(missing)

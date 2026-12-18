@@ -42,6 +42,11 @@ function authorize(profile, { device, kind, text, action, model = '', readyAt },
   throw new UserError('请选择设备已开放的动作或模型，并检查提醒时间')
 }
 
+export function canEvaluate({kind,status,source,verdict}) {
+  return kind==='model' && status==='done' && !verdict &&
+    !source.group && !source.references && !source.round && !source.hive
+}
+
 export function createWork({ profiles, queue, run, deliver, started, checkHive, now = Date.now }) {
   const active = new Map()
   const activity = createActivity(now)
@@ -179,6 +184,11 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
 
   function change(owner, id, op, patch = {}, internal = false) {
     const job = internal ? queue.get(owner, id) : get(owner, id)
+    if (op==='evaluate') {
+      if (!canEvaluate(job)) throw new UserError('只能核对尚未验收的个人模型回执。请查看最新版本。',409)
+      if (!['accepted','rejected'].includes(patch?.status)) throw new UserError('请选择通过或退回。')
+      return queue.evaluate(owner,id,job.revision,patch.status,field(patch.note,'验收说明',2000))
+    }
     let next
     if (op === 'cancel') next = queue.cancel(owner, id)
     else if (op === 'revise') {
@@ -359,6 +369,7 @@ function taskForDevice({ id, revision, kind, input, model, title }) {
 const states = { queued: '等待中', running: '正在执行', cancelled: '已取消', interrupted: '设备失联', done: '已完成', failed: '未完成' }
 
 export function statusText(job) {
+  if (job.verdict) return job.verdict.status==='accepted' ? '已通过' : '已退回'
   return job.kind === 'model' && job.status === 'done' ? '已返回，待核实' : states[job.status]
 }
 
