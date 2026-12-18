@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const { spawnSync } = require('node:child_process')
+const { PassThrough } = require('node:stream')
 const { chromium } = require('playwright')
 
 test('a simulated OneBot popup can hand off to Claude and receive a real task result', async t => {
@@ -88,4 +89,34 @@ test('terminal mode drains queued messages even when stdin closes during a reply
   const replies = stdout.split('Claude · 模拟 QQ').slice(1)
   assert.equal(replies.length, 2, stdout)
   assert.match(replies[1], /绿茶/)
+})
+
+test('the launcher opens the simulated QQ window and exits after the last window closes', async t => {
+  const { runDemo } = await import('../examples/dual-entry.mjs')
+  const input = new PassThrough(), output = new PassThrough()
+  const launch = Promise.withResolvers()
+  const running = runDemo({ input, output, open:launch.resolve })
+  t.after(async () => { input.end(); await running })
+  const url = await Promise.race([launch.promise,running])
+  assert.ok(url.endsWith('/#popup'))
+  const browser = await chromium.launch({ channel:'chrome', headless:true })
+  t.after(() => browser.close())
+  const qq = await browser.newPage({ viewport:{width:420,height:720} })
+  qq.setDefaultTimeout(15_000)
+  await qq.goto(url)
+  await qq.getByText('Claude · 本机演练').waitFor()
+  const link = qq.getByRole('link', { name:'在客户端接着聊' })
+  const client = await link.getAttribute('href')
+  const clicked = qq.waitForEvent('popup')
+  await link.click()
+  const chat = await clicked
+  await chat.waitForURL(client)
+  await qq.reload()
+  await qq.getByText('Claude · 本机演练').waitFor()
+  await qq.close()
+  let stopped = false
+  running.then(() => { stopped = true })
+  await t.waitFor(() => assert.ok(stopped), { timeout:15_000, interval:200 })
+  await assert.rejects(fetch(url),/fetch failed/)
+  await assert.rejects(fetch(client),/fetch failed/)
 })
