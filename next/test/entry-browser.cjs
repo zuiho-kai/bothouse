@@ -25,7 +25,11 @@ test('QQ and web share one private thread, with one receipt to the original IM',
   async function ask(page, expected) {
     await page.getByRole('textbox', { name: '消息', exact: true }).fill('今晚喝什么？')
     await page.getByRole('button', { name: '发送', exact: true }).click()
-    await page.getByRole('log').locator('article.assistant').last().getByText(expected).first().waitFor()
+    // Both the earlier QQ confirmation and the new client answer contain “绿茶”.
+    const reply = page.getByRole('log').locator('article.assistant').filter({
+      has: page.locator('.meta').getByText('客户端', { exact: true }),
+    })
+    await reply.getByText(expected).first().waitFor()
   }
 
   const page = await login(me)
