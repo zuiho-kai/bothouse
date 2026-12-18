@@ -11,6 +11,31 @@ import { personalCodex } from './adapters/codex.mjs'
 import { localWorkspace } from './adapters/workspace.mjs'
 import { createEngines } from './adapters/engines.mjs'
 
+// https://fetch.spec.whatwg.org/#port-blocking — a successful OS bind can
+// still be rejected by the browser and Node's fetch before any HTTP request.
+const blockedPorts = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+  389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
+  636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+  6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+])
+
+export async function listenLocalWeb(server, port) {
+  if (blockedPorts.has(Number(port))) throw new Error(`端口 ${port} 受浏览器限制，请换一个端口或使用 --port 0。`)
+  // Sequential allocators may hand out the whole 6665–6669 range.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    server.listen(port, '127.0.0.1')
+    await once(server, 'listening')
+    const assigned = server.address().port
+    if (!blockedPorts.has(assigned)) return 'http://127.0.0.1:' + assigned
+    const closed = once(server, 'close')
+    server.close()
+    await closed
+  }
+  throw new Error('系统分配的临时端口均受浏览器限制，请用 --port 指定其他端口。')
+}
+
 export async function start({ config = {}, data, port = 4876, preview = false, ...options }) {
   if (data) await mkdir(data, { recursive: true })
   const db = new DatabaseSync(data ? resolve(data, 'house.sqlite') : ':memory:', { timeout: 2000 })
@@ -19,16 +44,16 @@ export async function start({ config = {}, data, port = 4876, preview = false, .
   if (config.publicOrigin && !app.auth.requiresLogin) throw new Error('反向代理入口需要为每位用户配置 webToken')
   const server = createHttp(app, config)
   if (preview) server.prependListener('request', (_, res) => res.setHeader('X-BotHouse-Preview', '1'))
-  server.listen(port, '127.0.0.1')
+  let url
   try {
-    await once(server, 'listening')
+    url = await listenLocalWeb(server, port)
   } catch (error) {
     db.close()
     throw error
   }
   app.start()
   return {
-    url: 'http://127.0.0.1:' + server.address().port,
+    url,
     async close() {
       const close = once(server, 'close')
       server.close()
