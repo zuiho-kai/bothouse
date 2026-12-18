@@ -20,7 +20,8 @@ const editing = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮�
 const drafting = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[给为把将][^。！？\n]{0,96})?(?:写一[句段首篇封]|写个|写作|写进|写入|起草|草拟)(?!群的?(?:进度|进展|状态|结果|怎么样))|^(?:(?:can you|could you)\s+)?(?:please\s+)?(?:write|compose|draft)\b/i
 export const transforming = new RegExp(editing.source + '|' + drafting.source, 'is')
 
-export const refersToReply = /^(?!.*[“「"：:]).*(?:刚才|上面|上一条|上一句|上次回答|上文|这段话|这句话)/s
+const replyReference = /刚才|上面|上一条|上一句|上次回答|上文|这段话|这句话/
+export const refersToReply = new RegExp('^(?!.*[“「"：:]).*(?:' + replyReference.source + ')', 's')
 
 function followsLocalTopic(text) {
   if (text.length > 48 || weather.test(text)) return false
@@ -92,6 +93,9 @@ const fieldName = new RegExp('(?:' + fields.source + ')$', 'i')
 const assertion = new RegExp('^的?\\s*(' + fields.source + ')?\\s*(?:现在|目前|当前)?(?:是不是|还?是|还?在)\\s*([^,。?!]{1,48}?)(?:[吗呢]\\??|\\?)$', 'i')
 const instruction = new RegExp('^的?\\s*(' + fields.source + ')\\s*(?:写|生成|创建|制作|起草|发送|整理)', 'i')
 const question = /[吗呢?？]$|什么|多少|哪|几[点号]|谁|何时|如何|怎么|是否|请问|查[询查下一]|告诉我|核对/
+const replyQuestion = new RegExp(
+  '^(?:那)?你?(?:' + replyReference.source + ')(?:你|的回答|的回复)?[里中]?(?:说|写|提到|回答)?的?(?:具体)?' +
+  '(' + fields.source + ')?[是在]?(?:什么|哪[里儿]?|哪个门|几[点号]|多少|谁|何时)?[呢吗]?[？?]?$', 'i')
 
 // In “给负责人写一句包含集合地点的提醒”, 负责人 is the recipient.
 // Only the object of the inclusion request selects evidence.
@@ -250,7 +254,16 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
         return privateLookup(fieldQuestion(text) ?? text, topic)
       return
     }
-    if (previous && /^(?:那)?(?:改到哪[里儿]?了?|刚才说的是哪个门|几点)(?:呢)?[？?]?$/.test(text))
+    // Re-read the last source instead of falling back to older, unrelated chat.
+    // A different field still belongs to that topic, e.g. “刚才的集合时间呢？”
+    const reference = previous && question.test(text) && text.match(replyQuestion)
+    if (reference) {
+      const key = reference[1] ?? (text.includes('几点') ? '集合时间' : '')
+      const samePlace = /^(?:集合地点|地点|地址|集合点)$/.test(key) &&
+        /地点|地址|集合点/.test(previous.query.replace(previous.topic, ''))
+      return privateLookup(!key || samePlace ? previous.query : previous.topic + ' ' + key, previous.topic)
+    }
+    if (previous && /^(?:那)?(?:改到哪[里儿]?了?|几点)(?:呢)?[？?]?$/.test(text))
       return privateLookup(text.includes('几点') ? previous.topic + ' 集合时间' : previous.query, previous.topic)
     if (previous && followsLocalTopic(text)) {
       const follow = text.replace(/^那(?:么)?/, '').replace(/呢[？?]?$/, '')

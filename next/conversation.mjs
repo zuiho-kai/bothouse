@@ -1,5 +1,5 @@
 import { field, UserError } from './input.mjs'
-import { pendingFacts, mentionsKey, mentionsValue } from './knowledge/memory.mjs'
+import { compactFactHistory, pendingFacts, mentionsKey, mentionsValue } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
 import { hiveProgress } from './unified-status.mjs'
@@ -168,7 +168,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       }
 
       // Only evidence still visible inside the bounded history counts as delivered.
-      const previous = rewrite && !refersToReply.test(text) ? [] : home.history(owner, role)
+      const previous = rewrite && !refersToReply.test(text) ? [] : compactFactHistory(home.history(owner, role))
       const epoch = home.epoch(owner, role)
       const facts = pendingFacts(used,previous)
       const reply = await generate(model, { persona, text, history: previous, facts, signal })

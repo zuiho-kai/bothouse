@@ -36,6 +36,23 @@ export function mentionsValue(text, value) {
   return matches(normalize(text), value)
 }
 
+// Keep the latest copy of an identical fact exchange in the prompt. Equal
+// values alone do not identify a fact, and ordinary repetition is conversation.
+export function compactFactHistory(history) {
+  const recent = [], seen = new Set()
+  for (let i = history.length - 2; i >= 0; i -= 2) {
+    const prompt = history[i], reply = history[i + 1]
+    const facts = reply.evidence.filter(e => e.key)
+    if (facts.length) {
+      const pair = JSON.stringify([prompt.content, reply.content, facts])
+      if (seen.has(pair)) continue
+      seen.add(pair)
+    }
+    recent.unshift(prompt, reply)
+  }
+  return recent
+}
+
 // A retrieved record is reusable only when its value made it into the visible reply.
 export function pendingFacts(facts, history) {
   if (!facts.length) return []
