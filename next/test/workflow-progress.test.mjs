@@ -39,7 +39,7 @@ test('progress tracks one review through rejection, a blocked revision and appro
     return (await state('hive')).hive.groups[0].workflow.revision
   }
   const members = (await state('hive')).hive.agents.filter(a=>a.kind==='model').map(a=>a.id)
-  await act('create',{mode:'review',members,goal:'保密原文'.repeat(30),workflow:{criteria:'保密标准',limit:2}})
+  await act('create',{mode:'review',members,goal:'保密原文'.repeat(30),workflow:{lead:members[0],criteria:'保密标准',limit:2}})
   await finish()
   await check('open','待开始',2,2) // The final allowed attempt is still queued.
   await finish()

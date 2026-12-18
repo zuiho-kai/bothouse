@@ -19,7 +19,7 @@ test('the progress badge counts a review once and its row opens the matching gro
   }
   const state = async ()=> (await (await page.request.get(house.url+'/api/state?view=hive')).json()).hive
   const members = (await state()).agents.filter(a=>a.kind==='model').map(a=>a.id)
-  await api('create',{title:'核对车次',goal:'保密目标',mode:'review',members,workflow:{criteria:'保密标准',limit:2}})
+  await api('create',{title:'核对车次',goal:'保密目标',mode:'review',members,workflow:{lead:members[0],criteria:'保密标准',limit:2}})
   const progress = page.locator('#progressButton')
   const row = page.locator('.progress-entry')
   const review = page.getByRole('button',{name:/目标验收.*待验收/})
