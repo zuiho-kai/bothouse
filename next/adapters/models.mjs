@@ -90,13 +90,44 @@ function runCli({ command, args = [], cwd, activityName, activityFormat }, messa
   })
 }
 
-async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey, maxTokens }, messages, signal, onActivity) {
+// A native call is a proposal only. The caller checks its business fields and permissions.
+// Never turn accompanying prose, partial arguments or an unoffered tool into an action.
+function proposal(data, anthropic, tools, key) {
+  const invalid = () => new Error('模型返回了无效或不完整的工具请求，未执行。')
+  const choice = data?.choices?.[0]
+  if (!anthropic && tools?.length && (data?.choices?.length > 1 ||
+      choice?.message?.function_call || choice?.finish_reason === 'function_call')) throw invalid()
+  const calls = anthropic
+    ? Array.isArray(data?.content) && data.content.filter(part => part?.type === 'tool_use')
+    : choice?.message?.tool_calls
+  const complete = anthropic ? data?.stop_reason === 'tool_use' : choice?.finish_reason === 'tool_calls'
+  if (!complete && (!calls || Array.isArray(calls) && !calls.length)) return
+  if (!complete || !Array.isArray(calls) || calls.length !== 1) throw invalid()
+  const [call] = calls
+  if (!anthropic && call?.type !== 'function') throw invalid()
+  const name = anthropic ? call.name : call.function?.name
+  if (!tools?.some(tool => tool.name === name)) throw invalid()
+  let args
+  if (anthropic) args = call.input
+  else {
+    if (typeof call.function.arguments !== 'string') throw invalid()
+    try { args = JSON.parse(call.function.arguments) } catch { throw invalid() }
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw invalid()
+  if (key && JSON.stringify(args).includes(JSON.stringify(key).slice(1,-1))) throw invalid()
+  return { tool:name, args }
+}
+
+async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey, maxTokens }, messages, signal, onActivity, tools) {
   if (!baseUrl || !model) throw new Error('请设置模型的 baseUrl 和 model')
   const key = sessionKey ? sessionKey() : apiKeyEnv && process.env[apiKeyEnv]
   if (apiKeyEnv && !key) throw new Error('模型密钥环境变量未设置')
   const headers = { 'Content-Type': 'application/json' }
   const anthropic = type === 'anthropic'
   const payload = { model, messages, max_tokens:maxTokens }
+  if (tools?.length) payload.tools = tools.map(({ name, description, parameters }) => anthropic
+    ? { name, description, input_schema:parameters }
+    : { type:'function', function:{ name, description, parameters } })
   if (anthropic) {
     if (!key) throw new Error('Claude 需要 API 密钥')
     headers['anthropic-version'] = '2023-06-01'
@@ -131,13 +162,20 @@ async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey, maxTokens }, 
     signal.throwIfAborted()
     throw new Error('模型服务未返回有效 JSON')
   }
+  const proposed = proposal(data, anthropic, tools, key)
+  if (proposed) return proposed
   const content = anthropic
     ? Array.isArray(data?.content) && data.content.filter(part => part?.type === 'text').map(part => part.text).join('\n')
     : data?.choices?.[0]?.message?.content
   const text = key && typeof content === 'string' ? content.replaceAll(key, '[已隐藏]') : content
   if (anthropic ? data?.stop_reason === 'max_tokens' : data?.choices?.[0]?.finish_reason === 'length')
     throw new Error('模型回复达到长度上限，仅收到以下片段。\n' + (text || ''))
-  return text
+  return checkedText(text)
+}
+
+function checkedText(reply) {
+  if (typeof reply !== 'string' || !reply.trim()) throw new Error('模型未返回文本')
+  return reply.trim()
 }
 
 export async function generate(config, input, onActivity) {
@@ -145,10 +183,7 @@ export async function generate(config, input, onActivity) {
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
   signal.throwIfAborted()
   const messages = buildMessages(input)
-  let reply
-  if (config.type === 'cli') reply = await runCli(config, messages, signal, onActivity)
-  else if (config.type === 'chat' || config.type === 'anthropic') reply = await chat(config, messages, signal, onActivity)
-  else throw new Error('不支持的模型类型')
-  if (typeof reply !== 'string' || !reply.trim()) throw new Error('模型未返回文本')
-  return reply.trim()
+  if (config.type === 'cli') return checkedText(await runCli(config, messages, signal, onActivity))
+  if (config.type === 'chat' || config.type === 'anthropic') return chat(config, messages, signal, onActivity, input.tools)
+  throw new Error('不支持的模型类型')
 }
