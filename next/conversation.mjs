@@ -92,12 +92,13 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
         }
       }
       const response = workCommand(work, { owner, role, source, text, assignments, stop, engine, devices, legacyIntake:legacyIntake && !smart,
+        propose:!text.startsWith('/') && (!legacyIntake || smart) ? request=>delegation.preview(turn,request) : undefined,
         previous:()=>home.messages(owner,role).filter(m=>m.id<message && m.from!=='notice').slice(-2),
         lastTask:()=>home.messages(owner,role).findLast(m=>m.id<message && m.from==='assistant' && m.channel===channel && m.task)?.task,
         onTask:({id,revision})=>{ task={id,revision} },
         onUnassigned:()=>{ trace={mode:'unassigned', questionId:message, pieces:[]} },
       }, now)
-      if (response) return answer(response)
+      if (response) return typeof response==='string' ? answer(response) : dispatch(response)
 
       const persona = '你在小屋里扮演' + actor.name + '。' + actor.description + ' 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。'
       const receipt = await receiptContext(work, { owner, role, source, text, rewrite,

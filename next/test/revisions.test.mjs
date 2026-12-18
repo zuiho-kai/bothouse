@@ -50,7 +50,10 @@ test('a branch correction from the desktop assistant changes the pending model b
   await chat('测试换成 develop','claude')
   await chat('测试换成 develop 吗？')
   await chat('测试换成 develop，等我确认')
-  assert.match(await chat('测试换成 develop'),/第 2 版.*测试 develop 分支/)
+  const plan = await chat('测试换成 develop')
+  assert.match(plan,/改为 · 在家中电脑上测试 develop 分支/)
+  assert.equal((await post('/worker/claim',{})).job,null)
+  assert.match(await chat(plan.match(/\/确认 [a-f0-9]{8}/)[0]),/第 2 版.*测试 develop 分支/)
   assert.match(await chat('测试换成 develop'),/未重复安排/)
   const next = (await post('/worker/claim',{})).job
   assert.equal(next.id,original.id)
@@ -105,8 +108,9 @@ test('a saved fact still resolves to its exact receipt after the task is revised
     source = facts.gpt[0].source
     assert.match(await chat('取消刚才的任务'), /未改动.*\/取消/)
     assert.match(await chat('/取消 ' + id.slice(0,8)), /已取消/)
-    await chat('5分钟后提醒我喝水')
-    assert.match(await chat('把刚才的提醒改成10分钟后提醒我回电话'), /第 2 版.*「回电话」/)
+    await chat('/提醒 5分钟 喝水')
+    const plan = await chat('把刚才的提醒改成10分钟后提醒我回电话')
+    assert.match(await chat(plan.match(/\/确认 [a-f0-9]{8}/)[0]), /第 2 版.*「回电话」/)
   } finally { await house.close() }
   using db = new DatabaseSync(file)
   const work = createWork({ queue: createQueue(db) })

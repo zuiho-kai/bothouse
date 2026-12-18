@@ -1,14 +1,14 @@
 import { UserError } from '../input.mjs'
 import { sameConversation, statusText } from './service.mjs'
 import { backgroundRequest } from './intake.mjs'
-import { confirmation, parseReminder, readReminderTime } from './reminders.mjs'
+import { confirmation, multipleClauses, parseReminder, readReminderTime } from './reminders.mjs'
 
 export const instructions = [
   '/盘点 [设备名]  查看获准目录的文件清单',
   '/后台 模型名 任务内容  也可以用 设备名/模型名',
-  '/确认 编号 或 /放弃 编号  在收到智能接单提议的原对话中操作',
+  '/确认 编号 或 /放弃 编号  在原对话核对派工、改口或提醒提议',
   '/协作 模型甲+模型乙 任务内容  分头给方案和复核，甲再汇总',
-  '提醒我明天上午九点半开例会',
+  '提醒我明天上午九点半开例会  先核对时间和内容，确认后才安排',
   '/提醒 10分钟 回电话',
   '/进度  查看蜂巢待决定事项、分工和后台任务编号',
   '/结果 编号  读取最近一次实际回执。只有一项时也可以问“刚才的任务结果是什么？”',
@@ -33,7 +33,16 @@ export function progressQuestion(text) {
   if (/^什么时候能好[？?]?$/u.test(text)) return 'eta'
 }
 
-export function workCommand(work, { owner, role, source, text, assignments, previous, lastTask, onTask, stop,
+export function applyLocalWork(work, {owner, role, source}, request) {
+  const job = request.kind === 'reminder'
+    ? work.submit(owner, role, request, source)
+    : work.change(owner, request.id, 'revise', request.patch)
+  const summary = job.kind === 'reminder' ? confirmation(job) : '“' + job.title + '”'
+  const reply = request.kind === 'reminder' ? summary : '已更新到第 ' + job.revision + ' 版。' + summary
+  return { reply, task: {id:job.id, revision:job.revision} }
+}
+
+export function workCommand(work, { owner, role, source, text, assignments, previous, lastTask, onTask, stop, propose,
   engine, devices, onUnassigned, legacyIntake }, now) {
   if (text === '/帮助') return instructions
   const progress = jobs => jobs.map(j =>
@@ -65,6 +74,12 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     if (jobs[0].source.group) return work.summary(owner,jobs[0].source.group).reply
     return result(work.get(owner, jobs[0].id))
   }
+  function apply(request) {
+    if (propose) return propose(request)
+    const {reply,task} = applyLocalWork(work,{owner,role,source},request)
+    onTask?.(task)
+    return reply
+  }
   function change(job, cmd, body, revisedTime) {
     if (cmd === '/取消') {
       work.change(owner, job.id, 'cancel')
@@ -83,10 +98,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
         if (time) patch = { readyAt:time.readyAt }
       }
     }
-    const updated = work.change(owner, job.id, 'revise', patch)
-    onTask?.(updated)
-    if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
-    return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
+    return apply({kind:'revise', id:job.id, revision:job.revision, patch})
   }
   function changeBranch(job, name) {
     const brief = job.input.text
@@ -134,6 +146,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
   const revisedTime = short && !short.includes('提醒我') ? readReminderTime(short, now) : undefined
   const correction = edit?.[2] ?? (revisedTime || short?.includes('提醒我') ? short : undefined)
   if (cancel || correction) {
+    if (correction && multipleClauses(correction)) return
     if (/[\n?？“”‘’「」『』"'\x60]|(?:吗|呢|么|好不好|行不行)[。！!]*$/u.test(text)) return
     if (/不要|不用|不必|先别|先不|暂不|等我确认|请勿|是否|是不是|能不能|会不会|怎么|如何/u.test(text)) return
     const target = cancel?.[2] ?? edit?.[1] ?? '提醒'
@@ -154,11 +167,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     return change(job, command, correction, revisedTime)
   }
   const reminder = parseReminder(text, now)
-  if (reminder) {
-    const job = work.submit(owner, role, { kind: 'reminder', ...reminder }, source)
-    onTask?.(job)
-    return confirmation(job)
-  }
+  if (reminder) return apply({kind:'reminder', ...reminder})
   function enqueue(request) {
     const job = work.submit(owner, role, request, source)
     if (request.kind === 'group') return '已分给两位模型，完成后由 ' + request.lead + ' 汇总。输入 /进度 可查看分工。'

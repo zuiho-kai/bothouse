@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { field, UserError } from './input.mjs'
 import { assignment } from './hive/workflow.mjs'
+import { applyLocalWork } from './work/commands.mjs'
+import { reminderTime } from './work/reminders.mjs'
 
 export function delegationTools(engine, names) {
   const model = { type:'string', enum:names }
@@ -71,6 +73,27 @@ function route({owner,role,source:{platform,chatId,channelId,appId,botId}}) {
 // deliberately forgets it. No binding, credentials or private route enter the tool schema.
 export function createDelegation({work,hive,now}) {
   const pending=new Map()
+  function stage(turn,request,lines,bindings=new Map()) {
+    const code=randomBytes(4).toString('hex')
+    const reply=[...lines,'10 分钟内在这里回复 /确认 '+code+' 或 /放弃 '+code+'。'].join('\n')
+    pending.set(route(turn),{code,expires:now()+600_000,bindings,request})
+    return {reply,trace:{mode:'proposal',code,action:request.kind,pieces:[]}}
+  }
+  function preview(turn,request) {
+    if (request.kind==='reminder')
+      return stage(turn,request,['尚未设置提醒。请核对时间和内容。',reminderTime(request.readyAt)+' · '+request.text])
+    const job=work.get(turn.owner,request.id)
+    const lines=['原任务未修改。编号 '+job.id.slice(0,8)+' · 第 '+job.revision+' 版 · '+(job.model || '提醒'),
+      '原内容 · '+job.input.text]
+    if (job.kind==='reminder') {
+      const {readyAt=job.readyAt,text=job.input.text}=request.patch
+      lines.push('改为 · '+reminderTime(readyAt)+' · '+text)
+      return stage(turn,request,lines)
+    }
+    const name=job.device==='local'?job.model:job.device+'/'+job.model
+    lines.push('改为 · '+request.patch.text,'确认后由 '+name+' 重做一次，原版回执将失效。')
+    return stage(turn,request,lines,new Map([[name,turn.models.get(name)]]))
+  }
   function suggest(turn,args) {
     const {owner,engine,models}=turn
     const key=route(turn)
@@ -79,12 +102,9 @@ export function createDelegation({work,hive,now}) {
     const bindings=new Map([engine,...selected].map(name=>[name,models.get(name)]))
     const textOnly=[...new Set(selected)].filter(name=>['chat','anthropic'].includes(bindings.get(name)?.type))
     if (textOnly.length) lines.push(textOnly.join('、')+' 仅返回文本，无法操作本机文件或运行测试。')
-    const code=randomBytes(4).toString('hex')
     const limit=request.workflow?.limit ?? 1
-    const reply=['待你确认，本轮未派工。',...lines,'前台已请求 1 次。确认后预计派发 '+count+' 次，上限 '+limit+' 次。',
-      '10 分钟内在这里回复 /确认 '+code+' 或 /放弃 '+code+'。'].join('\n')
-    pending.set(key,{code,expires:now()+600_000,bindings,request})
-    return {reply,trace:{mode:'proposal',code,pieces:[]}}
+    return stage(turn,request,['待你确认，本轮未派工。',...lines,
+      '前台已请求 1 次。确认后预计派发 '+count+' 次，上限 '+limit+' 次。'],bindings)
   }
   function decide(turn,text) {
     const choice=text.match(/^\/(确认|放弃)(?:\s+([a-f0-9]{8}))?$/u)
@@ -103,6 +123,15 @@ export function createDelegation({work,hive,now}) {
     trace.mode='resolved'
     if (action==='放弃') return {trace,reply:'已放弃这份提议，本轮未派工。'}
     const request=item.request
+    if (request.kind==='reminder' || request.kind==='revise') {
+      const job=request.kind==='revise' ? work.get(owner,request.id) : undefined
+      if (job && (job.revision!==request.revision || !['queued','running'].includes(job.status)))
+        return {trace,reply:'任务状态或版本已变化，未改动。请查看 /进度。'}
+      const due=request.readyAt ?? request.patch?.readyAt ?? job?.readyAt
+      if ((!job || job.kind==='reminder') && due<=now())
+        return {trace,reply:'提醒时间已过，未改动。请指定新的时间。'}
+      return {trace,...applyLocalWork(work,turn,request)}
+    }
     if (request.kind==='model') {
       const {id,revision}=work.submit(owner,role,request,source,randomUUID())
       return {trace,task:{id,revision},reply:request.model+' 已排队。编号 '+id.slice(0,8)+'。有结果会在这里告诉你。'}
@@ -111,5 +140,5 @@ export function createDelegation({work,hive,now}) {
     return {trace,group:group.id,reply:'已创建「'+group.title+'」，已派发 '+group.workflow.used+
       ' 次，上限 '+group.workflow.limit+' 次。输入 /进度 查看进展，回执收齐后请在蜂巢验收。'}
   }
-  return {suggest,decide}
+  return {suggest,preview,decide}
 }

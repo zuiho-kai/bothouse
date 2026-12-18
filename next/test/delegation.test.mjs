@@ -234,11 +234,71 @@ test('an implicit change needs the same peer and revision, even when only one jo
   assert.equal(finish(revised,'第一行无误').accepted,true)
 })
 
+test('a translation or a correction cannot overwrite an in-flight assignment without acceptance',async t=>{
+  const {qq,claim,finish,tools}=await open(t)
+  for (const enabled of [true,false]) {
+    if (!enabled) await tools(false)
+    await qq('/后台 desk/blue 核对周六和周日的票价，保留两天明细。')
+    const first=claim()
+    for (const suffix of ['，这句话翻成法语。','，先讨论一下可行性，别真改。','——这是群友的原话。']) {
+      await qq('刚才的任务改为只核对周六的票价'+suffix)
+      assert.equal(claim(),null,suffix)
+    }
+    const offer=await qq('刚才的任务改为只核对周六的票价')
+    assert.ok(offer.includes(first.id.slice(0,8)))
+    assert.match(offer,/第 1 版.*blue/)
+    assert.match(offer,/只核对周六的票价/)
+    const command=offer.match(/\/确认 [a-f0-9]{8}/)[0]
+    assert.match(await qq(command,1002),/没有匹配/)
+    assert.equal(claim(),null)
+    assert.match(await qq(command),/第 2 版/)
+    assert.match(await qq(command),/没有匹配/)
+    const second=claim()
+    assert.equal(second.id,first.id)
+    assert.equal(second.input.text,'只核对周六的票价')
+    assert.equal(finish(first,'周日 30 元').accepted,false)
+    assert.equal(finish(second,'周六 20 元').accepted,true)
+  }
+})
+
+test('a completed or superseded job cannot be restarted by an old proposal',async t=>{
+  const {chat,claim,finish}=await open(t)
+  for (const ended of [true,false]) {
+    await chat('/后台 desk/blue 核对票价')
+    const first=claim()
+    const plan=await chat('刚才的任务改为只核对周六票价')
+    if (ended) finish(first,'已经核对')
+    else await chat('/改口 '+first.id.slice(0,8)+' 只核对周日票价')
+    const result=await chat('/确认 '+plan.trace.code)
+    assert.match(result.text,/已变化/)
+    if (!ended) assert.equal(claim().input.text,'只核对周日票价')
+    assert.equal(claim(),null)
+  }
+})
+
+test('an unpunctuated example cannot schedule, edit or deliver an overdue reminder',async t=>{
+  const {qq,advance,jobs,turns}=await open(t)
+  const example=await qq('15分钟后提醒我核对周六票价这句话翻成法语')
+  assert.deepEqual(jobs(),[])
+  assert.match(await qq(example.match(/\/放弃 [a-f0-9]{8}/)[0]),/已放弃/)
+  const due=await qq('5秒后提醒我核对票价')
+  advance(6000)
+  assert.match(await qq(due.match(/\/确认 [a-f0-9]{8}/)[0]),/时间已过/)
+  assert.deepEqual(jobs(),[])
+  await qq('/提醒 40分钟 核对周六和周日的票价')
+  await qq('刚才的提醒改为核对周六票价，别真改。')
+  const edit=await qq('刚才的提醒改为核对周六票价这句话翻成法语')
+  await qq(edit.match(/\/放弃 [a-f0-9]{8}/)[0])
+  assert.match(await qq('/进度'),/核对周六和周日的票价/)
+  assert.equal(turns.length,1)
+})
+
 test('tool-capable chat keeps reminder operations local and does not believe model acknowledgements',async t=>{
   const {qq,turns,chat}=await open(t)
   await qq('/提醒 15分钟 关灯')
   assert.match(await qq('取消刚才的提醒'),/已取消/)
-  assert.match(await qq('15分钟后提醒我关窗'),/关窗/)
+  const plan=await qq('15分钟后提醒我关窗')
+  assert.match(await qq(plan.match(/\/确认 [a-f0-9]{8}/)[0]),/关窗/)
   const report=await chat('/进度')
   assert.match(report.text,/已取消.*关灯/)
   assert.match(report.text,/等待中.*关窗/)
@@ -255,7 +315,9 @@ test('a second clause cannot schedule a reminder in either chat mode, explicit c
   }
   assert.equal(turns.length,4)
   assert.match(await qq('/提醒 15分钟 关窗，检查阳台。'),/关窗，检查阳台。/)
-  assert.match(await qq('15分钟后，提醒我关门。'),/关门/)
+  const plan=await qq('15分钟后，提醒我关门。')
+  assert.equal(jobs().length,1)
+  assert.match(await qq(plan.match(/\/确认 [a-f0-9]{8}/)[0]),/关门/)
   assert.equal(jobs().length,2)
 })
 

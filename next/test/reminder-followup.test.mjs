@@ -10,10 +10,16 @@ async function house(t) {
   t.after(async()=>{ await app.stop(); db.close() })
   const chat = async text => (await app.handle('me','chat',{role:'claude',source:'pet',text})).reply
   const jobs = () => app.state('me','claude').jobs
-  await chat('十分钟后提醒我关火')
+  async function confirm(text) {
+    const before = jobs()
+    const plan = await chat(text)
+    assert.deepEqual(jobs(),before)
+    return chat(plan.match(/\/确认 [a-f0-9]{8}/)[0])
+  }
+  await confirm('十分钟后提醒我关火')
   const [original] = jobs()
   const edit = '/改口 ' + original.id.slice(0,8) + ' '
-  return {chat,jobs,original,edit,revise: text => app.handle('me','change',{
+  return {chat,confirm,jobs,original,edit,revise: text => app.handle('me','change',{
     id:original.id,revision:original.revision,op:'revise',patch:{text},
   })}
 }
@@ -37,11 +43,11 @@ test('an uncertain time must never become the replacement text of a reminder', a
 })
 
 test('successive edits distinguish a new time, a new subject and an explicit change to both', async t => {
-  const {chat,jobs,original} = await house(t)
-  assert.match(await chat('改成20分钟后'),/第 2 版.*12:20.*「关火」/)
-  assert.match(await chat('改成明早九点吧。'),/第 3 版.*09:00.*「关火」/)
-  assert.match(await chat('把刚才的提醒改为关窗'),/第 4 版.*09:00.*「关窗」/)
-  assert.match(await chat('改成一分钟后提醒我开窗'),/第 5 版.*12:01.*「开窗」/)
+  const {confirm,jobs,original} = await house(t)
+  assert.match(await confirm('改成20分钟后'),/第 2 版.*12:20.*「关火」/)
+  assert.match(await confirm('改成明早九点吧。'),/第 3 版.*09:00.*「关火」/)
+  assert.match(await confirm('把刚才的提醒改为关窗'),/第 4 版.*09:00.*「关窗」/)
+  assert.match(await confirm('改成一分钟后提醒我开窗'),/第 5 版.*12:01.*「开窗」/)
   assert.deepEqual(jobs().map(j=>[j.id,j.readyAt,j.input.text]),[[original.id,now+60000,'开窗']])
 })
 

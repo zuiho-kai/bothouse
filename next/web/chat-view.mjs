@@ -143,7 +143,8 @@ function messageBody(message, context) {
     else if (message.channel!=='web') body.append(el('small','请回原私聊确认或放弃。'))
     else {
       const actions = el('div',undefined,'resume-chat controls')
-      const accept = action('check','确认派出',()=>context.send('/确认 '+code,true,true),'primary')
+      const label = message.trace.action==='reminder' ? '确认设置提醒' : message.trace.action==='revise' ? '确认修改' : '确认派出'
+      const accept = action('check',label,()=>context.send('/确认 '+code,true,true),'primary')
       const cancel = action('close','放弃',()=>context.send('/放弃 '+code,true,true))
       accept.disabled = cancel.disabled = context.pending.has(message.role)
       actions.append(accept,cancel)
