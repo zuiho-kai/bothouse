@@ -394,6 +394,17 @@ function createGroup(ctx,initial='chat') {
   edit.type = 'checkbox'
   const permission = node('label','hv-edit',edit,node('span','','允许首位成员写入工作目录',
     node('small','','仅限本次首位成员的写作任务，后续审阅只读。')))
+  const artifact = node('input')
+  artifact.type = 'checkbox'
+  artifact.setAttribute('aria-label','核对交付文件')
+  const check = node('input')
+  check.type = 'checkbox'
+  check.setAttribute('aria-label','运行本机固定检查')
+  const action = node('label','hv-edit',check,node('span','','运行本机固定检查',
+    node('small','','每台电脑都会用本机权限运行预先配置的检查。')))
+  const proofs = node('div','hv-proofs',
+    node('label','hv-edit',artifact,node('span','','核对交付文件',
+      node('small','','请先同步文件。各机回传文件名、大小和 SHA-256，仅核对副本是否一致。'))),action)
   let writer, writerDevice
   function updatePermission() {
     const first = ctx.people.get(order[0])
@@ -403,7 +414,21 @@ function createGroup(ctx,initial='chat') {
     writer = first?.id
     writerDevice = device?.id
     permission.hidden = !allowed
+    const members = order.map(id=>ctx.people.get(id))
+    const ready = mode==='review' && members.length>=2 && members.every(a=>a?.artifactReady)
+      && new Set(members.map(a=>a.device)).size===members.length
+    hint.hidden = mode==='chat' || ready
+    proofs.hidden = !ready
+    if (!ready) artifact.checked = false
+    action.hidden = !artifact.checked || !members.every(a=>a.artifactReady==='check')
+    if (action.hidden) check.checked = false
   }
+  artifact.onchange = () => {
+    error.textContent = ''
+    updatePermission()
+    if (!action.hidden) proofs.scrollIntoView({block:'nearest'})
+  }
+  check.onchange = () => { error.textContent = '' }
   const error = node('p','hv-error')
   error.setAttribute('role','alert')
   const submit = node('button','hv-primary')
@@ -424,7 +449,6 @@ function createGroup(ctx,initial='chat') {
       item.setAttribute('aria-pressed',String(index>=0))
       item.lastElementChild.textContent = index>=0 ? String(index+1) : ''
     }
-    hint.hidden = chat
     hint.textContent = ctx.hive.agents.filter(capable).length<2 ? '至少需要两位模型或外部成员。请先接入模型。' : '文件清单仅限群聊使用。'
     updatePermission()
     goal.required = !chat
@@ -446,18 +470,24 @@ function createGroup(ctx,initial='chat') {
       if (i!==-1) order.splice(i,1)
       else if (order.length<16) order.push(agent.id)
       else {error.textContent = '每个群最多选择 16 位成员。';return}
+      artifact.checked = false
       update()
     },portrait(ctx,agent.id),node('span','',node('strong','',agent.name),node('small','',
-      [ctx.hive.devices.find(d=>d.id===agent.device)?.name,agent.model,states[agent.status]].filter(Boolean).join(' · '))),node('b','hv-index'))
+      [ctx.hive.devices.find(d=>d.id===agent.device)?.name,states[agent.status]].filter(Boolean).join(' · '))),node('b','hv-index'))
     option.dataset.id = agent.id
     option.setAttribute('aria-pressed','false')
     roster.append(option)
   }
-  ctx.refreshDetails = updatePermission
+  ctx.refreshDetails = () => {
+    const hadArtifact = artifact.checked, hadCheck = check.checked
+    updatePermission()
+    if (hadArtifact && !artifact.checked) error.textContent = '设备未就绪，已取消文件核对。'
+    else if (hadCheck && !check.checked) error.textContent = '设备已关闭固定检查，仅核对文件。'
+  }
   update()
   const fields = node('div','hv-form-body',modeList,node('label','',groupLabel,goal),
     node('div','hv-members-heading',node('strong','','成员'),caption,connect),roster,hint,
-    node('label','','群名称',title),node('label','','工作目录',workspace),permission)
+    proofs,node('label','','群名称',title),node('label','','工作目录',workspace),permission)
   const requestId = crypto.randomUUID()
   form.onsubmit = async event => {
     event.preventDefault()
@@ -471,7 +501,8 @@ function createGroup(ctx,initial='chat') {
     error.textContent = ''
     try {
       const group = await ctx.act({op:'create',requestId,title:title.value.trim(),goal:goal.value.trim(),
-        members:[...order],mode,workspace:workspace.value.trim(),...(edit.checked?{edit:true}:{})})
+        members:[...order],mode,workspace:workspace.value.trim(),...(edit.checked?{edit:true}:{}),
+        ...(artifact.checked?{artifact:true}:{}),...(check.checked?{check:true}:{})})
       if (dialog.open) {dialog.close();ctx.openGroup(group.id)}
     } catch (e) {
       error.textContent = e.message
@@ -707,7 +738,8 @@ export function renderHive(root,{ data, act, openGroup, openAgent, connect, navi
     ctx.key = key
     ctx.draw()
   }
-  const summary = JSON.stringify([key,hive.sessions,hive.idleMinutes,hive.groups.map(g=>[g.id,g.updatedAt,g.paused,g.tasks]),
+  const summary = JSON.stringify([key,hive.agents.map(a=>a.artifactReady),hive.sessions,hive.idleMinutes,
+    hive.groups.map(g=>[g.id,g.updatedAt,g.paused,g.tasks]),
     events,Math.floor(Date.now()/60000)])
   if (summary!==ctx.summary) {
     ctx.summary = summary

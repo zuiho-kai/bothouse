@@ -211,6 +211,10 @@ html[data-skin=signal] .bh-hive { --hv-grid:color-mix(in srgb,var(--accent) 15%,
 .hv-edit:not([hidden]) { display:flex;align-items:flex-start;gap:8px;cursor:pointer;color:var(--hv-green) }
 .hv-edit input { width:16px;height:16px;margin:2px 0 0;accent-color:var(--hv-green) }
 .hv-edit small { display:block;margin-top:2px }
+.hv-proofs { padding:12px 14px;background:var(--soft);border-radius:10px;scroll-margin-bottom:78px }
+.hv-dialog:has(.hv-create) .hv-dialog-head { position:sticky;top:0;z-index:1;background:var(--paper) }
+.hv-proofs .hv-edit+.hv-edit { margin-top:10px;padding-top:10px;border-top:var(--hv-border) }
+.hv-proofs input { flex:none }
 .hv-mode-list,.hv-members { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0 }
 .hv-members { max-height:200px;overflow:auto;scroll-padding:5px }
 .bh-hive .hv-mode,.bh-hive .hv-member { text-align:left;min-width:0;justify-content:flex-start;border:var(--hv-border);padding:9px;gap:9px }
