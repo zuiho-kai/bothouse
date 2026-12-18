@@ -184,12 +184,49 @@ func closingCodeFenceRun(s string, from int, ch byte, n int) int {
 	return -1
 }
 
+// stripMultilineQuote removes a Discord multi-line quote: >>> at the start of a line quotes
+// the rest of the message. Discord prepends the sender label before dispatch, so accept the
+// marker immediately after one leading 【...】 label as well.
+func stripMultilineQuote(text string) string {
+	start := 0
+	if strings.HasPrefix(text, "【") {
+		if end := strings.Index(text, "】"); end >= 0 {
+			start = end + len("】")
+		}
+	}
+	if multilineQuoteAt(text, start) {
+		return text[:start]
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] != '\n' {
+			continue
+		}
+		j := i + 1
+		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+			j++
+		}
+		if multilineQuoteAt(text, j) {
+			return text[:i+1]
+		}
+	}
+	return text
+}
+
+func multilineQuoteAt(text string, i int) bool {
+	if !strings.HasPrefix(text[i:], ">>>") {
+		return false
+	}
+	end := i + len(">>>")
+	return end == len(text) || text[end] == ' ' || text[end] == '\t' || text[end] == '\r' || text[end] == '\n'
+}
+
 // delegatedPermissionNoticeApprovalID returns the request a delegated permission notice
 // binds when both its exact allow and deny commands appear outside quotes and fenced code.
 // Quoted or fenced lines are not instructions: they may be copied task material.
 func delegatedPermissionNoticeApprovalID(content string) string {
 	decisions := map[string]int{}
-	for _, line := range strings.Split(stripCodeBlocks(content), "\n") {
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	for _, line := range strings.Split(stripMultilineQuote(stripCodeBlocks(content)), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), ">") {
 			continue
 		}

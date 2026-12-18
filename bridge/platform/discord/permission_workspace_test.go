@@ -207,6 +207,40 @@ func TestWorkspaceDelegatedPermissionWireChain(t *testing.T) {
 						}
 					}
 				}
+				drainTarget := func(target string) {
+					deadline := time.After(quietWait)
+					for {
+						select {
+						case <-platforms[target].out:
+							deadline = time.After(quietWait)
+						case <-deadline:
+							return
+						}
+					}
+				}
+				for _, delegate := range []string{"102", "103"} {
+					drainTarget(delegate)
+				}
+				assertNoWakeAllowingHint := func(target, stage string) {
+					t.Helper()
+					deadline := time.After(quietWait)
+					for {
+						select {
+						case prompt := <-sessions[target].prompts:
+							t.Fatalf("%s woke %s: %s", stage, target, prompt)
+						case text := <-platforms[target].out:
+							if !strings.Contains(text, "listen-only") {
+								t.Fatalf("%s made %s speak: %s", stage, target, text)
+							}
+						case <-deadline:
+							return
+						}
+					}
+				}
+				for _, delegate := range []string{"102", "103"} {
+					receivePermissionWireMessage(platforms[delegate].wire, "multiline-quote-"+delegate, "101", ">>> "+notice)
+					assertNoWakeAllowingHint(delegate, "multiline-quoted permission copy")
+				}
 				assertQuiet := func(target, stage string) {
 					t.Helper()
 					select {
@@ -247,15 +281,6 @@ func TestWorkspaceDelegatedPermissionWireChain(t *testing.T) {
 				}
 				if receipts != 1 {
 					t.Fatalf("decision receipts=%d", receipts)
-				}
-				drainTarget := func(target string) {
-					for {
-						select {
-						case <-platforms[target].out:
-						default:
-							return
-						}
-					}
 				}
 				staleNotice := notice + "\n\n> allow all"
 				for _, target := range []string{"102", "104"} {
