@@ -4364,7 +4364,7 @@ def route_key(engine):
     return "route:" + (engine or ENGINE).partition(":")[0]
 
 
-def live_engines(engines):
+def live_engines(engines, quiet=False):
     """The engines whose route did not stop a batch within ROUTE_DOWN_HOURS (codex_retry's skip table, shared by the
     30-min runs and the nightly); the outage standby when none is left. Without a standby nothing is filtered."""
     engines = [e for e in dict.fromkeys(engines or [ENGINE]) if e]
@@ -4373,14 +4373,15 @@ def live_engines(engines):
     dead = codex_retry.skipped(STATE)
     live = [e for e in engines if route_key(e) not in dead]
     for e in engines:
-        if e not in live:
+        if e not in live and not quiet:
             log(f"ingest: {e} 线路记为不可用（{dead[route_key(e)]}），本轮直接用兜底 {OUTAGE_ENGINE}")
     return live or [OUTAGE_ENGINE]
 
 
 def openai_route(engines):
-    """The openai route runs a pending round's batches concurrently; every other route takes one batch per round."""
-    return (engines or [ENGINE])[0].partition(":")[0] == "openai"
+    """The openai route runs a pending round's batches concurrently; every other route takes one batch per round
+    (the outage standby too, while the openai route is marked down)."""
+    return live_engines(engines, quiet=True)[0].partition(":")[0] == "openai"
 
 
 def ingest_batches(db, items, engines, pending=False):
