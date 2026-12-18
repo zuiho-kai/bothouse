@@ -131,10 +131,13 @@ def failure(errors, tid, terminal, active, progress=False, result="", stderr="",
     return value
 
 
-def run(invoke, models, remaining, round_seconds, log, reset=None, skip_db=None):
+def run(invoke, models, remaining, round_seconds, log, reset=None, skip_db=None, outage=""):
     """Retry from the same round baseline, then change model; deadlines still govern admission.
     skip_db (a sqlite path): models/providers that failed in a way that does not heal by itself are skipped by every
-    later call until SKIP_HOURS pass, in this process and the next ones (wiki-ingest every 30 min, nightly)."""
+    later call until SKIP_HOURS pass, in this process and the next ones (wiki-ingest every 30 min, nightly).
+    outage: a standby model called only when every model before it is unavailable (skipped, no channel, no balance,
+    route down) — not after a model that answered and failed: the configured models stay first, so once their route
+    is back (the skip window ends) the next call goes to them again."""
     # Source: user 2026-11-17 12:5x「有问题都直接重试 3次不行就换模型」: initial call + three retries.
     retries = 3
     tid, previous = None, None
@@ -142,8 +145,14 @@ def run(invoke, models, remaining, round_seconds, log, reset=None, skip_db=None)
     broke = set()  # providers whose account has no balance left
     dead = skipped(skip_db)
     passed = []
-    for model in models:
+    all_down = True  # every model so far was unavailable, none answered and failed
+    standby = [outage] if outage and outage not in models else []
+    for model in list(models) + standby:
         provider = model.partition(":")[0]
+        if model in standby:
+            if not all_down:
+                break
+            log(f"所有配置的模型都不可用，改用兜底 {model}")
         why = dead.get(model) or dead.get(provider)
         if why:
             log(f"本次跳过 {model}，原因 {why}")
@@ -174,9 +183,14 @@ def run(invoke, models, remaining, round_seconds, log, reset=None, skip_db=None)
                 broke.add(provider)
                 skip(skip_db, provider, "额度不足（" + model + "）", log)
                 break  # the account is empty for every model of this provider: go to the next provider at once
+            if retry == retries and not (getattr(out, "provider_down", False) or route_failed(out)):
+                all_down = False  # it answered and failed: a model problem, not an outage the standby is for
     if passed and previous is None:  # nothing was called: every model is known dead, same as an outage for the caller
         return False, Failure("本次跳过全部模型：" + "、".join(passed), "provider", provider_down=True), 0, None, models[-1]
-    return ok, out, cost, tid, models[-1]
+    if not ok and all_down and previous is not None and not getattr(out, "provider_down", False):
+        # every model called was unavailable: the caller treats it like a route outage (not counted against the batch)
+        out = Failure(str(out), "provider", provider_down=True)
+    return ok, out, cost, tid, previous or models[-1]
 
 
 # User 2026-12-08「同一晚不反复撞同一个坏模型」: 12-07..08 every batch of the night first called gpt-6-luna again
@@ -207,7 +221,7 @@ def skipped(path):
         return {}
 
 
-def skip(path, key, why, log=None):
+def skip(path, key, why, log=None, hours=SKIP_HOURS):
     if not path:
         return
     try:
@@ -215,7 +229,7 @@ def skip(path, key, why, log=None):
         try:
             with db:
                 db.execute("insert or replace into model_skip values (?, ?, ?)",
-                           (key, time.time() + SKIP_HOURS * 3600, why))
+                           (key, time.time() + hours * 3600, why))
         finally:
             db.close()
     except sqlite3.Error as e:
@@ -223,7 +237,7 @@ def skip(path, key, why, log=None):
             log(f"model skip not stored ({key}): {e}")
         return
     if log:
-        log(f"{key} 记为 {SKIP_HOURS} 小时内跳过，原因 {why}")
+        log(f"{key} 记为 {hours:g} 小时内跳过，原因 {why}")
 
 
 # The relay answers a model it has no channel for with 503 「分组 auto 下模型 X 无可用渠道」; 12-04 gpt-6-luna said
@@ -233,6 +247,17 @@ def skip(path, key, why, log=None):
 # model」 on every call — the configured name is gone from the CLI, no retry can fix it.
 NO_CHANNEL = re.compile(r"无可用渠道|no available channel|model_not_found|model not found|"
                         r"invalid model selection|not recognized as a known model", re.I)
+
+
+# The route itself did not answer (2026-12-17..19: the oracle hosts were down and the local gateway fell back to a relay
+# without the model; dsh/openai calls ended in 503 or a refused / reset connection): no model work happened.
+# Phrases only: a status number in a body ("404: resource 503 not found") is the request's own failure.
+ROUTE_FAILED = re.compile(r"ECONNREFUSED|ECONNRESET|connection refused|fetch failed|failed to connect|getaddrinfo|"
+                          r"ENOTFOUND|service unavailable|bad gateway", re.I)
+
+
+def route_failed(out):
+    return bool(ROUTE_FAILED.search(str(out or "")))
 
 
 def model_unavailable(out):
