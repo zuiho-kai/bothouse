@@ -129,13 +129,14 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
   for (const [owner, profile] of profiles) {
     profile.clearSavedDefault = () => choose.run(owner, '')
     profile.models = { ...profile.models }
-    const initial = new Map(profile.chatModels)
+    // Only startup models can be disabled and restored here. Device bindings change at runtime.
+    const initial = new Map(Object.entries(profile.models))
     const custom = new Map()
     const tested = new Set()
     states.set(owner, { profile, initial, custom, tested })
     for (const row of all.all(owner)) {
       if (row.provider === 'disabled') {
-        detach(profile, row.name)
+        if (initial.has(row.name)) detach(profile, row.name)
         continue
       }
       if (initial.has(row.name)) continue
@@ -163,6 +164,12 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       const local = localAI && config.type === 'chat' && ['Qwen-local','MiniCPM-local'].includes(name)
       models.push(describe(name, {
         provider: config.type, model: config.model || '', preset: true, local,
+      }))
+    }
+    for (const [name, config] of profile.chatModels) {
+      if (config.type !== 'device') continue
+      models.push(describe(name, {
+        provider: 'device', model: config.model, deviceName: profile.devices[config.device].name || config.device,
       }))
     }
     for (const [name, details] of custom) models.push(describe(name, details))

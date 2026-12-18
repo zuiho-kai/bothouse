@@ -45,6 +45,7 @@ export function renderEngines(root, { data, act }) {
     return
   }
   const { models, cli, providers, defaultModel, personal } = state
+  const label = item => item.provider === 'device' ? item.deviceName + ' / ' + item.model : item.name
   const page = el('div', null, 'eng-scroll')
   const content = el('div', null, 'eng-layout')
   const head = el('header')
@@ -54,14 +55,16 @@ export function renderEngines(root, { data, act }) {
   const status = el('p', null, 'eng-status')
   status.setAttribute('role', 'status')
   const current = el('section', null, 'eng-active')
-  current.append(el('small', '默认对话'), el('strong', defaultModel || '本地工具'))
+  const selected = models.find(item => item.name === defaultModel)
+  current.append(el('small', '默认对话'), el('strong', selected ? label(selected) : '本地工具'))
   if (defaultModel) current.append(button('改用本地工具', () => submit({ op: 'default', name: '' })))
   else current.append(el('span', '普通聊天不会调用模型'))
   const left = el('div', null, 'eng-stack')
-  const hint = personal ? '还没有模型。可启用本机命令行工具，或添加 API 模型。' : '还没有模型。添加 API 模型后就能开始对话。'
-  const connections = models.length
-    ? section('我的模型', '测试时只发送一条简短请求，不含聊天记录，可能产生费用。')
-    : section('我的模型', hint, 'eng-empty')
+  const hint = personal ? '还没有模型。可启用本机命令行工具，或添加 API 模型。' : '还没有模型。可在「我的电脑」配对设备，或添加 API 模型。'
+  const detail = models.some(item => item.provider !== 'device')
+    ? '测试时只发送一条简短请求，不含聊天记录，可能产生费用。'
+    : '可在「我的电脑」查看设备状态或解除绑定。'
+  const connections = models.length ? section('我的模型', detail) : section('我的模型', hint, 'eng-empty')
   const setup = section('添加 API 模型', '用于对话和后台分工，费用由服务商结算。')
   left.append(connections)
   content.append(head, current, status, left, setup)
@@ -100,7 +103,7 @@ export function renderEngines(root, { data, act }) {
     const desc = [model || (command ? 'CLI 当前默认模型' : ''), item.auth === 'session' ? '临时密钥' : '', price]
       .filter(Boolean).join(' · ')
     const badge = !active ? issue ? '待连接' : '已断开' : tested ? '测试通过' : name === defaultModel ? '默认' : ''
-    const { line, actions } = row(name, issue || desc, badge)
+    const { line, actions } = row(label(item), device ? name + ' · 使用设备上的账号与额度' : issue || desc, badge)
     if (active) {
       if (name !== defaultModel) actions.append(button('设为默认', () => submit({ op: 'default', name })))
       if (!device) actions.append(button('测试连接', () => submit({ op: 'test', name })))

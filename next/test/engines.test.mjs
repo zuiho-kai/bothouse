@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { access } from '../access.mjs'
+import { compose } from '../app.mjs'
 import { createEngines } from '../adapters/engines.mjs'
 import { generate } from '../adapters/models.mjs'
 import { execute } from '../work/worker.mjs'
@@ -215,5 +216,45 @@ test('trusted startup and remote models retain their configuration across change
   await change('me',{op:'enable',name:'local'})
   await change('me',{op:'default',name:'desk/a'})
   assert.equal(profiles.get('me').defaultModel,'desk/a')
+  assert.equal(list('me').models.find(row => row.name === 'desk/a').deviceName,'desk')
   assert.doesNotMatch(JSON.stringify(list('me')), /PERSONAL|9000|test-only/)
+})
+
+test('paired models follow the current computer and account through restart, unlink and re-pair', async () => {
+  using db = new DatabaseSync(':memory:')
+  const users = { alice:{webToken:crypto.randomUUID()}, bob:{webToken:crypto.randomUUID()} }
+  const open = () => compose(db, { life:false, users }, { createEngines })
+  let app = await open()
+  async function pair(owner) {
+    const { code } = await app.handle(owner,'link',{ op:'issue',name:'书房' })
+    return app.pair({ code,models:['codex'] }).device
+  }
+  function check(owner, device, preferred = '') {
+    const { engines, chatModels, defaultModel } = app.state(owner,'claude','desk')
+    assert.deepEqual(chatModels, device ? [device + '/codex'] : [])
+    assert.deepEqual(engines.models.map(row => row.name),chatModels)
+    assert.ok(engines.models.every(row => row.active && row.provider === 'device' && row.deviceName === '书房'))
+    assert.equal(engines.defaultModel,preferred)
+    assert.equal(defaultModel,preferred)
+  }
+  try {
+    const a = await pair('alice')
+    check('alice',a)
+    check('bob')
+    const b = await pair('bob')
+    await app.handle('alice','engine',{ op:'default',name:a + '/codex' })
+    check('alice',a,a + '/codex')
+    check('bob',b)
+    await app.handle('bob','engine',{ op:'default',name:b + '/codex' })
+    await app.stop()
+    app = await open()
+    check('alice',a,a + '/codex')
+    await app.handle('alice','link',{ op:'unlink',id:a })
+    check('alice')
+    await assert.rejects(app.handle('alice','engine',{ op:'enable',name:a + '/codex' }),/连接名称/)
+    const replacement = await pair('alice')
+    assert.notEqual(replacement,a)
+    check('alice',replacement)
+    check('bob',b,b + '/codex')
+  } finally { await app.stop() }
 })
