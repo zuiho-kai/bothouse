@@ -2,14 +2,16 @@ import { $, el, button, field, form, invite, options, request } from './forms.mj
 import { action, avatar, copy, heading, icon, row, stamp, toast } from './ui.mjs'
 import { ongoing, taskRow } from './work-view.mjs'
 import { discussion, gatherForm } from './gather-view.mjs'
+import { channelNames } from './chat-view.mjs'
 
 let light = 'auto'
 export function lightStudio(scene) {
   const hour = new Date().getHours()
   const day = light==='auto' ? hour>=6 && hour<18 : light==='day'
-  const image = scene.querySelector('img')
+  const image = scene.querySelector(':scope > img')
   const source = day ? '/art/day.webp' : '/art/studio.webp'
   if (image.getAttribute('src')===source) return
+  scene.classList.toggle('night',!day)
   image.src = source
   image.alt = (day ? '白天' : '夜晚') + '的书房连着客厅和窗边的休息区'
 }
@@ -69,38 +71,50 @@ export function showSpace(page, ctx) {
   mode.onchange = () => { light = mode.value; lightStudio(scene) }
   scene.append(el('img'),mode)
   lightStudio(scene)
-  const builtIn = state.roles.slice(0,2)
-  const guests = state.roles.slice(2)
-  const seats = guests.slice(-2)
-  if (guests.includes(person) && !seats.includes(person)) seats[0] = person
-  const sofa = el('div',undefined,'sofa-seats')
-  for (const r of [...builtIn,...seats]) {
-    const guest = seats.includes(r)
-    const spot = button('',()=>select(r.id),'hotspot seat ' + (guest?'sofa':builtIn.indexOf(r)===0?'xia':'yu'))
+  // Keep the three illustrated residents in their places, including in older households.
+  const figures = ['claude','gpt','deepseek']
+  const seats = figures.map(id=>state.roles.find(r=>r.id===id)).filter(Boolean)
+  const guests = state.roles.filter(r=>!figures.includes(r.id))
+  const visible = guests.slice(seats.length-4)
+  if (guests.includes(person) && !visible.includes(person)) visible[0] = person
+  for (const [i,r] of [...seats,...visible].entries()) {
+    const spot = button('',()=>select(r.id),'seat room-seat place-'+i)
     spot.setAttribute('aria-label','和' + r.name + '对话')
     spot.title = r.name
-    spot.append(avatar(r),el('span',r.name))
+    const figure = el('img')
+    figure.alt = ''
+    figure.draggable = false
+    if (figures.includes(r.id)) figure.src = '/art/'+r.id+'-walk.webp'
+    else {
+      spot.classList.add('guest')
+      figure.src = r.avatar
+    }
+    spot.append(figure,el('span',r.name))
     if (busy.some(j=>j.role===r.id)) spot.classList.add('busy')
-    if (guest) sofa.append(spot)
-    else scene.append(spot)
+    scene.append(spot)
   }
-  if (seats.length) scene.append(sofa)
+  const leaveDrink = async () => {
+    const event = await request('tea',{role:person.id})
+    await refresh()
+    toast(event.text)
+  }
   const cup = state.events.find(e=>e.kind==='tea' || e.kind==='routine')
-  if (cup) scene.append(action('cup','饮品',()=>{
+  const drink = action('cup',cup ? '饮品' : '留一杯',cup ? ()=>{
     form('留在桌上的饮品','关闭').append(el('p',cup.text),el('small',stamp(cup.at)))
-  },'hotspot cup'))
+  } : leaveDrink,'room-action cup')
+  drink.title = cup ? '查看桌上的饮品' : '给'+person.name+'留一杯饮品'
+  drink.setAttribute('aria-label',drink.title)
   const place = busy[0] ? headline(busy[0]) : state.jobs.length ? '任务记录' : '安排任务'
-  scene.append(action('laptop',place,desk,'hotspot desk'))
+  const laptop = action('laptop',place,desk,'room-action desk')
+  laptop.title = place
+  laptop.setAttribute('aria-label',place)
+  scene.append(drink,laptop)
   const aside = el('aside',undefined,'people-list')
   const portrait = el('div',undefined,'profile')
   const buttons = el('div',undefined,'controls')
   buttons.append(action('chat','对话',()=>select(person.id),'primary'),
     action('edit','编辑',()=>ctx.editRole(person)),
-    action('cup','留一杯饮品',async ()=>{
-      const event = await request('tea',{role:person.id})
-      await refresh()
-      toast(event.text)
-    }))
+    action('cup','留一杯饮品',leaveDrink))
   portrait.append(heading(person.name),el('p',person.description),buttons)
   aside.append(heading('角色',action('plus','添加角色',()=>ctx.editRole(),'ghost')),occupants,portrait)
   if (!state.roles.some(r=>r.id==='claude')) aside.append(action('plus','添加三位预设伙伴',async()=>{
@@ -173,7 +187,12 @@ export function connectionPanel(ctx) {
     box.append(p)
   }
   line('当前角色',person.name)
-  line('私聊渠道',state.channels.map(k=>k==='onebot'?'QQ':'Telegram').join('、') || '未配置')
+  const channels = state.channelBindings.filter(b=>b.role===person.id).map(b=>channelNames[b.platform])
+  line('私聊渠道',channels.join('、') || '未绑定')
+  box.append(action('upRight','管理私聊渠道',()=>{
+    $('#sheet').close()
+    ctx.navigate('channels')
+  }))
   line('角色绑定 ID',person.id)
   line('默认模型',state.defaultModel || '本地工具，不调用模型')
   line('网络查证',({off:'未开启',manual:'仅用 /搜索 手动查询',auto:'时效问题会自动发送至搜索服务'})[state.knowledge.search])
