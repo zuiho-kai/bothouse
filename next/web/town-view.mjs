@@ -9,7 +9,8 @@ const places = {
   fish: { name: '钓鱼台', x: 78, y: 68, action: 'fish', label: '开始钓鱼', path: 'M3 12Q10 2 18 12 10 22 3 12Zm15 0 4-5v10zM8 11v.5m3-5 3-3 1 5' },
 }
 const destinations = Object.keys(places)
-const markers = { home: [46, 15], cafe: [11, 30], station: [88, 26], garden: [10, 64], fish: [91, 56] }
+const markers = { home: [46, 21], cafe: [25, 42], station: [72, 40], garden: [24, 72], fish: [76, 75] }
+const illustrated = new Set(['claude', 'gpt', 'deepseek'])
 const sessions = new WeakMap()
 let lighting = localStorage.getItem('bh-town-light') || 'auto'
 
@@ -43,9 +44,10 @@ function caption(resident) {
   return resident.activity?.label || (resident.place === 'home' ? '在家' : '在' + places[resident.place].name)
 }
 
+// Offsets from the centre of the landscape. Its visible area changes with the viewport.
 function positioned(node, x, y) {
-  node.style.setProperty('--town-x', x + '%')
-  node.style.setProperty('--town-y', y + '%')
+  node.style.setProperty('--town-x', (x - 50) / 100)
+  node.style.setProperty('--town-y', (y - 50) / 100)
   return node
 }
 
@@ -77,7 +79,7 @@ function scene({ data, selected, onPerson, onPlace }) {
       point.append(symbol(place), el('span', traveling ? '去' + active.activity.destination : name))
       point.setAttribute('aria-label', '查看' + name)
       if (place === 'garden' && active.plant) point.append(el('b', active.plant.ready ? '可收获' : '生长中'))
-      const [px, py] = group.length ? markers[place] : place === 'cafe' ? [23, y] : [x, y]
+      const [px, py] = group.length ? markers[place] : place === 'cafe' ? [24, y] : [x, y]
       map.append(positioned(point, px, py))
     }
     if (!group.length) continue
@@ -91,8 +93,8 @@ function scene({ data, selected, onPerson, onPlace }) {
       actor.dataset.resident = person.id
       actor.dataset.place = place
       const figure = avatar(person)
-      if (['claude','gpt','deepseek'].includes(person.builtin)) {
-        figure.src = '/art/' + person.builtin + '-body.svg'
+      if (illustrated.has(person.builtin)) {
+        figure.src = '/art/' + person.builtin + '-walk.webp'
         figure.className = 'town-body'
       }
       actor.append(figure, el('span', person.name))
@@ -101,16 +103,17 @@ function scene({ data, selected, onPerson, onPlace }) {
       actor.setAttribute('aria-pressed', String(person.id === selected))
       // Spread people around the front garden. Other groups stay on the
       // café terrace, platform or pier, clear of the point labels.
-      const offset = (index - (slots.length - 1) / 2) * 8
-      const left = place === 'fish' && slots.length === 3 ? 74 : x
-      const [px, py] = place === 'home' ? [[46, 51], [59, 55], [36, 48]][index]
-        : [left + offset, y - Math.abs(offset) * .2]
+      const offset = (index - (slots.length - 1) / 2) * 9
+      const left = place === 'fish' ? 70 : place === 'garden' ? 29 : x
+      const [px, py] = place === 'home' ? [[46, 51], [57, 55], [37, 51]][index]
+        : [left + offset, y - Math.abs(offset) * .15]
       map.append(positioned(actor, px, py))
     }
     if (visible.length > 3) {
       const more = button('+' + (visible.length - 3), () => onPerson(visible[3].id), 'town-more')
       more.title = visible.slice(3).map(r => r.name).join('、')
-      map.append(positioned(more, place === 'home' ? 51 : x + 14, place === 'home' ? 62 : y + 5))
+      map.append(positioned(more, place === 'home' ? 51 : x > 50 ? x - 16 : x + 16,
+        place === 'home' ? 62 : y - 2))
     }
     if (place === 'fish' && group.some(r => r.activity?.action === 'fish'))
       map.append(positioned(el('span', undefined, 'town-ripple'), 83, 77))
@@ -137,11 +140,16 @@ function roster({ data, selected, select }) {
   const list = el('div', undefined, 'town-roster')
   list.setAttribute('role', 'group')
   list.setAttribute('aria-label', '切换小镇角色')
+  const residents = new Map(data.town.residents.map(r => [r.id, r]))
   for (const person of data.residents) {
     const entry = button('', () => select(person.id), 'town-person')
-    entry.append(avatar(person), el('span', person.name))
+    const resident = residents.get(person.id)
+    const label = el('span', person.name)
+    label.append(el('small', caption(resident)))
+    entry.append(avatar(person), label)
+    entry.setAttribute('aria-label', person.name)
     entry.setAttribute('aria-pressed', String(person.id === selected))
-    entry.title = person.name
+    entry.title = person.name + ' · ' + caption(resident)
     list.append(entry)
   }
   return list
@@ -263,12 +271,16 @@ function collection({ resident, share }) {
 
 function journal({ data, resident, openChat, share }) {
   const feed = el('section', undefined, 'town-journal')
-  feed.append(el('h3', '小镇手记'))
+  const heading = el('h3', '小镇手记')
+  heading.prepend(icon('library'))
+  heading.append(el('small', data.town.date.slice(5).replace('-', ' / ')))
+  feed.append(heading)
   const entries = data.town.journal.filter(item => item.participants.includes(resident.id))
   if (!entries.length) feed.append(el('p', '和' + resident.name + '去小镇走走，回来就有第一条手记。'))
   for (const entry of entries) {
     const row = el('article')
     const text = el('div')
+    const line = el('div', undefined, 'town-share')
     const origin = { user: '小镇', chat: '聊天', auto: '自动记录' }[entry.trigger]
     text.append(el('small', stamp(entry.at) + ' · ' + origin), el('p', entry.text))
     const talk = action('chat', '聊一聊', () => openChat(resident.id, '今天的小镇手记'))
@@ -278,7 +290,8 @@ function journal({ data, resident, openChat, share }) {
       source: '小镇手记 · ' + resident.name + ' · ' + new Date(entry.at).toLocaleDateString('zh-CN'),
     }))
     post.title = '在知识论坛打开草稿'
-    row.append(text, talk, post)
+    line.append(talk, post)
+    row.append(text, line)
     feed.append(row)
   }
   return feed
@@ -288,7 +301,9 @@ function itinerary({ data, resident, ui, choose, perform }) {
   const box = el('div', undefined, 'town-itinerary')
   const { activity, plant, wish } = resident
   const wishRow = button('', () => choose(wishPlace(wish)), 'town-wish')
-  wishRow.append(icon(wish.done ? 'check' : 'star'), el('span', '今日心愿 · ' + wish.label),
+  const wishText = el('span', wish.label)
+  wishText.prepend(el('strong', '今日心愿'))
+  wishRow.append(icon(wish.done ? 'check' : 'star'), wishText,
     wish.done ? el('small', '已实现') : icon('chevron'))
   box.append(wishRow)
 
@@ -300,7 +315,14 @@ function itinerary({ data, resident, ui, choose, perform }) {
     const row = button('', () => choose(place), 'town-progress')
     row.append(symbol(place), el('span', label))
     if (place === 'garden' && plant.ready) row.append(el('strong', activity ? '已成熟' : '去收获'))
-    else row.append(countdown(due))
+    else {
+      const remaining = countdown(due)
+      const duration = due - (place === 'garden' ? plant.startAt : activity.startAt)
+      const bar = el('i')
+      bar.style.setProperty('--duration', duration + 'ms')
+      bar.style.setProperty('--offset', (due - Date.now() - duration) + 'ms')
+      row.append(remaining, bar)
+    }
     box.append(row)
   }
   const picker = el('div', undefined, 'town-options')
@@ -357,7 +379,7 @@ function itinerary({ data, resident, ui, choose, perform }) {
     select.onchange = () => { ui.partner = select.value }
     box.append(select)
   }
-  const go = button(label, () => perform(verb), 'town-go')
+  const go = action('chevron', label, () => perform(verb), 'town-go')
   go.disabled = disabled || ui.busy
   if (ui.busy) go.textContent = '正在更新…'
   box.append(el('p', note), go)
@@ -396,18 +418,19 @@ function paintTown(root, ui) {
   const select = id => {
     ui.id = id
     ui.tab = '行动'
+    ui.overview = false
     ui.place = null
     ui.message = ''
     redraw()
+    root.querySelector('.town-panel').scrollTop = 0
   }
   const choose = place => {
     ui.tab = '行动'
+    ui.overview = false
     ui.place = place
     ui.message = ''
     redraw()
-    const target = root.querySelector('.town-itinerary')
-    if (target.getBoundingClientRect().bottom > root.getBoundingClientRect().bottom)
-      target.scrollIntoView({ block: 'nearest' })
+    root.querySelector('.town-itinerary').scrollIntoView({ block: 'nearest' })
   }
   function show(tab) {
     ui.tab = tab
@@ -442,13 +465,39 @@ function paintTown(root, ui) {
   const layout = el('section', undefined, 'town-page')
   const people = roster({ data, selected: resident.id, select })
   const map = scene({ data, selected: resident.id, onPerson: select, onPlace: choose })
+  const overview = button('', () => {
+    ui.overview = !ui.overview
+    redraw()
+    root.querySelector('.town-overview').focus({preventScroll: true})
+  }, 'town-overview')
+  overview.title = ui.overview ? '收起地图' : '展开地图'
+  overview.setAttribute('aria-label', overview.title)
+  overview.setAttribute('aria-expanded', String(!!ui.overview))
+  const corners = icon('window')
+  corners.firstElementChild.setAttribute('d', ui.overview
+    ? 'M3 9h6V3M15 3v6h6M3 15h6v6M15 21v-6h6'
+    : 'M3 9V3h6M15 3h6v6M3 15v6h6M15 21h6v-6')
+  overview.append(corners)
+  map.append(people, overview)
+  layout.classList.toggle('overview-on', !!ui.overview)
+  if (ui.overview) layout.onkeydown = event => {
+    if (event.key === 'Escape') overview.click()
+  }
   const point = map.querySelector('[data-place="' + ui.place + '"]')
   point.setAttribute('aria-pressed', 'true')
   const panel = el('section', undefined, 'town-panel')
   const profile = el('div', undefined, 'town-profile')
+  if (illustrated.has(person.builtin)) {
+    const portrait = el('img', undefined, 'town-portrait')
+    portrait.src = '/art/' + person.builtin + '-hero.webp'
+    portrait.alt = ''
+    portrait.loading = 'lazy'
+    profile.append(portrait)
+  }
   const title = el('div')
   title.append(el('h2', person.name), el('small', caption(resident)))
   const coins = button(resident.coins + ' 币', () => show('心愿'), 'town-coins')
+  coins.prepend(icon('star'))
   coins.title = resident.coins + ' 小镇币 · 查看心愿'
   profile.append(avatar(person), title, coins, action('chat', '聊天', () => context.openChat(person.id)))
   const tabs = el('div', undefined, 'town-tabs')
@@ -462,25 +511,34 @@ function paintTown(root, ui) {
   if (ui.tab === '厨房') panel.append(kitchen({ resident, choose, perform, busy: ui.busy }))
   if (ui.tab === '心愿') panel.append(savings({ resident, show, perform, busy: ui.busy }))
   if (ui.tab === '收藏') panel.append(collection({ resident, share: context.share }))
-  if (ui.message) {
+  const feed = journal({ ...context, resident })
+  const latest = feed.querySelector('article')
+  if (ui.message && !ui.failed && latest?.querySelector('p').textContent === ui.message) {
+    latest.setAttribute('role', 'status')
+    latest.classList.add('town-feedback')
+  } else if (ui.message) {
     const feedback = el('p', ui.message, 'town-feedback')
     feedback.setAttribute('role', ui.failed ? 'alert' : 'status')
     panel.append(feedback)
   }
-  layout.append(people, map, panel, journal({ ...context, resident }))
+  panel.append(feed)
+  layout.append(map, panel)
   const scrollTop = root.scrollTop
-  const previous = new Map([...root.querySelectorAll('.town-actor')].map(node => [node.dataset.resident, node]))
+  const panelScroll = root.querySelector('.town-panel')?.scrollTop || 0
+  const previous = new Map([...root.querySelectorAll('.town-actor')].map(node =>
+    [node.dataset.resident, { place: node.dataset.place, x: node.offsetLeft, y: node.offsetTop }]))
   root.replaceChildren(layout)
   root.scrollTop = scrollTop
+  panel.scrollTop = panelScroll
   const current = people.querySelector('[aria-pressed=true]')
   people.scrollLeft = current.offsetLeft - (people.clientWidth - current.offsetWidth) / 2
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
     for (const actor of map.querySelectorAll('.town-actor')) {
       const prior = previous.get(actor.dataset.resident)
-      if (!prior || prior.dataset.place === actor.dataset.place) continue
+      if (!prior || prior.place === actor.dataset.place) continue
       actor.animate([
-        { left: prior.style.getPropertyValue('--town-x'), top: prior.style.getPropertyValue('--town-y') },
-        { left: actor.style.getPropertyValue('--town-x'), top: actor.style.getPropertyValue('--town-y') },
+        { translate: (prior.x - actor.offsetLeft) + 'px ' + (prior.y - actor.offsetTop) + 'px' },
+        { translate: '0 0' },
       ], { duration: 620, easing: 'ease-out' })
     }
   }
