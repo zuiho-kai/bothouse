@@ -38,7 +38,8 @@ function authorize(profile, { device, kind, text, action, model = '', readyAt },
     return { kind, device: 'clock', readyAt, input: { text: field(text, '提醒内容', 400) }, title: '提醒 · ' + text.trim().slice(0, 42) }
   }
   if (kind === 'model' && target.models.includes(model))
-    return { kind, device, model, input: { text: field(text, '任务', maxLength) }, title: text.trim().slice(0, 80) }
+    return { kind, device, model, binding:device==='local' ? profile.models[model].binding : undefined,
+      input: { text: field(text, '任务', maxLength) }, title: text.trim().slice(0, 80) }
   throw new UserError('请选择设备已开放的动作或模型，并检查提醒时间')
 }
 
@@ -79,6 +80,7 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         const { owner, role } = job
         try {
           const request = authorize(profiles.get(owner), summary)
+          if (request.binding!==job.source.group.leadBinding) throw new UserError('原汇总连接已更换')
           const { id, title, source } = summary
           const task = queue.create(owner, { ...request, role, id, title, source })
           const lead = modelLabel(task) || task.model
@@ -109,7 +111,12 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     try {
       const profile = profiles.get(job.owner)
       const config = { workspace: profile.workspace }
-      if (job.kind === 'model') config.models = { [job.model]: profile.models[job.model] }
+      if (job.kind === 'model') {
+        const model = profile.models[job.model]
+        if (!model || job.source.binding!==model.binding)
+          throw new UserError('原模型连接已断开或更换。本次未发送，请重新选择模型并提交。')
+        config.models = { [job.model]: model }
+      }
       if (job.kind === 'action') config.actions = { [job.input.action]: profile.actions[job.input.action] }
       const result = await run(taskForDevice(job), config, controller.signal, code => activity.report(job, code))
       outcome = { result: receiptText(result, 32000) }
@@ -204,6 +211,8 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         readyAt: job.readyAt, ...(brief ?? patch), kind: job.kind,
       })
       if (brief) request.title = brief.title
+      if (job.source.binding!==request.binding)
+        throw new UserError('原模型连接已更换，请重新选择模型并提交。',409)
       if (job.source.references) request.title = job.title
       next = queue.revise(owner, id, request)
     }

@@ -222,7 +222,9 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       const via = target(owner,group,route,h)
       if (!agent) {
         const key = h.task ? 'task:' + h.task + ':' + h.revision : 'message:' + h.message
-        return report(owner,group,via,'unavailable:'+key,'执行成员已移除，请转派给其他成员。')
+        return report(owner,group,via,'unavailable:'+key,group.workflow
+          ? '执行成员已移除。可转派给群内其他合适成员，换用新成员请新建一轮验收。'
+          : '执行成员已移除，请转派给其他成员。')
       }
       if (agent.kind==='mcp') return
       if (remaining <= 0) {

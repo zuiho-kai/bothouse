@@ -92,10 +92,14 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
   }
   discover()
   db.exec('CREATE TABLE IF NOT EXISTS engine_connections (owner TEXT, name TEXT, provider TEXT, model TEXT, baseUrl TEXT, auth TEXT, PRIMARY KEY(owner,name)) STRICT;' +
+    'CREATE TABLE IF NOT EXISTS engine_bindings (owner TEXT, name TEXT, id TEXT NOT NULL, PRIMARY KEY(owner,name)) STRICT;' +
     'CREATE TABLE IF NOT EXISTS engine_tools (owner TEXT, name TEXT, preset INTEGER, enabled INTEGER, PRIMARY KEY(owner,name,preset)) STRICT;' +
     'CREATE TABLE IF NOT EXISTS engine_defaults (owner TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT')
   const all = db.prepare('SELECT name,provider,model,baseUrl,auth FROM engine_connections WHERE owner=? ORDER BY rowid')
   const save = db.prepare('INSERT OR REPLACE INTO engine_connections VALUES (?,?,?,?,?,?)')
+  const binding = db.prepare('SELECT id FROM engine_bindings WHERE owner=? AND name=?')
+  const bind = db.prepare('INSERT OR REPLACE INTO engine_bindings VALUES (?,?,?)')
+  const unbind = db.prepare('DELETE FROM engine_bindings WHERE owner=? AND name=?')
   const remove = db.prepare('DELETE FROM engine_connections WHERE owner=? AND name=?')
   const savedTools = db.prepare('SELECT enabled FROM engine_tools WHERE owner=? AND name=? AND preset=?')
   const saveTools = db.prepare('INSERT OR REPLACE INTO engine_tools VALUES (?,?,?,?)')
@@ -165,6 +169,7 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       try {
         const safe = settings(row, personal)
         const config = configure(safe)
+        config.binding = binding.get(owner,row.name)?.id
         custom.set(safe.name, safe)
         attach(profile, safe.name, config)
       } catch (error) {
@@ -213,7 +218,20 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       if (initial.has(row.name) || profile.chatModels.has(row.name))
         throw new UserError('此名称已被占用，请换一个名称或先断开原连接')
       const config = configure(row, body.key)
-      save.run(owner, row.name, row.provider, row.model, row.baseUrl, row.auth)
+      // A session key may be re-entered after a restart. Reusing a display name
+      // for a different connection must never redirect work already in flight.
+      const prior = custom.get(row.name)
+      const resume = prior && ['provider','model','baseUrl','auth'].every(k=>prior[k]===row[k])
+      config.binding = resume ? binding.get(owner,row.name)?.id : randomUUID()
+      db.exec('BEGIN')
+      try {
+        save.run(owner, row.name, row.provider, row.model, row.baseUrl, row.auth)
+        if (!resume) bind.run(owner,row.name,config.binding)
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
       if (isApiModel(config)) saveTools.run(owner, row.name, 0, Number(row.supportsTools))
       else removeTools.run(owner, row.name)
       custom.set(row.name, row)
@@ -240,6 +258,7 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       if (initial.has(name)) save.run(owner, name, 'disabled', '', '', '')
       else {
         remove.run(owner, name)
+        unbind.run(owner, name)
         removeTools.run(owner, name)
       }
       tested.delete(name)

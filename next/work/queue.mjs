@@ -150,7 +150,8 @@ export function createQueue(db, now = Date.now) {
   const attempts = db.prepare("SELECT count(*) AS n FROM work_jobs WHERE owner=? AND json_extract(source,'$.hive.group')=?")
 
   return {
-    create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0 }) {
+    create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0, binding }) {
+      if (binding) source = { ...source, binding }
       const at = now()
       const row = insert.get(owner, id, role, title, device, kind, JSON.stringify(input),
         model, JSON.stringify(source), at, at, readyAt)

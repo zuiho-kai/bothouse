@@ -380,7 +380,7 @@ function createView(root, groupId) {
     }
     if (group.mirror || session || group.workflow || members.length >= 16) return list
     const others = [...agents.values()].filter(a => !group.members.includes(a.id) && eligible(a))
-    if (others.length) list.append(button('添加成员', () => {
+    if (others.length && !group.workflow) list.append(button('添加成员', () => {
       const select = el('select')
       for (const a of others) select.add(new Option(a.name + ' · ' + device(a.id), a.id))
       form('添加成员', '加入群聊', [el('label', '', '选择成员', select)], () => ({ op: 'join', members: [select.value] }))

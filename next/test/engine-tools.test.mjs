@@ -63,10 +63,19 @@ test('temporary API keys stay in memory while the selected tool preference survi
   await change('me', tools('sample', false))
   assert.equal(me.chatModels.get('sample').sessionKey(), key)
   await change('me', tools('sample', true))
-  const saved = createEngines(db, access({})).list('me').models[0]
+  const reopened = access({})
+  const again = createEngines(db, reopened)
+  const saved = again.list('me').models[0]
   assert.equal(saved.active, false)
   assert.equal(saved.supportsTools, true)
   assert.equal(JSON.stringify(saved).includes(key), false)
+  const original = me.models.sample.binding
+  assert.ok(original)
+  await again.change('me', { op:'connect', provider:'anthropic', model:'sample', auth:'session', key, supportsTools:true })
+  assert.equal(reopened.profiles.get('me').models.sample.binding, original)
+  await again.change('me',{op:'disconnect',name:'sample'})
+  await again.change('me', { op:'connect', provider:'anthropic', model:'sample', auth:'session', key })
+  assert.notEqual(reopened.profiles.get('me').models.sample.binding, original)
 })
 
 test('CLI and paired devices cannot enable tool requests and bundled models stay off by default', async () => {
