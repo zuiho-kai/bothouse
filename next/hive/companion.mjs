@@ -19,13 +19,20 @@ const taskNumber = id => '#' + (/^[\da-f]{8}-[\da-f]{4}-/i.test(id) ? id.slice(0
 export const taskLabel = task => task.title + ' ' + taskNumber(task.id) + ' v' + task.revision
 export const receiptNumber = id => '#' + id.replace(/^receipt-(?=.)/u,'').slice(0,8)
 
-function groupReport(group, name, location, replying) {
+const place = (devices,id) => id === 'local' ? '本机' : devices.find(d=>d.id===id)?.name || id
+
+export function groupMembers(group, {agents,devices}) {
+  const team = agents.filter(a=>group.members.includes(a.id))
+  const members = Map.groupBy(team,a=>a.name)
+  return new Map(team.map(({id,name,device})=>{
+    const label = members.get(name).length > 1 ? name + '（' + place(devices,device) + '）' : name
+    return [id,{name,label}]
+  }))
+}
+
+function groupReport(group, name, members, replying) {
   const pendingOnly = !!replying
-  const members = Map.groupBy(group.members, name)
-  const member = id => {
-    const label = name(id)
-    return members.get(label)?.length > 1 ? label + '（' + location(id) + '）' : label
-  }
+  const member = id => members.get(id)?.label ?? name(id)
   const titles = Map.groupBy(group.tasks, t=>t.title)
   function title(task) {
     if (titles.get(task.title).length === 1) return task.title
@@ -151,9 +158,7 @@ export async function companion(text, { groups, agents, devices, act, recentGrou
   if (/蜂巢/u.test(command) && /如何.*管理|怎么用|能做什么|能帮我|功能/u.test(command)) return { reply: help }
   if (/^(?:不要|不用|别|先别|先不|暂不|请勿|怎么|如何|能不能|是否|假如|如果|[「“『"'])/u.test(command)) return null
   const line = command.replace(/[。！!？?]+$/u, '').trim()
-  const device = id => devices.find(d => d.id === id)
-  const place = id => id === 'local' ? '本机' : device(id)?.name || id
-  const member = a => [a.name, place(a.device), state[a.status], a.model].filter(Boolean).join(' · ')
+  const member = a => [a.name, place(devices,a.device), state[a.status], a.model].filter(Boolean).join(' · ')
   const list = entries => entries.map(member).join('\n') || '还没有可用成员。'
   if (/^(?:蜂巢里?的?)?(?:现在|目前)?(?:谁在忙|谁有空|谁空闲|谁在工作|谁在干活)(?:呢|吗)?$/u.test(line)) {
     const busy = !/空/u.test(line)
@@ -186,15 +191,14 @@ export async function companion(text, { groups, agents, devices, act, recentGrou
   const matched = followUp ? [] : groups.filter(g => scope.includes(g.title) || scope.includes('#' + g.id.slice(0,8)))
   const clarify = choices => ({ reply: '请指定哪个群。' + choices.map(g => '「' + g.title + '」#' + g.id.slice(0,8)).join('、') })
   if (matched.length > 1) return clarify(matched)
-  const location = id => place(agents.find(a=>a.id===id).device)
-  const report = g => groupReport(g, name, location)
+  const report = g => groupReport(g, name, groupMembers(g,{agents,devices}))
   if (!action && !matched.length && activeGroups) {
     const pending = []
     for (const group of groups) {
       if (group.paused || group.mirror) continue
       const replying = agents.filter(a=>a.activities?.some(job=>job.group===group.id && !job.task))
       if (!replying.length && !group.tasks.some(t=>t.status!=='done')) continue
-      pending.push(groupReport(group,name,location,replying))
+      pending.push(groupReport(group,name,groupMembers(group,{agents,devices}),replying))
     }
     return { reply:pending.join('\n\n') || '没有正在执行或等待处理的群任务。' }
   }

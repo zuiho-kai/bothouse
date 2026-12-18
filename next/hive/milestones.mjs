@@ -15,13 +15,13 @@ export function handoff(group, planned, latest, team) {
   if (!first.some(t=>t.updatedAt - pickup(group,t).at >= minute)) return
   const next = planned.filter(t=>t.dependsOn.length)
   if (!next.every(t=>t.status==='open')) return
-  const members = next.map(t=>team.get(t.assignee)?.name ?? t.assignee).join('、')
+  const members = next.map(t=>team.get(t.assignee)?.label ?? t.assignee).join('、')
   const from = group.mode==='review' ? '初稿' : ' ' + first.length + ' 项分工'
   return '已收到' + from + '回复。下一步由 ' + members + ' ' +
     (group.mode==='review' ? '独立复核' : '汇总') + '。'
 }
 
-export function createMilestones({ now, target, report, roster }) {
+export function createMilestones({ now, target, report, members }) {
   const pending = new Map()
 
   function watch(owner,group,route) {
@@ -38,7 +38,7 @@ export function createMilestones({ now, target, report, roster }) {
       if (entry.due>at) continue
       pending.delete(key)
       const {owner,group,route} = entry
-      const team = roster(owner)
+      const team = members(owner,group)
       const tasks = new Map(group.tasks.map(t=>[t.id,t]))
       const batches = new Map()
       const start = group.messages.find(m=>m.type==='claim').at
@@ -57,7 +57,7 @@ export function createMilestones({ now, target, report, roster }) {
         batch.due = Math.min(batch.due,m.at+minute)
         const progress = task.progress ? ' · 上报进度 ' + task.progress + '%' : ''
         const update = task.update ? ' · ' + receiptText(task.update,160) : ''
-        batch.lines.push(taskLabel(task) + ' · ' + team.get(task.assignee).name + progress + ' · 等待回复' + update)
+        batch.lines.push(taskLabel(task) + ' · ' + team.get(task.assignee).label + progress + ' · 等待回复' + update)
       }
       let next = Infinity
       for (const {via,ref,lines,due} of batches.values()) {

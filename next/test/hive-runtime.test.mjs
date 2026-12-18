@@ -6,9 +6,9 @@ import { compose } from '../app.mjs'
 
 // Exercise the real coordinator, queue, event projection and inbox. Only the
 // execution boundary and the outbound OneBot request are controlled by the test.
-async function house(t) {
+async function house(t, models = { Ana: {}, Bo: {} }) {
   const db = new DatabaseSync(':memory:')
-  const me = { models: { Ana: {}, Bo: {} }, devices: { desk: { models: ['Remote'], token: 'fixture-hive-device' } } }
+  const me = { models, devices: { desk: { models: ['Remote'], token: 'fixture-hive-device' } } }
   const onebot = {
     url: 'http://127.0.0.1:3000', inboundToken: 'fixture-hive-onebot',
     bindings: { 101: { owner: 'me', role: 'yu' }, 102: { owner: 'me', role: 'xia' } },
@@ -488,4 +488,61 @@ test('ordinary collaboration folds concurrent workers into one progress update',
   await answer(1,'第二份')
   await answer(2,'合并行程')
   assert.equal(personal().length,3)
+})
+
+test('same-name executors are distinguished in progress, transition and final notices', async t => {
+  t.mock.timers.enable({apis:['setInterval']})
+  const {create,tick,notice,link,pair,agents,accept,chat} = await house(t)
+  const devices = []
+  for (const name of ['书房','办公室']) {
+    const {code} = await link({op:'issue',name})
+    devices.push(pair({code,models:['codex']}).device)
+  }
+  const ids = devices.map(device=>agents().find(a=>a.device===device && a.kind==='model').id)
+  await create('review','核对合同',ids)
+  const {job} = accept(devices[0],'claim')
+  for (let i=0;i<3;i++) {
+    tick(20_000)
+    assert.ok(accept(devices[0],'heartbeat',job).accepted)
+  }
+  assert.ok(accept(devices[0],'finish',{...job,result:'合同初稿'}).accepted)
+  const review = accept(devices[1],'claim').job
+  assert.ok(accept(devices[1],'finish',{...review,result:'独立意见'}).accepted)
+  const status = await chat('出行群进度如何？')
+  assert.match(status,/Codex（书房）.*Codex（办公室）/s)
+  assert.equal(notice().length,3)
+  assert.match(notice()[0].text,/Codex（书房）/)
+  assert.match(notice()[1].text,/Codex（办公室）/)
+  assert.match(notice()[2].text,/Codex（书房）.*Codex（办公室）/s)
+})
+
+test('only names shared inside the group gain device labels in decisions, errors and direct replies', async t => {
+  const {act,create,link,pair,names,agents,accept,answer,notice} = await house(t,{codex:{},Bo:{}})
+  const {code} = await link({op:'issue',name:'书房'})
+  const {device} = pair({code,models:['codex']})
+  const second = agents().find(a=>a.device===device && a.kind==='model').id
+  await create('chat','',[names.Codex,names.Bo])
+  await act('task',{taskId:'draft',title:'初稿',assignee:names.Codex})
+  await answer(0,'第一份')
+  assert.match(notice()[0].text,/已收到 Codex 的回复/)
+  await act('join',{members:[second]})
+  await act('task',{taskId:'other',title:'复核',assignee:second})
+  const finish = result => {
+    const {job} = accept(device,'claim')
+    assert.ok(accept(device,'finish',{...job,...result}).accepted)
+  }
+  finish({result:'需要决定：选哪版？'})
+  await act('decide',{taskId:'other',revision:1,text:'第二版'})
+  finish({error:'材料缺失'})
+  await act('supplement',{taskId:'other',revision:2,text:'已补充'})
+  finish({result:'收到'})
+  await act('message',{to:names.Codex,private:true,text:'请确认'})
+  await answer(1,'已确认')
+  await act('message',{to:names.Bo,text:'你好'})
+  await answer(2,'你好呀')
+  assert.match(notice()[1].text,/待你决定.*Codex（书房）/)
+  assert.match(notice()[2].text,/执行失败.*Codex（书房）/)
+  assert.match(notice()[3].text,/已收到 Codex（书房） 的回复/)
+  assert.match(notice()[4].text,/Codex（本机）.*已确认/s)
+  assert.equal(notice()[5].text,'「出行」你好呀')
 })
