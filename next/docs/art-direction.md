@@ -10,15 +10,29 @@
 | <img src="../web/art/gpt-original-hero.webp" height="96" alt="龙娘在思考"><br>GPT · 龙娘 | 银白卷发、浅紫阴影、分节双角、耳侧盘结、白翼和鳞尾。神态沉静。 | [CrossPet 的署名表](https://github.com/lokicorvus/crosspet/blob/main/characters/LICENSE.md) 将“御姐白龙”归于 [ZipZipPipe](https://www.pixiv.net/artworks/148186519)。 |
 | <img src="../web/art/deepseek-original-hero.webp" height="96" alt="鲸鱼娘开心地举起手"><br>DeepSeek · 鲸鱼娘 | 海军蓝长发、鲸鳍耳、白色褶边发箍、蓝白女仆裙和鲸尾。开心时动作舒展。 | 鲸鱼娘原型“溟月”出自上善无形（[上善的作品](https://www.pixiv.net/artworks/133568325)）。[ZipZipPipe](https://www.pixiv.net/artworks/148349094) 在此基础上设计了女仆版“大肥鱼”。 |
 
-## 外观里的三个选择
+## 选角色、换造型、选模型
 
-- **主题**决定界面。晴空海岸和夜航信号分别用 `coast.webp` 和 `signal.webp`，专注工作隐藏首页场景。深浅色单独切换，保留角色和所用模型。
-- **画风**决定内置头像与立绘。共栖原版默认显示一张有表情的全身像，日常表情保留原头像并换成日常站姿，奇幻绘本使用配套半身像和头像。选择画风不会切换角色身份。
-- **本机图片**优先于画风。为三位内置住户分别选择 JPEG、PNG 或 WebP，处理后按账号和角色存在当前浏览器的 IndexedDB 中，不随聊天上传，换设备需重新选择。恢复默认后沿用已选画风。见[立绘选择](../web/portraits.mjs)和[本机存储](../web/personal-art.mjs)。
+输入框里的**角色**决定和谁聊，**模型**负责生成回复。选中 GPT 龙娘后，仍可用已接入的本机模型对话。换造型会保留角色、模型和会话。
+
+- **外观 → 角色造型**。先选 Claude、GPT 或 DeepSeek，再为这一位选「共栖原版」「日常站姿」或「奇幻绘本」。[造型偏好](../web/portraits.mjs)按账号和角色保存在当前浏览器中。日常站姿沿用原版头像，奇幻绘本使用配套头像和半身像。
+- **使用自己的图**。可选 JPEG、PNG 或 WebP。处理后的[本机图片](../web/personal-art.mjs)优先显示，按账号和角色存入当前浏览器的 IndexedDB，不随聊天上传。换设备需重新选择。点「恢复默认」会移除本机图片，显示该角色已选的造型。
+- **主题与明暗**。晴空海岸和夜航信号分别用 `coast.webp` 和 `signal.webp`，专注工作隐藏首页场景。界面明暗可独立切换。
+
+## 哪些画面会切换表情
+
+[首页主角和对话侧栏](../web/welcome.mjs)只在「共栖原版」下随活动换图。角色正在回复或执行任务时，显示思考。若最新消息是当前版本的任务完成回执或协作回复，显示开心。其余时候橘和鲸鱼娘用说话图，龙娘用思考图。龙娘闲着也会托腮，任务进度请看状态文字和回执。
+
+首页同框的其他住户用日常站姿。[桌宠小窗](../web/pet.mjs)沿用选定的造型，不跟随首页任务切换表情。
+
+## 直播字幕与预览
+
+在「直播字幕」中选择公开角色。[预览 OBS 字幕页](../web/live.mjs)使用示例台词，三位内置住户展示固定原版立绘，自定义角色显示名字首字。预览不会发布台词或推流。
+
+OBS 浏览器源使用弹窗里的[浏览器源地址](../web/forms.mjs)。点击「发布 20 秒」后，公开画面显示角色名、原版头像或名字首字及手动发布的字幕。到期或读取失败后清屏。预览和公开字幕都不展示本机图片，公开画面也不带预览立绘。
 
 ## 仓库里的图从哪里来
 
-以下文件均在 [web/art](../web/art) 下。每行的头像、表情目录和默认动作一一对应。
+在 [web/art](../web/art) 中，将角色前缀、下表动作后缀和 `.webp` 拼成文件名。`-original-hero` 是首批转码沿用的后缀，三人对应的动作各不相同。例如鲸鱼娘平时用 `deepseek-talk.webp`，开心时用 `deepseek-original-hero.webp`。
 
 | 文件前缀 | [旧头像](../../bridge/web/public/avatars/README.md) | [桌宠目录](../../plugins/desktop-pet/assets/roles) | 说话 | 思考 | 开心 |
 | --- | --- | --- | --- | --- | --- |
@@ -26,8 +40,8 @@
 | `gpt` | `dragon.png` | `longniang/memes` | `-talk` | `-original-hero` | `-happy` |
 | `deepseek` | `whale.png` | `jingyu/memes` | `-talk` | `-think` | `-original-hero` |
 
-- **原版**的 `-original-face.webp` 来自表中旧头像。旧版说明记录了参考 [hunmer/aboutme-pets](https://github.com/hunmer/aboutme-pets#来源与许可)、裁切 `B.png` 和制作圆形头像的过程。表中三种动作来自对应目录的 `说话.png`、`思考.png`、`开心.png`。默认动作复用 `-original-hero.webp`。逐张核对过 3 张头像与 9 张动作图，WebP 解码后的 RGBA 像素与仓库 PNG 一致。
-- **日常表情**的 `-walk.webp` 取自各自目录的 `可爱.png`。三张图的尺寸和透明度通道保留，颜色经过有损压缩。桌宠和日常图的直接来源是 [Bothouse 内置角色](../../plugins/desktop-pet/BOTHOUSE.md)，与按需下载的上游动作包分开。
+- **原版**的 `-original-face.webp` 来自表中旧头像。旧版说明记录了参考 [hunmer/aboutme-pets](https://github.com/hunmer/aboutme-pets#来源与许可)、裁切 `B.png` 和制作圆形头像的过程。表中三种动作来自对应目录的 `说话.png`、`思考.png`、`开心.png`。逐张核对过 3 张头像与 9 张动作图，WebP 解码后的 RGBA 像素与仓库 PNG 一致。
+- **日常站姿**的 `-walk.webp` 取自各自目录的 `可爱.png`。三张图的尺寸和透明度通道保留，颜色经过有损压缩。桌宠和日常图的直接来源是 [Bothouse 内置角色](../../plugins/desktop-pet/BOTHOUSE.md)，与按需下载的上游动作包分开。
 - **奇幻绘本**的 `-hero.webp`、`-face.webp` 及两张主题背景为本轮原型制作的生成图和裁切版本，随提交 `85e2596` 加入。再绘和转码均不能证明已获角色商业使用权。
 
 ## 署名与发布
