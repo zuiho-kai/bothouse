@@ -93,25 +93,38 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   function state(owner, role, view) {
     const profile = profiles.get(owner)
     const roles = home.roles(owner, role != null)
-    const chat = { owner, messages:home.messages(owner,role), alerts:home.alerts(owner), defaultModel:profile.defaultModel || '' }
-    if (view==='pet') return { ...chat, roles:roles.map(({id,name,avatar})=>({id,name,avatar})) }
+    const base = { owner, alerts:home.alerts(owner), defaultModel:profile.defaultModel || '' }
+    const portraits = () => roles.map(({id,name,avatar})=>({id,name,avatar}))
+    if (view==='pet') return { ...base, messages:home.messages(owner,role), roles:portraits() }
     const { channels, channelBindings } = routes.get(owner)
-    const jobs = work.list(owner, 80).filter(j=>!j.source.hive).map(({ source, owner, ...j }) => ({
+    const shell = {
+      ...base, devices:capabilities(profile), hive:hive.snapshot(owner,view),
+      chatModels:[...profile.chatModels.keys()], localAI, tour,
+      channels, channelBindings:view ? channelBindings : undefined,
+      requiresLogin:auth.requiresLogin, stageId:stage.id(owner),
+    }
+    const recent = work.list(owner, 80)
+    if (view==='progress') return {
+      ...shell, roles:portraits(), alerts:base.alerts.map(({id,role,from})=>({id,role,from})),
+      jobs:recent.map(({id,role,title,device,kind,model,revision,status,updatedAt,readyAt,source})=>({
+        id,role,title,device,kind,model,revision,status,updatedAt,readyAt,round:source.round,
+      })),
+      knowledge:{search:knowledge.settings(owner).search},
+      engines:localAI && engines ? {models:engines.list(owner).models.filter(m=>m.local).map(({name})=>({name,local:true}))} : undefined,
+    }
+    const jobs = recent.map(({ source, owner, ...j }) => ({
       ...j, group: source.group?.summaryId, references: source.references, round: source.round, topic: source.topic,
     }))
     return {
-      ...chat, roles, jobs, events: home.events(owner), devices: capabilities(profile),
-      hive:hive.snapshot(owner,view), links:links.list(owner), publicOrigin:config.publicOrigin,
+      ...shell, messages:home.messages(owner,role), roles, jobs, events:home.events(owner),
+      links:links.list(owner), publicOrigin:config.publicOrigin,
       engines:engines?.list(owner),
       town:town.snapshot(owner,home.residents(owner)),
       forum:!view || view==='forum' ? forum.list(owner) : forum.briefs(owner),
-      chatModels: [...profile.chatModels.keys()], localAI, tour,
       documents: library.list(owner),
-      channels, channelBindings: view ? channelBindings : undefined,
       knowledge:knowledge.settings(owner),
       facts: role == null ? Object.fromEntries(roles.map(r => [r.id, memory.list(owner, r.id)]))
         : { [role]: memory.list(owner, role) },
-      requiresLogin: auth.requiresLogin, stageId: stage.id(owner),
     }
   }
 
@@ -202,7 +215,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
       const online = devices.map(d=>Number(d.online)).join('')
       const seen = view==='hive' || view==='links'
         ? devices.map(d=>Math.floor(d.lastSeen/5000)).join('.') : ''
-      const townVersion = town.snapshot(owner,home.residents(owner)).version
+      const townVersion = view==='progress' ? '' : town.snapshot(owner,home.residents(owner)).version
       return '"' + [home.version(owner),queue.cursor(owner),role,view,online,seen,townVersion,
         knowledge.cursor(owner),hive.cursor(owner)].join('-') + '"'
     },

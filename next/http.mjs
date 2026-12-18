@@ -46,7 +46,7 @@ export function createHttp(app, { publicOrigin } = {}) {
           const owner = app.auth.identify(req)
           const params = new URL(req.url, 'http://localhost').searchParams
           const view = params.get('view')
-          if (view && !/^(?:desk|pet|forum|hive|links|group\/[\w.-]{1,256})$/.test(view))
+          if (view && !/^(?:desk|pet|forum|hive|progress|links|group\/[\w.-]{1,256})$/.test(view))
             throw new UserError('未知的视图')
           const role = params.get('role') ?? (view ? app.defaultRole(owner) : null)
           const tag = app.tag(owner, role, view)

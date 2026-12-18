@@ -70,14 +70,8 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       boards.set(owner,board)
     }
     const { agents,devices } = registry.agents(owner)
-    const threads = sessions.list(owner)
-    const byGroup = new Map(threads.map(s=>[s.id,s]))
+    const threads = view==='progress' ? [] : sessions.list(owner)
     const byAgent = new Map(threads.map(s=>[s.agentId,s]))
-    const complete = !view || view==='hive'
-    const selected = board.headers.map((header,i) => {
-      const group = complete || view==='group/'+header.id ? board.all[i] : header
-      return { ...group, ...board.grants.get(header.id), session:byGroup.get(header.id) }
-    })
     // Explicit group assignments take precedence over ordinary work on the
     // same executor. Both lists keep claim order and contain only live jobs.
     const byAssignment = Map.groupBy(work.activity?.(owner) ?? [], job=>job.agent)
@@ -94,6 +88,24 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
         else if (board.waiting.has(agent.id)) agent.status = 'waiting'
       }
     }
+    // The progress page links to details. Never include chat, private sessions,
+    // mirrored assignments or the execution payloads in its polling response.
+    if (view==='progress') return {
+      agents:agents.map(({id,name,device,status})=>({id,name,device,status})),
+      devices:devices.map(({id,name})=>({id,name})),
+      groups:board.all.filter(g=>!g.mirror && g.tasks.length && !sessions.get(owner,g.id))
+        .map(({id,title,paused,tasks})=>({id,title,paused,
+          tasks:tasks.map(({id,title,status,assignee,progress,dependsOn,revision,updatedAt})=>({
+            id,title,status,assignee,progress,dependsOn,revision,updatedAt,
+          })),
+        })),
+    }
+    const byGroup = new Map(threads.map(s=>[s.id,s]))
+    const complete = !view || view==='hive'
+    const selected = board.headers.map((header,i) => {
+      const group = complete || view==='group/'+header.id ? board.all[i] : header
+      return { ...group, ...board.grants.get(header.id), session:byGroup.get(header.id) }
+    })
     const result = {agents,devices,groups:selected,
       sessions:threads,idleMinutes:sessions.options(owner).idleMinutes}
     if (!view) result.events = selected.flatMap(g=>g.messages.map(m=>({...m,groupId:g.id})))
