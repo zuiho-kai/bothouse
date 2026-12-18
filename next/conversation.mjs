@@ -2,6 +2,7 @@ import { field, UserError } from './input.mjs'
 import { pendingFacts, mentionsKey, mentionsValue } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { workCommand } from './work/commands.mjs'
+import { hiveProgress } from './unified-status.mjs'
 import { citations, refersToReply, transforming } from './knowledge/lookup.mjs'
 
 function localFact(fact) {
@@ -64,7 +65,8 @@ export function createConversation({ home, memory, work, lookup, library, forum,
           return answer(routed.reply)
         }
       }
-      const task = workCommand(work, { owner, role, source, text }, now)
+      const assignments = text==='/进度' ? hiveProgress(hive.snapshot(owner,'hive')) : ''
+      const task = workCommand(work, { owner, role, source, text, assignments }, now)
       if (task) return answer(task)
 
       const intent = editFromText(text, () => home.lastKeys(owner, role, { immediate: true }), key=>memory.get(owner,role,key))

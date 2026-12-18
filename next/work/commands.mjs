@@ -8,7 +8,7 @@ export const instructions = [
   '/协作 模型甲+模型乙 任务内容  分头给方案和复核，甲再汇总',
   '提醒我明天上午九点半开例会',
   '/提醒 10分钟 回电话',
-  '/进度  查看任务编号和进展',
+  '/进度  查看蜂巢待决定事项、分工和后台任务编号',
   '/结果 编号  读取最近一次实际回执。只有一项时也可以问“刚才的任务结果是什么？”',
   '/改口 编号 新内容  修改模型任务或提醒，也可写“10分钟后提醒我回电话”',
   '只有一项进行中的委托时，也可以说“刚才的任务改为…”或“取消刚才的任务”',
@@ -25,11 +25,13 @@ export const instructions = [
 ].join('\n')
 
 // Only explicit reminders can create a job without a slash command.
-export function workCommand(work, { owner, role, source, text }, now) {
+export function workCommand(work, { owner, role, source, text, assignments }, now) {
   if (text === '/帮助') return instructions
   const progress = jobs => jobs.map(j => [j.id.slice(0, 8), statusText(j), j.title].join(' · ')).join('\n')
   if (text === '/进度' || /^(任务进度|进度呢|后台怎么样了|刚才的任务怎么样了|任务做完了吗|查一下进度|做完了吗|现在进度如何)[？?]?$/.test(text)) {
-    return progress(work.list(owner, 6)) || '目前没有委托。'
+    const jobs = progress(work.list(owner, 6))
+    if (assignments) return jobs ? assignments + '\n\n后台任务\n' + jobs : assignments
+    return jobs || '目前没有委托。'
   }
   const result = job => ['done', 'failed', 'interrupted'].includes(job.status) ? report(job) : statusText(job)
   if (/^(?:刚才的?)?(?:后台)?(?:任务|委托)的?(?:结果|回执)(?:呢|是什么|出来了吗)?[？?。]?$/u.test(text)) {
