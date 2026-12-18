@@ -43,7 +43,7 @@ async function send(page, text, expected) {
   await editor(page).fill(text)
   await button(page, '发送').click()
   const reply = replies(page).last()
-  await reply.locator('p').filter({ hasText: expected }).waitFor()
+  await reply.locator(':scope > p, .body > p').filter({ hasText: expected }).waitFor()
   return reply
 }
 
