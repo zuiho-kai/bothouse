@@ -21,6 +21,13 @@ const native = [
   ] },
 ]
 
+const isApiModel = config => config.type === 'chat' || config.type === 'anthropic'
+
+function toolSetting(value) {
+  if (typeof value !== 'boolean') throw new UserError('请明确选择是否开启智能接单')
+  return value
+}
+
 function executable(command) {
   const file = process.platform === 'win32' ? command + '.exe' : command
   for (const dir of (process.env.PATH ?? '').split(delimiter)) {
@@ -54,6 +61,8 @@ function settings(body, personal) {
     throw new UserError('共享服务不能使用主机命令、环境变量或自定义地址', 403)
   if (['command','args','cwd','apiKeyEnv','env','path'].some(key => Object.hasOwn(body, key)))
     throw new UserError('请只选择预设的服务和凭据来源')
+  const supportsTools = body.supportsTools === undefined ? false : toolSetting(body.supportsTools)
+  if (cli && supportsTools) throw new UserError('智能接单只支持 API 模型')
   if (cli) return { name: cli.id, provider, auth: 'cli', model: '', baseUrl: '' }
   const model = field(body.model, '模型 ID', 150)
   if (!/^[\w][\w.:/@-]*$/.test(model)) throw new UserError('请填写服务商给出的模型 ID')
@@ -70,7 +79,7 @@ function settings(body, personal) {
   if (body.key && (typeof body.key !== 'string' || auth !== 'session' ||
       [baseUrl, model, name].some(value => value.includes(body.key.trim()))))
     throw new UserError('请仅在临时密钥框内填写密钥')
-  return { name, provider, auth, model, baseUrl }
+  return { name, provider, auth, model, baseUrl, supportsTools }
 }
 
 // Only non-secret connection metadata crosses the SQLite or HTTP boundary.
@@ -83,10 +92,14 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
   }
   discover()
   db.exec('CREATE TABLE IF NOT EXISTS engine_connections (owner TEXT, name TEXT, provider TEXT, model TEXT, baseUrl TEXT, auth TEXT, PRIMARY KEY(owner,name)) STRICT;' +
+    'CREATE TABLE IF NOT EXISTS engine_tools (owner TEXT, name TEXT, preset INTEGER, enabled INTEGER, PRIMARY KEY(owner,name,preset)) STRICT;' +
     'CREATE TABLE IF NOT EXISTS engine_defaults (owner TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT')
   const all = db.prepare('SELECT name,provider,model,baseUrl,auth FROM engine_connections WHERE owner=? ORDER BY rowid')
   const save = db.prepare('INSERT OR REPLACE INTO engine_connections VALUES (?,?,?,?,?,?)')
   const remove = db.prepare('DELETE FROM engine_connections WHERE owner=? AND name=?')
+  const savedTools = db.prepare('SELECT enabled FROM engine_tools WHERE owner=? AND name=? AND preset=?')
+  const saveTools = db.prepare('INSERT OR REPLACE INTO engine_tools VALUES (?,?,?,?)')
+  const removeTools = db.prepare('DELETE FROM engine_tools WHERE owner=? AND name=? AND preset=0')
   const chosen = db.prepare('SELECT name FROM engine_defaults WHERE owner=?')
   const choose = db.prepare('INSERT OR REPLACE INTO engine_defaults VALUES (?,?)')
   const states = new Map()
@@ -101,7 +114,8 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       return { type: 'cli', command, args: cli.args, cwd }
     }
     const vendor = providers.find(v => v.id === row.provider)
-    const config = { type: vendor.id === 'anthropic' ? 'anthropic' : 'chat', baseUrl: row.baseUrl, model: row.model }
+    const config = { type: vendor.id === 'anthropic' ? 'anthropic' : 'chat', baseUrl: row.baseUrl,
+      model: row.model, supportsTools: row.supportsTools }
     if (row.auth === 'env') {
       // A web form cannot redirect a key from the host environment to another endpoint.
       if (!vendor.url && (!process.env.BOTHOUSE_COMPATIBLE_BASE_URL ||
@@ -134,12 +148,20 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
     const custom = new Map()
     const tested = new Set()
     states.set(owner, { profile, initial, custom, tested })
+    for (const [name, config] of initial) {
+      if (!isApiModel(config)) continue
+      const saved = savedTools.get(owner, name, 1)
+      const model = { ...config, supportsTools: saved ? saved.enabled === 1 : config.supportsTools === true }
+      initial.set(name, model)
+      attach(profile, name, model)
+    }
     for (const row of all.all(owner)) {
       if (row.provider === 'disabled') {
         if (initial.has(row.name)) detach(profile, row.name)
         continue
       }
       if (initial.has(row.name)) continue
+      row.supportsTools = savedTools.get(owner, row.name, 0)?.enabled === 1
       try {
         const safe = settings(row, personal)
         const config = configure(safe)
@@ -164,6 +186,7 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       const local = localAI && config.type === 'chat' && ['Qwen-local','MiniCPM-local'].includes(name)
       models.push(describe(name, {
         provider: config.type, model: config.model || '', preset: true, local,
+        supportsTools: isApiModel(config) ? config.supportsTools : undefined,
       }))
     }
     for (const [name, config] of profile.chatModels) {
@@ -191,12 +214,23 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
         throw new UserError('此名称已被占用，请换一个名称或先断开原连接')
       const config = configure(row, body.key)
       save.run(owner, row.name, row.provider, row.model, row.baseUrl, row.auth)
+      if (isApiModel(config)) saveTools.run(owner, row.name, 0, Number(row.supportsTools))
+      else removeTools.run(owner, row.name)
       custom.set(row.name, row)
       attach(profile, row.name, config)
       if (body.makeDefault === true || chosen.get(owner)?.name === row.name) {
         choose.run(owner, row.name)
         profile.defaultModel = row.name
       }
+    } else if (op === 'tools' && profile.chatModels.has(name)) {
+      const config = profile.chatModels.get(name)
+      if (!isApiModel(config)) throw new UserError('智能接单只支持 API 模型')
+      const supportsTools = toolSetting(body.supportsTools)
+      saveTools.run(owner, name, Number(initial.has(name)), Number(supportsTools))
+      const model = { ...config, supportsTools }
+      if (initial.has(name)) initial.set(name, model)
+      else custom.get(name).supportsTools = supportsTools
+      attach(profile, name, model)
     } else if (op === 'default') {
       if (name !== '' && !profile.chatModels.has(name)) throw new UserError('请先连接这个模型')
       choose.run(owner, name)
@@ -204,7 +238,10 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
     } else if (op === 'disconnect' && (custom.has(name) || initial.has(name))) {
       if (chosen.get(owner)?.name === name || profile.defaultModel === name) profile.clearSavedDefault()
       if (initial.has(name)) save.run(owner, name, 'disabled', '', '', '')
-      else remove.run(owner, name)
+      else {
+        remove.run(owner, name)
+        removeTools.run(owner, name)
+      }
       tested.delete(name)
       custom.delete(name)
       detach(profile, name)

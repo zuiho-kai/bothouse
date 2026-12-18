@@ -66,8 +66,10 @@ export function renderEngines(root, { data, act }) {
     : '可在「我的电脑」查看设备状态或解除绑定。'
   const connections = models.length ? section('我的模型', detail) : section('我的模型', hint, 'eng-empty')
   const setup = section('添加 API 模型', '用于对话和后台分工，费用由服务商结算。')
+  const toolHelp = el('p', '开启智能接单后，聊天时会向模型发送工具定义。模型可以提议任务，须由你本人确认后才执行。「直达」跳过智能接单。', 'eng-tools-help')
+  toolHelp.id = 'eng-tools-help'
   left.append(connections)
-  content.append(head, current, status, left, setup)
+  content.append(head, current, toolHelp, status, left, setup)
   page.append(content)
   root.replaceChildren(page)
 
@@ -83,6 +85,7 @@ export function renderEngines(root, { data, act }) {
       const notice = root.querySelector('.eng-status')
       if (notice) notice.textContent = {
         test: '测试通过，模型已返回文本。', connect: '已添加，您可以测试连接或开始聊天。',
+        tools: payload.name + (payload.supportsTools ? ' 已开启智能接单。' : ' 已关闭智能接单。'),
         disconnect: '已断开。', default: '已更新默认对话。', refresh: '已重新检测本机命令。', enable: '已重新启用。',
       }[payload.op]
     } catch (error) {
@@ -105,6 +108,14 @@ export function renderEngines(root, { data, act }) {
     const badge = !active ? issue ? '待连接' : '已断开' : tested ? '测试通过' : name === defaultModel ? '默认' : ''
     const { line, actions } = row(label(item), device ? name + ' · 使用设备上的账号与额度' : issue || desc, badge)
     if (active) {
+      if (typeof item.supportsTools === 'boolean') {
+        const toggle = button('智能接单', () => submit({ op: 'tools', name, supportsTools: !item.supportsTools }), 'eng-tools')
+        toggle.setAttribute('role', 'switch')
+        toggle.setAttribute('aria-label', name + ' 的智能接单')
+        toggle.setAttribute('aria-checked', String(item.supportsTools))
+        toggle.setAttribute('aria-describedby', toolHelp.id)
+        actions.append(toggle)
+      }
       if (name !== defaultModel) actions.append(button('设为默认', () => submit({ op: 'default', name })))
       if (!device) actions.append(button('测试连接', () => submit({ op: 'test', name })))
     } else if (preset) actions.append(button('重新启用', () => submit({ op: 'enable', name })))
@@ -146,11 +157,15 @@ export function renderEngines(root, { data, act }) {
   key.autocomplete = 'new-password'
   key.maxLength = 4096
   const note = el('p', null, 'eng-note')
+  form.append(note)
+  const tools = field(form, '开启智能接单', 'checkbox')
+  tools.parentElement.className = 'eng-check'
+  tools.setAttribute('aria-describedby', toolHelp.id)
+  form.append(el('p', '仅在模型支持工具调用时开启。模型提议的任务需你确认。', 'eng-note'))
   const check = field(form, '连接后设为默认对话', 'checkbox')
   check.parentElement.className = 'eng-check'
   const add = el('button', '添加模型', 'eng-submit')
   add.type = 'submit'
-  form.insertBefore(note, check.parentElement)
   form.append(add)
   setup.append(form)
 
@@ -167,6 +182,7 @@ export function renderEngines(root, { data, act }) {
   function syncVendor() {
     const selected = providers.find(p => p.id === vendor.value)
     const custom = selected.id === 'compatible'
+    tools.checked = false
     url.parentElement.hidden = !custom
     url.required = custom
     url.value = ''
@@ -183,6 +199,7 @@ export function renderEngines(root, { data, act }) {
     syncVendor()
     name.value = item.name
     model.value = item.model
+    tools.checked = item.supportsTools === true
     if (item.provider === 'compatible') url.value = item.baseUrl
     auth.value = item.auth
     syncAuth()
@@ -195,7 +212,7 @@ export function renderEngines(root, { data, act }) {
   form.onsubmit = event => {
     event.preventDefault()
     const payload = { op: 'connect', provider: vendor.value, name: name.value.trim(), model: model.value.trim(),
-      auth: auth.value, makeDefault: check.checked }
+      auth: auth.value, makeDefault: check.checked, supportsTools: tools.checked }
     if (url.required) payload.baseUrl = url.value.trim()
     if (key.required) payload.key = key.value.trim()
     key.value = ''
