@@ -47,7 +47,7 @@ main {
 button, textarea { color:inherit; font:inherit; border:0; background:transparent; padding:0; }
 button { display:inline-flex; align-items:center; justify-content:center; gap:5px; cursor:pointer; touch-action:manipulation; }
 button:disabled { cursor:default; }
-button:focus-visible, #history:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+button:focus-visible, #history:focus-visible, .notice a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 button:enabled:active { opacity:.74; }
 svg { flex:none; width:17px; height:17px; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.7; }
 img { flex:none; object-fit:cover; border-radius:50%; background:var(--light); }
@@ -184,6 +184,13 @@ time { flex:none; font-size:11px; color:var(--muted); font-variant-numeric:tabul
 .notice { border:1px solid var(--line); padding:8px 12px 11px; background:var(--soft); border-radius:var(--radius); }
 .notice .byline strong { color:var(--accent); }
 .notice p { font-size:14px; }
+.notice a {
+  display:inline-flex; align-items:center; gap:5px; margin-top:9px; padding:7px 12px;
+  background:var(--light); color:var(--accent); border-radius:var(--control);
+  font-size:13px; font-weight:600; text-decoration:none;
+}
+.notice a::after { content:"↗" / ""; }
+.notice a:hover { text-decoration:underline; text-underline-offset:3px; }
 #latest { position:absolute; right:16px; bottom:8px; padding:7px 11px; font-size:12px; border-radius:var(--control); color:var(--accent); background:var(--paper); box-shadow:var(--shadow); border:1px solid var(--line); }
 
 form { margin:7px 12px 12px; padding:12px 10px 9px; background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); }

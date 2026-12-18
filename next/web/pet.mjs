@@ -353,7 +353,9 @@ function mount() {
         byline.className = 'byline'
         const label = document.createElement('strong')
         if (message.from === 'notice') {
-          label.textContent = message.channel === 'job' ? '任务通知' : '通知'
+          if (message.task) label.textContent = '任务回执 · v' + message.task.revision
+          else if (message.group) label.textContent = '蜂巢通知'
+          else label.textContent = message.channel === 'job' ? '任务通知' : '通知'
         } else {
           const avatar = document.createElement('img')
           avatar.src = role.avatar
@@ -371,6 +373,17 @@ function mount() {
           byline.append(play)
         }
         item.append(byline, text)
+        if (message.from === 'notice' && (message.task || message.group)) {
+          const link = document.createElement('a')
+          const { task, group } = message
+          link.textContent = task ? '查看当前任务' : '查看协作群'
+          const route = task ? 'jobs/' + encodeURIComponent(task.id) : 'group/' + encodeURIComponent(group)
+          // A receipt may arrive while the conversation lives in the floating about:blank document.
+          link.href = new URL('/#' + route, location.href).href
+          link.target = '_blank'
+          link.rel = 'noopener noreferrer'
+          item.append(link)
+        }
       }
       log.append(item)
       displayed.push(message.id)
