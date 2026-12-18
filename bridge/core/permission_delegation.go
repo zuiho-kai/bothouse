@@ -161,7 +161,7 @@ func platformSelfID(p Platform) string {
 	return watchOwnerID(m.SelfMention())
 }
 
-func (e *Engine) workspacePermissionNoticeOwner(p Platform, msg *Message) (*Engine, Platform, string, bool) {
+func workspacePermissionNoticeOwner(e *Engine, p Platform, msg *Message) (*Engine, Platform, string, bool) {
 	h, plat, ok := workspaceNonOwnerHandoff(e, p, msg.SessionKey, 0)
 	if !ok || (msg.Platform != "" && msg.Platform != plat) {
 		return nil, nil, "", false
@@ -179,7 +179,7 @@ func (e *Engine) workspacePermissionNoticeOwner(p Platform, msg *Message) (*Engi
 	return nil, nil, "", false
 }
 
-func (e *Engine) liveWorkspaceDelegatedPending(workspaceKey, approvalID string) bool {
+func liveWorkspaceDelegatedPending(e *Engine, workspaceKey, approvalID string) bool {
 	e.interactiveMu.Lock()
 	states := make(map[string]*interactiveState, len(e.interactiveStates))
 	for key, state := range e.interactiveStates {
@@ -214,11 +214,11 @@ type workspacePermissionNotice struct {
 // require the request to still be live: an edited or re-delivered copy after completion is
 // still that notice, not an intentional non-owner mention. Liveness is required only before
 // routing it to a delegate.
-func (e *Engine) ownerWorkspacePermissionNotice(p Platform, msg *Message) (*workspacePermissionNotice, bool) {
+func ownerWorkspacePermissionNotice(e *Engine, p Platform, msg *Message) (*workspacePermissionNotice, bool) {
 	if e == nil || p == nil || msg == nil || !msg.FromBot || !msg.Mentioned {
 		return nil, false
 	}
-	owner, ownerPlatform, workspaceKey, ok := e.workspacePermissionNoticeOwner(p, msg)
+	owner, ownerPlatform, workspaceKey, ok := workspacePermissionNoticeOwner(e, p, msg)
 	if !ok {
 		return nil, false
 	}
@@ -238,9 +238,9 @@ func (e *Engine) ownerWorkspacePermissionNotice(p Platform, msg *Message) (*work
 }
 
 // liveWorkspacePermissionNotice is an owner notice whose bound request is still awaiting a decision.
-func (e *Engine) liveWorkspacePermissionNotice(p Platform, msg *Message) (*workspacePermissionNotice, bool) {
-	notice, ok := e.ownerWorkspacePermissionNotice(p, msg)
-	if !ok || !notice.owner.liveWorkspaceDelegatedPending(notice.workspaceKey, notice.approvalID) {
+func liveWorkspacePermissionNotice(e *Engine, p Platform, msg *Message) (*workspacePermissionNotice, bool) {
+	notice, ok := ownerWorkspacePermissionNotice(e, p, msg)
+	if !ok || !liveWorkspaceDelegatedPending(notice.owner, notice.workspaceKey, notice.approvalID) {
 		return nil, false
 	}
 	return notice, true
@@ -248,8 +248,8 @@ func (e *Engine) liveWorkspacePermissionNotice(p Platform, msg *Message) (*works
 
 // delegatedWorkspacePermissionNotice additionally requires this receiver to be an
 // operator-configured delegate on both its own and the owner's platform configuration.
-func (e *Engine) delegatedWorkspacePermissionNotice(p Platform, msg *Message) bool {
-	notice, ok := e.liveWorkspacePermissionNotice(p, msg)
+func delegatedWorkspacePermissionNotice(e *Engine, p Platform, msg *Message) bool {
+	notice, ok := liveWorkspacePermissionNotice(e, p, msg)
 	if !ok {
 		return false
 	}

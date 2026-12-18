@@ -48,7 +48,7 @@ func (e *Engine) addresseeOf(p Platform, msg *Message) Addressee {
 		// In a workspace only the task's owner takes a teammate's call (#2094: a progress post
 		// that quoted @鲸鱼娘 @橘 woke both, and the work was taken from the owner). A live
 		// delegated permission request is the owner's own call to this delegate, not such a call.
-		if e.delegatedWorkspacePermissionNotice(p, msg) {
+		if delegatedWorkspacePermissionNotice(e, p, msg) {
 			return AddrSelf
 		}
 		slog.Info("gate: a teammate's call in a workspace is not this role's task; listening only",
