@@ -222,7 +222,8 @@ test('follow a task through pause, revision, a human decision, delivery and expo
   assert.match(last.job.input.text, /选二等座/)
   const result = '周日 09:30 出发，二等座。'
   last.resolve(result)
-  await row.getByText('已完成').waitFor()
+  await row.getByText('待核实').waitFor()
+  await row.getByText(result, { exact:true }).waitFor()
   assert.match(await board.innerText(), /1 \/ 1/)
   assert.doesNotMatch(await view.innerText(), /Chat Completions|model-QW5h/)
   for (const theme of ['深色模式', '浅色模式']) {
@@ -245,6 +246,40 @@ test('follow a task through pause, revision, a human decision, delivery and expo
   assert.match(await dialog.getByLabel(/来源/).inputValue(), /周末出行.*Ana.*这台电脑.*v\d+/)
 })
 
+test('the board shows actual current receipts from both members before opening details', async t => {
+  const hive = await openHive(t)
+  const { page, view, dialog, run } = hive
+  await createGroup(hive)
+  const rows = [['提取放映时间','周六 19:00'],['提取集合地点','北门大厅']]
+  for (const [i, [title, result]] of rows.entries()) {
+    await button(view, '加一件事').click()
+    await dialog.getByLabel('任务名称').fill(title)
+    await dialog.getByLabel('具体要求').fill('请核对后回复，不要照抄本行')
+    await dialog.getByLabel('执行成员').selectOption({ index: i + 1 })
+    await button(dialog, '创建任务').click()
+    const call = await run(i)
+    call.resolve(result)
+  }
+  const board = view.locator('.g-board')
+  await board.getByText('2 / 2').waitFor()
+  assert.equal(await dialog.count(), 0)
+  assert.doesNotMatch(await board.innerText(), /不要照抄本行|已完成|已通过/)
+  for (const width of [1360, 375, 320]) {
+    await fit(page, view, width)
+    for (const [title, result] of rows) {
+      const row = button(board, title)
+      assert.match(await row.innerText(), /已回执\s*待核实/)
+      const receipt = row.getByText(result, { exact: true })
+      assert.ok(await receipt.evaluate(node => {
+        const area = node.closest('.g-tasks').getBoundingClientRect()
+        const text = node.getBoundingClientRect()
+        return text.top >= area.top && text.bottom <= area.bottom + 1 && node.scrollWidth <= node.clientWidth
+      }), 'receipt should fit on the board at ' + width)
+    }
+    if (process.env.BH_GROUP_SHOTS) await page.screenshot({ path: process.env.BH_GROUP_SHOTS + '/delivery-' + width + '.png' })
+  }
+})
+
 test('a follow-up keeps earlier results and reassignment interrupts the superseded attempt', async t => {
   const hive = await openHive(t)
   const { view, dialog, run } = hive
@@ -256,13 +291,15 @@ test('a follow-up keeps earlier results and reassignment interrupts the supersed
   const row = button(view, '安排接站')
   const first = await run(0)
   first.resolve('在南门见')
-  await row.getByText('已完成').waitFor()
+  await row.getByText('在南门见').waitFor()
   await row.click()
   await button(dialog, '补一句').click()
   await dialog.getByRole('textbox').fill('改成北门')
   await button(dialog, '提交').click()
   const previous = await run(1)
   assert.match(previous.job.input.text, /改成北门/)
+  await row.getByText('在南门见').waitFor({ state: 'hidden' })
+  assert.doesNotMatch(await row.innerText(), /待核实/)
   await row.click()
   await button(dialog, '转派').click()
   await button(dialog, '确认转派').click()
@@ -271,7 +308,8 @@ test('a follow-up keeps earlier results and reassignment interrupts the supersed
   assert.equal(current.job.model, 'Bo')
   assert.match(current.job.input.text, /改成北门/)
   current.resolve('在北门见')
-  await row.getByText('已完成').waitFor()
+  await row.getByText('在北门见').waitFor()
+  assert.doesNotMatch(await row.innerText(), /在南门见/)
   await row.click()
   await dialog.getByText('历史回执 · v1').waitFor()
   await dialog.getByText('在南门见').waitFor()

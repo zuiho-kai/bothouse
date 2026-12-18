@@ -1,11 +1,11 @@
 // The caller owns routing and polling. Keep the editor and both scroll panes mounted.
 const mounted = new WeakMap()
-const states = { open: '待认领', running: '进行中', waiting: '待决定', done: '已完成', failed: '未完成' }
+const states = { open: '待认领', running: '进行中', waiting: '待决定', done: '已回执', failed: '未完成' }
 const modes = { chat: '群聊', review: '交叉复核', proposals: '多方提案', split: '分工协作' }
 const paths = {
   back: 'M20 12H4m7-7-7 7 7 7', add: 'M12 5v14M5 12h14', down: 'm6 9 6 6 6-6',
   close: 'm6 6 12 12M6 18 18 6', send: 'M12 20V4m-7 7 7-7 7 7',
-  pause: 'M8 5v14m8-14v14', resume: 'M6 4v16l13-8z', check: 'm5 12 4 4L19 6',
+  pause: 'M8 5v14m8-14v14', resume: 'M6 4v16l13-8z',
   board: 'M4 4h16v16H4zM9 8v7m6-7v3', right: 'm9 6 6 6-6 6',
   users: 'M13 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M11 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0Zm4-3a3.5 3.5 0 0 1 0 7m2 3a5 5 0 0 1 5 5v1',
   copy: 'M9 9h11v12H9zM5 16H3V3h12v2', reply: 'M10 5 3 11l7 6v-4c6 0 9 1 11 6-1-9-4-11-11-11z',
@@ -451,7 +451,7 @@ function createView(root, groupId) {
   }
   function eventText(m, task) {
     if (!task) return m.text
-    if (m.type === 'deliver') return '完成了「' + task.title + '」'
+    if (m.type === 'deliver') return '完成了「' + task.title + '」的交付 · v' + m.revision
     if (m.type === 'claim') return '认领了「' + task.title + '」'
     if (m.type === 'assign') {
       for (const id of group.members) {
@@ -508,6 +508,7 @@ function createView(root, groupId) {
     if (location.hash !== hash) history.replaceState(history.state, '', hash)
   }
   function badge(task) {
+    if (task.status === 'done') return el('span', 'g-badge g-done', states.done, el('span', '', '待核实'))
     const status = task.status === 'open' && task.assignee ? (group.paused ? '已暂停' : '待开始') : states[task.status]
     return el('span', 'g-badge g-' + task.status, task.status === 'running' && task.progress ? task.progress + '%' : status)
   }
@@ -542,7 +543,7 @@ function createView(root, groupId) {
   function renderBoard() {
     const done = group.tasks.filter(t => t.status === 'done').length
     count.textContent = done + ' / ' + group.tasks.length
-    segments.setAttribute('aria-label', '已完成 ' + done + ' 项，共 ' + group.tasks.length + ' 项')
+    segments.setAttribute('aria-label', '已回执 ' + done + ' 项，共 ' + group.tasks.length + ' 项')
     pending = group.mirror ? [] : group.tasks.filter(t => t.status === 'waiting' || t.status === 'failed')
     attention.hidden = !pending.length
     attention.textContent = '待处理 ' + pending.length
@@ -553,11 +554,17 @@ function createView(root, groupId) {
       segments.append(el('span', 'g-' + task.status))
       const row = el('div', 'g-task')
       const open = button(task.title, () => details(task), 'g-task-open')
-      open.replaceChildren(el('span', 'g-dot g-' + task.status, ...(task.status === 'done' ? [icon('check')] : [])),
+      open.replaceChildren(el('span', 'g-dot g-' + task.status, ...(task.status === 'done' ? [icon('task')] : [])),
         el('span', 'g-grow', el('strong', '', task.title)), badge(task))
       const tool = taskActivity(task)
-      const sub = tool || task.blocker || task.error || task.update || task.detail
-      if (sub) open.querySelector('.g-grow').append(el('small', tool ? 'g-tool' : '', sub))
+      let sub = tool || task.blocker || task.error || task.update || task.detail
+      if (task.status === 'done') {
+        // A late replica may append an older revision after the current receipt.
+        const receipt = task.results.findLast(r => r.revision === task.revision)
+        sub = receipt.text.slice(0, 160)
+        open.querySelector('.g-grow').append(el('small', 'g-result', sub))
+        open.setAttribute('aria-description', '已回执，待核实。' + sub)
+      } else if (sub) open.querySelector('.g-grow').append(el('small', tool ? 'g-tool' : '', sub))
       open.title = [task.title, sub, name(task.assignee)].filter(Boolean).join(' · ')
       const owner = el('span', 'g-owner')
       if (task.assignee) owner.append(face(task.assignee), el('span', '', name(task.assignee)))
