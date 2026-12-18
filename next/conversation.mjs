@@ -3,6 +3,7 @@ import { compactFactHistory, pendingFacts, mentionsKey, mentionsValue } from './
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { progressQuestion, workCommand } from './work/commands.mjs'
 import { receiptContext } from './work/receipt-context.mjs'
+import { townMemory } from './town-memory.mjs'
 import { hiveProgress } from './unified-status.mjs'
 import { citations, meetingFollowUp, quoteConclusion, refersToReply, transforming } from './knowledge/lookup.mjs'
 
@@ -43,7 +44,9 @@ export function createConversation({ home, memory, work, lookup, library, forum,
     const message = home.say(owner, role, 'user', text, { ref: id, channel, context: false })
     if (!message) return ''
     const thread = JSON.stringify([owner, role])
-    const priorTopic = direct || localTopics.has(thread) ? localTopics.get(thread) : home.lastFocus(owner,role,message)
+    const focus = direct ? undefined : localTopics.has(thread) ? localTopics.get(thread) : home.lastFocus(owner,role,message)
+    const priorTown = focus?.kind === 'town' ? focus : undefined
+    const priorTopic = priorTown ? undefined : focus
     localTopics.set(thread, undefined)
     let used = [], trace, group, task, nextTopic
     const answer = (reply, { context = false, sources = [], engine } = {}) => {
@@ -53,8 +56,8 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       })
       if (trace || group || task || engine) evidence.push({trace,group,task,engine})
       if (nextTopic) {
-        const {topic,query,acknowledged} = nextTopic
-        evidence.push({focus:{topic,query,acknowledged}})
+        const {signature,result,...focus} = nextTopic
+        evidence.push({focus})
       }
       localTopics.set(thread, nextTopic)
       home.say(owner, role, 'assistant', reply, { channel, context, evidence, ref: 'reply:' + message })
@@ -104,22 +107,12 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       }
       if (text === '泡一杯' || text === '/泡茶') return answer(tea(owner, role).text)
       if (!rewrite && !meetingFollowUp(text, priorTopic)) {
-        const event = town.speak(owner, home.residents(owner),role,text,id)
+        const event = townMemory({home,town,owner,role,text,id,now,previous:priorTown})
         if (event) {
-          trace = {mode:'town',pieces:[{source:'town',text:event}]}
-          return answer(event)
+          nextTopic = event.focus
+          trace = {mode:'town',pieces:[{source:'town',text:event.reply}]}
+          return answer(event.reply)
         }
-      }
-      const activity = /^最近(?:我们|你们?)?(?:俩)?(?:一起)?(?:[做干]了什么|有(?:哪些|什么)共同记录)[？?]?$/.test(text) || text === '/小屋'
-      if (activity || /^(?:昨天|昨晚)你们?(?:俩)?(?:后来)?(?:一起)?(?:[做干]了什么|干嘛了|在干嘛)[？?]?$/.test(text)) {
-        const day = new Date(now())
-        const before = day.setHours(0,0,0,0)
-        day.setDate(day.getDate()-1)
-        const since = day.setHours(text.startsWith('昨晚') ? 17 : 0)
-        const range = activity ? {} : { since, before }
-        const events = home.eventsFor(owner, role, range)
-          .concat(town.eventsFor(owner,home.residents(owner),role,range)).sort((a,b)=>b.at-a.at).slice(0,3)
-        return answer(events.map(e => new Date(e.at).toLocaleString('zh-CN') + '　' + e.text).join('\n') || '还没有我的活动记录。')
       }
 
       const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
