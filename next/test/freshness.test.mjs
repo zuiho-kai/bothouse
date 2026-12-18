@@ -73,6 +73,23 @@ test('a configured service cannot substitute an unrelated, undated or stale summ
   assert.ok(requests.every(url => url.origin === 'https://search.invalid'))
 })
 
+test('calendar-qualified version questions accept only releases of that project on the requested date', async t => {
+  t.mock.timers.enable({ apis:['Date'], now:new Date(2026, 2, 2, 15).getTime() })
+  const record = { title:'BotKit 2.0', content:'Release notes', url:'https://example.test/release', publishedDate:'2026-03-01' }
+  let results = [record]
+  const { ask, calls, requests } = await house(t, {baseUrl:'https://search.invalid', auto:true}, () => ({results}))
+  const questions = ['昨天 BotKit 发了什么版本？', 'BotKit 昨天发了什么版本？', '昨天 BotKit 发布了哪个版本？',
+    'What version did BotKit release yesterday?']
+  for (const text of questions) assert.match(await ask(text), /BotKit 2\.0/, text)
+  assert.deepEqual(requests.map(url => url.searchParams.get('q')), questions)
+  for (const patch of [{ publishedDate:'2020-03-04' }, { publishedDate:'2026-03-02' }, { publishedDate:null },
+    { title:'Another project 2.0' }]) {
+    results = [{ ...record, ...patch }]
+    assert.match(await ask(questions[0]), /无法核实/)
+  }
+  assert.equal(calls.length, questions.length)
+})
+
 test('the built-in public provider cannot verify new papers and never substitutes an encyclopedia entry', async t => {
   const { ask, auto, calls, requests } = await house(t)
   await auto(true)

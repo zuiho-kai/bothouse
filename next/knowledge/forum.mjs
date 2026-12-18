@@ -100,6 +100,14 @@ export function createForum(db, now = Date.now) {
     WHERE owner=? AND topic_key=? AND superseded_at IS NOT NULL ORDER BY rowid DESC`)
   const byTopic = db.prepare(`SELECT c.text FROM forum_conclusions c JOIN forum_posts p ON c.post_id=p.id
     WHERE c.owner=? AND p.topic_key=? AND instr(forum_normalize(c.text),?)`)
+  // Retired and unconfirmed text is private too. Scan only this owner's
+  // strings and stop at the first match, without assembling complete threads.
+  const privateRows = db.prepare(`
+    SELECT title || char(10) || topic || char(10) || text || char(10) || source AS body
+      FROM forum_posts WHERE owner = ?
+    UNION ALL SELECT text || char(10) || source FROM forum_conclusions WHERE owner = ?
+    UNION ALL SELECT r.text || char(10) || r.source FROM forum_replies r
+      JOIN forum_posts p ON p.id = r.post_id WHERE p.owner = ?`)
   const topicMatch = db.prepare(`
     SELECT topic FROM forum_posts WHERE owner = ? AND instr(?, topic_key) ORDER BY length(topic_key) DESC LIMIT 1
   `)
@@ -228,6 +236,10 @@ export function createForum(db, now = Date.now) {
     },
     matchTopic(owner, normalizedQuery) {
       return topicMatch.get(owner, normalizedQuery)?.topic
+    },
+    containsPrivate(owner, matches) {
+      for (const { body } of privateRows.iterate(owner, owner, owner)) if (matches(body)) return true
+      return false
     },
     // Resolve a place check by intent. Only a named topic can use a bare
     // former value as a field hint, never as evidence for the model.

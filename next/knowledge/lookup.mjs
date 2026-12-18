@@ -1,28 +1,11 @@
 import { field, UserError } from '../input.mjs'
-import { mentionsKey } from './memory.mjs'
+import { mentionsKey, mentionsValue } from './memory.mjs'
 import { createSources, normalize } from './sources.mjs'
 import { recentPaper, releaseQuestion } from './public.mjs'
+import { calendar, changing, compact, datedRelease, offline, privateMatcher, time, wantsSearch, weather } from './search-intent.mjs'
 
-const time = /昨[天日]|前天|今[天日早晚]|明[天日早晚]|后天|周末|上周|本周|下周|最近|近期|实时|当前|现在|目前|最新/
-const weather = /天气|气温|[下降][雨雪]|带雨?伞|台风/
-const changing = /股价|价格|报价|行情|汇率|版本|最新版(?:本)?|新闻|新消息|发布|进展|公告|动态|变动|论文/
-const searchRequest = /^(?:请你?|麻烦你?)?(?:能否|可以|能不能)?(?:帮我|给我)?(?:联网|上网)?(?:(?:搜索|查询)(?:一下)?|[搜查]一?下)\s*/
-const concept = /是什么|什么是|是谁|谁是/
-const news = /消息|资讯/
 function fresh(text) {
-  if (releaseQuestion.test(text)) return true
-  if (recentPaper(text) && /[吗呢?？]$|什么|哪些|哪篇|查询|搜索|[查搜找]一?下|(?:本地|请)[查搜]|请问|帮我|叫啥|\b(?:find|what|latest)\b/i.test(text)) return true
-  if (/\b(?:latest (?:release|version|news)|current (?:price|weather|exchange rate))\b/i.test(text)) return true
-  // A direct request can ask about a stable concept. Keep plain conversation
-  // and requests for local fields on their existing paths.
-  if (searchRequest.test(text) && !fields.test(text) && !replyReference.test(text) &&
-      (concept.test(text) || time.test(text) && news.test(text))) return true
-  if (!time.test(text)) return false
-  const subject = text.match(weather) ?? text.match(changing)
-  if (!subject) return false
-  // Accept a question, a request or a short search phrase, not a personal update.
-  return /[吗呢?？]$|什么|多少|哪些|如何|怎么|是否|会不会|要不要|请问|帮我|查一?下|告诉我/.test(text) ||
-    (text.length <= 32 && text.endsWith(subject[0]) && !/[我你他她，。！]/.test(text))
+  return wantsSearch(text, fields.test(text) || replyReference.test(text))
 }
 const editing = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[把将].*)?(?:翻译|润色|改写|扩写|缩写|改成|转成|转为|转大写|转小写|复述|校对|(?:please\s+)?(?:translate|rewrite|rephrase))(?!群的?(?:进度|进展|状态|结果|怎么样))|[？?，,。]\s*(?:请|帮我)?(?:翻译|改写|润色)/is
 const drafting = /^(?:请你?|麻烦你?)?(?:可以|能不能|能否|能)?(?:帮我|给我)?(?:[给为把将][^。！？\n]{0,96})?(?:写一[句段首篇封]|写个|写作|写进|写入|起草|草拟)(?!群的?(?:进度|进展|状态|结果|怎么样))|^(?:(?:can you|could you)\s+)?(?:please\s+)?(?:write|compose|draft)\b/i
@@ -49,10 +32,10 @@ function followsLocalTopic(text) {
 // date-only metadata as a local calendar date, including across DST changes.
 function datedEvidence(query, items, configured) {
   const paper = recentPaper(query)
-  if (!paper && !releaseQuestion.test(query)) return items
+  if (!paper && !datedRelease(query)) return items
   // The upstream latest-release endpoint is authoritative even for a slow
   // project. A generic web snippet cannot establish that an old tag is latest.
-  if (!paper && !configured && !/最近|近期|刚刚|今天|昨天|昨日|前天|这周|本周|上周|本月|上月|今年/.test(query)) return items
+  if (!paper && !configured && !calendar.test(query) && !/最近|近期|刚刚/.test(query)) return items
   const end = new Date()
   const start = new Date(end.getFullYear(), end.getMonth(), end.getDate())
   const day = /昨天|昨日|\byesterday\b/i.test(query) ? 1 : /前天/.test(query) ? 2 : 0
@@ -76,6 +59,7 @@ function datedEvidence(query, items, configured) {
 
   const words = text => normalize(text).match(/[a-z0-9]+|\p{Script=Han}+/gu) || []
   const subject = query.replace(releaseQuestion, '')
+    .replace(/发(?:布)?了?(?:什么|哪些|哪一?个)?(?:新?版本|版)|版本|\b(?:version|release|did)\b/gi, ' ')
     .replace(/今天|今日|昨天|昨日|前天|最新|最近|近期|刚刚?|本周|这周|上周|本月|上月|今年/g, ' ')
     .replace(/请问|请|帮我|[查搜找]一?下|查询|搜索|关于|发表|发布|公开|的|论文|预印本|叫什么|叫啥|是什么|有哪些|有没有|标题|名字|哪篇|吗|呢/g, ' ')
     .replace(/\b(?:a|the|of|on|about|what|was|is|are|which|find|please|today|yesterday|latest|recent|published|released|papers?|preprints?)\b/gi, ' ')
@@ -127,14 +111,13 @@ function fieldQuestion(text) {
   if (fieldName.test(key)) return key
 }
 
-const offline = /(?:不|别|禁止|勿|无需|拒绝).{0,12}(?:联网|上网|网上|搜索|检索|网搜|外搜|外发|发送|上传|查询)|(?:只|仅|限).{0,5}本地|离线|\b(?:offline|local|locally|do not|don['’]t|without|never)\b/i
 const privateText = /内网|内部|私有|私密|私人|保密|我|住址|手机号|密[钥码]|口令|验证码|凭据|账号|[^\s@]+@[^\s@]+|api[ _-]?key|\b(?:my|our|private|internal|personal|confidential|token|password|secret)\b|\d{7,}|[\r\n，,。；;：:“”"]/i
 
 // Compare both the literal query and the underlying subject + attribute to local
 // agreements. These alternate forms must never become the outbound search text.
 function agreementQuery(query) {
   const plain = normalize(query).split(time).join('').replace(/\b(?:latest|current|today|tomorrow)\b/g, '')
-    .replace(/本月|上月|今年|\byesterday\b/g, '')
+    .replace(/\byesterday\b/g, '')
     .replace(/['’]s\b/g, '').replace(/\s+/g, ' ').replace(/[?.! ]+$/, '')
   const subjectFirst = plain.replace(/\b(price|release|version) (?:of|for) (.+)$/, '$2 $1')
   const alternate = plain.replace(/报价|价格/g, word => word === '报价' ? '价格' : '报价')
@@ -145,16 +128,6 @@ function agreementQuery(query) {
 // A remembered name may have an attribute attached, while a forum name can
 // appear solely in the body of a post. Keep these comparisons local.
 const memoryField = new RegExp('(?:' + changing.source + '|' + fields.source + '|\\b(?:version|release|news|price))$', 'i')
-const attributes = new RegExp([time.source, changing.source, weather.source, concept.source, news.source,
-  '新版|发了什么|有什么|哪些|是多少|怎么样|如何|[吗呢]',
-  '\\b(?:what|is|the|latest|current|version|release|news|price|of|for)\\b'].join('|'))
-function searchSubject(query) {
-  return normalize(query).replace(searchRequest, '').replace(releaseQuestion, '')
-    .replace(/^(?:请问|告诉我|那(?:么)?)/, '').replace(/[?.! ]+$/, '')
-    .replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '')
-    .split(attributes).map(part => part.trim().replace(/^的\s*|\s*的$/g, ''))
-    .find(name => name.length >= 2)
-}
 
 // A private miss never becomes an external query. Public search receives only
 // this turn's query; opting into a configured server does not authorize a public one.
@@ -165,12 +138,19 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
 
   function privateSubject(query, role) {
     if (memory?.recall(owner, role, agreementQuery(query), { limit: 1 }).length) return true
-    if (memory?.list(owner, role).some(({ key }) => {
-      const name = key.replace(memoryField, '').trim().replace(/的$/, '')
-      return name.length >= 2 && mentionsKey(query, name)
+    const text = compact(query)
+    if (memory?.list(owner, role).some(({ key, value, terms }) => {
+      const name = compact(key).replace(memoryField, '').trim().replace(/的$/, '')
+      return name.length >= 2 && mentionsKey(text, name) ||
+        [value, ...terms].some(term => mentionsValue(text, compact(term)))
     })) return true
-    const name = searchSubject(query)
-    return name && forum?.search?.(owner, name).length
+    const matches = privateMatcher(query)
+    if (!matches) return false
+    if (forum?.containsPrivate?.(owner, matches)) return true
+    if (library) for (const doc of library.documents(owner)) {
+      if (matches(doc.topic) || matches(doc.text)) return true
+    }
+    return false
   }
 
   function online(query, signal, raw, role) {
@@ -247,7 +227,7 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       }
     }
     const normalized = normalize(text)
-    const subject = normalized + '\n' + normalized.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '')
+    const subject = normalized + '\n' + compact(text)
     const topic = forum?.matchTopic(owner, subject) ?? library?.matchTopic(owner, subject) ??
       topics.find(name => subject.includes(name))
     if (requestedField) {
