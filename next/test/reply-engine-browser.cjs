@@ -10,7 +10,7 @@ test('each chat reply keeps the engine that answered it, including on narrow scr
   const editor = 'editor-with-a-long-unbroken-model-identifier-2026'
   const remote = device + '/' + editor
   const token = randomUUID()
-  const me = { models: { writer: { model: 'writer' } }, defaultModel: 'writer',
+  const me = { models: { writer: { model: 'writer' }, editor: { model: 'editor' } }, defaultModel: 'writer',
     devices: { [device]: { token, models: [editor] } } }
   const calls = []
   const house = await start({ port: 0, config: { life: false, users: { me } },
@@ -22,8 +22,9 @@ test('each chat reply keeps the engine that answered it, including on narrow scr
   let browser
   t.after(async () => { await browser?.close(); await house.close() })
   browser = await chromium.launch({ channel: 'chrome' })
-  const page = await browser.newPage({ locale: 'zh-CN' })
-  page.setDefaultTimeout(15_000)
+  const context = await browser.newContext({ locale: 'zh-CN' })
+  context.setDefaultTimeout(15_000)
+  const page = await context.newPage()
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   const saved = await page.request.post(house.url + '/api/save-document', {
@@ -76,7 +77,8 @@ test('each chat reply keeps the engine that answered it, including on narrow scr
   await replies.nth(5).waitFor()
   await choice.selectOption('')
   await send('你好')
-  await replies.nth(6).getByText(/本地工具/).waitFor()
+  await replies.nth(6).waitFor()
+  assert.match(await replies.nth(6).innerText(), /本地工具/)
   assert.deepEqual(calls, [['writer', '今天有什么安排？'], ['writer', question]])
 
   async function history() {
@@ -92,6 +94,70 @@ test('each chat reply keeps the engine that answered it, including on narrow scr
   await page.reload()
   await history()
   assert.equal(await choice.inputValue(), 'writer')
+
+  // Changing the account's model list in another tab must not change who
+  // receives a draft, even when the ordinary and direct options share a value.
+  const settings = await context.newPage()
+  settings.on('pageerror', e => errors.push(e.message))
+  await settings.goto(house.url + '/#engines')
+  const row = name => settings.locator('.eng-row').filter({ has: settings.getByText(name, { exact: true }) })
+  const change = async (name, action) => {
+    await row(name).getByRole('button', { name: action, exact: true }).click()
+    await page.bringToFront()
+    await choice.locator('option[value="' + name + '"]').first().waitFor({
+      state: action === '断开' ? 'detached' : 'attached',
+    })
+  }
+  const draft = page.getByLabel('消息', { exact: true })
+  const submit = page.getByRole('button', { name: '发送', exact: true })
+  await choice.selectOption('')
+  await draft.fill('只留在本地的内容')
+  await change('editor', '断开')
+  assert.equal(await choice.inputValue(), '')
+  assert.equal(await draft.inputValue(), '只留在本地的内容')
+  await submit.click()
+  await replies.nth(7).waitFor()
+  assert.match(await replies.nth(7).innerText(), /本地工具/)
+  assert.equal(calls.length, 2)
+
+  await choice.selectOption({ label: 'writer · 直达' })
+  await draft.fill('/进度')
+  await change('editor', '重新启用')
+  assert.equal(await choice.getAttribute('title'), 'writer · 直达')
+  await settings.getByRole('button', { name: '改用本地工具' }).click()
+  await row('writer').getByRole('button', { name: '设为默认' }).waitFor()
+  assert.equal(await settings.locator('#model').inputValue(), '')
+  await row('writer').getByRole('button', { name: '设为默认' }).click()
+  await settings.getByRole('button', { name: '改用本地工具' }).waitFor()
+  assert.equal(await settings.locator('#model').inputValue(), 'writer')
+  await page.bringToFront()
+  await submit.click()
+  await replies.nth(8).getByText('直达', { exact: true }).waitFor()
+  assert.deepEqual(calls.at(-1), ['writer', '/进度'])
+
+  await choice.selectOption('editor')
+  await choice.selectOption('')
+  assert.doesNotMatch(await page.locator('#toast').innerText(), /消耗账号额度/)
+  await choice.selectOption({ label: 'editor · 直达' })
+  await draft.fill('不允许转给其他模型')
+  await page.locator('#settingsButton').click()
+  const panel = page.getByRole('dialog')
+  // The dialog keeps the old list. This index becomes writer · 直达 when
+  // editor disappears, so copying the numeric index could send the draft.
+  await panel.getByLabel('当前页面的聊天模型').selectOption({ label: 'editor' })
+  await change('editor', '断开')
+  assert.equal(await choice.inputValue(), '')
+  assert.match(await page.locator('#toast').innerText(), /本地工具/)
+  await panel.getByRole('button', { name: '完成' }).click()
+  assert.equal(await choice.inputValue(), '')
+  assert.equal(await choice.getAttribute('title'), '本地工具')
+  assert.equal(await draft.inputValue(), '不允许转给其他模型')
+  await submit.click()
+  await replies.nth(9).waitFor()
+  assert.match(await replies.nth(9).innerText(), /本地工具/)
+  assert.equal(calls.length, 3)
+  await settings.close()
+
   const meta = replies.nth(2).locator('.meta')
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 700 })

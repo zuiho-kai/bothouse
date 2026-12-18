@@ -5,7 +5,7 @@ import { createStatePoll } from './state.mjs'
 import { renderChat } from './chat-view.mjs'
 import { ongoing, showTasks } from './work-view.mjs'
 import { documentForm, showLibrary } from './library-view.mjs'
-import { connectionPanel, lightStudio, showSpace } from './space-view.mjs'
+import { connectionPanel, lightStudio, restoreModel, showSpace } from './space-view.mjs'
 import { renderWelcome, renderChatSide } from './welcome.mjs'
 import { renderChannels } from './channels-view.mjs'
 import { setupAppearance } from './appearance.mjs'
@@ -48,6 +48,11 @@ function context() {
 async function mutate(action, payload) {
   const result = await request(action,payload)
   await refresh(true)
+  // Only an explicit default change in this tab may replace its selection.
+  if (action==='engine' && (payload.op==='default' || payload.makeDefault)) {
+    model.value = result.defaultModel
+    model.onchange()
+  }
   return result
 }
 function share({title='',body='',source=''}) {
@@ -194,13 +199,15 @@ function renderRoles() {
   }
 }
 function availableModels() {
+  const previous = model.selectedOptions[0]
   options(model,[['','本地工具'],...state.chatModels.map(m=>[m,m])])
   for (const name of state.chatModels) {
     const entry = new Option(name + ' · 直达', name)
     entry.dataset.direct = 'true'
     model.add(entry)
   }
-  model.value = state.defaultModel
+  if (previous) restoreModel(model,previous)
+  else model.value = state.defaultModel
 }
 function inputState() {
   const direct = model.selectedOptions[0]?.dataset.direct
@@ -424,7 +431,8 @@ model.onchange = () => {
   inputState()
   if (screen==='home') renderWelcome(context())
   if (screen==='chat') $('#subtitle').textContent=model.value || '本地工具'
-  if (model.value) toast(state.engines?.models.some(m=>m.name===model.value && m.local) ? model.value + ' 在本机运行，不使用账号额度。' : '将使用所选模型，可能消耗账号额度。')
+  if (!model.value) toast('已切换到本地工具，不调用聊天模型。')
+  else toast(state.engines?.models.some(m=>m.name===model.value && m.local) ? model.value + ' 在本机运行，不使用账号额度。' : '将使用所选模型，可能消耗账号额度。')
 }
 $('#assign').onclick=()=>createTask()
 $('#attach').onclick=()=>documentForm(context(),null,true)

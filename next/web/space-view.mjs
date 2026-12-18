@@ -183,13 +183,22 @@ export function showSpace(page, ctx) {
   }
 }
 
+// Direct and ordinary modes share the same model value. Their positions can
+// change while the settings dialog is open, including after a disconnection.
+export function restoreModel(model, previous) {
+  const match = [...model.options].find(item =>
+    item.value === previous.value && item.dataset.direct === previous.dataset.direct)
+  model.selectedIndex = match?.index ?? 0
+  if (!match) toast(previous.value + ' 已不可用，已切换到本地工具。')
+}
+
 export function connectionPanel(ctx) {
   const {state,person,model} = ctx
   const box = form('连接与设置','完成',()=>{
-    if (choice && choice.selectedIndex !== model.selectedIndex) {
-      model.selectedIndex = choice.selectedIndex
-      model.onchange()
-    }
+    if (!choice) return
+    const before = model.selectedIndex
+    restoreModel(model, choice.selectedOptions[0])
+    if (before !== model.selectedIndex) model.onchange()
   })
   let choice
   if (state.chatModels.length) {
