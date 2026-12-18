@@ -190,3 +190,30 @@ test('natural creation accepts unquoted titles and an explicit roster without dr
   assert.equal(calls[1].title, '迁移')
   assert.equal(calls[1].mode, 'split')
 })
+
+test('review wording respects explicit devices, duplicate names and missing executors', async () => {
+  const extra = [
+    { id:'desk-code', name:'Codex', model:'desk/codex', device:'desk' },
+    { id:'lab-code', name:'Codex', model:'lab/codex', device:'lab' },
+  ]
+  const {ask,calls} = fixture({
+    agents: [...agents,...extra],
+    devices: [...devices,{id:'lab',name:'书房电脑'},{id:'local',name:'这台电脑'}],
+  })
+  for (const verb of ['独立审一下','审一审','再审核一下','复审一下']) {
+    await ask('让书房电脑上的 Codex 写工具，办公室的 Codex '+verb)
+    assert.deepEqual(calls.at(-1)?.members,['lab-code','desk-code'])
+    assert.equal(calls.at(-1)?.mode,'review')
+  }
+  await ask('让本机的 Codex 起草，Claude 审一下')
+  assert.deepEqual(calls.at(-1).members,['code','writer'])
+  assert.equal(calls.length,5)
+  for (const request of [
+    '让 Codex 写工具，Claude 独立审一下',
+    '让阳台电脑上的 Claude 写工具，书房电脑上的 Codex 复核',
+    '让办公室电脑上的 Claude 写工具，书房电脑上的 Codex 复核',
+    '让unknown/Claude 写工具，书房电脑上的 Codex 复核',
+  ]) assert.match((await ask(request)).reply,/成员|设备/,request)
+  assert.equal(await ask('让办公室的 Codex 写完，Claude 审一下吗？'),null)
+  assert.equal(calls.length,5)
+})

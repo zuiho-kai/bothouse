@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
 import { plan, messagePrompt, taskPrompt, replyTo } from './briefs.mjs'
-import { companion, progressFollowUp } from './companion.mjs'
+import { companion, progressFollowUp, reviewIntent } from './companion.mjs'
 import { createGroups } from './groups.mjs'
 import { createRegistry } from './registry.mjs'
 import { createSessions } from './sessions.mjs'
@@ -346,9 +346,10 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       return dispatchMcp({owner,agent,groups:{...groups,change}},body)
     },
     async speak(owner,role,text,source) {
-      if (!progressFollowUp.test(text) && !/群|蜂巢|成员|设备|伙伴|智能体|进展|谁在|谁有|谁空|卡在|进度|复核|审阅|审查|评审|汇总|方案|分工|分头|传话|说一声|发消息|转告|通知|补一句|告诉|发到|发给|打个招呼|决定|私信|暂停|喊停|继续|恢复|工作目录|文件夹|负责|review/iu.test(text)) return null
+      const entry = reviewIntent.test(text) || /群|蜂巢|成员|设备|伙伴|智能体|汇总|方案|分工|分头|谁在|谁有|谁空|负责/u.test(text)
+      if (!entry && !progressFollowUp.test(text) && !/进展|卡在|进度|传话|说一声|发消息|转告|通知|补一句|告诉|发到|发给|打个招呼|决定|私信|暂停|喊停|继续|恢复|工作目录|文件夹/u.test(text)) return null
       const context = snapshot(owner,'hive')
-      if (!context.groups.length && !/群|蜂巢|成员|设备|复核|审阅|审查|评审|汇总|方案|分工|分头|谁在|谁有|谁空|负责|review/iu.test(text)) return null
+      if (!context.groups.length && !entry) return null
       return companion(text,{ ...context,
         recentGroup(includeReceipt) {
           // The current user message was just saved. A receipt can answer a

@@ -1,6 +1,7 @@
 const state = { idle: '空闲', busy: '忙碌', offline: '离线', waiting: '等待中' }
 const phase = { open: '待接单', running: '执行中', waiting: '待决定', failed: '失败', done: '完成' }
 const modes = { chat: '讨论', review: '编写与独立审阅', proposals: '分别出方案再汇总', split: '分工' }
+export const reviewIntent = /背靠背|审阅|审查|复核|评审|审核|复审|审一[下审]|review/iu
 export const progressFollowUp = /^(?:现在|目前)?(?:(?:进度|进展|结果|卡点|谁负责|卡在哪|汇报一下)(?:呢|如何|怎么样|了)?|有结果了吗|到哪一步了)[。！!？?]*$/u
 const help = '我可以查看蜂巢成员、设备和进度，也能开群、传话、喊停和继续。\n试试“开群，让 Claude Code 写登录页，再让 Codex 审阅”或“给协议群说：先别动接口”。群通知不唤醒成员。暂停后点名传话会继续工作。'
 
@@ -35,33 +36,47 @@ function groupReport(group, name) {
   return lines.join('\n')
 }
 
-// Resolve mentions in the instruction only. A name in quoted message text never adds a recipient.
-function roster(text, agents) {
-  const matches = []
+// Prefer the longest alias at each position ("Claude Code" before "Claude").
+// Repeated names can refer to different computers in the same instruction.
+function roster(text, agents, devices) {
+  const mentions = new Map()
+  const lower = text.toLowerCase()
   for (const agent of agents) {
     for (const alias of names(agent)) {
-      const start = text.toLowerCase().indexOf(alias)
-      if (start < 0) continue
-      const end = start + alias.length
-      if (/^\w/.test(alias) && /\w/.test(text[start - 1] || '')) continue
-      if (/\w$/.test(alias) && /\w/.test(text[end] || '')) continue
-      matches.push({ start, end, agent })
+      for (let start = lower.indexOf(alias); start >= 0; start = lower.indexOf(alias, start + alias.length)) {
+        const end = start + alias.length
+        if (/^\w/.test(alias) && /\w/.test(text[start - 1] || '')) continue
+        if (/\w$/.test(alias) && /\w/.test(text[end] || '')) continue
+        const match = mentions.get(start)
+        if (!match || end > match.end) mentions.set(start, { start, end, candidates:[agent] })
+        else if (end === match.end) match.candidates.push(agent)
+      }
     }
   }
-  matches.sort((a,b) => a.start - b.start || b.end - a.end)
-  const selected = []
-  for (const item of matches) {
-    const previous = selected.at(-1)
-    if (previous && item.start < previous.end) {
-      if (item.start === previous.start && item.end === previous.end && item.agent !== previous.agent) return null
-      continue
-    }
-    selected.push(item)
+  const selected = new Set()
+  let previousEnd = 0
+  for (const { start, end, candidates } of [...mentions.values()].sort((a,b) => a.start-b.start)) {
+    if (start < previousEnd) continue
+    // A qualified mention only selects an executor on the named device, even
+    // when the same model elsewhere would otherwise be the only match.
+    const before = lower.slice(previousEnd,start).trimEnd()
+    const label = before.replace(/(?:上的|上|的|\/)$/u,'').trimEnd().replace(/(?:电脑|设备|机器)$/u,'').trimEnd()
+    const matches = devices.filter(d => {
+      const aliases = [d.id, d.name.replace(/(?:电脑|设备|机器)$/u,'')]
+      if (d.id === 'local') aliases.push('本机','本地')
+      return aliases.some(alias => alias && label.endsWith(alias.toLowerCase()) &&
+        (label.length === alias.length || /(?:安排|[让请用由给叫和与在跟再、，,。；;：:\s])$/u.test(label.slice(0,-alias.length))))
+    })
+    if (matches.length > 1 || (!matches.length && /(?:电脑|设备|机器)(?:上的|上|的)?$|上的$|\/$/u.test(before))) return null
+    const choices = matches.length ? candidates.filter(a => a.device === matches[0].id) : candidates
+    if (choices.length !== 1) return null
+    selected.add(choices[0])
+    previousEnd = end
   }
-  return [...new Set(selected.map(item => item.agent))]
+  return [...selected]
 }
 
-async function create(command, agents, act) {
+async function create(command, agents, devices, act) {
   if (/[？?]|(?:吗|么|行不行)[。！!]?$/u.test(command)) return null
   const folder = command.match(/(?:工作目录|目录|文件夹|在)\s*(?:设为|设置为|是|用|为|[：:])?\s*(?:[“「"]([^”」"]+)[”」"]|((?:[A-Za-z]:[\\/]|\/|~\/|\.\.?\/)[^，,；;\s]+))\s*(?:目录下|文件夹下|下)?/u)
   const workspace = folder?.[1] || folder?.[2] || ''
@@ -72,15 +87,17 @@ async function create(command, agents, act) {
   const after = /(?:叫做?|名为|名字是)$/u.test(start?.[0]) ? rest.split(/[，,。；:：]/u)[0] : ''
   const title = clean(start?.[1]?.replace(/的$/u, '') || after)
   const goal = rest.slice(after.length).replace(/^[，,：:\s]+/, '')
-  const mode = /背靠背|(?:审阅|审查|复核|评审|review)/iu.test(goal) ? 'review'
+  const mode = reviewIntent.test(goal) ? 'review'
     : /(?:分别|各自|独立|各出|各给|并行).*(?:方案|汇总)|方案.*汇总/u.test(goal) ? 'proposals'
     : /分工|分头|各自负责|负责.+负责/u.test(goal) ? 'split' : 'chat'
   if (!start && (mode === 'chat' || !/^(?:让|请|交给|叫|安排|用|由)/u.test(request))) return null
 
-  const explicit = roster(goal, agents)
+  const explicit = roster(goal, agents, devices)
   if (!start && !explicit?.length && explicit !== null) return null
-  const choices = agents.map(a => a.name + ' (' + a.id + ')').join('、')
-  if (!agents.length) return { reply: '还没有可用成员。请先在蜂巢添加成员。' }
+  const member = a => a.name + '（' + (devices.find(d=>d.id === a.device)?.name || a.device) + '）'
+  const choices = agents.filter(a => mode === 'chat' || a.kind !== 'inventory')
+    .map(a => member(a) + ' ' + a.id).join('、')
+  if (!choices) return { reply: '还没有可用成员。请先在蜂巢添加成员。' }
   if (!explicit || (!explicit.length && /^(?:请|让|叫|交给|拉|邀请)|@/u.test(goal)))
     return { reply: '请明确要邀请的成员。可选 ' + choices }
   const members = explicit.length ? explicit : agents.filter(a => a.device === 'local' && a.kind !== 'inventory')
@@ -89,7 +106,7 @@ async function create(command, agents, act) {
   if (title) payload.title = title
   const group = await act(payload)
   return { groupId: group.id, reply: '已建群「' + group.title + '」。' + modes[mode] + ' · ' +
-    members.map(a => a.name).join('、') + (workspace ? '\n工作目录 ' + workspace : '') }
+    members.map(member).join('、') + (workspace ? '\n工作目录 ' + workspace : '') }
 }
 
 export async function companion(text, { groups, agents, devices, act, recentGroup }) {
@@ -113,7 +130,7 @@ export async function companion(text, { groups, agents, devices, act, recentGrou
   }
   if (/^(?:(?:看看|查看|列出|看下)?蜂巢(?:里|中)?的?)?(?:成员|伙伴|智能体|都有谁|有谁)(?:名单|列表|有哪些|都有谁|有谁|在吗)?$/u.test(line)) return { reply: list(agents) }
 
-  const created = await create(command, agents, act)
+  const created = await create(command, agents, devices, act)
   if (created) return created
   const relay = command.match(/^(?:给|跟|对|向|和)(.+?)(?:说一声|说(?!了)|传话|捎句话|补一句|发消息|打个招呼)\s*[，,：:]?\s*([\s\S]*)$/u)
     || command.match(/^(?:传话给|转告|告诉|发给|发到|通知|私信)(.+?)[，,：:]\s*([\s\S]+)$/u)

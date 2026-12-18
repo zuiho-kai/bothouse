@@ -4,10 +4,10 @@ import { start } from '../start.mjs'
 
 // Drive both chat and the group board through the local HTTP service. Only the
 // foreground model and background executors are replaced.
-async function house(t) {
+async function house(t,extra={}) {
   const turns = [], calls = []
   const server = await start({
-    port:0, config:{life:false,users:{me:{models:{Ana:{},Bo:{}},defaultModel:'Ana'}}},
+    port:0, config:{life:false,users:{me:{models:{Ana:{},Bo:{}},defaultModel:'Ana',...extra}}},
     generate(_,input) { turns.push(input.text); return '普通回复 · '+input.text },
     execute(job,_,signal) {
       const {promise,resolve} = Promise.withResolvers()
@@ -29,9 +29,9 @@ async function house(t) {
   const chat = async (text,opts) => (await api('chat',{text,...opts})).reply
   const act = (op,data) => api('hive',{op,...data})
   const agents = (await state()).hive.agents
-  const ana = agents.find(a=>a.name==='Ana').id
+  const ana = agents.find(a=>a.name==='Ana')?.id
   const room = async title => (await state()).hive.groups.find(g=>g.title===title)
-  return {chat,act,ana,turns,calls,room}
+  return {chat,act,ana,turns,calls,room,state,url:server.url}
 }
 
 test('ordinary conversation after a pause keeps short follow-ups out of the hive', async t => {
@@ -60,6 +60,42 @@ test('a personal job takes back progress follow-ups after a group discussion', a
   await chat('/后台 Ana 整理会议资料')
   assert.match(await chat('进度呢？'),/整理会议资料/)
   assert.match(await chat('出行群进度如何？'),/出行/)
+  assert.equal(calls.length,1)
+  assert.equal(turns.length,0)
+})
+
+test('a named computer receives the draft in the documented independent review, with no edit grant', async t => {
+  const token = 'fixture-worker-in-study'
+  const {chat,state,url,turns,calls} = await house(t,{
+    models:{claude:{},codex:{}},defaultModel:'claude',
+    devices:{study:{name:'书房',models:['claude'],token}},
+  })
+  const request = '让书房电脑上的 Claude Code 写个日程导出工具，Codex 独立审一下。等我选导出格式，或者你们做完再叫我。'
+  assert.match(await chat(request),/已建群.*独立审阅.*Claude Code（书房）.*Codex（这台电脑）/s)
+  const {agents,groups} = (await state()).hive
+  assert.equal(groups.length,1)
+  assert.equal(groups[0].goal,request)
+  assert.deepEqual(groups[0].members.map(id=>agents.find(a=>a.id===id).model),['study/claude','codex'])
+  assert.equal(turns.length,0)
+  assert.equal(calls.length,0)
+  const worker = async (op,body={}) => (await fetch(url+'/worker/'+op,{
+    method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),
+  })).json()
+  const {job} = await worker('claim')
+  assert.equal(job.model,'claude')
+  assert.equal(job.input.edit,undefined)
+  assert.equal((await worker('finish',{id:job.id,revision:job.revision,result:'初稿已写'})).accepted,true)
+  await t.waitFor(()=>assert.equal(calls.length,1))
+  assert.equal(calls[0].job.model,'codex')
+  assert.equal(calls[0].job.input.edit,undefined)
+  assert.match(calls[0].job.input.text,/初稿已写/)
+  calls[0].resolve('独立复核完成')
+  await t.waitFor(async()=>{
+    const notices = (await state()).messages.filter(m=>m.from==='notice')
+    assert.equal(notices.length,1)
+    assert.match(notices[0].text,/初稿已写.*独立复核完成/s)
+  })
+  assert.equal((await worker('claim')).job,null)
   assert.equal(calls.length,1)
   assert.equal(turns.length,0)
 })
