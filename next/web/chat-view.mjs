@@ -134,7 +134,8 @@ export function renderChat(ctx, force) {
       engine.title=message.engine
       meta.append(engine)
     }
-    if (channelNames[message.channel]) meta.append(el('span',channelNames[message.channel]))
+    const channel = state.demoChatUrl && message.channel==='onebot' ? '模拟 QQ' : channelNames[message.channel]
+    if (channel) meta.append(el('span',channel))
     meta.append(el('time',time(message.at)))
     const duplicate = button('',()=>copy(message.text),'copy')
     duplicate.append(icon('copy'))

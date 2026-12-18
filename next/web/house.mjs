@@ -343,8 +343,9 @@ async function refresh(force=false,choice) {
     availableModels()
   if (!before) {
     $('#userInitial').textContent = state.owner==='me' ? '我' : state.owner.slice(0,1).toUpperCase()
-    $('#identity').append(el('strong',state.tour?'示例空间':state.owner==='me'?'个人空间':state.owner),el('small','账号与设置'))
-    if (state.tour) $('#toolbar').classList.add('tour')
+    const sample = state.tour || !!state.demoChatUrl
+    $('#identity').append(el('strong',sample?'示例空间':state.owner==='me'?'个人空间':state.owner),el('small','账号与设置'))
+    if (sample) $('#toolbar').classList.add('tour')
     $('#main').hidden = false
     $('#startup').hidden = true
     return openRoute()

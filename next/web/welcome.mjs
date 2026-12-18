@@ -1,5 +1,5 @@
 import { $, button, el } from './forms.mjs'
-import { action, avatar, icon, row, stamp } from './ui.mjs'
+import { action, avatar, icon, row, stamp, time } from './ui.mjs'
 import { channelNames } from './chat-view.mjs'
 import { channelIcon, openDemoChat } from './channels-view.mjs'
 import { caption } from './town-view.mjs'
@@ -35,20 +35,20 @@ function privateChannels({ state, person, navigate }) {
 }
 
 function homeChannels(ctx) {
-  const {state,navigate} = ctx
+  const {state,person,navigate} = ctx
   if (!state.demoChatUrl) return privateChannels(ctx)
   const row=el('div',undefined,'demo-entries')
   const chat=button('',()=>openDemoChat(state.demoChatUrl),'linked')
-  chat.ariaLabel='打开模拟 QQ'
-  chat.append(channelIcon('onebot'),el('span','打开模拟 QQ · Claude'),icon('upRight'))
+  const contact=state.roles.find(r=>r.id==='claude')
+  const label=person.id===contact.id ? '打开模拟 QQ · '+contact.name : '模拟 QQ 只连 '+contact.name
+  chat.append(channelIcon('onebot'),el('span',label),icon('upRight'))
   row.append(chat,action('channels','消息入口',()=>navigate('channels'),'linked'))
   return row
 }
 
-function resume({state,person,navigate,select}) {
+function resume({state,person,navigate,select},resident,last) {
   const group = state.hive.groups.find(g=>!g.mirror && !g.session && g.tasks.some(t=>t.status==='waiting' || t.status==='failed'))
   const task = state.jobs.find(j=>j.status==='running' || j.status==='queued')
-  const last = state.messages.findLast(m=>m.role===person.id)
   const post = state.forum[0]
   if (group) {
     const item = group.tasks.find(t=>t.status==='waiting') || group.tasks.find(t=>t.status==='failed')
@@ -56,6 +56,14 @@ function resume({state,person,navigate,select}) {
   }
   if (task) return row(task.title,task.kind==='reminder' ? stamp(task.readyAt) :
     task.status==='running' ? '正在执行' : '等待设备领取',icon('tasks'),()=>navigate('jobs',task.id))
+  if (last?.trace?.mode==='town' && resident) {
+    const trip = resident.activity
+    const event = state.town.journal.find(e=>e.participants.includes(person.id) && e.at>=last.at &&
+      ['return','reel','home','meet'].includes(e.action))
+    const detail = trip ? '预计 '+time(trip.dueAt)+' 到家' :
+      event ? time(event.at)+' · '+event.text : '查看小镇手记'
+    return row(person.name+' · '+caption(resident),detail,icon('town'),()=>select(person.id,'town'))
+  }
   if (last) return row('继续和 '+person.name+' 聊',stamp(last.at)+' · '+last.text.split('\n')[0],icon('chat'),()=>select(person.id))
   if (post) return row(post.title,post.conclusion?.status==='confirmed' ?
     post.conclusion.text : '查看论坛讨论',icon('forum'),()=>navigate('forum',post.id))
@@ -85,9 +93,8 @@ export function renderWelcome(ctx) {
   $('#today').replaceChildren(icon(hour>=6&&hour<18?'sun':'moon'),now.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'}))
   $('#hello').replaceChildren(greeting+'，我是 ',el('span',person.name))
   $('#hostFace').src = person.avatar
-  $('#hostLine').textContent = bound ? '接着聊 · 来自 '+channelNames[bound.platform] :
-    pose ? note :
-      castMember?.[1] || person.hobby
+  const source = state.demoChatUrl && bound?.platform==='onebot' ? '模拟 QQ' : channelNames[bound?.platform]
+  $('#hostLine').textContent = pose ? note : source ? '接着聊 · 来自 '+source : castMember?.[1] || person.hobby
   $('#meet').onclick = pose ? open : ()=>select(person.id)
   $('#meet').ariaLabel = pose ? note : '继续与'+person.name+'的对话'
   const place = $('#home .visit')
@@ -135,12 +142,12 @@ export function renderWelcome(ctx) {
     $('#deskEntry').append(details)
   }
   const engine = state.engines?.models.find(m=>m.name===model.value)
-  const display = !model.value ? '接入模型，开始自由对话' : engine?.local ?
+  const display = !model.value ? (state.chatModels.length ? '本地工具 · 不调用聊天模型' : '接入模型，开始自由对话') : engine?.local ?
     '角色 '+person.name+' · 由本机 '+model.value+' 回复' :
     engine?.provider==='device' ? '连接的设备回复，可能消耗额度' : '调用此模型可能消耗额度'
   details.title = model.value || '模型与设备'
   details.replaceChildren(icon('layers'),el('span',display),icon('chevron'))
-  const next = resume(ctx)
+  const next = resume(ctx,resident,last)
   $('#continuation').replaceChildren(homeChannels(ctx),...[next].filter(Boolean))
   const roster = $('#companions')
   const members = state.roles.slice(0,4)

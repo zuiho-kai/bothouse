@@ -88,10 +88,11 @@
   .tools #assign span{display:inline;font-size:12px}
 }
 @container(max-width:365px){
-  .tools .model span,.tools #assign svg{display:none}
+  .tools #assign svg{display:none}
   .tools button#assign{padding:8px 4px;white-space:nowrap}
 }
 @container(max-width:285px){
+  .tools .model span{display:none}
   .tools .model{padding-inline:2px}
   .tools button#assign span{font-size:0}
   .tools button#assign span:after{font-size:12px;content:"后台"}

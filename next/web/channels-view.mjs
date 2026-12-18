@@ -113,11 +113,11 @@ export function openDemoChat(url) {
   peer.focus()
 }
 
-function resume(label, role, openChat) {
+function resume(label, role, openChat, demo) {
   const link = button('',()=>openChat(role.id),'channel-chat')
   link.setAttribute('aria-label','在客户端继续与 '+role.name+' 的对话 · '+label)
   link.title='继续与 '+role.name+' 的对话'
-  link.append(avatar(role),el('span',role.name),icon('upRight'))
+  link.append(avatar(role),el('span',demo?'客户端 · '+role.name:role.name),icon('upRight'))
   return link
 }
 
@@ -144,11 +144,11 @@ export function renderChannels(root,{data,selected,openChat,navigate}) {
     const last=messages.findLast(m=>m.role===selected && m.from==='user' && m.channel===platform)
     const bound=members.includes(current)
     let info=web ? '直接聊天或安排后台任务' : entries[platform].hint
-    if (demo) info='和 Claude 聊天，不连接真实 QQ。'
+    if (demo) info='只连 '+members[0].name+'，使用账号默认设置。'
     else if (last && bound) info=(members.length>1 ? current.name+' · ' : '')+stamp(last.at)+' 收到消息'
     name.append(title,el('p',info))
     const links=el('div',undefined,'channel-roles')
-    for (const member of members) links.append(resume(label,member,openChat))
+    for (const member of members) links.append(resume(label,member,openChat,demo))
     if (demo) links.append(action('upRight','打开模拟 QQ',()=>openDemoChat(demo),'channel-demo primary'))
     row.append(channelIcon(platform),name,links)
     if (web) row.append(action('layers','模型与设备',()=>navigate('engines'),'channel-entry'))

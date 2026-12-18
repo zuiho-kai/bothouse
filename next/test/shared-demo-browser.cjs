@@ -29,7 +29,28 @@ async function desk(page, room) {
 }
 
 const button = (root, name) => root.getByRole('button', { name, exact: true })
-const entry = root => button(root, '打开模拟 QQ')
+const entry = root => root.getByRole('button', { name: /^打开模拟 QQ/ })
+
+test('the temporary space and the one supported simulated contact stay clear after switching characters', async t => {
+  const { dualEntry } = await import('../examples/dual-entry.mjs')
+  const room = await dualEntry(() => {})
+  const client = await openClient(t, room)
+  assert.match(await client.locator('#identity').innerText(), /示例空间/)
+  assert.match(await client.locator('.sample-label').innerText(), /清空/)
+  await button(client, '切换到 DeepSeek').click()
+  await client.locator('#hello').filter({ hasText: 'DeepSeek' }).waitFor()
+  const link = button(client, '模拟 QQ 只连 Claude')
+  await link.waitFor()
+  for (const width of [390,320]) {
+    await client.setViewportSize({ width, height: 710 })
+    assert.ok(await link.locator('span').evaluate(s => s.clientWidth >= s.scrollWidth))
+    assert.ok(await client.locator('#toolbar').evaluate(s => s.clientWidth >= s.scrollWidth))
+    assert.ok(await client.locator('#composer .tools').evaluate(s => s.clientWidth >= s.scrollWidth))
+  }
+  await button(client.locator('#home'), '消息入口').click()
+  await button(client, '在客户端继续与 Claude 的对话 · QQ').click()
+  await client.waitForURL('**/#chat/claude')
+})
 
 test('home and channels open the same simulated QQ thread and the same completed inventory', async t => {
   const { dualEntry } = await import('../examples/dual-entry.mjs')
@@ -53,7 +74,7 @@ test('home and channels open the same simulated QQ thread and the same completed
   await client.locator('#roles button[title="Claude"]').click()
   await client.waitForURL(room.url + '/#chat/claude')
   const messages = client.getByRole('log')
-  await messages.locator('article.user').getByText('QQ', { exact: true }).waitFor()
+  await messages.locator('article.user').getByText('模拟 QQ', { exact: true }).waitFor()
   await client.getByRole('textbox', { name: '消息', exact: true }).fill('今晚喝什么？')
   await button(client, '发送').click()
   await messages.locator('article.assistant').nth(1).getByText(/绿茶/).first().waitFor()

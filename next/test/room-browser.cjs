@@ -27,8 +27,25 @@ async function apartment(t) {
     await page.goto(server.url + '/#space')
     await room.waitFor()
   }
-  return { page, room, outside, enter, act, advance:ms=>{ now += ms } }
+  return { page, room, outside, enter, act, url:server.url, advance:ms=>{ now += ms } }
 }
+
+test('coming home replaces an old departure promise on the welcome page', async t=>{
+  const { page, url, advance } = await apartment(t)
+  const reply = await page.request.post(url + '/api/chat', { data:{ role:'gpt', text:'去旅行' } })
+  assert.match((await reply.json()).reply,/三分钟后回来/)
+  await page.goto(url)
+  await page.getByRole('button',{name:'切换到 GPT'}).click()
+  await page.locator('#hello').filter({hasText:'GPT'}).waitFor()
+  const next = page.locator('#continuation .list-row')
+  assert.match(await next.innerText(),/预计.*17:02/)
+  advance(181_000)
+  await next.filter({hasText:'带回了'}).waitFor()
+  assert.doesNotMatch(await next.innerText(),/三分钟后|预计/)
+  assert.match(await page.locator('#home .visit').innerText(),/GPT · 在家/)
+  await next.click()
+  await page.locator('.town-profile h2').getByText('GPT').waitFor()
+})
 
 test('a traveler leaves the apartment, can still chat and returns on the next poll', async t=>{
   const { page, room, outside, enter, act, advance } = await apartment(t)
