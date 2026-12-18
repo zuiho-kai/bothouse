@@ -88,7 +88,7 @@ function mount() {
   const sending = new Set()
   const errors = new Map()
   let requested = new URLSearchParams(location.search).get('role')
-  let pollState = createStatePoll(fetch, 'pet')
+  const pollState = createStatePoll(fetch, 'pet')
   let state
   let role
   let displayed = []
@@ -257,11 +257,11 @@ function mount() {
     if (feedback.textContent !== problem) feedback.textContent = problem
     feedback.hidden = !problem
     if (!voice.disabled) voice.title = voice.ariaPressed === 'true' ? '关闭自动朗读' : '自动朗读新消息'
-    draft.disabled = !role
+    draft.disabled = !role || role.id !== requested
     draft.readOnly = sending.has(role?.id)
     send.disabled = Boolean(connection) || draft.readOnly || !draft.value.trim()
-    tools.hidden = !role || !!draft.value
-    hint.hidden = !role || !draft.value
+    tools.hidden = draft.disabled || !!draft.value
+    hint.hidden = draft.disabled || !draft.value
   }
 
   function resizeDraft() {
@@ -405,14 +405,19 @@ function mount() {
   }
 
   function selectRole(id) {
-    const next = state.roles.find(member => member.id === id)
-    if (!next) return
     showMenu(false)
-    if (next.id === role.id) return
+    if (id === requested) return
+    requested = id
     window.history.replaceState(null, '', '?role=' + encodeURIComponent(id))
-    showRole(next)
-    // The new conversation needs a body even if the server still uses one account-wide ETag.
-    pollState = createStatePoll(fetch, 'pet')
+    const next = state?.roles.find(member => member.id === id)
+    if (next) showRole(next)
+    else {
+      // The main window can add a resident before the pet has seen the new roster.
+      reader.stop()
+      switching = true
+      connection = '正在切换助手…'
+      updateStatus()
+    }
     refresh()
   }
   function resetSession(id) {
@@ -423,14 +428,15 @@ function mount() {
     location.replace('?role=' + encodeURIComponent(id))
   }
   window.addEventListener('message', ({ origin, data, isTrusted }) => {
-    if (!isTrusted || origin !== location.origin || data?.type !== 'bothouse:pet-role' || !state) return
+    if (!isTrusted || origin !== location.origin || data?.type !== 'bothouse:pet-role') return
     // Only the server can establish which account is logged in.
-    if (data.owner !== state.owner) return resetSession(data.role)
+    if (state && data.owner !== state.owner) return resetSession(data.role)
     selectRole(data.role)
   })
 
   function applyState(next) {
-    const selected = next.roles.find(entry => entry.id === (role?.id ?? requested)) || next.roles[0]
+    const selected = next.roles.find(entry => entry.id === requested) || next.roles[0]
+    requested = selected.id
     const incoming = deliveriesFor(state, next, selected.id, switching)
     state = next
     model.textContent = state.defaultModel ? '引擎 · ' + state.defaultModel : '本地工具'
@@ -476,7 +482,7 @@ function mount() {
     clearTimeout(timer)
     let response
     try {
-      response = await pollState(role?.id ?? requested)
+      response = await pollState(requested)
     } catch {
       response = { status: 0 }
     }
@@ -489,7 +495,7 @@ function mount() {
     }
     // A changed account may no longer have the selected custom role.
     if (state && (status === 401 || status === 404 || (data && state.owner !== data.owner))) {
-      return resetSession(role.id)
+      return resetSession(requested)
     }
     timer = setTimeout(refresh, 2000)
     if (status === 304 && state) {
