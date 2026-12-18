@@ -10,19 +10,31 @@ const tools = {
 
 export function createActivity(now) {
   const owners = new Map()
+  const pending = new Map()
   const version = new Map()
   const bump = owner => version.set(owner, (version.get(owner) ?? 0) + 1)
 
-  function claim(job) {
+  function claim(job, recoverPickup) {
     const { owner, id, revision, device, model, kind } = job
     if (owners.get(owner)?.get(id)?.revision === revision) return
     const { agent, group, task } = job.source?.hive ?? {}
     if (!owners.has(owner)) owners.set(owner, new Map())
-    owners.get(owner).set(id, {
+    const entry = {
       id, revision, device, model, kind, agent, group, task,
       tool: tools.claimed[0], mode: 'claimed', startedAt: now(),
-    })
+    }
+    owners.get(owner).set(id,entry)
+    if (!group && !job.source.round) pending.set(entry,{owner,at:recoverPickup?.(job) ?? entry.startedAt})
     bump(owner)
+  }
+  // Changing tools resets the displayed tool clock, never the pickup time.
+  function* longRunning() {
+    const at = now()
+    for (const [entry,claim] of pending) {
+      if (at - claim.at < 60_000) continue
+      pending.delete(entry)
+      yield {owner:claim.owner,...entry}
+    }
   }
   function report(job, code) {
     const entry = owners.get(job.owner)?.get(job.id)
@@ -43,6 +55,7 @@ export function createActivity(now) {
   function end({ owner, id, revision }) {
     const jobs = owners.get(owner)
     if (jobs?.get(id)?.revision !== revision) return
+    pending.delete(jobs.get(id))
     jobs.delete(id)
     if (!jobs.size) owners.delete(owner)
     bump(owner)
@@ -55,6 +68,7 @@ export function createActivity(now) {
   function clear() {
     for (const owner of owners.keys()) bump(owner)
     owners.clear()
+    pending.clear()
   }
-  return { claim, report, end, list, clear, cursor: owner => version.get(owner) ?? 0 }
+  return { claim, report, end, list, clear, longRunning, cursor: owner => version.get(owner) ?? 0 }
 }

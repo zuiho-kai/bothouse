@@ -34,7 +34,7 @@ function authorize(profile, { device, kind, text, action, model = '', readyAt },
   throw new UserError('请选择设备已开放的动作或模型，并检查提醒时间')
 }
 
-export function createWork({ profiles, queue, run, deliver, started, now = Date.now }) {
+export function createWork({ profiles, queue, run, deliver, started, checkHive, now = Date.now }) {
   const active = new Map()
   const activity = createActivity(now)
   const approvals = new WeakMap()
@@ -120,6 +120,23 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
       activity.end(job)
       notify(job)
     }
+    // An expired worker must get an interruption receipt, never a progress update.
+    checkHive?.()
+    for (const {owner,id,tool,mode} of activity.longRunning()) {
+      const job = queue.get(owner,id)
+      if (job.source.group) {
+        const {ids,goal} = job.source.group
+        const parts = ids.map(id=>get(owner,id))
+        const names = parts.filter(p=>p.status==='running').map(p=>p.model)
+        // The first part is the original submission, even after one worker returns.
+        deliver(parts[0],'“' + receiptText(goal,80) + '” · 分工接单已满 1 分钟。' +
+          names.join('、') + ' · 等待回复。','progress')
+        continue
+      }
+      const executor = job.model || job.device
+      const detail = mode==='claimed' ? '' : ' · 最近活动 ' + tool
+      deliver(job,'“' + job.title + '” · ' + executor + ' 接单已满 1 分钟，仍在等待回复。' + detail,'progress')
+    }
     if (now() >= nextCheck) {
       nextCheck = now() + 30_000
       for (const job of queue.unclaimed(60_000)) {
@@ -193,7 +210,7 @@ export function createWork({ profiles, queue, run, deliver, started, now = Date.
       if (accepted) {
         // A paired worker can outlive a hub restart. An accepted heartbeat
         // proves the queue still owns this exact running revision.
-        if (timer) activity.claim(current)
+        if (timer) activity.claim(current,queue.claimedAt)
         if (body.activity) activity.report(current, body.activity)
       }
       return { accepted }

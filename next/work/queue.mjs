@@ -126,6 +126,8 @@ export function createQueue(db, now = Date.now) {
     SELECT seq, jobId, revision, status, at FROM work_events WHERE owner = ? AND seq > ? ORDER BY seq
   `)
   const cursor = db.prepare('SELECT max(seq) AS seq FROM work_events WHERE owner = ?')
+  const pickup = db.prepare('SELECT at FROM work_events WHERE owner=? AND jobId=? AND revision=? ' +
+    "AND status='running' ORDER BY seq DESC LIMIT 1")
   const activeGroup = db.prepare(`SELECT * FROM work_jobs
     WHERE owner=? AND status IN ('queued','running') AND json_extract(source,'$.hive.group')=?`)
 
@@ -166,6 +168,7 @@ export function createQueue(db, now = Date.now) {
     nextReceipt: owner => job(receipt.get(owner)),
     markDelivered: ({ owner, id, revision }) => delivered.run(owner, id, revision),
     claim: (owner, device) => job(claim.get(now(), owner, device, now())),
+    claimedAt: ({owner,id,revision}) => pickup.get(owner,id,revision)?.at,
     heartbeat: (owner, id, revision) => job(heartbeat.get(now(), owner, id, revision)),
     artifact(owner, groupId, taskId, revision) {
       const record = proof.get(owner,groupId,taskId,revision)

@@ -3,6 +3,7 @@ import { field, UserError } from '../input.mjs'
 import { plan, messagePrompt, taskPrompt, replyTo } from './briefs.mjs'
 import { companion, progressFollowUp, receiptNumber, reviewIntent, taskLabel } from './companion.mjs'
 import { createGroups } from './groups.mjs'
+import { createMilestones, handoff } from './milestones.mjs'
 import { createArtifactReviews } from './artifact-reviews.mjs'
 import { createRegistry } from './registry.mjs'
 import { createSessions } from './sessions.mjs'
@@ -45,6 +46,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   const routeIds = db.prepare('SELECT id FROM hive_routes WHERE owner=?')
   const roster = owner => new Map(registry.agents(owner).agents.map(a=>[a.id,a]))
   const reviews = createArtifactReviews(db, work, groups, roster)
+  const milestones = createMilestones({now,report,target,roster})
   const names = registry => new Map([...registry].map(([id,a])=>[id,a.name]))
 
   // Only the owner's board is cached. MCP reads still go through groups.get/list
@@ -142,7 +144,11 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     }
     const added = new Set(addedTasks.all(owner,group.id).map(t=>t.id))
     const planned = group.tasks.filter(t=>!added.has(t.id))
-    if (!planned.every(t=>t.status==='done')) return
+    if (!planned.every(t=>t.status==='done')) {
+      const text = handoff(group,planned,latest,team)
+      if (text) report(owner,group,route,'handoff:'+planned.map(t=>t.revision).join(','),text)
+      return
+    }
     const final = planned.at(-1).id==='summary' ? planned.slice(-1) : planned
     const digest = final.flatMap(task=>task.results.filter(r=>r.revision===task.revision).map(r=>
       taskLabel(task) + ' · ' + (team.get(r.from)?.name ?? r.from) + ' · ' + receiptNumber(r.id) +
@@ -160,6 +166,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const session = sessions.get(owner,group.id)
     if (session && !agents.has(session.agentId)) return sessions.end(owner,group.id)
     if (session && !sent) return
+    milestones.watch(owner,group,route)
     const active = queue.activeGroup(owner,group.id)
     const byTask = new Map(group.tasks.map(t=>[t.id,t]))
     const answered = new Set(group.messages.filter(m=>m.replyTo && m.from!=='user').map(m=>m.replyTo+'|'+m.from))
@@ -316,8 +323,11 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const h = job.source.hive
     if (!h.task) return
     const current = groups.get(job.owner,h.group).tasks.find(t=>t.id===h.task)
-    if (current.status==='open') groups.change(job.owner,{ op:'claim',id:h.group, taskId:h.task,
-      revision:h.revision, requestId:'claim-'+job.id },h.agent)
+    if (current.status==='open') {
+      const group = groups.change(job.owner,{ op:'claim',id:h.group, taskId:h.task,
+        revision:h.revision, requestId:'claim-'+job.id },h.agent)
+      milestones.watch(job.owner,group,destination.get(job.owner,h.group))
+    }
   }
 
   function finish(job, kind) {
@@ -352,7 +362,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   }
 
   return {
-    snapshot, change, finish, started, reconcile, sync:streams.sync, registry,
+    snapshot, change, finish, started, reconcile, checkProgress:milestones.check, sync:streams.sync, registry,
     cursor:owner=>[streams.cursor(owner),sessions.options(owner).revision,registry.cursor(owner),
       Object.keys(profiles.get(owner).devices).map(device=>reviews.ready(owner,device)).join(','),
       work.activityCursor?.(owner) ?? 0].join('.'),

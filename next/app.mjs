@@ -61,7 +61,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   }
 
   const work = createWork({
-    profiles, queue, deliver, now, started:job=>hive.started(job),
+    profiles, queue, deliver, now, started:job=>hive.started(job), checkHive:()=>hive.checkProgress(),
     run: execute ?? (async (...args) => (await import('./work/worker.mjs')).execute(...args)),
   })
   const turns = deviceTurns()
