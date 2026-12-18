@@ -165,6 +165,8 @@ export function createForum(db, now = Date.now) {
     const replies = JSON.parse(row.replies)
     const history = JSON.parse(row.history)
     const conclusion = history.at(-1) ?? null
+    // Let the chat handoff target an explicit field without quoting an old answer.
+    if (conclusion) conclusion.field = labelled(normalize(row.topic), conclusion.text)?.name
     const updatedAt = Math.max(row.createdAt, replies.at(-1)?.createdAt ?? 0,
       conclusion?.status === 'expired' ? conclusion.expiresAt : conclusion?.createdAt ?? 0)
     return { ...row, updatedAt, replies, history, conclusion, revision: conclusion?.revision ?? 0 }

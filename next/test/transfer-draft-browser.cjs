@@ -145,3 +145,48 @@ test('a journal post title leads to the corrected forum entry rather than the re
   assert.deepEqual(sent, [{ role: 'deepseek', text: '/论坛 小镇手记' }])
   assert.deepEqual(calls, [])
 })
+
+test('a topic with several answers brings the selected field, including after correction and expiry', async t => {
+  const { page, seed, nav, editor, inChat, sendOnly, sent, calls } = await setup(t)
+  const topic = '湖畔读书会'
+  async function publish(title, text) {
+    const { id } = await seed('forum', { op: 'post', topic, title, text: '待核实的草案' })
+    await seed('forum', { op: 'confirm', id, text, replace: null })
+    return id
+  }
+  const id = await publish('会场更新', '集合地点是南门。')
+  await seed('forum', { op: 'correct', id, text: '集合地点是北门。' })
+  await publish('时间', '集合时间是上午九点。')
+  await publish('门票', '票价是三十元。')
+  await publish('联系', '联系人是小赵。')
+  const draft = '还没写完的私人草稿'
+  const question = '/论坛 湖畔读书会 集合地点'
+  await editor.fill(draft)
+  async function bring() {
+    await nav('知识论坛')
+    await page.locator('.kf-row').filter({ hasText: '会场更新' }).click()
+    await button(page, '带到聊天').click()
+    await inChat('claude', draft)
+    await sendOnly.waitFor()
+    assert.equal(await page.locator('#handoff p').textContent(), question)
+    await sendOnly.click()
+    await inChat('claude', draft)
+  }
+  await bring()
+  const answers = page.locator('#messages article.assistant')
+  await answers.first().locator('.body > p').filter({ hasText: '集合地点是北门。' }).waitFor()
+  assert.match(await answers.first().innerText(), /论坛 · 湖畔读书会 · v2/)
+  assert.doesNotMatch(await answers.first().innerText(), /南门|九点|三十元|小赵/)
+  await seed('forum', { op: 'expire', id, revision: 2 })
+  await bring()
+  await answers.nth(1).getByText(/已过期/).waitFor()
+  assert.deepEqual(sent, [{ role: 'claude', text: question }, { role: 'claude', text: question }])
+  await publish('行程变更', '风雨无阻。')
+  await nav('知识论坛')
+  await page.locator('.kf-row').filter({ hasText: '行程变更' }).click()
+  await button(page, '按主题查').click()
+  await inChat('claude', draft)
+  await sendOnly.waitFor()
+  assert.equal(await page.locator('#handoff p').textContent(), '/论坛 湖畔读书会')
+  assert.deepEqual(calls, [])
+})

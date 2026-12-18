@@ -33,12 +33,24 @@ test('different answers to the same topic survive replacement, correction, expir
   assert.ok(forum.isCurrent('a', hour))
   const corrected = forum.change('a', { op: 'correct', id: moved, text: '集合地点东门', expiresAt: 1010 })
   assert.equal(corrected.revision, 2)
+  assert.equal(corrected.conclusion.field, '集合地点')
   const reader = reopen()
   assert.deepEqual((await reader.evidence('a', '海风影展 集合地点')).map(hit => hit.text), ['集合地点东门'])
   at(1010)
+  assert.equal(reader.get('a', moved).conclusion.field, '集合地点')
   assert.deepEqual(await reader.evidence('a', '海风影展 集合地点'), [])
   assert.equal(await reader.expiredTopic('a', '海风影展 集合地点'), '海风影展')
   assert.deepEqual(await reader.evidence('a', '海风影展'), [hour])
+})
+
+test('the chat handoff uses only a single explicit field from the current conclusion', t => {
+  const { forum, create, confirm } = setup(t)
+  const id = create('集合地点')
+  assert.equal(confirm(id, '海风影展的集合时间是上午九点。').conclusion.field, '集合时间')
+  for (const text of ['暂时未定。', '集合地点在东门，集合时间是上午九点。']) {
+    const updated = forum.change('a', { op: 'correct', id, text })
+    assert.equal(updated.conclusion.field, undefined)
+  }
 })
 
 test('ambiguous conclusions need an explicit choice to keep both or replace a specific current revision', t => {

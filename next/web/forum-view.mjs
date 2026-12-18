@@ -325,11 +325,14 @@ function detail(view, post, hits) {
   const recipient = el('select')
   recipient.setAttribute('aria-label','提问对象')
   for (const r of residents) recipient.add(new Option(r.name,r.id,false,r.id === view.options.selected))
-  const ask = button('带到聊天',() => {
-    const prompt = post.title.includes(post.topic) && /[?？]$/.test(post.title) ? post.title : '/论坛 '+post.topic
-    view.options.openChat(recipient.value,prompt)
-  },'btn','chat')
-  ask.title = '将问题填入聊天框，由你决定是否发送'
+  const question = post.title.includes(post.topic) && /[?？]$/.test(post.title)
+  const field = post.conclusion?.field
+  const prompt = question ? post.title : ['/论坛', post.topic, field].filter(Boolean).join(' ')
+  const broad = !question && !field && view.posts.some(p =>
+    p.id !== post.id && fold(p.topic) === fold(post.topic) && stateOf(p) === 'confirmed')
+  const ask = button(broad ? '按主题查' : '带到聊天',
+    () => view.options.openChat(recipient.value,prompt),'btn','chat')
+  ask.title = broad ? '带到聊天查询同主题的有效结论，可能包含其他帖子' : '将问题填入聊天框，由你决定是否发送'
   const children = [el('div','line',head,el('div','ask',recipient,ask)),el('h2','title',post.title),conclusionPanel(view,post,hits)]
   const invite = button('邀请角色',() => compose(view,'invite',post),'btn','invite')
   invite.disabled = !residents.length
