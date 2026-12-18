@@ -257,8 +257,7 @@ export function createForum(db, now = Date.now) {
         if (labelled(name, row.text)?.name === '集合地点') return topic
       }
     },
-    // Resolve a place check by intent. Only a named topic can use a bare
-    // former value as a field hint, never as evidence for the model.
+    // A named or immediately preceding topic scopes any proposed value.
     claimField(owner, topic, question) {
       const check = question.match(/^([^,。!?]{1,120}?)(?:[吗呢]\??|\?)$/)
       if (!check) return
@@ -267,17 +266,19 @@ export function createForum(db, now = Date.now) {
         : check[1].replace(/^(?:那(?:么)?)?(?:今天|明天|后天)?(?:我们|咱们)?/, '')
       const named = subject.startsWith(name)
       const rest = named ? subject.slice(name.length).trim().replace(/^的/, '') : subject
-      if (/^(?:我们|咱们)?(?:还?是|是不是|还|确定|约)?在.{1,48}(?:集合|碰头|见面|见)$/.test(rest)) return '集合地点'
+      if (/^(?:我们|咱们)?(?:[还不]?是|是不是|还|确定|约)?在.{1,48}(?:集合|碰头|见面|见)$/.test(rest)) return '集合地点'
       const value = rest.replace(/^(?:还?是)?在/, '').trim()
-      if (!named || !value || fieldPattern.test(value) || /^(?:还?是|是不是|还在)/.test(value)) return
+      if (!value || fieldPattern.test(value) || /^(?:还?是|是不是|还在)/.test(value)) return
       return this.fieldForValue(owner, name, value)
     },
-    // “还是 X 吗？” can identify a field only if its exact value is unambiguous.
+    // A short Chinese place name may omit the rest of the address. It must
+    // identify a single field, and a partial number must never match a port.
     fieldForValue(owner, topic, value) {
       const names = new Set()
       for (const row of byTopic.iterate(owner, topic, value)) {
         const answer = labelled(topic, row.text)
-        if (answer?.value === value) names.add(answer.name)
+        if (answer && (answer.value === value || answer.name.endsWith('地点') &&
+          /^\p{Script=Han}{2,}$/u.test(value) && answer.value.startsWith(value))) names.add(answer.name)
       }
       if (names.size === 1) return names.values().next().value
     },
@@ -285,13 +286,14 @@ export function createForum(db, now = Date.now) {
       return current.get(owner, now(), postId)?.revision === revision
     },
     // Check the same field, not just the topic. Expired text never becomes evidence.
-    async expiredTopic(owner, query) {
-      const [hit] = await lookup(query, expired.all(owner, now()).map(row => document(owner, row, query)))
+    async expiredTopic(owner, query, topic) {
+      const docs = expired.all(owner, now()).filter(row => !topic || normalize(row.topic) === normalize(topic))
+      const [hit] = await lookup(query, docs.map(row => document(owner, row, query)))
       return hit?.id
     },
-    async evidence(owner, query) {
+    async evidence(owner, query, topic) {
       // The search corpus contains no titles, drafts, replies or retired versions.
-      const docs = confirmed.all(owner, now())
+      const docs = confirmed.all(owner, now()).filter(row => !topic || normalize(row.topic) === normalize(topic))
       const hits = await lookup(query, docs.map(row => document(owner, row, query)))
       return hits.map(({ id, line, text, updatedAt }) => {
         const { topic, revision } = docs.find(doc => doc.id === id)

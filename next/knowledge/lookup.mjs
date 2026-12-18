@@ -85,6 +85,7 @@ const fieldName = new RegExp('(?:' + fields.source + ')$', 'i')
 const assertion = new RegExp('^的?\\s*(' + fields.source + ')?\\s*(?:现在|目前|当前)?(?:是不是|还?是|还?在)\\s*([^,。?!]{1,48}?)(?:[吗呢]\\??|\\?)$', 'i')
 const instruction = new RegExp('^的?\\s*(' + fields.source + ')\\s*(?:写|生成|创建|制作|起草|发送|整理)', 'i')
 const question = /[吗呢?？]$|什么|多少|哪|几[点号]|谁|何时|如何|怎么|是否|请问|查[询查下一]|告诉我|核对/
+const localOnly = /^(?:请)?(?:(?:不要?|别|勿|无需)(?:联网|上网)|(?:只|仅)(?:在|查|搜)?本地(?:资料)?)[，,。；;！!]?$/u
 const replyQuestion = new RegExp(
   '^(?:那)?你?(?:' + replyReference.source + ')(?:你|的回答|的回复)?[里中]?(?:说|写|提到|回答)?的?(?:具体)?' +
   '(' + fields.source + ')?[是在]?(?:什么|哪[里儿]?|哪个门|几[点号]|多少|谁|何时)?[呢吗]?[？?]?$', 'i')
@@ -172,11 +173,11 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     if (query.length > 256) throw new UserError('请用 /资料 加上 256 字以内的关键词查询。')
     const raw = !!command
     if (command !== '资料' && forum) {
-      const items = await forum.evidence(owner, query)
+      const items = await forum.evidence(owner, query, topic)
       if (items.length) {
         return { items, raw, label: '论坛已确认结论', focus: focus(topic, query, items) }
       }
-      const expired = await forum.expiredTopic?.(owner, query)
+      const expired = await forum.expiredTopic?.(owner, query, topic)
       if (expired || command === '论坛') return {
         items, raw, label: '论坛已确认结论', expired: !!expired, focus: focus(topic ?? expired, query, items),
       }
@@ -226,7 +227,12 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
         return
       }
     }
-    const normalized = normalize(text)
+    // Keep the search policy attached to the original request. A standalone
+    // offline instruction is not part of a local topic or field.
+    const searchText = text
+    if (offline.test(text)) text = text.split(/(?<=[，,。；;？?！!])/)
+      .filter(part => !localOnly.test(part.trim())).join('').trim().replace(/[，,；;]$/, '') || text
+    const normalized = normalize(text).replace(/(?:,\s*(?:对|是))?[吗吧]\??$/, '?')
     const subject = normalized + '\n' + compact(text)
     const topic = forum?.matchTopic(owner, subject) ?? library?.matchTopic(owner, subject) ??
       topics.find(name => subject.includes(name))
@@ -242,8 +248,9 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     }
     const rest = topic && normalized.startsWith(normalize(topic)) ? normalized.slice(topic.length) : normalized
     const meeting = rest.match(/^(?:那(?:么)?)?(?:我们|咱们)?(在?哪[里儿]?|在何处|几点|什么时候)(?:集合|见面|见|碰头)(?:呢|吗)?\??$/u)
-    if (meeting) {
-      const key = /几点|什么时候/.test(meeting[1]) ? '集合时间' : '集合地点'
+    const implicit = !topic && previous?.query.includes('集合') && /^(?:那)?在哪[里儿]?\??$/.test(rest)
+    if (meeting || implicit) {
+      const key = meeting && /几点|什么时候/.test(meeting[1]) ? '集合时间' : '集合地点'
       const name = topic ?? previous?.topic
       return privateLookup(name ? name + ' ' + key : key, name)
     }
@@ -252,18 +259,22 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     if (venue) return privateLookup(venue + ' 集合地点', venue)
     const claimField = subjectName && forum?.claimField?.(owner, subjectName, normalized)
     if (claimField) return privateLookup(subjectName + ' ' + claimField, subjectName)
+    // A proposed value identifies what the user wants checked. Only the
+    // subject and field may select evidence, including on a short follow-up.
+    if (subjectName) {
+      const check = topic ? rest.trim() : normalized.replace(/^那(?:么)?/, '')
+      const claim = check.match(assertion)
+      if (claim && !fields.test(claim[2])) {
+        const key = claim[1] || forum?.fieldForValue?.(owner, normalize(subjectName), claim[2].trim()) ||
+          (!topic && check.startsWith('还') && previous.query.replace(subjectName, '').match(fields)?.[0])
+        if (key) return privateLookup(subjectName + ' ' + key, subjectName)
+      }
+    }
     if (topic) {
       const name = normalize(topic)
       const request = normalized.match(/^(?:请)?(?:帮我)?(?:按(?:照)?|用|根据)\s*(.+)$/)
       if (request?.[1].startsWith(name) && !/不要|不用|不含|[“「"]/.test(text)) {
         const key = request[1].slice(name.length).trim().match(instruction)?.[1]
-        if (key) return privateLookup(topic + ' ' + key, topic)
-      }
-      // When checking a proposed value, retrieve the field, not evidence that
-      // happens to agree with the proposal. Keep the question intact for the model.
-      const claim = normalized.startsWith(name) && rest.trim().match(assertion)
-      if (claim && !fields.test(claim[2])) {
-        const key = claim[1] || forum?.fieldForValue?.(owner, name, claim[2].trim())
         if (key) return privateLookup(topic + ' ' + key, topic)
       }
       const shortName = normalized.startsWith(name) && text.length <= name.length + 8 && fieldName.test(text)
@@ -287,7 +298,7 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
       const query = /^(?:现在|目前|当前)?$/.test(follow) ? previous.query : previous.topic + ' ' + follow
       return privateLookup(query, previous.topic)
     }
-    if (!fronted && fresh(text)) return online(text, signal, false, role)
+    if (!fronted && fresh(searchText)) return online(searchText, signal, false, role)
     const key = fieldQuestion(text)
     if (key && (knowledge?.directory || forum || library?.list(owner).length)) return privateLookup(key)
   }

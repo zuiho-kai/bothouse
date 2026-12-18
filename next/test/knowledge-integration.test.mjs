@@ -210,6 +210,81 @@ test('confirmed corrections are shared, an expired field cannot silently bring b
   assert.match((await ask('海风影展的集合时间是几点？')).text, /九点/)
 })
 
+async function movedMeeting(t) {
+  const h = await house(t)
+  await h.save()
+  const { id } = await h.forum({ op: 'post', topic: '海风影展', title: '出行', text: '待定' })
+  await h.forum({ op: 'confirm', id, text: '集合地点是东门售票处。' })
+  await h.forum({ op: 'correct', id, text: '集合地点是北门大厅。' })
+  return { ...h, id }
+}
+
+test('a proposed old address never selects the old note, even after expiry', async t => {
+  const { ask, calls, forum, id } = await movedMeeting(t)
+  const checks = ['海风影展的集合地点是东门售票处，对吗？', '海风影展东门？', '海风影展还在东门吗？',
+    '海风影展不是在东门售票处集合吗？', '海风影展还是东门售票处吧？']
+  for (const text of checks) {
+    const reply = await ask(text)
+    assert.match(reply.text, /北门大厅.*\[1\][\s\S]*论坛 · 海风影展 · v2/, text)
+    assert.equal(reply.trace.pieces[0].postId, id)
+    assert.equal(calls.at(-1).at(-1).content, text)
+    assert.doesNotMatch(calls.at(-1)[0].content, /东门|九点/)
+  }
+  await forum({ op: 'expire', id })
+  const count = calls.length
+  for (const text of checks) assert.match((await ask(text)).text, /过期/, text)
+  assert.match((await ask('/资料 海风影展 集合地点')).text, /东门售票处/)
+  assert.equal(calls.length, count)
+  assert.match((await ask('海风影展几点集合？')).text, /九点/)
+})
+
+test('address follow-ups reopen the field instead of replaying a matching personal agreement', async t => {
+  const { ask, calls, forum, id } = await movedMeeting(t)
+  await ask('/记住 海风影展集合地点=东门售票处')
+  const checks = ['还是东门售票处吗？', '那还是东门售票处吗？', '还是东门吗？', '还是西门吗？', '东门售票处？', '在哪？']
+  for (const text of checks) {
+    await ask('海风影展在哪集合？')
+    const reply = await ask(text)
+    assert.match(reply.text, /^集合地点是北门大厅。 \[1\]/, text)
+    assert.equal(reply.trace.pieces[0].revision, 2)
+    assert.doesNotMatch(calls.at(-1)[0].content, /东门|西门|九点/)
+    assert.equal(calls.at(-1).at(-1).content, text)
+  }
+  await forum({ op: 'expire', id })
+  assert.match((await ask('还是东门售票处吗？')).text, /过期/)
+  assert.doesNotMatch((await ask('还是东门售票处吗？', 'claude')).text, /北门|东门|过期/)
+})
+
+test('offline instructions constrain public lookup without becoming local evidence terms', async t => {
+  const { ask, queries, calls } = await movedMeeting(t)
+  for (const text of ['不要联网，海风影展在哪集合？', '只查本地，海风影展还在东门售票处集合吗？',
+    '海风影展在哪集合？别联网', '海风影展集合地点？不要联网', '不联网，海风影展集合地点？']) {
+    assert.match((await ask(text)).text, /北门大厅/, text)
+    assert.equal(calls.at(-1).at(-1).content, text)
+    assert.doesNotMatch(calls.at(-1)[0].content, /东门/)
+  }
+  for (const text of ['不要联网，今天美元汇率是多少？', '今天美元汇率是多少？别联网']) await ask(text)
+  assert.deepEqual(queries, [])
+})
+
+test('a verification stays inside the named topic and explicit field even when old values overlap', async t => {
+  const { ask, calls, forum, id } = await movedMeeting(t)
+  for (const [topic, text] of [['海风影展分会', '集合地点是西门广场。'], ['海风影展', '集合时间是十点。']]) {
+    const post = await forum({ op: 'post', topic, title: '出行', text: '待定' })
+    await forum({ op: 'confirm', id: post.id, text })
+  }
+  assert.match((await ask('海风影展分会的集合地点是东门售票处，对吗？')).text, /西门广场/)
+  const main = await ask('海风影展东门？')
+  assert.deepEqual(main.trace.pieces.map(p => p.postId), [id])
+  assert.doesNotMatch(calls.at(-1)[0].content, /西门广场|十点|东门/)
+  assert.match((await ask('那集合时间还是九点吗？')).text, /十点/)
+  assert.doesNotMatch(calls.at(-1)[0].content, /北门|西门|东门|九点/)
+  await forum({ op: 'expire', id })
+  assert.match((await ask('海风影展东门？')).text, /过期/)
+  assert.match((await ask('海风影展分会在哪集合？')).text, /西门广场/)
+  assert.match((await ask('海风影展几点集合？')).text, /十点/)
+})
+
 test('corrections can omit the original field without sending an obsolete note or swallowing a different field', async t => {
   const { ask, save, forum, calls, queries } = await house(t)
   await save()
