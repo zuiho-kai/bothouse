@@ -13,6 +13,7 @@ import { createWork } from '../work/service.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { access } from '../access.mjs'
 import { createLinks } from '../hive/links.mjs'
+import { listenLocalWeb } from '../start.mjs'
 
 const user = id => ({ webToken: 'test-profile-only-' + id })
 const makeConfig = () => ({ users: { alice: user('alice'), bob: user('bob') } })
@@ -114,9 +115,7 @@ test('isolated CLI pairs, measures latency, inventories its own folder, reopens 
         res.end(JSON.stringify(work.accept(binding, req.url.slice(8), body)))
       } catch (error) { res.writeHead(error.status ?? 500).end() }
     })
-    server.listen(0, '127.0.0.1')
-    await once(server,'listening')
-    const url = 'http://127.0.0.1:' + server.address().port
+    const url = await listenLocalWeb(server,0)
     const launch = (file,...args) => {
       const child = spawn(process.execPath, [join(import.meta.dirname, '..', file),...args], {
         windowsHide:true, cwd:root,
