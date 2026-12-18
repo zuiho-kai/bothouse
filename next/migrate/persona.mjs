@@ -1,20 +1,11 @@
 import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
-import { field } from '../input.mjs'
+import { wizardPersona } from '../web/wizard-persona.mjs'
 
-// The old wizard appends its own instructions after the persona. Everything
-// from the first marker onward stays with the old installation.
 export function personaCard(markdown, name) {
-  const [before, section] = markdown.replace(/\r\n?/g, '\n').split('<!-- conest:', 2)
-  if (!/^(diary|reply-language|team|hooks|tools) -->(\n|$)/.test(section))
-    throw new Error('无法确认旧版向导的人设分界。请在 Next 手动填写角色。')
-  const text = before.trim()
-  const heading = /^# (?:角色：|Character:)[ \t]*([^\n]+)(?:\n|$)/.exec(text)
-  if (!heading && !name) throw new Error('人设没有角色名标题。请用 --name 指定名字。')
-  return {
-    name: field((name ?? heading[1]).trim(), '角色名', 24),
-    description: field(text.slice(heading?.[0].length ?? 0).trim(), '角色设定', 3000),
-  }
+  const card = wizardPersona(markdown, name)
+  if (!card.name) throw new Error('人设没有角色名标题。请用 --name 指定名字。')
+  return card
 }
 
 async function main() {

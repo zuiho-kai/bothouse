@@ -10,6 +10,21 @@ import { compose } from '../app.mjs'
 import { personaCard } from '../migrate/persona.mjs'
 import { readCard } from '../web/card.mjs'
 
+test('the browser reads the same wizard fields as the CLI, leaving an absent name for the form', async () => {
+  const file = markdown => new File([markdown], '个人目录名不作为角色名.MD')
+  for (const marker of ['diary', 'reply-language', 'team', 'hooks', 'tools']) {
+    const body = '喜欢记录会议。\r\n只写结论。\r\n<!-- conest:' + marker + ' -->\r\n旧设置和补充内容'
+    const source = '\uFEFF# 角色：小晴\r\n\r\n' + body
+    assert.deepEqual(await readCard(file(source)), personaCard(source))
+    assert.deepEqual(await readCard(file(body)), { name: '', description: '喜欢记录会议。\n只写结论。' })
+    assert.throws(() => personaCard(body), /--name/)
+  }
+  const unknown = '旧配置\n<!-- conest:unknown -->\n旧规则\n<!-- conest:team -->'
+  await assert.rejects(readCard(file(unknown)), /人设分界/)
+  await assert.rejects(readCard(file('# 角色：晓树\n项目规则')), /人设分界/)
+  await assert.rejects(readCard(file(new Uint8Array([0xff]))), /UTF-8/)
+})
+
 test('wizard Markdown previews locally, imports once and survives reopening for only its new owner', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'Next 人设 '))
   const cli = fileURLToPath(new URL('../migrate/persona.mjs', import.meta.url))
