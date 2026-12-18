@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 )
 
@@ -120,6 +121,144 @@ func (e *Engine) delegatedPermissionPrompt(p Platform, pending *pendingPermissio
 		return prompt
 	}
 	return prompt + "\n\n" + e.i18n.Tf(MsgPermissionDelegationPrompt, approvers, recipient+" /permit "+pending.ApprovalID+" allow", recipient+" /permit "+pending.ApprovalID+" deny")
+}
+
+var workspacePermitCommand = regexp.MustCompile(`\s/permit\s+([0-9a-f]{32})\s+(allow|deny)\b`)
+
+// delegatedPermissionNoticeApprovalID returns the request a delegated permission notice
+// binds when both its exact allow and deny commands appear unquoted. Quoted lines are not
+// instructions: they may be copied task material.
+func delegatedPermissionNoticeApprovalID(content string) string {
+	decisions := map[string]int{}
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), ">") {
+			continue
+		}
+		for _, match := range workspacePermitCommand.FindAllStringSubmatch(line, -1) {
+			if match[2] == "allow" {
+				decisions[match[1]] |= 1
+			} else {
+				decisions[match[1]] |= 2
+			}
+		}
+	}
+	if len(decisions) != 1 {
+		return ""
+	}
+	for id, mask := range decisions {
+		if mask == 3 {
+			return id
+		}
+	}
+	return ""
+}
+
+func platformSelfID(p Platform) string {
+	m, ok := p.(SelfMentioner)
+	if !ok {
+		return ""
+	}
+	return watchOwnerID(m.SelfMention())
+}
+
+func (e *Engine) workspacePermissionNoticeOwner(p Platform, msg *Message) (*Engine, Platform, string, bool) {
+	h, plat, ok := workspaceNonOwnerHandoff(e, p, msg.SessionKey, 0)
+	if !ok || (msg.Platform != "" && msg.Platform != plat) {
+		return nil, nil, "", false
+	}
+	for _, owner := range e.watchEngines() {
+		if owner == nil {
+			continue
+		}
+		op := owner.platformForName(plat)
+		if op == nil || !ownsHandoff(owner, op, plat, h) {
+			continue
+		}
+		return owner, op, teamChatKey(msg.SessionKey), true
+	}
+	return nil, nil, "", false
+}
+
+func (e *Engine) liveWorkspaceDelegatedPending(workspaceKey, approvalID string) bool {
+	e.interactiveMu.Lock()
+	states := make(map[string]*interactiveState, len(e.interactiveStates))
+	for key, state := range e.interactiveStates {
+		states[key] = state
+	}
+	e.interactiveMu.Unlock()
+	for key, state := range states {
+		if state == nil || teamChatKey(key) != workspaceKey {
+			continue
+		}
+		state.mu.Lock()
+		live := !state.stopped && state.pending != nil && state.pending.ApprovalID == approvalID && len(state.pending.Questions) == 0
+		state.mu.Unlock()
+		if live {
+			return true
+		}
+	}
+	return false
+}
+
+// workspacePermissionNotice is the verified owner/workspace/request identity of a
+// delegated-permission notice.
+type workspacePermissionNotice struct {
+	owner           *Engine
+	ownerDelegation PermissionDelegationPlatform
+	workspaceKey    string
+	approvalID      string
+}
+
+// ownerWorkspacePermissionNotice verifies that a workspace mention is the owner bot's
+// delegated-permission notice rather than ordinary teammate chat. It intentionally does not
+// require the request to still be live: an edited or re-delivered copy after completion is
+// still that notice, not an intentional non-owner mention. Liveness is required only before
+// routing it to a delegate.
+func (e *Engine) ownerWorkspacePermissionNotice(p Platform, msg *Message) (*workspacePermissionNotice, bool) {
+	if e == nil || p == nil || msg == nil || !msg.FromBot || !msg.Mentioned {
+		return nil, false
+	}
+	owner, ownerPlatform, workspaceKey, ok := e.workspacePermissionNoticeOwner(p, msg)
+	if !ok {
+		return nil, false
+	}
+	ownerID := platformSelfID(ownerPlatform)
+	if ownerID == "" || ownerID != watchOwnerID(msg.UserID) {
+		return nil, false
+	}
+	ownerDelegation, ok := ownerPlatform.(PermissionDelegationPlatform)
+	if !ok {
+		return nil, false
+	}
+	approvalID := delegatedPermissionNoticeApprovalID(msg.Content)
+	if approvalID == "" {
+		return nil, false
+	}
+	return &workspacePermissionNotice{owner: owner, ownerDelegation: ownerDelegation, workspaceKey: workspaceKey, approvalID: approvalID}, true
+}
+
+// liveWorkspacePermissionNotice is an owner notice whose bound request is still awaiting a decision.
+func (e *Engine) liveWorkspacePermissionNotice(p Platform, msg *Message) (*workspacePermissionNotice, bool) {
+	notice, ok := e.ownerWorkspacePermissionNotice(p, msg)
+	if !ok || !notice.owner.liveWorkspaceDelegatedPending(notice.workspaceKey, notice.approvalID) {
+		return nil, false
+	}
+	return notice, true
+}
+
+// delegatedWorkspacePermissionNotice additionally requires this receiver to be an
+// operator-configured delegate on both its own and the owner's platform configuration.
+func (e *Engine) delegatedWorkspacePermissionNotice(p Platform, msg *Message) bool {
+	notice, ok := e.liveWorkspacePermissionNotice(p, msg)
+	if !ok {
+		return false
+	}
+	receiverDelegation, ok := p.(PermissionDelegationPlatform)
+	if !ok || !receiverDelegation.IsPermissionDelegate() {
+		return false
+	}
+	selfID := platformSelfID(p)
+	return selfID != "" && notice.ownerDelegation.CanApprovePermission(selfID)
 }
 
 func (e *Engine) handleDelegatedPermission(p Platform, msg *Message, state *interactiveState, pending *pendingPermission, content string) bool {
