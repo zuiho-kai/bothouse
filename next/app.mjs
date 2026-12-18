@@ -77,8 +77,8 @@ export async function compose(db, config = {}, {
   const generateReply = (model,input) => model.type==='device' ? turns.generate(model,input) : runModel(model,input)
   const hive = createHive(db,{profiles,home,work,queue,links,notify,now})
   const knowledge = createKnowledge(db,{profiles,home,work,town,memory,generate:generateReply,fetchImpl,now})
-  const {library,forum,lookup} = knowledge
-  const conversation = createConversation({home,memory,work,now,library,forum,lookup,town,hive,generate:generateReply})
+  const {library,forum,answerLookup} = knowledge
+  const conversation = createConversation({home,memory,work,now,answerLookup,town,hive,generate:generateReply})
   function chat(owner, body, source, id, signal) {
     const profile = profiles.get(owner)
     const name = body.model ?? profile.defaultModel

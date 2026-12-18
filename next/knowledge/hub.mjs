@@ -1,5 +1,6 @@
 import { createLibrary } from './library.mjs'
 import { createForum } from './forum.mjs'
+import { createAnswer } from './answer.mjs'
 import { createLookup } from './lookup.mjs'
 import { createPublicSearch, publicSearchInfo } from './public.mjs'
 import { createExplore } from './explore.mjs'
@@ -41,7 +42,7 @@ export function createKnowledge(db, { now, profiles, home, work, memory, town, f
 
   return {
     library,forum,explore,
-    lookup:(owner,...args)=>lookups.get(owner)(...args),
+    answerLookup:createAnswer({lookups,forum,library,memory,version:home.version,generate}),
     cursor:owner=>expired.get(owner,now()).n,
     settings(owner) {
       const {knowledge,search} = profiles.get(owner)

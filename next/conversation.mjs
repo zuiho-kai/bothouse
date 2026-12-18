@@ -1,17 +1,14 @@
 import { field, UserError } from './input.mjs'
-import { compactFactHistory, pendingFacts, mentionsKey, mentionsValue } from './knowledge/memory.mjs'
+import { compactFactHistory, pendingFacts } from './knowledge/memory.mjs'
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { progressQuestion, workCommand } from './work/commands.mjs'
 import { receiptContext } from './work/receipt-context.mjs'
 import { townMemory } from './town-memory.mjs'
 import { hiveProgress } from './unified-status.mjs'
-import { citations, meetingFollowUp, quoteConclusion, refersToReply, transforming } from './knowledge/lookup.mjs'
+import { localFact } from './knowledge/answer.mjs'
+import { meetingFollowUp, refersToReply, transforming } from './knowledge/lookup.mjs'
 
-function localFact(fact) {
-  return { source:'fact', fact:fact.key, version:fact.version, sent:false, reused:false }
-}
-
-export function createConversation({ home, memory, work, lookup, library, forum, town, hive, generate, now = Date.now }) {
+export function createConversation({ home, memory, work, answerLookup, town, hive, generate, now = Date.now }) {
   const localTopics = new Map()
   function remember(owner, role, input, source) {
     home.role(owner, role)
@@ -54,7 +51,7 @@ export function createConversation({ home, memory, work, lookup, library, forum,
       sources.forEach(({ id, line, updatedAt, source }, index) => {
         if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
       })
-      if (trace || group || task || engine) evidence.push({trace,group,task,engine})
+      if (trace || group || task || engine) evidence.push({trace,group,task,engine:trace ? undefined : engine})
       if (nextTopic) {
         const {signature,result,...focus} = nextTopic
         evidence.push({focus})
@@ -117,49 +114,14 @@ export function createConversation({ home, memory, work, lookup, library, forum,
 
       const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
       const drink = drinkQuestion(text, now)
-      const snapshot = home.version(owner)
-      const search = !followUp && !drink && await lookup(owner, text, signal, priorTopic, role)
-      if (search) {
-        const { items, raw, label, focus } = search
-        // Each current-state answer uses one fresh snapshot. Never replay a stale
-        // snippet through conversation history or promote it to a lasting fact.
-        // A short confirmed fact is already an answer. Rewording it can turn a
-        // correction into a bare citation or an invented date. Keep generation
-        // for requests that actually need writing, interpretation or formatting.
-        const quote = !raw && !rewrite && quoteConclusion(text, items)
-        const sent = items.length > 0 && !raw && !quote && !!model
-        const signature = focus && sent && JSON.stringify([engine, persona, text, items])
-        const reuse = signature && priorTopic?.signature===signature
-        let result
-        if (!items.length) result = search.expired ? '这条论坛结论已过期，请重新核实。'
-          : label + '中没有匹配内容，我暂时无法核实。'
-        else if (quote) result = items[0].text + ' [1]'
-        else if (!sent) result = items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
-        else result = reuse ? priorTopic.result : await generate(model, { text, persona, sources: items, signal })
-        // A confirmation can supersede an in-flight answer without changing the source file.
-        if (focus && sent && items[0].source !== 'forum' && home.version(owner) !== snapshot &&
-            (await forum.evidence(owner, focus.query)).length)
-          return answer('论坛刚确认了新的结论。我已丢弃旧回答，请重新查询。')
-        if (items.some(item=>item.source==='library' && !library.isCurrent(owner,item)))
-          return answer('刚才查到的资料已更新或移除。我已丢弃旧回答，请重新查询。')
-        if (items.some(item=>item.source==='forum' && !forum.isCurrent(owner,item)))
-          return answer('刚才引用的论坛结论已更新或过期。我已丢弃旧回答，请重新查询。')
-        nextTopic = signature ? {...focus,signature,result} : focus
-        trace = {label,mode:!items.length?'miss':reuse?'reuse':sent?'model':'local',engine:sent && !reuse?engine:undefined,
-          pieces:items.map((item,i)=>({...item,index:i,sent:!!(sent && !reuse),
-            cited:!!(sent && result.includes('['+(i+1)+']'))}))}
-        // A generic fact such as “集合地点” does not belong to every event.
-        // Show only agreements about this topic, and only on the client.
-        if (focus && !raw && !rewrite) {
-          used = memory.recall(owner,role,focus.query)
-            .filter(f=>mentionsKey(f.key,focus.topic) && mentionsKey(focus.query,f.key) &&
-              (!items.length || !items.every(item=>mentionsValue(item.text,f.value))))
-          trace.pieces.push(...used.map(localFact))
+      if (!followUp && !drink) {
+        const match = await answerLookup({owner,role,text,signal,priorTopic,model,engine,persona,rewrite})
+        if (match) {
+          trace = match.trace
+          used = match.used ?? []
+          nextTopic = match.nextTopic
+          return answer(match.reply, {sources:match.sources})
         }
-        const extra = used.length ? '\n\n另有个人约定，请对照核实。\n' +
-          used.map(f=>f.key + ' · ' + f.value + '（v' + f.version + '）').join('\n') : ''
-        const references = items.length ? '\n\n' + label + '\n' + citations(items) : ''
-        return answer(result + extra + references, { sources: items })
       }
 
       // One short acknowledgement may separate a question and its follow-up.
