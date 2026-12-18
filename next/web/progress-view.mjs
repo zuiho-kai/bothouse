@@ -81,7 +81,9 @@ export function renderProgress(host,state,navigate) {
       const copy = el('span',undefined,'progress-body')
       const revision = item.revision>1 ? ' · v'+item.revision : ''
       const time = stamp(status==='reminder'?item.readyAt:item.updatedAt)
-      copy.append(el('strong',item.title),el('small',label+revision+' · '+time))
+      copy.append(el('strong',item.title))
+      if (status==='done' && item.preview) copy.append(el('span',item.preview,'progress-preview'))
+      copy.append(el('small',label+revision+' · '+time))
       const amount = status==='running' && item.progress>0 ? ' '+item.progress+'%' : ''
       const mark = el('span',text+amount,'progress-state')
       line.dataset.group = index
