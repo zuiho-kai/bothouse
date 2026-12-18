@@ -170,13 +170,29 @@ test('if a send fails after leaving Claude, its unsent draft returns only to Cla
   await ready('gpt', '与前一条无关')
 })
 
-test('a late forum handoff cannot append a question to another role’s draft', async t => {
-  const { page, editor, role, ready, calls } = await setup(t)
+async function openQuestion(page) {
   const post = await page.request.post(new URL('/api/forum', page.url()).href, { data:{
     op:'post', topic:'夏日庆典', title:'夏日庆典几点集合？', text:'需要确认出发时间。',
   } })
   assert.ok(post.ok())
   await page.click('#navigation a[href="#forum"]')
+  await page.getByLabel('提问对象').waitFor()
+}
+
+test('a forum handoff to the current role appends the question to the draft without sending', async t => {
+  const { page, editor, ready, calls } = await setup(t)
+  await editor.fill('想先问一句')
+  await openQuestion(page)
+  assert.equal(await page.getByLabel('提问对象').inputValue(), 'claude')
+  await page.getByRole('button', { name:'带到聊天', exact:true }).click()
+  await page.locator('#messages').waitFor()
+  await ready('claude', '想先问一句\n夏日庆典几点集合？')
+  assert.equal(calls.length, 0)
+})
+
+test('a late forum handoff cannot append a question to another role’s draft', async t => {
+  const { page, editor, role, ready, calls } = await setup(t)
+  await openQuestion(page)
   await page.getByLabel('提问对象').selectOption('gpt')
   const release = await hold(page, gptState)
   const loading = page.waitForRequest(req => gptState(new URL(req.url())))
