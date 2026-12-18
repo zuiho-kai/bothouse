@@ -79,7 +79,8 @@ function sources(message,ctx) {
 function messageBody(message, context) {
   const body = el('div',undefined,'body')
   const text = el('p',message.text)
-  const {mode,questionId} = message.trace || {}
+  const {mode,questionId,code} = message.trace || {}
+  const decision = message.from==='assistant' && ['proposal','resolved','expired'].includes(mode)
   if (mode==='no-model' || mode==='unassigned') {
     const actions = el('div',undefined,'resume-chat')
     const question = context.state.messages.find(m=>m.id===questionId && m.role===message.role && m.from==='user')
@@ -92,7 +93,7 @@ function messageBody(message, context) {
     return body
   }
   const split = message.text.lastIndexOf('\n\n本地资料\n')
-  if (message.from === 'assistant' && split > 0) {
+  if (!decision && message.from === 'assistant' && split > 0) {
     text.textContent = message.text.slice(0,split)
     body.append(text)
     for (const [i,ref] of message.text.slice(split).trim().split('\n').slice(1).entries()) {
@@ -106,7 +107,7 @@ function messageBody(message, context) {
     if (message.trace) body.append(sources(message,context))
     return body
   }
-  if (message.from === 'assistant' && message.text.includes('\n搜索摘要\n')) {
+  if (!decision && message.from === 'assistant' && message.text.includes('\n搜索摘要\n')) {
     text.replaceChildren(...message.text.split(/(https?:\/\/[^\s]+)/).map((part,i) => {
       if (i%2===0) return part
       const link = el('a',part)
@@ -127,7 +128,22 @@ function messageBody(message, context) {
       body.append(action('forum',label,()=>context.navigate('forum',p.postId),'citation'))
     }
   }
-  if (message.trace) body.append(sources(message,context))
+  if (decision && mode==='proposal' && code) {
+    const closed = context.state.messages.find(m=>m.id>message.id && m.role===message.role &&
+      m.channel===message.channel && m.from==='assistant' && m.trace?.code===code &&
+      (m.trace.mode==='resolved' || m.trace.mode==='expired'))
+    if (closed) body.append(el('small',closed.trace.mode==='expired'?'提议已过期':'提议已处理'))
+    else if (message.channel!=='web') body.append(el('small','请回原私聊确认或放弃。'))
+    else {
+      const actions = el('div',undefined,'resume-chat controls')
+      const accept = action('check','确认派出',()=>context.send('/确认 '+code,true,true),'primary')
+      const cancel = action('close','放弃',()=>context.send('/放弃 '+code,true,true))
+      accept.disabled = cancel.disabled = context.pending.has(message.role)
+      actions.append(accept,cancel)
+      body.append(el('small','仅提议 · 未派出'),actions)
+    }
+  }
+  if (message.trace && !decision) body.append(sources(message,context))
   if (message.group) body.append(action('hive','打开协作群',()=>context.navigate('group',message.group),'citation'))
   if (message.evidence?.length) {
     const label = message.evidence.map(f=>f.key + ' v' + f.version).join(' · ')

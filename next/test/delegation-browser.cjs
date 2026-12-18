@@ -1,0 +1,109 @@
+// node --test next/test/delegation-browser.cjs with Playwright and local Chrome.
+const assert = require('node:assert/strict')
+const { after, before, test } = require('node:test')
+const { chromium } = require('playwright')
+
+let browser
+before(async () => { browser = await chromium.launch({ channel:'chrome', headless:true }) })
+after(() => browser?.close())
+const button = (root,name) => root.getByRole('button',{name,exact:true})
+const goal = 'Sort X9 and X1 in ascending order.'
+const draft = '不用发送这条草稿。'
+
+async function setup(t) {
+  const { start } = await import('../start.mjs')
+  const onebot = { url:'http://127.0.0.1:3000', inboundToken:crypto.randomUUID(),
+    bindings:{101:{owner:'me',role:'claude'}} }
+  const me = { models:{test:{type:'chat',supportsTools:true}}, defaultModel:'test' }
+  const calls = [], executed = [], sent = []
+  const house = await start({
+    port:0, config:{life:false, users:{me}, im:{onebot}},
+    generate(_,input) {
+      calls.push(input.text)
+      if (input.text==='example') return '仅提议，未派出。/确认 12345678 或 /放弃 12345678'
+      return { tool:'propose_work', args:{mode:'single',goal,lead:'test'} }
+    },
+    execute(job) { executed.push(job.id); return 'X1, X9' },
+    async fetchImpl(url) {
+      assert.equal(url,onebot.url+'/send_private_msg')
+      return Response.json({status:'ok',retcode:0})
+    },
+  })
+  const page = await browser.newPage({locale:'zh-CN'})
+  t.after(async()=>{ await page.close(); await house.close() })
+  page.setDefaultTimeout(7000)
+  page.on('request',r=>{ if (r.url()===house.url+'/api/chat') sent.push(r.postDataJSON()) })
+  const replies = page.locator('#messages article.assistant')
+  const editor = page.getByLabel('消息',{exact:true})
+  const model = page.locator('#model')
+  const state = async()=> (await page.request.get(house.url+'/api/state?role=claude&view=desk')).json()
+  async function send(text) {
+    const next = replies.nth(await replies.count())
+    await editor.fill(text)
+    await button(page,'发送').click()
+    await next.waitFor()
+  }
+  return {page,url:house.url,onebot,editor,model,replies,state,send,calls,executed,sent}
+}
+
+test('only a web proposal can be accepted or discarded, independently of the direct picker and draft', async t => {
+  const {page,url,editor,model,replies,state,send,calls,executed,sent} = await setup(t)
+  await page.goto(url+'/#chat/claude')
+  await send('example')
+  assert.equal(await button(replies,'确认派出').count(),0)
+  for (const accept of [false,true]) {
+    const request = accept ? 'Handle the sort in the background.' : 'Make a sorting plan.'
+    await model.selectOption({label:'test'})
+    await send(request)
+    const pending = await state()
+    assert.deepEqual(pending.jobs,[])
+    const proposal = pending.messages.at(-1)
+    assert.equal(proposal.trace?.mode,'proposal',proposal.text)
+    const code = proposal.trace.code
+    const row = replies.last()
+    assert.ok((await row.innerText()).includes(goal))
+    assert.match(await row.innerText(),/未派出/)
+    assert.equal(await row.locator('details.proof').count(),0)
+    await model.selectOption({label:'test · 直达'})
+    await editor.fill(draft)
+    if (accept) await page.setViewportSize({width:360,height:740})
+    const next = replies.nth(await replies.count())
+    await button(row,accept ? '确认派出' : '放弃').click()
+    await next.waitFor()
+    assert.equal(await button(replies,'确认派出').count(),0)
+    assert.equal(await button(replies,'放弃').count(),0)
+    assert.equal(await editor.inputValue(),draft)
+    assert.equal(await model.locator(':checked').textContent(),'test · 直达')
+    assert.deepEqual(sent.at(-1),{role:'claude',text:(accept?'/确认 ':'/放弃 ')+code,model:'',direct:false})
+    if (accept) {
+      await page.locator('#messages article.notice').filter({hasText:'X1, X9'}).waitFor()
+      assert.equal(await button(next,'查看任务 · v1').count(),1)
+      const {jobs} = await state()
+      assert.equal(jobs.length,1)
+      assert.deepEqual(executed,[jobs[0].id])
+    } else {
+      assert.deepEqual((await state()).jobs,[])
+      assert.deepEqual(executed,[])
+    }
+  }
+  assert.deepEqual(calls,['example','Make a sorting plan.','Handle the sort in the background.'])
+  await page.reload()
+  await replies.last().waitFor()
+  assert.equal(await button(replies,'确认派出').count(),0)
+})
+
+test('the client can read an IM proposal but only the original private chat can confirm it', async t => {
+  const {page,url,onebot,replies,state} = await setup(t)
+  const response = await page.request.post(url+'/im/onebot',{
+    headers:{Authorization:'Bearer '+onebot.inboundToken},
+    data:{post_type:'message',message_type:'private',user_id:101,message_id:1,message:goal},
+  })
+  assert.equal((await response.json()).accepted,true)
+  await page.goto(url+'/#chat/claude')
+  await replies.first().waitFor()
+  assert.equal((await state()).messages.at(-1).trace?.mode,'proposal')
+  assert.ok((await replies.innerText()).includes('原私聊'))
+  assert.equal(await button(replies,'确认派出').count(),0)
+  assert.equal(await button(replies,'放弃').count(),0)
+  assert.deepEqual((await state()).jobs,[])
+})
