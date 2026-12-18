@@ -8,7 +8,7 @@ import { createArtifactReviews } from './artifact-reviews.mjs'
 import { createRegistry } from './registry.mjs'
 import { createSessions } from './sessions.mjs'
 import { createStreams } from './stream.mjs'
-import { receiptText } from '../work/receipt.mjs'
+import { receiptPreview, receiptText } from '../work/receipt.mjs'
 
 const inventoryLimit = '文件清单只能盘点工作目录，不能代替模型参与分工、提案或复核'
 
@@ -95,8 +95,9 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       devices:devices.map(({id,name})=>({id,name})),
       groups:board.all.filter(g=>!g.mirror && g.tasks.length && !sessions.get(owner,g.id))
         .map(({id,title,paused,tasks})=>({id,title,paused,
-          tasks:tasks.map(({id,title,status,assignee,progress,dependsOn,revision,updatedAt})=>({
+          tasks:tasks.map(({id,title,status,assignee,progress,dependsOn,revision,updatedAt,results})=>({
             id,title,status,assignee,progress,dependsOn,revision,updatedAt,
+            preview:status==='done' ? receiptPreview(results.findLast(row=>row.revision===revision).text) : undefined,
           })),
         })),
     }

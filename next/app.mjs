@@ -7,6 +7,7 @@ import { createHive } from './hive/coordinator.mjs'
 import { createConversation } from './conversation.mjs'
 import { createQueue } from './work/queue.mjs'
 import { createWork, capabilities, report } from './work/service.mjs'
+import { receiptPreview } from './work/receipt.mjs'
 import { access } from './access.mjs'
 import { field, UserError } from './input.mjs'
 import { startLife } from './life.mjs'
@@ -114,8 +115,9 @@ export async function compose(db, config = {}, {
     const recent = work.list(owner, 80)
     if (view==='progress') return {
       ...shell, roles:portraits(), alerts:base.alerts.map(({id,role,from})=>({id,role,from})),
-      jobs:recent.map(({id,role,title,device,kind,model,revision,status,updatedAt,readyAt,source})=>({
+      jobs:recent.map(({id,role,title,device,kind,model,revision,status,updatedAt,readyAt,source,result})=>({
         id,role,title,device,kind,model,revision,status,updatedAt,readyAt,round:source.round,
+        preview:status==='done' && !source.round && kind==='model' ? receiptPreview(result) : undefined,
       })),
       knowledge:{search:knowledge.settings(owner).search},
       engines:localAI && engines ? {models:engines.list(owner).models.filter(m=>m.local).map(({name})=>({name,local:true}))} : undefined,

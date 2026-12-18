@@ -9,7 +9,7 @@ import { createGroups } from '../hive/groups.mjs'
 import { createStreams } from '../hive/stream.mjs'
 import { createQueue } from '../work/queue.mjs'
 
-test('progress polls carry actionable tasks and navigation metadata without conversation or receipt bodies', async () => {
+test('progress shows a short result for finished work without transcripts, private rounds or full payloads', async () => {
   using db = new DatabaseSync(':memory:')
   const users = {
     alice: { webToken: 'synthetic-progress-alice', models: { Ana: {} } },
@@ -86,6 +86,19 @@ test('progress polls carry actionable tasks and navigation metadata without conv
   const next = await updated.json()
   assert.equal(next.hive.groups[0].tasks[0].status, 'waiting')
   assert.doesNotMatch(JSON.stringify(next), /只在详情里显示/)
+  queue.create('alice', { role, id: 'public', title: '路费', device: 'desk', kind: 'model',
+    input: { text: body }, model: 'Ana', source: { platform: 'web' } })
+  assert.equal(queue.claim('alice', 'desk').id, 'public')
+  queue.finish('alice', 'public', 1, { result: '单程\n12 元。' + '详情'.repeat(80) + body })
+  change('decide', { taskId: 'train', text:'选直达' })
+  change('claim', { taskId: 'train', assignee: agentId })
+  change('deliver', { taskId:'train', assignee:agentId, text:'八点直达' })
+  const summary = await (await get('progress')).json()
+  assert.equal(summary.hive.groups[0].tasks[0].preview,'八点直达')
+  const preview = summary.jobs.find(j=>j.id==='public').preview
+  assert.match(preview,/^单程 12 元。.*…$/)
+  assert.equal(preview.length,96)
+  assert.doesNotMatch(JSON.stringify(summary), /只在详情里显示/)
   const other = await (await get('progress', tag, 'bob')).json()
   assert.deepEqual([other.owner, other.hive.groups, other.jobs, other.alerts], ['bob', [], [], []])
   await app.stop()
