@@ -125,12 +125,61 @@ func (e *Engine) delegatedPermissionPrompt(p Platform, pending *pendingPermissio
 
 var workspacePermitCommand = regexp.MustCompile(`\s/permit\s+([0-9a-f]{32})\s+(allow|deny)\b`)
 
+// stripMarkdownFences removes fenced code blocks but leaves inline code: the real notice prints
+// its commands as inline code, while a copy pasted inside a fence is an example.
+func stripMarkdownFences(text string) string {
+	if !strings.ContainsAny(text, "`~") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	for _, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		if inFence {
+			if closesMarkdownFence(trimmed, fenceChar, fenceLen) {
+				inFence = false
+			}
+			continue
+		}
+		if ch, n, ok := opensMarkdownFence(trimmed); ok {
+			inFence = true
+			fenceChar = ch
+			fenceLen = n
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+func opensMarkdownFence(line string) (byte, int, bool) {
+	if len(line) < 3 || line[0] != '`' && line[0] != '~' {
+		return 0, 0, false
+	}
+	n := 0
+	for n < len(line) && line[n] == line[0] {
+		n++
+	}
+	return line[0], n, n >= 3
+}
+
+func closesMarkdownFence(line string, ch byte, n int) bool {
+	count := 0
+	for count < len(line) && line[count] == ch {
+		count++
+	}
+	return count >= n && strings.TrimSpace(line[count:]) == ""
+}
+
 // delegatedPermissionNoticeApprovalID returns the request a delegated permission notice
-// binds when both its exact allow and deny commands appear unquoted. Quoted lines are not
-// instructions: they may be copied task material.
+// binds when both its exact allow and deny commands appear outside quotes and fenced code.
+// Quoted or fenced lines are not instructions: they may be copied task material.
 func delegatedPermissionNoticeApprovalID(content string) string {
 	decisions := map[string]int{}
-	for _, line := range strings.Split(content, "\n") {
+	for _, line := range strings.Split(stripMarkdownFences(content), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), ">") {
 			continue
 		}

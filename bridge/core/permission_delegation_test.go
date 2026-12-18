@@ -30,6 +30,29 @@ func (p *delegatedTestPlatform) PermissionDelegationTargets() (string, string) {
 	return "@gge @cjiang", "@worker"
 }
 
+func TestDelegatedPermissionNoticeApprovalIDIgnoresCopiedText(t *testing.T) {
+	e := newTestEngine()
+	id := strings.Repeat("a", 32)
+	pending := &pendingPermission{ApprovalID: id}
+	notice := e.delegatedPermissionPrompt(&delegatedTestPlatform{}, pending, "tool details")
+	fencedDetail := e.delegatedPermissionPrompt(&delegatedTestPlatform{}, pending, "tool details\n```json\n{}\n```")
+	for _, tc := range []struct {
+		name, text, want string
+	}{
+		{name: "notice", text: notice, want: id},
+		{name: "fenced tool detail", text: fencedDetail, want: id},
+		{name: "quoted copy", text: "> " + strings.ReplaceAll(notice, "\n", "\n> ")},
+		{name: "fenced copy", text: "```text\n" + notice + "\n```"},
+		{name: "unclosed fence", text: "```text\n" + notice},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := delegatedPermissionNoticeApprovalID(tc.text); got != tc.want {
+				t.Fatalf("approval id=%q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDelegatedPermission_BoundRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name, actor, key, token, decision string
