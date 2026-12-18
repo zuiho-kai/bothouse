@@ -59,7 +59,7 @@ test('a Telegram device turn allows progress in both chats but keeps writes in o
     app.accept(device, 'finish', { foreground: true, id: job.id, result: '设备答复' })
     await t.waitFor(() => assert.equal(sent.length, 6))
     assert.deepEqual(sent.slice(3).map(m => m.chat_id), [41, 41, 41])
-    assert.equal(sent[3].text, '设备答复')
+    assert.equal(sent[3].text, '设备答复\n\n对话回复 · 本轮未派工。')
     assert.match(sent[4].text, /开会/)
     assert.match(sent[5].text, /等待中.*开会/)
   } finally {

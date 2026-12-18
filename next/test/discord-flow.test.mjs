@@ -162,7 +162,7 @@ test('Discord progress can pass a slow answer only in the verified DM and only o
     assert.deepEqual(app.state('alice').facts.claude,[])
     gate.resolve('已完成长对话')
     await t.waitFor(()=>assert.equal(mock.sent.length,3),{timeout:4000})
-    assert.equal(mock.sent[1].content,'已完成长对话')
+    assert.equal(mock.sent[1].content,'已完成长对话\n\n对话回复 · 本轮未派工。')
     assert.match(mock.sent[2].content,/南门/)
   } finally { gate.resolve('结束'); await app.stop() }
 })

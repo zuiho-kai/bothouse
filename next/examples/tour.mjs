@@ -28,11 +28,11 @@ export async function openTour(url) {
   await send('chat',{role:'gpt',text:'去旅行'})
   // Two independent assignments. Keep each small model's brief short.
   const members = state.hive.agents.filter(m=>m.kind==='model').map(m=>m.id)
-  const group = await send('hive',{op:'create', mode:'chat', members, title:'海风影展 · 核对入场通知',
-    goal:'观众须知：本周六 19:00 放映。集合地点：北门大厅。'})
-  for (const [i, title] of ['提取放映时间','提取集合地点'].entries()) {
-    await send('hive',{op:'task', id:group.id, assignee:members[i],title,
-      detail:i===0?'只写出放映时间，格式为星期和时分。':'只写出集合地点，不要解释。'})
-  }
+  await send('hive',{op:'create', mode:'split', members, title:'海风影展 · 核对入场通知',
+    goal:'观众须知：本周六 19:00 放映。集合地点：北门大厅。',
+    workflow:{lead:'user',limit:2,criteria:'对照观众须知，检查时间和地点。',duties:{
+      [members[0]]:'只写出放映时间，格式为星期和时分。',
+      [members[1]]:'只写出集合地点，不要解释。',
+    }}})
   await send('chat',{ text:'海风影展的集合地点是什么？请用一句话回答。' })
 }

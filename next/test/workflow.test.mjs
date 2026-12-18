@@ -96,3 +96,26 @@ test('two contributors receive distinct scopes and a third member only combines 
   assert.equal(get().workflow.used,3)
   assert.equal(get().workflow.blocked,false)
 })
+
+test('the owner can compare the two actual submissions without a third model call',async t=>{
+  const {members,get,act,claim,finish,jobs,reopen}=await room(t)
+  const [red,blue]=members
+  const spec={mode:'proposals',goal:'两种办法供我决定',members:[red,blue],
+    workflow:{lead:'user',criteria:'给出成本和能复查的步骤',limit:2}}
+  await assert.rejects(act('create',{...spec,mode:'review'}),/负责人/)
+  await assert.rejects(act('create',{...spec,workflow:{criteria:'写清依据',limit:3}}),/负责人/)
+  assert.equal(get(),undefined)
+  await act('create',spec)
+  const a=claim(),b=claim()
+  finish(a,'A 先做样品。')
+  assert.equal(claim(),null)
+  finish(b,'B 先收订单。')
+  assert.equal(get().tasks.length,2)
+  assert.equal(get().workflow.used,2)
+  assert.equal(get().workflow.verdict,undefined)
+  await act('evaluate',{revision:get().workflow.revision,status:'rejected',note:'两份都没给成本。'})
+  await reopen()
+  assert.equal(get().workflow.verdict.status,'rejected')
+  assert.equal(claim(),null)
+  assert.deepEqual(jobs(),['red','blue'])
+})

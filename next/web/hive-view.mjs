@@ -473,6 +473,7 @@ function createGroup(ctx,initial='chat') {
       contract.append(limits)
       criteria.focus()
     } else limits.remove()
+    configureRoles()
   }
   lead.onchange = () => {
     artifact.checked = false
@@ -488,14 +489,23 @@ function createGroup(ctx,initial='chat') {
     assignment.hidden = !enabled
     responsibilities.replaceChildren()
     contract.hidden = mode==='chat'
+    const external = order.some(id=>ctx.people.get(id).kind!=='model')
+    review.disabled = external
+    if (mode==='chat' || external) {
+      review.checked = false
+      limits.remove()
+    }
     const chosen = lead.value
     lead.replaceChildren(...order.map(id=>new Option(memberName(id),id)))
-    if (order.includes(chosen)) lead.value = chosen
-    leadOnlyLabel.hidden = mode!=='split'
+    if (mode!=='review' && review.checked) lead.append(new Option('我来核对，无需模型汇总','user'))
+    if ([...lead.options].some(o=>o.value===chosen)) lead.value = chosen
+    const manual = lead.value==='user'
+    leadOnlyLabel.hidden = mode!=='split' || manual
     leadOnly.disabled = order.length<3
     if (leadOnlyLabel.hidden || leadOnly.disabled || chosen!==lead.value) leadOnly.checked = false
     role.textContent = mode==='review'?'初稿作者':'汇总者'
     roleNote.textContent = mode==='review' ? '独立审阅 · '+order.filter(id=>id!==lead.value).map(memberName).join('、')
+      : manual ? '每人各交一份结果，由你对照验收。不会额外派发汇总任务。'
       : mode==='split' && leadOnly.disabled ? '至少需要另外两位成员，汇总者才可以只做汇总。'
         : leadOnly.checked ? '其他成员各提交一份结果，由汇总者合并。' : '每人先交一份结果，再由汇总者合并。'
     if (enabled && mode==='split') for (const id of order) {
@@ -511,13 +521,7 @@ function createGroup(ctx,initial='chat') {
       const person = ctx.people.get(id)
       responsibilities.append(node('label','',person.name+' 的职责 · '+deviceName(person),duties.get(id)))
     }
-    const external = order.some(id=>ctx.people.get(id).kind!=='model')
-    review.disabled = external
-    if (mode==='chat' || external) {
-      review.checked = false
-      limits.remove()
-    }
-    const calls = Math.max(2,order.length)+(mode==='review'||leadOnly.checked?0:1)
+    const calls = Math.max(2,order.length)+(mode==='review'||manual||leadOnly.checked?0:1)
     if (!limit.value || limit.value===limit.min) limit.value = String(calls)
     limit.min = String(calls)
     help.textContent = external ? '仅支持本机或配对电脑上的模型，请移除外部成员。'

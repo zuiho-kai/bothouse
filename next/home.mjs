@@ -149,13 +149,15 @@ export function createHome(db, now = Date.now) {
     return row?.id
   }
   const byRole = db.prepare(`SELECT id,role,sender AS "from",text,at,channel,evidence,
+    CASE WHEN context=1 AND sender='assistant' AND ref LIKE 'reply:%' THEN cast(substr(ref,7) AS INTEGER) END AS prompt,
     CASE WHEN channel='job' AND sender='notice' THEN ref END AS receipt FROM conversations
     WHERE owner=? AND role=? ORDER BY id DESC LIMIT 50`)
   function messages(owner, role) {
     const rows = role == null
       ? db.prepare('SELECT id FROM residents WHERE owner=?').all(owner).flatMap(({ id }) => byRole.all(owner, id))
       : byRole.all(owner, role)
-    return rows.map(({ receipt, ...row }) => {
+    return rows.map(({ receipt, prompt, ...row }) => {
+      if (prompt) row.chatOnly = prompt
       const ref = receipt?.match(/^(?:receipt|waiting|progress|handoff):(.+):(\d+)$/)
       if (ref) row.task = { id: ref[1], revision: Number(ref[2]) }
       const evidence = JSON.parse(row.evidence)

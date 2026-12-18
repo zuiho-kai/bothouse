@@ -49,12 +49,12 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
     const priorTopic = priorTown ? undefined : focus
     localTopics.set(thread, undefined)
     let used = [], trace, group, task, nextTopic
-    const answer = (reply, { context = false, sources = [], engine, chatOnly } = {}) => {
+    const answer = (reply, { context = false, sources = [], engine } = {}) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
       sources.forEach(({ id, line, updatedAt, source }, index) => {
         if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
       })
-      if (trace || group || task || engine) evidence.push({trace,group,task,engine:trace ? undefined : engine,chatOnly})
+      if (trace || group || task || engine) evidence.push({trace,group,task,engine:trace ? undefined : engine})
       if (nextTopic) {
         const {signature,result,...focus} = nextTopic
         evidence.push({focus})
@@ -194,7 +194,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       if (used.length) trace = {mode:'model',engine,pieces:used.map(f=>({
         source:'fact',fact:f.key,version:f.version,sent:facts.includes(f),reused:!facts.includes(f),
       }))}
-      const textReply = answer(reply, { context:true, engine, chatOnly:message })
+      const textReply = answer(reply, { context:true, engine })
       return source.chatId && (smart || !legacyIntake) ? textReply+'\n\n对话回复 · 本轮未派工。' : textReply
     } catch (error) {
       if (signal?.aborted) throw error

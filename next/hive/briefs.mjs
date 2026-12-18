@@ -18,6 +18,7 @@ export function plan({mode,members,goal}, names, {lead=members[0],duties}={}) {
     detail: duties?.[assignee] ?? (mode==='proposals' ? '独立提出具体方案，说明取舍和验证方法。'
       : '只做原要求中明确交给你的工作。职责不明确时请以“需要决定：”开头，说明需要澄清的内容。'),
   }))
+  if (lead==='user') return parts
   parts.push({taskId:'summary', title:'汇总交付', assignee:lead, dependsOn:parts.map(t=>t.taskId),
     detail:'对照各份交付，指出分歧，按用户要求的格式给出最终结果。'})
   return parts

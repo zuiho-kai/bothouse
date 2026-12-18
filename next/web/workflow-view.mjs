@@ -52,6 +52,7 @@ export function reviewPanel(group,{ el, button, member, extend, evaluate }) {
   if (!group.mirror && w.limit<1000)
     controls.append(button('提高上限',extend,'g-quiet'))
   panel.append(controls)
+  if (w.lead==='user') panel.append(el('small','','由你核对各份结果，未派发模型汇总。'))
   if (w.blocked) panel.append(el('div','g-alert',w.limit<1000 ?
     '已到执行上限，新的派工已停止。请核对回执，再决定是否提高上限。' :
     '已到本群的最高执行次数，不能继续派工。'))
@@ -59,6 +60,7 @@ export function reviewPanel(group,{ el, button, member, extend, evaluate }) {
     el('h3','','工作目标'),el('p','',group.goal),
     el('h3','','验收标准'),el('p','',w.criteria)))
   const receipts = el('div','g-evidence',el('h3','','本轮证据'))
+  if (!group.artifact) receipts.append(el('small','','本群仅收取成员回执，没有独立核验文件或测试结果。'))
   for (const task of tasks) {
     const result = receipt(task)
     const source = result ? '回执'+reference(result.id) : '尚无回执'

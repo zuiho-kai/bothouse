@@ -5,10 +5,13 @@ import { UserError, field } from '../input.mjs'
 export function assignment(input, agents) {
   const { mode, members, workflow } = input
   if (new Set(members).size !== members.length) throw new UserError('请为每个成员安排一份职责，不要重复邀请。')
-  const { lead = members[0], duties } = workflow ?? input
-  if (!members.includes(lead)) throw new UserError('负责人必须是本群成员。')
+  if (workflow !== undefined && (!workflow || Array.isArray(workflow) || typeof workflow!=='object'))
+    throw new UserError('请填写负责人、验收标准和次数上限。')
+  const { lead = workflow ? undefined : members[0], duties } = workflow ?? input
+  const manual = workflow && lead==='user' && (mode==='split' || mode==='proposals')
+  if (!manual && !members.includes(lead)) throw new UserError('请选择本群成员作为负责人。')
   const spec = { lead }
-  if (mode === 'split' && (duties !== undefined || workflow) || mode === 'proposals' && duties !== undefined) {
+  if ((mode==='split' && (duties!==undefined || workflow)) || (mode==='proposals' && duties!==undefined)) {
     if (!duties || Array.isArray(duties) || typeof duties !== 'object' ||
         Object.keys(duties).some(id=>!members.includes(id)) ||
         members.some(id=>id!==lead && !Object.hasOwn(duties,id)) || Object.keys(duties).length < 2)
@@ -18,7 +21,8 @@ export function assignment(input, agents) {
   if (!workflow) return { ...input, ...spec }
   if (mode === 'chat' || members.some(id=>agents.get(id).kind!=='model'))
     throw new UserError('按目标验收只支持模型成员的分工、独立方案或审阅。')
-  const count = mode==='review' ? members.length : Object.keys(spec.duties ?? members).length + 1
+  const contributors = spec.duties ? Object.keys(spec.duties).length : members.length
+  const count = mode==='review' || manual ? members.length : contributors + 1
   const limit = executionLimit(workflow.limit,count)
   return { ...input, duties:undefined, ...spec, workflow:{ ...spec, criteria:field(workflow.criteria,'验收标准',2000), limit } }
 }
