@@ -137,6 +137,9 @@ export function createQueue(db, now = Date.now) {
     "AND status='running' ORDER BY seq DESC LIMIT 1")
   const activeGroup = db.prepare(`SELECT * FROM work_jobs
     WHERE owner=? AND status IN ('queued','running') AND json_extract(source,'$.hive.group')=?`)
+  // Count submitted attempts, including cancelled and failed ones. Reopening
+  // the service must not reset a budget or count a queued job twice.
+  const attempts = db.prepare("SELECT count(*) AS n FROM work_jobs WHERE owner=? AND json_extract(source,'$.hive.group')=?")
 
   return {
     create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0 }) {
@@ -147,6 +150,7 @@ export function createQueue(db, now = Date.now) {
     },
     get,
     activeGroup: (owner, id) => activeGroup.all(owner, id).map(job),
+    attempts: (owner, id) => attempts.get(owner,id).n,
     getRevision: (owner, id, revision) => job(version.get({ owner, id, revision })),
     listRevisions: (owner, id) => versions.all({ owner, id }).map(job),
     createBatch(owner, requests) {

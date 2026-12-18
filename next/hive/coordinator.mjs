@@ -9,6 +9,7 @@ import { createRegistry } from './registry.mjs'
 import { createSessions } from './sessions.mjs'
 import { createStreams } from './stream.mjs'
 import { receiptPreview, receiptText } from '../work/receipt.mjs'
+import { assignment } from './workflow.mjs'
 
 const inventoryLimit = '文件清单只能盘点工作目录，不能代替模型参与分工、提案或复核'
 
@@ -49,6 +50,14 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   const members = (owner,group) => groupMembers(group,registry.agents(owner))
   const milestones = createMilestones({now,report,target,members})
   const names = registry => new Map([...registry].map(([id,a])=>[id,a.name]))
+
+  function withUsage(owner, group) {
+    if (!group.workflow) return group
+    const used = queue.attempts(owner,group.id)
+    const blocked = used >= group.workflow.limit && group.tasks.some(t=>t.status==='open') &&
+      !queue.activeGroup(owner,group.id).length
+    return { ...group, workflow:{...group.workflow,used,blocked} }
+  }
 
   // Only the owner's board is cached. MCP reads still go through groups.get/list
   // with a member identity. Online state, activity and sessions change separately.
@@ -105,7 +114,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const complete = !view || view==='hive'
     const selected = board.headers.map((header,i) => {
       const group = complete || view==='group/'+header.id ? board.all[i] : header
-      return { ...group, ...board.grants.get(header.id), session:byGroup.get(header.id) }
+      return { ...withUsage(owner,group), ...board.grants.get(header.id), session:byGroup.get(header.id) }
     })
     const result = {agents,devices,groups:selected,
       sessions:threads,idleMinutes:sessions.options(owner).idleMinutes}
@@ -198,6 +207,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     if (group.paused) return
     const labels = names(agents)
     const grant = reviews.get(owner,group.id)
+    let remaining = group.workflow ? group.workflow.limit - queue.attempts(owner,group.id) : Infinity
     function enqueue(h, text, edit=false, artifact) {
       const agent = agents.get(h.agent)
       const via = target(owner,group,route,h)
@@ -206,10 +216,15 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
         return report(owner,group,via,'unavailable:'+key,'执行成员已移除，请转派给其他成员。')
       }
       if (agent.kind==='mcp') return
+      if (remaining <= 0) {
+        return report(owner,group,via,'limit:'+group.workflow.limit,
+          '执行次数已达上限（' + group.workflow.limit + ' 次），未继续派工。可在群内查看回执或增加上限。')
+      }
       work.schedule(owner,via.role,{
         id:randomUUID(), source:{hive:{group:group.id,...h}}, model:agent.kind==='model' ? agent.model : undefined,
         device:agent.device, workspace:group.workspace, text:receiptText(text,32000), edit, artifact,
       })
+      remaining--
     }
     for (const task of group.tasks) {
       const removed = task.status==='running' && !agents.has(task.assignee)
@@ -266,6 +281,18 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       if (input.to && input.to!==to) throw new UserError('单独会话只能向对方发消息',409)
       input = {...input,to,private:true}
     }
+    if (!creating && !session && ['join','message','deliver','evaluate','extend'].includes(input.op)) {
+      const current = groups.get(owner,input.id)
+      if (current.workflow) {
+        if (input.op==='join') throw new UserError('请为新的成员组合新建一轮验收。')
+        if (input.op==='deliver' && actor==='user') throw new UserError('请等待执行端交回结果。',403)
+        if (input.op==='message' && input.to && !['all','user'].includes(input.to) &&
+            queue.attempts(owner,current.id)>=current.workflow.limit) {
+          if (actor==='user') throw new UserError('执行次数已达上限，请先核对已用次数。',409)
+          input = {...input,to:'user',text:'达到执行次数上限，未转交。\n'+input.text}
+        }
+      }
+    }
     // An owner chooses the executor. Only the executor can acknowledge pickup.
     if (actor==='user' && input.op==='claim') {
       const current = groups.get(owner,input.id)
@@ -297,11 +324,13 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       if (creating && mode!=='chat') {
         if (new Set(input.members).size<2) throw new UserError('分工需要至少两位不同的成员')
         if (!input.goal?.trim()) throw new UserError('请填写协作目标')
+        input = assignment(input,agents)
       }
+      if (creating && mode==='chat' && input.workflow) throw new UserError('请先选择分工、独立方案或审阅。')
       if (creating) reviews.authorize(owner,input,web,agents)
       if (creating && input.edit) {
-        const author = agents.get(input.members[0])
-        if (actor!=='user' || input.mode!=='review' || author.kind!=='model' ||
+        const author = agents.get(input.lead)
+        if (!web || input.mode!=='review' || author.kind!=='model' ||
             !links.list(owner).some(d=>d.id===author.device && d.editable))
           throw new UserError('只有明确授权的执行电脑可以写入，审阅人只读。',403)
         writer = author.id
@@ -321,7 +350,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     if (creating) {
       const fresh = bind.run(owner,id,role,JSON.stringify(via),writer).changes
       if (fresh) {
-        const parts = plan(group,names(roster(owner)))
+        const parts = plan(group,names(roster(owner)),input)
         if (input.artifact === true) reviews.save(owner,id,parts,input.check)
         for (const part of parts) {
           group = groups.change(owner,{op:'task',id,...part})
@@ -332,7 +361,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const route = destination.get(owner,id)
     if (route && actor!=='user') announce(owner,full,route)
     schedule(owner,full,sent)
-    return session ? { ...group, session:sessions.view(owner,id) } : group
+    return session ? { ...group, session:sessions.view(owner,id) } : withUsage(owner,group)
   }
 
   function started(job) {

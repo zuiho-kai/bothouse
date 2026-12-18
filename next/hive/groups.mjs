@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
 import { project } from './reducer.mjs'
+import { assessment } from './workflow.mjs'
 
 const key = value => field(value, '编号', 256)
 const content = text => field(text, '内容', 32000)
@@ -159,9 +160,13 @@ export function createGroups(streams, { now = Date.now } = {}) {
       const goal = optional(data.goal)
       const title = field(data.title || goal.slice(0, 48) || '新群聊', '群名', 200)
       Object.assign(event, { title, mode, goal, members: members(data.members ?? []), workspace: optional(data.workspace) })
+      if (data.workflow) Object.assign(event,{workflow:data.workflow,private:true})
     } else {
       if (!group) throw new UserError('找不到这个群', 404)
-      if (type === 'message') Object.assign(event, message(group, data, from))
+      if (type === 'evaluate' || type === 'extend') {
+        if (from!=='user') forbidden()
+        Object.assign(event, assessment(group,data), {private:true})
+      } else if (type === 'message') Object.assign(event, message(group, data, from))
       else if (['join', 'workspace', 'pause', 'resume'].includes(type)) {
         if (from !== 'user') forbidden()
         if (type === 'join') event.members = members(data.members)

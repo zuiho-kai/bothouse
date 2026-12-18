@@ -2,29 +2,30 @@ import { receiptText } from '../work/receipt.mjs'
 
 // Plans describe who receives which input. No model is used for planning,
 // monitoring, forwarding or assembling the next prompt.
-export function plan({mode,members,goal}, names) {
+export function plan({mode,members,goal}, names, {lead=members[0],duties}={}) {
   if (mode === 'chat' || !goal) return []
-  const [first] = members
   if (mode === 'review') {
-    const parts = [{ taskId:'draft', assignee:first, title:'完成初稿', detail:'按原要求交付具体产物，说明实际做过的验证和未完成的部分。' }]
-    for (const [i,id] of members.slice(1).entries()) {
+    const parts = [{ taskId:'draft', assignee:lead, title:'完成初稿', detail:'按原要求交付具体产物，说明实际做过的验证和未完成的部分。' }]
+    for (const [i,id] of members.filter(id=>id!==lead).entries()) {
       parts.push({taskId:'review-' + i, assignee:id, title:'独立复核', dependsOn:['draft'],
         detail:'以原要求为标准独立验证交付。直接指出可复现的问题、证据及修正建议，区分已验证和无法验证的部分。'})
     }
     return parts
   }
-  const parts = members.map((assignee,i) => ({
+  const contributors = duties ? members.filter(id=>Object.hasOwn(duties,id)) : members
+  const parts = contributors.map((assignee,i) => ({
     taskId:'part-' + i, assignee, title:(mode==='proposals'?'独立方案':'分工') + ' · ' + names.get(assignee),
-    detail: mode==='proposals' ? '独立提出具体方案，说明取舍和验证方法。'
-      : '你的身份是' + names.get(assignee) + '。只做原要求中分给你的部分。若未明确分工，按顺序负责第 ' + (i+1) + '/' + members.length + ' 部分。',
+    detail: duties?.[assignee] ?? (mode==='proposals' ? '独立提出具体方案，说明取舍和验证方法。'
+      : '只做原要求中明确交给你的工作。职责不明确时请以“需要决定：”开头，说明需要澄清的内容。'),
   }))
-  parts.push({taskId:'summary', title:'汇总交付', assignee:first, dependsOn:parts.map(t=>t.taskId),
+  parts.push({taskId:'summary', title:'汇总交付', assignee:lead, dependsOn:parts.map(t=>t.taskId),
     detail:'对照各份交付，指出分歧，按用户要求的格式给出最终结果。'})
   return parts
 }
 
 export function taskPrompt(group, task, names, artifact) {
-  const context = [group.goal && '原要求：' + group.goal, task.title, task.detail,
+  const context = [group.workflow && '验收标准：' + group.workflow.criteria,
+    group.goal && '原要求：' + group.goal, task.title, task.detail,
     task.decision && '用户已决定：' + task.decision].filter(Boolean).join('\n')
   const dependencies = group.tasks.filter(t => task.dependsOn.includes(t.id))
   const parts = [context]

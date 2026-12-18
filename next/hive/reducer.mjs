@@ -88,6 +88,7 @@ export function project(id, events) {
     if (e.type === 'create') {
       const { title, members, workspace, mode, goal } = e
       Object.assign(group, { title, members, workspace, mode, goal })
+      if (e.workflow) group.workflow = { ...e.workflow }
     } else if (e.type === 'join') group.members = [...new Set([...group.members, ...e.members])]
     else if (e.type === 'workspace') group.workspace = e.workspace
     else if (e.type === 'pause' || e.type === 'resume') {
@@ -102,6 +103,10 @@ export function project(id, events) {
       // Only an explicit user address issues a new wake. Old paused messages
       // have no wake, so replaying an existing log cannot restart a group.
       if (e.from === 'user' && e.wake?.includes(e.to)) group.paused = false
+    } else if (e.type === 'evaluate') {
+      group.workflow.verdict = { status:e.status, note:e.note, at:e.at }
+    } else if (e.type === 'extend') {
+      group.workflow.limit = e.limit
     } else {
       // Older decision events omitted the recipient. Resolve it before the
       // version changes, never against a later assignee.
@@ -110,7 +115,9 @@ export function project(id, events) {
         to = task.revision === e.revision ? task.assignee : 'user'
       }
       applyTask(group, tasks, e)
+      if (group.workflow) delete group.workflow.verdict
     }
+    if (group.workflow) group.workflow.revision = e.id
     if (!e.text) continue
     const { type, from, text, at, replyTo = '', wake = [], budget = 0 } = e
     const privateMessage = !!e.private || type === 'block' || type === 'decide'
