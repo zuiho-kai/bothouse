@@ -6,6 +6,7 @@ import { confirmation, parseReminder, readReminderTime } from './reminders.mjs'
 export const instructions = [
   '/盘点 [设备名]  查看获准目录的文件清单',
   '/后台 模型名 任务内容  也可以用 设备名/模型名',
+  '/确认 编号 或 /放弃 编号  在收到智能接单提议的原对话中操作',
   '/协作 模型甲+模型乙 任务内容  分头给方案和复核，甲再汇总',
   '提醒我明天上午九点半开例会',
   '/提醒 10分钟 回电话',
@@ -33,7 +34,7 @@ export function progressQuestion(text) {
 }
 
 export function workCommand(work, { owner, role, source, text, assignments, previous, onTask, stop,
-  engine, devices, onUnassigned }, now) {
+  engine, devices, onUnassigned, legacyIntake }, now) {
   if (text === '/帮助') return instructions
   const progress = jobs => jobs.map(j =>
     [j.id.slice(0, 8), statusText(j), work.modelLabel(j), j.title].filter(Boolean).join(' · ')).join('\n')
@@ -167,6 +168,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     return '记下了，' + job.title + '。有结果我会在这里告诉你。编号 ' + job.id.slice(0, 8)
   }
   if (!text.startsWith('/')) {
+    if (!legacyIntake) return
     const handoff = backgroundRequest({text,engine,devices})
     if (!handoff) return
     if (handoff.request) return enqueue(handoff.request)

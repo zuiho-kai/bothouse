@@ -434,7 +434,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
           const last = includeReceipt ? prior.at(-1) : prior.findLast(m=>m.from!=='notice')
           return last?.group
         },
-        act:payload=>change(owner,payload,'user',role,source,true) })
+        act:profiles.get(owner).legacyIntake===true ? payload=>change(owner,payload,'user',role,source,true) : undefined })
     },
   }
 }

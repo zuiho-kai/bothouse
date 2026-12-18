@@ -12,7 +12,7 @@ async function house(t) {
   let app, time = 100000
   async function open() {
     app = await compose(db, { life:false, users: {
-      me:{ webToken:'synthetic-author-owner', models:{ local:{} } }, other:{ webToken:'synthetic-other-owner' },
+      me:{ webToken:'synthetic-author-owner', legacyIntake:true, models:{ local:{} } }, other:{ webToken:'synthetic-other-owner' },
     } }, { now:() => time, execute:assert.fail, generate:assert.fail })
     app.start()
   }

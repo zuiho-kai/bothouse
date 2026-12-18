@@ -69,7 +69,7 @@ test('an unmatched device can be reassigned in the existing form without sending
     desk: { token: crypto.randomUUID(), name: '书房', models: ['writer', 'tools/editor'] },
     lab: { token: crypto.randomUUID(), name: '工作室', models: ['writer', 'reviewer'] },
   }
-  const { page, editor, replies, send, sent, jobs } = await setup(t, {}, { devices, defaultModel: 'desk/tools/editor' })
+  const { page, editor, replies, send, sent, jobs } = await setup(t, {}, { devices, legacyIntake:true, defaultModel: 'desk/tools/editor' })
   await send(brief)
   const retry = button(replies, '选择执行设备')
   assert.ok(await retry.isVisible(), 'the unassigned reply must open device selection')

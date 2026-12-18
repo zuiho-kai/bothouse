@@ -187,3 +187,18 @@ test('unavailable models, missing roles, over-budget plans and grants cannot bec
   assert.deepEqual(groups(),[])
   assert.deepEqual(jobs(),[])
 })
+
+test('ordinary API chat, local tools and the pet cannot dispatch on a Chinese phrase or a client flag',async t=>{
+  const {tools,chat,jobs,groups,qq}=await open(t)
+  await tools(false)
+  for (const source of [{},{model:''},{source:'pet'},{legacyIntake:true}]) {
+    await chat('帮我看看这句话有几个字：做好了叫我。',source)
+    await chat('让 music 和 story 分别出方案再汇总。只讨论流程，不要实际运行。',source)
+    assert.deepEqual(jobs(),[])
+    assert.deepEqual(groups(),[])
+  }
+  await qq('请让 music 在后台整理报告')
+  assert.deepEqual(jobs(),[])
+  await qq('/后台 desk/blue 整理报告')
+  assert.deepEqual(jobs().map(j=>j.model),['blue'])
+})

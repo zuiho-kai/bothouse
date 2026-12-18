@@ -157,7 +157,7 @@ test('a rejected QQ delivery leaves the finished result and warning in the origi
 // Accept the original private request, then reject outbound notifications.
 async function rejectedNotifications(db, now) {
   const onebot = { url:'http://127.0.0.1:3000', inboundToken, bindings:{101:{owner:'alice',role:'claude'}} }
-  const alice = { ...users.alice, devices:{desk:{token:'fixture-im-worker',models:['Ana','Bo']}} }
+  const alice = { ...users.alice, legacyIntake:true, devices:{desk:{token:'fixture-im-worker',models:['Ana','Bo']}} }
   const sent = []
   const app = await compose(db,{life:false,users:{...users,alice},im:{onebot}},{
     now, async fetchImpl(url,{body}) {

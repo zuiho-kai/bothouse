@@ -8,7 +8,7 @@ import { compose } from '../app.mjs'
 // execution boundary and the outbound OneBot request are controlled by the test.
 async function house(t, models = { Ana: {}, Bo: {} }) {
   const db = new DatabaseSync(':memory:')
-  const me = { models, devices: { desk: { models: ['Remote'], token: 'fixture-hive-device' } } }
+  const me = { legacyIntake:true, models, devices: { desk: { models: ['Remote'], token: 'fixture-hive-device' } } }
   const onebot = {
     url: 'http://127.0.0.1:3000', inboundToken: 'fixture-hive-onebot',
     bindings: { 101: { owner: 'me', role: 'yu' }, 102: { owner: 'me', role: 'xia' } },

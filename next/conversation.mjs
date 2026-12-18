@@ -36,7 +36,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
     return home.record(owner, role, 'tea', text)
   }
 
-  async function receive({ owner, role, text: raw, source, id, model, signal, direct, engine, devices, models }) {
+  async function receive({ owner, role, text: raw, source, id, model, signal, direct, engine, devices, models, legacyIntake }) {
     const trimmed = field(raw, '消息', source.platform === 'telegram' ? 4096 : 4000)
     const text = direct ? raw : trimmed
     const actor = home.role(owner, role)
@@ -80,7 +80,8 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       const smart = !text.startsWith('/') && model?.supportsTools===true && ['chat','anthropic'].includes(model.type)
       const rewrite = transforming.test(text)
       const progress = ()=>hiveProgress(hive.snapshot(owner,'hive'))
-      const assignments = !smart && progressQuestion(text) ? progress() : ''
+      const question = !smart && progressQuestion(text)
+      const assignments = question ? progress() : ''
       const stop = !smart && /^(?:先)?别继续了[。！!]?$/u.test(text)
       if (!smart && !rewrite && !text.startsWith('/')) {
         const query = stop ? '暂停' : question==='done' && !assignments ? '有结果了吗？' : text
@@ -90,7 +91,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
           return answer(routed.reply)
         }
       }
-      const response = !smart && workCommand(work, { owner, role, source, text, assignments, stop, engine, devices,
+      const response = !smart && workCommand(work, { owner, role, source, text, assignments, stop, engine, devices, legacyIntake,
         previous:()=>home.messages(owner,role).filter(m=>m.id<message && m.from!=='notice').slice(-2),
         onTask:({id,revision})=>{ task={id,revision} },
         onUnassigned:()=>{ trace={mode:'unassigned', questionId:message, pieces:[]} },

@@ -7,7 +7,7 @@ import { start } from '../start.mjs'
 async function house(t,extra={}) {
   const turns = [], calls = []
   const server = await start({
-    port:0, config:{life:false,users:{me:{models:{Ana:{},Bo:{}},defaultModel:'Ana',...extra}}},
+    port:0, config:{life:false,users:{me:{legacyIntake:true,models:{Ana:{},Bo:{}},defaultModel:'Ana',...extra}}},
     generate(_,input) { turns.push(input.text); return '普通回复 · '+input.text },
     execute(job,_,signal) {
       const {promise,resolve} = Promise.withResolvers()
