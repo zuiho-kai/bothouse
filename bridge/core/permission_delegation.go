@@ -125,6 +125,19 @@ func (e *Engine) delegatedPermissionPrompt(p Platform, pending *pendingPermissio
 
 var workspacePermitCommand = regexp.MustCompile(`\s/permit\s+([0-9a-f]{32})\s+(allow|deny)\b`)
 
+// stripSenderLabel removes the transport display label added to the first bot-burst line.
+// The label is metadata, not part of the sender Markdown.
+func stripSenderLabel(text string) string {
+	if !strings.HasPrefix(text, "【") {
+		return text
+	}
+	end := strings.Index(text, "】")
+	if end < 0 {
+		return text
+	}
+	return text[end+len("】"):]
+}
+
 // stripCodeBlocks removes code examples (backtick runs of two or more, tilde fences of three
 // or more) but leaves single-backtick inline code: the real notice prints its commands that way.
 // It follows StripCode's chat semantics: the next equal run closes the block, even when a sender
@@ -185,17 +198,10 @@ func closingCodeFenceRun(s string, from int, ch byte, n int) int {
 }
 
 // stripMultilineQuote removes a Discord multi-line quote: >>> at the start of a line quotes
-// the rest of the message. Discord prepends the sender label before dispatch, so accept the
-// marker immediately after one leading 【...】 label as well.
+// the rest of the message.
 func stripMultilineQuote(text string) string {
-	start := 0
-	if strings.HasPrefix(text, "【") {
-		if end := strings.Index(text, "】"); end >= 0 {
-			start = end + len("】")
-		}
-	}
-	if multilineQuoteAt(text, start) {
-		return text[:start]
+	if multilineQuoteAt(text, 0) {
+		return ""
 	}
 	for i := 0; i < len(text); i++ {
 		if text[i] != '\n' {
@@ -226,6 +232,7 @@ func multilineQuoteAt(text string, i int) bool {
 func delegatedPermissionNoticeApprovalID(content string) string {
 	decisions := map[string]int{}
 	content = strings.ReplaceAll(content, "\r\n", "\n")
+	content = stripSenderLabel(content)
 	for _, line := range strings.Split(stripMultilineQuote(stripCodeBlocks(content)), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), ">") {
 			continue

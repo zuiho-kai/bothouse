@@ -241,6 +241,11 @@ func TestWorkspaceDelegatedPermissionWireChain(t *testing.T) {
 					receivePermissionWireMessage(platforms[delegate].wire, "multiline-quote-"+delegate, "101", ">>> "+notice)
 					assertNoWakeAllowingHint(delegate, "multiline-quoted permission copy")
 				}
+				quotedInstruction := "> " + notice[strings.LastIndex(notice, "\n")+1:]
+				for _, delegate := range []string{"102", "103"} {
+					receivePermissionWireMessage(platforms[delegate].wire, "singleline-quote-"+delegate, "101", quotedInstruction)
+					assertNoWakeAllowingHint(delegate, "quoted permission instruction excerpt")
+				}
 				assertQuiet := func(target, stage string) {
 					t.Helper()
 					select {

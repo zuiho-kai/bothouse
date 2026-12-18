@@ -36,12 +36,15 @@ func TestDelegatedPermissionNoticeApprovalIDIgnoresCopiedText(t *testing.T) {
 	pending := &pendingPermission{ApprovalID: id}
 	notice := e.delegatedPermissionPrompt(&delegatedTestPlatform{}, pending, "tool details")
 	fencedDetail := e.delegatedPermissionPrompt(&delegatedTestPlatform{}, pending, "tool details\n```json\n{}\n```")
+	quotedInstruction := "> " + notice[strings.LastIndex(notice, "\n")+1:]
 	for _, tc := range []struct {
 		name, text, want string
 	}{
 		{name: "notice", text: notice, want: id},
 		{name: "fenced tool detail", text: fencedDetail, want: id},
 		{name: "quoted copy", text: "> " + strings.ReplaceAll(notice, "\n", "\n> ")},
+		{name: "quoted instruction excerpt", text: quotedInstruction},
+		{name: "sender-prefixed quoted instruction excerpt", text: "【owner】" + quotedInstruction},
 		{name: "multiline quote copy", text: ">>> " + notice},
 		{name: "sender-prefixed multiline quote", text: "【owner】>>> " + notice},
 		{name: "fenced copy", text: "````text\n" + notice + "\n````"},
