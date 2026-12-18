@@ -125,27 +125,31 @@ func (e *Engine) delegatedPermissionPrompt(p Platform, pending *pendingPermissio
 
 var workspacePermitCommand = regexp.MustCompile(`\s/permit\s+([0-9a-f]{32})\s+(allow|deny)\b`)
 
-// stripCodeBlocks removes backtick code blocks/spans (runs of two or more) but leaves
-// single-backtick inline code: the real notice prints its commands as single-backtick inline code, while a copy
-// pasted inside a larger code block is an example. This follows StripCode's chat semantics: the
-// next equal backtick run closes the block, even when a sender label precedes the opening run.
+// stripCodeBlocks removes code examples (backtick runs of two or more, tilde fences of three
+// or more) but leaves single-backtick inline code: the real notice prints its commands that way.
+// It follows StripCode's chat semantics: the next equal run closes the block, even when a sender
+// label precedes the opening run. An unclosed run conservatively hides the rest of the message.
 func stripCodeBlocks(text string) string {
-	if !strings.Contains(text, "`") {
+	if !strings.ContainsAny(text, "`~") {
 		return text
 	}
 	var b strings.Builder
 	start := 0
 	for i := 0; i < len(text); {
-		if text[i] != '`' {
+		if text[i] != '`' && text[i] != '~' {
 			i++
 			continue
 		}
-		n := backtickRun(text, i)
-		if n < 2 {
+		ch, n := codeFenceRun(text, i)
+		min := 2
+		if ch == '~' {
+			min = 3
+		}
+		if n < min {
 			i += n
 			continue
 		}
-		end := closingBackticks(text, i+n, n)
+		end := closingCodeFenceRun(text, i+n, ch, n)
 		b.WriteString(text[start:i])
 		if end < 0 {
 			return b.String()
@@ -155,6 +159,29 @@ func stripCodeBlocks(text string) string {
 	}
 	b.WriteString(text[start:])
 	return b.String()
+}
+
+func codeFenceRun(s string, i int) (byte, int) {
+	n := 0
+	for i+n < len(s) && s[i+n] == s[i] {
+		n++
+	}
+	return s[i], n
+}
+
+func closingCodeFenceRun(s string, from int, ch byte, n int) int {
+	for i := from; i < len(s); {
+		if s[i] != ch {
+			i++
+			continue
+		}
+		_, m := codeFenceRun(s, i)
+		if m == n {
+			return i
+		}
+		i += m
+	}
+	return -1
 }
 
 // delegatedPermissionNoticeApprovalID returns the request a delegated permission notice

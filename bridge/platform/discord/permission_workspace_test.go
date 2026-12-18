@@ -168,9 +168,12 @@ func TestWorkspaceDelegatedPermissionWireChain(t *testing.T) {
 				if roleMention {
 					mentionPrefix = "<@&role-102> <@&role-103>"
 				}
-				fencedNotice := mentionPrefix + " ````text\n" + notice + "\n````"
+				fencedNotices := map[string]string{
+					"102": mentionPrefix + " ````text\n" + notice + "\n````",
+					"103": mentionPrefix + " ~~~text\n" + notice + "\n~~~",
+				}
 				for _, delegate := range []string{"102", "103"} {
-					receivePermissionWireMessage(platforms[delegate].wire, "fenced-notice-"+delegate, "101", fencedNotice)
+					receivePermissionWireMessage(platforms[delegate].wire, "fenced-notice-"+delegate, "101", fencedNotices[delegate])
 					hint := false
 					deadline := time.After(2 * time.Second)
 					for !hint {
