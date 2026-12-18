@@ -66,9 +66,11 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     const profile = profiles?.get(owner)
     if (!profile) return ''
     const devices = capabilities(profile)
-    if (!devices.some(d=>d.id!==device && d.models.includes(model))) return ''
+    // IM receipts arrive away from the task card, including on failure.
+    const shared = devices.some(d=>d.id!==device && d.models.includes(model))
+    if (!shared && !source?.chatId) return ''
     const name = devices.find(d=>d.id===device)?.name || device
-    return model + '（' + name + '）' + (numbered ? ' #' + id.slice(0,8) : '')
+    return model + (shared || device!=='local' ? '（' + name + '）' : '') + (numbered ? ' #' + id.slice(0,8) : '')
   }
 
   const receipt = job => report(job, modelLabel(job,true))

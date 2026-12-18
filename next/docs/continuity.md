@@ -88,3 +88,14 @@ git archive --format=zip --output=../BotHouse-Next.zip HEAD next LICENSE LICENSE
 - 表单不再自动给前两人填入固定职责。网页建群由人选择初稿作者或汇总者。「用原话分工」沿用原要求并预选本人核对。若从客户端重新分派，回执在客户端。显式 `/协作` 仍是两人按既定方案分工、第一人再汇总的三次调用入口。
 - 按[售票演练](experience.md#把模型分错的工作接回来)复验。真实 0.5B 模型接单失败，改用原话手动分工，派发 2 / 2。总数正确，细节有误。重启后在 Chrome 退回，刷新后核对结论并下载简报，无额外模型调用。复验 `node --test next/test/delegation.test.mjs`，有 Chrome 和 Playwright 时运行 `node --test --test-concurrency=1 next/test/delegation-browser.cjs next/test/workflow-browser.cjs next/test/model-cost-browser.cjs`。
 - [直接运行与小屋的对照](../benchmark/delegation.md#什么时候值得经过小屋)保留固定输入和测量边界。一人能在终端完成、无需接续时可直接执行。多人分工有明确人选时，先用表单。只有需要理解新表达时才承担智能提议的前台开销。
+
+## 阶段 8 · 用小屋复验自己的改动
+
+把同一份 `2a47828f` 的 `next/test/delegation.test.mjs` 放入 `8d51da1f` 和 `2a47828f` 两个独立源码副本，分别运行下面的第一条命令。只在临时副本操作。直跑得到前者 0 / 2、后者 2 / 2。第二条在当前版本核对模拟私聊接收两项同名工作的行为。
+
+```sh
+node --test --test-name-pattern="declining without|two IM contributors" next/test/delegation.test.mjs
+node --test next/test/personal-job-identity.test.mjs
+```
+
+用上述两套固定的 Node.js 检查分别作为本机 CLI，给它们加上 `next/adapters/workspace.mjs` 自检报告器。Chrome 里从模拟 QQ 发出两笔同名委托，终端退出码依次是 1 和 0。原先失败通知和进度列表缺少执行者。修复后，原私聊两份回执都能按编号和执行者对上。旧版显示“未完成”和退出码，避免转发命令和日志。新版返回 2 项通过，客户端核对后选择通过，私聊再查进度能区分两笔。全程没有接入云模型、真实 IM 或异地电脑。
