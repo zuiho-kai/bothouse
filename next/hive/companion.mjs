@@ -92,7 +92,7 @@ async function create(command, agents, act) {
     members.map(a => a.name).join('、') + (workspace ? '\n工作目录 ' + workspace : '') }
 }
 
-export async function companion(text, { groups, agents, devices, act, focus }) {
+export async function companion(text, { groups, agents, devices, act, recentGroup }) {
   groups = groups.filter(group => !group.session)
   const command = text.trim().replace(/^(?:请你|请|麻烦你|麻烦)?(?:帮我|替我)?\s*/u, '')
   const name = id => id === 'user' ? '你' : !id ? '未认领' : agents.find(a => a.id === id)?.name || id
@@ -119,18 +119,18 @@ export async function companion(text, { groups, agents, devices, act, focus }) {
     || command.match(/^(?:传话给|转告|告诉|发给|发到|通知|私信)(.+?)[，,：:]\s*([\s\S]+)$/u)
     || command.match(/^(?:传话给|转告|告诉|发给|发到|通知|私信)(.+?)\s+([\s\S]+)$/u)
     || command.match(/^()补一句\s*[，,：:]?\s*([\s\S]+)$/u)
-  const decision = command.match(/^(?:给)?(.*?)(?:我的决定是|我决定|决定用|决定是)\s*[，,：:]?\s*([\s\S]+)$/u)
-  const folder = command.match(/^(?:把|将)?(.*?)的?(?:工作目录|文件夹)(?:改为|换成|设为|设置为)\s*(.+)$/u)
+  const decision = !relay && command.match(/^(?:给)?(.*?)(?:我的决定是|我决定|决定用|决定是)\s*[，,：:]?\s*([\s\S]+)$/u)
+  const folder = !relay && command.match(/^(?:把|将)?(.*?)的?(?:工作目录|文件夹)(?:改为|换成|设为|设置为)\s*(.+)$/u)
   const control = line.match(/^(?:把|让)?(.*?)(?:先|都|全员)?(喊停|叫停|暂停|停一下|继续|恢复)(?:一下|工作)?$/u)
     || line.match(/^()(喊停|叫停|暂停|继续|恢复)(.+?群)$/u)
-  const status = /(?:蜂巢|群).*(?:进度|进展|卡|负责|谁|做什么|干什么|情况|汇报|结果|状态|怎么样|有啥|有哪些|多少)|(?:看看|看下|查看|汇报|盯一下|盯住|总结|列出|有哪些).*?(?:蜂巢|群)/u.test(line) ||
-    (focus && progressFollowUp.test(line))
+  const followUp = progressFollowUp.test(line)
+  const status = /(?:蜂巢|群).*(?:进度|进展|卡|负责|谁|做什么|干什么|情况|汇报|结果|状态|怎么样|有啥|有哪些|多少)|(?:看看|看下|查看|汇报|盯一下|盯住|总结|列出|有哪些).*?(?:蜂巢|群)/u.test(line)
   const action = relay || folder || decision || control
-  if (!action && !status) return null
+  if (!action && !status && !followUp) return null
   const scope = action ? action[1] || action[3] || '' : line
   if (action && /不要|别|不必|先不|如果|能否|可以吗/u.test(scope)) return null
   if (!relay && !folder && !decision && control && /[?？]/u.test(command)) return null
-  const matched = groups.filter(g => scope.includes(g.title) || scope.includes('#' + g.id.slice(0,8)))
+  const matched = followUp ? [] : groups.filter(g => scope.includes(g.title) || scope.includes('#' + g.id.slice(0,8)))
   const clarify = choices => ({ reply: '请指定哪个群。' + choices.map(g => '「' + g.title + '」#' + g.id.slice(0,8)).join('、') })
   if (matched.length > 1) return clarify(matched)
   const report = g => groupReport(g, name)
@@ -138,7 +138,11 @@ export async function companion(text, { groups, agents, devices, act, focus }) {
     return { reply: [list(agents), ...groups.map(report)].join('\n\n') }
   if (!action && !matched.length && /群/u.test(scope) && !/这个群|那个群|刚才的群|^群/u.test(scope))
     return clarify(groups)
-  if (!focus && !matched.length && !scope && /^(?:继续|恢复|暂停|停一下)$/u.test(line)) return null
+  const focus = matched[0]?.id ?? recentGroup(followUp || !!decision)
+  if (!groups.some(g=>g.id===focus)) {
+    if (followUp || decision || folder) return null
+    if (!scope && (relay || /^(?:继续|恢复|暂停|停一下)$/u.test(control?.[2]))) return null
+  }
 
   let target = clean(scope)
   if (matched.length) target = target.replace(matched[0].title, '').replace('#' + matched[0].id.slice(0,8), '')
@@ -152,8 +156,7 @@ export async function companion(text, { groups, agents, devices, act, focus }) {
     to = candidates[0].id
     choices = choices.filter(g => g.members.includes(to))
   } else if (!matched.length && control && target) return target.includes('群') ? clarify(groups) : null
-  if ((decision || folder) && !matched.length && !focus) return null
-  const group = choices.length === 1 ? choices[0] : choices.find(g => g.id === focus)
+  const group = choices.length === 1 ? choices[0] : choices.find(g=>g.id===focus)
   if (!group) return groups.length ? clarify(choices) : { reply: '还没有群。可以说“开个群，聊聊本周安排”。' }
 
   const id = group.id
@@ -163,7 +166,7 @@ export async function companion(text, { groups, agents, devices, act, focus }) {
     await act({ op: 'workspace', id, workspace })
     return { groupId: id, reply: '「' + group.title + '」的工作目录已改为 ' + workspace }
   }
-  if (supplement || (decision && !relay)) {
+  if (supplement || decision) {
     const label = target.replace(/任务$/u, '').trim()
     const tasks = group.tasks.filter(task => (supplement || task.status === 'waiting') &&
       (!label || label === task.title || label === name(task.assignee) || label === '#' + task.id.slice(0,8)))

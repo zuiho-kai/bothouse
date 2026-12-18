@@ -31,9 +31,6 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       owner TEXT NOT NULL, id TEXT NOT NULL, role TEXT NOT NULL,
       source TEXT NOT NULL, writer TEXT, PRIMARY KEY(owner,id)
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS hive_focus (
-      owner TEXT NOT NULL, role TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(owner,role)
-    ) STRICT;
     CREATE TABLE IF NOT EXISTS hive_origins (
       owner TEXT NOT NULL, group_id TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
       role TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(owner,group_id,kind,id)
@@ -44,8 +41,6 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   const remember = db.prepare('INSERT OR IGNORE INTO hive_origins VALUES (?,?,?,?,?,?)')
   const origin = db.prepare('SELECT role,source FROM hive_origins WHERE owner=? AND group_id=? AND kind=? AND id=?')
   const addedTasks = db.prepare("SELECT id FROM hive_origins WHERE owner=? AND group_id=? AND kind='task'")
-  const focused = db.prepare('SELECT id FROM hive_focus WHERE owner=? AND role=?')
-  const focus = db.prepare('INSERT OR REPLACE INTO hive_focus VALUES (?,?,?)')
   const routeIds = db.prepare('SELECT id FROM hive_routes WHERE owner=?')
   const roster = owner => new Map(registry.agents(owner).agents.map(a=>[a.id,a]))
   const names = registry => new Map([...registry].map(([id,a])=>[id,a.name]))
@@ -294,7 +289,6 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       }
     }
     const full = actor==='user' ? group : groups.get(owner,id)
-    if (actor==='user') focus.run(owner,role,id)
     const route = destination.get(owner,id)
     if (route && actor!=='user') announce(owner,full,route)
     schedule(owner,full,sent)
@@ -355,10 +349,15 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
       if (!progressFollowUp.test(text) && !/群|蜂巢|成员|设备|伙伴|智能体|进展|谁在|谁有|谁空|卡在|进度|复核|审阅|审查|评审|汇总|方案|分工|分头|传话|说一声|发消息|转告|通知|补一句|告诉|发到|发给|打个招呼|决定|私信|暂停|喊停|继续|恢复|工作目录|文件夹|负责|review/iu.test(text)) return null
       const context = snapshot(owner,'hive')
       if (!context.groups.length && !/群|蜂巢|成员|设备|复核|审阅|审查|评审|汇总|方案|分工|分头|谁在|谁有|谁空|负责|review/iu.test(text)) return null
-      const result = await companion(text,{ ...context, focus:focused.get(owner,role)?.id,
+      return companion(text,{ ...context,
+        recentGroup(includeReceipt) {
+          // The current user message was just saved. A receipt can answer a
+          // progress question or ask for a decision, but cannot steer "继续".
+          const prior = home.messages(owner,role).slice(0,-1)
+          const last = includeReceipt ? prior.at(-1) : prior.findLast(m=>m.from!=='notice')
+          return last?.group
+        },
         act:payload=>change(owner,payload,'user',role,source) })
-      if (result?.groupId) focus.run(owner,role,result.groupId)
-      return result
     },
   }
 }

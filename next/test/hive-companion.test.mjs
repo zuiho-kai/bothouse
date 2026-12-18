@@ -26,6 +26,7 @@ function fixture(changes = {}) {
   const calls = []
   const ask = text => companion(text, {
     groups: [group, other], agents, devices,
+    recentGroup: () => changes.focus,
     async act(payload) {
       calls.push(payload)
       return payload.op === 'create' ? { ...group, ...payload, id: 'new', title: payload.title || '新群' }
@@ -167,6 +168,16 @@ test('group aliases and duplicate agent names require a clear choice', async () 
   const duplicate = fixture({ agents: [...agents, { ...agents[0], id: 'other', device: 'desk' }] })
   assert.match((await duplicate.ask('让 Claude 和 Codex 分别出方案再汇总')).reply, /成员/)
   assert.deepEqual(duplicate.calls, [])
+})
+
+test('explicit recipients keep the quoted command as text even without a recent group', async () => {
+  const { ask, calls } = fixture()
+  await ask('转告 Claude：我决定用蓝色')
+  await ask('告诉协议群的 Claude：把工作目录改为 /tmp/report')
+  assert.deepEqual(calls,[
+    { op:'message', id:group.id, to:'writer', text:'我决定用蓝色' },
+    { op:'message', id:group.id, to:'writer', text:'把工作目录改为 /tmp/report' },
+  ])
 })
 
 test('natural creation accepts unquoted titles and an explicit roster without dropping a goal', async () => {
