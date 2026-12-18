@@ -257,10 +257,25 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     artifact:queue.artifact, artifactReady,
     change, get, accept, tick, modelLabel, receipt, list: queue.personalList, findByPrefix: queue.findByPrefix,
     activeTargets: queue.activeTargets,
-    resultTargets(owner,role,source,subject) {
+    resultTargets(owner,role,source,{subject,finalOnly}={}) {
       return queue.resultTargets(owner,role)
-        .filter(job=>sameConversation(job,role,source) && (!subject || job.title.includes(subject)))
+        .filter(job=>sameConversation(job,role,source) && (!subject || job.title.includes(subject)) &&
+          (!finalOnly || job.source.group || job.source.references))
         .take(6).toArray()
+    },
+    summary(owner,group) {
+      const job = queue.get(owner,group.summaryId)
+      if (job) return { job }
+      const parts = group.ids.map(id=>get(owner,id))
+      const stopped = parts.filter(part=>['failed','cancelled','interrupted'].includes(part.status))
+      if (stopped.length) {
+        const reasons = stopped.map(part=>(modelLabel(part,true) || part.model) + ' 的分工' + statusText(part) +
+          (part.error ? '。' + receiptText(part.error,160) : ''))
+        return { reply:'这轮分工无法汇总。' + reasons.join('\n') }
+      }
+      if (parts.every(part=>part.status==='done'))
+        return { reply:'各项回复已返回，但没有汇总任务。请在 /进度 查看分项。' }
+      return { reply:'这轮分工尚未汇总。输入 /进度 可查看各项状态。' }
     },
     // Group routing supplies a deterministic execution ID and bounded worker scope.
     // The regular /jobs endpoint cannot set either the scope or a write grant.
