@@ -20,7 +20,7 @@ async function setup(t) {
 }
 
 test('a topic ending in 集合 needs no repeated verb to retrieve the current meeting place', async t => {
-  const { ask, forum, calls } = await setup(t)
+  const { app, ask, forum, calls } = await setup(t)
   const topic = '白沙湾集合'
   const { id } = await forum({ op:'post', topic, title:'行程', text:'待定' })
   await forum({ op:'confirm', id, text:'集合地点是北栈桥V1。' })
@@ -35,10 +35,14 @@ test('a topic ending in 集合 needs no repeated verb to retrieve the current me
     '白沙湾集合的碰头地点还是北栈桥V1吗？', '白沙湾集合在哪里碰头？']
   for (const text of questions) {
     assert.match(await ask(text), /南栈桥V2/, text)
-    const input = calls.at(-1)
-    assert.equal(input.text, text)
-    assert.deepEqual(input.sources.map(s => [s.postId, s.revision, s.text]), [[id, 2, '集合地点是南栈桥V2。']])
+    const [question, answer] = app.state('me','gpt').messages.slice(-2)
+    assert.equal(question.text, text)
+    assert.deepEqual(answer.trace.pieces.map(s => [s.postId, s.revision, s.text, s.sent]),
+      [[id, 2, '集合地点是南栈桥V2。', false]])
+    assert.equal(calls.length, 0)
   }
+  await ask('白沙湾集合点在哪？请用一句话回答。')
+  assert.deepEqual(calls.at(-1).sources.map(s => [s.postId, s.revision, s.text]), [[id, 2, '集合地点是南栈桥V2。']])
   assert.match(await ask('白沙湾集合几点集合？'), /九点/)
   const count = calls.length
   await forum({ op:'expire', id })

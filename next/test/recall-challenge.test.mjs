@@ -47,11 +47,15 @@ test('checking a former meeting place reopens the field instead of matching the 
     '湖畔读书会杏花站？', '湖畔读书会集合点在哪？', '湖畔读书会集合地点改到哪里了？']
   for (const text of checks) {
     assert.match(await ask(text), /芦苇码头/, text)
-    const { sources, text: prompt } = calls.at(-1)
-    assert.deepEqual(sources.map(s => [s.source, s.revision]), [['forum', 2]])
-    assert.doesNotMatch(JSON.stringify(sources), /杏花站|九点/)
-    assert.equal(prompt, text)
+    const [prompt, reply] = app.state('me','gpt').messages.slice(-2)
+    assert.deepEqual(reply.trace.pieces.map(s => [s.source, s.revision, s.sent]), [['forum', 2, false]])
+    assert.doesNotMatch(JSON.stringify(reply), /杏花站|九点/)
+    assert.equal(prompt.text, text)
+    assert.equal(calls.length, 0)
   }
+  await ask('湖畔读书会还是在杏花站集合吗？请用一句话回答。')
+  assert.deepEqual(calls.at(-1).sources.map(s => [s.source, s.revision]), [['forum', 2]])
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).sources), /杏花站|九点/)
   assert.match(await ask('我们还是在杏花站集合吗？', 'claude'), /普通对话/)
   await forum({ op: 'expire', id })
   const count = calls.length

@@ -95,12 +95,24 @@ test('invite with one explicit model, confirm, consult from another role, correc
     assert.equal(await page.getByLabel('聊天模型').inputValue(), 'chat')
     assert.equal(calls.length, before)
     await button(page, '发送').click()
-    const answer = page.getByRole('log').locator('article.assistant').last()
+    const answers = page.getByRole('log').locator('article.assistant')
+    const answer = answers.last()
     await answer.locator('.body > p').filter({ hasText: expected }).waitFor()
+    assert.equal(calls.length, before)
     if (!revision) {
+      await answers.first().locator('.claim-update').filter({hasText:'已过期'}).waitFor()
       await shot(page, 'expired-dark')
       return
     }
+    await answer.locator('.proof summary').filter({hasText:'本地查证'}).waitFor()
+    if (revision === 2) {
+      const update = answers.first().locator('.claim-update')
+      await update.filter({hasText:'已更新'}).waitFor()
+      assert.match(await update.innerText(),/v2.*南门/)
+      assert.ok(!await answers.first().locator('.proof').evaluate(details=>details.open))
+    }
+    await editor.fill(question + '请用一句话回答。')
+    await button(page, '发送').click()
     const proof = answer.locator('.proof')
     await proof.getByText(/送入模型 1 条/).click()
     await proof.getByText(/本轮已送入/).waitFor()

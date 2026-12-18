@@ -90,6 +90,8 @@ const fields = /集合地点|集合时间|地点|地址|时间|日期|负责人|
 const fieldName = new RegExp('(?:' + fields.source + ')$', 'i')
 const assertion = new RegExp('^的?\\s*(' + fields.source + ')?\\s*(?:现在|目前|当前)?(?:是不是|还?是|还?在)\\s*([^,。?!]{1,48}?)(?:[吗呢]\\??|\\?)$', 'i')
 const instruction = new RegExp('^的?\\s*(' + fields.source + ')\\s*(?:写|生成|创建|制作|起草|发送|整理)', 'i')
+const presentation = /[，,。？?！!]\s*(?:请)?(?:只需?|直接|简要|简短)?(?:用)?(?:一两?句(?:话)?|\d+字以?内|中文|英文|数字|表格)?(?:回答|回复|说明|告诉我|作答|概括)(?:即可|就好|就行)?[。！!]*$/u
+const compose = /(?:写|生成|创建|制作|起草|整理|汇总|概括|解释|分析|对比|比较|总结|为什么|怎么|翻译|表格|英文|中文|\b(?:why|explain|summari[sz]e|draft|write|compare|translate)\b)/i
 const question = /[吗呢?？]$|什么|多少|哪|几[点号]|谁|何时|如何|怎么|是否|请问|查[询查下一]|告诉我|核对/
 const localOnly = /^(?:请)?(?:(?:不要?|别|勿|无需)(?:联网|上网)|(?:只|仅)(?:在|查|搜)?本地(?:资料)?)[，,。；;！!]?$/u
 const replyQuestion = new RegExp(
@@ -98,6 +100,13 @@ const replyQuestion = new RegExp(
 const repeat = new RegExp('^(?:请|能|可以|能不能)?(?:把(?:' + replyReference.source + ')的?(' + fields.source +
   ')?)?(?:再说|重复)(?:一遍|一下)[吗呢]?[?？。]?$', 'i')
 const changed = new RegExp('^(?:那)?的?(' + fields.source + ')(?:有(?:没有)?变(?:动|化)?|变了|改到?哪[儿里]?了?)[吗呢]?[?？]?$', 'i')
+
+// A new rendering or an explanation still needs a model. Asking what was
+// written last time is a lookup, even though the question contains “写”.
+export function quoteConclusion(text, items) {
+  return items.length === 1 && items[0].source === 'forum' && items[0].text.length <= 240 &&
+    !presentation.test(text) && (replyQuestion.test(text) || !compose.test(text))
+}
 
 // In “给负责人写一句包含集合地点的提醒”, 负责人 is the recipient.
 // Only the object of the inclusion request selects evidence.
@@ -224,7 +233,7 @@ export function createLookup(profile, searchWeb, { library, owner, forum, public
     if (text.startsWith('/')) return
     // Drop a trailing presentation request from retrieval, never from the
     // prompt itself. Keep privacy restrictions attached to the question.
-    if (!offline.test(text)) text = text.replace(/[，,。？?！!]\s*(?:请)?(?:只需?|直接|简要|简短)?(?:用)?(?:一两?句(?:话)?|\d+字以?内|中文|英文|数字|表格)?(?:回答|回复|说明|告诉我|作答|概括)(?:即可|就好|就行)?[。！!]*$/u,
+    if (!offline.test(text)) text = text.replace(presentation,
       match => /[？?]/.test(match[0]) ? match[0] : '')
     // A request to write *with* a field needs its current value. Quoted edits
     // and plain writing tasks take the cheap path without looking up any topic.

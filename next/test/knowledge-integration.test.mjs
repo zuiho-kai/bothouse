@@ -28,11 +28,29 @@ async function house(t, beforeReply) {
     await app.handle(owner, 'chat', { text, role, direct })
     return app.state(owner, role).messages.at(-1)
   }
+  async function localClaim(text, postId, revision, answer, role = 'gpt') {
+    const before = calls.length, searches = queries.length
+    const reply = await ask(text, role)
+    assert.equal(calls.length, before, text)
+    assert.equal(queries.length, searches, text)
+    assert.equal(reply.trace.mode, 'local', text)
+    assert.equal(reply.trace.engine, undefined)
+    const [piece, ...others] = reply.trace.pieces
+    assert.equal(piece.source, 'forum')
+    assert.equal(piece.postId, postId)
+    assert.equal(piece.revision, revision)
+    assert.equal(piece.sent, false)
+    assert.equal(piece.text, answer)
+    assert.ok(others.every(p => p.source === 'fact' && !p.sent))
+    assert.equal(reply.text.split('\n')[0], answer + ' [1]', text)
+    assert.ok(reply.text.includes('[1] ' + piece.file + ' · v' + revision + ' · '))
+    return reply
+  }
   const save = (location = '东门售票处') => app.handle('a', 'save-document', {
     name: '出行.md', topic: '海风影展', text: '# 海风影展\n集合地点是' + location + '。\n集合时间是九点。',
   })
   const forum = body => app.handle('a', 'forum', body)
-  return { app, ask, save, forum, calls, queries }
+  return { app, ask, localClaim, save, forum, calls, queries }
 }
 
 test('answer format requests do not change the search query or lose the original prompt', async t => {
@@ -42,9 +60,35 @@ test('answer format requests do not change the search query or lose the original
   await forum({op:'confirm',id,text:'集合地点是北门大厅。'})
   const question = place+'请用一句话回答。'
   const reply = await ask(question)
+  assert.equal(calls.length, 1)
+  assert.equal(reply.trace.mode, 'model')
+  assert.equal(reply.trace.pieces[0].sent, true)
   assert.equal(reply.trace.pieces[0].postId,id)
+  assert.match(calls[0][0].content, /北门大厅/)
   assert.equal(calls.at(-1).at(-1).content,question)
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /东门/)
+})
+
+test('raw forum quotes keep their prefix, while answering from multiple conclusions still calls the model', async t => {
+  const { ask, forum, calls, queries } = await house(t)
+  const topic = '海风影展'
+  for (const text of ['集合地点是北门大厅。', '集合时间是九点。']) {
+    const { id } = await forum({ op: 'post', topic, title: '行程', text: '未确认旧稿' })
+    await forum({ op: 'confirm', id, text })
+  }
+  const raw = await ask('/论坛 海风影展 集合地点')
+  assert.equal(raw.text.split('\n')[0], '[1] 集合地点是北门大厅。')
+  assert.equal(raw.trace.mode, 'local')
+  assert.equal(raw.trace.pieces[0].sent, false)
+  assert.equal(calls.length, 0)
+  const reply = await ask('海风影展？')
+  assert.equal(calls.length, 1)
+  assert.equal(reply.trace.mode, 'model')
+  assert.deepEqual(reply.trace.pieces.map(p => [p.source, p.sent]), [['forum', true], ['forum', true]])
+  assert.match(calls[0][0].content, /北门大厅/)
+  assert.match(calls[0][0].content, /九点/)
+  assert.doesNotMatch(calls[0][0].content, /未确认旧稿/)
+  assert.deepEqual(queries, [])
 })
 
 test('automatic search keeps refusal, private terms and personal clauses local, including a time inside a key', async t => {
@@ -178,23 +222,23 @@ test('a missing field still shows the current personal version locally and does 
 })
 
 test('confirmed corrections are shared, an expired field cannot silently bring back an older note', async t => {
-  const { ask, save, calls, forum } = await house(t)
+  const { ask, localClaim, save, calls, forum } = await house(t)
   await ask('/记住 海风影展集合地点=西门')
   await ask(place)
   assert.match(JSON.stringify(calls.at(-1)), /西门/)
   await save()
   const { id } = await forum({ op: 'post', title: '新安排', topic: '海风影展', text: '未核实的中庭' })
   await forum({ op: 'confirm', id, text: '集合地点是北门大厅。' })
-  const confirmed = await ask(place)
+  const confirmed = await localClaim(place, id, 1, '集合地点是北门大厅。')
   assert.match(confirmed.text, /北门大厅[\s\S]*西门/)
-  assert.deepEqual(confirmed.trace.pieces.map(p => [p.source, p.sent]), [['forum', true], ['fact', false]])
-  assert.equal(confirmed.trace.pieces[0].revision, 1)
-  await ask('把刚才的集合地点翻译成英文')
+  assert.deepEqual(confirmed.trace.pieces.map(p => [p.source, p.sent]), [['forum', false], ['fact', false]])
+  const translated = await ask('把刚才的集合地点翻译成英文')
+  assert.equal(calls.length, 2)
+  assert.equal(translated.trace.pieces[0].sent, true)
   assert.match(JSON.stringify(calls.at(-1)), /北门大厅/)
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /西门|中庭|东门/)
   await forum({ op: 'correct', id, text: '集合地点是南门。' })
-  const revised = await ask(place, 'claude')
-  assert.equal(revised.trace.pieces[0].revision, 2)
+  const revised = await localClaim(place, id, 2, '集合地点是南门。', 'claude')
   assert.doesNotMatch(revised.text, /西门|北门|东门/)
   assert.match(revised.text, /南门/)
   await forum({ op: 'expire', id })
@@ -220,20 +264,20 @@ async function movedMeeting(t) {
 }
 
 test('one acknowledgement keeps a recent lookup available without replaying unrelated fact history', async t => {
-  const { ask, calls, queries, forum } = await house(t)
+  const { ask, localClaim, calls, queries, forum } = await house(t)
   await ask('/记住 集合地点=旧站台', 'claude')
   assert.match((await ask('集合地点在哪？', 'claude')).text, /旧站台/)
   const { id } = await forum({ op: 'post', topic: '海风影展', title: '集合', text: '待确认' })
   await forum({ op: 'confirm', id, text: '集合地点是东门。' })
-  await ask(place, 'claude')
+  await localClaim(place, id, 1, '集合地点是东门。', 'claude')
   await forum({ op: 'correct', id, text: '集合地点是北门大厅。' })
-  assert.match((await ask('你刚才说的是哪个门？', 'claude')).text, /北门大厅/)
+  await localClaim('你刚才说的是哪个门？', id, 2, '集合地点是北门大厅。', 'claude')
   await ask('谢谢', 'claude')
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /旧站台|东门|北门大厅/)
-  const follow = await ask('那集合地点呢？', 'claude')
-  assert.match(follow.text, /^集合地点是北门大厅。 \[1\]/)
-  assert.doesNotMatch(follow.text, /旧站台|东门/)
-  assert.equal(follow.trace.pieces[0].revision, 2)
+  const follow = await localClaim('那集合地点呢？', id, 2, '集合地点是北门大厅。', 'claude')
+  assert.doesNotMatch(JSON.stringify(follow), /旧站台|东门|谢谢/)
+  await ask('把刚才的集合地点翻译成英文', 'claude')
+  assert.match(calls.at(-1)[0].content, /北门大厅/)
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /旧站台|东门|谢谢/)
   await ask('好的！', 'claude')
   await forum({ op: 'expire', id })
@@ -247,30 +291,35 @@ test('one acknowledgement keeps a recent lookup available without replaying unre
 })
 
 test('a change check, repeat or draft reopens the field even when the previous answer was corrected', async t => {
-  const { ask, calls, forum, id } = await movedMeeting(t)
+  const { ask, localClaim, calls, forum, id } = await movedMeeting(t)
   const questions = ['集合地点有变吗？', '地点改哪儿了？', '把刚才的地点再说一遍', '能再说一遍吗？',
-    '海风影展的集合地点变了吗？', '帮我写一句带上刚才集合地点的提醒']
+    '海风影展的集合地点变了吗？']
   for (const text of questions) {
-    await ask(place)
-    const reply = await ask(text)
-    assert.match(reply.text, /北门大厅.*\[1\]/, text)
-    assert.equal(reply.trace.pieces[0].revision, 2)
-    assert.equal(calls.at(-1).at(-1).content, text)
-    assert.doesNotMatch(calls.at(-1)[0].content, /东门|九点/)
+    await localClaim(place, id, 2, '集合地点是北门大厅。')
+    const reply = await localClaim(text, id, 2, '集合地点是北门大厅。')
+    assert.doesNotMatch(JSON.stringify(reply), /东门|九点/)
   }
+  const draft = '帮我写一句带上刚才集合地点的提醒'
+  const reply = await ask(draft)
+  assert.equal(calls.length, 1)
+  assert.equal(reply.trace.pieces[0].revision, 2)
+  assert.equal(reply.trace.pieces[0].sent, true)
+  assert.match(calls[0][0].content, /北门大厅/)
+  assert.doesNotMatch(calls[0][0].content, /东门|九点/)
+  assert.equal(calls[0].at(-1).content, draft)
   await ask('谢谢')
   await forum({ op: 'correct', id, text: '改在南门大厅碰头。' })
-  assert.match((await ask('能再说一遍吗？')).text, /南门大厅/)
+  await localClaim('能再说一遍吗？', id, 3, '改在南门大厅碰头。')
   await forum({ op: 'expire', id })
   const count = calls.length
-  for (const text of questions) assert.match((await ask(text)).text, /过期/, text)
+  for (const text of [...questions, draft]) assert.match((await ask(text)).text, /过期/, text)
   assert.equal(calls.length, count)
 })
 
 test('a meeting follow-up wins over town location only while the meeting is in focus', async t => {
-  const { ask, calls } = await movedMeeting(t)
-  await ask(place)
-  assert.match((await ask('在哪？')).text, /北门大厅/)
+  const { ask, localClaim, calls, id } = await movedMeeting(t)
+  await localClaim(place, id, 2, '集合地点是北门大厅。')
+  await localClaim('在哪？', id, 2, '集合地点是北门大厅。')
   assert.match((await ask('你在哪？')).text, /在家里/)
   assert.match((await ask('在哪？')).text, /在家里/)
   for (const turns of [['聊点别的'], ['谢谢，聊点别的'], ['谢谢', '好'], ['说个笑话吧']]) {
@@ -282,19 +331,17 @@ test('a meeting follow-up wins over town location only while the meeting is in f
   await ask(place)
   await ask('谢谢')
   assert.doesNotMatch((await ask('那集合地点呢？', 'claude')).text, /北门大厅|东门/)
-  assert.match((await ask('那集合地点呢？')).text, /北门大厅/)
+  await localClaim('那集合地点呢？', id, 2, '集合地点是北门大厅。')
 })
 
 test('a proposed old address never selects the old note, even after expiry', async t => {
-  const { ask, calls, forum, id } = await movedMeeting(t)
+  const { ask, localClaim, calls, forum, id } = await movedMeeting(t)
   const checks = ['海风影展的集合地点是东门售票处，对吗？', '海风影展东门？', '海风影展还在东门吗？',
     '海风影展不是在东门售票处集合吗？', '海风影展还是东门售票处吧？']
   for (const text of checks) {
-    const reply = await ask(text)
+    const reply = await localClaim(text, id, 2, '集合地点是北门大厅。')
     assert.match(reply.text, /北门大厅.*\[1\][\s\S]*论坛 · 海风影展 · v2/, text)
-    assert.equal(reply.trace.pieces[0].postId, id)
-    assert.equal(calls.at(-1).at(-1).content, text)
-    assert.doesNotMatch(calls.at(-1)[0].content, /东门|九点/)
+    assert.doesNotMatch(JSON.stringify(reply), /东门|九点/)
   }
   await forum({ op: 'expire', id })
   const count = calls.length
@@ -305,92 +352,109 @@ test('a proposed old address never selects the old note, even after expiry', asy
 })
 
 test('address follow-ups reopen the field instead of replaying a matching personal agreement', async t => {
-  const { ask, calls, forum, id } = await movedMeeting(t)
+  const { ask, localClaim, calls, forum, id } = await movedMeeting(t)
   await ask('/记住 海风影展集合地点=东门售票处')
   const checks = ['还是东门售票处吗？', '那还是东门售票处吗？', '还是东门吗？', '还是西门吗？', '东门售票处？', '在哪？']
   for (const text of checks) {
-    await ask('海风影展在哪集合？')
-    const reply = await ask(text)
-    assert.match(reply.text, /^集合地点是北门大厅。 \[1\]/, text)
-    assert.equal(reply.trace.pieces[0].revision, 2)
-    assert.doesNotMatch(calls.at(-1)[0].content, /东门|西门|九点/)
-    assert.equal(calls.at(-1).at(-1).content, text)
+    await localClaim('海风影展在哪集合？', id, 2, '集合地点是北门大厅。')
+    const reply = await localClaim(text, id, 2, '集合地点是北门大厅。')
+    assert.match(reply.text, /另有个人约定[\s\S]*东门售票处/)
+    assert.doesNotMatch(JSON.stringify(reply.trace), /东门|西门|九点/)
   }
+  await ask('帮我写一句带上刚才集合地点的提醒')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0][0].content, /北门大厅/)
+  assert.doesNotMatch(calls[0][0].content, /东门|西门|九点/)
   await forum({ op: 'expire', id })
   assert.match((await ask('还是东门售票处吗？')).text, /过期/)
   assert.doesNotMatch((await ask('还是东门售票处吗？', 'claude')).text, /北门|东门|过期/)
 })
 
 test('offline instructions constrain public lookup without becoming local evidence terms', async t => {
-  const { ask, queries, calls } = await movedMeeting(t)
+  const { ask, localClaim, queries, id } = await movedMeeting(t)
   for (const text of ['不要联网，海风影展在哪集合？', '只查本地，海风影展还在东门售票处集合吗？',
     '海风影展在哪集合？别联网', '海风影展集合地点？不要联网', '不联网，海风影展集合地点？']) {
-    assert.match((await ask(text)).text, /北门大厅/, text)
-    assert.equal(calls.at(-1).at(-1).content, text)
-    assert.doesNotMatch(calls.at(-1)[0].content, /东门/)
+    const reply = await localClaim(text, id, 2, '集合地点是北门大厅。')
+    assert.doesNotMatch(JSON.stringify(reply), /东门/)
   }
   for (const text of ['不要联网，今天美元汇率是多少？', '今天美元汇率是多少？别联网']) await ask(text)
   assert.deepEqual(queries, [])
 })
 
 test('a verification stays inside the named topic and explicit field even when old values overlap', async t => {
-  const { ask, calls, forum, id } = await movedMeeting(t)
+  const { ask, localClaim, forum, id } = await movedMeeting(t)
+  const posts = []
   for (const [topic, text] of [['海风影展分会', '集合地点是西门广场。'], ['海风影展', '集合时间是十点。']]) {
     const post = await forum({ op: 'post', topic, title: '出行', text: '待定' })
     await forum({ op: 'confirm', id: post.id, text })
+    posts.push(post.id)
   }
-  assert.match((await ask('海风影展分会的集合地点是东门售票处，对吗？')).text, /西门广场/)
-  const main = await ask('海风影展东门？')
+  await localClaim('海风影展分会的集合地点是东门售票处，对吗？', posts[0], 1, '集合地点是西门广场。')
+  const main = await localClaim('海风影展东门？', id, 2, '集合地点是北门大厅。')
   assert.deepEqual(main.trace.pieces.map(p => p.postId), [id])
-  assert.doesNotMatch(calls.at(-1)[0].content, /西门广场|十点|东门/)
-  assert.match((await ask('那集合时间还是九点吗？')).text, /十点/)
-  assert.doesNotMatch(calls.at(-1)[0].content, /北门|西门|东门|九点/)
+  assert.doesNotMatch(JSON.stringify(main), /西门广场|十点|东门/)
+  const time = await localClaim('那集合时间还是九点吗？', posts[1], 1, '集合时间是十点。')
+  assert.doesNotMatch(JSON.stringify(time), /北门|西门|东门|九点/)
   await forum({ op: 'expire', id })
   assert.match((await ask('海风影展东门？')).text, /过期/)
-  assert.match((await ask('海风影展分会在哪集合？')).text, /西门广场/)
-  assert.match((await ask('海风影展几点集合？')).text, /十点/)
+  await localClaim('海风影展分会在哪集合？', posts[0], 1, '集合地点是西门广场。')
+  await localClaim('海风影展几点集合？', posts[1], 1, '集合时间是十点。')
 })
 
 test('corrections can omit the original field without sending an obsolete note or swallowing a different field', async t => {
-  const { ask, save, forum, calls, queries } = await house(t)
+  const { ask, localClaim, save, forum, calls, queries } = await house(t)
   await save()
   const { id } = await forum({ op: 'post', title: '新安排', topic: '海风影展', text: '讨论中的南门' })
   await forum({ op: 'confirm', id, text: '集合地点是东门售票处。' })
-  await ask(place)
+  await localClaim(place, id, 1, '集合地点是东门售票处。')
   const verify = '海风影展的集合地点是东门售票处吗？'
   for (const text of ['集合地点改为北门大厅。', '改在北门大厅碰头。', '地点改为北门大厅。', '北门大厅。']) {
     const post = await forum({ op: 'correct', id, text })
     for (const q of [place, '海风影展在哪里集合？', verify, '海风影展还是东门售票处吗？']) {
-      const reply = await ask(q, 'claude')
-      assert.equal(reply.trace?.pieces[0]?.revision, post.revision, q)
-      assert.match(reply.text, /北门大厅/)
-      assert.equal(calls.at(-1).at(-1).content, q)
-      assert.doesNotMatch(calls.at(-1)[0].content, /东门|南门|九点/)
+      const reply = await localClaim(q, id, post.revision, text, 'claude')
+      assert.doesNotMatch(JSON.stringify(reply), /东门|南门|九点/)
     }
+    const before = calls.length
+    const prompt = verify + '请用一句话回答。'
+    const generated = await ask(prompt, 'claude')
+    assert.equal(calls.length, before + 1)
+    assert.equal(generated.trace.mode, 'model')
+    assert.equal(generated.trace.pieces[0].postId, id)
+    assert.equal(generated.trace.pieces[0].revision, post.revision)
+    assert.equal(generated.trace.pieces[0].sent, true)
+    assert.equal(calls.at(-1).at(-1).content, prompt)
+    assert.ok(calls.at(-1)[0].content.includes(text))
+    assert.doesNotMatch(calls.at(-1)[0].content, /东门|南门|九点/)
     assert.match((await ask('那几点见？', 'claude')).text, /九点/)
   }
   await forum({ op: 'expire', id })
   const count = calls.length
-  for (const q of [place, verify, '海风影展是东门售票处吗？']) assert.match((await ask(q)).text, /过期/, q)
+  for (const q of [place, verify, verify + '请用一句话回答。', '海风影展是东门售票处吗？'])
+    assert.match((await ask(q)).text, /过期/, q)
   assert.equal(calls.length, count)
   assert.match((await ask('/资料 海风影展 集合地点')).text, /东门/)
   assert.deepEqual(queries, [])
 })
 
 test('an old value is a question, not a constraint on the answer, and only in its own topic', async t => {
-  const { ask, forum, app, calls } = await house(t)
+  const { ask, localClaim, forum, app, calls } = await house(t)
   const { id } = await forum({ op: 'post', title: '换端口', topic: '星湖', text: '测试 7000' })
   await forum({ op: 'confirm', id, text: '端口是 8311。' })
   await forum({ op: 'correct', id, text: '换成 9001 了。' })
   await app.handle('a', 'save-document', { name: '月湖.md', topic: '月湖', text: '端口是 8311。' })
-  assert.match((await ask('星湖的端口现在是 8311 吗？')).text, /9001/)
+  const checked = await localClaim('星湖的端口现在是 8311 吗？', id, 2, '换成 9001 了。')
+  assert.doesNotMatch(checked.text, /8311|7000/)
   assert.match((await ask('月湖的端口现在是 8311 吗？')).text, /8311/)
   assert.doesNotMatch(calls.at(-1)[0].content, /9001/)
   await ask('星湖的预算是 8311 吗？')
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 1)
   assert.match((await ask('/论坛 8311')).text, /没有匹配/)
   for (const q of ['用星湖的端口写一个请求示例', '请按星湖的端口生成一条启动命令']) {
-    assert.match((await ask(q)).text, /9001/)
+    const before = calls.length
+    const reply = await ask(q)
+    assert.match(reply.text, /9001/)
+    assert.equal(calls.length, before + 1)
+    assert.equal(reply.trace.pieces[0].sent, true)
     assert.equal(calls.at(-1).at(-1).content, q)
     assert.doesNotMatch(calls.at(-1)[0].content, /8311|7000/)
   }
@@ -432,7 +496,10 @@ test('new, corrected and expired conclusions invalidate the source answer alread
   const { id } = await forum({ op: 'post', title: '新安排', topic: '海风影展', text: '等待核实' })
   for (change of [{ op: 'confirm', id, text: '集合地点是北门。' },
     { op: 'correct', id, text: '集合地点是南门。' }, { op: 'expire', id }]) {
-    const response = await ask(place)
+    const question = place + '请用一句话回答。'
+    const response = await ask(question)
+    assert.equal(calls.at(-1).at(-1).content, question)
+    assert.match(calls.at(-1)[0].content, { confirm: /东门/, correct: /北门/, expire: /南门/ }[change.op])
     assert.match(response.text, /丢弃旧回答/)
     assert.doesNotMatch(response.text, /东门|北门|南门/)
     assert.equal(response.trace, undefined)

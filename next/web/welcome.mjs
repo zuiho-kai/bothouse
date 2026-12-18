@@ -1,6 +1,6 @@
 import { $, button, el } from './forms.mjs'
 import { action, avatar, icon, row, stamp, time } from './ui.mjs'
-import { channelNames } from './chat-view.mjs'
+import { channelNames, forumUpdate } from './chat-view.mjs'
 import { channelIcon, openDemoChat } from './channels-view.mjs'
 import { caption } from './town-view.mjs'
 import { expression } from './portraits.mjs'
@@ -64,6 +64,8 @@ function resume({state,person,navigate,select},resident,last) {
       event ? time(event.at)+' · '+event.text : '查看小镇手记'
     return row(person.name+' · '+caption(resident),detail,icon('town'),()=>select(person.id,'town'))
   }
+  const update = forumUpdate(last,state.forum)
+  if (update) return row('上次回答的依据有变',update.note,icon('forum'),()=>navigate('forum',update.id))
   if (last) return row('继续和 '+person.name+' 聊',stamp(last.at)+' · '+last.text.split('\n')[0],icon('chat'),()=>select(person.id))
   if (post) return row(post.title,post.conclusion?.status==='confirmed' ?
     post.conclusion.text : '查看论坛讨论',icon('forum'),()=>navigate('forum',post.id))

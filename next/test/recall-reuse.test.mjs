@@ -56,13 +56,19 @@ test('questions about the last sourced reply recheck it instead of retrieving ol
   await api('save-document', { topic, name: '影展.md', text: '集合时间是19:00。' })
   const { id } = await api('forum', { op: 'post', topic, title: '集合', text: '地点待定' })
   await api('forum', { op: 'confirm', id, text: '集合地点是东门售票处。' })
+  const before = calls.length
   await ask('海风影展的集合地点是什么？')
   for (const q of ['上次回答里写的是什么？', '刚才你说的地址是什么？', '上一条说的具体地点呢？']) {
-    assert.match(await ask(q), /东门售票处/, q)
-    assert.doesNotMatch(JSON.stringify(calls.at(-1)), /鹭岛渡口/)
+    const reply = await ask(q)
+    assert.match(reply, /东门售票处/, q)
+    assert.doesNotMatch(reply, /鹭岛渡口/)
+    assert.equal(calls.length, before)
   }
   await api('forum', { op: 'correct', id, text: '改在北门大厅碰头。' })
   assert.match(await ask('你刚才说的是哪个门？'), /北门大厅/)
+  assert.equal(calls.length, before)
+  assert.match(await ask('帮我写一句带上刚才集合地点的提醒'), /北门大厅/)
+  assert.equal(calls.length, before+1)
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /东门售票处|鹭岛渡口/)
   assert.match(await ask('刚才的集合时间呢？'), /19:00/)
   assert.doesNotMatch(await ask('上次回答里写的是什么？', 'claude'), /北门大厅|19:00/)
@@ -71,7 +77,7 @@ test('questions about the last sourced reply recheck it instead of retrieving ol
   assert.deepEqual(calls.at(-1).history, [])
   await ask('海风影展在哪里集合？')
   await api('forum', { op: 'expire', id })
-  const before = calls.length
+  const atExpiry = calls.length
   assert.match(await ask('上次回答里写的是什么？'), /过期/)
-  assert.equal(calls.length, before)
+  assert.equal(calls.length, atExpiry)
 })

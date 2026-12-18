@@ -3,7 +3,7 @@ import { compactFactHistory, pendingFacts, mentionsKey, mentionsValue } from './
 import { drinkFor, drinkKey, drinkQuestion, editFromText } from './knowledge/preferences.mjs'
 import { progressQuestion, workCommand } from './work/commands.mjs'
 import { hiveProgress } from './unified-status.mjs'
-import { citations, meetingFollowUp, refersToReply, transforming } from './knowledge/lookup.mjs'
+import { citations, meetingFollowUp, quoteConclusion, refersToReply, transforming } from './knowledge/lookup.mjs'
 
 function localFact(fact) {
   return { source:'fact', fact:fact.key, version:fact.version, sent:false, reused:false }
@@ -115,12 +115,17 @@ export function createConversation({ home, memory, work, lookup, library, forum,
         if (focus) localTopics.set(thread, focus)
         // Each current-state answer uses one fresh snapshot. Never replay a stale
         // snippet through conversation history or promote it to a lasting fact.
-        const sent = items.length > 0 && !raw && !!model
+        // A short confirmed fact is already an answer. Rewording it can turn a
+        // correction into a bare citation or an invented date. Keep generation
+        // for requests that actually need writing, interpretation or formatting.
+        const quote = !raw && !rewrite && quoteConclusion(text, items)
+        const sent = items.length > 0 && !raw && !quote && !!model
         const signature = focus && sent && JSON.stringify([engine, persona, text, items])
         const reuse = signature && priorTopic?.signature===signature
         let result
         if (!items.length) result = search.expired ? '这条论坛结论已过期，请重新核实。'
           : label + '中没有匹配内容，我暂时无法核实。'
+        else if (quote) result = items[0].text + ' [1]'
         else if (!sent) result = items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
         else result = reuse ? priorTopic.result : await generate(model, { text, persona, sources: items, signal })
         // A confirmation can supersede an in-flight answer without changing the source file.

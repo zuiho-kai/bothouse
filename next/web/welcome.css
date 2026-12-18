@@ -64,6 +64,9 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 
 .proof-item{margin-top:9px;padding-top:7px;border-top:1px solid var(--line)}
 .proof-item .citation{margin-top:0;white-space:normal;text-align:left}
 .proof-item small{font-size:11px}
+.bubble .claim-update{max-width:100%;font-size:13px;line-height:1.6;font-weight:600;white-space:normal;overflow-wrap:anywhere;text-align:left;color:var(--amber);background:var(--paper);border:1px solid currentColor;padding:8px 10px;border-radius:9px;margin-bottom:10px}
+.claim-update svg,.body .citation svg{flex:none}
+.claim-update + p{color:var(--muted)}
 .bubble .proof p{font-size:13px;margin:4px 0;color:var(--ink);white-space:pre-wrap}
 .send-post{font-size:11px;padding:3px 5px;gap:4px}
 .send-post svg{width:13px;height:13px}

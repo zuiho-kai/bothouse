@@ -5,6 +5,21 @@ import { receiptGroups, renderReceiptBundle } from './receipt-bundle.mjs'
 
 export const channelNames = { web:'客户端', onebot:'QQ', telegram:'Telegram', discord:'Discord', feishu:'飞书', pet:'桌面助手', job:'任务回执', hive:'蜂巢', direct:'直达' }
 
+// Keep the historical wording intact, but surface corrections before a reader
+// acts on the old reply. The desk carries only a short preview of each post.
+export function forumUpdate(message,posts) {
+  for (const piece of message?.trace?.pieces ?? []) {
+    if (!piece.postId) continue
+    const post = posts.find(p=>p.id===piece.postId)
+    const claim = post?.conclusion
+    if (!claim || claim.status==='confirmed' && post.revision===piece.revision) continue
+    const excerpt = [...claim.text].slice(0,90).join('')
+    const note = claim.status==='confirmed' ? '结论已更新至 v'+post.revision+' · '+excerpt+(claim.text===excerpt?'':'…') :
+      claim.status==='expired' ? '结论已过期，请重新核实' : '结论已被替代，查看论坛'
+    return {id:post.id,note}
+  }
+}
+
 function sources(message,ctx) {
   const {trace} = message
   const details = el('details',undefined,'proof')
@@ -90,10 +105,15 @@ function messageBody(message, context) {
     }))
   }
   if (message.trace?.label==='论坛已确认结论') text.textContent=message.text.split('\n\n论坛已确认结论\n')[0]
+  const update = forumUpdate(message,context.state.forum)
+  if (update) body.append(action('forum',update.note,()=>context.navigate('forum',update.id),'claim-update'))
   body.append(text)
   if (message.trace?.label==='论坛已确认结论') {
-    for (const p of message.trace.pieces.filter(p=>p.postId))
-      body.append(action('forum',p.file+' · v'+p.revision,()=>context.navigate('forum',p.postId),'citation'))
+    for (const p of message.trace.pieces.filter(p=>p.postId)) {
+      const quotation = !update && (p.sent || message.trace.mode==='reuse') && !text.textContent.includes(p.text)
+      const label = p.file+' · v'+p.revision+(quotation?' · 确认原文「'+p.text+'」':'')
+      body.append(action('forum',label,()=>context.navigate('forum',p.postId),'citation'))
+    }
   }
   if (message.trace) body.append(sources(message,context))
   if (message.group) body.append(action('hive','打开协作群',()=>context.navigate('group',message.group),'citation'))
