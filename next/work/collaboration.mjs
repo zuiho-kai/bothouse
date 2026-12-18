@@ -24,6 +24,14 @@ export function assignments({ text, members, lead, device }, firstId, source, au
   })
 }
 
+// The conclusion can reverse the initial assessment.
+export function excerpt(result, max) {
+  if (result.length <= max) return result
+  const mark = '\n（中间已截断）\n'
+  const end = Math.floor((max - mark.length) / 2)
+  return (result.slice(0, end) + mark + result.slice(-end)).toWellFormed()
+}
+
 export function combine(job, get) {
   const { group, ...source } = job.source
   const parts = group.ids.map(get)
@@ -34,14 +42,7 @@ export function combine(job, get) {
   // Keep the entire assignment, including trailing constraints, before budgeting excerpts.
   const available = 4000 - intro.length - goal.length - labels.join('').length
   const max = Math.floor(Math.min(2400, available) / parts.length)
-  const mark = '\n（中间已截断）\n'
-  const end = Math.floor((max - mark.length) / 2)
-  const notes = parts.map(({ result }, n) => {
-    // The conclusion can reverse the initial assessment.
-    const excerpt = result.length <= max ? result
-      : (result.slice(0, end) + mark + result.slice(-end)).toWellFormed()
-    return labels[n] + excerpt
-  })
+  const notes = parts.map(({ result }, n) => labels[n] + excerpt(result, max))
   const text = intro + notes.join('') + goal
   const references = parts.map(({ id, revision, model, device }) => ({ id, revision, model, device }))
   return {

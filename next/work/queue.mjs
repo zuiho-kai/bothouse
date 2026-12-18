@@ -74,10 +74,17 @@ export function createQueue(db, now = Date.now) {
   const personal = "json_extract(source,'$.hive') IS NULL"
   const personalList = db.prepare(`SELECT * FROM work_jobs WHERE owner = ? AND ${personal}
     ORDER BY updatedAt DESC, rowid DESC LIMIT ?`)
-  const resultTargets = db.prepare(`SELECT id, kind, title, status, owner, device, model FROM work_jobs
+  // A split brief is one request. Until the lead receives it, keep one
+  // placeholder for the whole goal without exposing an interim draft.
+  const resultTargets = db.prepare(`SELECT id, kind, role, source, status, owner, device, model,
+      coalesce(json_extract(source,'$.group.goal'),title) AS title FROM work_jobs AS task
     WHERE owner = ? AND role = ? AND ${personal}
       AND kind <> 'reminder' AND json_extract(source,'$.round') IS NULL
-    ORDER BY updatedAt DESC, rowid DESC LIMIT 6`)
+      AND (json_extract(source,'$.group') IS NULL OR (
+        id = json_extract(source,'$.group.ids[0]') AND NOT EXISTS (
+          SELECT 1 FROM work_jobs AS lead WHERE lead.owner = task.owner
+            AND lead.id = json_extract(task.source,'$.group.summaryId'))))
+    ORDER BY updatedAt DESC, rowid DESC`)
   const targets = db.prepare(`
     SELECT id, kind, title FROM work_jobs WHERE owner = $owner AND role = $role
       AND ${personal}
@@ -155,7 +162,9 @@ export function createQueue(db, now = Date.now) {
     },
     list: (owner, limit = -1) => list.all(owner, limit).map(job),
     personalList: (owner, limit = -1) => personalList.all(owner, limit).map(job),
-    resultTargets: (owner, role) => resultTargets.all(owner, role),
+    *resultTargets(owner, role) {
+      for (const row of resultTargets.iterate(owner, role)) yield { ...row, source:JSON.parse(row.source) }
+    },
     activeTargets: (owner, role, kind, label = '') => targets.all({ owner, role, kind, label }),
     findByPrefix(owner, prefix) {
       // Literal prefix matches are contiguous in the (owner, id) index.

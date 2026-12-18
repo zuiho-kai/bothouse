@@ -1,5 +1,5 @@
 import { UserError } from '../input.mjs'
-import { statusText } from './service.mjs'
+import { sameConversation, statusText } from './service.mjs'
 import { confirmation, parseReminder, readReminderTime } from './reminders.mjs'
 
 export const instructions = [
@@ -46,11 +46,16 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     if (question==='eta') return status + '\n目前无法预计完成时间。'
     return status || '目前没有委托。'
   }
-  const result = job => ['done', 'failed', 'interrupted'].includes(job.status) ? work.receipt(job) : statusText(job)
-  if (/^(?:刚才的?)?(?:后台)?(?:任务|委托)的?(?:结果|回执)(?:呢|是什么|出来了吗)?[？?。]?$/u.test(text)) {
-    const jobs = work.resultTargets(owner, role)
-    if (!jobs.length) return '这段对话里还没有后台任务。'
+  const result = job => {
+    if (job.status==='done') onTask?.(job)
+    return ['done', 'failed', 'interrupted'].includes(job.status) ? work.receipt(job) : statusText(job)
+  }
+  const subject = text.match(/^(?:[那这][个份张])?([\p{L}\p{N}_.-]{2,40}?)(?:的?总额(?:是?多少)?|(?:弄好|做完|完成)了[吗没])[？?。]?$/u)?.[1]
+  if (subject || /^(?:刚才的?)?(?:后台)?(?:任务|委托)的?(?:结果|回执)(?:呢|是什么|出来了吗)?[？?。]?$/u.test(text)) {
+    const jobs = work.resultTargets(owner, role, source, subject)
+    if (!jobs.length) return subject ? undefined : '这段对话里还没有后台任务。'
     if (jobs.length > 1) return '有多项后台任务，请用 /结果 指定编号。\n' + progress(jobs)
+    if (jobs[0].source.group) return '这轮分工尚未汇总。输入 /进度 可查看各项状态。'
     return result(work.get(owner, jobs[0].id))
   }
   function change(job, cmd, body, revisedTime) {
@@ -150,7 +155,8 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
   const body = tail.join(' ')
   if (['/取消', '/改口', '/结果'].includes(cmd)) {
     const job = arg?.length >= 8 && work.findByPrefix(owner, arg)
-    if (!job) throw new UserError('请从 /进度 复制要操作的任务编号。')
+    if (!job || cmd === '/结果' && !sameConversation(job,role,source))
+      throw new UserError('请从 /进度 复制要操作的任务编号。')
     if (cmd === '/结果') return result(job)
     return change(job, cmd, body)
   }

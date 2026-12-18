@@ -5,6 +5,14 @@ import { assignments, combine, memberBrief } from './collaboration.mjs'
 import { createActivity } from './activity.mjs'
 import { artifactOutcome } from './artifact.mjs'
 
+// The account is selected by the queue. Within it, an IM receipt belongs
+// to the role and peer that sent the brief, even across bot changes.
+export function sameConversation(job, role, source) {
+  if (role && job.role !== role) return false
+  if (!source || !source.chatId && !job.source.chatId) return true
+  return ['platform','chatId','channelId','appId','botId'].every(key => job.source[key] === source[key])
+}
+
 // The device registry is supplied by the operator. Client messages name a device,
 // never a command line, filesystem path, token, or another person's account.
 export function capabilities(profile) {
@@ -248,7 +256,12 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     activity: activity.list, activityCursor: activity.cursor,
     artifact:queue.artifact, artifactReady,
     change, get, accept, tick, modelLabel, receipt, list: queue.personalList, findByPrefix: queue.findByPrefix,
-    activeTargets: queue.activeTargets, resultTargets: queue.resultTargets,
+    activeTargets: queue.activeTargets,
+    resultTargets(owner,role,source,subject) {
+      return queue.resultTargets(owner,role)
+        .filter(job=>sameConversation(job,role,source) && (!subject || job.title.includes(subject)))
+        .take(6).toArray()
+    },
     // Group routing supplies a deterministic execution ID and bounded worker scope.
     // The regular /jobs endpoint cannot set either the scope or a write grant.
     schedule(owner, role, { id, source, model, text, workspace, edit, device, artifact }) {
