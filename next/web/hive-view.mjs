@@ -275,7 +275,7 @@ function eventRow(ctx,event) {
   const {at,from,to,text,type,groupId} = event
   const group = ctx.groups.get(groupId)
   const agent = ctx.people.get(from) || ctx.people.get(to)
-  const open = group ? ()=>ctx.openGroup(groupId) : agent ? ()=>ctx.openAgent(agent.id) : null
+  const open = group ? ()=>ctx.openGroup(groupId,event.taskId) : agent ? ()=>ctx.openAgent(agent.id) : null
   const people = node('span','hv-route')
   if (ctx.people.has(from) || from==='user') people.append(portrait(ctx,from))
   else people.append(icon('pulse'))
@@ -602,11 +602,44 @@ function showSessions(ctx) {
   ctx.sessions.replaceChildren(header,rows)
 }
 
+const priorities = { waiting:0, failed:1, running:2 }
+const taskStates = { waiting:'待决定', failed:'执行失败', running:'执行中' }
+function showAttention(ctx) {
+  const items = ctx.attentionItems
+  ctx.attention.hidden = !items.length
+  if (items.length<=3) ctx.expanded = false
+  const rows = []
+  for (const {group,task} of ctx.expanded ? items : items.slice(0,3)) {
+    const agent = ctx.people.get(task.assignee)
+    const status = node('span','hv-task-state',icon(task.status==='running'?'pulse':'alert'),taskStates[task.status])
+    const source = [group.title,agent?.name].filter(Boolean).join(' · ')
+    let detail = task.error
+    if (task.status==='waiting') detail = task.blocker.replace(/^(?:需要决定|等你决定|待确认)[：:]\s*/u,'')
+    if (task.status==='running') {
+      const current = agent?.activities.find(a=>a.group===group.id && a.task===task.id)
+      const note = task.update || [tools[current?.mode],current?.tool].filter(Boolean).join(' · ')
+      detail = [task.progress>0 ? task.progress+'%' : '',note].filter(Boolean).join(' · ')
+    }
+    const row = button('hv-focus',()=>ctx.openGroup(group.id,task.id),status,
+      node('strong','',task.title),node('span','hv-reason',detail),node('small','',source),icon('next'))
+    row.dataset.status = task.status
+    row.title = [task.title,detail,source].filter(Boolean).join(' · ')
+    rows.push(row)
+  }
+  if (items.length>3) {
+    const more = button('hv-link hv-more',()=>{ctx.expanded=!ctx.expanded;showAttention(ctx)},
+      ctx.expanded?'收起任务':'查看其余 '+(items.length-3)+' 项任务')
+    more.setAttribute('aria-expanded',String(ctx.expanded))
+    rows.push(more)
+  }
+  ctx.attention.replaceChildren(...rows)
+}
+
 function showTimeline(ctx) {
   const {events,groups} = ctx.hive
   const issues = groups.flatMap(g=>g.tasks.filter(t=>t.status==='waiting' || t.status==='failed').map(t=>({
     at:t.updatedAt,from:t.assignee,to:'user',text:t.blocker || t.error || t.detail || t.title,
-    groupId:g.id,type:t.status==='waiting'?'block':'fail',
+    groupId:g.id,taskId:t.id,type:t.status==='waiting'?'block':'fail',
   }))).sort((a,b)=>b.at-a.at)
   const list = ctx.filter ? issues : events
   const filter = button('hv-filter',()=>{ctx.filter=!ctx.filter;ctx.pageSize=12;showTimeline(ctx)},icon('alert'),'卡点 '+issues.length)
@@ -624,6 +657,10 @@ function showTimeline(ctx) {
 function refresh(ctx) {
   const {agents,devices,events,sessions} = ctx.hive
   const groups = ctx.hive.groups.filter(g=>!g.session)
+  ctx.attentionItems = groups.filter(group=>!group.mirror).flatMap(group=>
+    group.tasks.filter(task=>Object.hasOwn(priorities,task.status)).map(task=>({group,task}))
+  ).sort((a,b)=>priorities[a.task.status]-priorities[b.task.status] || b.task.updatedAt-a.task.updatedAt)
+  showAttention(ctx)
   ctx.setup.hidden = agents.some(capable)
   if (!ctx.browser.hidden) showDirectory(ctx)
   ctx.sessions.hidden = !ctx.setup.hidden && !sessions.length
@@ -659,6 +696,8 @@ function mount(root) {
   const add = button('hv-primary',()=>ctx.hive.agents.length?createGroup(ctx):ctx.connect(),icon('add'),'新建群')
   ctx.counts = node('p','hv-muted')
   const head = node('div','hv-head',node('div','',node('h1','','蜂巢'),ctx.counts),join,add)
+  ctx.attention = node('section','hv-attention')
+  ctx.attention.setAttribute('aria-label','协作任务')
   ctx.setup = node('div','hv-setup',icon('engine'),
     node('div','',node('strong','','让模型加入蜂巢'),node('small','','接入一个模型就能单聊，接入两个就能分工。')),
     button('hv-primary',()=>ctx.navigate('engines'),'接入模型',icon('arrow')))
@@ -696,7 +735,7 @@ function mount(root) {
     ctx.launch)
   const stage = node('section','hv-stage',screen,node('div','hv-rooms',label,ctx.cards))
   const rail = node('div','hv-rail',ctx.sessions,ctx.timeline)
-  ctx.shell = node('div','bh-hive',node('div','hv-body',head,node('div','hv-content',stage,rail)))
+  ctx.shell = node('div','bh-hive',node('div','hv-body',head,ctx.attention,node('div','hv-content',stage,rail)))
   root.replaceChildren(ctx.shell)
   ctx.draw = () => {
     const width = ctx.map.clientWidth
@@ -738,7 +777,8 @@ export function renderHive(root,{ data, act, openGroup, openAgent, connect, navi
     ctx.key = key
     ctx.draw()
   }
-  const summary = JSON.stringify([key,hive.agents.map(a=>a.artifactReady),hive.sessions,hive.idleMinutes,
+  const summary = JSON.stringify([key,hive.agents.map(a=>[a.artifactReady,a.activities.map(job=>[job.group,job.task,job.tool,job.mode])]),
+    hive.sessions,hive.idleMinutes,
     hive.groups.map(g=>[g.id,g.updatedAt,g.paused,g.tasks]),
     events,Math.floor(Date.now()/60000)])
   if (summary!==ctx.summary) {
