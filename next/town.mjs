@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { field, UserError } from './input.mjs'
+import { activityRange } from './town-memory.mjs'
 
 const minute = 60_000
 const earlyReel = 10_000
@@ -370,16 +371,29 @@ export function createTown(db, now = Date.now) {
       .map(row => ({ ...row, participants: JSON.parse(row.participants) }))
   }
 
-  function speak(owner, residents, resident, text, requestId) {
+  function respond(owner, residents, resident, text, requestId, previous) {
     const direct = text.match(/^(?:请)?(?:让|派|叫)(.{1,24}?)(去钓鱼|去湖边钓鱼|去旅行|去种菜|去花园种菜|收菜|收竿|回家)吧?[！!。]?$/u)
     if (direct) {
       const target = residents.find(r => r.name === direct[1])
-      if (!target) return null
+      if (!target) return
       resident = target.id
       text = direct[2]
     }
-    const intent = parse(text, residents, resident)
-    if (!intent) return null
+    const intent = parse(text, residents, resident, previous)
+    if (!intent) return
+    if (intent.query !== 'meet') return { reply: resolve(owner, residents, resident, intent, requestId) }
+
+    const at = now()
+    const prior = !intent.time && previous
+    const range = prior ? { since: prior.since, before: prior.before } : activityRange(intent.time, at)
+    const partner = intent.withFriend ? intent.partner : prior?.partner
+    const entries = eventsFor(owner, residents, resident, { ...range, partner, limit: intent.ever ? 3 : 1 })
+    const reply = entries.map(e => clock(e.at, dateOf(at)) + ' 的手记　' + e.text).join('\n') || '我的手记里没有这次小聚的记录。'
+    return { reply, focus: { kind: 'town', ...range, partner } }
+  }
+
+  const speak = (...args) => respond(...args)?.reply ?? null
+  function resolve(owner, residents, resident, intent, requestId) {
     if (intent.action) {
       try {
         return transact(owner, residents, { ...intent, resident, requestId }, 'chat').message
@@ -389,17 +403,6 @@ export function createTown(db, now = Date.now) {
       }
     }
     const at = now()
-    if (intent.query === 'meet') {
-      const options = { partner: intent.partner, limit: intent.ever ? 3 : 1 }
-      if (intent.day) {
-        const date = new Date(at)
-        if (intent.day !== '今天') date.setDate(date.getDate() - 1)
-        options.since = date.setHours(intent.day === '昨晚' ? 17 : 0, 0, 0, 0)
-        options.before = date.setHours(24, 0, 0, 0)
-      }
-      const entries = eventsFor(owner, residents, resident, options)
-      return entries.map(e => clock(e.at, dateOf(at)) + ' 的手记　' + e.text).join('\n') || '我的手记里没有这次小聚的记录。'
-    }
     const state = snapshot(owner, residents)
     const actor = state.residents.find(r => r.id === resident)
     if (!actor) throw new UserError('没有找到这位住户。', 404)
@@ -439,7 +442,7 @@ export function createTown(db, now = Date.now) {
       .map(([key, label]) => label + '里' + (actor[key].length ? '有' + actor[key].map(i => i.name + ' × ' + i.count).join('、') : '还没有东西') + '。')
       .join('\n')
   }
-  return { snapshot, act, speak, eventsFor }
+  return { snapshot, act, speak, respond, eventsFor }
 }
 
 // Resolve a named friend against the current roster, then read the original
@@ -466,13 +469,12 @@ function meetingQuestion(query, residents, id) {
   // General questions about yesterday also cover albums and other house events.
   if (!withFriend && !place && !(pronoun?.startsWith('你们') && /吃|喝|点/.test(verb))) return
   const time = prefix || suffix
-  const day = ['今天', '昨天', '昨晚'].includes(time) ? time : undefined
-  return { query: 'meet', partner, day, ever: aspect === '过' && !time }
+  return { query: 'meet', withFriend, partner, time, ever: aspect === '过' && !time }
 }
 
 // Match complete requests only. A quoted line, a plan or a reminder about
 // fishing is not a request to send a resident out.
-function parse(raw, residents, id) {
+function parse(raw, residents, id, previous) {
   let text = raw.trim().replace(/^\/(?:小镇\s+)?/, '')
   const self = residents.find(r => r.id === id)
   if (self && text.startsWith(self.name) && /^[，,、\s]/.test(text.slice(self.name.length)))
@@ -510,7 +512,7 @@ function parse(raw, residents, id) {
   if (/^(?:菜篮(?:里有什么)?|种了什么菜)$/.test(queryText)) return { query: 'crops' }
   if (/^(?:旅行纪念品|纪念品|旅行带回了什么|旅行有什么收获)$/.test(queryText)) return { query: 'souvenirs' }
   if (query === '小镇') return { query: 'place' }
-  const meeting = meetingQuestion(query, residents, id)
+  const meeting = meetingQuestion(previous ? query.replace(/^那(?:么)?[，,]?/, '') : query, residents, id)
   if (meeting) return meeting
   const command = text.replace(/^(?:请|麻烦)?(?:你)?(?:帮我)?/, '').replace(/吧?[！!。]?$/, '')
   if (/^(?:做饭|做顿饭|做一顿饭|下厨)$/.test(command)) return { action: 'cook' }

@@ -194,10 +194,11 @@ export function createHome(db, now = Date.now) {
   const events = owner => db.prepare(
     `SELECT ${eventFields} FROM house_events WHERE owner=? ORDER BY id DESC LIMIT 24`
   ).all(owner).map(event)
-  function eventsFor(owner, id, { since = 0, before = Infinity, limit = 3 } = {}) {
+  function eventsFor(owner, id, { since = 0, before = Infinity, limit = 3, shared = false } = {}) {
     return db.prepare(`SELECT ${eventFields} FROM house_events WHERE owner=? AND at>=? AND at<?
       AND ? IN (SELECT value FROM json_each(participants))
-      ORDER BY at DESC,id DESC LIMIT ?`).all(owner, since, before, id, limit).map(event)
+      AND (?=0 OR json_array_length(participants)>1)
+      ORDER BY at DESC,id DESC LIMIT ?`).all(owner, since, before, id, Number(shared), limit).map(event)
   }
 
   return {
