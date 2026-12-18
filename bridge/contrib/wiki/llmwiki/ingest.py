@@ -2389,8 +2389,11 @@ def claude(instruction, stdin="", label="?", context=None, model=None, api=False
             r = engine_run([str(AGENT_PY), str(Path(__file__).with_name("agent_run.py"))], input=json.dumps(job),
                            cwd=WIKI, capture_output=True, text=True, timeout=1200)
         else:
+            # claude -p takes ANTHROPIC_API_KEY over the login when it is set (the wiki-ingest LaunchAgent exports it
+            # for the api- engines): without it this engine runs on the local Claude login, as runner() names it
+            env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
             r = engine_run(cmd, input=stdin, cwd=WIKI, capture_output=True, text=True, timeout=1200,
-                           env={**os.environ, "WIKI_INGEST": "1"})
+                           env={**env, "WIKI_INGEST": "1"})
     try:
         res = json.loads(r.stdout)
     except ValueError:
