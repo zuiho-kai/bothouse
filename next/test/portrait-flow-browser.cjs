@@ -172,6 +172,8 @@ test('private art syncs across tabs, survives reload and stays out of the public
   assert.equal(await home.getByLabel('公开角色').inputValue(), 'gpt')
   await home.getByLabel('只写可以公开的内容').fill('公开演示')
   await button(home, '发布 20 秒').click()
+  await home.locator('#fields [role=status]').getByText('公开演示').waitFor()
+  await button(home, '关闭').click()
   await stage.locator('#subtitle').filter({ hasText: '公开演示' }).waitFor()
   await image(stage, '#avatar', face)
   const feed = await (await home.request.get(url + '/stage?stage=' + state.stageId)).json()

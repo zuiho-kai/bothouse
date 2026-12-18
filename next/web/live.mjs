@@ -124,6 +124,7 @@ if (preview) {
   }
   document.body.classList.add('preview')
   document.querySelector('aside').hidden = false
+  document.querySelector('.preview-label small').textContent = '仅演示，切换不会改变发布角色'
   document.querySelector('#mode').textContent = '示例字幕'
   const buttons = document.querySelectorAll('nav button[data-role]')
   const theme = document.querySelector('#theme')

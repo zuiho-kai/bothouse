@@ -275,34 +275,107 @@ export function revise(job, done) {
 }
 
 export function stage(stageId, roles, selected) {
-  form('直播字幕', '发布 20 秒', async () => {
-    await request('stage', { role: role.value, text: text.value })
-  })
-  const link = el('a','预览 OBS 字幕页 ↗')
+  form('直播字幕', '发布 20 秒')
+  const status = el('section')
+  status.setAttribute('role','status')
+  const headline = el('strong','正在读取本账号的公开字幕…')
+  const caption = el('p')
+  status.append(headline, caption)
+  const withdraw = button('', () => refresh({ clear:true }), 'danger')
+  withdraw.hidden = true
+  fields.append(status, withdraw)
+
+  const role = field('下一条字幕的公开角色', 'select')
+  options(role, roles.map(r => [r.id, r.name]))
+  role.value = selected
+  const text = field('只写可以公开的内容','textarea')
+  text.placeholder = '输入下一句台词…'
+  text.maxLength = 120
+  text.required = true
+  const disclosure = el('p')
+  const link = el('a','预览示例字幕 ↗')
+  const feed = '/stage?stage=' + encodeURIComponent(stageId)
   const url = location.origin + '/live?stage=' + encodeURIComponent(stageId)
   link.target = '_blank'
   link.rel = 'noopener noreferrer'
-  fields.append(link, el('p','在 OBS 浏览器源填入下方地址。公开字幕使用角色原版头像或名字首字，不展示本机图片。'), el('pre',url))
-  fields.append(button('复制浏览器源地址', async e => {
-    await navigator.clipboard.writeText(url)
-    e.target.textContent = '地址已复制'
-  }))
-  const role = field('公开角色', 'select')
-  options(role, roles.map(r => [r.id, r.name]))
-  role.value = selected
+  const source = el('section')
+  source.append(el('p','OBS 浏览器源 · 持有地址的人可查看本账号发布的字幕。'), el('pre',url),
+    button('复制浏览器源地址', async e => {
+      await navigator.clipboard.writeText(url)
+      e.target.textContent = '地址已复制'
+    }))
+  const preview = el('p')
+  preview.append(link, '　预览中切换角色不会改变发布角色。')
+  fields.append(disclosure, preview, source)
   function updatePreview() {
     const speaker = roles[role.selectedIndex]
+    disclosure.textContent = '公开完整角色名「' + speaker.name + '」和台词。' +
+      (speaker.builtin ? '用原版头像' : '以名字首字作头像') + '，不公开自选图片。'
     // Keep an unpublished name in the local fragment. A preview needs no feed address or private ID.
     const name = speaker.builtin ? '' : '#' + new URLSearchParams({ name:speaker.name })
     link.href = '/live?preview=1&role=' + (speaker.builtin || 'custom') + name
   }
   role.onchange = updatePreview
   updatePreview()
-  const text = field('只写可以公开的内容','textarea')
-  text.maxLength = 120
-  text.required = true
-  fields.append(button('撤下当前台词', async () => {
-    await request('stage', { clear: true })
-    sheet.close()
-  }))
+
+  const publish = $('#confirm')
+  publish.disabled = true
+  $('#form').onsubmit = event => {
+    event.preventDefault()
+    refresh({ role:role.value, text:text.value })
+  }
+  let current, timer, serial = 0
+  const active = () => sheet.open && status.isConnected
+  async function read() {
+    const response = await fetch(feed, { cache:'no-store', credentials:'omit', redirect:'error', signal:AbortSignal.timeout(2500) })
+    if (!response.ok) throw new Error('暂时无法读取本账号的字幕。')
+    return (await response.json()).cue
+  }
+  function display(cue) {
+    if (current === cue || (current && current.id === cue?.id)) return
+    current = cue
+    const name = cue && (cue.name || roles.find(r => r.builtin === cue.role).name)
+    headline.textContent = cue ? '本账号正在公开 · ' + name : '本账号暂无公开字幕'
+    caption.textContent = cue?.text || ''
+    withdraw.hidden = !cue
+    withdraw.textContent = cue ? '撤下 ' + name + ' 的台词' : ''
+    publish.textContent = cue ? '替换并发布 20 秒' : '发布 20 秒'
+  }
+  async function refresh(change) {
+    clearTimeout(timer)
+    const turn = ++serial
+    if (change) {
+      publish.disabled = withdraw.disabled = text.disabled = role.disabled = true
+      $('#formError').textContent = ''
+    }
+    try {
+      let cue = await read()
+      if (!active() || turn !== serial) return
+      // All characters share one feed. Recheck the displayed line before replacing or removing it.
+      if (change && cue?.id !== current?.id) {
+        $('#formError').textContent = '公开字幕已变化，请核对后重试。'
+      } else if (change) {
+        await request('stage', change)
+        if (!change.clear) text.value = ''
+        if (!active()) return
+        cue = await read()
+      }
+      if (active()) display(cue)
+    } catch (error) {
+      if (turn !== serial || !active()) return
+      current = undefined
+      headline.textContent = '字幕状态未知，正在重新连接…'
+      caption.textContent = ''
+      withdraw.hidden = true
+      if (change) $('#formError').textContent = error.message
+    } finally {
+      if (turn === serial && active()) {
+        publish.disabled = current === undefined
+        withdraw.disabled = text.disabled = role.disabled = false
+        timer = setTimeout(refresh, 1000)
+      }
+    }
+  }
+  sheet.addEventListener('close', () => clearTimeout(timer), { once:true })
+  refresh()
 }
