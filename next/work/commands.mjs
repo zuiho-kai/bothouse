@@ -1,6 +1,6 @@
 import { UserError } from '../input.mjs'
 import { statusText } from './service.mjs'
-import { confirmation, parseReminder, rescheduleAt } from './reminders.mjs'
+import { confirmation, parseReminder, readReminderTime } from './reminders.mjs'
 
 export const instructions = [
   '/盘点 [设备名]  查看获准目录的文件清单',
@@ -65,13 +65,14 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
         patch = parseReminder(body, now)
         if (!patch) throw new UserError('请写明新的提醒时间，例如“10分钟后提醒我回电话”。原提醒未修改。')
       } else {
-        const readyAt = revisedTime ?? rescheduleAt(body, now)
-        if (readyAt) patch = { readyAt }
+        const time = revisedTime ?? readReminderTime(body, now)
+        if (time?.rest) throw new UserError('请写明新的提醒时间，例如“明早九点”。原提醒未修改。')
+        if (time) patch = { readyAt:time.readyAt }
       }
     }
     const updated = work.change(owner, job.id, 'revise', patch)
-    if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
     onTask?.(updated)
+    if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
     return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
   }
   function changeBranch(job, name) {
@@ -115,7 +116,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
   const cancel = text.match(/^请?取消(?:刚才的?|这条|这个|上一个)([\p{L}\p{N} ]{0,64}?)(提醒|任务)[。！!]?$/u)
   const edit = text.match(/^把?刚才的(提醒|任务)改[成为]\s*(.+)$/u)
   const short = text.match(/^改[成为]\s*(.+)$/u)?.[1]
-  const revisedTime = short && !short.includes('提醒我') ? rescheduleAt(short, now) : undefined
+  const revisedTime = short && !short.includes('提醒我') ? readReminderTime(short, now) : undefined
   const correction = edit?.[2] ?? (revisedTime || short?.includes('提醒我') ? short : undefined)
   if (cancel || correction) {
     if (/[\n?？“”‘’「」『』"'\x60]|(?:吗|呢|么|好不好|行不行)[。！!]*$/u.test(text)) return
@@ -126,6 +127,11 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     if (!matches.length) return '没有找到匹配的' + target + '，未改动其他任务。输入 /进度 可查看任务编号。'
     if (matches.length > 1) return '有多项' + target + '，请用 ' + command + ' 指定编号。\n' +
       matches.map(j => j.id.slice(0, 8) + ' · ' + j.title).join('\n')
+    if (short) {
+      const ref = previous?.()[1]?.task
+      if (ref?.id !== matches[0].id || work.get(owner,ref.id).revision !== ref.revision)
+        return '请确认要改哪条提醒。原提醒未修改。输入 /进度 查看编号，再用 /改口 编号 新时间。'
+    }
     const name = edit?.[1]==='任务' && correction.match(/^([\w][\w.\/-]*)\s*(?:分支)?[。！!]?$/u)
     if (name && matches[0].kind==='model') {
       const job = work.get(owner,matches[0].id)
@@ -134,7 +140,11 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     return change(matches[0], command, correction, revisedTime)
   }
   const reminder = parseReminder(text, now)
-  if (reminder) return confirmation(work.submit(owner, role, { kind: 'reminder', ...reminder }, source))
+  if (reminder) {
+    const job = work.submit(owner, role, { kind: 'reminder', ...reminder }, source)
+    onTask?.(job)
+    return confirmation(job)
+  }
   if (!text.startsWith('/')) return
   const [cmd, arg, ...tail] = text.split(/\s+/)
   const body = tail.join(' ')

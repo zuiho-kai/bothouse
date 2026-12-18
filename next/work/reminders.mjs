@@ -54,9 +54,12 @@ export function parseReminder(message, now) {
   return { readyAt, text }
 }
 
-export function rescheduleAt(text, now) {
-  const parsed = readTime(text.replace(/吧?[。！!]?$/u, ''), now)
-  if (parsed && !parsed.rest) return parsed.readyAt
+export function readReminderTime(text, now) {
+  const raw = text.replace(/吧?[。！!]?$/u, '').trim()
+  // A day or period without a clock time cannot replace the subject.
+  if (raw && /^(?:[今明][早晚]|(?:今天|明天|后天)?\s*(?:凌晨|早上|上午|中午|下午|晚上)?)$/u.test(raw))
+    return { rest:raw }
+  return readTime(raw, now)
 }
 
 function readTime(raw, now) {
