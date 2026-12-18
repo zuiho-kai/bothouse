@@ -43,9 +43,14 @@ function button(label, click, cls = 'btn', symbol) {
   return node
 }
 
-function stamp(ms) {
-  return new Date(ms).toLocaleString('zh-CN', {
-    year:'numeric', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit',
+function stamp(ms, compact = false) {
+  const date = new Date(ms)
+  const today = new Date()
+  if (compact && date.toDateString() === today.toDateString())
+    return date.toLocaleTimeString('zh-CN', { hour:'2-digit', minute:'2-digit' })
+  return date.toLocaleString('zh-CN', {
+    year:date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined,
+    month:'numeric', day:'numeric', ...(!compact && {hour:'2-digit', minute:'2-digit'}),
   })
 }
 
@@ -55,9 +60,9 @@ function stateOf(post) {
 }
 
 function sourceLine(source) {
-  const line = el('div','source',icon('link'))
+  const line = el('div','source',icon('link'),el('span','source-label','来源'))
   const url = URL.parse(source)
-  if (url && ['https:', 'http:'].includes(url.protocol)) {
+  if (url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
     const link = el('a', '', source)
     link.href = url.href
     link.target = '_blank'
@@ -270,9 +275,10 @@ function conclusionPanel(view, post, hits) {
   box.dataset.active = String(active)
   if (active) {
     const meta = el('div','meta',icon('check'),el('strong','','当前结论'), 'v' + current.revision,
-      el('span','', current.expiresAt ? stamp(current.expiresAt) + ' 到期' : '长期有效'))
+      el('span','until', current.expiresAt ? stamp(current.expiresAt) + ' 到期' : '长期有效'))
     box.append(meta,el('p','claim',current.text))
     if (current.source) box.append(sourceLine(current.source))
+    else box.append(el('p','source',icon('link'),'未注明来源'))
     const { data, selected } = view.options
     const last = data.messages.findLast(m => m.role === selected && m.trace?.pieces.some(p =>
       p.postId === post.id && p.revision === current.revision))
@@ -281,13 +287,13 @@ function conclusionPanel(view, post, hits) {
     const status = piece?.sent ? '已送入 ' + last.trace.engine :
       last?.trace.mode === 'reuse' ? '沿用上次回答，未重复调用模型' : '本地查证，未调用模型'
     box.append(el('p','usage',icon('spark'),last ? name + ' · ' + stamp(last.at) + ' · ' + status :
-      '在普通聊天中提到「' + post.topic + '」，展开回答下方的「本轮使用的知识」查看依据。'))
+      '聊天提到「' + post.topic + '」时，可在回答下方展开「本轮使用的知识」。'))
     box.append(el('div','tools',
       button('修正结论', () => compose(view,'correct',post,{body:current.text,source:current.source}), 'link','edit'),
       button('标为过期', () => compose(view,'expire',post),'link','time')))
     if (hits?.revisions.has(current.revision)) box.classList.add('kf-hit')
   } else {
-    const note = {pending:'先核实来源。可直接填写，也可从下方回复中选一条结论。',
+    const note = {pending:'核实后直接确认，或从下方回复中选一条。',
       expired:'聊天已停用这条结论。重新核实后可再次确认。', superseded:'另一帖替代了这条结论，聊天已停用旧版。'}
     const explanation = el('div','',el('strong','',current ? '结论' + labels[current.status] : '等待确认结论'),
       el('p','hint',note[stateOf(post)]))
@@ -298,8 +304,8 @@ function conclusionPanel(view, post, hits) {
   if (old.length) {
     const log = el('details','history',el('summary','', '历史结论 · ' + old.length + ' 版'))
     for (const revision of old) {
-      const row = el('div','revision',el('div','meta','v' + revision.revision,stamp(revision.createdAt),
-        revision.status === 'expired' ? '已过期' : '已替代'),el('p','body',revision.text))
+      const row = el('div','revision',el('div','meta',pill(revision.status),el('strong','','v' + revision.revision),
+        el('time','',stamp(revision.createdAt))),el('p','body',revision.text))
       if (revision.source) row.append(sourceLine(revision.source))
       if (hits?.revisions.has(revision.revision)) {
         row.classList.add('kf-hit')
@@ -315,7 +321,7 @@ function conclusionPanel(view, post, hits) {
 function detail(view, post, hits) {
   const { residents } = view.options.data
   const active = stateOf(post) === 'confirmed'
-  const head = el('div','topic',pill(stateOf(post)),el('span','','# ' + post.topic))
+  const head = el('div','topic',el('span','','# ' + post.topic))
   const recipient = el('select')
   recipient.setAttribute('aria-label','提问对象')
   for (const r of residents) recipient.add(new Option(r.name,r.id,false,r.id === view.options.selected))
@@ -330,7 +336,8 @@ function detail(view, post, hits) {
   const controls = el('div','tools', invite,
     button('补充反例',() => compose(view,'counterexample',post),'btn','flag'),
     button('跟帖',() => compose(view,'reply',post),'primary','plus'))
-  children.push(el('div','discussion',el('strong','','讨论 · ' + (post.replies.length + 1) + ' 楼'),controls))
+  children.push(el('div','discussion',el('div','',el('strong','','讨论 · ' + (post.replies.length + 1) + ' 楼'),
+    el('p','hint','讨论与反例不会自动用于聊天')),controls))
   const floors = [post,...post.replies]
   for (const [i,item] of floors.entries()) {
     const author = item.author
@@ -342,7 +349,7 @@ function detail(view, post, hits) {
     }
     const kind = item.kind === 'counterexample'
     const who = el('div','meta',face,el('strong','',author?.name || '我'))
-    if (!i || kind) who.append(el('span',kind ? 'counter' : 'author',kind ? '反例' : '楼主'))
+    if (!i || kind) who.append(el('span',kind ? 'counter' : 'author',kind ? '反例' : '原帖'))
     who.append(el('time','',stamp(item.createdAt)),el('span','number',(i+1) + ' 楼'))
     const floor = el('article','floor',who,el('p','body',item.text))
     if (hits?.floors.has(i+1)) floor.classList.add('kf-hit')
@@ -361,8 +368,8 @@ function detail(view, post, hits) {
 
 function emptyView(view, searching) {
   const art = el('div','art',icon(searching ? 'search' : 'chat'))
-  const label = searching ? '没有找到匹配的帖子' : '从一个值得记住的问题开始'
-  const hint = searching ? '换个关键词，或把这个问题发到论坛。' : '把分散在聊天和资料里的答案放在一起，邀请角色补充，核实后再用于对话。'
+  const label = searching ? '没有找到匹配的帖子' : '这里还没有帖子'
+  const hint = searching ? '换个关键词，或清空筛选查看所有帖子。' : '发帖讨论一个问题，邀请角色补充。确认结论后，所有角色都能在相关聊天中查到它。'
   const panel = el('div','empty',art,el('h2','',label),el('p','hint',hint))
   if (searching) panel.append(button('清空筛选',() => { view.filter='all'; view.query.value=''; paint(view) }))
   else panel.append(button('发布第一帖',() => compose(view,'post'),'primary','plus'))
@@ -374,6 +381,7 @@ function paint(view) {
   const q = query.value.trim()
   const count = posts.filter(p => stateOf(p) === 'confirmed').length
   view.count.textContent = posts.length + ' 个帖子 · ' + count + ' 条有效结论'
+  section.classList.toggle('kf-empty-forum',!posts.length)
   for (const btn of filters.children) btn.setAttribute('aria-pressed',String(btn.value === view.filter))
   const matches = []
   for (const post of posts) {
@@ -386,23 +394,27 @@ function paint(view) {
   section.classList.toggle('kf-reading',!!choice && view.reading)
   if (!choice) {
     list.replaceChildren()
-    panel.replaceChildren(emptyView(view, !!posts.length || !!q))
+    panel.replaceChildren(emptyView(view,!!posts.length))
     return
   }
   view.id = choice.post.id
   const rows = matches.map(({ post, hits }) => {
     const side = button('',() => view.open(post.id),'row')
     side.setAttribute('aria-pressed',String(post.id === view.id))
-    const latest = post.conclusion?.status === 'confirmed' ? post.conclusion.text : post.text
-    const line = el('span','meta',pill(stateOf(post)),el('span','tag','# ' + post.topic))
+    const revision = hits && post.history.findLast(h=>hits.revisions.has(h.revision))
+    const floor = hits?.floors.values().next().value
+    const state = revision?.status ?? stateOf(post)
+    const badge = floor && !revision ? el('span','discussion-hit','讨论 · ' + floor + ' 楼') : pill(state)
+    const time = el('time','',stamp(post.updatedAt,true))
+    time.title = stamp(post.updatedAt)
+    const line = el('span','meta',badge,el('span','tag',post.topic),time)
     side.append(line,el('strong','',post.title))
-    let summary = latest
-    if (hits) {
-      const first = [...hits.floors][0]
-      const rev = post.history.find(h=>hits.revisions.has(h.revision))
-      summary = first ? (first + ' 楼 · ' + (first === 1 ? post.text : post.replies[first-2].text)) : '结论 v' + rev.revision + ' · ' + rev.text
-    }
-    side.append(el('span','excerpt',summary),el('span','meta',icon('chat'),String(post.replies.length),el('time','',stamp(post.updatedAt))))
+    const summary = revision ? 'v' + revision.revision + ' · ' + revision.text :
+      floor ? (floor === 1 ? post.text : post.replies[floor-2].text) :
+      state === 'confirmed' ? post.conclusion.text : post.text
+    const footer = el('span','meta',el('span','excerpt',summary))
+    if (post.replies.length) footer.append(el('span','replies',icon('chat'),String(post.replies.length)))
+    side.append(footer)
     return side
   })
   list.replaceChildren(...rows)
@@ -413,12 +425,12 @@ function mount(root) {
   const section = el('div','forum')
   const query = el('input')
   query.type = 'search'
-  query.placeholder = '搜索主题、帖子、楼层或来源'
+  query.placeholder = '搜主题、楼层、来源'
   query.setAttribute('aria-label','搜索论坛')
   const searchBar = el('label','search',icon('search'),query)
   const count = el('p','hint')
   const list = el('div','list')
-  const panel = el('div','panel')
+  const panel = el('section','panel')
   const filters = el('div','filters')
   const dialog = el('dialog','dialog')
   const view = { root, section, query, count, panel, list, filters, dialog, filter:'all' }
@@ -439,11 +451,10 @@ function mount(root) {
     section.classList.remove('kf-reading')
     list.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest'})
   },'back','back')
-  const header = el('div','heading',el('div','',el('h1','','知识论坛'),count),write)
-  const rule = el('div','rule',icon('spark'),el('span','',el('strong','','角色如何使用论坛'),
-    '确认结论后，所有角色都能在相关对话中查到它。讨论、反例和失效的旧版留在帖子里。'))
+  const header = el('div','heading',back,el('div','headline',el('h1','','知识论坛'),count),write)
+  const rule = el('p','rule',icon('spark'),'已确认的有效结论可供所有角色查证。')
   query.oninput = () => { view.reading = false; paint(view) }
-  for (const [value,label] of [['all','全部'],['pending','待确认'],['confirmed','已确认'],['expired','已过期']]) {
+  for (const [value,label] of [['all','全部'],['confirmed','已确认'],['pending','待确认'],['expired','已过期'],['superseded','已替代']]) {
     const option = button(label,() => {
       view.reading = false
       view.filter = value
@@ -452,9 +463,9 @@ function mount(root) {
     option.value = value
     filters.append(option)
   }
-  const toolbar = el('div','toolbar',searchBar,filters)
-  const grid = el('div','grid',list,panel)
-  section.append(header,rule,toolbar,back,grid,dialog)
+  const rail = el('div','rail',searchBar,filters,list)
+  const grid = el('div','grid',rail,panel)
+  section.append(header,rule,grid,dialog)
   root.replaceChildren(section)
   return view
 }
