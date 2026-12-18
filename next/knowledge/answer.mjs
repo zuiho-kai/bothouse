@@ -7,7 +7,7 @@ export function localFact(fact) {
 
 // Keep retrieval, evidence validation and the decision to generate in one place.
 export function createAnswer({lookups,forum,library,memory,version,generate}) {
-  return async function answerLookup({owner,role,text,signal,priorTopic,model,engine,persona,rewrite}) {
+  return async function answerLookup({owner,role,text,signal,priorTopic,model,engine,persona,rewrite,onUsage}) {
     const snapshot = version(owner)
     const search = await lookups.get(owner)(text,signal,priorTopic,role)
     if (!search) return
@@ -26,7 +26,7 @@ export function createAnswer({lookups,forum,library,memory,version,generate}) {
       : label + '中没有匹配内容，我暂时无法核实。'
     else if (quote) result = items[0].text + ' [1]'
     else if (!sent) result = items.map((item, i) => '[' + (i+1) + '] ' + (item.text || item.title)).join('\n')
-    else result = reuse ? priorTopic.result : await generate(model, { text, persona, sources: items, signal })
+    else result = reuse ? priorTopic.result : await generate(model, { text, persona, sources: items, signal },onUsage)
     // A confirmation can supersede an in-flight answer without changing the source file.
     if (focus && sent && items[0].source !== 'forum' && version(owner) !== snapshot &&
         (await forum.evidence(owner, focus.query)).length)

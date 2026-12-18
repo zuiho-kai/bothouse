@@ -120,7 +120,8 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         config.models = { [job.model]: model }
       }
       if (job.kind === 'action') config.actions = { [job.input.action]: profile.actions[job.input.action] }
-      const result = await run(taskForDevice(job), config, controller.signal, code => activity.report(job, code))
+      const result = await run(taskForDevice(job), config, controller.signal, code => activity.report(job, code),
+        usage => { if (usage) queue.recordUsage(job,usage) })
       outcome = { result: receiptText(result, 32000) }
     } catch (error) {
       outcome = { error: receiptText(error.message || '执行中断', 4000) }

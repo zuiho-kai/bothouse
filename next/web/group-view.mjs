@@ -778,7 +778,9 @@ function createView(root, groupId) {
     renderBoard()
     if (refreshReview && dialog.open && dialog.querySelector('.g-workflow') && !dialog.querySelector('textarea')) {
       const top = dialog.scrollTop
+      const expanded = dialog.querySelector('.g-tokens')?.open
       showWorkflow()
+      if (expanded) dialog.querySelector('.g-tokens')?.setAttribute('open','')
       dialog.scrollTop = top
     }
     if (!context.arriving && dialog.open && (inspecting || dialog.querySelector('.g-list, .g-pending'))) {

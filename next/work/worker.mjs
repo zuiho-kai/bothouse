@@ -7,7 +7,7 @@ import { pairedArgs, workingDirectory } from './worker-workspace.mjs'
 import { receiptText } from './receipt.mjs'
 import { artifactCapability, prepareArtifact } from './artifact.mjs'
 
-export async function execute(job, config, signal, onActivity) {
+export async function execute(job, config, signal, onActivity, onUsage) {
   signal?.throwIfAborted()
   const { actions = {}, models = {} } = config
   const edit = job.input?.edit === true
@@ -79,7 +79,7 @@ export async function execute(job, config, signal, onActivity) {
         ? name : undefined
     }
     const verify = job.input.artifact && await prepareArtifact(config,workspace,job.input.artifact,signal)
-    const result = await generate(model, { ...job.input, text, signal }, onActivity)
+    const result = await generate(model, { ...job.input, text, signal }, onActivity, onUsage)
     return verify ? { result,artifact:await verify() } : result
   }
   throw new Error('不支持此类任务')

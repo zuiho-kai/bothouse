@@ -1,5 +1,6 @@
 import { el, button, field, form, request, revise, factForm } from './forms.mjs'
 import { action, avatar, download, copy, heading, icon, row, stamp } from './ui.mjs'
+import { tokens } from './usage.mjs'
 
 const states = { queued:'待领取', running:'执行中', done:'已完成', cancelled:'已取消', interrupted:'设备失联', failed:'失败' }
 export const ongoing = job => ['running','queued'].includes(job.status)
@@ -41,6 +42,7 @@ export async function showRevision(id,revision) {
   const j = await request('revision',{id,revision})
   const box = form('任务记录 · v' + j.revision, '关闭')
   box.append(el('h3',j.title),el('small',[j.model || j.device, stamp(j.updatedAt), stateOf(j)].join(' · ')))
+  if (j.usage) box.append(el('small','本版 · '+tokens(j.usage)))
   if (j.input.text && j.kind !== 'reminder') box.append(el('p', j.input.text))
   if (j.error || j.result) box.append(el('pre',j.error || j.result))
   else box.append(el('p','这一版没有执行结果。'))
@@ -92,6 +94,8 @@ function taskDetail(job,ctx) {
   const info = el('div',undefined,'meta')
   info.append(by, el('span',[device, job.model, stamp(job.updatedAt)].filter(Boolean).join('   ·   ')))
   pane.append(bar, el('h2',job.title),info)
+  if (job.usage) pane.append(el('small','本版 · '+tokens(job.usage)))
+  else if (job.kind==='model' && !ongoing(job)) pane.append(el('small','本版没有 Token 用量记录。'))
   if (job.round) pane.append(action('house','回到共居空间',()=>navigate('space'),'ghost'))
   if (job.readyAt) pane.append(el('h3','提醒时间'),el('p',stamp(job.readyAt)))
   if (job.input.text && !job.references) pane.append(el('h3','任务内容'),el('pre',job.input.text))

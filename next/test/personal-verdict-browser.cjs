@@ -7,8 +7,9 @@ test('one model can resubmit after a human rejection while each receipt keeps it
   const { start } = await import('../start.mjs')
   const calls = []
   const house = await start({port:0,config:{life:false,users:{me:{models:{Solo:{}}}}},
-    execute(job) {
+    execute(job,_config,_signal,_activity,onUsage) {
       calls.push([job.id,job.input.text])
+      onUsage({input:45,output:job.revision===1 ? 8 : 13})
       return job.revision===1 ? '打车 36，午餐 24，共 60 元' : '打车 36，午餐 24，材料 80，共 140 元'
     }})
   t.after(()=>house.close())
@@ -48,11 +49,13 @@ test('one model can resubmit after a human rejection while each receipt keeps it
   await dialog.getByLabel('新内容').fill(revised)
   await button(dialog,'重新安排').click()
   await detail.locator('.deliverable').filter({hasText:'140 元'}).waitFor()
+  await detail.getByText('本版 · 输入 45 · 输出 13 Token',{exact:true}).waitFor()
   await decide('验收通过','已逐张核对三张发票','确认通过','已通过')
   await page.reload()
   await button(detail,'历史版本').click()
   await button(dialog,/v1.*已退回/).click()
   await dialog.getByText(missing,{exact:true}).waitFor()
   assert.match(await dialog.innerText(),/60 元/)
+  assert.match(await dialog.innerText(),/本版 · 输入 45 · 输出 8 Token/)
   assert.deepEqual(calls,[[id,goal],[id,revised]])
 })

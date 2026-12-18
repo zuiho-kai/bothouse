@@ -52,12 +52,14 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
   const milestones = createMilestones({now,report,target,members})
   const names = registry => new Map([...registry].map(([id,a])=>[id,a.name]))
 
-  function withUsage(owner, group) {
+  function withUsage(owner, group, detail=false) {
     if (!group.workflow) return group
     const used = queue.attempts(owner,group.id)
     const blocked = used >= group.workflow.limit && group.tasks.some(t=>t.status==='open') &&
       !queue.activeGroup(owner,group.id).length
-    return { ...group, workflow:{...group.workflow,used,blocked} }
+    const workflow = {...group.workflow,used,blocked}
+    if (detail && !group.mirror) workflow.usage = queue.groupUsage(owner,group.id)
+    return { ...group, workflow }
   }
 
   // Only the owner's board is cached. MCP reads still go through groups.get/list
@@ -115,8 +117,9 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const byGroup = new Map(threads.map(s=>[s.id,s]))
     const complete = !view || view==='hive'
     const selected = board.headers.map((header,i) => {
-      const group = withUsage(owner,board.all[i])
-      const row = complete || view==='group/'+header.id ? group : header
+      const detail = complete || view==='group/'+header.id
+      const group = withUsage(owner,board.all[i],detail)
+      const row = detail ? group : header
       const result = { ...row, ...board.grants.get(header.id), session:byGroup.get(header.id) }
       if (group.workflow) {
         const {title,workflow} = workflowProgress(group)
@@ -372,7 +375,7 @@ export function createHive(db, { profiles, links, work, queue, home, now, notify
     const route = destination.get(owner,id)
     if (route && actor!=='user') announce(owner,full,route)
     schedule(owner,full,sent)
-    return session ? { ...group, session:sessions.view(owner,id) } : withUsage(owner,group)
+    return session ? { ...group, session:sessions.view(owner,id) } : withUsage(owner,group,actor==='user')
   }
 
   function started(job) {

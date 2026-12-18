@@ -48,13 +48,14 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
     const priorTown = focus?.kind === 'town' ? focus : undefined
     const priorTopic = priorTown ? undefined : focus
     localTopics.set(thread, undefined)
-    let used = [], trace, group, task, nextTopic
+    let used = [], trace, group, task, nextTopic, usage
+    const onUsage = report => { usage = report }
     const answer = (reply, { context = false, sources = [], engine } = {}) => {
       const evidence = used.map(({ key, version }) => ({ key, version }))
       sources.forEach(({ id, line, updatedAt, source }, index) => {
         if (source==='library') evidence.push({ docId:id, line, updatedAt, index })
       })
-      if (trace || group || task || engine) evidence.push({trace,group,task,engine:trace ? undefined : engine})
+      if (trace || group || task || engine || usage) evidence.push({trace,group,task,engine:trace ? undefined : engine,usage})
       if (nextTopic) {
         const {signature,result,...focus} = nextTopic
         evidence.push({focus})
@@ -63,11 +64,12 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       if (priorTopic && !nextTopic) localTopics.delete(thread)
       else localTopics.set(thread, nextTopic)
       home.say(owner, role, 'assistant', reply, { channel, context, evidence, ref: 'reply:' + message })
-      return reply
+      return source.chatId && usage && ['proposal','unassigned'].includes(trace?.mode)
+        ? reply+'\n前台用量 · 输入 '+usage.input+' · 输出 '+usage.output+' Token' : reply
     }
 
     try {
-      if (direct) return answer(await generate(model, { text, signal }), { engine })
+      if (direct) return answer(await generate(model, { text, signal },onUsage), { engine })
       const turn = {owner,role,source,engine,models,text}
       function dispatch(result) {
         trace = result.trace
@@ -103,7 +105,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       const persona = '你在小屋里扮演' + actor.name + '。' + actor.description + ' 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。'
       const receipt = await receiptContext(work, { owner, role, source, text, rewrite,
         previous:()=>home.messages(owner,role).findLast(m=>m.id<message),
-        generate:model ? sources=>generate(model,{persona,text,sources,signal}) : undefined,
+        generate:model ? sources=>generate(model,{persona,text,sources,signal},onUsage) : undefined,
       })
       if (receipt) {
         task = receipt.task
@@ -133,7 +135,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       const followUp = /^(?:(?:就)?(?:按|照)上次说的来|还记得上次的约定吗|上次的约定呢)[？?。！!]?$/.test(text)
       const drink = drinkQuestion(text, now)
       if (!followUp && !drink) {
-        const match = await answerLookup({owner,role,text,signal,priorTopic,model,engine,persona,rewrite})
+        const match = await answerLookup({owner,role,text,signal,priorTopic,model,engine,persona,rewrite,onUsage})
         if (match) {
           trace = match.trace
           used = match.used ?? []
@@ -176,7 +178,7 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
       const facts = pendingFacts(used,previous)
       const offered = smart && new Map(models)
       const tools = smart ? delegationTools(engine,[...offered.keys()]) : undefined
-      const reply = await generate(model, { persona, text, history: previous, facts, signal, ...(smart && {tools}) })
+      const reply = await generate(model, { persona, text, history: previous, facts, signal, ...(smart && {tools}) },onUsage)
       if (home.epoch(owner, role) !== epoch) {
         used = []
         return answer('刚才的约定已经变了，我已丢弃基于旧约定生成的回复。')

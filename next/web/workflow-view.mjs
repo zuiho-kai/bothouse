@@ -1,3 +1,5 @@
+import { groupTokens, tokens } from './usage.mjs'
+
 const receipt = task => task.results.findLast(r=>r.revision===task.revision && r.from===task.assignee)
 
 export function workflowStatus(group) {
@@ -31,6 +33,7 @@ function handoff(group, includeNotes) {
     '# BotHouse · 阶段简报'+reference(group.id), '',
     '- 当前状态 · '+workflowStatus(group),
     '- 已派发 '+workflow.used+' 次，上限 '+workflow.limit+' 次',
+    ...(workflow.usage?.length ? ['- '+groupTokens(workflow)+'（含历次重做，不含前台）'] : []),
     '- 当前版本已收回 '+tasks.filter(t=>t.status==='done').length+' / '+tasks.length+' 项',
     '', '## 验收依据', '',
     ...tasks.map((t,i)=>{
@@ -58,6 +61,15 @@ export function reviewPanel(group,{ el, button, member, extend, evaluate, openTa
   if (!group.mirror && w.limit<1000)
     controls.append(button('提高上限',extend,'g-quiet'))
   panel.append(controls)
+  if (!group.mirror && w.used) {
+    const cost = el('details','g-tokens',el('summary','',groupTokens(w)))
+    cost.append(el('small','','仅统计本群历次后台派发，含重做。前台用量见原对话。实际扣费请核对服务商账单。'))
+    for (const row of w.usage ?? []) {
+      const version = row.revision ? 'v'+row.revision : '群消息'
+      cost.append(el('div','',member(row.agent)+' · '+version,el('small','',tokens(row))))
+    }
+    panel.append(cost)
+  }
   if (w.lead==='user') panel.append(el('small','','由你核对各份结果，未派发模型汇总。'))
   if (w.blocked) panel.append(el('div','g-alert',w.limit<1000 ?
     '已到执行上限，新的派工已停止。请核对回执，再决定是否提高上限。' :

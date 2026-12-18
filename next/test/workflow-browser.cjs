@@ -8,13 +8,15 @@ before(async () => { browser = await chromium.launch({ channel:'chrome', headles
 after(() => browser?.close())
 const button = (root,name) => root.getByRole('button',{ name, exact:typeof name==='string' })
 
-async function open(t,mode,width=1280) {
+async function open(t,mode,width=1280,report) {
   const { start } = await import('../start.mjs')
   const runs = []
   const house = await start({ port:0, config:{ life:false, users:{ me:{ models:{ Ana:{}, Bo:{}, Cy:{} } } } },
-    execute(job) {
+    async execute(job,_config,_signal,_activity,onUsage) {
       runs.push(job)
-      return '仅供内测的回执正文 ' + runs.length
+      const index = runs.length
+      if (report) await report(index,onUsage)
+      return '仅供内测的回执正文 ' + index
     },
   })
   const errors = []
@@ -48,6 +50,33 @@ async function open(t,mode,width=1280) {
   const group = async () => (await state()).groups[0]
   return {page,dialog,runs,leader,enable,submit,group}
 }
+
+test('opening a review early keeps the reported tokens visible when the last receipt arrives', async t=>{
+  const gate = Promise.withResolvers()
+  const {page,dialog,leader,enable,submit} = await open(t,/写作与审阅/,360,async (index,report)=>{
+    if (index===2) await gate.promise
+    report(index===1 ? {input:140,output:47,cached:3} : {input:121,output:282})
+  })
+  t.after(()=>gate.resolve())
+  await dialog.getByLabel('初稿作者').selectOption(leader)
+  await enable()
+  await submit()
+  await button(page,/目标验收.*2 \/ 2/).click()
+  const costs=dialog.locator('.g-tokens')
+  await costs.getByText(/后台已报 1 次.*另有 1 次用量未知/).click()
+  await costs.getByText(/含读缓存 3/).waitFor()
+  gate.resolve()
+  await dialog.getByLabel('验收说明').waitFor()
+  assert.match(await costs.innerText(),/后台已报 2 次 · 输入 261 · 输出 329 Token/)
+  assert.match(await costs.innerText(),/输入 121 · 输出 282 Token/)
+  await dialog.getByLabel('验收说明').fill('遗漏一页')
+  await button(dialog,'退回').click()
+  await button(page,/目标验收.*已退回/).click()
+  await button(dialog,'预览阶段简报').click()
+  const brief=await dialog.getByLabel('简报内容').inputValue()
+  assert.match(brief,/后台已报 2 次 · 输入 261 · 输出 329 Token/)
+  assert.doesNotMatch(brief,/Ana|Bo ·|遗漏一页|回执正文/)
+})
 
 test('choose the author after the reviewer, inspect current evidence, and export only approved notes and references', async t => {
   const {page,dialog,runs,leader,enable,submit,group} = await open(t,/写作与审阅/,320)

@@ -99,3 +99,9 @@ node --test next/test/personal-job-identity.test.mjs
 ```
 
 用上述两套固定的 Node.js 检查分别作为本机 CLI，给它们加上 `next/adapters/workspace.mjs` 自检报告器。Chrome 里从模拟 QQ 发出两笔同名委托，终端退出码依次是 1 和 0。原先失败通知和进度列表缺少执行者。修复后，原私聊两份回执都能按编号和执行者对上。旧版显示“未完成”和退出码，避免转发命令和日志。新版返回 2 项通过，客户端核对后选择通过，私聊再查进度能区分两笔。全程没有接入云模型、真实 IM 或异地电脑。
+
+## 阶段 9 · 把派发次数和实际报告的用量分开
+
+- `6e476d4a` 中，模拟 QQ 的一次提议、两次派发只能看到次数。用同一个本机 HTTP 替身重放，前台显示输入 137、输出 43，私聊 `/进度` 显示后台已报 240 Token，另一次未知。截断的个人任务补交后仍能逐版查用量。没有接付费账号，不能推断金额。
+- 用[真实双模型对照](../benchmark/delegation.md#同一笔分工要不要先问模型)核对 Chrome。先问模型再手动分工共 3 次、1,381 Token。直接填表共 2 次、590 Token。两轮原答相同，同样退回。接单被拦截时，明确指出是模型提出了自审。仅有这一条输入，不能推算整体节省比例。
+- 运行 `node --test next/test/usage.test.mjs`。装有 Chrome 和 Playwright 时再运行 `node --test --test-concurrency=1 next/test/delegation-browser.cjs next/test/personal-verdict-browser.cjs next/test/workflow-browser.cjs`。核对迟到的第二笔计数、退回后的用量和简报。CLI、配对设备、旧数据或接口缺报时，保留未知。

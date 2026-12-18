@@ -19,8 +19,9 @@ async function setup(t,second=false) {
   const calls = [], executed = [], sent = []
   const house = await start({
     port:0, config:{life:false, users:{me}, im:{onebot}},
-    generate(_,input) {
+    generate(_,input,_activity,onUsage) {
       calls.push(input.text)
+      if (second) onUsage({input:709,output:82})
       if (second) return {tool:'propose_work',args:{mode:'review',lead:'test',assignments:[{model:'test'}],criteria:'1'}}
       if (input.text==='example') return '仅提议，未派出。/确认 12345678 或 /放弃 12345678'
       return { tool:'propose_work', args:{mode:'single',lead:'test'} }
@@ -124,6 +125,8 @@ test('a rejected plan can be split manually from the original message without a 
   const brief='两人各交一份。\n  A  核对单号；B  核对总数。'
   await send(brief)
   assert.match(await replies.last().innerText(),/未派工/)
+  assert.match(await replies.last().innerText(),/「test」既写初稿又复核/)
+  assert.match(await replies.last().innerText(),/前台 · 输入 709 · 输出 82 Token/)
   await editor.fill(draft)
   const manual=button(replies.last(),'用原话分工')
   assert.ok(await manual.isVisible())

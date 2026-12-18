@@ -1,8 +1,9 @@
 function job(row) {
   if (!row) return null
-  const { delivered, input, source, result, verdict, ...fields } = row
+  const { delivered, input, source, result, verdict, usage, ...fields } = row
   if (source !== undefined) fields.source = JSON.parse(source)
   if (verdict) fields.verdict = JSON.parse(verdict)
+  if (usage) fields.usage = JSON.parse(usage)
   return { ...fields, input: JSON.parse(input), result: JSON.parse(result) }
 }
 
@@ -35,6 +36,10 @@ export function createQueue(db, now = Date.now) {
       owner TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, verdict TEXT NOT NULL,
       PRIMARY KEY(owner,id,revision)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS work_usage (
+      owner TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, usage TEXT NOT NULL,
+      PRIMARY KEY(owner,id,revision)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS work_revisions AS SELECT owner, ${fields} FROM work_jobs WHERE 0;
     CREATE UNIQUE INDEX IF NOT EXISTS work_revision ON work_revisions(owner, id, revision);
     CREATE TRIGGER IF NOT EXISTS work_archive BEFORE UPDATE OF revision ON work_jobs
@@ -61,15 +66,16 @@ export function createQueue(db, now = Date.now) {
     `)
   }
 
-  // Keep decisions attached to the same revision when the receipt moves to the archive.
-  const decisions = 'LEFT JOIN work_verdicts USING(owner,id,revision)'
+  // Keep reported usage and decisions attached to the exact archived revision.
+  const decisions = 'LEFT JOIN work_verdicts USING(owner,id,revision) LEFT JOIN work_usage USING(owner,id,revision)'
+  const recordUsage = db.prepare('INSERT INTO work_usage VALUES (?,?,?,?)')
   const review = db.prepare('INSERT INTO work_verdicts VALUES (?,?,?,?)')
   const find = db.prepare(`SELECT * FROM work_jobs ${decisions} WHERE owner = ? AND id = ?`)
   const get = (owner, id) => job(find.get(owner, id))
   const history = `
-    SELECT ${fields}, verdict FROM work_jobs ${decisions} WHERE owner = $owner AND id = $id
+    SELECT ${fields}, verdict, usage FROM work_jobs ${decisions} WHERE owner = $owner AND id = $id
     UNION ALL
-    SELECT ${fields}, verdict FROM work_revisions ${decisions} WHERE owner = $owner AND id = $id
+    SELECT ${fields}, verdict, usage FROM work_revisions ${decisions} WHERE owner = $owner AND id = $id
   `
   const version = db.prepare(`SELECT * FROM (${history}) WHERE revision = $revision`)
   const versions = db.prepare(`${history} ORDER BY revision DESC`)
@@ -148,6 +154,10 @@ export function createQueue(db, now = Date.now) {
   // Count submitted attempts, including cancelled and failed ones. Reopening
   // the service must not reset a budget or count a queued job twice.
   const attempts = db.prepare("SELECT count(*) AS n FROM work_jobs WHERE owner=? AND json_extract(source,'$.hive.group')=?")
+  const measured = db.prepare(`SELECT json_extract(source,'$.hive.agent') AS agent,
+      json_extract(source,'$.hive.revision') AS revision, usage
+    FROM work_jobs JOIN work_usage USING(owner,id,revision)
+    WHERE owner=? AND json_extract(source,'$.hive.group')=? ORDER BY work_jobs.rowid`)
 
   return {
     create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0, binding }) {
@@ -165,6 +175,8 @@ export function createQueue(db, now = Date.now) {
     },
     activeGroup: (owner, id) => activeGroup.all(owner, id).map(job),
     attempts: (owner, id) => attempts.get(owner,id).n,
+    recordUsage: ({owner,id,revision},usage) => recordUsage.run(owner,id,revision,JSON.stringify(usage)),
+    groupUsage: (owner,id) => measured.all(owner,id).map(({usage,...row})=>({...row,...JSON.parse(usage)})),
     getRevision: (owner, id, revision) => job(version.get({ owner, id, revision })),
     listRevisions: (owner, id) => versions.all({ owner, id }).map(job),
     createBatch(owner, requests) {

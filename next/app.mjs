@@ -74,7 +74,7 @@ export async function compose(db, config = {}, {
   })
   const turns = deviceTurns()
   const runModel = generate ?? (async (...args) => (await import('./adapters/models.mjs')).generate(...args))
-  const generateReply = (model,input) => model.type==='device' ? turns.generate(model,input) : runModel(model,input)
+  const generateReply = (model,input,onUsage) => model.type==='device' ? turns.generate(model,input) : runModel(model,input,undefined,onUsage)
   const hive = createHive(db,{profiles,home,work,queue,links,notify,now})
   const knowledge = createKnowledge(db,{profiles,home,work,town,memory,generate:generateReply,fetchImpl,now})
   const {library,forum,answerLookup} = knowledge

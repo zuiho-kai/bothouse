@@ -46,8 +46,10 @@ function prepare(args, agents, original) {
     lines.push('执行 · '+lead)
     return { lines, count:1, selected, request:{kind:'model',model:lead,text:goal} }
   }
+  if (mode==='review' && participants.includes(lead))
+    throw new UserError('模型建议让「'+lead+'」既写初稿又复核。请把这两项工作交给不同成员。')
   if (participants.length < (mode==='review'?1:2) || new Set(participants).size!==participants.length ||
-      new Set(selected).size>16 || mode==='review' && participants.includes(lead))
+      new Set(selected).size>16)
     throw new UserError('请分别指定不同的执行人。审阅需另选复核者，分工或提案至少需要两位贡献者。')
   const ids=new Map(selected.map(name=>[name,available.get(name).id]))
   const count=selected.length

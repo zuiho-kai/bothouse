@@ -118,7 +118,21 @@ function proposal(data, anthropic, tools, key) {
   return { tool:name, args }
 }
 
-async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey, maxTokens }, messages, signal, onActivity, tools) {
+// Chat Completions includes cached reads in the prompt. Messages reports
+// fresh input, cache reads and cache writes separately. Never add total_tokens.
+function tokenUsage(raw, anthropic) {
+  if (!raw) return
+  const prompt = anthropic ? raw.input_tokens : raw.prompt_tokens
+  const output = anthropic ? raw.output_tokens : raw.completion_tokens
+  const cached = (anthropic ? raw.cache_read_input_tokens : raw.prompt_tokens_details?.cached_tokens) ?? 0
+  const written = anthropic ? raw.cache_creation_input_tokens ?? 0 : 0
+  if (![prompt,output,cached,written].every(n=>Number.isSafeInteger(n) && n>=0)) return
+  const input = anthropic ? prompt + cached + written : prompt
+  if (cached>input || !Number.isSafeInteger(input+output)) return
+  return {input,output,...(cached && {cached}),...(written && {written})}
+}
+
+async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey, maxTokens }, messages, signal, onActivity, tools, onUsage) {
   if (!baseUrl || !model) throw new Error('请设置模型的 baseUrl 和 model')
   const key = sessionKey ? sessionKey() : apiKeyEnv && process.env[apiKeyEnv]
   if (apiKeyEnv && !key) throw new Error('模型密钥环境变量未设置')
@@ -162,6 +176,8 @@ async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey, maxTokens }, 
     signal.throwIfAborted()
     throw new Error('模型服务未返回有效 JSON')
   }
+  // Even an unusable proposal or a truncated answer can consume tokens.
+  onUsage?.(tokenUsage(data?.usage,anthropic))
   const proposed = proposal(data, anthropic, tools, key)
   if (proposed) return proposed
   const content = anthropic
@@ -178,12 +194,12 @@ function checkedText(reply) {
   return reply.trim()
 }
 
-export async function generate(config, input, onActivity) {
+export async function generate(config, input, onActivity, onUsage) {
   const timeout = AbortSignal.timeout(config.timeoutMs ?? 120_000)
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
   signal.throwIfAborted()
   const messages = buildMessages(input)
   if (config.type === 'cli') return checkedText(await runCli(config, messages, signal, onActivity))
-  if (config.type === 'chat' || config.type === 'anthropic') return chat(config, messages, signal, onActivity, input.tools)
+  if (config.type === 'chat' || config.type === 'anthropic') return chat(config, messages, signal, onActivity, input.tools, onUsage)
   throw new Error('不支持的模型类型')
 }

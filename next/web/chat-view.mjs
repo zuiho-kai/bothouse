@@ -2,6 +2,7 @@ import { $, el, button } from './forms.mjs'
 import { action, avatar, copy, icon, time } from './ui.mjs'
 import { openReceipt } from './work-view.mjs'
 import { receiptGroups, renderReceiptBundle } from './receipt-bundle.mjs'
+import { tokens } from './usage.mjs'
 
 export const channelNames = { web:'客户端', onebot:'QQ', telegram:'Telegram', discord:'Discord', feishu:'飞书', pet:'桌面助手', job:'任务回执', hive:'蜂巢', direct:'直达' }
 
@@ -218,6 +219,7 @@ export function renderChat(ctx, force) {
     if (!user) line.append(avatar(person))
     const group = el('div')
     group.append(meta,messageBody(message,ctx))
+    if (message.usage) group.append(el('small','前台 · '+tokens(message.usage),'token-count'))
     if (expanded.has(String(message.id))) group.querySelector('details')?.setAttribute('open','')
     line.append(group)
     return line

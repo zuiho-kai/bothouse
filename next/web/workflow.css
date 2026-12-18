@@ -19,6 +19,10 @@
 .bh-group .g-review.g-capped { color:var(--g-gold);background:var(--g-warm) }
 .bh-group .g-review:hover { filter:brightness(.95) }
 .bh-group .g-usage { margin-right:auto;font-size:12px;font-variant-numeric:tabular-nums }
+.bh-group .g-tokens { font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.65 }
+.bh-group .g-tokens summary { cursor:pointer;color:var(--g-green) }
+.bh-group .g-tokens div { margin-top:6px }
+.bh-group .g-tokens small { display:block }
 .bh-group .g-proof { display:grid;gap:4px;padding-block:10px;border-bottom:1px solid var(--g-line) }
 .bh-group .g-proof p { overflow:auto;max-height:24dvh }
 .bh-group .g-workflow label textarea { padding:10px;font-size:14px }

@@ -52,6 +52,11 @@ export function hiveProgress(snapshot) {
     if (task.workflow) {
       const {used,limit} = task.workflow
       lines.push(labels[status]+' · 「'+short(task.title,18)+'」已派发 '+used+' / '+limit+' 次')
+      const {usage} = group.workflow
+      if (usage?.length) {
+        const total = usage.reduce((sum,row)=>sum+row.input+row.output,0)
+        lines.push('后台已报 '+usage.length+' 次 · '+total+' Token'+(used>usage.length?' · 另有 '+(used-usage.length)+' 次用量未知':''))
+      }
       continue
     }
     const percent = status==='running' && task.progress ? ' '+task.progress+'%' : ''
