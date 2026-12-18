@@ -7,7 +7,7 @@ export const instructions = [
   '/盘点 [设备名]  查看获准目录的文件清单',
   '/后台 模型名 任务内容  也可以用 设备名/模型名',
   '/确认 编号 或 /放弃 编号  在原对话核对提议。只发 /放弃 会撤下当前提议',
-  '/协作 模型甲+模型乙 任务内容  分头给方案和复核，甲再汇总',
+  '/协作 模型甲+模型乙 任务内容  分头给方案和复核，甲再汇总，共派发三次',
   '提醒我明天上午九点半开例会  先核对时间和内容，确认后才安排',
   '/提醒 10分钟 回电话',
   '/进度  查看蜂巢待决定事项、分工和后台任务编号',
@@ -46,7 +46,8 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
   engine, devices, onUnassigned, legacyIntake }, now) {
   if (text === '/帮助') return instructions
   const progress = jobs => jobs.map(j =>
-    [j.id.slice(0, 8), statusText(j), work.modelLabel(j), j.title].filter(Boolean).join(' · ')).join('\n')
+    [j.id.slice(0, 8), statusText(j), work.modelLabel(j), j.title,
+      j.usage && '本版已报 '+(j.usage.input+j.usage.output)+' Token'].filter(Boolean).join(' · ')).join('\n')
   const question = progressQuestion(text)
   if (question) {
     const recent = work.list(owner, 6)
@@ -201,7 +202,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
   if (cmd === '/后台') request = { kind: 'model', model: arg, text: body }
   if (cmd === '/协作') {
     const models = arg?.split('+') || []
-    if (models.length !== 2 || !body) throw new UserError('试试“/协作 甲+乙 评估这个方案”。会使用三次模型调用。')
+    if (models.length !== 2 || !body) throw new UserError('试试“/协作 甲+乙 评估这个方案”。预计派发三次。')
     request = { kind: 'group', lead: models[0], text: body, members: [
       { model: models[0], focus: '提出可执行方案和取舍' },
       { model: models[1], focus: '独立核对约束，查找反例与验证办法' },

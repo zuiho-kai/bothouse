@@ -105,3 +105,9 @@ node --test next/test/personal-job-identity.test.mjs
 - `6e476d4a` 中，模拟 QQ 的一次提议、两次派发只能看到次数。用同一个本机 HTTP 替身重放，前台显示输入 137、输出 43，私聊 `/进度` 显示后台已报 240 Token，另一次未知。截断的个人任务补交后仍能逐版查用量。没有接付费账号，不能推断金额。
 - 用[真实双模型对照](../benchmark/delegation.md#同一笔分工要不要先问模型)核对 Chrome。先问模型再手动分工共 3 次、1,381 Token。直接填表共 2 次、590 Token。两轮原答相同，同样退回。接单被拦截时，明确指出是模型提出了自审。仅有这一条输入，不能推算整体节省比例。
 - 运行 `node --test next/test/usage.test.mjs`。装有 Chrome 和 Playwright 时再运行 `node --test --test-concurrency=1 next/test/delegation-browser.cjs next/test/personal-verdict-browser.cjs next/test/workflow-browser.cjs`。核对迟到的第二笔计数、退回后的用量和简报。CLI、配对设备、旧数据或接口缺报时，保留未知。
+
+## 阶段 10 · 区分一次派发和多次内部请求
+
+- 在 `46b7e65c` 上，原生 Codex 已经返回了整轮用量，小屋没有保留。现在本机原生入口取最终回复和已报计数。选择命令行工具或其他电脑时，派工前提醒一次派发可能触发多次请求。自定义命令参数保持原样。
+- [本机同题对照](../benchmark/delegation.md#一次派发有几次模型请求)中，直跑 Codex、模拟 QQ 后台、网页直达各发两次请求，各报 10,250 Token。只用本机小模型，均答错。原私聊能核对本版计数，Chrome 退回后不重派。直接请求同一模型和网页选该模型直达均答对，各报 51 Token。没有推算账单。
+- 复验 `node --test next/test/worker-activity-cli.test.mjs next/test/usage.test.mjs` 和 `node --test next/test/model-cost-browser.cjs`。Claude 的事件用合成数据检查，未登录真实账号。

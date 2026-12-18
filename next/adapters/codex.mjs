@@ -27,6 +27,6 @@ export async function personalCodex(data, enabled = true) {
     'exec', '--disable', 'plugins', '--disable', 'multi_agent', '--disable', 'shell_tool',
     '--disable', 'goals', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '-',
   ]
-  const codex = { type: 'cli', command, args, cwd }
+  const codex = { type: 'cli', command, args, cwd, activityFormat:'codex' }
   return { users: { me: { defaultModel: enabled ? 'codex' : '', models: { codex } } } }
 }

@@ -542,7 +542,7 @@ function createGroup(ctx,initial='chat',original='') {
     limit.min = String(calls)
     help.textContent = external ? '仅支持本机或配对电脑上的模型，请移除外部成员。'
       : enabled ? '首轮 '+calls+' 次。设定上限，收齐回执后由你验收。' : '设定执行上限，收齐回执后由你验收。'
-    cost.textContent = '首轮至少 '+calls+' 次。每次派发都计数，含点名传话、失败和重试。到上限后停止新派工。'
+    cost.textContent = '首轮至少派发 '+calls+' 次。点名、失败和重试都计数。到上限后停止派发。命令行工具一次可请求模型多次。'
   }
   let mode = initial
   function update() {

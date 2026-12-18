@@ -127,12 +127,13 @@ export function modelCost(state, names) {
   if (!names.length) return ''
   const other = names.map(name => state.engines?.models.find(m => m.name === name)).filter(m => !m?.local)
   if (!other.length) return '使用本机 CPU，不消耗账号额度。'
-  const part = names.length > other.length ? '其中 ' + other.length + ' 次调用' : ''
-  if (other.every(m => m?.provider === 'device'))
-    return part + '由已连接的电脑执行，可能消耗该电脑上的账号额度。'
-  if (other.every(m => m?.provider === 'cli' || m?.auth === 'cli'))
-    return part + '使用命令行工具，可能消耗已登录账号的额度。'
-  return part + '可能消耗账号额度或产生费用，具体以服务商为准。'
+  const part = names.length > other.length ? '其中 ' + other.length + ' 次派发' : ''
+  const device = m => m?.provider === 'device'
+  const cli = m => m?.provider === 'cli' || m?.auth === 'cli'
+  const notice = other.every(device) ? '由已连接的电脑执行，可能消耗该电脑上的账号额度。'
+    : other.every(cli) ? '使用命令行工具，可能消耗已登录账号的额度。'
+    : '可能消耗账号额度或产生费用，具体以服务商为准。'
+  return part + notice + (other.some(m => device(m) || cli(m)) ? '一次派发可能触发多次模型请求。' : '')
 }
 
 export function textOnlyNotice(engines, names) {
@@ -218,7 +219,7 @@ export function assignment(state, role, done, initial = {}) {
     price.textContent = modelCost(state, calls)
     price.hidden = !calls.length
     $('#confirm').disabled = !k || k==='group' && (!lead.value || members.length<2 || members.length>4)
-    $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + calls.length + ' 次调用' : '开始执行'
+    $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + calls.length + ' 次派发' : '开始执行'
   }
   duties.oninput = preview
   lead.onchange = preview

@@ -169,7 +169,7 @@ test('a missed request can go to the existing task form without copying a model 
   const actions=await dialog.locator('.actions').boundingBox()
   assert.ok(limit && limit.y>=0 && limit.y+limit.height<=actions.y,'show the limitation above the sticky submit bar')
   assert.deepEqual((await state()).jobs,[])
-  await button(dialog,'开始 · 1 次调用').click()
+  await button(dialog,'开始 · 1 次派发').click()
   await page.locator('article.detail').getByText('X1, X9',{exact:true}).waitFor()
   await page.locator('article.detail').getByText(/未核验文件或测试结果/).waitFor()
   assert.deepEqual(calls,['example'])

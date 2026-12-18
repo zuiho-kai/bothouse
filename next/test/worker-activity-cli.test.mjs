@@ -12,7 +12,7 @@ import { pairedArgs } from '../work/worker-workspace.mjs'
 // final newline, as a pipe does not preserve the producer's event boundaries.
 async function fixture(t, name, lines) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'小屋-activity-')))
-  const calls = [], reports = []
+  const calls = [], reports = [], usage = []
   const original = childProcess.execFile
   const replacement = t.mock.method(childProcess,'execFile',(command,args,options,callback) => {
     calls.push({ command,args,options })
@@ -26,36 +26,52 @@ async function fixture(t, name, lines) {
   const model = { type:'cli',command:join(workspace,name + '.exe'),args:pairedArgs(name) }
   const config = { paired:true,editable:true,workspace,models:{[name]:model} }
   const run = (edit=true) => execute({ kind:'model',model:name,input:{text:'private',edit} },
-    config, undefined, code => reports.push(code))
-  return { calls,reports,model,run }
+    config, undefined, code => reports.push(code), counts=>usage.push(counts))
+  return { calls,reports,model,run,usage }
 }
 
 test('Claude tool use and parallel results restore the outer CLI and return only final text', async t => {
   const use = (name,id) => ({type:'tool_use',id,name,input:{path:'private'}})
   const result = id => ({type:'user',message:{content:[{type:'tool_result',tool_use_id:id,content:'private'}]}})
-  const { calls,reports,run } = await fixture(t,'claude',[
+  const { calls,reports,run,usage } = await fixture(t,'claude',[
     {type:'assistant',message:{content:[use('Read','a'),use('Edit','b'),use('private','c')]}},
     result('b'),result('a'),
     {type:'assistant',message:{content:[null,use('Write','d')]}},
-    result('d'),{type:'result',is_error:false,result:'已写入'},
+    result('d'),{type:'result',is_error:false,result:'已写入',usage:{input_tokens:10,output_tokens:8,cache_read_input_tokens:20}},
   ])
   assert.equal(await run(),'已写入')
+  assert.deepEqual(usage,[{input:30,output:8,cached:20}])
   assert.deepEqual(reports,['claude','read','edit','read','claude','write','claude'])
   assert.deepEqual(calls[0].args,[...pairedArgs('claude',true),'--output-format','stream-json','--verbose'])
   assert.equal(calls[0].options.shell,false)
 })
 
 test('Codex returns the final message, excluding unrecognized names, arguments, diagnostics and commentary', async t => {
-  const { calls,reports,run } = await fixture(t,'codex',[
+  const { calls,reports,run,usage } = await fixture(t,'codex',[
     {type:'item.started',item:{id:'a',type:'file_change',changes:['private']}},
     {type:'item.completed',item:{id:'a',type:'file_change'}},
     {type:'item.completed',item:{id:'b',type:'agent_message',text:'回复'}},
     {type:'item.completed',item:{id:'c',type:'agent_message',phase:'commentary',text:'private'}},
     {type:'item.started',item:{id:'d',type:'private'}}, 'not JSON',
+    {type:'turn.completed',usage:{input_tokens:10179,cached_input_tokens:5105,output_tokens:85,reasoning_output_tokens:21,extra:'private'}},
   ])
   assert.equal(await run(),'回复')
   assert.deepEqual(reports,['codex','patch','codex'])
+  assert.deepEqual(usage,[{input:10179,cached:5105,output:85}])
   assert.deepEqual(calls[0].args,['exec','--json',...pairedArgs('codex',true).slice(1)])
+})
+
+test('a configured Codex direct turn uses the final event and keeps usage out of the reply', async t=>{
+  const { generate } = await import('../adapters/models.mjs')
+  const { model,calls } = await fixture(t,'codex',[
+    {type:'item.completed',item:{type:'agent_message',text:'BX-07'}},
+    {type:'turn.completed',usage:{input_tokens:509,output_tokens:4}},
+  ])
+  const tokens=[]
+  const text=await generate({...model,activityFormat:'codex'},{text:'order code'},undefined,u=>tokens.push(u))
+  assert.equal(text,'BX-07')
+  assert.deepEqual(tokens,[{input:509,output:4}])
+  assert.deepEqual(calls[0].args,['exec','--json',...pairedArgs('codex').slice(1)])
 })
 
 test('failed or malformed structured output never falls back to raw logs; custom CLI flags stay intact', async t => {

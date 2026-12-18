@@ -23,16 +23,16 @@ export function buildMessages({ text, persona = '', facts = [], history = [], so
   return messages
 }
 
-// Only tool names from documented events leave this parser. Paths, command
-// lines, tool output and model diagnostics are never a response or a label.
+// Only the final text, known activity names and numeric turn totals leave
+// this parser. Never surface tool arguments, paths or model diagnostics.
 function cliEvents(format, report) {
   const running = new Map()
-  let reply
+  let reply, usage
   function tool(id, code) {
     if (typeof id !== 'string' || !id) return
     if (code) running.set(id, code)
     else if (!running.delete(id)) return
-    report([...running.values()].at(-1) ?? format)
+    report?.([...running.values()].at(-1) ?? format)
   }
   const codex = new Map([['file_change','patch'], ['command_execution','command'], ['web_search','search']])
   const claude = new Map([['Read','read'], ['Edit','edit'], ['Write','write']])
@@ -47,8 +47,10 @@ function cliEvents(format, report) {
         if (item?.type === 'agent_message' && item.phase !== 'commentary') reply = item.text
       }
       if (event?.type === 'turn.failed') reply = undefined
+      if (event?.type === 'turn.completed') usage = tokenUsage(event.usage,'codex')
     } else if (event?.type === 'result') {
       reply = event.is_error ? undefined : event.result
+      usage = tokenUsage(event.usage,'anthropic')
     } else if (Array.isArray(event?.message?.content)) {
       for (const part of event.message.content) {
         if (event.type === 'assistant' && part?.type === 'tool_use' && claude.has(part.name))
@@ -57,15 +59,15 @@ function cliEvents(format, report) {
       }
     }
   }
-  return { line, text: () => reply }
+  return { line, result: () => ({text:reply,usage}) }
 }
 
-function runCli({ command, args = [], cwd, activityName, activityFormat }, messages, signal, onActivity) {
+function runCli({ command, args = [], cwd, activityName, activityFormat }, messages, signal, onActivity, onUsage) {
   const prompt = messages.length === 1
     ? messages[0].content
     : '请按以下对话中的角色和顺序，只回复最后一条用户消息。\n' + JSON.stringify(messages)
 
-  const format = onActivity && activityFormat
+  const format = (onActivity || onUsage) && activityFormat
   const events = format && cliEvents(format, onActivity)
   if (format === 'codex') args = ['exec', '--json', ...args.slice(1)]
   if (format === 'claude') args = [...args, '--output-format', 'stream-json', '--verbose']
@@ -78,7 +80,7 @@ function runCli({ command, args = [], cwd, activityName, activityFormat }, messa
     }, (error, stdout) => {
       if (signal.aborted) return reject(signal.reason)
       if (error) return reject(new Error(`模型 CLI 执行失败（${error.code ?? error.signal}）`))
-      resolve(events ? events.text() : stdout)
+      resolve(events ? events.result() : {text:stdout})
     })
     child.once('spawn', () => onActivity?.(activityName || 'cli'))
     if (events && child.stdout) createInterface({ input:child.stdout, crlfDelay:Infinity }).on('line', events.line)
@@ -118,13 +120,15 @@ function proposal(data, anthropic, tools, key) {
   return { tool:name, args }
 }
 
-// Chat Completions includes cached reads in the prompt. Messages reports
+// Codex and Chat Completions include cached reads in input. Messages reports
 // fresh input, cache reads and cache writes separately. Never add total_tokens.
-function tokenUsage(raw, anthropic) {
+function tokenUsage(raw, type) {
   if (!raw) return
-  const prompt = anthropic ? raw.input_tokens : raw.prompt_tokens
-  const output = anthropic ? raw.output_tokens : raw.completion_tokens
-  const cached = (anthropic ? raw.cache_read_input_tokens : raw.prompt_tokens_details?.cached_tokens) ?? 0
+  const anthropic = type==='anthropic'
+  const prompt = type==='chat' ? raw.prompt_tokens : raw.input_tokens
+  const output = type==='chat' ? raw.completion_tokens : raw.output_tokens
+  const cached = (anthropic ? raw.cache_read_input_tokens :
+    type==='codex' ? raw.cached_input_tokens : raw.prompt_tokens_details?.cached_tokens) ?? 0
   const written = anthropic ? raw.cache_creation_input_tokens ?? 0 : 0
   if (![prompt,output,cached,written].every(n=>Number.isSafeInteger(n) && n>=0)) return
   const input = anthropic ? prompt + cached + written : prompt
@@ -177,7 +181,7 @@ async function chat({ type, baseUrl, model, apiKeyEnv, sessionKey, maxTokens }, 
     throw new Error('模型服务未返回有效 JSON')
   }
   // Even an unusable proposal or a truncated answer can consume tokens.
-  onUsage?.(tokenUsage(data?.usage,anthropic))
+  onUsage?.(tokenUsage(data?.usage,type))
   const proposed = proposal(data, anthropic, tools, key)
   if (proposed) return proposed
   const content = anthropic
@@ -199,7 +203,11 @@ export async function generate(config, input, onActivity, onUsage) {
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
   signal.throwIfAborted()
   const messages = buildMessages(input)
-  if (config.type === 'cli') return checkedText(await runCli(config, messages, signal, onActivity))
+  if (config.type === 'cli') {
+    const {text,usage} = await runCli(config, messages, signal, onActivity, onUsage)
+    if (usage) onUsage?.(usage)
+    return checkedText(text)
+  }
   if (config.type === 'chat' || config.type === 'anthropic') return chat(config, messages, signal, onActivity, input.tools, onUsage)
   throw new Error('不支持的模型类型')
 }

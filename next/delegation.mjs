@@ -105,6 +105,8 @@ export function createDelegation({work,hive,now}) {
     const bindings=new Map([engine,...selected].map(name=>[name,models.get(name)]))
     const textOnly=[...new Set(selected)].filter(name=>['chat','anthropic'].includes(bindings.get(name)?.type))
     if (textOnly.length) lines.push(textOnly.join('、')+' 仅返回文本，无法操作本机文件或运行测试。')
+    if (selected.some(name=>['cli','device'].includes(bindings.get(name)?.type)))
+      lines.push('使用命令行工具或其他电脑时，一次派发可能触发多次模型请求。')
     const limit=request.workflow?.limit ?? 1
     return stage(turn,request,['待你确认，本轮未派工。',...lines,
       '前台已请求 1 次。确认后预计派发 '+count+' 次，上限 '+limit+' 次。'],bindings)
