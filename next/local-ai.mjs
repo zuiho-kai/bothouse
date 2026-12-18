@@ -203,7 +203,12 @@ export async function launchLocalAI(args, {
     for (const model of models) running.push(await runModel(bin, model, signal))
     signal.throwIfAborted()
     const me = { ...localWorkspace(), defaultModel: qwen.name, models: Object.fromEntries(running.map(m => [m.name, m.config])) }
-    house = await start({ config: { users: { me } }, data, port, localAI: true, tour:values.tour })
+    if (values.tour) {
+      const { startDualEntry } = await import('./examples/dual-entry.mjs')
+      house = await startDualEntry({ users: { me }, port, tour: true })
+    } else {
+      house = await start({ config: { users: { me } }, data, port, localAI: true })
+    }
     signal.throwIfAborted()
     for (const model of running) model.ended.then(code => {
       if (!closing) {
@@ -220,7 +225,8 @@ export async function launchLocalAI(args, {
     console.log('BotHouse · ' + Object.keys(me.models).join(' + ') + '  ' + house.url + '\n小屋数据  ' + (data ?? '临时示例空间'))
     if (values.duo) console.log('普通聊天默认用 Qwen。可在「多模型分工」分派任务。两个小模型都可能答错，请核对原文。')
     if (values.open) open(house.url)
-    return { url: house.url, modelPid: running[0].pid, modelPids: running.map(m => m.pid), close }
+    return { url: house.url, demoChatUrl: house.demoUrl,
+      modelPid: running[0].pid, modelPids: running.map(m => m.pid), close }
   } catch (error) {
     await close()
     if (error.code === 'EADDRINUSE')

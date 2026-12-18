@@ -20,7 +20,11 @@ async function readJson(req) {
   return JSON.parse(text)
 }
 
-export async function dualEntry(deliver, users, onLastWindowClosed) {
+export function dualEntry(deliver, users, onLastWindowClosed) {
+  return startDualEntry({ deliver, users, onLastWindowClosed })
+}
+
+export async function startDualEntry({ users, port = 0, tour = false, deliver, onLastWindowClosed }) {
   const base = '/' + randomUUID() + '/'
   const html = await readFile(new URL('./dual/index.html', import.meta.url), 'utf8')
   const css = await readFile(new URL('./dual/chat.css', import.meta.url))
@@ -69,7 +73,7 @@ export async function dualEntry(deliver, users, onLastWindowClosed) {
     if (typeof text !== 'string' || !text.trim() || text.length > 4000) return res.writeHead(400).end()
     if (callback) {
       publish('claude', text)
-      deliver(body)
+      deliver?.(body)
       return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"status":"ok","retcode":0}')
     }
     try {
@@ -86,12 +90,16 @@ export async function dualEntry(deliver, users, onLastWindowClosed) {
     inboundToken: randomUUID(), token: randomUUID(),
     bindings: { 101: { owner: 'me', role: 'claude' } },
   }
+  const demoChatUrl = onebot.url + base
+  function loopbackOnly(url, options) {
+    if (url !== onebot.url + '/send_private_msg') throw new Error('演练只允许本机私聊')
+    return fetch(url, options)
+  }
   const house = await start({
-    port: 0, config: { users, life: false, im: { onebot } },
-    fetchImpl(url, options) {
-      if (url !== onebot.url + '/send_private_msg') throw new Error('演练只允许本机私聊')
-      return fetch(url, options)
-    },
+    port, demoChatUrl, tour, localAI: tour,
+    config: { users, life: tour, im: { onebot } },
+    // Keep the tour's normal model and search transports. Its only IM is this local gateway.
+    fetchImpl: tour ? undefined : loopbackOnly,
   }).catch(error => { gateway.close(); throw error })
 
   let id = 0
@@ -106,7 +114,7 @@ export async function dualEntry(deliver, users, onLastWindowClosed) {
     if (!result.accepted) throw new Error(result.error || '模拟 QQ 的消息没有被接收')
   }
   return {
-    url: house.url, demoUrl: onebot.url + base, send,
+    url: house.url, demoUrl: demoChatUrl, send,
     async close() {
       await house.close()
       // Chrome can leave a speculative connection idle while the popup is open.

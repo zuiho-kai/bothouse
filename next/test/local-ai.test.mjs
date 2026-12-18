@@ -142,6 +142,8 @@ test('offline Qwen handles an edited fact through the house and stops with it', 
   const state = await (await fetch(house.url + '/api/state')).json()
   assert.equal(state.defaultModel, 'Qwen-local')
   assert.equal(state.localAI, true)
+  assert.equal(house.demoChatUrl, undefined)
+  assert.deepEqual(state.channels, [])
   assert.deepEqual(state.chatModels, ['Qwen-local'])
   async function chat(text) {
     const response = await fetch(house.url + '/api/chat', {
@@ -185,7 +187,9 @@ test('offline duo uses one model for chat and two workers plus a lead for explic
     assert.equal(response.status, 200)
     return response.json()
   }
-  const { chatModels, defaultModel } = await state()
+  const { chatModels, defaultModel, channels } = await state()
+  assert.equal(house.demoChatUrl, undefined)
+  assert.deepEqual(channels, [])
   assert.deepEqual(chatModels, ['Qwen-local', 'MiniCPM-local'])
   assert.equal(defaultModel, 'Qwen-local')
   const { reply } = await send('chat', { text: '小屋的新端口是 4287。请只回答端口数字。' })
@@ -224,10 +228,13 @@ test('two offline duo tours share verified runtime files and close independently
   const second = await launchLocalAI(args, { root })
   t.after(() => second.close())
   assert.notEqual(first.url, second.url)
+  assert.notEqual(first.demoChatUrl, second.demoChatUrl)
   assert.equal(new Set([...first.modelPids, ...second.modelPids]).size, 4)
   const state = async house => (await fetch(house.url + '/api/state?view=desk')).json()
   assert.equal((await state(second)).tour, true)
   await second.close()
+  await assert.rejects(fetch(second.demoChatUrl))
+  assert.equal((await fetch(first.demoChatUrl)).status, 200)
   assert.equal((await state(first)).tour, true)
   for (const pid of second.modelPids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
   for (const pid of first.modelPids) assert.equal(process.kill(pid, 0), true)

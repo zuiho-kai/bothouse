@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { start } from '../start.mjs'
+import { startDualEntry } from '../examples/dual-entry.mjs'
+import { localWorkspace } from '../adapters/workspace.mjs'
 import { openTour } from '../examples/tour.mjs'
 import { launchLocalAI } from '../local-ai.mjs'
 
@@ -11,6 +15,44 @@ test('the tour does not touch a regular account, an existing database or a secon
   await assert.rejects(openTour(personal.url),/新开的本机示例/)
   const before = await (await fetch(personal.url+'/api/state')).json()
   assert.deepEqual([before.messages,before.forum,before.hive.groups],[[],[],[]])
+  assert.deepEqual(before.channels, [])
+})
+
+test('one temporary tour shares its two models, web account and original QQ return route', async t => {
+  const calls = [], receipts = []
+  await using models = createServer(async (req, res) => {
+    let text = ''
+    for await (const chunk of req.setEncoding('utf8')) text += chunk
+    const { model } = JSON.parse(text)
+    calls.push(model)
+    res.end(JSON.stringify({ choices: [{ message: { content: '来自 ' + model } }] }))
+  }).listen(0, '127.0.0.1')
+  await once(models, 'listening')
+  const config = model => ({ type:'chat', model, baseUrl:'http://127.0.0.1:' + models.address().port + '/v1' })
+  const me = { ...localWorkspace(), defaultModel:'first', models:{ first:config('first'), second:config('second') } }
+  const room = await startDualEntry({ users:{me}, tour:true, deliver:reply=>receipts.push(reply.message) })
+  try {
+    await openTour(room.url)
+    const page = await (await fetch(room.demoUrl)).text()
+    assert.ok(page.includes(room.url + '/#chat/claude'))
+    const state = async () => (await fetch(room.url + '/api/state?role=claude&view=desk')).json()
+    const initial = await state()
+    assert.deepEqual(initial.channelBindings, [{platform:'onebot',role:'claude'}])
+    assert.equal(initial.forum[0].revision, 2)
+    assert.deepEqual(receipts, [])
+    await room.send('请写一句问候')
+    assert.deepEqual(receipts, ['来自 first'])
+    assert.ok((await state()).messages.some(m => m.channel==='onebot' && m.text==='来自 first'))
+    await room.send('/盘点')
+    await t.waitFor(() => assert.match(receipts[2] ?? '', /Start-Tour\.cmd/))
+    const done = await state()
+    assert.ok(done.jobs.some(job => job.result?.includes('Start-Tour.cmd')))
+    assert.deepEqual(new Set(calls), new Set(['first', 'second']))
+  } finally {
+    await room.close()
+  }
+  await assert.rejects(fetch(room.url))
+  await assert.rejects(fetch(room.demoUrl))
 })
 
 test('a CPU tour has two actual assignments and a corrected source, only the relevant page gets the full thread', async t => {
