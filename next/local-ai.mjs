@@ -2,13 +2,13 @@ import { spawn, execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, readdir, rename, stat } from 'node:fs/promises'
+import { mkdir, open, readdir, rename, stat } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
-import { parseArgs, promisify } from 'node:util'
+import { parseArgs } from 'node:util'
 import { start } from './start.mjs'
 import { localWorkspace } from './adapters/workspace.mjs'
 
@@ -112,7 +112,14 @@ export async function prepareRuntime(bin, zip, expected, signal) {
   // Windows locks these files while another local AI window is open.
   if (await verified()) return
   const tar = join(process.env.SystemRoot, 'System32', 'tar.exe')
-  await promisify(execFile)(tar, ['-xf', zip, '-C', bin], { windowsHide: true, signal })
+  // Windows tar can lose Unicode paths in argv. Use cwd and a seekable ZIP
+  // handle instead: this tar also fails to read some ZIPs from a pipe.
+  await using archive = await open(zip)
+  const unpack = spawn(tar, ['-xf', '-'], {
+    cwd: bin, stdio: [archive, 'ignore', 'inherit'], windowsHide: true, signal,
+  })
+  const [code] = await once(unpack, 'close')
+  if (code !== 0) throw new Error(`tar.exe 解压推理程序失败（${code}）`)
   if (!await verified()) throw new Error('推理程序 SHA-256 校验失败，请移走该目录后重试。' + bin)
 }
 

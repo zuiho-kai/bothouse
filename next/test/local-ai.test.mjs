@@ -64,19 +64,20 @@ test('an offline download suggests the no-model entry, keeps the cause and respe
 })
 
 test('a complete runtime stays untouched and an interrupted or damaged copy is restored', { skip: !windows }, async () => {
-  const src = await temporary(), bin = await temporary()
+  const folder = () => mkdtemp(join(tmpdir(), '本机 AI 🌊 '))
+  const src = await folder(), bin = await folder()
   const zip = join(src, 'runtime.zip')
   const server = join(bin, 'llama-server.exe'), dll = join(bin, 'ggml.dll')
   const expected = createHash('sha256').update('ggml.dll').update('lib').update('llama-server.exe').update('app').digest('hex')
   await writeFile(join(src, 'llama-server.exe'), 'app')
   await writeFile(join(src, 'ggml.dll'), 'lib')
   const packed = spawnSync(join(process.env.SystemRoot, 'System32', 'tar.exe'),
-    ['-acf', zip, 'llama-server.exe', 'ggml.dll'], { cwd: src, windowsHide: true, encoding: 'utf8' })
+    ['-acf', 'runtime.zip', 'llama-server.exe', 'ggml.dll'], { cwd: src, windowsHide: true, encoding: 'utf8' })
   assert.equal(packed.status, 0, packed.stderr)
 
   await writeFile(server, 'app')
   const missing = join(src, 'missing.zip')
-  await assert.rejects(prepareRuntime(bin, missing, expected), /tar\.exe/)
+  await assert.rejects(prepareRuntime(bin, missing, expected), { code: 'ENOENT', path: missing })
   await prepareRuntime(bin, zip, expected)
   assert.equal(await readFile(dll, 'utf8'), 'lib')
   await prepareRuntime(bin, missing, expected) // A warm launch must not invoke tar.

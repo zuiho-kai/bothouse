@@ -167,7 +167,7 @@ test('isolated CLI pairs, measures latency, inventories its own folder, reopens 
   })
 
 test('a device edits only with a local grant, and a task cannot leave its real workspace', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'worker scopes '))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'worker scopes ')))
   const base = join(root,'授权')
   const sub = join(base,'代码')
   const other = join(root,'另一份')
