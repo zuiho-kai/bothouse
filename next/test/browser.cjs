@@ -71,6 +71,8 @@ test('15 queued tasks stay scrollable and can be opened and cancelled from a nar
   assert.equal(await tasks.count(), 15)
   for (const width of [1360, 960, 860, 390, 320]) {
     await page.setViewportSize({ width, height: width <= 390 ? 680 : 820 })
+    // The media query moves both desktop controls after the viewport changes.
+    await page.locator(width <= 760 ? '#mobileTools #openStage' : '#toolbar #openStage').waitFor({ state: 'attached' })
     assert.ok(await page.locator('#surface').evaluate(surface =>
       document.documentElement.scrollWidth <= innerWidth && surface.scrollWidth <= surface.clientWidth),
     'overflow at ' + width)
