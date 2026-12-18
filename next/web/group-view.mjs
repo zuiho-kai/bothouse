@@ -93,15 +93,16 @@ function createView(root, groupId) {
   const segments = el('div', 'g-track')
   segments.setAttribute('role', 'img')
   const tasks = el('div', 'g-tasks')
-  const fold = button('任务看板', () => {
-    tasks.hidden = !tasks.hidden
-    fold.setAttribute('aria-expanded', String(!tasks.hidden))
-    board.classList.toggle('g-folded', tasks.hidden)
+  function setFolded(hidden) {
+    tasks.hidden = hidden
+    fold.setAttribute('aria-expanded', String(!hidden))
     if (pinned) log.scrollTop = log.scrollHeight
-  }, 'g-fold', 'down')
+  }
+  const fold = button('任务看板', () => setFolded(!tasks.hidden), 'g-fold', 'down')
   fold.setAttribute('aria-expanded', 'true')
   fold.append(count)
-  const attention = button('待决定', () => details(group.tasks.find(task => task.status === 'waiting')), 'g-choose')
+  let pending = []
+  const attention = button('待处理', () => pending.length === 1 ? openTask(pending[0]) : showPending(), 'g-choose')
   const add = button('加一件事', () => taskForm('task'), 'g-quiet', 'add')
   const board = el('section', 'g-board', el('div', 'g-boardbar', fold, segments, attention, add), tasks)
   const people = el('aside', 'g-people')
@@ -502,11 +503,42 @@ function createView(root, groupId) {
     const status = task.status === 'open' && task.assignee ? (group.paused ? '已暂停' : '待开始') : states[task.status]
     return el('span', 'g-badge g-' + task.status, task.status === 'running' && task.progress ? task.progress + '%' : status)
   }
+  function reveal(task) {
+    if (tasks.hidden) setFolded(false)
+    const row = tasks.children[group.tasks.indexOf(task)]
+    tasks.scrollTop += row.getBoundingClientRect().top - tasks.getBoundingClientRect().top
+  }
+  function openTask(task) {
+    reveal(task)
+    details(task)
+  }
+  function showPending() {
+    if (!pending.length) return dialog.close()
+    const list = el('div', 'g-detail g-pending')
+    for (const task of pending) {
+      const item = button(states[task.status] + ' · ' + task.title, () => openTask(task), 'g-person')
+      item.replaceChildren(badge(task), task.title)
+      list.append(item)
+    }
+    show('待处理', list)
+  }
+  function arrive(taskId) {
+    dialog.close()
+    if (session) return
+    const task = taskById(taskId)
+    if (task) return openTask(task)
+    if (taskId) notify('找不到这项任务，已打开群看板。')
+    const first = pending.find(item => item.status === 'waiting') || pending[0]
+    if (first && !tasks.hidden) reveal(first)
+  }
   function renderBoard() {
     const done = group.tasks.filter(t => t.status === 'done').length
     count.textContent = done + ' / ' + group.tasks.length
     segments.setAttribute('aria-label', '已完成 ' + done + ' 项，共 ' + group.tasks.length + ' 项')
-    attention.hidden = group.mirror || !group.tasks.some(t => t.status === 'waiting')
+    pending = group.mirror ? [] : group.tasks.filter(t => t.status === 'waiting' || t.status === 'failed')
+    attention.hidden = !pending.length
+    attention.textContent = '待处理 ' + pending.length
+    attention.setAttribute('aria-label', attention.textContent)
     segments.replaceChildren()
     const rows = []
     for (const task of group.tasks) {
@@ -685,11 +717,12 @@ function createView(root, groupId) {
     }))
     targets.scrollLeft = left
     renderBoard()
-    if (dialog.open && (inspecting || dialog.querySelector('.g-list'))) {
+    if (dialog.open && (inspecting || dialog.querySelector('.g-list, .g-pending'))) {
       const current = group.tasks.find(t => t.id === inspecting)
       const top = dialog.scrollTop
       const label = dialog.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
       if (current) details(current)
+      else if (dialog.querySelector('.g-pending')) showPending()
       else if (!inspecting) showMembers()
       if (label) [...dialog.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === label)?.focus({ preventScroll: true })
       dialog.scrollTop = top
@@ -697,7 +730,7 @@ function createView(root, groupId) {
     renderMessages()
     updateComposer()
   }
-  return { update, page, groupId }
+  return { update, arrive, page, groupId }
 }
 
 export function renderGroup(root, context) {
@@ -714,4 +747,5 @@ export function renderGroup(root, context) {
     mounted.set(root, view)
   } else if (view.page.parentNode !== root) root.replaceChildren(view.page)
   view.update(context, group)
+  if (context.arriving) view.arrive(context.taskId)
 }

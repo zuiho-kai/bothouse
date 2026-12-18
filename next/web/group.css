@@ -82,10 +82,8 @@ html[data-skin=coast] .bh-group{--g-radius:18px}
   & .g-board{border:1px solid var(--g-line);background:var(--g-paper);border-radius:var(--g-radius);overflow:hidden}
   & .g-boardbar{padding:7px 12px;gap:12px}
   & .g-boardbar>.g-quiet{margin-left:auto;background:var(--g-soft);padding-block:6px}
-  & .g-boardbar>.g-choose{margin-left:auto}
+  & .g-boardbar>.g-choose{margin-left:auto;flex:none}
   & .g-boardbar>.g-choose:not([hidden])+.g-quiet{margin-left:0}
-  & .g-board:not(.g-folded) .g-boardbar>.g-choose{display:none}
-  & .g-board:not(.g-folded) .g-boardbar>.g-quiet{margin-left:auto}
   & .g-fold{font-weight:600;gap:9px;padding:6px;flex:none}
   & .g-fold[aria-expanded=false] svg{transform:rotate(-90deg)}
   & .g-count{color:var(--g-green);font-size:13px;font-variant-numeric:tabular-nums}
