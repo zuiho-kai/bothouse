@@ -9,9 +9,9 @@ test('new households have three resident presets independent of the selected eng
   const home = createHome(db)
   home.init('new')
   assert.deepEqual(home.roles('new').map(r => [r.id, r.name, r.builtin, r.avatar]), [
-    ['claude', 'Claude', 'claude', '/art/claude-face.webp'],
-    ['gpt', 'GPT', 'gpt', '/art/gpt-face.webp'],
-    ['deepseek', 'DeepSeek', 'deepseek', '/art/deepseek-face.webp'],
+    ['claude', 'Claude', 'claude', '/art/claude-original-face.webp'],
+    ['gpt', 'GPT', 'gpt', '/art/gpt-original-face.webp'],
+    ['deepseek', 'DeepSeek', 'deepseek', '/art/deepseek-original-face.webp'],
   ])
   assert.equal(home.defaultRole('new'), 'claude')
   assert.deepEqual(home.album('new').participants, ['claude', 'gpt'])
@@ -19,7 +19,7 @@ test('new households have three resident presets independent of the selected eng
   const edited = home.edit('new', 'deepseek', { name: '改名', description: '探索地理', hobby: '画地图', avatar: '/art/guest.svg' })
   assert.equal(edited.name, 'DeepSeek')
   assert.equal(edited.description, '探索地理')
-  assert.equal(home.roles('new')[2].avatar, '/art/deepseek-face.webp')
+  assert.equal(home.roles('new')[2].avatar, '/art/deepseek-original-face.webp')
   assert.deepEqual(home.addPresets('new'), [])
   // A user may first try the new local house, then import existing IM bindings.
   home.init('new', { legacy: true })

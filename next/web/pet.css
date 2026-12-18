@@ -279,3 +279,8 @@ textarea::placeholder { color:var(--muted); }
   main:not([data-companion]) :is(.salute,#greeting) { display:inline; font-size:clamp(17px,5cqw,21px); }
   .intro .spark { display:none; }
 }
+
+.actor:has(#figure:is(.full,.personal)){right:2%;width:54%;height:88%;bottom:5%}
+[data-companion] .actor:has(#figure:is(.full,.personal)){width:92%;height:calc(100% - 95px);bottom:56px;right:4%}
+[data-companion] .actor:has(.full,.personal)::after{display:none}
+#figure.full,#figure.personal{object-fit:contain;object-position:center bottom}

@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { field, UserError } from './input.mjs'
 
 const presets = [
-  { id: 'claude', name: 'Claude', avatar: '/art/claude-face.webp', hobby: '在书页旁写短评',
+  { id: 'claude', name: 'Claude', avatar: '/art/claude-original-face.webp', hobby: '在书页旁写短评',
     description: '橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。' },
-  { id: 'gpt', name: 'GPT', avatar: '/art/gpt-face.webp', hobby: '画交互草图',
+  { id: 'gpt', name: 'GPT', avatar: '/art/gpt-original-face.webp', hobby: '画交互草图',
     description: '银白色长发、头生双角的龙娘，喜欢设计和画草图。表达利落，偶尔有点冷幽默。遇到复杂的想法，喜欢先画出最小可用的样子，再和你推敲。' },
-  { id: 'deepseek', name: 'DeepSeek', avatar: '/art/deepseek-face.webp', hobby: '翻看海图和鲸类图鉴',
+  { id: 'deepseek', name: 'DeepSeek', avatar: '/art/deepseek-original-face.webp', hobby: '翻看海图和鲸类图鉴',
     description: '蓝色长发、鲸鳍耳和鲸尾的鲸鱼娘，穿藏青女仆裙。爱吃白饭，嘴甜又爱吐槽，擅长润色和改写。' },
 ]
 const legacyPresets = [
@@ -19,7 +19,7 @@ const withIdentity = r => {
   const builtin = builtinIds.has(r.id) ? r.id : ''
   // Project updated artwork for old built-in rows without rewriting user data.
   const preset = builtin && presets.find(p=>p.id===builtin)
-  if (preset && r.avatar==='/art/'+builtin+'.svg') r.avatar=preset.avatar
+  if (preset && ['/art/'+builtin+'.svg', '/art/'+builtin+'-face.webp'].includes(r.avatar)) r.avatar=preset.avatar
   return { ...r, builtin }
 }
 

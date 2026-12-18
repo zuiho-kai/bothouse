@@ -1,3 +1,4 @@
+import { illustration } from './portraits.mjs'
 const query = new URLSearchParams(location.search)
 const stageId = query.get('stage')
 const feed = stageId === null ? '/stage' : '/stage?' + new URLSearchParams({ stage: stageId })
@@ -65,7 +66,8 @@ function show(cue) {
     initial.textContent = [...cue.name][0]
     speaker.textContent = cue.name
   } else {
-    avatar.src = `./art/${cue.role}.svg`
+    avatar.src = ['xia','yu'].includes(cue.role) ? '/art/'+cue.role+'.svg' :
+      illustration(cue.role,preview ? localStorage.getItem('bh-illustration') : 'original').avatar
     speaker.textContent = names[cue.role]
   }
   subtitle.textContent = cue.text
@@ -135,7 +137,7 @@ if (preview) {
   }
   function sample(role) {
     for (const button of buttons) button.ariaPressed = String(button.dataset.role === role)
-    document.querySelector('#figure').src = '/art/' + role + '-body.svg'
+    document.querySelector('#figure').src = illustration(role,localStorage.getItem('bh-illustration')).portrait
     show({ id:role, role, text:samples[role] })
   }
   for (const button of buttons) button.onclick = () => sample(button.dataset.role)

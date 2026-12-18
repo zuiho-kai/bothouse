@@ -1,4 +1,5 @@
 import { createStatePoll } from './state.mjs'
+import { createPortraits } from './portraits.mjs'
 
 // The first snapshot is history, including messages that arrived while closed.
 export function newDeliveries(previous, messages) {
@@ -49,9 +50,9 @@ export function createReader(synth, Utterance, update) {
 }
 
 const characters = {
-  claude: { art:'/art/claude-hero.webp', greeting:'今天读到了什么好句子？' },
-  gpt: { art:'/art/gpt-hero.webp', greeting:'有个点子？一起把它画出来吧。' },
-  deepseek: { art:'/art/deepseek-hero.webp', greeting:'今天有什么新发现？' },
+  claude: { greeting:'今天读到了什么好句子？' },
+  gpt: { greeting:'有个点子？一起把它画出来吧。' },
+  deepseek: { greeting:'今天有什么新发现？' },
 }
 
 function mount() {
@@ -101,6 +102,14 @@ function mount() {
   let switching = true
   let companion = false
   let floating
+  const portraits = createPortraits(()=>{
+    if (!state || !role) return
+    state.roles = portraits.apply(state.roles)
+    role = state.roles.find(r=>r.id===role.id)
+    for (const member of state.roles) buttons.get(member.id).querySelector('img').src = member.avatar
+    showArtwork()
+    for (const image of log.querySelectorAll('img')) image.src=role.avatar
+  })
 
   function applyAppearance() {
     const dark = localStorage.getItem('bh-theme') === 'dark'
@@ -260,6 +269,13 @@ function mount() {
     draft.style.height = draft.scrollHeight + 'px'
   }
 
+  function showArtwork() {
+    figure.src = role.portrait || role.avatar
+    figure.alt = role.name
+    figure.className = role.framing || 'custom'
+    portrait.src = role.avatar
+  }
+
   function showRole(next) {
     reader.stop()
     switching = true
@@ -271,11 +287,7 @@ function mount() {
       updateBadge(button)
     }
     switcher.disabled = false
-    const art = characters[role.id]?.art
-    figure.src = art || role.avatar
-    figure.alt = role.name
-    figure.classList.toggle('custom', !art)
-    portrait.src = role.avatar
+    showArtwork()
     portrait.hidden = false
     name.textContent = role.name
     document.title = role.name + ' · 共栖桌面助手'
@@ -467,6 +479,9 @@ function mount() {
       if (!connection) return
       connection = ''
     } else if (data) {
+      if (!state) await portraits.start(data.owner)
+      if (request!==serial) return
+      data.roles=portraits.apply(data.roles)
       applyState(data)
     } else {
       connection = status === 401 ? '请先在主窗口登录' : '连接中断，正在重试…'

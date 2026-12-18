@@ -489,7 +489,8 @@ function paintTown(root, ui) {
   const profile = el('div', undefined, 'town-profile')
   if (illustrated.has(person.builtin)) {
     const portrait = el('img', undefined, 'town-portrait')
-    portrait.src = '/art/' + person.builtin + '-hero.webp'
+    portrait.src = person.portrait
+    portrait.classList.add(person.framing)
     portrait.alt = ''
     portrait.loading = 'lazy'
     profile.append(portrait)
