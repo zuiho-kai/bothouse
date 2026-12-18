@@ -44,6 +44,25 @@ test('failed, truncated, oversized and wrong-digest responses never publish the 
   }
 })
 
+test('an offline download suggests the no-model entry, keeps the cause and respects an explicit stop', async t => {
+  t.mock.method(console, 'log', () => {})
+  const cache = await temporary()
+  const failure = new TypeError('fetch failed')
+  const broken = new ReadableStream({ start(controller) { controller.error(failure) } })
+  for (const request of [async () => { throw failure }, async () => new Response(broken)]) {
+    await assert.rejects(cacheFile(cache, asset, undefined, request), error => {
+      assert.equal(error.cause, failure)
+      assert.match(error.message, /model\.gguf[\s\S]*fetch failed[\s\S]*网络[\s\S]*Start-IM\.cmd/)
+      return true
+    })
+  }
+  const stop = new AbortController()
+  await assert.rejects(cacheFile(cache, asset, stop.signal, async () => {
+    stop.abort()
+    throw failure
+  }), error => error === stop.signal.reason)
+})
+
 test('a complete runtime stays untouched and an interrupted or damaged copy is restored', { skip: !windows }, async () => {
   const src = await temporary(), bin = await temporary()
   const zip = join(src, 'runtime.zip')
@@ -81,8 +100,19 @@ test('an occupied port leaves the listener and cache alone', { skip: !windows },
   const server = createServer().listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => server.close())
-  await assert.rejects(launchLocalAI(['--port', String(server.address().port), '--open'],
-    { root, open: assert.fail }), /已被占用/)
+  for (const [args, retry] of [
+    [[], /local-ai\.mjs" --port 0 --open/],
+    [['--duo'], /local-ai\.mjs" --duo --port 0 --open/],
+    [['--duo','--tour'], /local-ai\.mjs" --duo --tour --port 0 --open/],
+    [['--duo','--data',root], /保留.*--data.*--port 0/],
+  ]) {
+    await assert.rejects(launchLocalAI([...args,'--port',String(server.address().port),'--open'],
+      { root, open: assert.fail }), error => {
+        assert.match(error.message, /已被占用/)
+        assert.match(error.message, retry)
+        return true
+      })
+  }
   assert.equal(server.listening, true)
   assert.deepEqual(await readdir(root), [])
 })

@@ -51,26 +51,32 @@ export async function cacheFile(cache, asset, signal, request = fetch) {
   console.log('正在下载  ' + asset.url)
   const deadline = AbortSignal.timeout(30 * 60_000)
   const download = signal ? AbortSignal.any([signal, deadline]) : deadline
-  const response = await request(asset.url, { signal: download })
-  if (!response.ok) {
-    await response.body?.cancel()
-    throw new Error('下载失败，HTTP ' + response.status + '。' + asset.url)
-  }
   const part = file + '.' + randomUUID() + '.part'
   let bytes = 0, progress = 0
-  await pipeline(response.body, async function* (chunks) {
-    for await (const chunk of chunks) {
-      bytes += chunk.length
-      if (bytes > asset.bytes) throw new Error('下载超出官方文件大小，已停止。')
-      hash.update(chunk)
-      const pct = Math.floor(10 * bytes / asset.bytes)
-      if (pct > progress) {
-        progress = pct
-        console.log(basename(file) + '  ' + pct * 10 + '%')
-      }
-      yield chunk
+  try {
+    const response = await request(asset.url, { signal: download })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error('下载失败，HTTP ' + response.status + '。' + asset.url)
     }
-  }, createWriteStream(part, { flags: 'wx' }), { signal: download })
+    await pipeline(response.body, async function* (chunks) {
+      for await (const chunk of chunks) {
+        bytes += chunk.length
+        if (bytes > asset.bytes) throw new Error('下载超出官方文件大小，已停止。')
+        hash.update(chunk)
+        const pct = Math.floor(10 * bytes / asset.bytes)
+        if (pct > progress) {
+          progress = pct
+          console.log(basename(file) + '  ' + pct * 10 + '%')
+        }
+        yield chunk
+      }
+    }, createWriteStream(part, { flags: 'wx' }), { signal: download })
+  } catch (error) {
+    signal?.throwIfAborted()
+    throw new Error('未能下载 ' + basename(file) + '（' + error.message + '）。\n' +
+      '请检查网络和可用磁盘空间后重试。\n双击同目录的 Start-IM.cmd 可先体验模拟 QQ 和客户端，无需下载模型。', { cause: error })
+  }
   if (bytes !== asset.bytes || hash.digest('hex') !== asset.sha256)
     throw new Error('下载文件大小或 SHA-256 校验失败，未使用该文件。' + part)
   await rename(part, file)
@@ -229,9 +235,13 @@ export async function launchLocalAI(args, {
       modelPid: running[0].pid, modelPids: running.map(m => m.pid), close }
   } catch (error) {
     await close()
-    if (error.code === 'EADDRINUSE')
-      throw new Error('端口 ' + port + ' 已被占用。请先退出原服务，或运行 node next/local-ai.mjs ' +
-        (values.duo ? '--duo ' : '') + '--port 0 --open 自动选端口。')
+    if (error.code === 'EADDRINUSE') {
+      const mode = values.tour ? ' --duo --tour' : values.duo ? ' --duo' : ''
+      const retry = values.data === undefined
+        ? '运行以下命令自动选取空闲端口。\nnode "' + import.meta.filename + '"' + mode + ' --port 0 --open'
+        : '请保留原命令的 --data 和其他参数，使用 --port 0 自动选取空闲端口。'
+      throw new Error('端口 ' + port + ' 已被占用。' + retry, { cause: error })
+    }
     throw error
   }
 }
