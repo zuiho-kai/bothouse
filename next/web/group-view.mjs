@@ -1,3 +1,5 @@
+import { workflowStatus, reviewPanel } from './workflow-view.mjs'
+
 // The caller owns routing and polling. Keep the editor and both scroll panes mounted.
 const mounted = new WeakMap()
 const states = { open: '待认领', running: '进行中', waiting: '待决定', done: '已回执', failed: '未完成' }
@@ -72,7 +74,7 @@ function createView(root, groupId) {
   const name = id => id === 'user' ? '你' : agents.get(id)?.name || id
   const device = id => group.mirror ? '' : devices.get(agents.get(id)?.device)?.name || agents.get(id)?.device || ''
   const face = id => avatar(name(id), id, agents.get(id)?.avatar)
-  const eligible = a => group.mode === 'chat' || a.kind !== 'inventory'
+  const eligible = a => group.workflow ? a.kind === 'model' : group.mode === 'chat' || a.kind !== 'inventory'
   const active = new Map()
   const taskById = id => group.tasks.find(t => t.id === id)
   const toolName = run => run.mode === 'edit' ? '正在编辑 · ' + run.tool : run.tool
@@ -104,7 +106,8 @@ function createView(root, groupId) {
   let pending = []
   const attention = button('待处理', () => pending.length === 1 ? openTask(pending[0]) : showPending(), 'g-choose')
   const add = button('加一件事', () => taskForm('task'), 'g-quiet', 'add')
-  const board = el('section', 'g-board', el('div', 'g-boardbar', fold, segments, attention, add), tasks)
+  const review = button('目标验收', showWorkflow, 'g-review')
+  const board = el('section', 'g-board', el('div', 'g-boardbar', fold, segments, attention, add), review, tasks)
   const people = el('aside', 'g-people')
   const log = el('div', 'g-log')
   log.setAttribute('role', 'log')
@@ -275,6 +278,27 @@ function createView(root, groupId) {
   function showMembers() {
     show('群成员', memberList(), ...syncControls())
   }
+  function showWorkflow() {
+    const { revision, limit } = group.workflow
+    const member = id => [name(id),device(id)].filter(Boolean).join(' · ') || '未指派'
+    function extend() {
+      const cap = el('input')
+      cap.type = 'number'
+      cap.required = true
+      cap.min = String(limit+1)
+      cap.max = '1000'
+      cap.value = cap.min
+      form('提高执行上限', '确认提高', [
+        el('p', '', '当前上限 '+limit+' 次。确认后，等待中的任务可能立即开始。'),
+        el('label', '', '新的执行上限', cap),
+        el('small', '', '计入每次派发，含点名传话、失败和重试。最多 1000 次。'),
+      ], () => ({ op:'extend', revision, limit:cap.valueAsNumber }))
+    }
+    async function evaluate(status, note) {
+      if (await change({ op:'evaluate', revision, status, note })) dialog.close()
+    }
+    show('目标验收', reviewPanel(group,{ el, button, member, extend, evaluate }))
+  }
   function syncRestriction() {
     if (!context.data.requiresLogin) return '同步前，请在两间小屋设置个人访问码并登录同一账号。'
     if (group.members.length < 2) return '单人聊天不能同步。'
@@ -282,7 +306,7 @@ function createView(root, groupId) {
     return ''
   }
   function syncControls() {
-    if (session || group.mirror) return []
+    if (session || group.mirror || group.workflow) return []
     const reason = syncRestriction()
     return [reason ? el('small', 'g-policy', reason) :
       button('同步到另一间小屋', syncForm, 'g-quiet', 'device')]
@@ -508,7 +532,8 @@ function createView(root, groupId) {
     if (location.hash !== hash) history.replaceState(history.state, '', hash)
   }
   function badge(task) {
-    if (task.status === 'done') return el('span', 'g-badge g-done', states.done, el('span', '', '待核实'))
+    if (task.status === 'done') return el('span', 'g-badge g-done', states.done,
+      ...(group.workflow?.verdict ? [] : [el('span', '', '待核实')]))
     const status = task.status === 'open' && task.assignee ? (group.paused ? '已暂停' : '待开始') : states[task.status]
     return el('span', 'g-badge g-' + task.status, task.status === 'running' && task.progress ? task.progress + '%' : status)
   }
@@ -541,6 +566,15 @@ function createView(root, groupId) {
     if (first && !tasks.hidden) reveal(first)
   }
   function renderBoard() {
+    review.hidden = !group.workflow
+    if (group.workflow) {
+      const { used, limit, blocked } = group.workflow
+      const state = workflowStatus(group)
+      review.classList.toggle('g-capped',blocked)
+      review.replaceChildren(el('strong','','目标验收'),el('span','g-usage',used+' / '+limit+' 次'),
+        el('span','',state),icon('right'))
+      review.setAttribute('aria-label','目标验收 · '+state+' · 已派发 '+used+' / '+limit+' 次')
+    }
     const done = group.tasks.filter(t => t.status === 'done').length
     count.textContent = done + ' / ' + group.tasks.length
     segments.setAttribute('aria-label', '已回执 ' + done + ' 项，共 ' + group.tasks.length + ' 项')
@@ -563,7 +597,7 @@ function createView(root, groupId) {
         const receipt = task.results.findLast(r => r.revision === task.revision)
         sub = receipt.text.slice(0, 160)
         open.querySelector('.g-grow').append(el('small', 'g-result', sub))
-        open.setAttribute('aria-description', '已回执，待核实。' + sub)
+        open.setAttribute('aria-description', (group.workflow?.verdict?'已回执。':'已回执，待核实。') + sub)
       } else if (sub) open.querySelector('.g-grow').append(el('small', tool ? 'g-tool' : '', sub))
       open.title = [task.title, sub, name(task.assignee)].filter(Boolean).join(' · ')
       const owner = el('span', 'g-owner')
@@ -677,7 +711,7 @@ function createView(root, groupId) {
     context = ctx
     const hive = ctx.data.hive
     const thread = fresh.session || hive.sessions?.find(item => item.id === fresh.id)
-    const next = JSON.stringify([fresh.updatedAt, fresh.paused, fresh.mirror, thread, fresh.members, fresh.tasks,
+    const next = JSON.stringify([fresh.updatedAt, fresh.paused, fresh.mirror, thread, fresh.members, fresh.tasks, fresh.workflow,
       fresh.messages.length, fresh.messages.at(-1)?.id, hive.agents, hive.devices],
       (key, value) => key === 'elapsedMs' || key === 'lastSeen' ? undefined : value)
     resize.observe(log)
@@ -687,6 +721,7 @@ function createView(root, groupId) {
       privacy.checked = true
     }
     signature = next
+    const refreshReview = group?.workflow && group.workflow.revision!==fresh.workflow?.revision
     group = fresh
     session = thread
     agents = new Map(hive.agents.map(a => [a.id, a]))
@@ -732,6 +767,11 @@ function createView(root, groupId) {
     }))
     targets.scrollLeft = left
     renderBoard()
+    if (refreshReview && dialog.open && dialog.querySelector('.g-workflow') && !dialog.querySelector('textarea')) {
+      const top = dialog.scrollTop
+      showWorkflow()
+      dialog.scrollTop = top
+    }
     if (!context.arriving && dialog.open && (inspecting || dialog.querySelector('.g-list, .g-pending'))) {
       const current = group.tasks.find(t => t.id === inspecting)
       const top = dialog.scrollTop
