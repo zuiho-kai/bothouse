@@ -24,17 +24,20 @@ export function editFromText(text, previousKeys, getFact) {
   if (text.startsWith('/忘记 ')) return { forget: text.slice(4) }
 
   const statement = text.replace(/[。！!]$/u, '')
-  if (/是不是|是否|多少|什么|哪|几|(?:吗|呢|对吧|好不好|行不行)$/u.test(statement)) return
+  // Check for questions before treating a final 吧 as part of a decision.
+  const request = statement.replace(/[，,][ \t]*谢谢$/u, '')
+  if (/是不是|是否|多少|什么|哪|几|(?:吗|呢|对吧|好吧|行吧|可以吧|对不对|好不好|行不行|可不可以)$/u.test(request)) return
   // A request to send a rewrite or ask for approval is not itself a decision.
-  if (/发给?我|发给他|转发|请先|先问|先确认|等我|问过|再决定|别改|不要改/u.test(statement)) return
+  if (/发给?我|发给他|转发|请先|先问|先确认|等我|问过|再决定|(?:别|不要|不用|暂不|先不)(?:改|记|存|保存|更新)/u.test(statement)) return
   const forget = statement.match(/^请?忘记(?:我的)?([\p{L}\p{N}]{1,64}?)吧?$/u)
   if (forget) return { forget: forget[1] }
-  const save = statement.match(/^请?记住(?:我的)?([\p{L}\p{N}]{1,64}?)是([\p{L}\p{N}]+)$/u)
-  if (save && !save[2].endsWith('吧')) return { edits: [{ key: save[1], value: save[2] }] }
-  const change = statement.match(/^请?把(?:我的)?([\p{L}\p{N}]{1,64}?)改成([\p{L}\p{N}]+?)(吧)?$/u)
+  const save = request.match(/^请?记住(?:[，,][ \t]*)?(?:我的)?([\p{L}\p{N}]{1,64}?)是([\p{L}\p{N}]+)$/u)
+  if (save && !request.includes('不是') && !save[2].endsWith('吧'))
+    return { edits: [{ key: save[1], value: save[2] }] }
+  const change = request.match(/^请?(?:帮我)?把(?:我的)?([\p{L}\p{N}]{1,64}?)改成([\p{L}\p{N}]+?)(吧)?$/u)
   if (change) {
     const [, key, value, particle] = change
-    if (/(?:[语文]|[大小]写|格式|语气|风格|[长短]句)(?:版|表达)?$/u.test(value)) return
+    if (/(?:[语文]|[大小]写|格式|语气|风格|[长短]句|说法|措辞|表达)(?:版|表达)?$/u.test(value)) return
     if (particle) return { edits: [{ key, value, existing: true }] }
     // A plain 把…改成… can also be a rewrite. Only resolve a known, exact subject.
     const prior = getFact(key)
