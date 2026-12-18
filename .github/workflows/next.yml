@@ -2,10 +2,10 @@ name: House preview
 
 on:
   pull_request:
-    paths: ['next/**', '.github/workflows/next.yml']
+    paths: ['next/**', '.github/workflows/next.yml', '.github/ui-preview/package.json']
   push:
     branches: [main, develop]
-    paths: ['next/**', '.github/workflows/next.yml']
+    paths: ['next/**', '.github/workflows/next.yml', '.github/ui-preview/package.json']
 
 permissions:
   contents: read
@@ -25,3 +25,24 @@ jobs:
         with:
           node-version: 24
       - run: node --test --test-concurrency=4 next/test/*.test.mjs
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Prepare Chrome and Chinese fonts
+        run: |
+          google-chrome --version
+          sudo apt-get update -q
+          sudo apt-get install -y -q fonts-noto-cjk
+          npm install --prefix .github/ui-preview --ignore-scripts --no-audit --no-fund
+      - name: Exercise the local preview in Chrome
+        env:
+          NODE_PATH: ${{ github.workspace }}/.github/ui-preview/node_modules
+        run: node --test --test-concurrency=2 next/test/*browser.cjs
