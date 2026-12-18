@@ -54,3 +54,10 @@ flowchart LR
 - 真实本机双模型示例里，Qwen 给出时间，MiniCPM 把整段通知当地点返回。在 Chrome 中退回，刷新仍为已退回，派发维持 2 / 2。默认简报仅含状态、次数和编号。实际答案仍需核对。启动入口为 `node next/local-ai.mjs --duo --tour --port 0 --open`，首次下载见[本机模型说明](../LOCAL-AI.md)。
 - Ubuntu 回归中 Discord 曾先收到结果后收到编号。人为延迟第一条发送，复现后让答复和回执共用同一私聊的发送顺序。运行 `node --test next/test/discord*.test.mjs next/test/telegram*.test.mjs next/test/feishu*.test.mjs next/test/im*.test.mjs`。运行 `node next/examples/file-review.mjs` 可验证只改一字时复核端拒收。演练使用真实文件、固定检查和两个本机进程，模型回复为模拟。
 - GitHub Actions 已覆盖 Ubuntu、Windows 的 Node 回归和独立 Chrome 浏览器回归。实际结果以[本轮 PR](https://github.com/zuiho-kai/bothouse/pull/3573)对应提交的检查为准。未验证真实 IM、实体跨机链路、原生 CLI 登录、全量迁移或生产切换。
+
+## 阶段 4 · 只重做没通过的分项
+
+- 用同一份双模型影展通知，在「目标验收」退回后从地点回执点「打开任务」。派发 2 / 2 时无法改稿。本人将上限调到 3 后，只重做地点。时间任务编号和版本未变，地点第 2 版仍抄了整段通知。再次退回，停止投入。默认简报省略目标、标准和人工结论，可勾选带出并在下载前修改。回执正文始终留在小屋。
+- Ubuntu Chrome 发现从任务对话框切换到下一份回执时，旧窗口可能清掉新地址。按相同操作复现后，让关闭事件只清理本任务地址。重放 `node --test --test-concurrency=1 next/test/group-link-browser.cjs next/test/task-navigation-browser.cjs next/test/workflow-browser.cjs`。
+- [真实本机模型验收](../benchmark/delegation.md)分开统计提议、派发、回执和内容。32 条里确认前均未派工，15 次确认有 10 份完整回执。交付质量仍差，增加提示也没减少误提议。保留显式入口，智能接单按连接自选。不要用一次回执替代人工判断。
+- 旧版 Go 桥在 Windows 独立全量跑了 53 包，26 包通过、19 包失败、8 包无测试，含 2 包超时。补齐工具与调整路径只解释了部分失败。桥代码与起点相同。本阶段只在独立 Next 预览验收，不能据此替换原有真实频道。

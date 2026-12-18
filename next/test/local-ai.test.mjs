@@ -20,6 +20,8 @@ const asset = {
 test('only complete, verified bytes enter the cache and offline reuse rechecks the file', async t => {
   const log = t.mock.method(console, 'log', () => {})
   const cache = await temporary()
+  await assert.rejects(cacheFile(cache, asset, undefined, null), /缺少本机 AI 缓存/)
+  assert.deepEqual(await readdir(cache), [])
   const file = await cacheFile(cache, asset, undefined, async url => {
     assert.equal(url, asset.url)
     return new Response(bytes)

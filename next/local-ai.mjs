@@ -48,6 +48,7 @@ export async function cacheFile(cache, asset, signal, request = fetch) {
     throw new Error('缓存 SHA-256 校验失败，请移走该文件后重试。' + file)
   }
 
+  if (!request) throw new Error('缺少本机 AI 缓存，请先准备 ' + basename(file))
   console.log('正在下载  ' + asset.url)
   const deadline = AbortSignal.timeout(30 * 60_000)
   const download = signal ? AbortSignal.any([signal, deadline]) : deadline
@@ -83,14 +84,16 @@ export async function cacheFile(cache, asset, signal, request = fetch) {
   return file
 }
 
-async function prepare(cache, selected, signal) {
-  const bytes = selected.reduce((n, asset) => n + asset.bytes, program.bytes)
-  console.log('本机 AI · 首次下载约 ' + Math.round(bytes / 1e6) + ' MB。已有文件通过 SHA-256 校验后直接复用。')
-  console.log(['llama.cpp  ' + program.url, ...selected.map(m => m.name + '  ' + m.url)].join('\n'))
-  await mkdir(cache, { recursive: true })
-  const zip = await cacheFile(cache, program, signal)
+async function prepare(cache, selected, signal, request = fetch) {
+  if (request) {
+    const bytes = selected.reduce((n, asset) => n + asset.bytes, program.bytes)
+    console.log('本机 AI · 首次下载约 ' + Math.round(bytes / 1e6) + ' MB。已有文件通过 SHA-256 校验后直接复用。')
+    console.log(['llama.cpp  ' + program.url, ...selected.map(m => m.name + '  ' + m.url)].join('\n'))
+    await mkdir(cache, { recursive: true })
+  }
+  const zip = await cacheFile(cache, program, signal, request)
   const models = []
-  for (const asset of selected) models.push({ ...asset, file: await cacheFile(cache, asset, signal) })
+  for (const asset of selected) models.push({ ...asset, file: await cacheFile(cache, asset, signal, request) })
   const bin = join(cache, 'llama-b13363')
   await prepareRuntime(bin, zip, program.runtimeSha256, signal)
   console.log('文件校验通过，正在加载模型。')
@@ -175,6 +178,15 @@ async function runModel(bin, { name, alias, file, args = [] }, signal) {
   } finally {
     loading.removeEventListener('abort', cancel)
   }
+}
+
+// The acceptance replay uses one pinned model in independent in-memory houses.
+// Do not download missing assets or load an existing user's configuration.
+export async function cachedQwen(cache, signal = new AbortController().signal) {
+  if (process.platform !== 'win32' || process.arch !== 'x64')
+    throw new Error('本机 AI 快捷入口需要 Windows x64 和 64 位 Node.js。')
+  const { bin, models } = await prepare(cache, [qwen], signal, null)
+  return runModel(bin, models[0], signal)
 }
 
 function openBrowser(url) {
