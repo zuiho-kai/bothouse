@@ -45,3 +45,12 @@ flowchart LR
 - 默认停用从中文措辞推断新任务、开群和传话。老配置确需保留原自动行为时，可在账号中显式设置 `legacyIntake: true`，仍有语序误判风险。显式命令和表单不依赖它。原先一句数汉字和一句讨论流程能触发 3 次派发，新默认下 0 次。
 - 独立验收发现两个实际错误，已用同入口复验。转给作者自审、转给另一名已占用的复核者均被拒。进度能区别待验收、退回、上限和通过。复验只用本机服务、模拟私聊和受控模型，不能推断真实模型能理解所有说法。
 - 在根目录跑 `node --test next/test/delegation.test.mjs next/test/review-separation.test.mjs next/test/workflow-progress.test.mjs`。界面复验运行同名的 `-browser.cjs` 文件。旧版真实切换仍需另验。
+
+## 阶段 3 · 迁入角色，核对实际交付
+
+- 在「共居空间 → 添加角色」选择旧版向导生成的 Markdown 人设副本。本机预览可取消，保存时只带表单里的字段。原账号、权限、模型、知识和在途任务都留在旧版。见[迁移和回退](transition.md)。
+- 智能提议不再让模型改写目标。后台收到原话。普通回复标明本轮未派工，网页可拿原话补交。手动和智能入口都会提示纯文本模型无法操作本机文件或运行测试。单句提醒仍可直接创建，带第二个分句的表达留在聊天里。多句提醒请用 `/提醒 15分钟 关窗，检查阳台。`。
+- 独立重放同一批 12 条自然语言。基线创建 2 个个人任务、7 群，共发出 22 次模型请求。新版默认只发出 12 次前台请求，未自动派工。受控模型另提议 7 次，确认前零派工，确认后 3 个个人任务、4 群，共 12 次执行。两种语序均交给指定作者，重复确认未新增任务。这组对照只验证路由。
+- 真实本机双模型示例里，Qwen 给出时间，MiniCPM 把整段通知当地点返回。在 Chrome 中退回，刷新仍为已退回，派发维持 2 / 2。默认简报仅含状态、次数和编号。实际答案仍需核对。启动入口为 `node next/local-ai.mjs --duo --tour --port 0 --open`，首次下载见[本机模型说明](../LOCAL-AI.md)。
+- Ubuntu 回归中 Discord 曾先收到结果后收到编号。人为延迟第一条发送，复现后让答复和回执共用同一私聊的发送顺序。运行 `node --test next/test/discord*.test.mjs next/test/telegram*.test.mjs next/test/feishu*.test.mjs next/test/im*.test.mjs`。运行 `node next/examples/file-review.mjs` 可验证只改一字时复核端拒收。演练使用真实文件、固定检查和两个本机进程，模型回复为模拟。
+- GitHub Actions 已覆盖 Ubuntu、Windows 的 Node 回归和独立 Chrome 浏览器回归。实际结果以[本轮 PR](https://github.com/zuiho-kai/bothouse/pull/3573)对应提交的检查为准。未验证真实 IM、实体跨机链路、原生 CLI 登录、全量迁移或生产切换。
