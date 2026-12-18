@@ -46,11 +46,16 @@ export async function compose(db, config = {}, {
   let im, stopLife
   const deliveries = new Set()
 
-  function notify({owner, role, text, ref, source, group, delivered}) {
-    const first = home.say(owner, role, 'notice', text, {channel:group?'hive':'job',ref,evidence:group?[{group,delivered}]:[]})
+  function notify({owner, role, text, ref, source, group, delivered, id, revision, notice}) {
+    const channel = group ? 'hive' : 'job'
+    const first = home.say(owner, role, 'notice', text, {channel,ref,evidence:group?[{group,delivered}]:[]})
     if (first && source.chatId && im) {
       const delivery = im.send(source, text, role)
-        .catch(() => home.say(owner, role, 'notice', '私聊投递未确认，结果已保存在小屋。', { channel: 'job' }))
+        .catch(() => {
+          const label = group ? '协作通知' : notice === 'receipt' ? '任务回执' : '进度通知'
+          const link = group ? {group} : {task:{id,revision}}
+          home.say(owner, role, 'notice', '私聊投递未确认。请在小屋查看这条' + label + '。', {channel,evidence:[link]})
+        })
         .finally(() => deliveries.delete(delivery))
       deliveries.add(delivery)
     }
@@ -59,7 +64,7 @@ export async function compose(db, config = {}, {
   function deliver(job, text = report(job), kind = 'receipt') {
     if (job.source.round) return
     if (job.source.hive) return hive.finish(job,kind)
-    notify({...job,text,ref:kind + ':' + job.id + ':' + job.revision})
+    notify({...job,text,notice:kind,ref:kind + ':' + job.id + ':' + job.revision})
   }
 
   const work = createWork({

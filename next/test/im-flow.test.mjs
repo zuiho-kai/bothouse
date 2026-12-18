@@ -146,10 +146,81 @@ test('a rejected QQ delivery leaves the finished result and warning in the origi
     const { jobs, messages } = await alice('/api/state')
     assert.equal(jobs[0].status, 'done')
     assert.ok(messages.some(m => m.from === 'notice' && m.text.includes(jobs[0].result)))
-    assert.ok(messages.some(m => m.from === 'notice' && m.text.includes('私聊投递未确认')))
+    const warning = messages.find(m => m.from === 'notice' && m.text.includes('私聊投递未确认'))
+    assert.match(warning.text,/任务回执/)
+    assert.deepEqual(warning.task, { id:jobs[0].id, revision:1 })
   }, { timeout: 5000 })
   assert.deepEqual(sent.map(m => m.user_id), [101, 101])
   assert.deepEqual((await bob('/api/state')).messages, [])
+})
+
+// Accept the original private request, then reject outbound notifications.
+async function rejectedNotifications(db, now) {
+  const onebot = { url:'http://127.0.0.1:3000', inboundToken, bindings:{101:{owner:'alice',role:'claude'}} }
+  const alice = { ...users.alice, devices:{desk:{token:'fixture-im-worker',models:['Ana','Bo']}} }
+  const sent = []
+  const app = await compose(db,{life:false,users:{...users,alice},im:{onebot}},{
+    now, async fetchImpl(url,{body}) {
+      assert.equal(url,onebot.url+'/send_private_msg')
+      sent.push(JSON.parse(body).user_id)
+      return Response.json(sent.length===1 ? {status:'ok',retcode:0} : {status:'failed',retcode:100})
+    },
+  })
+  app.start()
+  return {
+    app,sent,
+    submit:message=>app.onebot({post_type:'message',message_type:'private',user_id:101,self_id:888,message_id:7,message}),
+    worker:(op,body={})=>app.accept({owner:'alice',device:'desk'},op,body),
+  }
+}
+
+test('a rejected progress update links the running revision and never claims a result exists', async t => {
+  using db = new DatabaseSync(':memory:')
+  t.mock.timers.enable({apis:['setInterval']})
+  let time = 100_000
+  const {app,submit,worker,sent} = await rejectedNotifications(db,()=>time)
+  try {
+    await submit('/后台 desk/Ana 核对时刻表')
+    const {job} = worker('claim')
+    await app.handle('alice','chat',{role:'gpt',text:'你好'})
+    for (let i=0; i<3; i++) {
+      time += 20_000
+      worker('heartbeat',job)
+      t.mock.timers.tick(1000)
+    }
+    await setImmediate()
+    const {jobs,messages} = app.state('alice','claude')
+    assert.equal(jobs[0].status,'running')
+    const [progress,warning] = messages.filter(m=>m.from==='notice')
+    assert.match(progress.text,/仍在等待回复/)
+    assert.match(warning.text,/私聊投递未确认.*进度通知/)
+    assert.doesNotMatch(warning.text,/结果|已完成|交付/)
+    assert.deepEqual(warning.task,{id:job.id,revision:1})
+    assert.deepEqual(sent,[101,101])
+    assert.ok(!app.state('alice','gpt').messages.some(m=>m.from==='notice'))
+    assert.deepEqual(app.state('bob').alerts,[])
+  } finally { await app.stop() }
+})
+
+test('a rejected review notification opens its group without counting the warning as a second result', async () => {
+  using db = new DatabaseSync(':memory:')
+  const {app,submit,worker,sent} = await rejectedNotifications(db)
+  try {
+    await submit('开个出行群，让 Ana 写初稿，让 Bo 复核')
+    for (const result of ['初稿','复核意见']) {
+      const {job} = worker('claim')
+      assert.ok(worker('finish',{...job,result}).accepted)
+    }
+    await setImmediate()
+    const {messages,hive} = app.state('alice')
+    const [receipt,warning] = messages.filter(m=>m.from==='notice')
+    assert.equal(receipt.delivered,true)
+    assert.match(warning.text,/私聊投递未确认.*协作通知/)
+    assert.equal(warning.group,hive.groups[0].id)
+    assert.equal(warning.delivered,undefined)
+    assert.deepEqual(sent,[101,101])
+    assert.deepEqual(app.state('bob').messages,[])
+  } finally { await app.stop() }
 })
 
 for (const role of ['yu', 'xia']) {
