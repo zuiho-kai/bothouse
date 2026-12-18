@@ -28,7 +28,7 @@ test('OneBot 私聊按绑定收发，异步结果可用 JSON 回发地址投递'
     { type: 'text', data: { text: '好' } },
   ];
   assert.equal(await im.onebot({ ...qqEvent, message }), true);
-  const source = { platform: 'onebot', chatId: '42', owner: 'alice' };
+  const source = { platform: 'onebot', chatId: '42', owner: 'alice', role: 'assistant' };
   assert.deepEqual(received, [{ owner: 'alice', role: 'assistant', source, text: '你好', id: 'onebot:42:-7' }]);
   assert.equal(requests[0].url, 'http://127.0.0.1:3000/send_private_msg');
   assert.equal(requests[0].method, 'POST');
@@ -37,7 +37,8 @@ test('OneBot 私聊按绑定收发，异步结果可用 JSON 回发地址投递'
   await im.send(JSON.parse(JSON.stringify(received[0].source)), '任务完成');
   assert.equal(requests[1].body.message, '任务完成');
 
-  for (const bad of [{ owner: 'bob' }, { owner: undefined }, { chatId: '66' }, { platform: 'telegram' }]) {
+  for (const bad of [{ owner: 'bob' }, { owner: undefined }, { role: 'other' }, { role: undefined },
+    { chatId: '66' }, { platform: 'telegram' }]) {
     await assert.rejects(im.send({ ...source, ...bad }, '旧任务'), /绑定/);
   }
   assert.equal(requests.length, 2);
@@ -101,7 +102,7 @@ test('Telegram 只接收绑定用户本人的私聊，推进 offset，停止时�
   im.start();
   const signal = await again.promise;
   assert.deepEqual(received, [{
-    owner: 'alice', role: 'assistant', source: { platform: 'telegram', chatId: '42', owner: 'alice' },
+    owner: 'alice', role: 'assistant', source: { platform: 'telegram', chatId: '42', owner: 'alice', role: 'assistant' },
     text: '你好', id: 'telegram:42:77',
   }]);
   assert.deepEqual(requests, [
@@ -124,7 +125,7 @@ test('Telegram 超长回复分段保留 emoji，且每段只发往已绑定私�
     },
   });
   const text = 'a'.repeat(4095) + '🙂结束';
-  await im.send({ platform: 'telegram', chatId: '42', owner: 'alice' }, text);
+  await im.send({ platform: 'telegram', chatId: '42', owner: 'alice', role: 'assistant' }, text);
   assert.deepEqual(parts, [{ chat_id: 42, text: 'a'.repeat(4095) }, { chat_id: 42, text: '🙂结束' }]);
 });
 
@@ -135,7 +136,7 @@ test('HTTP 200 仍检查平台返回码，传输错误和轮询日志不暴露�
       ? { ok: false, description: 'private' } : { status: 'failed', retcode: 100 }),
   });
   await assert.rejects(im.onebot(qqEvent), /onebot send_private_msg 失败/);
-  const source = { platform: 'telegram', chatId: '42', owner: 'alice' };
+  const source = { platform: 'telegram', chatId: '42', owner: 'alice', role: 'assistant' };
   await assert.rejects(im.send(source, '结果'), { message: 'telegram sendMessage 失败 (HTTP 200)' });
 
   const logged = Promise.withResolvers();

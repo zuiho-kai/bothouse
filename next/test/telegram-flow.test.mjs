@@ -100,14 +100,14 @@ test('Telegram stop cancels polling and drains queued replies even after an earl
 })
 
 // Recompose against the same database at each simulated restart.
-async function session(t, db, { text, now = 100_000, owner = 'alice', execute, send }) {
+async function session(t, db, { text, now = 100_000, owner = 'alice', role = 'yu', execute, send }) {
   const sent = []
   let polling
   const config = {
     life: false,
     users: { alice: { webToken: 'test-telegram-alice' }, bob: { webToken: 'test-telegram-bob' } },
     im: { telegram: { token: 'fixture', bindings: {
-      41: { owner: 'alice', role: 'yu' }, 42: { owner, role: 'yu' },
+      41: { owner: 'alice', role: 'yu' }, 42: { owner, role },
     } } },
   }
   const app = await compose(db, config, {
@@ -163,6 +163,20 @@ for (const rebind of [false, true]) {
     const again = await session(t, db, { now: 200_000, owner })
     assert.deepEqual(again.sent, [])
     assert.deepEqual(again.alice.messages, due.alice.messages)
+  })
+}
+
+for (const legacy of [false, true]) {
+  test((legacy ? 'legacy' : 'current') + ' Telegram reminders cannot follow a role change in the same account', async t => {
+    using db = new DatabaseSync(':memory:')
+    await session(t, db, { text: '/提醒 1分钟 回到书桌' })
+    if (legacy) db.exec("UPDATE work_jobs SET source=json_remove(source,'$.role')")
+    const { alice, sent } = await session(t, db, { now: 160_001, role: 'xia' })
+    assert.deepEqual(sent, [])
+    const notices = alice.messages.filter(m => m.from === 'notice')
+    assert.deepEqual(notices.map(m => m.role), ['yu', 'yu'])
+    assert.match(notices[0].text, /回到书桌/)
+    assert.match(notices[1].text, /私聊投递未确认/)
   })
 }
 

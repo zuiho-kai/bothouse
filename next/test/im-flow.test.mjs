@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { compose } from '../app.mjs'
 import { start } from '../start.mjs'
 
 const inboundToken = 'synthetic-im-flow-gateway'
@@ -79,13 +81,13 @@ test('OneBot requires the gateway and ignores groups and unbound senders', async
 
 test('a QQ agreement reaches the same pet once and stays private', async t => {
   const { request, sent, qq, alice, bob } = await setup(t)
-  const preference = '以后晚上喝绿茶，咖啡留到早上'
+  const preference = '以后晚上喝绿茶，柠檬水留到早上'
   assert.deepEqual(await qq(-7, preference), { accepted: true })
   await qq('-7', preference)
   const question = { role: 'yu', source: 'pet', text: '今晚喝什么？' }
   const { reply } = await alice('/api/chat', question)
   assert.match(reply, /绿茶/)
-  assert.doesNotMatch(reply, /咖啡/)
+  assert.doesNotMatch(reply, /柠檬水/)
   const { facts, messages } = await alice('/api/state')
   assert.deepEqual(messages.map(m => [m.channel, m.from]), [
     ['onebot', 'user'], ['onebot', 'assistant'], ['pet', 'user'], ['pet', 'assistant'],
@@ -97,11 +99,11 @@ test('a QQ agreement reaches the same pet once and stays private', async t => {
   assert.deepEqual(tea.source, { channel: 'onebot', message: messages[0].id })
   assert.deepEqual(messages[3].evidence, [{ key: tea.key, version: tea.version }])
   assert.deepEqual(facts.xia, [])
-  assert.doesNotMatch((await alice('/api/chat', { ...question, role: 'xia' })).reply, /绿茶|咖啡/)
-  assert.doesNotMatch((await bob('/api/chat', question)).reply, /绿茶|咖啡/)
+  assert.doesNotMatch((await alice('/api/chat', { ...question, role: 'xia' })).reply, /绿茶|柠檬水/)
+  assert.doesNotMatch((await bob('/api/chat', question)).reply, /绿茶|柠檬水/)
   const { channels, ...privateState } = await bob('/api/state')
   assert.deepEqual(channels, ['onebot'], 'Bob can see his own binding')
-  assert.doesNotMatch(JSON.stringify(privateState), /绿茶|咖啡|onebot/)
+  assert.doesNotMatch(JSON.stringify(privateState), /绿茶|柠檬水|onebot/)
   assert.deepEqual(await request('/stage'), { cue: null })
 })
 
@@ -149,6 +151,45 @@ test('a rejected QQ delivery leaves the finished result and warning in the origi
   assert.deepEqual(sent.map(m => m.user_id), [101, 101])
   assert.deepEqual((await bob('/api/state')).messages, [])
 })
+
+for (const role of ['yu', 'xia']) {
+  test('a legacy QQ reminder resumes with the same account now bound to ' + role, async () => {
+    using db = new DatabaseSync(':memory:')
+    const sent = []
+    async function session(now, boundRole, message) {
+      const onebot = {
+        url: 'http://127.0.0.1:3000', inboundToken,
+        bindings: { 101: { owner: 'alice', role: boundRole } },
+      }
+      const app = await compose(db, { users, life: false, im: { onebot } }, {
+        now: () => now,
+        async fetchImpl(url, { body }) {
+          sent.push(JSON.parse(body))
+          return Response.json({ status: 'ok', retcode: 0 })
+        },
+      })
+      app.start()
+      try {
+        if (message) await app.onebot({ post_type: 'message', message_type: 'private',
+          self_id: 888, user_id: 101, message_id: 51, message })
+      } finally { await app.stop() }
+      return app.state('alice')
+    }
+    await session(100_000, 'yu', '/提醒 1分钟 取快递')
+    assert.equal(sent.length, 1)
+    db.exec("UPDATE work_jobs SET source=json_remove(source,'$.role')")
+    const state = await session(160_001, role)
+    const notices = state.messages.filter(m => m.from === 'notice')
+    assert.equal(notices[0].role, 'yu')
+    assert.match(notices[0].text, /取快递/)
+    if (role === 'yu') {
+      assert.deepEqual(sent.slice(1), [{ user_id: 101, message: notices[0].text, auto_escape: true }])
+    } else {
+      assert.equal(sent.length, 1)
+      assert.match(notices[1].text, /私聊投递未确认/)
+    }
+  })
+}
 
 test('shutdown keeps the house open until an in-flight QQ receipt settles', async t => {
   const gateway = Promise.withResolvers()

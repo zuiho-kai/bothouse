@@ -80,10 +80,12 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     return result.result;
   }
 
-  async function send(source, text) {
+  async function send(source, text, originalRole) {
     const { platform, chatId, owner } = source;
     const binding = bindings.get(platform)?.get(chatId);
-    if (!binding || binding.owner !== owner || (platform === 'discord' && binding.role !== source.role))
+    // Older OneBot/Telegram routes kept the role only on the job or group.
+    const role = source.role ?? (platform === 'discord' ? undefined : originalRole);
+    if (!binding || binding.owner !== owner || binding.role !== role)
       throw new Error('私聊绑定不存在或已变更');
     if (platform === 'discord') await discord.verify(chatId, source.channelId);
     // Cut on code point boundaries, including when an emoji straddles a Telegram limit.
@@ -107,10 +109,10 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     const binding = bindings.get(platform)?.get(chatId);
     if (!binding || typeof text !== 'string' || !text.trim()) return false;
     const { owner, role } = binding;
-    const source = { platform, chatId, owner };
+    const source = { platform, chatId, owner, role };
     if (platform === 'discord') {
       await discord.verify(chatId, channelId);
-      Object.assign(source, { role, channelId });
+      source.channelId = channelId;
     } else if (!Number.isSafeInteger(messageId)) return false;
     const id = [platform, chatId, messageId].join(':');
     const reply = await receive({ owner, role, source, text, id });

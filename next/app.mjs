@@ -36,7 +36,7 @@ export async function compose(db, config = {}, { generate, execute, fetchImpl, n
   function notify({owner, role, text, ref, source, group}) {
     const first = home.say(owner, role, 'notice', text, {channel:group?'hive':'job',ref,evidence:group?[{group}]:[]})
     if (first && source.chatId && im) {
-      const delivery = im.send(source, text)
+      const delivery = im.send(source, text, role)
         .catch(() => home.say(owner, role, 'notice', '私聊投递未确认，结果已保存在小屋。', { channel: 'job' }))
         .finally(() => deliveries.delete(delivery))
       deliveries.add(delivery)

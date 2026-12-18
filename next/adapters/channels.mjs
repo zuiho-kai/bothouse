@@ -10,8 +10,8 @@ export function channels(config, options) {
     onebot: im.onebot,
     feishu: feishu?.event,
     start: im.start,
-    send(source, text) {
-      return source.platform === 'feishu' && feishu ? feishu.send(source, text) : im.send(source, text)
+    send(source, text, role) {
+      return source.platform === 'feishu' && feishu ? feishu.send(source, text) : im.send(source, text, role)
     },
     async stop() {
       await Promise.all([im.stop(),feishu?.stop()])
