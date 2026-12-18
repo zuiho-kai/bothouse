@@ -39,7 +39,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     bindings.set('discord', privateBindings('discord', config.discord));
     discord = createDiscord(config.discord.token, { fetchImpl, openSocket, log, enqueue });
   }
-  let gateway;
+  let gateway, telegramBot;
   if (qq) {
     const url = URL.parse(qq.url);
     if (!url || !['http:', 'https:'].includes(url.protocol) ||
@@ -55,6 +55,8 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
       throw new Error('请配置 im.telegram.token');
     }
     bindings.set('telegram', privateBindings('telegram', telegram));
+    // BotFather keeps the public numeric bot ID stable across token rotations.
+    telegramBot = telegram.token.match(/^(\d+):/)?.[1];
   }
 
   async function request(platform, method, body, signal = AbortSignal.timeout(15000)) {
@@ -105,17 +107,19 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     }
   }
 
-  async function dispatch(platform, chatId, messageId, text, channelId) {
+  // Discord DMs are specific to the bot and recipient. QQ and Telegram
+  // can share the same sender and message numbers across separate bots.
+  async function dispatch(platform, chatId, messageId, text, scope) {
     const binding = bindings.get(platform)?.get(chatId);
     if (!binding || typeof text !== 'string' || !text.trim()) return false;
     const { owner, role } = binding;
     const source = { platform, chatId, owner, role };
     if (platform === 'discord') {
-      await discord.verify(chatId, channelId);
-      source.channelId = channelId;
+      await discord.verify(chatId, scope);
+      source.channelId = scope;
     } else if (!Number.isSafeInteger(messageId)) return false;
     const id = [platform, chatId, messageId].join(':');
-    const reply = await receive({ owner, role, source, text, id });
+    const reply = await receive({ owner, role, source, text, id }, scope);
     if (reply) await send(source, reply);
     return true;
   }
@@ -123,17 +127,19 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
   async function onebot(event) {
     if (event?.post_type !== 'message' || event.message_type !== 'private') return false;
     const userId = onebotId(event.user_id);
-    if (!Number.isSafeInteger(userId) || userId === onebotId(event.self_id) ||
+    const selfId = onebotId(event.self_id);
+    if (!Number.isSafeInteger(userId) || userId === selfId ||
         (event.sender?.user_id != null && userId !== onebotId(event.sender.user_id))) return false;
-    return dispatch('onebot', String(userId), onebotId(event.message_id), onebotText(event.message ?? event.raw_message));
+    return dispatch('onebot', String(userId), onebotId(event.message_id), onebotText(event.message ?? event.raw_message),
+      Number.isSafeInteger(selfId) && selfId > 0 ? selfId : undefined);
   }
 
   let offset = 0;
   const pending = new Map();
-  function enqueue(platform, chatId, messageId, text, channelId) {
+  function enqueue(platform, chatId, messageId, text, scope) {
     const key = platform + ':' + chatId;
     const task = (pending.get(key) ?? Promise.resolve())
-      .then(() => dispatch(platform, chatId, messageId, text, channelId))
+      .then(() => dispatch(platform, chatId, messageId, text, scope))
       .catch(() => log(platform + ' 私聊处理或回发失败'))
       .finally(() => {
         if (pending.get(key) === task) pending.delete(key);
@@ -166,7 +172,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
         const message = update.message;
         if (message?.chat?.type !== 'private' || !Number.isSafeInteger(message.chat.id) || message.from?.is_bot ||
             message.from?.id !== message.chat.id) continue;
-        enqueue('telegram', String(message.chat.id), message.message_id, message.text);
+        enqueue('telegram', String(message.chat.id), message.message_id, message.text, telegramBot);
       }
       // Let queued replies start before polling again, without waiting for slow devices.
       await setImmediate();

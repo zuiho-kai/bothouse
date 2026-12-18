@@ -41,6 +41,7 @@ export function createHome(db, now = Date.now) {
       UNIQUE(owner,ref)
     );
     CREATE INDEX IF NOT EXISTS recent_chat ON conversations(owner,role,id);
+    CREATE INDEX IF NOT EXISTS incoming_ref ON conversations(ref) WHERE sender='user' AND ref IS NOT NULL;
     CREATE INDEX IF NOT EXISTS recent_alerts ON conversations(owner,id) WHERE sender<>'user';
     CREATE INDEX IF NOT EXISTS chat_history ON conversations(owner,role,id) WHERE context=1;
     CREATE TABLE IF NOT EXISTS house_events (
@@ -116,11 +117,25 @@ export function createHome(db, now = Date.now) {
     return role(owner, id)
   }
 
+  // An IM retry still belongs to its original binding after a restart. Check
+  // the scoped ID and the pre-upgrade ID in the same write, before dispatch.
+  const append = db.prepare(`
+    INSERT INTO conversations(owner,role,sender,text,at,channel,context,ref,evidence)
+    SELECT $owner,$role,$sender,$text,$at,$channel,$context,$ref,$evidence
+    WHERE $sender<>'user' OR $ref IS NULL OR NOT EXISTS (
+      SELECT 1 FROM conversations WHERE sender='user' AND ref IN ($ref,$legacy)
+      UNION ALL
+      SELECT 1 FROM conversations WHERE $unscoped IS NOT NULL AND sender='user' AND ref GLOB $unscoped
+    )
+    ON CONFLICT(owner,ref) DO NOTHING RETURNING id
+  `)
   function say(owner, id, from, text, { channel = 'web', ref = null, context = false, evidence = [] } = {}) {
-    const row = db.prepare(`
-      INSERT INTO conversations(owner,role,sender,text,at,channel,context,ref,evidence)
-      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,ref) DO NOTHING RETURNING id
-    `).get(owner, id, from, text, now(), channel, Number(context), ref, JSON.stringify(evidence))
+    // A gateway may omit self_id on a retry. Only numeric, unscoped IDs
+    // can match this prefix, never free-form message IDs or user text.
+    const unscoped = /^(?:onebot|telegram):\d+:-?\d+$/.test(ref) ? ref + ':bot:*' : null
+    const legacy = ref?.replace(/:bot:\d+$/,'') ?? null
+    const row = append.get({owner,role:id,sender:from,text,at:now(),channel,context:Number(context),
+      ref,legacy,unscoped,evidence:JSON.stringify(evidence)})
     if (row) changed(owner)
     return row?.id
   }

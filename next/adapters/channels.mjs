@@ -4,7 +4,13 @@ import { createFeishu } from './feishu.mjs'
 // Each transport validates its own sender. A receipt can only return through
 // the original transport, even if two platforms use the same numeric chat ID.
 export function channels(config, options) {
-  const im = createIM(config, options)
+  const im = createIM(config, {
+    ...options,
+    receive(message, scope) {
+      if (scope) message.id += ':bot:' + scope
+      return options.receive(message)
+    },
+  })
   const feishu = config.feishu && createFeishu(config.feishu, options)
   return {
     onebot: im.onebot,
