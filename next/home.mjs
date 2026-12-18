@@ -211,6 +211,13 @@ export function createHome(db, now = Date.now) {
     edit: (owner,id,card) => saveResident(owner,card,id),
     say, messages, alerts, record, album, events, eventsFor, epoch, changed, version: owner => versions.get(owner),
     residents: owner => db.prepare('SELECT id,name FROM residents WHERE owner=?').all(owner),
+    lastFocus(owner, role, before) {
+      // A notice can interrupt a lookup. A new subject or an unanswered turn ends it.
+      const row = db.prepare(`SELECT json_extract(evidence,'$[#-1].focus') AS focus FROM conversations
+        WHERE owner=? AND role=? AND id<? AND sender<>'notice' ORDER BY id DESC LIMIT 1`)
+        .get(owner, role, before)
+      if (row?.focus) return JSON.parse(row.focus)
+    },
     lastKeys(owner, id, { immediate = false, ref } = {}) {
       let row
       if (ref) {
