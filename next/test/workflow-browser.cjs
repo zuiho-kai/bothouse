@@ -34,6 +34,8 @@ async function open(t,mode,width=1280) {
   await dialog.getByLabel('工作目标').fill('将内部项目的 A、B 两份报告整理为对照表')
   await button(dialog,/Ana/).click()
   await button(dialog,/Bo/).click()
+  assert.equal(await dialog.getByRole('combobox').inputValue(),'','selection order must not assign a lead')
+  assert.ok(await button(dialog,'创建并开始').isDisabled())
   const leader = (await state()).agents.find(a => a.name==='Bo').id
   const enable = async () => {
     await dialog.getByRole('checkbox',{name:'按目标验收'}).check()

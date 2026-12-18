@@ -185,12 +185,16 @@ export function createConversation({ home, memory, work, answerLookup, town, hiv
         if (reply?.tool==='get_progress') return answer(workCommand(work,{
           owner,role,source,text:'/进度',assignments:progress(),
         },now))
-        if (reply?.tool!=='propose_work') return answer('模型未提供可用的提议。本轮未派工。')
+        const unassigned = reason => {
+          trace = {mode:'unassigned', questionId:message, pieces:[]}
+          return answer('本轮未派工。'+reason+(source.chatId ? ' 可在客户端打开这条对话，使用原话重新安排。' : ''))
+        }
+        if (reply?.tool!=='propose_work') return unassigned('模型未提供可用的提议。')
         try {
           return dispatch(delegation.suggest({...turn,models:offered},reply.args))
         } catch (error) {
           if (!(error instanceof UserError)) throw error
-          return answer('本轮未派工。'+error.message)
+          return unassigned(error.message)
         }
       }
       if (used.length) trace = {mode:'model',engine,pieces:used.map(f=>({

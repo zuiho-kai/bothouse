@@ -107,6 +107,7 @@ test('editing a queued member from the desk changes only the duty and keeps one 
   await dialog.getByLabel('内容', { exact:true }).fill(goal)
   await dialog.getByLabel('desk/draft 的分工').fill('只写时间')
   await dialog.getByLabel('desk/check 的分工').fill('只写地点')
+  await dialog.getByLabel('最后由谁汇总').selectOption('desk/draft')
   await button(dialog,'开始 · 3 次调用').click()
   await dialog.waitFor({state:'hidden'})
   await navigate(page,'jobs')

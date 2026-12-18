@@ -159,6 +159,7 @@ test('offline work remains queued, group errors identify the actual blocker, and
   await dialog.locator('textarea').fill('审阅日期表')
   await button(dialog, /Ana/).click()
   await button(dialog, /Bo/).click()
+  await dialog.getByLabel('初稿作者').selectOption({label:'Ana · 这台电脑'})
   await button(dialog, '创建并开始').click()
   await button(page, '返回蜂巢').click()
   const group = page.locator('.hv-group')

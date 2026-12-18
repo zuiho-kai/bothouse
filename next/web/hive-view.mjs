@@ -1,10 +1,11 @@
 import { workflowStatus } from './workflow-view.mjs'
+import { textOnlyNotice } from './forms.mjs'
 
 const states = { busy:'工作中', waiting:'待决定', idle:'空闲', offline:'离线' }
 const modes = {
   chat:['群聊','点名后由成员回应'],
   review:['写作与审阅','指定作者，其余成员独立审阅'],
-  proposals:['独立提案','各自提交方案，再汇总'],
+  proposals:['独立提案','各自提交方案供比较'],
   split:['分工协作','按目标拆分任务'],
 }
 const icons = {
@@ -377,7 +378,12 @@ function showMember(ctx,id) {
   dialog.showModal()
 }
 
-function createGroup(ctx,initial='chat') {
+export function splitOriginal(root,text) {
+  const ctx=views.get(root)
+  if (ctx?.shell.isConnected) createGroup(ctx,'split',text)
+}
+
+function createGroup(ctx,initial='chat',original='') {
   const dialog = showDialog(ctx,'新建协作群')
   const form = node('form','hv-create')
   const modeList = node('div','hv-mode-list')
@@ -386,7 +392,8 @@ function createGroup(ctx,initial='chat') {
   const order = []
   const goal = node('textarea','hv-input')
   goal.rows = 3
-  goal.maxLength = 2000
+  goal.maxLength = 4096
+  goal.value = original
   const title = node('input','hv-input')
   title.placeholder = '可选，留空时根据目标命名'
   title.maxLength = 64
@@ -419,7 +426,7 @@ function createGroup(ctx,initial='chat') {
     permission.hidden = !allowed
     if (allowed) author.textContent = '允许 '+first.name+' 在'+device.name+'写入工作目录'
     const members = order.map(id=>ctx.people.get(id))
-    const ready = mode==='review' && members.length>=2 && members.every(a=>a?.artifactReady)
+    const ready = mode==='review' && first && members.length>=2 && members.every(a=>a?.artifactReady)
       && new Set(members.map(a=>a.device)).size===members.length
     hint.hidden = mode==='chat' || ready
     proofs.hidden = !ready
@@ -446,7 +453,8 @@ function createGroup(ctx,initial='chat') {
   leadOnly.type = 'checkbox'
   leadOnly.onchange = update
   const leadOnlyLabel = node('label','hv-edit',leadOnly,'仅负责汇总')
-  const assignment = node('div','hv-assignment',node('label','',role,lead),leadOnlyLabel,roleNote)
+  const capability = node('small','')
+  const assignment = node('div','hv-assignment',node('label','',role,lead),leadOnlyLabel,roleNote,capability)
   const duties = new Map()
   const responsibilities = node('div','hv-responsibilities')
   const review = node('input')
@@ -467,6 +475,10 @@ function createGroup(ctx,initial='chat') {
   const limits = node('div','hv-workflow-fields',node('label','','验收标准',criteria),
     node('div','hv-limit',node('label','','最多执行次数',limit),cost))
   const contract = node('div','hv-contract',reviewLabel)
+  if (original) {
+    review.checked = true
+    contract.append(limits)
+  }
   review.onchange = () => {
     error.textContent = ''
     if (review.checked) {
@@ -495,16 +507,20 @@ function createGroup(ctx,initial='chat') {
       review.checked = false
       limits.remove()
     }
-    const chosen = lead.value
-    lead.replaceChildren(...order.map(id=>new Option(memberName(id),id)))
+    const chosen = lead.value || (original && review.checked ? 'user' : '')
+    role.textContent = mode==='review'?'初稿作者':'汇总者'
+    lead.replaceChildren(new Option('请选择'+role.textContent,''),...order.map(id=>new Option(memberName(id),id)))
     if (mode!=='review' && review.checked) lead.append(new Option('我来核对，无需模型汇总','user'))
     if ([...lead.options].some(o=>o.value===chosen)) lead.value = chosen
     const manual = lead.value==='user'
     leadOnlyLabel.hidden = mode!=='split' || manual
     leadOnly.disabled = order.length<3
     if (leadOnlyLabel.hidden || leadOnly.disabled || chosen!==lead.value) leadOnly.checked = false
-    role.textContent = mode==='review'?'初稿作者':'汇总者'
-    roleNote.textContent = mode==='review' ? '独立审阅 · '+order.filter(id=>id!==lead.value).map(memberName).join('、')
+    submit.disabled = enabled && !lead.value
+    capability.textContent = textOnlyNotice(ctx.engines,order.map(id=>ctx.people.get(id).model))
+    capability.hidden = !capability.textContent
+    roleNote.textContent = !lead.value ? '请指定'+role.textContent+'，选择成员的先后顺序不决定分工。'
+      : mode==='review' ? '独立审阅 · '+order.filter(id=>id!==lead.value).map(memberName).join('、')
       : manual ? '每人各交一份结果，由你对照验收。不会额外派发汇总任务。'
       : mode==='split' && leadOnly.disabled ? '至少需要另外两位成员，汇总者才可以只做汇总。'
         : leadOnly.checked ? '其他成员各提交一份结果，由汇总者合并。' : '每人先交一份结果，再由汇总者合并。'
@@ -554,7 +570,11 @@ function createGroup(ctx,initial='chat') {
     error.textContent = ''
   }
   for (const [key,[name,detail]] of Object.entries(modes)) {
-    const option = button('hv-mode',()=>{mode=key;update()},icon(key),node('span','',node('b','',name),node('small','',detail)))
+    const option = button('hv-mode',()=>{
+      if (mode!==key) lead.value=''
+      mode=key
+      update()
+    },icon(key),node('span','',node('b','',name),node('small','',detail)))
     option.dataset.mode = key
     modeList.append(option)
   }
@@ -871,7 +891,7 @@ export function renderHive(root,{ data, act, openGroup, openAgent, connect, navi
     ctx.sampledAt = performance.now()
   }
   const events = hive.events.toSorted((a,b)=>b.at-a.at)
-  Object.assign(ctx,{ owner:data.owner,act,openGroup,openAgent,connect,navigate,hive:{...hive,events},
+  Object.assign(ctx,{ owner:data.owner,engines:data.engines,act,openGroup,openAgent,connect,navigate,hive:{...hive,events},
     people:new Map(hive.agents.map(a=>[a.id,a])),groups:new Map(hive.groups.map(g=>[g.id,g])) })
   const key = JSON.stringify([hive.devices.map(d=>[d.id,d.name,d.online,d.latency,d.editable,Math.floor(d.lastSeen/60000)]),
     hive.agents.map(a=>[a.id,a.name,a.status,a.device,a.model,a.avatar,a.activity?.tool,a.activity?.mode,a.activity?.group]),

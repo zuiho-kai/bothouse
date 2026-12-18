@@ -135,6 +135,12 @@ export function modelCost(state, names) {
   return part + '可能消耗账号额度或产生费用，具体以服务商为准。'
 }
 
+export function textOnlyNotice(engines, names) {
+  const textOnly = (engines?.models ?? []).filter(m => names.includes(m.name) &&
+    (m.local || m.provider === 'chat' || engines.providers?.some(p => p.id === m.provider)))
+  return textOnly.length ? textOnly.map(m => m.name).join('、') + ' 仅返回文本，无法操作本机文件或运行测试。' : ''
+}
+
 export function assignment(state, role, done, initial = {}) {
   const ids = new Map()
   const tasks = new Map()
@@ -204,16 +210,14 @@ export function assignment(state, role, done, initial = {}) {
   }
   function preview() {
     const k = kindField.value
-    const calls = k === 'group' ? [...assigned().map(([name]) => name), lead.value]
+    const members = k==='group' ? assigned().map(([name])=>name) : []
+    const calls = k === 'group' ? [...members, lead.value].filter(Boolean)
       : k === 'model' ? checked().map(name => device.value === 'local' ? name : device.value + '/' + name) : []
-    // Presets report a protocol, user connections report their API provider.
-    const textOnly = (state.engines?.models ?? []).filter(m => calls.includes(m.name) &&
-      (m.local || m.provider === 'chat' || state.engines.providers?.some(p => p.id === m.provider)))
-    capability.textContent = textOnly.length ? textOnly.map(m => m.name).join('、') + ' 仅返回文本，无法操作本机文件或运行测试。' : ''
-    capability.hidden = !textOnly.length
+    capability.textContent = textOnlyNotice(state.engines,calls)
+    capability.hidden = !capability.textContent
     price.textContent = modelCost(state, calls)
     price.hidden = !calls.length
-    $('#confirm').disabled = !k
+    $('#confirm').disabled = !k || k==='group' && (!lead.value || members.length<2 || members.length>4)
     $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + calls.length + ' 次调用' : '开始执行'
   }
   duties.oninput = preview
@@ -230,14 +234,13 @@ export function assignment(state, role, done, initial = {}) {
     if (kinds.some(([id]) => id === initial.kind)) kindField.value = initial.kind
     options(action, d.actions.map(a => [a,a]))
     if (d.actions.includes(initial.action)) action.value = initial.action
-    options(lead, state.chatModels.map(m => [m,m]))
+    options(lead, [['','请选择汇总者'],...state.chatModels.map(m => [m,m])])
     tasks.clear()
-    duties.replaceChildren(...state.chatModels.map((m, i) => {
+    duties.replaceChildren(...state.chatModels.map(m => {
       const label = el('label', m + ' 的分工')
       const input = el('input')
       input.maxLength = 250
-      input.value = ['提出可执行方案和取舍','独立核对约束，查找反例与验证办法'][i] || ''
-      input.placeholder = '留空跳过'
+      input.placeholder = '填写职责，留空跳过'
       tasks.set(m, input)
       label.append(input)
       return label

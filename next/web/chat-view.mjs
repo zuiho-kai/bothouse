@@ -86,8 +86,11 @@ function messageBody(message, context) {
     const question = context.state.messages.find(m=>m.id===questionId && m.role===message.role && m.from==='user')
     if (mode==='no-model' || !context.state.chatModels.length)
       actions.append(action('layers','模型与设备',()=>context.navigate('engines')))
-    else if (question)
+    else if (question) {
       actions.append(action('laptop','选择执行设备',()=>context.createTask('model',undefined,question.text)))
+      if (context.state.chatModels.length>1) actions.append(action('hive','用原话分工',()=>context.splitWork(question.text)))
+      if (message.channel!=='web') actions.append(el('small','从这里新建的工作只回到客户端。'))
+    }
     if (question) actions.append(action('edit','放回输入框',()=>context.openChat(message.role,question.text)))
     body.append(text,actions)
     return body
@@ -156,8 +159,10 @@ function messageBody(message, context) {
     const prompt = context.state.messages.find(m=>m.id===message.chatOnly && m.role===message.role && m.from==='user')
     const note = el('div',undefined,'resume-chat')
     note.append(el('small','对话回复 · 本轮未派工'))
-    if (message.channel==='web' && prompt) note.append(action('laptop','改为后台任务',()=>
-      context.createTask('model',undefined,prompt.text)))
+    if (message.channel==='web' && prompt) {
+      note.append(action('laptop','改为后台任务',()=>context.createTask('model',undefined,prompt.text)))
+      if (context.state.chatModels.length>1) note.append(action('hive','用原话分工',()=>context.splitWork(prompt.text)))
+    }
     body.append(note)
   }
   if (message.group) body.append(action('hive','打开协作群',()=>context.navigate('group',message.group),'citation'))

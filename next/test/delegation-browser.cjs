@@ -10,16 +10,18 @@ const button = (root,name) => root.getByRole('button',{name,exact:true})
 const goal = 'Sort X9 and X1 in ascending order.'
 const draft = '不用发送这条草稿。'
 
-async function setup(t) {
+async function setup(t,second=false) {
   const { start } = await import('../start.mjs')
   const onebot = { url:'http://127.0.0.1:3000', inboundToken:crypto.randomUUID(),
     bindings:{101:{owner:'me',role:'claude'}} }
   const me = { models:{test:{type:'chat',supportsTools:true}}, defaultModel:'test' }
+  if (second) me.models.other={type:'chat'}
   const calls = [], executed = [], sent = []
   const house = await start({
     port:0, config:{life:false, users:{me}, im:{onebot}},
     generate(_,input) {
       calls.push(input.text)
+      if (second) return {tool:'propose_work',args:{mode:'review',lead:'test',assignments:[{model:'test'}],criteria:'1'}}
       if (input.text==='example') return '仅提议，未派出。/确认 12345678 或 /放弃 12345678'
       return { tool:'propose_work', args:{mode:'single',lead:'test'} }
     },
@@ -113,6 +115,40 @@ test('the client can read an IM proposal but only the original private chat can 
   assert.equal(await button(replies,'确认派出').count(),0)
   assert.equal(await button(replies,'放弃').count(),0)
   assert.deepEqual((await state()).jobs,[])
+})
+
+test('a rejected plan can be split manually from the original message without a second intake call',async t=>{
+  const {page,url,editor,replies,state,send,executed,calls}=await setup(t,true)
+  await page.setViewportSize({width:360,height:740})
+  await page.goto(url+'/#chat/claude')
+  const brief='两人各交一份。\n  A  核对单号；B  核对总数。'
+  await send(brief)
+  assert.match(await replies.last().innerText(),/未派工/)
+  await editor.fill(draft)
+  const manual=button(replies.last(),'用原话分工')
+  assert.ok(await manual.isVisible())
+  await manual.click()
+  const dialog=page.getByRole('dialog',{name:'新建协作群'})
+  assert.equal(await dialog.getByLabel('工作目标').inputValue(),brief)
+  assert.ok(await dialog.getByLabel('按目标验收').isChecked())
+  await dialog.getByRole('button',{name:/other/}).click()
+  await dialog.getByRole('button',{name:/test/}).click()
+  assert.equal(await dialog.getByLabel('汇总者').inputValue(),'user')
+  await dialog.getByText(/test、other 仅返回文本/).waitFor()
+  assert.equal(await dialog.getByLabel('最多执行次数').inputValue(),'2')
+  await dialog.getByLabel(/test 的职责/).fill('核对单号')
+  await dialog.getByLabel(/other 的职责/).fill('核对总数')
+  await dialog.getByLabel('验收标准').fill('与原始订单一致')
+  assert.equal((await state()).hive.groups.length,0)
+  assert.deepEqual(executed,[])
+  await button(dialog,'创建并开始').click()
+  await page.getByRole('button',{name:/目标验收.*待验收/}).waitFor()
+  assert.equal(executed.length,2)
+  assert.deepEqual(calls,[brief])
+  await page.goBack()
+  await page.goBack()
+  await editor.waitFor()
+  assert.equal(await editor.inputValue(),draft)
 })
 
 test('a missed request can go to the existing task form without copying a model answer or submitting twice',async t=>{
