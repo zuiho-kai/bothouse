@@ -58,12 +58,19 @@ async function latestRelease(get, project) {
   }
   const release = await get(github, 'https://api.github.com/repos/' + repo + '/releases/latest')
   const tag = release.tag_name
-  if (typeof tag !== 'string' || !tag || !Number.isFinite(Date.parse(release.published_at)) || release.draft || release.prerelease)
+  if (typeof tag !== 'string' || !tag.trim() || release.draft ||
+      typeof release.published_at !== 'string' || !Number.isFinite(Date.parse(release.published_at)))
     throw invalid(github)
+  // Latest can carry a prerelease tag even when GitHub's flag is false.
+  // Ignore SemVer build metadata and match markers such as -alpha.1 or 3.1rc2.
+  const prerelease = release.prerelease === true ||
+    /(?:^|[\d._/-])(?:alpha|beta|rc|pre(?:view|release)?|nightly|canary|snapshot|dev)(?=$|[\d._/-])/i.test(tag.split('+', 1)[0])
   return [{
     url: 'https://github.com/' + repo + '/releases/tag/' + encodeURIComponent(tag),
-    title: repo + ' · GitHub Releases', publishedAt: release.published_at,
-    text: repo + ' 在 GitHub 上标记的最新发布为 ' + tag + '，发布于 ' + release.published_at + '。',
+    title: repo + ' · GitHub Releases' + (prerelease ? ' · 预发布' : ''), publishedAt: release.published_at,
+    text: repo + ' 在 GitHub 上标记的最新发布为 ' + tag + (prerelease ? '（预发布）' : '') +
+      '，发布于 ' + release.published_at + '。' +
+      (prerelease ? '该版本不能作为稳定版推荐。仅凭 GitHub 的 Latest 标记无法确认长期支持版（LTS）。' : ''),
   }]
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createLookup } from '../knowledge/lookup.mjs'
+import { citations, createLookup } from '../knowledge/lookup.mjs'
 import { createPublicSearch, publicSearchInfo } from '../knowledge/public.mjs'
 
 function mock(...responses) {
@@ -52,7 +52,7 @@ test('GitHub uses the named repository or an exact project name, never the first
   assert.equal(item.url, 'https://github.com/nodejs/node/releases/tag/v3.1-alpha')
   assert.equal(item.publishedAt, release.published_at)
   assert.match(item.text, /nodejs\/node.*v3.1-alpha/)
-  assert.doesNotMatch(item.text, /稳定版/)
+  assert.match(item.text, /预发布.*不能作为稳定版推荐/)
   assert.match((await search('vLLM 最新版本是多少？'))[0].title, /vllm-project\/vllm/)
   assert.match((await search('Tool 最新发布'))[0].title, /sample\/tool/)
   await assert.rejects(search('Latest version of Example'), /同名公开仓库/)
@@ -61,6 +61,49 @@ test('GitHub uses the named repository or an exact project name, never the first
     '/search/repositories', '/repos/sample/tool/releases/latest', '/search/repositories',
   ])
   assert.equal(requests[2].url.searchParams.get('q'), 'Tool in:name')
+})
+
+test('a Node.js alpha marked Latest stays a cited prerelease in everyday and manual lookups', async () => {
+  const release = { tag_name: 'v27.0.0-alpha.0.4.0', published_at: '2026-12-01T04:30:00Z', prerelease: false }
+  const questions = ['Node.js 有新版本吗？', '请问 Node.js 最新版本是多少？', '/搜索 nodejs/node 最新版本']
+  const { requests, search } = mock(...questions.map(() => release))
+  const lookup = createLookup({ search: { publicAuto: true } }, undefined, { publicSearch: (_, ...args) => search(...args) })
+  for (const question of questions) {
+    const { items } = await lookup(question)
+    assert.equal(items.length, 1)
+    assert.equal(items[0].publishedAt, release.published_at)
+    assert.equal(items[0].url, 'https://github.com/nodejs/node/releases/tag/' + release.tag_name)
+    assert.match(citations(items), /nodejs\/node · GitHub Releases.*预发布/)
+    assert.match(items[0].text, /预发布.*不能作为稳定版推荐.*无法确认.*LTS/)
+    assert.deepEqual(items[0].text.match(/v\d+\.\d+\.\d+[\w.-]*/g), [release.tag_name])
+  }
+  assert.deepEqual(requests.map(r => r.url.pathname), questions.map(() => '/repos/nodejs/node/releases/latest'))
+})
+
+test('release markers and the GitHub flag warn without reclassifying ordinary tags as LTS', async () => {
+  const published_at = '2026-12-01T04:30:00Z'
+  for (const tag_name of ['v3.1-beta2', 'v3.1-RC.1', 'v3.1rc2', 'v3.1-pre', 'v3.1-preview.2', 'v3.1-nightly']) {
+    const [item] = await mock({ tag_name, published_at }).search('sample/tool')
+    assert.match(item.text, /预发布.*不能作为稳定版推荐/, tag_name)
+    assert.ok(item.text.includes(tag_name))
+  }
+  const [flagged] = await mock({ tag_name: 'candidate/3.1', published_at, prerelease: true }).search('sample/tool')
+  assert.equal(flagged.url, 'https://github.com/sample/tool/releases/tag/candidate%2F3.1')
+  assert.match(flagged.text, /预发布.*不能作为稳定版推荐/)
+  for (const tag_name of ['v3.1.0', 'v3.1.0+build.rc1', 'v3.1.0-precision']) {
+    const [item] = await mock({ tag_name, published_at, prerelease: false }).search('sample/tool')
+    assert.equal(item.title, 'sample/tool · GitHub Releases')
+    assert.equal(item.text, 'sample/tool 在 GitHub 上标记的最新发布为 ' + tag_name + '，发布于 ' + published_at + '。')
+  }
+})
+
+test('missing or unpublished release evidence never produces a guessed version', async () => {
+  const record = { tag_name: 'v3.1.0', published_at: '2026-12-01T04:30:00Z' }
+  for (const patch of [{ tag_name: ' ' }, { published_at: null }, { published_at: 1 }, { draft: true }]) {
+    const { requests, search } = mock({ ...record, ...patch })
+    await assert.rejects(search('Node.js 最新版本是多少？'), /GitHub 返回的数据不完整.*无法核实/)
+    assert.equal(requests.length, 1)
+  }
 })
 
 test('city weather includes provider times, coordinates and units, and preserves zero values', async () => {
