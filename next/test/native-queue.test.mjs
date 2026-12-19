@@ -188,6 +188,11 @@ test('a review stays reachable when frequent cron runs fill the recent list', ()
   assert.equal(rows.length,10)
   assert.equal(rows.at(-1).result,'周五见')
   assert.ok(rows.every((job,i)=>!i || rows[i-1].updatedAt > job.updatedAt))
+  const reviewed = call(action('verdict',task,{status:'accepted',text:'核对了日历'}))
+  assert.equal(reviewed.ok,true)
+  const after = call({op:'list',project,limit:10})
+  assert.equal(after.rows.length,10)
+  assert.equal(after.rows.find(j=>j.id===task.id)?.verdict?.note,'核对了日历')
 })
 
 test('a child restart within the same native process retains execution ownership and the pending acknowledgement', () => {

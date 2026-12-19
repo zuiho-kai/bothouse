@@ -42,19 +42,23 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='running') running`)
   const progress = db.prepare(`SELECT id FROM work_jobs WHERE owner=? AND role=? AND kind='model'
     ORDER BY updatedAt DESC,rowid DESC LIMIT 10`)
-  // Frequent scheduled runs must not displace an outstanding review.
+  // Frequent scheduled runs must not displace pending reviews or the
+  // decisions the reviewer just submitted. Keep the overall list bounded.
   const recent = db.prepare(`
-    WITH pending AS (
+    WITH priority AS (
       SELECT j.id,j.updatedAt,j.rowid AS seq FROM work_jobs j LEFT JOIN work_verdicts v USING(owner,id,revision)
-      WHERE j.owner=$project AND j.kind='model' AND j.status IN ('queued','running','done') AND v.verdict IS NULL
-      ORDER BY j.updatedAt DESC,j.rowid DESC LIMIT $limit
+      WHERE j.owner=$project AND j.kind='model' AND j.status IN ('queued','running','done')
+        AND (v.verdict IS NULL OR v.rowid IN (
+          SELECT rowid FROM work_verdicts WHERE owner=$project ORDER BY rowid DESC LIMIT 5
+        ))
+      ORDER BY v.verdict IS NULL DESC,v.rowid DESC,j.updatedAt DESC,j.rowid DESC LIMIT $limit
     ), latest AS (
       SELECT id,updatedAt,rowid AS seq FROM work_jobs WHERE owner=$project
       ORDER BY updatedAt DESC,rowid DESC LIMIT $limit
     )
     SELECT id FROM (
-      SELECT * FROM pending
-      UNION ALL SELECT * FROM latest WHERE id NOT IN (SELECT id FROM pending)
+      SELECT * FROM priority
+      UNION ALL SELECT * FROM latest WHERE id NOT IN (SELECT id FROM priority)
       LIMIT $limit
     ) ORDER BY updatedAt DESC,seq DESC`)
 
