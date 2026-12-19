@@ -11,7 +11,9 @@ const button = (root,name) => root.getByRole('button',{ name, exact:typeof name=
 async function open(t,mode,width=1280,report) {
   const { start } = await import('../start.mjs')
   const runs = []
-  const house = await start({ port:0, config:{ life:false, users:{ me:{ models:{ Ana:{}, Bo:{}, Cy:{} } } } },
+  // A new receipt can arrive in the same millisecond as a limit increase.
+  const now = Date.now()
+  const house = await start({ port:0, now:()=>now, config:{ life:false, users:{ me:{ models:{ Ana:{}, Bo:{}, Cy:{} } } } },
     async execute(job,_config,_signal,_activity,onUsage) {
       runs.push(job)
       const index = runs.length

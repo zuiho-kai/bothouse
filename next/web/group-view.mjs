@@ -195,8 +195,8 @@ function createView(root, groupId) {
     const error = dialog.querySelector('.g-error')
     if (error) error.textContent = ''
     try {
-      const updated = await context.act({ id: groupId, requestId: crypto.randomUUID(), ...payload })
-      if (updated && updated.updatedAt >= group.updatedAt) update(context, updated)
+      // act refreshes the group before returning. Its POST response may predate a receipt.
+      await context.act({ id: groupId, requestId: crypto.randomUUID(), ...payload })
       return true
     } catch (err) {
       if (dialog.open && error) error.textContent = err.message
