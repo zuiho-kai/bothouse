@@ -147,6 +147,44 @@ func TestQuotaScope_UnknownStampIsNotCached(t *testing.T) {
 	}
 }
 
+func TestCachedQuotaScopeDoesNotProbeAndFollowsConfirmedLogin(t *testing.T) {
+	quotaFixture(t)
+	credentialStamp = func(string) int64 { return 0 }
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	a := &Agent{activeIdx: -1}
+	status := authStatus{LoggedIn: true, Email: "a@example.com", OrgID: "org-a"}
+	queries := 0
+	readAuthStatus = func([]string, string) (authStatus, error) {
+		queries++
+		return status, nil
+	}
+	if account, _ := a.CachedQuotaScope("opus"); account != "unknown" || queries != 0 {
+		t.Fatalf("cold lookup: account %q, queries %d", account, queries)
+	}
+	first, _ := a.QuotaScope("sonnet")
+	for range 30 {
+		if account, group := a.CachedQuotaScope("opus"); account != first || group != "model:opus" {
+			t.Fatalf("snapshot: account %q, group %q", account, group)
+		}
+	}
+	if queries != 1 {
+		t.Fatalf("idle lookups ran %d queries, want 1 total", queries)
+	}
+	status.Email = "b@example.com"
+	a.RefreshQuotaAccount()
+	if account, _ := a.CachedQuotaScope("opus"); account == first || account == "unknown" || queries != 2 {
+		t.Fatalf("after refresh: account %q, queries %d", account, queries)
+	}
+	status.LoggedIn = false
+	if account, _ := a.QuotaScope("opus"); account != "unknown" {
+		t.Fatalf("active scope retained logged-out account %q", account)
+	}
+	if account, _ := a.CachedQuotaScope("opus"); account != "unknown" || queries != 3 {
+		t.Fatalf("after logout: account %q, queries %d", account, queries)
+	}
+}
+
 // TestQuotaScope_AuthQueryFailureDoesNotFabricateIdentity keeps a failed query
 // conservative: it must not mint a new bucket that would bypass a cooldown.
 func TestQuotaScope_AuthQueryFailureDoesNotFabricateIdentity(t *testing.T) {
@@ -169,6 +207,66 @@ func TestQuotaScope_AuthQueryFailureDoesNotFabricateIdentity(t *testing.T) {
 	loggedOut, _ := a.QuotaScope("")
 	if loggedOut != failed {
 		t.Fatal("logged-out state was treated as a distinct account")
+	}
+}
+
+func TestQuotaExternalLoginChangeInvalidatesSnapshot(t *testing.T) {
+	quotaFixture(t)
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	agent := &Agent{activeIdx: -1}
+	status := authStatus{LoggedIn: true, Email: "first@example.invalid", OrgID: "team"}
+	queries := 0
+	readAuthStatus = func([]string, string) (authStatus, error) {
+		queries++
+		return status, nil
+	}
+	first, _ := agent.QuotaScope("")
+	profile := filepath.Join(root, ".claude.json")
+	if err := os.WriteFile(profile, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status.Email = "second@example.invalid"
+	if account, _ := agent.CachedQuotaScope(""); account != "unknown" || queries != 1 {
+		t.Fatalf("external switch: account=%s queries=%d", account, queries)
+	}
+	if second, _ := agent.QuotaScope(""); second == first || second == "unknown" || queries != 2 {
+		t.Fatalf("new account=%s queries=%d", second, queries)
+	}
+	status.LoggedIn = false
+	if err := os.Rename(profile, profile+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if account, _ := agent.CachedQuotaScope(""); account != "unknown" || queries != 2 {
+		t.Fatalf("external logout: account=%s queries=%d", account, queries)
+	}
+	if account, _ := agent.QuotaScope(""); account != "unknown" || queries != 3 {
+		t.Fatalf("admission after logout: account=%s queries=%d", account, queries)
+	}
+}
+
+func TestQuotaScope_WizardLoginRefreshesOnlyMatchingDirectory(t *testing.T) {
+	quotaFixture(t)
+	loginDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", loginDir)
+	queries := 0
+	readAuthStatus = func(_ []string, dir string) (authStatus, error) {
+		queries++
+		if dir != loginDir {
+			t.Errorf("queried directory %q, want %q", dir, loginDir)
+		}
+		return authStatus{LoggedIn: true, Email: "a@example.com", OrgID: "org-a"}, nil
+	}
+	other := &Agent{activeIdx: -1, accountHome: t.TempDir()}
+	if other.RefreshQuotaAccountAfterLogin() || queries != 0 {
+		t.Fatalf("wizard login refreshed a different account: %d queries", queries)
+	}
+	matching := &Agent{activeIdx: -1}
+	if !matching.RefreshQuotaAccountAfterLogin() {
+		t.Fatal("wizard login did not refresh the matching account")
+	}
+	if account, _ := matching.CachedQuotaScope(""); account == "unknown" || queries != 1 {
+		t.Fatalf("after wizard login: account %q, queries %d", account, queries)
 	}
 }
 

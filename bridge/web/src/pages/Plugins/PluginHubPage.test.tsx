@@ -134,6 +134,8 @@ describe('桌宠一键开启（#3091）', () => {
     const advanced = find('advanced-section');
     expect(advanced.tagName).toBe('DETAILS');
     expect(advanced.hasAttribute('open')).toBe(false);
+    expect(find('unified-simulator').tagName).toBe('DETAILS');
+    expect(find('role-plugin-config-section').tagName).toBe('DETAILS');
     expect(advanced.querySelector('[data-testid="role-config-table"]')).not.toBeNull();
     expect(advanced.querySelector('[data-testid="unified-simulator"]')).not.toBeNull();
     expect(advanced.querySelector('[data-testid="pet-showcase-viewport"]')).not.toBeNull();
@@ -196,6 +198,7 @@ describe('plugin page backend integration', () => {
     await render();
     expect(fetchShowcasePack).not.toHaveBeenCalled();
     expect(find('showcase-pack-dsh1').textContent).toContain('个人非商用');
+    expect(find('showcase-pack-dsh1').querySelector('details')?.open).toBe(false);
     vi.mocked(listInstalledPetPacks).mockResolvedValue({ ...packs,
       installed: [...packs.installed, { ...packs.installed[0], id: 'dsh1', name: '作者鲸鱼' }],
       showcase: [{ ...showcase[0], installed: true }] });
@@ -330,11 +333,24 @@ describe('plugin page backend integration', () => {
       role: { ...bridge, status: 'working', busy_count: 1, sessions: [{ session_key: 'room2', status: 'working', busy: true }] } }));
     expect(find('busy-badge-bridge:deep').textContent).toContain('1 处在忙');
   });
+  it('resubscribes when the browser closes the stream for good, so the reconnect banner can clear', async () => {
+    vi.useFakeTimers();
+    try {
+      await render();
+      const calls = vi.mocked(subscribeRoleEvents).mock.calls.length;
+      await act(async () => handlers.error(true));
+      expect(container.textContent).toContain('当前显示最后已知状态');
+      await act(async () => { vi.advanceTimersByTime(5000); });
+      expect(vi.mocked(subscribeRoleEvents).mock.calls.length).toBe(calls + 1);
+      await act(async () => handlers.snapshot({ roles: [{ ...bridge, status: 'idle', busy_count: 0, sessions: [] }], time, dsh: { status: 'stopped' } }));
+      expect(find('roles-api-error-alert')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
   it('clears removed roles, old sessions and old speech on reconnect snapshot', async () => {
     await render();
     await act(async () => handlers.event({ type: 'speech', role_key: bridge.role_key, session_key: 'room1', status: 'idle', time, text: '真实发言', role: bridge }));
     expect(find('bubble-text-bridge:deep').textContent).toBe('真实发言');
-    await act(async () => handlers.error()); expect(container.textContent).toContain('当前显示最后已知状态');
+    await act(async () => handlers.error(false)); expect(container.textContent).toContain('当前显示最后已知状态');
     await act(async () => handlers.snapshot({ roles: [{ ...bridge, status: 'idle', busy_count: 0, sessions: [] }], time, dsh: { status: 'stopped' } }));
     expect(find('role-config-row-dsh:deep')).toBeNull(); expect(find('busy-badge-bridge:deep')).toBeNull();
     expect(find('bubble-text-bridge:deep').textContent).not.toContain('真实发言');

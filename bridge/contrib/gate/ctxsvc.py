@@ -1357,6 +1357,7 @@ def _maybe_rewrite(text, key, tq, need):
 
 
 def context(req):
+    _deadline.board_snapshot = {}
     _deadline.at = time.time() + CONTEXT_BUDGET
     _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     _deadline.blocks = {}  # 这轮各块耗时（毫秒），记进 push.jsonl 的 blk，查哪块拖慢（#2255）
@@ -1365,6 +1366,7 @@ def context(req):
     try:
         return _context(req)
     finally:
+        _deadline.board_snapshot = None
         _deadline.at = None
         _deadline.rr_ok = False
         _deadline.blocks = None
@@ -1436,6 +1438,22 @@ def _context(req):
     key = req.get("key") or ""
     if datadir and datadir.is_chat_denied(bot, key):
         return {"wiki": []}
+    if req.get("comparison_only") == "1":
+        if not key or req.get("trigger") != "user" or WIKI is None or ws_task(key) is not None:
+            return {}
+        try:
+            own = role_wiki(bot)
+            roots = [WIKI] + ([own] if own else [])
+            if not any((root / "bin" / "search.py").is_file() for root in roots):
+                return {}
+            progress = EXISTING.comparison_progress(req["text"], bot, key) if EXISTING and datadir else []
+            return {"memory_comparison": {
+                "source": "memory_runtime_v1", "every_turn": bool(PUSH_EVERY_TURN),
+                "profiles": _has_profiles(WIKI), "votes": MEMVOTE.is_file(),
+                "night": bool(FORUM_NIGHT), "ranking": bool(FORUM), "progress": progress,
+            }}
+        except Exception:
+            return {}
     who = lead.identity(bot) if lead else None
     pb = lead.playbook(bot) if lead else None  # 团队工作手册，谁回话都附（lead.playbook，#2255）
     dm = lead.dept_manager(bot, ws_task(key)) if lead else None  # 工作区里有活才有：部门经理做法
@@ -1513,9 +1531,10 @@ def _context(req):
     sfut = _search_start(wiki_search) if hits else None
     notices = []
     # 几毫秒就好的块先算（方案清单、任务板、身份段），按话搜的那块超时只丢它自己（#2255）
-    head = ([x for x in (who, pb, dm) if x] + _timed("caps", memory_caps, roots, own) + _timed("standing", standing_items, roots)
+    caps = _timed("caps", memory_caps, roots, own)
+    head = ([x for x in (who, pb, dm) if x] + caps + _timed("standing", standing_items, roots)
             + _timed("profile", profile_items, roots, req.get("sender"), bot) + _timed("corrected", corrected_items, bot, key)
-            + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key))
+            + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key, caps))
     dec = part["dec"] = _timed("decision", decision_items, text, key, notices)
     decided.set()
     found, mine = _search_wait(sfut, part) if sfut else ([], [])
@@ -1610,6 +1629,10 @@ def last_runs(root):
     return out
 
 
+def _has_profiles(root):
+    return bool(PROFILE and any((root / PROFILE).glob(PROFILE_PAGE.format(key="*"))))
+
+
 def memory_caps(roots, own):
     rows = []
     for root in roots:
@@ -1623,23 +1646,24 @@ def memory_caps(roots, own):
                     f"查：`{_search_cmd(root)}`")
     if not rows:
         return []
-    if PUSH_EVERY_TURN:
-        rows.append("- 每轮记忆推送：桥每轮按话题从 wiki 推相关页、定案和经验，只给标题和行尾 [#编号]，正文按页路径和行号读")
-    else:  # #2243（12-08 改）：只开场和用户换话题时推，别让角色以为每轮都会推、不用自己搜
-        rows.append("- 记忆推送：只在会话开场那一轮和用户换了话题那一轮按话题推相关页（标题和行尾 [#编号]），其余轮不推；"
-                    "上下文里没有的、用户提到以前的事，自己跑上面的查询命令，前 3 条命中直接带整节正文")
+    trigger = "每轮" if PUSH_EVERY_TURN else "只在会话开场或用户换话题时"
+    rows.append(f"- 记忆推送：聊天中{trigger}，按当前话题给助手选资料。不能据此认定新内容发布时会实时分发给用户。"
+                "操作提示：相关页、定案和经验只给标题和行尾 [#编号]，正文按页路径和行号读。缺少上文时由助手另行执行查询命令，前 3 条命中带整节正文")
+    if _has_profiles(roots[0]):
+        rows.append("- 懂你画像：每人一页，夜里从本人原话重写。按发言人选其已有画像给助手参考，同一会话同一版只推一次。"
+                    f"操作提示：画像路径 {_shown(PROFILE, roots[0])}/{PROFILE_PAGE.format(key='<平台>-<账号 id>')}")
     if MEMVOTE.exists():
-        night = "；每天 05:30 夜间结算：看引用那轮用户下一句是不是纠正，记成败" if FORUM_NIGHT else ""
-        rows.append(f"- 记忆论坛：推送的定案、经验条行尾带 10 位编号，用到哪条就 `python3 {_shown(MEMVOTE, Path('/'))} +编号` 记引用（页面和卡片的 8 位编号是取正文用的，不投）{night}；"
-                    "按 Reddit best 排序，低分条折叠沉底、不删" + ("" if FORUM else "（排序模块没装，这项未生效）"))
-    if PROFILE and any((roots[0] / PROFILE).glob(PROFILE_PAGE.format(key="*"))):
-        rows.append(f"- 懂你画像：每人一页（{_shown(PROFILE, roots[0])}/{PROFILE_PAGE.format(key='<平台>-<账号 id>')}），"
-                    "夜里从各人原话重写；谁发这条消息就推谁那页，一个会话推一次")
+        night = "已配置每天 05:30 夜间结算" if FORUM_NIGHT else "夜间结算启用未核实"
+        rows.append(f"- 记忆论坛反馈：按引用后用户下一句是否纠正，给被引用的记忆计分。角色自报只记引用，不算赞。{night}。"
+                    f"操作提示：推送的定案、经验条行尾带 10 位编号，用到哪条就 `python3 {_shown(MEMVOTE, Path('/'))} +编号` 记引用（页面和卡片的 8 位编号是取正文用的，不投）")
+    if FORUM:
+        rows.append("- 记忆论坛排序：记忆得分影响后续排序（Reddit best），低分记忆折叠沉底、不删。")
+    elif MEMVOTE.exists():
+        rows.append("- 记忆论坛排序：当前进程未加载排序模块，其他环境的排序情况未知。")
     body = "\n".join(rows)
     tag = hashlib.sha1(body.encode()).hexdigest()[:6]
     return [{"path": f"【记忆能力 {tag}】", "desc": (
-        "这套系统开着下面这些记忆功能。有人问 llm wiki、记忆论坛、长期记忆开没开，按这里答「开了，测试中」，"
-        "说清是什么，需要时现场跑查询命令给他看；不说没有。没列出的才是没开。\n" + body)}]
+        "以下是本方当前能查到的记忆功能。按每项的实现、启用和实测证据回答，需要时现场查询。未列出的状态待核实。\n" + body)}]
 
 
 # ---- 已定的方向和做法（llm-wiki 页的「关键事实」「决策与踩坑」两段）----
@@ -1744,7 +1768,8 @@ def decision_items(text, key="", notices=None):
     """开工那一轮按话题附一块定案（is_start）；同一 key 累计过 DEC_KEY_CHARS 照发，往 notices 里放一条提醒（每次清零后只报一次）。
     path 带话题页的指纹：同一话题一个会话只推一次（gate.go turnContext）。"""
     try:
-        if not is_start(text):
+        if not is_start(text) and not (exp_is_user(text) and getattr(EXISTING, "needs_inventory", None)
+                                       and EXISTING.needs_inventory(query(text)) and ws_task(key) is None):
             return []
         if _handoff_named(query(text)):
             _dec_used[key] = 0
@@ -2054,17 +2079,29 @@ def _existing_mod():
     return None
 
 
-def proposal_items(text, bot="", key=""):
-    """回话的角色在聊天频道、用户这句在要方案或要加/改机制（#1436，#2255 起不看谁当主，用户 11-11「对我们整个系统这个边界能力……不清晰」）：
-    附「手里现成的」——系统自带能力和做过的同类活（_existing.proposal_listing），平时不附；工作区里不附（开工时交接已带）。
+def proposal_items(text, bot="", key="", caps=()):
+    """聊天中比较、提方案或派工时附现有能力和同类活。工作区只在正式开工时按交接目标匹配。
     每行一个编号，同一会话推过的行 PUSH_GAP 轮内不重推；不算 wiki 命中条数。"""
-    if EXISTING is None or not exp_is_user(text) or ws_task(key) is not None:
+    if EXISTING is None:
         return []
     if datadir and datadir.is_chat_denied(bot, key):
         return []
     # 12-02 不再只给主角色：方案是谁回话谁写，lead.json 记了鲸鱼娘当主后橘从 11-22 起一直收不到这块（#2255 根因）
     try:
-        rows = EXISTING.proposal_listing(query(text), bot=bot, key=key)
+        if ws_task(key) is not None:
+            handoff = _kick_file(query(text))
+            if not handoff:
+                return []
+            goal = kickoff_query(text)
+            if not goal:
+                return []
+            rows = EXISTING.listing("", goal, str(handoff), bot=bot, key=key)
+        elif exp_is_user(text):
+            runtime = (line[2:].partition("操作提示：")[0].strip() for block in caps for line in block["desc"].splitlines()
+                       if line.startswith("- ") and "llm wiki" not in line)
+            rows = EXISTING.proposal_listing(query(text), bot=bot, key=key, runtime=runtime)
+        else:
+            return []
     except Exception:  # 清单出错只少这一块
         return []
     if not rows:
@@ -2073,13 +2110,22 @@ def proposal_items(text, bot="", key=""):
                      "rows": [{"id": "txt:" + hashlib.sha1(r.encode()).hexdigest()[:16], "text": r, "group": ""} for r in rows[1:]]})]
 
 
+def _board_snapshot():
+    cache = getattr(_deadline, 'board_snapshot', None)
+    if cache is None:
+        return board.items()
+    if 'items' not in cache:
+        cache['items'] = tuple(board.items())
+    return cache['items']
+
+
 def ws_task(key=""):
     """会话 key 所在频道是工作区、任务板上有绑在这里且没暂停的活 → 最早那件的编号，否则 None。"""
     chat = ":".join(str(key or "").split(":", 2)[:2])
     if board is None or ":" not in chat or not board._path("board.jsonl").exists():
         return None
     try:
-        ids = [i["id"] for i in board.items() if i.get("ws") == chat and not i.get("paused") and not i.get("backlog")]
+        ids = [i["id"] for i in _board_snapshot() if i.get("ws") == chat and not i.get("paused") and not i.get("backlog")]
     except Exception:  # 板子读坏了不挡推页
         return None
     return min(ids) if ids else None
@@ -2093,7 +2139,7 @@ def board_items(key="", bot=""):
         return []
     try:
         iso = datadir.isolator() if datadir else None
-        its = [i for i in board.items() if not (iso and iso.is_item_denied(i, bot))]
+        its = [i for i in _board_snapshot() if not (iso and iso.is_item_denied(i, bot))]
     except Exception:  # 板子读坏了不挡推页
         return []
     shown = [i for i in its if board.visible_here(i, key, bot=bot, iso=iso) and not i.get("backlog")]  # 同 board list（#836）
@@ -2660,6 +2706,33 @@ def unused_blocks(now=None):
     return _usage_cache[1]
 
 
+def _snapshot_kind(item):
+    if 'rows' in item:
+        return None
+    for prefix, kind in (('【任务板 ', '任务板'), ('【主角色：', '主角色'), ('【主角色工作手册：', '主角色工作手册'),
+                         ('【工作区做法（', '工作区做法'), ('【常驻做法', '常驻做法'), ('【记忆能力', '记忆能力')):
+        if item['path'].startswith(prefix):
+            return kind
+    return None
+
+
+def _changed_snapshots(items, seen):
+    groups = collections.defaultdict(list)
+    for item in items:
+        kind = _snapshot_kind(item)
+        if kind:
+            groups[kind].append((item['path'], item.get('doc', item['desc'])))
+    previous = seen.get('snapshots', {})
+    current = {kind: hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).digest()
+               for kind, values in groups.items()}
+    seen['snapshots'] = current
+    result = [item for item in items if not (kind := _snapshot_kind(item)) or current[kind] != previous.get(kind)]
+    for kind in previous:
+        if kind not in current:
+            result.append({'path': f'【{kind}已失效】', 'desc': '本轮未取得该项，请勿沿用旧内容。'})
+    return result
+
+
 def only_new(out, req, own_paths=(), task=None):
     """task：叫醒/开工轮的任务号（context 传）；给了就再按「频道 + 任务号」去重：TASK_PUSH_WINDOW 内这件活推过的行不再推。"""
     items = [as_doc(w) for w in out.get("wiki", [])]
@@ -2673,23 +2746,45 @@ def only_new(out, req, own_paths=(), task=None):
     keep = []
     with _pushed_lock:
         seen = _pushed.get(k)
-        if seen is None:
+        managed = req.get('delivery') in ('full', 'delta')
+        if seen is None or req.get('delivery') == 'full':
             seen = _pushed[k] = {}  # 条目编号 → 上次推的轮次；"#" 记本会话轮次；"doc:<名>" → 上次推的那块的行编号
             while len(_pushed) > PUSHED_KEEP:
                 _pushed.popitem(last=False)
         _pushed.move_to_end(k)
         n = seen["#"] = seen.get("#", 0) + 1
         now = time.time()
-        tk = (k[0], "", f"task:{task}") if task is not None else None
+        tk = (k[0], "", f"task:{task}") if task is not None and not managed else None
         tseen = _pushed.setdefault(tk, {}) if tk else {}
         pending = set()
+        if managed:
+            sender = req.get('sender') or ''
+            profile = [item for item in items if item['path'].startswith(PROFILE_HEAD)]
+            items = [item for item in items if not item['path'].startswith(PROFILE_HEAD)]
+            identity = (sender, tuple(item['path'] for item in profile))
+            if identity != seen.get('profile') or req.get('private_delivery') == 'full':
+                if sender and profile:
+                    keep.extend(_plain(item) for item in profile)
+                elif seen.get('profile', ('', ()))[1]:
+                    keep.append({'path': '【个人资料已失效】', 'desc': '当前发送人没有可用资料，不沿用前一人的资料。'})
+                seen['profile'] = identity
+            items = _changed_snapshots(items, seen)
         for w in items:
+            if w.get('path') == '【手里现成的（提方案前）】' and w.get('rows'):
+                inventory = hashlib.sha256(w['desc'].encode()).hexdigest()
+                if inventory != seen.get('inventory'):
+                    seen['inventory'] = inventory
+                    keep.append(w)
+                    continue
+            if managed and (_snapshot_kind(w) or w['path'].endswith('已失效】')):
+                keep.append(_plain(w))
+                continue
             if "doc" in w:
                 dk, ck = "doc:" + w["name"], "cat:" + w["name"]
                 lines = [_line_id(x) for x in w["doc"].split("\n") if x.strip()]
                 before = seen.get(dk)
                 seen[dk] = lines
-                if before is None or n - seen.get(ck, n) >= PUSH_GAP:
+                if before is None or (not managed and n - seen.get(ck, n) >= PUSH_GAP):
                     seen[ck] = n
                     keep.append(_plain(w))
                 elif (d := _doc_diff(w, before)) is not None:
@@ -2701,7 +2796,7 @@ def only_new(out, req, own_paths=(), task=None):
             w = _rows_of(w)
             rows = []
             for r in w["rows"]:
-                if r["id"] not in pending and (seen.get(r["id"]) is None or n - seen[r["id"]] >= PUSH_GAP) \
+                if r["id"] not in pending and (seen.get(r["id"]) is None or not managed and n - seen[r["id"]] >= PUSH_GAP) \
                         and now - tseen.get(r["id"], 0) >= TASK_PUSH_WINDOW:
                     rows.append(r)
                     pending.add(r["id"])
@@ -2832,7 +2927,7 @@ def exp_task(key):
     """这个频道当前在做的那件活：本频道的、没暂停、不是测试活，取最近交出/绑定的一件。"""
     if board is None or not key:
         return None
-    its = [i for i in board.items() if board.in_chat(i, key) and not i.get("paused") and not i.get("backlog") and not i.get("probe")]
+    its = [i for i in _board_snapshot() if board.in_chat(i, key) and not i.get("paused") and not i.get("backlog") and not i.get("probe")]
     return max(its, key=lambda i: (i.get("bound") or "", i.get("id") or 0), default=None)
 
 

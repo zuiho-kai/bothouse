@@ -117,13 +117,40 @@ var errDSHWebNotRunning = errors.New("the channels page (dsh web) is not running
 
 const dshWebNotRunningMsg = "频道页（DSH）没有在运行：在电脑上打开 bothouse 面板（终端运行 bothouse web），到「团队与角色」页点「打开 DSH」。 / The channels page (DSH) is not running: open the bothouse panel (run bothouse web), then Open DSH on the Team & roles page."
 
-func dshProxyPage(w http.ResponseWriter, status int, msg string) {
+func dshProxyPage(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	// This notice also appears inside collab iframes. A link to / would load the
-	// management panel inside that frame and let its galaxy create another frame.
 	fmt.Fprintf(w, "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><p>%s</p>", html.EscapeString(msg))
+	// #3110: a page opened on its own (not in a frame) was a dead end with no way back. Frames keep the
+	// bare notice: a link to / would load the management panel inside that frame and let its galaxy
+	// create another frame. _top keeps even a frame without Fetch Metadata from nesting the panel.
+	if dshTopLevelPage(r) {
+		fmt.Fprint(w, `<p><a href="/" target="_top">回到 bothouse 面板 / Back to the bothouse panel</a></p>`)
+	}
+}
+
+// dshTopLevelPage: the browser is loading a whole page, not a frame or a script's request. Fetch Metadata
+// says so where the browser sends it; a page on a plain-HTTP address other than localhost (the panel
+// reached through a proxy or over the LAN, #3110) is not a secure context and gets no Sec-Fetch-* at
+// all, so there a GET that asks for HTML counts.
+func dshTopLevelPage(r *http.Request) bool {
+	if dest := r.Header.Get("Sec-Fetch-Dest"); dest != "" {
+		return dest == "document"
+	}
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// setDSHCookie hands the browser the /dsh/-only cookie that stands for the panel token.
+func (m *ManagementServer) setDSHCookie(w http.ResponseWriter, r *http.Request) {
+	if m.token == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: dshProxyCookie, Value: m.dshPanelCookieValue(), Path: dshProxyPrefix + "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
+	})
 }
 
 // dshSameOrigin stands in for DSH's own Origin fence, which the proxy defeats by stripping Origin
@@ -183,7 +210,7 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 		// browser has no /dsh/ cookie here (it is only set by the ?token= hop), so send it to the
 		// panel's sign-in with next=<this page>; the panel then makes that hop with its own token
 		// and lands back on the page. Frames keep the notice, since the panel must not load inside them.
-		if r.Header.Get("Sec-Fetch-Dest") == "document" {
+		if dshTopLevelPage(r) {
 			// A token that just failed must not travel on in next=.
 			next := *r.URL
 			if q := next.Query(); q.Has("token") {
@@ -194,22 +221,17 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 			http.Redirect(w, r, "/login?next="+url.QueryEscape(next.RequestURI()), http.StatusSeeOther)
 			return
 		}
-		dshProxyPage(w, http.StatusUnauthorized, "未登录：请先登录 bothouse 面板，再从面板打开频道页。 / Sign in to the bothouse panel first, then open the channels page from it.")
+		dshProxyPage(w, r, http.StatusUnauthorized, "未登录：请先登录 bothouse 面板，再从面板打开频道页。 / Sign in to the bothouse panel first, then open the channels page from it.")
 		return
 	}
 	if !dshSameOrigin(r) {
-		dshProxyPage(w, http.StatusForbidden, "跨站请求被拒绝。 / Cross-site request refused.")
+		dshProxyPage(w, r, http.StatusForbidden, "跨站请求被拒绝。 / Cross-site request refused.")
 		return
 	}
 	q := r.URL.Query()
 	if q.Has("token") {
 		q.Del("token")
-		if m.token != "" {
-			http.SetCookie(w, &http.Cookie{
-				Name: dshProxyCookie, Value: m.dshPanelCookieValue(), Path: dshProxyPrefix + "/",
-				HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
-			})
-		}
+		m.setDSHCookie(w, r)
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			u := *r.URL
 			u.RawQuery = q.Encode()
@@ -245,7 +267,7 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 		if !errors.Is(err, errDSHWebNotRunning) {
 			msg = err.Error()
 		}
-		dshProxyPage(w, http.StatusServiceUnavailable, msg)
+		dshProxyPage(w, r, http.StatusServiceUnavailable, msg)
 		return
 	}
 	p := m.dshProxyHandler()
@@ -285,10 +307,10 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if errors.Is(err, errDSHWebNotRunning) {
-				dshProxyPage(w, http.StatusServiceUnavailable, dshWebNotRunningMsg)
+				dshProxyPage(w, r, http.StatusServiceUnavailable, dshWebNotRunningMsg)
 				return
 			}
-			dshProxyPage(w, http.StatusBadGateway, fmt.Sprintf("连不上频道页（DSH，%s）/ cannot reach the channels page: %v", target, err))
+			dshProxyPage(w, r, http.StatusBadGateway, fmt.Sprintf("连不上频道页（DSH，%s）/ cannot reach the channels page: %v", target, err))
 		},
 	}
 	rp.ServeHTTP(w, r)

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useThemeStore } from './theme';
+import { useThemeStore, watchSystemTheme } from './theme';
 
 beforeEach(() => {
   localStorage.clear();
@@ -11,6 +11,23 @@ beforeEach(() => {
 const root = () => document.documentElement.classList;
 
 describe('style preference', () => {
+  it('follows system changes while preserving an explicit choice', () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal('matchMedia', () => media);
+    const stop = watchSystemTheme();
+    useThemeStore.getState().setTheme('system');
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+    expect(root().contains('dark')).toBe(true);
+    expect(useThemeStore.getState().resolved).toBe('dark');
+    expect(localStorage.getItem('cc_theme')).toBe('system');
+    useThemeStore.getState().setTheme('dark');
+    media.matches = false;
+    media.dispatchEvent(new Event('change'));
+    expect(root().contains('dark')).toBe(true);
+    stop();
+  });
+
   it('starts a fresh setup in the yellow-white style even on a dark OS', () => {
     useThemeStore.getState().init();
     expect(useThemeStore.getState().theme).toBe('yellow');

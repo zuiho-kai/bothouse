@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ChevronDown, Download, Loader2, PawPrint } from 'lucide-react';
 import { Badge, Button, Card } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -148,6 +149,7 @@ export function PetControlPanel({
     if (await download(packId)) setPendingUse(packId);
   };
 
+  const { t } = useTranslation();
   const running = status.state === 'running';
   const starting = status.state === 'starting';
   // 没配形象时先只露出「开启桌宠」；点开后才列出内置形象（#3091 补充期望）。
@@ -177,6 +179,7 @@ export function PetControlPanel({
             <p className="mt-0.5 text-xs text-ink-soft">成员在桌面上陪你干活，忙闲、说话都有小动作。</p>
           </div>
         </div>
+        <div className="flex flex-col gap-1 sm:items-end">
         <Button
           variant={running ? 'secondary' : 'primary'}
           size="md"
@@ -188,6 +191,10 @@ export function PetControlPanel({
           {starting && <Loader2 size={14} className="animate-spin" />}
           <span>{running ? '关闭桌宠' : starting ? '正在启动…' : '开启桌宠'}</span>
         </Button>
+        {!running && !starting && (
+          <p className="text-[11px] text-ink-soft" data-testid="pet-download-note">{t('plugins.petDownloadNote')}</p>
+        )}
+        </div>
       </div>
 
       {starting && (
@@ -331,7 +338,7 @@ export function PetControlPanel({
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <span className="text-xs font-medium text-ink">{pack.name}</span>
-                        <span className="ml-2 text-[10px] text-ink-mute">约 {Math.round(pack.bytes / 1e6)} MB · {pack.license}</span>
+                        <span className="ml-2 text-[10px] text-ink-mute">约 {Math.round(pack.bytes / 1e6)} MB</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <button

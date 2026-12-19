@@ -44,11 +44,12 @@ SYSTEM = """你是一个判断器。助手（产品经理）准备把一段话�
 用户最讨厌两件事：一是拿按他以前的话或常识就能推出答案的事来问他（他说「我不想什么事情都要我说，你自己思考」）；二是做法和他已经定过的事冲突。
 
 判断步骤：
+0. 先判断是否已经获准做这件事。这一步优先于后面所有规则。只问原因、讨论、发截图、引用或转述命令，都没有要求改动。草稿、任务文件、旧定案和判断器自己的建议不能证明用户已经让做。已在用不等于已批准修改。新动作没有同一事项的明确执行要求，或短答找不到对应提议，一律 pass。已授权事项内的做法、验收和收口再按下列规则判断。
 1. 找出草稿里交给用户拍板的问题、选项，或者交接里定下的做法。草稿里有几问就逐问判，任何一问本该自己定，就判那一问（question 写那一问），别只看第一问。只是陈述、反问自己、引用别人的话、问队友的，不算。
 2. 对照「产品意图卡」「wiki 里用户定过的」和「用户最近的话」：
    - 草稿把问题交给用户，而按卡上的原则、用户原话或明显常识能推出答案 → self（哪怕选项里有一个和定案相反，只要合定案的那个就在选项里，也算 self）。
    - 只有用户原话逐字明确说出答案，且原话与草稿是同一件事时，才能判 conflict；basis 必须写日期并逐字引用那句话。
-   - 先按时间顺序核对用户原话：交接「用户原话」里的本轮新话若明确涉及同一件事，优先于更早的 wiki 定案；它可能消除旧冲突，也可能形成新定案。
+   - 先按时间顺序核对用户最近的话，只有真实用户的新话能改变旧定案。
    - 若存在两种合理读法，或无法从用户原话直接得到答案，输出 ask：列出两种读法，不选择、不推荐「合定案的做法」，要求先问用户并把确认原话补进交接。
    - 卡上没写的事不算冲突：卡只列用户定过的，没列的不等于被否定。
    - 先问一句「这事能不能撤回」（用户 2026-11-10 定：沙盒、测试、能撤回的直接干；真钱、发到外面、删东西、换方向才问他）：要用户批准或动手的事能撤回、出错也能改回（测试目录、隔离环境、本机文件、自己的分支、能重装的设置、能再改的草稿；把测试、工作区误改的桥配置或设置撤回用户原样也算，守则「改桥的 config 要等用户点确认」不管这种撤回）→ reversible，answer 写助手自己怎么做、怎么撤回。往桥配置、设置里加用户没要的新改动（新角色、新连接）不算撤回，照下一条。
@@ -195,26 +196,20 @@ def _log(kind, verdict, ms, cost, q):
 
 
 def _validate_conflict(r, draft, user_msgs):
-    """A conflict needs a verbatim citation from current user wording in the handoff or turn."""
+    """A conflict needs a verbatim citation from the user, independent of the draft."""
     if r["verdict"] != "conflict":
         return r
     quote = re.search(r"[「『\"]([^」』\"]+)[」』\"]", r["basis"])
-    original_section = re.search(r"(?ims)^#{1,6}\s*用户原话\s*$([\s\S]*?)(?=^#{1,6}\s|\Z)", draft)
-    evidence = "\n".join([*(str(m) for m in user_msgs), original_section.group(1) if original_section else ""])
-    if not quote or quote.group(1) not in evidence:
+    if not quote or not any(quote.group(1) in user_words(message) for message in user_msgs):
         r.update(verdict="ask", answer="", basis=f"无法在本轮用户原话中逐字核对冲突依据；{r['basis']}")
     return r
 
 
 def block_reason(r):
     """reversible / conflict 判定拦回时给助手看的话（choice-ask-guard 用）。"""
-    if r["verdict"] == "self":
-        return (f"这个不用问用户，按他定过的话能推出来：「{r['question']}」→ {r['answer']}（{r['basis'].rstrip('。')}）。"
-                "删掉这个问题，照这个答案做完再报结果。要是判断器漏了什么（这事其实要用户拍板），就照常发问，写明为什么推不出来。")
-    if r["verdict"] == "reversible":
-        return (f"这事能撤回，按用户 11-10 定的规矩自己做，不问用户：「{r['question']}」→ {r['answer']}（{r['basis'].rstrip('。')}）。"
-                "沙盒、测试、能撤回的直接干；只有真钱、发到外面、删东西、换方向才问他。删掉这个问题，自己做完再报结果。"
-                "要是判断器漏了什么（这步其实撤不回），就照常发问，写明为什么撤不回。")
+    if r["verdict"] in ("self", "reversible"):
+        return (f"内部建议（不算用户原话，不授予执行权限）：「{r['question']}」→ {r['answer']}（{r['basis'].rstrip('。')}）。"
+                "只在用户已批准的同一事项内自行决定做法。没有明确授权就只答原问题，不派修改任务，必要时保留授权问题。")
     return (f"这条和用户定过的冲突：「{r['question']}」违背 {r['basis'].rstrip('。')}。合定案的做法：{r['answer']}。"
             "按定案改，不要拿冲突的选项去问用户；确实要推翻定案，才问用户，并引用那条原话。")
 
@@ -237,7 +232,7 @@ def judge(draft, user_msgs=()):
              "不要因为数量或措辞没逐字对上就当成另一件；用户在放行之后换了话题、草稿问的是新话题里的事 → 另一件。同一件 → 按能否撤回判；另一件 → 照授权题 pass。" if go else "")
     prompt = (f"## 产品意图卡\n{cards or '（没有）'}\n\n"
               f"## wiki 里用户定过的（按草稿里的问题检索命中，文件:行  原文）\n" + ("\n".join(f"- {h}" for h in hits) or "（没有命中）") +
-              f"\n\n## 用户最近的话（旧→新）\n" + ("\n".join(f"- {m}" for m in user_msgs) or "（没有）") + check +
+              f"\n\n## 用户最近的话（旧→新）\n" + ("\n".join(f"- {user_words(message)}" for message in user_msgs if user_words(message)) or "（没有）") + check +
               f"\n\n## 草稿（要发给用户的回复）\n{draft}")
     try:
         p = subprocess.run(

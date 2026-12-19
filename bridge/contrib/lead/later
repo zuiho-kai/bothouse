@@ -30,9 +30,7 @@ gate=${GATE_DIR:-$here/../gate}
 setnext() { BOARD_LATER=1 python3 -I "$gate/board.py" next "$@"; }
 out=$(setnext "$id" "$at") || exit 1
 prev=$(printf '%s\n' "$out" | sed -n 1p)
-name=$(printf '%s\n' "$out" | sed -n 2p)
-# 到点时频道里那条「⏰ …」就是这个描述：写这次回来做什么，不原样重复交接长标题（12-01 #2231）
-what="到点回来看 #${id} ${name}：${todo}"
+what="到点回来看 #${id}"
 # 卡片上有「下次看」⇔ 定时真挂上了：timer 失败就把 next 改回原值再报错
 # 到点先由 later-fire 看这件活有没有新动静（#2470 用户 12-07「定时巡查如果他返回了，到点依然在巡查，这个应该自动延后」）：
 # 交回或收口了不叫；挂上后有事件就从最后一次事件起再等满 $mins 分钟；满了没动静才叫醒，提示词照旧。

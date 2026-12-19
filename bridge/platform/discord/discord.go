@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -145,6 +144,7 @@ type Platform struct {
 	stopping         bool
 	everConnected    bool
 	lifecycleHandler core.PlatformLifecycleHandler
+	milestoneConfirm core.MilestoneConfirm
 }
 
 const (
@@ -1036,6 +1036,13 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		BackfillOnCall: bareMention && m.GuildID != "",
 	}
 	msg.PrivateRoom = !fromBot && p.privateRoom(s, m.GuildID, m.ChannelID, m.Author.ID)
+	if ref := msg.Reference; ref != nil && ref.ChannelID == m.ChannelID && ref.ChannelID != "" && m.ReferencedMessage.Author != nil && m.ReferencedMessage.Author.ID != "" && m.ReferencedMessage.Author.ID == p.selfID() {
+		guild := m.GuildID
+		if guild == "" {
+			guild = "@me"
+		}
+		ref.OwnMessageURL = "https://discord.com/channels/" + guild + "/" + ref.ChannelID + "/" + ref.ID
+	}
 	msg.AddressedOther = !msg.Mentioned && otherCalled
 	msg.StopAll = bareStop && !msg.Mentioned && !msg.AddressedOther
 	// Consume explicit approvals before bot labels, batching or the gate.
@@ -1281,6 +1288,10 @@ func reconstructCommand(data discordgo.ApplicationCommandInteractionData) string
 
 func (p *Platform) handleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCreate, userID, userName string) {
 	data := i.MessageComponentData()
+	if strings.HasPrefix(data.CustomID, "cc-goal:") {
+		p.handleMilestoneConfirmation(s, i, userID, data.CustomID)
+		return
+	}
 	if view, ok := parseCardViewCustomID(data.CustomID); ok {
 		p.handleCardViewInteraction(s, i, view)
 		return
@@ -2031,7 +2042,7 @@ func (p *Platform) ChannelHistory(channelID, beforeID string, limit int) ([]core
 		}
 		out = append(out, core.ChannelHistoryMessage{
 			ID: m.ID, Author: m.Author.Username, AuthorID: m.Author.ID, IsBot: m.Author.Bot,
-			IsSelf: m.Author.ID == p.selfID(), FromTurn: p.turnSent.has(m.ID), Content: text, Time: m.Timestamp,
+			IsSelf: m.Author.ID == p.selfID(), ReplyToSelf: m.ReferencedMessage != nil && m.ReferencedMessage.Author != nil && m.ReferencedMessage.Author.ID == p.selfID(), FromTurn: p.turnSent.has(m.ID), Content: text, Time: m.Timestamp,
 			Attachments: historyAttachments(m.Attachments), MentionIDs: mentionIDs(m.Content, m.Mentions),
 		})
 	}
@@ -2071,7 +2082,11 @@ func (p *Platform) ResolveChannelName(channelID string) (string, error) {
 	if cached, ok := p.channelNameCache.Load(channelID); ok {
 		return cached.(string), nil
 	}
-	ch, err := p.session.Channel(channelID)
+	session := p.boardSession()
+	if session == nil {
+		return channelID, fmt.Errorf("discord: resolve channel name: not connected: %w", core.ErrPlatformNotReady)
+	}
+	ch, err := session.Channel(channelID)
 	if err != nil {
 		slog.Debug("discord: resolve channel name failed", "channel", channelID, "error", err)
 		return channelID, err
@@ -2270,7 +2285,7 @@ func (p *Platform) resolveBotRoleIDForGuild(s *discordgo.Session, guildID string
 func classifyAttachments(atts []*discordgo.MessageAttachment, download func(string) ([]byte, error)) (images []core.ImageAttachment, files []core.FileAttachment, audio *core.AudioAttachment, missed []string) {
 	miss := func(att *discordgo.MessageAttachment, err error) {
 		name := att.Filename
-		if errors.Is(err, errDownloadTooLarge) {
+		if errors.Is(err, core.ErrDownloadTooLarge) {
 			name += "（超过 50 MiB）"
 		}
 		missed = append(missed, name)
@@ -2316,24 +2331,11 @@ func classifyAttachments(atts []*discordgo.MessageAttachment, download func(stri
 
 const maxDownloadBytes = 50 << 20 // 50 MiB
 
-var errDownloadTooLarge = errors.New("larger than the 50 MiB download limit")
-
 func downloadURL(u string) ([]byte, error) {
-	resp, err := core.HTTPClient.Get(u)
+	data, err := core.Download(u, maxDownloadBytes)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: status %d", u, resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxDownloadBytes {
-		// A cut-off file is not the file: refuse it instead of handing on the first 50 MiB.
-		return nil, fmt.Errorf("download %s: %w", u, errDownloadTooLarge)
+		// A cut-off file is not the file: a body over the limit is refused, not truncated.
+		return nil, fmt.Errorf("download %s: %w", u, err)
 	}
 	return data, nil
 }
@@ -2515,11 +2517,12 @@ func (p *Platform) messageReference(ref *discordgo.Message) *core.MessageReferen
 	}
 	prefix := "[replying to " + author + ": "
 	out := &core.MessageReference{
-		ID:     ref.ID,
-		Full:   prefix + ref.Content + "]\n",
-		Author: author,
-		Text:   ref.Content,
-		SentAt: ref.Timestamp,
+		ID:        ref.ID,
+		ChannelID: ref.ChannelID,
+		Full:      prefix + ref.Content + "]\n",
+		Author:    author,
+		Text:      ref.Content,
+		SentAt:    ref.Timestamp,
 	}
 	if ref.Author == nil || p.selfID() == "" || ref.Author.ID != p.selfID() || !p.turnSent.has(ref.ID) || ref.Timestamp.IsZero() {
 		return out

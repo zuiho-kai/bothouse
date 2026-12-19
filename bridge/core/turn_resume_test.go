@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -962,5 +963,125 @@ func TestTurnResume_SideSessionReplyCheckedOnOwnSession(t *testing.T) {
 	plain := TurnJournalEntry{Project: "test", SessionKey: key, InteractiveKey: key, Platform: "test", Trigger: TurnTriggerUser}
 	if !e.repliedBetween(plain, from, to) {
 		t.Fatal("plain turn should see the main-session reply")
+	}
+}
+
+// readStreamMessages reads the message events of dataDir/events.jsonl in order.
+func readStreamMessages(t *testing.T, dataDir string) []StreamEvent {
+	t.Helper()
+	raw, err := os.ReadFile(EventStreamPath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []StreamEvent
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var ev StreamEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("event line %q: %v", line, err)
+		}
+		if ev.Type == StreamEventMessage {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func humanStreamMessages(evs []StreamEvent) []StreamEvent {
+	var out []StreamEvent
+	for _, ev := range evs {
+		if ev.Source == "bridge" && ev.Data["human"] == true && ev.Data["trigger"] == TurnTriggerUser {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// #3160: a person's message that waits behind a busy turn must be on the event stream from the
+// moment it is queued. It used to land only when a turn took it in, so a bridge restarted first
+// folded the queue into the resume prompt: the message never had a turn of its own and
+// contrib/lead/_dispatch.py human_turns() could not find the person's words. The event is written
+// once, even though the queue later takes the message in and the resume turn re-says it.
+func TestQueuedHumanMessageEventSurvivesRestartResume(t *testing.T) {
+	dataDir := t.TempDir()
+	const key = "test:3160"
+	const content = "能不能把这个 Error: anti-spin guard... 傻逼东西干掉，你发了我也看不到"
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	e.SetDataDir(dataDir)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	e.ensureInteractiveStateForQueueing(key, p, "rc")
+	// The turn this message waits behind (its queue is synced onto this journal entry).
+	running, err := e.turnJournalStore().Begin(TurnJournalEntry{Project: "test", SessionKey: key, InteractiveKey: key,
+		Platform: "test", Trigger: TurnTriggerUser, LastUserMessage: "上一轮在做的事"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := &Message{SessionKey: key, Platform: "test", MessageID: "m-3160", UserID: "u-1", UserName: "zuiho_kai",
+		Content: content, ReplyCtx: "rc"}
+	if out := e.enqueueForBusySession(p, msg, key, nil); out != queueAccepted {
+		t.Fatalf("queue = %v, want accepted", out)
+	}
+
+	evs := readStreamMessages(t, dataDir)
+	if len(evs) != 1 {
+		t.Fatalf("message events after queueing = %d (%+v), want 1", len(evs), evs)
+	}
+	ev := evs[0]
+	if ev.Source != "bridge" || ev.SessionKey != key || ev.Project != "test" || ev.Text != content {
+		t.Fatalf("queued event = %+v", ev)
+	}
+	if ev.Data["human"] != true || ev.Data["trigger"] != TurnTriggerUser || ev.Data["user"] != "zuiho_kai" {
+		t.Fatalf("queued event data = %+v", ev.Data)
+	}
+	if ev.Data["request_digest"] != taskRequestDigest(content) {
+		t.Fatalf("queued event request_digest = %v, want the digest of this message", ev.Data["request_digest"])
+	}
+	// The journal already carries the words the restart resume will replay.
+	en, ok := e.turnJournalStore().Get(running.TurnID)
+	if !ok || len(en.QueuedMessages) != 1 || en.QueuedMessages[0] != content || len(en.QueuedMessageIDs) != 1 || en.QueuedMessageIDs[0] != "m-3160" {
+		t.Fatalf("journal queued = %q %q", en.QueuedMessages, en.QueuedMessageIDs)
+	}
+
+	// Same platform message delivered again, then taken in by the running turn: no second event.
+	e.interactiveMu.Lock()
+	state := e.interactiveStates[key]
+	e.interactiveMu.Unlock()
+	state.mu.Lock()
+	q := state.pendingMessages[0]
+	state.mu.Unlock()
+	e.emitQueuedHumanMessageEvent(&q) // a platform redelivery of the same id
+	emitQueuedMessageEvent(e, key, &q)
+	redelivered := queuedToMessage(q)
+	emitMessageEvent(e, &redelivered) // a capacity re-delivery starts it as a turn
+	if got := len(humanStreamMessages(readStreamMessages(t, dataDir))); got != 1 {
+		t.Fatalf("human events after redelivery/dequeue = %d, want 1", got)
+	}
+
+	// Restart: a new process reads the journal entry as inherited and resumes the interrupted turn;
+	// the queued words now live in the resume prompt.
+	e2 := newResumeEngine(t, dataDir)
+	rec := &resumeRecorder{}
+	e2.turnResumeHooks = rec.hooks()
+	e2.ResumeInterruptedTurns()
+	waitFor(t, "resume delivered", func() bool { n, _ := rec.counts(); return n == 1 })
+	rec.mu.Lock()
+	job := rec.delivered[0]
+	rec.mu.Unlock()
+	if !strings.Contains(job.Prompt, content) || !strings.Contains(job.Prompt, "重启时还排着队") {
+		t.Fatalf("resume prompt lost the queued message:\n%s", job.Prompt)
+	}
+	// The resumed turn itself is a timer turn (human=false): still exactly one human event.
+	emitMessageEvent(e2, &Message{SessionKey: key, Platform: "test", UserID: "timer", UserName: "timer",
+		Content: job.Prompt, turnTrigger: TurnTriggerTimer})
+	humans := humanStreamMessages(readStreamMessages(t, dataDir))
+	if len(humans) != 1 || humans[0].Text != content || humans[0].Data["user"] != "zuiho_kai" {
+		t.Fatalf("human events after restart resume = %d (%+v), want the one queued message", len(humans), humans)
+	}
+	if total := len(readStreamMessages(t, dataDir)); total != 2 {
+		t.Fatalf("message events after resume = %d, want the queued one and the timer resume", total)
 	}
 }

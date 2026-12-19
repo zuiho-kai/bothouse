@@ -174,16 +174,17 @@ func TestQuotaLegacyMigrationRequiresTargetEvidence(t *testing.T) {
 
 func TestQuotaUnknownProbeIsNotAvailability(t *testing.T) {
 	e, a := scopedQuotaFixture(t)
+	scope := e.quotaScopeFor(a, "A")
 	a.reports = map[string]*UsageReport{}
-	if usable, _, err := e.probeQuota(context.Background()); usable || err == nil {
+	if usable, _, err := e.probeQuota(context.Background(), scope); usable || err == nil {
 		t.Fatal("nil report claimed availability")
 	}
 	a.reports["A"] = &UsageReport{}
-	if usable, _, err := e.probeQuota(context.Background()); usable || err == nil {
+	if usable, _, err := e.probeQuota(context.Background(), scope); usable || err == nil {
 		t.Fatal("empty report claimed availability")
 	}
 	a.reports["A"] = &UsageReport{Buckets: []UsageBucket{{LimitReached: true}, {Windows: []UsageWindow{{UsedPercent: 10}}}}}
-	if usable, _, _ := e.probeQuota(context.Background()); usable {
+	if usable, _, _ := e.probeQuota(context.Background(), scope); usable {
 		t.Fatal("explicit exhausted bucket without windows claimed availability")
 	}
 }

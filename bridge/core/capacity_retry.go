@@ -823,6 +823,7 @@ func queuedToMessage(q queuedMessage) Message {
 		panelTarget:   q.panelTarget,
 		authorization: q.authorization,
 		MessageID:     q.messageID,
+		eventEmitted:  q.eventEmitted, // #3160: do not write its message event a second time
 		ReplyCtx:      q.replyCtx,
 		Content:       q.content,
 		Reference:     q.reference,
@@ -839,6 +840,9 @@ func queuedToMessage(q queuedMessage) Message {
 		UserName:      q.userName,
 		TurnCtx:       q.turnCtx,
 		TurnCtxQuery:  q.turnCtxQuery,
+		background:    q.background,
+		userText:      q.requestText,
+		userTextSet:   q.requestTextSet,
 		TurnCtxSender: q.turnCtxSender,
 		Platform:      q.msgPlatform,
 		SessionKey:    q.msgSessionKey,

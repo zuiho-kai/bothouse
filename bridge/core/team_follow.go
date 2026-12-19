@@ -17,8 +17,12 @@ import (
 )
 
 const (
-	followInterval   = 30 * time.Minute
-	goalEscalateDesc = "目标升级 #"
+	followInterval = 30 * time.Minute
+	// Source: bounded defer matching short turn checks while skipping redundant goal-review wakes on active workspaces.
+	followBusyDefer = 10 * time.Minute
+	// Source: cap busy deferrals at the existing goal review interval.
+	followMaxBusyDefer = followInterval
+	goalEscalateDesc   = "目标升级 #"
 )
 
 // followNow is the clock for goal events (tests replay an incident on a fixed timeline).
@@ -31,7 +35,7 @@ type followRecord struct {
 	Owner, Version, Snapshot, Pending, EscalationID, LastNotice string
 	Reason, Result, Failure, Risk, Decision                     string
 	Plan, Actor                                                 string
-	Due, Checked, LastProgress, Started                         time.Time
+	Due, Checked, LastProgress, Started, BusySince              time.Time
 	Attempts, Failures                                          int
 	Paused, Escalated                                           bool
 	Promises                                                    []followPromiseRecord
@@ -186,7 +190,7 @@ func (record *followRecord) observe(evidence followEvidence, author string, now 
 		return
 	}
 	if evidence.Result != "" && evidence.Result != record.Result && evidence.Failure == "" {
-		record.Result, record.LastProgress, record.Failures = evidence.Result, now, 0
+		record.Result, record.LastProgress, record.Failures, record.BusySince = evidence.Result, now, 0, time.Time{}
 		record.Attempts, record.Escalated, record.Due, record.Pending = 0, false, time.Time{}, ""
 		for index, promise := range record.Promises {
 			if promise.Resolved.IsZero() && (promise.By == author || strings.Contains(evidence.Result, promise.Trigger)) && promise.Text != evidence.Promise {
@@ -411,7 +415,7 @@ func queueFollow(e *Engine, item teamTaskBoardItem, record *followRecord, now ti
 		slog.Warn("goal review queue failed", "board", item.ID, "error", err)
 		return false
 	}
-	record.Pending, record.Checked, record.Started = id, now, time.Time{}
+	record.Pending, record.Checked, record.Started, record.BusySince = id, now, time.Time{}, time.Time{}
 	record.Attempts++
 	slog.Info("goal review queued", "board", item.ID, "project", target.name, "attempt", record.Attempts, "id", id)
 	return true
@@ -525,7 +529,7 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 	if job.FollowVersion == "" {
 		return ok && root.GoalOwner != "" && strings.HasPrefix(job.Description, goalWakeDesc) && root.GoalOwner != job.Project && e.watchTarget(job.SessionKey, root.GoalOwner) != nil
 	}
-	if !ok || followVersionOf(root) != job.FollowVersion {
+	if !ok || followVersionOf(root) != job.FollowVersion || protectedGoal(&root) && goalBlocked(&root) {
 		return true
 	}
 	valid := false
@@ -588,8 +592,8 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 					if record.Due.IsZero() || deadline.Before(record.Due) {
 						record.request("等待已满半小时，内部核实进展", deadline)
 					}
-				} else if item.WS != "" && previous != "" {
-					record.LastProgress, record.Pending, record.Due, record.Attempts = now, "", time.Time{}, 0
+				} else if item.WS != "" && previous != "" && !(protectedGoal(&item) && !item.ReturnedAt.IsZero()) {
+					record.LastProgress, record.Pending, record.Due, record.Attempts, record.BusySince = now, "", time.Time{}, 0, time.Time{}
 				} else if item.Goal && len(item.DependsOn) == 0 && record.Due.IsZero() {
 					record.request("目标没有下一步", now.Add(followInterval))
 				}
@@ -597,22 +601,35 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 		}
 		for id, record := range book {
 			item, ok := roots[id]
-			if !ok || item.ID != id || blocked[id] {
+			if !ok || item.ID != id || blocked[id] || protectedGoal(&item) && goalBlocked(&item) {
 				continue
 			}
 			before := *record
 			switch {
 			case record.dueNow(item, now):
-				if !queueFollow(e, item, record, now) {
-					record.Due = now.Add(time.Minute)
-					slog.Warn("goal review has no available recipient", "board", id)
+				busy := followWorkActive(e, items, roots, id)
+				if busy && (record.BusySince.IsZero() || now.Sub(record.BusySince) < followMaxBusyDefer) {
+					if record.BusySince.IsZero() {
+						record.BusySince = now
+					}
+					record.Due = now.Add(followBusyDefer)
+					changed = true
+					slog.Info("goal review deferred while workspace is active", "board", id)
+				} else {
+					if !busy {
+						record.BusySince = time.Time{}
+					}
+					if !queueFollow(e, item, record, now) {
+						record.Due = now.Add(time.Minute)
+						slog.Warn("goal review has no available recipient", "board", id)
+					}
 				}
 			case record.escalateNow():
 				if !queueEscalation(e, item, record, now) {
 					slog.Error("goal escalation has no available recipient", "board", id, "owner", record.Owner)
 				}
 			}
-			if before.Pending != record.Pending || before.Due != record.Due || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID {
+			if before.Pending != record.Pending || before.Due != record.Due || before.BusySince != record.BusySince || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID {
 				changed = true
 			}
 		}
@@ -638,6 +655,9 @@ func followStep(e *Engine, item teamTaskBoardItem, now time.Time) bool {
 			return true
 		}
 		record.request("当前步骤已交回，核实结果并安排下一步", now)
+		if receipt, err := readGoalReceipt(e.team.dir, item.ID); err == nil && receipt != nil && receipt.matches(&item) && receipt.Result == "stage" {
+			record.Reason = fmt.Sprintf("本阶段通过，按原目标补齐 %q", receipt.Remaining)
+		}
 		queued = queueFollow(e, item, record, now)
 		return queued
 	})
@@ -678,4 +698,22 @@ func followWork(e *Engine, h TeamHandoff, key, text, stuck string, background bo
 	if err != nil {
 		slog.Warn("goal progress not saved", "board", h.Board, "error", err)
 	}
+}
+
+func followWorkActive(e *Engine, items []teamTaskBoardItem, roots map[int]teamTaskBoardItem, rootID int) bool {
+	if e == nil {
+		return false
+	}
+	for _, row := range items {
+		if row.WS == "" || row.Paused != "" {
+			continue
+		}
+		if root, ok := roots[row.ID]; !ok || root.ID != rootID {
+			continue
+		}
+		if e.watchBusy(row.WS) || watchSessionBusy(e, row.WS) || e.watchBackgroundRun(row.WS) != "" {
+			return true
+		}
+	}
+	return false
 }

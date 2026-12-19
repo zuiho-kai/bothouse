@@ -384,13 +384,15 @@ type TeamHandoff struct {
 	Title  string         `json:"title,omitempty"`
 	// Name: the workspace's name at the claim (「工作区n」). The Parents record goes at the release,
 	// this stays, so the task board still names the workspace of a finished task (TeamWorkspaceName).
-	Name        string    `json:"name,omitempty"`
-	Due         time.Time `json:"due,omitzero"`
-	Renewed     int       `json:"renewed,omitempty"`
-	BusyRenewed int       `json:"busy_renewed,omitempty"` // renewals given only because a session was busy
-	BgRenewed   int       `json:"bg_renewed,omitempty"`   // renewals running given only because native background work was live
-	Nudged      bool      `json:"nudged,omitempty"`
-	ParkFails   int       `json:"park_fails,omitempty"`
+	Name        string           `json:"name,omitempty"`
+	Due         time.Time        `json:"due,omitzero"`
+	Renewed     int              `json:"renewed,omitempty"`
+	QuietSent   bool             `json:"quiet_sent,omitempty"`
+	Stages      *workspaceStages `json:"stages,omitempty"`
+	BusyRenewed int              `json:"busy_renewed,omitempty"` // renewals given only because a session was busy
+	BgRenewed   int              `json:"bg_renewed,omitempty"`   // renewals running given only because native background work was live
+	Nudged      bool             `json:"nudged,omitempty"`
+	ParkFails   int              `json:"park_fails,omitempty"`
 	// AutoResumed: a check found no progress once and, instead of parking, stopped the stuck turn
 	// and woke the workspace to continue; the next no-progress check parks.
 	AutoResumed bool `json:"auto_resumed,omitempty"`
@@ -580,8 +582,13 @@ func teamWorkspaceRollbackLocked(path string) {
 }
 
 // teamChatKey normalizes "<platform>:123", "<platform>:123:user" to "<platform>:123" and a
-// bare Discord "123" to "discord:123".
+// bare Discord "123" to "discord:123". Scheduled cron/timer side turns carry a
+// "#cron:<id>"/"#timer:<id>" suffix, possibly after a workspace path prefix; drop both so
+// goal-review replies match the task board chat (the same key turns run under).
 func teamChatKey(channel string) string {
+	channel = sessionOfInteractiveKey(channel)
+	channel, _, _ = strings.Cut(channel, "#cron:")
+	channel, _, _ = strings.Cut(channel, "#timer:")
 	if !strings.Contains(channel, ":") {
 		return teamWorkspaceBarePlat + ":" + channel
 	}
@@ -680,6 +687,7 @@ func (e *Engine) workspaceOpenHandoffs(sessionKey string) []TeamHandoff {
 	defer teamWorkspaceStore.mu.Unlock()
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
 	if err != nil {
+		slog.Error("workspace: cannot read active handoffs", "workspace", key, "error", err)
 		return nil
 	}
 	var claims []TeamHandoff
@@ -1798,6 +1806,9 @@ func (e *Engine) bindBoardRow(id int, ws, who string) {
 		return
 	}
 	_, err := team.UpdateBoardRow(e.team.dir, id, func(row map[string]json.RawMessage) (bool, error) {
+		if string(row["step_pending"]) == "true" {
+			return false, nil
+		}
 		if team.BoardRowString(row, "ws") != ws {
 			row["status"] = team.RawJSON(boardHandedOff)
 		}

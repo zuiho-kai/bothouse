@@ -173,7 +173,7 @@ export default function GlobalTasks() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-sm" data-testid="global-board">
+            <table className="w-full min-w-[560px] text-left text-sm" data-testid="global-board">
               <thead>
                 <tr className="border-b border-hairline text-[11px] uppercase tracking-wide text-ink-mute">
                   <th className="py-2 pr-3 font-medium">{t('globalTasks.colName')}</th>
@@ -192,9 +192,9 @@ export default function GlobalTasks() {
                       <td className="max-w-[340px] py-2.5 pr-3">
                         <div className="flex items-baseline gap-1.5" title={row.what}>
                           <span className="shrink-0 font-mono text-[11px] text-ink-mute">#{row.id}</span>
-                          <span className="truncate font-medium text-ink">{row.name}</span>
+                          <span className="min-w-0 [overflow-wrap:anywhere] font-medium text-ink">{row.name}</span>
                         </div>
-                        {row.status && row.status !== row.name && <p className="mt-0.5 truncate text-xs text-ink-mute" title={row.status}>{row.status}</p>}
+                        {row.status && row.status !== row.name && <p className="mt-0.5 [overflow-wrap:anywhere] text-xs text-ink-mute" title={row.status}>{row.status}</p>}
                       </td>
                       <td className="py-2.5 pr-3">
                         <span className={cn('inline-flex items-center rounded-pill px-2 py-0.5 text-[11px] font-medium ring-1', STATE_TONE[row.state] ?? STATE_TONE.on_hold)} title={row.note || undefined}>
@@ -245,7 +245,7 @@ export default function GlobalTasks() {
                 <li key={job.id} className="group flex items-center gap-3 rounded-control px-1 py-2.5 transition-colors duration-base hover:bg-surface-sunken/70">
                   <span className="w-28 shrink-0 font-mono text-[12px] tabular-nums text-accent-text">{formatTime(job.scheduled_at)}</span>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-ink">{job.description || job.prompt || job.exec || job.id}</p>
+                    <p className="[overflow-wrap:anywhere] text-sm font-medium text-ink">{job.description || job.prompt || job.exec || job.id}</p>
                     <p className="truncate text-xs text-ink-mute">{job.project}{job.exec ? ` · ${job.exec}` : ''}</p>
                   </div>
                   <button type="button" onClick={() => removeTimer(job)} disabled={removing === job.id}

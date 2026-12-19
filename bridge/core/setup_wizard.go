@@ -45,6 +45,8 @@ type WizardRequest struct {
 	Feishu        *WizardFeishu   `json:"feishu,omitempty"`
 	CloudWeb      *WizardCloudWeb `json:"cloud_web,omitempty"` // cloud_web: the platform (setup_cloudweb.go)
 	QQ            *WizardQQ       `json:"qq,omitempty"`        // qq: the NapCat / OneBot connection (setup_qq.go)
+	Twitch        *WizardTwitch   `json:"twitch,omitempty"`
+	YouTube       *WizardYouTube  `json:"youtube,omitempty"`
 	Roles         []WizardRole    `json:"roles"`
 	FallbackRole  string          `json:"fallback_role,omitempty"`   // project name; default = first role
 	FallbackBotID string          `json:"fallback_bot_id,omitempty"` // or the Discord bot ID (wins; the web wizard sends this)
@@ -219,7 +221,9 @@ type WizardResult struct {
 	HotLoad      *HotLoadResult      `json:"hot_load,omitempty"`
 	ConfigBackup string              `json:"config_backup,omitempty"` // copy of config.toml taken before the write
 	CloudWeb     *CloudWebTestResult `json:"cloud_web,omitempty"`     // cloud_web: the connection test (page_url = the platform's web page)
-	QQ           *QQTestResult       `json:"qq,omitempty"`            // qq: the NapCat connection test
+	Twitch       *TwitchSetupStatus  `json:"twitch,omitempty"`
+	YouTube      *YouTubeSetupStatus `json:"youtube,omitempty"`
+	QQ           *QQTestResult       `json:"qq,omitempty"` // qq: the NapCat connection test
 	Error        string              `json:"error,omitempty"`
 	// ErrorCode names an Error a caller acts on: "dsh_no_key" = a DSH role has no model key yet
 	// (the DSH channels plugin then waits for the key to be saved and applies again).
@@ -247,6 +251,8 @@ type WizardProjectWrite struct {
 	AdminFrom string
 	// AllPlatformsOfType: Options go into every platform of PlatformType, none is created (gate page).
 	AllPlatformsOfType bool
+	// EnablePlatform clears a disabled marker on the selected platform when saving its setup.
+	EnablePlatform bool
 	// MemberWorkspaces: member_workspaces (#1355); nil = leave.
 	MemberWorkspaces *bool
 }
@@ -841,11 +847,17 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	if req.Platform == "" {
 		req.Platform = "discord"
 	}
+	if req.Platform == "twitch" {
+		return applyTwitchSetup(ctx, env, req, res, fail)
+	}
+	if req.Platform == "youtube" {
+		return applyYouTubeSetup(ctx, env, req, res, fail)
+	}
 	cloudWeb := isCloudWebPlatform(req.Platform)
 	isFeishu := req.Platform == "feishu" || req.Platform == "lark"
 	isQQ := req.Platform == "qq"
 	if req.Platform != "discord" && !isFeishu && !cloudWeb && !isQQ {
-		return fail("platform", fmt.Errorf("platform must be discord, feishu, lark, cloud_web or qq"))
+		return fail("platform", fmt.Errorf("platform must be discord, feishu, lark, cloud_web, qq or youtube"))
 	}
 	if len(req.Roles) == 0 {
 		return fail("roles", fmt.Errorf("at least one role is required"))
@@ -2592,6 +2604,7 @@ func (m *ManagementServer) handleSetupState(w http.ResponseWriter, r *http.Reque
 	}
 	m.mu.RLock()
 	out["has_projects"] = len(m.engines) > 0
+	out["youtube_setup"] = checkYouTubeSetup != nil
 	m.mu.RUnlock()
 	if m.wizardStore != nil {
 		if snap, err := m.wizardStore.Snapshot(); err == nil {

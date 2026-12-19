@@ -7,7 +7,7 @@ import { getStatus, restartSystem, reloadConfig } from '@/api/status';
 import { getUpdate, type UpdateInfo } from '@/api/update';
 import { listRoles } from '@/api/roles';
 import { shownName } from '@/api/projects';
-import { versionTag } from '@/lib/utils';
+import { buildInfoTitle, versionTag } from '@/lib/utils';
 import api from '@/api/client';
 import GlobalSettings from './GlobalSettings';
 import SettingsHomeCards from './SettingsHomeCards';
@@ -18,9 +18,12 @@ export default function SystemConfig() {
   const [format, setFormat] = useState<'toml' | 'json'>('toml');
   const [loading, setLoading] = useState(true);
   const [actionMsg, setActionMsg] = useState('');
+  const [actionFailed, setActionFailed] = useState(false);
+  const [reloading, setReloading] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [alerts, setAlerts] = useState<{ role: string; platform: string; notice: string }[]>([]);
   const [version, setVersion] = useState('');
+  const [build, setBuild] = useState<{ commit?: string; build_time?: string }>({});
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [params] = useSearchParams();
   const isEmbed = params.get('embed') === 'desktop';
@@ -53,7 +56,7 @@ export default function SystemConfig() {
   useEffect(() => {
     fetchConfig();
     getStatus()
-      .then((s) => setVersion(s?.version || ''))
+      .then((s) => { setVersion(s?.version || ''); setBuild({ commit: s?.commit, build_time: s?.build_time }); })
       .catch(() => {});
     getUpdate()
       .then(setUpdateInfo)
@@ -84,25 +87,38 @@ export default function SystemConfig() {
     if (!confirm(t('system.restartConfirm'))) return;
     try {
       await restartSystem();
+      setActionFailed(false);
       setActionMsg(t('common.success'));
     } catch (e: any) {
+      setActionFailed(true);
       setActionMsg(e.message);
     }
   };
 
   const handleReload = async () => {
     if (!confirm(t('system.reloadConfirm'))) return;
+    setReloading(true);
+    const time = new Date().toLocaleTimeString();
     try {
-      await reloadConfig();
-      setActionMsg(t('common.success'));
+      const res = await reloadConfig();
+      // A 200 can still carry roles that failed to hot-load; report those instead of a bare "success".
+      const failed = Object.entries(res?.projects_failed ?? {}).map(([name, err]) => `${name}: ${err}`);
+      if (res?.hot_load_error) failed.push(res.hot_load_error);
+      setActionFailed(failed.length > 0);
+      setActionMsg(failed.length > 0
+        ? t('system.reloadPartial', { time, detail: failed.join('; ') })
+        : t('system.reloadDone', { time }));
       fetchConfig();
     } catch (e: any) {
-      setActionMsg(e.message);
+      setActionFailed(true);
+      setActionMsg(t('system.reloadFailed', { time, detail: e?.message ?? String(e) }));
+    } finally {
+      setReloading(false);
     }
   };
 
   const shownVersion = updateInfo?.current || version;
-  const versionText = versionTag(shownVersion) || 'bothouse';
+  const versionText = versionTag(shownVersion, updateInfo?.commit || build.commit) || 'bothouse';
   let versionBadgeVariant: 'outline' | 'info' | 'warning' | 'success' = 'outline';
   let versionBadgeText = t('system.versionChecking');
   if (updateInfo?.dev) {
@@ -126,7 +142,7 @@ export default function SystemConfig() {
         description={t('system.pageDesc')}
         actions={
           <>
-            <Button variant="secondary" onClick={handleReload}>
+            <Button variant="secondary" onClick={handleReload} loading={reloading}>
               <RefreshCw size={16} /> {t('system.reload')}
             </Button>
             <Button variant="danger" onClick={handleRestart}>
@@ -135,6 +151,19 @@ export default function SystemConfig() {
           </>
         }
       />
+
+      {/* Right under the header buttons that produce it, so the result is seen without scrolling. */}
+      {actionMsg && (
+        <div
+          role={actionFailed ? 'alert' : 'status'}
+          data-testid="system-action-msg"
+          className={actionFailed
+            ? 'rounded-card bg-red-50 px-4 py-2 text-sm text-red-600 ring-1 ring-red-500/20 dark:bg-red-900/20 dark:text-red-400'
+            : 'rounded-card bg-accent-wash px-4 py-2 text-sm text-accent-text ring-1 ring-accent/20'}
+        >
+          {actionMsg}
+        </div>
+      )}
 
       {alerts.length > 0 && (
         <div
@@ -167,7 +196,7 @@ export default function SystemConfig() {
       <Card className="px-5 py-3.5" data-testid="settings-version-home">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-[13.5px] font-semibold text-ink">
+            <div className="text-[13.5px] font-semibold text-ink" title={buildInfoTitle(updateInfo?.commit || build.commit, updateInfo?.build_time || build.build_time)}>
               {t('system.currentVersion')} {versionText}
             </div>
             <div className="mt-0.5 text-xs text-ink-mute">{t('system.versionHint')}</div>
@@ -175,12 +204,6 @@ export default function SystemConfig() {
           <Badge variant={versionBadgeVariant}>{versionBadgeText}</Badge>
         </div>
       </Card>
-
-      {actionMsg && (
-        <div className="rounded-card bg-accent-wash px-4 py-2 text-sm text-accent-text ring-1 ring-accent/20">
-          {actionMsg}
-        </div>
-      )}
 
       {/* Settings body keeps its own cards; the page title already names the section. */}
       <GlobalSettings hideHeader hideAppearance />

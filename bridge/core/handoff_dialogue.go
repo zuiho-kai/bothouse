@@ -63,15 +63,13 @@ func handoffDialogue(hist []HistoryEntry, cutoff time.Time, budget int) string {
 	}
 	keep := make([]bool, len(all))
 	left := budget
-	i := len(all) - 1
-	for ; i >= 0 && all[i].n <= left; i-- { // newest first, everything, until one does not fit
-		keep[i] = true
-		left -= all[i].n
-	}
-	for ; i >= 0; i-- { // the rest: a person's words only, as many as fit
-		if all[i].user && all[i].n <= left {
-			keep[i] = true
-			left -= all[i].n
+	for _, user := range []bool{true, false} {
+		for index := len(all) - 1; index >= 0; index-- {
+			entry := all[index]
+			if entry.user == user && entry.n <= left {
+				keep[index] = true
+				left -= entry.n
+			}
 		}
 	}
 	var b strings.Builder
@@ -136,6 +134,15 @@ func dropCurrentTurn(hist []HistoryEntry, current string) []HistoryEntry {
 
 // dialogueText is a person's turn without the bridge's notes (slimHandoffEntry's rules), each message whole.
 func dialogueText(text string) string {
+	if strings.Contains(text, "（频道里你上次看到之后的消息") || strings.Contains(text, bufferedBacklogNote) {
+		if before, latest, ok := strings.Cut(text, "\n"+latestMark+"\n"); ok && strings.TrimSpace(latest) != "" {
+			old := slimEntry(before, false)
+			if old != "" {
+				return "旧频道记录（非本条原话）：\n" + old + "\n本条消息：\n" + slimEntry(latest, false)
+			}
+			return slimEntry(latest, false)
+		}
+	}
 	return slimEntry(text, false)
 }
 

@@ -19,16 +19,17 @@ export function AvatarChoice({ lib, value, onChange, name, lang, T, onUploaded }
   const opt = (selected: boolean) => cn('rounded-full p-0.5 border-2 transition-colors', selected ? 'border-accent' : 'border-transparent hover:border-gray-300 dark:hover:border-gray-600');
   return (
     <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label={T.avatar} data-testid="avatar-choice">
-      <button type="button" role="radio" aria-checked={value === ''} title={T.noAvatar} className={opt(value === '')} onClick={() => onChange('')} data-testid="avatar-opt-none">
+      <button type="button" role="radio" aria-checked={value === ''} title={T.noAvatar} aria-label={T.noAvatar} className={opt(value === '')} onClick={() => onChange('')} data-testid="avatar-opt-none">
         <LibraryAvatar name={name} size={40} />
       </button>
       {shown.map((a) => (
-        <button key={a.slug} type="button" role="radio" aria-checked={value === a.slug} title={a.slug} className={opt(value === a.slug)}
+        <button key={a.slug} type="button" role="radio" aria-checked={value === a.slug} title={a.slug} aria-label={a.slug} className={opt(value === a.slug)}
           onClick={() => onChange(a.slug)} data-testid={`avatar-opt-${a.slug}`}>
-          <LibraryAvatar url={a.url} name={name} size={40} />
+          {/* #17 (3090): the fallback letter is the picture's own name, not the (often still empty) persona name */}
+          <LibraryAvatar url={a.url} name={a.slug} size={40} />
         </button>
       ))}
-      <button type="button" title={T.upload} onClick={() => setUpload(true)} data-testid="avatar-opt-upload"
+      <button type="button" title={T.upload} aria-label={T.upload} onClick={() => setUpload(true)} data-testid="avatar-opt-upload"
         className="w-11 h-11 rounded-full grid place-items-center border-2 border-dashed border-gray-300 dark:border-gray-600 text-gray-400 hover:text-accent hover:border-accent">
         <Plus size={18} />
       </button>

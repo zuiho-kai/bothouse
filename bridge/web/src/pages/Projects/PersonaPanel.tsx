@@ -3,12 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { Check, Save } from 'lucide-react';
 import { Button, Card, Textarea } from '@/components/ui';
 import { ApiError } from '@/api/client';
+import { listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { getPersonas, getProjectPersona, saveProjectPersona, type PersonaPreset } from '@/api/wizard';
 import { isZhLang } from '@/pages/Setup/texts';
+import { DSHPersonaLink, DSHPersonaPanel } from './DSHPersonaPanel';
 
 /** Persona of a running role: the agent's instruction file (CLAUDE.md / AGENTS.md / …) —
  *  the same file the setup wizard wrote, `/memory` edits in chat, and the folder holds. */
-export default function PersonaPanel({ project }: { project: string }) {
+export default function PersonaPanel({ project, preferDSH = false }: { project: string; preferDSH?: boolean }) {
   const { i18n } = useTranslation();
   const zh = isZhLang(i18n.language || 'en');
   const [path, setPath] = useState('');
@@ -17,10 +19,27 @@ export default function PersonaPanel({ project }: { project: string }) {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState<Error | null>(null);
+  const [member, setMember] = useState<DSHManagedMember>();
 
   useEffect(() => {
-    getProjectPersona(project).then((r) => { setPath(r.path); setContent(r.content); }).catch(setLoadError);
-  }, [project]);
+    let active = true;
+    async function load() {
+      if (preferDSH) {
+        const roster = await listDSHMembers().catch(() => undefined);
+        if (!active) return;
+        const match = roster?.members.find(candidate => candidate.id === project && candidate.source !== 'external');
+        if (match?.can_edit) { setMember(match); return; }
+      }
+      try {
+        const result = await getProjectPersona(project);
+        if (active) { setPath(result.path); setContent(result.content); }
+      } catch (e) {
+        if (active) setLoadError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, [project, preferDSH]);
 
   useEffect(() => {
     getPersonas(zh ? 'zh' : 'en').then((r) => setPresets(r.presets)).catch(() => {});
@@ -32,6 +51,7 @@ export default function PersonaPanel({ project }: { project: string }) {
     catch (e: any) { setError(e?.message || String(e)); }
   };
 
+  if (member) return <DSHPersonaPanel member={member} onSaved={setMember} />;
   if (!path) {
     const unsupported = loadError instanceof ApiError && loadError.status === 400 && loadError.message === 'this agent has no instruction file';
     const loading = zh ? '正在读取角色人设…' : 'Loading persona…';
@@ -39,6 +59,7 @@ export default function PersonaPanel({ project }: { project: string }) {
     return (
       <Card data-testid="persona-panel">
         <p className="text-sm text-gray-500" role="status">{unsupported ? unavailable : (loadError?.message || loading)}</p>
+        {unsupported && preferDSH && <DSHPersonaLink />}
       </Card>
     );
   }

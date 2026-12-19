@@ -86,6 +86,8 @@ func replaySafe(req *http.Request, nonced bool) bool {
 	return req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
 }
 
+type messageNonceKey struct{}
+
 // withMessageNonce gives a new channel message sent as JSON an enforced nonce; nonced is true when
 // the message carries one Discord enforces.
 func withMessageNonce(req *http.Request) (_ *http.Request, nonced bool) {
@@ -115,13 +117,15 @@ func withMessageNonce(req *http.Request) (_ *http.Request, nonced bool) {
 	if _, has := obj["nonce"]; has {
 		return restore(body), string(obj["enforce_nonce"]) == "true"
 	}
-	{
+	nonce, _ := req.Context().Value(messageNonceKey{}).(string)
+	if nonce == "" {
 		var b [8]byte
 		_, _ = rand.Read(b[:])
 		n := binary.BigEndian.Uint64(b[:]) >> 1 // a positive int64: at most 19 digits, under Discord's 25
-		obj["nonce"], _ = json.Marshal(strconv.FormatUint(n, 10))
-		obj["enforce_nonce"] = json.RawMessage("true")
+		nonce = strconv.FormatUint(n, 10)
 	}
+	obj["nonce"], _ = json.Marshal(nonce)
+	obj["enforce_nonce"] = json.RawMessage("true")
 	out, err := json.Marshal(obj)
 	if err != nil {
 		return restore(body), false

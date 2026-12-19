@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"os"
@@ -36,6 +37,18 @@ func (e *Engine) memoryBlock(session *Session) string {
 		return ""
 	}
 	body := strings.TrimSpace(string(data))
+	if body == "" {
+		return ""
+	}
+	session.UpdateTurnCtx(func(sent *TurnCtxSent) {
+		if delivery := sent.delivery; delivery != nil {
+			digest := sha256.Sum256([]byte(body))
+			if delivery.reuse && digest == delivery.memoryDigest {
+				body = ""
+			}
+			delivery.memoryDigest = digest
+		}
+	})
 	if body == "" {
 		return ""
 	}

@@ -79,6 +79,8 @@ func (model LocalModel) answer(ctx context.Context, entry Entry) (PublicReply, e
 	return decodeReply(response.Body)
 }
 
+var errPublicToolCall = errors.New("livestream: local model requested a tool; reply discarded")
+
 func decodeReply(body io.Reader) (PublicReply, error) {
 	var result struct {
 		Choices []struct {
@@ -97,8 +99,11 @@ func decodeReply(body io.Reader) (PublicReply, error) {
 	}
 	choice := result.Choices[0]
 	message := choice.Message
+	if len(message.Tools) != 0 || message.Function != nil || choice.Finish == "tool_calls" || choice.Finish == "function_call" {
+		return PublicReply{}, errPublicToolCall
+	}
 	text := strings.TrimSpace(message.Content)
-	if choice.Finish != "stop" || message.Role != "assistant" || len(message.Tools) != 0 || message.Function != nil ||
+	if choice.Finish != "stop" || message.Role != "assistant" ||
 		text == "" || len(utf16.Encode([]rune(text))) > 240 || strings.Contains(text, "<think>") || strings.Contains(text, "</think>") {
 		return PublicReply{}, invalid
 	}

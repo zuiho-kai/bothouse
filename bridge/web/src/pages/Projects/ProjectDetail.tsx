@@ -3,13 +3,14 @@ import { ModelInput } from '@/components/ModelInput';
 import { withBase } from '@/lib/basePath';
 import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, Plug, Heart, Settings, Layers, Zap,
+  Plug, Heart, Settings, Layers, Zap,
   Trash2, Plus, Check, X, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
 import { permissionModes } from './permissionModes';
+import { RoleDetailLayout } from './RoleDetailLayout';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
@@ -28,6 +29,7 @@ import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 import { platformMeta } from '@/lib/platformMeta';
 import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/providerValidation';
+import { listRoles, type RoleInfo } from '@/api/roles';
 
 const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: string; qr?: boolean }[] = [
   { key: 'feishu', label: 'Feishu / Lark', abbr: 'FS', color: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400', qr: true },
@@ -48,19 +50,35 @@ const heartbeatView = (h: HeartbeatStatus) => ({ enabled: h.enabled && !h.paused
 
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
-export default function ProjectDetail() {
+type ProjectDetailProps = { backTo?: string; preferDSHPersona?: boolean };
+
+export default function ProjectDetail(props: ProjectDetailProps) {
   const { name } = useParams<{ name: string }>();
-  return name ? <ProjectDetailView key={name} name={name} /> : null;
+  return name ? <ProjectDetailView key={name} name={name} {...props} /> : null;
 }
 
-function ProjectDetailView({ name }: { name: string }) {
+function ProjectDetailView({ name, backTo, preferDSHPersona = false }: ProjectDetailProps & { name: string }) {
   const { t, i18n } = useTranslation();
-  const [tab, setTab] = useState<Tab>('overview');
+  const [searchParams] = useSearchParams();
+  const returnPath = backTo ?? (searchParams.get('embed') === 'desktop' ? '/roles?embed=desktop' : '/roles');
+  const initialTab = searchParams.get('tab') === 'providers' ? 'providers' : searchParams.get('tab') === 'settings' ? 'settings' : 'overview';
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [roleInfo, setRoleInfo] = useState<RoleInfo | undefined>(undefined);
+  useEffect(() => { setTab(initialTab); }, [name, initialTab]);
+  const refreshRoleModel = useCallback(async () => {
+    try {
+      const { roles } = await listRoles();
+      setRoleInfo(roles.find(role => role.name === name && role.source !== 'dsh'));
+    } catch { setRoleInfo(undefined); }
+  }, [name]);
   const [project, setProject] = useState<ProjectDetailType | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [activeProvider, setActiveProvider] = useState('');
   const [heartbeat, setHeartbeatState] = useState<HeartbeatStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [savingPermission, setSavingPermission] = useState(false);
+  const [permissionError, setPermissionError] = useState('');
+  const [confirmEngineChange, setConfirmEngineChange] = useState(false);
 
   // Settings form
   const [language, setLanguage] = useState('');
@@ -112,11 +130,25 @@ function ProjectDetailView({ name }: { name: string }) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const permissions = (project?.agent_type === selectedAgentType ? project.permissions : undefined)
-    ?? agentPermissions[selectedAgentType];
-  const modeOptions = permissionModes(permissions, i18n.language);
-  const selectedMode = modeOptions.find(mode => mode.key === agentMode)
-    ?? modeOptions.find(mode => mode.key === permissions?.default_mode);
+  const currentPermissions = project?.permissions ?? agentPermissions[project?.agent_type ?? ''];
+  const { options: currentModeOptions, selected: currentMode } = permissionModes(currentPermissions, i18n.language, project?.agent_mode);
+  const permissions = project?.agent_type === selectedAgentType ? currentPermissions : agentPermissions[selectedAgentType];
+  const { options: modeOptions, selected: selectedMode } = permissionModes(permissions, i18n.language, agentMode);
+
+  const savePermission = async (mode: string) => {
+    if (!name) return;
+    setSavingPermission(true);
+    setPermissionError('');
+    try {
+      await updateProject(name, { mode });
+      setProject(current => current?.name === name ? { ...current, agent_mode: mode } : current);
+      if (selectedAgentType === project?.agent_type) setAgentMode(mode);
+    } catch (err) {
+      setPermissionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPermission(false);
+    }
+  };
 
   const handleDeleteProject = async () => {
     if (!name) return;
@@ -130,7 +162,7 @@ function ProjectDetailView({ name }: { name: string }) {
         // Wait for service to come back up before navigating
         await waitForService(8000);
       }
-      navigate('/roles');
+      navigate(returnPath);
     } catch (e: any) {
       alert(e?.message || String(e));
     } finally {
@@ -162,6 +194,7 @@ function ProjectDetailView({ name }: { name: string }) {
         getHeartbeat(name),
         listGlobalProviders(),
         listAgentTypes(),
+        refreshRoleModel(),
       ]);
       if (proj.status === 'fulfilled') {
         setProject(proj.value);
@@ -197,7 +230,7 @@ function ProjectDetailView({ name }: { name: string }) {
     } finally {
       setLoading(false);
     }
-  }, [name]);
+  }, [name, refreshRoleModel]);
 
   useEffect(() => {
     fetchAll();
@@ -212,13 +245,18 @@ function ProjectDetailView({ name }: { name: string }) {
       ? t('projects.modelUnavailable', '这个引擎没有向面板提供模型列表，继续用它自己的默认模型。')
       : projectModels.info.current || t('projects.modelDefault', '引擎默认模型');
 
-  const handleSaveSettings = async () => {
+  const handleSaveSettings = async (engineConfirmed = false) => {
     if (!name) return;
+    const agentTypeChanged = project && selectedAgentType !== project.agent_type;
+    if (agentTypeChanged && !engineConfirmed) {
+      setConfirmEngineChange(true);
+      return;
+    }
+    setConfirmEngineChange(false);
     setSaving(true);
     setSettingsError('');
     setSettingsSaved(false);
     try {
-      const agentTypeChanged = project && selectedAgentType !== project.agent_type;
       const res = await updateProject(name, {
         language,
         ...(nameTouched ? { display_name: displayName, name_customized: true } : {}),
@@ -333,39 +371,42 @@ function ProjectDetailView({ name }: { name: string }) {
       : shownName(project) || name || '';
 
   return (
-    <div className="space-y-6 animate-fade-in ">
-      {/* Back + title */}
-      <div className="flex items-center gap-3">
-        <Link to="/roles" className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
-          <ArrowLeft size={18} className="text-gray-400" />
-        </Link>
-        <h2 className="text-xl font-bold text-gray-900 dark:text-white">{roleLabel(headerName, selectedAgentType || project?.agent_type || '')}</h2>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex gap-2">
-        {tabs.map(({ key, icon: Icon }) => (
-          <button
-            key={key}
-            onClick={() => setTab(key)}
-            className={cn(
-              'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
-              tab === key
-                ? 'bg-gray-900 dark:bg-gray-700 text-white'
-                : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
-            )}
-          >
-            <Icon size={16} />
-            {t(`projects.tabs.${key}`)}
-          </button>
-        ))}
-      </div>
-
+    <RoleDetailLayout backTo={returnPath} title={roleLabel(headerName, selectedAgentType || project?.agent_type || '')} tabs={tabs} tab={tab} onTab={setTab}>
       {/* Tab content */}
-      {tab === 'persona' && name && <PersonaPanel key={name} project={name} />}
+      {tab === 'persona' && name && <PersonaPanel key={name} project={name} preferDSH={preferDSHPersona || project?.agent_type === 'dsh'} />}
       {tab === 'social' && onQQ && name && <SocialPanel project={name} />}
       {tab === 'overview' && project && (
         <div className="space-y-4">
+          {/* #3102: 「成员卡和概览直接显示当前模型，点一下可换」 */}
+          <Card>
+            <div className="flex items-center justify-between gap-3" data-testid="overview-model">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.currentModel', 'Current model')}</h3>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 truncate">
+                  {(roleInfo?.name === name && (roleInfo?.conversation_model || roleInfo?.model)) || (providers.length === 0
+                    ? t('projects.currentModelCliDefault', { cli: backendLabel(project.agent_type), defaultValue: 'Uses {{cli}}\'s own login and default model' })
+                    : t('projects.currentModelUnknown', 'Not reported yet'))}
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setTab('settings')}>{t('projects.changeModel', '换模型')}</Button>
+            </div>
+            <p className="mt-2 text-sm text-gray-700 dark:text-gray-300 break-all">
+              {t('projects.model', '模型')}: <span data-testid="project-current-model">{modelSummary}</span>
+            </p>
+            {activeProvider && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('providers.title', '服务商')}: {activeProvider}</p>}
+          </Card>
+          {currentModeOptions.length > 0 && <Card>
+            <label className="grid max-w-sm gap-1 text-sm font-medium text-ink">
+              {t('projects.agentMode')}
+              <select className="rounded-control border border-hairline bg-surface px-3 py-2 text-ink" value={currentMode?.key ?? ''}
+                disabled={savingPermission} onChange={event => { void savePermission(event.target.value); }}>
+                {!currentMode && <option value="" disabled>{heartbeatText('accessUnknown')}</option>}
+                {currentModeOptions.map(option => <option key={option.key} value={option.key}>{option.name}</option>)}
+              </select>
+            </label>
+            <p className="mt-2 text-xs text-ink-soft">{currentMode?.hint}</p>
+            {permissionError && <p role="alert" className="mt-2 text-sm text-red-600">{permissionError}</p>}
+          </Card>}
           <Card>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.platforms')}</h3>
@@ -380,14 +421,6 @@ function ProjectDetailView({ name }: { name: string }) {
                 </Badge>
               ))}
             </div>
-          </Card>
-          <Card>
-            <div className="flex items-center justify-between gap-3 mb-2">
-              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('projects.model', '模型')}</h3>
-              <Button size="sm" variant="secondary" onClick={() => setTab('settings')}>{t('projects.changeModel', '换模型')}</Button>
-            </div>
-            <p className="text-sm text-gray-700 dark:text-gray-300 break-all" data-testid="project-current-model">{modelSummary}</p>
-            {activeProvider && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('providers.title', '服务商')}: {activeProvider}</p>}
           </Card>
           <Card>
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">{t('sessions.title')}</h3>
@@ -422,6 +455,7 @@ function ProjectDetailView({ name }: { name: string }) {
         const typeBlockedGlobals = globalProviders.filter(g => !providerRefs.includes(g.name) && !fitsAgentType(g));
         return (
         <div className="space-y-4">
+          <Card><ProjectModelControl controller={projectModels} onSaved={refreshRoleModel} /></Card>
           {/* Header */}
           <div className="flex justify-between items-center">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('providers.title')}</h3>
@@ -623,7 +657,7 @@ function ProjectDetailView({ name }: { name: string }) {
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('projects.modelHint', '只换这个成员之后新会话使用的模型，不换引擎或服务商。')}</p>
           </div>
           <div className="max-w-lg">
-            <ProjectModelControl controller={projectModels} />
+            <ProjectModelControl controller={projectModels} onSaved={refreshRoleModel} />
           </div>
         </Card>
 
@@ -632,11 +666,11 @@ function ProjectDetailView({ name }: { name: string }) {
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">{t('projects.agentSettings', 'Agent')}</h3>
           <Input label={t('common.name', 'Name')} value={!nameTouched && project?.name_customized === false && selectedAgentType !== project.agent_type ? backendLabel(selectedAgentType) : displayName} onChange={e => { setDisplayName(e.target.value); setNameTouched(true); }} />
           <div className="space-y-4 max-w-lg">
-            <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                {t('projects.agentType', 'Agent type')}
-              </label>
+            <details className="rounded-control border border-hairline p-3">
+              <summary className="cursor-pointer text-sm font-medium text-ink">{t('projects.advancedEngine', 'Advanced engine settings')}</summary>
+              <label htmlFor="member-engine" className="mt-3 block text-xs font-medium text-ink-soft mb-1">{t('projects.agentType')}</label>
               <select
+                id="member-engine"
                 value={selectedAgentType}
                 onChange={(e) => {
                   setSelectedAgentType(e.target.value);
@@ -644,15 +678,13 @@ function ProjectDetailView({ name }: { name: string }) {
                 }}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50"
               >
-                {agentTypes.map(a => <option key={a} value={a}>{a}</option>)}
+                {agentTypes.map(a => <option key={a} value={a}>{backendLabel(a)}</option>)}
                 {selectedAgentType && !agentTypes.includes(selectedAgentType) && (
-                  <option value={selectedAgentType}>{selectedAgentType}</option>
+                  <option value={selectedAgentType}>{backendLabel(selectedAgentType)}</option>
                 )}
               </select>
-              {selectedAgentType !== project.agent_type && (
-                <p className="text-[11px] text-amber-500 mt-1">{t('projects.agentTypeChangeHint', 'Changing agent type requires restart. Incompatible providers will be removed.')}</p>
-              )}
-            </div>
+              <p className="mt-1 text-xs text-ink-soft">{t('projects.agentTypeChangeHint')}</p>
+            </details>
             <Input label={t('projects.workDir', 'Working directory')} value={workDir} onChange={(e) => setWorkDir(e.target.value)} placeholder="/path/to/project" />
             {modeOptions.length > 0 && <div>
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
@@ -702,7 +734,7 @@ function ProjectDetailView({ name }: { name: string }) {
         <div className="max-w-lg">
           {settingsError && <p role="alert" className="text-sm text-red-600 dark:text-red-400 mb-3">{settingsError}</p>}
           {settingsSaved && <p role="status" className="text-sm text-green-600 dark:text-green-400 mb-3">{t('common.saved', 'Saved')}</p>}
-          <Button loading={saving} onClick={handleSaveSettings}>{t('common.save')}</Button>
+          <Button data-testid="save-project-settings" loading={saving} onClick={() => { void handleSaveSettings(); }}>{t('common.save')}</Button>
         </div>
         <Card>
           <h3 className="text-sm font-semibold text-red-600 dark:text-red-400 mb-3">{t('projects.dangerZone', 'Danger Zone')}</h3>
@@ -802,6 +834,17 @@ function ProjectDetailView({ name }: { name: string }) {
         )}
       </Modal>
 
+      <Modal open={confirmEngineChange} onClose={() => setConfirmEngineChange(false)} title={t('projects.confirmEngine', 'Change member engine?')}>
+        <div className="space-y-4">
+          <p className="text-sm text-ink">{backendLabel(project?.agent_type || '')} → {backendLabel(selectedAgentType)}</p>
+          <p className="text-sm text-ink-soft">{t('projects.engineConsequences')}</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setConfirmEngineChange(false)}>{t('common.cancel')}</Button>
+            <Button onClick={() => { void handleSaveSettings(true); }}>{t('projects.confirmEngineAction')}</Button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Restart Required Modal */}
       <Modal open={showRestartModal} onClose={() => setShowRestartModal(false)} title={t('setup.restartRequired', 'Restart required')}>
         <div className="space-y-4 py-2">
@@ -818,6 +861,6 @@ function ProjectDetailView({ name }: { name: string }) {
           </div>
         </div>
       </Modal>
-    </div>
+    </RoleDetailLayout>
   );
 }

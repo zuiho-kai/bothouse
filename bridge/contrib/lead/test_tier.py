@@ -1,7 +1,7 @@
 """换人接手长程目标的档位对照（_tier.py，#2839）：目标的头一步不写；换了派活人或执行人的那一步，对照行进开工提示、
 任务板目标条目和派活输出；两边一样只写不提示；三种 CLI 报法（有思考档、写在模型名里、没单独设）都不留空。
 桥是假脚本，任务板和数据目录都在临时目录里。"""
-import json, subprocess, sys, tempfile, unittest
+import datetime, json, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -102,6 +102,7 @@ class ThGoalHandoverTest(unittest.TestCase):
                         f"open({str(self.calls)!r},'a').write(json.dumps({{'argv':a}})+'\\n')\n"
                         f"st={STATUS!r}\n"
                         "if a[:2]==['workspace','list']: print(json.dumps({'parent':'test:100','pool':[{'id':'900','name':'工作区1','open':0}]}))\n"
+                        "elif a[:2]==['workspace','check']: print(json.dumps({'allowed':True,'message':'current task verified'}))\n"
                         "elif a[:2]==['model','list']: print(json.dumps(dict(st[a[a.index('--project')+1]], models=[{'Name':'gemini-flash'}])))\n"
                         "elif a[:2]==['model','set']: print(json.dumps({'ok':True}))\n"
                         "else: print('ok')\n")
@@ -111,6 +112,13 @@ class ThGoalHandoverTest(unittest.TestCase):
                     "CC_BIN": str(fake), "CC_SESSION_KEY": "test:100"}
 
     def th(self, project, *args):
+        if args[0] == 'give':
+            words = '请优化出图速度，' + args[-1]
+            Path(args[args.index('--notes') + 1]).write_text(TASK.replace('把出图再提速', words))
+            event = dict(source='bridge', type='message', project=project, session_key='test:100',
+                         time=datetime.datetime.now().astimezone().isoformat(), text=words,
+                         data={'human': True, 'trigger': 'user'})
+            (self.root / 'data' / 'events.jsonl').write_text(json.dumps(event))
         return subprocess.run([sys.executable, "-I", str(HERE / "th"), *args], capture_output=True, text=True,
                               env=dict(self.env, CC_PROJECT=project), cwd=self.root, timeout=30)
 

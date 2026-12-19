@@ -41,10 +41,9 @@ describe('CLI requirements on the first setup page', () => {
     await mount();
     const box = container.querySelector('[data-testid="cli-prereq"]')!;
     const details = container.querySelector<HTMLDetailsElement>('[data-testid="cli-prereq-details"]')!;
-    expect(details.open).toBe(false);
+    expect(details.open).toBe(true);
     expect(box.textContent).toContain(T.prereqOne);
-    // platform choice comes before the collapsed CLI check list (#3092, #3095)
-    expect(container.querySelector('[data-testid="platform-discord"]')!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box.compareDocumentPosition(container.querySelector('[data-testid="platform-discord"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (const agent of ['claudecode', 'codex', 'opencode', 'dsh']) expect(row(agent)?.dataset.status).toBe('missing');
     expect(row('codex')?.textContent).toContain('npm i -g @openai/codex');
     // #2353: names come from the bridge's list, and a missing CLI has the 安装 button

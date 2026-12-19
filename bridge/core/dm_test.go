@@ -105,6 +105,13 @@ func TestGateSkipsOwnerDirectMessage(t *testing.T) {
 	if !msg.Mentioned {
 		t.Fatal("an owner DM must be treated as addressed to this bot")
 	}
+	if msg.TurnCtx {
+		t.Fatal("casual message requested planning context")
+	}
+	plan := &Message{SessionKey: msg.SessionKey, UserID: msg.UserID, Content: "安排开发新的导出功能，只补确实缺少的能力", Direct: true}
+	if e.applyGate(nil, plan, &Session{}, "k") || !plan.TurnCtx || plan.TurnCtxQuery != userTextOf(plan) || calls.Load() != 0 {
+		t.Fatal("owner planning request should fetch context without a routing decision")
+	}
 	e.gate.Load().mu.Lock()
 	defer e.gate.Load().mu.Unlock()
 	if len(e.gate.Load().held) != 0 || len(e.gate.Load().buf["k"]) != 0 || len(e.gate.Load().gbuf["k"]) != 0 {

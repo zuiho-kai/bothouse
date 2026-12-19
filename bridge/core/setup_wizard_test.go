@@ -612,10 +612,13 @@ func TestWithReplyLanguageIdempotent(t *testing.T) {
 	if WithReplyLanguage("x", "") != "x" {
 		t.Fatal("empty lang must not change persona")
 	}
-	if len(PersonaPresets("zh-CN")) != 12 || len(PersonaPresets("en-US")) != 12 || PersonaPresets("zh")[0].Name != "橘" || PersonaPresets("en")[0].Name != "Ju" {
+	if len(PersonaPresets("zh-CN")) != 14 || len(PersonaPresets("en-US")) != 14 || PersonaPresets("zh")[2].Name != "橘" || PersonaPresets("en")[2].Name != "Ju" {
 		t.Fatal("presets by language")
 	}
 	for _, ps := range [][]PersonaPreset{personaPresetsZH, personaPresetsEN} {
+		if ps[0].ID != "work-notes" || ps[1].ID != "work-editor" || ps[0].Avatar != "" || ps[1].Avatar != "" {
+			t.Fatal("expected neutral work presets without character avatars")
+		}
 		for _, pr := range ps {
 			if strings.Contains(pr.Text, "<@") || strings.Contains(pr.Text, "~/") || strings.Contains(pr.Text, "wiki") {
 				t.Errorf("preset %s leaks private content", pr.ID)

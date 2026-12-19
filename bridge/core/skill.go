@@ -203,11 +203,10 @@ func parseSkillMD(skillName, raw, sourceDir string) *Skill {
 
 	if description == "" {
 		first, _, _ := strings.Cut(body, "\n")
-		first = strings.TrimSpace(first)
-		if len([]rune(first)) > 80 {
-			first = string([]rune(first)[:80]) + "..."
-		}
-		description = first
+		description = strings.TrimSpace(first)
+	}
+	if brief := []rune(description); len(brief) > 80 {
+		description = string(brief[:80]) + "..."
 	}
 
 	return &Skill{

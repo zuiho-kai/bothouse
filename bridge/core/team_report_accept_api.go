@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,9 +13,10 @@ import (
 
 // TeamReportVerdictResult answers POST /team/report/verdict (`bothouse report pass|reject`).
 type TeamReportVerdictResult struct {
-	Board  int    `json:"board"`
-	Action string `json:"action"`
-	Posted bool   `json:"posted"`
+	Board              int    `json:"board"`
+	Action             string `json:"action"`
+	Posted             bool   `json:"posted"`
+	DocumentsDelivered bool   `json:"documents_delivered,omitempty"`
 }
 
 // handleTeamReportVerdict ends a [report] held for the lead (team_report_accept.go): action
@@ -25,16 +27,19 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		Board        int    `json:"board"`
-		Action       string `json:"action"`
-		Verdict      string `json:"verdict"`
-		Carried      bool   `json:"carried"`       // pass: the lead sends files with this pass itself (th ok <files>)
-		NoVideo      bool   `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (th ok --no-video)
-		ScopeChecked bool   `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (th ok --scope-checked)
-		Unverified   string `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (th ok --unverified)
-		By           string `json:"by"`            // pass: the project that passes it ($CC_PROJECT)
+		Closure      *goalDecision `json:"closure"`
+		Session      string        `json:"session"`
+		Board        int           `json:"board"`
+		Action       string        `json:"action"`
+		Verdict      string        `json:"verdict"`
+		Carried      bool          `json:"carried"`       // pass: the lead sends files with this pass itself (th ok <files>)
+		NoVideo      bool          `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (th ok --no-video)
+		ScopeChecked bool          `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (th ok --scope-checked)
+		Unverified   string        `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (th ok --unverified)
+		By           string        `json:"by"`            // pass: the project that passes it ($CC_PROJECT)
 		// CarriedSums: content hashes of those files; the report leaves its copies of them out
-		CarriedSums []string `json:"carried_sums"`
+		CarriedSums   []string `json:"carried_sums"`
+		DocumentPaths []string `json:"document_paths"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -64,6 +69,10 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			owner, rec = e, got
 		}
 	}
+	if rec != nil && rec.Whole && (req.Action != "pass" || req.Carried) {
+		http.Error(w, "整件核验仅接受阶段或最终结论，返工请沿原子项接续", http.StatusConflict)
+		return
+	}
 	if req.Action == "pass" {
 		// #1527 (user 11-12 「还后面还有什么可以删的吗？一起搞了吧」): a doubt no longer needs a quoted user line
 		// and the verdict has no length floor; only an empty verdict is refused. A real block stays a block upstream.
@@ -74,19 +83,69 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	}
 	storedVerdict := req.Verdict
 	if req.Action == "pass" {
+		if rec != nil {
+			if why := reportExecutionBlock(owner, req.Board, owner.boardItemByID(req.Board), rec.HeldBound); why != "" {
+				http.Error(w, why, http.StatusConflict)
+				return
+			}
+		} else {
+			for _, engine := range engines {
+				if why := reportExecutionBlock(engine, req.Board, engine.boardItemByID(req.Board), ""); why != "" {
+					http.Error(w, why, http.StatusConflict)
+					return
+				}
+			}
+		}
 		// #2032: a verdict that admits it did not check the work, says the user's goal was not met,
 		// or hands the decision to someone else cannot close the task. Refuse before the verdict is
 		// recorded, so the lead's turn must finish the check, ask the question or send the work back.
-		if why := verdictGateProblemWithScope(rec, req.Verdict, req.ScopeChecked, req.Unverified); why != "" {
+		if rec != nil && rec.Closure != nil {
+			if err := checkGoalDecision(owner, rec, req.By, req.Session, req.Verdict, req.Unverified, req.Closure); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+		} else if why := verdictGateProblemWithScope(rec, req.Verdict, req.ScopeChecked, req.Unverified); why != "" {
 			http.Error(w, why, http.StatusConflict)
 			return
 		}
 		storedVerdict = formatStoredVerdict(req.Verdict, req.Unverified)
+		if req.Carried && len(req.DocumentPaths) > 0 {
+			if rec == nil {
+				for _, engine := range engines {
+					if alreadyDeliveredDocuments(engine, req.Board, req.DocumentPaths, req.CarriedSums) {
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(TeamReportVerdictResult{Board: req.Board, Action: req.Action, Posted: true, DocumentsDelivered: true})
+						return
+					}
+				}
+			} else if rec.PrivateRoot != "" || (privateDocumentChat(owner, rec) && !refGated(owner.boardItemByID(req.Board))) {
+				if err := approvePrivateDocuments(owner, rec, req.DocumentPaths, req.CarriedSums); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+			}
+		}
 	}
 	// The verdict is the task's, not one record's (#1405): kept first, so a report of this task held
 	// now or found again later (a withdrawn record put back, a second copy) settles from it too.
+	if rec != nil && req.Action == "pass" && rec.Closure != nil {
+		if !req.Carried {
+			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
+				http.Error(w, why, http.StatusConflict)
+				return
+			}
+		}
+		if err := storeGoalDecision(owner, rec); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
 	if len(engines) > 0 {
-		recordTaskVerdict(engines[0].dataDir, req.Board, req.Action, storedVerdict, time.Now())
+		action := req.Action
+		if action == "pass" && rec != nil && rec.Closure != nil && rec.Closure.Result == "stage" {
+			action = "stage"
+		}
+		recordTaskVerdict(engines[0].dataDir, req.Board, action, storedVerdict, time.Now())
 	}
 	if rec == nil {
 		http.Error(w, "no text report of this board item is waiting for the lead's acceptance", http.StatusNotFound)
@@ -97,7 +156,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		owner.rejectHeldReport(rec.Key, req.Verdict)
 	} else {
 		setReportPasser(owner, rec.Key, strings.TrimSpace(req.By))
-		if !req.Carried {
+		if !req.Carried && rec.Closure == nil {
 			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
 				http.Error(w, why, http.StatusConflict)
 				return
@@ -118,7 +177,9 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				// nudge hours later had the lead accept it again against the PR's newer head and send work the
 				// user already had back for rework (agentm #35 11-10 07:16; contrib/gate/board.py accepted).
 				// A progress report on a task waiting outside (#1378) leaves the item parked: it comes back by itself.
-				if rc.Waiting || rc.Batch {
+				if rc.Closure != nil {
+					err = finishGoalReport(owner, rk)
+				} else if rc.Waiting || rc.Batch {
 					slog.Info("report accept: progress posted; task remains open", "board_item", rc.Board, "batch", rc.Batch)
 				} else if out, cerr := owner.runLeadScript(rc.Platform+":"+rc.Chat, "board", "accepted", strconv.Itoa(rc.Board)); cerr != nil {
 					slog.Warn("report accept: closing the board item failed", "board_item", rc.Board, "error", cerr, "output", strings.TrimSpace(string(out)))
@@ -128,6 +189,10 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			}
 			done <- err
 		}()
+		var grace <-chan time.Time
+		if rec.DocumentRoot == "" && len(privateReportPaths(owner, rec)) == 0 {
+			grace = time.After(verdictPostGrace)
+		}
 		select {
 		case err := <-done:
 			if err != nil {
@@ -135,7 +200,8 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			res.Posted = true
-		case <-time.After(verdictPostGrace):
+			res.DocumentsDelivered = len(rec.ApprovedPaths) > 0
+		case <-grace:
 			slog.Info("report accept: pass recorded; post still running, answering now", "board_item", rec.Board, "grace", verdictPostGrace)
 		}
 	}
@@ -151,6 +217,17 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+func alreadyDeliveredDocuments(engine *Engine, board int, paths, sums []string) bool {
+	engine.teamExit.mu.Lock()
+	defer engine.teamExit.mu.Unlock()
+	for _, report := range engine.loadReportsLocked() {
+		if report != nil && report.Board == board && report.delivered() && !report.Rejected && slices.Equal(report.ApprovedPaths, paths) && slices.Equal(report.ApprovedSums, sums) {
+			return true
+		}
+	}
+	return false
 }
 
 // verdictPostGrace is how long the pass call waits for the post before answering 200 and leaving it running.

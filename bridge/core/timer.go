@@ -955,6 +955,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		return
 	}
 
+	finishGoalReviewTurn(engine, job)
 	ts.store.MarkFired(jobID, err)
 	boardTouchJob(engine, job.SessionKey) // maomao fork: off the channel task board's queue
 
@@ -1078,6 +1079,9 @@ func (ts *TimerScheduler) noticeMissed(job *TimerJob) {
 		return
 	}
 	desc := job.Description
+	if boardID := job.followUpBoard(); boardID != "" {
+		desc = "#" + boardID
+	}
 	if desc == "" {
 		desc = truncateStr(job.Prompt, 40)
 		if job.IsShellJob() {

@@ -146,7 +146,7 @@ func (b *roleEventBroker) publish(ev RoleEvent) {
 			b.phases[ev.RoleKey] = map[string]rolePhase{}
 		}
 		b.phases[ev.RoleKey][ev.SessionKey] = rolePhase{ev.Status, ev.Activity}
-	} else {
+	} else if ev.Category != "delivery" {
 		delete(b.phases[ev.RoleKey], ev.SessionKey)
 		if len(b.phases[ev.RoleKey]) == 0 {
 			delete(b.phases, ev.RoleKey)
@@ -366,6 +366,9 @@ func dshRoleStates(st *dshState) []RoleState {
 }
 
 func roleWithEvent(role RoleState, ev RoleEvent) RoleState {
+	if ev.Category == "delivery" {
+		return role
+	}
 	role.Sessions = append([]RoleSessionState{}, role.Sessions...)
 	found := false
 	for i := range role.Sessions {

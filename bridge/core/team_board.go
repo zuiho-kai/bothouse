@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -97,7 +98,8 @@ func (e *Engine) runTeamBoard(gen uint64) {
 	// 2026-10-30 approved plan: 表的刷新改成事件驱动).
 	fileTick := time.NewTicker(teamBoardFileCheck)
 	defer fileTick.Stop()
-	var fileMod time.Time
+	var fileMod, poolMod time.Time
+	var pending bool
 	for {
 		select {
 		case <-e.ctx.Done():
@@ -105,8 +107,18 @@ func (e *Engine) runTeamBoard(gen uint64) {
 		case <-tick.C:
 		case <-fileTick.C:
 			st, err := os.Stat(filepath.Join(t.dir, team.TaskBoardFile))
-			if err != nil || st.ModTime().Equal(fileMod) {
+			if err != nil {
 				continue
+			}
+			if st.ModTime().Equal(fileMod) {
+				if !pending {
+					continue
+				}
+				pool, err := os.Stat(teamWorkspacePath(e.dataDir))
+				if err != nil || pool.ModTime().Equal(poolMod) {
+					continue
+				}
+				poolMod = pool.ModTime()
 			}
 			fileMod = st.ModTime()
 		}
@@ -129,6 +141,7 @@ func (e *Engine) runTeamBoard(gen uint64) {
 				cardTries = teamBoardRetireTries // all gone (or none): stop looking
 			}
 		}
+		pending = dispatchReadySteps(e, readTeamTaskBoard(t.dir))
 		files := readTeamFiles(t.dir, time.Now())
 		if e.updateTeamBoards(files, boards) {
 			if out, err := json.MarshalIndent(boards, "", "  "); err == nil {
@@ -142,6 +155,47 @@ func (e *Engine) runTeamBoard(gen uint64) {
 		// ①等你定 / ②停了 in the chat itself (team_chat_state.go).
 		e.updateTeamChatStates(time.Now())
 	}
+}
+
+func stepGroup(items []teamTaskBoardItem, step *teamTaskBoardItem) *teamTaskBoardItem {
+	for index := range items {
+		group := &items[index]
+		if group.ID == step.StepGoal && group.Goal && group.WholeTask && group.Chat == step.Chat && slices.Contains(group.GoalSteps, step.ID) {
+			return group
+		}
+	}
+	return nil
+}
+
+func dispatchReadySteps(lead *Engine, items []teamTaskBoardItem) bool {
+	var closed map[int]bool
+	var blocked map[int]bool
+	chats := map[string]bool{}
+	for _, item := range items {
+		if !item.StepPending || item.StepGoal <= 0 || item.DependsOn == nil || item.Chat == "" || item.WS != "" || goalBlocked(&item) || chats[item.Chat] {
+			continue
+		}
+		if blocked == nil {
+			blocked = followBlocked(items)
+			closed = closedBoardIDs(lead.team.dir)
+			for _, active := range items {
+				delete(closed, active.ID)
+			}
+		}
+		parent := stepGroup(items, &item)
+		if blocked[item.ID] || goalBlocked(parent) ||
+			blocked[parent.SplitAnchor] || !boardDepsClosed(item.DependsOn, closed, 0) || chatConnecting(lead, item.Chat) {
+			continue
+		}
+		chats[item.Chat] = true
+		out, err := lead.runLeadScript(item.Chat, "th", "ready")
+		if err != nil {
+			slog.Warn("team board: step handoff failed", "chat", item.Chat, "error", err, "detail", strings.TrimSpace(string(out)))
+		} else if len(out) != 0 {
+			slog.Info("team board: assigned ready steps", "chat", item.Chat, "result", strings.TrimSpace(string(out)))
+		}
+	}
+	return len(chats) != 0
 }
 
 // teamBoardRetireTries bounds how long a former lead keeps trying to delete its
@@ -322,6 +376,7 @@ func (e *Engine) updateTeamBoards(files []teamFile, boards map[string]*boardChat
 	if e.team != nil {
 		place := e.teamTaskBoardPlacer()
 		items = e.dropGoneTeamTaskBoard(placeTeamTaskBoard(place, readTeamTaskBoard(e.team.dir)))
+		syncMilestoneCards(e, items, now)
 	}
 	var links []teamTaskLink
 	for _, f := range files {

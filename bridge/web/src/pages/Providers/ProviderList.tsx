@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Plug, Plus, Trash2, Pencil, ExternalLink, Star, Sparkles, X, Eye, EyeOff, Check,
+  Plug, Plus, Trash2, Pencil, Sparkles, X, Eye, EyeOff, Check,
   Download,
 } from 'lucide-react';
 import { Card, Button, Badge, Modal, Input, PageHeader, EmptyState, LoadingState } from '@/components/ui';
@@ -11,18 +11,36 @@ import {
   type GlobalProvider, type ProviderPreset, type ProviderModel, type CCSwitchProvider,
 } from '@/api/providers';
 import { cn } from '@/lib/utils';
+import { withBase } from '@/lib/basePath';
 import { errorMessage } from '@/components/DSHNotice';
 import { ModelInput } from '@/components/ModelInput';
 import { formatProviderMissingFields, useProviderFormValidation } from '@/lib/providerValidation';
 
 type Tab = 'providers' | 'presets';
 
+const retiredModels = new Set(['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-3-5-20241022', 'claude-3-5-haiku-20241022', 'gemini-2.5-pro']);
+const kimiAliases = new Map([['kimi-k2-7-code', 'kimi-k2.7-code'], ['kimi-k2-6', 'kimi-k2.6']]);
+
+export function currentPreset(preset: ProviderPreset): ProviderPreset {
+  const agents = Object.fromEntries(Object.entries(preset.agents || {}).map(([agent, config]) => {
+    const kimi = preset.name === 'kimi' || preset.name === 'kimi-cn';
+    const normalize = (name: string) => kimi ? kimiAliases.get(name) ?? name : name;
+    const unavailable = (name: string) => retiredModels.has(name) || (kimi && name === 'kimi-k2-7');
+    const models = config.models?.filter(name => !unavailable(name)).map(normalize);
+    const model = unavailable(config.model)
+      ? models?.find(candidate => candidate === 'claude-sonnet-4-6') || models?.[0] || ''
+      : normalize(config.model);
+    return [agent, { ...config, model, models }];
+  }));
+  return { ...preset, agents };
+}
+
 // Only the error box scrolls (a model-name error can list a dozen IDs): scrolling the whole form
 // would clip the model picker's dropdown.
 const modalErrorClass = 'rounded-card border border-amber-200 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-900/10 p-4 text-sm text-amber-700 dark:text-amber-400 max-h-40 overflow-y-auto break-words whitespace-pre-wrap';
 
 export default function ProviderList() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>('providers');
   const [providers, setProviders] = useState<GlobalProvider[]>([]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
@@ -102,7 +120,8 @@ export default function ProviderList() {
     }
   };
 
-  const handleAddFromPreset = (preset: ProviderPreset) => {
+  const handleAddFromPreset = (source: ProviderPreset) => {
+    const preset = currentPreset(source);
     const agentTypes = Object.keys(preset.agents || {});
     const firstAt = agentTypes[0] || 'claudecode';
     const firstAc = preset.agents?.[firstAt];
@@ -159,6 +178,7 @@ export default function ProviderList() {
         <p>{t('dshManage.providerScope')}</p>
         <p>{t('dshManage.dshProviderScope')} {t('dshManage.settingsModels')}</p>
         <p>{t('dshManage.cliScope')}</p>
+        <a className="inline-block text-accent-text underline" href={withBase('/roles?manual=1')}>{t('globalProviders.switchModel')}</a>
       </div>
 
       {/* Tabs ride the sunken track with a raised pill: the same ladder the sidebar uses. */}
@@ -184,6 +204,7 @@ export default function ProviderList() {
       {tab === 'providers' && (
         <ProviderGrid
           providers={providers}
+          onAdd={() => setEditor({ provider: { name: '' }, isEdit: false })}
           loading={loading}
           onEdit={provider => setEditor({ provider, isEdit: true })}
           onDelete={selectDeleteTarget}
@@ -200,7 +221,6 @@ export default function ProviderList() {
           onAdd={handleAddFromPreset}
           onRefresh={presets.length === 0 ? loadPresets : updatePresets}
           t={t}
-          lang={i18n.language || 'en'}
         />
       )}
 
@@ -249,9 +269,10 @@ export default function ProviderList() {
 /* ── Provider Grid ── */
 
 function ProviderGrid({
-  providers, loading, onEdit, onDelete, t,
+  providers, loading, onAdd, onEdit, onDelete, t,
 }: {
   providers: GlobalProvider[];
+  onAdd: () => void;
   loading: boolean;
   onEdit: (p: GlobalProvider) => void;
   onDelete: (name: string) => void;
@@ -259,7 +280,10 @@ function ProviderGrid({
 }) {
   if (loading) return <LoadingState label={t('common.loading')} />;
   if (providers.length === 0) {
-    return <EmptyState icon={Plug} message={t('globalProviders.empty')} hint={t('globalProviders.emptyHint')} />;
+    return <div className="text-center">
+      <EmptyState icon={Plug} message={t('globalProviders.empty')} hint={t('globalProviders.emptyHint')} />
+      <Button onClick={onAdd}><Plus size={16} />{t('globalProviders.add')}</Button>
+    </div>;
   }
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -325,7 +349,7 @@ function ProviderGrid({
 /* ── Presets Grid ── */
 
 function PresetGrid({
-  presets, loading, updating, error, existingNames, onAdd, onRefresh, t, lang,
+  presets, loading, updating, error, existingNames, onAdd, onRefresh, t,
 }: {
   presets: ProviderPreset[];
   loading: boolean;
@@ -335,8 +359,8 @@ function PresetGrid({
   onAdd: (p: ProviderPreset) => void;
   onRefresh: () => void;
   t: (k: string, opts?: any) => string;
-  lang: string;
 }) {
+  const [query, setQuery] = useState('');
   if (loading && presets.length === 0) return <LoadingState label={t('common.loading')} />;
   if (presets.length === 0) {
     if (error) return <PresetLoadError message={t('globalProviders.noPresetsHint')} error={error} updating={loading || updating} onRetry={onRefresh} t={t} />;
@@ -349,72 +373,31 @@ function PresetGrid({
       </div>
     );
   }
-  const sorted = [...presets].sort((a, b) => a.tier - b.tier);
+  const matches = presets.filter(preset => [preset.name, preset.display_name, ...Object.keys(preset.agents || {})]
+    .some(value => value?.toLowerCase().includes(query.trim().toLowerCase())))
+    .sort((left, right) => (left.display_name || left.name).localeCompare(right.display_name || right.name));
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {error && <div className="col-span-full"><PresetLoadError message={t('globalProviders.presetsUpdateFailed')} error={error} updating={updating} onRetry={onRefresh} t={t} /></div>}
-      {sorted.map(p => {
-        const added = existingNames.has(p.name);
-        return (
-          <Card key={p.name} className="relative overflow-hidden flex flex-col">
-            {p.featured && (
-              <div className="absolute top-0 right-0 bg-amber-400/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-bl-lg">
-                <Star size={10} className="inline mr-0.5 -mt-0.5" />
+    <div className="space-y-3">
+      {error && <PresetLoadError message={t('globalProviders.presetsUpdateFailed')} error={error} updating={updating} onRetry={onRefresh} t={t} />}
+      <Input type="search" aria-label={t('common.search')} placeholder={t('common.search')} value={query} onChange={event => setQuery(event.target.value)} />
+      {!matches.length && <p role="status">{t('common.noData')}</p>}
+      <div className="divide-y divide-hairline rounded-card bg-surface px-4">
+        {matches.map(preset => {
+          const added = existingNames.has(preset.name);
+          return (
+            <div key={preset.name} className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="min-w-0 flex-1 break-words">
+                <h3 className="text-sm font-medium text-ink">{preset.display_name || preset.name}</h3>
+                <p className="text-xs text-ink-mute">{Object.keys(preset.agents || {}).join(' · ')}</p>
               </div>
-            )}
-            <div className="space-y-3 flex-1">
-              <div>
-                <h3 className="font-medium text-ink">{p.display_name || p.name}</h3>
-                {(p.description || p.description_zh) && (
-                  <p className="mt-1 text-xs text-ink-soft line-clamp-2">
-                    {lang.startsWith('zh') && p.description_zh ? p.description_zh : p.description}
-                  </p>
-                )}
-              </div>
-              {p.agents && Object.keys(p.agents).length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {Object.keys(p.agents).map(a => (
-                    <Badge key={a} variant="info" className="text-xs">{a}</Badge>
-                  ))}
-                </div>
-              )}
-              {p.features && p.features.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {p.features.map(f => (
-                    <Badge key={f} variant="outline" className="text-xs">{f}</Badge>
-                  ))}
-                </div>
-              )}
-              {(() => {
-                const firstAc = p.agents?.[Object.keys(p.agents || {})[0]];
-                return firstAc?.models && firstAc.models.length > 0 ? (
-                  <ModelBadges models={firstAc.models} limit={5} />
-                ) : null;
-              })()}
-            </div>
-            <div className="flex items-center justify-between mt-4 pt-3 border-t border-hairline dark:border-white/[0.06]">
-              {p.invite_url ? (
-                <a
-                  href={p.invite_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs text-accent hover:underline inline-flex items-center gap-1"
-                >
-                  {t('globalProviders.register')} <ExternalLink size={11} />
-                </a>
-              ) : <span />}
-              <Button
-                size="sm"
-                variant={added ? 'ghost' : 'primary'}
-                disabled={added}
-                onClick={() => onAdd(p)}
-              >
+              {preset.invite_url?.startsWith('https://') && <a href={preset.invite_url} target="_blank" rel="noopener noreferrer" className="text-xs text-ink-soft hover:underline">{t('globalProviders.register')}</a>}
+              <Button size="sm" variant="secondary" disabled={added} onClick={() => onAdd(preset)}>
                 {added ? t('globalProviders.added') : t('globalProviders.addPreset')}
               </Button>
             </div>
-          </Card>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -485,6 +468,7 @@ function ModelListEditor({
   defaultModel?: string;
   onSetDefault?: (model: string) => void;
 }) {
+  const { t } = useTranslation();
   const [input, setInput] = useState('');
 
   const addModel = () => {
@@ -519,7 +503,8 @@ function ModelListEditor({
                     type="button"
                     onClick={() => onSetDefault(m.model)}
                     className="text-ink-mute hover:text-accent transition-colors"
-                    title="Set as default"
+                    title={t('modelInput.setDefault', '设为默认模型')}
+                    aria-label={`${t('modelInput.setDefault', '设为默认模型')} ${m.model}`}
                   >
                     <Check size={12} />
                   </button>
@@ -530,6 +515,7 @@ function ModelListEditor({
                   type="button"
                   onClick={() => removeModel(m.model)}
                   className="text-ink-mute hover:text-red-500 transition-colors"
+                  aria-label={`${t('common.delete')} ${m.model}`}
                 >
                   <X size={12} />
                 </button>
@@ -547,8 +533,10 @@ function ModelListEditor({
           className="flex-1"
           baseUrl={baseUrl}
           apiKey={apiKey}
+          fetchText={t('modelInput.fetchToAdd', '获取模型列表（添加到可用模型）')}
         />
-        <Button type="button" variant="ghost" size="sm" onClick={addModel} disabled={!input.trim()}>
+        <Button type="button" variant="ghost" size="sm" onClick={addModel} disabled={!input.trim()}
+          aria-label={t('modelInput.addModel', '添加到可用模型')} title={t('modelInput.addModel', '添加到可用模型')}>
           <Plus size={14} />
         </Button>
       </div>

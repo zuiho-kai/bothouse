@@ -64,6 +64,10 @@ func (e *Engine) exitPostedRecently(kind string, id int, line string) bool {
 	if _, tracked, err := e.TeamTask(id); err == nil && tracked {
 		return false // #699 E: a task with a state record is deduplicated by its transition (WorkspaceExit)
 	}
+	return postedWithin(e, kind, id, line, exitHeadlineDedup)
+}
+
+func postedWithin(e *Engine, kind string, id int, line string, window time.Duration) bool {
 	path := filepath.Join(e.dataDir, exitPostedFile)
 	key := kind + "#" + strconv.Itoa(id) + ":" + line
 	now := time.Now()
@@ -73,13 +77,8 @@ func (e *Engine) exitPostedRecently(kind string, id int, line string) bool {
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &posted)
 	}
-	for k, at := range posted {
-		if now.Sub(at) > exitHeadlineDedup {
-			delete(posted, k)
-		}
-	}
-	_, seen := posted[key]
-	return seen
+	at, seen := posted[key]
+	return seen && now.Sub(at) <= window
 }
 
 // exitMarkPosted records a headline that the chat actually accepted (Send succeeded). It

@@ -719,7 +719,7 @@ func writeGlobalHookRules(persona, lang string, enabled []string, python, dir, c
 	if err := os.MkdirAll(filepath.Dir(persona), 0o755); err != nil {
 		return err
 	}
-	return AtomicWriteFile(persona, []byte(out), 0o644)
+	return syncHookInstructions(persona, dir, b, out)
 }
 
 // ── memory: terminal sessions of a wizard-made main wiki ───────

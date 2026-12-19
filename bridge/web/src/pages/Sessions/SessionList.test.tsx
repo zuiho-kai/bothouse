@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SessionList from './SessionList';
 import type { Session } from '@/api/sessions';
 
-const state: { deleted: string[] } = { deleted: [] };
+const state = { deleted: [] as string[], empty: false };
 
 const dict: Record<string, string> = { 'common.delete': '删除', 'common.cancel': '取消', 'common.close': '关闭' };
 
@@ -50,7 +50,7 @@ vi.mock('@/api/sessions', async () => {
   return {
     ...actual,
     listSessions: async (project: string) => ({
-      sessions: project === 'coder'
+      sessions: state.empty ? [] : project === 'coder'
         ? [session({ id: 'a', name: '和肥鱼聊天' })]
         : project === 'writer' ? [session({ id: 'b', name: '写周报', live: false })] : [],
       active_keys: {},
@@ -68,6 +68,7 @@ let root: ReturnType<typeof createRoot> | undefined;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  state.empty = false;
   state.deleted = [];
   localStorage.clear();
 });
@@ -105,6 +106,20 @@ const search = async (value: string) => {
 };
 
 describe('SessionList', () => {
+  it('hides filters only when there are no records, including after refresh', async () => {
+    await render();
+    await search('missing-session');
+    expect(cards()).toHaveLength(0);
+    expect(container.querySelector('input[type=search]')).toBeTruthy();
+    state.empty = true;
+    await act(async () => { window.dispatchEvent(new Event('cc:refresh')); });
+    expect(container.querySelector('input[type=search]')).toBeNull();
+    expect(container.textContent).toContain('sessions.noSessions');
+    state.empty = false;
+    await act(async () => { window.dispatchEvent(new Event('cc:refresh')); });
+    expect(cards()).toHaveLength(2);
+  });
+
   it('shows every role, including roles with no session, in the by-role view (old /chat list)', async () => {
     await render('/sessions?view=role');
     const list = container.querySelector('[data-testid="session-role-list"]')!;

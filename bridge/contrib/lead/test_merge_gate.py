@@ -9,6 +9,87 @@ mg = importlib.util.module_from_spec(importlib.util.spec_from_loader('merge_gate
 loader.exec_module(mg)
 REVERTS = mg.reverts
 
+
+class MemoryGuard(unittest.TestCase):
+    def evidence(self, directory, aligned=6):
+        import json
+        from pathlib import Path
+        root = Path(directory) / 'memory' / 'candidate'
+        root.mkdir(parents=True)
+        (root / 'manifest.json').write_text(json.dumps(dict(base='base', head='candidate')))
+        for case in ('continuation', 'recovery', 'isolation'):
+            entry = dict(case=case, head='candidate', passed=True, entry='isolated bridge')
+            (root / f'{case}.json').write_text(json.dumps(entry))
+            (root / f'{case}.log').write_text('received')
+        (root / 'live').mkdir()
+        rows = [dict(t=str(i), key='k', bot='b', live=['x'], replay=['x'] if i < aligned else []) for i in range(10)]
+        (root / 'live' / 'real10.json').write_text(json.dumps(rows))
+        sample = dict(program='ctxsvc.py md5:test', alignment=aligned, recorded_at='2026-12-14 16:00:59')
+        (root / 'live' / 'sample.json').write_text(json.dumps(sample))
+        return root
+
+    def test_delivery_pr_reports_but_does_not_block_on_misaligned_ruler(self):
+        # #3389 这类只动投递/上下文组装的 PR：量尺绝对对齐只有 6/10 也照收，只要 base→head 没退步、入口三件过。
+        import json
+        from unittest.mock import patch
+        gate = mg._memory_gate
+        self.assertEqual(gate.surface(['bridge/core/context_delivery.go']), 'delivery')
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.evidence(directory, aligned=6)
+            def sample(hit):
+                return ({'real': 6, 'wiki': hit}, {1: {'src': 'human', 'hit': {gate.STAGE: hit}}}, {}, {})
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
+                self.assertIsNone(gate.guard(directory, 'base', 'candidate', None, 'delivery'))
+            saved = json.loads((root / 'comparison.json').read_text())
+            self.assertEqual(saved['real_alignment'], 6)
+            self.assertEqual(saved['blocked'], [])
+            self.assertIn('未校准', saved['real_alignment_note'])
+
+    def test_retrieval_pr_requires_aligned_sample(self):
+        # 动检索/排序/查询拼接的 PR：样本录制程序的重放对不上当时线上推送（6/10）就拦；8/10 才收。
+        from unittest.mock import patch
+        gate = mg._memory_gate
+        self.assertEqual(gate.surface(['bridge/contrib/gate/wiki_search.py']), 'retrieval')
+        with tempfile.TemporaryDirectory() as directory:
+            self.evidence(directory, aligned=6)
+            def sample(hit):
+                return ({'real': 6, 'wiki': hit}, {1: {'src': 'human', 'hit': {gate.STAGE: hit}}}, {}, {})
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
+                self.assertIn('量尺未对齐线上 6/10',
+                              gate.guard(directory, 'base', 'candidate', None, 'retrieval'))
+        with tempfile.TemporaryDirectory() as directory:
+            self.evidence(directory, aligned=8)
+            def sample(hit):
+                return ({'real': 8, 'wiki': hit}, {1: {'src': 'human', 'hit': {gate.STAGE: hit}}}, {}, {})
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
+                self.assertIsNone(gate.guard(directory, 'base', 'candidate', None, 'retrieval'))
+
+    def test_ctxsvc_surface_classifies_by_changed_function(self):
+        # ctxsvc.py 同时装检索和投递：改在组装函数算 delivery，改在检索函数算 retrieval。
+        gate = mg._memory_gate
+        base = 'def context(req):\n    pass\n\ndef memory_query(text):\n    pass\n'
+        delivery = 'def context(req):\n    board = 1\n    pass\n\ndef memory_query(text):\n    pass\n'
+        retrieval = 'def context(req):\n    pass\n\ndef memory_query(text):\n    q = 1\n    pass\n'
+        self.assertEqual(gate.ctxsvc_surface('@@ -1,0 +2,1 @@\n+    board = 1\n', base, delivery), 'delivery')
+        self.assertEqual(gate.ctxsvc_surface('@@ -4,0 +5,1 @@\n+    q = 1\n', base, retrieval), 'retrieval')
+
+    def test_missing_and_regressed_samples_block_promotion(self):
+        from unittest.mock import patch
+        gate = mg._memory_gate
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertTrue(gate.guard(directory, 'base', 'candidate'))
+            self.evidence(directory, aligned=8)
+            def sample(hit):
+                return ({'real': 8, 'wiki': hit}, {1: {'src': 'human', 'hit': {gate.STAGE: hit}}}, {}, {})
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(0)]):
+                self.assertIn('wiki', gate.guard(directory, 'base', 'candidate'))
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
+                self.assertIsNone(gate.guard(directory, 'base', 'candidate'))
+            self.assertTrue(gate.guard(directory, 'other', 'candidate'))
+            with patch.object(gate, 'scores', side_effect=[sample(1), sample(1)]):
+                self.assertIsNone(gate.guard(directory, 'moved', 'rebased', lambda b, h: (b, h) == ('base', 'candidate')))
+            self.assertTrue(gate.guard(directory, 'moved', 'rebased', lambda b, h: False))
+
 SHA = 'fbf006ef5a679e3687dc3b051e0f68445939fe5e'
 PRS = {('gitcode', 'openJiuwen/jiuwenswarm', 9279): ('0.2.8', SHA, False),
        ('gitcode', 'openJiuwen/jiuwenswarm', 9300): ('develop', SHA, False),

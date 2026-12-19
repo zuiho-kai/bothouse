@@ -160,7 +160,7 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		slog.Warn("team exit: task authorization refused the send; nothing forwarded", "session", sessionKey, "error", err)
 		return res, nil
 	}
-	out := &exitOutcome{batch: kind == exitKindBatch}
+	out := &exitOutcome{batch: kind == exitKindBatch, failed: kind == exitKindFailed}
 	// One path for a report: held as written for the lead's one acceptance (team_thin.go). A probe,
 	// a proactive task's turn and a report naming no board item keep the legacy forward.
 	_, proactive := ctx.Value(proactiveExecutionKey{}).(proactiveExecution)
@@ -242,6 +242,7 @@ func lateHandbackAllowed(e *Engine, p Platform, key string, board int) bool {
 // exitOutcome tells WorkspaceExit what forwardWorkspaceExitKind did with the report besides
 // posting or holding it: sent back for a repair turn, or dropped with nowhere to go.
 type exitOutcome struct {
+	failed  bool
 	batch   bool // A report batch retains the task and its workspace until final handback.
 	bounced bool
 	dropped string

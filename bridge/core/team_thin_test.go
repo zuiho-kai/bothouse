@@ -65,6 +65,24 @@ func TestThinAcceptPromptCarriesGoal(t *testing.T) {
 	}
 }
 
+func TestThinAcceptPromptChecksOnlyFinalProducts(t *testing.T) {
+	item := &teamTaskBoardItem{ID: 7, Where: "/tmp/t.md"}
+	for _, sample := range []struct {
+		body    string
+		waiting bool
+		check   bool
+	}{
+		{"成品：`/tmp/result.html`", false, true},
+		{"成品：`/tmp/result.html`", true, false},
+		{"证据：`/tmp/result.html`", false, false},
+	} {
+		prompt := thinAcceptPrompt(t.TempDir(), "工作区1", "橘", sample.body, "", item, nil, sample.waiting, false)
+		if strings.Contains(prompt, "核对事实出处") != sample.check {
+			t.Fatalf("unexpected product check for %+v: %s", sample, prompt)
+		}
+	}
+}
+
 func TestThinExitAttachesPRSkippedNoteWithoutBlocking(t *testing.T) {
 	orig := reportPRChecks
 	reportPRChecks = func(_ context.Context, _ string) ([]prCheck, error) {

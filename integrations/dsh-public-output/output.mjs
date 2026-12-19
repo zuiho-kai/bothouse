@@ -219,9 +219,19 @@ const providerMessages = new Map(Object.entries({
   PI_AI_ERROR:'上游模型请求失败',
   ABORTED:'上游请求已取消',
 }));
+const tooManyImagesError = /\btoo many images\b|\bexceeds?\s+(?:the\s+)?max(?:imum)?\s+(?:number\s+of\s+)?images?\b|\b(?:max(?:imum)?|at most|up to)\s+\d+\s+images?\b|\bimage\s+(?:count|limit)\s+exceeded\b/i;
+const payloadTooLargeError = /\b(?:payload|request(?:\s+body)?)\s+too\s+large\b|\brequest_too_large\b|\blength limit exceeded\b/i;
+function providerFailureSummary(code, value) {
+  if (code === 'INVALID_REQUEST') {
+    const raw = typeof value?.message === 'string' ? value.message : '';
+    if (tooManyImagesError.test(raw)) return '请求图片数量超出模型单次上限';
+    if (value?.status === 413 || payloadTooLargeError.test(raw)) return '请求体超出模型容量上限';
+  }
+  return providerMessages.get(code) ?? '上游未提供可识别的错误类型';
+}
 function safeProviderFailure(value) {
   const code = providerMessages.has(value?.code) ? value.code : 'PROVIDER_REQUEST_FAILED';
-  const failure = {code,message:'原模型请求失败：'+(providerMessages.get(code) ?? '上游未提供可识别的错误类型')+'；已完成的工具操作可能已生效，请先核对成果。'};
+  const failure = {code,message:'原模型请求失败：'+providerFailureSummary(code,value)+'；已完成的工具操作可能已生效，请先核对成果。'};
   if (Number.isInteger(value?.status) && value.status >= 100 && value.status <= 599) failure.status = value.status;
   if (typeof value?.providerRetryAfterMs === 'number' && Number.isFinite(value.providerRetryAfterMs) && value.providerRetryAfterMs > 0) failure.providerRetryAfterMs = value.providerRetryAfterMs;
   return failure;

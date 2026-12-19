@@ -49,6 +49,7 @@ export interface GuideData {
   readonly installs: Readonly<Record<string, InstallJob>>
   /** CLIs whose 一键登录 is running in the background. */
   readonly loggingIn: Readonly<Record<string, boolean>>
+  readonly loginFailed?: Readonly<Record<string, boolean>>
 }
 
 export const NO_GUIDE: GuideData = { supported: undefined, check: null, checking: false, checkedAt: 0, installs: {}, loggingIn: {} }
@@ -112,7 +113,7 @@ const statusOf = (error: unknown): number | undefined => (error as { status?: un
  * @param host - request, the guide slice, and a clock.
  * @returns the actions and the SSE hook.
  */
-export function createCliGuide(host: GuideHost): GuideActions & { onClisEvent(cli: string): void } {
+export function createCliGuide(host: GuideHost): GuideActions & { onClisEvent(cli: string, result?: string): void } {
   const patch = (next: Partial<GuideData>): void => { host.set({ ...host.get(), ...next }) }
   let running: Promise<void> | undefined
 
@@ -125,14 +126,27 @@ export function createCliGuide(host: GuideHost): GuideActions & { onClisEvent(cl
       try {
         const check = await host.request<CliCheck>('collab/api/clis/check', post({}))
         await minShow
-        patch({ supported: true, check, checking: false, checkedAt: Date.now() })
+        const loggingIn = { ...host.get().loggingIn }
+        const loginFailed = { ...host.get().loginFailed }
+        for (const item of check.all ?? check.clis) {
+          if (item.login === 'logged_in') {
+            delete loggingIn[item.cli]
+            delete loginFailed[item.cli]
+          }
+        }
+        patch({ supported: true, check, checking: false, checkedAt: Date.now(), loggingIn, loginFailed })
       } catch (error) {
         await minShow
         if (statusOf(error) === 404) patch({ supported: false, checking: false })
-        else patch({ check: host.get().check ?? { clis: [], error: error instanceof Error ? error.message : String(error) }, checking: false, checkedAt: Date.now() })
+        else patch({ supported: true, check: { clis: [], ...host.get().check, error: error instanceof Error ? error.message : String(error) }, checking: false, checkedAt: 0 })
       }
     })()
     try { await running } finally { running = undefined }
+  }
+
+  const refreshAfterChange = async (): Promise<void> => {
+    if (running) await running
+    if (host.alive()) await checkClis()
   }
 
   const setJob = (cli: string, job: InstallJob | undefined): void => {
@@ -147,11 +161,12 @@ export function createCliGuide(host: GuideHost): GuideActions & { onClisEvent(cl
     // Asked once a second while it runs; when it is done, check again so the new CLI joins (or shows 一键登录).
     while (host.alive() && host.get().installs[cli]?.state === 'running') {
       await host.delay(1000)
-      try { setJob(cli, await host.request<InstallJob>('collab/api/clis/install?cli=' + encodeURIComponent(cli))) } catch { /* next tick */ }
+      try { setJob(cli, await host.request<InstallJob>('collab/api/clis/install?cli=' + encodeURIComponent(cli))) }
+      catch (error) { setJob(cli, { ...host.get().installs[cli], state: 'failed', error: error instanceof Error ? error.message : String(error) }); return }
     }
     const job = host.get().installs[cli]
     if (job?.state !== 'done') return
-    await checkClis()
+    await refreshAfterChange()
     const found = host.get().check
     if ([...(found?.clis ?? []), ...(found?.all ?? [])].some(c => c.cli === cli && c.installed)) setJob(cli, undefined)
     else setJob(cli, { ...job, state: 'failed', error: 'not-detected' })
@@ -166,12 +181,18 @@ export function createCliGuide(host: GuideHost): GuideActions & { onClisEvent(cl
       return typed || host.get().check?.all?.find(a => a.cli === cli)?.install || ''
     },
     async loginCli(cli, roomId) {
-      await host.request('collab/api/clis/login', post({ cli, room_id: roomId }))
-      patch({ loggingIn: { ...host.get().loggingIn, [cli]: true } })
+      patch({ loggingIn: { ...host.get().loggingIn, [cli]: true }, loginFailed: { ...host.get().loginFailed, [cli]: false } })
+      try { await host.request('collab/api/clis/login', post({ cli, room_id: roomId })) }
+      catch (error) {
+        const loggingIn = { ...host.get().loggingIn }
+        delete loggingIn[cli]
+        patch({ loggingIn })
+        throw error
+      }
     },
     async connectCli(cli) {
       await host.request('collab/api/clis/connect', post({ cli }))
-      await checkClis()
+      await refreshAfterChange()
     },
     async setPrimary(memberId) {
       await host.request('collab/api/lead', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lead_id: memberId }) })
@@ -184,13 +205,13 @@ export function createCliGuide(host: GuideHost): GuideActions & { onClisEvent(cl
     },
     async saveDshApi({ mode, apiKey, baseUrl }) {
       await host.request('collab/api/clis/dsh-api', post({ mode, api_key: apiKey, ...(mode === 'relay' ? { base_url: baseUrl ?? '' } : {}) }))
-      await checkClis()
+      await refreshAfterChange()
     },
-    onClisEvent(cli) {
+    onClisEvent(cli, result) {
       const { [cli]: _done, ...rest } = host.get().loggingIn
       void _done
-      patch({ loggingIn: rest })
-      void checkClis()
+      patch({ loggingIn: rest, loginFailed: { ...host.get().loginFailed, [cli]: result === 'failed' } })
+      void refreshAfterChange()
     },
   }
 }

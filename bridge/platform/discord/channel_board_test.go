@@ -70,6 +70,17 @@ func TestChannelBoardEmbed_Render(t *testing.T) {
 	}
 }
 
+func TestGoalCardMarkerIsolation(tester *testing.T) {
+	platform := &Platform{botID: "self"}
+	marked := func(id, owner, marker string) *discordgo.Message {
+		return &discordgo.Message{ID: id, Author: &discordgo.User{ID: owner}, Embeds: []*discordgo.MessageEmbed{{Footer: &discordgo.MessageEmbedFooter{Text: marker}}}}
+	}
+	messages := []*discordgo.Message{marked("other", "peer", "cc-goal:9"), marked("unrelated", "self", "cc-goal:90"), marked("right", "self", "cc-goal:9")}
+	if platform.findMarkedBoard(messages, "cc-goal:9") != "right" || platform.findBoardIn(messages) != "" {
+		tester.Fatal("goal and ordinary boards must not collide")
+	}
+}
+
 func TestChannelBoard_UnknownMessageAndFind(t *testing.T) {
 	rest := &discordgo.RESTError{Message: &discordgo.APIErrorMessage{Code: discordgo.ErrCodeUnknownMessage}}
 	if !isDiscordUnknownMessage(fmt.Errorf("wrap: %w", rest)) {

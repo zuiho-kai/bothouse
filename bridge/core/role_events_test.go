@@ -603,3 +603,15 @@ func TestRoleEventsRelayKeyMatchesTeamSnapshot(t *testing.T) {
 		t.Fatalf("finished relay still busy: %+v", got)
 	}
 }
+
+func TestDeliveryPreservesActiveSession(t *testing.T) {
+	broker := newRoleEventBroker()
+	event := RoleEvent{RoleKey: "bridge:cat", SessionKey: "discord:chat1", Status: "thinking"}
+	broker.publish(event)
+	role := roleWithEvent(RoleState{}, event)
+	event.Type, event.Status, event.Category = "celebrate", "celebrate", "delivery"
+	broker.publish(event)
+	if state := roleWithEvent(role, event); state.Status != "thinking" || state.BusyCount != 1 || broker.phase(event.RoleKey, event.SessionKey).status != "thinking" {
+		t.Fatalf("delivery replaced ongoing work: %+v", state)
+	}
+}

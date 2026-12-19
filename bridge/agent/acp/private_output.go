@@ -211,8 +211,9 @@ type privateOutputTurn struct {
 	err    error
 	// last is the public text of the turn's last message: a new message id or a tool call
 	// starts it over (#1270, EventResult MetaLastReply).
-	last     string
-	lastDone bool // a tool call ended the message in last
+	last        string
+	lastDone    bool // a tool call ended the message in last
+	stopBlocked bool // a Stop hook rejected the draft that ended before it
 }
 
 func (s *acpSession) resetPrivateOutput() privateOutputTurn {

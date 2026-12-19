@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -78,6 +79,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return
+	}
+	if turn.state.handoffID != "" || e.isTeamWorkspaceChat(turn.sessionKey) {
+		turn.outputCtx = context.WithValue(turn.outputCtx, workspaceTurnClaimKey{}, turn.state.handoffID)
 	}
 	turn.sendOutput = func(p Platform, replyCtx any, content string) {
 		_ = authorizedOutput(turn.outputCtx, func() error { return e.sendWithContextForWorkspace(turn.outputCtx, p, replyCtx, content, "") })
@@ -454,8 +458,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		state.mu.Unlock()
 		prompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			queued.content = e.withTurnBlocksRef(session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
-			prompt = e.queuedRuntimePrompt(queued, session, queuedAgent, queuedWorkspace)
+			prompt = prepareQueuedTurn(e, &queued, session, state, queuedAgent, queuedWorkspace)
 		}
 
 		state.mu.Lock()

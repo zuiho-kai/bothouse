@@ -7,6 +7,8 @@ import (
 
 func (p *Platform) PrepareTaskText(text string) []string { return []string{text} }
 
+func (p *Platform) TaskTextDeduplicated() bool { return true }
+
 func (p *Platform) SendTaskTextPart(ctx context.Context, target, key, text string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", core.ErrTaskTextNotAccepted

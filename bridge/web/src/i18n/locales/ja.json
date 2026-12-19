@@ -1,5 +1,7 @@
 {
   "qq": {
+    "nameExample": "例：qq-helper。QQ 番号や AppID とは別の名前を付けます。",
+    "fillAboveFirst": "先に上の新しいロール ID を入力し、エージェントの種類を選ぶとプラットフォームを追加できます。",
     "setupTitle": "QQ に接続",
     "setupHint": "QQ オープンプラットフォーム（q.qq.com）で取得した AppID と AppSecret で接続します。NapCat も個人の QQ ログインも不要です。保存だけでは接続を確認できません。",
     "route": "接続方式",
@@ -135,7 +137,8 @@
   },
   "plugins": {
     "stateClientUi": "クライアント UI パッケージ",
-    "clientUiNote": "DSH が提供するもので、このパネルからは切り替えられません。"
+    "clientUiNote": "DSH が提供するもので、このパネルからは切り替えられません。",
+    "petDownloadNote": "初回起動時に GitHub からデスクトップペットのコンポーネント（約 120MB）をダウンロードします"
   },
   "desktop": {
     "channels": "チャット",
@@ -164,7 +167,33 @@
     "openDeveloperPortal": "Discord Developer Portal を開く",
     "addMember": "メンバーを追加",
     "addDSHHint": "DSH のチャット画面だけで使うメンバー",
-    "addNewRoleHint": "プラットフォームを選んで新しいロールを接続"
+    "addNewRoleHint": "プラットフォームを選んで新しいロールを接続",
+    "viewSwitch": "チーム表示の切り替え",
+    "viewCards": "メンバーカード",
+    "viewOffice": "ピクセルオフィス",
+    "officeViewSwitch": "ピクセルオフィスの表示",
+    "officePixel": "ピクセル",
+    "officeMap": "マップ",
+    "pause": "一時停止",
+    "resume": "再開",
+    "restart": "再起動",
+    "workingOn": "作業中",
+    "idleNote": "待機中、新しいメッセージ待ち",
+    "pausedNote": "一時停止中。再開するとメッセージを受け付けます",
+    "offlineNote": "オフライン",
+    "quota": "モデル枠：",
+    "remaining": "残り",
+    "quotaUsed": "{{pct}}% 使用",
+    "quotaLeft": "残り {{pct}}%",
+    "settingsLink": "ロール設定 →",
+    "projectsMoved": "旧「プロジェクト」ページはロールカードに統合されました。カード右下の「ロール設定」からペルソナ、フォルダー、プラットフォームの切り替えを変更できます。",
+    "state": {
+      "busy": "作業中",
+      "idle": "待機",
+      "offline": "オフライン",
+      "paused": "一時停止",
+      "login": "要ログイン"
+    }
 
   },
   "dashboard": {
@@ -402,6 +431,8 @@
     "sessionKeyRequired": "セッションキーを入力してください（投稿先のチャットが必要です）。",
     "scheduleRequired": "先に実行時間を選んでください。",
     "projectRequired": "先にプロジェクトを選んでください。",
+    "missingRequired": "未入力：{{fields}}",
+    "missingSeparator": "、",
     "taskRequired": "プロンプトかコマンドのどちらかを入力してください。",
     "taskType": "タスク種別",
     "mode": "権限モード",
@@ -448,6 +479,9 @@
     "reload": "設定の再読み込み",
     "restartConfirm": "サービスを再起動しますか？アクティブなセッションが中断される場合があります。",
     "reloadConfirm": "ディスクから設定を再読み込みしますか？",
+    "reloadDone": "設定を再読み込みしました（{{time}}）。",
+    "reloadPartial": "設定を再読み込みしました（{{time}}）が、読み込めなかったロールがあります：{{detail}}",
+    "reloadFailed": "再読み込みに失敗しました（{{time}}）：{{detail}}",
     "level": "ログレベル",
     "limit": "行数の上限",
     "rawConfig": "生の設定"
@@ -485,6 +519,7 @@
 
   },
   "setup": {
+    "unconfiguredRedirect": "まだロールが設定されていないため、先にセットアップウィザードを開きました。完了するとチームページとホームが開けます。",
     "addPlatform": "プラットフォームを追加",
     "choosePlatform": "接続するプラットフォームを選択：",
     "scanToConnect": "QRコードをスキャンして接続",
@@ -637,9 +672,9 @@
     "language": "ボットのシステム案内言語",
     "languageAuto": "自動検出",
     "languageHint": "チャットに送られる開始・進行・エラー案内だけを変えます。Web パネルの言語は右上で切り替えます。空なら自動検出です。",
-    "instantGroupTitle": "すぐ保存される設定",
+    "instantGroupTitle": "外観と起動 · 自動保存",
     "instantGroupHint": "このグループはクリックした時点で保存されます。下の保存ボタンは不要です。",
-    "batchGroupTitle": "まとめて保存する設定",
+    "batchGroupTitle": "返信・制限・レビュー・ログ · 一括保存",
     "batchGroupHint": "以下の変更は下部の保存ボタンを押すまで適用されません。",
     "title": "グローバル設定",
     "general": "一般",
@@ -679,6 +714,7 @@
     "avatarStyleChibi": "擬人化アバター"
   },
   "globalProviders": {
+    "switchModel": "ロールでモデルを変更",
     "title": "プロバイダー管理",
     "subtitle": "全プロジェクトで共有できるグローバル API プロバイダーを管理",
     "add": "プロバイダーを追加",
@@ -836,7 +872,7 @@
     "apply_applied": "確認済みセッションに適用済み",
     "apply_failed": "適用できませんでした",
     "apply_not_configured": "設定なし",
-    "readOnly": "読み取り専用：roster 外で管理",
+    "readOnly": "別の場所で管理されています。ここでは表示のみ",
     "unavailable": "メンバー管理を利用できません",
     "rosterError": "メンバー管理を読み込めませんでした",
     "otherMembers": "その他の DSH メンバー",
@@ -852,9 +888,12 @@
     "bridgeProjects": "ブリッジプロジェクト",
     "projectScope": "ブリッジプロジェクトはエージェントとワークスペースをプラットフォームに接続します。DSH メンバーは別に管理します。",
     "savedConfigNextTurn": "保存済み設定 · 次のターンの前に適用",
-    "savedRoute": "保存済み DSH 経路"
+    "savedRoute": "保存済み DSH 経路",
+    "notSetUp": "このコンピューターでは DSH がまだ有効ではないため、メンバーを追加できません。先にプラグインページで DSH を有効にしてください。",
+    "openPlugins": "プラグインを開く"
   },
   "usage": {
+    "firstUse": "利用記録がありません。ロールから返信が届いたら更新してください。",
     "quickFilters": "クイックフィルター",
     "presetToday": "今日",
     "presetThisWeek": "今週",

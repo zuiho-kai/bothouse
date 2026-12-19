@@ -49,6 +49,13 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	if lead != nil {
 		owner = lead
 	}
+	if previous := owner.heldReportFor(hid); previous != nil && previous.HeldBound != "" && item.Bound != "" && previous.HeldBound != item.Bound {
+		current := owner.boardItemByID(hid)
+		if current == nil || current.Bound != item.Bound {
+			return false
+		}
+		owner.dropHeldReport(previous.Key, "已按新要求重新交接")
+	}
 	// One handoff, one report: a repair turn's copy is not held while the first still waits for
 	// the lead. Only a post counts as reported: a held report the lead sent back (th no) is
 	// ended unposted, and the reworked report after it is held again (#1491: #1489's second report
@@ -59,9 +66,13 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	}
 	_, _, waiting := team.WaitExternalOf(body)
 	batch := workspaceBatchReport(ctx)
+	outcome, _ := ctx.Value(exitOutcomeKey{}).(*exitOutcome)
 	keyKind := team.ExitKindReport
 	if batch {
 		keyKind = exitKindBatch
+	}
+	if item.Bound != "" {
+		keyKind += "\x00" + item.Bound
 	}
 	rec := &pendingReport{
 		Key:      reportKey(p.Name(), parent, ws, keyKind, hid, body),
@@ -69,6 +80,21 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		Kind: team.ExitKindReport, Body: body, Headline: hline, Board: hid,
 		Session: sessionKey, CreatedAt: time.Now(), Held: true, Doubt: doubt,
 		Waiting: waiting && !batch, Batch: batch, HeldBound: item.Bound, HeldDone: item.DoneAt != "" && item.AutoPruned == "",
+		Failed: outcome != nil && outcome.failed,
+	}
+	if privateDocumentChat(owner, rec) && !refGated(item) {
+		rec.PrivateRoot = roleWorkDir(e.agent)
+		if len(declaredDocuments(body)) > 0 {
+			rec.DocumentRoot = rec.PrivateRoot
+		}
+	}
+	if !rec.Waiting && !batch {
+		rec.WorkModel = goalModelID(firstNonEmpty(e.currentSessionModel(sessionKey, e.agent), item.Model))
+		rec.Closure = newGoalReceipt(e, item, rec)
+		if rec.Closure != nil {
+			rec.JobID = GenerateTimerID()
+			rec.ReviewCheck = check
+		}
 	}
 	if execution, ok := ctx.Value(proactiveExecutionKey{}).(proactiveExecution); ok {
 		rec.Authorization = &AuthorizationTurn{Project: execution.source.name, TaskID: execution.taskID, DecisionID: execution.decisionID}
@@ -102,7 +128,15 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		}
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
 		// that did not do the work (ExecuteTimerJob switches the session before the turn).
-		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
+		if rec.Closure != nil {
+			job.OwnerOnly = true
+			job.Model = taskReviewTierModelID(*item)
+			job.Model = independentGoalModel(lead, job, rec.Closure.Worker)
+			job.ID = rec.JobID
+			job.Prompt = goalReviewPrompt(owner, rec, check)
+		} else {
+			job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
+		}
 		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
 		if refGated(item) {
 			// attachments of a task done after an original are withheld on a plain pass
@@ -112,7 +146,9 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		if batch {
 			job.Prompt += "\n这是分批交回：只验本批交付，放行不会关卡；任务和工作区保留，最终交回后才结束整件活。\n"
 		}
-		if err := lead.timerScheduler.AddJob(job); err != nil {
+		if rec.Closure != nil && job.Model == "" {
+			slog.Warn("goal acceptance needs a different model", "board", hid)
+		} else if err := lead.timerScheduler.addJob(job, rec.Closure != nil); err != nil {
 			slog.Error("report accept: waking the lead failed", "board_item", hid, "error", err)
 		} else {
 			queued = true
@@ -136,6 +172,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	if !batch {
 		e.endWorkspaceTask(p.Name()+":"+parent, sessionKey, team.ExitKindReport, hid, body)
 	}
+	queueReportStage(owner, rec, MsgStageReview)
 	if !queued {
 		slog.Warn("report accept: no lead to accept the report; keeping it pending", "board_item", hid, "workspace", ws)
 		return reportAcceptanceException(owner, rec.Key, "acceptance_unavailable")
@@ -210,7 +247,10 @@ func waitAfter(waiting bool, after time.Duration) time.Duration {
 // reportHeldForLead: board item hid has a report held for the lead of platform that is neither
 // posted nor ended yet.
 func (e *Engine) reportHeldForLead(platform string, hid int) bool {
-	return e.heldReportOnAcceptor(platform, e.boardItemByID(hid), hid) != nil
+	if item := e.boardItemByID(hid); item != nil {
+		return e.heldReportThisRound(platform, *item) != nil
+	}
+	return e.heldReportOnAcceptor(platform, nil, hid) != nil
 }
 
 // heldReportOnAcceptor: the report for hid held on whoever may have taken it — the acceptor as e
@@ -262,7 +302,11 @@ func (e *Engine) rejectHeldReport(key, why string) bool {
 	e.teamExit.mu.Unlock()
 	// the user saw the product marked 验收中: the verdict follows in the same channel
 	recordTeamTaskRework(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), cp.DeliveredAt)
-	go tellShownRejected(e, cp, why)
+	if cp.ShownAt.IsZero() {
+		queueReportStage(e, &cp, reworkStage(why))
+	} else {
+		go tellShownRejected(e, cp, why)
+	}
 	return true
 }
 
@@ -309,14 +353,14 @@ func (e *Engine) heldReportSuperseded(key string) string {
 		return ""
 	}
 	item := e.boardItemByID(cp.Board)
+	if why := reportExecutionBlock(e, cp.Board, item, cp.HeldBound); why != "" {
+		return why
+	}
 	if item == nil {
 		return ""
 	}
 	if item.DoneAt != "" && item.AutoPruned == "" && !cp.HeldDone && !returnedThisBind(item) {
 		return fmt.Sprintf("#%d 在任务板上已结束（%s）", cp.Board, item.DoneAt)
-	}
-	if cp.HeldBound != "" && item.Bound != "" && item.Bound != cp.HeldBound {
-		return fmt.Sprintf("#%d 已重新交给工作区接着做", cp.Board)
 	}
 	where := strings.TrimSpace(item.Where)
 	if where == "" || strings.Contains(where, "://") {
@@ -333,6 +377,21 @@ func (e *Engine) heldReportSuperseded(key string) string {
 		if t, err := time.Parse(time.RFC3339Nano, it.Bound); err == nil && t.After(cp.CreatedAt) {
 			return fmt.Sprintf("同一份交接已由 #%d 接着做", it.ID)
 		}
+	}
+	return ""
+}
+
+func reportExecutionBlock(engine *Engine, board int, item *teamTaskBoardItem, heldBound string) string {
+	if item != nil {
+		if followHalted(*item) {
+			return fmt.Sprintf("#%d 已暂停或变更要求，旧结果不能放行", board)
+		}
+		if heldBound != "" && item.Bound != "" && item.Bound != heldBound {
+			return fmt.Sprintf("#%d 已重新交给工作区接着做", board)
+		}
+	}
+	if goal := goalOfStep(engine, board); goal != nil && followHalted(*goal) {
+		return fmt.Sprintf("目标 #%d 已叫停，不能放行 #%d", goal.ID, board)
 	}
 	return ""
 }
@@ -396,7 +455,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	}
 	if rec == nil || !rec.Held || rec.delivered() {
 		e.teamExit.mu.Unlock()
-		return nil
+		return errors.New("交回已经失效，未投递")
 	}
 	rec.sending = true
 	cp := *rec
@@ -406,6 +465,35 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		rec.sending = false
 		e.teamExit.mu.Unlock()
 	}()
+	if why := reportExecutionBlock(e, cp.Board, e.boardItemByID(cp.Board), cp.HeldBound); why != "" {
+		return errors.New(why)
+	}
+	if cp.Closure != nil {
+		if cp.Closure.Reviewer == "" || !cp.Closure.current(e) {
+			return errors.New("goal review is missing or superseded")
+		}
+		if cp.Closure.Result == "stage" {
+			cp.Batch = true
+		}
+	}
+	if cp.Whole {
+		return deliverWholeReport(e, rec, cp)
+	}
+	if cp.StageReport != "" {
+		if cp.Closure == nil || !stepSourceCurrent(e, &cp, e.boardItemByID(cp.Board)) {
+			return errors.New("已送达的阶段材料与子步骤交接不符")
+		}
+		e.teamExit.mu.Lock()
+		defer e.teamExit.mu.Unlock()
+		before := *rec
+		rec.Verdict, rec.Batch, rec.DeliveredAt = verdict, cp.Batch, e.teamExit.reports[cp.StageReport].DeliveredAt
+		rec.GoalPending, rec.LastError, rec.Exception = true, "", ""
+		if err := e.saveReportsLocked(); err != nil {
+			*rec = before
+			return err
+		}
+		return nil
+	}
 	ctx, err := e.turnOutputContext(cp.Authorization)
 	if err != nil {
 		return fmt.Errorf("restore report authority: %w", err)
@@ -429,17 +517,37 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		return fmt.Errorf("chat %s unreachable: %w", cp.Chat, err)
 	}
 	rc = e.recordReplyTask(p, rc, cp.Board)
+	item := e.boardItemByID(cp.Board)
+	ref := refGated(item)
+	paths := privateReportPaths(e, &cp)
+	if len(cp.ApprovedPaths) > 0 && (ref || len(paths) == 0) {
+		return errors.New("cannot confirm approved private document destination")
+	}
+	if !ref && (len(paths) > 0 || cp.DocumentRoot != "") {
+		if len(paths) == 0 {
+			return errors.New("无法确认原私聊，未发送成品")
+		}
+		if err := deliverReportDocuments(ctx, e, p, rc, rec, paths); err != nil {
+			e.teamExit.mu.Lock()
+			rec.Attempts++
+			rec.LastError = err.Error()
+			e.saveReportsLocked()
+			e.teamExit.mu.Unlock()
+			return err
+		}
+	}
 	// 12-08 quant channel: the 📬 card (text and its attachments) is bridge output, not a reply to
 	// the user; a chat with a log channel (Discord aux_channels) gets it there.
 	rc = markSystemNotice(p, rc)
-	item := e.boardItemByID(cp.Board)
 	name := fmt.Sprintf("#%d", cp.Board)
 	if item != nil {
 		name = teamTaskBoardShort(*item)
 	}
 	text := spaceExitLines(heldHeadlineText(name, cp.Headline, unchecked))
+	if cp.Closure != nil && cp.Closure.Result == "stage" {
+		text = fmt.Sprintf("%s 阶段通过，仍缺 %s", name, cp.Closure.Remaining)
+	}
 	// #1897: a reference task's attachments go out only through th ok's judge against the original.
-	ref := refGated(item)
 	withhold := ref
 	refNote := ""
 	if ref {
@@ -460,7 +568,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if strings.HasPrefix(chatText, text) {
 		forumSuffix = chatText[len(text):]
 	}
-	if line := heldReleaseLine(cp, name, unchecked); line != "" {
+	if line := heldReleaseLine(cp, name, unchecked); line != "" && !cp.Waiting && !cp.Batch && !cp.Failed {
 		// Summary and links were already posted to this chat marked 「验收中」; emit only the
 		// verdict line (plus any reference note and forum link) so content is not duplicated.
 		chatText = line
@@ -468,7 +576,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 			chatText += "\n" + refNote
 		}
 		chatText += forumSuffix
-	} else if done := chatDoneText(name, text, unchecked, cp.Waiting); done != "" && strings.HasPrefix(chatText, text) {
+	} else if done := chatDoneText(name, text, unchecked, cp.Waiting || cp.Batch || cp.Failed); done != "" && strings.HasPrefix(chatText, text) {
 		// #1965 ③做完: the chat gets the result first, without the background; the forum post and
 		// task thread keep the whole four parts.
 		chatText = done + forumSuffix
@@ -478,15 +586,27 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if linked && refNote == "" {
 		chatText = truncateRunes(strings.TrimSuffix(chatText, forumSuffix), 180) + forumSuffix
 	}
+	chatText = cp.releaseText(chatText, verdict)
+	if len(cp.ApprovedPaths) > 0 {
+		files := make([]string, 0, len(cp.ApprovedPaths))
+		for _, path := range cp.ApprovedPaths {
+			files = append(files, filepath.Base(path))
+		}
+		chatText = e.i18n.Tf(MsgPrivateDocumentsDelivered, strings.Join(files, ", "))
+		linked = false
+	}
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);
 	// the task thread and forum keep the text without it.
 	chatKey := cp.Platform + ":" + cp.Chat
+	cardOnly := cp.Closure != nil && cp.Closure.MilestoneGoal != 0 && (cp.Closure.Result == "stage" || cp.Closure.Board != cp.Closure.MilestoneGoal) && len(cp.ApprovedPaths) == 0 && refNote == "" && len(carried) == 0 && hasMilestoneCard(taskBoardDir(e), e.boardItemByID(cp.Closure.MilestoneGoal), chatKey)
 	addressed, mentionUser := e.prepareAssignerMention(p, chatKey, item, chatText)
 	sendCtx := ctx
 	if mentionUser != "" {
 		sendCtx = WithAllowHumanMentions(ctx, mentionUser)
 	}
-	if linked && cp.Authorization == nil && !cp.Waiting && !cp.Batch && refNote == "" && len(carried) == 0 {
+	if cardOnly {
+		mentionUser = ""
+	} else if linked && cp.Authorization == nil && !cp.Waiting && !cp.Batch && refNote == "" && len(carried) == 0 {
 		err = acceptedResults.post(sendCtx, p, rc, resultDestination{e, chatKey, mentionUser}, cp.Board, chatText)
 	} else {
 		err = e.sendRenderedWithContext(sendCtx, p, rc, addressed)
@@ -500,11 +620,12 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		return err
 	}
 	recordTeamTaskInterruption(e.dataDir, cp.Board, cp.Key+cp.CreatedAt.String(), time.Now())
+	trackDeployReport(e, item, cp)
 	if mentionUser != "" {
 		e.recordHumanMention(chatKey, mentionUser, cp.Board)
 	}
 	// The 「材料逐条：」 block follows an accepted result in the channel.
-	if !linked {
+	if !cardOnly && !linked && len(cp.ApprovedPaths) == 0 {
 		e.postChatItems(sendCtx, p, rc, cp.Body)
 	}
 	heldReportImages.mu.Lock()
@@ -514,13 +635,17 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	heldReportImages.mu.Unlock()
 	// Attachments go where the user reads the result: the chat channel, also when the text has a
 	// task forum post (#1888: #1885's video went only into the forum post, archived a second later).
-	if !withhold {
+	if !withhold && len(cp.ApprovedPaths) == 0 {
 		skip := map[string]bool{}
 		for _, sum := range carried {
 			skip[sum] = true
 		}
 		e.postHeldImages(ctx, p, rc, cp.Chat, cp.Board, imgs, cp.Body, skip)
-		e.postExitFiles(ctx, p, rc, exitImageChat(p.Name(), cp.Chat), cp.Board, exitFilesFor(cp.Session, cp.Body, e.boardItemByID(cp.Board), files, false), skip)
+		outgoing := exitFilesFor(cp.Session, cp.Body, item, files, false)
+		if len(paths) > 0 {
+			outgoing = slices.DeleteFunc(outgoing, func(file FileAttachment) bool { return !isMediaFile(file) })
+		}
+		e.postExitFiles(ctx, p, rc, exitImageChat(p.Name(), cp.Chat), cp.Board, outgoing, skip)
 	}
 	if !cp.Batch {
 		e.exitMarkPosted(team.ExitKindReport, cp.Board, cp.Headline)
@@ -531,6 +656,8 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	e.teamExit.mu.Lock()
 	rec.Verdict = verdict
 	rec.DeliveredAt = time.Now()
+	rec.GoalPending = rec.Closure != nil
+	rec.Batch = cp.Batch
 	rec.LastError = ""
 	rec.Exception = ""
 	e.saveReportsLocked()
@@ -539,7 +666,11 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.taskPoster().post(ctx, p, cp.Session, taskPostStage, text)
 		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
 	}
-	if !cp.Waiting {
+	if !cp.Waiting && cp.Closure == nil {
+		if broker := e.roleEvents.Load(); broker != nil && !cp.Failed && !ref && len(paths) > 0 {
+			broker.publish(RoleEvent{Type: "celebrate", Status: "celebrate", Category: "delivery",
+				RoleKey: "bridge:" + e.name, SessionKey: chatKey, Time: time.Now().UTC()})
+		}
 		passer := reportPasser(e, cp.Platform, cp.PassedBy, item)
 		wakeAssignerOnPass(e, passer, chatKey, cp.Board, item, verdict, cp.Body, false, !cp.Batch)
 	}
@@ -646,6 +777,34 @@ func heldMediaPrompt(paths []string, body string) string {
 		}
 	}
 	return b.String()
+}
+
+func (report pendingReport) releaseText(text, verdict string) string {
+	if report.Closure != nil && report.Closure.Result == "stage" {
+		return text
+	}
+	label := "验收通过"
+	switch {
+	case report.Failed:
+		label = "任务未完成"
+	case report.Waiting:
+		label = "等待外部条件"
+	case report.Batch:
+		label = "分批进展"
+	case strings.TrimSpace(verdict) == "":
+		label = leadUncheckedMark
+	case !report.ShownAt.IsZero():
+		return text
+	}
+	head, rest, _ := strings.Cut(text, "\n")
+	if (report.Failed || report.Batch) && strings.HasPrefix(head, "③做了一半") {
+		return "③" + label + strings.TrimPrefix(text, "③做了一半")
+	}
+	header := head + "（" + label + "）"
+	if rest != "" {
+		return header + "\n" + rest
+	}
+	return header
 }
 
 // chatDoneText: the chat copy of a released report (#1965 ③, mock 「③做完【事件触发】第一步上线了……还差一步没做」):

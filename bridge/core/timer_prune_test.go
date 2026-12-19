@@ -477,7 +477,7 @@ func TestReadTeamTaskBoard_ScanErrorKeepsEarlierRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oversized := bytes.Repeat([]byte("x"), backfillMaxTotalRune*4+1)
+	oversized := bytes.Repeat([]byte("x"), teamBoardMaxRowBytes+1)
 	data := append(append(row, '\n'), oversized...)
 	if err := os.WriteFile(filepath.Join(dir, team.TaskBoardFile), data, 0o600); err != nil {
 		t.Fatal(err)
