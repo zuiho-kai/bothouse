@@ -35,6 +35,7 @@ func init() {
 //   - "auto":              Claude's automatic permission classifier
 //   - "bypassPermissions": auto-approve everything (alias: yolo)
 type Agent struct {
+	nextWorker       bool
 	workDir          string
 	cmd              string   // CLI binary name (default: "claude")
 	voiceStream      bool     // opt-in partial public text for local voice
@@ -250,7 +251,9 @@ func New(opts map[string]any) (core.Agent, error) {
 		slog.Warn("claudecode: failed to write shared system prompt file at startup; will retry on first spawn", "err", err, "cc_data_dir", ccDataDir)
 	}
 
+	nextWorker, _ := opts["next_worker"].(bool)
 	return &Agent{
+		nextWorker:       nextWorker,
 		workDir:          workDir,
 		channelRoleDir:   channelRoleDir,
 		channelAddDirs:   channelAddDirs,
@@ -554,6 +557,10 @@ func validateSessionIDInProject(homeDir, workDir, sessionID string) bool {
 
 // StartSession creates a persistent interactive Claude Code session.
 func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentSession, error) {
+	if a.nextWorker {
+		ctx = core.WithSessionSettings(ctx, core.SessionSettings{})
+		sessionID = ""
+	}
 	return a.startSessionWithEnv(ctx, sessionID, nil)
 }
 
@@ -609,7 +616,12 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	disableVerbose := a.routerURL != ""
 	sc := a.scopeLocked()
 	sc.Mode = mode
-	channelArgs, extraEnv := scopeArgs(sc, extraEnv) // scope.go
+	var channelArgs []string
+	if a.nextWorker {
+		channelArgs = nextClaudeArgs(workDir, mode == "dontAsk")
+	} else {
+		channelArgs, extraEnv = scopeArgs(sc, extraEnv)
+	}
 	a.mu.Unlock()
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)

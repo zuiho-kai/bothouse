@@ -29,6 +29,7 @@ type pendingMessage struct {
 // codexSession manages a multi-turn Codex conversation.
 // First Send() uses `codex exec`, subsequent ones use `codex exec resume <threadID>`.
 type codexSession struct {
+	nextWorker bool
 	subTaskTracker
 	workDir       string
 	model         string
@@ -655,9 +656,12 @@ func (cs *codexSession) handleItemCompleted(raw map[string]any) {
 		command, _ := item["command"].(string)
 		status, _ := item["status"].(string)
 		output, _ := item["aggregated_output"].(string)
-		exitCode, _ := item["exit_code"].(float64)
-		code := int(exitCode)
-		success := codexToolSuccess(status, &code)
+		var code *int
+		if raw, ok := item["exit_code"].(float64); ok && raw == float64(int(raw)) {
+			n := int(raw)
+			code = &n
+		}
+		success := codexToolSuccess(status, code)
 
 		slog.Debug("codexSession: command completed",
 			"command", truncate(command, 100),
@@ -670,8 +674,11 @@ func (cs *codexSession) handleItemCompleted(raw map[string]any) {
 			ToolName:     "Bash",
 			ToolResult:   strings.TrimSpace(output),
 			ToolStatus:   strings.TrimSpace(status),
-			ToolExitCode: &code,
+			ToolExitCode: code,
 			ToolSuccess:  &success,
+		}
+		if cs.nextWorker {
+			evt.ToolInput = command
 		}
 		select {
 		case cs.events <- evt:

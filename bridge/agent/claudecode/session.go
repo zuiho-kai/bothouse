@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,8 @@ import (
 // In "auto" mode, permission requests are auto-approved internally
 // (avoiding --dangerously-skip-permissions which fails under root).
 type claudeSession struct {
-	inputs          queuedInputs // #2687: user messages the CLI has not taken yet
+	workerTools     map[string]core.Event // scanner-owned, pending tool_use_id to invocation
+	inputs          queuedInputs          // #2687: user messages the CLI has not taken yet
 	cmd             *exec.Cmd
 	stdin           io.WriteCloser
 	stdinMu         sync.Mutex
@@ -540,6 +542,9 @@ func newClaudeSession(ctx context.Context, workDir, cliBin string, cliExtraArgs 
 		startupWarning:      rootDowngradeWarning,
 		promptFilePath:      cleanupPromptPath,
 	}
+	if slices.Contains(channelArgs, "--restricted") {
+		cs.workerTools = make(map[string]core.Event)
+	}
 	cs.setPermissionMode(mode)
 	cs.sessionID.Store(sessionID)
 	cs.alive.Store(true)
@@ -994,6 +999,11 @@ func (cs *claudeSession) handleAssistant(raw map[string]any) {
 			}
 			inputSummary := summarizeInput(toolName, item["input"])
 			evt := core.Event{Type: core.EventToolUse, ToolName: toolName, ToolInput: inputSummary}
+			if id, _ := item["id"].(string); id != "" && cs.workerTools != nil {
+				input, _ := item["input"].(map[string]any)
+				command, _ := input["command"].(string)
+				cs.workerTools[id] = core.Event{ToolName: toolName, ToolInput: command}
+			}
 			select {
 			case cs.events <- evt:
 			case <-cs.ctx.Done():
@@ -1125,6 +1135,11 @@ func (cs *claudeSession) handleUser(raw map[string]any) {
 				ToolResult:   strings.TrimSpace(result),
 				ToolExitCode: &code,
 				ToolSuccess:  &success,
+			}
+			if cs.workerTools != nil {
+				id, _ := item["tool_use_id"].(string)
+				evt.ToolName, evt.ToolInput = cs.workerTools[id].ToolName, cs.workerTools[id].ToolInput
+				delete(cs.workerTools, id)
 			}
 			select {
 			case cs.events <- evt:
