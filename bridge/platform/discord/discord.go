@@ -31,6 +31,7 @@ func init() {
 const maxDiscordLen = 1900
 
 type replyContext struct {
+	next             *nextOrigin
 	recordAgentReply func(string)
 	recordSent       func(string) // maomao fork: every message id this context posts (core.SentMessageRecorder)
 	channelID        string
@@ -121,7 +122,8 @@ type Platform struct {
 	proxyURL                   *url.URL
 	restTransport              *http.Transport // this bot's own REST connection (rest_transport.go)
 	handler                    core.MessageHandler
-	identityMu                 sync.RWMutex // guards botID/appID (identity.go)
+	identityMu                 sync.RWMutex // guards botID, appID and applicationOwner
+	applicationOwner           struct{ app, user string }
 	botID                      string
 	appID                      string
 	channelNameCache           sync.Map // channelID -> name
@@ -931,6 +933,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	if mentioned && cu == nil && p.handleMeetingCommand(s, m, botRoleID) {
 		return
 	}
+	rawContent := m.Content
 	approvalContent := strings.TrimSpace(stripDiscordMention(m.Content, p.selfID()))
 	humanReply := !fromBot && m.GuildID != "" && m.Type == discordgo.MessageTypeReply
 	m.Content = teamRoleMentions(m.Content, m.GuildID, p.selfID()) // maomao fork: <@&teammate role> → <@teammate>
@@ -1073,6 +1076,10 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	if cu != nil {
 		cu.msgs = append(cu.msgs, msg)
 		return
+	}
+	if origin := p.nextCommandOrigin(m, rawContent, botRoleID); origin != nil {
+		rctx.next = origin
+		msg.ReplyCtx = rctx
 	}
 	p.dispatchMessage(msg)
 }

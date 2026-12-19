@@ -182,6 +182,8 @@ type wireInboundMessage struct {
 	// DefaultReply (#1798): the member that answers this room's messages calling no one (the
 	// collab hub's defaultReplyIn: the room's primary role, or its only agent). Empty: none.
 	DefaultReply string `json:"default_reply,omitempty"`
+
+	singleMention bool // calculated from raw text, before selecting a default reply member
 }
 
 type wireCardAction struct {
@@ -209,6 +211,7 @@ type wireCapabilitiesChanged struct {
 }
 
 type replyContext struct {
+	next       *nextOrigin
 	SessionKey string
 	ReplyCtx   string
 	Agent      bool // maomao fork: carries agent output (core.AgentReplyMarker, history.go)
