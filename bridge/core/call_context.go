@@ -49,6 +49,7 @@ func (e *Engine) withCallContext(p Platform, msg *Message, session *Session, con
 		content = stripAmbientChat(content, msg.AmbientChat)
 		msg.AmbientChat = ""
 		if back != "" {
+			msg.background = append(msg.background, back)
 			content = back + "\n\n" + withLatestMark(content)
 		} else {
 			content = withLatestMark(content)
@@ -56,7 +57,9 @@ func (e *Engine) withCallContext(p Platform, msg *Message, session *Session, con
 		// The images of those posts go first, in channel order, before this message's own.
 		msg.Images = append(images, msg.Images...)
 	} else if len(buffered) > 0 {
-		content = bufferedBacklogNote + "\n" + strings.Join(buffered, "\n") + "\n\n" + withLatestMark(content)
+		back := bufferedBacklogNote + "\n" + strings.Join(buffered, "\n")
+		msg.background = append(msg.background, back)
+		content = back + "\n\n" + withLatestMark(content)
 	} else {
 		content = withLatestMark(content)
 	}

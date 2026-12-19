@@ -59,8 +59,24 @@ func TestLibraryAPIRoundTrip(t *testing.T) {
 		t.Fatalf("library without token: %d", resp.StatusCode)
 	}
 	code, out, _ := libReq(t, ts, "GET", "/api/v1/library?lang=zh", "", nil)
-	if ps, _ := libData(out)["personas"].([]any); code != 200 || len(ps) != 12 {
-		t.Fatalf("list: %d %v", code, out)
+	wantSlugs := []string{
+		"work-notes", "work-editor", "ju", "jingyu", "longniang", "caihongmao", "grok",
+		"senpai", "butler", "hacker", "painter", "detective", "translator", "critic",
+	}
+	personas, _ := libData(out)["personas"].([]any)
+	if code != 200 || len(personas) != len(wantSlugs) {
+		t.Fatalf("list: status %d, got %d personas, want %d", code, len(personas), len(wantSlugs))
+	}
+	slugs := make(map[string]bool, len(personas))
+	for _, item := range personas {
+		persona, _ := item.(map[string]any)
+		slug, _ := persona["slug"].(string)
+		slugs[slug] = true
+	}
+	for _, slug := range wantSlugs {
+		if !slugs[slug] {
+			t.Fatalf("list: missing built-in persona %q, got %v", slug, slugs)
+		}
 	}
 
 	b, _ := json.Marshal(map[string]any{"name": "Test Girl", "intro": "i", "text": "# x"})

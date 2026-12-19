@@ -92,7 +92,7 @@ func TestHeldReportDispatcherIsWriterStillGoesToDispatcher(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].Project != e.name || jobs[0].SessionKey != "discord:chat1" {
 		t.Fatalf("dispatcher wakes = %+v", jobs)
 	}
-	for _, w := range []string{"「用户原话」", "信原话", "th no 46"} {
+	for _, w := range []string{"「用户原话」", "信原话", `th no 46 "能定：`, "还缺：", "下一棒：", "送达未确认时先核收件记录"} {
 		if !strings.Contains(jobs[0].Prompt, w) {
 			t.Fatalf("dispatcher prompt lacks %q:\n%s", w, jobs[0].Prompt)
 		}

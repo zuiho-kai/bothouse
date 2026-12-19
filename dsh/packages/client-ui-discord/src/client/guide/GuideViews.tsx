@@ -30,6 +30,7 @@ const NO_UI: RowUi = {}
 
 /** The listed CLIs, then 更多命令行（N 个） folded. */
 function Rows({ cards, more, data, ui, on, t }: RowsProps) {
+  if (data.check?.error && !data.check.all && !data.check.clis.length) return <p role="alert">{t('guideDetectionFailed')}</p>
   return (
     <>
       <ul className={css.rows}>
@@ -48,7 +49,7 @@ function Rows({ cards, more, data, ui, on, t }: RowsProps) {
 }
 
 function Rescan({ data, onCheck, t }: { readonly data: GuideData; readonly onCheck: () => void; readonly t: T }) {
-  const fresh = !data.checking && data.checkedAt > 0 && Date.now() - data.checkedAt < 2000
+  const fresh = !data.checking && !data.check?.error && data.checkedAt > 0 && Date.now() - data.checkedAt < 2000
   return (
     <button type="button" className={pageCss.secondaryButton} disabled={data.checking} aria-busy={data.checking || undefined} onClick={onCheck}>
       {data.checking && <span className="bh-spinner" aria-hidden="true" />}
@@ -129,16 +130,20 @@ export interface AiStep {
 
 function AiBody({ ai, data, ui, on, t, onCheck }: Omit<RowsProps, 'cards' | 'more'> & { readonly ai: AiStep; readonly onCheck: () => void }) {
   const { usable, later, next, scanning } = ai
+  if (data.check?.error && !data.check.all && !data.check.clis.length) return <><p role="alert">{t('guideDetectionFailed')}</p><Rescan data={data} onCheck={onCheck} t={t} /></>
   if (scanning) return <p className={css.stepDesc}>{t('guideDescScan')}</p>
+  const visible = usable.length ? usable : later.slice(0, 1)
+  const other = usable.length ? later : later.slice(1)
   const row = (card: CliCard) => <CliRow key={card.cli} card={card} data={data} ui={ui[card.cli] ?? NO_UI} on={on} t={t} emphasis={card.cli === next} />
   return (
     <>
+      {data.check?.error && <p role="alert">{t('guideDetectionFailed')}</p>}
       <p className={css.stepDesc}>{usable.length > 0 ? t('guideAiDesc') : t('guideAiNone')}</p>
-      {usable.length > 0 && <ul className={css.rows}>{usable.map(row)}</ul>}
-      {later.length > 0 && (
-        <details className={css.more} open={usable.length === 0 ? true : undefined} data-guide-more="">
-          <summary>{t('guideMoreLater', { count: String(later.length) })}</summary>
-          <ul className={css.rows}>{later.map(row)}</ul>
+      <ul className={css.rows}>{visible.map(row)}</ul>
+      {other.length > 0 && (
+        <details className={css.more} data-guide-more="">
+          <summary>{t('guideMoreLater', { count: String(other.length) })}</summary>
+          <ul className={css.rows}>{other.map(row)}</ul>
         </details>
       )}
       <div className={css.stepActions}><Rescan data={data} onCheck={onCheck} t={t} /></div>
@@ -176,6 +181,7 @@ function PrimaryBody({ primary, t }: { readonly primary: PrimaryStep; readonly t
 }
 
 interface CardProps extends RowsProps {
+  readonly connectOnly?: boolean
   readonly steps: readonly GuideStep[]
   /** Index of the step to do now; -1 when all are done. */
   readonly current: number
@@ -199,9 +205,18 @@ const STEP_TITLE: Readonly<Record<GuideStepId, 'guideAiTitle' | 'guidePrimaryTit
 }
 
 /** The 新手引导 card at the top of the log: one step at a time (#2733). */
-export function GuideCard({ steps, current, ai, primary, gate, firstText, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
+export function GuideCard({ steps, current, ai, primary, gate, firstText, folded = false, onToggleFold, onFill, onCheck, onClose, connectOnly, ...rows }: CardProps) {
   const { data, ui, on, t } = rows
   const [opened, setOpened] = useState<GuideStepId | null>(null)
+  if (connectOnly) return (
+    <section className={css.card} aria-label={t('guideAiTitle')} data-guide-card="" data-current="ai">
+      <header className={css.cardHead}>
+        <strong className={css.progressBox}>{t('guideAiTitle')}</strong>
+        <button type="button" className={css.close} title={t('guideClose')} aria-label={t('guideClose')} onClick={onClose}>×</button>
+      </header>
+      <AiBody ai={ai} data={data} ui={ui} on={on} t={t} onCheck={onCheck} />
+    </section>
+  )
   const total = steps.length
   const doneCount = steps.filter(s => s.done).length
   const percent = total === 0 ? 0 : Math.round(doneCount / total * 100)

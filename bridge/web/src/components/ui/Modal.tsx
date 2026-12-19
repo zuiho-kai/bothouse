@@ -2,6 +2,7 @@ import { cn } from '@/lib/utils';
 import { X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 import { usePresence } from './usePresence';
 
@@ -17,6 +18,7 @@ export function Modal({ open, onClose, title, children, className }: ModalProps)
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const { t } = useTranslation();
   const presence = usePresence(open);
 
   // Escape closes and the panel takes focus on open, so a keyboard user is never left behind the
@@ -75,7 +77,7 @@ export function Modal({ open, onClose, title, children, className }: ModalProps)
               'text-ink-mute transition-colors duration-base ease-ui-out',
               'hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
             )}
-            aria-label="Close"
+            aria-label={t('common.close')}
           >
             <X size={18} />
           </button>

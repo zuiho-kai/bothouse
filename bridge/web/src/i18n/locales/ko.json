@@ -1,5 +1,7 @@
 {
   "qq": {
+    "nameExample": "예: qq-helper. QQ 번호와 AppID와 다른 이름을 정하세요.",
+    "fillAboveFirst": "먼저 위의 새 역할 ID를 입력하고 에이전트 유형을 고르면 플랫폼을 추가할 수 있습니다.",
     "setupTitle": "QQ 연결",
     "setupHint": "기존 OneBot / NapCat 연결 또는 QQ 공식 봇 인증 정보를 사용합니다. 저장만으로 연결이 확인되지는 않습니다.",
     "route": "연결 방식",
@@ -135,7 +137,8 @@
   },
   "plugins": {
     "stateClientUi": "클라이언트 UI 패키지",
-    "clientUiNote": "DSH가 제공하며 패널에서 켜고 끌 수 없습니다."
+    "clientUiNote": "DSH가 제공하며 패널에서 켜고 끌 수 없습니다.",
+    "petDownloadNote": "처음 켤 때 GitHub에서 데스크톱 펫 구성 요소(약 120MB)를 내려받습니다"
   },
   "desktop": {
     "channels": "채팅",
@@ -164,7 +167,33 @@
     "openDeveloperPortal": "Discord Developer Portal 열기",
     "addMember": "멤버 추가",
     "addDSHHint": "DSH 채팅 화면에서만 쓰는 멤버",
-    "addNewRoleHint": "플랫폼을 고르고 새 역할 연결"
+    "addNewRoleHint": "플랫폼을 고르고 새 역할 연결",
+    "viewSwitch": "팀 보기 전환",
+    "viewCards": "멤버 카드",
+    "viewOffice": "픽셀 오피스",
+    "officeViewSwitch": "픽셀 오피스 표시 방식",
+    "officePixel": "픽셀",
+    "officeMap": "지도",
+    "pause": "일시 정지",
+    "resume": "재개",
+    "restart": "재시작",
+    "workingOn": "진행 중",
+    "idleNote": "대기 중, 새 메시지를 기다리는 중",
+    "pausedNote": "일시 정지됨. 재개하면 다시 메시지를 받습니다",
+    "offlineNote": "오프라인",
+    "quota": "모델 할당량:",
+    "remaining": "남음",
+    "quotaUsed": "{{pct}}% 사용",
+    "quotaLeft": "{{pct}}% 남음",
+    "settingsLink": "역할 설정 →",
+    "projectsMoved": "예전 \"프로젝트\" 페이지는 역할 카드로 합쳐졌습니다. 카드 오른쪽 아래 \"역할 설정\"에서 페르소나, 폴더, 플랫폼 스위치를 바꿀 수 있습니다.",
+    "state": {
+      "busy": "작업 중",
+      "idle": "대기",
+      "offline": "오프라인",
+      "paused": "일시 정지",
+      "login": "로그인 필요"
+    }
 
   },
   "dashboard": {
@@ -402,6 +431,8 @@
     "sessionKeyRequired": "세션 키를 먼저 입력하세요. 게시할 채팅이 필요합니다.",
     "scheduleRequired": "먼저 실행 시간을 고르세요.",
     "projectRequired": "먼저 프로젝트를 고르세요.",
+    "missingRequired": "아직 비어 있음: {{fields}}",
+    "missingSeparator": ", ",
     "taskRequired": "프롬프트나 명령 중 하나를 입력하세요.",
     "taskType": "작업 유형",
     "mode": "권한 모드",
@@ -448,6 +479,9 @@
     "reload": "설정 다시 로드",
     "restartConfirm": "서비스를 재시작하시겠습니까? 활성 세션이 중단될 수 있습니다.",
     "reloadConfirm": "디스크에서 설정을 다시 로드하시겠습니까?",
+    "reloadDone": "설정을 다시 로드했습니다 ({{time}}).",
+    "reloadPartial": "설정을 다시 로드했지만 ({{time}}) 일부 역할을 불러오지 못했습니다: {{detail}}",
+    "reloadFailed": "다시 로드 실패 ({{time}}): {{detail}}",
     "level": "로그 레벨",
     "limit": "줄 제한",
     "rawConfig": "원본 설정"
@@ -460,6 +494,36 @@
     "connect": "연결",
     "invalidToken": "유효하지 않거나 만료된 토큰입니다",
     "logout": "로그아웃"
+  },
+  "nextReview": {
+    "title": "프로젝트 검토",
+    "project": "프로젝트",
+    "recent": "최근 실행 · 검토 대기 우선",
+    "request": "이 버전의 요청",
+    "result": "실행 결과",
+    "metadata": "대화와 예약 작업은 실행 상태만 기록합니다.",
+    "usage": "토큰 · 입력 {{input}} · 출력 {{output}} · 캐시 읽기 {{cached}} · 쓰기 {{written}}",
+    "noUsage": "사용량 미보고",
+    "note": "검토 메모",
+    "hint": "확인한 내용이나 수정 사항을 적어 주세요. 반려해도 자동으로 다시 실행되지 않습니다.",
+    "accept": "이 버전 승인",
+    "reject": "이 버전 반려",
+    "stale": "버전이 변경되었거나 이미 검토되었습니다. 작업을 다시 선택하세요.",
+    "saveError": "저장을 확인할 수 없습니다. 새로 고침 후 확인하세요.",
+    "loadError": "불러오지 못했습니다. 다시 시도하세요.",
+    "empty": "아직 실행 기록이 없습니다.",
+    "chat": "대화",
+    "cron": "예약 작업",
+    "shell": "예약 명령",
+    "accepted": "승인됨",
+    "rejected": "반려됨",
+    "pending": "검토 대기",
+    "queued": "대기 중",
+    "running": "실행 중",
+    "done": "실행 완료",
+    "failed": "실패",
+    "cancelled": "취소됨",
+    "interrupted": "중단됨"
   },
   "common": {
     "loading": "로딩 중…",
@@ -485,6 +549,7 @@
 
   },
   "setup": {
+    "unconfiguredRedirect": "아직 설정된 역할이 없어 설정 마법사를 먼저 열었습니다. 마법사를 마치면 팀 페이지와 홈을 열 수 있습니다.",
     "addPlatform": "플랫폼 추가",
     "choosePlatform": "연결할 플랫폼을 선택하세요:",
     "scanToConnect": "QR 코드를 스캔하여 연결",
@@ -637,9 +702,9 @@
     "language": "봇 시스템 안내 언어",
     "languageAuto": "자동 인식",
     "languageHint": "채팅에 표시되는 봇의 시작, 진행, 오류 안내만 바뀝니다. 웹 패널 언어는 오른쪽 위에서 바꿉니다. 비워 두면 자동 인식합니다.",
-    "instantGroupTitle": "바로 저장되는 설정",
+    "instantGroupTitle": "모양과 시작 · 자동 저장",
     "instantGroupHint": "이 그룹은 클릭하는 즉시 저장됩니다. 아래 저장 버튼이 필요 없습니다.",
-    "batchGroupTitle": "함께 저장하는 설정",
+    "batchGroupTitle": "답장, 제한, 검토 및 로그 · 일괄 저장",
     "batchGroupHint": "아래 변경 사항은 맨 아래 저장 버튼을 눌러야 적용됩니다.",
     "title": "전역 설정",
     "general": "일반",
@@ -679,6 +744,7 @@
     "avatarStyleChibi": "캐릭터 아바타"
   },
   "globalProviders": {
+    "switchModel": "역할에서 모델 변경",
     "title": "제공업체",
     "subtitle": "모든 프로젝트에서 공유되는 API 제공업체를 관리합니다",
     "add": "제공업체 추가",
@@ -813,7 +879,7 @@
     "apply_applied": "확인된 세션에 적용됨",
     "apply_failed": "적용 실패",
     "apply_not_configured": "설정 없음",
-    "readOnly": "읽기 전용: roster 외부에서 관리",
+    "readOnly": "다른 곳에서 관리됩니다. 여기서는 보기만 가능합니다",
     "unavailable": "멤버 관리를 사용할 수 없습니다",
     "rosterError": "멤버 관리를 불러올 수 없습니다",
     "otherMembers": "기타 DSH 멤버",
@@ -829,9 +895,12 @@
     "bridgeProjects": "브리지 프로젝트",
     "projectScope": "브리지 프로젝트는 에이전트와 작업공간을 플랫폼에 연결합니다. DSH 멤버는 별도로 관리합니다.",
     "savedConfigNextTurn": "저장된 설정 · 다음 턴 전에 적용",
-    "savedRoute": "저장된 DSH 경로"
+    "savedRoute": "저장된 DSH 경로",
+    "notSetUp": "이 컴퓨터에서 DSH가 아직 켜지지 않아 멤버를 추가할 수 없습니다. 먼저 플러그인 페이지에서 DSH를 켜세요.",
+    "openPlugins": "플러그인 열기"
   },
   "usage": {
+    "firstUse": "사용 기록이 없습니다. 역할의 답장을 받은 후 새로고침하세요.",
     "quickFilters": "빠른 필터",
     "presetToday": "오늘",
     "presetThisWeek": "이번 주",

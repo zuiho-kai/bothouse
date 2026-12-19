@@ -157,7 +157,7 @@ func TestWorkspaceReportForwardsOnly(t *testing.T) {
 	}
 	inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) == 1 })
 	fwd := p.sentTo("discord:chat1")[0]
-	if fwd != "③做完【第一阶段】第一阶段做完" || askRef.MatchString(fwd) { // #1965: result only, background in the post
+	if fwd != "③做完【第一阶段】第一阶段做完（验收通过）" || askRef.MatchString(fwd) {
 		t.Fatalf("report forward = %q", fwd)
 	}
 	if n := len(e.teamExit.asks); n != 0 {

@@ -185,6 +185,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		if _, exhausted := QuotaExhaustedReset(event); !exhausted {
 			e.confirmLeadHandoff(turn.session)
 			if isErr, _ := event.Metadata[MetaResultIsError].(bool); !isErr && turn.input == nil {
+				turn.session.confirmContextDelivery(turn.state, turn.agentSession)
 				turn.state.mu.Lock()
 				msgID := turn.state.currentMessageID
 				turn.state.mu.Unlock()
@@ -745,6 +746,9 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		e.watchTurnEnded(p, turn.sessionKey, baseResponse, turn.toolCount > 0, false, false, e.watchCardResult(turn.state), turn.turnStart)
 	}
 	e.finishPublicProgress(turn.state, progressOutcome)
+	if e.next != nil {
+		finishNextTurn(e, turn.state, &event)
+	}
 
 	// Auto-compress after finishing a turn, before sending any queued messages.
 	if turn.triggerAutoCompress {
@@ -829,7 +833,8 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	// maomao fork: during a capacity cooldown or a session recycle, leave the
 	// queue to the drain loop, which defers it or restarts the process cleanly.
 	// #2481: while draining for a restart the drain loop holds the queue for the next process.
-	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) {
+	// Also hold the queue when the running turn uses a temporary review model that restores at turn end.
+	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) && !turn.state.retireAfterTurn {
 		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
 		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
@@ -868,6 +873,9 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			return turnFlowReturn
 		}
 
+		if e.next != nil && !startNextTurn(e, turn.state, queuedTurnTrigger(&queued)) {
+			return turnFlowReturn
+		}
 		// Stop the previous turn's typing indicator
 		if turn.stopTyping != nil {
 			turn.stopTyping()
@@ -898,8 +906,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		queued.content = turn.session.renderReference(queued.content, queued.reference)
 		queuedPrompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
-			queuedPrompt = e.queuedRuntimePrompt(queued, turn.session, turn.replyAgent, turn.workspaceDir)
+			queuedPrompt = prepareQueuedTurn(e, &queued, turn.session, turn.state, turn.replyAgent, turn.workspaceDir)
 		}
 		e.noteCallerTurn(queued.msgSessionKey, queued.msgPlatform, queued.userID, queued.userName, queued.channelKey, queued.fromBot, queued.timerJobID != "" || queued.cronJobID != "", false, false)
 		if !queued.nativeCommand {

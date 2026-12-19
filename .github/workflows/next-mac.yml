@@ -1,0 +1,181 @@
+name: Bothouse Next Mac
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - .github/workflows/next-mac.yml
+      - scripts/next-mac-*
+      - scripts/test_next_mac_*
+      - next/runtime/**
+      - bridge/**/next*.go
+      - bridge/core/management_next.go
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 打包、在指定 Mac 上整套安装或恢复安装前的应用
+        required: true
+        type: choice
+        options: [package, install, rollback]
+        default: package
+      expected_sha:
+        description: 需要核对的 main 完整提交号
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ${{ inputs.mode == 'rollback' && 'ubuntu-latest' || 'macos-15' }}
+    timeout-minutes: 25
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      artifact: next-mac-${{ github.sha }}-${{ github.run_attempt }}
+    steps:
+      - name: Require the selected main commit on dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED: ${{ inputs.expected_sha }}
+        run: |
+          test "$GITHUB_REPOSITORY" = zuiho-kai/bothouse
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$EXPECTED"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ inputs.mode == 'rollback' && 1 || 0 }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: inputs.mode != 'rollback'
+        with:
+          python-version: '3.12'
+      - name: Exercise the Mac handover with simulated services
+        if: inputs.mode != 'rollback'
+        run: |
+          python3 -IB scripts/test_next_mac_check.py
+          python3 -IB scripts/test_next_mac_switch.py
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: inputs.mode != 'rollback'
+        with:
+          go-version-file: bridge/go.mod
+          cache-dependency-path: bridge/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: inputs.mode != 'rollback'
+        with:
+          node-version: 24
+      - name: Build the embedded web, hub and DSH assets
+        if: inputs.mode != 'rollback'
+        working-directory: bridge
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.34.7 --activate
+          (cd web && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
+          make hubsrc dshbundle
+      - id: pack
+        env:
+          MODE: ${{ inputs.mode || 'package' }}
+        run: bash scripts/next-mac-build.sh "$MODE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: next-mac-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/next-mac-dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  switch:
+    needs: bundle
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'zuiho-kai/bothouse' &&
+      github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha &&
+      (inputs.mode == 'install' || inputs.mode == 'rollback')
+    runs-on: [self-hosted, macOS, ARM64, bothouse-mac]
+    timeout-minutes: 75
+    concurrency:
+      group: bothouse-next-mac-switch
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    env:
+      MODE: ${{ inputs.mode }}
+    steps:
+      - name: Require the assigned Mac
+        run: test "$RUNNER_NAME" = bothouse-mac-studio
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.bundle.outputs.artifact }}
+          path: ${{ runner.temp }}/next-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check main and require successful checks before installation
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const { data } = await github.rest.git.getRef({ ...context.repo, ref: 'heads/main' })
+            if (data.object.sha !== context.sha) throw new Error('main has moved')
+            if (process.env.MODE === 'rollback') return
+            for (const workflow_id of ['ci.yml', 'next.yml']) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                ...context.repo, workflow_id, branch: 'main', event: 'push',
+                head_sha: context.sha, per_page: 1
+              })
+              if (data.workflow_runs[0]?.conclusion !== 'success') {
+                throw new Error(`Require green ${workflow_id} on this main push before installing`)
+              }
+            }
+      - name: Verify the exact artifact and consume this Mac's one-use approval
+        env:
+          SHA256: ${{ needs.bundle.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/next-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s  next-mac.tar.gz\n' "$SHA256" | cmp - SHA256SUMS
+          /usr/bin/shasum -a 256 -c SHA256SUMS
+          release=$(/usr/bin/python3 -I - <<'PY'
+          import os, stat
+          from pathlib import Path
+
+          def check(path, mode):
+              st = path.lstat()
+              if st.st_uid != os.getuid() or st.st_mode != mode:
+                  raise SystemExit('Expected private, owner-only ' + path.name)
+
+          root = Path.home() / 'Library/Application Support/BotHouse Next'
+          check(root, stat.S_IFDIR | 0o700)
+          sha = os.environ['GITHUB_SHA']
+          approval = root / (os.environ['MODE'] + '-approved-sha')
+          check(approval, stat.S_IFREG | 0o600)
+          if approval.read_bytes() not in (sha.encode(), (sha + '\n').encode()):
+              raise SystemExit('Operation or commit has not been approved on this Mac')
+          releases = root / 'releases'
+          releases.mkdir(exist_ok=True)
+          check(releases, stat.S_IFDIR | 0o700)
+          release = releases / '{GITHUB_SHA}-{GITHUB_RUN_ID}-{GITHUB_RUN_ATTEMPT}'.format_map(os.environ)
+          release.mkdir()
+          approval.rename(release / approval.name)
+          print(release)
+          PY
+          )
+          /usr/bin/tar -xzf next-mac.tar.gz -C "$release"
+          printf '%s\n' "$GITHUB_SHA" | cmp - "$release/VERSION"
+          echo "RELEASE_ROOT=$release" >> "$GITHUB_ENV"
+      - name: Sign the complete app with the installed desktop identity
+        if: inputs.mode == 'install'
+        run: |
+          set -euo pipefail
+          app="$RELEASE_ROOT/Bothouse.app"
+          test -x "$app/Contents/Resources/bin/node"
+          test -s "$app/Contents/Resources/next/runtime/serve.mjs"
+          sign_dir="$HOME/.config/bothouse-signing"
+          keychain="$sign_dir/bothouse-signing.keychain-db"
+          cert=90C081464BA60F81CE7FF6E18767F40D5E650CD1
+          id=ai.bothouse.desktop
+          /usr/bin/security unlock-keychain "$keychain" < "$sign_dir/keychain.pass" >/dev/null
+          trap '/usr/bin/security lock-keychain "$keychain"' EXIT
+          /usr/bin/codesign --force --keychain "$keychain" --sign "$cert" --identifier "$id" "$app"
+          /usr/bin/codesign --verify --strict "-R=identifier \"$id\" and certificate leaf = H\"$cert\"" "$app"
+      - name: Switch the single service and verify its runtime
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          /bin/bash "$RELEASE_ROOT/scripts/next-mac-switch.sh" "$RELEASE_ROOT" "$GITHUB_SHA" "$MODE"

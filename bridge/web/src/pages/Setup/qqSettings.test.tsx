@@ -41,9 +41,14 @@ const clis = [{ agent_type: 'codex', label: 'Codex', binary: 'codex', path: '/te
 
 it('keeps official QQ credentials on the official route and blocks reused IDs', async () => {
   await render(<QQSetup clis={clis} projects={['existing']} onBack={() => {}} />);
+  expect(host.textContent).toContain('qq.nameExample');
+  expect(host.querySelector<HTMLInputElement>('[aria-label="qq.projectID"]')?.value).toBe('');
   await fill('qq.projectID', 'existing');
   expect(host.querySelector('[role="alert"]')?.textContent).toBe('qq.invalidProject');
-  expect([...host.querySelectorAll('button')].some(b => b.textContent === 'setup.addPlatform')).toBe(false);
+  // the credentials and the button show from the start; adding waits for a valid ID (#3090 #4)
+  expect(host.querySelector('[aria-label="fields.appId"]')).toBeTruthy();
+  expect([...host.querySelectorAll('button')].find(b => b.textContent === 'setup.addPlatform')?.disabled).toBe(true);
+  expect(host.querySelector('[data-testid="platform-form-blocked"]')?.textContent).toBe('qq.fillAboveFirst');
   await fill('qq.projectID', 'official');
   await fill('fields.appId', 'app-example'); await fill('fields.appSecret', 'test-secret');
   expect(host.querySelector<HTMLInputElement>('[aria-label="fields.appSecret"]')?.type).toBe('password');

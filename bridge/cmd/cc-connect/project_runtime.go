@@ -16,10 +16,11 @@ import (
 // registered with. Startup fills it; HotLoad uses it to start projects added to config.toml later
 // without a restart. A service that is not enabled stays nil and is skipped.
 type projectRuntime struct {
-	mu         sync.Mutex
-	ready      bool // startup finished and shutdown not begun: HotLoad may run
-	configPath string
-	rootOpts   rootCLIOptions
+	next           core.NextRuntime
+	mu             sync.Mutex
+	ready          bool // startup finished and shutdown not begun: HotLoad may run
+	configPath     string
+	rootOpts       rootCLIOptions
 	engines        map[string]*core.Engine
 	startedEntries map[*core.Engine][]core.PlatformReloadEntry
 	all            []*core.Engine // every started engine in start order (shutdown stops them all)
@@ -254,6 +255,7 @@ func (rt *projectRuntime) startProject(cfg *config.Config, proj config.ProjectCo
 		}
 		return err
 	}
+	core.BindNextRuntime(b.engine, rt.next)
 	if err := b.engine.Start(); err != nil {
 		_ = b.engine.Stop()
 		return err

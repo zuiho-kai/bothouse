@@ -173,7 +173,11 @@ func (e *Engine) endWorkspaceTask(chat, sessionKey, kind string, hid int, body s
 	}
 	switch kind {
 	case team.ExitKindReport:
-		if why, after, ok := team.WaitExternalFor(hid, body, time.Now()); ok {
+		now := time.Now()
+		if why, after, ok := team.WaitExternalFor(hid, body, now); ok {
+			if !team.HasWaitSchedule(body, why, now) && !waitsBridgeRestart.MatchString(why) {
+				after = 0
+			}
 			// blocked outside: paused as 「等外部」 with a retry time instead of 「已交回待验收」; the
 			// workspace is freed and nothing wakes it before then (team_wait_external.go)
 			runner.parkWaitingExternal(chat, hid, why, after, team.PullRequestLinks(body))
@@ -255,8 +259,14 @@ func (w *handoffWatch) reconcileTeamWorkspaces(now time.Time) []string {
 	if _, err := os.Stat(filepath.Join(e.team.dir, team.TaskBoardFile)); err != nil {
 		return nil // no board here: nothing to compare with
 	}
+	items, err := readTeamTaskBoardStrict(e.team.dir)
+	if err != nil {
+		return nil
+	}
 	live := map[string]bool{}
-	for _, it := range readTeamTaskBoard(e.team.dir) {
+	registered := map[int]bool{}
+	for _, it := range items {
+		registered[it.ID] = true
 		if it.WS == "" || it.Paused != "" || it.Backlog != "" {
 			continue
 		}
@@ -281,6 +291,12 @@ func (w *handoffWatch) reconcileTeamWorkspaces(now time.Time) []string {
 		}
 	}
 	var stale, parked []string
+	var missing []TeamTask
+	for _, task := range st.Tasks {
+		if teamTaskInWork(task.State) && task.WS != "" && !registered[task.ID] && !live[task.WS] && now.Sub(task.Since) >= teamWorkspaceReconcileGrace {
+			missing = append(missing, task)
+		}
+	}
 	for key, list := range st.Handoffs {
 		if inWork[key] || teamTurnRunning(key) {
 			continue
@@ -313,7 +329,7 @@ func (w *handoffWatch) reconcileTeamWorkspaces(now time.Time) []string {
 		}
 	}
 	teamWorkspaceStore.mu.Unlock()
-	var freed []string
+	freed := w.reconcileArchivedTasks(missing, now)
 	for _, key := range parked {
 		if e.freeParkedWorkspace(key) {
 			freed = append(freed, key)

@@ -12,6 +12,7 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@dsh-shared': path.resolve(__dirname, '../../dsh/packages/client-ui-discord/src/shared'),
     },
   },
   server: {

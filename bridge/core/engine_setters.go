@@ -348,15 +348,15 @@ func (e *Engine) SetHeartbeatScheduler(hs *HeartbeatScheduler) {
 }
 
 func (e *Engine) SetCommandSaveAddFunc(fn func(name, description, prompt, exec, workDir string) error) {
-	e.commandSaveAddFunc = fn
+	e.save.CommandAdd = fn
 }
 
 func (e *Engine) SetCommandSaveDelFunc(fn func(name string) error) {
-	e.commandSaveDelFunc = fn
+	e.save.CommandDel = fn
 }
 
 func (e *Engine) SetDisplaySaveFunc(fn func(mode *string, thinkingMessages *bool, thinkingMaxLen, toolMaxLen *int, toolMessages *bool) error) {
-	e.displaySaveFunc = fn
+	e.save.Display = fn
 }
 
 // ConfigReloadResult describes what was updated by a config reload.
@@ -953,11 +953,11 @@ func (e *Engine) AddAlias(name, command string) {
 }
 
 func (e *Engine) SetAliasSaveAddFunc(fn func(name, command string) error) {
-	e.aliasSaveAddFunc = fn
+	e.save.AliasAdd = fn
 }
 
 func (e *Engine) SetAliasSaveDelFunc(fn func(name string) error) {
-	e.aliasSaveDelFunc = fn
+	e.save.AliasDel = fn
 }
 
 // ClearAliases removes all aliases (for config reload).
@@ -974,6 +974,7 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 	for _, c := range cmds {
 		c = strings.ToLower(strings.TrimPrefix(c, "/"))
 		if c == "*" {
+			m["next"] = true
 			for _, bc := range builtinCommands {
 				m[bc.id] = true
 			}

@@ -20,6 +20,8 @@
 
 </div>
 
+**[Personal assistant preview with screenshots](next/README.md)** · With Node.js 24.5+, try `next/Start-Trial.cmd` on Windows or follow the [sample handoff](next/docs/transition.md). For your own API connection, run `node next/start.mjs --port 0 --open` and open 模型与设备. Neither path downloads a model. This preview keeps its own data. For existing projects, see the [Next Mac bundle](#next-mac).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-en-night.jpg" />
   <img src="docs/assets/readme/hero/pillars-en-day.jpg" width="960" alt="Why BotHouse: stays on task (nobody grades their own work — a second AI checks every line); talks like a human (logs stay in the workspace, your chat only gets the answer); no babysitting (long jobs run on their own and wake up when done); remembers (correct it once, and the whole team keeps it locally)" />
@@ -86,6 +88,25 @@ With three or four terminals open on different AIs, you copy plans and errors be
 - **Whoever wrote it does not sign it off**: every handback needs real evidence (command output, screenshots or artifacts), checked item by item against your original words by a separate AI with its own context (`bothouse report check`). Missing items or missing proof get sent back. A set of tool-level hooks also blocks things like killing the wrong process or making up config values.
 
 This repo is built exactly this way: 104 releases and over two thousand merged PRs so far. More in [How the team works](docs/readme-details.en.md#how-the-team-works), the [Discord task forum](bridge/docs/task-forum.md), the [lead collaboration scripts](bridge/contrib/lead/README.md) and [guardrails and tools](bridge/contrib/hooks/README.md).
+
+<a id="next-mac"></a>
+
+### Review a project in the Next Mac bundle
+
+The [Mac bundle](.github/workflows/next-mac.yml) keeps your roles, channels, CLI sessions and schedules. Sign in to the management panel and open **Tasks & schedules → Project review** (`/tasks`). Pick a project, compare the current request with the result, and check any reported usage. Add a note to accept or return that revision. Returning a result leaves the task idle until you revise it.
+
+Send a new plain-text message in Discord or a `cloud_web` room that supports delivery receipts. In a group, @mention only the target role on each message. Use the same account and conversation. Everyone in that channel can see the reply. Replace the example ID and version with the ones on your receipt.
+
+| Action | Message |
+| --- | --- |
+| Start a task | `/后台 Add travel 36 and lunch 24` |
+| Find your task IDs and progress | `/进度` |
+| Replace the full request | `/改口 #a1b2c3d4 Add travel 36, lunch 24 and supplies 80` |
+| Get the current result | `/结果 #a1b2c3d4` |
+| Review the current revision | `/验收 #a1b2c3d4 v2 通过 All three items total 140`. To return it, use `退回` in place of `通过` and describe the gap. |
+| Cancel unfinished work | `/取消 #a1b2c3d4` |
+
+Channel and role permissions apply. List senders in `allow_from`. With `*` alone, only the verified Discord application owner can use these commands in a DM. The Next queue saves explicit requests, results and review notes. For ordinary chat and scheduled work it saves only run metadata. Existing session and logging rules still apply.
 
 <a id="memory"></a>
 

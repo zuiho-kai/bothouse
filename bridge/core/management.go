@@ -458,6 +458,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// System
 	mux.HandleFunc(prefix+"/version", m.handlePublicVersion)
 	mux.HandleFunc(prefix+"/status", m.wrap(m.handleStatus))
+	mux.HandleFunc(prefix+"/next", m.wrap(m.handleNext))
+	mux.HandleFunc(prefix+"/next/verdict", m.wrap(m.handleNext))
 	mux.HandleFunc(prefix+"/activity", m.wrap(m.handleActivity))
 	mux.HandleFunc(prefix+"/restart", m.wrap(m.handleRestart))
 	mux.HandleFunc(prefix+"/update", m.wrap(m.handleUpdate))
@@ -514,6 +516,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/setup/weixin/save", m.wrap(m.handleSetupWeixinSave))
 
 	// Setup wizard (conest): local CLIs, API×CLI matrix, Discord/Feishu pickers, 自建平台 (cloud_web) local hub + test, jev test, one-shot apply
+	mux.HandleFunc(prefix+"/setup/twitch/begin", m.wrap(m.handleSetupTwitchBegin))
+	mux.HandleFunc(prefix+"/setup/twitch/status", m.wrap(m.handleSetupTwitchStatus))
 	mux.HandleFunc(prefix+"/setup/dsh/status", m.wrap(m.handleSetupDSHStatus))
 	mux.HandleFunc(prefix+"/setup/dsh/install", m.wrap(m.handleSetupDSHInstall))
 	mux.HandleFunc(prefix+"/setup/dsh/configure", traceDSHRequest(m.wrap(m.handleSetupDSHConfigure)))
@@ -566,6 +570,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// Roles
 	mux.HandleFunc(prefix+"/roles", m.wrap(m.handleRoles))
 	mux.HandleFunc(prefix+"/access", m.wrap(m.handleAccess))
+	mux.HandleFunc(prefix+"/roles/quotas", m.wrap(m.handleRoleQuotas))
 	mux.HandleFunc(prefix+"/roles/events", m.wrap(m.handleRoleEvents))
 	mux.HandleFunc(prefix+"/roles/", m.wrap(m.handleRoleRoutes))
 	mux.HandleFunc(prefix+"/dsh/summary", m.wrap(m.handleDSHSummary))
@@ -674,6 +679,12 @@ func (m *ManagementServer) wrap(handler http.HandlerFunc) http.HandlerFunc {
 		if !m.authenticate(r) {
 			mgmtError(w, http.StatusUnauthorized, "unauthorized: missing or invalid token")
 			return
+		}
+		// #3110: the panel keeps its token in localStorage, which a link or a frame cannot carry. Every call
+		// it signs with that token also refreshes the /dsh/-only cookie, so the channels, devices and galaxy
+		// pages open from plain links and frames — no ?token= in the address bar, nothing left to hand over.
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			m.setDSHCookie(w, r)
 		}
 		handler(w, r)
 	}
@@ -827,6 +838,20 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 	}
 
 	m.mu.RLock()
+	var next NextRuntime
+	for _, e := range m.engines {
+		next = e.next
+		if next == nil {
+			break
+		}
+	}
+	m.mu.RUnlock()
+	nextReady := false
+	if next != nil {
+		_, err := next.Call(NextRequest{Op: "ping"})
+		nextReady = err == nil
+	}
+	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	platformSet := make(map[string]bool)
@@ -858,8 +883,12 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"version":             CurrentVersion,
 		"uptime_seconds":      int(time.Since(m.startedAt).Seconds()),
 		"connected_platforms": platforms,
+		"next_ready":          nextReady,
 		"projects_count":      len(m.engines),
 		"bridge_adapters":     adapters,
+	}
+	if commit, built := buildInfoFields(); commit != "" || built != "" {
+		resp["commit"], resp["build_time"] = commit, built
 	}
 	if m.bridgeServer != nil {
 		resp["bridge"] = map[string]any{

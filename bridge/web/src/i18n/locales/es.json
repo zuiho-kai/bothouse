@@ -1,5 +1,7 @@
 {
   "qq": {
+    "nameExample": "Elige un nombre como qq-helper, distinto del número de QQ y del AppID.",
+    "fillAboveFirst": "Primero escribe arriba el ID del nuevo rol y elige un tipo de agente; después podrás añadir la plataforma.",
     "setupTitle": "Conectar QQ",
     "setupHint": "Usa una conexión OneBot / NapCat existente o credenciales del bot oficial. Guardar no verifica la conexión.",
     "route": "Tipo de conexión",
@@ -135,7 +137,8 @@
   },
   "plugins": {
     "stateClientUi": "Paquete de interfaz de cliente",
-    "clientUiNote": "Lo proporciona DSH; el panel no puede activarlo ni desactivarlo."
+    "clientUiNote": "Lo proporciona DSH; el panel no puede activarlo ni desactivarlo.",
+    "petDownloadNote": "La primera vez se descarga el componente de la mascota desde GitHub (unos 120MB)"
   },
   "desktop": {
     "channels": "Chat",
@@ -164,7 +167,33 @@
     "openDeveloperPortal": "Abrir Discord Developer Portal",
     "addMember": "Añadir miembro",
     "addDSHHint": "Solo vive en la página de chat de DSH",
-    "addNewRoleHint": "Elige una plataforma y conecta un rol nuevo"
+    "addNewRoleHint": "Elige una plataforma y conecta un rol nuevo",
+    "viewSwitch": "Vista del equipo",
+    "viewCards": "Tarjetas de miembros",
+    "viewOffice": "Oficina pixelada",
+    "officeViewSwitch": "Vista de la oficina pixelada",
+    "officePixel": "Píxeles",
+    "officeMap": "Mapa",
+    "pause": "Pausar",
+    "resume": "Reanudar",
+    "restart": "Reiniciar",
+    "workingOn": "Trabajando en",
+    "idleNote": "En espera de nuevos mensajes",
+    "pausedNote": "En pausa; vuelve a recibir mensajes al reanudar",
+    "offlineNote": "Sin conexión",
+    "quota": "Cuota del modelo:",
+    "remaining": "Restante",
+    "quotaUsed": "{{pct}}% usado",
+    "quotaLeft": "{{pct}}% restante",
+    "settingsLink": "Ajustes del rol →",
+    "projectsMoved": "La antigua página de Proyectos ahora está en cada tarjeta de rol: pulsa «Ajustes del rol» abajo a la derecha para cambiar persona, carpeta e interruptores de plataforma.",
+    "state": {
+      "busy": "Ocupado",
+      "idle": "Libre",
+      "offline": "Sin conexión",
+      "paused": "En pausa",
+      "login": "Requiere inicio de sesión"
+    }
 
   },
   "dashboard": {
@@ -402,6 +431,8 @@
     "sessionKeyRequired": "Primero pon una clave de sesión: el trabajo necesita un chat.",
     "scheduleRequired": "Primero elige un horario.",
     "projectRequired": "Primero elige un proyecto.",
+    "missingRequired": "Falta: {{fields}}.",
+    "missingSeparator": ", ",
     "taskRequired": "Escribe un prompt o un comando.",
     "taskType": "Tipo de tarea",
     "mode": "Modo de permisos",
@@ -448,6 +479,9 @@
     "reload": "Recargar configuración",
     "restartConfirm": "¿Reiniciar el servicio? Las sesiones activas pueden interrumpirse.",
     "reloadConfirm": "¿Recargar la configuración desde el disco?",
+    "reloadDone": "Configuración recargada ({{time}}).",
+    "reloadPartial": "Configuración recargada ({{time}}), pero algunos roles no se cargaron: {{detail}}",
+    "reloadFailed": "Error al recargar ({{time}}): {{detail}}",
     "level": "Nivel de registro",
     "limit": "Límite de líneas",
     "rawConfig": "Config. sin procesar"
@@ -460,6 +494,36 @@
     "connect": "Conectar",
     "invalidToken": "Token no válido o caducado",
     "logout": "Cerrar sesión"
+  },
+  "nextReview": {
+    "title": "Revisión por proyecto",
+    "project": "Proyecto",
+    "recent": "Actividad reciente · Pendientes primero",
+    "request": "Solicitud de esta versión",
+    "result": "Resultado",
+    "metadata": "De los chats y tareas programadas solo se guarda el estado.",
+    "usage": "Tokens · Entrada {{input}} · Salida {{output}} · Lectura de caché {{cached}} · Escritura {{written}}",
+    "noUsage": "Consumo sin informar",
+    "note": "Nota de revisión",
+    "hint": "Indica lo que verificaste o qué falta. La devolución no reinicia la tarea.",
+    "accept": "Aprobar versión",
+    "reject": "Devolver versión",
+    "stale": "La versión cambió o ya se revisó. Vuelve a elegir la tarea.",
+    "saveError": "No se pudo confirmar el guardado. Actualiza la vista.",
+    "loadError": "Error al cargar. Vuelve a intentarlo.",
+    "empty": "Este proyecto aún no tiene ejecuciones.",
+    "chat": "Chat",
+    "cron": "Tarea programada",
+    "shell": "Comando programado",
+    "accepted": "Aprobada",
+    "rejected": "Devuelta",
+    "pending": "Por revisar",
+    "queued": "En cola",
+    "running": "En curso",
+    "done": "Completada",
+    "failed": "Fallida",
+    "cancelled": "Cancelada",
+    "interrupted": "Interrumpida"
   },
   "common": {
     "loading": "Cargando…",
@@ -485,6 +549,7 @@
 
   },
   "setup": {
+    "unconfiguredRedirect": "Aún no hay ningún rol configurado, así que se abrió primero el asistente. Al terminarlo podrás abrir la página del equipo y el inicio.",
     "addPlatform": "Añadir plataforma",
     "choosePlatform": "Elige una plataforma para conectar:",
     "scanToConnect": "Escanea el código QR para conectar",
@@ -637,9 +702,9 @@
     "language": "Idioma de los avisos del bot",
     "languageAuto": "Detección automática",
     "languageHint": "Solo cambia los avisos de inicio, progreso y error que el bot envía al chat. El idioma del panel web se cambia arriba a la derecha; vacío significa detección automática.",
-    "instantGroupTitle": "Se guarda al instante",
+    "instantGroupTitle": "Apariencia e inicio · Guardado automático",
     "instantGroupHint": "Los cambios de este grupo se guardan al pulsarlos; no hace falta el botón de abajo.",
-    "batchGroupTitle": "Se guarda junto",
+    "batchGroupTitle": "Respuestas, límites, revisiones y registros · Guardar juntos",
     "batchGroupHint": "Los cambios siguientes no se aplican hasta usar el botón de guardar al final.",
     "title": "Ajustes globales",
     "general": "General",
@@ -679,6 +744,7 @@
     "avatarStyleChibi": "Set chibi"
   },
   "globalProviders": {
+    "switchModel": "Cambiar modelo en Roles",
     "title": "Gestión de proveedores",
     "subtitle": "Administra proveedores de API compartidos globalmente entre todos los proyectos",
     "add": "Agregar proveedor",
@@ -813,7 +879,7 @@
     "apply_applied": "Aplicado a las sesiones observadas",
     "apply_failed": "No se pudo aplicar",
     "apply_not_configured": "Sin configuración deseada",
-    "readOnly": "Solo lectura: administrado fuera del roster",
+    "readOnly": "Se administra en otro lugar; aquí solo se puede ver",
     "unavailable": "Administración de miembros no disponible",
     "rosterError": "No se pudo cargar la administración de miembros",
     "otherMembers": "Otros miembros DSH",
@@ -829,9 +895,12 @@
     "bridgeProjects": "Proyectos de puente",
     "projectScope": "Un proyecto de puente conecta un agente y espacio de trabajo con plataformas. Los miembros DSH se administran aparte.",
     "savedConfigNextTurn": "Configuración guardada · se aplica antes del siguiente turno",
-    "savedRoute": "Ruta DSH guardada"
+    "savedRoute": "Ruta DSH guardada",
+    "notSetUp": "DSH no está activado en este equipo, así que aún no se pueden añadir miembros. Actívalo primero en la página de Plugins.",
+    "openPlugins": "Abrir Plugins"
   },
   "usage": {
+    "firstUse": "Sin registros. Actualiza tras recibir la primera respuesta de un rol.",
     "quickFilters": "Filtros rápidos",
     "presetToday": "Hoy",
     "presetThisWeek": "Esta semana",

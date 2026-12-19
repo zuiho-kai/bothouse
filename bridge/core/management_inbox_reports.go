@@ -89,9 +89,15 @@ func inboxReports(engines []*Engine) []inboxItem {
 				}
 			}
 			kind, text, at := "result", rec.Body, rec.DeliveredAt
+			if rec.Closure != nil && rec.Closure.Result == "stage" {
+				text = "阶段通过，仍缺 " + rec.Closure.Remaining + "\n" + rec.Body
+			}
 			if rec.Exception != "" && !rec.delivered() {
 				kind, at = "exception", rec.CreatedAt
 				text = engine.i18n.T(MsgInboxAcceptanceException)
+				if rec.Exception == "acceptance_no_verdict" {
+					text = engine.i18n.T(MsgInboxMissingGoalVerdict)
+				}
 			}
 			out = append(out, inboxItem{
 				ID: kind + ":" + rec.Key, Kind: kind, Project: engine.name,

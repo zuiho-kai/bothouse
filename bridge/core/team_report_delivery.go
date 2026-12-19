@@ -39,6 +39,15 @@ const (
 
 // pendingReport owns an undelivered handback or an accepted ask's pending lead wake.
 type pendingReport struct {
+	Whole         bool         `json:"whole,omitempty"`
+	WorkModel     string       `json:"work_model,omitempty"`
+	WholeAttempt  time.Time    `json:"whole_attempt,omitempty"`
+	Closure       *goalReceipt `json:"closure,omitempty"`
+	ReviewRetryAt time.Time    `json:"review_retry_at,omitzero"`
+	ReviewCheck   string       `json:"review_check,omitempty"`
+	GoalPending   bool         `json:"goal_pending,omitempty"`
+	StageReport   string       `json:"stage_report,omitempty"`
+	finishingGoal bool
 	// A posted ask still owes a lead wake. Keep its stable timer ID and prompt
 	// on the source engine until the timer store durably accepts it.
 	Wake *TimerJob `json:"wake,omitempty"`
@@ -72,19 +81,25 @@ type pendingReport struct {
 	Waiting bool `json:"waiting,omitempty"`
 	// Batch publishes one delivery without ending the task or releasing its workspace.
 	Batch    bool `json:"batch,omitempty"`
+	Failed   bool `json:"failed,omitempty"`
 	Rejected bool `json:"rejected,omitempty"` // Lead rejected this delivery; identical rework can be submitted again.
 	// ShownAt: this handback's product was posted to the chat marked 「验收中」 while the lead judges it
 	// (team_report_show.go); set once, so a restart or a duplicate does not post it again.
 	ShownAt time.Time `json:"shown_at,omitzero"`
 	// HeldBound / HeldDone: the board item's bind time and whether it was already closed when the report
 	// was held. A later rebind, a newer handoff of the same notes or a close ends the hold (#1378).
-	HeldBound   string    `json:"held_bound,omitempty"`
-	HeldDone    bool      `json:"held_done,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	DeliveredAt time.Time `json:"delivered_at,omitzero"`
-	Attempts    int       `json:"attempts,omitempty"`
-	LastError   string    `json:"last_error,omitempty"`
-	Exception   string    `json:"exception,omitempty"`
+	HeldBound       string    `json:"held_bound,omitempty"`
+	DocumentRoot    string    `json:"document_root,omitempty"`
+	PrivateRoot     string    `json:"private_root,omitempty"`
+	ApprovedPaths   []string  `json:"approved_paths,omitempty"`
+	ApprovedSums    []string  `json:"approved_sums,omitempty"`
+	PendingDocument string    `json:"pending_document,omitempty"`
+	HeldDone        bool      `json:"held_done,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	DeliveredAt     time.Time `json:"delivered_at,omitzero"`
+	Attempts        int       `json:"attempts,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+	Exception       string    `json:"exception,omitempty"`
 }
 
 func (rec *pendingReport) delivered() bool { return !rec.DeliveredAt.IsZero() }
@@ -121,7 +136,7 @@ func (e *Engine) loadReportsLocked() map[string]*pendingReport {
 	_ = json.Unmarshal(b, &e.teamExit.reports)
 	now := time.Now()
 	for k, rec := range e.teamExit.reports {
-		if rec == nil || (rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec)) {
+		if rec == nil || (rec.delivered() && !rec.GoalPending && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec)) {
 			delete(e.teamExit.reports, k)
 		}
 	}
@@ -137,7 +152,7 @@ func (e *Engine) saveReportsLocked() error {
 	}
 	now := time.Now()
 	for k, rec := range e.teamExit.reports {
-		if rec.delivered() && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec) {
+		if rec.delivered() && !rec.GoalPending && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec) {
 			delete(e.teamExit.reports, k)
 		}
 	}
@@ -519,6 +534,19 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 	for _, k := range keys {
 		e.teamExit.mu.Lock()
 		rec := e.teamExit.reports[k]
+		if rec != nil && rec.Whole && !rec.delivered() {
+			copy := *rec
+			e.teamExit.mu.Unlock()
+			recoverWholeReport(e, copy, onlyFailed)
+			continue
+		}
+		if rec != nil && rec.GoalPending && rec.delivered() {
+			e.teamExit.mu.Unlock()
+			if err := finishGoalReport(e, k); err != nil {
+				slog.Warn("pending goal transition", "key", k, "error", err)
+			}
+			continue
+		}
 		if rec == nil || rec.delivered() {
 			e.teamExit.mu.Unlock()
 			continue
@@ -527,6 +555,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 		createdAt := rec.CreatedAt
 		wakePending := rec.Posted && rec.Wake != nil
 		held := rec.Held
+		report := *rec
 		e.teamExit.mu.Unlock()
 		if held {
 			// The lead closed the item, or the work went on in a new handoff: nothing is left to accept (#1378).
@@ -536,6 +565,19 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			}
 			// The lead passed or rejected this task after the hold, whichever way the call came (#1405).
 			if e.settleFromTaskVerdict(k) {
+				continue
+			}
+			if report.Closure != nil {
+				recoverGoalReview(e, report, onlyFailed)
+				if report.Closure.StepGoal > 0 && report.Closure.Reviewer == "" {
+					if pending := e.heldReportFor(report.Board); pending != nil && pending.Key == report.Key && !e.reportWakeLive(pending.JobID) {
+						if pending.Exception != "" {
+							notifyStepBlock(e, pending, "独立验收未完成："+pending.Exception)
+						} else if pending.StageReport != "" && !goalReviewCurrent(e, *pending) {
+							notifyStepBlock(e, pending, "补验所需的分组、交接或阶段存档不再有效")
+						}
+					}
+				}
 				continue
 			}
 			// No verdict from the lead in time: post it as written, marked unchecked (11-09). A

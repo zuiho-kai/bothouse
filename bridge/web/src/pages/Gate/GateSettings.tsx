@@ -298,10 +298,12 @@ function JevCard({ T, lang, lead, jev, hint, onSaved }: {
   const edited = () => { setTest({}); setMsg(''); };
   const canSave = test.usable === true && !saving;
 
-  const doTest = async () => {
+  // The preset's "filled in; tested automatically below" is a promise: its fill passes the new values
+  // here, since state set in the same click is not read back yet (#3090 #5).
+  const doTest = async (u = url, m = model, k = key) => {
     setTesting(true); setTest({}); setMsg('');
     try {
-      const r = await testJev({ base_url: url.trim(), api_key: key.trim() || undefined, model: model.trim(), lang, fallback_name: lead });
+      const r = await testJev({ base_url: u.trim(), api_key: k.trim() || undefined, model: m.trim(), lang, fallback_name: lead });
       setTest({ usable: r.usable, reason: r.reason, in_use: r.in_use });
     } catch (e: any) {
       setTest({ usable: false, reason: e?.message || String(e) });
@@ -334,7 +336,7 @@ function JevCard({ T, lang, lead, jev, hint, onSaved }: {
       {!jev && (
         <div className="mb-3">
           <JevPreset lang={lang} active={url === JEV_PRESET.base_url && model === JEV_PRESET.model}
-            onFill={() => { setURL(JEV_PRESET.base_url); setModel(JEV_PRESET.model); setKey(''); edited(); }} />
+            onFill={() => { setURL(JEV_PRESET.base_url); setModel(JEV_PRESET.model); setKey(''); edited(); void doTest(JEV_PRESET.base_url, JEV_PRESET.model, ''); }} />
         </div>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -346,7 +348,7 @@ function JevCard({ T, lang, lead, jev, hint, onSaved }: {
           onChange={(e) => { setModel(e.target.value); edited(); }} />
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        <Button size="sm" variant="secondary" onClick={doTest} disabled={testing || !url.trim() || !model.trim()} data-testid="gate-jev-test">
+        <Button size="sm" variant="secondary" onClick={() => void doTest()} disabled={testing || !url.trim() || !model.trim()} data-testid="gate-jev-test">
           {testing ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
           {testing ? T.jevTesting : T.jevTest}
         </Button>

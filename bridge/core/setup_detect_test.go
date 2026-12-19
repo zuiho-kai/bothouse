@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -84,5 +86,120 @@ func TestCompleteProcessPATH(t *testing.T) {
 	CompleteProcessPATH()
 	if os.Getenv("PATH") != before {
 		t.Fatal("second call changed PATH")
+	}
+}
+
+type fakeDoctorAgent struct {
+	name, bin, label string
+}
+
+func (a fakeDoctorAgent) Name() string                                               { return a.name }
+func (a fakeDoctorAgent) StartSession(context.Context, string) (AgentSession, error) { return nil, nil }
+func (a fakeDoctorAgent) ListSessions(context.Context) ([]AgentSessionInfo, error)   { return nil, nil }
+func (a fakeDoctorAgent) Stop() error                                                { return nil }
+func (a fakeDoctorAgent) CLIBinaryName() string                                      { return a.bin }
+func (a fakeDoctorAgent) CLIDisplayName() string                                     { return a.label }
+
+func TestDetectLocalCLIsCursorProbeEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell script fixture")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "env.log")
+	cli := filepath.Join(dir, "cursor-agent")
+	script := "#!/bin/sh\n" +
+		`printf '%s|SSH=%s|CI=%s|STORE=%s\n' "$*" "${CURSOR_AGENT_CLI_ASSUME_SSH:-}" "${CI:-}" "${AGENT_CLI_CREDENTIAL_STORE:-}" >> "` + logPath + "\"\n" +
+		`case "$1" in` + "\n" +
+		`  status) echo '{"isAuthenticated":true}' ;;` + "\n" +
+		`  --version) echo '2026.11.19-test' ;;` + "\n" +
+		`esac` + "\n"
+	if err := os.WriteFile(cli, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSH_CONNECTION", "10.0.0.1 12345 10.0.0.2 22")
+	t.Setenv("SSH_TTY", "/dev/ttys001")
+	t.Setenv("CURSOR_AGENT_CLI_ASSUME_SSH", "1")
+	t.Setenv("CI", "")
+	t.Setenv("AGENT_CLI_CREDENTIAL_STORE", "")
+	t.Setenv("CURSOR_API_KEY", "")
+
+	oldLook := lookPath
+	lookPath = func(bin string) (string, bool, error) {
+		if bin == "cursor-agent" {
+			return cli, true, nil
+		}
+		return "", false, exec.ErrNotFound
+	}
+	defer func() { lookPath = oldLook }()
+
+	var got LocalCLI
+	found := false
+	for _, c := range DetectLocalCLIs(context.Background()) {
+		if c.AgentType == "cursor" {
+			got, found = c, true
+		}
+	}
+	if !found || got.Login != "logged_in" || got.Version != "2026.11.19-test" {
+		t.Fatalf("cursor = %+v, found=%v", got, found)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected status and --version invocations, got %q", string(b))
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "|SSH=0|") {
+			t.Fatalf("probe did not set CURSOR_AGENT_CLI_ASSUME_SSH=0: %q", line)
+		}
+		if !strings.HasSuffix(line, "|STORE=") {
+			t.Fatalf("probe unexpectedly modified AGENT_CLI_CREDENTIAL_STORE: %q", line)
+		}
+		if strings.HasPrefix(line, "status ") && !strings.Contains(line, "|CI=1|") {
+			t.Fatalf("cursor status probe did not set CI=1: %q", line)
+		}
+	}
+}
+
+func TestDoctorChecksDisableCursorSSHProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell script fixture")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "doctor.log")
+	bin := filepath.Join(dir, "agent")
+	script := "#!/bin/sh\n" +
+		`printf '%s|SSH=%s\n' "$*" "${CURSOR_AGENT_CLI_ASSUME_SSH:-}" >> "` + logPath + "\"\n" +
+		`echo '2026.11.19-test'` + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SSH_CONNECTION", "10.0.0.1 12345 10.0.0.2 22")
+	t.Setenv("CURSOR_AGENT_CLI_ASSUME_SSH", "1")
+
+	ag := fakeDoctorAgent{name: "cursor", bin: "agent", label: "Cursor Agent"}
+	binRes := checkAgentBinary(context.Background(), ag)
+	authRes := checkAgentAuth(context.Background(), ag)
+	if len(binRes) != 1 || binRes[0].Status != DoctorPass {
+		t.Fatalf("checkAgentBinary = %+v", binRes)
+	}
+	if len(authRes) != 1 || authRes[0].Status != DoctorPass {
+		t.Fatalf("checkAgentAuth = %+v", authRes)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 doctor probes, got %q", string(b))
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "|SSH=0") {
+			t.Fatalf("doctor probe did not set CURSOR_AGENT_CLI_ASSUME_SSH=0: %q", line)
+		}
 	}
 }

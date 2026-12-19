@@ -20,6 +20,9 @@ const dict: Record<string, string> = {
   'common.cancel': '取消',
   'common.save': '保存',
   'cron.projectRequired': '先选项目。',
+  'cron.missingRequired': '还缺：{{fields}}。',
+  'cron.missingSeparator': '、',
+  'cron.schedule': '执行时间',
   'cron.sessionKeyRequired': '先填会话键：任务需要知道发到哪个会话。',
   'cron.scheduleRequired': '先选执行时间。',
   'cron.taskRequired': '请填提示词或命令其中一项。',
@@ -30,6 +33,7 @@ const dict: Record<string, string> = {
   'cron.target': '发送到',
   'cron.system': '系统',
   'cron.disabled': '已停用',
+  'cron.enabled': '已启用',
   'cron.enable': '启用',
   'cron.disable': '停用',
   'cron.neverRun': '还没运行',
@@ -238,17 +242,23 @@ describe('CronList — session target picker keeps manual entry for new chats', 
     expect(sessionInput()).toBeNull();
   });
 
-  it('refuses an empty key in the modal and keeps what was typed', async () => {
+  it('keeps submit disabled and lists every missing field on an empty form', async () => {
     await render();
     await openForm();
+
+    expect(submit('添加任务').disabled).toBe(true);
+    const missing = document.querySelector('[data-testid="cron-missing"]')?.textContent ?? '';
+    // The fixture preselects the only project and a default schedule; prompt and target are empty.
+    expect(missing).toBe('还缺：提示词、发送到。');
 
     await type(document.querySelector('textarea') as HTMLTextAreaElement, '今天要做什么');
     await act(async () => { submit('添加任务').click(); });
     await act(async () => {});
 
     expect(state.created).toHaveLength(0);
-    const alert = document.querySelector('[role="alert"]');
-    expect(alert?.textContent).toBe(dict['cron.sessionKeyRequired']);
+    const after = document.querySelector('[data-testid="cron-missing"]')?.textContent ?? '';
+    expect(after).toContain('发送到');
+    expect(after).not.toContain('提示词');
     expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('今天要做什么');
   });
 
@@ -279,13 +289,26 @@ describe('CronList — session target picker keeps manual entry for new chats', 
     expect(details!.querySelector('summary')?.textContent).toContain('查看命令');
   });
 
-  it('marks disabled jobs in words and keeps the enable button visible', async () => {
+  it('marks disabled jobs in words and keeps the enable switch visible', async () => {
     state.jobs = [job({ enabled: false })];
     await render();
     expect(document.body.textContent).toContain('已停用');
-    const enable = button('启用');
-    expect(enable).toBeTruthy();
-    expect(enable.className).not.toContain('opacity-0');
+    const toggle = document.querySelector('[role="switch"]') as HTMLButtonElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.className).not.toContain('opacity-0');
+    expect(document.body.textContent).toContain('已停用，暂不运行');
+  });
+
+  it('shows one state for an enabled job: switch on, 已启用, and no 停用 text beside it', async () => {
+    state.jobs = [job({ enabled: true, system: true })];
+    await render();
+    expect(document.body.textContent).toContain('已启用');
+    expect(document.body.textContent).not.toContain('已停用');
+    // A visible 「停用」 next to 「已启用」 read as two contradicting states.
+    expect(document.body.textContent).not.toContain('停用');
+    expect(buttons('停用')).toHaveLength(0);
+    expect(document.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
   });
 });
 

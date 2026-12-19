@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BotHouse 共栖 · 实机导览</title>
+<link rel="icon" href="../web/art/mark.svg">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#112b49;--muted:#506780;--primary:#0965bf;--line:#dce5ee}
+body{margin:0;color:var(--ink);background:#f6f9fc;font:16px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}
+button,a{font:inherit;color:inherit;cursor:pointer}a{color:var(--primary);text-underline-offset:4px}button{border:0;background:transparent;padding:0}
+:focus-visible{outline:3px solid #3997ff;outline-offset:3px}
+header{background:#fff;border-bottom:1px solid var(--line)}
+.bar,main,footer{width:min(94vw,1600px);margin:auto}
+.bar,.brand,nav,.step,aside,.caption,.controls,.headline{display:flex;align-items:center}
+.bar{min-height:70px;justify-content:space-between;gap:16px}
+.brand{font-size:21px;font-weight:720;letter-spacing:-.6px;gap:9px}
+.brand img{width:28px}.brand span{font-size:14px;letter-spacing:.1em;border-left:1px solid var(--line);margin-left:7px;padding-left:17px}
+nav{align-self:stretch;gap:clamp(10px,2.4vw,40px);overflow:auto;scrollbar-width:thin}
+nav button{white-space:nowrap;position:relative;font-size:15px;min-height:50px;height:100%;color:var(--muted)}
+nav button[aria-pressed=true]{color:var(--primary);font-weight:650;box-shadow:inset 0 -3px var(--primary)}
+.launch{white-space:nowrap;background:var(--ink);color:#fff;border-radius:9px;font-size:14px;padding:8px 17px}
+main{padding:clamp(22px,3vw,54px) 0}
+.story{display:grid;grid-template-columns:minmax(232px,23%) minmax(0,1fr);gap:clamp(22px,3.8vw,64px);align-items:start}
+.story>*{min-width:0}
+.step{font:600 13px/1.4 Consolas,monospace;letter-spacing:.07em;color:var(--primary);gap:12px}
+.step:before{content:"";width:28px;border-top:2px solid currentColor}
+h1,h2,p,figure{margin:0}h1{font-size:clamp(28px,2.5vw,41px);line-height:1.28;margin:20px 0 16px;letter-spacing:-.035em;text-wrap:balance}
+p{color:var(--muted);line-height:1.85}
+aside{margin-top:30px;align-items:stretch;flex-direction:column;gap:5px}
+aside button{text-align:left;gap:14px;display:flex;align-items:center;padding:11px 15px;border-radius:10px;font-size:15px}
+aside button span{font:13px Consolas,monospace;color:#677e97}
+aside button:hover{background:#e8f0f7}
+aside button[aria-pressed=true]{background:#e0efff;color:#085aaa;font-weight:650}
+aside button[aria-pressed=true] span{color:inherit}
+.frame{width:100%;display:flex;justify-content:center;align-items:center;background:linear-gradient(145deg,#deecf9,#c8d8ec);border-radius:16px;padding:clamp(5px,.85vw,14px);box-shadow:0 12px 40px #153d630f;cursor:zoom-in}
+.frame img{width:100%;height:auto;max-height:76vh;object-fit:contain;display:block;border-radius:9px}
+.frame.phone img{width:auto;max-width:100%;height:min(72vh,840px);box-shadow:0 12px 30px #102e5624}
+.caption,.headline{justify-content:space-between;gap:14px}
+.caption{margin:17px 0;font-size:14px;color:var(--muted)}
+.caption strong{color:var(--ink);font-weight:600}
+.controls{gap:7px;flex-shrink:0;font:14px Consolas,monospace}
+.controls button,#close{border-radius:50%;width:40px;height:40px;border:1px solid var(--line);font-size:19px;background:white}
+.controls button:hover,#close:hover{background:#e0efff;color:#004e9d}
+#count{min-width:60px;text-align:center}
+#zoom{color:var(--primary);white-space:nowrap}
+footer{padding:20px 0 34px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+footer a{margin-right:15px}footer p{margin:8px 0}
+dialog{max-width:min(91vw,640px);border:0;border-radius:18px;padding:28px;color:var(--ink)}
+dialog::backdrop{background:#071529ad}dialog p{margin:14px 0}
+code{font:14px Consolas,monospace;color:#154e8c;background:#eef5fb;padding:3px 5px;border-radius:4px;overflow-wrap:anywhere}
+#large{max-width:98vw;max-height:97dvh;padding:9px;background:#102239;overflow:auto}
+#large img{display:block;width:auto;max-width:none;cursor:zoom-out}
+#large button{color:white;position:sticky;top:3px;left:8px;padding:3px 15px;background:#102239ed;border-radius:15px;margin-bottom:8px}
+@media (max-width:1000px){
+.bar{flex-wrap:wrap;gap:0;padding-top:12px}.brand{font-size:18px}.brand span{font-size:12px}@media (max-width:370px){.brand span{display:none}}
+nav{min-width:0;order:3;flex:0 0 100%;gap:0;justify-content:space-between;margin-top:3px}nav button{font-size:clamp(12px,3.55vw,15px)}
+.story{grid-template-columns:1fr;gap:18px}main{padding-top:20px}
+aside{margin:15px 0 0;flex-direction:row;flex-wrap:wrap;gap:4px}
+aside button{white-space:nowrap;padding:7px 8px;font-size:clamp(12px,3.4vw,14px)}aside button span{display:none}
+h1{margin:9px 0 7px;font-size:27px}
+p{font-size:15px;line-height:1.7}.bar,main,footer{width:91vw}
+.frame{padding:6px;border-radius:10px}.frame img{border-radius:5px}
+.frame.phone img{height:min(60vh,690px)}.caption{flex-wrap:wrap;margin:13px 0 0}
+.caption strong{flex:1 0 100%}footer p{font-size:13px}
+}
+</style>
+</head>
+<body>
+<header><div class="bar">
+<div class="brand"><img src="../web/art/mark.svg" alt="">BotHouse<span>实机导览</span></div>
+<nav aria-label="切换场景"></nav>
+<button class="launch" id="start">在本机运行 ↗</button>
+</div></header>
+<main>
+<section class="story">
+<div>
+<div class="step" id="chapter"></div>
+<div aria-live="polite"><h1 id="title"></h1><p id="description"></p></div>
+<aside aria-label="这组画面"></aside>
+</div>
+<figure>
+<button class="frame" id="frame" aria-label="放大当前截图"><img id="image" alt=""></button>
+<figcaption class="caption">
+<strong id="cap"></strong>
+<button id="zoom">查看原图 ↗</button>
+<div class="controls"><button id="prev" aria-label="上一张">←</button><span id="count"></span><button id="next" aria-label="下一张">→</button></div>
+</figcaption>
+</figure>
+</section>
+</main>
+<footer>
+<a href="../README.md">启动与配置</a><a href="design.md">产品与架构</a><a href="experience.md">验收场景</a><a href="art-direction.md">素材出处与使用限制</a><a href="team-boundaries.md">账号与执行权限</a>
+<p>2026 年 12 月 18 日 · Windows 上的 Chrome 实机截图。按 ← → 翻页，点图片看原始尺寸。此页可离线阅读，不运行模型。</p>
+<p>演练使用本机模拟 QQ 和两个本机小模型。跨设备使用、真实 IM 送达与商业素材许可仍需分别核实。</p>
+</footer>
+<dialog id="setup">
+<div class="headline"><h2>亲手走一遍</h2><button id="close" aria-label="关闭启动说明">×</button></div>
+<p>从原仓库下载 <a href="https://github.com/zuiho-kai/bothouse/tree/codex/bothouse-next/next" target="_blank" rel="noopener">codex/bothouse-next 分支</a>，解压后进入 <code>next</code> 文件夹。Windows x64 需要 Node.js 24.5 或更高版本。</p>
+<p><strong>双击 Start-Tour.cmd</strong> 看完整示例。首次下载约 784 MB，在 CPU 上运行 Qwen2.5 和 MiniCPM4。点首页「打开模拟 QQ · Claude」，两个窗口属于同一间小屋。</p>
+<p><strong>双击 Start-IM.cmd</strong> 可跳过模型下载。从模拟 QQ 点「在客户端接着聊」。该演练另外创建一间临时小屋。</p>
+<p>用 <code>Start.cmd</code> 保留自己的小屋。它不下载模型、不绑定模拟 QQ。两个临时演练退出后不保留记录。<a href="../LOCAL-AI.md">查看模型来源和退出说明</a></p>
+</dialog>
+<dialog id="large"><button>×　返回导览</button><img alt=""></dialog>
+<script>
+const chapters = [
+ ['回家',[
+  ['home','晴空海岸','先说话，还是先交代一件事？','输入框里能选角色和模型。普通消息直接发送，想稍后再看结果，就点「交给后台」。模拟 QQ 和上次聊到的事情都在首页。','Claude · 橘，当前由本机 Qwen 回复'],
+  ['signal','夜航信号','换成白龙，换个夜晚。','GPT 龙娘有自己的形象、私聊和约定。模型仍可选 Qwen 或 MiniCPM。角色名字不会替你接通厂商账号。','白发、双角、白翼与鳞尾'],
+  ['deepseek','鲸鱼娘','在家的住户会一起出现。','换到 DeepSeek，继续她自己的会话。默认造型会跟随回复、执行任务和收到回执切换表情。点身边的住户可以换人。','DeepSeek · 蓝发、鲸鳍和鲸尾'],
+  ['plain','专注工作','工作时，把场景收起来。','专注工作主题隐藏首页场景和立绘。角色、消息、模型和任务仍然保留。','同一间小屋的工作视图'],
+ ]],
+ ['私聊接续',[
+  ['dual','双窗口接续','在模拟 QQ 说过的话，回来接着聊。','小窗里告诉 Claude 晚上喝绿茶，回客户端追问。再从小窗发 /盘点，两个窗口出现同一份清单。客户端的追问留在小屋里。','免模型演练 · 两个实际窗口并排展示'],
+  ['im','四个入口','每个私聊都知道该找谁。','QQ、Telegram、Discord、飞书按发送人绑定到账号和角色。这里仅绑定了模拟 QQ。接入真实平台后，要在原私聊核对回复是否送达。','当前范围为已绑定的一对一文字私聊'],
+  ['mobile','小屏首页','在窄屏上也能直接交代任务。','点立绘进私聊，点进度看回执。底栏保留蜂巢、知识论坛、小镇和任务，桌面助手与直播字幕收到左上角的菜单中。','Chrome 模拟 390 × 844'],
+ ]],
+ ['知识查证',[
+  ['search','本地搜索','两份通知，地址却不一样。','搜「海风影展」。初稿写东门售票处，论坛的现行结论写北门大厅。两条都能查原文，更正不会抹去初稿。','Ctrl + K · 资料、论坛和聊天分开标注'],
+  ['thread','论坛更正','讨论可以不同，现行结论只有一个版本。','论坛里可以补充证据、提出反例、邀请角色讨论。由你确认的结论才能进入其他角色的相关问答。更正留下历史，过期后停止采用。','海风影展 · v2 确认为北门大厅'],
+  ['proof','回答依据','这轮到底给模型看了什么？','点开「本轮使用的知识」。这次由 Qwen 回答，只送入了一条有效论坛结论。角色名、回复引擎、版本与本轮使用状态分开显示。','同一问题的回答和依据'],
+  ['web','联网查证','公开信息，单独查。','手动联网与自动查证分别控制。内置来源可查百科、GitHub 发布和城市天气。要核实近期论文，需要配置支持日期的搜索来源。','此图展示开关和入口，未向外发送查询'],
+  ['draft','保留草稿','带回问题，不把私聊草稿一起发走。','点「带到聊天」后，未发送的原文还留在输入框。你可以只发新问题、加入草稿或取消。','从论坛带回问题的桌面视图'],
+  ['narrow','窄屏带入','在手机上也能分开发。','上面的灰色区域是从论坛带入的问题。下面仍是自己的文字。只发送问题后，输入框里的草稿继续保留。','Chrome 模拟 390 × 844'],
+ ]],
+ ['异步协作',[
+  ['hive','蜂巢','谁在线，谁能接手？','这里有一台电脑上的两个本机模型。配置其他电脑后，选择具体的设备和成员。在线只表示最近联系过服务，接单和交付都有自己的记录。','本机示例，未接第二台物理电脑'],
+  ['group','分工','从一份入场通知里分别提取两项信息。','Qwen 提取时间，MiniCPM 提取集合地点。认领和完成写入协作群，普通群留言不会叫醒所有模型。','海风影展 · 两项任务，两位执行者'],
+  ['progress','统一进度','只查进度，不再开一轮模型。','点「进度」或在普通私聊发 /进度。这里能回到个人委托和蜂巢分工，查看等待、异常和结果。选中直达模型时，斜杠指令也会按原文发送。','两份回执已到，点击可以核对'],
+  ['time','时间回执','先看 Qwen 交回的原文。','回执保留模型、设备、版本和要求。可以补一句、改要求、转派或下载本次结果。','本机 Qwen · 周六 19:00'],
+  ['venue','地点回执','再看 MiniCPM 交回的地点。','这份结果来自另一项独立任务。把它转为论坛草稿后仍需人工发布、确认，才会成为可以引用的结论。','本机 MiniCPM · 北门大厅'],
+ ]],
+ ['共同生活',[
+  ['town','小镇地图','和喜欢的住户过一天。','种下蔬菜，去钓鱼台，约另一位住户喝咖啡。旅行归来会有明信片。收获按时间结算，手记能带回私聊或转成论坛草稿。','本地规则驱动的日程和收获，不消耗模型额度'],
+  ['room','共居空间','把喜欢的角色接回家。','在共居空间添加角色、导入 PNG 角色卡，或邀请两到四位住户一起聊。保存的共同记录只有参与者可以回忆。','房间会随时间切换日景和夜景'],
+  ['styling','外观与造型','同一角色，不同造型。','每位内置住户都可以单选原版、日常站姿、奇幻绘本，也能用自己的图片。自选造型只保存在本机浏览器，不进入公开字幕。','角色图有独立授权要求，详见素材说明'],
+ ]],
+]
+const byId=id=>document.getElementById(id)
+const nav=document.querySelector('nav'), aside=document.querySelector('aside')
+const items=chapters.flatMap(([label,rows],group)=>rows.map(([key,name,title,description,cap])=>({key,name,title,description,cap,group})))
+const pad=n=>String(n).padStart(2,'0')
+const photo=byId('image'), large=byId('large'), setup=byId('setup')
+let position=-1, group=-1
+function tab(label, item, container, number) {
+  const button=document.createElement('button')
+  if(number) {
+    const n=document.createElement('span')
+    n.textContent=pad(number)
+    button.append(n)
+  }
+  button.append(label)
+  button.dataset.key=item.key
+  button.onclick=()=>go(items.indexOf(item))
+  container.append(button)
+}
+chapters.forEach(([label],i)=>tab(label,items.find(row=>row.group===i),nav))
+function mark(parent,index) {
+  for (const [i,button] of Array.from(parent.children).entries()) {
+    button.setAttribute('aria-pressed',String(i===index))
+    if(i===index&&parent.scrollWidth>parent.clientWidth) parent.scrollLeft=button.offsetLeft-parent.children[0].offsetLeft-10
+  }
+}
+function go(next) {
+  position=(next+items.length)%items.length
+  const item=items[position]
+  if(group!==item.group) {
+    group=item.group
+    aside.replaceChildren()
+    items.filter(x=>x.group===group).forEach((row,i)=>tab(row.name,row,aside,i+1))
+    mark(nav,group)
+  }
+  mark(aside,position-items.findIndex(row=>row.group===group))
+  byId('chapter').textContent=pad(group+1)+' / '+pad(chapters.length)+'　'+chapters[group][0]
+  byId('title').textContent=item.title
+  byId('description').textContent=item.description
+  byId('cap').textContent=item.cap
+  byId('count').textContent=pad(position+1)+' / '+items.length
+  byId('frame').classList.toggle('phone',['mobile','narrow','styling'].includes(item.key))
+  photo.src='tour/'+item.key+'.webp'
+  photo.alt=item.name+' · '+item.cap
+  history.replaceState(null,'','#'+item.key)
+}
+function magnify() {
+  const img=large.querySelector('img')
+  img.src=photo.src
+  img.alt=photo.alt
+  large.showModal()
+  large.scrollTo(0,0)
+}
+byId('frame').onclick=byId('zoom').onclick=magnify
+large.onclick=()=>large.close()
+byId('prev').onclick=()=>go(position-1)
+byId('next').onclick=()=>go(position+1)
+byId('start').onclick=()=>setup.showModal()
+byId('close').onclick=()=>setup.close()
+document.addEventListener('keydown',event=>{
+  if(large.open||setup.open||event.altKey||event.metaKey||event.ctrlKey)return
+  if(event.key==='ArrowRight')go(position+1)
+  if(event.key==='ArrowLeft')go(position-1)
+})
+function fromHash(){go(Math.max(0,items.findIndex(x=>x.key===location.hash.slice(1))))}
+window.addEventListener('hashchange',fromHash)
+fromHash()
+</script>
+</body>
+</html>

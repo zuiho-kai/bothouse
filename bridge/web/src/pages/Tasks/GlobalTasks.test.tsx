@@ -2,9 +2,11 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getStatus, type SystemStatus } from '@/api/status';
 import { listAllBoards, type BoardRow } from '@/api/teamBoard';
 import GlobalTasks, { rowLink } from './GlobalTasks';
 
+vi.mock('@/api/status', () => ({ getStatus: vi.fn().mockResolvedValue({}) }));
 vi.mock('@/api/teamBoard', () => ({ listAllBoards: vi.fn() }));
 vi.mock('@/api/cron', () => ({
   listTimers: vi.fn().mockResolvedValue({ timers: [{ id: 't1', project: 'lead', session_key: 'discord:1', scheduled_at: '2026-12-11T09:00:00+09:00', prompt: 'p', description: '复查' }] }),
@@ -48,6 +50,15 @@ describe('global tasks page', () => {
     expect(container.querySelectorAll('[data-testid=global-timers] li')).toHaveLength(1);
   });
 
+  it('keeps the original tasks page when Next is absent and adds a review entry when ready', async () => {
+    expect(container.querySelector('[data-testid=next-review]')).toBeNull();
+    vi.mocked(getStatus).mockResolvedValueOnce({ next_ready: true } as SystemStatus);
+    await act(async () => root.render(<MemoryRouter key="upgraded"><GlobalTasks /></MemoryRouter>));
+    expect(container.querySelector('[data-testid=next-review]')).not.toBeNull();
+    expect(rows()).toHaveLength(3);
+    expect(container.querySelector('[data-testid=cron-list]')).not.toBeNull();
+  });
+
   it('filters by channel and by state', async () => {
     const select = container.querySelector<HTMLSelectElement>('[data-testid=board-channel-filter]')!;
     await act(async () => {
@@ -71,10 +82,10 @@ describe('global tasks page', () => {
   });
 
   it('offers a next step in Channels when the task board is empty', async () => {
-    expect(container.querySelector('a[href="/chat"]')).toBeNull();
+    expect(container.querySelector('a[href="/dsh/collab"]')).toBeNull();
     vi.mocked(listAllBoards).mockResolvedValue({ team: true, items: [] });
     await act(async () => window.dispatchEvent(new Event('cc:refresh')));
     expect(rows()).toHaveLength(0);
-    expect(container.querySelector('a[href="/chat"]')?.textContent).toBe('desktop.channels');
+    expect(container.querySelector('a[href="/dsh/collab"]')?.textContent).toBe('desktop.channels');
   });
 });

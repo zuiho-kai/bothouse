@@ -1154,6 +1154,23 @@ func (s *appServerSession) Alive() bool {
 	return s.alive.Load()
 }
 
+func (session *appServerSession) CloseIdle() error {
+	session.alive.Store(false)
+	session.procMu.Lock()
+	input := session.stdin
+	session.stdin = nil
+	session.procMu.Unlock()
+	if input != nil {
+		if err := input.Close(); err != nil {
+			slog.Warn("codex app-server: closing idle input failed", "error", err)
+		}
+	}
+	session.wg.Wait()
+	session.cancel()
+	session.closeOnce.Do(func() { close(session.events) })
+	return nil
+}
+
 func (s *appServerSession) Close() error {
 	s.CloseSubTasks()
 	s.alive.Store(false)
@@ -1937,9 +1954,9 @@ func (s *appServerSession) completeTurn() {
 	s.stateMu.Unlock()
 	last := s.flushPendingAsText()
 	evt := s.billingResult()
-	if last != "" {
-		evt.Metadata = map[string]any{core.MetaLastReply: last} // #1270: the [report] check reads this, not the joined turn
-	}
+	// An empty final reply distinguishes commentary-only turns from adapters
+	// that leave the caller to assemble a reply from every text event.
+	evt.Metadata = map[string]any{core.MetaLastReply: last}
 	s.emit(evt)
 }
 

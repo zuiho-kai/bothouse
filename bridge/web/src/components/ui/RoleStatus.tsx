@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle, type RoleAvatarMatchOptions } from '@/lib/avatarMap';
@@ -35,10 +36,11 @@ export function StateDot({ state, className }: { state: RoleState; className?: s
 }
 
 export function StatePill({ state, className }: { state: RoleState; className?: string }) {
+  const { t } = useTranslation();
   return (
     <span className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium leading-none', PILL[state], className)}>
       <StateDot state={state} className="h-1.5 w-1.5" />
-      {ROLE_STATE_LABEL[state]}
+      {t(`roles.state.${state}`, ROLE_STATE_LABEL[state])}
     </span>
   );
 }

@@ -24,7 +24,7 @@ import (
 // helpers onto their own type lets this go back down.
 const (
 	maxEngineGoLines  = 3000 // engine.go is a 2234-line core; topics live in engine_<topic>.go
-	wantEngineFields  = 202
+	wantEngineFields  = 199
 	wantEngineMethods = 1187
 	wantEngineSetters = 101
 )

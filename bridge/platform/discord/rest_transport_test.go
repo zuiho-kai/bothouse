@@ -182,6 +182,28 @@ func TestStallRetryDoesNotReplayPlainPost(t *testing.T) {
 	}
 }
 
+func TestMessageNonceReplaysWithContextNonce(t *testing.T) {
+	ctx := context.WithValue(context.Background(), messageNonceKey{}, "stable")
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://discord.com/api/v9/channels/1/messages", strings.NewReader(`{"content":"x"}`))
+	req.Header.Set("Content-Type", "application/json")
+	attempts := 0
+	transport := &stallRetryTransport{base: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		defer request.Body.Close()
+		attempts++
+		var body map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body["nonce"] != "stable" || body["enforce_nonce"] != true || body["content"] != "x" {
+			t.Fatalf("attempt %d: body=%v err=%v", attempts, body, err)
+		}
+		if attempts == 1 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	if _, err := transport.RoundTrip(req); err != nil || attempts != 2 {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+}
+
 func TestMessageNonceKeepsCallerNonce(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, "https://discord.com/api/v9/channels/1/messages", strings.NewReader(`{"content":"x","nonce":"abc"}`))
 	req.Header.Set("Content-Type", "application/json")

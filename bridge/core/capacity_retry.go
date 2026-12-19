@@ -388,6 +388,16 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	// retries and the queued turns chained into it, each of which sets its own; it ends here.
 	defer e.restoreTurnMode(state)
 	defer e.disarmTurnSpendCap(state) // #1701: the spend watch ends with the turn
+	if e.next != nil {
+		if !startNextTurn(e, state, turnTriggerOf(caller)) {
+			if stopTyping != nil {
+				stopTyping()
+			}
+			session.SettleHandoff(false)
+			return
+		}
+		defer finishNextTurn(e, state, nil)
+	}
 	attempts := capacityAttempts
 	if probe {
 		attempts = 1 // one question, not the usual three-in-a-row
@@ -823,6 +833,7 @@ func queuedToMessage(q queuedMessage) Message {
 		panelTarget:   q.panelTarget,
 		authorization: q.authorization,
 		MessageID:     q.messageID,
+		eventEmitted:  q.eventEmitted, // #3160: do not write its message event a second time
 		ReplyCtx:      q.replyCtx,
 		Content:       q.content,
 		Reference:     q.reference,
@@ -839,6 +850,9 @@ func queuedToMessage(q queuedMessage) Message {
 		UserName:      q.userName,
 		TurnCtx:       q.turnCtx,
 		TurnCtxQuery:  q.turnCtxQuery,
+		background:    q.background,
+		userText:      q.requestText,
+		userTextSet:   q.requestTextSet,
 		TurnCtxSender: q.turnCtxSender,
 		Platform:      q.msgPlatform,
 		SessionKey:    q.msgSessionKey,

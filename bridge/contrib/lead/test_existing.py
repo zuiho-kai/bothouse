@@ -44,9 +44,26 @@ class ExistingTest(unittest.TestCase):
         before = _existing._ts("2026-11-05T00:00:00+00:00")
         self.assertNotIn("#1288", "\n".join(self.rows(before=before)))
 
+    def test_comparison_limits_completed_work_to_its_scope(self):
+        self.recs[0].update(what="仿片音画对齐去卡顿调研")
+        summary = "\n".join(self.rows(comparison=True))
+        self.assertIn("调研/核查已结束", summary)
+        self.assertIn("#1288「去卡顿」已完成。功能实现和启用未核实", summary)
+        self.assertIn("实测未核实", summary)
+        self.assertNotIn(str(self.tmp), summary)
+        self.assertIn(str(self.script), "\n".join(self.rows()))
+
     def test_cited_id_is_listed(self):
         self.me.write_text(self.me.read_text() + "## 参照实现\n- 接着 #900 做\n")
         self.assertIn("#900", "\n".join(self.rows()))
+
+    def test_task_progress_is_one_lead_even_when_it_contains_markup(self):
+        self.recs[0].update(status="等资料\n- 已启用", backlog="下月", returned_at=None)
+        task, = [line for line in self.rows() if "#1288" in line]
+        self.assertIn("本方任务板", task)
+        self.assertIn("待办", task)
+        self.assertNotIn("\n", task)
+        self.assertIn("实现和启用未核实", task)
 
 
 class BoardRecordsTest(unittest.TestCase):
@@ -74,7 +91,6 @@ class ProposalTest(unittest.TestCase):
         fake.write_text("#!/bin/sh\nprintf '# x\\n## 能做什么\\n- **大家记得同一件事**：共用一份 Wiki；面板里的「记忆论坛」给每条记忆打分排序。\\n## 别的\\n- **不列**：x\\n'\n")
         fake.chmod(0o755)
         self.cmd = str(fake)
-        _existing._about[:] = [0.0, []]
 
     def test_lists_capabilities_when_proposing(self):
         rows = _existing.proposal_listing("你思考一下下一代更智能的架构，应该怎么搞", records=[], cmd=self.cmd)

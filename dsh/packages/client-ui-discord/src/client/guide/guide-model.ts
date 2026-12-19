@@ -25,7 +25,7 @@ export function cliIcon(cli: string): string | undefined {
   return slug === undefined ? undefined : `collab/avatars/${slug}.png`
 }
 
-export type CliKind = 'scan' | 'missing' | 'login' | 'connect' | 'ready'
+export type CliKind = 'scan' | 'missing' | 'login' | 'connect' | 'unknown' | 'offline' | 'ready'
 
 /** One row: one CLI, where it stands, and the member that runs on it. */
 export interface CliCard {
@@ -46,11 +46,14 @@ export function cliLabel(check: CliCheck | null, cli: string): string {
 export function cliCard(check: CliCheck | null, members: readonly ChannelMember[], cli: string): CliCard {
   const member = agentOf(members, cli)
   const label = cliLabel(check, cli)
-  if (check === null) return { cli, label, kind: 'scan', member }
+  if (check === null || (check.error && !check.all && !check.clis.length)) return { cli, label, kind: 'scan', member }
   const c: CliStatus | undefined = check.all?.find(x => x.cli === cli) ?? check.clis.find(x => x.cli === cli)
   if (c?.installed !== true) return { cli, label, kind: 'missing', member }
   if ((member?.login !== undefined && member.login !== '') || c.login === 'not_logged_in') return { cli, label, kind: 'login', member }
-  if (member === undefined) return { cli, label, kind: check.clis.some(x => x.cli === cli) ? 'scan' : 'connect' }
+  if (member === undefined && !check.clis.some(x => x.cli === cli)) return { cli, label, kind: 'connect' }
+  if (c.login !== 'logged_in') return { cli, label, kind: 'unknown', member }
+  if (!member) return { cli, label, kind: 'scan' }
+  if (!member.online || member.error) return { cli, label, kind: 'offline', member }
   return { cli, label, kind: 'ready', member }
 }
 
@@ -85,7 +88,7 @@ export function connectedChoices(cards: readonly CliCard[], members: readonly Ch
   const byCli = new Map(cards.map(c => [c.cli, c]))
   return primaryChoices(members).filter((m) => {
     const card = byCli.get((m.cli as string | undefined) ?? '')
-    return card === undefined || card.kind === 'ready'
+    return m.online && !m.error && !m.login && (card === undefined || card.kind === 'ready')
   })
 }
 
@@ -155,12 +158,12 @@ export function splitUsable(cards: readonly CliCard[], more: readonly CliCard[])
 
 /** The one row in step 1 that gets the main button: the first usable row the user can act on. */
 export function nextCli(usable: readonly CliCard[]): string | undefined {
-  return usable.find(c => c.kind === 'login' || c.kind === 'connect')?.cli
+  return (usable.find(c => c.kind === 'connect') ?? usable.find(c => c.kind === 'login'))?.cli
 }
 
 /** The bottom-left line (old renderFoot): installed of listed, and how many can be used. */
 export function readiness(cards: readonly CliCard[]): { ready: number; installed: number; total: number } {
-  return { ready: cards.filter(c => c.kind === 'ready').length, installed: cards.filter(c => c.kind !== 'missing').length, total: cards.length }
+  return { ready: cards.filter(c => c.kind === 'ready').length, installed: cards.filter(c => c.kind !== 'missing' && c.kind !== 'scan').length, total: cards.length }
 }
 
 /** 发第一条消息: a line that @-mentions the main bot (#2731), else a connected member (old page starters()[0]). */

@@ -415,6 +415,34 @@ func (w *blockingWriteCloser) Closed() bool {
 
 var _ io.WriteCloser = (*blockingWriteCloser)(nil)
 
+func TestIdleCloseWaitsForExitBeforeCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	input := newBlockingWriteCloser()
+	session := &appServerSession{stdin: input, ctx: ctx, cancel: cancel, events: make(chan core.Event)}
+	session.wg.Add(1)
+	done := make(chan error, 1)
+	go func() { done <- session.CloseIdle() }()
+	select {
+	case <-input.closed:
+	case <-time.After(time.Second):
+		session.wg.Done()
+		t.Fatal("idle process never received EOF")
+	}
+	if ctx.Err() != nil {
+		t.Error("command canceled before process exit")
+	}
+	session.wg.Done()
+	select {
+	case err := <-done:
+		if err != nil || ctx.Err() == nil {
+			t.Fatalf("idle close: %v, context: %v", err, ctx.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("idle close did not finish after exit")
+	}
+}
+
 func serverRequestProbe(t *testing.T, idJSON, method string, params any) map[string]json.RawMessage {
 	t.Helper()
 	paramsJSON, err := json.Marshal(params)

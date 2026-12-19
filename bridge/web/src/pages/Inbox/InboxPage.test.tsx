@@ -44,7 +44,7 @@ it('answers a structured question and shows the next step when the inbox is empt
   expect(answerInbox).toHaveBeenCalledExactlyOnceWith('perm:q', { answer: 'askq:0:1', question_index: 0 });
   expect(container.querySelector('[data-testid="inbox-row"]')).toBeNull();
   expect(container.querySelector('[role="status"]')?.textContent).toBe('Answered · Which style?');
-  expect(container.querySelector('a[href="/chat"]')).not.toBeNull();
+  expect(container.querySelector('a[href="/dsh/collab"]')).not.toBeNull();
 });
 
 it('updates an open detail after the question is answered in the channel', async () => {

@@ -40,6 +40,14 @@ func (p *Platform) membersIntentFixURL() string {
 // wantMembersIntent: request GuildMembers on this connect. Only when the portal toggle is on
 // (application flags); a failed lookup leaves it off so the bot still connects.
 func (p *Platform) wantMembersIntent(s *discordgo.Session) bool {
+	// Reuse this connection's application lookup. A failed lookup grants no
+	// task permissions to a sender on a publicly accessible bot.
+	var appID, owner string
+	defer func() {
+		p.identityMu.Lock()
+		p.applicationOwner.app, p.applicationOwner.user = appID, owner
+		p.identityMu.Unlock()
+	}()
 	if p.membersDenied.Load() {
 		p.membersIntent.Store(membersOff)
 		return false
@@ -49,6 +57,12 @@ func (p *Platform) wantMembersIntent(s *discordgo.Session) bool {
 		slog.Warn("discord: could not read application flags; member join events stay off this connect", "error", err)
 		p.membersIntent.Store(membersUnknown)
 		return false
+	}
+	appID = app.ID
+	if app.Team != nil {
+		owner = app.Team.OwnerID
+	} else if app.Owner != nil {
+		owner = app.Owner.ID
 	}
 	if app.ID != "" {
 		p.setAppID(app.ID)

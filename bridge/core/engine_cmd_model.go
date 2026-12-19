@@ -471,10 +471,10 @@ func (e *Engine) cmdQuiet(p Platform, msg *Message, args []string) {
 		e.display.ToolMessages = true
 	}
 
-	if e.displaySaveFunc != nil {
+	if e.save.Display != nil {
 		tm := e.display.ThinkingMessages
 		tool := e.display.ToolMessages
-		if err := e.displaySaveFunc(&newMode, &tm, nil, nil, &tool); err != nil {
+		if err := e.save.Display(&newMode, &tm, nil, nil, &tool); err != nil {
 			slog.Error("failed to persist display config after /quiet", "error", err)
 		}
 	}

@@ -25,4 +25,9 @@ i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 
+// index.html 写死 lang="en"：跟着界面语言同步，读屏按对的语言念，原生日期框（Firefox 等）按界面语言排日期格式（#21）。
+const syncLang = (lng: string) => { if (typeof document !== 'undefined') document.documentElement.lang = lng; };
+syncLang(i18n.language);
+i18n.on('languageChanged', syncLang);
+
 export default i18n;

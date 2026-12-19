@@ -74,6 +74,12 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	if to == TeamTaskClosed {
+		if item := e.boardItemByID(req.ID); protectedGoal(item) && item.DoneAt == "" && (!finalGoalReady(taskBoardDir(e), item) || !boardDepsClosed(item.DependsOn, closedBoardIDs(taskBoardDir(e)), 0)) {
+			http.Error(w, "目标尚未通过独立终验", http.StatusConflict)
+			return
+		}
+	}
 	teamWorkspaceStore.mu.Lock()
 	defer teamWorkspaceStore.mu.Unlock()
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))

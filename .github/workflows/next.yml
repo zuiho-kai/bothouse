@@ -1,0 +1,141 @@
+name: House preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 已发布且与本次 main 提交相同的正式版本（如 v0.1.112），仅追加 Next 独立包
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - next/**
+      - bridge/**/next*.go
+      - bridge/core/management_next.go
+      - bridge/web/src/api/next.ts
+      - bridge/web/src/pages/Tasks/NextReview*.tsx
+      - scripts/next-mac-*
+      - scripts/test_next_mac_*
+      - .github/workflows/next*.yml
+      - .github/ui-preview/package.json
+  push:
+    branches: [main, develop]
+    paths:
+      - next/**
+      - bridge/**/next*.go
+      - bridge/core/management_next.go
+      - bridge/web/src/api/next.ts
+      - bridge/web/src/pages/Tasks/NextReview*.tsx
+      - scripts/next-mac-*
+      - scripts/test_next_mac_*
+      - .github/workflows/next*.yml
+      - .github/ui-preview/package.json
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: node --test --test-concurrency=4 next/test/*.test.mjs
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Prepare Chrome and Chinese fonts
+        run: |
+          google-chrome --version
+          sudo apt-get update -q
+          sudo apt-get install -y -q fonts-noto-cjk
+          npm install --prefix .github/ui-preview --ignore-scripts --no-audit --no-fund
+      - name: Exercise the local preview in Chrome
+        env:
+          NODE_PATH: ${{ github.workspace }}/.github/ui-preview/node_modules
+        run: node --test --test-concurrency=2 next/test/*browser.cjs
+
+  package:
+    needs: [test, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      NEXT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # PR checks run on the merge ref. Fetch both parents and archive the exact head.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Check the tested files and run the unpacked Next trial
+        run: |
+          # Keep the license references usable in the downloaded archive.
+          paths=(next LICENSE LICENSES LICENSING.md NOTICE SOURCE_ORIGINS.md THIRD-PARTY-LICENSES.md
+                 bridge/LICENSE-MIT-upstream CONTRIBUTING.md DCO SECURITY.md)
+          git diff --stat --exit-code "$NEXT_SHA" HEAD -- "${paths[@]}"
+          archive="BotHouse-Next-$NEXT_SHA.zip"
+          mkdir "$RUNNER_TEMP/next-dist"
+          git archive --format=zip -o "$RUNNER_TEMP/next-dist/$archive" "$NEXT_SHA" -- "${paths[@]}"
+          cd "$RUNNER_TEMP/next-dist"
+          sha256sum "$archive" > "$archive.sha256"
+          sha256sum -c "$archive.sha256"
+          python3 -m zipfile -e "$archive" "$RUNNER_TEMP/Next 迁入"
+          cd "$RUNNER_TEMP/Next 迁入"
+          node next/examples/journey.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: BotHouse-Next-${{ env.NEXT_SHA }}
+          path: ${{ runner.temp }}/next-dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
+
+  # Both legacy installers take the first release, even if it is a prerelease.
+  # Append separate assets to the matching release. Never create a tag or replace SHA256SUMS.
+  publish-next:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'zuiho-kai/bothouse' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: BotHouse-Next-${{ github.sha }}
+      - name: Publish and retrieve the verified Next package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Expected a stable vX.Y.Z tag"; exit 1; }
+          tag_sha=$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)
+          test "$tag_sha" = "$GITHUB_SHA" || { echo "::error::Tag and tested main commit differ"; exit 1; }
+          test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          archive="BotHouse-Next-$GITHUB_SHA.zip"
+          sha256sum -c "$archive.sha256"
+          gh release upload "$TAG" "$archive" "$archive.sha256"
+          gh release download "$TAG" -p "$archive" -p "$archive.sha256" -D verify
+          cmp "$archive.sha256" "verify/$archive.sha256"
+          (cd verify && sha256sum -c "$archive.sha256")

@@ -401,10 +401,8 @@ func (e *Engine) handleTurnEvent(turn *interactiveTurn, event Event) turnFlow {
 	// rewrite: take the draft back so the user does not get both (11-08 DM).
 	if len(turn.textParts) > turn.segmentStart {
 		if draft, ok := turn.state.takeStopDraft(strings.Join(turn.textParts[turn.segmentStart:], "")); ok {
-			turn.sp.retract()
+			retractOpenReplySegment(turn)
 			slog.Info("stop hook: withdrew the blocked draft from the channel", "session", turn.sessionKey, "draft_runes", utf8.RuneCountInString(draft))
-			turn.textParts = turn.textParts[:turn.segmentStart]
-			turn.silentHold = false
 			if len(draft) > len(turn.blockedDraft) {
 				turn.blockedDraft = draft
 			}
@@ -422,6 +420,8 @@ func (e *Engine) handleTurnEvent(turn *interactiveTurn, event Event) turnFlow {
 		return e.onTurnToolResult(turn, p, rv, event)
 	case EventText:
 		return e.onTurnText(turn, p, rv, event)
+	case EventRetractText:
+		return onTurnRetractText(e, turn, p, rv, event)
 	case EventPermissionRequest:
 		return e.onTurnPermissionRequest(turn, p, rv, event)
 	case EventResult:
@@ -787,6 +787,69 @@ func (e *Engine) onTurnToolResult(turn *interactiveTurn, p Platform, rv richCard
 		}
 	}
 	return turnFlowNext
+}
+
+// retractOpenReplySegment removes the not-yet-committed tail of the answer.
+// The caller decides that this lifecycle segment is not publishable; the core
+// only retracts what is still open and never guesses from tool titles.
+func retractOpenReplySegment(turn *interactiveTurn) string {
+	if len(turn.textParts) <= turn.segmentStart {
+		return ""
+	}
+	segment := strings.Join(turn.textParts[turn.segmentStart:], "")
+	turn.sp.retract()
+	turn.textParts = turn.textParts[:turn.segmentStart]
+	turn.silentHold = false
+	if segment == "" {
+		return ""
+	}
+	turn.partialText = strings.TrimSuffix(turn.partialText, segment)
+	if answer := turn.cardAnswerText.String(); answer != "" {
+		if trimmed, ok := strings.CutSuffix(answer, segment); ok {
+			turn.cardAnswerText.Reset()
+			turn.cardAnswerText.WriteString(trimmed)
+		}
+	}
+	return segment
+}
+
+// onTurnRetractText applies an adapter-owned lifecycle rejection to the open
+// reply segment and immediately removes it from any live card that showed it.
+func onTurnRetractText(e *Engine, turn *interactiveTurn, p Platform, rv richCardView, event Event) turnFlow {
+	segment := retractOpenReplySegment(turn)
+	if segment == "" {
+		return turnFlowContinue
+	}
+	slog.Info("adapter retracted a rejected reply draft", "session", turn.sessionKey, "draft_runes", utf8.RuneCountInString(segment), "adapter_runes", utf8.RuneCountInString(event.Content))
+	if turn.streamCard != nil && !turn.streamCard.Failed() {
+		if err := authorizedOutput(turn.outputCtx, func() error { return turn.streamCard.Update(turn.outputCtx, turn.streamCardContent()) }); err != nil {
+			slog.Debug("streaming card: failed to retract rejected draft", "platform", p.Name(), "error", err)
+		}
+		return turnFlowContinue
+	}
+	if rv.has && turn.cardMessageID != nil {
+		body := stripSilentReply(turn.partialText)
+		if strings.TrimSpace(body) == "" && len(turn.toolSteps) == 0 {
+			if cleaner, ok := p.(PreviewCleaner); ok {
+				if err := authorizedOutput(turn.outputCtx, func() error { return cleaner.DeletePreviewMessage(turn.outputCtx, turn.cardMessageID) }); err != nil {
+					slog.Debug("rich card: failed to delete rejected draft card", "platform", p.Name(), "error", err)
+				} else {
+					turn.cardMessageID = nil
+				}
+			}
+			return turnFlowContinue
+		}
+		card := rv.build(CardStatusWorking, "", turn.toolSteps, body, true, e.composeRichStatusFooter(true, turn.turnStart, e.agent, turn.agentSession, turn.state.workspaceDir))
+		if updater, ok := p.(MessageUpdater); ok {
+			if err := authorizedOutput(turn.outputCtx, func() error { return updater.UpdateMessage(turn.outputCtx, turn.cardMessageID, card) }); err != nil {
+				slog.Debug("rich card: failed to retract rejected draft", "platform", p.Name(), "error", err)
+			} else {
+				turn.lastRichCardUpdate = time.Now()
+				turn.lastRichCardLen = len(turn.partialText)
+			}
+		}
+	}
+	return turnFlowContinue
 }
 
 // onTurnText adds one chunk of the answer to the turn and its live previews.
@@ -1266,9 +1329,9 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 				turn.keepLeadHandoffForRetry = true
 			}
 			turn.state.mu.Unlock()
-		} else if turn.input == nil && isPromptTooLongError(errMsg) {
-			// maomao fork: the caller of runTurnWithCapacityRetry re-runs it on a fresh
-			// session (retryFreshOnPromptTooLong), or reports the error if it cannot.
+		} else if turn.input == nil && turn.toolCount == 0 && !turn.mediaAttempted && isPromptTooLongError(errMsg) {
+			// maomao fork: only before any tool/media side effect can the caller of
+			// runTurnWithCapacityRetry safely re-run the whole turn on a fresh session.
 			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonPromptTooLong, errClass, time.Time{}, ""))
 			turn.state.mu.Lock()
 			turn.state.promptTooLong, turn.state.promptTooLongQueued = errMsg, nil

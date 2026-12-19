@@ -197,7 +197,7 @@ func (e *Engine) resumeWaitingExternal(it teamTaskBoardItem) {
 		note = prNewsNote(it.PRNews)
 	}
 	if len(it.WaitNews) > 0 {
-		note = "等的活有结果了，没等到约好的时间就交回了：" + strings.Join(it.WaitNews, "；") + "。先看那件交回了什么（任务板、它的合并请求），" +
+		note = "等待条件已有更新：" + strings.Join(it.WaitNews, "；") + "。先核对任务板和手头成果，" +
 			"接着做没做完的；还要等别的，照旧交 [report]，写一行「等外部：卡在什么」（等另一件活就写它的 #编号）。"
 		if len(it.PRNews) > 0 {
 			note += "\n" + prNewsNote(it.PRNews)

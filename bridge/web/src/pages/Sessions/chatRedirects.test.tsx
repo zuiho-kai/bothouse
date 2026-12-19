@@ -18,6 +18,13 @@ vi.mock('@/api/sessions', () => ({
   },
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const goToChannels = vi.fn();
+vi.mock('@/api/channelPage', () => ({ getChannelPage: vi.fn(), openChannelPage: vi.fn() }));
+vi.mock('@/components/OpenChannels', () => ({
+  goToChannels: (replace?: boolean) => goToChannels(replace),
+  inDesktopFrame: (params: URLSearchParams) => params.get('embed') === 'desktop' && window.parent !== window,
+  openDesktopChannels: vi.fn(),
+}));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: ReturnType<typeof createRoot>;
@@ -44,8 +51,21 @@ async function land(path: string) {
   return host.querySelector('output')?.textContent;
 }
 
-it('sends /chat to the by-role session list and keeps the embed query', async () => {
-  expect(await land('/chat?embed=desktop')).toBe('/sessions?embed=desktop&view=role');
+// Round-2 walk: #3440 fixed the 「对话」 button, but the old /chat route still landed on the session history.
+it('sends /chat to the channels page, not the session history', async () => {
+  goToChannels.mockReset().mockResolvedValue(undefined);
+  const where = await land('/chat');
+  expect(goToChannels).toHaveBeenCalledWith(true);
+  expect(where).toBeUndefined();
+  expect(host.textContent).not.toContain('/sessions');
+});
+
+it('says why when the channels page cannot open, instead of landing on another page', async () => {
+  goToChannels.mockReset().mockRejectedValue(new Error('node missing'));
+  await land('/chat');
+  await act(async () => {});
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('node missing');
+  expect(host.querySelector('output')).toBeNull();
 });
 
 it('sends /chat/:name to the role latest session and keeps other params', async () => {

@@ -26,7 +26,7 @@ func TestQuotaModelWindowsConsumers(t *testing.T) {
 				case "result":
 					e.observeQuotaUsageAfterResult(report, "discord:test", scope, true)
 				case "probe":
-					usable, _, err := e.probeQuota(context.Background())
+					usable, _, err := e.probeQuota(context.Background(), scope)
 					if err != nil || usable != (tc.want == "available") {
 						t.Fatalf("probe: usable=%v err=%v", usable, err)
 					}
@@ -60,7 +60,7 @@ func TestQuotaModelWindowsUnrelatedOnlyIsUnknown(t *testing.T) {
 	if _, status := e.quotaAvailabilityFor(scope, time.Now()); status != "unknown" {
 		t.Fatal(status)
 	}
-	if usable, _, err := e.probeQuota(context.Background()); usable || err == nil {
+	if usable, _, err := e.probeQuota(context.Background(), scope); usable || err == nil {
 		t.Fatalf("unrelated report proved availability: %v %v", usable, err)
 	}
 }

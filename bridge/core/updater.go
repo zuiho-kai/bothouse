@@ -5,7 +5,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,7 +19,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -187,13 +185,13 @@ func DownloadReleaseAsset(bases []string, tag, goos, goarch string) ([]byte, str
 		for _, base := range bases {
 			from := fmt.Sprintf("%s/%s/", base, tag)
 			slog.Info("updater: downloading", "url", from+filename)
-			data, err := downloadFile(from + filename)
+			data, err := Download(from+filename, 0)
 			if err != nil {
 				slog.Warn("updater: download failed", "url", from+filename, "error", err)
 				errs = append(errs, fmt.Errorf("%s: %w", from+filename, err))
 				continue
 			}
-			sums, err := downloadFile(from + "SHA256SUMS")
+			sums, err := Download(from+"SHA256SUMS", 0)
 			if err != nil {
 				return nil, "", fmt.Errorf("%w: SHA256SUMS: %w", ErrUpdateDownload, err)
 			}
@@ -219,74 +217,6 @@ func ExtractReleaseBinary(data []byte, filename string) ([]byte, error) {
 		return nil, fmt.Errorf("dmg is a signed bundle: use ExtractReleasePayload")
 	default:
 		return data, nil
-	}
-}
-
-// downloadIdleTimeout fails a download only when no new bytes arrive for this long; there is
-// no cap on total duration. Source: on a ~100KB/s link the 43MB bothouse-mac.dmg needs ~7 minutes,
-// so the old fixed 5-minute client timeout always cut it off (handoff updater-timeout-1024).
-// At 100KB/s a read returns data every fraction of a second; 60s of silence is a real stall.
-var downloadIdleTimeout = 60 * time.Second
-
-// errDownloadStalled marks a download aborted by downloadIdleTimeout.
-var errDownloadStalled = errors.New("download stalled")
-
-func downloadFile(url string) ([]byte, error) {
-	idle := downloadIdleTimeout
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var stalled atomic.Bool
-	// The timer also covers connect and response headers; every received chunk re-arms it.
-	timer := time.AfterFunc(idle, func() {
-		stalled.Store(true)
-		cancel()
-	})
-	defer timer.Stop()
-	wrap := func(err error) error {
-		if stalled.Load() {
-			return fmt.Errorf("%w: no data for %s", errDownloadStalled, idle)
-		}
-		return err
-	}
-
-	client := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 10 {
-				return fmt.Errorf("too many redirects")
-			}
-			return nil
-		},
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "bothouse-updater")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, wrap(err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	var buf bytes.Buffer
-	chunk := make([]byte, 32*1024)
-	for {
-		n, err := resp.Body.Read(chunk)
-		if n > 0 {
-			timer.Reset(idle)
-			buf.Write(chunk[:n])
-		}
-		if err == io.EOF {
-			return buf.Bytes(), nil
-		}
-		if err != nil {
-			return nil, wrap(err)
-		}
 	}
 }
 

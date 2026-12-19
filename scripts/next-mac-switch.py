@@ -1,0 +1,259 @@
+"""Exchange the complete signed app and let its existing launchd keeper hand over."""
+import ctypes
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+HOME = Path.home()
+BASE = HOME / "Library/Application Support/BotHouse Next"
+DATA = HOME / ".bothouse"
+APP = Path("/Applications/Bothouse.app")
+PROGRAM = Path("Contents/MacOS/bothouse")
+CHECK = Path(__file__).with_name("next-mac-check.py")
+SERVICE = f"gui/{os.getuid()}/com.bothouse.service"
+# Same bundle identity as release.yml. Both the old and the new app must pass.
+IDENTITY = 'identifier "ai.bothouse.desktop" and certificate leaf = H"90C081464BA60F81CE7FF6E18767F40D5E650CD1"'
+# Leave the existing keeper's 30-second release window plus time to start.
+RESERVE = 40
+START_TIMEOUT = 90  # core.UpdateGuardTimeout
+# Long scheduled jobs may leave no safe space between minute ticks for
+# several cycles. Wait for a genuine idle interval without pausing any job.
+IDLE_TIMEOUT = 3600
+
+
+class Refused(Exception):
+    pass
+
+
+def require(ok, reason):
+    if not ok:
+        raise Refused(reason)
+
+
+def command(*args):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True, timeout=30).stdout
+
+
+def private(path, mode=0o700):
+    info = path.lstat()
+    kind = stat.S_ISDIR if mode == 0o700 else stat.S_ISREG
+    require(kind(info.st_mode) and stat.S_IMODE(info.st_mode) == mode
+            and info.st_uid == os.getuid(), "unexpected deployment path permissions")
+
+
+def authorize(root, sha, action):
+    env = os.environ
+    require(sys.platform == "darwin" and env.get("GITHUB_ACTIONS") == "true"
+            and env.get("GITHUB_REPOSITORY") == "zuiho-kai/bothouse"
+            and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and action in ("install", "rollback") and re.fullmatch("[0-9a-f]{40}", sha)
+            and sha == env.get("GITHUB_SHA"), "requires the main Mac workflow")
+    run = f"{env.get('GITHUB_RUN_ID')}-{env.get('GITHUB_RUN_ATTEMPT')}"
+    require(re.fullmatch("[0-9]+-[0-9]+", run)
+            and root == BASE / "releases" / f"{sha}-{run}", "wrong release directory")
+    for path in (BASE, root.parent, root):
+        private(path)
+    approval = root / f"{action}-approved-sha"
+    private(approval, 0o600)
+    require(approval.read_bytes() in (sha.encode(), (sha + "\n").encode())
+            and (root / "VERSION").read_bytes() == (sha + "\n").encode(),
+            "missing approval or wrong build")
+    return run
+
+
+def verify_app(app, commit, next_required):
+    require(app.is_dir() and not app.is_symlink(), "missing app")
+    command("/usr/bin/codesign", "--verify", "--strict", "-R=" + IDENTITY, app)
+    version = command(app / PROGRAM, "--version")
+    require(re.findall(r"^commit:[ \t]*(\S+)$", version, re.M) == [commit], "wrong app commit")
+    if next_required:
+        resources = app / "Contents/Resources"
+        node = resources / "bin/node"
+        require(command(node, "--version").startswith("v24."), "wrong Node runtime")
+        command(node, "--check", resources / "next/runtime/serve.mjs")
+        command(app / PROGRAM, "web", "--check")
+
+
+def swap(staged):
+    # macOS sys/stdio.h RENAME_SWAP. Either both names change or neither does.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    if rename(os.fsencode(APP), os.fsencode(staged), 0x00000002) != 0:
+        raise OSError(ctypes.get_errno(), "atomic application exchange failed")
+
+
+def worker(allow_retiring=False):
+    state = command("/bin/launchctl", "print", SERVICE)
+    keeper = int((DATA / "run/keeper.pid").read_text())
+    child = int((DATA / ".config.toml.lock").read_text())
+    fields = {line.strip() for line in state.splitlines()}
+    require(keeper > 1 and child > 1 and f"pid = {keeper}" in fields
+            and f"program = {APP / PROGRAM}" in fields, "unexpected keeper")
+    children = set(map(int, command("/usr/bin/pgrep", "-P", str(keeper)).split()))
+    require(child in children, "the instance lock does not belong to this keeper")
+    for pid in children - {child}:
+        require(allow_retiring, "another worker is still finishing")
+        # The former worker can finish an in-flight turn after giving up its
+        # listeners, scheduler and lock. See core/handover.go BeginRetire.
+        state = json.loads((DATA / "run/handover" / f"{pid}.json").read_bytes())
+        require(isinstance(state, dict) and state.get("pid") == pid and state.get("released") is True,
+                "unverified retiring worker")
+    return child
+
+
+def check(phase, proof, commit=None):
+    args = [sys.executable, "-IB", CHECK, phase, "--proof", proof]
+    if commit:
+        args.extend(["--expect-commit", commit])
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+    return result.returncode, json.loads(result.stdout)
+
+
+def idle(directory):
+    deadline = time.monotonic() + IDLE_TIMEOUT
+    while time.monotonic() < deadline:
+        proof = directory / f"before-{time.time_ns()}.json"
+        code, info = check("before", proof)
+        require(code in (0, 3), "current service failed the preflight check")
+        if code == 3:
+            time.sleep(5)
+            continue
+        due = info["next_run_at"]
+        if due and due - time.time() < RESERVE:
+            time.sleep(max(1, due - time.time() + 2))
+            continue
+        return proof, info
+    raise Refused("no idle handover window, current service unchanged")
+
+
+def healthy(proof, commit, next_required, previous=None, due=0, restore_from=None):
+    # A failed startup needs time to give the original scheduler its next tick.
+    timeout = min(START_TIMEOUT, due - time.time() - 10) if due else START_TIMEOUT
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            pid = worker(allow_retiring=True)
+            if pid != previous:
+                code, info = check("after", proof, commit)
+                if restore_from is not None and pid != restore_from and info.get("commit") != commit:
+                    # We restored the app during a lock handoff. The worker
+                    # that acquired it can still be running the failed build.
+                    command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
+                    previous, restore_from = pid, None
+                    continue
+                if (code == 0 and info["commit"] == commit and info["next_ready"] is next_required
+                        and worker(allow_retiring=True) == pid):
+                    print(f"Verified {commit}, projects={info['projects']}, connected={info['connected']}, "
+                          f"enabled={info['enabled']}, scheduled={info['scheduled']}, next={next_required}",
+                          flush=True)
+                    return
+        except (OSError, ValueError, Refused, subprocess.SubprocessError):
+            pass  # The instance lock and management API change owners during handover.
+        time.sleep(1)
+    raise Refused("handover failed the running service check")
+
+
+def exchange(staged, proof, old, target, needs_next):
+    prior = worker()
+    swap(staged)
+    try:
+        # The keeper waits for Released before exec. Never launch a second daemon.
+        command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
+        healthy(proof, target, needs_next, previous=prior, due=old["next_run_at"])
+    except BaseException:
+        print("Handover failed. Restoring the previous signed application.", flush=True)
+        swap(staged)
+        try:
+            pid = worker(allow_retiring=True)
+        except (OSError, ValueError, Refused, subprocess.SubprocessError):
+            # A startup failure may have stopped the job. Without -k this cannot
+            # terminate a live worker, and launchd still owns the only service.
+            try:
+                command("/bin/launchctl", "kickstart", SERVICE)
+            except subprocess.CalledProcessError:
+                pass  # KeepAlive may have restarted it already. Verify the service below.
+            healthy(proof, old["commit"], old["next_ready"], restore_from=prior)
+        else:
+            if pid != prior:
+                command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
+            healthy(proof, old["commit"], old["next_ready"])
+        raise Refused("handover failed, previous release restored and verified") from None
+
+
+def switch(root, sha, action, run):
+    require(not any(path.exists() for path in (
+        APP.with_name(".Bothouse.app.update-pending"), DATA / "update-pending.json",
+        DATA / "run/restart-drain", DATA / "run/safe-restart.pending/pid",
+    )), "another update or restart is pending")
+    archive = BASE / "backups" / sha
+    for path in (archive.parent, archive):
+        path.mkdir(mode=0o700, exist_ok=True)
+        private(path)
+    directory = archive / f"{action}-{run}"
+    directory.mkdir(mode=0o700)
+    command("/usr/bin/codesign", "--verify", "--strict", "-R=" + IDENTITY, APP)
+    if action == "rollback":
+        # The workflow and its proof belong to today's main. Look up the
+        # predecessor under the actual running build, verified against disk.
+        proof, old = idle(directory)
+        active = old["commit"]
+        require(re.fullmatch("[0-9a-f]{40}", active), "rollback requires the full commit")
+        source = archive.parent / active
+        private(source)
+        saved = json.loads((source / "previous.json").read_bytes())
+        require(re.fullmatch("install-[0-9]+-[0-9]+", saved["directory"]), "invalid backup")
+        staged = source / saved["directory"] / APP.name
+        private(staged.parent)
+        target, needs_next = saved["commit"], saved["next_ready"]
+        require(re.fullmatch("[0-9a-f]{7,40}", target) and type(needs_next) is bool
+                and active != target, "invalid backup commit")
+        if active != sha:
+            # A different main must have a one-use local approval for the
+            # exact workflow, running commit and signed predecessor.
+            request = BASE / "rollback-approved-route"
+            require(request.exists(), "missing rollback route")
+            private(request, 0o600)
+            route = f"{sha} {active} {target}".encode()
+            require(request.read_bytes() in (route, route + b"\n"), "wrong rollback route")
+            request.rename(root / request.name)
+        verify_app(staged, target, needs_next)
+    else:
+        staged = directory / APP.name
+        command("/usr/bin/ditto", root / APP.name, staged)
+        target, needs_next = sha, True
+        verify_app(staged, target, needs_next)
+        proof, old = idle(directory)
+        require(old["commit"] != target, "target commit already active")
+        # Record the exchange partner before the swap so an interrupted run
+        # can use the same main-branch rollback workflow.
+        record = directory / "previous.json"
+        record.write_text(json.dumps({"directory": directory.name, "commit": old["commit"],
+                                      "next_ready": old["next_ready"]}))
+        record.replace(archive / "previous.json")
+    exchange(staged, proof, old, target, needs_next)
+
+
+def main(root, sha, action="install"):
+    run = authorize(root, sha, action)
+    # Cooperate with the existing Mac deploy lock. Never displace an active job.
+    with (DATA / "run/bh-deploy.flock").open("a") as lock:
+        fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        switch(root, sha, action, run)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        main(Path(sys.argv[1]), *sys.argv[2:])
+    except Refused as error:
+        sys.exit(str(error))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit(f"Mac handover stopped ({type(error).__name__}). Verify the active release.")

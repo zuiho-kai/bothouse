@@ -319,36 +319,51 @@ func (e *Engine) imageBloat(agent Agent, session *Session) (string, int) {
 	return id, h.ImageBytes
 }
 
-// isTooManyImagesError matches upstream rejections where accumulated history or
-// attachments exceed the model/gateway's per-request image count limit.
+// isTooManyImagesError matches raw or scrubbed upstream rejections where
+// accumulated history or attachments exceed the per-request image count limit.
 func isTooManyImagesError(msg string) bool {
-	return strings.Contains(strings.ToLower(msg), "too many images")
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "too many images") ||
+		strings.Contains(msg, "请求图片数量超出模型单次上限")
 }
 
-// isPromptTooLongError matches the provider's context-overflow turn failure, e.g.
-// new-api/DeepSeek's 400 {"code":11115,"msg":"prompt is too long: 1227574 tokens > 1048576 maximum"}
-// (jingyu, 2026-10-19), Claude Code's "Prompt is too long", or an upstream
-// "Too many images" limit error. Resuming that session can only fail the same way.
+// isPromptTooLongError matches confirmed context-overflow, payload-overflow, or
+// image-limit turn failures (raw or scrubbed). General invalid-request messages
+// are excluded so non-overflow parameter/schema errors stay on the normal error path.
 func isPromptTooLongError(msg string) bool {
-	return strings.Contains(strings.ToLower(msg), "prompt is too long") || isTooManyImagesError(msg)
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "prompt is too long") ||
+		strings.Contains(msg, "上下文超出模型容量") ||
+		strings.Contains(msg, "请求体超出模型容量上限") ||
+		isTooManyImagesError(msg)
 }
 
 // freshOnPromptTooLong clears the session's agent ID after the provider refused
-// its prompt as too long (or over the per-request image limit), and records the
-// old session as the handoff source. Returns the notice for the channel ("" when
-// there is no session to replace).
+// its prompt as too long (or rejected accumulated images/payload), and records
+// the old session as the handoff source. Returns the notice for the channel
+// ("" when there is no session to replace).
 func (e *Engine) freshOnPromptTooLong(agent Agent, session *Session, errMsg ...string) string {
 	id := session.GetAgentSessionID()
 	if id == "" || id == ContinueSession {
 		return ""
 	}
-	tooManyImages := len(errMsg) > 0 && isTooManyImagesError(errMsg[0])
+	rawErr := ""
+	if len(errMsg) > 0 {
+		rawErr = errMsg[0]
+	}
+	tooManyImages := isTooManyImagesError(rawErr)
+	payloadTooLarge := !tooManyImages && strings.Contains(rawErr, "请求体超出模型容量上限")
 	reason := "上下文超过模型上限（prompt is too long）"
 	if tooManyImages {
 		reason = "上下文里的图片数量超过模型上限"
+	} else if payloadTooLarge {
+		reason = "上下文或请求体积超过模型上限"
+	}
+	if tooManyImages || payloadTooLarge {
 		session.SkipFreshContextImages()
 	}
-	slog.Info("prompt too long: starting fresh with handoff", "old_agent_session", id, "too_many_images", tooManyImages)
+	slog.Info("prompt too long: starting fresh with handoff",
+		"old_agent_session", id, "too_many_images", tooManyImages)
 	session.SetAgentSessionID("", agent.Name())
 	if _, ok := agent.(SessionHandoffReader); !ok {
 		return "♻️ " + reason + "：开新会话重跑这条，之前的上下文靠频道记录补回"
@@ -446,6 +461,10 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...st
 }
 
 func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint bool, current ...string) string {
+	return handoffWithBudget(e, session, sessionKey, checkpoint, handoffDialogueTokens, current...)
+}
+
+func handoffWithBudget(e *Engine, session *Session, sessionKey string, checkpoint bool, budget int, current ...string) string {
 	id, reason := session.TakeHandoffFrom()
 	if id == "" {
 		return ""
@@ -462,10 +481,18 @@ func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint b
 	if len(current) > 0 {
 		hist = dropCurrentTurn(hist, current[0])
 	}
-	dialogue := handoffDialogue(hist, handoffDialogueCutoff(hist, h), handoffDialogueTokens)
+	cutoff := handoffDialogueCutoff(hist, h)
+	if len(current) > 0 && len(hist) > 0 && hist[len(hist)-1].Role == "user" && hist[len(hist)-1].Timestamp.After(cutoff) {
+		cutoff = hist[len(hist)-1].Timestamp
+	}
+	dialogue := handoffDialogue(hist, cutoff, handoffDialogueTokens)
 	if dialogue == "" && len(h.Tail) > 0 {
 		// the bridge's history holds none of it (cleared, or kept elsewhere): the agent's own transcript
-		dialogue = handoffDialogue(h.Tail, time.Time{}, handoffDialogueTokens)
+		hist, cutoff = h.Tail, time.Time{}
+		if len(current) > 0 {
+			hist = dropCurrentTurn(hist, current[0])
+		}
+		dialogue = handoffDialogue(hist, cutoff, handoffDialogueTokens)
 	}
 	var task *teamTaskBoardItem
 	if sessionKey != "" && e.isTeamWorkspaceChat(sessionKey) {
@@ -481,6 +508,9 @@ func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint b
 	}
 	seal := sealContextForTurn(e, sessionKey, h, checkpoint)
 	full := formatHandoff(id, reason, h, parts.Tasks)
+	if dialogue != "" {
+		full = strings.TrimSuffix(full, handoffEnd) + dialogue + handoffEnd
+	}
 	if parts.Owed != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + parts.Owed + handoffEnd
 	}
@@ -493,6 +523,17 @@ func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint b
 	cid := StashCtxForChat(e.dataDir, full, sessionKey)
 	if seal.Late != nil && cid != "" {
 		go sealLate(e.dataDir, cid, sessionKey, seal.Late, time.Now())
+	}
+	if cid != "" && budget < handoffDialogueTokens {
+		if e.team != nil && e.dataDir != "" {
+			parts.Tasks = ""
+		}
+		if checkpoint {
+			parts.Workspace = ""
+		}
+		parts.Dialogue = ""
+		base := formatHandoffIndex(id, reason, h, parts, cid, seal)
+		parts.Dialogue = handoffDialogue(hist, cutoff, max(128, budget-sealTokens(base)-100))
 	}
 	return formatHandoffIndex(id, reason, h, parts, cid, seal)
 }

@@ -147,6 +147,7 @@ type RateLimitCfg struct {
 
 // Engine routes messages between platforms and the agent for a single project.
 type Engine struct {
+	next                   NextRuntime
 	taskForumOff           atomic.Bool
 	mentionAssignerOn      atomic.Bool
 	keepRunningOn          atomic.Bool
@@ -192,10 +193,7 @@ type Engine struct {
 
 	ttsSaveFunc func(mode string) error
 
-	commandSaveAddFunc func(name, description, prompt, exec, workDir string) error
-	commandSaveDelFunc func(name string) error
-
-	displaySaveFunc  func(mode *string, thinkingMessages *bool, thinkingMaxLen, toolMaxLen *int, toolMessages *bool) error
+	save             EngineSaveFuncs
 	configReloadFunc func() (*ConfigReloadResult, error)
 
 	hooks              *HookManager
@@ -209,9 +207,6 @@ type Engine struct {
 	paused   atomic.Bool
 	aliases  map[string]string // trigger → command (e.g. "帮助" → "/help")
 	aliasMu  sync.RWMutex
-
-	aliasSaveAddFunc func(name, command string) error
-	aliasSaveDelFunc func(name string) error
 
 	bannedWords []string
 	bannedMu    sync.RWMutex
@@ -447,7 +442,10 @@ type workspaceInitFlow struct {
 // The message is NOT sent to agent stdin at queue time; the event loop
 // sends it after the current turn completes to avoid mid-turn interference.
 type queuedMessage struct {
-	human         bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
+	human bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
+	// eventEmitted: its message event is already on the stream from admission (#3160), so the
+	// dequeue write and a batch that folds it in do not write it again.
+	eventEmitted  bool
 	panelTarget   *bridgeSessionTarget
 	authorization *AuthorizationTurn
 	taskForum     *TaskForumReply // keep post delivery separate within the source conversation
@@ -464,6 +462,9 @@ type queuedMessage struct {
 	replyCtx         any
 	content          string
 	ambientChat      string // background to include once when queued messages are batched
+	background       []string
+	requestText      string
+	requestTextSet   bool
 	reference        *MessageReference
 	images           []ImageAttachment
 	files            []FileAttachment
@@ -526,6 +527,7 @@ type interactiveState struct {
 	publicProgressRun        string
 	externalTaskInput        *externalInputDelivery
 	resetHandoff             bool            // session new --after-turn: queued messages move to the fresh session instead of being dropped; guarded by mu
+	retireAfterTurn          bool            // per-turn model restore pending: leave queued messages to hand off to the restored session; guarded by mu
 	abortCloseDone           <-chan struct{} // gate abort: actual Close completion before resuming the same session; guarded by mu
 	agentCloseDone           <-chan struct{} // turn/idle close: wait for durable close before resume; guarded by interactiveMu
 	agentStartDone           <-chan struct{} // startup: placeholder while StartSession runs outside interactiveMu; guarded by interactiveMu
@@ -621,6 +623,8 @@ type interactiveState struct {
 	// turn_outcome.go); read when its journal entry ends. Cleared when the next turn starts.
 	// Guarded by mu.
 	turnOutcome turnOutcome
+	// Owned by the session's foreground turn, including its synchronous retries.
+	nextRun *NextRequest
 	// failedCard: the progress card the running turn closed as failed; a break the supervisor
 	// resumes flips it once the work is done (turn_break_cards.go). Cleared when the next turn
 	// starts. Guarded by mu.
@@ -1633,7 +1637,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 
 	// #2186: a guest's "/…", "!…" and "允许" are plain text for the role, never commands or a decision.
 	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
-		if e.handleCommand(p, msg, content) {
+		if handleNativeOrder(e, p, msg, route) || e.handleCommand(p, msg, content) {
 			if t := msg.panelTarget; t != nil {
 				if active := route.sessions.ActiveSessionID(msg.SessionKey); active != "" && active != t.id {
 					t.bound(active)
@@ -2101,6 +2105,9 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		replyCtx:            msg.ReplyCtx,
 		content:             msg.Content,
 		ambientChat:         msg.AmbientChat,
+		background:          msg.background,
+		requestText:         userTextOf(msg),
+		requestTextSet:      true,
 		reference:           msg.Reference,
 		images:              msg.Images,
 		files:               msg.Files,
@@ -2147,6 +2154,12 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		// A busy group chat: the oldest queued message nobody @-ed becomes context for the next
 		// turn instead of a "queue full" notice (queue_batch.go).
 		q.overflow = e.makeRoomInGroupQueueLocked(state, msg, interactiveKey) && batchableQueued(&q)
+	}
+	// #3160: a person's message goes on the event stream now, not when a turn takes it in: a
+	// bridge restarted first folds the queue into the resume prompt, and the original message
+	// then never starts a turn of its own (its words are only inside that prompt).
+	if q.human {
+		e.emitQueuedHumanMessageEvent(&q)
 	}
 	q.queueOrder = e.queueOrder.Add(1)
 	if msg.abortFront {

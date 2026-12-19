@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>双入口演练 · BotHouse</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="chat.css">
+  <script type="module" src="chat.mjs"></script>
+</head>
+<body>
+  <main>
+    <section class="guide">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" width="30" aria-hidden="true">
+          <path fill="currentColor" d="M3 15Q3 12 6 10L13 4Q16 2 19 4L26 10Q29 12 29 15V26Q29 30 25 30H7Q3 30 3 26Z"/>
+          <path fill="white" d="M9 19H23A7 7 0 0 1 9 19M10 15a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 1 0-3.2 0M18 15a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 1 0-3.2 0"/>
+        </svg>
+        BotHouse <span>双入口演练</span>
+      </div>
+      <h1>换个窗口，<br>接着聊。</h1>
+      <p>客户端和模拟 QQ 共用同一位 Claude。<br>从哪里交代任务，回执就发回哪里。</p>
+      <ol>
+        <li><b>在模拟 QQ 留下约定</b><span>发送「以后晚上喝绿茶」</span></li>
+        <li><b>到客户端追问</b><span>问「今晚喝什么？」查看回答和来源</span></li>
+        <li><b>回到模拟 QQ 发个任务</b><span>发送 /盘点，等任务编号和目录清单</span></li>
+      </ol>
+      <button id="popup" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M10 9v11"/></svg>
+        弹出模拟 QQ
+      </button>
+      <p class="fine">仅在本机运行，无需登录。演练结束后服务不保留记录。</p>
+    </section>
+    <section class="peer" aria-label="模拟 QQ 私聊">
+      <header>
+        <div class="face" aria-hidden="true">
+          <svg viewBox="0 0 38 38" width="30">
+            <path fill="#142138" d="M19 3C11 3 8 11 8 17C7 20 2 26 5 28Q6 29 9 26C12 35 26 35 29 26Q32 29 33 28C36 26 31 20 30 17C30 11 27 3 19 3"/>
+            <path fill="white" d="M11 19Q19 14 27 19C31 37 7 37 11 19M13 12a2.5 3.7 0 1 0 5 0 2.5 3.7 0 1 0-5 0M20 12a2.5 3.7 0 1 0 5 0 2.5 3.7 0 1 0-5 0"/>
+            <path fill="#142138" d="M15 13a1 1.5 0 1 0 2 0 1 1.5 0 1 0-2 0M21 13a1 1.5 0 1 0 2 0 1 1.5 0 1 0-2 0"/>
+            <path fill="#ffc549" d="M11 17Q19 13 27 17Q19 21 11 17"/>
+            <path fill="#f45357" d="M8 16Q19 22 30 16L31 20Q25 24 16 23V29H11V22L7 20Z"/>
+          </svg>
+        </div>
+        <div><h2>模拟 QQ</h2><p id="status" role="status">正在连接本机…</p></div>
+        <a id="client" href="{{client}}" target="_blank">
+          在客户端接着聊 · Claude
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M7 5h12v12"/></svg>
+        </a>
+      </header>
+      <p class="engine"><strong>Claude 用账号默认引擎。</strong>无聊天模型时只用本地工具。<br>网页临时选择的模型只在该页生效。</p>
+      <div id="thread" role="log" aria-label="模拟私聊消息">
+        <div id="empty">
+          <svg viewBox="0 0 120 90" width="105" aria-hidden="true">
+            <path fill="currentColor" opacity=".17" d="M83 11H39Q22 11 22 28V37Q22 55 38 55H68L83 67V55Q100 55 100 38V28Q100 11 83 11"/>
+            <path fill="currentColor" d="M32 29H68Q84 29 84 45V54Q84 69 68 69H43L30 79V69Q16 69 16 54V45Q16 29 32 29"/>
+            <path fill="#fff" d="M33 48a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M46 48a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M59 48a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/>
+          </svg>
+          <b>试着告诉 Claude 一件事</b>
+          <p>未连接真实 QQ。</p>
+        </div>
+      </div>
+      <form>
+        <div class="quick" aria-label="试一试">
+          <button type="button">以后晚上喝绿茶</button>
+          <button type="button">/盘点</button>
+          <button type="button">/进度</button>
+        </div>
+        <div class="edit">
+          <textarea aria-label="模拟私聊输入" rows="2" placeholder="发给 Claude…" maxlength="4000" required></textarea>
+          <button type="submit" disabled aria-label="发送" title="发送">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+          </button>
+        </div>
+        <p id="error" role="alert"></p>
+        <p class="fine">仅限本机模拟 · 请勿输入真实账号、令牌或密钥<br>关小窗保留记录，在启动窗口结束演练后清空。</p>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

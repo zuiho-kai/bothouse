@@ -647,7 +647,7 @@ type ServiceEvent =
   /** #2404: the bridge's task board changed in chat channel room_id (dsh/collab/cloudweb.mjs boardChanged). */
   | { readonly type: 'board'; readonly room_id: number }
   | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null; readonly lead_picked?: boolean }
-  | { readonly type: 'clis'; readonly cli: string }
+  | { readonly type: 'clis'; readonly cli: string; readonly login?: string }
   /** #2404: dsh/collab/plugin.mjs emits these three: accounts changed, join requests, friends. */
   | { readonly type: 'accounts' }
   | { readonly type: 'joins'; readonly joins: readonly JoinRequest[] }
@@ -684,6 +684,14 @@ const PAGE_SIZE = 100
  * task cannot stay on the board until the page is reloaded. 5 s = "几秒内" in the issue.
  */
 const BOARD_POLL_MS = 5_000
+/** Reads start() retries when the host is restarting the channel page (backoff 1, 2, 4… s, about a minute in all). */
+const START_RETRIES = 6
+
+/** A failure that a restarting host gives: a gateway status, or no answer at all (fetch rejects with TypeError). */
+function transientFailure(error: unknown): boolean {
+  if (error instanceof ServiceError) return error.status === 502 || error.status === 503 || error.status === 504
+  return error instanceof TypeError
+}
 
 /**
  * #1030: rows the page holds at most. Paging back past it drops the newest rows
@@ -977,7 +985,10 @@ export function createChannelSource(transport: ChannelTransport): {
     }
   }
 
+  /** The error the last failed read ended on, so start() can tell a restarting service from a broken one. */
+  let lastFailure: unknown
   const fail = async (error: unknown, current: () => boolean = () => true): Promise<void> => {
+    lastFailure = error
     if (error instanceof ServiceError && error.status === 404) {
       const lock = await readLockHolder()
       // The read is a round trip: the panel may have been closed or pointed elsewhere since.
@@ -1063,7 +1074,7 @@ export function createChannelSource(transport: ChannelTransport): {
   }
 
   const onEvent = (event: ServiceEvent): void => {
-    if (event.type === 'clis') { guide.onClisEvent(event.cli); return }
+    if (event.type === 'clis') { guide.onClisEvent(event.cli, event.login); return }
     pending?.events.push(event)
     set(applyEvent(snapshot, event))
     // #2404: the board is the bridge's; its change is a signal to read it again, as a whole (items leave it too).
@@ -1305,7 +1316,19 @@ export function createChannelSource(transport: ChannelTransport): {
 
   const start = async (owner: object): Promise<void> => {
     set({ phase: 'loading', error: undefined })
+    lastFailure = undefined
     await refresh(false)
+    // The host answers 502/503/504, or drops the connection, while it restarts the channel page: right after
+    // setup's 开始聊天 the bridge restarts it on the roles' scope. Keep loading and read again instead of
+    // stopping on the error until a manual reload.
+    for (let tries = 0; tries < START_RETRIES && snapshot.phase === 'error' && transientFailure(lastFailure); tries += 1) {
+      if (lifetime !== owner || listeners.size === 0) return
+      set({ phase: 'loading', error: undefined })
+      lastFailure = undefined
+      await pause(backoffMs(tries))
+      if (lifetime !== owner || listeners.size === 0) return
+      await refresh(false)
+    }
     if (lifetime !== owner || listeners.size === 0 || snapshot.phase !== 'ready') return
     listen(owner)
     // #3253: a board event that never arrives must not leave the page on an old row: re-read while it is shown.

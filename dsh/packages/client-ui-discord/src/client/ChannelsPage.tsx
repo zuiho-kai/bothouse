@@ -44,6 +44,7 @@ import { createLiveTracker, ENTER_STAGGER_MS, fromOwner, lastOwnEditable, prefer
 import css from './ChannelsPage.module.css'
 import { copyText } from './clipboard.ts'
 import { useGuide } from './guide/useGuide.tsx'
+import { cliCards, connectedChoices, moreCards, talked } from './guide/guide-model.ts'
 import { isDesktopEmbed, useScheme } from './scheme.ts'
 import { usePresence } from './interaction.ts'
 
@@ -1614,12 +1615,31 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // Called before the not-ready return so the hook order never changes; 发第一条消息 reaches setDraft through a ref.
   const guideFill = useRef<(text: string) => void>(() => {})
   const [scrollGuideTick, setScrollGuideTick] = useState(0)
+  const firstRoom = state.rooms.find(room => room.kind !== 'workspace' && room.dm_member == null)
+  const primaryRoom = firstRoom !== undefined && firstRoom.id === state.roomId
+  const localChat = primaryRoom && state.standalone === true && !state.guest && guide !== undefined && state.guide?.supported !== false
+  const firstTask = localChat && !state.leadPicked && !state.hasMoreOlder && !state.hasMoreNewer && !talked(state.messages)
+  const check = state.guide?.check
+  const responders = useMemo(() => {
+    if (!firstTask || !check) return []
+    const members = state.members.filter(member => !member.rooms?.length || member.rooms.includes(firstRoom.id))
+    return connectedChoices([...cliCards(check, members), ...moreCards(check, members)], members)
+  }, [firstTask, check, state.members, firstRoom])
+  const defaultReply = firstRoom?.effective_lead_id
+  const preferred = defaultReply ?? firstRoom?.lead_id ?? state.effectiveLeadId ?? state.leadId
+  const responder = responders.find(member => member.id === preferred) ?? responders[0]
+  const waitingForTool = firstTask && !responder
+  useEffect(() => {
+    if (firstTask && state.phase === 'ready' && !compactComposer() && document.activeElement === document.body) {
+      inputRef.current?.focus({ preventScroll: true })
+    }
+  }, [firstTask, state.phase])
   const guideUi = useGuide({
     actions: guide, data: state.guide, guest: state.guest, standalone: state.standalone, roomId: state.roomId,
     dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
     // #3150: the onboarding card lives in the first chat channel only; a channel the
     // user creates starts as a blank conversation instead of a full-screen card.
-    primary: state.rooms.find(r => r.kind !== 'workspace' && r.dm_member == null)?.id === state.roomId,
+    primary: localChat ? waitingForTool : primaryRoom,
     members: state.members, messages: state.messages, setHeartbeat: setMemberHeartbeat, t,
     leadId: state.effectiveLeadId ?? state.leadId, leadPicked: state.leadPicked,
     fill: (text) => { guideFill.current(text) },
@@ -1819,6 +1839,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const popoutMember = popout === undefined ? undefined : byId.get(popout.id) ?? rolesById.get(popout.id) ?? people.find(m => m.id === popout.id) ?? popout.member
   const placeholder = dmWith !== undefined
     ? t('dmPlaceholder', { name: dmPeer?.name ?? room?.name ?? '' })
+    : firstTask ? t('firstTaskPlaceholder')
     : t(compactComposer() || boardOpen ? 'placeholderShort' : 'placeholder', { room: room?.name ?? '' })
   // The right column holds the board; on a phone that column is the drawer.
   const toggleBoard = (open: boolean): void => {
@@ -2027,9 +2048,17 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
 
   const submit = (): void => {
     const roomId = state.roomId
-    const text = addressCommand(draft.trim(), commandTarget?.name)
+    const line = addressCommand(draft.trim(), commandTarget?.name)
     const held = roomId === undefined ? [] : pendingRef.current[roomId] ?? []
-    if ((!text && held.length === 0) || roomId === undefined || pendingRooms.current.has(roomId)) return
+    if ((!line && held.length === 0) || roomId === undefined || pendingRooms.current.has(roomId)) return
+    const addressed = firstTask && splitMentions(line, visibleMembers).some(segment => segment.member !== undefined)
+    if (waitingForTool && !addressed && !line.startsWith('/')) {
+      if (guideUi.card === null) openGuide?.()
+      else setScrollGuideTick(previous => previous + 1)
+      return
+    }
+    const text = responder && defaultReply !== responder.id && !addressed && !line.startsWith('/')
+      ? insertMention(line, 0, responder).text : line
     const refused = held.filter(file => file.error !== undefined)
     if (refused.length > 0) {
       setErrors(previous => ({ ...previous, [roomId]: refused[0]?.error }))
@@ -2427,8 +2456,13 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           }}
         >
           {/* #1145: the empty-channel guide offers the same add entry, which a private chat cannot take. */}
+          {firstTask && <div className={css.firstTask} data-first-task="">
+            <strong>{t('firstTaskPlaceholder')}</strong>
+            <span role="status">{responder ? t('firstTaskResponder', { name: responder.name }) : check ? t('firstTaskConnect') : t('guideDescScan')}</span>
+            {guideUi.card === null && openGuide && <button type="button" className={css.linkButton} onClick={openGuide}>{t(responder ? 'gearGuide' : 'guideAiTitle')}</button>}
+          </div>}
           {guideUi.card}
-          {dmWith === undefined && guideUi.card === null && !visibleMembers.some(m => m.kind !== 'human') && (
+          {!firstTask && dmWith === undefined && guideUi.card === null && !visibleMembers.some(m => m.kind !== 'human') && (
             <div className={css.guide}>
               <div>{t('guideNoMembers')}</div>
               <button type="button" className={css.primaryButton} onClick={openAddMember}>{t('addMember')}</button>
@@ -2436,7 +2470,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           )}
           {loadingOlder && <div className={css.olderLoading} role="status">{t('loadingOlder')}</div>}
           {visibleMessages.length === 0
-            ? <div className={css.empty}>{dmWith !== undefined ? t('dmEmpty', { name: dmPeer?.name ?? room?.name ?? '' }) : t('empty')}</div>
+            ? !firstTask && <div className={css.empty}>{dmWith !== undefined ? t('dmEmpty', { name: dmPeer?.name ?? room?.name ?? '' }) : t('empty')}</div>
             : visibleMessages.map((m, index) => [
                 firstUnread === m.id
                   ? <div key={`unread-${m.id}`} className={css.unreadDivider} role="separator">{t('newMessagesDivider')}</div>

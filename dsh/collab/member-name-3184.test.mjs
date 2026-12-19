@@ -14,6 +14,12 @@ function roster() {
   return r;
 }
 
+test('#3184 a second automatic Codex gets Codex-2', async () => {
+  const r = roster();
+  assert.equal((await r.create({ name: 'Codex', cli: 'codex', persona: '', nameCustomized: false, rooms: [1] })).name, 'Codex');
+  assert.equal((await r.create({ name: 'Codex', cli: 'codex', persona: '', nameCustomized: false, rooms: [1] })).name, 'Codex-2');
+});
+
 test('#3184 a new Codex skips a renamed member\'s id and is named Codex-2', async () => {
   const r = roster();
   const first = await r.create({ name: 'Codex', cli: 'codex', persona: '', nameCustomized: false });
@@ -28,4 +34,10 @@ test('#3184 a name the user typed is still refused when it equals another member
   await r.create({ name: 'Codex', cli: 'codex', persona: '', nameCustomized: false });
   await r.update('codex', { name: 'Coder', nameCustomized: true });
   await assert.rejects(r.create({ name: 'Codex', cli: 'codex', persona: '', nameCustomized: true }), /已被 Coder 使用/);
+});
+
+test('#3184 a name the person typed themselves still gets the clash error', async () => {
+  const r = roster();
+  await r.create({ name: 'Codex', cli: 'codex', persona: '', nameCustomized: false, rooms: [1] });
+  await assert.rejects(r.create({ name: 'Codex', cli: 'codex', persona: '', nameCustomized: true, rooms: [1] }), err => err.code === 'conflict');
 });

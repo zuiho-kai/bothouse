@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -32,6 +31,8 @@ func init() {
 const maxDiscordLen = 1900
 
 type replyContext struct {
+	next             *nextOrigin
+	nextKey          string // set only for this Next delivery, not other slash commands
 	recordAgentReply func(string)
 	recordSent       func(string) // maomao fork: every message id this context posts (core.SentMessageRecorder)
 	channelID        string
@@ -122,7 +123,8 @@ type Platform struct {
 	proxyURL                   *url.URL
 	restTransport              *http.Transport // this bot's own REST connection (rest_transport.go)
 	handler                    core.MessageHandler
-	identityMu                 sync.RWMutex // guards botID/appID (identity.go)
+	identityMu                 sync.RWMutex // guards botID, appID and applicationOwner
+	applicationOwner           struct{ app, user string }
 	botID                      string
 	appID                      string
 	channelNameCache           sync.Map // channelID -> name
@@ -145,6 +147,7 @@ type Platform struct {
 	stopping         bool
 	everConnected    bool
 	lifecycleHandler core.PlatformLifecycleHandler
+	milestoneConfirm core.MilestoneConfirm
 }
 
 const (
@@ -931,6 +934,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	if mentioned && cu == nil && p.handleMeetingCommand(s, m, botRoleID) {
 		return
 	}
+	rawContent := m.Content
 	approvalContent := strings.TrimSpace(stripDiscordMention(m.Content, p.selfID()))
 	humanReply := !fromBot && m.GuildID != "" && m.Type == discordgo.MessageTypeReply
 	m.Content = teamRoleMentions(m.Content, m.GuildID, p.selfID()) // maomao fork: <@&teammate role> → <@teammate>
@@ -1036,6 +1040,13 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		BackfillOnCall: bareMention && m.GuildID != "",
 	}
 	msg.PrivateRoom = !fromBot && p.privateRoom(s, m.GuildID, m.ChannelID, m.Author.ID)
+	if ref := msg.Reference; ref != nil && ref.ChannelID == m.ChannelID && ref.ChannelID != "" && m.ReferencedMessage.Author != nil && m.ReferencedMessage.Author.ID != "" && m.ReferencedMessage.Author.ID == p.selfID() {
+		guild := m.GuildID
+		if guild == "" {
+			guild = "@me"
+		}
+		ref.OwnMessageURL = "https://discord.com/channels/" + guild + "/" + ref.ChannelID + "/" + ref.ID
+	}
 	msg.AddressedOther = !msg.Mentioned && otherCalled
 	msg.StopAll = bareStop && !msg.Mentioned && !msg.AddressedOther
 	// Consume explicit approvals before bot labels, batching or the gate.
@@ -1066,6 +1077,10 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	if cu != nil {
 		cu.msgs = append(cu.msgs, msg)
 		return
+	}
+	if origin := p.nextCommandOrigin(m, rawContent, botRoleID); origin != nil {
+		rctx.next = origin
+		msg.ReplyCtx = rctx
 	}
 	p.dispatchMessage(msg)
 }
@@ -1281,6 +1296,10 @@ func reconstructCommand(data discordgo.ApplicationCommandInteractionData) string
 
 func (p *Platform) handleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCreate, userID, userName string) {
 	data := i.MessageComponentData()
+	if strings.HasPrefix(data.CustomID, "cc-goal:") {
+		p.handleMilestoneConfirmation(s, i, userID, data.CustomID)
+		return
+	}
 	if view, ok := parseCardViewCustomID(data.CustomID); ok {
 		p.handleCardViewInteraction(s, i, view)
 		return
@@ -1350,13 +1369,26 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 	if p.session == nil {
 		return fmt.Errorf("discord session is not ready")
 	}
+	var event, stage string
+	if ctx != nil {
+		event, stage = core.NextDelivery(ctx)
+	}
 	// maomao fork: drop a /permit for a request another approver already decided; no error,
 	// since an error here could surface as one more message (permit_dedupe.go).
 	if p.decidedPermitIn(content) != "" {
 		content = p.dropDecidedPermits(content)
-		if strings.TrimSpace(content) == "" {
+		if event == "" && strings.TrimSpace(content) == "" {
 			return nil
 		}
+	}
+	if event != "" {
+		rc, ok := rctx.(replyContext)
+		if !ok || rc.next == nil || rc.next.platform != p || rc.notice || rc.messageID != event ||
+			rc.msgChannelID == "" || rc.msgChannelID != rc.channelID || rc.targetChannelID() != rc.msgChannelID || strings.TrimSpace(content) == "" {
+			return errors.New("discord: invalid Next reply")
+		}
+		rc.nextKey = "next:" + event + "\x00" + stage + "\x00"
+		return p.sendChannelReply(ctx, rc, content)
 	}
 	switch rc := rctx.(type) {
 	case *interactionReplyCtx:
@@ -1435,6 +1467,9 @@ func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, conten
 	chunks := core.SplitMessageCodeFenceAware(wrapTablesInCodeBlocks(content), maxDiscordLen)
 	opts := discordReqOptions(ctx)
 	for i, chunk := range chunks {
+		if rc.nextKey != "" {
+			opts = taskMessageOptions(ctx, rc.msgChannelID, fmt.Sprintf("%s%d\x00%s", rc.nextKey, i, chunk))
+		}
 		var sent *discordgo.Message
 		var err error
 		if rc.useThreadChannel() || rc.messageID == "" {
@@ -1453,6 +1488,11 @@ func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, conten
 		}
 		if err != nil {
 			return fmt.Errorf("discord: send: %w", err)
+		}
+		if rc.nextKey != "" {
+			if err := checkTaskReceipt(sent, rc.msgChannelID); err != nil {
+				return err
+			}
 		}
 		p.noteTurnSent(rc, sent)
 	}
@@ -2031,7 +2071,7 @@ func (p *Platform) ChannelHistory(channelID, beforeID string, limit int) ([]core
 		}
 		out = append(out, core.ChannelHistoryMessage{
 			ID: m.ID, Author: m.Author.Username, AuthorID: m.Author.ID, IsBot: m.Author.Bot,
-			IsSelf: m.Author.ID == p.selfID(), FromTurn: p.turnSent.has(m.ID), Content: text, Time: m.Timestamp,
+			IsSelf: m.Author.ID == p.selfID(), ReplyToSelf: m.ReferencedMessage != nil && m.ReferencedMessage.Author != nil && m.ReferencedMessage.Author.ID == p.selfID(), FromTurn: p.turnSent.has(m.ID), Content: text, Time: m.Timestamp,
 			Attachments: historyAttachments(m.Attachments), MentionIDs: mentionIDs(m.Content, m.Mentions),
 		})
 	}
@@ -2071,7 +2111,11 @@ func (p *Platform) ResolveChannelName(channelID string) (string, error) {
 	if cached, ok := p.channelNameCache.Load(channelID); ok {
 		return cached.(string), nil
 	}
-	ch, err := p.session.Channel(channelID)
+	session := p.boardSession()
+	if session == nil {
+		return channelID, fmt.Errorf("discord: resolve channel name: not connected: %w", core.ErrPlatformNotReady)
+	}
+	ch, err := session.Channel(channelID)
 	if err != nil {
 		slog.Debug("discord: resolve channel name failed", "channel", channelID, "error", err)
 		return channelID, err
@@ -2270,7 +2314,7 @@ func (p *Platform) resolveBotRoleIDForGuild(s *discordgo.Session, guildID string
 func classifyAttachments(atts []*discordgo.MessageAttachment, download func(string) ([]byte, error)) (images []core.ImageAttachment, files []core.FileAttachment, audio *core.AudioAttachment, missed []string) {
 	miss := func(att *discordgo.MessageAttachment, err error) {
 		name := att.Filename
-		if errors.Is(err, errDownloadTooLarge) {
+		if errors.Is(err, core.ErrDownloadTooLarge) {
 			name += "（超过 50 MiB）"
 		}
 		missed = append(missed, name)
@@ -2316,24 +2360,11 @@ func classifyAttachments(atts []*discordgo.MessageAttachment, download func(stri
 
 const maxDownloadBytes = 50 << 20 // 50 MiB
 
-var errDownloadTooLarge = errors.New("larger than the 50 MiB download limit")
-
 func downloadURL(u string) ([]byte, error) {
-	resp, err := core.HTTPClient.Get(u)
+	data, err := core.Download(u, maxDownloadBytes)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: status %d", u, resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxDownloadBytes {
-		// A cut-off file is not the file: refuse it instead of handing on the first 50 MiB.
-		return nil, fmt.Errorf("download %s: %w", u, errDownloadTooLarge)
+		// A cut-off file is not the file: a body over the limit is refused, not truncated.
+		return nil, fmt.Errorf("download %s: %w", u, err)
 	}
 	return data, nil
 }
@@ -2515,11 +2546,12 @@ func (p *Platform) messageReference(ref *discordgo.Message) *core.MessageReferen
 	}
 	prefix := "[replying to " + author + ": "
 	out := &core.MessageReference{
-		ID:     ref.ID,
-		Full:   prefix + ref.Content + "]\n",
-		Author: author,
-		Text:   ref.Content,
-		SentAt: ref.Timestamp,
+		ID:        ref.ID,
+		ChannelID: ref.ChannelID,
+		Full:      prefix + ref.Content + "]\n",
+		Author:    author,
+		Text:      ref.Content,
+		SentAt:    ref.Timestamp,
 	}
 	if ref.Author == nil || p.selfID() == "" || ref.Author.ID != p.selfID() || !p.turnSent.has(ref.ID) || ref.Timestamp.IsZero() {
 		return out

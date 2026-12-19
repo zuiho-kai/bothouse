@@ -449,7 +449,7 @@ func uvAsset(goos, goarch string) string {
 }
 
 // fetchUV is swappable in tests: the release file and its .sha256.
-var fetchUV = func(url string) ([]byte, error) { return downloadFile(url) }
+var fetchUV = func(url string) ([]byte, error) { return Download(url, 0) }
 
 // downloadUV puts uv's standalone binary at dst: from its GitHub release (checked against the release's
 // .sha256) or its wheel on a PyPI mirror (checked against the index's sha256), whichever side goes first

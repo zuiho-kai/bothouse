@@ -41,7 +41,7 @@ func TestPetRelayFollowsOnlyBoundRoles(t *testing.T) {
 		`data: {"type":"speech","role_key":"bridge:maomao","text":"做完了","role":{"role_key":"bridge:maomao","status":"working"}}`,
 		"",
 		"event: celebrate",
-		`data: {"type":"celebrate","role_key":"bridge:maomao","role":{"role_key":"bridge:maomao","display_name":"橘","status":"idle"}}`,
+		`data: {"type":"celebrate","category":"delivery","role_key":"bridge:maomao","role":{"role_key":"bridge:maomao","display_name":"橘","status":"idle"}}`,
 		"",
 		"event: idle",
 		`data: {"type":"idle","role_key":"bridge:maomao","role":{"role_key":"bridge:maomao","display_name":"橘","status":"idle"}}`,
@@ -55,6 +55,47 @@ func TestPetRelayFollowsOnlyBoundRoles(t *testing.T) {
 	want := []string{"main||", "main|thinking|", "main|working|", "main|speech|做完了", "main|success|", "main|error|"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("got %v\nwant %v", got, want)
+	}
+}
+
+func TestPetRelayTurnEndIsNotDelivery(t *testing.T) {
+	var states []string
+	relay := newPetRelay(nil)
+	relay.logf = func(string, ...any) {}
+	relay.out = func(pet, kind, text string) { states = append(states, kind) }
+	relay.bound["bridge:cat"] = ""
+	relay.handle("snapshot", []byte(`{"roles":[{"role_key":"bridge:cat","status":"thinking"}]}`))
+	relay.handle("celebrate", []byte(`{"role_key":"bridge:cat","role":{"status":"working"}}`))
+	relay.handle("celebrate", []byte(`{"role_key":"bridge:cat","role":{"status":"celebrate"}}`))
+	relay.handle("snapshot", []byte(`{"roles":[{"role_key":"bridge:cat","status":"celebrate"}]}`))
+	relay.handle("celebrate", []byte(`{"role_key":"bridge:cat","category":"delivery","role":{"status":"working"}}`))
+	relay.handle("celebrate", []byte(`{"role_key":"bridge:cat","category":"delivery","role":{"status":"celebrate"}}`))
+	if got := strings.Join(states, ","); got != "thinking,working,,working,success" {
+		t.Fatalf("unexpected work states: %q", got)
+	}
+}
+
+func TestPetRelayDeliveryDuringAcceptance(t *testing.T) {
+	for _, idle := range []string{"snapshot", "celebrate", "idle"} {
+		t.Run(idle, func(t *testing.T) {
+			var states []string
+			relay := newPetRelay(nil)
+			relay.logf = func(string, ...any) {}
+			relay.out = func(pet, kind, text string) { states = append(states, kind) }
+			relay.bound["bridge:cat"] = ""
+			relay.handle("celebrate", []byte(`{"role_key":"bridge:cat","category":"delivery","role":{"status":"thinking"}}`))
+			relay.handle("celebrate", []byte(`{"role_key":"bridge:cat","role":{"status":"working"}}`))
+			relay.handle("snapshot", []byte(`{"roles":[{"role_key":"bridge:cat","status":"idle","waiting_on_task_board":true}]}`))
+			if idle == "snapshot" {
+				relay.handle(idle, []byte(`{"roles":[{"role_key":"bridge:cat","status":"idle"}]}`))
+			} else {
+				relay.handle(idle, []byte(`{"role_key":"bridge:cat","role":{"status":"idle"}}`))
+			}
+			relay.handle("idle", []byte(`{"role_key":"bridge:cat","role":{"status":"idle"}}`))
+			if got := strings.Join(states, ","); got != "thinking,working,waiting,success" {
+				t.Fatalf("unexpected delivery sequence: %q", got)
+			}
+		})
 	}
 }
 

@@ -2,9 +2,13 @@ import api from './client';
 
 export interface SystemStatus {
   version: string;
+  /** Build commit and time (ldflags or go vcs info); absent when the binary carries none. */
+  commit?: string;
+  build_time?: string;
   uptime_seconds: number;
   connected_platforms: string[];
   projects_count: number;
+  next_ready?: boolean;
   bridge_adapters: { platform: string; project: string; capabilities: string[] }[];
   /** Present only when the bridge WebSocket server is running (management.go handleStatus). */
   bridge?: { enabled: boolean; port: number; path: string; token: string; token_set: boolean };

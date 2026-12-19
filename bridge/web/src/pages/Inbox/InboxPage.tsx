@@ -140,7 +140,7 @@ export default function InboxPage() {
         title={T.title}
         description={items?.length === 0 && !error ? undefined : T.subtitle}
         icon={Inbox}
-        actions={<Button variant="secondary" size="sm" onClick={load}><RotateCw size={14} />{T.refresh}</Button>}
+        actions={<>{items?.length === 0 && !error && <OpenChannels />}<Button variant="secondary" size="sm" onClick={load}><RotateCw size={14} />{T.refresh}</Button></>}
       />
       {error && <p className="text-sm text-red-700 dark:text-red-400">{T.loadFailed}：{error}</p>}
       {answered && <p className="text-sm text-ink-soft" role="status">{T.answered} · {answered}</p>}
@@ -150,7 +150,6 @@ export default function InboxPage() {
       ) : items.length === 0 ? (
         !error && <div className="flex flex-col items-center pb-16">
           <EmptyState icon={Inbox} message={T.empty} hint={T.subtitle} className="pb-0" />
-          <OpenChannels />
         </div>
       ) : (
         <ul className="space-y-2" data-testid="inbox-list">

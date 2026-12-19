@@ -693,10 +693,13 @@ func (e *Engine) timerWillRerun(jobID string) bool {
 		return false
 	}
 	job := e.timerScheduler.store.Get(jobID)
-	if job == nil || job.Fired {
+	if job == nil {
 		return false
 	}
-	return !job.ScheduledAt.Before(StartTime.Add(-missedJobGracePeriod))
+	if job.OwnerOnly && job.ReportID != "" {
+		return true
+	}
+	return !job.Fired && !job.ScheduledAt.Before(StartTime.Add(-missedJobGracePeriod))
 }
 
 // repliedBetween: the entry's own session got an assistant reply in [from, to)
@@ -843,6 +846,7 @@ func (e *Engine) retryFreshOnResumeError(p Platform, msg Message, errMsg string,
 // ---- relay sessions (#8: sessions a relay starts are closed on stop too) ----
 
 type relaySessionSet struct {
+	orders   nativeOrders
 	mu       sync.Mutex
 	list     []AgentSession
 	nextWork uint64

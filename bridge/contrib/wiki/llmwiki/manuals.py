@@ -22,7 +22,7 @@ dream() 跑完规则候选和今日反思后调 run()（ingest.py）；也能单
 - 好不好用：不另建打分。每份新手册在 wiki 索引页（INDEX）记一行，行即记忆论坛的一帖（ctxsvc.exp_id = 页 + 行
   指纹），搜到推送、用的人投票、低分沉底都走现成论坛；这一行以后不改，改了指纹就丢票。
 """
-import argparse, json, os, re, subprocess, sys, time
+import argparse, ast, json, os, re, shlex, shutil, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -69,7 +69,68 @@ MIN_STEPS = 2
 # 系统临时目录：重启就丢，里面的路径不能当可用环境或步骤写进手册（用户 11-02）；~/x/tmp 这类家目录下的不算
 TMP = re.compile(r"(?<![\w~.$/-])/(?:private/)?tmp(?:/|\b)")
 WARN = re.compile(r"重启(?:就|会)?丢|会丢|失效|找不到|别用|不要用|不要依赖|别依赖|不可靠|临时目录")
+# 不存在的命令/子命令只允许在「坑」里作为明确反例出现（与 TMP/WARN 同构）
+CMD_WARN = re.compile(
+    r"没有|无此|不存在|不是[^，。,.;；\n]*子?命令|非[^，。,.;；\n]*子?命令|"
+    r"不要用|别用|不要跑|别跑|别先|别试|不要试|白跑|白走|无效|不可用|不行|为空|"
+    r"已废|已废弃|已删|已停用|已下线|会报|报错|乱码|静默|只打印[^，。,.;；\n]*用法|不认|不支持|"
+    r"unknown|not found|no such|invalid|unrecognized|误用|反例|失败试错",
+    re.I,
+)
+REMOTE_LINE_RE = re.compile(r"\bVPS\b|远端|服务器上|容器内|\bssh\s+\S+|\bdocker\s+exec\b", re.I)
+NON_CMD_PATH_EXTS = (".ttc", ".ttf", ".otf", ".app", ".md", ".json", ".jsonl", ".toml", ".yml", ".yaml", ".txt", ".log", ".png", ".jpg", ".pdf", ".sqlite3", ".db", ".zstd")
+CMD_ERR_OUT = re.compile(
+    r"command not found|unknown\s+(?:top-level\s+)?(?:sub)?command|"
+    r"unrecognized\s+(?:arguments|subcommand|command)|invalid choice|"
+    r"no such file or directory|未知(?:顶层)?子?命令",
+    re.I,
+)
+USAGE_HEAD = re.compile(r"^\s*(?:usage|用法)\s*[:：]", re.I)
+HELP_FLAG = re.compile(r"(?:^|\s)(?:-h|--help|-help|help)(?:\s|$)")
 TIDY_TRIES = 2  # 合并校验不过，带上没过的原因再让模型改一次；还不过就留原文
+CMD_EXTRA_DIRS = [
+    HOME / ".bothouse/collaboration/runtime/lead",
+    HOME / ".bothouse/tools/bin",
+    HOME / ".local/bin",
+    Path("/Applications/Bothouse.app/Contents/MacOS"),
+    Path("/opt/homebrew/bin"),
+    Path("/usr/local/bin"),
+    Path("/usr/bin"),
+    Path("/bin"),
+    Path("/usr/sbin"),
+    Path("/sbin"),
+]
+SHELL_BUILTINS = {
+    "cd", "export", "unset", "set", "eval", "exec", "source", ".", "echo", "printf", "read", "test", "[", "[[",
+    "true", "false", "exit", "return", "break", "continue", "shift", "trap", "wait", "jobs", "fg", "bg", "kill",
+    "alias", "unalias", "type", "command", "builtin", "hash", "umask", "ulimit", "pwd", "pushd", "popd", "dirs",
+    "local", "declare", "typeset", "readonly", "let", "getopts", "times", "history", "fc", "disown", "shopt",
+    "setopt", "unsetopt", "autoload", "emulate", "print", "vared", "whence", "which", "nohup", "time", ":",
+    "for", "while", "until", "if", "then", "elif", "else", "fi", "do", "done", "case", "esac", "in", "function",
+    "select", "coproc",
+}
+SHELL_FENCES = {"", "sh", "bash", "zsh", "shell", "console"}
+SAFE_HELP_BINS = {"bothouse", "cc-connect"}
+SCRIPT_EXTS = (".py", ".sh", ".bash", ".zsh", ".mjs", ".js", ".ts", ".rb", ".pl", ".command")
+PROSE_CONTEXT_RE = re.compile(r"(?:注释|标出|字样|关键词|关键字|报错|错误|日志|匹配|字符串|标题|名称|标签|提示|前缀|后缀)")
+PROSE_FIRST_WORDS = {
+    "the", "a", "an", "to", "in", "on", "of", "for", "with", "no", "not", "is", "are", "was", "were", "be",
+    "as", "at", "by", "or", "and", "from", "into", "select", "insert", "update", "delete", "create", "drop",
+    "alter", "pragma", "import", "def", "class", "raise", "try", "except", "return", "yield", "async", "await",
+    "const", "let", "var", "error", "warning", "failed", "unknown", "provider", "default", "none", "null",
+    "auto", "true", "false", "run", "use", "see", "get", "post", "put", "patch",
+}
+SUBCMD_PLACEHOLDER = re.compile(r"^<(?:command|subcommand|cmd|action|子命令)>$", re.I)
+IDENT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+REDIR_RE = re.compile(r"^(?:\d*[<>]{1,2}|&>|2>&1|1>&2|>&2|<&|<>)(?:.*)?$")
+PROSE_SUBCMD_LIST_RE = re.compile(
+    r"(?:子命令|subcommands?)[^。\n；;]*?(?:有|为|包括|支持|是|：|:)\s*"
+    r"([a-z][a-z0-9_-]*(?:\s*[/、,，|]\s*[a-z][a-z0-9_-]*)+)",
+    re.I,
+)
+_EXE_SPEC_CACHE = {}
+_SUB1_HELP_CACHE = {}
 TOOL_KIND = {
     "bash": "Bash", "exec": "Bash", "exec_command": "Bash", "run_command": "Bash", "terminal": "Bash", "shell": "Bash",
     "glob": "Glob", "glob_tool": "Glob", "list_directory": "Glob", "find_files": "Glob",
@@ -130,19 +191,859 @@ def targets(tool, text):
     return norm
 
 
-def records(path, lo, hi):
-    """一个会话文件里 [lo, hi) 的工具调用：[(行号, 时间, tool, text)]。"""
+def _clear_cmd_cache():
+    _EXE_SPEC_CACHE.clear()
+    _SUB1_HELP_CACHE.clear()
+
+
+def _cmd_search_dirs():
+    override = os.environ.get("MANUALS_CMD_PATH")
+    if override is not None:
+        return [Path(p) for p in override.split(os.pathsep) if p]
+    seen, out = set(), []
+    for raw in os.environ.get("PATH", "").split(os.pathsep):
+        if raw and raw not in seen:
+            seen.add(raw)
+            out.append(Path(raw))
+    for d in CMD_EXTRA_DIRS:
+        s = str(d)
+        if s not in seen:
+            seen.add(s)
+            out.append(d)
+    return out
+
+
+def _resolve_cmd(token, doc_bins=None):
+    """解析命令 token：返回 Path（存在且可执行）、'MISSING'（不存在/不可执行）或 None（跳过检查：内建/占位/相对脚本）。"""
+    if not token or any(c in token for c in "<>{}*$?()…"):
+        return None
+    if re.fullmatch(r"/[a-z][a-z0-9_-]*", token):
+        return None  # 聊天斜杠命令（如 /model、/new），不是根目录可执行文件
+    if token.startswith(("/", "~")):
+        p = Path(os.path.expanduser(token))
+        if p.is_file() and (os.access(p, os.X_OK) or p.suffix.lower() in SCRIPT_EXTS):
+            return p
+        return "MISSING"
+    if "/" in token:
+        return None  # 相对路径脚本依赖工作目录，不判缺失
+    if token in SHELL_BUILTINS:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", token):
+        return None
+    for d in _cmd_search_dirs():
+        cand = d / token
+        try:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+        except OSError:
+            continue
+    if doc_bins and token in doc_bins:
+        return doc_bins[token]
+    if token.lower().endswith(SCRIPT_EXTS):
+        return None  # 仓库内脚本简称（如 gn_read.py / abl.sh），不在 PATH 不算误报
+    return "MISSING"
+
+
+def _run_help(argv):
+    try:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3)
+        return r.returncode, (r.stdout or "") + ("\n" + r.stderr if r.stderr else "")
+    except (OSError, subprocess.SubprocessError):
+        return None, ""
+
+
+def _parse_help_subcommands(prog_names, text):
+    """从 --help 文本通用解析闭集子命令；若首位置参数是开放占位符（如 <任务板编号>/<名字>/<message>）返回 None。"""
+    if not text:
+        return set()
+    progs = sorted({p.strip() for p in prog_names if p and p.strip()}, key=len, reverse=True)
+    prog_pat = "|".join(re.escape(p) for p in progs)
+    usage_re = re.compile(
+        rf"^\s*(?:(?:usage|用法)\s*[:：]\s*)?(?:#\s*)?(?:{prog_pat})(?:\s+(.*))?$",
+        re.I,
+    )
+    cmds = set()
+    open_arg1 = False
+    in_usage_block = False
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        stripped = line.strip()
+        if re.match(r"^(?:usage|用法)\s*[:：]\s*$", stripped, re.I):
+            in_usage_block = True
+            continue
+        if in_usage_block and not stripped:
+            in_usage_block = False
+            continue
+        m = usage_re.match(line)
+        if not m:
+            continue
+        rest = (m.group(1) or "").strip()
+        if not rest or rest.startswith("#"):
+            continue
+        # 剥掉首位置前的可选全局 flag（如 [-h]、[flags]、[options]、[--foo ...]）
+        while True:
+            fm = re.match(r"^(?:\[(?:flags|options|-[^\]]+)\]|--?[a-zA-Z0-9_-]+(?:\s+<[^>]+>)?)\s*", rest, re.I)
+            if not fm:
+                break
+            rest = rest[fm.end():].strip()
+        if not rest:
+            continue
+        # argparse {a,b,c}
+        bm = re.match(r"^\{([a-z0-9_,-]+)\}(?:\s|$)", rest)
+        if bm:
+            cmds |= {x for x in bm.group(1).split(",") if IDENT_RE.match(x)}
+            continue
+        # <a|b|c> 或 a|b|c 或 before | after
+        am = re.match(r"^<([a-z][a-z0-9_-]*(?:\|[a-z][a-z0-9_-]*)+)>", rest)
+        if am:
+            cmds |= set(am.group(1).split("|"))
+            continue
+        pm = re.match(r"^([a-z][a-z0-9_-]*(?:\s*\|\s*[a-z][a-z0-9_-]*)+)(?:\s|$)", rest)
+        if pm:
+            cmds |= {x.strip() for x in pm.group(1).split("|")}
+            continue
+        # 首位置是引号占位符或非子命令占位符（如 "<一句话>"、<任务板编号>、<名字>、<message>）
+        if re.match(r'^["\']?<[^>|]+>["\']?(?:\s|$)', rest):
+            tok = re.match(r'^["\']?(<[^>|]+>)["\']?', rest).group(1)
+            if not SUBCMD_PLACEHOLDER.match(tok):
+                open_arg1 = True
+            continue
+        # 具名子命令用法行（如 board list --all、th give --notes ...、bothouse channel create <name>）
+        lm = re.match(r"^([a-z][a-z0-9_-]*)(?=\s|$)", rest)
+        if lm:
+            w = lm.group(1)
+            after = rest[lm.end():]
+            # 过滤纯英文说明句（仅保留命令行用法或带明显列对齐/参数/注释的行）
+            if not after or re.match(r"^(?:\s{2,}|\s+(?:[-<\[#\"']|--|[A-Z_]{2,}))", after):
+                cmds.add(w)
+    # Commands: / Subcommands: 缩进列表块（只取该块第一层缩进，不把 4 格二级子命令混进一级）
+    in_block, block_indent = False, None
+    for raw in text.splitlines():
+        if re.match(r"^\s*(?:available\s+)?(?:sub)?commands\s*[:：]\s*$", raw, re.I):
+            in_block, block_indent = True, None
+            continue
+        if in_block:
+            if not raw.strip():
+                continue
+            indent = len(raw) - len(raw.lstrip(" "))
+            if indent == 0:
+                in_block, block_indent = False, None
+                continue
+            if block_indent is None:
+                block_indent = indent
+            if indent != block_indent:
+                continue
+            cm = re.match(r"^\s+([a-z][a-z0-9_-]*)(?:\s+(?:<[^>]+>|\[[^\]]+\]))*(?:\s+(.+))?$", raw)
+            if cm:
+                cmds.add(cm.group(1))
+                desc = cm.group(2) or ""
+                for al in re.findall(r"\balias(?:es)?:\s*([a-z0-9_,\s-]+)", desc, re.I):
+                    for a in re.split(r"[\s,]+", al.strip()):
+                        if IDENT_RE.match(a):
+                            cmds.add(a)
+    if open_arg1:
+        return None
+    return cmds
+
+
+def _follow_wrapper(exe_path, text):
+    """小型 shell 包装脚本（如 board -> ../gate/board.py）跟踪到实际脚本，不做任何执行。"""
+    if len(text) > 4096:
+        return None
+    m = re.search(r'\bexec\b[^\n]*?(?:"([^"\n]+\.(?:py|sh|zsh|bash))"|\'([^\'\n]+\.(?:py|sh|zsh|bash))\'|(\S+\.(?:py|sh|zsh|bash)))', text)
+    if not m:
+        return None
+    raw = m.group(1) or m.group(2) or m.group(3)
+    raw = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]+)\}", r"\1", raw)
+    raw = re.sub(r"\$\(\s*dirname\s+[\"']?\$0[\"']?\s*\)", str(exe_path.parent), raw)
+    raw = re.sub(r"\$\{?(?:d|DIR|dir|BASE|SCRIPT_DIR)\}?", str(exe_path.parent), raw)
+    cand = Path(os.path.expanduser(raw))
+    if not cand.is_absolute():
+        cand = exe_path.parent / cand
+    try:
+        cand = cand.resolve()
+        return cand if cand.is_file() else None
+    except OSError:
+        return None
+
+
+def _static_script_cmds(text):
+    """静态解析脚本里的闭集子命令（add_parser / CMDS 表 / cmd == 分发 / shell case），零副作用。"""
+    cmds = set()
+    for m in re.finditer(r"add_parser\(\s*['\"]([a-z][a-z0-9_-]*)['\"]([^)]*)\)", text):
+        cmds.add(m.group(1))
+        am = re.search(r"aliases\s*=\s*[\[\(]([^\]\)]+)[\]\)]", m.group(2))
+        if am:
+            cmds |= set(re.findall(r"['\"]([a-z][a-z0-9_-]*)['\"]", am.group(1)))
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        tree = None
+    if tree is not None:
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                if any(n in ("CMDS", "COMMANDS", "SUBCOMMANDS") for n in names):
+                    val = node.value
+                    items = val.keys if isinstance(val, ast.Dict) else (val.elts if isinstance(val, (ast.Set, ast.List, ast.Tuple)) else ())
+                    for it in items:
+                        if isinstance(it, ast.Constant) and isinstance(it.value, str) and IDENT_RE.match(it.value):
+                            cmds.add(it.value)
+        if re.search(r"\bcmd\s*=\s*(?:(?:sys\.)?argv\[1\]|args\[0\])", text):
+            eq_cmds = set(re.findall(r"\bcmd\s*==\s*['\"]([a-z][a-z0-9_-]*)['\"]", text))
+            for blk in re.findall(r"\bcmd\s+in\s*[\(\[\{]([^\)\]\}]+)[\)\]\}]", text):
+                eq_cmds |= set(re.findall(r"['\"]([a-z][a-z0-9_-]*)['\"]", blk))
+            if len(eq_cmds) >= 3:
+                cmds |= eq_cmds
+    if tree is None:
+        # shell 脚本 case "$1" / case "${1:-}" / case "$cmd"
+        for blk in re.findall(r"case\s+[\"']?\$\{?(?:1|cmd|subcmd|action)(?::-[^}]*)?\}?[\"']?\s+in\b(.*?)\besac\b", text, re.S):
+            if not re.search(r"^\s*\*\)", blk, re.M):
+                continue
+            branches = set()
+            for br in re.findall(r"^\s*([a-z][a-z0-9_|-]*)\)", blk, re.M):
+                branches |= {x for x in br.split("|") if IDENT_RE.match(x)}
+            if len(branches) >= 2:
+                cmds |= branches
+    return cmds
+
+
+def _inspect_exe(exe_path):
+    """发现可执行文件的子命令契约（带 mtime 缓存，绝不盲跑未知二进制或二级 --help）。"""
+    try:
+        resolved = exe_path.resolve()
+        mtime = resolved.stat().st_mtime_ns
+    except OSError:
+        return {"kind": "open"}
+    key = (str(resolved), mtime)
+    if key in _EXE_SPEC_CACHE:
+        return _EXE_SPEC_CACHE[key]
+
+    spec = {"kind": "open"}
+    name = exe_path.name
+    is_bothouse_bin = name in SAFE_HELP_BINS or name.startswith("cc-connect-")
+    try:
+        head = resolved.read_bytes()[:4]
+    except OSError:
+        head = b""
+    if head.startswith(b"#!"):
+        try:
+            text = resolved.read_text(errors="ignore")[:524288]
+        except OSError:
+            text = ""
+        target = _follow_wrapper(exe_path, text)
+        target_text = target.read_text(errors="ignore")[:524288] if target else text
+        static_cmds = _static_script_cmds(target_text)
+        can_help = bool(
+            re.search(r"--help|-h\b|ArgumentParser|USAGE|usage|用法|CMDS\b", target_text)
+            or is_bothouse_bin
+        )
+        help_cmds = set()
+        help_out = ""
+        if can_help:
+            _, help_out = _run_help([str(exe_path), "--help"])
+            parsed = _parse_help_subcommands({name, resolved.stem}, help_out)
+            if parsed is None and not static_cmds:
+                spec = {"kind": "open"}
+                _EXE_SPEC_CACHE[key] = spec
+                return spec
+            if parsed:
+                help_cmds = parsed
+        all_cmds = static_cmds | help_cmds
+        if is_bothouse_bin or (all_cmds and re.search(r"<command>|unknown\s+top-level\s+command", help_out + "\n" + target_text, re.I)):
+            spec = {"kind": "multilevel", "cmds": all_cmds, "root_help": help_out}
+        elif all_cmds:
+            spec = {"kind": "closed", "cmds": all_cmds}
+    elif is_bothouse_bin or os.environ.get("MANUALS_CMD_PATH") is not None:
+        _, help_out = _run_help([str(exe_path), "--help"])
+        parsed = _parse_help_subcommands({name, "bothouse", "cc-connect"}, help_out)
+        if parsed is not None and (parsed or is_bothouse_bin):
+            spec = {"kind": "multilevel", "cmds": parsed, "root_help": help_out}
+
+    _EXE_SPEC_CACHE[key] = spec
+    return spec
+
+
+def _probe_sub1_help(exe_path, sub1):
+    try:
+        resolved = exe_path.resolve()
+        mtime = resolved.stat().st_mtime_ns
+    except OSError:
+        return None, ""
+    key = (str(resolved), mtime, sub1)
+    if key not in _SUB1_HELP_CACHE:
+        _SUB1_HELP_CACHE[key] = _run_help([str(exe_path), sub1, "--help"])
+    return _SUB1_HELP_CACHE[key]
+
+
+def _positional_args(args):
+    """提取命令参数里的前两个位置子命令候选（跳过常见全局 flag，如 --config <path>）。"""
+    out, i = [], 0
+    val_flags = {"--config", "-c", "--data-dir", "--project", "-p", "--session-key", "-s"}
+    while i < len(args) and len(out) < 2:
+        a = args[i]
+        if a == "--":
+            break
+        if a in val_flags:
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def _check_subcommand(exe_path, exe_name, args):
+    pos = _positional_args(args)
+    if not pos:
+        return None
+    sub1 = pos[0]
+    if not IDENT_RE.match(sub1):
+        return None
+    spec = _inspect_exe(exe_path)
+    kind = spec["kind"]
+    if kind == "open":
+        return None
+    if kind == "closed":
+        if sub1 not in spec["cmds"]:
+            return f"{exe_name} 无子命令 {sub1}"
+        return None
+    # multilevel（如 bothouse）：先核一级，再仅解析一级 --help 文本核二级（绝不跑二级 --help）
+    sub1_help = None
+    if sub1 not in spec["cmds"]:
+        rc, out = _probe_sub1_help(exe_path, sub1)
+        if rc is None:
+            return None
+        root_first = (spec.get("root_help") or "").strip().splitlines()[:2]
+        repeats_root = bool(rc and root_first and all(l in out for l in root_first))
+        if CMD_ERR_OUT.search(out) or repeats_root:
+            return f"{exe_name} 无子命令 {sub1}"
+        sub1_help = out
+    if len(pos) < 2:
+        return None
+    sub2 = pos[1]
+    if not IDENT_RE.match(sub2):
+        return None
+    if sub1_help is None:
+        _, sub1_help = _probe_sub1_help(exe_path, sub1)
+    level2 = _parse_help_subcommands({f"{exe_name} {sub1}", f"bothouse {sub1}", sub1}, sub1_help)
+    if level2 and sub2 not in level2:
+        return f"{exe_name} {sub1} 无子命令 {sub2}"
+    return None
+
+
+def _strip_heredocs(text):
+    """去掉 shell heredoc 正文和结束标记（如 <<'PY' ... PY / <<EOF ... EOF），避免把脚本正文当命令。"""
+    lines, out, end_tag = text.splitlines(), [], None
+    for l in lines:
+        if end_tag is not None:
+            if l.strip() == end_tag:
+                end_tag = None
+            continue
+        m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", l)
+        if m:
+            end_tag = m.group(1)
+            l = l[:m.start()]
+        out.append(l)
+    return "\n".join(out)
+
+
+def _split_shell_segments(text):
+    """按 ; / && / || / | / 换行 切分 shell 命令，保留引号和 2>&1 等重定向里的符号。"""
+    text = _strip_heredocs(text)
+    text = re.sub(r"\\\n\s*", " ", text)
+    segs, buf = [], []
+    in_s = in_d = esc = False
+    depth = 0
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if esc:
+            buf.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and not in_s:
+            buf.append(ch)
+            esc = True
+            i += 1
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_s:
+            in_d = not in_d
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_s and not in_d:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif depth == 0:
+                if ch in ";\n":
+                    segs.append("".join(buf))
+                    buf = []
+                    i += 1
+                    continue
+                if ch == "|":
+                    segs.append("".join(buf))
+                    buf = []
+                    i += 2 if i + 1 < n and text[i + 1] == "|" else 1
+                    continue
+                if ch == "&":
+                    prev = text[i - 1] if i > 0 else ""
+                    nxt = text[i + 1] if i + 1 < n else ""
+                    if prev not in "<>" and nxt != ">":
+                        segs.append("".join(buf))
+                        buf = []
+                        i += 2 if nxt == "&" else 1
+                        continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        segs.append("".join(buf))
+    return segs
+
+
+def _extract_cmd_substs(seg):
+    """抽离未在单引号内的 $(...) 命令替换与 $((...)) 算术展开，避免 shlex 拆碎 VAR=$(...)。"""
+    outer, subs = [], []
+    in_s = in_d = esc = False
+    i, n = 0, len(seg)
+    while i < n:
+        ch = seg[i]
+        if esc:
+            outer.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and not in_s:
+            outer.append(ch)
+            esc = True
+            i += 1
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+            outer.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_s:
+            in_d = not in_d
+            outer.append(ch)
+            i += 1
+            continue
+        if not in_s and ch == "$" and i + 1 < n and seg[i + 1] == "(":
+            is_arith = i + 2 < n and seg[i + 2] == "("
+            start = i + (3 if is_arith else 2)
+            j = start
+            depth = 1
+            s2 = d2 = e2 = False
+            while j < n and depth > 0:
+                c = seg[j]
+                if e2:
+                    e2 = False
+                elif c == "\\" and not s2:
+                    e2 = True
+                elif c == "'" and not d2:
+                    s2 = not s2
+                elif c == '"' and not s2:
+                    d2 = not d2
+                elif not s2 and not d2:
+                    if is_arith and c == ")" and j + 1 < n and seg[j + 1] == ")" and depth == 1:
+                        depth = 0
+                        j += 2
+                        break
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                if is_arith:
+                    outer.append("0")
+                else:
+                    outer.append("__SUB__")
+                    subs.append(seg[start:j - 1])
+                i = j
+            else:
+                outer.append("__SUB__")
+                break
+            continue
+        outer.append(ch)
+        i += 1
+    return "".join(outer), subs
+
+
+def _tokenize_shell(seg):
+    seg = seg.strip()
+    if not seg or seg.startswith("#"):
+        return []
+    seg = re.sub(r"^[$%]\s+", "", seg)
+    try:
+        return shlex.split(seg, comments=True)
+    except ValueError:
+        return [t for t in seg.split() if not t.startswith("#")]
+
+
+def _iter_shell_cmds(text):
+    """从 shell 片段提取 (exe_token, arg_tokens) 序列（去环境变量前缀、重定向、包装器，递归展开 sh -c 与 $(...)）。"""
+    for seg in _split_shell_segments(text):
+        outer, subs = _extract_cmd_substs(seg)
+        for sub in subs:
+            yield from _iter_shell_cmds(sub)
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\(", outer.strip()):
+            continue
+        toks = _tokenize_shell(outer)
+        if not toks:
+            continue
+        # 跳过 for/while/case 等控制头
+        while toks and toks[0] in ("if", "then", "elif", "else", "do", "!", "{", "("):
+            toks.pop(0)
+        if not toks or toks[0] in ("for", "while", "until", "case", "fi", "done", "esac", "}", ")"):
+            continue
+        # 去前导环境变量赋值 FOO=1 BAR=2
+        while toks and ENV_ASSIGN_RE.match(toks[0]):
+            toks.pop(0)
+        if not toks:
+            continue
+        # 去重定向及其后跟的文件名
+        clean, skip_next = [], False
+        for t in toks:
+            if skip_next:
+                skip_next = False
+                continue
+            if REDIR_RE.match(t):
+                if re.fullmatch(r"\d*[<>]{1,2}|&>", t):
+                    skip_next = True
+                continue
+            clean.append(t)
+        if not clean:
+            continue
+        # 剥透明包装器（env / timeout / nohup / exec / time / sudo / nice / caffeinate / command）
+        while clean:
+            head = Path(clean[0]).name
+            if head == "env":
+                clean.pop(0)
+                while clean and (clean[0].startswith("-") or ENV_ASSIGN_RE.match(clean[0])):
+                    f = clean.pop(0)
+                    if f in ("-u", "-C", "-S") and clean:
+                        clean.pop(0)
+            elif head in ("nohup", "time", "exec"):
+                clean.pop(0)
+            elif head == "command":
+                if len(clean) > 1 and clean[1] in ("-v", "-V"):
+                    clean = []
+                    break
+                clean.pop(0)
+                if clean and clean[0] == "-p":
+                    clean.pop(0)
+            elif head in ("sudo", "nice", "caffeinate"):
+                clean.pop(0)
+                while clean and clean[0].startswith("-"):
+                    f = clean.pop(0)
+                    if f in ("-u", "-n", "-t", "-w") and clean:
+                        clean.pop(0)
+            elif head == "timeout":
+                clean.pop(0)
+                while clean and clean[0].startswith("-"):
+                    f = clean.pop(0)
+                    if f in ("-k", "-s", "--signal", "--kill-after") and clean:
+                        clean.pop(0)
+                if clean:
+                    clean.pop(0)  # 时长参数
+            else:
+                break
+        if not clean:
+            continue
+        exe, args = clean[0], clean[1:]
+        base = Path(exe).name
+        if base in ("sh", "bash", "zsh"):
+            # shell -c 包装只核里面的命令，不看跑检查的机器上装没装这个 shell
+            inner = next((args[i + 1] for i, a in enumerate(args)
+                          if re.fullmatch(r"-[a-z]*c", a) and i + 1 < len(args)), None)
+            if inner is not None:
+                yield from _iter_shell_cmds(inner)
+                continue
+        yield exe, args
+        if base in SAFE_HELP_BINS or base.startswith("cc-connect-"):
+            if len(args) >= 3 and args[0] == "secret" and args[1] == "run" and "--" in args:
+                idx = args.index("--")
+                rest = " ".join(shlex.quote(x) for x in args[idx + 1:])
+                if rest:
+                    yield from _iter_shell_cmds(rest)
+
+
+def invalid_shell_commands(cmd_text, strict_bare=True, doc_bins=None):
+    """检查一段 shell 命令里是否存在找不到的可执行文件或非法子命令，返回原因列表。"""
+    bad = []
+    for exe, args in _iter_shell_cmds(cmd_text):
+        res = _resolve_cmd(exe, doc_bins=doc_bins)
+        if res == "MISSING":
+            if strict_bare or exe.startswith(("/", "~")):
+                msg = f"命令不存在：{exe}"
+                if msg not in bad:
+                    bad.append(msg)
+        elif isinstance(res, Path):
+            err = _check_subcommand(res, Path(exe).name, args)
+            if err and err not in bad:
+                bad.append(err)
+    return bad
+
+
+def _is_path_with_spaces(s):
+    if not s.startswith(("/", "~")):
+        return False
+    if s.startswith(("~/Library/", "/System/Library/", "/Library/")) or s.lower().endswith(NON_CMD_PATH_EXTS):
+        return True
+    try:
+        if Path(os.path.expanduser(s)).exists():
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _inline_cmd_mode(span, line, start, end, doc_bins=None):
+    """判断正文行内反引号是否像 CLI 命令：返回 'strict'（查命令+子命令）、'subcmd_only'（只查已解析工具的子命令）或 None。"""
+    s = span.strip()
+    if not s or "\n" in s or len(s) > 240:
+        return None
+    if s[0] in "-#<{\"'$*([":
+        return None
+    if re.match(r"^(?:https?://|[A-Za-z0-9_.-]+\s+=\s+)", s):
+        return None
+    if _is_path_with_spaces(s):
+        return None
+    # 行内紧邻「注释/字样/报错」等元语境（如「以 `bothouse fork` 注释标出」）不当作可执行命令
+    ctx = line[max(0, start - 8):min(len(line), end + 10)]
+    if PROSE_CONTEXT_RE.search(ctx):
+        return None
+    toks = _tokenize_shell(s)
+    if not toks:
+        return None
+    # 单个裸词或单条文件路径（无参数）在行内通常是名词/文件名/路径，路径由 dead_paths 管
+    if len(toks) < 2:
+        return None
+    # 跳过形如 `a = b`、`foo: bar` 的配置/JSON/日志片段
+    if len(toks) >= 2 and toks[1] in ("=", "==", "!=", "->", "=>", ":"):
+        return None
+    first = toks[0]
+    remote = bool(REMOTE_LINE_RE.search(line))
+    if ENV_ASSIGN_RE.match(first):
+        return "subcmd_only" if remote else "strict"
+    if re.fullmatch(r"/[a-z][a-z0-9_-]*", first):
+        return None
+    if first.startswith(("/", "~")):
+        return "strict"
+    if "/" in first:
+        return "subcmd_only"
+    if not re.fullmatch(r"[a-z][a-z0-9_.+-]*", first):
+        return None
+    if _resolve_cmd(first, doc_bins=doc_bins) not in ("MISSING", None):
+        return "subcmd_only" if remote else "strict"
+    if remote or first in PROSE_FIRST_WORDS:
+        return None
+    # 行内不在 PATH 的词：要求命令名本身带 -/_ 或含 CLI flag / 管道链，避免把英文报错句或脚本子命令说明误判成缺失命令
+    has_cli_shape = bool(
+        ("-" in first or "_" in first)
+        or re.search(r"(?:^|\s)--?[a-zA-Z0-9]|(?:\|\||&&|[|;>])", s)
+    )
+    return "strict" if has_cli_shape else None
+
+
+def _doc_known_bins(body):
+    """文档正文里已给出完整路径且真实存在的可执行文件：{basename: Path}（如 ~/paper-trade/judge/bgjudge -> bgjudge）。"""
+    out = {}
+    for m in re.finditer(r"(?<![\w/.~])((?:~|/)[\w./-]+)", body):
+        raw = m.group(1).rstrip(".,;:)）」』、`'\"").strip()
+        if not raw or any(c in raw for c in "<>{}*") or re.fullmatch(r"/[a-z][a-z0-9_-]*", raw):
+            continue
+        p = Path(os.path.expanduser(raw))
+        try:
+            if p.is_file() and os.access(p, os.X_OK):
+                out.setdefault(p.name, p)
+        except OSError:
+            continue
+    return out
+
+
+def _filter_untagged_fence(lines):
+    """未标语言的 ``` 代码块里跳过明显是 TOML/JSON/YAML/赋值配置的行，避免把配置键当 shell 命令。"""
     out = []
+    for l in lines:
+        st = l.strip()
+        if not st or st.startswith(("#", "[", "{", "}", "]", "\"", "'")):
+            continue
+        if re.match(r"^[A-Za-z0-9_.-]+\s*=\s*", st):
+            continue
+        if re.match(r"^[A-Za-z0-9_.-]+\s*:\s+", st):
+            continue
+        out.append(l)
+    return out
+
+
+def _clause_warns(line, start, end):
+    """反引号所在分句（按 ； / ; / 。 切）是否含 CMD_WARN 警示词。"""
+    lo = max((line.rfind(sep, 0, start) for sep in ("。", "；", ";")), default=-1) + 1
+    hi_cands = [p for sep in ("。", "；", ";") if (p := line.find(sep, end)) != -1]
+    hi = min(hi_cands) if hi_cands else len(line)
+    return bool(CMD_WARN.search(line[lo:hi]))
+
+
+def _prose_subcmd_issues(line, in_pit, doc_bins=None):
+    """检查正文里「`board` …（子命令同样有 update / show / done / list）」这类具名工具的子命令列举。"""
+    out = []
+    for m in PROSE_SUBCMD_LIST_RE.finditer(line):
+        if in_pit and _clause_warns(line, m.start(), m.end()):
+            continue
+        prefix = line[:m.start()]
+        tool_hits = re.findall(r"`([A-Za-z0-9_./~-]+)`", prefix)
+        if not tool_hits:
+            bare = re.findall(r"\b([a-z][a-z0-9_-]{1,24})\b", prefix)
+            tool_hits = bare[-1:] if bare else []
+        if not tool_hits:
+            continue
+        tool = tool_hits[-1]
+        res = _resolve_cmd(tool, doc_bins=doc_bins)
+        if not isinstance(res, Path):
+            continue
+        exe_name = Path(tool).name
+        for sub in re.split(r"\s*[/、,，|]\s*", m.group(1).strip()):
+            err = _check_subcommand(res, exe_name, [sub])
+            if err:
+                out.append(f"{err}（{line.strip()[:60]}）")
+    return out
+
+
+def bad_cmds(body):
+    """正面章节里出现的不存在命令/子命令，或「坑」里未写明别用/不存在的非法命令。"""
+    body = DEAD_MARK.sub("", body.lstrip("\n"), count=1)
+    doc_bins = _doc_known_bins(body)
+    issues = []
+    for title, lines in sections(body):
+        if "出处" in title:
+            continue
+        in_pit = "坑" in title
+        in_fence, fence_lang, fence_buf, fence_warn, fence_remote = False, "", [], False, False
+        last_prose = ""
+        for raw in lines:
+            st = raw.strip()
+            fm = re.match(r"^```([A-Za-z0-9_+-]*)", st)
+            if fm:
+                if not in_fence:
+                    in_fence = True
+                    fence_lang = fm.group(1).lower()
+                    fence_buf = []
+                    fence_warn = in_pit and bool(CMD_WARN.search(last_prose))
+                    fence_remote = bool(REMOTE_LINE_RE.search(last_prose))
+                else:
+                    if fence_lang in SHELL_FENCES and fence_buf:
+                        check_lines = _filter_untagged_fence(fence_buf) if fence_lang == "" else fence_buf
+                        block = "\n".join(check_lines)
+                        block_warn = fence_warn or (in_pit and bool(CMD_WARN.search(block)))
+                        if block and not block_warn:
+                            for err in invalid_shell_commands(block, strict_bare=(not fence_remote), doc_bins=doc_bins):
+                                if err not in issues:
+                                    issues.append(err)
+                    in_fence, fence_lang, fence_buf = False, "", []
+                continue
+            if in_fence:
+                fence_buf.append(raw)
+                continue
+            if st:
+                last_prose = st
+            for m in re.finditer(r"`([^`\n]+)`", raw):
+                span = m.group(1)
+                mode = _inline_cmd_mode(span, raw, m.start(), m.end(), doc_bins=doc_bins)
+                if not mode:
+                    continue
+                if in_pit and _clause_warns(raw, m.start(), m.end()):
+                    continue
+                for err in invalid_shell_commands(span, strict_bare=(mode == "strict"), doc_bins=doc_bins):
+                    item = f"{err}（`{span.strip()[:50]}`）"
+                    if item not in issues:
+                        issues.append(item)
+            for item in _prose_subcmd_issues(raw, in_pit, doc_bins=doc_bins):
+                if item not in issues:
+                    issues.append(item)
+    return issues
+
+
+def _tool_result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(x.get("text") or "") for x in content if isinstance(x, dict))
+    return ""
+
+
+def _result_failure(cmd_text, is_error, output):
+    out = (output or "").strip()
+    if is_error:
+        first = next((l.strip() for l in out.splitlines() if l.strip()), "")
+        return f"执行报错：{first[:60]}" if first else "执行报错"
+    if not out:
+        return ""
+    if CMD_ERR_OUT.search(out):
+        first = next((l.strip() for l in out.splitlines() if CMD_ERR_OUT.search(l)), out.splitlines()[0].strip())
+        return f"命令错误：{first[:60]}"
+    if USAGE_HEAD.search(out) and not HELP_FLAG.search(cmd_text or ""):
+        return "只打印总用法（参数/子命令可能无效）"
+    return ""
+
+
+def _call_failure(call):
+    """一条工具调用是否属于失败试错（tool_result 报错/用法输出，或命令/子命令不存在）。"""
+    err = call[4] if len(call) > 4 else ""
+    if err:
+        return err
+    tool, text = call[2], call[3]
+    if TOOL_KIND.get((tool or "").lower(), tool) == "Bash":
+        bad = invalid_shell_commands(text, strict_bare=True)
+        if bad:
+            return "；".join(bad[:2])
+    return ""
+
+
+def records(path, lo, hi):
+    """一个会话文件里 [lo, hi) 的工具调用：[(行号, 时间, tool, text, err)]。"""
+    out = []
+    by_id = {}  # Claude tool_use_id -> index in out
     with open(path, errors="ignore") as f:
         for n, line in enumerate(f, 1):
-            if '"tool"' not in line and '"tool_use"' not in line:
+            if '"tool"' not in line and '"tool_use"' not in line and '"tool_result"' not in line:
                 continue
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
+            if d.get("type") == "user":
+                content = (d.get("message") or {}).get("content", [])
+                if isinstance(content, list):
+                    for item in content:
+                        if not isinstance(item, dict) or item.get("type") != "tool_result":
+                            continue
+                        idx = by_id.get(item.get("tool_use_id"))
+                        if idx is None:
+                            continue
+                        rn, rt, rtool, rtext, rerr = out[idx]
+                        if not rerr:
+                            fail = _result_failure(rtext, bool(item.get("is_error")), _tool_result_text(item.get("content")))
+                            if fail:
+                                out[idx] = (rn, rt, rtool, rtext, fail)
+                continue
             if d.get("kind") == "tool":
-                ts, calls = d.get("ts"), [(d.get("tool") or "", d.get("text") or "")]
+                ts = d.get("ts")
+                text = d.get("text") or ""
+                is_err = bool(d.get("is_error")) or (isinstance(d.get("exit_code"), int) and d["exit_code"] != 0)
+                fail = _result_failure(text, is_err, d.get("output") or d.get("error") or "")
+                calls = [(None, d.get("tool") or "", text, fail)]
             elif d.get("type") == "assistant":
                 ts = d.get("timestamp")
                 calls = []
@@ -150,7 +1051,7 @@ def records(path, lo, hi):
                     if isinstance(item, dict) and item.get("type") == "tool_use":
                         args = item.get("input") or {}
                         text = args.get("command") or args.get("file_path") or args.get("path") or args.get("url") or json.dumps(args, ensure_ascii=False)
-                        calls.append((item.get("name") or "tool", str(text)))
+                        calls.append((item.get("id"), item.get("name") or "tool", str(text), ""))
             else:
                 continue
             if not ts:
@@ -160,14 +1061,18 @@ def records(path, lo, hi):
             except (TypeError, ValueError):
                 continue
             if lo <= t < hi:
-                out.extend((n, t, tool, text) for tool, text in calls)
+                for tid, tool, text, fail in calls:
+                    if tid:
+                        by_id[tid] = len(out)
+                    out.append((n, t, tool, text, fail))
     return out
 
 
 def episodes(calls):
-    """连着在找东西的那几段（MIN_STEPS 步以上），每段带上找到以后第一步用上它的（段后第一条提到所找对象、自己不是在找的命令）。"""
+    """连着在找东西的那几段（MIN_STEPS 步以上），每段带上找到以后第一步用上它的（跳过失败试错与无效命令）。"""
     runs, cur = [], []
-    for i, (_, _, tool, text) in enumerate(calls):
+    for i, c in enumerate(calls):
+        tool, text = c[2], c[3]
         if is_search(tool, text):
             cur.append(i)
         else:
@@ -188,6 +1093,8 @@ def episodes(calls):
             if is_search(c[2], c[3]):
                 break
             if any(x in c[3].lower() for x in tg):
+                if _call_failure(c):
+                    continue
                 got = [c]
                 break
         out.append({"targets": tg, "calls": [calls[i] for i in idx] + got, "line": calls[idx[0]][0], "t": calls[idx[0]][1]})
@@ -255,7 +1162,11 @@ def evidence(g, room):
     for sid, eps in g["sessions"].items():
         for p, e in eps:
             lines = [f"=== 会话 {p}（第 {e['line']} 行起，{time.strftime('%m-%d %H:%M', time.localtime(e['t']))}）"]
-            lines += [f"[{n}] {tool}: {text[:sessionlog.TOOL_CHARS]}" for n, _, tool, text in e["calls"]]
+            for c in e["calls"]:
+                n, _, tool, text = c[:4]
+                fail = _call_failure(c)
+                tag = f" [失败试错，勿写进正面步骤：{fail}]" if fail else ""
+                lines.append(f"[{n}] {tool}{tag}: {text[:sessionlog.TOOL_CHARS]}")
             s = "\n".join(lines)
             if used + len(s) > room:
                 return "\n\n".join(parts)
@@ -276,6 +1187,7 @@ append 只能填上面「已有手册」里的 name，或本次回答里你另�
 下面「已记的现状」是人工维护的代码地图：手册里的路径、命令、版本一律以它为准，会话里和它冲突的旧做法写进「坑」（标明已被统一掉）；地图已经把这件事写全的，skip 写「代码地图已覆盖」。
 正文照人工范本的写法：开头一句直接给答案（一个命令或一处路径）；「## 起步」写最短能用的步骤，路径、命令写全；「## 坑」写这几段里踩过的（找错的地方、没用的路径）；「## 出处」每条一行 会话文件:行。只写这几段里真出现过的路径和命令，不编。
 系统临时目录（/tmp、/private/tmp）里的东西重启就丢：不要写进开头一句和「起步」，也不要当成现成可用的环境；值得提醒的只在「坑」里写一句「X 在临时目录，重启会丢，别用」。
+会话里标了「失败试错」或实际不存在的命令/子命令，绝对不要写进开头一句和「起步」；值得提醒的只写进「坑」并写明没有该命令/不要用。
 
 已记的现状（代码地图）：
 {maps}
@@ -293,7 +1205,34 @@ def ask(prompt):
     return ingest.profile_ask(prompt)
 
 
-def write_new(ans, day, g):
+def check_draft(body):
+    """新建手册落盘前的程序校验原因列表（空 = 通过）。"""
+    why = []
+    bt = bad_tmp(body)
+    if bt:
+        why.append("临时目录路径写在坑以外或没说别用：" + " / ".join(x[:80] for x in bt[:3]))
+    bc = bad_cmds(body)
+    if bc:
+        why.append("正面步骤含不存在的命令或子命令：" + " / ".join(x[:80] for x in bc[:3]))
+    return why
+
+
+DRAFT_FIX_PROMPT = """下面是一份刚起草的操作手册（skill）正文，但没有通过程序校验。请按错误原因修正，只回 JSON {{"body": "修正后的 markdown 正文"}}，不要别的字。
+
+未通过原因：
+{why}
+
+要求：
+- 开头一句和「## 起步」里只能保留真实存在的命令、子命令和非临时目录路径。
+- 不存在或试错失败的命令、以及临时目录路径，如需提醒只能放进「## 坑」并写明「没有该命令/不要用/重启会丢」。
+- 不要写 frontmatter（--- 那段我会原样放回）。
+
+原正文：
+{body}
+"""
+
+
+def write_new(ans, day, g, ask_fn=None):
     name = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "", ans["name"].lower().replace("_", "-"))).strip("-")
     if not name:
         raise ValueError("empty name")
@@ -306,8 +1245,17 @@ def write_new(ans, day, g):
         d = SKILLS / name / "SKILL.md"
         if d.exists():
             raise ValueError(f"{name} exists")
+    body = (ans.get("body") or "").strip()
+    why = check_draft(body)
+    if why and ask_fn is not None:
+        fixed = (ask_fn(DRAFT_FIX_PROMPT.format(why="；".join(why), body=body)) or {}).get("body") or ""
+        if fixed.strip():
+            body = fixed.strip()
+            why = check_draft(body)
+    if why:
+        raise ValueError("draft validation failed: " + "；".join(why))
     desc = " ".join(ans["description"].split())
-    content = f"---\nname: {name}\ndescription: {desc}\n---\n" + ans["body"].strip() + \
+    content = f"---\nname: {name}\ndescription: {desc}\n---\n" + body + \
         f"\n\n<!-- 夜里自动起草 {day}（llmwiki manuals），找的对象：{', '.join(sorted(g['targets']))} -->\n"
     if PENDING:
         d.write_text(content)
@@ -325,10 +1273,17 @@ def write_append(ans, day, have):
     if name not in have:
         raise ValueError(f"no manual {name}")
     f = have[name][1].resolve()
-    # 临时目录里的路径只留「别用」那种提醒（收尾合并时归进坑），当成可用路径写的整行不要
-    add = "\n".join(l for l in ans["add"].strip().splitlines() if not TMP.search(l) or WARN.search(l)).strip()
+    # 临时目录路径与不存在的命令只留「别用/不存在」那种提醒（收尾合并时归进坑），当成可用步骤写的整行不要
+    kept = []
+    for l in ans["add"].strip().splitlines():
+        if TMP.search(l) and not WARN.search(l):
+            continue
+        if bad_cmds("## 坑\n" + l):
+            continue
+        kept.append(l)
+    add = "\n".join(kept).strip()
     if not add:
-        raise ValueError("append only had temp-dir paths")
+        raise ValueError("append only had invalid temp-dir or command lines")
     text = f.read_text()
     if PENDING:
         PENDING.mkdir(parents=True, exist_ok=True)
@@ -375,7 +1330,7 @@ def bad_tmp(body):
 
 def needs_tidy(text):
     _, body, _ = split_doc(text)
-    return bool(re.search(r"^## 补充", body, re.M)) or bool(bad_tmp(body))
+    return bool(re.search(r"^## 补充", body, re.M)) or bool(bad_tmp(body)) or bool(bad_cmds(body))
 
 
 def check_tidy(old, new_body):
@@ -396,6 +1351,9 @@ def check_tidy(old, new_body):
     bt = bad_tmp(new_body)
     if bt:
         why.append("临时目录路径写在坑以外或没说别用：" + " / ".join(x[:80] for x in bt[:3]))
+    bc = bad_cmds(new_body)
+    if bc:
+        why.append("正面步骤含不存在的命令或子命令：" + " / ".join(x[:80] for x in bc[:3]))
     if len(new_body) > len(ob):
         why.append(f"比原文长（{len(new_body)} > {len(ob)} 字）")
     return why
@@ -407,6 +1365,7 @@ TIDY_PROMPT = """下面是一份给 AI 编码助手看的操作手册（skill）
 - 结构只有四块：开头一句直接给答案（一个命令或一处路径）；「## 起步」最短能用的步骤，路径、命令写全；「## 坑」踩过的、别再试的；「## 出处」。不要再有「## 补充」节，也不要写 frontmatter（--- 那段我会原样放回）。
 - 补充里的新东西归进起步或坑；重复的合成一条；前后矛盾的以写得更新、更具体的为准。
 - 系统临时目录（/tmp、/private/tmp）里的路径重启就丢：不能出现在开头一句和「起步」，不能当成现成可用的；值得提醒的只在「坑」里写成一句「X 在临时目录，重启会丢，别用」。起步里要写证据或日志文件的，换成不在临时目录的位置（如 ~/.bothouse/roles/<role>/notes/runs/）。
+- 开头一句和「起步」里只能保留真实存在的命令和子命令；不存在或试错失败的命令只能留在「坑」里并写明没有该命令/不要用，不得写进正面步骤。
 - 原文里出现的每个会话 id（文件名里 8 位十六进制开头的那串）都要留在「出处」里，一条出处一行「会话 id 前 8 位或文件名:行」，同一会话的几行可以并成一行。
 - 只用原文里有的路径和命令，不编新的。整理后要比原文短。
 {retry}
@@ -785,7 +1744,7 @@ TOOL_PROMPT = """你在给一组 AI 助手（不同 CLI 的聊天角色）维护
 - 不需要（定时任务、钩子、别的程序内部调用的、测试或一次性脚本、已废弃；通用的语言运行时、包管理器、系统命令如 go、python3、uv、pnpm、ffprobe，助手本来就会用）：{{"id": 组号, "skip": "一句理由"}}
 - 需要：{{"id": 组号, "name": "小写英文短横线名", "description": "一句话：做什么 + 什么时候用，带 2~5 个用户会说的关键词（例如链接长什么样），不超过 60 个字", "body": "markdown 正文"}}
 
-正文照人工范本：开头一句直接给命令（程序完整路径）；「## 起步」最短能用的步骤；「## 坑」写 wiki 里记的坑；「## 出处」每条一行 wiki 页:行。只写下面原文里出现过的路径、参数和事实，不编。不写密钥、cookie 的值。
+正文照人工范本：开头一句直接给命令（程序完整路径）；「## 起步」最短能用的步骤；「## 坑」写 wiki 里记的坑；「## 出处」每条一行 wiki 页:行。只写下面原文里出现过的路径、参数和事实，不编。不存在的命令或子命令不要写进开头一句和「起步」。不写密钥、cookie 的值。
 
 已有手册（name：description）：
 {existing}
@@ -827,7 +1786,7 @@ def tools_pass(have, day, seen, deadline=None, ask_fn=None):
                 if "skip" in ans:
                     done.append(("skip", f"tool {k} — {ans['skip']}"))
                 else:
-                    name, desc, path = write_new(ans, day, {"targets": {k}})
+                    name, desc, path = write_new(ans, day, {"targets": {k}}, ask_fn=ask_fn or ask)
                     have[name] = (desc, path)
                     rows.append((name, desc, path))
                     done.append(("new", f"{name} ← tool {k}"))
@@ -902,7 +1861,7 @@ def run(since=None, until=None, dry=False, deadline=None, ask_fn=None, transcrip
                 elif "append" in ans:
                     done.append(("append", f"{write_append(ans, day, have)} ← {k}"))
                 else:
-                    name, desc, path = write_new(ans, day, g)
+                    name, desc, path = write_new(ans, day, g, ask_fn=ask_fn or ask)
                     have[name] = (desc, path)
                     rows.append((name, desc, path))
                     done.append(("new", f"{name} ← {k}"))

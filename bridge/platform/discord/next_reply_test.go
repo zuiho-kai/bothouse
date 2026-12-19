@@ -1,0 +1,204 @@
+package discord
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/chenhg5/cc-connect/core"
+)
+
+func TestNextReplySource(t *testing.T) {
+	p, posted := newAuxTestPlatform(t, map[string]string{"100": "101"})
+	p.self = &progressPlatform{p}
+	p.setIdentity("401", "401")
+	p.botRoleIDs.Store("200", "501")
+	p.channelNameCache.Store("100", "test")
+	opts := map[string]any{"allow_from": "1,2", "allow_guilds": "200", "share_session_in_channel": true, "group_reply_all": true}
+	p.ReloadOptions(opts)
+	var got *core.Message
+	p.handler = func(_ core.Platform, m *core.Message) { got = m }
+	read := func(id, user, guild, body string) *core.Message {
+		got = nil
+		m := &discordgo.Message{ID: id, ChannelID: "100", GuildID: guild, Content: body, Author: &discordgo.User{ID: user}, Timestamp: time.Now()}
+		p.handleMessageCreate(nil, &discordgo.MessageCreate{Message: m})
+		return got
+	}
+	group := read("1", "1", "200", "<@401> /后台 计算")
+	if group == nil || group.Content != "/后台 计算" {
+		t.Fatal("missing addressed command")
+	}
+	source, ok := p.self.(interface{ NextReplyAllowed(*core.Message) bool })
+	if !ok {
+		t.Fatal("live Discord callback has no authorization check for deferred replies")
+	}
+	allow := source.NextReplyAllowed
+	if !allow(group) || !allow(read("2", "1", "200", "<@&501> /进度")) {
+		t.Fatal("lost single mention")
+	}
+	if read("2", "1", "200", "<@&501> /进度") != nil {
+		t.Fatal("duplicate reached handler")
+	}
+	for _, body := range []string{"/后台 计算", "<@401> <@402> /后台 计算", "<@402> /后台 计算", "/后台 计算 `<@401>`"} {
+		if msg := read(body, "1", "200", body); msg == nil || allow(msg) {
+			t.Fatalf("ordinary chat changed or task accepted: %s", body)
+		}
+	}
+	other := &Platform{botID: "401", allowFrom: "1", shareSessionInChannel: true}
+	if other.NextReplyAllowed(group) {
+		t.Fatal("a second instance accepted the original message")
+	}
+	if allow(read("", "1", "200", "<@401> /进度")) {
+		t.Fatal("missing event ID")
+	}
+	for i, change := range []func(*core.Message){
+		func(m *core.Message) { m.UserID = "2" },
+		func(m *core.Message) { m.SessionKey = "discord:101" },
+		func(m *core.Message) { m.ChannelID = "101" },
+		func(m *core.Message) { m.MessageID = "2" },
+		func(m *core.Message) { m.Direct = true },
+		func(m *core.Message) { m.Content = "/取消 #a" },
+		func(m *core.Message) { m.FromBot = true },
+		func(m *core.Message) { m.Guest = true },
+		func(m *core.Message) { m.ReplyCtx = p.MarkSystemNotice(m.ReplyCtx) },
+		func(m *core.Message) { m.ReplyCtx = replyContext{channelID: "100", messageID: "1"} },
+	} {
+		copy := *group
+		change(&copy)
+		if allow(&copy) {
+			t.Fatalf("accepted changed message %d", i)
+		}
+	}
+	if err := p.Reply(t.Context(), group.ReplyCtx, "41"); err != nil {
+		t.Fatal(err)
+	}
+	if out := posted(); len(out) != 1 || out[0].channelID != "100" || out[0].body["message_reference"].(map[string]any)["message_id"] != "1" {
+		t.Fatalf("wrong reply: %v", out)
+	}
+	opts["allow_guilds"] = "201"
+	p.ReloadOptions(opts)
+	if allow(group) {
+		t.Fatal("guild removed while working")
+	}
+	opts["allow_guilds"] = "200"
+	p.ReloadOptions(opts)
+	p.SetAllowFrom("2")
+	if allow(group) {
+		t.Fatal("sender removed while working")
+	}
+	p.SetAllowFrom("*")
+	dm := read("5", "1", "", "/进度")
+	if dm == nil || allow(dm) {
+		t.Fatal("wildcard did not keep ordinary DM separate")
+	}
+	s, err := discordgo.New("Bot fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Client = &http.Client{Transport: identityRoundTripper(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"401","owner":{"id":"1"}}`))}, nil
+	})}
+	p.wantMembersIntent(s)
+	dm = read("6", "1", "", "/进度")
+	if !allow(dm) || allow(read("7", "2", "", "/进度")) {
+		t.Fatal("only the verified owner should have a DM command on an open bot")
+	}
+	if allow(read("8", "1", "200", "<@401> /进度")) {
+		t.Fatal("public bot took a guild task")
+	}
+	p.membersDenied.Store(true)
+	p.wantMembersIntent(s)
+	if allow(dm) {
+		t.Fatal("reused an unverified application owner after reconnect")
+	}
+	p.membersDenied.Store(false)
+	p.wantMembersIntent(s)
+	opts["allow_from"] = "*"
+	opts["dm_deny_from"] = "1"
+	p.ReloadOptions(opts)
+	if allow(dm) {
+		t.Fatal("DM revoked")
+	}
+}
+
+func TestNextReplyReceipts(t *testing.T) {
+	session, _ := discordgo.New("Bot fixture")
+	p := &Platform{session: session}
+	recorded := 0
+	rc := replyContext{channelID: "100", msgChannelID: "100", messageID: "601", next: &nextOrigin{platform: p}, recordSent: func(string) { recorded++ }}
+	var attempts int
+	var reply string
+	var status int
+	session.Client = &http.Client{Transport: &stallRetryTransport{base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		attempts++
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})}}
+	for _, bad := range []string{`{"id":"123","channel_id":"200"}`, `{}`, `{"id":"0","channel_id":"100"}`, `{"id":"bad","channel_id":"100"}`, `null`, "upstream"} {
+		status, reply, attempts, recorded = 200, bad, 0, 0
+		if bad == "upstream" {
+			status = 502
+		}
+		ctx := core.WithNextDelivery(t.Context(), "601", "ack")
+		if err := p.Reply(ctx, rc, strings.Repeat("x", maxDiscordLen+1)); err == nil || attempts != 1 || recorded != 0 {
+			t.Errorf("%q: err=%v requests=%d recorded=%d", bad, err, attempts, recorded)
+		}
+	}
+	status, reply, attempts = 200, `{"id":"123","channel_id":"100"}`, 0
+	moved := rc
+	moved.channelID = "200"
+	for _, target := range []any{moved, &interactionReplyCtx{channelID: "100"}} {
+		if err := p.Reply(core.WithNextDelivery(t.Context(), "601", "final"), target, "result"); err == nil || attempts != 0 {
+			t.Fatalf("re-routed task: %v, attempts=%d", err, attempts)
+		}
+	}
+	// An ordinary slash command has the same origin. It must retain the normal reply path.
+	status, reply, attempts = 200, `{}`, 0
+	if err := p.Reply(t.Context(), rc, "ordinary"); err != nil || attempts != 1 {
+		t.Fatalf("ordinary reply: %v, attempts=%d", err, attempts)
+	}
+}
+
+func TestNextReplyNonce(t *testing.T) {
+	session, _ := discordgo.New("Bot fixture")
+	p := &Platform{session: session}
+	rc := replyContext{channelID: "100", msgChannelID: "100", messageID: "601", next: &nextOrigin{platform: p}}
+	var nonces []string
+	session.Client = &http.Client{Transport: &stallRetryTransport{base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		var body struct {
+			Nonce     string
+			Enforce   bool                        `json:"enforce_nonce"`
+			Reference *discordgo.MessageReference `json:"message_reference"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || !body.Enforce || body.Nonce == "" || len(body.Nonce) > 25 || body.Reference == nil || body.Reference.MessageID != rc.messageID {
+			t.Fatalf("bad request: %+v, %v", body, err)
+		}
+		nonces = append(nonces, body.Nonce)
+		if len(nonces) == 1 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"123","channel_id":"100"}`))}, nil
+	})}}
+	text := strings.Repeat("x", 2*maxDiscordLen)
+	for _, send := range []struct{ event, stage, body string }{{"601", "ack", text}, {"601", "ack", text}, {"601", "final", text}, {"602", "ack", text}, {"602", "ack", "error"}} {
+		rc.messageID = send.event
+		if err := p.Reply(core.WithNextDelivery(t.Context(), send.event, send.stage), rc, send.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(nonces) != 10 || nonces[0] != nonces[1] || nonces[1] != nonces[3] || nonces[2] != nonces[4] {
+		t.Fatalf("retry was not idempotent: %v", nonces)
+	}
+	seen := map[string]bool{}
+	for _, i := range []int{1, 2, 5, 6, 7, 8, 9} {
+		if seen[nonces[i]] {
+			t.Fatalf("different event, stage or fragment reused nonce: %v", nonces)
+		}
+		seen[nonces[i]] = true
+	}
+}

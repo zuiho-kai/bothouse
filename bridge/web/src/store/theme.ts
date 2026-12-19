@@ -15,9 +15,11 @@ interface ThemeState {
   init: () => void;
 }
 
+const systemScheme = '(prefers-color-scheme: dark)';
+
 function resolveTheme(theme: Theme): 'light' | 'dark' {
   if (theme === 'system') {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    return window.matchMedia(systemScheme).matches ? 'dark' : 'light';
   }
   return theme === 'dark' ? 'dark' : 'light';
 }
@@ -68,6 +70,18 @@ export const useThemeStore = create<ThemeState>((set) => ({
     set({ theme: saved, resolved });
   },
 }));
+
+export function watchSystemTheme() {
+  const media = window.matchMedia(systemScheme);
+  const update = () => {
+    if (useThemeStore.getState().theme !== 'system') return;
+    const resolved = media.matches ? 'dark' : 'light';
+    applyTheme('system', resolved);
+    useThemeStore.setState({ resolved });
+  };
+  media.addEventListener('change', update);
+  return () => media.removeEventListener('change', update);
+}
 
 /** Header/login toggle order: every style, brand style first. */
 export const NEXT_THEME: Record<Theme, Theme> = { yellow: 'light', light: 'dark', dark: 'system', system: 'yellow' };

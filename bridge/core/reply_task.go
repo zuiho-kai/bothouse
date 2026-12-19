@@ -18,8 +18,7 @@ import (
 // chat bot kept not getting what a reply meant). The bridge finds the work from the quoted
 // message's id and gives the turn its background once per agent context: the board number and
 // title, the handoff's 总目标/相关改动/用户原话 sections, the latest report, and a pointer to
-// th say when the work still runs in a workspace. The quote itself is kept whole
-// (Session.renderReference).
+// th say when the work still runs in a workspace.
 //
 // Ids of workspace reports in a chat channel (the 📬 posts and the lead's turn on a handback)
 // are recorded with their board number in team_reply_tasks.json, so the lookup survives a
@@ -420,6 +419,9 @@ func (e *Engine) replyTaskBlock(session *Session, ref *MessageReference) string 
 // message (Full, e.g. Discord) keep it whole there; for the others the text the platform gave
 // (Reference.Text) is written here, and nothing when it gave only the id.
 func replyTaskQuote(ref *MessageReference) string {
+	if ref.OwnMessageURL != "" && ref.task != nil && ref.task.unsure {
+		return "被回复的消息见用户这条消息的 [replying to …] 引用，长文按原消息链接查看。"
+	}
 	if ref.Full != "" {
 		return replyTaskQuoteNote
 	}

@@ -254,6 +254,7 @@ func (e *Engine) markDeployed() {
 	if e.team == nil || !e.isTeamLead() || !deployCommitRE.MatchString(commit) {
 		return
 	}
+	announceDeployReports(e, commit)
 	waiting := false
 	for _, it := range readTeamTaskBoard(e.team.dir) {
 		if it.AwaitDeploy != nil {

@@ -77,6 +77,17 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	unlocked := false
 	defer func() {
 		if !unlocked {
+			if msg.postTurnRestore != nil {
+				e.interactiveMu.Lock()
+				st := e.interactiveStates[interactiveKey]
+				e.interactiveMu.Unlock()
+				if st != nil {
+					drainWithRestore(e, msg.postTurnRestore, st, session, sessions, interactiveKey, resetKey, agent, workspaceDir)
+					unlocked = true
+					return
+				}
+				msg.postTurnRestore()
+			}
 			session.Unlock()
 		}
 	}()
@@ -148,7 +159,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			e.interactiveMu.Lock()
 			st := e.interactiveStates[interactiveKey]
 			e.interactiveMu.Unlock()
-			if st != nil && e.drainPendingMessages(st, session, sessions, interactiveKey) {
+			if st != nil && drainWithRestore(e, msg.postTurnRestore, st, session, sessions, interactiveKey, resetKey, agent, workspaceDir) {
 				unlocked = true
 			}
 		}()
@@ -274,6 +285,23 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if resumeStartFailed && resumeFallback != "" {
 		freshPrompt, resumeFallback = resumeFallback, ""
 		slog.Info("turn resume: saved session not resumable at start, sending the original message in full", "session", interactiveKey)
+	}
+	if answer := directComparison(e, msg); answer != "" && !state.isStopped() {
+		session.mu.Lock()
+		standalone := len(session.preTurn.items) == 0
+		session.mu.Unlock()
+		if standalone {
+			if err := e.replyWithError(p, msg.ReplyCtx, answer); err != nil {
+				state.noteOutcome(outcomeBroken(outcomeReasonSendFailed))
+			} else {
+				session.AddHistory("assistant", answer)
+				sessions.Save()
+				state.noteOutcome(outcomeDone())
+			}
+			requeuePreTurn(e, interactiveKey, takePreTurn(session))
+			unlocked = drainWithRestore(e, msg.postTurnRestore, state, session, sessions, interactiveKey, resetKey, agent, workspaceDir)
+			return
+		}
 	}
 	if agentSession == nil {
 		state.noteOutcome(outcomeBroken(outcomeReasonStartFailed))
@@ -414,11 +442,8 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				content = note + "\n\n" + content
 				images = append(imgs, images...)
 			}
-			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, turnTriggerOf(msg), content, msg.TurnCtx, msg.Reference)
-			// voiceMarked: a merged queue batch already carries its per-part marks, so this
-			// turn must not mark the whole text again (#215).
+			content, promptContent = prepareContextTurn(e, content, msg, p, session, state, agent, workspaceDir, turnTriggerOf(msg))
 			content = withVoiceNote(content, msg.FromVoice && !msg.voiceMarked)
-			promptContent = e.teamRuntimePrompt(content, msg, p, session, agent, workspaceDir)
 		}
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
@@ -437,6 +462,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		state.turnScheduled = scheduledTurnUser(msg.UserID)
 		state.currentJobID = msg.timerJobID
 		state.currentWakeID = msg.wakeID
+		state.retireAfterTurn = msg.postTurnRestore != nil
 		state.mu.Unlock()
 		e.armScheduledTurnTimeout(state, interactiveKey, msg.turnTrigger, msg.timerJobID, msg.cronJobID, msg.UserID, false)
 		e.armTurnSpendCap(state, session, interactiveKey, msg.turnTrigger, msg.timerJobID, msg.cronJobID, msg.SessionKey)
@@ -570,9 +596,37 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// processInteractiveEvents observing an empty queue and returning here
 	// (session is still locked, so handleMessage's TryLock fails and routes
 	// the message to queueMessageForBusySession). Drain any such orphans.
-	if e.drainPendingMessages(state, session, sessions, interactiveKey) {
+	if drainWithRestore(e, msg.postTurnRestore, state, session, sessions, interactiveKey, resetKey, agent, workspaceDir) {
 		unlocked = true
 	}
+}
+
+// drainWithRestore ensures a per-turn model switch (e.g. acceptance review) is restored and
+// its temporary interactive process retired before unlocking the session or handing queued turns
+// onward, so queued turns do not run on the review model.
+func drainWithRestore(e *Engine, postRestore func(), state *interactiveState, session *Session, sessions *SessionManager, interactiveKey, resetKey string, agent Agent, workspaceDir string) bool {
+	if postRestore == nil {
+		return e.drainPendingMessages(state, session, sessions, interactiveKey)
+	}
+	state.mu.Lock()
+	state.resetHandoff = true
+	state.mu.Unlock()
+	postRestore()
+	state.mu.Lock()
+	if !state.stopped && state.agentSession != nil {
+		state.resetHandoff = false
+		state.retireAfterTurn = false
+		state.mu.Unlock()
+		return e.drainPendingMessages(state, session, sessions, interactiveKey)
+	}
+	held := state.pendingMessages
+	state.pendingMessages = nil
+	state.mu.Unlock()
+	session.Unlock()
+	if len(held) > 0 {
+		e.handOffQueuedAfterReset(sessions, resetKey, interactiveKey, held, agent, workspaceDir)
+	}
+	return true
 }
 
 // getOrCreateWorkspaceAgent returns (or creates) a per-workspace agent and session manager.
@@ -895,13 +949,10 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		agent = agentOverride
 	}
 
-	// Inject per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
+	// Prepare per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
 	env := scheduledRunEnv(e.roleSessionEnv(ccKey), sessionKey)
 	handoffID := roleEnvValue(env, "CC_HANDOFF") // kept for an agent that takes no env too, so it is not restarted every turn (staleHandoffEnv)
 	agentEnv := append(env, "CC_AGENT="+agent.Name())
-	if inj, ok := agent.(SessionEnvInjector); ok {
-		inj.SetSessionEnv(agentEnv)
-	}
 	e.applySessionModel(agent, ccKey)
 	if m := e.turnModelFor(sessionKey); m != "" {
 		if inj, ok := agent.(SessionModelInjector); ok {
@@ -1312,15 +1363,70 @@ func scheduledRunEnv(env []string, sessionKey string) []string {
 // corrections the person wrote).
 // human: a person sent it (not a teammate bot, guest, timer or cron).
 func emitMessageEvent(e *Engine, msg *Message) {
+	if msg.eventEmitted { // #3160: a queued message is on the stream from admission already
+		return
+	}
 	trig := turnTriggerOf(msg)
-	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": trig,
-		"human": msg.steersWork() && trig == TurnTriggerUser})
+	human := msg.steersWork() && trig == TurnTriggerUser
+	data := map[string]any{"user": msg.UserName, "trigger": trig, "human": human}
+	if human && msg.Reference != nil && msg.Reference.ID != "" && msg.Reference.Full != "" {
+		data["reply_digest"] = taskRequestDigest(msg.Reference.Full)
+	}
+	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, data)
+}
+
+// emitQueuedHumanMessageEvent puts a person's message on the event stream when the busy session
+// accepts it into the queue (#3160). Waiting behind a turn is not a turn: queued messages used to
+// reach the stream only when a turn took them in (emitQueuedMessageEvent), so a bridge restarted
+// first folded them into the resume prompt and no message event ever named the person or their
+// words — th give could not find the real request (#3160, 12-15 18:48).
+//
+// The event names the chat it came in on and its project, marks it human with the sender, and
+// carries request_digest for this message under data (an identity for the same message). The
+// top-level RequestDigest is deliberately left empty: contrib/lead/_dispatch.py substitutes that
+// field with the same words looked up in the session history, and a message that never started a
+// turn has no such history after a restart — setting it would empty exactly the words this event
+// exists to keep. The text is cut to streamEventMaxText like every other message event.
+func (e *Engine) emitQueuedHumanMessageEvent(q *queuedMessage) {
+	if e == nil || e.dataDir == "" || q == nil || !q.human || q.fromBot {
+		return
+	}
+	sessionKey := q.msgSessionKey
+	if sessionKey == "" {
+		sessionKey = q.channelKey
+	}
+	data := map[string]any{"user": q.userName, "trigger": TurnTriggerUser, "human": true, "queued": true,
+		"request_digest": taskRequestDigest(q.content)}
+	if q.reference != nil && q.reference.ID != "" && q.reference.Full != "" {
+		data["reply_digest"] = taskRequestDigest(q.reference.Full)
+	}
+	if q.messageID != "" {
+		data["msg_id"] = q.messageID
+	}
+	ev := StreamEvent{Type: StreamEventMessage, Project: e.name, SessionKey: sessionKey, Source: "bridge",
+		Text: q.content, Data: data}
+	var err error
+	if q.messageID == "" { // no stable identity: every message is its own
+		err = AppendStreamEvent(e.dataDir, ev)
+	} else {
+		key := strings.Join([]string{e.dataDir, e.name, sessionKey, q.messageID}, "\x00")
+		_, err = appendStreamEventOnce(key, e.dataDir, ev)
+	}
+	if err != nil {
+		slog.Debug("event stream: queued message append failed", "project", e.name, "error", err)
+		return
+	}
+	// Written now, or by an earlier delivery of this same message: either way the stream has it.
+	q.eventEmitted = true
 }
 
 // emitQueuedMessageEvent is emitMessageEvent for a queued message when the running session takes it in
 // (its content final: a timer's backfill is added at dequeue). The role status is left as the turn set it.
 func emitQueuedMessageEvent(e *Engine, sessionKey string, q *queuedMessage) {
 	if e == nil || e.dataDir == "" {
+		return
+	}
+	if q.eventEmitted { // #3160: a person's message already landed when it was queued
 		return
 	}
 	if q.msgSessionKey != "" { // the key the message came in on, as emitMessageEvent uses

@@ -38,6 +38,7 @@ async function toReview() {
   await act(async () => root!.render(<MemoryRouter initialEntries={['/setup?add=1&platform=qq']}><SetupWizard /></MemoryRouter>));
   await act(async () => button(T.next).click());
   await input('[data-testid="qq-allow-from"]', '12345');
+  await input('[data-testid="qq-ws-url"]', 'ws://127.0.0.1:3001');
   await click('[data-testid="qq-test-btn"]');
   await act(async () => button(T.next).click());
   await click('[data-testid="cli-0-codex"]');

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -121,7 +122,13 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		return fmt.Errorf("engine %q is paused", e.name)
 	}
 	if job.Poll && job.IsShellJob() {
-		wake, err := e.pollCronJob(job)
+		// A poll always runs its check. A non-empty result may also start a model turn.
+		var wake *CronJob
+		err := nextShell(e, "", func() error {
+			var err error
+			wake, err = e.pollCronJob(job)
+			return err
+		})
 		if err != nil || wake == nil {
 			return err
 		}
@@ -226,12 +233,14 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	}
 
 	if job.IsShellJob() {
-		if check {
-			return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
-				return e.executeCronShell(p, replyCtx, job)
-			})
-		}
-		return e.executeCronShell(effectivePlatform, replyCtx, job)
+		return nextShell(e, platformName, func() error {
+			if check {
+				return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
+					return e.executeCronShell(p, replyCtx, job)
+				})
+			}
+			return e.executeCronShell(effectivePlatform, replyCtx, job)
+		})
 	}
 
 	content := job.Prompt
@@ -495,8 +504,11 @@ func (e *Engine) sessionKeyPlatform(sessionKey string) (Platform, string, string
 }
 
 func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
-	if followSuperseded(e, job, true) {
+	if followSuperseded(e, job, true) || staleGoalReview(e, job) {
 		return nil
+	}
+	if job.OwnerOnly && job.ReportID != "" && peerBusyOn(e, job.SessionKey) {
+		return errTimerSessionBusy
 	}
 	if job.TaskReview != nil {
 		prepared, err := e.prepareTaskReview(job, time.Now())
@@ -591,7 +603,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	}
 
 	// Notify user unless muted or silent; a check job posts no start notice (core/test_noise.go)
-	if !job.Mute && job.resume == nil && !check { // #624 K4: a resume posts its own notice
+	if !job.Mute && job.resume == nil && !check && job.followUpBoard() == "" { // #624 K4: a resume posts its own notice
 		silent := false
 		if e.timerScheduler != nil {
 			silent = e.timerScheduler.IsSilent(job)
@@ -610,12 +622,14 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	}
 
 	if job.IsShellJob() {
-		if check {
-			return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
-				return e.executeTimerShell(p, replyCtx, job)
-			})
-		}
-		return e.executeTimerShell(effectivePlatform, replyCtx, job)
+		return nextShell(e, platformName, func() error {
+			if check {
+				return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
+					return e.executeTimerShell(p, replyCtx, job)
+				})
+			}
+			return e.executeTimerShell(effectivePlatform, replyCtx, job)
+		})
 	}
 
 	content := job.Prompt
@@ -727,7 +741,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	if !session.TryLock() {
 		// #2371: an acceptance wake waits for the turn to end instead of queuing behind it: queued, it
 		// would run in the light model's process; idle, the session is switched first.
-		if acceptNeedsSwitch(e, job, sessionKey, agent) {
+		if acceptNeedsSwitch(e, job, sessionKey, agent) || goalReviewJob(e, job) {
 			return errTimerSessionBusy
 		}
 		// inject_if_busy: fold the prompt into the running turn, the same way a gate mid-turn
@@ -750,8 +764,10 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		}
 		return fmt.Errorf("session %q is busy", sessionKey)
 	}
-	restoreModel := applyAcceptModel(e, job, sessionKey, iKey, agent, sessions)
-	defer restoreModel()
+	if restore := applyAcceptModel(e, job, sessionKey, iKey, agent, sessions); restore != nil {
+		msg.postTurnRestore = sync.OnceFunc(restore)
+		defer msg.postTurnRestore()
+	}
 	// #1562: a forward into a workspace whose last turn ended with an API error starts fresh.
 	if job.Forward {
 		if note := e.freshForwardAfterFailure(sessionKey, session, sessions, agent); note != "" {
@@ -797,6 +813,7 @@ func (e *Engine) startScheduledQueuedTurn(q *queuedMessage, session *Session) {
 	m := queuedToMessage(*q)
 	e.startScheduledTurn(&m, session)
 	q.content, q.images, q.scheduledBackfilled = m.Content, m.Images, m.scheduledBackfilled
+	q.background = m.background
 }
 
 // startScheduledTurn is startScheduledQueuedTurn for a Message (a cron/timer turn re-delivered
@@ -928,6 +945,17 @@ func scheduledShellContext(parent context.Context, timeout time.Duration) (conte
 // Production leaves it nil and uses the job's configured timeout unchanged.
 var testHookScheduledShellTimeout func(time.Duration) time.Duration
 
+var followUpTitle = regexp.MustCompile(`^到点回来看 #([0-9]+)( |$)`)
+
+func (job *TimerJob) followUpBoard() string {
+	if strings.Contains(job.Exec, "/later-fire") {
+		if match := followUpTitle.FindStringSubmatch(job.Description); match != nil {
+			return match[1]
+		}
+	}
+	return ""
+}
+
 // executeTimerShell runs a shell command for a timer job and sends the output.
 func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) error {
 	workDir := job.WorkDir
@@ -954,6 +982,23 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 	shellCmd.Dir = workDir
 	ownScheduledShell(shellCmd)
 	scheduledShellDeadline(shellCmd, ctx)
+	if boardID := job.followUpBoard(); boardID != "" {
+		output, err := shellCmd.CombinedOutput()
+		if err == nil && len(bytes.TrimSpace(output)) == 0 {
+			return nil
+		}
+		if err == nil {
+			err = errors.New("unexpected follow-up scheduler output")
+		}
+		notice := MsgFollowUpFailed
+		var exitErr *exec.ExitError
+		if (errors.As(err, &exitErr) && exitErr.ExitCode() == 75) || bytes.Contains(output, []byte("anti-spin guard:")) {
+			notice = MsgFollowUpTooFrequent
+		}
+		slog.Error("timer: follow-up not confirmed", "job", job.ID, "board", boardID, "error", err, "reason", notice)
+		e.sendSystemNotice(p, replyCtx, fmt.Sprintf(e.i18n.TPrompt(notice), boardID))
+		return fmt.Errorf("follow-up #%s: %w", boardID, err)
+	}
 
 	stdout, err := shellCmd.StdoutPipe()
 	if err != nil {
