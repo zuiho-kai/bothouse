@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"unsafe"
@@ -22,8 +23,9 @@ import (
 
 // Runtime serializes the shared queue, including its SQLite transactions.
 type Runtime struct {
-	mu sync.Mutex
-	q  *C.QueueJS
+	mu       sync.Mutex
+	requests chan *C.char
+	replies  chan *C.char
 }
 
 // Open accepts the trusted bundle, never user-supplied JavaScript.
@@ -44,20 +46,39 @@ func Open(databasePath string, script []byte) (*Runtime, error) {
 	path, source := C.CString(databasePath), C.CString(string(script))
 	defer C.free(unsafe.Pointer(path))
 	defer C.free(unsafe.Pointer(source))
-	var problem *C.char
-	q := C.queue_open(path, source, &problem)
-	if q == nil {
+	r := &Runtime{requests: make(chan *C.char), replies: make(chan *C.char)}
+	go r.serve(path, source)
+	if problem := <-r.replies; problem != nil {
 		defer C.free(unsafe.Pointer(problem))
 		return nil, fmt.Errorf("nextjs: initialize: %s", C.GoString(problem))
 	}
-	return &Runtime{q: q}, nil
+	return r, nil
+}
+
+// Keep JavaScriptCore on one native stack from creation through teardown.
+// A mutex alone lets different Go workers enter the same VM on different
+// pthreads, including when a rejected command must construct a JS exception.
+func (r *Runtime) serve(path, source *C.char) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer close(r.replies)
+	var problem *C.char
+	q := C.queue_open(path, source, &problem)
+	r.replies <- problem
+	if q == nil {
+		return
+	}
+	defer C.queue_close(q)
+	for input := range r.requests {
+		r.replies <- C.queue_call(q, input)
+	}
 }
 
 // Call sends one JSON value to the same dispatcher as the standalone queue.
 func (r *Runtime) Call(request []byte) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.q == nil {
+	if r.requests == nil {
 		return nil, errors.New("nextjs: closed")
 	}
 	if bytes.IndexByte(request, 0) >= 0 {
@@ -65,7 +86,8 @@ func (r *Runtime) Call(request []byte) ([]byte, error) {
 	}
 	input := C.CString(string(request))
 	defer C.free(unsafe.Pointer(input))
-	reply := C.queue_call(r.q, input)
+	r.requests <- input
+	reply := <-r.replies
 	if reply == nil {
 		return nil, errors.New("nextjs: dispatch failed")
 	}
@@ -80,8 +102,9 @@ func (r *Runtime) Close() {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.q != nil {
-		C.queue_close(r.q)
-		r.q = nil
+	if r.requests != nil {
+		close(r.requests)
+		<-r.replies
+		r.requests = nil
 	}
 }
