@@ -147,6 +147,7 @@ type RateLimitCfg struct {
 
 // Engine routes messages between platforms and the agent for a single project.
 type Engine struct {
+	next NextRuntime
 	taskForumOff           atomic.Bool
 	mentionAssignerOn      atomic.Bool
 	keepRunningOn          atomic.Bool
