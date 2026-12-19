@@ -83,6 +83,17 @@ PY
     export MACOSX_DEPLOYMENT_TARGET=13.5 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
     go test -count=1 -tags goolm,nextmac ./internal/nextjs
     go test -count=1 -tags goolm,nextmac -run '^TestNext' ./cmd/cc-connect ./core
+
+    # Replay four workspace journeys with each scheduler and the packaged CLI.
+    # Short paths fit macOS Unix sockets. The CLI's update probe stays offline.
+    log="$probe/workspace-cli.log"
+    TMPDIR=/tmp CONEST_PROGRESS_BINARY="$binary" \
+      HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=localhost,127.0.0.1 \
+      go test -count=1 -tags goolm,nextmac -timeout 3m -v \
+        -run '^TestCUJ_(Next)?(AskInTurnCLI|AskBgWakeCLI|ThCLI|WorkspaceBatchCLI)$' ./core \
+        > "$log" 2>&1 || { cat "$log"; exit 1; }
+    grep '^--- ' "$log"
+    test "$(grep -c '^--- PASS: TestCUJ_' "$log")" -eq 8
   )
   check_core | python3 -I -c '
 import json, sys
