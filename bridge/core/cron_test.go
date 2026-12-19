@@ -753,6 +753,28 @@ func TestCronScheduler_UsesNewSession_GlobalDefault(t *testing.T) {
 	}
 }
 
+func TestCronStoreListsKeepRunSnapshots(t *testing.T) {
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &CronJob{ID: "one", Project: "role", SessionKey: "test:room", Enabled: true}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	lists := [][]*CronJob{store.List(), store.ListByProject("role"), store.ListBySessionKey("test:room")}
+	store.MarkRun("one", errors.New("failed"))
+	store.SetEnabled("one", false)
+	for i, list := range lists {
+		if len(list) != 1 || !list[0].Enabled || !list[0].LastRun.IsZero() || list[0].LastError != "" || list[0].FailStreak != 0 {
+			t.Errorf("list %d changed after a run and edit", i)
+		}
+	}
+	if current := store.List()[0]; current.Enabled || current.LastRun.IsZero() || current.LastError != "failed" || current.FailStreak != 1 {
+		t.Fatalf("fresh list missed the update: %+v", current)
+	}
+}
+
 func TestCronStore_MarkRun(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewCronStore(dir)

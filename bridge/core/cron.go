@@ -360,11 +360,16 @@ func (s *CronStore) markRun(id string, err error) (int, time.Time) {
 	return m.streak, m.at
 }
 
+// List and its filtered variants return snapshots. Callers format the
+// results outside mu while edits and completed runs can update the store.
 func (s *CronStore) List() []*CronJob {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]*CronJob, len(s.jobs))
-	copy(out, s.jobs)
+	for i, j := range s.jobs {
+		snap := *j
+		out[i] = &snap
+	}
 	return out
 }
 
@@ -374,7 +379,8 @@ func (s *CronStore) ListByProject(project string) []*CronJob {
 	var out []*CronJob
 	for _, j := range s.jobs {
 		if j.Project == project {
-			out = append(out, j)
+			snap := *j
+			out = append(out, &snap)
 		}
 	}
 	return out
@@ -386,7 +392,8 @@ func (s *CronStore) ListBySessionKey(sessionKey string) []*CronJob {
 	var out []*CronJob
 	for _, j := range s.jobs {
 		if j.SessionKey == sessionKey {
-			out = append(out, j)
+			snap := *j
+			out = append(out, &snap)
 		}
 	}
 	return out
