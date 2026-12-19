@@ -128,6 +128,8 @@ test('picture-in-picture keeps the same draft and restores the chat when closed'
   await page.waitForFunction(() => window.documentPictureInPicture.window.document
     .querySelector('html[data-skin=plain][data-theme=dark]'))
   await page.evaluate(() => window.documentPictureInPicture.window.document.querySelector('#theme').click())
+  // The settings tab applies the change on its asynchronous storage event.
+  await settings.locator('html[data-skin=plain][data-theme=light]').waitFor()
   assert.equal(await settings.evaluate(() => localStorage.getItem('bh-theme')), 'light')
   await page.getByText('返回此窗口').click()
   await page.locator('#draft').waitFor()
