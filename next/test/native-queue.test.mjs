@@ -263,3 +263,22 @@ test('list counts stay project-scoped while a review competes with recent schedu
   assert.ok(rows.some(j=>j.id===pending.id && j.result==='140 元'))
   assert.ok(rows.every(j=>j.project===project))
 })
+
+test('native run registration records both transitions once and preserves the exact usage on finish', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const open = {op:'open',project,kind:'chat',agent,event:'one'}
+  const run = call(open)
+  assert.equal(call(open).run,false)
+  const usage = {input:30,output:7,cached:5}
+  call(action('finish',run,{status:'done',usage}))
+  call(action('finish',run,{status:'failed',usage:{input:7,output:1}}))
+  assert.equal(call(open).run,false)
+  const queue = createQueue(db)
+  assert.deepEqual(queue.events(project).map(j=>j.status),['queued','running','done'])
+  const job = queue.get(project,run.id)
+  assert.deepEqual(job.usage,usage)
+  assert.equal(job.input,null)
+  assert.equal(job.source,'')
+  assert.equal(job.result,null)
+})

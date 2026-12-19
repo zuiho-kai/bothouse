@@ -33,6 +33,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   // the same bridge still receives acknowledgements and results from its parent.
   if (recover) db.prepare(`UPDATE work_jobs SET status='interrupted',updatedAt=?
     WHERE device='native' AND status IN ('running','queued')`).run(now())
+  const finishState = db.prepare('SELECT kind,revision,status FROM work_jobs WHERE owner=? AND id=?')
   const remember = db.prepare('INSERT OR IGNORE INTO native_commands VALUES (?)')
   const totals = db.prepare(`SELECT (SELECT count(*) FROM work_jobs) total,
     (SELECT count(*) FROM work_jobs WHERE status='queued') queued,
@@ -132,8 +133,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     if (op === 'open') {
       if (!titles.has(kind) || ![agent,event].every(present)) return {ok:false}
       const key = digest(project,platform,event).slice(0,32)
-      queue.create(project,{id:key,kind,title:titles.get(kind),model:agent,role:'',device:'native'})
-      return {ok:true,id:key,revision:1,run:!!queue.claimVersion(project,key,1)}
+      queue.enqueueNative(project,key,kind,titles.get(kind),agent)
+      return {ok:true,id:key,revision:1,run:queue.claimVersion(project,key,1)}
     }
     if (op === 'command' || op === 'read') {
       // Remember a rejected command too. A redelivered early verdict must not
@@ -145,7 +146,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       }
     }
     if (!present(id) || !Number.isSafeInteger(revision)) return {ok:false}
-    const job = queue.get(project,id)
+    const job = op === 'finish' ? finishState.get(project,id) : queue.get(project,id)
     if (op === 'verdict') return evaluate(job,revision,status,request.text)
     if (!job || job.revision !== revision) return skipped
     const explicit = job.kind === 'model'

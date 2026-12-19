@@ -79,10 +79,11 @@ export function createQueue(db, now = Date.now) {
   `
   const version = db.prepare(`SELECT * FROM (${history}) WHERE revision = $revision`)
   const versions = db.prepare(`${history} ORDER BY revision DESC`)
-  const insert = db.prepare(`
+  const insertSQL = `
     INSERT INTO work_jobs(owner, id, role, title, device, kind, input, model, source, createdAt, updatedAt, readyAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING RETURNING *
-  `)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING`
+  const insert = db.prepare(insertSQL + ' RETURNING *')
+  const enqueue = db.prepare(insertSQL)
   const list = db.prepare(`SELECT * FROM work_jobs ${decisions} WHERE owner = ? ORDER BY updatedAt DESC, work_jobs.rowid DESC LIMIT ?`)
   // Group attempts share the scheduler, but never count toward personal task limits.
   const personal = "json_extract(source,'$.hive') IS NULL"
@@ -126,7 +127,7 @@ export function createQueue(db, now = Date.now) {
   `)
   // A native worker acknowledges one particular revision, not the head of its device queue.
   const claimVersion = db.prepare(`UPDATE work_jobs SET status = 'running', updatedAt = ?
-    WHERE owner = ? AND id = ? AND revision = ? AND status = 'queued' AND readyAt <= ? RETURNING *`)
+    WHERE owner = ? AND id = ? AND revision = ? AND status = 'queued' AND readyAt <= ?`)
   const active = "WHERE owner = ? AND id = ? AND revision = ? AND status = 'running' RETURNING *"
   const heartbeat = db.prepare(`UPDATE work_jobs SET updatedAt = ? ${active}`)
   const finish = db.prepare(`UPDATE work_jobs SET status = ?, result = ?, error = ?, updatedAt = ? ${active}`)
@@ -210,9 +211,15 @@ export function createQueue(db, now = Date.now) {
     nextReceipt: owner => job(receipt.get(owner)),
     markDelivered: ({ owner, id, revision }) => delivered.run(owner, id, revision),
     claim: (owner, device) => job(claim.get(now(), owner, device, now())),
+    // Native runs only need the claim decision. Keep both transitions and
+    // their events without serializing and reading the job back twice.
+    enqueueNative(owner, id, kind, title, model) {
+      const at = now()
+      enqueue.run(owner, id, '', title, 'native', kind, 'null', model, '""', at, at, 0)
+    },
     claimVersion(owner, id, revision) {
       const at = now()
-      return job(claimVersion.get(at, owner, id, revision, at))
+      return claimVersion.run(at, owner, id, revision, at).changes === 1
     },
     claimedAt: ({owner,id,revision}) => pickup.get(owner,id,revision)?.at,
     heartbeat: (owner, id, revision) => job(heartbeat.get(now(), owner, id, revision)),
