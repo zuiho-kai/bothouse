@@ -70,7 +70,9 @@ jobs:
           node-version: 24
       - name: Check the tested files and run the unpacked Next trial
         run: |
-          paths=(next LICENSE LICENSES LICENSING.md NOTICE SOURCE_ORIGINS.md THIRD-PARTY-LICENSES.md)
+          # Keep the license references usable in the downloaded archive.
+          paths=(next LICENSE LICENSES LICENSING.md NOTICE SOURCE_ORIGINS.md THIRD-PARTY-LICENSES.md
+                 bridge/LICENSE-MIT-upstream CONTRIBUTING.md DCO SECURITY.md)
           git diff --stat --exit-code "$NEXT_SHA" HEAD -- "${paths[@]}"
           archive="BotHouse-Next-$NEXT_SHA.zip"
           mkdir "$RUNNER_TEMP/next-dist"
