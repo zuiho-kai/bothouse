@@ -460,6 +460,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/status", m.wrap(m.handleStatus))
 	mux.HandleFunc(prefix+"/next", m.wrap(m.handleNext))
 	mux.HandleFunc(prefix+"/next/verdict", m.wrap(m.handleNext))
+	mux.HandleFunc(prefix+"/next/revisions", m.wrap(m.handleNext))
 	mux.HandleFunc(prefix+"/activity", m.wrap(m.handleActivity))
 	mux.HandleFunc(prefix+"/restart", m.wrap(m.handleRestart))
 	mux.HandleFunc(prefix+"/update", m.wrap(m.handleUpdate))

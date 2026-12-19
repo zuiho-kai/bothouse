@@ -28,6 +28,7 @@ type NextRequest struct {
 	Revision int            `json:"revision,omitempty"`
 	Usage    map[string]int `json:"usage,omitempty"`
 	Limit    int            `json:"limit,omitempty"`
+	Offset   int            `json:"offset,omitempty"`
 }
 
 type NextReply struct {
