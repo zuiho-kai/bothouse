@@ -1,0 +1,172 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { field, UserError } from '../input.mjs'
+import { createQueue } from '../work/queue.mjs'
+import { receiptPreview, receiptText, reportedUsage } from '../work/receipt.mjs'
+import { canEvaluate, statusText } from '../work/service.mjs'
+
+const titles = new Map([['chat','对话'], ['cron','定时任务'], ['shell','定时命令']])
+const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+const present = value => typeof value === 'string' && !!value.trim()
+const ref = job => '#' + job.id.slice(0,8) + ' v' + job.revision
+const ok = {ok:true}
+const skipped = {ok:true,run:false}
+
+function result(job) {
+  const note = job.verdict?.note
+  return [ref(job) + ' ' + statusText(job), job.result, job.error, note].filter(Boolean).join('\n')
+}
+
+function row({owner:project,id,kind,model:agent,status,revision,createdAt,updatedAt,title,input,result,error,usage,verdict}) {
+  return {project,id,kind,agent,status,revision,createdAt,updatedAt,title,usage,verdict,
+    ...(error && {reason:error}), ...(kind === 'model' && {input:input.text,result:result ?? ''})}
+}
+
+// One private database per bridge. Only explicit jobs have a brief or a receipt.
+// The native engine owns each execution and every platform connection.
+export function createNativeQueue(db, now = Date.now) {
+  const queue = createQueue(db, now)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS native_commands (event TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS native_model ON work_jobs(owner,role,updatedAt) WHERE kind='model';
+  `)
+  // A restarted process has no native delivery context. Keep the revision for
+  // inspection and manual reissue, never replay a potentially completed action.
+  db.prepare("UPDATE work_jobs SET status='interrupted',updatedAt=? WHERE device='native' AND status IN ('running','queued')").run(now())
+  const remember = db.prepare('INSERT OR IGNORE INTO native_commands VALUES (?)')
+  const totals = db.prepare("SELECT (SELECT count(*) FROM work_jobs) total, (SELECT count(*) FROM work_jobs WHERE status='running') running")
+  const counts = db.prepare(`SELECT (SELECT count(*) FROM work_jobs WHERE owner=$project) total,
+    (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='running') running`)
+  const progress = db.prepare(`SELECT id FROM work_jobs WHERE owner=? AND role=? AND kind='model'
+    ORDER BY updatedAt DESC,rowid DESC LIMIT 10`)
+  // Frequent scheduled runs must not displace an outstanding review.
+  const recent = db.prepare(`
+    WITH pending AS (
+      SELECT j.id,j.updatedAt,j.rowid AS seq FROM work_jobs j LEFT JOIN work_verdicts v USING(owner,id,revision)
+      WHERE j.owner=$project AND j.kind='model' AND j.status IN ('queued','running','done') AND v.verdict IS NULL
+      ORDER BY j.updatedAt DESC,j.rowid DESC LIMIT $limit
+    ), latest AS (
+      SELECT id,updatedAt,rowid AS seq FROM work_jobs WHERE owner=$project
+      ORDER BY updatedAt DESC,rowid DESC LIMIT $limit
+    )
+    SELECT id FROM (
+      SELECT * FROM pending
+      UNION ALL SELECT * FROM latest WHERE id NOT IN (SELECT id FROM pending)
+      LIMIT $limit
+    ) ORDER BY updatedAt DESC,seq DESC`)
+
+  function evaluate(job,revision,status,note) {
+    if (!job || job.revision !== revision || !canEvaluate(job))
+      throw new UserError('只能验收当前版本且尚未核对的回执。')
+    if (!['accepted','rejected'].includes(status)) throw new UserError('请选择通过或退回。')
+    queue.evaluate(job.owner,job.id,revision,status,field(note,'验收说明',2000))
+    return {ok:true,reply:ref(job) + (status === 'accepted' ? ' 已通过。' : ' 已退回，请用 /改口 提交完整新要求。')}
+  }
+
+  function order(project,role,agent,body,job) {
+    const text = field(body,'任务')
+    const request = {input:{text},title:receiptPreview(text)}
+    const task = job ? queue.revise(project,job.id,request) : queue.create(project,{
+      ...request,id:randomUUID().replaceAll('-',''),role,model:agent,device:'native',kind:'model',source:{}
+    })
+    return {ok:true,run:true,id:task.id,revision:task.revision,text,reply:ref(task) + ' 已排队。'}
+  }
+
+  function command({project,platform,session,user,event,agent,text}) {
+    if (![platform,session,user,event,agent,text].every(present)) throw new UserError('无法核对这条委托的来源。')
+    const role = digest(project,platform,session,user)
+    if (!remember.run(digest(role,event)).changes) return skipped
+    const input = text.trim()
+    if (input === '/进度') {
+      const lines = progress.all(project,role).map(({id}) => {
+        const job = queue.get(project,id)
+        return ref(job) + ' ' + statusText(job) + ' · ' + job.title
+      })
+      return {ok:true,reply:lines.join('\n') || '这里还没有你的委托。'}
+    }
+    const [,cmd,arg,body=''] = input.match(/^(\S+)(?:\s+(\S+))?(?:\s+(.+))?$/su)
+    if (cmd === '/后台') return order(project,role,agent,arg === agent ? body : input.slice(cmd.length))
+    const number = arg?.replace(/^#/,'')
+    const job = number?.length >= 8 && queue.findByPrefix(project,number)
+    if (!job || job.role !== role || job.kind !== 'model')
+      throw new UserError('请从当前对话的 /进度 复制任务编号。')
+    if (cmd === '/结果' && !body) return {ok:true,reply:result(job)}
+    if (cmd === '/改口') {
+      if (job.model !== agent) throw new UserError('执行者已更换，请重新提交委托。')
+      return order(project,role,agent,body,job)
+    }
+    if (cmd === '/取消' && !body) {
+      if (!queue.cancel(project,job.id)) throw new UserError('该版本已经结束。')
+      return {ok:true,id:job.id,revision:job.revision,reply:ref(job) + ' 已取消。'}
+    }
+    if (cmd === '/验收') {
+      const match = body.match(/^v([1-9]\d*)\s+(通过|退回)\s+(.+)$/su)
+      if (!match) throw new UserError('请用 /验收 #编号 v版本 通过或退回 说明。')
+      return evaluate(job,Number(match[1]),match[2] === '通过' ? 'accepted' : 'rejected',match[3])
+    }
+    throw new UserError('请检查命令格式。')
+  }
+
+  function dispatch(request) {
+    const {op,project,id,revision,kind,agent,event,platform,status,reason,usage} = request
+    if (op === 'ping') return {ok:true,stats:totals.get()}
+    if (!present(project)) return {ok:false}
+    if (op === 'list') {
+      const limit = Number.isSafeInteger(request.limit) && request.limit > 0 ? Math.min(request.limit,80) : 40
+      return {ok:true,stats:counts.get({project}),rows:recent.all({project,limit}).map(j=>row(queue.get(project,j.id)))}
+    }
+    if (op === 'open') {
+      if (!titles.has(kind) || ![agent,event].every(present)) return {ok:false}
+      const key = digest(project,platform,event).slice(0,32)
+      queue.create(project,{id:key,kind,title:titles.get(kind),model:agent,role:'',device:'native'})
+      return {ok:true,id:key,revision:1,run:!!queue.claimVersion(project,key,1)}
+    }
+    if (op === 'command') {
+      // Remember a rejected command too. A redelivered early verdict must not
+      // accept a result that only became available after the original request.
+      try { return command(request) }
+      catch (error) {
+        if (!(error instanceof UserError)) throw error
+        return {...skipped,reply:error.message}
+      }
+    }
+    if (!present(id) || !Number.isSafeInteger(revision)) return {ok:false}
+    const job = queue.get(project,id)
+    if (op === 'verdict') return evaluate(job,revision,status,request.text)
+    if (!job || job.revision !== revision) return skipped
+    const explicit = job.kind === 'model'
+    if (op === 'claim') return explicit && queue.claimVersion(project,id,revision)
+      ? {ok:true,run:true,text:job.input.text} : skipped
+    if (op === 'current') return {ok:true,run:explicit && ['done','failed'].includes(job.status)}
+    if (op !== 'finish' || !['done','failed','cancelled','interrupted'].includes(status)) return {ok:false}
+    if (status === 'cancelled' && job.status === 'queued') {
+      queue.cancel(project,id)
+      return ok
+    }
+    if (job.status !== 'running') return skipped
+    const answer = explicit && status === 'done'
+    if (answer && !present(request.result)) throw new UserError('缺少执行回执。')
+    const problem = explicit && present(reason) ? receiptText(reason,4000) :
+      present(reason) && /^[a-z_]{1,40}$/.test(reason) ? reason : '执行失败'
+    const saved = queue.finish(project,id,revision,{
+      stopped:status, usage:reportedUsage(usage),
+      result:answer ? receiptText(request.result,32000) : null,
+      error:status === 'failed' ? problem : null,
+    })
+    return explicit && saved && ['done','failed'].includes(status) ? {ok:true,reply:result(saved)} : ok
+  }
+
+  return request => {
+    // A command and its deduplication key must commit together, even on a revision.
+    const atomic = request?.op === 'command' || request?.op === 'open'
+    if (atomic) db.exec('BEGIN IMMEDIATE')
+    try {
+      const response = dispatch(request)
+      if (atomic) db.exec('COMMIT')
+      return response
+    } catch (error) {
+      if (atomic) db.exec('ROLLBACK')
+      if (!(error instanceof UserError)) throw error
+      return {ok:false,reply:error.message}
+    }
+  }
+}

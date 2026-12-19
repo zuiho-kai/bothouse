@@ -124,6 +124,9 @@ export function createQueue(db, now = Date.now) {
       ORDER BY updatedAt, rowid LIMIT 1
     ) RETURNING *
   `)
+  // A native worker acknowledges one particular revision, not the head of its device queue.
+  const claimVersion = db.prepare(`UPDATE work_jobs SET status = 'running', updatedAt = ?
+    WHERE owner = ? AND id = ? AND revision = ? AND status = 'queued' AND readyAt <= ? RETURNING *`)
   const active = "WHERE owner = ? AND id = ? AND revision = ? AND status = 'running' RETURNING *"
   const heartbeat = db.prepare(`UPDATE work_jobs SET updatedAt = ? ${active}`)
   const finish = db.prepare(`UPDATE work_jobs SET status = ?, result = ?, error = ?, updatedAt = ? ${active}`)
@@ -207,14 +210,19 @@ export function createQueue(db, now = Date.now) {
     nextReceipt: owner => job(receipt.get(owner)),
     markDelivered: ({ owner, id, revision }) => delivered.run(owner, id, revision),
     claim: (owner, device) => job(claim.get(now(), owner, device, now())),
+    claimVersion(owner, id, revision) {
+      const at = now()
+      return job(claimVersion.get(at, owner, id, revision, at))
+    },
     claimedAt: ({owner,id,revision}) => pickup.get(owner,id,revision)?.at,
     heartbeat: (owner, id, revision) => job(heartbeat.get(now(), owner, id, revision)),
     artifact(owner, groupId, taskId, revision) {
       const record = proof.get(owner,groupId,taskId,revision)
       return record ? JSON.parse(record.proof) : null
     },
-    finish(owner, id, revision, { result = null, error = null, artifact, usage }) {
-      const save = () => job(finish.get(error ? 'failed' : 'done', JSON.stringify(result), error, now(), owner, id, revision))
+    finish(owner, id, revision, { result = null, error = null, artifact, usage, stopped }) {
+      const status = stopped === 'interrupted' || stopped === 'cancelled' ? stopped : error ? 'failed' : 'done'
+      const save = () => job(finish.get(status, JSON.stringify(result), error, now(), owner, id, revision))
       if (!usage && (!artifact || error)) return save()
       // A stale or cancelled attempt can never publish evidence for another
       // revision. Commit the successful receipt before releasing dependants.
