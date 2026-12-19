@@ -26,7 +26,11 @@ func (q *nativeTurnQueue) Call(r NextRequest) (NextReply, error) {
 	if r.Op == q.fail {
 		return NextReply{}, errors.New("offline")
 	}
-	return NextReply{OK: true, Run: !q.duplicate, ID: fmt.Sprint(len(q.calls)), Revision: 1, Text: "wrong input", Reply: "duplicate reply"}, nil
+	id := fmt.Sprint(len(q.calls))
+	if r.Op == "start" {
+		id = r.ID
+	}
+	return NextReply{OK: true, Run: !q.duplicate, ID: id, Revision: 1, Text: "wrong input", Reply: "duplicate reply"}, nil
 }
 
 func (q *nativeTurnQueue) snapshot() []NextRequest {
@@ -38,17 +42,34 @@ func (q *nativeTurnQueue) snapshot() []NextRequest {
 func (q *nativeTurnQueue) check(t *testing.T, pairs ...string) {
 	t.Helper()
 	calls := q.snapshot()
-	if len(calls) != 2*len(pairs) {
-		t.Fatalf("got %d IPC requests, want %d", len(calls), 2*len(pairs))
-	}
 	seen := map[string]bool{}
+	n := 0
 	for i, pair := range pairs {
-		a, b := calls[2*i], calls[2*i+1]
-		if a.Op != "open" || a.Event == "" || seen[a.Event] || a.Project != "role" || a.Agent == "" ||
-			b.Op != "finish" || b.Project != a.Project || b.ID != fmt.Sprint(2*i+1) || b.Revision != 1 || a.Kind+"/"+b.Status != pair {
+		if n+2 > len(calls) {
+			t.Fatalf("missing receipt for %s: %#v", pair, calls)
+		}
+		a := calls[n]
+		id := fmt.Sprint(n + 1)
+		n++
+		if a.Op == "enqueue" {
+			start := calls[n]
+			if start.Op != "start" || start.Project != a.Project || start.ID != id || start.Revision != 1 || n+1 >= len(calls) {
+				t.Fatalf("bad start for %s: %#v", pair, calls)
+			}
+			n++
+		} else if a.Op != "open" {
+			t.Fatalf("bad opening request: %#v", a)
+		}
+		b := calls[n]
+		n++
+		if !strings.HasPrefix(a.Event, a.Kind+":") || seen[a.Event] || a.Project != "role" || a.Agent == "" ||
+			b.Op != "finish" || b.Project != a.Project || b.ID != id || b.Revision != 1 || a.Kind+"/"+b.Status != pair {
 			t.Fatalf("bad native run %d, want %s: %#v / %#v", i, pair, a, b)
 		}
 		seen[a.Event] = true
+	}
+	if n != len(calls) {
+		t.Fatalf("unexpected extra IPC requests: %#v", calls[n:])
 	}
 	for _, r := range calls {
 		if r.Session != "" || r.User != "" || r.Text != "" || r.Result != "" || strings.Contains(fmt.Sprint(r), "private") {
@@ -59,22 +80,29 @@ func (q *nativeTurnQueue) check(t *testing.T, pairs ...string) {
 
 func TestNextNativeQueuedCronAndChat(t *testing.T) {
 	p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
-	as := newCapModeSession("cap", "ok", "answer")
+	as := newCapModeSession("cap", "hold:ok", "answer")
 	e := NewEngine("role", &resultAgent{session: as}, []Platform{p}, "", LangEnglish)
 	defer e.Stop()
 	q := &nativeTurnQueue{}
 	e.next = q
 	key := "test:private-channel"
-	session, state := busySessionWithLiveState(t, e, p, key, as)
+	session, _ := busySessionWithLiveState(t, e, p, key, as)
 	job := &CronJob{ID: "private-cron", SessionKey: key, Prompt: "定时活 private", Mode: "plan"}
-	if err := e.ExecuteCronJob(job); err != nil {
-		t.Fatal(err)
+	done := make(chan error, 1)
+	go func() { done <- e.ExecuteCronJob(job) }()
+	waitFor(t, "Next reservation", func() bool { return len(q.snapshot()) > 0 })
+	if got := q.snapshot(); len(got) != 1 || got[0].Op != "enqueue" || as.sends() != 0 {
+		t.Fatalf("not waiting for the busy session: %+v", got)
 	}
+	session.Unlock()
+	waitFor(t, "cron retries", func() bool { return as.sends() == 2 })
 	if !e.queueMessageForBusySession(p, &Message{SessionKey: key, Platform: p.Name(), UserID: "private-person", Content: "private-chat", ReplyCtx: "r"}, key) {
 		t.Fatal("chat not queued")
 	}
-	q.check(t) // enqueued does not mean executed
-	e.drainPendingMessages(state, session, e.sessions, key)
+	close(as.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	q.check(t, "cron/done", "chat/done")
 	if got := as.logged(); got != "mode:plan,send:cron,send:cron,mode:default,send:user" {
 		t.Fatalf("mode/send order: %s", got)
@@ -107,7 +135,7 @@ func TestNextNativeClaim(t *testing.T) {
 			sendRetryTestMessage(e, p, "private-id", "private-prompt")
 			waitFor(t, "native turn released", func() bool { return !e.sessions.GetOrCreateActive("test:c1").Busy() })
 			n := 1
-			if q.duplicate {
+			if q.duplicate || mode == "offline" {
 				n = 0
 			}
 			if as.sends() != n {

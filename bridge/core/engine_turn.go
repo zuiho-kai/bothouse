@@ -528,7 +528,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				// cooling: a probe failed while a cooldown was already running, so
 				// the honest notice is "still cooling", not "3 tries failed".
 				msg.capacityHeld = true
-				e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, wait, probeCapacity)
+				e.deferForCapacity(p, nextRetryMessage(origMsg, state.nextRun), agent, sessions, interactiveKey, workspaceDir, wait, probeCapacity)
 			})
 		// Failed local turns can leave queued ordinary messages for the outer
 		// drain. Release only this turn's outbound guard before handing them off.

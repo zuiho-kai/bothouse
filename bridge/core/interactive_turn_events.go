@@ -1322,7 +1322,11 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonCapacityRetry, errClass, retryAt, retryHint))
 			turn.state.mu.Lock()
 			if turn.chainedQueued != nil {
-				turn.state.pendingMessages = append([]queuedMessage{*turn.chainedQueued}, turn.state.pendingMessages...)
+				q := *turn.chainedQueued
+				if run := turn.state.nextRun; run != nil {
+					q.nextEvent, q.nextTicket = "retry:"+run.ID, nil
+				}
+				turn.state.pendingMessages = append([]queuedMessage{q}, turn.state.pendingMessages...)
 			} else {
 				turn.state.capacityFailed = true
 				turn.state.capacityErr = errMsg

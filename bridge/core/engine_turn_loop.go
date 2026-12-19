@@ -529,7 +529,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			},
 			false, // a message drained from the queue was already offered its probe
 			func(wait time.Duration) {
-				e.deferForCapacity(queued.platform, queuedToMessage(rawQueued), state.agent, sessions, sessionKey, state.workspaceDir, wait, false)
+				e.deferForCapacity(queued.platform, nextRetryMessage(queuedToMessage(rawQueued), state.nextRun), state.agent, sessions, sessionKey, state.workspaceDir, wait, false)
 			})
 		if journalOwned {
 			e.journalTurnEnd(journalID, state.endedOutcome())
