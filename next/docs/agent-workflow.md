@@ -35,7 +35,7 @@
 
 ## 把并行用在能独立判断结果的地方
 
-遵守[仓库派工规则](../../AGENTS.md)和[子智能体授权](../../skills/project-subagents/SKILL.md)。并发上限不代表每轮都要占满。主会话负责选择方案、集成和最终复验。
+遵守[仓库派工规则](https://github.com/zuiho-kai/bothouse/blob/d7f58d483c611bc2588686b9284f568142ca36ea/AGENTS.md)和[子智能体授权](https://github.com/zuiho-kai/bothouse/blob/d7f58d483c611bc2588686b9284f568142ca36ea/skills/project-subagents/SKILL.md)。并发上限不代表每轮都要占满。主会话负责选择方案、集成和最终复验。
 
 | 当前问题 | 可以并行做什么 | 何时收回 |
 |---|---|---|
