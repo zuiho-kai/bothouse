@@ -369,6 +369,56 @@ test('only a duplicate of the same successfully completed occurrence reports com
   assert.equal(restart(failed).completed,undefined)
 })
 
+test('only an unstarted persistent timer can be reserved again after handover or a crash', () => {
+  using db = new DatabaseSync(':memory:')
+  const reason = 'persistent_timer'
+  const timer = {...address,op:'enqueue',kind:'cron',reason,event:'cron:timer'}
+  let call = createNativeQueue(db)
+  const first = call(timer)
+  const release = action('release',first,{reason})
+  call({...release,project:'other'})
+  call({...release,revision:2})
+  assert.equal(call(timer).run,false)
+  call(release)
+  assert.equal(call(action('start',first)).run,false)
+  assert.equal(call({...timer,reason:''}).run,false)
+  const second = call(timer)
+  assert.deepEqual(second,{...first,revision:2})
+  call(release)
+  call(action('finish',first,{status:'cancelled'}))
+  assert.equal(call(action('start',first)).run,false)
+  assert.deepEqual(call(timer),{...second,run:false})
+  call = createNativeQueue(db, Date.now, {recover:false})
+  assert.equal(call(timer).run,false)
+  call = createNativeQueue(db)
+  const active = call({...timer,op:'open'})
+  assert.deepEqual(active,{...first,revision:3})
+  assert.equal(call(action('start',second)).run,false)
+  call(action('release',active,{reason}))
+  call = createNativeQueue(db)
+  assert.deepEqual(call(timer),{...active,run:false})
+  assert.deepEqual(createQueue(db).events(project).map(e=>e.status),
+    ['queued','interrupted','queued','interrupted','queued','running','interrupted'])
+})
+
+test('a cancellation, a completed run or a regular cron cannot be replayed as a returned timer', () => {
+  using db = new DatabaseSync(':memory:')
+  let call = createNativeQueue(db)
+  const timer = {...address,op:'enqueue',kind:'cron',reason:'persistent_timer'}
+  for (const mode of ['cancelled','released-then-cancelled','done','failed','cron']) {
+    const request = {...timer,event:'cron:'+mode}
+    const ticket = call(mode === 'cron' ? {...request,reason:''} : request)
+    if (mode === 'done' || mode === 'failed') call(action('start',ticket))
+    if (mode === 'released-then-cancelled') call(action('release',ticket,{reason:timer.reason}))
+    if (mode !== 'cron') call(action('finish',ticket,{status:mode.endsWith('cancelled') ? 'cancelled' : mode}))
+    call(action('release',ticket,{reason:timer.reason}))
+    call = createNativeQueue(db)
+    const duplicate = call({...request,op:'open'})
+    assert.equal(duplicate.run,false)
+    assert.equal(duplicate.completed,mode === 'done' ? true : undefined)
+  }
+})
+
 test('revision history is project-scoped, contains only explicit jobs and preserves versioned receipts', () => {
   using db = new DatabaseSync(':memory:')
   const call = createNativeQueue(db)

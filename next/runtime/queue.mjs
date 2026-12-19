@@ -33,8 +33,22 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   `)
   // Only a new bridge loses the delivery context. A replacement child within
   // the same bridge still receives acknowledgements and results from its parent.
-  if (recover) db.prepare(`UPDATE work_jobs SET status='interrupted',updatedAt=?
+  // Only an unclaimed persistent timer can be returned to its scheduler.
+  // Mark it in the same write as interruption, never infer eligibility from
+  // 'interrupted' alone: an earlier attempt may already have run.
+  const interrupted = `UPDATE work_jobs SET status='interrupted',updatedAt=?,
+    source=CASE WHEN status='queued' AND kind='cron' AND source='"persistent_timer"'
+      THEN '"released_timer"' ELSE source END`
+  if (recover) db.prepare(`${interrupted}
     WHERE device='native' AND status IN ('running','queued')`).run(now())
+  const release = db.prepare(`${interrupted}
+    WHERE owner=? AND id=? AND revision=? AND device='native' AND kind='cron'
+      AND status='queued' AND source='"persistent_timer"'`)
+  const released = `WHERE owner=? AND id=? AND device='native' AND kind='cron'
+    AND status='interrupted' AND source='"released_timer"'`
+  const reserveAgain = db.prepare(`UPDATE work_jobs SET status='queued',revision=revision+1,
+    updatedAt=?,model=?,source='"persistent_timer"' ${released} RETURNING revision`)
+  const cancelReleased = db.prepare(`UPDATE work_jobs SET status='cancelled',updatedAt=? ${released} AND revision=?`)
   const runState = db.prepare('SELECT device,kind,revision,status FROM work_jobs WHERE owner=? AND id=?')
   const remember = db.prepare('INSERT OR IGNORE INTO native_commands VALUES (?)')
   const totals = db.prepare(`SELECT (SELECT count(*) FROM work_jobs) total,
@@ -166,12 +180,16 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
         return dispatch({...request,id:key})
       }
       // An open racing a reservation must not take it out of the waiting line.
-      const added = queue.enqueueNative(project,key,kind,titles.get(kind),agent)
-      const reply = {ok:true,id:key,revision:1,run:added && (op === 'enqueue' || queue.claimVersion(project,key,1))}
-      if (!added) {
+      const timer = kind === 'cron' && reason === 'persistent_timer' && event.startsWith('cron:')
+      const added = queue.enqueueNative(project,key,kind,titles.get(kind),agent,timer ? reason : '')
+      const next = added ? 1 : timer && reserveAgain.get(now(),agent,project,key)?.revision
+      if (next) return {ok:true,id:key,revision:next,run:op === 'enqueue' || queue.claimVersion(project,key,next)}
+      const reply = {ok:true,id:key,revision:1,run:false}
+      const prior = runState.get(project,key)
+      if (prior?.device === 'native' && prior.kind === kind) {
         // A timer may have completed before the bridge persisted its own delivery marker.
-        const prior = runState.get(project,key)
-        if (prior?.device === 'native' && prior.kind === kind && prior.status === 'done') reply.completed = true
+        reply.revision = prior.revision
+        if (prior.status === 'done') reply.completed = true
       }
       return reply
     }
@@ -185,6 +203,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       }
     }
     if (!present(id) || !Number.isSafeInteger(revision)) return {ok:false}
+    if (op === 'release') return reason === 'persistent_timer' && release.run(now(),project,id,revision).changes
+      ? ok : skipped
     const job = op === 'finish' || op === 'start' ? runState.get(project,id) : queue.get(project,id)
     if (op === 'verdict') return evaluate(job,revision,status,request.text)
     if (!job || job.revision !== revision) return skipped
@@ -200,6 +220,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       queue.cancel(project,id)
       return ok
     }
+    if (status === 'cancelled' && job.status === 'interrupted')
+      return cancelReleased.run(now(),project,id,revision).changes ? ok : skipped
     if (job.status !== 'running') return skipped
     const answer = explicit && status === 'done'
     if (answer && !present(request.result)) throw new UserError('缺少执行回执。')
