@@ -60,6 +60,16 @@ def loaded_version(binary, status, summary, expected):
             re.search(r'(?m)^commit:[ \t]*' + commit + r'[ \t]*$', output), 'binary_mismatch')
     if expected:
         require(commit == expected, 'unexpected_commit')
+    # Older signed builds did not report a runtime or a Next clock. An app
+    # carrying core.js may never claim those legacy semantics.
+    core = binary.parent.parent/'Resources/next/core.js'
+    if core.exists() or status.get('next_runtime') or status.get('next_clock'):
+        require(core.is_file() and not core.is_symlink() and core.stat().st_size
+                and status.get('next_runtime') == 'in_process' and summary['next_ready']
+                and status.get('next_clock') is True, 'next_runtime_mismatch')
+        summary.update(next_runtime='in_process', next_clock=True)
+    else:
+        summary.update(next_runtime='node' if summary['next_ready'] else 'none', next_clock=False)
 
 
 def fingerprint(data):

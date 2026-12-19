@@ -24,7 +24,6 @@ class MacCheck(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.binary = self.root/'mock'
         self.proof = self.root/'before.json'
         self.secret = 'private-test-material'
         self.data = {}
@@ -80,11 +79,17 @@ allow_from="one,two"
         self.save_jobs()
 
     def version(self, commit):
+        contents = self.root/commit/'Contents'
+        self.binary = contents/'MacOS/bothouse'
+        self.binary.parent.mkdir(parents=True, exist_ok=True)
         self.binary.write_text(f'#!/bin/sh\necho bothouse v1\necho commit: {commit}\n')
         self.binary.chmod(0o700)
         self.data['status'] = {'version': 'v1', 'commit': commit, 'projects_count': 1}
         if commit == NEW:
-            self.data['status']['next_ready'] = True
+            self.core = contents/'Resources/next/core.js'
+            self.core.parent.mkdir(parents=True, exist_ok=True)
+            self.core.write_text('fixture')
+            self.data['status'].update(next_ready=True, next_runtime='in_process', next_clock=True)
 
     def save_jobs(self):
         (self.root/'crons/jobs.json').write_text(json.dumps(self.jobs))
@@ -123,9 +128,31 @@ allow_from="one,two"
         self.save_jobs()
         result = self.run_check('after')
         self.assertTrue(result['next_ready'])
+        self.assertEqual(result['next_runtime'], 'in_process')
+        self.assertTrue(result['next_clock'])
         self.assertEqual(result['next_running'], 1)
         self.version(OLD)
         self.run_check('after', expected=OLD)
+
+    def test_existing_next_and_non_next_can_still_hand_over(self):
+        self.data['status']['next_ready'] = True
+        self.assertEqual(self.run_check()['next_runtime'], 'node')
+        self.version(OLD)
+        self.assertEqual(self.run_check('after', expected=OLD)['next_runtime'], 'none')
+
+    def test_new_app_requires_live_in_process_queue_and_clock(self):
+        self.run_check()
+        for field, value in [('next_runtime', 'node'), ('next_clock', False), ('next_ready', False)]:
+            with self.subTest(field=field):
+                self.version(NEW)
+                self.data['status'][field] = value
+                self.assertEqual(self.run_check('after', 2)['reason'], 'next_runtime_mismatch')
+        self.version(NEW)
+        del self.data['status']['next_runtime'], self.data['status']['next_clock']
+        self.run_check('after', 2)
+        self.version(NEW)
+        self.core.rename(self.core.with_suffix('.missing'))
+        self.run_check('after', 2)
 
     def test_running_work_and_queued_messages_do_not_leave_proof(self):
         self.role['busy'] = True

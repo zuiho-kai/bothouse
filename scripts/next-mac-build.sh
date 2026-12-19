@@ -24,16 +24,11 @@ if [[ "$1" != rollback ]]; then
   test "$(node -p 'process.platform + "-" + process.arch + "-" + process.versions.node.split(".")[0]')" = darwin-arm64-24
   app="$stage/Bothouse.app/Contents"
   res="$app/Resources"
-  mkdir -p "$app/MacOS" "$res/bin"
-  git archive "$sha" next LICENSE LICENSES LICENSING.md NOTICE SOURCE_ORIGINS.md \
+  mkdir -p "$app/MacOS" "$res/next"
+  git archive "$sha" LICENSE LICENSES LICENSING.md NOTICE SOURCE_ORIGINS.md \
     THIRD-PARTY-LICENSES.md bridge/LICENSE-MIT-upstream CONTRIBUTING.md DCO SECURITY.md | tar -xf - -C "$res"
   cp bridge/assets/brand/bothouse.icns "$res/"
-  node_bin=$(node -p 'process.execPath')
-  cp "$node_bin" "$res/bin/node"
-  cp "$(dirname "$node_bin")/../LICENSE" "$res/bin/NODE-LICENSE"
-  printf '%s\n' '{"op":"ping"}' | env -i "$res/bin/node" "$res/next/runtime/serve.mjs" ':memory:' | \
-    python3 -I -c 'import json,sys; sys.exit(json.load(sys.stdin).get("ok") is not True)'
-  "$res/bin/node" "$res/next/examples/journey.mjs"
+  node next/examples/journey.mjs
 
   # Keep the desktop bundle's privacy descriptions aligned with the release installer.
   version=$(git describe --tags --match 'v[0-9]*' --abbrev=9 --long)
@@ -60,13 +55,30 @@ PY
     # This private full-bundle channel updates via main, never via public release assets.
     built=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     MACOSX_DEPLOYMENT_TARGET=13.5 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-      go build -buildvcs=true -trimpath -tags goolm \
+      go build -buildvcs=true -trimpath -tags goolm,nextmac \
       -ldflags "-s -w -X main.version=$version -X main.commit=$sha -X main.buildTime=$built" \
       -o "$binary" ./cmd/cc-connect
   )
   metadata=$(go version -m "$binary")
   grep -F "vcs.revision=$sha" <<<"$metadata"
   grep -F 'vcs.modified=false' <<<"$metadata"
+  # A build without its JS must fail closed. Exercise the exact packaged core
+  # with the native runtime before allowing the app to leave this runner.
+  probe=$(mktemp -d "$RUNNER_TEMP/next-check.XXXXXXXX")
+  check_core() {
+    env -i HOME="$probe" TMPDIR="$probe" PATH=/usr/bin:/bin "$binary" next-self-check
+  }
+  if check_core; then
+    echo "Missing Next core unexpectedly accepted" >&2
+    exit 1
+  fi
+  node scripts/next-mac-core.mjs "$res/next/core.js"
+  NEXT_MAC_CORE="$res/next/core.js" node --test next/runtime/mac.test.mjs
+  check_core | python3 -I -c '
+import json, sys
+result = json.load(sys.stdin)
+sys.exit(not (result["next_ready"] is True and result["next_clock"] is True
+              and result["next_runtime"] == "in_process"))'
   "$binary" web --check
   "$binary" --version | grep -Fx "commit:  $sha"
 fi
