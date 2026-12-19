@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Model and shell invocations share this one IPC boundary. Its replies must never
@@ -166,4 +167,44 @@ func TestNextNativeScheduledShell(t *testing.T) {
 	if as.sends() != 1 || len(p.getSent()) != 0 {
 		t.Fatalf("model runs=%d, platform sent=%v", as.sends(), p.getSent())
 	}
+}
+
+type blockedTurnQueue struct {
+	nativeTurnQueue
+	waiting, release chan struct{}
+}
+
+func (q *blockedTurnQueue) Call(r NextRequest) (NextReply, error) {
+	v, err := q.nativeTurnQueue.Call(r)
+	if r.Op == "open" && v.ID == "1" {
+		close(q.waiting)
+		<-q.release
+	}
+	return v, err
+}
+
+func TestNextNativeStopDuringClaim(t *testing.T) {
+	q := &blockedTurnQueue{waiting: make(chan struct{}), release: make(chan struct{})}
+	p := &stubPlatformEngine{n: "test"}
+	as := &cancellableRetrySession{&capacityScriptSession{events: make(chan Event, 8), script: []string{"active", "excess"}}}
+	e := NewEngine("role", &resultAgent{session: as}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	e.next = q
+	sendRetryTestMessage(e, p, "item1", "first")
+	select {
+	case <-q.waiting:
+	case <-time.After(5 * time.Second):
+		close(q.release)
+		t.Fatal("native turn was not claimed")
+	}
+	sendRetryTestMessage(e, p, "item2", "/stop")
+	close(q.release)
+	session := e.sessions.GetOrCreateActive("test:c1")
+	waitFor(t, "release cancelled turn", func() bool { return !session.Busy() })
+	if as.sends() != 0 {
+		t.Fatalf("cancelled prompt sent %d times", as.sends())
+	}
+	sendRetryTestMessage(e, p, "item3", "last")
+	waitFor(t, "next turn live", func() bool { return !session.Busy() && strings.Contains(joined(p), "reply:active") })
+	q.check(t, "chat/cancelled", "chat/done")
 }

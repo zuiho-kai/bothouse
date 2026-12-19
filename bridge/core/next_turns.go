@@ -48,6 +48,18 @@ func startNextTurn(e *Engine, state *interactiveState, trigger string) bool {
 		return false
 	}
 	state.nextRun = run
+	// /stop can arrive while Next commits the claim. A graceful CancelTurn
+	// leaves the agent process alive, so checking the process alone misses it.
+	state.mu.Lock()
+	cancelled := state.stopped || state.turnCancelled
+	state.mu.Unlock()
+	if cancelled || e.ctx.Err() != nil {
+		if !cancelled {
+			state.noteOutcome(outcomeBroken(outcomeReasonBridgeStopping))
+		}
+		finishNextTurn(e, state, nil)
+		return false
+	}
 	return true
 }
 
