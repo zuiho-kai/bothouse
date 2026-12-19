@@ -57,7 +57,9 @@ beforeEach(async () => {
         const body = JSON.parse(String(req.body));
         bodies.push(body);
         if (conflict) return Response.json({ ok: false }, { status: 409 });
-        rows = [{ ...job, verdict: { status: body.status, note: body.text, at: 400 } }];
+        rows = rows.length === 40
+          ? [...rows.slice(1), { ...job, id: 'oldest' }]
+          : [{ ...job, verdict: { status: body.status, note: body.text, at: 400 } }];
         return reply({ reply: 'Saved' });
       }
       default: throw new Error('Unexpected request');
@@ -134,6 +136,16 @@ it('opens immediately and pages through every pending review without polling oth
   expect(container.querySelectorAll('button[aria-pressed]')).toHaveLength(2);
   expect(container.querySelector('textarea')).toBeNull();
   expect(container.querySelector('button[aria-label="nextReview.prevPage"]')).toBeNull();
+});
+
+it('confirms the saved decision even when pending reviews push it out of the recent list', async () => {
+  rows = [job, ...Array.from({ length: 39 }, (_, i) => ({ ...job, id: String(i), result: 'Other review' }))];
+  await act(async () => window.dispatchEvent(new Event('cc:refresh')));
+  await writeNote();
+  await act(async () => pick('nextReview.accept').click());
+  expect(container.querySelector('[role=status]')?.textContent).toContain('nextReview.accepted');
+  expect(detail()?.textContent).toContain('Other review');
+  expect(container.querySelector('textarea')?.value).toBe('');
 });
 
 it('reads the exact project and job history on demand, keeping decisions on the current revision', async () => {

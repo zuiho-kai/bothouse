@@ -58,7 +58,6 @@ function Detail({ current, reload }: { current: NextJob; reload: (saved?: Verdic
     try {
       await reviewNextJob(current, status, note.trim());
       setLocked(true);
-      setMessage('common.saved');
       reload(status);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -146,8 +145,10 @@ function ProjectJobs({ project, view, change }: {
       const rows = data.rows.filter(job => job.project === project);
       if (filter === 'recent') rows.sort((a, b) => priority(a) - priority(b));
       setPage({ rows, stats: data.stats });
-      // Only a successful review removes our own draft. A new revision never inherits it.
-      setSelected(previous => previous && !(verdict && filter === 'pending') ? previous : rows.length ? version(rows[0]) : '');
+      // Saving can push this row out of either the pending queue or the bounded recent list.
+      // Do not move a different selection or carry a draft into another revision.
+      const reviewed = verdict && !rows.some(job => version(job) === selected);
+      setSelected(previous => previous && !(reviewed && previous === selected) ? previous : rows.length ? version(rows[0]) : '');
       setFailed(false);
     } catch {
       if (seq === request.current) setFailed(true);
@@ -196,7 +197,7 @@ function ProjectJobs({ project, view, change }: {
             ))}
           </div>
           {current ? <Detail key={selected} current={current} reload={verdict => {
-            if (verdict && filter === 'pending') setSaved('#' + current.id.slice(0, 8) + ' · v' + current.revision + ' · ' + t('nextReview.' + verdict));
+            if (verdict) setSaved('#' + current.id.slice(0, 8) + ' · v' + current.revision + ' · ' + t('nextReview.' + verdict));
             void load(verdict);
           }} /> : <p role="status">{t('nextReview.stale')}</p>}
         </div>}
