@@ -70,7 +70,7 @@ export async function execute(job, config, signal, onActivity, onUsage) {
     }
     // Only opt native executables with our exact paired arguments into a stream.
     // User-configured CLIs keep their command line and plain text output.
-    if (onActivity && model.type === 'cli') {
+    if ((onActivity || onUsage) && model.type === 'cli') {
       const name = basename(model.command).replace(/\.exe$/i, '').toLowerCase()
       const native = name === 'codex' && job.model === 'codex' ||
         name === 'claude' && ['claude','claude-code'].includes(job.model)
@@ -162,7 +162,8 @@ async function work(post, config, signal, foreground = false) {
     } : undefined
     let outcome
     try {
-      const result = await execute(job, config, active, report)
+      const measure = poll.reportUsage ? counts => { receipt.usage = counts } : undefined
+      const result = await execute(job, config, active, report, measure)
       outcome = job.input?.artifact ? { result:receiptText(result.result,32000),artifact:result.artifact }
         : { result:receiptText(result,32000) }
     } catch (error) {

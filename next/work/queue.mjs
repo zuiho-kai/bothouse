@@ -213,15 +213,16 @@ export function createQueue(db, now = Date.now) {
       const record = proof.get(owner,groupId,taskId,revision)
       return record ? JSON.parse(record.proof) : null
     },
-    finish(owner, id, revision, { result = null, error = null, artifact }) {
+    finish(owner, id, revision, { result = null, error = null, artifact, usage }) {
       const save = () => job(finish.get(error ? 'failed' : 'done', JSON.stringify(result), error, now(), owner, id, revision))
-      if (!artifact || error) return save()
+      if (!usage && (!artifact || error)) return save()
       // A stale or cancelled attempt can never publish evidence for another
       // revision. Commit the successful receipt before releasing dependants.
       db.exec('BEGIN')
       try {
         const saved = save()
-        if (saved) {
+        if (saved && usage) recordUsage.run(owner,id,revision,JSON.stringify(usage))
+        if (saved && artifact && !error) {
           const h = saved.source.hive
           saveProof.run(owner,h.group,h.task,h.revision,JSON.stringify(artifact))
         }

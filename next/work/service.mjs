@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
-import { receiptText } from './receipt.mjs'
+import { receiptText, reportedUsage } from './receipt.mjs'
 import { assignments, combine, memberBrief } from './collaboration.mjs'
 import { createActivity } from './activity.mjs'
 import { artifactOutcome } from './artifact.mjs'
@@ -246,7 +246,7 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         finish(owner,job,{error:'产物核对失败。执行端未启用所需的本机检查，请核对配置并重新连接。'})
         return { job:null }
       }
-      return { job: taskForDevice(job), reportActivity: true }
+      return { job: taskForDevice(job), reportActivity: true, reportUsage: job.kind==='model' }
     }
     const { id, revision } = body
     const current = queue.get(owner, field(id, '任务编号', 100))
@@ -265,6 +265,7 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     let outcome = body.error ? { error: field(body.error, '错误信息') } : { result: field(body.result, '结果', 32000) }
     if (current.input?.artifact && !outcome.error)
       outcome = artifactOutcome(current.input.artifact,{ ...outcome,artifact:body.artifact })
+    if (current.kind==='model') outcome.usage=reportedUsage(body.usage)
     return { accepted: !!finish(owner, current, outcome) }
   }
 

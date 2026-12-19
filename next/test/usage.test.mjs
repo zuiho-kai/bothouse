@@ -33,6 +33,43 @@ async function room(t, replies) {
 
 const response = (content,usage,finish_reason='stop')=>({usage,choices:[{message:{content},finish_reason}]})
 
+test('a remote measurement belongs to the accepted device and revision only',async t=>{
+  const db=new DatabaseSync(':memory:')
+  const devices={desk:{token:crypto.randomUUID(),models:['check']},other:{token:crypto.randomUUID(),models:['check']}}
+  const app=await compose(db,{life:false,users:{me:{devices}}})
+  t.after(async()=>{ await app.stop(); db.close() })
+  const send=(op,body,device='desk')=>app.accept({owner:'me',device},op,body)
+  const chat=body=>app.handle('me','chat',{role:'gpt',...body})
+  const state=()=>app.state('me','gpt')
+  const usage={input:61,output:7,cached:40,written:5,details:'private'}
+  const expected={input:61,output:7,cached:40,written:5}
+  await chat({text:'/后台 desk/check 估算人数'})
+  const claim=send('claim',{})
+  assert.equal(claim.reportUsage,true)
+  const id=claim.job.id
+  const receipt={id,revision:1,result:'53 人',usage}
+  assert.equal(send('finish',receipt,'other').accepted,false)
+  await app.handle('me','change',{op:'revise',id,revision:1,patch:{text:'改查出席人数'}})
+  assert.equal(send('finish',receipt).accepted,false)
+  assert.equal(send('claim',{}).job.revision,2)
+  assert.equal(send('finish',{...receipt,revision:2}).accepted,true)
+  assert.equal(send('finish',{...receipt,revision:2,usage:{input:1,output:1}}).accepted,false)
+  const versions=await app.handle('me','revisions',{id})
+  assert.deepEqual(versions.map(v=>v.usage),[expected,undefined])
+  for (const [i,counts] of [usage,{input:3,output:1,cached:3,written:2},{input:5,output:'1'},undefined].entries()) {
+    const result=chat({model:'desk/check',text:'Question '+i,direct:true})
+    let task
+    await t.waitFor(()=>{task=send('claim',{foreground:true});assert.ok(task.job)})
+    assert.equal(task.reportUsage,true)
+    const answer={foreground:true,id:task.job.id,revision:1,result:'answer',usage:counts}
+    assert.equal(send('finish',{...answer,revision:2}).accepted,false)
+    assert.equal(send('finish',answer).accepted,true)
+    assert.equal((await result).reply,'answer')
+    assert.deepEqual(state().messages.at(-1).usage,i===0?expected:undefined)
+  }
+  assert.doesNotMatch(JSON.stringify(state()),/private/)
+})
+
 test('the original suggestion, truncated execution and a resubmission have separate reported usage', async t=>{
   const proposal = {type:'function',function:{name:'propose_work',arguments:JSON.stringify({mode:'single',lead:'maple'})}}
   const {calls,post,state,reopen}=await room(t,[
