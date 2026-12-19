@@ -974,6 +974,7 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 	for _, c := range cmds {
 		c = strings.ToLower(strings.TrimPrefix(c, "/"))
 		if c == "*" {
+			m["next"] = true
 			for _, bc := range builtinCommands {
 				m[bc.id] = true
 			}

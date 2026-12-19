@@ -271,6 +271,18 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	prompt := e.withAgentInstructions(content, "", true, session, agent)
 	sendResult := make(chan error, 1)
 	go func() {
+		if order, ok := ctx.Value(nativeOrderKey{}).(*nativeOrder); ok {
+			select {
+			case <-order.stop:
+				sendResult <- errRelayWatchStopped
+				return
+			default:
+			}
+			if !order.allowed() {
+				sendResult <- ErrAuthorizationDenied
+				return
+			}
+		}
 		err := agentSession.Send(prompt, "", nil, nil)
 		session.SettleHandoff(err == nil) // an unsent turn puts the memory index back for the next one
 		sendResult <- err
@@ -354,6 +366,15 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			// otherwise hand the "📤 **bash**" echoes back and relay visibility
 			// posts them to the group (#693).
 			case EventResult:
+				if order, ok := ctx.Value(nativeOrderKey{}).(*nativeOrder); ok {
+					order.usage = nextUsage(&event)
+					failed, _ := event.Metadata[MetaResultIsError].(bool)
+					if _, exhausted := QuotaExhaustedReset(event); exhausted || failed || event.Error != nil {
+						agentSession.Close()
+						teamOutcome = teamWorkFailed
+						return "", fmt.Errorf("next: unsuccessful terminal event")
+					}
+				}
 				// Use agentSession.CurrentSessionID() for the same reason as above.
 				if currentID := agentSession.CurrentSessionID(); currentID != "" {
 					saveRelaySessionID(currentID, true)

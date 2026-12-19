@@ -1637,7 +1637,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 
 	// #2186: a guest's "/…", "!…" and "允许" are plain text for the role, never commands or a decision.
 	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
-		if e.handleCommand(p, msg, content) {
+		if handleNativeOrder(e, p, msg, route) || e.handleCommand(p, msg, content) {
 			if t := msg.panelTarget; t != nil {
 				if active := route.sessions.ActiveSessionID(msg.SessionKey); active != "" && active != t.id {
 					t.bound(active)

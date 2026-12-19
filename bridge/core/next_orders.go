@@ -1,0 +1,237 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+)
+
+// commands are exact. They do not participate in the prefix table: adding a
+// "next" prefix would change an existing user's /ne shortcut.
+func nativeCommand(text string) string {
+	fields := strings.Fields(text)
+	if len(fields) > 0 {
+		switch fields[0] {
+		case "/后台", "/改口", "/取消", "/结果", "/进度", "/验收":
+			return fields[0][1:]
+		}
+	}
+	return ""
+}
+
+type nativeOrders struct {
+	mu      sync.Mutex
+	running map[string]*nativeOrder
+}
+
+type nativeOrder struct {
+	e        *Engine
+	platform Platform
+	source   NextReplySource
+	msg      Message
+	route    messageRoute
+	cmd      string
+	id       string
+	revision int
+	stop     chan struct{}
+	usage    map[string]int
+}
+
+type nativeOrderKey struct{}
+
+func (o *nativeOrder) allowed() bool {
+	e, m := o.e, &o.msg
+	if e.ctx.Err() != nil || e.IsPaused() || e.isChatDenied(m.SessionKey, nil) || !o.source.NextReplyAllowed(m) {
+		return false
+	}
+	count := 0
+	for _, p := range e.platforms {
+		if p.Name() == m.Platform {
+			if p != o.platform {
+				return false
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		return false
+	}
+	e.userRolesMu.RLock()
+	disabled, roles := e.disabledCmds, e.userRoles
+	e.userRolesMu.RUnlock()
+	if roles != nil {
+		if r := roles.ResolveRole(m.UserID); r != nil {
+			disabled = r.DisabledCmds
+		}
+	}
+	return !disabled["next"] && !disabled[o.cmd]
+}
+
+// A send can wait behind unrelated traffic. Validate the exact source and the
+// current revision after that wait, immediately before using the original reply.
+func (o *nativeOrder) reply(text string, final bool) bool {
+	if text == "" || o.e.waitOutgoing(o.platform) != nil || !o.allowed() {
+		return false
+	}
+	if final {
+		current, err := o.e.next.Call(o.request("current"))
+		if err != nil || !current.Run {
+			return false
+		}
+	}
+	if err := o.platform.Reply(o.e.ctx, o.msg.ReplyCtx, text); err != nil {
+		slog.Warn("next: reply not confirmed", "project", o.e.name, "revision", o.revision)
+		return false
+	}
+	return true
+}
+
+func (o *nativeOrder) request(op string) NextRequest {
+	return NextRequest{Op: op, Project: o.e.name, ID: o.id, Revision: o.revision}
+}
+
+// Only a live adapter can attest the original message. Never reinterpret an
+// alias, quoted text, an imported conversation or a timer as an order.
+func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bool {
+	if e.next == nil {
+		return false
+	}
+	cmd := nativeCommand(m.Content)
+	if cmd == "" {
+		return false
+	}
+	source, ok := p.(NextReplySource)
+	if !ok {
+		return false
+	}
+	if _, custom := e.commands.Resolve(cmd); custom || e.skills.Resolve(cmd) != nil {
+		return false
+	}
+	if !m.nativeOrigin || m.FromBot || m.Guest || m.TaskForum != nil || m.authorization != nil || m.UserID == "" || m.MessageID == "" || m.SessionKey == "" || strings.ContainsAny(m.MessageID, " \r\n\t") {
+		return true
+	}
+	o := &nativeOrder{e: e, platform: p, source: source, msg: *m, route: route, cmd: cmd}
+	if !o.allowed() {
+		return true
+	}
+	if e.matchBannedWord(m.Content) != "" {
+		o.reply(e.i18n.T(MsgBannedWordBlocked), false)
+		return true
+	}
+	if why := workspaceTurnRefused(e, m.SessionKey, turnTriggerOf(m), false); why != "" {
+		o.reply(why, false)
+		return true
+	}
+	// Serialize queue mutation and cancellation only. No model or network wait
+	// under this lock. Two different people in one channel have distinct owners.
+	orders := &e.relaySessions.orders
+	orders.mu.Lock()
+	answer, err := e.next.Call(NextRequest{Op: "command", Project: e.name, Platform: m.Platform, Session: m.SessionKey,
+		User: m.UserID, Event: m.MessageID, Agent: route.agent.Name(), Text: m.Content})
+	if err == nil && answer.ID != "" {
+		if prev := orders.running[answer.ID]; prev != nil {
+			close(prev.stop)
+			delete(orders.running, answer.ID)
+		}
+		if answer.Run {
+			o.id, o.revision, o.stop = answer.ID, answer.Revision, make(chan struct{})
+			if orders.running == nil {
+				orders.running = make(map[string]*nativeOrder)
+			}
+			orders.running[o.id] = o
+		}
+	}
+	orders.mu.Unlock()
+	if err != nil {
+		o.reply("任务队列未确认，请用 /进度 核对。", false)
+		return true
+	}
+	if answer.Reply == "" {
+		return true
+	}
+	// This command is independent of any earlier turn still running in the
+	// same channel. Do not mark the active turn or advance the channel cursor.
+	if e.turnJournalStore() != nil {
+		appendAnswered(e, m.SessionKey, []string{m.MessageID})
+	}
+	ack := o.reply(answer.Reply, false)
+	if answer.Run && (!ack || !e.startMessageWorker(o.execute)) {
+		o.cancel()
+		o.release()
+	}
+	return true
+}
+
+func (o *nativeOrder) release() {
+	orders := &o.e.relaySessions.orders
+	orders.mu.Lock()
+	defer orders.mu.Unlock()
+	if orders.running[o.id] == o {
+		delete(orders.running, o.id)
+	}
+}
+
+func (o *nativeOrder) cancel() {
+	req := o.request("finish")
+	req.Status = "cancelled"
+	if _, err := o.e.next.Call(req); err != nil {
+		slog.Warn("next: could not record cancellation")
+	}
+}
+
+func (o *nativeOrder) execute() {
+	defer o.release()
+	if !o.allowed() {
+		o.cancel()
+		return
+	}
+	claim, err := o.e.next.Call(o.request("claim"))
+	if err != nil {
+		o.reply("领取未确认，请在 /进度 中核对。", false)
+		return
+	}
+	if !claim.Run {
+		return
+	}
+	if !o.allowed() {
+		o.cancel()
+		return
+	}
+	// Native relays already bind the role, workspace, knowledge, session and
+	// quota. Never grant an extra permission to a background model request.
+	ctx := context.WithValue(o.e.ctx, discussionPermissionKey{}, true)
+	ctx = context.WithValue(ctx, nativeOrderKey{}, o)
+	session := fmt.Sprintf("relay:next:%s:%d", o.id, o.revision)
+	if o.e.maxTurnTime > 0 {
+		timer := time.AfterFunc(o.e.maxTurnTime, func() {
+			orders := &o.e.relaySessions.orders
+			orders.mu.Lock()
+			defer orders.mu.Unlock()
+			if orders.running[o.id] == o {
+				close(o.stop)
+				delete(orders.running, o.id)
+			}
+		})
+		defer timer.Stop()
+	}
+	result, runErr := o.e.handleTrackedRelay(ctx, o.e.name, o.msg.SessionKey, o.msg.SessionKey, claim.Text,
+		o.route.agent, o.route.sessions, session, true, o.stop, nil)
+	finish := o.request("finish")
+	finish.Usage = o.usage
+	if runErr != nil || strings.TrimSpace(result) == "" || result == "(empty response)" {
+		finish.Status, finish.Reason = "failed", "执行端没有返回可核对的结果。"
+	} else {
+		finish.Status, finish.Result = "done", result
+	}
+	reply, err := o.e.next.Call(finish)
+	if err != nil {
+		slog.Warn("next: completion not confirmed", "project", o.e.name)
+		return
+	}
+	if reply.Reply != "" {
+		o.reply(reply.Reply, true)
+	}
+}

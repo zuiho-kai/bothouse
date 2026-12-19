@@ -96,13 +96,18 @@ func finishNextTurn(e *Engine, state *interactiveState, event *Event) {
 			run.Status = "done"
 		}
 	}
+	run.Usage = nextUsage(event)
+	finishNativeRun(e, run)
+}
+
+func nextUsage(event *Event) map[string]int {
 	if event != nil && event.UsageKnown {
-		run.Usage = map[string]int{
+		return map[string]int{
 			"input":  event.InputTokens + event.CacheReadInputTokens + event.CacheCreationInputTokens,
 			"output": event.OutputTokens, "cached": event.CacheReadInputTokens, "written": event.CacheCreationInputTokens,
 		}
 	}
-	finishNativeRun(e, run)
+	return nil
 }
 
 func nextShell(e *Engine, platform string, execute func() error) error {

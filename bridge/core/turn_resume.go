@@ -846,6 +846,7 @@ func (e *Engine) retryFreshOnResumeError(p Platform, msg Message, errMsg string,
 // ---- relay sessions (#8: sessions a relay starts are closed on stop too) ----
 
 type relaySessionSet struct {
+	orders   nativeOrders
 	mu       sync.Mutex
 	list     []AgentSession
 	nextWork uint64
