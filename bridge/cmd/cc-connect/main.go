@@ -1127,6 +1127,11 @@ func runMain() {
 		if cuaHost != nil {
 			cuaHost.Stop()
 		}
+		// Allow accepted orders to return before the new worker takes over
+		// the database. Leave room in the keeper's 30s handover budget.
+		if next != nil {
+			core.DrainNextOrders(runningEngines, 15*time.Second)
+		}
 		gateSup.Stop()
 		next.Close()
 		instanceLock.Release()
@@ -1179,6 +1184,10 @@ func runMain() {
 	}
 	if cuaHost != nil {
 		cuaHost.Stop()
+	}
+	if next != nil {
+		// A regular launchd shutdown has only 4.5s total.
+		core.DrainNextOrders(runningEngines, time.Second)
 	}
 	for _, e := range runningEngines {
 		if err := e.Stop(); err != nil {

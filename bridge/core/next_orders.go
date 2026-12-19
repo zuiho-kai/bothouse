@@ -173,6 +173,11 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 	// under this lock. Two different people in one channel have distinct owners.
 	orders := &e.relaySessions.orders
 	orders.mu.Lock()
+	if nextAdmissionHeld(e, cmd) {
+		orders.mu.Unlock()
+		o.respond("正在切换服务，未接收新任务或改口。请稍后重发。", false)
+		return true
+	}
 	req := NextRequest{Op: "command", Project: e.name, Platform: m.Platform, Session: m.SessionKey,
 		User: m.UserID, Event: m.MessageID, Agent: route.agent.Name(), Text: m.Content}
 	answer, err := e.next.Call(req)
