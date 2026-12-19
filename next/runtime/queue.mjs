@@ -37,16 +37,19 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const totals = db.prepare(`SELECT (SELECT count(*) FROM work_jobs) total,
     (SELECT count(*) FROM work_jobs WHERE status='queued') queued,
     (SELECT count(*) FROM work_jobs WHERE status='running') running`)
+  // Most rows are finished chats and scheduled runs. Restrict each scan to
+  // its partial index; SQLite otherwise revisits every job in the project.
   const counts = db.prepare(`SELECT (SELECT count(*) FROM work_jobs WHERE owner=$project) total,
     (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='queued') queued,
-    (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='running') running`)
+    (SELECT count(*) FROM work_jobs INDEXED BY work_running WHERE owner=$project AND status='running') running`)
   const progress = db.prepare(`SELECT id FROM work_jobs WHERE owner=? AND role=? AND kind='model'
     ORDER BY updatedAt DESC,rowid DESC LIMIT 10`)
   // Frequent scheduled runs must not displace pending reviews or the
   // decisions the reviewer just submitted. Keep the overall list bounded.
   const recent = db.prepare(`
-    WITH priority AS (
-      SELECT j.id,j.updatedAt,j.rowid AS seq FROM work_jobs j LEFT JOIN work_verdicts v USING(owner,id,revision)
+    WITH priority AS MATERIALIZED (
+      SELECT j.id,j.updatedAt,j.rowid AS seq FROM work_jobs j INDEXED BY native_model
+      LEFT JOIN work_verdicts v USING(owner,id,revision)
       WHERE j.owner=$project AND j.kind='model' AND j.status IN ('queued','running','done')
         AND (v.verdict IS NULL OR v.rowid IN (
           SELECT rowid FROM work_verdicts WHERE owner=$project ORDER BY rowid DESC LIMIT 5

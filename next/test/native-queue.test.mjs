@@ -241,3 +241,25 @@ test('a delayed query can be rechecked without running a command or remembering 
   assert.notEqual(read('/进度'),status)
   assert.equal(call({op:'list',project}).rows.length,1)
 })
+
+test('list counts stay project-scoped while a review competes with recent scheduled runs', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const pending = call(command('review','/后台 核对单据'))
+  call(action('claim',pending))
+  call(action('finish',pending,{status:'done',result:'140 元'}))
+  for (const owner of [project,'another']) {
+    call(command('new','/后台 等待领取',{project:owner}))
+    call({op:'open',project:owner,agent,kind:'chat',event:'in-flight'})
+  }
+  for (let i=0; i<100; i++) {
+    const run = call({op:'open',project,agent,kind:'cron',event:String(i)})
+    call(action('finish',run,{status:'done'}))
+  }
+  const {stats,rows} = call({op:'list',project,limit:4})
+  assert.deepEqual({...stats},{total:103,queued:1,running:1})
+  assert.deepEqual({...call({op:'ping'}).stats},{total:105,queued:2,running:2})
+  assert.equal(rows.length,4)
+  assert.ok(rows.some(j=>j.id===pending.id && j.result==='140 元'))
+  assert.ok(rows.every(j=>j.project===project))
+})
