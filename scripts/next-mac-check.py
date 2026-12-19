@@ -1,0 +1,258 @@
+"""Read-only preflight and verification for a whole Mac installation.
+
+before writes one private comparison file only when the service is idle.
+after checks the same file and accepts new work on the replacement service.
+No project names, commands, tokens, session data or paths are printed or saved.
+"""
+import argparse
+import calendar
+from datetime import datetime
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+import tomllib
+from urllib.parse import quote
+
+
+class Stop(Exception):
+    def __init__(self, reason, code=2):
+        self.reason, self.code = reason, code
+
+
+def require(ok, reason, code=2):
+    if not ok:
+        raise Stop(reason, code)
+
+
+def management(config):
+    server = config['management']
+
+    def get(path):
+        # Fixed loopback only. No redirects, proxy lookup, request logging or writes.
+        conn = http.client.HTTPConnection('127.0.0.1', server['port'], timeout=6)
+        try:
+            conn.request('GET', '/api/v1/' + path,
+                         headers={'Authorization': 'Bearer ' + server['token']})
+            response = conn.getresponse()
+            require(response.status == 200, 'management_unavailable', 4)
+            return json.load(response)['data']
+        finally:
+            conn.close()
+
+    return get
+
+
+def loaded_version(binary, status, summary, expected):
+    output = subprocess.check_output([str(binary), '--version'], text=True,
+                                     stderr=subprocess.DEVNULL, timeout=8)
+    version, commit = status['version'], status['commit']
+    require(re.fullmatch(r'[a-zA-Z0-9._+-]{1,100}', version) and
+            re.fullmatch(r'[a-f0-9]{7,40}', commit), 'invalid_version', 4)
+    summary.update(version=version, commit=commit, next_ready=status.get('next_ready') is True)
+    require(output.splitlines()[0] == 'bothouse ' + version and
+            re.search(r'(?m)^commit:[ \t]*' + commit + r'[ \t]*$', output), 'binary_mismatch')
+    if expected:
+        require(commit == expected, 'unexpected_commit')
+
+
+def fingerprint(data):
+    # Only whole sets are fingerprinted. No dictionary of identifiable keys.
+    blob = json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def read_json(path, default):
+    return json.loads(path.read_bytes()) if path.exists() else default
+
+
+def project_state(projects, get, summary):
+    names = {p['name'] for p in projects}
+    roles = [r for r in get('roles')['roles'] if not r.get('source')]
+    require(len(roles) == len(projects) == len(names) and
+            {r['name'] for r in roles} == names, 'project_mismatch')
+    runtime = {}
+    summary.update(next_running=0, next_queued=0)
+    for role in roles:
+        name = role['name']
+        detail = get('projects/' + quote(name, safe=''))
+        require(detail['name'] == name and detail['agent_type'] == role['agent_type'],
+                'role_mismatch')
+        platforms = sorted((item['type'], item['connected']) for item in detail['platforms'])
+        require(all(type(c) is bool for _, c in platforms) and
+                any(c for _, c in platforms) == role['online'], 'platform_mismatch')
+        if summary['next_ready']:
+            stats = get('next?project=' + quote(name, safe=''))['stats']
+            for state in ('running', 'queued'):
+                require(type(stats[state]) is int and stats[state] >= 0, 'invalid_next_stats', 4)
+                summary['next_' + state] += stats[state]
+        summary['connected'] += sum(c for _, c in platforms)
+        summary['busy'] += int(role['busy'])
+        workdir = detail['work_dir']
+        if workdir:
+            require(Path(workdir).is_dir(), 'workspace_missing')
+        runtime[name] = [role['agent_type'], role['paused'], platforms, detail['settings'],
+                         detail['agent_mode'], workdir]
+    return fingerprint(runtime)
+
+
+def in_flight(root, projects, summary):
+    # Open interactive sessions can be idle. The journal records real turns.
+    queue = read_json(root/'ws-queue.json', [])
+    summary['queued'] = len(queue) + summary['next_queued']
+    journal = 0
+    for project in projects:
+        name = re.sub(r'[/\\:\0]', '_', project['name'])
+        for turn in read_json(root/'turn-journal'/(name + '.json'), []):
+            if turn.get('abandoned'):
+                continue
+            journal += 1
+            summary['queued'] += max(len(turn.get('queued_message_ids') or []),
+                                     len(turn.get('queued_messages') or []))
+            summary['queued'] += len(turn.get('held_messages') or [])
+    team = read_json(root/'team_workspaces.json', {})
+    # Persisted assignments can outlive a worker by days. Preserve their
+    # ownership across a switch without confusing them with active processes.
+    assignments = {key: [task.get('ws'), task.get('chat')]
+                   for key, task in (team.get('tasks') or {}).items()
+                   if task['state'] in ('working', 'dispatched')}
+    # Signals overlap. Report the components and a lower bound, not a sum.
+    summary.update(journal=journal, active_workspaces=len(assignments),
+                   inFlight=max(summary['busy'], journal, summary['next_running']))
+    return fingerprint([team.get('parents') or {}, assignments])
+
+
+def calendar_has_no_slot(expression):
+    # With an unrestricted weekday, a fixed impossible date never runs.
+    # Restrict this exception to valid individual day and month numbers.
+    fields = expression.split()
+    if len(fields) != 5 or fields[4] != '*' or not all(x.isdecimal() for x in fields[:4]):
+        return False
+    minute, hour, day, month = map(int, fields[:4])
+    return (minute < 60 and hour < 24 and 1 <= month <= 12 and
+            calendar.monthrange(2000, month)[1] < day <= 31)
+
+
+def epoch(value):
+    if not value or value.startswith('0001-'):
+        return 0
+    stamp = datetime.fromisoformat(value)
+    require(stamp.tzinfo is not None, 'invalid_schedule_time', 4)
+    return int(stamp.timestamp())
+
+
+def schedules(root, get, summary):
+    jobs = sorted(get('cron')['jobs'], key=lambda row: row['id'])
+    require(len({j['id'] for j in jobs}) == len(jobs), 'duplicate_job')
+    dynamic = {'system', 'next_run', 'last_run', 'last_error', 'fail_streak'}
+
+    def definitions(rows):
+        return [{k: v for k, v in j.items() if k not in dynamic}
+                for j in sorted(rows, key=lambda row: row['id'])]
+
+    stable = definitions(jobs)
+    require(stable == definitions(read_json(root/'crons/jobs.json', [])), 'schedule_store_mismatch')
+    clocks, no_slot = [], 0
+    for job in jobs:
+        if not job['enabled'] or job.get('event'):
+            continue
+        if calendar_has_no_slot(job['cron_expr']):
+            require(not job.get('next_run'), 'unexpected_calendar_slot')
+            no_slot += 1
+            continue
+        clocks.append((epoch(job.get('next_run')), epoch(job.get('last_run'))))
+    now = int(time.time())
+    next_times = [due for due, _ in clocks if due > now]
+    summary.update(schedules=len(jobs), enabled=sum(j['enabled'] for j in jobs),
+                   commands=sum(bool(j['enabled'] and j.get('exec')) for j in jobs),
+                   no_calendar_slot=no_slot, clock_jobs=len(clocks), scheduled=len(next_times),
+                   clock_unscheduled=len(clocks) - len(next_times),
+                   next_run_at=min(next_times, default=0))
+    require(all(due for due, _ in clocks), 'clock_not_scheduled')
+    require(len(next_times) == len(clocks), 'clock_updating', 3)
+    return fingerprint(stable), clocks
+
+
+def collect(root, binary, summary, expected):
+    raw = (root/'config.toml').read_bytes()
+    config = tomllib.loads(raw.decode())
+    projects = config['projects']
+    data = Path(config.get('data_dir') or root).expanduser()
+    get = management(config)
+    status = get('status')
+    loaded_version(binary, status, summary, expected)
+    summary.update(projects=len(projects), connected=0, busy=0)
+    require(len(projects) == status['projects_count'] and projects, 'project_mismatch')
+    require(len({p['name'] for p in projects}) == len(projects), 'duplicate_project')
+    runtime = project_state(projects, get, summary)
+    jobs, clocks = schedules(data, get, summary)
+    workspaces = in_flight(data, projects, summary)
+    require(raw == (root/'config.toml').read_bytes(), 'config_in_flux', 3)
+    return {'schema': 1, 'configuration': hashlib.sha256(raw).hexdigest(),
+            'roles': runtime, 'workspaces': workspaces, 'schedules': jobs,
+            'isolation': fingerprint(read_json(data/'channel_isolation.json', {})),
+            'due': [due for due, _ in clocks]}, clocks
+
+
+def compare(previous, current, clocks):
+    for key in ('schema', 'configuration', 'roles', 'workspaces', 'isolation', 'schedules'):
+        require(previous[key] == current[key], key + '_changed')
+    require(len(previous['due']) == len(clocks), 'clock_count_changed')
+    for old, (due, last) in zip(previous['due'], clocks):
+        # When a deadline passed, the scheduler needs a corresponding run.
+        require(old == due or old <= last <= int(time.time()) < due, 'clock_run_unconfirmed')
+
+
+def verify(args, summary):
+    proof = args.proof
+    parent = proof.parent.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
+            and not parent.st_mode & 0o077, 'private_directory_required', 4)
+    if args.phase == 'after':
+        require(args.expect_commit, 'expected_commit_required', 4)
+        meta = proof.lstat()
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
+                and not meta.st_mode & 0o077, 'private_proof_required', 4)
+        previous = json.loads(proof.read_bytes())
+    current, clocks = collect(args.root, args.binary, summary, args.expect_commit)
+    if args.phase == 'before':
+        require(not summary['inFlight'] and not summary['queued'], 'in_flight', 3)
+        with proof.open('x', encoding='utf-8') as out:
+            json.dump(current, out)
+    else:
+        compare(previous, current, clocks)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('phase', choices=('before', 'after'))
+    parser.add_argument('--proof', required=True, type=Path)
+    parser.add_argument('--root', type=Path, default=Path.home()/'.bothouse')
+    parser.add_argument('--binary', type=Path, default=Path('/Applications/Bothouse.app/Contents/MacOS/bothouse'))
+    parser.add_argument('--expect-commit')
+    args = parser.parse_args()
+    summary = {'phase': args.phase, 'ok': False}
+    try:
+        verify(args, summary)
+        summary.update(ok=True, reason='verified')
+        code = 0
+    except Stop as error:
+        summary['reason'] = error.reason
+        code = error.code
+    except Exception:
+        # Paths, config values, management responses and child output stay local.
+        summary['reason'] = 'unavailable'
+        code = 4
+    print(json.dumps(summary, separators=(',', ':')))
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())
