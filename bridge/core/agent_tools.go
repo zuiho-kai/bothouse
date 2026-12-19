@@ -146,6 +146,9 @@ type AgentToolOptions struct {
 	AgentType string   // the role's agent type (claudecode, codex, acp, …): picks the persona file (PersonaFilePath)
 	Lang      string   // language of the persona block (zh* = Chinese, else English); "" = the persona's reply language, else system
 	Only      []string // tools to switch on/off; empty = all
+	// RulesMode: "compact" writes a short persona entry pointing at tool-rules.<lang>.md instead of the full
+	// per-tool commands; "full" writes the full block. "" preserves the mode of an existing block (default full).
+	RulesMode string
 	// NoDownload: never wait for a uv download (the setup wizard, #2195): with no uv here the tools name the
 	// path bothouse keeps its own at (ownUV), which the bridge fills in the background (EnsureToolsUV).
 	NoDownload bool
@@ -194,6 +197,9 @@ func toolWarnings(uv string, enabled []string) []string {
 
 // EnableAgentTools installs the scripts and adds the tools to one role's persona block.
 func EnableAgentTools(o AgentToolOptions) (*AgentToolResult, error) {
+	if _, err := normalizePersonaRulesMode(o.RulesMode); err != nil {
+		return nil, err
+	}
 	if o.WorkDir == "" {
 		return nil, errors.New("work_dir is empty")
 	}
@@ -221,7 +227,7 @@ func EnableAgentTools(o AgentToolOptions) (*AgentToolResult, error) {
 	} else {
 		uv = agentToolUV(o.DataDir)
 	}
-	if err := writeToolRules(persona, o.Lang, on, uv, dir); err != nil {
+	if err := writeToolRules(persona, o.Lang, on, uv, dir, o.RulesMode); err != nil {
 		return nil, err
 	}
 	if _, err := writeAgentToolSkills(dir, uv); err != nil {
@@ -238,6 +244,9 @@ func EnableAgentTools(o AgentToolOptions) (*AgentToolResult, error) {
 // DisableAgentTools takes tools out of one role's persona block (all of them when Only is empty); with none left
 // the block is removed. The installed scripts stay (other roles use them).
 func DisableAgentTools(o AgentToolOptions) (*AgentToolResult, error) {
+	if _, err := normalizePersonaRulesMode(o.RulesMode); err != nil {
+		return nil, err
+	}
 	if o.WorkDir == "" {
 		return nil, errors.New("work_dir is empty")
 	}
@@ -251,7 +260,7 @@ func DisableAgentTools(o AgentToolOptions) (*AgentToolResult, error) {
 		return nil, err
 	}
 	on = slices.DeleteFunc(on, func(n string) bool { return slices.Contains(names, n) })
-	if err := writeToolRules(persona, o.Lang, on, agentToolUV(o.DataDir), AgentToolsDir(o.DataDir)); err != nil {
+	if err := writeToolRules(persona, o.Lang, on, agentToolUV(o.DataDir), AgentToolsDir(o.DataDir), o.RulesMode); err != nil {
 		return nil, err
 	}
 	res := &AgentToolResult{PersonaFile: persona}
@@ -274,11 +283,37 @@ func AgentToolsEnabled(persona string) ([]string, error) {
 		return out, nil
 	}
 	for _, n := range agentTools {
-		if strings.Contains(block, n+".py") {
+		if toolNamedInRulesBlock(block, n) {
 			out = append(out, n)
 		}
 	}
 	return out, nil
+}
+
+// toolNamedInRulesBlock finds a tool in a full block (its script command) or a compact block (the Enabled line).
+func toolNamedInRulesBlock(block, name string) bool {
+	if strings.Contains(block, name+".py") {
+		return true
+	}
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		var list string
+		if rest, ok := strings.CutPrefix(line, "Enabled:"); ok {
+			list = rest
+		} else if rest, ok := strings.CutPrefix(line, "已启用："); ok {
+			list = rest
+		} else {
+			continue
+		}
+		for _, item := range strings.FieldsFunc(list, func(r rune) bool {
+			return r == ',' || r == '，' || r == '、'
+		}) {
+			if strings.TrimSpace(strings.TrimSuffix(item, ".")) == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ── persona block ──────────────────────────────────────────────
@@ -315,15 +350,68 @@ func ToolRules(lang string, enabled []string, uv, toolsDir string) string {
 	return strings.NewReplacer("{{TOOLS}}", toolsDir, "{{UV}}", uv).Replace(strings.Join(parts, "\n"))
 }
 
+// ToolRulesCompact is the short persona entry used by deployments that keep their rules layered. The exact
+// commands stay available on demand in ToolRulesFullPath.
+func ToolRulesCompact(lang string, enabled []string, uv, toolsDir string) string {
+	if len(enabled) == 0 || AgentToolFS == nil {
+		return ""
+	}
+	l := "en"
+	if isZH(lang) {
+		l = "zh"
+	}
+	b, err := fs.ReadFile(AgentToolFS, "contrib/tools/rules/_compact."+l+".md")
+	if err != nil {
+		return ToolRules(lang, enabled, uv, toolsDir)
+	}
+	return strings.NewReplacer("{{TOOLS}}", toolsDir, "{{UV}}", uv,
+		"{{TOOL_RULES}}", ToolRulesFullPath(toolsDir, l), "{{ENABLED}}", strings.Join(enabled, ", "),
+	).Replace(strings.TrimRight(string(b), "\n"))
+}
+
+// ToolRulesFull is the on-demand file with every tool's exact command line. It lists all installed tools so one
+// file per language can serve every role; the compact persona entry says which ones are enabled for that role.
+func ToolRulesFull(lang, uv, toolsDir string) string {
+	return ToolRules(lang, AgentToolNames(), uv, toolsDir)
+}
+
+// ToolRulesFullPath is where writeToolRulesFull puts ToolRulesFull for lang.
+func ToolRulesFullPath(toolsDir, lang string) string {
+	l := "en"
+	if isZH(lang) {
+		l = "zh"
+	}
+	return filepath.Join(toolsDir, "tool-rules."+l+".md")
+}
+
+func writeToolRulesFull(lang, uv, toolsDir string) error {
+	full := ToolRulesFull(lang, uv, toolsDir)
+	if full == "" {
+		return nil
+	}
+	p := ToolRulesFullPath(toolsDir, lang)
+	if b, err := os.ReadFile(p); err == nil && string(b) == full+"\n" {
+		return nil
+	}
+	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
+		return err
+	}
+	return AtomicWriteFile(p, []byte(full+"\n"), 0o644)
+}
+
 // WithToolRules puts block between the tools markers (replacing an older block), or removes the block when it
 // is "". Everything outside the markers is kept.
 func WithToolRules(persona, block string) string {
 	return withMarkedBlock(persona, toolRulesBegin, toolRulesEnd, block)
 }
 
-func writeToolRules(persona, lang string, enabled []string, uv, dir string) error {
+func writeToolRules(persona, lang string, enabled []string, uv, dir, rulesMode string) error {
 	b, err := os.ReadFile(persona)
 	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	mode, err := personaRulesMode(string(b), toolRulesBegin, toolRulesEnd, rulesMode)
+	if err != nil {
 		return err
 	}
 	if lang == "" {
@@ -332,7 +420,16 @@ func writeToolRules(persona, lang string, enabled []string, uv, dir string) erro
 	if lang == "" {
 		lang = SystemLanguage()
 	}
-	out := WithToolRules(string(b), ToolRules(lang, enabled, uv, dir))
+	block := ToolRules(lang, enabled, uv, dir)
+	if mode == "compact" {
+		block = ToolRulesCompact(lang, enabled, uv, dir)
+	}
+	if block != "" && mode == "compact" {
+		if err := writeToolRulesFull(lang, uv, dir); err != nil {
+			return err
+		}
+	}
+	out := WithToolRules(string(b), withPersonaRulesModeMarker(block, mode))
 	if out == string(b) {
 		return nil
 	}

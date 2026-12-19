@@ -568,7 +568,10 @@ type AgentHookOptions struct {
 	CLI     string   // "claudecode" | "dsh" | "gemini" | "antigravity" | "pi" | "opencode" | "kimi" | "cursor" | "codex"
 	Lang    string   // language of the persona block (zh* = Chinese, else English); "" = the persona's reply language, else system
 	Only    []string // hooks to switch on/off; empty = all
-	DSHHome string   // DSH only: "" = $DSH_HOME, else ~/.dsh (dsh-home-paths)
+	// RulesMode: "compact" writes a short persona entry pointing at the full hook-rules file; "full" writes the
+	// per-hook summary block. "" preserves the mode of an existing block (default full).
+	RulesMode string
+	DSHHome   string // DSH only: "" = $DSH_HOME, else ~/.dsh (dsh-home-paths)
 	// DSHPatch: DSH only, the role's overlay (dsh --patch) the bridge goes into; "" = DSHPatchPath(DataDir, base of WorkDir)
 	DSHPatch string
 	// DSHBridge: DSH only, the entry file of @deepseek-ai/dsh-hooks-claude-code; "" = found next to the dsh on PATH
@@ -684,6 +687,9 @@ func (o AgentHookOptions) personaPath() (string, error) {
 
 // EnableAgentHooks installs the scripts and switches the hooks on for one role.
 func EnableAgentHooks(o AgentHookOptions) (*AgentHookResult, error) {
+	if _, err := normalizePersonaRulesMode(o.RulesMode); err != nil {
+		return nil, err
+	}
 	if o.CLI == "kimi" {
 		return setKimiHooks(o, true)
 	}
@@ -791,7 +797,7 @@ func EnableAgentHooks(o AgentHookOptions) (*AgentHookResult, error) {
 	if res.Enabled, err = AgentHooksEnabled(o.CLI, o.WorkDir); err != nil {
 		return nil, err
 	}
-	if err := writeHookRules(persona, o.Lang, o.personaEnabled(persona, res.Enabled), python, dir, o.WorkDir); err != nil {
+	if err := writeHookRules(persona, o.Lang, o.personaEnabled(persona, res.Enabled), python, dir, o.WorkDir, o.RulesMode); err != nil {
 		return nil, err
 	}
 	if o.CLI == "claudecode" {
@@ -824,6 +830,9 @@ func EnableAgentHooks(o AgentHookOptions) (*AgentHookResult, error) {
 // block; with none left the block is removed. The scripts stay. For DSH the role leaves dsh-roles.json when it
 // has no hook left, and the bridge block leaves cordis.patch.yml when no DSH role of that DSH home is left.
 func DisableAgentHooks(o AgentHookOptions) (*AgentHookResult, error) {
+	if _, err := normalizePersonaRulesMode(o.RulesMode); err != nil {
+		return nil, err
+	}
 	if o.CLI == "kimi" {
 		return setKimiHooks(o, false)
 	}
@@ -861,7 +870,7 @@ func DisableAgentHooks(o AgentHookOptions) (*AgentHookResult, error) {
 		python = "python3"
 	}
 	dir := AgentHooksDir(o.DataDir)
-	if err := writeHookRules(persona, o.Lang, o.personaEnabled(persona, res.Enabled), python, dir, o.WorkDir); err != nil {
+	if err := writeHookRules(persona, o.Lang, o.personaEnabled(persona, res.Enabled), python, dir, o.WorkDir, o.RulesMode); err != nil {
 		return nil, err
 	}
 	if o.CLI == "claudecode" {
@@ -967,6 +976,21 @@ func HookRules(lang string, enabled []string, python, hooksDir, workDir string) 
 		}
 	}
 	return hookRulesReplacer(python, hooksDir, workDir, l).Replace(strings.Join(parts, "\n"))
+}
+
+// HookRulesCompact is the short persona entry used by deployments that keep their rules layered. It keeps the
+// non-bypass and user-only-switch constraints resident and leaves every hook's details in HookRulesFullPath.
+func HookRulesCompact(lang string, enabled []string, python, hooksDir, workDir string) string {
+	if len(enabled) == 0 || AgentHookFS == nil {
+		return ""
+	}
+	l := hookRulesLang(lang)
+	s := readHookRule("_compact", l)
+	if s == "" {
+		return HookRules(lang, enabled, python, hooksDir, workDir)
+	}
+	s = hookRulesReplacer(python, hooksDir, workDir, l).Replace(s)
+	return strings.ReplaceAll(s, "{{ENABLED}}", strings.Join(enabled, ", "))
 }
 
 // HookRulesFull is the on-demand file with every hook's full rule text (rules/_full + rules/<name> for each hook
@@ -1126,19 +1150,26 @@ func hookLang(lang, persona string) string {
 	return SystemLanguage()
 }
 
-func writeHookRules(persona, lang string, enabled []string, python, dir, workDir string) error {
+func writeHookRules(persona, lang string, enabled []string, python, dir, workDir, rulesMode string) error {
 	b, err := os.ReadFile(persona)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	mode, err := personaRulesMode(string(b), hookRulesBegin, hookRulesEnd, rulesMode)
+	if err != nil {
+		return err
+	}
 	lang = hookLang(lang, string(b))
 	block := HookRules(lang, enabled, python, dir, workDir)
+	if mode == "compact" {
+		block = HookRulesCompact(lang, enabled, python, dir, workDir)
+	}
 	if block != "" {
 		if err := writeHookRulesFull(lang, python, dir); err != nil {
 			return err
 		}
 	}
-	out := WithHookRules(string(b), block)
+	out := WithHookRules(string(b), withPersonaRulesModeMarker(block, mode))
 	if out == string(b) {
 		return nil
 	}
@@ -1549,7 +1580,7 @@ func finishAgyHooks(o AgentHookOptions, on []string, persona, python, dir string
 	if res.Enabled, err = agyHooksEnabled(o.WorkDir); err != nil {
 		return nil, err
 	}
-	if err := writeHookRules(persona, o.Lang, o.personaEnabled(persona, res.Enabled), python, dir, o.WorkDir); err != nil {
+	if err := writeHookRules(persona, o.Lang, o.personaEnabled(persona, res.Enabled), python, dir, o.WorkDir, o.RulesMode); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -1728,7 +1759,7 @@ func RefreshAgentHookRules(dataDir, cli, workDir string) (string, error) {
 	if python == "" {
 		python = "python3"
 	}
-	if err := writeHookRules(persona, hookBlockLang(string(before)), o.personaEnabled(persona, on), python, dir, workDir); err != nil {
+	if err := writeHookRules(persona, hookBlockLang(string(before)), o.personaEnabled(persona, on), python, dir, workDir, o.RulesMode); err != nil {
 		return "", err
 	}
 	if after, err := os.ReadFile(persona); err == nil && string(after) != string(before) {

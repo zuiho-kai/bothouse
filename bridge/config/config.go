@@ -649,6 +649,7 @@ type HeartbeatConfig struct {
 	Prompt       string `toml:"prompt,omitempty"`         // explicit prompt; if empty, reads HEARTBEAT.md from work_dir
 	Silent       *bool  `toml:"silent,omitempty"`         // suppress heartbeat notification; default true
 	TimeoutMins  *int   `toml:"timeout_mins,omitempty"`   // max execution time; default 30
+	Check        string `toml:"check,omitempty"`          // optional shell probe: empty stdout = skip this scheduled beat
 }
 
 // AutoCompressConfig controls automatic context compression for a project.

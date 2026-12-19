@@ -1040,6 +1040,12 @@ name = "my-backend"
 # only_when_idle = true          # Skip if session is busy (default: true) / 会话忙碌时跳过（默认 true）
 # silent = true                  # Suppress "💓" notification (default: true) / 不发送心跳通知（默认 true）
 # timeout_mins = 30              # Max execution time (default: 30) / 最大执行时间（默认 30 分钟）
+# check = "scripts/heartbeat-check"  # Optional shell probe before scheduled beats / 可选 shell 检查
+#                                    # exit 0 + empty stdout = no work: skip before creating a session or history;
+#                                    # any stdout = work: run every beat (no dedup); error/unset = run.
+#                                    # stdout only gates the beat, is not injected, and runs in work_dir with timeout_mins.
+#                                    # 成功且 stdout 为空 = 无工作，在创建会话/写历史前跳过；有输出 = 有工作，
+#                                    # 每次照常执行（不去重）；失败/未配置 = 照常巡检；输出不进 prompt，在 work_dir 执行。
 # prompt = "check inbox and tasks"  # Explicit prompt; if empty, reads HEARTBEAT.md from work_dir
 #                                    # 显式提示词；为空时从 work_dir 读取 HEARTBEAT.md
 #
@@ -1712,6 +1718,18 @@ app_secret = "your-feishu-app-secret"
 # 追加在 system_prompt 之后，包含在同一段注入的前导内容中。可单独使用，也可与
 # system_prompt 同时使用。
 # append_system_prompt = "Always respond in Chinese and prefer concise answers."
+#
+# Optional: layered skill loading for new sessions / 可选：新会话按需分层加载技能
+# Replaces Codex's always-injected full skill catalog with a complete deployment-maintained
+# index. Direct skill invocation by name still works. The index file is required; if it is
+# unset, missing, unreadable, or empty, the native catalog stays enabled.
+# 用部署侧维护的完整索引替代 Codex 每次注入的完整技能目录；点名调用仍可用。
+# 必须显式提供索引文件；未设置、缺失、不可读或为空时保留原生完整目录。
+# skills_layered = false
+# Absolute path recommended; relative paths resolve from work_dir. Relative entries inside
+# the index resolve from the index file's directory.
+# 建议写绝对路径；相对路径按 work_dir 解析。索引内的相对条目按索引文件所在目录解析。
+# skills_layered_index = "/absolute/path/to/skill-index.md"
 #
 # # Active provider / 当前激活的 provider
 # # provider = "openai"

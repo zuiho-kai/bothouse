@@ -50,18 +50,20 @@ type Agent struct {
 	codexHome       string
 	// permissionProfile names a [permissions.<name>] profile in codex config;
 	// app_server backend only. "" keeps the mode → sandbox mapping.
-	permissionProfile string
-	systemPrompt      string
-	appendPrompt      string
-	cmd               string   // CLI binary name, default "codex"
-	cliExtraArgs      []string // extra args parsed from cmd after the binary
-	providers         []core.ProviderConfig
-	activeIdx         int      // -1 = no provider set
-	configEnv         []string // env vars from [projects.agent.options.env] — persists across SetSessionEnv calls
-	sessionEnv        []string
-	sessionModel      string // per-session override from [projects.session_models]; "" = default
-	sessionInstr      string // per-session base-instructions file from [projects.session_instructions]; "" = built-in
-	sessionInstrText  string // that file's text, read at config load
+	permissionProfile  string
+	systemPrompt       string
+	appendPrompt       string
+	skillsLayered      bool
+	skillsLayeredIndex string
+	cmd                string   // CLI binary name, default "codex"
+	cliExtraArgs       []string // extra args parsed from cmd after the binary
+	providers          []core.ProviderConfig
+	activeIdx          int      // -1 = no provider set
+	configEnv          []string // env vars from [projects.agent.options.env] — persists across SetSessionEnv calls
+	sessionEnv         []string
+	sessionModel       string // per-session override from [projects.session_models]; "" = default
+	sessionInstr       string // per-session base-instructions file from [projects.session_instructions]; "" = built-in
+	sessionInstrText   string // that file's text, read at config load
 	// spawnOpts: run_as_user isolation (#1367); zero value = start codex as the bridge user.
 	spawnOpts core.SpawnOptions
 	mu        sync.RWMutex
@@ -87,6 +89,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	permissionProfile, _ := opts["permission_profile"].(string)
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendPrompt, _ := opts["append_system_prompt"].(string)
+	skillsLayered := layeredSkillsConfigFromOptions(opts)
 	// #2751: in a channel's folder the role's AGENTS.md (its persona) is no longer in the cwd
 	// chain Codex reads, so it goes into the prompt preamble (core/channel_folder.go). Each
 	// session start reads it again (startSessionWith), as Codex does with the cwd's AGENTS.md.
@@ -129,24 +132,26 @@ func New(opts map[string]any) (core.Agent, error) {
 	configEnv := core.ParseConfigEnv(opts)
 
 	return &Agent{
-		workDir:           workDir,
-		channelRoleDir:    channelRoleDir,
-		channelHooksErr:   channelHooksErr,
-		sessionScope:      sessionScope,
-		model:             model,
-		reasoningEffort:   normalizeReasoningEffort(reasoningEffort),
-		mode:              mode,
-		backend:           backend,
-		appServerURL:      appServerURL,
-		codexHome:         strings.TrimSpace(codexHome),
-		permissionProfile: strings.TrimSpace(permissionProfile),
-		systemPrompt:      strings.TrimSpace(systemPrompt),
-		appendPrompt:      strings.TrimSpace(appendPrompt),
-		cmd:               cmd,
-		cliExtraArgs:      cliExtraArgs,
-		configEnv:         configEnv,
-		activeIdx:         -1,
-		spawnOpts:         spawnOpts,
+		workDir:            workDir,
+		channelRoleDir:     channelRoleDir,
+		channelHooksErr:    channelHooksErr,
+		sessionScope:       sessionScope,
+		model:              model,
+		reasoningEffort:    normalizeReasoningEffort(reasoningEffort),
+		mode:               mode,
+		backend:            backend,
+		appServerURL:       appServerURL,
+		codexHome:          strings.TrimSpace(codexHome),
+		permissionProfile:  strings.TrimSpace(permissionProfile),
+		systemPrompt:       strings.TrimSpace(systemPrompt),
+		appendPrompt:       strings.TrimSpace(appendPrompt),
+		skillsLayered:      skillsLayered.Enabled,
+		skillsLayeredIndex: skillsLayered.IndexPath,
+		cmd:                cmd,
+		cliExtraArgs:       cliExtraArgs,
+		configEnv:          configEnv,
+		activeIdx:          -1,
+		spawnOpts:          spawnOpts,
 	}, nil
 }
 
@@ -607,6 +612,8 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	permissionProfile := a.permissionProfile
 	systemPrompt := a.systemPrompt
 	appendPrompt := scopeFencePrompt(a.sessionScope, a.appendPrompt) // scope.go
+	skillsLayered := a.skillsLayered
+	skillsLayeredIndex := a.skillsLayeredIndex
 	cliBin := a.cmd
 	cliExtraArgs := a.cliExtraArgs
 	workDir := a.workDir
@@ -650,6 +657,16 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	a.mu.Unlock()
 
 	model, reasoningEffort = core.SessionModelAndEffort(ctx, model, reasoningEffort)
+
+	if skillsLayered && sessionID == "" && !forceExec {
+		layeredPrompt, err := buildLayeredSkillsPreamble(workDir, skillsLayeredIndex)
+		if err != nil {
+			slog.Warn("codex: layered skill index unavailable, keeping native catalog", "work_dir", workDir, "error", err)
+		} else if layeredPrompt != "" {
+			fenceArgs = append(fenceArgs, "-c", "skills.include_instructions=false")
+			appendPrompt = strings.TrimSpace(appendPrompt + "\n\n" + layeredPrompt)
+		}
+	}
 
 	if provName != "" {
 		if err := ensureCodexProviderConfig(codexHome, provName, baseURL, provWireAPI, provHeaders); err != nil {
@@ -793,6 +810,12 @@ func (a *Agent) WorkspaceAgentOptions() map[string]any {
 	}
 	if a.appendPrompt != "" && a.channelRoleDir == "" {
 		opts["append_system_prompt"] = a.appendPrompt
+	}
+	if a.skillsLayered {
+		opts["skills_layered"] = true
+	}
+	if a.skillsLayeredIndex != "" {
+		opts["skills_layered_index"] = a.skillsLayeredIndex
 	}
 	return opts
 }

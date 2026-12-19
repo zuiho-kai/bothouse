@@ -170,6 +170,12 @@ QQ 独立手写记忆可经 [qq-memory-quote](../integrations/qq-memory-quote/RE
 
 协议与使用方法见 [自建平台协议](../bridge/docs/cloud-web.md)、[wiki 配置](ccm-and-wiki.md)、[频道记忆与上下文隔离](CHANNEL_ISOLATION.md)、[公开进展](PUBLIC_PROGRESS.md)、[工具代批](DELEGATED_PERMISSIONS.md)。
 
+## 按需上下文与心跳检查
+
+Codex 适配器在新会话读取部署侧的技能分类索引，成功后将索引放进首轮前言并关闭原生完整目录注入；索引不可用则保留原生行为。工具与 hook 的 setup 可生成精简规则块，模式标记保留在块内，使后续 setup 和刷新不恢复全文。具体规则和技能留在部署侧原文件。
+
+HeartbeatScheduler 的可选 shell 检查在创建会话或执行心跳前判断是否有工作。成功空输出直接结束该拍；有输出、出错或未配置时继续既有执行路径。检查结果不进入提示；手动触发与真人消息保持原入口。配置、职责检查要求和回退见[按需上下文](layered-context.md)。
+
 ## 主动接单
 
 主动接单在可信平台回调进入 Engine 前经过 `proactive_ingress.go`：没有安装策略时保留既有路由；明确点名、私聊和命令仍走原权限路径。off/observe 不受理推断任务，记录决策后仍将消息交回原聊天路由和门闸，不附加主动授权。自动模式将匹配规则的源事件绑定到不可变决策和 Task，再进入已有执行队列。gate 不负责授予权限。
