@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,28 @@ spec.loader.exec_module(switch)
 
 SHA = "a" * 40
 OLD = "bbbbb1234"
+
+
+@unittest.skipUnless(sys.platform == "darwin", "uses macOS libproc")
+class ShellTest(unittest.TestCase):
+    def test_silent_cron_and_poll_must_finish_but_idle_agent_can_stay(self):
+        root = Path(tempfile.mkdtemp(prefix="Next jobs "))
+        pipes = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, process_group=0, **pipes) as agent, \
+                mock.patch.object(switch, "worker", return_value=os.getpid()), \
+                mock.patch.object(switch, "check", return_value=(0, {"next_run_at": 0})), \
+                mock.patch.object(switch, "IDLE_TIMEOUT", 3):
+            # Normal cron, same-group poll, and a cron redirecting both streams.
+            redirected = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for group, streams in ((0, pipes), (None, pipes), (0, redirected)):
+                with self.subTest(group=group, streams=streams), subprocess.Popen(
+                    ["/bin/sh", "-c", "exec /bin/sleep .3"], stdin=subprocess.DEVNULL,
+                    process_group=group, **streams,
+                ) as job, mock.patch.object(switch.time, "sleep", side_effect=lambda _: job.wait()) as wait:
+                    switch.idle(root)
+                    wait.assert_called_once()
+                    self.assertEqual(job.poll(), 0)
+                    self.assertIsNone(agent.poll())
 
 
 @unittest.skipUnless(sys.platform == "darwin", "uses macOS renamex_np and ditto")
@@ -47,7 +70,7 @@ class SwitchTest(unittest.TestCase):
         self.gated = False
         self.original = switch.command
         patch = mock.patch.multiple(switch, BASE=self.base, APP=self.app, DATA=self.base,
-                                    command=self.command, check=self.check,
+                                    command=self.command, check=self.check, shell_running=lambda pid: False,
                                     START_TIMEOUT=.05, IDLE_TIMEOUT=.05)
         patch.start()
         self.addCleanup(patch.stop)
@@ -217,6 +240,13 @@ class SwitchTest(unittest.TestCase):
         self.gated = True
         with mock.patch.object(switch.time, "sleep", side_effect=TimeoutError):
             with self.assertRaises(TimeoutError):
+                switch.switch(self.root, SHA, "install", "1-1")
+        self.assertFalse(self.events)
+        self.assertEqual((self.app / "commit").read_text(), OLD)
+
+    def test_shell_started_after_preflight_prevents_exchange(self):
+        with mock.patch.object(switch, "shell_running", side_effect=[False, True]):
+            with self.assertRaisesRegex(switch.Refused, "shell"):
                 switch.switch(self.root, SHA, "install", "1-1")
         self.assertFalse(self.events)
         self.assertEqual((self.app / "commit").read_text(), OLD)
