@@ -7,6 +7,7 @@ import { listAllBoards, type BoardRow } from '@/api/teamBoard';
 import GlobalTasks, { rowLink } from './GlobalTasks';
 
 vi.mock('@/api/status', () => ({ getStatus: vi.fn().mockResolvedValue({}) }));
+vi.mock('@/api/projects', () => ({ listProjects: vi.fn().mockResolvedValue({ projects: [] }) }));
 vi.mock('@/api/teamBoard', () => ({ listAllBoards: vi.fn() }));
 vi.mock('@/api/cron', () => ({
   listTimers: vi.fn().mockResolvedValue({ timers: [{ id: 't1', project: 'lead', session_key: 'discord:1', scheduled_at: '2026-12-11T09:00:00+09:00', prompt: 'p', description: '复查' }] }),
@@ -50,13 +51,16 @@ describe('global tasks page', () => {
     expect(container.querySelectorAll('[data-testid=global-timers] li')).toHaveLength(1);
   });
 
-  it('keeps the original tasks page when Next is absent and adds a review entry when ready', async () => {
-    expect(container.querySelector('[data-testid=next-review]')).toBeNull();
+  it('shows Next as the first workspace only when ready, preserving the board and both schedules', async () => {
+    expect(container.querySelector('[data-testid=next-workspace]')).toBeNull();
     vi.mocked(getStatus).mockResolvedValueOnce({ next_ready: true } as SystemStatus);
-    await act(async () => root.render(<MemoryRouter key="upgraded"><GlobalTasks /></MemoryRouter>));
-    expect(container.querySelector('[data-testid=next-review]')).not.toBeNull();
+    await act(async () => root.render(<MemoryRouter key="upgraded" initialEntries={['/tasks?embed=desktop']}><GlobalTasks /></MemoryRouter>));
+    expect(container.querySelector('section')?.dataset.testid).toBe('next-workspace');
+    expect(container.querySelector('[data-testid=next-review]')).toBeNull();
+    expect(container.querySelector('[role=dialog]')).toBeNull();
     expect(rows()).toHaveLength(3);
     expect(container.querySelector('[data-testid=cron-list]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-testid=global-timers] li')).toHaveLength(1);
   });
 
   it('filters by channel and by state', async () => {

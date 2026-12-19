@@ -496,9 +496,9 @@
     "logout": "Cerrar sesión"
   },
   "nextReview": {
-    "title": "Revisión por proyecto",
+    "title": "Tareas de proyecto de Next",
     "project": "Proyecto",
-    "recent": "Actividad reciente · Pendientes primero",
+    "recent": "Recientes",
     "request": "Solicitud de esta versión",
     "result": "Resultado",
     "metadata": "De los chats y tareas programadas solo se guarda el estado.",
@@ -523,7 +523,13 @@
     "done": "Completada",
     "failed": "Fallida",
     "cancelled": "Cancelada",
-    "interrupted": "Interrumpida"
+    "interrupted": "Interrumpida",
+    "active": "En curso",
+    "history": "Historial de versiones",
+    "current": "Actual",
+    "archived": "Archivada",
+    "prevPage": "Página anterior",
+    "nextPage": "Página siguiente"
   },
   "common": {
     "loading": "Cargando…",

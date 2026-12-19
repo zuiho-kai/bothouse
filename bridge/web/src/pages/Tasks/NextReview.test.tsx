@@ -7,7 +7,7 @@ import NextReview from './NextReview';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const job: NextJob = {
-  project: 'one', id: 'c04edec122', revision: 2, agent: 'codex', kind: 'model', status: 'done',
+  project: 'one', id: 'c04edec1220000000000000000000000', revision: 2, agent: 'codex', kind: 'model', status: 'done',
   updatedAt: 300, title: 'Expenses', input: 'Please add the three items.', result: '140',
 };
 let root: ReturnType<typeof createRoot>;
@@ -15,6 +15,9 @@ let container: HTMLDivElement;
 let rows: NextJob[];
 let conflict: boolean;
 let bodies: unknown[];
+let requests: string[];
+const stats = { total: 99, pending: 41, running: 1, queued: 1 };
+const testId = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid=next-${id}]`)!;
 const pick = (label: string) => [...document.querySelectorAll('button')].find(el => el.textContent === label)!;
 const detail = () => document.querySelector('article');
 const writeNote = async () => act(async () => {
@@ -27,15 +30,29 @@ beforeEach(async () => {
   rows = [{ ...job, id: 'shell', kind: 'shell', input: undefined, result: undefined }, job];
   conflict = false;
   bodies = [];
+  requests = [];
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', async (url: string, req: RequestInit) => {
+    requests.push(url);
     const reply = (data: unknown) => Response.json({ ok: true, data });
     switch (url) {
       case '/api/v1/status': return reply({ next_ready: true });
       case '/api/v1/projects': return reply({ projects: [{ name: 'one' }, { name: 'two/故' }] });
-      case '/api/v1/next?project=one': return reply({ rows });
+      case '/api/v1/next?project=one': return reply({ rows, stats });
       case '/api/v1/next?project=two%2F%E6%95%85':
-        return reply({ rows: [job, { ...job, project: 'two/故', result: 'Other project' }] });
+        return reply({ rows: [job, { ...job, project: 'two/故', result: 'Other project' }], stats });
+      case '/api/v1/next?project=one&kind=pending&offset=0':
+        return reply({ stats, rows: Array.from({ length: 40 }, (_, i) => ({ ...job, id: String(i) })) });
+      case '/api/v1/next?project=one&kind=pending&offset=40':
+        return reply({ stats, rows: [{ ...job, result: 'The oldest pending result' }] });
+      case '/api/v1/next?project=one&kind=active&offset=0':
+        return reply({ stats, rows: [{ ...job, id: 'r', status: 'running' }, { ...job, id: 'q', status: 'queued' }] });
+      case '/api/v1/next/revisions?project=one&id=' + job.id:
+        return reply({ rows: [job,
+          { ...job, revision: 1, project: 'other', result: 'wrong project' },
+          { ...job, revision: 1, id: 'other', result: 'wrong ID' },
+          { ...job, revision: 1, result: 'old result', verdict: { status: 'rejected', note: 'old note', at: 100 } },
+        ] });
       case '/api/v1/next/verdict': {
         const body = JSON.parse(String(req.body));
         bodies.push(body);
@@ -50,7 +67,6 @@ beforeEach(async () => {
   document.body.append(container);
   root = createRoot(container);
   await act(async () => root.render(<NextReview />));
-  await act(async () => pick('nextReview.title').click());
 });
 
 afterEach(() => {
@@ -102,5 +118,38 @@ it('leaves shell runs read-only and isolates the next project even for an identi
   expect(detail()?.textContent).toContain('Other project');
   expect(document.querySelectorAll('button[aria-pressed]')).toHaveLength(1);
   expect(document.querySelector('textarea')?.value).toBe('');
+  expect(bodies).toHaveLength(0);
+});
+
+it('opens immediately and pages through every pending review without polling other projects', async () => {
+  expect(container.querySelector('[data-testid=next-workspace]')).not.toBeNull();
+  expect(requests).toEqual(['/api/v1/status', '/api/v1/projects', '/api/v1/next?project=one']);
+  expect(testId('pending').textContent).toContain('41');
+  expect(testId('active').textContent).toContain('2');
+  await act(async () => testId('pending').click());
+  expect(container.querySelectorAll('button[aria-pressed]')).toHaveLength(40);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="nextReview.nextPage"]')!.click());
+  expect(detail()?.textContent).toContain('The oldest pending result');
+  await act(async () => testId('active').click());
+  expect(container.querySelectorAll('button[aria-pressed]')).toHaveLength(2);
+  expect(container.querySelector('textarea')).toBeNull();
+  expect(container.querySelector('button[aria-label="nextReview.prevPage"]')).toBeNull();
+});
+
+it('reads the exact project and job history on demand, keeping decisions on the current revision', async () => {
+  await writeNote();
+  const choose = async (version: string) => act(async () => {
+    const select = container.querySelector<HTMLSelectElement>('[data-testid=next-revision]')!;
+    select.value = version;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await choose('1');
+  expect(detail()?.textContent).toContain('old result');
+  expect(detail()?.textContent).toContain('old note');
+  expect(detail()?.textContent).not.toContain('wrong');
+  expect(container.querySelector('textarea')).toBeNull();
+  await choose('2');
+  expect(detail()?.textContent).toContain('140');
+  expect(container.querySelector('textarea')?.value).toBe(' Checked ');
   expect(bodies).toHaveLength(0);
 });

@@ -496,9 +496,9 @@
     "logout": "ログアウト"
   },
   "nextReview": {
-    "title": "プロジェクトの確認",
+    "title": "Next プロジェクトのタスク",
     "project": "プロジェクト",
-    "recent": "最近の実行履歴 · 未確認を優先",
+    "recent": "最近の実行",
     "request": "今回の依頼",
     "result": "実行結果",
     "metadata": "会話と定期タスクには実行状況だけを記録します。",
@@ -523,7 +523,13 @@
     "done": "実行済み",
     "failed": "失敗",
     "cancelled": "キャンセル済み",
-    "interrupted": "中断"
+    "interrupted": "中断",
+    "active": "進行中",
+    "history": "変更履歴",
+    "current": "現在",
+    "archived": "アーカイブ済み",
+    "prevPage": "前のページ",
+    "nextPage": "次のページ"
   },
   "common": {
     "loading": "読み込み中…",

@@ -525,9 +525,9 @@
     "logout": "Log out"
   },
   "nextReview": {
-    "title": "Project review",
+    "title": "Next project tasks",
     "project": "Project",
-    "recent": "Recent runs · Pending reviews first",
+    "recent": "Recent runs",
     "request": "Request for this revision",
     "result": "Result",
     "metadata": "Only run details are saved for chats and schedules.",
@@ -552,7 +552,13 @@
     "done": "Completed",
     "failed": "Failed",
     "cancelled": "Cancelled",
-    "interrupted": "Interrupted"
+    "interrupted": "Interrupted",
+    "active": "In progress",
+    "history": "Revision history",
+    "current": "Current",
+    "archived": "Archived",
+    "prevPage": "Previous page",
+    "nextPage": "Next page"
   },
   "common": {
     "name": "Name",
