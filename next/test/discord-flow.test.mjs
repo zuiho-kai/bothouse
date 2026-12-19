@@ -387,3 +387,43 @@ test('single DM rollback drains the last Next reply before the legacy receiver r
     assert.deepEqual(replies,['legacy 71','Next 72','legacy 73'])
   } finally { ack.resolve(); await im.stop() }
 })
+
+test('a delayed queue notice is suppressed after a Discord revision', async t => {
+  using db = new DatabaseSync(':memory:')
+  const ack = Promise.withResolvers(), change = Promise.withResolvers()
+  const sent = []
+  let now = 1000000
+  const handoff = {channelId:dm, async *messageIds() {
+    yield '70'
+    await change.promise
+    yield '71'
+  }}
+  const app = await compose(db,{life:false,
+    users:{alice:{devices:{mac:{token:'fixture-worker-mac',models:['draft']}}}},
+    im:{discord:{token,bindings:{[alice]:discord.bindings[alice]},handoff}},
+  },{
+    now:()=>now,
+    async fetchImpl(url,{method,body}) {
+      if (url.endsWith('/'+dm)) return Response.json({id:dm,type:1,recipients:[{id:alice}]})
+      if (method==='POST') {
+        sent.push(JSON.parse(body).content)
+        if (sent.length===1) await ack.promise
+        return Response.json({id:'91',channel_id:dm})
+      }
+      const id=url.split('/').at(-1)
+      const content=id==='70'?'/后台 mac/draft 算上午票数':'/改口 #'+await change.promise+' 算全天票数'
+      return Response.json({...message,id,content})
+    },
+  })
+  app.start()
+  try {
+    await t.waitFor(()=>assert.equal(sent.length,1))
+    now+=65000
+    await t.waitFor(()=>assert.ok(app.state('alice').messages.some(m=>m.text.includes('仍在排队'))),{timeout:4000})
+    change.resolve(app.state('alice').jobs[0].id.slice(0,8))
+    await t.waitFor(()=>assert.equal(app.state('alice').jobs[0].revision,2))
+    ack.resolve()
+    await t.waitFor(()=>assert.ok(sent.some(m=>m.includes('第 2 版'))))
+    assert.equal(sent.length,2)
+  } finally { change.resolve('00000000'); ack.resolve(); await app.stop() }
+})

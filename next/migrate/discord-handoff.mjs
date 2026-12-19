@@ -27,9 +27,9 @@ export async function legacyHandoff({ data, project, channelId, messageIds }) {
     channelId,
     async *messageIds(signal) {
       for await (const id of messageIds(signal)) {
-        if (signal.aborted) return
         if (!snowflake(id) || done.has(id)) continue
         pending.add(id)
+        if (signal.aborted) return
         yield id
       }
     },

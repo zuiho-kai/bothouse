@@ -134,11 +134,14 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     const source = { platform, chatId, owner, role };
     if (platform === 'discord') {
       await discord.verify(chatId, scope);
+      // A lookup or the preceding private turn may have outlived intake.
+      // Leave this ID unresolved instead of queuing work after worker shutdown.
+      if (config.discord.handoff && running?.controller.signal.aborted) return false;
       source.channelId = scope;
     } else if (!Number.isSafeInteger(messageId)) return false;
     const id = [platform, chatId, messageId].join(':');
     const reply = await accept({ owner, role, source, text, id }, scope);
-    if (reply) {
+    if (reply && (platform !== 'discord' || reply.trim())) {
       // A Discord user can already see the number and revise the job before
       // the POST returns. Serialize delivery, not the next incoming command.
       const delivery = send(source, reply, role, { replyTo: messageId });

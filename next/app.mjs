@@ -51,9 +51,15 @@ export async function compose(db, config = {}, {
     const channel = group ? 'hive' : 'job'
     const first = home.say(owner, role, 'notice', text, {channel,ref,evidence:group?[{group,delivered}]:[]})
     if (first && source.chatId && im) {
-      // A correction can arrive while the previous receipt waits behind the initial reply.
-      const isCurrent = notice === 'receipt' && source.platform === 'discord'
-        ? () => queue.get(owner, id)?.revision === revision : undefined
+      // A correction or a claim can arrive before a queued notice gets its turn.
+      const isCurrent = source.platform === 'discord' && notice && id ? () => {
+        const job = queue.get(owner, id)
+        if (!job || job.revision !== revision) return false
+        if (notice === 'waiting') return job.status === 'queued'
+        if (notice === 'progress') return (source.group?.ids ?? [id]).some(part =>
+          queue.get(owner, part)?.status === 'running')
+        return true
+      } : undefined
       const delivery = im.send(source, text, role, isCurrent)
         .catch(() => {
           const label = group ? '协作通知' : notice === 'receipt' ? '任务回执' : '进度通知'
