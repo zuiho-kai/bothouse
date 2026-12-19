@@ -173,10 +173,12 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
 
   return request => {
     // A command and its deduplication key must commit together, even on a revision.
-    const atomic = request?.op === 'command' || request?.op === 'open'
+    const batch = Array.isArray(request)
+    if (batch && !request.every(item => item?.op === 'open')) return []
+    const atomic = batch || request?.op === 'command' || request?.op === 'open'
     if (atomic) db.exec('BEGIN IMMEDIATE')
     try {
-      const response = dispatch(request)
+      const response = batch ? request.map(dispatch) : dispatch(request)
       if (atomic) db.exec('COMMIT')
       return response
     } catch (error) {
