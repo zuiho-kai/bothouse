@@ -23,7 +23,9 @@ IDENTITY = 'identifier "ai.bothouse.desktop" and certificate leaf = H"90C081464B
 # Leave the existing keeper's 30-second release window plus time to start.
 RESERVE = 40
 START_TIMEOUT = 90  # core.UpdateGuardTimeout
-IDLE_TIMEOUT = 900
+# Long scheduled jobs may leave no safe space between minute ticks for
+# several cycles. Wait for a genuine idle interval without pausing any job.
+IDLE_TIMEOUT = 3600
 
 
 class Refused(Exception):

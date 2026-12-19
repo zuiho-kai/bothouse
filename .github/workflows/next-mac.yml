@@ -91,7 +91,7 @@ jobs:
       github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha &&
       (inputs.mode == 'install' || inputs.mode == 'rollback')
     runs-on: [self-hosted, macOS, ARM64, bothouse-mac]
-    timeout-minutes: 30
+    timeout-minutes: 75
     concurrency:
       group: bothouse-next-mac-switch
       cancel-in-progress: false
