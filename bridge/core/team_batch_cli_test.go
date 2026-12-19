@@ -29,9 +29,9 @@ func checkWorkspaceBatchCLI(t *testing.T, bind workspaceCLIBinder) {
 	wp := memberPlatform{base}
 	worker.platforms = []Platform{wp}
 	worker.name, worker.dataDir = "worker", lead.dataDir
+	worker.platformReady = map[Platform]bool{wp: true}
 	worker.SetTeam(lead.team.dir, "Worker", false)
 	worker.sessions.GetOrCreateActive("discord:ws1")
-	worker.platformReady = map[Platform]bool{wp: true}
 	lead.SetTeamWorkspaces(true)
 	rm := NewRelayManager("")
 	rm.RegisterEngine(lead.name, lead)

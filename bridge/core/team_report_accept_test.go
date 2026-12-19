@@ -19,6 +19,14 @@ import (
 func heldFixture(t *testing.T) (*Engine, *reportTestPlatform, *TimerStore, *teamTaskBoardItem) {
 	t.Helper()
 	e, p := reportFixture(t)
+	store, item := initHeldFixture(t, e, p)
+	return e, p, store, item
+}
+
+func initHeldFixture(t *testing.T, e *Engine, p Platform) (*TimerStore, *teamTaskBoardItem) {
+	t.Helper()
+	// SetTeam starts the writer, which reads the platform list immediately.
+	e.platforms = []Platform{p}
 	e.platformReady = map[Platform]bool{p: true}
 	e.SetTeam(t.TempDir(), "橘", true)
 	store, err := NewTimerStore(t.TempDir())
@@ -31,7 +39,7 @@ func heldFixture(t *testing.T) (*Engine, *reportTestPlatform, *TimerStore, *team
 	t.Cleanup(e.timerScheduler.Stop)
 	item := teamTaskBoardItem{ID: 46, What: "验证报告", Chat: "discord:chat1", WS: exitWSKey, Where: "/tmp/notes-46.md"}
 	writeReviewBoard(t, e, item)
-	return e, p, store, &item
+	return store, &item
 }
 
 const acceptBody = "[report] #46 背景：你让我修汇报。\n改好了，已上线\n要你做的：没有。\n给你的：无\n我加的：无\n细节：日志在工作区"

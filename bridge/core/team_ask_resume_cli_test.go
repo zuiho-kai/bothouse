@@ -207,18 +207,17 @@ func askFixture(t *testing.T, bind workspaceCLIBinder) *askCUJ {
 		t.Skip("candidate executable required")
 	}
 	binary, _ = filepath.Abs(binary)
-	lead, p, _, item := heldFixture(t)
+	lead, p := reportFixture(t)
 	guild := &askGuild{reportTestPlatform: p, channels: []TeamChannel{
 		{ID: "chat1", Name: "主频道", ParentID: "cat"}, {ID: "ws1", Name: "工作区1", ParentID: "cat"}, {ID: "ws2", Name: "工作区2", ParentID: "cat"}}}
-	lead.platforms = []Platform{guild}
-	lead.platformReady = map[Platform]bool{guild: true}
+	_, item := initHeldFixture(t, lead, guild)
 	worker, base := reportFixture(t)
 	wp := memberPlatform{base}
 	worker.platforms = []Platform{wp}
 	agent := &askAgent{turns: make(chan askTurn, 8)}
 	worker.name, worker.dataDir, worker.agent = "worker", lead.dataDir, agent
-	worker.SetTeam(lead.team.dir, "Worker", false)
 	worker.platformReady = map[Platform]bool{wp: true}
+	worker.SetTeam(lead.team.dir, "Worker", false)
 	lead.SetTeamWorkspaces(true)
 	rm := NewRelayManager("")
 	rm.RegisterEngine(lead.name, lead)
