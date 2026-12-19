@@ -29,7 +29,7 @@ test('wizard Markdown previews locally, imports once and survives reopening for 
   const dir = await mkdtemp(join(tmpdir(), 'Next 人设 '))
   const cli = fileURLToPath(new URL('../migrate/persona.mjs', import.meta.url))
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: 'utf8' })
-  const description = '整理会议记录。\n只写已确认的决定。'
+  const description = '整理会议记录。\n' + '先核对出处。'.repeat(800) + '\n只写已确认的决定。'
   const source = ['\uFEFF# 角色：晓树', '', description, '', '<!-- conest:diary -->', '读旧日记',
     '<!-- conest:reply-language -->', '旧版语言规则', '<!-- conest:hooks -->', '旧版工具',
     '<!-- conest:team -->', '旧版负责人及进行中的任务'].join('\n').replaceAll('\n', '\r\n')
@@ -87,5 +87,5 @@ test('require a known boundary, a name and a complete description that fits Next
   assert.throws(() => personaCard('# 角色：晓树\n整份项目说明'), /人设分界/)
   assert.throws(() => personaCard('# 角色：晓树\n<!-- conest:unknown -->\n' + note), /人设分界/)
   assert.throws(() => personaCard('# 角色：晓树\n<!-- conest:diary -->\n附录'), /角色设定/)
-  assert.throws(() => personaCard('长'.repeat(3000) + note, '晓树'), /3000/)
+  assert.throws(() => personaCard('长'.repeat(8192) + note, '晓树'), /8192/)
 })

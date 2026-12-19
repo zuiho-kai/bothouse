@@ -138,3 +138,9 @@ node --test next/test/personal-job-identity.test.mjs
 相同售票任务在两个本机进程重放。新版服务领取时请求计数，执行端交回结果时附上已报用量。旧端缺报保留未知。模拟 QQ 的进度显示 200 Token，Chrome 显示输入 174、输出 26，与两个本机 HTTP 替身的 91 和 109 一致。重复确认未重派，刷新后保留验收依据。未验证实体异机或真实账单。
 
 运行 `node --test next/test/usage.test.mjs next/test/worker-activity-cli.test.mjs`，检查设备、版本、重复提交和异常计数。
+
+## 阶段 13 · 旧版长人设
+
+旧版现用的多份角色设定超过 4000 字。原先网页编辑与保存上限为 3000，无法完整带入。现在预览、编辑和保存上限均为 8192。用接近 4900 字的合成样本测试，导入后刷新再编辑，核对首尾和全文。无分界标记的项目说明继续拒绝自动导入。只核对原机的长度和边界，没有搬运私人人设或账号。
+
+复验 `node --test next/test/transition.test.mjs` 和 `node --test next/test/transition-browser.cjs`。长人设会增加模型输入，导入文字也不会自动恢复原生工具与会话。

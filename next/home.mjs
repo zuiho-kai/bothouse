@@ -111,7 +111,7 @@ export function createHome(db, now = Date.now) {
     if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(avatar) &&
         avatar !== '/art/guest.svg' && !allPresets.some(r => r.avatar === avatar)) throw new UserError('头像请用 PNG、JPEG 或 WebP')
     if (avatar.length > 300000) throw new UserError('头像过大，请先缩小图片')
-    const description = field(card.description, '角色设定', 3000)
+    const description = field(card.description, '角色设定', 8192)
     const hobby = field(card.hobby || original?.hobby || '在窗边休息', '日常活动', 24)
     if (editing) {
       const picture = !builtIn && card.avatar ? avatar : null

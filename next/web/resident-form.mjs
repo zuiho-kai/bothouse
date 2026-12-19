@@ -1,4 +1,5 @@
 import { $, el, field, form, request } from './forms.mjs'
+import { personaLimit } from './wizard-persona.mjs'
 
 export function roleForm(done, person, inSpace = false) {
   const builtIn = !!person?.builtin
@@ -64,7 +65,7 @@ export function roleForm(done, person, inSpace = false) {
   const info = field('角色设定','textarea',person?.description)
   info.placeholder = '说话习惯、性格，以及希望怎样相处'
   info.required = true
-  info.maxLength = 3000
+  info.maxLength = personaLimit
   info.rows = 4
   const hobby = field('平时喜欢做什么','text',person?.hobby)
   hobby.placeholder = '在窗边休息'
