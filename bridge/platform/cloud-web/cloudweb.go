@@ -672,6 +672,11 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 	if err != nil {
 		return err
 	}
+	if ctx != nil {
+		if event, stage := core.NextDelivery(ctx); event != "" {
+			return p.sendNextReply(ctx, rc, event, stage, content)
+		}
+	}
 	rc = p.answerToItsChannel(rc)
 	frame := map[string]any{
 		"type":        "reply",

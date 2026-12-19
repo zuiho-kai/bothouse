@@ -1,6 +1,11 @@
 package cloudweb
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/chenhg5/cc-connect/core"
@@ -45,4 +50,33 @@ func (p *Platform) NextReplyAllowed(msg *core.Message) bool {
 	}
 	allow := p.allowFromCSV()
 	return core.FirstAllowFrom(allow) != "" && core.AllowList(allow, src.user) && msg.SessionKey == buildSessionKey(p.name, src.room, src.user, p.shareInChannel, "")
+}
+
+// The DSH gateway stores ref_id as a permanent client key. Repeating the
+// same task reply returns its previous row without another post or fanout.
+func (p *Platform) sendNextReply(ctx context.Context, rc replyContext, event, stage, text string) error {
+	if ctx.Err() != nil || !p.supportsReplyAck() || rc.next == nil || rc.next.platform != p || rc.MsgID != event ||
+		rc.ReplyCtx == "" || rc.ReplyCtx != rc.next.room || strings.TrimSpace(text) == "" {
+		return core.ErrTaskTextNotAccepted
+	}
+	payload, _ := json.Marshal([6]string{p.project, rc.SessionKey, rc.ReplyCtx, event, stage, text})
+	ref := fmt.Sprintf("next-%x", sha256.Sum256(payload))
+	id, err := p.sendTaskReply(ctx, rc, ref, text)
+	if err != nil {
+		return err
+	}
+	// Other CWIP servers may use opaque handles. DSH returns the numeric
+	// database row ID, and an empty handle when no message was stored.
+	ws, _ := p.tp.(*wsTransport)
+	if p.localDSH || (ws != nil && ws.usesDSHChannels()) {
+		if row, err := strconv.ParseUint(id, 10, 63); err != nil || row == 0 {
+			return core.ErrTaskTextRejected
+		}
+	} else if id == "0" || strings.TrimSpace(id) == "" {
+		return core.ErrTaskTextRejected
+	}
+	if rc.recordSent != nil {
+		rc.recordSent(id)
+	}
+	return nil
 }

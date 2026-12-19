@@ -101,3 +101,63 @@ func TestNextReplySource(t *testing.T) {
 		}
 	}
 }
+
+func TestNextReplyRequiresRecordedReceipt(t *testing.T) {
+	tp := newFaultOutboxTransport()
+	p := newOutboxTestPlatform(t, t.TempDir(), tp)
+	p.localDSH = true
+	rc := replyContext{SessionKey: "cloud_web:room-1", ReplyCtx: "room-1", MsgID: "601", next: &nextOrigin{platform: p, room: "room-1", user: "1"}}
+	p.storeReplyCtx(rc.SessionKey, "room-9")
+	send := func(stage, body string) error {
+		return p.Reply(core.WithNextDelivery(t.Context(), rc.MsgID, stage), rc, body)
+	}
+	tp.setDropNextAck(true)
+	if err := send("ack", "queued"); err == nil {
+		t.Error("lost acknowledgement started a task")
+	}
+	if err := send("ack", "queued"); err != nil {
+		t.Fatal(err)
+	}
+	if err := send("final", "queued"); err != nil {
+		t.Fatal(err)
+	}
+	rc.MsgID = "602"
+	if err := send("ack", "queued"); err != nil {
+		t.Fatal(err)
+	}
+	if err := send("ack", "error"); err != nil {
+		t.Fatal(err)
+	}
+	posted, wire := tp.snapshot()
+	if len(posted) != 4 || len(wire) != 5 || wire[0]["ref_id"] == nil || wire[0]["ref_id"] != wire[1]["ref_id"] {
+		t.Fatalf("ack retry or changed event, stage, text not deduplicated correctly: %v", wire)
+	}
+	for _, frame := range wire {
+		if frame["session_key"] != rc.SessionKey || frame["reply_ctx"] != "room-1" {
+			t.Fatalf("rerouted to stale room: %v", frame)
+		}
+	}
+	tp.refuseContent = "gone"
+	if err := send("ack", "gone"); err == nil {
+		t.Fatal("gateway stored nothing")
+	}
+	ref := wire[3]["ref_id"].(string)
+	for _, bad := range []string{"0", "   ", "not-a-row"} {
+		tp.byRefID[ref] = bad
+		if err := send("ack", "queued"); err == nil {
+			t.Errorf("accepted invalid DSH row %q", bad)
+		}
+	}
+	tp.setDisconnected(true)
+	if err := send("ack", "disconnected"); err == nil || len(tp.waiters) != 0 || p.outbox.Len() != 0 {
+		t.Fatalf("failed send leaked or queued a stale task: %v", err)
+	}
+	tp.setDisconnected(false)
+	if err := p.Reply(t.Context(), rc, "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	_, wire = tp.snapshot()
+	if wire[len(wire)-1]["ref_id"] != nil {
+		t.Fatal("an ordinary slash reply started waiting for a receipt")
+	}
+}
