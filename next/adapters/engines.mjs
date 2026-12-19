@@ -3,6 +3,7 @@ import { delimiter, isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
+import { pairedArgs } from '../work/worker-workspace.mjs'
 
 const providers = [
   { id: 'openai', title: 'OpenAI · GPT', env: 'OPENAI_API_KEY', example: 'gpt-4.1-mini', url: 'https://api.openai.com/v1' },
@@ -11,14 +12,9 @@ const providers = [
   { id: 'compatible', title: '兼容 OpenAI', env: 'BOTHOUSE_COMPATIBLE_API_KEY', example: '本机或服务商的模型 ID' },
 ]
 const native = [
-  { id: 'codex', title: 'Codex', command: 'codex', args: [
-    'exec', '--disable', 'plugins', '--disable', 'multi_agent', '--disable', 'shell_tool',
-    '--disable', 'goals', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '-',
-  ] },
-  { id: 'claude-code', title: 'Claude Code', command: 'claude', args: [
-    '-p', '--output-format', 'text', '--tools', '', '--permission-mode', 'dontAsk',
-    '--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
-  ] },
+  { id: 'codex', title: 'Codex', command: 'codex', args: pairedArgs('codex') },
+  { id: 'claude-code', title: 'Claude Code', command: 'claude',
+    args: [...pairedArgs('claude'), '--permission-mode', 'dontAsk', '--no-chrome'] },
 ]
 
 const isApiModel = config => config.type === 'chat' || config.type === 'anthropic'
@@ -115,7 +111,7 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       if (!command) throw new UserError('未在系统 PATH 找到 ' + cli.title + '，请安装后重新检测')
       const cwd = join(work, cli.id + '-work')
       mkdirSync(cwd, { recursive: true })
-      return { type: 'cli', command, args: cli.args, cwd }
+      return { type: 'cli', command, args: cli.args, cwd, activityFormat: cli.command }
     }
     const vendor = providers.find(v => v.id === row.provider)
     const config = { type: vendor.id === 'anthropic' ? 'anthropic' : 'chat', baseUrl: row.baseUrl,

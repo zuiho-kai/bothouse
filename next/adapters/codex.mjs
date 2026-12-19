@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { delimiter, join, resolve } from 'node:path'
+import { pairedArgs } from '../work/worker-workspace.mjs'
 
 // Use a native executable on Windows, never a .cmd or PowerShell wrapper.
 export async function personalCodex(data, enabled = true) {
@@ -23,10 +24,6 @@ export async function personalCodex(data, enabled = true) {
   // Keep CLI project discovery out of the checkout and away from house.sqlite.
   const cwd = join(data, 'codex-work')
   await mkdir(cwd, { recursive: true })
-  const args = [
-    'exec', '--disable', 'plugins', '--disable', 'multi_agent', '--disable', 'shell_tool',
-    '--disable', 'goals', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '-',
-  ]
-  const codex = { type: 'cli', command, args, cwd, activityFormat:'codex' }
+  const codex = { type: 'cli', command, args: pairedArgs('codex'), cwd, activityFormat: 'codex' }
   return { users: { me: { defaultModel: enabled ? 'codex' : '', models: { codex } } } }
 }

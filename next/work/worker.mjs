@@ -68,15 +68,15 @@ export async function execute(job, config, signal, onActivity, onUsage) {
       if (model.type !== 'cli') throw new Error('这项模型不支持工作区编辑。')
       model.args = pairedArgs(job.model, true)
     }
-    // Only opt native executables with our exact paired arguments into a stream.
-    // User-configured CLIs keep their command line and plain text output.
-    if ((onActivity || onUsage) && model.type === 'cli') {
+    // Local presets already specify their stream format. Recognize the worker's
+    // own paired arguments without changing user-configured command lines.
+    if (model.type === 'cli') {
       const name = basename(model.command).replace(/\.exe$/i, '').toLowerCase()
       const native = name === 'codex' && job.model === 'codex' ||
         name === 'claude' && ['claude','claude-code'].includes(job.model)
       model.activityName = native ? name : 'cli'
-      model.activityFormat = native && JSON.stringify(model.args) === JSON.stringify(pairedArgs(name, edit))
-        ? name : undefined
+      if (native && JSON.stringify(model.args) === JSON.stringify(pairedArgs(name, edit)))
+        model.activityFormat = name
     }
     const verify = job.input.artifact && await prepareArtifact(config,workspace,job.input.artifact,signal)
     const result = await generate(model, { ...job.input, text, signal }, onActivity, onUsage)

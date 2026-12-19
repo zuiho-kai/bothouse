@@ -27,7 +27,7 @@ export function buildMessages({ text, persona = '', facts = [], history = [], so
 // this parser. Never surface tool arguments, paths or model diagnostics.
 function cliEvents(format, report) {
   const running = new Map()
-  let reply, usage
+  let candidate, result
   function tool(id, code) {
     if (typeof id !== 'string' || !id) return
     if (code) running.set(id, code)
@@ -40,17 +40,20 @@ function cliEvents(format, report) {
     let event
     try { event = JSON.parse(raw) } catch { return }
     if (format === 'codex') {
+      // One exec is one turn. An item can arrive before an interrupted stream.
+      if (result) return
       const item = event?.item
       if (event?.type === 'item.started' && codex.has(item?.type)) tool(item.id, codex.get(item.type))
       if (event?.type === 'item.completed') {
         tool(item?.id)
-        if (item?.type === 'agent_message' && item.phase !== 'commentary') reply = item.text
+        if (item?.type === 'agent_message' && (item.phase == null || item.phase === 'final_answer'))
+          candidate = item.text
       }
-      if (event?.type === 'turn.failed') reply = undefined
-      if (event?.type === 'turn.completed') usage = tokenUsage(event.usage,'codex')
+      if (event?.type === 'turn.failed') result = {}
+      if (event?.type === 'turn.completed') result = { text:candidate, usage:tokenUsage(event.usage,'codex') }
     } else if (event?.type === 'result') {
-      reply = event.is_error ? undefined : event.result
-      usage = tokenUsage(event.usage,'anthropic')
+      const ok = !event.is_error && (event.subtype == null || event.subtype === 'success')
+      result = { text:ok ? event.result : undefined, usage:tokenUsage(event.usage,'anthropic') }
     } else if (Array.isArray(event?.message?.content)) {
       for (const part of event.message.content) {
         if (event.type === 'assistant' && part?.type === 'tool_use' && claude.has(part.name))
@@ -59,15 +62,14 @@ function cliEvents(format, report) {
       }
     }
   }
-  return { line, result: () => ({text:reply,usage}) }
+  return { line, result: () => result ?? {} }
 }
 
-function runCli({ command, args = [], cwd, activityName, activityFormat }, messages, signal, onActivity, onUsage) {
+function runCli({ command, args = [], cwd, activityName, activityFormat:format }, messages, signal, onActivity) {
   const prompt = messages.length === 1
     ? messages[0].content
     : '请按以下对话中的角色和顺序，只回复最后一条用户消息。\n' + JSON.stringify(messages)
 
-  const format = (onActivity || onUsage) && activityFormat
   const events = format && cliEvents(format, onActivity)
   if (format === 'codex') args = ['exec', '--json', ...args.slice(1)]
   if (format === 'claude') args = [...args, '--output-format', 'stream-json', '--verbose']
@@ -204,7 +206,7 @@ export async function generate(config, input, onActivity, onUsage) {
   signal.throwIfAborted()
   const messages = buildMessages(input)
   if (config.type === 'cli') {
-    const {text,usage} = await runCli(config, messages, signal, onActivity, onUsage)
+    const {text,usage} = await runCli(config, messages, signal, onActivity)
     if (usage) onUsage?.(usage)
     return checkedText(text)
   }

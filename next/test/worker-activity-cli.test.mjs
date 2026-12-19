@@ -61,6 +61,46 @@ test('Codex returns the final message, excluding unrecognized names, arguments, 
   assert.deepEqual(calls[0].args,['exec','--json',...pairedArgs('codex',true).slice(1)])
 })
 
+test('a zero exit and complete Codex item without turn.completed do not deliver an interim answer', async t => {
+  const { run,usage } = await fixture(t,'codex',[
+    {type:'turn.started'},
+    {type:'item.completed',item:{type:'agent_message',text:'还在核对，请稍等'}},
+  ])
+  await assert.rejects(run(false), { message:'模型未返回文本' })
+  assert.deepEqual(usage,[])
+})
+
+test('a failed paired Codex turn is rejected even without an activity or usage subscription', async t => {
+  const { model,calls } = await fixture(t,'codex',[
+    {type:'item.completed',item:{type:'agent_message',phase:'final_answer',text:'tentative'}},
+    {type:'turn.failed',error:{message:'private'}},
+  ])
+  await assert.rejects(execute({kind:'model',model:'codex',input:{text:'test'}},
+    {models:{codex:model}}),{message:'模型未返回文本'})
+  assert.ok(calls[0].args.includes('--json'))
+})
+
+test('only a final Codex message before the terminal event can become a receipt', async t => {
+  const message = (phase,text) => ({type:'item.completed',item:{type:'agent_message',phase,text}})
+  const { run,usage } = await fixture(t,'codex',[
+    message('commentary','正在计算'),
+    message('final_answer','41,369'),
+    message('analysis','private'),
+    {type:'turn.completed'},
+    message('final_answer','late message'),
+  ])
+  assert.equal(await run(false),'41,369')
+  assert.deepEqual(usage,[])
+})
+
+test('an unsuccessful Claude result cannot deliver its diagnostic text', async t => {
+  const { run,usage } = await fixture(t,'claude',[
+    {type:'result',subtype:'error_max_turns',result:'private',usage:{input_tokens:17,output_tokens:5}},
+  ])
+  await assert.rejects(run(false), { message:'模型未返回文本' })
+  assert.deepEqual(usage,[{input:17,output:5}])
+})
+
 test('a configured Codex direct turn uses the final event and keeps usage out of the reply', async t=>{
   const { generate } = await import('../adapters/models.mjs')
   const { model,calls } = await fixture(t,'codex',[

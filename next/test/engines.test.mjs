@@ -36,7 +36,21 @@ test('detection never spawns a CLI, ignores wrappers, and only fixed commands ta
   const real = childProcess.execFile
   const replacement = t.mock.method(childProcess, 'execFile', (file, args, options, callback) => {
     calls.push({ file, args, options })
-    return real(process.execPath, ['-e', 'process.stdout.write(require("node:fs").readFileSync(0,"utf8"))'], options, callback)
+    const codex = file === exe('codex')
+    const streamed = codex ? args.includes('--json') : args.includes('stream-json')
+    const program = `
+      const text = require('node:fs').readFileSync(0,'utf8')
+      const usage = {input_tokens:27,output_tokens:2}
+      const send = event => console.log(JSON.stringify(event))
+      if (!${streamed}) console.log('没有启用事件流')
+      else if (${codex}) {
+        send({type:'item.completed',item:{type:'agent_message',text}})
+        send({type:'turn.completed',usage})
+      } else {
+        send({type:'assistant',message:{content:[{type:'text',text:'private'}]}})
+        send({type:'result',subtype:'success',result:text,usage})
+      }`
+    return real(process.execPath, ['-e', program], options, callback)
   })
   syncBuiltinESMExports()
   t.after(() => { replacement.mock.restore(); syncBuiltinESMExports() })
@@ -53,13 +67,28 @@ test('detection never spawns a CLI, ignores wrappers, and only fixed commands ta
   await change('me', connect('claude-code', '', { makeDefault:true }))
   assert.equal(calls.length, 0)
   assert.equal(me.defaultModel, 'claude-code')
-  assert.equal(await generate(me.chatModels.get('codex'), { text:'中文内容' }), '中文内容')
+  const usage = []
+  const measure = counts => usage.push(counts)
+  for (const model of ['codex','claude-code']) {
+    assert.equal(await generate(me.chatModels.get(model), {text:'直达'}, undefined, measure),'直达')
+    assert.equal(await execute({kind:'model',model,input:{text:'后台'}}, me, undefined, undefined, measure),'后台')
+  }
+  assert.deepEqual(usage,Array(4).fill({input:27,output:2}))
   await change('me', { op:'test', name:'claude-code' })
-  assert.deepEqual(calls.map(c => c.file), [exe('codex'),exe('claude')])
-  assert.ok(calls[0].args.includes('read-only'))
-  assert.ok(calls[0].args.includes('--ephemeral'))
-  assert.ok(calls[1].args.includes('--no-session-persistence'))
-  assert.equal(calls[1].args[calls[1].args.indexOf('--tools') + 1], '')
+  assert.deepEqual(calls.map(c => c.file), [exe('codex'),exe('codex'),exe('claude'),exe('claude'),exe('claude')])
+  for (const {args} of calls.slice(0,2)) {
+    assert.ok(args.includes('read-only'))
+    assert.ok(args.includes('--ephemeral'))
+    assert.ok(args.includes('--json'))
+  }
+  for (const {args} of calls.slice(2)) {
+    assert.ok(args.includes('--no-session-persistence'))
+    assert.ok(args.includes('--no-chrome'))
+    assert.equal(args[args.indexOf('--permission-mode') + 1], 'dontAsk')
+    assert.equal(args[args.indexOf('--tools') + 1], '')
+    assert.equal(args.filter(a => a==='--output-format').length,1)
+    assert.equal(args[args.indexOf('--output-format')+1],'stream-json')
+  }
   assert.ok(calls.every(c => !c.options.shell && c.options.cwd.startsWith(data) && c.options.cwd !== data))
   assert.doesNotMatch(JSON.stringify(list('me')), /--sandbox|\.exe|claude-code-work|codex-work/)
   await change('me', { op:'disconnect', name:'claude-code' })
