@@ -240,7 +240,7 @@ test('a revised Discord receipt cannot retry a rate-limited fragment or post fur
       return Response.json({ id: '8', channel_id: channelId })
     },
   })
-  await im.send(source, '旧'.repeat(2000) + '旧稿末行', 'claude', () => current)
-  await im.send(source, '新版', 'claude', () => true)
+  await im.send(source, '旧'.repeat(2000) + '旧稿末行', 'claude', { isCurrent: () => current })
+  await im.send(source, '新版', 'claude', { isCurrent: () => true })
   assert.deepEqual(posts.map(s => s.slice(0, 3)), ['旧旧旧', '新版'])
 })

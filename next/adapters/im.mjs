@@ -90,9 +90,14 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
   }
 
   const outgoing = new Map();
-  function send(source, text, originalRole, isCurrent) {
-    return enqueueDelivery(outgoing, source.platform + ':' + source.chatId, () =>
-      deliver(source, text, originalRole, isCurrent));
+  function send(source, text, originalRole, { isCurrent, replyTo } = {}) {
+    return enqueueDelivery(outgoing, source.platform + ':' + source.chatId, async () => {
+      await deliver(source, text, originalRole, isCurrent);
+      // The legacy bridge can replay skipped messages on restart. A receipt
+      // or progress notice is never itself an input to acknowledge.
+      if (replyTo && source.platform === 'discord')
+        await config.discord.handoff?.answered?.(replyTo);
+    });
   }
 
   async function deliver(source, text, originalRole, isCurrent) {
@@ -136,7 +141,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     if (reply) {
       // A Discord user can already see the number and revise the job before
       // the POST returns. Serialize delivery, not the next incoming command.
-      const delivery = send(source, reply);
+      const delivery = send(source, reply, role, { replyTo: messageId });
       if (platform === 'discord') delivery.catch(() => log('discord 私聊处理或回发失败'));
       else await delivery;
     }
