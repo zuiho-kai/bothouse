@@ -557,6 +557,13 @@ func updateJobField(job *CronJob, field string, value any) error {
 	return fmt.Errorf("unknown or invalid field: %s", field)
 }
 
+// Removing a schedule cancels every tick still waiting for a session.
+// An admitted turn no longer observes this signal.
+type cronWait struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
 // CronScheduler runs cron jobs by injecting synthetic messages into engines.
 type CronScheduler struct {
 	store              *CronStore
@@ -567,8 +574,9 @@ type CronScheduler struct {
 	engines            map[string]*Engine // project name → engine
 	mu                 sync.RWMutex
 	entries            map[string]cron.EntryID // job ID → cron entry
-	defaultSilent      bool                    // global default for suppressing cron start notifications
-	defaultSessionMode string                  // global default session mode; "" = reuse, "new_per_run" = fresh session each run
+	tickWait           map[string]cronWait
+	defaultSilent      bool   // global default for suppressing cron start notifications
+	defaultSessionMode string // global default session mode; "" = reuse, "new_per_run" = fresh session each run
 
 	// mu guards admission so no callback can join runs once Stop starts waiting.
 	stopped  bool
@@ -588,11 +596,12 @@ type CronScheduler struct {
 
 func NewCronScheduler(store *CronStore) *CronScheduler {
 	return &CronScheduler{
-		store:   store,
-		cron:    cron.New(),
-		engines: make(map[string]*Engine),
-		entries: make(map[string]cron.EntryID),
-		stopCh:  make(chan struct{}),
+		store:    store,
+		cron:     cron.New(),
+		engines:  make(map[string]*Engine),
+		entries:  make(map[string]cron.EntryID),
+		tickWait: make(map[string]cronWait),
+		stopCh:   make(chan struct{}),
 
 		eventRunning: make(map[string]bool),
 		failNoticed:  make(map[string]string),
@@ -820,6 +829,10 @@ func (cs *CronScheduler) NextRun(jobID string) time.Time {
 }
 
 func (cs *CronScheduler) unscheduleLocked(id string) {
+	if wait, ok := cs.tickWait[id]; ok {
+		wait.cancel()
+		delete(cs.tickWait, id)
+	}
 	if entry, ok := cs.entries[id]; ok {
 		if cs.nextClock != nil {
 			cs.nextClock.Remove("cron:" + id)
@@ -869,12 +882,17 @@ func (cs *CronScheduler) scheduleLocked(job *CronJob) error {
 		return err
 	}
 	cs.entries[id] = seq
+	if _, ok := cs.tickWait[id]; !ok {
+		ctx, cancel := context.WithCancel(context.Background())
+		cs.tickWait[id] = cronWait{ctx, cancel}
+	}
 	return nil
 }
 
 func (cs *CronScheduler) runTick(id string, seq cron.EntryID, at time.Time) {
 	cs.mu.RLock()
-	if cs.stopped || cs.entries[id] != seq {
+	wait, ok := cs.tickWait[id]
+	if cs.stopped || !ok || cs.entries[id] != seq {
 		cs.mu.RUnlock()
 		return
 	}
@@ -884,7 +902,7 @@ func (cs *CronScheduler) runTick(id string, seq cron.EntryID, at time.Time) {
 	defer cs.runs.Done()
 	if job != nil {
 		job.scheduledAt = at
-		cs.runJob(job, false)
+		cs.runJobWithWait(wait.ctx, job, false)
 	}
 }
 
@@ -933,7 +951,11 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 }
 
 func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
-	if job == nil {
+	cs.runJobWithWait(context.Background(), job, manual)
+}
+
+func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, manual bool) {
+	if job == nil || schedule.Err() != nil {
 		return
 	}
 	if !manual && !job.Enabled {
@@ -984,8 +1006,9 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 	runLog("cron: executing job", "id", job.ID, "project", job.Project, "manual", manual, "prompt", truncateStr(job.Prompt, 60))
 
 	run := *job
-	stop := make(chan struct{})
-	run.waitStop = stop
+	wait, cancel := context.WithCancel(schedule)
+	defer cancel()
+	run.waitStop = wait.Done()
 	if engine.next != nil {
 		run.runID = job.ID + ":" + rand.Text()
 	}
@@ -1005,16 +1028,17 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 	}
 	select {
 	case err = <-done:
-		close(stop)
+		if schedule.Err() != nil && errors.Is(err, context.Canceled) {
+			return
+		}
 		if errors.Is(err, errScheduledDuplicate) || errors.Is(err, errScheduledCompleted) {
 			return
 		}
 	case <-timeoutC:
-		close(stop) // revoke any pending reservation before stopping this turn
+		cancel() // revoke any pending reservation before stopping this turn
 		err = fmt.Errorf("job timed out after %v", job.ExecutionTimeout())
 		engine.StopScheduledTurn(runID)
 	case <-cs.stopCh:
-		close(stop)
 		slog.Info("cron: scheduler stopped before job finished; result not recorded", "id", job.ID, "manual", manual)
 		return
 	}
