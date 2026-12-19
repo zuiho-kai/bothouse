@@ -1,6 +1,9 @@
 package core
 
-import "encoding/json"
+import (
+	"context"
+	"encoding/json"
+)
 
 // NextRuntime is the private request channel to the bundled Next scheduler.
 // The bridge alone owns platform credentials, native sessions and delivery.
@@ -46,3 +49,16 @@ type NextReplySource interface {
 
 // BindNextRuntime is called before the engine begins receiving messages.
 func BindNextRuntime(e *Engine, next NextRuntime) { e.next = next }
+
+type nextDeliveryKey struct{}
+
+// WithNextDelivery identifies a task message without changing ordinary chat.
+func WithNextDelivery(ctx context.Context, eventID, stage string) context.Context {
+	return context.WithValue(ctx, nextDeliveryKey{}, [2]string{eventID, stage})
+}
+
+// NextDelivery identifies the native request and its acknowledgement or result.
+func NextDelivery(ctx context.Context) (eventID, stage string) {
+	v, _ := ctx.Value(nextDeliveryKey{}).([2]string)
+	return v[0], v[1]
+}

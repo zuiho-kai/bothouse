@@ -82,7 +82,12 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 			return false
 		}
 	}
-	if err := o.platform.Reply(o.e.ctx, o.msg.ReplyCtx, text); err != nil {
+	stage := "ack"
+	if final {
+		stage = "final"
+	}
+	ctx := WithNextDelivery(o.e.ctx, o.msg.MessageID, stage)
+	if err := o.platform.Reply(ctx, o.msg.ReplyCtx, text); err != nil {
 		slog.Warn("next: reply not confirmed", "project", o.e.name, "revision", o.revision)
 		return false
 	}
