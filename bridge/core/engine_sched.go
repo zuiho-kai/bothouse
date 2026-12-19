@@ -759,7 +759,16 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 				}
 			}
 			prompt := e.buildSenderPrompt(withScheduledMark(msg.Content), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-			if session.Busy() && e.injectIntoRunningTurn(iKey, prompt, msg.ReplyCtx, nil, nil) {
+			injected := injectFailed
+			if session.Busy() {
+				injected, err = injectWithReceipt(e, nil, iKey, preTurnInput{content: prompt, replyCtx: msg.ReplyCtx})
+				if run := msg.nextRunning; run != nil && errors.Is(err, ErrMidTurnUnconfirmed) {
+					// The peer may already be acting on this reminder. Never defer it.
+					run.Status, run.Reason = "failed", "delivery_unconfirmed"
+					return errors.Join(ErrMidTurnUnconfirmed, finishNativeRun(e, run))
+				}
+			}
+			if injected == injectSent {
 				if notify != nil {
 					notify()
 				}

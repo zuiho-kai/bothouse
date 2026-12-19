@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -254,5 +255,50 @@ func TestPromptBlocksPNGNamedJPEG(t *testing.T) {
 	blocks := s.promptBlocks("", "m", []core.ImageAttachment{img}, nil)
 	if len(blocks) != 2 || blocks[1].(map[string]any)["mimeType"] != "image/png" {
 		t.Fatalf("PNG bytes named .jpg must be declared image/png: %v", blocks)
+	}
+}
+
+func TestSteerReceiptBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{{"disconnect", true}, {"cancel", true}, {"missing", true}, {"invalid", true}, {"rpc-reject", false}, {"explicit-false", false}, {"already-closed", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, w, r := newTestSession(t, nil)
+			s.steerSupported.Store(true)
+			s.promptInFlight.Store(true)
+			if tc.name == "already-closed" {
+				s.tr.cancelAll(nil)
+			} else {
+				go func() {
+					var req steerRPC
+					if json.NewDecoder(r).Decode(&req) != nil {
+						return
+					}
+					reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+					switch tc.name {
+					case "disconnect":
+						w.Close()
+						return
+					case "cancel":
+						s.cancel()
+						return
+					case "missing":
+						reply["result"] = map[string]any{}
+					case "invalid":
+						reply["result"] = map[string]any{"_meta": map[string]any{"dsh/steered": "invalid"}}
+					case "rpc-reject":
+						reply["error"] = map[string]any{"code": -32000, "message": "not running"}
+					case "explicit-false":
+						reply["result"] = map[string]any{"_meta": map[string]any{"dsh/steered": false}}
+					}
+					_ = json.NewEncoder(w).Encode(reply)
+				}()
+			}
+			err := s.SendMidTurn("reminder", "", nil, nil)
+			if err == nil || errors.Is(err, core.ErrMidTurnUnconfirmed) != tc.lost {
+				t.Fatalf("unconfirmed=%v, got %v", tc.lost, err)
+			}
+		})
 	}
 }

@@ -314,3 +314,36 @@ func TestNextScheduledInjectDeclinedKeepsGrant(t *testing.T) {
 		})
 	}
 }
+
+type lostTimerAck struct {
+	*resultAgentSession
+	attempts int
+}
+
+func (s *lostTimerAck) SendMidTurn(string, string, []ImageAttachment, []FileAttachment) error {
+	s.attempts++
+	return ErrMidTurnUnconfirmed
+}
+
+func TestNextTimerUnconfirmedInjectDoesNotResend(t *testing.T) {
+	p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+	as := &lostTimerAck{resultAgentSession: newResultAgentSession("unexpected follow-up")}
+	e := NewEngine("role", midTurnResultAgent{&resultAgent{session: as}}, []Platform{p}, "", LangEnglish)
+	defer e.cancel()
+	q := &pendingTestQueue{NextRuntime: nativeTestQueue(t), reserved: make(chan NextReply, 1)}
+	e.next = q
+	session, _ := busySessionWithLiveState(t, e, p, "test:room", as)
+	q.after = session.Unlock
+	job := &TimerJob{ID: "first", SessionKey: "test:room", CreatedAt: time.Now(), Prompt: "report back", InjectIfBusy: true}
+	first := e.ExecuteTimerJob(job)
+	replay := e.ExecuteTimerJob(job)
+	out, err := q.Call(NextRequest{Op: "list", Project: e.name})
+	if !errors.Is(first, ErrMidTurnUnconfirmed) || !errors.Is(replay, errScheduledDuplicate) || err != nil || !strings.Contains(string(out.Rows), "delivery_unconfirmed") || as.attempts != 1 || len(as.sentPrompts) != 0 || len(p.getSent()) != 0 || !session.Busy() {
+		t.Fatalf("first=%v replay=%v attempts=%d extra calls=%d rows=%s", first, replay, as.attempts, len(as.sentPrompts), out.Rows)
+	}
+	// The ordinary gate still treats a mid-turn error as a refusal.
+	if e.injectIntoRunningTurn(job.SessionKey, "ordinary message", nil, nil, nil) {
+		t.Fatal("ordinary insert changed its fallback")
+	}
+	session.Unlock()
+}
