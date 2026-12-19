@@ -1,5 +1,6 @@
 """Exercise the two real bundle renames, with a simulated launchd job and health API."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
@@ -34,12 +35,19 @@ class SwitchTest(unittest.TestCase):
         (self.candidate / "commit").write_text(SHA)
         self.active = OLD
         self.pid = 32
+        self.retain_old = False
+        self.children = [self.pid]
+        self.handover = self.base / "run/handover"
+        self.handover.mkdir(parents=True)
+        (self.base / "run/keeper.pid").write_text("20")
+        self.lock = self.base / ".config.toml.lock"
+        self.lock.write_text(str(self.pid))
         self.events = []
         self.node_ready = True
         self.gated = False
         self.original = switch.command
         patch = mock.patch.multiple(switch, BASE=self.base, APP=self.app, DATA=self.base,
-                                    command=self.command, check=self.check, worker=lambda: self.pid,
+                                    command=self.command, check=self.check,
                                     START_TIMEOUT=.05, IDLE_TIMEOUT=.05)
         patch.start()
         self.addCleanup(patch.stop)
@@ -47,11 +55,22 @@ class SwitchTest(unittest.TestCase):
     def command(self, *args):
         if args[0] == "/usr/bin/ditto":
             return self.original(*args)
+        if args[0] == "/usr/bin/pgrep":
+            return "\n".join(map(str, self.children))
+        if args[:2] == ("/bin/launchctl", "print"):
+            return f"pid = 20\nprogram = {self.app / switch.PROGRAM}"
         if args[0] == "/bin/launchctl":
             self.assertEqual(args[1:], ("kill", "SIGHUP", switch.SERVICE))
             self.active = (self.app / "commit").read_text()
             self.events.append(self.active)
+            if self.retain_old:
+                (self.handover / f"{self.pid}.json").write_text(
+                    json.dumps({"pid": self.pid, "released": True, "busy": [{}]}))
+            else:
+                self.children.clear()
             self.pid += 1
+            self.children.append(self.pid)
+            self.lock.write_text(str(self.pid))
         elif args[1] == "--version":
             if args[0].name == "node":
                 return "v24.16.0"
@@ -65,7 +84,8 @@ class SwitchTest(unittest.TestCase):
             proof.write_text("proof")
         else:
             self.assertEqual(proof.read_text(), "proof")
-            self.assertEqual(commit, self.active)
+            if commit != self.active:
+                return 2, dict(commit=self.active, reason="binary_mismatch")
         return 0, dict(commit=self.active, next_run_at=0, next_ready=self.active == SHA and self.node_ready,
                        projects=9, connected=6, enabled=55, scheduled=36)
 
@@ -86,6 +106,105 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual((self.app / "commit").read_text(), SHA)
         switch.switch(self.root, SHA, "rollback", "2-1")
         self.assertEqual(self.app.stat().st_ino, inode)
+        self.assertEqual(self.events, [SHA, OLD])
+
+    def rollback_from_new_main(self, route):
+        main = "c" * 40
+        release = self.root.parent / f"{main}-2-1"
+        release.mkdir(mode=0o700)
+        (release / "VERSION").write_text(main + "\n")
+        stamp = release / "rollback-approved-sha"
+        stamp.write_text(main)
+        stamp.chmod(0o600)
+        if route:
+            request = self.base / "rollback-approved-route"
+            request.write_text(f"{main} {route}\n")
+            request.chmod(0o600)
+        with mock.patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main",
+                             GITHUB_REPOSITORY="zuiho-kai/bothouse", GITHUB_EVENT_NAME="workflow_dispatch",
+                             GITHUB_SHA=main, GITHUB_RUN_ID="2", GITHUB_RUN_ATTEMPT="1"):
+            switch.main(release, main, "rollback")
+        return release
+
+    def test_approved_rollback_after_main_advanced(self):
+        inode = self.app.stat().st_ino
+        switch.switch(self.root, SHA, "install", "1-1")
+        release = self.rollback_from_new_main(f"{SHA} {OLD}")
+        self.assertEqual(self.app.stat().st_ino, inode)
+        self.assertEqual(self.events, [SHA, OLD])
+        self.assertFalse((self.base / "rollback-approved-route").exists())
+        self.assertTrue((release / "rollback-approved-route").is_file())
+        evidence = self.base / "backups" / ("c" * 40) / "rollback-2-1"
+        self.assertEqual(len(list(evidence.glob("before-*.json"))), 1)
+
+    def test_new_main_requires_explicit_source_and_predecessor(self):
+        switch.switch(self.root, SHA, "install", "1-1")
+        with self.assertRaisesRegex(switch.Refused, "rollback route"):
+            self.rollback_from_new_main(f"{SHA} ffffffff7")
+        self.assertEqual(self.events, [SHA])
+
+    def test_new_main_alone_cannot_approve_rollback(self):
+        switch.switch(self.root, SHA, "install", "1-1")
+        with self.assertRaisesRegex(switch.Refused, "missing rollback route"):
+            self.rollback_from_new_main(None)
+        self.assertEqual(self.events, [SHA])
+
+    def test_same_main_does_not_accept_short_running_commit(self):
+        self.active = SHA[:9]
+        with self.assertRaisesRegex(switch.Refused, "full commit"):
+            switch.switch(self.root, SHA, "rollback", "2-1")
+        self.assertFalse(self.events)
+
+    def test_only_released_children_can_finish_after_the_handover(self):
+        self.children.append(31)
+        note = self.handover / "31.json"
+        for entry in ({"pid": 32, "released": True}, {"pid": 31, "released": False}):
+            note.write_text(json.dumps(entry))
+            with self.assertRaises(switch.Refused):
+                switch.worker(allow_retiring=True)
+        note.write_text(json.dumps({"pid": 31, "released": True}))
+        with self.assertRaises(switch.Refused):
+            switch.worker()
+        self.assertEqual(switch.worker(allow_retiring=True), 32)
+        self.lock.write_text("99")
+        with self.assertRaises(switch.Refused):
+            switch.worker(allow_retiring=True)
+
+    def test_overlap_and_health_failure_signal_the_new_lock_holder(self):
+        self.retain_old, self.node_ready = True, False
+        with self.assertRaisesRegex(switch.Refused, "restored and verified"):
+            switch.switch(self.root, SHA, "install", "1-1")
+        self.assertEqual(self.events, [SHA, OLD])
+        self.assertEqual(self.active, OLD)
+        self.assertEqual((self.app / "commit").read_text(), OLD)
+
+    def test_overlap_can_be_healthy_while_the_old_worker_finishes(self):
+        self.retain_old = True
+        switch.switch(self.root, SHA, "install", "1-1")
+        self.assertEqual(self.events, [SHA])
+        self.assertEqual(self.children, [32, 33])
+
+    def test_recovery_during_lock_exchange_rechecks_the_runtime(self):
+        self.node_ready = False
+        original = switch.worker
+        started = []
+
+        def observed(*args):
+            if args[:2] == ("/bin/launchctl", "kickstart"):
+                started.append(args)
+                return ""
+            return self.command(*args)
+
+        def lock_owner(allow_retiring=False):
+            if (self.active == SHA and (self.app / "commit").read_text() == OLD
+                    and not started):
+                raise ValueError("instance lock empty during handoff")
+            return original(allow_retiring)
+
+        with mock.patch.multiple(switch, command=observed, worker=lock_owner):
+            with self.assertRaisesRegex(switch.Refused, "restored and verified"):
+                switch.switch(self.root, SHA, "install", "1-1")
+        self.assertEqual(started, [("/bin/launchctl", "kickstart", switch.SERVICE)])
         self.assertEqual(self.events, [SHA, OLD])
 
     def test_reject_wrong_commit_before_exchange(self):
