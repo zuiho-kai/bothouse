@@ -183,9 +183,6 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	}()
 
 	relayEnv := append(e.roleSessionEnv(ccSessionKey), "CC_AGENT="+agent.Name())
-	if inj, ok := agent.(SessionEnvInjector); ok {
-		inj.SetSessionEnv(relayEnv)
-	}
 	e.applySessionModel(agent, relaySessionKey)
 	e.applySessionInstructions(agent, relaySessionKey)
 

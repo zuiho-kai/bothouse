@@ -949,13 +949,10 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		agent = agentOverride
 	}
 
-	// Inject per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
+	// Prepare per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
 	env := scheduledRunEnv(e.roleSessionEnv(ccKey), sessionKey)
 	handoffID := roleEnvValue(env, "CC_HANDOFF") // kept for an agent that takes no env too, so it is not restarted every turn (staleHandoffEnv)
 	agentEnv := append(env, "CC_AGENT="+agent.Name())
-	if inj, ok := agent.(SessionEnvInjector); ok {
-		inj.SetSessionEnv(agentEnv)
-	}
 	e.applySessionModel(agent, ccKey)
 	if m := e.turnModelFor(sessionKey); m != "" {
 		if inj, ok := agent.(SessionModelInjector); ok {
