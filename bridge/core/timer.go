@@ -541,6 +541,13 @@ func (ts *TimerScheduler) Start() error {
 	now := time.Now()
 	var scheduled, missed, skipped int
 	var startErr error
+	restore := func(job *TimerJob, at time.Time) {
+		ts.mu.Lock()
+		defer ts.mu.Unlock()
+		if err := ts.scheduleAtLocked(job, at, false); err != nil {
+			startErr = errors.Join(startErr, err)
+		}
+	}
 	for _, job := range jobs {
 		if job.Fired {
 			continue
@@ -548,7 +555,7 @@ func (ts *TimerScheduler) Start() error {
 		delay := job.ScheduledAt.Sub(now)
 		if job.WaitsTask > 0 {
 			// Waits for its task, not for a time: looked at again now (deliverToTask), never stale.
-			startErr = errors.Join(startErr, ts.scheduleAt(job, 0))
+			restore(job, now)
 			scheduled++
 		} else if delay <= 0 {
 			// Past due
@@ -557,7 +564,7 @@ func (ts *TimerScheduler) Start() error {
 			if job.TaskReview != nil || job.ReportID != "" || job.FollowVersion != "" || -delay <= missedJobGracePeriod {
 				// Just missed — fire immediately
 				slog.Info("timer: firing missed job immediately", "id", job.ID, "overdue", -delay)
-				startErr = errors.Join(startErr, ts.scheduleAt(job, 0))
+				restore(job, now)
 				missed++
 			} else {
 				slog.Warn("timer: skipping stale job", "id", job.ID, "scheduled_at", job.ScheduledAt, "overdue", -delay)
@@ -566,7 +573,7 @@ func (ts *TimerScheduler) Start() error {
 				ts.noticeMissed(job) // #1492: skipped is not silently gone
 			}
 		} else {
-			startErr = errors.Join(startErr, ts.scheduleAt(job, time.Until(job.ScheduledAt)))
+			restore(job, job.ScheduledAt)
 			scheduled++
 		}
 	}
@@ -785,12 +792,11 @@ func (ts *TimerScheduler) addJobWith(job *TimerJob, add func() (bool, error)) er
 		ts.mu.Unlock()
 		return nil
 	}
-	delay := time.Until(job.ScheduledAt)
-	if delay <= 0 {
+	if !job.ScheduledAt.After(time.Now()) {
 		// Already due — fire immediately
 		slog.Info("timer: new job already due, firing immediately", "id", job.ID)
 	}
-	if err := ts.scheduleAtLocked(job, max(delay, 0)); err != nil {
+	if err := ts.scheduleAtLocked(job, job.ScheduledAt, false); err != nil {
 		ts.store.Remove(job.ID)
 		ts.mu.Unlock()
 		return err
@@ -834,19 +840,19 @@ func (ts *TimerScheduler) Store() *TimerStore {
 	return ts.store
 }
 
-func (ts *TimerScheduler) scheduleAt(job *TimerJob, delay time.Duration) error {
+// An accepted job delayed by cooldown, conversation or readiness must survive
+// a transient failure to tell Next its new deadline.
+func (ts *TimerScheduler) scheduleAt(job *TimerJob, delay time.Duration) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	err := ts.scheduleAtLocked(job, delay)
-	if err != nil {
+	if err := ts.scheduleAtLocked(job, time.Now().Add(delay), true); err != nil {
 		slog.Error("timer: pending job could not be scheduled", "id", job.ID, "error", err)
 	}
-	return err
 }
 
 // scheduleAtLocked admits callbacks under the same lock as Stop. A cancelled
 // callback may already be queued, but cannot take ownership of a newer job.
-func (ts *TimerScheduler) scheduleAtLocked(job *TimerJob, delay time.Duration) error {
+func (ts *TimerScheduler) scheduleAtLocked(job *TimerJob, at time.Time, retry bool) error {
 	if ts.stopped {
 		return nil
 	}
@@ -866,7 +872,14 @@ func (ts *TimerScheduler) scheduleAtLocked(job *TimerJob, delay time.Duration) e
 	}
 	if ts.clock != nil {
 		key := "timer:" + id
-		if err := ts.clock.Set(key, time.Now().Add(delay), nil, func(time.Time) { fire() }); err != nil {
+		run := func(time.Time) { fire() }
+		var err error
+		if retry {
+			err = ts.clock.SetPending(key, at, run)
+		} else {
+			err = ts.clock.Set(key, at, nil, run)
+		}
+		if err != nil {
 			return fmt.Errorf("timer: schedule %q: %w", id, err)
 		}
 		alarm.Stop = func() bool { return ts.clock.Remove(key) }
@@ -874,7 +887,7 @@ func (ts *TimerScheduler) scheduleAtLocked(job *TimerJob, delay time.Duration) e
 		if old := ts.timers[id]; old != nil {
 			old.Stop()
 		}
-		alarm.Stop = time.AfterFunc(delay, fire).Stop
+		alarm.Stop = time.AfterFunc(time.Until(at), fire).Stop
 	}
 	ts.timers[id] = alarm
 	return nil

@@ -228,3 +228,57 @@ func TestNextClockHeartbeatHotLoadAndRestore(t *testing.T) {
 		}
 	})
 }
+
+type retryTimerClock struct {
+	testClockRuntime
+	sets int
+}
+
+func (rt *retryTimerClock) Call(req NextRequest) (NextReply, error) {
+	if strings.Contains(req.Text, `"action":"set"`) {
+		rt.sets++
+		if rt.sets == 2 {
+			return NextReply{}, errNextUnavailable
+		}
+	}
+	return rt.testClockRuntime.Call(req)
+}
+
+func TestNextClockTimerRecoversDeferredRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := &retryTimerClock{testClockRuntime: testClockRuntime{pending: map[string]int64{}}}
+		clock := NewNextClock(rt)
+		defer clock.Close()
+		store, err := NewTimerStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+		as := newCapModeSession("resumed once")
+		e := NewEngine("role", &resultAgent{session: as}, []Platform{p}, "", LangEnglish)
+		defer e.Stop()
+		e.quotaCoolingUntil("RESOURCE_EXHAUSTED quota reached. Resets in 1h")
+		ts := NewTimerScheduler(store)
+		ts.UseNextClock(clock)
+		ts.RegisterEngine(e.name, e)
+		defer ts.Stop()
+		job := &TimerJob{ID: "deferred", Project: e.name, SessionKey: "test:chat", Prompt: "reminder", ScheduledAt: time.Now(), OwnerOnly: true}
+		if err := ts.AddJob(job); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if rt.sets != 2 || as.sends() != 0 {
+			t.Fatalf("expected a failed registration during cooldown, sets=%d sends=%d", rt.sets, as.sends())
+		}
+		time.Sleep(30 * time.Minute)
+		synctest.Wait()
+		if as.sends() != 0 {
+			t.Fatal("reminder ran before cooldown ended")
+		}
+		time.Sleep(90 * time.Minute)
+		synctest.Wait()
+		if got := store.Get(job.ID); !got.Fired || got.LastError != "" || as.sends() != 1 {
+			t.Fatalf("orphaned reminder after cooldown: fired=%t error=%q sends=%d", got.Fired, got.LastError, as.sends())
+		}
+	})
+}
