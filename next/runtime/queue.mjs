@@ -3,6 +3,7 @@ import { field, UserError } from '../input.mjs'
 import { createQueue } from '../work/queue.mjs'
 import { receiptPreview, receiptText, reportedUsage } from '../work/receipt.mjs'
 import { canEvaluate, statusText } from '../work/service.mjs'
+import { createNativeClock } from './clock.mjs'
 
 const titles = new Map([['chat','对话'], ['cron','定时任务'], ['shell','定时命令']])
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
@@ -25,24 +26,58 @@ function row({owner:project,id,kind,model:agent,status,revision,createdAt,update
 // The native engine owns each execution and every platform connection.
 export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const queue = createQueue(db, now)
+  const clock = createNativeClock(now)
   db.exec(`
     CREATE TABLE IF NOT EXISTS native_commands (event TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS native_chat_aliases (event TEXT PRIMARY KEY, job TEXT NOT NULL) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS native_model ON work_jobs(owner,role,updatedAt) WHERE kind='model';
   `)
   // Only a new bridge loses the delivery context. A replacement child within
   // the same bridge still receives acknowledgements and results from its parent.
-  if (recover) db.prepare(`UPDATE work_jobs SET status='interrupted',updatedAt=?
+  // Only an unclaimed persistent timer can be returned to its scheduler.
+  // Mark it in the same write as interruption, never infer eligibility from
+  // 'interrupted' alone: an earlier attempt may already have run.
+  const interrupted = `UPDATE work_jobs SET status='interrupted',updatedAt=?,
+    source=CASE WHEN status='queued' AND kind='cron' AND source='"persistent_timer"'
+      THEN '"released_timer"' ELSE source END`
+  if (recover) db.prepare(`${interrupted}
     WHERE device='native' AND status IN ('running','queued')`).run(now())
-  const finishState = db.prepare('SELECT kind,revision,status FROM work_jobs WHERE owner=? AND id=?')
+  const release = db.prepare(`${interrupted}
+    WHERE owner=? AND id=? AND revision=? AND device='native' AND kind='cron'
+      AND status='queued' AND source='"persistent_timer"'`)
+  // Only the bridge can attest that injection was refused before execution.
+  // Retire that ticket so a late start or finish cannot affect the new one.
+  const deferTimer = db.prepare(`UPDATE work_jobs SET status='queued',revision=revision+1,updatedAt=?
+    WHERE owner=? AND id=? AND revision=? AND device='native' AND kind='cron'
+      AND status='running' AND source='"persistent_timer"' RETURNING revision`)
+  const released = `WHERE owner=? AND id=? AND device='native' AND kind='cron'
+    AND status='interrupted' AND source='"released_timer"'`
+  const reserveAgain = db.prepare(`UPDATE work_jobs SET status='queued',revision=revision+1,
+    updatedAt=?,model=?,source='"persistent_timer"' ${released} RETURNING revision`)
+  const cancelReleased = db.prepare(`UPDATE work_jobs SET status='cancelled',updatedAt=? ${released} AND revision=?`)
+  const runState = db.prepare('SELECT device,kind,revision,status FROM work_jobs WHERE owner=? AND id=?')
+  const chatAlias = db.prepare('SELECT job FROM native_chat_aliases WHERE event=?')
+  const linkChat = db.prepare('INSERT INTO native_chat_aliases VALUES (?,?)')
   const remember = db.prepare('INSERT OR IGNORE INTO native_commands VALUES (?)')
   const totals = db.prepare(`SELECT (SELECT count(*) FROM work_jobs) total,
     (SELECT count(*) FROM work_jobs WHERE status='queued') queued,
     (SELECT count(*) FROM work_jobs WHERE status='running') running`)
   // Most rows are finished chats and scheduled runs. Restrict each scan to
   // its partial index; SQLite otherwise revisits every job in the project.
+  const pending = `FROM work_jobs j INDEXED BY native_model
+    LEFT JOIN work_verdicts v USING(owner,id,revision)
+    WHERE j.owner=$project AND j.kind='model' AND j.status='done' AND v.verdict IS NULL`
   const counts = db.prepare(`SELECT (SELECT count(*) FROM work_jobs WHERE owner=$project) total,
     (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='queued') queued,
-    (SELECT count(*) FROM work_jobs INDEXED BY work_running WHERE owner=$project AND status='running') running`)
+    (SELECT count(*) FROM work_jobs INDEXED BY work_running WHERE owner=$project AND status='running') running,
+    (SELECT count(*) ${pending}) pending`)
+  const pendingPage = db.prepare(`SELECT j.id ${pending}
+    ORDER BY j.updatedAt DESC,j.rowid DESC LIMIT $limit OFFSET $offset`)
+  const activePage = db.prepare(`SELECT id FROM (
+    SELECT id,updatedAt,rowid AS seq FROM work_jobs INDEXED BY work_claim WHERE owner=$project AND status='queued'
+    UNION ALL
+    SELECT id,updatedAt,rowid AS seq FROM work_jobs INDEXED BY work_running WHERE owner=$project AND status='running'
+  ) ORDER BY updatedAt DESC,seq DESC LIMIT $limit OFFSET $offset`)
   const progress = db.prepare(`SELECT id FROM work_jobs WHERE owner=? AND role=? AND kind='model'
     ORDER BY updatedAt DESC,rowid DESC LIMIT 10`)
   // Frequent scheduled runs must not displace pending reviews or the
@@ -123,26 +158,65 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   }
 
   function dispatch(request) {
-    const {op,project,id,revision,kind,agent,event,platform,status,reason,usage} = request
+    const {op,project,id,revision,kind,agent,event,events,platform,status,reason,usage} = request
     if (op === 'ping') return {ok:true,stats:totals.get()}
+    if (op === 'clock') return clock(request)
     if (!present(project)) return {ok:false}
+    if (op === 'revisions') {
+      if (!present(id)) return {ok:false}
+      const versions = queue.listRevisions(project,id)
+      return {ok:true,rows:versions.filter(j=>j.device === 'native' && j.kind === 'model')
+        .map(j=>row({...j,owner:project}))}
+    }
     if (op === 'list') {
       const limit = Number.isSafeInteger(request.limit) && request.limit > 0 ? Math.min(request.limit,80) : 40
-      return {ok:true,stats:counts.get({project}),rows:recent.all({project,limit}).map(j=>row(queue.get(project,j.id)))}
+      const offset = Number.isSafeInteger(request.offset) && request.offset > 0 ? request.offset : 0
+      const page = kind === 'pending' ? pendingPage : kind === 'active' ? activePage : null
+      const ids = page ? page.all({project,limit,offset}) : recent.all({project,limit})
+      return {ok:true,stats:counts.get({project}),rows:ids.map(j=>row(queue.get(project,j.id)))}
     }
-    if (op === 'open' || (op === 'finish' && id === undefined && revision === 1)) {
+    if (events !== undefined) {
+      if (op !== 'enqueue' || kind !== 'chat' || !present(agent) ||
+          !Array.isArray(events) || !events.length || !events.every(present)) return {ok:false}
+      // One model turn can answer several messages. Keep its first fresh ID
+      // as the job key and bind the rest to that same receipt atomically.
+      const fresh = new Map()
+      for (const source of new Set(events)) {
+        const key = digest(project,platform,source).slice(0,32)
+        if (!runState.get(project,key) && !chatAlias.get(key)) fresh.set(key,source)
+      }
+      if (!fresh.size) return skipped
+      const [key,...aliases] = fresh.keys()
+      if (!queue.enqueueNative(project,key,kind,titles.get(kind),agent)) return skipped
+      for (const alias of aliases) linkChat.run(alias,key)
+      return {ok:true,id:key,revision:1,run:true,events:[...fresh.values()]}
+    }
+    if (op === 'open' || op === 'enqueue' || (op === 'finish' && id === undefined && revision === 1)) {
       if (!titles.has(kind) || ![agent,event].every(present)) return {ok:false}
-      const key = digest(project,platform,event).slice(0,32)
+      const source = digest(project,platform,event).slice(0,32)
+      const key = kind === 'chat' && op !== 'finish' ? chatAlias.get(source)?.job ?? source : source
       if (op === 'finish') {
-        // A missing open acknowledgement is ambiguous. Resolve only the new
-        // native event and keep the normal revision and finish checks below.
+        // Only old one-shot registrations could finish without a receipt.
+        // A redelivery of a stable event must not close its original run.
+        if (/^(chat|cron|shell):/.test(event)) return skipped
         const existing = queue.get(project,key)
         if (existing?.device !== 'native' || existing.kind !== kind || existing.model !== agent ||
             existing.status !== 'running') return skipped
         return dispatch({...request,id:key})
       }
-      queue.enqueueNative(project,key,kind,titles.get(kind),agent)
-      return {ok:true,id:key,revision:1,run:queue.claimVersion(project,key,1)}
+      // An open racing a reservation must not take it out of the waiting line.
+      const timer = kind === 'cron' && reason === 'persistent_timer' && event.startsWith('cron:')
+      const added = queue.enqueueNative(project,key,kind,titles.get(kind),agent,timer ? reason : '')
+      const next = added ? 1 : timer && reserveAgain.get(now(),agent,project,key)?.revision
+      if (next) return {ok:true,id:key,revision:next,run:op === 'enqueue' || queue.claimVersion(project,key,next)}
+      const reply = {ok:true,id:key,revision:1,run:false}
+      const prior = runState.get(project,key)
+      if (prior?.device === 'native' && prior.kind === kind) {
+        // A timer may have completed before the bridge persisted its own delivery marker.
+        reply.revision = prior.revision
+        if (prior.status === 'done') reply.completed = true
+      }
+      return reply
     }
     if (op === 'command' || op === 'read') {
       // Remember a rejected command too. A redelivered early verdict must not
@@ -154,9 +228,17 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       }
     }
     if (!present(id) || !Number.isSafeInteger(revision)) return {ok:false}
-    const job = op === 'finish' ? finishState.get(project,id) : queue.get(project,id)
+    if (op === 'defer') {
+      const next = reason === 'persistent_timer' && deferTimer.get(now(),project,id,revision)
+      return next ? {ok:true,id,revision:next.revision,run:true} : skipped
+    }
+    if (op === 'release') return reason === 'persistent_timer' && release.run(now(),project,id,revision).changes
+      ? ok : skipped
+    const job = op === 'finish' || op === 'start' ? runState.get(project,id) : queue.get(project,id)
     if (op === 'verdict') return evaluate(job,revision,status,request.text)
     if (!job || job.revision !== revision) return skipped
+    if (op === 'start') return job.device === 'native' && titles.has(job.kind) && queue.claimVersion(project,id,revision)
+      ? {ok:true,id,revision,run:true} : skipped
     const explicit = job.kind === 'model'
     if (op === 'claim') return explicit && queue.claimVersion(project,id,revision)
       ? {ok:true,run:true,text:job.input.text} : skipped
@@ -167,6 +249,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       queue.cancel(project,id)
       return ok
     }
+    if (status === 'cancelled' && job.status === 'interrupted')
+      return cancelReleased.run(now(),project,id,revision).changes ? ok : skipped
     if (job.status !== 'running') return skipped
     const answer = explicit && status === 'done'
     if (answer && !present(request.result)) throw new UserError('缺少执行回执。')
@@ -184,7 +268,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     // A command and its deduplication key must commit together, even on a revision.
     const batch = Array.isArray(request)
     if (batch && !request.every(item => item?.op === 'open')) return []
-    const atomic = batch || request?.op === 'command' || request?.op === 'open'
+    const atomic = batch || request?.op === 'command' || request?.op === 'open' ||
+      (request?.op === 'enqueue' && request.events !== undefined)
     if (atomic) db.exec('BEGIN IMMEDIATE')
     try {
       const response = batch ? request.map(dispatch) : dispatch(request)

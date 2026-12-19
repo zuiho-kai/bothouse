@@ -257,7 +257,7 @@ test('list counts stay project-scoped while a review competes with recent schedu
     call(action('finish',run,{status:'done'}))
   }
   const {stats,rows} = call({op:'list',project,limit:4})
-  assert.deepEqual({...stats},{total:103,queued:1,running:1})
+  assert.deepEqual({...stats},{total:103,queued:1,running:1,pending:1})
   assert.deepEqual({...call({op:'ping'}).stats},{total:105,queued:2,running:2})
   assert.equal(rows.length,4)
   assert.ok(rows.some(j=>j.id===pending.id && j.result==='140 元'))
@@ -301,4 +301,241 @@ test('a completion without an open receipt can close only the corresponding live
   assert.equal(row.id,run.id)
   assert.equal(row.status,'done')
   assert.deepEqual(row.usage,finish.usage)
+})
+
+test('a reservation only starts once, in its project, and redelivery cannot bypass the wait', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const privateDetail = 'sensitive-chat-content'
+  const request = {...address,op:'enqueue',kind:'chat',event:'chat:original',text:privateDetail}
+  const first = call(request)
+  assert.deepEqual(first,{ok:true,id:first.id,revision:1,run:true})
+  assert.deepEqual(call(request),{...first,run:false})
+  const open = {...request,op:'open'}
+  assert.deepEqual(call([open,open]),[{...first,run:false},{...first,run:false}])
+  assert.deepEqual({...call({op:'list',project}).stats},{total:1,queued:1,running:0,pending:0})
+  assert.equal(call(action('start',first,{project:'other'})).run,false)
+  assert.equal(call(action('start',first,{revision:2})).run,false)
+  assert.equal(call(action('claim',first)).run,false)
+  assert.equal(call(action('start',first)).run,true)
+  assert.equal(call(action('start',first)).run,false)
+  call({...request,op:'finish',revision:1,status:'cancelled'})
+  assert.equal(call({op:'ping'}).stats.running,1)
+  call(action('finish',first,{status:'done',result:privateDetail}))
+  assert.equal(call(request).run,false)
+  assert.equal(call(open).run,false)
+  assert.equal(call(action('start',first)).run,false)
+  assert.deepEqual(createQueue(db).events(project).map(e=>e.status),['queued','running','done'])
+  const persisted = JSON.stringify(db.prepare('SELECT * FROM work_jobs').all())
+  for (const value of [privateDetail,address.session,address.user,request.event]) assert.ok(!persisted.includes(value))
+  assert.equal(call(action('start',call(command('explicit','/后台 另一项')))).run,false)
+})
+
+test('cancellation and bridge recovery close reservations without replaying them', () => {
+  using db = new DatabaseSync(':memory:')
+  let call = createNativeQueue(db)
+  const request = {...address,op:'enqueue',kind:'cron',event:'cron:tick'}
+  const cancelled = call(request)
+  call(action('finish',cancelled,{status:'cancelled'}))
+  assert.equal(call(action('start',cancelled)).run,false)
+  assert.equal(call({...request,op:'open'}).run,false)
+  const waiting = call({...request,event:'cron:waiting'})
+  const running = call({...request,event:'cron:running'})
+  call = createNativeQueue(db, Date.now, {recover:false})
+  assert.equal(call(action('start',running)).run,true)
+  call = createNativeQueue(db)
+  for (const input of [waiting,running]) assert.equal(call(action('start',input)).run,false)
+  assert.equal(call({...request,event:'cron:waiting'}).run,false)
+  assert.equal(call({...request,op:'open',event:'cron:running'}).run,false)
+  const queue = createQueue(db)
+  assert.equal(queue.get(project,cancelled.id).status,'cancelled')
+  assert.equal(queue.get(project,waiting.id).status,'interrupted')
+  assert.equal(queue.get(project,running.id).status,'interrupted')
+})
+
+test('only a duplicate of the same successfully completed occurrence reports completion', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const request = {...address,op:'open',kind:'shell',event:'shell:deadline'}
+  const run = call(request)
+  assert.equal(call(request).completed,undefined)
+  call(action('finish',run,{status:'done'}))
+  const restart = createNativeQueue(db)
+  assert.deepEqual(restart(request),{...run,run:false,completed:true})
+  assert.equal(restart({...request,kind:'cron'}).completed,undefined)
+  assert.equal(restart({...request,project:'other'}).completed,undefined)
+  const failed = {...request,event:'shell:next'}
+  restart(action('finish',restart(failed),{status:'failed'}))
+  assert.equal(restart(failed).completed,undefined)
+})
+
+test('only an unstarted persistent timer can be reserved again after handover or a crash', () => {
+  using db = new DatabaseSync(':memory:')
+  const reason = 'persistent_timer'
+  const timer = {...address,op:'enqueue',kind:'cron',reason,event:'cron:timer'}
+  let call = createNativeQueue(db)
+  const first = call(timer)
+  const release = action('release',first,{reason})
+  call({...release,project:'other'})
+  call({...release,revision:2})
+  assert.equal(call(timer).run,false)
+  call(release)
+  assert.equal(call(action('start',first)).run,false)
+  assert.equal(call({...timer,reason:''}).run,false)
+  const second = call(timer)
+  assert.deepEqual(second,{...first,revision:2})
+  call(release)
+  call(action('finish',first,{status:'cancelled'}))
+  assert.equal(call(action('start',first)).run,false)
+  assert.deepEqual(call(timer),{...second,run:false})
+  call = createNativeQueue(db, Date.now, {recover:false})
+  assert.equal(call(timer).run,false)
+  call = createNativeQueue(db)
+  const active = call({...timer,op:'open'})
+  assert.deepEqual(active,{...first,revision:3})
+  assert.equal(call(action('start',second)).run,false)
+  call(action('release',active,{reason}))
+  call = createNativeQueue(db)
+  assert.deepEqual(call(timer),{...active,run:false})
+  assert.deepEqual(createQueue(db).events(project).map(e=>e.status),
+    ['queued','interrupted','queued','interrupted','queued','running','interrupted'])
+})
+
+test('a refused timer injection can wait on a new ticket and survive handover without replaying the old one', () => {
+  using db = new DatabaseSync(':memory:')
+  const reason = 'persistent_timer'
+  const timer = {...address,op:'open',kind:'cron',reason,event:'cron:refused'}
+  let call = createNativeQueue(db)
+  const first = call(timer)
+  const refused = action('defer',first,{reason})
+  for (const patch of [{reason:''},{project:'other'},{revision:2}]) assert.equal(call({...refused,...patch}).run,false)
+  const pending = call(refused)
+  assert.deepEqual(pending,{...first,revision:2})
+  assert.equal(call(refused).run,false)
+  assert.equal(call(action('defer',pending,{reason})).run,false)
+  assert.equal(call(action('start',first)).run,false)
+  call(action('finish',first,{status:'cancelled'}))
+  assert.equal(call({op:'ping'}).stats.queued,1)
+  call(action('release',pending,{reason}))
+  call = createNativeQueue(db)
+  const active = call(timer)
+  assert.deepEqual(active,{...first,revision:3})
+  assert.equal(call(refused).run,false)
+  assert.equal(call(timer).run,false)
+  call(action('finish',active,{status:'done'}))
+  assert.equal(call(action('defer',active,{reason})).run,false)
+  assert.equal(call(timer).completed,true)
+})
+
+test('a cancellation, a completed run or a regular cron cannot be replayed as a returned timer', () => {
+  using db = new DatabaseSync(':memory:')
+  let call = createNativeQueue(db)
+  const timer = {...address,op:'enqueue',kind:'cron',reason:'persistent_timer'}
+  for (const mode of ['cancelled','released-then-cancelled','done','failed','cron']) {
+    const request = {...timer,event:'cron:'+mode}
+    const ticket = call(mode === 'cron' ? {...request,reason:''} : request)
+    if (mode === 'done' || mode === 'failed') call(action('start',ticket))
+    if (mode === 'released-then-cancelled') call(action('release',ticket,{reason:timer.reason}))
+    if (mode !== 'cron') call(action('finish',ticket,{status:mode.endsWith('cancelled') ? 'cancelled' : mode}))
+    assert.equal(call(action('defer',ticket,{reason:timer.reason})).run,false)
+    call(action('release',ticket,{reason:timer.reason}))
+    call = createNativeQueue(db)
+    const duplicate = call({...request,op:'open'})
+    assert.equal(duplicate.run,false)
+    assert.equal(duplicate.completed,mode === 'done' ? true : undefined)
+  }
+})
+
+test('revision history is project-scoped, contains only explicit jobs and preserves versioned receipts', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const first = call(command('a','/后台 第一版'))
+  call(action('claim',first))
+  call(action('finish',first,{status:'done',result:'第一稿',usage:{input:7,output:2}}))
+  call(action('verdict',first,{status:'rejected',text:'补日期'}))
+  const previous = call({op:'list',project}).rows[0]
+  const latest = call(command('b','/改口 #'+first.id+' 第二版'))
+  const current = call({op:'list',project}).rows[0]
+  const query = {op:'revisions',project,id:latest.id}
+  assert.deepEqual(call(query),{ok:true,rows:[current,previous]})
+  const ordinary = call({...address,op:'open',kind:'chat',event:'chat:1'})
+  for (const patch of [{id:ordinary.id},{id:first.id.slice(0,8)},{project:'other'},{id:'missing'}])
+    assert.deepEqual(call({...query,...patch}),{ok:true,rows:[]})
+})
+
+test('active and pending pages keep their own ordering, counts and project boundaries', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db,()=>1)
+  const active = [], pending = []
+  for (let n=0;n<45;n++) {
+    const task = call(command('task-'+n,'/后台 核对单据'))
+    call(action('claim',task))
+    call(action('finish',task,{status:'done',result:'回执'}))
+    pending.unshift(task.id)
+    const job = call({...address,op:n%2 ? 'open':'enqueue',kind:'shell',event:'shell:'+n})
+    active.unshift(job.id)
+  }
+  call(action('verdict',{id:pending.pop(),revision:1},{status:'accepted',text:'完成'}))
+  const other = call(command('other','/后台 跨项目',{project:'other'}))
+  call(action('claim',other,{project:'other'}))
+  call(action('finish',other,{project:'other',status:'done',result:'仅其他项目可见'}))
+  call({...address,op:'enqueue',kind:'chat',event:'chat:other',project:'other'})
+  for (const [kind,ids] of [['active',active],['pending',pending]]) {
+    const query = {op:'list',project,kind}
+    const {rows,stats} = call(query)
+    assert.deepEqual({...stats},{total:90,running:22,queued:23,pending:44})
+    assert.equal(rows.length,40)
+    assert.deepEqual([...rows,...call({...query,offset:40}).rows].map(r=>r.id),ids)
+    assert.equal(call({...query,offset:ids.length}).rows.length,0)
+  }
+})
+
+test('clock requests use their own namespace without a project or a job record', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db,()=>10)
+  const clock = action => call({op:'clock',text:JSON.stringify({name:'one',...action})})
+  assert.equal(clock({action:'set',key:'one',at:10}).ok,true)
+  assert.deepEqual(clock({action:'tick'}).rows.due,['one'])
+  assert.deepEqual(clock({action:'tick'}).rows.due,[])
+  assert.equal(call({op:'ping'}).stats.total,0)
+})
+
+test('one busy chat turn admits new messages in order and remembers every source after restart', () => {
+  using db = new DatabaseSync(':memory:')
+  let call = createNativeQueue(db)
+  const chat = {...address,kind:'chat'}
+  const direct = (event,route={}) => call({...chat,op:'open',event,...route})
+  const enqueue = (...events) => call({...chat,op:'enqueue',events})
+  const first = direct('chat:a')
+  const group = enqueue('chat:b','chat:b','chat:c','chat:a')
+  assert.equal(group.run,true)
+  assert.deepEqual(group.events,['chat:b','chat:c'])
+  assert.equal(direct('chat:c').run,false)
+  assert.equal(call(action('start',group)).run,true)
+  for (const ticket of [first,group]) call(action('finish',ticket,{status:'done'}))
+  assert.equal(call({op:'list',project}).stats.total,2)
+  call = createNativeQueue(db)
+  for (const event of group.events) {
+    const replay = direct(event)
+    assert.equal(replay.run,false)
+    assert.equal(replay.id,group.id)
+    assert.equal(replay.completed,true)
+  }
+  assert.equal(enqueue('chat:c','chat:b').run,false)
+  assert.deepEqual(enqueue('chat:c','chat:d','chat:b').events,['chat:d'])
+  assert.equal(direct('chat:c',{platform:'another'}).run,true)
+  assert.equal(direct('chat:c',{project:'another'}).run,true)
+})
+
+test('a failed batch admission leaves all its messages available for retry', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const batch = {...address,op:'enqueue',kind:'chat',events:['chat:a','chat:b']}
+  db.exec(`CREATE TEMP TRIGGER fail_alias BEFORE INSERT ON native_chat_aliases BEGIN
+    SELECT RAISE(ABORT,'alias write failed');
+  END`)
+  assert.throws(() => call(batch),/alias write failed/)
+  assert.equal(call({op:'list',project}).stats.total,0)
+  db.exec('DROP TRIGGER fail_alias')
+  assert.deepEqual(call(batch).events,batch.events)
 })

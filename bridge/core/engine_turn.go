@@ -313,6 +313,14 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		} else if startErr != "" {
 			text += "：" + truncateRunes(startErr, 200)
 		}
+		if startErr != "" {
+			// Inputs queued during the failed start cannot run. A retry sent as
+			// soon as the error appears needs a fresh start after we unlock.
+			e.notifyDroppedQueuedMessages(state, fmt.Errorf("agent session ended"))
+			state.mu.Lock()
+			state.startErr, state.startErrNotice = "", ""
+			state.mu.Unlock()
+		}
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
 		return
 	}
@@ -528,7 +536,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				// cooling: a probe failed while a cooldown was already running, so
 				// the honest notice is "still cooling", not "3 tries failed".
 				msg.capacityHeld = true
-				e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, wait, probeCapacity)
+				e.deferForCapacity(p, nextRetryMessage(origMsg, state.nextRun), agent, sessions, interactiveKey, workspaceDir, wait, probeCapacity)
 			})
 		// Failed local turns can leave queued ordinary messages for the outer
 		// drain. Release only this turn's outbound guard before handing them off.

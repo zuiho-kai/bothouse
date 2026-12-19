@@ -950,20 +950,28 @@ func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx 
 // prompt (#2711, preturn.go): the backend has no turn to take it. A bridge note is not held: if that turn ended
 // unsent there would be no message to queue, and its caller already handles a refusal.
 func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) injectResult {
+	result, _ := injectWithReceipt(e, s, interactiveKey, in)
+	return result
+}
+
+// ErrMidTurnUnconfirmed marks a written input whose acknowledgement was lost.
+var ErrMidTurnUnconfirmed = errors.New("mid-turn delivery unconfirmed")
+
+func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnInput) (injectResult, error) {
 	if in.msg == nil || s == nil {
 		// fall through to the running turn
 	} else if held, fresh := holdForStartingTurn(s, interactiveKey, in); held {
 		if fresh {
-			return injectHeldFresh
+			return injectHeldFresh, nil
 		}
-		return injectHeld
+		return injectHeld, nil
 	}
 	content, replyCtx, images, files := in.content, in.replyCtx, in.images, in.files
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[interactiveKey]
 	e.interactiveMu.Unlock()
 	if state == nil {
-		return injectFailed
+		return injectFailed, nil
 	}
 	state.mu.Lock()
 	as := state.agentSession
@@ -975,7 +983,7 @@ func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) i
 	// in vain) must not take the message either: it would be lost or answered by another turn.
 	// Queued, it is answered by the next turn once the cancelled one ends.
 	if as == nil || !as.Alive() || localInput || cancelled {
-		return injectFailed
+		return injectFailed, nil
 	}
 	// The injected message becomes part of this turn's input, so the turn's final answer must also
 	// carry what its reply context says about the trigger (InjectedReplyMerger, e.g. the lead
@@ -999,11 +1007,11 @@ func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) i
 			}
 		}
 		state.mu.Unlock()
-		return injectFailed
+		return injectFailed, err
 	}
 	slog.Info("gate: injected into running turn", "interactive_key", interactiveKey, "len", len(content))
 	go e.releaseForegroundSubTask(interactiveKey, state, as, replyCtx)
-	return injectSent
+	return injectSent, nil
 }
 
 // releaseForegroundSubTask keeps a message injected into a running turn from waiting behind a

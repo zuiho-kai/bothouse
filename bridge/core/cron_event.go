@@ -119,6 +119,19 @@ func eventEnv(ev TriggerEvent) []string {
 	return env
 }
 
+// Take only matching snapshots while edits and MarkRun are excluded.
+func (s *CronStore) matchingEvents(ev TriggerEvent) []CronJob {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var jobs []CronJob
+	for _, j := range s.jobs {
+		if j.Enabled && j.IsEventJob() && eventJobMatches(j, ev) {
+			jobs = append(jobs, *j)
+		}
+	}
+	return jobs
+}
+
 // FireEvent runs every enabled event job ev matches, each in the
 // background; it returns how many jobs started. A job whose previous run is still going is not
 // started again, so a job woken by message.sent or cron.triggered cannot feed on its own run.
@@ -130,10 +143,7 @@ func (cs *CronScheduler) FireEvent(ev TriggerEvent) int {
 		ev.Fields = map[string]string{}
 	}
 	n := 0
-	for _, job := range cs.store.List() {
-		if !job.Enabled || !job.IsEventJob() || !eventJobMatches(job, ev) {
-			continue
-		}
+	for _, job := range cs.store.matchingEvents(ev) {
 		cs.eventMu.Lock()
 		busy := cs.eventRunning[job.ID]
 		if !busy {
@@ -144,19 +154,15 @@ func (cs *CronScheduler) FireEvent(ev TriggerEvent) int {
 			slog.Info("event trigger: previous run still going; not started again", "job", job.ID, "event", ev.Name)
 			continue
 		}
-		snap := *job
+		snap := job
 		if snap.Prompt != "" || !snap.IsShellJob() {
 			snap.Prompt = strings.TrimSpace(snap.Prompt + "\n\n" + eventPromptBlock(ev))
 		}
 		snap.eventEnv = eventEnv(ev)
-		cs.runMu.Lock()
-		if cs.stopped {
-			cs.runMu.Unlock()
+		if !cs.beginRun() {
 			cs.endEventRun(job.ID)
 			return n
 		}
-		cs.runs.Add(1)
-		cs.runMu.Unlock()
 		n++
 		slog.Info("event trigger: job started", "job", job.ID, "event", ev.Name, "project", job.Project)
 		go func() {

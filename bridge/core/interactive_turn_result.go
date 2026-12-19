@@ -835,8 +835,12 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	// #2481: while draining for a restart the drain loop holds the queue for the next process.
 	// Also hold the queue when the running turn uses a temporary review model that restores at turn end.
 	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) && !turn.state.retireAfterTurn {
-		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
-		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
+		queued, accepted := takeQueuedTurnLocked(e, turn.state)
+		if !accepted {
+			turn.state.mu.Unlock()
+			return turnFlowReturn
+		}
+		raw := queued // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
 		remainingQueue := len(turn.state.pendingMessages)
 		turn.state.authorization = queued.authorization
@@ -873,8 +877,11 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			return turnFlowReturn
 		}
 
-		if e.next != nil && !startNextTurn(e, turn.state, queuedTurnTrigger(&queued)) {
-			return turnFlowReturn
+		if e.next != nil {
+			msg := queuedToMessage(queued)
+			if !startNextTurn(e, turn.state, &msg) {
+				return turnFlowReturn
+			}
 		}
 		// Stop the previous turn's typing indicator
 		if turn.stopTyping != nil {

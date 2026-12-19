@@ -11,9 +11,8 @@ import NextReview from './NextReview';
 import CronList from '@/pages/Cron/CronList';
 
 /**
- * 全局任务与定时 (#2739): every channel's task board in one table on top (the same board.jsonl
- * `board list --all` reads), the cron jobs and one-shot timers below. The activity map that used
- * to live here moved into 团队与角色 → 像素办公室 → 地图.
+ * The Mac bundle shows Next project work first. Channel boards, scheduled jobs and
+ * one-shot timers keep the same controls and routes in every installation.
  */
 
 // Board states in the order a person scans them: what needs a hand first.
@@ -124,14 +123,15 @@ export default function GlobalTasks() {
         icon={ListChecks}
         title={t('globalTasks.title')}
         description={t('globalTasks.subtitle')}
-        actions={<>
-          <NextReview />
-          <button type="button" onClick={refresh} disabled={refreshing}
+        actions={
+          <button type="button" onClick={() => window.dispatchEvent(new Event('cc:refresh'))} disabled={refreshing}
             className={cn('inline-flex h-9 items-center gap-2 rounded-control bg-surface px-3 text-sm font-medium text-ink-soft shadow-ui-1 hover:bg-surface-sunken hover:text-ink disabled:opacity-60', pressable)}>
             <RefreshCw size={14} className={cn(refreshing && 'animate-spin motion-reduce:animate-none')} />{t('common.refresh', '刷新')}
           </button>
-        </>}
+        }
       />
+
+      <NextReview />
 
       <section aria-labelledby="global-board-title" className="rounded-card bg-surface p-5 shadow-ui-1">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

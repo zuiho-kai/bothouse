@@ -74,9 +74,10 @@ type Session struct {
 	// Interrupted is the request of a turn that ended in an error (interrupted_turn.go, #1514).
 	Interrupted *InterruptedTurn `json:"interrupted,omitempty"`
 
-	mu           sync.Mutex `json:"-"`
-	busy         bool       `json:"-"`
-	handoffTaken [2]string  // taken by a turn not yet sent (maomao fork)
+	mu           sync.Mutex    `json:"-"`
+	busy         bool          `json:"-"`
+	idle         chan struct{} // created only while a Next reservation waits for this session
+	handoffTaken [2]string     // taken by a turn not yet sent (maomao fork)
 	// maomao fork: the lead handoff block assembled into a turn that has not
 	// yet returned a successful result (#274). It becomes part of TurnCtxSent
 	// only when the turn succeeds; a failed turn drops it so the next turn
@@ -144,6 +145,21 @@ func (s *Session) TryLock() bool {
 	return true
 }
 
+// lockOrWait takes an idle session and returns nil. Otherwise it subscribes
+// to the next release under the same mutex so no wake-up can be lost.
+func (s *Session) lockOrWait() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.busy {
+		s.busy = true
+		return nil
+	}
+	if s.idle == nil {
+		s.idle = make(chan struct{})
+	}
+	return s.idle
+}
+
 // Busy reports whether the session is currently locked for an in-flight turn.
 // Used by commands (e.g. /ps) that only make sense while a task is running.
 func (s *Session) Busy() bool {
@@ -164,6 +180,10 @@ func (s *Session) unlock(update bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.busy = false
+	if s.idle != nil {
+		close(s.idle)
+		s.idle = nil
+	}
 	if update {
 		s.UpdatedAt = time.Now()
 	}

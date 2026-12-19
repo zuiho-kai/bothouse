@@ -1,9 +1,11 @@
 package core
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -41,7 +43,29 @@ func (m *ManagementServer) handleNext(w http.ResponseWriter, r *http.Request) {
 			mgmtError(w, http.StatusMethodNotAllowed, "GET only")
 			return
 		}
-		req = NextRequest{Op: "list", Project: r.URL.Query().Get("project")}
+		query := r.URL.Query()
+		req = NextRequest{Op: "list", Project: query.Get("project")}
+		if strings.HasSuffix(r.URL.Path, "/revisions") {
+			req.Op, req.ID = "revisions", query.Get("id")
+			if id, err := hex.DecodeString(req.ID); err != nil || len(id) != 16 {
+				mgmtError(w, http.StatusBadRequest, "full task ID required")
+				return
+			}
+		} else if kind := query.Get("kind"); kind != "" || query.Has("offset") {
+			if kind != "active" && kind != "pending" {
+				mgmtError(w, http.StatusBadRequest, "expected active or pending")
+				return
+			}
+			req.Kind, req.Limit = kind, 40
+			if query.Has("offset") {
+				offset, err := strconv.Atoi(query.Get("offset"))
+				if err != nil || offset < 0 {
+					mgmtError(w, http.StatusBadRequest, "invalid offset")
+					return
+				}
+				req.Offset = offset
+			}
+		}
 	}
 	m.mu.RLock()
 	e := m.engines[req.Project]

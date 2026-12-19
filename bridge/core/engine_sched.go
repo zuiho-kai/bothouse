@@ -104,10 +104,38 @@ func validateCronTarget(e *Engine, job *CronJob) error {
 	return nil
 }
 
+// A replay must not post a second start notice. Next dispatches this callback
+// only after admitting the model or shell. Existing non-Next engines notify now.
+func scheduledStartNotice(e *Engine, p Platform, ctx any, desc, prompt, command string) func() {
+	if desc == "" {
+		desc = truncateStr(firstNonEmpty(command, prompt), 40)
+	}
+	send := func() { e.sendSystemNotice(p, ctx, "⏰ "+desc) }
+	if e.next == nil {
+		send()
+		return nil
+	}
+	return send
+}
+
+// Removing a scheduled job withdraws work that has not started yet.
+// Once dispatched, the running model or shell owns its own lifetime.
+func scheduledWaitStopped(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
 func (e *Engine) ExecuteCronJob(job *CronJob) error {
+	if scheduledWaitStopped(job.waitStop) {
+		return context.Canceled
+	}
 	// Same as the scheduler (cron.go): a shell job does not use the model (#1492).
 	if !job.IsShellJob() {
 		if until := e.quotaCoolingFor(e.admissionQuotaScope(e.agent, job.SessionKey)); !until.IsZero() {
@@ -124,7 +152,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	if job.Poll && job.IsShellJob() {
 		// A poll always runs its check. A non-empty result may also start a model turn.
 		var wake *CronJob
-		err := nextShell(e, "", func() error {
+		err := nextShell(e, "", job.occurrenceKey(), func() error {
 			var err error
 			wake, err = e.pollCronJob(job)
 			return err
@@ -210,30 +238,19 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		effectivePlatform = &mutePlatform{targetPlatform}
 	}
 
-	// Notify user that a cron job is executing (unless silent/muted)
-	// Note: this notification uses targetPlatform directly, not the tracking wrapper,
-	// so it won't count as a "meaningful delivery" for empty response detection.
-	// A check job posts no start notice (core/test_noise.go).
-	if !job.Mute && !check {
-		silent := false
-		if e.cronScheduler != nil {
-			silent = e.cronScheduler.IsSilent(job)
-		}
-		if !silent {
-			desc := job.Description
-			if desc == "" {
-				if job.IsShellJob() {
-					desc = truncateStr(job.Exec, 40)
-				} else {
-					desc = truncateStr(job.Prompt, 40)
-				}
-			}
-			e.sendSystemNotice(targetPlatform, replyCtx, fmt.Sprintf("⏰ %s", desc)) // maomao fork: a notice, not the result
-		}
+	var notify func()
+	if !job.Mute && !check && (e.cronScheduler == nil || !e.cronScheduler.IsSilent(job)) {
+		notify = scheduledStartNotice(e, targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
+	if scheduledWaitStopped(job.waitStop) {
+		return context.Canceled
+	}
 	if job.IsShellJob() {
-		return nextShell(e, platformName, func() error {
+		return nextShell(e, platformName, job.occurrenceKey(), func() error {
+			if notify != nil {
+				notify()
+			}
 			if check {
 				return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
 					return e.executeCronShell(p, replyCtx, job)
@@ -258,7 +275,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	}
 
 	msg := &Message{
+		nextStarted:  notify,
 		turnTrigger:  TurnTriggerCron,
+		nextEvent:    job.occurrenceKey(),
 		cronJobID:    job.ID,
 		SessionKey:   sessionKey,
 		Platform:     platformName,
@@ -302,6 +321,10 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		if !session.TryLock() {
 			return fmt.Errorf("session %q is busy", runSessionKey)
 		}
+		if scheduledWaitStopped(job.waitStop) {
+			session.UnlockWithoutUpdate()
+			return context.Canceled
+		}
 		// maomao fork: scheduled turns show on the team status board too; a side session gets its own
 		// key so it does not replace the main session's entry.
 		teamMsg := *msg
@@ -312,15 +335,15 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 			iKey = workspaceDir + ":" + iKey
 		}
 		prevHistLen := session.HistoryLen()
-		e.noteScheduledTurn(job.ID, iKey)
+		e.noteScheduledTurn(job.scheduledRunID(), iKey)
 		e.setTurnModel(iKey, job.Model)
 		endProactive := e.startProactiveRun(proactiveIDs, sessionKey, runSessionKey, msg.SessionKey)
 		e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, runSessionKey)
 		endProactive()
 		e.setTurnModel(iKey, "")
-		e.forgetScheduledTurn(job.ID, iKey)
+		e.forgetScheduledTurn(job.scheduledRunID(), iKey)
 		e.cleanupSideRunState(iKey)
-		if err := takeTurnSpendStop(e, iKey); err != nil {
+		if err := scheduledTurnResult(e, msg, iKey); err != nil {
 			return err
 		}
 		if msg.restartHeld {
@@ -355,31 +378,42 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		iKey = workspaceDir + ":" + sessionKey
 	}
 	if !session.TryLock() {
-		// maomao fork: a job that fires while the channel's turn is running waits in the same
-		// queue as a user message and runs when that turn ends, instead of being dropped
-		// (2026-10-19: 13 of 54 scheduled runs were dropped as "is busy"; user: "我这没看到").
-		// Its reply goes to the channel through the queued turn; the job counts as run from here,
-		// so the empty-response check below does not apply to it.
-		switch e.queueScheduledTurn(effectivePlatform, targetPlatform, msg, session, sessions, iKey, agent, workspaceDir) {
-		case queueAccepted:
-			slog.Info("cron: session busy, job queued after current turn", "id", job.ID, "session", sessionKey)
-			return nil
-		case queueRejected:
-			return fmt.Errorf("session %q is busy and its queue is full", sessionKey)
+		if e.next != nil {
+			session, err = waitScheduledReservation(e, msg, effectivePlatform, agent, sessions, job.waitStop, nil)
+			if err != nil {
+				return err
+			}
+		} else {
+			// maomao fork: a job that fires while the channel's turn is running waits in the same
+			// queue as a user message and runs when that turn ends, instead of being dropped
+			// (2026-10-19: 13 of 54 scheduled runs were dropped as "is busy"; user: "我这没看到").
+			// Its reply goes to the channel through the queued turn; the job counts as run from here,
+			// so the empty-response check below does not apply to it.
+			switch e.queueScheduledTurn(effectivePlatform, targetPlatform, msg, session, sessions, iKey, agent, workspaceDir) {
+			case queueAccepted:
+				slog.Info("cron: session busy, job queued after current turn", "id", job.ID, "session", sessionKey)
+				return nil
+			case queueRejected:
+				return fmt.Errorf("session %q is busy and its queue is full", sessionKey)
+			}
+			return fmt.Errorf("session %q is busy", sessionKey)
 		}
-		return fmt.Errorf("session %q is busy", sessionKey)
+	}
+	if scheduledWaitStopped(job.waitStop) {
+		session.UnlockWithoutUpdate()
+		return cancelScheduledWait(e, msg, nil)
 	}
 	// maomao fork: scheduled turns show on the team status board too, and see the channel.
 	msg.scheduledFrom = targetPlatform
 	e.startScheduledTurn(msg, session)
 
 	prevHistLen := session.HistoryLen()
-	e.noteScheduledTurn(job.ID, iKey)
+	e.noteScheduledTurn(job.scheduledRunID(), iKey)
 	endProactive := e.startProactiveRun(proactiveIDs, sessionKey, runSessionKey)
 	e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, sessionKey)
 	endProactive()
-	e.forgetScheduledTurn(job.ID, iKey)
-	if err := takeTurnSpendStop(e, iKey); err != nil {
+	e.forgetScheduledTurn(job.scheduledRunID(), iKey)
+	if err := scheduledTurnResult(e, msg, iKey); err != nil {
 		return err
 	}
 	if msg.restartHeld {
@@ -504,6 +538,9 @@ func (e *Engine) sessionKeyPlatform(sessionKey string) (Platform, string, string
 }
 
 func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
+	if scheduledWaitStopped(job.waitStop) {
+		return context.Canceled
+	}
 	if followSuperseded(e, job, true) || staleGoalReview(e, job) {
 		return nil
 	}
@@ -602,27 +639,19 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		handoffSeenMark = newestChannelMsgID(targetPlatform, extractChannelID(sessionKey))
 	}
 
-	// Notify user unless muted or silent; a check job posts no start notice (core/test_noise.go)
-	if !job.Mute && job.resume == nil && !check && job.followUpBoard() == "" { // #624 K4: a resume posts its own notice
-		silent := false
-		if e.timerScheduler != nil {
-			silent = e.timerScheduler.IsSilent(job)
-		}
-		if !silent {
-			desc := job.Description
-			if desc == "" {
-				if job.IsShellJob() {
-					desc = truncateStr(job.Exec, 40)
-				} else {
-					desc = truncateStr(job.Prompt, 40)
-				}
-			}
-			e.sendSystemNotice(targetPlatform, replyCtx, fmt.Sprintf("⏰ %s", desc)) // maomao fork: a notice, not the result
-		}
+	var notify func()
+	if !job.Mute && job.resume == nil && !check && job.followUpBoard() == "" && (e.timerScheduler == nil || !e.timerScheduler.IsSilent(job)) {
+		notify = scheduledStartNotice(e, targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
+	if scheduledWaitStopped(job.waitStop) {
+		return context.Canceled
+	}
 	if job.IsShellJob() {
-		return nextShell(e, platformName, func() error {
+		return nextShell(e, platformName, job.occurrenceKey(), func() error {
+			if notify != nil {
+				notify()
+			}
 			if check {
 				return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
 					return e.executeTimerShell(p, replyCtx, job)
@@ -652,7 +681,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	}
 
 	msg := &Message{
+		nextStarted:     notify,
 		turnTrigger:     timerTurnTrigger(job),
+		nextEvent:       job.occurrenceKey(),
 		SessionKey:      sessionKey,
 		Platform:        platformName,
 		UserID:          timerTurnUser(job),
@@ -714,6 +745,10 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		if !session.TryLock() {
 			return fmt.Errorf("session %q is busy", runSessionKey)
 		}
+		if scheduledWaitStopped(job.waitStop) {
+			session.UnlockWithoutUpdate()
+			return context.Canceled
+		}
 		// maomao fork: scheduled turns show on the team status board too; a side session gets its own
 		// key so it does not replace the main session's entry.
 		teamMsg := *msg
@@ -730,7 +765,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		e.setTurnModel(iKey, "")
 		e.forgetScheduledTurn(job.ID, iKey)
 		e.cleanupSideRunState(iKey)
-		return takeTurnSpendStop(e, iKey)
+		return scheduledTurnResult(e, msg, iKey)
 	}
 
 	session := sessions.GetOrCreateActive(sessionKey)
@@ -749,20 +784,74 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		// It carries the scheduled-turn mark and sender header a new timer turn would, so it is
 		// not taken for something the user just said. A handoff wake-up (#597 G25) never folds in:
 		// that path skips the turn setup that opens its own progress card, so it queues instead.
-		if job.InjectIfBusy && !job.Handoff && e.canInjectInto(agent, iKey) &&
-			e.injectIntoRunningTurn(iKey, e.buildSenderPrompt(withScheduledMark(msg.Content), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.ReplyCtx, nil, nil) {
-			slog.Info("timer: session busy, job injected into current turn", "id", job.ID, "session", sessionKey)
-			return nil
+		if job.InjectIfBusy && !job.Handoff && e.canInjectInto(agent, iKey) {
+			// A send into a running conversation is a dispatch too. When it
+			// declines the insert, keep this grant for the timer's own turn.
+			if e.next != nil {
+				msg.nextRunning, err = openNativeRun(e, nextTurnRequest(e, msg, effectivePlatform, agent))
+				if err != nil {
+					return err
+				}
+			}
+			prompt := e.buildSenderPrompt(withScheduledMark(msg.Content), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
+			if scheduledWaitStopped(job.waitStop) {
+				return cancelScheduledWait(e, msg, job.handover)
+			}
+			injected := injectFailed
+			if session.Busy() {
+				injected, err = injectWithReceipt(e, nil, iKey, preTurnInput{content: prompt, replyCtx: msg.ReplyCtx})
+				if run := msg.nextRunning; run != nil && errors.Is(err, ErrMidTurnUnconfirmed) {
+					// The peer may already be acting on this reminder. Never defer it.
+					run.Status, run.Reason = "failed", "delivery_unconfirmed"
+					return errors.Join(ErrMidTurnUnconfirmed, finishNativeRun(e, run))
+				}
+			}
+			if injected == injectSent {
+				if notify != nil {
+					notify()
+				}
+				slog.Info("timer: session busy, job injected into current turn", "id", job.ID, "session", sessionKey)
+				if run := msg.nextRunning; run != nil {
+					run.Status = "done"
+					return finishNativeRun(e, run)
+				}
+				return nil
+			}
+			// The agent did not take the insert. A persisted timer must be
+			// queued again before it waits, or handover treats it as executed.
+			if run := msg.nextRunning; run != nil && strings.HasPrefix(msg.nextEvent, "timer:") {
+				req := *run
+				req.Op, req.Reason = "defer", "persistent_timer"
+				ticket, err := openNativeRun(e, req)
+				if err != nil {
+					return err
+				}
+				if ticket.ID != run.ID || ticket.Revision != run.Revision+1 {
+					return errNextUnavailable
+				}
+				msg.nextTicket, msg.nextRunning = ticket, nil
+			}
 		}
-		// maomao fork: queued behind the running turn like a cron job (see ExecuteCronJob).
-		switch e.queueScheduledTurn(effectivePlatform, targetPlatform, msg, session, sessions, iKey, agent, workspaceDir) {
-		case queueAccepted:
-			slog.Info("timer: session busy, job queued after current turn", "id", job.ID, "session", sessionKey)
-			return nil
-		case queueRejected:
-			return fmt.Errorf("session %q is busy and its queue is full", sessionKey)
+		if e.next != nil {
+			session, err = waitScheduledReservation(e, msg, effectivePlatform, agent, sessions, job.waitStop, job.handover)
+			if err != nil {
+				return err
+			}
+		} else {
+			// maomao fork: queued behind the running turn like a cron job (see ExecuteCronJob).
+			switch e.queueScheduledTurn(effectivePlatform, targetPlatform, msg, session, sessions, iKey, agent, workspaceDir) {
+			case queueAccepted:
+				slog.Info("timer: session busy, job queued after current turn", "id", job.ID, "session", sessionKey)
+				return nil
+			case queueRejected:
+				return fmt.Errorf("session %q is busy and its queue is full", sessionKey)
+			}
+			return fmt.Errorf("session %q is busy", sessionKey)
 		}
-		return fmt.Errorf("session %q is busy", sessionKey)
+	}
+	if scheduledWaitStopped(job.waitStop) {
+		session.UnlockWithoutUpdate()
+		return cancelScheduledWait(e, msg, job.handover)
 	}
 	if restore := applyAcceptModel(e, job, sessionKey, iKey, agent, sessions); restore != nil {
 		msg.postTurnRestore = sync.OnceFunc(restore)
@@ -788,7 +877,79 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	e.noteScheduledTurn(job.ID, iKey)
 	e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, sessionKey)
 	e.forgetScheduledTurn(job.ID, iKey)
-	return takeTurnSpendStop(e, iKey)
+	return scheduledTurnResult(e, msg, iKey)
+}
+
+var errScheduledDuplicate = errors.New("scheduled task already accepted")
+
+func scheduledTurnResult(e *Engine, msg *Message, key string) error {
+	// A failed session start never took the reservation. A cooldown, on the
+	// other hand, handed it off to the deferred turn.
+	if (msg.nextTicket != nil || msg.nextRunning != nil) && !msg.capacityHeld {
+		cancelNextReservation(e, msg.nextTicket)
+		cancelNextReservation(e, msg.nextRunning)
+		if msg.nextErr == nil {
+			return errors.New("scheduled turn did not start")
+		}
+	}
+	if msg.nextErr != nil {
+		return msg.nextErr
+	}
+	return takeTurnSpendStop(e, key)
+}
+
+// Next owns the pending run. Keep the scheduler waiting for the actual turn
+// instead of reporting success when the old interactive queue accepts it.
+func waitScheduledReservation(e *Engine, msg *Message, p Platform, agent Agent, sessions *SessionManager, stop, handover <-chan struct{}) (*Session, error) {
+	if msg.nextRunning == nil && msg.nextTicket == nil {
+		ok, err := reserveNextTurn(e, msg, p, agent)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errScheduledDuplicate
+		}
+	}
+	for {
+		// Re-read the active session after a /new or a reset.
+		session := sessions.GetOrCreateActive(msg.SessionKey)
+		idle := session.lockOrWait()
+		if idle == nil {
+			select {
+			case <-stop:
+			default:
+				if e.ctx.Err() == nil && !restartHolding(e) {
+					return session, nil
+				}
+			}
+			session.UnlockWithoutUpdate()
+			break
+		}
+		select {
+		case <-idle:
+			continue
+		case <-stop:
+		case <-e.ctx.Done():
+		}
+		break
+	}
+	return nil, cancelScheduledWait(e, msg, handover)
+}
+
+func cancelScheduledWait(e *Engine, msg *Message, handover <-chan struct{}) error {
+	// Only an unstarted, persisted timer survives a scheduler handover. A
+	// timeout, explicit cancellation or ordinary cron must not reopen the ticket.
+	select {
+	case <-handover:
+		if msg.nextTicket != nil && strings.HasPrefix(msg.nextEvent, "timer:") {
+			releaseNextReservation(e, msg.nextTicket)
+			return context.Canceled
+		}
+	default:
+	}
+	cancelNextReservation(e, msg.nextTicket)
+	cancelNextReservation(e, msg.nextRunning)
+	return context.Canceled
 }
 
 // queueScheduledTurn queues a cron/timer (or heartbeat/webhook) turn whose session is busy behind the running turn,
@@ -1438,16 +1599,15 @@ func outputTail(output string, n, max int) string {
 // ExecuteHeartbeat runs a heartbeat check by injecting a synthetic message
 // into the main session, similar to cron but designed for periodic awareness.
 func (e *Engine) ExecuteHeartbeat(sessionKey, prompt string, silent bool) error {
-	return e.executeHeartbeatTurn(sessionKey, prompt, silent, "")
+	return e.executeHeartbeatTurn(sessionKey, prompt, silent, "", heartbeatRunID(sessionKey), nil)
 }
 
 // executeWake is a silent heartbeat turn that carries a wake ID (#2024, wake_return.go).
 func (e *Engine) executeWake(sessionKey, prompt, wakeID string) error {
-	return e.executeHeartbeatTurn(sessionKey, prompt, true, wakeID)
+	return e.executeHeartbeatTurn(sessionKey, prompt, true, wakeID, heartbeatRunID(sessionKey), nil)
 }
 
-func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wakeID string) error {
-	runID := heartbeatRunID(sessionKey) // before the workspace prefix is stripped below
+func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wakeID, runID string, stop <-chan struct{}) error {
 	if e.IsPaused() {
 		return fmt.Errorf("engine %q is paused", e.name)
 	}
@@ -1466,10 +1626,6 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		return fmt.Errorf("reconstruct reply context: %w", err)
 	}
 
-	if !silent {
-		e.send(targetPlatform, replyCtx, "💓 heartbeat")
-	}
-
 	msg := &Message{
 		SessionKey: sessionKey,
 		Platform:   platformName,
@@ -1479,24 +1635,41 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		ReplyCtx:   replyCtx,
 		wakeID:     wakeID,
 	}
+	if !silent {
+		notify := func() { e.send(targetPlatform, replyCtx, "💓 heartbeat") }
+		if e.next == nil {
+			notify()
+		} else {
+			msg.nextStarted = notify
+		}
+	}
 
 	route := folderOrOwnRoute(e, sessionKey)
 	session := route.sessions.GetOrCreateActive(sessionKey)
 	if !session.TryLock() {
-		// maomao fork: queued behind the running turn like a cron/timer job (see ExecuteTimerJob),
-		// instead of skipping this beat. No scheduledFrom: a direct heartbeat turn has no backfill.
-		switch e.queueScheduledTurn(targetPlatform, nil, msg, session, route.sessions, route.interactiveKey, route.agent, route.workspace) {
-		case queueAccepted:
-			slog.Info("heartbeat: session busy, queued after current turn", "session", sessionKey)
-			return nil
-		case queueRejected:
-			return fmt.Errorf("session %q is busy and its queue is full", sessionKey)
+		if e.next != nil {
+			session, err = waitScheduledReservation(e, msg, targetPlatform, route.agent, route.sessions, stop, nil)
+			if err != nil {
+				return err
+			}
+		} else {
+			// A direct heartbeat has no backfill, including when queued on the legacy engine.
+			switch e.queueScheduledTurn(targetPlatform, nil, msg, session, route.sessions, route.interactiveKey, route.agent, route.workspace) {
+			case queueAccepted:
+				slog.Info("heartbeat: session busy, queued after current turn", "session", sessionKey)
+				return nil
+			case queueRejected:
+				return fmt.Errorf("session %q is busy and its queue is full", sessionKey)
+			}
+			return fmt.Errorf("session %q is busy", sessionKey)
 		}
-		return fmt.Errorf("session %q is busy", sessionKey)
 	}
 
 	e.noteScheduledTurn(runID, route.interactiveKey)
 	e.processInteractiveMessageWith(targetPlatform, msg, session, route.agent, route.sessions, route.interactiveKey, route.workspace, sessionKey)
 	e.forgetScheduledTurn(runID, route.interactiveKey)
+	if e.next != nil {
+		return scheduledTurnResult(e, msg, route.interactiveKey)
+	}
 	return nil
 }

@@ -7,9 +7,15 @@ on:
       - .github/workflows/next-mac.yml
       - scripts/next-mac-*
       - scripts/test_next_mac_*
+      - next/input.mjs
       - next/runtime/**
+      - next/work/**
       - bridge/**/next*.go
-      - bridge/core/management_next.go
+      - bridge/core/*_next*.go
+      - bridge/internal/nextjs/**
+      - bridge/web/src/api/next.ts
+      - bridge/web/src/pages/Tasks/NextReview*.tsx
+      - bridge/web/src/pages/Tasks/GlobalTasks*.tsx
   workflow_dispatch:
     inputs:
       mode:
@@ -91,7 +97,8 @@ jobs:
       github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha &&
       (inputs.mode == 'install' || inputs.mode == 'rollback')
     runs-on: [self-hosted, macOS, ARM64, bothouse-mac]
-    timeout-minutes: 75
+    # A slow download must leave the full one-hour wait for an idle service.
+    timeout-minutes: 120
     concurrency:
       group: bothouse-next-mac-switch
       cancel-in-progress: false
@@ -165,8 +172,8 @@ jobs:
         run: |
           set -euo pipefail
           app="$RELEASE_ROOT/Bothouse.app"
-          test -x "$app/Contents/Resources/bin/node"
-          test -s "$app/Contents/Resources/next/runtime/serve.mjs"
+          test -s "$app/Contents/Resources/next/core.js"
+          test ! -e "$app/Contents/Resources/bin/node"
           sign_dir="$HOME/.config/bothouse-signing"
           keychain="$sign_dir/bothouse-signing.keychain-db"
           cert=90C081464BA60F81CE7FF6E18767F40D5E650CD1

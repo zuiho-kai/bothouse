@@ -92,7 +92,7 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 
 ### 在 Next Mac 整包里验收项目
 
-[Mac 整包](.github/workflows/next-mac.yml)沿用已有角色、频道、CLI 会话和定时任务。登录管理页，打开「全局任务与定时 → 项目验收」（`/tasks`），选择项目，核对本版要求、结果和已上报的用量。写明依据后通过或退回。退回后需主动改口才会重做。
+[Mac 整包](.github/workflows/next-mac.yml)沿用已有角色、频道、CLI 会话和定时任务。登录管理页，打开「全局任务与定时 → Next 项目任务」（`/tasks`），选择项目。「进行中」显示排队和执行状态。在「待验收」核对本版要求、结果和已报用量。历史版本只读。写明依据后通过或退回当前版。退回后需主动改口才会重做。
 
 在 Discord 或支持送达确认的网页频道（`cloud_web`）新发一条纯文字消息，群里每次只 @ 目标角色。用原账号在原对话操作，群内回信对群成员可见。下表中的编号和版本请换成回执里的值。
 

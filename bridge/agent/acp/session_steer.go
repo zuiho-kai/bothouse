@@ -48,16 +48,22 @@ func (s *acpSession) SendMidTurn(prompt string, messageID string, images []core.
 		"prompt":    s.promptBlocks(prompt, messageID, images, files),
 		"_meta":     map[string]any{steerMetaKey: true},
 	}
-	res, err := s.tr.call(s.ctx, "session/prompt", params)
+	res, lost, err := s.tr.callWithReceipt(s.ctx, "session/prompt", params, nil)
+	if lost {
+		return fmt.Errorf("acp: steer: %w: %w", core.ErrMidTurnUnconfirmed, err)
+	}
 	if err != nil {
 		return fmt.Errorf("acp: steer: %w", err)
 	}
 	var out struct {
 		Meta map[string]any `json:"_meta"`
 	}
-	if json.Unmarshal(res, &out) != nil || out.Meta[steeredMetaKey] != true {
-		// Only a peer that advertised steering gets here; it answered without folding the input.
-		slog.Warn("acp: steer request answered without dsh/steered", "session_id", sid, "response", string(res))
+	decodeErr := json.Unmarshal(res, &out)
+	steered, acknowledged := out.Meta[steeredMetaKey].(bool)
+	if decodeErr != nil || !acknowledged {
+		return fmt.Errorf("acp: steer: %w", core.ErrMidTurnUnconfirmed)
+	}
+	if !steered {
 		return fmt.Errorf("acp: steer not acknowledged")
 	}
 	slog.Info("acp: steered into running prompt", "session_id", sid, "prompt_len", len(prompt), "images", len(images))

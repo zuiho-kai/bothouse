@@ -678,9 +678,10 @@ func teamHandoffID(h TeamHandoff) string {
 	return strconv.FormatInt(h.At.UnixNano(), 10)
 }
 
-func (e *Engine) workspaceOpenHandoffs(sessionKey string) []TeamHandoff {
+// Read the previous claim and current work from the same workspace snapshot.
+func workspaceClaims(e *Engine, sessionKey, previousID string) (claims []TeamHandoff, previous TeamHandoff) {
 	if e == nil || e.dataDir == "" || sessionKey == "" {
-		return nil
+		return nil, previous
 	}
 	key := teamChatKey(sessionKey)
 	teamWorkspaceStore.mu.Lock()
@@ -688,14 +689,25 @@ func (e *Engine) workspaceOpenHandoffs(sessionKey string) []TeamHandoff {
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
 	if err != nil {
 		slog.Error("workspace: cannot read active handoffs", "workspace", key, "error", err)
-		return nil
+		return nil, previous
 	}
-	var claims []TeamHandoff
 	for _, h := range st.Handoffs[key] {
-		if id := teamHandoffID(h); id != "" && teamHandoffOpen(h) {
+		id := teamHandoffID(h)
+		if id == "" {
+			continue
+		}
+		if id == previousID {
+			previous = h
+		}
+		if teamHandoffOpen(h) {
 			claims = append(claims, h)
 		}
 	}
+	return claims, previous
+}
+
+func (e *Engine) workspaceOpenHandoffs(sessionKey string) []TeamHandoff {
+	claims, _ := workspaceClaims(e, sessionKey, "")
 	return claims
 }
 
@@ -734,22 +746,31 @@ func (e *Engine) staleHandoffEnv(sessionKey, id string) bool {
 // where the new task would re-read the whole previous one on every step. Reports whether it did; the
 // caller saves the session.
 func freshForNewTask(e *Engine, session *Session, sessionKey string) bool {
-	ids := e.workspaceOpenHandoffIDs(sessionKey)
-	if len(ids) == 0 {
-		return false
-	}
-	newest := ids[len(ids)-1]
 	session.mu.Lock()
 	had := session.TaskHandoff
-	session.TaskHandoff = newest
 	session.mu.Unlock()
-	if had == "" || slices.Contains(ids, had) {
+	claims, previous := workspaceClaims(e, sessionKey, had)
+	if len(claims) == 0 {
 		return false
 	}
-	hadAt, err1 := strconv.ParseInt(had, 10, 64)
-	newAt, err2 := strconv.ParseInt(newest, 10, 64)
-	if err1 != nil || err2 != nil || newAt <= hadAt {
+	newest := claims[len(claims)-1]
+	session.mu.Lock()
+	session.TaskHandoff = teamHandoffID(newest)
+	session.mu.Unlock()
+	if had == "" || !previous.At.IsZero() && teamHandoffOpen(previous) {
+		return false
+	}
+	hadAt, err := strconv.ParseInt(had, 10, 64)
+	if err != nil || newest.At.UnixNano() <= hadAt {
 		return false // the later task ended first; this one goes on in the same conversation
+	}
+	// th ask parks the task. If th again reclaims it while the asking turn is
+	// still running, only CC_HANDOFF changes. staleHandoffEnv restarts the
+	// process with that new claim, resuming the same model conversation.
+	if !previous.Parked.IsZero() && previous.Closed.IsZero() &&
+		previous.Board > 0 && previous.Board == newest.Board &&
+		previous.Chat != "" && previous.Chat == newest.Chat {
+		return false
 	}
 	id := session.GetAgentSessionID()
 	if id == "" || id == ContinueSession {

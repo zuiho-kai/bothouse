@@ -213,9 +213,9 @@ export function createQueue(db, now = Date.now) {
     claim: (owner, device) => job(claim.get(now(), owner, device, now())),
     // Native runs only need the claim decision. Keep both transitions and
     // their events without serializing and reading the job back twice.
-    enqueueNative(owner, id, kind, title, model) {
+    enqueueNative(owner, id, kind, title, model, source = '') {
       const at = now()
-      enqueue.run(owner, id, '', title, 'native', kind, 'null', model, '""', at, at, 0)
+      return enqueue.run(owner, id, '', title, 'native', kind, 'null', model, JSON.stringify(source), at, at, 0).changes === 1
     },
     claimVersion(owner, id, revision) {
       const at = now()

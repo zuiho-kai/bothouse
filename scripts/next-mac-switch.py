@@ -70,16 +70,26 @@ def authorize(root, sha, action):
     return run
 
 
-def verify_app(app, commit, next_required):
+def verify_app(app, commit, runtime):
     require(app.is_dir() and not app.is_symlink(), "missing app")
     command("/usr/bin/codesign", "--verify", "--strict", "-R=" + IDENTITY, app)
     version = command(app / PROGRAM, "--version")
     require(re.findall(r"^commit:[ \t]*(\S+)$", version, re.M) == [commit], "wrong app commit")
-    if next_required:
-        resources = app / "Contents/Resources"
-        node = resources / "bin/node"
+    resources = app / "Contents/Resources"
+    node = resources / "bin/node"
+    core = resources / "next/core.js"
+    if runtime == "in_process":
+        require(core.is_file() and not core.is_symlink() and core.stat().st_size
+                and list(core.parent.iterdir()) == [core], "missing or unexpected Next core")
+        require(not node.exists() and not node.is_symlink(), "unexpected bundled Node runtime")
+        probe = json.loads(command(app / PROGRAM, "next-self-check"))
+        require(isinstance(probe, dict) and probe.get("next_ready") is True and probe.get("next_clock") is True
+                and probe.get("next_runtime") == runtime, "Next self-check failed")
+    elif runtime == "node":
+        # A previous signed Mac bundle may still depend on its own Node.
         require(command(node, "--version").startswith("v24."), "wrong Node runtime")
         command(node, "--check", resources / "next/runtime/serve.mjs")
+    if runtime != "none":
         command(app / PROGRAM, "web", "--check")
 
 
@@ -165,7 +175,7 @@ def idle(directory):
     raise Refused("no idle handover window, current service unchanged")
 
 
-def healthy(proof, commit, next_required, previous=None, due=0, restore_from=None):
+def healthy(proof, commit, runtime, previous=None, due=0, restore_from=None):
     # A failed startup needs time to give the original scheduler its next tick.
     timeout = min(START_TIMEOUT, due - time.time() - 10) if due else START_TIMEOUT
     deadline = time.monotonic() + timeout
@@ -180,10 +190,11 @@ def healthy(proof, commit, next_required, previous=None, due=0, restore_from=Non
                     command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
                     previous, restore_from = pid, None
                     continue
-                if (code == 0 and info["commit"] == commit and info["next_ready"] is next_required
+                if (code == 0 and info["commit"] == commit and info["next_runtime"] == runtime
+                        and info["next_ready"] is (runtime != "none")
                         and worker(allow_retiring=True) == pid):
                     print(f"Verified {commit}, projects={info['projects']}, connected={info['connected']}, "
-                          f"enabled={info['enabled']}, scheduled={info['scheduled']}, next={next_required}",
+                          f"enabled={info['enabled']}, scheduled={info['scheduled']}, next={runtime}",
                           flush=True)
                     return
         except (OSError, ValueError, Refused, subprocess.SubprocessError):
@@ -192,14 +203,14 @@ def healthy(proof, commit, next_required, previous=None, due=0, restore_from=Non
     raise Refused("handover failed the running service check")
 
 
-def exchange(staged, proof, old, target, needs_next):
+def exchange(staged, proof, old, target, runtime):
     prior = worker()
     require(not shell_running(prior), "shell started during preflight, current service unchanged")
     swap(staged)
     try:
         # The keeper waits for Released before exec. Never launch a second daemon.
         command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
-        healthy(proof, target, needs_next, previous=prior, due=old["next_run_at"])
+        healthy(proof, target, runtime, previous=prior, due=old["next_run_at"])
     except BaseException:
         print("Handover failed. Restoring the previous signed application.", flush=True)
         swap(staged)
@@ -212,11 +223,11 @@ def exchange(staged, proof, old, target, needs_next):
                 command("/bin/launchctl", "kickstart", SERVICE)
             except subprocess.CalledProcessError:
                 pass  # KeepAlive may have restarted it already. Verify the service below.
-            healthy(proof, old["commit"], old["next_ready"], restore_from=prior)
+            healthy(proof, old["commit"], old["next_runtime"], restore_from=prior)
         else:
             if pid != prior:
                 command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
-            healthy(proof, old["commit"], old["next_ready"])
+            healthy(proof, old["commit"], old["next_runtime"])
         raise Refused("handover failed, previous release restored and verified") from None
 
 
@@ -245,8 +256,11 @@ def switch(root, sha, action, run):
         staged = source / saved["directory"] / APP.name
         private(staged.parent)
         target, needs_next = saved["commit"], saved["next_ready"]
+        runtime = saved.get("next_runtime", "node" if needs_next else "none")
         require(re.fullmatch("[0-9a-f]{7,40}", target) and type(needs_next) is bool
                 and active != target, "invalid backup commit")
+        require(runtime in ("none", "node", "in_process") and needs_next == (runtime != "none"),
+                "invalid backup runtime")
         if active != sha:
             # A different main must have a one-use local approval for the
             # exact workflow, running commit and signed predecessor.
@@ -256,21 +270,21 @@ def switch(root, sha, action, run):
             route = f"{sha} {active} {target}".encode()
             require(request.read_bytes() in (route, route + b"\n"), "wrong rollback route")
             request.rename(root / request.name)
-        verify_app(staged, target, needs_next)
+        verify_app(staged, target, runtime)
     else:
         staged = directory / APP.name
         command("/usr/bin/ditto", root / APP.name, staged)
-        target, needs_next = sha, True
-        verify_app(staged, target, needs_next)
+        target, runtime = sha, "in_process"
+        verify_app(staged, target, runtime)
         proof, old = idle(directory)
         require(old["commit"] != target, "target commit already active")
         # Record the exchange partner before the swap so an interrupted run
         # can use the same main-branch rollback workflow.
         record = directory / "previous.json"
         record.write_text(json.dumps({"directory": directory.name, "commit": old["commit"],
-                                      "next_ready": old["next_ready"]}))
+                                      "next_ready": old["next_ready"], "next_runtime": old["next_runtime"]}))
         record.replace(archive / "previous.json")
-    exchange(staged, proof, old, target, needs_next)
+    exchange(staged, proof, old, target, runtime)
 
 
 def main(root, sha, action="install"):

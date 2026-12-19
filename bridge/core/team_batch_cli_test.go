@@ -15,6 +15,10 @@ import (
 // Run with CONEST_PROGRESS_BINARY pointing at the candidate executable. Only
 // model/platform I/O is replaced: scripts, CLI, Unix HTTP and both task stores are real.
 func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
+	checkWorkspaceBatchCLI(t, nil)
+}
+
+func checkWorkspaceBatchCLI(t *testing.T, bind workspaceCLIBinder) {
 	binary := os.Getenv("CONEST_PROGRESS_BINARY")
 	if binary == "" {
 		t.Skip("candidate executable required")
@@ -25,9 +29,9 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 	wp := memberPlatform{base}
 	worker.platforms = []Platform{wp}
 	worker.name, worker.dataDir = "worker", lead.dataDir
+	worker.platformReady = map[Platform]bool{wp: true}
 	worker.SetTeam(lead.team.dir, "Worker", false)
 	worker.sessions.GetOrCreateActive("discord:ws1")
-	worker.platformReady = map[Platform]bool{wp: true}
 	lead.SetTeamWorkspaces(true)
 	rm := NewRelayManager("")
 	rm.RegisterEngine(lead.name, lead)
@@ -61,7 +65,11 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 	item.Where, item.Bound = notes, time.Now().UTC().Format(time.RFC3339Nano)
 	item.WS = "discord:ws1"
 	item.Who = "工作区1worker"
+	item.At = time.Now().Format("01-02 15:04")
 	writeReviewBoard(t, lead, *item)
+	if bind != nil {
+		bind(t, lead, worker)
+	}
 	api, err := NewAPIServer(data)
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +87,9 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Env = append(os.Environ(), "CC_SESSION_KEY="+session, "CC_PROJECT="+project)
+		if id := worker.workspaceHandoffID(session); id != "" {
+			cmd.Env = append(cmd.Env, "CC_HANDOFF="+id)
+		}
 		out, err := cmd.CombinedOutput()
 		t.Logf("%s\n%s", strings.Join(argv, " "), out)
 		if err != nil {

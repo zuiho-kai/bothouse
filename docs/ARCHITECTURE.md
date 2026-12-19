@@ -2,24 +2,29 @@
 
 ## Next Mac 整包
 
-[整包工作流](../.github/workflows/next-mac.yml)把桥、管理页、Node 和 Next 放进同一个 Mac 应用。桥从应用资源启动一个 [Next 子进程](../next/runtime/serve.mjs)，通过私有管道供所有项目共用。子进程使用数据目录下的 `next/native.sqlite`，不开监听端口。账户、频道连接、CLI 会话、工作目录和定时调度仍由桥管理。
+[Next Mac 工作流](../.github/workflows/next-mac.yml)用 `nextmac` 构建应用，将 Next 的 JavaScript 打包为 `Resources/next/core.js`。网关进程用 macOS 的 JavaScriptCore 运行它，通过系统 SQLite 继续读写数据目录中的 `next/native.sqlite`。所有项目共用这套运行环境，按项目隔离记录。Next 不再启动 Node 子进程。
 
 ```mermaid
-flowchart LR
-  A[Discord 或 cloud_web] --> B[桥核对权限和原会话]
-  B -->|明确委托| C[Next 队列]
-  C -->|编号和版本| D[桥确认原处收件]
-  D -->|领取当前版| E[项目 CLI 执行]
-  E -->|桥提交结果与用量| C
-  C -->|当前结果| F[桥核对权限和地址]
-  F --> A
-  G[管理页项目验收] <--> H[桥管理接口]
-  H <--> C
+flowchart TD
+  IM[原聊天] <--> G[Go 网关核对权限和会话]
+  G --> Q[Next 队列和执行许可]
+  T[Go 解析计划并设置唤醒] -->|登记期限| C[Next 时钟]
+  C -->|到期项和下次唤醒时间| T
+  T -->|到期任务| Q
+  Q -->|获准执行的版本| E[Go 调用执行器或脚本]
+  E -->|状态和已报用量| Q
+  E -->|核对当前回执| G
+  UI[管理页 Next 项目任务] <--> API[Go 管理接口]
+  API <--> Q
+  Q <--> DB[(SQLite)]
 ```
+
+- **时钟**。周期计划、一次性定时器和心跳共用一个系统定时器。Go 保存计划和回调，计算日历日期。Next 在内存中按期限选出到期项。手动执行和事件触发不等待日历时点。
+- **执行**。普通聊天新轮次、定时模型调用和脚本须取得 Next 许可。会话忙时，需要另起一轮的定时任务先登记排队，取得会话后再申请开始。排队不算完成。原生层保留传输、会话、工作区和执行器适配器。
 
 [六条命令](../README.zh-CN.md#next-mac)按项目、平台、会话和发送人区分。群内须单独点名，访客和机器人不能发起委托。有效的 `disabled_commands` 可禁用单条命令或以 `next` 禁用整组。后台执行拒绝额外的交互式授权请求，沿用 CLI 已有的直接执行权限。改口后旧版不能覆盖新版结果，取消不会撤销已发生的操作。
 
-管理页 `/tasks` 在 `next_ready` 为真时显示「项目验收」。[管理接口](../bridge/core/management_next.go)要求 Bearer 认证，按项目读取当前任务，按编号和版本记录通过或退回。Next 队列只为明确委托保存要求、结果和判定。普通聊天与定时任务只保存运行信息和已报用量，原会话记录规则不变。
+管理页 `/tasks` 在 `next_ready` 为真时显示「Next 项目任务」。[管理接口](../bridge/core/management_next.go)要求 Bearer 认证。可按项目筛选进行中和待验收任务，查看委托历史版本。只有已完成、尚未验收的当前版可通过或退回。Next 队列只为明确委托保存要求、结果和判定。普通聊天与定时任务只保存运行信息和已报用量，原会话记录规则不变。
 
 ## 可选的个人助手预览
 

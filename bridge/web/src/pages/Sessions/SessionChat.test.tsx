@@ -102,6 +102,24 @@ it('sends on the session key with the project so the bridge can route it', () =>
   expect(host.textContent).toContain('hello');
 });
 
+it('resets the send spinner at 300 ms and cancels the reset when leaving chat', () => {
+  vi.useFakeTimers();
+  try {
+    const input = host.querySelector('input')!;
+    typeAndSend('first');
+    act(() => { vi.advanceTimersByTime(299); });
+    expect(input.disabled).toBe(true);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(input.disabled).toBe(false);
+    send.mockReturnValueOnce('web-2');
+    typeAndSend('second');
+    act(() => root.render(null));
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('ignores frames addressed to another session key', () => {
   frame({ type: 'reply', session_key: 'someone-else', content: 'Not mine', format: 'markdown' } as BridgeIncoming);
   expect(bubble('Not mine')).toHaveLength(0);

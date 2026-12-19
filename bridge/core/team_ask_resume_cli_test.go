@@ -137,6 +137,15 @@ func (f *askCUJ) wait(what string, ok func() bool) {
 	f.t.Fatalf("timed out waiting for %s", what)
 }
 
+// Let the synthetic model finish its last turns before the fixture closes
+// the runtime. Otherwise the bridge reports an interrupted turn on teardown.
+func (f *askCUJ) waitIdle() {
+	f.t.Helper()
+	f.wait("the worker's last turns to finish", func() bool {
+		return !watchSessionBusy(f.worker, "discord:ws1") && !watchSessionBusy(f.worker, "discord:ws2") && !watchSessionBusy(f.worker, "discord:chat1")
+	})
+}
+
 // working logs and returns where task #46 is and which workspaces have a turn running.
 func (f *askCUJ) working() (TeamTask, []string) {
 	f.t.Helper()
@@ -189,25 +198,26 @@ func (f *askCUJ) answer() {
 	f.th("discord:chat1", f.worker.name, "again", "46", "定案：走 B")
 }
 
-func askFixture(t *testing.T) *askCUJ {
+type workspaceCLIBinder func(*testing.T, *Engine, *Engine)
+
+func askFixture(t *testing.T, bind workspaceCLIBinder) *askCUJ {
 	t.Helper()
 	binary := os.Getenv("CONEST_PROGRESS_BINARY")
 	if binary == "" {
 		t.Skip("candidate executable required")
 	}
 	binary, _ = filepath.Abs(binary)
-	lead, p, _, item := heldFixture(t)
+	lead, p := reportFixture(t)
 	guild := &askGuild{reportTestPlatform: p, channels: []TeamChannel{
 		{ID: "chat1", Name: "主频道", ParentID: "cat"}, {ID: "ws1", Name: "工作区1", ParentID: "cat"}, {ID: "ws2", Name: "工作区2", ParentID: "cat"}}}
-	lead.platforms = []Platform{guild}
-	lead.platformReady = map[Platform]bool{guild: true}
+	_, item := initHeldFixture(t, lead, guild)
 	worker, base := reportFixture(t)
 	wp := memberPlatform{base}
 	worker.platforms = []Platform{wp}
 	agent := &askAgent{turns: make(chan askTurn, 8)}
 	worker.name, worker.dataDir, worker.agent = "worker", lead.dataDir, agent
-	worker.SetTeam(lead.team.dir, "Worker", false)
 	worker.platformReady = map[Platform]bool{wp: true}
+	worker.SetTeam(lead.team.dir, "Worker", false)
 	lead.SetTeamWorkspaces(true)
 	rm := NewRelayManager("")
 	rm.RegisterEngine(lead.name, lead)
@@ -241,6 +251,9 @@ func askFixture(t *testing.T) *askCUJ {
 	if err := os.WriteFile(notes, []byte("# 修汇报\n\n## 用户原话\n- 把汇报改好。\n\n## 总目标\n汇报能看懂。\n\n## 范围\n- 改：汇报。\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if bind != nil {
+		bind(t, lead, worker)
+	}
 	api, err := NewAPIServer(data)
 	if err != nil {
 		t.Fatal(err)
@@ -252,8 +265,12 @@ func askFixture(t *testing.T) *askCUJ {
 	go api.server.Serve(api.listener)
 	t.Cleanup(api.Stop)
 
+	item.At, item.Who, item.Where = time.Now().Format("01-02 15:04"), worker.name, notes
+	writeReviewBoard(t, lead, *item)
+
 	f := &askCUJ{t: t, lead: lead, worker: worker, agent: agent, guild: guild, member: wp, binary: binary, root: root, handoffs: map[string]string{}}
-	f.call("discord:chat1", lead.name, binary, "workspace", "claim", "--session-key", "discord:chat1", "--title", "修汇报", "--board", "46", "ws2")
+	// th claims as the working project, so a pause saves that project’s session.
+	f.call("discord:chat1", worker.name, binary, "workspace", "claim", "--session-key", "discord:chat1", "--title", "修汇报", "--board", "46", "ws2")
 	// The board row is bound after the claim, as th does (board.rebind): a park names the
 	// handoff made at or before that moment.
 	item.Where, item.Bound = notes, time.Now().UTC().Format(time.RFC3339Nano)
@@ -280,7 +297,10 @@ func askFixture(t *testing.T) *askCUJ {
 // 11-21 15:01 #928: the answer came while the asking turn still ran in 工作区7; it was handed
 // to the free 工作区1 with a copy of the session, and both worked on the task.
 func TestCUJ_AskInTurnCLI(t *testing.T) {
-	f := askFixture(t)
+	checkAskInTurnCLI(t, askFixture(t, nil))
+}
+
+func checkAskInTurnCLI(t *testing.T, f *askCUJ) {
 	first := f.next("接手一整块大活")
 	session := f.worker.sessions.GetOrCreateActive("discord:ws2").ID
 	f.ask()
@@ -288,13 +308,37 @@ func TestCUJ_AskInTurnCLI(t *testing.T) {
 		t.Fatalf("after the ask: task %+v, turns %v; want paused with its turn still running in ws2", task, turns)
 	}
 	f.answer()
+	var wake, ticket string
+	nextStatus := func(status string) bool {
+		t.Helper()
+		reply, err := f.worker.next.Call(NextRequest{Op: "list", Project: f.worker.name})
+		var rows []pendingTestRow
+		if err != nil || json.Unmarshal(reply.Rows, &rows) != nil {
+			t.Fatalf("cannot inspect Next queue: %v", err)
+		}
+		for _, row := range rows {
+			if row.Status == status && (ticket == "" || ticket == row.ID) {
+				ticket = row.ID
+				return true
+			}
+		}
+		return false
+	}
 	f.wait("the resumed task's wake", func() bool {
 		if teamTurnRunning("discord:ws1") {
 			return true
 		}
 		for _, j := range f.lead.timerScheduler.store.List() {
-			if j.Handoff && j.Fired && strings.Contains(j.Prompt, "定案：走 B") {
-				return true
+			if j.Handoff && strings.Contains(j.Prompt, "定案：走 B") {
+				if f.worker.next == nil {
+					return j.Fired
+				}
+				// Next settles a wake only after the queued turn finishes.
+				if j.Fired {
+					t.Fatal("resumed task marked complete while still waiting for the asking turn")
+				}
+				wake = j.ID
+				return nextStatus("queued")
 			}
 		}
 		return false
@@ -310,14 +354,26 @@ func TestCUJ_AskInTurnCLI(t *testing.T) {
 	if cur := f.worker.sessions.GetOrCreateActive("discord:ws2").ID; cur != session || resumed.s.id != first.s.id {
 		t.Fatalf("answer's turn runs in session %s (agent session %s), want %s (%s): the session that asked", cur, resumed.s.id, session, first.s.id)
 	}
+	if f.worker.next != nil && (!nextStatus("running") || resumed.s == first.s) {
+		t.Fatal("want the same reservation running with a new process for the new CC_HANDOFF")
+	}
 	resumed.done("按 B 做完了")
+	f.waitIdle()
+	if f.worker.next != nil {
+		f.wait("the resumed turn's completion", func() bool {
+			return f.lead.timerScheduler.store.Get(wake).Fired && nextStatus("done")
+		})
+	}
 }
 
 // 11-21 15:24 #928: the asking turn had ended and its workspace was back in the pool when the
 // command it started ended; that wake opened a fresh session in the old workspace, which
 // worked on the paused task next to the session the answer resumed.
 func TestCUJ_AskBgWakeCLI(t *testing.T) {
-	f := askFixture(t)
+	checkAskBgWakeCLI(t, askFixture(t, nil))
+}
+
+func checkAskBgWakeCLI(t *testing.T, f *askCUJ) {
 	first := f.next("接手一整块大活")
 	f.ask()
 	// The turn starts a command with bgrun and ends; bgrun wakes "its session" when the command ends.
@@ -340,6 +396,9 @@ func TestCUJ_AskBgWakeCLI(t *testing.T) {
 	f.answer()
 	resumed := f.next("定案：走 B")
 	task, turns := f.working()
+	if resumed.s.id != first.s.id {
+		t.Fatalf("resume after workspace release used %s, expected %s", resumed.s.id, first.s.id)
+	}
 	if len(turns) != 1 || turns[0] != task.WS {
 		t.Fatalf("after the answer: task in %q, turns running in %v; want one turn, in its workspace", task.WS, turns)
 	}
@@ -349,13 +408,17 @@ func TestCUJ_AskBgWakeCLI(t *testing.T) {
 		t.Fatalf("the command's wake went to %s (agent session %s), want the resumed task's session: %s (%s)", got, woken.s.id, task.WS, resumed.s.id)
 	}
 	woken.done("看过后台命令结果")
+	f.waitIdle()
 }
 
 // One task through th from start to end: give → back → ok with a product (the local pass_gate judges
 // it against the original first), and ask → again --user.
 func TestCUJ_ThCLI(t *testing.T) {
-	f := askFixture(t)
-	f.next("接手一整块大活") // #46, still at work in ws2
+	checkThCLI(t, askFixture(t, nil))
+}
+
+func checkThCLI(t *testing.T, f *askCUJ) {
+	first := f.next("接手一整块大活") // #46, still at work in ws2
 	data := f.lead.dataDir
 	write := func(name, text string) string {
 		t.Helper()
@@ -370,7 +433,13 @@ func TestCUJ_ThCLI(t *testing.T) {
 		"    open("+fmt.Sprintf("%q", judged)+", 'a').write(repr((rec['board'], notes, files)) + '\\n')\n"+
 		"    return [], (['不像原件'] if 'bad' in files[0] else [])\n")
 	t.Setenv("LEAD_LOCAL_HOOKS", hooks)
-	notes := write("poster.md", "# 海报\n\n## 用户原话\n- 照样张做一张海报。\n\n## 验收标准\n1. 和样张一个版式。\n\n## 原件\n样张：/tmp/sample.png\n")
+	sample := write("sample.txt", "海报样张\n")
+	notes := write("poster.md", "# 海报\n\n## 用户原话\n- 照样张做一张海报。\n\n## 验收标准\n1. 和样张一个版式。\n\n## 停止条件\n交回即可。\n\n## 原件\n样张："+sample+"\n")
+	// Exercise the bridge event writer with synthetic messages in this test's data dir.
+	event := func(text string) {
+		emitMessageEvent(f.worker, &Message{SessionKey: "discord:chat1", UserID: "test-person", UserName: "test-person", Content: text})
+	}
+	event("照样张做一张海报。")
 	out := f.th("discord:chat1", f.worker.name, "give", "--notes", notes, "--short", "海报", "照样张做一张海报")
 	if !strings.Contains(out, "#47 已交给工作区1") {
 		t.Fatalf("give: %s", out)
@@ -383,6 +452,7 @@ func TestCUJ_ThCLI(t *testing.T) {
 	// the workspace asks; the user's answer goes back with again --user
 	f.th("discord:ws1", f.worker.name, "ask", "--id", "47", "--file", write("q.md", "海报要横的还是竖的\n"))
 	f.next("海报要横的还是竖的").done("转给用户")
+	event("竖的")
 	f.th("discord:chat1", f.worker.name, "again", "--user", "47", "竖的")
 	turn.done("等答复")
 	turn = f.next("竖的")
@@ -393,6 +463,7 @@ func TestCUJ_ThCLI(t *testing.T) {
 	f.th("discord:ws1", f.worker.name, "back", "--id", "47", "--file", write("back.md", "海报做好了\n1. 版式和样张一致。\n"))
 	turn.done("交回了")
 	f.wait("the held report", func() bool { return f.lead.heldReportFor(47) != nil || f.worker.heldReportFor(47) != nil })
+	review := f.next("【待主角色验收】")
 	boss := f.lead.name
 	if f.lead.heldReportFor(47) == nil {
 		boss = f.worker.name
@@ -416,4 +487,7 @@ func TestCUJ_ThCLI(t *testing.T) {
 	if !strings.Contains(string(b), "bad.txt") || !strings.Contains(string(b), "poster.txt") {
 		t.Fatalf("pass_gate calls: %s", b)
 	}
+	review.done("NO_REPLY")
+	first.done("NO_REPLY")
+	f.waitIdle()
 }

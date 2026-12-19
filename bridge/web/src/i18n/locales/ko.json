@@ -496,9 +496,9 @@
     "logout": "로그아웃"
   },
   "nextReview": {
-    "title": "프로젝트 검토",
+    "title": "Next 프로젝트 작업",
     "project": "프로젝트",
-    "recent": "최근 실행 · 검토 대기 우선",
+    "recent": "최근 기록",
     "request": "이 버전의 요청",
     "result": "실행 결과",
     "metadata": "대화와 예약 작업은 실행 상태만 기록합니다.",
@@ -523,7 +523,13 @@
     "done": "실행 완료",
     "failed": "실패",
     "cancelled": "취소됨",
-    "interrupted": "중단됨"
+    "interrupted": "중단됨",
+    "active": "진행 중",
+    "history": "버전 기록",
+    "current": "현재",
+    "archived": "보관됨",
+    "prevPage": "이전 페이지",
+    "nextPage": "다음 페이지"
   },
   "common": {
     "loading": "로딩 중…",

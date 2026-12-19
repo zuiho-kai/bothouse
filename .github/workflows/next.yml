@@ -11,9 +11,11 @@ on:
     paths:
       - next/**
       - bridge/**/next*.go
-      - bridge/core/management_next.go
+      - bridge/core/*_next*.go
+      - bridge/internal/nextjs/**
       - bridge/web/src/api/next.ts
       - bridge/web/src/pages/Tasks/NextReview*.tsx
+      - bridge/web/src/pages/Tasks/GlobalTasks*.tsx
       - scripts/next-mac-*
       - scripts/test_next_mac_*
       - .github/workflows/next*.yml
@@ -23,9 +25,11 @@ on:
     paths:
       - next/**
       - bridge/**/next*.go
-      - bridge/core/management_next.go
+      - bridge/core/*_next*.go
+      - bridge/internal/nextjs/**
       - bridge/web/src/api/next.ts
       - bridge/web/src/pages/Tasks/NextReview*.tsx
+      - bridge/web/src/pages/Tasks/GlobalTasks*.tsx
       - scripts/next-mac-*
       - scripts/test_next_mac_*
       - .github/workflows/next*.yml

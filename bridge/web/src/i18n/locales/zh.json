@@ -525,9 +525,9 @@
     "logout": "退出登录"
   },
   "nextReview": {
-    "title": "项目验收",
+    "title": "Next 项目任务",
     "project": "项目",
-    "recent": "最近执行 · 待验收优先",
+    "recent": "最近记录",
     "request": "本版要求",
     "result": "执行结果",
     "metadata": "对话和定时任务只记录运行状态。",
@@ -552,7 +552,13 @@
     "done": "已执行",
     "failed": "失败",
     "cancelled": "已取消",
-    "interrupted": "已中断"
+    "interrupted": "已中断",
+    "active": "进行中",
+    "history": "历史版本",
+    "current": "当前",
+    "archived": "已归档",
+    "prevPage": "上一页",
+    "nextPage": "下一页"
   },
   "common": {
     "name": "名称",

@@ -449,6 +449,8 @@ type queuedMessage struct {
 	panelTarget   *bridgeSessionTarget
 	authorization *AuthorizationTurn
 	taskForum     *TaskForumReply // keep post delivery separate within the source conversation
+	nextRunning   *NextRequest    // grant held during a capacity cooldown
+	nextStarted   func()          // start notice still owed to this timer
 	turnTrigger   string          // #618 K1: Message.turnTrigger, kept across the queue
 	// #618 K4: Message.resumedFrom/timerJobID/resumeNoProgress/resumeFallback, kept across the queue.
 	resumedFrom      string
@@ -494,6 +496,8 @@ type queuedMessage struct {
 	// maomao fork: set for a queued cron/timer turn to its unmuted platform. When the turn starts
 	// it gets the same team note and channel backfill as a cron/timer turn run directly.
 	scheduledFrom Platform
+	nextEvent     string
+	nextTicket    *NextRequest
 	// maomao fork: the backfill is already in content (a capacity re-delivery must not redo it).
 	scheduledBackfilled bool
 	// maomao fork: the channel task board's text for this message (boardDescOf).
@@ -624,7 +628,8 @@ type interactiveState struct {
 	// Guarded by mu.
 	turnOutcome turnOutcome
 	// Owned by the session's foreground turn, including its synchronous retries.
-	nextRun *NextRequest
+	nextRun    *NextRequest
+	nextCaller *Message // return receipt failures to the scheduler that owns this run
 	// failedCard: the progress card the running turn closed as failed; a break the supervisor
 	// resumes flips it once the work is done (turn_break_cards.go). Cleared when the next turn
 	// starts. Guarded by mu.
@@ -2087,6 +2092,10 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		e.logStaleUserMessageDropped("reject_before_queue", msg, interactiveKey, snap)
 		return queueRejected
 	}
+	// A redelivery must not take another place or send a second queue notice.
+	if e.next != nil && scheduledFrom == nil && pendingChatReplay(state.pendingMessages, msg) {
+		return queueRejected
+	}
 	// Only a person's message makes room; a cron/timer or teammate turn keeps the old rule.
 	groupQueue := groupChatQueue(p, msg.ReplyCtx, msg.Direct) && !msg.FromBot && scheduledFrom == nil &&
 		msg.timerJobID == "" && !scheduledTurnUser(msg.UserID)
@@ -2101,6 +2110,8 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		authorization:       msg.authorization,
 		taskForum:           msg.TaskForum,
 		messageID:           msg.MessageID,
+		nextRunning:         msg.nextRunning,
+		nextStarted:         msg.nextStarted,
 		platform:            p,
 		replyCtx:            msg.ReplyCtx,
 		content:             msg.Content,
@@ -2120,6 +2131,8 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		turnCtxSender:       msg.TurnCtxSender,
 		modeOverride:        msg.ModeOverride,
 		scheduledFrom:       scheduledFrom,
+		nextEvent:           msg.nextEvent,
+		nextTicket:          msg.nextTicket,
 		turnTrigger:         msg.turnTrigger,
 		resumedFrom:         msg.resumedFrom,
 		timerJobID:          msg.timerJobID,

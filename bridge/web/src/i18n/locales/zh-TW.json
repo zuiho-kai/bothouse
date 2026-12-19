@@ -500,9 +500,9 @@
     "logout": "登出"
   },
   "nextReview": {
-    "title": "專案驗收",
+    "title": "Next 專案任務",
     "project": "專案",
-    "recent": "最近執行 · 待驗收優先",
+    "recent": "最近紀錄",
     "request": "本版要求",
     "result": "執行結果",
     "metadata": "對話和排程只記錄執行狀態。",
@@ -527,7 +527,13 @@
     "done": "已執行",
     "failed": "失敗",
     "cancelled": "已取消",
-    "interrupted": "已中斷"
+    "interrupted": "已中斷",
+    "active": "進行中",
+    "history": "歷史版本",
+    "current": "目前",
+    "archived": "已封存",
+    "prevPage": "上一頁",
+    "nextPage": "下一頁"
   },
   "common": {
     "loading": "載入中…",

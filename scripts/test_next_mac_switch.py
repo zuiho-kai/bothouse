@@ -15,6 +15,7 @@ spec.loader.exec_module(switch)
 
 SHA = "a" * 40
 OLD = "bbbbb1234"
+NODE_BUILD = "4537064776ece4d9610b15a4e5366a558e76a0b7"
 
 
 @unittest.skipUnless(sys.platform == "darwin", "uses macOS libproc")
@@ -56,6 +57,9 @@ class SwitchTest(unittest.TestCase):
         self.candidate = self.root / self.app.name
         self.candidate.mkdir()
         (self.candidate / "commit").write_text(SHA)
+        self.core = self.candidate / "Contents/Resources/next/core.js"
+        self.core.parent.mkdir(parents=True)
+        self.core.write_text("fixture")
         self.active = OLD
         self.pid = 32
         self.retain_old = False
@@ -66,7 +70,9 @@ class SwitchTest(unittest.TestCase):
         self.lock = self.base / ".config.toml.lock"
         self.lock.write_text(str(self.pid))
         self.events = []
-        self.node_ready = True
+        self.next_ready = True
+        self.runtime = "in_process"
+        self.probe = dict(next_ready=True, next_runtime="in_process", next_clock=True)
         self.gated = False
         self.original = switch.command
         patch = mock.patch.multiple(switch, BASE=self.base, APP=self.app, DATA=self.base,
@@ -98,6 +104,9 @@ class SwitchTest(unittest.TestCase):
             if args[0].name == "node":
                 return "v24.16.0"
             return "commit:  " + (args[0].parents[2] / "commit").read_text()
+        elif args[1] == "next-self-check":
+            self.assertEqual(args[0].name, "bothouse")
+            return json.dumps(self.probe)
         return ""
 
     def check(self, phase, proof, commit=None):
@@ -109,7 +118,10 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(proof.read_text(), "proof")
             if commit != self.active:
                 return 2, dict(commit=self.active, reason="binary_mismatch")
-        return 0, dict(commit=self.active, next_run_at=0, next_ready=self.active == SHA and self.node_ready,
+        runtime = self.runtime if self.active == SHA else "node" if self.active == NODE_BUILD else "none"
+        ready = self.next_ready if self.active == SHA else self.active == NODE_BUILD
+        return 0, dict(commit=self.active, next_run_at=0, next_ready=ready, next_runtime=runtime,
+                       next_clock=runtime == "in_process",
                        projects=9, connected=6, enabled=55, scheduled=36)
 
     def test_only_the_approved_workflow(self):
@@ -129,6 +141,55 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual((self.app / "commit").read_text(), SHA)
         switch.switch(self.root, SHA, "rollback", "2-1")
         self.assertEqual(self.app.stat().st_ino, inode)
+        self.assertEqual(self.events, [SHA, OLD])
+
+    def test_return_to_previous_node_app_with_original_backup_record(self):
+        self.active = NODE_BUILD
+        (self.app / "commit").write_text(self.active)
+        node = self.app / "Contents/Resources/bin/node"
+        node.parent.mkdir(parents=True)
+        node.write_text("node")
+        child = self.app / "Contents/Resources/next/runtime/serve.mjs"
+        child.parent.mkdir(parents=True)
+        child.write_text("legacy queue")
+        inode = self.app.stat().st_ino
+        switch.switch(self.root, SHA, "install", "1-1")
+        record = self.base / "backups" / SHA / "previous.json"
+        saved = json.loads(record.read_text())
+        self.assertEqual(saved.pop("next_runtime"), "node")
+        record.write_text(json.dumps(saved))
+        with mock.patch.object(switch, "command", wraps=self.command) as calls:
+            switch.switch(self.root, SHA, "rollback", "2-1")
+        self.assertTrue(any(c.args[1] == "--check" and c.args[0].name == "node"
+                            for c in calls.call_args_list))
+        self.assertEqual(self.app.stat().st_ino, inode)
+        self.assertEqual(self.events, [SHA, NODE_BUILD])
+
+    def test_missing_core_cannot_be_installed(self):
+        self.core.rename(self.core.with_suffix(".missing"))
+        with self.assertRaisesRegex(switch.Refused, "core"):
+            switch.switch(self.root, SHA, "install", "1-1")
+        self.assertFalse(self.events)
+
+    def test_mixed_app_cannot_be_installed(self):
+        node = self.core.parent.parent / "bin/node"
+        node.parent.mkdir()
+        node.write_text("legacy")
+        with self.assertRaisesRegex(switch.Refused, "Node"):
+            switch.switch(self.root, SHA, "install", "1-1")
+        self.assertFalse(self.events)
+
+    def test_reject_failed_self_check_before_exchange(self):
+        for i, key in enumerate(self.probe):
+            with self.subTest(key=key), mock.patch.dict(self.probe, {key: False}):
+                with self.assertRaisesRegex(switch.Refused, "self-check"):
+                    switch.switch(self.root, SHA, "install", f"1-{i}")
+        self.assertFalse(self.events)
+
+    def test_legacy_worker_is_not_a_healthy_new_install(self):
+        self.runtime = "node"
+        with self.assertRaisesRegex(switch.Refused, "restored and verified"):
+            switch.switch(self.root, SHA, "install", "1-1")
         self.assertEqual(self.events, [SHA, OLD])
 
     def rollback_from_new_main(self, route):
@@ -194,7 +255,7 @@ class SwitchTest(unittest.TestCase):
             switch.worker(allow_retiring=True)
 
     def test_overlap_and_health_failure_signal_the_new_lock_holder(self):
-        self.retain_old, self.node_ready = True, False
+        self.retain_old, self.next_ready = True, False
         with self.assertRaisesRegex(switch.Refused, "restored and verified"):
             switch.switch(self.root, SHA, "install", "1-1")
         self.assertEqual(self.events, [SHA, OLD])
@@ -208,7 +269,7 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(self.children, [32, 33])
 
     def test_recovery_during_lock_exchange_rechecks_the_runtime(self):
-        self.node_ready = False
+        self.next_ready = False
         original = switch.worker
         started = []
 
@@ -261,8 +322,8 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(info, second)
             sleep.assert_called_once_with(12)
 
-    def test_unhealthy_node_rolls_back_and_rechecks(self):
-        self.node_ready = False
+    def test_unhealthy_core_rolls_back_and_rechecks(self):
+        self.next_ready = False
         with self.assertRaisesRegex(switch.Refused, "restored and verified"):
             switch.switch(self.root, SHA, "install", "1-1")
         self.assertEqual(self.events, [SHA, OLD])

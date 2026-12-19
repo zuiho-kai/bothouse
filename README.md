@@ -93,7 +93,7 @@ This repo is built exactly this way: 104 releases and over two thousand merged P
 
 ### Review a project in the Next Mac bundle
 
-The [Mac bundle](.github/workflows/next-mac.yml) keeps your roles, channels, CLI sessions and schedules. Sign in to the management panel and open **Tasks & schedules → Project review** (`/tasks`). Pick a project, compare the current request with the result, and check any reported usage. Add a note to accept or return that revision. Returning a result leaves the task idle until you revise it.
+The [Mac bundle](.github/workflows/next-mac.yml) keeps your roles, channels, CLI sessions and schedules. Sign in to the management panel and open **Tasks & schedules → Next project tasks** (`/tasks`). Select a project. **In progress** lists queued and running tasks. Under **Needs review**, compare the current request with the result and check any reported usage. Earlier revisions are read-only. Add a note to accept or return the current revision. A returned task stays idle until you revise it.
 
 Send a new plain-text message in Discord or a `cloud_web` room that supports delivery receipts. In a group, @mention only the target role on each message. Use the same account and conversation. Everyone in that channel can see the reply. Replace the example ID and version with the ones on your receipt.
 

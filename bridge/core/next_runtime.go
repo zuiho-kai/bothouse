@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 )
 
-// NextRuntime is the private request channel to the bundled Next scheduler.
+// NextRuntime is the private interface to the bundled Next scheduler.
 // The bridge alone owns platform credentials, native sessions and delivery.
 type NextRuntime interface {
 	Call(NextRequest) (NextReply, error)
@@ -18,6 +18,7 @@ type NextRequest struct {
 	Session  string         `json:"session,omitempty"`
 	User     string         `json:"user,omitempty"`
 	Event    string         `json:"event,omitempty"`
+	Events   []string       `json:"events,omitempty"`
 	Kind     string         `json:"kind,omitempty"`
 	Agent    string         `json:"agent,omitempty"`
 	Text     string         `json:"text,omitempty"`
@@ -28,18 +29,21 @@ type NextRequest struct {
 	Revision int            `json:"revision,omitempty"`
 	Usage    map[string]int `json:"usage,omitempty"`
 	Limit    int            `json:"limit,omitempty"`
+	Offset   int            `json:"offset,omitempty"`
 }
 
 type NextReply struct {
-	replayed bool            // local only: the pipe broke before the first reply reached the caller
-	OK       bool            `json:"ok"`
-	ID       string          `json:"id,omitempty"`
-	Revision int             `json:"revision,omitempty"`
-	Reply    string          `json:"reply,omitempty"`
-	Run      bool            `json:"run,omitempty"`
-	Text     string          `json:"text,omitempty"`
-	Rows     json.RawMessage `json:"rows,omitempty"`
-	Stats    json.RawMessage `json:"stats,omitempty"`
+	replayed  bool            // local only: the first dispatch returned no usable reply
+	OK        bool            `json:"ok"`
+	ID        string          `json:"id,omitempty"`
+	Revision  int             `json:"revision,omitempty"`
+	Reply     string          `json:"reply,omitempty"`
+	Run       bool            `json:"run,omitempty"`
+	Completed bool            `json:"completed,omitempty"`
+	Events    []string        `json:"events,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Rows      json.RawMessage `json:"rows,omitempty"`
+	Stats     json.RawMessage `json:"stats,omitempty"`
 }
 
 // NextReplySource rechecks the adapter's current policy and the exact address

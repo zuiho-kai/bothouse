@@ -2,61 +2,173 @@ package core
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 )
 
-// Only execution metadata crosses this boundary. Platform delivery, retry and
-// cancellation stay with the native session. IPC failure must not stop a user's
-// chat or a scheduled command. An explicit duplicate decision must stop it.
-func openNativeRun(e *Engine, kind, platform, agent string) (*NextRequest, bool) {
-	if e.next == nil {
-		return nil, true
+var errScheduledCompleted = errors.New("scheduled task already completed")
+
+func (j *TimerJob) occurrenceKey() string {
+	if j.resume != nil && j.resume.resumedFrom != "" {
+		return "resume:" + j.resume.resumedFrom
 	}
-	req := NextRequest{
-		Op: "open", Project: e.name, Event: rand.Text(), Kind: kind, Platform: platform, Agent: agent,
+	if j.ID == "" {
+		return ""
 	}
-	r, err := e.next.Call(req)
-	if errors.Is(err, errNextUnavailable) {
-		// The child may have committed this fresh event before losing the
-		// acknowledgement. Never replay open. Finish only its existing row.
-		slog.Warn("next: open unconfirmed, matching completion by event", "kind", kind)
-		req.Op, req.Revision = "finish", 1
-		return &req, true
-	}
-	if err != nil {
-		slog.Warn("next: degraded, running without a receipt", "kind", kind)
-		return nil, true
-	}
-	if !r.Run {
-		return nil, false
-	}
-	return &NextRequest{Op: "finish", Project: e.name, ID: r.ID, Revision: r.Revision}, true
+	// Rescheduling a one-shot timer changes its deadline, not its identity.
+	return fmt.Sprintf("timer:%s:%d", j.ID, j.CreatedAt.UnixNano())
 }
 
-func finishNativeRun(e *Engine, run *NextRequest) {
-	if _, err := e.next.Call(*run); err != nil {
-		slog.Warn("next: degraded, native completion not recorded")
+// Keep the origin private. A replay has the same source ID even when its
+// prompt changes. Manual invocations and synthetic messages have no such ID.
+func nativeEvent(kind, origin string) string {
+	if origin == "" {
+		origin = rand.Text()
 	}
+	return fmt.Sprintf("%s:%x", kind, sha256.Sum256([]byte(origin)))
 }
 
-func startNextTurn(e *Engine, state *interactiveState, trigger string) bool {
+func nextTurnRequest(e *Engine, msg *Message, p Platform, agent Agent) NextRequest {
 	kind := "chat"
-	if backgroundTurnTrigger(trigger) {
+	if backgroundTurnTrigger(turnTriggerOf(msg)) {
 		kind = "cron"
 	}
-	state.mu.Lock()
-	agent, platform := state.agent, state.platform
-	state.mu.Unlock()
 	if agent == nil {
 		agent = e.agent
 	}
-	run, ok := openNativeRun(e, kind, platform.Name(), agent.Name())
-	if !ok {
-		state.noteOutcome(outcomeSuperseded("next_duplicate"))
+	origin := msg.nextEvent
+	if origin == "" {
+		switch {
+		case msg.resumedFrom != "":
+			origin = "resume:" + msg.resumedFrom
+		case msg.MessageID != "":
+			origin = fmt.Sprintf("message:%d:%s:%s", len(msg.SessionKey), msg.SessionKey, msg.MessageID)
+		}
+	}
+	if msg.freshRetried && origin != "" {
+		origin = "fresh:" + origin
+	}
+	req := NextRequest{Op: "open", Project: e.name, Event: nativeEvent(kind, origin), Kind: kind, Platform: p.Name(), Agent: agent.Name()}
+	if kind == "cron" && strings.HasPrefix(origin, "timer:") {
+		req.Reason = "persistent_timer"
+	}
+	return req
+}
+
+// Only an affirmative receipt permits execution. A lost response could belong
+// to a replay of a still-running event, so never complete an unconfirmed open.
+func openNativeRun(e *Engine, req NextRequest) (*NextRequest, error) {
+	r, err := e.next.Call(req)
+	if err != nil {
+		return nil, err
+	}
+	if !r.OK {
+		return nil, errNextUnavailable
+	}
+	if !r.Run {
+		if r.Completed {
+			return nil, errScheduledCompleted
+		}
+		return nil, errScheduledDuplicate
+	}
+	if r.ID == "" || r.Revision < 1 || (req.Op == "start" && (r.ID != req.ID || r.Revision != req.Revision)) {
+		return nil, errNextUnavailable
+	}
+	return &NextRequest{Op: "finish", Project: e.name, ID: r.ID, Revision: r.Revision}, nil
+}
+
+func reserveNextTurn(e *Engine, msg *Message, p Platform, agent Agent) (bool, error) {
+	req := nextTurnRequest(e, msg, p, agent)
+	req.Op = "enqueue"
+	run, err := openNativeRun(e, req)
+	if errors.Is(err, errScheduledDuplicate) {
+		return false, nil
+	}
+	msg.nextTicket = run
+	return run != nil, err
+}
+
+func cancelNextReservation(e *Engine, run *NextRequest) {
+	if run != nil {
+		cancelled := *run
+		cancelled.Status = "cancelled"
+		finishNativeRun(e, &cancelled)
+	}
+}
+
+// Retiring a scheduler hands a waiting timer to its successor. This is
+// distinct from the user cancelling the timer permanently.
+func releaseNextReservation(e *Engine, run *NextRequest) {
+	if run != nil {
+		release := *run
+		release.Op, release.Reason = "release", "persistent_timer"
+		if _, err := e.next.Call(release); err != nil {
+			slog.Warn("next: timer reservation not released")
+		}
+	}
+}
+
+// A run that exhausted its short retries will be closed as interrupted.
+// Its deferred successor must ask for its own receipt exactly once.
+func nextRetryMessage(msg Message, run *NextRequest) Message {
+	if run != nil {
+		msg.nextTicket = nil
+		msg.nextStarted = nil
+		msg.nextRunning = nil
+		msg.nextEvent = "retry:" + run.ID
+	}
+	return msg
+}
+
+func finishNativeRun(e *Engine, run *NextRequest) error {
+	reply, err := e.next.Call(*run)
+	if err == nil && !reply.OK {
+		err = errNextUnavailable
+	}
+	if err != nil {
+		slog.Warn("next: native completion unconfirmed")
+		return fmt.Errorf("Next completion unconfirmed, do not repeat this run: %w", err)
+	}
+	return nil
+}
+
+func startNextTurn(e *Engine, state *interactiveState, msg *Message) bool {
+	if msg == nil {
+		msg = &Message{}
+	}
+	// A timer that failed to inject into a live turn keeps its original
+	// approval while it waits for the session. A fresh retry needs its own.
+	run := msg.nextRunning
+	msg.nextRunning = nil
+	var req NextRequest
+	var err error
+	if run == nil || msg.freshRetried {
+		if ticket := msg.nextTicket; ticket != nil && !msg.freshRetried {
+			req = *ticket
+			req.Op = "start"
+		} else {
+			state.mu.Lock()
+			agent, platform := state.agent, state.platform
+			state.mu.Unlock()
+			req = nextTurnRequest(e, msg, platform, agent)
+		}
+		run, err = openNativeRun(e, req)
+	}
+	msg.nextTicket = nil
+	msg.nextErr = err
+	if err != nil {
+		if errors.Is(err, errScheduledDuplicate) || errors.Is(err, errScheduledCompleted) {
+			state.noteOutcome(outcomeSuperseded("next_duplicate"))
+		} else {
+			slog.Warn("next: execution not approved", "operation", req.Op)
+			state.noteOutcome(outcomeStopped("next_unavailable"))
+		}
 		return false
 	}
-	state.nextRun = run
+	state.nextRun, state.nextCaller = run, msg
 	// /stop can arrive while Next commits the claim. A graceful CancelTurn
 	// leaves the agent process alive, so checking the process alone misses it.
 	state.mu.Lock()
@@ -69,6 +181,10 @@ func startNextTurn(e *Engine, state *interactiveState, trigger string) bool {
 		finishNextTurn(e, state, nil)
 		return false
 	}
+	if notify := msg.nextStarted; notify != nil && !msg.freshRetried {
+		msg.nextStarted = nil
+		notify()
+	}
 	return true
 }
 
@@ -79,7 +195,8 @@ func finishNextTurn(e *Engine, state *interactiveState, event *Event) {
 	if run == nil {
 		return
 	}
-	state.nextRun = nil
+	caller := state.nextCaller
+	state.nextRun, state.nextCaller = nil, nil
 	out := state.endedOutcome()
 	run.Reason = out.Reason
 	run.Status = "failed"
@@ -106,7 +223,9 @@ func finishNextTurn(e *Engine, state *interactiveState, event *Event) {
 		}
 	}
 	run.Usage = nextUsage(event)
-	finishNativeRun(e, run)
+	if err := finishNativeRun(e, run); err != nil && caller != nil {
+		caller.nextErr = err
+	}
 }
 
 func nextUsage(event *Event) map[string]int {
@@ -119,19 +238,24 @@ func nextUsage(event *Event) map[string]int {
 	return nil
 }
 
-func nextShell(e *Engine, platform string, execute func() error) error {
-	run, ok := openNativeRun(e, "shell", platform, "shell")
-	if !ok {
-		return nil
+func nextShell(e *Engine, platform, event string, execute func() error) error {
+	if e.next == nil {
+		return execute()
 	}
-	err := execute()
-	if run != nil {
-		run.Status = "done"
-		if err != nil {
-			run.Status = "failed"
-			run.Reason = "shell_failed"
-		}
-		finishNativeRun(e, run)
+	run, err := openNativeRun(e, NextRequest{
+		Op: "open", Project: e.name, Event: nativeEvent("shell", event), Kind: "shell", Platform: platform, Agent: "shell",
+	})
+	if err != nil {
+		return err
+	}
+	err = execute()
+	run.Status = "done"
+	if err != nil {
+		run.Status = "failed"
+		run.Reason = "shell_failed"
+	}
+	if finishErr := finishNativeRun(e, run); finishErr != nil {
+		return errors.Join(err, finishErr)
 	}
 	return err
 }
