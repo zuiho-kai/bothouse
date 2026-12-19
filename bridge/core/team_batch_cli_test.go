@@ -15,6 +15,10 @@ import (
 // Run with CONEST_PROGRESS_BINARY pointing at the candidate executable. Only
 // model/platform I/O is replaced: scripts, CLI, Unix HTTP and both task stores are real.
 func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
+	checkWorkspaceBatchCLI(t, nil)
+}
+
+func checkWorkspaceBatchCLI(t *testing.T, bind workspaceCLIBinder) {
 	binary := os.Getenv("CONEST_PROGRESS_BINARY")
 	if binary == "" {
 		t.Skip("candidate executable required")
@@ -63,6 +67,9 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 	item.Who = "工作区1worker"
 	item.At = time.Now().Format("01-02 15:04")
 	writeReviewBoard(t, lead, *item)
+	if bind != nil {
+		bind(t, lead, worker)
+	}
 	api, err := NewAPIServer(data)
 	if err != nil {
 		t.Fatal(err)

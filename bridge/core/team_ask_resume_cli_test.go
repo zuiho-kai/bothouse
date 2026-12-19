@@ -189,7 +189,9 @@ func (f *askCUJ) answer() {
 	f.th("discord:chat1", f.worker.name, "again", "46", "定案：走 B")
 }
 
-func askFixture(t *testing.T) *askCUJ {
+type workspaceCLIBinder func(*testing.T, *Engine, *Engine)
+
+func askFixture(t *testing.T, bind workspaceCLIBinder) *askCUJ {
 	t.Helper()
 	binary := os.Getenv("CONEST_PROGRESS_BINARY")
 	if binary == "" {
@@ -241,6 +243,9 @@ func askFixture(t *testing.T) *askCUJ {
 	if err := os.WriteFile(notes, []byte("# 修汇报\n\n## 用户原话\n- 把汇报改好。\n\n## 总目标\n汇报能看懂。\n\n## 范围\n- 改：汇报。\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if bind != nil {
+		bind(t, lead, worker)
+	}
 	api, err := NewAPIServer(data)
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +288,10 @@ func askFixture(t *testing.T) *askCUJ {
 // 11-21 15:01 #928: the answer came while the asking turn still ran in 工作区7; it was handed
 // to the free 工作区1 with a copy of the session, and both worked on the task.
 func TestCUJ_AskInTurnCLI(t *testing.T) {
-	f := askFixture(t)
+	checkAskInTurnCLI(t, askFixture(t, nil))
+}
+
+func checkAskInTurnCLI(t *testing.T, f *askCUJ) {
 	first := f.next("接手一整块大活")
 	session := f.worker.sessions.GetOrCreateActive("discord:ws2").ID
 	f.ask()
@@ -291,13 +299,37 @@ func TestCUJ_AskInTurnCLI(t *testing.T) {
 		t.Fatalf("after the ask: task %+v, turns %v; want paused with its turn still running in ws2", task, turns)
 	}
 	f.answer()
+	var wake, ticket string
+	nextStatus := func(status string) bool {
+		t.Helper()
+		reply, err := f.worker.next.Call(NextRequest{Op: "list", Project: f.worker.name})
+		var rows []pendingTestRow
+		if err != nil || json.Unmarshal(reply.Rows, &rows) != nil {
+			t.Fatalf("cannot inspect Next queue: %v", err)
+		}
+		for _, row := range rows {
+			if row.Status == status && (ticket == "" || ticket == row.ID) {
+				ticket = row.ID
+				return true
+			}
+		}
+		return false
+	}
 	f.wait("the resumed task's wake", func() bool {
 		if teamTurnRunning("discord:ws1") {
 			return true
 		}
 		for _, j := range f.lead.timerScheduler.store.List() {
-			if j.Handoff && j.Fired && strings.Contains(j.Prompt, "定案：走 B") {
-				return true
+			if j.Handoff && strings.Contains(j.Prompt, "定案：走 B") {
+				if f.worker.next == nil {
+					return j.Fired
+				}
+				// Next settles a wake only after the queued turn finishes.
+				if j.Fired {
+					t.Fatal("resumed task marked complete while still waiting for the asking turn")
+				}
+				wake = j.ID
+				return nextStatus("queued")
 			}
 		}
 		return false
@@ -313,14 +345,25 @@ func TestCUJ_AskInTurnCLI(t *testing.T) {
 	if cur := f.worker.sessions.GetOrCreateActive("discord:ws2").ID; cur != session || resumed.s.id != first.s.id {
 		t.Fatalf("answer's turn runs in session %s (agent session %s), want %s (%s): the session that asked", cur, resumed.s.id, session, first.s.id)
 	}
+	if f.worker.next != nil && (!nextStatus("running") || resumed.s == first.s) {
+		t.Fatal("want the same reservation running with a new process for the new CC_HANDOFF")
+	}
 	resumed.done("按 B 做完了")
+	if f.worker.next != nil {
+		f.wait("the resumed turn's completion", func() bool {
+			return f.lead.timerScheduler.store.Get(wake).Fired && nextStatus("done")
+		})
+	}
 }
 
 // 11-21 15:24 #928: the asking turn had ended and its workspace was back in the pool when the
 // command it started ended; that wake opened a fresh session in the old workspace, which
 // worked on the paused task next to the session the answer resumed.
 func TestCUJ_AskBgWakeCLI(t *testing.T) {
-	f := askFixture(t)
+	checkAskBgWakeCLI(t, askFixture(t, nil))
+}
+
+func checkAskBgWakeCLI(t *testing.T, f *askCUJ) {
 	first := f.next("接手一整块大活")
 	f.ask()
 	// The turn starts a command with bgrun and ends; bgrun wakes "its session" when the command ends.
@@ -357,7 +400,10 @@ func TestCUJ_AskBgWakeCLI(t *testing.T) {
 // One task through th from start to end: give → back → ok with a product (the local pass_gate judges
 // it against the original first), and ask → again --user.
 func TestCUJ_ThCLI(t *testing.T) {
-	f := askFixture(t)
+	checkThCLI(t, askFixture(t, nil))
+}
+
+func checkThCLI(t *testing.T, f *askCUJ) {
 	f.next("接手一整块大活") // #46, still at work in ws2
 	data := f.lead.dataDir
 	write := func(name, text string) string {
