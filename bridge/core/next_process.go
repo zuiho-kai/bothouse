@@ -69,24 +69,39 @@ func (p *NextProcess) Call(req NextRequest) (NextReply, error) {
 	if p.closed {
 		return NextReply{}, errNextUnavailable
 	}
+	reply, err := p.exchange(req)
+	if errors.Is(err, errNextUnavailable) {
+		// A lost pipe can hide a committed write. Only repeat reads and the
+		// revision-checked finish: the queue never emits a second receipt.
+		switch req.Op {
+		case "finish", "ping", "list", "current", "read":
+			reply, err = p.exchange(req)
+		}
+	}
+	if err != nil {
+		return NextReply{}, err
+	}
+	if !reply.OK {
+		if reply.Reply != "" {
+			return reply, errNextRejected
+		}
+		return NextReply{}, errNextUnavailable
+	}
+	return reply, nil
+}
+
+func (p *NextProcess) exchange(req NextRequest) (NextReply, error) {
 	if p.cmd == nil {
 		if err := p.start(); err != nil {
 			return NextReply{}, fmt.Errorf("run Next: %w", err)
 		}
 	}
-	// A failed write may already have committed. Never replay it here.
 	child := p.cmd.Process
 	timer := time.AfterFunc(5*time.Second, func() { _ = child.Kill() })
 	defer timer.Stop()
 	var reply NextReply
 	if json.NewEncoder(p.stdin).Encode(req) != nil || p.replies.Decode(&reply) != nil {
 		p.stop()
-		return NextReply{}, errNextUnavailable
-	}
-	if !reply.OK {
-		if reply.Reply != "" {
-			return reply, errNextRejected
-		}
 		return NextReply{}, errNextUnavailable
 	}
 	return reply, nil
