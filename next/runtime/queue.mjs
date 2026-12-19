@@ -23,18 +23,22 @@ function row({owner:project,id,kind,model:agent,status,revision,createdAt,update
 
 // One private database per bridge. Only explicit jobs have a brief or a receipt.
 // The native engine owns each execution and every platform connection.
-export function createNativeQueue(db, now = Date.now) {
+export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const queue = createQueue(db, now)
   db.exec(`
     CREATE TABLE IF NOT EXISTS native_commands (event TEXT PRIMARY KEY) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS native_model ON work_jobs(owner,role,updatedAt) WHERE kind='model';
   `)
-  // A restarted process has no native delivery context. Keep the revision for
-  // inspection and manual reissue, never replay a potentially completed action.
-  db.prepare("UPDATE work_jobs SET status='interrupted',updatedAt=? WHERE device='native' AND status IN ('running','queued')").run(now())
+  // Only a new bridge loses the delivery context. A replacement child within
+  // the same bridge still receives acknowledgements and results from its parent.
+  if (recover) db.prepare(`UPDATE work_jobs SET status='interrupted',updatedAt=?
+    WHERE device='native' AND status IN ('running','queued')`).run(now())
   const remember = db.prepare('INSERT OR IGNORE INTO native_commands VALUES (?)')
-  const totals = db.prepare("SELECT (SELECT count(*) FROM work_jobs) total, (SELECT count(*) FROM work_jobs WHERE status='running') running")
+  const totals = db.prepare(`SELECT (SELECT count(*) FROM work_jobs) total,
+    (SELECT count(*) FROM work_jobs WHERE status='queued') queued,
+    (SELECT count(*) FROM work_jobs WHERE status='running') running`)
   const counts = db.prepare(`SELECT (SELECT count(*) FROM work_jobs WHERE owner=$project) total,
+    (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='queued') queued,
     (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='running') running`)
   const progress = db.prepare(`SELECT id FROM work_jobs WHERE owner=? AND role=? AND kind='model'
     ORDER BY updatedAt DESC,rowid DESC LIMIT 10`)
