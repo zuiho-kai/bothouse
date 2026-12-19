@@ -168,7 +168,7 @@ func TestNextProcessBatchesOnlyAdjacentWaitingOpens(t *testing.T) {
 	}
 }
 
-func TestNextProcessLostOpenStillFinishesOnlyItsOwnRun(t *testing.T) {
+func TestNextProcessUnconfirmedOpenNeverExecutes(t *testing.T) {
 	p := nativeTestQueue(t)
 	other := NextRequest{Op: "open", Project: "test", Agent: "shell", Kind: "shell", Event: "other"}
 	active, err := p.Call(other)
@@ -178,7 +178,7 @@ func TestNextProcessLostOpenStillFinishesOnlyItsOwnRun(t *testing.T) {
 	lost := &nextLostReply{WriteCloser: p.stdin, replies: p.replies}
 	p.stdin = lost
 	calls := 0
-	if err := nextShell(&Engine{name: "test", next: p}, "", func() error { calls++; return nil }); err != nil || calls != 1 || !lost.first.Run {
+	if err := nextShell(&Engine{name: "test", next: p}, "", "test-event", func() error { calls++; return nil }); !errors.Is(err, errNextUnavailable) || calls != 0 || !lost.first.Run {
 		t.Fatalf("shell after lost open: %d calls, %+v, %v", calls, lost.first, err)
 	}
 	out, err := p.Call(NextRequest{Op: "list", Project: "test"})
@@ -186,10 +186,10 @@ func TestNextProcessLostOpenStillFinishesOnlyItsOwnRun(t *testing.T) {
 	if err != nil || json.Unmarshal(out.Rows, &rows) != nil || len(rows) != 2 {
 		t.Fatalf("inspect native shell: %s %v", out.Rows, err)
 	}
-	want := map[string]string{active.ID: "running", lost.first.ID: "done"}
+	want := map[string]string{active.ID: "running", lost.first.ID: "running"}
 	for _, row := range rows {
 		if row.Status != want[row.ID] {
-			t.Fatalf("unrelated run changed or lost completion: %s", out.Rows)
+			t.Fatalf("ambiguous open closed another registration: %s", out.Rows)
 		}
 	}
 	if dup, err := p.Call(other); err != nil || dup.Run {

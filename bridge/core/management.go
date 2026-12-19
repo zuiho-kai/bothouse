@@ -841,16 +841,29 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 	m.mu.RLock()
 	var next NextRuntime
 	for _, e := range m.engines {
-		next = e.next
-		if next == nil {
+		if e.next == nil || (next != nil && e.next != next) {
+			next = nil
 			break
 		}
+		next = e.next
 	}
 	m.mu.RUnlock()
-	nextReady := false
+	nextReady, nextClock := false, false
+	nextRuntime := ""
 	if next != nil {
 		_, err := next.Call(NextRequest{Op: "ping"})
 		nextReady = err == nil
+		if _, embedded := next.(*EmbeddedNext); embedded {
+			nextRuntime = "in_process"
+			if nextReady && m.cronScheduler != nil && m.timerScheduler != nil && m.heartbeatScheduler != nil {
+				clock := m.cronScheduler.nextClock
+				if clock != nil && clock == m.timerScheduler.clock && clock == m.heartbeatScheduler.clock {
+					clock.mu.Lock()
+					nextClock = clock.runtime == next && !clock.closed && !clock.dirty
+					clock.mu.Unlock()
+				}
+			}
+		}
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -885,6 +898,8 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"uptime_seconds":      int(time.Since(m.startedAt).Seconds()),
 		"connected_platforms": platforms,
 		"next_ready":          nextReady,
+		"next_runtime":        nextRuntime,
+		"next_clock":          nextClock,
 		"projects_count":      len(m.engines),
 		"bridge_adapters":     adapters,
 	}

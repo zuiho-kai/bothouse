@@ -262,6 +262,9 @@ var topLevelCommandHandlers = map[string]func([]string){
 }
 
 func main() {
+	if runNextSelfCheck() {
+		return
+	}
 	if startDesktopTray() {
 		return
 	}
@@ -528,6 +531,12 @@ func runMain() {
 		os.Exit(1)
 	}
 
+	next, clock, nextErr := bundledNext(cfg.DataDir)
+	if nextErr != nil {
+		slog.Error("Next failed to start", "error", nextErr)
+		os.Exit(1)
+	}
+
 	// the self-hosted platform the setup wizard started on this machine (<data_dir>/hub/hub.json):
 	// start it again if it is not running (after a reboot); the cloud_web bots reconnect on their own
 	core.UpdateStateDir = cfg.DataDir
@@ -583,11 +592,6 @@ func runMain() {
 
 	builtProjs := make([]config.ProjectConfig, 0, len(cfg.Projects))
 	rt := newProjectRuntime(configPath, rootOpts)
-	next, nextErr := bundledNext(cfg.DataDir)
-	if nextErr != nil {
-		slog.Error("Next failed to start", "error", nextErr)
-		os.Exit(1)
-	}
 	if next != nil {
 		rt.next = next
 	}
@@ -618,11 +622,18 @@ func runMain() {
 	// Start cron scheduler
 	cronStore, err := core.NewCronStore(cfg.DataDir)
 	if err != nil {
+		if next != nil {
+			slog.Error("Next requires the cron store", "error", err)
+			os.Exit(1)
+		}
 		slog.Warn("cron store unavailable", "error", err)
 	}
 	var cronSched *core.CronScheduler
 	if cronStore != nil {
 		cronSched = core.NewCronScheduler(cronStore)
+		if clock != nil {
+			cronSched.UseNextClock(clock)
+		}
 		if cfg.Cron.Silent != nil && *cfg.Cron.Silent {
 			cronSched.SetDefaultSilent(true)
 		}
@@ -638,11 +649,18 @@ func runMain() {
 	// Start timer scheduler
 	timerStore, err := core.NewTimerStore(cfg.DataDir)
 	if err != nil {
+		if next != nil {
+			slog.Error("Next requires the timer store", "error", err)
+			os.Exit(1)
+		}
 		slog.Warn("timer store unavailable", "error", err)
 	}
 	var timerSched *core.TimerScheduler
 	if timerStore != nil {
 		timerSched = core.NewTimerScheduler(timerStore)
+		if clock != nil {
+			timerSched.UseNextClock(clock)
+		}
 		if cfg.Cron.Silent != nil && *cfg.Cron.Silent {
 			timerSched.SetDefaultSilent(true)
 		}
@@ -657,6 +675,9 @@ func runMain() {
 
 	// Start heartbeat scheduler
 	heartbeatSched := core.NewHeartbeatScheduler(cfg.DataDir)
+	if clock != nil {
+		heartbeatSched.UseNextClock(clock)
+	}
 	rt.hbSched = heartbeatSched
 	for i, proj := range builtProjs {
 		rt.registerHeartbeat(proj, engines[i], effectiveWorkDirs[i], false)
@@ -704,16 +725,27 @@ func runMain() {
 	if cronSched != nil {
 		if err := cronSched.Start(); err != nil {
 			slog.Error("cron scheduler start failed", "error", err)
+			if next != nil {
+				os.Exit(1)
+			}
 		}
 	}
 
 	if timerSched != nil {
 		if err := timerSched.Start(); err != nil {
 			slog.Error("timer scheduler start failed", "error", err)
+			if next != nil {
+				os.Exit(1)
+			}
 		}
 	}
 
-	heartbeatSched.Start()
+	if err := heartbeatSched.Start(); err != nil {
+		slog.Error("heartbeat scheduler start failed", "error", err)
+		if next != nil {
+			os.Exit(1)
+		}
+	}
 
 	// #2353: what may wait on a download (uv for the agent tools, the product Python for the wiki jobs) runs
 	// off the start path: on a fresh install the Python download took ~95 s, and the management API, cron and
@@ -1133,7 +1165,10 @@ func runMain() {
 			core.DrainNextOrders(runningEngines, 15*time.Second)
 		}
 		gateSup.Stop()
-		next.Close()
+		if next != nil {
+			clock.Close()
+			next.Close()
+		}
 		instanceLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
 		go func() { // daemon stop / logout while retiring: stop as before
@@ -1198,7 +1233,10 @@ func runMain() {
 	if logCloser != nil {
 		logCloser.Close()
 	}
-	next.Close()
+	if next != nil {
+		clock.Close()
+		next.Close()
+	}
 	instanceLock.Release()
 
 	if restartReq != nil {
