@@ -159,7 +159,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     return {ok:true,run:true,id:task.id,revision:task.revision,...task.input,reply:ref(task) + ' 已排队。'}
   }
 
-  function command({op,project,platform,session,user,event,agent,text,plan,metrics}) {
+  function command({op,project,platform,session,user,event,agent,text,plan,metrics,canDevelop}) {
     if (![platform,session,user,event,agent,text].every(present)) throw new UserError('无法核对这条委托的来源。')
     const role = digest(project,platform,session,user)
     const input = text.trim()
@@ -175,7 +175,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       proposals.set(role,{event,agent,code,plan:proposal,text:original,expires:at+600000})
       return {...skipped,reply:['待你确认，尚未派工。','原要求 · '+receiptPreview(original),
         '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer,
-        proposal.artifact && '文件 · '+proposal.artifact,'验收 · '+proposal.criteria,
+        proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，私聊交付附件，最大 8 MiB）','验收 · '+proposal.criteria,
         '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。',
         '10 分钟内在这里回复 /确认 '+code+' 或 /放弃 '+code+'。'].filter(Boolean).join('\n')}
     }
@@ -207,6 +207,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       throw new UserError('请从当前对话的 /进度 复制任务编号。')
     if (cmd === '/结果' && !body) return {ok:true,reply:result(job)}
     if (cmd === '/改口') {
+      if (job.input.plan && !canDevelop) throw new UserError('当前无开发权限，原任务未变。')
       if (job.model !== agent) throw new UserError('执行者已更换，请重新提交委托。')
       return order(project,role,agent,body,job)
     }

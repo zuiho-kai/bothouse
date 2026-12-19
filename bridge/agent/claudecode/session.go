@@ -1298,6 +1298,12 @@ func (cs *claudeSession) handleControlRequest(raw map[string]any) {
 	toolName, _ := request["tool_name"].(string)
 	input, _ := request["input"].(map[string]any)
 
+	if cs.workerTools != nil {
+		// The CLI handles edits within its working directory. Never approve
+		// requests that exceeded the isolated worker's original permissions.
+		_ = cs.RespondPermission(requestID, core.PermissionResult{Behavior: "deny", Message: "outside confirmed worker scope"})
+		return
+	}
 	if cs.autoApprove.Load() {
 		slog.Debug("claudeSession: auto-approving", "request_id", requestID, "tool", toolName)
 		_ = cs.RespondPermission(requestID, core.PermissionResult{

@@ -36,5 +36,8 @@ func nextClaudeArgs(dir string, review bool) []string {
 			args = append(args, "--settings", string(settings))
 		}
 	}
+	if !review {
+		args = append(args, "--settings", `{"permissions":{"blockWritesOutsideWorkingDirectories":true}}`)
+	}
 	return append(args, "--tools", tools)
 }

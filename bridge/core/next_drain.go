@@ -8,7 +8,7 @@ import (
 // Called under orders.mu, before the durable command. A held revision must
 // leave the in-flight version untouched. Queries and cancellation still work.
 func nextAdmissionHeld(e *Engine, cmd string) bool {
-	return (cmd == "后台" || cmd == "改口") && (e.relaySessions.orders.draining.Load() || restartHolding(e))
+	return (cmd == "确认" || cmd == "后台" || cmd == "改口") && (e.relaySessions.orders.draining.Load() || restartHolding(e))
 }
 
 // DrainNextOrders keeps the scheduler, agent and original reply channel alive

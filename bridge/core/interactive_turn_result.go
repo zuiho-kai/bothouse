@@ -206,6 +206,9 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 			fullResponse = e.i18n.T(MsgEmptyResponse)
 		}
 	}
+	if preview := nextPreview(e, turn, event); preview != "" {
+		fullResponse, terminalReply = preview, true
+	}
 	r.fullResponse, r.terminalReply = fullResponse, terminalReply
 	return true
 }
