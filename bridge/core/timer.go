@@ -77,6 +77,7 @@ type TimerJob struct {
 	resume *turnResumeDelivery
 	// Only the running copy can wait for a busy session. Release it on timeout or handover.
 	waitStop <-chan struct{}
+	handover <-chan struct{} // scheduler exits, so an unstarted reservation can be replayed
 }
 
 // IsShellJob returns true if the job runs a shell command directly.
@@ -950,6 +951,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		stop = make(chan struct{})
 		attempt := *job
 		attempt.waitStop = stop
+		attempt.handover = ts.stopCh
 		run = &attempt
 	}
 	done := make(chan error, 1)
