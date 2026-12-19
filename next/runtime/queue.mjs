@@ -33,20 +33,24 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   // the same bridge still receives acknowledgements and results from its parent.
   if (recover) db.prepare(`UPDATE work_jobs SET status='interrupted',updatedAt=?
     WHERE device='native' AND status IN ('running','queued')`).run(now())
+  const finishState = db.prepare('SELECT kind,revision,status FROM work_jobs WHERE owner=? AND id=?')
   const remember = db.prepare('INSERT OR IGNORE INTO native_commands VALUES (?)')
   const totals = db.prepare(`SELECT (SELECT count(*) FROM work_jobs) total,
     (SELECT count(*) FROM work_jobs WHERE status='queued') queued,
     (SELECT count(*) FROM work_jobs WHERE status='running') running`)
+  // Most rows are finished chats and scheduled runs. Restrict each scan to
+  // its partial index; SQLite otherwise revisits every job in the project.
   const counts = db.prepare(`SELECT (SELECT count(*) FROM work_jobs WHERE owner=$project) total,
     (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='queued') queued,
-    (SELECT count(*) FROM work_jobs WHERE owner=$project AND status='running') running`)
+    (SELECT count(*) FROM work_jobs INDEXED BY work_running WHERE owner=$project AND status='running') running`)
   const progress = db.prepare(`SELECT id FROM work_jobs WHERE owner=? AND role=? AND kind='model'
     ORDER BY updatedAt DESC,rowid DESC LIMIT 10`)
   // Frequent scheduled runs must not displace pending reviews or the
   // decisions the reviewer just submitted. Keep the overall list bounded.
   const recent = db.prepare(`
-    WITH priority AS (
-      SELECT j.id,j.updatedAt,j.rowid AS seq FROM work_jobs j LEFT JOIN work_verdicts v USING(owner,id,revision)
+    WITH priority AS MATERIALIZED (
+      SELECT j.id,j.updatedAt,j.rowid AS seq FROM work_jobs j INDEXED BY native_model
+      LEFT JOIN work_verdicts v USING(owner,id,revision)
       WHERE j.owner=$project AND j.kind='model' AND j.status IN ('queued','running','done')
         AND (v.verdict IS NULL OR v.rowid IN (
           SELECT rowid FROM work_verdicts WHERE owner=$project ORDER BY rowid DESC LIMIT 5
@@ -126,11 +130,19 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       const limit = Number.isSafeInteger(request.limit) && request.limit > 0 ? Math.min(request.limit,80) : 40
       return {ok:true,stats:counts.get({project}),rows:recent.all({project,limit}).map(j=>row(queue.get(project,j.id)))}
     }
-    if (op === 'open') {
+    if (op === 'open' || (op === 'finish' && id === undefined && revision === 1)) {
       if (!titles.has(kind) || ![agent,event].every(present)) return {ok:false}
       const key = digest(project,platform,event).slice(0,32)
-      queue.create(project,{id:key,kind,title:titles.get(kind),model:agent,role:'',device:'native'})
-      return {ok:true,id:key,revision:1,run:!!queue.claimVersion(project,key,1)}
+      if (op === 'finish') {
+        // A missing open acknowledgement is ambiguous. Resolve only the new
+        // native event and keep the normal revision and finish checks below.
+        const existing = queue.get(project,key)
+        if (existing?.device !== 'native' || existing.kind !== kind || existing.model !== agent ||
+            existing.status !== 'running') return skipped
+        return dispatch({...request,id:key})
+      }
+      queue.enqueueNative(project,key,kind,titles.get(kind),agent)
+      return {ok:true,id:key,revision:1,run:queue.claimVersion(project,key,1)}
     }
     if (op === 'command' || op === 'read') {
       // Remember a rejected command too. A redelivered early verdict must not
@@ -142,7 +154,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       }
     }
     if (!present(id) || !Number.isSafeInteger(revision)) return {ok:false}
-    const job = queue.get(project,id)
+    const job = op === 'finish' ? finishState.get(project,id) : queue.get(project,id)
     if (op === 'verdict') return evaluate(job,revision,status,request.text)
     if (!job || job.revision !== revision) return skipped
     const explicit = job.kind === 'model'
@@ -170,10 +182,12 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
 
   return request => {
     // A command and its deduplication key must commit together, even on a revision.
-    const atomic = request?.op === 'command' || request?.op === 'open'
+    const batch = Array.isArray(request)
+    if (batch && !request.every(item => item?.op === 'open')) return []
+    const atomic = batch || request?.op === 'command' || request?.op === 'open'
     if (atomic) db.exec('BEGIN IMMEDIATE')
     try {
-      const response = dispatch(request)
+      const response = batch ? request.map(dispatch) : dispatch(request)
       if (atomic) db.exec('COMMIT')
       return response
     } catch (error) {

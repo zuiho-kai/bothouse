@@ -241,3 +241,64 @@ test('a delayed query can be rechecked without running a command or remembering 
   assert.notEqual(read('/进度'),status)
   assert.equal(call({op:'list',project}).rows.length,1)
 })
+
+test('list counts stay project-scoped while a review competes with recent scheduled runs', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const pending = call(command('review','/后台 核对单据'))
+  call(action('claim',pending))
+  call(action('finish',pending,{status:'done',result:'140 元'}))
+  for (const owner of [project,'another']) {
+    call(command('new','/后台 等待领取',{project:owner}))
+    call({op:'open',project:owner,agent,kind:'chat',event:'in-flight'})
+  }
+  for (let i=0; i<100; i++) {
+    const run = call({op:'open',project,agent,kind:'cron',event:String(i)})
+    call(action('finish',run,{status:'done'}))
+  }
+  const {stats,rows} = call({op:'list',project,limit:4})
+  assert.deepEqual({...stats},{total:103,queued:1,running:1})
+  assert.deepEqual({...call({op:'ping'}).stats},{total:105,queued:2,running:2})
+  assert.equal(rows.length,4)
+  assert.ok(rows.some(j=>j.id===pending.id && j.result==='140 元'))
+  assert.ok(rows.every(j=>j.project===project))
+})
+
+test('native run registration records both transitions once and preserves the exact usage on finish', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const open = {op:'open',project,kind:'chat',agent,event:'one'}
+  const run = call(open)
+  assert.equal(call(open).run,false)
+  const usage = {input:30,output:7,cached:5}
+  call(action('finish',run,{status:'done',usage}))
+  call(action('finish',run,{status:'failed',usage:{input:7,output:1}}))
+  assert.equal(call(open).run,false)
+  const queue = createQueue(db)
+  assert.deepEqual(queue.events(project).map(j=>j.status),['queued','running','done'])
+  const job = queue.get(project,run.id)
+  assert.deepEqual(job.usage,usage)
+  assert.equal(job.input,null)
+  assert.equal(job.source,'')
+  assert.equal(job.result,null)
+})
+
+test('a completion without an open receipt can close only the corresponding live native event', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const open = {op:'open',project,agent,platform:'chat',kind:'cron',event:'once'}
+  const finish = {...open,op:'finish',status:'done',revision:1,usage:{input:7,output:2}}
+  call(finish)
+  assert.equal(call({op:'ping'}).stats.total,0)
+  const run = call(open)
+  for (const change of [{event:'other'},{platform:'other'},{project:'other'},{agent:'other'},{kind:'chat'},{revision:2}])
+    call({...finish,...change})
+  assert.equal(call({op:'ping'}).stats.running,1)
+  call(finish)
+  call({...finish,status:'cancelled'})
+  assert.equal(call(open).run,false)
+  const {rows:[row]} = call({op:'list',project})
+  assert.equal(row.id,run.id)
+  assert.equal(row.status,'done')
+  assert.deepEqual(row.usage,finish.usage)
+})

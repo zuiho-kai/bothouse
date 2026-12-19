@@ -15,12 +15,22 @@ import (
 // NextProcess serializes the short SQLite operations of all projects on one
 // private pipe. Native execution and network delivery never hold its lock.
 type NextProcess struct {
-	mu                 sync.Mutex
+	mu                 sync.Mutex // protects admission and the waiting tail, not pipe I/O
+	tail               *nextBatch
 	node, script, file string
 	cmd                *exec.Cmd
 	stdin              io.WriteCloser
 	replies            *json.Decoder
 	closed, started    bool
+}
+
+// Only adjacent opens already waiting for the pipe can share a transaction.
+// The first caller owns the exchange and closes done after publishing replies.
+type nextBatch struct {
+	done    chan struct{}
+	opens   []NextRequest
+	replies []NextReply
+	err     error
 }
 
 func StartNextRuntime(node, script, dataDir string) (*NextProcess, error) {
@@ -65,23 +75,74 @@ var errNextRejected = errors.New("Next request rejected")
 
 func (p *NextProcess) Call(req NextRequest) (NextReply, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return NextReply{}, errNextUnavailable
 	}
-	reply, err := p.exchange(req)
+	prev := p.tail
+	if req.Op == "open" && prev != nil && prev.opens != nil && len(prev.opens) < 64 {
+		index := len(prev.opens)
+		prev.opens = append(prev.opens, req)
+		p.mu.Unlock()
+		<-prev.done
+		return prev.result(index)
+	}
+	b := &nextBatch{done: make(chan struct{})}
+	if prev != nil && req.Op == "open" {
+		b.opens = []NextRequest{req}
+	}
+	p.tail = b
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		if p.tail == b {
+			p.tail = nil
+		}
+		close(b.done)
+		p.mu.Unlock()
+	}()
+
+	if prev != nil {
+		<-prev.done
+		p.mu.Lock()
+		opens := b.opens
+		b.opens = nil // seal before writing, later requests wait their turn
+		p.mu.Unlock()
+		if len(opens) > 1 {
+			b.err = p.exchange(opens, &b.replies)
+			if b.err == nil && len(b.replies) != len(opens) {
+				b.err = errNextUnavailable
+			}
+			return b.result(0)
+		}
+	}
+
+	var reply NextReply
+	err := p.exchange(req, &reply)
 	if errors.Is(err, errNextUnavailable) {
 		// A lost pipe can hide a committed write. Only repeat reads and the
 		// revision-checked finish: the queue never emits a second receipt.
 		switch req.Op {
 		case "finish", "ping", "list", "current", "read":
-			reply, err = p.exchange(req)
+			reply = NextReply{}
+			err = p.exchange(req, &reply)
 			reply.replayed = true
 		}
 	}
 	if err != nil {
 		return NextReply{}, err
 	}
+	return nextResult(reply)
+}
+
+func (b *nextBatch) result(i int) (NextReply, error) {
+	if b.err != nil {
+		return NextReply{}, b.err
+	}
+	return nextResult(b.replies[i])
+}
+
+func nextResult(reply NextReply) (NextReply, error) {
 	if !reply.OK {
 		if reply.Reply != "" {
 			return reply, errNextRejected
@@ -91,21 +152,20 @@ func (p *NextProcess) Call(req NextRequest) (NextReply, error) {
 	return reply, nil
 }
 
-func (p *NextProcess) exchange(req NextRequest) (NextReply, error) {
+func (p *NextProcess) exchange(req, reply any) error {
 	if p.cmd == nil {
 		if err := p.start(); err != nil {
-			return NextReply{}, fmt.Errorf("run Next: %w", err)
+			return fmt.Errorf("run Next: %w", err)
 		}
 	}
 	child := p.cmd.Process
 	timer := time.AfterFunc(5*time.Second, func() { _ = child.Kill() })
 	defer timer.Stop()
-	var reply NextReply
-	if json.NewEncoder(p.stdin).Encode(req) != nil || p.replies.Decode(&reply) != nil {
+	if json.NewEncoder(p.stdin).Encode(req) != nil || p.replies.Decode(reply) != nil {
 		p.stop()
-		return NextReply{}, errNextUnavailable
+		return errNextUnavailable
 	}
-	return reply, nil
+	return nil
 }
 
 func (p *NextProcess) stop() {
@@ -126,7 +186,13 @@ func (p *NextProcess) Close() {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.closed = true
+	tail := p.tail
+	p.mu.Unlock()
+	if tail != nil {
+		<-tail.done
+	}
+	p.mu.Lock()
 	p.stop()
+	p.mu.Unlock()
 }

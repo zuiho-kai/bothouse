@@ -117,9 +117,40 @@ def check(phase, proof, commit=None):
     return result.returncode, json.loads(result.stdout)
 
 
+def shell_running(pid):
+    # Legacy cron/timer shells never enter the turn journal. Read only the
+    # worker's direct children and descriptor types, never command arguments.
+    lib = ctypes.CDLL(None, use_errno=True)
+    children = (ctypes.c_int * 256)()
+    count = lib.proc_listchildpids(pid, children, ctypes.sizeof(children))
+    require(0 <= count < len(children), "cannot enumerate worker children")
+    fd_info = ctypes.c_int * 2  # struct proc_fdinfo (fd, type)
+    entries = (fd_info * 128)()
+    for child in children[:count]:
+        size = lib.proc_pidinfo(child, 1, ctypes.c_uint64(0), entries, ctypes.sizeof(entries))  # PROC_PIDLISTFDS
+        if size <= 0:
+            return True  # Could have exited during sampling. Retry before swapping.
+        fds = dict(entries[:size // ctypes.sizeof(fd_info)])
+        pipe = 6  # PROX_FDTYPE_PIPE
+        if fds.get(0) == pipe:  # Persistent agent and Next RPC sessions use stdin.
+            continue
+        if pipe in (fds.get(1), fds.get(2)):  # Includes same-group poll shells.
+            return True
+        try:
+            # ownScheduledShell creates a process group even if output is redirected.
+            if os.getpgid(child) == child and os.getsid(child) != child:
+                return True
+        except ProcessLookupError:
+            continue
+    return False
+
+
 def idle(directory):
     deadline = time.monotonic() + IDLE_TIMEOUT
     while time.monotonic() < deadline:
+        if shell_running(worker()):
+            time.sleep(1)
+            continue
         proof = directory / f"before-{time.time_ns()}.json"
         code, info = check("before", proof)
         require(code in (0, 3), "current service failed the preflight check")
@@ -163,6 +194,7 @@ def healthy(proof, commit, next_required, previous=None, due=0, restore_from=Non
 
 def exchange(staged, proof, old, target, needs_next):
     prior = worker()
+    require(not shell_running(prior), "shell started during preflight, current service unchanged")
     swap(staged)
     try:
         # The keeper waits for Released before exec. Never launch a second daemon.

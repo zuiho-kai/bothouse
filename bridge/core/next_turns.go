@@ -2,6 +2,7 @@ package core
 
 import (
 	"crypto/rand"
+	"errors"
 	"log/slog"
 )
 
@@ -12,9 +13,17 @@ func openNativeRun(e *Engine, kind, platform, agent string) (*NextRequest, bool)
 	if e.next == nil {
 		return nil, true
 	}
-	r, err := e.next.Call(NextRequest{
+	req := NextRequest{
 		Op: "open", Project: e.name, Event: rand.Text(), Kind: kind, Platform: platform, Agent: agent,
-	})
+	}
+	r, err := e.next.Call(req)
+	if errors.Is(err, errNextUnavailable) {
+		// The child may have committed this fresh event before losing the
+		// acknowledgement. Never replay open. Finish only its existing row.
+		slog.Warn("next: open unconfirmed, matching completion by event", "kind", kind)
+		req.Op, req.Revision = "finish", 1
+		return &req, true
+	}
 	if err != nil {
 		slog.Warn("next: degraded, running without a receipt", "kind", kind)
 		return nil, true
