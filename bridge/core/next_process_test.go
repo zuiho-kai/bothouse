@@ -53,12 +53,18 @@ func TestNextProcessResumesBeforeFirstCompletion(t *testing.T) {
 	if again, err := p.Call(finish); err != nil || again.Reply != "" {
 		t.Fatalf("duplicate receipt: %+v, %v", again, err)
 	}
-	for _, op := range []string{"ping", "list", "current"} {
+	for _, op := range []string{"ping", "list", "current", "read"} {
 		if err := p.cmd.Process.Kill(); err != nil {
 			t.Fatal(err)
 		}
-		reply, err := p.Call(NextRequest{Op: op, Project: finish.Project, ID: finish.ID, Revision: finish.Revision})
+		req := NextRequest{Op: op, Project: finish.Project, ID: finish.ID, Revision: finish.Revision}
+		if op == "read" {
+			req = NextRequest{Op: op, Project: finish.Project, Agent: "worker", Platform: "chat",
+				Session: "room", User: "person", Event: "2", Text: "/结果 #" + finish.ID}
+		}
+		reply, err := p.Call(req)
 		if err != nil || !reply.OK || op == "current" && !reply.Run ||
+			op == "read" && !strings.Contains(reply.Reply, finish.Result) ||
 			op == "list" && strings.Count(string(reply.Rows), finish.Result) != 1 {
 			t.Fatalf("read after child exit: %s %+v, %v", op, reply, err)
 		}
