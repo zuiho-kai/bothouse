@@ -770,6 +770,20 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 				}
 				return nil
 			}
+			// The agent did not take the insert. A persisted timer must be
+			// queued again before it waits, or handover treats it as executed.
+			if run := msg.nextRunning; run != nil && strings.HasPrefix(msg.nextEvent, "timer:") {
+				req := *run
+				req.Op, req.Reason = "defer", "persistent_timer"
+				ticket, err := openNativeRun(e, req)
+				if err != nil {
+					return err
+				}
+				if ticket.ID != run.ID || ticket.Revision != run.Revision+1 {
+					return errNextUnavailable
+				}
+				msg.nextTicket, msg.nextRunning = ticket, nil
+			}
 		}
 		if e.next != nil {
 			session, err = waitScheduledReservation(e, msg, effectivePlatform, agent, sessions, job.waitStop, job.handover)
@@ -836,7 +850,7 @@ func scheduledTurnResult(e *Engine, msg *Message, key string) error {
 // Next owns the pending run. Keep the scheduler waiting for the actual turn
 // instead of reporting success when the old interactive queue accepts it.
 func waitScheduledReservation(e *Engine, msg *Message, p Platform, agent Agent, sessions *SessionManager, stop, handover <-chan struct{}) (*Session, error) {
-	if msg.nextRunning == nil {
+	if msg.nextRunning == nil && msg.nextTicket == nil {
 		ok, err := reserveNextTurn(e, msg, p, agent)
 		if err != nil {
 			return nil, err

@@ -18,7 +18,7 @@ type pendingTestQueue struct {
 
 func (q *pendingTestQueue) Call(req NextRequest) (NextReply, error) {
 	out, err := q.NextRuntime.Call(req)
-	if req.Op == "enqueue" && err == nil && out.Run {
+	if (req.Op == "enqueue" || req.Op == "defer") && err == nil && out.Run {
 		if q.after != nil {
 			q.after()
 		}
@@ -259,33 +259,58 @@ func (s *declineTimerInsert) SendMidTurn(string, string, []ImageAttachment, []Fi
 }
 
 func TestNextScheduledInjectDeclinedKeepsGrant(t *testing.T) {
-	p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
-	as := &declineTimerInsert{newResultAgentSession("timer done"), make(chan struct{})}
-	e := NewEngine("role", midTurnResultAgent{&resultAgent{session: as}}, []Platform{p}, "", LangEnglish)
-	defer e.cancel()
-	e.next = nativeTestQueue(t)
-	key := "test:room"
-	session, _ := busySessionWithLiveState(t, e, p, key, as)
-	job := &TimerJob{ID: "first", CreatedAt: time.Now(), SessionKey: key, Prompt: "report back", InjectIfBusy: true}
-	done := make(chan error, 1)
-	go func() { done <- e.ExecuteTimerJob(job) }()
-	select {
-	case <-as.attempted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("injection was never attempted")
-	}
-	session.Unlock()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("declined insert did not resume")
-	}
-	out, err := e.next.Call(NextRequest{Op: "list", Project: e.name})
-	var rows []pendingTestRow
-	if err != nil || json.Unmarshal(out.Rows, &rows) != nil || len(rows) != 1 || rows[0].Status != "done" || len(as.sentPrompts) != 1 || strings.Join(p.getSent(), "|") != "⏰ report back|timer done" {
-		t.Fatalf("declined insert: %d calls, messages=%v, rows=%s (%v)", len(as.sentPrompts), p.getSent(), out.Rows, err)
+	for _, handover := range []bool{false, true} {
+		t.Run(map[bool]string{false: "resume", true: "handover"}[handover], func(t *testing.T) {
+			p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+			as := &declineTimerInsert{newResultAgentSession("timer done"), make(chan struct{})}
+			e := NewEngine("role", midTurnResultAgent{&resultAgent{session: as}}, []Platform{p}, "", LangEnglish)
+			defer e.cancel()
+			q := &pendingTestQueue{NextRuntime: nativeTestQueue(t), reserved: make(chan NextReply, 1)}
+			e.next = q
+			key := "test:room"
+			session, _ := busySessionWithLiveState(t, e, p, key, as)
+			stop := make(chan struct{})
+			job := &TimerJob{ID: "first", CreatedAt: time.Now(), SessionKey: key, Prompt: "report back", InjectIfBusy: true, waitStop: stop, handover: stop}
+			done := make(chan error, 1)
+			go func() { done <- e.ExecuteTimerJob(job) }()
+			var ticket NextReply
+			select {
+			case ticket = <-q.reserved:
+			case err := <-done:
+				t.Fatalf("declined insert returned without waiting: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("declined insert never queued")
+			}
+			if ticket.Revision != 2 {
+				t.Fatalf("stale grant after decline: %+v", ticket)
+			}
+			q.row(t, ticket.ID, "queued")
+			if handover {
+				close(stop)
+			} else {
+				session.Unlock()
+			}
+			select {
+			case err := <-done:
+				if handover {
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("retiring turn: %v", err)
+					}
+					q.row(t, ticket.ID, "interrupted")
+					session.Unlock()
+					job.waitStop, job.handover = nil, nil
+					err = e.ExecuteTimerJob(job)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("declined insert did not resume")
+			}
+			q.row(t, ticket.ID, "done")
+			if len(as.sentPrompts) != 1 || strings.Join(p.getSent(), "|") != "⏰ report back|timer done" {
+				t.Fatalf("declined insert: %d calls, messages=%v", len(as.sentPrompts), p.getSent())
+			}
+		})
 	}
 }
