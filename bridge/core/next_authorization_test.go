@@ -145,3 +145,45 @@ func TestNextNativeCapacityRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestNextNativeTimerReservationHandover(t *testing.T) {
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("role", &resultAgent{}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	e.next = nativeTestQueue(t)
+	timer := &TimerJob{ID: "private", CreatedAt: time.Now()}
+	notices := 0
+	msg := Message{turnTrigger: TurnTriggerTimer, nextEvent: timer.occurrenceKey(), nextStarted: func() { notices++ }}
+	reserve := func() *NextRequest {
+		t.Helper()
+		if ok, err := reserveNextTurn(e, &msg, p, nil); !ok || err != nil || notices != 0 {
+			t.Fatalf("reserve: ok=%v err=%v notices=%d", ok, err, notices)
+		}
+		return msg.nextTicket
+	}
+	stale := reserve()
+	releaseNextReservation(e, stale)
+	active := reserve()
+	if stale.ID != active.ID || stale.Revision >= active.Revision {
+		t.Fatal("handover did not supersede the old reservation")
+	}
+	old := msg
+	old.nextTicket = stale
+	if startNextTurn(e, &interactiveState{platform: p}, &old) || notices != 0 {
+		t.Fatal("stale scheduler started the new reservation")
+	}
+	cancelNextReservation(e, stale)
+	state := &interactiveState{platform: p}
+	if !startNextTurn(e, state, &msg) || notices != 1 || msg.nextStarted != nil || state.nextRun.Revision != active.Revision {
+		t.Fatal("replacement did not start once")
+	}
+	releaseNextReservation(e, active)
+	if ok, err := reserveNextTurn(e, &msg, p, nil); ok || err != nil {
+		t.Fatalf("started reservation reopened: ok=%v err=%v", ok, err)
+	}
+	state.noteOutcome(outcomeDone())
+	finishNextTurn(e, state, &Event{})
+	if ok, err := reserveNextTurn(e, &msg, p, nil); ok || !errors.Is(err, errScheduledCompleted) {
+		t.Fatalf("completed timer reopened: ok=%v err=%v", ok, err)
+	}
+}

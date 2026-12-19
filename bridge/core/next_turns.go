@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 )
 
 var errScheduledCompleted = errors.New("scheduled task already completed")
@@ -50,7 +51,11 @@ func nextTurnRequest(e *Engine, msg *Message, p Platform, agent Agent) NextReque
 	if msg.freshRetried && origin != "" {
 		origin = "fresh:" + origin
 	}
-	return NextRequest{Op: "open", Project: e.name, Event: nativeEvent(kind, origin), Kind: kind, Platform: p.Name(), Agent: agent.Name()}
+	req := NextRequest{Op: "open", Project: e.name, Event: nativeEvent(kind, origin), Kind: kind, Platform: p.Name(), Agent: agent.Name()}
+	if kind == "cron" && strings.HasPrefix(origin, "timer:") {
+		req.Reason = "persistent_timer"
+	}
+	return req
 }
 
 // Only an affirmative receipt permits execution. A lost response could belong
@@ -94,11 +99,24 @@ func cancelNextReservation(e *Engine, run *NextRequest) {
 	}
 }
 
+// Retiring a scheduler hands a waiting timer to its successor. This is
+// distinct from the user cancelling the timer permanently.
+func releaseNextReservation(e *Engine, run *NextRequest) {
+	if run != nil {
+		release := *run
+		release.Op, release.Reason = "release", "persistent_timer"
+		if _, err := e.next.Call(release); err != nil {
+			slog.Warn("next: timer reservation not released")
+		}
+	}
+}
+
 // A run that exhausted its short retries will be closed as interrupted.
 // Its deferred successor must ask for its own receipt exactly once.
 func nextRetryMessage(msg Message, run *NextRequest) Message {
 	if run != nil {
 		msg.nextTicket = nil
+		msg.nextStarted = nil
 		msg.nextEvent = "retry:" + run.ID
 	}
 	return msg
@@ -148,6 +166,10 @@ func startNextTurn(e *Engine, state *interactiveState, msg *Message) bool {
 		}
 		finishNextTurn(e, state, nil)
 		return false
+	}
+	if notify := msg.nextStarted; notify != nil && !msg.freshRetried {
+		msg.nextStarted = nil
+		notify()
 	}
 	return true
 }
