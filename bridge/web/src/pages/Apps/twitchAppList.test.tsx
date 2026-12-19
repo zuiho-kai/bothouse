@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import AppList from './AppList';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string) => key }) }));
 vi.mock('@/api/modules', () => ({
   listModules: async () => ({
     configured: 2,
@@ -24,6 +24,7 @@ it('offers Twitch configuration and the resume command while disabled', async ()
   const root = createRoot(host);
   try {
     await act(async () => root.render(<MemoryRouter><AppList /></MemoryRouter>));
+    expect(host.querySelector('a[href="/livestreams"]')?.textContent).toBe('nav.livestreams');
     const twitch = host.querySelector('[data-testid="app-twitch"]');
     expect(twitch?.textContent).toContain('bothouse module add twitch');
     const action = twitch?.querySelector('a');
