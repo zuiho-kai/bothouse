@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,8 +24,9 @@ func nativeCommand(text string) string {
 }
 
 type nativeOrders struct {
-	mu      sync.Mutex
-	running map[string]*nativeOrder
+	mu       sync.Mutex
+	draining atomic.Bool
+	running  map[string]*nativeOrder
 }
 
 type nativeOrder struct {
@@ -38,11 +40,17 @@ type nativeOrder struct {
 	revision int
 	stop     chan struct{}
 	usage    map[string]int
+	query    *NextRequest
 }
 
 type nativeOrderKey struct{}
 
 func (o *nativeOrder) allowed() bool {
+	select {
+	case <-o.stop:
+		return false
+	default:
+	}
 	e, m := o.e, &o.msg
 	if e.ctx.Err() != nil || e.IsPaused() || e.isChatDenied(m.SessionKey, nil) || !o.source.NextReplyAllowed(m) {
 		return false
@@ -67,7 +75,7 @@ func (o *nativeOrder) allowed() bool {
 			disabled = r.DisabledCmds
 		}
 	}
-	return !disabled["next"] && !disabled[o.cmd]
+	return !disabled["next"] && !disabled[o.cmd] && !(o.cmd == "改口" && disabled["后台"])
 }
 
 // A send can wait behind unrelated traffic. Validate the exact source and the
@@ -76,11 +84,23 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 	if text == "" || o.e.waitOutgoing(o.platform) != nil || !o.allowed() {
 		return false
 	}
-	if final {
-		current, err := o.e.next.Call(o.request("current"))
+	if o.query != nil {
+		current, err := o.e.next.Call(*o.query)
+		if err != nil || current.Reply != text {
+			return false // never replace an obsolete query with a second automatic result
+		}
+	} else if final || (o.id != "" && o.stop == nil) {
+		req := o.request("current")
+		if !final {
+			req.Kind = "revision"
+		}
+		current, err := o.e.next.Call(req)
 		if err != nil || !current.Run {
 			return false
 		}
+	}
+	if !o.allowed() {
+		return false
 	}
 	stage := "ack"
 	if final {
@@ -92,6 +112,25 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 		return false
 	}
 	return true
+}
+
+// The websocket reader also delivers acknowledgements. Let it return before
+// waiting for the receipt, but preserve command order at the queue boundary.
+func (o *nativeOrder) respond(text string, run bool) {
+	if !o.e.startMessageWorker(func() {
+		ack := o.reply(text, false)
+		if run {
+			if ack {
+				o.execute()
+			} else {
+				o.cancel()
+				o.release()
+			}
+		}
+	}) && run {
+		o.cancel()
+		o.release()
+	}
 }
 
 func (o *nativeOrder) request(op string) NextRequest {
@@ -123,26 +162,30 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 		return true
 	}
 	if e.matchBannedWord(m.Content) != "" {
-		o.reply(e.i18n.T(MsgBannedWordBlocked), false)
+		o.respond(e.i18n.T(MsgBannedWordBlocked), false)
 		return true
 	}
 	if why := workspaceTurnRefused(e, m.SessionKey, turnTriggerOf(m), false); why != "" {
-		o.reply(why, false)
+		o.respond(why, false)
 		return true
 	}
 	// Serialize queue mutation and cancellation only. No model or network wait
 	// under this lock. Two different people in one channel have distinct owners.
 	orders := &e.relaySessions.orders
 	orders.mu.Lock()
-	answer, err := e.next.Call(NextRequest{Op: "command", Project: e.name, Platform: m.Platform, Session: m.SessionKey,
-		User: m.UserID, Event: m.MessageID, Agent: route.agent.Name(), Text: m.Content})
+	req := NextRequest{Op: "command", Project: e.name, Platform: m.Platform, Session: m.SessionKey,
+		User: m.UserID, Event: m.MessageID, Agent: route.agent.Name(), Text: m.Content}
+	answer, err := e.next.Call(req)
 	if err == nil && answer.ID != "" {
+		o.id, o.revision = answer.ID, answer.Revision
+	}
+	if err == nil && answer.ID != "" && (answer.Run || cmd == "取消") {
 		if prev := orders.running[answer.ID]; prev != nil {
 			close(prev.stop)
 			delete(orders.running, answer.ID)
 		}
 		if answer.Run {
-			o.id, o.revision, o.stop = answer.ID, answer.Revision, make(chan struct{})
+			o.stop = make(chan struct{})
 			if orders.running == nil {
 				orders.running = make(map[string]*nativeOrder)
 			}
@@ -151,7 +194,7 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 	}
 	orders.mu.Unlock()
 	if err != nil {
-		o.reply("任务队列未确认，请用 /进度 核对。", false)
+		o.respond("任务队列未确认，请用 /进度 核对。", false)
 		return true
 	}
 	if answer.Reply == "" {
@@ -162,11 +205,11 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 	if e.turnJournalStore() != nil {
 		appendAnswered(e, m.SessionKey, []string{m.MessageID})
 	}
-	ack := o.reply(answer.Reply, false)
-	if answer.Run && (!ack || !e.startMessageWorker(o.execute)) {
-		o.cancel()
-		o.release()
+	if cmd == "进度" || cmd == "结果" {
+		req.Op = "read"
+		o.query = &req
 	}
+	o.respond(answer.Reply, answer.Run)
 	return true
 }
 

@@ -67,7 +67,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       throw new UserError('只能验收当前版本且尚未核对的回执。')
     if (!['accepted','rejected'].includes(status)) throw new UserError('请选择通过或退回。')
     queue.evaluate(job.owner,job.id,revision,status,field(note,'验收说明',2000))
-    return {ok:true,reply:ref(job) + (status === 'accepted' ? ' 已通过。' : ' 已退回，请用 /改口 提交完整新要求。')}
+    return {ok:true,id:job.id,revision,reply:ref(job) + (status === 'accepted' ? ' 已通过。' : ' 已退回，请用 /改口 提交完整新要求。')}
   }
 
   function order(project,role,agent,body,job) {
@@ -79,11 +79,15 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     return {ok:true,run:true,id:task.id,revision:task.revision,text,reply:ref(task) + ' 已排队。'}
   }
 
-  function command({project,platform,session,user,event,agent,text}) {
+  function command({op,project,platform,session,user,event,agent,text}) {
     if (![platform,session,user,event,agent,text].every(present)) throw new UserError('无法核对这条委托的来源。')
     const role = digest(project,platform,session,user)
-    if (!remember.run(digest(role,event)).changes) return skipped
     const input = text.trim()
+    // An outgoing query can be delayed by another reply. Re-read only that
+    // person's view, without recording or performing a second command.
+    if (op === 'read') {
+      if (input !== '/进度' && !/^\/结果(?:\s|$)/u.test(input)) return {ok:false}
+    } else if (!remember.run(digest(role,event)).changes) return skipped
     if (input === '/进度') {
       const lines = progress.all(project,role).map(({id}) => {
         const job = queue.get(project,id)
@@ -128,7 +132,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       queue.create(project,{id:key,kind,title:titles.get(kind),model:agent,role:'',device:'native'})
       return {ok:true,id:key,revision:1,run:!!queue.claimVersion(project,key,1)}
     }
-    if (op === 'command') {
+    if (op === 'command' || op === 'read') {
       // Remember a rejected command too. A redelivered early verdict must not
       // accept a result that only became available after the original request.
       try { return command(request) }
@@ -144,7 +148,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     const explicit = job.kind === 'model'
     if (op === 'claim') return explicit && queue.claimVersion(project,id,revision)
       ? {ok:true,run:true,text:job.input.text} : skipped
-    if (op === 'current') return {ok:true,run:explicit && ['done','failed'].includes(job.status)}
+    if (op === 'current') return {ok:true,run:explicit &&
+      (kind === 'revision' || (!job.verdict && ['done','failed'].includes(job.status)))}
     if (op !== 'finish' || !['done','failed','cancelled','interrupted'].includes(status)) return {ok:false}
     if (status === 'cancelled' && job.status === 'queued') {
       queue.cancel(project,id)

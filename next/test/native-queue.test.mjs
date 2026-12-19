@@ -41,6 +41,8 @@ test('the native engine claims the acknowledged revision by ID and delivers only
   call(command('5','/验收 '+id+' v1 通过 提交了'))
   assert.equal(call({op:'list',project}).rows[0].verdict,undefined)
   call(command('6','/验收 '+id+' v2 退回 缺凭证'))
+  assert.equal(call(action('current',latest)).run,false)
+  assert.equal(call(action('current',latest,{kind:'revision'})).run,true)
   const next = call(command('7','/改口 '+id+' 补凭证'))
   assert.equal(next.revision,3)
   assert.equal(call(action('current',latest)).run,false)
@@ -214,4 +216,28 @@ test('a child restart within the same native process retains execution ownership
   assert.match(call(action('finish',second,{status:'failed',reason:'执行端没有返回结果'})).reply,/未完成/)
   assert.equal(call({op:'ping'}).stats.queued,0)
   assert.equal(call({op:'ping'}).stats.running,0)
+})
+
+test('a delayed query can be rechecked without running a command or remembering another event', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const first = call(command('1','/后台 初稿'))
+  const id = '#' + first.id.slice(0,8)
+  const read = (text,opts={}) => call(command('4',text,{op:'read', ...opts})).reply
+  call(action('claim',first))
+  call(action('finish',first,{status:'done',result:'17 张'}))
+  const status = call(command('2','/进度')).reply
+  const output = call(command('3','/结果 '+id)).reply
+  assert.equal(read('/进度'),status)
+  assert.equal(read('/结果 '+id),output)
+  assert.notEqual(read('/结果 '+id,{user:'someone else'}),output)
+  for (const text of ['/后台 误派','/改口 '+id+' 错误','/验收 '+id+' v1 通过 误点','/取消 '+id]) {
+    assert.equal(call(command('4',text,{op:'read'})).ok,false)
+  }
+  assert.equal(read('/结果 '+id),output)
+  const change = call(command('4','/改口 '+id+' 改稿'))
+  assert.equal(change.revision,2)
+  assert.notEqual(read('/结果 '+id),output)
+  assert.notEqual(read('/进度'),status)
+  assert.equal(call({op:'list',project}).rows.length,1)
 })
