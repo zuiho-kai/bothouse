@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,11 +119,11 @@ func (hs *HeartbeatScheduler) Register(project string, cfg HeartbeatConfig, engi
 
 // RegisterAndStart adds a heartbeat entry for a project loaded while the scheduler is already
 // running (hot loading) and starts only that entry; Start would start every entry again.
-func (hs *HeartbeatScheduler) RegisterAndStart(project string, cfg HeartbeatConfig, engine *Engine, workDir string) {
-	hs.register(project, cfg, engine, workDir, true)
+func (hs *HeartbeatScheduler) RegisterAndStart(project string, cfg HeartbeatConfig, engine *Engine, workDir string) error {
+	return hs.register(project, cfg, engine, workDir, true)
 }
 
-func (hs *HeartbeatScheduler) register(project string, cfg HeartbeatConfig, engine *Engine, workDir string, start bool) {
+func (hs *HeartbeatScheduler) register(project string, cfg HeartbeatConfig, engine *Engine, workDir string, start bool) error {
 	if cfg.IntervalMins <= 0 {
 		cfg.IntervalMins = 30
 	}
@@ -145,7 +146,7 @@ func (hs *HeartbeatScheduler) register(project string, cfg HeartbeatConfig, engi
 		cfg.SessionKey = saved.SessionKey
 	}
 	if cfg.SessionKey == "" {
-		return
+		return nil
 	}
 	entry := hs.newEntryLocked(project, cfg.SessionKey)
 	entry.origSessionKey = orig
@@ -156,9 +157,12 @@ func (hs *HeartbeatScheduler) register(project string, cfg HeartbeatConfig, engi
 	}
 	if start && !hs.stopped {
 		if err := hs.startEntry(entry); err != nil {
-			slog.Error("heartbeat: cannot start", "project", project, "error", err)
+			delete(hs.entries, project)
+			delete(hs.hosts, project)
+			return err
 		}
 	}
+	return nil
 }
 
 // newEntryLocked adds the entry of a registered project. Caller holds hs.mu.
@@ -605,18 +609,28 @@ func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry) {
 	slog.Info("heartbeat: executing", "project", entry.project, "session_key", cfg.SessionKey, "prompt_len", len(prompt))
 
 	timeout := time.Duration(cfg.TimeoutMins) * time.Minute
+	runID := heartbeatRunID(cfg.SessionKey)
+	if entry.engine.next != nil {
+		// TriggerNow can overlap a scheduled beat on the same session.
+		runID += ":" + rand.Text()
+	}
+	stop := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- entry.engine.ExecuteHeartbeat(cfg.SessionKey, prompt, cfg.Silent)
+		done <- entry.engine.executeHeartbeatTurn(cfg.SessionKey, prompt, cfg.Silent, "", runID, stop)
 	}()
 
 	var err error
-	defer entry.engine.armScheduledTurnWarning(heartbeatRunID(cfg.SessionKey), timeout).Stop()
+	defer entry.engine.armScheduledTurnWarning(runID, timeout).Stop()
 	select {
 	case err = <-done:
+	case <-entry.stopCh:
+		close(stop)
+		return
 	case <-time.After(timeout):
+		close(stop)
 		err = fmt.Errorf("heartbeat timed out after %v", timeout)
-		entry.engine.StopScheduledTurn(heartbeatRunID(cfg.SessionKey))
+		entry.engine.StopScheduledTurn(runID)
 	}
 
 	hs.mu.Lock()

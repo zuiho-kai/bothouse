@@ -126,17 +126,20 @@ func (rt *projectRuntime) registerTimer(name string, e *core.Engine) {
 }
 
 // registerHeartbeat: running = the scheduler already started (hot loading), so the entry starts now.
-func (rt *projectRuntime) registerHeartbeat(proj config.ProjectConfig, e *core.Engine, workDir string, running bool) {
+func (rt *projectRuntime) registerHeartbeat(proj config.ProjectConfig, e *core.Engine, workDir string, running bool) error {
 	if rt.hbSched == nil {
-		return
+		return nil
 	}
 	hbCfg := buildHeartbeatConfig(proj.Heartbeat)
 	if running {
-		rt.hbSched.RegisterAndStart(proj.Name, hbCfg, e, workDir)
+		if err := rt.hbSched.RegisterAndStart(proj.Name, hbCfg, e, workDir); err != nil {
+			return err
+		}
 	} else {
 		rt.hbSched.Register(proj.Name, hbCfg, e, workDir)
 	}
 	e.SetHeartbeatScheduler(rt.hbSched)
+	return nil
 }
 
 func (rt *projectRuntime) registerBridge(name string, e *core.Engine) {
@@ -178,15 +181,19 @@ func (rt *projectRuntime) registerAPI(name string, e *core.Engine, workDir strin
 	}
 }
 
-// wireProject registers a started hot-loaded engine with every running service, in startup's order.
-func (rt *projectRuntime) wireProject(proj config.ProjectConfig, e *core.Engine, workDir string) {
+// Register the heartbeat first: the clock can reject it. A failed hot load
+// must not leave the engine reachable through any other service.
+func (rt *projectRuntime) wireProject(proj config.ProjectConfig, e *core.Engine, workDir string) error {
+	if err := rt.registerHeartbeat(proj, e, workDir, true); err != nil {
+		return err
+	}
 	rt.registerCron(proj.Name, e)
 	rt.registerTimer(proj.Name, e)
-	rt.registerHeartbeat(proj, e, workDir, true)
 	rt.registerBridge(proj.Name, e)
 	rt.registerWebhook(proj.Name, e)
 	rt.registerManagement(proj.Name, e)
 	rt.registerAPI(proj.Name, e, workDir)
+	return nil
 }
 
 // ── hot loading ─────
@@ -264,7 +271,10 @@ func (rt *projectRuntime) startProject(cfg *config.Config, proj config.ProjectCo
 		_ = b.engine.Stop()
 		return err
 	}
-	rt.wireProject(proj, b.engine, b.workDir)
+	if err := rt.wireProject(proj, b.engine, b.workDir); err != nil {
+		_ = b.engine.Stop()
+		return err
+	}
 	rt.engines[proj.Name] = b.engine
 	if rt.startedEntries == nil {
 		rt.startedEntries = map[*core.Engine][]core.PlatformReloadEntry{}

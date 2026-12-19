@@ -1530,16 +1530,15 @@ func outputTail(output string, n, max int) string {
 // ExecuteHeartbeat runs a heartbeat check by injecting a synthetic message
 // into the main session, similar to cron but designed for periodic awareness.
 func (e *Engine) ExecuteHeartbeat(sessionKey, prompt string, silent bool) error {
-	return e.executeHeartbeatTurn(sessionKey, prompt, silent, "")
+	return e.executeHeartbeatTurn(sessionKey, prompt, silent, "", heartbeatRunID(sessionKey), nil)
 }
 
 // executeWake is a silent heartbeat turn that carries a wake ID (#2024, wake_return.go).
 func (e *Engine) executeWake(sessionKey, prompt, wakeID string) error {
-	return e.executeHeartbeatTurn(sessionKey, prompt, true, wakeID)
+	return e.executeHeartbeatTurn(sessionKey, prompt, true, wakeID, heartbeatRunID(sessionKey), nil)
 }
 
-func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wakeID string) error {
-	runID := heartbeatRunID(sessionKey) // before the workspace prefix is stripped below
+func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wakeID, runID string, stop <-chan struct{}) error {
 	if e.IsPaused() {
 		return fmt.Errorf("engine %q is paused", e.name)
 	}
@@ -1558,10 +1557,6 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		return fmt.Errorf("reconstruct reply context: %w", err)
 	}
 
-	if !silent {
-		e.send(targetPlatform, replyCtx, "💓 heartbeat")
-	}
-
 	msg := &Message{
 		SessionKey: sessionKey,
 		Platform:   platformName,
@@ -1571,24 +1566,41 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		ReplyCtx:   replyCtx,
 		wakeID:     wakeID,
 	}
+	if !silent {
+		notify := func() { e.send(targetPlatform, replyCtx, "💓 heartbeat") }
+		if e.next == nil {
+			notify()
+		} else {
+			msg.nextStarted = notify
+		}
+	}
 
 	route := folderOrOwnRoute(e, sessionKey)
 	session := route.sessions.GetOrCreateActive(sessionKey)
 	if !session.TryLock() {
-		// maomao fork: queued behind the running turn like a cron/timer job (see ExecuteTimerJob),
-		// instead of skipping this beat. No scheduledFrom: a direct heartbeat turn has no backfill.
-		switch e.queueScheduledTurn(targetPlatform, nil, msg, session, route.sessions, route.interactiveKey, route.agent, route.workspace) {
-		case queueAccepted:
-			slog.Info("heartbeat: session busy, queued after current turn", "session", sessionKey)
-			return nil
-		case queueRejected:
-			return fmt.Errorf("session %q is busy and its queue is full", sessionKey)
+		if e.next != nil {
+			session, err = waitScheduledReservation(e, msg, targetPlatform, route.agent, route.sessions, stop, nil)
+			if err != nil {
+				return err
+			}
+		} else {
+			// A direct heartbeat has no backfill, including when queued on the legacy engine.
+			switch e.queueScheduledTurn(targetPlatform, nil, msg, session, route.sessions, route.interactiveKey, route.agent, route.workspace) {
+			case queueAccepted:
+				slog.Info("heartbeat: session busy, queued after current turn", "session", sessionKey)
+				return nil
+			case queueRejected:
+				return fmt.Errorf("session %q is busy and its queue is full", sessionKey)
+			}
+			return fmt.Errorf("session %q is busy", sessionKey)
 		}
-		return fmt.Errorf("session %q is busy", sessionKey)
 	}
 
 	e.noteScheduledTurn(runID, route.interactiveKey)
 	e.processInteractiveMessageWith(targetPlatform, msg, session, route.agent, route.sessions, route.interactiveKey, route.workspace, sessionKey)
 	e.forgetScheduledTurn(runID, route.interactiveKey)
+	if e.next != nil {
+		return scheduledTurnResult(e, msg, route.interactiveKey)
+	}
 	return nil
 }
