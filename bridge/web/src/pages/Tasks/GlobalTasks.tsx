@@ -7,6 +7,7 @@ import { listAllBoards, type BoardRow } from '@/api/teamBoard';
 import { deleteTimer, listTimers, type TimerJob } from '@/api/cron';
 import { usePageRefresh } from '@/lib/usePageRefresh';
 import { cn, formatTime } from '@/lib/utils';
+import NextReview from './NextReview';
 import CronList from '@/pages/Cron/CronList';
 
 /**
@@ -123,12 +124,13 @@ export default function GlobalTasks() {
         icon={ListChecks}
         title={t('globalTasks.title')}
         description={t('globalTasks.subtitle')}
-        actions={
+        actions={<>
+          <NextReview />
           <button type="button" onClick={refresh} disabled={refreshing}
             className={cn('inline-flex h-9 items-center gap-2 rounded-control bg-surface px-3 text-sm font-medium text-ink-soft shadow-ui-1 hover:bg-surface-sunken hover:text-ink disabled:opacity-60', pressable)}>
             <RefreshCw size={14} className={cn(refreshing && 'animate-spin motion-reduce:animate-none')} />{t('common.refresh', '刷新')}
           </button>
-        }
+        </>}
       />
 
       <section aria-labelledby="global-board-title" className="rounded-card bg-surface p-5 shadow-ui-1">
