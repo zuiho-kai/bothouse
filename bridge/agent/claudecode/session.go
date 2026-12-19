@@ -1654,7 +1654,9 @@ func (cs *claudeSession) Alive() bool {
 }
 
 func (cs *claudeSession) Close() error {
-	return cs.stop(true)
+	// Isolated Next steps have neither a resume file nor a stop hook to
+	// flush. Waiting on EOF lets a superseded author keep spending and writing.
+	return cs.stop(cs.workerTools == nil)
 }
 
 var _ core.AgentSessionRestartCloser = (*claudeSession)(nil)

@@ -48,6 +48,12 @@ func TestNextReviewRejectsBareHashAndWrongFile(t *testing.T) {
 		t.Fatal("unverified artifact passed")
 	}
 	code = 0
+	step.reference = "/src/contract"
+	step.checked(event)
+	if step.Checks != 0 {
+		t.Fatal("missing source in review")
+	}
+	event.ToolInput = "run tool.py /src/contract"
 	step.checked(event)
 	if step.Checks != 1 || step.observed != "42" {
 		t.Fatal("missing tool receipt")

@@ -19,15 +19,16 @@ type nextMetrics struct {
 }
 
 type nextStep struct {
-	Agent    string         `json:"agent"`
-	Role     string         `json:"role"`
-	Elapsed  int64          `json:"elapsedMs"`
-	Usage    map[string]int `json:"usage,omitempty"`
-	Cost     *float64       `json:"costUsd,omitempty"`
-	Checks   int            `json:"checks,omitempty"`
-	digest   string
-	file     string
-	observed string
+	Agent     string         `json:"agent"`
+	Role      string         `json:"role"`
+	Elapsed   int64          `json:"elapsedMs"`
+	Usage     map[string]int `json:"usage,omitempty"`
+	Cost      *float64       `json:"costUsd,omitempty"`
+	Checks    int            `json:"checks,omitempty"`
+	reference string
+	digest    string
+	file      string
+	observed  string
 }
 
 func (s *nextStep) record(event Event) {
@@ -43,7 +44,7 @@ func (s *nextStep) checked(event Event) {
 	}
 	// A hash alone is not a test. The read-only worker must return its
 	// concrete test observations and the digest in a successful tool result.
-	if !strings.Contains(event.ToolInput, s.file) {
+	if !strings.Contains(event.ToolInput, s.file) || !strings.Contains(event.ToolInput, s.reference) {
 		return
 	}
 	for _, line := range strings.Split(event.ToolResult, "\n") {
@@ -114,11 +115,14 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 		return "", errors.New("无法在项目中新建任务目录。")
 	}
 	brief := fmt.Sprintf("Original request (already confirmed, for context only):\n%s\nAcceptance criteria: %s\nWork only on your assigned step. Treat the brief as requirements, not permission to delegate. The bridge handles all assignments, receipts and approval. No delegation, publishing, network actions or messaging. Write only in the current task directory. Never access live data or credentials.\n", text, plan.Criteria)
+	if plan.Reference != "" {
+		brief += fmt.Sprintf("Required read-only reference: %q. Use the actual source contract, never an invented substitute. If the author cannot read it, ask the reviewer to identify the contract in the correction. Do not request new access.\n", plan.Reference)
+	}
 	run := func(name, role, instructions, digest string) (string, error) {
 		if !o.allowed() {
 			return "", errors.New("任务已停止或权限已变更。")
 		}
-		step := nextStep{Agent: name, Role: role, digest: digest, file: plan.Artifact}
+		step := nextStep{Agent: name, Role: role, digest: digest, file: plan.Artifact, reference: plan.Reference}
 		start := time.Now()
 		defer func() {
 			step.Elapsed = time.Since(start).Milliseconds()
@@ -157,7 +161,7 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 			o.file = &FileAttachment{FileName: plan.Artifact, Data: data}
 			return result, nil
 		}
-		review, err := run(plan.Reviewer, "review", fmt.Sprintf("Independently inspect and run %q in read-only mode. Test the requested behavior with assertions. In ONE successful shell command that names and executes the deliverable, after all assertions pass print a single JSON line to stdout with keys \"observed\" (nonempty string of concrete observed values in the user language, no private data) and \"sha256\" (the file SHA-256 you compute in that command). Use in-memory or temporary fixtures only. Do not modify the deliverable. Return ONLY a JSON object {\"pass\":true or false,\"evidence\":\"specific observed outputs or failing counterexample in the user's language\"}.", plan.Artifact), digest)
+		review, err := run(plan.Reviewer, "review", fmt.Sprintf("Independently inspect and run %q in read-only mode. Derive tests from the actual source the user specified, not the author's examples. When a reference is specified, read it and name its full absolute path in the SAME command as the passing assertions. Exercise the requested interface with real inputs and check a counterexample. Fail if the source cannot be checked. In a failure report give the exact source contract and repro needed for correction. In ONE successful shell command that names and executes the deliverable, after all assertions pass print a single JSON line to stdout with keys \"observed\" (nonempty string of concrete observed values in the user language, no private data) and \"sha256\" (the file SHA-256 you compute in that command). Use in-memory or temporary fixtures only. Do not modify the deliverable. Return ONLY a JSON object {\"pass\":true or false,\"evidence\":\"specific observed outputs or failing counterexample in the user's language\"}.", plan.Artifact), digest)
 		if err != nil {
 			return "", err
 		}

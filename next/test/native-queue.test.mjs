@@ -614,6 +614,7 @@ test('a revised native brief keeps the roles and file, reports one current resul
   const receipt = call(finish)
   assert.equal(call(finish).reply,undefined)
   assert.match(receipt.reply,/新版/)
+  assert.match(receipt.reply,/全单.*输入 122，输出 13 Token.*部分用量未知.*0\.03.*其余未知.*首次确认后总耗时/)
   assert.equal(call(command('4','/结果 '+ref)).reply,receipt.reply)
   for (const text of [receipt.reply,call(command('5','/进度')).reply]) {
     for (const fragment of ['110','8','1300','0.01','未知']) assert.ok(text.includes(fragment),text)

@@ -15,12 +15,13 @@ import (
 // A proposal can only describe the current, authenticated human message.
 // No project, destination, command, file contents or replacement brief in the tool.
 type nextPlan struct {
-	Lead     string    `json:"lead"`
-	Reviewer string    `json:"reviewer,omitempty"`
-	Criteria string    `json:"criteria,omitempty"`
-	Artifact string    `json:"artifact,omitempty"`
-	Limit    int       `json:"limit"`
-	Intake   *nextStep `json:"intake,omitempty"`
+	Reference string    `json:"reference,omitempty"`
+	Lead      string    `json:"lead"`
+	Reviewer  string    `json:"reviewer,omitempty"`
+	Criteria  string    `json:"criteria,omitempty"`
+	Artifact  string    `json:"artifact,omitempty"`
+	Limit     int       `json:"limit"`
+	Intake    *nextStep `json:"intake,omitempty"`
 }
 
 type nextWorkers interface {
@@ -88,17 +89,18 @@ func (o *nativeOrder) canDevelop() bool {
 }
 
 func (in *nextIntake) instruction(token string) string {
-	return fmt.Sprintf("[Next %s] For this person's new development, background, later-delivery or independent code review request, ONLY call the bothouse MCP tool propose_work once with this ticket before any work (ticket is the value after Next), then reply NO_REPLY. The bridge shows the confirmation. Do not propose for quotes, cancellations, hypothetical or negated orders. Chat normally otherwise. Available CLI identifiers: %s. Default %s.\n", token, strings.Join(in.names, ", "), in.order.route.agent.Name())
+	return fmt.Sprintf("[Next %s] For this person's new development, background, later-delivery or independent code review request, ONLY call the bothouse MCP tool propose_work once with this ticket before any work (ticket is the value after Next), then reply NO_REPLY. The bridge shows the confirmation. Do not propose for quotes, cancellations, hypothetical or negated orders. Chat normally otherwise. For review with a user-specified absolute source path, copy that exact path into reference. Available CLI identifiers: %s. Default %s.\n", token, strings.Join(in.names, ", "), in.order.route.agent.Name())
 }
 
 func proposeNextWork(_ context.Context, call TapCall) (string, error) {
 	var args struct {
-		Ticket   string `json:"ticket"`
-		Lead     string `json:"lead"`
-		Reviewer string `json:"reviewer"`
-		Artifact string `json:"artifact"`
-		Criteria string `json:"criteria"`
-		Repair   bool   `json:"repair"`
+		Reference string `json:"reference"`
+		Ticket    string `json:"ticket"`
+		Lead      string `json:"lead"`
+		Reviewer  string `json:"reviewer"`
+		Artifact  string `json:"artifact"`
+		Criteria  string `json:"criteria"`
+		Repair    bool   `json:"repair"`
 	}
 	d := json.NewDecoder(strings.NewReader(string(call.Args)))
 	d.DisallowUnknownFields()
@@ -119,6 +121,12 @@ func proposeNextWork(_ context.Context, call TapCall) (string, error) {
 	if plan.Reviewer != "" {
 		if !slices.Contains(in.names, plan.Reviewer) || plan.Reviewer == plan.Lead || plan.Artifact == "" {
 			return "", errors.New("review requires a different available worker and a deliverable filename")
+		}
+		if ref := args.Reference; ref != "" {
+			if !filepath.IsAbs(ref) || filepath.Clean(ref) != ref || ref == "/" || strings.ContainsAny(ref, "\x00\r\n") || !strings.Contains(in.order.msg.Content, ref) {
+				return "", errors.New("reference must be an absolute source path from this message")
+			}
+			plan.Reference = ref
 		}
 		plan.Limit = 2
 		if args.Repair {
