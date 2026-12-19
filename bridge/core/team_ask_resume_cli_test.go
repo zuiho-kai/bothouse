@@ -252,6 +252,9 @@ func askFixture(t *testing.T) *askCUJ {
 	go api.server.Serve(api.listener)
 	t.Cleanup(api.Stop)
 
+	item.At, item.Who, item.Where = time.Now().Format("01-02 15:04"), worker.name, notes
+	writeReviewBoard(t, lead, *item)
+
 	f := &askCUJ{t: t, lead: lead, worker: worker, agent: agent, guild: guild, member: wp, binary: binary, root: root, handoffs: map[string]string{}}
 	f.call("discord:chat1", lead.name, binary, "workspace", "claim", "--session-key", "discord:chat1", "--title", "修汇报", "--board", "46", "ws2")
 	// The board row is bound after the claim, as th does (board.rebind): a park names the
@@ -370,7 +373,13 @@ func TestCUJ_ThCLI(t *testing.T) {
 		"    open("+fmt.Sprintf("%q", judged)+", 'a').write(repr((rec['board'], notes, files)) + '\\n')\n"+
 		"    return [], (['不像原件'] if 'bad' in files[0] else [])\n")
 	t.Setenv("LEAD_LOCAL_HOOKS", hooks)
-	notes := write("poster.md", "# 海报\n\n## 用户原话\n- 照样张做一张海报。\n\n## 验收标准\n1. 和样张一个版式。\n\n## 原件\n样张：/tmp/sample.png\n")
+	sample := write("sample.txt", "海报样张\n")
+	notes := write("poster.md", "# 海报\n\n## 用户原话\n- 照样张做一张海报。\n\n## 验收标准\n1. 和样张一个版式。\n\n## 停止条件\n交回即可。\n\n## 原件\n样张："+sample+"\n")
+	// Exercise the bridge event writer with synthetic messages in this test's data dir.
+	event := func(text string) {
+		emitMessageEvent(f.worker, &Message{SessionKey: "discord:chat1", UserID: "test-person", UserName: "test-person", Content: text})
+	}
+	event("照样张做一张海报。")
 	out := f.th("discord:chat1", f.worker.name, "give", "--notes", notes, "--short", "海报", "照样张做一张海报")
 	if !strings.Contains(out, "#47 已交给工作区1") {
 		t.Fatalf("give: %s", out)
@@ -383,6 +392,7 @@ func TestCUJ_ThCLI(t *testing.T) {
 	// the workspace asks; the user's answer goes back with again --user
 	f.th("discord:ws1", f.worker.name, "ask", "--id", "47", "--file", write("q.md", "海报要横的还是竖的\n"))
 	f.next("海报要横的还是竖的").done("转给用户")
+	event("竖的")
 	f.th("discord:chat1", f.worker.name, "again", "--user", "47", "竖的")
 	turn.done("等答复")
 	turn = f.next("竖的")

@@ -61,6 +61,7 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 	item.Where, item.Bound = notes, time.Now().UTC().Format(time.RFC3339Nano)
 	item.WS = "discord:ws1"
 	item.Who = "工作区1worker"
+	item.At = time.Now().Format("01-02 15:04")
 	writeReviewBoard(t, lead, *item)
 	api, err := NewAPIServer(data)
 	if err != nil {
@@ -79,6 +80,9 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Env = append(os.Environ(), "CC_SESSION_KEY="+session, "CC_PROJECT="+project)
+		if id := worker.workspaceHandoffID(session); id != "" {
+			cmd.Env = append(cmd.Env, "CC_HANDOFF="+id)
+		}
 		out, err := cmd.CombinedOutput()
 		t.Logf("%s\n%s", strings.Join(argv, " "), out)
 		if err != nil {
