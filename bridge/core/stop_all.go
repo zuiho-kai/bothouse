@@ -62,11 +62,11 @@ func sessionKeyChannel(key, platform string) (string, bool) {
 	return platform + ":" + ch, true
 }
 
-// stopChannel stops every interactive session of this engine that belongs to
+// stopChannel stops every interactive session and native order that belongs to
 // the same channel as sessionKey: the running turn is cancelled and pending
 // permission requests are released. Other channels are left alone. It returns
-// how many sessions were stopped. Each engine only stops its own sessions; in a
-// multi-bot channel every bot receives "/stop all" and stops itself.
+// how many sessions and orders were stopped. In a multi-bot channel every bot
+// receives "/stop all" and stops its own work.
 //
 // A Discord thread has its own channel id, so a stop in a thread stops only that
 // thread, and a stop in the parent channel leaves its threads running (decided
@@ -122,7 +122,7 @@ func (e *Engine) stopChannel(platform, sessionKey, onlyBy string) int {
 	for key := range held {
 		liveStopped[key] = true
 	}
-	return len(liveStopped)
+	return len(liveStopped) + e.stopNativeOrders(target, onlyBy)
 }
 
 // cmdStopAll handles "/stop all" and an unaddressed stop word. "/stop all" stops this bot's work
