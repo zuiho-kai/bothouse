@@ -449,6 +449,8 @@ type queuedMessage struct {
 	panelTarget   *bridgeSessionTarget
 	authorization *AuthorizationTurn
 	taskForum     *TaskForumReply // keep post delivery separate within the source conversation
+	nextRunning   *NextRequest    // grant held during a capacity cooldown
+	nextStarted   func()          // start notice still owed to this timer
 	turnTrigger   string          // #618 K1: Message.turnTrigger, kept across the queue
 	// #618 K4: Message.resumedFrom/timerJobID/resumeNoProgress/resumeFallback, kept across the queue.
 	resumedFrom      string
@@ -2104,6 +2106,8 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		authorization:       msg.authorization,
 		taskForum:           msg.TaskForum,
 		messageID:           msg.MessageID,
+		nextRunning:         msg.nextRunning,
+		nextStarted:         msg.nextStarted,
 		platform:            p,
 		replyCtx:            msg.ReplyCtx,
 		content:             msg.Content,

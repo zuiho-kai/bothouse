@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -573,7 +574,7 @@ func backgroundTurnTrigger(trigger string) bool {
 func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions *SessionManager, interactiveKey, workspaceDir string, wait time.Duration, cooling bool) {
 	mins := int((wait + time.Minute - 1) / time.Minute)
 	if isScheduledSideKey(interactiveKey) {
-		cancelNextReservation(e, msg.nextTicket)
+		cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
 		e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ 模型满载（at capacity），这次定时任务跳过；冷却还剩 %d 分钟。", mins))
 		e.boardEndHeld(interactiveKey, BoardDoneFailed) // maomao fork: not re-sent
 		return
@@ -593,7 +594,7 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 	probed := relayLow && canPing
 	entry := capPendingEntry{
 		key: interactiveKey, userID: msg.UserID, messageID: msg.MessageID, platform: p.Name(),
-		nextTicket: msg.nextTicket,
+		nextTicket: cmp.Or(msg.nextTicket, msg.nextRunning),
 		redeliver:  func() { e.redeliverMessage(p, &msg, agent, sessions, interactiveKey, workspaceDir) },
 		// The watch of this workspace when the message was held: after repeated errors the work
 		// may be handed to a teammate while the message waits, and a re-delivery would then run
@@ -822,14 +823,14 @@ func (e *Engine) redeliverMessage(p Platform, msg *Message, agent Agent, session
 	msg.isolationChecked = false
 	session := sessions.activeForMessage(msg.SessionKey, msg.panelTarget)
 	if session == nil {
-		cancelNextReservation(e, msg.nextTicket)
+		cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
 		return
 	}
 	e.ensureInteractiveStateForQueueing(interactiveKey, p, msg.ReplyCtx)
 	if !session.TryLock() {
 		outcome := e.queueForBusySession(p, msg, session, sessions, interactiveKey, agent, workspaceDir, nil)
 		if outcome != queueAccepted {
-			cancelNextReservation(e, msg.nextTicket)
+			cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
 		}
 		if outcome != queueUnavailable {
 			return
@@ -880,6 +881,8 @@ func queuedToMessage(q queuedMessage) Message {
 		scheduledFrom:       q.scheduledFrom,
 		nextEvent:           q.nextEvent,
 		nextTicket:          q.nextTicket,
+		nextRunning:         q.nextRunning,
+		nextStarted:         q.nextStarted,
 		turnTrigger:         q.turnTrigger,
 		resumedFrom:         q.resumedFrom,
 		timerJobID:          q.timerJobID,

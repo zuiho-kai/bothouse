@@ -226,3 +226,56 @@ func TestNextNativeCompletionUnconfirmed(t *testing.T) {
 		t.Fatalf("unexpected receipt: %s (%v)", reply.Rows, err)
 	}
 }
+
+func TestNextNativeHeldGrant(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(map[bool]string{false: "busy", true: "cancel"}[cancel], func(t *testing.T) {
+			p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+			as := &declineTimerInsert{newResultAgentSession("timer done"), make(chan struct{})}
+			e := NewEngine("role", midTurnResultAgent{&resultAgent{session: as}}, []Platform{p}, "", LangEnglish)
+			defer e.Stop()
+			e.next = nativeTestQueue(t)
+			key := "test:room"
+			session, _ := busySessionWithLiveState(t, e, p, key, as)
+			job := &TimerJob{ID: "first", CreatedAt: time.Now(), SessionKey: key, Prompt: "report back", InjectIfBusy: true}
+			done := make(chan error, 1)
+			go func() { done <- e.ExecuteTimerJob(job) }()
+			select {
+			case <-as.attempted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no injection attempt")
+			}
+			e.capacityStartCooldown()
+			session.Unlock()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("did not wait out cooldown")
+			}
+			want := "done"
+			if cancel {
+				cancelCapacityPending(e, func(entry capPendingEntry) bool { return entry.key == key })
+				want = "cancelled"
+			} else {
+				if !session.TryLock() {
+					t.Fatal("session still busy")
+				}
+				e.capacityRecover("ready")
+				e.interactiveMu.Lock()
+				state := e.interactiveStates[key]
+				e.interactiveMu.Unlock()
+				e.drainPendingMessages(state, session, e.sessions, key)
+				if strings.Join(p.getSent(), "|") != "⏰ report back|timer done" {
+					t.Errorf("start notice or response missing: %v", p.getSent())
+				}
+			}
+			reply, err := e.next.Call(NextRequest{Op: "list", Project: e.name})
+			if err != nil || !strings.Contains(string(reply.Rows), `"status":"`+want+`"`) {
+				t.Fatalf("held timer: %s (%v)", reply.Rows, err)
+			}
+		})
+	}
+}

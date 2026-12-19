@@ -1325,6 +1325,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 				q := *turn.chainedQueued
 				if run := turn.state.nextRun; run != nil {
 					q.nextEvent, q.nextTicket = "retry:"+run.ID, nil
+					q.nextRunning, q.nextStarted = nil, nil
 				}
 				turn.state.pendingMessages = append([]queuedMessage{q}, turn.state.pendingMessages...)
 			} else {
