@@ -22,7 +22,7 @@ async function read(path) {
   } finally { await file.close() }
 }
 
-function* split(bytes, name) {
+function* split(bytes, name, isWikiPage) {
   const ext = extname(name)
   for (let start=0, part=1; start<bytes.length; part++) {
     let end = Math.min(start + limit, bytes.length)
@@ -32,7 +32,8 @@ function* split(bytes, name) {
       else while (end > start && (bytes[end] & 0xc0) === 0x80) end--
       if (end === start) throw new Error('UTF-8 编码不完整')
     }
-    const target = bytes.length <= limit ? name : name.slice(0,-ext.length) + '.part-' + part + ext
+    // Wiki links address the original path. Keep it for the first section.
+    const target = bytes.length <= limit || (isWikiPage && part === 1) ? name : name.slice(0,-ext.length) + '.part-' + part + ext
     yield { target, bytes: bytes.subarray(start,end) }
     start = end
   }
@@ -111,7 +112,7 @@ async function main() {
       if (file !== file.trim() || file.startsWith('.')) throw new Error('请在副本上更换文件名')
       const bytes = await read(path)
       if (!bytes.length) throw new Error('文件为空白')
-      for (const {target,bytes:chunk} of split(bytes,file)) {
+      for (const {target,bytes:chunk} of split(bytes,file,pages.has(file))) {
         if (target !== file && reserved.has(target)) throw new Error(JSON.stringify(target) + ' 分段重名')
         reserved.add(target)
         const text = decoder.decode(chunk)

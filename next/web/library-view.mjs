@@ -113,8 +113,10 @@ function memoryList(page,ctx) {
 }
 
 function wikiTarget(source, href) {
+  const target = href.trim().replace(/\s+(?:"[^"]*"|'[^']*'|\([^()]*\))$/, '')
+  const raw = target.startsWith('<') && target.endsWith('>') ? target.slice(1,-1) : target
   let path
-  try { path = decodeURIComponent(href.trim().split('#')[0]) } catch { return }
+  try { path = decodeURIComponent(raw.split('#')[0]) } catch { return }
   if (!/\.md$/i.test(path) || path.startsWith('/') || /[:\\／?]/.test(path)) return
   const parts = source.split('／').slice(0,-1)
   for (const part of path.split('/')) {
@@ -136,10 +138,10 @@ function wikiLinks(body, doc, { state, navigate }) {
   links.setAttribute('role','navigation')
   links.setAttribute('aria-label','文内链接')
   links.append(el('small','文内链接'))
-  for (const [,label,href] of doc.text.matchAll(/(?<!!)\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)/g)) {
+  for (const [,label,href] of doc.text.matchAll(/(?<!!)\[([^\[\]\r\n]+)\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)/g)) {
     const name = wikiTarget(doc.name,href)
     if (!name) continue
-    const target = docs.get(name) || docs.get(name.replace(/(\.md)$/i,'.part-1$1'))
+    const target = docs.get(name)
     if (!target || seen.has(target.id)) continue
     seen.add(target.id)
     const link = button(label,()=>navigate('library',target.id))

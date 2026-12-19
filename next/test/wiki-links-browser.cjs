@@ -18,6 +18,7 @@ test('wiki links open the named article in this account without changing the sou
     '[缺页](../缺页.md) [自己](目录.md) [越界](../../wiki/甲/说明.md) [绝对](/甲/说明.md)',
     '[外站](https://example.invalid/说明.md) [外站](//example.invalid/说明.md) [坏编码](%XX.md)',
     '![图片](说明.md) <img src="https://example.invalid/a" onerror="alert(1)">',
+    '[缺少原文](../丢失.md) [括号](../Details%20(2026).md) [括起](<../普通 文章.md>) [标题](../With%20Title.md "说明")',
     '[甲组](./说明.md) [乙组](../乙 组/说明.md#页码) [长文](../长%20文.md) [私有](../私有.md)',
   ]
   for (const [owner,user] of Object.entries(users)) {
@@ -40,7 +41,12 @@ test('wiki links open the named article in this account without changing the sou
     const index = await save('wiki／甲／目录.md',source.join('\n'))
     await save('wiki／甲／说明.md',owner+' 的甲组')
     await save('wiki／乙 组／说明.md',owner+' 的乙组')
-    await save('wiki／长 文.part-1.md',owner+' 的长文第一段')
+    await save('wiki／丢失.part-1.md','名字相似的独立文章')
+    await save('wiki／Details (2026).md',owner+' 的括号文件')
+    await save('wiki／普通 文章.md',owner+' 的空格文件')
+    await save('wiki／With Title.md',owner+' 的带标题文件')
+    await save('wiki／长 文.md',owner+' 的长文第一段')
+    await save('wiki／长 文.part-2.md',owner+' 的长文第二段')
     if (owner==='me') await save('wiki／私有.md','仅 me 可见')
     if (owner==='other') for (let i=0; i<10; i++) await save('资料'+i+'.md','填满手机上的列表')
     const note = await save('便签.md','[长文](长 文.md)')
@@ -51,10 +57,10 @@ test('wiki links open the named article in this account without changing the sou
     await lines.waitFor()
     assert.deepEqual(await lines.locator('[data-line]').allTextContents(),source)
     assert.equal(await lines.locator('img,a').count(),0)
-    const labels = ['甲组','乙组','长文']
+    const labels = ['括号','括起','标题','甲组','乙组','长文']
     if (owner==='me') labels.push('私有')
     assert.deepEqual(await links.getByRole('button').allTextContents(),labels)
-    for (const [label,text] of [['甲组','甲组'],['乙组','乙组'],['长文','长文第一段']]) {
+    for (const [label,text] of [['括号','括号文件'],['括起','空格文件'],['标题','带标题文件'],['甲组','甲组'],['乙组','乙组'],['长文','长文第一段']]) {
       await links.getByRole('button',{name:label}).click()
       await lines.getByText(owner+' 的'+text,{exact:true}).waitFor()
       const box = await lines.boundingBox()

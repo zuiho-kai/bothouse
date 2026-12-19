@@ -151,7 +151,7 @@ test('wiki import keeps relative paths, same-name pages and split text after res
   assert.equal(pages.get('指南.md'),'笔记')
   assert.equal(pages.get('wiki／索引.md'),index)
   assert.equal(pages.get('wiki／甲／指南.md'),'见[另一篇](../乙/指南.md)')
-  assert.equal(pages.get('wiki／乙／指南.part-1.md')+pages.get('wiki／乙／指南.part-2.md'),original)
+  assert.equal(pages.get('wiki／乙／指南.md')+pages.get('wiki／乙／指南.part-2.md'),original)
   await app.stop()
 })
 
