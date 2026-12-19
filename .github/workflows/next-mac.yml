@@ -7,10 +7,15 @@ on:
       - .github/workflows/next-mac.yml
       - scripts/next-mac-*
       - scripts/test_next_mac_*
+      - next/input.mjs
       - next/runtime/**
       - next/work/**
       - bridge/**/next*.go
-      - bridge/core/management_next.go
+      - bridge/core/*_next*.go
+      - bridge/internal/nextjs/**
+      - bridge/web/src/api/next.ts
+      - bridge/web/src/pages/Tasks/NextReview*.tsx
+      - bridge/web/src/pages/Tasks/GlobalTasks*.tsx
   workflow_dispatch:
     inputs:
       mode:

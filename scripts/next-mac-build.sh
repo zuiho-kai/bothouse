@@ -74,6 +74,16 @@ PY
   fi
   node scripts/next-mac-core.mjs "$res/next/core.js"
   NEXT_MAC_CORE="$res/next/core.js" node --test next/runtime/mac.test.mjs
+  (
+    cd bridge
+    # Test the actual resource and build tags. Keep the runner's Go caches
+    # while fixtures and provider stand-ins use disposable homes.
+    export GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)"
+    export HOME="$probe" CC_RUN_PROVIDER_INTEGRATION=0 NEXT_MAC_CORE="$res/next/core.js"
+    export MACOSX_DEPLOYMENT_TARGET=13.5 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
+    go test -count=1 -tags goolm,nextmac ./internal/nextjs
+    go test -count=1 -tags goolm,nextmac -run '^TestNext' ./cmd/cc-connect ./core
+  )
   check_core | python3 -I -c '
 import json, sys
 result = json.load(sys.stdin)
