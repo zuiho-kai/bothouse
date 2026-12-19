@@ -116,8 +116,7 @@ function connect(url, token, measure) {
       latencyMs = undefined
       if (signal.aborted || (error.name !== 'TimeoutError' && !networkErrors.has(error.cause?.code))) throw error
     }
-    // Resume polling only. A missing response cannot tell us whether a job already ran.
-    if (!offline) console.error('暂时无法连接小屋，稍后继续领取任务。')
+    if (!offline) console.error('暂时无法连接小屋，稍后重连。')
     offline = true
     return null
   }
@@ -173,7 +172,15 @@ async function work(post, config, signal, foreground = false) {
       clearInterval(timer)
     }
     if (fatal) throw fatal
-    if (!active.aborted) await post('finish', { ...receipt, ...outcome }, signal)
+    // The hub accepts a running revision only once. Resend its saved outcome,
+    // never re-execute. Allow for a 5s heartbeat gap and a 4.5s POST within 30s.
+    const payload = { ...receipt, ...outcome }
+    const retryUntil = performance.now() + 20_000
+    for (let wait = 1000; !active.aborted; wait *= 2) {
+      const ack = await post('finish', payload, signal)
+      if (ack !== null || foreground || performance.now() + wait > retryUntil) break
+      await delay(wait, undefined, { signal })
+    }
   }
 }
 
