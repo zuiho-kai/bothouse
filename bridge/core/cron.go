@@ -53,7 +53,24 @@ type CronJob struct {
 	// wakes the job's own session to look into it (cron_fail_wake.go); later ones do not.
 	FailStreak int `json:"fail_streak,omitempty"`
 
-	eventEnv []string // the firing event as CC_EVENT* variables, for an exec run (cron_event.go)
+	eventEnv    []string        // the firing event as CC_EVENT* variables, for an exec run (cron_event.go)
+	scheduledAt time.Time       // only on a Next clock dispatch; manual and event runs are independent
+	waitStop    <-chan struct{} // the scheduler stopped waiting for this invocation
+	runID       string          // per-invocation warning and timeout key
+}
+
+func (j *CronJob) occurrenceKey() string {
+	if j.scheduledAt.IsZero() {
+		return ""
+	}
+	return "cron:" + j.ID + ":" + strconv.FormatInt(j.scheduledAt.UnixNano(), 10)
+}
+
+func (j *CronJob) scheduledRunID() string {
+	if j.runID != "" {
+		return j.runID
+	}
+	return j.ID
 }
 
 // IsShellJob returns true if the job runs a shell command directly.
@@ -177,7 +194,11 @@ func (s *CronStore) Add(job *CronJob) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.jobs = append(s.jobs, job)
-	return s.save()
+	if err := s.save(); err != nil {
+		s.jobs = s.jobs[:len(s.jobs)-1]
+		return err
+	}
+	return nil
 }
 
 func (s *CronStore) Remove(id string) bool {
@@ -243,6 +264,13 @@ func (s *CronStore) ToggleMute(id string) (newState bool, ok bool) {
 // MarkRun records a run's outcome and returns how many runs in a row have now failed
 // (0 after a success or when the job is gone).
 func (s *CronStore) MarkRun(id string, err error) int {
+	streak, _ := s.markRun(id, err)
+	return streak
+}
+
+// Return this attempt's timestamp too: a run snapshot may predate another
+// attempt, and failure wake-ups use the timestamp as part of their identity.
+func (s *CronStore) markRun(id string, err error) (int, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, j := range s.jobs {
@@ -258,10 +286,10 @@ func (s *CronStore) MarkRun(id string, err error) int {
 			if saveErr := s.save(); saveErr != nil {
 				slog.Warn("cron: failed to save after mark run", "error", saveErr)
 			}
-			return j.FailStreak
+			return j.FailStreak, j.LastRun
 		}
 	}
-	return 0
+	return 0, time.Time{}
 }
 
 func (s *CronStore) List() []*CronJob {
@@ -296,12 +324,14 @@ func (s *CronStore) ListBySessionKey(sessionKey string) []*CronJob {
 	return out
 }
 
+// Get snapshots the definition under the same lock as edits and run results.
 func (s *CronStore) Get(id string) *CronJob {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, j := range s.jobs {
 		if j.ID == id {
-			return j
+			snap := *j
+			return &snap
 		}
 	}
 	return nil
@@ -463,15 +493,16 @@ func updateJobField(job *CronJob, field string, value any) error {
 type CronScheduler struct {
 	store              *CronStore
 	cron               *cron.Cron
+	nextClock          *NextClock
+	nextSeq            cron.EntryID // reject a callback superseded by a clock edit
+	started            bool
 	engines            map[string]*Engine // project name → engine
 	mu                 sync.RWMutex
 	entries            map[string]cron.EntryID // job ID → cron entry
 	defaultSilent      bool                    // global default for suppressing cron start notifications
 	defaultSessionMode string                  // global default session mode; "" = reuse, "new_per_run" = fresh session each run
 
-	// Manual runs (RunJobNow) execute outside robfig/cron, so Stop tracks them
-	// here to avoid returning while a run can still persist its result.
-	runMu    sync.Mutex
+	// mu guards admission so no callback can join runs once Stop starts waiting.
 	stopped  bool
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -498,6 +529,19 @@ func NewCronScheduler(store *CronStore) *CronScheduler {
 		eventRunning: make(map[string]bool),
 		failNoticed:  make(map[string]string),
 	}
+}
+
+// UseNextClock selects the shared scheduler before Start. Only the bridge closes it.
+func (cs *CronScheduler) UseNextClock(clock *NextClock) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.started || cs.stopped || clock == nil {
+		return
+	}
+	for id := range cs.entries {
+		cs.unscheduleLocked(id)
+	}
+	cs.nextClock = clock
 }
 
 func (cs *CronScheduler) RegisterEngine(name string, e *Engine) {
@@ -532,32 +576,57 @@ func (cs *CronScheduler) UsesNewSession(job *CronJob) bool {
 }
 
 func (cs *CronScheduler) Start() error {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.stopped {
+		return ErrCronSchedulerStopped
+	}
+	if cs.started {
+		return nil
+	}
+	cs.started = true
 	jobs := cs.store.List()
 	for _, job := range jobs {
-		if job.Enabled && !job.IsEventJob() {
-			if err := cs.scheduleJob(job); err != nil {
-				slog.Warn("cron: failed to schedule job", "id", job.ID, "error", err)
+		if !job.Enabled || job.IsEventJob() {
+			continue
+		}
+		if err := cs.scheduleLocked(job); err != nil {
+			if cs.nextClock != nil && checkCronSchedule(job) == nil {
+				// Fail startup as a unit if Next could not accept a valid job.
+				for id := range cs.entries {
+					cs.unscheduleLocked(id)
+				}
+				cs.started = false
+				return fmt.Errorf("cron: register %q: %w", job.ID, err)
 			}
+			slog.Warn("cron: failed to schedule job", "id", job.ID, "error", err)
 		}
 	}
-	cs.cron.Start()
+	if cs.nextClock == nil {
+		cs.cron.Start()
+	}
 	slog.Info("cron: scheduler started", "jobs", len(jobs))
 	return nil
 }
 
-// Stop stops scheduling and returns only after every run started by the
-// scheduler (scheduled or RunJobNow) has stopped touching the store. Runs still
-// waiting on the agent are abandoned without recording a result, so Stop does
-// not wait for long agent turns.
+// Stop waits for admitted runs to stop touching the store. A run still
+// waiting on an agent is abandoned without recording a result.
 func (cs *CronScheduler) Stop() {
 	cs.stopOnce.Do(func() {
-		cs.runMu.Lock()
+		cs.mu.Lock()
 		cs.stopped = true
 		close(cs.stopCh)
-		cs.runMu.Unlock()
+		if cs.nextClock != nil {
+			for id := range cs.entries {
+				cs.unscheduleLocked(id)
+			}
+		}
+		cs.mu.Unlock()
+		if cs.nextClock == nil {
+			<-cs.cron.Stop().Done()
+		}
+		cs.runs.Wait()
 	})
-	<-cs.cron.Stop().Done()
-	cs.runs.Wait()
 }
 
 func (cs *CronScheduler) AddJob(job *CronJob) error {
@@ -568,12 +637,17 @@ func (cs *CronScheduler) AddJob(job *CronJob) error {
 	if err := checkCronSchedule(job); err != nil {
 		return err
 	}
-	if err := cs.store.Add(job); err != nil {
-		return err
-	}
 	defer cs.boardTouch(job) // maomao fork: channel task board
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
 	if job.Enabled {
-		return cs.scheduleJob(job)
+		if err := cs.scheduleLocked(job); err != nil {
+			return err
+		}
+	}
+	if err := cs.store.Add(job); err != nil {
+		cs.unscheduleLocked(job.ID)
+		return err
 	}
 	return nil
 }
@@ -592,83 +666,49 @@ func (cs *CronScheduler) boardTouch(job *CronJob) {
 func (cs *CronScheduler) RemoveJob(id string) bool {
 	defer cs.boardTouch(cs.store.Get(id)) // maomao fork: channel task board
 	cs.mu.Lock()
-	if entryID, ok := cs.entries[id]; ok {
-		cs.cron.Remove(entryID)
-		delete(cs.entries, id)
-	}
-	cs.mu.Unlock()
+	defer cs.mu.Unlock()
+	cs.unscheduleLocked(id)
 	return cs.store.Remove(id)
 }
 
 func (cs *CronScheduler) EnableJob(id string) error {
-	defer cs.boardTouch(cs.store.Get(id)) // maomao fork: channel task board
-	if !cs.store.SetEnabled(id, true) {
-		return fmt.Errorf("job %q not found", id)
-	}
-	job := cs.store.Get(id)
-	if job != nil {
-		return cs.scheduleJob(job)
-	}
-	return nil
+	return cs.UpdateJob(id, "enabled", true)
 }
 
 func (cs *CronScheduler) DisableJob(id string) error {
 	defer cs.boardTouch(cs.store.Get(id)) // maomao fork: channel task board
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
 	if !cs.store.SetEnabled(id, false) {
 		return fmt.Errorf("job %q not found", id)
 	}
-	cs.mu.Lock()
-	if entryID, ok := cs.entries[id]; ok {
-		cs.cron.Remove(entryID)
-		delete(cs.entries, id)
-	}
-	cs.mu.Unlock()
+	cs.unscheduleLocked(id)
 	return nil
 }
 
-// UpdateJob modifies a field of a cron job and reschedules if necessary.
-// Returns error if job not found, field is read-only, or value is invalid.
+// UpdateJob validates the complete edit. A rejected registration leaves both
+// the previous deadline and the stored definition intact.
 func (cs *CronScheduler) UpdateJob(id string, field string, value any) error {
-	job := cs.store.Get(id)
+	var job *CronJob
+	defer func() { cs.boardTouch(job) }()
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	job = cs.store.Get(id)
 	if job == nil {
 		return fmt.Errorf("job %q not found", id)
 	}
-	defer cs.boardTouch(job) // maomao fork: channel task board
-
-	// One check for every field: the edited job must be one AddJob would accept. Checked before
-	// the schedule entry is touched, so a refused edit leaves the job running as it was.
-	if _, err := EditedCronJob(job, field, value); err != nil {
+	edited, err := EditedCronJob(job, field, value)
+	if err != nil {
 		return err
 	}
-
-	// Check if reschedule is needed
-	needsReschedule := field == "cron_expr" || field == "enabled" || field == "event"
-
-	if needsReschedule {
-		// Remove current schedule
-		cs.mu.Lock()
-		if entryID, ok := cs.entries[id]; ok {
-			cs.cron.Remove(entryID)
-			delete(cs.entries, id)
+	if field == "cron_expr" || field == "enabled" || field == "event" {
+		if err := cs.scheduleLocked(edited); err != nil {
+			return fmt.Errorf("reschedule failed: %w", err)
 		}
-		cs.mu.Unlock()
 	}
-
-	// Update the field
 	if !cs.store.Update(id, field, value) {
 		return fmt.Errorf("failed to update field %q (may be read-only or invalid type)", field)
 	}
-
-	// Reschedule if needed
-	if needsReschedule {
-		updatedJob := cs.store.Get(id)
-		if updatedJob != nil && updatedJob.Enabled {
-			if err := cs.scheduleJob(updatedJob); err != nil {
-				return fmt.Errorf("reschedule failed: %w", err)
-			}
-		}
-	}
-
 	return nil
 }
 
@@ -679,49 +719,94 @@ func (cs *CronScheduler) Store() *CronStore {
 // NextRun returns the next scheduled run time for a job, or zero if not scheduled.
 func (cs *CronScheduler) NextRun(jobID string) time.Time {
 	cs.mu.RLock()
+	defer cs.mu.RUnlock()
 	entryID, ok := cs.entries[jobID]
-	cs.mu.RUnlock()
 	if !ok {
 		return time.Time{}
 	}
-	for _, e := range cs.cron.Entries() {
-		if e.ID == entryID {
-			return e.Next
-		}
+	if cs.nextClock != nil {
+		return cs.nextClock.Next("cron:" + jobID)
 	}
-	return time.Time{}
+	return cs.cron.Entry(entryID).Next
 }
 
-func (cs *CronScheduler) scheduleJob(job *CronJob) error {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-
-	// Remove existing schedule if any
-	if old, ok := cs.entries[job.ID]; ok {
-		cs.cron.Remove(old)
-		delete(cs.entries, job.ID)
+func (cs *CronScheduler) unscheduleLocked(id string) {
+	if entry, ok := cs.entries[id]; ok {
+		if cs.nextClock != nil {
+			cs.nextClock.Remove("cron:" + id)
+		} else {
+			cs.cron.Remove(entry)
+		}
+		delete(cs.entries, id)
 	}
-	if job.IsEventJob() {
-		return nil // runs when its event fires (FireEvent), not on a clock
-	}
+}
 
-	jobID := job.ID
-	entryID, err := cs.cron.AddFunc(job.CronExpr, func() {
-		cs.executeJob(jobID)
-	})
+func (cs *CronScheduler) scheduleLocked(job *CronJob) error {
+	if cs.stopped {
+		return ErrCronSchedulerStopped
+	}
+	id := job.ID
+	if !job.Enabled || job.IsEventJob() {
+		cs.unscheduleLocked(id)
+		return nil
+	}
+	if cs.nextClock == nil {
+		cs.unscheduleLocked(id)
+		entry, err := cs.cron.AddFunc(job.CronExpr, func() {
+			cs.runJob(cs.store.Get(id), false)
+		})
+		if err == nil {
+			cs.entries[id] = entry
+		}
+		return err
+	}
+	if !cs.started {
+		return nil // the shared clock is already live; Start loads persisted jobs
+	}
+	schedule, err := cron.ParseStandard(job.CronExpr)
 	if err != nil {
 		return err
 	}
-	cs.entries[jobID] = entryID
+	at := schedule.Next(time.Now())
+	if at.IsZero() { // valid syntax, but the calendar has no such date
+		cs.unscheduleLocked(id)
+		return nil
+	}
+	cs.nextSeq++
+	seq := cs.nextSeq
+	if err := cs.nextClock.Set("cron:"+id, at, schedule.Next, func(at time.Time) {
+		cs.runTick(id, seq, at)
+	}); err != nil {
+		return err
+	}
+	cs.entries[id] = seq
 	return nil
 }
 
-func (cs *CronScheduler) executeJob(jobID string) {
-	job := cs.store.Get(jobID)
-	if job == nil {
+func (cs *CronScheduler) runTick(id string, seq cron.EntryID, at time.Time) {
+	cs.mu.RLock()
+	if cs.stopped || cs.entries[id] != seq {
+		cs.mu.RUnlock()
 		return
 	}
-	cs.runJob(job, false)
+	job := cs.store.Get(id)
+	cs.runs.Add(1)
+	cs.mu.RUnlock()
+	defer cs.runs.Done()
+	if job != nil {
+		job.scheduledAt = at
+		cs.runJob(job, false)
+	}
+}
+
+func (cs *CronScheduler) beginRun() bool {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	if cs.stopped {
+		return false
+	}
+	cs.runs.Add(1)
+	return true
 }
 
 // RunJobNow triggers a persisted cron job immediately in the background.
@@ -748,17 +833,12 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 			return fmt.Errorf("%w: project %q %s; job %s not run, no failure recorded", ErrCronQuotaExhausted, job.Project, why, job.ID)
 		}
 	}
-	snapshot := *job
-	cs.runMu.Lock()
-	if cs.stopped {
-		cs.runMu.Unlock()
+	if !cs.beginRun() {
 		return ErrCronSchedulerStopped
 	}
-	cs.runs.Add(1)
-	cs.runMu.Unlock()
 	go func() {
 		defer cs.runs.Done()
-		cs.runJob(&snapshot, true)
+		cs.runJob(job, true)
 	}()
 	return nil
 }
@@ -814,9 +894,16 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 	}
 	runLog("cron: executing job", "id", job.ID, "project", job.Project, "manual", manual, "prompt", truncateStr(job.Prompt, 60))
 
+	run := *job
+	stop := make(chan struct{})
+	run.waitStop = stop
+	if engine.next != nil {
+		run.runID = job.ID + ":" + rand.Text()
+	}
+	runID := run.scheduledRunID()
 	done := make(chan error, 1)
 	go func() {
-		done <- engine.ExecuteCronJob(job)
+		done <- engine.ExecuteCronJob(&run)
 	}()
 
 	var err error
@@ -825,25 +912,33 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 		timer := time.NewTimer(timeout)
 		defer timer.Stop()
 		timeoutC = timer.C
-		defer engine.armScheduledTurnWarning(job.ID, timeout).Stop()
+		defer engine.armScheduledTurnWarning(runID, timeout).Stop()
 	}
 	select {
 	case err = <-done:
+		close(stop)
+		if errors.Is(err, errScheduledDuplicate) || errors.Is(err, errScheduledCompleted) {
+			return
+		}
 	case <-timeoutC:
+		close(stop) // revoke any pending reservation before stopping this turn
 		err = fmt.Errorf("job timed out after %v", job.ExecutionTimeout())
-		engine.StopScheduledTurn(job.ID)
+		engine.StopScheduledTurn(runID)
 	case <-cs.stopCh:
+		close(stop)
 		slog.Info("cron: scheduler stopped before job finished; result not recorded", "id", job.ID, "manual", manual)
 		return
 	}
 
-	streak := cs.store.MarkRun(job.ID, err)
+	streak, at := cs.store.markRun(job.ID, err)
 	boardTouchJob(engine, job.SessionKey) // maomao fork: next run on the channel task board
 
 	if err != nil {
 		slog.Error("cron: job failed", "id", job.ID, "manual", manual, "error", err, "streak", streak)
 		cs.notifyFailure(job, err)
-		wakeOnCronFailure(engine, job, err, streak)
+		wake := *job
+		wake.LastRun = at
+		wakeOnCronFailure(engine, &wake, err, streak)
 	} else {
 		runLog("cron: job completed", "id", job.ID, "manual", manual)
 		cs.clearFailureNotice(job.ID)
