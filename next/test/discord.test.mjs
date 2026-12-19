@@ -224,3 +224,23 @@ test('Discord stop closes the socket and finishes the accepted reply before retu
     await im.stop()
   }
 })
+
+test('a revised Discord receipt cannot retry a rate-limited fragment or post further parts', async () => {
+  const posts = []
+  let current = true
+  const im = createIM({ discord }, {
+    receive: assert.fail,
+    async fetchImpl(_, { method, body }) {
+      if (method === 'GET') return Response.json(channel)
+      posts.push(JSON.parse(body).content)
+      if (posts.length === 1) {
+        current = false
+        return Response.json({ retry_after: 0.001 }, { status: 429 })
+      }
+      return Response.json({ id: '8', channel_id: channelId })
+    },
+  })
+  await im.send(source, '旧'.repeat(2000) + '旧稿末行', 'claude', () => current)
+  await im.send(source, '新版', 'claude', () => true)
+  assert.deepEqual(posts.map(s => s.slice(0, 3)), ['旧旧旧', '新版'])
+})

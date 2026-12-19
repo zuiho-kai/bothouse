@@ -131,7 +131,10 @@ test('Discord Gateway and REST deliver one bound owner’s immediate answer and 
   await t.waitFor(() => assert.ok(mock.sockets[0].destroyed))
 })
 
-test('a Discord correction takes effect while the receipt number is visible but its POST is pending', async t => {
+test('a Discord correction supersedes v1 while its worker is running', t => correctDuringAck(t, false))
+test('a Discord correction supersedes v1 while its receipt is queued', t => correctDuringAck(t, true))
+
+async function correctDuringAck(t, completed) {
   using db = new DatabaseSync(':memory:')
   const ack = Promise.withResolvers()
   const old = Promise.withResolvers()
@@ -156,12 +159,14 @@ test('a Discord correction takes effect while the receipt number is visible but 
     send(2, '/后台 draft 计算上午票数')
     await t.waitFor(() => assert.equal(mock.sent.length, 1), { timeout: 4000 })
     const [, id] = mock.sent[0].content.match(/编号 ([0-9a-f]{8})/)
+    if (completed) {
+      old.resolve('17 张')
+      await t.waitFor(() => assert.equal(app.state('alice').jobs[0].status, 'done'))
+    }
     send(3, '/改口 ' + id + ' 计算全天票数')
-    // Wait for the client to read the correction before the stale worker replies.
-    mock.push({ op: 1 })
-    await t.waitFor(() => assert.ok(mock.frames.some(f => f.op === 1 && f.d === 3)))
-    old.resolve('17 张')
-    await old.promise
+    await t.waitFor(() => assert.equal(app.state('alice').jobs[0].revision, 2))
+    assert.equal(mock.sent.length, 1)
+    if (!completed) old.resolve('17 张')
     ack.resolve()
     await t.waitFor(() => assert.ok(mock.sent.some(m => m.content.includes('已更新到第 2 版')) &&
       mock.sent.some(m => m.content.includes('41 张'))), { timeout: 4000 })
@@ -170,9 +175,10 @@ test('a Discord correction takes effect while the receipt number is visible but 
       '已更新到第 2 版。“计算全天票数”',
       'draft #' + id + ' · 计算全天票数 已返回，待核实\n41 张',
     ])
-    assert.equal(app.state('alice').messages.filter(m => m.from === 'notice').length, 1)
+    // Keep completed versions in local history even when only the latest goes out.
+    assert.equal(app.state('alice').messages.filter(m => m.from === 'notice').length, completed ? 2 : 1)
   } finally { old.resolve('17 张'); ack.resolve(); await app.stop() }
-})
+}
 
 test('Discord stop waits for an outstanding reply POST even after its inbound turn ended', async t => {
   const ack = Promise.withResolvers()

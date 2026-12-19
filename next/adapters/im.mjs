@@ -90,11 +90,12 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
   }
 
   const outgoing = new Map();
-  function send(source, text, originalRole) {
-    return enqueueDelivery(outgoing, source.platform + ':' + source.chatId, () => deliver(source, text, originalRole));
+  function send(source, text, originalRole, isCurrent) {
+    return enqueueDelivery(outgoing, source.platform + ':' + source.chatId, () =>
+      deliver(source, text, originalRole, isCurrent));
   }
 
-  async function deliver(source, text, originalRole) {
+  async function deliver(source, text, originalRole, isCurrent) {
     const { platform, chatId, owner } = source;
     const binding = bindings.get(platform)?.get(chatId);
     // Older OneBot/Telegram routes kept the role only on the job or group.
@@ -111,7 +112,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
       if (platform === 'onebot') {
         await request(platform, 'send_private_msg', { user_id: Number(chatId), message: part, auto_escape: true });
       } else if (platform === 'discord') {
-        if (part.trim()) await discord.send(source.channelId, part);
+        if (part.trim() && !await discord.send(source.channelId, part, isCurrent)) return;
       } else if (part.trim()) {
         await request(platform, 'sendMessage', { chat_id: Number(chatId), text: part });
       }

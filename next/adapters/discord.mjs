@@ -9,7 +9,10 @@ export function snowflake(value) {
 export function createDiscord(token, { fetchImpl, openSocket = url => new WebSocket(url), log, enqueue, handoff }) {
   if (typeof token !== 'string' || !token || /\s/.test(token)) throw new Error('请配置 im.discord.token')
 
-  async function request(path, body, signal = AbortSignal.timeout(15000), retry = true) {
+  const superseded = Symbol('superseded')
+  async function request(path, body, { signal = AbortSignal.timeout(15000), retry = true, isCurrent } = {}) {
+    // Recheck immediately before every POST, including a retry after a Discord rate limit.
+    if (isCurrent && !isCurrent()) return superseded
     let response, waitMs
     try {
       response = await fetchImpl('https://discord.com/api/v10' + path, {
@@ -35,7 +38,7 @@ export function createDiscord(token, { fetchImpl, openSocket = url => new WebSoc
     // Share the original deadline. Only a definite 429 permits replaying a POST.
     if (waitMs !== undefined) {
       await delay(waitMs, undefined, { signal })
-      return request(path, body, signal, false)
+      return request(path, body, { signal, retry: false, isCurrent })
     }
     throw Object.assign(new Error('Discord 请求失败（HTTP ' + response.status + '）'), { status: response.status })
   }
@@ -53,11 +56,13 @@ export function createDiscord(token, { fetchImpl, openSocket = url => new WebSoc
     channels.set(chatId, channelId)
   }
 
-  async function send(channelId, content) {
+  async function send(channelId, content, isCurrent) {
     const sent = await request('/channels/' + channelId + '/messages', {
       content, allowed_mentions: { parse: [] }, flags: 4,
-    })
+    }, { isCurrent })
+    if (sent === superseded) return false
     if (!snowflake(sent?.id) || sent.channel_id !== channelId) throw new Error('Discord 投递未确认')
+    return true
   }
 
   function incoming(d, self) {
@@ -97,7 +102,7 @@ export function createDiscord(token, { fetchImpl, openSocket = url => new WebSoc
       let code
       try {
         if (!gateway) {
-          const info = await request('/gateway/bot', undefined, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+          const info = await request('/gateway/bot', undefined, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
           gateway = info.url
         }
         if (signal.aborted) return

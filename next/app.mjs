@@ -51,7 +51,10 @@ export async function compose(db, config = {}, {
     const channel = group ? 'hive' : 'job'
     const first = home.say(owner, role, 'notice', text, {channel,ref,evidence:group?[{group,delivered}]:[]})
     if (first && source.chatId && im) {
-      const delivery = im.send(source, text, role)
+      // A correction can arrive while the previous receipt waits behind the initial reply.
+      const isCurrent = notice === 'receipt' && source.platform === 'discord'
+        ? () => queue.get(owner, id)?.revision === revision : undefined
+      const delivery = im.send(source, text, role, isCurrent)
         .catch(() => {
           const label = group ? '协作通知' : notice === 'receipt' ? '任务回执' : '进度通知'
           const link = group ? {group} : {task:{id,revision}}
