@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { saveInterfaceLanguage } from '../../../../../shared/interfaceLanguage';
 import { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { RefreshCw, LogOut, Languages, LayoutGrid, ChevronDown, Plus } from 'lucide-react';
@@ -77,7 +78,7 @@ export default function Header() {
 
   const changeLang = (code: string) => {
     i18n.changeLanguage(code);
-    localStorage.setItem('cc_lang', code);
+    saveInterfaceLanguage(code);
     setLangOpen(false);
   };
 
