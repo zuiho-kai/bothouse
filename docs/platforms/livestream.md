@@ -50,9 +50,17 @@ Set `allow_from` in the platform's `[projects.platforms.options]`. Use comma-sep
 
 The room processes one public turn at a time. Paid chat and gifts have priority. Within a priority level, the oldest message goes first.
 
+## Multiple characters on a stage
+
+In the pet settings, open **Local rehearsal** and enter the stage pet IDs, separated by commas (for example, `main,other`). Open the OBS source and start the stage. The preview URL is `/live?pets=main,other`. Choose the target in **Pet ID** when submitting a line manually. Each character has its own animation and subtitles, and the speaking character is highlighted.
+
+For a configured livestream room, set `public_pets = "main,other"` under its platform options. For local rehearsal, pass `--pets main,other` to `bothouse livestream-preview`. A viewer message mentioning `@other` is routed to that public character. Messages without a mention use the first configured pet; a message addressed only to an unknown pet is skipped. Mention several characters (`@main @other`) to let each speak once in mention order. A following character receives the preceding character's public reply so it can respond to it. Each selected character is represented by its public pet ID in the local model prompt, using only that public exchange and no private role context or tools.
+
+Start a multi-character stage through the authenticated cue API with `{"type":"start","pets":["main","other"]}`. A single `pet` on a start cue continues to select a single-character stage. `say` cues select the target pet, while interrupt, transition and stop apply to the whole public stage.
+
 ## Reply playback queue API
 
-Twitch, YouTube, local preview and private user-chat replies share one playback queue for each pet. Replies for a pet play one at a time, in submission order. Public replies use the active stage, which keeps its audio available until all participating playback screens finish or disconnect. Private replies use an authenticated desktop playback stream.
+Twitch, YouTube, local preview and private user-chat replies share one playback FIFO across all participating pets. Each enqueue event carries its target `pet` and destination. The host dispatches the head entry to that pet's playback consumer and advances after the current entry finishes. Public replies use the active stage, which keeps its audio available until all participating playback screens finish or disconnect. Private replies use an authenticated desktop playback stream.
 
 The authenticated `POST /live/cue` request uses the existing `X-DSH-Pet-Token` header:
 
@@ -68,9 +76,9 @@ A successful request returns HTTP 200 with a queue receipt.
 
 `receivers` counts playback screens. A receipt acknowledges acceptance into the queue, and the observer event stream at `/live/events?pet=main` reports the eventual outcome as a `reply-status` event with the same `id` and a status of `played`, `failed`, `expired` or `interrupted`. Failure events include a reason.
 
-The host accepts up to 10 waiting replies per pet in addition to that pet's active reply. Waiting replies expire after 60 seconds. If the queue is full, the API returns HTTP 429 with `reply-queue-full`. A stopped stage or a destination without a playback screen returns HTTP 409. An explicit stage interrupt, transition, stop, or loss of the last public playback screen clears that pet's public replies. Private user replies continue in the same queue.
+The host accepts up to 10 waiting replies in addition to one active reply across all pets. Waiting replies expire after 60 seconds. If the queue is full, the API returns HTTP 429 with `reply-queue-full`. A stopped stage or a destination without a playback screen returns HTTP 409. An explicit stage interrupt, transition or stop clears the stage's public replies. Loss of a pet's last public playback screen clears that pet's public replies. Private user replies continue in the same queue.
 
-Playback screens subscribe with `/live/events?pet=main&playback=1`. Each `say` event includes an audio URL and a receipt capability unique to that screen and reply. The screen posts `{"ack":"<capability>","played":true}` to `/live/played` after the audio ends, or `played:false` on a playback error. The host disconnects screens that fail to complete within 120 seconds. This capability only authorizes the associated playback receipt; stage controls still require the pet token. A late subscriber begins with the current stage actor and receives subsequent replies.
+Playback screens subscribe with `/live/events?pet=main&playback=1`. Each `say` event includes the selected `pet`, an audio URL and a receipt capability unique to that screen and reply. The screen posts `{"ack":"<capability>","played":true}` to `/live/played` after the audio ends, or `played:false` on a playback error. The host disconnects screens that fail to complete within 120 seconds. This capability only authorizes the associated playback receipt; stage controls still require the pet token. A late subscriber begins with the current stage actor for its selected pet and receives subsequent replies.
 
 ### Private user reply API
 

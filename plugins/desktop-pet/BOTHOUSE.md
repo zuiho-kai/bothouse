@@ -77,6 +77,7 @@
 | 请求体示例 | 作用 |
 | --- | --- |
 | `{"type":"start","pet":"main"}` | 开启一个本地舞台，换角色时关闭旧画面 |
+| `{"type":"start","pets":["main","other"]}` | 多角色同台，OBS 地址使用 `/live?pets=main,other` |
 | `{"type":"say","pet":"main","text":"Welcome!"}` | Queue the next line for speech, subtitles and animation after the current line completes |
 | `{"type":"interrupt"}` | 取消合成，立即停音、清字幕，回到待机 |
 | `{"type":"transition","text":"观众提问"}` | 打断并转场，可选公开标题 |
@@ -86,7 +87,7 @@
 
 The public playback screen subscribes to `/live/events?pet=main&playback=1`, uses the existing character animations, and acknowledges completion of each `/live/audio` clip. On disconnection it clears the current playback and reconnects in the idle state. Keep `/overlay`, which displays ordinary desktop broadcasts and work information, for private use.
 
-Direct user replies in the Bothouse-managed desktop pet enter the per-pet reply queue through the existing private chat broadcast route. The helper receives each reply on its authenticated playback stream, displays its full text and configured preview, and acknowledges completion after speech or the text-only display interval. Starting voice input interrupts waiting and active private replies. See the [shared queue API](../../docs/platforms/livestream.md#reply-playback-queue-api).
+Direct user replies in the Bothouse-managed desktop pet enter the shared reply FIFO through the existing private chat broadcast route. Each enqueue event carries the target pet. The helper receives each reply on its authenticated playback stream, displays its full text and configured preview, and acknowledges completion after speech or the text-only display interval. Starting voice input interrupts waiting and active private replies for that pet. See the [shared queue API](../../docs/platforms/livestream.md#reply-playback-queue-api).
 
 ## OBS overlay
 

@@ -30,7 +30,8 @@ body.subtitles-off {
   grid-template-rows: minmax(0, 22%) minmax(0, 1fr);
 }
 
-#character {
+#character,
+.live-character {
   position: relative;
   width: 100%;
   min-height: 0;
@@ -80,7 +81,8 @@ video.is-front {
 }
 
 #bubble-text,
-#subtitle-text {
+#subtitle-text,
+.live-subtitle-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   overflow: hidden;
@@ -92,7 +94,8 @@ video.is-front {
   -webkit-line-clamp: 2;
 }
 
-#subtitle {
+#subtitle,
+.live-subtitle {
   min-width: min(18rem, 100%);
   padding: var(--subtitle-padding) 16px;
   background: rgb(10 14 22 / 76%);
@@ -101,12 +104,54 @@ video.is-front {
   line-height: 1.25;
 }
 
-#subtitle-text {
+#subtitle-text,
+.live-subtitle-text {
   -webkit-line-clamp: var(--subtitle-lines);
 }
 
 .live-stage .message {
   transition: none;
+}
+
+.multi-live-stage {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: min(2vw, 24px);
+}
+
+.multi-live-stage #bubble {
+  display: none;
+}
+
+.live-actor {
+  display: grid;
+  flex: 1 1 0;
+  min-width: 0;
+  grid-template-rows: auto minmax(0, 1fr) var(--subtitle-height);
+  justify-items: center;
+}
+
+.multi-live-stage.subtitles-off .live-actor {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.live-actor-name {
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: rgb(10 14 22 / 76%);
+  color: #fff;
+  font-size: clamp(12px, 2.5vh, 20px);
+  overflow-wrap: anywhere;
+}
+
+.live-actor:has(.speaking) .live-actor-name {
+  background: #f8fafc;
+  color: #152238;
+}
+
+.multi-live-stage .live-character.speaking {
+  filter: drop-shadow(0 0 9px rgb(255 255 255 / 65%));
 }
 
 .live-unlock {
@@ -122,7 +167,7 @@ video.is-front {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  #character.speaking {
+  .live-character.speaking {
     animation: live-bob 550ms ease-in-out infinite alternate;
   }
 }

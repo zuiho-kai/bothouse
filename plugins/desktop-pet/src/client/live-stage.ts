@@ -3,7 +3,7 @@ import { pick, pickSlot } from '../shared/pickers.ts';
 import { createOwnAnimation, type OwnAnimation } from './pet/animation/animation.ts';
 
 export function mountLiveStage(
-  pet: string,
+  pets: string[],
   api: string,
   videoA: HTMLVideoElement,
   videoB: HTMLVideoElement,
@@ -12,7 +12,56 @@ export function mountLiveStage(
 ): void {
   document.title = 'Bothouse Live';
   document.body.classList.add('live-stage');
-  const character = document.querySelector<HTMLElement>('#character')!;
+  if (pets.length === 1) {
+    mountLiveActor(pets[0]!, api, videoA, videoB, subtitle, subtitleText);
+    return;
+  }
+  document.body.classList.add('multi-live-stage');
+  const character = videoA.parentElement!;
+  let clearPrevious: (() => void) | undefined;
+  const selectSpeaker = (clear: () => void) => {
+    clearPrevious?.();
+    clearPrevious = clear;
+  };
+  for (const [index, id] of pets.entries()) {
+    const panel = document.createElement('section');
+    panel.className = 'live-actor';
+    const name = document.createElement('span');
+    name.className = 'live-actor-name';
+    name.textContent = id;
+    const avatar = index === 0 ? character : document.createElement('div');
+    const front = index === 0 ? videoA : document.createElement('video');
+    const back = index === 0 ? videoB : document.createElement('video');
+    const caption = index === 0 ? subtitle : document.createElement('div');
+    const words = index === 0 ? subtitleText : document.createElement('div');
+    for (const video of [front, back]) {
+      video.muted = true;
+      video.playsInline = true;
+    }
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.append(front, back);
+    caption.classList.add('live-subtitle', 'message');
+    caption.hidden = subtitle.hidden;
+    caption.setAttribute('role', 'status');
+    words.classList.add('live-subtitle-text');
+    caption.append(words);
+    panel.append(name, avatar, caption);
+    document.body.append(panel);
+    mountLiveActor(id, api, front, back, caption, words, selectSpeaker);
+  }
+}
+
+function mountLiveActor(
+  pet: string,
+  api: string,
+  videoA: HTMLVideoElement,
+  videoB: HTMLVideoElement,
+  subtitle: HTMLElement,
+  subtitleText: HTMLElement,
+  selectSpeaker?: (clear: () => void) => void,
+): void {
+  const character = videoA.parentElement!;
+  character.classList.add('live-character');
   const unlock = document.createElement('button');
   unlock.className = 'live-unlock';
   unlock.textContent = '点击播放声音';
@@ -97,6 +146,12 @@ export function mountLiveStage(
   }
 
   function say(cue: Extract<LiveEvent, { type: 'say' }>): void {
+    selectSpeaker?.(() => {
+      if (speech) {
+        interrupt();
+        animate('idle');
+      }
+    });
     const audio = new Audio(cue.audio);
     speech = audio;
     audio.hidden = true;

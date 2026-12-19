@@ -13,7 +13,7 @@ async function fixture(t: TestContext, synthesize?: (text: string, signal: Abort
   const actor = { id: 'main', assetRoot: '', animations: {} } as LiveActor;
   const security = createRequestSecurity();
   const route = createReplyPlaybackRoutes(
-    () => actor,
+    (id) => (id === 'main' || id === 'other' ? { ...actor, id } : undefined),
     createReplyPlaybackQueue(async (text, signal) => {
       generated.push(text);
       return synthesize ? synthesize(text, signal) : Buffer.from(text);
@@ -282,22 +282,74 @@ test('public stage stop clears only public replies while the user continues play
   await f.post('/replies/played', { ack: next.ack, played: true });
 });
 
-test('different pets play user replies independently', { timeout: 5000 }, async (t) => {
+test('different pet consumers share one FIFO across private and public producers', { timeout: 5000 }, async (t) => {
   const f = await fixture(t);
   const first = await f.connect(true, 'desktop', 'main');
-  const second = await f.connect(true, 'desktop', 'other');
+  const second = await f.connect(true, 'live', 'other');
   await first.next();
   await second.next();
+  await f.post('/live/cue', { type: 'start', pet: 'other' });
+  assert.equal((await second.next()).type, 'start');
   await f.post('/replies/queue', { pet: 'main', text: 'first pet' });
-  await f.post('/replies/queue', { pet: 'other', text: 'other pet' });
   const a = await first.next();
-  const b = await second.next();
+  await f.post('/live/cue', { type: 'say', pet: 'other', text: 'other pet' });
+  await f.post('/replies/queue', { pet: 'main', text: 'first pet again' });
   assert.equal(a.type, 'say');
-  assert.equal(b.type, 'say');
   assert.equal(a.text, 'first pet');
-  assert.equal(b.text, 'other pet');
+  assert.deepEqual(f.generated, [], 'the other pet must wait for the current consumer');
   await f.post('/replies/played', { ack: a.ack, played: true });
-  await f.post('/replies/played', { ack: b.ack, played: true });
+  const b = await second.next();
+  assert.equal(b.type, 'say');
+  assert.equal(b.text, 'other pet');
+  assert.equal(b.pet, 'other');
+  await f.acknowledge(b);
+  const c = await first.next();
+  assert.equal(c.type, 'say');
+  assert.equal(c.text, 'first pet again');
+  assert.equal(c.pet, 'main');
+  await f.post('/replies/played', { ack: c.ack, played: true });
+});
+
+test('two public actors share the stage and play targeted cues in enqueue order', { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  const a = await f.connect(true, 'live', 'main');
+  const b = await f.connect(true, 'live', 'other');
+  assert.equal((await a.next()).type, 'stop');
+  assert.equal((await b.next()).type, 'stop');
+  const started = await f.post('/live/cue', { type: 'start', pets: ['main', 'other'] });
+  assert.equal(started.body.receivers, 2);
+  const initialA = await a.next();
+  const initialB = await b.next();
+  assert.equal(initialA.type, 'start');
+  assert.equal(initialB.type, 'start');
+  assert.equal(initialA.actor.id, 'main');
+  assert.equal(initialB.actor.id, 'other');
+  assert.equal((await f.post('/live/cue', { type: 'start', pets: ['main', 'missing'] })).status, 404);
+
+  await f.post('/live/cue', { type: 'say', pet: 'main', text: 'first' });
+  const first = await a.next();
+  assert.equal(first.type, 'say');
+  await f.post('/live/cue', { type: 'say', pet: 'other', text: 'second' });
+  await f.post('/live/cue', { type: 'say', pet: 'main', text: 'third' });
+  assert.deepEqual(f.generated, ['first']);
+  assert.equal(first.pet, 'main');
+  await f.acknowledge(first);
+  const second = await b.next();
+  assert.equal(second.type, 'say');
+  assert.equal(second.pet, 'other');
+  assert.equal(second.text, 'second');
+  await f.acknowledge(second, false);
+  const third = await a.next();
+  assert.equal(third.type, 'say');
+  assert.equal(third.pet, 'main');
+  assert.equal(third.text, 'third');
+  await f.acknowledge(third);
+  assert.deepEqual(f.generated, ['first', 'second', 'third']);
+
+  await f.cue('stop');
+  assert.equal((await a.next()).type, 'stop');
+  assert.equal((await b.next()).type, 'stop');
+  assert.equal((await f.post('/live/cue', { type: 'say', pet: 'other', text: 'off air' })).status, 409);
 });
 
 test(

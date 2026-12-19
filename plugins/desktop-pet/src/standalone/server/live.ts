@@ -12,7 +12,7 @@ export function createReplyPlaybackRoutes(
   resolveActor: StandaloneServerOptions['liveActor'],
   queue = createReplyPlaybackQueue(liveVoice),
 ) {
-  let actor: LiveActor | undefined;
+  let actors = new Map<string, LiveActor>();
 
   return async (req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -24,6 +24,7 @@ export function createReplyPlaybackRoutes(
       const pet = url.searchParams.get('pet') || 'main';
       if (!isValidPetId(pet)) return fail(400, 'invalid-pet');
       const playback = url.searchParams.get('playback') === '1';
+      const actor = actors.get(pet);
       const initial = desktop
         ? { type: 'ready' as const, pet }
         : actor?.id === pet
@@ -57,10 +58,10 @@ export function createReplyPlaybackRoutes(
       if (!queue.acknowledge(destination, ack, played)) return fail(409, 'expired-playback-receipt');
       return sendJson(res, 200, { ok: true });
     }
-    const { type, pet = 'main', text = '' } = input as Record<string, unknown>;
+    const { type, pet = 'main', pets, text = '' } = input as Record<string, unknown>;
     if (typeof pet !== 'string' || !isValidPetId(pet)) return fail(400, 'invalid-pet');
     const submit = (line: string) => {
-      const receipt = queue.enqueue(pet, destination, line);
+      const receipt = queue.enqueue({ pet, destination, text: line });
       if (!receipt.ok) return fail(receipt.error === 'reply-queue-full' ? 429 : 409, receipt.error);
       sendJson(res, 200, { ...receipt, type: 'say', pet });
     };
@@ -75,25 +76,37 @@ export function createReplyPlaybackRoutes(
       return submit(line);
     }
     if (typeof text !== 'string' || text.length > 240) return fail(400, 'invalid-text');
-    const publish = (event: LiveEvent) => {
-      const receivers = queue.broadcast(pet, 'live', event);
+    const publish = (event: LiveEvent, actorIds: Iterable<string>) => {
+      let receivers = 0;
+      for (const id of actorIds) receivers += queue.broadcast(id, 'live', event);
       sendJson(res, 200, { ok: true, type, pet, receivers });
     };
     if (type === 'start') {
-      const selected = resolveActor?.(pet);
-      if (!selected) return fail(404, 'unknown-pet');
-      if (actor) {
-        queue.cut(actor.id, 'live', 'stage-started');
-        if (actor.id !== pet) queue.broadcast(actor.id, 'live', { type: 'stop' });
+      const ids = pets === undefined ? [pet] : pets;
+      if (!Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== 'string' || !isValidPetId(id))) {
+        return fail(400, 'invalid-pets');
       }
-      actor = selected;
-      return publish({ type, actor });
+      const selected = new Map<string, LiveActor>();
+      for (const id of ids) {
+        const actor = resolveActor?.(id);
+        if (!actor) return fail(404, 'unknown-pet');
+        selected.set(id, actor);
+      }
+      if (actors.size) queue.cut(undefined, 'live', 'stage-started');
+      for (const id of actors.keys()) {
+        if (!selected.has(id)) queue.broadcast(id, 'live', { type: 'stop' });
+      }
+      actors = selected;
+      let receivers = 0;
+      for (const actor of actors.values()) receivers += queue.broadcast(actor.id, 'live', { type, actor });
+      return sendJson(res, 200, { ok: true, type, pet, receivers });
     }
-    if (actor?.id !== pet) return fail(409, 'off-air');
+    if (!actors.has(pet)) return fail(409, 'off-air');
     if (type === 'stop' || type === 'interrupt' || type === 'transition') {
-      queue.cut(pet, 'live', type);
-      if (type === 'stop') actor = undefined;
-      return publish(type === 'transition' ? { type, text: text.trim() } : { type });
+      queue.cut(undefined, 'live', type);
+      const actorIds = actors.keys();
+      if (type === 'stop') actors = new Map();
+      return publish(type === 'transition' ? { type, text: text.trim() } : { type }, actorIds);
     }
     if (type !== 'say' || !text.trim()) return fail(400, 'invalid-cue');
     submit(text.trim());

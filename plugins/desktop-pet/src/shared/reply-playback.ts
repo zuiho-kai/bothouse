@@ -11,6 +11,12 @@ export interface DesktopReplyPresentation {
 }
 
 export type DesktopReplyInput = { text: string } & DesktopReplyPresentation;
+export interface ReplyPlaybackInput {
+  pet: string;
+  destination: ReplyDestination;
+  text: string;
+  presentation?: DesktopReplyPresentation;
+}
 export type DesktopReplyEnqueue = (
   pet: string,
   reply: DesktopReplyInput,
@@ -19,6 +25,7 @@ export type DesktopReplyEnqueue = (
 export interface ReplyPlaybackCue {
   type: 'say';
   id: string;
+  pet: string;
   text: string;
   ack: string;
   audio?: string;

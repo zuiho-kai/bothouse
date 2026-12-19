@@ -2,18 +2,22 @@ package livestream
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 )
 
 // Options controls admission, queuing, and reconnects for a livestream room.
 type Options struct {
-	Model     LocalModel
-	Broadcast Broadcast
-	Queue     Config
-	AllowAll  bool
-	Viewers   map[string]struct{}
-	Reconnect bool
+	Model      LocalModel
+	Broadcast  Broadcast
+	Queue      Config
+	AllowAll   bool
+	Viewers    map[string]struct{}
+	Reconnect  bool
+	PublicPets []string
 }
 
 // ParseOptions reads the settings shared by livestream platforms. The caller
@@ -24,6 +28,24 @@ func ParseOptions(platform string, opts map[string]any, validViewer func(string)
 	}
 	o.Model.Name, _ = opts["public_model"].(string)
 	o.Model.Topic, _ = opts["public_topic"].(string)
+	if raw, exists := opts["public_pets"]; exists {
+		value, ok := raw.(string)
+		if !ok {
+			return Options{}, fmt.Errorf("%s: public_pets must be comma-separated pet IDs", platform)
+		}
+		for _, id := range strings.Split(value, ",") {
+			id = strings.TrimSpace(id)
+			if id == "" || id == "." || id == ".." || len(utf16.Encode([]rune(id))) > 64 ||
+				strings.ContainsAny(id, "@/\\:") || strings.IndexFunc(id, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsControl(r)
+			}) >= 0 {
+				return Options{}, fmt.Errorf("%s: public_pets must be comma-separated pet IDs without spaces", platform)
+			}
+			if !slices.Contains(o.PublicPets, id) {
+				o.PublicPets = append(o.PublicPets, id)
+			}
+		}
+	}
 	switch port := opts["public_model_port"].(type) {
 	case int:
 		o.Model.Port = port

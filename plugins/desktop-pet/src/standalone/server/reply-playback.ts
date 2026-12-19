@@ -3,9 +3,9 @@ import type { ServerResponse } from 'node:http';
 import type { LiveEvent } from '../../shared/live.ts';
 import type {
   DesktopReplyEvent,
-  DesktopReplyPresentation,
   ReplyDestination,
   ReplyPlaybackCue,
+  ReplyPlaybackInput,
   ReplyPlaybackStatus,
 } from '../../shared/reply-playback.ts';
 
@@ -13,13 +13,9 @@ const MAX_PENDING_REPLIES = 10;
 const MAX_REPLY_AGE_MS = 60000;
 const PLAYBACK_TIMEOUT_MS = 120000;
 
-interface Reply {
+interface Reply extends ReplyPlaybackInput {
   id: string;
-  pet: string;
-  destination: ReplyDestination;
-  text: string;
   queuedAt: number;
-  presentation?: DesktopReplyPresentation;
 }
 
 interface ActiveReply extends Reply {
@@ -29,11 +25,6 @@ interface ActiveReply extends Reply {
   played: boolean;
   delivered: boolean;
   timeout?: NodeJS.Timeout;
-}
-
-interface PetQueue {
-  pending: Reply[];
-  active?: ActiveReply;
 }
 
 interface Output {
@@ -55,10 +46,11 @@ function writeEvent(output: ServerResponse, event: OutputEvent): void {
   output.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
-/** Each pet shares one playback slot across its public and private reply destinations. */
+/** One FIFO serves every pet and destination; the head selects its playback consumer. */
 export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: AbortSignal) => Promise<Buffer>) {
   const outputs = new Map<ServerResponse, Output>();
-  const pets = new Map<string, PetQueue>();
+  let pending: Reply[] = [];
+  let active: ActiveReply | undefined;
 
   function players(pet: string, destination: ReplyDestination): ServerResponse[] {
     return Array.from(outputs)
@@ -82,46 +74,42 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     }
   }
 
-  function cut(pet: string, destination: ReplyDestination, reason: string): void {
-    const queue = pets.get(pet);
-    if (!queue) return;
-    const canceled = queue.pending.filter((reply) => reply.destination === destination);
-    queue.pending = queue.pending.filter((reply) => reply.destination !== destination);
-    if (queue.active?.destination === destination) {
-      queue.active.controller.abort();
-      clearTimeout(queue.active.timeout);
-      canceled.unshift(queue.active);
-      queue.active = undefined;
+  function cut(pet: string | undefined, destination: ReplyDestination, reason: string): void {
+    const matches = (reply: Reply) => (pet === undefined || reply.pet === pet) && reply.destination === destination;
+    const canceled = pending.filter(matches);
+    pending = pending.filter((reply) => !matches(reply));
+    if (active && matches(active)) {
+      active.controller.abort();
+      clearTimeout(active.timeout);
+      canceled.unshift(active);
+      active = undefined;
     }
     for (const reply of canceled) report(reply, 'interrupted', reason);
-    void advance(pet, queue);
+    void advance();
   }
 
-  function finish(queue: PetQueue, reply: ActiveReply, reason?: string): void {
-    if (queue.active !== reply) return;
+  function finish(reply: ActiveReply, reason?: string): void {
+    if (active !== reply) return;
     clearTimeout(reply.timeout);
-    queue.active = undefined;
+    active = undefined;
     report(reply, reply.played ? 'played' : 'failed', reply.played ? undefined : reason);
-    void advance(reply.pet, queue);
+    void advance();
   }
 
-  function expirePending(queue: PetQueue): void {
-    while (queue.pending.length && Date.now() - queue.pending[0]!.queuedAt >= MAX_REPLY_AGE_MS) {
-      report(queue.pending.shift()!, 'expired', 'queue-timeout');
+  function expirePending(): void {
+    while (pending.length && Date.now() - pending[0]!.queuedAt >= MAX_REPLY_AGE_MS) {
+      report(pending.shift()!, 'expired', 'queue-timeout');
     }
   }
 
-  async function advance(pet: string, queue: PetQueue): Promise<void> {
-    if (queue.active) return;
-    expirePending(queue);
-    while (queue.pending.length && !players(pet, queue.pending[0]!.destination).length) {
-      report(queue.pending.shift()!, 'interrupted', 'no-output');
+  async function advance(): Promise<void> {
+    if (active) return;
+    expirePending();
+    while (pending.length && !players(pending[0]!.pet, pending[0]!.destination).length) {
+      report(pending.shift()!, 'interrupted', 'no-output');
     }
-    const reply = queue.pending.shift();
-    if (!reply) {
-      pets.delete(pet);
-      return;
-    }
+    const reply = pending.shift();
+    if (!reply) return;
     const current: ActiveReply = {
       ...reply,
       controller: new AbortController(),
@@ -129,48 +117,38 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
       played: false,
       delivered: false,
     };
-    queue.active = current;
+    active = current;
     try {
       if (current.destination === 'live') current.wav = await synthesizeLive(current.text, current.controller.signal);
-      if (queue.active !== current) return;
+      if (active !== current) return;
       current.delivered = true;
-      for (const output of players(pet, current.destination)) {
+      for (const output of players(current.pet, current.destination)) {
         const ack = randomUUID();
         current.awaiting.set(ack, output);
-        const cue: ReplyPlaybackCue = { type: 'say', id: current.id, text: current.text, ack };
+        const cue: ReplyPlaybackCue = { type: 'say', id: current.id, pet: current.pet, text: current.text, ack };
         if (current.wav) cue.audio = `/live/audio?id=${current.id}`;
         if (current.destination === 'desktop' && current.presentation) cue.presentation = current.presentation;
         writeEvent(output, cue);
       }
-      if (!current.awaiting.size) return finish(queue, current, 'no-output');
+      if (!current.awaiting.size) return finish(current, 'no-output');
       current.timeout = setTimeout(() => {
         for (const output of current.awaiting.values()) output.destroy();
-        finish(queue, current, 'playback-timeout');
+        finish(current, 'playback-timeout');
       }, PLAYBACK_TIMEOUT_MS);
       current.timeout.unref();
     } catch {
-      finish(queue, current, 'local-voice-unavailable');
+      finish(current, 'local-voice-unavailable');
     }
   }
 
-  function enqueue(
-    pet: string,
-    destination: ReplyDestination,
-    text: string,
-    presentation?: DesktopReplyPresentation,
-  ): EnqueueReceipt {
-    const receivers = players(pet, destination).length;
+  function enqueue(input: ReplyPlaybackInput): EnqueueReceipt {
+    const receivers = players(input.pet, input.destination).length;
     if (!receivers) return { ok: false, error: 'no-output' };
-    let queue = pets.get(pet);
-    if (!queue) {
-      queue = { pending: [] };
-      pets.set(pet, queue);
-    }
-    expirePending(queue);
-    if (queue.pending.length >= MAX_PENDING_REPLIES) return { ok: false, error: 'reply-queue-full' };
-    const reply = { id: randomUUID(), pet, destination, text, queuedAt: Date.now(), presentation };
-    queue.pending.push(reply);
-    void advance(pet, queue);
+    expirePending();
+    if (pending.length >= MAX_PENDING_REPLIES) return { ok: false, error: 'reply-queue-full' };
+    const reply = { ...input, id: randomUUID(), queuedAt: Date.now() };
+    pending.push(reply);
+    void advance();
     return { ok: true, id: reply.id, receivers, status: 'queued' };
   }
 
@@ -198,35 +176,25 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
       if (!target.playback) return;
       const { pet, destination } = target;
       if (!players(pet, destination).length) return cut(pet, destination, 'no-output');
-      const queue = pets.get(pet);
-      const active = queue?.active;
-      if (!queue || !active?.delivered || active.destination !== destination) return;
+      if (!active?.delivered || active.pet !== pet || active.destination !== destination) return;
       for (const [ack, output] of active.awaiting) {
         if (output === res) active.awaiting.delete(ack);
       }
-      if (!active.awaiting.size) finish(queue, active, 'output-disconnected');
+      if (!active.awaiting.size) finish(active, 'output-disconnected');
     });
     writeEvent(res, initial);
     return true;
   }
 
   function acknowledge(destination: ReplyDestination, ack: string, played: boolean): boolean {
-    for (const queue of pets.values()) {
-      const active = queue.active;
-      if (active?.destination !== destination || !active.awaiting.delete(ack)) continue;
-      active.played ||= played;
-      if (!active.awaiting.size) finish(queue, active, 'playback-failed');
-      return true;
-    }
-    return false;
+    if (active?.destination !== destination || !active.awaiting.delete(ack)) return false;
+    active.played ||= played;
+    if (!active.awaiting.size) finish(active, 'playback-failed');
+    return true;
   }
 
   function liveAudio(id: string | null): Buffer | undefined {
-    for (const queue of pets.values()) {
-      const active = queue.active;
-      if (active?.destination === 'live' && active.id === id) return active.wav;
-    }
-    return undefined;
+    return active?.destination === 'live' && active.id === id ? active.wav : undefined;
   }
 
   return { enqueue, cut, broadcast, connect, acknowledge, liveAudio };

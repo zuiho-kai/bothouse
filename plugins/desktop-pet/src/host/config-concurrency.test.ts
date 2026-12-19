@@ -74,7 +74,8 @@ before(async () => {
   context = createStandaloneContext({
     port: 0,
     logger,
-    queueDesktopReply: (id, { text, ...presentation }) => replyPlayback.enqueue(id, 'desktop', text, presentation),
+    queueDesktopReply: (pet, { text, ...presentation }) =>
+      replyPlayback.enqueue({ pet, destination: 'desktop', text, presentation }),
   });
   const { apply } = await import(pathToFileURL(entry).href);
   apply(context.ctx);

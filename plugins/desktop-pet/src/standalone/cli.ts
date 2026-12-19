@@ -56,7 +56,8 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     routes,
     ai,
     authenticatedUrl: security.authenticatedUrl,
-    queueDesktopReply: (pet, { text, ...presentation }) => replyPlayback.enqueue(pet, 'desktop', text, presentation),
+    queueDesktopReply: (pet, { text, ...presentation }) =>
+      replyPlayback.enqueue({ pet, destination: 'desktop', text, presentation }),
     // 托盘退出与 POST /shutdown 走同一条收尾路径。
     shutdown: (reason) => forwardShutdown(reason),
   });

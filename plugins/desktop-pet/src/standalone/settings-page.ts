@@ -67,18 +67,22 @@ export const settingsScript = [
 const liveControls = document.getElementById('live-controls');
 if (liveControls) {
   const actor = document.getElementById('live-pet');
+  const stagePets = document.getElementById('live-pets');
   const preview = document.getElementById('live-preview');
   const line = document.getElementById('live-line');
   const status = document.getElementById('live-status');
   const english = document.documentElement.lang === 'en';
   let revision = 0;
-  actor.oninput = () => {
-    preview.href = '/live?pet=' + encodeURIComponent(actor.value.trim() || 'main');
+  const selectedPets = () => stagePets.value.split(',').map((id) => id.trim()).filter(Boolean);
+  actor.oninput = stagePets.oninput = () => {
+    const pets = selectedPets();
+    preview.href = pets.length ? '/live?pets=' + encodeURIComponent(pets.join(',')) : '/live?pet=' + encodeURIComponent(actor.value.trim() || 'main');
   };
   liveControls.querySelectorAll('[data-cue]').forEach((button) => {
     button.onclick = async () => {
       const type = button.dataset.cue;
-      const pet = actor.value.trim() || 'main';
+      const pets = selectedPets();
+      const pet = (type === 'say' ? actor.value.trim() : pets[0] || actor.value.trim()) || 'main';
       const text = type === 'say' || type === 'transition' ? line.value.trim() : '';
       const current = ++revision;
       status.textContent = '…';
@@ -86,7 +90,7 @@ if (liveControls) {
         const result = await fetch('/live/cue', {
           method: 'POST', credentials: 'same-origin',
           headers: { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ type, pet, text }),
+          body: JSON.stringify({ type, pet, text, ...(type === 'start' && pets.length ? { pets } : {}) }),
         });
         const data = await result.json();
         if (current !== revision) return;
