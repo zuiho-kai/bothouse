@@ -626,7 +626,8 @@ type interactiveState struct {
 	// Guarded by mu.
 	turnOutcome turnOutcome
 	// Owned by the session's foreground turn, including its synchronous retries.
-	nextRun *NextRequest
+	nextRun    *NextRequest
+	nextCaller *Message // return receipt failures to the scheduler that owns this run
 	// failedCard: the progress card the running turn closed as failed; a break the supervisor
 	// resumes flips it once the work is done (turn_break_cards.go). Cleared when the next turn
 	// starts. Guarded by mu.

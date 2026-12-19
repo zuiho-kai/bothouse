@@ -187,3 +187,42 @@ func TestNextNativeTimerReservationHandover(t *testing.T) {
 		t.Fatalf("completed timer reopened: ok=%v err=%v", ok, err)
 	}
 }
+
+type rejectNativeFinish struct{ NextRuntime }
+
+func (q rejectNativeFinish) Call(req NextRequest) (NextReply, error) {
+	if req.Op == "finish" {
+		return NextReply{}, errNextUnavailable
+	}
+	return q.NextRuntime.Call(req)
+}
+
+func TestNextNativeCompletionUnconfirmed(t *testing.T) {
+	p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+	as := newCapModeSession("done", "done")
+	e := NewEngine("role", &resultAgent{session: as}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	e.next = rejectNativeFinish{nativeTestQueue(t)}
+	timer := &TimerJob{ID: "timer", SessionKey: "test:room", CreatedAt: time.Now(), Prompt: "timer job", Mute: true}
+	cron := &CronJob{ID: "cron", SessionKey: timer.SessionKey, scheduledAt: time.Now(), Prompt: "cron job", Mute: true}
+	calls := 0
+	for _, run := range []func() error{
+		func() error { return nextShell(e, "test", "occurrence", func() error { calls++; return nil }) },
+		func() error { return e.ExecuteTimerJob(timer) },
+		func() error { return e.ExecuteCronJob(cron) },
+	} {
+		if err := run(); !errors.Is(err, errNextUnavailable) || !strings.Contains(err.Error(), "unconfirmed") {
+			t.Fatalf("missing receipt reported as %v", err)
+		}
+		if err := run(); !errors.Is(err, errScheduledDuplicate) {
+			t.Fatalf("replayed unconfirmed run: %v", err)
+		}
+	}
+	if calls != 1 || as.sends() != 2 {
+		t.Fatalf("shell=%d model=%d", calls, as.sends())
+	}
+	reply, err := e.next.Call(NextRequest{Op: "list", Project: e.name})
+	if err != nil || strings.Count(string(reply.Rows), `"status":"running"`) != 3 {
+		t.Fatalf("unexpected receipt: %s (%v)", reply.Rows, err)
+	}
+}

@@ -117,33 +117,47 @@ func nextRetryMessage(msg Message, run *NextRequest) Message {
 	if run != nil {
 		msg.nextTicket = nil
 		msg.nextStarted = nil
+		msg.nextRunning = nil
 		msg.nextEvent = "retry:" + run.ID
 	}
 	return msg
 }
 
-func finishNativeRun(e *Engine, run *NextRequest) {
-	if _, err := e.next.Call(*run); err != nil {
-		slog.Warn("next: degraded, native completion not recorded")
+func finishNativeRun(e *Engine, run *NextRequest) error {
+	reply, err := e.next.Call(*run)
+	if err == nil && !reply.OK {
+		err = errNextUnavailable
 	}
+	if err != nil {
+		slog.Warn("next: native completion unconfirmed")
+		return fmt.Errorf("Next completion unconfirmed, do not repeat this run: %w", err)
+	}
+	return nil
 }
 
 func startNextTurn(e *Engine, state *interactiveState, msg *Message) bool {
 	if msg == nil {
 		msg = &Message{}
 	}
+	// A timer that failed to inject into a live turn keeps its original
+	// approval while it waits for the session. A fresh retry needs its own.
+	run := msg.nextRunning
+	msg.nextRunning = nil
 	var req NextRequest
-	if ticket := msg.nextTicket; ticket != nil && !msg.freshRetried {
-		req = *ticket
-		req.Op = "start"
-	} else {
-		state.mu.Lock()
-		agent, platform := state.agent, state.platform
-		state.mu.Unlock()
-		req = nextTurnRequest(e, msg, platform, agent)
+	var err error
+	if run == nil || msg.freshRetried {
+		if ticket := msg.nextTicket; ticket != nil && !msg.freshRetried {
+			req = *ticket
+			req.Op = "start"
+		} else {
+			state.mu.Lock()
+			agent, platform := state.agent, state.platform
+			state.mu.Unlock()
+			req = nextTurnRequest(e, msg, platform, agent)
+		}
+		run, err = openNativeRun(e, req)
 	}
 	msg.nextTicket = nil
-	run, err := openNativeRun(e, req)
 	msg.nextErr = err
 	if err != nil {
 		if errors.Is(err, errScheduledDuplicate) || errors.Is(err, errScheduledCompleted) {
@@ -154,7 +168,7 @@ func startNextTurn(e *Engine, state *interactiveState, msg *Message) bool {
 		}
 		return false
 	}
-	state.nextRun = run
+	state.nextRun, state.nextCaller = run, msg
 	// /stop can arrive while Next commits the claim. A graceful CancelTurn
 	// leaves the agent process alive, so checking the process alone misses it.
 	state.mu.Lock()
@@ -181,7 +195,8 @@ func finishNextTurn(e *Engine, state *interactiveState, event *Event) {
 	if run == nil {
 		return
 	}
-	state.nextRun = nil
+	caller := state.nextCaller
+	state.nextRun, state.nextCaller = nil, nil
 	out := state.endedOutcome()
 	run.Reason = out.Reason
 	run.Status = "failed"
@@ -208,7 +223,9 @@ func finishNextTurn(e *Engine, state *interactiveState, event *Event) {
 		}
 	}
 	run.Usage = nextUsage(event)
-	finishNativeRun(e, run)
+	if err := finishNativeRun(e, run); err != nil && caller != nil {
+		caller.nextErr = err
+	}
 }
 
 func nextUsage(event *Event) map[string]int {
@@ -237,6 +254,8 @@ func nextShell(e *Engine, platform, event string, execute func() error) error {
 		run.Status = "failed"
 		run.Reason = "shell_failed"
 	}
-	finishNativeRun(e, run)
+	if finishErr := finishNativeRun(e, run); finishErr != nil {
+		return errors.Join(err, finishErr)
+	}
 	return err
 }
