@@ -282,3 +282,23 @@ test('native run registration records both transitions once and preserves the ex
   assert.equal(job.source,'')
   assert.equal(job.result,null)
 })
+
+test('a completion without an open receipt can close only the corresponding live native event', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const open = {op:'open',project,agent,platform:'chat',kind:'cron',event:'once'}
+  const finish = {...open,op:'finish',status:'done',revision:1,usage:{input:7,output:2}}
+  call(finish)
+  assert.equal(call({op:'ping'}).stats.total,0)
+  const run = call(open)
+  for (const change of [{event:'other'},{platform:'other'},{project:'other'},{agent:'other'},{kind:'chat'},{revision:2}])
+    call({...finish,...change})
+  assert.equal(call({op:'ping'}).stats.running,1)
+  call(finish)
+  call({...finish,status:'cancelled'})
+  assert.equal(call(open).run,false)
+  const {rows:[row]} = call({op:'list',project})
+  assert.equal(row.id,run.id)
+  assert.equal(row.status,'done')
+  assert.deepEqual(row.usage,finish.usage)
+})

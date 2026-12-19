@@ -130,9 +130,17 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       const limit = Number.isSafeInteger(request.limit) && request.limit > 0 ? Math.min(request.limit,80) : 40
       return {ok:true,stats:counts.get({project}),rows:recent.all({project,limit}).map(j=>row(queue.get(project,j.id)))}
     }
-    if (op === 'open') {
+    if (op === 'open' || (op === 'finish' && id === undefined && revision === 1)) {
       if (!titles.has(kind) || ![agent,event].every(present)) return {ok:false}
       const key = digest(project,platform,event).slice(0,32)
+      if (op === 'finish') {
+        // A missing open acknowledgement is ambiguous. Resolve only the new
+        // native event and keep the normal revision and finish checks below.
+        const existing = queue.get(project,key)
+        if (existing?.device !== 'native' || existing.kind !== kind || existing.model !== agent ||
+            existing.status !== 'running') return skipped
+        return dispatch({...request,id:key})
+      }
       queue.enqueueNative(project,key,kind,titles.get(kind),agent)
       return {ok:true,id:key,revision:1,run:queue.claimVersion(project,key,1)}
     }
