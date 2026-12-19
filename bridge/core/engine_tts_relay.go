@@ -364,6 +364,9 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			// posts them to the group (#693).
 			case EventResult:
 				if order, ok := ctx.Value(nativeOrderKey{}).(*nativeOrder); ok {
+					if compacted, _ := event.Metadata[MetaContextCompacted].(bool); compacted && !event.Done {
+						continue
+					}
 					order.usage = nextUsage(&event)
 					failed, _ := event.Metadata[MetaResultIsError].(bool)
 					if _, exhausted := QuotaExhaustedReset(event); exhausted || failed || event.Error != nil {
@@ -432,6 +435,9 @@ func relayResultText(ctx context.Context, event Event, textParts []string) strin
 	// Native orders store the final answer. An explicit empty reply means
 	// there was no answer, even if chat received progress messages.
 	if _, native := ctx.Value(nativeOrderKey{}).(*nativeOrder); native {
+		if blocked, _ := event.Metadata[MetaStopBlockedReply].(bool); blocked || event.Content != "" {
+			return event.Content // never restore a withheld draft
+		}
 		if last, ok := event.Metadata[MetaLastReply].(string); ok {
 			return last
 		}

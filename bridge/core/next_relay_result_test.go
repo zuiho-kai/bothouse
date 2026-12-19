@@ -21,6 +21,7 @@ func TestNextRelayLastReply(t *testing.T) {
 		{"final only", true, "33,264", Event{Metadata: map[string]any{MetaLastReply: "33,264"}}, "33,264"},
 		{"no final", true, "", Event{Metadata: map[string]any{MetaLastReply: ""}}, "(empty response)"},
 		{"no metadata", true, "33,264", Event{}, "checking33,264"},
+		{"blocked without replacement", true, "", Event{Metadata: map[string]any{MetaStopBlockedReply: true}}, "(empty response)"},
 		{"terminal content", true, "", Event{Content: "33,264"}, "33,264"},
 		{"ordinary relay", false, "33,264", Event{Metadata: map[string]any{MetaLastReply: "33,264"}}, "checking33,264"},
 	} {
@@ -37,6 +38,9 @@ func TestNextRelayLastReply(t *testing.T) {
 				ctx = context.WithValue(ctx, nativeOrderKey{}, order)
 			}
 			s.events <- Event{Type: EventText, Content: "checking"}
+			if tc.name == "terminal content" {
+				s.events <- Event{Type: EventResult, Content: "compacting", Metadata: map[string]any{MetaContextCompacted: true}}
+			}
 			if tc.answer != "" {
 				s.events <- Event{Type: EventText, Content: tc.answer}
 			}
