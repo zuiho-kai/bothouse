@@ -195,3 +195,32 @@ func TestNextCronOneAnswerPerOccurrence(t *testing.T) {
 		t.Fatalf("delivered answers: %q", got)
 	}
 }
+
+func TestNextCronCardReenablesLegacyDefinition(t *testing.T) {
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := &CronJob{ID: "legacy", CronExpr: "@every 1h"}
+	cs := NewCronScheduler(store)
+	cs.UseNextClock(newTestNextClock(t))
+	defer cs.Stop()
+	if err := cs.AddJob(legacy); err == nil {
+		t.Fatal("new job without session key accepted")
+	}
+	if err := store.Add(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Start(); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{cronScheduler: cs}
+	e.executeCardAction("/cron", "enable legacy", "test:room")
+	if !store.Get(legacy.ID).Enabled || cs.NextRun(legacy.ID).IsZero() {
+		t.Fatal("card did not restore the existing schedule")
+	}
+	e.executeCardAction("/cron", "disable legacy", "test:room")
+	if store.Get(legacy.ID).Enabled || !cs.NextRun(legacy.ID).IsZero() {
+		t.Fatal("card did not disable the schedule")
+	}
+}

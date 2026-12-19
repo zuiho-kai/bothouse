@@ -672,7 +672,28 @@ func (cs *CronScheduler) RemoveJob(id string) bool {
 }
 
 func (cs *CronScheduler) EnableJob(id string) error {
-	return cs.UpdateJob(id, "enabled", true)
+	// Older definitions can predate today's required fields. Only the
+	// schedule needs to be valid when turning an existing job back on.
+	var job *CronJob
+	defer func() { cs.boardTouch(job) }()
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	job = cs.store.Get(id)
+	if job == nil {
+		return fmt.Errorf("job %q not found", id)
+	}
+	if err := checkCronSchedule(job); err != nil {
+		return err
+	}
+	job.Enabled = true
+	if err := cs.scheduleLocked(job); err != nil {
+		return err
+	}
+	if !cs.store.SetEnabled(id, true) {
+		cs.unscheduleLocked(id)
+		return fmt.Errorf("job %q not found", id)
+	}
+	return nil
 }
 
 func (cs *CronScheduler) DisableJob(id string) error {
