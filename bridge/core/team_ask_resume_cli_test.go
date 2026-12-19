@@ -137,6 +137,15 @@ func (f *askCUJ) wait(what string, ok func() bool) {
 	f.t.Fatalf("timed out waiting for %s", what)
 }
 
+// Let the synthetic model finish its last turns before the fixture closes
+// the runtime. Otherwise the bridge reports an interrupted turn on teardown.
+func (f *askCUJ) waitIdle() {
+	f.t.Helper()
+	f.wait("the worker's last turns to finish", func() bool {
+		return !watchSessionBusy(f.worker, "discord:ws1") && !watchSessionBusy(f.worker, "discord:ws2") && !watchSessionBusy(f.worker, "discord:chat1")
+	})
+}
+
 // working logs and returns where task #46 is and which workspaces have a turn running.
 func (f *askCUJ) working() (TeamTask, []string) {
 	f.t.Helper()
@@ -261,7 +270,8 @@ func askFixture(t *testing.T, bind workspaceCLIBinder) *askCUJ {
 	writeReviewBoard(t, lead, *item)
 
 	f := &askCUJ{t: t, lead: lead, worker: worker, agent: agent, guild: guild, member: wp, binary: binary, root: root, handoffs: map[string]string{}}
-	f.call("discord:chat1", lead.name, binary, "workspace", "claim", "--session-key", "discord:chat1", "--title", "修汇报", "--board", "46", "ws2")
+	// th claims as the working project, so a pause saves that project’s session.
+	f.call("discord:chat1", worker.name, binary, "workspace", "claim", "--session-key", "discord:chat1", "--title", "修汇报", "--board", "46", "ws2")
 	// The board row is bound after the claim, as th does (board.rebind): a park names the
 	// handoff made at or before that moment.
 	item.Where, item.Bound = notes, time.Now().UTC().Format(time.RFC3339Nano)
@@ -349,6 +359,7 @@ func checkAskInTurnCLI(t *testing.T, f *askCUJ) {
 		t.Fatal("want the same reservation running with a new process for the new CC_HANDOFF")
 	}
 	resumed.done("按 B 做完了")
+	f.waitIdle()
 	if f.worker.next != nil {
 		f.wait("the resumed turn's completion", func() bool {
 			return f.lead.timerScheduler.store.Get(wake).Fired && nextStatus("done")
@@ -386,6 +397,9 @@ func checkAskBgWakeCLI(t *testing.T, f *askCUJ) {
 	f.answer()
 	resumed := f.next("定案：走 B")
 	task, turns := f.working()
+	if resumed.s.id != first.s.id {
+		t.Fatalf("resume after workspace release used %s, expected %s", resumed.s.id, first.s.id)
+	}
 	if len(turns) != 1 || turns[0] != task.WS {
 		t.Fatalf("after the answer: task in %q, turns running in %v; want one turn, in its workspace", task.WS, turns)
 	}
@@ -395,6 +409,7 @@ func checkAskBgWakeCLI(t *testing.T, f *askCUJ) {
 		t.Fatalf("the command's wake went to %s (agent session %s), want the resumed task's session: %s (%s)", got, woken.s.id, task.WS, resumed.s.id)
 	}
 	woken.done("看过后台命令结果")
+	f.waitIdle()
 }
 
 // One task through th from start to end: give → back → ok with a product (the local pass_gate judges
@@ -404,7 +419,7 @@ func TestCUJ_ThCLI(t *testing.T) {
 }
 
 func checkThCLI(t *testing.T, f *askCUJ) {
-	f.next("接手一整块大活") // #46, still at work in ws2
+	first := f.next("接手一整块大活") // #46, still at work in ws2
 	data := f.lead.dataDir
 	write := func(name, text string) string {
 		t.Helper()
@@ -449,6 +464,7 @@ func checkThCLI(t *testing.T, f *askCUJ) {
 	f.th("discord:ws1", f.worker.name, "back", "--id", "47", "--file", write("back.md", "海报做好了\n1. 版式和样张一致。\n"))
 	turn.done("交回了")
 	f.wait("the held report", func() bool { return f.lead.heldReportFor(47) != nil || f.worker.heldReportFor(47) != nil })
+	review := f.next("【待主角色验收】")
 	boss := f.lead.name
 	if f.lead.heldReportFor(47) == nil {
 		boss = f.worker.name
@@ -472,4 +488,7 @@ func checkThCLI(t *testing.T, f *askCUJ) {
 	if !strings.Contains(string(b), "bad.txt") || !strings.Contains(string(b), "poster.txt") {
 		t.Fatalf("pass_gate calls: %s", b)
 	}
+	review.done("NO_REPLY")
+	first.done("NO_REPLY")
+	f.waitIdle()
 }
