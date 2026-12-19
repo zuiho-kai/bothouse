@@ -455,6 +455,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		}
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
+		intake, ticket := beginNextIntake(e, p, msg, agent, interactiveKey)
+		if intake != nil {
+			defer endNextIntake(e, ticket)
+		}
 		var attemptPrompt string
 		files := msg.Files
 		preTurnMerged, heldText := false, ""
@@ -516,6 +520,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 					heldText = attemptPrompt[before:] // a capacity retry re-sends it
 				}
 				promptContent := attemptPrompt
+				if intake != nil && heldText == "" {
+					promptContent = intake.instruction(ticket) + promptContent
+				}
 				if msg.inputTurn != nil {
 					if strict, ok := as.(StrictResumeSession); ok {
 						err = strict.SendResumed(promptContent, msg.MessageID, sniffImageMimes(images), msg.Files, msg.inputTurn.expectedID)

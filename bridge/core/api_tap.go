@@ -210,8 +210,12 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args, Engine: e, DataDir: s.dataDir}
+	argsForLog := string(req.Args)
+	if req.Tool == "propose_work" {
+		argsForLog = "[private proposal]"
+	}
 	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,
-		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", string(req.Args))
+		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", argsForLog)
 	resp, err := runTapToolContent(r.Context(), e, tool, call)
 	if err != nil {
 		slog.Info("bridge tool call failed", "session", call.Caller.SessionKey, "tool", req.Tool, "error", err)

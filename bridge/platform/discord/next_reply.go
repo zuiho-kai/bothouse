@@ -16,7 +16,7 @@ type nextOrigin struct {
 
 func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role string) *nextOrigin {
 	text := strings.TrimSpace(m.Content)
-	if !strings.HasPrefix(text, "/") || m.Type != discordgo.MessageTypeDefault || m.MessageReference != nil || m.ReferencedMessage != nil ||
+	if text == "" || m.Type != discordgo.MessageTypeDefault || m.MessageReference != nil || m.ReferencedMessage != nil ||
 		m.WebhookID != "" || len(m.Attachments) > 0 || strings.TrimSpace(m.ID) == "" || m.ChannelID == "" || m.Author.ID == "" {
 		return nil
 	}
@@ -59,4 +59,12 @@ func (p *Platform) NextReplyAllowed(msg *core.Message) bool {
 	named := core.FirstAllowFrom(policy.allowFrom) != ""
 	ownerDM := msg.Direct && strings.TrimSpace(policy.allowFrom) == "*" && p.applicationOwner.app == src.bot && p.applicationOwner.user == src.user
 	return p.botID == src.bot && (named || ownerDM)
+}
+
+// NextWorkOwner limits local development to the verified application owner
+// in a DM. The engine may also admit an explicitly configured administrator.
+func (p *Platform) NextWorkOwner(msg *core.Message) bool {
+	p.identityMu.RLock()
+	defer p.identityMu.RUnlock()
+	return msg.Direct && p.applicationOwner.app == p.botID && p.applicationOwner.user == msg.UserID
 }

@@ -844,3 +844,12 @@ Codex 的子任务做完后，结果只写进父会话线程、不会自己开�
 
 - codex: 有
 - acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
+
+## nextWorkers
+
+Next 在原角色已有写权限且本人确认后，为开发和独立复核分配新会话。
+
+- claudecode, codex: 有
+- acp, antigravity, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：尚未接入独立目录和复核工具回执。
+
+退路：继续原聊天和已有的显式命令，不替换用户指定的执行器。

@@ -38,6 +38,7 @@ func init() {
 //   - "full-auto": --sandbox workspace-write + approval_policy=never
 //   - "yolo":      --dangerously-bypass-approvals-and-sandbox
 type Agent struct {
+	nextWorker      bool
 	channelRoleDir  string      // #2751: the role's own directory when running in a channel folder ("" otherwise)
 	channelHooksErr error       // #2751: the role's hooks could not be carried into the channel folder: no session starts
 	sessionScope    scope.Scope // folder rules of the sessions this agent starts (scope.go)
@@ -128,7 +129,9 @@ func New(opts map[string]any) (core.Agent, error) {
 	// when the codex subprocess is spawned (e.g. user-scoped HTTPS_PROXY leaking into the agent).
 	configEnv := core.ParseConfigEnv(opts)
 
+	nextWorker, _ := opts["next_worker"].(bool)
 	return &Agent{
+		nextWorker:        nextWorker,
 		workDir:           workDir,
 		channelRoleDir:    channelRoleDir,
 		channelHooksErr:   channelHooksErr,
@@ -581,6 +584,10 @@ func (a *Agent) SetSessionInstructions(path, text string) {
 }
 
 func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentSession, error) {
+	if a.nextWorker {
+		ctx = core.WithSessionSettings(ctx, core.SessionSettings{})
+		sessionID = ""
+	}
 	return a.startSession(ctx, sessionID, false)
 }
 
@@ -651,7 +658,17 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 
 	model, reasoningEffort = core.SessionModelAndEffort(ctx, model, reasoningEffort)
 
-	if provName != "" {
+	if a.nextWorker {
+		var err error
+		fenceArgs, err = nextExecArgs(provName, baseURL, provWireAPI, provHeaders)
+		if err != nil {
+			return nil, err
+		}
+		toolArgs = nil
+		if provName != "" {
+			provName = "next"
+		}
+	} else if provName != "" {
 		if err := ensureCodexProviderConfig(codexHome, provName, baseURL, provWireAPI, provHeaders); err != nil {
 			slog.Warn("codex: failed to write provider config", "provider", provName, "error", err)
 		}
@@ -675,6 +692,7 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	}
 	cs, err := newCodexSession(ctx, cliBin, cliExtraArgs, workDir, model, reasoningEffort, mode, sessionID, baseURL, extraEnv, provName, systemPrompt, appendPrompt)
 	if err == nil {
+		cs.nextWorker = a.nextWorker
 		cs.spawnOpts = spawnOpts
 		cs.fenceArgs = fenceArgs
 		cs.instructionsFile = instrFile

@@ -16,7 +16,7 @@ func nativeCommand(text string) string {
 	fields := strings.Fields(text)
 	if len(fields) > 0 {
 		switch fields[0] {
-		case "/后台", "/改口", "/取消", "/结果", "/进度", "/验收":
+		case "/确认", "/放弃", "/后台", "/改口", "/取消", "/结果", "/进度", "/验收":
 			return fields[0][1:]
 		}
 	}
@@ -24,12 +24,16 @@ func nativeCommand(text string) string {
 }
 
 type nativeOrders struct {
+	intakes  map[string]*nextIntake
 	mu       sync.Mutex
 	draining atomic.Bool
 	running  map[string]*nativeOrder
 }
 
 type nativeOrder struct {
+	file     *FileAttachment
+	plan     *nextPlan
+	step     *nextStep
 	e        *Engine
 	platform Platform
 	source   NextReplySource
@@ -75,6 +79,9 @@ func (o *nativeOrder) allowed() bool {
 			disabled = r.DisabledCmds
 		}
 	}
+	if (o.cmd == "确认" || o.plan != nil) && (!o.canDevelop() || disabled["后台"]) {
+		return false
+	}
 	return !disabled["next"] && !disabled[o.cmd] && !(o.cmd == "改口" && disabled["后台"])
 }
 
@@ -107,6 +114,9 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 		stage = "final"
 	}
 	ctx := WithNextDelivery(o.e.ctx, o.msg.MessageID, stage)
+	if final && o.msg.Direct && o.file != nil {
+		ctx = context.WithValue(ctx, nextAttachmentKey{}, o.file)
+	}
 	if err := o.platform.Reply(ctx, o.msg.ReplyCtx, text); err != nil {
 		slog.Warn("next: reply not confirmed", "project", o.e.name, "revision", o.revision)
 		return false
@@ -180,9 +190,12 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 	}
 	req := NextRequest{Op: "command", Project: e.name, Platform: m.Platform, Session: m.SessionKey,
 		User: m.UserID, Event: m.MessageID, Agent: route.agent.Name(), Text: m.Content}
+	if cmd == "改口" {
+		req.CanDevelop = o.canDevelop()
+	}
 	answer, err := e.next.Call(req)
 	if err == nil && answer.ID != "" {
-		o.id, o.revision = answer.ID, answer.Revision
+		o.id, o.revision, o.plan = answer.ID, answer.Revision, answer.Plan
 	}
 	if err == nil && answer.ID != "" && (answer.Run || cmd == "取消") {
 		if prev := orders.running[answer.ID]; prev != nil {
@@ -270,12 +283,30 @@ func (o *nativeOrder) execute() {
 		})
 		defer timer.Stop()
 	}
-	result, runErr := o.e.handleTrackedRelay(ctx, o.e.name, o.msg.SessionKey, o.msg.SessionKey, claim.Text,
-		o.route.agent, o.route.sessions, session, true, o.stop, nil)
 	finish := o.request("finish")
-	finish.Usage = o.usage
+	var result string
+	var runErr error
+	if claim.Plan != nil {
+		start := time.Now()
+		o.plan = claim.Plan
+		metrics := &nextMetrics{}
+		if claim.Plan.Intake != nil {
+			metrics.Steps = append(metrics.Steps, *claim.Plan.Intake)
+			metrics.Elapsed = claim.Plan.Intake.Elapsed
+		}
+		result, runErr = o.develop(ctx, session, claim.Text, metrics)
+		metrics.Elapsed += time.Since(start).Milliseconds()
+		finish.Metrics = metrics
+		finish.Usage = metrics.usage()
+	} else {
+		result, runErr = o.e.handleTrackedRelay(ctx, o.e.name, o.msg.SessionKey, o.msg.SessionKey, claim.Text, o.route.agent, o.route.sessions, session, true, o.stop, nil)
+		finish.Usage = o.usage
+	}
 	if runErr != nil || strings.TrimSpace(result) == "" || result == "(empty response)" {
 		finish.Status, finish.Reason = "failed", "执行端没有返回可核对的结果。"
+		if runErr != nil && claim.Plan != nil {
+			finish.Reason = runErr.Error()
+		}
 	} else {
 		finish.Status, finish.Result = "done", result
 	}

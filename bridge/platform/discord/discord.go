@@ -1387,6 +1387,30 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 			rc.msgChannelID == "" || rc.msgChannelID != rc.channelID || rc.targetChannelID() != rc.msgChannelID || strings.TrimSpace(content) == "" {
 			return errors.New("discord: invalid Next reply")
 		}
+		if file := core.NextAttachment(ctx); file != nil {
+			if stage != "final" || rc.next.guild != "" {
+				return errors.New("discord: attachment requires original private delivery")
+			}
+			// Keep the verified bytes and the verdict in a single send. Never
+			// reconstruct an attachment from a path in model-generated text.
+			parts := core.SplitMessageCodeFenceAware(content, maxDiscordLen-40)
+			if len(parts) > 1 {
+				content = parts[0] + "…（完整回执见 /结果）"
+			}
+			sent, err := p.session.ChannelMessageSendComplex(rc.channelID, &discordgo.MessageSend{
+				Content: content, Reference: &discordgo.MessageReference{MessageID: event},
+				AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
+				Files:           []*discordgo.File{{Name: file.FileName, Reader: bytes.NewReader(file.Data)}},
+			}, taskMessageOptions(ctx, rc.channelID, "next:"+event+":final")...)
+			if err != nil {
+				return err
+			}
+			if err := checkTaskReceipt(sent, rc.channelID); err != nil {
+				return err
+			}
+			p.noteTurnSent(rc, sent)
+			return nil
+		}
 		rc.nextKey = "next:" + event + "\x00" + stage + "\x00"
 		return p.sendChannelReply(ctx, rc, content)
 	}

@@ -103,6 +103,10 @@ func TestNextReplySource(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"401","owner":{"id":"1"}}`))}, nil
 	})}
 	p.wantMembersIntent(s)
+	natural := read("natural", "1", "", "Please arrange independent review of the deliverable.")
+	if !allow(natural) || !p.NextWorkOwner(natural) || allow(read("other", "2", "", "Please arrange independent review.")) {
+		t.Fatal("invalid natural request origin")
+	}
 	dm = read("6", "1", "", "/进度")
 	if !allow(dm) || allow(read("7", "2", "", "/进度")) {
 		t.Fatal("only the verified owner should have a DM command on an open bot")

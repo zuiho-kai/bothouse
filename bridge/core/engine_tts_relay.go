@@ -151,8 +151,12 @@ func relayGateQuery(message string) string {
 // at once, unlike the wait timeout: a result already received is returned as
 // done, otherwise the text so far comes back with errRelayWatchStopped.
 func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSessionKey, ccSessionKey, message string, agent Agent, sessions *SessionManager, relaySessionKey string, quiet bool, stop <-chan struct{}, nudge <-chan string, completion ...func(string, error)) (string, error) {
-	if err := e.applyPendingSwitchOnAgent(agent, relaySessionKey, ccSessionKey); err != nil {
-		return "", err
+	order, _ := ctx.Value(nativeOrderKey{}).(*nativeOrder)
+	isolated := order != nil && order.step != nil
+	if !isolated {
+		if err := e.applyPendingSwitchOnAgent(agent, relaySessionKey, ccSessionKey); err != nil {
+			return "", err
+		}
 	}
 	if until := e.quotaCoolingFor(e.admissionQuotaScope(agent, relaySessionKey, ccSessionKey, sourceSessionKey)); !until.IsZero() {
 		return "", fmt.Errorf("engine %q quota cooling until %s", e.name, quotaCoolingWhen(until))
@@ -182,16 +186,21 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 		}
 	}()
 
-	relayEnv := append(e.roleSessionEnv(ccSessionKey), "CC_AGENT="+agent.Name())
-	e.applySessionModel(agent, relaySessionKey)
-	e.applySessionInstructions(agent, relaySessionKey)
+	var relayEnv []string
+	startCtx := e.ctx
+	if !isolated {
+		relayEnv = append(e.roleSessionEnv(ccSessionKey), "CC_AGENT="+agent.Name())
+		e.applySessionModel(agent, relaySessionKey)
+		e.applySessionInstructions(agent, relaySessionKey)
+		startCtx = WithSessionSettings(e.ctx, e.sessionSettingsFor(ccSessionKey))
+	}
 
 	// Use the engine context (not the relay timeout context) so that the
 	// agent process is not killed when the relay deadline fires. The relay
 	// timeout only controls how long we *wait* for the response.
 	resumeID := session.GetAgentSessionID()
 	agentSession, err := startWithSessionEnv(agent, relayEnv, func() (AgentSession, error) {
-		return agent.StartSession(WithSessionSettings(e.ctx, e.sessionSettingsFor(ccSessionKey)), resumeID)
+		return agent.StartSession(startCtx, resumeID)
 	})
 	startedFresh := resumeID == ""
 	if err != nil {
@@ -203,7 +212,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			session.SetAgentSessionID("", agent.Name())
 			sessions.Save()
 			agentSession, err = startWithSessionEnv(agent, relayEnv, func() (AgentSession, error) {
-				return agent.StartSession(WithSessionSettings(e.ctx, e.sessionSettingsFor(ccSessionKey)), "")
+				return agent.StartSession(startCtx, "")
 			})
 			startedFresh = true
 		}
@@ -255,17 +264,20 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	// The memory index and wiki pages go only into the agent's prompt, never into
 	// the relay request: task receipts hash the request (beginTaskRelay). Not
 	// withTurnBlocks (same order): channel handoff and teammate status are not for relays.
-	content := message
-	if c := e.memoryBlock(session); c != "" {
-		content = c + "\n\n" + content
+	prompt := message
+	if !isolated {
+		content := message
+		if c := e.memoryBlock(session); c != "" {
+			content = c + "\n\n" + content
+		}
+		if c := e.lifePageBlock(); c != "" {
+			content = c + "\n\n" + content
+		}
+		if c := e.turnContext(session, relaySessionKey, relayGateQuery(message), "", "relay"); c != "" {
+			content = c + "\n\n" + content
+		}
+		prompt = e.withAgentInstructions(content, "", true, session, agent)
 	}
-	if c := e.lifePageBlock(); c != "" {
-		content = c + "\n\n" + content
-	}
-	if c := e.turnContext(session, relaySessionKey, relayGateQuery(message), "", "relay"); c != "" {
-		content = c + "\n\n" + content
-	}
-	prompt := e.withAgentInstructions(content, "", true, session, agent)
 	sendResult := make(chan error, 1)
 	go func() {
 		if order, ok := ctx.Value(nativeOrderKey{}).(*nativeOrder); ok {
@@ -362,12 +374,19 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			// final text is empty, the fallback and partial paths below would
 			// otherwise hand the "📤 **bash**" echoes back and relay visibility
 			// posts them to the group (#693).
+			case EventToolResult:
+				if isolated {
+					order.step.checked(event)
+				}
 			case EventResult:
-				if order, ok := ctx.Value(nativeOrderKey{}).(*nativeOrder); ok {
+				if order != nil {
 					if compacted, _ := event.Metadata[MetaContextCompacted].(bool); compacted && !event.Done {
 						continue
 					}
 					order.usage = nextUsage(&event)
+					if isolated {
+						order.step.record(event)
+					}
 					failed, _ := event.Metadata[MetaResultIsError].(bool)
 					if _, exhausted := QuotaExhaustedReset(event); exhausted || failed || event.Error != nil {
 						agentSession.Close()
