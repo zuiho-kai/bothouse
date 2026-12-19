@@ -401,6 +401,32 @@ test('only an unstarted persistent timer can be reserved again after handover or
     ['queued','interrupted','queued','interrupted','queued','running','interrupted'])
 })
 
+test('a refused timer injection can wait on a new ticket and survive handover without replaying the old one', () => {
+  using db = new DatabaseSync(':memory:')
+  const reason = 'persistent_timer'
+  const timer = {...address,op:'open',kind:'cron',reason,event:'cron:refused'}
+  let call = createNativeQueue(db)
+  const first = call(timer)
+  const refused = action('defer',first,{reason})
+  for (const patch of [{reason:''},{project:'other'},{revision:2}]) assert.equal(call({...refused,...patch}).run,false)
+  const pending = call(refused)
+  assert.deepEqual(pending,{...first,revision:2})
+  assert.equal(call(refused).run,false)
+  assert.equal(call(action('defer',pending,{reason})).run,false)
+  assert.equal(call(action('start',first)).run,false)
+  call(action('finish',first,{status:'cancelled'}))
+  assert.equal(call({op:'ping'}).stats.queued,1)
+  call(action('release',pending,{reason}))
+  call = createNativeQueue(db)
+  const active = call(timer)
+  assert.deepEqual(active,{...first,revision:3})
+  assert.equal(call(refused).run,false)
+  assert.equal(call(timer).run,false)
+  call(action('finish',active,{status:'done'}))
+  assert.equal(call(action('defer',active,{reason})).run,false)
+  assert.equal(call(timer).completed,true)
+})
+
 test('a cancellation, a completed run or a regular cron cannot be replayed as a returned timer', () => {
   using db = new DatabaseSync(':memory:')
   let call = createNativeQueue(db)
@@ -411,6 +437,7 @@ test('a cancellation, a completed run or a regular cron cannot be replayed as a 
     if (mode === 'done' || mode === 'failed') call(action('start',ticket))
     if (mode === 'released-then-cancelled') call(action('release',ticket,{reason:timer.reason}))
     if (mode !== 'cron') call(action('finish',ticket,{status:mode.endsWith('cancelled') ? 'cancelled' : mode}))
+    assert.equal(call(action('defer',ticket,{reason:timer.reason})).run,false)
     call(action('release',ticket,{reason:timer.reason}))
     call = createNativeQueue(db)
     const duplicate = call({...request,op:'open'})

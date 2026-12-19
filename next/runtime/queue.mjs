@@ -45,6 +45,11 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const release = db.prepare(`${interrupted}
     WHERE owner=? AND id=? AND revision=? AND device='native' AND kind='cron'
       AND status='queued' AND source='"persistent_timer"'`)
+  // Only the bridge can attest that injection was refused before execution.
+  // Retire that ticket so a late start or finish cannot affect the new one.
+  const deferTimer = db.prepare(`UPDATE work_jobs SET status='queued',revision=revision+1,updatedAt=?
+    WHERE owner=? AND id=? AND revision=? AND device='native' AND kind='cron'
+      AND status='running' AND source='"persistent_timer"' RETURNING revision`)
   const released = `WHERE owner=? AND id=? AND device='native' AND kind='cron'
     AND status='interrupted' AND source='"released_timer"'`
   const reserveAgain = db.prepare(`UPDATE work_jobs SET status='queued',revision=revision+1,
@@ -223,6 +228,10 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       }
     }
     if (!present(id) || !Number.isSafeInteger(revision)) return {ok:false}
+    if (op === 'defer') {
+      const next = reason === 'persistent_timer' && deferTimer.get(now(),project,id,revision)
+      return next ? {ok:true,id,revision:next.revision,run:true} : skipped
+    }
     if (op === 'release') return reason === 'persistent_timer' && release.run(now(),project,id,revision).changes
       ? ok : skipped
     const job = op === 'finish' || op === 'start' ? runState.get(project,id) : queue.get(project,id)
