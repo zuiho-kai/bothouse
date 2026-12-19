@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
+import { assignment } from '../hive/workflow.mjs'
 import { createQueue } from '../work/queue.mjs'
 import { receiptPreview, receiptText, reportedUsage } from '../work/receipt.mjs'
 import { canEvaluate, statusText } from '../work/service.mjs'
@@ -12,9 +13,42 @@ const ref = job => '#' + job.id.slice(0,8) + ' v' + job.revision
 const ok = {ok:true}
 const skipped = {ok:true,run:false}
 
+function nativePlan({lead,reviewer,criteria,limit,artifact} = {}) {
+  if (!present(lead) || (reviewer ? ![2,4].includes(limit) : limit !== 1))
+    throw new UserError('请核对执行人和派发次数上限。')
+  if ((reviewer || artifact) && (!present(artifact) || /[/\\\r\n]/.test(artifact) || ['.','..'].includes(artifact)))
+    throw new UserError('请指定要交付的单个文件名。')
+  const file = artifact ? {artifact} : {}
+  if (!reviewer) return {lead,criteria:field(criteria,'验收标准',2000),limit,...file}
+  // The bridge has resolved the two executors against this project's permissions.
+  const members = [lead,reviewer]
+  const {workflow} = assignment({mode:'review',members,workflow:{lead,criteria,limit}},
+    new Map(members.map(id=>[id,{kind:'model'}])))
+  return {...workflow,reviewer,...file}
+}
+
+function reportedStep({agent,role,elapsedMs,usage,costUsd,checks}) {
+  const measured = reportedUsage(usage)
+  return {agent,role,elapsedMs,...(measured && {usage:measured}),
+    ...(Number.isFinite(costUsd) && costUsd>=0 && {costUsd}),
+    ...(Number.isSafeInteger(checks) && checks>=0 && {checks})}
+}
+
+function accounting({input,usage,status}) {
+  if (!input.plan || status==='queued' || status==='running') return
+  const steps = usage?.steps ?? []
+  const costs = steps.filter(s=>s.costUsd!==undefined)
+  const total = costs.reduce((sum,s)=>sum+s.costUsd,0)
+  const cost = !costs.length ? '未知' : '已报 $'+Number(total.toFixed(8))+(costs.length<steps.length ? '，其余未知' : '')
+  const tokens = usage?.input === undefined ? '用量未知' : '输入 '+usage.input+'，输出 '+usage.output+' Token'+
+    (steps.some(s=>!s.usage) ? '，部分用量未知' : '')
+  const elapsed = usage?.elapsedMs === undefined ? '未知' : usage.elapsedMs+' ms'
+  return '本版 · '+tokens+' · 总耗时 '+elapsed+' · 费用 '+cost
+}
+
 function result(job) {
   const note = job.verdict?.note
-  return [ref(job) + ' ' + statusText(job), job.result, job.error, note].filter(Boolean).join('\n')
+  return [ref(job) + ' ' + statusText(job), job.result, job.error, accounting(job), note].filter(Boolean).join('\n')
 }
 
 function row({owner:project,id,kind,model:agent,status,revision,createdAt,updatedAt,title,input,result,error,usage,verdict}) {
@@ -27,6 +61,7 @@ function row({owner:project,id,kind,model:agent,status,revision,createdAt,update
 export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const queue = createQueue(db, now)
   const clock = createNativeClock(now)
+  const proposals = new Map()
   db.exec(`
     CREATE TABLE IF NOT EXISTS native_commands (event TEXT PRIMARY KEY) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS native_chat_aliases (event TEXT PRIMARY KEY, job TEXT NOT NULL) WITHOUT ROWID;
@@ -109,19 +144,41 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     return {ok:true,id:job.id,revision,reply:ref(job) + (status === 'accepted' ? ' 已通过。' : ' 已退回，请用 /改口 提交完整新要求。')}
   }
 
-  function order(project,role,agent,body,job) {
+  function order(project,role,agent,body,job,plan) {
     const text = field(body,'任务')
-    const request = {input:{text},title:receiptPreview(text)}
+    if (job?.input.plan) {
+      // A revision replaces the whole brief. Do not carry over obsolete criteria
+      // or count the original intake request twice.
+      const {intake,...prior} = job.input.plan
+      plan = {...prior,criteria:text}
+    }
+    const request = {input:{text,...(plan && {plan})},title:receiptPreview(text)}
     const task = job ? queue.revise(project,job.id,request) : queue.create(project,{
       ...request,id:randomUUID().replaceAll('-',''),role,model:agent,device:'native',kind:'model',source:{}
     })
-    return {ok:true,run:true,id:task.id,revision:task.revision,text,reply:ref(task) + ' 已排队。'}
+    return {ok:true,run:true,id:task.id,revision:task.revision,...task.input,reply:ref(task) + ' 已排队。'}
   }
 
-  function command({op,project,platform,session,user,event,agent,text}) {
+  function command({op,project,platform,session,user,event,agent,text,plan,metrics}) {
     if (![platform,session,user,event,agent,text].every(present)) throw new UserError('无法核对这条委托的来源。')
     const role = digest(project,platform,session,user)
     const input = text.trim()
+    if (op === 'propose') {
+      const at = now()
+      for (const [key,item] of proposals) if (item.expires<=at) proposals.delete(key)
+      if (proposals.get(role)?.event === event) return skipped
+      proposals.delete(role)
+      const original = field(text,'原要求')
+      const proposal = nativePlan(plan)
+      if (metrics?.steps?.[0]) proposal.intake = reportedStep(metrics.steps[0])
+      const code = randomUUID().slice(0,8)
+      proposals.set(role,{event,agent,code,plan:proposal,text:original,expires:at+600000})
+      return {...skipped,reply:['待你确认，尚未派工。','原要求 · '+receiptPreview(original),
+        '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer,
+        proposal.artifact && '文件 · '+proposal.artifact,'验收 · '+proposal.criteria,
+        '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。',
+        '10 分钟内在这里回复 /确认 '+code+' 或 /放弃 '+code+'。'].filter(Boolean).join('\n')}
+    }
     // An outgoing query can be delayed by another reply. Re-read only that
     // person's view, without recording or performing a second command.
     if (op === 'read') {
@@ -130,11 +187,19 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     if (input === '/进度') {
       const lines = progress.all(project,role).map(({id}) => {
         const job = queue.get(project,id)
-        return ref(job) + ' ' + statusText(job) + ' · ' + job.title
+        return [ref(job) + ' ' + statusText(job) + ' · ' + job.title,accounting(job)].filter(Boolean).join('\n')
       })
       return {ok:true,reply:lines.join('\n') || '这里还没有你的委托。'}
     }
     const [,cmd,arg,body=''] = input.match(/^(\S+)(?:\s+(\S+))?(?:\s+(.+))?$/su)
+    if (cmd === '/确认' || cmd === '/放弃') {
+      const item = proposals.get(role)
+      if (!item || item.code!==arg || body || item.agent!==agent || item.expires<=now())
+        throw new UserError('没有匹配的待确认提议，请核对原对话和最新编号。')
+      proposals.delete(role)
+      if (cmd === '/放弃') return {...skipped,reply:'已放弃提议，未派工。'}
+      return order(project,role,item.agent,item.text,null,item.plan)
+    }
     if (cmd === '/后台') return order(project,role,agent,arg === agent ? body : input.slice(cmd.length))
     const number = arg?.replace(/^#/,'')
     const job = number?.length >= 8 && queue.findByPrefix(project,number)
@@ -218,6 +283,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       }
       return reply
     }
+    if (op === 'propose') return command(request)
     if (op === 'command' || op === 'read') {
       // Remember a rejected command too. A redelivered early verdict must not
       // accept a result that only became available after the original request.
@@ -236,15 +302,29 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       ? ok : skipped
     const job = op === 'finish' || op === 'start' ? runState.get(project,id) : queue.get(project,id)
     if (op === 'verdict') return evaluate(job,revision,status,request.text)
-    if (!job || job.revision !== revision) return skipped
+    if (!job) return skipped
+    let measured = reportedUsage(usage)
+    if (op === 'finish' && !['done','failed','cancelled','interrupted'].includes(status)) return {ok:false}
+    if (op === 'finish' && job.kind === 'model' && request.metrics) {
+      const {elapsedMs,steps} = request.metrics
+      const record = queue.getRevision(project,id,revision)
+      if (record?.input.plan) {
+        measured = {...measured,elapsedMs,steps:steps?.map(reportedStep)}
+        // Superseded work can still incur costs. Never publish the old draft or
+        // change its status when accounting for that attempt.
+        if (revision<job.revision && record.status==='running' && !record.usage)
+          queue.recordUsage({owner:project,id,revision},measured)
+      }
+    }
+    if (job.revision !== revision) return skipped
     if (op === 'start') return job.device === 'native' && titles.has(job.kind) && queue.claimVersion(project,id,revision)
       ? {ok:true,id,revision,run:true} : skipped
     const explicit = job.kind === 'model'
     if (op === 'claim') return explicit && queue.claimVersion(project,id,revision)
-      ? {ok:true,run:true,text:job.input.text} : skipped
+      ? {ok:true,run:true,...job.input} : skipped
     if (op === 'current') return {ok:true,run:explicit &&
       (kind === 'revision' || (!job.verdict && ['done','failed'].includes(job.status)))}
-    if (op !== 'finish' || !['done','failed','cancelled','interrupted'].includes(status)) return {ok:false}
+    if (op !== 'finish') return {ok:false}
     if (status === 'cancelled' && job.status === 'queued') {
       queue.cancel(project,id)
       return ok
@@ -257,11 +337,11 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     const problem = explicit && present(reason) ? receiptText(reason,4000) :
       present(reason) && /^[a-z_]{1,40}$/.test(reason) ? reason : '执行失败'
     const saved = queue.finish(project,id,revision,{
-      stopped:status, usage:reportedUsage(usage),
+      stopped:status, usage:measured,
       result:answer ? receiptText(request.result,32000) : null,
       error:status === 'failed' ? problem : null,
     })
-    return explicit && saved && ['done','failed'].includes(status) ? {ok:true,reply:result(saved)} : ok
+    return explicit && saved && ['done','failed'].includes(status) ? {ok:true,reply:result({...saved,usage:measured})} : ok
   }
 
   return request => {
