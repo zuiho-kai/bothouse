@@ -9,8 +9,8 @@ export function snowflake(value) {
 export function createDiscord(token, { fetchImpl, openSocket = url => new WebSocket(url), log, enqueue }) {
   if (typeof token !== 'string' || !token || /\s/.test(token)) throw new Error('请配置 im.discord.token')
 
-  async function request(path, body, signal = AbortSignal.timeout(15000)) {
-    let response
+  async function request(path, body, signal = AbortSignal.timeout(15000), retry = true) {
+    let response, waitMs
     try {
       response = await fetchImpl('https://discord.com/api/v10' + path, {
         method: body ? 'POST' : 'GET',
@@ -21,9 +21,21 @@ export function createDiscord(token, { fetchImpl, openSocket = url => new WebSoc
         body: JSON.stringify(body), signal, redirect: 'error',
       })
       if (response.ok) return await response.json()
-      await response.body?.cancel()
+      if (retry && response.status === 429) {
+        const seconds = (await response.json().catch(() => null))?.retry_after
+        if (Number.isFinite(seconds) && seconds >= 0 && seconds < 15) waitMs = Math.ceil(seconds * 1000)
+      } else {
+        await response.body?.cancel()
+        if (retry && !body && response.status >= 500) waitMs = 250
+      }
     } catch {
-      throw new Error('Discord 请求失败，请检查连接。')
+      if (retry && !body && !response) waitMs = 250
+      else throw new Error('Discord 请求失败，请检查连接。')
+    }
+    // Share the original deadline. Only a definite 429 permits replaying a POST.
+    if (waitMs !== undefined) {
+      await delay(waitMs, undefined, { signal })
+      return request(path, body, signal, false)
     }
     throw Object.assign(new Error('Discord 请求失败（HTTP ' + response.status + '）'), { status: response.status })
   }
