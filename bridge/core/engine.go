@@ -494,6 +494,8 @@ type queuedMessage struct {
 	// maomao fork: set for a queued cron/timer turn to its unmuted platform. When the turn starts
 	// it gets the same team note and channel backfill as a cron/timer turn run directly.
 	scheduledFrom Platform
+	nextEvent     string
+	nextTicket    *NextRequest
 	// maomao fork: the backfill is already in content (a capacity re-delivery must not redo it).
 	scheduledBackfilled bool
 	// maomao fork: the channel task board's text for this message (boardDescOf).
@@ -2120,6 +2122,8 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		turnCtxSender:       msg.TurnCtxSender,
 		modeOverride:        msg.ModeOverride,
 		scheduledFrom:       scheduledFrom,
+		nextEvent:           msg.nextEvent,
+		nextTicket:          msg.nextTicket,
 		turnTrigger:         msg.turnTrigger,
 		resumedFrom:         msg.resumedFrom,
 		timerJobID:          msg.timerJobID,

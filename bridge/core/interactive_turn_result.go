@@ -873,8 +873,11 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			return turnFlowReturn
 		}
 
-		if e.next != nil && !startNextTurn(e, turn.state, queuedTurnTrigger(&queued)) {
-			return turnFlowReturn
+		if e.next != nil {
+			msg := queuedToMessage(queued)
+			if !startNextTurn(e, turn.state, &msg) {
+				return turnFlowReturn
+			}
 		}
 		// Stop the previous turn's typing indicator
 		if turn.stopTyping != nil {

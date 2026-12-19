@@ -518,6 +518,9 @@ type Message struct {
 	// stays a scheduled turn (team note; backfill unless scheduledBackfilled). See
 	// Engine.startScheduledTurn.
 	scheduledFrom       Platform
+	nextEvent           string
+	nextTicket          *NextRequest
+	nextErr             error
 	scheduledBackfilled bool
 	// maomao fork: the channel task board's text for this turn when it is not
 	// what the sender wrote (cron/timer: "⏰ <描述>"); see boardDescOf.
