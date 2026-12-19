@@ -29,6 +29,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const clock = createNativeClock(now)
   db.exec(`
     CREATE TABLE IF NOT EXISTS native_commands (event TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS native_chat_aliases (event TEXT PRIMARY KEY, job TEXT NOT NULL) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS native_model ON work_jobs(owner,role,updatedAt) WHERE kind='model';
   `)
   // Only a new bridge loses the delivery context. A replacement child within
@@ -50,6 +51,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     updatedAt=?,model=?,source='"persistent_timer"' ${released} RETURNING revision`)
   const cancelReleased = db.prepare(`UPDATE work_jobs SET status='cancelled',updatedAt=? ${released} AND revision=?`)
   const runState = db.prepare('SELECT device,kind,revision,status FROM work_jobs WHERE owner=? AND id=?')
+  const chatAlias = db.prepare('SELECT job FROM native_chat_aliases WHERE event=?')
+  const linkChat = db.prepare('INSERT INTO native_chat_aliases VALUES (?,?)')
   const remember = db.prepare('INSERT OR IGNORE INTO native_commands VALUES (?)')
   const totals = db.prepare(`SELECT (SELECT count(*) FROM work_jobs) total,
     (SELECT count(*) FROM work_jobs WHERE status='queued') queued,
@@ -150,7 +153,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   }
 
   function dispatch(request) {
-    const {op,project,id,revision,kind,agent,event,platform,status,reason,usage} = request
+    const {op,project,id,revision,kind,agent,event,events,platform,status,reason,usage} = request
     if (op === 'ping') return {ok:true,stats:totals.get()}
     if (op === 'clock') return clock(request)
     if (!present(project)) return {ok:false}
@@ -167,9 +170,26 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       const ids = page ? page.all({project,limit,offset}) : recent.all({project,limit})
       return {ok:true,stats:counts.get({project}),rows:ids.map(j=>row(queue.get(project,j.id)))}
     }
+    if (events !== undefined) {
+      if (op !== 'enqueue' || kind !== 'chat' || !present(agent) ||
+          !Array.isArray(events) || !events.length || !events.every(present)) return {ok:false}
+      // One model turn can answer several messages. Keep its first fresh ID
+      // as the job key and bind the rest to that same receipt atomically.
+      const fresh = new Map()
+      for (const source of new Set(events)) {
+        const key = digest(project,platform,source).slice(0,32)
+        if (!runState.get(project,key) && !chatAlias.get(key)) fresh.set(key,source)
+      }
+      if (!fresh.size) return skipped
+      const [key,...aliases] = fresh.keys()
+      if (!queue.enqueueNative(project,key,kind,titles.get(kind),agent)) return skipped
+      for (const alias of aliases) linkChat.run(alias,key)
+      return {ok:true,id:key,revision:1,run:true,events:[...fresh.values()]}
+    }
     if (op === 'open' || op === 'enqueue' || (op === 'finish' && id === undefined && revision === 1)) {
       if (!titles.has(kind) || ![agent,event].every(present)) return {ok:false}
-      const key = digest(project,platform,event).slice(0,32)
+      const source = digest(project,platform,event).slice(0,32)
+      const key = kind === 'chat' && op !== 'finish' ? chatAlias.get(source)?.job ?? source : source
       if (op === 'finish') {
         // Only old one-shot registrations could finish without a receipt.
         // A redelivery of a stable event must not close its original run.
@@ -239,7 +259,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     // A command and its deduplication key must commit together, even on a revision.
     const batch = Array.isArray(request)
     if (batch && !request.every(item => item?.op === 'open')) return []
-    const atomic = batch || request?.op === 'command' || request?.op === 'open'
+    const atomic = batch || request?.op === 'command' || request?.op === 'open' ||
+      (request?.op === 'enqueue' && request.events !== undefined)
     if (atomic) db.exec('BEGIN IMMEDIATE')
     try {
       const response = batch ? request.map(dispatch) : dispatch(request)

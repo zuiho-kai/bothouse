@@ -472,3 +472,43 @@ test('clock requests use their own namespace without a project or a job record',
   assert.deepEqual(clock({action:'tick'}).rows.due,[])
   assert.equal(call({op:'ping'}).stats.total,0)
 })
+
+test('one busy chat turn admits new messages in order and remembers every source after restart', () => {
+  using db = new DatabaseSync(':memory:')
+  let call = createNativeQueue(db)
+  const chat = {...address,kind:'chat'}
+  const direct = (event,route={}) => call({...chat,op:'open',event,...route})
+  const enqueue = (...events) => call({...chat,op:'enqueue',events})
+  const first = direct('chat:a')
+  const group = enqueue('chat:b','chat:b','chat:c','chat:a')
+  assert.equal(group.run,true)
+  assert.deepEqual(group.events,['chat:b','chat:c'])
+  assert.equal(direct('chat:c').run,false)
+  assert.equal(call(action('start',group)).run,true)
+  for (const ticket of [first,group]) call(action('finish',ticket,{status:'done'}))
+  assert.equal(call({op:'list',project}).stats.total,2)
+  call = createNativeQueue(db)
+  for (const event of group.events) {
+    const replay = direct(event)
+    assert.equal(replay.run,false)
+    assert.equal(replay.id,group.id)
+    assert.equal(replay.completed,true)
+  }
+  assert.equal(enqueue('chat:c','chat:b').run,false)
+  assert.deepEqual(enqueue('chat:c','chat:d','chat:b').events,['chat:d'])
+  assert.equal(direct('chat:c',{platform:'another'}).run,true)
+  assert.equal(direct('chat:c',{project:'another'}).run,true)
+})
+
+test('a failed batch admission leaves all its messages available for retry', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const batch = {...address,op:'enqueue',kind:'chat',events:['chat:a','chat:b']}
+  db.exec(`CREATE TEMP TRIGGER fail_alias BEFORE INSERT ON native_chat_aliases BEGIN
+    SELECT RAISE(ABORT,'alias write failed');
+  END`)
+  assert.throws(() => call(batch),/alias write failed/)
+  assert.equal(call({op:'list',project}).stats.total,0)
+  db.exec('DROP TRIGGER fail_alias')
+  assert.deepEqual(call(batch).events,batch.events)
+})
