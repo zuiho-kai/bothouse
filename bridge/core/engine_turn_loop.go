@@ -429,7 +429,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				continue
 			}
 		}
-		queued, accepted := e.takeQueuedTurnLocked(state)
+		queued, accepted := takeQueuedTurnLocked(e, state)
 		if !accepted {
 			state.mu.Unlock()
 			continue

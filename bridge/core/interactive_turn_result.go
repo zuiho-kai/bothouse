@@ -835,7 +835,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	// #2481: while draining for a restart the drain loop holds the queue for the next process.
 	// Also hold the queue when the running turn uses a temporary review model that restores at turn end.
 	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) && !turn.state.retireAfterTurn {
-		queued, accepted := e.takeQueuedTurnLocked(turn.state)
+		queued, accepted := takeQueuedTurnLocked(e, turn.state)
 		if !accepted {
 			turn.state.mu.Unlock()
 			return turnFlowReturn

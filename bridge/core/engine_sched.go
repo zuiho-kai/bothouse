@@ -106,7 +106,7 @@ func validateCronTarget(e *Engine, job *CronJob) error {
 
 // A replay must not post a second start notice. Next dispatches this callback
 // only after admitting the model or shell. Existing non-Next engines notify now.
-func (e *Engine) scheduledStartNotice(p Platform, ctx any, desc, prompt, command string) func() {
+func scheduledStartNotice(e *Engine, p Platform, ctx any, desc, prompt, command string) func() {
 	if desc == "" {
 		desc = truncateStr(firstNonEmpty(command, prompt), 40)
 	}
@@ -226,7 +226,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 
 	var notify func()
 	if !job.Mute && !check && (e.cronScheduler == nil || !e.cronScheduler.IsSilent(job)) {
-		notify = e.scheduledStartNotice(targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
+		notify = scheduledStartNotice(e, targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
 	if job.IsShellJob() {
@@ -613,7 +613,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 
 	var notify func()
 	if !job.Mute && job.resume == nil && !check && job.followUpBoard() == "" && (e.timerScheduler == nil || !e.timerScheduler.IsSilent(job)) {
-		notify = e.scheduledStartNotice(targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
+		notify = scheduledStartNotice(e, targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
 	if job.IsShellJob() {

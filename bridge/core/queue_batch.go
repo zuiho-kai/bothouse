@@ -21,7 +21,7 @@ func takeQueuedBatchLocked(state *interactiveState) queuedMessage {
 
 // Keep the original messages until Next has selected the unseen events. A
 // repeated reply target must not suppress a new message in the same batch.
-func (e *Engine) takeQueuedTurnLocked(state *interactiveState) (queuedMessage, bool) {
+func takeQueuedTurnLocked(e *Engine, state *interactiveState) (queuedMessage, bool) {
 	if e.next == nil {
 		return takeQueuedBatchLocked(state), true
 	}
