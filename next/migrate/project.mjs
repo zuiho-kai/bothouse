@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
-import { dirname, extname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve, sep } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { compose } from '../app.mjs'
@@ -38,23 +38,49 @@ function* split(bytes, name) {
   }
 }
 
+// Keep the source path separate from the flat library key. Never follow links.
+async function wikiPages(root) {
+  const pages = new Map()
+  async function visit(dir, prefix) {
+    for (const entry of await readdir(dir,{withFileTypes:true})) {
+      const { name } = entry
+      const path = join(dir,name)
+      const key = prefix + '／' + name
+      if (entry.isSymbolicLink()) throw new Error('wiki 不接受符号链接 ' + JSON.stringify(key))
+      if (name.startsWith('.') || (!entry.isDirectory() && !/\.md$/i.test(name))) continue
+      if (name.includes('／')) throw new Error('wiki 路径不能包含全角斜杠 ' + JSON.stringify(key))
+      if (entry.isDirectory()) await visit(path,key)
+      else pages.set(key,path)
+    }
+  }
+  await visit(root,'wiki')
+  if (!pages.size) throw new Error('wiki 中没有可迁入的 .md 文章')
+  return pages
+}
+
 async function main() {
-  const { values: { notes, persona, name, out, 'exclude-note': exclusions } } = parseArgs({options:{
+  const { values: { notes, wiki, persona, name, out, 'exclude-note': exclusions } } = parseArgs({options:{
     'exclude-note':{type:'string',multiple:true},
-    notes:{type:'string'}, persona:{type:'string'}, name:{type:'string'}, out:{type:'string'},
+    notes:{type:'string'}, wiki:{type:'string'}, persona:{type:'string'}, name:{type:'string'}, out:{type:'string'},
   }})
-  if (!notes || (name !== undefined && !persona) || (persona !== undefined && !/\.md$/i.test(persona)))
-    throw new Error('用法：node next/migrate/project.mjs --notes 笔记目录 [--exclude-note 完整文件名] [--persona 人设.md [--name 名字]] [--out 全新目录]')
-  const root = resolve(notes)
-  if (!(await lstat(root)).isDirectory()) throw new Error('请选择真实的笔记目录')
+  if ((!notes && !wiki) || (!notes && exclusions) || (name !== undefined && !persona) || (persona !== undefined && !/\.md$/i.test(persona)))
+    throw new Error('用法：node next/migrate/project.mjs [--notes 笔记目录 [--exclude-note 完整文件名]] [--wiki 文章目录] [--persona 人设.md [--name 名字]] [--out 全新目录]')
+  for (const path of [notes,wiki].filter(Boolean)) {
+    if (!(await lstat(resolve(path))).isDirectory()) throw new Error('请选择真实的目录，不接受符号链接')
+  }
+  const root = notes && await realpath(notes)
+  const tree = wiki && await realpath(wiki)
+  if (root && tree && (root === tree || root.startsWith(tree + sep)))
+    throw new Error('请勿在 wiki 树内重复选择笔记目录')
   using db = new DatabaseSync(':memory:')
   db.exec('PRAGMA temp_store=MEMORY')
   const app = await compose(db,{life:false})
   const errors = []
   if (persona) {
     try {
-      if (await realpath(dirname(resolve(persona))) === await realpath(root))
-        throw new Error('请把向导人设放在笔记目录外，避免把向导附录当作笔记')
+      const dir = await realpath(dirname(resolve(persona)))
+      if (dir === root || (tree && (dir === tree || dir.startsWith(tree + sep))))
+        throw new Error('请把向导人设放在笔记目录和 wiki 树外，避免把向导附录当作资料')
       const card = personaCard(decoder.decode(await read(persona)), name)
       await app.handle('me','roles',card)
     } catch (error) {
@@ -62,7 +88,7 @@ async function main() {
     }
   }
 
-  const files = (await readdir(root)).filter(file=>/\.(md|txt)$/i.test(file)).sort()
+  const files = root ? (await readdir(root)).filter(file=>/\.(md|txt)$/i.test(file)).sort() : []
   // The library normally updates by name. Reserve originals before naming any fragments.
   const reserved = new Set(files)
   const excluded = new Set(exclusions)
@@ -70,12 +96,20 @@ async function main() {
     if (!reserved.has(file)) errors.push('未找到要排除的笔记 ' + JSON.stringify(file))
   }
   const included = files.filter(file=>!excluded.has(file))
-  if (!included.length && !persona) errors.push('没有可迁入的 .md 或 .txt 笔记')
+  const sources = new Map(included.map(file=>[file,join(root,file)]))
+  const pages = tree ? await wikiPages(tree) : new Map()
+  for (const [key,path] of pages) {
+    if (reserved.has(key)) throw new Error('笔记与 wiki 重名 ' + JSON.stringify(key))
+    reserved.add(key)
+    sources.set(key,path)
+  }
+  if (!sources.size && !persona) errors.push('没有可迁入的 .md 或 .txt 笔记')
   let count = 0
-  for (const file of included) {
+  for (const [file,path] of sources) {
     try {
+      if (tree && !pages.has(file) && file.includes('／')) throw new Error('笔记文件名不能包含全角斜杠')
       if (file !== file.trim() || file.startsWith('.')) throw new Error('请在副本上更换文件名')
-      const bytes = await read(join(root,file))
+      const bytes = await read(path)
       if (!bytes.length) throw new Error('文件为空白')
       for (const {target,bytes:chunk} of split(bytes,file)) {
         if (target !== file && reserved.has(target)) throw new Error(JSON.stringify(target) + ' 分段重名')
@@ -94,7 +128,8 @@ async function main() {
   }
   await app.stop()
   if (errors.length) throw new Error(errors.join('\n') + '\n本次未生成数据目录。')
-  console.log('内存核对通过。' + included.length + ' 份笔记，共 ' + count + ' 篇资料。人设 ' + Number(!!persona) + ' 份。原处保留 ' + excluded.size + ' 份未迁入的笔记。')
+  const summary = included.length + ' 份笔记' + (tree ? '、' + pages.size + ' 篇 wiki 文章' : '')
+  console.log('内存核对通过。' + summary + '，共 ' + count + ' 篇资料。人设 ' + Number(!!persona) + ' 份。原处保留 ' + excluded.size + ' 份未迁入的笔记。')
   if (out === undefined) return
   await mkdir(out,{mode:0o700})
   await backup(db,join(out,'house.sqlite'))
