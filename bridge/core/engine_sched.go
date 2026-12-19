@@ -749,13 +749,27 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		// It carries the scheduled-turn mark and sender header a new timer turn would, so it is
 		// not taken for something the user just said. A handoff wake-up (#597 G25) never folds in:
 		// that path skips the turn setup that opens its own progress card, so it queues instead.
-		if job.InjectIfBusy && !job.Handoff && e.canInjectInto(agent, iKey) &&
-			e.injectIntoRunningTurn(iKey, e.buildSenderPrompt(withScheduledMark(msg.Content), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.ReplyCtx, nil, nil) {
-			if notify != nil {
-				notify()
+		if job.InjectIfBusy && !job.Handoff && e.canInjectInto(agent, iKey) {
+			// A send into a running conversation is a dispatch too. When it
+			// declines the insert, keep this grant for the timer's own turn.
+			if e.next != nil {
+				msg.nextRunning, err = openNativeRun(e, nextTurnRequest(e, msg, effectivePlatform, agent))
+				if err != nil {
+					return err
+				}
 			}
-			slog.Info("timer: session busy, job injected into current turn", "id", job.ID, "session", sessionKey)
-			return nil
+			prompt := e.buildSenderPrompt(withScheduledMark(msg.Content), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
+			if session.Busy() && e.injectIntoRunningTurn(iKey, prompt, msg.ReplyCtx, nil, nil) {
+				if notify != nil {
+					notify()
+				}
+				slog.Info("timer: session busy, job injected into current turn", "id", job.ID, "session", sessionKey)
+				if run := msg.nextRunning; run != nil {
+					run.Status = "done"
+					return finishNativeRun(e, run)
+				}
+				return nil
+			}
 		}
 		if e.next != nil {
 			session, err = waitScheduledReservation(e, msg, effectivePlatform, agent, sessions, job.waitStop, job.handover)
@@ -806,8 +820,9 @@ var errScheduledDuplicate = errors.New("scheduled task already accepted")
 func scheduledTurnResult(e *Engine, msg *Message, key string) error {
 	// A failed session start never took the reservation. A cooldown, on the
 	// other hand, handed it off to the deferred turn.
-	if msg.nextTicket != nil && !msg.capacityHeld {
+	if (msg.nextTicket != nil || msg.nextRunning != nil) && !msg.capacityHeld {
 		cancelNextReservation(e, msg.nextTicket)
+		cancelNextReservation(e, msg.nextRunning)
 		if msg.nextErr == nil {
 			return errors.New("scheduled turn did not start")
 		}
@@ -821,12 +836,14 @@ func scheduledTurnResult(e *Engine, msg *Message, key string) error {
 // Next owns the pending run. Keep the scheduler waiting for the actual turn
 // instead of reporting success when the old interactive queue accepts it.
 func waitScheduledReservation(e *Engine, msg *Message, p Platform, agent Agent, sessions *SessionManager, stop, handover <-chan struct{}) (*Session, error) {
-	ok, err := reserveNextTurn(e, msg, p, agent)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, errScheduledDuplicate
+	if msg.nextRunning == nil {
+		ok, err := reserveNextTurn(e, msg, p, agent)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errScheduledDuplicate
+		}
 	}
 	for {
 		// Re-read the active session after a /new or a reset.
@@ -855,13 +872,14 @@ func waitScheduledReservation(e *Engine, msg *Message, p Platform, agent Agent, 
 	// timeout, explicit cancellation or ordinary cron must not reopen the ticket.
 	select {
 	case <-handover:
-		if strings.HasPrefix(msg.nextEvent, "timer:") {
+		if msg.nextTicket != nil && strings.HasPrefix(msg.nextEvent, "timer:") {
 			releaseNextReservation(e, msg.nextTicket)
 			return nil, context.Canceled
 		}
 	default:
 	}
 	cancelNextReservation(e, msg.nextTicket)
+	cancelNextReservation(e, msg.nextRunning)
 	return nil, context.Canceled
 }
 

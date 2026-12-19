@@ -520,6 +520,7 @@ type Message struct {
 	scheduledFrom       Platform
 	nextEvent           string
 	nextTicket          *NextRequest
+	nextRunning         *NextRequest // an approved timer whose mid-turn send was declined
 	nextErr             error
 	nextStarted         func() // scheduled start notice after Next admits this occurrence
 	scheduledBackfilled bool

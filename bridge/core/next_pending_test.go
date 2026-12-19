@@ -219,3 +219,73 @@ func TestNextScheduledStartNoticeOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestNextScheduledInjectOnce(t *testing.T) {
+	p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+	as := newResultAgentSession("timer done")
+	e := NewEngine("role", midTurnResultAgent{&resultAgent{session: as}}, []Platform{p}, "", LangEnglish)
+	defer e.cancel()
+	q := nativeTestQueue(t)
+	e.next = q
+	key := "test:room"
+	session, state := busySessionWithLiveState(t, e, p, key, as)
+	defer session.Unlock()
+	job := &TimerJob{ID: "first", CreatedAt: time.Now(), SessionKey: key, Prompt: "report back", InjectIfBusy: true}
+	if err := e.ExecuteTimerJob(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ExecuteTimerJob(job); !errors.Is(err, errScheduledCompleted) {
+		t.Errorf("replay of injected timer: %v", err)
+	}
+	e.next = offlineNext{}
+	job.ID = "offline"
+	if err := e.ExecuteTimerJob(job); !errors.Is(err, errNextUnavailable) {
+		t.Errorf("offline timer: %v", err)
+	}
+	out, err := q.Call(NextRequest{Op: "list", Project: e.name})
+	if err != nil || strings.Count(string(out.Rows), `"status":"done"`) != 1 || len(as.sentPrompts) != 1 || len(state.injectedReplyCtxs) != 1 || len(p.getSent()) != 1 || len(state.pendingMessages) != 0 || !session.Busy() {
+		t.Fatalf("injected %d times, notices=%v, rows=%s (%v)", len(as.sentPrompts), p.getSent(), out.Rows, err)
+	}
+}
+
+type declineTimerInsert struct {
+	*resultAgentSession
+	attempted chan struct{}
+}
+
+func (s *declineTimerInsert) SendMidTurn(string, string, []ImageAttachment, []FileAttachment) error {
+	close(s.attempted)
+	return errors.New("already closing")
+}
+
+func TestNextScheduledInjectDeclinedKeepsGrant(t *testing.T) {
+	p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+	as := &declineTimerInsert{newResultAgentSession("timer done"), make(chan struct{})}
+	e := NewEngine("role", midTurnResultAgent{&resultAgent{session: as}}, []Platform{p}, "", LangEnglish)
+	defer e.cancel()
+	e.next = nativeTestQueue(t)
+	key := "test:room"
+	session, _ := busySessionWithLiveState(t, e, p, key, as)
+	job := &TimerJob{ID: "first", CreatedAt: time.Now(), SessionKey: key, Prompt: "report back", InjectIfBusy: true}
+	done := make(chan error, 1)
+	go func() { done <- e.ExecuteTimerJob(job) }()
+	select {
+	case <-as.attempted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("injection was never attempted")
+	}
+	session.Unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("declined insert did not resume")
+	}
+	out, err := e.next.Call(NextRequest{Op: "list", Project: e.name})
+	var rows []pendingTestRow
+	if err != nil || json.Unmarshal(out.Rows, &rows) != nil || len(rows) != 1 || rows[0].Status != "done" || len(as.sentPrompts) != 1 || strings.Join(p.getSent(), "|") != "⏰ report back|timer done" {
+		t.Fatalf("declined insert: %d calls, messages=%v, rows=%s (%v)", len(as.sentPrompts), p.getSent(), out.Rows, err)
+	}
+}
