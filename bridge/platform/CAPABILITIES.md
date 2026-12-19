@@ -387,3 +387,12 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - cloud-web: 已接
 - discord: 不支持：发不发卡片由平台是否实现 CardSender 固定决定，不随连接变化，不需要再问
 - feishu: 不支持：同 discord，飞书固定走卡片
+
+## NextReplySource
+
+Next 在接单和回信前核对同一条真人消息、角色、频道、会话和当前来源权限。群内只接单独点名的文字命令。自建网页要求回复地址与房间一致。Discord 设为公开接收时，只有通过应用资料核实的所有者可从私聊发起任务。
+
+- discord: 已接
+- feishu: 不支持：飞书尚未把原始消息的点名对象和发件人绑定到延迟回信地址，不能在任务结束时复核来源。
+- cloud-web: 已接
+- dsh: 已接
