@@ -118,10 +118,24 @@ func scheduledStartNotice(e *Engine, p Platform, ctx any, desc, prompt, command 
 	return send
 }
 
+// Removing a scheduled job withdraws work that has not started yet.
+// Once dispatched, the running model or shell owns its own lifetime.
+func scheduledWaitStopped(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
 func (e *Engine) ExecuteCronJob(job *CronJob) error {
+	if scheduledWaitStopped(job.waitStop) {
+		return context.Canceled
+	}
 	// Same as the scheduler (cron.go): a shell job does not use the model (#1492).
 	if !job.IsShellJob() {
 		if until := e.quotaCoolingFor(e.admissionQuotaScope(e.agent, job.SessionKey)); !until.IsZero() {
@@ -229,6 +243,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		notify = scheduledStartNotice(e, targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
+	if scheduledWaitStopped(job.waitStop) {
+		return context.Canceled
+	}
 	if job.IsShellJob() {
 		return nextShell(e, platformName, job.occurrenceKey(), func() error {
 			if notify != nil {
@@ -304,6 +321,10 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		if !session.TryLock() {
 			return fmt.Errorf("session %q is busy", runSessionKey)
 		}
+		if scheduledWaitStopped(job.waitStop) {
+			session.UnlockWithoutUpdate()
+			return context.Canceled
+		}
 		// maomao fork: scheduled turns show on the team status board too; a side session gets its own
 		// key so it does not replace the main session's entry.
 		teamMsg := *msg
@@ -377,6 +398,10 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 			}
 			return fmt.Errorf("session %q is busy", sessionKey)
 		}
+	}
+	if scheduledWaitStopped(job.waitStop) {
+		session.UnlockWithoutUpdate()
+		return cancelScheduledWait(e, msg, nil)
 	}
 	// maomao fork: scheduled turns show on the team status board too, and see the channel.
 	msg.scheduledFrom = targetPlatform
@@ -513,6 +538,9 @@ func (e *Engine) sessionKeyPlatform(sessionKey string) (Platform, string, string
 }
 
 func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
+	if scheduledWaitStopped(job.waitStop) {
+		return context.Canceled
+	}
 	if followSuperseded(e, job, true) || staleGoalReview(e, job) {
 		return nil
 	}
@@ -616,6 +644,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		notify = scheduledStartNotice(e, targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
+	if scheduledWaitStopped(job.waitStop) {
+		return context.Canceled
+	}
 	if job.IsShellJob() {
 		return nextShell(e, platformName, job.occurrenceKey(), func() error {
 			if notify != nil {
@@ -714,6 +745,10 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		if !session.TryLock() {
 			return fmt.Errorf("session %q is busy", runSessionKey)
 		}
+		if scheduledWaitStopped(job.waitStop) {
+			session.UnlockWithoutUpdate()
+			return context.Canceled
+		}
 		// maomao fork: scheduled turns show on the team status board too; a side session gets its own
 		// key so it does not replace the main session's entry.
 		teamMsg := *msg
@@ -759,6 +794,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 				}
 			}
 			prompt := e.buildSenderPrompt(withScheduledMark(msg.Content), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
+			if scheduledWaitStopped(job.waitStop) {
+				return cancelScheduledWait(e, msg, job.handover)
+			}
 			injected := injectFailed
 			if session.Busy() {
 				injected, err = injectWithReceipt(e, nil, iKey, preTurnInput{content: prompt, replyCtx: msg.ReplyCtx})
@@ -810,6 +848,10 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 			}
 			return fmt.Errorf("session %q is busy", sessionKey)
 		}
+	}
+	if scheduledWaitStopped(job.waitStop) {
+		session.UnlockWithoutUpdate()
+		return cancelScheduledWait(e, msg, job.handover)
 	}
 	if restore := applyAcceptModel(e, job, sessionKey, iKey, agent, sessions); restore != nil {
 		msg.postTurnRestore = sync.OnceFunc(restore)
@@ -891,19 +933,23 @@ func waitScheduledReservation(e *Engine, msg *Message, p Platform, agent Agent, 
 		}
 		break
 	}
+	return nil, cancelScheduledWait(e, msg, handover)
+}
+
+func cancelScheduledWait(e *Engine, msg *Message, handover <-chan struct{}) error {
 	// Only an unstarted, persisted timer survives a scheduler handover. A
 	// timeout, explicit cancellation or ordinary cron must not reopen the ticket.
 	select {
 	case <-handover:
 		if msg.nextTicket != nil && strings.HasPrefix(msg.nextEvent, "timer:") {
 			releaseNextReservation(e, msg.nextTicket)
-			return nil, context.Canceled
+			return context.Canceled
 		}
 	default:
 	}
 	cancelNextReservation(e, msg.nextTicket)
 	cancelNextReservation(e, msg.nextRunning)
-	return nil, context.Canceled
+	return context.Canceled
 }
 
 // queueScheduledTurn queues a cron/timer (or heartbeat/webhook) turn whose session is busy behind the running turn,
