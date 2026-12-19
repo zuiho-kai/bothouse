@@ -84,7 +84,10 @@ test('a cafe visit moves both friends and a new resident can leave a growing pla
   await dialog.getByRole('button',{ name:'加入共居空间' }).click()
   const guest = room.getByRole('button',{ name:'和小舟对话' })
   await guest.waitFor()
-  const id = await page.locator('.residents [aria-pressed=true]').getAttribute('data-role')
+  // refresh() renders the new seat before select() finishes switching residents.
+  const added = page.locator('.residents [aria-pressed=true]').filter({hasText:'小舟'})
+  await added.waitFor()
+  const id = await added.getAttribute('data-role')
   await act(id,'plant')
   await outside.getByText('在花园').waitFor()
   assert.equal(await guest.count(),0)

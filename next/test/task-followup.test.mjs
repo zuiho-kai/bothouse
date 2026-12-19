@@ -11,7 +11,7 @@ const start = '/后台 desk/codex ' + brief
 async function house(t) {
   const db = new DatabaseSync(':memory:')
   const devices = {desk:{token:randomUUID(),models:['codex']},office:{token:randomUUID(),models:['claude']}}
-  const me = {models:{Chat:{}},defaultModel:'Chat',devices}
+  const me = {legacyIntake:true,models:{Chat:{}},defaultModel:'Chat',devices}
   const generated = []
   const app = await compose(db,{life:false,users:{me}},{execute:assert.fail,generate(_,input){
     generated.push(input.text)

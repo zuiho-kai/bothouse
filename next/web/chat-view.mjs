@@ -2,6 +2,7 @@ import { $, el, button } from './forms.mjs'
 import { action, avatar, copy, icon, time } from './ui.mjs'
 import { openReceipt } from './work-view.mjs'
 import { receiptGroups, renderReceiptBundle } from './receipt-bundle.mjs'
+import { tokens } from './usage.mjs'
 
 export const channelNames = { web:'客户端', onebot:'QQ', telegram:'Telegram', discord:'Discord', feishu:'飞书', pet:'桌面助手', job:'任务回执', hive:'蜂巢', direct:'直达' }
 
@@ -79,20 +80,24 @@ function sources(message,ctx) {
 function messageBody(message, context) {
   const body = el('div',undefined,'body')
   const text = el('p',message.text)
-  const {mode,questionId} = message.trace || {}
+  const {mode,questionId,code} = message.trace || {}
+  const decision = message.from==='assistant' && ['proposal','resolved','expired'].includes(mode)
   if (mode==='no-model' || mode==='unassigned') {
     const actions = el('div',undefined,'resume-chat')
     const question = context.state.messages.find(m=>m.id===questionId && m.role===message.role && m.from==='user')
     if (mode==='no-model' || !context.state.chatModels.length)
       actions.append(action('layers','模型与设备',()=>context.navigate('engines')))
-    else if (question)
+    else if (question) {
       actions.append(action('laptop','选择执行设备',()=>context.createTask('model',undefined,question.text)))
+      if (context.state.chatModels.length>1) actions.append(action('hive','用原话分工',()=>context.splitWork(question.text)))
+      if (message.channel!=='web') actions.append(el('small','从这里新建的工作只回到客户端。'))
+    }
     if (question) actions.append(action('edit','放回输入框',()=>context.openChat(message.role,question.text)))
     body.append(text,actions)
     return body
   }
   const split = message.text.lastIndexOf('\n\n本地资料\n')
-  if (message.from === 'assistant' && split > 0) {
+  if (!decision && message.from === 'assistant' && split > 0) {
     text.textContent = message.text.slice(0,split)
     body.append(text)
     for (const [i,ref] of message.text.slice(split).trim().split('\n').slice(1).entries()) {
@@ -106,7 +111,7 @@ function messageBody(message, context) {
     if (message.trace) body.append(sources(message,context))
     return body
   }
-  if (message.from === 'assistant' && message.text.includes('\n搜索摘要\n')) {
+  if (!decision && message.from === 'assistant' && message.text.includes('\n搜索摘要\n')) {
     text.replaceChildren(...message.text.split(/(https?:\/\/[^\s]+)/).map((part,i) => {
       if (i%2===0) return part
       const link = el('a',part)
@@ -127,7 +132,40 @@ function messageBody(message, context) {
       body.append(action('forum',label,()=>context.navigate('forum',p.postId),'citation'))
     }
   }
-  if (message.trace) body.append(sources(message,context))
+  if (decision && mode==='proposal' && code) {
+    // A newer web proposal replaces the old one. IM peers sharing this role
+    // can still have separate pending proposals on the same platform.
+    const closed = context.state.messages.find(m=>m.id>message.id && m.role===message.role &&
+      m.channel===message.channel && m.from==='assistant' && (
+        m.channel==='web' && m.trace?.mode==='proposal' ||
+        m.trace?.code===code && (m.trace.mode==='resolved' || m.trace.mode==='expired')
+      ))
+    if (closed) {
+      const labels = {proposal:'已被新提议替换',resolved:'提议已处理',expired:'提议已过期'}
+      body.append(el('small',labels[closed.trace.mode]))
+    }
+    else if (message.channel!=='web') body.append(el('small','请回原私聊确认或放弃。'))
+    else {
+      const actions = el('div',undefined,'resume-chat controls')
+      const label = message.trace.action==='reminder' ? '确认设置提醒' : message.trace.action==='revise' ? '确认修改' : '确认派出'
+      const accept = action('check',label,()=>context.send('/确认 '+code,true,true),'primary')
+      const cancel = action('close','放弃',()=>context.send('/放弃 '+code,true,true))
+      accept.disabled = cancel.disabled = context.pending.has(message.role)
+      actions.append(accept,cancel)
+      body.append(actions)
+    }
+  }
+  if (message.trace && !decision) body.append(sources(message,context))
+  if (message.chatOnly) {
+    const prompt = context.state.messages.find(m=>m.id===message.chatOnly && m.role===message.role && m.from==='user')
+    const note = el('div',undefined,'resume-chat')
+    note.append(el('small','对话回复 · 本轮未派工'))
+    if (message.channel==='web' && prompt) {
+      note.append(action('laptop','改为后台任务',()=>context.createTask('model',undefined,prompt.text)))
+      if (context.state.chatModels.length>1) note.append(action('hive','用原话分工',()=>context.splitWork(prompt.text)))
+    }
+    body.append(note)
+  }
   if (message.group) body.append(action('hive','打开协作群',()=>context.navigate('group',message.group),'citation'))
   if (message.evidence?.length) {
     const label = message.evidence.map(f=>f.key + ' v' + f.version).join(' · ')
@@ -181,6 +219,7 @@ export function renderChat(ctx, force) {
     if (!user) line.append(avatar(person))
     const group = el('div')
     group.append(meta,messageBody(message,ctx))
+    if (message.usage) group.append(el('small','前台 · '+tokens(message.usage),'token-count'))
     if (expanded.has(String(message.id))) group.querySelector('details')?.setAttribute('open','')
     line.append(group)
     return line

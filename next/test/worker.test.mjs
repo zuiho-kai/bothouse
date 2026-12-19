@@ -6,7 +6,9 @@ import { lstat, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { compose } from '../app.mjs'
 import { execute } from '../work/worker.mjs'
 
 const workspace = join(import.meta.dirname, '../work')
@@ -35,12 +37,13 @@ test('inventory lists top-level names only and omits the private config', async 
   assert.doesNotMatch(result, /worker\.mjs|queue\.test\.mjs|export function/)
 })
 
-async function launch(t, server) {
+async function launch(t, server, configure) {
   const file = join(tmpdir(), `bothouse-worker-${randomUUID()}.json`)
-  await writeFile(file, JSON.stringify({ token: 'fake', workspace, actions }), { flag: 'wx', mode: 0o600 })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const url = `http://127.0.0.1:${server.address().port}`
+  const config = { token: 'fake', workspace, actions, ...configure?.(url) }
+  await writeFile(file, JSON.stringify(config), { flag: 'wx', mode: 0o600 })
   const child = spawn(process.execPath, [join(workspace, 'worker.mjs'), '--url', url, '--config', file],
     { windowsHide: true })
   t.after(async () => {
@@ -51,6 +54,61 @@ async function launch(t, server) {
     await unlink(file)
   })
   return child
+}
+
+for (const drop of ['request', 'response', 'request before revision']) {
+  test('worker finish survives a lost ' + drop + ' without repeating the model call', { timeout: 15000 }, async t => {
+    const db = new DatabaseSync(':memory:')
+    const token = randomUUID()
+    const devices = { desk: { token, models: ['sales'] } }
+    const app = await compose(db, { life: false, users: { me: { devices } } })
+    const chat = text => app.handle('me', 'chat', { role: 'gpt', text })
+    await chat('/后台 desk/sales 统计上午销量')
+    const { id } = app.state('me').jobs[0]
+    const revised = drop === 'request before revision'
+    const calls = [], attempts = [], accepted = []
+    const idle = Promise.withResolvers()
+    const server = createServer(async (req, res) => {
+      let raw = ''
+      for await (const chunk of req.setEncoding('utf8')) raw += chunk
+      const body = JSON.parse(raw)
+      const reply = value => res.end(JSON.stringify(value))
+      if (req.url === '/chat/completions') {
+        calls.push(body.messages.at(-1).content)
+        const content = calls.length === 1 ? '17 张' : '41 张'
+        return reply({ choices: [{ message: { content } }], usage: { prompt_tokens: 80, completion_tokens: calls.length } })
+      }
+      const route = req.url.slice('/worker/'.length)
+      if (route === 'finish') {
+        attempts.push(body.revision)
+        if (attempts.length === 1 && drop !== 'response') {
+          if (revised) await chat('/改口 ' + id.slice(0, 8) + ' 统计全天销量')
+          return res.destroy()
+        }
+      }
+      const result = app.accept(app.auth.worker(req), route, body)
+      if (route === 'finish') {
+        accepted.push(result.accepted)
+        if (attempts.length === 1) return res.destroy()
+      }
+      if (route === 'claim' && !body.foreground && !result.job) idle.resolve()
+      reply(result)
+    })
+    const child = await launch(t, server, baseUrl => ({ token, models: { sales: { type: 'chat', model: 'sales', baseUrl } } }))
+    t.after(async () => { await app.stop(); db.close() })
+    child.once('exit', code => idle.reject(new Error('worker exited ' + code)))
+    await idle.promise
+    const { jobs: [job], messages } = app.state('me')
+    assert.equal(job.status, 'done')
+    assert.equal(job.result, revised ? '41 张' : '17 张')
+    assert.deepEqual(job.usage, { input: 80, output: revised ? 2 : 1 })
+    assert.deepEqual(calls, revised ? ['统计上午销量', '统计全天销量'] : ['统计上午销量'])
+    const notices = messages.filter(m => m.from === 'notice')
+    assert.equal(notices.length, 1)
+    assert.ok(notices[0].text.includes(job.result))
+    assert.deepEqual(attempts, revised ? [1, 1, 2] : [1, 1])
+    assert.deepEqual(accepted, revised ? [false, true] : drop === 'response' ? [true, false] : [true])
+  })
 }
 
 test('CLI resumes polling after a dropped connection and HTTP 503 but exits on HTTP 401', { timeout: 10000 }, async t => {

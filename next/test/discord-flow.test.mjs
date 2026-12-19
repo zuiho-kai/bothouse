@@ -20,7 +20,7 @@ const message = {
 }
 
 // Real Node WebSocket client, uncompressed JSON gateway and HTTP API on one loopback port.
-async function localGateway(t) {
+async function localGateway(t, firstAck) {
   const sent = [], paths = [], frames = [], sockets = [], urls = []
   const native = globalThis.WebSocket
   const server = createServer(async (req, res) => {
@@ -36,6 +36,7 @@ async function localGateway(t) {
     if (req.url === '/api/v10/channels/' + dm) return json({ id: dm, type: 1, recipients: [{ id: alice }] })
     if (req.url === '/api/v10/channels/' + dm + '/messages' && req.method === 'POST') {
       sent.push(JSON.parse(body))
+      if (firstAck && sent.length === 1) await firstAck
       return json({ id: '897654321000000001', channel_id: dm })
     }
     res.writeHead(404).end()
@@ -130,6 +131,75 @@ test('Discord Gateway and REST deliver one bound owner’s immediate answer and 
   await t.waitFor(() => assert.ok(mock.sockets[0].destroyed))
 })
 
+test('a Discord correction supersedes v1 while its worker is running', t => correctDuringAck(t, false))
+test('a Discord correction supersedes v1 while its receipt is queued', t => correctDuringAck(t, true))
+
+async function correctDuringAck(t, completed) {
+  using db = new DatabaseSync(':memory:')
+  const ack = Promise.withResolvers()
+  const old = Promise.withResolvers()
+  const mock = await localGateway(t, ack.promise)
+  const runs = []
+  const users = {
+    alice: { webToken: 'fixture-discord-alice', models: { draft: {} } },
+    bob: { webToken: 'fixture-discord-bob' },
+  }
+  const app = await compose(db, { life: false, users, im: { discord } }, {
+    fetchImpl: mock.fetchImpl,
+    execute(job) {
+      runs.push(job.input.text)
+      return job.revision === 1 ? old.promise : '41 张'
+    },
+  })
+  app.start()
+  try {
+    await t.waitFor(() => assert.ok(mock.frames.some(f => f.op === 2)), { timeout: 4000 })
+    mock.ready()
+    const send = (s, content) => mock.push({ op: 0, t: 'MESSAGE_CREATE', s, d: { ...message, id: String(s), content } })
+    send(2, '/后台 draft 计算上午票数')
+    await t.waitFor(() => assert.equal(mock.sent.length, 1), { timeout: 4000 })
+    const [, id] = mock.sent[0].content.match(/编号 ([0-9a-f]{8})/)
+    if (completed) {
+      old.resolve('17 张')
+      await t.waitFor(() => assert.equal(app.state('alice').jobs[0].status, 'done'))
+    }
+    send(3, '/改口 ' + id + ' 计算全天票数')
+    await t.waitFor(() => assert.equal(app.state('alice').jobs[0].revision, 2))
+    assert.equal(mock.sent.length, 1)
+    if (!completed) old.resolve('17 张')
+    ack.resolve()
+    await t.waitFor(() => assert.ok(mock.sent.some(m => m.content.includes('已更新到第 2 版')) &&
+      mock.sent.some(m => m.content.includes('41 张'))), { timeout: 4000 })
+    assert.deepEqual(runs, ['计算上午票数', '计算全天票数'])
+    assert.deepEqual(mock.sent.slice(1).map(m => m.content), [
+      '已更新到第 2 版。“计算全天票数”',
+      'draft #' + id + ' · 计算全天票数 已返回，待核实\n41 张',
+    ])
+    // Keep completed versions in local history even when only the latest goes out.
+    assert.equal(app.state('alice').messages.filter(m => m.from === 'notice').length, completed ? 2 : 1)
+  } finally { old.resolve('17 张'); ack.resolve(); await app.stop() }
+}
+
+test('Discord stop waits for an outstanding reply POST even after its inbound turn ended', async t => {
+  const ack = Promise.withResolvers()
+  const mock = await localGateway(t, ack.promise)
+  const im = createIM({ discord }, { fetchImpl: mock.fetchImpl, log: () => {}, receive: () => '已收到' })
+  im.start()
+  try {
+    await t.waitFor(() => assert.ok(mock.frames.some(f => f.op === 2)), { timeout: 4000 })
+    mock.ready()
+    mock.push({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: message })
+    await t.waitFor(() => assert.equal(mock.sent.length, 1), { timeout: 4000 })
+    let stopped = false
+    const closing = im.stop().then(() => { stopped = true })
+    await t.waitFor(() => assert.ok(mock.sockets[0].destroyed), { timeout: 4000 })
+    assert.equal(stopped, false)
+    ack.resolve()
+    await closing
+    assert.equal(stopped, true)
+  } finally { ack.resolve(); await im.stop() }
+})
+
 test('Discord progress can pass a slow answer only in the verified DM and only once', async t => {
   using db = new DatabaseSync(':memory:')
   const mock = await localGateway(t)
@@ -162,7 +232,7 @@ test('Discord progress can pass a slow answer only in the verified DM and only o
     assert.deepEqual(app.state('alice').facts.claude,[])
     gate.resolve('已完成长对话')
     await t.waitFor(()=>assert.equal(mock.sent.length,3),{timeout:4000})
-    assert.equal(mock.sent[1].content,'已完成长对话')
+    assert.equal(mock.sent[1].content,'已完成长对话\n\n对话回复 · 本轮未派工。')
     assert.match(mock.sent[2].content,/南门/)
   } finally { gate.resolve('结束'); await app.stop() }
 })
@@ -223,3 +293,137 @@ for (const role of ['claude', 'gpt']) {
     if (!unchanged) assert.match(notices[1].text, /私聊投递未确认/)
   })
 }
+
+test('one legacy DM hands off only skipped IDs, never opens a second gateway, and rejects late v1 after a revision', async t => {
+  const db = new DatabaseSync(':memory:')
+  const sent = [], paths = [], received = new Map()
+  const binding = { [alice]: discord.bindings[alice] }
+  const channel = '/api/v10/channels/' + dm
+  const inbox = Promise.withResolvers()
+  const handoff = { channelId: dm, async *messageIds(signal) {
+    for (const id of ['bad/id', ...received.keys(), '70']) yield id
+    const number = await Promise.race([inbox.promise, new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}))])
+    if (signal.aborted) return
+    received.set('71', { content: '/改口 #' + number + ' 统计全天' })
+    yield '71'
+    yield '71'
+  } }
+  for (const [i, patch] of [
+    { author: {id:bob} }, { author: {id:alice,bot:true} }, { channel_id:'99' }, { guild_id:'25' },
+    { type:7 }, { id:'121' }, { webhook_id:'101' }, { flags:64 },
+  ].entries()) received.set(String(i+1),patch)
+  received.set('70', { content:'/后台 mac/codex 统计上午' })
+  const config = { life:false, im:{discord:{token,bindings:binding,handoff}},
+    users:{alice:{devices:{mac:{token:'fixture-worker-mac',models:['codex']}}}} }
+  const app = await compose(db,config,{async fetchImpl(url,opts) {
+    const path = new URL(url).pathname
+    paths.push(path)
+    if (path===channel) return Response.json({id:dm,type:1,recipients:[{id:alice}]})
+    if (path===channel+'/messages' && opts.method==='POST') {
+      sent.push(JSON.parse(opts.body).content)
+      return Response.json({id:'91',channel_id:dm})
+    }
+    const id = path.split('/').at(-1)
+    if (!received.has(id)) return new Response(null,{status:403})
+    return Response.json({...message,id,...received.get(id)})
+  }})
+  const worker = (op,body={}) => app.accept({owner:'alice',device:'mac'},op,body)
+  app.start()
+  t.after(async()=>{ await app.stop(); db.close() })
+  await t.waitFor(()=>assert.equal(sent.length,1),{timeout:1800})
+  const v1 = worker('claim').job
+  assert.equal(v1.input.text,'统计上午')
+  const number = v1.id.slice(0,8)
+  assert.ok(sent[0].includes(number))
+  inbox.resolve(number)
+  await t.waitFor(()=>assert.equal(sent.length,2))
+  assert.match(sent[1],/第 2 版/)
+  const v2 = worker('claim').job
+  assert.equal(v2.input.text,'统计全天')
+  assert.equal(worker('finish',{...v1,result:'17 张'}).accepted,false)
+  assert.equal(worker('finish',{...v2,result:'41 张',usage:{input:180,output:4}}).accepted,true)
+  await t.waitFor(()=>assert.equal(sent.length,3))
+  assert.equal(worker('claim').job,null)
+  assert.equal(app.state('alice').jobs.length,1)
+  assert.equal(app.state('alice').jobs[0].usage.input,180)
+  assert.equal(app.state('alice').messages.filter(m=>m.from==='user').length,2)
+  assert.match(sent[2],/41 张/)
+  assert.doesNotMatch(sent.join('\n'),/17 张/)
+  assert.ok(paths.every(p=>p===channel || p.startsWith(channel+'/messages')))
+  assert.ok(!paths.some(p=>p.includes('bad')))
+})
+
+test('single DM rollback drains the last Next reply before the legacy receiver resumes', async t => {
+  const replies = [], ack = Promise.withResolvers()
+  let posting = false
+  const legacy = id => replies.push('legacy ' + id)
+  const handoff = { channelId:dm, async *messageIds(signal) {
+    yield '72'
+    if (!signal.aborted) await once(signal, 'abort')
+    yield '73'
+  } }
+  const im = createIM({ discord:{ token, bindings:{[alice]:discord.bindings[alice]}, handoff } }, {
+    log:()=>{}, receive:()=> 'Next 72',
+    async fetchImpl(url,opts) {
+      if (url.endsWith('/'+dm)) return Response.json({id:dm,type:1,recipients:[{id:alice}]})
+      if (url.endsWith('/messages')) {
+        posting = true
+        await ack.promise
+        replies.push(JSON.parse(opts.body).content)
+        return Response.json({id:'94',channel_id:dm})
+      }
+      return Response.json({...message,id:url.split('/').at(-1)})
+    },
+  })
+  legacy('71')
+  im.start()
+  try {
+    await t.waitFor(()=>assert.ok(posting))
+    const closing = im.stop().then(()=>legacy('73'))
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(replies,['legacy 71'])
+    ack.resolve()
+    await closing
+    assert.deepEqual(replies,['legacy 71','Next 72','legacy 73'])
+  } finally { ack.resolve(); await im.stop() }
+})
+
+test('a delayed queue notice is suppressed after a Discord revision', async t => {
+  using db = new DatabaseSync(':memory:')
+  const ack = Promise.withResolvers(), change = Promise.withResolvers()
+  const sent = []
+  let now = 1000000
+  const handoff = {channelId:dm, async *messageIds() {
+    yield '70'
+    await change.promise
+    yield '71'
+  }}
+  const app = await compose(db,{life:false,
+    users:{alice:{devices:{mac:{token:'fixture-worker-mac',models:['draft']}}}},
+    im:{discord:{token,bindings:{[alice]:discord.bindings[alice]},handoff}},
+  },{
+    now:()=>now,
+    async fetchImpl(url,{method,body}) {
+      if (url.endsWith('/'+dm)) return Response.json({id:dm,type:1,recipients:[{id:alice}]})
+      if (method==='POST') {
+        sent.push(JSON.parse(body).content)
+        if (sent.length===1) await ack.promise
+        return Response.json({id:'91',channel_id:dm})
+      }
+      const id=url.split('/').at(-1)
+      const content=id==='70'?'/后台 mac/draft 算上午票数':'/改口 #'+await change.promise+' 算全天票数'
+      return Response.json({...message,id,content})
+    },
+  })
+  app.start()
+  try {
+    await t.waitFor(()=>assert.equal(sent.length,1))
+    now+=65000
+    await t.waitFor(()=>assert.ok(app.state('alice').messages.some(m=>m.text.includes('仍在排队'))),{timeout:4000})
+    change.resolve(app.state('alice').jobs[0].id.slice(0,8))
+    await t.waitFor(()=>assert.equal(app.state('alice').jobs[0].revision,2))
+    ack.resolve()
+    await t.waitFor(()=>assert.ok(sent.some(m=>m.includes('第 2 版'))))
+    assert.equal(sent.length,2)
+  } finally { change.resolve('00000000'); ack.resolve(); await app.stop() }
+})

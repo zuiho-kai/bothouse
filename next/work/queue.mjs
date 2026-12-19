@@ -1,7 +1,9 @@
 function job(row) {
   if (!row) return null
-  const { delivered, input, source, result, ...fields } = row
+  const { delivered, input, source, result, verdict, usage, ...fields } = row
   if (source !== undefined) fields.source = JSON.parse(source)
+  if (verdict) fields.verdict = JSON.parse(verdict)
+  if (usage) fields.usage = JSON.parse(usage)
   return { ...fields, input: JSON.parse(input), result: JSON.parse(result) }
 }
 
@@ -30,6 +32,14 @@ export function createQueue(db, now = Date.now) {
       owner TEXT NOT NULL, groupId TEXT NOT NULL, taskId TEXT NOT NULL, revision INTEGER NOT NULL,
       proof TEXT NOT NULL, PRIMARY KEY(owner,groupId,taskId,revision)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS work_verdicts (
+      owner TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, verdict TEXT NOT NULL,
+      PRIMARY KEY(owner,id,revision)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS work_usage (
+      owner TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, usage TEXT NOT NULL,
+      PRIMARY KEY(owner,id,revision)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS work_revisions AS SELECT owner, ${fields} FROM work_jobs WHERE 0;
     CREATE UNIQUE INDEX IF NOT EXISTS work_revision ON work_revisions(owner, id, revision);
     CREATE TRIGGER IF NOT EXISTS work_archive BEFORE UPDATE OF revision ON work_jobs
@@ -56,12 +66,16 @@ export function createQueue(db, now = Date.now) {
     `)
   }
 
-  const find = db.prepare('SELECT * FROM work_jobs WHERE owner = ? AND id = ?')
+  // Keep reported usage and decisions attached to the exact archived revision.
+  const decisions = 'LEFT JOIN work_verdicts USING(owner,id,revision) LEFT JOIN work_usage USING(owner,id,revision)'
+  const recordUsage = db.prepare('INSERT INTO work_usage VALUES (?,?,?,?)')
+  const review = db.prepare('INSERT INTO work_verdicts VALUES (?,?,?,?)')
+  const find = db.prepare(`SELECT * FROM work_jobs ${decisions} WHERE owner = ? AND id = ?`)
   const get = (owner, id) => job(find.get(owner, id))
   const history = `
-    SELECT ${fields} FROM work_jobs WHERE owner = $owner AND id = $id
+    SELECT ${fields}, verdict, usage FROM work_jobs ${decisions} WHERE owner = $owner AND id = $id
     UNION ALL
-    SELECT ${fields} FROM work_revisions WHERE owner = $owner AND id = $id
+    SELECT ${fields}, verdict, usage FROM work_revisions ${decisions} WHERE owner = $owner AND id = $id
   `
   const version = db.prepare(`SELECT * FROM (${history}) WHERE revision = $revision`)
   const versions = db.prepare(`${history} ORDER BY revision DESC`)
@@ -69,11 +83,11 @@ export function createQueue(db, now = Date.now) {
     INSERT INTO work_jobs(owner, id, role, title, device, kind, input, model, source, createdAt, updatedAt, readyAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING RETURNING *
   `)
-  const list = db.prepare('SELECT * FROM work_jobs WHERE owner = ? ORDER BY updatedAt DESC, rowid DESC LIMIT ?')
+  const list = db.prepare(`SELECT * FROM work_jobs ${decisions} WHERE owner = ? ORDER BY updatedAt DESC, work_jobs.rowid DESC LIMIT ?`)
   // Group attempts share the scheduler, but never count toward personal task limits.
   const personal = "json_extract(source,'$.hive') IS NULL"
-  const personalList = db.prepare(`SELECT * FROM work_jobs WHERE owner = ? AND ${personal}
-    ORDER BY updatedAt DESC, rowid DESC LIMIT ?`)
+  const personalList = db.prepare(`SELECT * FROM work_jobs ${decisions} WHERE owner = ? AND ${personal}
+    ORDER BY updatedAt DESC, work_jobs.rowid DESC LIMIT ?`)
   // A split brief is one request. Until the lead receives it, keep one
   // placeholder for the whole goal without exposing an interim draft.
   const resultTargets = db.prepare(`SELECT id, kind, role, source, status, owner, device, model,
@@ -137,16 +151,32 @@ export function createQueue(db, now = Date.now) {
     "AND status='running' ORDER BY seq DESC LIMIT 1")
   const activeGroup = db.prepare(`SELECT * FROM work_jobs
     WHERE owner=? AND status IN ('queued','running') AND json_extract(source,'$.hive.group')=?`)
+  // Count submitted attempts, including cancelled and failed ones. Reopening
+  // the service must not reset a budget or count a queued job twice.
+  const attempts = db.prepare("SELECT count(*) AS n FROM work_jobs WHERE owner=? AND json_extract(source,'$.hive.group')=?")
+  const measured = db.prepare(`SELECT json_extract(source,'$.hive.agent') AS agent,
+      json_extract(source,'$.hive.revision') AS revision, usage
+    FROM work_jobs JOIN work_usage USING(owner,id,revision)
+    WHERE owner=? AND json_extract(source,'$.hive.group')=? ORDER BY work_jobs.rowid`)
 
   return {
-    create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0 }) {
+    create(owner, { id, role, title, device, kind, input = null, model = '', source = '', readyAt = 0, binding }) {
+      if (binding) source = { ...source, binding }
       const at = now()
       const row = insert.get(owner, id, role, title, device, kind, JSON.stringify(input),
         model, JSON.stringify(source), at, at, readyAt)
       return row ? job(row) : get(owner, id)
     },
     get,
+    evaluate(owner,id,revision,status,note) {
+      const verdict = {status,note,at:now()}
+      review.run(owner,id,revision,JSON.stringify(verdict))
+      return {id,revision,verdict}
+    },
     activeGroup: (owner, id) => activeGroup.all(owner, id).map(job),
+    attempts: (owner, id) => attempts.get(owner,id).n,
+    recordUsage: ({owner,id,revision},usage) => recordUsage.run(owner,id,revision,JSON.stringify(usage)),
+    groupUsage: (owner,id) => measured.all(owner,id).map(({usage,...row})=>({...row,...JSON.parse(usage)})),
     getRevision: (owner, id, revision) => job(version.get({ owner, id, revision })),
     listRevisions: (owner, id) => versions.all({ owner, id }).map(job),
     createBatch(owner, requests) {
@@ -183,15 +213,16 @@ export function createQueue(db, now = Date.now) {
       const record = proof.get(owner,groupId,taskId,revision)
       return record ? JSON.parse(record.proof) : null
     },
-    finish(owner, id, revision, { result = null, error = null, artifact }) {
+    finish(owner, id, revision, { result = null, error = null, artifact, usage }) {
       const save = () => job(finish.get(error ? 'failed' : 'done', JSON.stringify(result), error, now(), owner, id, revision))
-      if (!artifact || error) return save()
+      if (!usage && (!artifact || error)) return save()
       // A stale or cancelled attempt can never publish evidence for another
       // revision. Commit the successful receipt before releasing dependants.
       db.exec('BEGIN')
       try {
         const saved = save()
-        if (saved) {
+        if (saved && usage) recordUsage.run(owner,id,revision,JSON.stringify(usage))
+        if (saved && artifact && !error) {
           const h = saved.source.hive
           saveProof.run(owner,h.group,h.task,h.revision,JSON.stringify(artifact))
         }

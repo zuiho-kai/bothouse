@@ -3,6 +3,7 @@ import { delimiter, isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
+import { pairedArgs } from '../work/worker-workspace.mjs'
 
 const providers = [
   { id: 'openai', title: 'OpenAI · GPT', env: 'OPENAI_API_KEY', example: 'gpt-4.1-mini', url: 'https://api.openai.com/v1' },
@@ -11,15 +12,17 @@ const providers = [
   { id: 'compatible', title: '兼容 OpenAI', env: 'BOTHOUSE_COMPATIBLE_API_KEY', example: '本机或服务商的模型 ID' },
 ]
 const native = [
-  { id: 'codex', title: 'Codex', command: 'codex', args: [
-    'exec', '--disable', 'plugins', '--disable', 'multi_agent', '--disable', 'shell_tool',
-    '--disable', 'goals', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '-',
-  ] },
-  { id: 'claude-code', title: 'Claude Code', command: 'claude', args: [
-    '-p', '--output-format', 'text', '--tools', '', '--permission-mode', 'dontAsk',
-    '--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
-  ] },
+  { id: 'codex', title: 'Codex', command: 'codex', args: pairedArgs('codex') },
+  { id: 'claude-code', title: 'Claude Code', command: 'claude',
+    args: [...pairedArgs('claude'), '--permission-mode', 'dontAsk', '--no-chrome'] },
 ]
+
+const isApiModel = config => config.type === 'chat' || config.type === 'anthropic'
+
+function toolSetting(value) {
+  if (typeof value !== 'boolean') throw new UserError('请明确选择是否开启智能接单')
+  return value
+}
 
 function executable(command) {
   const file = process.platform === 'win32' ? command + '.exe' : command
@@ -54,6 +57,8 @@ function settings(body, personal) {
     throw new UserError('共享服务不能使用主机命令、环境变量或自定义地址', 403)
   if (['command','args','cwd','apiKeyEnv','env','path'].some(key => Object.hasOwn(body, key)))
     throw new UserError('请只选择预设的服务和凭据来源')
+  const supportsTools = body.supportsTools === undefined ? false : toolSetting(body.supportsTools)
+  if (cli && supportsTools) throw new UserError('智能接单只支持 API 模型')
   if (cli) return { name: cli.id, provider, auth: 'cli', model: '', baseUrl: '' }
   const model = field(body.model, '模型 ID', 150)
   if (!/^[\w][\w.:/@-]*$/.test(model)) throw new UserError('请填写服务商给出的模型 ID')
@@ -70,7 +75,7 @@ function settings(body, personal) {
   if (body.key && (typeof body.key !== 'string' || auth !== 'session' ||
       [baseUrl, model, name].some(value => value.includes(body.key.trim()))))
     throw new UserError('请仅在临时密钥框内填写密钥')
-  return { name, provider, auth, model, baseUrl }
+  return { name, provider, auth, model, baseUrl, supportsTools }
 }
 
 // Only non-secret connection metadata crosses the SQLite or HTTP boundary.
@@ -83,10 +88,18 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
   }
   discover()
   db.exec('CREATE TABLE IF NOT EXISTS engine_connections (owner TEXT, name TEXT, provider TEXT, model TEXT, baseUrl TEXT, auth TEXT, PRIMARY KEY(owner,name)) STRICT;' +
+    'CREATE TABLE IF NOT EXISTS engine_bindings (owner TEXT, name TEXT, id TEXT NOT NULL, PRIMARY KEY(owner,name)) STRICT;' +
+    'CREATE TABLE IF NOT EXISTS engine_tools (owner TEXT, name TEXT, preset INTEGER, enabled INTEGER, PRIMARY KEY(owner,name,preset)) STRICT;' +
     'CREATE TABLE IF NOT EXISTS engine_defaults (owner TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT')
   const all = db.prepare('SELECT name,provider,model,baseUrl,auth FROM engine_connections WHERE owner=? ORDER BY rowid')
   const save = db.prepare('INSERT OR REPLACE INTO engine_connections VALUES (?,?,?,?,?,?)')
+  const binding = db.prepare('SELECT id FROM engine_bindings WHERE owner=? AND name=?')
+  const bind = db.prepare('INSERT OR REPLACE INTO engine_bindings VALUES (?,?,?)')
+  const unbind = db.prepare('DELETE FROM engine_bindings WHERE owner=? AND name=?')
   const remove = db.prepare('DELETE FROM engine_connections WHERE owner=? AND name=?')
+  const savedTools = db.prepare('SELECT enabled FROM engine_tools WHERE owner=? AND name=? AND preset=?')
+  const saveTools = db.prepare('INSERT OR REPLACE INTO engine_tools VALUES (?,?,?,?)')
+  const removeTools = db.prepare('DELETE FROM engine_tools WHERE owner=? AND name=? AND preset=0')
   const chosen = db.prepare('SELECT name FROM engine_defaults WHERE owner=?')
   const choose = db.prepare('INSERT OR REPLACE INTO engine_defaults VALUES (?,?)')
   const states = new Map()
@@ -98,10 +111,11 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       if (!command) throw new UserError('未在系统 PATH 找到 ' + cli.title + '，请安装后重新检测')
       const cwd = join(work, cli.id + '-work')
       mkdirSync(cwd, { recursive: true })
-      return { type: 'cli', command, args: cli.args, cwd }
+      return { type: 'cli', command, args: cli.args, cwd, activityFormat: cli.command }
     }
     const vendor = providers.find(v => v.id === row.provider)
-    const config = { type: vendor.id === 'anthropic' ? 'anthropic' : 'chat', baseUrl: row.baseUrl, model: row.model }
+    const config = { type: vendor.id === 'anthropic' ? 'anthropic' : 'chat', baseUrl: row.baseUrl,
+      model: row.model, supportsTools: row.supportsTools }
     if (row.auth === 'env') {
       // A web form cannot redirect a key from the host environment to another endpoint.
       if (!vendor.url && (!process.env.BOTHOUSE_COMPATIBLE_BASE_URL ||
@@ -134,15 +148,24 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
     const custom = new Map()
     const tested = new Set()
     states.set(owner, { profile, initial, custom, tested })
+    for (const [name, config] of initial) {
+      if (!isApiModel(config)) continue
+      const saved = savedTools.get(owner, name, 1)
+      const model = { ...config, supportsTools: saved ? saved.enabled === 1 : config.supportsTools === true }
+      initial.set(name, model)
+      attach(profile, name, model)
+    }
     for (const row of all.all(owner)) {
       if (row.provider === 'disabled') {
         if (initial.has(row.name)) detach(profile, row.name)
         continue
       }
       if (initial.has(row.name)) continue
+      row.supportsTools = savedTools.get(owner, row.name, 0)?.enabled === 1
       try {
         const safe = settings(row, personal)
         const config = configure(safe)
+        config.binding = binding.get(owner,row.name)?.id
         custom.set(safe.name, safe)
         attach(profile, safe.name, config)
       } catch (error) {
@@ -164,6 +187,7 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       const local = localAI && config.type === 'chat' && ['Qwen-local','MiniCPM-local'].includes(name)
       models.push(describe(name, {
         provider: config.type, model: config.model || '', preset: true, local,
+        supportsTools: isApiModel(config) ? config.supportsTools : undefined,
       }))
     }
     for (const [name, config] of profile.chatModels) {
@@ -190,13 +214,37 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
       if (initial.has(row.name) || profile.chatModels.has(row.name))
         throw new UserError('此名称已被占用，请换一个名称或先断开原连接')
       const config = configure(row, body.key)
-      save.run(owner, row.name, row.provider, row.model, row.baseUrl, row.auth)
+      // A session key may be re-entered after a restart. Reusing a display name
+      // for a different connection must never redirect work already in flight.
+      const prior = custom.get(row.name)
+      const resume = prior && ['provider','model','baseUrl','auth'].every(k=>prior[k]===row[k])
+      config.binding = resume ? binding.get(owner,row.name)?.id : randomUUID()
+      db.exec('BEGIN')
+      try {
+        save.run(owner, row.name, row.provider, row.model, row.baseUrl, row.auth)
+        if (!resume) bind.run(owner,row.name,config.binding)
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+      if (isApiModel(config)) saveTools.run(owner, row.name, 0, Number(row.supportsTools))
+      else removeTools.run(owner, row.name)
       custom.set(row.name, row)
       attach(profile, row.name, config)
       if (body.makeDefault === true || chosen.get(owner)?.name === row.name) {
         choose.run(owner, row.name)
         profile.defaultModel = row.name
       }
+    } else if (op === 'tools' && profile.chatModels.has(name)) {
+      const config = profile.chatModels.get(name)
+      if (!isApiModel(config)) throw new UserError('智能接单只支持 API 模型')
+      const supportsTools = toolSetting(body.supportsTools)
+      saveTools.run(owner, name, Number(initial.has(name)), Number(supportsTools))
+      const model = { ...config, supportsTools }
+      if (initial.has(name)) initial.set(name, model)
+      else custom.get(name).supportsTools = supportsTools
+      attach(profile, name, model)
     } else if (op === 'default') {
       if (name !== '' && !profile.chatModels.has(name)) throw new UserError('请先连接这个模型')
       choose.run(owner, name)
@@ -204,7 +252,11 @@ export function createEngines(db, { profiles, data, publicOrigin, localAI = fals
     } else if (op === 'disconnect' && (custom.has(name) || initial.has(name))) {
       if (chosen.get(owner)?.name === name || profile.defaultModel === name) profile.clearSavedDefault()
       if (initial.has(name)) save.run(owner, name, 'disabled', '', '', '')
-      else remove.run(owner, name)
+      else {
+        remove.run(owner, name)
+        unbind.run(owner, name)
+        removeTools.run(owner, name)
+      }
       tested.delete(name)
       custom.delete(name)
       detach(profile, name)

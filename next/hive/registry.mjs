@@ -31,7 +31,8 @@ export function createRegistry(db, { profiles, links, now }) {
       const name = pretty[model.toLowerCase()] ?? model
       const avatar = /claude/i.test(name) ? 'claude' : /codex|gpt/i.test(name) ? 'gpt' : /deepseek/i.test(name) ? 'deepseek' : ''
       candidates.push({
-        id:'model-' + Buffer.from(key).toString('base64url'), name, device, model:key, kind:'model',
+        id:config.binding ? 'connection-'+config.binding : 'model-'+Buffer.from(key).toString('base64url'),
+        name, device, model:key, kind:'model',
         avatar: avatar ? '/art/' + avatar + '.svg' : undefined,
       })
     }

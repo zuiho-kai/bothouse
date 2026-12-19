@@ -58,7 +58,8 @@ html[data-theme=dark] :is(.eng-scroll,.bh-links) { color-scheme:dark }
 }
 .eng-layout .eng-error { border-color:var(--warning) }
 
-.eng-layout>:is(header,.eng-active,.eng-status) { grid-column:1/-1 }
+.eng-layout>:is(header,.eng-active,.eng-status,.eng-tools-help) { grid-column:1/-1 }
+.eng-layout .eng-tools-help { margin:-8px 0 20px }
 .eng-scroll[aria-busy=true] button { opacity:.55;pointer-events:none }
 .eng-active {
   display:flex;align-items:center;flex-wrap:wrap;gap:6px 13px;
@@ -85,6 +86,12 @@ html[data-theme=dark] :is(.eng-scroll,.bh-links) { color-scheme:dark }
 .eng-badge { font-size:12px;color:var(--accent);font-weight:550;margin-inline-start:10px }
 .eng-actions { display:flex;align-items:center;flex-wrap:wrap;gap:3px }
 .eng-actions button { padding-inline:8px }
+.eng-actions .eng-tools { display:inline-flex;align-items:center;gap:7px;color:var(--muted) }
+.eng-tools::before {
+  content:'';width:28px;height:16px;border-radius:20px;
+  background:radial-gradient(circle at var(--knob,8px) 50%,var(--paper) 5px,transparent 6px),currentColor
+}
+.eng-actions .eng-tools[aria-checked=true] { color:var(--accent);--knob:20px }
 .eng-actions .eng-remove { color:var(--muted) }
 .eng-actions .eng-remove:hover { color:var(--warning);background:var(--soft) }
 .eng-panel .eng-check { display:flex;flex-direction:row-reverse;justify-content:flex-end;align-items:center;gap:9px;cursor:pointer }

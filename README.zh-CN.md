@@ -20,7 +20,7 @@
 
 </div>
 
-**[个人助手预览 · 看实机画面和上手步骤](next/README.md)**　Windows x64 装好 Node.js 24.5+ 后，双击 `next/Start-Duo.cmd` 可试两个本机模型，首次下载约 784 MB。只用本地工具可运行 `node next/start.mjs`。预览版单独保存数据，下面的安装方式仍使用原版。
+**[个人助手预览 · 看实机画面和上手步骤](next/README.md)**　装好 Node.js 24.5+ 后，Windows 可双击 `next/Start-Trial.cmd`，其他系统按[迁入演练](next/docs/transition.md)试用。要用自己的 API，运行 `node next/start.mjs --port 0 --open`，在「模型与设备」添加连接。两种方式都不下载模型。预览版单独保存数据，下面的安装方式仍使用原版。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-zh-night.jpg" />

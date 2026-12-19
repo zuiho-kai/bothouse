@@ -74,6 +74,91 @@ test('a restored Discord receipt rechecks its one-to-one channel and stops after
   await assert.rejects(wrongReply.send(source, 'private'), { message: 'Discord 投递未确认' })
 })
 
+test('Discord recovers a temporary channel lookup and only retries the rate-limited fragment', async () => {
+  const calls = [], delivered = []
+  const im = createIM({ discord }, {
+    receive: assert.fail,
+    async fetchImpl(_, { method, body, signal }) {
+      calls.push({ method, signal })
+      if (calls.length === 1) return new Response(null, { status: 503 })
+      if (method === 'GET') return Response.json(channel)
+      if (calls.length === 4) return Response.json({ retry_after: 0.01 }, { status: 429 })
+      delivered.push(JSON.parse(body).content)
+      return Response.json({ id: '8', channel_id: channelId })
+    },
+  })
+  await im.send(source, '字'.repeat(2000) + '终稿')
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'GET', 'POST', 'POST', 'POST'])
+  assert.equal(calls[0].signal, calls[1].signal)
+  assert.equal(calls[3].signal, calls[4].signal)
+  assert.deepEqual(delivered, ['字'.repeat(2000), '终稿'])
+})
+
+test('Discord does not replay an uncertain send or retry a rate limit indefinitely', async () => {
+  for (const [response, expected] of [
+    [() => { throw new Error('fake-secret') }, 1],
+    [() => new Response(null, { status: 503 }), 1],
+    [() => Response.json({ retry_after: 60 }, { status: 429 }), 1],
+    [() => Response.json({ retry_after: 0.01 }, { status: 429 }), 2],
+  ]) {
+    let posts = 0
+    const im = createIM({ discord }, {
+      receive: assert.fail,
+      async fetchImpl(_, { method }) {
+        if (method === 'GET') return Response.json(channel)
+        posts++
+        return response()
+      },
+    })
+    await assert.rejects(im.send(source, '终稿'), /^Error: Discord 请求失败(，请检查连接。|（HTTP (503|429)）)$/)
+    assert.equal(posts, expected)
+  }
+})
+
+test('shutdown cancels a rate-limited gateway lookup before the second request', async () => {
+  const logs = [], started = Promise.withResolvers()
+  let calls = 0
+  const im = createIM({ discord }, {
+    receive: assert.fail, openSocket: assert.fail, log: text => logs.push(text),
+    async fetchImpl() {
+      calls++
+      started.resolve()
+      return Response.json({ retry_after: 5 }, { status: 429 })
+    },
+  })
+  im.start()
+  await started.promise
+  await new Promise(resolve => setImmediate(resolve))
+  await im.stop()
+  assert.equal(calls, 1)
+  assert.deepEqual(logs, [])
+})
+
+test('a fast receipt cannot overtake an acknowledgement still being delivered in the same DM',async () => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  const received = []
+  const im = createIM({discord}, {
+    receive: assert.fail,
+    async fetchImpl(_, {method,body}) {
+      if (method === 'GET') return Response.json(channel)
+      const {content} = JSON.parse(body)
+      if (content === '编号') {
+        started.resolve()
+        await release.promise
+      }
+      received.push(content)
+      return Response.json({id:'1',channel_id:channelId})
+    },
+  })
+  const ack = im.send(source,'编号')
+  await started.promise
+  const receipt = im.send({...source},'结果')
+  await new Promise(resolve=>setImmediate(resolve))
+  release.resolve()
+  await Promise.all([ack,receipt])
+  assert.deepEqual(received,['编号','结果'])
+})
+
 test('Discord gateway authentication failures do not open sockets or log secrets', async t => {
   const logs = []
   let sockets = 0
@@ -138,4 +223,24 @@ test('Discord stop closes the socket and finishes the accepted reply before retu
     reply.resolve('')
     await im.stop()
   }
+})
+
+test('a revised Discord receipt cannot retry a rate-limited fragment or post further parts', async () => {
+  const posts = []
+  let current = true
+  const im = createIM({ discord }, {
+    receive: assert.fail,
+    async fetchImpl(_, { method, body }) {
+      if (method === 'GET') return Response.json(channel)
+      posts.push(JSON.parse(body).content)
+      if (posts.length === 1) {
+        current = false
+        return Response.json({ retry_after: 0.001 }, { status: 429 })
+      }
+      return Response.json({ id: '8', channel_id: channelId })
+    },
+  })
+  await im.send(source, '旧'.repeat(2000) + '旧稿末行', 'claude', { isCurrent: () => current })
+  await im.send(source, '新版', 'claude', { isCurrent: () => true })
+  assert.deepEqual(posts.map(s => s.slice(0, 3)), ['旧旧旧', '新版'])
 })

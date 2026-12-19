@@ -39,7 +39,7 @@ function match(groups, context, line) {
 }
 
 export function createSources(directory) {
-  return async function search(query, documents = []) {
+  return async function search(query, documents = [], matchedFiles) {
     if (query.length > 256) return []
     const text = normalize(query)
     // Keep topic and date qualifiers. “放映地点，集合时间” cannot answer “几点放映”.
@@ -74,7 +74,8 @@ export function createSources(directory) {
         if (!hit || (!hit.score && !firstLine)) continue
         const start = hit.score ? Math.max(0, hit.first - 120) : 0
         const text = raw.slice(start, start + 520).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '')
-        // Repeated copies must not crowd a different claim out of the three snippets.
+        // Equal snippets may belong to different subjects. Count them before deduplication.
+        matchedFiles?.add(normalize(file))
         const key = normalize(text).replace(/\s+/g, ' ')
         const copy = best.findIndex(h => h.key === key)
         if (copy !== -1) {

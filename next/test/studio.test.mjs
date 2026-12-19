@@ -68,7 +68,9 @@ test('the task form can preview the same date as chat without scheduling anythin
   assert.deepEqual(preview,{readyAt:123456+1800000,text:'回电话'})
   assert.deepEqual(await app.handle('me','reminder-preview',{text:'盘点工作目录'}),{})
   assert.deepEqual(app.state('me').jobs,[])
-  await app.handle('me','chat',{text,role:'gpt'})
+  const {reply} = await app.handle('me','chat',{text,role:'gpt'})
+  assert.deepEqual(app.state('me').jobs,[])
+  await app.handle('me','chat',{text:reply.match(/\/确认 [a-f0-9]{8}/)[0],role:'gpt'})
   const job = app.state('me').jobs[0]
   assert.equal(job.readyAt,preview.readyAt)
   assert.equal(job.input.text,preview.text)

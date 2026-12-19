@@ -9,7 +9,7 @@ const place = '海风影展的集合地点是什么？'
 async function house(t, beforeReply) {
   const db = new DatabaseSync(':memory:')
   const calls = [], queries = []
-  const profile = id => ({ webToken: 'synthetic-test-owner-' + id, defaultModel: 'stub',
+  const profile = id => ({ webToken: 'synthetic-test-owner-' + id, defaultModel: 'stub', legacyIntake:true,
     models: { stub: {} }, search: { baseUrl: 'https://search.invalid', auto: true } })
   const app = await compose(db, { life: false, users: { a: profile('a'), b: profile('b') } }, {
     async generate(_, input) {

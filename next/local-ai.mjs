@@ -2,13 +2,13 @@ import { spawn, execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, readdir, rename, stat } from 'node:fs/promises'
+import { mkdir, open, readdir, rename, stat } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
-import { parseArgs, promisify } from 'node:util'
+import { parseArgs } from 'node:util'
 import { start } from './start.mjs'
 import { localWorkspace } from './adapters/workspace.mjs'
 
@@ -48,6 +48,7 @@ export async function cacheFile(cache, asset, signal, request = fetch) {
     throw new Error('缓存 SHA-256 校验失败，请移走该文件后重试。' + file)
   }
 
+  if (!request) throw new Error('缺少本机 AI 缓存，请先准备 ' + basename(file))
   console.log('正在下载  ' + asset.url)
   const deadline = AbortSignal.timeout(30 * 60_000)
   const download = signal ? AbortSignal.any([signal, deadline]) : deadline
@@ -83,14 +84,16 @@ export async function cacheFile(cache, asset, signal, request = fetch) {
   return file
 }
 
-async function prepare(cache, selected, signal) {
-  const bytes = selected.reduce((n, asset) => n + asset.bytes, program.bytes)
-  console.log('本机 AI · 首次下载约 ' + Math.round(bytes / 1e6) + ' MB。已有文件通过 SHA-256 校验后直接复用。')
-  console.log(['llama.cpp  ' + program.url, ...selected.map(m => m.name + '  ' + m.url)].join('\n'))
-  await mkdir(cache, { recursive: true })
-  const zip = await cacheFile(cache, program, signal)
+async function prepare(cache, selected, signal, request = fetch) {
+  if (request) {
+    const bytes = selected.reduce((n, asset) => n + asset.bytes, program.bytes)
+    console.log('本机 AI · 首次下载约 ' + Math.round(bytes / 1e6) + ' MB。已有文件通过 SHA-256 校验后直接复用。')
+    console.log(['llama.cpp  ' + program.url, ...selected.map(m => m.name + '  ' + m.url)].join('\n'))
+    await mkdir(cache, { recursive: true })
+  }
+  const zip = await cacheFile(cache, program, signal, request)
   const models = []
-  for (const asset of selected) models.push({ ...asset, file: await cacheFile(cache, asset, signal) })
+  for (const asset of selected) models.push({ ...asset, file: await cacheFile(cache, asset, signal, request) })
   const bin = join(cache, 'llama-b13363')
   await prepareRuntime(bin, zip, program.runtimeSha256, signal)
   console.log('文件校验通过，正在加载模型。')
@@ -112,7 +115,14 @@ export async function prepareRuntime(bin, zip, expected, signal) {
   // Windows locks these files while another local AI window is open.
   if (await verified()) return
   const tar = join(process.env.SystemRoot, 'System32', 'tar.exe')
-  await promisify(execFile)(tar, ['-xf', zip, '-C', bin], { windowsHide: true, signal })
+  // Windows tar can lose Unicode paths in argv. Use cwd and a seekable ZIP
+  // handle instead: this tar also fails to read some ZIPs from a pipe.
+  await using archive = await open(zip)
+  const unpack = spawn(tar, ['-xf', '-'], {
+    cwd: bin, stdio: [archive, 'ignore', 'inherit'], windowsHide: true, signal,
+  })
+  const [code] = await once(unpack, 'close')
+  if (code !== 0) throw new Error(`tar.exe 解压推理程序失败（${code}）`)
   if (!await verified()) throw new Error('推理程序 SHA-256 校验失败，请移走该目录后重试。' + bin)
 }
 
@@ -170,6 +180,15 @@ async function runModel(bin, { name, alias, file, args = [] }, signal) {
   }
 }
 
+// The acceptance replay uses one pinned model in independent in-memory houses.
+// Do not download missing assets or load an existing user's configuration.
+export async function cachedQwen(cache, signal = new AbortController().signal) {
+  if (process.platform !== 'win32' || process.arch !== 'x64')
+    throw new Error('本机 AI 快捷入口需要 Windows x64 和 64 位 Node.js。')
+  const { bin, models } = await prepare(cache, [qwen], signal, null)
+  return runModel(bin, models[0], signal)
+}
+
 function openBrowser(url) {
   execFile(join(process.env.SystemRoot, 'System32', 'rundll32.exe'),
     ['url.dll,FileProtocolHandler', url], { windowsHide: true },
@@ -189,11 +208,11 @@ export async function launchLocalAI(args, {
   } })
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535)
     throw new Error('请用 --port 指定 0 到 65535 的整数端口。')
-  if (process.platform !== 'win32' || process.arch !== 'x64')
-    throw new Error('本机 AI 快捷入口需要 Windows x64 和 64 位 Node.js。')
   const port = Number(values.port)
   if (values.tour && (!values.duo || values.data !== undefined))
     throw new Error('示例空间仅使用双模型和临时数据，不能指定已有的资料库。')
+  if (process.platform !== 'win32' || process.arch !== 'x64')
+    throw new Error('本机 AI 快捷入口需要 Windows x64 和 64 位 Node.js。')
   const data = values.tour ? undefined : resolve(values.data ?? join(root, 'house'))
   const running = []
   let house, closing

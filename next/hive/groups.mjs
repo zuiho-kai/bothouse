@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
 import { project } from './reducer.mjs'
+import { assessment } from './workflow.mjs'
 
 const key = value => field(value, '编号', 256)
 const content = text => field(text, '内容', 32000)
 const optional = text => text == null || text === '' ? '' : content(text)
 const conflict = () => { throw new UserError('任务状态已变化，请查看最新版本', 409) }
 const forbidden = () => { throw new UserError('不能代替其他成员或群主处理这项操作', 403) }
+const reviewConflict = () => { throw new UserError('初稿作者与各位复核者必须是不同成员，请重新分配。', 409) }
 
 function members(ids) {
   if (!Array.isArray(ids)) throw new UserError('请选择群成员')
@@ -159,9 +161,15 @@ export function createGroups(streams, { now = Date.now } = {}) {
       const goal = optional(data.goal)
       const title = field(data.title || goal.slice(0, 48) || '新群聊', '群名', 200)
       Object.assign(event, { title, mode, goal, members: members(data.members ?? []), workspace: optional(data.workspace) })
+      if (data.workflow) Object.assign(event,{workflow:data.workflow,private:true})
     } else {
       if (!group) throw new UserError('找不到这个群', 404)
-      if (type === 'message') Object.assign(event, message(group, data, from))
+      const review = group.workflow?.review
+      if (type === 'evaluate' || type === 'extend') {
+        if (from!=='user') forbidden()
+        if (type === 'evaluate' && review?.conflict) reviewConflict()
+        Object.assign(event, assessment(group,data), {private:true})
+      } else if (type === 'message') Object.assign(event, message(group, data, from))
       else if (['join', 'workspace', 'pause', 'resume'].includes(type)) {
         if (from !== 'user') forbidden()
         if (type === 'join') event.members = members(data.members)
@@ -170,7 +178,12 @@ export function createGroups(streams, { now = Date.now } = {}) {
           if (group.tasks.length && event.workspace !== group.workspace)
             throw new UserError('群里已有任务，不能更改工作目录。请新建群并重新确认目录和写入授权。', 409)
         }
-      } else Object.assign(event, taskChange(group, data, from, requestId))
+      } else {
+        Object.assign(event, taskChange(group, data, from, requestId))
+        if (event.assignee && review?.roles.includes(event.taskId) &&
+            group.tasks.some(t => t.id !== event.taskId && review.roles.includes(t.id) && t.assignee === event.assignee))
+          reviewConflict()
+      }
     }
     streams.append(owner, 'group', id, event)
     return get(owner, id, from)

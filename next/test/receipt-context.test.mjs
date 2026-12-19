@@ -16,7 +16,7 @@ async function house(t, generate) {
   const onebot = {url:'http://127.0.0.1:3001',inboundToken:'fixture-inbound-message',
     bindings:{101:{owner:'me',role:'gpt'},102:{owner:'me',role:'gpt'},103:{owner:'me',role:'claude'}}}
   const sent = []
-  const me = {devices}
+  const me = {devices,legacyIntake:true}
   if (generate) Object.assign(me,{models:{chat:{}},defaultModel:'chat'})
   const app = await compose(db,{life:false,users:{me},im:{onebot}},{
     execute:assert.fail,generate:generate ?? assert.fail,

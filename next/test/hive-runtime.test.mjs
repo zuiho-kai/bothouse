@@ -8,7 +8,7 @@ import { compose } from '../app.mjs'
 // execution boundary and the outbound OneBot request are controlled by the test.
 async function house(t, models = { Ana: {}, Bo: {} }) {
   const db = new DatabaseSync(':memory:')
-  const me = { models, devices: { desk: { models: ['Remote'], token: 'fixture-hive-device' } } }
+  const me = { legacyIntake:true, models, devices: { desk: { models: ['Remote'], token: 'fixture-hive-device' } } }
   const onebot = {
     url: 'http://127.0.0.1:3000', inboundToken: 'fixture-hive-onebot',
     bindings: { 101: { owner: 'me', role: 'yu' }, 102: { owner: 'me', role: 'xia' } },
@@ -361,7 +361,10 @@ test('a review handoff returns to the initiating IM only and does not assume the
   tick(90_000)
   assert.equal(notice().length,3)
   assert.ok(notice().every(m=>m.role==='xia'))
-  assert.deepEqual(sent.filter(m=>m.message.startsWith('「出行」')).map(m=>m.user_id),[102,102,102])
+  await turn()
+  const delivered = sent.filter(m=>m.message.startsWith('「出行」'))
+  assert.deepEqual(delivered.map(m=>m.user_id),[102,102,102])
+  assert.deepEqual(delivered.map(m=>m.message),notice().map(m=>m.text))
   assert.equal(remote('finish',{...job,result:'迟到'}).accepted,false)
   assert.equal(calls.length,1)
 })

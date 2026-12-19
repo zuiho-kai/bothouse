@@ -3,6 +3,33 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { compose } from '../app.mjs'
+import { dualEntry } from '../examples/dual-entry.mjs'
+
+test('a failed and a successful private check with the same title identify the right executor and number', async t=>{
+  const command=process.execPath, sent=[]
+  const models={
+    previous:{type:'cli',command,args:['-e','process.exitCode=1']},
+    current:{type:'cli',command,args:['-e','console.log("2/2")']},
+  }
+  const room=await dualEntry(event=>sent.push(event.message),{me:{models}})
+  t.after(()=>room.close())
+  const ids=[]
+  for (const [i,name] of Object.keys(models).entries()) {
+    await room.send('/后台 '+name+' 复验私聊分工')
+    await t.waitFor(()=>assert.equal(sent.length,(i+1)*2))
+    const id=sent[i*2].match(/编号 ([a-f0-9]{8})/)[1]
+    ids.push(id)
+    const result=sent[i*2+1]
+    assert.ok(result.includes(name+' #'+id),result)
+    assert.match(result,i===0 ? /未完成.*执行失败/ : /待核实\n2\/2/)
+    await room.send('/结果 '+id)
+    assert.equal(sent.pop(),result)
+  }
+  await room.send('/进度')
+  const lines=sent.at(-1).split('\n')
+  assert.ok(lines.some(l=>l.startsWith(ids[0]) && l.includes('未完成 · previous')))
+  assert.ok(lines.some(l=>l.startsWith(ids[1]) && l.includes('待核实 · current')))
+})
 
 test('the same personal task on two computers keeps each number and device through progress and receipts', async t => {
   t.mock.timers.enable({apis:['setInterval']})

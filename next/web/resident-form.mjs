@@ -1,4 +1,5 @@
 import { $, el, field, form, request } from './forms.mjs'
+import { personaLimit } from './wizard-persona.mjs'
 
 export function roleForm(done, person, inSpace = false) {
   const builtIn = !!person?.builtin
@@ -27,16 +28,26 @@ export function roleForm(done, person, inSpace = false) {
   else {
     if (!person) {
       const card = field('从角色卡导入（可选）','file')
-      card.accept = 'application/json,.json,image/png,.png'
-      controls.append(card.parentElement,el('small','支持 JSON 或含角色设定的 PNG'))
+      card.accept = '.md,application/json,.json,image/png,.png'
+      controls.append(card.parentElement,el('small','支持旧版向导人设（.md）、JSON 和 PNG 角色卡'))
+      const preview = el('p')
+      preview.setAttribute('role', 'status')
+      preview.hidden = true
+      fields.append(preview)
       card.onchange = () => read(card, async file => {
-        const { readCard } = await import('./card.mjs')
+        const { readCard, isWizardFile } = await import('./card.mjs')
         const data = await readCard(file)
         name.value = data.name
         info.value = data.description
-        hobby.value = data.hobby
+        hobby.value = data.hobby ?? ''
         photo.value = ''
         await load(data.portrait)
+        preview.hidden = !isWizardFile(file)
+        if (!preview.hidden) {
+          preview.textContent = '本机预览，已略去向导标记和后文。' + (data.name ? '' : '请补上名字。') +
+            '请检查并移除隐私信息，点击「' + submit + '」才会保存表单内容。'
+          if (!data.name) name.focus()
+        }
       })
     }
     const photo = field('头像（可选）','file')
@@ -54,7 +65,7 @@ export function roleForm(done, person, inSpace = false) {
   const info = field('角色设定','textarea',person?.description)
   info.placeholder = '说话习惯、性格，以及希望怎样相处'
   info.required = true
-  info.maxLength = 3000
+  info.maxLength = personaLimit
   info.rows = 4
   const hobby = field('平时喜欢做什么','text',person?.hobby)
   hobby.placeholder = '在窗边休息'
