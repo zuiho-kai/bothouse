@@ -101,6 +101,10 @@ func TestDispatch(t *testing.T) {
 		r.Close()
 		t.Fatal("bad script accepted")
 	}
+	if r, err := Open(":memory:", []byte("throw Object.create(null)")); err == nil {
+		r.Close()
+		t.Fatal("accepted a failed startup when the exception could not be converted to text")
+	}
 	r, err := Open(":memory:", []byte("globalThis.nextDispatch = JSON.stringify; void 0"))
 	if err != nil {
 		t.Fatal(err)

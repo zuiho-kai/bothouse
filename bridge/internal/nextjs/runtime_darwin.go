@@ -64,6 +64,11 @@ func (r *Runtime) serve(path, source *C.char) {
 	defer close(r.replies)
 	var problem *C.char
 	q := C.queue_open(path, source, &problem)
+	// A thrown JS value can fail string conversion. Never signal readiness
+	// when there is no queue to receive the first call.
+	if q == nil && problem == nil {
+		problem = C.CString("queue initialization failed without an error message")
+	}
 	r.replies <- problem
 	if q == nil {
 		return
