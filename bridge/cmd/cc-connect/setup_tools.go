@@ -24,6 +24,8 @@ saying what each tool is for and the exact command; the agent runs them with its
 "off" removes those lines (or, with --only, just those tools); the rest of the persona is left as it is.
 New roles from the setup wizard get all of them. The tools run with uv (https://docs.astral.sh/uv/);
 watchvid also needs ffmpeg. See bridge/contrib/tools/README.md.
+Use --rules-mode compact for a short persona entry that points at the exact commands in <data_dir>/tools/tool-rules.<lang>.md;
+without it an existing compact block is kept and a new block is full.
 
 Flags:
 `
@@ -48,6 +50,7 @@ func runSetupTools(args []string) {
 	agent := fs.String("agent", "claudecode", "the role's agent type, which picks the persona file: claudecode | codex | acp | gemini | …")
 	only := fs.String("only", "", "comma-separated tools to switch on/off (default: all)")
 	lang := fs.String("lang", "", "language of the persona block: zh | en (default: the persona's reply language, else system)")
+	rulesMode := fs.String("rules-mode", "", "persona rules block: full | compact (default: keep an existing block's mode, else full)")
 	configFile := fs.String("config", "", "path to config file (for its data_dir)")
 	_ = fs.Parse(rest)
 	if action == "" || *workDir == "" {
@@ -69,7 +72,7 @@ func runSetupTools(args []string) {
 	if *only != "" {
 		names = strings.Split(*only, ",")
 	}
-	o := core.AgentToolOptions{DataDir: dataDir, WorkDir: wd, AgentType: *agent, Lang: *lang, Only: names}
+	o := core.AgentToolOptions{DataDir: dataDir, WorkDir: wd, AgentType: *agent, Lang: *lang, Only: names, RulesMode: *rulesMode}
 	var res any
 	switch action {
 	case "on":
