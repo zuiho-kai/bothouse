@@ -8,10 +8,28 @@ on:
         required: true
         type: string
   pull_request:
-    paths: ['next/**', '.github/workflows/next.yml', '.github/ui-preview/package.json']
+    paths:
+      - next/**
+      - bridge/**/next*.go
+      - bridge/core/management_next.go
+      - bridge/web/src/api/next.ts
+      - bridge/web/src/pages/Tasks/NextReview*.tsx
+      - scripts/next-mac-*
+      - scripts/test_next_mac_*
+      - .github/workflows/next*.yml
+      - .github/ui-preview/package.json
   push:
     branches: [main, develop]
-    paths: ['next/**', '.github/workflows/next.yml', '.github/ui-preview/package.json']
+    paths:
+      - next/**
+      - bridge/**/next*.go
+      - bridge/core/management_next.go
+      - bridge/web/src/api/next.ts
+      - bridge/web/src/pages/Tasks/NextReview*.tsx
+      - scripts/next-mac-*
+      - scripts/test_next_mac_*
+      - .github/workflows/next*.yml
+      - .github/ui-preview/package.json
 
 permissions:
   contents: read
