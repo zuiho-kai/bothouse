@@ -2092,6 +2092,10 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		e.logStaleUserMessageDropped("reject_before_queue", msg, interactiveKey, snap)
 		return queueRejected
 	}
+	// A redelivery must not take another place or send a second queue notice.
+	if e.next != nil && scheduledFrom == nil && pendingChatReplay(state.pendingMessages, msg) {
+		return queueRejected
+	}
 	// Only a person's message makes room; a cron/timer or teammate turn keeps the old rule.
 	groupQueue := groupChatQueue(p, msg.ReplyCtx, msg.Direct) && !msg.FromBot && scheduledFrom == nil &&
 		msg.timerJobID == "" && !scheduledTurnUser(msg.UserID)

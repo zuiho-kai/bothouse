@@ -126,3 +126,34 @@ func TestNextNativeBusyBatchCapacityRecovery(t *testing.T) {
 		t.Fatal("recovered batch member ran again")
 	}
 }
+
+func TestNextNativeBusyReplayKeepsQueueSlot(t *testing.T) {
+	p := &stubPlatformEngine{n: "test"}
+	as := newCapModeSession("batch")
+	e := NewEngine("role", &resultAgent{session: as}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	e.next = nativeTestQueue(t)
+	e.maxQueuedMessages = 2
+	const key = "test:c1"
+	session, state := busySessionWithLiveState(t, e, p, key, as)
+	queue := func(id string) queueOutcome {
+		msg := &Message{SessionKey: key, Platform: p.Name(), UserID: "u", MessageID: id, Content: "body-" + id, Direct: true, ReplyCtx: "ctx"}
+		return e.enqueueForBusySession(p, msg, key, nil)
+	}
+	for i, id := range []string{"bravo", "bravo", "charlie", "bravo"} {
+		want := queueAccepted
+		if i%2 == 1 {
+			want = queueRejected
+		}
+		if got := queue(id); got != want {
+			t.Errorf("queue[%d] = %v, want %v", i, got, want)
+		}
+	}
+	if got := p.getSent(); len(got) != 2 {
+		t.Errorf("received %d notices for two messages, want two", len(got))
+	}
+	e.drainPendingMessages(state, session, e.sessions, key)
+	if got := as.sentPrompts(); len(got) != 1 || !strings.Contains(got[0], "body-charlie") || strings.Count(got[0], "body-bravo") != 1 {
+		t.Fatal("duplicate displaced a new message")
+	}
+}

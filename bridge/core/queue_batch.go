@@ -349,6 +349,23 @@ func (e *Engine) trimQueuedOverflowLocked(state *interactiveState, interactiveKe
 	}
 }
 
+// Only plain platform messages share their original ID. A retry or a
+// journal continuation has a separate event and still needs its own turn.
+func pendingChatReplay(pending []queuedMessage, msg *Message) bool {
+	if msg.MessageID == "" || msg.FromBot || msg.freshRetried || msg.nextTicket != nil ||
+		msg.nextEvent != "" || msg.resumedFrom != "" || turnTriggerOf(msg) != TurnTriggerUser {
+		return false
+	}
+	for i := range pending {
+		q := &pending[i]
+		if q.messageID == msg.MessageID && q.msgSessionKey == msg.SessionKey && q.msgPlatform == msg.Platform &&
+			q.nextEvent == "" && batchableQueued(q) {
+			return true
+		}
+	}
+	return false
+}
+
 func batchableQueued(q *queuedMessage) bool {
 	return q.nextTicket == nil && q.authorization == nil && !q.fromBot && !scheduledTurnUser(q.userID) && q.userID != "" &&
 		q.turnTrigger == "" && q.resumedFrom == "" && q.timerJobID == "" && q.resumeFallback == "" &&
