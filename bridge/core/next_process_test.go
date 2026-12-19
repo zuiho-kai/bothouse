@@ -27,7 +27,7 @@ func nativeTestQueue(t *testing.T) *NextProcess {
 	return p
 }
 
-func claimNativeTestOrder(t *testing.T, p *NextProcess) NextRequest {
+func claimNativeTestOrder(t *testing.T, p NextRuntime) NextRequest {
 	t.Helper()
 	order, err := p.Call(NextRequest{Op: "command", Project: "test", Agent: "worker", Platform: "chat",
 		Session: "room", User: "person", Event: "1", Text: "/后台 整理账单"})

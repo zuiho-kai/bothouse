@@ -25,7 +25,7 @@ func TestNextBundleNeverFallsBack(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, script := range []string{"", "throw Error('damaged')", "() => 'not JSON'"} {
+	for _, script := range []string{"", "throw Error('damaged')", "() => 'not JSON'", `() => '{"ok":true}'`} {
 		if err := os.WriteFile(filepath.Join(dir, "core.js"), []byte(script), 0600); err != nil {
 			t.Fatal(err)
 		}
