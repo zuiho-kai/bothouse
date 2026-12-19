@@ -111,8 +111,12 @@ test('group links find the requested task once, keep history and surface pending
   await button('关闭').click()
   await visibleRow('查询列车时刻')
   await page.setViewportSize({ width: 1360, height: 840 })
-  await page.goto(url + '/' + encodeURIComponent(pending))
+  const taskLink = url + '/' + encodeURIComponent(pending)
+  await page.goto(taskLink)
+  // Closing the previous dialog can commit the group URL while goto is in flight.
+  await page.waitForURL(taskLink)
   await page.reload()
+  assert.equal(page.url(), taskLink)
   await opened(titles.at(-1))
   assert.ok(await dialog.evaluate(node => node.matches(':modal')))
   assert.deepEqual(errors, [])
