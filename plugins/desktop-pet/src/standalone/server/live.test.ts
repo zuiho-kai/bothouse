@@ -350,6 +350,82 @@ test('two public actors share the stage and play targeted cues in enqueue order'
   assert.equal((await a.next()).type, 'stop');
   assert.equal((await b.next()).type, 'stop');
   assert.equal((await f.post('/live/cue', { type: 'say', pet: 'other', text: 'off air' })).status, 409);
+  await f.post('/live/cue', { type: 'start', pets: ['other'] });
+  assert.equal((await b.next()).type, 'start');
+  assert.equal((await f.cue('stop')).status, 200);
+  assert.equal((await b.next()).type, 'stop');
+});
+
+test('interrupting a public actor holds the shared slot until its consumer stops', { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  const live = await f.connect(true, 'live', 'main');
+  const desktop = await f.connect(true, 'desktop', 'other');
+  await live.next();
+  await desktop.next();
+  await f.cue('start');
+  await live.next();
+  await f.cue('say', 'active public reply');
+  const active = await live.next();
+  assert.equal(active.type, 'say');
+  await f.post('/replies/queue', { pet: 'other', text: 'waiting private reply' });
+  await f.cue('interrupt');
+  assert.equal((await live.next()).type, 'interrupt');
+  assert.equal((await fetch(f.base + active.audio)).status, 404);
+  const receipt = await f.acknowledge(active, false);
+  assert.equal(receipt.status, 200, 'interrupted consumer must release the slot');
+  const next = await desktop.next();
+  assert.equal(next.type, 'say');
+  assert.equal(next.pet, 'other');
+  assert.equal(next.text, 'waiting private reply');
+  await f.post('/replies/played', { ack: next.ack, played: true });
+});
+
+test(
+  'interrupting a private pet waits for its receipt before starting another public pet',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await fixture(t);
+    const privatePet = await f.connect(true, 'desktop', 'other');
+    const publicPet = await f.connect();
+    await privatePet.next();
+    await publicPet.next();
+    await f.cue('start');
+    await publicPet.next();
+    await f.post('/replies/queue', { pet: 'other', text: 'active private reply' });
+    const active = await privatePet.next();
+    assert.equal(active.type, 'say');
+    await f.cue('say', 'waiting public reply');
+    await f.post('/replies/interrupt', { pet: 'other' });
+    assert.equal((await privatePet.next()).type, 'interrupt');
+    assert.deepEqual(f.generated, []);
+    assert.equal((await f.post('/replies/played', { ack: active.ack, played: false })).status, 200);
+    const next = await publicPet.next();
+    assert.equal(next.type, 'say');
+    assert.equal(next.text, 'waiting public reply');
+    await f.acknowledge(next);
+  },
+);
+
+test('an interrupted consumer can disconnect and release the shared slot', { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  const desktop = await f.connect(true, 'desktop', 'other');
+  const screen = await f.connect();
+  await desktop.next();
+  await screen.next();
+  await f.cue('start');
+  await screen.next();
+  await f.post('/replies/queue', { pet: 'other', text: 'private reply' });
+  const active = await desktop.next();
+  assert.equal(active.type, 'say');
+  await f.cue('say', 'public reply');
+  await f.post('/replies/interrupt', { pet: 'other' });
+  assert.equal((await desktop.next()).type, 'interrupt');
+  await desktop.close();
+  const next = await screen.next();
+  assert.equal(next.type, 'say');
+  assert.equal(next.text, 'public reply');
+  assert.equal((await f.post('/replies/played', { ack: active.ack, played: false })).status, 409);
+  await f.acknowledge(next);
 });
 
 test(
@@ -379,7 +455,7 @@ test(
       });
     }
     assert.equal((await observer.next()).type, 'transition');
-    assert.equal((await f.acknowledge(active)).status, 409);
+    assert.equal((await f.acknowledge(active, false)).status, 200);
     assert.equal((await fetch(f.base + active.audio)).status, 404);
     const third = await f.cue('say', 'new topic');
     assert.equal((await screen.next()).type, 'say');

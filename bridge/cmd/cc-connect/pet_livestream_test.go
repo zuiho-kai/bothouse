@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,5 +73,43 @@ func TestLivestreamCannotControlStageOrFallback(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("expected one say attempt with no fallback, got %d calls", calls)
+	}
+}
+
+func TestLivestreamPreviewEnqueuesSelectedPublicPets(t *testing.T) {
+	model := httptest.NewServer(http.HandlerFunc(func(output http.ResponseWriter, request *http.Request) {
+		io.WriteString(output, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Public reply"}}]}`)
+	}))
+	defer model.Close()
+	targets := make(chan string, 4)
+	stage := httptest.NewServer(http.HandlerFunc(func(output http.ResponseWriter, request *http.Request) {
+		var cue livestream.SayCue
+		if err := json.NewDecoder(request.Body).Decode(&cue); err != nil {
+			t.Errorf("decode stage cue: %v", err)
+			output.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if request.URL.Path != "/live/cue" || cue.Type != "say" || cue.Text != "Public reply" {
+			t.Errorf("unexpected stage cue: %+v", cue)
+		}
+		targets <- cue.Pet
+		json.NewEncoder(output).Encode(map[string]any{"ok": true, "type": "say", "pet": cue.Pet, "receivers": 1})
+	}))
+	defer stage.Close()
+	t.Setenv("DSH_HOME", t.TempDir())
+	options := livestream.PreviewOptions{AllowFrom: "all", Pets: "main,other", Model: livestream.LocalModel{
+		Name: "fixture", Port: model.Listener.Addr().(*net.TCPAddr).Port,
+	}}
+	input := io.NopCloser(strings.NewReader("{\"viewer_id\":\"first\",\"text\":\"@other @main discuss\"}\n{\"viewer_id\":\"second\",\"text\":\"@unknown hello\"}\n"))
+	client := newLivePetClient(stage.Listener.Addr().(*net.TCPAddr).Port)
+	if err := livestream.Preview(t.Context(), input, options, client.sayLive); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for len(targets) > 0 {
+		got = append(got, <-targets)
+	}
+	if !slices.Equal(got, []string{"other", "main"}) {
+		t.Fatalf("stage enqueue targets = %v", got)
 	}
 }

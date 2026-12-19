@@ -18,11 +18,6 @@ export function mountLiveStage(
   }
   document.body.classList.add('multi-live-stage');
   const character = videoA.parentElement!;
-  let clearPrevious: (() => void) | undefined;
-  const selectSpeaker = (clear: () => void) => {
-    clearPrevious?.();
-    clearPrevious = clear;
-  };
   for (const [index, id] of pets.entries()) {
     const panel = document.createElement('section');
     panel.className = 'live-actor';
@@ -47,7 +42,7 @@ export function mountLiveStage(
     caption.append(words);
     panel.append(name, avatar, caption);
     document.body.append(panel);
-    mountLiveActor(id, api, front, back, caption, words, selectSpeaker);
+    mountLiveActor(id, api, front, back, caption, words);
   }
 }
 
@@ -58,10 +53,11 @@ function mountLiveActor(
   videoB: HTMLVideoElement,
   subtitle: HTMLElement,
   subtitleText: HTMLElement,
-  selectSpeaker?: (clear: () => void) => void,
 ): void {
   const character = videoA.parentElement!;
   character.classList.add('live-character');
+  const panel = character.closest<HTMLElement>('.live-actor');
+  if (panel) panel.hidden = true;
   const unlock = document.createElement('button');
   unlock.className = 'live-unlock';
   unlock.textContent = '点击播放声音';
@@ -72,6 +68,7 @@ function mountLiveActor(
   let actor: LiveActor | undefined;
   let clip = '';
   let speech: HTMLAudioElement | undefined;
+  let speechAck: string | undefined;
   let transition: number | undefined;
 
   function caption(text: string): void {
@@ -90,7 +87,7 @@ function mountLiveActor(
     player.switchTo(clip, false, null);
   }
 
-  function interrupt(): void {
+  function interrupt(played = false): void {
     window.clearTimeout(transition);
     unlock.hidden = true;
     unlock.onclick = null;
@@ -105,10 +102,20 @@ function mountLiveActor(
     character.getAnimations().forEach((animation) => animation.cancel());
     character.classList.remove('speaking');
     caption('');
+    if (speechAck) {
+      const ack = speechAck;
+      speechAck = undefined;
+      void fetch('/live/played', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ack, played }),
+      }).catch(() => {});
+    }
   }
 
   function stop(): void {
     interrupt();
+    if (panel) panel.hidden = true;
     character.hidden = true;
     player?.dispose();
     player = undefined;
@@ -125,6 +132,7 @@ function mountLiveActor(
   function start(selected: LiveActor): void {
     stop();
     actor = selected;
+    if (panel) panel.hidden = false;
     character.hidden = false;
     player = createOwnAnimation({
       videoA: () => videoA,
@@ -146,14 +154,9 @@ function mountLiveActor(
   }
 
   function say(cue: Extract<LiveEvent, { type: 'say' }>): void {
-    selectSpeaker?.(() => {
-      if (speech) {
-        interrupt();
-        animate('idle');
-      }
-    });
     const audio = new Audio(cue.audio);
     speech = audio;
+    speechAck = cue.ack;
     audio.hidden = true;
     document.body.append(audio);
     const words = Array.from(cue.text);
@@ -166,13 +169,8 @@ function mountLiveActor(
     };
     const finish = (played: boolean) => {
       if (speech !== audio) return;
-      interrupt();
+      interrupt(played);
       animate('idle');
-      void fetch('/live/played', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ack: cue.ack, played }),
-      }).catch(() => {});
     };
     audio.onplaying = () => {
       if (speech !== audio) return;

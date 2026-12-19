@@ -101,13 +101,14 @@ export function createReplyPlaybackRoutes(
       for (const actor of actors.values()) receivers += queue.broadcast(actor.id, 'live', { type, actor });
       return sendJson(res, 200, { ok: true, type, pet, receivers });
     }
-    if (!actors.has(pet)) return fail(409, 'off-air');
     if (type === 'stop' || type === 'interrupt' || type === 'transition') {
+      if (!actors.size) return fail(409, 'off-air');
       queue.cut(undefined, 'live', type);
       const actorIds = actors.keys();
       if (type === 'stop') actors = new Map();
       return publish(type === 'transition' ? { type, text: text.trim() } : { type }, actorIds);
     }
+    if (!actors.has(pet)) return fail(409, 'off-air');
     if (type !== 'say' || !text.trim()) return fail(400, 'invalid-cue');
     submit(text.trim());
   };

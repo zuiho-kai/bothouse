@@ -24,6 +24,7 @@ interface ActiveReply extends Reply {
   awaiting: Map<string, ServerResponse>;
   played: boolean;
   delivered: boolean;
+  interrupted?: boolean;
   timeout?: NodeJS.Timeout;
 }
 
@@ -79,10 +80,16 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     const canceled = pending.filter(matches);
     pending = pending.filter((reply) => !matches(reply));
     if (active && matches(active)) {
-      active.controller.abort();
-      clearTimeout(active.timeout);
-      canceled.unshift(active);
-      active = undefined;
+      if (!active.interrupted) {
+        active.controller.abort();
+        active.interrupted = true;
+        canceled.unshift(active);
+      }
+      // A delivered cue still owns the shared slot until its player stops or disconnects.
+      if (!active.delivered || reason === 'no-output') {
+        clearTimeout(active.timeout);
+        active = undefined;
+      }
     }
     for (const reply of canceled) report(reply, 'interrupted', reason);
     void advance();
@@ -92,7 +99,7 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     if (active !== reply) return;
     clearTimeout(reply.timeout);
     active = undefined;
-    report(reply, reply.played ? 'played' : 'failed', reply.played ? undefined : reason);
+    if (!reply.interrupted) report(reply, reply.played ? 'played' : 'failed', reply.played ? undefined : reason);
     void advance();
   }
 
@@ -194,7 +201,7 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
   }
 
   function liveAudio(id: string | null): Buffer | undefined {
-    return active?.destination === 'live' && active.id === id ? active.wav : undefined;
+    return active?.destination === 'live' && !active.interrupted && active.id === id ? active.wav : undefined;
   }
 
   return { enqueue, cut, broadcast, connect, acknowledge, liveAudio };

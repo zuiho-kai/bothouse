@@ -132,6 +132,10 @@ video.is-front {
   justify-items: center;
 }
 
+.live-actor[hidden] {
+  display: none;
+}
+
 .multi-live-stage.subtitles-off .live-actor {
   grid-template-rows: auto minmax(0, 1fr);
 }

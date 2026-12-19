@@ -24,11 +24,10 @@ export function waitForReplyDisplay(duration: number, signal: AbortSignal): Prom
 export function startDesktopReplyPlayback({ base, pet, play }: DesktopReplyPlayer) {
   const lifetime = new AbortController();
   let connection: AbortController | undefined;
-  let active: AbortController | undefined;
+  let active: { controller: AbortController; interruption?: Promise<void> } | undefined;
 
   function cancelActive(): void {
-    active?.abort();
-    active = undefined;
+    active?.controller.abort();
   }
 
   async function post(path: string, body: unknown, current: AbortController): Promise<void> {
@@ -53,14 +52,15 @@ export function startDesktopReplyPlayback({ base, pet, play }: DesktopReplyPlaye
     }
     if (event.type !== 'say') return;
     cancelActive();
-    const turn = new AbortController();
+    const turn: NonNullable<typeof active> = { controller: new AbortController() };
     active = turn;
-    void play(event, turn.signal)
+    void play(event, turn.controller.signal)
       .catch(() => false)
-      .then((played) => {
-        if (active !== turn || turn.signal.aborted || current.signal.aborted) return;
+      .then(async (played) => {
+        await turn.interruption;
+        if (active !== turn || current.signal.aborted) return;
         active = undefined;
-        void post('/played', { ack: event.ack, played }, current);
+        void post('/played', { ack: event.ack, played: played && !turn.controller.signal.aborted }, current);
       });
   }
 
@@ -97,6 +97,7 @@ export function startDesktopReplyPlayback({ base, pet, play }: DesktopReplyPlaye
       } finally {
         current.abort();
         cancelActive();
+        active = undefined;
       }
       if (!lifetime.signal.aborted) await waitForReplyDisplay(1000, lifetime.signal);
     }
@@ -105,8 +106,11 @@ export function startDesktopReplyPlayback({ base, pet, play }: DesktopReplyPlaye
   void follow();
   return {
     interrupt(): void {
+      if (connection && !connection.signal.aborted) {
+        const interruption = post('/interrupt', { pet }, connection);
+        if (active) active.interruption = interruption;
+      }
       cancelActive();
-      if (connection && !connection.signal.aborted) void post('/interrupt', { pet }, connection);
     },
     close(): void {
       lifetime.abort();
