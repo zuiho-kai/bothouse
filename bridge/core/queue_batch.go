@@ -16,13 +16,78 @@ import (
 // not a plain human message (bot, cron/timer/resume, mode override, a second
 // quote) ends the batch and waits for its own turn. Caller holds state.mu.
 func takeQueuedBatchLocked(state *interactiveState) queuedMessage {
+	return mergeQueuedParts(takeQueuedPartsLocked(state))
+}
+
+// Keep the original messages until Next has selected the unseen events. A
+// repeated reply target must not suppress a new message in the same batch.
+func (e *Engine) takeQueuedTurnLocked(state *interactiveState) (queuedMessage, bool) {
+	if e.next == nil {
+		return takeQueuedBatchLocked(state), true
+	}
+	parts, group := takeQueuedPartsLocked(state)
+	if len(parts) == 1 {
+		return mergeQueuedParts(parts, group), true
+	}
+
+	agent, cancelled := state.agent, state.turnCancelled
+	state.mu.Unlock()
+	var req NextRequest
+	events := make([]string, len(parts))
+	for i, part := range parts {
+		msg := queuedToMessage(part)
+		req = nextTurnRequest(e, &msg, part.platform, agent)
+		events[i] = req.Event
+	}
+	req.Op, req.Event, req.Events = "enqueue", "", events
+	reply, err := e.next.Call(req)
+	state.mu.Lock()
+	if err != nil || !reply.OK || (reply.Run && (reply.ID == "" || reply.Revision < 1)) {
+		slog.Warn("next: chat batch reservation not granted")
+		return queuedMessage{}, false
+	}
+	if !reply.Run {
+		return queuedMessage{}, false
+	}
+	ticket := &NextRequest{Op: "finish", Project: e.name, ID: reply.ID, Revision: reply.Revision}
+	// The receipt lists unique events in arrival order. Consume each once,
+	// including when the same message was queued twice before either ran.
+	accepted := parts[:0]
+	for i, event := range events {
+		if len(accepted) < len(reply.Events) && event == reply.Events[len(accepted)] {
+			accepted = append(accepted, parts[i])
+		}
+	}
+	if len(accepted) == 0 || len(accepted) != len(reply.Events) || state.stopped || (!cancelled && state.turnCancelled) || e.ctx.Err() != nil {
+		state.mu.Unlock()
+		cancelNextReservation(e, ticket)
+		state.mu.Lock()
+		return queuedMessage{}, false
+	}
+	q := mergeQueuedParts(accepted, group)
+	q.nextTicket = ticket
+	return q, true
+}
+
+func mergeQueuedParts(parts []queuedMessage, group bool) queuedMessage {
+	if len(parts) == 1 {
+		parts[0].overflow = false
+		return parts[0]
+	}
+	if group {
+		return mergeQueuedChat(parts)
+	}
+	return mergeQueued(parts)
+}
+
+func takeQueuedPartsLocked(state *interactiveState) ([]queuedMessage, bool) {
 	head := state.pendingMessages[0]
 	if batchableQueued(&head) && groupChatQueue(head.platform, head.replyCtx, head.direct) {
-		return takeGroupBatchLocked(state)
+		return takeGroupBatchLocked(state), true
 	}
 	state.pendingMessages = state.pendingMessages[1:]
 	if !batchableQueued(&head) {
-		return head
+		return []queuedMessage{head}, false
 	}
 	parts := []queuedMessage{head}
 	for len(state.pendingMessages) > 0 {
@@ -36,10 +101,7 @@ func takeQueuedBatchLocked(state *interactiveState) queuedMessage {
 		parts = append(parts, next)
 		state.pendingMessages = state.pendingMessages[1:]
 	}
-	if len(parts) == 1 {
-		return head
-	}
-	return mergeQueued(inArrivalOrder(parts))
+	return inArrivalOrder(parts), false
 }
 
 // inArrivalOrder restores admission order (#739). Queue position encodes priority, not time:
@@ -70,7 +132,7 @@ func batchReplyIndex(parts []queuedMessage) int {
 // its own while a message holding a place is queued. A second quote still ends the run of
 // messages that hold a place (a context-only one keeps its quote in its own text). Caller holds
 // state.mu.
-func takeGroupBatchLocked(state *interactiveState) queuedMessage {
+func takeGroupBatchLocked(state *interactiveState) []queuedMessage {
 	head := state.pendingMessages[0]
 	take := make([]bool, len(state.pendingMessages))
 	// The turn's reply (who, voice or text) comes from the chat's first queued message that holds
@@ -117,11 +179,7 @@ func takeGroupBatchLocked(state *interactiveState) queuedMessage {
 		}
 	}
 	state.pendingMessages = rest
-	if len(parts) == 1 {
-		parts[0].overflow = false
-		return parts[0]
-	}
-	return mergeQueuedChat(inArrivalOrder(parts))
+	return inArrivalOrder(parts)
 }
 
 // GroupQueueBatcher is implemented by platforms whose busy group chats share one queue (QQ
@@ -292,7 +350,7 @@ func (e *Engine) trimQueuedOverflowLocked(state *interactiveState, interactiveKe
 }
 
 func batchableQueued(q *queuedMessage) bool {
-	return q.authorization == nil && !q.fromBot && !scheduledTurnUser(q.userID) && q.userID != "" &&
+	return q.nextTicket == nil && q.authorization == nil && !q.fromBot && !scheduledTurnUser(q.userID) && q.userID != "" &&
 		q.turnTrigger == "" && q.resumedFrom == "" && q.timerJobID == "" && q.resumeFallback == "" &&
 		q.modeOverride == "" && q.scheduledFrom == nil && !q.scheduledBackfilled && !q.nativeCommand
 }

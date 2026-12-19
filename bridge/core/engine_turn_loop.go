@@ -429,7 +429,11 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				continue
 			}
 		}
-		queued := takeQueuedBatchLocked(state) // a burst from one sender runs as one turn
+		queued, accepted := e.takeQueuedTurnLocked(state)
+		if !accepted {
+			state.mu.Unlock()
+			continue
+		}
 		state.authorization = queued.authorization
 		state.platform = queued.platform
 		state.replyCtx = queued.replyCtx
@@ -465,6 +469,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		as := state.agentSession // capture under lock to avoid race with cleanup (mirrors #1436)
 		state.mu.Unlock()
 		if as == nil || !as.Alive() {
+			cancelNextReservation(e, queued.nextTicket)
 			session.SettleHandoff(false)
 			session.rollbackLeadHandoff()
 			e.send(queued.platform, queued.replyCtx, fmt.Sprintf(e.i18n.T(MsgError), "agent session ended"))

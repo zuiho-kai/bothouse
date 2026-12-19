@@ -18,6 +18,7 @@ type NextRequest struct {
 	Session  string         `json:"session,omitempty"`
 	User     string         `json:"user,omitempty"`
 	Event    string         `json:"event,omitempty"`
+	Events   []string       `json:"events,omitempty"`
 	Kind     string         `json:"kind,omitempty"`
 	Agent    string         `json:"agent,omitempty"`
 	Text     string         `json:"text,omitempty"`
@@ -39,6 +40,7 @@ type NextReply struct {
 	Reply     string          `json:"reply,omitempty"`
 	Run       bool            `json:"run,omitempty"`
 	Completed bool            `json:"completed,omitempty"`
+	Events    []string        `json:"events,omitempty"`
 	Text      string          `json:"text,omitempty"`
 	Rows      json.RawMessage `json:"rows,omitempty"`
 	Stats     json.RawMessage `json:"stats,omitempty"`
