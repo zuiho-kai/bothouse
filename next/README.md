@@ -6,13 +6,13 @@
 
 ![双模型示例空间。首页可直接聊天、交给后台、打开模拟 QQ 或切换角色。](docs/tour/home.webp)
 
-这是从 `develop` 分出的独立预览，代码在 `next/`，与原版 Go 桥、安装入口和生产数据分开。**Claude、GPT 和 DeepSeek 是角色名。** 负责回答的模型显示在输入框和模型回复旁。示例用本机 CPU 跑两个 0.5B 小模型，适合检查流程，也会答错。社区角色有署名及非商业使用限制，见[角色与素材来源](docs/art-direction.md)。
+这是从 `develop` 分出的独立预览，代码在 `next/`，与原版 Go 桥、安装入口和生产数据分开。**Claude、GPT 和 DeepSeek 是角色名。** 负责回答的模型显示在输入框和模型回复旁。建议先用样例核对交付过程，再接自己的模型 API。社区角色有署名及非商业使用限制，见[角色与素材来源](docs/art-direction.md)。
 
 从旧版试用时，双击 [Start-Trial.cmd](Start-Trial.cmd)，按[迁入和回退](docs/transition.md)用示例角色、资料和本机命令走完一次交付。无需模型或账号。开发换机从[接续记录](docs/continuity.md)开始。在仓库根目录运行 `node next/examples/journey.mjs`，检查改口后原私聊是否只收到新版结果。
 
 ## 选择启动方式
 
-先装 [Node.js 24.5 或更高版本](https://nodejs.org/zh-cn/download/)，无需安装 npm 包。Windows x64 解压后，在 `next` 目录任选一个入口。**想把聊天、论坛和协作一起试完，双击 Start-Tour.cmd 就够了。** 示例数据在退出时清空，下载缓存可复用。
+先装 [Node.js 24.5 或更高版本](https://nodejs.org/zh-cn/download/)，无需安装 npm 包。**首次试用选 [Start-Trial.cmd](Start-Trial.cmd)**。其他系统可照[迁入演练](docs/transition.md)启动。要用自己的 API，在仓库或解压包根目录运行 `node next/start.mjs --port 0 --open`，在「模型与设备」添加连接并选择模型。这两种方式均不下载模型。下表中的本机模型入口仅供自选。
 
 | 想体验什么 | Windows 入口 | 首次模型下载 |
 | --- | --- | ---: |

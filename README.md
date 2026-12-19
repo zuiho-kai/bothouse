@@ -20,7 +20,7 @@
 
 </div>
 
-**[Personal assistant preview with screenshots](next/README.md)** · Windows x64 with Node.js 24.5+ can run `next/Start-Duo.cmd` for two offline models (about 784 MB on first launch). Run `node next/start.mjs` for local tools without model downloads. The preview stores data separately. The release and installation steps below still run the existing bridge.
+**[Personal assistant preview with screenshots](next/README.md)** · With Node.js 24.5+, try `next/Start-Trial.cmd` on Windows or follow the [sample handoff](next/docs/transition.md). For your own API connection, run `node next/start.mjs --port 0 --open` and open 模型与设备. Neither path downloads a model. Preview data is separate. The installers below still use the existing bridge.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-en-night.jpg" />
