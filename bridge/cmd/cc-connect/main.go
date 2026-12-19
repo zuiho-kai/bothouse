@@ -869,11 +869,8 @@ func runMain() {
 		mgmtSrv.SetUsageLedger(usageLedger)
 		mgmtSrv.SetUsageImporter(core.NewUsageImporter(cfg.DataDir, usageLedger, usageSources...))
 		rt.mgmtSrv = mgmtSrv
-		for i, e := range engines {
-			rt.registerManagement(builtProjs[i].Name, e)
-		}
-		mgmtSrv.SetHotLoadFunc(rt.HotLoad)
-		mgmtSrv.SetHotRemoveFunc(rt.HotRemove)
+		// The setup wizard may already be serving /status. Publish the
+		// shared clock bindings before RegisterEngine exposes the first role.
 		if cronSched != nil {
 			mgmtSrv.SetCronScheduler(cronSched)
 		}
@@ -881,6 +878,11 @@ func runMain() {
 			mgmtSrv.SetTimerScheduler(timerSched)
 		}
 		mgmtSrv.SetHeartbeatScheduler(heartbeatSched)
+		for i, e := range engines {
+			rt.registerManagement(builtProjs[i].Name, e)
+		}
+		mgmtSrv.SetHotLoadFunc(rt.HotLoad)
+		mgmtSrv.SetHotRemoveFunc(rt.HotRemove)
 		mgmtSrv.SetImageGenerator(buildImageGenerator(cfg))
 		if bridgeSrv != nil {
 			mgmtSrv.SetBridgeServer(bridgeSrv)
