@@ -6,7 +6,7 @@ export function snowflake(value) {
   return typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) && BigInt(value) < 2n ** 64n
 }
 
-export function createDiscord(token, { fetchImpl, openSocket = url => new WebSocket(url), log, enqueue }) {
+export function createDiscord(token, { fetchImpl, openSocket = url => new WebSocket(url), log, enqueue, handoff }) {
   if (typeof token !== 'string' || !token || /\s/.test(token)) throw new Error('请配置 im.discord.token')
 
   async function request(path, body, signal = AbortSignal.timeout(15000), retry = true) {
@@ -58,6 +58,36 @@ export function createDiscord(token, { fetchImpl, openSocket = url => new WebSoc
       content, allowed_mentions: { parse: [] }, flags: 4,
     })
     if (!snowflake(sent?.id) || sent.channel_id !== channelId) throw new Error('Discord 投递未确认')
+  }
+
+  function incoming(d, self) {
+    if (d && d.guild_id == null && d.member == null && (d.channel_type == null || d.channel_type === 1) &&
+        !d.webhook_id && !d.author?.bot && !d.author?.system && d.author?.id !== self &&
+        !(d.flags & 64) && [0, 19].includes(d.type) && snowflake(d.author?.id) &&
+        snowflake(d.id) && snowflake(d.channel_id)) {
+      enqueue('discord', d.author.id, d.id, d.content, d.channel_id)
+    }
+  }
+
+  // During a single-DM migration the existing gateway explicitly skips these
+  // IDs. Only Discord supplies the message body. Never open a second socket.
+  async function readHandoff(signal) {
+    const { chatId, channelId, messageIds } = handoff
+    try {
+      for await (const id of messageIds(signal)) {
+        if (signal.aborted) return
+        if (!snowflake(id)) continue
+        try {
+          await verify(chatId, channelId)
+          const d = await request('/channels/' + channelId + '/messages/' + id)
+          if (d?.id === id && d.channel_id === channelId && d.author?.id === chatId) incoming(d)
+        } catch {
+          log('Discord 私聊交接取件失败，请核对原消息。')
+        }
+      }
+    } catch {
+      if (!signal.aborted) log('Discord 私聊交接已中断，请核对原入口。')
+    }
   }
 
   // https://docs.discord.com/developers/events/gateway
@@ -122,13 +152,7 @@ export function createDiscord(token, { fetchImpl, openSocket = url => new WebSoc
               if (!snowflake(d?.user?.id) || !d.session_id) return close(4000)
               session = { id: d.session_id, url: d.resume_gateway_url, self: d.user.id }
               log('Discord 私聊已连接')
-            } else if (op === 0 && t === 'MESSAGE_CREATE' && session && d &&
-                d.guild_id == null && d.member == null && (d.channel_type == null || d.channel_type === 1) &&
-                !d.webhook_id && !d.author?.bot && !d.author?.system && d.author?.id !== session.self &&
-                !(d.flags & 64) && [0, 19].includes(d.type) && snowflake(d.author?.id) &&
-                snowflake(d.id) && snowflake(d.channel_id)) {
-              enqueue('discord', d.author.id, d.id, d.content, d.channel_id)
-            }
+            } else if (op === 0 && t === 'MESSAGE_CREATE' && session) incoming(d, session.self)
           }
         })
       } catch (error) {
@@ -150,5 +174,5 @@ export function createDiscord(token, { fetchImpl, openSocket = url => new WebSoc
       }
     }
   }
-  return { verify, send, run }
+  return { verify, send, run: handoff ? readHandoff : run }
 }

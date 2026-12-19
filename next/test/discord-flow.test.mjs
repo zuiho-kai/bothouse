@@ -287,3 +287,62 @@ for (const role of ['claude', 'gpt']) {
     if (!unchanged) assert.match(notices[1].text, /私聊投递未确认/)
   })
 }
+
+test('one legacy DM hands off only skipped IDs, never opens a second gateway, and rejects late v1 after a revision', async t => {
+  const db = new DatabaseSync(':memory:')
+  const sent = [], paths = [], received = new Map()
+  const binding = { [alice]: discord.bindings[alice] }
+  const channel = '/api/v10/channels/' + dm
+  const inbox = Promise.withResolvers()
+  const handoff = { channelId: dm, async *messageIds(signal) {
+    for (const id of ['bad/id', ...received.keys(), '70']) yield id
+    const number = await Promise.race([inbox.promise, new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}))])
+    if (signal.aborted) return
+    received.set('71', { content: '/改口 #' + number + ' 统计全天' })
+    yield '71'
+    yield '71'
+  } }
+  for (const [i, patch] of [
+    { author: {id:bob} }, { author: {id:alice,bot:true} }, { channel_id:'99' }, { guild_id:'25' },
+    { type:7 }, { id:'121' }, { webhook_id:'101' }, { flags:64 },
+  ].entries()) received.set(String(i+1),patch)
+  received.set('70', { content:'/后台 mac/codex 统计上午' })
+  const config = { life:false, im:{discord:{token,bindings:binding,handoff}},
+    users:{alice:{devices:{mac:{token:'fixture-worker-mac',models:['codex']}}}} }
+  const app = await compose(db,config,{async fetchImpl(url,opts) {
+    const path = new URL(url).pathname
+    paths.push(path)
+    if (path===channel) return Response.json({id:dm,type:1,recipients:[{id:alice}]})
+    if (path===channel+'/messages' && opts.method==='POST') {
+      sent.push(JSON.parse(opts.body).content)
+      return Response.json({id:'91',channel_id:dm})
+    }
+    const id = path.split('/').at(-1)
+    if (!received.has(id)) return new Response(null,{status:403})
+    return Response.json({...message,id,...received.get(id)})
+  }})
+  const worker = (op,body={}) => app.accept({owner:'alice',device:'mac'},op,body)
+  app.start()
+  t.after(async()=>{ await app.stop(); db.close() })
+  await t.waitFor(()=>assert.equal(sent.length,1),{timeout:1800})
+  const v1 = worker('claim').job
+  assert.equal(v1.input.text,'统计上午')
+  const number = v1.id.slice(0,8)
+  assert.ok(sent[0].includes(number))
+  inbox.resolve(number)
+  await t.waitFor(()=>assert.equal(sent.length,2))
+  assert.match(sent[1],/第 2 版/)
+  const v2 = worker('claim').job
+  assert.equal(v2.input.text,'统计全天')
+  assert.equal(worker('finish',{...v1,result:'17 张'}).accepted,false)
+  assert.equal(worker('finish',{...v2,result:'41 张',usage:{input:180,output:4}}).accepted,true)
+  await t.waitFor(()=>assert.equal(sent.length,3))
+  assert.equal(worker('claim').job,null)
+  assert.equal(app.state('alice').jobs.length,1)
+  assert.equal(app.state('alice').jobs[0].usage.input,180)
+  assert.equal(app.state('alice').messages.filter(m=>m.from==='user').length,2)
+  assert.match(sent[2],/41 张/)
+  assert.doesNotMatch(sent.join('\n'),/17 张/)
+  assert.ok(paths.every(p=>p===channel || p.startsWith(channel+'/messages')))
+  assert.ok(!paths.some(p=>p.includes('bad')))
+})

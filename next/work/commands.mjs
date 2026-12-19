@@ -191,7 +191,8 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
   // Only the command and target are tokens. The brief can contain code or tables.
   const [, cmd, arg, body = ''] = text.match(/^(\S+)(?:\s+(\S+))?(?:\s+(.+))?$/su)
   if (['/取消', '/改口', '/结果'].includes(cmd)) {
-    const job = arg?.length >= 8 && work.findByPrefix(owner, arg)
+    const number = arg?.replace(/^#/, '')
+    const job = number?.length >= 8 && work.findByPrefix(owner, number)
     if (!job || cmd === '/结果' && !sameConversation(job,role,source))
       throw new UserError('请从 /进度 复制要操作的任务编号。')
     if (cmd === '/结果') return result(job)

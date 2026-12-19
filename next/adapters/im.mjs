@@ -37,8 +37,14 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
   const bindings = new Map();
   let discord;
   if (config.discord) {
-    bindings.set('discord', privateBindings('discord', config.discord));
-    discord = createDiscord(config.discord.token, { fetchImpl, openSocket, log, enqueue });
+    const users = privateBindings('discord', config.discord);
+    const { handoff } = config.discord;
+    if (handoff !== undefined && (users.size !== 1 || !snowflake(handoff?.channelId) || typeof handoff.messageIds !== 'function'))
+      throw new Error('Discord 交接需要唯一绑定的用户、私聊频道和消息编号来源');
+    bindings.set('discord', users);
+    discord = createDiscord(config.discord.token, { fetchImpl, openSocket, log, enqueue,
+      handoff: handoff && { ...handoff, chatId: users.keys().next().value },
+    });
   }
   let gateway, telegramBot;
   if (qq) {
