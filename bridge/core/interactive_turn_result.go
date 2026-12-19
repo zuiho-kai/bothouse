@@ -746,6 +746,9 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		e.watchTurnEnded(p, turn.sessionKey, baseResponse, turn.toolCount > 0, false, false, e.watchCardResult(turn.state), turn.turnStart)
 	}
 	e.finishPublicProgress(turn.state, progressOutcome)
+	if e.next != nil {
+		finishNextTurn(e, turn.state, &event)
+	}
 
 	// Auto-compress after finishing a turn, before sending any queued messages.
 	if turn.triggerAutoCompress {
@@ -870,6 +873,9 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			return turnFlowReturn
 		}
 
+		if e.next != nil && !startNextTurn(e, turn.state, queuedTurnTrigger(&queued)) {
+			return turnFlowReturn
+		}
 		// Stop the previous turn's typing indicator
 		if turn.stopTyping != nil {
 			turn.stopTyping()

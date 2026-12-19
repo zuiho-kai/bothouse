@@ -122,7 +122,13 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		return fmt.Errorf("engine %q is paused", e.name)
 	}
 	if job.Poll && job.IsShellJob() {
-		wake, err := e.pollCronJob(job)
+		// A poll always runs its check. A non-empty result may also start a model turn.
+		var wake *CronJob
+		err := nextShell(e, "", func() error {
+			var err error
+			wake, err = e.pollCronJob(job)
+			return err
+		})
 		if err != nil || wake == nil {
 			return err
 		}
@@ -227,12 +233,14 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	}
 
 	if job.IsShellJob() {
-		if check {
-			return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
-				return e.executeCronShell(p, replyCtx, job)
-			})
-		}
-		return e.executeCronShell(effectivePlatform, replyCtx, job)
+		return nextShell(e, platformName, func() error {
+			if check {
+				return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
+					return e.executeCronShell(p, replyCtx, job)
+				})
+			}
+			return e.executeCronShell(effectivePlatform, replyCtx, job)
+		})
 	}
 
 	content := job.Prompt
@@ -614,12 +622,14 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	}
 
 	if job.IsShellJob() {
-		if check {
-			return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
-				return e.executeTimerShell(p, replyCtx, job)
-			})
-		}
-		return e.executeTimerShell(effectivePlatform, replyCtx, job)
+		return nextShell(e, platformName, func() error {
+			if check {
+				return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
+					return e.executeTimerShell(p, replyCtx, job)
+				})
+			}
+			return e.executeTimerShell(effectivePlatform, replyCtx, job)
+		})
 	}
 
 	content := job.Prompt

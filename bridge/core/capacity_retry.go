@@ -388,6 +388,16 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	// retries and the queued turns chained into it, each of which sets its own; it ends here.
 	defer e.restoreTurnMode(state)
 	defer e.disarmTurnSpendCap(state) // #1701: the spend watch ends with the turn
+	if e.next != nil {
+		if !startNextTurn(e, state, turnTriggerOf(caller)) {
+			if stopTyping != nil {
+				stopTyping()
+			}
+			session.SettleHandoff(false)
+			return
+		}
+		defer finishNextTurn(e, state, nil)
+	}
 	attempts := capacityAttempts
 	if probe {
 		attempts = 1 // one question, not the usual three-in-a-row

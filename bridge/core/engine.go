@@ -623,6 +623,8 @@ type interactiveState struct {
 	// turn_outcome.go); read when its journal entry ends. Cleared when the next turn starts.
 	// Guarded by mu.
 	turnOutcome turnOutcome
+	// Owned by the session's foreground turn, including its synchronous retries.
+	nextRun *NextRequest
 	// failedCard: the progress card the running turn closed as failed; a break the supervisor
 	// resumes flips it once the work is done (turn_break_cards.go). Cleared when the next turn
 	// starts. Guarded by mu.
