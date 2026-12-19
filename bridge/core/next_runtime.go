@@ -31,6 +31,7 @@ type NextRequest struct {
 }
 
 type NextReply struct {
+	replayed bool            // local only: the pipe broke before the first reply reached the caller
 	OK       bool            `json:"ok"`
 	ID       string          `json:"id,omitempty"`
 	Revision int             `json:"revision,omitempty"`

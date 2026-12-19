@@ -87,3 +87,31 @@ func TestNextOrdersNoRevisionAfterBackgroundPermissionRemoved(t *testing.T) {
 		t.Error("must still be able to cancel")
 	}
 }
+
+// The child can commit the final answer and exit before the reply reaches
+// the bridge. Only the original execution can still own platform delivery.
+func TestNextOrdersDeliverOnceAfterLostCompletion(t *testing.T) {
+	q := nativeTestQueue(t)
+	s := newTeamRelaySession()
+	p := &nextRelayPlatform{stubPlatformEngine{n: "chat"}}
+	e := NewEngine("test", &resultAgent{session: s}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	e.next = q
+	send := func() {
+		e.handlePlatformMessage(p, &Message{MessageID: "101", Platform: "chat", SessionKey: "chat:room", ChannelID: "room", UserID: "person", Mentioned: true, ReplyCtx: "ctx", Content: "/后台 核对票数"})
+	}
+	send()
+	waitTeamRelay(t, s.sent)
+	q.mu.Lock()
+	lost := &nextLostReply{WriteCloser: q.stdin, replies: q.replies}
+	q.stdin = lost
+	q.mu.Unlock()
+	s.events <- Event{Type: EventResult, Content: "63 张"}
+	e.messageWorkers.Wait()
+	send()
+	e.messageWorkers.Wait()
+	sent := p.getSent()
+	if !strings.Contains(lost.first.Reply, "63 张") || len(sent) != 2 || sent[1] != lost.first.Reply {
+		t.Fatalf("saved %q, delivered %v", lost.first.Reply, sent)
+	}
+}

@@ -76,6 +76,7 @@ func (p *NextProcess) Call(req NextRequest) (NextReply, error) {
 		switch req.Op {
 		case "finish", "ping", "list", "current", "read":
 			reply, err = p.exchange(req)
+			reply.replayed = true
 		}
 	}
 	if err != nil {
