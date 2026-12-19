@@ -3,7 +3,7 @@ import { pick, pickSlot } from '../shared/pickers.ts';
 import { createOwnAnimation, type OwnAnimation } from './pet/animation/animation.ts';
 
 export function mountLiveStage(
-  pet: string,
+  pets: string[],
   api: string,
   videoA: HTMLVideoElement,
   videoB: HTMLVideoElement,
@@ -12,17 +12,63 @@ export function mountLiveStage(
 ): void {
   document.title = 'Bothouse Live';
   document.body.classList.add('live-stage');
-  const character = document.querySelector<HTMLElement>('#character')!;
+  if (pets.length === 1) {
+    mountLiveActor(pets[0]!, api, videoA, videoB, subtitle, subtitleText);
+    return;
+  }
+  document.body.classList.add('multi-live-stage');
+  const character = videoA.parentElement!;
+  for (const [index, id] of pets.entries()) {
+    const panel = document.createElement('section');
+    panel.className = 'live-actor';
+    const name = document.createElement('span');
+    name.className = 'live-actor-name';
+    name.textContent = id;
+    const avatar = index === 0 ? character : document.createElement('div');
+    const front = index === 0 ? videoA : document.createElement('video');
+    const back = index === 0 ? videoB : document.createElement('video');
+    const caption = index === 0 ? subtitle : document.createElement('div');
+    const words = index === 0 ? subtitleText : document.createElement('div');
+    for (const video of [front, back]) {
+      video.muted = true;
+      video.playsInline = true;
+    }
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.append(front, back);
+    caption.classList.add('live-subtitle', 'message');
+    caption.hidden = subtitle.hidden;
+    caption.setAttribute('role', 'status');
+    words.classList.add('live-subtitle-text');
+    caption.append(words);
+    panel.append(name, avatar, caption);
+    document.body.append(panel);
+    mountLiveActor(id, api, front, back, caption, words);
+  }
+}
+
+function mountLiveActor(
+  pet: string,
+  api: string,
+  videoA: HTMLVideoElement,
+  videoB: HTMLVideoElement,
+  subtitle: HTMLElement,
+  subtitleText: HTMLElement,
+): void {
+  const character = videoA.parentElement!;
+  character.classList.add('live-character');
+  const panel = character.closest<HTMLElement>('.live-actor');
+  if (panel) panel.hidden = true;
   const unlock = document.createElement('button');
   unlock.className = 'live-unlock';
   unlock.textContent = '点击播放声音';
   unlock.hidden = true;
   document.body.append(unlock);
-  const stream = new EventSource(`/live/events?pet=${encodeURIComponent(pet)}`);
+  const stream = new EventSource(`/live/events?pet=${encodeURIComponent(pet)}&playback=1`);
   let player: OwnAnimation | undefined;
   let actor: LiveActor | undefined;
   let clip = '';
   let speech: HTMLAudioElement | undefined;
+  let speechAck: string | undefined;
   let transition: number | undefined;
 
   function caption(text: string): void {
@@ -41,7 +87,7 @@ export function mountLiveStage(
     player.switchTo(clip, false, null);
   }
 
-  function interrupt(): void {
+  function interrupt(played = false): void {
     window.clearTimeout(transition);
     unlock.hidden = true;
     unlock.onclick = null;
@@ -56,10 +102,20 @@ export function mountLiveStage(
     character.getAnimations().forEach((animation) => animation.cancel());
     character.classList.remove('speaking');
     caption('');
+    if (speechAck) {
+      const ack = speechAck;
+      speechAck = undefined;
+      void fetch('/live/played', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ack, played }),
+      }).catch(() => {});
+    }
   }
 
   function stop(): void {
     interrupt();
+    if (panel) panel.hidden = true;
     character.hidden = true;
     player?.dispose();
     player = undefined;
@@ -76,6 +132,7 @@ export function mountLiveStage(
   function start(selected: LiveActor): void {
     stop();
     actor = selected;
+    if (panel) panel.hidden = false;
     character.hidden = false;
     player = createOwnAnimation({
       videoA: () => videoA,
@@ -96,12 +153,13 @@ export function mountLiveStage(
     animate('idle');
   }
 
-  function say(text: string, source: string): void {
-    const audio = new Audio(source);
+  function say(cue: Extract<LiveEvent, { type: 'say' }>): void {
+    const audio = new Audio(cue.audio);
     speech = audio;
+    speechAck = cue.ack;
     audio.hidden = true;
     document.body.append(audio);
-    const words = Array.from(text);
+    const words = Array.from(cue.text);
     const pages = Math.ceil(words.length / 32);
     const pageSize = Math.ceil(words.length / pages);
     const update = () => {
@@ -109,9 +167,9 @@ export function mountLiveStage(
       const page = Math.min(pages - 1, Math.floor((audio.currentTime / audio.duration) * pages));
       caption(words.slice(page * pageSize, (page + 1) * pageSize).join(''));
     };
-    const finish = () => {
+    const finish = (played: boolean) => {
       if (speech !== audio) return;
-      interrupt();
+      interrupt(played);
       animate('idle');
     };
     audio.onplaying = () => {
@@ -122,13 +180,13 @@ export function mountLiveStage(
       update();
     };
     audio.ontimeupdate = update;
-    audio.onended = finish;
-    audio.onerror = finish;
+    audio.onended = () => finish(true);
+    audio.onerror = () => finish(false);
     const play = () => {
       void audio.play().catch((error: unknown) => {
         if (speech !== audio) return;
         if (error instanceof DOMException && error.name === 'NotAllowedError') unlock.hidden = false;
-        else finish();
+        else finish(false);
       });
     };
     unlock.onclick = play;
@@ -139,13 +197,17 @@ export function mountLiveStage(
     const cue = JSON.parse(message.data) as LiveEvent;
     if (cue.type === 'stop') return stop();
     if (cue.type === 'start') return start(cue.actor);
+    if (cue.type === 'reply-status') return;
     if (!actor) return;
     interrupt();
-    if (cue.type === 'say') return say(cue.text, cue.audio);
+    if (cue.type === 'say') return say(cue);
     if (cue.type === 'transition') {
       animate('turn');
       character.animate(
-        [{ opacity: 0, transform: 'translateY(6%) scale(.94)' }, { opacity: 1, transform: 'none' }],
+        [
+          { opacity: 0, transform: 'translateY(6%) scale(.94)' },
+          { opacity: 1, transform: 'none' },
+        ],
         { duration: 420, easing: 'ease-out' },
       );
       caption(cue.text);

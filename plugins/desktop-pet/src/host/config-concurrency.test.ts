@@ -4,11 +4,16 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { EventEmitter, once } from 'node:events';
 import { rolldown } from 'rolldown';
 import { createStandaloneContext } from '../standalone/context.ts';
 import { listenStandaloneServer, type StandaloneServer } from '../standalone/server.ts';
 import { createRequestSecurity } from '../standalone/request-security.ts';
 import { readUserConfig } from './config.ts';
+import { createReplyPlaybackQueue } from '../standalone/server/reply-playback.ts';
+import { startDesktopReplyPlayback } from '../shared/desktop-replies.ts';
+import type { ReplyPlaybackCue } from '../shared/reply-playback.ts';
 
 // 把真实 host 打包进临时包，让它的 assets 能解析，同时不改动 src/assets。
 const source = fileURLToPath(new URL('..', import.meta.url));
@@ -63,13 +68,21 @@ before(async () => {
   packFile = join(home, 'dsh-pet/pet/pack-config.jsonc');
   writeFileSync(file, JSON.stringify({ trayEnabled: false, pets: [pet('alpha'), pet('beta')] }));
   const logger = { info() {}, warn() {}, error() {}, debug() {} };
-  context = createStandaloneContext({ port: 0, logger });
+  const replyPlayback = createReplyPlaybackQueue(async () => {
+    throw new Error('Unexpected public speech');
+  });
+  context = createStandaloneContext({
+    port: 0,
+    logger,
+    queueDesktopReply: (pet, { text, ...presentation }) =>
+      replyPlayback.enqueue({ pet, destination: 'desktop', text, presentation }),
+  });
   const { apply } = await import(pathToFileURL(entry).href);
   apply(context.ctx);
   assert.deepEqual(context.failures, []);
   const security = createRequestSecurity();
   token = security.token;
-  server = await listenStandaloneServer({ routes: context.routes, logger, port: 0, security });
+  server = await listenStandaloneServer({ routes: context.routes, logger, port: 0, security, replyPlayback });
   base = `http://127.0.0.1:${server.port}/dsh-pet-7340/`;
 });
 
@@ -194,6 +207,102 @@ test('broadcast stores a bounded quotation independently of the answer', async (
     assert.equal(say?.replyTo, preview);
   }
 });
+
+test(
+  'desktop chat broadcasts wait for the previous playback receipt through the actual helper transport',
+  { timeout: 10000 },
+  async (t) => {
+    const saved = await request('config', 'PUT', {
+      pets: [{ ...pet('alpha'), display: 'desktop' }],
+      voiceEnabled: true,
+    });
+    assert.equal(saved.status, 200);
+    const before = (await request('state')).body.pets?.alpha?.say;
+    const origin = new URL(base).origin;
+    const { createBridge } = createRequire(import.meta.url)('../../runtime/electron-helper/main/bridge.js') as {
+      createBridge(options: Record<string, unknown>): { handle(request: Request): Promise<Response> };
+    };
+    const bridge = createBridge({
+      isBridge: true,
+      prefix: '',
+      origin,
+      systemLanguage: () => 'en',
+      standaloneReplySite: origin + '/standalone-ai/#token=' + token,
+    });
+    const events = new EventEmitter();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.startsWith('dsh-pet-bridge:')) return originalFetch(input, init);
+      const response = await bridge.handle(new Request(input, init));
+      if (url.includes('/events?')) events.emit('connected');
+      if (url.endsWith('/played')) events.emit('acknowledged', response.status);
+      if (url.endsWith('/interrupt')) events.emit('interrupted', response.status);
+      return response;
+    };
+    const spoken: Array<{ cue: ReplyPlaybackCue; signal: AbortSignal; finish: (played: boolean) => void }> = [];
+    const connected = once(events, 'connected');
+    const client = startDesktopReplyPlayback({
+      base: 'dsh-pet-bridge://dsh-pet/replies',
+      pet: 'alpha',
+      play: (cue, signal) =>
+        new Promise<boolean>((finish) => {
+          spoken.push({ cue, signal, finish });
+          events.emit('play');
+        }),
+    });
+    t.after(() => {
+      client.close();
+      globalThis.fetch = originalFetch;
+    });
+    await connected;
+    const firstPlaying = once(events, 'play');
+    const first = await request('broadcast?surface=any&pet=alpha', 'POST', {
+      text: 'First full answer',
+      chatReply: true,
+      anim: false,
+      replyTo: '  First question\n ',
+      replyDetails: 'model · 10%',
+    });
+    assert.equal(first.status, 200);
+    await firstPlaying;
+    assert.equal(spoken[0]?.cue.text, 'First full answer');
+    assert.equal(spoken[0]?.cue.presentation?.replyTo, 'First question');
+    assert.equal(spoken[0]?.cue.presentation?.replyDetails, 'model · 10%');
+    assert.equal(spoken[0]?.cue.presentation?.voiceTo, 'desktop');
+    const second = await request('broadcast?surface=any&pet=alpha', 'POST', { text: 'Second answer', chatReply: true });
+    assert.equal(second.status, 200);
+    assert.equal(spoken.length, 1);
+    assert.deepEqual((await request('state')).body.pets?.alpha?.say, before);
+    const secondPlaying = once(events, 'play');
+    const firstAcknowledged = once(events, 'acknowledged');
+    spoken[0]!.finish(true);
+    assert.deepEqual(await firstAcknowledged, [200]);
+    await secondPlaying;
+    assert.equal(spoken[1]?.cue.text, 'Second answer');
+    const secondAcknowledged = once(events, 'acknowledged');
+    spoken[1]!.finish(true);
+    assert.deepEqual(await secondAcknowledged, [200]);
+    const thirdPlaying = once(events, 'play');
+    await request('broadcast?surface=any&pet=alpha', 'POST', { text: 'Interrupt this reply', chatReply: true });
+    await thirdPlaying;
+    await request('broadcast?surface=any&pet=alpha', 'POST', { text: 'Discard pending reply', chatReply: true });
+    const interrupted = once(events, 'interrupted');
+    client.interrupt();
+    assert.equal(spoken[2]?.signal.aborted, true);
+    assert.deepEqual(await interrupted, [200]);
+    spoken[2]!.finish(false);
+    const resumed = once(events, 'play');
+    await request('broadcast?surface=any&pet=alpha', 'POST', { text: 'After interruption', chatReply: true });
+    await resumed;
+    assert.equal(spoken[3]?.cue.text, 'After interruption');
+    const lastAcknowledged = once(events, 'acknowledged');
+    spoken[3]!.finish(true);
+    assert.deepEqual(await lastAcknowledged, [200]);
+    const forbidden = await bridge.handle(new Request('dsh-pet-bridge://dsh-pet/replies/queue', { method: 'POST' }));
+    assert.equal(forbidden.status, 403);
+  },
+);
 
 test('concurrent display changes preserve both pack pets and custom fields', async () => {
   writeFileSync(packFile, JSON.stringify({ pets: [pet('pack-a'), pet('pack-b')], whisperPrompt: 'keep this persona' }));
