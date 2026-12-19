@@ -458,6 +458,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// System
 	mux.HandleFunc(prefix+"/version", m.handlePublicVersion)
 	mux.HandleFunc(prefix+"/status", m.wrap(m.handleStatus))
+	mux.HandleFunc(prefix+"/next", m.wrap(m.handleNext))
+	mux.HandleFunc(prefix+"/next/verdict", m.wrap(m.handleNext))
 	mux.HandleFunc(prefix+"/activity", m.wrap(m.handleActivity))
 	mux.HandleFunc(prefix+"/restart", m.wrap(m.handleRestart))
 	mux.HandleFunc(prefix+"/update", m.wrap(m.handleUpdate))
@@ -836,6 +838,20 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 	}
 
 	m.mu.RLock()
+	var next NextRuntime
+	for _, e := range m.engines {
+		next = e.next
+		if next == nil {
+			break
+		}
+	}
+	m.mu.RUnlock()
+	nextReady := false
+	if next != nil {
+		_, err := next.Call(NextRequest{Op: "ping"})
+		nextReady = err == nil
+	}
+	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	platformSet := make(map[string]bool)
@@ -867,6 +883,7 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"version":             CurrentVersion,
 		"uptime_seconds":      int(time.Since(m.startedAt).Seconds()),
 		"connected_platforms": platforms,
+		"next_ready":          nextReady,
 		"projects_count":      len(m.engines),
 		"bridge_adapters":     adapters,
 	}

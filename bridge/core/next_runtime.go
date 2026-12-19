@@ -44,5 +44,5 @@ type NextReplySource interface {
 	NextReplyAllowed(msg *Message) bool
 }
 
-// SetNextRuntime is called before the engine begins receiving messages.
-func (e *Engine) SetNextRuntime(next NextRuntime) { e.next = next }
+// BindNextRuntime is called before the engine begins receiving messages.
+func BindNextRuntime(e *Engine, next NextRuntime) { e.next = next }

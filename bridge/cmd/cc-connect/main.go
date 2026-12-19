@@ -583,6 +583,14 @@ func runMain() {
 
 	builtProjs := make([]config.ProjectConfig, 0, len(cfg.Projects))
 	rt := newProjectRuntime(configPath, rootOpts)
+	next, nextErr := bundledNext(cfg.DataDir)
+	if nextErr != nil {
+		slog.Error("Next failed to start", "error", nextErr)
+		os.Exit(1)
+	}
+	if next != nil {
+		rt.next = next
+	}
 
 	for _, proj := range cfg.Projects {
 		b, err := buildProject(cfg, configPath, rootOpts, proj)
@@ -592,6 +600,7 @@ func runMain() {
 		if err != nil {
 			os.Exit(1)
 		}
+		core.BindNextRuntime(b.engine, rt.next)
 		engines = append(engines, b.engine)
 		effectiveWorkDirs = append(effectiveWorkDirs, b.workDir)
 		builtProjs = append(builtProjs, proj)
@@ -1119,6 +1128,7 @@ func runMain() {
 			cuaHost.Stop()
 		}
 		gateSup.Stop()
+		next.Close()
 		instanceLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
 		go func() { // daemon stop / logout while retiring: stop as before
@@ -1179,6 +1189,7 @@ func runMain() {
 	if logCloser != nil {
 		logCloser.Close()
 	}
+	next.Close()
 	instanceLock.Release()
 
 	if restartReq != nil {

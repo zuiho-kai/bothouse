@@ -147,7 +147,7 @@ type RateLimitCfg struct {
 
 // Engine routes messages between platforms and the agent for a single project.
 type Engine struct {
-	next NextRuntime
+	next                   NextRuntime
 	taskForumOff           atomic.Bool
 	mentionAssignerOn      atomic.Bool
 	keepRunningOn          atomic.Bool
@@ -193,10 +193,7 @@ type Engine struct {
 
 	ttsSaveFunc func(mode string) error
 
-	commandSaveAddFunc func(name, description, prompt, exec, workDir string) error
-	commandSaveDelFunc func(name string) error
-
-	displaySaveFunc  func(mode *string, thinkingMessages *bool, thinkingMaxLen, toolMaxLen *int, toolMessages *bool) error
+	save             EngineSaveFuncs
 	configReloadFunc func() (*ConfigReloadResult, error)
 
 	hooks              *HookManager
@@ -210,9 +207,6 @@ type Engine struct {
 	paused   atomic.Bool
 	aliases  map[string]string // trigger → command (e.g. "帮助" → "/help")
 	aliasMu  sync.RWMutex
-
-	aliasSaveAddFunc func(name, command string) error
-	aliasSaveDelFunc func(name string) error
 
 	bannedWords []string
 	bannedMu    sync.RWMutex
