@@ -104,6 +104,20 @@ func validateCronTarget(e *Engine, job *CronJob) error {
 	return nil
 }
 
+// A replay must not post a second start notice. Next dispatches this callback
+// only after admitting the model or shell. Existing non-Next engines notify now.
+func (e *Engine) scheduledStartNotice(p Platform, ctx any, desc, prompt, command string) func() {
+	if desc == "" {
+		desc = truncateStr(firstNonEmpty(command, prompt), 40)
+	}
+	send := func() { e.sendSystemNotice(p, ctx, "⏰ "+desc) }
+	if e.next == nil {
+		send()
+		return nil
+	}
+	return send
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
@@ -210,30 +224,16 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		effectivePlatform = &mutePlatform{targetPlatform}
 	}
 
-	// Notify user that a cron job is executing (unless silent/muted)
-	// Note: this notification uses targetPlatform directly, not the tracking wrapper,
-	// so it won't count as a "meaningful delivery" for empty response detection.
-	// A check job posts no start notice (core/test_noise.go).
-	if !job.Mute && !check {
-		silent := false
-		if e.cronScheduler != nil {
-			silent = e.cronScheduler.IsSilent(job)
-		}
-		if !silent {
-			desc := job.Description
-			if desc == "" {
-				if job.IsShellJob() {
-					desc = truncateStr(job.Exec, 40)
-				} else {
-					desc = truncateStr(job.Prompt, 40)
-				}
-			}
-			e.sendSystemNotice(targetPlatform, replyCtx, fmt.Sprintf("⏰ %s", desc)) // maomao fork: a notice, not the result
-		}
+	var notify func()
+	if !job.Mute && !check && (e.cronScheduler == nil || !e.cronScheduler.IsSilent(job)) {
+		notify = e.scheduledStartNotice(targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
 	if job.IsShellJob() {
 		return nextShell(e, platformName, job.occurrenceKey(), func() error {
+			if notify != nil {
+				notify()
+			}
 			if check {
 				return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
 					return e.executeCronShell(p, replyCtx, job)
@@ -258,6 +258,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	}
 
 	msg := &Message{
+		nextStarted:  notify,
 		turnTrigger:  TurnTriggerCron,
 		nextEvent:    job.occurrenceKey(),
 		cronJobID:    job.ID,
@@ -357,7 +358,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	}
 	if !session.TryLock() {
 		if e.next != nil {
-			session, err = waitScheduledReservation(e, msg, effectivePlatform, agent, sessions, job.waitStop)
+			session, err = waitScheduledReservation(e, msg, effectivePlatform, agent, sessions, job.waitStop, nil)
 			if err != nil {
 				return err
 			}
@@ -610,27 +611,16 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		handoffSeenMark = newestChannelMsgID(targetPlatform, extractChannelID(sessionKey))
 	}
 
-	// Notify user unless muted or silent; a check job posts no start notice (core/test_noise.go)
-	if !job.Mute && job.resume == nil && !check && job.followUpBoard() == "" { // #624 K4: a resume posts its own notice
-		silent := false
-		if e.timerScheduler != nil {
-			silent = e.timerScheduler.IsSilent(job)
-		}
-		if !silent {
-			desc := job.Description
-			if desc == "" {
-				if job.IsShellJob() {
-					desc = truncateStr(job.Exec, 40)
-				} else {
-					desc = truncateStr(job.Prompt, 40)
-				}
-			}
-			e.sendSystemNotice(targetPlatform, replyCtx, fmt.Sprintf("⏰ %s", desc)) // maomao fork: a notice, not the result
-		}
+	var notify func()
+	if !job.Mute && job.resume == nil && !check && job.followUpBoard() == "" && (e.timerScheduler == nil || !e.timerScheduler.IsSilent(job)) {
+		notify = e.scheduledStartNotice(targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
 	if job.IsShellJob() {
 		return nextShell(e, platformName, job.occurrenceKey(), func() error {
+			if notify != nil {
+				notify()
+			}
 			if check {
 				return e.runQuietOKShell(effectivePlatform, replyCtx, job.ID, job.Description, job.SessionKey, job.WorkDir, func(p Platform) error {
 					return e.executeTimerShell(p, replyCtx, job)
@@ -660,6 +650,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	}
 
 	msg := &Message{
+		nextStarted:     notify,
 		turnTrigger:     timerTurnTrigger(job),
 		nextEvent:       job.occurrenceKey(),
 		SessionKey:      sessionKey,
@@ -760,11 +751,14 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		// that path skips the turn setup that opens its own progress card, so it queues instead.
 		if job.InjectIfBusy && !job.Handoff && e.canInjectInto(agent, iKey) &&
 			e.injectIntoRunningTurn(iKey, e.buildSenderPrompt(withScheduledMark(msg.Content), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.ReplyCtx, nil, nil) {
+			if notify != nil {
+				notify()
+			}
 			slog.Info("timer: session busy, job injected into current turn", "id", job.ID, "session", sessionKey)
 			return nil
 		}
 		if e.next != nil {
-			session, err = waitScheduledReservation(e, msg, effectivePlatform, agent, sessions, job.waitStop)
+			session, err = waitScheduledReservation(e, msg, effectivePlatform, agent, sessions, job.waitStop, job.handover)
 			if err != nil {
 				return err
 			}
@@ -826,7 +820,7 @@ func scheduledTurnResult(e *Engine, msg *Message, key string) error {
 
 // Next owns the pending run. Keep the scheduler waiting for the actual turn
 // instead of reporting success when the old interactive queue accepts it.
-func waitScheduledReservation(e *Engine, msg *Message, p Platform, agent Agent, sessions *SessionManager, stop <-chan struct{}) (*Session, error) {
+func waitScheduledReservation(e *Engine, msg *Message, p Platform, agent Agent, sessions *SessionManager, stop, handover <-chan struct{}) (*Session, error) {
 	ok, err := reserveNextTurn(e, msg, p, agent)
 	if err != nil {
 		return nil, err
@@ -856,6 +850,16 @@ func waitScheduledReservation(e *Engine, msg *Message, p Platform, agent Agent, 
 		case <-e.ctx.Done():
 		}
 		break
+	}
+	// Only an unstarted, persisted timer survives a scheduler handover. A
+	// timeout, explicit cancellation or ordinary cron must not reopen the ticket.
+	select {
+	case <-handover:
+		if strings.HasPrefix(msg.nextEvent, "timer:") {
+			releaseNextReservation(e, msg.nextTicket)
+			return nil, context.Canceled
+		}
+	default:
 	}
 	cancelNextReservation(e, msg.nextTicket)
 	return nil, context.Canceled

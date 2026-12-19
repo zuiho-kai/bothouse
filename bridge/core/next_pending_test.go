@@ -193,3 +193,29 @@ func TestNextScheduledCronSpendCap(t *testing.T) {
 		t.Fatal("spend stop leaked to another invocation")
 	}
 }
+
+func TestNextScheduledStartNoticeOnce(t *testing.T) {
+	p := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+	as := newCapModeSession("cron result", "timer result")
+	e := NewEngine("role", &resultAgent{session: as}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	e.next = nativeTestQueue(t)
+	at := time.Now()
+	cron := &CronJob{ID: "digest", SessionKey: "test:room", Prompt: "daily digest", scheduledAt: at}
+	timer := &TimerJob{ID: "review", SessionKey: "test:room", Prompt: "daily review", CreatedAt: at}
+	for _, run := range []func() error{
+		func() error { return e.ExecuteCronJob(cron) },
+		func() error { return e.ExecuteTimerJob(timer) },
+	} {
+		p.clearSent()
+		if err := run(); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(); !errors.Is(err, errScheduledCompleted) {
+			t.Fatalf("replayed occurrence: %v", err)
+		}
+		if sent := p.getSent(); len(sent) != 2 || !strings.HasPrefix(sent[0], "⏰ ") || !strings.HasSuffix(sent[1], " result") {
+			t.Errorf("want one notice followed by one answer, got %v", sent)
+		}
+	}
+}

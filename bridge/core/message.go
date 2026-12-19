@@ -521,6 +521,7 @@ type Message struct {
 	nextEvent           string
 	nextTicket          *NextRequest
 	nextErr             error
+	nextStarted         func() // scheduled start notice after Next admits this occurrence
 	scheduledBackfilled bool
 	// maomao fork: the channel task board's text for this turn when it is not
 	// what the sender wrote (cron/timer: "⏰ <描述>"); see boardDescOf.
