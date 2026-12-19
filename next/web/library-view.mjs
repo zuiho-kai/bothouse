@@ -112,6 +112,43 @@ function memoryList(page,ctx) {
   }
 }
 
+function wikiTarget(source, href) {
+  let path
+  try { path = decodeURIComponent(href.trim().split('#')[0]) } catch { return }
+  if (!/\.md$/i.test(path) || path.startsWith('/') || /[:\\／?]/.test(path)) return
+  const parts = source.split('／').slice(0,-1)
+  for (const part of path.split('/')) {
+    if (part === '.' || !part) continue
+    if (part === '..') {
+      if (parts.length === 1) return
+      parts.pop()
+    } else parts.push(part)
+  }
+  return parts.join('／')
+}
+
+function wikiLinks(body, doc, { state, navigate }) {
+  if (!doc.name.startsWith('wiki／') || !/\.md$/i.test(doc.name)) return
+  // Resolve against this account's metadata only. Never render Markdown as HTML.
+  const docs = new Map(state.documents.map(item=>[item.name,item]))
+  const seen = new Set([doc.id])
+  const links = el('div',undefined,'controls')
+  links.setAttribute('role','navigation')
+  links.setAttribute('aria-label','文内链接')
+  links.append(el('small','文内链接'))
+  for (const [,label,href] of doc.text.matchAll(/(?<!!)\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)/g)) {
+    const name = wikiTarget(doc.name,href)
+    if (!name) continue
+    const target = docs.get(name) || docs.get(name.replace(/(\.md)$/i,'.part-1$1'))
+    if (!target || seen.has(target.id)) continue
+    seen.add(target.id)
+    const link = button(label,()=>navigate('library',target.id))
+    link.title = target.name
+    links.append(link)
+  }
+  if (seen.size > 1) body.append(links)
+}
+
 function showDoc(host, doc, ctx) {
   const body = el('div',undefined,'detail')
   const controls = el('div',undefined,'controls')
@@ -125,6 +162,7 @@ function showDoc(host, doc, ctx) {
     action('forum','发到论坛',()=>ctx.share({title:doc.topic,body:doc.text,source:doc.name+' · '+stamp(doc.updatedAt)})),
     action('edit','编辑',()=>documentForm(ctx,doc)),action('download','导出',()=>download(doc.name,doc.text)),button('移除',remove,'danger'))
   body.append(el('h2',doc.name),el('small','自动查证 · ' + doc.topic + '   /   ' + stamp(doc.updatedAt)),controls)
+  wikiLinks(body,doc,ctx)
   const lines = el('div',undefined,'lines')
   for (const [i,line] of doc.text.split(/\r?\n/).entries()) {
     const p = el('div',line || ' ')
