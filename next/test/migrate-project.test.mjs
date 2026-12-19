@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { compose } from '../app.mjs'
+
+const cli = fileURLToPath(new URL('../migrate/project.mjs', import.meta.url))
+async function sample() {
+  const root = await mkdtemp(join(tmpdir(), 'Next 迁入 '))
+  const notes = join(root, '笔记')
+  await mkdir(notes)
+  const put = (name, data) => writeFile(join(notes, name), data)
+  const run = (...args) => spawnSync(process.execPath, [cli, '--notes', notes, ...args], { cwd: root, encoding: 'utf8' })
+  return { root, put, run, out: join(root, '独立空间') }
+}
+
+test('project migration previews in memory, then reopens exactly one new space with intact UTF-8 parts', async () => {
+  const { root, put, run, out } = await sample()
+  const original = '\uFEFF' + '星'.repeat(43689) + '🐳尾行\r\n'
+  await put('星图.md', original)
+  await put('行程.TXT', '海边见。')
+  await put('settings.json', 'ignored')
+  await mkdir(join(root, '笔记', 'old'))
+  await put('old/不会复制.md', 'ignored')
+  await writeFile(join(root, '角色.md'), '核对点单。\n<!-- conest:tools -->\n旧版附录')
+  const persona = ['--persona', '角色.md', '--name', '晓树']
+  const preview = run(...persona)
+  assert.equal(preview.status, 0, preview.stderr)
+  assert.match(preview.stdout, /内存/)
+  assert.match(preview.stdout, /2 份笔记.*3 篇/)
+  assert.deepEqual((await readdir(root)).sort(), ['笔记', '角色.md'])
+  const saved = run(...persona, '--out', out)
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.doesNotMatch(saved.stdout, /尾行|海边见|旧版附录/)
+  const path = join(out, 'house.sqlite')
+  const before = await readFile(path)
+  assert.match(run('--out', out).stderr, /已存在/)
+  assert.deepEqual(await readFile(path), before)
+  using db = new DatabaseSync(path)
+  const app = await compose(db, { life:false }, { fetchImpl:assert.fail, execute:assert.fail, generate:assert.fail })
+  const { roles, documents, jobs } = app.state('me')
+  assert.equal(roles.find(r=>r.name==='晓树').description, '核对点单。')
+  assert.deepEqual(jobs, [])
+  assert.equal(documents.length, 3)
+  const parts = documents.filter(d=>d.name.startsWith('星图')).sort((a,b)=>a.name.localeCompare(b.name))
+  const restored = await Promise.all(parts.map(d=>app.handle('me','document',{id:d.id})))
+  assert.equal(restored.map(d=>d.text).join(''), original)
+  await app.stop()
+})
+
+test('all bad sources are reported before creating a directory or overwriting a generated name', async () => {
+  const { root, put, run, out } = await sample()
+  await put('空.md', '\r\n ')
+  await put('截断.txt', Buffer.from([0xe6,0xb5]))
+  await put('大.md', '你'.repeat(50000))
+  await put('大.part-1.md', '保留原件')
+  const failed = run('--out', out)
+  assert.equal(failed.status, 1)
+  assert.match(failed.stderr, /空.md.*空白/)
+  assert.match(failed.stderr, /截断.txt.*UTF-8/)
+  assert.match(failed.stderr, /大.part-1.md.*重名/)
+  assert.deepEqual(await readdir(root), ['笔记'])
+})
+
+test('only explicit wizard files can supply a persona and its appendix never becomes a note', async () => {
+  const { root, put, run, out } = await sample()
+  await writeFile(join(root, '规则.md'), '# 角色：晓树\n不明分界。')
+  assert.match(run('--persona','规则.md','--out',out).stderr, /分界/)
+  await put('角色.md', '# 角色：晓树\n核对点单。\n<!-- conest:team -->\n旧团队')
+  assert.notEqual(run('--persona','笔记/角色.md','--out',out).status, 0)
+  assert.notEqual(run('--persona','config.toml','--out',out).status, 0)
+  await assert.rejects(readFile(join(out,'house.sqlite')), {code:'ENOENT'})
+})
+
+test('the offline importer only accepts ordinary notes in the selected folder', async () => {
+  const { root, run, out } = await sample()
+  await writeFile(join(root, 'outside.txt'), '外部')
+  const path = join(root, '笔记', '引用.md')
+  if (process.platform === 'win32') await mkdir(path)
+  else await symlink(join(root, 'outside.txt'), path)
+  const result = run('--out',out)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /普通文件/)
+  assert.doesNotMatch(result.stderr, /外部/)
+})

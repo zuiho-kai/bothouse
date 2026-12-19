@@ -17,6 +17,7 @@ bothouse 是接入 [cc-connect](https://github.com/chenhg5/cc-connect)、DSH 等
 ## 不在本仓库许可范围内的内容
 
 - `bridge/assets/sponsors/`、`bridge/assets/banners/`、`bridge/docs/images/sponsors/` 中的标识归各自所有者。
+- `next/` 中的社区角色素材遵循各自的署名和非商业使用条款，见[角色与素材来源](next/docs/art-direction.md)。
 - `experiments/` 运行时下载的模型和权重。
 - 第三方依赖按各自许可使用，不随本仓库重新授权；直接依赖的许可见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。
 
