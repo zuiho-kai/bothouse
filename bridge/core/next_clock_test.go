@@ -219,3 +219,54 @@ func TestNextClockRequiresNextDecisionAndRecoversFailedTick(t *testing.T) {
 		}
 	})
 }
+
+// The initial alarm was already consumed when its handler decided to defer
+// delivery. A failed replacement must not leave the durable timer unarmed.
+type failedPendingClock struct {
+	NextRuntime
+}
+
+func (rt failedPendingClock) Call(req NextRequest) (NextReply, error) {
+	if strings.Contains(req.Text, `"action":"set"`) {
+		return NextReply{}, errors.New("temporary clock failure")
+	}
+	return rt.NextRuntime.Call(req)
+}
+
+func TestNextClockRestoresPendingOneShot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestNextClock(t)
+		c.runtime = failedPendingClock{c.runtime}
+		at := time.Now().Add(2 * time.Second)
+		var calls atomic.Int32
+		run := func(due time.Time) {
+			if !due.Equal(at) || time.Now().Before(at) {
+				t.Error("wrong deferred deadline")
+			}
+			calls.Add(1)
+		}
+		if err := c.Set("new", at, nil, run); err == nil {
+			t.Fatal("failed new registration accepted")
+		}
+		if err := c.SetPending("pending", at, run); err != nil {
+			t.Errorf("deferred registration lost: %v", err)
+		}
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		if calls.Load() != 1 || c.Remove("pending") {
+			t.Fatalf("expected one deferred delivery, got %d", calls.Load())
+		}
+		if err := c.SetPending("cancel", time.Now(), run); err != nil || !c.Remove("cancel") {
+			t.Fatal("failed to cancel during recovery")
+		}
+		c.Close()
+		if c.SetPending("closed", time.Now(), run) == nil {
+			t.Fatal("closed clock accepted pending timer")
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if calls.Load() != 1 {
+			t.Fatal("cancelled pending timer fired")
+		}
+	})
+}

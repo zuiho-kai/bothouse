@@ -103,6 +103,16 @@ func (c *NextClock) arm(delay time.Duration) {
 // Set replaces an existing registration only after Next accepts the change.
 // A nil next means one-shot. Both calendar and task callbacks run unlocked.
 func (c *NextClock) Set(key string, at time.Time, next func(time.Time) time.Time, run func(time.Time)) error {
+	return c.set(key, at, next, run, false)
+}
+
+// SetPending re-arms a persisted one-shot after its original deadline was
+// consumed. Its durable owner expects a retry even if this was the last key.
+func (c *NextClock) SetPending(key string, at time.Time, run func(time.Time)) error {
+	return c.set(key, at, nil, run, true)
+}
+
+func (c *NextClock) set(key string, at time.Time, next func(time.Time) time.Time, run func(time.Time), pending bool) error {
 	if key == "" || at.IsZero() || run == nil {
 		return errors.New("next: invalid clock registration")
 	}
@@ -112,10 +122,18 @@ func (c *NextClock) Set(key string, at time.Time, next func(time.Time) time.Time
 	if c.closed || c.runtime == nil {
 		return errNextUnavailable
 	}
-	if _, err := c.update("set", id, at); err != nil {
-		return err
+	entry := &nextClockEntry{at: at, next: next, run: run}
+	if pending {
+		// update arms the same timer for recovery when entries is non-empty.
+		c.entries[id] = entry
 	}
-	c.entries[id] = &nextClockEntry{at: at, next: next, run: run}
+	if _, err := c.update("set", id, at); err != nil {
+		if !pending {
+			return err
+		}
+		slog.Warn("next: pending deadline awaiting resync", "error", err)
+	}
+	c.entries[id] = entry
 	return nil
 }
 
