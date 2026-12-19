@@ -159,6 +159,60 @@ type CronStore struct {
 	path string
 	mu   sync.Mutex
 	jobs []*CronJob
+
+	// Protects only the order of writes. mu still guards jobs through save.
+	writeMu sync.Mutex
+	tail    *cronWrite
+}
+
+type cronWrite struct {
+	done   chan struct{}
+	marks  map[string]*cronMark
+	sealed bool
+}
+
+type cronMark struct {
+	err    error
+	streak int
+	at     time.Time
+}
+
+// Adjacent finishes waiting for the store may share one atomic write.
+// Edits and repeated IDs start a new write. Never wait to fill a batch.
+func (s *CronStore) lockWrite(id string, mark *cronMark) *cronWrite {
+	s.writeMu.Lock()
+	prev := s.tail
+	if mark != nil && prev != nil && !prev.sealed && prev.marks != nil && prev.marks[id] == nil {
+		prev.marks[id] = mark
+		s.writeMu.Unlock()
+		<-prev.done
+		return nil // the preceding writer handled this result
+	}
+	w := &cronWrite{done: make(chan struct{})}
+	if mark != nil {
+		w.marks = map[string]*cronMark{id: mark}
+	}
+	s.tail = w
+	s.writeMu.Unlock()
+
+	if prev != nil {
+		<-prev.done
+	}
+	s.mu.Lock()
+	s.writeMu.Lock()
+	w.sealed = true
+	s.writeMu.Unlock()
+	return w
+}
+
+func (s *CronStore) unlockWrite(w *cronWrite) {
+	s.mu.Unlock()
+	s.writeMu.Lock()
+	if s.tail == w {
+		s.tail = nil
+	}
+	close(w.done)
+	s.writeMu.Unlock()
 }
 
 func NewCronStore(dataDir string) (*CronStore, error) {
@@ -191,8 +245,8 @@ func (s *CronStore) save() error {
 }
 
 func (s *CronStore) Add(job *CronJob) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	w := s.lockWrite("", nil)
+	defer s.unlockWrite(w)
 	s.jobs = append(s.jobs, job)
 	if err := s.save(); err != nil {
 		s.jobs = s.jobs[:len(s.jobs)-1]
@@ -202,8 +256,8 @@ func (s *CronStore) Add(job *CronJob) error {
 }
 
 func (s *CronStore) Remove(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	w := s.lockWrite("", nil)
+	defer s.unlockWrite(w)
 	for i, j := range s.jobs {
 		if j.ID == id {
 			s.jobs = append(s.jobs[:i], s.jobs[i+1:]...)
@@ -217,8 +271,8 @@ func (s *CronStore) Remove(id string) bool {
 }
 
 func (s *CronStore) SetEnabled(id string, enabled bool) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	w := s.lockWrite("", nil)
+	defer s.unlockWrite(w)
 	for _, j := range s.jobs {
 		if j.ID == id {
 			j.Enabled = enabled
@@ -232,8 +286,8 @@ func (s *CronStore) SetEnabled(id string, enabled bool) bool {
 }
 
 func (s *CronStore) SetMute(id string, mute bool) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	w := s.lockWrite("", nil)
+	defer s.unlockWrite(w)
 	for _, j := range s.jobs {
 		if j.ID == id {
 			j.Mute = mute
@@ -247,8 +301,8 @@ func (s *CronStore) SetMute(id string, mute bool) bool {
 }
 
 func (s *CronStore) ToggleMute(id string) (newState bool, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	w := s.lockWrite("", nil)
+	defer s.unlockWrite(w)
 	for _, j := range s.jobs {
 		if j.ID == id {
 			j.Mute = !j.Mute
@@ -271,25 +325,39 @@ func (s *CronStore) MarkRun(id string, err error) int {
 // Return this attempt's timestamp too: a run snapshot may predate another
 // attempt, and failure wake-ups use the timestamp as part of their identity.
 func (s *CronStore) markRun(id string, err error) (int, time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	m := &cronMark{err: err}
+	w := s.lockWrite(id, m)
+	if w == nil {
+		return m.streak, m.at
+	}
+	defer s.unlockWrite(w)
+	changed := false
 	for _, j := range s.jobs {
-		if j.ID == id {
-			j.LastRun = time.Now()
-			if err != nil {
-				j.LastError = err.Error()
-				j.FailStreak++
-			} else {
-				j.LastError = ""
-				j.FailStreak = 0
-			}
-			if saveErr := s.save(); saveErr != nil {
-				slog.Warn("cron: failed to save after mark run", "error", saveErr)
-			}
-			return j.FailStreak, j.LastRun
+		r := w.marks[j.ID]
+		if r == nil {
+			continue
+		}
+		delete(w.marks, j.ID)
+		j.LastRun = time.Now()
+		if r.err != nil {
+			j.LastError = r.err.Error()
+			j.FailStreak++
+		} else {
+			j.LastError = ""
+			j.FailStreak = 0
+		}
+		r.streak, r.at = j.FailStreak, j.LastRun
+		changed = true
+		if len(w.marks) == 0 {
+			break
 		}
 	}
-	return 0, time.Time{}
+	if changed {
+		if saveErr := s.save(); saveErr != nil {
+			slog.Warn("cron: failed to save after mark run", "error", saveErr)
+		}
+	}
+	return m.streak, m.at
 }
 
 func (s *CronStore) List() []*CronJob {
@@ -344,8 +412,8 @@ func (s *CronStore) Update(id string, field string, value any) bool {
 		return false
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	w := s.lockWrite("", nil)
+	defer s.unlockWrite(w)
 	for _, j := range s.jobs {
 		if j.ID == id {
 			if err := updateJobField(j, field, value); err != nil {
