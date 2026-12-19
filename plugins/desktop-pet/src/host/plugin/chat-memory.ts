@@ -22,6 +22,7 @@ import { SLEEP_TALK_INSTRUCTION } from '../whisper.ts';
 import { pickVoiceSurface, type VoiceTarget } from '../surface.ts';
 import type { HostSetup } from './setup.ts';
 import type { HostContext } from './context.ts';
+import type { DesktopReplyInput, DesktopReplyEnqueue } from '../../shared/reply-playback.ts';
 import {
   activeChatMemoryProvider,
   type ChatContent,
@@ -424,13 +425,20 @@ export function createChatMemory(deps: ChatMemoryInput) {
       const replyVoiceTo = cfg.main?.voiceEnabled === true ? voiceTargetFor(found.pet) : undefined;
       // 只有动作没有正文（模型只写了标记）→ 不写 say，避免弹一个空气泡。
       if (generated.text !== '') {
-        state.writePet(petId, 'say', {
+        const reply: DesktopReplyInput = {
           text: generated.text,
           ...(generated.image ? { image: generated.image } : {}),
           // 带动作时显式关掉碎碎念动画：气泡照弹，但不把刚点播的动作顶掉
           ...(generated.action !== undefined ? { anim: false } : {}),
           ...(replyVoiceTo ? { voiceTo: replyVoiceTo } : {}),
-        });
+        };
+        const enqueue = ctx.queueDesktopReply as DesktopReplyEnqueue | undefined;
+        const receipt = voiceTargetFor(found.pet) === 'desktop' ? enqueue?.(petId, reply) : undefined;
+        if (receipt && !receipt.ok && receipt.error === 'reply-queue-full') {
+          log.warn('[dsh-pet] Desktop reply queue is full; reply remains in chat history');
+        } else if (!receipt?.ok) {
+          state.writePet(petId, 'say', reply);
+        }
       }
       // 同一份文本随返回值带出（叶子照写，不是二选一）
       return { ok: true as const, text: generated.text, ...(generated.image ? { image: generated.image } : {}) };

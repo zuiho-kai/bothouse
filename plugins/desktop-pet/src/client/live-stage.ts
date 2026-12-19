@@ -18,7 +18,7 @@ export function mountLiveStage(
   unlock.textContent = '点击播放声音';
   unlock.hidden = true;
   document.body.append(unlock);
-  const stream = new EventSource(`/live/events?pet=${encodeURIComponent(pet)}`);
+  const stream = new EventSource(`/live/events?pet=${encodeURIComponent(pet)}&playback=1`);
   let player: OwnAnimation | undefined;
   let actor: LiveActor | undefined;
   let clip = '';
@@ -96,12 +96,12 @@ export function mountLiveStage(
     animate('idle');
   }
 
-  function say(text: string, source: string): void {
-    const audio = new Audio(source);
+  function say(cue: Extract<LiveEvent, { type: 'say' }>): void {
+    const audio = new Audio(cue.audio);
     speech = audio;
     audio.hidden = true;
     document.body.append(audio);
-    const words = Array.from(text);
+    const words = Array.from(cue.text);
     const pages = Math.ceil(words.length / 32);
     const pageSize = Math.ceil(words.length / pages);
     const update = () => {
@@ -109,10 +109,15 @@ export function mountLiveStage(
       const page = Math.min(pages - 1, Math.floor((audio.currentTime / audio.duration) * pages));
       caption(words.slice(page * pageSize, (page + 1) * pageSize).join(''));
     };
-    const finish = () => {
+    const finish = (played: boolean) => {
       if (speech !== audio) return;
       interrupt();
       animate('idle');
+      void fetch('/live/played', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ack: cue.ack, played }),
+      }).catch(() => {});
     };
     audio.onplaying = () => {
       if (speech !== audio) return;
@@ -122,13 +127,13 @@ export function mountLiveStage(
       update();
     };
     audio.ontimeupdate = update;
-    audio.onended = finish;
-    audio.onerror = finish;
+    audio.onended = () => finish(true);
+    audio.onerror = () => finish(false);
     const play = () => {
       void audio.play().catch((error: unknown) => {
         if (speech !== audio) return;
         if (error instanceof DOMException && error.name === 'NotAllowedError') unlock.hidden = false;
-        else finish();
+        else finish(false);
       });
     };
     unlock.onclick = play;
@@ -139,13 +144,17 @@ export function mountLiveStage(
     const cue = JSON.parse(message.data) as LiveEvent;
     if (cue.type === 'stop') return stop();
     if (cue.type === 'start') return start(cue.actor);
+    if (cue.type === 'reply-status') return;
     if (!actor) return;
     interrupt();
-    if (cue.type === 'say') return say(cue.text, cue.audio);
+    if (cue.type === 'say') return say(cue);
     if (cue.type === 'transition') {
       animate('turn');
       character.animate(
-        [{ opacity: 0, transform: 'translateY(6%) scale(.94)' }, { opacity: 1, transform: 'none' }],
+        [
+          { opacity: 0, transform: 'translateY(6%) scale(.94)' },
+          { opacity: 1, transform: 'none' },
+        ],
         { duration: 420, easing: 'ease-out' },
       );
       caption(cue.text);

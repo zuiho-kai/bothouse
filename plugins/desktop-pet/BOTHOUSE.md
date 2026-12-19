@@ -77,14 +77,16 @@
 | 请求体示例 | 作用 |
 | --- | --- |
 | `{"type":"start","pet":"main"}` | 开启一个本地舞台，换角色时关闭旧画面 |
-| `{"type":"say","pet":"main","text":"欢迎来聊天！"}` | 中断上一句，合成并播放新台词，按播放时间切字幕和动作 |
+| `{"type":"say","pet":"main","text":"Welcome!"}` | Queue the next line for speech, subtitles and animation after the current line completes |
 | `{"type":"interrupt"}` | 取消合成，立即停音、清字幕，回到待机 |
 | `{"type":"transition","text":"观众提问"}` | 打断并转场，可选公开标题 |
 | `{"type":"stop"}` | 取消合成、停音、清空画面，关闭本地舞台 |
 
-`pet` 默认 `main`，非默认角色的每条指令都需带上同一个 ID。`text` 最多 240 个 UTF-16 码元。成功回 `200 {"ok":true,"type":"say","pet":"main","receivers":1}`。`receivers` 是已写入事件的画面连接数，不能证明扬声器已出声。`409` 表示未开播、没有画面接收或该句被打断，`503 local-voice-unavailable` 表示本机语音合成失败。macOS 使用系统 `say`，其他平台需安装可从 PATH 调用的 `espeak`。不会自动切换到联网语音服务。
+`pet` defaults to `main`. Each cue for another actor must specify its ID. `text` is limited to 240 UTF-16 code units. A successful `say` returns HTTP 200 with the reply ID, `status: "queued"` and the number of playback screens. See the [reply playback queue API](../../docs/platforms/livestream.md#reply-playback-queue-api) for limits and completion events. macOS uses the system `say` command; other platforms need `espeak` on PATH.
 
-公开画面只订阅 `/live/events?pet=main`，使用现有角色动画素材和短期有效的 `/live/audio` 音频。断线立即清屏停音，重连只恢复待机。`/overlay` 会显示桌宠广播和工作信息，请保留给私人用途。
+The public playback screen subscribes to `/live/events?pet=main&playback=1`, uses the existing character animations, and acknowledges completion of each `/live/audio` clip. On disconnection it clears the current playback and reconnects in the idle state. Keep `/overlay`, which displays ordinary desktop broadcasts and work information, for private use.
+
+Direct user replies in the Bothouse-managed desktop pet enter the per-pet reply queue through the existing private chat broadcast route. The helper receives each reply on its authenticated playback stream, displays its full text and configured preview, and acknowledges completion after speech or the text-only display interval. Starting voice input interrupts waiting and active private replies. See the [shared queue API](../../docs/platforms/livestream.md#reply-playback-queue-api).
 
 ## OBS overlay
 

@@ -67,6 +67,16 @@ function speakSignal(): AbortSignal {
 
 let playback = new AbortController();
 const microphones = new Set<symbol>();
+const voiceInputListeners = new Set<() => void>();
+
+export function subscribeVoiceInput(listener: () => void): () => void {
+  voiceInputListeners.add(listener);
+  return () => voiceInputListeners.delete(listener);
+}
+
+export function isVoiceInputActive(): boolean {
+  return microphones.size > 0;
+}
 
 export function beginVoiceInput(): () => void {
   const session = Symbol();
@@ -78,6 +88,7 @@ export function beginVoiceInput(): () => void {
   stopAutoAudio();
   stopManualAudio();
   setVoiceState('idle');
+  for (const listener of voiceInputListeners) listener();
   return () => microphones.delete(session);
 }
 
@@ -203,21 +214,24 @@ async function loadConfigOnce(): Promise<void> {
  *
  * @param say - 要念的那一句：`text` 正文，`voiceTo` 该由哪一端念。
  */
-export function playSayVoice(say: {
-  readonly text: string;
-  readonly voiceTo?: VoiceTarget;
-  readonly chatReply?: boolean;
-}): void {
+export function playSayVoice(
+  say: {
+    readonly text: string;
+    readonly voiceTo?: VoiceTarget;
+    readonly chatReply?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<boolean> {
   const isMine = say.voiceTo !== undefined && say.voiceTo === surface;
   if (!say.text || !isMine) {
     setVoiceState('idle');
-    return;
+    return Promise.resolve(false);
   }
   if (surface === 'web' && typeof document !== 'undefined' && document.hidden) {
     setVoiceState('idle');
-    return;
+    return Promise.resolve(false);
   }
-  void speakWhenReady(say.text, false, say.chatReply === true && surface === 'desktop');
+  return speakWhenReady(say.text, false, say.chatReply === true && surface === 'desktop', signal);
 }
 
 /**
@@ -226,21 +240,34 @@ export function playSayVoice(say: {
  * @param text - 要念的整句。
  * @param canPlayHidden - 页面隐藏时是否继续播；缺省 `false`（藏起来就静音）。
  */
-async function speakWhenReady(text: string, canPlayHidden = false, local = false): Promise<void> {
-  if (microphones.size) return;
+async function speakWhenReady(
+  text: string,
+  canPlayHidden = false,
+  local = false,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (microphones.size || signal?.aborted) return false;
   const session = playback;
-  await loadConfigOnce();
-  if (session.signal.aborted) return;
-  const seq = ++utteranceSeq;
-  // 先报开始再置 loading：气泡要靠这条事件挂起收起计时，晚一步它就可能已经收了。
-  emitUtterance({ kind: 'start', seq, text });
-  setVoiceState('loading');
+  const cancel = () => {
+    ++autoSeq;
+    stopAutoAudio();
+    setVoiceState('idle');
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
-    if (local) await speakLocal(text);
-    else await speak(text, canPlayHidden);
+    await loadConfigOnce();
+    if (session.signal.aborted || signal?.aborted) return false;
+    const seq = ++utteranceSeq;
+    emitUtterance({ kind: 'start', seq, text });
+    setVoiceState('loading');
+    try {
+      const played = local ? await speakLocal(text) : await speak(text, canPlayHidden, signal);
+      return played && !session.signal.aborted && !signal?.aborted;
+    } finally {
+      emitUtterance({ kind: 'end', seq, text });
+    }
   } finally {
-    // 成功、失败、超时都走这里：气泡在等这个收尾，漏一次就永远挂着。
-    emitUtterance({ kind: 'end', seq, text });
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -266,22 +293,24 @@ export function speakNotice(text: string): void {
  * @param audio - 正在播的元素。
  * @param objectUrl - 收尾时要释放的 blob 地址。
  */
-function waitForPlaybackEnd(audio: HTMLAudioElement, objectUrl: string): Promise<void> {
-  return new Promise<void>((resolve) => {
+function waitForPlaybackEnd(audio: HTMLAudioElement, objectUrl: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (): void => {
+    const finish = (played: boolean): void => {
       if (settled) return; // ended 与 pause 会先后到达，只收一次尾
       settled = true;
       if (timer !== null) clearTimeout(timer);
       URL.revokeObjectURL(objectUrl);
-      resolve();
+      resolve(played);
     };
-    timer = setTimeout(finish, PLAYBACK_WAIT_MAX_MS);
+    timer = setTimeout(() => {
+      finish(false);
+      if (autoAudio === audio) stopAutoAudio();
+    }, PLAYBACK_WAIT_MAX_MS);
     timer.unref?.(); // 与宿主侧定时器同一策略：别把这个等待钉进事件循环
-    audio.onended = finish;
-    audio.onerror = finish;
-    audio.onpause = finish; // 被下一句顶掉或用户暂停：同样算收尾，气泡不该再等一个不会响的音频
+    audio.onended = () => finish(true);
+    audio.onerror = audio.onpause = () => finish(false);
   });
 }
 
@@ -294,7 +323,7 @@ let autoSeq = 0;
 let autoAudioCanPlayHidden = false;
 let stopLocal: (() => void) | undefined;
 
-async function speakLocal(text: string): Promise<void> {
+async function speakLocal(text: string): Promise<boolean> {
   ++autoSeq;
   stopAutoAudio();
   const synth = globalThis.speechSynthesis;
@@ -311,39 +340,39 @@ async function speakLocal(text: string): Promise<void> {
       synth.addEventListener('voiceschanged', ready);
       stopLocal = ready;
     });
-    if (token !== autoSeq) return;
+    if (token !== autoSeq) return false;
   }
   const language = /[\u3400-\u9fff]/u.test(text) ? 'zh' : 'en';
   const voice = synth?.getVoices().find((item) => item.localService && item.lang.startsWith(language));
   if (!voice) {
     setVoiceState('failed');
-    return;
+    return false;
   }
-  await new Promise<void>((resolve) => {
-    const utterance = new SpeechSynthesisUtterance(text);
+  return new Promise<boolean>((resolve) => {
+    const utterance = new globalThis.SpeechSynthesisUtterance(text);
     utterance.voice = voice;
     utterance.lang = voice.lang;
     utterance.volume = voiceVolume;
-    const finish = () => {
+    const finish = (played: boolean) => {
       utterance.onend = utterance.onerror = utterance.onstart = null;
       stopLocal = undefined;
-      resolve();
+      resolve(played);
     };
     stopLocal = () => {
-      finish();
+      finish(false);
       synth.cancel();
     };
     utterance.onstart = () => setVoiceState('ready');
-    utterance.onend = finish;
+    utterance.onend = () => finish(true);
     utterance.onerror = () => {
       setVoiceState('failed');
-      finish();
+      finish(false);
     };
     try {
       synth.speak(utterance);
     } catch {
       setVoiceState('failed');
-      finish();
+      finish(false);
     }
   });
 }
@@ -381,7 +410,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
  * @param text - 要念的整句。
  * @param canPlayHidden - 页面隐藏时是否继续播；缺省 `false`。
  */
-async function speak(text: string, canPlayHidden = false): Promise<void> {
+async function speak(text: string, canPlayHidden = false, signal?: AbortSignal): Promise<boolean> {
   const token = ++autoSeq;
   stopAutoAudio();
   try {
@@ -389,17 +418,17 @@ async function speak(text: string, canPlayHidden = false): Promise<void> {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text, ...(voiceName ? { voice: voiceName } : {}) }),
-      signal: speakSignal(),
+      signal: signal ? AbortSignal.any([speakSignal(), signal]) : speakSignal(),
     });
-    if (token !== autoSeq) return;
+    if (token !== autoSeq) return false;
     if (!response.ok || !(response.headers.get('content-type') ?? '').includes('audio')) {
       setVoiceState('failed');
-      return;
+      return false;
     }
     const objectUrl = URL.createObjectURL(await response.blob());
     if (token !== autoSeq) {
       URL.revokeObjectURL(objectUrl);
-      return;
+      return false;
     }
     const audio = new Audio(objectUrl);
     audio.volume = voiceVolume;
@@ -407,7 +436,7 @@ async function speak(text: string, canPlayHidden = false): Promise<void> {
     if (!canPlayHidden && typeof document !== 'undefined' && document.hidden) {
       URL.revokeObjectURL(objectUrl);
       setVoiceState('idle');
-      return;
+      return false;
     }
     // 音频就绪即置 ready：喇叭表示「这句有语音」，不跟播放进度绑定
     setVoiceState('ready');
@@ -422,19 +451,21 @@ async function speak(text: string, canPlayHidden = false): Promise<void> {
         autoAudioCanPlayHidden = false;
       }
       if (token === autoSeq) setVoiceState('failed');
-      return;
+      return false;
     }
     if (token !== autoSeq && autoAudio !== audio) {
       URL.revokeObjectURL(objectUrl);
-      return;
+      return false;
     }
     // 气泡靠 end 事件收起，所以必须等播完：停在「已经开播」会让气泡提早 1.5 秒消失
-    await waitForPlaybackEnd(audio, objectUrl);
+    const played = await waitForPlaybackEnd(audio, objectUrl);
     if (autoAudio === audio) autoAudio = null;
+    return played;
   } catch {
     /* 含超时：气泡已经显示，失败也不能反过来打断渲染，只把图标换成静音喇叭 */
     // 旧请求的失败晚到不能覆盖新句状态：世代号已变就说明这句已经被顶掉。
     if (token === autoSeq) setVoiceState('failed');
+    return false;
   }
 }
 
