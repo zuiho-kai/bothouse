@@ -346,3 +346,38 @@ test('one legacy DM hands off only skipped IDs, never opens a second gateway, an
   assert.ok(paths.every(p=>p===channel || p.startsWith(channel+'/messages')))
   assert.ok(!paths.some(p=>p.includes('bad')))
 })
+
+test('single DM rollback drains the last Next reply before the legacy receiver resumes', async t => {
+  const replies = [], ack = Promise.withResolvers()
+  let posting = false
+  const legacy = id => replies.push('legacy ' + id)
+  const handoff = { channelId:dm, async *messageIds(signal) {
+    yield '72'
+    if (!signal.aborted) await once(signal, 'abort')
+    yield '73'
+  } }
+  const im = createIM({ discord:{ token, bindings:{[alice]:discord.bindings[alice]}, handoff } }, {
+    log:()=>{}, receive:()=> 'Next 72',
+    async fetchImpl(url,opts) {
+      if (url.endsWith('/'+dm)) return Response.json({id:dm,type:1,recipients:[{id:alice}]})
+      if (url.endsWith('/messages')) {
+        posting = true
+        await ack.promise
+        replies.push(JSON.parse(opts.body).content)
+        return Response.json({id:'94',channel_id:dm})
+      }
+      return Response.json({...message,id:url.split('/').at(-1)})
+    },
+  })
+  legacy('71')
+  im.start()
+  try {
+    await t.waitFor(()=>assert.ok(posting))
+    const closing = im.stop().then(()=>legacy('73'))
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(replies,['legacy 71'])
+    ack.resolve()
+    await closing
+    assert.deepEqual(replies,['legacy 71','Next 72','legacy 73'])
+  } finally { ack.resolve(); await im.stop() }
+})
