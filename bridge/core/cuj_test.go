@@ -1839,6 +1839,21 @@ func TestCUJ_F4_HotReloadBannedWordsTakesEffect(t *testing.T) {
 
 // CUJ-G3 already exists above.
 
+// The platform may show an error before its reply call returns to the engine.
+type cujDelayedAck struct {
+	*stubPlatformEngine
+	release <-chan struct{}
+}
+
+func (p cujDelayedAck) Reply(ctx context.Context, rc any, content string) error {
+	err := p.stubPlatformEngine.Reply(ctx, rc, content)
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+	}
+	return err
+}
+
 // CUJ-G4 · Agent process crash mid-session → engine surfaces a user-visible
 // error AND remains usable for the next message (recovery path).
 //
@@ -1863,36 +1878,40 @@ func TestCUJ_G4_AgentCrashReturnsErrorAndRecovers(t *testing.T) {
 	env.agent.failStartErr = errors.New("agent binary not found")
 	env.agent.mu.Unlock()
 
-	env.userSends("g4", "first try while agent is down")
+	release := make(chan struct{})
+	acknowledge := sync.OnceFunc(func() { close(release) })
+	defer acknowledge()
+	env.engine.ReceiveMessage(cujDelayedAck{env.plat, release}, &Message{
+		SessionKey: "test:g4", Platform: "test", MessageID: "msg-first", UserID: "g4",
+		UserName: "g4", Content: "first try while agent is down", ReplyCtx: "ctx-g4",
+	})
+	failure := env.engine.i18n.T(MsgFailedToStartAgentSession)
 	env.waitFor("crash error visible", 2*time.Second, func() bool {
-		return len(env.plat.getSent()) >= 1
+		return env.sentContains(failure)
 	})
 
-	if !env.sentContains("failed to start agent session") && !env.sentContains("无法") {
-		t.Fatalf("user did not see an agent-start failure message; got: %v", env.plat.getSent())
-	}
-
-	// Agent has now "recovered" — failStartCount has been drained to 0
-	// by the two failed StartSession calls above, so the next attempt
-	// will succeed. The user must NOT need to do anything special — just
-	// send another message.
+	// Retry immediately, before the first reply finishes. A queue receipt
+	// alone does not mean the user received the agent's answer.
+	const retry, recovered = "second try, agent is back", "agent is ready again"
+	env.agent.setNextSessionEvents([]Event{{Type: EventResult, Content: recovered, Done: true}}, 0)
 	env.plat.clearSent()
-	env.userSends("g4", "second try, agent is back")
+	env.userSends("g4", retry)
+	acknowledge()
 	env.waitFor("recovered reply", 3*time.Second, func() bool {
-		return len(env.plat.getSent()) >= 1
+		return env.lastSent() == recovered
 	})
 
-	if env.sentContains("agent binary not found") || env.sentContains("failed to start agent session") {
+	if env.sentContains("agent binary not found") || env.sentContains(failure) {
 		t.Fatalf("user still sees crash error after recovery; got: %v", env.plat.getSent())
 	}
 
-	// The agent must have actually been started (i.e. the recovery path
-	// reached the agent layer, not just suppressed the error).
 	env.agent.mu.Lock()
-	gotSessions := len(env.agent.sessions)
-	env.agent.mu.Unlock()
-	if gotSessions == 0 {
-		t.Fatalf("after recovery, agent.StartSession was never called successfully (sessions=%d)", gotSessions)
+	defer env.agent.mu.Unlock()
+	if got := len(env.agent.sessions); got != 1 {
+		t.Fatalf("successful agent starts = %d, want 1", got)
+	}
+	if prompts := env.agent.sessions[0].getSentPrompts(); len(prompts) != 1 || !strings.Contains(prompts[0], retry) {
+		t.Fatal("the recovered agent did not process the user's retry exactly once")
 	}
 }
 

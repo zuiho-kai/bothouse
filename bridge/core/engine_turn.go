@@ -313,6 +313,14 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		} else if startErr != "" {
 			text += "：" + truncateRunes(startErr, 200)
 		}
+		if startErr != "" {
+			// Inputs queued during the failed start cannot run. A retry sent as
+			// soon as the error appears needs a fresh start after we unlock.
+			e.notifyDroppedQueuedMessages(state, fmt.Errorf("agent session ended"))
+			state.mu.Lock()
+			state.startErr, state.startErrNotice = "", ""
+			state.mu.Unlock()
+		}
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
 		return
 	}
