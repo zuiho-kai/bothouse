@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -81,9 +82,10 @@ type heartbeatEntry struct {
 
 	// Next dispatches asynchronously. Ignore replaced registrations and coalesce
 	// overlapping beats into one, as the legacy ticker did while a turn ran.
-	revision uint64
-	running  bool
-	pending  bool
+	revision   uint64
+	running    bool
+	pending    bool
+	cancelWait context.CancelFunc // only the automatic beat waiting for its session
 
 	origIntervalMins int    // interval from config, for detecting overrides
 	origSessionKey   string // session key from config ("" = not on in config)
@@ -345,6 +347,9 @@ func (hs *HeartbeatScheduler) scheduleEntry(entry *heartbeatEntry, first, interv
 }
 
 func (hs *HeartbeatScheduler) stopEntry(entry *heartbeatEntry) {
+	if entry.cancelWait != nil {
+		entry.cancelWait()
+	}
 	if hs.clock != nil {
 		hs.clock.Remove("heartbeat:" + entry.project)
 		entry.pending = false
@@ -478,7 +483,7 @@ func (hs *HeartbeatScheduler) TriggerNow(project string) bool {
 	if !ok {
 		return false
 	}
-	go hs.execute(entry)
+	go hs.execute(entry, true)
 	return true
 }
 
@@ -571,8 +576,9 @@ func (hs *HeartbeatScheduler) tick(entry *heartbeatEntry, revision uint64) {
 		}
 		entry.running = true
 		hs.mu.Unlock()
-		hs.execute(entry)
+		hs.execute(entry, false)
 		hs.mu.Lock()
+		entry.cancelWait = nil
 		entry.running = false
 		if !entry.pending {
 			return
@@ -581,8 +587,18 @@ func (hs *HeartbeatScheduler) tick(entry *heartbeatEntry, revision uint64) {
 	}
 }
 
-func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry) {
+func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry, manual bool) {
+	wait, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	hs.mu.Lock()
+	if hs.stopped || hs.entries[entry.project] != entry || (!manual && entry.paused) {
+		hs.mu.Unlock()
+		return
+	}
+	if !manual {
+		// Pause revokes only the reservation. An admitted turn keeps its own deadline.
+		entry.cancelWait = cancel
+	}
 	cfg := entry.config
 	hs.mu.Unlock()
 
@@ -614,21 +630,22 @@ func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry) {
 		// TriggerNow can overlap a scheduled beat on the same session.
 		runID += ":" + rand.Text()
 	}
-	stop := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- entry.engine.executeHeartbeatTurn(cfg.SessionKey, prompt, cfg.Silent, "", runID, stop)
+		done <- entry.engine.executeHeartbeatTurn(cfg.SessionKey, prompt, cfg.Silent, "", runID, wait.Done())
 	}()
 
 	var err error
 	defer entry.engine.armScheduledTurnWarning(runID, timeout).Stop()
 	select {
 	case err = <-done:
+		if wait.Err() != nil && errors.Is(err, context.Canceled) {
+			return
+		}
 	case <-entry.stopCh:
-		close(stop)
 		return
 	case <-time.After(timeout):
-		close(stop)
+		cancel()
 		err = fmt.Errorf("heartbeat timed out after %v", timeout)
 		entry.engine.StopScheduledTurn(runID)
 	}

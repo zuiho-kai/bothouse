@@ -17,14 +17,14 @@ func nextHeartbeatScheduler(t *testing.T, e *Engine, idle, silent bool) *Heartbe
 }
 
 func TestNextHeartbeatRequiresAdmission(t *testing.T) {
-	for _, busy := range []bool{false, true} {
-		t.Run(map[bool]string{false: "open", true: "enqueue"}[busy], func(t *testing.T) {
+	for _, op := range []string{"open", "enqueue"} {
+		t.Run(op, func(t *testing.T) {
 			p := &cronCapPlatform{stubPlatformEngine{n: "test"}}
 			as := newCapModeSession("must not run")
 			e := NewEngine("role", &resultAgent{session: as}, []Platform{p}, "", LangEnglish)
 			defer e.Stop()
-			e.next = &nativeTurnQueue{fail: map[bool]string{false: "open", true: "enqueue"}[busy]}
-			if busy {
+			e.next = &nativeTurnQueue{fail: op}
+			if op == "enqueue" {
 				session, _ := busySessionWithLiveState(t, e, p, "test:room", as)
 				defer session.Unlock()
 			}
@@ -65,6 +65,8 @@ func TestNextHeartbeatWaitsForResult(t *testing.T) {
 	if got := hs.Status(e.name); got.RunCount != 0 || strings.Join(p.getSent(), "|") != "💓 heartbeat" {
 		t.Fatalf("wrong status while model busy: %+v, messages=%v", got, p.getSent())
 	}
+	// A paused schedule must let a turn that already started finish normally.
+	hs.Pause(e.name)
 	as.events <- Event{Type: EventResult, Content: "check done", Done: true}
 	select {
 	case <-done:
@@ -78,7 +80,7 @@ func TestNextHeartbeatWaitsForResult(t *testing.T) {
 }
 
 func TestNextHeartbeatBusyTimeoutAndStop(t *testing.T) {
-	for _, mode := range []string{"idle only", "timeout", "stop"} {
+	for _, mode := range []string{"idle only", "timeout", "stop", "pause", "disable"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := &cronCapPlatform{stubPlatformEngine{n: "test"}}
@@ -91,9 +93,16 @@ func TestNextHeartbeatBusyTimeoutAndStop(t *testing.T) {
 				hs := nextHeartbeatScheduler(t, e, mode == "idle only", true)
 				go hs.tick(hs.entries[e.name], 0)
 				synctest.Wait()
-				if mode == "stop" {
+				switch mode {
+				case "stop":
 					hs.Stop()
-				} else {
+				case "pause":
+					hs.Pause(e.name)
+				case "disable":
+					if err := hs.Set(e.name, false, 0, ""); err != nil {
+						t.Fatal(err)
+					}
+				default:
 					time.Sleep(time.Minute)
 				}
 				synctest.Wait()
@@ -112,8 +121,15 @@ func TestNextHeartbeatBusyTimeoutAndStop(t *testing.T) {
 				if len(calls) != 2 || calls[0].Op != "enqueue" || calls[1].Op != "finish" || calls[1].Status != "cancelled" {
 					t.Fatalf("reservation not cancelled: %+v", calls)
 				}
-				if mode == "stop" && got.RunCount != 0 || mode == "timeout" && (got.ErrorCount != 1 || !strings.Contains(got.LastError, "timed out")) {
+				if mode != "timeout" && got.RunCount != 0 || mode == "timeout" && (got.ErrorCount != 1 || !strings.Contains(got.LastError, "timed out")) {
 					t.Fatalf("wrong status: %+v", got)
+				}
+				if mode == "pause" {
+					hs.TriggerNow(e.name)
+					synctest.Wait()
+					if as.sends() != 1 || hs.Status(e.name).RunCount != 1 {
+						t.Fatal("pause suppressed a manual heartbeat")
+					}
 				}
 			})
 		})
