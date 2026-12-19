@@ -20,7 +20,7 @@ const message = {
 }
 
 // Real Node WebSocket client, uncompressed JSON gateway and HTTP API on one loopback port.
-async function localGateway(t) {
+async function localGateway(t, firstAck) {
   const sent = [], paths = [], frames = [], sockets = [], urls = []
   const native = globalThis.WebSocket
   const server = createServer(async (req, res) => {
@@ -36,6 +36,7 @@ async function localGateway(t) {
     if (req.url === '/api/v10/channels/' + dm) return json({ id: dm, type: 1, recipients: [{ id: alice }] })
     if (req.url === '/api/v10/channels/' + dm + '/messages' && req.method === 'POST') {
       sent.push(JSON.parse(body))
+      if (firstAck && sent.length === 1) await firstAck
       return json({ id: '897654321000000001', channel_id: dm })
     }
     res.writeHead(404).end()
@@ -128,6 +129,69 @@ test('Discord Gateway and REST deliver one bound owner’s immediate answer and 
     assert.deepEqual(app.state('bob').jobs, [])
   } finally { await app.stop() }
   await t.waitFor(() => assert.ok(mock.sockets[0].destroyed))
+})
+
+test('a Discord correction takes effect while the receipt number is visible but its POST is pending', async t => {
+  using db = new DatabaseSync(':memory:')
+  const ack = Promise.withResolvers()
+  const old = Promise.withResolvers()
+  const mock = await localGateway(t, ack.promise)
+  const runs = []
+  const users = {
+    alice: { webToken: 'fixture-discord-alice', models: { draft: {} } },
+    bob: { webToken: 'fixture-discord-bob' },
+  }
+  const app = await compose(db, { life: false, users, im: { discord } }, {
+    fetchImpl: mock.fetchImpl,
+    execute(job) {
+      runs.push(job.input.text)
+      return job.revision === 1 ? old.promise : '41 张'
+    },
+  })
+  app.start()
+  try {
+    await t.waitFor(() => assert.ok(mock.frames.some(f => f.op === 2)), { timeout: 4000 })
+    mock.ready()
+    const send = (s, content) => mock.push({ op: 0, t: 'MESSAGE_CREATE', s, d: { ...message, id: String(s), content } })
+    send(2, '/后台 draft 计算上午票数')
+    await t.waitFor(() => assert.equal(mock.sent.length, 1), { timeout: 4000 })
+    const [, id] = mock.sent[0].content.match(/编号 ([0-9a-f]{8})/)
+    send(3, '/改口 ' + id + ' 计算全天票数')
+    // Wait for the client to read the correction before the stale worker replies.
+    mock.push({ op: 1 })
+    await t.waitFor(() => assert.ok(mock.frames.some(f => f.op === 1 && f.d === 3)))
+    old.resolve('17 张')
+    await old.promise
+    ack.resolve()
+    await t.waitFor(() => assert.ok(mock.sent.some(m => m.content.includes('已更新到第 2 版')) &&
+      mock.sent.some(m => m.content.includes('41 张'))), { timeout: 4000 })
+    assert.deepEqual(runs, ['计算上午票数', '计算全天票数'])
+    assert.deepEqual(mock.sent.slice(1).map(m => m.content), [
+      '已更新到第 2 版。“计算全天票数”',
+      'draft #' + id + ' · 计算全天票数 已返回，待核实\n41 张',
+    ])
+    assert.equal(app.state('alice').messages.filter(m => m.from === 'notice').length, 1)
+  } finally { old.resolve('17 张'); ack.resolve(); await app.stop() }
+})
+
+test('Discord stop waits for an outstanding reply POST even after its inbound turn ended', async t => {
+  const ack = Promise.withResolvers()
+  const mock = await localGateway(t, ack.promise)
+  const im = createIM({ discord }, { fetchImpl: mock.fetchImpl, log: () => {}, receive: () => '已收到' })
+  im.start()
+  try {
+    await t.waitFor(() => assert.ok(mock.frames.some(f => f.op === 2)), { timeout: 4000 })
+    mock.ready()
+    mock.push({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: message })
+    await t.waitFor(() => assert.equal(mock.sent.length, 1), { timeout: 4000 })
+    let stopped = false
+    const closing = im.stop().then(() => { stopped = true })
+    await t.waitFor(() => assert.ok(mock.sockets[0].destroyed), { timeout: 4000 })
+    assert.equal(stopped, false)
+    ack.resolve()
+    await closing
+    assert.equal(stopped, true)
+  } finally { ack.resolve(); await im.stop() }
 })
 
 test('Discord progress can pass a slow answer only in the verified DM and only once', async t => {

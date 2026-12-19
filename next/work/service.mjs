@@ -224,7 +224,8 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     for (const [running, ctrl] of active) {
       if (running.id === id && running.owner === owner) ctrl.abort()
     }
-    if (op === 'revise') pump(owner)
+    // As for a new order, queue the acknowledgement before a fast local result.
+    if (op === 'revise' && next.device === 'local') setImmediate(() => pump(owner))
     return next
   }
 

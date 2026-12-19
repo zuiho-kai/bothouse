@@ -126,7 +126,13 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     } else if (!Number.isSafeInteger(messageId)) return false;
     const id = [platform, chatId, messageId].join(':');
     const reply = await accept({ owner, role, source, text, id }, scope);
-    if (reply) await send(source, reply);
+    if (reply) {
+      // A Discord user can already see the number and revise the job before
+      // the POST returns. Serialize delivery, not the next incoming command.
+      const delivery = send(source, reply);
+      if (platform === 'discord') delivery.catch(() => log('discord 私聊处理或回发失败'));
+      else await delivery;
+    }
     return true;
   }
 
@@ -194,6 +200,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     running.controller.abort();
     await running.task;
     await pending.drain();
+    await Promise.allSettled(outgoing.values());
     running = undefined;
   }
 
