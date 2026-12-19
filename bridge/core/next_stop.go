@@ -2,8 +2,7 @@ package core
 
 // Native orders run outside interactiveStates. Match the original delivery
 // channel, not the relay session or the thread's parent workspace.
-func (e *Engine) stopNativeOrders(target, onlyBy string) int {
-	orders := &e.relaySessions.orders
+func (orders *nativeOrders) stopChannel(target, onlyBy string) int {
 	orders.mu.Lock()
 	defer orders.mu.Unlock()
 

@@ -122,7 +122,7 @@ func (e *Engine) stopChannel(platform, sessionKey, onlyBy string) int {
 	for key := range held {
 		liveStopped[key] = true
 	}
-	return len(liveStopped) + e.stopNativeOrders(target, onlyBy)
+	return len(liveStopped) + e.relaySessions.orders.stopChannel(target, onlyBy)
 }
 
 // cmdStopAll handles "/stop all" and an unaddressed stop word. "/stop all" stops this bot's work
