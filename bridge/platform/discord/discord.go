@@ -32,6 +32,7 @@ const maxDiscordLen = 1900
 
 type replyContext struct {
 	next             *nextOrigin
+	nextKey          string // set only for this Next delivery, not other slash commands
 	recordAgentReply func(string)
 	recordSent       func(string) // maomao fork: every message id this context posts (core.SentMessageRecorder)
 	channelID        string
@@ -1368,13 +1369,26 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 	if p.session == nil {
 		return fmt.Errorf("discord session is not ready")
 	}
+	var event, stage string
+	if ctx != nil {
+		event, stage = core.NextDelivery(ctx)
+	}
 	// maomao fork: drop a /permit for a request another approver already decided; no error,
 	// since an error here could surface as one more message (permit_dedupe.go).
 	if p.decidedPermitIn(content) != "" {
 		content = p.dropDecidedPermits(content)
-		if strings.TrimSpace(content) == "" {
+		if event == "" && strings.TrimSpace(content) == "" {
 			return nil
 		}
+	}
+	if event != "" {
+		rc, ok := rctx.(replyContext)
+		if !ok || rc.next == nil || rc.next.platform != p || rc.notice || rc.messageID != event ||
+			rc.msgChannelID == "" || rc.msgChannelID != rc.channelID || rc.targetChannelID() != rc.msgChannelID || strings.TrimSpace(content) == "" {
+			return errors.New("discord: invalid Next reply")
+		}
+		rc.nextKey = "next:" + event + "\x00" + stage + "\x00"
+		return p.sendChannelReply(ctx, rc, content)
 	}
 	switch rc := rctx.(type) {
 	case *interactionReplyCtx:
@@ -1453,6 +1467,9 @@ func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, conten
 	chunks := core.SplitMessageCodeFenceAware(wrapTablesInCodeBlocks(content), maxDiscordLen)
 	opts := discordReqOptions(ctx)
 	for i, chunk := range chunks {
+		if rc.nextKey != "" {
+			opts = taskMessageOptions(ctx, rc.msgChannelID, fmt.Sprintf("%s%d\x00%s", rc.nextKey, i, chunk))
+		}
 		var sent *discordgo.Message
 		var err error
 		if rc.useThreadChannel() || rc.messageID == "" {
@@ -1471,6 +1488,11 @@ func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, conten
 		}
 		if err != nil {
 			return fmt.Errorf("discord: send: %w", err)
+		}
+		if rc.nextKey != "" {
+			if err := checkTaskReceipt(sent, rc.msgChannelID); err != nil {
+				return err
+			}
 		}
 		p.noteTurnSent(rc, sent)
 	}

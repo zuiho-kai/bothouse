@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -121,5 +122,83 @@ func TestNextReplySource(t *testing.T) {
 	p.ReloadOptions(opts)
 	if allow(dm) {
 		t.Fatal("DM revoked")
+	}
+}
+
+func TestNextReplyReceipts(t *testing.T) {
+	session, _ := discordgo.New("Bot fixture")
+	p := &Platform{session: session}
+	recorded := 0
+	rc := replyContext{channelID: "100", msgChannelID: "100", messageID: "601", next: &nextOrigin{platform: p}, recordSent: func(string) { recorded++ }}
+	var attempts int
+	var reply string
+	var status int
+	session.Client = &http.Client{Transport: &stallRetryTransport{base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		attempts++
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})}}
+	for _, bad := range []string{`{"id":"123","channel_id":"200"}`, `{}`, `{"id":"0","channel_id":"100"}`, `{"id":"bad","channel_id":"100"}`, `null`, "upstream"} {
+		status, reply, attempts, recorded = 200, bad, 0, 0
+		if bad == "upstream" {
+			status = 502
+		}
+		ctx := core.WithNextDelivery(t.Context(), "601", "ack")
+		if err := p.Reply(ctx, rc, strings.Repeat("x", maxDiscordLen+1)); err == nil || attempts != 1 || recorded != 0 {
+			t.Errorf("%q: err=%v requests=%d recorded=%d", bad, err, attempts, recorded)
+		}
+	}
+	status, reply, attempts = 200, `{"id":"123","channel_id":"100"}`, 0
+	moved := rc
+	moved.channelID = "200"
+	for _, target := range []any{moved, &interactionReplyCtx{channelID: "100"}} {
+		if err := p.Reply(core.WithNextDelivery(t.Context(), "601", "final"), target, "result"); err == nil || attempts != 0 {
+			t.Fatalf("re-routed task: %v, attempts=%d", err, attempts)
+		}
+	}
+	// An ordinary slash command has the same origin. It must retain the normal reply path.
+	status, reply, attempts = 200, `{}`, 0
+	if err := p.Reply(t.Context(), rc, "ordinary"); err != nil || attempts != 1 {
+		t.Fatalf("ordinary reply: %v, attempts=%d", err, attempts)
+	}
+}
+
+func TestNextReplyNonce(t *testing.T) {
+	session, _ := discordgo.New("Bot fixture")
+	p := &Platform{session: session}
+	rc := replyContext{channelID: "100", msgChannelID: "100", messageID: "601", next: &nextOrigin{platform: p}}
+	var nonces []string
+	session.Client = &http.Client{Transport: &stallRetryTransport{base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		var body struct {
+			Nonce     string
+			Enforce   bool                        `json:"enforce_nonce"`
+			Reference *discordgo.MessageReference `json:"message_reference"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || !body.Enforce || body.Nonce == "" || len(body.Nonce) > 25 || body.Reference == nil || body.Reference.MessageID != rc.messageID {
+			t.Fatalf("bad request: %+v, %v", body, err)
+		}
+		nonces = append(nonces, body.Nonce)
+		if len(nonces) == 1 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"123","channel_id":"100"}`))}, nil
+	})}}
+	text := strings.Repeat("x", 2*maxDiscordLen)
+	for _, send := range []struct{ event, stage, body string }{{"601", "ack", text}, {"601", "ack", text}, {"601", "final", text}, {"602", "ack", text}, {"602", "ack", "error"}} {
+		rc.messageID = send.event
+		if err := p.Reply(core.WithNextDelivery(t.Context(), send.event, send.stage), rc, send.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(nonces) != 10 || nonces[0] != nonces[1] || nonces[1] != nonces[3] || nonces[2] != nonces[4] {
+		t.Fatalf("retry was not idempotent: %v", nonces)
+	}
+	seen := map[string]bool{}
+	for _, i := range []int{1, 2, 5, 6, 7, 8, 9} {
+		if seen[nonces[i]] {
+			t.Fatalf("different event, stage or fragment reused nonce: %v", nonces)
+		}
+		seen[nonces[i]] = true
 	}
 }
