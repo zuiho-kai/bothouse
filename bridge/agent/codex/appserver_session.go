@@ -1954,9 +1954,9 @@ func (s *appServerSession) completeTurn() {
 	s.stateMu.Unlock()
 	last := s.flushPendingAsText()
 	evt := s.billingResult()
-	if last != "" {
-		evt.Metadata = map[string]any{core.MetaLastReply: last} // #1270: the [report] check reads this, not the joined turn
-	}
+	// An empty final reply distinguishes commentary-only turns from adapters
+	// that leave the caller to assemble a reply from every text event.
+	evt.Metadata = map[string]any{core.MetaLastReply: last}
 	s.emit(evt)
 }
 

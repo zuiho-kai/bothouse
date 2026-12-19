@@ -323,7 +323,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			}
 			injectRelayReminder(agent, agentSession, content)
 		case <-stop:
-			textParts, response, resultReceived = relayTakeBuffered(events, textParts, response, resultReceived)
+			textParts, response, resultReceived = relayTakeBuffered(ctx, events, textParts, response, resultReceived)
 			agentSession.Close()
 			if resultReceived {
 				slog.Info("relay: watch stop after the result; recorded as done", "from", fromProject, "to", e.name)
@@ -376,10 +376,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 				if currentID := agentSession.CurrentSessionID(); currentID != "" {
 					saveRelaySessionID(currentID, true)
 				}
-				response = event.Content
-				if response == "" && len(textParts) > 0 {
-					response = strings.Join(textParts, "")
-				}
+				response = relayResultText(ctx, event, textParts)
 				if response == "" {
 					response = "(empty response)"
 				}
@@ -431,9 +428,23 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	return "", fmt.Errorf("relay: agent process exited without response")
 }
 
+func relayResultText(ctx context.Context, event Event, textParts []string) string {
+	// Native orders store the final answer. An explicit empty reply means
+	// there was no answer, even if chat received progress messages.
+	if _, native := ctx.Value(nativeOrderKey{}).(*nativeOrder); native {
+		if last, ok := event.Metadata[MetaLastReply].(string); ok {
+			return last
+		}
+	}
+	if event.Content != "" {
+		return event.Content
+	}
+	return strings.Join(textParts, "")
+}
+
 // relayTakeBuffered reads the events already waiting (without blocking), so a
 // stop keeps text and a result the worker produced just before it.
-func relayTakeBuffered(events <-chan Event, textParts []string, response string, resultReceived bool) ([]string, string, bool) {
+func relayTakeBuffered(ctx context.Context, events <-chan Event, textParts []string, response string, resultReceived bool) ([]string, string, bool) {
 	for {
 		select {
 		case ev, ok := <-events:
@@ -446,10 +457,7 @@ func relayTakeBuffered(events <-chan Event, textParts []string, response string,
 					textParts = append(textParts, ev.Content)
 				}
 			case EventResult:
-				response, resultReceived = ev.Content, true
-				if response == "" {
-					response = strings.Join(textParts, "")
-				}
+				response, resultReceived = relayResultText(ctx, ev, textParts), true
 				if response == "" {
 					response = "(empty response)"
 				}
@@ -559,10 +567,7 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 				}
 			case EventResult:
 				resultReceived = true
-				response = ev.Content
-				if response == "" {
-					response = strings.Join(textParts, "")
-				}
+				response = relayResultText(ctx, ev, textParts)
 			case EventError:
 				if ev.Error != nil {
 					completionErr = ev.Error
@@ -582,7 +587,7 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 				}
 			}
 		case <-stop:
-			textParts, response, resultReceived = relayTakeBuffered(events, textParts, response, resultReceived)
+			textParts, response, resultReceived = relayTakeBuffered(ctx, events, textParts, response, resultReceived)
 			agentSession.Close()
 			if resultReceived {
 				teamOutcome, completionErr = teamWorkCompleted, nil
