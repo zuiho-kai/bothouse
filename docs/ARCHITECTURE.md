@@ -1,8 +1,29 @@
 # bothouse 软件架构
 
+## Next Mac 整包
+
+[整包工作流](../.github/workflows/next-mac.yml)把桥、管理页、Node 和 Next 放进同一个 Mac 应用。桥从应用资源启动一个 [Next 子进程](../next/runtime/serve.mjs)，通过私有管道供所有项目共用。子进程使用数据目录下的 `next/native.sqlite`，不开监听端口。账户、频道连接、CLI 会话、工作目录和定时调度仍由桥管理。
+
+```mermaid
+flowchart LR
+  A[Discord 或 cloud_web] --> B[桥核对权限和原会话]
+  B -->|明确委托| C[Next 队列]
+  C -->|编号和版本| D[桥确认原处收件]
+  D -->|领取当前版| E[项目 CLI 执行]
+  E -->|桥提交结果与用量| C
+  C -->|当前结果| F[桥核对权限和地址]
+  F --> A
+  G[管理页项目验收] <--> H[桥管理接口]
+  H <--> C
+```
+
+[六条命令](../README.zh-CN.md#next-mac)按项目、平台、会话和发送人区分。群内须单独点名，访客和机器人不能发起委托。有效的 `disabled_commands` 可禁用单条命令或以 `next` 禁用整组。后台执行拒绝额外的交互式授权请求，沿用 CLI 已有的直接执行权限。改口后旧版不能覆盖新版结果，取消不会撤销已发生的操作。
+
+管理页 `/tasks` 在 `next_ready` 为真时显示「项目验收」。[管理接口](../bridge/core/management_next.go)要求 Bearer 认证，按项目读取当前任务，按编号和版本记录通过或退回。Next 队列只为明确委托保存要求、结果和判定。普通聊天与定时任务只保存运行信息和已报用量，原会话记录规则不变。
+
 ## 可选的个人助手预览
 
-[`next/`](../next/README.md) 是从 develop 分出的独立程序，使用本机 HTTP 和单独的 SQLite 文件。原版安装、发布和数据目录保持原样。下方模块总览仍描述原版。
+`next/start.mjs` 启动[独立预览](../next/README.md)，使用本机 HTTP 和单独的 SQLite 文件。预览不会自动接管已配置的项目。
 
 [项目试迁](../next/docs/transition.md)由 `next/migrate/project.mjs` 在内存预检，指定输出时仅写全新目录。笔记只读取顶层。单独选择 wiki 副本时，文库用全角斜杠保留层级，网页只在当前账号的资料列表中查找相对链接。账号、频道和调度仍由旧版管理。[单私聊交接](../next/adapters/IM.md#旧桥保留网关时交接一条-discord-私聊)复用旧网关。Next 只取旧端跳过的消息，核对私聊双方，等即时回信投递后才向旧项目的已答记录追加该输入编号。停止时排空在途回信，交还未确认编号。
 

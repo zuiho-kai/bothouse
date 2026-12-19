@@ -20,7 +20,7 @@
 
 </div>
 
-**[个人助手预览 · 看实机画面和上手步骤](next/README.md)**　装好 Node.js 24.5+ 后，Windows 可双击 `next/Start-Trial.cmd`，其他系统按[迁入演练](next/docs/transition.md)试用。要用自己的 API，运行 `node next/start.mjs --port 0 --open`，在「模型与设备」添加连接。两种方式都不下载模型。预览版单独保存数据，下面的安装方式仍使用原版。
+**[个人助手预览 · 看实机画面和上手步骤](next/README.md)**　装好 Node.js 24.5+ 后，Windows 可双击 `next/Start-Trial.cmd`，其他系统按[迁入演练](next/docs/transition.md)试用。要用自己的 API，运行 `node next/start.mjs --port 0 --open`，在「模型与设备」添加连接。两种方式都不下载模型。预览数据与原项目分开保存。已有项目的验收见 [Next Mac 整包](#next-mac)。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-zh-night.jpg" />
@@ -87,6 +87,25 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 - **编写者不验收自己的工作**：交付时必须附带实测证据（命令输出、截图或产物），由另一个上下文独立的 AI 对照原话逐条核对（`bothouse report check`），缺项或缺少证据的交付会被退回。工具层另有一组检查钩子，提前拦下误杀进程、编造配置数值这类操作。
 
 本仓库即按此方式开发：至今已发布 104 个版本、合入两千余个 PR。详见[团队怎么运转](docs/readme-details.md#%E5%9B%A2%E9%98%9F%E6%80%8E%E4%B9%88%E8%BF%90%E8%BD%AC)、[Discord 任务帖子区](bridge/docs/task-forum.md)、[主角色协作脚本](bridge/contrib/lead/README.md)与[护栏和工具](bridge/contrib/hooks/README.md)。
+
+<a id="next-mac"></a>
+
+### 在 Next Mac 整包里验收项目
+
+[Mac 整包](.github/workflows/next-mac.yml)沿用已有角色、频道、CLI 会话和定时任务。登录管理页，打开「全局任务与定时 → 项目验收」（`/tasks`），选择项目，核对本版要求、结果和已上报的用量。写明依据后通过或退回。退回后需主动改口才会重做。
+
+在 Discord 或支持送达确认的网页频道（`cloud_web`）新发一条纯文字消息，群里每次只 @ 目标角色。用原账号在原对话操作，群内回信对群成员可见。下表中的编号和版本请换成回执里的值。
+
+| 要做的事 | 发给角色的文字 |
+| --- | --- |
+| 交代任务 | `/后台 核对交通费 36 元和午餐费 24 元` |
+| 查进度和编号 | `/进度` |
+| 提交完整新要求 | `/改口 #a1b2c3d4 合计交通费 36 元、午餐费 24 元、材料费 80 元` |
+| 取当前结果 | `/结果 #a1b2c3d4` |
+| 验收当前版 | `/验收 #a1b2c3d4 v2 通过 三项合计 140 元`，或把「通过」换成「退回」并写明缺项 |
+| 取消未完成的工作 | `/取消 #a1b2c3d4` |
+
+这些命令遵守频道和角色权限。发送者须列在 `allow_from` 中。仅设 `*` 时，只有已核实的 Discord 应用所有者可在私聊中使用。Next 队列保存明确委托的要求、结果和验收说明。普通聊天和定时任务只记运行信息，原会话和日志规则不变。
 
 <a id="memory"></a>
 
