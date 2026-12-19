@@ -75,6 +75,8 @@ type TimerJob struct {
 
 	// resume: set (in memory only) when the job delivers a #624 K4 turn resume.
 	resume *turnResumeDelivery
+	// Only the running copy can wait for a busy session. Release it on timeout or handover.
+	waitStop <-chan struct{}
 }
 
 // IsShellJob returns true if the job runs a shell command directly.
@@ -461,13 +463,17 @@ func (s *TimerStore) ListPending() []*TimerJob {
 	return out
 }
 
-// TimerScheduler runs one-shot timer jobs using time.AfterFunc.
+// A registration is also the identity checked by a callback racing a replacement.
+type timerAlarm struct{ Stop func() bool }
+
+// TimerScheduler runs persisted one-shot jobs on the shared Next clock or a local timer.
 type TimerScheduler struct {
 	reviewMu           sync.Mutex
 	store              *TimerStore
 	engines            map[string]*Engine
 	mu                 sync.RWMutex
-	timers             map[string]*time.Timer // job ID → active timer
+	clock              *NextClock
+	timers             map[string]*timerAlarm // job ID → active timer
 	callbacks          sync.WaitGroup         // scheduled callbacks, including in-flight store writers
 	stopped            bool
 	retiring           bool // stopped by Retire: the running turns go on in this process
@@ -486,10 +492,13 @@ func NewTimerScheduler(store *TimerStore) *TimerScheduler {
 	return &TimerScheduler{
 		store:   store,
 		engines: make(map[string]*Engine),
-		timers:  make(map[string]*time.Timer),
+		timers:  make(map[string]*timerAlarm),
 		stopCh:  make(chan struct{}),
 	}
 }
+
+// UseNextClock selects the shared clock before the scheduler accepts any jobs.
+func (ts *TimerScheduler) UseNextClock(clock *NextClock) { ts.clock = clock }
 
 func (ts *TimerScheduler) RegisterEngine(name string, e *Engine) {
 	ts.mu.Lock()
@@ -530,6 +539,7 @@ func (ts *TimerScheduler) Start() error {
 	jobs := ts.store.List()
 	now := time.Now()
 	var scheduled, missed, skipped int
+	var startErr error
 	for _, job := range jobs {
 		if job.Fired {
 			continue
@@ -537,7 +547,7 @@ func (ts *TimerScheduler) Start() error {
 		delay := job.ScheduledAt.Sub(now)
 		if job.WaitsTask > 0 {
 			// Waits for its task, not for a time: looked at again now (deliverToTask), never stale.
-			ts.scheduleAt(job, 0)
+			startErr = errors.Join(startErr, ts.scheduleAt(job, 0))
 			scheduled++
 		} else if delay <= 0 {
 			// Past due
@@ -546,7 +556,7 @@ func (ts *TimerScheduler) Start() error {
 			if job.TaskReview != nil || job.ReportID != "" || job.FollowVersion != "" || -delay <= missedJobGracePeriod {
 				// Just missed — fire immediately
 				slog.Info("timer: firing missed job immediately", "id", job.ID, "overdue", -delay)
-				ts.scheduleAt(job, 0)
+				startErr = errors.Join(startErr, ts.scheduleAt(job, 0))
 				missed++
 			} else {
 				slog.Warn("timer: skipping stale job", "id", job.ID, "scheduled_at", job.ScheduledAt, "overdue", -delay)
@@ -555,7 +565,7 @@ func (ts *TimerScheduler) Start() error {
 				ts.noticeMissed(job) // #1492: skipped is not silently gone
 			}
 		} else {
-			ts.scheduleAt(job, delay)
+			startErr = errors.Join(startErr, ts.scheduleAt(job, time.Until(job.ScheduledAt)))
 			scheduled++
 		}
 	}
@@ -579,11 +589,31 @@ func (ts *TimerScheduler) Start() error {
 		if interval <= 0 {
 			interval = timerPruneInterval
 		}
-		ts.callbacks.Add(1)
-		go ts.pruneLoop(interval)
+		if ts.clock != nil {
+			err := ts.clock.Set("timer-prune", time.Now().Add(interval), func(now time.Time) time.Time {
+				return now.Add(interval)
+			}, func(time.Time) {
+				ts.mu.Lock()
+				if ts.stopped {
+					ts.mu.Unlock()
+					return
+				}
+				ts.callbacks.Add(1)
+				ts.mu.Unlock()
+				defer ts.callbacks.Done()
+				ts.pruneFired(time.Now())
+			})
+			if err != nil {
+				ts.pruneStarted = false
+				startErr = errors.Join(startErr, fmt.Errorf("timer: schedule pruning: %w", err))
+			}
+		} else {
+			ts.callbacks.Add(1)
+			go ts.pruneLoop(interval)
+		}
 	}
 	ts.mu.Unlock()
-	return nil
+	return startErr
 }
 
 func (ts *TimerScheduler) pruneLoop(interval time.Duration) {
@@ -700,16 +730,16 @@ func (ts *TimerScheduler) Stop() {
 	if !ts.stopped {
 		ts.stopped = true
 		close(ts.stopCh)
+		if ts.clock != nil && ts.pruneStarted {
+			ts.clock.Remove("timer-prune")
+		}
 		for id, t := range ts.timers {
-			if t.Stop() {
-				ts.callbacks.Done() // the cancelled callback will never run its defer
-			}
+			t.Stop()
 			delete(ts.timers, id)
 		}
 	}
 	ts.mu.Unlock()
-	// time.Timer.Stop does not join AfterFunc callbacks. The store may be
-	// released only after all callbacks that can still write to it have exited.
+	// A callback already admitted under ts.mu may still be writing to the store.
 	ts.callbacks.Wait()
 }
 
@@ -758,9 +788,11 @@ func (ts *TimerScheduler) addJobWith(job *TimerJob, add func() (bool, error)) er
 	if delay <= 0 {
 		// Already due — fire immediately
 		slog.Info("timer: new job already due, firing immediately", "id", job.ID)
-		ts.scheduleAtLocked(job, 0)
-	} else {
-		ts.scheduleAtLocked(job, delay)
+	}
+	if err := ts.scheduleAtLocked(job, max(delay, 0)); err != nil {
+		ts.store.Remove(job.ID)
+		ts.mu.Unlock()
+		return err
 	}
 	ts.mu.Unlock()
 	ts.boardTouch(job) // maomao fork: channel task board
@@ -771,9 +803,7 @@ func (ts *TimerScheduler) RemoveJob(id string) bool {
 	defer ts.boardTouch(ts.store.Get(id)) // maomao fork: channel task board
 	ts.mu.Lock()
 	if t, ok := ts.timers[id]; ok {
-		if t.Stop() {
-			ts.callbacks.Done()
-		}
+		t.Stop()
 		delete(ts.timers, id)
 	}
 	// Remove from store while still holding ts.mu to prevent executeJob
@@ -803,41 +833,50 @@ func (ts *TimerScheduler) Store() *TimerStore {
 	return ts.store
 }
 
-func (ts *TimerScheduler) scheduleAt(job *TimerJob, delay time.Duration) {
+func (ts *TimerScheduler) scheduleAt(job *TimerJob, delay time.Duration) error {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	ts.scheduleAtLocked(job, delay)
+	err := ts.scheduleAtLocked(job, delay)
+	if err != nil {
+		slog.Error("timer: pending job could not be scheduled", "id", job.ID, "error", err)
+	}
+	return err
 }
 
-// scheduleAtLocked keeps callback admission and cancellation under the same lock
-// as Stop, so a cooldown/quiet-period callback cannot re-arm after shutdown.
-func (ts *TimerScheduler) scheduleAtLocked(job *TimerJob, delay time.Duration) {
+// scheduleAtLocked admits callbacks under the same lock as Stop. A cancelled
+// callback may already be queued, but cannot take ownership of a newer job.
+func (ts *TimerScheduler) scheduleAtLocked(job *TimerJob, delay time.Duration) error {
 	if ts.stopped {
-		return
+		return nil
 	}
-	jobID := job.ID
-	// Stop any existing timer for this job
-	if old, ok := ts.timers[jobID]; ok {
-		if old.Stop() {
-			ts.callbacks.Done()
-		}
-	}
-	// Register timer in map before it can fire, so RemoveJob can always cancel it.
-	ts.callbacks.Add(1)
-	var t *time.Timer
-	t = time.AfterFunc(delay, func() {
-		defer ts.callbacks.Done()
+	id := job.ID
+	alarm := &timerAlarm{}
+	fire := func() {
 		ts.mu.Lock()
-		if ts.timers[jobID] == t {
-			delete(ts.timers, jobID)
+		if ts.stopped || ts.timers[id] != alarm {
+			ts.mu.Unlock()
+			return
 		}
-		stopped := ts.stopped
+		delete(ts.timers, id)
+		ts.callbacks.Add(1)
 		ts.mu.Unlock()
-		if !stopped {
-			ts.executeJob(jobID)
+		defer ts.callbacks.Done()
+		ts.executeJob(id)
+	}
+	if ts.clock != nil {
+		key := "timer:" + id
+		if err := ts.clock.Set(key, time.Now().Add(delay), nil, func(time.Time) { fire() }); err != nil {
+			return fmt.Errorf("timer: schedule %q: %w", id, err)
 		}
-	})
-	ts.timers[jobID] = t
+		alarm.Stop = func() bool { return ts.clock.Remove(key) }
+	} else {
+		if old := ts.timers[id]; old != nil {
+			old.Stop()
+		}
+		alarm.Stop = time.AfterFunc(delay, fire).Stop
+	}
+	ts.timers[id] = alarm
+	return nil
 }
 
 func (ts *TimerScheduler) executeJob(jobID string) {
@@ -905,34 +944,51 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 
 	slog.Info("timer: executing job", "id", jobID, "project", job.Project, "prompt", truncateStr(job.Prompt, 60))
 
+	run := job
+	var stop chan struct{}
+	if engine.next != nil {
+		stop = make(chan struct{})
+		attempt := *job
+		attempt.waitStop = stop
+		run = &attempt
+	}
 	done := make(chan error, 1)
 	go func() {
-		done <- engine.ExecuteTimerJob(job)
+		done <- engine.ExecuteTimerJob(run)
 	}()
 
 	var err error
+	var deadline <-chan time.Time
 	timeout := job.ExecutionTimeout()
 	if timeout > 0 {
 		warn := engine.armScheduledTurnWarning(job.ID, timeout)
 		defer warn.Stop()
-		select {
-		case err = <-done:
-		case <-ts.stopCh:
-			ts.leaveRunning(engine, jobID)
-			return // otherwise leave the interrupted job pending; Engine.Stop owns its turn
-		case <-time.After(timeout):
-			err = fmt.Errorf("job timed out after %v", timeout)
-			engine.StopScheduledTurn(job.ID)
+		deadline = time.After(timeout)
+	}
+	select {
+	case err = <-done:
+	case <-ts.stopCh:
+		if stop != nil {
+			close(stop)
 		}
-	} else {
-		select {
-		case err = <-done:
-		case <-ts.stopCh:
-			ts.leaveRunning(engine, jobID)
-			return
+		ts.leaveRunning(engine, jobID)
+		return // otherwise leave the interrupted job pending; Engine.Stop owns its turn
+	case <-deadline:
+		if stop != nil {
+			close(stop)
 		}
+		err = fmt.Errorf("job timed out after %v", timeout)
+		engine.StopScheduledTurn(job.ID)
 	}
 
+	if errors.Is(err, errScheduledCompleted) {
+		// The previous bridge finished this occurrence before it could save the receipt.
+		ts.store.MarkFired(jobID, nil)
+		return
+	}
+	if errors.Is(err, errScheduledDuplicate) {
+		return // the original turn owns the receipt
+	}
 	if errors.Is(err, errTimerQuotaCooling) {
 		// The cooldown began between the scheduler's check and the run: the job did
 		// not run, so wait it out instead of marking it fired (#1492).

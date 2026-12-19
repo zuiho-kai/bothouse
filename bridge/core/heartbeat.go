@@ -60,6 +60,7 @@ type heartbeatHost struct {
 // HeartbeatScheduler manages periodic heartbeat execution across projects.
 type HeartbeatScheduler struct {
 	mu        sync.Mutex
+	clock     *NextClock
 	entries   map[string]*heartbeatEntry // project name → entry
 	hosts     map[string]heartbeatHost   // every registered project
 	started   bool
@@ -76,6 +77,12 @@ type heartbeatEntry struct {
 	ticker  *time.Ticker
 	stopCh  chan struct{}
 	paused  bool
+
+	// Next dispatches asynchronously. Ignore replaced registrations and coalesce
+	// overlapping beats into one, as the legacy ticker did while a turn ran.
+	revision uint64
+	running  bool
+	pending  bool
 
 	origIntervalMins int    // interval from config, for detecting overrides
 	origSessionKey   string // session key from config ("" = not on in config)
@@ -100,6 +107,9 @@ func NewHeartbeatScheduler(dataDir string) *HeartbeatScheduler {
 	}
 	return hs
 }
+
+// UseNextClock selects the shared clock before the scheduler starts.
+func (hs *HeartbeatScheduler) UseNextClock(clock *NextClock) { hs.clock = clock }
 
 // Register adds a heartbeat entry for a project. Call before Start().
 func (hs *HeartbeatScheduler) Register(project string, cfg HeartbeatConfig, engine *Engine, workDir string) {
@@ -145,7 +155,9 @@ func (hs *HeartbeatScheduler) register(project string, cfg HeartbeatConfig, engi
 		entry.config.IntervalMins = saved.IntervalMins
 	}
 	if start && !hs.stopped {
-		hs.startEntry(entry)
+		if err := hs.startEntry(entry); err != nil {
+			slog.Error("heartbeat: cannot start", "project", project, "error", err)
+		}
 	}
 }
 
@@ -187,9 +199,7 @@ func (hs *HeartbeatScheduler) Set(project string, on bool, mins int, sessionKey 
 			return nil
 		}
 		entry.paused = true
-		if entry.ticker != nil {
-			entry.ticker.Stop()
-		}
+		hs.stopEntry(entry)
 		return hs.persistLocked()
 	}
 	if sessionKey == "" && entry != nil {
@@ -203,21 +213,27 @@ func (hs *HeartbeatScheduler) Set(project string, on bool, mins int, sessionKey 
 			return err
 		}
 	}
-	if entry == nil {
+	newEntry := entry == nil
+	if newEntry {
 		entry = hs.newEntryLocked(project, sessionKey)
 	}
-	entry.config.SessionKey = sessionKey
+	interval := entry.config.IntervalMins
 	if mins > 0 {
-		entry.config.IntervalMins = mins
+		interval = mins
 	}
+	if hs.started && !hs.stopped {
+		d := time.Duration(interval) * time.Minute
+		if err := hs.scheduleEntry(entry, d, d); err != nil {
+			if newEntry {
+				delete(hs.entries, project)
+			}
+			return err
+		}
+	}
+	entry.config.SessionKey = sessionKey
+	entry.config.IntervalMins = interval
 	entry.paused = false
 	entry.since = time.Now()
-	switch {
-	case entry.ticker != nil:
-		entry.ticker.Reset(time.Duration(entry.config.IntervalMins) * time.Minute)
-	case hs.started && !hs.stopped:
-		hs.startEntry(entry)
-	}
 	slog.Info("heartbeat: set", "project", project, "interval_mins", entry.config.IntervalMins, "session_key", sessionKey)
 	return hs.persistLocked()
 }
@@ -256,19 +272,21 @@ func lastUserChat(e *Engine) string {
 }
 
 // Start begins all registered heartbeat tickers.
-func (hs *HeartbeatScheduler) Start() {
+func (hs *HeartbeatScheduler) Start() error {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
 	hs.started = true
+	var startErr error
 	for _, entry := range hs.entries {
-		hs.startEntry(entry)
+		startErr = errors.Join(startErr, hs.startEntry(entry))
 	}
 	if len(hs.entries) > 0 {
 		slog.Info("heartbeat: scheduler started", "entries", len(hs.entries))
 	}
+	return startErr
 }
 
-func (hs *HeartbeatScheduler) startEntry(entry *heartbeatEntry) {
+func (hs *HeartbeatScheduler) startEntry(entry *heartbeatEntry) error {
 	interval := time.Duration(entry.config.IntervalMins) * time.Minute
 	first := interval
 	if !entry.since.IsZero() {
@@ -281,11 +299,12 @@ func (hs *HeartbeatScheduler) startEntry(entry *heartbeatEntry) {
 			first = left
 		}
 	}
-	entry.ticker = time.NewTicker(first)
-	go hs.run(entry)
 	state := "running"
 	if entry.paused {
 		state = "paused"
+	} else if err := hs.scheduleEntry(entry, first, interval); err != nil {
+		entry.paused = true
+		return err
 	}
 	slog.Info("heartbeat: started",
 		"project", entry.project,
@@ -294,6 +313,40 @@ func (hs *HeartbeatScheduler) startEntry(entry *heartbeatEntry) {
 		"session_key", entry.config.SessionKey,
 		"only_when_idle", entry.config.OnlyWhenIdle,
 	)
+	return nil
+}
+
+// scheduleEntry and stopEntry are called with hs.mu held. The first interval
+// can be shorter when restoring the last beat from disk.
+func (hs *HeartbeatScheduler) scheduleEntry(entry *heartbeatEntry, first, interval time.Duration) error {
+	if hs.clock == nil {
+		if entry.ticker == nil {
+			entry.ticker = time.NewTicker(first)
+			go hs.run(entry)
+		} else {
+			entry.ticker.Reset(first)
+		}
+		return nil
+	}
+	revision := entry.revision + 1
+	err := hs.clock.Set("heartbeat:"+entry.project, time.Now().Add(first), func(at time.Time) time.Time {
+		return at.Add(interval)
+	}, func(time.Time) { hs.tick(entry, revision) })
+	if err != nil {
+		return fmt.Errorf("heartbeat: schedule %q: %w", entry.project, err)
+	}
+	entry.revision = revision
+	entry.pending = false
+	return nil
+}
+
+func (hs *HeartbeatScheduler) stopEntry(entry *heartbeatEntry) {
+	if hs.clock != nil {
+		hs.clock.Remove("heartbeat:" + entry.project)
+		entry.pending = false
+	} else if entry.ticker != nil {
+		entry.ticker.Stop()
+	}
 }
 
 // Stop halts all heartbeat tickers.
@@ -306,9 +359,7 @@ func (hs *HeartbeatScheduler) Stop() {
 	hs.stopped = true
 	close(hs.stopCh)
 	for _, entry := range hs.entries {
-		if entry.ticker != nil {
-			entry.ticker.Stop()
-		}
+		hs.stopEntry(entry)
 		select {
 		case <-entry.stopCh:
 		default:
@@ -361,9 +412,7 @@ func (hs *HeartbeatScheduler) Pause(project string) bool {
 		return true
 	}
 	entry.paused = true
-	if entry.ticker != nil {
-		entry.ticker.Stop()
-	}
+	hs.stopEntry(entry)
 	slog.Info("heartbeat: paused", "project", project)
 	_ = hs.persistLocked()
 	return true
@@ -380,11 +429,14 @@ func (hs *HeartbeatScheduler) Resume(project string) bool {
 	if !entry.paused {
 		return true
 	}
-	entry.paused = false
 	interval := time.Duration(entry.config.IntervalMins) * time.Minute
-	if entry.ticker != nil {
-		entry.ticker.Reset(interval)
+	if hs.started && !hs.stopped {
+		if err := hs.scheduleEntry(entry, interval, interval); err != nil {
+			slog.Error("heartbeat: cannot resume", "project", project, "error", err)
+			return false
+		}
 	}
+	entry.paused = false
 	slog.Info("heartbeat: resumed", "project", project, "interval", interval)
 	_ = hs.persistLocked()
 	return true
@@ -401,11 +453,14 @@ func (hs *HeartbeatScheduler) SetInterval(project string, mins int) bool {
 	if !ok {
 		return false
 	}
-	entry.config.IntervalMins = mins
 	interval := time.Duration(mins) * time.Minute
-	if entry.ticker != nil && !entry.paused {
-		entry.ticker.Reset(interval)
+	if hs.started && !hs.stopped && !entry.paused {
+		if err := hs.scheduleEntry(entry, interval, interval); err != nil {
+			slog.Error("heartbeat: cannot change interval", "project", project, "error", err)
+			return false
+		}
 	}
+	entry.config.IntervalMins = mins
 	slog.Info("heartbeat: interval changed", "project", project, "interval", interval)
 	_ = hs.persistLocked()
 	return true
@@ -487,22 +542,38 @@ func (hs *HeartbeatScheduler) run(entry *heartbeatEntry) {
 		case <-entry.stopCh:
 			return
 		case <-entry.ticker.C:
-			hs.mu.Lock()
-			run := !entry.paused && (entry.engine == nil || !entry.engine.IsPaused())
-			if !entry.paused {
-				entry.ticker.Reset(time.Duration(entry.config.IntervalMins) * time.Minute)
-			}
-			if run {
-				entry.since = time.Now()
-				if entry.config.SessionKey != entry.origSessionKey {
-					_ = hs.persistLocked()
-				}
-			}
-			hs.mu.Unlock()
-			if run {
-				hs.execute(entry)
-			}
+			hs.tick(entry, 0)
 		}
+	}
+}
+
+func (hs *HeartbeatScheduler) tick(entry *heartbeatEntry, revision uint64) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	if hs.stopped || entry.paused || hs.entries[entry.project] != entry || revision != entry.revision {
+		return
+	}
+	if entry.ticker != nil {
+		entry.ticker.Reset(time.Duration(entry.config.IntervalMins) * time.Minute)
+	}
+	if entry.running {
+		entry.pending = true
+		return
+	}
+	for entry.engine == nil || !entry.engine.IsPaused() {
+		entry.since = time.Now()
+		if entry.config.SessionKey != entry.origSessionKey {
+			_ = hs.persistLocked()
+		}
+		entry.running = true
+		hs.mu.Unlock()
+		hs.execute(entry)
+		hs.mu.Lock()
+		entry.running = false
+		if !entry.pending {
+			return
+		}
+		entry.pending = false
 	}
 }
 
