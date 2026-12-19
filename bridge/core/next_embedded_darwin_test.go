@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -92,6 +93,44 @@ func TestNextEmbeddedHandover(t *testing.T) {
 	}
 	if counts["done"] != 1 || counts["interrupted"] != 2 {
 		t.Fatalf("wrong recovery states: %v", counts)
+	}
+}
+
+func TestNextEmbeddedStaleReviewAcrossThreads(t *testing.T) {
+	// Hold the opening thread so the subtest must submit the stale review
+	// from another thread. This error path constructs a JS exception.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	q, err := OpenEmbeddedNext(t.TempDir(), embeddedScript(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	finish := claimNativeTestOrder(t, q)
+	command := func(event, text string) (NextReply, error) {
+		return q.Call(NextRequest{Op: "command", Project: finish.Project, Agent: "worker", Platform: "chat",
+			Session: "room", User: "person", Event: event, Text: text})
+	}
+	id := "#" + finish.ID[:8]
+	if rev, err := command("2", "/改口 "+id+" 重算账单"); err != nil || !rev.Run || rev.Revision != 2 {
+		t.Fatalf("revise: %+v %v", rev, err)
+	}
+	finish.Revision = 2
+	if claim, err := q.Call(NextRequest{Op: "claim", Project: finish.Project, ID: finish.ID, Revision: 2}); err != nil || !claim.Run {
+		t.Fatalf("claim v2: %+v %v", claim, err)
+	}
+	if result, err := q.Call(finish); err != nil || !strings.Contains(result.Reply, finish.Result) {
+		t.Fatalf("finish v2: %+v %v", result, err)
+	}
+	t.Run("stale", func(t *testing.T) {
+		reply, err := command("3", "/验收 "+id+" v1 通过 旧版")
+		if err != nil || !strings.Contains(reply.Reply, "只能验收当前版本") {
+			t.Fatalf("stale review: %+v %v", reply, err)
+		}
+	})
+	reply, err := command("4", "/验收 "+id+" v2 通过 已核对")
+	if err != nil || reply.ID != finish.ID || reply.Revision != 2 || !strings.Contains(reply.Reply, "已通过") {
+		t.Fatalf("current review: %+v %v", reply, err)
 	}
 }
 
